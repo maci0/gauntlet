@@ -20,7 +20,7 @@ Review the following:
 - Tests assigned before the run (a driver's split, a matrix of lists, a shard index) round-robin, by file count or by name, not longest first by recorded duration to the least loaded process, or by durations missing, stale or unshared (a new test's first run aside); CI shards split by count where the tool can split by timings. A runner handing each free worker the next test is not this
 - No proof each test ran once across processes or shards: a test missing from every report or reported twice not failing the run (a crashed process's tests vanish), a non-zero exit accepted since every test passed, tests no filter names running in every shard or none, a name two filters match running twice
 - Processes or shards added once the longest single test is the floor (longer than total time divided by processes); a long parameter sweep that is the floor left uncut where tests run in several processes (in one, a cut saves nothing)
-- A cut sweep that can lose or repeat cases: no test walking it without the work to check the case count and one part per case; a group assertion split across parts; "at least one case judged" per part, not one extra test. Block parts instead of every n-th case only unbalance parts: low
+- A cut sweep that can lose or repeat cases: no test that walks the sweep without doing its work and checks the case count and that each case falls in exactly one part; a group assertion split across parts; an "at least one case judged" check in every part instead of in one extra test. Parts taking blocks instead of every n-th case only unbalance them: low
 - Tests that set global state run as threads of one process
 - Shards each repeating checkout, toolchain setup and a full build: runner time can rise as wall time falls; measure both
 
@@ -42,7 +42,7 @@ Review the following:
 
 5. Doing no work twice: reuse under a complete key
 (check results: a kept baseline, a verdict, a whole passing run)
-- The same commit or tree checked in full twice with no reuse: push on every branch beside a pull-request trigger (equal trees only while the base has not moved: low); a merge queue, then the default branch on the tree it passed, unless that run fills caches later runs restore, or publishes; two jobs of one run. Not this: triggers that cannot both fire for one commit; a local hook and hosted CI, unless both run the full set on one commit and neither is stated as the first check or the backstop
+- The same commit or tree checked in full twice with no reuse: push on every branch beside a pull-request trigger (equal trees only while the base has not moved: low); a merge queue, then the default branch on the tree it passed, unless that run fills caches later runs restore, or publishes; two jobs of one run. Not this: triggers that cannot both fire for one commit; a local hook beside hosted CI (parity: dx-review)
 - A key missing an input the result depends on: the exact base commit, the measuring tool by its sources, the compiler version and binary, inputs outside version control (system headers and libraries, downloaded or prebuilt dependencies, generators), the host or runner image, the report layout version
 - A key from a binary's bytes, which embed the build folder and never match across checkouts (fails safe, wastes every run)
 - An unreadable key input taken as a match, not as no reuse; no maximum age backing up unnamed inputs; the kept file written in place, not staged and renamed
@@ -58,7 +58,7 @@ Review the following:
 7. Skipping what a change cannot reach, last
 - Hand-written path filters (`paths:`, `rules: changes:`, a hook's file lists), or an affected-project tool's global inputs, drifted from what checks read: fixtures, test data, linter config and helpers triggering nothing; help text triggering expensive jobs
 - The rule in the wrong direction: folders listed that run the tests (a forgotten one runs nothing) instead of every path outside the documentation running them; a file only documentation checks read counted as code: low
-- A path the selection's reading does not cover narrowing the run instead of running everything: for a reading of script imports a build file, shell script, compiled source or data file; for every selection the gate's or CI's own configuration
+- A path the selection's reading does not cover narrowing the run instead of running everything: for a reading of script imports: a build file, shell script, compiled source or data file; for every selection: the gate's or CI's own configuration
 - Changed paths listed by the gate's own `git diff` with rename detection, so a deleted file a check still reads is missed (a CI system's built-in filter: ask under Open Questions); reach read only at the outgoing revision, not the base
 - Reach read from imports or file names untested on the import layouts the code uses (grouped, consecutive, relative, package start-up files)
 - A skip comparing whole binaries built in different folders with the folder in their debug information (it cannot fire: look for one in the logs), or the binary but not the data, settings and protocol the skipped check reads

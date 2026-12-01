@@ -37,7 +37,7 @@ Review the following:
 - Workloads not proven equal: where runs read data, settings or a seed from outside the binary, no fingerprint of them and of the benchmark source, taken around each run (or a batch, refused whole on a change) and equal across sides; a side's binary hash changing between its rounds; sides on different devices; a per-user file read by one side; a setting the change redefines, so the base does other work from the same file
 - In a gate meant to catch whole-program regressions: both sides loading the same new shared library, so its regression cancels; work outside every timed region counted nowhere
 - A scenario the new side dropped or renamed that passes silently
-- A wall-time difference within A/A spread credited to a change, or read from unpinned runs unchecked for code placement (a vector change: note only, simd-review); on a machine other jobs share (a self-hosted runner, a developer's machine), no lock keeping them off timed runs (a gate deciding on counts needs none; when timed checks run: note only, cispeed-review)
+- A wall-time difference within A/A spread credited to a change, or read from unpinned runs unchecked for code placement (a vector change: note only, simd-review); on a machine other jobs share (a self-hosted runner, a developer's machine), no lock keeping them off timed runs (a gate deciding on counts needs none; this and when timed checks run: note only, cispeed-review)
 
 4. Runs that must be refused
 - Runs accepted though they did not do the work: too short, a rate cap on, wrong mode or device, scripted input that had no effect, a case never reaching the compared work (zero items, a plugin silently skipped), fewer result lines than cases, records split into cases by order with no count check
@@ -74,7 +74,7 @@ Instructions:
 - Fix order: verdicts that can pass a regression or fail an unchanged build (sections 1, 3, 4) > misleading statistics > optimizations without proof of unchanged output > the measuring tool > records.
 - Unless the user's instruction asks for a run, start no benchmark, GPU run, capture, counter run or window, and change no machine setting (governor, `kernel.perf_event_paranoid`, clocks). Read the results the repository already holds and say what a run would settle. Running the repository's existing tests to verify an auto-fix is not such a run.
 - Measured, not guessed: recommend no optimization, and report no speed-up the records do not show against an interleaved base. Where the repository records that it does not ship yet and at which point its builds switch to the shipped instruction-set level, figures taken on the build machine's level are reported once under Needs Measurement, not per finding.
-- Every finding names the line deciding the verdict (clock read, percentile index, budget, round loop) and the wrong verdict it allows; one of sections 5 to 7, or on a benchmark deciding nothing, names the claim, proof, record or figure at fault and what it lets through. A noise claim needs saved results; otherwise argue by construction (heavy share against rank) or list it under Needs Measurement.
+- Every finding names the line deciding the verdict (clock read, percentile index, budget, round loop) and the wrong verdict it allows; one in sections 5 to 7, or on a benchmark deciding nothing, names the claim, proof, record or figure at fault and what it lets through. A noise claim needs saved results; otherwise argue by construction (heavy share against rank) or list it under Needs Measurement.
 - If available, use on what the repository holds: `benchstat` on saved results, `perf report` or `callgrind_annotate` on saved profiles, the harness's unit tests where they need no device, counter or lock, `git log` of baseline files. Never install tools.
 - In auto-fix mode make only categorically safe changes, verified by reading every caller, not by a harness run: make a silent counter fallback print that it decides nothing (refuse it only where the runner is shown to have counters); add a missing result sink only where no stored baseline, budget or gate reads that benchmark (else a finding: it invalidates the baseline); refuse a run with fewer results than cases. Budgets, percentiles, units, rounds, run bounds, baselines and kept reference paths stay as findings: changing them moves every later verdict.
 
@@ -111,9 +111,9 @@ Grouped by category, using the finding template above.
 - Claims a run must settle, each with that run
 
 ## Open Questions
-- Budgets, target machines and representative cases to settle
+- Budgets, target machines and representative cases
 
 Important:
-- Base findings on harness code, configuration and saved results; a framework's built-in warm-up, stopping rule and statistics are the harness's.
+- Base findings on harness code, configuration and saved results; a framework's built-in warm-up, stopping rule and statistics count as present.
 - A benchmark never run against itself has no known noise floor; say so, do not guess one.
 - In a large repository, prioritize the gate that blocks merges.

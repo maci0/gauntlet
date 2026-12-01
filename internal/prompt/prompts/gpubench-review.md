@@ -32,7 +32,7 @@ Review the following:
 - A case whose timed frames never draw the compared pass and still reports success (zero objects drawn, content that failed to load)
 - The minimum of draws taken where noise is not purely additive (unpinned clocks, a moving scene, concurrent compute)
 - When a change alters which frames run a pass (frames between simulation steps that draw little), a percentile over all frames times the wrong frames; read the frames that run the pass apart
-- A case so cheap it sits at the limit on its own baseline runs' agreement (section 4); time it at a size where it costs more instead of loosening the limit
+- A case so cheap that its own baseline runs barely agree within the limit of section 4; time it at a size where it costs more instead of loosening the limit
 
 4. Comparing builds and variants of one piece of GPU work
 - Baseline and candidate not alternated on one device in one session at one clock level; a stored baseline from another day used instead for one change's verdict

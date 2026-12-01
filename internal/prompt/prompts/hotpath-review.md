@@ -42,7 +42,7 @@ Review the following:
 5. Results kept across frames
 - A pure result recomputed every frame though its key recurs; a store keyed by a value that changes every step never hits
 - A memo for a part whose share of the loop was never counted (split what repeats from what changes each frame; count each)
-- A key missing an input. Inputs read through a pointer need a generation that empties the store; a key hashed from a struct's raw bytes, or holding a pointer or view the hash does not follow, hashes an address, not the contents (check what the language's hash does for that type)
+- A key missing an input. Inputs read through a pointer need a generation that empties the store; a key hashed from the raw bytes of a struct that holds a pointer or view, or by a hash that does not follow one, hashes an address, not the contents (check what the language's hash does for that type)
 - A store emptied whole when full (evicting the least recently used entry keeps hot entries, but a key that changes every step still never hits; in one measured cache the switch cut no work; count recomputations first); one slot shared by two alternating callers; a ring sized for the mean event rate, not the peak burst
 - Stored bytes handed to a queued consumer that eviction can free; a tolerant key (inputs matched within a margin) with no stated bound on what two different inputs inside the margin receive
 
