@@ -207,7 +207,8 @@ func TestFastSuggestDDDNeedsDomainImplementation(t *testing.T) {
 // reviews: each has a subject only some trees hold, so each needs evidence of
 // that subject and never fires on an ordinary web, backend or CLI tree.
 // bench-review and cispeed-review are left out on purpose: a backend with
-// benchmarks or a CI gate is their ordinary ground.
+// benchmarks or a CI gate is their ordinary ground. Where cispeed-review must
+// not fire is held by TestFastSuggestGuardsHoldTheirSecondEvidence.
 var specialtyReviews = []string{
 	"gpuperf-review", "gpubench-review", "hotpath-review", "simd-review",
 	"gfxassets-review", "render-review", "assetpipe-review", "animation-review",
@@ -231,51 +232,205 @@ func numbered(n int, pattern, body string) []string {
 	return out
 }
 
-// Every game and performance rule has a tree that proposes its review, and the
-// printed reason names the evidence that did.
+// pastTheHead pushes what follows it below the 4 KB head peek reads, the way
+// a renderer's includes come first and its drawing calls far below them.
+var pastTheHead = strings.Repeat("// a line of the file that the head read never reaches past this point\n", 64)
+
+// namesReason reports whether a printed reason list holds reason as one of its
+// entries rather than inside a longer one: "shader sources" is also a part of
+// the engine shader rule's reason.
+func namesReason(printed, reason string) bool {
+	return printed == reason || strings.HasPrefix(printed, reason+", ") ||
+		strings.HasSuffix(printed, ", "+reason) || strings.Contains(printed, ", "+reason+", ")
+}
+
+// Every game and performance rule has a tree that proposes each of its
+// reviews, and the printed reason names the evidence that did. A rule with
+// several second pieces of evidence has a tree for each.
 func TestFastSuggestProposesGameAndPerformanceReviews(t *testing.T) {
+	draws := "src/draw.c\x00void draw(VkCommandBuffer c) { vkCmdDraw(c, 3, 1, 0, 0); }\n"
+	glsl := []string{"shaders/sky.glsl", "shaders/sea.glsl", "shaders/sun.glsl"}
+	gpu := []string{"gpuperf-review", "render-review"}
+	unity := "Assets/Scripts/Player.cs\x00using UnityEngine;\npublic class Player : MonoBehaviour {}\n"
+	sdl := "src/main.c\x00#include <SDL3/SDL.h>\nint main(void) { SDL_Event e; while (SDL_PollEvent(&e)) {} return 0; }\n"
+	winitLoop := "src/main.rs\x00use winit::event_loop::EventLoop;\nfn step(time: Res<Time<Fixed>>) {}\n"
+	saveReason := "game save code beside game engine code, a frame loop or a window library"
+	windowLoop := "a window library beside drawing code, a drawing library, shaders or a frame loop"
+	hotWindow := "a window or frame library beside a frame loop, drawing calls, shaders or SIMD"
+	socketReason := "game code beside sockets or RPCs"
+	loaders := "image, font or model loaders beside something that draws frames"
+	build := "a large compiled source tree with a build system"
+	gate := "CI definitions or a pre-push or pre-commit hook beside a test suite"
 	cases := []struct {
-		review, reason string
-		files          []string
+		reason  string
+		reviews []string
+		files   []string
 	}{
-		{"gpuperf-review", "shader sources", []string{"shaders/sky.wgsl", "shaders/water.wgsl", "src/main.rs\x00fn main() {}\n"}},
-		{"render-review", "graphics API draw or present calls", []string{"src/present.c\x00#include <vulkan/vulkan.h>\nvoid present(VkQueue q) { vkQueuePresentKHR(q, &info); }\n"}},
-		{"render-review", "graphics API draw or present calls", []string{"src/gl.ts\x00export function compile(gl: WebGL2RenderingContext) { const s = gl.createShader(gl.VERTEX_SHADER); return s; }\n"}},
-		{"gpubench-review", "GPU timestamp queries", []string{"src/timing.c\x00void mark(VkCommandBuffer c) { vkCmdWriteTimestamp(c, stage, pool, 0); }\n"}},
-		{"hotpath-review", "a window or frame library beside a frame loop, drawing calls, shaders, SIMD or benchmarks", []string{"src/main.c\x00#include <SDL3/SDL.h>\nint main(void) { SDL_Event e; while (SDL_PollEvent(&e)) {} return 0; }\n", "src/draw.c\x00void draw(VkCommandBuffer c) { vkCmdDraw(c, 3, 1, 0, 0); }\n"}},
-		{"hotpath-review", "an audio-callback library", []string{"src/synth.cpp\x00#include <portaudio.h>\nint main() { return 0; }\n"}},
-		{"simd-review", "SIMD intrinsics or vector types", []string{"src/sum.c\x00#include <immintrin.h>\n__m256 zero(void) { return _mm256_setzero_ps(); }\n"}},
-		{"simd-review", "SIMD intrinsics or vector types", []string{"kernels/blur.ispc", "src/main.c\x00int main(void) { return 0; }\n"}},
-		{"simd-review", "SIMD intrinsics or vector types", []string{"src/simd/sum.rs\x00pub fn sum(v: &[f32]) -> f32 { v.iter().sum() }\n"}},
-		{"bench-review", "benchmarks", []string{"benches/parse.rs\x00use criterion::{criterion_group, criterion_main, Criterion};\n", "src/lib.rs\x00pub fn parse() {}\n"}},
-		{"bench-review", "benchmarks", []string{"tools/bench_parse.py\x00import time\n", "src/parse.py\x00def parse(): pass\n"}},
-		{"gfxassets-review", "GPU texture files", []string{"assets/textures/rock.ktx2", "assets/textures/sand.ktx2", "assets/textures/moss.ktx2"}},
-		{"gfxassets-review", "GPU texture files", []string{"assets/sky.dds", "shaders/sky.glsl", "shaders/sea.glsl", "shaders/sun.glsl"}},
-		{"gfxassets-review", "texture creation or upload calls", []string{"src/texture.c\x00void upload(VkDevice d) { vkCreateImage(d, &info, NULL, &image); }\n"}},
-		{"gfxassets-review", "image, font or model loaders beside something that draws frames", []string{"src/load.c\x00#include \"stb_image.h\"\n", "src/draw.c\x00void draw(VkCommandBuffer c) { vkCmdDraw(c, 3, 1, 0, 0); }\n"}},
-		{"assetpipe-review", "an asset export script or import hook", []string{"tools/export.py\x00import bpy\nbpy.ops.export_scene.gltf(filepath=out)\n"}},
-		{"assetpipe-review", "native art sources", []string{"art/hero.blend", "art/tree.blend", "art/rock.blend", "README.md"}},
-		{"animation-review", "skeletal animation or animation runtime code", []string{"Source/Hero/HeroAnim.h\x00#pragma once\nclass UHeroAnim : public UAnimInstance {};\n"}},
-		{"animation-review", "sprite or skeletal animation files", []string{"art/hero.aseprite", "src/main.lua\x00print(1)\n"}},
-		{"gamearch-review", "game engine or framework code", []string{"Assets/Scripts/Player.cs\x00using UnityEngine;\npublic class Player : MonoBehaviour {}\n"}},
-		{"gamearch-review", "game save code beside game engine code or a frame loop", []string{"main.lua\x00function love.update(dt)\nend\n", "save.lua\x00function save_game(slot)\nend\n"}},
-		{"gameloop-review", "a fixed-step or frame loop", []string{"main.lua\x00function love.update(dt)\n  world:step(dt)\nend\n"}},
-		{"netcode-review", "a multiplayer transport or replication library", []string{"src/net.c\x00#include <enet/enet.h>\nENetHost *open(void) { return enet_host_create(&addr, 32, 2, 0, 0); }\n"}},
-		{"buildspeed-review", "a large compiled source tree with a build system", append(numbered(30, "src/f%02d.cpp", "int f() { return 0; }\n"), "CMakeLists.txt\x00add_executable(app main.cpp)\n")},
-		{"buildspeed-review", "a large compiled source tree with a build system", append(numbered(30, "src/m%02d.rs", "pub fn f() {}\n"), "Cargo.toml\x00[package]\nname = \"app\"\n")},
-		{"cispeed-review", "CI workflows or a pre-push hook beside a test suite", []string{".github/workflows/ci.yml", "main.go\x00package main\n", "main_test.go\x00package main\n"}},
-		{"cispeed-review", "CI workflows or a pre-push hook beside a test suite", []string{".husky/pre-push", "src/sum.js\x00export const sum = (a, b) => a + b;\n", "src/sum.test.js"}},
+		{"shader sources", gpu, []string{"shaders/sky.wgsl", "shaders/water.wgsl", "src/main.rs\x00fn main() {}\n"}},
+		// One .vert in forty files is under the floor; its .frag partners
+		// bring the shaders to three.
+		{"shader sources", gpu, append(numbered(37, "src/f%02d.cpp", "int f() { return 0; }\n"), "shaders/tri.vert", "shaders/tri.frag", "shaders/post.frag")},
+		{"graphics API draw or present calls", gpu, []string{"src/present.c\x00#include <vulkan/vulkan.h>\nvoid present(VkQueue q) { vkQueuePresentKHR(q, &info); }\n"}},
+		{"graphics API draw or present calls", gpu, []string{"src/gl.ts\x00export function compile(gl: WebGL2RenderingContext) { const s = gl.createShader(gl.VERTEX_SHADER); return s; }\n"}},
+		{"graphics API draw or present calls", gpu, []string{"src/main.cpp\x00#include <glad/glad.h>\n#include <GLFW/glfw3.h>\nvoid frame() { glDrawArrays(GL_TRIANGLES, 0, 3); glfwSwapBuffers(w); }\n"}},
+		{"graphics API draw or present calls", gpu, []string{"Sources/R/Renderer.swift\x00import MetalKit\nclass Renderer: NSObject, MTKViewDelegate {}\n"}},
+		{"a graphics API header beside a window library", gpu, []string{"src/renderer.cpp\x00#include <vulkan/vulkan.h>\n#include <GLFW/glfw3.h>\n" + pastTheHead + "void draw(VkCommandBuffer c) { vkCmdDraw(c, 3, 1, 0, 0); }\n"}},
+		{"a 3D or 2D drawing library", []string{"render-review"}, []string{"src/main.ts\x00import * as THREE from 'three';\nconst renderer = new THREE.WebGLRenderer();\n"}},
+		{"a 3D or 2D drawing library", []string{"render-review"}, []string{"main.cpp\x00#include <SFML/Graphics.hpp>\nint main() { sf::RenderWindow w; while (w.isOpen()) { w.clear(); w.display(); } }\n"}},
+		{"engine shader sources beside a game engine project or engine code", []string{"gpuperf-review"}, []string{"project.godot", "scenes/main.tscn", "shaders/water.gdshader"}},
+		{"engine shader sources beside a game engine project or engine code", []string{"gpuperf-review"}, []string{"Runtime/Water.cs\x00using UnityEngine;\npublic class Water : MonoBehaviour {}\n", "Shaders/Water.shader"}},
+		{"GPU timestamp queries", []string{"gpubench-review"}, []string{"src/timing.c\x00void mark(VkCommandBuffer c) { vkCmdWriteTimestamp(c, stage, pool, 0); }\n"}},
+		{"drawing code or shaders beside a benchmark suite", []string{"gpubench-review"}, []string{"src/gfx.rs\x00use wgpu::Surface;\npub struct Gfx { surface: wgpu::Surface<'static> }\n", "benches/frame.rs\x00use criterion::Criterion;\n"}},
+		{"drawing code or shaders beside a benchmark suite", []string{"gpubench-review"}, append(slices.Clone(glsl), "bench/run.sh\x00#!/bin/sh\n", "src/main.c\x00int main(void) { return 0; }\n")},
+		{"game engine or framework code", []string{"gamearch-review", "gameloop-review"}, []string{unity}},
+		{"game engine or framework code", []string{"gamearch-review", "gameloop-review"}, []string{"main.go\x00package main\nimport rl \"github.com/gen2brain/raylib-go/raylib\"\nfunc main() { rl.InitWindow(800, 450, \"game\") }\n"}},
+		{"game engine or framework code", []string{"gamearch-review", "gameloop-review"}, []string{"game.py\x00import pygame\nscreen = pygame.display.set_mode((640, 480))\nwhile True:\n    for event in pygame.event.get():\n        if event.type == pygame.KEYDOWN:\n            pass\n    pygame.display.flip()\n"}},
+		{"a game engine or framework that draws the frame", []string{"render-review", "gfxassets-review"}, []string{unity}},
+		{saveReason, []string{"gamearch-review"}, []string{"main.lua\x00function love.update(dt)\nend\n", "save.lua\x00function save_game(slot)\nend\n"}},
+		{saveReason, []string{"gamearch-review"}, []string{unity, "Assets/Scripts/Saves.cs\x00public static class Saves { public static void SaveGame(int slot) {} }\n"}},
+		{saveReason, []string{"gamearch-review"}, []string{"project.godot", "save.gd\x00func save_game(slot):\n\tpass\n"}},
+		{saveReason, []string{"gamearch-review"}, []string{"src/main.c\x00#include <SDL2/SDL.h>\nint main(void) { SDL_Event e; while (SDL_PollEvent(&e)) {} SDL_RenderPresent(r); return 0; }\n", "src/save.c\x00int save_game(const char *path) { return 0; }\n"}},
+		{"a fixed-step or frame loop", []string{"gameloop-review", "hotpath-review"}, []string{"main.lua\x00function love.update(dt)\n  world:step(dt)\nend\n"}},
+		{windowLoop, []string{"gameloop-review"}, []string{sdl, draws}},
+		{windowLoop, []string{"gameloop-review"}, append(slices.Clone(glsl), "src/main.c\x00#include <GLFW/glfw3.h>\nint main(void) { glfwPollEvents(); return 0; }\n")},
+		{windowLoop, []string{"gameloop-review"}, []string{winitLoop}},
+		{windowLoop, []string{"gameloop-review"}, []string{"src/main.rs\x00use sdl2::event::Event;\nuse sdl2::render::WindowCanvas;\n"}},
+		{"a multiplayer transport or replication library", []string{"netcode-review"}, []string{"src/net.c\x00#include <enet/enet.h>\nENetHost *open(void) { return enet_host_create(&addr, 32, 2, 0, 0); }\n"}},
+		{socketReason, []string{"netcode-review"}, []string{"src/game.js\x00import Phaser from 'phaser';\nimport { io } from 'socket.io-client';\nconst game = new Phaser.Game(config);\n"}},
+		{socketReason, []string{"netcode-review"}, []string{"main.lua\x00local websocket = require('websocket')\nfunction love.update(dt)\nend\n"}},
+		{socketReason, []string{"netcode-review"}, []string{"project.godot", "net.gd\x00@rpc(\"any_peer\")\nfunc move(dir):\n\tpass\n"}},
+		{"skeletal animation or animation runtime code", []string{"animation-review"}, []string{"Source/Hero/HeroAnim.h\x00#pragma once\nclass UHeroAnim : public UAnimInstance {};\n"}},
+		{"skeletal animation or animation runtime code", []string{"animation-review"}, []string{"src/hero.cpp\x00#include <spine/spine.h>\nusing namespace spine;\n"}},
+		{"sprite or skeletal animation files", []string{"animation-review"}, []string{"art/hero.aseprite", "main.lua\x00function love.load()\nend\n"}},
+		{"sprite or skeletal animation files", []string{"animation-review"}, []string{"art/hero.aseprite", "art/slime.aseprite", "art/door.aseprite"}},
+		{"sprite or skeletal animation files", []string{"animation-review"}, []string{"assets/dragon_ske.json", "src/main.ts\x00export const x = 1;\n"}},
+		{"native art sources", []string{"assetpipe-review"}, []string{"art/hero.blend", "art/tree.blend", "art/rock.blend", "tools/pack.py\x00import json\n"}},
+		{"native art sources", []string{"assetpipe-review"}, []string{"art/hero.blend", "tools/export.py\x00import bpy\nbpy.ops.export_scene.gltf(filepath=out)\n"}},
+		{"native art sources", []string{"assetpipe-review"}, []string{"art/hero.blend", draws}},
+		{"an asset export script or import hook", []string{"assetpipe-review"}, []string{"tools/export.py\x00import bpy\nbpy.ops.export_scene.gltf(filepath=out)\n"}},
+		{"an asset export script or import hook", []string{"assetpipe-review"}, []string{"tools/sheets.sh\x00#!/bin/sh\naseprite -b art/hero.aseprite --sheet out/hero.png\n"}},
+		{"GPU texture files beside something that draws frames", []string{"gfxassets-review", "assetpipe-review"}, append(slices.Clone(glsl), "assets/sky.dds")},
+		{"GPU texture files beside something that draws frames", []string{"gfxassets-review", "assetpipe-review"}, []string{"assets/rock.ktx2", draws}},
+		{"texture creation or upload calls beside something that draws frames", []string{"gfxassets-review"}, []string{"src/texture.c\x00void upload(VkDevice d) { vkCreateImage(d, &info, NULL, &image); }\n", draws}},
+		{loaders, []string{"gfxassets-review", "assetpipe-review"}, []string{"src/load.c\x00#include \"stb_image.h\"\n", draws}},
+		{loaders, []string{"gfxassets-review", "assetpipe-review"}, append(slices.Clone(glsl), "src/model.cpp\x00#include \"tiny_gltf.h\"\n")},
+		{loaders, []string{"gfxassets-review", "assetpipe-review"}, []string{"project.godot", "src/import.cpp\x00#include \"ufbx.h\"\n"}},
+		{loaders, []string{"gfxassets-review", "assetpipe-review"}, []string{"src/main.rs\x00use bevy::prelude::*;\nuse gltf::Gltf;\n"}},
+		{loaders, []string{"gfxassets-review", "assetpipe-review"}, []string{"src/main.ts\x00import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';\n"}},
+		{loaders, []string{"gfxassets-review", "assetpipe-review"}, []string{"src/main.cpp\x00#include <vulkan/vulkan.h>\n#include <GLFW/glfw3.h>\n#include \"stb_image.h\"\n"}},
+		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"src/sum.c\x00#include <immintrin.h>\n__m256 zero(void) { return _mm256_setzero_ps(); }\n"}},
+		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"kernels/blur.ispc", "src/main.c\x00int main(void) { return 0; }\n"}},
+		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"src/simd/sum.rs\x00pub fn sum(v: &[f32]) -> f32 { v.iter().sum() }\n"}},
+		{hotWindow, []string{"hotpath-review"}, []string{sdl, draws}},
+		{hotWindow, []string{"hotpath-review"}, []string{winitLoop}},
+		{hotWindow, []string{"hotpath-review"}, []string{"src/main.c\x00#include <SDL2/SDL.h>\n#include <immintrin.h>\nint main(void) { return 0; }\n"}},
+		{hotWindow, []string{"hotpath-review"}, append(slices.Clone(glsl), "src/main.c\x00#include <GLFW/glfw3.h>\nint main(void) { glfwPollEvents(); return 0; }\n")},
+		{"an audio-callback library", []string{"hotpath-review"}, []string{"src/synth.cpp\x00#include <portaudio.h>\nint main() { return 0; }\n"}},
+		{"an audio-callback library", []string{"hotpath-review"}, []string{"src/Plugin.h\x00class Synth : public juce::AudioProcessor {};\n"}},
+		{build, []string{"buildspeed-review"}, append(numbered(30, "src/f%02d.cpp", "int f() { return 0; }\n"), "CMakeLists.txt\x00add_executable(app main.cpp)\n")},
+		{build, []string{"buildspeed-review"}, append(numbered(30, "src/m%02d.rs", "pub fn f() {}\n"), "Cargo.toml\x00[package]\nname = \"app\"\n")},
+		{build, []string{"buildspeed-review"}, append(numbered(200, "internal/p/f%03d.go", "package p\n"), "go.mod\x00module example.org/big\n")},
+		{build, []string{"buildspeed-review"}, append(numbered(30, "Sources/F%02d.m", "#import <Foundation/Foundation.h>\n"), "App.xcodeproj/project.pbxproj")},
+		{gate, []string{"cispeed-review"}, []string{".github/workflows/ci.yml", "main.go\x00package main\n", "main_test.go\x00package main\n"}},
+		{gate, []string{"cispeed-review"}, []string{"web/.husky/pre-push", "src/sum.js\x00export const sum = (a, b) => a + b;\n", "src/sum.test.js"}},
+		{"benchmarks", []string{"bench-review"}, []string{"bench/run.sh\x00#!/bin/sh\n", "src/lib.rs\x00pub fn parse() {}\n"}},
+		{"benchmarks", []string{"bench-review"}, []string{"tools/bench_parse.py\x00import time\n", "src/parse.py\x00def parse(): pass\n"}},
+		{"benchmarks", []string{"bench-review"}, []string{"parse_bench_test.go\x00package parse\n", "parse.go\x00package parse\n"}},
+		{"benchmarks", []string{"bench-review"}, []string{"asv.conf.json", "src/parse.py\x00def parse(): pass\n"}},
+		{"benchmarks", []string{"bench-review"}, []string{"load/smoke.js\x00import http from 'k6/http';\nexport default function () { http.get(url); }\n"}},
+		// A measurement is as often written as a test, so a test file's
+		// harness and timing queries count where its game code does not.
+		{"benchmarks", []string{"bench-review"}, []string{"tests/test_parse.py\x00def test_parse(benchmark):\n    benchmark(parse)\n", "src/parse.py\x00def parse(): pass\n"}},
+		{"GPU timestamp queries", []string{"gpubench-review"}, []string{"tests/frame_time_test.c\x00void mark(VkCommandBuffer c) { vkCmdWriteTimestamp(c, stage, pool, 0); }\n"}},
 	}
 	for _, c := range cases {
 		first, _, _ := strings.Cut(c.files[0], "\x00")
-		t.Run(c.review+" from "+first, func(t *testing.T) {
+		t.Run(c.reason+" from "+first, func(t *testing.T) {
 			got := map[string]string{}
 			for _, s := range reviews(t, tree(t, c.files...), gamePerfPool, prompt.Set{}) {
 				got[s.Name] = s.Reason
 			}
-			if !strings.Contains(got[c.review], c.reason) {
-				t.Fatalf("%s: reason %q, want it to name %q; picks: %v", c.review, got[c.review], c.reason, got)
+			for _, review := range c.reviews {
+				if !namesReason(got[review], c.reason) {
+					t.Errorf("%s: reason %q, want it to name %q; picks: %v", review, got[review], c.reason, got)
+				}
 			}
+		})
+	}
+}
+
+// Every file name and extension a rule looks for proposes its review on its
+// own, so no entry of a list is dead and a typo in one fails here.
+func TestFastSuggestKnowsEachFileItLooksFor(t *testing.T) {
+	draws := "src/draw.c\x00void draw(VkCommandBuffer c) { vkCmdDraw(c, 3, 1, 0, 0); }\n"
+	code := "src/main.py\x00import json\n"
+	type row struct {
+		review string
+		files  []string
+	}
+	var rows []row
+	for _, ext := range []string{".glsl", ".hlsl", ".hlsli", ".wgsl", ".metal", ".vert", ".tesc", ".tese", ".slang"} {
+		rows = append(rows, row{"gpuperf-review", numbered(3, "shaders/s%d"+ext, "")})
+	}
+	for _, root := range []string{"project.godot", "game.project", "Hero.uproject", "Plugins/Fx/Fx.uplugin", "game.yyp", "ProjectSettings/ProjectVersion.txt"} {
+		rows = append(rows, row{"gamearch-review", []string{root}})
+	}
+	for _, ext := range []string{".tscn", ".uasset", ".umap", ".unity"} {
+		rows = append(rows, row{"gamearch-review", numbered(3, "content/c%d"+ext, "")})
+	}
+	for _, ext := range []string{".gdshader", ".shader", ".usf", ".ush"} {
+		rows = append(rows, row{"gpuperf-review", []string{"project.godot", "shaders/water" + ext}})
+	}
+	for _, ext := range []string{".ktx", ".ktx2", ".dds", ".basis"} {
+		rows = append(rows, row{"gfxassets-review", []string{"assets/tex" + ext, draws}})
+	}
+	for _, ext := range []string{".blend", ".aseprite", ".kra", ".ldtk"} {
+		rows = append(rows, row{"assetpipe-review", append(numbered(3, "art/a%d"+ext, ""), code)})
+	}
+	for _, ext := range []string{".aseprite", ".spine"} {
+		rows = append(rows, row{"animation-review", numbered(3, "art/a%d"+ext, "")})
+	}
+	rows = append(rows, row{"simd-review", []string{"kernels/k.ispc", code}}, row{"simd-review", []string{"src/simd/k.py\x00import json\n"}})
+	c30 := numbered(30, "src/f%02d.c", "int f(void) { return 0; }\n")
+	for _, system := range [][]string{
+		{"Makefile"}, {"GNUmakefile"}, {"CMakeLists.txt"}, {"meson.build"}, {"build.ninja"}, {"build.zig"},
+		{"Cargo.toml"}, {"Package.swift"}, {"BUILD.bazel"}, {"MODULE.bazel"}, {"WORKSPACE.bazel"},
+		{"build.gradle"}, {"build.gradle.kts"}, {"pom.xml"}, {"build.sbt"}, {"go.mod"},
+		{"App.xcodeproj/project.pbxproj"}, {"BUILD", "WORKSPACE"}, {"app.vcxproj"}, {"App.sln"}, {"App.csproj"},
+	} {
+		rows = append(rows, row{"buildspeed-review", append(slices.Clone(c30), system...)})
+	}
+	for _, ext := range []string{".c", ".cc", ".cpp", ".cxx", ".rs", ".zig", ".swift", ".mm", ".java", ".kt", ".scala", ".cs"} {
+		rows = append(rows, row{"buildspeed-review", append(numbered(30, "src/f%02d"+ext, ""), "CMakeLists.txt")})
+	}
+	for _, gate := range []string{
+		".github/workflows/ci.yml", ".gitlab-ci.yml", ".drone.yml", "Jenkinsfile", ".travis.yml",
+		"azure-pipelines.yml", "bitbucket-pipelines.yml", ".cirrus.yml", "appveyor.yml", ".appveyor.yml",
+		".woodpecker.yml", ".woodpecker/test.yml", ".forgejo/workflows/ci.yml", ".gitea/workflows/ci.yml",
+		".circleci/config.yml", ".buildkite/pipeline.yml", ".pre-commit-config.yaml", "lefthook.yml",
+		".lefthook.yml", "lefthook.yaml", ".husky/pre-commit", ".githooks/pre-commit", "scripts/pre-push",
+	} {
+		rows = append(rows, row{"cispeed-review", []string{gate, "a.py\x00x = 1\n", "tests/test_a.py\x00import a\n"}})
+	}
+	for _, bench := range []string{
+		"bench/a.txt", "benches/a.txt", "benchmark/a.txt", "benchmarks/a.txt", "asv.conf.json", "locustfile.py",
+		"bench_test.go", "parse_bench_test.go", "parse_benchmark_test.go", "parse_bench.rs", "parse_benchmark.py",
+		"parse.bench.ts", "parse.bench.js", "bench_parse.py",
+	} {
+		rows = append(rows, row{"bench-review", []string{bench, code}})
+	}
+	for _, r := range rows {
+		first, _, _ := strings.Cut(r.files[len(r.files)-1], "\x00")
+		if len(r.files) > 1 && r.review != "buildspeed-review" {
+			first, _, _ = strings.Cut(r.files[0], "\x00")
+		}
+		t.Run(r.review+" from "+first, func(t *testing.T) {
+			for _, s := range reviews(t, tree(t, r.files...), gamePerfPool, prompt.Set{}) {
+				if s.Name == r.review {
+					return
+				}
+			}
+			t.Errorf("%v did not propose %s", r.files, r.review)
 		})
 	}
 }
@@ -330,7 +485,7 @@ func TestFastSuggestEngineProjectLeavesTheFrameToTheEngine(t *testing.T) {
 	for _, s := range reviews(t, tree(t, "project.godot", "scenes/main.tscn", "shaders/water.gdshader"), gamePerfPool, prompt.Set{}) {
 		shaded[s.Name] = s.Reason
 	}
-	if !strings.Contains(shaded["gpuperf-review"], "shader sources in a game engine project") {
+	if !namesReason(shaded["gpuperf-review"], "engine shader sources beside a game engine project or engine code") {
 		t.Errorf("an engine project's own shader: gpuperf-review reason %q", shaded["gpuperf-review"])
 	}
 }
@@ -447,6 +602,81 @@ func TestFastSuggestKeepsSpecialtyReviewsOffOrdinaryTrees(t *testing.T) {
 			"fpga/build.py\x00sv_target = 'top.sv'\nsv_targets = [sv_target]\n",
 			"README.md",
 		}},
+		{"a Go asset CLI with a .uasset in testdata", []string{
+			"go.mod\x00module example.org/uasset\n",
+			"main.go\x00package main\nimport \"os\"\nfunc main() { os.Exit(0) }\n",
+			"testdata/sample.uasset", "testdata/Hero.cs\x00using UnityEngine;\npublic class Hero : MonoBehaviour {}\n", "README.md",
+		}},
+		{"a GDScript linter with engine fixtures", []string{
+			"pyproject.toml\x00[project]\nname = 'gdlint'\nversion = '1.0'\n",
+			"gdlint/main.py\x00import sys\ndef main():\n    return sys.argv\n",
+			"tests/fixtures/project.godot", "tests/fixtures/main.tscn",
+			"tests/fixtures/player.gd\x00extends CharacterBody2D\nfunc _physics_process(delta):\n\tmove_and_slide()\n",
+			"tests/formatter/input.gd\x00func _ready():\n\tvar peer = ENetMultiplayerPeer.new()\n",
+			"tests/test_lint.py\x00import pytest\n",
+		}},
+		{"a TypeScript SDK with a Unity example", []string{
+			"package.json\x00{\"name\":\"sdk\",\"version\":\"1.0.0\"}",
+			"src/index.ts\x00export const version = '1';\n",
+			"examples/unity/ProjectSettings/ProjectVersion.txt", "examples/unity/Assets/Main.unity",
+			"examples/unity/Assets/Player.cs\x00using UnityEngine;\npublic class Player : MonoBehaviour {}\n",
+		}},
+		{"a Go module with one stray scene file", []string{
+			"go.mod\x00module example.org/tool\n", "main.go\x00package main\nfunc main() {}\n", "docs/demo.tscn", "README.md",
+		}},
+		{"a C program with a bundled Godot demo", []string{
+			"Makefile\x00all:\n\tcc -o tool main.c\n", "main.c\x00int main(void) { return 0; }\n",
+			"external/godot-demo/project.godot", "external/godot-demo/main.tscn",
+		}},
+		{"a Rust EPUB tool with a Spine type", []string{
+			"Cargo.toml\x00[package]\nname = \"epub\"\n",
+			"src/spine.rs\x00pub struct Spine { items: Vec<String> }\nimpl Spine { pub fn new() -> Spine { Spine { items: vec![] } } }\n",
+			"src/book.rs\x00use crate::spine::Spine;\npub fn open() -> Spine { Spine::new() }\n",
+			"src/binding.cpp\x00void Spine::add(Page p) { pages.push_back(p); }\n",
+		}},
+		{"a Java service serializing with Kryo", []string{
+			"pom.xml",
+			"src/main/java/org/example/Codec.java\x00package org.example;\nimport com.esotericsoftware.kryo.Kryo;\nclass Codec { Kryo kryo = new Kryo(); }\n",
+		}},
+		{"a chat web app on socket.io", []string{
+			"package.json\x00{\"dependencies\":{\"socket.io\":\"4.7.0\",\"express\":\"4.0.0\"}}",
+			"server.js\x00const express = require('express');\nconst io = require('socket.io')(server);\nio.on('connection', (s) => s.emit('hello'));\n",
+			"client.js\x00import { io } from 'socket.io-client';\nconst ws = new WebSocket(url);\nconst socket = io();\n",
+			"index.html",
+		}},
+		{"a Python microservice with nameko RPCs", []string{
+			"service.py\x00from nameko.rpc import rpc\nclass Orders:\n    name = 'orders'\n    @rpc\n    def get(self, order_id):\n        return order_id\n",
+		}},
+		{"a C library with a BUILD notes file", append(numbered(30, "src/f%02d.c", "int f(void) { return 0; }\n"),
+			"BUILD\x00Run ./configure, then make.\n", "configure\x00#!/bin/sh\n")},
+		{"a reinforcement-learning environment that renders with pygame", []string{
+			"requirements.txt\x00gymnasium\npygame\n",
+			"envs/grid.py\x00import pygame\nimport gymnasium as gym\nclass Grid(gym.Env):\n    def render(self):\n        if self.window is None:\n            self.window = pygame.display.set_mode((512, 512))\n            self.clock = pygame.time.Clock()\n        pygame.display.flip()\n        self.clock.tick(4)\n",
+			"train.py\x00import torch\n",
+		}},
+		{"a documentation site with .frag partials", []string{
+			"docs/partials/header.frag", "docs/partials/footer.frag", "docs/partials/nav.frag",
+			"build.py\x00import pathlib\n", "docs/index.md",
+		}},
+		{"a MATLAB toolbox with a mex Makefile", append(numbered(30, "toolbox/f%02d.m", "function y = f(x)\ny = x;\nend\n"),
+			"Makefile\x00mex:\n\tmex src/fast.c\n")},
+		{"a Vulkan compute library", []string{
+			"CMakeLists.txt\x00project(nn)\n",
+			"src/vkmat.cpp\x00#include <vulkan/vulkan.h>\nint create(VkDevice d) { return vkCreateImage(d, &info, 0, &image); }\n",
+			"src/net.cpp\x00int run() { return 0; }\n",
+		}},
+		{"a chemistry tool with basis-set files", []string{
+			"basis/sto-3g.basis", "basis/6-31g.basis", "basis/cc-pvdz.basis", "run.py\x00import numpy\n",
+		}},
+		{"a web app with one Aseprite logo", []string{
+			"package.json\x00{}", "src/index.ts\x00export const x = 1;\n", "design/logo.aseprite", "public/index.html",
+		}},
+		{"a Go module of 199 files", append(numbered(199, "internal/p/f%03d.go", "package p\n"), "go.mod\x00module example.org/mid\n")},
+		{"thirty C++ files with no build system", numbered(30, "src/f%02d.cpp", "int f() { return 0; }\n")},
+		{"a 29-file CMake program", append(numbered(29, "src/f%02d.c", "int f(void) { return 0; }\n"), "CMakeLists.txt\x00project(a)\n")},
+		{"a plant-growth model with a rootMotion variable", []string{
+			"CMakeLists.txt\x00project(roots)\n", "src/tree.cpp\x00double rootMotion = 0; // root motion through the soil\n",
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -465,6 +695,483 @@ func TestFastSuggestKeepsSpecialtyReviewsOffOrdinaryTrees(t *testing.T) {
 				t.Errorf("%s proposed %v, want code-review at least", c.name, got)
 			}
 		})
+	}
+}
+
+// Each guard a game or performance rule carries (a threshold, a second piece
+// of evidence, a test path left out) has a tree that holds the rest of the
+// rule's evidence and not the guard's, so removing the guard proposes a review
+// here. Where the tree's other evidence proposes something, that review is the
+// control that an empty proposal does not pass.
+func TestFastSuggestGuardsHoldTheirSecondEvidence(t *testing.T) {
+	cases := []struct {
+		name            string
+		files           []string
+		absent, present []string
+	}{
+		{"CI with no test suite", []string{".github/workflows/ci.yml", "main.tf", "src/a.py\x00x = 1\n"},
+			[]string{"cispeed-review"}, []string{"code-review"}},
+		{"a pre-commit hook with no test suite", []string{".pre-commit-config.yaml", "src/a.py\x00x = 1\n"},
+			[]string{"cispeed-review"}, []string{"code-review"}},
+		{"a Python program with a window and OpenGL draws", []string{"main.py\x00import sdl2\nfrom OpenGL.GL import *\nwhile sdl2.SDL_PollEvent(event):\n    glDrawArrays(GL_TRIANGLES, 0, 3)\n"},
+			[]string{"hotpath-review"}, []string{"render-review", "gameloop-review"}},
+		{"an SDL 2D image viewer", []string{"CMakeLists.txt\x00project(view)\n", "main.c\x00#include <SDL2/SDL.h>\nint main(void) { SDL_Event e; while (SDL_PollEvent(&e)) {} SDL_RenderPresent(r); return 0; }\n"},
+			[]string{"hotpath-review", "gpuperf-review"}, []string{"gameloop-review", "render-review"}},
+		{"an SDL tool with a benchmark directory", []string{"CMakeLists.txt\x00project(t)\n", "main.c\x00#include <SDL2/SDL.h>\nint main(void) { SDL_Event e; while (SDL_PollEvent(&e)) {} return 0; }\n", "bench/run.sh\x00#!/bin/sh\n"},
+			[]string{"hotpath-review", "gameloop-review"}, []string{"bench-review"}},
+		{"one WGSL file in a forty-file tree", append(numbered(39, "src/f%02d.ts", "export const x = 1;\n"), "src/blur.wgsl"),
+			[]string{"gpuperf-review", "render-review"}, []string{"code-review"}},
+		{"an engine shader with no engine", []string{"materials/water.shader", "src/main.c\x00int main(void) { return 0; }\n"},
+			[]string{"gpuperf-review"}, []string{"code-review"}},
+		{"Unity's version file outside ProjectSettings", []string{"ProjectVersion.txt", "tool.py\x00import json\n"},
+			[]string{"gamearch-review", "gameloop-review", "animation-review", "assetpipe-review", "render-review"}, []string{"code-review"}},
+		{"two scene files", []string{"scenes/a.tscn", "scenes/b.tscn", "tool.py\x00import json\n"},
+			[]string{"gamearch-review", "gameloop-review", "animation-review", "assetpipe-review", "render-review"}, []string{"code-review"}},
+		{"an engine project in a samples directory", []string{"samples/UnitySample/ProjectSettings/ProjectVersion.txt", "tool.py\x00import json\n"},
+			[]string{"gamearch-review", "gameloop-review", "animation-review", "assetpipe-review", "render-review"}, []string{"code-review"}},
+		{"an engine project in a demo directory", []string{"demo/project.godot", "tool.py\x00import json\n"},
+			[]string{"gamearch-review", "gameloop-review", "animation-review", "assetpipe-review", "render-review"}, []string{"code-review"}},
+		{"an engine project in a test directory", []string{"tests/project.godot", "tool.py\x00import json\n"},
+			[]string{"gamearch-review", "gameloop-review", "animation-review", "assetpipe-review", "render-review"}, []string{"code-review"}},
+		{"art sources with no code", []string{"art/hero.blend", "art/tree.blend", "art/rock.blend", "README.md"},
+			[]string{"assetpipe-review"}, []string{"doc-review"}},
+		{"drawing code with no benchmark suite", []string{"src/present.c\x00void present(VkQueue q) { vkQueuePresentKHR(q, &info); }\n"},
+			[]string{"gpubench-review"}, []string{"render-review"}},
+		{"a frame loop with sockets but no game code", []string{"src/sim.c\x00#include <SDL2/SDL.h>\nint main(void) { SDL_Event e; while (SDL_PollEvent(&e)) {} sendto(fd, b, n, 0, &to, sizeof to); return 0; }\n"},
+			[]string{"netcode-review"}, []string{"code-review"}},
+		{"pygame input with no pygame window", []string{"bot.py\x00import pygame\nkeys = pygame.key.get_pressed()\n"},
+			[]string{"gamearch-review", "gameloop-review"}, []string{"code-review"}},
+		{"a GPU texture with no drawing code", []string{"assets/rock.ktx2", "assets/sand.ktx2", "assets/moss.ktx2", "tool.py\x00import json\n"},
+			[]string{"gfxassets-review", "assetpipe-review"}, []string{"code-review"}},
+		{"game engine code with nothing to load", []string{"Assets/Scripts/Player.cs\x00using UnityEngine;\npublic class Player : MonoBehaviour {}\n"},
+			[]string{"assetpipe-review", "animation-review"}, []string{"gamearch-review"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := map[string]string{}
+			pool := append(slices.Clone(gamePerfPool), "doc-review")
+			for _, s := range reviews(t, tree(t, c.files...), pool, prompt.Set{}) {
+				got[s.Name] = s.Reason
+			}
+			for _, no := range c.absent {
+				if got[no] != "" {
+					t.Errorf("%s proposed %s: %s", c.name, no, got[no])
+				}
+			}
+			for _, want := range c.present {
+				if got[want] == "" {
+					t.Errorf("%s did not propose %s; picks: %v", c.name, want, got)
+				}
+			}
+		})
+	}
+}
+
+// ruleStrength is what the rule with this reason makes of a set of signals.
+func ruleStrength(t *testing.T, reason string, s signals) float64 {
+	t.Helper()
+	for _, r := range fastRules {
+		if r.reason == reason {
+			return r.when(s)
+		}
+	}
+	t.Fatalf("no rule %q", reason)
+	return 0
+}
+
+// A large build that nobody has edited inside the churn window is worth less
+// than one that is being edited, and the build size counts the language that
+// reached it: thirty C++ files, or two hundred Go files.
+func TestFastSuggestWeighsABuildByItsChurn(t *testing.T) {
+	const reason = "a large compiled source tree with a build system"
+	for _, c := range []struct {
+		name string
+		ext  map[string]int
+		hot  map[string]int
+		want float64
+	}{
+		{"live C++", map[string]int{".cpp": 30}, map[string]int{".cpp": 1}, churnBonus},
+		{"dormant C++", map[string]int{".cpp": 30}, map[string]int{".md": 1}, churnDormant},
+		{"live Go", map[string]int{".go": 200}, map[string]int{".go": 1}, churnBonus},
+		{"dormant Go beside live C++ it does not count", map[string]int{".go": 200, ".cpp": 3}, map[string]int{".cpp": 1}, churnDormant},
+	} {
+		s := signals{ext: c.ext, name: map[string]bool{"cmakelists.txt": true}, path: map[string]bool{}, mark: map[string]int{}, churn: true, hot: c.hot}
+		if got := ruleStrength(t, reason, s); got != c.want {
+			t.Errorf("%s: strength %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// gamePerfKinds are the mark kinds the game, graphics and machine-level
+// performance rules read. Every needle of these kinds is held by a line of
+// real code in TestGamePerfNeedlesMatchRealCode.
+var gamePerfKinds = map[string]bool{
+	"gpuapi": true, "gpuheader": true, "drawlib": true, "gputiming": true, "gputexture": true,
+	"assetload": true, "assetimport": true, "simd": true, "window": true, "audiocallback": true,
+	"gameengine": true, "gamesave": true, "gameloop": true, "pygame": true, "pygameplay": true,
+	"netgame": true, "gamesocket": true, "skeletal": true, "benchmark": true,
+}
+
+// Every game and performance needle matches a line of the code it is meant to
+// find, spelled the way that code spells it. A needle no line matches is dead
+// (a typo, or a spelling real code does not use) and fails here, and every line
+// records its kind through the whole table, boundaries included.
+func TestGamePerfNeedlesMatchRealCode(t *testing.T) {
+	lines := []struct{ kind, line string }{
+		{"gpuapi", "vkCmdDrawIndexed(cmd, count, 1, 0, 0, 0);"},
+		{"gpuapi", "vkCmdBeginRenderPass(cmd, &info, VK_SUBPASS_CONTENTS_INLINE);"},
+		{"gpuapi", "vkQueuePresentKHR(queue, &present);"},
+		{"gpuapi", "vkCreateSwapchainKHR(device, &info, NULL, &swapchain);"},
+		{"gpuapi", "ComPtr<IDXGISwapChain3> swapChain;"},
+		{"gpuapi", "ComPtr<ID3D12GraphicsCommandList> commandList;"},
+		{"gpuapi", "ComPtr<ID3D11DeviceContext> context;"},
+		{"gpuapi", "id<MTLRenderCommandEncoder> encoder = [buffer renderCommandEncoderWithDescriptor:pass];"},
+		{"gpuapi", "MTLRenderPassDescriptor *pass = view.currentRenderPassDescriptor;"},
+		{"gpuapi", "CAMetalLayer *layer = [CAMetalLayer layer];"},
+		{"gpuapi", "class Renderer: NSObject, MTKViewDelegate {"},
+		{"gpuapi", "SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &target, 1, NULL);"},
+		{"gpuapi", "SDL_AcquireGPUSwapchainTexture(cmd, window, &texture, NULL, NULL);"},
+		{"gpuapi", "function record(pass: GPURenderPassEncoder) { pass.draw(3); }"},
+		{"gpuapi", "const context = canvas.getContext('webgpu') as GPUCanvasContext;"},
+		{"gpuapi", "const context = canvas.getContext(\"webgpu\");"},
+		{"gpuapi", "const format = navigator.gpu.getPreferredCanvasFormat();"},
+		{"gpuapi", "let surface: wgpu::Surface = instance.create_surface(&window)?;"},
+		{"gpuapi", "bgfx::submit(0, program);"},
+		{"gpuapi", "sg_begin_pass(&(sg_pass){ .swapchain = sglue_swapchain() });"},
+		{"gpuapi", "GLuint vs = glCreateShader(GL_VERTEX_SHADER);"},
+		{"gpuapi", "const shader = gl.createShader(gl.VERTEX_SHADER);"},
+		{"gpuapi", "glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);"},
+		{"gpuapi", "const char *fs = \"void main() { color = vec4(gl_FragCoord.xy / size, 0, 1); }\";"},
+		{"gpuapi", "static const char *ps = \"float4 main(float4 p : SV_Position) : SV_Target { return 1; }\";"},
+		{"gpuapi", "#include <glad/glad.h>"},
+		{"gpuapi", "#include <glad/gl.h>"},
+		{"gpuapi", "#include <GL/glew.h>"},
+		{"gpuapi", "#include <GL/gl.h>"},
+		{"gpuapi", "#include <OpenGL/gl3.h>"},
+		{"gpuapi", "#include <GLES2/gl2.h>"},
+		{"gpuapi", "#include <GLES3/gl3.h>"},
+		{"gpuapi", "import MetalKit"},
+		{"gpuapi", "#import <MetalKit/MetalKit.h>"},
+		{"gpuapi", "import static org.lwjgl.opengl.GL11.*;"},
+		{"gpuapi", "glDrawArrays(GL_TRIANGLES, 0, 3);"},
+		{"gpuapi", "glDrawElementsInstanced(GL_TRIANGLES, n, GL_UNSIGNED_INT, 0, count);"},
+		{"gpuapi", "const pass = encoder.beginRenderPass(descriptor);"},
+		{"gpuapi", "D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd, &sc, &dev, nullptr, &ctx);"},
+		{"gpuapi", "DXGI_SWAP_CHAIN_DESC1 desc = {};"},
+		{"gpuapi", "D3D11_INPUT_ELEMENT_DESC layout[] = {"},
+		{"gpuapi", "D3D12_GRAPHICS_PIPELINE_STATE_DESC pso = {};"},
+		{"gpuheader", "#include <vulkan/vulkan.h>"},
+		{"gpuheader", "#include <vulkan/vulkan.hpp>"},
+		{"gpuheader", "#include <d3d11.h>"},
+		{"gpuheader", "#include <d3d12.h>"},
+		{"gpuheader", "import static org.lwjgl.vulkan.VK10.*;"},
+		{"gpuheader", "use ash::vk;"},
+		{"drawlib", "SDL_RenderPresent(renderer);"},
+		{"drawlib", "SDL_Renderer *renderer = SDL_CreateRenderer(window, NULL);"},
+		{"drawlib", "use sdl2::render::{Canvas, Texture};"},
+		{"drawlib", "use sdl3::render::Canvas;"},
+		{"drawlib", "sf::RenderWindow window(sf::VideoMode({800, 600}), \"game\");"},
+		{"drawlib", "const renderer = new THREE.WebGLRenderer({ antialias: true });"},
+		{"drawlib", "const renderer = new WebGLRenderer({ canvas });"},
+		{"drawlib", "import { WebGPURenderer } from 'three/webgpu';"},
+		{"drawlib", "import { OrbitControls } from 'three/addons/controls/OrbitControls.js';"},
+		{"drawlib", "import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';"},
+		{"drawlib", "import { Application, Sprite } from 'pixi.js';"},
+		{"drawlib", "import { Engine, Scene } from '@babylonjs/core';"},
+		{"drawlib", "const engine = new BABYLON.Engine(canvas, true);"},
+		{"gputiming", "vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, 0);"},
+		{"gputiming", "info.queryType = VK_QUERY_TYPE_TIMESTAMP;"},
+		{"gputiming", "info.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS;"},
+		{"gputiming", "extensions.push_back(VK_KHR_PERFORMANCE_QUERY_EXTENSION_NAME);"},
+		{"gputiming", "vkAcquireProfilingLockKHR(device, &info);"},
+		{"gputiming", "list->EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);"},
+		{"gputiming", "glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);"},
+		{"gputiming", "glQueryCounter(query, GL_TIMESTAMP);"},
+		{"gputiming", "id<MTLCounterSampleBuffer> samples;"},
+		{"gputiming", "encoder.resolveQuerySet(querySet, 0, 2, buffer, 0);"},
+		{"gputiming", "cudaEventElapsedTime(&ms, start, stop);"},
+		{"gputiming", "hipEventElapsedTime(&ms, start, stop);"},
+		{"gputiming", "cuEventElapsedTime(&ms, start, stop);"},
+		{"gputiming", "encoder.resolve_query_set(&queries, 0..2, &buffer, 0);"},
+		{"gputiming", "required_features: wgpu::Features::TIMESTAMP_QUERY,"},
+		{"gputiming", "glBeginQuery(GL_TIME_ELAPSED, query);"},
+		{"gputiming", "desc.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;"},
+		{"gputiming", "let gpuTime = buffer.gpuEndTime - buffer.gpuStartTime"},
+		{"gputiming", "start = torch.cuda.Event(enable_timing=True)"},
+		{"gputexture", "vkCreateImage(device, &info, NULL, &image);"},
+		{"gputexture", "info.format = VK_FORMAT_BC7_UNORM_BLOCK;"},
+		{"gputexture", "desc.Format = DXGI_FORMAT_BC7_UNORM;"},
+		{"gputexture", "desc.pixelFormat = MTLPixelFormatBC7_RGBAUnorm;"},
+		{"gputexture", "glCompressedTexImage2D(GL_TEXTURE_2D, 0, fmt, w, h, 0, size, data);"},
+		{"gputexture", "SDL_GPUTexture *tex = SDL_CreateGPUTexture(device, &info);"},
+		{"gputexture", "ktxTexture2_CreateFromNamedFile(path, KTX_TEXTURE_CREATE_NO_FLAGS, &texture);"},
+		{"assetload", "#include \"stb_image.h\""},
+		{"assetload", "#include \"stb_truetype.h\""},
+		{"assetload", "#include <ft2build.h>"},
+		{"assetload", "#include \"cgltf.h\""},
+		{"assetload", "tinygltf::Model model;"},
+		{"assetload", "#include <assimp/Importer.hpp>"},
+		{"assetload", "#include \"tiny_gltf.h\""},
+		{"assetload", "use gltf::Gltf;"},
+		{"assetload", "#include <fbxsdk.h>"},
+		{"assetload", "#include \"ufbx.h\""},
+		{"assetload", "#include <meshoptimizer.h>"},
+		{"assetload", "const loader = new GLTFLoader();"},
+		{"assetimport", "bpy.ops.export_scene.gltf(filepath=out)"},
+		{"assetimport", "bpy.ops.export_mesh.stl(filepath=out)"},
+		{"assetimport", "bpy.ops.wm.obj_export(filepath=out)"},
+		{"assetimport", "bpy.ops.wm.usd_export(filepath=out)"},
+		{"assetimport", "bpy.ops.wm.alembic_export(filepath=out)"},
+		{"assetimport", "bpy.ops.wm.stl_export(filepath=out)"},
+		{"assetimport", "bpy.ops.wm.ply_export(filepath=out)"},
+		{"assetimport", "class TextureImport : AssetPostprocessor {"},
+		{"assetimport", "public class LevelImporter : ScriptedImporter {"},
+		{"assetimport", "extends EditorImportPlugin"},
+		{"assetimport", "class UMeshFactory : public UFactory"},
+		{"assetimport", "aseprite -b hero.aseprite --sheet hero.png --data hero.json"},
+		{"assetimport", "TexturePacker --format json --data atlas.json sprites/"},
+		{"assetimport", "npx gltf-transform optimize in.glb out.glb"},
+		{"assetimport", "gltfpack -i scene.gltf -o scene.glb -cc"},
+		{"assetimport", "toktx --t2 --encode uastc out.ktx2 in.png"},
+		{"assetimport", "basisu -ktx2 -uastc albedo.png"},
+		{"simd", "#include <immintrin.h>"},
+		{"simd", "#include <xmmintrin.h>"},
+		{"simd", "#include <emmintrin.h>"},
+		{"simd", "#include <arm_neon.h>"},
+		{"simd", "#include <arm_sve.h>"},
+		{"simd", "#include <wasm_simd128.h>"},
+		{"simd", "__m256 sum = _mm256_setzero_ps();"},
+		{"simd", "__m512i v = _mm512_loadu_si512(p);"},
+		{"simd", "float32x4_t v = vld1q_f32(p);"},
+		{"simd", "const V = @Vector(8, f32);"},
+		{"simd", "return @reduce(.Add, v);"},
+		{"simd", "const simd = std.simd;"},
+		{"simd", "std::simd<float> v;"},
+		{"simd", "std::experimental::simd<float> v;"},
+		{"simd", "use core::arch::x86_64::*;"},
+		{"simd", "use std::arch::x86_64::_mm256_add_ps;"},
+		{"simd", "use core::arch::aarch64::*;"},
+		{"simd", "use std::arch::aarch64::vaddq_f32;"},
+		{"simd", "use core::arch::wasm32::*;"},
+		{"simd", "use std::arch::wasm32::f32x4_add;"},
+		{"simd", "#![feature(portable_simd)]"},
+		{"simd", "using System.Runtime.Intrinsics;"},
+		{"simd", "Vector128<float> v = Vector128.Create(1f);"},
+		{"simd", "Vector256<int> v;"},
+		{"simd", "if (__builtin_cpu_supports(\"avx2\")) {"},
+		{"simd", "if is_x86_feature_detected!(\"avx2\") {"},
+		{"simd", "#pragma omp simd reduction(+:sum)"},
+		{"simd", "#include <x86intrin.h>"},
+		{"simd", "#include <smmintrin.h>"},
+		{"simd", "#include <tmmintrin.h>"},
+		{"simd", "#include <pmmintrin.h>"},
+		{"simd", "#include <nmmintrin.h>"},
+		{"simd", "#include <wmmintrin.h>"},
+		{"simd", "__m128 a = _mm_load_ps(p);"},
+		{"simd", "#include \"hwy/highway.h\""},
+		{"simd", "#include <xsimd/xsimd.hpp>"},
+		{"simd", "#include <simde/x86/avx2.h>"},
+		{"simd", "#include <simde/arm/neon.h>"},
+		{"simd", "if cpu.X86.HasAVX2 {"},
+		{"simd", "if cpu.ARM64.HasASIMD {"},
+		{"simd", "\tVMOVDQU (SI), Y0"},
+		{"simd", "\tVPSHUFB Y1, Y0, Y0"},
+		{"simd", "if std::arch::is_aarch64_feature_detected!(\"neon\") {"},
+		{"simd", "import jdk.incubator.vector.FloatVector;"},
+		{"simd", "use wide::f32x8;"},
+		{"window", "#include <GLFW/glfw3.h>"},
+		{"window", "#include <SDL3/SDL.h>"},
+		{"window", "#include <SDL2/SDL.h>"},
+		{"window", "#include \"SDL.h\""},
+		{"window", "use winit::event_loop::EventLoop;"},
+		{"window", "glfwPollEvents();"},
+		{"window", "while (SDL_PollEvent(&event)) {"},
+		{"window", "SDL_GL_SwapWindow(window);"},
+		{"window", "#include <SFML/Graphics.hpp>"},
+		{"window", "#include <SFML/Window.hpp>"},
+		{"window", "#include <allegro5/allegro.h>"},
+		{"window", "use sdl2::event::Event;"},
+		{"window", "use sdl3::event::Event;"},
+		{"window", "import static org.lwjgl.glfw.GLFW.*;"},
+		{"window", "\"github.com/go-gl/glfw/v3.3/glfw\""},
+		{"window", "SDL_AppResult SDL_AppIterate(void *appstate) {"},
+		{"window", "glfwSwapBuffers(window);"},
+		{"audiocallback", "#include <portaudio.h>"},
+		{"audiocallback", "class Synth : public juce::AudioProcessor {"},
+		{"audiocallback", "#include \"miniaudio.h\""},
+		{"audiocallback", "#include <jack/jack.h>"},
+		{"audiocallback", "#include \"RtAudio.h\""},
+		{"audiocallback", "use cpal::traits::{DeviceTrait, HostTrait};"},
+		{"audiocallback", "class Noise extends AudioWorkletProcessor {"},
+		{"audiocallback", "#include <clap/clap.h>"},
+		{"audiocallback", "use nih_plug::prelude::*;"},
+		{"audiocallback", "dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);"},
+		{"audiocallback", "AudioUnitRender(unit, flags, timestamp, 1, frames, list);"},
+		{"audiocallback", "AAudioStreamBuilder_setDataCallback(builder, callback, user);"},
+		{"audiocallback", "#include <oboe/Oboe.h>"},
+		{"gameengine", "public class Player : MonoBehaviour {"},
+		{"gameengine", "using UnityEngine;"},
+		{"gameengine", "public class Item : ScriptableObject {"},
+		{"gameengine", "DontDestroyOnLoad(gameObject);"},
+		{"gameengine", "PlayerPrefs.SetInt(\"level\", 2);"},
+		{"gameengine", "using Godot;"},
+		{"gameengine", "UCLASS()"},
+		{"gameengine", "class UMyGameInstance : public UGameInstance"},
+		{"gameengine", "class AMyGameMode : public AGameModeBase"},
+		{"gameengine", "class UMySave : public USaveGame"},
+		{"gameengine", "function love.load()"},
+		{"gameengine", "import com.badlogic.gdx.ApplicationAdapter;"},
+		{"gameengine", "\"github.com/hajimehoshi/ebiten/v2\""},
+		{"gameengine", "import 'package:flame/game.dart';"},
+		{"gameengine", "use macroquad::prelude::*;"},
+		{"gameengine", "use ggez::{Context, GameResult};"},
+		{"gameengine", "using Microsoft.Xna.Framework;"},
+		{"gameengine", "using MonoGame.Extended;"},
+		{"gameengine", "use bevy::prelude::*;"},
+		{"gameengine", "#include \"raylib.h\""},
+		{"gameengine", "const game = new Phaser.Game(config);"},
+		{"gameengine", "class Main extends Phaser.Scene {"},
+		{"gameengine", "#include \"cocos2d.h\""},
+		{"gameengine", "rl \"github.com/gen2brain/raylib-go/raylib\""},
+		{"gameengine", "use raylib::prelude::*;"},
+		{"gameengine", "import pyray as pr"},
+		{"gameengine", "import com.jme3.app.SimpleApplication;"},
+		{"gameengine", "import SpriteKit"},
+		{"gamesave", "void SaveGame(int slot)"},
+		{"gamesave", "LoadGame(slot);"},
+		{"gamesave", "def save_game(slot):"},
+		{"gamesave", "def load_game(slot):"},
+		{"gameloop", "void FixedUpdate() {"},
+		{"gameloop", "func _physics_process(delta):"},
+		{"gameloop", "public override void _PhysicsProcess(double delta)"},
+		{"gameloop", "Engine.physics_ticks_per_second = 120"},
+		{"gameloop", "Engine.max_physics_steps_per_frame = 8"},
+		{"gameloop", "float step = Time.fixedDeltaTime;"},
+		{"gameloop", "var dt = get_process_delta_time()"},
+		{"gameloop", "float dt = Gdx.graphics.getDeltaTime();"},
+		{"gameloop", "function love.update(dt)"},
+		{"gameloop", "fn step(time: Res<Time<Fixed>>) {"},
+		{"pygame", "clock = pygame.time.Clock()"},
+		{"pygame", "screen = pygame.display.set_mode((640, 480))"},
+		{"pygame", "pygame.display.flip()"},
+		{"pygameplay", "if event.type == pygame.KEYDOWN:"},
+		{"pygameplay", "keys = pygame.key.get_pressed()"},
+		{"pygameplay", "class Player(pygame.sprite.Sprite):"},
+		{"pygameplay", "if pygame.mouse.get_pressed()[0]:"},
+		{"netgame", "ENetHost *host = enet_host_create(&addr, 32, 2, 0, 0);"},
+		{"netgame", "enet_peer_send(peer, 0, packet);"},
+		{"netgame", "ISteamNetworkingSockets *sockets = SteamNetworkingSockets();"},
+		{"netgame", "#include \"yojimbo.h\""},
+		{"netgame", "netcode_client_create(address, &config, time);"},
+		{"netgame", "#include \"RakNetTypes.h\""},
+		{"netgame", "#include \"slikenet/peerinterface.h\""},
+		{"netgame", "using LiteNetLib;"},
+		{"netgame", "using Lidgren.Network;"},
+		{"netgame", "using Riptide;"},
+		{"netgame", "use renet::{RenetClient, RenetServer};"},
+		{"netgame", "use bevy_replicon::prelude::*;"},
+		{"netgame", "use lightyear::prelude::*;"},
+		{"netgame", "use naia_client::Client;"},
+		{"netgame", "import { Client } from 'colyseus.js';"},
+		{"netgame", "import { Client } from '@heroiclabs/nakama-js';"},
+		{"netgame", "#include \"ggponet.h\""},
+		{"netgame", "use ggrs::{P2PSession, SessionBuilder};"},
+		{"netgame", "use backroll::*;"},
+		{"netgame", "DOREPLIFETIME(AHero, Health);"},
+		{"netgame", "void AHero::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const"},
+		{"netgame", "UPROPERTY(ReplicatedUsing = OnRep_Health)"},
+		{"netgame", "UPROPERTY(Replicated)"},
+		{"netgame", "var peer = ENetMultiplayerPeer.new()"},
+		{"netgame", "@onready var sync: MultiplayerSynchronizer = $Sync"},
+		{"netgame", "@onready var spawner: MultiplayerSpawner = $Spawner"},
+		{"netgame", "var id = multiplayer.get_remote_sender_id()"},
+		{"netgame", "int id = Multiplayer.GetRemoteSenderId();"},
+		{"netgame", "using Unity.Netcode;"},
+		{"netgame", "NetworkVariable<int> score = new();"},
+		{"netgame", "[ServerRpc]"},
+		{"netgame", "[ClientRpc]"},
+		{"netgame", "[SyncVar] public int health;"},
+		{"netgame", "using Mirror;"},
+		{"netgame", "using FishNet.Object;"},
+		{"netgame", "using Photon.Pun;"},
+		{"netgame", "UFUNCTION(Server, Reliable)"},
+		{"netgame", "UFUNCTION(Client, Reliable)"},
+		{"netgame", "UFUNCTION(NetMulticast, Unreliable)"},
+		{"gamesocket", "import { io } from 'socket.io-client';"},
+		{"gamesocket", "const ws = new WebSocket(url);"},
+		{"gamesocket", "conn, err := net.ListenUDP(\"udp\", addr)"},
+		{"gamesocket", "var client = new UdpClient(port);"},
+		{"gamesocket", "var udp = PacketPeerUDP.new()"},
+		{"gamesocket", "sendto(fd, buf, len, 0, (struct sockaddr *)&to, sizeof to);"},
+		{"gamesocket", "recvfrom(fd, buf, sizeof buf, 0, NULL, NULL);"},
+		{"gamesocket", "@rpc(\"any_peer\", \"call_local\")"},
+		{"skeletal", "class UHeroAnim : public UAnimInstance {};"},
+		{"skeletal", "UAnimMontage *AttackMontage;"},
+		{"skeletal", "class UStepNotify : public UAnimNotify {};"},
+		{"skeletal", "AnimInstance->Montage_Play(AttackMontage);"},
+		{"skeletal", "AnimInstance->OnMontageEnded.AddDynamic(this, &AHero::OnEnded);"},
+		{"skeletal", "Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPose;"},
+		{"skeletal", "using RootMotion.FinalIK;"},
+		{"skeletal", "animator.applyRootMotion = true;"},
+		{"skeletal", "AnimatorStateInfo state = animator.GetCurrentAnimatorStateInfo(0);"},
+		{"skeletal", "void OnAnimatorMove() {"},
+		{"skeletal", "var playback = (AnimationNodeStateMachinePlayback)tree.Get(\"parameters/playback\");"},
+		{"skeletal", "use bevy::animation::AnimationPlayer;"},
+		{"skeletal", "const factory = dragonBones.PixiFactory.factory;"},
+		{"skeletal", "const ibm = accessors[skin.inverseBindMatrices];"},
+		{"skeletal", "ozz::animation::Skeleton skeleton;"},
+		{"skeletal", "#include \"ozz/animation/runtime/skeleton.h\""},
+		{"skeletal", "cgltf_animation *anim = &data->animations[0];"},
+		{"skeletal", "const tinygltf::Animation &anim = model.animations[0];"},
+		{"skeletal", "#include <spine/spine.h>"},
+		{"skeletal", "spine::Skeleton *skeleton = new spine::Skeleton(data);"},
+		{"skeletal", "spine::AnimationState *state = new spine::AnimationState(stateData);"},
+		{"skeletal", "using Spine.Unity;"},
+		{"skeletal", "import com.esotericsoftware.spine.Skeleton;"},
+		{"skeletal", "import { Spine } from '@esotericsoftware/spine-pixi-v8';"},
+		{"benchmark", "func BenchmarkParse(b *testing.B) {"},
+		{"benchmark", "criterion_group!(benches, bench_parse);"},
+		{"benchmark", "criterion_main!(benches);"},
+		{"benchmark", "use criterion::{criterion_group, Criterion};"},
+		{"benchmark", "#[bench]"},
+		{"benchmark", "fn parse(b: &mut test::Bencher) {"},
+		{"benchmark", "#include <benchmark/benchmark.h>"},
+		{"benchmark", "static void BM_Parse(benchmark::State& state) {"},
+		{"benchmark", "import org.openjdk.jmh.annotations.Benchmark;"},
+		{"benchmark", "using BenchmarkDotNet.Attributes;"},
+		{"benchmark", "benchmark::DoNotOptimize(result);"},
+		{"benchmark", "pytest_plugins = ['pytest_benchmark']"},
+		{"benchmark", "session.install(\"pytest-benchmark\")"},
+		{"benchmark", "@pytest.mark.benchmark(group=\"parse\")"},
+		{"benchmark", "benchmark.pedantic(parse, args=(data,), rounds=100)"},
+		{"benchmark", "def test_parse(benchmark):"},
+		{"benchmark", "import http from 'k6/http';"},
+		{"benchmark", "from locust import HttpUser, task"},
+		{"benchmark", "#include <nanobench.h>"},
+		{"benchmark", "import { bench, run } from 'mitata';"},
+		{"benchmark", "import { Bench } from 'tinybench';"},
+		{"benchmark", "hyperfine --warmup 3 './target/release/app input.txt'"},
+	}
+	all := markSearch(nil)
+	for _, l := range lines {
+		if !gamePerfKinds[l.kind] {
+			t.Fatalf("%q is filed under %q, which is not a game or performance kind", l.line, l.kind)
+		}
+		s := signals{mark: map[string]int{}}
+		markFound(&s, all, asciiFold(nil, []byte(l.line)))
+		if !s.anyMark(l.kind) {
+			t.Errorf("%q does not record %s", l.line, l.kind)
+		}
+	}
+	for _, m := range marks {
+		if !gamePerfKinds[m.says] {
+			continue
+		}
+		if !slices.ContainsFunc(lines, func(l struct{ kind, line string }) bool {
+			return l.kind == m.says && containsMark(asciiFold(nil, []byte(l.line)), m)
+		}) {
+			t.Errorf("%s needle %q matches no line of real code in this table", m.says, m.text)
+		}
 	}
 }
 

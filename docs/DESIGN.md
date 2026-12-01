@@ -761,69 +761,130 @@ existing scores and thresholds. The preview, additive manual repeats and
   with a second, independent one; weight orders them and never stands in for
   that condition, since a weak rule alone still clears the floor.
   - *File names, counted by name only.* Shader sources (`.glsl`, `.hlsl`,
-    `.wgsl`, `.metal`, `.vert`, `.tesc`, `.tese`, `.slang`) count as a
-    language, at three files or a twentieth of the tree; `.frag`, `.comp`,
-    `.fx`, `.spv`, `.geom`, `.vsh`, and `.fsh` also name other formats and do
-    not count. GPU texture containers (`.ktx`, `.ktx2`, `.dds`, `.basis`) and
-    native art sources (`.blend`, `.aseprite`, `.kra`, `.ldtk`) count at three
-    files, or one beside drawing or texture calls, shader sources, or an
-    engine project (an art file also beside an export script), because a
-    single `.dds` or `.blend` is as often a data file of another trade. Sprite
-    and skeletal animation files (`.aseprite`, `.spine`, `*_ske.json`), engine
-    shaders (`.gdshader`, `.shader`, `.usf`, `.ush`, only inside an engine
-    project), `.ispc` files, and a `simd` directory count by presence. An
-    engine project is `project.godot`, `game.project`, Unity's
-    `ProjectSettings/ProjectVersion.txt`, or a `.tscn`, `.uproject`,
-    `.uplugin`, `.uasset`, `.umap`, `.unity`, or `.yyp` file.
-  - *File heads.* Graphics API draw, swapchain, and present calls; GPU
-    timestamp and counter queries; texture creation calls; engine and
-    game-framework names; fixed-step and frame-loop calls; multiplayer
-    transport, replication, and rollback libraries; animation runtimes; asset
-    export scripts and import hooks; SIMD intrinsics and vector types; window
-    libraries and their event pumps; audio-callback libraries; benchmark
-    harnesses. Every needle is an API, header, or engine name, except the
-    save-game names (`save_game`, `load_game`, `savegame`, `loadgame`), which
-    count only beside game engine code, a frame loop, or an engine project.
-    Words that web and backend code also use (`render(`, `canvas`, `frame`,
-    `tick`, `player`, `snapshot`, `animation`, `skeleton`, a thread pool) are
-    not needles. WebGL support detection is not drawing; a WebGL program is
-    found by its `createShader` call.
+    `.hlsli`, `.wgsl`, `.metal`, `.vert`, `.tesc`, `.tese`, `.slang`, and
+    `.frag` in a tree that holds a `.vert`) count as a language, at three
+    files or a twentieth of the tree; `.comp`, `.fx`, `.spv`, `.vs`, `.fs`,
+    `.geom`, `.vsh`, `.fsh`, and a `.frag` with no `.vert` also name other
+    formats and do not count. GPU texture containers (`.ktx`, `.ktx2`, `.dds`,
+    `.basis`) count only beside something that draws frames, because a game
+    mod's `.dds` files and a chemistry tool's `.basis` basis sets come with no
+    program of their own that draws them. Native art sources (`.blend`,
+    `.aseprite`, `.kra`, `.ldtk`) count in a tree with source code, at three
+    files or one beside something that draws frames or an export script; with
+    no code beside them they are an art repository. Sprite and skeletal
+    animation files (`.aseprite`, `.spine`) count at three files or one beside
+    something that draws frames, and `*_ske.json` by presence. Something that
+    draws frames is drawing code, a drawing library, shader sources, an engine
+    project, or game engine or framework code. Engine shaders (`.gdshader`,
+    `.shader`, `.usf`, `.ush`) count beside an engine project or engine code;
+    `.ispc` files and a `simd` directory count by presence. An engine project
+    is a root marker (`project.godot`, `game.project`, Unity's
+    `ProjectSettings/ProjectVersion.txt`, or a `.uproject`, `.uplugin`, or
+    `.yyp` file), or three scene and content files (`.tscn`, `.uasset`,
+    `.umap`, `.unity`). Either is left out under a test, fixture, example,
+    sample, demo, or `external` directory, so a tool's fixtures and a
+    library's bundled demo are not the repository's project.
+  - *File heads.* Graphics API draw, swapchain, present, and pipeline calls
+    and the loader and context headers only drawing code includes (OpenGL,
+    Direct3D 11 and 12, Metal, WebGPU); GPU timestamp and counter queries;
+    texture creation calls; 3D and 2D drawing libraries (SDL's and SFML's 2D
+    renderers, the three.js renderer, PixiJS, Babylon.js); engine and
+    game-framework names, raylib bindings included; fixed-step and frame-loop
+    calls; multiplayer transport, replication, and rollback libraries;
+    animation runtimes; asset loaders, export scripts, converters, and import
+    hooks; SIMD intrinsics, vector types, runtime CPU feature checks, and
+    vector instructions in assembly; window libraries and their event pumps;
+    audio-callback libraries; benchmark and load-test harnesses. Every needle
+    is an API, header, engine, or tool name. Needles that other code also
+    spells count only beside a second, independent piece of evidence:
+    save-game names (`save_game`, `load_game`, `savegame`, `loadgame`) beside
+    game code, a frame loop, a window library, or an engine project; sockets
+    and RPCs (`socket.io`, WebSockets, UDP sockets, `sendto(`, `@rpc`) beside
+    game code, a frame loop, or an engine project; graphics API headers that
+    GPU compute and video code include as well (`vulkan/vulkan.h`, `d3d11.h`,
+    `d3d12.h`, LWJGL's Vulkan, `ash`) beside a window library; a pygame window
+    or clock beside pygame input or sprites, since a reinforcement-learning
+    environment renders with the same calls. Words that web and backend code
+    also use (`render(`, `canvas`, `frame`, `tick`, `player`, `snapshot`,
+    `animation`, `skeleton`, a type named `Spine`, a thread pool) are not
+    needles. WebGL support detection is not drawing; a WebGL program is found
+    by its `createShader` call. Of the needles these reviews read, only
+    benchmark harnesses and GPU timing count in a test file, a test directory,
+    or a fixture or example tree: what else such a file holds is code the
+    repository checks or reads, such as a GDScript linter's game-script
+    fixtures, not the program it ships.
   - *What each review needs.* An engine project proposes the
     game-architecture, loop, animation, asset-pipeline, and render reviews,
     but not `gpuperf-review`, `gpubench-review`, or `hotpath-review`: the
     engine owns the frame and its loops, so those need the project's own
-    shaders, drawing calls, timing code, or loops. Drawing calls are evidence
-    and GPU compute alone is not, so a CUDA or `torch.cuda` repository
-    proposes none of these reviews unless it times its kernels with GPU
-    events (`cudaEventElapsedTime` and the like), which is
-    `gpubench-review`'s subject. An image or font loader (`stb_image.h`,
-    FreeType, glTF loaders) counts for `gfxassets-review` only beside drawing
-    or texture calls, shader sources, or an engine project, so a document tool
-    or an SDL image viewer does not qualify. `hotpath-review` follows a
-    fixed-step or frame loop, an audio-callback library alone, or a window
-    library beside compiled sources and a frame loop, drawing calls, shaders,
-    SIMD, or benchmarks; an SDL or GLFW tool with nothing else is not
-    proposed. Threads are not SIMD: OpenMP's `parallel for`, `rayon`, and
-    thread pools do not propose `simd-review`; `#pragma omp simd` does.
-    `buildspeed-review` needs at least thirty compiled source files (C, C++,
-    Rust, Zig, Swift) with a build system (Make, CMake, Meson, Ninja,
-    `build.zig`, Cargo, SwiftPM, Bazel, or a Visual Studio project); a small
-    program builds in seconds whatever its build system or release profile,
-    and Go has no slow build mode in ordinary use. `cispeed-review` needs CI
-    or a `.husky/pre-push` hook beside a test suite; that says a gate exists,
-    not that it is slow, so the rule is weak, ranks last, and is dropped by
-    the history penalty once the review has finished here three times
-    without a change. `bench-review` shares the benchmark predicate with
-    `perf-review`: a `bench`, `benches`, `benchmark`, or `benchmarks`
-    directory, a benchmark file name, or a harness in source. That predicate
-    also widens `perf-review`'s rule, including a machine-learning
-    repository's `benchmark/` directory of accuracy evaluations.
+    shaders, drawing calls, timing code, or loops. Game engine or framework
+    code proposes `gamearch-review` and `gameloop-review`, and at normal
+    weight `render-review` and `gfxassets-review`, since the framework draws
+    the frame and loads its textures. A drawing library proposes
+    `render-review` alone. Drawing calls are evidence and GPU compute alone is
+    not, so a CUDA or `torch.cuda` repository proposes none of these reviews
+    unless it times its kernels with GPU events (`cudaEventElapsedTime`,
+    `torch.cuda.Event(enable_timing=True)`, and the like), which is
+    `gpubench-review`'s subject; drawing code or shaders beside a benchmark
+    suite also propose `gpubench-review`. A window library beside drawing
+    code, a drawing library, shaders, or a frame loop proposes
+    `gameloop-review`. An image, font, or model loader (`stb_image.h`,
+    FreeType, glTF, FBX, and Assimp loaders) and a texture creation call count
+    for `gfxassets-review` only beside something that draws frames, so a
+    document tool, an image viewer with no drawing call in its heads, or a
+    Vulkan compute library does not qualify; such a loader also proposes
+    `assetpipe-review`. `netcode-review` follows a multiplayer library, or
+    game code beside sockets or RPCs, so a chat app on socket.io does not
+    qualify. `hotpath-review` follows a fixed-step or frame loop, an
+    audio-callback library alone, or a window library beside native sources
+    and a frame loop, drawing calls, shaders, or SIMD; an SDL or GLFW tool
+    with nothing else, or with only SDL's 2D renderer, is not proposed, and a
+    benchmark directory is no evidence of a per-frame loop. Threads are not
+    SIMD: OpenMP's `parallel for`, `rayon`, and thread pools do not propose
+    `simd-review`; `#pragma omp simd` does. `buildspeed-review` needs at least
+    thirty compiled source files (C, C++, Rust, Zig, Swift, Objective-C++,
+    Java, Kotlin, Scala, C#, and Objective-C beside an Xcode project) or two
+    hundred Go files, with a build system (Make, CMake, Meson, Ninja,
+    `build.zig`, Cargo, SwiftPM, Bazel's `BUILD.bazel`, `MODULE.bazel`,
+    `WORKSPACE.bazel`, or a `BUILD` beside a `WORKSPACE`, Gradle, Maven, sbt,
+    an Xcode project, `go.mod`, or a Visual Studio or MSBuild project). A
+    small program builds in seconds whatever its build system or release
+    profile, and a Go module of a few dozen files does too, so Go's floor is
+    higher. `.m` counts only beside an Xcode project because MATLAB uses it,
+    and F# is left out because `.fs` also names a GLSL fragment shader.
+    `cispeed-review` needs CI definitions (GitHub Actions, GitLab CI, Jenkins,
+    Drone, Travis CI, Azure Pipelines, Bitbucket Pipelines, Cirrus CI,
+    AppVeyor, Woodpecker, Forgejo and Gitea Actions, CircleCI, Buildkite) or a
+    tracked hook (pre-commit, lefthook, a `.husky` or `.githooks` directory, a
+    `pre-push` script) beside a test suite; that says a gate exists, not that
+    it is slow, so the rule is weak, ranks last, and is dropped by the history
+    penalty once the review has finished here three times without a change.
+    `bench-review` shares the benchmark predicate with `perf-review`: a
+    `bench`, `benches`, `benchmark`, or `benchmarks` directory, a benchmark
+    file name (`*bench_test.go`, `*benchmark_test.go`, `locustfile.py`, and
+    the like), or a harness in source (Criterion, Google Benchmark, JMH,
+    BenchmarkDotNet, pytest-benchmark, k6, Locust, nanobench, mitata,
+    tinybench, hyperfine). That predicate also widens `perf-review`'s rule,
+    including a machine-learning repository's `benchmark/` directory of
+    accuracy evaluations.
   - *Limits.* Only the first 4 KB of a source file is read, so a renderer
-    whose drawing calls sit below its includes is found by its shaders
-    instead; a shader written only in a short extension is not counted; a GPU
-    compute project that ships its own Metal, WGSL, or GLSL kernels matches
-    the shader rule and leaves the decision to the review's gate; GDScript
-    (`.gd`) heads are not read.
+    whose drawing calls sit below its includes is found by its shaders or by a
+    graphics API header beside a window library, and a Go benchmark below the
+    head of a `_test.go` file not named for benchmarks is not found. A shader
+    written only in a short extension is not counted; a GPU compute project
+    that ships its own Metal, WGSL, or GLSL kernels matches the shader rule
+    and leaves the decision to the review's gate. A game server with its own
+    protocol and no game framework, loop, or engine project in its heads
+    proposes no game review, and a web game on three.js or PixiJS proposes
+    `render-review` but no game review unless its heads name a game framework
+    or loop. A game whose heads hold a window library and its event pump and
+    nothing else (no drawing call, drawing library, shader, frame loop, or
+    save code) proposes nothing, the same as an image viewer. A model
+    converter with no drawing code (a Rust glTF converter) proposes no asset
+    review. GDScript (`.gd`) heads are read, but a GDScript add-on with no
+    `project.godot` is found only by the netcode, loop, and import-hook names
+    it spells. pytest-benchmark is found by its fixture parameter, marker, or
+    plugin name in a source head, not by a `pyproject.toml` dependency list.
 - **What is missing.** Missing documentation in a source tree can justify
   doc-review. A source tree without tests still justifies test-coverage work, preserving the
   published behavior. Missing tests or CI do not establish parsing, specification,

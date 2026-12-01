@@ -35,7 +35,8 @@ var builtinMarkKeys = map[string]bool{
 	"assetimport": true, "assetload": true, "benchmark": true, "gameengine": true,
 	"gameloop": true, "gamesave": true, "gpuapi": true, "gputexture": true,
 	"gputiming": true, "netgame": true, "simd": true, "skeletal": true, "window": true,
-	"audiocallback": true,
+	"audiocallback": true, "drawlib": true, "gamesocket": true, "gpuheader": true,
+	"pygame": true, "pygameplay": true,
 }
 
 // structuredMarkKeys are the categories the structured readers record: the
@@ -75,7 +76,11 @@ func scanHead(name string, head []byte) signals {
 			domainSignals(&s, name, head)
 		}
 	}
-	markFound(&s, markSearch(nil), asciiFold(nil, head))
+	search := markSearch(nil)
+	if testPath(name) {
+		search = withoutProgramKinds(search)
+	}
+	markFound(&s, search, asciiFold(nil, head))
 	return s
 }
 
@@ -173,6 +178,10 @@ func FuzzScanFileSignals(f *testing.F) {
 		{"bench_test.go", "package x\nfunc BenchmarkX(b *testing.B) {}\n"},
 		{"viewer.c", "#include <SDL2/SDL.h>\n#include <portaudio.h>\nvoid pump(void) { while (SDL_PollEvent(&e)) {} }\n"},
 		{"games.py", "def load_game(game_id):\n    return db.fetch(game_id)\n"},
+		{"net.gd", "@rpc(\"any_peer\")\nfunc move(dir):\n\tvar peer = ENetMultiplayerPeer.new()\n"},
+		{"tests/fixtures/player.gd", "func _physics_process(delta):\n\tmove_and_slide()\n"},
+		{"ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2022.3.0f1\n"},
+		{"game.py", "import pygame\nscreen = pygame.display.set_mode((640, 480))\nif event.type == pygame.KEYDOWN: pass\n"},
 	}
 	for _, s := range seeds {
 		f.Add(s.name, s.body)
@@ -199,7 +208,8 @@ func FuzzScanFileSignals(f *testing.F) {
 		again := scanHead(name, head)
 		if !maps.Equal(again.mark, s.mark) || !maps.Equal(again.ext, s.ext) ||
 			!maps.Equal(again.name, s.name) || !maps.Equal(again.path, s.path) ||
-			again.source != s.source || again.tests != s.tests || again.files != s.files {
+			again.source != s.source || again.tests != s.tests || again.files != s.files ||
+			again.engineRoot != s.engineRoot || again.engineContent != s.engineContent {
 			t.Fatalf("scanning %s %q twice gave different signals", name, head)
 		}
 

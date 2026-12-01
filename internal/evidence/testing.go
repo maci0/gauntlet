@@ -65,6 +65,29 @@ func testFixture(rel string) bool {
 	return false
 }
 
+// testFile is a test by its own name or by a test directory it sits in.
+func testFile(rel string) bool {
+	if isTestFile(foldKey(filepath.Base(rel))) {
+		return true
+	}
+	base := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
+	if strings.HasSuffix(base, "Test") || strings.HasSuffix(base, "Tests") || strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs") {
+		return true
+	}
+	for part := range strings.SplitSeq(foldKey(filepath.ToSlash(rel)), "/") {
+		switch part {
+		case "test", "tests", "spec", "specs", "__tests__":
+			return true
+		}
+	}
+	return false
+}
+
+// testPath is a test, or a fixture tree a test reads.
+func testPath(rel string) bool {
+	return testFixture(rel) || testFile(rel)
+}
+
 // testSignals shares the bounded head scan. Comments, quoted examples, test
 // fixtures, and empty files cannot establish a production path. Config-only
 // heads do not enter the other marker scans.
@@ -98,16 +121,7 @@ func testSignals(s *signals, rel string, head []byte) {
 	if len(bytes.TrimSpace(code)) == 0 {
 		return
 	}
-	test := isTestFile(name)
-	base := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
-	test = test || strings.HasSuffix(base, "Test") || strings.HasSuffix(base, "Tests") || strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs")
-	for part := range strings.SplitSeq(foldKey(filepath.ToSlash(rel)), "/") {
-		switch part {
-		case "test", "tests", "spec", "specs", "__tests__":
-			test = true
-		}
-	}
-	if test {
+	if testFile(rel) {
 		s.mark["test_contract"] = 1
 		return
 	}

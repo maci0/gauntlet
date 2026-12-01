@@ -76,26 +76,40 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `gfxassets-review` and `render-review`), and `infra-review` and
   `test-review` (gate time and parallel runs, to `cispeed-review`).
 - The file-signal suggester proposes the new reviews from evidence of their
-  own subjects: shader sources, graphics API draw and present calls, GPU
-  timestamp queries, texture creation calls and GPU texture files, game
-  engine projects and engine or framework code, a fixed-step or frame loop,
-  multiplayer transport and replication libraries, animation runtimes and
-  sprite or skeletal animation files, native art sources, asset export
-  scripts and import hooks, SIMD intrinsics and vector types, audio-callback
-  libraries, a large compiled source tree with a build system, benchmark
-  suites, and CI or a pre-push hook beside a test suite. An ordinary word
-  counts only beside a second, independent piece of evidence: save-game
-  names need game engine code or a frame loop, a window library needs
-  compiled sources and a frame loop, drawing calls, shaders, SIMD, or
-  benchmarks, an image or font loader needs something that draws frames, and
-  one stray texture or art file needs the same. An engine project alone does
-  not propose `gpuperf-review`, `gpubench-review`, or `hotpath-review`: the
-  engine owns the frame and its loops. Source files alone, a canvas, WebGL
-  detection, images, a thread pool, OpenMP threads, and GPU compute propose
-  none of the game, graphics, or machine-level reviews. `cispeed-review`
-  ranks last at weak weight. The benchmark rule behind `perf-review` also
-  recognizes `benches/` and `benchmark/` directories, benchmark file names,
-  and benchmark harnesses in source.
+  own subjects: shader sources, graphics API draw and present calls (Vulkan,
+  OpenGL, Direct3D 11 and 12, Metal, WebGPU, SDL GPU, wgpu, bgfx), 3D and 2D
+  drawing libraries (SDL's and SFML's 2D renderers, three.js, PixiJS,
+  Babylon.js), GPU timestamp queries, texture creation calls and GPU texture
+  files, game engine projects and engine or framework code (raylib bindings
+  and pygame games included), a fixed-step or frame loop, multiplayer
+  transport and replication libraries, animation runtimes and sprite or
+  skeletal animation files, native art sources, asset loaders, export scripts,
+  converters and import hooks, SIMD intrinsics and vector types,
+  audio-callback libraries, a large compiled source tree with a build system
+  (thirty native, JVM or .NET files, or two hundred Go files), benchmark and
+  load-test suites, and CI definitions or a pre-push or pre-commit hook beside
+  a test suite. An ordinary word counts only beside a second, independent
+  piece of evidence: save-game names need game code, a frame loop, a window
+  library or an engine project; sockets and RPCs need game code, a frame loop
+  or an engine project; a graphics API header that GPU compute also includes
+  needs a window library; a window library needs drawing code, a drawing
+  library, shaders or a frame loop (and for `hotpath-review` native sources
+  and drawing code, shaders, a frame loop or SIMD); an image, font or model
+  loader, a texture file and a texture creation call need something that draws
+  frames; a pygame window needs pygame input or sprites. An engine project is
+  a root marker or three scene and content files. Engine files in a test,
+  fixture, example, sample, demo or `external` tree, and game and graphics
+  code in a test, fixture or example tree, count for none of these reviews. An
+  engine project alone does not propose `gpuperf-review`, `gpubench-review`,
+  or `hotpath-review`: the engine owns the frame and its loops. Source files
+  alone, a canvas, WebGL detection, images, a thread pool, OpenMP threads, and
+  GPU compute propose none of the game, graphics, or machine-level reviews.
+  `cispeed-review` ranks last at weak weight. The benchmark rule behind
+  `perf-review` also recognizes `benches/` and `benchmark/` directories,
+  benchmark file names, and benchmark harnesses in source.
+- The file-signal suggester reads GDScript (`.gd`) files as source, so a
+  Godot project's scripts propose the general code reviews and their own
+  netcode and loop evidence.
 
 ### Fixed
 
