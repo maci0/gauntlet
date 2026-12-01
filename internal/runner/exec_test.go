@@ -720,7 +720,7 @@ func TestStreamFeedJoinsReasoningFragmentsIntoLines(t *testing.T) {
 		record("reasoning_delta", ` me.\nNow`),
 		record("reasoning_delta", " I"),
 		record("reasoning_delta", " check."),
-		record("reasoning_end", ""),
+		// EOF before reasoning_end must flush the held line.
 	} {
 		quoted = append(quoted, "'"+l+"'")
 	}

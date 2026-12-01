@@ -5,6 +5,7 @@ package streamjson
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -131,6 +132,9 @@ func TestDecoderJoinsTextDeltasIntoLines(t *testing.T) {
 		t.Fatalf("a block marker produced text %q", ev.Text)
 	}
 	for _, c := range []struct{ delta, want string }{
+		{"first line\n", "first line"},
+		{"second line", ""},
+		{"\n", "second line"},
 		{"RESULT: mock review fini", ""},
 		{"shed\nSUBJECT: mock: exer", "RESULT: mock review finished"},
 		{"cise the stream\nPATH: /t", "SUBJECT: mock: exercise the stream"},
@@ -171,6 +175,7 @@ func TestDecoderJoinsReasoningDeltasIntoLines(t *testing.T) {
 		return ev
 	}
 	for _, c := range []struct{ delta, want string }{
+		{"Earlier.\n", "Earlier."},
 		{"The", ""},
 		{" user", ""},
 		{" asks", ""},
@@ -225,5 +230,16 @@ func TestDecoderPassesWholeEventsThrough(t *testing.T) {
 	plain, ok := Parse([]byte(whole))
 	if !ok || plain != (Event{Text: "RESULT: done"}) {
 		t.Fatalf("Parse = %+v, %v; want the whole event, true", plain, ok)
+	}
+}
+
+func TestHeldBoundsUnbrokenFragments(t *testing.T) {
+	var h held
+	prefix := strings.Repeat("x", maxFragmentLine-1)
+	if h.take(prefix) != "" {
+		t.Fatal("short line emitted early")
+	}
+	if got := h.take("界end"); got != prefix || h.rest() != "界end" {
+		t.Fatal("oversized line split inside rune or lost text")
 	}
 }

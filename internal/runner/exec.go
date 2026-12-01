@@ -500,8 +500,10 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			recordStreamErr(fmt.Errorf("reading %s of %s: %w", name, o.Argv[0], err))
 		}
 		// A fragmented stream can end on a piece with no line break after it.
-		if ev := dec.Flush(); ev.Text != "" {
-			keep(ev.Text)
+		if ev := dec.Flush(); ev.Text != "" || ev.Thinking != "" {
+			if ev.Text != "" {
+				keep(ev.Text)
+			}
 			emitStream(ev, norm, emit)
 		}
 		for _, l := range norm.Flush() {

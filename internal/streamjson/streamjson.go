@@ -23,6 +23,7 @@ import (
 	"io"
 	"math"
 	"strings"
+	"unicode/utf8"
 )
 
 // Event is what one JSON line contributed.
@@ -99,8 +100,13 @@ func Parse(line []byte) (Event, bool) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Event{}, false
 	}
-	ev.Text = strings.TrimRight(text.String(), "\n")
-	ev.Thinking = strings.TrimRight(thinking.String(), "\n")
+	ev.Text, ev.Thinking = text.String(), thinking.String()
+	if !ev.Fragment {
+		ev.Text = strings.TrimRight(ev.Text, "\n")
+	}
+	if !ev.FragmentThinking {
+		ev.Thinking = strings.TrimRight(ev.Thinking, "\n")
+	}
 	return ev, true
 }
 
@@ -392,17 +398,37 @@ type held struct {
 	pending strings.Builder
 }
 
-// take hands back the lines held that end in a line break, without the
-// breaks, and keeps an unfinished line in place.
-func (h *held) take() string {
-	s := h.pending.String()
-	i := strings.LastIndexByte(s, '\n')
-	if i < 0 {
-		return ""
+const maxFragmentLine = 4 << 20
+
+// take emits complete lines and splits oversized lines at rune boundaries.
+// Scan only incoming bytes so a long line made of tiny deltas stays linear.
+func (h *held) take(fragment string) string {
+	var out strings.Builder
+	for fragment != "" {
+		room := maxFragmentLine - h.pending.Len()
+		n := min(room, len(fragment))
+		if i := strings.IndexByte(fragment[:n], '\n'); i >= 0 {
+			out.WriteString(h.rest())
+			out.WriteString(fragment[:i+1])
+			fragment = fragment[i+1:]
+			continue
+		}
+		if n == len(fragment) {
+			h.pending.WriteString(fragment)
+			break
+		}
+		for n > 0 && !utf8.RuneStart(fragment[n]) {
+			n--
+		}
+		out.WriteString(h.rest())
+		out.WriteString(fragment[:n])
+		fragment = fragment[n:]
+		if after, ok := strings.CutPrefix(fragment, "\n"); ok {
+			fragment = after
+		}
+		out.WriteByte('\n')
 	}
-	h.pending.Reset()
-	h.pending.WriteString(s[i+1:])
-	return s[:i]
+	return strings.TrimSuffix(out.String(), "\n")
 }
 
 // rest hands over the unfinished line and holds nothing after.
@@ -433,12 +459,10 @@ func (d *Decoder) Parse(line []byte) (Event, bool) {
 	// whole line now: the two never share a line.
 	switch {
 	case ev.Fragment:
-		d.text.pending.WriteString(ev.Text)
-		ev.Text = d.text.take()
+		ev.Text = d.text.take(ev.Text)
 		ev.Thinking = joinLines(d.thinking.rest(), ev.Thinking)
 	case ev.FragmentThinking:
-		d.thinking.pending.WriteString(ev.Thinking)
-		ev.Thinking = d.thinking.take()
+		ev.Thinking = d.thinking.take(ev.Thinking)
 		ev.Text = joinLines(d.text.rest(), ev.Text)
 	default:
 		ev.Text = joinLines(d.text.rest(), ev.Text)
