@@ -203,6 +203,271 @@ func TestFastSuggestDDDNeedsDomainImplementation(t *testing.T) {
 	}
 }
 
+// specialtyReviews are the game, graphics and machine-level performance
+// reviews: each has a subject only some trees hold, so each needs evidence of
+// that subject and never fires on an ordinary web, backend or CLI tree.
+// bench-review and cispeed-review are left out on purpose: a backend with
+// benchmarks or a CI gate is their ordinary ground.
+var specialtyReviews = []string{
+	"gpuperf-review", "gpubench-review", "hotpath-review", "simd-review",
+	"gfxassets-review", "render-review", "assetpipe-review", "animation-review",
+	"gamearch-review", "gameloop-review", "netcode-review", "buildspeed-review",
+}
+
+// gamePerfPool is every review the game and performance rules can propose,
+// plus code-review as the positive control an empty proposal cannot pass.
+var gamePerfPool = append([]string{"code-review", "bench-review", "cispeed-review"}, specialtyReviews...)
+
+// numbered returns n file names built from a pattern holding one %d, with an
+// optional body, for the rules that need a tree of a real size.
+func numbered(n int, pattern, body string) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf(pattern, i)
+		if body != "" {
+			out[i] += "\x00" + body
+		}
+	}
+	return out
+}
+
+// Every game and performance rule has a tree that proposes its review, and the
+// printed reason names the evidence that did.
+func TestFastSuggestProposesGameAndPerformanceReviews(t *testing.T) {
+	cases := []struct {
+		review, reason string
+		files          []string
+	}{
+		{"gpuperf-review", "shader sources", []string{"shaders/sky.wgsl", "shaders/water.wgsl", "src/main.rs\x00fn main() {}\n"}},
+		{"render-review", "graphics API draw or present calls", []string{"src/present.c\x00#include <vulkan/vulkan.h>\nvoid present(VkQueue q) { vkQueuePresentKHR(q, &info); }\n"}},
+		{"render-review", "graphics API draw or present calls", []string{"src/gl.ts\x00export function compile(gl: WebGL2RenderingContext) { const s = gl.createShader(gl.VERTEX_SHADER); return s; }\n"}},
+		{"gpubench-review", "GPU timestamp queries", []string{"src/timing.c\x00void mark(VkCommandBuffer c) { vkCmdWriteTimestamp(c, stage, pool, 0); }\n"}},
+		{"hotpath-review", "a window or frame library beside a frame loop, drawing calls, shaders, SIMD or benchmarks", []string{"src/main.c\x00#include <SDL3/SDL.h>\nint main(void) { SDL_Event e; while (SDL_PollEvent(&e)) {} return 0; }\n", "src/draw.c\x00void draw(VkCommandBuffer c) { vkCmdDraw(c, 3, 1, 0, 0); }\n"}},
+		{"hotpath-review", "an audio-callback library", []string{"src/synth.cpp\x00#include <portaudio.h>\nint main() { return 0; }\n"}},
+		{"simd-review", "SIMD intrinsics or vector types", []string{"src/sum.c\x00#include <immintrin.h>\n__m256 zero(void) { return _mm256_setzero_ps(); }\n"}},
+		{"simd-review", "SIMD intrinsics or vector types", []string{"kernels/blur.ispc", "src/main.c\x00int main(void) { return 0; }\n"}},
+		{"simd-review", "SIMD intrinsics or vector types", []string{"src/simd/sum.rs\x00pub fn sum(v: &[f32]) -> f32 { v.iter().sum() }\n"}},
+		{"bench-review", "benchmarks", []string{"benches/parse.rs\x00use criterion::{criterion_group, criterion_main, Criterion};\n", "src/lib.rs\x00pub fn parse() {}\n"}},
+		{"bench-review", "benchmarks", []string{"tools/bench_parse.py\x00import time\n", "src/parse.py\x00def parse(): pass\n"}},
+		{"gfxassets-review", "GPU texture files", []string{"assets/textures/rock.ktx2", "assets/textures/sand.ktx2", "assets/textures/moss.ktx2"}},
+		{"gfxassets-review", "GPU texture files", []string{"assets/sky.dds", "shaders/sky.glsl", "shaders/sea.glsl", "shaders/sun.glsl"}},
+		{"gfxassets-review", "texture creation or upload calls", []string{"src/texture.c\x00void upload(VkDevice d) { vkCreateImage(d, &info, NULL, &image); }\n"}},
+		{"gfxassets-review", "image, font or model loaders beside something that draws frames", []string{"src/load.c\x00#include \"stb_image.h\"\n", "src/draw.c\x00void draw(VkCommandBuffer c) { vkCmdDraw(c, 3, 1, 0, 0); }\n"}},
+		{"assetpipe-review", "an asset export script or import hook", []string{"tools/export.py\x00import bpy\nbpy.ops.export_scene.gltf(filepath=out)\n"}},
+		{"assetpipe-review", "native art sources", []string{"art/hero.blend", "art/tree.blend", "art/rock.blend", "README.md"}},
+		{"animation-review", "skeletal animation or animation runtime code", []string{"Source/Hero/HeroAnim.h\x00#pragma once\nclass UHeroAnim : public UAnimInstance {};\n"}},
+		{"animation-review", "sprite or skeletal animation files", []string{"art/hero.aseprite", "src/main.lua\x00print(1)\n"}},
+		{"gamearch-review", "game engine or framework code", []string{"Assets/Scripts/Player.cs\x00using UnityEngine;\npublic class Player : MonoBehaviour {}\n"}},
+		{"gamearch-review", "game save code beside game engine code or a frame loop", []string{"main.lua\x00function love.update(dt)\nend\n", "save.lua\x00function save_game(slot)\nend\n"}},
+		{"gameloop-review", "a fixed-step or frame loop", []string{"main.lua\x00function love.update(dt)\n  world:step(dt)\nend\n"}},
+		{"netcode-review", "a multiplayer transport or replication library", []string{"src/net.c\x00#include <enet/enet.h>\nENetHost *open(void) { return enet_host_create(&addr, 32, 2, 0, 0); }\n"}},
+		{"buildspeed-review", "a large compiled source tree with a build system", append(numbered(30, "src/f%02d.cpp", "int f() { return 0; }\n"), "CMakeLists.txt\x00add_executable(app main.cpp)\n")},
+		{"buildspeed-review", "a large compiled source tree with a build system", append(numbered(30, "src/m%02d.rs", "pub fn f() {}\n"), "Cargo.toml\x00[package]\nname = \"app\"\n")},
+		{"cispeed-review", "CI workflows or a pre-push hook beside a test suite", []string{".github/workflows/ci.yml", "main.go\x00package main\n", "main_test.go\x00package main\n"}},
+		{"cispeed-review", "CI workflows or a pre-push hook beside a test suite", []string{".husky/pre-push", "src/sum.js\x00export const sum = (a, b) => a + b;\n", "src/sum.test.js"}},
+	}
+	for _, c := range cases {
+		first, _, _ := strings.Cut(c.files[0], "\x00")
+		t.Run(c.review+" from "+first, func(t *testing.T) {
+			got := map[string]string{}
+			for _, s := range reviews(t, tree(t, c.files...), gamePerfPool, prompt.Set{}) {
+				got[s.Name] = s.Reason
+			}
+			if !strings.Contains(got[c.review], c.reason) {
+				t.Fatalf("%s: reason %q, want it to name %q; picks: %v", c.review, got[c.review], c.reason, got)
+			}
+		})
+	}
+}
+
+// cispeed-review's evidence says only that a gate exists, not that it is slow,
+// so it ranks below every review with specific evidence and is the one an
+// unproductive history drops.
+func TestFastSuggestCIGateRanksLast(t *testing.T) {
+	picked := reviews(t, tree(t, ".github/workflows/ci.yml", "src/sum.c\x00#include <immintrin.h>\n", "tests/sum_test.c"), gamePerfPool, prompt.Set{})
+	if len(picked) == 0 || picked[len(picked)-1].Name != "cispeed-review" {
+		t.Fatalf("cispeed-review does not rank last: %+v", picked)
+	}
+	home := t.TempDir()
+	dir := tree(t, ".github/workflows/ci.yml", "src/sum.c\x00int x;\n", "tests/sum_test.c")
+	t.Setenv("GAUNTLET_HOME", home)
+	writeHistory(t, home, dir, "cispeed-review", 3, 0)
+	for _, s := range reviews(t, dir, gamePerfPool, prompt.Set{}) {
+		if s.Name == "cispeed-review" {
+			t.Fatalf("cispeed-review finished three times without a change here and is still proposed: %+v", s)
+		}
+	}
+}
+
+// An engine project is evidence for the reviews of what a game is built from,
+// but the engine owns the frame and its hot loops: the GPU cost, GPU timing and
+// hot-path reviews need the project's own shaders, timing code or loops.
+func TestFastSuggestEngineProjectLeavesTheFrameToTheEngine(t *testing.T) {
+	for _, project := range [][]string{
+		{"project.godot", "scenes/main.tscn", "scenes/player.tscn"},
+		{"ProjectSettings/ProjectVersion.txt", "Assets/Scenes/Main.unity"},
+		{"Hero.uproject", "Content/Maps/Start.umap"},
+	} {
+		t.Run(project[0], func(t *testing.T) {
+			got := map[string]string{}
+			for _, s := range reviews(t, tree(t, project...), gamePerfPool, prompt.Set{}) {
+				got[s.Name] = s.Reason
+			}
+			for _, want := range []string{"gamearch-review", "gameloop-review", "animation-review", "assetpipe-review", "render-review"} {
+				if !strings.Contains(got[want], "a game engine project") {
+					t.Errorf("%s: reason %q, want it to name a game engine project", want, got[want])
+				}
+			}
+			for _, no := range []string{"gpuperf-review", "gpubench-review", "hotpath-review"} {
+				if got[no] != "" {
+					t.Errorf("an engine project with no code of its own proposed %s: %s", no, got[no])
+				}
+			}
+		})
+	}
+	// The project's own shader is the evidence gpuperf-review needs.
+	shaded := map[string]string{}
+	for _, s := range reviews(t, tree(t, "project.godot", "scenes/main.tscn", "shaders/water.gdshader"), gamePerfPool, prompt.Set{}) {
+		shaded[s.Name] = s.Reason
+	}
+	if !strings.Contains(shaded["gpuperf-review"], "shader sources in a game engine project") {
+		t.Errorf("an engine project's own shader: gpuperf-review reason %q", shaded["gpuperf-review"])
+	}
+}
+
+// The failure to avoid above all: a specialty review proposed for a tree that
+// does not hold its subject. Each tree is an ordinary program that spells the
+// words the rule table looks for in their ordinary sense (a skeleton loader,
+// WebGL detection, load_game in a sports feed, an SDL event loop, OpenMP
+// threads, a depth camera, a Blender add-on) and holds none of the subjects.
+func TestFastSuggestKeepsSpecialtyReviewsOffOrdinaryTrees(t *testing.T) {
+	cases := []struct {
+		name  string
+		files []string
+	}{
+		{"a React web app", []string{
+			"package.json\x00{\"dependencies\":{\"react\":\"18.0.0\",\"react-dom\":\"18.0.0\"}}",
+			"src/index.tsx\x00import React from 'react';\nimport ReactDOM from 'react-dom';\nReactDOM.render(<App />, document.getElementById('root'));\n",
+			"src/Chart.tsx\x00export function Chart() {\n  const ref = useRef<HTMLCanvasElement>(null);\n  useEffect(() => { const ctx = ref.current!.getContext('2d'); ctx.fillRect(0, 0, 10, 10); requestAnimationFrame(draw); }, []);\n  return <canvas ref={ref} />;\n}\n",
+			"src/api.ts\x00export async function load() { const r = await fetch('/api/items'); return r.json(); }\n",
+			"src/App.css\x00@keyframes spin { from { transform: rotate(0deg); } }\n",
+			"src/App.test.tsx\x00test('renders', () => { render(<App />); });\n",
+			"public/index.html", "assets/logo.png", "assets/hero.png", "assets/sprites.svg",
+			".github/workflows/ci.yml",
+		}},
+		{"an Electron app with a skeleton loader and WebGL detection", []string{
+			"package.json\x00{\"main\":\"main.js\",\"dependencies\":{\"electron\":\"30.0.0\",\"react\":\"18.0.0\"}}",
+			"main.js\x00const { app, BrowserWindow } = require('electron');\napp.whenReady().then(() => new BrowserWindow().loadFile('index.html'));\n",
+			"src/Skeleton.tsx\x00import { keyframes } from 'styled-components';\nexport const skeletonAnimation = keyframes`from { opacity: 0.4 } to { opacity: 1 }`;\nexport function SkeletonAnimation() { return <div className=\"skeleton\" />; }\n",
+			"src/features.ts\x00export function supportsWebGL(): boolean {\n  const canvas = document.createElement('canvas');\n  return !!(canvas.getContext('webgl2') || canvas.getContext(\"webgl\"));\n}\n",
+			"src/charts/AnimationGraph.tsx\x00export class AnimationGraph { animationLibrary = new Map(); }\n",
+			"src/ai.ts\x00export async function aiAnimation(prompt: string) { const aiAnimation = await fetch('/api/animate'); return aiAnimation.json(); }\n",
+			"index.html", "src/App.css",
+		}},
+		{"a Python sports-data and chess service", []string{
+			"pyproject.toml\x00[project]\nname = 'feeds'\nversion = '1.0'\n",
+			"feeds/games.py\x00from fastapi import FastAPI\napp = FastAPI()\ndef load_game(game_id):\n    return db.fetch(game_id)\ndef save_game(game):\n    db.store(game)\ndef savegame_path(game_id):\n    return f'/data/{game_id}.pgn'\n",
+			"feeds/chess.py\x00import chess\ndef loadgame(pgn):\n    return chess.pgn.read_game(pgn)\n",
+			"feeds/model.py\x00import numpy as np\nclient_prediction = model.predict(features)\ninterpolation_delay = 0.25\ninterp_delay = interpolation_delay\n",
+			"feeds/backup.py\x00def delta_snapshot(volume):\n    return volume.snapshot(incremental=True)\n",
+			"feeds/bot.py\x00nakama = 'friend'\ndef greet(user):\n    return f'hello {nakama}'\n",
+			"tests/test_games.py\x00import pytest\n",
+		}},
+		{"an SDL2 image viewer with OpenMP on CMake", []string{
+			"CMakeLists.txt\x00cmake_minimum_required(VERSION 3.20)\nfind_package(SDL2 REQUIRED)\nfind_package(OpenMP)\nadd_executable(view main.c decode.c filter.c)\n",
+			"main.c\x00#include <SDL2/SDL.h>\n#include \"stb_image.h\"\nint main(void) {\n  SDL_Event e;\n  while (SDL_PollEvent(&e)) { if (e.type == SDL_QUIT) break; }\n  SDL_GL_SwapWindow(win);\n  return 0;\n}\n",
+			"filter.c\x00#include <omp.h>\nvoid blur(float *img, int n) {\n#pragma omp parallel for\n  for (int i = 0; i < n; i++) img[i] *= 0.5f;\n}\n",
+			"decode.c\x00#define STB_IMAGE_IMPLEMENTATION\n#include \"stb_image.h\"\nfloat depth_buffer[640 * 480];\nunsigned char zbuffer_compressed[64];\nint zbuffer;\n",
+			"stb_image.h\x00/* stb_image - public domain image loader */\n",
+			"README.md",
+		}},
+		{"a Go HTTP service with SQL and benchmarks", []string{
+			"go.mod\x00module example.org/svc\n",
+			"main.go\x00package main\nimport \"net/http\"\nfunc main() { http.ListenAndServe(\":8080\", nil) }\n",
+			"store.go\x00package main\nimport \"database/sql\"\nfunc open() (*sql.DB, error) { return sql.Open(\"postgres\", \"\") }\n",
+			"bench_test.go\x00package main\nimport \"testing\"\nfunc BenchmarkHandler(b *testing.B) { for i := 0; i < b.N; i++ { handle() } }\n",
+			"migrations/001_init.sql\x00create table items (id int);\n",
+			"Dockerfile", "Makefile\x00build:\n\tgo build ./...\n",
+		}},
+		{"a Python CLI", []string{
+			"pyproject.toml\x00[project]\nname = 'tool'\nversion = '1.0'\n",
+			"src/tool/cli.py\x00import argparse\nimport sys\ndef main():\n    p = argparse.ArgumentParser()\n    p.parse_args(sys.argv[1:])\n",
+			"src/tool/render.py\x00def render(template, items):\n    return template.format(items=items)\n",
+			"tests/test_cli.py\x00import pytest\nfrom tool.cli import main\n",
+			"README.md",
+		}},
+		{"a PyQt desktop app", []string{
+			"app/window.py\x00from PyQt6.QtCore import QPropertyAnimation\nclass Window:\n    def start(self):\n        self.anim.finished.connect(self.animation_finished)\n    def animation_finished(self):\n        pass\n",
+			"app/main.py\x00import sys\nfrom app.window import Window\n",
+			"README.md",
+		}},
+		{"an Android app", []string{
+			"app/src/main/java/org/example/Fader.java\x00package org.example;\nimport android.animation.ValueAnimator;\nclass Fader { private java.util.List<ValueAnimator> mAnimations; }\n",
+			"app/src/main/java/org/example/Main.kt\x00package org.example\nclass Main\n",
+			"app/build.gradle",
+		}},
+		{"a Kubernetes manifests repository", []string{
+			"kustomization.yaml", "manifests/deployment.yaml", "manifests/service.yaml",
+			"overlays/prod/kustomization.yaml", "README.md",
+		}},
+		{"a machine-learning repository", []string{
+			"requirements.txt\x00torch\nnumpy\ngymnasium\npygame\n",
+			"train.py\x00import torch\nimport numpy as np\ndevice = 'cuda' if torch.cuda.is_available() else 'cpu'\nfor step in range(max_steps):\n    loss.backward()\n",
+			"model.py\x00import torch\nclass Net(torch.nn.Module):\n    def forward(self, x):\n        return x\n",
+			"envs/grid.py\x00import pygame\nimport gymnasium as gym\nclass Grid(gym.Env):\n    pass\n",
+			"kernels/fused_add.cu\x00__global__ void add(float *a, float *b) { a[threadIdx.x] += b[threadIdx.x]; }\n",
+			"kernels/binding.cpp\x00#include <torch/extension.h>\n#include <vulkan/vulkan.h>\nvoid launch(torch::Tensor a);\n",
+			"crates/infer/src/lib.rs\x00use wgpu::util::DeviceExt;\npub fn run() {}\n",
+			"benchmarks/throughput.py\x00import time\nstart = time.perf_counter()\n",
+		}},
+		{"a document tool with FreeType and stb_image on CMake", []string{
+			"CMakeLists.txt\x00cmake_minimum_required(VERSION 3.20)\nadd_executable(doc src/main.c src/render.c src/pdf.c)\ntarget_link_libraries(doc freetype)\n",
+			"src/render.c\x00#include <ft2build.h>\n#include FT_FREETYPE_H\n#define STB_IMAGE_IMPLEMENTATION\n#include \"stb_image.h\"\nvoid draw_page(void) {}\n",
+			"src/pdf.c\x00#include <stdio.h>\nvoid write_pdf(FILE *f) { fwrite(\"%PDF\", 1, 4, f); }\n",
+			"src/main.c\x00#include <getopt.h>\nint main(int argc, char **argv) { return 0; }\n",
+			"src/stb_image.h\x00/* stb_image - v2.30 - public domain image loader */\n",
+			"README.md",
+		}},
+		{"a Rust CLI with a release profile and rayon", []string{
+			"Cargo.toml\x00[package]\nname = \"total\"\nversion = \"0.1.0\"\n[dependencies]\nrayon = \"1\"\n[profile.release]\nstrip = true\nlto = true\n",
+			"src/lib.rs\x00use rayon::prelude::*;\npub fn total(v: &[f64]) -> f64 { v.par_iter().sum() }\n",
+			"src/main.rs\x00fn main() { println!(\"{}\", total::total(&[1.0])); }\n",
+			"src/parse.rs\x00pub fn parse(s: &str) -> Vec<f64> { s.split(',').filter_map(|x| x.parse().ok()).collect() }\n",
+			"tests/total.rs\x00#[test]\nfn sums() {}\n",
+			"README.md",
+		}},
+		{"a Blender add-on with a data file", []string{
+			"addon/__init__.py\x00import bpy\nbl_info = {'name': 'Rename'}\nclass Rename(bpy.types.Operator):\n    pass\n",
+			"tests/scene.blend", "data/climate.dds", "data/water.basis", "README.md",
+			"addon/util.py\x00def clean(name):\n    return name.strip()\n",
+		}},
+		{"a robotics repository", []string{
+			"arm/control.py\x00from ufactory import XArmAPI\narm = XArmAPI('192.168.1.10')\n",
+			"camera/depth.py\x00import numpy as np\ndepth_buffer = np.zeros((480, 640))\n",
+			"fpga/build.py\x00sv_target = 'top.sv'\nsv_targets = [sv_target]\n",
+			"README.md",
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := map[string]string{}
+			for _, s := range reviews(t, tree(t, c.files...), gamePerfPool, prompt.Set{}) {
+				got[s.Name] = s.Reason
+			}
+			for _, no := range specialtyReviews {
+				if got[no] != "" {
+					t.Errorf("%s proposed %s: %s", c.name, no, got[no])
+				}
+			}
+			// Every tree but the manifests holds code, so code-review is the
+			// control that an empty proposal does not pass for the right reason.
+			if got["code-review"] == "" && c.name != "a Kubernetes manifests repository" {
+				t.Errorf("%s proposed %v, want code-review at least", c.name, got)
+			}
+		})
+	}
+}
+
 // An empty directory justifies nothing, and says so by proposing nothing
 // rather than falling back to everything.
 func TestFastSuggestProposesNothingForAnEmptyTree(t *testing.T) {

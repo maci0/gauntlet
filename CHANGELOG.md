@@ -29,6 +29,73 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   checkout keeps its branch, HEAD, and files, including while it is on the
   target branch. With `--push`, each landed review goes to the pinned
   branch's configured upstream.
+- Six reviews for real-time graphics, each gated on its subject in the tree:
+  `gpuperf-review` (per-frame GPU work: passes, pixels shaded, shader cost,
+  uploads), `gpubench-review` (how that cost is measured: pinned clocks, an
+  A/A noise floor, calibrated counters), `render-review` (color spaces,
+  depth, winding, resize and device loss, GPU resource lifetimes, pixel
+  checks), `gfxassets-review` (texture formats and mips, model and
+  glyph-cache bounds, file waits on the frame thread), `assetpipe-review`
+  (export conventions, one validator for tools and loader, provenance,
+  atomic publication), and `animation-review` (gameplay timed by clips,
+  animation events, root motion, rigs).
+- Three reviews for games: `gamearch-review` (game rules kept apart from
+  drawing, saves, content, mods, playtests), `gameloop-review` (speed against
+  frame rate, catch-up, lost input, pause, frame caps), and `netcode-review`
+  (authority, bytes on the wire, deltas, loss, lag, joins). Each skips a
+  repository that is not a game or a real-time program.
+- Five reviews for machine-level performance and the developer's wait:
+  `hotpath-review` (less work in per-frame, per-pixel, and per-item loops,
+  with the same output), `simd-review` (vector lanes and threaded loops that
+  keep the same bits on the instruction sets that ship), `bench-review`
+  (benchmark verdicts that pass a regression or fail a change that does
+  nothing), `buildspeed-review` (slow compiles, default targets,
+  edit-to-result time), and `cispeed-review` (pre-push and CI time, measured
+  before anything is skipped).
+- Five sets for them: `3d-graphics` (rendering, its assets, clips, and GPU
+  cost, with `numerics-review` and `resource-review`), `gpu-performance` (GPU
+  frame cost and its measurement), `cpu-performance` (hot loops, vector
+  lanes, threads, numerics, and their benchmarks, with `perf-review`),
+  `game-development` (the game reviews with the performance, concurrency,
+  numerics, resource, and seeded-replay reviews a real-time program needs),
+  and `build-ci-speed` (compile and gate time with `build-review`,
+  `dx-review`, `test-review`, and `lint-review`).
+
+### Changed
+
+- Ten existing reviews leave a finding that now has its own review as a
+  note and name its owner: `build-review` and `dx-review` (build modes, to
+  `buildspeed-review`), `compat-review` (a game's wire codec, to
+  `netcode-review`), `concurrency-review` (threaded output against
+  one-thread output, to `simd-review`), `dst-review` (a game loop's pacing
+  and a game's network tests, to `gameloop-review` and `netcode-review`),
+  `cache-review` (per-frame memos, glyph caches, and GPU-resident data, to
+  `hotpath-review`, `gfxassets-review`, and `gpuperf-review`),
+  `perf-review` (per-frame and per-pixel loops, to `hotpath-review`),
+  `resource-review` (GPU memory held or released in flight, to
+  `gfxassets-review` and `render-review`), and `infra-review` and
+  `test-review` (gate time and parallel runs, to `cispeed-review`).
+- The file-signal suggester proposes the new reviews from evidence of their
+  own subjects: shader sources, graphics API draw and present calls, GPU
+  timestamp queries, texture creation calls and GPU texture files, game
+  engine projects and engine or framework code, a fixed-step or frame loop,
+  multiplayer transport and replication libraries, animation runtimes and
+  sprite or skeletal animation files, native art sources, asset export
+  scripts and import hooks, SIMD intrinsics and vector types, audio-callback
+  libraries, a large compiled source tree with a build system, benchmark
+  suites, and CI or a pre-push hook beside a test suite. An ordinary word
+  counts only beside a second, independent piece of evidence: save-game
+  names need game engine code or a frame loop, a window library needs
+  compiled sources and a frame loop, drawing calls, shaders, SIMD, or
+  benchmarks, an image or font loader needs something that draws frames, and
+  one stray texture or art file needs the same. An engine project alone does
+  not propose `gpuperf-review`, `gpubench-review`, or `hotpath-review`: the
+  engine owns the frame and its loops. Source files alone, a canvas, WebGL
+  detection, images, a thread pool, OpenMP threads, and GPU compute propose
+  none of the game, graphics, or machine-level reviews. `cispeed-review`
+  ranks last at weak weight. The benchmark rule behind `perf-review` also
+  recognizes `benches/` and `benchmark/` directories, benchmark file names,
+  and benchmark harnesses in source.
 
 ### Fixed
 

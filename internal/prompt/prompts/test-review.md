@@ -65,9 +65,9 @@ Review the following:
 - Missing negative tests (verifying rejection of bad input)
 
 7. Test infrastructure and performance
-- Slow test suites that discourage frequent running
+- Slow test suites that discourage frequent running (note only; cispeed-review owns the measured fix)
 - Tests that hit real external services without sandboxing
-- Missing parallelization of independent tests
+- Missing parallelization of independent tests (note only; cispeed-review)
 - Heavy setup/teardown that could be shared or optimized
 - Large fixture files that are hard to maintain
 - Missing CI integration or test reporting (note only; infra-review owns pipeline wiring)

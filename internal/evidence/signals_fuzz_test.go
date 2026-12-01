@@ -32,6 +32,10 @@ var builtinMarkKeys = map[string]bool{
 	"portable": true, "recovery": true, "resource": true, "retry": true,
 	"sql": true, "telemetry": true, "translate": true, "tui": true,
 	"unsafe": true, "write": true,
+	"assetimport": true, "assetload": true, "benchmark": true, "gameengine": true,
+	"gameloop": true, "gamesave": true, "gpuapi": true, "gputexture": true,
+	"gputiming": true, "netgame": true, "simd": true, "skeletal": true, "window": true,
+	"audiocallback": true,
 }
 
 // structuredMarkKeys are the categories the structured readers record: the
@@ -162,6 +166,13 @@ func FuzzScanFileSignals(f *testing.F) {
 		{"package.json", `{"version":"1","exports":"single-string"}`},
 		{"package.json", `{"dependencies":{"":"","express":""}}`},
 		{"app.py", "from . import redis\nfrom ..server import pg\n"},
+		{"renderer.c", "#include <vulkan/vulkan.h>\nvkCmdDrawIndexed(cmd, n, 1, 0, 0, 0);\nvkCmdWriteTimestamp(cmd, stage, pool, 0);\n"},
+		{"sum.zig", "const V = @Vector(8, f32);\nfn sum(v: V) f32 { return @reduce(.Add, v); }\n"},
+		{"Player.cs", "using UnityEngine;\nclass Player : MonoBehaviour { void FixedUpdate() {} }\n"},
+		{"cargo.toml", "[package]\nname = \"x\"\n[profile.release]\nlto = true\n"},
+		{"bench_test.go", "package x\nfunc BenchmarkX(b *testing.B) {}\n"},
+		{"viewer.c", "#include <SDL2/SDL.h>\n#include <portaudio.h>\nvoid pump(void) { while (SDL_PollEvent(&e)) {} }\n"},
+		{"games.py", "def load_game(game_id):\n    return db.fetch(game_id)\n"},
 	}
 	for _, s := range seeds {
 		f.Add(s.name, s.body)

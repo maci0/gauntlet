@@ -105,7 +105,7 @@ Review the following:
 - Missing concurrent or stress tests for shared state
 - Tests that pass by accident due to timing (sleep-based synchronization)
 - Missing use of race detectors, thread sanitizers, or concurrency checkers
-- Tests that only exercise the single-threaded path
+- Tests that only exercise the single-threaded path (the proof that a data-parallel loop's threaded output equals its one-thread output: note only; simd-review)
 - Missing property-based or fuzz testing for concurrent data structures (note only; fuzz-review owns harnesses)
 - Flaky tests that indicate underlying concurrency bugs (treat as a lead; fix the race here, leave the test to test-review)
 - Missing documentation of thread safety guarantees on public APIs

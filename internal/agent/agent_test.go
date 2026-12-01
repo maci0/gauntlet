@@ -22,6 +22,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/runx"
 )
 
@@ -3227,7 +3228,9 @@ func TestAllProbeNames(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("AllProbeNames returned empty slice")
 	}
-	if !slices.IsSorted(names) {
+	// The order is fuzzy.Sort's collation, not byte order: the two disagree
+	// on punctuation ("gltf_validator" collates before "gltf-transform").
+	if !slices.IsSortedFunc(names, fuzzy.Comparator()) {
 		t.Fatalf("AllProbeNames must be sorted: %v", names)
 	}
 	for _, want := range []string{"bunx", "git", "rg", "claude", "codex"} {

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <em>Run your codebase through the gauntlet: 56 specialized review prompts,
+  <em>Run your codebase through the gauntlet: 70 specialized review prompts,
   dispatched to whichever AI coding agents you have installed, applying fixes
   directly to the working tree.</em>
 </p>
@@ -23,7 +23,7 @@
   <img src="assets/dashboard.png" alt="The gauntlet dashboard: an activity chart, one lane per agent with live token rates, the review grid, and a normalized feed" width="900">
 </p>
 
-One static binary loops 56 review prompts over your repository, hands each one
+One static binary loops 70 review prompts over your repository, hands each one
 to an agent CLI you already have installed, and applies what it finds.
 
 - **Isolation when it runs in parallel.** `--jobs N` gives N persistent lane
@@ -140,19 +140,26 @@ keep it (see
 
 Every review is one prompt file. Run all of them, a named set (`-r quick`,
 `-r standard`, `-r security`, `-r backend`, `-r frontend`, `-r shipping`,
-`-r agents`, `-r gitops`, plus the discovered `all` and `project`), or any
-list you like. `gauntlet --list` prints this table with what is scheduled.
+`-r agents`, `-r gitops`, `-r 3d-graphics`, `-r gpu-performance`,
+`-r cpu-performance`, `-r game-development`, `-r build-ci-speed`, plus the
+discovered `all` and `project`), or any list you like. `gauntlet --list`
+prints this table with what is scheduled.
 
 <!-- BEGIN REVIEWS: generated from internal/prompt/prompts, checked by TestReadmeGridMatchesBundled -->
 | Review | Finds |
 | --- | --- |
 | `a11y-review` | keyboard, screen readers, contrast, motion, WCAG 2.2 AA |
 | `agentrules-review` | the CLAUDE.md and AGENTS.md files every session pays for |
+| `animation-review` | animation-timed gameplay, events, root motion, rigs |
 | `api-review` | REST, GraphQL, and gRPC surfaces: consistency, correctness |
 | `arch-review` | module boundaries, dependency direction, layering |
+| `assetpipe-review` | export axes, one validator, provenance, atomic publish |
 | `authz-review` | IDOR, unprotected admin routes, cross-tenant leakage |
+| `bench-review` | benchmark verdicts that pass regressions or fail no-ops |
 | `build-review` | reproducible, hermetic builds and a pinned toolchain |
+| `buildspeed-review` | slow compiles, default targets, edit-to-result time |
 | `cache-review` | stale reads, cross-tenant bleed, stampedes, growth |
+| `cispeed-review` | pre-push and CI time: measured first, skipped last |
 | `cli-review` | exit codes, stdout vs stderr, piping, --help, clispec |
 | `code-review` | maintainability, correctness, consistency, simplicity |
 | `compat-review` | path separators, bashisms, endianness, musl vs glibc |
@@ -170,8 +177,14 @@ list you like. `gauntlet --list` prints this table with what is scheduled.
 | `error-review` | silent data loss, misleading behavior, cascading failure |
 | `functionality-review` | the gap between intended and actual behavior |
 | `fuzz-review` | untrusted-input surfaces with no fuzz harness |
+| `gamearch-review` | game rules vs drawing, saves, content, mods, playtests |
+| `gameloop-review` | speed vs frame rate, catch-up, lost input, pause, caps |
+| `gfxassets-review` | textures, mips, model limits, glyph caches, frame I/O |
 | `gitops-review` | Argo CD / Flux delivery: pinning, sync, drift, secrets |
+| `gpubench-review` | pinned GPU clocks, A/A noise floor, calibrated counters |
+| `gpuperf-review` | per-frame GPU work: passes, pixels, shaders, uploads |
 | `helm-review` | chart templating, values contract, hooks, CRDs |
+| `hotpath-review` | per-frame and per-pixel loops: less work, same output |
 | `i18n-review` | translations, locale formatting, layout in other scripts |
 | `idempotency-review` | what happens when the operation runs twice |
 | `infra-review` | CI/CD, IaC, deployment, environment wiring |
@@ -180,6 +193,7 @@ list you like. `gauntlet --list` prints this table with what is scheduled.
 | `llm-review` | prompt injection, cost, and unvalidated model output |
 | `minimalism-review` | prove every line is needed, or delete it |
 | `mobile-review` | lifecycle, offline, battery, permissions, store readiness |
+| `netcode-review` | authority, wire bytes, deltas, loss, lag and joins |
 | `numerics-review` | money in floats, truncating casts, negative modulo |
 | `o11y-review` | logs, metrics, traces, alerts, and whether they connect |
 | `perf-review` | algorithms, memory, I/O, startup: measured, not guessed |
@@ -188,9 +202,11 @@ list you like. `gauntlet --list` prints this table with what is scheduled.
 | `privacy-review` | personal data collected, shared, retained, deleted |
 | `prompt-review` | whether these prompts work as instructions to an agent |
 | `release-review` | semver honesty, breaking changes, changelog, migration |
+| `render-review` | color, depth, winding, resize, lifetimes, pixel checks |
 | `resource-review` | handles, goroutines, listeners, maps that only grow |
 | `sdk-review` | the integrating developer's experience of the surface |
 | `sec-review` | exploitable vulnerabilities and missing controls |
+| `simd-review` | vector lanes and threaded loops: same bits, shipped ISA |
 | `skills-review` | does the skill fire, teach, and stay cheap when loaded |
 | `slop-review` | machine-written noise: dead code, restating comments |
 | `specs-review` | requirements and decision records the code contradicts |

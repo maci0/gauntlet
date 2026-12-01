@@ -57,6 +57,35 @@ var Sets = map[string][]string{
 		"doc-review", "cli-review", "sdk-review", "infra-review",
 		"container-review", "dx-review",
 	},
+	// Real-time 3D rendering: the renderer, its assets, clips and GPU cost.
+	"3d-graphics": {
+		"render-review", "assetpipe-review", "animation-review",
+		"gfxassets-review", "gpuperf-review", "gpubench-review",
+		"numerics-review", "resource-review",
+	},
+	// GPU frame cost and how it is measured, with what the GPU draws and loads.
+	"gpu-performance": {
+		"gpuperf-review", "gpubench-review", "gfxassets-review",
+		"render-review", "bench-review",
+	},
+	// Processor time: hot loops, vector lanes, threads, numerics and benchmarks.
+	"cpu-performance": {
+		"hotpath-review", "simd-review", "bench-review", "perf-review",
+		"concurrency-review", "numerics-review",
+	},
+	// Games: rules, loop, netcode, drawing, assets, speed and seeded replay.
+	"game-development": {
+		"gamearch-review", "gameloop-review", "netcode-review",
+		"render-review", "assetpipe-review", "animation-review",
+		"gfxassets-review", "gpuperf-review", "hotpath-review", "simd-review",
+		"bench-review", "dst-review", "concurrency-review", "numerics-review",
+		"resource-review",
+	},
+	// The edit-to-result wait: compile and gate time, and the build they use.
+	"build-ci-speed": {
+		"buildspeed-review", "cispeed-review", "build-review", "dx-review",
+		"test-review", "lint-review",
+	},
 }
 
 // DynamicSets are computed from what discovery found rather than listed by name.

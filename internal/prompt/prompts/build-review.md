@@ -52,7 +52,7 @@ Review the following:
 - Address/undefined-behavior sanitizers (`-fsanitize=address,undefined`) not wired into the CI test build, or wired in but with findings suppressed wholesale instead of triaged
 
 5. Build performance and caching
-- No incremental build; full rebuild every time
+- No incremental build; full rebuild every time (an optimized build in the edit loop: note only; buildspeed-review)
 - Caching disabled, misconfigured, or keyed so it never hits
 - Cache keys that ignore relevant inputs (stale cache correctness bug) or include irrelevant ones (never hits)
 - Serial build steps that could be parallel; redundant repeated work across steps

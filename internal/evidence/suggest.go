@@ -238,6 +238,105 @@ var marks = []markEntry{
 	mark("numpy", "numeric"), mark("math.", "numeric"), mark("sqrt(", "numeric"),
 	mark("floor(", "numeric"), mark("ceil(", "numeric"), mark("sin(", "numeric"), mark("cos(", "numeric"),
 	mark("decimal(", "numeric"), mark("round(", "numeric"),
+	// Game, graphics and machine-level performance subjects. Every needle but the
+	// save names (gamesave) is an API, header or engine name that ordinary web and
+	// backend code does not spell: no "render(", "canvas", "frame", "tick", "player", "snapshot",
+	// "animation" or thread pool, and drawing, not GPU compute, for gpuapi.
+	prefixMark("vkcmddraw", "gpuapi"), prefixMark("vkcmdbeginrender", "gpuapi"),
+	mark("vkqueuepresentkhr", "gpuapi"), mark("vkcreateswapchainkhr", "gpuapi"),
+	prefixMark("idxgiswapchain", "gpuapi"), prefixMark("id3d12graphicscommandlist", "gpuapi"),
+	prefixMark("id3d11devicecontext", "gpuapi"), mark("mtlrendercommandencoder", "gpuapi"),
+	mark("mtlrenderpassdescriptor", "gpuapi"), mark("cametallayer", "gpuapi"), mark("mtkview", "gpuapi"),
+	mark("sdl_begingpurenderpass", "gpuapi"), mark("sdl_acquiregpuswapchaintexture", "gpuapi"),
+	mark("gpurenderpassencoder", "gpuapi"), mark("gpucanvascontext", "gpuapi"),
+	mark("getpreferredcanvasformat", "gpuapi"), prefixMark("wgpu::surface", "gpuapi"), mark("bgfx::", "gpuapi"),
+	mark("sg_begin_", "gpuapi"), mark("glcreateshader", "gpuapi"), mark(".createshader(", "gpuapi"),
+	prefixMark("glframebuffertexture", "gpuapi"), mark("gl_fragcoord", "gpuapi"), prefixMark(": sv_target", "gpuapi"),
+	prefixMark("vkcmdwritetimestamp", "gputiming"), mark("vk_query_type_timestamp", "gputiming"),
+	mark("vk_query_type_pipeline_statistics", "gputiming"), mark("vk_khr_performance_query", "gputiming"),
+	mark("vkacquireprofilinglockkhr", "gputiming"), mark("d3d12_query_type_timestamp", "gputiming"),
+	mark("gl_gpu_disjoint_ext", "gputiming"), mark("glquerycounter", "gputiming"),
+	mark("mtlcountersamplebuffer", "gputiming"), mark("resolvequeryset", "gputiming"),
+	mark("cudaeventelapsedtime", "gputiming"), mark("hipeventelapsedtime", "gputiming"),
+	mark("cueventelapsedtime", "gputiming"),
+	mark("vkcreateimage", "gputexture"), prefixMark("vk_format_bc", "gputexture"),
+	prefixMark("dxgi_format_bc", "gputexture"), prefixMark("mtlpixelformatbc", "gputexture"),
+	prefixMark("glcompressedteximage", "gputexture"), mark("sdl_creategputexture", "gputexture"),
+	prefixMark("ktxtexture", "gputexture"),
+	mark("stb_image.h", "assetload"), mark("stb_truetype.h", "assetload"), mark("ft2build.h", "assetload"),
+	mark("cgltf", "assetload"), mark("tinygltf", "assetload"), mark("assimp", "assetload"),
+	mark("bpy.ops.export_scene", "assetimport"), mark("bpy.ops.export_mesh", "assetimport"),
+	mark("bpy.ops.wm.obj_export", "assetimport"), mark("bpy.ops.wm.usd_export", "assetimport"),
+	mark("bpy.ops.wm.alembic_export", "assetimport"), mark("bpy.ops.wm.stl_export", "assetimport"),
+	mark("bpy.ops.wm.ply_export", "assetimport"),
+	mark("assetpostprocessor", "assetimport"), mark("scriptedimporter", "assetimport"),
+	mark("editorimportplugin", "assetimport"), mark("public ufactory", "assetimport"),
+	mark("immintrin.h", "simd"), mark("xmmintrin.h", "simd"), mark("emmintrin.h", "simd"),
+	mark("arm_neon.h", "simd"), mark("arm_sve.h", "simd"), mark("wasm_simd128.h", "simd"),
+	prefixMark("__m256", "simd"), prefixMark("__m512", "simd"), mark("_mm256_", "simd"), mark("_mm512_", "simd"),
+	mark("vld1q_", "simd"), mark("float32x4_t", "simd"), mark("@vector(", "simd"), mark("@reduce(", "simd"),
+	mark("std.simd", "simd"), mark("std::simd", "simd"), mark("std::experimental::simd", "simd"),
+	prefixMark("core::arch::x86", "simd"), prefixMark("std::arch::x86", "simd"),
+	mark("core::arch::aarch64", "simd"), mark("std::arch::aarch64", "simd"),
+	mark("core::arch::wasm32", "simd"), mark("std::arch::wasm32", "simd"), mark("portable_simd", "simd"),
+	mark("system.runtime.intrinsics", "simd"), mark("vector128<", "simd"), mark("vector256<", "simd"),
+	mark("__builtin_cpu_supports", "simd"), mark("is_x86_feature_detected!", "simd"),
+	mark("#pragma omp simd", "simd"),
+	// A window library and its event pump are no evidence of a frame budget by
+	// themselves (an image viewer has both); the rule pairs them with a second
+	// piece of evidence. An audio callback has a deadline by construction.
+	mark("glfw/glfw3.h", "window"), mark("sdl3/sdl.h", "window"), mark("sdl2/sdl.h", "window"),
+	mark("use winit", "window"), mark("glfwpollevents", "window"), mark("sdl_pollevent", "window"),
+	mark("sdl_gl_swapwindow", "window"),
+	mark("portaudio.h", "audiocallback"), mark("juce::audioprocessor", "audiocallback"),
+	mark("monobehaviour", "gameengine"), mark("using unityengine", "gameengine"),
+	mark("scriptableobject", "gameengine"), mark("dontdestroyonload", "gameengine"), mark("playerprefs", "gameengine"),
+	mark("using godot;", "gameengine"), mark("uclass(", "gameengine"), mark("ugameinstance", "gameengine"),
+	mark("agamemodebase", "gameengine"), mark("usavegame", "gameengine"), mark("love.load", "gameengine"),
+	mark("com.badlogic.gdx", "gameengine"), mark("github.com/hajimehoshi/ebiten", "gameengine"),
+	mark("package:flame", "gameengine"), mark("macroquad", "gameengine"), mark("ggez", "gameengine"),
+	mark("microsoft.xna.framework", "gameengine"), mark("monogame", "gameengine"),
+	mark("bevy::prelude", "gameengine"), mark("raylib.h", "gameengine"), mark("phaser.game", "gameengine"),
+	mark("phaser.scene", "gameengine"), mark("cocos2d", "gameengine"),
+	// Ordinary words in a sports feed or a chess service; the rule needs game
+	// engine code or a frame loop beside them.
+	prefixMark("savegame", "gamesave"), prefixMark("loadgame", "gamesave"), mark("save_game", "gamesave"),
+	mark("load_game", "gamesave"),
+	mark("fixedupdate", "gameloop"), mark("_physics_process", "gameloop"), mark("_physicsprocess", "gameloop"),
+	mark("physics_ticks_per_second", "gameloop"), mark("max_physics_steps_per_frame", "gameloop"),
+	mark("time.fixeddeltatime", "gameloop"), mark("get_process_delta_time", "gameloop"),
+	mark("gdx.graphics.getdeltatime", "gameloop"), mark("pygame.time.clock", "gameloop"),
+	mark("love.update", "gameloop"), mark("time<fixed>", "gameloop"),
+	mark("enet_host_create", "netgame"), mark("enet_peer_send", "netgame"),
+	prefixMark("isteamnetworking", "netgame"), mark("steamnetworkingsockets", "netgame"),
+	mark("yojimbo", "netgame"), mark("netcode_client_create", "netgame"), prefixMark("raknet", "netgame"),
+	mark("slikenet", "netgame"), mark("litenetlib", "netgame"), mark("lidgren", "netgame"),
+	mark("using riptide;", "netgame"), mark("use renet", "netgame"), mark("bevy_replicon", "netgame"),
+	mark("use lightyear", "netgame"), mark("naia_", "netgame"), mark("colyseus", "netgame"),
+	mark("heroiclabs", "netgame"), prefixMark("ggpo", "netgame"), mark("ggrs", "netgame"),
+	mark("use backroll", "netgame"),
+	mark("doreplifetime", "netgame"), mark("getlifetimereplicatedprops", "netgame"),
+	mark("replicatedusing", "netgame"), mark("uproperty(replicated", "netgame"),
+	mark("enetmultiplayerpeer", "netgame"), mark("multiplayersynchronizer", "netgame"),
+	mark("multiplayerspawner", "netgame"), mark("get_remote_sender_id", "netgame"),
+	mark("getremotesenderid", "netgame"), mark("unity.netcode", "netgame"), mark("networkvariable<", "netgame"),
+	mark("[serverrpc]", "netgame"), mark("[clientrpc]", "netgame"), mark("[syncvar]", "netgame"),
+	mark("using mirror;", "netgame"), mark("fishnet.object", "netgame"), mark("photon.pun", "netgame"),
+	prefixMark("uaniminstance", "skeletal"), prefixMark("uanimmontage", "skeletal"),
+	prefixMark("uanimnotify", "skeletal"), mark("montage_play", "skeletal"), mark("onmontageended", "skeletal"),
+	mark("visibilitybasedanimtickoption", "skeletal"), mark("rootmotion", "skeletal"),
+	mark("applyrootmotion", "skeletal"), mark("animatorstateinfo", "skeletal"),
+	mark("getcurrentanimatorstateinfo", "skeletal"), mark("onanimatormove", "skeletal"),
+	prefixMark("animationnodestatemachine", "skeletal"), mark("bevy::animation", "skeletal"),
+	mark("spine::", "skeletal"), mark("dragonbones", "skeletal"),
+	mark("inversebindmatrices", "skeletal"), mark("ozz::animation", "skeletal"),
+	mark("ozz/animation", "skeletal"), mark("cgltf_animation", "skeletal"),
+	mark("tinygltf::animation", "skeletal"),
+	mark("*testing.b)", "benchmark"), mark("criterion_group!", "benchmark"),
+	mark("criterion_main!", "benchmark"), mark("use criterion", "benchmark"), mark("#[bench]", "benchmark"),
+	mark("test::bencher", "benchmark"), mark("benchmark/benchmark.h", "benchmark"),
+	mark("benchmark::state", "benchmark"), mark("org.openjdk.jmh", "benchmark"),
+	mark("using benchmarkdotnet", "benchmark"), prefixMark("donotoptimize", "benchmark"),
 }
 
 // signals is what one pass over a tree found. Counts, not booleans: how much
@@ -377,6 +476,60 @@ var (
 // not evidence for anything, so it has no absence counterpart to share.
 var hasWeb = lang(".html", ".css", ".scss", ".jsx", ".tsx", ".vue", ".svelte")
 
+// Shader presence is a language rule: one stray file is not a renderer. The
+// short shader extensions (.frag, .comp, .fx, .spv) and .geom, .vsh and .fsh
+// also name other formats and are left out; a renderer that has them has one
+// of these or a drawing call as well.
+var shaderSources = lang(".glsl", ".hlsl", ".wgsl", ".metal", ".vert", ".tesc", ".tese", ".slang")
+
+// compiledExts are the languages whose build a developer waits on. Go is left
+// out: it compiles fast and has no separate slow mode in ordinary use.
+var compiledExts = []string{".c", ".cc", ".cpp", ".cxx", ".rs", ".zig", ".swift"}
+
+// buildSizeMin is how many compiled source files a tree needs before its build
+// is one someone waits on: a three-file CMake program builds in seconds.
+const buildSizeMin = 30
+
+// The predicates several rules share.
+var (
+	// hasBenchmarks is a benchmark suite: its directory, a benchmark source's
+	// own file name, or a benchmark harness in a file head.
+	hasBenchmarks = func(s signals) bool {
+		if s.anyPath("bench", "benches", "benchmark", "benchmarks") || s.anyName("asv.conf.json") || s.anyMark("benchmark") {
+			return true
+		}
+		for name := range s.name {
+			if strings.HasSuffix(name, "_bench.go") || strings.HasSuffix(name, "_bench.rs") ||
+				strings.HasSuffix(name, "_benchmark.py") || strings.HasSuffix(name, ".bench.ts") ||
+				strings.HasSuffix(name, ".bench.js") || strings.HasPrefix(name, "bench_") && strings.HasSuffix(name, ".py") {
+				return true
+			}
+		}
+		return false
+	}
+	// hasEngineProject is a Godot, Unity, Unreal, GameMaker or Defold
+	// project: the engine owns the loop and the frame, the project owns its
+	// rules, scenes, assets and clips.
+	hasEngineProject = func(s signals) bool {
+		return s.anyName("project.godot", "game.project") ||
+			s.anyName("projectversion.txt") && s.anyPath("projectsettings") ||
+			s.count(".tscn", ".uproject", ".uplugin", ".uasset", ".umap", ".unity", ".yyp") > 0
+	}
+	// drawsFrames is the second piece of evidence that makes an asset file or
+	// an asset loader a renderer's: drawing or texture calls, shader sources,
+	// or an engine project.
+	drawsFrames = func(s signals) bool {
+		return s.anyMark("gpuapi", "gputexture") || shaderSources(s) > 0 || hasEngineProject(s)
+	}
+	// assetFiles holds files of these extensions in real numbers, or one
+	// beside a second piece of evidence: a single .blend, .dds or .basis is as
+	// often a data file of another trade.
+	assetFiles = func(s signals, also bool, exts ...string) bool {
+		n := s.count(exts...)
+		return n >= langMinFiles || n > 0 && (also || drawsFrames(s))
+	}
+)
+
 var fastRules = []rule{
 	// Every tree with code in it gets these: any code can be wrong, wasteful,
 	// padded, sloppily typed, or carrying a vulnerability.
@@ -509,8 +662,7 @@ var fastRules = []rule{
 	}), []string{"specs-review"}},
 	{"compiled code where speed is visible", weightNormal, lang(".c", ".cc", ".cpp", ".rs", ".go", ".zig"),
 		[]string{"perf-review"}},
-	{"benchmarks", weightStrong, present(func(s signals) bool { return s.anyPath("bench", "benchmarks") }),
-		[]string{"perf-review"}},
+	{"benchmarks", weightStrong, present(hasBenchmarks), []string{"perf-review", "bench-review"}},
 	{"secrets or credentials handling", weightStrong, present(func(s signals) bool {
 		return s.anyName(".env", "secrets.yaml") || s.anyPath("secrets", "credentials")
 	}), []string{"sec-review", "config-review"}},
@@ -579,6 +731,88 @@ var fastRules = []rule{
 	{"a source tree with a build and contribution surface", weightNormal, present(func(s signals) bool {
 		return s.source >= 2 && (hasCI(s) || hasTests(s) || hasDocs(s)) && s.anyName("makefile", "cmakelists.txt", "go.mod", "cargo.toml", "package.json", "pyproject.toml")
 	}), []string{"dx-review"}},
+
+	// Games, graphics and machine-level performance. Each subject needs
+	// evidence of its own: source files alone, a canvas, an image, a thread
+	// pool or GPU compute never propose one, and an ordinary word is evidence
+	// only beside a second, independent piece.
+	{"shader sources", weightStrong, shaderSources, []string{"gpuperf-review", "render-review"}},
+	{"graphics API draw or present calls", weightStrong, present(func(s signals) bool { return s.anyMark("gpuapi") }),
+		[]string{"gpuperf-review", "render-review"}},
+	{"shader sources in a game engine project", weightNormal, present(func(s signals) bool {
+		return hasEngineProject(s) && s.count(".gdshader", ".shader", ".usf", ".ush") > 0
+	}), []string{"gpuperf-review"}},
+	{"GPU timestamp queries", weightStrong, present(func(s signals) bool { return s.anyMark("gputiming") }),
+		[]string{"gpubench-review"}},
+	// The engine owns the frame and its hot loops, so an engine project alone
+	// is no evidence for the GPU cost, GPU timing and hot-path reviews: those
+	// need the project's own shaders, timing code or loops.
+	{"a game engine project", weightNormal, present(hasEngineProject),
+		[]string{"gamearch-review", "gameloop-review", "animation-review", "assetpipe-review", "render-review"}},
+	{"game engine or framework code", weightStrong, present(func(s signals) bool { return s.anyMark("gameengine") }),
+		[]string{"gamearch-review", "gameloop-review"}},
+	{"game save code beside game engine code or a frame loop", weightNormal, present(func(s signals) bool {
+		return s.anyMark("gamesave") && (s.anyMark("gameengine", "gameloop") || hasEngineProject(s))
+	}), []string{"gamearch-review"}},
+	{"a fixed-step or frame loop", weightStrong, present(func(s signals) bool { return s.anyMark("gameloop") }),
+		[]string{"gameloop-review", "hotpath-review"}},
+	{"a multiplayer transport or replication library", weightStrong,
+		present(func(s signals) bool { return s.anyMark("netgame") }), []string{"netcode-review"}},
+	{"skeletal animation or animation runtime code", weightStrong,
+		present(func(s signals) bool { return s.anyMark("skeletal") }), []string{"animation-review"}},
+	{"sprite or skeletal animation files", weightStrong, present(func(s signals) bool {
+		if s.count(".aseprite", ".spine") > 0 {
+			return true
+		}
+		for name := range s.name {
+			if strings.HasSuffix(name, "_ske.json") {
+				return true
+			}
+		}
+		return false
+	}), []string{"animation-review"}},
+	{"native art sources", weightStrong, present(func(s signals) bool {
+		return assetFiles(s, s.anyMark("assetimport"), ".blend", ".aseprite", ".kra", ".ldtk")
+	}), []string{"assetpipe-review"}},
+	{"an asset export script or import hook", weightStrong,
+		present(func(s signals) bool { return s.anyMark("assetimport") }), []string{"assetpipe-review"}},
+	{"GPU texture files", weightStrong, present(func(s signals) bool {
+		return assetFiles(s, false, ".ktx", ".ktx2", ".dds", ".basis")
+	}), []string{"gfxassets-review", "assetpipe-review"}},
+	{"texture creation or upload calls", weightStrong,
+		present(func(s signals) bool { return s.anyMark("gputexture") }), []string{"gfxassets-review"}},
+	// An image or font loader alone is a document tool or a converter as
+	// often as a game; beside something that draws frames it is an asset path.
+	{"image, font or model loaders beside something that draws frames", weightNormal, present(func(s signals) bool {
+		return s.anyMark("assetload") && drawsFrames(s)
+	}), []string{"gfxassets-review"}},
+	{"SIMD intrinsics or vector types", weightStrong, present(func(s signals) bool {
+		return s.anyMark("simd") || s.count(".ispc") > 0 || s.anyPath("simd")
+	}), []string{"simd-review"}},
+	{"a window or frame library beside a frame loop, drawing calls, shaders, SIMD or benchmarks", weightNormal,
+		present(func(s signals) bool {
+			return s.anyMark("window") && s.count(compiledExts...) > 0 &&
+				(s.anyMark("gameloop", "gpuapi", "simd") || shaderSources(s) > 0 || hasBenchmarks(s))
+		}), []string{"hotpath-review"}},
+	{"an audio-callback library", weightNormal, present(func(s signals) bool { return s.anyMark("audiocallback") }),
+		[]string{"hotpath-review"}},
+	// Size, not the build system, says whether a build is one someone waits
+	// on: a small CMake program or a Cargo crate with a release profile builds
+	// in seconds.
+	{"a large compiled source tree with a build system", weightNormal, func(s signals) float64 {
+		if s.count(compiledExts...) < buildSizeMin ||
+			!s.anyName("makefile", "cmakelists.txt", "meson.build", "build.ninja", "build.zig", "cargo.toml",
+				"package.swift", "build.bazel", "module.bazel") && s.count(".vcxproj", ".sln") == 0 {
+			return 0
+		}
+		return s.liveness(compiledExts...)
+	}, []string{"buildspeed-review"}},
+	// The evidence says a gate exists, not that it is slow: weak, so it ranks
+	// below every review with specific evidence and the history penalty can
+	// drop it.
+	{"CI workflows or a pre-push hook beside a test suite", weightWeak, present(func(s signals) bool {
+		return (hasCI(s) || s.anyPath(".husky/pre-push")) && hasTests(s)
+	}), []string{"cispeed-review"}},
 }
 
 // isTestFile recognizes the naming conventions test files follow, since a

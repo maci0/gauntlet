@@ -29,7 +29,7 @@ Review the following:
 - Shell scripts or Dockerfiles that break when checked out with CRLF
 
 4. Architecture and ABI
-- Endianness assumptions in binary parsing/serialization: casting byte buffers to integer types, memcpy into structs, no explicit byte order
+- Endianness assumptions in binary parsing/serialization: casting byte buffers to integer types, memcpy into structs, no explicit byte order (a game's wire codec: note only; netcode-review)
 - Word-size and type-width assumptions: `long` treated as 64-bit (LP64 vs LLP64), pointer-to-int casts, size_t vs int mixing
 - Unaligned memory access that traps on stricter architectures
 - Architecture-specific intrinsics or inline assembly without a portable fallback path
