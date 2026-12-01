@@ -143,6 +143,60 @@ before changing code.
 | `--agent-cmd NAME=ARGV` | none | Define an agent gauntlet does not ship, e.g. `pi='pi -p {prompt}'`. Repeatable; `~/.gauntlet/agents.json` makes it permanent. |
 | `--continue-sessions` | off | Resume each agent's session between reviews (reuses context, bleeds context). Conflicts with `--jobs > 1` and `--stacked-prs`, which require fresh agent sessions for isolated reviews. |
 
+#### Selecting the model for `zcode`
+
+`zcode` is the ZCode CLI, run as `zcode --mode yolo -p PROMPT`. It has no flag
+for a model or a reasoning effort and exits on an unknown flag, so
+`zcode:MODEL` and `zcode@EFFORT` are refused at startup: a review runs on
+whatever model ZCode itself starts a new session with. That default is chosen
+in ZCode, and there is no per-run override.
+
+- **Pick the model in ZCode.** The default ZCode saves is
+  `config.defaultModelSelection` in `~/.zcode/v2/provider_config.json`, the
+  field `zcode login zai` (or `bigmodel`) writes, for example
+  `{"providerId": "account:zai-individual-coding-plan", "modelId": "GLM-5.3", "options": {"reasoningLevel": "high"}}`.
+  The reasoning level has to be one the model offers. Otherwise ZCode ignores
+  the entry without a word and takes the first model of the first provider in
+  its own registry, which is also what a run gets when no default is saved.
+- **Use a terminal API key alongside ZCode Desktop.** A coding plan is offered to a terminal
+  session only when the credential store ZCode shares with the desktop app
+  carries a terminal sign-in for it: an `account-provider:<plan>:identity`
+  entry and an `…:auth-source`. `zcode login zai` (or `bigmodel`) writes them
+  through a browser sign-in — and also refreshes the OAuth session the desktop
+  app is holding, since both sides read one store. An API key touches no OAuth
+  entry: in a build that ships the TUI it is `/login zai-coding-plan-api-key
+  <key>`. The desktop app's bundle ships no TUI — `zcode tui` fails because
+  the `@zcode/tui` package exists only in ZCode's single-executable packaging,
+  which no release asset provides — so with that bundle the equivalent is
+  writing the three entries the CLI reads: `identity` = `key-` plus the first
+  24 hex of SHA-256(key), `auth-source` = `manual`, and the plan's
+  `…:account:<identity>:api-key`, sealed with the store's own cipher. The
+  terminal then bills the key while the desktop keeps its OAuth session.
+- **Swap the executable for one run.** `--bin zcode=PATH` keeps the argv and
+  runs another program in its place.
+
+#### Optional macOS launcher for the Desktop-bundled CLI
+
+If `zcode --version` already works on your `PATH`, use that CLI directly.
+For a Mac with ZCode installed at `/Applications/ZCode.app` and no terminal
+command, the [example launcher and Keychain preload](../examples/zcode/macos/)
+run the bundled CLI with the app’s embedded Node and provider catalog.
+The preload lets it read the configured terminal credentials. Configure the
+API key separately as described above.
+
+From the repository root, install both files together and check the launcher:
+
+```sh
+mkdir -p "$HOME/.local/bin"
+install -m 755 examples/zcode/macos/zcode "$HOME/.local/bin/zcode"
+install -m 644 examples/zcode/macos/zcode-keyring.cjs "$HOME/.local/bin/zcode-keyring.cjs"
+export PATH="$HOME/.local/bin:$PATH"
+zcode --version
+```
+
+ZCode keeps its session store, settings, and credentials under `~/.zcode`,
+which the sandbox grants, and every review leaves a session in its history.
+
 ### ACP sessions
 
 These agents are driven over the Agent Client Protocol (ACP) when the
@@ -468,7 +522,7 @@ platform's temporary directory (an absolute `TMPDIR`, `/tmp` otherwise; it is
 skipped when the host has none), and the selected agent's usual state directories:
 `~/.claude`, `~/.codex`, `~/.gemini`, `~/.qwen`, `~/.grok`,
 `~/.gemini/antigravity-cli` (agy),
-`~/.cursor`, `~/.kimi-code`, `~/.microagent`, `~/.dsh`, `~/.copilot`, or
+`~/.cursor`, `~/.kimi-code`, `~/.microagent`, `~/.dsh`, `~/.zcode`, `~/.copilot`, or
 `~/.omp/agent`. For opencode and crush, their own subdirectories under
 `~/.local/share`, `~/.local/state`, and `~/.cache` are writable. These state
 directories are created if missing; the rest of the home directory stays

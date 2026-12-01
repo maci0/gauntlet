@@ -24,6 +24,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Added
 
+- `zcode` is a supported agent, invoked `zcode [-c] [--output-format stream-json] --mode yolo -p PROMPT`. It takes no model and no reasoning effort on its command line and exits on an unknown flag, so `zcode:MODEL` and `zcode@EFFORT` are refused at startup: a review runs on the model ZCode itself starts a session with, which is chosen in ZCode (see "Selecting the model for `zcode`" in [docs/CLI.md](docs/CLI.md)). `--mode yolo` pins the permission mode the CLI documents as the default for `-p`, so a changed default cannot pause a review on an approval nothing can answer. Its state directory `~/.zcode` is writable under the sandbox, and `--continue-sessions` resumes with `-c`. For macOS installations using the Desktop-bundled CLI, [examples/zcode/macos](examples/zcode/macos/) provides an optional launcher and Keychain preload.
+- Streams that deliver text as fragments are joined into whole lines. `zcode --output-format stream-json` prints one record every few tokens, each labelled in a `kind` field, so one `SUBJECT:` or `PATH:` line spans several records; kept per record, the tail held the pieces and the commit subject and file notes were cut short. A `kind` naming reasoning now goes to the reasoning lane, and status records contribute no text: a `kind` starting `tool_`, the `tool.updated` record, and the per-step `session.updated` summary (a tool call's input and a tool's output carry file contents under an ordinary text key, and the summary repeats the step's answer, which showed every answer twice). Text fragments are joined into whole lines, and a stream that ends mid-line keeps its last line. Reasoning fragments are joined the same way: a model can stream its reasoning one token per record (a short prompt produced 727 of them), which put a single word on every feed line. A newline at a fragment boundary completes the line, and an interrupted stream keeps its final reasoning line. Unbroken lines over 4 MiB are emitted in chunks.
 - `--jobs-target BRANCH` lands parallel reviews on a fixed local branch from
   a detached checkout. Use `HEAD` to pin the starting branch. The launch
   checkout keeps its branch, HEAD, and files, including while it is on the
@@ -122,6 +124,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- The dashboard's agents row no longer shows `0 tok` for a review that has not reported usage yet. An agent can report only at the end of a turn, and a zero read mid-run was taken for a measurement of nothing; the count now appears once one was reported, the way the footer already behaved, and a reported zero is still shown.
 - Source citation checks now cover parenthesized and qualified Go symbols.
 - Updated documentation and CLI help to match current behavior and consolidated
   repeated instructions.
