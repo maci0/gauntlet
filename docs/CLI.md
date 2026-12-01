@@ -158,7 +158,7 @@ in ZCode, and there is no per-run override.
   The reasoning level has to be one the model offers. Otherwise ZCode ignores
   the entry without a word and takes the first model of the first provider in
   its own registry, which is also what a run gets when no default is saved.
-- **Sign in for an account plan.** A coding plan is offered to a terminal
+- **Use a terminal API key alongside ZCode Desktop.** A coding plan is offered to a terminal
   session only when the credential store ZCode shares with the desktop app
   carries a terminal sign-in for it: an `account-provider:<plan>:identity`
   entry and an `…:auth-source`. `zcode login zai` (or `bigmodel`) writes them
@@ -175,50 +175,24 @@ in ZCode, and there is no per-run override.
 - **Swap the executable for one run.** `--bin zcode=PATH` keeps the argv and
   runs another program in its place.
 
-ZCode ships its CLI inside the desktop app and installs no `zcode` command, so
-put a launcher on `PATH` for gauntlet to find. From a plain terminal the
-bundle cannot locate its provider catalog, which the desktop app passes to its
-own child processes, and it cannot load the Keychain addon that decrypts
-saved credentials: the addon is imported by name, Node resolves that from the
-bundle's own location, and the app's copy sits out of reach of it. The
-launcher supplies the catalog path and a short preload that points the addon
-at its copy inside the app. It runs on the app's embedded Node, so no Node
-install is needed. The preload, `zcode-keyring.cjs`, beside the launcher:
+#### Optional macOS launcher for the Desktop-bundled CLI
 
-```js
-const { registerHooks } = require("node:module");
-const { pathToFileURL } = require("node:url");
-const loader = "/Applications/ZCode.app/Contents/Resources/app.asar/node_modules/@napi-rs/keyring/index.js";
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    return specifier === "@napi-rs/keyring"
-      ? { url: pathToFileURL(loader).href, format: "commonjs", shortCircuit: true }
-      : nextResolve(specifier, context);
-  },
-});
-```
+If `zcode --version` already works on your `PATH`, use that CLI directly.
+For a Mac with ZCode installed at `/Applications/ZCode.app` and no terminal
+command, the [example launcher and Keychain preload](../examples/zcode/macos/)
+run the bundled CLI with the app’s embedded Node and provider catalog.
+The preload lets it read the configured terminal credentials. Configure the
+API key separately as described above.
 
-The launcher:
+From the repository root, install both files together and check the launcher:
 
 ```sh
-#!/bin/sh
-APP=/Applications/ZCode.app
-RES="$APP/Contents/Resources"
-HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-case "${1-}" in
-  ""|tui)
-    echo "zcode: the TUI is not shipped in the desktop app's bundle" >&2
-    exit 1 ;;
-esac
-export ELECTRON_RUN_AS_NODE=1
-export ZCODE_BUILTIN_PROVIDER_CONFIG_FILE="${ZCODE_BUILTIN_PROVIDER_CONFIG_FILE:-$RES/config/provider/zcode-builtin.json}"
-exec "$APP/Contents/MacOS/ZCode" --require "$HERE/zcode-keyring.cjs" "$RES/glm/zcode.cjs" "$@"
+mkdir -p "$HOME/.local/bin"
+install -m 755 examples/zcode/macos/zcode "$HOME/.local/bin/zcode"
+install -m 644 examples/zcode/macos/zcode-keyring.cjs "$HOME/.local/bin/zcode-keyring.cjs"
+export PATH="$HOME/.local/bin:$PATH"
+zcode --version
 ```
-
-Without the preload the CLI still runs for a provider whose key sits in its
-config file, but `zcode login` stops at `System credential storage is
-unavailable` and no account plan is offered. The sandbox does not get in the
-way of the Keychain: a read from inside it was verified.
 
 ZCode keeps its session store, settings, and credentials under `~/.zcode`,
 which the sandbox grants, and every review leaves a session in its history.

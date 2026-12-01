@@ -1,0 +1,28 @@
+#!/bin/sh
+# zcode: the CLI bundled with the ZCode desktop app, launched the way the app
+# launches it. From a plain terminal the bundle cannot find its provider
+# catalog, and it cannot load the Keychain addon that decrypts saved
+# credentials. This supplies the catalog path, and a preload
+# (zcode-keyring.cjs, beside this script) that points the addon at its copy
+# inside the app. It uses the app's embedded Node, so no Node install is needed.
+APP=/Applications/ZCode.app
+RES="$APP/Contents/Resources"
+HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+
+# The TUI is not shipped in this packaging: doctor --json calls it
+# "node-bundle", and the TUI package is embedded only in the single-executable
+# build. Fail with the reason instead of a module-resolution stack trace.
+case "${1-}" in
+  ""|tui)
+    if [ -z "${ZCODE_LAUNCHER_ALLOW_TUI:-}" ]; then
+      echo "zcode: the TUI is not shipped in the desktop app's bundle (it exists only" >&2
+      echo "in ZCode's single-executable build), so 'zcode ${1:-tui}' cannot run here." >&2
+      echo "Headless prompts (-p), login, doctor, plugins, and skills work." >&2
+      echo "Set ZCODE_LAUNCHER_ALLOW_TUI=1 to try anyway." >&2
+      exit 1
+    fi ;;
+esac
+
+export ELECTRON_RUN_AS_NODE=1
+export ZCODE_BUILTIN_PROVIDER_CONFIG_FILE="${ZCODE_BUILTIN_PROVIDER_CONFIG_FILE:-$RES/config/provider/zcode-builtin.json}"
+exec "$APP/Contents/MacOS/ZCode" --require "$HERE/zcode-keyring.cjs" "$RES/glm/zcode.cjs" "$@"
