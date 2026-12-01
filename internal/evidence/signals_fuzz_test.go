@@ -36,7 +36,7 @@ var builtinMarkKeys = map[string]bool{
 	"gameloop": true, "gamesave": true, "gpuapi": true, "gputexture": true,
 	"gputiming": true, "netgame": true, "simd": true, "skeletal": true, "window": true,
 	"audiocallback": true, "drawlib": true, "gamesocket": true, "gpuheader": true,
-	"pygame": true, "pygameplay": true,
+	"pygame": true, "pygameplay": true, "gpublock": true, "unitytype": true,
 }
 
 // structuredMarkKeys are the categories the structured readers record: the
@@ -55,7 +55,7 @@ var structuredMarkKeys = map[string]bool{
 func freshSignals() signals {
 	return signals{
 		ext: map[string]int{}, name: map[string]bool{},
-		path: map[string]bool{}, mark: map[string]int{}, hot: map[string]int{},
+		path: map[string]bool{}, mark: map[string]int{}, hot: map[string]int{}, own: map[string]int{},
 	}
 }
 
@@ -77,7 +77,7 @@ func scanHead(name string, head []byte) signals {
 		}
 	}
 	search := markSearch(nil)
-	if testPath(name) {
+	if !s.countsProgram(name) {
 		search = withoutProgramKinds(search)
 	}
 	markFound(&s, search, asciiFold(nil, head))
@@ -209,7 +209,8 @@ func FuzzScanFileSignals(f *testing.F) {
 		if !maps.Equal(again.mark, s.mark) || !maps.Equal(again.ext, s.ext) ||
 			!maps.Equal(again.name, s.name) || !maps.Equal(again.path, s.path) ||
 			again.source != s.source || again.tests != s.tests || again.files != s.files ||
-			again.engineRoot != s.engineRoot || again.engineContent != s.engineContent {
+			again.engineRoot != s.engineRoot || again.engineContent != s.engineContent ||
+			!maps.Equal(again.own, s.own) || again.carriedSource != s.carriedSource {
 			t.Fatalf("scanning %s %q twice gave different signals", name, head)
 		}
 

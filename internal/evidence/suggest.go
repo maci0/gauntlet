@@ -146,13 +146,21 @@ type markEntry struct {
 	// heads without allocating a copy per file per mark. Nil means the
 	// haystack has to be folded for a non-ASCII needle.
 	needle []byte
+	// counted kinds are recorded once per file, up to langMinFiles files, so a
+	// rule can ask how much of the tree spells them.
+	counted bool
 }
+
+// countedKinds are the mark kinds a rule weighs by how many files spell them:
+// one stray script, or one file of notes, is not the repository's game.
+var countedKinds = map[string]bool{"gameengine": true, "unitytype": true}
 
 // mark is one built-in boundary-aware search. ASCII needles are stored as bytes
 // once so peek does not allocate a copy per file per mark.
 func mark(text, says string) markEntry {
 	e := markEntry{text: text, says: says,
-		left: identifierByte(text[0]), right: identifierByte(text[len(text)-1]) && !strings.HasSuffix(text, "_")}
+		left: identifierByte(text[0]), right: identifierByte(text[len(text)-1]) && !strings.HasSuffix(text, "_"),
+		counted: countedKinds[says]}
 	if fuzzy.IsASCII(text) {
 		e.needle = []byte(text)
 	}
@@ -243,9 +251,10 @@ var marks = []markEntry{
 	// not spell: no "render(", "canvas", "frame", "tick", "player", "snapshot",
 	// "animation" or thread pool, and drawing, not GPU compute, for gpuapi. The
 	// kinds below whose needles ordinary code also spells (gamesave, gamesocket,
-	// gpuheader, pygame, pygameplay, window) count only beside a second piece
-	// of evidence. TestGamePerfNeedlesMatchRealCode holds each needle to a line
-	// of the code it is meant to find.
+	// gpuheader, pygame, pygameplay, unitytype, window) count only beside a
+	// second piece of evidence. TestGamePerfNeedlesMatchRealCode holds each
+	// needle to a line of the code it is meant to find that no other needle of
+	// its kind matches.
 	prefixMark("vkcmddraw", "gpuapi"), prefixMark("vkcmdbeginrender", "gpuapi"),
 	mark("vkqueuepresentkhr", "gpuapi"), mark("vkcreateswapchainkhr", "gpuapi"),
 	prefixMark("idxgiswapchain", "gpuapi"), prefixMark("id3d12graphicscommandlist", "gpuapi"),
@@ -264,8 +273,8 @@ var marks = []markEntry{
 	mark("import metalkit", "gpuapi"), mark("metalkit/metalkit.h", "gpuapi"), mark("org.lwjgl.opengl", "gpuapi"),
 	prefixMark("gldrawarrays", "gpuapi"), prefixMark("gldrawelements", "gpuapi"), mark("beginrenderpass(", "gpuapi"),
 	mark("getcontext('webgpu')", "gpuapi"), mark("getcontext(\"webgpu\")", "gpuapi"),
-	prefixMark("d3d11createdeviceandswapchain", "gpuapi"), prefixMark("dxgi_swap_chain_desc", "gpuapi"),
-	prefixMark("d3d11_input_element_desc", "gpuapi"), prefixMark("d3d12_graphics_pipeline_state_desc", "gpuapi"),
+	mark("d3d11createdeviceandswapchain", "gpuapi"), prefixMark("dxgi_swap_chain_desc", "gpuapi"),
+	mark("d3d11_input_element_desc", "gpuapi"), mark("d3d12_graphics_pipeline_state_desc", "gpuapi"),
 	// Graphics API headers that GPU compute and video code include as well: they
 	// count as drawing only beside a window library.
 	prefixMark("vulkan/vulkan.h", "gpuheader"), mark("d3d11.h", "gpuheader"), mark("d3d12.h", "gpuheader"),
@@ -287,10 +296,12 @@ var marks = []markEntry{
 	mark("features::timestamp_query", "gputiming"), mark("gl_time_elapsed", "gputiming"),
 	prefixMark("d3d11_query_timestamp", "gputiming"), mark("gpustarttime", "gputiming"),
 	mark("enable_timing=true", "gputiming"),
-	mark("vkcreateimage", "gputexture"), prefixMark("vk_format_bc", "gputexture"),
-	prefixMark("dxgi_format_bc", "gputexture"), prefixMark("mtlpixelformatbc", "gputexture"),
-	prefixMark("glcompressedteximage", "gputexture"), mark("sdl_creategputexture", "gputexture"),
-	prefixMark("ktxtexture", "gputexture"),
+	mark("vkcreateimage", "gputexture"), mark("sdl_creategputexture", "gputexture"),
+	// Block-compressed texture formats: a texture encoder's or a renderer's,
+	// since GPU compute does not use them.
+	prefixMark("vk_format_bc", "gpublock"), prefixMark("dxgi_format_bc", "gpublock"),
+	prefixMark("mtlpixelformatbc", "gpublock"), prefixMark("glcompressedteximage", "gpublock"),
+	prefixMark("ktxtexture", "gpublock"),
 	mark("stb_image.h", "assetload"), mark("stb_truetype.h", "assetload"), mark("ft2build.h", "assetload"),
 	mark("cgltf", "assetload"), mark("tinygltf", "assetload"), mark("assimp", "assetload"),
 	mark("tiny_gltf.h", "assetload"), mark("use gltf::", "assetload"), mark("fbxsdk.h", "assetload"),
@@ -306,9 +317,18 @@ var marks = []markEntry{
 	mark("immintrin.h", "simd"), mark("xmmintrin.h", "simd"), mark("emmintrin.h", "simd"),
 	mark("x86intrin.h", "simd"), mark("smmintrin.h", "simd"), mark("tmmintrin.h", "simd"),
 	mark("pmmintrin.h", "simd"), mark("nmmintrin.h", "simd"), mark("wmmintrin.h", "simd"),
-	prefixMark("__m128", "simd"), mark("_mm_", "simd"), mark("hwy/highway.h", "simd"), mark("xsimd/xsimd.hpp", "simd"),
+	// SSE intrinsics by their operation, not the bare _mm_ prefix, which is also
+	// a private attribute's name (self._mm_handle, "_mm_id").
+	prefixMark("__m128", "simd"), mark("_mm_loadu_", "simd"), mark("_mm_storeu_", "simd"), mark("_mm_set1_", "simd"),
+	mark("_mm_setzero_", "simd"), mark("_mm_add_", "simd"), mark("_mm_mul_", "simd"),
+	mark("hwy/highway.h", "simd"), mark("xsimd/xsimd.hpp", "simd"),
 	mark("simde/x86/", "simd"), mark("simde/arm/", "simd"), prefixMark("cpu.x86.has", "simd"),
-	prefixMark("cpu.arm64.has", "simd"), prefixMark("vmovdqu", "simd"), mark("vpshufb", "simd"),
+	prefixMark("cpu.arm64.has", "simd"),
+	// Vector instructions in assembly, Go's spellings (MOVOU, PSHUFB) included,
+	// and the CPU feature packages Go code asks.
+	prefixMark("vmovdq", "simd"), prefixMark("vmovup", "simd"), prefixMark("vmovap", "simd"), mark("movups", "simd"),
+	mark("movupd", "simd"), mark("movou", "simd"), mark("movdqu", "simd"), mark("pshufb", "simd"), mark("vpshufb", "simd"),
+	mark("github.com/klauspost/cpuid", "simd"), mark("golang.org/x/sys/cpu", "simd"),
 	mark("is_aarch64_feature_detected!", "simd"), mark("jdk.incubator.vector", "simd"), mark("use wide::", "simd"),
 	mark("arm_neon.h", "simd"), mark("arm_sve.h", "simd"), mark("wasm_simd128.h", "simd"),
 	prefixMark("__m256", "simd"), prefixMark("__m512", "simd"), mark("_mm256_", "simd"), mark("_mm512_", "simd"),
@@ -323,8 +343,7 @@ var marks = []markEntry{
 	// A window library and its event pump are no evidence of a frame budget by
 	// themselves (an image viewer has both); the rule pairs them with a second
 	// piece of evidence. An audio callback has a deadline by construction.
-	mark("glfw/glfw3.h", "window"), mark("sdl3/sdl.h", "window"), mark("sdl2/sdl.h", "window"),
-	mark("use winit", "window"), mark("glfwpollevents", "window"), mark("sdl_pollevent", "window"),
+	mark("glfw/glfw3.h", "window"), mark("use winit", "window"), mark("glfwpollevents", "window"), mark("sdl_pollevent", "window"),
 	mark("sdl_gl_swapwindow", "window"), mark("sdl.h", "window"), mark("sfml/graphics.hpp", "window"),
 	mark("sfml/window.hpp", "window"), mark("allegro5/allegro.h", "window"), mark("use sdl2::", "window"),
 	mark("use sdl3::", "window"), mark("org.lwjgl.glfw", "window"), mark("github.com/go-gl/glfw", "window"),
@@ -334,9 +353,11 @@ var marks = []markEntry{
 	mark("use cpal", "audiocallback"), mark("audioworkletprocessor", "audiocallback"), mark("clap/clap.h", "audiocallback"),
 	mark("nih_plug", "audiocallback"), prefixMark("sdl_openaudiodevice", "audiocallback"),
 	mark("audiounitrender", "audiocallback"), prefixMark("aaudiostream", "audiocallback"), mark("oboe/oboe.h", "audiocallback"),
-	mark("monobehaviour", "gameengine"), mark("using unityengine", "gameengine"),
-	mark("scriptableobject", "gameengine"), mark("dontdestroyonload", "gameengine"), mark("playerprefs", "gameengine"),
-	mark("using godot;", "gameengine"), mark("uclass(", "gameengine"), mark("ugameinstance", "gameengine"),
+	// Unity's type names are what every Unity asset reader and ripper spells
+	// too, in any language: they count as game code beside C# sources.
+	mark("monobehaviour", "unitytype"), mark("scriptableobject", "unitytype"), mark("dontdestroyonload", "unitytype"),
+	mark("playerprefs", "unitytype"),
+	mark("using unityengine", "gameengine"), mark("using godot;", "gameengine"), mark("uclass(", "gameengine"), mark("ugameinstance", "gameengine"),
 	mark("agamemodebase", "gameengine"), mark("usavegame", "gameengine"), mark("love.load", "gameengine"),
 	mark("com.badlogic.gdx", "gameengine"), mark("github.com/hajimehoshi/ebiten", "gameengine"),
 	mark("package:flame", "gameengine"), mark("macroquad", "gameengine"), mark("ggez", "gameengine"),
@@ -344,7 +365,8 @@ var marks = []markEntry{
 	mark("bevy::prelude", "gameengine"), mark("raylib.h", "gameengine"), mark("phaser.game", "gameengine"),
 	mark("phaser.scene", "gameengine"), mark("cocos2d", "gameengine"),
 	mark("github.com/gen2brain/raylib-go", "gameengine"), mark("use raylib::", "gameengine"), mark("pyray", "gameengine"),
-	mark("com.jme3", "gameengine"), mark("import spritekit", "gameengine"),
+	mark("com.jme3", "gameengine"), mark("import spritekit", "gameengine"), mark("@import(\"raylib\")", "gameengine"),
+	mark("using raylib_cs", "gameengine"),
 	// Ordinary words in a sports feed or a chess service; the rule needs game
 	// engine code, a frame loop or a window library beside them.
 	prefixMark("savegame", "gamesave"), prefixMark("loadgame", "gamesave"), mark("save_game", "gamesave"),
@@ -355,10 +377,15 @@ var marks = []markEntry{
 	mark("gdx.graphics.getdeltatime", "gameloop"),
 	mark("love.update", "gameloop"), mark("time<fixed>", "gameloop"),
 	// A pygame window and clock are also how a reinforcement-learning
-	// environment renders; player input or sprites beside them make a game.
+	// environment renders; player input, sprites, loaded images or sound
+	// beside them make a game. pg is pygame's common alias.
 	mark("pygame.time.clock", "pygame"), mark("pygame.display.set_mode", "pygame"), mark("pygame.display.flip", "pygame"),
+	mark("pg.display.set_mode", "pygame"), mark("pg.time.clock", "pygame"),
 	mark("pygame.keydown", "pygameplay"), mark("pygame.key.get_pressed", "pygameplay"), mark("pygame.sprite.", "pygameplay"),
-	mark("pygame.mouse.get_pressed", "pygameplay"),
+	mark("pygame.mouse.get_pressed", "pygameplay"), prefixMark("pygame.k_", "pygameplay"),
+	mark("pygame.mousebuttondown", "pygameplay"), mark("pygame.keyup", "pygameplay"), mark("pygame.image.load", "pygameplay"),
+	mark("pygame.mixer.", "pygameplay"), mark("pygame.joystick.", "pygameplay"), mark("pg.key.get_pressed", "pygameplay"),
+	mark("pg.sprite.", "pygameplay"), mark("pg.keydown", "pygameplay"), mark("pg.image.load", "pygameplay"),
 	mark("enet_host_create", "netgame"), mark("enet_peer_send", "netgame"),
 	prefixMark("isteamnetworking", "netgame"), mark("steamnetworkingsockets", "netgame"),
 	mark("yojimbo", "netgame"), mark("netcode_client_create", "netgame"), prefixMark("raknet", "netgame"),
@@ -380,7 +407,7 @@ var marks = []markEntry{
 	mark("socket.io", "gamesocket"), prefixMark("websocket", "gamesocket"), mark("net.listenudp", "gamesocket"),
 	mark("udpclient", "gamesocket"), mark("packetpeerudp", "gamesocket"), mark("sendto(", "gamesocket"),
 	mark("recvfrom(", "gamesocket"), mark("@rpc", "gamesocket"),
-	prefixMark("uaniminstance", "skeletal"), prefixMark("uanimmontage", "skeletal"),
+	mark("uaniminstance", "skeletal"), mark("uanimmontage", "skeletal"),
 	prefixMark("uanimnotify", "skeletal"), mark("montage_play", "skeletal"), mark("onmontageended", "skeletal"),
 	mark("visibilitybasedanimtickoption", "skeletal"), mark("using rootmotion.", "skeletal"),
 	mark("applyrootmotion", "skeletal"), mark("animatorstateinfo", "skeletal"),
@@ -402,7 +429,9 @@ var marks = []markEntry{
 	mark("pytest_benchmark", "benchmark"), mark("pytest-benchmark", "benchmark"), mark("@pytest.mark.benchmark", "benchmark"),
 	mark("benchmark.pedantic(", "benchmark"), mark("(benchmark):", "benchmark"), mark("k6/http", "benchmark"),
 	mark("from locust", "benchmark"), mark("nanobench.h", "benchmark"), mark("mitata", "benchmark"),
-	mark("tinybench", "benchmark"), mark("hyperfine", "benchmark"),
+	mark("tinybench", "benchmark"),
+	// hyperfine with an argument: the bare word is also a physics term.
+	mark("hyperfine -", "benchmark"), mark("hyperfine '", "benchmark"), mark("hyperfine \"", "benchmark"),
 }
 
 // signals is what one pass over a tree found. Counts, not booleans: how much
@@ -424,6 +453,29 @@ type signals struct {
 	// files there are.
 	engineRoot    bool
 	engineContent int
+	// own is ext for the files outside those trees and outside template
+	// trees: what the shader, texture and art rules count, so a shader
+	// parser's fixtures are not the repository's shaders.
+	own map[string]int
+	// carriedSource is how many of the source files sit in a carried tree
+	// (examples, samples, demos, templates, external). When all of them do,
+	// what the repository carries is its program.
+	carriedSource int
+}
+
+// owned is the tree as the shader, texture and art rules count it.
+func (s signals) owned() signals {
+	s.ext = s.own
+	return s
+}
+
+// countsProgram reports whether a file's head can establish a game, graphics
+// or machine-level kind: not when it is data a test or fixture reads or a
+// project the repository carries, unless every source file of the tree sits in
+// carried trees, which makes them the program (a tutorial or game-jam
+// repository of games under examples/).
+func (s *signals) countsProgram(rel string) bool {
+	return !programData(rel) || carriedTree(rel) && s.source > 0 && s.carriedSource == s.source
 }
 
 func (s signals) count(exts ...string) int {
@@ -558,6 +610,7 @@ var (
 )
 
 func shaderSources(s signals) float64 {
+	s = s.owned()
 	if s.ext[".vert"] > 0 {
 		return lang(shaderPairExts...)(s)
 	}
@@ -571,7 +624,7 @@ var nativeExts = []string{".c", ".cc", ".cpp", ".cxx", ".rs", ".zig", ".swift"}
 // buildExts are the languages whose build a developer waits on beside a build
 // system: native code, Objective-C++, the JVM and .NET. .m is also MATLAB, so
 // it counts only beside an Xcode project; .fs is also a GLSL fragment shader,
-// so F# is left out.
+// so F# counts only beside an F# project.
 var (
 	buildExts      = []string{".c", ".cc", ".cpp", ".cxx", ".rs", ".zig", ".swift", ".mm", ".java", ".kt", ".scala", ".cs"}
 	xcodeBuildExts = append(slices.Clone(buildExts), ".m")
@@ -598,8 +651,8 @@ var (
 			return true
 		}
 		for name := range s.name {
-			if strings.HasSuffix(name, "bench_test.go") || strings.HasSuffix(name, "benchmark_test.go") ||
-				strings.HasSuffix(name, "_bench.rs") ||
+			if name == "bench_test.go" || strings.HasSuffix(name, "_bench_test.go") || name == "benchmark_test.go" ||
+				name == "benchmarks_test.go" || strings.HasSuffix(name, "_benchmark_test.go") || strings.HasSuffix(name, "_bench.rs") ||
 				strings.HasSuffix(name, "_benchmark.py") || strings.HasSuffix(name, ".bench.ts") ||
 				strings.HasSuffix(name, ".bench.js") || strings.HasPrefix(name, "bench_") && strings.HasSuffix(name, ".py") {
 				return true
@@ -612,7 +665,7 @@ var (
 	// rules, scenes, assets and clips. A root marker counts alone; scene and
 	// content files count at three, since one is as often a sample another
 	// tool reads. record leaves out both kinds under test, fixture, example,
-	// sample, demo and external trees.
+	// sample, demo, template and external trees.
 	hasEngineProject = func(s signals) bool {
 		return s.engineRoot || s.engineContent >= langMinFiles
 	}
@@ -622,10 +675,19 @@ var (
 	drawCalls = func(s signals) bool {
 		return s.anyMark("gpuapi") || s.anyMark("gpuheader") && s.anyMark("window")
 	}
-	// gameCode is game engine or framework code, or a pygame window beside
-	// player input or sprites.
+	// engineFiles is a counted kind in three files, or in a twentieth of the
+	// source files: one stray script kept as evidence in a host of many files
+	// is not the repository's game.
+	engineFiles = func(s signals, kind string) bool {
+		n := s.mark[kind]
+		return n > 0 && (n >= langMinFiles || float64(n)/float64(max(s.source, 1)) >= langMinShare)
+	}
+	// gameCode is game engine or framework code, Unity's type names beside C#
+	// sources, or a pygame window beside player input, sprites, images or
+	// sound.
 	gameCode = func(s signals) bool {
-		return s.anyMark("gameengine") || s.anyMark("pygame") && s.anyMark("pygameplay")
+		return engineFiles(s, "gameengine") || s.count(".cs") >= langMinFiles && engineFiles(s, "unitytype") ||
+			s.anyMark("pygame") && s.anyMark("pygameplay")
 	}
 	// drawsFrames is the second piece of evidence that makes an asset file or
 	// an asset loader a renderer's: drawing code, a drawing library, shader
@@ -637,7 +699,7 @@ var (
 	// beside a second piece of evidence: a single .blend or .aseprite is as
 	// often a data file of another trade.
 	assetFiles = func(s signals, also bool, exts ...string) bool {
-		n := s.count(exts...)
+		n := s.owned().count(exts...)
 		return n >= langMinFiles || n > 0 && (also || drawsFrames(s))
 	}
 	// hasGate is a check that runs before code is shared: a CI system's
@@ -656,7 +718,7 @@ var (
 		return s.anyName("makefile", "gnumakefile", "cmakelists.txt", "meson.build", "build.ninja", "build.zig",
 			"cargo.toml", "package.swift", "build.bazel", "module.bazel", "workspace.bazel", "build.gradle",
 			"build.gradle.kts", "pom.xml", "build.sbt", "project.pbxproj", "go.mod") ||
-			s.anyName("build") && s.anyName("workspace") || s.count(".vcxproj", ".sln", ".csproj") > 0
+			s.anyName("build") && s.anyName("workspace") || s.count(".vcxproj", ".sln", ".csproj", ".fsproj") > 0
 	}
 )
 
@@ -877,7 +939,7 @@ var fastRules = []rule{
 	{"a 3D or 2D drawing library", weightNormal, present(func(s signals) bool { return s.anyMark("drawlib") }),
 		[]string{"render-review"}},
 	{"engine shader sources beside a game engine project or engine code", weightNormal, present(func(s signals) bool {
-		return (hasEngineProject(s) || gameCode(s)) && s.count(".gdshader", ".shader", ".usf", ".ush") > 0
+		return (hasEngineProject(s) || gameCode(s)) && s.owned().count(".gdshader", ".shader", ".usf", ".ush") > 0
 	}), []string{"gpuperf-review"}},
 	{"GPU timestamp queries", weightStrong, present(func(s signals) bool { return s.anyMark("gputiming") }),
 		[]string{"gpubench-review"}},
@@ -899,13 +961,18 @@ var fastRules = []rule{
 	{"a fixed-step or frame loop", weightStrong, present(func(s signals) bool { return s.anyMark("gameloop") }),
 		[]string{"gameloop-review", "hotpath-review"}},
 	// A window library alone is an image viewer as often as a game; beside
-	// drawing code, a drawing library, shaders or a frame loop it paces frames
-	// of its own.
-	{"a window library beside drawing code, a drawing library, shaders or a frame loop", weightNormal, present(func(s signals) bool {
-		return s.anyMark("window") && (drawCalls(s) || s.anyMark("drawlib") || shaderSources(s) > 0 || s.anyMark("gameloop"))
+	// drawing code, shaders or a frame loop it paces frames of its own. A 2D
+	// drawing library is not that evidence: an image viewer on SDL's renderer
+	// presents frames too, and only when an event arrives.
+	{"a window library beside drawing code, shaders or a frame loop", weightNormal, present(func(s signals) bool {
+		return s.anyMark("window") && (drawCalls(s) || shaderSources(s) > 0 || s.anyMark("gameloop"))
 	}), []string{"gameloop-review"}},
 	{"a multiplayer transport or replication library", weightStrong,
 		present(func(s signals) bool { return s.anyMark("netgame") }), []string{"netcode-review"}},
+	// A game server holds a transport and a fixed step and no engine to name.
+	{"a multiplayer library beside a fixed-step or frame loop", weightNormal, present(func(s signals) bool {
+		return s.anyMark("netgame") && s.anyMark("gameloop")
+	}), []string{"gamearch-review"}},
 	{"game code beside sockets or RPCs", weightNormal, present(func(s signals) bool {
 		return s.anyMark("gamesocket") && (gameCode(s) || s.anyMark("gameloop") || hasEngineProject(s))
 	}), []string{"netcode-review"}},
@@ -932,11 +999,19 @@ var fastRules = []rule{
 	// .dds is also a game mod's texture and .basis a chemistry basis set, so a
 	// texture file counts only beside something that draws frames.
 	{"GPU texture files beside something that draws frames", weightStrong, present(func(s signals) bool {
-		return s.count(".ktx", ".ktx2", ".dds", ".basis") > 0 && drawsFrames(s)
+		return s.owned().count(".ktx", ".ktx2", ".dds", ".basis") > 0 && drawsFrames(s)
 	}), []string{"gfxassets-review", "assetpipe-review"}},
-	// vkCreateImage and the block formats serve GPU compute too.
+	// vkCreateImage and SDL's texture creation serve GPU compute too.
 	{"texture creation or upload calls beside something that draws frames", weightStrong,
 		present(func(s signals) bool { return s.anyMark("gputexture") && drawsFrames(s) }), []string{"gfxassets-review"}},
+	// GPU compute does not use the block-compressed formats: a texture encoder
+	// or a renderer does. With nothing beside it that draws frames, it is an
+	// encoder, a tool that cooks textures.
+	{"GPU block-compressed texture formats", weightStrong, present(func(s signals) bool { return s.anyMark("gpublock") }),
+		[]string{"gfxassets-review"}},
+	{"GPU block-compressed texture formats with nothing that draws frames", weightNormal, present(func(s signals) bool {
+		return s.anyMark("gpublock") && !drawsFrames(s)
+	}), []string{"assetpipe-review"}},
 	// An image or font loader alone is a document tool or a converter as
 	// often as a game; beside something that draws frames it is an asset path.
 	{"image, font or model loaders beside something that draws frames", weightNormal, present(func(s signals) bool {
@@ -962,6 +1037,9 @@ var fastRules = []rule{
 		exts := buildExts
 		if s.anyName("project.pbxproj") {
 			exts = xcodeBuildExts
+		}
+		if s.count(".fsproj") > 0 {
+			exts = append(slices.Clone(exts), ".fs")
 		}
 		switch {
 		case s.count(exts...) >= buildSizeMin:
@@ -1156,7 +1234,7 @@ func historyWeight(h journal.ReviewHistory) float64 {
 func scan(dir string, declared []string, now func() time.Time) (signals, error) {
 	s := signals{
 		ext: map[string]int{}, name: map[string]bool{},
-		path: map[string]bool{}, mark: map[string]int{}, hot: map[string]int{},
+		path: map[string]bool{}, mark: map[string]int{}, hot: map[string]int{}, own: map[string]int{},
 	}
 	root := filepath.Clean(dir)
 	ctx, cancel := context.WithTimeout(context.Background(), churnTimeout)
@@ -1258,8 +1336,14 @@ func record(s *signals, rel string) {
 	ext := foldKey(path.Ext(base))
 	if ext != "" {
 		s.ext[ext]++
+		if !engineSample(rel) {
+			s.own[ext]++
+		}
 		if sourceExts[ext] {
 			s.source++
+			if carriedTree(lower) {
+				s.carriedSource++
+			}
 		}
 	}
 	root := base == "project.godot" || base == "game.project" || ext == ".uproject" || ext == ".uplugin" || ext == ".yyp" ||
@@ -1273,20 +1357,10 @@ func record(s *signals, rel string) {
 	}
 }
 
-// engineSample is an engine file that is not the repository's own project: a
-// test or fixture, an example, sample or demo shipped beside a library, or a
-// project under external/.
+// engineSample is a file that is not the repository's own project: a test or
+// a fixture, or a file in a carried tree.
 func engineSample(rel string) bool {
-	if testPath(rel) {
-		return true
-	}
-	for part := range strings.SplitSeq(foldKey(rel), "/") {
-		switch part {
-		case "sample", "samples", "demo", "demos", "external", "extern":
-			return true
-		}
-	}
-	return false
+	return testPath(rel) || carriedTree(rel)
 }
 
 // listTree returns the tree's files relative to root, and the git handle that
@@ -1408,7 +1482,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 			sourceImports(s, rel, buf[:n])
 			domainSignals(s, rel, buf[:n])
 			search := wanted
-			if testPath(rel) {
+			if !s.countsProgram(rel) {
 				search = inTests
 			}
 			markFound(s, search, asciiFold(scratch[:0], buf[:n]))
@@ -1417,13 +1491,13 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 	return nil
 }
 
-// programKinds are the game, graphics and machine-level kinds a test or a
-// fixture does not establish: what it holds is code the repository checks or
-// reads, not the program it ships (a GDScript linter's fixtures are game
-// scripts). Benchmarks and GPU timing stay, since a measurement is as often
-// written as a test.
+// programKinds are the game, graphics and machine-level kinds that data a test
+// or a fixture reads does not establish: what it holds is code the repository
+// checks or reads, not the program it ships (a GDScript linter's fixtures are
+// game scripts). Benchmarks and GPU timing stay, since a measurement is as
+// often written as a test.
 var programKinds = map[string]bool{
-	"gpuapi": true, "gpuheader": true, "drawlib": true, "gputexture": true, "assetload": true,
+	"gpuapi": true, "gpuheader": true, "drawlib": true, "gputexture": true, "gpublock": true, "assetload": true, "unitytype": true,
 	"assetimport": true, "simd": true, "window": true, "audiocallback": true, "gameengine": true,
 	"gamesave": true, "gameloop": true, "pygame": true, "pygameplay": true, "netgame": true,
 	"gamesocket": true, "skeletal": true,
@@ -1435,13 +1509,20 @@ func withoutProgramKinds(wanted []markEntry) []markEntry {
 }
 
 // markFound records which of the given searches a file head satisfies. A kind
-// already recorded is left alone, since every consumer treats a kind as seen or
-// unseen rather than counting it.
+// already recorded is left alone, since its consumers treat it as seen or
+// unseen; a counted kind is recorded once per file until it reaches
+// langMinFiles files.
 func markFound(s *signals, wanted []markEntry, head []byte) {
 	var folded string
 	hasFolded := false
+	var doneBuf [2]string
+	done := doneBuf[:0] // counted kinds this file has already recorded
 	for _, m := range wanted {
-		if s.mark[m.says] > 0 {
+		if m.counted {
+			if s.mark[m.says] >= langMinFiles || slices.Contains(done, m.says) {
+				continue
+			}
+		} else if s.mark[m.says] > 0 {
 			continue
 		}
 		hit := false
@@ -1460,6 +1541,9 @@ func markFound(s *signals, wanted []markEntry, head []byte) {
 		}
 		if hit {
 			s.mark[m.says]++
+			if m.counted {
+				done = append(done, m.says)
+			}
 		}
 	}
 }

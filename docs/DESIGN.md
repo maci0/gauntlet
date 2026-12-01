@@ -765,7 +765,10 @@ existing scores and thresholds. The preview, additive manual repeats and
     `.frag` in a tree that holds a `.vert`) count as a language, at three
     files or a twentieth of the tree; `.comp`, `.fx`, `.spv`, `.vs`, `.fs`,
     `.geom`, `.vsh`, `.fsh`, and a `.frag` with no `.vert` also name other
-    formats and do not count. GPU texture containers (`.ktx`, `.ktx2`, `.dds`,
+    formats and do not count. Shader, texture, and art files under a test,
+    fixture, or carried tree (below) do not count either, so a shader
+    parser's or a linter's test inputs are not the repository's shaders. GPU
+    texture containers (`.ktx`, `.ktx2`, `.dds`,
     `.basis`) count only beside something that draws frames, because a game
     mod's `.dds` files and a chemistry tool's `.basis` basis sets come with no
     program of their own that draws them. Native art sources (`.blend`,
@@ -781,38 +784,62 @@ existing scores and thresholds. The preview, additive manual repeats and
     is a root marker (`project.godot`, `game.project`, Unity's
     `ProjectSettings/ProjectVersion.txt`, or a `.uproject`, `.uplugin`, or
     `.yyp` file), or three scene and content files (`.tscn`, `.uasset`,
-    `.umap`, `.unity`). Either is left out under a test, fixture, example,
-    sample, demo, or `external` directory, so a tool's fixtures and a
-    library's bundled demo are not the repository's project.
+    `.umap`, `.unity`). Either is left out under a test or fixture directory
+    and in a carried tree: an `examples`, `sample`, `samples`, Unity's
+    `Samples~`, `demo`, `demos`, `template`, `templates`, `external`, or
+    `extern` directory. A tool's fixtures, a library's bundled demo, and a
+    project template a tool copies out are not the repository's project.
   - *File heads.* Graphics API draw, swapchain, present, and pipeline calls
     and the loader and context headers only drawing code includes (OpenGL,
     Direct3D 11 and 12, Metal, WebGPU); GPU timestamp and counter queries;
     texture creation calls; 3D and 2D drawing libraries (SDL's and SFML's 2D
-    renderers, the three.js renderer, PixiJS, Babylon.js); engine and
-    game-framework names, raylib bindings included; fixed-step and frame-loop
-    calls; multiplayer transport, replication, and rollback libraries;
-    animation runtimes; asset loaders, export scripts, converters, and import
-    hooks; SIMD intrinsics, vector types, runtime CPU feature checks, and
-    vector instructions in assembly; window libraries and their event pumps;
+    renderers, the three.js renderer, PixiJS, Babylon.js); block-compressed
+    texture formats (BC formats in Vulkan, DXGI, and Metal, compressed GL
+    uploads, libktx); engine and game-framework names, including raylib's C
+    header and its Go, Rust, Python, Zig, and C# bindings; fixed-step and
+    frame-loop calls; multiplayer transport, replication, and rollback
+    libraries; animation runtimes; asset loaders, export scripts, converters,
+    and import hooks; SIMD intrinsics, vector types, runtime CPU feature checks
+    (Go's `cpuid` and `x/sys/cpu` packages included), and the SSE and AVX
+    load, store, and shuffle instructions in assembly, Go's assembler spellings
+    (`MOVOU`, `PSHUFB`) included; window libraries and their event pumps;
     audio-callback libraries; benchmark and load-test harnesses. Every needle
-    is an API, header, engine, or tool name. Needles that other code also
-    spells count only beside a second, independent piece of evidence:
+    is an API, header, engine, or tool name: SSE intrinsics are found by their
+    operation (`_mm_loadu_`, `_mm_add_`, and four more), never by the bare
+    `_mm_` prefix a private attribute also carries, and hyperfine by its
+    command line, never by the physics term. Engine and game-framework code
+    counts when three files spell it in their heads, or a twentieth of the
+    source files, so one stray script kept as evidence in a host of many files
+    is not the repository's game. Needles that other code also spells count
+    only beside a second, independent piece of evidence:
     save-game names (`save_game`, `load_game`, `savegame`, `loadgame`) beside
     game code, a frame loop, a window library, or an engine project; sockets
     and RPCs (`socket.io`, WebSockets, UDP sockets, `sendto(`, `@rpc`) beside
     game code, a frame loop, or an engine project; graphics API headers that
     GPU compute and video code include as well (`vulkan/vulkan.h`, `d3d11.h`,
     `d3d12.h`, LWJGL's Vulkan, `ash`) beside a window library; a pygame window
-    or clock beside pygame input or sprites, since a reinforcement-learning
-    environment renders with the same calls. Words that web and backend code
+    or clock (also under the `pg` alias) beside pygame input, sprites, loaded
+    images, sound, or a joystick, since a reinforcement-learning environment
+    renders with the same window and clock calls; Unity's type names
+    (`MonoBehaviour`, `ScriptableObject`, `DontDestroyOnLoad`, `PlayerPrefs`)
+    beside three C# files, since every Unity asset reader and ripper spells
+    them in its own language. Words that web and backend code
     also use (`render(`, `canvas`, `frame`, `tick`, `player`, `snapshot`,
     `animation`, `skeleton`, a type named `Spine`, a thread pool) are not
     needles. WebGL support detection is not drawing; a WebGL program is found
     by its `createShader` call. Of the needles these reviews read, only
-    benchmark harnesses and GPU timing count in a test file, a test directory,
-    or a fixture or example tree: what else such a file holds is code the
-    repository checks or reads, such as a GDScript linter's game-script
-    fixtures, not the program it ships.
+    benchmark harnesses and GPU timing count in a fixture tree (`testdata`,
+    `fixtures`), a carried tree, or a file in a test directory that is not a
+    test by its own name: what else such a file holds is code the repository
+    checks, reads, or carries, such as a GDScript linter's game-script
+    fixtures, not the program it ships. Every other needle these reviews read
+    (drawing, engine, loop, network, animation, asset, SIMD, window, and audio
+    callback) is left out there. A test by its own name (`test_*.py`,
+    `*_test.go`, `*.spec.ts`) counts wherever it sits, since it exercises the
+    repository's own code, and so does a production file named for what it
+    does (`DepthTest.cpp`) outside a test directory. When every source file of
+    a tree sits in carried trees, those trees are its program and count, so a
+    repository of games under `examples/` is a game repository.
   - *What each review needs.* An engine project proposes the
     game-architecture, loop, animation, asset-pipeline, and render reviews,
     but not `gpuperf-review`, `gpubench-review`, or `hotpath-review`: the
@@ -821,14 +848,21 @@ existing scores and thresholds. The preview, additive manual repeats and
     code proposes `gamearch-review` and `gameloop-review`, and at normal
     weight `render-review` and `gfxassets-review`, since the framework draws
     the frame and loads its textures. A drawing library proposes
-    `render-review` alone. Drawing calls are evidence and GPU compute alone is
+    `render-review` alone. A block-compressed texture format proposes
+    `gfxassets-review`, and with nothing beside it that draws frames also
+    `assetpipe-review` at normal weight, since GPU compute does not use those
+    formats and a tree that names them without drawing is a texture encoder.
+    A multiplayer library beside a fixed-step or frame loop proposes
+    `gamearch-review` at normal weight: a game server with a transport and a
+    fixed step names no engine. Drawing calls are evidence and GPU compute alone is
     not, so a CUDA or `torch.cuda` repository proposes none of these reviews
     unless it times its kernels with GPU events (`cudaEventElapsedTime`,
     `torch.cuda.Event(enable_timing=True)`, and the like), which is
     `gpubench-review`'s subject; drawing code or shaders beside a benchmark
     suite also propose `gpubench-review`. A window library beside drawing
-    code, a drawing library, shaders, or a frame loop proposes
-    `gameloop-review`. An image, font, or model loader (`stb_image.h`,
+    code, shaders, or a frame loop proposes `gameloop-review`; a 2D drawing
+    library is not that evidence, since an image viewer on SDL's renderer
+    presents frames too. An image, font, or model loader (`stb_image.h`,
     FreeType, glTF, FBX, and Assimp loaders) and a texture creation call count
     for `gfxassets-review` only beside something that draws frames, so a
     document tool, an image viewer with no drawing call in its heads, or a
@@ -851,7 +885,8 @@ existing scores and thresholds. The preview, additive manual repeats and
     small program builds in seconds whatever its build system or release
     profile, and a Go module of a few dozen files does too, so Go's floor is
     higher. `.m` counts only beside an Xcode project because MATLAB uses it,
-    and F# is left out because `.fs` also names a GLSL fragment shader.
+    and F#'s `.fs` only beside an F# project (`.fsproj`, which also counts as
+    a build system) because `.fs` also names a GLSL fragment shader.
     `cispeed-review` needs CI definitions (GitHub Actions, GitLab CI, Jenkins,
     Drone, Travis CI, Azure Pipelines, Bitbucket Pipelines, Cirrus CI,
     AppVeyor, Woodpecker, Forgejo and Gitea Actions, CircleCI, Buildkite) or a
@@ -861,10 +896,11 @@ existing scores and thresholds. The preview, additive manual repeats and
     penalty once the review has finished here three times without a change.
     `bench-review` shares the benchmark predicate with `perf-review`: a
     `bench`, `benches`, `benchmark`, or `benchmarks` directory, a benchmark
-    file name (`*bench_test.go`, `*benchmark_test.go`, `locustfile.py`, and
-    the like), or a harness in source (Criterion, Google Benchmark, JMH,
-    BenchmarkDotNet, pytest-benchmark, k6, Locust, nanobench, mitata,
-    tinybench, hyperfine). That predicate also widens `perf-review`'s rule,
+    file name (`bench_test.go`, `benchmark_test.go`, `benchmarks_test.go`,
+    `*_bench_test.go`, `*_benchmark_test.go`, `locustfile.py`, and the like,
+    but not `workbench_test.go`), or a harness in source (Criterion, Google
+    Benchmark, JMH, BenchmarkDotNet, pytest-benchmark, k6, Locust, nanobench,
+    mitata, tinybench, a hyperfine command line). That predicate also widens `perf-review`'s rule,
     including a machine-learning repository's `benchmark/` directory of
     accuracy evaluations.
   - *Limits.* Only the first 4 KB of a source file is read, so a renderer
@@ -879,7 +915,25 @@ existing scores and thresholds. The preview, additive manual repeats and
     `render-review` but no game review unless its heads name a game framework
     or loop. A game whose heads hold a window library and its event pump and
     nothing else (no drawing call, drawing library, shader, frame loop, or
-    save code) proposes nothing, the same as an image viewer. A model
+    save code) proposes nothing, the same as an image viewer. A game on SDL's
+    or SFML's 2D renderer with no frame-loop, save, or game-framework name in
+    its heads gets `render-review` and no game review; an image viewer on
+    SDL's renderer that loads its images with `stb_image.h` gets
+    `render-review`, `gfxassets-review`, and `assetpipe-review`, the same
+    evidence a 2D game holds, and no `gameloop-review`. Engine or framework
+    code in fewer than three files and under a twentieth of the source files
+    is not counted: a Unity mod whose `using UnityEngine` sits in two heads of
+    176 source files proposes no game review from it, and an engine's own
+    module that names `UCLASS(` in one head of hundreds is not proposed
+    `render-review` from it. A game under `examples/` or another carried tree
+    beside any source file outside such trees (a root `build.zig` or
+    `setup.py` counts) is not counted; nor is an engine project in a carried
+    tree, even when the whole repository sits there. A test by its own name
+    counts in a test directory, so a linter whose `test_*.py` files hold game
+    code in their first 4 KB is proposed what that code names. pygame games
+    are found under the `pygame` and `pg` names only, and a Unity project with
+    fewer than three C# files is found by `using UnityEngine` or its engine
+    files, not by Unity's type names. A model
     converter with no drawing code (a Rust glTF converter) proposes no asset
     review. GDScript (`.gd`) heads are read, but a GDScript add-on with no
     `project.godot` is found only by the netcode, loop, and import-hook names

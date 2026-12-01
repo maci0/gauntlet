@@ -79,28 +79,37 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   own subjects: shader sources, graphics API draw and present calls (Vulkan,
   OpenGL, Direct3D 11 and 12, Metal, WebGPU, SDL GPU, wgpu, bgfx), 3D and 2D
   drawing libraries (SDL's and SFML's 2D renderers, three.js, PixiJS,
-  Babylon.js), GPU timestamp queries, texture creation calls and GPU texture
-  files, game engine projects and engine or framework code (raylib bindings
-  and pygame games included), a fixed-step or frame loop, multiplayer
-  transport and replication libraries, animation runtimes and sprite or
-  skeletal animation files, native art sources, asset loaders, export scripts,
-  converters and import hooks, SIMD intrinsics and vector types,
-  audio-callback libraries, a large compiled source tree with a build system
-  (thirty native, JVM or .NET files, or two hundred Go files), benchmark and
-  load-test suites, and CI definitions or a pre-push or pre-commit hook beside
-  a test suite. An ordinary word counts only beside a second, independent
-  piece of evidence: save-game names need game code, a frame loop, a window
-  library or an engine project; sockets and RPCs need game code, a frame loop
-  or an engine project; a graphics API header that GPU compute also includes
-  needs a window library; a window library needs drawing code, a drawing
-  library, shaders or a frame loop (and for `hotpath-review` native sources
-  and drawing code, shaders, a frame loop or SIMD); an image, font or model
-  loader, a texture file and a texture creation call need something that draws
-  frames; a pygame window needs pygame input or sprites. An engine project is
-  a root marker or three scene and content files. Engine files in a test,
-  fixture, example, sample, demo or `external` tree, and game and graphics
-  code in a test, fixture or example tree, count for none of these reviews. An
-  engine project alone does not propose `gpuperf-review`, `gpubench-review`,
+  Babylon.js), GPU timestamp queries, texture creation calls, block-compressed
+  texture formats and GPU texture files, game engine projects and engine or
+  framework code (raylib through its C header and its Go, Rust, Python, Zig
+  and C# bindings; pygame games under the `pygame` or `pg` name), a
+  fixed-step or frame loop, multiplayer transport and replication libraries
+  (and a game server's transport beside its fixed step), animation runtimes
+  and sprite or skeletal animation files, native art sources, asset loaders,
+  export scripts, converters and import hooks, SIMD intrinsics, vector types
+  and vector instructions in assembly (Go's included), audio-callback
+  libraries, a large compiled source tree with a build system (thirty native,
+  JVM, .NET or F# files, or two hundred Go files), benchmark and load-test
+  suites, and CI definitions or a pre-push or pre-commit hook beside a test
+  suite. An ordinary word counts only beside a second, independent piece of
+  evidence: save-game names need game code, a frame loop, a window library or
+  an engine project; sockets and RPCs need game code, a frame loop or an
+  engine project; a graphics API header that GPU compute also includes needs a
+  window library; a window library needs drawing code, shaders or a frame loop
+  (and for `hotpath-review` native sources and drawing code, shaders, a frame
+  loop or SIMD); an image, font or model loader, a texture file and a texture
+  creation call need something that draws frames; a pygame window needs pygame
+  input, sprites, images, sound or a joystick; Unity's type names need three
+  C# files. Engine or framework code counts in three files or a twentieth of
+  the source files. An engine project is a root marker or three scene and
+  content files. Engine files and shader, texture and art files in a test,
+  fixture, example, sample, demo, template or `external` tree count for none
+  of these reviews. Every needle except benchmark harnesses and GPU timing
+  (drawing, engine, loop, network, animation, asset, SIMD, window and
+  audio-callback code) counts for none of them in a fixture, example, sample,
+  demo, template or `external` tree or in a test directory, unless its file is
+  a test by its own name or every source file of the tree sits in such trees.
+  An engine project alone does not propose `gpuperf-review`, `gpubench-review`,
   or `hotpath-review`: the engine owns the frame and its loops. Source files
   alone, a canvas, WebGL detection, images, a thread pool, OpenMP threads, and
   GPU compute propose none of the game, graphics, or machine-level reviews.
