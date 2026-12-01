@@ -65,6 +65,72 @@ func testFixture(rel string) bool {
 	return false
 }
 
+// testDir is a directory name that holds tests.
+func testDir(part string) bool {
+	switch part {
+	case "test", "tests", "spec", "specs", "__tests__":
+		return true
+	}
+	return false
+}
+
+// testFile is a test by its own name or by a test directory it sits in.
+func testFile(rel string) bool {
+	if isTestFile(foldKey(filepath.Base(rel))) {
+		return true
+	}
+	base := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
+	if strings.HasSuffix(base, "Test") || strings.HasSuffix(base, "Tests") || strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs") {
+		return true
+	}
+	for part := range strings.SplitSeq(foldKey(filepath.ToSlash(rel)), "/") {
+		if testDir(part) {
+			return true
+		}
+	}
+	return false
+}
+
+// testPath is a test, or a fixture tree a test reads.
+func testPath(rel string) bool {
+	return testFixture(rel) || testFile(rel)
+}
+
+// programData is a file whose game, graphics and machine-level code is data
+// the repository checks, reads or carries: anything in a fixture tree or a
+// carried tree, and a file in a test directory that is not a test by its own
+// name. A test by its own name exercises the repository's own code, and a file
+// named for what it does (DepthTest.cpp, HitTest.cpp) outside a test directory
+// is production code, so neither is data.
+func programData(rel string) bool {
+	if testFixture(rel) || carriedTree(rel) {
+		return true
+	}
+	if isTestFile(foldKey(filepath.Base(rel))) {
+		return false
+	}
+	for part := range strings.SplitSeq(foldKey(filepath.ToSlash(filepath.Dir(rel))), "/") {
+		if testDir(part) {
+			return true
+		}
+	}
+	return false
+}
+
+// carriedTree is a file in a project the repository carries rather than its
+// own: an example, sample or demo shipped beside a library (Samples~ is
+// Unity's package convention), a template a tool copies out, or a project
+// under external/.
+func carriedTree(rel string) bool {
+	for part := range strings.SplitSeq(foldKey(filepath.ToSlash(rel)), "/") {
+		switch part {
+		case "examples", "sample", "samples", "samples~", "demo", "demos", "template", "templates", "external", "extern":
+			return true
+		}
+	}
+	return false
+}
+
 // testSignals shares the bounded head scan. Comments, quoted examples, test
 // fixtures, and empty files cannot establish a production path. Config-only
 // heads do not enter the other marker scans.
@@ -98,16 +164,7 @@ func testSignals(s *signals, rel string, head []byte) {
 	if len(bytes.TrimSpace(code)) == 0 {
 		return
 	}
-	test := isTestFile(name)
-	base := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
-	test = test || strings.HasSuffix(base, "Test") || strings.HasSuffix(base, "Tests") || strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs")
-	for part := range strings.SplitSeq(foldKey(filepath.ToSlash(rel)), "/") {
-		switch part {
-		case "test", "tests", "spec", "specs", "__tests__":
-			test = true
-		}
-	}
-	if test {
+	if testFile(rel) {
 		s.mark["test_contract"] = 1
 		return
 	}

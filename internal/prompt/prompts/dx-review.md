@@ -18,7 +18,7 @@ Review the following:
 
 2. The edit-test loop
 - No obvious way to run a single test or a single package's tests; the documented loop runs everything
-- The common loop (build + test the thing being edited) slow enough that contributors batch changes, with faster paths existing but undocumented
+- The common loop (build + test the thing being edited) slow enough that contributors batch changes, with faster paths existing but undocumented (the build modes behind it: note only; buildspeed-review)
 - Watch/incremental modes absent where the ecosystem has them, or broken in this repo
 - Tests failing locally on a correct setup: order dependence, network dependence, timezone/locale dependence, or fixtures requiring undocumented state
 - Local run leaving artifacts that break the next run (dirty state between test runs)

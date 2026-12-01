@@ -9,11 +9,11 @@ First decide if this review applies. It needs infrastructure artifacts: CI/CD pi
 Review the following:
 
 1. CI/CD pipelines
-- Pipelines that are slow due to missing caching, unnecessary steps, or serial execution
+- Pipelines that are slow due to missing caching, unnecessary steps, or serial execution (note only; cispeed-review owns the measured fix)
 - Flaky pipeline steps that fail intermittently
 - Missing or incomplete pipeline stages (lint, test, build, deploy, smoke test); what the analysis stage enforces and how strictly belongs to lint-review
 - Hardcoded values that should be variables or secrets
-- Missing matrix builds or parallel execution where beneficial
+- Missing matrix builds or parallel execution where beneficial (parallel execution: note only; cispeed-review)
 - Pipeline logic duplicated across multiple files or workflows
 - Missing branch protection or required status checks (note only: cannot set host branch-protection rules from the tree)
 - Pipelines that deploy without running tests

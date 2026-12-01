@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,28 +25,32 @@ import (
 
 // goldenReviewNames is the bundled review surface at the time of writing.
 var goldenReviewNames = []string{
-	"a11y-review", "agentrules-review", "api-review", "arch-review",
-	"authz-review", "build-review", "cache-review", "cli-review",
-	"code-review", "compat-review", "concurrency-review", "config-review",
-	"container-review", "db-review", "ddd-review", "deps-review", "design-review",
-	"doc-review", "dr-review", "dst-review", "dx-review", "error-review",
-	"functionality-review", "fuzz-review", "gitops-review", "helm-review",
+	"a11y-review", "agentrules-review", "animation-review", "api-review",
+	"arch-review", "assetpipe-review", "authz-review", "bench-review",
+	"build-review", "buildspeed-review", "cache-review", "cispeed-review",
+	"cli-review", "code-review", "compat-review", "concurrency-review",
+	"config-review", "container-review", "db-review", "ddd-review",
+	"deps-review", "design-review", "doc-review", "dr-review", "dst-review",
+	"dx-review", "error-review", "functionality-review", "fuzz-review",
+	"gamearch-review", "gameloop-review", "gfxassets-review", "gitops-review",
+	"gpubench-review", "gpuperf-review", "helm-review", "hotpath-review",
 	"i18n-review", "idempotency-review", "infra-review", "k8s-review",
 	"lint-review", "llm-review",
-	"minimalism-review", "mobile-review", "numerics-review",
+	"minimalism-review", "mobile-review", "netcode-review", "numerics-review",
 	"o11y-review", "perf-review", "perfectionism-review",
 	"pkg-review", "privacy-review",
-	"prompt-review", "release-review", "resource-review", "sdk-review",
-	"sec-review", "skills-review", "slop-review", "specs-review",
-	"tdd-review", "test-review", "threat-review", "time-review", "uislop-review",
-	"unicode-review", "ux-review", "webperf-review",
+	"prompt-review", "release-review", "render-review", "resource-review",
+	"sdk-review", "sec-review", "simd-review", "skills-review", "slop-review",
+	"specs-review", "tdd-review", "test-review", "threat-review", "time-review",
+	"uislop-review", "unicode-review", "ux-review", "webperf-review",
 }
 
 // goldenSetNames is the set surface: the named sets plus the two computed
 // ones (--reviews all / --reviews project).
 var goldenSetNames = []string{
-	"agents", "all", "backend", "frontend", "gitops", "project", "quick",
-	"security", "shipping", "standard",
+	"3d-graphics", "agents", "all", "backend", "build-ci-speed",
+	"cpu-performance", "frontend", "game-development", "gitops",
+	"gpu-performance", "project", "quick", "security", "shipping", "standard",
 }
 
 func TestBundledReviewNamesMatchTheContract(t *testing.T) {
@@ -72,6 +77,49 @@ func TestEverySetMemberIsABundledReview(t *testing.T) {
 					"(fix the set, or treat the rename as breaking per "+
 					"CHANGELOG.md)", set, m)
 			}
+		}
+	}
+}
+
+// A bare word that is a set name selects the set, and a project review whose
+// stem is that word is reached only by its full name; this holds for every set
+// name. The five hyphenated set names resolve as sets, never through the
+// "-review" fallback, and leave the short stems they replaced (gpu, cpu) to a
+// project's own review.
+func TestSetNameShadowsAProjectReviewStem(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"security-review.md", "gpu-review.md"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("Summary: the project's own review\n\nReview the code.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set, _, err := Discover(t.Context(), "", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expand := func(list string) []string {
+		t.Helper()
+		got, err := set.Expand(list, "--reviews", false)
+		if err != nil {
+			t.Fatalf("--reviews %s: %v", list, err)
+		}
+		return got
+	}
+	if got, want := expand("security"), Sets["security"]; !slices.Equal(got, want) {
+		t.Errorf("--reviews security = %v, want the security set %v", got, want)
+	}
+	if got := expand("security-review"); !slices.Equal(got, []string{"security-review"}) {
+		t.Errorf("--reviews security-review = %v, want the project review", got)
+	}
+	if got := expand("gpu"); !slices.Equal(got, []string{"gpu-review"}) {
+		t.Errorf("--reviews gpu = %v, want the project's gpu-review", got)
+	}
+	for _, name := range []string{"3d-graphics", "gpu-performance", "cpu-performance", "game-development", "build-ci-speed"} {
+		if got, want := expand(name), Sets[name]; len(want) == 0 || !slices.Equal(got, want) {
+			t.Errorf("--reviews %s = %v, want the set %v", name, got, want)
+		}
+		if _, err := set.Expand(name+"-review", "--reviews", false); err == nil {
+			t.Errorf("--reviews %s-review resolved to something; a set name plus -review must name nothing", name)
 		}
 	}
 }

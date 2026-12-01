@@ -25,9 +25,9 @@ var CoreTools = []struct{ Name, Purpose string }{
 // them.
 var ReviewsWithoutTools = []string{
 	"agentrules-review", "cache-review", "ddd-review", "design-review", "dr-review",
-	"dst-review", "dx-review", "functionality-review", "numerics-review",
-	"perfectionism-review", "prompt-review", "skills-review", "specs-review",
-	"tdd-review", "threat-review", "uislop-review",
+	"dst-review", "dx-review", "functionality-review", "gamearch-review",
+	"netcode-review", "numerics-review", "perfectionism-review", "prompt-review",
+	"skills-review", "specs-review", "tdd-review", "threat-review", "uislop-review",
 }
 
 // RecommendedTools are worth installing on any machine: language-agnostic and
@@ -90,9 +90,25 @@ var ReviewTools = map[string][]string{
 	"slop-review": {"jscpd"},
 	"test-review": {"coverage", "cargo-llvm-cov", "cargo-tarpaulin", "c8", "nyc",
 		"mutmut", "cargo-mutants", "stryker"},
-	"time-review":    {"zdump"},
-	"unicode-review": {"uconv"},
-	"ux-review":      {"lighthouse", "vnu", "htmlhint", "stylelint"},
+	"time-review":      {"zdump"},
+	"unicode-review":   {"uconv"},
+	"ux-review":        {"lighthouse", "vnu", "htmlhint", "stylelint"},
+	"animation-review": {"gltf_validator"},
+	"assetpipe-review": {"gltf_validator", "gltf-transform", "ktx", "reuse", "exiftool",
+		"identify|magick"},
+	"bench-review": {"benchstat", "perf", "callgrind_annotate"},
+	"buildspeed-review": {"perf", "cargo-llvm-lines", "llvm-extract", "llc", "opt",
+		"hyperfine"},
+	"cispeed-review":   {"gh", "actionlint", "hyperfine"},
+	"gameloop-review":  {"perf", "strace"},
+	"gfxassets-review": {"ktx", "gltf_validator", "identify|magick", "strace", "heaptrack"},
+	"gpubench-review":  {"vulkaninfo", "nvidia-smi", "rocm-smi", "readelf"},
+	"gpuperf-review":   {"spirv-dis"},
+	"hotpath-review":   {"objdump|llvm-objdump", "perf", "valgrind", "hyperfine"},
+	"render-review": {"spirv-val", "spirv-cross", "naga", "glslangValidator", "pahole",
+		"magick"},
+	"simd-review": {"perf", "objdump|llvm-objdump", "llvm-mca", "taskset", "hyperfine",
+		"valgrind"},
 }
 
 // ToolsFor lists the helper binaries one review can use: the core search

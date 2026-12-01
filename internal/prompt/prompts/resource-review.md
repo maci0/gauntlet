@@ -50,7 +50,7 @@ Review the following:
 7. Locks, leases, and external claims
 - Locks and semaphores acquired without release on every path, including panic/exception unwinding
 - Distributed locks and leases without expiry, held forever by a crashed holder
-- External claims (webhook registrations, cloud resources, GPU handles, license seats) created by code with no corresponding teardown, accumulating across restarts
+- External claims (webhook registrations, cloud resources, GPU handles, license seats) created by code with no corresponding teardown, accumulating across restarts (GPU memory kept resident or released in flight: note only; gfxassets-review, render-review)
 
 Instructions:
 - Fix order: leaks on hot paths of long-lived processes (per-request descriptors, pool drains, goroutine-per-request) > unbounded queues and maps on ingest paths > zombie/orphan process handling > listener and timer accumulation > cold-path and shutdown-time cleanups.
