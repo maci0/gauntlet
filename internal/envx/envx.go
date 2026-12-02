@@ -33,7 +33,7 @@ func off(value string) bool {
 // case, or with a trailing space, is the same answer, and every one of these
 // variables is read in whatever environment a wrapper script or a CI runner
 // set up. NO_COLOR is not one of them and is not routed here: it counts at any
-// value, empty included (no-color.org).
+// value but empty, 0 and false included (no-color.org).
 func On(value string) bool {
 	return !off(strings.ToLower(strings.TrimSpace(value)))
 }

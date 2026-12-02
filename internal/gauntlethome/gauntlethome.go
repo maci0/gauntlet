@@ -21,7 +21,12 @@ import (
 
 // Dir returns the state root and whether that root is usable.
 //
-// Precedence: GAUNTLET_HOME when set to anything non-empty, else $HOME/.gauntlet.
+// Precedence: GAUNTLET_HOME when set to anything non-empty, else the XDG state
+// directory: $XDG_STATE_HOME/gauntlet when that variable is absolute (the spec
+// says to ignore a relative one), else $HOME/.local/state/gauntlet. A tree
+// still at $HOME/.gauntlet, where the root lived before, is the root for as
+// long as the new one is not there, so a move Migrate could not make leaves
+// the history in use rather than hidden.
 // A GAUNTLET_HOME that is not already absolute is resolved against the
 // working directory once, here, so every later read of the root agrees no
 // matter where in the process it happens.
@@ -69,7 +74,13 @@ func Dir() (string, bool) {
 	if err != nil {
 		return ".gauntlet", false
 	}
-	return filepath.Join(home, ".gauntlet"), true
+	root := xdgRoot(home)
+	if fi, err := os.Lstat(filepath.Join(home, legacyDir)); err == nil && fi.IsDir() {
+		if _, err := os.Lstat(root); err != nil {
+			return filepath.Join(home, legacyDir), true
+		}
+	}
+	return root, true
 }
 
 // StateDir is the state root's "state" subdirectory, where the hot-reload
@@ -331,4 +342,90 @@ func SweepStaleTemps(dir, prefix string, age time.Duration, now func() time.Time
 		}
 		_ = os.Remove(filepath.Join(dir, name))
 	}
+}
+
+// legacyDir is the root's name under HOME before it moved to the XDG state
+// directory.
+const legacyDir = ".gauntlet"
+
+// xdgRoot is the root when GAUNTLET_HOME does not name one.
+func xdgRoot(home string) string {
+	if base := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(base) {
+		return filepath.Join(base, "gauntlet")
+	}
+	return filepath.Join(home, ".local", "state", "gauntlet")
+}
+
+// Source names where Dir took its answer from, for `gauntlet doctor`.
+func Source() string {
+	root, ok := Dir()
+	switch {
+	case !ok:
+		return "no usable HOME: GAUNTLET_HOME unset and HOME missing, so beside the working directory"
+	case strings.TrimSpace(os.Getenv("GAUNTLET_HOME")) != "":
+		return "from GAUNTLET_HOME"
+	case root == filepath.Join(os.Getenv("XDG_STATE_HOME"), "gauntlet"):
+		return "from XDG_STATE_HOME"
+	}
+	return "from $HOME"
+}
+
+// Migrate moves a state tree left at $HOME/.gauntlet to the XDG state
+// directory and returns the sentence to show the operator, "" when there was
+// nothing to move.
+//
+// The move is one rename, so a reader finds the whole tree in one place or the
+// other, and it replaces nothing but an empty directory. Two trees are not
+// merged, and a rename that fails (another filesystem, a parent that cannot be
+// created) is not retried as a copy: the old tree is left whole either way,
+// and Dir keeps answering with it until the new root exists. GAUNTLET_HOME set
+// means the operator chose the root, so nothing moves.
+func Migrate() string {
+	if strings.TrimSpace(os.Getenv("GAUNTLET_HOME")) != "" {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	from, to := filepath.Join(home, legacyDir), xdgRoot(home)
+	if fi, err := os.Lstat(from); err != nil || !fi.IsDir() {
+		return ""
+	}
+	if err = MkdirAllPrivate(filepath.Dir(to)); err == nil {
+		err = os.Rename(from, to)
+	}
+	if err == nil {
+		return fmt.Sprintf("the state tree moved from %s to %s, its XDG location; "+
+			"set GAUNTLET_HOME to keep it somewhere else", from, to)
+	}
+	// Another process finished the same move between the check and the rename.
+	if _, statErr := os.Lstat(from); errors.Is(statErr, fs.ErrNotExist) {
+		return ""
+	}
+	if _, statErr := os.Lstat(to); statErr == nil {
+		return fmt.Sprintf("%s is no longer read: the state tree is %s. Move what you still need "+
+			"there and remove %s, or set GAUNTLET_HOME=%s to keep using it", from, to, from, from)
+	}
+	return fmt.Sprintf("cannot move the state tree from %s to %s: %v. It stays in use where it is; "+
+		"move it by hand, or set GAUNTLET_HOME=%s to keep it there", from, to, err, from)
+}
+
+// Relocated returns where a file named under the pre-XDG root is now: the same
+// path under Dir's root when the old one is gone, else path as given. A reload
+// handoff written by a predecessor from before the move names the old root.
+func Relocated(path string) string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
+	}
+	rest, ok := strings.CutPrefix(path, filepath.Join(home, legacyDir)+string(filepath.Separator))
+	if !ok {
+		return path
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return path
+	}
+	root, _ := Dir()
+	return filepath.Join(root, rest)
 }

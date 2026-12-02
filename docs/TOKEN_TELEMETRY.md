@@ -212,7 +212,7 @@ A transcript root may be inside the reviewed project rather than under `$HOME`:
 expansion serves the built-in clanker adapter, which logs every request to
 `state/token_stats.jsonl` in the repository it runs in.
 
-Anyone can add another, without a new binary. In `~/.gauntlet/agents.json`
+Anyone can add another, without a new binary. In `~/.local/state/gauntlet/agents.json`
 (plain JSON: comments and trailing commas are refused at startup):
 
 ```json
@@ -305,7 +305,7 @@ treat as "cannot tell". `Watch` and `Rate` work wherever the transcripts do.
 
 `Rate` refuses to answer without two readings and a positive span, which is the
 same rule the dashboard follows: no span, no rate, rather than a zero.
-`LoadDefinitions` reads the same `~/.gauntlet/agents.json`, so a tool that
+`LoadDefinitions` reads the same `~/.local/state/gauntlet/agents.json`, so a tool that
 imports this package inherits any agent the user has defined.
 
 toktop is where this lives, and it uses it exactly this way: it discovers

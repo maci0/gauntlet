@@ -65,9 +65,9 @@ const (
 // termDumb is the TERM value that cannot render a Palette.
 const termDumb = "dumb"
 
-// ColorEnabled honors NO_COLOR (set at all, see no-color.org), TERM=dumb, and
-// whether the stream is a terminal. CLICOLOR_FORCE / FORCE_COLOR turn color
-// back on for a pipe, which is what `gauntlet … | less -R` needs.
+// ColorEnabled honors NO_COLOR (any value but empty, see no-color.org),
+// TERM=dumb, and whether the stream is a terminal. CLICOLOR_FORCE / FORCE_COLOR
+// turn color back on for a pipe, which is what `gauntlet … | less -R` needs.
 //
 // TERM is compared the way every other documented value is read, trimmed and
 // case-folded. An exact match let TERM=DUMB, or a TERM carrying a trailing
@@ -75,7 +75,7 @@ const termDumb = "dumb"
 // cannot show, while the variable two lines below answered the same question
 // the documented way.
 func ColorEnabled(f *os.File) bool {
-	if _, set := os.LookupEnv(EnvNoColor); set {
+	if os.Getenv(EnvNoColor) != "" {
 		return false
 	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv(EnvTerm)), termDumb) {

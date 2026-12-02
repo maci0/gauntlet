@@ -22,7 +22,7 @@ import (
 	"github.com/maci0/gauntlet/internal/report"
 )
 
-// cmdRuns lists recent runs from ~/.gauntlet/index.jsonl. A run id restores a
+// cmdRuns lists recent runs from the state root's index.jsonl. A run id restores a
 // pruned run, which is a different job from listing and happens instead of it.
 func cmdRuns(out io.Writer, pal report.Palette, limit int, restore string, asJSON bool) (code int) {
 	return cmdRunsAt(out, pal, limit, 0, nil, restore, asJSON)
@@ -423,9 +423,11 @@ func presentSummaries(entries []journal.Summary) ([]any, error) {
 func restoreRun(out io.Writer, pal report.Palette, runID string, asJSON bool) int {
 	if err := journal.Restore(runID); err != nil {
 		switch {
-		case errors.Is(err, journal.ErrNotPruned),
-			errors.Is(err, journal.ErrAlreadyListed),
-			errors.Is(err, journal.ErrInvalidRunID):
+		case errors.Is(err, journal.ErrNotPruned):
+			return failExit("not_found", err.Error())
+		case errors.Is(err, journal.ErrAlreadyListed):
+			return failExit("conflict", err.Error())
+		case errors.Is(err, journal.ErrInvalidRunID):
 			return failExit("usage", err.Error())
 		default:
 			return failExit("failed", fmt.Sprintf("cannot restore run %s: %v", runID, err))
@@ -682,16 +684,16 @@ func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
 	}
 	if err != nil {
 		// An id that names nothing is a bad argument, like an unknown review
-		// name for --show-prompt: usage error. A journal that exists but
-		// cannot be read is a general failure.
+		// name for --show-prompt: exit 2, kind not_found. A journal that
+		// exists but cannot be read is a general failure.
 		if errors.Is(err, journal.ErrNoJournal) {
 			// A pruned journal is not missing, and sending its reader to
 			// gauntlet runs shows the id only under the quarantine note, with
 			// the command that brings it back unsaid. Name it instead.
 			if journal.Pruned(runID) {
-				return failExit("usage", fmt.Sprintf("%v (restore it with: gauntlet runs --restore %s)", err, runID))
+				return failExit("not_found", fmt.Sprintf("%v (restore it with: gauntlet runs --restore %s)", err, runID))
 			}
-			return failExit("usage", fmt.Sprintf("%v (see: gauntlet runs)", err))
+			return failExit("not_found", fmt.Sprintf("%v (see: gauntlet runs)", err))
 		}
 		return failExit("failed", err.Error())
 	}

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/maci0/gauntlet/internal/agent"
@@ -133,16 +132,9 @@ func doctorDocument(overrides map[string]string) (doctorDoc, int) {
 	}
 	doc.RecommendedMissing = missingRecommended(have)
 
-	root, homeOK := gauntlethome.Dir()
-	src := "from $HOME"
-	switch {
-	case !homeOK:
-		src = "no usable HOME: GAUNTLET_HOME unset and HOME missing, so beside the working directory"
-	case strings.TrimSpace(os.Getenv("GAUNTLET_HOME")) != "":
-		src = "from GAUNTLET_HOME"
-	}
+	root, _ := gauntlethome.Dir()
 	problem := stateRootProblem(root)
-	doc.State = doctorState{Path: normalize.RedactHome(root), Source: src, Problem: problem}
+	doc.State = doctorState{Path: normalize.RedactHome(root), Source: gauntlethome.Source(), Problem: problem}
 
 	if st, err := journal.Inspect(); err != nil {
 		doc.History = nil

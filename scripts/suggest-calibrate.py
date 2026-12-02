@@ -51,7 +51,9 @@ def gauntlet_home() -> pathlib.Path:
     The same precedence and the same expansions as internal/gauntlethome:
     ~ and $VAR both expand, a value that is empty is the variable unset, and
     a path naming something that is not a directory is refused at startup by
-    the CLI, so it is refused here too rather than read.
+    the CLI, so it is refused here too rather than read. Without the variable
+    the root is the XDG state directory, and a tree the CLI has not yet moved
+    from ~/.gauntlet is read where it is.
     """
     raw = os.environ.get("GAUNTLET_HOME")
     if raw and raw.strip():
@@ -60,7 +62,13 @@ def gauntlet_home() -> pathlib.Path:
             msg = f"GAUNTLET_HOME {path}: not a directory"
             raise SystemExit(msg)
         return path
-    return pathlib.Path.home() / ".gauntlet"
+    home = pathlib.Path.home()
+    xdg = pathlib.Path(os.environ.get("XDG_STATE_HOME", ""))
+    root = (xdg if xdg.is_absolute() else home / ".local" / "state") / "gauntlet"
+    legacy = home / ".gauntlet"
+    if legacy.is_dir() and not legacy.is_symlink() and not os.path.lexists(root):
+        return legacy
+    return root
 
 
 def run_picks(run: pathlib.Path) -> tuple[str, set[str]]:

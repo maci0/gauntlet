@@ -189,7 +189,7 @@ const maxHandoffBytes = 16 << 20
 // read or parsed, it returns an error: the successor must not treat that as
 // a fresh start, which would re-run finished reviews under a new run id.
 func LoadState(v any) (ok bool, err error) {
-	path := os.Getenv(stateEnv)
+	path := gauntlethome.Relocated(os.Getenv(stateEnv))
 	if path == "" {
 		return false, nil
 	}

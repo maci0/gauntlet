@@ -100,8 +100,8 @@ func TestParseErrorReportedOnce(t *testing.T) {
 	if n := strings.Count(got, "flag provided but not defined"); n != 1 {
 		t.Errorf("parse error printed %d times, want exactly once:\n%s", n, got)
 	}
-	if !strings.Contains(got, "USAGE") {
-		t.Error("a bad flag should still show the usage screen")
+	if strings.Contains(got, "USAGE") || !strings.Contains(got, "gauntlet --help") {
+		t.Errorf("a bad flag should point at --help, not print the screen:\n%.200s", got)
 	}
 }
 
@@ -225,8 +225,8 @@ func TestShowStillExitsZeroForHelpAndVersion(t *testing.T) {
 //
 // The read side drains while parseFlags runs, for the same reason as
 // captureFD: a pipe's buffer shrinks to one page once the per-user page limit
-// is reached, and the usage screen is already larger than that. Reading only
-// after parseFlags returns then blocks inside printUsage until the timeout.
+// is reached, and a message naming long paths can be larger than that.
+// Reading only after parseFlags returns then blocks its write until the timeout.
 func captureParseStderr(t *testing.T, argv []string) (string, bool) {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -255,10 +255,11 @@ func captureParseStderr(t *testing.T, argv []string) (string, bool) {
 	return buf.String(), ok
 }
 
-// Every rejection from parsing reports itself the same way the flag package
-// does: message first, then the usage screen, each exactly once. An unknown
-// command or a rejected value must not read differently from a mistyped flag.
-func TestUsageErrorsCarryTheMessageAndTheScreen(t *testing.T) {
+// Every rejection from parsing reports itself the same way: the message, then
+// one line pointing at --help, and never the screen, which is long enough to
+// scroll the message off the terminal. An unknown command or a rejected value
+// must not read differently from a mistyped flag.
+func TestUsageErrorsCarryTheMessageAndThePointer(t *testing.T) {
 	for _, argv := range [][]string{
 		{"bogus"},                      // unknown command
 		{"show"},                       // missing run id
@@ -270,11 +271,12 @@ func TestUsageErrorsCarryTheMessageAndTheScreen(t *testing.T) {
 			t.Errorf("%v: error not marked as already reported", argv)
 			continue
 		}
-		if n := strings.Count(got, "USAGE"); n != 1 {
-			t.Errorf("%v: usage screen shown %d times:\n%s", argv, n, got)
+		if strings.Contains(got, "USAGE") {
+			t.Errorf("%v: a usage error printed the help screen:\n%.200s", argv, got)
 		}
-		if msg, screen := strings.Index(got, "\n"), strings.Index(got, "USAGE"); msg < 0 || msg > screen {
-			t.Errorf("%v: message must precede the usage screen:\n%.80s", argv, got)
+		lines := strings.Split(strings.TrimRight(got, "\n"), "\n")
+		if len(lines) != 2 || !strings.Contains(lines[1], "gauntlet --help") {
+			t.Errorf("%v: want the message, then one --help pointer:\n%.200s", argv, got)
 		}
 	}
 }
@@ -285,8 +287,8 @@ func TestUnknownCommandReportsLikeABadFlag(t *testing.T) {
 	if n := strings.Count(got, "unknown command"); n != 1 {
 		t.Errorf("unknown command printed %d times, want exactly once:\n%s", n, got)
 	}
-	if !strings.Contains(got, "USAGE") {
-		t.Error("an unknown command should still show the usage screen")
+	if strings.Contains(got, "USAGE") || !strings.Contains(got, "gauntlet --help") {
+		t.Errorf("an unknown command should point at --help, not print the screen:\n%.200s", got)
 	}
 }
 

@@ -85,6 +85,25 @@ func TestUsageRendersEverySection(t *testing.T) {
 	}
 }
 
+// A reader who came for a command line finds one before the flag groups, and
+// the screen ends with where the full reference and the issue tracker are.
+func TestUsageLeadsWithExamplesAndEndsWithLinks(t *testing.T) {
+	var b strings.Builder
+	printUsage(&b, report.Palette{}, 100)
+	got := b.String()
+	if ex, flags := strings.Index(got, "\nEXAMPLES\n"), strings.Index(got, "\nREVIEWS\n"); ex < 0 || ex > flags {
+		t.Errorf("EXAMPLES must precede the flag groups (at %d, REVIEWS at %d)", ex, flags)
+	}
+	for _, want := range []string{
+		"https://github.com/" + selfupdate.DefaultRepo + "/blob/main/docs/CLI.md",
+		"https://github.com/" + selfupdate.DefaultRepo + "/issues",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("help screen is missing %q", want)
+		}
+	}
+}
+
 func TestUsageNarrowTerminal(t *testing.T) {
 	var b strings.Builder
 	printUsage(&b, report.Palette{}, 20) // clamped to a sane minimum, never panics
@@ -1285,10 +1304,10 @@ func TestParseFlagsRejectsPathsThatAreNotDirectories(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("want %q, got %v", tc.want, err)
 			}
-			// reportUsage is what puts the help screen on stderr, and its
+			// reportUsage is what puts the --help pointer on stderr, and its
 			// marker is what stops run from printing the message twice.
 			if _, ok := errors.AsType[parseError](err); !ok {
-				t.Fatalf("want the usage screen reported, got %v", err)
+				t.Fatalf("want the usage error reported, got %v", err)
 			}
 		})
 	}

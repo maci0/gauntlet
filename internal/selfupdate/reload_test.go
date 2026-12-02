@@ -77,6 +77,32 @@ func TestSaveAndLoadStateRoundTrip(t *testing.T) {
 	}
 }
 
+// A predecessor from before the state root moved writes its handoff under
+// $HOME/.gauntlet and names that path. The successor moves the tree before it
+// reads the handoff, and must still find it: failing here ends the run.
+func TestLoadStateFollowsAMovedStateTree(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GAUNTLET_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	path, err := SaveState(filepath.Join(home, ".gauntlet", "state"), "run-1", handoffBlob{Loops: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(stateEnv, path)
+	if msg := gauntlethome.Migrate(); !strings.Contains(msg, "moved") {
+		t.Fatalf("Migrate = %q, want the tree moved", msg)
+	}
+
+	var got handoffBlob
+	if ok, err := LoadState(&got); err != nil || !ok || got.Loops != 2 {
+		t.Fatalf("LoadState = %v, %v, %+v; want the handoff the predecessor wrote", ok, err, got)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local", "state", "gauntlet", "state", "run-1.json")); !os.IsNotExist(err) {
+		t.Fatal("the handoff file survived its own load")
+	}
+}
+
 func TestSaveStateSweepsStaleHandoffs(t *testing.T) {
 	dir := t.TempDir()
 

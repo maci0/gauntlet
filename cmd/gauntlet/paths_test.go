@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/gauntlethome"
@@ -240,4 +241,56 @@ func TestResolveDirs(t *testing.T) {
 			t.Fatalf("singular flag must keep its own label, got %v", err)
 		}
 	})
+}
+
+// A tree from before the root moved to the XDG state directory is moved by the
+// first command that reads it, the operator is told once, and the run it holds
+// is still listed. schema and version promise not to touch the state root, so
+// they leave it where it is.
+func TestALegacyStateTreeMovesOnFirstUse(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GAUNTLET_HOME", "")
+	legacy := filepath.Join(home, ".gauntlet")
+	if err := os.Mkdir(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
+	id := journal.NewRunID(start)
+	j, err := journal.Open(id, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(journal.Summary{Start: start, End: start}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(legacy, "index.jsonl")); err != nil {
+		t.Fatalf("fixture: the run was not recorded under the old root: %v", err)
+	}
+
+	for _, argv := range [][]string{{"schema"}, {"version"}} {
+		if code, _, errOut := runBoth(t, argv); code != exitOK || errOut != "" {
+			t.Errorf("%v: exit %d, stderr %q", argv, code, errOut)
+		}
+	}
+	if _, err := os.Stat(legacy); err != nil {
+		t.Fatalf("schema or version moved the tree: %v", err)
+	}
+
+	code, out, errOut := runBoth(t, []string{"runs", "--json"})
+	if code != exitOK {
+		t.Fatalf("runs --json exited %d:\n%s", code, errOut)
+	}
+	if !strings.Contains(errOut, "Warning: ") || !strings.Contains(errOut, "~/.gauntlet to ~/.local/state/gauntlet") {
+		t.Errorf("the move was not announced with both paths:\n%s", errOut)
+	}
+	if !strings.Contains(out, id) {
+		t.Errorf("the run recorded under the old root is not listed:\n%s", out)
+	}
+	if _, err := os.Lstat(legacy); !os.IsNotExist(err) {
+		t.Errorf("the old root is still there: %v", err)
+	}
+	if _, _, errOut := runBoth(t, []string{"runs", "--json"}); strings.Contains(errOut, "Warning") {
+		t.Errorf("the move was announced a second time:\n%s", errOut)
+	}
 }

@@ -101,7 +101,7 @@ the finished block to paste back, so no cell is transcribed by hand.
   root, detached at the fetched base, so an uncommitted or local-only
   `*-review.md` cannot steer a run that publishes remote-based work. The
   other paths it writes are `.gauntlet.lock` at the reviewed tree's root and
-  the journal under `GAUNTLET_HOME` (`~/.gauntlet/runs` by default).
+  the journal under `GAUNTLET_HOME` (`~/.local/state/gauntlet/runs` by default).
 - **Never fake data in the dashboard.** Missing is missing (`n/a`, `~`), an
   unlit meter shows its remainder, and no series is smoothed or interpolated.
 - **Containment is prompt text plus process discipline.** Changing the rule

@@ -43,7 +43,7 @@ to an agent CLI you already have installed, and applies what it finds.
 - **Measured, never guessed.** Token counts come from what the agent prints,
   its session transcript, and its machine-readable mode; an agent that reports
   nothing shows no rate.
-- **A record.** Every run is JSONL under `~/.gauntlet`, replayable with
+- **A record.** Every run is JSONL under `~/.local/state/gauntlet`, replayable with
   `gauntlet show`. A run an OOM kill or a crash cut off continues with
   `gauntlet resume`.
 - **Self-updating, hot-reloading.** A running loop takes a new binary between
@@ -122,6 +122,11 @@ Coming from the Python `gauntlet-review` package: the flags are the same.
 Remove it with `uv tool uninstall gauntlet-review` (or `pipx uninstall
 gauntlet-review`).
 
+To uninstall, delete the binary (`rm ~/.local/bin/gauntlet`, or the `BINDIR`
+it was installed into) and the run history (`rm -r ~/.local/state/gauntlet`). A reviewed
+repository keeps `.gauntlet/` and `.gauntlet.lock` at its root; delete those
+too.
+
 Linux and macOS only: the runner needs process groups, `flock`, `O_NOFOLLOW`,
 and `execve`, which Windows has no equivalent for.
 Git 2.24 or newer: branch and revision arguments are separated with
@@ -132,7 +137,7 @@ Supported agents: `claude`, `codex`, `gemini`, `qwen`, `grok`, `agy`,
 `zcode`, the pi family (`pi`, `prime-agent`, `feynman`, `omp`), and GitHub
 Copilot (`copilot`). `clanker`, `omp`, and `copilot` run only when named with
 `--agents`. At least one agent must be on `PATH`. Any other agent is added
-without a new binary: `--agent-cmd` for one run, `~/.gauntlet/agents.json` to
+without a new binary: `--agent-cmd` for one run, `~/.local/state/gauntlet/agents.json` to
 keep it (see
 [docs/CLI.md](docs/CLI.md#defining-an-agent-gauntlet-does-not-ship)).
 

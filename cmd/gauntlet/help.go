@@ -100,7 +100,7 @@ var helpGroups = []flagGroup{
 		{"", "yolo", "", "drop the caution rules: bigger, more ambitious changes"},
 		{"y", "yes", "", "answer yes to confirmation prompts"},
 		{"", "semcode", "", "build a semcode index before the loop; needs semcode-index in PATH"},
-		{"", "keep-runs", "N", fmt.Sprintf("run journals kept in the state root (GAUNTLET_HOME, else ~/.gauntlet); older ones move to pruned/ at the end of a run, 0 keeps all (default %d)", defaultKeepRuns)},
+		{"", "keep-runs", "N", fmt.Sprintf("run journals kept in the state root (GAUNTLET_HOME, else ~/.local/state/gauntlet); older ones move to pruned/ at the end of a run, 0 keeps all (default %d)", defaultKeepRuns)},
 	}},
 	{"Modes", []flagDoc{
 		{"l", "list", "", "list available reviews and sets, then exit"},
@@ -170,7 +170,7 @@ var helpExamples = []struct{ Cmd, Help string }{
 var helpExitCodes = []struct{ Code, Meaning string }{
 	{"0", "the command did what it was asked: every review ran and passed, or the listing, replay, or report was printed"},
 	{"1", "a review failed, timed out, was skipped, or would not merge; a commit step failed; doctor found no agent to launch; update failed; the run listing could not be read in full"},
-	{"2", "usage error"},
+	{"2", "usage error; a run id that names no run; a restore of a run already in the listing"},
 	{"75", "another instance holds the lock for that directory"},
 	{"130", "interrupted"},
 }
@@ -191,15 +191,15 @@ type helpEnvVar struct {
 var helpEnvVars = []helpEnvVar{
 	{"TMPDIR", "absolute temporary directory added to sandbox writable roots alongside /tmp; relative values and a directory that does not exist grant nothing (make test ignores exported TMPDIR)", false},
 	{"XDG_DATA_HOME", "absolute XDG data root; its opencode subdirectory is writable by OpenCode in the sandbox", false},
-	{"XDG_STATE_HOME", "absolute XDG state root; its opencode subdirectory is writable by OpenCode in the sandbox", false},
+	{"XDG_STATE_HOME", "absolute XDG state root; its gauntlet subdirectory is the state tree unless GAUNTLET_HOME is set, and its opencode subdirectory is writable by OpenCode in the sandbox", false},
 	{"XDG_CACHE_HOME", "absolute XDG cache root; its opencode subdirectory is writable by OpenCode in the sandbox", false},
 	{"XDG_CONFIG_HOME", "OpenCode's config root; its opencode directory is prepared before sandboxing", false},
 	{"OPENCODE_CONFIG_DIR", "OpenCode config directory override; prepared before sandboxing", false},
-	{"GAUNTLET_HOME", "root of the state tree: journals, reload handoff, agents.json; ~ and $VAR expand, an empty value is the variable unset, and one naming something that is not a directory -- or a tilde left unexpanded -- is refused (default ~/.gauntlet)", false},
+	{"GAUNTLET_HOME", "root of the state tree: journals, reload handoff, agents.json; ~ and $VAR expand, an empty value is the variable unset, and one naming something that is not a directory -- or a tilde left unexpanded -- is refused (default $XDG_STATE_HOME/gauntlet, else ~/.local/state/gauntlet; a tree left at ~/.gauntlet is moved there)", false},
 	{"GAUNTLET_NO_ANIMATION", "stop the dashboard moving (reduced motion): the reasoning glyph holds one frame and the screen stops redrawing ten times a second; read first, so set to 0 or false it outranks the two below", false},
 	{"NO_MOTION", "same as GAUNTLET_NO_ANIMATION, unless that one is set to a false value", false},
 	{"REDUCED_MOTION", "same as GAUNTLET_NO_ANIMATION, unless that one is set to a false value", false},
-	{report.EnvNoColor, "disable color, however it is set", false},
+	{report.EnvNoColor, "disable color, at any value but empty", false},
 	{report.EnvCLIColorForce, "keep color when the output is piped", false},
 	{report.EnvForceColor, "same as CLICOLOR_FORCE", false},
 	{report.EnvTerm, "\"dumb\" in any case disables color, even with the two above", false},
@@ -232,6 +232,15 @@ func printUsage(out io.Writer, pal report.Palette, width int) {
 	}
 	for _, c := range helpCommands {
 		fmt.Fprintf(out, "  %-*s  %s\n", col, c.Cmd, pal.Dim(c.Help))
+	}
+
+	head("examples")
+	col = 0
+	for _, e := range helpExamples {
+		col = max(col, len(e.Cmd))
+	}
+	for _, e := range helpExamples {
+		fmt.Fprintf(out, "  %-*s  %s\n", col, e.Cmd, pal.Dim(e.Help))
 	}
 
 	// A subcommand reads its own flags and refuses the rest, so the screen
@@ -283,15 +292,6 @@ func printUsage(out io.Writer, pal report.Palette, width int) {
 		}
 	}
 
-	head("examples")
-	col = 0
-	for _, e := range helpExamples {
-		col = max(col, len(e.Cmd))
-	}
-	for _, e := range helpExamples {
-		fmt.Fprintf(out, "  %-*s  %s\n", col, e.Cmd, pal.Dim(e.Help))
-	}
-
 	head("exit codes")
 	for _, c := range helpExitCodes {
 		fmt.Fprintf(out, "  %-4s %s\n", c.Code,
@@ -308,5 +308,9 @@ func printUsage(out io.Writer, pal report.Palette, width int) {
 		fmt.Fprintf(out, "  %-*s  %s\n", envCol, e.Name,
 			pal.Dim(report.WrapIndent(e.Help, width, envIndent)))
 	}
+
+	head("see also")
+	fmt.Fprintf(out, "  docs    https://github.com/%s/blob/main/docs/CLI.md\n", selfupdate.DefaultRepo)
+	fmt.Fprintf(out, "  issues  https://github.com/%s/issues\n", selfupdate.DefaultRepo)
 	fmt.Fprintln(out)
 }

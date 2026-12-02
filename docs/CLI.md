@@ -13,7 +13,7 @@ installed.
 | `gauntlet pick` | compose a run on screen, then run it |
 | `gauntlet doctor` | report which agent CLIs and helper tools are installed, the git version against the floor every review needs, whether this host can confine an agent's filesystem writes, whether the state root is usable, what the run history holds: journals on disk, whether the index matches them, journals cut mid-line, and pruned runs still recoverable, and which local `gauntlet/` branches hold a review whose merge did not land |
 | `gauntlet update [--check]` | replace this binary with the latest verified release |
-| `gauntlet runs [--limit N] [--offset N] [--restore RUN-ID] [--json]` | list recent runs recorded under `~/.gauntlet`. A listing rebuilds a missing `index.jsonl` from the journal files, appends every newer unindexed journal when the listing is stale, and fills a crashed run that sits behind a later Close from its journal. The journal path and the note naming pruned runs still recoverable are printed even when the listing itself is empty. |
+| `gauntlet runs [--limit N] [--offset N] [--restore RUN-ID] [--json]` | list recent runs recorded under `~/.local/state/gauntlet`. A listing rebuilds a missing `index.jsonl` from the journal files, appends every newer unindexed journal when the listing is stale, and fills a crashed run that sits behind a later Close from its journal. The journal path and the note naming pruned runs still recoverable are printed even when the listing itself is empty. |
 | `gauntlet show <run-id>` | replay one run's journal |
 | `gauntlet resume [<run-id>]` | with no id, list the runs a crash cut off (an OOM kill, a crashed session, a power cut) and whether each can continue; with one, continue that run where it stopped. See [Resuming after a crash](RUNS.md#resuming-after-a-crash). |
 | `gauntlet schema [command]` | print the clispec description of this command. No network, no config, and no state root. A command path keeps that command and the top-level fields. The description follows [the CLI Spec](https://clispec.dev) v0.3, which is a candidate and not a conformance badge. |
@@ -95,7 +95,7 @@ Path values (`--dir`, `--dirs`, `--log`, `--prompt-dir`, and the path half of
 that is unset or empty is a usage error rather than expanding to nothing.
 Directory flags require an existing directory. `--log` may create a file
 in an existing parent directory, but refuses symlinks and non-regular files.
-Directory and log path errors exit 2, with the flag name and help screen.
+Directory and log path errors exit 2, with the flag name and a pointer to `--help`.
 An explicit empty `--prompt-dir`, `--log`, `--paths`, `--show-prompt`, `--merge-into`, `--jobs-target`,
 `--pr-base`, `--push-remote`, `--update-repo`, `--suggest-agent`, `--exclude`,
 `--agents`, or `--dirs` is refused the same way `--dir` is.
@@ -140,7 +140,7 @@ before changing code.
 |---|---|---|
 | `-a, --agents LIST` | auto-detect | `tool`, `tool:model`, or `tool:model@effort` entries (`claude:opus-5@xhigh`, `claude@max`); `mixed` (also `all` or `random`) means every installed agent eligible for auto-detection; opt-in agents must be named explicitly. The model id and effort level are passed to the agent verbatim: gauntlet cannot know which pairs a third-party agent serves, so an unserved value fails at launch. The part after the **last** `@` is the effort, since `:` and `/` occur inside model ids; a model id that itself ends in `@something` therefore cannot be written without an effort. Only `claude`, `opencode`, `microagent`, and defined agents with an `effort` list (or an `{effort}` placeholder) accept an effort; the rest refuse at startup. OpenCode 2 requires a model when an effort is specified. Repeatable. |
 | `--bin TOOL=PATH` | none | Run an agent from a specific executable. Repeatable. |
-| `--agent-cmd NAME=ARGV` | none | Define an agent gauntlet does not ship, e.g. `pi='pi -p {prompt}'`. Repeatable; `~/.gauntlet/agents.json` makes it permanent. |
+| `--agent-cmd NAME=ARGV` | none | Define an agent gauntlet does not ship, e.g. `pi='pi -p {prompt}'`. Repeatable; `~/.local/state/gauntlet/agents.json` makes it permanent. |
 | `--continue-sessions` | off | Resume each agent's session between reviews (reuses context, bleeds context). Conflicts with `--jobs > 1` and `--stacked-prs`, which require fresh agent sessions for isolated reviews. |
 
 #### Selecting the model for `zcode`
@@ -335,27 +335,27 @@ so it is the version before the last one and no further back.
 |---|---|---|
 | `--limit N` | `20` | How many past runs to list in `gauntlet runs`. At least 1. |
 | `--offset N` | `0` | Skip this many newest runs before the page. The table and the JSON document list the same page. An offset past the end prints no rows: the table says the page is empty, and the JSON document carries an empty list with `truncated` false. That page still rebuilds a missing index, so `history` matches a page that listed rows. It does not apply with `--restore`. |
-| `--restore RUN-ID` | none | Put a pruned run back in the listing, by the id `gauntlet runs` names under "Pruned, still recoverable". The journal moves out of `pruned/` and its index row is written again, so `gauntlet show RUN-ID` replays it. A run that is not pruned, or is already listed, is a usage error (exit 2) rather than a silent no-op. Given twice, it is a usage error too: the last value would otherwise win and the id the first named would be restored by nobody. |
+| `--restore RUN-ID` | none | Put a pruned run back in the listing, by the id `gauntlet runs` names under "Pruned, still recoverable". The journal moves out of `pruned/` and its index row is written again, so `gauntlet show RUN-ID` replays it. A run that is not pruned (JSON kind `not_found`), or is already listed (`conflict`), exits 2 rather than being a silent no-op. Given twice, it is a usage error too: the last value would otherwise win and the id the first named would be restored by nobody. |
 | `--fields LIST` | none | With JSON output, keep these fields of each run. Names are the keys of a `runs` record. An unknown name is a usage error (exit 2), and an empty value is refused. The flag does not apply to the error envelope or to `--restore`; that combination is a usage error. A field the row left out stays absent. |
 | `--json` | off | Alias of `--output json`. On `gauntlet runs`, print the listing as one JSON object on stdout, for a script or a dashboard: `home` and `journals` (the state paths, with the home directory shortened to `~`, so a script expands the leading `~` before handing either to a tool), `runs` (the index rows, each the same fields the journal wrote, with every count a number rather than a humanized column, and an `args` argument a credential was stripped from reading `[redacted]` where the key was, since an operator's `--agent-cmd` names one), `pruned` (the ids `--restore` takes, all of them rather than the five the table names), and `history` (the state tree behind the rows: `journals`, `rows`, `disagreed`, `pruned`, `truncated`, and `agents`, how many custom agent definitions `GAUNTLET_HOME/agents.json` holds, so a restored tree can be checked against the copy it came from; every count but `rows` is one `gauntlet doctor` prints on its Run history line). The same object also carries `items` (the same records as `runs`, narrowed by `--fields` when that flag is set), `total`, `offset`, `limit`, and `truncated` for the page. `history.truncated` counts journals cut mid-line and is not the page flag. Nothing else is written to stdout, and the table's legend and column layout are left behind, so a pipe carries the document alone. An empty listing is `{"runs": [], ...}`, not a message. With `--restore` it prints `{"restored": "RUN-ID"}` and does not add the page fields. Errors are unchanged, including the exit codes, with one exception: an `agents.json` that cannot be parsed is reported on stderr and exits 1 rather than counting as zero definitions, so a corrupt copy of the file is not read as a tree that had none. |
 
 ## Environment variables
 
-None is required; unset, everything lives under `~/.gauntlet`.
+None is required; unset, everything lives under `~/.local/state/gauntlet`, the XDG state directory.
 
 | Variable | Effect |
 |---|---|
 | `TMPDIR` | An absolute temporary directory is added to sandbox writable roots alongside the platform's own temporary directory (`TMPDIR` when set, `/tmp` otherwise). A value naming a directory that does not exist grants nothing and is not an error, the same as the platform's own temporary directory; a relative value grants nothing. `make test` sets its own scratch directory and ignores an exported value; override it on the make command line. |
 | `XDG_DATA_HOME` | When absolute, OpenCode's `opencode` subdirectory is writable in the sandbox. |
-| `XDG_STATE_HOME` | When absolute, OpenCode's `opencode` subdirectory is writable in the sandbox. |
+| `XDG_STATE_HOME` | When absolute, its `gauntlet` subdirectory is the state tree unless `GAUNTLET_HOME` is set, and OpenCode's `opencode` subdirectory is writable in the sandbox. A relative value is ignored, as the XDG specification says. |
 | `XDG_CACHE_HOME` | When absolute, OpenCode's `opencode` subdirectory is writable in the sandbox. |
 | `XDG_CONFIG_HOME` | OpenCode's `opencode` configuration directory is prepared before sandboxing. |
 | `OPENCODE_CONFIG_DIR` | Overrides OpenCode's configuration directory, which is prepared before sandboxing. |
-| `GAUNTLET_HOME` | Root of the state tree instead of `~/.gauntlet`: the run journal, hot-reload handoff files, crash checkpoints, and `agents.json`. A leading `~/` and any `$VAR` expand, an empty value counts as unset, and a relative path is resolved against the working directory once at startup. Refused at startup: a value whose `$VAR` is unset or empty, one naming something that is not a directory, and one still left a tilde (a bare `~`, or another account's `~user`), which would otherwise put the state tree in a directory called `~` beside the repository under review. `gauntlet doctor` prints the root in use, where it came from, and whether it can be written to. A root that cannot be checked (behind a file, a symlink loop, or a permission this process lacks) is not usable: the journal falls back to `.gauntlet` in the working directory, and a hot reload refuses to write its handoff there, so the run finishes in this process and the new binary is picked up at the next start. |
+| `GAUNTLET_HOME` | Root of the state tree instead of the XDG state directory (`$XDG_STATE_HOME/gauntlet`, else `~/.local/state/gauntlet`): the run journal, hot-reload handoff files, crash checkpoints, and `agents.json`. A tree left at `~/.gauntlet`, where the root was before, is moved to the XDG directory by the first command that reads it, in one rename, with a `Warning:` line on stderr naming both paths; `schema` and `version` do not move it. The move is skipped when this variable is set. Two trees are not merged: when the XDG root already holds something it is the one used, the old tree is left alone, and the warning repeats until that tree is removed. A rename that fails (another filesystem, a parent directory that cannot be created) leaves the old tree in use, and the warning repeats with the reason. A leading `~/` and any `$VAR` expand, an empty value counts as unset, and a relative path is resolved against the working directory once at startup. Refused at startup: a value whose `$VAR` is unset or empty, one naming something that is not a directory, and one still left a tilde (a bare `~`, or another account's `~user`), which would otherwise put the state tree in a directory called `~` beside the repository under review. `gauntlet doctor` prints the root in use, where it came from, and whether it can be written to. A root that cannot be checked (behind a file, a symlink loop, or a permission this process lacks) is not usable: the journal falls back to `.gauntlet` in the working directory, and a hot reload refuses to write its handoff there, so the run finishes in this process and the new binary is picked up at the next start. |
 | `GAUNTLET_NO_ANIMATION` | Anything but empty, `0`, `false`, `no`, or `off`: the dashboard stops moving. The animated reasoning glyph holds one frame instead of cycling, and the screen stops repainting itself ten times a second: the frame changes when a review reports or a key is pressed, and otherwise every thirty seconds, so the clock and the timeout meters stay honest. The token count beside the glyph keeps updating, so an active agent still reads as one. Standard `NO_MOTION` and `REDUCED_MOTION` are also honored, but `GAUNTLET_NO_ANIMATION` is read first: set to one of the five values above it turns the motion back on even when a desktop session exports `REDUCED_MOTION=1`. Left empty it defers to the other two. |
 | `GITHUB_TOKEN` | Optional. Sent only to GitHub by `gauntlet update` and `--auto-update`, for a higher API rate limit and for private release assets. |
 | `GH_TOKEN` | Same as `GITHUB_TOKEN`, and wins when both carry a token. An empty value is ignored rather than counted as set, so `GH_TOKEN=` exported to clear a token does not mask a `GITHUB_TOKEN` the same environment also carries. |
-| `NO_COLOR` | If set at all, no color anywhere. Wins over the two below. |
+| `NO_COLOR` | Any value but empty, `0` and `false` included: no color anywhere. Wins over the two below. An empty value counts as unset. |
 | `CLICOLOR_FORCE` / `FORCE_COLOR` | Anything but empty, `0`, `false`, `no`, or `off`: force color on, so piping through `less -R` keeps its palette. |
 | `TERM=dumb` | Disables color; even `CLICOLOR_FORCE` does not override it. Read like the two above, so any case and surrounding space are ignored. |
 | `GIT_SSH_COMMAND` | Optional. The command git uses for SSH. Empty or whitespace-only defaults to `ssh`, which outranks a repository-local `core.sshCommand`; set it to use a different binary or options. |
@@ -377,19 +377,21 @@ resume`: it names the handoff file passed across the exec.)
 |---|---|
 | 0 | the command did what it was asked: every review ran and passed, or the listing, replay, or report was printed |
 | 1 | a review failed, timed out, was skipped, or would not merge; a commit step failed; `doctor` found no agent to launch or an unusable state root; `update` failed; the run listing could not be read in full |
-| 2 | usage error |
+| 2 | usage error; a run id that names no run; a restore of a run already in the listing |
 | 75 | another instance holds the lock for that directory |
 | 130 | interrupted |
 
 With JSON output, a failure appends `{"error":{"kind","message"}}` as the last
 line of stderr, after the human prose; text mode prints the prose alone.
-`usage`, `tty_required`, and `confirmation_required` are exit 2; `failed` and
+`usage`, `tty_required`, `confirmation_required`, `not_found` (a run id that
+names no journal, checkpoint, or pruned run), and `conflict` (a restore of a
+run already in the listing) are exit 2; `failed` and
 `internal` are exit 1; `locked` is 75 and may be retried; `interrupted` is 130.
 No code is both an error and a success.
 
 ## Defining an agent gauntlet does not ship
 
-`--agent-cmd` defines one for a single run; `~/.gauntlet/agents.json` keeps it:
+`--agent-cmd` defines one for a single run; `~/.local/state/gauntlet/agents.json` keeps it:
 
 ```json
 {"myagent": {"argv": ["myagent", "-p", "{prompt}"],

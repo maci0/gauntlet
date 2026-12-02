@@ -121,6 +121,31 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The file-signal suggester reads GDScript (`.gd`) files as source, so a
   Godot project's scripts propose the general code reviews and their own
   netcode and loop evidence.
+- A usage error prints its message and `Run 'gauntlet --help' for usage.`
+  instead of the whole help screen, which scrolled the message off the
+  terminal. The exit code is still 2, and `--help` still prints the screen.
+- The help screen lists EXAMPLES directly after USAGE and ends with SEE ALSO:
+  links to the command reference and the issue tracker.
+- An empty `NO_COLOR` counts as unset, as no-color.org and the dashboard
+  already read it. Any other value, `0` and `false` included, disables color.
+- With JSON output, a run id that names no journal (`show`), no checkpoint
+  (`resume`), or no pruned run (`runs --restore`) reports kind `not_found`,
+  and a restore of a run already in the listing reports `conflict`. Both
+  were `usage` and both still exit 2. `gauntlet schema` declares the two
+  kinds.
+- The state tree's default root is the XDG state directory:
+  `$XDG_STATE_HOME/gauntlet` when that variable is an absolute path, else
+  `~/.local/state/gauntlet`. It was `~/.gauntlet`. `GAUNTLET_HOME` still
+  overrides it, and a root set that way is left where it is. A tree at
+  `~/.gauntlet` is moved by the first command that reads the state root, in
+  one rename, with a `Warning:` line on stderr naming both paths; `schema` and
+  `version` do not move it. A run that hot-reloads into this release keeps its
+  handoff and its journal across the move. Two trees are not merged and a
+  rename that fails is not retried as a copy: the old tree is left whole and
+  the warning, repeated on every command, says which tree is in use. A script
+  that names `~/.gauntlet`, as the backup recipe in
+  [docs/RUNS.md](docs/RUNS.md) did, finds nothing there after the move: update
+  it to the recipe's new first line, or set `GAUNTLET_HOME`.
 
 ### Fixed
 

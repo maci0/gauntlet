@@ -424,10 +424,14 @@ Continue one with: gauntlet resume <run-id>
 
 ## Run journal
 
-Every run is recorded under `~/.gauntlet` (override with `GAUNTLET_HOME`):
+Every run is recorded under the XDG state directory: `$XDG_STATE_HOME/gauntlet`
+when that variable is an absolute path, else `~/.local/state/gauntlet`.
+`GAUNTLET_HOME` overrides both. A tree left at `~/.gauntlet` by an older
+release is moved there by the first command that reads it; see
+[`GAUNTLET_HOME`](CLI.md#environment-variables).
 
 ```
-~/.gauntlet/
+~/.local/state/gauntlet/
   runs/2026-08-25/20260825T131500Z-a91f.jsonl   the full event stream
   index.jsonl                                    one summary line per run
   pruned/2026-08-25/                             journals the keep bound moved out
@@ -440,7 +444,7 @@ Every run is recorded under `~/.gauntlet` (override with `GAUNTLET_HOME`):
 ```sh
 gauntlet runs --limit 10        # recent runs: when, how long, pass/fail
 gauntlet show <run-id>          # replay one run's events
-jq 'select(.ev=="review_end")' ~/.gauntlet/runs/*/*.jsonl   # or use your own tools
+jq 'select(.ev=="review_end")' ~/.local/state/gauntlet/runs/*/*.jsonl   # or use your own tools
 ```
 
 Events are one JSON object per line (`run_start`, `loop_start`,
@@ -667,7 +671,7 @@ what a restored tree needs; the checkpoint is only meaningful next to the
 machine it was written on.
 
 ```sh
-state=${GAUNTLET_HOME:-"$HOME/.gauntlet"}
+state=${GAUNTLET_HOME:-"${XDG_STATE_HOME:-$HOME/.local/state}/gauntlet"}
 archive=/path/on/other-storage/gauntlet-state.tgz
 set --
 [ ! -d "$state/runs" ] || set -- "$@" runs

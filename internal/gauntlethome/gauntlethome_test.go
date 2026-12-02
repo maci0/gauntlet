@@ -84,12 +84,13 @@ func TestDirIgnoresWhitespaceOnlyGauntletHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("GAUNTLET_HOME", "   ")
+	t.Setenv("XDG_STATE_HOME", "")
 	got, ok := Dir()
 	if !ok {
 		t.Fatal("usable HOME set, but Dir reports no usable root")
 	}
-	if got != filepath.Join(home, ".gauntlet") {
-		t.Fatalf("Dir = %q, want %q", got, filepath.Join(home, ".gauntlet"))
+	if want := filepath.Join(home, ".local", "state", "gauntlet"); got != want {
+		t.Fatalf("Dir = %q, want %q", got, want)
 	}
 }
 
@@ -131,16 +132,144 @@ func TestDirAcceptsGauntletHomeThatDoesNotExistYet(t *testing.T) {
 	}
 }
 
-func TestDirDefaultsToGauntletUnderHome(t *testing.T) {
-	home := t.TempDir()
+// With no GAUNTLET_HOME the root is the XDG state directory: the variable when
+// it is absolute, its default under HOME otherwise. The spec says to ignore a
+// relative XDG_STATE_HOME, which would otherwise put the tree beside the
+// working directory.
+func TestDirDefaultsToTheXDGStateDirectory(t *testing.T) {
+	home, elsewhere := t.TempDir(), t.TempDir()
 	t.Setenv("GAUNTLET_HOME", "")
 	t.Setenv("HOME", home)
-	got, ok := Dir()
-	if !ok {
-		t.Fatal("usable HOME set, but Dir reports no usable root")
+	underHome := filepath.Join(home, ".local", "state", "gauntlet")
+	for _, tc := range []struct{ xdg, want, source string }{
+		{"", underHome, "from $HOME"},
+		{"relative/state", underHome, "from $HOME"},
+		{elsewhere, filepath.Join(elsewhere, "gauntlet"), "from XDG_STATE_HOME"},
+	} {
+		t.Setenv("XDG_STATE_HOME", tc.xdg)
+		got, ok := Dir()
+		if !ok || got != tc.want {
+			t.Errorf("XDG_STATE_HOME=%q: Dir = %q, %v; want %q, true", tc.xdg, got, ok, tc.want)
+		}
+		if got := Source(); got != tc.source {
+			t.Errorf("XDG_STATE_HOME=%q: Source = %q, want %q", tc.xdg, got, tc.source)
+		}
 	}
-	if got != filepath.Join(home, ".gauntlet") {
-		t.Fatalf("Dir = %q, want %q", got, filepath.Join(home, ".gauntlet"))
+	t.Setenv("GAUNTLET_HOME", elsewhere)
+	if got := Source(); got != "from GAUNTLET_HOME" {
+		t.Errorf("Source = %q with GAUNTLET_HOME set", got)
+	}
+}
+
+// legacyTree builds a pre-XDG state tree under a fresh HOME, holding one
+// journal, and returns HOME, the old root, and the root it moves to.
+func legacyTree(t *testing.T) (home, legacy, root string) {
+	t.Helper()
+	home = t.TempDir()
+	t.Setenv("GAUNTLET_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("HOME", home)
+	legacy = filepath.Join(home, ".gauntlet")
+	if err := os.MkdirAll(filepath.Join(legacy, "runs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "runs", "run.jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return home, legacy, filepath.Join(home, ".local", "state", "gauntlet")
+}
+
+// The whole tree arrives under the new root in one rename, the old root is
+// gone, and the operator is told both paths.
+func TestMigrateMovesTheLegacyTree(t *testing.T) {
+	_, legacy, root := legacyTree(t)
+	if got, _ := Dir(); got != legacy {
+		t.Fatalf("before the move Dir = %q, want the tree that holds the history, %q", got, legacy)
+	}
+	msg := Migrate()
+	if !strings.Contains(msg, legacy) || !strings.Contains(msg, root) {
+		t.Errorf("Migrate = %q, want both %q and %q named", msg, legacy, root)
+	}
+	if _, err := os.Stat(filepath.Join(root, "runs", "run.jsonl")); err != nil {
+		t.Errorf("the journal did not arrive under the new root: %v", err)
+	}
+	if _, err := os.Lstat(legacy); !os.IsNotExist(err) {
+		t.Errorf("the old root is still there: %v", err)
+	}
+	if got, _ := Dir(); got != root {
+		t.Errorf("after the move Dir = %q, want %q", got, root)
+	}
+	if again := Migrate(); again != "" {
+		t.Errorf("a second Migrate = %q, want nothing left to say", again)
+	}
+}
+
+// A handoff written before the move names the old root. The successor reads
+// it where the tree went, and a path that still exists, or one outside the
+// old root, is left alone.
+func TestRelocatedFollowsTheMovedTree(t *testing.T) {
+	home, legacy, root := legacyTree(t)
+	inTree := filepath.Join(legacy, "runs", "run.jsonl")
+	if got := Relocated(inTree); got != inTree {
+		t.Errorf("Relocated = %q for a file that is still there, want it unchanged", got)
+	}
+	Migrate()
+	if got, want := Relocated(inTree), filepath.Join(root, "runs", "run.jsonl"); got != want {
+		t.Errorf("Relocated = %q, want %q", got, want)
+	}
+	if outside := filepath.Join(home, ".gauntlet-other", "x.json"); Relocated(outside) != outside {
+		t.Errorf("Relocated rewrote %q, which is not in the old root", outside)
+	}
+}
+
+// GAUNTLET_HOME is the operator's choice of root, so nothing moves.
+func TestMigrateLeavesAnExplicitRootAlone(t *testing.T) {
+	_, legacy, _ := legacyTree(t)
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	if msg := Migrate(); msg != "" {
+		t.Errorf("Migrate = %q with GAUNTLET_HOME set", msg)
+	}
+	if _, err := os.Stat(filepath.Join(legacy, "runs", "run.jsonl")); err != nil {
+		t.Errorf("the tree moved: %v", err)
+	}
+}
+
+// Two trees are not merged: the new root wins, the old one is left intact,
+// and the message says it is no longer read.
+func TestMigrateDoesNotMergeIntoAnExistingRoot(t *testing.T) {
+	_, legacy, root := legacyTree(t)
+	if err := os.MkdirAll(filepath.Join(root, "runs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	msg := Migrate()
+	if !strings.Contains(msg, "no longer read") || !strings.Contains(msg, legacy) {
+		t.Errorf("Migrate = %q, want the unread tree named", msg)
+	}
+	if _, err := os.Stat(filepath.Join(legacy, "runs", "run.jsonl")); err != nil {
+		t.Errorf("the old tree was touched: %v", err)
+	}
+	if got, _ := Dir(); got != root {
+		t.Errorf("Dir = %q, want the new root %q", got, root)
+	}
+}
+
+// A move that fails leaves the tree in place and in use, and says why.
+func TestMigrateKeepsTheTreeWhenTheMoveFails(t *testing.T) {
+	home, legacy, _ := legacyTree(t)
+	blocker := filepath.Join(home, "file")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", filepath.Join(blocker, "state"))
+	msg := Migrate()
+	if !strings.Contains(msg, "cannot move") || !strings.Contains(msg, legacy) {
+		t.Errorf("Migrate = %q, want the failed move named", msg)
+	}
+	if _, err := os.Stat(filepath.Join(legacy, "runs", "run.jsonl")); err != nil {
+		t.Errorf("the tree is gone: %v", err)
+	}
+	if got, _ := Dir(); got != legacy {
+		t.Errorf("Dir = %q, want the tree that still holds the history, %q", got, legacy)
 	}
 }
 

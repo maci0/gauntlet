@@ -958,10 +958,10 @@ func TestRunsJSONKeepsTheAccountNameOut(t *testing.T) {
 	if err := json.Unmarshal([]byte(got), &doc); err != nil {
 		t.Fatalf("stdout is not one JSON document: %v\n%s", err, got)
 	}
-	if want := "~/.gauntlet"; doc.Home != want {
+	if want := "~/.local/state/gauntlet"; doc.Home != want {
 		t.Errorf("home = %q, want %q", doc.Home, want)
 	}
-	if want := "~/.gauntlet/runs"; doc.Journals != want {
+	if want := "~/.local/state/gauntlet/runs"; doc.Journals != want {
 		t.Errorf("journals = %q, want %q", doc.Journals, want)
 	}
 }

@@ -64,7 +64,7 @@ func failExit(kind, msg string) int {
 	fmt.Fprintln(os.Stderr, msg)
 	noteExit(kind, msg, "")
 	switch kind {
-	case "usage", "tty_required", "confirmation_required":
+	case "usage", "tty_required", "confirmation_required", "not_found", "conflict":
 		return exitUsage
 	case "locked":
 		return exitLocked
@@ -391,13 +391,13 @@ func buildSchema() schemaDoc {
 			{
 				Name: "show", Effects: "read_only", OutputKind: "stream", StreamFormat: "ndjson",
 				Description: "Replay one run's journal. The run id is a required positional argument. Text mode prints a timestamp, the event kind, and the remaining fields. JSON mode prints one object per event, including ts and ev.",
-				Errors:      []string{"usage", "failed"},
+				Errors:      []string{"usage", "not_found", "failed"},
 			},
 			{
 				Name: "resume", Effects: "non_idempotent", OutputKind: "data", Cardinality: "bounded",
 				StdoutSchema: json.RawMessage("{}"),
 				Description:  "With no id, list runs a crash cut off. With an id, continue that run. The two successes have different shapes, so the stdout schema accepts either document.",
-				Errors:       []string{"usage", "failed", "locked"},
+				Errors:       []string{"usage", "not_found", "failed", "locked"},
 			},
 			{
 				Name: "schema", Effects: "read_only", OutputKind: "opaque", MediaType: "application/json",
@@ -423,6 +423,8 @@ func buildSchema() schemaDoc {
 			{Kind: "usage", ExitCode: exitUsage, Description: "The arguments were not a command this binary accepts."},
 			{Kind: "tty_required", ExitCode: exitUsage, Description: "The command needs a terminal and does not have one."},
 			{Kind: "confirmation_required", ExitCode: exitUsage, Description: "A confirmation that already refuses unattended input was not given."},
+			{Kind: "not_found", ExitCode: exitUsage, Description: "The run id names no journal, no checkpoint, or no pruned run."},
+			{Kind: "conflict", ExitCode: exitUsage, Description: "A restore named a run that is already in the listing."},
 			{Kind: "failed", ExitCode: exitFail, Description: "The command ran and did not succeed."},
 			{Kind: "internal", ExitCode: exitFail, Description: "The process failed in a way that has no more specific kind."},
 			{Kind: "locked", ExitCode: exitLocked, Retryable: true, Description: "Another instance holds the directory lock."},
@@ -456,7 +458,7 @@ func runsCommand() schemaCommand {
 		Pagination:   &schemaPagination{Style: "offset", OffsetArg: "--offset", LimitArg: "--limit"},
 		Description:  "List recent runs. Listing is read-only. --restore writes a pruned journal back into the listing and exits 2 when that run is already listed, so the command is non_idempotent. The run id identifies the mutation.",
 		OutputFields: summaryFieldDocs(),
-		Errors:       []string{"usage", "failed"},
+		Errors:       []string{"usage", "not_found", "conflict", "failed"},
 		Args:         argsByName([]string{"limit", "offset", "restore", "fields"}),
 		Extensions: map[string]any{
 			"restore":  "Listing is read-only. --restore is the mutation. A second restore of a run that is already listed exits 2.",

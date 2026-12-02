@@ -381,8 +381,10 @@ func TestHomeHonorsOverride(t *testing.T) {
 		t.Fatalf("GAUNTLET_HOME ignored: %q", got)
 	}
 	t.Setenv("GAUNTLET_HOME", "")
-	if got := Home(); !strings.HasSuffix(got, ".gauntlet") {
-		t.Fatalf("default home should be ~/.gauntlet, got %q", got)
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("HOME", t.TempDir())
+	if got := Home(); !strings.HasSuffix(got, filepath.Join(".local", "state", "gauntlet")) {
+		t.Fatalf("default home should be ~/.local/state/gauntlet, got %q", got)
 	}
 }
 

@@ -19,7 +19,7 @@ that fails should skip that lane, not run it in a broken tree.
 
 ## Cross-run learning from the journal
 
-Every run already writes JSONL to `~/.gauntlet/runs/`. That is enough history
+Every run already writes JSONL to `~/.local/state/gauntlet/runs/`. That is enough history
 to answer: which reviews never find anything in this repo (drop them from the
 default set), which agent is fastest per review kind (bias the lane
 assignment), which reviews time out repeatedly (raise their budget). All of it
@@ -118,7 +118,7 @@ default question is settled:
 - A directories pane: add paths and globs, mark trees whose tracked files
   are dirty (`--jobs > 1` refuses those), and show the product, "4 jobs x 3
   directories = up to 12 agents at once".
-- Recent runs from `~/.gauntlet/index.jsonl`, which already records the argv,
+- Recent runs from `~/.local/state/gauntlet/index.jsonl`, which already records the argv,
   offered as one-key presets.
 - A key that copies the composed command line.
 

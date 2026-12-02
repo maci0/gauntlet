@@ -25,6 +25,7 @@ import (
 
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/fuzzy"
+	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/gitx"
 	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/journal"
@@ -162,6 +163,15 @@ func run(argv []string) (code int) {
 	if opts.wantsJSON() {
 		opts.noColor = true
 		exitState.json = true
+	}
+
+	// A state tree from before the root moved to the XDG state directory is
+	// moved here, before anything below reads it. schema and version promise
+	// not to touch the state root.
+	if opts.command != "schema" && opts.command != "version" {
+		if msg := gauntlethome.Migrate(); msg != "" {
+			fmt.Fprintf(os.Stderr, "Warning: %s\n", normalize.RedactHome(msg))
+		}
 	}
 
 	// Every stream this process prints goes here, and three goroutines write

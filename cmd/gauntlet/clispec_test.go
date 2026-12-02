@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/report"
 )
 
@@ -335,6 +336,42 @@ func TestRestoreRejectsAPageOrAProjection(t *testing.T) {
 	errorEnvelope(t, errOut)
 }
 
+// A run id that names nothing is not_found, and a restore of a run already in
+// the listing is conflict: the kinds clispec reserves for those two states.
+// usage is what the parser rejects. The exit code is 2 for all three.
+func TestMissingAndAlreadyListedRunsCarryReservedKinds(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	start := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
+	listed := journal.NewRunID(start)
+	j, err := journal.Open(listed, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(journal.Summary{Start: start, End: start}); err != nil {
+		t.Fatal(err)
+	}
+	absent := journal.NewRunID(start.Add(time.Hour))
+
+	for _, tc := range []struct {
+		argv []string
+		kind string
+	}{
+		{[]string{"show", absent, "--json"}, "not_found"},
+		{[]string{"resume", absent, "--json"}, "not_found"},
+		{[]string{"runs", "--json", "--restore", absent}, "not_found"},
+		{[]string{"runs", "--json", "--restore", listed}, "conflict"},
+		{[]string{"runs", "--json", "--restore", "not a run id"}, "usage"},
+	} {
+		code, _, errOut := runBoth(t, tc.argv)
+		if code != exitUsage {
+			t.Errorf("%v exited %d, want %d\n%s", tc.argv, code, exitUsage, errOut)
+		}
+		if kind := errorEnvelope(t, errOut)["kind"]; kind != tc.kind {
+			t.Errorf("%v: kind %v, want %s\n%s", tc.argv, kind, tc.kind, errOut)
+		}
+	}
+}
+
 func TestLogOpenFailureKeepsItsMessageInTheEnvelope(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can write a directory mode 0555")
@@ -628,6 +665,8 @@ func checkClispec(t *testing.T, raw []byte) {
 		"usage":                 {exitUsage, false},
 		"tty_required":          {exitUsage, false},
 		"confirmation_required": {exitUsage, false},
+		"not_found":             {exitUsage, false},
+		"conflict":              {exitUsage, false},
 		"failed":                {exitFail, false},
 		"internal":              {exitFail, false},
 		"locked":                {exitLocked, true},

@@ -34,7 +34,7 @@ import (
 // errHelp means help was requested; run prints it on stdout and exits 0.
 var errHelp = errors.New("help requested")
 
-// parseError marks a failure whose message and usage screen have already been
+// parseError marks a failure whose message and --help pointer have already been
 // written to stderr by reportUsage. run must not print either again. kind and
 // hint are copied onto the JSON error envelope when the caller asked for JSON.
 type parseError struct {
@@ -76,7 +76,7 @@ type options struct {
 	// resolvedDirs is dirs (or the single dir) after expansion and
 	// validation, absolute and deduplicated. It is filled while parsing so a
 	// path that is not there is reported like every other bad flag value,
-	// rather than from the run path with no usage screen beside it.
+	// rather than from the run path with no --help pointer beside it.
 	resolvedDirs     []string
 	timeout          time.Duration
 	runtime          time.Duration
@@ -140,13 +140,13 @@ type options struct {
 	json       bool
 }
 
-// reportUsage writes the message and the help screen to stderr, mirroring how
-// the flag package reports its own failures, and returns the error marked as
-// reported. Every rejection from parsing goes through this, so any bad
-// invocation reads the same way: cause first, then the screen.
-func reportUsage(o *options, err error) error {
+// reportUsage writes the message and a pointer to --help to stderr and returns
+// the error marked as reported. The help screen itself would scroll the cause
+// off the terminal. Every rejection from parsing goes through this, so any
+// bad invocation reads the same way.
+func reportUsage(err error) error {
 	fmt.Fprintln(os.Stderr, err)
-	printUsage(os.Stderr, report.Palette{On: report.ColorEnabled(os.Stderr) && !o.noColor}, o.width)
+	fmt.Fprintln(os.Stderr, "Run 'gauntlet --help' for usage.")
 	pe := parseError{err: err, kind: "usage"}
 	if flagged, ok := errors.AsType[flaggedError](err); ok {
 		if flagged.kind != "" {
@@ -254,7 +254,7 @@ const (
 	defaultRetries = 2
 	// defaultRunsLimit is how many past runs `gauntlet runs` prints.
 	defaultRunsLimit = 20
-	// defaultKeepRuns is how many run journals survive under ~/.gauntlet. A
+	// defaultKeepRuns is how many run journals survive in the state root. A
 	// run files a journal and an index row and nothing else ever removes
 	// either, so without a bound the state tree keeps one file per run for
 	// the life of the install. Far past what a listing or the review-history
@@ -289,7 +289,7 @@ func parseFlags(argv []string) (*options, error) {
 	case cmd == "":
 		// the default run
 	case !slices.Contains(commandNames, cmd):
-		return nil, reportUsage(o, unknownCommand(cmd))
+		return nil, reportUsage(unknownCommand(cmd))
 	default:
 		o.command = cmd
 	}
@@ -321,16 +321,14 @@ func parseFlags(argv []string) (*options, error) {
 			printUsage(os.Stdout, report.Palette{On: report.ColorEnabled(os.Stdout) && !o.noColor}, o.width)
 			return nil, errHelp
 		}
-		return nil, reportUsage(o, enhanceFlagError(err, o, fs))
+		return nil, reportUsage(enhanceFlagError(err, o, fs))
 	}
 	opts, err := finishFlags(o, fs, raw)
 	if err != nil {
 		if errors.Is(err, errHelp) {
 			return nil, err // already rendered on stdout; nothing to report
 		}
-		// o still holds whatever parsing learned (--no-color, width), which is
-		// what reportUsage needs.
-		return nil, reportUsage(o, err)
+		return nil, reportUsage(err)
 	}
 	return opts, nil
 }
@@ -351,12 +349,6 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 	raw := &rawFlags{}
 
 	fs := flag.NewFlagSet("gauntlet", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	fs.Usage = func() {
-		// A --no-color seen before the error applies here too, matching how
-		// -h renders its screen.
-		printUsage(os.Stderr, report.Palette{On: report.ColorEnabled(os.Stderr) && !o.noColor}, o.width)
-	}
 
 	alias := func(short, long string, register func(name string)) {
 		register(long)
@@ -1022,7 +1014,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 			return nil, fmt.Errorf("--prompt-dir: %w", err)
 		}
 		// A path that is not there is as much a bad flag value as one that is
-		// there and is a file, so the missing half gets the same usage screen
+		// there and is a file, so the missing half gets the same usage report
 		// as the wrong-type half. Letting discovery find it instead would
 		// report the two mistakes a user can make with one flag differently,
 		// and the missing one without one.
@@ -1039,7 +1031,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	}
 	// Same reasoning for --dir and --dirs: a path that is not a directory is
 	// a flag value the parser refuses, so it is reported here rather than
-	// from the run path, which prints the message without the screen.
+	// from the run path, which prints the message without the pointer.
 	resolved, err := resolveDirs(o)
 	if err != nil {
 		return nil, err

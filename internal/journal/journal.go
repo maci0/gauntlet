@@ -1,11 +1,11 @@
 // Copyright (C) 2026 Marcel W. Wysocki
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package journal records every run under ~/.gauntlet as JSONL.
+// Package journal records every run under the state root as JSONL.
 //
 // Layout:
 //
-//	~/.gauntlet/
+//	~/.local/state/gauntlet/
 //	  runs/2026-08-25/<run-id>.jsonl   one file per run: the full event stream
 //	  index.jsonl                      one summary line per finished run
 //	  pruned/2026-08-25/<run-id>.jsonl journals Prune moved out of the listing
@@ -52,7 +52,7 @@ import (
 )
 
 // Home is the root of the state tree, resolved by gauntlethome.Dir:
-// GAUNTLET_HOME if set, else $HOME/.gauntlet. With no usable HOME it degrades
+// GAUNTLET_HOME if set, else the XDG state directory. With no usable HOME it degrades
 // to ".gauntlet" beside the working directory: nothing here is load-bearing,
 // and a degraded location beats refusing to run.
 //

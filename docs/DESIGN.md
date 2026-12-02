@@ -42,7 +42,7 @@ See [CLI.md](CLI.md) for flags and [RUNS.md](RUNS.md) for operating guidance.
 | `internal/runx` | child process groups, cancellation, bounded output and pipe waits, and absolute-only PATH resolution |
 | `internal/runner` | scheduling, attempts, lanes, stacking, locks, commits, conflicts, sandboxing, events, and usage limits |
 | `internal/journal` | JSONL journals, derived index, retention quarantine, restore, and history inspection |
-| `internal/gauntlethome` | state-root resolution, path expansion, atomic writes, directory sync, and stale-temp cleanup |
+| `internal/gauntlethome` | state-root resolution, the one-rename move of a pre-XDG `~/.gauntlet` tree, path expansion, atomic writes, directory sync, and stale-temp cleanup |
 | `internal/streamjson` | envelope-agnostic parsing of machine-readable agent output |
 | `internal/ui` | dashboard and `pick` launcher |
 | `internal/report` | plain event reporter, summaries, catalog columns, and terminal color policy |
@@ -610,7 +610,7 @@ When a replacement is detected, the swap proceeds like this:
    and merge work.
 2. Each directory's unfinished queue, results, loop count, and commit tallies
    are written to `state/<run-id>.json` under the state root, which is
-   `~/.gauntlet` unless `GAUNTLET_HOME` says otherwise.
+   `~/.local/state/gauntlet` unless `GAUNTLET_HOME` says otherwise.
 3. The journal is flushed and closed **without** an index row, and the
    directory locks are released.
 4. `execve` replaces the process with the new binary, same pid and terminal,
@@ -972,7 +972,7 @@ meant to diverge from a model's opinion.
 
 ## Run journal
 
-Every run writes JSONL under `~/.gauntlet` (`GAUNTLET_HOME` overrides):
+Every run writes JSONL under `~/.local/state/gauntlet` (`GAUNTLET_HOME` overrides):
 
 ```
 runs/YYYY-MM-DD/<run-id>.jsonl   the event stream, one JSON object per line

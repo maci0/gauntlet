@@ -76,7 +76,7 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 		}
 	}
 
-	// Defined agents (the pi family, and anything in ~/.gauntlet/agents.json)
+	// Defined agents (the pi family, and anything in the state root's agents.json)
 	// are as real as the compiled-in ones and belong in the inventory.
 	agents := agent.AllNames()
 
@@ -253,15 +253,8 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 	// question. The definitions file is named only when it exists: missing is
 	// missing.
 	var stateBad bool
-	root, homeOK := gauntlethome.Dir()
-	src := "from $HOME"
-	switch {
-	case !homeOK:
-		src = "no usable HOME: GAUNTLET_HOME unset and HOME missing, so beside the working directory"
-	case strings.TrimSpace(os.Getenv("GAUNTLET_HOME")) != "":
-		src = "from GAUNTLET_HOME"
-	}
-	w.Println(pal.Dim("State: " + root + "  (" + src + ")"))
+	root, _ := gauntlethome.Dir()
+	w.Println(pal.Dim("State: " + root + "  (" + gauntlethome.Source() + ")"))
 	if p := agent.CustomFilePath(); p != "" {
 		if _, err := os.Stat(p); err == nil {
 			w.Println(pal.Dim("Definitions: " + p))
@@ -364,7 +357,7 @@ func laneBranches() []string {
 // saw, so an operator can tell a knob that is unset from one set to empty
 // without reading the source. Presence, not meaning: the value of a variable
 // is printed as the operator set it, and nothing here interprets it, because
-// the rules differ per variable (NO_COLOR counts however it is set, the
+// the rules differ per variable (NO_COLOR counts at any value but empty, the
 // motion and color-force names count as on above empty, 0, false, no, off,
 // and TERM is compared against dumb).
 //

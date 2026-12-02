@@ -137,7 +137,7 @@ func TestDoctorNamesTheStateRootAndItsSource(t *testing.T) {
 	buf.Reset()
 	doctor(&buf, report.Palette{}, nil, 80)
 	out = buf.String()
-	want := "State: " + filepath.Join(home, ".gauntlet")
+	want := "State: " + filepath.Join(home, ".local", "state", "gauntlet")
 	if !strings.Contains(out, want) || !strings.Contains(out, "from $HOME") {
 		t.Fatalf("doctor should fall back to the HOME state root and say so:\n%s", out)
 	}

@@ -337,7 +337,7 @@ func (u UsageSpec) ResolvedRoots() ([]string, error) {
 // CLIs built on it, which share its flags and its transcript layout. Defining
 // them instead of compiling them in is the point: a family grows faster than a
 // release cycle, and every entry here can be corrected or replaced from
-// ~/.gauntlet/agents.json without a new binary.
+// agents.json in the state root without a new binary.
 //
 // Flags marked verified were read from that CLI's own --help on a machine
 // where it is installed. Unverified entries are OptIn, so they never run
@@ -675,7 +675,7 @@ func rejectDuplicateKeys(dec *json.Decoder, foldCase bool) error {
 
 // CustomFilePath is where agent definitions live by default: agents.json in
 // the state root gauntlethome.Dir resolves (GAUNTLET_HOME, else
-// $HOME/.gauntlet). Unlike the journal, a missing HOME yields "" instead of a
+// the XDG state directory). Unlike the journal, a missing HOME yields "" instead of a
 // path in the working directory: definitions carry executable argv, and
 // picking one up from ./.gauntlet would let the reviewed tree define its own
 // agents.
