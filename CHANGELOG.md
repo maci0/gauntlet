@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.47.0
+
 ### Added
 
 - `zcode` is a supported agent, invoked `zcode [-c] [--output-format stream-json] --mode yolo -p PROMPT`. It takes no model and no reasoning effort on its command line and exits on an unknown flag, so `zcode:MODEL` and `zcode@EFFORT` are refused at startup: a review runs on the model ZCode itself starts a session with, which is chosen in ZCode (see "Selecting the model for `zcode`" in [docs/CLI.md](docs/CLI.md)). `--mode yolo` pins the permission mode the CLI documents as the default for `-p`, so a changed default cannot pause a review on an approval nothing can answer. Its state directory `~/.zcode` is writable under the sandbox, and `--continue-sessions` resumes with `-c`. For macOS installations using the Desktop-bundled CLI, [examples/zcode/macos](examples/zcode/macos/) provides an optional launcher and Keychain preload.
