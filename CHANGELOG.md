@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.49.0
+
 ### Security
 
 - Release binaries are built with Go 1.27.4 instead of 1.27.1. govulncheck
