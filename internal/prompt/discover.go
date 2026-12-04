@@ -59,6 +59,10 @@ func skipDir(name string) bool { return skipDirs[strings.ToLower(nfc(name))] }
 // run behind it would quietly skip the reviews the walk never found. A single
 // unreadable directory inside the tree is not that: the walk skips it and
 // carries on, because nothing is discoverable in a corner it cannot read.
+//
+// The tree is read through one git handle. The listing and the ignore check
+// are two questions about one repository, and a handle per question pays the
+// per-repo safe-config overlay -- three git children -- twice.
 func Discover(ctx context.Context, promptDir, projectRoot string) (Set, []string, error) {
 	byName := map[string]Review{}
 	var warnings []string
@@ -75,13 +79,14 @@ func Discover(ctx context.Context, promptDir, projectRoot string) (Set, []string
 		}
 	}
 
-	candidates, err := walkProject(ctx, projectRoot, promptDir)
+	repo := gitx.Open(projectRoot)
+	candidates, err := walkProject(ctx, repo, projectRoot, promptDir)
 	if err != nil {
 		// A walk that stopped early found some of the project's prompts, and
 		// the set built from them would read as the whole set. Say so instead.
 		return Set{}, warnings, fmt.Errorf("cannot walk %s for project prompts: %w", projectRoot, err)
 	}
-	ignored := gitx.Open(projectRoot).CheckIgnore(ctx, candidates)
+	ignored := repo.CheckIgnore(ctx, candidates)
 	warnings = append(warnings, addProjectPrompts(byName, candidates, ignored)...)
 
 	names := make([]string, 0, len(byName))
@@ -173,11 +178,15 @@ func isRegularFile(path string) bool {
 // walkProject lists *-review.md files in the tree, skipping hidden and
 // generated directories and anything inside promptDir.
 //
+// The walk takes the caller's git handle rather than opening one: discovery
+// asks the same repository a second question (CheckIgnore), and the handle is
+// where the safe-config overlay lives, so a second handle rebuilds it.
+//
 // A git repository is asked for the files by name: walking every directory
 // just to find a handful of prompts is the startup cost that misses the
 // sub-100ms first-output budget on a large tree. The walk remains the
 // fallback when git is missing or the directory is not a repository.
-func walkProject(ctx context.Context, root, promptDir string) ([]string, error) {
+func walkProject(ctx context.Context, repo *gitx.Repo, root, promptDir string) ([]string, error) {
 	absPromptDir := ""
 	if promptDir != "" {
 		absPromptDir = gitx.RealPath(promptDir)
@@ -191,7 +200,7 @@ func walkProject(ctx context.Context, root, promptDir string) ([]string, error) 
 	abspath := func(path string) string {
 		return filepath.Join(absRoot, strings.TrimPrefix(path, root))
 	}
-	if found, ok := gitProjectPrompts(ctx, root, absPromptDir, abspath); ok {
+	if found, ok := gitProjectPrompts(ctx, repo, root, absPromptDir, abspath); ok {
 		return found, nil
 	}
 	var found []string
@@ -243,8 +252,8 @@ func walkProject(ctx context.Context, root, promptDir string) ([]string, error) 
 // cannot list the tree, so the caller walks. An empty listing is a successful
 // miss: walking would only find ignored or generated-directory files, both
 // of which discovery already drops.
-func gitProjectPrompts(ctx context.Context, root, absPromptDir string, abspath func(string) string) ([]string, bool) {
-	rels, err := gitx.Open(root).ListFilesMatching(ctx, "*"+reviewFileSuffix)
+func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir string, abspath func(string) string) ([]string, bool) {
+	rels, err := repo.ListFilesMatching(ctx, "*"+reviewFileSuffix)
 	if err != nil {
 		return nil, false
 	}

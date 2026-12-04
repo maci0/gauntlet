@@ -19,6 +19,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/maci0/gauntlet/internal/gitx"
 )
 
 func TestBundledPromptsAreEmbedded(t *testing.T) {
@@ -1006,7 +1008,7 @@ func TestWalkProjectSkipsPromptDir(t *testing.T) {
 	for _, root := range []string{dir, "."} {
 		t.Chdir(dir)
 		for _, promptDir := range []string{pd, filepath.Join(alias, "prompts")} {
-			found, err := walkProject(t.Context(), root, promptDir)
+			found, err := walkProject(t.Context(), gitx.Open(root), root, promptDir)
 			if err != nil {
 				t.Fatalf("root %q, promptDir %q: %v", root, promptDir, err)
 			}
@@ -1042,7 +1044,7 @@ func TestWalkProjectGitListingHonorsDirectorySkips(t *testing.T) {
 	}
 	write(t, filepath.Join(hidden, "buried-review.md"), "Your goal is to hide.\n")
 
-	found, err := walkProject(t.Context(), dir, "")
+	found, err := walkProject(t.Context(), gitx.Open(dir), dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
