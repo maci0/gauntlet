@@ -129,6 +129,17 @@ def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
         text=True,
         check=False,
     )
+    # A run that failed proposed nothing, and an empty proposal set reads as a
+    # complete miss: the directory keeps its place in the recall denominator
+    # while nothing was actually compared. Refuse it instead of scoring it,
+    # naming the tree and what the binary said.
+    if proc.returncode != 0:
+        said = (proc.stderr.strip() or proc.stdout.strip() or "no output")
+        msg = (
+            f"--suggest-agent gauntlet failed in {directory} "
+            f"(exit {proc.returncode}): {said}"
+        )
+        raise SystemExit(msg)
     return {
         line.strip().split()[0]
         for line in proc.stdout.splitlines()

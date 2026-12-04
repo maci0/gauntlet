@@ -1716,6 +1716,26 @@ func TestMaintainerScriptsBuildThroughTheMakefile(t *testing.T) {
 	}
 }
 
+// The calibrator compares what the agent picked with what the suggester
+// proposes today, so a suggester invocation that failed proposed nothing that
+// can be compared: scored, its empty output reads as a complete miss while
+// nothing ran. The script refuses it instead, and this holds that refusal in
+// place.
+func TestSuggestCalibratorRefusesAFailedRun(t *testing.T) {
+	calibrate := readRepoFile(t, filepath.Join(moduleRoot(t), "scripts", "suggest-calibrate.py"))
+	_, after, ok := strings.Cut(calibrate, "def fast_picks(")
+	if !ok {
+		t.Fatal("scripts/suggest-calibrate.py has no fast_picks: the calibrator's proposal reader was renamed")
+	}
+	body, _, ok := strings.Cut(after, "\ndef ")
+	if !ok {
+		t.Fatal("scripts/suggest-calibrate.py no longer has a function after fast_picks: the module's shape changed")
+	}
+	if !strings.Contains(body, "proc.returncode != 0") {
+		t.Error("scripts/suggest-calibrate.py must refuse a --suggest-agent gauntlet run that exited non-zero: an empty proposal set scores a directory that was never compared as a complete miss")
+	}
+}
+
 // makefileDefault reads the default value of a Makefile variable, so a
 // reference to it names the tree's setting rather than a value typed again
 // where it is checked.
