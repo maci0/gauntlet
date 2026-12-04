@@ -807,6 +807,97 @@ func TestChartDrawsGridWhenEmpty(t *testing.T) {
 	}
 }
 
+// chartCellByCell is the chart as a plain cell-by-cell walk: every cell asks
+// for its own column's fraction, level, and ramp step. It is the reference
+// chart is measured against, kept at the resolution the loop is free to
+// change -- one value per cell -- so the per-column form that does the
+// invariant part once cannot quietly draw a different picture.
+func chartCellByCell(vals []float64, w, h int) string {
+	if w <= 0 || h <= 0 {
+		return ""
+	}
+	cols, peak := tailCols(vals, w)
+	dotH := h * 4
+	glyphs := chartGlyphTable()
+	var cache [len(brailleSuffix)]dot
+	rows := make([]strings.Builder, h)
+	for cy := range h {
+		for cx := range w {
+			frac := clamp01(cols[cx] / peak)
+			level := frac * float64(dotH)
+			lit := 4 - clampi(int(math.Ceil(float64(dotH-cy*4)-level)), 0, 4)
+			pattern := brailleSuffix[lit]
+			var step int
+			switch {
+			case pattern == 0 && cy == h-1:
+				pattern, lit = brailleSuffix[1], 1
+				step = len(heatSteps)
+			case pattern == 0:
+				rows[cy].WriteByte(' ')
+				continue
+			default:
+				step = heatIndex(frac)
+			}
+			d := &cache[lit]
+			if d.step != step {
+				*d = dot{step: step, glyph: glyphs[step][pattern]}
+			}
+			rows[cy].WriteString(d.glyph)
+		}
+	}
+	out := make([]string, h)
+	for i := range rows {
+		out[i] = rows[i].String()
+	}
+	return strings.Join(out, "\n")
+}
+
+// The chart is one wall of the frame's per-cell work, and a cell's column
+// fraction is the same for every row of that column. The form that derives it
+// once per column has to draw exactly what the cell-by-cell form draws, on
+// the series a run hands it: an empty strip, an all-zero one, one clipped by
+// a sample past the window, and one with a NaN in the middle.
+func TestChartMatchesTheCellByCellForm(t *testing.T) {
+	r := lipgloss.DefaultRenderer()
+	prev := r.ColorProfile()
+	t.Cleanup(func() {
+		r.SetColorProfile(prev)
+		chartGlyphs.Store(nil)
+	})
+	r.SetColorProfile(termenv.TrueColor)
+	chartGlyphs.Store(nil)
+
+	sine := make([]float64, 90)
+	for i := range sine {
+		sine[i] = math.Sin(float64(i)/5)*20 + 20
+	}
+	spiky := []float64{0, 1, 3, 40, 40, 2, 0, math.NaN(), 12, 0, 0}
+	allZero := make([]float64, 11)
+	clipped := make([]float64, 30)
+	for i := range clipped {
+		clipped[i] = float64(i)
+	}
+	for _, tc := range []struct {
+		name string
+		vals []float64
+		w, h int
+	}{
+		{"empty", nil, 10, 2},
+		{"one cell", nil, 1, 1},
+		{"one row", sine, 40, 1},
+		{"one column", sine, 1, 4},
+		{"activity strip", sine, 120, 8},
+		{"sparkline", sine[70:], 20, 1},
+		{"all zero", allZero, 11, 3},
+		{"nan and peak", spiky, 11, 3},
+		{"peak left of the window", clipped, 5, 2},
+	} {
+		if got, want := chart(tc.vals, tc.w, tc.h), chartCellByCell(tc.vals, tc.w, tc.h); got != want {
+			t.Errorf("%s: chart diverged from its cell-by-cell form:\ngot  %q\nwant %q", tc.name, got, want)
+		}
+	}
+}
+
 // The chart's glyph table is indexed by ramp step, and every other call site
 // names the ramp by color, so both have to answer the same question the same
 // way. A step that drifted would draw a magnitude in a color that means

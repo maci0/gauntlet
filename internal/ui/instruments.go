@@ -67,37 +67,40 @@ func chart(vals []float64, w, h int) string {
 	// each of its cells.
 	var cache [len(brailleSuffix)]dot
 	rows := make([]strings.Builder, h)
-	for cy := range h {
-		for cx := range w {
-			frac := clamp01(cols[cx] / peak)
-			level := frac * float64(dotH)
+	// The column's fraction, level, and drawn step are the same for every row
+	// of that column, so the walk is column by column and derives them once.
+	// The activity strip is the frame's widest chart, and asking for them per
+	// cell asked h times for the same division and the same ramp step.
+	for cx := range w {
+		frac := clamp01(cols[cx] / peak)
+		level := frac * float64(dotH)
+		// step is the index of the color a data cell of this column is drawn
+		// in: the heat ramp's for data, the track for the unlit baseline.
+		step := heatIndex(frac)
+		for cy := range h {
 			// Sub-row sr lights when dotH-(cy*4+sr) <= level, that is when
 			// sr >= dotH-cy*4-level, so the lit run is the sub-rows from
 			// that bound to the cell's last.
 			lit := 4 - clampi(int(math.Ceil(float64(dotH-cy*4)-level)), 0, 4)
 			pattern := brailleSuffix[lit]
-			// step is the index of the color this cell is drawn in: the heat
-			// ramp's for data, the track for the unlit baseline.
-			var step int
-			switch {
-			case pattern == 0 && cy == h-1:
+			cellStep := step
+			if pattern == 0 {
+				if cy != h-1 {
+					rows[cy].WriteByte(' ')
+					continue
+				}
 				// Unlit baseline grid: dim, several times fainter than data,
 				// but still a readable stroke (3:1), not near-invisible.
 				pattern, lit = brailleSuffix[1], 1
-				step = len(heatSteps)
-			case pattern == 0:
-				rows[cy].WriteByte(' ')
-				continue
-			default:
-				step = heatIndex(frac)
+				cellStep = len(heatSteps)
 			}
 			d := &cache[lit]
-			if d.step != step {
+			if d.step != cellStep {
 				// One pattern can be drawn in two colors: data at the heat
 				// ramp, or the unlit baseline stroke. The step is stored beside
 				// the glyph so a second one replaces it rather than serving the
 				// first.
-				*d = dot{step: step, glyph: glyphs[step][pattern]}
+				*d = dot{step: cellStep, glyph: glyphs[cellStep][pattern]}
 			}
 			rows[cy].WriteString(d.glyph)
 		}
