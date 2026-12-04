@@ -94,16 +94,29 @@ func BenchmarkView(b *testing.B) {
 }
 
 // BenchmarkChart isolates the braille panel the activity strip and every lane
-// sparkline are drawn with.
+// sparkline are drawn with: one chart at the width of the lane history ring,
+// which is the widest a drawn chart is, and eight rows.
+//
+// Every column carries a sample, as one does on a run with any history behind
+// it. A series shorter than the width is zero padded on the left, and a
+// zero-padded column takes the empty-cell path for every row but the baseline,
+// so a short series would time a chart doing a fraction of the work the frame
+// asks of the same call. The series is drawn once before the timer starts, so
+// the glyph table -- built on the first chart of a process, and not what a
+// per-frame draw pays -- is not measured either.
 func BenchmarkChart(b *testing.B) {
-	vals := make([]float64, 64)
+	const w, h = laneSamples, 8
+	vals := make([]float64, w)
 	for i := range vals {
 		vals[i] = math.Sin(float64(i)/5)*20 + 20
+	}
+	if chart(vals, w, h) == "" {
+		b.Fatal("empty chart")
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if chart(vals, 120, 8) == "" {
+		if chart(vals, w, h) == "" {
 			b.Fatal("empty chart")
 		}
 	}

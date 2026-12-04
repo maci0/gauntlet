@@ -187,11 +187,16 @@ def main() -> None:
         )
         if args.detail:
             picked_n, proposed_n, shared, missed = scores[-1]
+            # Precision is undefined in a directory the suggester proposed
+            # nothing in, not zero: 0.00 there reads as "everything proposed
+            # was wrong" when nothing was proposed at all. The pooled line
+            # below says n/a for the same case.
+            precision = "n/a" if proposed_n == 0 else f"{shared / proposed_n:.2f}"
             print(
                 f"{pathlib.Path(directory).name:<16} "
                 f"agent={picked_n:>3} fast={proposed_n:>3} "
                 f"recall={shared / picked_n:.2f} "
-                f"precision={shared / max(1, proposed_n):.2f}"
+                f"precision={precision}"
             )
             print(f"   missed: {missed}")
     if not scores:
