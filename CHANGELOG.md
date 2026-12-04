@@ -22,6 +22,19 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Security
+
+- Release binaries are built with Go 1.27.4 instead of 1.27.1. govulncheck
+  reported eleven standard-library advisories fixed in 1.27.2 through 1.27.4
+  as reachable from this code, among them the `crypto/x509` distrust of
+  compromised intermediate certificates (GO-2026-6809), malformed HTTP/2
+  framing headers accepted by the client transport (GO-2026-6610), and
+  HTTP/1 client desynchronization after a rejected CONNECT (GO-2026-6605),
+  all on the path `gauntlet update` uses to reach GitHub.
+- `github.com/klauspost/compress` is at v1.20.2, which fixes a panic on
+  two-block frames (GO-2026-6865) in the zstd decoder that reads dsh session
+  logs.
+
 ## 1.48.0
 
 ### Fixed
