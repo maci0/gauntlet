@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.48.0
+
 ### Fixed
 
 - A prompt whose file name carries a character that renders as nothing is now
