@@ -12,9 +12,19 @@ import (
 	"time"
 )
 
-// semcodeIndex builds with a fake indexer of the given shell body and returns
-// its exit code with everything it wrote to stderr.
-func semcodeIndex(t *testing.T, body string) (int, string) {
+const (
+	// semcodeExpiringBudget is the deadline a stub that never exits runs out.
+	semcodeExpiringBudget = 200 * time.Millisecond
+	// semcodeExitingBudget is the deadline for a stub that exits at once. A
+	// freshly written script's first exec took 0.53s on a macOS host whose
+	// endpoint scanner inspects new executables, so a short deadline expires
+	// before the stub reaches its exit.
+	semcodeExitingBudget = time.Minute
+)
+
+// semcodeIndex builds with a fake indexer of the given shell body under the
+// given deadline and returns its exit code with everything it wrote to stderr.
+func semcodeIndex(t *testing.T, body string, budget time.Duration) (int, string) {
 	t.Helper()
 	bindir := t.TempDir()
 	fake := filepath.Join(bindir, "semcode-index")
@@ -24,7 +34,7 @@ func semcodeIndex(t *testing.T, body string) (int, string) {
 	t.Setenv("PATH", bindir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	restore := semcodeIndexTimeout
-	semcodeIndexTimeout = 200 * time.Millisecond
+	semcodeIndexTimeout = budget
 	t.Cleanup(func() { semcodeIndexTimeout = restore })
 
 	errFile, err := os.CreateTemp(t.TempDir(), "stderr")
@@ -53,7 +63,7 @@ func semcodeIndex(t *testing.T, body string) (int, string) {
 // every run; reading it afterwards would report context.Canceled and every
 // expired build would look like a plain nonzero exit.
 func TestSemcodeIndexTimeoutIsReported(t *testing.T) {
-	code, said := semcodeIndex(t, "sleep 30")
+	code, said := semcodeIndex(t, "sleep 30", semcodeExpiringBudget)
 	if code != exitFail {
 		t.Fatalf("timed-out index build returned %d, want %d", code, exitFail)
 	}
@@ -65,7 +75,7 @@ func TestSemcodeIndexTimeoutIsReported(t *testing.T) {
 // A build that exits on its own is not a timeout, and the two reports must not
 // be confused.
 func TestSemcodeIndexNonzeroExitIsNotATimeout(t *testing.T) {
-	code, said := semcodeIndex(t, "exit 3")
+	code, said := semcodeIndex(t, "exit 3", semcodeExitingBudget)
 	if code != exitFail {
 		t.Fatalf("failed index build returned %d, want %d", code, exitFail)
 	}
