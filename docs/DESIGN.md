@@ -1101,7 +1101,11 @@ name programs, so the port blanks every execution-bearing key it can reach.
   so a hostile repo's config cannot execute code. Git's PATH is the same
   absolute-only list.
 - Untrusted text (prompt names, descriptions, agent output) is sanitized of
-  control and bidi-formatting characters before display.
+  control and bidi-formatting characters before display. A prompt name is
+  also refused outright when it carries a character that renders as nothing
+  but is not one of those (a variation selector and its default-ignorable
+  peers): a name that displays as another review's name would be a second
+  key only one of the two answers to.
 - A `flock` on `.gauntlet.lock` prevents concurrent runs in one directory.
   The process also records the paths it holds, because `flock` alone does not
   refuse a second lock in one process on every platform: Linux ties a lock to

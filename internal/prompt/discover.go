@@ -117,8 +117,8 @@ func promptsFromDir(promptDir string) (map[string]Review, []string, error) {
 			continue
 		}
 		stem := nfc(strings.TrimSuffix(name, ".md"))
-		if sanitize(stem) != stem {
-			warnings = append(warnings, "ignoring prompt whose name is not printable text: "+sanitize(full))
+		if !printableStem(stem) {
+			warnings = append(warnings, "ignoring prompt whose name is not printable text: "+sanitize(stripInvisible(full)))
 			continue
 		}
 		byName[stem] = Review{Name: stem, Path: full, Origin: Dir}
@@ -140,8 +140,8 @@ func addProjectPrompts(byName map[string]Review, candidates []string, ignored ma
 			continue
 		}
 		stem := nfc(strings.TrimSuffix(filepath.Base(path), ".md"))
-		if sanitize(stem) != stem {
-			warnings = append(warnings, "ignoring project prompt whose name is not printable text: "+sanitize(path))
+		if !printableStem(stem) {
+			warnings = append(warnings, "ignoring project prompt whose name is not printable text: "+sanitize(stripInvisible(path)))
 			continue
 		}
 		if prev, dup := seen[stem]; dup {
@@ -165,6 +165,66 @@ func addProjectPrompts(byName map[string]Review, candidates []string, ignored ma
 		byName[stem] = Review{Name: stem, Path: path, Origin: Project}
 	}
 	return warnings
+}
+
+// printableStem reports whether stem is a name a reader can see all of. The
+// printable-text check rejects what sanitize would rewrite (controls, format
+// characters, line and paragraph separators); the invisible-mark check
+// rejects what it would leave standing but a terminal renders as nothing.
+// Both have to pass: a name is a key the operator types back at --reviews
+// and --exclude and reads out of a picker row, so a name that renders as
+// another name is a name two reviews answer to.
+func printableStem(stem string) bool {
+	return sanitize(stem) == stem && stripInvisible(stem) == stem
+}
+
+// stripInvisible drops the characters a renderer is told to pretend are
+// absent but sanitize does not: Unicode's Default_Ignorable set minus the
+// controls and format characters isControl already removes. What is left is
+// a handful of marks and fillers — the combining grapheme joiner (U+034F),
+// the Hangul choseong and jungseong fillers (U+115F, U+1160), the Khmer
+// inherent vowels (U+17B4, U+17B5), the Mongolian free variation selectors
+// (U+180B–U+180D), and the variation selectors (U+FE00–U+FE0F,
+// U+E0100–U+E01EF). None is a control or a format character, so sanitize
+// leaves every one of them standing, and every one renders as nothing: a
+// prompt named "spoof" plus a variation selector lists, prints, and
+// grid-renders exactly like "spoof" while remaining a different key, so the
+// picker would show two reviews spelled the same and only one would answer
+// the name an operator types. Stripping rather than only detecting also
+// keeps the rejection warning from printing the mark back into the terminal
+// the name was rejected for.
+func stripInvisible(s string) string {
+	if !strings.ContainsFunc(s, isInvisibleMark) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if !isInvisibleMark(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// isInvisibleMark reports whether r is one of the Default_Ignorable
+// characters that is neither a control nor a format character, the set
+// stripInvisible's comment enumerates. A range test rather than a
+// unicode.Categories lookup: Go's tables do not export the property, and
+// the marks that carry it visibly (an accent, a vowel sign) are Mn like
+// these and must stay acceptable.
+func isInvisibleMark(r rune) bool {
+	switch {
+	case r == 0x034F, r == 0x115F, r == 0x1160, r == 0x17B4, r == 0x17B5:
+		return true
+	case r >= 0x180B && r <= 0x180D:
+		return true
+	case r >= 0xFE00 && r <= 0xFE0F:
+		return true
+	case r >= 0xE0100 && r <= 0xE01EF:
+		return true
+	}
+	return false
 }
 
 // isRegularFile reports whether path is a regular file. Lstat, not Stat: a

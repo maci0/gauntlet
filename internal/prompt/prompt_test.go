@@ -1770,6 +1770,70 @@ func TestDiscoveryDropsNamesThatAreNotText(t *testing.T) {
 	}
 }
 
+// A name can be valid UTF-8, free of every control and format character, and
+// still render as nothing after part of it: the variation selectors and the
+// other default-ignorable marks are plain marks to the printable-text check,
+// so without a policy of their own a prompt named "spoof" plus one of them
+// lists and prints exactly like "spoof" while being a second key only one of
+// the two reviews answers to. Discovery drops such a name, on both paths,
+// without printing the mark back out in the warning.
+func TestDiscoveryDropsNamesWithInvisibleMarks(t *testing.T) {
+	dir := t.TempDir()
+	bad := []string{
+		"spoof\uFE0F-review.md",     // variation selector-16
+		"spoof\u034F-review.md",     // combining grapheme joiner
+		"spoof\u180B-review.md",     // Mongolian free variation selector
+		"spoof\u115F-review.md",     // Hangul choseong filler
+		"spoof\u17B4-review.md",     // Khmer inherent vowel AQ
+		"\U000E0100spoof-review.md", // tag variation selector-17
+	}
+	for _, name := range bad {
+		write(t, filepath.Join(dir, name), "Your goal is to be skipped.\n")
+	}
+	write(t, filepath.Join(dir, "spoof-review.md"), "Your goal is to run.\n")
+	// A combining mark a reader can see is a name like any other: the marks
+	// rejected are the ones that render as nothing, not Mn as a class.
+	write(t, filepath.Join(dir, "e\u0361r-review.md"), "Your goal is to stay.\n")
+
+	byName, warnings, err := promptsFromDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byName) != 2 {
+		t.Errorf("prompts = %v, want spoof-review and e\u0361r-review only", byName)
+	}
+	for _, want := range []string{"spoof-review", "e\u0361r-review"} {
+		if _, ok := byName[want]; !ok {
+			t.Errorf("prompt %q was dropped", want)
+		}
+	}
+	if len(warnings) != len(bad) {
+		t.Fatalf("warnings = %q, want one per invisible name (%d)", warnings, len(bad))
+	}
+	for _, w := range warnings {
+		if !strings.Contains(w, "not printable text") {
+			t.Errorf("warning %q does not name the reason", w)
+		}
+		if strings.ContainsAny(w, "\uFE0F\u034F\u180B\u115F\u17B4\U000E0100") {
+			t.Errorf("warning carries the invisible mark it rejected: %q", w)
+		}
+	}
+
+	project := map[string]Review{}
+	paths := make([]string, 0, len(bad)+1)
+	for _, name := range bad {
+		paths = append(paths, filepath.Join(dir, name))
+	}
+	paths = append(paths, filepath.Join(dir, "spoof-review.md"))
+	warnings = addProjectPrompts(project, paths, nil)
+	if len(project) != 1 {
+		t.Errorf("project prompts = %v, want only spoof-review", project)
+	}
+	if len(warnings) != len(bad) {
+		t.Errorf("project warnings = %q, want one per invisible name (%d)", warnings, len(bad))
+	}
+}
+
 // The goal line and the Summary: line are read out of a *-review.md in the
 // reviewed tree, and what they yield is display text: a picker entry, a
 // --list row, a grid cell in the README. Whatever the file holds, both

@@ -22,6 +22,18 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Fixed
+
+- A prompt whose file name carries a character that renders as nothing is now
+  ignored with a warning, on both discovery paths. The printable-text check
+  already rejected names holding controls and format characters, but the
+  variation selectors and the other default-ignorable marks are plain marks
+  to it, so `spoof` plus a variation selector was accepted as a second review
+  that listed and printed exactly like `spoof` while being a different key:
+  the picker showed two rows spelled the same and only one answered the name
+  an operator typed at `--reviews`. Review names are API, and a name that
+  displays as another review's name is a name two reviews answer to.
+
 ## 1.47.0
 
 ### Added
