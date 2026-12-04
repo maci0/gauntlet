@@ -324,7 +324,7 @@ func TestReleaseRefusesATagThatIsNotOnMain(t *testing.T) {
 
 func TestReleaseKeepsPublishedVersionsImmutable(t *testing.T) {
 	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
-	for _, want := range []string{"--draft", "--json isDraft", `if [ "$draft" = false ]`} {
+	for _, want := range []string{"--draft", "--json isDraft", `if [ "$draft" == false ]`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("release.yml must publish through a draft and refuse to overwrite a published release; missing %q", want)
 		}

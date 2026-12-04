@@ -134,11 +134,8 @@ def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
     # while nothing was actually compared. Refuse it instead of scoring it,
     # naming the tree and what the binary said.
     if proc.returncode != 0:
-        said = (proc.stderr.strip() or proc.stdout.strip() or "no output")
-        msg = (
-            f"--suggest-agent gauntlet failed in {directory} "
-            f"(exit {proc.returncode}): {said}"
-        )
+        said = proc.stderr.strip() or proc.stdout.strip() or "no output"
+        msg = f"--suggest-agent gauntlet failed in {directory} (exit {proc.returncode}): {said}"
         raise SystemExit(msg)
     return {
         line.strip().split()[0]
@@ -190,13 +187,15 @@ def main() -> None:
             # Precision is undefined in a directory the suggester proposed
             # nothing in, not zero: 0.00 there reads as "everything proposed
             # was wrong" when nothing was proposed at all. The pooled line
-            # below says n/a for the same case.
-            precision = "n/a" if proposed_n == 0 else f"{shared / proposed_n:.2f}"
+            # below says n/a for the same case. A separate name from the
+            # pooled `precision` below, which is a ratio: this is the cell
+            # this row prints.
+            precision_txt = "n/a" if proposed_n == 0 else f"{shared / proposed_n:.2f}"
             print(
                 f"{pathlib.Path(directory).name:<16} "
                 f"agent={picked_n:>3} fast={proposed_n:>3} "
                 f"recall={shared / picked_n:.2f} "
-                f"precision={precision}"
+                f"precision={precision_txt}"
             )
             print(f"   missed: {missed}")
     if not scores:

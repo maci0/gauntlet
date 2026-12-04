@@ -233,10 +233,14 @@ jobs:
             *) prerelease=false ;;
           esac
           draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null || true)"
-          if [ "$draft" = false ]; then
+          # `==`, not `=`: this is bash (the runner's default shell, and the
+          # shebang check-workflow-shell writes), and shellcheck's SC2338
+          # reads `=` in a bash test as the spelling it warns about. Both
+          # operators compare strings identically here.
+          if [ "$draft" == false ]; then
             echo "release $GITHUB_REF_NAME is already published" >&2
             exit 1
-          elif [ "$draft" = true ]; then
+          elif [ "$draft" == true ]; then
             gh release upload "$GITHUB_REF_NAME" --clobber \
               dist/gauntlet_* dist/checksums.txt dist/sbom.json dist/LICENSE
             gh release edit "$GITHUB_REF_NAME" --notes-file dist/notes.md \

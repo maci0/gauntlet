@@ -196,8 +196,11 @@ func BenchmarkClosest(b *testing.B) {
 	// checked once before the timer, so a change that stopped searching --
 	// a ceiling that accepts nothing returns "" at the top of ClosestWithin
 	// -- fails here instead of being timed as an empty path and read as a
-	// speed-up. The loop keeps the last answer in a variable rather than
-	// discarding it, so no measured call is one whose result is thrown away.
+	// speed-up. The loop keeps each answer in its own variable rather than
+	// discarding it, so no measured call is one whose result is thrown away;
+	// one sink per call is also what SA4006 asks for, since a value assigned
+	// and then overwritten before it is read is a dead store. Each answer is
+	// checked again after the loop.
 	for _, q := range []string{"secreview", "quck"} {
 		if got := Closest(q, candidates); got == "" {
 			b.Fatalf("Closest(%q) resolved to no candidate", q)
@@ -208,14 +211,20 @@ func BenchmarkClosest(b *testing.B) {
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
-	var sunk string
+	var nosep, typo, miss string
 	for b.Loop() {
-		sunk = Closest("secreview", candidates)
-		sunk = Closest("quck", candidates)
-		sunk = Closest("zzzzzz", candidates)
+		nosep = Closest("secreview", candidates)
+		typo = Closest("quck", candidates)
+		miss = Closest("zzzzzz", candidates)
 	}
-	if sunk != "" {
-		b.Fatalf("Closest(%q) = %q, want no candidate within the limit", "zzzzzz", sunk)
+	if nosep == "" {
+		b.Fatalf("Closest(%q) resolved to no candidate", "secreview")
+	}
+	if typo == "" {
+		b.Fatalf("Closest(%q) resolved to no candidate", "quck")
+	}
+	if miss != "" {
+		b.Fatalf("Closest(%q) = %q, want no candidate within the limit", "zzzzzz", miss)
 	}
 }
 
