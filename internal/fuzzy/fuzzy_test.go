@@ -191,12 +191,31 @@ func BenchmarkClosest(b *testing.B) {
 		"container-review", "db-review", "deps-review", "doc-review",
 		"fuzz-review", "gitops-review", "helm-review", "i18n-review",
 	}
+	// The three queries are the shapes a caller types: a name missing its
+	// separator, a one-edit typo, and one with nothing near it. Each is
+	// checked once before the timer, so a change that stopped searching --
+	// a ceiling that accepts nothing returns "" at the top of ClosestWithin
+	// -- fails here instead of being timed as an empty path and read as a
+	// speed-up. The loop keeps the last answer in a variable rather than
+	// discarding it, so no measured call is one whose result is thrown away.
+	for _, q := range []string{"secreview", "quck"} {
+		if got := Closest(q, candidates); got == "" {
+			b.Fatalf("Closest(%q) resolved to no candidate", q)
+		}
+	}
+	if got := Closest("zzzzzz", candidates); got != "" {
+		b.Fatalf("Closest(%q) = %q, want no candidate within the limit", "zzzzzz", got)
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
+	var sunk string
 	for b.Loop() {
-		_ = Closest("secreview", candidates)
-		_ = Closest("quck", candidates)
-		_ = Closest("zzzzzz", candidates)
+		sunk = Closest("secreview", candidates)
+		sunk = Closest("quck", candidates)
+		sunk = Closest("zzzzzz", candidates)
+	}
+	if sunk != "" {
+		b.Fatalf("Closest(%q) = %q, want no candidate within the limit", "zzzzzz", sunk)
 	}
 }
 

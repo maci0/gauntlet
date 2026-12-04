@@ -59,6 +59,27 @@ func BenchmarkAppendIndexLocked(b *testing.B) {
 				Del:           12,
 				LinesMeasured: true,
 			}
+			// One append before the timer proves the case reaches the write: a
+			// row the duplicate check refuses leaves the index as it was, and
+			// the loop would then time the refusal b.N times against a file
+			// this case never touched. The snapshot goes back afterwards so
+			// the timed iterations start from the state the probe found.
+			restore := func() {
+				if err := os.WriteFile(path, snapshot, 0o600); err != nil {
+					b.Fatal(err)
+				}
+			}
+			if err := appendIndexLocked(row); err != nil {
+				b.Fatal(err)
+			}
+			grown, err := os.ReadFile(path)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if len(grown) <= len(snapshot) {
+				b.Fatalf("appendIndexLocked left the index at %d bytes, was %d: the row never landed", len(grown), len(snapshot))
+			}
+			restore()
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
@@ -66,9 +87,7 @@ func BenchmarkAppendIndexLocked(b *testing.B) {
 					b.Fatal(err)
 				}
 				b.StopTimer()
-				if err := os.WriteFile(path, snapshot, 0o600); err != nil {
-					b.Fatal(err)
-				}
+				restore()
 				b.StartTimer()
 			}
 		})
@@ -81,12 +100,24 @@ func BenchmarkIndexScan(b *testing.B) {
 	for _, rows := range []int{100, 1000, 10000} {
 		b.Run(label(rows), func(b *testing.B) {
 			seedIndex(b, rows)
+			// The rows are there to be walked: a scan that never opens the
+			// file still finds nothing, so without this the case would time
+			// an empty read and report a fast walk of an index it does not
+			// touch.
+			if found, err := scanIndexFor("r0"); err != nil || !found {
+				b.Fatalf("seeded index did not name r0: found=%v err=%v", found, err)
+			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				switch _, err := scanIndexFor("absent"); {
+				// The answer is kept rather than dropped, and the absent run
+				// has to stay absent: a walk that stopped looking would report
+				// the not-found path as the cost of a whole scan.
+				switch found, err := scanIndexFor("absent"); {
 				case err != nil:
 					b.Fatal(err)
+				case found:
+					b.Fatal("the index named a run it does not carry")
 				}
 			}
 		})

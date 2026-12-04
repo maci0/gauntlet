@@ -486,7 +486,12 @@ runner never adds to it and never makes the user wait to see state.
   ring (64 KiB tail for token parsing) and pushes normalized lines onward.
   Nothing accumulates per-review output in memory.
 - **The TUI redraws on a fixed tick**, 10 fps, and renders only the rows
-  that fit. Braille charts precompute their style cache per frame.
+  that fit. A braille chart writes each cell's escape sequence itself: the
+  glyph table is rendered once per colour profile (and dropped when
+  `--no-color` changes it) rather than asked of lipgloss per cell, and a
+  column's fraction, level and ramp step are derived once per column rather
+  than once per cell. `TestChartMatchesTheCellByCellForm` holds that form to
+  a plain cell-by-cell walk of the same series.
 - Startup does no network I/O. Update checks are explicit or run in the
   background, never on the critical path to the first review.
 
