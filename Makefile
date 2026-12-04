@@ -170,6 +170,14 @@ PKG ?=
 # target; a command line still wins over both.
 TESTFLAGS ?= -race -shuffle=on
 
+# go test's default is 10m per package binary, and internal/runner under -race
+# took 1643s on a macOS host whose endpoint scanner holds each freshly written
+# fake-agent script for about half a second on first exec (CI's macOS runner
+# takes about three minutes for the same package). It stays a deadline, so a
+# wedged test still fails rather than hangs. Kept out of TESTFLAGS so a
+# command-line TESTFLAGS does not drop it.
+TEST_TIMEOUT ?= 60m
+
 # `go test -run` exits 0 when the pattern selects nothing, so a mistyped test
 # name reads as a pass and the edit-test loop loses an iteration before the
 # contributor notices. The command the failure prints has to be the one that
@@ -189,7 +197,7 @@ TESTFLAGS ?= -race -shuffle=on
 # the missing arithmetic is the whole defect.
 define RUN_TESTS
 	@log="$(TMPDIR)/test.$$$$.log"; \
-	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -run '$(RUN)' $(1) 2>&1; \
+	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -timeout=$(TEST_TIMEOUT) -run '$(RUN)' $(1) 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
 	case "$$rc" in \
@@ -270,7 +278,7 @@ test-fast: ## run one package's tests without the race detector: make test-fast 
 cover: | toolchain-min test-tmpdir test-cgo
 cover: ## test coverage summary, gated by COVER_MIN
 	@mkdir -p "$(DIST)"
-	TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -coverprofile="$(DIST)/coverage.out" ./...
+	TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -timeout=$(TEST_TIMEOUT) -coverprofile="$(DIST)/coverage.out" ./...
 	@total=$$($(GO) tool cover -func="$(DIST)/coverage.out" | awk '/^total:/ {print $$3}'); \
 		echo "total coverage: $$total (floor $(COVER_MIN)%)"; \
 		awk -v got="$${total%\%}" -v min="$(COVER_MIN)" 'BEGIN { \

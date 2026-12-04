@@ -1931,3 +1931,36 @@ func TestMakefileHelpColumnFitsEveryDocumentedTarget(t *testing.T) {
 		t.Fatalf("make help runs the description of %s into its name:\n%s", name, line)
 	}
 }
+
+// go test's own 10m default is shorter than internal/runner takes under -race
+// on a slow host, so every recipe that runs the suite names its deadline, and
+// a command-line TESTFLAGS, which replaces the default flags, keeps it.
+func TestMakefileTestRecipesNameTheirDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	dryRun := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "make", append([]string{"--no-print-directory", "--dry-run"}, args...)...)
+		cmd.Dir = moduleRoot(t)
+		cmd.Env = cleanMakeEnv()
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("make --dry-run %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	for _, args := range [][]string{
+		{"test"},
+		{"test-pkg", "PKG=./internal/humanize"},
+		{"test-fast", "PKG=./internal/humanize"},
+		{"cover"},
+		{"test", "TESTFLAGS=-v"},
+	} {
+		if out := dryRun(args...); !strings.Contains(out, "-timeout=60m") {
+			t.Errorf("make %v runs go test without -timeout=60m, so it falls back to the 10m default:\n%s", args, out)
+		}
+	}
+	if out := dryRun("test", "TEST_TIMEOUT=45m"); !strings.Contains(out, "-timeout=45m") {
+		t.Errorf("make test ignored TEST_TIMEOUT=45m:\n%s", out)
+	}
+}

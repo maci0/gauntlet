@@ -99,6 +99,12 @@ To pass test flags, set `TESTFLAGS`; it replaces the default `-race -shuffle=on`
 make test TESTFLAGS='-race -shuffle=on -v'
 ```
 
+Each package binary gets `-timeout=$(TEST_TIMEOUT)`, 60m by default, kept
+when `TESTFLAGS` is replaced. go test's own 10m default is shorter than
+`internal/runner` takes under `-race` on a host whose endpoint scanner delays
+the first exec of each new script. Raise it on the command line:
+`make test TEST_TIMEOUT=90m`.
+
 The network is reached on first use only: the first `go` command downloads
 the module graph, `check-scripts` downloads its pinned tools through `uvx`,
 and `make vuln` downloads govulncheck (and reads the advisory database on
