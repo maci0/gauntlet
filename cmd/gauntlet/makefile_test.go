@@ -270,6 +270,27 @@ func TestAgentsMdDocumentsTheThreeTagSets(t *testing.T) {
 	}
 }
 
+// CLAUDE.md is the same rules file for a different host, and a copy of it
+// would be loaded and edited separately: the two drift, and every session pays
+// for both. The link is the whole mechanism, so it is what the test holds.
+func TestClaudeMdLinksToAgentsMd(t *testing.T) {
+	link := filepath.Join("..", "..", "CLAUDE.md")
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatalf("CLAUDE.md must exist as a symlink to AGENTS.md: %v", err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("CLAUDE.md is a regular file, not a symlink to AGENTS.md; replace it with the link rather than editing a second copy")
+	}
+	target, err := os.Readlink(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target != "AGENTS.md" {
+		t.Fatalf("CLAUDE.md points at %q, want the relative \"AGENTS.md\"", target)
+	}
+}
+
 func TestMakefileVulnScansSelectedTags(t *testing.T) {
 	for _, tc := range []struct {
 		name string

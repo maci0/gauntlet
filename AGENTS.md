@@ -5,14 +5,56 @@ coding agents, which apply fixes to the working tree.
 `TAGS=notoktop` drops transcript reading; `TAGS=` keeps transcript reading
 but drops the sqlite driver.
 
+## Rules that are not style preferences
+
+- **Concurrency in one repository requires isolation.** Reviews run
+  sequentially in place, as `--jobs N` persistent lane worktrees with a
+  merge step, or as a stacked-PR pass (`--stacked-prs`) that advances one
+  isolated worktree sequentially. Later `--max-loops` rounds continue from
+  the last pushed tip, reusing a retained checkout or creating a new one.
+  Those are the only modes, and each keeps the invariant: no flag lets two
+  agents share a tree. The per-review and lane checkouts live under
+  `.gauntlet/worktrees` in the reviewed repository, gitignored, and a run cuts
+  no other checkout. The one exception is the base snapshot a stacked run
+  reads prompts from (`AddSnapshotWorktree`, cut in
+  `cmd/gauntlet/stack_preflight.go`): same root, detached at the fetched base,
+  so an uncommitted or local-only `*-review.md` cannot steer a run that
+  publishes remote-based work. The other paths it writes are `.gauntlet.lock`
+  at the reviewed tree's root and the journal under `GAUNTLET_HOME`
+  (`~/.local/state/gauntlet/runs` by default).
+- **Never fake data in the dashboard.** Missing is missing (`n/a`, `~`), an
+  unlit meter shows its remainder, and no series is smoothed or interpolated.
+- **Containment is prompt text plus process discipline.** Changing the rule
+  files in `internal/prompt/rules/` changes what agents are allowed to do:
+  treat those files as security-relevant.
+- **Untrusted input** is anything from the reviewed repository: prompt names,
+  descriptions, agent output. Sanitize before display, never interpolate into
+  a prompt without fencing.
+- **Nothing git-visible names this tool.** Commit subjects, merge messages, and
+  PR titles and bodies say what changed, never "gauntlet", the review pass, or
+  the automation behind it. Write "the CLI", "the dashboard", or the package.
+  `internal/prompt/rules/commit.md` states it for agents,
+  `internal/runner/subject.go` drops an agent subject that credits a model
+  and writes one from the changed files instead,
+  `internal/runner/subject_test.go` pins that, and it holds for commits
+  written by hand here too. Two exceptions. A literal identifier the message is
+  about: `GAUNTLET_HOME`, `gauntlet pick`, `.gauntlet.lock`. And the refs the
+  runner cuts for itself (`AddWorktree`, `AddStackWorktree`), namespaced
+  `gauntlet/...` and `review/...` so a reviewed repository can list and delete
+  them as a set. That is why a stacked PR body names its base branch: the
+  reader has to check it out, and GitHub prints it above the diff either way.
+- **A conflicting merge is resolved or keeps its branch.** The conflict step
+  may hand it to an agent in a scratch checkout; what comes back unresolved
+  stays on its branch. Losing a review's entire output silently is worse than
+  a noisy failure.
+
 ## Build and test
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the release workflow.
 
-- `make doctor` reports all missing prerequisites before failing: Go, a C
-  compiler, git, uvx, shellcheck, tar, cmp, install, a checksum tool, the test
-  scratch directory, and macOS's `/usr/bin/sandbox-exec`. Add any new target
-  prerequisite to this check in the same change.
+- `make doctor` reports every missing prerequisite in one run, each with the
+  target that needs it. Add any new target prerequisite to this check in the
+  same change.
 - `make check` requires an empty `go mod tidy -diff`, checks formatting without
   rewriting, then runs `go fix -diff`, vet, and staticcheck under `sqlite`,
   bare, and `notoktop` tags. Use `make fmt` for formatting; apply Go fixes under
@@ -27,9 +69,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the release workflow.
   type information), and yamllint `--strict` through uvx, plus shellcheck from
   PATH. Rules live in `pyproject.toml` and `.yamllint`. Shellcheck version drift
   warns rather than fails. `make fmt-scripts` applies ruff formatting.
-- `make check-workflow-shell`, also part of `check-scripts`, extracts workflow
-  `run: |` bodies under `TMPDIR` and shellchecks them. Finding no bodies fails;
-  a new workflow block needs no Makefile change.
+- `make check-workflow-shell`, also part of `check-scripts`, extracts every
+  workflow `run:` step under `TMPDIR` and shellchecks it: a `|` block and a
+  one-line command both, while a folded `>` body is refused by name. Finding no
+  body fails, and a new workflow step needs no Makefile change.
 - `make test RUN=TestName` runs the suite with race detection and shuffled order.
   `make test-pkg PKG=./internal/prompt [RUN=TestName]` selects one package;
   `make test-fast PKG=...` omits race detection for the edit loop.
@@ -67,9 +110,10 @@ two of them lands there and in `docs/DESIGN.md` in the same change, or
 grid cell, plus its stem in `goldenReviewNames`
 (`internal/prompt/contract_test.go`) and documented in `CHANGELOG.md`; review
 names are API. The set it belongs to is `internal/prompt/sets.go`, and a new
-set name is pinned in `goldenSetNames` beside it. The grid lives between the
-`BEGIN REVIEWS` and `END REVIEWS` markers in `README.md`, and its test prints
-the finished block to paste back, so no cell is transcribed by hand.
+set name is pinned in `goldenSetNames`, beside `goldenReviewNames`. The grid
+lives between the `BEGIN REVIEWS` and `END REVIEWS` markers in `README.md`, and
+its test prints the finished block to paste back, so no cell is transcribed by
+hand.
 
 ## Tree conventions
 
@@ -84,49 +128,9 @@ the finished block to paste back, so no cell is transcribed by hand.
   file, allowed for its import sites in `directModuleSites`, licensed MIT or
   BSD-3-Clause, and named in the tables under `## External dependencies` in
   `docs/DESIGN.md`: `cmd/gauntlet/deps_test.go` fails on any of the five.
-
-## Rules that are not style preferences
-
-- **Concurrency in one repository requires isolation.** Reviews run
-  sequentially in place, as `--jobs N` persistent lane worktrees with a
-  merge step, or as a stacked-PR pass (`--stacked-prs`) that advances one
-  isolated worktree sequentially. Later `--max-loops` rounds continue from
-  the last pushed tip, reusing a retained checkout or creating a new one.
-  Those are the only modes, and every one
-  keeps the invariant: no flag lets two agents share a tree. The per-review
-  and lane checkouts live under `.gauntlet/worktrees` in the reviewed
-  repository, gitignored, and a run cuts no other checkout. The one exception
-  is the base snapshot a stacked run reads prompts from
-  (`AddSnapshotWorktree`, cut in `cmd/gauntlet/stack_preflight.go`): same
-  root, detached at the fetched base, so an uncommitted or local-only
-  `*-review.md` cannot steer a run that publishes remote-based work. The
-  other paths it writes are `.gauntlet.lock` at the reviewed tree's root and
-  the journal under `GAUNTLET_HOME` (`~/.local/state/gauntlet/runs` by default).
-- **Never fake data in the dashboard.** Missing is missing (`n/a`, `~`), an
-  unlit meter shows its remainder, and no series is smoothed or interpolated.
-- **Containment is prompt text plus process discipline.** Changing the rule
-  files in `internal/prompt/rules/` changes what agents are allowed to do:
-  treat those files as security-relevant.
-- **Untrusted input** is anything from the reviewed repository: prompt names,
-  descriptions, agent output. Sanitize before display, never interpolate into
-  a prompt without fencing.
-- **Nothing git-visible names this tool.** Commit subjects, merge messages, and
-  PR titles and bodies say what changed, never "gauntlet", the review pass, or
-  the automation behind it. Write "the CLI", "the dashboard", or the package.
-  `internal/prompt/rules/commit.md` states it for agents,
-  `internal/runner/subject.go` drops an agent subject that credits a model
-  and writes one from the changed files instead,
-  `internal/runner/subject_test.go` pins that, and it holds for commits
-  written by hand here too. Two exceptions. A literal identifier the message is
-  about: `GAUNTLET_HOME`, `gauntlet pick`, `.gauntlet.lock`. And the refs the
-  runner cuts for itself (`AddWorktree`, `AddStackWorktree`), namespaced
-  `gauntlet/...` and `review/...` so a reviewed repository can list and delete
-  them as a set. That is why a stacked PR body names its base branch: the
-  reader has to check it out, and GitHub prints it above the diff either way.
-- **A conflicting merge is resolved or keeps its branch.** The conflict step
-  may hand it to an agent in a scratch checkout; what comes back unresolved
-  stays on its branch. Losing a review's entire output silently is worse than
-  a noisy failure.
+- `CLAUDE.md` is a symlink to `AGENTS.md`, not a copy: edit `AGENTS.md` and
+  leave the link alone, or every Claude session reads whatever the copy last
+  said. `TestClaudeMdLinksToAgentsMd` holds it.
 
 ## Docs
 
