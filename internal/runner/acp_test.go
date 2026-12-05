@@ -1130,6 +1130,15 @@ func TestInstalledACPAdapters(t *testing.T) {
 	if o.ACPPrompt != nil {
 		t.Fatal("selected adapter for xhigh effort")
 	}
+	spec := agent.Spec{Tool: "codex", Model: "pinned", Effort: "medium"}
+	native, err := agent.BuildCmd(spec, "P", agent.BuildOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o = withACP(context.Background(), procOpts{Argv: native}, spec, "P", false, "")
+	if o.ACPPrompt != nil || !slices.Equal(o.Argv, native) {
+		t.Fatalf("Codex effort should use native argv: %+v", o)
+	}
 }
 
 func TestCustomACP(t *testing.T) {

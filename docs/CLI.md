@@ -138,7 +138,7 @@ before changing code.
 
 | Flag | Default | Purpose |
 |---|---|---|
-| `-a, --agents LIST` | auto-detect | `tool`, `tool:model`, or `tool:model@effort` entries (`claude:opus-5@xhigh`, `claude@max`); `mixed` (also `all` or `random`) means every installed agent eligible for auto-detection; opt-in agents must be named explicitly. The model id and effort level are passed to the agent verbatim: gauntlet cannot know which pairs a third-party agent serves, so an unserved value fails at launch. The part after the **last** `@` is the effort, since `:` and `/` occur inside model ids; a model id that itself ends in `@something` therefore cannot be written without an effort. Only `claude`, `opencode`, `microagent`, and defined agents with an `effort` list (or an `{effort}` placeholder) accept an effort; the rest refuse at startup. OpenCode 2 requires a model when an effort is specified. Repeatable. |
+| `-a, --agents LIST` | auto-detect | `tool`, `tool:model`, `tool@effort`, or `tool:model@effort` entries (`claude:opus-5@xhigh`, `codex@medium`); `mixed` (also `all` or `random`) means every installed agent eligible for auto-detection; opt-in agents must be named explicitly. The model id and effort level are passed to the agent verbatim: gauntlet cannot know which pairs a third-party agent serves, so an unserved value fails at launch. The part after the **last** `@` is the effort, since `:` and `/` occur inside model ids; a model id that itself ends in `@something` therefore cannot be written without an effort. Only `claude`, `codex`, `opencode`, `microagent`, and defined agents with an `effort` list (or an `{effort}` placeholder) accept an effort; the rest refuse at startup. OpenCode 2 requires a model when an effort is specified. Repeatable. |
 | `--bin TOOL=PATH` | none | Run an agent from a specific executable. Repeatable. |
 | `--agent-cmd NAME=ARGV` | none | Define an agent gauntlet does not ship, e.g. `pi='pi -p {prompt}'`. Repeatable; `~/.local/state/gauntlet/agents.json` makes it permanent. |
 | `--continue-sessions` | off | Resume each agent's session between reviews (reuses context, bleeds context). Conflicts with `--jobs > 1` and `--stacked-prs`, which require fresh agent sessions for isolated reviews. |
@@ -207,6 +207,8 @@ CLI is used instead for:
 
 - any `--bin` override of Kimi, Gemini, Qwen, Grok, Cursor, Copilot, Codex, or
   Claude;
+- an explicit Codex effort, passed to `codex exec` as a
+  `model_reasoning_effort` configuration override;
 - Claude efforts other than low, medium, high, and max;
 - Copilot's `auto` model or an explicit Copilot effort;
 - Kimi's legacy ACP with a pinned model, and most servers identifying as `Kimi

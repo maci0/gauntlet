@@ -107,6 +107,9 @@ func TestParseSpecsEffort(t *testing.T) {
 	cases := map[string]Spec{
 		"claude:opus-5@xhigh": {Tool: "claude", Model: "opus-5", Effort: "xhigh"},
 		"claude@max":          {Tool: "claude", Model: "", Effort: "max"},
+		"codex:gpt-sol-6.2@medium": {
+			Tool: "codex", Model: "gpt-sol-6.2", Effort: "medium"},
+		"codex@high": {Tool: "codex", Effort: "high"},
 		"opencode:anthropic/claude-sonnet-5@medium": {
 			Tool: "opencode", Model: "anthropic/claude-sonnet-5", Effort: "medium"},
 		// The last @ separates: a Vertex-style version pin stays in the model.
@@ -132,7 +135,7 @@ func TestParseSpecsEffort(t *testing.T) {
 func TestParseSpecsEffortRejects(t *testing.T) {
 	cases := []string{
 		"gemini:flash@high", // no verified effort flag
-		"codex@high",        // no verified effort flag
+		"codex@hi/gh",       // effort charset excludes separators
 		"clanker@high",      // takes neither model nor effort
 		"claude@",           // empty effort
 		"claude:opus@",      // empty effort after a model
@@ -738,6 +741,24 @@ func TestBuildCmdPlacesPromptLast(t *testing.T) {
 		}
 		if spec.Model != "" && !slices.Contains(argv, spec.Model) {
 			t.Errorf("%s: model missing from %v", name, argv)
+		}
+	}
+}
+
+func TestBuildCmdCodexEffort(t *testing.T) {
+	for _, tt := range []struct {
+		spec Spec
+		args []string
+	}{
+		{Spec{Tool: "codex", Model: "gpt-sol-6.2", Effort: "medium"}, []string{"-m", "gpt-sol-6.2", "-c", `model_reasoning_effort="medium"`}},
+		{Spec{Tool: "codex", Effort: "high"}, []string{"-c", `model_reasoning_effort="high"`}},
+		{Spec{Tool: "codex", Model: "gpt-sol-6.2"}, []string{"-m", "gpt-sol-6.2"}},
+	} {
+		got, err := BuildCmd(tt.spec, "P", BuildOpts{})
+		want := append([]string{"codex", "exec", "--dangerously-bypass-approvals-and-sandbox"}, tt.args...)
+		want = append(want, "P")
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: argv = %q, err = %v, want %q", tt.spec.Label(), got, err, want)
 		}
 	}
 }

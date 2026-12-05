@@ -174,6 +174,7 @@ func takesModel(tool string) bool {
 // real installation have no entry and refuse @effort at parse time.
 var effortFlags = map[string]string{
 	"claude":     "--effort",           // low, medium, high, xhigh, max
+	"codex":      "-c",                 // model_reasoning_effort TOML override
 	"opencode":   "--variant",          // provider-specific: high, max, minimal, ...
 	"microagent": "--reasoning-effort", // minimal, low, medium, high, none
 }
@@ -604,6 +605,9 @@ func buildBuiltin(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
 		cmd = []string{"codex", "exec", "--dangerously-bypass-approvals-and-sandbox"}
 		if spec.Model != "" {
 			cmd = append(cmd, "-m", spec.Model)
+		}
+		if spec.Effort != "" {
+			cmd = append(cmd, effortFlags["codex"], fmt.Sprintf("model_reasoning_effort=%q", spec.Effort))
 		}
 		cmd = append(cmd, prompt)
 	case "grok":

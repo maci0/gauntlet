@@ -74,6 +74,7 @@ func withACP(ctx context.Context, o procOpts, spec agent.Spec, prompt string, co
 	if spec.Tool != "opencode" && o.Argv[0] != spec.Tool {
 		return o
 	}
+	// Codex effort pins use the native CLI's TOML override.
 	adapterEffort := spec.Effort == "" || (spec.Tool == "claude" && slices.Contains([]string{"low", "medium", "high", "max"}, spec.Effort))
 	if (spec.Tool == "codex" || spec.Tool == "claude") && adapterEffort {
 		adapter := map[string]string{"codex": "codex-acp", "claude": "claude-agent-acp"}[spec.Tool]
