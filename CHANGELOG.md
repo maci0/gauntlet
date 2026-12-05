@@ -66,7 +66,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   the tree sits under a symlinked ancestor, such as `/tmp` on macOS. That write
   walked the whole chain above the root and refused a link, so a restore drill
   into a scratch path exited nonzero with `run listing is incomplete: … is not
-  a real directory` and a `disagreed` count it could not clear — an archive
+  a real directory` and a `disagreed` count it could not clear, so an archive
   that had lost nothing read as one that had. The index is a cache and is now
   written wherever the state root itself is a real directory. Journal
   directories under such a root are still refused, so `gauntlet doctor` keeps
@@ -76,8 +76,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   journals into cannot be created under it, not only when the root itself
   refuses a write. Every journal and quarantine shard is created through a
   check that will not follow a symlinked component, so a `runs/` or `pruned/`
-  that arrived as a link — or a root reached through one, as the system
-  temporary directory is on macOS, where `/var` links to `private/var` — left
+  that arrived as a link (or a root reached through one, as the system
+  temporary directory is on macOS, where `/var` links to `private/var`) left
   the root writable, every journal write refused, and the run reporting that
   loss as one warning line that scrolled past: the install then recorded no
   history at all while doctor said nothing. The warning a run prints when its
