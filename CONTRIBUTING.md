@@ -161,7 +161,9 @@ CI also runs, and `make verify` leaves out:
 - `make artifacts` (which builds `make dist`), `make smoke`, and `make repro`.
   Run them when the change touches the release path.
 - govulncheck ([vulnscan.yml](.github/workflows/vulnscan.yml)) on a change to
-  `go.mod` or `go.sum`. Run `make vuln` before pushing a dependency bump.
+  `go.mod`, `go.sum`, or any Go source: the scan reports vulnerabilities
+  reachable from this code, so a call that reaches one is as much an input as
+  a manifest. Run `make vuln` before pushing either.
 
 The [pull request template](.github/pull_request_template.md) restates this as
 a checklist. `ci` and `vulnscan` also take `workflow_dispatch`, so a

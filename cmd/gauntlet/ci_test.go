@@ -978,7 +978,48 @@ func TestVulnscanUsesLocalTargetAndRunsOnMainGoModPush(t *testing.T) {
 		t.Fatal("vulnscan must use make vuln so its local and CI invocations stay identical")
 	}
 	if !strings.Contains(text, "push:") || !strings.Contains(text, "branches: [main]") {
-		t.Fatal("vulnscan must run on push to main of go.mod/go.sum, not only on pull requests and the weekly schedule")
+		t.Fatal("vulnscan must run on push to main, not only on pull requests and the weekly schedule")
+	}
+}
+
+// govulncheck answers one question: is a vulnerable symbol reachable from this
+// code. Reachability is a property of the source, so a `paths:` filter naming
+// the manifests alone skips the scan for the one change that moves the verdict
+// with no dependency moving, a new call into a module the tree already
+// requires. Both triggers therefore list the Go source as well, and a filter
+// narrowed back to go.mod and go.sum fails here instead of leaving the weekly
+// run to read the change a week after it merged.
+func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
+	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "vulnscan.yml"))
+	_, after, ok := strings.Cut(text, "\non:")
+	if !ok {
+		t.Fatal("vulnscan.yml has no on: block")
+	}
+	on, _, _ := strings.Cut(after, "\npermissions:")
+	paths := map[string][]string{}
+	trigger := ""
+	for line := range strings.SplitSeq(on, "\n") {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		// A trigger is a key at the block's own indent; anything deeper
+		// belongs to it, so `paths:` under pull_request is not read as a
+		// second trigger.
+		case strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "   ") && strings.HasSuffix(trimmed, ":"):
+			trigger = strings.TrimSuffix(trimmed, ":")
+		case strings.HasPrefix(trimmed, "- ") && trigger != "":
+			paths[trigger] = append(paths[trigger], strings.Trim(trimmed[2:], `"`))
+		}
+	}
+	for _, want := range []string{"pull_request", "push"} {
+		if len(paths[want]) == 0 {
+			t.Fatalf("vulnscan.yml has no %s path filter, so what it scans is unread", want)
+		}
+		for _, path := range []string{"go.mod", "go.sum", "**/*.go"} {
+			if !slices.Contains(paths[want], path) {
+				t.Errorf("vulnscan.yml %s paths are %v, which do not include %q: the scan reports vulnerabilities reachable from this code, so its inputs are the source as well as the manifests, and a filter over the manifests alone skips the change that starts calling a vulnerable symbol",
+					want, paths[want], path)
+			}
+		}
 	}
 }
 

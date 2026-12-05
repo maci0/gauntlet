@@ -420,26 +420,11 @@ func TestSeededRunReplaysByteForByte(t *testing.T) {
 	}
 
 	record := func() string {
-		t.Helper()
 		cfg := baseConfig(t, repo, set, reviews, bin["claude"])
 		cfg.Agents, cfg.Bin, cfg.Seed = agents, bin, 4242
-
 		bus := NewBus()
 		bus.Now = func() time.Time { return stamp }
-		events := bus.Subscribe(256)
-		done := make(chan []Event, 1)
-		go collect(events, done)
-		runOn(t, cfg, bus)
-		var b strings.Builder
-		for _, ev := range <-done {
-			line, err := json.Marshal(ev)
-			if err != nil {
-				t.Fatal(err)
-			}
-			b.Write(line)
-			b.WriteByte('\n')
-		}
-		return b.String()
+		return recordJSONL(t, cfg, bus)
 	}
 
 	first, second := record(), record()
@@ -463,6 +448,26 @@ func firstDifference(first, second string) string {
 		}
 	}
 	return fmt.Sprintf("the runs differ in length: %d events against %d", len(a), len(b))
+}
+
+// recordJSONL runs cfg on bus and returns its events as one JSON line each, so
+// two recordings of the same seed compare byte for byte.
+func recordJSONL(t *testing.T, cfg Config, bus *Bus) string {
+	t.Helper()
+	events := bus.Subscribe(4096)
+	done := make(chan []Event, 1)
+	go collect(events, done)
+	runOn(t, cfg, bus)
+	var b strings.Builder
+	for _, ev := range <-done {
+		line, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(line)
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
 // TestSeededRunReplaysItsRetriesAndLaterLoops extends the byte-for-byte diff to
@@ -495,29 +500,13 @@ func TestSeededRunReplaysItsRetriesAndLaterLoops(t *testing.T) {
 	set, _ := promptSet(t, reviews...)
 
 	record := func() string {
-		t.Helper()
 		cfg := baseConfig(t, repo, set, reviews, bin["claude"])
 		cfg.Agents, cfg.Bin, cfg.Seed = agents, bin, 4242
 		cfg.MaxLoops, cfg.Retries = 2, 2
-
 		bus := NewBus()
 		bus.Now = func() time.Time { return stamp }
 		bus.Sleep = func(context.Context, time.Duration) bool { return true }
-		events := bus.Subscribe(4096)
-		done := make(chan []Event, 1)
-		go collect(events, done)
-		runOn(t, cfg, bus)
-
-		var b strings.Builder
-		for _, ev := range <-done {
-			line, err := json.Marshal(ev)
-			if err != nil {
-				t.Fatal(err)
-			}
-			b.Write(line)
-			b.WriteByte('\n')
-		}
-		return b.String()
+		return recordJSONL(t, cfg, bus)
 	}
 
 	first, second := record(), record()

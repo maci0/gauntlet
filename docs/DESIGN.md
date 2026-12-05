@@ -185,8 +185,10 @@ Supply-chain posture, and what any new dependency inherits as obligations:
 - `go mod tidy -diff` runs as part of `make check`: a module left behind by
   a replacement is still downloaded and still hashed on every build, and
   nothing else notices one.
-- A scheduled `govulncheck` job, plus one on every `go.mod`/`go.sum` change,
-  reports vulnerabilities reachable from this code; dependabot owns version
+- A scheduled `govulncheck` job, plus one on every change to an input the
+  scan reads: `go.mod`, `go.sum`, and the Go source, because reachability of
+  a vulnerable symbol is decided by the calls the tree makes. It reports
+  vulnerabilities reachable from this code; dependabot owns version
   bumps, the scan owns advisories. Dependabot groups minor and patch bumps
   into one pull request and leaves a major version in its own, for the
   modules and for the actions alike, so neither pass is ever riding along

@@ -31,17 +31,15 @@ func runGit(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
-// A remote that moved under a run is the one push failure an agent used to
-// recover from by itself. Without --yolo the commit stays local and the step
-// fails: rebasing somebody's branch onto a remote they did not ask to merge
-// with is a change to their history, and a step that quietly did it would be
-// the tool rewriting a repository nobody consented to. This pins the refusal
-// half so the recovery below cannot grow into the default.
-func TestPushAfterCommitRefusesADivergentRemoteWithoutYolo(t *testing.T) {
+// pushFixture builds an origin holding one commit and a clone of it whose user
+// is set, so a test can move the remote and commit locally without repeating
+// the wiring. It skips when git is not installed.
+func pushFixture(t *testing.T) (origin, dir string) {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is required for runner tests")
 	}
-	origin := t.TempDir()
+	origin = t.TempDir()
 	runGit(t, origin, "init", "-q", "-b", "main")
 	runGit(t, origin, "config", "user.email", "test@example.invalid")
 	runGit(t, origin, "config", "user.name", "test")
@@ -52,10 +50,21 @@ func TestPushAfterCommitRefusesADivergentRemoteWithoutYolo(t *testing.T) {
 	runGit(t, origin, "add", "-A")
 	runGit(t, origin, "commit", "-qm", "init")
 
-	cloneDir := t.TempDir()
-	runGit(t, cloneDir, "clone", origin, ".")
-	runGit(t, cloneDir, "config", "user.email", "test@example.invalid")
-	runGit(t, cloneDir, "config", "user.name", "test")
+	dir = t.TempDir()
+	runGit(t, dir, "clone", origin, ".")
+	runGit(t, dir, "config", "user.email", "test@example.invalid")
+	runGit(t, dir, "config", "user.name", "test")
+	return origin, dir
+}
+
+// A remote that moved under a run is the one push failure an agent used to
+// recover from by itself. Without --yolo the commit stays local and the step
+// fails: rebasing somebody's branch onto a remote they did not ask to merge
+// with is a change to their history, and a step that quietly did it would be
+// the tool rewriting a repository nobody consented to. This pins the refusal
+// half so the recovery below cannot grow into the default.
+func TestPushAfterCommitRefusesADivergentRemoteWithoutYolo(t *testing.T) {
+	origin, cloneDir := pushFixture(t)
 	repo := gitx.Open(cloneDir)
 	if err := repo.Push(context.Background()); err != nil {
 		t.Fatalf("seeding the remote: %v", err)
@@ -94,24 +103,7 @@ func TestPushAfterCommitRefusesADivergentRemoteWithoutYolo(t *testing.T) {
 // back. This is the regression guard for that, and it also pins that the
 // upstream commit survives the rebase rather than being dropped.
 func TestPushAfterCommitRecoversADivergentRemoteUnderYolo(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is required for runner tests")
-	}
-	origin := t.TempDir()
-	runGit(t, origin, "init", "-q", "-b", "main")
-	runGit(t, origin, "config", "user.email", "test@example.invalid")
-	runGit(t, origin, "config", "user.name", "test")
-	runGit(t, origin, "config", "receive.denyCurrentBranch", "ignore")
-	if err := os.WriteFile(filepath.Join(origin, "main.go"), []byte("package main\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, origin, "add", "-A")
-	runGit(t, origin, "commit", "-qm", "init")
-
-	cloneDir := t.TempDir()
-	runGit(t, cloneDir, "clone", origin, ".")
-	runGit(t, cloneDir, "config", "user.email", "test@example.invalid")
-	runGit(t, cloneDir, "config", "user.name", "test")
+	origin, cloneDir := pushFixture(t)
 	repo := gitx.Open(cloneDir)
 	ctx := context.Background()
 	if err := repo.Push(ctx); err != nil {
@@ -166,29 +158,12 @@ func TestPushAfterCommitRecoversADivergentRemoteUnderYolo(t *testing.T) {
 // Push set publishes the commit, which is the path whose recovery the two
 // tests above cover and the one a caller wires --commit through.
 func TestCommitNowPushesTheStrippedCommit(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is required for runner tests")
-	}
-	origin := t.TempDir()
-	runGit(t, origin, "init", "-q", "-b", "main")
-	runGit(t, origin, "config", "user.email", "test@example.invalid")
-	runGit(t, origin, "config", "user.name", "test")
-	runGit(t, origin, "config", "receive.denyCurrentBranch", "ignore")
-	if err := os.WriteFile(filepath.Join(origin, "main.go"), []byte("package main\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, origin, "add", "-A")
-	runGit(t, origin, "commit", "-qm", "init")
-
-	repo := t.TempDir()
-	runGit(t, repo, "clone", origin, ".")
-	runGit(t, repo, "config", "user.email", "test@example.invalid")
-	runGit(t, repo, "config", "user.name", "test")
-	if err := gitx.Open(repo).Push(context.Background()); err != nil {
+	origin, dir := pushFixture(t)
+	if err := gitx.Open(dir).Push(context.Background()); err != nil {
 		t.Fatalf("seeding the remote: %v", err)
 	}
 
-	if err := os.WriteFile(filepath.Join(repo, "new.go"), []byte("package new\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "new.go"), []byte("package new\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	committer := fakeAgent(t, t.TempDir(), "claude", `
@@ -198,7 +173,7 @@ git commit -q -m "fix: the write" -m "Co-Authored-By: Cursor <cursoragent@cursor
 
 	var out bytes.Buffer
 	if err := CommitNow(context.Background(), CommitOpts{
-		Dir: repo, Agent: agent.Spec{Tool: "claude"},
+		Dir: dir, Agent: agent.Spec{Tool: "claude"},
 		Bin: map[string]string{"claude": committer}, Push: true, Timeout: 30 * time.Second,
 		Out: func(line string) { out.WriteString(line + "\n") },
 	}); err != nil {

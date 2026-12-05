@@ -6,7 +6,8 @@
 
 - [ ] `make ci` passes
 - [ ] `make verify` passes if the change touches tagged files or `scripts/`
-- [ ] `make vuln` passes if the change touches `go.mod` or `go.sum`
+- [ ] `make vuln` passes if the change touches `go.mod`, `go.sum`, or a Go
+      source file
 - [ ] `make cover` passes if the change removes tested code
 - [ ] `make artifacts VERSION=ci` and `make smoke VERSION=ci` pass if the
       change touches the release path (a cross-compiled platform, the build

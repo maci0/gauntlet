@@ -700,18 +700,10 @@ esac`)
 	}
 }
 
-func TestStackedPRsHotReloadRecoversPublishedPrefix(t *testing.T) {
-	repo, _ := stackRepo(t)
-	logPath, _ := fakeGH(t)
-	marker := filepath.Join(t.TempDir(), "reviews")
-	cfg := stackConfig(t, repo, []string{"first-review", "second-review"}, `
-echo x >> "`+marker+`"
-case "$*" in
-  *first-review*) echo first > first.txt ;;
-  *second-review*) echo second > second.txt ;;
-esac
-echo 'RESULT: changed=1'`)
-
+// runUntilFirstPR runs cfg and stops the pass once the first pull request is
+// published, which is the state a hot reload takes over from.
+func runUntilFirstPR(t *testing.T, cfg Config) *Runner {
+	t.Helper()
 	bus := NewBus()
 	events := bus.Subscribe(0)
 	r, err := New(context.Background(), cfg, bus)
@@ -731,6 +723,22 @@ echo 'RESULT: changed=1'`)
 	go func() { r.Run(context.Background()); close(done) }()
 	<-done
 	bus.Close()
+	return r
+}
+
+func TestStackedPRsHotReloadRecoversPublishedPrefix(t *testing.T) {
+	repo, _ := stackRepo(t)
+	logPath, _ := fakeGH(t)
+	marker := filepath.Join(t.TempDir(), "reviews")
+	cfg := stackConfig(t, repo, []string{"first-review", "second-review"}, `
+echo x >> "`+marker+`"
+case "$*" in
+  *first-review*) echo first > first.txt ;;
+  *second-review*) echo second > second.txt ;;
+esac
+echo 'RESULT: changed=1'`)
+
+	r := runUntilFirstPR(t, cfg)
 	if got := r.Pending(); len(got) != 1 || got[0] != "second-review" {
 		t.Fatalf("handoff queue = %v", got)
 	}
@@ -863,25 +871,7 @@ esac
 echo 'RESULT: changed=1'`)
 	pinned := gitOut(t, repo, "rev-parse", "main")
 
-	bus := NewBus()
-	events := bus.Subscribe(0)
-	r, err := New(context.Background(), cfg, bus)
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	go func() {
-		stopped := false
-		for ev := range events {
-			if !stopped && ev.Kind == EvPullRequest {
-				stopped = true
-				r.RequestStop()
-			}
-		}
-	}()
-	go func() { r.Run(context.Background()); close(done) }()
-	<-done
-	bus.Close()
+	r := runUntilFirstPR(t, cfg)
 
 	// The remote base advances while no gauntlet is running, without moving
 	// the local checkout: a new commit object pushed straight to the remote.

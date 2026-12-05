@@ -43,6 +43,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   folded `run: >` body is refused by name, since the YAML parser joins its
   lines and a re-fold for the lint would be a different program.
 
+- vulnscan.yml runs govulncheck on every pull request and main push that
+  changes a Go source file, not only on one that changes `go.mod` or `go.sum`.
+  The scan reports vulnerabilities *reachable* from this code, so the source is
+  an input: a change that starts calling a vulnerable symbol in a module the
+  tree already requires moves the verdict with no manifest moved, and the
+  filter skipped the scan for exactly that change, leaving the weekly run to
+  read it a week later. `make vuln` is the same scan.
+
 ### Fixed
 
 - `-a`/`--agents` and `--bin` refuse an agent name that only looks like a
