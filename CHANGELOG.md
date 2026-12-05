@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.50.0
+
 ### Changed
 
 - The project site's deployed assets are checked rather than trusted. A copy
