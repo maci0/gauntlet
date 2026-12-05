@@ -22,6 +22,19 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Changed
+
+- `make check-workflow-shell`, which ci.yml's scripts job runs as well, now
+  lints a `run:` step written on one line, not only the `run: |` block
+  scalars: most of the steps in this tree are spelled that way, so a quoting
+  or masked-return defect in one of them reached the tag that ran it rather
+  than the pull request that wrote it. A GitHub `${{ ... }}` expression is
+  written out as a bare word before shellcheck reads the file, because an
+  expression inside single quotes is SC2016 to shellcheck and that is a
+  finding about the template rather than the shell the runner executes. A
+  folded `run: >` body is refused by name, since the YAML parser joins its
+  lines and a re-fold for the lint would be a different program.
+
 ## 1.49.0
 
 ### Security

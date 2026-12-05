@@ -48,7 +48,7 @@ jobs:
         with:
           run: |
             echo nested-body
-      - run: make check
+      - run: make test TAGS='${{ matrix.tags }}'
 `
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
@@ -58,13 +58,17 @@ jobs:
 		t.Fatal(err)
 	}
 	bodies := extractWorkflowBodies(t, dir, "x.yml")
-	if len(bodies) != 3 {
-		t.Fatalf("extracted %d bodies, want 3: %v", len(bodies), bodies)
+	if len(bodies) != 4 {
+		t.Fatalf("extracted %d bodies, want 4: %v", len(bodies), bodies)
 	}
 	for _, want := range []string{
 		"echo scalar-on-own-line",
 		"echo block-on-step-line",
 		"echo nested-body",
+		// The fourth step is spelled on one line, and a GitHub expression in
+		// it is not shell: it reaches the lint as a bare word rather than as
+		// an expansion SC2016 reports.
+		"make test TAGS='__GH_EXPR__'",
 	} {
 		found := false
 		for _, body := range bodies {
@@ -88,6 +92,77 @@ jobs:
 		t.Error("a masked command substitution in a `run: |` body must fail the lint")
 	} else if !strings.Contains(out, "SC2312") {
 		t.Errorf("lint failed for the wrong reason: %v\n%s", err, out)
+	}
+}
+
+// A step written on one line is the spelling most of this tree's `run:` steps
+// use, and the extractor read only block scalars, so the shell in it was never
+// linted. The body below is a defect the target exists to catch, in the shape
+// it used to miss.
+func TestWorkflowShellLintCoversAOneLineBody(t *testing.T) {
+	if _, err := exec.LookPath("shellcheck"); err != nil {
+		t.Skip("shellcheck not on PATH")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tree := "name: inline\non: push\njobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cd $(mktemp -d)\n"
+	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "x.yml"), []byte(tree), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runWorkflowShellLint(t, dir)
+	if err == nil {
+		t.Fatalf("a masked command substitution in a one-line `run:` must fail the lint: %s", out)
+	}
+	if !strings.Contains(out, "SC2312") {
+		t.Errorf("lint failed for the wrong reason: %v\n%s", err, out)
+	}
+}
+
+// A GitHub expression is substituted before the runner hands a step to bash,
+// so `- run: make test TAGS='${{ matrix.tags }}'` is valid shell. Read as
+// shell it is SC2016, a red step about the template rather than a defect in
+// the command, and a gate nobody can turn green is one that gets bypassed.
+func TestWorkflowShellLintReadsExpressionAsAWord(t *testing.T) {
+	if _, err := exec.LookPath("shellcheck"); err != nil {
+		t.Skip("shellcheck not on PATH")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tree := "name: expr\non: push\njobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: make test TAGS='${{ matrix.tags }}'\n"
+	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "x.yml"), []byte(tree), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runWorkflowShellLint(t, dir); err != nil {
+		t.Fatalf("an expression is not shell and must lint clean: %v\n%s", err, out)
+	}
+}
+
+// A folded block scalar is the one `run:` shape the extractor cannot read: the
+// YAML parser joins its lines, and a re-fold for the lint would be a different
+// program. Reading the indicator as a one-line body would lint `>` and nothing
+// else, so the target names the step instead.
+func TestWorkflowShellLintRefusesAFoldedBody(t *testing.T) {
+	if _, err := exec.LookPath("shellcheck"); err != nil {
+		t.Skip("shellcheck not on PATH")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tree := "name: folded\non: push\njobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: >\n          echo folded\n"
+	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "x.yml"), []byte(tree), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runWorkflowShellLint(t, dir)
+	if err == nil {
+		t.Fatalf("a folded `run:` body must be refused by name: %s", out)
+	}
+	if !strings.Contains(out, "block scalar the extractor does not read") {
+		t.Errorf("the refusal must name the missed body: %s", out)
 	}
 }
 
