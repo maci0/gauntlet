@@ -397,8 +397,10 @@ func binRunnable(path string) bool {
 }
 
 // stateRootProblem says why the state root cannot hold a run journal, or ""
-// when it can. A root that does not exist yet is not a problem: the first
-// run creates it, so nothing here is created on doctor's account.
+// when it can. A root that does not exist yet is not a problem for that
+// reason alone: the first run creates it. What decides there is the chain
+// above it, which the same check answers, so nothing here is created on
+// doctor's account.
 //
 // Writability is proved the way the run will find out: a temp file in the
 // root, removed again. The root is gauntlet's own directory and every run
