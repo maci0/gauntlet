@@ -488,8 +488,18 @@ func CustomNames() []string {
 // isBuiltinTool reports whether a name is compiled in, as opposed to defined.
 // Case folds, because a redefinition of a built-in under another spelling is
 // still a redefinition of it.
+//
+// The fold is foldName, the one spelling every other agent-name lookup produces,
+// and not EqualFold: SimpleFold equates runes the name key does not, so the long
+// s (U+017F) folds to "s" there and stays itself here. EqualFold therefore called
+// "cur\u017For-agent" a built-in while CustomDef, the flag tables, and BuildCmd all
+// missed it: the spelling passed validation and failed at launch, after the run
+// had started, instead of being refused as unknown where the operator could
+// correct it. A name foldName keeps apart is a different agent, and only this
+// check has to agree with the map it is asked about.
 func isBuiltinTool(name string) bool {
-	return slices.ContainsFunc(Valid, func(v string) bool { return strings.EqualFold(v, name) })
+	key := foldName(name)
+	return slices.ContainsFunc(Valid, func(v string) bool { return v == key })
 }
 
 // ParseAgentCmd parses a NAME=ARGV... definition from the command line, where

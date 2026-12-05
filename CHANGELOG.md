@@ -45,6 +45,15 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `-a`/`--agents` and `--bin` refuse an agent name that only looks like a
+  built-in. The built-in check folded case with simple case folding while every
+  other lookup keyed on the lowercase composed spelling, and the two disagree
+  about letters such as the long s (U+017F): `-a curſor-agent` (with U+017F)
+  passed validation as `cursor-agent` and then failed at launch with no such
+  tool, after the run had started. It is now refused where it was typed, with
+  the "did you mean" hint. The same spelling is a name of its own, so a
+  definition may use it.
+
 - Listing a restored state tree rebuilds the derived `index.jsonl` even when
   the tree sits under a symlinked ancestor, such as `/tmp` on macOS. That write
   walked the whole chain above the root and refused a link, so a restore drill
