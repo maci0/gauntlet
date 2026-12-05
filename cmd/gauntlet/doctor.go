@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -408,7 +409,7 @@ func stateRootProblem(root string) string {
 	fi, err := os.Stat(root)
 	switch {
 	case os.IsNotExist(err):
-		return ""
+		return uncreatableChain(root)
 	case err != nil:
 		return fmt.Sprintf("%s cannot be read: %v", root, err)
 	case !fi.IsDir():
@@ -426,6 +427,28 @@ func stateRootProblem(root string) string {
 	}
 	if err := os.Remove(name); err != nil {
 		return fmt.Sprintf("%s holds %s that cannot be removed: %v", root, name, err)
+	}
+	return uncreatableChain(root)
+}
+
+// uncreatableChain reports why a run could not create the directories it
+// journals into under root, or "" when it could.
+//
+// The writability probe beside it answers a different question: a plain create
+// in the root succeeds while every journal write is still refused, because each
+// one goes through MkdirAllPrivateDurable, which will not create through a
+// component that is not a real directory. That is a root whose runs/ or
+// pruned/ arrived as a symlink -- the reviewed tree ships one when the root
+// degraded to .gauntlet beside it -- and a root reached through such a
+// component, such as /var on macOS or a home directory that is a link. A run
+// that cannot journal says so in one warning line that scrolls past mid-run,
+// so the tree then stops recording with nothing else to notice it: here it is
+// the finding, before the verdict.
+func uncreatableChain(root string) string {
+	for _, sub := range journal.StateSubdirs() {
+		if err := gauntlethome.CheckChain(filepath.Join(root, sub)); err != nil {
+			return fmt.Sprintf("%s cannot be created: %v", filepath.Join(root, sub), err)
+		}
 	}
 	return ""
 }

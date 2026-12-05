@@ -43,6 +43,20 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   folded `run: >` body is refused by name, since the YAML parser joins its
   lines and a re-fold for the lint would be a different program.
 
+### Fixed
+
+- `gauntlet doctor` calls a state root unusable when the directories a run
+  journals into cannot be created under it, not only when the root itself
+  refuses a write. Every journal and quarantine shard is created through a
+  check that will not follow a symlinked component, so a `runs/` or `pruned/`
+  that arrived as a link — or a root reached through one, as the system
+  temporary directory is on macOS, where `/var` links to `private/var` — left
+  the root writable, every journal write refused, and the run reporting that
+  loss as one warning line that scrolled past: the install then recorded no
+  history at all while doctor said nothing. The warning a run prints when its
+  journal cannot be opened now says that the run leaves no history and that
+  `gauntlet doctor` reports why.
+
 ## 1.49.0
 
 ### Security

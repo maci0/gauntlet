@@ -116,11 +116,41 @@ func MkdirAllPrivate(dir string) error {
 	return err
 }
 
-// mkdirAllPrivate is MkdirAllPrivate, reporting the components it created
-// outermost first, which is what MkdirAllPrivateDurable syncs.
-func mkdirAllPrivate(dir string) ([]string, error) {
+// CheckChain reports why MkdirAllPrivate could not create dir, without
+// creating any part of it.
+//
+// The state root being writable says nothing about the chain below it, and
+// every journal, quarantine shard, and checkpoint is created through
+// MkdirAllPrivateDurable. A runs/ or pruned/ shipped as a symlink refuses
+// every journal write while a plain create in the root still succeeds, and so
+// does a root reached through a symlinked ancestor: /var on macOS, or a home
+// directory that is a link. Nothing about that shows up until a run cannot
+// journal, and a run reports a journal it could not write as one warning line
+// that scrolls past mid-run, so the tree quietly stops recording.
+//
+// The first component that does not exist ends the walk: everything below it
+// is made by the caller, and an lstat below a missing directory cannot say
+// anything about what will be created there.
+func CheckChain(dir string) error {
+	for _, p := range chainComponents(dir) {
+		fi, err := os.Lstat(p)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		case err != nil:
+			return err
+		case !fi.IsDir():
+			return fmt.Errorf("%s is not a real directory", p)
+		}
+	}
+	return nil
+}
+
+// chainComponents is the components of dir from the filesystem root down to
+// dir itself, which is the order both the creation and the check walk them
+// in: a component is checked before anything below it is made.
+func chainComponents(dir string) []string {
 	dir = filepath.Clean(dir)
-	// Top-down, so each component is checked before the one below it is made.
 	var stack []string
 	for p := dir; ; p = filepath.Dir(p) {
 		stack = append(stack, p)
@@ -128,9 +158,15 @@ func mkdirAllPrivate(dir string) ([]string, error) {
 			break
 		}
 	}
-	var made []string
-	for _, p := range slices.Backward(stack) {
+	slices.Reverse(stack)
+	return stack
+}
 
+// mkdirAllPrivate is MkdirAllPrivate, reporting the components it created
+// outermost first, which is what MkdirAllPrivateDurable syncs.
+func mkdirAllPrivate(dir string) ([]string, error) {
+	var made []string
+	for _, p := range chainComponents(dir) {
 		fi, err := os.Lstat(p)
 		switch {
 		case err == nil:

@@ -518,7 +518,12 @@ func run(argv []string) (code int) {
 
 	jrnl, err := journal.Open(runID, now)
 	if err != nil {
+		// The run continues without a journal, so this line is the only
+		// record that the machine is not recording anything: say what is
+		// lost and where the reason is spelled out, rather than leaving a
+		// path error to be read as a one-off.
 		fmt.Fprintf(os.Stderr, "Warning: cannot write run journal: %v\n", err)
+		fmt.Fprintln(os.Stderr, "Warning: this run leaves no history; gauntlet doctor reports why the state root cannot hold one")
 	}
 
 	bus := runner.NewBus()

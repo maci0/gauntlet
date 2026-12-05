@@ -64,6 +64,16 @@ func Home() string {
 	return root
 }
 
+// StateSubdirs names the state root's subdirectories a run creates to keep a
+// record: runs/ holds one journal per run, pruned/ the quarantine a prune
+// moves them to. Both are created through gauntlethome.MkdirAllPrivateDurable,
+// so a caller asking whether the history can be written at all checks these
+// chains rather than the root, which stays writable while a component of them
+// is not a directory.
+func StateSubdirs() []string {
+	return []string{filepath.Base(runsDir()), filepath.Base(prunedDir())}
+}
+
 // NewRunID returns a sortable id for one run: the UTC start instant, so ids
 // order by age, then the pid that minted it. The order is read back with
 // runIDOrder, not with a text compare: the stamp is fixed width and orders

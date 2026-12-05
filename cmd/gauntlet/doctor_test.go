@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/gitx"
 	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/prompt"
@@ -190,6 +191,9 @@ func TestDoctorReportsAnUnusableStateRoot(t *testing.T) {
 // the first run creates it, and doctor must not create it to find out.
 func TestDoctorLeavesAMissingStateRootAlone(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "later")
+	if err := gauntlethome.CheckChain(filepath.Dir(root)); err != nil {
+		t.Skipf("the scratch directory's own chain is not creatable: %v", err)
+	}
 	t.Setenv("GAUNTLET_HOME", root)
 	t.Setenv("PATH", t.TempDir())
 
@@ -205,6 +209,12 @@ func TestDoctorLeavesAMissingStateRootAlone(t *testing.T) {
 
 func TestStateRootProblem(t *testing.T) {
 	dir := t.TempDir()
+	// A scratch directory reached through a symlinked component is not a
+	// writable state root in the sense this test asks about, and macOS's
+	// system temporary directory is behind /var -> private/var.
+	if err := gauntlethome.CheckChain(dir); err != nil {
+		t.Skipf("the scratch directory's own chain is not creatable: %v", err)
+	}
 	if problem := stateRootProblem(dir); problem != "" {
 		t.Errorf("a writable state root reported %q", problem)
 	}
@@ -224,6 +234,9 @@ func TestStateRootProblem(t *testing.T) {
 // root would be mistaken for run state.
 func TestDoctorProbeLeavesNoFile(t *testing.T) {
 	state := t.TempDir()
+	if err := gauntlethome.CheckChain(state); err != nil {
+		t.Skipf("the scratch directory's own chain is not creatable: %v", err)
+	}
 	if problem := stateRootProblem(state); problem != "" {
 		t.Fatalf("a writable temp state root reported %q", problem)
 	}
