@@ -125,11 +125,38 @@ func holdsStream(path string) bool {
 	return openStreams.byPath[path]
 }
 
+// homeForWrite makes the state root exist before a file is written directly
+// into it, and leaves a root that is already there alone.
+//
+// MkdirAllPrivateDurable walks the whole chain from the filesystem root and
+// refuses a component that is a link, which is the answer a journal directory
+// needs: runs/ and pruned/ are directories the reviewed tree can plant, and a
+// tree that ships one as a symlink must not decide where the record goes. The
+// root itself is a different question, and it is the only one this call asks.
+//
+// A tree restored under a path whose ancestor is a link -- /var on macOS, the
+// system temporary directory, a home directory that is itself a link -- holds
+// its journals already, and reading them works, because no reader walks that
+// chain. Re-walking it here made the derived index the one thing a restore
+// could not rebuild: the listing then exited nonzero and reported a
+// disagreement it was not allowed to repair, which reads as an archive that
+// lost runs when the archive is whole. The index is a cache, so it is written
+// whenever the root itself is a real directory, which is the one component
+// below the operator's path that a reviewed repository can be planting. A
+// missing root is still created through the chain, and a root that is a link
+// is still refused.
+func homeForWrite() error {
+	if fi, err := os.Lstat(Home()); err == nil && fi.IsDir() {
+		return nil
+	}
+	return gauntlethome.MkdirAllPrivateDurable(Home())
+}
+
 // withIndexLock serializes index mutations across processes. writeIndex
 // replaces index.jsonl by rename, so the lock lives in a sibling file: a
 // flock on the index itself would be left on the old inode after the swap.
 func withIndexLock(fn func() error) error {
-	if err := gauntlethome.MkdirAllPrivateDurable(Home()); err != nil {
+	if err := homeForWrite(); err != nil {
 		return err
 	}
 	fd, err := syscall.Open(indexLockPath(),
@@ -167,7 +194,7 @@ func appendIndex(s Summary) error {
 // written in its place, so the index holds one row per run and the file grows
 // by exactly one line per run however often the ending is reached.
 func appendIndexLocked(s Summary) (err error) {
-	if err := gauntlethome.MkdirAllPrivateDurable(Home()); err != nil {
+	if err := homeForWrite(); err != nil {
 		return err
 	}
 	line, err := json.Marshal(s)
@@ -976,7 +1003,7 @@ func writeIndex(rows []Summary) error {
 // buffer's worth of index instead of all of it. The caller holds the index
 // lock.
 func commitIndex(write func(io.Writer) error) error {
-	if err := gauntlethome.MkdirAllPrivateDurable(Home()); err != nil {
+	if err := homeForWrite(); err != nil {
 		return err
 	}
 	tmp, err := gauntlethome.NewTempFile(Home(), ".index.jsonl-", nil)

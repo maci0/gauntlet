@@ -727,6 +727,16 @@ GAUNTLET_HOME="$restore" gauntlet runs --json
 over its own scratch directory; use a fresh directory to check that the archive
 is complete without files from an earlier restore.
 
+The restore directory has to be writable: the first command rebuilds the
+derived `index.jsonl` there, and the `rows` and `disagreed` counts below are
+read from it. It may sit under a symlinked path — `/tmp` on macOS, a home
+directory that is a link — because the index is written wherever the state root
+is itself a real directory, which is what lets an archive be verified on a
+machine whose scratch space is spelled that way. Recording new runs is the
+stricter question: `gauntlet doctor` still calls such a root unusable, because
+the journal directories under it cannot be created. A drill there verifies an
+archive; it does not make that a place to run reviews.
+
 The three CLI commands rebuild the index, replay a journal, and report the
 restored tree's `history` counts:
 

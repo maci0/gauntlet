@@ -45,6 +45,16 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- Listing a restored state tree rebuilds the derived `index.jsonl` even when
+  the tree sits under a symlinked ancestor, such as `/tmp` on macOS. That write
+  walked the whole chain above the root and refused a link, so a restore drill
+  into a scratch path exited nonzero with `run listing is incomplete: … is not
+  a real directory` and a `disagreed` count it could not clear — an archive
+  that had lost nothing read as one that had. The index is a cache and is now
+  written wherever the state root itself is a real directory. Journal
+  directories under such a root are still refused, so `gauntlet doctor` keeps
+  calling it unusable for new runs.
+
 - `gauntlet doctor` calls a state root unusable when the directories a run
   journals into cannot be created under it, not only when the root itself
   refuses a write. Every journal and quarantine shard is created through a
