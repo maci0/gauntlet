@@ -5,6 +5,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -25,7 +26,19 @@ import (
 // XDG_STATE_HOME is cleared for the same reason: a test that empties
 // GAUNTLET_HOME and points HOME at a scratch directory would otherwise still
 // resolve the operator's own state directory and write to it.
+//
+// TMPDIR is replaced by its own resolved path first. Every journal here goes
+// through the private mkdir chain, which refuses a state root reached through a
+// component that is not a real directory, and macOS's system TMPDIR is
+// /var/folders/..., reached through the /var link to private/var: the scratch
+// root would be refused as "/var is not a real directory" and dozens of tests
+// would fail on a correct setup. Resolved once, plain `go test` agrees with
+// `make test`, whose TMPDIR already is a real path; t.TempDir() reads TMPDIR,
+// so this is what every test below picks up. CONTRIBUTING states the rule.
 func TestMain(m *testing.M) {
+	if base, err := filepath.EvalSymlinks(os.TempDir()); err == nil {
+		os.Setenv("TMPDIR", base)
+	}
 	dir, err := os.MkdirTemp("", "gauntlet-state")
 	if err != nil {
 		panic("gauntlet: cannot create a temporary state root: " + err.Error())

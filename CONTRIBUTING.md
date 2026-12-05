@@ -85,6 +85,17 @@ Makefile points `TMPDIR` at `~/.cache/gauntlet/test` and ignores an exported
 read-only home, another user's cache, a sandbox denial) is refused by the test
 targets and by `make doctor`, with the path and the override.
 
+A plain `go test` needs no override. The state root refuses to be created
+through a component that is not a real directory, because that is how a planted
+`runs/` symlink is kept from deciding where the journal writes, and macOS's
+system `TMPDIR` is `/var/folders/...`, reached through the `/var` link to
+`private/var`. Every package whose tests create a journal, a state file, or a
+handoff resolves `TMPDIR` to its own real path in `TestMain` before the first
+test, so the macOS default works and the planted-symlink refusal is still what
+those tests check. A package that starts creating those paths needs the same
+`TestMain`; without it the whole package fails with
+`/var is not a real directory` on a correct setup.
+
 The Makefile replaces any `GOFLAGS`, inherited or on the command line, with
 `-mod=readonly`, so a drift from go.sum fails instead of rewriting the
 lockfile. Three targets differ: `make staticcheck` and `make vuln` clear it
