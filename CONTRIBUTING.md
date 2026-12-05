@@ -297,8 +297,14 @@ security-relevant.
 
 `site/public/` is the one-page project site, a condensed README: static HTML
 with no build step, deployed with `wrangler` from `site/wrangler.jsonc`.
-Nothing in the Go tree reads it, so only
-[cmd/gauntlet/site_test.go](cmd/gauntlet/site_test.go) checks it, pinning the
-color tokens and markup invariants WCAG 2.2 AA needs. Its logos and dashboard
+Nothing in the Go tree reads it, so only the tests in
+[cmd/gauntlet](cmd/gauntlet) check it: `site_test.go` pins the color tokens and
+markup invariants WCAG 2.2 AA needs, and `siteassets_test.go` the assets the
+deploy publishes. Its logos and dashboard
 screenshot are copies of the ones in `assets/`, because the site deploys
-`site/public` alone: update both copies in the same change.
+`site/public` alone. `./scripts/shots.sh` rewrites the deployed copy of the
+dashboard beside the asset it renders, so regenerating the screenshots no
+longer leaves the site on the previous picture. `siteassets_test.go` in the
+same package holds the deploy to that: a deployed copy that differs from the
+asset it comes from fails, as does a page whose reserved screenshot size
+disagrees with the PNG and an asset with no cache block in `_headers`.

@@ -132,5 +132,15 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 
 	"$im" "$work/$name.raw.png" -strip -colors 128 \
 		-define png:compression-level=9 "$root/assets/$name.png"
+	# The site deploys site/public alone, so the copy of this picture under it is
+	# the one a visitor downloads: regenerating only the asset leaves the site
+	# serving the previous dashboard until somebody copies it over by hand. Any
+	# deployed copy of this shot is rewritten here, and a picture the site has
+	# not copied is left where it is.
+	# TestSiteServesCopiesOfTheShippedAssets holds the two together either way.
+	if [ -f "$root/site/public/$name.png" ]; then
+		cp "$root/assets/$name.png" "$root/site/public/$name.png"
+		echo "site/public/$name.png"
+	fi
 	echo "assets/$name.png"
 done

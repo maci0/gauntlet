@@ -56,7 +56,10 @@ See [CLI.md](CLI.md) for flags and [RUNS.md](RUNS.md) for operating guidance.
 `site/public` is a static project site, outside the Go build. Its inline CSS
 shares the dashboard palette; `_headers` supplies its security policy and
 `site/wrangler.jsonc` its deployment configuration. `cmd/gauntlet/site_test.go`
-checks markup and color contrast.
+checks markup and color contrast, and `cmd/gauntlet/siteassets_test.go` checks
+what a deploy publishes: every copy under `site/public` is byte-identical to
+the asset it comes from, the screenshot's declared size is the PNG's own, and
+every asset has a cache block in `_headers`.
 
 The dependency graph is acyclic. `cmd/gauntlet` may compose any internal
 package; no internal package imports `ui`. `TestInternalImportGraph` in

@@ -24,6 +24,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Changed
 
+- The project site's deployed assets are checked rather than trusted. A copy
+  under `site/public` now has to be byte-identical to the asset it comes from
+  in `assets/`, the dashboard screenshot's `width` and `height` in the page
+  have to be the PNG's own dimensions, and every published asset needs a
+  `Cache-Control` block in `site/public/_headers`. `./scripts/shots.sh`
+  rewrites the deployed copy of the dashboard it renders, so the manual copy
+  it used to need is gone.
+
 - `make check-workflow-shell`, which ci.yml's scripts job runs as well, now
   lints a `run:` step written on one line, not only the `run: |` block
   scalars: most of the steps in this tree are spelled that way, so a quoting
