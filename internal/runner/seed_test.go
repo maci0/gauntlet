@@ -464,3 +464,72 @@ func firstDifference(first, second string) string {
 	}
 	return fmt.Sprintf("the runs differ in length: %d events against %d", len(a), len(b))
 }
+
+// TestSeededRunReplaysItsRetriesAndLaterLoops extends the byte-for-byte diff to
+// the two paths a single sequential loop never reaches: the retry chain, whose
+// jitter is a keyed draw and whose pause is the bus's injected wait, and a
+// second loop, whose order is a different keyed draw of the same seed. Neither
+// is covered by TestSeededRunReplaysByteForByte, which ends with every review
+// passing on its first attempt in the one loop it runs: a retry delay read from
+// a real timer, or a later loop that scheduled from something other than the
+// seed, would leave that test green.
+//
+// The wait is injected rather than slept through, which is the pairing the seam
+// exists for: the same run costs no real seconds, and the stream it records
+// carries the same backoff narration, so the replay compares the decision the
+// seed made instead of how long the machine took to make it. The frozen Now is
+// what keeps every stamp in the two recordings equal.
+func TestSeededRunReplaysItsRetriesAndLaterLoops(t *testing.T) {
+	reviews := []string{"aa-review", "ab-review"}
+	agents := []agent.Spec{{Tool: "claude"}, {Tool: "codex"}}
+	stamp := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+
+	// claude never succeeds, so whichever review it draws walks the whole retry
+	// chain: the same-agent attempt, then the fallback to codex, which passes.
+	dir := t.TempDir()
+	bin := map[string]string{
+		"claude": fakeAgent(t, dir, "claude", `echo "RESULT: fail"; exit 1`),
+		"codex":  fakeAgent(t, dir, "codex", `echo "RESULT: no-changes"`),
+	}
+	repo := testRepo(t)
+	set, _ := promptSet(t, reviews...)
+
+	record := func() string {
+		t.Helper()
+		cfg := baseConfig(t, repo, set, reviews, bin["claude"])
+		cfg.Agents, cfg.Bin, cfg.Seed = agents, bin, 4242
+		cfg.MaxLoops, cfg.Retries = 2, 2
+
+		bus := NewBus()
+		bus.Now = func() time.Time { return stamp }
+		bus.Sleep = func(context.Context, time.Duration) bool { return true }
+		events := bus.Subscribe(4096)
+		done := make(chan []Event, 1)
+		go collect(events, done)
+		runOn(t, cfg, bus)
+
+		var b strings.Builder
+		for _, ev := range <-done {
+			line, err := json.Marshal(ev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.Write(line)
+			b.WriteByte('\n')
+		}
+		return b.String()
+	}
+
+	first, second := record(), record()
+	if first != second {
+		t.Fatalf("two seeded runs of the same tree disagree, first at:\n%s",
+			firstDifference(first, second))
+	}
+	// The run has to have reached the paths this test is about, or two equal
+	// recordings of a run that did nothing would prove nothing.
+	for _, want := range []string{`"attempt":2`, `"loop":2`} {
+		if !strings.Contains(first, want) {
+			t.Fatalf("the recorded run never published %s, so that path went uncompared:\n%s", want, first)
+		}
+	}
+}
