@@ -214,10 +214,14 @@ func (n *ndjsonText) Write(p []byte) (int, error) {
 			break
 		}
 		line := n.buf[:i]
-		n.buf = append([]byte(nil), n.buf[i+1:]...)
 		if err := n.emit(line); err != nil {
+			n.buf = n.buf[i+1:]
 			return len(p), err
 		}
+		n.buf = n.buf[i+1:]
+	}
+	if len(n.buf) == 0 {
+		n.buf = nil
 	}
 	return len(p), nil
 }

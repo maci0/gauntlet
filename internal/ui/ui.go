@@ -37,6 +37,7 @@ func SetMonochrome() {
 	// this call and leave color on the screen the flag asked to be plain.
 	chartGlyphs.Store(nil)
 	frameGlyphs.Store(nil)
+	styledStyles.Store(nil)
 }
 
 // Config describes the run the dashboard is watching.

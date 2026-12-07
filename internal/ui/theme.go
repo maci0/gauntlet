@@ -198,8 +198,38 @@ func reviewShort(name string) string {
 	return strings.TrimSuffix(name, "-review")
 }
 
+// styledStyles caches one Foreground style per color: the dashboard calls
+// styled per grid cell, lane prefix, and feed prefix on every frame, and
+// building a Style re-resolves the color against the profile each time. The
+// palette is fixed (theme colors plus agent hues), so the cache stays small.
+// Dropped by SetMonochrome with the other per-profile tables: a style built
+// in color and reused under Ascii would leave color on a --no-color screen.
+var styledStyles atomic.Pointer[map[lipgloss.TerminalColor]lipgloss.Style]
+var styledStylesMu sync.RWMutex
+
 func styled(c lipgloss.TerminalColor, s string) string {
-	return lipgloss.NewStyle().Foreground(c).Render(s)
+	if t := styledStyles.Load(); t != nil {
+		styledStylesMu.RLock()
+		st, ok := (*t)[c]
+		styledStylesMu.RUnlock()
+		if ok {
+			return st.Render(s)
+		}
+	}
+	styledStylesMu.Lock()
+	t := styledStyles.Load()
+	if t == nil {
+		m := map[lipgloss.TerminalColor]lipgloss.Style{}
+		t = &m
+		styledStyles.Store(t)
+	}
+	st, ok := (*t)[c]
+	if !ok {
+		st = lipgloss.NewStyle().Foreground(c)
+		(*t)[c] = st
+	}
+	styledStylesMu.Unlock()
+	return st.Render(s)
 }
 
 // The frame's own glyphs. They are constants -- a NormalBorder in the border

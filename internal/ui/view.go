@@ -467,11 +467,14 @@ func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (strin
 		segs = append(segs, styleThink.Render(thinkGlyph(m.now, l.lastThinkAt)+" "+humanize.Count(t)))
 	}
 	out := segs[0]
+	outW := lipgloss.Width(out)
 	for _, s := range segs[1:] {
-		if lipgloss.Width(out)+2+lipgloss.Width(s) > w {
+		sw := lipgloss.Width(s)
+		if outW+2+sw > w {
 			return out, true
 		}
 		out += "  " + s
+		outW += 2 + sw
 	}
 	return out, false
 }
@@ -854,9 +857,9 @@ func lineStyle(k normalize.Kind) lipgloss.Style {
 // disappears reads as a zero. The full pause semantics live in help; here one
 // word.
 func (m *model) renderFooter() string {
-	legend := m.footerLegend(m.w)
-	room := m.w - lipgloss.Width(legend)
-	if lipgloss.Width(legend) > 0 {
+	legend, legendW := m.footerLegend(m.w)
+	room := m.w - legendW
+	if legendW > 0 {
 		room -= 2
 	}
 	return spread(legend, fitRight(m.footerReadings(), room), m.w)
@@ -868,7 +871,7 @@ func (m *model) renderFooter() string {
 // The running width is carried rather than re-measured, the way renderMinimal
 // fits its own hint: lipgloss.Width walks the text grapheme by grapheme, and
 // measuring the accumulated legend on every step re-walked it once per key.
-func (m *model) footerLegend(avail int) string {
+func (m *model) footerLegend(avail int) (string, int) {
 	var b strings.Builder
 	w := 0
 	for _, k := range m.footerKeys(true) {
@@ -884,7 +887,7 @@ func (m *model) footerLegend(avail int) string {
 		b.WriteString(seg)
 		w += segW
 	}
-	return b.String()
+	return b.String(), w
 }
 
 // fitRight lays the reading segments into room, dropping whole ones from the
