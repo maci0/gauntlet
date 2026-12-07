@@ -71,7 +71,9 @@ func run(args []string) error {
 	fs.Usage = func() {}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(os.Stdout, usageText(fs))
+			if _, werr := fmt.Fprint(os.Stdout, usageText(fs)); werr != nil {
+				return fmt.Errorf("cannot write the usage screen: %w", werr)
+			}
 			return nil
 		}
 		return usageError{err, usageText(fs)}

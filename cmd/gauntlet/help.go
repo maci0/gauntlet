@@ -212,8 +212,29 @@ var helpEnvVars = []helpEnvVar{
 // spaces, the four-character code column, and the space after it.
 const exitCodeIndent = 2 + 4 + 1
 
-// printUsage renders the help screen.
-func printUsage(out io.Writer, pal report.Palette, width int) {
+// printUsage renders the help screen. It returns the first write failure:
+// a caller that exits 0 over a help screen nobody received reports success
+// for a request it never answered.
+func printUsage(out io.Writer, pal report.Palette, width int) error {
+	w := &captureWriter{dst: out}
+	renderUsage(w, pal, width)
+	return w.err
+}
+
+type captureWriter struct {
+	dst io.Writer
+	err error
+}
+
+func (c *captureWriter) Write(p []byte) (int, error) {
+	n, err := c.dst.Write(p)
+	if err != nil && c.err == nil {
+		c.err = err
+	}
+	return n, err
+}
+
+func renderUsage(out io.Writer, pal report.Palette, width int) {
 	if width < minTerminalWidth {
 		width = minTerminalWidth
 	}
@@ -314,3 +335,10 @@ func printUsage(out io.Writer, pal report.Palette, width int) {
 	fmt.Fprintf(out, "  issues  https://github.com/%s/issues\n", selfupdate.DefaultRepo)
 	fmt.Fprintln(out)
 }
+
+// errHelpWrite wraps a help-screen write failure so run reports it as
+// failed/exit 1, not as help/exit 0.
+type errHelpWrite struct{ err error }
+
+func (e errHelpWrite) Error() string { return fmt.Sprintf("cannot write the help screen: %v", e.err) }
+func (e errHelpWrite) Unwrap() error { return e.err }

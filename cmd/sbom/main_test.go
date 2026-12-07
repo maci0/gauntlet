@@ -141,6 +141,21 @@ func TestHelpIsAnAnswerNotAFailure(t *testing.T) {
 	}
 }
 
+// Help on a broken stdout is a failure, not success.
+func TestHelpReportsOutputFailure(t *testing.T) {
+	out, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	original := os.Stdout
+	os.Stdout = out
+	defer func() { os.Stdout = original }()
+	if err := run([]string{"-h"}); err == nil {
+		t.Fatal("run(-h) on a broken stdout succeeded; help must fail")
+	}
+}
+
 // Exit 2 and exit 1 have to mean different things to the release recipe that
 // runs this: a mistyped invocation is the operator's, a run that could not be
 // inventoried is the build's. The usage screen rides along with the former.

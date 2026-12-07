@@ -142,6 +142,12 @@ func run(argv []string) (code int) {
 
 	opts, err := parseFlags(argv)
 	if err != nil {
+		if hw, ok := errors.AsType[errHelpWrite](err); ok {
+			if jsonRequested(argv) {
+				exitState.json = true
+			}
+			return failExit("failed", hw.Error())
+		}
 		if errors.Is(err, errHelp) {
 			return exitOK
 		}

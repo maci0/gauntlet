@@ -295,6 +295,17 @@ func parseFlags(argv []string) (*options, error) {
 	}
 
 	fs, raw := buildFlagSet(o)
+	if o.command == "schema" {
+		// Like show/resume: the optional command word may sit either side
+		// of the global flags, so `schema doctor --json` means the same as
+		// `schema --json doctor`.
+		id, rest := peelShowRun(fs, argv)
+		o.schemaArgs = nil
+		if id != "" {
+			o.schemaArgs = []string{id}
+		}
+		argv = rest
+	}
 	if o.command == "show" || o.command == "resume" {
 		// A run id never starts with '-', so flags are peeled off either side
 		// of it (`show --no-color RUN` and `show RUN --no-color` mean the same
@@ -318,7 +329,9 @@ func parseFlags(argv []string) (*options, error) {
 	fs.Usage = func() {}
 	if err := fs.Parse(expandAttachedValues(fs, argv)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			printUsage(os.Stdout, report.Palette{On: report.ColorEnabled(os.Stdout) && !o.noColor}, o.width)
+			if werr := printUsage(os.Stdout, report.Palette{On: report.ColorEnabled(os.Stdout) && !o.noColor}, o.width); werr != nil {
+				return nil, errHelpWrite{werr}
+			}
 			return nil, errHelp
 		}
 		return nil, reportUsage(enhanceFlagError(err, o, fs))
@@ -327,6 +340,10 @@ func parseFlags(argv []string) (*options, error) {
 	if err != nil {
 		if errors.Is(err, errHelp) {
 			return nil, err // already rendered on stdout; nothing to report
+		}
+		var hw errHelpWrite
+		if errors.As(err, &hw) {
+			return nil, err // run() reports it; do not add a usage pointer
 		}
 		return nil, reportUsage(err)
 	}
@@ -633,17 +650,20 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		if err := checkHelpTopics(fs); err != nil {
 			return nil, err
 		}
-		printUsage(os.Stdout, report.Palette{On: report.ColorEnabled(os.Stdout) && !o.noColor}, o.width)
+		if werr := printUsage(os.Stdout, report.Palette{On: report.ColorEnabled(os.Stdout) && !o.noColor}, o.width); werr != nil {
+			return nil, errHelpWrite{werr}
+		}
 		return nil, errHelp
 	}
 
 	// schema takes one optional command path. Every other command takes none:
 	// a leftover word is the subcommand that a non-global flag hid.
 	if o.command == "schema" {
-		if fs.NArg() > 1 {
-			return nil, misplacedArgument(fs.Arg(1))
+		// peelShowRun already claimed the first bare word as schemaArgs[0];
+		// any leftover positional is a second word and is refused.
+		if fs.NArg() > 0 {
+			return nil, misplacedArgument(fs.Arg(0))
 		}
-		o.schemaArgs = append([]string(nil), fs.Args()...)
 	} else if fs.NArg() > 0 {
 		return nil, misplacedArgument(fs.Arg(0))
 	}
@@ -1398,13 +1418,21 @@ func peelSubcommand(argv []string) (cmd string, rest []string) {
 
 // peelShowRun takes the first non-flag word as the run id and leaves every
 // flag, before or after it, for Parse. `gauntlet show --no-color RUN` and
-// `gauntlet show RUN --no-color` then mean the same thing.
+// `gauntlet show RUN --no-color` then mean the same thing. A `--` ends flag
+// scanning; the word after it is the id, so `show -- RUN` works the way the
+// flag package reads it.
 func peelShowRun(fs *flag.FlagSet, argv []string) (id string, rest []string) {
 	argv = expandAttachedValues(fs, argv)
 	rest = make([]string, 0, len(argv))
 	for i := 0; i < len(argv); i++ {
 		a := argv[i]
 		if a == "--" {
+			if id == "" && i+1 < len(argv) && !strings.HasPrefix(argv[i+1], "-") {
+				id = argv[i+1]
+				rest = append(rest, argv[:i]...)
+				rest = append(rest, argv[i+2:]...)
+				return id, rest
+			}
 			rest = append(rest, argv[i:]...)
 			break
 		}

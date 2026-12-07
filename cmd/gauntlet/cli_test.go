@@ -95,6 +95,67 @@ func TestVersionReportsOutputFailure(t *testing.T) {
 	}
 }
 
+// Help on a broken stdout must not exit 0.
+func TestHelpReportsOutputFailure(t *testing.T) {
+	for _, argv := range [][]string{{"--help"}, {"help"}, {"--json", "--help"}} {
+		t.Run(strings.Join(argv, " "), func(t *testing.T) {
+			t.Setenv("GAUNTLET_HOME", t.TempDir())
+			out, err := os.Open(os.DevNull)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer out.Close()
+			original := os.Stdout
+			os.Stdout = out
+			defer func() { os.Stdout = original }()
+			code, diagnostic := captureStderrFor(t, func() int { return run(argv) })
+			if code != exitFail || !strings.Contains(diagnostic.String(), "cannot write the help screen:") {
+				t.Fatalf("exit %d, stderr %q", code, diagnostic.String())
+			}
+		})
+	}
+}
+
+// schema takes its optional command word like show takes its run id:
+// flags may sit either side of it.
+func TestSchemaFlagsAfterCommandWord(t *testing.T) {
+	for _, argv := range [][]string{
+		{"schema", "doctor", "--json"},
+		{"schema", "--json", "doctor"},
+		{"--json", "schema", "doctor"},
+		{"schema", "doctor", "--output", "json"},
+		{"schema", "--", "doctor"},
+	} {
+		opts, err := parseFlags(argv)
+		if err != nil {
+			t.Errorf("parseFlags(%q) = %v, want success", argv, err)
+			continue
+		}
+		if len(opts.schemaArgs) != 1 || opts.schemaArgs[0] != "doctor" {
+			t.Errorf("parseFlags(%q) schemaArgs = %q, want [doctor]", argv, opts.schemaArgs)
+		}
+	}
+	for _, argv := range [][]string{
+		{"schema", "doctor", "extra"},
+		{"schema", "doctor", "extra", "--json"},
+	} {
+		if _, err := parseFlags(argv); err == nil {
+			t.Errorf("parseFlags(%q) succeeded, want a refused second word", argv)
+		}
+	}
+}
+
+// show with -- takes the word after it as the run id.
+func TestShowDashDashRunId(t *testing.T) {
+	opts, err := parseFlags([]string{"show", "--", "some-run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.showRun != "some-run" {
+		t.Fatalf("showRun = %q, want some-run", opts.showRun)
+	}
+}
+
 func TestParseErrorReportedOnce(t *testing.T) {
 	got := captureStderr(t, func() int { return run([]string{"--bogus-flag"}) })
 	if n := strings.Count(got, "flag provided but not defined"); n != 1 {
