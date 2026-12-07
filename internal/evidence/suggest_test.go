@@ -2183,6 +2183,43 @@ func TestPeekStaysInsideTheTree(t *testing.T) {
 	}
 }
 
+// A head that fills peekBytes can end inside a multi-byte rune. Trimming that
+// tail keeps every consumer of the head decoding the same text: a split rune
+// at byte peekBytes must not reach the JSON decoder as an invalid escape, the
+// line scanners as U+FFFD, and the byte marks as raw lead bytes.
+func TestHeadTextDropsSplitRune(t *testing.T) {
+	cases := []struct {
+		name string
+		head []byte
+		want int
+	}{
+		{"split two-byte rune", append(bytesRepeat(peekBytes-1), 0xC3), peekBytes - 1},
+		{"split three-byte rune", append(bytesRepeat(peekBytes-2), 0xE2, 0x82), peekBytes - 2},
+		{"complete rune at the edge", append(bytesRepeat(peekBytes-2), 0xC3, 0xA9), peekBytes},
+		{"lone invalid byte kept", append(bytesRepeat(peekBytes-1), 0xFF), peekBytes},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := headText(c.head)
+			if len(got) != c.want {
+				t.Fatalf("headText length = %d, want %d", len(got), c.want)
+			}
+		})
+	}
+	short := []byte{'a', 0xC3}
+	if got := headText(short); len(got) != len(short) {
+		t.Fatalf("short head trimmed to %d bytes, want untouched %d", len(got), len(short))
+	}
+}
+
+func bytesRepeat(n int) []byte {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = 'a'
+	}
+	return b
+}
+
 // A tree that cannot be listed is a failure the operator has to hear about.
 // Reporting it as an empty tree is worse than reporting nothing: the file
 // rules then find nothing, the caller's "no review matched anything in this

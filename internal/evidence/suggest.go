@@ -29,6 +29,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/gitx"
@@ -1471,21 +1472,27 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 			continue
 		}
 		read++
-		testSignals(s, rel, buf[:n])
+		// A read that filled the buffer may have cut a multi-byte rune at
+		// peekBytes, and every text consumer below decodes that tail
+		// differently (ranging yields U+FFFD, JSON decoding fails, the Go
+		// parser sees a stray byte). Trim to the last complete rune so the
+		// head is one well-formed text value on every path.
+		head := headText(buf[:n])
+		testSignals(s, rel, head)
 		if !legacy {
 			continue
 		}
 		if name == "package.json" || name == "plugin.json" || name == "pyproject.toml" || name == "cargo.toml" || name == "setup.cfg" {
-			packageMetadata(s, rel, buf[:n])
-			markFound(s, wanted[len(marks):], asciiFold(scratch[:0], buf[:n]))
+			packageMetadata(s, rel, head)
+			markFound(s, wanted[len(marks):], asciiFold(scratch[:0], head))
 		} else {
-			sourceImports(s, rel, buf[:n])
-			domainSignals(s, rel, buf[:n])
+			sourceImports(s, rel, head)
+			domainSignals(s, rel, head)
 			search := wanted
 			if !s.countsProgram(rel) {
 				search = inTests
 			}
-			markFound(s, search, asciiFold(scratch[:0], buf[:n]))
+			markFound(s, search, asciiFold(scratch[:0], head))
 		}
 	}
 	return nil
@@ -1675,6 +1682,27 @@ func declared(pool []string, set prompt.Set) ([]string, map[string][]string) {
 		}
 	}
 	return marks, byReview
+}
+
+// headText trims a peek head to the last complete rune. Only a head that
+// filled its buffer can end mid-rune; a shorter read ended at EOF, so its
+// tail is the file's own bytes, invalid or not, and left alone.
+func headText(b []byte) []byte {
+	if len(b) != peekBytes {
+		return b
+	}
+	// Walk back over continuation bytes to the rune start, then drop that
+	// start byte too when the rune it opens is still incomplete. A lone
+	// invalid byte is its own one-byte RuneError, so it is kept whole.
+	for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(b[i]) {
+			if !utf8.FullRune(b[i:]) {
+				return b[:i]
+			}
+			return b
+		}
+	}
+	return b
 }
 
 // asciiFold appends b lowercased to dst, ASCII-only. Source heads are
