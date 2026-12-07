@@ -175,15 +175,21 @@ func TestLaneSplitReplaysFromTheSeed(t *testing.T) {
 
 // TestZeroSeedDerivesFromClock checks the production default: no configured
 // seed still resolves to a nonzero effective seed, which the run-start event
-// then records.
+// then records. The value must be the clock it was derived from, not merely
+// nonzero: a derived seed that ignored the clock (or read it twice) would
+// still pass a nonzero check and hand the suggest step and the schedule two
+// different seeds, so the recorded seed would not replay the run.
 func TestZeroSeedDerivesFromClock(t *testing.T) {
+	stamp := time.Date(2026, 3, 4, 5, 6, 7, 123, time.UTC)
+	bus := NewBus()
+	bus.Now = func() time.Time { return stamp }
 	r, err := New(context.Background(), seedConfig(t,
-		[]string{"aa-review"}, []agent.Spec{{Tool: "claude"}}, 0), NewBus())
+		[]string{"aa-review"}, []agent.Spec{{Tool: "claude"}}, 0), bus)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.seed == 0 {
-		t.Fatal("clock-derived seed is zero")
+	if want := uint64(stamp.UnixNano()); r.seed != want {
+		t.Fatalf("clock-derived seed = %d, want the frozen clock %d", r.seed, want)
 	}
 }
 

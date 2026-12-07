@@ -326,8 +326,21 @@ func TestLookPathFindsGitWithoutPATH(t *testing.T) {
 		t.Skip("git is not installed")
 	}
 	t.Setenv("PATH", "")
-	if got := LookPath("git"); got == "" {
+	got := LookPath("git")
+	if got == "" {
 		t.Fatal("LookPath(git) with an empty PATH = \"\", want the system prefix to be searched")
+	}
+	// Non-empty is not enough: the fallback must resolve to this git
+	// (absolute, executable, named git), not to something planted in the
+	// working tree. A relative or CWD-relative result would pass the
+	// empty check above and still break every git launch after a chdir.
+	if filepath.Base(got) != "git" || !filepath.IsAbs(got) {
+		t.Fatalf("LookPath(git) with an empty PATH = %q, want an absolute .../git in a system prefix", got)
+	}
+	// The temp dir is a CWD a planted ./git could shadow; the result must
+	// not live under it.
+	if wd, err := os.Getwd(); err == nil && wd != "" && strings.HasPrefix(got, wd+string(os.PathSeparator)) {
+		t.Fatalf("LookPath(git) resolved inside the working tree %q: %q", wd, got)
 	}
 }
 

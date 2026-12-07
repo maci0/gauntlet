@@ -75,12 +75,31 @@ func TestLaneNarrationIsAttributable(t *testing.T) {
 		t.Fatal("the run narrated nothing, so the attribution was never exercised")
 	}
 	// Every journaled line is JSON a run can be replayed from, so the fields
-	// this test reads have to survive the encoding.
-	line, err := json.Marshal(first[0])
+	// this test reads have to survive the encoding. Checking only `"ev"`
+	// passes when the tag is renamed on Review/Text: the journal line still
+	// carries a kind, but a replay reading ev/review/text loses the
+	// attribution this test exists to pin. Decode the marshalled form and
+	// compare all three fields, so a rename on any one fails here.
+	var loggedEv *Event
+	for _, ev := range first {
+		if ev.Kind == EvLog && ev.Review != "" {
+			loggedEv = &ev
+			break
+		}
+	}
+	if loggedEv == nil {
+		t.Fatal("no attributable log event to encode")
+	}
+	raw, err := json.Marshal(*loggedEv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(line), `"ev"`) {
-		t.Fatalf("an event does not encode as the journal writes it: %s", line)
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("journal encoding does not decode: %v (%s)", err, raw)
+	}
+	if decoded["ev"] != string(loggedEv.Kind) || decoded["review"] != loggedEv.Review || decoded["text"] != loggedEv.Text {
+		t.Fatalf("journal encoding changed attribution: %s, want ev=%q review=%q text=%q",
+			raw, loggedEv.Kind, loggedEv.Review, loggedEv.Text)
 	}
 }

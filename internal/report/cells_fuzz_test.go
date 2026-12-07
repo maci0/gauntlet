@@ -99,19 +99,33 @@ func FuzzPadCells(f *testing.F) {
 		if width > 4096 {
 			width = 4096
 		}
-		for _, pad := range []func(string, int) string{PadCells, PadCellsLeft} {
-			got := pad(s, width)
+		for _, tc := range []struct {
+			name string
+			pad  func(string, int) string
+			want func(string, int) string
+		}{
+			{"PadCells", PadCells, func(s string, w int) string {
+				return s + strings.Repeat(" ", w-Cells(s))
+			}},
+			{"PadCellsLeft", PadCellsLeft, func(s string, w int) string {
+				return strings.Repeat(" ", w-Cells(s)) + s
+			}},
+		} {
+			got := tc.pad(s, width)
 			if width <= Cells(s) {
 				if got != s {
-					t.Fatalf("pad(%q, %d) = %q, want the cell left whole", s, width, got)
+					t.Fatalf("%s(%q, %d) = %q, want the cell left whole", tc.name, s, width, got)
 				}
 				continue
 			}
 			if Cells(got) != width {
-				t.Fatalf("pad(%q, %d) = %q, %d columns, want %d", s, width, got, Cells(got), width)
+				t.Fatalf("%s(%q, %d) = %q, %d columns, want %d", tc.name, s, width, got, Cells(got), width)
 			}
-			if strings.Trim(got, " ") != strings.Trim(s, " ") && !strings.Contains(got, s) {
-				t.Fatalf("pad(%q, %d) = %q, cell text lost", s, width, got)
+			// Exact shape: PadCells appends trailing spaces and
+			// PadCellsLeft prepends leading ones. A loose Trim/Contains
+			// check passes when padding lands on both sides.
+			if want := tc.want(s, width); got != want {
+				t.Fatalf("%s(%q, %d) = %q, want %q", tc.name, s, width, got, want)
 			}
 		}
 	})

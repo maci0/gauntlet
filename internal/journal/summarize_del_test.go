@@ -30,11 +30,16 @@ func TestSummarizeFileDelOnlyLinesMeasured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("Ins=%d Del=%d LinesMeasured=%v", s.Ins, s.Del, s.LinesMeasured)
+	if s.Ins != 0 {
+		t.Errorf("Ins=%d want 0 (no event carried ins)", s.Ins)
+	}
 	if s.Del != 12 {
 		t.Errorf("Del=%d want 12 (both Del-only events)", s.Del)
 	}
 	if !s.LinesMeasured {
 		t.Errorf("LinesMeasured=false want true (Del present)")
 	}
+	// The pair above pins exactly-once for distinct reviews (7+5, keys
+	// differ by review); the same-key merge claim is pinned beside it in
+	// journal_test.go, where a review_end and its merge share one layer.
 }

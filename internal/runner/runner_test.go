@@ -2585,8 +2585,12 @@ func TestFailedWorktreeAddReportsAndKeepsRepo(t *testing.T) {
 	if len(results) != 1 || results[0].Status != StatusSkipped || results[0].ExitCode != -1 {
 		t.Fatalf("failed add recorded as %+v, want one skipped result with exit -1", results)
 	}
-	if results[0].Detail == "" {
-		t.Fatal("failed add left Detail empty")
+	// Non-empty Detail passes when the error is the wrong one: a failed add
+	// that reported a generic "skipped" (or the lane's log line) instead of
+	// naming the squatted branch would leave an operator with nothing to
+	// delete. The Detail must name a lane branch the test squatted on.
+	if results[0].Detail == "" || !strings.Contains(results[0].Detail, "gauntlet/test-l1-lane") {
+		t.Fatalf("failed add Detail = %q, want it to name the squatted lane branch", results[0].Detail)
 	}
 
 	var ends []Event
@@ -2602,8 +2606,11 @@ func TestFailedWorktreeAddReportsAndKeepsRepo(t *testing.T) {
 	if ends[0].ExitCode == nil || *ends[0].ExitCode != -1 {
 		t.Fatalf("skipped review_end exit %+v, want -1", ends[0].ExitCode)
 	}
-	if ends[0].Text == "" {
-		t.Fatal("skipped review_end left Text empty")
+	// publishReviewEnd copies Detail into Text, so the journal line must
+	// carry the same branch-naming error the stats recorded. Empty-or-not
+	// passes if Text is filled from anywhere else.
+	if ends[0].Text != results[0].Detail {
+		t.Fatalf("skipped review_end Text = %q, want the result Detail %q", ends[0].Text, results[0].Detail)
 	}
 
 	// Every squatting branch keeps its commit: a failed review must not
