@@ -371,9 +371,11 @@ var dshModelRe = regexp.MustCompile(`^[A-Za-z0-9._/:-]+$`)
 // set), so like a model id the value travels verbatim and the CLI rejects
 // what it does not serve, but the charset is pinned because the value lands
 // on an argv in a flag value position, where no shell can read it as
-// anything else, so the bound is about whitespace and separators rather than
-// about flag injection.
-var effortRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+// anything else, so the bound is about whitespace and separators. The first
+// character is alphanumeric for the other half of that: a leading dash
+// would read as the next flag to the CLI (`--effort -x`), the same refusal
+// validateModel makes for a model.
+var effortRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // ParseSpecs parses a comma-separated agent list ("claude", "mixed",
 // "claude:opus,codex:gpt-5-codex,claude:opus@xhigh"), preserving order and

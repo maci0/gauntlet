@@ -119,6 +119,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   inventory's license lookup pins its own child environment the same way and
   reads the cache the release build already verified, and the screenshot
   script closes the file too.
+- A remote URL whose owner or repo name percent-decodes to a control,
+  space, or separator byte (`%0A`, `%20`) is refused instead of handed to
+  `gh` as a selector, and `.` / `..` name segments are refused the same
+  way. A `PATH` holding only relative or empty entries now gets the same
+  system-prefix fallback as an unset one, and a reasoning effort starting
+  with `-` is refused instead of reaching the agent CLI as a flag.
 - A stacked layer recovered from an earlier process is now attributed to
   the agent the schedule drew for its review in the end-of-run summary,
   instead of an empty agent label.

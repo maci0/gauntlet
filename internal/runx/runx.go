@@ -355,7 +355,7 @@ func defaultPath() string {
 }
 
 // AbsPATH returns the environment's PATH filtered to absolute directories
-// only, or the system prefixes when PATH is unset or empty.
+// only, or the system prefixes when nothing usable remains in it.
 //
 // The fallback lives here rather than in one caller because PATH is resolved
 // for every executable this process launches, and the rule has to be the same
@@ -386,11 +386,14 @@ func AbsPATH() string {
 	if raw == absPATHMemo.raw && home == absPATHMemo.home {
 		return absPATHMemo.abs
 	}
-	src := raw
-	if src == "" {
-		src = defaultPath()
+	abs := CleanPATH(raw)
+	if abs == "" {
+		// Unset, empty, and all-relative-or-empty alike: nothing to search
+		// is the one condition the fallback exists for, not the spelling
+		// that produced it.
+		abs = CleanPATH(defaultPath())
 	}
-	absPATHMemo.raw, absPATHMemo.home, absPATHMemo.abs = raw, home, CleanPATH(src)
+	absPATHMemo.raw, absPATHMemo.home, absPATHMemo.abs = raw, home, abs
 	return absPATHMemo.abs
 }
 

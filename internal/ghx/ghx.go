@@ -89,7 +89,29 @@ func ParseRemote(raw string) (repo, host string, err error) {
 	if strings.HasPrefix(host, "-") || strings.HasPrefix(repo, "-") {
 		return "", "", fmt.Errorf("remote %q is not a GitHub OWNER/REPO URL", shown)
 	}
+	// url.Parse percent-decodes the path and host, so an encoded control or
+	// separator arrives here decoded (`%0A` a newline, `%20` a space), and
+	// the ssh form carries those bytes raw. The selector hands host and repo
+	// to gh as one argv element, so a decoded newline rides into its output
+	// and log lines; a GitHub owner or repo name holds none of these, and
+	// "." / ".." name the host root's segments, not a repository under it.
+	if !validRemotePart(host) || !validRemotePart(owner) || !validRemotePart(name) ||
+		owner == "." || owner == ".." || name == "." || name == ".." {
+		return "", "", fmt.Errorf("remote %q is not a GitHub OWNER/REPO URL", shown)
+	}
 	return repo, host, nil
+}
+
+// validRemotePart reports whether s can appear in a remote's host, owner, or
+// repo name: no control or space byte, and none of the bytes that change how
+// a URL or a selector reads them. A literal `%` is refused too: the https
+// form percent-decodes before this check, so a surviving `%` came from the
+// ssh form spelling an encoded byte, which is not a name GitHub mints.
+func validRemotePart(s string) bool {
+	if s == "" {
+		return false
+	}
+	return !strings.ContainsAny(s, " \t\r\n\x00%/?#\\")
 }
 
 // Available reports whether gh resolves from an absolute PATH entry. An empty

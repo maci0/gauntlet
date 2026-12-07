@@ -140,6 +140,11 @@ func TestParseSpecsEffortRejects(t *testing.T) {
 		"claude@",           // empty effort
 		"claude:opus@",      // empty effort after a model
 		"claude@hi/gh",      // effort charset excludes separators
+		// A leading dash makes the effort a flag to the agent CLI rather
+		// than its value: BuildCmd splices it straight after the effort
+		// flag (`--effort -x`), and validateModel refuses the same shape
+		// for a model for the same reason.
+		"claude:model@-x", "claude@--help", "codex:model@-c=evil",
 	}
 	for _, in := range cases {
 		if _, err := ParseSpecs(in); err == nil {

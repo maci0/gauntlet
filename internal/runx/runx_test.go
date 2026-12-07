@@ -331,6 +331,39 @@ func TestLookPathFindsGitWithoutPATH(t *testing.T) {
 	}
 }
 
+// A PATH that cleans to nothing searches nothing, whatever it held: a
+// wrapper that exports only a relative entry (or empty segments) hands the
+// process the same no-PATH box launchd does, and the fallback is what finds
+// git and the agents there. Gating it on the raw string being empty left
+// that box with an empty search path and every launch failing.
+func TestAbsPATHFallsBackWhenNothingUsable(t *testing.T) {
+	home := t.TempDir()
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	for _, raw := range []string{"", ":", "./local:bin", "::"} {
+		t.Setenv("PATH", raw)
+		got := AbsPATH()
+		if !strings.HasPrefix(got, bin+string(os.PathListSeparator)) {
+			t.Errorf("AbsPATH with PATH=%q = %q, want it to lead with the $HOME fallback %q", raw, got, bin)
+		}
+		for _, dir := range filepath.SplitList(got) {
+			if dir == "" || !filepath.IsAbs(dir) {
+				t.Errorf("AbsPATH with PATH=%q carries the non-absolute segment %q", raw, dir)
+			}
+		}
+	}
+	// A PATH with one usable entry keeps the operator's entries and gains
+	// nothing: the fallback is for having nowhere to search, not a prefix
+	// every lookup pays for.
+	t.Setenv("PATH", "./local:/usr/bin")
+	if got := AbsPATH(); got != "/usr/bin" {
+		t.Errorf("AbsPATH with a usable entry = %q, want only that entry", got)
+	}
+}
+
 func TestAbsPATHEnv(t *testing.T) {
 	t.Setenv("PATH", ":/usr/bin::./local:/bin:")
 	env := AbsPATHEnv()

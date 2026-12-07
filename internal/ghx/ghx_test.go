@@ -41,7 +41,20 @@ func TestParseRemote(t *testing.T) {
 		// One slash is not OWNER/REPO when either side is empty. `.git` as the
 		// repo name strips to a trailing slash; a double slash leaves a
 		// leading one. Both used to pass the count==1 check.
-		"https://github.com/owner/.git", "https://github.com//repo"} {
+		"https://github.com/owner/.git", "https://github.com//repo",
+		// url.Parse percent-decodes the path, so a name carrying an encoded
+		// control, space, or separator arrives here decoded: `%0A` becomes a
+		// newline inside the repo name the selector hands to gh, and `%20` a
+		// space. A GitHub owner or repo name holds neither, and the ssh form
+		// below carries the same bytes raw.
+		"https://github.com/owner/project%0Aevil", "https://github.com/owner%20x/project",
+		"https://github.com/owner/project%3Fq", "https://github.com/owner/project%23frag",
+		"https://github.com/owner/pro ject", "git@github.com:owner/pro%2Fject",
+		// "." and ".." are path segments, not names: the selector handed to
+		// gh would resolve them against the host root rather than naming a
+		// repository under it.
+		"https://github.com/../project", "https://github.com/owner/..",
+		"https://github.com/./project", "https://github.com/owner/."} {
 		if _, _, err := ParseRemote(raw); err == nil {
 			t.Errorf("ParseRemote(%q) accepted a non-GitHub repository", raw)
 		}
