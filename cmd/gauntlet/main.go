@@ -1190,7 +1190,7 @@ func journaledEvent(ev runner.Event) runner.Event {
 func journaledArgs(args []string) []string {
 	out := make([]string, len(args))
 	for i, a := range args {
-		out[i] = runx.RedactSecrets(normalize.RedactEmails(normalize.RedactHome(a)))
+		out[i] = normalize.RedactEmails(runx.RedactSecrets(normalize.RedactHome(a)))
 	}
 	return out
 }
