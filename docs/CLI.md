@@ -122,7 +122,7 @@ A shorthand takes its value glued on, spaced, or with an equals sign: `-j3`,
 
 Sets: `all`, `project`, `quick`, `standard`, `security`, `frontend`,
 `backend`, `agents`, `shipping`, `gitops`, `3d-graphics`, `gpu-performance`,
-`cpu-performance`, `game-development`, `build-ci-speed`. A `*-review.md` file
+`cpu-performance`, `game-development`, `build-ci-speed`, `ocd`. A `*-review.md` file
 in the reviewed tree is picked up automatically and overrides a bundled prompt
 of the same name. A bare word that is a set name selects the set, so a project
 review whose stem is a set name (`security-review.md`) is reached by its full

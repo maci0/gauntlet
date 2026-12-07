@@ -86,6 +86,11 @@ var Sets = map[string][]string{
 		"buildspeed-review", "cispeed-review", "build-review", "dx-review",
 		"test-review", "lint-review",
 	},
+	// Tidiness: nothing missing, nothing extra, nothing inconsistent.
+	"ocd": {
+		"perfectionism-review", "minimalism-review", "slop-review",
+		"code-review", "doc-review", "lint-review",
+	},
 }
 
 // DynamicSets are computed from what discovery found rather than listed by name.

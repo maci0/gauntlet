@@ -27,6 +27,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - Codex accepts a reasoning-effort pin in `--agents`, such as
   `codex:gpt-sol-6.2@medium` or `codex@high`. These runs use the
   `codex exec` configuration override for `model_reasoning_effort`.
+- The `ocd` set runs the tidiness reviews: `perfectionism-review`,
+  `minimalism-review`, `slop-review`, `code-review`, `doc-review`, and
+  `lint-review`.
 
 ## 1.50.0
 

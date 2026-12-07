@@ -146,9 +146,9 @@ keep it (see
 Every review is one prompt file. Run all of them, a named set (`-r quick`,
 `-r standard`, `-r security`, `-r backend`, `-r frontend`, `-r shipping`,
 `-r agents`, `-r gitops`, `-r 3d-graphics`, `-r gpu-performance`,
-`-r cpu-performance`, `-r game-development`, `-r build-ci-speed`, plus the
-discovered `all` and `project`), or any list you like. `gauntlet --list`
-prints this table with what is scheduled.
+`-r cpu-performance`, `-r game-development`, `-r build-ci-speed`, `-r ocd`,
+plus the discovered `all` and `project`), or any list you like.
+`gauntlet --list` prints this table with what is scheduled.
 
 <!-- BEGIN REVIEWS: generated from internal/prompt/prompts, checked by TestReadmeGridMatchesBundled -->
 | Review | Finds |

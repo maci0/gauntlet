@@ -50,7 +50,8 @@ var goldenReviewNames = []string{
 var goldenSetNames = []string{
 	"3d-graphics", "agents", "all", "backend", "build-ci-speed",
 	"cpu-performance", "frontend", "game-development", "gitops",
-	"gpu-performance", "project", "quick", "security", "shipping", "standard",
+	"gpu-performance", "ocd", "project", "quick", "security", "shipping",
+	"standard",
 }
 
 func TestBundledReviewNamesMatchTheContract(t *testing.T) {
