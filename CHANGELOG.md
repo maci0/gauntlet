@@ -37,6 +37,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- A URL-scoped credential helper planted in a reviewed repository's config
+  (`credential.<url>.helper`) no longer runs during a fetch or push. The
+  git overlay blanked only the unscoped `credential.helper`, so the scoped
+  spelling git matches by URL prefix stayed live; every helper key is now
+  blanked, and an operator's own scoped helper is re-asserted under its
+  scoped key behind the reset.
 - A stacked layer recovered from an earlier process is now attributed to
   the agent the schedule drew for its review in the end-of-run summary,
   instead of an empty agent label.
