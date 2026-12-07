@@ -374,8 +374,29 @@ func (c Counts) Total() int {
 	return c.OK + c.Fail + c.Timeout + c.Skipped + c.Interrupted + c.Conflict + c.Other
 }
 
-// Failures counts results that make the run exit nonzero.
-func (c Counts) Failures() int { return c.Fail + c.Timeout + c.Skipped + c.Conflict }
+// Failures counts results that make the run exit nonzero. Which statuses
+// those are is Status.Failed's call, not a second list here: the exit code
+// reads this count, so the two enumerations drifting apart would exit zero
+// over a review Failed() calls a failure (or the reverse).
+func (c Counts) Failures() int {
+	n := 0
+	for _, b := range []struct {
+		status Status
+		count  int
+	}{
+		{StatusFail, c.Fail},
+		{StatusTimeout, c.Timeout},
+		{StatusSkipped, c.Skipped},
+		{StatusConflict, c.Conflict},
+		{StatusInterrupted, c.Interrupted},
+		{StatusOK, c.OK},
+	} {
+		if b.status.Failed() {
+			n += b.count
+		}
+	}
+	return n
+}
 
 // Counts tallies the recorded results. The tally is exact for every result,
 // including the ones the detail slice has dropped.
