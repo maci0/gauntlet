@@ -431,14 +431,16 @@ func (r *Runner) mergeReview(ctx context.Context, branch, message string) gitx.M
 // publish, "" when there is nothing to say. A failure is counted, never fatal:
 // the work is committed, and the next review's push (or the commit step)
 // carries it. It runs under the merge lock, so the caller publishes the line
-// once that lock is free.
+// once that lock is free. A remote that moved is recovered under --yolo the
+// way the commit step recovers it; the lock keeps the rebase from racing a
+// merge into this checkout.
 func (r *Runner) pushLanded(ctx context.Context, review string) string {
 	ctx = context.WithoutCancel(ctx)
 	var err error
 	if r.cfg.JobsTarget != "" {
 		err = r.repo.PushRef(ctx, r.jobsPushRemote, r.jobsBase(ctx), r.jobsPushRef)
 	} else {
-		err = r.repo.Push(ctx)
+		err = pushAfterCommit(ctx, r.repo, r.cfg.Yolo)
 	}
 	if err != nil {
 		r.st.addCommitFail()

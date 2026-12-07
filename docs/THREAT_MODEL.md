@@ -586,8 +586,9 @@ privilege transition:
   (`internal/runner/commit.go:232-240`). Neither trailer stripping nor a clean
   tracked-file status is a security inspection of the committed content, and
   neither prevents the agent from invoking Git itself. Under `--yolo` a
-  rejected push escalates to a runner-side `git pull --rebase` and retry; a
-  rebase conflict cleans up mid-rebase state via `git rebase --abort`
+  rejected push escalates to a runner-side `git pull --rebase` and retry, at
+  the commit step and after each `--jobs` landing (`internal/runner/loop.go:443`,
+  under the merge lock); a rebase conflict cleans up mid-rebase state via `git rebase --abort`
   (`internal/gitx/branch.go:327-334`) and fails the step rather than returning to the agent. The
   same launch, offered standalone when a dirty tree blocks `--jobs`, is
   gated on explicit consent (`cmd/gauntlet/main.go:1023-1047`). The prompt is embedded

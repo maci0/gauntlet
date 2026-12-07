@@ -22,6 +22,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Fixed
+
+- Under `--jobs` with `--push --yolo`, the push after each landed review now recovers a remote that moved during the run the way the commit step does (pull with rebase, strip AI trailers again, push again). It used to fail every landing with a non-fast-forward rejection until the lanes drained, which overlapping loops can put off for the whole run. Without `--yolo` the rejection is still reported and the local branch is left alone.
+
 ## 1.54.0
 
 ### Added

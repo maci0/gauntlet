@@ -309,3 +309,55 @@ echo "RESULT: changed=1"`)
 		})
 	}
 }
+
+// A remote that moved during a --jobs run rejected every push after a
+// landing: the commit step's yolo recovery (rebase, strip, push again) only
+// runs once the lanes drain, which overlapping loops can put off for the
+// whole run. Under --yolo the push after a landing recovers the same way;
+// without it the divergence is reported and the local history is untouched,
+// as at the commit step.
+func TestPushAfterALandingRecoversADivergentRemoteOnlyUnderYolo(t *testing.T) {
+	for _, yolo := range []bool{true, false} {
+		t.Run("yolo="+strconv.FormatBool(yolo), func(t *testing.T) {
+			origin, dir := pushFixture(t)
+			repo := gitx.Open(dir)
+			if err := repo.Push(t.Context()); err != nil {
+				t.Fatalf("seeding the remote: %v", err)
+			}
+			// Somebody lands a commit on the remote after the run cloned it.
+			writeIn(t, origin, "upstream.go", "package upstream\n")
+			runGit(t, origin, "add", "-A")
+			runGit(t, origin, "commit", "-qm", "upstream moved")
+
+			set, _ := promptSet(t, "a-review")
+			bin := fakeAgent(t, t.TempDir(), "claude", `
+cat > guard.go <<'EOF'
+package main
+
+func guard() {}
+EOF
+echo "RESULT: changed=1"`)
+			cfg := baseConfig(t, dir, set, []string{"a-review"}, bin)
+			cfg.Push, cfg.Jobs, cfg.Yolo = true, 2, yolo
+
+			_, events := runRecorded(t, cfg)
+			assertMerged(t, events, gitx.LaneBranch("test-l1-lane0-00", "a-review"))
+			remoteLog := runGit(t, origin, "log", "--format=%s")
+			if !yolo {
+				if !sawLog(events, "Push after a-review failed") {
+					t.Fatalf("a divergent push without --yolo was not reported:\n%s", logText(events))
+				}
+				if strings.Contains(runGit(t, dir, "log", "--format=%s"), "upstream moved") {
+					t.Fatal("without --yolo the local branch was rebased onto the remote")
+				}
+				return
+			}
+			if !sawLog(events, "Pushed a-review") {
+				t.Fatalf("a divergent push under --yolo did not recover:\n%s", logText(events))
+			}
+			if !strings.Contains(remoteLog, "upstream moved") || !strings.Contains(remoteLog, "guard.go") {
+				t.Fatalf("the remote lacks the upstream commit or the review:\n%s", remoteLog)
+			}
+		})
+	}
+}
