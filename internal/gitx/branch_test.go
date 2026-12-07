@@ -12,77 +12,51 @@ import (
 	"time"
 )
 
-func TestMergeTwiceLandsOnce(t *testing.T) {
-	r := newRepo(t)
-	ctx := context.Background()
-	base, err := r.Tip(ctx, "HEAD")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wt, err := r.AddWorktree(ctx, "sec-review", "run-l1-00", base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = wt.Remove(context.WithoutCancel(ctx)) }()
-
-	if !commitFix(t, ctx, wt) {
-		t.Fatal("CommitAll reported no change; the merge below would be a no-op against an unmoved branch")
-	}
-
-	mr := r.Merge(ctx, wt.Branch, "Merge sec-review from gauntlet run run")
-	if !mr.Merged {
-		t.Fatalf("first merge failed: %+v", mr)
-	}
-	afterFirst := gitOut(t, r.Dir, "rev-parse", "HEAD")
-	commits := gitOut(t, r.Dir, "rev-list", "--count", base+"..HEAD")
-
-	mr = r.Merge(ctx, wt.Branch, "Merge sec-review from gauntlet run run")
-	if !mr.Merged {
-		t.Fatalf("merging an already-landed branch must succeed as a no-op, got: %+v", mr)
-	}
-	if got := gitOut(t, r.Dir, "rev-parse", "HEAD"); got != afterFirst {
-		t.Fatalf("a repeated merge added commits: %s != %s", got, afterFirst)
-	}
-	if got := gitOut(t, r.Dir, "rev-list", "--count", base+"..HEAD"); got != commits {
-		t.Fatalf("a repeated merge changed the history length: %s != %s", got, commits)
-	}
-}
-
-func TestMergeIntoTwiceConverges(t *testing.T) {
-	r := newRepo(t)
-	ctx := context.Background()
-	base, err := r.Tip(ctx, "HEAD")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gitIn(t, r.Dir, "branch", "main-line", base)
-
-	wt, err := r.AddWorktree(ctx, "sec-review", "run-l1-00", base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = wt.Remove(context.WithoutCancel(ctx)) }()
-
-	if !commitFix(t, ctx, wt) {
-		t.Fatal("CommitAll reported no change; the merge below would be a no-op against an unmoved branch")
-	}
-
-	mr := r.MergeInto(ctx, "main-line", wt.Branch, "Merge sec-review from gauntlet run run")
-	if !mr.Merged {
-		t.Fatalf("first merge into main-line failed: %+v", mr)
-	}
-	afterFirst := gitOut(t, r.Dir, "rev-parse", "refs/heads/main-line")
-	commits := gitOut(t, r.Dir, "rev-list", "--count", base+"..refs/heads/main-line")
-
-	mr = r.MergeInto(ctx, "main-line", wt.Branch, "Merge sec-review from gauntlet run run")
-	if !mr.Merged {
-		t.Fatalf("a repeat merge of unchanged work must succeed as a no-op, got: %+v", mr)
-	}
-	if got := gitOut(t, r.Dir, "rev-parse", "refs/heads/main-line"); got != afterFirst {
-		t.Fatalf("a repeated merge moved main-line: %s != %s", got, afterFirst)
-	}
-	if got := gitOut(t, r.Dir, "rev-list", "--count", base+"..refs/heads/main-line"); got != commits {
-		t.Fatalf("a repeated merge stacked commits on main-line: %s != %s", got, commits)
+func TestMergeTwiceIsIdempotent(t *testing.T) {
+	for _, tc := range []struct {
+		name, tipRef string
+		merge        func(r *Repo, ctx context.Context, branch string) MergeResult
+	}{
+		{"Merge", "HEAD", func(r *Repo, ctx context.Context, branch string) MergeResult {
+			return r.Merge(ctx, branch, "Merge sec-review from gauntlet run run")
+		}},
+		{"MergeInto", "refs/heads/main-line", func(r *Repo, ctx context.Context, branch string) MergeResult {
+			return r.MergeInto(ctx, "main-line", branch, "Merge sec-review from gauntlet run run")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRepo(t)
+			ctx := context.Background()
+			base, err := r.Tip(ctx, "HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "MergeInto" {
+				gitIn(t, r.Dir, "branch", "main-line", base)
+			}
+			wt, err := r.AddWorktree(ctx, "sec-review", "run-l1-00", base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = wt.Remove(context.WithoutCancel(ctx)) }()
+			if !commitFix(t, ctx, wt) {
+				t.Fatal("CommitAll reported no change; the merge below would be a no-op against an unmoved branch")
+			}
+			if mr := tc.merge(r, ctx, wt.Branch); !mr.Merged {
+				t.Fatalf("first merge failed: %+v", mr)
+			}
+			afterFirst := gitOut(t, r.Dir, "rev-parse", tc.tipRef)
+			commits := gitOut(t, r.Dir, "rev-list", "--count", base+".."+tc.tipRef)
+			if mr := tc.merge(r, ctx, wt.Branch); !mr.Merged {
+				t.Fatalf("merging an already-landed branch must succeed as a no-op, got: %+v", mr)
+			}
+			if got := gitOut(t, r.Dir, "rev-parse", tc.tipRef); got != afterFirst {
+				t.Fatalf("a repeated merge moved %s: %s != %s", tc.tipRef, got, afterFirst)
+			}
+			if got := gitOut(t, r.Dir, "rev-list", "--count", base+".."+tc.tipRef); got != commits {
+				t.Fatalf("a repeated merge changed the history length: %s != %s", got, commits)
+			}
+		})
 	}
 }
 

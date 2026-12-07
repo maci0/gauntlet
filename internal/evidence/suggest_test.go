@@ -57,6 +57,16 @@ func reviews(t *testing.T, dir string, pool []string, set prompt.Set) []prompt.S
 	return picked
 }
 
+// reasonOf returns the Reason of the named review in got, or "" when absent.
+func reasonOf(got []prompt.Suggestion, name string) string {
+	for _, s := range got {
+		if s.Name == name {
+			return s.Reason
+		}
+	}
+	return ""
+}
+
 // tree writes a set of files, creating the directories they need. A file may
 // carry content as "path\x00body"; without one it gets a byte.
 func tree(t *testing.T, files ...string) string {
@@ -1816,12 +1826,7 @@ func TestFastSuggestLeadsWithTheStrongestEvidence(t *testing.T) {
 		"main.go\x00import \"database/sql\"\n",
 		"main_test.go\x00package main\n",
 	)
-	var reason string
-	for _, s := range reviews(t, dir, pool, prompt.Set{}) {
-		if s.Name == "db-review" {
-			reason = s.Reason
-		}
-	}
+	reason := reasonOf(reviews(t, dir, pool, prompt.Set{}), "db-review")
 	if reason == "" {
 		t.Fatal("db-review was not proposed for a tree that opens a database")
 	}
@@ -1868,12 +1873,7 @@ func TestFastSuggestHonorsSignalsAPromptDeclares(t *testing.T) {
 	}
 	set := discover(t, promptDir)
 
-	var reason string
-	for _, s := range reviews(t, dir, []string{"zig-idiomatic-review"}, set) {
-		if s.Name == "zig-idiomatic-review" {
-			reason = s.Reason
-		}
-	}
+	reason := reasonOf(reviews(t, dir, []string{"zig-idiomatic-review"}, set), "zig-idiomatic-review")
 	if reason == "" {
 		t.Fatal("a review that declared its own signals was not proposed")
 	}
@@ -1898,12 +1898,7 @@ func TestFastSuggestFindsASubstringAReviewDeclares(t *testing.T) {
 	}
 	set := discover(t, promptDir)
 
-	var reason string
-	for _, s := range reviews(t, dir, []string{"comptime-review"}, set) {
-		if s.Name == "comptime-review" {
-			reason = s.Reason
-		}
-	}
+	reason := reasonOf(reviews(t, dir, []string{"comptime-review"}, set), "comptime-review")
 	if reason == "" {
 		t.Fatal("a review declaring mark:comptime was not proposed for a tree containing it")
 	}
@@ -2012,12 +2007,7 @@ func TestFastSuggestMatchesDeclaredMarkSpelling(t *testing.T) {
 			}
 			set := discover(t, promptDir)
 
-			var reason string
-			for _, s := range reviews(t, dir, []string{"cafe-review"}, set) {
-				if s.Name == "cafe-review" {
-					reason = s.Reason
-				}
-			}
+			reason := reasonOf(reviews(t, dir, []string{"cafe-review"}, set), "cafe-review")
 			if reason == "" {
 				t.Fatalf("%s in a source file never matched mark:café", spelling.what)
 			}
@@ -2049,12 +2039,7 @@ func TestFastSuggestMatchesSignalsAcrossNormalizationForms(t *testing.T) {
 	}
 	set := discover(t, promptDir)
 
-	var reason string
-	for _, s := range reviews(t, dir, []string{"cafe-review"}, set) {
-		if s.Name == "cafe-review" {
-			reason = s.Reason
-		}
-	}
+	reason := reasonOf(reviews(t, dir, []string{"cafe-review"}, set), "cafe-review")
 	if reason == "" {
 		t.Fatal("an NFD filename never matched its NFC-declared signal")
 	}
@@ -2086,12 +2071,7 @@ func TestFoldKeyEquatesDecomposedCapitalI(t *testing.T) {
 	}
 	set := discover(t, promptDir)
 
-	var reason string
-	for _, s := range reviews(t, dir, []string{"is-review"}, set) {
-		if s.Name == "is-review" {
-			reason = s.Reason
-		}
-	}
+	reason := reasonOf(reviews(t, dir, []string{"is-review"}, set), "is-review")
 	if reason == "" {
 		t.Fatal("a directory named with a decomposed capital I never matched the composed path signal")
 	}
