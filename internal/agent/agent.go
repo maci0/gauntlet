@@ -632,7 +632,7 @@ func buildBuiltin(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
 			if bunx == "" {
 				bunx = "bunx"
 			}
-			base = []string{bunx, DshNpmPackage}
+			base = []string{bunx, dshBunxFetchFlag, DshNpmContentAgeFlag, DshNpmPackage}
 		} else if opts.Binary != "" {
 			// The override replaces cmd[0] after this returns, so the probe
 			// has to run it too: reading the provider off whatever dsh is on

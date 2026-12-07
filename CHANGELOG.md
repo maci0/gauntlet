@@ -41,6 +41,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `minimalism-review`, `slop-review`, `code-review`, `doc-review`, and
   `lint-review`.
 
+### Security
+
+- The `bunx` fallback for `dsh` now fetches with `--ignore-scripts` and a
+  one-day minimum release age ahead of the pinned spec, so no install-time
+  lifecycle script runs at fetch time and a just-published version under the
+  pinned name never executes. `TestDshFallbackFetchesOneExactVersion` pins
+  both flags before the spec and refuses `--trust`.
+
 ### Fixed
 
 - Listing runs on a large history no longer stats every journal file: the

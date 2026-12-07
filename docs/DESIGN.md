@@ -205,7 +205,10 @@ Supply-chain posture, and what any new dependency inherits as obligations:
 - One third-party package is fetched and executed without being linked, so
   it is in no module table and in no `sbom.json`: naming `dsh` with no
   launcher on `PATH` runs `bunx` against `agent.DshNpmPackage`, an exact
-  version of the npm package the registry serves. The version is pinned in
+  version of the npm package the registry serves, with `--ignore-scripts`
+  and `agent.DshNpmContentAgeFlag` ahead of the spec so no install-time
+  lifecycle script runs at fetch time and no version younger than a day
+  executes. The version is pinned in
   the source rather than resolved at fetch time, and the same constant is
   what `gauntlet doctor` prints, so there is one spelling of it; a `dsh:<model>`
   pin runs that argv as `--dump-config` before the review. What is not

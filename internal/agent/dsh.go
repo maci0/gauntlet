@@ -28,6 +28,19 @@ import (
 // dependency bump.
 const DshNpmPackage = "@deepseek-ai/dsh@0.1.5-740e203097086e5e"
 
+// dshBunxFetchFlag keeps the fetch from running install-time lifecycle
+// scripts. Bun skips them by default and runs them under --trust, so the flag
+// states the posture rather than changing it today: a future bunx default
+// flip, or a local bunfig trusting the package, must not turn the fetch into
+// code execution before the pinned binary itself starts.
+const dshBunxFetchFlag = "--ignore-scripts"
+
+// DshNpmContentAgeFlag ages the pinned spec out of a fresh-publish window:
+// bunx refuses a version published less than a day ago, so a just-published
+// lookalike under the pinned name never executes on a first fetch. The pin
+// already names an old version, so the bound costs nothing on the happy path.
+const DshNpmContentAgeFlag = "--minimum-release-age=86400"
+
 // dsh has no model flag: the headless profile's agent-default-model plugin
 // decides. A --patch overlay overrides that plugin's config per run, and the
 // override replaces the config object, so it must carry the required provider

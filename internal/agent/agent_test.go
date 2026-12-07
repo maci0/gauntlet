@@ -2571,8 +2571,20 @@ func TestDshFallbackFetchesOneExactVersion(t *testing.T) {
 	if len(argv) < 2 {
 		t.Fatalf("the fallback argv names no package: %v", argv)
 	}
-	if got := argv[1]; got != DshNpmPackage {
-		t.Errorf("the fallback fetches %q, want the pinned %q", got, DshNpmPackage)
+	pkgIdx := slices.Index(argv, DshNpmPackage)
+	if pkgIdx < 0 {
+		t.Fatalf("the fallback argv %v never names the pinned %q", argv, DshNpmPackage)
+	}
+	if pkgIdx+1 >= len(argv) || argv[pkgIdx+1] != "--profile" {
+		t.Errorf("the fallback argv %v does not place %q immediately before --profile", argv, DshNpmPackage)
+	}
+	for _, flag := range []string{dshBunxFetchFlag, DshNpmContentAgeFlag} {
+		if idx := slices.Index(argv, flag); idx < 0 || idx > pkgIdx {
+			t.Errorf("the fallback argv %v lacks %q before the package; the fetch must not run install scripts or a fresh publish", argv, flag)
+		}
+	}
+	if slices.Contains(argv, "--trust") {
+		t.Errorf("the fallback argv %v trusts install scripts; lifecycle code must not run at fetch time", argv)
 	}
 	_, version, ok := strings.Cut(DshNpmPackage, "@")
 	if !ok || version == "" {
