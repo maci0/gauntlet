@@ -32,12 +32,10 @@ import (
 // quarantine, and all three members at once. A change to the page that breaks
 // any of them fails here rather than at the first restore.
 
-// backupRecipe extracts the ```sh block that takes the state-tree archive.
-// The section opens with the reviewed repository's git, which is a different
-// backup and a different destination, so the block is anchored on the line
-// that reads the state root rather than on the first fence: the archive is
-// the block whose first command resolves GAUNTLET_HOME.
-func backupRecipe(t *testing.T) string {
+// shBlockInSection extracts the ```sh block holding anchor inside the
+// "### Backup and restore" section. before reports the missing-anchor
+// failure; kind names the block in the unclosed / not-in-block failures.
+func shBlockInSection(t *testing.T, anchor, before, kind string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "RUNS.md"))
 	if err != nil {
@@ -48,21 +46,31 @@ func backupRecipe(t *testing.T) string {
 		t.Fatal("docs/RUNS.md has no backup and restore section")
 	}
 	rest := string(data)[at:]
-	before, _, ok := strings.Cut(rest, "state=${GAUNTLET_HOME")
+	prefix, _, ok := strings.Cut(rest, anchor)
 	if !ok {
-		t.Fatal("the backup section documents no state-tree archive recipe")
+		t.Fatal(before)
 	}
-	// The block that holds that line is the one the archive recipe is in.
-	start := strings.LastIndex(before, "```sh")
+	start := strings.LastIndex(prefix, "```sh")
 	if start < 0 {
-		t.Fatal("the state-tree recipe is not inside a shell block")
+		t.Fatalf("the %s recipe is not inside a shell block", kind)
 	}
 	body := rest[start+len("```sh"):]
-	before0, _, ok0 := strings.Cut(body, "```")
-	if !ok0 {
-		t.Fatal("the state-tree block is not closed")
+	block, _, ok := strings.Cut(body, "```")
+	if !ok {
+		t.Fatalf("the %s block is not closed", kind)
 	}
-	return strings.TrimSpace(before0)
+	return strings.TrimSpace(block)
+}
+
+// backupRecipe extracts the ```sh block that takes the state-tree archive.
+// The section opens with the reviewed repository's git, which is a different
+// backup and a different destination, so the block is anchored on the line
+// that reads the state root rather than on the first fence: the archive is
+// the block whose first command resolves GAUNTLET_HOME.
+func backupRecipe(t *testing.T) string {
+	t.Helper()
+	return shBlockInSection(t, "state=${GAUNTLET_HOME",
+		"the backup section documents no state-tree archive recipe", "state-tree")
 }
 
 // runBackupRecipe runs the recipe with the two paths it reads pointed at

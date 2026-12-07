@@ -481,9 +481,6 @@ func (c *runsColumn) measure() {
 	}
 }
 
-// width is what the column prints at, as measure recorded it.
-func (c runsColumn) width() int { return c.w }
-
 // field pads one cell to the column. The FAILED column is colored, so it pads
 // the number before the escape codes go on: fmt counts a color escape as
 // width, and a padded colored cell shoves every later column off its header.

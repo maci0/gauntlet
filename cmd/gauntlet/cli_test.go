@@ -567,15 +567,15 @@ func TestRunsColumnsLineUp(t *testing.T) {
 	for row := range entries {
 		at := 0
 		for c, col := range cols {
-			if got, want := span(lines[0], at, col.width()), col.headField(col.width()); got != strings.TrimRight(want, " ") {
+			if got, want := span(lines[0], at, col.w), col.headField(col.w); got != strings.TrimRight(want, " ") {
 				t.Errorf("header %d (%s) renders as %q, want %q", c, col.head, got, want)
 			}
-			want := strip(col.field(row, col.width(), report.Palette{}))
-			if got := span(lines[row+1], at, col.width()); got != strings.TrimRight(want, " ") {
+			want := strip(col.field(row, col.w, report.Palette{}))
+			if got := span(lines[row+1], at, col.w); got != strings.TrimRight(want, " ") {
 				t.Errorf("row %d column %d (%s) renders as %q, want %q:\n%s\n%s",
 					row, c, col.head, got, want, lines[0], lines[row+1])
 			}
-			at += col.width() + len(runsGap)
+			at += col.w + len(runsGap)
 		}
 	}
 	// Color is added outside the padding, so stripping it gives the plain cell.
@@ -583,7 +583,7 @@ func TestRunsColumnsLineUp(t *testing.T) {
 	if col.head != "FAILED" {
 		t.Fatalf("column 5 is %q, want FAILED", col.head)
 	}
-	if got, want := strip(col.field(1, col.width(), report.Palette{On: true})), col.field(1, col.width(), report.Palette{}); got != want {
+	if got, want := strip(col.field(1, col.w, report.Palette{On: true})), col.field(1, col.w, report.Palette{}); got != want {
 		t.Errorf("colored FAILED cell renders as %q, want %q", got, want)
 	}
 }
@@ -614,20 +614,20 @@ func TestRunsColumnsLineUpOnWideDirectoryNames(t *testing.T) {
 	for c, col := range cols {
 		at := 0
 		for _, before := range cols[:c] {
-			at += before.width() + len(runsGap)
+			at += before.w + len(runsGap)
 		}
 		if at == 0 {
 			continue
 		}
 		for i, line := range lines {
-			got := atCells(line, at, col.width())
-			if want := strings.TrimRight(col.headField(col.width()), " "); i == 0 {
+			got := atCells(line, at, col.w)
+			if want := strings.TrimRight(col.headField(col.w), " "); i == 0 {
 				if got != want {
 					t.Errorf("column %d (%s) header renders as %q, want %q:\n%s", c, col.head, got, want, line)
 				}
 				continue
 			}
-			if want := strings.TrimRight(col.field(i-1, col.width(), report.Palette{}), " "); got != want {
+			if want := strings.TrimRight(col.field(i-1, col.w, report.Palette{}), " "); got != want {
 				t.Errorf("row %d column %d (%s) renders as %q, want %q:\n%s", i-1, c, col.head, got, want, line)
 			}
 		}

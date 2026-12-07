@@ -43,29 +43,8 @@ import (
 // by the line that creates the bundle rather than by the first fence.
 func bundleRecipe(t *testing.T) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "RUNS.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := strings.Index(string(data), "### Backup and restore")
-	if at < 0 {
-		t.Fatal("docs/RUNS.md has no backup and restore section")
-	}
-	rest := string(data)[at:]
-	before, _, ok := strings.Cut(rest, "git -C /path/to/repo bundle create")
-	if !ok {
-		t.Fatal("the backup section documents no git bundle recipe")
-	}
-	start := strings.LastIndex(before, "```sh")
-	if start < 0 {
-		t.Fatal("the git bundle recipe is not inside a shell block")
-	}
-	body := rest[start+len("```sh"):]
-	block, _, ok := strings.Cut(body, "```")
-	if !ok {
-		t.Fatal("the git bundle block is not closed")
-	}
-	return strings.TrimSpace(block)
+	return shBlockInSection(t, "git -C /path/to/repo bundle create",
+		"the backup section documents no git bundle recipe", "git bundle")
 }
 
 // TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches runs the documented
