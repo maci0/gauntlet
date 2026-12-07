@@ -24,7 +24,7 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	text := makefileText(t)
 	// Commands apart from the named list: Makefile recipes and comments
 	// only, so the guard reads the same lines a reader does.
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue

@@ -21,7 +21,7 @@ func FuzzTrimCells(f *testing.F) {
 		"café-review décris le correctif",
 		"日本語のレビュー名ですこれは説明です",
 		"emoji 👩‍💻👨‍👩‍👧‍👦 flags 🇺🇸🇩🇪 done",
-		"combining é marks and zwj ‍ stuff",
+		"combining é marks and zwj \u200d stuff",
 		"tab\tand\nnewline\x1b[31mred\x07bell",
 		"trailing spaces   ",
 		"",

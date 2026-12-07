@@ -49,7 +49,7 @@ func TestDiscoverBuildsOneSafeConfigOverlayPerTree(t *testing.T) {
 		t.Fatalf("discovery ran no git at all: %v", err)
 	}
 	log := string(body)
-	for _, call := range []string{"hash-object -t tree", "config --local --list", "ls-files", "check-ignore"} {
+	for _, call := range []string{"hash-object -t tree", "config --list --show-scope --show-origin", "ls-files", "check-ignore"} {
 		if n := strings.Count(log, call); n != 1 {
 			t.Fatalf("%q ran %d times, want once:\n%s", call, n, log)
 		}

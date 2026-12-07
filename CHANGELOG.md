@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.51.0
+
 ### Added
 
 - `gauntlet version -o json` now carries `build_mode` beside the version

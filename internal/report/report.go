@@ -9,7 +9,6 @@
 // It takes a run's contribution as values (a Dir per directory, a Result per
 // review) rather than the composition root's own run state, so the layering
 // stays one-way: cmd/gauntlet decides what ran, this decides how it reads.
-
 package report
 
 import (
