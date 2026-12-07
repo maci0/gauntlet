@@ -6,11 +6,15 @@ name: vulnscan
 # manifests are not the scan's only input: a change that starts calling a
 # vulnerable symbol in a module this tree already requires moves the verdict
 # with go.mod untouched, and a filter listing only go.mod and go.sum would
-# leave the scan out of exactly that change. Both are therefore triggers,
-# plus weekly, so an advisory published against a dependency already in the
-# graph is read even when nothing in the tree moved. Runs with the default
-# build tags, which pull in the widest graph including the sqlite driver's
-# tree.
+# leave the scan out of exactly that change. The Makefile is an input too:
+# `make vuln` runs govulncheck at the version it pins and with the build
+# tags it sets, so a bump to GOVULNCHECK_VERSION or a TAGS change moves the
+# verdict with both manifests and every .go file untouched, and this
+# workflow's own file carries the go-version and cache key. Both triggers
+# therefore list all of them, plus weekly, so an advisory published against
+# a dependency already in the graph is read even when nothing in the tree
+# moved. Runs with the default build tags, which pull in the widest graph
+# including the sqlite driver's tree.
 
 on:
   schedule:
@@ -21,12 +25,16 @@ on:
       - "go.mod"
       - "go.sum"
       - "**/*.go"
+      - "Makefile"
+      - ".github/workflows/vulnscan.yml"
   push:
     branches: [main]
     paths:
       - "go.mod"
       - "go.sum"
       - "**/*.go"
+      - "Makefile"
+      - ".github/workflows/vulnscan.yml"
 
 permissions:
   contents: read
