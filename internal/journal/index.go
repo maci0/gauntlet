@@ -49,6 +49,12 @@ const indexLockPoll = 50 * time.Millisecond
 // LOCK_EX alone would block forever, so LOCK_NB is retried until the deadline
 // and the failure names the holder's lock file.
 //
+// The bound is an elapsed duration, not a wall-clock deadline: a clock with
+// no monotonic reading (an injected one) is measured by accumulating the
+// sleeps it asked for, and the default time.Now carries one, so an NTP step
+// during the wait can neither extend it without bound (step back) nor cut a
+// reachable lock short (step forward).
+//
 // now and sleep are the wait loop's clock and pause, nil meaning time.Now and
 // time.Sleep. They are the two reads that decide when a contended lock gives
 // up, so a caller that owns a clock supplies both and the bound is reached on
@@ -60,7 +66,8 @@ func lockIndex(fd int, wait time.Duration, now func() time.Time, sleep func(time
 	if sleep == nil {
 		sleep = time.Sleep
 	}
-	deadline := now().Add(wait)
+	start := now()
+	var waited time.Duration
 	for {
 		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
@@ -69,7 +76,12 @@ func lockIndex(fd int, wait time.Duration, now func() time.Time, sleep func(time
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			return err
 		}
-		if now().After(deadline) {
+		if elapsed := now().Sub(start); elapsed >= 0 {
+			waited = elapsed
+		} else {
+			waited += indexLockPoll
+		}
+		if waited >= wait {
 			return fmt.Errorf("index lock %s is held by another gauntlet: %w",
 				indexLockPath(), err)
 		}

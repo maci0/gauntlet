@@ -3566,3 +3566,32 @@ func finishRun(id string, start time.Time, dir string) (Summary, error) {
 	}
 	return s, j.Close(s)
 }
+
+// A wall clock that steps backwards during the wait (an NTP correction)
+// must not extend the bound without end: the wait is an elapsed duration,
+// accumulated from the sleeps, so the bound is reached even when the
+// injected clock never advances past the deadline it started from.
+func TestIndexLockGivesUpWhenTheClockStepsBackwards(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	_, other := heldIndexLock(t)
+
+	start := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	at := start
+	polls := 0
+	clock := func() time.Time { return at }
+	sleep := func(d time.Duration) {
+		polls++
+		at = at.Add(-time.Hour)
+	}
+
+	err := lockIndex(int(other.Fd()), 20*time.Millisecond, clock, sleep)
+	if err == nil {
+		t.Fatal("a second acquisition succeeded while the lock was held")
+	}
+	if !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Errorf("the failure does not carry the cause: %v", err)
+	}
+	if polls == 0 {
+		t.Fatal("the wait never polled")
+	}
+}

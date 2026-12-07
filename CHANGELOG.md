@@ -54,6 +54,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - Listing runs on a large history no longer stats every journal file: the
   directory entry's own type settles whether an entry is a directory, and
   only entries whose type the filesystem did not report fall back to a stat.
+- The journal index lock's wait bound is an elapsed duration now, not a
+  wall-clock deadline. A clock stepped backwards during the wait (an NTP
+  correction) pushed the deadline ahead with it, so a contended lock could
+  be waited on without bound; the bound is measured from the waits
+  themselves, so a step in either direction neither extends nor cuts it.
 - The README header and the project page now hang from the wordmark's left
   edge instead of centering the logo, tagline, badges, and screenshots, and
   the release badge carries the mark's teal rather than the badge service's
