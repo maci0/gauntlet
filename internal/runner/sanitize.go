@@ -26,7 +26,7 @@ func safePaths(paths []string) []string {
 	return out
 }
 
-// safePathList is humanize.List(safePaths(paths), limit) for the common case,
+// safePathList is humanize.ListOf(safePaths(paths), limit, len(paths)) for the common case,
 // without the pass it no longer needs: a tree with thousands of untracked
 // files would otherwise sanitize every one of them to render the first three.
 // Only the names that reach the message are cleaned; the count is taken from

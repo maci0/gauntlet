@@ -172,8 +172,8 @@ func TestList(t *testing.T) {
 		{[]string{"a", "b"}, 0, "a and 1 more"},
 	}
 	for _, c := range cases {
-		if got := List(c.items, c.max); got != c.want {
-			t.Errorf("List(%v, %d) = %q, want %q", c.items, c.max, got, c.want)
+		if got := ListOf(c.items, c.max, len(c.items)); got != c.want {
+			t.Errorf("ListOf(%v, %d) = %q, want %q", c.items, c.max, got, c.want)
 		}
 	}
 }

@@ -56,7 +56,8 @@ func TestSafePathListMatchesFullSanitize(t *testing.T) {
 		{"limit below one", []string{"a.go"}, 0},
 	}
 	for _, c := range cases {
-		want := humanize.List(safePaths(c.paths), c.limit)
+		safe := safePaths(c.paths)
+		want := humanize.ListOf(safe, c.limit, len(safe))
 		if got := safePathList(c.paths, c.limit); got != want {
 			t.Errorf("%s: safePathList = %q, want %q", c.name, got, want)
 		}
@@ -73,7 +74,8 @@ func TestStackDirtyPathListMatchesDisplayPaths(t *testing.T) {
 		Tracked:   []string{"a.go", "b.go", "c.go"},
 		Untracked: []string{"d.go", "e\u202ef.go", "f.go", "g.go"},
 	}
-	want := humanize.List(dirty.DisplayPaths(), pathListLimit)
+	shown := dirty.DisplayPaths()
+	want := humanize.ListOf(shown, pathListLimit, len(shown))
 	if got := dirty.PathList(); got != want {
 		t.Errorf("PathList = %q, want %q", got, want)
 	}

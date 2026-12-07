@@ -131,16 +131,11 @@ func Share(part, whole int) int {
 	return int(q)
 }
 
-// List names a few items and counts the rest, for a message that has to fit
-// on one line: "a.go, b.go, c.go and 4 more".
-func List(items []string, limit int) string {
-	return ListOf(items, limit, len(items))
-}
-
-// ListOf is List with the total stated apart from the items, for a caller that
-// holds only the names it will print and does not want to build the ones it
-// will not. The count is taken from total, so passing a shorter items is what
-// makes the rest appear.
+// ListOf names a few items and counts the rest, for a message that has to fit
+// on one line: "a.go, b.go, c.go and 4 more". The count is taken from total,
+// so passing a shorter items than total is what makes the rest appear: a
+// caller that holds only the names it will print does not build the ones it
+// will not.
 func ListOf(items []string, limit, total int) string {
 	switch {
 	case len(items) == 0:

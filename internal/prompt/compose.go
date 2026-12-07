@@ -222,13 +222,6 @@ func pathEntry(s string) string {
 // which has its own read cap.
 const AppendInstructionMax = 4 << 10
 
-// AppendInstructionOK reports whether an --append value fits the prompt it is
-// pasted into. Empty is fine: the flag was omitted. The bound is bytes, the
-// unit the argv cap and the token bill are measured in.
-func AppendInstructionOK(s string) bool {
-	return len(s) <= AppendInstructionMax
-}
-
 // PathsNamed is the subset of --paths entries the scope block names, in order,
 // dropping what pathEntry renders empty. What it drops, pathsNote counts in the
 // prompt, so the scope never reads narrower than the flag was without saying so.
