@@ -36,6 +36,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - A stacked layer recovered from an earlier process is now attributed to
   the agent the schedule drew for its review in the end-of-run summary,
   instead of an empty agent label.
+- `gauntlet runs --restore=` with an empty value is refused as a usage error
+  instead of listing runs. The schema document now declares `false` defaults
+  for the `--no-color`, `--help`, and `--version` boolean flags instead of
+  `null`.
 
 ## 1.50.0
 

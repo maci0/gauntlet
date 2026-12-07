@@ -17,8 +17,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/maci0/gauntlet/internal/sbom"
 )
@@ -31,6 +33,9 @@ const (
 )
 
 func main() {
+	// As in the CLI: ignore SIGPIPE so a closed stdout reports EPIPE here
+	// (exit 1, named on stderr) instead of dying 141 with nothing said.
+	signal.Ignore(syscall.SIGPIPE)
 	err := run(os.Args[1:])
 	var refused usageError
 	switch {

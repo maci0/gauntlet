@@ -334,6 +334,13 @@ func TestRestoreRejectsAPageOrAProjection(t *testing.T) {
 		t.Fatalf("--offset --restore: exit %d\n%s", code, errOut)
 	}
 	errorEnvelope(t, errOut)
+	// An empty --restore names no run: it must refuse rather than fall through
+	// to the listing, which is the opposite of what was asked for.
+	code, _, errOut = runBoth(t, []string{"runs", "--json", "--restore="})
+	if code != exitUsage || !strings.Contains(errOut, "--restore is empty") {
+		t.Fatalf("empty --restore: exit %d\n%s", code, errOut)
+	}
+	errorEnvelope(t, errOut)
 }
 
 // A run id that names nothing is not_found, and a restore of a run already in
@@ -657,6 +664,9 @@ func checkClispec(t *testing.T, raw []byte) {
 	}
 	assertDefault(t, doc["global_args"], "--json", false)
 	assertDefault(t, doc["global_args"], "--output", "auto")
+	assertDefault(t, doc["global_args"], "--no-color", false)
+	assertDefault(t, doc["global_args"], "--help", false)
+	assertDefault(t, doc["global_args"], "--version", false)
 
 	wantKinds := map[string]struct {
 		code      int

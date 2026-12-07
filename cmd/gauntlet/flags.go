@@ -700,6 +700,12 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		if o.command == "runs" && raw.restore.n > 1 {
 			return nil, errors.New("--restore given more than once: want one run id")
 		}
+		// An empty --restore is a named restore of nothing: cmdRunsAt dispatches
+		// on restoreRun != "", so --restore= would silently list instead of
+		// restoring, the opposite of what was asked for.
+		if o.command == "runs" && isFlagSet(fs, "restore") && o.restoreRun == "" {
+			return nil, errors.New("--restore is empty: want one run id")
+		}
 		// --restore replaces the listing, so a page or a field projection has
 		// nothing to apply to. Leaving them set would validate the names and
 		// then print the restore document as if the projection had happened.

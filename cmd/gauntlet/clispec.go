@@ -353,10 +353,10 @@ func buildSchema() schemaDoc {
 				Description: "Output format. auto keeps text on a terminal and when piped. Explicit json or --json selects JSON.",
 			},
 			{Name: "--json", Type: "boolean", Default: schemaValue{v: false, set: true}, Description: "Alias of --output json."},
-			{Name: "--no-color", Type: "boolean", Description: "Disable color. NO_COLOR does the same."},
+			{Name: "--no-color", Type: "boolean", Default: schemaValue{v: false, set: true}, Description: "Disable color. NO_COLOR does the same."},
 			{Name: "--log", Type: "path", Description: "Also write output to FILE."},
-			{Name: "--help", Short: "-h", Type: "boolean", Description: "Show help and exit."},
-			{Name: "--version", Short: "-V", Type: "boolean", Description: "Print the version and exit."},
+			{Name: "--help", Short: "-h", Type: "boolean", Default: schemaValue{v: false, set: true}, Description: "Show help and exit."},
+			{Name: "--version", Short: "-V", Type: "boolean", Default: schemaValue{v: false, set: true}, Description: "Print the version and exit."},
 		},
 		Commands: []schemaCommand{
 			reviewCommand(),
