@@ -22,6 +22,18 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.51.1
+
+### Changed
+
+- Updated Bubble Tea, Lip Gloss, and the Go system, terminal, and text
+  dependencies.
+
+### Fixed
+
+- Release builds and CI can run the minimum Git version test on runners
+  without the optional script, site, and screenshot tools installed.
+
 ## 1.51.0
 
 ### Added
