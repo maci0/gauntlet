@@ -1,0 +1,249 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package report
+
+import (
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/fuzzy"
+	"github.com/maci0/gauntlet/internal/humanize"
+	"github.com/maci0/gauntlet/internal/normalize"
+	"github.com/maci0/gauntlet/internal/runner"
+)
+
+// Totals is what every directory's stats add up to. Collecting it is
+// separate from printing it: the block below reads one struct, so a new figure
+// is one field here rather than another loop over results.
+type Totals struct {
+	counts      runner.Counts
+	loops       int
+	commitRuns  int
+	commitFails int
+	ins, del    int
+	tokens      int
+	thinking    int
+	agentTime   time.Duration
+	timed       int
+	haveLines   bool
+	pullRequest []runner.Result
+	byAgent     []runner.AgentSummary
+	failures    []runner.Result
+	// dropped is how many results a directory's per-result detail no longer
+	// holds, past the bound in runner.maxDetailResults. Every count above is
+	// exact regardless; only the row lists below are short by this much, and
+	// a Summary that quietly printed a short list would read as the whole run.
+	dropped int
+}
+
+// Dir is one directory's contribution to a run's totals. The composition root
+// builds these from its own run state; the summary reads a shape, not the
+// CLI's per-directory record, so it needs nothing from a run but what it
+// prints. A nil Stats is a directory that contributed no result, and is
+// counted as nothing rather than as a zero.
+type Dir struct {
+	Stats *runner.Stats
+	Loops int
+}
+
+func collectTotals(dirs []Dir) Totals {
+	var t Totals
+	merged := map[string]runner.AgentSummary{}
+	for _, d := range dirs {
+		if d.Stats == nil {
+			continue
+		}
+		t.counts.Add(d.Stats.Counts())
+		i, dl, tok, at, tm, hl := d.Stats.Totals()
+		t.ins, t.del, t.tokens = t.ins+i, t.del+dl, t.tokens+tok
+		t.agentTime += at
+		t.timed += tm
+		t.haveLines = t.haveLines || hl
+		t.loops += d.Loops
+		t.commitRuns += d.Stats.CommitRuns()
+		t.commitFails += d.Stats.CommitFails()
+		t.dropped += d.Stats.DetailDropped()
+		t.thinking += d.Stats.Thinking()
+		for _, r := range d.Stats.Results() {
+			if r.URL != "" {
+				t.pullRequest = append(t.pullRequest, r)
+			}
+		}
+		for _, a := range d.Stats.ByAgent() {
+			cur := merged[a.Label]
+			cur.Label = a.Label
+			cur.Counts.Add(a.Counts)
+			cur.Tokens += a.Tokens
+			cur.Thinking += a.Thinking
+			cur.Elapsed += a.Elapsed
+			merged[a.Label] = cur
+		}
+		t.failures = append(t.failures, d.Stats.Failures()...)
+	}
+	t.byAgent = make([]runner.AgentSummary, 0, len(merged))
+	for _, a := range merged {
+		t.byAgent = append(t.byAgent, a)
+	}
+	// A fixed order, not a map range: the same run must summarize the same way
+	// every time, whichever order the directories finished in. The failure
+	// list is sorted stably for the reason Stats.Failures is: a review that
+	// failed in two loops is two rows, and the loops have to stay in run
+	// order. Both keys are ordered by the same collation the lists they merged
+	// were, so the totals are printed in the order the per-directory rows were.
+	byName := fuzzy.Comparator()
+	slices.SortFunc(t.byAgent, func(a, b runner.AgentSummary) int {
+		return byName(a.Label, b.Label)
+	})
+	slices.SortStableFunc(t.failures, func(a, b runner.Result) int { return byName(a.Review, b.Review) })
+	return t
+}
+
+// Summary prints the end-of-run statistics block.
+func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
+	t := collectTotals(dirs)
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, pal.Bold("=== Review loop stopped ==="))
+
+	if len(dirs) > 1 {
+		fmt.Fprintf(out, "%s %d\n", pal.Blue("Directories:"), len(dirs))
+	}
+	fmt.Fprintf(out, "%s %d\n", pal.Blue("Completed loops:"), t.loops)
+	if len(t.pullRequest) > 0 {
+		// One field per line: branch names and URLs are reference detail, and
+		// cramming them onto one row makes none of the three readable.
+		fmt.Fprintln(out, pal.Bold("Pull requests"))
+		for _, pr := range t.pullRequest {
+			fmt.Fprintf(out, "  %s\n", pr.Review)
+			fmt.Fprintf(out, "    branch  %s\n", pr.Branch)
+			fmt.Fprintf(out, "    base    %s\n", pr.Base)
+			fmt.Fprintf(out, "    url     %s\n", pr.URL)
+		}
+	}
+	fmt.Fprintf(out, "%s %d\n", pal.Blue("Total reviews run:"), t.counts.Total())
+	fmt.Fprintf(out, "  Passed: %s\n", pal.Green(fmt.Sprint(t.counts.OK)))
+	fmt.Fprintf(out, "  Failed: %s\n", pal.Red(fmt.Sprint(t.counts.Fail+t.counts.Timeout)))
+	for _, row := range []struct {
+		label string
+		n     int
+	}{
+		{"  Skipped", t.counts.Skipped},
+		{"  Interrupted", t.counts.Interrupted},
+		{"  Merge conflicts", t.counts.Conflict},
+		{"  Unrecognized outcomes", t.counts.Other},
+	} {
+		if row.n > 0 {
+			fmt.Fprintf(out, "%s: %d\n", row.label, row.n)
+		}
+	}
+	if t.dropped > 0 {
+		// The counts above are exact; only the row lists (pull requests,
+		// failures) are short. Say so rather than let a truncated list read as
+		// the whole run.
+		fmt.Fprintf(out, "  %s\n", pal.Dim(fmt.Sprintf(
+			"note: the per-review detail list holds the most recent %d results; %d earlier ones are counted above but not listed",
+			runner.MaxDetailResults, t.dropped)))
+	}
+	fmt.Fprintf(out, "%s %s\n", pal.Blue("Total time:"), humanize.Duration(wall))
+	if t.timed > 0 {
+		fmt.Fprintf(out, "%s %s across %d reviews (avg %s)\n", pal.Blue("Agent time:"),
+			humanize.Duration(t.agentTime), t.timed,
+			humanize.Duration(t.agentTime/time.Duration(t.timed)))
+	}
+	if t.tokens > 0 {
+		rate := ""
+		if t.agentTime >= time.Second {
+			rate = fmt.Sprintf(", ~%.0f tok/s", float64(t.tokens)/t.agentTime.Seconds())
+		}
+		note := ""
+		if t.thinking > 0 {
+			// Only agents that disclose the split contribute here, so this is
+			// a floor on reasoning, not a measurement of every agent.
+			pct := humanize.Share(t.thinking, t.tokens)
+			note = fmt.Sprintf(", %s reasoning (%d%%)", humanize.Count(t.thinking), pct)
+		}
+		fmt.Fprintf(out, "%s %s reported%s%s\n", pal.Blue("Tokens:"),
+			humanize.Count(t.tokens), rate, note)
+	}
+	if t.haveLines {
+		fmt.Fprintf(out, "%s +%d -%d\n", pal.Blue("Lines changed:"), t.ins, t.del)
+	}
+	if t.commitRuns > 0 {
+		note := ""
+		if t.commitFails > 0 {
+			note = fmt.Sprintf(", %d failed (changes may be uncommitted)", t.commitFails)
+		}
+		fmt.Fprintf(out, "%s %d%s\n", pal.Blue("Commit steps:"), t.commitRuns, note)
+	}
+	if len(t.byAgent) > 1 {
+		fmt.Fprintln(out)
+		fmt.Fprintln(out, pal.Bold("Per-agent stats"))
+		for _, a := range t.byAgent {
+			rate := ""
+			if tps := a.TokensPerSec(); tps > 0 {
+				rate = fmt.Sprintf(", ~%.0f tok/s", tps)
+			}
+			var counts strings.Builder
+			for _, part := range []struct {
+				key string
+				n   int
+			}{
+				{"skipped", a.Counts.Skipped},
+				{"interrupted", a.Counts.Interrupted},
+				{"conflict", a.Counts.Conflict},
+				{"other", a.Counts.Other},
+			} {
+				if part.n > 0 {
+					counts.WriteString(fmt.Sprintf(" %s=%d", part.key, part.n))
+				}
+			}
+			// The reasoning share rides the same disclosure rule as the run
+			// total above: only agents that report a split contribute, so a
+			// zero here means undisclosed rather than unthinking.
+			reasoning := ""
+			if a.Thinking > 0 {
+				reasoning = fmt.Sprintf(", %s reasoning (%d%%)", humanize.Count(a.Thinking),
+					humanize.Share(a.Thinking, a.Tokens))
+			}
+			fmt.Fprintf(out, "  %s ok=%d fail=%d timeout=%d%s%s%s\n",
+				PadCells(a.Label, 20), a.Counts.OK, a.Counts.Fail, a.Counts.Timeout, counts.String(), rate, reasoning)
+		}
+	}
+	if len(t.failures) > 0 {
+		fmt.Fprintln(out)
+		fmt.Fprintln(out, pal.Bold("Failed reviews"))
+		for _, f := range t.failures {
+			fmt.Fprintf(out, "  - %s (%s): %s\n", f.Review, f.Agent.Label(), FailureDetail(f))
+		}
+	}
+}
+
+// FailureDetail is the one-line reason a review did not pass: what the agent
+// said when it said something, and the outcome's own vocabulary when it did
+// not. Every status that counts as a failure has a line here, so none prints
+// as an empty parenthesis.
+func FailureDetail(f runner.Result) string {
+	switch f.Status {
+	case runner.StatusTimeout:
+		return "timeout"
+	case runner.StatusConflict:
+		return "merge conflict, kept on " + f.Branch
+	case runner.StatusSkipped:
+		if f.Detail == "" {
+			return "skipped: never ran (unknown name or unreadable prompt)"
+		}
+		return "skipped: " + normalize.Sanitize(f.Detail)
+	case runner.StatusFail:
+		if f.Detail != "" {
+			return normalize.Sanitize(f.Detail)
+		}
+		if f.ExitCode >= 0 {
+			return fmt.Sprintf("exit %d", f.ExitCode)
+		}
+		return "launch failed"
+	}
+	return string(f.Status)
+}
