@@ -146,6 +146,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   operator had on PATH, and made `scripts/shots.sh` preflight the two font
   families it names with `fc-match` (and `make doctor` check `fc-match` and
   `npx`) instead of silently substituting a fallback at other widths.
+- `--usage-cmd` probes that write their percentage with non-ASCII digits
+  (`٨٥٫٥٪` in Arabic locales, Extended Arabic-Indic digits in Persian,
+  Devanagari digits in Hindi) are read as the numbers they are, instead of
+  failing to parse and leaving the run with no usage limit. `gauntlet resume`
+  likewise names the first busy directory in collation order, matching the
+  listing beside it, rather than in byte order.
 
 ## 1.50.0
 

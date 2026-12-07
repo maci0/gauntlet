@@ -153,7 +153,15 @@ func busyDir(cp checkpoint) (string, error) {
 	for dir := range cp.Handoff.Dirs {
 		dirs = append(dirs, dir)
 	}
-	slices.Sort(dirs)
+	// Collation, not byte order, for the same reason summarizeCheckpoint
+	// sorts its listing that way: the directory this names is printed to
+	// the operator, and a checkout called "Ökonto" has to be the one the
+	// collated listing leads with rather than the one byte order reaches
+	// last. The traversal order is otherwise invisible — every directory
+	// is tried until one blocks — but which busy directory gets named
+	// when two block is this order's first, and it has to agree with the
+	// listing beside it.
+	fuzzy.Sort(dirs)
 	for _, dir := range dirs {
 		lock, err := runner.Acquire(runner.LockPath(dir))
 		if errors.Is(err, runner.ErrLocked) {

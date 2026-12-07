@@ -101,6 +101,17 @@ func TestParseUsagePercent(t *testing.T) {
 		{in: "85,5\u202f%", want: 85.5}, // fr_FR: narrow no-break space
 		{in: "85,5\u00a0%", want: 85.5}, // de_DE: no-break space
 		{in: "100,0", want: 100},
+		// Locales that do not write ASCII digits at all: ar_EG writes
+		// Arabic-Indic digits with U+066B as the decimal separator and
+		// U+066A for percent, fa writes Extended Arabic-Indic digits,
+		// and hi_IN writes Devanagari digits. Refusing those left a run
+		// on such a host with no limit at all, as with de_DE above.
+		{in: "٨٥٫٥", want: 85.5},
+		{in: "٨٥٫٥٪", want: 85.5},
+		{in: "٨٥٪", want: 85},
+		{in: "۸۵٫۵", want: 85.5},
+		{in: "८५.५", want: 85.5},
+		{in: "٨٥", want: 85},
 		// A single mark followed by three digits is read as a decimal
 		// separator, so a de_DE "1.500" is 1.5% rather than 1500%. Both
 		// readings are figures no run acts on differently, and the narrow one

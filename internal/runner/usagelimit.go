@@ -131,8 +131,11 @@ func parseUsagePercent(s string) (float64, error) {
 	}
 	// The percent sign is written after a space in half the locales, and
 	// fr_FR writes a narrow no-break space there, which TrimSpace (ASCII
-	// spaces only) does not drop.
-	field = strings.TrimSpace(strings.TrimSuffix(strings.TrimRightFunc(field, unicode.IsSpace), "%"))
+	// spaces only) does not drop. Arabic locales write it as U+066A
+	// ARABIC PERCENT SIGN instead, so both spellings come off.
+	field = strings.TrimSpace(strings.TrimRightFunc(field, unicode.IsSpace))
+	field = strings.TrimSpace(strings.TrimSuffix(field, "%"))
+	field = strings.TrimSpace(strings.TrimSuffix(field, "٪"))
 	if field == "" {
 		return 0, errors.New("probe printed no percentage")
 	}
@@ -159,22 +162,26 @@ func parseUsagePercent(s string) (float64, error) {
 // the operator's own command and runs with the ambient environment, so its
 // answer carries the host's number formatting, not the C one: de_DE and fr_FR
 // write the decimal point as a comma and group with a period or a no-break
-// space ("85,5", "1.234,5", "1 234,5"). strconv.ParseFloat reads the C form
-// only and refuses all three, so on such a host every probe failed to parse,
-// the limit was reported as ignored, and the run went on to spend the very
-// window --usage-limit exists to stop.
+// space ("85,5", "1.234,5", "1 234,5"), ar_EG writes Arabic-Indic digits with
+// U+066B as the decimal separator ("٨٥٫٥"), and hi_IN writes Devanagari
+// digits ("८५.५"). strconv.ParseFloat reads the C form only and refuses all
+// of these, so on such a host every probe failed to parse, the limit was
+// reported as ignored, and the run went on to spend the very window
+// --usage-limit exists to stop.
 //
-// Only the separators are rewritten, and only for a field that is a single
-// decimal number in one of those forms: the digits either side of the decimal
-// separator are read, and every other mark has to sit between three-digit
-// groups. "1,2,3" and "1,23" are therefore left to ParseFloat and fail as they
-// did before, so a probe's error message cannot become a figure, and a field
-// already in the C form parses to the value it always did.
+// Only the separators and digit glyphs are rewritten, and only for a field
+// that is a single decimal number in one of those forms: the digits either
+// side of the decimal separator are read, and every other mark has to sit
+// between three-digit groups. "1,2,3" and "1,23" are therefore left to
+// ParseFloat and fail as they did before, so a probe's error message cannot
+// become a figure, and a field already in the C form parses to the value it
+// always did.
 func parseLocaleFloat(field string) (float64, error) {
 	body, sign, exponent, ok := localeNumberParts(field)
 	if !ok {
 		return strconv.ParseFloat(field, 64)
 	}
+	body = asciiDigits(body)
 	// Whichever of the marks comes last is the decimal one: "1.234,5" is one
 	// and a bit, "1,234.5" is a thousand and a bit. With only one present it
 	// is the decimal separator in every locale that writes one, so "85,5" and
@@ -217,7 +224,9 @@ func splitDecimal(body string) (whole, frac string, found bool) {
 
 // grouped reports whether every mark in s sits between three-digit groups,
 // which is how a locale writes them: "1,234,567" and "1 234 567" are numbers,
-// "1,23" is text that happens to contain a comma.
+// "1,23" is text that happens to contain a comma. Digits may be in any
+// locale's Nd set here in principle; parseLocaleFloat rewrites body to ASCII
+// first (see asciiDigits), so the check itself stays byte-simple.
 func grouped(s string) bool {
 	for {
 		i := strings.IndexFunc(s, isGroupMark)
@@ -244,6 +253,39 @@ func allDigits(s string) bool {
 	return true
 }
 
+// asciiDigits rewrites every non-ASCII Unicode Nd digit in body to its
+// ASCII value, so "٨٥" (Arabic-Indic), "۸۵" (Extended Arabic-Indic,
+// used by fa), and "८५" (Devanagari) all read as "85" for ParseFloat.
+// ASCII digits pass through as the same bytes, so the C form is untouched.
+// localeNumberParts has already admitted only Nd runes and group marks,
+// so what reaches here is a digit or a separator; anything else is left
+// standing for ParseFloat to refuse.
+func asciiDigits(body string) string {
+	var b strings.Builder
+	b.Grow(len(body))
+	for _, r := range body {
+		if unicode.IsDigit(r) && r >= 0x80 {
+			b.WriteByte(byte('0' + digitOffset(r)))
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// digitOffset is r's offset from its block's zero. Unicode Nd digits come
+// in runs of ten in codepoint order (Arabic-Indic U+0660-U+0669, Extended
+// Arabic-Indic U+06F0-U+06F9, Devanagari U+0966-U+096F, fullwidth
+// U+FF10-U+FF19), so walking down while the rune below is still Nd lands on
+// the zero.
+func digitOffset(r rune) int {
+	zero := r
+	for unicode.IsDigit(zero - 1) {
+		zero--
+	}
+	return int(r - zero)
+}
+
 // localeNumberParts splits a signed decimal number whose digits may be grouped
 // with ".", "," or a no-break space into its sign, digit body, and exponent.
 // false means field is not such a number and the caller must not touch it.
@@ -266,7 +308,7 @@ func localeNumberParts(field string) (body, sign, exponent string, ok bool) {
 		return "", "", "", false
 	}
 	for _, r := range field {
-		if !(r >= '0' && r <= '9') && !isGroupMark(r) {
+		if !unicode.IsDigit(r) && !isGroupMark(r) {
 			return "", "", "", false
 		}
 	}
@@ -287,7 +329,8 @@ func stripGrouping(s string) string {
 // isGroupMark reports whether r is a mark a locale puts between digit groups
 // or between the whole and the fraction: ".", ",", and the no-break space fr
 // and ru group with, the narrow no-break space that separates "85" from "%" in
-// "85 %", and the thin space a few locales use.
+// "85 %", the thin space a few locales use, and U+066B ARABIC DECIMAL
+// SEPARATOR ("٨٥٫٥") with U+066C ARABIC THOUSANDS SEPARATOR beside it.
 func isGroupMark(r rune) bool {
-	return r == '.' || r == ',' || r == ' ' || r == 0x00a0 || r == 0x202f || r == 0x2009
+	return r == '.' || r == ',' || r == ' ' || r == 0x00a0 || r == 0x202f || r == 0x2009 || r == 0x066b || r == 0x066c
 }

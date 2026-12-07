@@ -322,7 +322,7 @@ boundary and deliberately not ranked among these rows.
   root can already plant a handoff or `agents.json`, so it adds no new writer;
   it does make the planted argv run on an explicit `resume` rather than only
   inside a reload. A resume refuses a directory whose lock is held
-  (`busyDir`, `checkpoint.go:139-168`), so it cannot put a second set of agents
+  (`busyDir`, `checkpoint.go:139-177`), so it cannot put a second set of agents
   in a tree a live run owns. The file lives until the run ends on its own.
   Optional `--log` crosses into a separate operator-selected output path, not
   necessarily that state directory (`openLogFile`, `cmd/gauntlet/main.go:944-979`), validated to
