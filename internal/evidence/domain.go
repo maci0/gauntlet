@@ -15,11 +15,55 @@ import (
 // lexical pass masks comments and quoted text before recognizing identifiers;
 // it is a hint of domain behavior, not a parser or proof of an invariant.
 var domainNonCode = regexp.MustCompile("(?s)/\\*.*?(?:\\*/|$)|//[^\\n]*|#[^\\n]*|\"\"\".*?(?:\"\"\"|$)|'''.*?(?:'''|$)|\"(?:\\\\.|[^\"\\\\])*(?:\"|$)|'(?:\\\\.|[^'\\\\])*(?:'|$)|`[^`]*(?:`|$)")
-var domainIdentifier = regexp.MustCompile(`[A-Za-z_$][A-Za-z_0-9$]*`)
 var domainPath = regexp.MustCompile(`(?:^|/)(?:domain|domains|aggregates?|value[_-]?objects?|bounded[_-]?contexts?)(?:/|$)`)
 var tacticalPath = regexp.MustCompile(`(?:^|[/._-])(?:aggregates?|value[_-]?objects?|domain[_-]?events?|bounded[_-]?contexts?)(?:[/._-]|$)`)
 var aggregateAnnotation = regexp.MustCompile(`@(?:[A-Za-z_][A-Za-z_0-9]*\.)*[Aa]ggregate\b`)
 var domainArrow = regexp.MustCompile(`^=\s*(?:async\s+)?(?:\([^{};\n]*\)|[A-Za-z_$][A-Za-z_0-9$]*)\s*=>`)
+
+var (
+	domainTacticalSuffixes = [][]byte{
+		[]byte("aggregateroot"), []byte("valueobject"), []byte("domainevent"), []byte("domainservice"),
+		[]byte("boundedcontext"), []byte("businessrule"), []byte("domainexception"), []byte("businessrulevalidationexception"),
+	}
+	domainBusinessSuffixes = [][]byte{
+		[]byte("order"), []byte("invoice"), []byte("account"), []byte("reservation"), []byte("booking"),
+		[]byte("inventory"), []byte("balance"), []byte("subscription"), []byte("payment"), []byte("entitlement"),
+		[]byte("auction"), []byte("approval"), []byte("waiver"), []byte("quota"), []byte("budget"),
+		[]byte("license"), []byte("contract"), []byte("wallet"), []byte("money"), []byte("price"), []byte("quantity"), []byte("currency"),
+	}
+	domainValueNames        = [][]byte{[]byte("money"), []byte("price"), []byte("quantity"), []byte("currency")}
+	domainOperationPrefixes = [][]byte{
+		[]byte("approve"), []byte("reject"), []byte("cancel"), []byte("reserve"), []byte("withdraw"),
+		[]byte("deposit"), []byte("debit"), []byte("credit"), []byte("refund"), []byte("redeem"),
+		[]byte("fulfill"), []byte("checkout"), []byte("placeorder"), []byte("place_order"), []byte("transfer"),
+		[]byte("bid"), []byte("settle"), []byte("charge"), []byte("consume"), []byte("renew"), []byte("grant"), []byte("revoke"),
+	}
+	domainGuardPrefixes = [][]byte{[]byte("validate"), []byte("ensure"), []byte("checkinvariant")}
+)
+
+var (
+	domainAggregateSuffix = []byte("aggregate")
+	domainNewPrefix       = []byte("new")
+	domainErrPrefix       = []byte("Err")
+	domainStateName       = []byte("state")
+	domainStatusName      = []byte("status")
+	domainRaiseName       = []byte("raise")
+	domainThrowName       = []byte("throw")
+	domainAssertName      = []byte("assert")
+	domainGuardKeywords   = [][]byte{[]byte("if"), []byte("switch"), []byte("match"), []byte("raise"), []byte("throw"), []byte("assert"), []byte("guard")}
+	domainModelKeywords   = [][]byte{[]byte("class"), []byte("interface"), []byte("struct"), []byte("type"), []byte("record"), []byte("enum"), []byte("impl"), []byte("def"), []byte("func"), []byte("fn"), []byte("fun"), []byte("function")}
+)
+
+// isDomainIdentStart/Byte are the identifier alphabet
+// ([A-Za-z_$] then [A-Za-z_0-9$]*); scanning inline avoids FindAllIndex's
+// per-match allocation for what is a trivial byte class.
+func isDomainIdentStart(c byte) bool {
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_' || c == '$'
+}
+
+func isDomainIdentByte(c byte) bool {
+	return isDomainIdentStart(c) || c >= '0' && c <= '9'
+}
 
 // domainSignals supplements the import and API markers with model semantics.
 // Generic entity/repository/service names need a domain boundary and guarded
@@ -40,50 +84,81 @@ func domainSignals(s *signals, rel string, head []byte) {
 		}
 	}
 	code := domainNonCode.ReplaceAll(head, []byte(" "))
-	ids := domainIdentifier.FindAllIndex(code, -1)
 	tactical := aggregateAnnotation.Match(code)
 	var aggregate, business, operation, constructor, guarded, invariant, state, rejection, model bool
-	for _, id := range ids {
-		raw := string(code[id[0]:id[1]])
-		lower := strings.ToLower(raw)
-		name := strings.ReplaceAll(lower, "_", "")
-		for _, suffix := range []string{"aggregateroot", "valueobject", "domainevent", "domainservice", "boundedcontext", "businessrule", "domainexception", "businessrulevalidationexception"} {
-			if strings.HasSuffix(name, suffix) {
+	// lowerBuf/nameBuf reused per identifier: the old code allocated
+	// string(raw), ToLower, and ReplaceAll per identifier (~1.5k allocs per
+	// 4KiB head). Identifiers match [A-Za-z_$][A-Za-z_0-9$]*, so ASCII
+	// folding is exactly strings.ToLower here and bytes.HasSuffix on the
+	// scratch equals the string checks. Suffix/prefix tables are
+	// package-level so ranging them allocates nothing.
+	var nameBuf, lowerBuf []byte
+	for start := 0; start < len(code); {
+		if !isDomainIdentStart(code[start]) {
+			start++
+			continue
+		}
+		end := start + 1
+		for end < len(code) && isDomainIdentByte(code[end]) {
+			end++
+		}
+		id := [2]int{start, end}
+		start = end
+		rawBytes := code[id[0]:id[1]]
+		lowerBuf = append(lowerBuf[:0], rawBytes...)
+		for i, c := range lowerBuf {
+			if 'A' <= c && c <= 'Z' {
+				lowerBuf[i] = c + ('a' - 'A')
+			}
+		}
+		nameBuf = nameBuf[:0]
+		for _, c := range lowerBuf {
+			if c != '_' {
+				nameBuf = append(nameBuf, c)
+			}
+		}
+		name, lower := nameBuf, lowerBuf
+		for _, suffix := range domainTacticalSuffixes {
+			if bytes.HasSuffix(name, suffix) {
 				tactical = true
 			}
 		}
-		aggregate = aggregate || strings.HasSuffix(name, "aggregate") && raw[0] >= 'A' && raw[0] <= 'Z'
-		for _, suffix := range []string{"order", "invoice", "account", "reservation", "booking", "inventory", "balance", "subscription", "payment", "entitlement", "auction", "approval", "waiver", "quota", "budget", "license", "contract", "wallet", "money", "price", "quantity", "currency"} {
-			if strings.HasSuffix(name, suffix) {
+		aggregate = aggregate || bytes.HasSuffix(name, domainAggregateSuffix) && rawBytes[0] >= 'A' && rawBytes[0] <= 'Z'
+		for _, suffix := range domainBusinessSuffixes {
+			if bytes.HasSuffix(name, suffix) {
 				business = true
 			}
 		}
 		rest := bytes.TrimSpace(code[id[1]:])
 		callable := len(rest) > 0 && (rest[0] == '(' || rest[0] == '=' && domainArrow.Match(rest))
-		for _, value := range []string{"money", "price", "quantity", "currency"} {
-			if callable && (name == value || strings.HasSuffix(name, value) && strings.HasPrefix(lower, "new")) {
+		for _, value := range domainValueNames {
+			if callable && (bytes.Equal(name, value) || bytes.HasSuffix(name, value) && bytes.HasPrefix(lower, domainNewPrefix)) {
 				constructor = true
 			}
 		}
-		for _, prefix := range []string{"approve", "reject", "cancel", "reserve", "withdraw", "deposit", "debit", "credit", "refund", "redeem", "fulfill", "checkout", "placeorder", "place_order", "transfer", "bid", "settle", "charge", "consume", "renew", "grant", "revoke"} {
-			if callable && strings.HasPrefix(lower, prefix) && (len(raw) == len(prefix) || raw[len(prefix)] == '_' || raw[len(prefix)] >= 'A' && raw[len(prefix)] <= 'Z') {
+		for _, prefix := range domainOperationPrefixes {
+			if callable && bytes.HasPrefix(lower, prefix) && (len(rawBytes) == len(prefix) || rawBytes[len(prefix)] == '_' || rawBytes[len(prefix)] >= 'A' && rawBytes[len(prefix)] <= 'Z') {
 				operation = true
 			}
 		}
-		for _, prefix := range []string{"validate", "ensure", "checkinvariant"} {
-			if callable && strings.HasPrefix(name, prefix) {
+		for _, prefix := range domainGuardPrefixes {
+			if callable && bytes.HasPrefix(name, prefix) {
 				guarded = true
 				invariant = true
 			}
 		}
-		switch name {
-		case "if", "switch", "match", "raise", "throw", "assert", "guard":
-			guarded = true
-		case "class", "interface", "struct", "type", "record", "enum", "impl", "def", "func", "fn", "fun", "function":
-			model = true
+		for _, kw := range domainGuardKeywords {
+			if bytes.Equal(name, kw) {
+				guarded = true
+			}
 		}
-		state = state || name == "state" || name == "status"
-		rejection = rejection || name == "raise" || name == "throw" || name == "assert" || strings.HasPrefix(raw, "Err")
+		for _, kw := range domainModelKeywords {
+			if bytes.Equal(name, kw) {
+				model = true
+			}
+		}
+		state = state || bytes.Equal(name, domainStateName) || bytes.Equal(name, domainStatusName)
+		rejection = rejection || bytes.Equal(name, domainRaiseName) || bytes.Equal(name, domainThrowName) || bytes.Equal(name, domainAssertName) || bytes.HasPrefix(rawBytes, domainErrPrefix)
 	}
 	lowerPath := foldKey(filepath.ToSlash(rel))
 	if model && (tactical || tacticalPath.MatchString(lowerPath) || aggregate && (business || domainPath.MatchString(lowerPath))) {

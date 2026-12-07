@@ -203,6 +203,32 @@ const secretValueMin = 8
 // pattern here matches, so redaction is idempotent.
 const Redacted = "[redacted]"
 
+// mayCarrySecret is a cheap prefilter for RedactSecrets: every pattern it
+// runs carries one of these trigrams (case-insensitively) - a credential
+// word core (key->key/sec/tok/pas/cre/aut/api aki), a fixed token-prefix
+// head (sk-, ghp_/gho_/ghu_/ghs_/ghr_, github_pat_, glpat-, xox),
+// or "://" for userinfo. A line with none cannot match any pattern, so the
+// five regexes (measured ~9us and 15 allocs per line on the per-line output
+// sink) are skipped for most agent output. Overmatching only costs the
+// regex pass; the switch mirrors normalize.maybeError.
+func mayCarrySecret(s string) bool {
+	if strings.Contains(s, "://") {
+		return true
+	}
+	for i := 0; i+3 <= len(s); i++ {
+		switch [3]byte{s[i] | 32, s[i+1] | 32, s[i+2] | 32} {
+		case [3]byte{'k', 'e', 'y'}, [3]byte{'s', 'e', 'c'}, [3]byte{'t', 'o', 'k'},
+			[3]byte{'p', 'a', 's'}, [3]byte{'c', 'r', 'e'}, [3]byte{'a', 'u', 't'},
+			[3]byte{'a', 'p', 'i'}, [3]byte{'a', 'k', 'i'},
+			[3]byte{'s', 'k', '-'}, [3]byte{'g', 'h', 'p'}, [3]byte{'g', 'h', 'o'},
+			[3]byte{'g', 'h', 'u'}, [3]byte{'g', 'h', 's'}, [3]byte{'g', 'h', 'r'},
+			[3]byte{'g', 'i', 't'}, [3]byte{'g', 'l', 'p'}, [3]byte{'x', 'o', 'x'}:
+			return true
+		}
+	}
+	return false
+}
+
 // RedactSecrets replaces credentials in s: a value assigned to a name that says
 // it is one, the value after a flag that names a credential, the value of an
 // Authorization header, a token recognized by the fixed prefix its issuer
@@ -216,6 +242,9 @@ const Redacted = "[redacted]"
 // operator. RedactUserinfo covers the one shape git prints, and cannot see
 // this one.
 func RedactSecrets(s string) string {
+	if !mayCarrySecret(s) {
+		return s
+	}
 	// A URL carrying a password is a credential whoever wrote the line, and the
 	// text reaching this function is not always the single line FirstLine has
 	// already cleaned: a persisted argv is one argument, not one line. The
