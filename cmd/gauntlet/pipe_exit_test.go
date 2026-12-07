@@ -6,8 +6,6 @@ package main
 import (
 	"encoding/json"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -32,15 +30,7 @@ func TestRunsJSONEnvelopeNamesTheWriteFailureNotTheShortfall(t *testing.T) {
 	if err := j.Close(journal.Summary{Start: at, End: at.Add(time.Minute), Dirs: []string{"/tmp/proj"}}); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(home, "runs", "2026-01-02", id+".jsonl")
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(`{"ev":"loop_start"`); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
+	cutJournalTail(t, id)
 
 	resetExit()
 	exitState.json = true

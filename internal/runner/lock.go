@@ -106,19 +106,13 @@ func Acquire(path string) (*Lock, error) {
 	key := gitx.RealPath(path)
 	if hold(key) {
 		defer syscall.Close(fd)
-		if note := readNote(fd); note != "" {
-			return nil, fmt.Errorf("%w: %s (lock: %s)", ErrLocked, note, path)
-		}
-		return nil, fmt.Errorf("%w (lock: %s)", ErrLocked, path)
+		return nil, lockedErr(fd, path)
 	}
 	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		defer syscall.Close(fd)
 		unhold(key)
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			if note := readNote(fd); note != "" {
-				return nil, fmt.Errorf("%w: %s (lock: %s)", ErrLocked, note, path)
-			}
-			return nil, fmt.Errorf("%w (lock: %s)", ErrLocked, path)
+			return nil, lockedErr(fd, path)
 		}
 		return nil, err
 	}
@@ -157,6 +151,15 @@ func (l *Lock) Note(text string) {
 	}
 	// A shorter note must not leave the tail of a longer one behind it.
 	_ = syscall.Ftruncate(l.fd, int64(len(line)))
+}
+
+// lockedErr builds the refusal for a directory another gauntlet holds,
+// naming the holder's note when there is one to read.
+func lockedErr(fd int, path string) error {
+	if note := readNote(fd); note != "" {
+		return fmt.Errorf("%w: %s (lock: %s)", ErrLocked, note, path)
+	}
+	return fmt.Errorf("%w (lock: %s)", ErrLocked, path)
 }
 
 // readNote returns the holder's note, or "" when there is none to read. The

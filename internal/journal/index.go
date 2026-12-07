@@ -832,16 +832,6 @@ func walkJournals(visit func(namedJournal) bool) error {
 // listing, the keep window, and Inspect all count it once instead of spending
 // a slot on a duplicate and printing the same run twice.
 func allJournals() ([]namedJournal, error) {
-	root := runsDir()
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var out []namedJournal
-	var unread []error
 	// runs/ itself, then each shard under it: a journal filed at the top of
 	// the tree, which a hand-named run id produces, is read once here rather
 	// than once per entry.
@@ -851,26 +841,17 @@ func allJournals() ([]namedJournal, error) {
 	// runs, and losing the whole listing over one bad entry is a worse answer
 	// than a listing that says which entry it missed. So the error travels
 	// back with the batch instead of replacing it.
-	top, err := journalsInDir(root)
-	if err != nil {
-		unread = append(unread, err)
-	}
-	out = top
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		batch, err := journalsInDir(filepath.Join(root, e.Name()))
-		if err != nil {
-			unread = append(unread, err)
-		}
-		out = append(out, batch...)
-	}
-	// os.ReadDir is sorted by name and the sort below is stable, so copies of
-	// one id that the preference cannot separate keep the order they were
-	// read in and the choice is the same on every machine. Keys are computed
-	// once per journal (see runIDKey): the comparator otherwise revalidates
-	// every stamp and reparses every pid on each of the O(n log n) compares.
+	out, err := walkShards(runsDir(), journalsInDir)
+	return sortNewestFirst(out), err
+}
+
+// sortNewestFirst orders journals newest first by run id, one entry per id.
+// os.ReadDir is sorted by name and the sort is stable, so copies of one id
+// that the preference cannot separate keep the order they were read in and
+// the choice is the same on every machine. Keys are computed once per
+// journal (see runIDKey): the comparator otherwise revalidates every stamp
+// and reparses every pid on each of the O(n log n) compares.
+func sortNewestFirst(out []namedJournal) []namedJournal {
 	keys := make([]runIDKey, len(out))
 	prefs := make([]int, len(out))
 	for i, j := range out {
@@ -891,18 +872,49 @@ func allJournals() ([]namedJournal, error) {
 	for i, k := range idx {
 		sorted[i] = out[k]
 	}
-	out = sorted
-	deduped := out[:0]
-	for i, j := range out {
-		if i > 0 && j.id == out[i-1].id {
+	deduped := sorted[:0]
+	for i, j := range sorted {
+		if i > 0 && j.id == sorted[i-1].id {
 			continue
 		}
 		deduped = append(deduped, j)
 	}
-	if len(unread) > 0 {
-		return deduped, errors.Join(unread...)
+	return deduped
+}
+
+// walkShards reads root itself, then each shard under it, in ReadDir order.
+// A journal filed at the top of the tree is read once here rather than
+// once per entry. readDir's errors are collected beside its batch: a shard
+// the walk could not read is not a reason to throw the rest of the tree
+// away, so the error travels back instead of replacing the batch.
+func walkShards(root string, readDir func(string) ([]namedJournal, error)) ([]namedJournal, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
-	return deduped, nil
+	var unread []error
+	top, err := readDir(root)
+	if err != nil {
+		unread = append(unread, err)
+	}
+	out := top
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		batch, err := readDir(filepath.Join(root, e.Name()))
+		if err != nil {
+			unread = append(unread, err)
+		}
+		out = append(out, batch...)
+	}
+	if len(unread) > 0 {
+		return out, errors.Join(unread...)
+	}
+	return out, nil
 }
 
 // journalPreference ranks the copies of one run id: the one in the shard its
@@ -917,9 +929,11 @@ func journalPreference(id, path string) int {
 }
 
 // journalsInDir returns one shard's journals, in the order the directory
-// listed them. It does not sort: allJournals, the only caller, orders the whole
-// tree by run id straight after, and runIDOrder is expensive enough to be worth
-// not spending twice on the same pair. A read error is the caller's to report: a
+// listed them. It does not sort: its callers order the whole tree by run id
+// straight after, and runIDOrder is expensive enough to be worth not spending
+// twice on the same pair. Only a name ValidRunID accepts counts: an
+// unvalidated stem in pruned/ would take a keep slot trimQuarantine unlinks
+// by, and push a real quarantined run out. A read error is the caller's to report: a
 // shard that cannot be listed is a finding, and a walk that swallowed it would
 // report a tree that is merely short.
 func journalsInDir(dir string) ([]namedJournal, error) {
@@ -1125,37 +1139,7 @@ func commitIndex(write func(io.Writer) error) error {
 	if err := homeForWrite(); err != nil {
 		return err
 	}
-	tmp, err := gauntlethome.NewTempFile(Home(), ".index.jsonl-", nil)
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer func() {
-		tmp.Close()
-		os.Remove(name)
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		return err
-	}
-	w := bufio.NewWriterSize(tmp, indexBufBytes)
-	if err := write(w); err != nil {
-		return err
-	}
-	if err := w.Flush(); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(name, indexPath()); err != nil {
-		return err
-	}
-	// The temp file is synced before the rename, which makes its contents
-	// durable; the rename itself is not, until the directory holding it is.
-	return gauntlethome.SyncDir(Home())
+	return gauntlethome.WriteStreamAtomic(Home(), ".index.jsonl-", indexPath(), 0o600, write)
 }
 
 // indexEvent is the subset of a journal line summarizeFile reads. History

@@ -402,16 +402,7 @@ func TestDoctorReportsAJournalCutMidLine(t *testing.T) {
 	at := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
 
 	id := closedRun(t, at)
-	// The tail a copy taken with the run still writing leaves behind.
-	f, err := os.OpenFile(filepath.Join(journal.Home(), "runs", "2026-01-02", id+".jsonl"),
-		os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(`{"ev":"loop_start","loop":2`); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
+	cutJournalTail(t, id)
 
 	var buf strings.Builder
 	doctor(&buf, report.Palette{}, nil, 80)
@@ -593,4 +584,20 @@ func closedRun(t *testing.T, at time.Time) string {
 		t.Fatal(err)
 	}
 	return id
+}
+
+// cutJournalTail appends the partial line a copy taken with the run still
+// writing leaves behind: every run-history case that cuts a journal starts
+// from the same fragment.
+func cutJournalTail(t *testing.T, id string) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Join(journal.Home(), "runs", "2026-01-02", id+".jsonl"),
+		os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"ev":"loop_start","loop":2`); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
 }

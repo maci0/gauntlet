@@ -1163,15 +1163,7 @@ func TestRunsJSONCountsARestoredTreeWithoutItsIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cut := filepath.Join(shard, entry[0].Name())
-	f, err := os.OpenFile(cut, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(`{"ev":"loop_start","loop":2`); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
+	cutJournalTail(t, strings.TrimSuffix(entry[0].Name(), ".jsonl"))
 
 	// The archive job copied the tree with a run still writing, so the copy is
 	// short. The run still lists and its row still agrees; the count is the
@@ -1211,15 +1203,7 @@ func TestRunsTableReportsAJournalCutMidLine(t *testing.T) {
 	}
 
 	// An archive job copied the tree with a run still writing it.
-	path := filepath.Join(home, "runs", "2026-01-02", id+".jsonl")
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(`{"ev":"loop_start","loop":2`); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
+	cutJournalTail(t, id)
 
 	var buf bytes.Buffer
 	code, _ := captureStderrFor(t, func() int {
@@ -1254,15 +1238,7 @@ func TestRunsJSONFailsOnACutJournal(t *testing.T) {
 	if err := j.Close(journal.Summary{Start: at, End: at.Add(time.Minute), Dirs: []string{"/tmp/proj"}}); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(home, "runs", "2026-01-02", id+".jsonl")
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(`{"ev":"loop_start"`); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
+	cutJournalTail(t, id)
 
 	code, got := captureFD(t, &os.Stdout, func() int {
 		return run([]string{"runs", "--json"})

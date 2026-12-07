@@ -8,8 +8,10 @@
 package gauntlethome
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -303,11 +305,21 @@ func SyncDir(dir string) error {
 // never finished; the age keeps a concurrent writer's in-flight file safe.
 const StaleTempAge = 24 * time.Hour
 
-// WriteFileAtomic writes data to a temp file in dir named by prefix, syncs
-// it, and renames it over path. The temp file is removed if anything fails
-// and the rename never happens, so a reader sees either the previous file or
-// the whole new one, never a truncated one.
+// WriteFileAtomic writes data to path atomically: see WriteStreamAtomic.
 func WriteFileAtomic(dir, prefix, path string, data []byte) error {
+	return WriteStreamAtomic(dir, prefix, path, 0, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// WriteStreamAtomic writes what write emits to a temp file in dir named by
+// prefix, syncs it, and renames it over path, then syncs dir so the rename
+// itself is durable. The temp file is removed if anything fails and the
+// rename never happens, so a reader sees either the previous file or the
+// whole new one, never a truncated one. A non-zero perm is applied to the
+// temp file before the rename; zero keeps the mode CreateTemp chose.
+func WriteStreamAtomic(dir, prefix, path string, perm os.FileMode, write func(io.Writer) error) error {
 	tmp, err := NewTempFile(dir, prefix, nil)
 	if err != nil {
 		return err
@@ -317,7 +329,16 @@ func WriteFileAtomic(dir, prefix, path string, data []byte) error {
 		tmp.Close()
 		os.Remove(name) // no-op once the rename succeeded
 	}()
-	if _, err := tmp.Write(data); err != nil {
+	if perm != 0 {
+		if err := tmp.Chmod(perm); err != nil {
+			return err
+		}
+	}
+	w := bufio.NewWriter(tmp)
+	if err := write(w); err != nil {
+		return err
+	}
+	if err := w.Flush(); err != nil {
 		return err
 	}
 	if err := tmp.Sync(); err != nil {
@@ -326,7 +347,10 @@ func WriteFileAtomic(dir, prefix, path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(name, path)
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	return SyncDir(dir)
 }
 
 // NewTempFile creates a temp file in dir whose name starts with prefix, after

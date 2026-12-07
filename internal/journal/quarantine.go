@@ -21,7 +21,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
@@ -136,12 +135,6 @@ func Pruned(runID string) bool {
 	return err == nil
 }
 
-// quarantined is one journal waiting in pruned/.
-type quarantined struct {
-	id   string
-	path string
-}
-
 // listQuarantined walks pruned/ newest first, by the same run id ordering and
 // the same one-entry-per-id rule listJournals uses, so a restore names runs in
 // the order they happened.
@@ -152,99 +145,25 @@ type quarantined struct {
 // it there past every keep, which is the unbounded history Prune exists to
 // stop, and would tell a user after a prune that a run they can still restore
 // is not quarantined.
-func listQuarantined() ([]quarantined, error) {
-	root := prunedDir()
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var out []quarantined
-	// pruned/ itself, then each shard under it, so a journal filed at the top
-	// is read once rather than once per entry.
-	top, err := quarantinedInDir(root)
-	if err != nil {
-		return nil, err
-	}
-	out = top
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		batch, err := quarantinedInDir(filepath.Join(root, e.Name()))
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, batch...)
-	}
-	// os.ReadDir is sorted by name and the sort below is stable, so copies of
-	// one id that the preference cannot separate keep the order they were read
-	// in and the choice is the same on every machine. Keys are computed once
-	// per journal, as in allJournals.
-	keys := make([]runIDKey, len(out))
-	prefs := make([]int, len(out))
-	for i, q := range out {
-		keys[i] = keyOf(q.id)
-		prefs[i] = journalPreference(q.id, q.path)
-	}
-	idx := make([]int, len(out))
-	for i := range idx {
-		idx[i] = i
-	}
-	slices.SortStableFunc(idx, func(a, b int) int {
-		if c := keys[b].compare(keys[a]); c != 0 {
-			return c
-		}
-		return prefs[a] - prefs[b]
-	})
-	sorted := make([]quarantined, len(out))
-	for i, k := range idx {
-		sorted[i] = out[k]
-	}
-	out = sorted
+func listQuarantined() ([]namedJournal, error) {
+	// pruned/ itself is walked as well as its shards, by walkShards: a
+	// journal whose run id names no shard, which a hand-named run or a
+	// rearranged tree produces, is filed at the top of the directory, and a
+	// quarantine that could not see it would leave it there past every keep,
+	// which is the unbounded history Prune exists to stop, and would tell a
+	// user after a prune that a run they can still restore is not
+	// quarantined.
+	//
 	// An id is held once however many files carry it, the rule allJournals
 	// applies to runs/ and for the same reason: the keep window trims by
-	// position, so a second copy spends a slot and can push a real quarantined
-	// run out, and a user is told about a run they can restore once.
-	deduped := out[:0]
-	for i, q := range out {
-		if i > 0 && q.id == out[i-1].id {
-			continue
-		}
-		deduped = append(deduped, q)
-	}
-	return deduped, nil
-}
-
-// quarantinedInDir returns the quarantined journals one directory holds.
-func quarantinedInDir(dir string) ([]quarantined, error) {
-	files, err := os.ReadDir(dir)
+	// position, so a second copy spends a slot and can push a real
+	// quarantined run out, and a user is told about a run they can restore
+	// once. sortNewestFirst applies both rules.
+	out, err := walkShards(prunedDir(), journalsInDir)
 	if err != nil {
 		return nil, err
 	}
-	var out []quarantined
-	for _, f := range files {
-		if f.IsDir() {
-			continue
-		}
-		name := f.Name()
-		if !strings.HasSuffix(name, ".jsonl") {
-			continue
-		}
-		id := strings.TrimSuffix(name, ".jsonl")
-		// The same ValidRunID the runs/ walk applies, and for the same
-		// reason: trimQuarantine unlinks whatever falls outside the keep
-		// window, so a name this package would not open must not count
-		// toward that window either. An unvalidated stem here would take a
-		// keep slot and push a real quarantined run out.
-		if !ValidRunID(id) {
-			continue
-		}
-		out = append(out, quarantined{id: id, path: filepath.Join(dir, name)})
-	}
-	return out, nil
+	return sortNewestFirst(out), nil
 }
 
 // The two ways a restore has nothing to do. Both are an argument the caller
