@@ -162,7 +162,11 @@ func treeState(ctx context.Context, dir string) (branch string, targets []string
 		}
 		return "", nil, false, err
 	}
-	for _, b := range repo.Branches(ctx) {
+	branches, err := repo.Branches(ctx)
+	if err != nil {
+		return "", nil, false, err
+	}
+	for _, b := range branches {
 		if b != branch {
 			targets = append(targets, b)
 		}

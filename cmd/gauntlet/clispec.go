@@ -498,7 +498,8 @@ func doctorOutputFields() []schemaField {
 		{Name: "recommended_missing", Type: "array", Items: &schemaItems{Type: "string"}},
 		{Name: "state", Type: "object"},
 		{Name: "history", Type: "object", Nullable: true},
-		{Name: "unlanded", Type: "array", Items: &schemaItems{Type: "string"}},
+		{Name: "unlanded", Type: "array", Items: &schemaItems{Type: "string"}, Nullable: true},
+		{Name: "unlanded_error", Type: "string", Nullable: true},
 		{Name: "ok", Type: "boolean"},
 	}
 }

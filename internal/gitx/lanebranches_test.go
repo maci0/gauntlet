@@ -29,7 +29,10 @@ func TestLaneBranchesNamesOnlyUnlandedLaneWork(t *testing.T) {
 	// The operator's own branches are not review output at all.
 	gitIn(t, r.Dir, "branch", "feature/keep-me")
 
-	got := r.LaneBranches(ctx)
+	got, err := r.LaneBranches(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []string{
 		LaneBranch("20260929T164112Z-3930d-l1-lane0-03", "security"),
 		LaneBranch("20260929T164112Z-3930d-l1-lane1-07", "performance"),
@@ -45,28 +48,31 @@ func TestLaneBranchesNamesOnlyUnlandedLaneWork(t *testing.T) {
 	// and a clean repository has nothing to say.
 	gitIn(t, r.Dir, "branch", "-D", LaneBranch("20260929T164112Z-3930d-l1-lane0-03", "security"))
 	gitIn(t, r.Dir, "branch", "-D", LaneBranch("20260929T164112Z-3930d-l1-lane1-07", "performance"))
-	if got := r.LaneBranches(ctx); len(got) != 0 {
-		t.Fatalf("LaneBranches after every lane landed = %q, want none", got)
+	if got, err := r.LaneBranches(ctx); err != nil || len(got) != 0 {
+		t.Fatalf("LaneBranches after every lane landed = %q, %v, want none", got, err)
 	}
 
 	// A stack layer alone is still not unlanded work.
 	gitIn(t, r.Dir, "branch", LaneBranch("20260929T164112Z-3930d-l1-lane0-03", "security"))
 	gitIn(t, r.Dir, "branch", StackBranchPrefix+"02-b-review")
-	got = r.LaneBranches(ctx)
+	got, err = r.LaneBranches(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 1 || got[0] != LaneBranch("20260929T164112Z-3930d-l1-lane0-03", "security") {
 		t.Fatalf("LaneBranches = %q, want only the lane branch", got)
 	}
 }
 
-// A directory that is not a repository is not a failure here. Doctor reports
-// on the machine it was started in, and the listing is a line in a report
-// about something else: a broken or absent repository has no branches to
-// name, and raising would take the whole report down over it.
+// A directory that is not a repository names no branches: there is no ref
+// store to list. Doctor prints that failure beside the rest of its report
+// rather than reading it as "nothing unlanded", which is the claim the
+// listing exists to support.
 func TestLaneBranchesIsQuietWithoutARepository(t *testing.T) {
-	if got := Open(t.TempDir()).LaneBranches(context.Background()); got != nil {
-		t.Fatalf("LaneBranches outside a repository = %q, want nil", got)
+	if got, err := Open(t.TempDir()).LaneBranches(context.Background()); err == nil || got != nil {
+		t.Fatalf("LaneBranches outside a repository = %q, %v, want nil and the failure", got, err)
 	}
-	if got := (*Repo)(nil).LaneBranches(context.Background()); got != nil {
-		t.Fatalf("LaneBranches on a nil repo = %q, want nil", got)
+	if got, err := (*Repo)(nil).LaneBranches(context.Background()); err != nil || got != nil {
+		t.Fatalf("LaneBranches on a nil repo = %q, %v, want nil and no error", got, err)
 	}
 }

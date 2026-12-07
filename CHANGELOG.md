@@ -60,6 +60,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `gauntlet doctor` now names unlanded review branches it could not list as
+  unreadable, in text and as `unlanded_error` beside a null `unlanded` in
+  JSON, instead of reading a failed listing as no branches left; the branch
+  listing behind merge targets likewise reports its failure instead of an
+  empty choice. The journaled command line now strips URL userinfo before
+  redacting addresses, so a credentialed remote URL is stored without its
+  account or password rather than half-redacted as one.
 - A journal index append cut mid-line no longer welds the next row onto the
   fragment, and a prune now removes every copy of a stale run (listed and
   stray alike) instead of leaving a duplicate to resurrect it in the listing;

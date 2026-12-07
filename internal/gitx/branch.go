@@ -69,11 +69,16 @@ func LaneBranch(tag, slug string) string { return LaneBranchPrefix + tag + "/" +
 
 // Branches lists local branch names, excluding gauntlet's own review
 // branches (a run's lane scratch space under gauntlet/ and stacked-PR layers
-// under review/), since neither is ever a merge target.
-func (r *Repo) Branches(ctx context.Context) []string {
+// under review/), since neither is ever a merge target. A listing that fails
+// reports its failure: an empty list over a broken store reads as "no merge
+// targets", which is the claim the launcher would then act on.
+func (r *Repo) Branches(ctx context.Context) ([]string, error) {
 	all, err := r.localRefNames(ctx, "refs/heads/")
 	if err != nil {
-		return nil
+		if r == nil || !Available() {
+			return nil, nil
+		}
+		return nil, err
 	}
 	var names []string
 	for _, name := range all {
@@ -81,7 +86,7 @@ func (r *Repo) Branches(ctx context.Context) []string {
 			names = append(names, name)
 		}
 	}
-	return names
+	return names, nil
 }
 
 // localRefNames lists the short names of the local branches matching the given
@@ -115,20 +120,11 @@ func (r *Repo) localRefNames(ctx context.Context, patterns ...string) ([]string,
 //
 // Stacked layers are not listed: a stacked run publishes each one as a pull
 // request, so the remote holds those commits.
-//
-// It answers with what it has, because it is a report about the machine rather
-// than a step in a run: no git, a directory that is not a repository, or a
-// store that will not list its refs is nothing to name, not a failure to raise
-// on a screen that is about something else.
-func (r *Repo) LaneBranches(ctx context.Context) []string {
+func (r *Repo) LaneBranches(ctx context.Context) ([]string, error) {
 	if r == nil || !Available() {
-		return nil
+		return nil, nil
 	}
-	names, err := r.localRefNames(ctx, "refs/heads/"+LaneBranchPrefix)
-	if err != nil {
-		return nil
-	}
-	return names
+	return r.localRefNames(ctx, "refs/heads/"+LaneBranchPrefix)
 }
 
 // Tip returns the commit the given ref points at.

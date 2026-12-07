@@ -1190,12 +1190,14 @@ func journaledEvent(ev runner.Event) runner.Event {
 func journaledArgs(args []string) []string {
 	out := make([]string, len(args))
 	for i, a := range args {
-		// Secrets first: RedactSecrets strips URL userinfo whole, leaving
-		// the host, before any email pass can eat the host as a false
-		// address's domain. redactJournalText then shortens home and
-		// redacts emails, so an address a secret value carried is redacted
-		// once the secret itself is gone -- the shape the test pins
-		// (scheme, host, path).
+		// Secrets and URL userinfo first: RedactSecrets strips URL userinfo
+		// whole, leaving the host, before RedactEmails can read a
+		// password-at-host pair as an address and leave scheme, account,
+		// and a placeholder where the credential stood, with the URL no
+		// longer a URL. redactJournalText reapplies RedactUserinfo, then
+		// shortens home and redacts emails, so an address a secret value
+		// carried is redacted once the secret itself is gone -- the shape
+		// the test pins (scheme, host, path).
 		out[i] = redactJournalText(runx.RedactSecrets(a))
 	}
 	return out

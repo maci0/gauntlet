@@ -79,6 +79,7 @@ type doctorDoc struct {
 	State              doctorState    `json:"state"`
 	History            *doctorHistory `json:"history"`
 	Unlanded           []string       `json:"unlanded"`
+	UnlandedErr        string         `json:"unlanded_error,omitempty"`
 	OK                 bool           `json:"ok"`
 }
 
@@ -145,8 +146,14 @@ func doctorDocument(overrides map[string]string) (doctorDoc, int) {
 			Pruned: st.Pruned, Truncated: st.Truncated,
 		}
 	}
-	if branches := laneBranches(); len(branches) > 0 {
+	if branches, err := laneBranches(); err == nil && len(branches) > 0 {
 		doc.Unlanded = branches
+	} else if err != nil {
+		// An empty list over a failed listing reads as "nothing unlanded",
+		// which is the one claim this field must not make unchecked: null
+		// with the failure named beside it, rather than [].
+		doc.Unlanded = nil
+		doc.UnlandedErr = err.Error()
 	}
 
 	code := exitOK

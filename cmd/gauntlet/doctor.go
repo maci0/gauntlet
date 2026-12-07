@@ -301,7 +301,9 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 	// journal names but cannot replace. A machine retired with them on it
 	// loses the review itself, so they are named here, beside the counts an
 	// operator checks a restored tree against.
-	if branches := laneBranches(); len(branches) > 0 {
+	if branches, err := laneBranches(); err != nil {
+		w.Println(pal.Yellow("Unlanded reviews unreadable: " + err.Error()))
+	} else if len(branches) > 0 {
 		w.Println(pal.Yellow(fmt.Sprintf("Unlanded reviews: %s a run kept after a merge that did not land",
 			humanize.Plural(len(branches), "branch", "branches"))))
 		for _, name := range branches[:min(len(branches), unlandedShown)] {
@@ -345,8 +347,11 @@ const laneBundleHint = "git bundle create <file> --all"
 // laneBranches lists the lane branches the repository this process runs in
 // still holds. The working directory, not the reviewed tree a run would pick:
 // doctor reports on the machine it was started in, and a directory that is not
-// a repository has no branches to name.
-func laneBranches() []string {
+// a repository has no branches to name. A listing that fails reports its
+// failure rather than nothing: unlanded work is the one output no state-tree
+// backup holds, so a doctor that read "no branches" over a store it could
+// not list would tell an operator the reviews are safe when it never looked.
+func laneBranches() ([]string, error) {
 	return gitx.Open(".").LaneBranches(context.Background())
 }
 

@@ -1683,7 +1683,10 @@ func TestBranchesExcludeGauntletNamespaces(t *testing.T) {
 	gitIn(t, r.Dir, "branch", "feature/keep-me")
 	gitIn(t, r.Dir, "branch", "gauntlet/run-l1-00/sec-review")
 	gitIn(t, r.Dir, "branch", "review/01-sec-review-some-topic")
-	names := r.Branches(ctx)
+	names, err := r.Branches(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !slices.Contains(names, "feature/keep-me") {
 		t.Fatalf("user branch missing from %v", names)
 	}
@@ -1709,7 +1712,10 @@ func TestBranchNamesKeepNonASCIISpaces(t *testing.T) {
 	gitIn(t, r.Dir, "branch", spaced)
 	gitIn(t, r.Dir, "branch", inner)
 
-	names := r.Branches(ctx)
+	names, err := r.Branches(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{spaced, inner} {
 		if !slices.Contains(names, want) {
 			t.Fatalf("branch %q missing from %q", want, names)
