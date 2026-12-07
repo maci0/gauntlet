@@ -32,6 +32,12 @@
   --panel: #e8eff2;
   --line: #d3dee3;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* One radius token, read by the buttons and the code panel alike. The
+     terminal frames those panels with square instrument corners, so the
+     page's corners stay small: a large radius on every box is the generated
+     look, and a radius per element is three looks. */
+  --radius: 2px;
   --measure: 62ch;
   color-scheme: light dark;
 }
@@ -50,7 +56,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font: 17px/1.6 var(--sans);
 }
 main { max-width: 960px; margin: 0 auto; padding: 56px 16px 72px; }
 /* The h1 wraps the wordmark and nothing else: it carries no text of its own,
@@ -69,7 +75,7 @@ header img { width: min(420px, 100%); height: auto; display: block; }
 }
 .cta { display: flex; gap: 10px; flex-wrap: wrap; }
 .cta a {
-  padding: 10px 20px; border-radius: 4px; text-decoration: none; font-weight: 600;
+  padding: 10px 20px; border-radius: var(--radius); text-decoration: none; font-weight: 600;
   border: 1px solid var(--accent); color: var(--accent);
 }
 .cta a.primary { background: var(--accent); color: var(--bg); }
@@ -94,13 +100,13 @@ li { margin: 10px 0; }
 a:focus-visible {
   outline: 3px solid var(--fg);
   outline-offset: 2px;
-  border-radius: 2px;
+  border-radius: var(--radius);
 }
 .cta a:focus-visible { outline-offset: 3px; }
 a { color: var(--accent); }
 code { font: 0.9em var(--mono); }
 pre {
-  background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 14px 16px; line-height: 1.5;
   /* WCAG 1.4.10 Reflow: a scroll container inside the page is a horizontal
      scrollbar for the whole document at 320px, so the block wraps instead of

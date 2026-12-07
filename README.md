@@ -1,25 +1,30 @@
-<p align="center">
+<!-- The header hangs from the left edge the wordmark and the running text
+     share, as site/public/index.html does: a centered logo, tagline, badge
+     row, and screenshot is the shape every generated README has, and nothing
+     here is centered in the product either. The release badge carries the
+     mark's teal, not shields.io's default green. -->
+<p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
     <img src="assets/logo-light.svg" alt="gauntlet" width="420">
   </picture>
 </p>
 
-<p align="center">
+<p>
   <em>Run your codebase through the gauntlet: 70 specialized review prompts,
   dispatched to whichever AI coding agents you have installed, applying fixes
   directly to the working tree.</em>
 </p>
 
-<p align="center">
+<p>
   <a href="https://github.com/maci0/gauntlet/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/maci0/gauntlet/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/maci0/gauntlet/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/maci0/gauntlet?color=6aa84f"></a>
+  <a href="https://github.com/maci0/gauntlet/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/maci0/gauntlet?color=0e96a8"></a>
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-AGPL--3.0-blue"></a>
   <img alt="platforms" src="https://img.shields.io/badge/platform-linux%20%7C%20macOS-lightgrey">
   <img alt="go" src="https://img.shields.io/github/go-mod/go-version/maci0/gauntlet">
 </p>
 
-<p align="center">
+<p>
   <img src="assets/dashboard.png" alt="The gauntlet dashboard: an activity chart, one lane per agent with live token rates, the review grid, and a normalized feed" width="900">
 </p>
 
@@ -283,7 +288,7 @@ one lane per agent, the full review grid, and the feed. `gauntlet pick`
 composes a run before it starts, and shows the command it is building while
 you do:
 
-<p align="center">
+<p>
   <img src="assets/launcher.png" alt="The gauntlet launcher: review sets with descriptions, the installed agents, concurrency against the CPU count, and the composed command line" width="900">
 </p>
 

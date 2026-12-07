@@ -37,6 +37,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- The README header and the project page now hang from the wordmark's left
+  edge instead of centering the logo, tagline, badges, and screenshots, and
+  the release badge carries the mark's teal rather than the badge service's
+  default green. The page declares its corners as one `--radius` token at
+  the terminal frame's near-square size, and its body face as one `--sans`
+  token, both pinned by the site tests beside the palette and mono pins.
 - A stacked layer recovered from an earlier process is now attributed to
   the agent the schedule drew for its review in the end-of-run summary,
   instead of an empty agent label.

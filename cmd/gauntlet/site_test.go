@@ -216,6 +216,40 @@ func TestSiteKeepsALeftEdge(t *testing.T) {
 	}
 }
 
+// TestTheSiteDeclaresOneTypeAndOneRadius holds the two tokens the mono pin
+// does not: the proportional stack is declared once as --sans and consumed by
+// name like --mono, and every corner on the page reads one --radius token.
+// A system-ui spelled inline beside a --mono token is a second, unmanaged
+// face, and a radius picked per element (buttons rounder, panel rounder
+// still) is the generated look at token level: nothing chose the corners,
+// each box just took the framework's.
+func TestTheSiteDeclaresOneTypeAndOneRadius(t *testing.T) {
+	block := siteStyle(t)
+	for _, token := range []string{"--sans:", "--radius:"} {
+		if !strings.Contains(block, token) {
+			t.Errorf("the page declares no %s token, so that choice is spelled per element instead of made once", token)
+		}
+	}
+	if n := strings.Count(block, "system-ui"); n != 1 {
+		t.Errorf("the style sheet spells out a proportional stack %d times; declare it once as --sans and use the token", n)
+	}
+	for _, hit := range regexp.MustCompile(`border-radius:\s*[^;]+`).FindAllString(block, -1) {
+		if !strings.Contains(hit, "var(--radius)") {
+			t.Errorf("a corner does not read --radius: %q; one radius token, so the page has one corner decision", hit)
+		}
+	}
+	// The token itself stays small: the terminal frames its panels with
+	// square instrument corners, so the page's corner is that near-square
+	// decision in CSS, not a rounded card look.
+	m := regexp.MustCompile(`--radius:\s*(\d+)px`).FindStringSubmatch(block)
+	if m == nil {
+		t.Fatal("--radius is not a pixel length to check")
+	}
+	if px, _ := strconv.Atoi(m[1]); px > 2 {
+		t.Errorf("--radius is %dpx; the page's corners stay at 2px, the near-square frame the terminal draws, not a rounded-card radius", px)
+	}
+}
+
 // The site's deployment config is a line-oriented file Cloudflare reads and
 // nothing in the build validates, so the two things that make it work are
 // pinned here rather than discovered on a deploy. It is parsed by line, and a
