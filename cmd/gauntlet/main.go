@@ -1190,6 +1190,11 @@ func journaledEvent(ev runner.Event) runner.Event {
 func journaledArgs(args []string) []string {
 	out := make([]string, len(args))
 	for i, a := range args {
+		// RedactSecrets first: its userinfo pass strips "alice:secret@" whole,
+		// leaving the host. RedactEmails first would read the userinfo as an
+		// address and leave "https://alice:[redacted]/repo.git" -- the password
+		// gone but the account and a mangled host kept, and the shape the
+		// test pins (scheme, host, path) lost.
 		out[i] = normalize.RedactEmails(runx.RedactSecrets(normalize.RedactHome(a)))
 	}
 	return out
