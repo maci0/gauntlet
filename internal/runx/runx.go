@@ -350,12 +350,30 @@ func defaultPath() string {
 // a box that launchd started finds the agent CLI and then fails every run with
 // "git is not available", which reads as a broken install rather than a
 // missing variable.
+// absPATHMemo caches AbsPATH's answer under the inputs it was computed
+// from, like the agent resolve memo keyed on the same PATH. AbsPATH runs
+// for every git and agent launch, and recomputing it splits and rejoins the
+// whole PATH each time (and, when PATH is empty, stats every fallback
+// directory under $HOME). Either input changing is a different key, so a
+// changed environment is never answered from a stale memo.
+var absPATHMemo struct {
+	raw  string
+	home string
+	abs  string
+}
+
 func AbsPATH() string {
 	raw := os.Getenv("PATH")
-	if raw == "" {
-		raw = defaultPath()
+	home, _ := os.UserHomeDir()
+	if raw == absPATHMemo.raw && home == absPATHMemo.home {
+		return absPATHMemo.abs
 	}
-	return CleanPATH(raw)
+	src := raw
+	if src == "" {
+		src = defaultPath()
+	}
+	absPATHMemo.raw, absPATHMemo.home, absPATHMemo.abs = raw, home, CleanPATH(src)
+	return absPATHMemo.abs
 }
 
 // AbsPATHEnv returns the current process environment with PATH replaced by AbsPATH.

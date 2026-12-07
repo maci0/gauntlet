@@ -856,13 +856,30 @@ func allJournals() ([]namedJournal, error) {
 	}
 	// os.ReadDir is sorted by name and the sort below is stable, so copies of
 	// one id that the preference cannot separate keep the order they were
-	// read in and the choice is the same on every machine.
-	slices.SortStableFunc(out, func(a, b namedJournal) int {
-		if c := runIDOrder(b.id, a.id); c != 0 {
+	// read in and the choice is the same on every machine. Keys are computed
+	// once per journal (see runIDKey): the comparator otherwise revalidates
+	// every stamp and reparses every pid on each of the O(n log n) compares.
+	keys := make([]runIDKey, len(out))
+	prefs := make([]int, len(out))
+	for i, j := range out {
+		keys[i] = keyOf(j.id)
+		prefs[i] = journalPreference(j.id, j.path)
+	}
+	idx := make([]int, len(out))
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortStableFunc(idx, func(a, b int) int {
+		if c := keys[b].compare(keys[a]); c != 0 {
 			return c
 		}
-		return journalPreference(a.id, a.path) - journalPreference(b.id, b.path)
+		return prefs[a] - prefs[b]
 	})
+	sorted := make([]namedJournal, len(out))
+	for i, k := range idx {
+		sorted[i] = out[k]
+	}
+	out = sorted
 	deduped := out[:0]
 	for i, j := range out {
 		if i > 0 && j.id == out[i-1].id {
@@ -938,13 +955,55 @@ func journalsInDir(dir string) ([]namedJournal, error) {
 	return batch, nil
 }
 
-// newestJournal is the latest run file under runs/.
+// newestJournal is the latest run file under runs/. It scans the tree once
+// keeping the best entry under the listing's order (newest id, then the
+// shard preference for copies of one id, then read order) instead of sorting
+// every journal to name one: the recovery check asks this after every lock
+// acquisition, on histories that only grow.
 func newestJournal() (id, path string, ok bool, err error) {
-	err = walkJournals(func(j namedJournal) bool {
-		id, path, ok = j.id, j.path, true
-		return false
-	})
-	return id, path, ok, err
+	root := runsDir()
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", "", false, nil
+		}
+		return "", "", false, err
+	}
+	var unread []error
+	var best namedJournal
+	bestKey := runIDKey{}
+	bestPref := 0
+	consider := func(j namedJournal) {
+		k := keyOf(j.id)
+		p := journalPreference(j.id, j.path)
+		if !ok || k.compare(bestKey) > 0 || (k.compare(bestKey) == 0 && p < bestPref) {
+			best, bestKey, bestPref, ok = j, k, p, true
+		}
+	}
+	// Same read order as allJournals (top of runs/, then shards in ReadDir
+	// order, names within a directory sorted), so a tie the preference cannot
+	// separate keeps the copy allJournals would list first: consider only
+	// replaces on a strict win.
+	top, topErr := journalsInDir(root)
+	if topErr != nil {
+		unread = append(unread, topErr)
+	}
+	for _, j := range top {
+		consider(j)
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		batch, berr := journalsInDir(filepath.Join(root, e.Name()))
+		if berr != nil {
+			unread = append(unread, berr)
+		}
+		for _, j := range batch {
+			consider(j)
+		}
+	}
+	return best.id, best.path, ok, errors.Join(unread...)
 }
 
 func listJournals() ([]namedJournal, error) {

@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 )
 
 // Events replays one run's journal, handing each decodable event to visit in
@@ -171,14 +170,14 @@ func locateRun(runID string) (string, bool, error) {
 // else (a custom name, a truncated stamp, an invalid calendar date or leap day)
 // returns "" so locateRun scans.
 func shardFromRunID(id string) string {
-	if len(id) < runIDStampLen || id[8] != 'T' || id[runIDStampLen-1] != 'Z' {
+	if _, _, ok := splitRunID(id); !ok {
 		return ""
 	}
-	t, err := time.Parse(runIDStampLayout, id[:runIDStampLen])
-	if err != nil {
-		return ""
-	}
-	return t.UTC().Format("2006-01-02")
+	// YYYY-MM-DD is stamped out of the digits splitRunID already validated,
+	// so a listing pays one hand check per journal here instead of a
+	// time.Parse and a Format per journal (journalPreference ran this per
+	// entry on every walk before the key precompute kept it to once).
+	return id[0:4] + "-" + id[4:6] + "-" + id[6:8]
 }
 
 // ReviewHistory is what past runs did with one review in one directory.

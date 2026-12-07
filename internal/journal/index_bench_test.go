@@ -136,3 +136,67 @@ func label(n int) string {
 		return strconv.Itoa(n)
 	}
 }
+
+// BenchmarkAllJournals measures listing the whole runs tree: every journal
+// is statted, then ordered newest-first.
+func BenchmarkAllJournals(b *testing.B) {
+	for _, rows := range []int{100, 1000} {
+		b.Run(label(rows), func(b *testing.B) {
+			home := b.TempDir()
+			b.Setenv("GAUNTLET_HOME", home)
+			base := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
+			for i := range rows {
+				id := NewRunID(base.Add(time.Duration(i) * time.Second))
+				dir := filepath.Join(home, "runs", shardFromRunID(id))
+				if err := os.MkdirAll(dir, 0o750); err != nil {
+					b.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte("{}\n"), 0o600); err != nil {
+					b.Fatal(err)
+				}
+			}
+			got, err := allJournals()
+			if err != nil || len(got) != rows {
+				b.Fatalf("seeded %d journals, listed %d (%v)", rows, len(got), err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				got, err := allJournals()
+				if err != nil || len(got) != rows {
+					b.Fatalf("listed %d (%v)", len(got), err)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkNewestJournal measures the recovery check's one-journal question:
+// the newest id in the tree, otherwise answered by sorting every journal.
+func BenchmarkNewestJournal(b *testing.B) {
+	home := b.TempDir()
+	b.Setenv("GAUNTLET_HOME", home)
+	base := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
+	for i := range 1000 {
+		id := NewRunID(base.Add(time.Duration(i) * time.Second))
+		dir := filepath.Join(home, "runs", shardFromRunID(id))
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte("{}\n"), 0o600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	id, _, ok, err := newestJournal()
+	if !ok || err != nil || id == "" {
+		b.Fatalf("newest = %q, %v, %v", id, ok, err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		gotID, _, ok, err := newestJournal()
+		if !ok || err != nil || gotID != id {
+			b.Fatalf("newest = %q, %v, %v, want %q", gotID, ok, err, id)
+		}
+	}
+}

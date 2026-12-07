@@ -181,13 +181,29 @@ func listQuarantined() ([]quarantined, error) {
 	}
 	// os.ReadDir is sorted by name and the sort below is stable, so copies of
 	// one id that the preference cannot separate keep the order they were read
-	// in and the choice is the same on every machine.
-	slices.SortStableFunc(out, func(a, b quarantined) int {
-		if c := runIDOrder(b.id, a.id); c != 0 {
+	// in and the choice is the same on every machine. Keys are computed once
+	// per journal, as in allJournals.
+	keys := make([]runIDKey, len(out))
+	prefs := make([]int, len(out))
+	for i, q := range out {
+		keys[i] = keyOf(q.id)
+		prefs[i] = journalPreference(q.id, q.path)
+	}
+	idx := make([]int, len(out))
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortStableFunc(idx, func(a, b int) int {
+		if c := keys[b].compare(keys[a]); c != 0 {
 			return c
 		}
-		return journalPreference(a.id, a.path) - journalPreference(b.id, b.path)
+		return prefs[a] - prefs[b]
 	})
+	sorted := make([]quarantined, len(out))
+	for i, k := range idx {
+		sorted[i] = out[k]
+	}
+	out = sorted
 	// An id is held once however many files carry it, the rule allJournals
 	// applies to runs/ and for the same reason: the keep window trims by
 	// position, so a second copy spends a slot and can push a real quarantined
