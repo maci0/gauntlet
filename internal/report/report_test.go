@@ -261,11 +261,17 @@ func TestSummaryAggregatesAcrossDirectories(t *testing.T) {
 	}
 	d3 := Dir{Loops: 1, Stats: &runner.Stats{}}
 	d3.Stats.Add(runner.Result{Review: "ghost-review", Agent: agent.Spec{Tool: "claude"},
-		Status: runner.StatusSkipped, ExitCode: -1, Detail: "unknown name"})
+		Status: runner.StatusFail, ExitCode: -1, Detail: "never launched: unknown name"})
+	d3.Stats.Add(runner.Result{Review: "helm-review", Agent: agent.Spec{Tool: "claude"},
+		Status: runner.StatusSkipped, Detail: "no charts in this tree"})
 	out.Reset()
 	Summary(&out, Palette{}, []Dir{d3}, time.Second)
-	if !strings.Contains(out.String(), "- ghost-review (claude): skipped: unknown name") {
-		t.Errorf("skipped review did not use Detail:\n%s", out.String())
+	if !strings.Contains(out.String(), "- ghost-review (claude): never launched: unknown name") {
+		t.Errorf("a review that never launched did not use Detail:\n%s", out.String())
+	}
+	// A skip is counted and is not a failure, so the failure list leaves it out.
+	if !strings.Contains(out.String(), "  Skipped: 1") || strings.Contains(out.String(), "- helm-review") {
+		t.Errorf("a skipped review was listed as a failure, or not counted:\n%s", out.String())
 	}
 
 	// Per-agent rows merge the directories and sort by label.
@@ -564,10 +570,8 @@ func TestFailureDetailNamesEveryFailingStatus(t *testing.T) {
 		{"timeout", runner.Result{Status: runner.StatusTimeout}, "timeout"},
 		{"conflict names its branch", runner.Result{Status: runner.StatusConflict, Branch: "gauntlet/x/sec-review"},
 			"merge conflict, kept on gauntlet/x/sec-review"},
-		{"skipped with nothing to say", runner.Result{Status: runner.StatusSkipped},
-			"skipped: never ran (unknown name or unreadable prompt)"},
-		{"skipped with a reason", runner.Result{Status: runner.StatusSkipped, Detail: "prompt not found"},
-			"skipped: prompt not found"},
+		{"never launched says why", runner.Result{Status: runner.StatusFail, ExitCode: -1,
+			Detail: "never launched: prompt not found"}, "never launched: prompt not found"},
 		{"agent exit code", runner.Result{Status: runner.StatusFail, ExitCode: 7}, "exit 7"},
 		{"never launched", runner.Result{Status: runner.StatusFail, ExitCode: -1}, "launch failed"},
 		{"agent said why", runner.Result{Status: runner.StatusFail, ExitCode: 7, Detail: "the tests fail"}, "the tests fail"},

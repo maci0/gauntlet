@@ -1487,9 +1487,12 @@ func TestHistoryDoesNotReplayAPartlyReadJournal(t *testing.T) {
 }
 
 // A review that never finished is not a run the suggester should learn from.
-// Counting skips, failures, timeouts, and interrupts as "finished without
-// changing a line" would demote reviews the operator cancelled or that never
-// launched. Older journals with no status still count, as they did.
+// Counting failures, timeouts, and interrupts as "finished without changing a
+// line" would demote reviews the operator cancelled or that never launched.
+// Older journals with no status still count, as they did. A skip counts when
+// the review launched: its agent looked and found nothing to work on, which is
+// a finished run that changed nothing. A skip with no prompt fingerprint is an
+// older journal's review that never launched.
 func TestHistoryIgnoresUnfinishedReviews(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GAUNTLET_HOME", home)
@@ -1503,6 +1506,7 @@ func TestHistoryIgnoresUnfinishedReviews(t *testing.T) {
 	events := []map[string]any{
 		{"ev": "review_end", "dir": "/w", "review": "ok-review", "status": "ok"},
 		{"ev": "review_end", "dir": "/w", "review": "skip-review", "status": "skipped"},
+		{"ev": "review_end", "dir": "/w", "review": "declined-review", "status": "skipped", "prompt_sha256": "abc"},
 		{"ev": "review_end", "dir": "/w", "review": "fail-review", "status": "fail"},
 		{"ev": "review_end", "dir": "/w", "review": "timeout-review", "status": "timeout"},
 		{"ev": "review_end", "dir": "/w", "review": "interrupt-review", "status": "interrupted"},
@@ -1524,6 +1528,9 @@ func TestHistoryIgnoresUnfinishedReviews(t *testing.T) {
 	}
 	if h := got["legacy-review"]; h.Runs != 1 || h.Changed != 0 {
 		t.Fatalf("legacy-review = %+v, want one finished run (no status)", h)
+	}
+	if h := got["declined-review"]; h.Runs != 1 || h.Changed != 0 {
+		t.Fatalf("declined-review = %+v, want one finished run that changed nothing", h)
 	}
 	for _, name := range []string{"skip-review", "fail-review", "timeout-review", "interrupt-review"} {
 		if h, ok := got[name]; ok {

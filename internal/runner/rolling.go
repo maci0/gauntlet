@@ -1,0 +1,324 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package runner
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/gitx"
+)
+
+// laneItem is one scheduled review of a --jobs run: review idx of lane's
+// share of loop.
+type laneItem struct {
+	review          string
+	loop, lane, idx int
+}
+
+// openLoop is a loop some lane has started and not every lane has finished.
+type openLoop struct {
+	left     int // reviews without a recorded result
+	start    time.Time
+	ins, del int
+	lines    bool
+}
+
+// rolling is the queue of a --jobs run. Loops overlap: a lane that has run its
+// share of one loop opens the next and carries on, so no lane idles until the
+// slowest one is done. Which lane runs a review is still position%Jobs in
+// that loop's seeded schedule. Guarded by Runner.pendingMu.
+type rolling struct {
+	queue   []laneItem // opened and not started, in loop then schedule order
+	running []laneItem
+	open    map[int]*openLoop
+	next    int           // the next loop to open
+	wake    chan struct{} // closed and replaced whenever a waiting lane should look again
+}
+
+// wakeLanes makes every lane waiting in nextFor look at the queue again.
+func (r *Runner) wakeLanes() {
+	r.pendingMu.Lock()
+	if r.roll != nil {
+		close(r.roll.wake)
+		r.roll.wake = make(chan struct{})
+	}
+	r.pendingMu.Unlock()
+}
+
+// nextFor hands lane its next review, opening the next loop when the lane has
+// run its share of every open one. It waits while an earlier loop's pass of
+// that review is still running, so a review never works on the tree twice at
+// once. False means the lane is done: the run is stopping, the loops are used
+// up, or the schedule has no slot for this lane.
+func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
+	for {
+		if ctx.Err() != nil || r.soft.Load() || r.finish.Load() || r.budgetExhausted() != "" {
+			return laneItem{}, false
+		}
+		r.pendingMu.Lock()
+		ro := r.roll
+		i := slices.IndexFunc(ro.queue, func(q laneItem) bool { return q.lane == lane })
+		if i < 0 {
+			loopNo, opened := r.openNextLocked(lane)
+			r.pendingMu.Unlock()
+			if !opened {
+				return laneItem{}, false
+			}
+			r.bus.Publish(Event{Kind: EvLoopStart, Dir: r.cfg.Dir, Loop: loopNo, Total: r.perLoop()})
+			continue
+		}
+		q := ro.queue[i]
+		if slices.ContainsFunc(ro.running, func(o laneItem) bool { return o.review == q.review && o.loop < q.loop }) {
+			wake := ro.wake
+			r.pendingMu.Unlock()
+			select {
+			case <-wake:
+			case <-ctx.Done():
+			}
+			continue
+		}
+		ro.queue = slices.Delete(ro.queue, i, i+1)
+		ro.running = append(ro.running, q)
+		r.pendingMu.Unlock()
+		return q, true
+	}
+}
+
+// openNextLocked queues the next loop's schedule, split across the lanes by
+// position. It refuses past --max-loops, and for a lane the schedule is too
+// short to ever reach, which would otherwise open loops forever.
+func (r *Runner) openNextLocked(lane int) (int, bool) {
+	ro := r.roll
+	loopNo := ro.next
+	if r.cfg.MaxLoops > 0 && loopNo > r.cfg.MaxLoops {
+		return 0, false
+	}
+	if lane >= r.perLoop() && lane >= len(r.resume) {
+		return 0, false
+	}
+	order := r.order(loopNo)
+	if len(order) == 0 {
+		return 0, false
+	}
+	jobs := max(r.cfg.Jobs, 1)
+	for i, name := range order {
+		ro.queue = append(ro.queue, laneItem{review: name, loop: loopNo, lane: i % jobs, idx: i / jobs})
+	}
+	ro.open[loopNo] = &openLoop{left: len(order), start: r.now()}
+	ro.next++
+	return loopNo, true
+}
+
+// settle files one lane review's result against its loop and wakes the lanes
+// waiting on it.
+func (r *Runner) settle(q laneItem, res Result) {
+	r.st.Add(res)
+	r.pendingMu.Lock()
+	ro := r.roll
+	if i := slices.Index(ro.running, q); i >= 0 {
+		ro.running = slices.Delete(ro.running, i, i+1)
+	}
+	if ol := ro.open[q.loop]; ol != nil {
+		ol.left--
+		if res.HaveLines {
+			ol.ins, ol.del, ol.lines = ol.ins+res.Ins, ol.del+res.Del, true
+		}
+	}
+	close(ro.wake)
+	ro.wake = make(chan struct{})
+	r.pendingMu.Unlock()
+	r.progress()
+}
+
+// endLoops closes every loop whose reviews all have results, oldest first.
+// Each lane runs its share of a loop before its share of the next, so loops
+// finish in order, and endMu keeps two lanes from closing loops at once.
+func (r *Runner) endLoops(ctx context.Context) {
+	r.endMu.Lock()
+	defer r.endMu.Unlock()
+	for {
+		loopNo := r.Loops() + 1
+		r.pendingMu.Lock()
+		ol := r.roll.open[loopNo]
+		done := ol != nil && ol.left == 0
+		if done {
+			delete(r.roll.open, loopNo)
+		}
+		r.pendingMu.Unlock()
+		if !done {
+			return
+		}
+		r.closeLoop(ctx, ol)
+	}
+}
+
+// closeLoop runs the loop-end steps and counts the loop. The steps hold the
+// merge lock: other lanes keep reviewing, and their landings wait, so the
+// commit step and the --merge-into merge see a launch checkout nothing else
+// is writing.
+func (r *Runner) closeLoop(ctx context.Context, ol *openLoop) {
+	if r.cfg.JobsTarget == "" {
+		r.mergeMu.Lock()
+		if r.cfg.Commit || r.cfg.Push {
+			r.runCommitStep(ctx)
+		}
+		r.mergeStep(ctx, r.Loops()+1)
+		r.mergeMu.Unlock()
+	}
+	r.loopMu.Lock()
+	r.loopCount++
+	loops := r.loopCount
+	r.loopMu.Unlock()
+	r.progress()
+	ev := Event{Kind: EvLoopEnd, Dir: r.cfg.Dir, Loop: loops, Elapsed: max(r.now().Sub(ol.start), 0).Seconds()}
+	if ol.lines {
+		ev.Ins, ev.Del = new(ol.ins), new(ol.del)
+	}
+	r.bus.Publish(ev)
+}
+
+// runLane runs one persistent lane until nextFor has nothing more for it.
+// The lane keeps one worktree across reviews, so prompts share a working
+// directory. Cache reuse depends on the agent and provider.
+func (r *Runner) runLane(ctx context.Context, wt *gitx.Worktree, lane int) {
+	for {
+		q, ok := r.nextFor(ctx, lane)
+		if !ok {
+			return
+		}
+		// One probe per attempt this lane actually starts, and none on the way
+		// out: asked first, a lane that is about to stop waits out the probe
+		// anyway, to learn there was nothing to stop.
+		r.checkUsageLimit(ctx)
+		if r.finish.Load() {
+			return // the probe just spent the window: this review must not start
+		}
+		r.settle(q, r.runLaneReview(ctx, wt, q.review, q.loop, lane, q.idx))
+		r.endLoops(ctx)
+	}
+}
+
+// runLanes runs a --jobs run to its end on persistent lane worktrees. It
+// returns false, having started nothing, when lanes cannot be set up and the
+// run should go on in place instead.
+func (r *Runner) runLanes(ctx context.Context) bool {
+	base, err := r.repo.Tip(ctx, r.jobsBase(ctx))
+	if err != nil {
+		if r.cfg.JobsTarget != "" {
+			r.log("Cannot read %s: %v", r.jobsBase(ctx), err)
+			r.st.addCommitFail()
+			return true
+		}
+		r.log("Cannot read HEAD, falling back to sequential: %v", err)
+		return false
+	}
+	if r.cfg.JobsTarget == "" {
+		branch, err := r.repo.CurrentBranch(ctx)
+		if err != nil {
+			r.log("Cannot read the current branch, falling back to sequential: %v", err)
+			return false
+		}
+		if branch == "" {
+			r.log("Detached HEAD: merges would be lost, falling back to sequential")
+			return false
+		}
+	}
+
+	lanes := make([]*gitx.Worktree, r.cfg.Jobs)
+	for i := range lanes {
+		wt, err := r.repo.AddWorktree(ctx, fmt.Sprintf("lane-%d", i), r.laneTag(1), base)
+		if err != nil {
+			r.log("Cannot create lane %d: %v", i, err)
+			r.removeLanes(ctx, lanes[:i])
+			if r.cfg.JobsTarget != "" {
+				r.st.addCommitFail()
+				return true
+			}
+			return false
+		}
+		lanes[i] = wt
+	}
+	r.pendingMu.Lock()
+	r.roll = newRolling()
+	r.pendingMu.Unlock()
+	defer func() {
+		r.removeLanes(ctx, lanes)
+		if ctx.Err() == nil {
+			return
+		}
+		// A cancel can race a lane's advance, leaving review branches that
+		// no lane cleaned up. Conflict branches are not worth preserving
+		// from a cancelled run. Lane branches live under
+		// gauntlet/<tag>/lane-*; the older gauntlet/<tag>-lane* shape is
+		// swept too, since its separator is "-" where the current one is "/".
+		cleanCtx := context.WithoutCancel(ctx)
+		r.pendingMu.Lock()
+		opened := r.roll.next
+		r.pendingMu.Unlock()
+		for loopNo := 1; loopNo < max(opened, 2); loopNo++ {
+			tag := r.laneTag(loopNo)
+			for _, pattern := range []string{"gauntlet/" + tag + "/lane-*", "gauntlet/" + tag + "-lane*"} {
+				if err := r.repo.DeleteBranchesMatching(cleanCtx, pattern); err != nil {
+					r.log("Cannot sweep lane branches: %v", err)
+				}
+			}
+		}
+	}()
+
+	var wg sync.WaitGroup
+	for i, wt := range lanes {
+		wg.Go(func() { r.runLane(ctx, wt, i) })
+	}
+	wg.Wait()
+
+	r.pendingMu.Lock()
+	queued := r.roll.queue
+	if ctx.Err() != nil || r.finish.Load() {
+		r.roll.queue = nil
+	}
+	r.pendingMu.Unlock()
+	if ctx.Err() != nil {
+		// A hard cancel has no successor to hand the queue to, so every
+		// review an opened loop never started is recorded, not dropped.
+		for _, q := range queued {
+			res := r.interrupted(q.review)
+			r.st.Add(res)
+			r.publishReviewEnd(res, q.loop, "", "", 1)
+		}
+		r.progress()
+		return true
+	}
+	why := r.budgetExhausted()
+	if why != "" {
+		// The lanes stopped because a budget ran out, not because they were
+		// interrupted: what they ran still commits and merges.
+		r.log("%s budget exhausted, finishing up", why)
+		r.budgetStop.Store(true)
+		r.pendingMu.Lock()
+		r.roll.queue = nil
+		r.pendingMu.Unlock()
+	}
+	if !r.finish.Load() && why == "" {
+		return true // every loop ran, or a soft stop left the queue for a successor
+	}
+	// A run that is ending on purpose counts its oldest unfinished loop as
+	// its last, the way a single loop cut short always was.
+	last := r.Loops() + 1
+	r.pendingMu.Lock()
+	ol := r.roll.open[last]
+	delete(r.roll.open, last)
+	r.pendingMu.Unlock()
+	if ol != nil {
+		r.closeLoop(ctx, ol)
+	}
+	return true
+}
+
+func newRolling() *rolling {
+	return &rolling{open: map[int]*openLoop{}, next: 1, wake: make(chan struct{})}
+}

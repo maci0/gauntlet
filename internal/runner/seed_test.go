@@ -133,15 +133,16 @@ func TestLaneSplitReplaysFromTheSeed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sched := r.schedule(1)
+		sched := r.order(1)
+		r.roll, r.cfg.MaxLoops = newRolling(), 1
 		lanes := make([][]string, jobs)
 		for _, lane := range order {
 			for {
-				review, ok := r.takeNextFor(lane)
+				q, ok := r.nextFor(context.Background(), lane)
 				if !ok {
 					break
 				}
-				lanes[lane] = append(lanes[lane], review)
+				lanes[lane] = append(lanes[lane], q.review)
 			}
 		}
 		// Lane i ran exactly the schedule's positions i, i+jobs, i+2*jobs, so

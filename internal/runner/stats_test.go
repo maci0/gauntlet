@@ -81,7 +81,7 @@ func TestCountsTotalsAndFailures(t *testing.T) {
 	st.Add(Result{Review: "slow", Status: StatusTimeout, Ins: 9, HaveLines: false,
 		Elapsed: time.Second, Agent: agent.Spec{Tool: "claude", Model: "opus"}})
 	st.Add(Result{Review: "clash", Status: StatusConflict, Agent: agent.Spec{Tool: "codex"}})
-	st.Add(Result{Review: "ghost", Status: StatusSkipped, ExitCode: -1,
+	st.Add(Result{Review: "ghost", Status: StatusSkipped,
 		Agent: agent.Spec{Tool: "codex"}})
 	st.Add(Result{Review: "halted", Status: StatusInterrupted,
 		Agent: agent.Spec{Tool: "claude"}})
@@ -93,16 +93,17 @@ func TestCountsTotalsAndFailures(t *testing.T) {
 	if c.Interrupted != 1 {
 		t.Fatalf("interrupted: %+v", c)
 	}
-	// A failure, a timeout, a conflict, and a skip fail the run, matching
-	// exit code 1's documented meaning; an interruption does not, because it
-	// says nothing about the review's outcome.
-	if c.Failures() != 4 {
+	// A failure, a timeout, and a conflict fail the run, matching exit code
+	// 1's documented meaning. An interruption does not, because it says
+	// nothing about the review's outcome, and neither does a skip: the agent
+	// found none of the review's subject in the tree.
+	if c.Failures() != 3 || c.Skipped != 1 {
 		t.Fatalf("failures: %+v", c)
 	}
 	failed := st.Failures()
-	if len(failed) != 4 ||
+	if len(failed) != 3 ||
 		failed[0].Review != "broken" || failed[1].Review != "clash" ||
-		failed[2].Review != "ghost" || failed[3].Review != "slow" {
+		failed[2].Review != "slow" {
 		t.Fatalf("failure list wrong: %+v", failed)
 	}
 	for _, res := range failed {
@@ -144,7 +145,7 @@ func TestCountsTotalsAndFailures(t *testing.T) {
 	if st.Counts().Total() != 6 {
 		t.Fatalf("empty status must not increment total counts: got %d, want 6", st.Counts().Total())
 	}
-	if len(st.Failures()) != 4 {
+	if len(st.Failures()) != 3 {
 		t.Fatalf("empty status must not appear in failures: %+v", st.Failures())
 	}
 
@@ -168,8 +169,8 @@ func TestCountsAdd(t *testing.T) {
 	if a.Total() != 231 {
 		t.Fatalf("Total = %d, want 231", a.Total())
 	}
-	if a.Failures() != 165 {
-		t.Fatalf("Failures = %d, want 165", a.Failures())
+	if a.Failures() != 121 {
+		t.Fatalf("Failures = %d, want 121: a skip is not a failure", a.Failures())
 	}
 }
 

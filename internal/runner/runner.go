@@ -241,6 +241,10 @@ type Runner struct {
 	// resume is the queue handed over by a previous process; it replaces the
 	// first loop's schedule.
 	resume []string
+	// roll is the queue of a --jobs run, nil in every other mode. It is
+	// guarded by pendingMu, and endMu serializes the loop-end steps.
+	roll  *rolling
+	endMu sync.Mutex
 
 	// soft is set when the run should end at the next quiescent point: a hot
 	// reload waiting for in-flight reviews, or a runtime budget that expired.
@@ -376,6 +380,9 @@ func (r *Runner) Run(ctx context.Context) {
 		}()
 	}
 
+	if r.cfg.Jobs > 1 && !r.cfg.StackedPRs && r.runLanes(ctx) {
+		return
+	}
 	for {
 		if ctx.Err() != nil || r.soft.Load() {
 			return
@@ -403,8 +410,6 @@ func (r *Runner) Run(ctx context.Context) {
 		var completed bool
 		if r.cfg.StackedPRs {
 			completed = r.runLoopStack(ctx, loopNo)
-		} else if r.cfg.Jobs > 1 {
-			completed = r.runLoopParallel(ctx, loopNo)
 		} else {
 			completed = r.runLoopSequential(ctx, loopNo)
 		}
@@ -450,13 +455,39 @@ func (r *Runner) Run(ctx context.Context) {
 // return. Unlike canceling the context, it never kills a running agent: the
 // reviews now running finish normally, including their commit and publication
 // or merge work.
-func (r *Runner) RequestStop() { r.soft.Store(true) }
+func (r *Runner) RequestStop() { r.soft.Store(true); r.wakeLanes() }
 
 // RequestFinish asks the runner to stop starting reviews and end the run once
 // the ones already running are done, their results committed, pushed, and
 // merged as the flags ask. Reviews not yet started are dropped, not deferred:
 // nothing follows this run.
-func (r *Runner) RequestFinish() { r.finish.Store(true) }
+func (r *Runner) RequestFinish() { r.finish.Store(true); r.wakeLanes() }
+
+// oldestLocked splits a --jobs run's queue down to its oldest loop with work
+// left, which is the loop a successor continues.
+//
+// shortcut: reviews a lane ran ahead in later loops run again after a hot
+// reload or a resume, because only this loop's queue is handed over; carry
+// the later loops' progress in the handoff if that repeat work shows up.
+func (ro *rolling) oldestLocked() (running, queued []string) {
+	oldest := 0
+	for _, q := range slices.Concat(ro.running, ro.queue) {
+		if oldest == 0 || q.loop < oldest {
+			oldest = q.loop
+		}
+	}
+	for _, q := range ro.running {
+		if q.loop == oldest {
+			running = append(running, q.review)
+		}
+	}
+	for _, q := range ro.queue {
+		if q.loop == oldest {
+			queued = append(queued, q.review)
+		}
+	}
+	return running, queued
+}
 
 // Pending is what the current loop had not started when the runner stopped.
 // Handing it to a successor lets a hot reload finish the loop rather than
@@ -464,6 +495,10 @@ func (r *Runner) RequestFinish() { r.finish.Store(true) }
 func (r *Runner) Pending() []string {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
+	if r.roll != nil {
+		_, queued := r.roll.oldestLocked()
+		return queued
+	}
 	out := make([]string, 0, len(r.pending))
 	for _, q := range r.pending {
 		out = append(out, q.review)
@@ -480,6 +515,10 @@ func (r *Runner) Pending() []string {
 func (r *Runner) Unfinished() []string {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
+	if r.roll != nil {
+		running, queued := r.roll.oldestLocked()
+		return append(running, queued...)
+	}
 	out := make([]string, 0, len(r.taken)+len(r.pending))
 	out = append(out, r.taken...)
 	for _, q := range r.pending {

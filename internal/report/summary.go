@@ -231,11 +231,6 @@ func FailureDetail(f runner.Result) string {
 		return "timeout"
 	case runner.StatusConflict:
 		return "merge conflict, kept on " + f.Branch
-	case runner.StatusSkipped:
-		if f.Detail == "" {
-			return "skipped: never ran (unknown name or unreadable prompt)"
-		}
-		return "skipped: " + normalize.Sanitize(f.Detail)
 	case runner.StatusFail:
 		if f.Detail != "" {
 			return normalize.Sanitize(f.Detail)

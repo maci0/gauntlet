@@ -2461,10 +2461,10 @@ func TestCancelDuringParallelLeavesNoWorktrees(t *testing.T) {
 // testCancelAccounting cancels mid-flight with the given lane count while an
 // agent that never finishes runs, then checks every dispatched review is
 // accounted for: the lanes that were running are interrupted, and reviews
-// still queued behind the semaphore are recorded as interrupted or skipped
-// per wantSkipped rather than vanishing from the stats, the summary, and any
+// still queued behind the semaphore are recorded as interrupted or failed
+// per mayFail rather than vanishing from the stats, the summary, and any
 // reload handoff.
-func testCancelAccounting(t *testing.T, jobs int, wantSkipped bool) {
+func testCancelAccounting(t *testing.T, jobs int, mayFail bool) {
 	repo := testRepo(t)
 	names := []string{"a-review", "b-review", "c-review", "d-review", "e-review"}
 	set, _ := promptSet(t, names...)
@@ -2502,13 +2502,13 @@ func testCancelAccounting(t *testing.T, jobs int, wantSkipped bool) {
 		switch res.Status {
 		case StatusInterrupted:
 			valid = true
-		case StatusSkipped:
-			valid = wantSkipped
+		case StatusFail:
+			valid = mayFail
 		}
 		if !valid {
 			statuses := "interrupted"
-			if wantSkipped {
-				statuses = "interrupted or skipped"
+			if mayFail {
+				statuses = "interrupted or fail"
 			}
 			t.Errorf("review %s recorded as %s after cancel, want %s",
 				res.Review, res.Status, statuses)
@@ -2561,7 +2561,7 @@ func TestFailedWorktreeAddReportsAndKeepsRepo(t *testing.T) {
 	cfg.Seed = 1
 
 	// Squat on the review branch name for every lane so the review is
-	// skipped regardless of which lane pulls it from the queue.
+	// refused regardless of which lane pulls it from the queue.
 	tree := gitOut(t, repo, "rev-parse", "HEAD^{tree}")
 	squat := gitOut(t, repo, "commit-tree", tree, "-p", "HEAD", "-m", "squat")
 	for i := range cfg.Jobs {
@@ -2582,11 +2582,11 @@ func TestFailedWorktreeAddReportsAndKeepsRepo(t *testing.T) {
 	bus.Close()
 
 	results := r.Stats().Results()
-	if len(results) != 1 || results[0].Status != StatusSkipped || results[0].ExitCode != -1 {
-		t.Fatalf("failed add recorded as %+v, want one skipped result with exit -1", results)
+	if len(results) != 1 || results[0].Status != StatusFail || results[0].ExitCode != -1 {
+		t.Fatalf("failed add recorded as %+v, want one failed result with exit -1", results)
 	}
 	// Non-empty Detail passes when the error is the wrong one: a failed add
-	// that reported a generic "skipped" (or the lane's log line) instead of
+	// that reported a generic failure (or the lane's log line) instead of
 	// naming the squatted branch would leave an operator with nothing to
 	// delete. The Detail must name a lane branch the test squatted on.
 	if results[0].Detail == "" || !strings.Contains(results[0].Detail, "gauntlet/test-l1-lane") {
@@ -2599,18 +2599,18 @@ func TestFailedWorktreeAddReportsAndKeepsRepo(t *testing.T) {
 			ends = append(ends, ev)
 		}
 	}
-	if len(ends) != 1 || ends[0].Status != StatusSkipped {
-		t.Fatalf("a failed add published %d review_end events (%+v), want exactly one skipped",
+	if len(ends) != 1 || ends[0].Status != StatusFail {
+		t.Fatalf("a failed add published %d review_end events (%+v), want exactly one failed",
 			len(ends), ends)
 	}
 	if ends[0].ExitCode == nil || *ends[0].ExitCode != -1 {
-		t.Fatalf("skipped review_end exit %+v, want -1", ends[0].ExitCode)
+		t.Fatalf("failed review_end exit %+v, want -1", ends[0].ExitCode)
 	}
 	// publishReviewEnd copies Detail into Text, so the journal line must
 	// carry the same branch-naming error the stats recorded. Empty-or-not
 	// passes if Text is filled from anywhere else.
 	if ends[0].Text != results[0].Detail {
-		t.Fatalf("skipped review_end Text = %q, want the result Detail %q", ends[0].Text, results[0].Detail)
+		t.Fatalf("failed review_end Text = %q, want the result Detail %q", ends[0].Text, results[0].Detail)
 	}
 
 	// Every squatting branch keeps its commit: a failed review must not
@@ -2638,7 +2638,7 @@ func TestUnstartedReviewsPublishReviewEnd(t *testing.T) {
 		set, _ := promptSet(t, "sec-review")
 		cfg := baseConfig(t, repo, set, []string{"ghost-review"}, bin)
 		r, got := runRecorded(t, cfg)
-		assertUnstartedEnd(t, r, got, "ghost-review", StatusSkipped, "unknown name")
+		assertUnstartedEnd(t, r, got, "ghost-review", StatusFail, "unknown name")
 	})
 
 	t.Run("unreadable prompt", func(t *testing.T) {
@@ -2652,7 +2652,7 @@ func TestUnstartedReviewsPublishReviewEnd(t *testing.T) {
 		}
 		cfg := baseConfig(t, repo, set, []string{"sec-review"}, bin)
 		r, got := runRecorded(t, cfg)
-		assertUnstartedEnd(t, r, got, "sec-review", StatusSkipped, "not a regular file")
+		assertUnstartedEnd(t, r, got, "sec-review", StatusFail, "not a regular file")
 	})
 
 	t.Run("unbuildable command", func(t *testing.T) {

@@ -676,7 +676,8 @@ func (m *model) apply(ev runner.Event) {
 			}
 		}
 	case runner.EvLoopEnd:
-		m.loop = ev.Loop
+		// A --jobs run starts a later loop before an earlier one ends.
+		m.loop = max(m.loop, ev.Loop)
 		if ev.Ins != nil && ev.Del != nil {
 			m.ins += *ev.Ins
 			m.del += *ev.Del

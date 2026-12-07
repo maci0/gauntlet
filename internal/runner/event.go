@@ -40,14 +40,15 @@ const (
 	StatusFail        Status = "fail"
 	StatusTimeout     Status = "timeout"
 	StatusInterrupted Status = "interrupted"
-	StatusSkipped     Status = "skipped"
+	StatusSkipped     Status = "skipped"  // the agent said the review does not apply here
 	StatusConflict    Status = "conflict" // ran fine, but its branch would not merge
 )
 
-// Failed reports whether a status should make the run exit nonzero.
+// Failed reports whether a status should make the run exit nonzero. A skip
+// does not: the review ran and found nothing of its subject to work on.
 func (s Status) Failed() bool {
 	switch s {
-	case StatusFail, StatusTimeout, StatusSkipped, StatusConflict:
+	case StatusFail, StatusTimeout, StatusConflict:
 		return true
 	}
 	return false

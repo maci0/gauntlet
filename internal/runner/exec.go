@@ -108,6 +108,10 @@ type procResult struct {
 	Subject string
 	// FileNotes are the per-file "what was done" lines the agent printed.
 	FileNotes []agent.FileNote
+	// Skipped is set when the agent's last RESULT line declined the review,
+	// and SkipReason is the reason it printed, which may be empty.
+	Skipped    bool
+	SkipReason string
 	// Note is the agent's last non-empty output line, redacted and cut to one
 	// line. It is the only statement of why a run stopped where it did: an
 	// agent reports a spent quota, a rejected key, or an unknown model on that
@@ -644,6 +648,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	final := tail.Bytes()
 	res.Subject = agent.ParseSubject(final)
 	res.FileNotes = agent.ParseFileNotes(final)
+	res.SkipReason, res.Skipped = agent.ParseSkip(final)
 	res.Note = lastNote(final)
 	tailUsage := agent.ParseUsage(final)
 	tailMu.Unlock()

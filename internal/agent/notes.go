@@ -98,6 +98,36 @@ func ParseSubject(tail []byte) string {
 	return ""
 }
 
+// resultRe finds the outcome lines a review prints.
+var resultRe = regexp.MustCompile(`(?im)^[ \t]*RESULT:[ \t]*(.*?)[ \t\r]*$`)
+
+// skipWord is what the suffix tells a review to print when its subject does
+// not exist in the tree: 'RESULT: skipped (reason)'.
+const skipWord = "skipped"
+
+// ParseSkip reports whether a review declined to run and the reason it gave.
+// The last RESULT line decides, so a review that printed the skip line and
+// then did the work and reported it is not a skip. The reason may be empty.
+func ParseSkip(tail []byte) (reason string, ok bool) {
+	matches := resultRe.FindAllSubmatch(tail, -1)
+	if len(matches) == 0 {
+		return "", false
+	}
+	value := string(matches[len(matches)-1][1])
+	if len(value) < len(skipWord) || !strings.EqualFold(value[:len(skipWord)], skipWord) {
+		return "", false
+	}
+	rest := value[len(skipWord):]
+	if rest != "" && !strings.ContainsAny(rest[:1], " \t:(") {
+		return "", false // a longer word that starts the same way
+	}
+	rest = strings.TrimLeft(rest, " \t:")
+	if strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")") {
+		rest = rest[1 : len(rest)-1]
+	}
+	return cleanReportedLine(rest, fileNoteMax), true
+}
+
 // cleanReportedLine sanitizes one line of agent output headed for a file
 // people read. Credentials go first, then formatting and separators, then the
 // trim: a rejected key is reported by printing it, so an agent the reviewed

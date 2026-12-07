@@ -11,14 +11,15 @@ import (
 )
 
 // A status that reports the run as intact is the one a review that failed,
-// timed out, was skipped, or conflicted must not carry.
+// timed out, or conflicted must not carry. A review its agent skipped does:
+// its subject is not in the tree, which is nothing the run got wrong.
 func TestStatusFailed(t *testing.T) {
-	for _, s := range []Status{StatusFail, StatusTimeout, StatusSkipped, StatusConflict} {
+	for _, s := range []Status{StatusFail, StatusTimeout, StatusConflict} {
 		if !s.Failed() {
 			t.Errorf("%s should fail the run", s)
 		}
 	}
-	for _, s := range []Status{StatusOK, StatusInterrupted, ""} {
+	for _, s := range []Status{StatusOK, StatusSkipped, StatusInterrupted, ""} {
 		if s.Failed() {
 			t.Errorf("%s should not fail the run", s)
 		}

@@ -223,3 +223,64 @@ func TestReportedLinesRedactCredentials(t *testing.T) {
 		t.Errorf("ParseFileNotes note = %q, want the credential replaced", notes[0].Note)
 	}
 }
+
+// The skip line is the last RESULT line the agent printed, and its reason is
+// what follows the word, with or without the parentheses the suffix shows.
+// A result that is not a skip, a skip the agent took back, and the phrase
+// quoted mid-line are not skips.
+func TestParseSkip(t *testing.T) {
+	for _, tc := range []struct {
+		tail, reason string
+		ok           bool
+	}{
+		{"RESULT: skipped (no charts in this tree)\n", "no charts in this tree", true},
+		{"thinking\n  result: Skipped: no charts\r\n", "no charts", true},
+		{"RESULT: skipped\n", "", true},
+		{"RESULT: changed=0\nRESULT: skipped (late)\n", "late", true},
+		{"RESULT: skipped (early)\nRESULT: changed=2\n", "", false},
+		{"RESULT: skippedness (x)\n", "", false},
+		{"print 'RESULT: skipped (reason)' and stop\n", "", false},
+		{"RESULT: no-changes\n", "", false},
+		{"", "", false},
+	} {
+		if reason, ok := ParseSkip([]byte(tc.tail)); ok != tc.ok || reason != tc.reason {
+			t.Errorf("ParseSkip(%q) = %q, %v; want %q, %v", tc.tail, reason, ok, tc.reason, tc.ok)
+		}
+	}
+	// The reason is journaled and printed, so it is redacted like a subject.
+	reason, ok := ParseSkip([]byte("RESULT: skipped (GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz012345)\n"))
+	if !ok || strings.Contains(reason, "ghp_") || !strings.Contains(reason, runx.Redacted) {
+		t.Errorf("ParseSkip kept a credential: %q, %v", reason, ok)
+	}
+}
+
+// The reason is untrusted text that reaches the journal and the feed, so it
+// holds the same shape a file note does whatever the agent printed.
+func FuzzParseSkip(f *testing.F) {
+	for _, s := range []string{
+		"RESULT: skipped (no charts in this tree)",
+		"RESULT: skipped",
+		"result:\tSKIPPED: lowercase\r\n",
+		"RESULT: skipped (\x1b[31mred\xe2\x80\xae override\x07)",
+		"RESULT: skipped (" + strings.Repeat("x", 1000) + ")",
+		"RESULT: changed=1",
+		"",
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, tail []byte) {
+		reason, ok := ParseSkip(tail)
+		if !ok && reason != "" {
+			t.Fatalf("a reason without a skip: %q", reason)
+		}
+		if reason != strings.TrimSpace(reason) || len([]rune(reason)) > fileNoteMax {
+			t.Fatalf("reason untrimmed or over the cap: %q", reason)
+		}
+		for _, r := range reason {
+			if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) ||
+				unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+				t.Fatalf("control/format rune %q survived into the reason %q", r, reason)
+			}
+		}
+	})
+}

@@ -493,10 +493,10 @@ func (s *Stats) ByAgent() []AgentSummary {
 	return out
 }
 
-// Failures lists every result that makes the run exit nonzero, by name.
-// Skipped is included: a review that never ran (unknown name, unreadable
-// prompt) is why exit code 1 exists alongside ok and interrupted, and the
-// detailed list must account for every nonzero exit the counts report.
+// Failures lists every result that makes the run exit nonzero, by name. A
+// review that never launched (unknown name, unreadable prompt) is a failure
+// and is listed; one its agent skipped is not. The detailed list must account
+// for every nonzero exit the counts report.
 //
 // Sorted like Results, on the same key: a review that failed twice
 // contributes two rows, and the branch is what puts the same pair in the same

@@ -1,0 +1,109 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package runner
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+// A lane that has finished its part of a loop starts its part of the next one
+// without waiting for the other lanes. The slow review only ends once the
+// fast one has started its second pass, so a loop that still waited for every
+// lane would time the slow review out.
+func TestLaneStartsTheNextLoopWhileAnotherLaneIsBusy(t *testing.T) {
+	repo := testRepo(t)
+	names := []string{"fast-review", "slow-review"}
+	set, _ := promptSet(t, names...)
+	marks := t.TempDir()
+	bin := fakeAgent(t, t.TempDir(), "claude", `
+for last; do :; done
+case "$last" in
+*slow-review*)
+	while [ ! -e "`+marks+`/second" ]; do sleep 0.05; done ;;
+*)
+	if [ -e "`+marks+`/first" ]; then : > "`+marks+`/second"; else : > "`+marks+`/first"; fi ;;
+esac
+echo done`)
+	cfg := baseConfig(t, repo, set, names, bin)
+	cfg.Jobs, cfg.MaxLoops, cfg.Timeout = 2, 2, 20*time.Second
+
+	// The lane a review runs in is a function of the seed. Take one that
+	// keeps each review in its lane across both loops, so the fast lane's
+	// second item is the fast review and not the one still running.
+	for seed := uint64(1); ; seed++ {
+		if seed > 1000 {
+			t.Fatal("no seed in 1000 keeps both loops in the same order")
+		}
+		cfg.Seed = seed
+		probe, err := New(context.Background(), cfg, NewBus())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Equal(probe.order(1), probe.order(2)) {
+			break
+		}
+	}
+
+	r, events := runRecorded(t, cfg)
+	if c := r.Stats().Counts(); c.OK != 4 || c.Total() != 4 {
+		t.Fatalf("counts %+v, want four passes: the second fast pass must not wait for the slow review", c)
+	}
+	if r.Loops() != 2 {
+		t.Errorf("Loops = %d, want 2", r.Loops())
+	}
+	var ends []int
+	for _, ev := range events {
+		if ev.Kind == EvLoopEnd {
+			ends = append(ends, ev.Loop)
+		}
+	}
+	if !slices.Equal(ends, []int{1, 2}) {
+		t.Errorf("loop_end order %v, want 1 then 2", ends)
+	}
+	if out := gitOut(t, repo, "worktree", "list"); strings.Count(out, "\n") != 0 {
+		t.Errorf("lane checkouts were left behind:\n%s", out)
+	}
+}
+
+// A review never runs twice at once across loops: the lane whose next item
+// is a review an earlier loop is still running waits for that pass to end.
+func TestLaneWaitsForAnEarlierPassOfTheSameReview(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &Runner{bus: NewBus(), st: &Stats{}}
+		earlier := laneItem{review: "a-review", loop: 1, lane: 1}
+		later := laneItem{review: "a-review", loop: 2, lane: 0}
+		r.roll = &rolling{
+			queue: []laneItem{later}, running: []laneItem{earlier},
+			open: map[int]*openLoop{1: {left: 1}, 2: {left: 1}}, next: 3,
+			wake: make(chan struct{}),
+		}
+		r.cfg.MaxLoops = 2
+		got := make(chan laneItem, 1)
+		go func() {
+			q, _ := r.nextFor(t.Context(), 0)
+			got <- q
+		}()
+		synctest.Wait()
+		select {
+		case q := <-got:
+			t.Fatalf("lane 0 took %+v while loop 1's pass of it was running", q)
+		default:
+		}
+		r.settle(earlier, Result{Review: "a-review", Status: StatusOK})
+		synctest.Wait()
+		select {
+		case q := <-got:
+			if q != later {
+				t.Fatalf("lane 0 took %+v, want %+v", q, later)
+			}
+		default:
+			t.Fatal("lane 0 still waits after the earlier pass ended")
+		}
+	})
+}

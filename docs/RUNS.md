@@ -498,8 +498,18 @@ restarting at 1. An attempt that failed and was retried therefore has a start
 with no end, and an end whose `attempt` is above 1 says how many tries came
 before it; only the end counts the review, since the earlier attempts have no
 outcome of their own. An end with no `prompt_sha256` is a review that never
-launched: skipped, or interrupted before it started. Agent output and live
+launched: its `status` is `fail`, or `interrupted` when the run was stopped
+before it started. Agent output and live
 token ticks are not journaled; the journal records outcomes and narration.
+
+A `review_end` whose `status` is `skipped` is a review its agent declined: the
+last `RESULT:` line it printed read `skipped`, the line every prompt asks for
+when the review's subject does not exist in the tree, and the review changed
+nothing. The reason the agent gave is in `text`. A skip is not a failure and
+does not change the exit code. A journal written by an older release has no
+such endings: there an agent's skip was recorded as `ok`, and `skipped` meant a
+review that never launched, which is told apart by its missing
+`prompt_sha256`.
 
 The journals under `runs/` are the durable copy. `index.jsonl` is derived
 from them, except for the fields only Close records below:
@@ -550,8 +560,10 @@ reviews whose ending carries no status at all: an ending cut short, or one
 written before the outcome was named. It exists so a journal written by a
 newer version still reconciles: every review the row counts sits in exactly one
 of `ok`, `failed`, `timeouts`, `skipped`, `conflicts`, `interrupted`, or
-`other`, so the FAILED column keeps explaining the run's exit code. An ending
-with no status is never a pass — reading it as one put a review in `ok` that
+`other`, so the FAILED column keeps explaining the run's exit code. That
+column is `failed`, `timeouts`, `conflicts`, and `other`; `skipped` and
+`interrupted` are not failures. An ending
+with no status is never a pass: reading it as one put a review in `ok` that
 the run never recorded passing.
 
 `timeouts` is its own count because a review the per-review deadline stopped is

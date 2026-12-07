@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"testing"
@@ -125,12 +126,12 @@ func equalNames(got map[string]int, want []string) bool {
 // one tree.
 func TestPendingQueueIsDrainedOncePerLane(t *testing.T) {
 	const jobs, reviews = 4, 40
-	r := &Runner{cfg: Config{Jobs: jobs}}
+	r := &Runner{bus: NewBus(), st: &Stats{}, roll: newRolling()}
 	scheduled := make([]string, 0, reviews)
 	for i := range reviews {
 		scheduled = append(scheduled, fmt.Sprintf("review-%02d", i))
 	}
-	r.setPending(scheduled)
+	r.cfg = Config{Jobs: jobs, Reviews: scheduled, MaxLoops: 1}
 
 	var mu sync.Mutex
 	taken := make(map[string]int, reviews)
@@ -138,12 +139,15 @@ func TestPendingQueueIsDrainedOncePerLane(t *testing.T) {
 	for lane := range jobs {
 		wg.Go(func() {
 			for {
-				name, ok := r.takeNextFor(lane)
+				q, ok := r.nextFor(context.Background(), lane)
 				if !ok {
 					return
 				}
 				mu.Lock()
-				taken[name]++
+				if q.lane != lane {
+					t.Errorf("lane %d was handed lane %d's %s", lane, q.lane, q.review)
+				}
+				taken[q.review]++
 				mu.Unlock()
 			}
 		})

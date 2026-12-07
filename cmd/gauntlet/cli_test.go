@@ -647,6 +647,10 @@ func TestRunsColumnsLineUp(t *testing.T) {
 	if got, want := strip(col.field(1, col.w, report.Palette{On: true})), col.field(1, col.w, report.Palette{}); got != want {
 		t.Errorf("colored FAILED cell renders as %q, want %q", got, want)
 	}
+	// 12 failed, 1 conflict, 1 unrecognized. The 3 skipped are not failures.
+	if got := strings.TrimSpace(col.field(1, col.w, report.Palette{})); got != "14" {
+		t.Errorf("FAILED cell = %q, want 14", got)
+	}
 }
 
 // The DIRS cell holds directory names out of the reviewed tree, so it is the
@@ -775,6 +779,7 @@ func TestExitCodeMapsTheDocumentedCodes(t *testing.T) {
 			{&dirRun{dir: "/repo"}}, // no stats yet: not a failure
 			{run(runner.StatusOK)},
 			{run(runner.StatusInterrupted)},
+			{run(runner.StatusSkipped)}, // the agent said the review does not apply
 			{run(runner.StatusOK), run(runner.StatusInterrupted)},
 		} {
 			if got := exitCode(false, runs); got != exitOK {
@@ -785,8 +790,7 @@ func TestExitCodeMapsTheDocumentedCodes(t *testing.T) {
 
 	t.Run("any review failure fails the run", func(t *testing.T) {
 		for _, status := range []runner.Status{
-			runner.StatusFail, runner.StatusTimeout,
-			runner.StatusConflict, runner.StatusSkipped,
+			runner.StatusFail, runner.StatusTimeout, runner.StatusConflict,
 		} {
 			if got := exitCode(false, []*dirRun{run(status)}); got != exitFail {
 				t.Errorf("%s should exit %d, got %d", status, exitFail, got)

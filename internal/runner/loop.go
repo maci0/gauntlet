@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
@@ -138,10 +137,16 @@ func (r *Runner) checkLaunchTree(ctx context.Context) error {
 // scheduled two loops before it or inherited the run from a hot reload, which
 // is what lets the successor continue the interrupted schedule exactly.
 func (r *Runner) schedule(loopNo int) []string {
+	order := r.order(loopNo)
+	r.setPending(order)
+	return order
+}
+
+// order is schedule without the queue: the reviews of loopNo in run order.
+func (r *Runner) order(loopNo int) []string {
 	if len(r.resume) > 0 {
 		order := r.resume
 		r.resume = nil
-		r.setPending(order)
 		return order
 	}
 	order := append([]string(nil), r.cfg.Reviews...)
@@ -156,7 +161,6 @@ func (r *Runner) schedule(loopNo int) []string {
 	if n := r.cfg.MaxReviews; n > 0 && n < len(order) {
 		order = order[:n]
 	}
-	r.setPending(order)
 	return order
 }
 
@@ -169,13 +173,12 @@ func (r *Runner) perLoop() int {
 	return len(r.cfg.Reviews)
 }
 
-// queued is one unstarted review with the lane that will run it.
+// queued is one unstarted review.
 type queued struct {
 	review string
-	lane   int
 }
 
-// takeNext pops the head of the pending queue, whichever lane it belongs to.
+// takeNext pops the head of the pending queue.
 // The single-actor loops (sequential, stacked) and the cancel drain run one
 // review at a time and own the whole queue.
 func (r *Runner) takeNext() (string, bool) {
@@ -190,37 +193,14 @@ func (r *Runner) takeNext() (string, bool) {
 	return next.review, true
 }
 
-// takeNextFor pops the first queued review assigned to lane. Lane assignment
-// is a pure function of the seeded schedule (see setPending), so a run's lane
-// order replays from its seed the way the schedule itself does, rather than
-// following which lane's goroutine the scheduler happened to wake.
-func (r *Runner) takeNextFor(lane int) (string, bool) {
-	r.pendingMu.Lock()
-	defer r.pendingMu.Unlock()
-	for i, q := range r.pending {
-		if q.lane == lane {
-			r.pending = append(r.pending[:i], r.pending[i+1:]...)
-			r.taken = append(r.taken, q.review)
-			return q.review, true
-		}
-	}
-	return "", false
-}
-
 // setPending records the not-yet-started reviews of the current loop, in
-// scheduled order, each tagged with the lane that will run it: position i
-// goes to lane i%Jobs. Splitting the queue up front rather than letting
-// whichever lane finishes first grab the next review is what makes a --jobs
-// run replayable from its seed, since the review's lane names its branch and
-// worktree. The cost is a lane with one slow review cannot steal the tail of
-// another lane's list, so the loop ends when the slowest lane's last review
-// does rather than when the last review anywhere does.
+// scheduled order, for the loops that run one review at a time. A --jobs run
+// keeps its own queue (see rolling).
 func (r *Runner) setPending(names []string) {
-	jobs := max(r.cfg.Jobs, 1)
 	r.pendingMu.Lock()
 	r.pending = slices.Grow(r.pending[:0], len(names))[:0]
-	for i, name := range names {
-		r.pending = append(r.pending, queued{review: name, lane: i % jobs})
+	for _, name := range names {
+		r.pending = append(r.pending, queued{review: name})
 	}
 	r.pendingMu.Unlock()
 }
@@ -397,101 +377,6 @@ func (r *Runner) runLoopSequential(ctx context.Context, loopNo int) bool {
 	return true
 }
 
-// runLoopParallel runs up to Jobs reviews at once using persistent lane
-// worktrees. Each lane is a stable directory reused across reviews, so agent
-// system prompts (which embed the working directory) share a prefix and hit
-// the provider's prompt cache after the first review in each lane.
-func (r *Runner) runLoopParallel(ctx context.Context, loopNo int) bool {
-	base, err := r.repo.Tip(ctx, r.jobsBase(ctx))
-	if err != nil {
-		if r.cfg.JobsTarget != "" {
-			r.log("Cannot read %s: %v", r.jobsBase(ctx), err)
-			r.st.addCommitFail()
-			return false
-		}
-		r.log("Cannot read HEAD, falling back to sequential: %v", err)
-		return r.runLoopSequential(ctx, loopNo)
-	}
-	if r.cfg.JobsTarget == "" {
-		branch, err := r.repo.CurrentBranch(ctx)
-		if err != nil {
-			r.log("Cannot read the current branch, falling back to sequential: %v", err)
-			return r.runLoopSequential(ctx, loopNo)
-		}
-		if branch == "" {
-			r.log("Detached HEAD: merges would be lost, falling back to sequential")
-			return r.runLoopSequential(ctx, loopNo)
-		}
-	}
-
-	tag := r.laneTag(loopNo)
-	lanes := make([]*gitx.Worktree, r.cfg.Jobs)
-	for i := range lanes {
-		wt, err := r.repo.AddWorktree(ctx, fmt.Sprintf("lane-%d", i), tag, base)
-		if err != nil {
-			r.log("Cannot create lane %d: %v", i, err)
-			r.removeLanes(ctx, lanes[:i])
-			if r.cfg.JobsTarget != "" {
-				r.st.addCommitFail()
-				return false
-			}
-			return r.runLoopSequential(ctx, loopNo)
-		}
-		lanes[i] = wt
-	}
-	defer func() {
-		r.removeLanes(ctx, lanes)
-		if ctx.Err() != nil {
-			// A cancel can race advance(), leaving review branches that
-			// no lane cleaned up. Conflict branches are not worth
-			// preserving from a cancelled run. Lane branches live under
-			// gauntlet/<tag>/lane-*; the older gauntlet/<tag>-lane* shape
-			// is swept too, since its separator is "-" where the current
-			// one is "/".
-			cleanCtx := context.WithoutCancel(ctx)
-			for _, pattern := range []string{"gauntlet/" + tag + "/lane-*", "gauntlet/" + tag + "-lane*"} {
-				if err := r.repo.DeleteBranchesMatching(cleanCtx, pattern); err != nil {
-					r.log("Cannot sweep lane branches: %v", err)
-				}
-			}
-		}
-	}()
-
-	r.schedule(loopNo)
-	var wg sync.WaitGroup
-	for i, wt := range lanes {
-		wg.Go(func() {
-			r.runLane(ctx, wt, loopNo, i)
-		})
-	}
-	wg.Wait()
-
-	if ctx.Err() != nil {
-		r.abandonQueue(loopNo)
-	}
-
-	if len(r.Pending()) > 0 && !r.finish.Load() {
-		if why := r.budgetExhausted(); why == "" {
-			return false
-		} else {
-			// The lanes stopped because a budget ran out, not because they
-			// were interrupted: what they ran still commits and merges.
-			r.log("%s budget exhausted, finishing up", why)
-			r.budgetStop.Store(true)
-		}
-	}
-	if r.finish.Load() || r.budgetStop.Load() {
-		r.dropPending()
-	}
-	if r.cfg.JobsTarget == "" {
-		if r.cfg.Commit || r.cfg.Push {
-			r.runCommitStep(ctx)
-		}
-		r.runMergeStep(ctx, loopNo)
-	}
-	return ctx.Err() == nil
-}
-
 // removeLanes takes down the lane worktrees it is given and the branches they
 // checked out. A nil entry is a lane whose worktree was never created.
 func (r *Runner) removeLanes(ctx context.Context, lanes []*gitx.Worktree) {
@@ -574,6 +459,13 @@ func (r *Runner) pushLanded(ctx context.Context, review string) string {
 // aborts and keeps everything where it is: the work is on this branch, and a
 // human resolves it.
 func (r *Runner) runMergeStep(ctx context.Context, loopNo int) {
+	r.mergeMu.Lock()
+	defer r.mergeMu.Unlock()
+	r.mergeStep(ctx, loopNo)
+}
+
+// mergeStep is runMergeStep for a caller that already holds the merge lock.
+func (r *Runner) mergeStep(ctx context.Context, loopNo int) {
 	if r.cfg.MergeInto == "" || ctx.Err() != nil || r.repo == nil {
 		return
 	}
@@ -604,10 +496,8 @@ func (r *Runner) runMergeStep(ctx context.Context, loopNo int) {
 		return
 	}
 
-	r.mergeMu.Lock()
 	mr := r.repo.MergeInto(context.WithoutCancel(ctx), r.cfg.MergeInto, from,
 		fmt.Sprintf("Merge branch '%s'", from))
-	r.mergeMu.Unlock()
 
 	ev := Event{
 		Kind: EvMerge, Dir: r.cfg.Dir, Loop: loopNo,

@@ -95,10 +95,10 @@ func cmdRunsAt(out io.Writer, pal report.Palette, limit, offset int, fields []st
 		cols := newRunsColumns(entries)
 		w.Println(cols.header())
 		// The column's name overstates what it counts; say so once, right where
-		// it first appears, or a run that only skipped reviews reads as broken.
+		// it first appears, or a run whose only trouble was a conflict reads as clean.
 		// It has to name every bucket, including the one that catches a terminal
 		// status a newer journal wrote and this build cannot read.
-		w.Println(pal.Dim("FAILED counts failures, timeouts, skipped reviews, merge conflicts, and statuses this build does not recognize"))
+		w.Println(pal.Dim("FAILED counts failures, timeouts, merge conflicts, and statuses this build does not recognize"))
 		for i := range entries {
 			w.Println(cols.row(i, pal))
 		}
@@ -551,7 +551,7 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 		for _, d := range e.Dirs {
 			dirs = append(dirs, normalize.Sanitize(filepath.Base(d)))
 		}
-		bad := e.Failed + e.Timeouts + e.Skipped + e.Conflicts + e.Other
+		bad := e.Failed + e.Timeouts + e.Conflicts + e.Other
 		// A run that reported no tokens says so, rather than showing zero.
 		tokens := "n/a"
 		if e.Tokens > 0 {

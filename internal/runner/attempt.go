@@ -30,38 +30,6 @@ import (
 // than through it.
 const outputRateLimit = 200
 
-// runLane takes the reviews the schedule assigned to this lane and runs them
-// sequentially in one persistent worktree. The directory path stays constant
-// across reviews, allowing a shared working-directory prefix for prompt caches.
-// Cache reuse depends on the agent and provider. The assigned reviews are fixed
-// by the seed, not by the order the lanes finish.
-func (r *Runner) runLane(ctx context.Context, wt *gitx.Worktree, loopNo, laneIdx int) {
-	for reviewIdx := 0; ; reviewIdx++ {
-		if ctx.Err() != nil || r.soft.Load() || r.finish.Load() {
-			return
-		}
-		if r.budgetExhausted() != "" {
-			return
-		}
-		review, ok := r.takeNextFor(laneIdx)
-		if !ok {
-			return
-		}
-		// One probe per attempt this lane actually starts, and none on the way
-		// out: asked first, a lane that is about to stop waits out the probe
-		// anyway, so --jobs N paid for N concurrent probes on every loop's
-		// final turn and again on a cancel, to learn there was nothing to stop.
-		r.checkUsageLimit(ctx)
-		if r.finish.Load() {
-			// The probe just spent the window: this review, already taken
-			// off the queue, and the rest of it must not start.
-			r.dropPending()
-			return
-		}
-		r.record(r.runLaneReview(ctx, wt, review, loopNo, laneIdx, reviewIdx))
-	}
-}
-
 // runLaneReview runs one review in a persistent lane worktree, commits the
 // result, and merges it into the landing branch. Between reviews the lane
 // advances to the landing tip so the next review sees all prior work.
@@ -92,7 +60,7 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, review st
 	if err := wt.StartBranch(cleanCtx, branch, base); err != nil {
 		r.logReview(loopNo, laneIdx, review, "Cannot start branch for %s in lane %d: %v", review, laneIdx, err)
 		res := Result{Review: review, Agent: r.pickAgent(review, nil),
-			ExitCode: -1, Status: StatusSkipped, Detail: err.Error()}
+			ExitCode: -1, Status: StatusFail, Detail: err.Error()}
 		r.publishReviewEnd(res, loopNo, "", "", 1)
 		return res
 	}
@@ -291,12 +259,12 @@ func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, 
 	rev, ok := r.cfg.Set.Get(review)
 	if !ok {
 		r.logReview(loopNo, laneIdx, review, "No such review: %s", review)
-		return r.skipped(res, loopNo, lane, "unknown name")
+		return r.neverLaunched(res, loopNo, lane, "unknown name")
 	}
 	body, err := rev.Body()
 	if err != nil {
-		r.logReview(loopNo, laneIdx, review, "Cannot read prompt for %s (%v), skipping", review, err)
-		return r.skipped(res, loopNo, lane, err.Error())
+		r.logReview(loopNo, laneIdx, review, "Cannot read prompt for %s: %v", review, err)
+		return r.neverLaunched(res, loopNo, lane, err.Error())
 	}
 	// Recorded on both of this attempt's events: a prompt edited mid-run makes
 	// its later attempts carry a different fingerprint, and the journal says so.
@@ -478,20 +446,40 @@ func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, 
 			r.acpSessions[spec] = pr.ACPSession
 			r.mu.Unlock()
 		}
-		r.logReview(loopNo, laneIdx, review, "Done: %s (%s) in %s%s", review, spec.Label(),
-			humanize.Duration(res.Elapsed), linesNote(res))
+		if pr.Skipped && r.leftTreeAlone(ctx, wt, res) {
+			res.Status, res.Detail = StatusSkipped, pr.SkipReason
+			r.logReview(loopNo, laneIdx, review, "Skipped: %s (%s) in %s%s", review, spec.Label(),
+				humanize.Duration(res.Elapsed), withNote("", pr.SkipReason))
+		} else {
+			r.logReview(loopNo, laneIdx, review, "Done: %s (%s) in %s%s", review, spec.Label(),
+				humanize.Duration(res.Elapsed), linesNote(res))
+		}
 	}
 
 	r.publishReviewEnd(res, loopNo, promptSHA, lane, number)
 	return res
 }
 
-// skipped reports a review that never launched: a name the set does not
-// carry, or a prompt that would not read. The fingerprint is empty, since no
-// body was ever fingerprinted.
-func (r *Runner) skipped(res Result, loopNo int, lane, detail string) Result {
-	res.Status = StatusSkipped
-	res.Detail = detail
+// leftTreeAlone reports whether a review that printed the skip line changed
+// nothing, which is what the line claims. A lane or stack checkout starts
+// clean, so any status entry is the review's own; a status that cannot be
+// read counts as a change, because a lane discards the tree of a review that
+// is not ok. In place the tree may already be dirty, so the measured lines
+// decide, and a run that measured none takes the agent's word.
+func (r *Runner) leftTreeAlone(ctx context.Context, wt *gitx.Worktree, res Result) bool {
+	if wt == nil {
+		return !res.HaveLines || res.Ins+res.Del == 0
+	}
+	ch, err := treeChanges(context.WithoutCancel(ctx), wt.Dir)
+	return err == nil && len(ch.Tracked)+len(ch.Untracked) == 0
+}
+
+// neverLaunched reports a review that could not start: a name the set does
+// not carry, or a prompt that would not read. The fingerprint is empty, since
+// no body was ever fingerprinted.
+func (r *Runner) neverLaunched(res Result, loopNo int, lane, detail string) Result {
+	res.Status = StatusFail
+	res.Detail = "never launched: " + detail
 	r.publishReviewEnd(res, loopNo, "", lane, 1)
 	return res
 }

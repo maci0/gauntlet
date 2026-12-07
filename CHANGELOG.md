@@ -22,6 +22,39 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Changed
+
+- A review its agent declines is recorded as `skipped`, not as a pass. Every
+  prompt tells the agent to print `RESULT: skipped (reason)` when the review's
+  subject does not exist in the tree. That line was never read, so the
+  dashboard counted the review under `pass` with a `✓`, and the journal said
+  `ok`. The last `RESULT:` line now decides: when it reads `skipped` and the
+  review changed nothing, the grid shows `–`, the `skip` tally and the
+  summary's `Skipped` row count it, the feed prints `Skipped:` with the
+  reason, and the `review_end` event carries `status: skipped` with the
+  reason in `text`. A review that prints the line and edits files anyway
+  stays a pass, and its edits still land.
+- A skipped review is not a failure: it leaves the exit code alone and is not
+  counted in the FAILED column of `gauntlet runs`. A review that never
+  launched (an unknown name, an unreadable prompt, a lane branch that could
+  not be cut) was the only thing `skipped` used to mean. It is now `fail`,
+  with `never launched:` and the cause as its detail, and still exits 1. A
+  run recorded by an older release that listed such a review under `skipped`
+  no longer counts it in FAILED.
+- The suggester's review history counts a skipped review as a finished run
+  that changed nothing, as it did while such a review was recorded as `ok`.
+- A `--jobs` run no longer waits for every lane before starting the next
+  loop. A lane that has run its reviews of one loop starts its reviews of the
+  next, so loops overlap and a lane with short reviews does not idle behind a
+  slow one. Each review still runs once per loop and in the lane the seed
+  assigns, `--max-loops` still counts passes over the schedule, and
+  `loop_end` events still arrive in order. A review never runs twice at once:
+  a lane whose next review is still running in an earlier loop waits for that
+  pass, which also limits how far the short reviews run ahead. The commit
+  step and the `--merge-into` merge run when a loop ends, while the other
+  lanes keep reviewing and their landings wait. After a hot reload or
+  `gauntlet resume`, reviews that had run ahead in a later loop run again.
+
 ## 1.52.1
 
 ### Added

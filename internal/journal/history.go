@@ -229,10 +229,12 @@ func historyGate(line []byte) bool {
 // only signal that improves with use, and it costs one pass over the recent
 // journals.
 //
-// Runs are counted on review_end only when the review finished (status ok, or
-// no status on older journals). A skip, timeout, failure, or interrupt is not
-// a finished run: counting those as "ran and changed nothing" would demote
-// reviews the operator cancelled or that never launched.
+// Runs are counted on review_end only when the review finished: status ok, no
+// status on older journals, or a skip the agent declared after launching. A
+// timeout, failure, or interrupt is not a finished run: counting those as
+// "ran and changed nothing" would demote reviews the operator cancelled or
+// that never launched. A skip with no prompt fingerprint is how an older
+// journal recorded a review that never launched, and is left out with them.
 // Changed comes from any event that carries the review's measured lines: a
 // sequential review's review_end, or the merge or pull_request event an
 // isolated review's work lands through. A merge that did not land (conflict,
@@ -291,7 +293,8 @@ func History(dir string) (map[string]ReviewHistory, error) {
 			ins, del := count(e.Ins), count(e.Del)
 			switch e.Ev {
 			case "review_end":
-				if e.Status != "" && e.Status != "ok" {
+				declined := e.Status == "skipped" && e.PromptSHA != ""
+				if e.Status != "" && e.Status != "ok" && !declined {
 					return
 				}
 				key := layerKey{dir: e.Dir, review: e.Review, branch: e.Branch, loop: e.Loop}

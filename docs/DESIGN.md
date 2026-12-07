@@ -316,8 +316,18 @@ Rules the runner enforces:
    rather than of which lane's goroutine the OS scheduler woke first. Each
    review still gets its own branch; a lane that finishes one starts the
    next one assigned to it, from the current tip. A lane with one slow
-   review cannot take the tail of another lane's list, so the loop ends when
-   the slowest lane's last review does.
+   review cannot take the tail of another lane's list. **Loops overlap**: a
+   lane that has run its share of one loop opens the next and carries on, so
+   no lane idles until the slowest one is done. A loop starts when the first
+   lane takes a review from it and ends when its last review has a result,
+   and loops end in order, because every lane runs its share of a loop before
+   its share of the next. A review never runs twice at once across loops: a
+   lane whose next review is still running in an earlier loop waits for that
+   pass. That wait is what bounds how far a fast lane runs ahead of a slow
+   review. The lanes are created once per run (`runLanes`,
+   `internal/runner/rolling.go`). A hot reload or a resume hands over the
+   oldest unfinished loop's queue only, so reviews that ran ahead in later
+   loops run again.
 3. **The runner commits, not the agent.** Agents remain forbidden to run git
    (unchanged containment). After a review, the runner stages and commits its
    worktree in one commit. Nothing to commit means nothing merged.
@@ -345,9 +355,11 @@ Rules the runner enforces:
 6. Per-review line stats come from the review's own commit, so they stay
    exact under parallelism (unlike a shared-tree diff, which cannot be
    attributed).
-7. `--commit`/`--push` still forces a quiescent point: all lanes drain and
-   merge before the commit step runs. Pinned runs skip that launch-checkout
-   step. With `--push` they publish the target ref to its configured upstream
+7. The loop-end steps (the `--commit`/`--push` commit step and the
+   `--merge-into` merge) run when a loop ends, holding the merge lock: lanes
+   keep reviewing, and their landings wait until the step is done, so it
+   sees a launch checkout nothing else is writing. Pinned runs skip that
+   launch-checkout step. With `--push` they publish the target ref to its configured upstream
    using an explicit refspec after each landing.
 8. **Each review's branch is cut from the current tip**, not from the loop's
    starting commit: after a merge the lane advances to that tip, and a stale

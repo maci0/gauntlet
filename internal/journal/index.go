@@ -1216,6 +1216,8 @@ type historyEvent struct {
 	Loop   int       `json:"loop"`
 	Ins    int       `json:"ins"`
 	Del    int       `json:"del"`
+	// PromptSHA is set on the ending of a review that launched.
+	PromptSHA string `json:"prompt_sha256"`
 }
 
 // maxPlausibleCount bounds one counted figure read out of a journal, and the
