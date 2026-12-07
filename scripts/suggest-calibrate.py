@@ -115,6 +115,9 @@ def agent_picks() -> dict[str, set[str]]:
 
 def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
     """List what --suggest-agent gauntlet proposes for one directory today."""
+    # The binary writes UTF-8; text=True alone would decode with the locale
+    # encoding, which under a C/POSIX locale is ASCII and raises on the first
+    # non-ASCII review name instead of scoring it.
     proc = subprocess.run(
         [
             str(binary),
@@ -127,6 +130,8 @@ def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     # A run that failed proposed nothing, and an empty proposal set reads as a
