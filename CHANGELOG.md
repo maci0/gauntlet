@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.54.0
+
 ### Added
 
 - The dashboard's review grid shows how many times each review has finished
@@ -299,15 +301,6 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   failing to parse and leaving the run with no usage limit. `gauntlet resume`
   likewise names the first busy directory in collation order, matching the
   listing beside it, rather than in byte order.
-
-### Changed
-
-- The `gitops` review set is renamed to `devops`. Its members are unchanged:
-  `k8s-review`, `gitops-review`, `helm-review`, `container-review`,
-  `infra-review`, `sec-review`, and `dr-review`. `--reviews gitops` now
-  selects `gitops-review` alone, because the `-review` suffix may be omitted.
-  `gitops-review` itself is unchanged. Set names are part of the contract, so
-  this rename is breaking and needs a major version.
 
 ### Changed
 
