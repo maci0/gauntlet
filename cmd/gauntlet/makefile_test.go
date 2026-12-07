@@ -1875,14 +1875,12 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 	}
 	// A stub git below the floor must fail the run; presence alone passed it
 	// before, and the failure arrived later as a raw unknown-option error.
-	stubGit := func(t *testing.T, version string) string {
-		t.Helper()
-		dir := t.TempDir()
-		script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"git version " + version + "\"; exit 0; fi\nexit 0\n"
-		if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
+	stubDir := t.TempDir()
+	// The Go test jobs and release builds need none of these tools.
+	for _, name := range []string{"uv", "uvx", "shellcheck", "npx", "fc-match"} {
+		if err := os.WriteFile(filepath.Join(stubDir, name), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		return dir
 	}
 	for _, tc := range []struct {
 		version string
@@ -1899,10 +1897,13 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 				fmt.Sprintf("TMPDIR=%s", filepath.Join(t.TempDir(), "scratch")))
 			cmd.Dir = moduleRoot(t)
 			env := cleanMakeEnv()
-			// Prepend the stub directory ahead of the real git; other tools
-			// resolve from the inherited PATH behind it.
+			gitDir := t.TempDir()
+			script := "#!/bin/sh\necho 'git version " + tc.version + "'\n"
+			if err := os.WriteFile(filepath.Join(gitDir, "git"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			var filtered []string
-			path := stubGit(t, tc.version)
+			path := gitDir + string(os.PathListSeparator) + stubDir
 			for _, e := range env {
 				if after, ok := strings.CutPrefix(e, "PATH="); ok {
 					path += string(os.PathListSeparator) + after
@@ -1916,7 +1917,7 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 				if err == nil {
 					t.Fatalf("make doctor accepted git %s:\n%s", tc.version, out)
 				}
-				if !strings.Contains(string(out), "2.24") {
+				if !strings.Contains(string(out), "MISSING git 2.24 or newer (found "+tc.version+")") {
 					t.Fatalf("the failure must name the git floor:\n%s", out)
 				}
 				return
