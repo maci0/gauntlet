@@ -81,6 +81,9 @@ func domainSignals(s *signals, rel string, head []byte) {
 	}
 	code := domainNonCode.ReplaceAll(head, []byte(" "))
 	tactical := aggregateAnnotation.Match(code)
+	lowerPath := foldKey(filepath.ToSlash(rel))
+	tactPath := tacticalPath.MatchString(lowerPath)
+	domPath := domainPath.MatchString(lowerPath)
 	var aggregate, business, operation, constructor, guarded, invariant, state, rejection, model bool
 	// lowerBuf/nameBuf reused per identifier: the old code allocated
 	// string(raw), ToLower, and ReplaceAll per identifier (~1.5k allocs per
@@ -155,12 +158,20 @@ func domainSignals(s *signals, rel string, head []byte) {
 		}
 		state = state || bytes.Equal(name, domainStateName) || bytes.Equal(name, domainStatusName)
 		rejection = rejection || bytes.Equal(name, domainRaiseName) || bytes.Equal(name, domainThrowName) || bytes.Equal(name, domainAssertName) || bytes.HasPrefix(rawBytes, domainErrPrefix)
+		// Every flag above only ever turns true, and both marks need only
+		// those flags plus the path verdicts hoisted above, so once both
+		// marks are already settled the rest of the head has nothing left
+		// to change. Per-file cost then falls toward the position of the
+		// identifiers that settle it rather than the head's length.
+		if model && (tactical || tactPath || aggregate && (business || domPath)) &&
+			guarded && (business && (operation || constructor) || model && (invariant || state && rejection) && domPath) {
+			break
+		}
 	}
-	lowerPath := foldKey(filepath.ToSlash(rel))
-	if model && (tactical || tacticalPath.MatchString(lowerPath) || aggregate && (business || domainPath.MatchString(lowerPath))) {
+	if model && (tactical || tactPath || aggregate && (business || domPath)) {
 		s.mark["ddd_model"] = 1
 	}
-	if guarded && (business && (operation || constructor) || model && (invariant || state && rejection) && domainPath.MatchString(lowerPath)) {
+	if guarded && (business && (operation || constructor) || model && (invariant || state && rejection) && domPath) {
 		s.mark["ddd_behavior"] = 1
 	}
 }
