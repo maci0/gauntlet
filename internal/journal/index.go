@@ -1166,15 +1166,19 @@ type layerKey struct {
 	loop                int
 }
 
-// historyEvent holds only the fields History inspects, avoiding timestamp parsing
-// and agent list allocations on each event line.
+// historyEvent holds only the fields History inspects, avoiding the agent
+// list allocations on each event line. The timestamp is one of them: it is
+// what tells a replayed ending from a review scheduled twice.
 type historyEvent struct {
-	Ev     string `json:"ev"`
-	Dir    string `json:"dir"`
-	Review string `json:"review"`
-	Status string `json:"status"`
-	Ins    int    `json:"ins"`
-	Del    int    `json:"del"`
+	Ev     string    `json:"ev"`
+	TS     time.Time `json:"ts"`
+	Dir    string    `json:"dir"`
+	Review string    `json:"review"`
+	Branch string    `json:"branch"`
+	Status string    `json:"status"`
+	Loop   int       `json:"loop"`
+	Ins    int       `json:"ins"`
+	Del    int       `json:"del"`
 }
 
 // maxPlausibleCount bounds one counted figure read out of a journal, and the

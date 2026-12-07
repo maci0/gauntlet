@@ -214,9 +214,14 @@ var mergeJSON = []byte(`"merge"`)
 // ride on the pull_request event instead.
 var pullRequestJSON = []byte(`"pull_request"`)
 
+// runStartJSON gates for run_start lines: History counts run_starts to tell a
+// successor's replayed ending from a review scheduled twice.
+var runStartJSON = []byte(`"run_start"`)
+
 // historyGate filters out lines that cannot be one of the events History counts.
 func historyGate(line []byte) bool {
-	return bytes.Contains(line, reviewEndJSON) || bytes.Contains(line, mergeJSON) || bytes.Contains(line, pullRequestJSON)
+	return bytes.Contains(line, reviewEndJSON) || bytes.Contains(line, mergeJSON) ||
+		bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON)
 }
 
 // History reports, per review, how a directory's own past runs went: how often
@@ -260,9 +265,20 @@ func History(dir string) (map[string]ReviewHistory, error) {
 		if matched++; matched > historyMatches {
 			break
 		}
+		// ended claims one review_end per layer key, the way
+		// summarizeFile does: a repeat from another process (a
+		// hot-reload successor) or at the same instant is one execution
+		// written twice, and a later ending from the same process is a
+		// review scheduled twice. proc counts run_starts in this run.
+		ended := map[layerKey]claim{}
+		proc := 0
 		visit := func(line []byte) {
 			var e historyEvent
 			if err := json.Unmarshal(line, &e); err != nil {
+				return
+			}
+			if e.Ev == "run_start" {
+				proc++
 				return
 			}
 			if e.Review == "" || !same.is(e.Dir) {
@@ -278,6 +294,12 @@ func History(dir string) (map[string]ReviewHistory, error) {
 				if e.Status != "" && e.Status != "ok" {
 					return
 				}
+				key := layerKey{dir: e.Dir, review: e.Review, branch: e.Branch, loop: e.Loop}
+				if had, seen := ended[key]; seen &&
+					(had.proc != proc || !e.TS.After(had.at)) {
+					return
+				}
+				ended[key] = claim{proc: proc, at: e.TS}
 				h := out[e.Review]
 				h.Runs++
 				if ins+del > 0 {

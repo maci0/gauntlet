@@ -1097,8 +1097,8 @@ func TestHistoryCountsPerDirectory(t *testing.T) {
 	}
 	ins, del := 12, 3
 	events := []map[string]any{
-		{"ev": "review_end", "dir": "/w/one", "review": "sec-review", "ins": ins, "del": del},
-		{"ev": "review_end", "dir": "/w/one", "review": "sec-review"},
+		{"ev": "review_end", "ts": now, "dir": "/w/one", "review": "sec-review", "ins": ins, "del": del},
+		{"ev": "review_end", "ts": now.Add(time.Minute), "dir": "/w/one", "review": "sec-review"},
 		{"ev": "review_end", "dir": "/w/one", "review": "doc-review"},
 		{"ev": "review_end", "dir": "/w/two", "review": "sec-review", "ins": ins},
 		{"ev": "loop_end", "dir": "/w/one"},
@@ -1396,9 +1396,9 @@ func TestSummaryDoesNotWrapOnAbsurdCounts(t *testing.T) {
 	// than a float the encoder would write in exponent form.
 	huge := json.Number("9223372036854775807")
 	events := []map[string]any{
-		{"ev": "review_end", "dir": "/w/huge", "review": "sec-review", "status": "ok",
+		{"ev": "review_end", "ts": now, "dir": "/w/huge", "review": "sec-review", "status": "ok",
 			"ins": huge},
-		{"ev": "review_end", "dir": "/w/huge", "review": "sec-review", "status": "ok",
+		{"ev": "review_end", "ts": now.Add(time.Minute), "dir": "/w/huge", "review": "sec-review", "status": "ok",
 			"ins": huge, "del": huge, "tokens": huge},
 		// A real count in the same run, which has to survive the two above.
 		{"ev": "merge", "dir": "/w/huge", "review": "sec-review", "loop": 2,
