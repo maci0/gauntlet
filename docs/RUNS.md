@@ -33,9 +33,11 @@ gauntlet -j 4 -a mixed --once
   nodes. The commit uses the identity Git resolves for the repository (local
   `user.name`/`user.email`, then global configuration), and its
   subject is the one the review printed for its own change (`SUBJECT: fix: …`
-  in the output protocol), so the history reads like the project's, not like a
-  tool's. A review that prints none gets a subject naming the files it
-  touched (`chore: add helper.go`), never a line about the review itself.
+  in the output protocol), clipped to 72 runes and dropped for the generated
+  one when it credits a model or an agent, so the history reads like the
+  project's, not like a tool's. A review that prints none gets a subject
+  naming the files it touched (`chore: add helper.go`), never a line about
+  the review itself.
 - With `--push`, each review is pushed as it lands rather than all of them at
   the end, so a long run publishes as it goes.
 - Each review's branch is cut from the tree's **current tip**, not from where
@@ -396,7 +398,8 @@ Continue one with: gauntlet resume <run-id>
   A run that ends on its own, finished, stopped, or interrupted, deletes it, so
   one still listed belongs to a process that never got to. It is the one copy
   of the command line that keeps its credentials, because `gauntlet resume`
-  execs it; it is written owner-only, and the listing prints it redacted.
+  execs it; it is written through a 0600 temp file, and the listing
+  prints it redacted.
 - **What a resume does.** It changes to the recorded directory and hands
   over to this binary exactly as a hot reload would: same run id, schedule,
   seed, start time, and carried results, the command line it was started
@@ -451,9 +454,11 @@ Events are one JSON object per line (`run_start`, `loop_start`,
 `review_start`, `review_end`, `merge`, `pull_request`, `commit`, `loop_end`,
 `reload`, `run_end`, plus the runner's own `log` lines, which carry the
 narration in `text`). The `text` field and the `args` on an index row are
-written with the home directory shortened to `~`, because git errors and path
-errors reach them carrying the absolute path of the reviewed tree, and this
-is the copy that leaves the machine.
+written with the home directory shortened to `~` and email addresses
+replaced with `[redacted]`, because git errors and path errors reach them
+carrying the absolute path of the reviewed tree, and this is the copy that
+leaves the machine. `gauntlet show` applies the same shortening and email
+redaction to the `text` and `agent` fields it replays.
 
 An `args` argument is stripped of credentials before it is written: a value
 assigned to a name that says it is one, the value after a flag that names one
@@ -465,7 +470,7 @@ defines a wrapper agent is defining a credential on the command line, and
 this copy outlives the run, so what is kept on disk and what `gauntlet runs`
 prints are both redacted. The resume checkpoint is the exception: it holds the
 real command line, because `gauntlet resume` execs it, and it is written
-owner-only. A script that reads `args` therefore sees `[redacted]` where the
+through a 0600 temp file. A script that reads `args` therefore sees `[redacted]` where the
 key was, and a value under eight characters is left alone as a flag or a
 placeholder. `gauntlet runs --json` shortens its `home`
 and `journals` fields the same way: they are facts about the install rather

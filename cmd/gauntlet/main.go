@@ -1110,10 +1110,13 @@ func releaseAll(runs []*dirRun) {
 
 // journaledEvent is an event as it is written to disk. The journal outlives
 // the run and is the file a backup, a sync, or a pasted "gauntlet runs
-// --json" carries away, so the operator's home directory is shortened in the
-// free-text field: git errors and path errors reach Event.Text with the
-// absolute path of the reviewed tree in them, and that path names the account.
-// The live terminal and the --log file keep the full text.
+// --json" carries away, so the operator's home directory is shortened and
+// email addresses are redacted in the free-text field: git errors and path
+// errors reach Event.Text with the absolute path of the reviewed tree and
+// the operator's address in them, and both name the account. The live
+// terminal still shows the full text; the --log file is a tee of that same
+// stream, so it shows the reporter-sanitized text rather than the journal's
+// shortened copy.
 func journaledEvent(ev runner.Event) runner.Event {
 	if ev.Text != "" {
 		ev.Text = normalize.RedactEmails(normalize.RedactHome(ev.Text))
@@ -1133,11 +1136,13 @@ func journaledEvent(ev runner.Event) runner.Event {
 // an operator who defines a wrapper agent, or pins a gateway endpoint, hands
 // the key on the command line because that is where the agent CLIs read it
 // (`--agent-cmd 'x=y --key sk-…'`, `--agent-cmd 'x=y --api-key $…'`). That
-// argument is written to index.jsonl and to the resume checkpoint verbatim,
-// printed by "gauntlet runs", echoed by "gauntlet resume" and
-// listCheckpoints, and all of those outlive the run and are read by people who
-// are not the operator. runx.RedactSecrets is the same redaction every child
-// process's output already goes through, for the same reason: a key printed
+// argument is written to index.jsonl and printed by "gauntlet runs" — and
+// echoed by "gauntlet resume" and listCheckpoints, which pass it through
+// this function for display — all of which outlive the run and are read by
+// people who are not the operator. The resume checkpoint itself stores the
+// argv verbatim, because resume execs it. runx.RedactSecrets is the same
+// redaction every child process's output already goes through, for the same
+// reason: a key printed
 // by a tool reaches the journal, and this one is printed by the operator's
 // own shell. RedactHome runs too, since a userinfo-bearing argument carries
 // both an account and a password.

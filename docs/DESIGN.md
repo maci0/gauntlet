@@ -1021,7 +1021,11 @@ Date shards bound individual directory listings. Generated ids encode UTC
 start time and PID; ordering compares the PID numerically, not lexically.
 Duplicate ids count once, preferring the shard encoded in the id. Index
 rebuilds, appends, retention, and restore serialize through `.index.lock`.
-`lockIndex` accepts a clock and pause for bounded, testable contention handling.
+`lockIndex` accepts a clock and pause for bounded, testable contention handling:
+it polls `LOCK_EX|LOCK_NB` for up to 30s of elapsed time (monotonic, so an
+NTP step cannot extend or shorten it) and then fails naming the lock file
+rather than parking `gauntlet runs`, `gauntlet show`, and the exit-time
+prune behind a peer that never releases it.
 
 At close, the journal is fsync'd before the summary is written. Index renames
 and creation also sync the containing directory. A buffer flush protects
