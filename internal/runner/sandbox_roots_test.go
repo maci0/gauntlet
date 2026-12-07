@@ -36,6 +36,25 @@ func TestSandboxRootsIncludeCopilotState(t *testing.T) {
 	}
 }
 
+func TestSandboxRootsIncludePiFamilyState(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for tool, state := range map[string]string{
+		"pi":          filepath.Join(home, ".pi", "agent"),
+		"prime-agent": filepath.Join(home, ".prime", "agent"),
+		"feynman":     filepath.Join(home, ".feynman"),
+	} {
+		roots, err := sandboxRoots(procOpts{Dir: t.TempDir(), Tool: tool})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := filepath.EvalSymlinks(state)
+		if err != nil || !slices.Contains(roots, want) {
+			t.Fatalf("%s state root %q, err %v, roots %q", tool, want, err, roots)
+		}
+	}
+}
+
 func TestSandboxRootsIncludeZcodeState(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

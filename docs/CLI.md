@@ -530,8 +530,8 @@ platform's temporary directory (an absolute `TMPDIR`, `/tmp` otherwise; it is
 skipped when the host has none), and the selected agent's usual state directories:
 `~/.claude`, `~/.codex`, `~/.gemini`, `~/.qwen`, `~/.grok`,
 `~/.gemini/antigravity-cli` (agy),
-`~/.cursor`, `~/.kimi-code`, `~/.microagent`, `~/.dsh`, `~/.zcode`, `~/.copilot`, or
-`~/.omp/agent`. For opencode and crush, their own subdirectories under
+`~/.cursor`, `~/.kimi-code`, `~/.microagent`, `~/.dsh`, `~/.zcode`, `~/.copilot`,
+`~/.pi/agent`, `~/.prime/agent`, `~/.feynman`, or `~/.omp/agent`. For opencode and crush, their own subdirectories under
 `~/.local/share`, `~/.local/state`, and `~/.cache` are writable. These state
 directories are created if missing; the rest of the home directory stays
 read-only.

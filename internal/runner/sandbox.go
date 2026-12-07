@@ -140,11 +140,14 @@ func sandboxRoots(o procOpts) ([]string, error) {
 			"qwen": {".qwen"}, "grok": {".grok"}, "agy": {".gemini/antigravity-cli"},
 			"cursor-agent": {".cursor"}, "kimi": {".kimi-code"},
 			"microagent": {".microagent"}, "dsh": {".dsh"},
-			"zcode":    {".zcode"},
-			"copilot":  {".copilot"},
-			"omp":      {".omp/agent"},
-			"opencode": {".local/share/opencode", ".local/state/opencode", ".cache/opencode"},
-			"crush":    {".local/share/crush", ".local/state/crush", ".cache/crush"},
+			"zcode":       {".zcode"},
+			"copilot":     {".copilot"},
+			"pi":          {".pi/agent"},
+			"prime-agent": {".prime/agent"},
+			"feynman":     {".feynman"},
+			"omp":         {".omp/agent"},
+			"opencode":    {".local/share/opencode", ".local/state/opencode", ".cache/opencode"},
+			"crush":       {".local/share/crush", ".local/state/crush", ".cache/crush"},
 		}
 		for _, name := range state[o.Tool] {
 			root := filepath.Join(home, name)
