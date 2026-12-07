@@ -864,7 +864,8 @@ artifacts: dist ## write dist/checksums.txt, dist/sbom.json and dist/LICENSE fro
 	fi
 	$(GO) run ./cmd/sbom -o "$(DIST)/sbom.json" -version $(VERSION) "$(DIST)"/$(BINARY)_*
 	@cd "$(DIST)" || exit 1; \
-	{ sha256sum -c checksums.txt 2>/dev/null || shasum -a 256 -c checksums.txt; } >/dev/null || { \
+	if command -v sha256sum >/dev/null 2>&1; then sha256sum -c checksums.txt >/dev/null; \
+	else shasum -a 256 -c checksums.txt >/dev/null; fi || { \
 		echo "artifacts: $(DIST)/checksums.txt does not match the binaries it names" >&2; \
 		exit 1; \
 	}; \

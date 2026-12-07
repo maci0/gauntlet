@@ -15,7 +15,7 @@ import (
 // published, and `gh release list` returns the 30 most recent ones unless the
 // command says otherwise. A repository shipping faster than that outruns the
 // default within a couple of releases, at which point the listing stops
-// holding the newest published tag and the guard's `tail -1` names an older
+// holding the newest published tag and the guard's maximum names an older
 // one: the new tag is then compared against a stale ceiling, which passes for
 // a tag that is in fact older than what is already out there, and the
 // immutability rule below refuses to put it right. So the ceiling is named

@@ -87,17 +87,17 @@ func TestThreatModelWorkflowPointersNameTheStep(t *testing.T) {
 		file, want string
 		at         int
 	}{
-		{"release.yml", "git merge-base --is-ancestor HEAD origin/main", 117},
-		{"release.yml", "actions/attest-build-provenance@", 205},
-		{"release.yml", "dist/sbom.json", 240},
+		{"release.yml", "git merge-base --is-ancestor HEAD origin/main", 123},
+		{"release.yml", "actions/attest-build-provenance@", 262},
+		{"release.yml", "dist/sbom.json", 299},
 		{"release.yml", "set -eu -o pipefail", 77},
-		{"release.yml", "set -eu -o pipefail", 225},
-		{"release.yml", "make smoke VERSION=", 175},
+		{"release.yml", "set -eu -o pipefail", 281},
+		{"release.yml", "make smoke VERSION=", 228},
 		{"ci.yml", "make smoke VERSION=ci", 211},
 		{"ci.yml", "make smoke VERSION=ci", 263},
 		{"ci.yml", "GITHUB_TOKEN", 49},
 		{"ci.yml", "cache-dependency-path: go.sum", 69},
-		{"release.yml", "cache-dependency-path: go.sum", 63},
+		{"release.yml", "cache-dependency-path: go.sum", 64},
 		{"vulnscan.yml", "cache-dependency-path: go.sum", 66},
 		{"vulnscan.yml", "schedule:", 15},
 		{"vulnscan.yml", "GITHUB_TOKEN", 51},

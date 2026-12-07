@@ -127,10 +127,65 @@ jobs:
           set -eu -o pipefail
           version="${GITHUB_REF_NAME#v}"
           base="${version%%+*}"
-          # sort -V orders a prerelease below its final (1.26.0-rc.1 before
-          # 1.26.0), so a release candidate is publishable and a stale
-          # candidate is not, which is the same order a consumer's updater
-          # resolves releases/latest in.
+          # Version order without `sort -V`: GNU sort -V orders a prerelease
+          # below its final (1.26.0-rc.1 before 1.26.0) and resolves 1.9.0
+          # below 1.10.0, but BSD sort (macOS) has no -V at all, so the same
+          # commands failed there with "sort: illegal option". This function
+          # is the portable subset the guard needs: dotted numeric segments,
+          # and a prerelease suffix below the bare release it names. A
+          # release candidate is therefore publishable below its final and a
+          # stale candidate is not, which is the same order a consumer's
+          # updater resolves releases/latest in.
+          version_gt() {
+            # Returns 0 when $1 is strictly greater than $2.
+            _a_core="${1%%-*}"; _b_core="${2%%-*}"
+            _a_pre=""; _b_pre=""
+            case "$1" in *-* ) _a_pre="${1#*-}" ;; *) _a_pre="" ;; esac
+            case "$2" in *-* ) _b_pre="${2#*-}" ;; *) _b_pre="" ;; esac
+            _a_rest="$_a_core"; _b_rest="$_b_core"
+            while [ -n "$_a_rest" ] || [ -n "$_b_rest" ]; do
+              case "$_a_rest" in *.* ) _a_seg="${_a_rest%%.*}"; _a_rest="${_a_rest#*.}" ;;
+                * ) _a_seg="$_a_rest"; _a_rest="" ;; esac
+              case "$_b_rest" in *.* ) _b_seg="${_b_rest%%.*}"; _b_rest="${_b_rest#*.}" ;;
+                * ) _b_seg="$_b_rest"; _b_rest="" ;; esac
+              case "$_a_seg" in ''|*[!0-9]* ) _a_seg=0 ;; *) : ;; esac
+              case "$_b_seg" in ''|*[!0-9]* ) _b_seg=0 ;; *) : ;; esac
+              # Strip leading zeros so `[ -gt ]` sees a plain decimal and
+              # 08 is not read as anything but eight.
+              _a_seg="$(printf '%s' "$_a_seg" | sed 's/^0*//')"
+              _b_seg="$(printf '%s' "$_b_seg" | sed 's/^0*//')"
+              [ -n "$_a_seg" ] || _a_seg=0
+              [ -n "$_b_seg" ] || _b_seg=0
+              if [ "$_a_seg" -gt "$_b_seg" ]; then return 0; fi
+              if [ "$_a_seg" -lt "$_b_seg" ]; then return 1; fi
+            done
+            # Equal numeric cores: the bare release outranks its candidate.
+            if [ -z "$_a_pre" ] && [ -n "$_b_pre" ]; then return 0; fi
+            return 1
+          }
+          max_version() {
+            # Prints the greatest of stdin's non-empty lines, or nothing.
+            # The callers run under command substitution, which disables
+            # set -e inside (SC2311); the loop below is total, and the
+            # pipeline's status is the substitution's, so a failed
+            # `gh` still fails the step through pipefail there.
+            _max=""
+            while IFS= read -r _v; do
+              [ -n "$_v" ] || continue
+              if [ -z "$_max" ]; then
+                _max="$_v"
+                continue
+              fi
+              # version_gt in an if condition disables set -e inside it;
+              # the comparisons are total, so nothing to abort on is
+              # being relied on here.
+              # shellcheck disable=SC2310
+              if version_gt "$_v" "$_max"; then
+                _max="$_v"
+              fi
+            done
+            printf '%s\n' "$_max"
+          }
           # 400, not the 200 this used to ask for: the guard is only as good as the
           # published set it compares against, and 200 left this repository
           # under two releases of headroom over the 80 it has cut. A truncated
@@ -139,11 +194,13 @@ jobs:
           # under the API's 1000-per-page ceiling, so it is headroom rather
           # than a guess at the current count
           # (TestReleaseTagGuardReadsTheWholePublishedSet).
+          # shellcheck disable=SC2311
           latest="$(gh release list --limit 400 --json tagName --jq '.[].tagName' \
-            | sed 's/^v//; s/+.*//' | sort -V | tail -1)"
-          # An empty latest (the first release) leaves the empty line first and
-          # the tag last, so only a tag below an existing release fails.
-          newest="$(printf '%s\n%s\n' "$latest" "$base" | sort -V | tail -1)"
+            | sed 's/^v//; s/+.*//' | max_version)"
+          # An empty latest (the first release) contributes no line, so only
+          # a tag below an existing release fails.
+          # shellcheck disable=SC2311
+          newest="$(printf '%s\n%s\n' "$latest" "$base" | max_version)"
           if [ "$newest" != "$base" ]; then
             echo "tag $GITHUB_REF_NAME is older than the published v$latest; a release only ever moves forward" >&2
             exit 1
