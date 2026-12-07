@@ -25,21 +25,21 @@ src = ["scripts"]
 # Every category these two files already pass, plus pycodestyle errors at
 # 100 columns and bandit. Defaults were E4/E7/E9/F only.
 #
-# Four of ruff's categories are deliberately absent, so the omission reads as
+# Two of ruff's categories are deliberately absent, so the omission reads as
 # a decision rather than an oversight. `COM` is trailing-comma and whitespace
 # around it, which `ruff format` already settles; enabling both gives two
 # tools an opinion about the same line. `T20` bans `print`, and printing is
-# what these two scripts are for. `NPY` and `AIR` cover the NumPy and Airflow
-# idioms, and nothing here imports either library, so the rules have no site
-# to fire on and would only add to the list. `DOC` is the one category left
-# off without being named here: it only exists under ruff's preview flag, and
-# a stable check must not depend on rules the tool still marks unstable.
+# what these two scripts are for. `DOC` is the one category left off without
+# being named here: it only exists under ruff's preview flag, and a stable
+# check must not depend on rules the tool still marks unstable.
 #
-# `DJ` and `PD` stay even though nothing here imports Django or pandas. Both
-# pass today, and a rule with no site to fire on costs nothing while a later
-# import of either library would otherwise land with no check on it.
+# `AIR`, `DJ`, `NPY`, and `PD` stay even though nothing here imports Airflow,
+# Django, NumPy, or pandas. All pass today, and a rule with no site to fire
+# on costs nothing while a later import of any of them would otherwise land
+# with no check on it.
 select = [
     "A",
+    "AIR",
     "ANN",
     "ARG",
     "ASYNC",
@@ -70,6 +70,7 @@ select = [
     "ISC",
     "LOG",
     "N",
+    "NPY",
     "PD",
     "PERF",
     "PGH",

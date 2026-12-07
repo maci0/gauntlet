@@ -21,6 +21,7 @@ case "${1-}" in
       echo "Set ZCODE_LAUNCHER_ALLOW_TUI=1 to try anyway." >&2
       exit 1
     fi ;;
+  *) ;;
 esac
 
 export ELECTRON_RUN_AS_NODE=1

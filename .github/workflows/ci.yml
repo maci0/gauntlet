@@ -137,8 +137,9 @@ jobs:
       # shellcheck that covers shots.sh covers each of them, through the
       # Makefile that `make check-scripts` runs the same way.
       - run: make check-workflow-shell
-      # Preinstalled on the Ubuntu runner image; shots.sh is the only shell
-      # script in the tree. `--enable=all` turns on every optional check
+      # Preinstalled on the Ubuntu runner image; shots.sh and the zcode
+      # launcher are the shell scripts in the tree. `--enable=all` turns on
+      # every optional check
       # rather than the default set, so a check a later shellcheck adds fails
       # here instead of reading as a clean tree. That includes
       # check-extra-masked-returns, the class where a command's failure is
@@ -162,7 +163,7 @@ jobs:
           # reshaped into a second copy of the command CI runs.
           # shellcheck disable=SC2312
           echo "shellcheck $(shellcheck --version | awk '/^version:/ {print $2}') (pin ${SHELLCHECK_VERSION})"
-          shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh
+          shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode
 
   dist:
     runs-on: ubuntu-24.04

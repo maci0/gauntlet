@@ -102,6 +102,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   flat at the top level only), points at `--show-prompt` for the composed
   text an agent receives, and no longer sends an auto-fix run at
   `git check-ignore` where git is read-only.
+- `make check-scripts` now shellchecks the `examples/zcode/macos/zcode`
+  launcher beside `scripts/shots.sh`, and the analysis coverage test sees
+  extensionless shell scripts by their shebang, so a launcher with no `.sh`
+  suffix is no longer invisible to the gate. Ruff's `AIR` and `NPY` rule
+  groups are selected again beside `DJ` and `PD`.
 
 ## 1.50.0
 

@@ -528,7 +528,8 @@ verify: check check-scripts ## the pull request's static checks and all three ta
 # substitution reports success while the work inside it died. Two are
 # excluded, SC2250 (braces around every expansion) and SC2292 ([[ ]] over
 # [ ]), both spelling rules this tree does not follow anywhere and neither
-# of which hides a defect. shots.sh passes the rest at the pinned version.
+# of which hides a defect. shots.sh and the zcode launcher pass the rest
+# at the pinned version.
 #
 # `uv --version`, not `uv version`: the latter with no argument reports the
 # version of the project pyproject.toml declares, which is the placeholder
@@ -542,7 +543,7 @@ check-scripts: check-workflow-shell ## ruff, mypy --strict, and yamllint --stric
 		echo "         uvx ruff@$(RUFF_VERSION) format --check scripts" >&2; \
 		echo "         uvx --with rich==$(RICH_VERSION) mypy@$(MYPY_VERSION) --strict scripts" >&2; \
 		echo "         uvx yamllint@$(YAMLLINT_VERSION) --strict .github" >&2; \
-		echo "         shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh" >&2; \
+		echo "         shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode" >&2; \
 		exit 1; \
 	}
 	@command -v shellcheck >/dev/null 2>&1 || { \
@@ -561,7 +562,7 @@ check-scripts: check-workflow-shell ## ruff, mypy --strict, and yamllint --stric
 	uvx ruff@$(RUFF_VERSION) format --check scripts
 	uvx --with rich==$(RICH_VERSION) mypy@$(MYPY_VERSION) --strict scripts
 	uvx yamllint@$(YAMLLINT_VERSION) --strict .github
-	shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh
+	shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode
 
 # A `run:` body is shell too: the release path runs four of them on every tag,
 # and one of those bodies is what decides whether a release is published. The

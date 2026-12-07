@@ -527,7 +527,17 @@ func TestAnalysisScopesCoverEveryLintedFile(t *testing.T) {
 	for _, file := range trackedFiles(t, root) {
 		owners, ok := lintOwner[strings.ToLower(filepath.Ext(file))]
 		if !ok {
-			continue
+			// An extensionless launcher (examples/zcode/macos/zcode) carries
+			// no .sh suffix for the map above to see, so its shebang is the
+			// only evidence it is shell at all.
+			if filepath.Ext(file) != "" {
+				continue
+			}
+			head, err := os.ReadFile(filepath.Join(root, file))
+			if err != nil || !strings.HasPrefix(string(head), "#!") || !strings.Contains(strings.SplitN(string(head), "\n", 2)[0], "sh") {
+				continue
+			}
+			owners = lintOwner[".sh"]
 		}
 		for _, tool := range owners {
 			if underScope(file, scopes[tool]) {
@@ -554,16 +564,17 @@ func underScope(file string, paths []string) bool {
 }
 
 // analysisScopes maps each analysis tool in the check-scripts recipe to the
-// paths it is pointed at, read as the last non-flag field of the command: the
-// tool's own flags, its version pin, and the subcommand that selects the check
-// all come before the path. The preflight lines that print what CI would run
-// open with `echo` and are not commands, so they contribute nothing.
+// paths it is pointed at: the tool's own flags, its version pin, and the
+// subcommand that selects the check all come before the paths, and every
+// non-flag field after the tool is a path (shellcheck takes two scripts).
+// The preflight lines that print what CI would run open with `echo` and are
+// not commands, so they contribute nothing.
 func analysisScopes(makefile string) map[string][]string {
 	scopes := map[string][]string{}
 	for line := range strings.SplitSeq(makefileRecipe(makefile, "check-scripts"), "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
-		tool, path := "", ""
-		for i, f := range fields {
+		tool, paths := "", []string{}
+		for _, f := range fields {
 			switch {
 			case f == "shellcheck":
 				tool = "shellcheck"
@@ -573,16 +584,26 @@ func analysisScopes(makefile string) map[string][]string {
 				tool = "mypy"
 			case strings.HasPrefix(f, "yamllint@"):
 				tool = "yamllint"
-			case tool == "", strings.HasPrefix(f, "-"), i != len(fields)-1:
+			case tool == "", strings.HasPrefix(f, "-"):
 				continue
 			default:
-				path = f
+				// Ruff's subcommand is not a path. A "--with rich==..."
+				// value precedes the tool name, so it is skipped above
+				// while tool is still empty.
+				if f == "check" || f == "format" {
+					continue
+				}
+				paths = append(paths, f)
 			}
 		}
-		if tool == "" || path == "" || slices.Contains(scopes[tool], path) {
+		if tool == "" {
 			continue
 		}
-		scopes[tool] = append(scopes[tool], path)
+		for _, path := range paths {
+			if !slices.Contains(scopes[tool], path) {
+				scopes[tool] = append(scopes[tool], path)
+			}
+		}
 	}
 	for tool := range scopes {
 		slices.Sort(scopes[tool])

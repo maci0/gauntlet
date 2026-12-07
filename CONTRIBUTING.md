@@ -149,7 +149,8 @@ one tag set.
 The `scripts` job lints `scripts/` with ruff (rules in
 [pyproject.toml](pyproject.toml)) and mypy `--strict`, the YAML in
 [.github/](.github) with yamllint `--strict` (rules in [.yamllint](.yamllint)),
-and runs shellcheck on `scripts/shots.sh` and on every workflow `run:` body
+and runs shellcheck on `scripts/shots.sh`, on the
+`examples/zcode/macos/zcode` launcher, and on every workflow `run:` body
 (`make check-workflow-shell`). `make check-scripts` runs the same steps at the
 versions CI pins. shellcheck comes from the runner image rather than `uvx`, so
 a local version that differs from `SHELLCHECK_VERSION` gets a note, not a
