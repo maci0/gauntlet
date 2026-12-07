@@ -501,7 +501,8 @@ outcome of their own. An end with no `prompt_sha256` is a review that never
 launched: skipped, or interrupted before it started. Agent output and live
 token ticks are not journaled; the journal records outcomes and narration.
 
-The journals under `runs/` are the durable copy. `index.jsonl` is derived:
+The journals under `runs/` are the durable copy. `index.jsonl` is derived
+from them, except for the fields only Close records below:
 `gauntlet runs` and the file-signal suggester rebuild it when the file is
 missing or empty, and append every newer unindexed journal when it is stale,
 which is how a process that flushed events then died before writing the
@@ -567,7 +568,7 @@ What this tree holds, and what a lost `GAUNTLET_HOME` actually costs:
 | Path | What it is | Survives |
 |---|---|---|
 | `runs/YYYY-MM-DD/<id>.jsonl` | one run's event stream | copy the files; `gauntlet runs` rebuilds the index from them |
-| `index.jsonl` | listing cache carrying `args`, `exit_code`, and `elapsed_s` rows the journals do not | rebuilt from `runs/`; those three fields are absent in the rebuild, so back the file up beside the journals |
+| `index.jsonl` | listing cache carrying `args`, `exit_code`, and `elapsed_s` only Close records | rebuilt from `runs/`; those three fields are absent in the rebuild, so back the file up beside the journals |
 | `pruned/YYYY-MM-DD/<id>.jsonl` | runs the retention bound moved out of the listing | kept until `--keep-runs` newer runs replace them; `gauntlet runs --restore <id>` moves one back |
 | `.index.lock` | serializes index rebuilds and Close | ephemeral |
 | `agents.json` | custom agent definitions | not written by gauntlet; copy it yourself if you need it after a disk loss |
@@ -647,17 +648,25 @@ the two after it are the restore:
 ```sh
 set -e
 bundle=/path/on/other-storage/repo.bundle
-# Built beside the destination and renamed into place, like the state-tree
-# archive below: `git bundle create` truncates its target before the first
-# byte of the new bundle lands, so a job cut by a full disk or a kill left a
-# bundle that opens and stops in the one place the previous good copy was.
+# Built beside the destination into a per-job temporary and renamed into
+# place, like the state-tree archive below: `git bundle create` truncates
+# its target before the first byte of the new bundle lands, so a job cut
+# by a full disk or a kill left a cut bundle in the one place the previous
+# good copy was. A job killed mid-create also leaves the lock git writes
+# beside its output, and every later job then fails with "lock file may be
+# stale" until someone removes it by hand. Building into a per-job
+# temporary has the same shape: this job's own lock clears with this job,
+# and a killed job's lock is a different name no later job has to clear.
 partial=$bundle.$$.partial
-trap 'rm -f "$partial"' EXIT HUP INT TERM
+trap 'rm -f "$partial" "$partial.lock"' EXIT HUP INT TERM
 git -C /path/to/repo bundle create "$partial" --all
-git bundle verify "$partial"
+git bundle verify "$partial" >/dev/null
 mv -f "$partial" "$bundle" || exit 1
-trap - EXIT HUP INT TERM
+# The rename is a directory entry. Until the directory that holds the bundle
+# records it, a power cut loses the copy this job just verified, with the
+# previous bundle already replaced.
 sync -f "$(dirname "$bundle")" || exit 1
+trap - EXIT HUP INT TERM
 git clone "$bundle" /path/to/restored-repo
 git -C /path/to/restored-repo fetch origin \
   'refs/heads/gauntlet/*:refs/heads/gauntlet/*' \
@@ -669,10 +678,18 @@ normally leaves those review branches under `refs/remotes/origin/`; the fetch
 restores them as local branches, where `gauntlet doctor` can find the
 `gauntlet/` namespace. The mappings are fast-forward-only and safe to repeat.
 Use a new clone destination for each drill: cloning into a nonempty directory
-fails. The bundle is built beside its destination, verified with
-`git bundle verify`, renamed into place, and the rename recorded with
-`sync -f`, so a job cut by a full disk or a kill leaves the previous bundle
-intact rather than a truncated one in its place.
+fails. The job builds into a temporary named after the bundle and this job's
+process id beside the destination, verifies that copy with
+`git bundle verify`, and renames it into place with the rename recorded by
+`sync -f`, so the destination holds the previous bundle or the new one and
+never half of one, and overlapping jobs write through separate names. A job
+cut by a full disk or a kill leaves the previous bundle intact rather than a
+truncated one in its place; a failed job exits non-zero with the previous
+bundle untouched, and a killed job leaves only its own temporary and lock
+beside the destination, never a lock on the destination itself, so no later
+job fails with a stale lock. `sync -f` makes the rename durable on systems
+that support that option; failure is reported rather than claiming a
+durable backup. Check this command on your backup host before scheduling it.
 
 `cmd/gauntlet/bundlerecipe_test.go` executes this block, checks the restored
 local branches and their content, and repeats the backup to the same path.
@@ -691,10 +708,12 @@ domain. Locks, worktrees, and hot-reload state are intentionally excluded
 because they are ephemeral. `index.jsonl` is mostly derived — a listing
 rebuilds its counts from `runs/` — but three fields live on its rows alone:
 `args`, `exit_code`, and `elapsed_s`, which `summarizeFile` cannot recover
-from a journal. A restore from journals alone therefore lists every run and
-loses the command line and exit code of each one. Backing the index up
-alongside the journals is what keeps those three fields; it costs one small
-file beside the tree it summarizes. A crash
+from a journal and only a clean Close records. A restore from journals alone
+therefore lists every run and loses the command line and exit code of each
+one, even though every count still agrees: the rebuild repairs a missing
+index, it does not reproduce one. Backing the index up alongside the journals
+is what keeps those three fields; it costs one small file beside the tree it
+summarizes. A crash
 checkpoint under `state/checkpoints/` is excluded for a different reason and
 not by accident: it names a directory, a command line, and a lane worktree that
 were on the machine that wrote it, and resuming one restored onto a machine

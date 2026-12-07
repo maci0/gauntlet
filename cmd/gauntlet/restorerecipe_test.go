@@ -153,6 +153,14 @@ func TestRestoreRecipeReadsBackAnArchiveTheBackupRecipeWrote(t *testing.T) {
 		[]byte(`{"myagent": {"argv": ["myagent", "-p", "{prompt}"]}}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The index row Close wrote for the listed run. A rebuild from the
+	// journal alone carries the counts but never exit_code, so this is the
+	// member that distinguishes an archive holding the index from one that
+	// silently loses those fields on restore.
+	if err := os.WriteFile(filepath.Join(state, "index.jsonl"),
+		[]byte(`{"run_id":"20260825T131500Z-a91f","exit_code":0}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	runID := "20260825T131500Z-a91f"
 
 	// Read the live tree first, through the binary, so the expectation is the
@@ -200,6 +208,16 @@ func TestRestoreRecipeReadsBackAnArchiveTheBackupRecipeWrote(t *testing.T) {
 	shown := runGauntlet(t, restore, "show", runID)
 	if !strings.Contains(shown, "run_start") || !strings.Contains(shown, "/repo") {
 		t.Errorf("the restored tree cannot replay the run it archived:\n%s", shown)
+	}
+
+	// The row fields only Close records. A rebuild from the journals carries
+	// counts but never args, exit_code, or elapsed_s, and the history counts
+	// above cannot tell the two apart, so the restored listing has to show
+	// them: an archive that left index.jsonl behind restores as a tree whose
+	// every run lists with no command line, no exit code, and no duration.
+	listed := runGauntlet(t, restore, "runs", "--json")
+	if !strings.Contains(listed, "exit_code") {
+		t.Errorf("the restored listing dropped the exit_code only the archived index row carries:\n%s", listed)
 	}
 
 	// A second drill into the same directory is what a restore rehearsed after

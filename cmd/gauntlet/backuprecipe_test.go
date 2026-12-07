@@ -127,11 +127,18 @@ func TestBackupRecipeArchivesEveryShapeOfStateTree(t *testing.T) {
 			want: []string{filepath.Join("pruned", "2026-07-01", "20260701T090000Z-b22e.jsonl")},
 		},
 		{
-			name: "history, quarantine, and custom agents",
+			name: "history, quarantine, index, and custom agents",
 			build: func(t *testing.T, state string) {
 				makeJournal(t, state, filepath.Join(shard, "20260825T131500Z-a91f.jsonl"))
 				makeJournal(t, state, filepath.Join("pruned", "2026-07-01",
 					"20260701T090000Z-b22e.jsonl"))
+				// The index row carries args, exit_code, and elapsed_s that
+				// only Close records, so the archive has to hold the file
+				// itself: a rebuild from the journals never reproduces them.
+				if err := os.WriteFile(filepath.Join(state, "index.jsonl"),
+					[]byte(`{"run_id":"20260825T131500Z-a91f","args":["--agent","x"],"exit_code":0,"elapsed_s":12}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.WriteFile(filepath.Join(state, "agents.json"), []byte("{}\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -139,6 +146,7 @@ func TestBackupRecipeArchivesEveryShapeOfStateTree(t *testing.T) {
 			want: []string{
 				filepath.Join("runs", "2026-08-25", "20260825T131500Z-a91f.jsonl"),
 				filepath.Join("pruned", "2026-07-01", "20260701T090000Z-b22e.jsonl"),
+				"index.jsonl",
 				"agents.json",
 			},
 		},

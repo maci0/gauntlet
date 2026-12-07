@@ -189,3 +189,107 @@ func run2(t *testing.T, dir string, args ...string) string {
 	}
 	return string(out)
 }
+
+// partialsBesideBundle lists the temporaries and locks the bundle recipe left
+// beside a bundle, the shapes a killed or failed job leaves behind.
+func partialsBesideBundle(t *testing.T, bundle string) []string {
+	t.Helper()
+	var out []string
+	for _, pattern := range []string{bundle + ".*.partial", bundle + ".*.partial.lock"} {
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, matches...)
+	}
+	return out
+}
+
+// TestBundleRecipeKeepsTheLastGoodBundle pins the write the recipe used to do.
+// `git bundle create "$bundle"` builds beside its output under a lock named
+// after the destination, and renames over it when it finishes. That rename is
+// atomic, so the destination never holds half a bundle, but a job killed
+// mid-create leaves the lock behind, and every later job then fails with
+// "lock file may be stale" until someone removes it by hand: the scheduled
+// copy that never happens, in a log nobody reads.
+//
+// So the recipe builds into a per-job temporary, verifies that copy reads
+// back, and renames it into place. A killed job's lock is on a name no later
+// job writes to, and the destination holds the previous bundle or the new one
+// and never half of one. This points the recipe at a `git` whose bundle create
+// writes a cut file beside a stale lock and fails, which is what an
+// interrupted job leaves behind, and requires the previous bundle untouched
+// and no lock on the destination beside it.
+func TestBundleRecipeKeepsTheLastGoodBundle(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is required")
+	}
+	dir := t.TempDir()
+	repo, _ := gitRepo(t, "package main\n")
+	bundle := filepath.Join(dir, "repo.bundle")
+
+	// A first, good bundle at the destination: what an operator restores
+	// from today.
+	if out, err := exec.CommandContext(t.Context(), "sh", "-c",
+		bundleRecipeFor(t, repo, bundle, filepath.Join(dir, "restored-0"))).CombinedOutput(); err != nil {
+		t.Fatalf("the first run of the recipe failed: %v\n%s", err, out)
+	}
+	good, err := os.ReadFile(bundle)
+	if err != nil {
+		t.Fatalf("the recipe wrote no bundle: %v", err)
+	}
+	if out := run2(t, repo, "bundle", "verify", bundle); !strings.Contains(out, "is okay") {
+		t.Fatalf("the first bundle does not verify: %s", out)
+	}
+	if left := partialsBesideBundle(t, bundle); len(left) != 0 {
+		t.Errorf("the successful run left %v beside the bundle", left)
+	}
+
+	// The second job writes half a bundle and fails, which is what a
+	// destination that filled up does.
+	cut := t.TempDir()
+	stub := filepath.Join(cut, "git")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\n"+
+		"# git, standing in for a killed bundle job: bundle create writes a\n"+
+		"# cut file and a stale lock beside its output, then fails. The\n"+
+		"# recipe reaches it as `git -C <repo> bundle create <out> --all`,\n"+
+		"# so the output is the argument after the create.\n"+
+		"out=\n"+
+		"last=\n"+
+		"for a in \"$@\"; do\n"+
+		"  if [ \"$last\" = create ]; then out=$a; break; fi\n"+
+		"  last=$a\n"+
+		"done\n"+
+		"if [ -n \"$out\" ]; then\n"+
+		"  printf 'not a bundle' >\"$out\"\n"+
+		"  printf 'lock' >\"$out.lock\"\n"+
+		"  exit 1\n"+
+		"fi\n"+
+		"exec /usr/bin/git \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "sh", "-c",
+		bundleRecipeFor(t, repo, bundle, filepath.Join(dir, "restored-1")))
+	cmd.Env = append(without(os.Environ(), "PATH="),
+		"PATH="+cut+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("the failing bundle job reported success, so nothing checked it:\n%s", out)
+	}
+
+	after, err := os.ReadFile(bundle)
+	if err != nil {
+		t.Fatalf("the failed run removed the bundle at the destination: %v", err)
+	}
+	if string(after) != string(good) {
+		t.Fatalf("the failed run replaced a good bundle with %d bytes of a new one, "+
+			"so the copy that verified a moment ago is gone", len(after))
+	}
+	// Nothing half-written, and in particular no lock on the destination
+	// itself, is left where a later run has to clear it by hand.
+	if left := partialsBesideBundle(t, bundle); len(left) != 0 {
+		t.Errorf("the failed run left %v beside the bundle", left)
+	}
+	if _, err := os.Stat(bundle + ".lock"); err == nil {
+		t.Errorf("the failed run left a lock on the bundle itself, so the next scheduled job fails until it is removed by hand")
+	}
+}

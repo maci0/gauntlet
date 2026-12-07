@@ -77,9 +77,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   it into place as well as the directory after, and backs up `index.jsonl`
   beside the journals: `args`, `exit_code`, and `elapsed_s` live on its rows
   alone, so a restore from journals alone lost the command line and exit code
-  of every run. The bundle recipe now builds beside its destination, verifies
-  with `git bundle verify`, and renames into place with the directory synced,
-  so a failed create no longer truncates the previous good bundle.
+  of every run. The bundle recipe now builds into a per-job temporary beside
+  its destination, verifies with `git bundle verify`, and renames into place
+  with the directory synced, so a failed create no longer truncates the
+  previous good bundle and a killed bundle job no longer leaves a lock on
+  the destination that fails every later scheduled backup.
 - Listing runs on a large history no longer stats every journal file: the
   directory entry's own type settles whether an entry is a directory, and
   only entries whose type the filesystem did not report fall back to a stat.
