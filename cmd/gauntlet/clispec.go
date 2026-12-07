@@ -41,6 +41,9 @@ type exitRecord struct {
 	kind string
 	msg  string
 	hint string
+	// lastWrite is the most recent failExit sentence, kept even when
+	// noteExit refuses to overwrite the first.
+	lastWrite string
 }
 
 var exitState exitRecord
@@ -56,12 +59,26 @@ func noteExit(kind, msg, hint string) {
 	exitState.hint = hint
 }
 
+// replaceExit overwrites a noted exit. Only a later failure that happened
+// after the noted one was printed may use it: the envelope is the last
+// stderr line, so it has to name the failure that made the exit nonzero
+// last, not the first warning on the way to it.
+func replaceExit(kind, msg, hint string) {
+	exitState.kind = kind
+	exitState.msg = msg
+	exitState.hint = hint
+}
+
+// lastFailExit returns the most recent failExit sentence.
+func lastFailExit() string { return exitState.lastWrite }
+
 // failExit prints msg to stderr and records it as the JSON error of kind.
 // Text mode still ends in the prose; JSON appends the same sentence as the
 // last line of stderr instead of a generic "command failed" that names a
 // different failure than the line above it.
 func failExit(kind, msg string) int {
 	fmt.Fprintln(os.Stderr, msg)
+	exitState.lastWrite = msg
 	noteExit(kind, msg, "")
 	switch kind {
 	case "usage", "tty_required", "confirmation_required", "not_found", "conflict":

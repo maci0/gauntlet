@@ -11,7 +11,7 @@ import (
 func BenchmarkDomainSignals(b *testing.B) {
 	var sb strings.Builder
 	sb.WriteString("package order\n\n")
-	for i := 0; i < 40; i++ {
+	for range 40 {
 		sb.WriteString("func (o *Order) ApprovePayment(amount Money) error {\n")
 		sb.WriteString("\tif o.Status == Rejected { return ErrInvalid }\n")
 		sb.WriteString("\tif amount.IsNegative() { return errors.New(\"negative money\") }\n")

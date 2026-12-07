@@ -142,7 +142,13 @@ func run(argv []string) (code int) {
 	defer func() {
 		if feed != nil {
 			if err := feed.Flush(); err != nil {
-				fmt.Fprintf(os.Stderr, "cannot write JSON output: %v\n", err)
+				// A write failure the command already reported (its prose
+				// line and the envelope naming it) needs no second line:
+				// a flush retry of the same dead pipe only duplicates it.
+				// Only a failure no failExit named reaches here.
+				if lastFailExit() == "" {
+					fmt.Fprintf(os.Stderr, "cannot write JSON output: %v\n", err)
+				}
 			}
 		}
 	}()

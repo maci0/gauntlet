@@ -44,6 +44,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   instead of listing runs. The schema document now declares `false` defaults
   for the `--no-color`, `--help`, and `--version` boolean flags instead of
   `null`.
+- A broken pipe or full disk while printing `runs --json` now leaves the
+  write failure as the last stderr line's error instead of the earlier
+  incomplete-listing note, and a failed `--show-prompt --json` no longer
+  repeats the same failure as a second prose line. A run id or schema path
+  typed before `--help` or `--version` on `show`, `resume`, or `schema` is
+  now refused like a stray argument on the other commands, instead of
+  printing the help screen or the version over it.
 
 ## 1.50.0
 

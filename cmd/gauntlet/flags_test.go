@@ -1504,13 +1504,17 @@ func FuzzPeelArgs(f *testing.F) {
 		}
 		// The shaper resplits while it scans, so the words it accounts for
 		// are the ones it was handed, which is what the caller passed on.
+		// A second bare word is held aside for the stray-argument check
+		// instead of left in rest, so it accounts for itself beside the id.
+		_, _, extra := peelShowRunExtra(fs, slices.Clone(argv))
 		showBefore, showAfter := slices.Clone(argv), slices.Clone(rest)
 		slices.Sort(showBefore)
 		slices.Sort(showAfter)
 		showAfter = append(showAfter, id)
+		showAfter = append(showAfter, extra...)
 		slices.Sort(showAfter)
 		if !slices.Equal(showBefore, showAfter) {
-			t.Fatalf("peelShowRun(%q) = %q, %q: the words do not account for each other", argv, id, rest)
+			t.Fatalf("peelShowRun(%q) = %q, %q, %q: the words do not account for each other", argv, id, rest, extra)
 		}
 	})
 }

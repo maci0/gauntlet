@@ -138,6 +138,13 @@ type options struct {
 	fields     []string
 	schemaArgs []string
 	json       bool
+	// peeledWord is the one bare word show, resume, or schema peeled off
+	// argv (the run id, or the schema path), and peeledExtra any further
+	// bare words after it. finishFlags holds them to the same rules the
+	// non-peeling commands hold their leftovers to: a help topic under
+	// --help, and a stray argument under --version.
+	peeledWord  string
+	peeledExtra []string
 }
 
 // reportUsage writes the message and a pointer to --help to stderr and returns
@@ -299,11 +306,13 @@ func parseFlags(argv []string) (*options, error) {
 		// Like show/resume: the optional command word may sit either side
 		// of the global flags, so `schema doctor --json` means the same as
 		// `schema --json doctor`.
-		id, rest := peelShowRun(fs, argv)
+		id, rest, extra := peelShowRunExtra(fs, argv)
 		o.schemaArgs = nil
 		if id != "" {
 			o.schemaArgs = []string{id}
 		}
+		o.peeledWord = id
+		o.peeledExtra = extra
 		argv = rest
 	}
 	if o.command == "show" || o.command == "resume" {
@@ -312,13 +321,18 @@ func parseFlags(argv []string) (*options, error) {
 		// thing). Whether an id was given is decided in finishFlags, after the
 		// flags parse: a miss on one of them is what a user who mistyped
 		// `--limt` needs to read, and reporting the missing id instead sends
-		// them looking in the wrong place.
-		id, rest := peelShowRun(fs, argv)
+		// them looking in the wrong place. A second bare word is kept:
+		// finishFlags checks it the way it checks leftovers on the commands
+		// that do not peel, so `show RUN extra --help` is a usage error
+		// rather than the help screen over a request nobody answered.
+		id, rest, extra := peelShowRunExtra(fs, argv)
 		if o.command == "show" {
 			o.showRun = id
 		} else {
 			o.resumeRun = id
 		}
+		o.peeledWord = id
+		o.peeledExtra = extra
 		argv = rest
 	}
 
@@ -341,8 +355,7 @@ func parseFlags(argv []string) (*options, error) {
 		if errors.Is(err, errHelp) {
 			return nil, err // already rendered on stdout; nothing to report
 		}
-		var hw errHelpWrite
-		if errors.As(err, &hw) {
+		if _, ok := errors.AsType[errHelpWrite](err); ok {
 			return nil, err // run() reports it; do not add a usage pointer
 		}
 		return nil, reportUsage(err)
@@ -650,9 +663,24 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	// refused a request the screen answers -- "no help topic: \"--limit\"",
 	// then "no help topic: \"5\"" -- and made --help the one flag whose
 	// presence turned a trailing flag into an error.
+	//
+	// show, resume, and schema peel their one word before Parse, so a word
+	// typed before --help (the run id) is not in those leftovers, and an
+	// extra word after it is held aside too. Both were positionals on the
+	// command line, so both get the topic rule the leftovers get.
 	if raw.help || o.command == "help" {
 		if err := checkHelpTopics(fs); err != nil {
 			return nil, err
+		}
+		if o.peeledWord != "" {
+			if err := helpTopic(o.peeledWord); err != nil {
+				return nil, err
+			}
+		}
+		if len(o.peeledExtra) > 0 {
+			if err := helpTopic(o.peeledExtra[0]); err != nil {
+				return nil, err
+			}
 		}
 		if werr := printUsage(os.Stdout, report.Palette{On: report.ColorEnabled(os.Stdout) && !o.noColor}, o.width); werr != nil {
 			return nil, errHelpWrite{werr}
@@ -662,6 +690,13 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 
 	// schema takes one optional command path. Every other command takes none:
 	// a leftover word is the subcommand that a non-global flag hid.
+	// show, resume, and schema peel their word and any extra before Parse,
+	// so a leftover the flag package never saw is held aside instead; a
+	// --version deep in the same argv is held to the same rule, which is
+	// why this runs before it wins below.
+	if len(o.peeledExtra) > 0 {
+		return nil, misplacedArgument(o.peeledExtra[0])
+	}
 	if o.command == "schema" {
 		// peelShowRun already claimed the first bare word as schemaArgs[0];
 		// any leftover positional is a second word and is refused.
@@ -672,6 +707,14 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		return nil, misplacedArgument(fs.Arg(0))
 	}
 	if showVersion {
+		// The peeled word was a positional before --version too:
+		// `show RUN --version` carries the same stray argument a
+		// non-peeling command refuses, and `--version RUN` reaches
+		// here with it as the peeled word of show. Only --version
+		// with no peeled word (or the version word itself) prints.
+		if o.peeledWord != "" {
+			return nil, misplacedArgument(o.peeledWord)
+		}
 		o.command = "version"
 	}
 	if err := validateOutput(o, fs); err != nil {
@@ -1432,6 +1475,17 @@ func peelSubcommand(argv []string) (cmd string, rest []string) {
 // scanning; the word after it is the id, so `show -- RUN` works the way the
 // flag package reads it.
 func peelShowRun(fs *flag.FlagSet, argv []string) (id string, rest []string) {
+	id, rest, _ = peelShowRunExtra(fs, argv)
+	return id, rest
+}
+
+// peelShowRunExtra is peelShowRun plus the second bare word, if any. The
+// id is still removed and every flag is kept, but an extra word is held
+// aside (and dropped from rest) so finishFlags can refuse it before help
+// or --version wins: left in rest it is a positional the flag package
+// stops at, and the checks past the help screen never see the words
+// behind it.
+func peelShowRunExtra(fs *flag.FlagSet, argv []string) (id string, rest, extra []string) {
 	argv = expandAttachedValues(fs, argv)
 	rest = make([]string, 0, len(argv))
 	for i := 0; i < len(argv); i++ {
@@ -1441,7 +1495,21 @@ func peelShowRun(fs *flag.FlagSet, argv []string) (id string, rest []string) {
 				id = argv[i+1]
 				rest = append(rest, argv[:i]...)
 				rest = append(rest, argv[i+2:]...)
-				return id, rest
+				// Words behind the id are positionals, not flags.
+				for _, w := range argv[i+2:] {
+					if !strings.HasPrefix(w, "-") {
+						extra = append(extra, w)
+					}
+				}
+				// Keep only the flag-shaped tail for Parse, as before.
+				rest = rest[:0]
+				rest = append(rest, argv[:i]...)
+				for _, w := range argv[i+2:] {
+					if strings.HasPrefix(w, "-") {
+						rest = append(rest, w)
+					}
+				}
+				return id, rest, extra
 			}
 			rest = append(rest, argv[i:]...)
 			break
@@ -1460,9 +1528,9 @@ func peelShowRun(fs *flag.FlagSet, argv []string) (id string, rest []string) {
 			id = a
 			continue
 		}
-		rest = append(rest, a)
+		extra = append(extra, a)
 	}
-	return id, rest
+	return id, rest, extra
 }
 
 func unknownCommand(name string) error {

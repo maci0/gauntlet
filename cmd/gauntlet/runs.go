@@ -59,6 +59,14 @@ func cmdRunsAt(out io.Writer, pal report.Palette, limit, offset int, fields []st
 	}
 	if asJSON {
 		if code := writeRunsJSON(out, entries, st, offset, limit, total, fields); code != 0 {
+			if short != nil {
+				// The envelope is the last stderr line, so it names the
+				// write failure that ends the run, not the shortfall
+				// noted above it. Both prose lines stay.
+				if m := lastFailExit(); m != "" {
+					replaceExit("failed", m, "")
+				}
+			}
 			return code
 		}
 		return exitCodeFor(short)
@@ -70,7 +78,10 @@ func cmdRunsAt(out io.Writer, pal report.Palette, limit, offset int, fields []st
 			w.Err = err
 		}
 		if w.Err != nil {
-			code = failExit("failed", fmt.Sprintf("cannot write the run listing: %v", w.Err))
+			msg := fmt.Sprintf("cannot write the run listing: %v", w.Err)
+			fmt.Fprintln(os.Stderr, msg)
+			replaceExit("failed", msg, "")
+			code = exitFail
 		}
 	}()
 	if len(entries) == 0 {
