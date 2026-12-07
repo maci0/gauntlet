@@ -27,6 +27,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - Codex accepts a reasoning-effort pin in `--agents`, such as
   `codex:gpt-sol-6.2@medium` or `codex@high`. These runs use the
   `codex exec` configuration override for `model_reasoning_effort`.
+- The `netcode-review` and `gamearch-review` prompts now get their named
+  helper tools (`pahole`; `objdump`/`llvm-objdump`, `readelf`, `otool`,
+  `dumpbin`) probed and listed by `doctor` and in the prompt tooling note,
+  and `pkg-review` gains `npm`, `gpubench-review` gains `amd-smi`.
 
 ## 1.50.0
 
