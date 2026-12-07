@@ -892,6 +892,14 @@ func (w *Worktree) Remove(ctx context.Context) error {
 // delete by hand, so the error is returned rather than dropped: the wrapped
 // message names the branch and carries git's own explanation. An empty branch
 // name is a no-op, not a git invocation that always fails.
+//
+// A repeat of a delete that already landed succeeds: the branch is gone,
+// which is the state the first call produced. Every call site runs under a
+// retry or a re-read that can reach the delete twice (a lane advance after
+// a failed review, a stack discard, a sweep retry), and reporting
+// "not found" for work already done would read as a stranded branch when
+// nothing is stranded. Only a failure to confirm the branch is gone keeps
+// the error.
 func (r *Repo) DeleteBranch(ctx context.Context, branch string) error {
 	if branch == "" || r == nil || !Available() {
 		return nil
@@ -903,9 +911,30 @@ func (r *Repo) DeleteBranch(ctx context.Context, branch string) error {
 	// is only ever called after that commit succeeded, or for a branch that
 	// never left its base.
 	if _, err := r.run(ctx, gitNormal, "branch", "-D", "--", branch); err != nil {
+		// Git says "branch <name> not found" for a branch that is already
+		// gone, which is the state the first call produced. Confirm the ref
+		// really is absent before treating the failure as that state, so a
+		// delete git refused for another reason (checked out elsewhere,
+		// unreadable store) still reports: the branch survives the lookup.
+		if isBranchNotFound(err) {
+			if _, tipErr := r.Tip(ctx, "refs/heads/"+branch); tipErr != nil {
+				return nil
+			}
+		}
 		return fmt.Errorf("delete branch %s: %w", branch, err)
 	}
 	return nil
+}
+
+// isBranchNotFound reports whether err is git's "branch <name> not found"
+// from a branch delete: the one failure whose state (no such branch) is
+// exactly what a successful delete leaves behind.
+func isBranchNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "branch") && strings.Contains(msg, "not found")
 }
 
 // DeleteBranchesMatching deletes every branch matching a glob pattern. It

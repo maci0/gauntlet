@@ -187,6 +187,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   spelling git matches by URL prefix stayed live; every helper key is now
   blanked, and an operator's own scoped helper is re-asserted under its
   scoped key behind the reset.
+- Deleting a review branch converges when it is repeated. A second delete
+  of a branch the first already removed reported "branch not found" as a
+  stranded leftover, so a lane advance, a stack discard, or a sweep retry
+  that re-read the branch after its delete landed read as a failure over
+  work already done. The branch being gone is the state the first call
+  produced and now succeeds; a branch git refuses for another reason, such
+  as one still checked out, still reports.
 - A stacked layer recovered from an earlier process is now attributed to
   the agent the schedule drew for its review in the end-of-run summary,
   instead of an empty agent label.
