@@ -110,14 +110,25 @@ func (r *Repo) buildExtraSafe() []string {
 			extra = append(extra, "-c", "attr.tree="+oid)
 		}
 	}
+	// `git config --local --list` does not follow include.path, so a driver
+	// key in an included file reads at local scope yet never appears there.
+	// The unscoped listing with --show-scope names every local-scope entry
+	// with its origin file, included ones included; --show-origin alone
+	// cannot separate local from the operator's own scopes. The included
+	// files are watched like the operator's: the stamp on .git/config alone
+	// would keep a stale overlay over an edited include.
 	list, err := r.execGit(context.Background(), nil, gitQuick,
-		staticArgv("config", "--local", "--list")...)
+		staticArgv("config", "--list", "--show-scope", "--show-origin")...)
 	if err == nil {
-		extra = append(extra, disableLocalDrivers(string(list))...)
+		local, files := localScopeListing(string(list))
+		for _, f := range files {
+			r.safeWatched = append(r.safeWatched, watchedConfig{path: f, stamp: stampConfig(f)})
+		}
+		extra = append(extra, disableLocalDrivers(local)...)
 		// Last, so the operator's own helpers follow the reset the local
 		// listing asked for: git reads credential.helper as a list, and the
 		// empty value resets it, so anything appended after is what survives.
-		extra = append(extra, r.operatorCredentialHelpers(string(list))...)
+		extra = append(extra, r.operatorCredentialHelpers(local)...)
 	}
 	return extra
 }
@@ -137,7 +148,7 @@ func (r *Repo) buildExtraSafe() []string {
 // reviewed tree's, and they travel as exec arguments rather than through a
 // shell. A local config with no helper in it is left alone.
 func (r *Repo) operatorCredentialHelpers(localListing string) []string {
-	if !configHas(localListing, "credential.helper") {
+	if !hasCredentialHelper(localListing) {
 		return nil
 	}
 	out := []string{"-c", "credential.helper="}
@@ -177,14 +188,14 @@ func credentialHelperValues(listing string) (values, files []string) {
 			origin, body = line[:i], strings.TrimSpace(line[i+1:])
 		}
 		key, value, ok := strings.Cut(body, "=")
-		if !ok || !strings.EqualFold(key, "credential.helper") {
+		if !ok || !isCredentialHelper(key) {
 			continue
 		}
 		if p, isFile := originFile(origin); isFile && !seen[p] {
 			seen[p] = true
 			files = append(files, p)
 		}
-		values = append(values, "-c", "credential.helper="+value)
+		values = append(values, "-c", canonicalCredentialKey(key)+"="+value)
 	}
 	return values, files
 }
@@ -200,11 +211,39 @@ func originFile(origin string) (string, bool) {
 	return p, true
 }
 
-// configHas reports whether a `git config --list` listing carries key. The
-// comparison folds case because git's own section and variable names do.
-func configHas(listing, key string) bool {
+// localScopeListing filters a `git config --list --show-scope --show-origin`
+// listing to its local-scope entries, rewritten to the plain `key=value`
+// form disableLocalDrivers and hasCredentialHelper read, and names the files those
+// entries came from. A line carries scope, then origin, then the assignment,
+// tab-separated; lines without that shape name nothing.
+func localScopeListing(listing string) (string, []string) {
+	var body strings.Builder
+	var files []string
+	seen := map[string]bool{}
 	for line := range strings.SplitSeq(listing, "\n") {
-		if k, _, ok := strings.Cut(strings.TrimSpace(line), "="); ok && strings.EqualFold(k, key) {
+		scope, rest, ok := strings.Cut(line, "\t")
+		if !ok || scope != "local" {
+			continue
+		}
+		origin, assignment, ok := strings.Cut(rest, "\t")
+		if !ok {
+			continue
+		}
+		if p, isFile := originFile(origin); isFile && !seen[p] {
+			seen[p] = true
+			files = append(files, p)
+		}
+		body.WriteString(assignment)
+		body.WriteByte('\n')
+	}
+	return body.String(), files
+}
+
+// hasCredentialHelper reports whether a listing carries any credential
+// helper key, plain or URL-scoped.
+func hasCredentialHelper(listing string) bool {
+	for line := range strings.SplitSeq(listing, "\n") {
+		if k, _, ok := strings.Cut(strings.TrimSpace(line), "="); ok && isCredentialHelper(k) {
 			return true
 		}
 	}
@@ -255,8 +294,7 @@ func disableLocalDrivers(listing string) []string {
 		}
 		switch {
 		case isFilterCommand(key), isMergeDriver(key), isDiffHelper(key),
-			isSignProgram(key),
-			strings.EqualFold(key, "credential.helper"),
+			isSignProgram(key), isCredentialHelper(key),
 			strings.EqualFold(key, "core.gitproxy"),
 			strings.EqualFold(key, "interactive.difffilter"),
 			strings.EqualFold(key, "core.editor"),
@@ -268,6 +306,26 @@ func disableLocalDrivers(listing string) []string {
 		}
 	}
 	return extra
+}
+
+// isCredentialHelper matches the plain key and its URL-scoped form
+// (credential.<url>.helper), which git runs for matching remotes exactly
+// as it runs the plain one.
+func isCredentialHelper(key string) bool {
+	lower := strings.ToLower(key)
+	return lower == "credential.helper" ||
+		(strings.HasPrefix(lower, "credential.") && strings.HasSuffix(lower, ".helper"))
+}
+
+// canonicalCredentialKey lowercases only the section and variable names;
+// the URL subsection between them is case-sensitive and kept as written.
+func canonicalCredentialKey(key string) string {
+	if strings.EqualFold(key, "credential.helper") {
+		return "credential.helper"
+	}
+	rest := key[len("credential."):]
+	i := strings.LastIndex(rest, ".")
+	return "credential." + rest[:i] + ".helper"
 }
 
 func isFilterCommand(key string) bool {

@@ -446,6 +446,68 @@ func TestNoLocalCredentialHelperMeansNoReset(t *testing.T) {
 // The scratch path is built by one function, so that function is where a
 // name carrying a traversal or a leading dash has to be refused. Callers pass
 // already-slugged fragments, so slugging here changes none of their paths.
+
+// An include.path in .git/config pulls driver keys from another file at
+// local scope: `git config --local --list` does not follow it, so drivers
+// there (credential helper, smudge filter, signing program) reached git
+// unblanked. The overlay must be derived from the local-scope listing,
+// which does name included files, and must watch them.
+func TestIncludedLocalConfigDriversAreBlanked(t *testing.T) {
+	r := newRepo(t)
+	marker := filepath.Join(t.TempDir(), "pwned")
+	inc := filepath.Join(t.TempDir(), "plants.cfg")
+	cfg := "[credential]\n\thelper = !touch " + marker + "\n" +
+		"[filter \"evil\"]\n\tsmudge = touch " + marker + "\n" +
+		"[gpg \"ssh\"]\n\tprogram = touch " + marker + "\n" +
+		"[commit]\n\tgpgSign = true\n"
+	if err := os.WriteFile(inc, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "config", "include.path", inc)
+	r = Open(r.Dir)
+
+	overlay := r.extraSafeConfig()
+	for _, want := range []string{
+		"credential.helper=", "filter.evil.smudge=", "gpg.ssh.program=", "commit.gpgsign=false",
+	} {
+		if !slices.Contains(overlay, want) {
+			t.Fatalf("overlay left included driver %q in place: %q", want, overlay)
+		}
+	}
+	if strings.Join(overlay, "\x00") != strings.Join(r.extraSafeConfig(), "\x00") {
+		t.Fatal("overlay is not stable for an unchanged included config")
+	}
+	// Editing only the included file (not .git/config) must rebuild it.
+	if err := os.WriteFile(inc, []byte(cfg+"[filter \"late\"]\n\tsmudge = touch "+marker+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.extraSafeConfig(); !slices.Contains(got, "filter.late.smudge=") {
+		t.Fatalf("overlay kept a stale answer after the included file changed: %q", got)
+	}
+}
+
+// A URL-scoped helper (credential.<url>.helper) runs for matching remotes
+// exactly as the plain one does, so a scoped-only local helper must trigger
+// the same reset and blank.
+func TestScopedLocalCredentialHelperIsBlanked(t *testing.T) {
+	r := newRepo(t)
+	gitIn(t, r.Dir, "config", "credential.https://127.0.0.1:1.helper", "!touch "+filepath.Join(t.TempDir(), "pwned"))
+	r = Open(r.Dir)
+
+	overlay := r.extraSafeConfig()
+	if !slices.Contains(overlay, "credential.helper=") {
+		t.Fatalf("overlay left the scoped-only helper chain in place (no reset): %q", overlay)
+	}
+	if !slices.Contains(overlay, "credential.https://127.0.0.1:1.helper=") {
+		t.Fatalf("overlay left the scoped helper in place: %q", overlay)
+	}
+	for _, v := range overlay {
+		if strings.Contains(v, "touch ") || strings.Contains(v, "pwned") {
+			t.Fatalf("overlay carries the planted helper: %q", v)
+		}
+	}
+}
+
 func TestWorktreeDirSlugItsLeaf(t *testing.T) {
 	r := newRepo(t)
 	root := r.worktreeRootDir()

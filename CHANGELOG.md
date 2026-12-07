@@ -43,6 +43,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Security
 
+- Driver keys pulled into local config through `include.path`, and
+  URL-scoped credential helpers (`credential.<url>.helper`), are now blanked
+  like their plain forms: the overlay is derived from the local-scope
+  listing, which names included files, and watches them for changes.
 - The `bunx` fallback for `dsh` now fetches with `--ignore-scripts` and a
   one-day minimum release age ahead of the pinned spec, so no install-time
   lifecycle script runs at fetch time and a just-published version under the
