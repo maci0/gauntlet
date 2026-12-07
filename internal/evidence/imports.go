@@ -46,13 +46,20 @@ var moduleImport = regexp.MustCompile(`(?m)^\s*(?:import\s+(?:[\w{},*\s$]+\s+fro
 var moduleVersion = regexp.MustCompile(`(?m)^(?:__version__\s*=|export\s+const\s+(?:VERSION|version)\s*=)\s*["'][^"'\r\n]+["']`)
 
 func imported(s *signals, rel, module string) {
-	for name, subject := range importSubjects {
-		if module == name || strings.HasPrefix(module, name+".") || strings.HasPrefix(module, name+"/") {
-			if subject == "test_runner" && testFixture(rel) {
-				continue
-			}
+	// Every registered name the module is, or sits under at a "." or "/"
+	// boundary: the module itself first, then each segment-trimmed prefix.
+	// Walking the module's own prefixes replaces a scan of the whole table
+	// per import, which peek paid once per imported module in up to
+	// peekMaxFiles files.
+	for rest := module; ; {
+		if subject, ok := importSubjects[rest]; ok && (subject != "test_runner" || !testFixture(rel)) {
 			s.mark[subject] = 1
 		}
+		i := max(strings.LastIndexByte(rest, '.'), strings.LastIndexByte(rest, '/'))
+		if i < 0 {
+			return
+		}
+		rest = rest[:i]
 	}
 }
 
@@ -154,10 +161,11 @@ func sourceImports(s *signals, rel string, head []byte) {
 			code.WriteByte('\n')
 		}
 	}
-	if !isTestFile(filepath.Base(rel)) && moduleVersion.MatchString(code.String()) {
+	codeText := code.String()
+	if !isTestFile(filepath.Base(rel)) && moduleVersion.MatchString(codeText) {
 		s.mark["release"] = 1
 	}
-	for _, match := range moduleImport.FindAllStringSubmatch(code.String(), -1) {
+	for _, match := range moduleImport.FindAllStringSubmatch(codeText, -1) {
 		if strings.HasPrefix(strings.TrimSpace(match[0]), "import type ") {
 			continue
 		}

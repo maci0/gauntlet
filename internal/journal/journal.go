@@ -139,13 +139,54 @@ func runIDOrder(a, b string) int {
 
 // splitRunID returns the instant a generated id carries and the pid after it.
 // false says the id is not in the generated form, so it orders as text.
+//
+// The stamp is validated by hand rather than by time.Parse and a round-trip
+// Format, the check this replaced: runIDOrder runs per comparison in every
+// listing sort, and a parse per comparison spends a microsecond-scale call
+// where two string compares would do. The hand check accepts exactly the
+// stamps Parse and the round-trip accepted: fixed-width digits in every
+// field, in-range month, day, hour, minute and second, and a day that exists
+// in its month, leap February included. A stamp Parse accepted but the
+// round-trip rejected cannot exist under this layout, whose fields are all
+// zero-padded: every accepted stamp formats back to itself.
 func splitRunID(id string) (stamp, tail string, ok bool) {
-	if len(id) > runIDStampLen+1 && id[runIDStampLen] == '-' {
-		if t, err := time.Parse(runIDStampLayout, id[:runIDStampLen]); err == nil && t.UTC().Format(runIDStampLayout) == id[:runIDStampLen] {
-			return id[:runIDStampLen], id[runIDStampLen+1:], true
+	if len(id) <= runIDStampLen+1 || id[runIDStampLen] != '-' || id[8] != 'T' || id[runIDStampLen-1] != 'Z' {
+		return "", "", false
+	}
+	for i := range 8 {
+		if id[i] < '0' || id[i] > '9' {
+			return "", "", false
 		}
 	}
-	return "", "", false
+	year, _ := strconv.Atoi(id[:4])
+	month, okM := stampField(id, 4)
+	day, okD := stampField(id, 6)
+	hour, okH := stampField(id, 9)
+	minute, okMin := stampField(id, 11)
+	second, okS := stampField(id, 13)
+	if !okM || !okD || !okH || !okMin || !okS {
+		return "", "", false
+	}
+	if month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59 {
+		return "", "", false
+	}
+	daysInMonth := [...]int{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}[month-1]
+	if month == 2 && year%4 == 0 && (year%100 != 0 || year%400 == 0) {
+		daysInMonth = 29
+	}
+	if day > daysInMonth {
+		return "", "", false
+	}
+	return id[:runIDStampLen], id[runIDStampLen+1:], true
+}
+
+// stampField reads the two digits at i in a run id stamp.
+func stampField(id string, i int) (int, bool) {
+	a, b := id[i], id[i+1]
+	if a < '0' || a > '9' || b < '0' || b > '9' {
+		return 0, false
+	}
+	return int(a-'0')*10 + int(b-'0'), true
 }
 
 // hexPID reads a run id's tail as the pid it is written from. false for a tail
