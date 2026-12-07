@@ -31,6 +31,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `minimalism-review`, `slop-review`, `code-review`, `doc-review`, and
   `lint-review`.
 
+### Fixed
+
+- A stacked layer recovered from an earlier process is now attributed to
+  the agent the schedule drew for its review in the end-of-run summary,
+  instead of an empty agent label.
+
 ## 1.50.0
 
 ### Changed

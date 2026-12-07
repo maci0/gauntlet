@@ -701,6 +701,7 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	}
 	res := Result{
 		Review:  review,
+		Agent:   r.pickAgent(review, nil),
 		Branch:  branch,
 		Base:    parent,
 		URL:     prURL,

@@ -7,7 +7,7 @@
 package contracttest
 
 import (
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,7 +28,7 @@ func AssertSurfaceUnchanged(t *testing.T, what string, want, got []string) {
 func sortedCopy(names []string) []string {
 	out := make([]string, len(names))
 	copy(out, names)
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -47,8 +47,8 @@ func nameDiff(want, got []string) (missing, extra []string) {
 	for n := range unseen {
 		missing = append(missing, n)
 	}
-	sort.Strings(missing)
-	sort.Strings(extra)
+	slices.Sort(missing)
+	slices.Sort(extra)
 	return missing, extra
 }
 
