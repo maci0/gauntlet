@@ -785,7 +785,7 @@ func TestParseFlagsSeedLiterals(t *testing.T) {
 
 func TestParseFlagsSubcommands(t *testing.T) {
 	for _, c := range []struct{ argv, cmd string }{
-		{"doctor", "doctor"}, {"update", "update"}, {"runs", "runs"}, {"version", "version"},
+		{"doctor", "doctor"}, {"update", "update"}, {"upgrade", "update"}, {"runs", "runs"}, {"version", "version"},
 	} {
 		o, err := parseFlags([]string{c.argv})
 		if err != nil {
@@ -794,6 +794,10 @@ func TestParseFlagsSubcommands(t *testing.T) {
 		if o.command != c.cmd {
 			t.Errorf("%s parsed as %q", c.argv, o.command)
 		}
+	}
+	upgrade, err := parseFlags([]string{"-o", "json", "upgrade", "--check", "--update-repo", "owner/repo"})
+	if err != nil || upgrade.command != "update" || !upgrade.checkOnly || upgrade.updateRepo != "owner/repo" {
+		t.Fatalf("upgrade options = %+v, error = %v", upgrade, err)
 	}
 	o, err := parseFlags([]string{"show", "20260825T000000Z-abcd"})
 	if err != nil {

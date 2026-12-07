@@ -82,6 +82,17 @@ func TestSchemaFilterKeepsTheTopLevel(t *testing.T) {
 	noEnvelope(t, errOut)
 }
 
+func TestSchemaUpgradeUsesUpdateSchema(t *testing.T) {
+	code, want, stderr := runBoth(t, []string{"schema", "update"})
+	if code != exitOK {
+		t.Fatalf("schema update exited %d: %s", code, stderr)
+	}
+	code, got, stderr := runBoth(t, []string{"schema", "upgrade"})
+	if code != exitOK || got != want {
+		t.Fatalf("schema upgrade exited %d with a different schema: %s", code, stderr)
+	}
+}
+
 // A schema that cannot be written is failed, and --json still appends that
 // kind. The document lists the same kind, so a consumer reading the
 // description and one reading stderr agree on the write failure.

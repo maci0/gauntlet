@@ -67,6 +67,7 @@ var goldenCommands = []string{
 	"gauntlet pick",
 	"gauntlet doctor",
 	"gauntlet update [--check]",
+	"gauntlet upgrade [--check]",
 	"gauntlet runs [--limit N] [--json]",
 	"gauntlet show <run-id>",
 	"gauntlet resume [<run-id>]",

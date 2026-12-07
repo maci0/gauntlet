@@ -140,6 +140,7 @@ var helpCommands = []struct{ Cmd, Help string }{
 	{"gauntlet pick", "compose a run on screen: reviews, agents, concurrency"},
 	{"gauntlet doctor", "report which agent CLIs and helper tools are installed"},
 	{"gauntlet update [--check]", "replace this binary with the latest verified release"},
+	{"gauntlet upgrade [--check]", "alias for update"},
 	{"gauntlet runs [--limit N] [--json]", "list recent runs; rebuilds a missing index from the journals"},
 	{"gauntlet show <run-id>", "replay one run's journal"},
 	{"gauntlet resume [<run-id>]", "list runs a crash cut off, or continue one where it stopped"},
@@ -152,7 +153,14 @@ var helpCommands = []struct{ Cmd, Help string }{
 // the unknown-command hint both read this list, so a new word cannot land in
 // one place and not the other.
 var commandNames = []string{
-	"help", "review", "pick", "doctor", "update", "runs", "show", "resume", "schema", "version",
+	"help", "review", "pick", "doctor", "update", "upgrade", "runs", "show", "resume", "schema", "version",
+}
+
+func canonicalCommand(name string) string {
+	if name == "upgrade" {
+		return "update"
+	}
+	return name
 }
 
 var helpExamples = []struct{ Cmd, Help string }{
@@ -274,7 +282,7 @@ func renderUsage(out io.Writer, pal report.Palette, width int) {
 		if name == "help" {
 			continue
 		}
-		takes[name] = subcommandFlags[name]
+		takes[name] = subcommandFlags[canonicalCommand(name)]
 		subCol = max(subCol, len(name))
 	}
 	for _, name := range commandNames {

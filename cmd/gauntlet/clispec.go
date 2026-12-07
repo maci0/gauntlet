@@ -397,7 +397,7 @@ func buildSchema() schemaDoc {
 			},
 			{
 				Name: "update", Effects: "idempotent", OutputKind: "data", Cardinality: "single",
-				Description: "Replace this binary with the latest verified release. A second run exits 0 when the binary is already current. --check prints the release and does not install.",
+				Description: "Replace this binary with the latest verified release. Also invocable as upgrade. A second run exits 0 when the binary is already current. --check prints the release and does not install.",
 				OutputFields: []schemaField{
 					{Name: "current", Type: "string"},
 					{Name: "latest", Type: "string"},
@@ -648,9 +648,10 @@ func checkSummaryFields(fields []string) error {
 func cmdSchema(out io.Writer, filter []string) int {
 	doc := buildSchema()
 	if len(filter) == 1 {
+		name := canonicalCommand(filter[0])
 		kept := doc.Commands[:0]
 		for _, c := range doc.Commands {
-			if c.Name == filter[0] || strings.HasPrefix(c.Name, filter[0]+" ") {
+			if c.Name == name || strings.HasPrefix(c.Name, name+" ") {
 				kept = append(kept, c)
 			}
 		}

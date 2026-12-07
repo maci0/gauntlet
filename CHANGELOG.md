@@ -22,6 +22,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.52.1
+
+### Added
+
+- `gauntlet upgrade` is an alias for `gauntlet update` and accepts the same flags.
+
 ## 1.52.0
 
 ### Changed

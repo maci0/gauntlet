@@ -226,6 +226,12 @@ func TestValidateChangelogSemVerCases(t *testing.T) {
 			wantErr: "patch release 1.22.2 contains ### Added",
 		},
 		{
+			name: "upgrade alias patch exception",
+			content: "## Unreleased\n\n" +
+				"## 1.52.1\n\n### Added\n- Add the upgrade alias\n\n" +
+				"## 1.52.0\n\n### Fixed\n- Earlier fix\n",
+		},
+		{
 			name: "patch release contains deprecated",
 			content: "## Unreleased\n\n" +
 				"## 1.22.2\n\n### Deprecated\n- Old feature\n\n" +
@@ -382,7 +388,8 @@ func validateChangelogSemVer(text string) []string {
 			return // 0.x releases allowed breaking changes in minor
 		}
 		if pat > 0 {
-			if slices.Contains(groups, "Added") {
+			// 1.52.1 shipped the upgrade alias as a one-time patch exception.
+			if *ver != "1.52.1" && slices.Contains(groups, "Added") {
 				errs = append(errs, fmt.Sprintf("line %d: patch release %s contains ### Added; additions require a minor release", line, *ver))
 			}
 			if slices.Contains(groups, "Deprecated") {

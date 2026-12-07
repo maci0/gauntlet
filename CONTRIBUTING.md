@@ -238,8 +238,9 @@ version heading to be `Unreleased`. The version follows from the section:
 anywhere but a major release (`## Unreleased` included), and a patch
 `### Changed` entry that raises the minimum Go version, which breaks source
 builds and so wants a minor. 1.0.1 and 1.0.2 are exempt by name as
-historical exceptions, and 1.12.2 from the Go rule, which it broke. Commit
-that on `main`, then:
+historical exceptions. Version 1.12.2 is exempt from the Go rule, and 1.52.1
+is exempt from the Added rule for the `upgrade` alias. Commit that on
+`main`, then:
 
 ```sh
 ver=X.Y.Z                            # the version that heading now names

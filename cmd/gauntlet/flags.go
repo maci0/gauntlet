@@ -298,7 +298,7 @@ func parseFlags(argv []string) (*options, error) {
 	case !slices.Contains(commandNames, cmd):
 		return nil, reportUsage(unknownCommand(cmd))
 	default:
-		o.command = cmd
+		o.command = canonicalCommand(cmd)
 	}
 
 	fs, raw := buildFlagSet(o)
