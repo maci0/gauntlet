@@ -18,6 +18,7 @@ import (
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/report"
 	"github.com/maci0/gauntlet/internal/runner"
+	"github.com/maci0/gauntlet/internal/runx"
 )
 
 // doctorAt is doctor with a JSON document beside it. The text printer stays
@@ -114,7 +115,7 @@ func doctorDocument(overrides map[string]string) (doctorDoc, int) {
 		if path := overrides[a]; path != "" && binRunnable(path) {
 			pinned = true
 		}
-		doc.Agents = append(doc.Agents, doctorAgent{Name: row.Name, Installed: row.Installed, Usable: row.Usable, Note: redactJournalText(row.Note)})
+		doc.Agents = append(doc.Agents, doctorAgent{Name: row.Name, Installed: row.Installed, Usable: row.Usable, Note: redactJournalText(runx.RedactSecrets(row.Note))})
 	}
 	for _, c := range agent.CoreTools {
 		doc.Core = append(doc.Core, doctorCore{Name: c.Name, Installed: have(c.Name), Purpose: c.Purpose})

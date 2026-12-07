@@ -20,6 +20,7 @@ import (
 	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/report"
+	"github.com/maci0/gauntlet/internal/runx"
 )
 
 // cmdRuns lists recent runs from the state root's index.jsonl. A run id restores a
@@ -663,7 +664,7 @@ func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
 		}
 		for _, k := range []string{"text", "agent"} {
 			if s, ok := ev[k].(string); ok {
-				ev[k] = redactJournalText(s)
+				ev[k] = redactJournalText(runx.RedactSecrets(s))
 			}
 		}
 		if asJSON {

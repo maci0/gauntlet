@@ -65,7 +65,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   stray alike) instead of leaving a duplicate to resurrect it in the listing;
   quarantining a run the quarantine already holds no longer replaces the
   held copy with the incoming one.
-
+- A credential-bearing URL in a saved command line or journal line lost its
+  host to the email redactor first, leaving the account beside a mangled
+  authority. The secret pass now runs first, so the authority is dropped
+  whole and the bare host stands.
 - A relative `XDG_CONFIG_HOME` is now ignored when preparing OpenCode's
   config directory, as the XDG specification says and as the other XDG
   bases already were: `~/.config/opencode` is prepared instead of a

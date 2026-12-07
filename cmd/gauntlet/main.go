@@ -1160,7 +1160,7 @@ func releaseAll(runs []*dirRun) {
 // shortened copy.
 func journaledEvent(ev runner.Event) runner.Event {
 	if ev.Text != "" {
-		ev.Text = redactJournalText(ev.Text)
+		ev.Text = redactJournalText(runx.RedactSecrets(ev.Text)) // secrets first: the email pass would eat a URL's host as a false address's domain
 	}
 	if ev.Agent != "" {
 		ev.Agent = normalize.RedactHome(ev.Agent)
@@ -1190,12 +1190,13 @@ func journaledEvent(ev runner.Event) runner.Event {
 func journaledArgs(args []string) []string {
 	out := make([]string, len(args))
 	for i, a := range args {
-		// redactJournalText strips URL userinfo before its email pass, and
-		// RedactSecrets runs next, its own userinfo pass first: both strip
-		// "alice:secret@" whole, leaving the host -- the shape the test
-		// pins (scheme, host, path). RedactEmails closes, so an address a
-		// secret value carried is redacted once the secret itself is gone.
-		out[i] = normalize.RedactEmails(runx.RedactSecrets(redactJournalText(a)))
+		// Secrets first: RedactSecrets strips URL userinfo whole, leaving
+		// the host, before any email pass can eat the host as a false
+		// address's domain. redactJournalText then shortens home and
+		// redacts emails, so an address a secret value carried is redacted
+		// once the secret itself is gone -- the shape the test pins
+		// (scheme, host, path).
+		out[i] = redactJournalText(runx.RedactSecrets(a))
 	}
 	return out
 }
