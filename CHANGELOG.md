@@ -24,6 +24,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Added
 
+- `SECURITY.md` at the repository root names GitHub private vulnerability
+  reporting and the supported-versions policy (latest release only), so a
+  suspected vulnerability has a private path that is not a public issue.
+  The threat model is re-stamped against the current commit and records
+  the `--opencode-db` gate, the secret-redactor prefilter, and the
+  Prime Agent daemon exception to sandbox confinement.
 - The run summary and per-agent rows now carry the reasoning-token total
   (`thinking`) beside the token total, and the journal index row records it
   too, so a rebuilt row and `runs --fields thinking` agree with the live
