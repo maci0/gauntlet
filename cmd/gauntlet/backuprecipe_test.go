@@ -287,27 +287,37 @@ func TestBackupRecipeKeepsTheLastGoodArchive(t *testing.T) {
 	}
 }
 
-// TestBackupRecipeRefusesAnUnrecordedArchive pins the record after the rename.
+// TestBackupRecipeRefusesAnUnrecordedArchive pins the records around the rename.
 // `mv` puts the new archive's name in the destination directory and returns,
 // and that directory entry is what a reboot reads: until it is synced, a power
 // cut loses the copy this job just checked and reports as written, with the
-// previous archive already replaced. The recipe records the directory and
-// treats a failed record as a failed job, which is what this stands in for.
+// previous archive already replaced. Syncing only the entry records the name
+// pointing at blocks a power cut may never have flushed, so the recipe syncs
+// the temporary's bytes before the rename as well. It records both and treats
+// a failed record as a failed job, which is what this stands in for: the sync
+// stub fails the first call, which is the bytes record, so the rename never
+// happens and the previous archive is untouched.
 func TestBackupRecipeRefusesAnUnrecordedArchive(t *testing.T) {
 	dir := t.TempDir()
 	state := filepath.Join(dir, "state")
 	makeJournal(t, state, filepath.Join("runs", "2026-08-25", "20260825T131500Z-a91f.jsonl"))
+	archive := filepath.Join(dir, "gauntlet-state.tgz")
+	// A previous good archive at the destination: what an operator restores
+	// from today, and what a failed bytes record must not replace.
+	good := []byte("previous good archive\n")
+	if err := os.WriteFile(archive, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	cut := t.TempDir()
 	log := filepath.Join(dir, "sync.log")
 	if err := os.WriteFile(filepath.Join(cut, "sync"), []byte("#!/bin/sh\n"+
-		"# sync, standing in for the directory record: it notes that it was\n"+
-		"# asked, then fails, which is a directory a reboot will not remember.\n"+
+		"# sync, standing in for the archive records: it notes that it was\n"+
+		"# asked, then fails, which is bytes a reboot will not remember.\n"+
 		"printf '%s\n' \"$*\" >>'"+log+"'\n"+
 		"exit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	archive := filepath.Join(dir, "gauntlet-state.tgz")
 	cmd := exec.CommandContext(t.Context(), "sh", "-c", backupRecipeFor(t, state, archive))
 	cmd.Env = append(without(os.Environ(), "PATH="), "GAUNTLET_HOME="+state, "PATH="+cut+":"+os.Getenv("PATH"))
 	if out, err := cmd.CombinedOutput(); err == nil {
@@ -317,8 +327,57 @@ func TestBackupRecipeRefusesAnUnrecordedArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the recipe never asked to record the archive: %v", err)
 	}
+	// The bytes record names the temporary beside the destination; a rename
+	// before it would record a name pointing at blocks nothing flushed.
+	if !strings.Contains(string(asked), archive+".") || !strings.Contains(string(asked), ".partial") {
+		t.Errorf("the recipe recorded %q, want the temporary archive's bytes before the rename", asked)
+	}
+	after, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatalf("the failed record removed the archive at the destination: %v", err)
+	}
+	if string(after) != string(good) {
+		t.Fatal("an unrecorded archive replaced the previous good copy, so the copy that read back a moment ago is gone")
+	}
+	if left := partialsBeside(t, archive); len(left) != 0 {
+		t.Errorf("the failed record left %v beside the archive", left)
+	}
+}
+
+// TestBackupRecipeRecordsTheRenamedArchive is the second half of the record:
+// a sync that records the bytes and then fails on the directory record has
+// already renamed, so the destination holds the new archive and the job must
+// still report failure rather than claiming a durable backup.
+func TestBackupRecipeRecordsTheRenamedArchive(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	makeJournal(t, state, filepath.Join("runs", "2026-08-25", "20260825T131500Z-a91f.jsonl"))
+	archive := filepath.Join(dir, "gauntlet-state.tgz")
+
+	cut := t.TempDir()
+	log := filepath.Join(dir, "sync.log")
+	n := filepath.Join(cut, "n")
+	if err := os.WriteFile(filepath.Join(cut, "sync"), []byte("#!/bin/sh\n"+
+		"# sync, standing in for the archive records: the first call records\n"+
+		"# the bytes and succeeds; the second, the directory entry, fails.\n"+
+		"printf '%s\n' \"$*\" >>'"+log+"'\n"+
+		"c=$(cat '"+n+"' 2>/dev/null || printf 0)\n"+
+		"c=$((c+1)); printf %s \"$c\" >'"+n+"'\n"+
+		"[ \"$c\" -ge 2 ] && exit 1\n"+
+		"exit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", backupRecipeFor(t, state, archive))
+	cmd.Env = append(without(os.Environ(), "PATH="), "GAUNTLET_HOME="+state, "PATH="+cut+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("a job that could not record the rename reported success:\n%s", out)
+	}
+	asked, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("the recipe never asked to record the archive: %v", err)
+	}
 	if !strings.Contains(string(asked), "-f "+dir) {
-		t.Errorf("the recipe recorded %q, want the directory holding the archive", asked)
+		t.Errorf("the recipe recorded %q, want the directory holding the archive after the rename", asked)
 	}
 	if _, err := os.Stat(archive); err != nil {
 		t.Fatalf("the rename happened and the archive is not at the destination: %v", err)

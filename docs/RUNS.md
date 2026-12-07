@@ -562,7 +562,7 @@ What this tree holds, and what a lost `GAUNTLET_HOME` actually costs:
 | Path | What it is | Survives |
 |---|---|---|
 | `runs/YYYY-MM-DD/<id>.jsonl` | one run's event stream | copy the files; `gauntlet runs` rebuilds the index from them |
-| `index.jsonl` | listing cache | rebuilt from `runs/` |
+| `index.jsonl` | listing cache carrying `args`, `exit_code`, and `elapsed_s` rows the journals do not | rebuilt from `runs/`; those three fields are absent in the rebuild, so back the file up beside the journals |
 | `pruned/YYYY-MM-DD/<id>.jsonl` | runs the retention bound moved out of the listing | kept until `--keep-runs` newer runs replace them; `gauntlet runs --restore <id>` moves one back |
 | `.index.lock` | serializes index rebuilds and Close | ephemeral |
 | `agents.json` | custom agent definitions | not written by gauntlet; copy it yourself if you need it after a disk loss |
@@ -641,8 +641,19 @@ the two after it are the restore:
 
 ```sh
 set -e
-git -C /path/to/repo bundle create /path/on/other-storage/repo.bundle --all
-git clone /path/on/other-storage/repo.bundle /path/to/restored-repo
+bundle=/path/on/other-storage/repo.bundle
+# Built beside the destination and renamed into place, like the state-tree
+# archive below: `git bundle create` truncates its target before the first
+# byte of the new bundle lands, so a job cut by a full disk or a kill left a
+# bundle that opens and stops in the one place the previous good copy was.
+partial=$bundle.$$.partial
+trap 'rm -f "$partial"' EXIT HUP INT TERM
+git -C /path/to/repo bundle create "$partial" --all
+git bundle verify "$partial"
+mv -f "$partial" "$bundle" || exit 1
+trap - EXIT HUP INT TERM
+sync -f "$(dirname "$bundle")" || exit 1
+git clone "$bundle" /path/to/restored-repo
 git -C /path/to/restored-repo fetch origin \
   'refs/heads/gauntlet/*:refs/heads/gauntlet/*' \
   'refs/heads/review/*:refs/heads/review/*'
@@ -653,7 +664,10 @@ normally leaves those review branches under `refs/remotes/origin/`; the fetch
 restores them as local branches, where `gauntlet doctor` can find the
 `gauntlet/` namespace. The mappings are fast-forward-only and safe to repeat.
 Use a new clone destination for each drill: cloning into a nonempty directory
-fails. Bundle creation replaces the existing bundle atomically.
+fails. The bundle is built beside its destination, verified with
+`git bundle verify`, renamed into place, and the rename recorded with
+`sync -f`, so a job cut by a full disk or a kill leaves the previous bundle
+intact rather than a truncated one in its place.
 
 `cmd/gauntlet/bundlerecipe_test.go` executes this block, checks the restored
 local branches and their content, and repeats the backup to the same path.
@@ -666,9 +680,16 @@ git -C /path/to/repo for-each-ref refs/heads/gauntlet refs/heads/review
 ```
 
 Stop running CLI processes before taking the copy so the archive cannot catch
-a journal line halfway through a write. Back up `runs/`, `pruned/`, and
-`agents.json` to a different failure domain; `index.jsonl`, locks, worktrees, and hot-reload state
-are intentionally excluded because they are derived or ephemeral. A crash
+a journal line halfway through a write. Back up `runs/`, `pruned/`,
+`index.jsonl` when it is there, and `agents.json` to a different failure
+domain. Locks, worktrees, and hot-reload state are intentionally excluded
+because they are ephemeral. `index.jsonl` is mostly derived — a listing
+rebuilds its counts from `runs/` — but three fields live on its rows alone:
+`args`, `exit_code`, and `elapsed_s`, which `summarizeFile` cannot recover
+from a journal. A restore from journals alone therefore lists every run and
+loses the command line and exit code of each one. Backing the index up
+alongside the journals is what keeps those three fields; it costs one small
+file beside the tree it summarizes. A crash
 checkpoint under `state/checkpoints/` is excluded for a different reason and
 not by accident: it names a directory, a command line, and a lane worktree that
 were on the machine that wrote it, and resuming one restored onto a machine
@@ -683,12 +704,19 @@ archive=/path/on/other-storage/gauntlet-state.tgz
 set --
 [ ! -d "$state/runs" ] || set -- "$@" runs
 [ ! -d "$state/pruned" ] || set -- "$@" pruned
+[ ! -f "$state/index.jsonl" ] || set -- "$@" index.jsonl
 [ ! -f "$state/agents.json" ] || set -- "$@" agents.json
 if [ "$#" -gt 0 ]; then
   partial=$archive.$$.partial
   trap 'rm -f "$partial"' EXIT HUP INT TERM
   if tar -C "$state" -czf "$partial" "$@" && tar -tzf "$partial" >/dev/null; then
+    # The archive's bytes are recorded before its name is: syncing only the
+    # directory after the rename records the entry pointing at blocks a
+    # power cut may never have flushed, and a name that survives pointing at
+    # a zero-length file is the corrupt archive this job exists to prevent.
+    sync "$partial" || exit 1
     mv -f "$partial" "$archive" || exit 1
+    trap - EXIT HUP INT TERM
     # The rename is a directory entry. Until the directory that holds the
     # archive records it, a power cut loses the copy this job just checked
     # and reports as written, and the previous archive is already gone.
@@ -701,12 +729,13 @@ fi
 ```
 
 The recipe builds and verifies a temporary archive beside the destination,
-then renames it into place. A failed write leaves the previous archive intact;
-keeping both paths on one filesystem preserves atomic rename. The PID suffix
-separates overlapping jobs, and the trap removes a failed job's temporary.
-`sync -f` makes the rename durable on systems that support that option; failure
-is reported rather than claiming a durable backup. Check this command on your
-backup host before scheduling it.
+syncs its bytes, then renames it into place and syncs the directory holding
+the rename. A failed write leaves the previous archive intact; keeping both
+paths on one filesystem preserves atomic rename. The PID suffix separates
+overlapping jobs, and the trap removes a failed job's temporary. `sync` and
+`sync -f` make the bytes and the rename durable on systems that support
+those options; failure is reported rather than claiming a durable backup.
+Check these commands on your backup host before scheduling it.
 
 Only existing members are added. An empty state tree writes nothing, preserving
 any previous archive.

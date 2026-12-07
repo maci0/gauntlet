@@ -305,7 +305,12 @@ func SyncDir(dir string) error {
 // never finished; the age keeps a concurrent writer's in-flight file safe.
 const StaleTempAge = 24 * time.Hour
 
-// WriteFileAtomic writes data to path atomically: see WriteStreamAtomic.
+// WriteFileAtomic writes data to path atomically: see WriteStreamAtomic,
+// which also syncs dir so the rename itself survives a power cut. Callers
+// whose write is itself a durability claim — a checkpoint, a reload
+// handoff — already sync the directory after this returns; WriteStreamAtomic
+// does it too, so a caller that trusts "atomic" is not silently trusting a
+// rename the next boot may not remember.
 func WriteFileAtomic(dir, prefix, path string, data []byte) error {
 	return WriteStreamAtomic(dir, prefix, path, 0, func(w io.Writer) error {
 		_, err := w.Write(data)

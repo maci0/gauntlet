@@ -77,6 +77,26 @@ func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 
 	bundle := filepath.Join(dir, "repo.bundle")
 	restored := filepath.Join(dir, "restored-repo")
+	// A previous good bundle at the destination: what an operator restores
+	// from today, and what a failed create must not truncate away.
+	good := []byte("previous good bundle\n")
+	if err := os.WriteFile(bundle, good, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(dir, "empty-repo")
+	if err := os.MkdirAll(broken, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run2(t, broken, "init", "-q")
+	if out, err := exec.CommandContext(t.Context(), "sh", "-c", bundleRecipeFor(t, broken, bundle, filepath.Join(dir, "never"))).CombinedOutput(); err == nil {
+		t.Fatalf("a bundle create that failed reported success:\n%s", out)
+	}
+	if after, err := os.ReadFile(bundle); err != nil || string(after) != string(good) {
+		t.Fatalf("a failed bundle create replaced the previous bundle: %q, err %v", after, err)
+	}
+	if err := os.WriteFile(bundle, good, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	recipe := bundleRecipeFor(t, repo, bundle, restored)
 	if out, err := exec.CommandContext(t.Context(), "sh", "-c", recipe).CombinedOutput(); err != nil {
 		t.Fatalf("the documented bundle recipe failed: %v\n%s%s", err, out, recipe)

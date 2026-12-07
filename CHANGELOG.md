@@ -58,6 +58,17 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   whitespace) now counts as unset, like an empty one, instead of disabling
   color. `gauntlet doctor` names a state tree still at the legacy
   `~/.gauntlet` root as such instead of as the XDG default.
+- A state-tree file written through the rename helper now records its
+  rename in the directory holding it, so a checkpoint and a reload handoff
+  survive the power cut they exist for instead of coming back as the previous
+  file after a reboot.
+- The state-tree backup recipe now syncs the archive's bytes before renaming
+  it into place as well as the directory after, and backs up `index.jsonl`
+  beside the journals: `args`, `exit_code`, and `elapsed_s` live on its rows
+  alone, so a restore from journals alone lost the command line and exit code
+  of every run. The bundle recipe now builds beside its destination, verifies
+  with `git bundle verify`, and renames into place with the directory synced,
+  so a failed create no longer truncates the previous good bundle.
 - Listing runs on a large history no longer stats every journal file: the
   directory entry's own type settles whether an entry is a directory, and
   only entries whose type the filesystem did not report fall back to a stat.
