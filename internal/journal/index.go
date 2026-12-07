@@ -1281,7 +1281,7 @@ func summarizeFile(runID, path string) (Summary, error) {
 			// counted. A review_end carrying no counts claims none, which is
 			// what keeps the sequential shape, where only the publication
 			// carries them, counted exactly once.
-			if e.Ins != nil {
+			if e.Ins != nil || e.Del != nil {
 				counted[key] = true
 			}
 			addCount(&s.Tokens, e.Tokens)
@@ -1298,13 +1298,13 @@ func summarizeFile(runID, path string) (Summary, error) {
 			if counted[key] {
 				break
 			}
-			if e.Ins != nil {
+			if e.Ins != nil || e.Del != nil {
 				counted[key] = true
 			}
 			addCount(&s.Ins, lines(e.Ins))
 			addCount(&s.Del, lines(e.Del))
 		}
-		s.LinesMeasured = s.LinesMeasured || e.Ins != nil
+		s.LinesMeasured = s.LinesMeasured || e.Ins != nil || e.Del != nil
 	}
 	if err := sc.Err(); err != nil {
 		return Summary{}, err
