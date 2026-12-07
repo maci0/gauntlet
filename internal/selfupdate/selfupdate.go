@@ -536,9 +536,14 @@ func assetJitter(attempt, n int) int64 {
 // process rather than drawn from the process-wide random generator, so two
 // installs still part company while one install's waits stay reproducible.
 func assetBackoff(attempt int) time.Duration {
-	d := assetRetryBase << attempt
-	if d > assetRetryMax || d <= 0 {
-		d = assetRetryMax
+	if attempt < 0 {
+		attempt = 0
+	}
+	d := assetRetryMax
+	if attempt < 63 {
+		if v := assetRetryBase << attempt; v > 0 && v < d {
+			d = v
+		}
 	}
 	return d/2 + time.Duration(assetJitter(attempt, int(d/2)+1))
 }
