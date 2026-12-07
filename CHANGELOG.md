@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.53.0
+
 ### Changed
 
 - A review its agent declines is recorded as `skipped`, not as a pass. Every
