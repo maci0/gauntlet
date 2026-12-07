@@ -51,14 +51,17 @@ func cmdRunsAt(out io.Writer, pal report.Palette, limit, offset int, fields []st
 	} else {
 		st = again
 	}
-	if listErr != nil {
-		fmt.Fprintf(os.Stderr, "run listing is incomplete: %v\n", listErr)
+	short := errors.Join(listErr, truncatedError(st.Truncated))
+	if short != nil {
+		msg := fmt.Sprintf("run listing is incomplete: %v", short)
+		fmt.Fprintln(os.Stderr, msg)
+		noteExit("failed", msg, "")
 	}
 	if asJSON {
 		if code := writeRunsJSON(out, entries, st, offset, limit, total, fields); code != 0 {
 			return code
 		}
-		return exitCodeFor(errors.Join(listErr, truncatedError(st.Truncated)))
+		return exitCodeFor(short)
 	}
 	bw := bufio.NewWriter(out)
 	w := report.ErrWriter{Out: bw}
@@ -135,7 +138,7 @@ func cmdRunsAt(out io.Writer, pal report.Palette, limit, offset int, fields []st
 			"%s end mid-line: the last events are missing, so those runs list as shorter than they were",
 			humanize.Plural(st.Truncated, "journal ends", "journals end"))))
 	}
-	return exitCodeFor(errors.Join(listErr, truncatedError(st.Truncated)))
+	return exitCodeFor(short)
 }
 
 // truncatedError reports a mid-line journal as a listing shortfall, so the exit

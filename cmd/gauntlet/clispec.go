@@ -188,7 +188,7 @@ func writeExitEnvelope(code int) {
 	if msg == "" {
 		msg = defaultExitMessage(kind, code)
 	}
-	msg = normalize.Sanitize(msg)
+	msg = normalize.Sanitize(strings.ReplaceAll(msg, "\n", "; "))
 	errObj := map[string]any{"kind": kind, "message": msg}
 	if hint := normalize.Sanitize(exitState.hint); hint != "" {
 		errObj["hint"] = hint

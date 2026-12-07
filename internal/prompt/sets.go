@@ -205,7 +205,7 @@ func (s Set) unknownError(unknown map[string]bool, flag string) error {
 		}
 		described = append(described, n)
 	}
-	return fmt.Errorf("unknown review(s) in %s: %s\nSets: %s\nReviews: %s",
+	return fmt.Errorf("unknown review(s) in %s: %s (Sets: %s; Reviews: %s)",
 		flag, strings.Join(described, ", "),
 		strings.Join(SetNames(), ", "), strings.Join(s.Names, ", "))
 }
