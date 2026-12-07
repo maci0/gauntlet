@@ -101,6 +101,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   The project site's links now carry an underline instead of differing from
   surrounding text by color alone, and its body text scales with the
   browser's default text size.
+- The build and the shipped inventory no longer follow the ambient `go env` file.
+  The Makefile closes it with `GOENV=off` and pins the module proxy and checksum
+  database the fetched analyzers verify against, with `GOPRIVATE`, `GONOPROXY`,
+  `GONOSUMDB`, and `GOINSECURE` emptied, so a `go env -w` left on a build machine
+  cannot compile a different binary or turn sumdb verification off. The
+  inventory's license lookup pins its own child environment the same way and
+  reads the cache the release build already verified, and the screenshot
+  script closes the file too.
 - A stacked layer recovered from an earlier process is now attributed to
   the agent the schedule drew for its review in the end-of-run summary,
   instead of an empty agent label.

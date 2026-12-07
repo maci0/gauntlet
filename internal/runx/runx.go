@@ -437,6 +437,33 @@ func EnvIn(dir string) []string {
 	return out
 }
 
+// OverlayEnv returns AbsPATHEnv with every KEY=value in extra replacing the
+// entry for that key, appended where the environment carries none. A child
+// handed an explicit environment inherits duplicates verbatim and getenv
+// returns the first match, so appending a pin behind an ambient value would
+// pin nothing: the ambient entry has to be dropped for the pin to be the
+// one the child reads.
+func OverlayEnv(extra []string) []string {
+	env := AbsPATHEnv()
+	if len(extra) == 0 {
+		return env
+	}
+	drop := make(map[string]struct{}, len(extra))
+	for _, kv := range extra {
+		key, _, _ := strings.Cut(kv, "=")
+		drop[key] = struct{}{}
+	}
+	out := make([]string, 0, len(env)+len(extra))
+	for _, kv := range env {
+		key, _, _ := strings.Cut(kv, "=")
+		if _, ok := drop[key]; ok {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, extra...)
+}
+
 // executable reports whether path names a regular file with an execute bit,
 // which is the one definition of "runnable" every candidate here answers to.
 func executable(path string) bool {

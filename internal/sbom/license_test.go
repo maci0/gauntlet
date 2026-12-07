@@ -185,6 +185,39 @@ func TestResolveLicensesReadsAnOversizedGrantUpToTheCap(t *testing.T) {
 // back to, is what keeps the inventory working there: the child already
 // receives that PATH, so a bare name is failed by the parent and reported as
 // a missing toolchain rather than found.
+// The listing reads the cache the release build just filled, so an ambient
+// GOPROXY, GOPRIVATE, or workspace left on the build machine must not fetch,
+// skip verification, or repoint the lookup at another graph. The child
+// environment is pinned in moduleDirs; this holds that an ambient hostile
+// set still resolves the same directories from the cache.
+func TestModuleDirsIgnoresAmbientModuleSettings(t *testing.T) {
+	root, err := moduleRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runx.LookPath("go") == "" {
+		t.Skip("the go toolchain is not on PATH")
+	}
+	want, err := moduleDirs(root, []string{"github.com/rivo/uniseg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want["github.com/rivo/uniseg"] == "" {
+		t.Fatalf("moduleDirs returned %v, want a directory for the module", want)
+	}
+	t.Setenv("GOPROXY", "https://example.invalid")
+	t.Setenv("GOPRIVATE", "*")
+	t.Setenv("GONOSUMDB", "*")
+	t.Setenv("GOINSECURE", "*")
+	got, err := moduleDirs(root, []string{"github.com/rivo/uniseg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["github.com/rivo/uniseg"] != want["github.com/rivo/uniseg"] {
+		t.Errorf("moduleDirs under an ambient GOPROXY/GOPRIVATE = %v, want the cached %v", got, want)
+	}
+}
+
 func TestModuleDirsFindsTheToolchainWithAnEmptyAmbientPath(t *testing.T) {
 	// The fallback may find a host compiler older than the one running this
 	// suite. A minimal module isolates executable discovery from our Go floor.

@@ -12,6 +12,12 @@ set -euo pipefail
 export GOFLAGS="-mod=readonly"
 export GOWORK=off
 export GOTOOLCHAIN=local
+# GOENV=off closes the ambient `go env` file for the same reason the
+# Makefile sets it: the file outranks an exported variable, so the exports
+# below would still lose to a GOEXPERIMENT=loopvar or GOAMD64=v3 written
+# there by an earlier `go env -w`, and the frames would be drawn from a
+# build no release ships.
+export GOENV=off
 export CGO_ENABLED=0
 # The baseline the shots are built from, named here as the Makefile names it:
 # both are the go defaults, so pinning them only closes the ambient `go env`

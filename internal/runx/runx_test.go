@@ -352,6 +352,35 @@ func TestAbsPATHEnv(t *testing.T) {
 	}
 }
 
+// A pin spelled behind an ambient entry of the same key pins nothing: the
+// child inherits duplicates verbatim and getenv returns the first, so the
+// overlay has to drop the ambient entry for the pin to be the value read.
+func TestOverlayEnvReplacesAmbientEntries(t *testing.T) {
+	t.Setenv("GAUNTLET_OVERLAY_PROBE", "ambient")
+	env := OverlayEnv([]string{"GAUNTLET_OVERLAY_PROBE=pinned", "GAUNTLET_OVERLAY_NEW=only"})
+	var got []string
+	for _, kv := range env {
+		if after, ok := strings.CutPrefix(kv, "GAUNTLET_OVERLAY_PROBE="); ok {
+			got = append(got, after)
+		}
+	}
+	if !slices.Equal(got, []string{"pinned"}) {
+		t.Fatalf("GAUNTLET_OVERLAY_PROBE entries = %q, want exactly [%s]", got, "pinned")
+	}
+	var added []string
+	for _, kv := range env {
+		if after, ok := strings.CutPrefix(kv, "GAUNTLET_OVERLAY_NEW="); ok {
+			added = append(added, after)
+		}
+	}
+	if !slices.Equal(added, []string{"only"}) {
+		t.Fatalf("GAUNTLET_OVERLAY_NEW entries = %q, want exactly [%s]", added, "only")
+	}
+	if env := OverlayEnv(nil); len(env) == 0 {
+		t.Fatal("OverlayEnv(nil) returned an empty environment")
+	}
+}
+
 func TestEnvInNamesTheChildDirectory(t *testing.T) {
 	const stale = "/somewhere/else"
 	t.Setenv("PWD", stale)

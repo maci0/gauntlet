@@ -38,6 +38,27 @@ func LicenseFileNames() []string {
 // release.
 const goListTimeout = 2 * time.Minute
 
+// goListEnv is the environment moduleDirs hands its `go list` child. The
+// release build already downloaded and verified every module against
+// go.sum, so the listing reads the cache alone: the proxy is off, the
+// checksum database is the public one, no module path is private to any of
+// the overrides that would skip a check, and no workspace, appended flag, or
+// ambient `go env` file repoints the lookup. An ambient GOPROXY=off left by
+// a maintainer's `go env -w` is the one value here that agrees with the
+// pin; every other ambient value is replaced, not inherited.
+var goListEnv = []string{
+	"GOENV=off",
+	"GOFLAGS=-mod=readonly",
+	"GOPROXY=off",
+	"GOSUMDB=sum.golang.org",
+	"GOPRIVATE=",
+	"GONOPROXY=",
+	"GONOSUMDB=",
+	"GOINSECURE=",
+	"GOWORK=off",
+	"GOTOOLCHAIN=local",
+}
+
 // goListMaxBytes caps what `go list` may print. One line per module path and
 // directory, so a graph with thousands of modules stays far below the cap; a
 // module path the toolchain echoes back arbitrarily long is a corrupt graph,
@@ -138,7 +159,14 @@ func moduleDirs(root string, paths []string) (map[string]string, error) {
 	}
 	cmd := exec.CommandContext(ctx, goBin, args...)
 	cmd.Dir = root
-	cmd.Env = runx.AbsPATHEnv()
+	// The release build just filled the module cache, so this listing needs
+	// no network: pin the proxy off and the checksum database and manifests
+	// to the tree's own, and keep an ambient workspace or flag file from
+	// repointing the lookup at another graph. GOENV=off for the same reason
+	// the Makefile sets it: the ambient `go env` file outranks these
+	// exported pins, and one carrying GOPRIVATE=* or a workspace path would
+	// otherwise decide which modules' licenses the inventory records.
+	cmd.Env = runx.OverlayEnv(goListEnv)
 	cmd.Stdin = nil
 	out, errOut := runx.Bound(cmd, goListMaxBytes, runx.WaitGrace)
 	defer runx.KillGroup(cmd, syscall.SIGKILL)

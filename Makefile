@@ -27,6 +27,21 @@ override GOFLAGS := -mod=readonly
 export GOFLAGS
 export GOWORK := off
 export GOTOOLCHAIN := local
+# GOENV=off closes the whole ambient `go env` file, not only the settings
+# named below: the file outranks an exported variable (an empty
+# GOEXPERIMENT exported here still loses to a GOEXPERIMENT=loopvar the file
+# carries), so naming each one leaves GOPROXY, GOSUMDB, GOPRIVATE, GOMODCACHE,
+# and GOTMPDIR to whatever a `go env -w` last wrote. With the file off, the
+# paths fall back to their defaults under $HOME and the fetches pin the proxy
+# and the checksum database the `go run` recipes verify against, so an
+# ambient GOPRIVATE=* cannot turn sumdb verification off for them.
+export GOENV := off
+export GOPROXY := https://proxy.golang.org,direct
+export GOSUMDB := sum.golang.org
+export GOPRIVATE :=
+export GONOPROXY :=
+export GONOSUMDB :=
+export GOINSECURE :=
 export GOAMD64 := v1
 export GOARM64 := v8.0
 # The rest of the toolchain state that changes the bytes rather than the build's
