@@ -37,6 +37,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- A failed read of the git exclude file, the reload handoff, or a checkpoint
+  is now reported instead of read as empty or complete, and a failed
+  re-marshal while replaying a journal event fails the replay instead of
+  printing an empty event.
 - The README header and the project page now hang from the wordmark's left
   edge instead of centering the logo, tagline, badges, and screenshots, and
   the release badge carries the mark's teal rather than the badge service's
