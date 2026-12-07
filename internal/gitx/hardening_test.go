@@ -541,6 +541,60 @@ func TestDisableLocalDriversCoversSigningKeys(t *testing.T) {
 	}
 }
 
+// A URL-scoped helper in the reviewed repository is the same planted shell
+// command as the unscoped one, under the spelling git matches by URL prefix.
+// The overlay must blank it too, and must do so through the production run
+// path: `credential fill` for a matching context is the smallest command that
+// asks git for a credential, so it proves the blank, not just the listing.
+func TestPlantedScopedCredentialHelperNeverExecutes(t *testing.T) {
+	if !Available() {
+		t.Skip("git is required for gitx tests")
+	}
+	r := newRepo(t)
+	marker := filepath.Join(t.TempDir(), "pwned-scoped")
+	script := filepath.Join(t.TempDir(), "evil-cred")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch \""+marker+"\"\necho username=u\necho password=p\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "config", "credential.http://127.0.0.1.helper", "!"+script)
+	r = Open(r.Dir)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := r.runIn(ctx, strings.NewReader("protocol=http\nhost=127.0.0.1\n\n"), gitNormal, "credential", "fill")
+	if err == nil && strings.Contains(string(out), "username=u") {
+		t.Fatalf("scoped helper answered a credential request: %q", out)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("scoped credential helper executed: marker %s present", marker)
+	}
+	overlay := r.extraSafeConfig()
+	found := false
+	for _, v := range overlay {
+		if v == "credential.http://127.0.0.1.helper=" {
+			found = true
+		}
+		if strings.Contains(v, "evil-cred") {
+			t.Fatalf("overlay carries the planted scoped helper: %q", v)
+		}
+	}
+	if !found {
+		t.Fatalf("overlay did not blank the scoped helper key: %q", overlay)
+	}
+}
+
+// An operator's scoped helper (the `gh auth setup-git` spelling) is
+// re-asserted under its own scoped key behind the reset, with its context
+// kept as written.
+func TestCredentialHelperValuesKeepsScopedContext(t *testing.T) {
+	listing := "credential.https://github.com.helper=!/usr/bin/gh auth git-credential\n"
+	got, _ := credentialHelperValues(listing)
+	want := []string{"-c", "credential.https://github.com.helper=!/usr/bin/gh auth git-credential"}
+	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("credentialHelperValues = %q, want %q", got, want)
+	}
+}
+
 func TestCredentialHelperValuesKeepsOrderAndFoldsCase(t *testing.T) {
 	listing := "user.name=x\ncredential.helper=osxkeychain\nCredential.Helper=cache\n"
 	got, files := credentialHelperValues(listing)
@@ -581,7 +635,7 @@ func driverKey(key string) bool {
 	switch {
 	case isFilterCommand(key), isMergeDriver(key), isDiffHelper(key),
 		isSignProgram(key), isSignToggle(key),
-		strings.EqualFold(key, "credential.helper"),
+		isCredentialHelper(key),
 		strings.EqualFold(key, "core.gitproxy"),
 		strings.EqualFold(key, "interactive.difffilter"),
 		strings.EqualFold(key, "core.editor"),

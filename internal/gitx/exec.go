@@ -137,10 +137,16 @@ func (r *Repo) buildExtraSafe() []string {
 // reviewed tree's, and they travel as exec arguments rather than through a
 // shell. A local config with no helper in it is left alone.
 func (r *Repo) operatorCredentialHelpers(localListing string) []string {
-	if !configHas(localListing, "credential.helper") {
+	localKeys := credentialHelperKeys(localListing)
+	if len(localKeys) == 0 {
 		return nil
 	}
 	out := []string{"-c", "credential.helper="}
+	for _, k := range localKeys {
+		if !strings.EqualFold(k, "credential.helper") {
+			out = append(out, "-c", k+"=")
+		}
+	}
 	for _, scope := range []string{"--system", "--global"} {
 		list, err := r.execGit(context.Background(), nil, gitQuick,
 			staticArgv("config", scope, "--list", "--show-origin")...)
@@ -177,14 +183,14 @@ func credentialHelperValues(listing string) (values, files []string) {
 			origin, body = line[:i], strings.TrimSpace(line[i+1:])
 		}
 		key, value, ok := strings.Cut(body, "=")
-		if !ok || !strings.EqualFold(key, "credential.helper") {
+		if !ok || !isCredentialHelper(key) {
 			continue
 		}
 		if p, isFile := originFile(origin); isFile && !seen[p] {
 			seen[p] = true
 			files = append(files, p)
 		}
-		values = append(values, "-c", "credential.helper="+value)
+		values = append(values, "-c", credentialHelperKey(key)+"="+value)
 	}
 	return values, files
 }
@@ -198,6 +204,47 @@ func originFile(origin string) (string, bool) {
 		return "", false
 	}
 	return p, true
+}
+
+// isCredentialHelper matches every config key that names a credential helper:
+// the unscoped credential.helper and the URL-scoped
+// credential.<context>.helper (credential.https://github.com.helper and kin).
+// Git matches a request against the scoped spelling by prefix, so blanking
+// only the unscoped key leaves a planted scoped helper live, and it runs on
+// the first push or fetch whose URL matches its context. The context is a URL
+// or host pattern, never a program, so the key can be blanked verbatim: the
+// blank is appended as `-c <key>=`, which names the same scoped entry git
+// would otherwise read from .git/config.
+func isCredentialHelper(key string) bool {
+	lower := strings.ToLower(key)
+	return lower == "credential.helper" ||
+		(strings.HasPrefix(lower, "credential.") && strings.HasSuffix(lower, ".helper") && len(lower) > len("credential..helper"))
+}
+
+// credentialHelperKey keeps a helper key's scoped context as written and
+// folds its section and variable names, which is how git reads them. The
+// context is everything between the first dot and the last, and it is a URL
+// or host pattern git matches as written, so folding it would re-assert the
+// helper under a different scope than the operator configured.
+func credentialHelperKey(key string) string {
+	first := strings.IndexByte(key, '.')
+	last := strings.LastIndexByte(key, '.')
+	if first < 0 || last <= first {
+		return strings.ToLower(key)
+	}
+	return strings.ToLower(key[:first+1]) + key[first+1:last] + strings.ToLower(key[last:])
+}
+
+// credentialHelperKeys lists the credential-helper keys a `git config --list`
+// listing carries, in listing order, duplicates kept.
+func credentialHelperKeys(listing string) []string {
+	var keys []string
+	for line := range strings.SplitSeq(listing, "\n") {
+		if k, _, ok := strings.Cut(strings.TrimSpace(line), "="); ok && isCredentialHelper(k) {
+			keys = append(keys, k)
+		}
+	}
+	return keys
 }
 
 // configHas reports whether a `git config --list` listing carries key. The
@@ -256,7 +303,7 @@ func disableLocalDrivers(listing string) []string {
 		switch {
 		case isFilterCommand(key), isMergeDriver(key), isDiffHelper(key),
 			isSignProgram(key),
-			strings.EqualFold(key, "credential.helper"),
+			isCredentialHelper(key),
 			strings.EqualFold(key, "core.gitproxy"),
 			strings.EqualFold(key, "interactive.difffilter"),
 			strings.EqualFold(key, "core.editor"),
