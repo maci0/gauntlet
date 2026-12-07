@@ -1821,6 +1821,8 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 		`gitwant="2.24"`,        // the floor gauntlet doctor enforces (gitx.MinVersion)
 		"command -v uvx",        // as check-scripts reads it
 		"command -v shellcheck", // as check-scripts reads it
+		"command -v npx",        // as site-check and site-deploy read it
+		"command -v fc-match",   // as scripts/shots.sh reads it
 		`mkdir -p "$(TMPDIR)"`,  // the test scratch directory test-tmpdir creates
 		"command -v tar",        // the archive repro cuts twice
 		"command -v cmp",        // the comparison repro ends on
@@ -1846,7 +1848,7 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 	}
 	// The pins it prints are the ones CI installs, read from this Makefile
 	// rather than typed again where they are reported.
-	for _, want := range []string{"$(UV_VERSION)", "$(SHELLCHECK_VERSION)"} {
+	for _, want := range []string{"$(UV_VERSION)", "$(SHELLCHECK_VERSION)", "$(WRANGLER_VERSION)"} {
 		if !strings.Contains(recipe, want) {
 			t.Errorf("make doctor must report the CI pin %q rather than a value of its own", want)
 		}
@@ -2025,9 +2027,70 @@ func TestMakefileHelpColumnFitsEveryDocumentedTarget(t *testing.T) {
 	}
 }
 
-// go test's own 10m default is shorter than internal/runner takes under -race
-// on a slow host, so every recipe that runs the suite names its deadline, and
-// a command-line TESTFLAGS, which replaces the default flags, keeps it.
+// The site deploy had no target and no pin: a maintainer ran whatever
+// wrangler was on PATH, from whatever directory, so the bytes served
+// depended on the operator and a rejected config surfaced only in the
+// deploy itself. Both targets must name the one config by absolute path
+// (its assets directory is relative to the file) and fetch the pinned
+// wrangler through npx, and the check must dry-run rather than upload.
+func TestMakefileSiteDeployTargetsPinWrangler(t *testing.T) {
+	pin := makefilePin(makefileText(t), "WRANGLER_VERSION")
+	if pin == "" {
+		t.Fatal("the Makefile does not pin WRANGLER_VERSION, so a site deploy resolves whatever wrangler is current")
+	}
+	for _, target := range []string{"site-check", "site-deploy"} {
+		recipe := makefileRecipe(makefileText(t), target)
+		if recipe == "" {
+			t.Fatalf("Makefile must declare a %s target", target)
+		}
+		for _, want := range []string{
+			"npx --yes wrangler@$(WRANGLER_VERSION)",
+			`--config "$(CURDIR)/site/wrangler.jsonc"`,
+			"command -v npx",
+		} {
+			if !strings.Contains(recipe, want) {
+				t.Errorf("make %s must contain %q; an unpinned or relative config deploys a different site than the one in the tree", target, want)
+			}
+		}
+	}
+	if recipe := makefileRecipe(makefileText(t), "site-check"); !strings.Contains(recipe, "deploy --dry-run") {
+		t.Error("make site-check must dry-run the deploy; a check that uploads is a deploy under another name")
+	}
+	if strings.Contains(makefileRecipe(makefileText(t), "site-deploy"), "--dry-run") {
+		t.Error("make site-deploy must not dry-run; it is the publish")
+	}
+	if doc := readRepoFile(t, filepath.Join(moduleRoot(t), "CONTRIBUTING.md")); !strings.Contains(doc, "make site-deploy") {
+		t.Error("CONTRIBUTING.md must tell a maintainer to publish with `make site-deploy`, not an unpinned wrangler")
+	}
+}
+
+// scripts/shots.sh names the two font families render.py draws with, and
+// Chromium substitutes a fallback silently when one is absent, so the
+// checked-in PNGs could change shape with no error. The script has to
+// preflight both families with fc-match (and refuse when fontconfig is
+// absent) before it renders, and doctor has to name fc-match so a fresh
+// machine learns it from the one run that lists every prerequisite.
+func TestShotsPreflightTheFontsItNames(t *testing.T) {
+	shots := readRepoFile(t, filepath.Join(moduleRoot(t), "scripts", "shots.sh"))
+	for _, want := range []string{"command -v fc-match", `'DejaVu Sans Mono'`, `'MesloLGS Nerd Font Mono'`} {
+		if !strings.Contains(shots, want) {
+			t.Errorf("scripts/shots.sh must preflight %q before rendering; a substituted fallback silently changes the checked-in picture", want)
+		}
+	}
+	preflight := strings.Index(shots, "command -v fc-match")
+	render := strings.Index(shots, "TestWriteShots")
+	if preflight < 0 || render < 0 || preflight > render {
+		t.Error("scripts/shots.sh must preflight the fonts before it renders the frames, not after")
+	}
+	if recipe := makefileRecipe(makefileText(t), "doctor"); !strings.Contains(recipe, "command -v fc-match") {
+		t.Error("make doctor must check fc-match; scripts/shots.sh refuses without it and a fresh machine should learn that from doctor")
+	}
+}
+
+// go test's own 10m default is shorter than internal/runner takes under
+// the race detector on a slow host, so every recipe that runs the suite
+// names its deadline, and a command-line TESTFLAGS, which replaces the
+// default flags, keeps it.
 func TestMakefileTestRecipesNameTheirDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()

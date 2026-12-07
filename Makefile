@@ -81,6 +81,12 @@ GOVULNCHECK_VERSION ?= v1.7.0
 # toolchain pin above, never alone, since an analyzer that cannot read this
 # compiler's export data fails every package rather than reporting findings.
 STATICCHECK_VERSION ?= v0.8.2
+# The site deploy tool, pinned like every other: `wrangler deploy` with
+# whatever is on PATH made the published bytes depend on the maintainer's
+# wrangler release rather than on a version this tree chose. Fetched with
+# `npx wrangler@...` so no global install is needed; the same pin guards
+# the dry-run check so a broken config fails before a deploy is attempted.
+WRANGLER_VERSION ?= 4.156.0
 
 # Release artifacts must not depend on the build host's locale or timezone:
 # the shell orders glob expansion with strcoll, so checksums.txt would list
@@ -654,6 +660,33 @@ vuln: | test-tmpdir
 vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs)
 	GOFLAGS= $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(GOTAGS) ./...
 
+# The published site is the one deploy this tree ships, and it had no
+# make target at all: a maintainer ran an unpinned wrangler from PATH with
+# whatever config it picked up from the directory, so the bytes gauntlet.rocks
+# served depended on the operator rather than on a pin, and a config the
+# deployed wrangler rejected was discovered by the deploy itself. Both
+# targets name the config explicitly, because the assets directory in it is
+# relative to the config file: `wrangler deploy` from another directory
+# with `--config site/wrangler.jsonc` either fails to read the file or reads
+# a different site/public. The pin is fetched with npx so no global install
+# is needed; `--yes` accepts npx's install prompt non-interactively, and
+# the version is the one in WRANGLER_VERSION above.
+.PHONY: site-check
+site-check: ## validate the site config with a dry-run deploy (no upload)
+	@command -v npx >/dev/null 2>&1 || { \
+		echo "site-check: npx not found on PATH; install Node.js so the pinned wrangler ($(WRANGLER_VERSION)) can be fetched" >&2; \
+		exit 1; \
+	}
+	npx --yes wrangler@$(WRANGLER_VERSION) deploy --dry-run --config "$(CURDIR)/site/wrangler.jsonc"
+
+.PHONY: site-deploy
+site-deploy: ## publish the project site with the pinned wrangler
+	@command -v npx >/dev/null 2>&1 || { \
+		echo "site-deploy: npx not found on PATH; install Node.js so the pinned wrangler ($(WRANGLER_VERSION)) can be fetched" >&2; \
+		exit 1; \
+	}
+	npx --yes wrangler@$(WRANGLER_VERSION) deploy --config "$(CURDIR)/site/wrangler.jsonc"
+
 .PHONY: install
 install: build ## install into $(BINDIR) (BINDIR defaults to $(HOME)/.local/bin)
 	install -d "$(BINDIR)"
@@ -1080,6 +1113,16 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		ok "sha256sum or shasum (artifacts writes and verifies dist/checksums.txt with it)"; \
 	else \
 		bad "sha256sum or shasum" "coreutils on Linux, shasum from perl on macOS" "artifacts, release"; \
+	fi; \
+	if command -v npx >/dev/null 2>&1; then \
+		ok "npx (site-check and site-deploy fetch wrangler $(WRANGLER_VERSION) with it)"; \
+	else \
+		bad "npx" "install Node.js; it provides the npx that fetches the pinned wrangler" "site-check, site-deploy"; \
+	fi; \
+	if command -v fc-match >/dev/null 2>&1; then \
+		ok "fc-match (scripts/shots.sh preflights the fonts it names)"; \
+	else \
+		bad "fc-match" "install fontconfig; scripts/shots.sh needs it to refuse a substitute font before rendering" "shots"; \
 	fi; \
 	if [ "$$missing" -gt 0 ]; then \
 		echo "doctor: $$missing prerequisite(s) missing; the targets above still work without them" >&2; \

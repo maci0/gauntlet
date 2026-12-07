@@ -59,7 +59,12 @@ shares the dashboard palette; `_headers` supplies its security policy and
 checks markup and color contrast, and `cmd/gauntlet/siteassets_test.go` checks
 what a deploy publishes: every copy under `site/public` is byte-identical to
 the asset it comes from, the screenshot's declared size is the PNG's own, and
-every asset has a cache block in `_headers`.
+every asset has a cache block in `_headers`. The deploy itself runs through
+`make site-deploy` (and `make site-check` for a dry run), which fetches the
+pinned wrangler (`WRANGLER_VERSION`) with `npx` and names the config by
+absolute path, because the assets directory is relative to the config file:
+an unpinned `wrangler deploy` from whatever directory made the published
+bytes depend on the operator rather than on a version this tree chose.
 
 The dependency graph is acyclic. `cmd/gauntlet` may compose any internal
 package; no internal package imports `ui`. `TestInternalImportGraph` in

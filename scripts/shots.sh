@@ -87,6 +87,29 @@ else
 	exit 1
 fi
 
+# The faces render.py names have to be the ones the browser drew with.
+# Chromium substitutes a fallback at another advance width when a family
+# is missing (macOS ships neither), and the result is a valid PNG that is
+# not the checked-in picture; the script could not tell, so a maintainer
+# had to run fc-match by hand first. Refuse here instead, before the test
+# that renders the frames, and name the family that is absent. fc-match
+# prints the family it resolved to, so a substitute reads as a mismatch
+# rather than a silent pass.
+if ! command -v fc-match >/dev/null 2>&1; then
+	echo "fontconfig (fc-match) is required to preflight the fonts this script names" >&2
+	exit 1
+fi
+for face in 'DejaVu Sans Mono' 'MesloLGS Nerd Font Mono'; do
+	got="$(fc-match "$face")"
+	case "$got" in
+	*"\"$face\""*) ;;
+	*)
+		echo "font $face not found (fc-match resolved to: $got); install it or the screenshot substitutes glyphs at other widths" >&2
+		exit 1
+		;;
+	esac
+done
+
 # The screenshots come from the build configuration `make build` ships, the
 # Makefile's default TAGS. The two agree today; the tag is here so a future
 # tag-gated code path cannot quietly change a picture out from under the

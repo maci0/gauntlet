@@ -185,22 +185,18 @@ regenerated with:
 ./scripts/shots.sh
 ```
 
-It needs uv, a Chromium-based browser, and ImageMagick, which CI does not
-install, so the checked-in PNGs are what a clone gets.
+It needs uv, a Chromium-based browser, ImageMagick, and fontconfig
+(`fc-match`), which CI does not install, so the checked-in PNGs are what
+a clone gets.
 `internal/ui/shots_test.go` writes the renderer's ANSI frames into
 `.scratch/shots`, `scripts/shots/render.py` exports SVG from them, and the
 browser rasterizes that. It also needs the two faces `render.py` names,
 DejaVu Sans Mono and MesloLGS Nerd Font Mono. macOS ships neither, and the
 fallback `monospace` has no braille or block elements, so Chromium substitutes
 glyphs at other advance widths and writes a valid picture that is not the
-checked-in one. The script cannot detect that, so check first:
-
-```sh
-fc-match 'DejaVu Sans Mono'
-fc-match 'MesloLGS Nerd Font Mono'
-```
-
-Each must print the family it was asked for. Regenerate the screenshots in
+checked-in one. The script preflights both families with `fc-match` and
+refuses when either resolves to a substitute, so that check no longer
+needs to be run by hand first. Regenerate the screenshots in
 the same change whenever the dashboard or launcher changes shape.
 
 The file-signal suggester is scored against what agents picked in past runs,
@@ -311,7 +307,11 @@ containment text every agent runs under: treat changes there as
 security-relevant.
 
 `site/public/` is the one-page project site, a condensed README: static HTML
-with no build step, deployed with `wrangler` from `site/wrangler.jsonc`.
+with no build step, published with `make site-deploy`, which runs the
+pinned wrangler (`WRANGLER_VERSION` in the Makefile) against
+`site/wrangler.jsonc` by absolute path; `make site-check` dry-runs the
+same deploy without uploading, so a config the pinned wrangler rejects
+fails before a publish rather than during one.
 Nothing in the Go tree reads it, so only the tests in
 [cmd/gauntlet](cmd/gauntlet) check it: `site_test.go` pins the color tokens and
 markup invariants WCAG 2.2 AA needs, and `siteassets_test.go` the assets the

@@ -118,6 +118,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   extensionless shell scripts by their shebang, so a launcher with no `.sh`
   suffix is no longer invisible to the gate. Ruff's `AIR` and `NPY` rule
   groups are selected again beside `DJ` and `PD`.
+- Pinned the project site deploy with `make site-check` and
+  `make site-deploy`, which run the pinned wrangler against
+  `site/wrangler.jsonc` by absolute path instead of whatever wrangler the
+  operator had on PATH, and made `scripts/shots.sh` preflight the two font
+  families it names with `fc-match` (and `make doctor` check `fc-match` and
+  `npx`) instead of silently substituting a fallback at other widths.
 
 ## 1.50.0
 
