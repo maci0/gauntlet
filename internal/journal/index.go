@@ -939,13 +939,28 @@ func journalsInDir(dir string) ([]namedJournal, error) {
 		// anchor the index recovery compares against, with nothing saying
 		// why. It is collected and returned beside the batch, so the
 		// entries that could be read are still read.
-		fi, err := f.Info()
-		if err != nil {
-			statErrs = append(statErrs, fmt.Errorf("%s: %w", filepath.Join(dir, f.Name()), err))
+		//
+		// When the directory entry already carries a type, that settles the
+		// directory question without a stat: one syscall per journal was the
+		// listing's dominant cost on a large tree. Only an irregular entry
+		// (no type from readdir, e.g. some network/FUSE mounts) falls back
+		// to the stat. A known regular file needs no stat either; a known
+		// directory is skipped outright.
+		typ := f.Type()
+		switch {
+		case typ.IsDir():
 			continue
-		}
-		if fi.IsDir() {
-			continue
+		case typ.IsRegular():
+			// known file: no stat
+		default:
+			fi, err := f.Info()
+			if err != nil {
+				statErrs = append(statErrs, fmt.Errorf("%s: %w", filepath.Join(dir, f.Name()), err))
+				continue
+			}
+			if fi.IsDir() {
+				continue
+			}
 		}
 		batch = append(batch, namedJournal{id: id, path: filepath.Join(dir, f.Name())})
 	}
@@ -975,10 +990,19 @@ func newestJournal() (id, path string, ok bool, err error) {
 	bestPref := 0
 	consider := func(j namedJournal) {
 		k := keyOf(j.id)
-		p := journalPreference(j.id, j.path)
-		if !ok || k.compare(bestKey) > 0 || (k.compare(bestKey) == 0 && p < bestPref) {
-			best, bestKey, bestPref, ok = j, k, p, true
+		if ok {
+			if c := k.compare(bestKey); c < 0 {
+				return
+			} else if c == 0 {
+				// Equal keys: only the shard preference can displace the
+				// incumbent. The incumbent's read-order position wins ties
+				// the preference cannot separate, as in allJournals.
+				if p := journalPreference(j.id, j.path); p >= bestPref {
+					return
+				}
+			}
 		}
+		best, bestKey, bestPref, ok = j, k, journalPreference(j.id, j.path), true
 	}
 	// Same read order as allJournals (top of runs/, then shards in ReadDir
 	// order, names within a directory sorted), so a tie the preference cannot

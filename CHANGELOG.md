@@ -43,6 +43,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- Listing runs on a large history no longer stats every journal file: the
+  directory entry's own type settles whether an entry is a directory, and
+  only entries whose type the filesystem did not report fall back to a stat.
 - The README header and the project page now hang from the wordmark's left
   edge instead of centering the logo, tagline, badges, and screenshots, and
   the release badge carries the mark's teal rather than the badge service's
