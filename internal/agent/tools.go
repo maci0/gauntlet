@@ -25,8 +25,8 @@ var CoreTools = []struct{ Name, Purpose string }{
 // them.
 var ReviewsWithoutTools = []string{
 	"agentrules-review", "cache-review", "ddd-review", "design-review", "dr-review",
-	"dst-review", "dx-review", "functionality-review", "gamearch-review",
-	"netcode-review", "numerics-review", "perfectionism-review", "prompt-review",
+	"dst-review", "dx-review", "functionality-review",
+	"numerics-review", "perfectionism-review", "prompt-review",
 	"skills-review", "specs-review", "tdd-review", "threat-review", "uislop-review",
 }
 
@@ -97,7 +97,7 @@ var ReviewTools = map[string][]string{
 	"perf-review":    {"hyperfine", "perf", "heaptrack", "valgrind", "flamegraph", "bpftrace"},
 	"webperf-review": {"lighthouse"},
 	"pkg-review": {"lintian", "rpmlint", "namcap", "hadolint", "dive", "shellcheck",
-		"desktop-file-validate", "appstream-util", "check-wheel-contents"},
+		"desktop-file-validate", "appstream-util", "check-wheel-contents", "npm"},
 	"release-review":  {"cargo-semver-checks", "api-extractor", "oasdiff", "git-cliff"},
 	"resource-review": {"valgrind", "heaptrack", "bloaty"},
 	"sdk-review":      {"api-extractor", "cargo-public-api", "stubtest"},
@@ -110,6 +110,7 @@ var ReviewTools = map[string][]string{
 	"unicode-review":   {"uconv"},
 	"ux-review":        {"lighthouse", "vnu", "htmlhint", "stylelint"},
 	"animation-review": {"gltf_validator"},
+	"netcode-review":   {"pahole"},
 	"assetpipe-review": {"gltf_validator", "gltf-transform", "ktx", "reuse", "exiftool",
 		"identify|magick"},
 	"bench-review": {"benchstat", "perf", "callgrind_annotate"},
@@ -117,8 +118,9 @@ var ReviewTools = map[string][]string{
 		"hyperfine"},
 	"cispeed-review":   {"gh", "actionlint", "hyperfine"},
 	"gameloop-review":  {"perf", "strace"},
+	"gamearch-review":  {"objdump|llvm-objdump", "readelf", "otool", "dumpbin"},
 	"gfxassets-review": {"ktx", "gltf_validator", "identify|magick", "strace", "heaptrack"},
-	"gpubench-review":  {"vulkaninfo", "nvidia-smi", "rocm-smi", "readelf"},
+	"gpubench-review":  {"vulkaninfo", "nvidia-smi", "rocm-smi", "amd-smi", "readelf"},
 	"gpuperf-review":   {"spirv-dis"},
 	"hotpath-review":   {"objdump|llvm-objdump", "perf", "valgrind", "hyperfine"},
 	"render-review": {"spirv-val", "spirv-cross", "naga", "glslangValidator", "pahole",

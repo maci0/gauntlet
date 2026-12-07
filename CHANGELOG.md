@@ -45,6 +45,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The `ocd` set runs the tidiness reviews: `perfectionism-review`,
   `minimalism-review`, `slop-review`, `code-review`, `doc-review`, and
   `lint-review`.
+- The `netcode-review` and `gamearch-review` prompts now get their named
+  helper tools (`pahole`; `objdump`/`llvm-objdump`, `readelf`, `otool`,
+  `dumpbin`) probed and listed by `doctor` and in the prompt tooling note,
+  and `pkg-review` gains `npm`, `gpubench-review` gains `amd-smi`.
 
 ### Security
 
