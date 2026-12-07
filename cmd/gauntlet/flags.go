@@ -538,7 +538,11 @@ func configureAgents(o *options, fs *flag.FlagSet, agentCmds listFlag) error {
 			return fmt.Errorf("--agent-cmd %s: %w", d.raw, err)
 		}
 	}
-	if o.openCodeDB && !enableOpenCodeDB() {
+	// The flag gates the reader, not only its capability check: without it
+	// the store stays closed and opencode reports no tokens, exactly as a
+	// build without the sqlite tag refuses the flag instead of measuring
+	// nothing.
+	if !enableOpenCodeDB(o.openCodeDB) && o.openCodeDB {
 		return errors.New("--opencode-db needs a build with -tags sqlite")
 	}
 	// A definition may say where its agent keeps transcripts, which is what

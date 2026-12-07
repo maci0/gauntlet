@@ -12,7 +12,7 @@ import "github.com/maci0/gauntlet/internal/agent"
 func registerTranscript(string, *agent.UsageSpec) error { return nil }
 
 // enableOpenCodeDB reports that this build cannot read opencode's database.
-func enableOpenCodeDB() bool { return false }
+func enableOpenCodeDB(bool) bool { return false }
 
 // tokenSourceLine tells doctor which token sources this build can read.
 var tokenSourceLine = "Token rates: from what agents print (this build opted out of reading session transcripts with -tags notoktop)" + crushNote()

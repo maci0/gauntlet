@@ -12,11 +12,13 @@ import (
 	"github.com/maci0/toktop/agentusage"
 )
 
-// enableOpenCodeDB turns on reading opencode's SQLite session store, which is
-// the only way to see what an opencode review spends: it prints no counters
-// and keeps no JSONL. It reports false unless this build also carries the
-// `sqlite` tag, since the database driver is linked in by that tag alone.
-func enableOpenCodeDB() bool { return agentusage.EnableOpenCodeDB(true) }
+// enableOpenCodeDB turns reading of opencode's SQLite session store on or
+// off: the store is the only way to see what an opencode review spends, since
+// it prints no counters and keeps no JSONL. It reports false unless this
+// build also carries the `sqlite` tag, since the database driver is linked
+// in by that tag alone, and calling it with false leaves the file source
+// registered for the tool instead.
+func enableOpenCodeDB(on bool) bool { return agentusage.EnableOpenCodeDB(on) }
 
 // registerTranscript teaches the reader where a defined agent keeps its
 // session transcripts, which is what gives a non-built-in agent live counts.
