@@ -627,15 +627,16 @@ func TestBranchOperationsSeparateOptionsWithDashes(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()
 
-	// Deleting a non-existent branch name formatted like a flag must report
-	// branch not found, not fail with an unrecognized option.
-	err := r.DeleteBranch(ctx, "--abort")
-	if err == nil {
-		t.Fatal("deleting a branch that does not exist must report the failure")
-	}
-	if msg := err.Error(); !strings.Contains(msg, "--abort") ||
-		strings.Contains(msg, "unrecognized option") {
-		t.Fatalf("DeleteBranch must name the branch and report branch-not-found, got: %s", msg)
+	// Deleting a non-existent branch name formatted like a flag converges:
+	// the branch is gone, which is the state a delete leaves behind, so a
+	// retry reads the same as the first call. What the "--" still owns is
+	// that the name reaches git as a branch, not as an option: an
+	// unrecognized-option failure would mean it did not.
+	if err := r.DeleteBranch(ctx, "--abort"); err != nil {
+		if msg := err.Error(); strings.Contains(msg, "unrecognized option") {
+			t.Fatalf("DeleteBranch must pass %q past --, got: %s", "--abort", msg)
+		}
+		t.Fatalf("deleting an absent branch must converge, got: %v", err)
 	}
 
 	// Deleting branches matching a pattern with dashed prefix. The pattern
