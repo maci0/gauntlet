@@ -686,7 +686,11 @@ func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
 		kind, _ := ev["ev"].(string)
 		delete(ev, "ts")
 		delete(ev, "ev")
-		rest, _ := json.Marshal(ev)
+		rest, merr := json.Marshal(ev)
+		if merr != nil {
+			werr = merr
+			return
+		}
 		// The journal records events verbatim, and event text can carry
 		// fragments of a hostile repository (git error output, merge-conflict
 		// file names). json.Marshal escapes control bytes but lets bidi

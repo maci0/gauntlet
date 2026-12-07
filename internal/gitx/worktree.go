@@ -137,18 +137,28 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 	// goes through the one guarded open every repository-planted path in this
 	// tree uses: safefile.OpenRead refuses a symlink, and following one would
 	// read an arbitrary file's contents into the substring check below. A
-	// missing file is the normal first-run case, and so is a refused symlink,
-	// so the error is dropped and the text is read as empty either way. The
-	// read is capped: an exclude file belongs in a repository that does not
-	// ship one, and an oversized one is not read whole to look for two short
-	// strings.
+	// missing file is the normal first-run case, so it is read as empty. A
+	// read that fails partway is not empty: the entries past the failure are
+	// unknown, and proceeding would append duplicates the lock above cannot
+	// see, so the failure is reported rather than dropped. The read is
+	// capped: an exclude file belongs in a repository that does not ship one,
+	// and an oversized one is not read whole to look for two short strings.
 	var text string
 	if f, fi, err := safefile.OpenRead(path); err == nil {
 		if fi.Size() <= maxExcludeBytes {
-			body, _ := io.ReadAll(io.LimitReader(f, maxExcludeBytes))
+			body, readErr := io.ReadAll(io.LimitReader(f, maxExcludeBytes))
+			if cerr := f.Close(); readErr == nil {
+				readErr = cerr
+			}
+			if readErr != nil {
+				return fmt.Errorf("cannot read git exclude file %s: %w", path, readErr)
+			}
 			text = string(body)
+		} else {
+			_ = f.Close()
 		}
-		_ = f.Close()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("cannot read git exclude file %s: %w", path, err)
 	}
 	var missing []string
 	present := excludedEntries(text)

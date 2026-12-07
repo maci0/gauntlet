@@ -216,7 +216,9 @@ func LoadState(v any) (ok bool, err error) {
 		return false, fmt.Errorf("reload handoff %s: %w", path, err)
 	}
 	data, readErr := io.ReadAll(io.LimitReader(f, maxHandoffBytes+1))
-	_ = f.Close()
+	if cerr := f.Close(); readErr == nil {
+		readErr = cerr
+	}
 	// Read once, then drop it: a stale handoff must not resurrect old counters
 	// on the next manual start.
 	dropErr := DropState(path)

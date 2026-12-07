@@ -120,7 +120,9 @@ func readCheckpoint(path string) (checkpoint, error) {
 		return cp, fmt.Errorf("checkpoint %s: %w", path, err)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxCheckpointBytes+1))
-	_ = f.Close()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
 	if err != nil {
 		return cp, fmt.Errorf("checkpoint %s: %w", path, err)
 	}
