@@ -27,7 +27,8 @@ var allowedInternalImports = map[string][]string{
 	"internal/humanize":     {},
 	"internal/journal":      {"internal/gauntlethome", "internal/humanize", "internal/safefile"},
 	"internal/normalize":    {},
-	"internal/prompt":       {"internal/fuzzy", "internal/gitx", "internal/humanize", "internal/normalize", "internal/safefile"},
+	"internal/contracttest": {},
+	"internal/prompt":       {"internal/contracttest", "internal/fuzzy", "internal/gitx", "internal/humanize", "internal/normalize", "internal/safefile"},
 	"internal/report": {
 		"internal/agent", "internal/envx", "internal/fuzzy", "internal/humanize",
 		"internal/normalize", "internal/prompt", "internal/runner",

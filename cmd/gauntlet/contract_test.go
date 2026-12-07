@@ -11,10 +11,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
-	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/maci0/gauntlet/internal/contracttest"
 )
 
 // CHANGELOG.md states the consumer contract: CLI flags, the commands, the
@@ -105,7 +105,7 @@ func TestFlagNamesMatchTheContract(t *testing.T) {
 	for name := range documentedFlags() {
 		got = append(got, name)
 	}
-	assertSurfaceUnchanged(t, "flag name", goldenFlagNames, got)
+	contracttest.AssertSurfaceUnchanged(t, "flag name", goldenFlagNames, got)
 }
 
 func TestCommandNamesMatchTheContract(t *testing.T) {
@@ -113,7 +113,7 @@ func TestCommandNamesMatchTheContract(t *testing.T) {
 	for _, c := range helpCommands {
 		got = append(got, c.Cmd)
 	}
-	assertSurfaceUnchanged(t, "command name", goldenCommands, got)
+	contracttest.AssertSurfaceUnchanged(t, "command name", goldenCommands, got)
 }
 
 func TestExitCodesMatchTheContract(t *testing.T) {
@@ -121,7 +121,7 @@ func TestExitCodesMatchTheContract(t *testing.T) {
 	for _, c := range helpExitCodes {
 		got = append(got, c.Code)
 	}
-	assertSurfaceUnchanged(t, "exit code", goldenExitCodes, got)
+	contracttest.AssertSurfaceUnchanged(t, "exit code", goldenExitCodes, got)
 }
 
 func TestEnvVarNamesMatchTheContract(t *testing.T) {
@@ -129,7 +129,7 @@ func TestEnvVarNamesMatchTheContract(t *testing.T) {
 	for _, e := range helpEnvVars {
 		got = append(got, e.Name)
 	}
-	assertSurfaceUnchanged(t, "environment variable", goldenEnvVars, got)
+	contracttest.AssertSurfaceUnchanged(t, "environment variable", goldenEnvVars, got)
 }
 
 // docs/CLI.md is consumer-facing documentation of the contract surface.
@@ -405,48 +405,4 @@ func packageClause(path string) string {
 		return ""
 	}
 	return f.Name.Name
-}
-
-// assertSurfaceUnchanged fails with the SemVer consequence spelled out,
-// separating removals from additions so the required bump kind is obvious.
-func assertSurfaceUnchanged(t *testing.T, what string, want, got []string) {
-	t.Helper()
-	sort.Strings(want)
-	sorted := make([]string, len(got))
-	copy(sorted, got)
-	sort.Strings(sorted)
-	removed, added := nameDiff(want, sorted)
-	if len(removed) == 0 && len(added) == 0 {
-		return
-	}
-	t.Fatalf("the %s surface changed; CHANGELOG.md's consumer contract makes these names API\n  removed: %s\n  added:   %s\nremovals and renames are breaking and wait for the next major version; additions may land in a minor. Record the change in CHANGELOG.md and update the snapshot in this test in the same commit.",
-		what, quoteAll(removed), quoteAll(added))
-}
-
-func nameDiff(want, got []string) (missing, extra []string) {
-	unseen := make(map[string]bool, len(want))
-	for _, n := range want {
-		unseen[n] = true
-	}
-	for _, n := range got {
-		if unseen[n] {
-			delete(unseen, n)
-			continue
-		}
-		extra = append(extra, n)
-	}
-	for n := range unseen {
-		missing = append(missing, n)
-	}
-	sort.Strings(missing)
-	sort.Strings(extra)
-	return missing, extra
-}
-
-func quoteAll(names []string) string {
-	quoted := make([]string, len(names))
-	for i, n := range names {
-		quoted[i] = strconv.Quote(n)
-	}
-	return strings.Join(quoted, ", ")
 }

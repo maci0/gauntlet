@@ -72,7 +72,8 @@ package; no internal package imports `ui`. `TestInternalImportGraph` in
 | `ghx` | `runx` |
 | `gitx` | `runx`, `safefile` |
 | `journal` | `gauntlethome`, `humanize`, `safefile` |
-| `prompt` | `fuzzy`, `gitx`, `humanize`, `normalize`, `safefile` |
+| `contracttest` | (none; test-only surface assertion shared by the two contract snapshots) |
+| `prompt` | `contracttest` (test only), `fuzzy`, `gitx`, `humanize`, `normalize`, `safefile` |
 | `report` | `agent`, `envx`, `fuzzy`, `humanize`, `normalize`, `prompt`, `runner` |
 | `runner` | `agent`, `evidence`, `fuzzy`, `gauntlethome`, `ghx`, `gitx`, `humanize`, `normalize`, `prompt`, `runx`, `streamjson` |
 | `selfupdate` | `gauntlethome`, `safefile` |
