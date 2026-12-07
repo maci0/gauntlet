@@ -44,7 +44,7 @@ var Sets = map[string][]string{
 	},
 	// Kubernetes manifests, kustomize, Helm charts, and the Argo CD / Flux
 	// delivery layer, plus the existing reviews that share that ground.
-	"gitops": {
+	"devops": {
 		"k8s-review", "gitops-review", "helm-review", "container-review",
 		"infra-review", "sec-review", "dr-review",
 	},

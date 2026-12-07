@@ -49,7 +49,7 @@ var goldenReviewNames = []string{
 // ones (--reviews all / --reviews project).
 var goldenSetNames = []string{
 	"3d-graphics", "agents", "all", "backend", "build-ci-speed",
-	"cpu-performance", "frontend", "game-development", "gitops",
+	"cpu-performance", "devops", "frontend", "game-development",
 	"gpu-performance", "ocd", "project", "quick", "security", "shipping",
 	"standard",
 }
