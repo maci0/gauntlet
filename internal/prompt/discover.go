@@ -11,7 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
@@ -304,7 +304,7 @@ func walkProject(ctx context.Context, repo *gitx.Repo, root, promptDir string) (
 	if walkErr != nil {
 		return nil, walkErr
 	}
-	sort.Strings(found)
+	slices.Sort(found)
 	return found, nil
 }
 
@@ -345,7 +345,7 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 		}
 		found = append(found, path)
 	}
-	sort.Strings(found)
+	slices.Sort(found)
 	return found, true
 }
 

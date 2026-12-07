@@ -95,7 +95,6 @@ func siteStyle(t *testing.T) string {
 // recolored without the page following, fails rather than drifting.
 const (
 	markInk    = "#0e96a8"
-	markSlate  = "#64798a"
 	uiMarkLine = `cMark = adaptive("#0b7988", "#0e96a8")`
 )
 

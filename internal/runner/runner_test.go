@@ -10,7 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -2248,9 +2248,9 @@ func softStopHandsOverTheLoop(t *testing.T, jobs int, agentScript string) {
 	for _, r := range second.Stats().Results() {
 		ran = append(ran, r.Review)
 	}
-	sort.Strings(ran)
+	slices.Sort(ran)
 	want := append([]string(nil), pending...)
-	sort.Strings(want)
+	slices.Sort(want)
 	if strings.Join(ran, ",") != strings.Join(want, ",") {
 		t.Fatalf("successor ran %v, want exactly the pending %v", ran, want)
 	}

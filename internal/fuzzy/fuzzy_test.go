@@ -5,7 +5,6 @@ package fuzzy
 
 import (
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -452,7 +451,7 @@ func TestComparator(t *testing.T) {
 	}
 	// The order a sort built on it produces is Sort's own.
 	names := []string{"zeta", "Ätna", "Apple", "日本語-review", "mango"}
-	sort.SliceStable(names, func(i, j int) bool { return less(names[i], names[j]) < 0 })
+	slices.SortStableFunc(names, func(a, b string) int { return less(a, b) })
 	want := []string{"Apple", "Ätna", "mango", "zeta", "日本語-review"}
 	if !slices.Equal(names, want) {
 		t.Errorf("sorted by Comparator = %q, want %q", names, want)

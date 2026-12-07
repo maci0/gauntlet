@@ -6,9 +6,10 @@ package report
 import (
 	"bytes"
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -416,12 +417,7 @@ func TestListingColumnsLineUpForWideNames(t *testing.T) {
 }
 
 func keysOf(m map[int]bool) []int {
-	out := make([]int, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Ints(out)
-	return out
+	return slices.Sorted(maps.Keys(m))
 }
 
 // PadCellsLeft is what right-aligns a number column. The cell it pads can be
