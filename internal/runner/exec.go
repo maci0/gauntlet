@@ -154,8 +154,13 @@ type procOpts struct {
 	Stream bool
 	// MaxLinesPerSec bounds the sink; 0 is unlimited.
 	MaxLinesPerSec int
-	// Now is the clock the output normalizer rate-limits against. nil means
-	// time.Now, matching normalize.Config.
+	// Now is the clock the output normalizer rate-limits against and the
+	// span runProc charges the first attempt against. nil means time.Now,
+	// matching normalize.Config. Production wiring passes the run clock
+	// (startedAt + monotonic elapsed), whose readings carry a monotonic
+	// component, so the charged span is immune to NTP steps and, under a
+	// pinned replay clock, charges the elapsed simulator time instead of
+	// machine speed.
 	Now func() time.Time
 	// Usage is called whenever the agent reports a larger token count than
 	// before, so a dashboard can show throughput while the agent is still
@@ -184,17 +189,26 @@ type procOpts struct {
 // CLIs routinely do, sails straight through it. stdin is /dev/null except
 // for ACP, where it carries only the protocol messages from the runner.
 //
-// The span the first attempt costs the fallback is monotonic, not two
-// readings of o.Now: a pinned replay clock would charge nothing, and an NTP
-// step between two wall readings skips the fallback or extends it.
+// The span the first attempt costs the fallback is charged from o.Now, the
+// injected run clock, not a private wall reading. In production that clock
+// is anchored on a monotonic reading, so an NTP step between the two reads
+// cannot skip the fallback or extend it. Under a pinned replay clock it
+// charges exactly the simulated elapsed time, so whether the fallback runs
+// is a function of the seed and the simulated schedule rather than of how
+// fast the host happened to execute the first attempt. A caller that passes
+// no clock still gets this: nil falls back to time.Now.
 func runProc(ctx context.Context, o procOpts) procResult {
-	started := time.Now()
+	now := o.Now
+	if now == nil {
+		now = time.Now
+	}
+	started := now()
 	result := runProcOnce(ctx, o)
 	if (!errors.Is(result.StreamErr, errACPProtocolUnsupported) && !errors.Is(result.StreamErr, errACPAgentUnsupported) && !errors.Is(result.StreamErr, errACPConfigUnsupported) && !errors.Is(result.StreamErr, errACPResumeUnsupported) && !(o.ACPFallbackAuth && errors.Is(result.StreamErr, errACPAuthenticationRequired)) && !(o.ACPFallbackInvalidModel && errors.Is(result.StreamErr, errACPInvalidModel))) || len(o.ACPFallbackArgv) == 0 || result.TimedOut || result.Canceled || ctx.Err() != nil {
 		return result
 	}
 	if o.Timeout > 0 {
-		o.Timeout -= time.Since(started)
+		o.Timeout -= now().Sub(started)
 		if o.Timeout <= 0 {
 			return result
 		}

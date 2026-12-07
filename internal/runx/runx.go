@@ -368,7 +368,9 @@ func defaultPath() string {
 // for every git and agent launch, and recomputing it splits and rejoins the
 // whole PATH each time (and, when PATH is empty, stats every fallback
 // directory under $HOME). Either input changing is a different key, so a
-// changed environment is never answered from a stale memo.
+// changed environment is never answered from a stale memo. The mutex is
+// load-bearing: ResolveMany probes PATH concurrently from many goroutines
+// on first use, and an unguarded memo races read-against-write there.
 var absPATHMemo struct {
 	mu   sync.Mutex
 	raw  string

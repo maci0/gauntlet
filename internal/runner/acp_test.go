@@ -409,16 +409,16 @@ echo ran > "$ACP_NATIVE_MARKER"
 	}
 }
 
-// TestACPFallbackTimeoutIgnoresWallClock pins the span the first attempt
-// costs the native fallback. A clock stepped an hour forward between the two
-// readings used to subtract that hour from the review's timeout and skip the
-// fallback; one stepped back handed the fallback the hour as extra time. The
-// span is a monotonic reading, so neither changes what the fallback gets.
-func TestACPFallbackTimeoutIgnoresWallClock(t *testing.T) {
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "launches")
-	t.Setenv("GAUNTLET_TEST_ACP_LOG", logPath)
-	bin := fakeAgent(t, t.TempDir(), "opencode", `
+// TestACPFallbackTimeoutChargesInjectedClock pins the span the first attempt
+// costs the native fallback to the injected run clock. Production wiring
+// passes a monotonic-anchored clock, so an NTP step during the first attempt
+// cannot move the span; a seeded replay pins the clock, so the charged span
+// is the simulated elapsed time and whether the fallback runs is a function
+// of the seed rather than of host speed. Charging a private wall reading
+// instead made both of those host-dependent: a fast host left the fallback
+// its full timeout, a slow or stepped-wall host starved or skipped it.
+func TestACPFallbackTimeoutChargesInjectedClock(t *testing.T) {
+	script := `
 if [ "$1" = acp ] && [ "$2" = --help ]; then echo 'Agent Client Protocol'; exit 0; fi
 if [ "$1" = acp ]; then
   echo acp >> "$GAUNTLET_TEST_ACP_LOG"
@@ -427,32 +427,74 @@ if [ "$1" = acp ]; then
 fi
 echo native >> "$GAUNTLET_TEST_ACP_LOG"
 echo 'RESULT: changed=0'
-`)
-	// The run clock steps an hour forward between the reading taken before the
-	// ACP attempt and the one taken after it, which is what an NTP step during
-	// that attempt looks like. Charging the fallback against that step
-	// subtracts the hour from a 30s timeout and the native launch never starts.
-	reads := 0
-	start := time.Now()
-	base := procOpts{
-		Tool: "opencode", Argv: []string{bin, "run", "--standalone"},
-		Dir: dir, NoSandbox: true, Timeout: 30 * time.Second,
-		Now: func() time.Time {
-			reads++
-			return start.Add(time.Duration(reads) * time.Hour)
-		},
+`
+	run := func(t *testing.T, now func() time.Time) (procResult, string) {
+		t.Helper()
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "launches")
+		t.Setenv("GAUNTLET_TEST_ACP_LOG", logPath)
+		bin := fakeAgent(t, t.TempDir(), "opencode", script)
+		base := procOpts{
+			Tool: "opencode", Argv: []string{bin, "run", "--standalone"},
+			Dir: dir, NoSandbox: true, Timeout: 30 * time.Second, Now: now,
+		}
+		r := runProc(context.Background(), withACP(context.Background(), base, agent.Spec{Tool: "opencode"}, "review", false, ""))
+		got, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, string(got)
 	}
-	r := runProc(context.Background(), withACP(context.Background(), base, agent.Spec{Tool: "opencode"}, "review", false, ""))
-	if r.ExitCode != 0 || r.TimedOut {
-		t.Fatalf("fallback result = %+v, want the native launch", r)
-	}
-	got, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "acp\nnative\n" {
-		t.Fatalf("launches = %q, want the ACP attempt and then the native fallback", got)
-	}
+
+	t.Run("simulated span spends the timeout", func(t *testing.T) {
+		start := time.Now()
+		// The clock steps past the 30s timeout once the ACP attempt has
+		// launched (its log line is the marker): the span the fallback is
+		// charged exceeds its budget, so the native launch never starts.
+		// Reading the marker file rather than counting clock reads keeps
+		// the step tied to the attempt, not to how many lines the
+		// normalizer happened to rate-limit.
+		var logPath string
+		now := func() time.Time {
+			if b, err := os.ReadFile(logPath); err == nil && len(b) > 0 {
+				return start.Add(31 * time.Second)
+			}
+			return start
+		}
+		// run resolves its own log path per case; point now at it by
+		// wrapping: the stepped case needs the path before launch, so it
+		// drives runProc itself instead of the shared helper.
+		dir := t.TempDir()
+		logPath = filepath.Join(dir, "launches")
+		t.Setenv("GAUNTLET_TEST_ACP_LOG", logPath)
+		bin := fakeAgent(t, t.TempDir(), "opencode", script)
+		base := procOpts{
+			Tool: "opencode", Argv: []string{bin, "run", "--standalone"},
+			Dir: dir, NoSandbox: true, Timeout: 30 * time.Second, Now: now,
+		}
+		r := runProc(context.Background(), withACP(context.Background(), base, agent.Spec{Tool: "opencode"}, "review", false, ""))
+		if r.TimedOut {
+			t.Fatalf("result = %+v, want the ACP result un-timed-out", r)
+		}
+		got, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "acp\n" {
+			t.Fatalf("launches = %q, want only the ACP attempt: the simulated span spent the fallback's budget", got)
+		}
+	})
+
+	t.Run("pinned clock leaves the fallback its timeout", func(t *testing.T) {
+		start := time.Now()
+		r, launches := run(t, func() time.Time { return start })
+		if r.ExitCode != 0 || r.TimedOut {
+			t.Fatalf("fallback result = %+v, want the native launch", r)
+		}
+		if launches != "acp\nnative\n" {
+			t.Fatalf("launches = %q, want the ACP attempt and then the native fallback", launches)
+		}
+	})
 }
 
 func TestACPProcessTimeout(t *testing.T) {

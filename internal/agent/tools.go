@@ -31,13 +31,19 @@ var ReviewsWithoutTools = []string{
 }
 
 // AllReviews lists every bundled review doctor tables: the ones with tools
-// plus ReviewsWithoutTools.
+// plus ReviewsWithoutTools, in name order. ReviewTools is a map, so ranging
+// it hands back a different order every run; sorting here makes the list a
+// pure function of the catalog, so a caller that does not sort still gets
+// the same sequence on every invocation (and a seeded replay compares
+// byte-for-byte).
 func AllReviews() []string {
 	reviews := make([]string, 0, len(ReviewTools)+len(ReviewsWithoutTools))
 	for r := range ReviewTools {
 		reviews = append(reviews, r)
 	}
-	return append(reviews, ReviewsWithoutTools...)
+	reviews = append(reviews, ReviewsWithoutTools...)
+	fuzzy.Sort(reviews)
+	return reviews
 }
 
 // RecommendedTools are worth installing on any machine: language-agnostic and
