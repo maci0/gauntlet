@@ -364,8 +364,6 @@ func Installed() []Spec {
 	return specs
 }
 
-var mixedKeywords = map[string]bool{"mixed": true, "random": true, "all": true}
-
 var dshModelRe = regexp.MustCompile(`^[A-Za-z0-9._/:-]+$`)
 
 // effortRe bounds what an @effort may look like. Values are not enumerated,
@@ -423,7 +421,7 @@ func parseEntry(entry string, add func(Spec)) error {
 	tool = foldName(tool)
 	model = strings.TrimSpace(model)
 	effort = strings.TrimSpace(effort)
-	if mixedKeywords[tool] {
+	if tool == "mixed" || tool == "random" || tool == "all" {
 		// The keyword names a set, not one CLI: there is nothing to pin a
 		// model or effort on, and falling through to the unknown-tool error
 		// would call "mixed" unknown and valid in the same sentence.

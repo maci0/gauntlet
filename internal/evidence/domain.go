@@ -61,10 +61,6 @@ func isDomainIdentStart(c byte) bool {
 	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_' || c == '$'
 }
 
-func isDomainIdentByte(c byte) bool {
-	return isDomainIdentStart(c) || c >= '0' && c <= '9'
-}
-
 // domainSignals supplements the import and API markers with model semantics.
 // Generic entity/repository/service names need a domain boundary and guarded
 // behavior. Explicit tactical building blocks stand on their own. Operations
@@ -99,7 +95,7 @@ func domainSignals(s *signals, rel string, head []byte) {
 			continue
 		}
 		end := start + 1
-		for end < len(code) && isDomainIdentByte(code[end]) {
+		for end < len(code) && (isDomainIdentStart(code[end]) || code[end] >= '0' && code[end] <= '9') {
 			end++
 		}
 		id := [2]int{start, end}

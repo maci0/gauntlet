@@ -1904,8 +1904,8 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 			var filtered []string
 			path := stubGit(t, tc.version)
 			for _, e := range env {
-				if strings.HasPrefix(e, "PATH=") {
-					path += string(os.PathListSeparator) + strings.TrimPrefix(e, "PATH=")
+				if after, ok := strings.CutPrefix(e, "PATH="); ok {
+					path += string(os.PathListSeparator) + after
 					continue
 				}
 				filtered = append(filtered, e)
