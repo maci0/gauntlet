@@ -19,6 +19,13 @@ import (
 // usageFound reports whether any counter was found.
 func usageFound(u Usage) bool { return u.Output > 0 || u.Total > 0 || u.Thinking > 0 }
 
+func TestParseJSONCompatibility(t *testing.T) {
+	ev, ok := Parse([]byte("{\"text\":\"first\",\"text\":\"second\xff\"}"))
+	if !ok || ev.Text != "first\nsecond\ufffd" {
+		t.Fatalf("duplicate text and invalid UTF-8: got text %q, ok %v", ev.Text, ok)
+	}
+}
+
 func TestAnthropicShapedLine(t *testing.T) {
 	line := `{"type":"assistant","message":{"role":"assistant","content":[
 		{"type":"text","text":"Fixed the leak in pool.go"}],

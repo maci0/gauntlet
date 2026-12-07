@@ -176,11 +176,15 @@ func New(name, modulePath, version string, mods []Module) *Document {
 		// CycloneDX carries the major version as the component's version, not
 		// as part of the name or the group, so the /vN goes before the split.
 		path := stripMajorVersion(m.Path)
+		group, module, found := strings.CutLast(path, "/")
+		if !found {
+			group, module = "", path
+		}
 		c := Component{
 			Type:    "library",
 			BOMRef:  purlOf(m.Path, m.Version),
-			Name:    moduleName(path),
-			Group:   moduleGroup(path),
+			Name:    module,
+			Group:   group,
 			Version: m.Version,
 			PURL:    purlOf(m.Path, m.Version),
 		}
@@ -254,22 +258,8 @@ var majorVersionSuffix = regexp.MustCompile(`^v[2-9][0-9]*$`)
 // stripMajorVersion drops a /vN segment, which CycloneDX carries as the
 // component version rather than the name.
 func stripMajorVersion(path string) string {
-	if i := strings.LastIndex(path, "/"); i >= 0 && majorVersionSuffix.MatchString(path[i+1:]) {
-		return path[:i]
+	if base, suffix, found := strings.CutLast(path, "/"); found && majorVersionSuffix.MatchString(suffix) {
+		return base
 	}
 	return path
-}
-
-// moduleName and moduleGroup split a module path into the CycloneDX name and
-// group: the segment after the last slash, and everything before it.
-func moduleName(path string) string {
-	return path[strings.LastIndex(path, "/")+1:]
-}
-
-func moduleGroup(path string) string {
-	i := strings.LastIndex(path, "/")
-	if i < 0 {
-		return ""
-	}
-	return path[:i]
 }

@@ -22,6 +22,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.52.0
+
+### Changed
+
+- Simplified SBOM module-path parsing using Go's `strings.CutLast`.
+- Added regression coverage for agent output and journal replay containing
+  duplicate JSON keys, invalid UTF-8, or large numeric counters.
+
 ## 1.51.1
 
 ### Changed

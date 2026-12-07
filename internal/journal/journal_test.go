@@ -398,7 +398,7 @@ func TestEventsSkipMalformedLines(t *testing.T) {
 	}
 	j.CloseQuiet()
 	lines := []string{
-		`{"ev":"log","text":"first"}`,
+		"{\"ev\":\"log\",\"text\":\"discarded\",\"text\":\"first\xff\",\"tokens\":9007199254740993}",
 		`{"ev":"log"} {"ev":"log"}`,
 		`{"ev":"log"} false`,
 		`{"ev":"log"} junk`,
@@ -412,8 +412,11 @@ func TestEventsSkipMalformedLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0]["text"] != "first" || got[1]["text"] != "last" {
+	if len(got) != 2 || got[0]["text"] != "first\ufffd" || got[1]["text"] != "last" {
 		t.Fatalf("replayed malformed lines or lost valid ones: %+v", got)
+	}
+	if got[0]["tokens"] != json.Number("9007199254740993") {
+		t.Fatalf("replay lost the exact token count: %#v", got[0]["tokens"])
 	}
 }
 
