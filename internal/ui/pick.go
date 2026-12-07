@@ -776,21 +776,26 @@ func (p *picker) toggle() {
 }
 
 // fill takes a set of reviews when they are not all chosen, and empties them
-// when they already are.
+// only when they already all are. A set with one member ticked is not "all
+// chosen": space on its header, or a on the pane, completes it instead of
+// clearing the one tick the reader made.
 func (p *picker) fill(revs []PickReview) {
-	take := true
+	// Take unless every review is already selected; an empty set writes
+	// nothing either way.
+	all := len(revs) > 0
 	for _, rev := range revs {
-		if p.selected[rev.Name] {
-			take = false
+		if !p.selected[rev.Name] {
+			all = false
 			break
 		}
 	}
 	for _, rev := range revs {
-		p.selected[rev.Name] = take
+		p.selected[rev.Name] = !all
 	}
 }
 
-// toggleAll clears the focused pane, or fills it when it is already empty.
+// toggleAll clears the focused pane when it is already full, and fills it
+// otherwise, the way fill does for a set.
 // A filter bounds the reviews pane: hidden rows are not selected by accident.
 func (p *picker) toggleAll() {
 	switch p.focus {

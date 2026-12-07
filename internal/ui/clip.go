@@ -46,6 +46,40 @@ func clipEllipsis(s string, w int) string {
 	return clip(s, w-1) + "…"
 }
 
+// clipWords is clipEllipsis ending on a word boundary: whole words plus the
+// marker, never a word cut in half. A reason clipped mid-word names a state
+// that does not exist; a marker alone, when no word fits, invents none.
+func clipWords(s string, w int) string {
+	if w <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= w {
+		return s
+	}
+	if w == 1 {
+		return "…"
+	}
+	words := strings.Fields(s)
+	out := ""
+	for _, word := range words {
+		if out == "" {
+			if lipgloss.Width(word)+1 > w {
+				return "…"
+			}
+			out = word
+			continue
+		}
+		if lipgloss.Width(out)+1+lipgloss.Width(word)+1 > w {
+			break
+		}
+		out += " " + word
+	}
+	if out == "" {
+		return "…"
+	}
+	return clip(out, w-1) + "…"
+}
+
 // clipNarrow is clip for a string already known to be wider than w, so it skips
 // the width measurement clip starts with. A cut never lands inside a grapheme
 // cluster, and a styled run left open by the cut is closed so the reset cannot

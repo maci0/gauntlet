@@ -1045,7 +1045,12 @@ func (p *picker) runPanel(w, h int) string {
 				if lw+1 > bodyW {
 					left, right = clipEllipsis(left, bodyW), ""
 				} else if lw+rw+1 > bodyW {
-					right = clipEllipsis(right, max(bodyW-lw-1, 1))
+					// A cut note must end on a word boundary: "(sug…" names
+					// a reason that does not exist, and the full reason is
+					// one hint line away. Whole words plus the marker, the
+					// way the command line is cut; no word fits, and the
+					// marker alone stands, as before.
+					right = clipWords(right, max(bodyW-lw-1, 1))
 				}
 			} else if lw+rw+1 > bodyW {
 				if lw <= bodyW/2 {

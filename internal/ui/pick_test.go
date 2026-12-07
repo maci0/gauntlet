@@ -1596,6 +1596,36 @@ func TestPickFilterBoundsGroupToggle(t *testing.T) {
 	}
 }
 
+// A partly ticked set completes on space or a; only a fully ticked set
+// clears. Clearing on any tick threw away the one review the reader had
+// just picked.
+func TestPickPartialSetCompletesBeforeItClears(t *testing.T) {
+	p := demoPicker()
+	p.selected["sec-review"] = true
+	p.cursor[paneReviews] = 1
+	p.toggle()
+	if !p.selected["sec-review"] || !p.selected["code-review"] {
+		t.Fatal("space on a partly ticked set should complete it")
+	}
+	p.toggle()
+	if p.selected["sec-review"] || p.selected["code-review"] {
+		t.Fatal("space on a fully ticked set should clear it")
+	}
+	p.toggleAll()
+	if p.chosen() != 4 {
+		t.Fatalf("a on an unticked pane should fill it, chosen %d", p.chosen())
+	}
+	p.selected["ux-review"] = false
+	p.toggleAll()
+	if p.chosen() != 4 {
+		t.Fatalf("a on a partly ticked pane should complete it, chosen %d", p.chosen())
+	}
+	p.toggleAll()
+	if p.chosen() != 0 {
+		t.Fatalf("a on a fully ticked pane should clear it, chosen %d", p.chosen())
+	}
+}
+
 func TestPickExpandStepsIntoFirstMemberWhenAlreadyOpen(t *testing.T) {
 	p := demoPicker()
 	p.cursor[paneReviews] = 1 // quick group header (collapsed)
