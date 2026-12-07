@@ -354,7 +354,7 @@ func laneBranches() []string {
 // saw, so an operator can tell a knob that is unset from one set to empty
 // without reading the source. Presence, not meaning: the value of a variable
 // is printed as the operator set it, and nothing here interprets it, because
-// the rules differ per variable (NO_COLOR counts at any value but empty, the
+// the rules differ per variable (NO_COLOR counts at any value but empty after trimming, the
 // motion and color-force names count as on above empty, 0, false, no, off,
 // and TERM is compared against dumb).
 //

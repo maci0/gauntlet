@@ -51,6 +51,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- A relative `XDG_CONFIG_HOME` is now ignored when preparing OpenCode's
+  config directory, as the XDG specification says and as the other XDG
+  bases already were: `~/.config/opencode` is prepared instead of a
+  directory created inside the reviewed tree. A blank `NO_COLOR` (only
+  whitespace) now counts as unset, like an empty one, instead of disabling
+  color. `gauntlet doctor` names a state tree still at the legacy
+  `~/.gauntlet` root as such instead of as the XDG default.
 - Listing runs on a large history no longer stats every journal file: the
   directory entry's own type settles whether an entry is a directory, and
   only entries whose type the filesystem did not report fall back to a stat.

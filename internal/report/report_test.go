@@ -341,6 +341,7 @@ func TestColorEnabledPrecedence(t *testing.T) {
 		{"NO_COLOR beats any opt-in", []string{"NO_COLOR=1", "CLICOLOR_FORCE=1"}, false},
 		{"NO_COLOR counts at any value", []string{"NO_COLOR=0", "CLICOLOR_FORCE=1"}, false},
 		{"an empty NO_COLOR is unset", []string{"NO_COLOR=", "CLICOLOR_FORCE=1"}, true},
+		{"a blank NO_COLOR is unset", []string{"NO_COLOR=  ", "CLICOLOR_FORCE=1"}, true},
 		{"TERM=dumb beats any opt-in", []string{"TERM=dumb", "CLICOLOR_FORCE=1"}, false},
 		{"TERM=DUMB is the same answer", []string{"TERM=DUMB", "CLICOLOR_FORCE=1"}, false},
 		{"a padded TERM=dumb is too", []string{"TERM= dumb ", "CLICOLOR_FORCE=1"}, false},

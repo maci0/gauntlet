@@ -168,11 +168,17 @@ func sandboxRoots(o procOpts) ([]string, error) {
 		}
 		config := os.Getenv("OPENCODE_CONFIG_DIR")
 		if config == "" {
+			// Only an absolute XDG_CONFIG_HOME counts, as for the data,
+			// state, and cache bases above: the XDG spec ignores a relative
+			// value, and honouring one here made MkdirAll below create
+			// <cwd>/relative/opencode inside the reviewed tree. Falling
+			// back to ~/.config keeps the directory prepared without
+			// writing into the tree under review.
 			base := os.Getenv("XDG_CONFIG_HOME")
-			if base == "" && filepath.IsAbs(home) {
+			if !filepath.IsAbs(base) && filepath.IsAbs(home) {
 				base = filepath.Join(home, ".config")
 			}
-			if base != "" {
+			if filepath.IsAbs(base) {
 				config = filepath.Join(base, "opencode")
 			}
 		}

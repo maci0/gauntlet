@@ -161,6 +161,20 @@ func TestDirDefaultsToTheXDGStateDirectory(t *testing.T) {
 	}
 }
 
+// A pre-XDG tree still at $HOME/.gauntlet is Dir's answer until Migrate runs,
+// and doctor must not call it the XDG default: an operator sent to
+// ~/.local/state/gauntlet looks in an empty directory while the history sits
+// in the legacy one.
+func TestSourceNamesTheLegacyRoot(t *testing.T) {
+	_, legacy, _ := legacyTree(t)
+	if got, ok := Dir(); !ok || got != legacy {
+		t.Fatalf("Dir = %q, %v; want legacy root %q", got, ok, legacy)
+	}
+	if got := Source(); got != "from $HOME (legacy root)" {
+		t.Errorf("Source = %q, want legacy root label", got)
+	}
+}
+
 // legacyTree builds a pre-XDG state tree under a fresh HOME, holding one
 // journal, and returns HOME, the old root, and the root it moves to.
 func legacyTree(t *testing.T) (home, legacy, root string) {

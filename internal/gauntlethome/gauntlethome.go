@@ -424,8 +424,13 @@ func Source() string {
 		return "no usable HOME: GAUNTLET_HOME unset and HOME missing, so beside the working directory"
 	case strings.TrimSpace(os.Getenv("GAUNTLET_HOME")) != "":
 		return "from GAUNTLET_HOME"
-	case root == filepath.Join(os.Getenv("XDG_STATE_HOME"), "gauntlet"):
+	case filepath.IsAbs(os.Getenv("XDG_STATE_HOME")) && root == filepath.Join(os.Getenv("XDG_STATE_HOME"), "gauntlet"):
 		return "from XDG_STATE_HOME"
+	}
+	// The legacy root is under $HOME too, but naming it as the XDG default
+	// sends an operator debugging a stale tree to the wrong directory.
+	if home, err := os.UserHomeDir(); err == nil && root == filepath.Join(home, legacyDir) {
+		return "from $HOME (legacy root)"
 	}
 	return "from $HOME"
 }

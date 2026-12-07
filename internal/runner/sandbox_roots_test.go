@@ -78,6 +78,26 @@ func TestSandboxRootsIncludeOpenCodeXDGState(t *testing.T) {
 	}
 }
 
+// A relative XDG_CONFIG_HOME is ignored, as for the other XDG bases: the
+// spec says to, and honouring it created the prepared directory inside the
+// reviewed tree. The HOME fallback is prepared instead.
+func TestSandboxRootsIgnoreRelativeXDGConfigHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "relative-config")
+	dir := t.TempDir()
+	if _, err := sandboxRoots(procOpts{Dir: dir, Tool: "opencode"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "relative-config")); !os.IsNotExist(err) {
+		t.Fatalf("relative XDG_CONFIG_HOME created a directory in the reviewed tree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "opencode")); err != nil {
+		t.Fatalf("HOME config fallback was not prepared: %v", err)
+	}
+}
+
 func TestSandboxPreparesOpenCodeConfigOverride(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
