@@ -348,7 +348,7 @@ func parseFlags(argv []string) (*options, error) {
 			}
 			return nil, errHelp
 		}
-		return nil, reportUsage(enhanceFlagError(err, o, fs))
+		return nil, reportUsage(enhanceFlagError(err, o, fs, argv))
 	}
 	opts, err := finishFlags(o, fs, raw)
 	if err != nil {
@@ -1587,7 +1587,9 @@ func helpTopic(word string) error {
 
 // flagSpelling matches the flag name in each message the flag package writes
 // when a flag is unknown, missing its value, or given a value it cannot parse.
-var flagSpelling = regexp.MustCompile(`(defined: |argument: |for flag )-([A-Za-z0-9][A-Za-z0-9-]*)`)
+// The bool shape ends "for -json:" (no "flag" word), the value shapes end
+// "for flag -jobs:", and the missing-value shape ends "argument: -jobs".
+var flagSpelling = regexp.MustCompile(`(defined: |argument: |for flag |for )-([A-Za-z0-9][A-Za-z0-9-]*)`)
 
 // spellFlag names a flag the way the help screen and every message of this
 // CLI's own do: two dashes for a long form, one for a shorthand.
@@ -1653,10 +1655,17 @@ func longForm(short string) string {
 // The suggestion comes from the flags the command actually reads. Sending a
 // `gauntlet runs` typo at --jobs, which rejectStrayFlags then refuses, spends
 // two invocations to learn the one thing the first message could have said.
-func enhanceFlagError(err error, o *options, fs *flag.FlagSet) error {
+func enhanceFlagError(err error, o *options, fs *flag.FlagSet, argv []string) error {
+	// A registered name is rewritten to its long spelling. An unregistered
+	// one keeps the dashes the reader typed: the flag package prints one
+	// dash for both `-qV` and `--limt`, and rewriting either to the other
+	// form invents a spelling the reader never wrote.
 	msg := flagSpelling.ReplaceAllStringFunc(err.Error(), func(m string) string {
 		g := flagSpelling.FindStringSubmatch(m)
-		return g[1] + spellFlag(g[2])
+		if fs.Lookup(g[2]) != nil {
+			return g[1] + spellFlag(g[2])
+		}
+		return g[1] + typedFlagSpelling(g[2], argv)
 	})
 	const prefix = "flag provided but not defined: -"
 	name, ok := strings.CutPrefix(err.Error(), prefix)
@@ -1670,6 +1679,19 @@ func enhanceFlagError(err error, o *options, fs *flag.FlagSet) error {
 		return errors.New(msg)
 	}
 	return fmt.Errorf("%s (did you mean %s?)", msg, spellFlag(c))
+}
+
+// typedFlagSpelling names an unregistered flag the way argv spelled it: the
+// first token naming it, cut at any "=". A name argv never spells (expanded
+// attached shorts, the subcommand leftovers) falls back to spellFlag.
+func typedFlagSpelling(name string, argv []string) string {
+	for _, a := range argv {
+		word, _, _ := strings.Cut(a, "=")
+		if word == "-"+name || word == "--"+name {
+			return word
+		}
+	}
+	return spellFlag(name)
 }
 
 // typoDistance is how far a name may sit from a candidate and still read as a

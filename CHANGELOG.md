@@ -75,6 +75,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - `make doctor` now refuses a git older than 2.24 instead of reporting it
   present, so a clean clone shows the floor `gauntlet doctor` enforces before
   the first target fails with an unknown-option error.
+- Flag parse errors now spell every flag the way the help screen does: a bad
+  boolean value names `--json`, not `-json`, and an unknown flag keeps the
+  dashes it was typed with, so `-qV` no longer reads as the invented `--qV`.
 - OpenCode token counts are no longer read without `--opencode-db`: without
   the flag the store stays closed and opencode reports no tokens, instead
   of counting from its machine-wide database by default. A build without

@@ -1033,3 +1033,26 @@ func TestUnattendedDirtyTreeRefusalIsConfirmationRequired(t *testing.T) {
 		t.Fatalf("the commit offer did not run:\n%s", stdout)
 	}
 }
+
+// The flag package spells a bad boolean "for -json:" and a bad value "for
+// flag -jobs:"; both have to come back in the spelling the help screen uses.
+// An unknown name keeps the dashes the reader typed, so a combined short
+// miss never turns into an invented long spelling and a long miss keeps both
+// of its dashes.
+func TestFlagErrorSpellingMatchesTheHelpScreen(t *testing.T) {
+	for _, tt := range []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"--json=banana", "version"}, `invalid boolean value "banana" for --json: parse error`},
+		{[]string{"--jobs=banana", "--list"}, `invalid value "banana" for flag --jobs: parse error`},
+		{[]string{"-qV"}, "flag provided but not defined: -qV (did you mean -V?)"},
+		{[]string{"-unknownlong"}, "flag provided but not defined: -unknownlong"},
+		{[]string{"runs", "--limt", "5"}, "flag provided but not defined: --limt (did you mean --limit?)"},
+	} {
+		got, _ := captureParseStderr(t, tt.argv)
+		if msg, _, _ := strings.Cut(got, "\n"); msg != tt.want {
+			t.Errorf("%v: message %q, want %q", tt.argv, msg, tt.want)
+		}
+	}
+}
