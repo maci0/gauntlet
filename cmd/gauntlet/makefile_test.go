@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/maci0/gauntlet/internal/gitx"
 )
 
 func makefileText(t *testing.T) string {
@@ -1815,6 +1818,7 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 		`command -v "$$cc"`,                            //
 		`[ -x /usr/bin/sandbox-exec ]`,
 		"command -v git",        //
+		`gitwant="2.24"`,        // the floor gauntlet doctor enforces (gitx.MinVersion)
 		"command -v uvx",        // as check-scripts reads it
 		"command -v shellcheck", // as check-scripts reads it
 		`mkdir -p "$(TMPDIR)"`,  // the test scratch directory test-tmpdir creates
@@ -1859,6 +1863,66 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 		if !strings.Contains(recipe, want) {
 			t.Errorf("make doctor must name the target that needs %s when that tool is missing", want)
 		}
+	}
+	// The git floor is the one prerequisite with a named minimum beyond
+	// presence: README states it and `gauntlet doctor` enforces it against
+	// gitx.MinVersion, so the Makefile spelling has to stay that value or the
+	// two doctors disagree about one machine.
+	if gitx.MinVersion != "2.24" {
+		t.Errorf("gitx.MinVersion is %q; make doctor pins 2.24 and README states the same floor", gitx.MinVersion)
+	}
+	// A stub git below the floor must fail the run; presence alone passed it
+	// before, and the failure arrived later as a raw unknown-option error.
+	stubGit := func(t *testing.T, version string) string {
+		t.Helper()
+		dir := t.TempDir()
+		script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"git version " + version + "\"; exit 0; fi\nexit 0\n"
+		if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	for _, tc := range []struct {
+		version string
+		wantErr bool
+	}{
+		{version: "2.20.0", wantErr: true},
+		{version: "2.24.0"},
+		{version: "2.43.0"},
+	} {
+		t.Run("git "+tc.version, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "doctor",
+				fmt.Sprintf("TMPDIR=%s", filepath.Join(t.TempDir(), "scratch")))
+			cmd.Dir = moduleRoot(t)
+			env := cleanMakeEnv()
+			// Prepend the stub directory ahead of the real git; other tools
+			// resolve from the inherited PATH behind it.
+			var filtered []string
+			path := stubGit(t, tc.version)
+			for _, e := range env {
+				if strings.HasPrefix(e, "PATH=") {
+					path += string(os.PathListSeparator) + strings.TrimPrefix(e, "PATH=")
+					continue
+				}
+				filtered = append(filtered, e)
+			}
+			cmd.Env = append(filtered, "PATH="+path)
+			out, err := cmd.CombinedOutput()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("make doctor accepted git %s:\n%s", tc.version, out)
+				}
+				if !strings.Contains(string(out), "2.24") {
+					t.Fatalf("the failure must name the git floor:\n%s", out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("make doctor rejected git %s: %v\n%s", tc.version, err, out)
+			}
+		})
 	}
 }
 

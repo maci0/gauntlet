@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -369,6 +370,7 @@ func defaultPath() string {
 // directory under $HOME). Either input changing is a different key, so a
 // changed environment is never answered from a stale memo.
 var absPATHMemo struct {
+	mu   sync.Mutex
 	raw  string
 	home string
 	abs  string
@@ -377,6 +379,8 @@ var absPATHMemo struct {
 func AbsPATH() string {
 	raw := os.Getenv("PATH")
 	home, _ := os.UserHomeDir()
+	absPATHMemo.mu.Lock()
+	defer absPATHMemo.mu.Unlock()
 	if raw == absPATHMemo.raw && home == absPATHMemo.home {
 		return absPATHMemo.abs
 	}

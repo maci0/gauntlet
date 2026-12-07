@@ -43,6 +43,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   default green. The page declares its corners as one `--radius` token at
   the terminal frame's near-square size, and its body face as one `--sans`
   token, both pinned by the site tests beside the palette and mono pins.
+- `make doctor` now refuses a git older than 2.24 instead of reporting it
+  present, so a clean clone shows the floor `gauntlet doctor` enforces before
+  the first target fails with an unknown-option error.
 - A stacked layer recovered from an earlier process is now attributed to
   the agent the schedule drew for its review in the end-of-run summary,
   instead of an empty agent label.

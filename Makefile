@@ -1025,7 +1025,20 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		bad "a C compiler ($$cc)" "install GCC or Clang; on macOS: xcode-select --install" "test, test-pkg, cover, ci, verify"; \
 	fi; \
 	if command -v git >/dev/null 2>&1; then \
-		ok "git $$(git --version 2>/dev/null | awk '{print $$3}')"; \
+		gitver=$$(git --version 2>/dev/null | awk '{print $$3}'); \
+		gitwant="2.24"; \
+		if awk -v have="$$gitver" -v want="$$gitwant" 'BEGIN { \
+			split(have, h, "."); split(want, w, "."); \
+			for (i = 1; i <= 2; i++) { \
+				if ((h[i] + 0) > (w[i] + 0)) { exit 0 } \
+				if ((h[i] + 0) < (w[i] + 0)) { exit 1 } \
+			} \
+			exit 0 \
+		}'; then \
+			ok "git $$gitver (needs $$gitwant or newer)"; \
+		else \
+			bad "git $$gitwant or newer (found $$gitver)" "install git $$gitwant or newer: branch and revision arguments are separated with --end-of-options, which older git rejects" "every target: the worktrees a run cuts live under .gauntlet/worktrees in the reviewed repository"; \
+		fi; \
 	else \
 		bad "git" "install git" "every target: the worktrees a run cuts live under .gauntlet/worktrees in the reviewed repository"; \
 	fi; \
