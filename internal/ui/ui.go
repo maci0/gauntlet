@@ -87,10 +87,13 @@ const tickEvery = 100 * time.Millisecond
 // then changes when a review event lands or a key is pressed, and this slow
 // heartbeat keeps the elapsed clock and the timeout meters honest in between.
 // Ten frames a second is the screen moving for as long as the run lasts, and
-// no key stops it (space pauses the feed, not the frame), which is what
-// WCAG 2.2.2 asks a moving screen to offer. Half a minute is far below the
-// rate at which the eye reads a screen as moving, and a run that prints
-// nothing for that long has nothing new to show anyway.
+// starting from launch the only stop was an exported variable read at startup
+// (space pauses the feed, not the frame), which is what WCAG 2.2.2 asks a
+// moving screen to offer from the screen itself. The m key now stops the
+// glyph from the dashboard; the repaint rate still follows the variables
+// alone, so m holding the glyph does not restart a stilled frame. Half a
+// minute is far below the rate at which the eye reads a screen as moving,
+// and a run that prints nothing for that long has nothing new to show anyway.
 const motionTickEvery = 30 * time.Second
 
 // redrawEvery is the gap between unsolicited redraws. The accommodation is
@@ -498,9 +501,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// The overlay owns the screen: a keypress acting on the hidden
 			// dashboard changes state nobody can see, so it answers only its
 			// closing keys. q here closes the overlay; it does not stop the run.
+			// m is the exception: it acts on the overlay the reader is looking
+			// at (the glyph freezes behind it), so the stop stays reachable
+			// from the help that names it.
 			switch msg.String() {
 			case "q", "ctrl+c", "esc", "?", "h":
 				m.help = false
+			case "m":
+				toggleMotionStill()
 			default:
 				m.helpScroll = scrollHelp(m.helpScroll, msg.String(), m.helpLines(), m.w, m.h)
 			}
@@ -607,6 +615,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.finishing = true
 				m.cfg.OnFinish()
 			}
+		case "m":
+			// Stopping the motion from the screen that is moving (SC 2.2.2):
+			// the glyph holds one frame from this press on. toggleMotionStill
+			// never forces motion on a run whose shell asked for still, so a
+			// second press clears only the session override.
+			toggleMotionStill()
 		case "?", "h":
 			m.help = !m.help
 			m.helpScroll = 0

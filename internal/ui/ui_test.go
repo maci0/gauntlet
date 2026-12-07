@@ -1516,6 +1516,12 @@ func TestThinkGlyphFreezesUnderNoAnimation(t *testing.T) {
 	now := time.Now()
 	last := now.Add(-time.Second) // reasoning is actively growing
 
+	// The session override is process state the m key sets, and shuffled
+	// tests share it: clear it so a turning case below is not held still by
+	// an earlier test's press.
+	defer func() { motionStillOverride = false }()
+	motionStillOverride = false
+
 	// The two standard names are read from the ambient environment, and the
 	// "the glyph does turn" cases below only hold when neither is exported.
 	// Clearing them keeps a shell or a CI job that sets one from failing
@@ -1641,12 +1647,16 @@ func TestHelpOverlayNamesTheMotionAccommodation(t *testing.T) {
 	t.Setenv(envNoAnimation, "")
 	t.Setenv(envNoMotion, "")
 	t.Setenv(envReducedMotion, "")
+	defer func() { motionStillOverride = false }()
 	help := strings.Join(m.helpLines(), "\n")
 	if !strings.Contains(help, "GAUNTLET_NO_ANIMATION") {
 		t.Error("the help overlay never names the motion accommodation, so a reader who needs a still screen has no route to it (SC 2.2.2)")
 	}
 	if !strings.Contains(help, "motion:") {
 		t.Error("the help overlay has no motion line at all, so the accommodation is not discoverable from the screen that needs it")
+	}
+	if !regexp.MustCompile(`(?m)^\s*m\s`).MatchString(help) {
+		t.Error("the help names no key that stops the motion, so a reader who meets the moving screen cannot stop it from that screen (SC 2.2.2)")
 	}
 
 	// Set already: the line says the screen is still rather than instructing a
@@ -2618,14 +2628,69 @@ func TestFeedMarksAgentErrorsWithoutColor(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("the feed drew %d rows, want 3:\n%s", len(lines), got)
 	}
-	if strings.HasPrefix(lines[0], "!") || strings.HasPrefix(lines[2], "!") {
+	if strings.HasPrefix(lines[0], feedMarkError) || strings.HasPrefix(lines[2], feedMarkError) {
 		t.Fatalf("a line that names itself carries the error mark anyway:\n%s", got)
 	}
-	if !strings.HasPrefix(lines[1], "!") {
+	if !strings.HasPrefix(lines[1], feedMarkError) {
 		t.Fatalf("an agent error is not marked, so --no-color leaves it as narration:\n%s", got)
 	}
-	if !strings.Contains(stripANSI(m.renderHelp()), "Feed mark:") {
-		t.Fatalf("the feed mark is drawn but not named in the help:\n%s", m.renderHelp())
+	help := stripANSI(m.renderHelp())
+	if !strings.Contains(help, "Feed mark: "+feedMarkError) {
+		t.Fatalf("the feed mark is drawn but not named in the help by the glyph the feed draws:\n%s", help)
+	}
+}
+
+// TestMotionKeyStopsTheGlyphFromTheDashboard holds the m key: a reader who
+// meets the turning glyph can hold it still without exporting a variable
+// before launch (SC 2.2.2). The override never forces motion on a run whose
+// shell asked for still, and it works from inside the help overlay that
+// names it, where the other dashboard keys are owned by the overlay.
+func TestMotionKeyStopsTheGlyphFromTheDashboard(t *testing.T) {
+	t.Setenv(envNoAnimation, "")
+	t.Setenv(envNoMotion, "")
+	t.Setenv(envReducedMotion, "")
+	defer func() { motionStillOverride = false }()
+	motionStillOverride = false
+
+	now := time.Now()
+	last := now.Add(-time.Second)
+	m := newModel(demoConfig())
+	m.w, m.h, m.ready = 100, 30, true
+	// Turning, not merely not the held frame: the held frame is one of the
+	// animation's frames, so a single sample can land on it by chance.
+	if thinkGlyph(now, last) == thinkGlyph(now.Add(thinkingFrame), last) {
+		t.Fatal("precondition: the glyph already holds still with no variable set")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	if got := thinkGlyph(now, last); got != motionStill {
+		t.Fatalf("m did not freeze the glyph: %q, want %q", got, motionStill)
+	}
+	if got := thinkGlyph(now.Add(thinkingFrame), last); got != motionStill {
+		t.Fatalf("the glyph still turns after m: %q, want %q", got, motionStill)
+	}
+	// A second press clears the session override and the glyph turns again.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	if thinkGlyph(now, last) == thinkGlyph(now.Add(thinkingFrame), last) {
+		t.Fatalf("a second m left the glyph frozen: %q", thinkGlyph(now, last))
+	}
+	// From inside help: the stop the overlay names stays reachable there.
+	m.help = true
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	if !m.help {
+		t.Fatal("m closed the help overlay")
+	}
+	if got := thinkGlyph(now, last); got != motionStill {
+		t.Fatalf("m inside help did not freeze the glyph: %q", got)
+	}
+	// Declining help must not restart motion a shell asked to stop.
+	m.help = false
+	t.Setenv(envNoAnimation, "1")
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	if got := thinkGlyph(now, last); got != motionStill {
+		t.Fatalf("m forced motion on an env-stilled run: %q", got)
+	}
+	if redrawEvery() != motionTickEvery {
+		t.Fatal("m changed the repaint rate, which follows the variables alone")
 	}
 }
 
@@ -2790,7 +2855,7 @@ func TestHelpOverlayNamesEveryKeyItBinds(t *testing.T) {
 	m := newModel(demoConfig())
 	m.w, m.h, m.help, m.ready = 100, 30, true, true
 	legend := lastLine(stripANSI(m.View()))
-	for _, want := range []string{"q/esc close", "j/k scroll", "pgup/pgdn", "space", "home/end", "g/G"} {
+	for _, want := range []string{"q/esc close", "j/k scroll", "pgup/pgdn", "space", "home/end", "g/G", "m still"} {
 		if !strings.Contains(legend, want) {
 			t.Fatalf("the help overlay's key row does not name %q:\n%s", want, legend)
 		}
@@ -2869,7 +2934,7 @@ func TestHelpLegendDropsWholeSegmentsNotHalfNames(t *testing.T) {
 		dropped := 0
 		for _, seg := range segs {
 			switch seg {
-			case "q/esc close", "j/k scroll", "pgup/pgdn, space/b", "home/end, g/G":
+			case "q/esc close", "j/k scroll", "pgup/pgdn, space/b", "home/end, g/G", "m still":
 			case "…":
 				dropped++
 				if dropped > 1 {

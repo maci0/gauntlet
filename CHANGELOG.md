@@ -94,6 +94,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   so home shortening alone left it on disk and in every pasted replay;
   addresses now read `[redacted]` at those boundaries, and the agent
   label is shortened like the text beside it.
+- The dashboard's reasoning glyph can now be held still with `m` from the
+  dashboard itself (and from its help overlay), so a reader who meets the
+  moving screen can stop it without exporting `GAUNTLET_NO_ANIMATION` first.
+  The key never restarts motion for a run started with that variable set.
+  The project site's links now carry an underline instead of differing from
+  surrounding text by color alone, and its body text scales with the
+  browser's default text size.
 - A stacked layer recovered from an earlier process is now attributed to
   the agent the schedule drew for its review in the end-of-run summary,
   instead of an empty agent label.

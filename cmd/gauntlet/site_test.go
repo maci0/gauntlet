@@ -539,6 +539,29 @@ func TestSiteNamesEveryImageAndTheLanguage(t *testing.T) {
 	}
 }
 
+// TestSiteLinksAreNotColorAlone holds SC 1.4.1 and SC 1.4.4 on the page: a
+// link and the prose around it differ only in hue when both clear 4.5:1, so
+// nothing but color says which words go somewhere, and a px body size never
+// reaches a reader who enlarged the browser's default text. Every link but
+// the button-styled pair carries an underline; the pair is told apart by its
+// border and fill, and the exemption is exactly the .cta a rule that removes
+// the decoration.
+func TestSiteLinksAreNotColorAlone(t *testing.T) {
+	block := siteStyle(t)
+	if !regexp.MustCompile(`(^|[^-\w.])a\s*\{[^}]*text-decoration:\s*underline`).MatchString(block) {
+		t.Error("a bare link rule carries no underline, so links are told from prose by color alone (SC 1.4.1)")
+	}
+	if !regexp.MustCompile(`\.cta\s+a\s*\{[^}]*text-decoration:\s*none`).MatchString(block) {
+		t.Error("the button-styled links lost the rule that exempts them from the underline, so a line is drawn through the button label")
+	}
+	if regexp.MustCompile(`font:[^;]*\b\d+px`).MatchString(block) {
+		t.Error("the body font is sized in px, so a larger default text size never reaches the page (SC 1.4.4)")
+	}
+	if !regexp.MustCompile(`font:[^;]*\d+(\.\d+)?rem`).MatchString(block) {
+		t.Error("the body font is not sized in rem, so text scaling does not reach it (SC 1.4.4)")
+	}
+}
+
 // TestSiteNamesEveryLinkAndHeading holds the two structural invariants a
 // screen reader navigates by: link text that says where the link goes
 // (SC 2.4.4), and one h1 with no level skipped below it (SC 1.3.1).

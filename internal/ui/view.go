@@ -497,6 +497,14 @@ const (
 // anything moving.
 const motionStill = "◐"
 
+// feedMarkError is the one-cell character prefixed to an error feed line and
+// the word the help overlay names it by. It was styled "!" inline at one call
+// site and spelled as a bare "!" in the overlay, so a rename of one left the
+// other saying a mark the screen no longer draws (SC 1.4.1: the error state
+// is carried by this glyph plus its hue, and the glyph in words is what a
+// reader who cannot rely on hue alone reads).
+const feedMarkError = "!"
+
 // The names the motion accommodation is read from, in the order they are
 // consulted. Project-specific first: it is the one a user of this tool sets
 // deliberately, and an explicit false there has to be able to overrule a
@@ -512,7 +520,10 @@ const (
 // NO_MOTION, or REDUCED_MOTION: anything but empty, "0", "false", "no", or "off"
 // freezes the dashboard's one animated glyph, whose cycling otherwise starts
 // on its own and outlives three seconds of reasoning (WCAG 2.2.2: such motion
-// must be stoppable).
+// must be stoppable). The m key in ui.go toggles a session override on top:
+// an environment variable a reader has to export before launch is the only
+// route, and a keyboard user who meets the moving screen has no way to stop
+// it from the screen that is moving (SC 2.2.2 Pause, Stop, Hide).
 //
 // The values that mean off come from envx, the same reader the color-force
 // variables go through: the list is stated once in docs/CLI.md, and a second
@@ -544,12 +555,39 @@ func motionOff() bool {
 // to stop it, and a variable named nowhere on that screen is a barrier they
 // cannot find (SC 2.2.2 Pause, Stop, Hide; SC 2.3.3). It says which state the
 // run is in, so a reader who already set it is answered rather than told to
-// set it again.
+// set it again. The m key is named first: it stops the motion from the
+// screen that is moving, which is the one route a reader who met the motion
+// without exporting anything can take.
 func motionHelpLine() string {
-	if motionOff() {
-		return styleDim.Render("  motion: still (GAUNTLET_NO_ANIMATION is set; the screen stops repainting)")
+	if still := motionStillNow(); still {
+		return styleDim.Render("  motion: still (m toggles it; GAUNTLET_NO_ANIMATION is set, the screen stops repainting)")
 	}
-	return styleDim.Render("  motion: set GAUNTLET_NO_ANIMATION=1 to stop the screen repainting ten times a second")
+	return styleDim.Render("  motion: m toggles a still screen; GAUNTLET_NO_ANIMATION=1 also stops the repainting ten times a second")
+}
+
+// motionStillOverride is the m key's session answer: it only ever holds
+// true, so the glyph reads motionOff() || override and a later environment
+// change is never masked by a stale session answer.
+var motionStillOverride bool
+
+// motionStillNow is motionOff with the session override applied. The glyph
+// honors the override; redrawEvery reads motionOff alone, so m never speeds
+// a screen an environment variable already stilled.
+func motionStillNow() bool {
+	return motionOff() || motionStillOverride
+}
+
+// toggleMotionStill sets the session override and reports the new state.
+// It only ever turns motion off: turning it back on is the environment's
+// answer again, and a second press clears the override rather than forcing
+// motion on a run whose shell asked for a still screen.
+func toggleMotionStill() bool {
+	if motionStillNow() {
+		motionStillOverride = false
+		return motionOff()
+	}
+	motionStillOverride = true
+	return true
 }
 
 // thinkGlyph animates only while reasoning is actively growing: a still glyph
@@ -560,7 +598,7 @@ func thinkGlyph(now, last time.Time) string {
 	if last.IsZero() || now.IsZero() || now.Before(last) || now.Sub(last) > thinkingStill {
 		return "◌"
 	}
-	if motionOff() {
+	if motionStillNow() {
 		return motionStill
 	}
 	frames := []string{"◐", "◓", "◑", "◒"}
@@ -800,7 +838,7 @@ func (m *model) renderFeed(w, h int) string {
 		// hue alone would (SC 1.4.1).
 		mark := ""
 		if l.kind == normalize.Error {
-			mark = styleBad.Render("!")
+			mark = styleBad.Render(feedMarkError)
 		}
 		rows = append(rows, clip(prefix+mark+lineStyle(l.kind).Render(text), w))
 	}
@@ -1171,10 +1209,17 @@ func (m *model) helpLines() []string {
 		lines = append(lines,
 			"  r           run this same command again (y confirms; a run still going stops first; n or esc stays)")
 	}
+	// The motion key dies with the run the way the pause key does: a finished
+	// run's glyph is already resting, so naming m there describes a press
+	// that visibly does nothing. While the run could still move, the line
+	// names the stop the motion line below it states.
+	if !m.done {
+		lines = append(lines, "  m           hold the reasoning glyph still, and back again")
+	}
 	lines = append(lines,
 		"  ?, h        toggle this help",
 		motionHelpLine(),
-		styleDim.Render("  Feed mark: ! an error the agent reported. Every other line kind names itself in its own text."),
+		styleDim.Render("  Feed mark: "+feedMarkError+" an error the agent reported. Every other line kind names itself in its own text."),
 		"",
 		styleDim.Render("  Review glyphs: · pending  ▸ running  ✓ ok  ✗ fail  ⧖ timeout  ⑂ merge conflict  – skipped  ␘ interrupted"),
 	)
@@ -1307,15 +1352,17 @@ func helpRows(lines []string, w int) []string {
 // helpLegendKeys are the segments of the overlay's own key row, in the order
 // they survive a narrowing pane. g and G are named beside home/end because
 // scrollHelp binds them here too: while the overlay is up they move it, the
-// way they move the feed below it.
-var helpLegendKeys = []string{"q/esc close", "j/k scroll", "pgup/pgdn, space/b", "home/end, g/G"}
+// way they move the feed below it. m is named last: it is the one overlay
+// key that acts on the dashboard behind it, and a row too narrow for it
+// drops it whole rather than leaving the segments above cut.
+var helpLegendKeys = []string{"q/esc close", "j/k scroll", "pgup/pgdn, space/b", "home/end, g/G", "m still"}
 
 // helpLegendKeyRow is helpLegendKeys as one string, for a key row too narrow
 // to lay out as segments. It names every key the segments list, so a reader
 // on a phone-width terminal is left with fewer of them and not with keys that
 // work and are unmentioned: the segments exist to drop whole names, and on a
 // row too narrow for one of them there is nothing left to drop.
-const helpLegendKeyRow = "q/esc close  j/k scroll  pgup/pgdn  space/b  home/end  g/G"
+const helpLegendKeyRow = "q/esc close  j/k scroll  pgup/pgdn  space/b  home/end  g/G  m still"
 
 // helpLegend is the overlay's own key row, as whole segments a narrow pane
 // drops from the right. The first survives always: a reader with no way to

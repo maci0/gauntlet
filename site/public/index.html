@@ -56,7 +56,10 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font: 17px/1.6 var(--sans);
+  /* rem, not px: a size set in px ignores a root font-size preference, so a
+     reader who enlarged the browser's default text saw a page still at its
+     own 17px. rem follows that preference and scales with zoom. */
+  font: 1.0625rem/1.6 var(--sans);
 }
 main { max-width: 960px; margin: 0 auto; padding: 56px 16px 72px; }
 /* The h1 wraps the wordmark and nothing else: it carries no text of its own,
@@ -103,7 +106,10 @@ a:focus-visible {
   border-radius: var(--radius);
 }
 .cta a:focus-visible { outline-offset: 3px; }
-a { color: var(--accent); }
+a { color: var(--accent); text-decoration: underline; text-underline-offset: 0.15em; }
+/* .cta a above sets text-decoration: none at higher specificity, so the
+   button-styled pair keeps its border-and-fill distinction without an
+   underline through the label. */
 code { font: 0.9em var(--mono); }
 pre {
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
