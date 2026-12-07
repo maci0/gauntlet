@@ -196,6 +196,20 @@ func finishRun(t *testing.T, at time.Time, keep int) string {
 	return id
 }
 
+// seedClosedRun records one finished run carrying summary, returning its id.
+func seedClosedRun(t *testing.T, summary journal.Summary) string {
+	t.Helper()
+	id := journal.NewRunID(summary.Start)
+	j, err := journal.Open(id, summary.Start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(summary); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func writeScript(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body+"\n"), 0o755); err != nil {
@@ -250,17 +264,10 @@ func TestWriteSummaryPreservesInterruptedCount(t *testing.T) {
 func TestRunsListsStartAsISOLocal(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	start := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
-	id := journal.NewRunID(start)
-	j, err := journal.Open(id, start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Close(journal.Summary{
+	seedClosedRun(t, journal.Summary{
 		Start: start, End: start.Add(90 * time.Second),
 		Dirs: []string{"/tmp/proj"},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	var buf bytes.Buffer
 	if code := cmdRuns(&buf, report.Palette{}, 10, "", false); code != exitOK {
 		t.Fatalf("listing runs should exit %d, got %d", exitOK, code)
@@ -280,17 +287,10 @@ func TestRunsListsStartAsISOLocal(t *testing.T) {
 func TestRunsSanitizesTheDirectoryColumn(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	start := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
-	id := journal.NewRunID(start)
-	j, err := journal.Open(id, start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Close(journal.Summary{
+	seedClosedRun(t, journal.Summary{
 		Start: start, End: start.Add(90 * time.Second),
 		Dirs: []string{"/tmp/proj\x1b[31mred\x07", "/tmp/other"},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	var buf bytes.Buffer
 	if code := cmdRuns(&buf, report.Palette{}, 10, "", false); code != exitOK {
 		t.Fatalf("listing runs should exit %d, got %d", exitOK, code)
@@ -342,13 +342,7 @@ func TestRunsStartDistinguishesTheRepeatedDSTHour(t *testing.T) {
 func TestRunsPrintsJournalLocationOnStderr(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	start := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
-	j, err := journal.Open(journal.NewRunID(start), start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Close(journal.Summary{Start: start, End: start.Add(time.Second)}); err != nil {
-		t.Fatal(err)
-	}
+	seedClosedRun(t, journal.Summary{Start: start, End: start.Add(time.Second)})
 	var table bytes.Buffer
 	code, note := captureStderrFor(t, func() int { return cmdRuns(&table, report.Palette{}, 10, "", false) })
 	if code != exitOK {
@@ -369,13 +363,7 @@ func TestRunsFailsWhenOutputCannotBeWritten(t *testing.T) {
 			t.Setenv("GAUNTLET_HOME", t.TempDir())
 			if populated {
 				start := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
-				j, err := journal.Open(journal.NewRunID(start), start)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := j.Close(journal.Summary{Start: start, End: start.Add(time.Second)}); err != nil {
-					t.Fatal(err)
-				}
+				seedClosedRun(t, journal.Summary{Start: start, End: start.Add(time.Second)})
 			}
 			var rendered bytes.Buffer
 			if code := cmdRuns(&rendered, report.Palette{}, 10, "", false); code != exitOK {
@@ -417,21 +405,14 @@ func (w *failWriter) Write(p []byte) (int, error) {
 func TestRunsListsMeasuredElapsedWhenTheWallClockJumped(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	start := time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC)
-	id := journal.NewRunID(start)
-	j, err := journal.Open(id, start)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// NTP stepped the wall clock two hours forward during a 90-minute run.
 	// End.Sub(Start) would list 2h30m; the measured elapsed is what Total
 	// time printed when the run ended.
-	if err := j.Close(journal.Summary{
+	seedClosedRun(t, journal.Summary{
 		Start: start, End: start.Add(2*time.Hour + 90*time.Minute),
 		Elapsed: (90 * time.Minute).Seconds(),
 		Dirs:    []string{"/tmp/proj"},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	var buf bytes.Buffer
 	if code := cmdRuns(&buf, report.Palette{}, 10, "", false); code != exitOK {
 		t.Fatalf("listing runs should exit %d, got %d", exitOK, code)
@@ -448,19 +429,12 @@ func TestRunsListsMeasuredElapsedWhenTheWallClockJumped(t *testing.T) {
 func TestRunsListsNAWhenEndPrecedesStart(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	start := time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC)
-	id := journal.NewRunID(start)
-	j, err := journal.Open(id, start)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// An old index row with no elapsed_s, and a wall clock that stepped
 	// backward: End.Sub(Start) is negative and used to render as 0s.
-	if err := j.Close(journal.Summary{
+	seedClosedRun(t, journal.Summary{
 		Start: start, End: start.Add(-time.Hour),
 		Dirs: []string{"/tmp/proj"},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	var buf bytes.Buffer
 	if code := cmdRuns(&buf, report.Palette{}, 10, "", false); code != exitOK {
 		t.Fatalf("listing runs should exit %d, got %d", exitOK, code)
@@ -476,17 +450,10 @@ func TestRunsListsNAWhenEndPrecedesStart(t *testing.T) {
 func TestRunsListsAfterDeletedIndex(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	start := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
-	id := journal.NewRunID(start)
-	j, err := journal.Open(id, start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Close(journal.Summary{
+	id := seedClosedRun(t, journal.Summary{
 		Start: start, End: start.Add(90 * time.Second),
 		Dirs: []string{"/tmp/proj"},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	if err := os.Remove(filepath.Join(journal.Home(), "index.jsonl")); err != nil {
 		t.Fatal(err)
 	}
@@ -984,13 +951,7 @@ func TestRunsJSONShortensTheRunPathsToo(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("GAUNTLET_HOME", filepath.Join(home, ".gauntlet"))
 	start := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
-	j, err := journal.Open(journal.NewRunID(start), start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Close(journal.Summary{Start: start, End: start, Dirs: []string{proj}}); err != nil {
-		t.Fatal(err)
-	}
+	seedClosedRun(t, journal.Summary{Start: start, End: start, Dirs: []string{proj}})
 
 	code, got := captureFD(t, &os.Stdout, func() int {
 		return run([]string{"runs", "--json"})

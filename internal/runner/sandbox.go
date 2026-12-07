@@ -104,7 +104,7 @@ func sandboxRoots(o procOpts) ([]string, error) {
 	optional := []bool{false}
 	if tmp := os.TempDir(); tmp != "" && filepath.IsAbs(tmp) {
 		roots = append(roots, tmp)
-		optional = append(optional, true) // the temp root, if it resolves, is dropped rather than fatal
+		optional = append(optional, true)
 	}
 	// A linked checkout's objects and refs live outside its writable worktree.
 	// Only conventional .git metadata is granted automatically, never an
@@ -201,7 +201,7 @@ func sandboxRoots(o procOpts) ([]string, error) {
 		real, err := filepath.EvalSymlinks(root)
 		if err != nil {
 			if optional[i] {
-				continue // a temp directory this host does not have; nothing to grant
+				continue
 			}
 			return nil, fmt.Errorf("sandbox writable root %q: %w", root, err)
 		}

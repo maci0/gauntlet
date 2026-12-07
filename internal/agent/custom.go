@@ -541,6 +541,26 @@ func ParseAgentCmd(s string) (string, Custom, error) {
 // way.
 const maxCustomFileBytes = 4 << 20
 
+// decodeDefinitionsFile reads path and strict-decodes it as a JSON object,
+// reporting present=false when the file is absent. A JSON null is refused
+// with the same sentence for every caller.
+func decodeDefinitionsFile[T any](path string) (defs map[string]T, present bool, err error) {
+	// A missing file is nil data and no error: there is nothing to load, and
+	// readCustomFile has already said so with the path it would have refused.
+	data, err := readCustomFile(path)
+	if err != nil || data == nil {
+		return nil, false, err
+	}
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	if err := unmarshalStrict(data, &defs); err != nil {
+		return nil, true, fmt.Errorf("%s: %w", path, err)
+	}
+	if defs == nil {
+		return nil, true, fmt.Errorf("%s: agent definitions must be a JSON object, not null", path)
+	}
+	return defs, true, nil
+}
+
 // readCustomFile reads the definitions file, refusing a symlink and anything
 // that is not a regular file, and bounding how much of it is read.
 //
@@ -586,19 +606,9 @@ func readCustomFile(path string) ([]byte, error) {
 // "opt_in") would otherwise be dropped on the floor and quietly change what
 // the definition does.
 func LoadCustomFile(path string) error {
-	// A missing file is nil data and no error: there is nothing to load, and
-	// readCustomFile has already said so with the path it would have refused.
-	data, err := readCustomFile(path)
-	if err != nil || data == nil {
+	defs, present, err := decodeDefinitionsFile[Custom](path)
+	if err != nil || !present {
 		return err
-	}
-	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
-	var defs map[string]Custom
-	if err := unmarshalStrict(data, &defs); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
-	}
-	if defs == nil {
-		return fmt.Errorf("%s: agent definitions must be a JSON object, not null", path)
 	}
 	// Validate the complete file before changing the registry. Otherwise map
 	// iteration can install some definitions before a later invalid one makes
@@ -714,17 +724,9 @@ func CustomFilePath() string {
 // file that cannot be parsed at all is reported as an error beside the count so
 // a corrupt copy is not read as a tree with no agents.
 func DefinitionsOnDisk(path string) (int, error) {
-	data, err := readCustomFile(path)
-	if err != nil || data == nil {
+	defs, present, err := decodeDefinitionsFile[json.RawMessage](path)
+	if err != nil || !present {
 		return 0, err
-	}
-	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
-	var defs map[string]json.RawMessage
-	if err := unmarshalStrict(data, &defs); err != nil {
-		return 0, fmt.Errorf("%s: %w", path, err)
-	}
-	if defs == nil {
-		return 0, fmt.Errorf("%s: agent definitions must be a JSON object, not null", path)
 	}
 	return len(defs), nil
 }
