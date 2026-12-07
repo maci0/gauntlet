@@ -1,0 +1,118 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package report
+
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+// FuzzTrimCells drives TrimCells and PadCells with arbitrary text and
+// widths. Both run over strings a reviewed tree chose: a review name, a
+// skill description, a directory base name. The listing's columns only line
+// up if a cut lands between grapheme clusters, never rises past its width,
+// and costs nothing when the text already fits; idempotence is what keeps
+// a listing re-rendered at a narrower width from losing a second ellipsis.
+func FuzzTrimCells(f *testing.F) {
+	seeds := []string{
+		"plain ascii summary",
+		"café-review décris le correctif",
+		"日本語のレビュー名ですこれは説明です",
+		"emoji 👩‍💻👨‍👩‍👧‍👦 flags 🇺🇸🇩🇪 done",
+		"combining é marks and zwj ‍ stuff",
+		"tab\tand\nnewline\x1b[31mred\x07bell",
+		"trailing spaces   ",
+		"",
+		"a",
+		"…",
+		strings.Repeat("語", 40),
+		strings.Repeat("\xff\xfe invalid utf8 ", 4),
+	}
+	for _, s := range seeds {
+		f.Add(s, 20)
+		f.Add(s, 1)
+		f.Add(s, 0)
+		f.Add(s, -3)
+	}
+	f.Fuzz(func(t *testing.T, s string, width int) {
+		// Widths past a plausible terminal are outside the contract the
+		// listing establishes; reaching there must merely be safe.
+		if width > 4096 {
+			width = 4096
+		}
+		got := TrimCells(s, width)
+		if !utf8.ValidString(got) && utf8.ValidString(s) {
+			t.Fatalf("TrimCells(%q, %d) = %q, invalid UTF-8 from valid input", s, width, got)
+		}
+		if width <= 0 {
+			if got != "" {
+				t.Fatalf("TrimCells(%q, %d) = %q, want empty", s, width, got)
+			}
+			return
+		}
+		if Cells(got) > width {
+			t.Fatalf("TrimCells(%q, %d) = %q, %d columns past width", s, width, got, Cells(got))
+		}
+		if Cells(s) <= width {
+			if got != s {
+				t.Fatalf("TrimCells(%q, %d) kept fitting text changed to %q", s, width, got)
+			}
+			return
+		}
+		if width == 1 {
+			if got != "…" {
+				t.Fatalf("TrimCells(%q, 1) = %q, want the ellipsis alone", s, got)
+			}
+			return
+		}
+		if !strings.HasSuffix(got, "…") {
+			t.Fatalf("TrimCells(%q, %d) = %q, oversized text lost its ellipsis", s, width, got)
+		}
+		body := strings.TrimSuffix(got, "…")
+		if !strings.HasPrefix(s, body) && !strings.HasPrefix(s, strings.TrimRight(body, " ")) {
+			// Trailing spaces are trimmed before the ellipsis, so the
+			// kept head may drop them; nothing else may be invented.
+			t.Fatalf("TrimCells(%q, %d) = %q, head is not a prefix of the input", s, width, got)
+		}
+		if again := TrimCells(got, width); again != got {
+			t.Fatalf("TrimCells(%q, %d) not idempotent: %q -> %q", s, width, got, again)
+		}
+	})
+}
+
+// FuzzPadCells pins the other half of the listing's column contract: padding
+// only ever grows a cell to its column, never shrinks it, and a wider name
+// is left whole rather than cut to fit a column someone else sized.
+func FuzzPadCells(f *testing.F) {
+	seeds := []string{
+		"42", "日本語", "café", "too wide for the column", "", "👩‍💻",
+		"trailing ", " leading",
+	}
+	for _, s := range seeds {
+		f.Add(s, 8)
+		f.Add(s, 0)
+		f.Add(s, -2)
+	}
+	f.Fuzz(func(t *testing.T, s string, width int) {
+		if width > 4096 {
+			width = 4096
+		}
+		for _, pad := range []func(string, int) string{PadCells, PadCellsLeft} {
+			got := pad(s, width)
+			if width <= Cells(s) {
+				if got != s {
+					t.Fatalf("pad(%q, %d) = %q, want the cell left whole", s, width, got)
+				}
+				continue
+			}
+			if Cells(got) != width {
+				t.Fatalf("pad(%q, %d) = %q, %d columns, want %d", s, width, got, Cells(got), width)
+			}
+			if strings.Trim(got, " ") != strings.Trim(s, " ") && !strings.Contains(got, s) {
+				t.Fatalf("pad(%q, %d) = %q, cell text lost", s, width, got)
+			}
+		}
+	})
+}
