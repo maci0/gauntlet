@@ -214,11 +214,7 @@ func buildDoctorAgentRow(name string, found map[string]string, overrides map[str
 
 func missingRecommended(have func(string) bool) []string {
 	seen := map[string]bool{}
-	reviews := make([]string, 0, len(agent.ReviewTools)+len(agent.ReviewsWithoutTools))
-	for r := range agent.ReviewTools {
-		reviews = append(reviews, r)
-	}
-	reviews = append(reviews, agent.ReviewsWithoutTools...)
+	reviews := agent.AllReviews()
 	for _, review := range reviews {
 		for _, t := range agent.ReviewTools[review] {
 			primary, _, _ := strings.Cut(t, "|")

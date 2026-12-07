@@ -146,7 +146,6 @@ type Bus struct {
 	Sleep func(ctx context.Context, d time.Duration) bool
 }
 
-// NewBus returns a bus with no subscribers.
 func NewBus() *Bus { return &Bus{} }
 
 // now is the bus clock: the injected Now, or wall time. Nil-safe so New can

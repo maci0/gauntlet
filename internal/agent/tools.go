@@ -30,6 +30,16 @@ var ReviewsWithoutTools = []string{
 	"skills-review", "specs-review", "tdd-review", "threat-review", "uislop-review",
 }
 
+// AllReviews lists every bundled review doctor tables: the ones with tools
+// plus ReviewsWithoutTools.
+func AllReviews() []string {
+	reviews := make([]string, 0, len(ReviewTools)+len(ReviewsWithoutTools))
+	for r := range ReviewTools {
+		reviews = append(reviews, r)
+	}
+	return append(reviews, ReviewsWithoutTools...)
+}
+
 // RecommendedTools are worth installing on any machine: language-agnostic and
 // useful in most repos. Everything else in ReviewTools is ecosystem-specific.
 var RecommendedTools = map[string]bool{

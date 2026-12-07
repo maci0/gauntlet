@@ -150,11 +150,7 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 
 	w.Println()
 	w.Println(pal.Bold("Per-review helpers") + pal.Dim("  (* = worth installing anywhere)"))
-	reviews := make([]string, 0, len(agent.ReviewTools)+len(agent.ReviewsWithoutTools))
-	for r := range agent.ReviewTools {
-		reviews = append(reviews, r)
-	}
-	reviews = append(reviews, agent.ReviewsWithoutTools...)
+	reviews := agent.AllReviews()
 	fuzzy.Sort(reviews)
 	// Cells, not bytes and not runes: a CJK review name is two columns per
 	// character, so a nameCol counted either other way is short by the width

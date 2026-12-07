@@ -52,7 +52,6 @@ type Review struct {
 // IsProject reports whether the prompt came from the reviewed tree.
 func (r Review) IsProject() bool { return r.Origin == Project }
 
-// Body returns the prompt text.
 func (r Review) Body() (string, error) {
 	if r.Origin == Bundled {
 		b, err := bundled.ReadFile("prompts/" + r.Name + ".md")
@@ -255,7 +254,6 @@ func (s Set) Get(name string) (Review, bool) {
 	return r, ok
 }
 
-// Len is the number of reviews available.
 func (s Set) Len() int { return len(s.Names) }
 
 // ProjectNames lists only the reviews that came from the reviewed tree.
