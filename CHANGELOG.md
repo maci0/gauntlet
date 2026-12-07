@@ -51,6 +51,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   typed before `--help` or `--version` on `show`, `resume`, or `schema` is
   now refused like a stray argument on the other commands, instead of
   printing the help screen or the version over it.
+- `prompt-review` names the loader gates it previously omitted (a stem the
+  loader rejects as not printable text, and an operator prompt directory read
+  flat at the top level only), points at `--show-prompt` for the composed
+  text an agent receives, and no longer sends an auto-fix run at
+  `git check-ignore` where git is read-only.
 
 ## 1.50.0
 
