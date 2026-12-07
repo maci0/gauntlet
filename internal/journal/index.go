@@ -1067,18 +1067,19 @@ func commitIndex(write func(io.Writer) error) error {
 // decodes the narrower historyEvent instead. Extra fields are ignored,
 // matching Events.
 type indexEvent struct {
-	Ev      string    `json:"ev"`
-	TS      time.Time `json:"ts"`
-	Dir     string    `json:"dir"`
-	Review  string    `json:"review"`
-	Branch  string    `json:"branch"`
-	Status  string    `json:"status"`
-	Loop    int       `json:"loop"`
-	Ins     *int      `json:"ins"`
-	Del     *int      `json:"del"`
-	Tokens  int       `json:"tokens"`
-	Version string    `json:"version"`
-	Agents  []string  `json:"agents"`
+	Ev       string    `json:"ev"`
+	TS       time.Time `json:"ts"`
+	Dir      string    `json:"dir"`
+	Review   string    `json:"review"`
+	Branch   string    `json:"branch"`
+	Status   string    `json:"status"`
+	Loop     int       `json:"loop"`
+	Ins      *int      `json:"ins"`
+	Del      *int      `json:"del"`
+	Tokens   int       `json:"tokens"`
+	Thinking int       `json:"thinking"`
+	Version  string    `json:"version"`
+	Agents   []string  `json:"agents"`
 }
 
 // claim records which process took a layer key and when, so a later ending
@@ -1309,6 +1310,7 @@ func summarizeFile(runID, path string) (Summary, error) {
 				counted[key] = true
 			}
 			addCount(&s.Tokens, e.Tokens)
+			addCount(&s.Thinking, e.Thinking)
 		case "merge", "pull_request":
 			// A layer's counts are added once, keyed by the branch its work
 			// landed on. A publication that reaches the journal twice (a

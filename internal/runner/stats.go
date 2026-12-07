@@ -204,6 +204,7 @@ func (s *Stats) fold(r Result) {
 	}
 	a.Counts.tally(r.Status)
 	a.Tokens += r.Tokens
+	a.Thinking += r.Thinking
 	if r.Elapsed > 0 {
 		a.Elapsed += r.Elapsed
 	}
@@ -420,10 +421,13 @@ func (s *Stats) Totals() (ins, del, tokens int, agentTime time.Duration, timed i
 
 // AgentSummary is one agent's slice of the run.
 type AgentSummary struct {
-	Label   string
-	Counts  Counts
-	Tokens  int
-	Elapsed time.Duration
+	Label  string
+	Counts Counts
+	Tokens int
+	// Thinking is the reasoning share of Tokens, 0 when the agent does not
+	// report one.
+	Thinking int
+	Elapsed  time.Duration
 }
 
 // TokensPerSec is the agent's throughput, or 0 when there is nothing to divide

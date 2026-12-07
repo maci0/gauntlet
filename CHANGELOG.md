@@ -24,6 +24,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Added
 
+- The run summary and per-agent rows now carry the reasoning-token total
+  (`thinking`) beside the token total, and the journal index row records it
+  too, so a rebuilt row and `runs --fields thinking` agree with the live
+  tally instead of dropping the split.
 - Codex accepts a reasoning-effort pin in `--agents`, such as
   `codex:gpt-sol-6.2@medium` or `codex@high`. These runs use the
   `codex exec` configuration override for `model_reasoning_effort`.

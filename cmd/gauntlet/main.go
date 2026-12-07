@@ -1172,6 +1172,7 @@ func writeSummary(j *journal.Journal, start, end time.Time, elapsed time.Duratio
 		s.Del += del
 		s.LinesMeasured = s.LinesMeasured || haveLines
 		s.Tokens += tokens
+		s.Thinking += d.stats.Thinking()
 	}
 	if err := j.Close(s); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: run journal incomplete: %v\n", err)

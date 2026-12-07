@@ -320,6 +320,7 @@ func collectTotals(dirs []Dir) Totals {
 			cur.Label = a.Label
 			cur.Counts.Add(a.Counts)
 			cur.Tokens += a.Tokens
+			cur.Thinking += a.Thinking
 			cur.Elapsed += a.Elapsed
 			merged[a.Label] = cur
 		}
@@ -441,8 +442,16 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 					counts.WriteString(fmt.Sprintf(" %s=%d", part.key, part.n))
 				}
 			}
-			fmt.Fprintf(out, "  %s ok=%d fail=%d timeout=%d%s%s\n",
-				PadCells(a.Label, 20), a.Counts.OK, a.Counts.Fail, a.Counts.Timeout, counts.String(), rate)
+			// The reasoning share rides the same disclosure rule as the run
+			// total above: only agents that report a split contribute, so a
+			// zero here means undisclosed rather than unthinking.
+			reasoning := ""
+			if a.Thinking > 0 {
+				reasoning = fmt.Sprintf(", %s reasoning (%d%%)", humanize.Count(a.Thinking),
+					humanize.Share(a.Thinking, a.Tokens))
+			}
+			fmt.Fprintf(out, "  %s ok=%d fail=%d timeout=%d%s%s%s\n",
+				PadCells(a.Label, 20), a.Counts.OK, a.Counts.Fail, a.Counts.Timeout, counts.String(), rate, reasoning)
 		}
 	}
 	if len(t.failures) > 0 {

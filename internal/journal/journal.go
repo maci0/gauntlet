@@ -247,6 +247,11 @@ type Summary struct {
 	// measured run that changed nothing.
 	LinesMeasured bool `json:"lines_measured,omitempty"`
 	Tokens        int  `json:"tokens,omitempty"`
+	// Thinking is the reasoning share of Tokens across the run, when agents
+	// reported a split. Like Tokens it is a sum over review_end lines the
+	// index rebuild folds, so a row rebuilt from the event stream carries it
+	// too rather than zeroing a run whose agents disclosed one.
+	Thinking int `json:"thinking,omitempty"`
 	// ExitCode is a pointer because 0 is the success code: only Close knows
 	// it, and a row rebuilt from a run that died before Close has none. A
 	// plain int would serialize that absence as a passing exit.
