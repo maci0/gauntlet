@@ -145,6 +145,7 @@ type reviewState struct {
 	status   runner.Status
 	agentLbl string
 	elapsed  time.Duration
+	runs     int // finished runs of this review in this run, any status
 }
 
 type laneState struct {
@@ -715,6 +716,7 @@ func (m *model) apply(ev runner.Event) {
 	case runner.EvReviewEnd:
 		r := m.review(ev.Review)
 		r.status = ev.Status
+		r.runs++
 		r.agentLbl = ev.Agent
 		// Cleared first, so a run that reports no usable duration (zero, a
 		// NaN, a value past the nanosecond range) does not leave the previous

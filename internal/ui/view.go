@@ -146,10 +146,11 @@ func (m *model) gridCols() int {
 	return max((m.w-4)/cell, 1)
 }
 
-// reviewCellWidth is the width of one review cell: glyph, space, name. The
-// longest name is measured in terminal cells, not bytes or runes, so a
-// non-ASCII name budgets the space it will actually occupy. Names are fixed
-// for the life of a run, so each is segmented once.
+// reviewCellWidth is the width of one review cell: glyph, space, name, and the
+// finish count once any review has one. The longest name is measured in
+// terminal cells, not bytes or runes, so a non-ASCII name budgets the space it
+// will actually occupy. Names are fixed for the life of a run, so each is
+// segmented once.
 func (m *model) reviewCellWidth() int {
 	longest := 8
 	for _, n := range m.order {
@@ -164,7 +165,16 @@ func (m *model) reviewCellWidth() int {
 		m.cellWidths[n] = w
 		longest = max(longest, w)
 	}
-	return min(longest+4, 22)
+	// The finish count after the name, " ×N", widens every cell alike so the
+	// columns stay aligned and no name is cut to make room for it.
+	most := 0
+	for _, r := range m.reviews {
+		most = max(most, r.runs)
+	}
+	if most > 0 {
+		longest += len(fmt.Sprint(most)) + 2 // " ×" then the digits
+	}
+	return min(longest+4, 26)
 }
 
 func (m *model) renderHeader() string {
@@ -700,7 +710,11 @@ func (m *model) renderGrid(w, h int) string {
 	for _, name := range names {
 		r := m.reviews[name]
 		glyph, col := statusGlyph(r.status)
-		short := trim(reviewShort(name), cellW-3)
+		count := ""
+		if r.runs > 0 {
+			count = fmt.Sprintf(" ×%d", r.runs)
+		}
+		short := trim(reviewShort(name), cellW-3-len([]rune(count)))
 		cell := styled(col, glyph) + " "
 		switch r.status {
 		case statusRunning:
@@ -710,6 +724,7 @@ func (m *model) renderGrid(w, h int) string {
 		default:
 			cell += styled(col, short)
 		}
+		cell += styleFaint.Render(count)
 		cur.WriteString(pad(cell, cellW))
 		inRow++
 		if inRow == cols {

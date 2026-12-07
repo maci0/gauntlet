@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/maci0/gauntlet/internal/runner"
 )
 
 // The activity marker's n/a means no rate has been measured yet, and stops
@@ -84,5 +86,41 @@ func TestGridKeepsItsLastReviewForTheMoreCell(t *testing.T) {
 		if strings.Contains(drawn, "more") && !dropped {
 			t.Fatalf("at %d columns the panel announced a count it has none of:\n%s", w, drawn)
 		}
+	}
+}
+
+// Each cell counts how many times its review has finished in this run, so a
+// review that ran three loops reads differently from one that ran once. A
+// review that has not finished yet carries no count.
+func TestGridCellCountsFinishedRuns(t *testing.T) {
+	m := newModel(demoConfig())
+	done, idle := m.order[0], m.order[1]
+	for range 3 {
+		m.apply(runner.Event{Kind: runner.EvReviewEnd, Review: done, Status: runner.StatusOK})
+	}
+	grid := stripANSI(m.renderGrid(200, 4))
+	if !strings.Contains(grid, reviewShort(done)+" ×3") {
+		t.Fatalf("%s finished three times, the grid does not say so:\n%s", done, grid)
+	}
+	if strings.Contains(grid, reviewShort(idle)+" ×") {
+		t.Fatalf("%s never finished and still carries a count:\n%s", idle, grid)
+	}
+}
+
+// The count widens the cell rather than cutting the name: the longest name
+// still reads whole once a review carries a two-digit count.
+func TestGridCountDoesNotCutNames(t *testing.T) {
+	m := newModel(demoConfig())
+	longest := m.order[0]
+	for _, n := range m.order {
+		if len(reviewShort(n)) > len(reviewShort(longest)) {
+			longest = n
+		}
+	}
+	for range 12 {
+		m.apply(runner.Event{Kind: runner.EvReviewEnd, Review: longest, Status: runner.StatusOK})
+	}
+	if grid := stripANSI(m.renderGrid(200, 4)); !strings.Contains(grid, reviewShort(longest)+" ×12") {
+		t.Fatalf("the longest name lost characters to its count:\n%s", grid)
 	}
 }

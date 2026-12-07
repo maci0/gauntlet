@@ -22,6 +22,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Added
+
+- The dashboard's review grid shows how many times each review has finished
+  in the run after its name, as in `sec ×3`, counting every outcome. A review
+  that has not finished yet carries no count.
+
 ## 1.53.0
 
 ### Changed

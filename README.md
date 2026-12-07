@@ -25,7 +25,7 @@
 </p>
 
 <p>
-  <img src="assets/dashboard.png" alt="The gauntlet dashboard: an activity chart, one lane per agent with live token rates, the review grid, and a normalized feed" width="900">
+  <img src="assets/dashboard.png" alt="The gauntlet dashboard: an activity chart, one lane per agent with live token rates, the review grid with each review's run count, and a normalized feed" width="900">
 </p>
 
 One static binary loops 70 review prompts over your repository, hands each one
