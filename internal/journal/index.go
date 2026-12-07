@@ -494,15 +494,19 @@ func Recent(n int) ([]Summary, error) {
 			problems = append(problems, err)
 		}
 	}
-	note(recoverIndex())
+	// One walk serves both the recovery check and the listing below: on a
+	// long history each walk stats every journal, so asking twice priced a
+	// listing at twice the tree only to learn the newest id and the page.
+	all, walkErr := allJournals()
+	note(walkErr)
+	note(recoverIndexFrom(all))
 	out, err := readIndex(n)
 	if err != nil {
 		note(err)
 		return nil, errors.Join(problems...)
 	}
 	out = dedupeRunIDs(out)
-	want, err := listJournalsN(n)
-	note(err)
+	want := newestN(all, n)
 	if len(want) == 0 {
 		// No journals: the index is the listing, as tests and a
 		// hand-written index rely on.
@@ -572,18 +576,21 @@ func readIndex(n int) ([]Summary, error) {
 	}
 }
 
-// recoverIndex restores the listing from the run journals when the index
-// cannot answer. A healthy index is left alone: Close writes Args,
-// ExitCode, and Elapsed that the journals do not carry, and rebuilding
-// would drop them.
+// recoverIndexFrom restores the listing from the run journals when the index
+// cannot answer, over a walk the caller already made so Recent pays for the
+// tree once. A healthy index is left alone: Close writes Args, ExitCode, and
+// Elapsed that the journals do not carry, and rebuilding would drop them.
+// The locked recheck inside the lock still reads the newest journal itself:
+// a peer may have appended between the walk and the lock, and the recheck is
+// what keeps that race honest.
 //
 // A stale index is the tail case: one or more processes flushed then died
 // before Close. Appending only the newest journal would hide an older crash
 // that is still sitting on disk. The missing tail is reconstructed oldest
 // first so the listing stays chronological, without rewriting the rows Close
 // already wrote.
-func recoverIndex() error {
-	id, indexed, err := indexState()
+func recoverIndexFrom(all []namedJournal) error {
+	id, indexed, err := indexStateFrom(all)
 	if err != nil || id == "" {
 		return err
 	}
@@ -606,6 +613,26 @@ func recoverIndexLocked() error {
 		return nil
 	}
 	return recoverIndexTail(indexed)
+}
+
+// indexStateFrom is indexState over a walk already made.
+func indexStateFrom(all []namedJournal) (journalID, indexedID string, err error) {
+	if len(all) == 0 {
+		return "", "", nil
+	}
+	newest, err := readIndex(1)
+	if err != nil || len(newest) == 0 {
+		return all[0].id, "", err
+	}
+	return all[0].id, newest[0].RunID, nil
+}
+
+// newestN truncates a newest-first walk to its first n entries.
+func newestN(all []namedJournal, n int) []namedJournal {
+	if n <= 0 || len(all) <= n {
+		return all
+	}
+	return all[:n]
 }
 
 // indexState pairs the newest journal on disk with the run the index's newest
@@ -928,12 +955,9 @@ func listJournals() ([]namedJournal, error) {
 // every journal, which is the walk the index rebuild uses.
 func listJournalsN(n int) ([]namedJournal, error) {
 	all, err := allJournals()
-	if n <= 0 || len(all) <= n {
-		return all, err
-	}
 	// Truncating the list does not make the entries the walk could not read
 	// readable, so the report of them rides along with the shorter list.
-	return all[:n], err
+	return newestN(all, n), err
 }
 
 // rebuildIndex rewrites index.jsonl from every run journal, oldest first, so

@@ -98,7 +98,7 @@ func Truncate(s string, w int) string {
 	}
 	// The mark reports a cut, so it appears only when Clip took one: a string
 	// longer in bytes than w but within w code points comes back whole.
-	if cut := Clip(s, w); len(cut) < len(s) {
+	if cut := clipRunes(s, w); len(cut) < len(s) {
 		return cut + "…"
 	}
 	return s
@@ -279,6 +279,18 @@ func Clip(s string, max int) string {
 	}
 	s = Repair(s)
 	if len(s) <= max {
+		return s
+	}
+	return clipRunes(s, max)
+}
+
+// clipRunes cuts repaired s to at most max code points on a grapheme
+// boundary. A byte count already within max is already handled by callers;
+// the rune count settles the common within-limit case (a long ASCII line
+// under a 2000-column cap) in one linear scan, where the grapheme walk
+// segmented the whole string only to return it whole.
+func clipRunes(s string, max int) string {
+	if utf8.RuneCountInString(s) <= max {
 		return s
 	}
 	n := 0
