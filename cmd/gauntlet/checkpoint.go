@@ -288,16 +288,23 @@ func listCheckpointsAt(out io.Writer, pal report.Palette, asJSON bool) int {
 		}
 		cp, err := readCheckpoint(filepath.Join(dir, name))
 		if err != nil {
+			if asJSON {
+				return failExit("failed", err.Error())
+			}
 			fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
 			continue
 		}
 		cps = append(cps, cp)
 	}
+	w := report.ErrWriter{Out: out}
 	if len(cps) == 0 {
 		if asJSON {
 			return writeResumeList(out, nil)
 		}
-		fmt.Fprintln(out, "No interrupted runs to resume.")
+		w.Println("No interrupted runs to resume.")
+		if w.Err != nil {
+			return failExit("failed", fmt.Sprintf("cannot write the resume list: %v", w.Err))
+		}
 		return exitOK
 	}
 	slices.SortFunc(cps, func(a, b checkpoint) int { return b.Updated.Compare(a.Updated) })
@@ -310,12 +317,15 @@ func listCheckpointsAt(out io.Writer, pal report.Palette, asJSON bool) int {
 	}
 	for _, cp := range cps {
 		sum := summarizeCheckpoint(cp)
-		fmt.Fprintf(out, "%s  %s  %s\n", pal.Bold(cp.Handoff.RunID), startCell(cp.Updated, time.Local), sum.state)
-		fmt.Fprintf(out, "  %s, %d unfinished in the current loop, %s done\n",
+		w.Printf("%s  %s  %s\n", pal.Bold(cp.Handoff.RunID), startCell(cp.Updated, time.Local), sum.state)
+		w.Printf("  %s, %d unfinished in the current loop, %s done\n",
 			normalize.Sanitize(strings.Join(sum.dirs, ", ")), sum.pending, humanize.Plural(cp.Handoff.Loops(), "loop", "loops"))
-		fmt.Fprintf(out, "  gauntlet %s\n", normalize.Sanitize(strings.Join(journaledArgs(cp.Argv), " ")))
+		w.Printf("  gauntlet %s\n", normalize.Sanitize(strings.Join(journaledArgs(cp.Argv), " ")))
 	}
-	fmt.Fprintln(out, "\nContinue one with: gauntlet resume <run-id>")
+	w.Println("\nContinue one with: gauntlet resume <run-id>")
+	if w.Err != nil {
+		return failExit("failed", fmt.Sprintf("cannot write the resume list: %v", w.Err))
+	}
 	return exitOK
 }
 
@@ -399,9 +409,7 @@ func writeResumeList(out io.Writer, items []resumeItem) int {
 	if err := enc.Encode(struct {
 		Items []resumeItem `json:"items"`
 	}{items}); err != nil {
-		fmt.Fprintf(os.Stderr, "cannot write the resume list: %v\n", err)
-		noteExit("failed", "cannot write the resume list", "")
-		return exitFail
+		return failExit("failed", fmt.Sprintf("cannot write the resume list: %v", err))
 	}
 	return exitOK
 }

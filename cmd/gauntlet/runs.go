@@ -449,8 +449,10 @@ func restoreRun(out io.Writer, pal report.Palette, runID string, asJSON bool) in
 		}
 		return exitOK
 	}
-	fmt.Fprintf(out, "Restored %s; %s\n", runID,
-		pal.Dim("gauntlet show "+runID))
+	if _, err := fmt.Fprintf(out, "Restored %s; %s\n", runID,
+		pal.Dim("gauntlet show "+runID)); err != nil {
+		return failExit("failed", fmt.Sprintf("cannot write the restore result: %v", err))
+	}
 	return exitOK
 }
 
@@ -701,7 +703,11 @@ func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
 	// miss, and silence reads as a successful replay of an empty run. It says
 	// so on stderr, leaving stdout as the replay and nothing else.
 	if events == 0 {
-		fmt.Fprintf(os.Stderr, "run %s recorded no events: it was interrupted before its first event was written\n", runID)
+		msg := fmt.Sprintf("run %s recorded no events: it was interrupted before its first event was written", runID)
+		if asJSON {
+			return failExit("failed", msg)
+		}
+		fmt.Fprintln(os.Stderr, msg)
 	}
 	return exitOK
 }

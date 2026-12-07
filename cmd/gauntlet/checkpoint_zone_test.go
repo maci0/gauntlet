@@ -4,6 +4,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -61,5 +63,59 @@ func TestListCheckpointsSeparatesRepeatedWallClock(t *testing.T) {
 	}
 	if want := "2026-10-25 02:30:00+0100"; !strings.Contains(out, want) {
 		t.Errorf("listing is missing %q:\n%s", want, out)
+	}
+}
+
+// The text listing once discarded every write error and reported success
+// for a list nobody received; the JSON twin already failed. Both modes
+// fail the same way on an unwritable stdout.
+func TestListCheckpointsFailsWhenOutputCannotBeWritten(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	if err := saveCheckpoint(checkpoint{
+		Handoff: handoff{
+			RunID: "20261001T015123Z-1a2b",
+			Dirs:  map[string]dirHandoff{},
+		},
+		Updated: time.Now(),
+		Argv:    []string{"gauntlet", "resume"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sink := &failWriter{remaining: 0}
+	if code := listCheckpoints(sink, report.Palette{}); code != exitFail {
+		t.Fatalf("text exit %d, want %d", code, exitFail)
+	}
+	sink = &failWriter{remaining: 0}
+	if code := listCheckpointsAt(sink, report.Palette{}, true); code != exitFail {
+		t.Fatalf("json exit %d, want %d", code, exitFail)
+	}
+}
+
+// A corrupt checkpoint is skipped with a warning in text mode, because the
+// rest of the list is still the answer. In JSON mode the same skip would
+// print a smaller list as the whole answer, so it fails instead, the way
+// an incomplete runs listing does.
+func TestListCheckpointsCorruptJSONFails(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	dir, err := checkpointDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bad.json"), []byte("not json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var sb strings.Builder
+	if code := listCheckpointsAt(&sb, report.Palette{}, true); code != exitFail {
+		t.Fatalf("json exit %d, want %d; stdout:\n%s", code, exitFail, sb.String())
+	}
+	if sb.Len() != 0 {
+		t.Fatalf("a failed list must not print a partial document:\n%s", sb.String())
+	}
+	sb.Reset()
+	if code := listCheckpoints(&sb, report.Palette{}); code != exitOK {
+		t.Fatalf("text exit %d, want %d", code, exitOK)
 	}
 }
