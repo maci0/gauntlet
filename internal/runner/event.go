@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/maci0/gauntlet/internal/normalize"
+	"github.com/maci0/gauntlet/internal/runx"
 )
 
 // Kind identifies what an Event reports. Values are stable: they are the "ev"
@@ -173,7 +174,7 @@ func (b *Bus) sleep(ctx context.Context, d time.Duration) bool {
 	if b != nil && b.Sleep != nil {
 		return b.Sleep(ctx, d)
 	}
-	return sleepCtx(ctx, d)
+	return runx.SleepCtx(ctx, d)
 }
 
 // Subscribe returns a channel receiving every future event. It is safe to call

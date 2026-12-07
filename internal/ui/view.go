@@ -438,9 +438,13 @@ func (m *model) renderLanes(w, h int) string {
 // segment that does not fit is left out whole, and dropped says so, because a
 // count cut to a few digits is a false reading rather than a missing one.
 func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (string, bool) {
+	failStyle := styleDim
+	if l.failed > 0 {
+		failStyle = styleBad
+	}
 	segs := []string{
 		styleValue.Render(fmt.Sprint(l.done)) + styleDim.Render(" done"),
-		failStyle(l.failed).Render(fmt.Sprint(l.failed)) + styleDim.Render(" fail"),
+		failStyle.Render(fmt.Sprint(l.failed)) + styleDim.Render(" fail"),
 	}
 	// A count is shown once one was reported, by the finished reviews or by
 	// the running one. An agent that reports only at the end of a turn has
@@ -567,13 +571,6 @@ func thinkGlyph(now, last time.Time) string {
 		i += int64(len(frames))
 	}
 	return frames[i]
-}
-
-func failStyle(n int) lipgloss.Style {
-	if n > 0 {
-		return styleBad
-	}
-	return styleDim
 }
 
 // otherCount is how many reviews ended in a status this build does not name.
@@ -799,29 +796,15 @@ func (m *model) renderFeed(w, h int) string {
 		if l.repeat > 1 {
 			text += fmt.Sprintf(" (x%d)", l.repeat)
 		}
-		rows = append(rows, clip(prefix+feedMark(l.kind)+lineStyle(l.kind).Render(text), w))
+		// Error lines carry no marker in their text, so one cell says what
+		// hue alone would (SC 1.4.1).
+		mark := ""
+		if l.kind == normalize.Error {
+			mark = styleBad.Render("!")
+		}
+		rows = append(rows, clip(prefix+mark+lineStyle(l.kind).Render(text), w))
 	}
 	return strings.Join(rows, "\n")
-}
-
-// feedMark is the one cell in front of a feed line that says what the line is
-// without relying on its hue.
-//
-// Most kinds carry their own answer in their text: a diff line begins with the
-// sign it was added or removed with, a result line begins RESULT: or PATH:,
-// reasoning is already italic, and progress says what it is doing. An error
-// the agent reported does not: it is the agent's own sentence about something
-// that broke, and nothing in it distinguishes it from the narration around
-// it. Under --no-color, on a monochrome terminal, or to a reader who cannot
-// separate the hues, the one line the feed's signal filter exists to surface
-// is the one line that reads as ordinary output (SC 1.4.1). The mark is
-// drawn in the line's own style so it reads as part of the line rather than
-// as a column of its own, and the help overlay names it.
-func feedMark(k normalize.Kind) string {
-	if k != normalize.Error {
-		return ""
-	}
-	return styleBad.Render("!")
 }
 
 func lineStyle(k normalize.Kind) lipgloss.Style {

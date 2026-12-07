@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
+	"github.com/maci0/gauntlet/internal/runx"
 )
 
 // DefaultRepo is the GitHub repository releases are fetched from when
@@ -429,7 +430,7 @@ func getAsset(ctx context.Context, url string) (*http.Response, error) {
 		if !transient(err) || attempt == assetAttempts-1 {
 			return nil, err
 		}
-		if !sleepCtx(ctx, assetBackoff(attempt)) {
+		if !runx.SleepCtx(ctx, assetBackoff(attempt)) {
 			return nil, ctx.Err()
 		}
 	}
@@ -540,18 +541,6 @@ func assetBackoff(attempt int) time.Duration {
 		d = assetRetryMax
 	}
 	return d/2 + time.Duration(assetJitter(attempt, int(d/2)+1))
-}
-
-// sleepCtx waits d and reports false if ctx ends first.
-func sleepCtx(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
 }
 
 func responseError(resp *http.Response, url string) error {

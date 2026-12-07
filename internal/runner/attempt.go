@@ -747,18 +747,6 @@ func (r *Runner) backoff(review string, attempt int) time.Duration {
 	return d/2 + time.Duration(jitter)
 }
 
-// sleepCtx waits for d, and reports false if the run is stopping instead.
-func sleepCtx(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
-}
-
 // outputSink forwards normalized agent lines onto the bus. --quiet drops them
 // at the source, so a chatty agent costs nothing.
 //

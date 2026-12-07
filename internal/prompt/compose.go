@@ -207,7 +207,7 @@ func pathEntry(s string) string {
 		}
 		return r
 	}, s)
-	s = strings.Join(strings.Fields(sanitize(s)), " ")
+	s = strings.Join(strings.Fields(normalize.Sanitize(s)), " ")
 	if s == "" || utf8.RuneCountInString(s) > PathEntryMax {
 		return ""
 	}
@@ -371,7 +371,7 @@ func conflictPathOK(p string) bool {
 	}
 	// Omit rather than rewrite: a mutated path does not exist on disk, and
 	// the marker scan still requires the original to be clean.
-	if p != sanitize(p) {
+	if p != normalize.Sanitize(p) {
 		return false
 	}
 	if strings.Contains(strings.ToLower(p), conflictFilesEnd) {
@@ -509,7 +509,7 @@ func ParseSuggestions(out string, available []string) (picked []Suggestion, unkn
 		if weight == 0 {
 			continue
 		}
-		reason := normalize.Truncate(nfc(strings.TrimSpace(sanitize(text))), catalogDescMax)
+		reason := normalize.Truncate(nfc(strings.TrimSpace(normalize.Sanitize(text))), catalogDescMax)
 		picked = append(picked, Suggestion{Name: name, Reason: reason, Weight: weight})
 	}
 	return picked, unknown, dropped

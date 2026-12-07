@@ -16,6 +16,7 @@ import (
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/gitx"
+	"github.com/maci0/gauntlet/internal/normalize"
 )
 
 // reviewFileSuffix is what makes a markdown file a prompt. Discovery matches
@@ -118,7 +119,7 @@ func promptsFromDir(promptDir string) (map[string]Review, []string, error) {
 		}
 		stem := nfc(strings.TrimSuffix(name, ".md"))
 		if !printableStem(stem) {
-			warnings = append(warnings, "ignoring prompt whose name is not printable text: "+sanitize(stripInvisible(full)))
+			warnings = append(warnings, "ignoring prompt whose name is not printable text: "+normalize.Sanitize(stripInvisible(full)))
 			continue
 		}
 		byName[stem] = Review{Name: stem, Path: full, Origin: Dir}
@@ -141,7 +142,7 @@ func addProjectPrompts(byName map[string]Review, candidates []string, ignored ma
 		}
 		stem := nfc(strings.TrimSuffix(filepath.Base(path), ".md"))
 		if !printableStem(stem) {
-			warnings = append(warnings, "ignoring project prompt whose name is not printable text: "+sanitize(stripInvisible(path)))
+			warnings = append(warnings, "ignoring project prompt whose name is not printable text: "+normalize.Sanitize(stripInvisible(path)))
 			continue
 		}
 		if prev, dup := seen[stem]; dup {
@@ -151,7 +152,7 @@ func addProjectPrompts(byName map[string]Review, candidates []string, ignored ma
 			if !sameFile(prev, path) {
 				warnings = append(warnings, fmt.Sprintf(
 					"conflicting duplicate project prompt %q: using %s, ignoring %s",
-					stem, sanitize(prev), sanitize(path)))
+					stem, normalize.Sanitize(prev), normalize.Sanitize(path)))
 			}
 			continue
 		}
@@ -159,7 +160,7 @@ func addProjectPrompts(byName map[string]Review, candidates []string, ignored ma
 			// A byte-identical copy (a vendored snapshot of the bundled set,
 			// or this project's own prompt sources) changes nothing worth
 			// reporting; only a divergent override is news.
-			warnings = append(warnings, fmt.Sprintf("project prompt %s overrides the bundled one", sanitize(path)))
+			warnings = append(warnings, fmt.Sprintf("project prompt %s overrides the bundled one", normalize.Sanitize(path)))
 		}
 		seen[stem] = path
 		byName[stem] = Review{Name: stem, Path: path, Origin: Project}
@@ -175,7 +176,7 @@ func addProjectPrompts(byName map[string]Review, candidates []string, ignored ma
 // and --exclude and reads out of a picker row, so a name that renders as
 // another name is a name two reviews answer to.
 func printableStem(stem string) bool {
-	return sanitize(stem) == stem && stripInvisible(stem) == stem
+	return normalize.Sanitize(stem) == stem && stripInvisible(stem) == stem
 }
 
 // stripInvisible drops the characters a renderer is told to pretend are

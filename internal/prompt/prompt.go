@@ -97,7 +97,7 @@ func descFromBody(body string) string {
 		if strings.HasPrefix(line, goalPrefix) {
 			line = strings.TrimPrefix(line, goalPrefix+" is to ")
 			line = strings.TrimPrefix(line, goalPrefix+" is ")
-			return strings.TrimSpace(nfc(sanitize(line)))
+			return strings.TrimSpace(nfc(normalize.Sanitize(line)))
 		}
 	}
 	return ""
@@ -160,7 +160,7 @@ func summaryFromBody(body string) string {
 		if !strings.HasPrefix(line, summaryPrefix) {
 			continue
 		}
-		s := strings.TrimSpace(sanitize(strings.TrimPrefix(line, summaryPrefix)))
+		s := strings.TrimSpace(normalize.Sanitize(strings.TrimPrefix(line, summaryPrefix)))
 		if s == "" {
 			break
 		}
@@ -332,10 +332,4 @@ func openNoFollow(path string) (*os.File, error) {
 // keyboard produces NFC, and without this one of the two would not match.
 func nfc(s string) string {
 	return fuzzy.NFC(s)
-}
-
-// sanitize strips control and formatting characters from untrusted display
-// text (prompt descriptions, summary lines, warnings).
-func sanitize(s string) string {
-	return normalize.Sanitize(s)
 }

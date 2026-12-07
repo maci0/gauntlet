@@ -21,6 +21,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/maci0/gauntlet/internal/gitx"
+	"github.com/maci0/gauntlet/internal/normalize"
 )
 
 func TestBundledPromptsAreEmbedded(t *testing.T) {
@@ -1577,7 +1578,7 @@ func FuzzConflictPrompt(f *testing.F) {
 			if utf8.RuneCountInString(p) > conflictPathMax {
 				t.Fatalf("path exceeds %d runes: %q", conflictPathMax, p)
 			}
-			if p != sanitize(p) {
+			if p != normalize.Sanitize(p) {
 				t.Fatalf("path not sanitized: %q", p)
 			}
 			if strings.Contains(strings.ToLower(p), conflictFilesEnd) {
@@ -1868,7 +1869,7 @@ func FuzzReviewMetadata(f *testing.F) {
 			switch {
 			case !utf8.ValidString(got):
 				t.Fatalf("emitted invalid UTF-8: %q", got)
-			case sanitize(got) != got:
+			case normalize.Sanitize(got) != got:
 				t.Fatalf("emitted a character sanitize removes: %q", got)
 			case strings.ContainsRune(got, '\n'):
 				t.Fatalf("emitted more than one line: %q", got)

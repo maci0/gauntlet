@@ -40,7 +40,7 @@ var allowedInternalImports = map[string][]string{
 	},
 	"internal/runx":       {},
 	"internal/safefile":   {},
-	"internal/selfupdate": {"internal/gauntlethome", "internal/safefile"},
+	"internal/selfupdate": {"internal/gauntlethome", "internal/runx", "internal/safefile"},
 	"internal/sbom":       {"internal/runx"},
 	"internal/streamjson": {},
 	"internal/ui":         {"internal/envx", "internal/fuzzy", "internal/humanize", "internal/normalize", "internal/runner"},
@@ -80,6 +80,8 @@ var allowedInternalImports = map[string][]string{
 // selfupdate takes it for the reload handoff, for the same reason agent does:
 // the path is named by the environment, GAUNTLET_HOME may point inside the
 // reviewed tree, and the blob holds the state a successor resumes from.
+// selfupdate takes runx for the one context-aware sleep its retry loop and
+// the runner otherwise spelled identically.
 // cmd/gauntlet reads the crash checkpoint through it as well, which declares no
 // edge: the composition root may import any internal package.
 // Nothing in internal/ may import ui. A permission no import uses is a

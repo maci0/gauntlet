@@ -24,6 +24,18 @@ import (
 	"time"
 )
 
+// SleepCtx waits for d, reporting false if ctx ends first.
+func SleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
 // WaitGrace is how long Wait may sit on output pipes a grandchild of the
 // killed child still holds before Guard and Bound give up on it. Every child
 // launched through this package takes this bound unless it has a reason to
