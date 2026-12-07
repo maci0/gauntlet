@@ -512,12 +512,19 @@ plain zero would have claimed the run succeeded. Rebuilds and Close serialize
 so a listing cannot drop a summary that landed while the index was being
 rewritten.
 
+`tokens` and `thinking` are sums over `review_end` events, `thinking` the
+reasoning share of `tokens` where an agent reported a split; a row rebuilt
+from its journal carries both, and a row written before `thinking` existed
+simply omits it. Run summaries and per-agent rows show the share the same
+way.
+
 `ins` and `del` carry the same rule through `lines_measured`. Line counts are
 skipped where they cannot be attributed, and a run with no counts is listed
 `n/a`, not `+0/-0`: git may have been missing or unable to supply an
-attributable diff. A run whose journal carries no `ins`
-field on any event is unmeasured for the same reason. A `merge` or
-`pull_request` event repeated in one stream counts once: the rows are summed
+attributable diff. A run whose journal carries no `ins` or `del` field on
+any event is unmeasured for the same reason; either field alone measures
+the line count. A `merge` or `pull_request` event repeated in one stream
+counts once: the rows are summed
 over layers, keyed on the branch the work landed on, so a layer a hot-reload
 successor re-recorded is one diff and not two.
 

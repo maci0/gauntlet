@@ -9,12 +9,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/maci0/gauntlet/internal/contracttest"
+	"github.com/maci0/gauntlet/internal/journal"
 )
 
 // CHANGELOG.md states the consumer contract: CLI flags, the commands, the
@@ -130,6 +132,30 @@ func TestEnvVarNamesMatchTheContract(t *testing.T) {
 		got = append(got, e.Name)
 	}
 	contracttest.AssertSurfaceUnchanged(t, "environment variable", goldenEnvVars, got)
+}
+
+// goldenSummaryFields is the journal index-row surface: the keys of a
+// `runs` record consumers read through `runs --json` (and name in
+// `--fields`). A renamed or removed key is a breaking change for every
+// script reading the row; an addition ships in a minor.
+var goldenSummaryFields = []string{
+	"agents", "args", "conflicts", "del", "dirs", "elapsed_s", "end",
+	"exit_code", "failed", "ins", "interrupted", "lines_measured",
+	"loops", "ok", "other", "path", "reviews", "run_id", "skipped",
+	"start", "thinking", "timeouts", "timeouts_folded", "tokens",
+	"version",
+}
+
+func TestSummaryFieldsMatchTheContract(t *testing.T) {
+	var got []string
+	for field := range reflect.TypeFor[journal.Summary]().Fields() {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if name == "" || name == "-" {
+			continue
+		}
+		got = append(got, name)
+	}
+	contracttest.AssertSurfaceUnchanged(t, "journal summary field", goldenSummaryFields, got)
 }
 
 // docs/CLI.md is consumer-facing documentation of the contract surface.

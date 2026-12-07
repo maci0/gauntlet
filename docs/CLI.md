@@ -28,8 +28,11 @@ their own. `review` takes the same flags as a bare `gauntlet`, which in turn
 refuses `--check` and the `runs` flags rather than starting a run that ignores
 them. `--output`, `--json`, `--log`, and `--no-color` work on every command and
 may precede the subcommand: `gauntlet --json runs` is `runs` with JSON.
-`schema` takes a command path; `show` and `resume` take their run id anywhere
-among the flags.
+`schema` takes a command path; `show`, `resume`, and `schema` take their
+one word anywhere among the flags. A second word is a usage error, and a
+word typed before `--help` or `--version` on those commands is refused like a
+stray argument on the others rather than answered with the help screen or
+the version.
 
 Any other flag is a usage error (exit 2) rather than parsed and silently
 dropped, so `gauntlet runs --jobs 4` fails instead of printing a table that
@@ -299,10 +302,10 @@ runs.
 | `-q, --quiet` / `--raw` | Discard agent output / bypass normal output processing, while retaining display sanitization, line-length limits, and secret redaction. |
 | `--stream` | On by default: agents that have a machine-readable mode are asked for it, giving live token counts and the reasoning/output split shown separately in the feed (`--stream=false` launches them as before). |
 | `--no-color` | Disable color everywhere, the plain log and the dashboard/launcher both. The `NO_COLOR` environment variable does the same. |
-| `--opencode-db` | Read OpenCode's SQLite session store for token counts. The linked Toktop reader supports both the OpenCode 1 and OpenCode 2 schemas and honors `OPENCODE_DB` and `XDG_DATA_HOME`. OpenCode 2 ACP also reports root-session usage after a prompt finishes. A build without SQLite refuses the flag. |
+| `--opencode-db` | Read OpenCode's SQLite session store for token counts. Without it opencode reports no tokens: its store holds every project on the machine, so it stays closed unless asked for. The linked Toktop reader supports both the OpenCode 1 and OpenCode 2 schemas and honors `OPENCODE_DB` and `XDG_DATA_HOME`. OpenCode 2 ACP also reports root-session usage after a prompt finishes. A build without SQLite refuses the flag. |
 | `--tui` | Live dashboard on the alt screen, redrawing several times a second. It is off by default: plain scrolling output stays in the scrollback and reads linearly, which is the path for screen readers and copied transcripts. Keys are in [Dashboard keys](#dashboard-keys). It needs a terminal on stdin and stdout, like `pick`: the dashboard reads keys, and a redirected stdin would hand it end-of-file and quit the run on the first tick. |
 | `-V, --version` | Print the version. |
-| `-h, --help` | Print the help screen, the flags below, and exit 0. `gauntlet help` is the same thing, and a command after it selects the topic: `gauntlet help runs` prints the same screen, whose SUBCOMMAND FLAGS section marks the flags `runs` reads. A word naming no command is a usage error (exit 2) rather than a plain `gauntlet help`, so a misspelling cannot exit 0 over a page of flags. A flag after the topic is a flag and not a topic word, so `gauntlet help runs --limit 5` prints the screen. |
+| `-h, --help` | Print the help screen, the flags below, and exit 0 (exit 1 if the screen cannot be written). `gauntlet help` is the same thing, and a command after it selects the topic: `gauntlet help runs` prints the same screen, whose SUBCOMMAND FLAGS section marks the flags `runs` reads. A word naming no command is a usage error (exit 2) rather than a plain `gauntlet help`, so a misspelling cannot exit 0 over a page of flags. A flag after the topic is a flag and not a topic word, so `gauntlet help runs --limit 5` prints the screen. |
 
 ### Updating
 
@@ -378,7 +381,7 @@ resume`: it names the handoff file passed across the exec.)
 | Code | Meaning |
 |---|---|
 | 0 | the command did what it was asked: every review ran and passed, or the listing, replay, or report was printed |
-| 1 | a review failed, timed out, was skipped, or would not merge; a commit step failed; `doctor` found no agent to launch or an unusable state root; `update` failed; the run listing could not be read in full |
+| 1 | a review failed, timed out, was skipped, or would not merge; a commit step failed; `doctor` found no agent to launch or an unusable state root; `update` failed; the run listing could not be read in full; output to stdout could not be written (including a closed pipe, and a help screen nobody received) |
 | 2 | usage error; a run id that names no run; a restore of a run already in the listing |
 | 75 | another instance holds the lock for that directory |
 | 130 | interrupted |

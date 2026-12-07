@@ -52,6 +52,26 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - `make doctor` now refuses a git older than 2.24 instead of reporting it
   present, so a clean clone shows the floor `gauntlet doctor` enforces before
   the first target fails with an unknown-option error.
+- OpenCode token counts are no longer read without `--opencode-db`: without
+  the flag the store stays closed and opencode reports no tokens, instead
+  of counting from its machine-wide database by default. A build without
+  SQLite still refuses the flag.
+- `gauntlet resume` with no run id (the checkpoint listing) now fails with
+  exit 1 when its output cannot be written or a checkpoint is unreadable,
+  and `gauntlet runs --restore` fails to write its confirmation likewise,
+  rather than exit 0 over output nobody received. In JSON mode an
+  unreadable checkpoint fails the listing instead of being skipped with a
+  warning, so a smaller list never reads as the whole answer. A failed
+  write to `--help` (including `gauntlet help --json`) likewise reports
+  exit 1 through the JSON error envelope instead of exit 0.
+- A closed pipe (`gauntlet --help | head`) now reports the write failure
+  as exit 1 named on stderr, instead of dying with SIGPIPE (exit 141) on
+  some commands and exit 1 on others; the `sbom` command reports likewise.
+  JSON error envelopes now flatten multi-line messages onto one line, so
+  the envelope stays valid single-line JSON.
+- A journal rebuilt into a run summary now counts deletion-only events:
+  `del` without `ins` sets `lines_measured` and counts once per layer,
+  instead of listing as unmeasured and double-counting the deletion.
 - A stacked layer recovered from an earlier process is now attributed to
   the agent the schedule drew for its review in the end-of-run summary,
   instead of an empty agent label.
