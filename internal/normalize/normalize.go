@@ -87,7 +87,17 @@ var (
 	// as prose is unreadable: the sign at the start of the line is the whole
 	// meaning. These match the shapes that can only be a diff.
 	diffStartRe = regexp.MustCompile(`^(diff --git |index [0-9a-f]{4,}|--- (a/|/dev/null)|\+\+\+ (b/|/dev/null)|@@ .* @@|=== modified file)`)
+
+	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.\(none\)`)
 )
+
+// RedactEmails replaces email addresses in s with [redacted].
+func RedactEmails(s string) string {
+	if !strings.Contains(s, "@") {
+		return s
+	}
+	return emailRe.ReplaceAllString(s, "[redacted]")
+}
 
 // Config tunes one Normalizer. The zero value is usable: no rate limiting.
 type Config struct {

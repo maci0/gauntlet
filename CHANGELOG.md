@@ -88,6 +88,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - A journal rebuilt into a run summary now counts deletion-only events:
   `del` without `ins` sets `lines_measured` and counts once per layer,
   instead of listing as unmeasured and double-counting the deletion.
+- Run journals, `gauntlet show`, and `gauntlet doctor --json` no longer
+  carry email addresses in free text. Git's identity auto-detect error
+  names the operator and socket hostname without spelling the home path,
+  so home shortening alone left it on disk and in every pasted replay;
+  addresses now read `[redacted]` at those boundaries, and the agent
+  label is shortened like the text beside it.
 - A stacked layer recovered from an earlier process is now attributed to
   the agent the schedule drew for its review in the end-of-run summary,
   instead of an empty agent label.

@@ -114,7 +114,7 @@ func doctorDocument(overrides map[string]string) (doctorDoc, int) {
 		if path := overrides[a]; path != "" && binRunnable(path) {
 			pinned = true
 		}
-		doc.Agents = append(doc.Agents, doctorAgent{Name: row.Name, Installed: row.Installed, Usable: row.Usable, Note: row.Note})
+		doc.Agents = append(doc.Agents, doctorAgent{Name: row.Name, Installed: row.Installed, Usable: row.Usable, Note: normalize.RedactEmails(normalize.RedactHome(row.Note))})
 	}
 	for _, c := range agent.CoreTools {
 		doc.Core = append(doc.Core, doctorCore{Name: c.Name, Installed: have(c.Name), Purpose: c.Purpose})

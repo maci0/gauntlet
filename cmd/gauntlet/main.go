@@ -1116,7 +1116,10 @@ func releaseAll(runs []*dirRun) {
 // The live terminal and the --log file keep the full text.
 func journaledEvent(ev runner.Event) runner.Event {
 	if ev.Text != "" {
-		ev.Text = normalize.RedactHome(ev.Text)
+		ev.Text = normalize.RedactEmails(normalize.RedactHome(ev.Text))
+	}
+	if ev.Agent != "" {
+		ev.Agent = normalize.RedactHome(ev.Agent)
 	}
 	return ev
 }
@@ -1141,7 +1144,7 @@ func journaledEvent(ev runner.Event) runner.Event {
 func journaledArgs(args []string) []string {
 	out := make([]string, len(args))
 	for i, a := range args {
-		out[i] = runx.RedactSecrets(normalize.RedactHome(a))
+		out[i] = runx.RedactSecrets(normalize.RedactEmails(normalize.RedactHome(a)))
 	}
 	return out
 }

@@ -661,6 +661,11 @@ func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
 		if dir, ok := ev["dir"].(string); ok {
 			ev["dir"] = normalize.RedactHome(dir)
 		}
+		for _, k := range []string{"text", "agent"} {
+			if s, ok := ev[k].(string); ok {
+				ev[k] = normalize.RedactEmails(normalize.RedactHome(s))
+			}
+		}
 		if asJSON {
 			rest, merr := json.Marshal(ev)
 			if merr != nil {
