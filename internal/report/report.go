@@ -154,18 +154,14 @@ type Reporter struct {
 
 func (r *Reporter) Logf(at time.Time, format string, args ...any) {
 	if at.IsZero() {
-		at = r.clock()()
+		now := r.Now
+		if now == nil {
+			now = time.Now
+		}
+		at = now()
 	}
 	fmt.Fprintf(r.Out, "[%s] %s\n", humanize.Clock(at),
 		normalize.Sanitize(fmt.Sprintf(format, args...)))
-}
-
-// clock is the Reporter's clock: the injected one, or wall time.
-func (r *Reporter) clock() func() time.Time {
-	if r.Now != nil {
-		return r.Now
-	}
-	return time.Now
 }
 
 // Consume drains the bus until it closes.

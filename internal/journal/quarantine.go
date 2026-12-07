@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,18 +30,6 @@ import (
 // prunedDir holds the journals a prune took out of runs/. The name says what
 // the files are: pruned, still readable, one shard per day like runs/.
 func prunedDir() string { return filepath.Join(Home(), "pruned") }
-
-// sortedKeys returns a set's keys in order. The prune walks a set of touched
-// directories and both what it removes and the errors it notes come out in that
-// order, so two runs of the same prune over the same tree report the same thing.
-func sortedKeys(set map[string]struct{}) []string {
-	keys := make([]string, 0, len(set))
-	for key := range set {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	return keys
-}
 
 // quarantinePath is where the journal of runID waits after a prune.
 func quarantinePath(runID string) string {
@@ -317,7 +306,9 @@ func Restore(runID string) error {
 // is no longer there.
 func removeEmptyDirs(touched map[string]struct{}, root string) error {
 	emptied, removedRoot := false, false
-	for _, dir := range sortedKeys(touched) {
+	// Sorted so two runs of the same prune over the same tree remove dirs
+	// in the same order and report the same errors.
+	for _, dir := range slices.Sorted(maps.Keys(touched)) {
 		switch err := os.Remove(dir); {
 		case err == nil:
 			emptied = true

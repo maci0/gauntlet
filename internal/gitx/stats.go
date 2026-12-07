@@ -111,7 +111,7 @@ func (r *Repo) Sample(ctx context.Context, ownArtifacts map[string]bool) (Stats,
 	// reason from the other side: the cached value was measured under one set
 	// of own artifacts, and a caller holding another is owed a measurement of
 	// its own.
-	if r.haveLast && sameArtifactSet(r.lastOwn, ownArtifacts) {
+	if r.haveLast && maps.Equal(r.lastOwn, ownArtifacts) {
 		if since := r.now().Sub(r.lastAt); since >= 0 && since < minSampleInterval {
 			return r.lastVal, true
 		}
@@ -158,22 +158,6 @@ func (r *Repo) Sample(ctx context.Context, ownArtifacts map[string]bool) (Stats,
 	// reference would then describe a set that never existed.
 	r.lastOwn = maps.Clone(ownArtifacts)
 	return st, true
-}
-
-// sameArtifactSet reports whether two own-artifact sets name the same paths.
-// Two empty sets are the same set: an empty one owns nothing, so a measurement
-// taken under it counts every untracked file, which is what the next caller
-// holding an empty set wants too.
-func sameArtifactSet(a, b map[string]bool) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for p, own := range a {
-		if b[p] != own {
-			return false
-		}
-	}
-	return true
 }
 
 // Invalidate drops the cached sample so the next call measures fresh. Called

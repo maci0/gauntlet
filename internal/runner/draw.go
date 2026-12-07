@@ -13,21 +13,11 @@
 
 package runner
 
-import "time"
-
-const (
-	fnvOffset64 = 14695981039346656037
-	fnvPrime64  = 1099511628211
+import (
+	"hash/fnv"
+	"strconv"
+	"time"
 )
-
-func fnv64aString(s string) uint64 {
-	h := uint64(fnvOffset64)
-	for i := 0; i < len(s); i++ {
-		h ^= uint64(s[i])
-		h *= fnvPrime64
-	}
-	return h
-}
 
 // mix64 is the splitmix64 finalizer. FNV alone leaves structured inputs
 // correlated in low bits; this spreads them across the word so drawIndex's
@@ -53,34 +43,17 @@ func drawIndex64(seed uint64, key string, n int64) int64 {
 		return 0
 	}
 	ceil := (^uint64(0) / uint64(n)) * uint64(n)
-	keyHash := fnv64aString(key)
-	keyHash *= fnvPrime64
-
+	// The NUL separator keeps a trailing digit of the key from merging with
+	// the try counter's digits (key "a1" try 2 vs key "a" try 12).
 	for i := uint64(0); ; i++ {
-		h := fnvAppendUint(keyHash, i)
-		if v := mix64(seed ^ h); v < ceil {
+		h := fnv.New64a()
+		_, _ = h.Write([]byte(key))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(strconv.FormatUint(i, 10)))
+		if v := mix64(seed ^ h.Sum64()); v < ceil {
 			return int64(v % uint64(n))
 		}
 	}
-}
-
-func fnvAppendUint(h uint64, val uint64) uint64 {
-	if val == 0 {
-		h ^= '0'
-		return h * fnvPrime64
-	}
-	var buf [20]byte
-	pos := len(buf)
-	for val > 0 {
-		pos--
-		buf[pos] = byte('0' + (val % 10))
-		val /= 10
-	}
-	for _, b := range buf[pos:] {
-		h ^= uint64(b)
-		h *= fnvPrime64
-	}
-	return h
 }
 
 // SeedOrClock returns the configured seed, or one derived from the clock when

@@ -88,7 +88,10 @@ func (r *Runner) checkUsageLimit(ctx context.Context) {
 func probeUsage(ctx context.Context, argv []string) (float64, error) {
 	ctx, cancel := context.WithTimeout(ctx, usageProbeTimeout)
 	defer cancel()
-	bin := resolveProbe(argv[0])
+	bin := argv[0]
+	if p := runx.LookPath(bin); p != "" {
+		bin = p
+	}
 	cmd := exec.CommandContext(ctx, bin, argv[1:]...)
 	cmd.Dir = os.TempDir()
 	cmd.Env = runx.EnvIn(cmd.Dir)
@@ -107,13 +110,6 @@ func probeUsage(ctx context.Context, argv []string) (float64, error) {
 		return 0, fmt.Errorf("probe printed more than %d bytes", usageProbeMaxBytes)
 	}
 	return parseUsagePercent(out.String())
-}
-
-func resolveProbe(name string) string {
-	if p := runx.LookPath(name); p != "" {
-		return p
-	}
-	return name
 }
 
 // usageProbeMaxBytes is plenty for a percentage and a line or two of
