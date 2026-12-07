@@ -309,6 +309,15 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `gitops-review` itself is unchanged. Set names are part of the contract, so
   this rename is breaking and needs a major version.
 
+### Changed
+
+- The `gitops` review set is renamed to `devops`. Its members are unchanged:
+  `k8s-review`, `gitops-review`, `helm-review`, `container-review`,
+  `infra-review`, `sec-review`, and `dr-review`. `--reviews gitops` now
+  selects `gitops-review` alone, because the `-review` suffix may be omitted.
+  `gitops-review` itself is unchanged. Set names are part of the contract, so
+  this rename is breaking and needs a major version.
+
 ## 1.50.0
 
 ### Changed
