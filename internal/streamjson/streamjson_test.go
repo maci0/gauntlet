@@ -167,12 +167,21 @@ func TestMetadataDoesNotAffectTextClassification(t *testing.T) {
 func BenchmarkParseMetadata(b *testing.B) {
 	line := []byte(`{"text":"first",` + strings.Repeat(`"metadata":"ignored",`, 1000) +
 		`"usage":{"output_tokens":12},"nested":{"text":"second"},"type":"reasoning"}`)
+	if ev, ok := Parse(line); !ok || ev.Thinking != "first\nsecond" || ev.Usage.Output != 12 {
+		b.Fatalf("seeded line parsed to %+v, %v: the timed loop would discard the work it names", ev, ok)
+	}
 	b.SetBytes(int64(len(line)))
 	b.ReportAllocs()
+	var sink Event
 	for b.Loop() {
-		if _, ok := Parse(line); !ok {
+		ev, ok := Parse(line)
+		if !ok {
 			b.Fatal("valid JSON was rejected")
 		}
+		sink = ev
+	}
+	if sink.Thinking == "" {
+		b.Fatal("ParseMetadata sink stayed empty")
 	}
 }
 
@@ -399,18 +408,29 @@ func TestSkipValueRejectsACloser(t *testing.T) {
 }
 
 // BenchmarkParse measures the per-line cost every stream-mode output line and
-// every transcript record pays.
+// every transcript record pays. The result is kept in a sink rather than
+// discarded: a call whose answer is thrown away is one the compiler may
+// delete outright.
 func BenchmarkParse(b *testing.B) {
 	line := []byte(`{"type":"assistant","message":{"role":"assistant","content":[
 		{"type":"text","text":"Fixed the leak in pool.go by bounding the ring buffer."}],
 		"usage":{"input_tokens":900,"output_tokens":120,
 		"output_tokens_details":{"thinking_tokens":40}}}}`)
+	if ev, ok := Parse(line); !ok || ev.Text == "" || ev.Usage.Output != 120 {
+		b.Fatalf("seeded line parsed to %+v, %v: the timed loop would discard the work it names", ev, ok)
+	}
 	b.SetBytes(int64(len(line)))
 	b.ReportAllocs()
+	var sink Event
 	for b.Loop() {
-		if _, ok := Parse(line); !ok {
+		ev, ok := Parse(line)
+		if !ok {
 			b.Fatal("valid JSON was rejected")
 		}
+		sink = ev
+	}
+	if sink.Text == "" {
+		b.Fatal("Parse sink stayed empty")
 	}
 }
 

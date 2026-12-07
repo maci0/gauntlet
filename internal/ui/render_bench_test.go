@@ -79,10 +79,28 @@ func mNow() time.Time {
 // for the life of a run. The first frame rebuilds the grid order and the
 // filtered feed; timing from the second keeps one iteration's cost from
 // depending on how many the timer asks for.
+//
+// The seeded state also sets the parts of a frame whose rebuild is gated on
+// a dirty flag: a run whose grid order stops being rebuilt, or whose feed
+// stops being filtered, would still draw a non-empty frame, so the probe
+// checks the caches the first frame fills and leaves set. A change that
+// dropped either rebuild would then fail here instead of being timed as a
+// faster frame for the occupied size. The feed carries only Plain lines and
+// the filter is feedSignal, so the narrowed view is empty by construction;
+// rebuilding it is the work, and serving a cached view is not.
 func BenchmarkView(b *testing.B) {
 	m := renderModel(b)
 	if m.View() == "" {
 		b.Fatal("empty frame")
+	}
+	if m.orderDirty || len(m.sorted) != len(m.order) {
+		b.Fatalf("first frame left the grid order unbuilt: dirty=%v sorted=%d order=%d", m.orderDirty, len(m.sorted), len(m.order))
+	}
+	if m.feedDirty || len(m.feedView) != 0 {
+		b.Fatalf("first frame left the filtered feed unbuilt: dirty=%v view=%d feed=%d", m.feedDirty, len(m.feedView), len(m.feed))
+	}
+	if len(m.cellWidths) == 0 {
+		b.Fatal("first frame measured no review cell: the grid width path never ran")
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
