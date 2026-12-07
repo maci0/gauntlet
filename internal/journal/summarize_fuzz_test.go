@@ -68,7 +68,7 @@ func FuzzSummarizeTotals(f *testing.F) {
 		for name, total := range map[string]int{
 			"Ins": s.Ins, "Del": s.Del, "Tokens": s.Tokens, "Thinking": s.Thinking,
 		} {
-			if total < 0 || total > maxPlausibleCount {
+			if total < 0 || int64(total) > maxPlausibleCount {
 				t.Fatalf("%s = %d, outside [0, %d] for %q", name, total, maxPlausibleCount, data)
 			}
 		}

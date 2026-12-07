@@ -83,6 +83,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   whitespace) now counts as unset, like an empty one, instead of disabling
   color. `gauntlet doctor` names a state tree still at the legacy
   `~/.gauntlet` root as such instead of as the XDG default.
+- A cross-compile for a platform outside the release set (linux and darwin)
+  now fails with the reason instead of undefined-symbol errors: the sandbox
+  has an explicit branch for every other GOOS that refuses confinement
+  rather than falling through to an unconfined launch. The token and line
+  counters that bound agent and journal figures now compile on 32-bit
+  targets, where the bound as an untyped constant overflowed `int`.
 - A state-tree file written through the rename helper now records its
   rename in the directory holding it, so a checkpoint and a reload handoff
   survive the power cut they exist for instead of coming back as the previous

@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"math"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -87,7 +88,19 @@ func MayCarryUsage(line string) bool {
 // usage-shaped match can be someone else's sentinel: a stray math.MaxInt64
 // read as a count overflows the run total into nonsense. No review generates
 // a trillion tokens, so anything above this is a misparse, not a measurement.
-const maxPlausible = 1 << 40
+// The bound is an int64 so the constant itself fits every word size the
+// counters are compared on; as an untyped 1<<40 compared against an int it
+// does not compile on a 32-bit target, where no counter can reach it anyway.
+const maxPlausible int64 = 1 << 40
+
+// maxInt64 is math.MaxInt widened once, so comparisons against it stay value
+// comparisons on every word size (see parseCount).
+var maxInt64 int64 = math.MaxInt
+
+// maxPlausibleValue is the bound as a value: int(constant) is a constant
+// conversion the compiler rejects on a 32-bit target even in a dead branch,
+// where converting the variable is a defined value conversion.
+var maxPlausibleValue int64 = maxPlausible
 
 func maxMatch(pats []*regexp.Regexp, text string) int {
 	best := -1
@@ -108,7 +121,7 @@ func maxMatch(pats []*regexp.Regexp, text string) int {
 				}
 			}
 			n := parseCount(text[m[2]:end])
-			if n > best && n <= maxPlausible {
+			if n > best && int64(n) <= maxPlausible {
 				best = n
 			}
 		}
@@ -122,7 +135,12 @@ func maxMatch(pats []*regexp.Regexp, text string) int {
 // replacement trie per match. -1 stands for a span that is not a number, so a
 // miss leaves the caller's best where it was.
 func parseCount(s string) int {
-	n, digits := 0, 0
+	// The accumulator is an int64 for the same reason maxPlausible is: on a
+	// 32-bit target an int stops at 2^31-1, so a ten-digit claim the bound
+	// exists to refuse would wrap the int before the comparison. int64 holds
+	// every figure either bound admits and the first figure past it.
+	var n int64
+	digits := 0
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c == ',' || c == '_' {
@@ -133,16 +151,28 @@ func parseCount(s string) int {
 		}
 		// maxPlausible is checked on every step, not at the end, so a long run
 		// of digits cannot overflow the accumulator before it is compared.
-		n = n*10 + int(c-'0')
+		// The digit that crosses the bound is the last one read: n here is at
+		// most maxPlausible, so n*10+9 stays far inside int64.
+		n = n*10 + int64(c-'0')
 		if n > maxPlausible {
-			return maxPlausible + 1 // over the bound: not a measurement
+			// Compared through values, not constants: maxPlausible against
+			// an untyped MaxInt bound is itself a constant comparison, and
+			// on a 32-bit target the constant overflows int before the
+			// branch can be taken.
+			if maxInt64 >= maxPlausible {
+				return math.MaxInt // over the bound, as large as an int holds
+			}
+			return int(maxPlausibleValue) + 1 // over the bound: not a measurement
 		}
 		digits++
 	}
 	if digits == 0 {
 		return -1
 	}
-	return n
+	if n > math.MaxInt {
+		return math.MaxInt
+	}
+	return int(n)
 }
 
 // Tail is a fixed-size ring that keeps only the last size bytes of a stream.

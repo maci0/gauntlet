@@ -1270,7 +1270,7 @@ func FuzzParseUsage(f *testing.F) {
 			}{
 				{"output", u.Output}, {"thinking", u.Thinking}, {"total", u.Total},
 			} {
-				if c.n < -1 || c.n > maxPlausible {
+				if c.n < -1 || int64(c.n) > maxPlausible {
 					t.Fatalf("%s counter out of contract on %q: %d", c.name, in, c.n)
 				}
 			}
