@@ -252,7 +252,7 @@ func History(dir string) (map[string]ReviewHistory, error) {
 	// The directory is asked about once per journal line, and resolving a
 	// spelling costs a syscall per path component, so both sides are resolved
 	// once here instead of per line.
-	same := newDirMatcher(dir)
+	same := &dirMatcher{want: dir, real: realPath(dir), seen: map[string]string{}}
 	matched := 0
 	for _, run := range runs {
 		if !slices.ContainsFunc(run.Dirs, same.is) {
@@ -352,10 +352,6 @@ type dirMatcher struct {
 	want string
 	real string
 	seen map[string]string
-}
-
-func newDirMatcher(dir string) *dirMatcher {
-	return &dirMatcher{want: dir, real: realPath(dir), seen: map[string]string{}}
 }
 
 // is reports whether s names the wanted directory.

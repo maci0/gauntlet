@@ -396,7 +396,7 @@ func Open(runID string, now time.Time) (*Journal, error) {
 			return nil, err
 		}
 	}
-	w := newLineBuffer(f)
+	w := &lineBuffer{f: f, buf: make([]byte, 0, journalBufferBytes)}
 	return &Journal{runID: runID, path: path, f: f, w: w, enc: json.NewEncoder(w)}, nil
 }
 
@@ -414,10 +414,6 @@ type lineBuffer struct {
 	f     *os.File
 	buf   []byte
 	wrote bool
-}
-
-func newLineBuffer(f *os.File) *lineBuffer {
-	return &lineBuffer{f: f, buf: make([]byte, 0, journalBufferBytes)}
 }
 
 // Write takes the bytes json.Encoder produced, a whole value plus its

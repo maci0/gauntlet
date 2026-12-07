@@ -17,19 +17,12 @@ import (
 // separating removals from additions so the required bump kind is obvious.
 func AssertSurfaceUnchanged(t *testing.T, what string, want, got []string) {
 	t.Helper()
-	removed, added := nameDiff(sortedCopy(want), sortedCopy(got))
+	removed, added := nameDiff(slices.Sorted(slices.Values(want)), slices.Sorted(slices.Values(got)))
 	if len(removed) == 0 && len(added) == 0 {
 		return
 	}
 	t.Fatalf("the %s surface changed; CHANGELOG.md's consumer contract makes these names API\n  removed: %s\n  added:   %s\nremovals and renames are breaking and wait for the next major version; additions may land in a minor. Record the change in CHANGELOG.md and update the snapshot in this test in the same commit.",
 		what, quoteAll(removed), quoteAll(added))
-}
-
-func sortedCopy(names []string) []string {
-	out := make([]string, len(names))
-	copy(out, names)
-	slices.Sort(out)
-	return out
 }
 
 func nameDiff(want, got []string) (missing, extra []string) {

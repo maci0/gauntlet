@@ -8,14 +8,14 @@ import (
 	"testing"
 )
 
-func TestSortedCopyDoesNotMutateInput(t *testing.T) {
+func TestAssertSurfaceUnchangedSortedInputsNotMutated(t *testing.T) {
 	in := []string{"b", "a", "c"}
-	got := sortedCopy(in)
+	got := slices.Sorted(slices.Values(in))
 	if !slices.Equal(got, []string{"a", "b", "c"}) {
 		t.Fatalf("sortedCopy = %v, want [a b c]", got)
 	}
 	if !slices.Equal(in, []string{"b", "a", "c"}) {
-		t.Fatalf("sortedCopy mutated its input: %v", in)
+		t.Fatalf("Sorted mutated its input: %v", in)
 	}
 }
 

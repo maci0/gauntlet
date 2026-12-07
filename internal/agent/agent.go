@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -189,12 +190,7 @@ func takesEffort(tool string) bool {
 }
 
 func containsPlaceholder(argv []string, want string) bool {
-	for _, a := range argv {
-		if strings.Contains(a, want) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(argv, func(a string) bool { return strings.Contains(a, want) })
 }
 
 // IsOptIn reports whether the agent must be named explicitly to be used.
