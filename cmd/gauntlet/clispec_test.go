@@ -191,14 +191,20 @@ func TestOutputSelectionAndEnvelopes(t *testing.T) {
 		t.Fatalf("version -o json exited %d\n%s", code, errOut)
 	}
 	var doc struct {
-		Name    string `json:"name"`
-		Version string `json:"version"`
+		Name      string `json:"name"`
+		Version   string `json:"version"`
+		BuildMode string `json:"build_mode"`
 	}
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
 		t.Fatalf("version -o json: %v\n%s", err, out)
 	}
 	if doc.Name != "gauntlet" || doc.Version != version {
 		t.Fatalf("version document %+v, want gauntlet %s", doc, version)
+	}
+	// The mode rides beside the version so a figure taken from this binary
+	// carries how it was compiled; this test binary records one.
+	if doc.BuildMode == "" {
+		t.Fatalf("version document %+v carries no build_mode; a race build and a release build would read alike", doc)
 	}
 	noEnvelope(t, errOut)
 

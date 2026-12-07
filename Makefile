@@ -295,6 +295,19 @@ test-fast: ## run one package's tests without the race detector: make test-fast 
 	$(call NEEDS_PKG,test-fast)
 	$(call RUN_TESTS,$(PKG))
 
+# Benchmarks measure speed, so they run in the shipped mode: no race
+# detector, no coverage, the Makefile's tags and environment, and the one
+# package named. `go test -bench` already compiles optimized; adding
+# -race would instrument the code being timed and report the detector's
+# cost as the program's. The named list in the guard test
+# (TestMakefileSpeedFiguresRunInShippedMode) is the only sanctioned
+# exception set: test, test-pkg, cover, bench-local, and the shipped build.
+.PHONY: bench
+bench: | toolchain-min
+bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./internal/journal [RUN=BenchmarkNameRegex]
+	$(call NEEDS_PKG,bench)
+	CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench='$(if $(RUN),$(RUN),.)' -benchtime=1x -count=1 $(PKG)
+
 .PHONY: cover
 cover: | toolchain-min test-tmpdir test-cgo
 cover: ## test coverage summary, gated by COVER_MIN

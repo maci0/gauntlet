@@ -431,6 +431,7 @@ func buildSchema() schemaDoc {
 				OutputFields: []schemaField{
 					{Name: "name", Type: "string"},
 					{Name: "version", Type: "string"},
+					{Name: "build_mode", Type: "string"},
 				},
 				Errors: []string{"usage", "failed"},
 			},
@@ -673,10 +674,16 @@ func writeVersionJSON(out io.Writer) int {
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
+	// BuildMode rides beside the version so a figure taken from this binary
+	// (or recorded next to it) carries the mode that produced it; a
+	// race-detector build and a release build share a version string.
+	// Omitempty drops it only when no build info was recorded, never for a
+	// plain build, which records "plain".
 	if err := enc.Encode(struct {
-		Name    string `json:"name"`
-		Version string `json:"version"`
-	}{"gauntlet", version}); err != nil {
+		Name      string `json:"name"`
+		Version   string `json:"version"`
+		BuildMode string `json:"build_mode,omitempty"`
+	}{"gauntlet", version, buildModeOf()}); err != nil {
 		return failExit("failed", fmt.Sprintf("cannot write the version: %v", err))
 	}
 	return exitOK

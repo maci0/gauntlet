@@ -17,7 +17,7 @@ installed.
 | `gauntlet show <run-id>` | replay one run's journal |
 | `gauntlet resume [<run-id>]` | with no id, list the runs a crash cut off (an OOM kill, a crashed session, a power cut) and whether each can continue; with one, continue that run where it stopped. See [Resuming after a crash](RUNS.md#resuming-after-a-crash). |
 | `gauntlet schema [command]` | print the clispec description of this command. No network, no config, and no state root. A command path keeps that command and the top-level fields. The description follows [the CLI Spec](https://clispec.dev) v0.3, which is a candidate and not a conformance badge. |
-| `gauntlet version` / `help` | print the version / this help |
+| `gauntlet version` / `help` | print the version / this help. In JSON the version document also carries `build_mode` (`plain`, `race`, `cover`, or `race+cover`), naming how this binary was compiled |
 
 Each subcommand reads only the flags that mean something to it: `pick` takes
 `-C/--dir`, `--dirs` (and its `--target-dirs` alias), and `--prompt-dir`;

@@ -78,6 +78,15 @@ builds; run `make test-pkg` on the package before you push, since only the
 race detector finds the interleavings. Plain `go test` drops the tags and
 tests the no-database build, not the default one.
 
+Benchmarks run in the shipped mode, without the race detector or coverage
+instrumentation the gates use, so a figure taken there compares with a
+release build:
+
+```sh
+make bench PKG=./internal/journal                    # one package's benchmarks
+make bench PKG=./internal/journal RUN=BenchmarkName  # one benchmark in it
+```
+
 Tests must not write into a tmpfs or into an ignored path inside this repo:
 the prompt discovery tests would see their own fixtures as ignored. The
 Makefile points `TMPDIR` at `~/.cache/gauntlet/test` and ignores an exported

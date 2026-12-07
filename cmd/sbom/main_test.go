@@ -24,6 +24,19 @@ const buildTimeout = 5 * time.Minute
 // in for one: this package links nothing third-party, so its own build info
 // lists zero modules and every assertion over the component set passes
 // vacuously. The CLI is what a release actually ships.
+//
+// The build spells the shipped flavor here rather than calling the
+// Makefile's build target: this test runs inside `make test`, whose recipe
+// already holds the tree the nested make would rebuild, and a nested
+// `make build` writes ./gauntlet into the reviewed tree. What must match
+// the release is the tag set and the environment (CGO off, -trimpath, the
+// pinned microarchitecture levels), so the build below is
+// `make build`'s recipe with this package's tags made explicit: the
+// Makefile default is sqlite, an explicit -tags here would silently test
+// the no-database build under every tag leg of CI (`make test TAGS=` and
+// `TAGS=notoktop` clear it for this binary, which is itself built without
+// tests). GoLinks aside, a build with no tags inventories a program no
+// release contains, so the component set it proves is the wrong set.
 func inventoryBinary(t *testing.T, pkg, name string) string {
 	t.Helper()
 	if _, err := exec.LookPath("go"); err != nil {
@@ -32,8 +45,25 @@ func inventoryBinary(t *testing.T, pkg, name string) string {
 	bin := filepath.Join(t.TempDir(), name)
 	ctx, cancel := context.WithTimeout(t.Context(), buildTimeout)
 	defer cancel()
-	build := exec.CommandContext(ctx, "go", "build", "-o", bin, pkg)
+	build := exec.CommandContext(ctx, "go", "build",
+		"-tags", "sqlite",
+		"-trimpath", "-buildvcs=false",
+		"-ldflags", "-s -w -X main.version=dev",
+		"-o", bin, pkg)
 	build.Dir = filepath.Join("..", "..")
+	// The Makefile pins these so an ambient `go env -w` cannot compile a
+	// different program under the same name; the nested build inherits the
+	// test binary's environment, which carries none of that pinning.
+	build.Env = append(os.Environ(),
+		"CGO_ENABLED=0",
+		"GOFLAGS=-mod=readonly",
+		"GOWORK=off",
+		"GOTOOLCHAIN=local",
+		"GOAMD64=v1",
+		"GOARM64=v8.0",
+		"GOEXPERIMENT=",
+		"GOFIPS140=off",
+	)
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build %s: %v\n%s", pkg, err, out)
 	}

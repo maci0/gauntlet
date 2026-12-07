@@ -65,6 +65,14 @@ func resolveVersion(stamped string) string {
 	return resolveStamped(stamped, bi)
 }
 
+// buildModeOf reads this binary's recorded settings. It is a separate read
+// from resolveVersion's because each names one fact; the cost is one
+// in-process parse at startup, and version output is not a hot path.
+func buildModeOf() string {
+	bi, _ := debug.ReadBuildInfo()
+	return buildMode(bi)
+}
+
 // resolveStamped keeps an explicit -ldflags stamp untouched. A toolchain build
 // without one records "(devel)" for an out-of-module build, possibly nothing,
 // and since go1.27 its own tag plus "+dirty" for a working-tree build; the
@@ -75,6 +83,39 @@ func resolveStamped(stamped string, bi *debug.BuildInfo) string {
 		return stamped
 	}
 	return strings.TrimPrefix(bi.Main.Version, "v")
+}
+
+// buildMode names how this binary was compiled, from the build settings the
+// toolchain recorded in it. A figure read beside the version is only
+// comparable when the mode that produced the binary travels with it: a
+// race-detector test binary and a plain release build differ in
+// optimization and instrumentation, yet carried the same version line.
+// The go command records -race and -cover only when they were passed, so
+// absent means plain. No build info at all (a fixture carrying none) names
+// nothing rather than guessing.
+func buildMode(bi *debug.BuildInfo) string {
+	if bi == nil {
+		return ""
+	}
+	var race, cover bool
+	for _, s := range bi.Settings {
+		switch s.Key {
+		case "-race":
+			race = s.Value == "true"
+		case "-cover":
+			cover = s.Value == "true"
+		}
+	}
+	switch {
+	case race && cover:
+		return "race+cover"
+	case race:
+		return "race"
+	case cover:
+		return "cover"
+	default:
+		return "plain"
+	}
 }
 
 // Exit codes, matching the Python original so scripts keep working.

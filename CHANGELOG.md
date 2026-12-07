@@ -24,6 +24,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Added
 
+- `gauntlet version -o json` now carries `build_mode` beside the version
+  (`plain`, `race`, `cover`, or `race+cover`), so a figure taken from a
+  binary names how it was compiled. `make bench PKG=./internal/<pkg>`
+  runs one package's benchmarks in the shipped mode, without the race
+  detector or coverage instrumentation the test gates use.
 - `SECURITY.md` at the repository root names GitHub private vulnerability
   reporting and the supported-versions policy (latest release only), so a
   suspected vulnerability has a private path that is not a public issue.
