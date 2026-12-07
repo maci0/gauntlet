@@ -242,6 +242,21 @@ func appendIndexLocked(s Summary) (err error) {
 	if err != nil {
 		return err
 	}
+	// A previous append cut mid-line (a process that died between Write
+	// and its rollback, or a power cut the rollback never ran for) leaves
+	// a fragment with no terminator. Appending raw would weld this row
+	// onto it and lose both lines; the listing rebuilds welded rows from
+	// journals, which drops the Close-only fields (Args, ExitCode, Elapsed).
+	// Terminate the fragment first: it stays unparseable on its own line,
+	// skipped by every reader, and this row parses whole.
+	if end > 0 {
+		var last [1]byte
+		if _, rerr := f.ReadAt(last[:], end-1); rerr == nil && last[0] != '\n' {
+			if _, werr := f.Write([]byte{'\n'}); werr != nil {
+				return errors.Join(werr, f.Truncate(end))
+			}
+		}
+	}
 	if _, err = f.Write(line); err != nil {
 		return errors.Join(err, f.Truncate(end))
 	}
@@ -276,7 +291,9 @@ func openIndexForAppend() (*os.File, bool, error) {
 	if !errors.Is(err, os.ErrExist) {
 		return nil, false, err
 	}
-	f, err = openNoFollow(indexPath(), os.O_WRONLY|os.O_APPEND)
+	// RDWR, not WRONLY: appendIndexLocked reads the last byte back to spot
+	// a fragment a killed append left unterminated, before it writes.
+	f, err = openNoFollow(indexPath(), os.O_RDWR|os.O_APPEND)
 	if err != nil {
 		return nil, false, err
 	}

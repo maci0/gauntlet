@@ -185,6 +185,24 @@ func pruneLocked(keep int) (PruneResult, error) {
 		}
 		res.Moved++
 		touched[filepath.Dir(j.path)] = struct{}{}
+		// Every other copy of the same run under runs/ goes too:
+		// allJournals dedupes by id, so the listed copy is the only one
+		// quarantine saw, and a stray copy would stay in the listing tree
+		// past the bound, resurrecting the run at the next listing.
+		// quarantine() already refused to clobber an existing copy, so a
+		// stray is dropped, never renamed over the kept one.
+		for _, stray := range journalCopies(j.id) {
+			if stray == j.path {
+				continue
+			}
+			if err := removeQuarantineDuplicate(stray); err != nil {
+				if !errors.Is(err, fs.ErrNotExist) {
+					note(err)
+				}
+				continue
+			}
+			touched[filepath.Dir(stray)] = struct{}{}
+		}
 	}
 	// Moving the journals is what empties a shard, and os.Remove on a
 	// directory succeeds only when nothing is left in it, so a shard a
@@ -213,6 +231,23 @@ func pruneLocked(keep int) (PruneResult, error) {
 	// failed is an error the caller already gets. A run left behind for still
 	// being written is not a removal and is not counted as one.
 	return res, nil
+}
+
+// journalCopies returns every file carrying runID under runs/, in walk order
+// (top of runs/, then shards in ReadDir order). The caller picks by
+// preference; the rest are duplicates the id-is-the-key rule counts once.
+func journalCopies(runID string) []string {
+	all, err := walkShards(runsDir(), journalsInDir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, j := range all {
+		if j.id == runID {
+			out = append(out, j.path)
+		}
+	}
+	return out
 }
 
 // readAllIndex parses the whole index, oldest first, skipping the lines it

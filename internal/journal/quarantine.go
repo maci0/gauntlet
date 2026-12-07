@@ -54,9 +54,22 @@ func journalPath(runID string) string {
 // at once, and a crash leaves the journal in one directory or the other
 // rather than half of it. Both directories are synced, since neither the
 // removal nor the arrival is recorded anywhere else.
+//
+// The rename is refused when the destination already holds this run's
+// journal: os.Rename would replace it, and the run the quarantine kept would
+// be the copy that just arrived -- possibly the shorter one, possibly a
+// stray filed where the id does not name, while a live journal is appended
+// to under the stated id. Prune already moves the run's listed copy first
+// (allJournals dedupes by id); a second copy that arrives at this path is
+// the same run by the id-is-the-key rule, so dropping it loses no run.
 func quarantine(runID, path string) error {
 	dst := quarantinePath(runID)
 	if err := gauntlethome.MkdirAllPrivateDurable(filepath.Dir(dst)); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(dst); err == nil {
+		return removeQuarantineDuplicate(path)
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	if err := os.Rename(path, dst); err != nil {
@@ -66,6 +79,34 @@ func quarantine(runID, path string) error {
 		return err
 	}
 	return gauntlethome.SyncDir(filepath.Dir(path))
+}
+
+// removeQuarantineDuplicate unlinks a second copy of a run the quarantine
+// already holds, and syncs its directory so the removal is durable. The
+// caller holds the index lock (Prune), so no Close can append a row for a
+// journal this copy's removal would orphan mid-pass.
+func removeQuarantineDuplicate(path string) error {
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	return gauntlethome.SyncDir(filepath.Dir(path))
+}
+
+// quarantineCopies returns every file carrying runID under pruned/, in walk
+// order (top of pruned/, then shards in ReadDir order). Callers pick a copy
+// by preference; the rest are duplicates the id-is-the-key rule counts once.
+func quarantineCopies(runID string) ([]namedJournal, error) {
+	all, err := walkShards(prunedDir(), journalsInDir)
+	if err != nil {
+		return nil, err
+	}
+	var out []namedJournal
+	for _, j := range all {
+		if j.id == runID {
+			out = append(out, j)
+		}
+	}
+	return out, nil
 }
 
 // trimQuarantine deletes the quarantines a keep no longer covers, oldest
@@ -86,23 +127,33 @@ func trimQuarantine(keep int) (int, error) {
 	if len(held) <= keep {
 		return 0, nil
 	}
+	// Every copy of an evicted run goes: listQuarantined dedupes by id, so
+	// unlinking only the listed copy would leave its duplicates behind,
+	// past every keep, and the next trim would count the run as held again.
 	touched := make(map[string]struct{}, 4)
 	evicted := 0
 	for _, q := range slices.Backward(held[keep:]) {
-		if err := os.Remove(q.path); err != nil {
-			// A file that was already gone was destroyed by something
-			// else, and the caller warns about permanent loss, so this
-			// call does not enter the count.
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			return evicted, err
+		copies := []namedJournal{q}
+		if extra, err := quarantineCopies(q.id); err == nil {
+			copies = extra
 		}
-		evicted++
-		dir := filepath.Dir(q.path)
-		touched[dir] = struct{}{}
-		if err := gauntlethome.SyncDir(dir); err != nil {
-			return evicted, err
+		for _, copy := range copies {
+			// A file already gone was destroyed by something else, and the
+			// caller warns about permanent loss, so it does not enter the
+			// count. It does enter touched's sync: an evicted run stays
+			// evicted only where the removal is recorded.
+			if err := os.Remove(copy.path); err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				return evicted, err
+			}
+			evicted++
+			dir := filepath.Dir(copy.path)
+			touched[dir] = struct{}{}
+			if err := gauntlethome.SyncDir(dir); err != nil {
+				return evicted, err
+			}
 		}
 	}
 	return evicted, removeEmptyDirs(touched, prunedDir())
@@ -131,8 +182,11 @@ func Pruned(runID string) bool {
 	if !ValidRunID(runID) {
 		return false
 	}
-	_, err := os.Lstat(quarantinePath(runID))
-	return err == nil
+	if _, err := os.Lstat(quarantinePath(runID)); err == nil {
+		return true
+	}
+	copies, err := quarantineCopies(runID)
+	return err == nil && len(copies) > 0
 }
 
 // listQuarantined walks pruned/ newest first, by the same run id ordering and
@@ -194,12 +248,24 @@ func Restore(runID string) error {
 		} else if listed {
 			return fmt.Errorf("%w: %s", ErrAlreadyListed, runID)
 		}
-		src := quarantinePath(runID)
-		if _, err := os.Lstat(src); err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("%w: %s under %s", ErrNotPruned, runID, prunedDir())
-			}
+		// Every copy of the run: the one in the shard its id names is the
+		// preferred copy, a stray in another shard is the same run. Restore
+		// the preferred one and unlink the rest, else the strays stay
+		// behind to be counted, trimmed, or restored a second time under
+		// an id the listing now holds.
+		copies, err := quarantineCopies(runID)
+		if err != nil {
 			return err
+		}
+		if len(copies) == 0 {
+			return fmt.Errorf("%w: %s under %s", ErrNotPruned, runID, prunedDir())
+		}
+		src := copies[0].path
+		for _, c := range copies {
+			if c.path == quarantinePath(runID) {
+				src = c.path
+				break
+			}
 		}
 		dst := journalPath(runID)
 		if err := gauntlethome.MkdirAllPrivateDurable(filepath.Dir(dst)); err != nil {
@@ -214,12 +280,22 @@ func Restore(runID string) error {
 		if err := gauntlethome.SyncDir(filepath.Dir(src)); err != nil {
 			return err
 		}
+		emptied := map[string]struct{}{filepath.Dir(src): {}}
+		for _, c := range copies {
+			if c.path == src {
+				continue
+			}
+			if err := removeQuarantineDuplicate(c.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			emptied[filepath.Dir(c.path)] = struct{}{}
+		}
 		// The move is what empties the shard it came out of, so the directory
 		// goes with it, the way the prune's own move does. Left behind, one
 		// empty directory per restore is the unbounded growth the quarantine
 		// bound exists to stop, and no later trim can remove it: trimQuarantine
 		// only unlinks files and the shard no longer holds any.
-		if err := removeEmptyDirs(map[string]struct{}{filepath.Dir(src): {}}, prunedDir()); err != nil {
+		if err := removeEmptyDirs(emptied, prunedDir()); err != nil {
 			return err
 		}
 		// A row left over from before the prune would be reconstructed from

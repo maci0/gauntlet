@@ -3194,6 +3194,45 @@ func TestOpenIndexForAppendReportsTheCreate(t *testing.T) {
 	}
 }
 
+// An append cut mid-line by a killed process leaves a fragment with no
+// terminator. The next append must terminate it, not weld its row onto it:
+// welded, both lines parse as neither, and the listing that rebuilds the
+// welded run from its journal drops the fields only Close carries.
+func TestAppendIndexTerminatesAPartialTail(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
+	record(t, "20260825T090000Z-0001", base)
+	f, err := os.OpenFile(indexPath(), os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"run_id":"deadbeef`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	record(t, "20260825T100000Z-0002", base.Add(time.Hour))
+	data, err := os.ReadFile(indexPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []Summary
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+		var s Summary
+		if err := json.Unmarshal([]byte(line), &s); err == nil {
+			rows = append(rows, s)
+		}
+	}
+	if len(rows) != 2 {
+		t.Fatalf("index rows = %d, want 2: %+v", len(rows), rows)
+	}
+	if rows[1].RunID != "20260825T100000Z-0002" || rows[1].ExitCode == nil {
+		t.Errorf("the row after a partial tail is not the Close row: %+v", rows[1])
+	}
+}
+
 // A backup that has only been written has not been proven restorable. The
 // archive docs/RUNS.md tells an operator to take is runs/ and pruned/ and
 // nothing derived, unpacked into an empty directory and read through

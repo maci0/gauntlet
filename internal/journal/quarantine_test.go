@@ -415,6 +415,74 @@ func TestRestoreRemovesTheShardItEmptied(t *testing.T) {
 	}
 }
 
+// A second copy of a stale run filed in another shard is the same run:
+// pruning the listed copy must take the stray with it, or it stays in
+// runs/ past the bound and the next listing resurrects the run.
+func TestPruneRemovesEveryCopyOfAStaleRun(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
+	record(t, "20260825T090000Z-0001", base)
+	record(t, "20260825T100000Z-0002", base.Add(time.Hour))
+	record(t, "20260825T110000Z-0003", base.Add(2*time.Hour))
+	stray := filepath.Join(runsDir(), "2026-08-26", "20260825T090000Z-0001.jsonl")
+	if err := os.MkdirAll(filepath.Dir(stray), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(journalPath("20260825T090000Z-0001"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stray, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Prune(1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stray); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the stray copy survived the prune: %v", err)
+	}
+}
+
+// A quarantine rename onto a run it already holds must not replace the
+// held copy: the incoming copy may be the shorter one, and the held one
+// is what a restore would return.
+func TestQuarantineDoesNotClobberTheHeldCopy(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
+	const id = "20260825T090000Z-0001"
+	record(t, id, base)
+	record(t, "20260825T100000Z-0002", base.Add(time.Hour))
+	if _, err := Prune(1); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.ReadFile(quarantinePath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second copy of the same run in a stray shard, with shorter content.
+	record(t, id, base)
+	stray := filepath.Join(runsDir(), "2026-08-26", id+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(stray), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stray, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := quarantine(id, stray); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(quarantinePath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(held) {
+		t.Errorf("the held copy was replaced by the stray: %d bytes, want %d", len(after), len(held))
+	}
+	if _, err := os.Stat(stray); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the stray copy was not dropped: %v", err)
+	}
+}
+
 // Inspect is what a restore is checked against, so it counts a row whose
 // journal is gone, not just a journal the index never learned of.
 func TestInspectCountsBothDisagreements(t *testing.T) {

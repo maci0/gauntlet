@@ -51,6 +51,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- A journal index append cut mid-line no longer welds the next row onto the
+  fragment, and a prune now removes every copy of a stale run (listed and
+  stray alike) instead of leaving a duplicate to resurrect it in the listing;
+  quarantining a run the quarantine already holds no longer replaces the
+  held copy with the incoming one.
+
 - A relative `XDG_CONFIG_HOME` is now ignored when preparing OpenCode's
   config directory, as the XDG specification says and as the other XDG
   bases already were: `~/.config/opencode` is prepared instead of a
