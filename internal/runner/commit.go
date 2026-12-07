@@ -210,7 +210,7 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 		timeout = commitTimeout
 	}
 	argv, err := agent.BuildCmd(spec, prompt.CommitPrompt(),
-		agent.BuildOpts{Context: ctx, Binary: r.cfg.Bin[spec.Tool], Timeout: timeout, Dir: r.cfg.Dir,
+		agent.BuildOpts{Context: ctx, Binary: r.cfg.Bin[spec.Tool], Stream: r.cfg.Stream, Timeout: timeout, Dir: r.cfg.Dir,
 			Now: r.bus.Clock()})
 	if err != nil {
 		r.log("Cannot build %s command for %s: %v", action, spec.Label(), err)
@@ -225,15 +225,21 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 
 	r.log("Running %s step with %s", action, spec.Label())
 	r.st.addCommitRun()
-	pr := runProc(ctx, withACP(ctx, procOpts{
+	pr, overBudget := r.boundedLaunch(ctx, fmt.Sprintf("%s step with %s", action, spec.Label()), withACP(ctx, procOpts{
 		Tool: spec.Tool, NoSandbox: r.cfg.NoSandbox, SandboxWrite: r.cfg.SandboxWrite,
 		Argv: argv, Dir: r.cfg.Dir, Timeout: timeout,
 		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit, Now: r.now,
-		Sink: r.outputSink("commit", spec.Label()),
+		Stream: r.cfg.Stream,
+		Sink:   r.outputSink("commit", spec.Label()),
 	}, spec, prompt.CommitPrompt(), false, ""))
 
 	status := StatusOK
 	switch {
+	case overBudget:
+		// The launch was stopped for spending the run's whole budget on its
+		// own. Whatever it managed to commit before the stop is not read off
+		// the stream, exactly as for a stopped review.
+		status = StatusFail
 	case pr.Err != nil:
 		r.log("%s step FAILED to launch (%s): %v", action, spec.Label(), pr.Err)
 		status = StatusFail

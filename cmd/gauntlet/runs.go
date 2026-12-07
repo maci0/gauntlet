@@ -663,7 +663,7 @@ func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
 		}
 		for _, k := range []string{"text", "agent"} {
 			if s, ok := ev[k].(string); ok {
-				ev[k] = normalize.RedactEmails(normalize.RedactHome(s))
+				ev[k] = redactJournalText(s)
 			}
 		}
 		if asJSON {

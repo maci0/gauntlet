@@ -173,6 +173,22 @@ func (s *Stats) addCommitFail() {
 	s.mu.Unlock()
 }
 
+// addTokens records one non-review launch's spend (a commit step, a
+// conflict resolution) in the run tally the token budget reads. It is the
+// tally half of Add without the result: those launches have no review row,
+// so nothing joins Counts or ByAgent, but the ceiling is one for the run
+// and their tokens spend against it exactly as a review's do.
+func (s *Stats) addTokens(tokens, thinking int) {
+	if tokens <= 0 && thinking <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.tokens += max(tokens, 0)
+	s.thinking += max(thinking, 0)
+	s.mu.Unlock()
+	s.run.Add(tokens)
+}
+
 // fold adds one result to the running aggregates. The caller holds s.mu.
 func (s *Stats) fold(r Result) {
 	s.tokens += r.Tokens

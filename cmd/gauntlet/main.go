@@ -1160,7 +1160,7 @@ func releaseAll(runs []*dirRun) {
 // shortened copy.
 func journaledEvent(ev runner.Event) runner.Event {
 	if ev.Text != "" {
-		ev.Text = normalize.RedactEmails(normalize.RedactHome(ev.Text))
+		ev.Text = redactJournalText(ev.Text)
 	}
 	if ev.Agent != "" {
 		ev.Agent = normalize.RedactHome(ev.Agent)
@@ -1185,19 +1185,27 @@ func journaledEvent(ev runner.Event) runner.Event {
 // redaction every child process's output already goes through, for the same
 // reason: a key printed
 // by a tool reaches the journal, and this one is printed by the operator's
-// own shell. RedactHome runs too, since a userinfo-bearing argument carries
-// both an account and a password.
+// own shell. redactJournalText runs too, since a userinfo-bearing argument
+// carries both an account and a password.
 func journaledArgs(args []string) []string {
 	out := make([]string, len(args))
 	for i, a := range args {
-		// RedactSecrets first: its userinfo pass strips "alice:secret@" whole,
-		// leaving the host. RedactEmails first would read the userinfo as an
-		// address and leave "https://alice:[redacted]/repo.git" -- the password
-		// gone but the account and a mangled host kept, and the shape the
-		// test pins (scheme, host, path) lost.
-		out[i] = normalize.RedactEmails(runx.RedactSecrets(normalize.RedactHome(a)))
+		// redactJournalText strips URL userinfo before its email pass, and
+		// RedactSecrets runs next, its own userinfo pass first: both strip
+		// "alice:secret@" whole, leaving the host -- the shape the test
+		// pins (scheme, host, path). RedactEmails closes, so an address a
+		// secret value carried is redacted once the secret itself is gone.
+		out[i] = normalize.RedactEmails(runx.RedactSecrets(redactJournalText(a)))
 	}
 	return out
+}
+
+// redactJournalText applies the identity redactions shared by journaled text
+// and exported notes. URL userinfo goes first: otherwise the email pass can
+// consume a password-and-host suffix as an address, leaving the account and
+// a placeholder where the credential stood.
+func redactJournalText(s string) string {
+	return normalize.RedactEmails(runx.RedactUserinfo(normalize.RedactHome(s)))
 }
 
 // writeSummary closes the journal with this run's index entry. end is the

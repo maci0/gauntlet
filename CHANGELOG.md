@@ -48,6 +48,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Security
 
+- The commit step and the conflict resolver now spend against `--token-budget`
+  like reviews do: their tokens join the run tally instead of being excluded
+  from it, and a launch that reaches the whole ceiling on its own is stopped
+  and read as failed rather than as landed.
 - The `bunx` fallback for `dsh` now fetches with `--ignore-scripts` and a
   one-day minimum release age ahead of the pinned spec, so no install-time
   lifecycle script runs at fetch time and a just-published version under the
