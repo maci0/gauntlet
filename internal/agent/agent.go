@@ -569,6 +569,13 @@ func BuildCmd(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
 		}
 		cmd[0] = expanded
 	}
+	// A path-form executable that is still relative after expansion would
+	// resolve against the child's working directory (the reviewed tree) at
+	// exec. Registration refuses one written relative; this is the same
+	// refusal at launch, where a $VAR that expands to a relative path lands.
+	if len(cmd) > 0 && opts.Binary == "" && strings.ContainsRune(cmd[0], filepath.Separator) && !filepath.IsAbs(cmd[0]) {
+		return nil, fmt.Errorf("custom agent %q executable %q is relative; use an absolute path or a bare name resolved on PATH", spec.Tool, cmd[0])
+	}
 	for _, a := range cmd {
 		if len(a) > maxPromptArg {
 			return nil, fmt.Errorf("an argument is %d bytes, over the %d-byte "+

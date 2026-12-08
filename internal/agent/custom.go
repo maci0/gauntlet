@@ -197,6 +197,16 @@ func (c Custom) validateArgv(name string) error {
 			return fmt.Errorf("custom agent %q: argv executable cannot contain %s", name, p)
 		}
 	}
+	// A relative executable carrying a directory component resolves against
+	// the child's working directory at exec, so a reviewed tree naming
+	// `./agent` in agents.json (reachable through a GAUNTLET_HOME inside the
+	// tree) would run its own file with permissions bypassed. Bare names
+	// stay PATH-resolved (absolute-only there); path forms must be absolute
+	// once ~/$VAR expansion -- the same expansion the launch performs -- has
+	// run. An unset variable cannot be judged here: BuildCmd refuses it.
+	if strings.ContainsRune(c.Argv[0], filepath.Separator) && !needsExpand(c.Argv[0]) && !filepath.IsAbs(c.Argv[0]) {
+		return fmt.Errorf("custom agent %q: argv executable %q is relative; use an absolute path or a bare name resolved on PATH", name, c.Argv[0])
+	}
 	prompts := 0
 	for _, a := range c.Argv {
 		if strings.TrimSpace(a) == "" {

@@ -22,6 +22,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Security
+
+- A custom agent's executable with a directory component must now be absolute (after `~`/`$VAR` expansion): a relative `./agent` in `agents.json` resolved against the reviewed tree at launch and would have run the tree's own file. Bare names still resolve on the absolute-only `PATH`, and `--agent-cmd` with a relative path executable is refused.
+
 ### Fixed
 
 - The state-tree and repository-bundle backup recipes in `docs/RUNS.md` now run on macOS: they called the GNU `sync FILE` and `sync -f` forms directly, which the BSD sync there rejects, so the job failed at the durability step on a claimed platform. Both recipes record through one probe (`sync FILE`, then `sync -f`, then a bare `sync`), and the completion line's byte count no longer carries `wc`'s padding.

@@ -3246,6 +3246,26 @@ func firstDuplicate(entries []string) string {
 	return ""
 }
 
+func TestCustomAgentRelativeExecutableRefused(t *testing.T) {
+	t.Cleanup(resetCustom(t))
+	// A path-form relative executable resolves against the reviewed tree at
+	// exec; registration must refuse it the way ParseBin refuses ./x.
+	for _, argv0 := range []string{"./agent", "bin/agent", "../agent"} {
+		if err := Register("relbot", Custom{Argv: []string{argv0, "-p", "{prompt}"}}); err == nil {
+			t.Fatalf("Register with argv0 %q: want refusal", argv0)
+		}
+	}
+	// A $VAR expanding to a relative path is judged at launch instead.
+	t.Setenv("GAUNTLET_RELROOT", "relative-bin")
+	def := Custom{Argv: []string{"$GAUNTLET_RELROOT/agent", "-p", "{prompt}"}}
+	if err := Register("relbot", def); err != nil {
+		t.Fatalf("Register with $VAR argv0: %v", err)
+	}
+	if _, err := BuildCmd(Spec{Tool: "relbot"}, "P", BuildOpts{}); err == nil {
+		t.Fatal("BuildCmd with $VAR expanding relative: want refusal")
+	}
+}
+
 func TestCustomAgentBinaryResolutionAndInstalled(t *testing.T) {
 	t.Cleanup(resetCustom(t))
 	dir := t.TempDir()
