@@ -14,8 +14,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
+	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
+
+	"github.com/maci0/gauntlet/internal/gauntlethome"
 )
 
 // PruneResult is what one Prune did to the history: Moved runs left the listing for
@@ -170,6 +175,12 @@ func pruneLocked(keep int) (PruneResult, error) {
 	}
 
 	touched := make(map[string]struct{}, 4)
+	// One walk grouped by run id serves every stray lookup below: asking
+	// for copies per moved run re-read the whole runs/ tree per run, so a
+	// prune past the window cost O(moved * tree) directory reads. The walk
+	// runs under the index lock, so no Close appends a copy mid-pass.
+	straysByID := copiesByID(runsDir())
+	strayDirs := make(map[string]struct{}, 4)
 	res := PruneResult{}
 	for _, j := range movable {
 		// The journal is renamed into pruned/ rather than unlinked, so a
@@ -191,17 +202,26 @@ func pruneLocked(keep int) (PruneResult, error) {
 		// past the bound, resurrecting the run at the next listing.
 		// quarantine() already refused to clobber an existing copy, so a
 		// stray is dropped, never renamed over the kept one.
-		for _, stray := range journalCopies(j.id) {
-			if stray == j.path {
+		for _, stray := range straysByID[j.id] {
+			if stray.path == j.path {
 				continue
 			}
-			if err := removeQuarantineDuplicate(stray); err != nil {
+			// Unlinked here and synced once per directory after the loop:
+			// syncing per stray repeats the same directory sync for every
+			// copy a shard holds.
+			if err := os.Remove(stray.path); err != nil {
 				if !errors.Is(err, fs.ErrNotExist) {
 					note(err)
 				}
 				continue
 			}
-			touched[filepath.Dir(stray)] = struct{}{}
+			touched[filepath.Dir(stray.path)] = struct{}{}
+			strayDirs[filepath.Dir(stray.path)] = struct{}{}
+		}
+	}
+	for _, dir := range slices.Sorted(maps.Keys(strayDirs)) {
+		if err := gauntlethome.SyncDir(dir); err != nil {
+			note(err)
 		}
 	}
 	// Moving the journals is what empties a shard, and os.Remove on a
@@ -231,23 +251,6 @@ func pruneLocked(keep int) (PruneResult, error) {
 	// failed is an error the caller already gets. A run left behind for still
 	// being written is not a removal and is not counted as one.
 	return res, nil
-}
-
-// journalCopies returns every file carrying runID under runs/, in walk order
-// (top of runs/, then shards in ReadDir order). The caller picks by
-// preference; the rest are duplicates the id-is-the-key rule counts once.
-func journalCopies(runID string) []string {
-	all, err := walkShards(runsDir(), journalsInDir)
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, j := range all {
-		if j.id == runID {
-			out = append(out, j.path)
-		}
-	}
-	return out
 }
 
 // readAllIndex parses the whole index, oldest first, skipping the lines it

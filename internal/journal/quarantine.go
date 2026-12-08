@@ -92,21 +92,22 @@ func removeQuarantineDuplicate(path string) error {
 	return gauntlethome.SyncDir(filepath.Dir(path))
 }
 
-// quarantineCopies returns every file carrying runID under pruned/, in walk
-// order (top of pruned/, then shards in ReadDir order). Callers pick a copy
-// by preference; the rest are duplicates the id-is-the-key rule counts once.
-func quarantineCopies(runID string) ([]namedJournal, error) {
-	all, err := walkShards(prunedDir(), journalsInDir)
-	if err != nil {
-		return nil, err
-	}
-	var out []namedJournal
+// copiesByID groups every journal file under root by run id, in walk order
+// (top of root, then shards in ReadDir order). Callers with many ids to look
+// up walk once here rather than re-walking the tree per id: a prune that
+// evicts past the window paid a full tree read per run. A walk error leaves
+// the batch it read; callers fall back to the copy they already hold.
+func copiesByID(root string) map[string][]namedJournal {
+	all, _ := walkShards(root, journalsInDir)
+	byID := make(map[string][]namedJournal, len(all))
 	for _, j := range all {
-		if j.id == runID {
-			out = append(out, j)
-		}
+		byID[j.id] = append(byID[j.id], j)
 	}
-	return out, nil
+	return byID
+}
+
+func quarantineCopies(runID string) ([]namedJournal, error) {
+	return copiesByID(prunedDir())[runID], nil
 }
 
 // trimQuarantine deletes the quarantines a keep no longer covers, oldest
@@ -130,12 +131,15 @@ func trimQuarantine(keep int) (int, error) {
 	// Every copy of an evicted run goes: listQuarantined dedupes by id, so
 	// unlinking only the listed copy would leave its duplicates behind,
 	// past every keep, and the next trim would count the run as held again.
+	// One grouped walk serves every id: asking per run re-read the whole
+	// pruned/ tree per eviction.
+	byID := copiesByID(prunedDir())
 	touched := make(map[string]struct{}, 4)
 	evicted := 0
 	for _, q := range slices.Backward(held[keep:]) {
-		copies := []namedJournal{q}
-		if extra, err := quarantineCopies(q.id); err == nil {
-			copies = extra
+		copies := byID[q.id]
+		if len(copies) == 0 {
+			copies = []namedJournal{q}
 		}
 		for _, copy := range copies {
 			// A file already gone was destroyed by something else, and the
@@ -149,11 +153,14 @@ func trimQuarantine(keep int) (int, error) {
 				return evicted, err
 			}
 			evicted++
-			dir := filepath.Dir(copy.path)
-			touched[dir] = struct{}{}
-			if err := gauntlethome.SyncDir(dir); err != nil {
-				return evicted, err
-			}
+			touched[filepath.Dir(copy.path)] = struct{}{}
+		}
+	}
+	// One sync per directory that lost a copy, after every unlink: syncing
+	// per file repeats the same directory sync for each run a shard held.
+	for _, dir := range slices.Sorted(maps.Keys(touched)) {
+		if err := gauntlethome.SyncDir(dir); err != nil {
+			return evicted, err
 		}
 	}
 	return evicted, removeEmptyDirs(touched, prunedDir())
