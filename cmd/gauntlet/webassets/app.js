@@ -1325,6 +1325,9 @@
       L.paused = false;
       if (typeof ev.exit_code === "number") { L.lastCode = ev.exit_code; }
       if (ev.run_id) { L.runId = ev.run_id; }
+      // The transient "Stopping…" / "Finishing…" note has served its
+      // purpose; the state pill carries the outcome now.
+      liveStatusEl.textContent = "";
       renderLive();
       renderLiveAgents();
       return;
@@ -1533,6 +1536,9 @@
     live.argv = (argv || []).slice();
     live.running = true;
     live.startedAt = Date.now();
+    // A new run starts with no transient note: the previous run's
+    // "Stopping…" or "Finishing…" outlived its state object otherwise.
+    liveStatusEl.textContent = "";
     renderLive();
     connectLive();
   }
