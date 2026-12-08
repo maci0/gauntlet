@@ -126,12 +126,7 @@ func packFlags(args, extra []string) []string {
 // hasPackKey reports whether the overlay carries a pack-program key from
 // the repository's own config (disableLocalDrivers' blank for it).
 func hasPackKey(extra []string) bool {
-	for _, v := range extra {
-		if isPackProgramKey(v) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(extra, isPackProgramKey)
 }
 
 // isPackProgramKey matches a remote.*.uploadpack or

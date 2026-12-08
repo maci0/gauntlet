@@ -1363,12 +1363,8 @@ func record(s *signals, rel string) {
 	}
 }
 
-// engineSample is a file that is not the repository's own project: a test or
-// a fixture, or a file in a carried tree.
-func engineSample(rel string) bool {
-	return testPath(rel) || carriedTree(rel)
-}
-
+// engineSampleFolded is a file that is not the repository's own project: a test
+// or a fixture, or a file in a carried tree.
 func engineSampleFolded(rel, lower string) bool {
 	return testPathFolded(rel, lower) || carriedTreeFolded(lower)
 }

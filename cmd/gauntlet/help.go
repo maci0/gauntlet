@@ -166,7 +166,7 @@ func canonicalCommand(name string) string {
 var helpExamples = []struct{ Cmd, Help string }{
 	{"gauntlet --agents claude --once", "one pass over every review, then stop"},
 	{"gauntlet --reviews quick --exclude test-review", "a named set, minus one review"},
-	{"gauntlet --jobs 4 --agents mixed", "four at a time, worktree-isolated and merged"},
+	{"gauntlet --jobs 4 --agents mixed", "four in parallel, worktree-isolated"},
 	{"gauntlet --reviews quick --stacked-prs --pr-base main", "selected reviews as an unmerged PR stack"},
 	{"gauntlet --dirs ~/src/*", "every repo under ~/src, in parallel"},
 	{"gauntlet --suggest --yes --tui", "agent-picked reviews, live dashboard"},

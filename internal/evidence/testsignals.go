@@ -113,11 +113,7 @@ func pathBaseFolded(lower string) string {
 	return lower
 }
 
-// testPath is a test, or a fixture tree a test reads.
-func testPath(rel string) bool {
-	return testPathFolded(rel, foldKey(filepath.ToSlash(rel)))
-}
-
+// testPathFolded is a test, or a fixture tree a test reads.
 func testPathFolded(rel, lower string) bool {
 	return testFixtureFolded(lower) || testFileFolded(rel, lower)
 }

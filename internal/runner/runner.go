@@ -219,10 +219,9 @@ type Runner struct {
 	stackHead      string
 	stackHeadTip   string
 	stackPublished int
-	// stackReadRemote is where stack branches are read back from (ls-remote,
-	// fetch): the push URL when it differs from the fetch URL, else the
-	// remote name. Pushes keep using the remote name.
-	stackReadRemote string
+	// stackReadFromPush records whether ls-remote and fetch must read from the
+	// remote's push URL instead of its fetch URL (fork workflows).
+	stackReadFromPush bool
 	// holdStackCheckout is set when a stacked pass leaves a commit that was
 	// not pushed, or a pull request the head/base lookup cannot see. Later
 	// passes of the same run reuse that checkout instead of deleting it.
@@ -363,10 +362,7 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 			r.stackHeadTip = cfg.ResumeStackHeadTip
 			r.stackPublished = cfg.ResumeStackPublished
 		}
-		r.stackReadRemote = prep.ReadRemote
-		if r.stackReadRemote == "" {
-			r.stackReadRemote = r.cfg.PushRemote
-		}
+		r.stackReadFromPush = prep.ReadFromPushURL
 	} else if cfg.Jobs > 1 {
 		if err := r.prepareWorktreeMode(ctx); err != nil {
 			return nil, err

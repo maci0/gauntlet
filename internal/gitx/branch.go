@@ -519,13 +519,43 @@ func isHex(s string) bool {
 	return err == nil
 }
 
+// resolveReadTarget validates remote as a plain remote name and returns
+// either remote itself or its configured push URL when fromPush is true.
+func (r *Repo) resolveReadTarget(ctx context.Context, remote string, fromPush bool) (string, error) {
+	if !remoteNameUsable(remote) {
+		return "", errRemoteName(remote)
+	}
+	if !fromPush {
+		return remote, nil
+	}
+	u, err := r.RemotePushURL(ctx, remote)
+	if err != nil {
+		return "", err
+	}
+	if u == "" || strings.HasPrefix(u, "-") || strings.HasPrefix(strings.ToLower(u), "ext::") {
+		return "", errRemoteName(u)
+	}
+	return u, nil
+}
+
 // RemoteBranchTip reports a remote branch's object id without updating local
 // refs. Missing is a normal answer used by stack resumption.
 func (r *Repo) RemoteBranchTip(ctx context.Context, remote, branch string) (tip string, found bool, err error) {
-	if !remoteNameUsable(remote) {
-		return "", false, errRemoteName(remote)
+	return r.remoteBranchTip(ctx, remote, branch, false)
+}
+
+// RemotePushBranchTip is RemoteBranchTip against remote's push URL, for fork
+// workflows where fetch and push point at different repositories.
+func (r *Repo) RemotePushBranchTip(ctx context.Context, remote, branch string) (tip string, found bool, err error) {
+	return r.remoteBranchTip(ctx, remote, branch, true)
+}
+
+func (r *Repo) remoteBranchTip(ctx context.Context, remote, branch string, fromPush bool) (tip string, found bool, err error) {
+	target, err := r.resolveReadTarget(ctx, remote, fromPush)
+	if err != nil {
+		return "", false, err
 	}
-	out, runErr := r.run(ctx, gitPush, "ls-remote", "--heads", "--", remote, "refs/heads/"+branch)
+	out, runErr := r.run(ctx, gitPush, "ls-remote", "--heads", "--", target, "refs/heads/"+branch)
 	if runErr != nil {
 		return "", false, runErr
 	}
@@ -554,10 +584,22 @@ func (r *Repo) LocalBranchesWithPrefix(ctx context.Context, prefix string) ([]st
 // would then read as two fields, fail the arity check, and be
 // dropped from a recovery pass that could not see the layer it had published.
 func (r *Repo) RemoteBranchesWithPrefix(ctx context.Context, remote, prefix string) (map[string]string, error) {
-	if !remoteNameUsable(remote) {
-		return nil, errRemoteName(remote)
+	return r.remoteBranchesWithPrefix(ctx, remote, prefix, false)
+}
+
+// RemotePushBranchesWithPrefix is RemoteBranchesWithPrefix against remote's
+// push URL, for fork workflows where fetch and push point at different
+// repositories.
+func (r *Repo) RemotePushBranchesWithPrefix(ctx context.Context, remote, prefix string) (map[string]string, error) {
+	return r.remoteBranchesWithPrefix(ctx, remote, prefix, true)
+}
+
+func (r *Repo) remoteBranchesWithPrefix(ctx context.Context, remote, prefix string, fromPush bool) (map[string]string, error) {
+	target, err := r.resolveReadTarget(ctx, remote, fromPush)
+	if err != nil {
+		return nil, err
 	}
-	out, err := r.run(ctx, gitPush, "ls-remote", "--heads", "--", remote,
+	out, err := r.run(ctx, gitPush, "ls-remote", "--heads", "--", target,
 		"refs/heads/"+prefix, "refs/heads/"+prefix+"-*")
 	if err != nil {
 		return nil, err
@@ -641,10 +683,21 @@ func (r *Repo) FetchRemoteBranchTip(ctx context.Context, remote, branch string) 
 
 // FetchBranch restores a stack branch into local refs for a resumed run.
 func (r *Repo) FetchBranch(ctx context.Context, remote, branch string) error {
-	if !remoteNameUsable(remote) {
-		return errRemoteName(remote)
+	return r.fetchBranch(ctx, remote, branch, false)
+}
+
+// FetchPushBranch is FetchBranch against remote's push URL, for fork workflows
+// where fetch and push point at different repositories.
+func (r *Repo) FetchPushBranch(ctx context.Context, remote, branch string) error {
+	return r.fetchBranch(ctx, remote, branch, true)
+}
+
+func (r *Repo) fetchBranch(ctx context.Context, remote, branch string, fromPush bool) error {
+	target, err := r.resolveReadTarget(ctx, remote, fromPush)
+	if err != nil {
+		return err
 	}
-	if _, err := r.run(ctx, gitPush, "fetch", "--quiet", "--", remote,
+	if _, err := r.run(ctx, gitPush, "fetch", "--quiet", "--", target,
 		"refs/heads/"+branch+":refs/heads/"+branch); err != nil {
 		return fmt.Errorf("fetch branch %s: %w", branch, err)
 	}
