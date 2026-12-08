@@ -35,7 +35,7 @@ func FuzzDecoderStream(f *testing.F) {
 		drive := func() ([]Event, Event) {
 			var d Decoder
 			var events []Event
-			for _, line := range strings.Split(string(data), "\n") {
+			for line := range strings.SplitSeq(string(data), "\n") {
 				ev, ok := d.Parse([]byte(line))
 				if _, pok := Parse([]byte(line)); !pok {
 					if ok || ev != (Event{}) {
@@ -59,7 +59,7 @@ func FuzzDecoderStream(f *testing.F) {
 		}
 		// A second Flush hands over nothing.
 		var d Decoder
-		for _, line := range strings.Split(string(data), "\n") {
+		for line := range strings.SplitSeq(string(data), "\n") {
 			d.Parse([]byte(line))
 		}
 		if again := d.Flush(); again != flushed {
