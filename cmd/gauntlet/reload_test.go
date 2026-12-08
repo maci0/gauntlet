@@ -104,7 +104,7 @@ func TestDoReloadAbortsWhenStateCannotBeSaved(t *testing.T) {
 	// of execing anything. The abort is reported on stderr, where the
 	// exec-failure path reports too.
 	code, errs := captureStderrFor(t, func() int {
-		return doReload("", "20260827T120000Z-dead", start, 0, runs, handoff{}, 7, []string{}, &out)
+		return doReload("", "20260827T120000Z-dead", start, 0, runs, handoff{}, 7, []string{}, &out, nil)
 	})
 	if code != exitFail {
 		t.Errorf("an unsavable handoff should abort the reload with exit %d, got %d", exitFail, code)

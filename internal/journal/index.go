@@ -458,13 +458,45 @@ func indexLines(f *os.File, visit func([]byte) bool) error {
 // A hot reload uses it: the successor continues the same run and writes the
 // one summary row that covers all of it. If the exec then fails, a later
 // Close still writes that row; nothing is lost by closing quietly first.
-func (j *Journal) CloseQuiet() {
+//
+// It returns the journal's recorded failure, if any: a reload that execs
+// away ends this process, so the error has no later Close in this process
+// to surface through and the successor is the only place left that can
+// report events this process dropped. A caller that does not exec logs it
+// instead. The dropped count rides along so the successor's Close can say
+// how much was never recorded, as its own Close would have.
+func (j *Journal) CloseQuiet() error {
 	if j == nil {
-		return
+		return nil
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.closeFileLocked()
+	if j.err == nil {
+		return nil
+	}
+	if j.dropped > 0 {
+		return fmt.Errorf("%w (%d further events were not recorded)", j.err, j.dropped)
+	}
+	return j.err
+}
+
+// SeedError records a failure from a predecessor process's journal stream
+// into this one, so this run's Close names the whole run's loss rather
+// than only what this process dropped. A hot reload hands its quiet-close
+// failure to its successor this way: the events are gone either way, and
+// the summary that reads as complete without saying so is the failure.
+// The first failure wins, matching Write and Flush.
+func (j *Journal) SeedError(err error, dropped int) {
+	if j == nil || err == nil {
+		return
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.err == nil {
+		j.err = err
+	}
+	j.dropped += dropped
 }
 
 // closeFileLocked flushes and closes the journal file under j.mu.
