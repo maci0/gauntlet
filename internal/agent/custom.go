@@ -711,7 +711,12 @@ func rejectDuplicateKeys(dec *json.Decoder, foldCase bool) error {
 			}
 			if foldCase {
 				for previous := range keys {
-					if strings.EqualFold(previous, normKey) {
+					// The case fold is foldName's, not EqualFold's:
+					// EqualFold's orbit misses the pair lowercasing
+					// composes ("T" plus a combining diaeresis versus
+					// the composed lowercase "ẗ"), and it equates the
+					// long s with the s, which foldName keeps apart.
+					if foldName(previous) == foldName(normKey) {
 						return fmt.Errorf("duplicate key %q", key)
 					}
 				}

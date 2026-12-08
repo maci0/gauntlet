@@ -540,10 +540,16 @@ func configureAgents(o *options, fs *flag.FlagSet, agentCmds listFlag) error {
 		if err != nil {
 			return fmt.Errorf("--agent-cmd %s: %w", c, err)
 		}
-		if prev, dup := cmdDefs[strings.ToLower(name)]; dup && prev != c {
+		// The duplicate key is agent.foldName's spelling (NFC, lowercase,
+		// NFC again; ParseAgentCmd already composed the name). Bare
+		// ToLower keyed "T" plus a combining diaeresis apart from the
+		// composed lowercase "ẗ", so one name given twice slipped past
+		// and the last definition silently won.
+		key := fuzzy.NFC(strings.ToLower(name))
+		if prev, dup := cmdDefs[key]; dup && prev != c {
 			return fmt.Errorf("--agent-cmd given twice for %s: %s and %s", name, prev, c)
 		}
-		cmdDefs[strings.ToLower(name)] = c
+		cmdDefs[key] = c
 		defs = append(defs, namedDef{raw: c, def: def, name: name})
 	}
 	for _, d := range defs {

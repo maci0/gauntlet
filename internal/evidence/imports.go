@@ -64,7 +64,10 @@ func imported(s *signals, rel, module string) {
 }
 
 func sourceImports(s *signals, rel string, head []byte) {
-	ext := strings.ToLower(filepath.Ext(rel))
+	// NFC before the fold and after: a macOS NFD extension spelling must
+	// meet the ASCII keys below, and lowercasing can leave a sequence
+	// another spelling composes.
+	ext := foldKey(filepath.Ext(rel))
 	if ext == ".go" {
 		// A partial AST preserves complete imports and top-level declarations
 		// before a cut-off body. Comments and strings never become declarations.
@@ -189,7 +192,7 @@ func packageTarget(raw json.RawMessage) bool {
 // packageMetadata decodes complete JSON heads and recognizes bounded TOML/INI
 // section declarations. A truncated JSON manifest supplies no invented fields.
 func packageMetadata(s *signals, rel string, head []byte) {
-	name := strings.ToLower(filepath.Base(rel))
+	name := foldKey(filepath.Base(rel))
 	switch name {
 	case "package.json", "plugin.json":
 		var pkg struct {

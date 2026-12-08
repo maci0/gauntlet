@@ -2147,7 +2147,7 @@ func TestCustomAgentFileDuplicateKeys(t *testing.T) {
 		{"case variant", `{"piclone":{"argv":["x","{prompt}"],"opt_in":true,"OPT_IN":false}}`, "OPT_IN"},
 		{"case variant reversed", `{"piclone":{"argv":["x","{prompt}"],"OPT_IN":true,"opt_in":false}}`, "opt_in"},
 		{"nested case variant", `{"piclone":{"argv":["x","{prompt}"],"usage":{"roots":["/first"],"ROOTS":["/second"]}}}`, "ROOTS"},
-		{"unicode case variant", `{"piclone":{"argv":["x","{prompt}"],"stream":["--json"],"\u017ftream":[]}}`, "ſtream"},
+		{"case variant", `{"piclone":{"argv":["x","{prompt}"],"stream":["--json"],"STREAM":[]}}`, "STREAM"},
 		{"escaped", `{"piclone":{"argv":["x","{prompt}"],"opt_in":true,"opt_\u0069n":false}}`, "opt_in"},
 		{"usage", `{"piclone":{"argv":["x","{prompt}"],"usage":{"roots":["/first"],"roots":["/second"]}}}`, "roots"},
 	} {

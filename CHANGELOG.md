@@ -29,6 +29,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- Agent names, prompt-directory paths, `--agent-cmd` duplicates, custom definition keys, and source-file extensions and manifest names now fold case as NFC, lowercase, NFC again: lowercasing alone left "T" plus a combining diaeresis uncomposed beside the composed lowercase "ẗ", so one name or path spelled two ways keyed apart (a duplicate `--agent-cmd` slipped past, a prompt directory was not excluded, a macOS NFD `package.json` spelling was missed).
 - The `--output ndjson` text wrapper no longer buffers an endless line without bound: a producer streaming bytes with no newline now emits past 1 MiB pending instead of growing memory until the newline or flush.
 - The project page's section heads no longer announce their decorative slashes: the `//` drawn by a pseudo-element joined each heading's accessible name (SC 4.1.2), so a screen reader heard the mark before every section. The slashes now sit in the heading text behind `aria-hidden`, and the footer link carries padding to reach the 24px target floor (SC 2.5.8).
 - `make test RUN=<name>` now passes when the named test matches in one package instead of failing on every other package's `[no tests to run]`; a pattern matching nowhere still fails. `make shots` regenerates the README screenshots, and `.node-version` declares the pinned Node for nvm/fnm/volta.

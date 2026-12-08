@@ -39,8 +39,17 @@ var skipDirs = map[string]bool{
 	".gradle": true, "pods": true, ".terraform": true,
 }
 
+// foldPath is the case-insensitive path fold: NFC, lowercase, NFC again,
+// as evidence.foldKey does. Composition after the lowercase matters:
+// lowercasing "T" plus a combining diaeresis leaves "t" plus that mark,
+// while the composed lowercase "ẗ" stays one rune, and a folded lookup
+// must meet the folded key.
+func foldPath(s string) string {
+	return fuzzy.NFC(strings.ToLower(fuzzy.NFC(s)))
+}
+
 // skipDir reports whether a directory name is one of skipDirs, folded.
-func skipDir(name string) bool { return skipDirs[strings.ToLower(fuzzy.NFC(name))] }
+func skipDir(name string) bool { return skipDirs[foldPath(name)] }
 
 // Discover maps review name to prompt for one target tree.
 //
@@ -359,18 +368,19 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 // sameDir reports whether two resolved paths name one directory. The string
 // compare is the common case and costs nothing. The rest exists for
 // case-insensitive volumes (the macOS default), where one directory has as many
-// spellings as it has cases and no string form of its path can tell. An
-// EqualFold mismatch needs no stat: two spellings of one path on a
+// spellings as it has cases and no string form of its path can tell. A fold
+// mismatch needs no stat: two spellings of one path on a
 // case-insensitive volume always fold equal, so a name that does not is a
-// different directory. NFC first, because
-// a macOS volume hands out NFD spellings while the resolved path may be NFC:
-// EqualFold alone leaves decomposed and composed spellings of the same name
-// unequal, so the stat would never run and the prompt-dir exclusion would miss.
+// different directory. The fold is NFC, lowercase, NFC again, as
+// evidence.foldKey does, and not EqualFold on the NFC forms: EqualFold's
+// orbit misses the pair lowercasing composes ("T" plus a combining
+// diaeresis versus the composed lowercase "ẗ"), so the stat would never run
+// for that spelling of one directory and the prompt-dir exclusion would miss.
 func sameDir(path, resolved string) bool {
 	if path == resolved {
 		return true
 	}
-	if !strings.EqualFold(fuzzy.NFC(path), fuzzy.NFC(resolved)) {
+	if foldPath(path) != foldPath(resolved) {
 		return false
 	}
 	a, err := os.Stat(path)

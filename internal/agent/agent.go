@@ -130,8 +130,13 @@ var streamFlags = map[string][]string{
 // it is the name a run selects an agent by, prints in the journal, and shows
 // in the launcher. Folding to the smallest rune of each orbit turns "işık" into
 // "IŞIK", so the two would have to disagree about what the operator wrote.
+//
+// The trailing NFC is what evidence.foldKey does and this fold omitted:
+// lowercasing can leave a sequence another spelling composes. "T" plus a
+// combining diaeresis lowercases to "t" plus that mark, while the composed
+// lowercase "ẗ" stays one rune, so NFC first alone keyed one agent as two.
 func foldName(s string) string {
-	return strings.ToLower(fuzzy.NFC(strings.TrimSpace(s)))
+	return fuzzy.NFC(strings.ToLower(fuzzy.NFC(strings.TrimSpace(s))))
 }
 
 // isValid reports whether name is a supported agent CLI, built in or defined.
