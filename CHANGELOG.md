@@ -31,7 +31,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `gauntlet runs --restore` now converges on re-run: restoring a run already back in the listing succeeds without moving anything instead of exiting 2, so a scripted retry after a lost response ends where one call ends; a run held in both the listing and the quarantine still exits 2 (`conflict`), and the `runs` command is now declared idempotent.
+- Under `--yolo`, a push that reached the remote but whose response was lost is no longer recovered as a rejection: the push step asks the remote whether its tip is already HEAD and stops there, instead of rebasing commits the remote holds, amending HEAD in the trailer strip, and failing the retry non-fast-forward over work that already published.
 - The documented repository-bundle restore now brings back a parked `--jobs-target` landing: while the target branch stayed checked out, landed commits sat only on `refs/gauntlet/jobs-target/<branch>`, which the bundle held but a clone dropped, so a restore returned that branch to its pre-run tip with the landed work nowhere; the recipe fetches that namespace back and the bundle drill checks its tip and content.
+- Linux release binaries link `-buildmode=exe`, fully static, rather than naming the glibc loader (`/lib64/ld-linux-x86-64.so.2`, `/lib/ld-linux-aarch64.so.1`) as their PT_INTERP, so they exec on musl hosts as well as glibc ones, instead of failing there with "No such file or directory"; `docs/DESIGN.md` and the `Makefile` say so, and a musl user building from source gets the same static link from `make build`. `scripts/shots.sh` refuses with a bash message when run under `sh`, and `make doctor` checks `bash` beside the screenshot script's other prerequisites.
 - An index row written before the timeouts count was its own field is no longer read as carrying the split when an argument or a path in it names the field: the folded marker now comes from the row's own keys, so a deadline a folded row counted inside failed is not reported again as a known zero.
 - A review that ends in a status this build does not recognize — one a newer binary wrote across a hot reload — now fails the run and exits nonzero, as the journal index already counted it in FAILED. It exited 0 live while `gauntlet runs` showed it under FAILED, because the live tally treated an unnamed status as a pass.
 - The test gate no longer passes over nothing in silence: a package that selects no tests under its build (or a `RUN=` pattern matching none) is refused, `-count=1 -shuffle=on` are forced after `TESTFLAGS` so a replacement flag set cannot drop the shipped order or answer from a stored result, and skipped tests are counted and named in the output of the run that passed over them. The `vulnscan` workflow's path filter now also covers assembly sources, the embedded prompt and rule texts `go:embed` compiles in, and `ci.yml`'s toolchain pin, so a change to any input the scan reasons about triggers it rather than waiting for the weekly run.
@@ -59,6 +62,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   pinned wrangler rejects fails before a publish rather than during one, and
   the threat model's site boundary names the manual deploy it previously
   claimed no target performed.
+- The keyring preload (`examples/zcode/macos/zcode-keyring.cjs`) now parses
+  under `make check-scripts` and CI (`node --check`, pinned as
+  `NODE_VERSION`) instead of breaking first at launch; `make doctor` names
+  the node it needs beside shellcheck.
 
 ### Changed
 

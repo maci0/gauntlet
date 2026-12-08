@@ -48,6 +48,12 @@ func TestPruneQuarantinesAndRestore(t *testing.T) {
 	if err := Restore(ids[0]); err != nil {
 		t.Fatalf("Restore(%s): %v", ids[0], err)
 	}
+	// A repeat converges instead of failing over finished work: the run is
+	// already listed and nothing of it is left in the quarantine, and the
+	// retry must leave exactly the one index row below.
+	if err := Restore(ids[0]); err != nil {
+		t.Fatalf("second Restore(%s): %v, want convergence", ids[0], err)
+	}
 	rows, err := Recent(10)
 	if err != nil {
 		t.Fatal(err)
@@ -135,8 +141,10 @@ func TestQuarantineIsBoundedByKeep(t *testing.T) {
 	}
 }
 
-// A restore that quietly did nothing is how a lost run stays lost, so the
-// cases where there is nothing to move say so.
+// A restore that quietly did nothing is how a lost run stays lost, so a
+// run that was never quarantined says so. A run already in the listing with
+// nothing quarantined is a restore that already landed, and a repeat
+// succeeds without moving anything, so a retry cannot fail over work done.
 func TestRestoreRejectsWhatItCannotRestore(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GAUNTLET_HOME", home)
@@ -150,14 +158,13 @@ func TestRestoreRejectsWhatItCannotRestore(t *testing.T) {
 	if err := Restore("../escape"); !errors.Is(err, ErrInvalidRunID) {
 		t.Errorf("restoring a malformed run id: %v, want ErrInvalidRunID", err)
 	}
-	if err := Restore("20260825T090000Z-0001"); !errors.Is(err, ErrAlreadyListed) {
-		t.Errorf("restoring a run already in the listing: %v, want ErrAlreadyListed", err)
+	if err := Restore("20260825T090000Z-0001"); err != nil {
+		t.Errorf("restoring a run already in the listing: %v, want nil (already restored)", err)
 	}
 }
 
 // A name this package would not open must not sit in the quarantine either.
 // trimQuarantine unlinks whatever falls outside the keep window, so a planted
-// stem that counted toward that window would push a real quarantined run out.
 func TestQuarantineIgnoresUnvalidatedRunIDs(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)

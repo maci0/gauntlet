@@ -414,9 +414,9 @@ func TestShotRendererRichPinMatchesCI(t *testing.T) {
 	}
 }
 
-// check-scripts must use the same ruff, mypy, rich, and yamllint pins as the
-// scripts job. A Makefile that lints with whatever is on PATH, or a CI bump
-// that forgets the Makefile, is an after-push failure.
+// check-scripts must use the same ruff, mypy, rich, yamllint, shellcheck,
+// and node pins as the scripts job. A Makefile that lints with whatever is
+// on PATH, or a CI bump that forgets the Makefile, is an after-push failure.
 func TestScriptsToolPinsMatchCI(t *testing.T) {
 	root := moduleRoot(t)
 	makefile := readRepoFile(t, filepath.Join(root, "Makefile"))
@@ -432,6 +432,7 @@ func TestScriptsToolPinsMatchCI(t *testing.T) {
 		{"yamllint", makefilePin(makefile, "YAMLLINT_VERSION"), toolAtPin(ci, "yamllint")},
 		{"uv", makefilePin(makefile, "UV_VERSION"), uvSetupPin(ci)},
 		{"shellcheck", makefilePin(makefile, "SHELLCHECK_VERSION"), shellcheckPin(ci)},
+		{"node", makefilePin(makefile, "NODE_VERSION"), nodePin(ci)},
 	}
 	for _, c := range checks {
 		if c.makefile == "" {
@@ -506,6 +507,9 @@ var lintOwner = map[string][]string{
 	".sh":   {"shellcheck"},
 	".yml":  {"yamllint"},
 	".yaml": {"yamllint"},
+	".cjs":  {"node"},
+	".js":   {"node"},
+	".mjs":  {"node"},
 }
 
 // Agreement on the commands is not coverage of the tree. The shellcheck
@@ -517,7 +521,7 @@ func TestAnalysisScopesCoverEveryLintedFile(t *testing.T) {
 	root := moduleRoot(t)
 	scopes := analysisScopes(readRepoFile(t, filepath.Join(root, "Makefile")))
 
-	for _, tool := range []string{"ruff", "mypy", "shellcheck", "yamllint"} {
+	for _, tool := range []string{"ruff", "mypy", "shellcheck", "yamllint", "node"} {
 		if len(scopes[tool]) == 0 {
 			t.Errorf("check-scripts never points %s at a path, so nothing of the language it owns is analyzed", tool)
 		}
@@ -584,13 +588,16 @@ func analysisScopes(makefile string) map[string][]string {
 				tool = "mypy"
 			case strings.HasPrefix(f, "yamllint@"):
 				tool = "yamllint"
+			case f == "node":
+				tool = "node"
 			case tool == "", strings.HasPrefix(f, "-"):
 				continue
 			default:
-				// Ruff's subcommand is not a path. A "--with rich==..."
+				// Ruff's subcommand is not a path, and node's `--check`
+				// selects the check the same way. A "--with rich==..."
 				// value precedes the tool name, so it is skipped above
 				// while tool is still empty.
-				if f == "check" || f == "format" {
+				if f == "check" || f == "format" || f == "--check" {
 					continue
 				}
 				paths = append(paths, f)
@@ -641,7 +648,7 @@ func analysisCommand(line string) (string, bool) {
 	if strings.HasPrefix(trimmed, "#") {
 		return "", false
 	}
-	for _, tool := range []string{"uvx ", "shellcheck "} {
+	for _, tool := range []string{"uvx ", "shellcheck ", "node "} {
 		i := strings.Index(trimmed, tool)
 		if i < 0 {
 			continue
@@ -677,7 +684,7 @@ func checkScriptsCommands(makefile string) []string {
 	for line := range strings.SplitSeq(recipe, "\n") {
 		cmd := strings.TrimSpace(line)
 		switch {
-		case strings.HasPrefix(cmd, "uvx "), strings.HasPrefix(cmd, "shellcheck "):
+		case strings.HasPrefix(cmd, "uvx "), strings.HasPrefix(cmd, "shellcheck "), strings.HasPrefix(cmd, "node "):
 		default:
 			continue
 		}
@@ -1012,14 +1019,28 @@ func uvSetupPin(text string) string {
 	return m[1]
 }
 
-// shellcheck is the one lint tool the scripts job cannot install a pinned
-// copy of, so its version is recorded in the step's env instead of an
-// argument. That makes it the pin the two files must agree on, and the one
-// `make check-scripts` warns about when the local copy drifts.
+// shellcheck and node are the lint tools the scripts job cannot install
+// pinned copies of, so their versions are recorded in the step's env
+// instead of an argument. That makes them the pins the two files must
+// agree on, and the ones `make check-scripts` warns about when a local
+// copy drifts.
 var shellcheckVersionField = regexp.MustCompile(`(?m)^\s+SHELLCHECK_VERSION:\s+"([0-9][0-9A-Za-z._-]*)"`)
 
 func shellcheckPin(text string) string {
 	m := shellcheckVersionField.FindStringSubmatch(text)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// nodePin reads the NODE_VERSION env value the same way, leading v
+// included: `node --version` prints it that way, which is the spelling the
+// drift note compares against.
+var nodeVersionField = regexp.MustCompile(`(?m)^\s+NODE_VERSION:\s+"(v[0-9][0-9A-Za-z._-]*)"`)
+
+func nodePin(text string) string {
+	m := nodeVersionField.FindStringSubmatch(text)
 	if m == nil {
 		return ""
 	}

@@ -69,9 +69,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the release workflow.
 - `make verify` runs `make check`, `make check-scripts`, and tests under all
   three tag sets. It excludes coverage and the release checks.
 - `make check-scripts` runs version-pinned ruff, mypy `--strict` (with rich's
-  type information), and yamllint `--strict` through uvx, plus shellcheck from
-  PATH. Rules live in `pyproject.toml` and `.yamllint`. Shellcheck version drift
-  warns rather than fails. `make fmt-scripts` applies ruff formatting.
+  type information), and yamllint `--strict` through uvx, plus shellcheck and
+  `node --check` from PATH. Rules live in `pyproject.toml` and `.yamllint`.
+  Shellcheck and node version drift warn rather than fail.
+  `make fmt-scripts` applies ruff formatting.
 - `make check-workflow-shell`, also part of `check-scripts`, extracts every
   workflow `run:` step under `TMPDIR` and shellchecks it: a `|` block and a
   one-line command both, while a folded `>` body is refused by name. Finding no

@@ -452,7 +452,7 @@ func buildSchema() schemaDoc {
 			{Kind: "tty_required", ExitCode: exitUsage, Description: "The command needs a terminal and does not have one."},
 			{Kind: "confirmation_required", ExitCode: exitUsage, Description: "A confirmation that already refuses unattended input was not given."},
 			{Kind: "not_found", ExitCode: exitUsage, Description: "The run id names no journal, no checkpoint, or no pruned run."},
-			{Kind: "conflict", ExitCode: exitUsage, Description: "A restore named a run that is already in the listing."},
+			{Kind: "conflict", ExitCode: exitUsage, Description: "A restore named a run held in both the listing and the quarantine."},
 			{Kind: "failed", ExitCode: exitFail, Description: "The command ran and did not succeed."},
 			{Kind: "internal", ExitCode: exitFail, Description: "The process failed in a way that has no more specific kind."},
 			{Kind: "locked", ExitCode: exitLocked, Retryable: true, Description: "Another instance holds the directory lock."},
@@ -481,15 +481,15 @@ func reviewCommand() schemaCommand {
 
 func runsCommand() schemaCommand {
 	return schemaCommand{
-		Name: "runs", Effects: "non_idempotent", OutputKind: "data", Cardinality: "unbounded",
+		Name: "runs", Effects: "idempotent", OutputKind: "data", Cardinality: "unbounded",
 		FieldsArg:    "--fields",
 		Pagination:   &schemaPagination{Style: "offset", OffsetArg: "--offset", LimitArg: "--limit"},
-		Description:  "List recent runs. Listing is read-only. --restore writes a pruned journal back into the listing and exits 2 when that run is already listed, so the command is non_idempotent. The run id identifies the mutation.",
+		Description:  "List recent runs. Listing is read-only. --restore writes a pruned journal back into the listing and exits 2 only when that run is held in both the listing and the quarantine, so the command is idempotent. The run id identifies the mutation.",
 		OutputFields: summaryFieldDocs(),
 		Errors:       []string{"usage", "not_found", "conflict", "failed"},
 		Args:         argsByName([]string{"limit", "offset", "restore", "fields"}),
 		Extensions: map[string]any{
-			"restore":  "Listing is read-only. --restore is the mutation. A second restore of a run that is already listed exits 2.",
+			"restore":  "Listing is read-only. --restore is the mutation. A second restore of a run already back in the listing succeeds without moving anything; a run held in both trees exits 2.",
 			"envelope": "The document keeps home, journals, runs, pruned, and history, and adds items, total, offset, limit, and truncated. items is the same records as runs after --fields.",
 		},
 	}

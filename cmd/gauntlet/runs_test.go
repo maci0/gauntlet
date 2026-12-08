@@ -719,15 +719,18 @@ func TestRunsRestoresAPrunedRun(t *testing.T) {
 	if !strings.Contains(after.String(), ids[0]) {
 		t.Fatalf("the restored run is not in the listing:\n%s", after.String())
 	}
-	// A second restore has nothing to do, and says so as a usage error
-	// rather than exiting 0 over a run that was never moved.
-	code, diagnostic := captureStderrFor(t, func() int {
-		return cmdRuns(io.Discard, report.Palette{}, 10, ids[0], false)
-	})
-	if code != exitUsage || !strings.Contains(diagnostic.String(), "already in the listing") {
-		t.Fatalf("restoring twice: exit %d, stderr %q", code, diagnostic.String())
+	// A second restore converges: the run is already in the listing and
+	// nothing of it is quarantined, so the retry succeeds and names the
+	// run. Only a run sitting in both trees is a conflict (see journal's
+	// TestRestoreRejectsARunFiledUnderAnotherShard).
+	var again bytes.Buffer
+	if code := cmdRuns(&again, report.Palette{}, 10, ids[0], false); code != exitOK {
+		t.Fatalf("restoring twice: exit %d, want %d", code, exitOK)
 	}
-	code, diagnostic = captureStderrFor(t, func() int {
+	if !strings.Contains(again.String(), ids[0]) {
+		t.Fatalf("the second restore did not name the run: %q", again.String())
+	}
+	code, diagnostic := captureStderrFor(t, func() int {
 		return cmdRuns(io.Discard, report.Palette{}, 10, journal.NewRunID(base.Add(9*time.Hour)), false)
 	})
 	if code != exitUsage || !strings.Contains(diagnostic.String(), "not in the quarantine") {
