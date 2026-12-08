@@ -1913,6 +1913,158 @@ func TestCustomAgentFileRoundTrip(t *testing.T) {
 	}
 }
 
+// A process that loads definitions more than once (the web server
+// validating argv repeatedly) must not clash with itself, and a changed
+// file must replace what its last load installed.
+func TestLoadCustomFileReloadIsIdempotent(t *testing.T) {
+	t.Cleanup(resetCustom(t))
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agents.json")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"piclone":{"argv":["piclone","-p","{prompt}"],"stream":["--jsonl"]}}`)
+	if err := LoadCustomFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := LoadCustomFile(path); err != nil {
+		t.Fatalf("reloading the unchanged file: %v", err)
+	}
+	if def, ok := CustomDef("piclone"); !ok || !slices.Equal(def.Stream, []string{"--jsonl"}) {
+		t.Fatalf("definition lost on reload: %+v", def)
+	}
+	// A changed file replaces its predecessor's definitions.
+	write(`{"piclone":{"argv":["piclone","-p","{prompt}"],"stream":["--ndjson"]}}`)
+	if err := LoadCustomFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if def, ok := CustomDef("piclone"); !ok || !slices.Equal(def.Stream, []string{"--ndjson"}) {
+		t.Fatalf("changed definition not installed: %+v", def)
+	}
+	// A renamed definition removes the old name.
+	write(`{"otherclone":{"argv":["otherclone","-p","{prompt}"]}}`)
+	if err := LoadCustomFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := CustomDef("piclone"); ok {
+		t.Fatal("replaced definition still registered")
+	}
+	if _, ok := CustomDef("otherclone"); !ok {
+		t.Fatal("new definition not registered")
+	}
+	// And the new content is idempotent in turn.
+	if err := LoadCustomFile(path); err != nil {
+		t.Fatalf("reloading the replaced file: %v", err)
+	}
+	// A changed-but-invalid file is refused with the previous definitions
+	// still active and usable: the web server validates repeatedly in one
+	// process, and a half-saved file must not unregister agents that exist.
+	write(`{not json`)
+	if err := LoadCustomFile(path); err == nil {
+		t.Fatal("malformed changed file should be rejected")
+	}
+	if _, ok := CustomDef("otherclone"); !ok {
+		t.Fatal("rejected malformed file unregistered the previous definitions")
+	}
+	if argv, err := BuildCmd(Spec{Tool: "otherclone"}, "PROMPT", BuildOpts{}); err != nil || !slices.Equal(argv, []string{"otherclone", "-p", "PROMPT"}) {
+		t.Fatalf("previous definition not usable after rejected file: %v, %v", argv, err)
+	}
+	// The same for a file that decodes but clashes with itself after
+	// folding, and for one that clashes with a name from another source:
+	// only this path's own previous names may be replaced.
+	write(`{"Alpha":{"argv":["x","{prompt}"]},"alpha":{"argv":["y","{prompt}"]}}`)
+	if err := LoadCustomFile(path); err == nil {
+		t.Fatal("case-clashing changed file should be rejected")
+	}
+	if _, ok := CustomDef("otherclone"); !ok {
+		t.Fatal("rejected case-clashing file unregistered the previous definitions")
+	}
+	if _, ok := CustomDef("Alpha"); ok {
+		t.Fatal("rejected case-clashing file partially registered")
+	}
+	if err := Register("outsider", Custom{Argv: []string{"outsider", "-p", "{prompt}"}}); err != nil {
+		t.Fatal(err)
+	}
+	write(`{"Outsider":{"argv":["x","{prompt}"]}}`)
+	if err := LoadCustomFile(path); err == nil {
+		t.Fatal("changed file clashing with another source should be rejected")
+	}
+	if def, ok := CustomDef("outsider"); !ok || !slices.Equal(def.Argv, []string{"outsider", "-p", "{prompt}"}) {
+		t.Fatalf("clashing file replaced another source's definition: %+v", def)
+	}
+	if _, ok := CustomDef("otherclone"); !ok {
+		t.Fatal("rejected clashing file unregistered the previous definitions")
+	}
+	// Deleting the file revokes what it loaded, in this same process.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := LoadCustomFile(path); err != nil {
+		t.Fatalf("loading a deleted file: %v", err)
+	}
+	if _, ok := CustomDef("otherclone"); ok {
+		t.Fatal("deleted file's definitions still registered")
+	}
+	// A recreated file loads in full again, even with content identical to
+	// the last good load: deletion dropped the cache entry with the names.
+	write(`{"otherclone":{"argv":["otherclone","-p","{prompt}"]}}`)
+	if err := LoadCustomFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := CustomDef("otherclone"); !ok {
+		t.Fatal("recreated file's definition not registered")
+	}
+}
+
+func TestReplaceCustom(t *testing.T) {
+	t.Cleanup(resetCustom(t))
+	old := Custom{Argv: []string{"oldtool", "-p", "{prompt}"}, Stream: []string{"--old"}}
+	if err := Register("replacedagent", old); err != nil {
+		t.Fatal(err)
+	}
+	replacement := Custom{Argv: []string{"newtool", "-p", "{prompt}"}, Stream: []string{"--new"}}
+	// A different spelling replaces by folded name: the old key is gone,
+	// not left as a second definition the same name also folds to.
+	if err := ReplaceCustom("ReplacedAgent", replacement); err != nil {
+		t.Fatal(err)
+	}
+	if def, ok := CustomDef("replacedagent"); !ok || !reflect.DeepEqual(def, replacement) {
+		t.Fatalf("replacement not installed: %+v", def)
+	}
+	matched := 0
+	for _, name := range CustomNames() {
+		if foldName(name) == "replacedagent" {
+			matched++
+			if name != "ReplacedAgent" {
+				t.Fatalf("old spelling %q still registered beside its replacement", name)
+			}
+		}
+	}
+	if matched != 1 {
+		t.Fatalf("name registered %d times after replacement, want 1", matched)
+	}
+	// A built-in tool name is refused, by any spelling, and a definition
+	// that fails validation leaves the installed one in place.
+	if err := ReplaceCustom("claude", replacement); err == nil {
+		t.Fatal("ReplaceCustom should refuse a built-in tool name")
+	}
+	if err := ReplaceCustom("Claude", replacement); err == nil {
+		t.Fatal("ReplaceCustom should refuse a built-in tool name by another spelling")
+	}
+	if _, ok := CustomDef("claude"); ok {
+		t.Fatal("refused builtin gained a custom definition")
+	}
+	if err := ReplaceCustom("replacedagent", Custom{}); err == nil {
+		t.Fatal("ReplaceCustom should refuse an invalid definition")
+	}
+	if def, ok := CustomDef("replacedagent"); !ok || !reflect.DeepEqual(def, replacement) {
+		t.Fatalf("refused replacement changed the installed definition: %+v", def)
+	}
+}
+
 func TestAgentsExampleJsonIsValid(t *testing.T) {
 	t.Cleanup(resetCustom(t))
 	path := filepath.Join("..", "..", "agents.example.json")
@@ -2369,10 +2521,13 @@ func resetCustom(t *testing.T) func() {
 	customMu.Lock()
 	saved := make(map[string]Custom, len(custom))
 	maps.Copy(saved, custom)
+	savedLoaded := make(map[string]loadedCustomFile, len(loadedCustomFiles))
+	maps.Copy(savedLoaded, loadedCustomFiles)
 	customMu.Unlock()
 	return func() {
 		customMu.Lock()
 		custom = saved
+		loadedCustomFiles = savedLoaded
 		customMu.Unlock()
 	}
 }

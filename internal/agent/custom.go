@@ -5,6 +5,7 @@ package agent
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -405,7 +406,19 @@ var (
 		maps.Copy(m, builtinCustom)
 		return m
 	}()
+	// loadedCustomFiles remembers, per path, the content hash and the
+	// names the last successful load installed, so loading the same file
+	// again in one process is a no-op instead of a case-clash with itself
+	// (the web server validates argv, loading definitions each time, many
+	// times per process). A changed file replaces what its last load
+	// installed. Guarded by customMu.
+	loadedCustomFiles = map[string]loadedCustomFile{}
 )
+
+type loadedCustomFile struct {
+	sum   [32]byte
+	names []string
+}
 
 // Register adds a custom agent definition. It refuses a name that is already
 // defined, by any spelling, so a redefinition is a visible error rather than a
@@ -434,6 +447,29 @@ func Unregister(name string) {
 	if prev, ok := lookupCustom(fuzzy.NFC(name)); ok {
 		delete(custom, prev)
 	}
+}
+
+// ReplaceCustom adds a custom agent definition, replacing any definition
+// already registered under the name, by any spelling. Unlike an
+// Unregister+Register pair there is no window in which the name is
+// unregistered: the swap is one lock acquisition, so a reader never finds
+// the name missing mid-replacement. A definition that fails validation, or
+// a built-in tool name, leaves the registry untouched.
+func ReplaceCustom(name string, def Custom) error {
+	name = fuzzy.NFC(name)
+	if err := def.validate(name); err != nil {
+		return err
+	}
+	if isBuiltinTool(name) {
+		return fmt.Errorf("%q is a built-in agent and cannot be redefined", name)
+	}
+	customMu.Lock()
+	defer customMu.Unlock()
+	if prev, ok := lookupCustom(name); ok {
+		delete(custom, prev)
+	}
+	custom[name] = def
+	return nil
 }
 
 // CustomDef returns the definition for a custom agent. The name folds case,
@@ -541,9 +577,23 @@ func ParseAgentCmd(s string) (string, Custom, error) {
 // way.
 const maxCustomFileBytes = 4 << 20
 
+// decodeDefinitionsBytes strict-decodes data as a JSON object, naming
+// path in every error. A JSON null is refused with the same sentence for
+// every caller.
+func decodeDefinitionsBytes[T any](data []byte, path string) (map[string]T, error) {
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	var defs map[string]T
+	if err := unmarshalStrict(data, &defs); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if defs == nil {
+		return nil, fmt.Errorf("%s: agent definitions must be a JSON object, not null", path)
+	}
+	return defs, nil
+}
+
 // decodeDefinitionsFile reads path and strict-decodes it as a JSON object,
-// reporting present=false when the file is absent. A JSON null is refused
-// with the same sentence for every caller.
+// reporting present=false when the file is absent.
 func decodeDefinitionsFile[T any](path string) (defs map[string]T, present bool, err error) {
 	// A missing file is nil data and no error: there is nothing to load, and
 	// readCustomFile has already said so with the path it would have refused.
@@ -551,12 +601,9 @@ func decodeDefinitionsFile[T any](path string) (defs map[string]T, present bool,
 	if err != nil || data == nil {
 		return nil, false, err
 	}
-	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
-	if err := unmarshalStrict(data, &defs); err != nil {
-		return nil, true, fmt.Errorf("%s: %w", path, err)
-	}
-	if defs == nil {
-		return nil, true, fmt.Errorf("%s: agent definitions must be a JSON object, not null", path)
+	defs, err = decodeDefinitionsBytes[T](data, path)
+	if err != nil {
+		return nil, true, err
 	}
 	return defs, true, nil
 }
@@ -606,13 +653,47 @@ func readCustomFile(path string) ([]byte, error) {
 // "opt_in") would otherwise be dropped on the floor and quietly change what
 // the definition does.
 func LoadCustomFile(path string) error {
-	defs, present, err := decodeDefinitionsFile[Custom](path)
-	if err != nil || !present {
+	// Read once: the bytes hashed below are the bytes decoded, so a writer
+	// racing the load cannot make the cache describe content other than
+	// what the registry holds. Callers that validate repeatedly in one
+	// process (the web server) serialize their loads.
+	data, err := readCustomFile(path)
+	if err != nil {
 		return err
 	}
-	// Validate the complete file before changing the registry. Otherwise map
-	// iteration can install some definitions before a later invalid one makes
-	// startup fail, leaving callers that recover from the error half-configured.
+	if data == nil {
+		// Revocation by deletion: a long-lived process that validated
+		// argv against this file must not keep running its agents after
+		// the file is gone.
+		customMu.RLock()
+		prev, loaded := loadedCustomFiles[path]
+		customMu.RUnlock()
+		if loaded {
+			for _, name := range prev.names {
+				Unregister(name)
+			}
+			customMu.Lock()
+			delete(loadedCustomFiles, path)
+			customMu.Unlock()
+		}
+		return nil
+	}
+	sum := sha256.Sum256(data)
+	customMu.RLock()
+	prev, loaded := loadedCustomFiles[path]
+	customMu.RUnlock()
+	if loaded && prev.sum == sum {
+		return nil
+	}
+	defs, err := decodeDefinitionsBytes[Custom](data, path)
+	if err != nil {
+		return err
+	}
+	// Validate the complete file before changing the registry or the
+	// cache. Otherwise map iteration can install some definitions before a
+	// later invalid one makes startup fail, leaving callers that recover
+	// from the error half-configured -- and a changed-but-invalid file
+	// would unregister the definitions its last good load installed.
 	names := slices.Sorted(maps.Keys(defs))
 	for _, name := range names {
 		if err := defs[name].validate(name); err != nil {
@@ -628,28 +709,43 @@ func LoadCustomFile(path string) error {
 	// loop: found only by Register, the clash refuses the later name after the
 	// earlier ones are installed, under an error that reads as though the load
 	// installed nothing. The refusal wording is Register's, so the error a
-	// caller sees does not change with where the clash was caught.
+	// caller sees does not change with where the clash was caught. This
+	// path's own previous names are excluded from the registry check: they
+	// are about to be replaced, so they are not a clash.
+	prevFolded := make(map[string]bool, len(prev.names))
+	for _, name := range prev.names {
+		prevFolded[foldName(name)] = true
+	}
 	seen := make(map[string]string, len(names))
 	customMu.RLock()
 	for _, name := range names {
-		if prev, dup := seen[foldName(name)]; dup {
+		if prevName, dup := seen[foldName(name)]; dup {
 			customMu.RUnlock()
 			return fmt.Errorf("%s: %q is already defined as %q; agent names differ by case alone, so only one spelling is selectable",
-				path, fuzzy.NFC(name), fuzzy.NFC(prev))
+				path, fuzzy.NFC(name), fuzzy.NFC(prevName))
 		}
 		seen[foldName(name)] = name
-		if prev, clash := lookupCustom(fuzzy.NFC(name)); clash {
+		if existing, clash := lookupCustom(fuzzy.NFC(name)); clash && !prevFolded[foldName(existing)] {
 			customMu.RUnlock()
 			return fmt.Errorf("%s: %q is already defined as %q; agent names differ by case alone, so only one spelling is selectable",
-				path, fuzzy.NFC(name), prev)
+				path, fuzzy.NFC(name), existing)
 		}
 	}
 	customMu.RUnlock()
+	// The new content is valid in full; only now touch the registry.
+	if loaded {
+		for _, name := range prev.names {
+			Unregister(name)
+		}
+	}
 	for _, name := range names {
 		if err := Register(name, defs[name]); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 	}
+	customMu.Lock()
+	loadedCustomFiles[path] = loadedCustomFile{sum: sum, names: names}
+	customMu.Unlock()
 	return nil
 }
 
