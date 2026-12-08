@@ -63,6 +63,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   pinned wrangler rejects fails before a publish rather than during one, and
   the threat model's site boundary names the manual deploy it previously
   claimed no target performed.
+- The keyring preload (`examples/zcode/macos/zcode-keyring.cjs`) now parses
+  under `make check-scripts` and CI (`node --check`, pinned as
+  `NODE_VERSION`) instead of breaking first at launch; `make doctor` names
+  the node it needs beside shellcheck.
 
 ### Changed
 

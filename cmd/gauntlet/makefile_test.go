@@ -539,17 +539,19 @@ func TestMakefileHasVerifyTarget(t *testing.T) {
 	}
 }
 
-// Missing uvx, shellcheck, or gofmt used to be a bare "command not found".
+// Missing uvx, shellcheck, node, or gofmt used to be a bare "command not found".
 func TestMakefileCheckScriptsPreflight(t *testing.T) {
 	text := makefileText(t)
 	for _, want := range []string{
 		"uvx not found",
 		"shellcheck not found",
+		"node not found",
 		"gofmt not found",
 		"uvx ruff@$(RUFF_VERSION) check scripts",
 		"uvx ruff@$(RUFF_VERSION) format --check scripts",
 		"uvx --with rich==$(RICH_VERSION) mypy@$(MYPY_VERSION) --strict scripts",
 		"uvx yamllint@$(YAMLLINT_VERSION) --strict .github",
+		"node --check examples/zcode/macos/zcode-keyring.cjs",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("Makefile missing %q", want)
@@ -1855,6 +1857,7 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 		`gitwant="2.24"`,        // the floor gauntlet doctor enforces (gitx.MinVersion)
 		"command -v uvx",        // as check-scripts reads it
 		"command -v shellcheck", // as check-scripts reads it
+		"command -v node",       // as check-scripts reads it
 		"command -v npx",        // as site-check and site-deploy read it
 		"command -v fc-match",   // as scripts/shots.sh reads it
 		"command -v bash",       // as scripts/shots.sh's shebang names it
@@ -1886,7 +1889,7 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 	}
 	// The pins it prints are the ones CI installs, read from this Makefile
 	// rather than typed again where they are reported.
-	for _, want := range []string{"$(UV_VERSION)", "$(SHELLCHECK_VERSION)", "$(WRANGLER_VERSION)"} {
+	for _, want := range []string{"$(UV_VERSION)", "$(SHELLCHECK_VERSION)", "$(NODE_VERSION)", "$(WRANGLER_VERSION)"} {
 		if !strings.Contains(recipe, want) {
 			t.Errorf("make doctor must report the CI pin %q rather than a value of its own", want)
 		}

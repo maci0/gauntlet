@@ -81,12 +81,13 @@ MYPY_VERSION ?= 2.3.1
 RICH_VERSION ?= 15.0.0
 YAMLLINT_VERSION ?= 1.38.0
 UV_VERSION ?= 0.12.6
-# The one lint tool that is not installed by uvx: shellcheck is a PATH binary,
-# because that is the copy the Ubuntu runner already carries and pinning it
-# here is a record of what CI runs, not something the job can install. The
-# recipes below compare against it and warn on drift, and
-# TestScriptsToolPinsMatchCI keeps this line and the workflow's in step.
+# The lint tools that are not installed by uvx: shellcheck and node are PATH
+# binaries, because those are the copies the Ubuntu runner already carries
+# and pinning them here is a record of what CI runs, not something the job
+# can install. The recipes below compare against them and warn on drift, and
+# TestScriptsToolPinsMatchCI keeps these lines and the workflow's in step.
 SHELLCHECK_VERSION ?= 0.11.0
+NODE_VERSION ?= v22.23.4
 GOVULNCHECK_VERSION ?= v1.7.0
 # staticcheck is the Go half's linter the way ruff is the scripts half's: it
 # is fetched through `go run` at a pinned version, exactly as govulncheck
@@ -623,11 +624,17 @@ verify: check check-scripts ## the pull request's static checks and all three ta
 	$(MAKE) test TAGS=notoktop
 
 # Local mirror of ci.yml's scripts job, including the pins. uvx fetches
-# those tools on first use; shellcheck stays a PATH binary because that is
-# what the Ubuntu runner already has, so its pin is checked rather than
-# installed and a mismatch is a note, not a failure. The workflow
-# definitions are linted with the same uvx pins as the Python tools, since a
-# malformed one is a syntax error the Go build never sees.
+# those tools on first use; shellcheck and node stay PATH binaries because
+# those are the copies the Ubuntu runner already has, so their pins are
+# checked rather than installed and a mismatch is a note, not a failure. The
+# workflow definitions are linted with the same uvx pins as the Python
+# tools, since a malformed one is a syntax error the Go build never sees.
+# The one JavaScript file is checked with `node --check`, which parses it
+# without running it: a syntax error in the keyring preload fails here
+# rather than at the first launch it breaks. It is a parse check, not a
+# lint: the file is 22 lines around one `registerHooks` call, no linter
+# rule would find more than the parser does, and adding a tool for it would
+# add a second JavaScript toolchain to maintain for one file.
 #
 # shellcheck runs with `--enable=all`, not the default set, so a check a
 # later shellcheck adds fails here rather than reading as a clean tree; that
@@ -643,7 +650,7 @@ verify: check check-scripts ## the pull request's static checks and all three ta
 # 0.0.0, so the drift note below compared that against UV_VERSION and fired
 # on every run, on every machine, whatever uv was installed.
 .PHONY: check-scripts
-check-scripts: check-workflow-shell ## ruff, mypy --strict, and yamllint --strict, plus shellcheck (CI parity)
+check-scripts: check-workflow-shell ## ruff, mypy --strict, and yamllint --strict, plus shellcheck and node --check (CI parity)
 	@command -v uvx >/dev/null 2>&1 || { \
 		echo "check-scripts: uvx not found on PATH (install uv $(UV_VERSION): https://docs.astral.sh/uv/getting-started/installation/)" >&2; \
 		echo "CI runs: uvx ruff@$(RUFF_VERSION) check scripts" >&2; \
@@ -651,10 +658,15 @@ check-scripts: check-workflow-shell ## ruff, mypy --strict, and yamllint --stric
 		echo "         uvx --with rich==$(RICH_VERSION) mypy@$(MYPY_VERSION) --strict scripts" >&2; \
 		echo "         uvx yamllint@$(YAMLLINT_VERSION) --strict .github" >&2; \
 		echo "         shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode" >&2; \
+		echo "         node --check examples/zcode/macos/zcode-keyring.cjs" >&2; \
 		exit 1; \
 	}
 	@command -v shellcheck >/dev/null 2>&1 || { \
 		echo "check-scripts: shellcheck not found on PATH; macOS ships none (brew install shellcheck), Linux packages it as shellcheck" >&2; \
+		exit 1; \
+	}
+	@command -v node >/dev/null 2>&1 || { \
+		echo "check-scripts: node not found on PATH (install node $(NODE_VERSION))" >&2; \
 		exit 1; \
 	}
 	@got_uv=$$(uv --version 2>/dev/null | awk '{print $$2}'); \
@@ -665,11 +677,16 @@ check-scripts: check-workflow-shell ## ruff, mypy --strict, and yamllint --stric
 		if [ -n "$$got_sc" ] && [ "$$got_sc" != "$(SHELLCHECK_VERSION)" ]; then \
 			echo "note: shellcheck $$got_sc; the pin is $(SHELLCHECK_VERSION). A new upstream release adds checks, so a mismatch here is a false red, not a clean tree." >&2; \
 		fi
+	@got_node=$$(node --version 2>/dev/null); \
+		if [ -n "$$got_node" ] && [ "$$got_node" != "$(NODE_VERSION)" ]; then \
+			echo "note: node $$got_node; the pin is $(NODE_VERSION). A newer node parses more syntax, so a mismatch here can read as a clean tree the pin would reject." >&2; \
+		fi
 	uvx ruff@$(RUFF_VERSION) check scripts
 	uvx ruff@$(RUFF_VERSION) format --check scripts
 	uvx --with rich==$(RICH_VERSION) mypy@$(MYPY_VERSION) --strict scripts
 	uvx yamllint@$(YAMLLINT_VERSION) --strict .github
 	shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode
+	node --check examples/zcode/macos/zcode-keyring.cjs
 
 # A `run:` body is shell too: the release path runs four of them on every tag,
 # and one of those bodies is what decides whether a release is published. The
@@ -1210,6 +1227,11 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		ok "shellcheck $$(shellcheck --version 2>/dev/null | awk '/^version:/ {print $$2}') (pin $(SHELLCHECK_VERSION))"; \
 	else \
 		bad "shellcheck" "macOS: brew install shellcheck; Linux: your package manager ships it as shellcheck" "check-scripts, verify"; \
+	fi; \
+	if command -v node >/dev/null 2>&1; then \
+		ok "node $$(node --version 2>/dev/null) (pin $(NODE_VERSION))"; \
+	else \
+		bad "node" "install node $(NODE_VERSION) from https://nodejs.org/" "check-scripts, verify"; \
 	fi; \
 	probe="$(TMPDIR)/.doctor-writable.$$$$"; \
 	if mkdir -p "$(TMPDIR)" 2>/dev/null && (umask 077 && : >"$$probe") 2>/dev/null; then \

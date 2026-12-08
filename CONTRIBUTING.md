@@ -38,10 +38,10 @@ names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
   `make build` disables cgo and needs none.
 - On macOS, the system `/usr/bin/sandbox-exec` Seatbelt launcher, which
   sandboxed agent tests and runs need.
-- `uvx` (from [uv](https://docs.astral.sh/uv/getting-started/installation/))
-  and shellcheck on `PATH`, for `make check-scripts` and so for `make verify`.
-  The Go half of the tree needs neither. macOS ships no shellcheck:
-  `brew install shellcheck`.
+- `uvx` (from [uv](https://docs.astral.sh/uv/getting-started/installation/)),
+  shellcheck, and node on `PATH`, for `make check-scripts` and so for
+  `make verify`. The Go half of the tree needs none of them. macOS ships no
+  shellcheck: `brew install shellcheck`.
 
 ## Build and test
 
@@ -163,11 +163,13 @@ one tag set.
 The `scripts` job lints `scripts/` with ruff (rules in
 [pyproject.toml](pyproject.toml)) and mypy `--strict`, the YAML in
 [.github/](.github) with yamllint `--strict` (rules in [.yamllint](.yamllint)),
-and runs shellcheck on `scripts/shots.sh`, on the
+runs shellcheck on `scripts/shots.sh`, on the
 `examples/zcode/macos/zcode` launcher, and on every workflow `run:` body
-(`make check-workflow-shell`). `make check-scripts` runs the same steps at the
-versions CI pins. shellcheck comes from the runner image rather than `uvx`, so
-a local version that differs from `SHELLCHECK_VERSION` gets a note, not a
+(`make check-workflow-shell`), and parses the one JavaScript file,
+`examples/zcode/macos/zcode-keyring.cjs`, with `node --check`.
+`make check-scripts` runs the same steps at the versions CI pins. shellcheck
+and node come from the runner image rather than `uvx`, so a local version
+that differs from `SHELLCHECK_VERSION` or `NODE_VERSION` gets a note, not a
 failure. `make fmt-scripts` rewrites scripts with ruff format.
 
 CI also runs, and `make verify` leaves out:
