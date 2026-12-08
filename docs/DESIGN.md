@@ -678,7 +678,11 @@ rewrites `state/checkpoints/<run-id>.json` (`writeCheckpoints` in
 running counted unfinished (`runner.Unfinished`), plus the argv and working
 directory. Results are recorded before a review leaves the in-flight list and
 the checkpoint reads that list before the results, so a review is never in
-neither. The checkpoint stamp and carried elapsed time use one reading of
+neither. The checkpoint then waits for the journal consumer to drain and flush
+everything enqueued before that read before it saves, so a result the
+checkpoint retires is journaled first; the runner publishes each outcome
+before the record that retires it, and each loop end before the progress
+report that cites its count. The checkpoint stamp and carried elapsed time use one reading of
 the run clock. `gauntlet resume <run-id>` refuses a directory whose lock is
 held, changes to the recorded directory, saves the handoff with its process
 count raised, and execs this binary. The count becomes the runner's `Generation`, which names lane and

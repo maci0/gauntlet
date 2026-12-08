@@ -806,6 +806,7 @@ else
   # read that silence as a completed backup: name it, or a fresh install's
   # timer looks healthy while holding no archive at all.
   echo "gauntlet: state tree empty, no archive written (previous archive kept)" >&2
+  exit 1
 fi
 ```
 
@@ -820,9 +821,9 @@ reported rather than claiming a durable backup. Check these commands on your
 backup host before scheduling it.
 
 Only existing members are added. An empty state tree writes nothing, preserving
-any previous archive, and says so on stderr: a scheduled job treats a silent
-exit as success, so an install that has recorded nothing yet would otherwise
-look backed up while holding no archive. A completed archive prints one line,
+any previous archive, says so on stderr, and exits 1: a scheduled job treats a
+silent exit as success, so an install that has recorded nothing yet would
+otherwise look backed up while holding no archive. A completed archive prints one line,
 `gauntlet backup complete: <archive> (<bytes> bytes)` (and `gauntlet bundle
 complete: …` for the repository bundle), after the rename is recorded. Treat
 a missing line, a non-zero exit, or an archive whose size did not move across

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"os"
 	"testing"
 	"time"
 
@@ -38,7 +39,7 @@ func TestCheckpointStampsFromTheRunClock(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		writeCheckpoints(progress, runs, runID, origin, origin, 4242, 0,
+		writeCheckpoints(progress, nil, nil, nil, runs, runID, origin, origin, 4242, 0,
 			[]string{"--once"}, bus, func() time.Time { return at })
 	}()
 
@@ -63,6 +64,61 @@ func TestCheckpointStampsFromTheRunClock(t *testing.T) {
 		t.Errorf("elapsed %s does not match the stamp's %s since the origin",
 			cp.Handoff.Elapsed, got)
 	}
+}
+
+// A checkpoint saved before the journal consumer flushed the result it
+// cites would be durable while that result was not: saveCheckpoint syncs,
+// the journal buffer does not until Flush. A power cut in that window
+// loses the review_end the checkpoint already retired, and resume skips
+// the review. The writer must therefore wait for the consumer's drain
+// signal before saving. The consumer is staged here: progress arrives,
+// the signal is withheld, and the checkpoint must not appear until the
+// signal lands.
+func TestCheckpointWaitsForTheJournalDrain(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+
+	const runID = "20261001T015123Z-9c9d"
+	origin := time.Date(2026, 10, 1, 1, 51, 23, 0, time.UTC)
+	runs := []*dirRun{{dir: t.TempDir()}}
+
+	bus := runner.NewBus()
+	progress := make(chan struct{}, 1)
+	journalDrained := make(chan struct{}, 1)
+	journalDone := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		writeCheckpoints(progress, journalDrained, journalDone, nil, runs, runID, origin, origin, 4242, 0,
+			[]string{"--once"}, bus, func() time.Time { return origin })
+	}()
+
+	progress <- struct{}{}
+	cpPath, err := checkpointPath(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// With the drain withheld the checkpoint must not land.
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, serr := os.Stat(cpPath); serr == nil {
+			t.Fatal("checkpoint written before the journal drain signal")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	journalDrained <- struct{}{}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		if _, serr := os.Stat(cpPath); serr == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("checkpoint never written after the journal drain signal")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(progress)
+	close(journalDone)
+	<-done
 }
 
 // mustCheckpointPath resolves a run's checkpoint file, failing the test when

@@ -645,6 +645,24 @@ func run(argv []string) (code int) {
 	journalEvents := bus.Subscribe(1024)
 	lockEvents := bus.Subscribe(1024)
 
+	// journalDrained is closed by the journal consumer after it has
+	// written and, at a review or loop boundary, flushed the event it just
+	// handled. The checkpoint writer waits on it: a checkpoint saved
+	// before the flush would be durable (saveCheckpoint syncs) while the
+	// journal record for the review it just retired sat in the page
+	// cache, so a power cut would lose that result and resume would skip
+	// the review. Events published before the checkpoint snapshot entered
+	// the channel before the snapshot; the consumer is FIFO, so once the
+	// post-snapshot drain reports back, every record the snapshot cited
+	// is on disk. A nil journal (Open failed) still signals, so the
+	// checkpoint remains the only record and resume stays available.
+	// Buffered one: a level signal, not a counting token. The consumer
+	// keeps at most one pending signal, and the writer takes at most
+	// one per checkpoint, so a progress report with no fresh journal
+	// event behind it never blocks — the Flush the writer takes itself
+	// covers that tail.
+	journalDrained := make(chan struct{}, 1)
+	journalDone := make(chan struct{})
 	var consumers sync.WaitGroup
 	consumers.Go(func() { noteLocks(runs, runID, lockEvents) })
 	consumers.Go(func() {
@@ -659,7 +677,12 @@ func run(argv []string) (code int) {
 			if ev.Kind == runner.EvLoopEnd || ev.Kind == runner.EvReviewEnd {
 				jrnl.Flush()
 			}
+			select {
+			case journalDrained <- struct{}{}:
+			default:
+			}
 		}
+		close(journalDone)
 	})
 
 	var dash *ui.Dashboard
@@ -845,7 +868,7 @@ func run(argv []string) (code int) {
 
 	var checkpoints sync.WaitGroup
 	checkpoints.Go(func() {
-		writeCheckpoints(progress, runs, runID, origin, startedAt, opts.seed, prior.Reloads, argv, bus, runClock)
+		writeCheckpoints(progress, journalDrained, journalDone, jrnl, runs, runID, origin, startedAt, opts.seed, prior.Reloads, argv, bus, runClock)
 	})
 
 	// From here a graceful quit has runners to reach; one that arrived while
@@ -1012,7 +1035,7 @@ func run(argv []string) (code int) {
 // inside the run: two runs of one seed under one frozen run clock wrote
 // checkpoints whose `updated` and whose handoff elapsed differed, so
 // `gauntlet resume` after a replay was not the state the replay described.
-func writeCheckpoints(progress <-chan struct{}, runs []*dirRun, runID string, origin, startedAt time.Time,
+func writeCheckpoints(progress <-chan struct{}, journalDrained chan struct{}, journalDone <-chan struct{}, jrnl *journal.Journal, runs []*dirRun, runID string, origin, startedAt time.Time,
 	seed uint64, reloads int, argv []string, bus *runner.Bus, now func() time.Time) {
 
 	cwd, err := os.Getwd()
@@ -1035,14 +1058,43 @@ func writeCheckpoints(progress <-chan struct{}, runs []*dirRun, runID string, or
 			warn(err)
 			continue
 		}
-		// One reading for both fields, as the run id takes one reading: a
-		// stamp and an elapsed either side of a tick would disagree about
-		// when this progress happened.
+		// Snapshot first, then wait for the journal consumer to drain
+		// everything enqueued before the snapshot and flush it. Every
+		// result the snapshot cites had its event published before the
+		// snapshot read it (publishReviewEnd precedes recordTaken at the
+		// call sites that matter, and publishPullRequest precedes the
+		// stack record), so the FIFO drain covers them. Waiting before
+		// the snapshot would race a review finishing in between.
 		at := now()
 		cp := checkpoint{
 			Handoff: buildHandoff(runID, origin, max(at.Sub(startedAt), 0), seed, reloads, runs, unfinished),
 			Argv:    argv, Cwd: cwd, PID: os.Getpid(), Version: version, Updated: at,
 		}
+		if journalDrained != nil {
+			select {
+			case <-journalDrained:
+			case <-journalDone:
+				// Consumer drained every queued event; the Flush
+				// below records what it handed the journal.
+			default:
+				// No signal yet: wait for the consumer to catch
+				// up, or for it to finish. Progress cannot close
+				// while a runner still publishes, and the only
+				// close path runs after the workers return, by
+				// which point every cited event is queued and
+				// the consumer signal follows.
+				select {
+				case <-journalDrained:
+				case <-journalDone:
+				}
+			}
+		}
+		if jrnl != nil {
+			jrnl.Flush()
+		}
+		// The stamp and the elapsed above share one reading: a stamp and
+		// an elapsed either side of a tick would disagree about when this
+		// progress happened.
 		if serr := saveCheckpoint(cp); serr != nil {
 			warn(serr)
 		}

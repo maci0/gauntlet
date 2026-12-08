@@ -102,8 +102,9 @@ func TestBackupRecipeArchivesEveryShapeOfStateTree(t *testing.T) {
 			// recipe naming `runs` unconditionally cannot take.
 			name:  "nothing recorded yet",
 			build: func(*testing.T, string) {},
-			// An empty state tree has nothing to lose, so there is nothing to
-			// archive and nothing to fail.
+			// An empty state tree writes no archive and exits 1: a scheduled
+			// job that exited 0 here would report a healthy backup holding
+			// nothing, so silence is the failure, not the empty tree.
 			want: nil,
 		},
 		{
@@ -160,18 +161,26 @@ func TestBackupRecipeArchivesEveryShapeOfStateTree(t *testing.T) {
 			tc.build(t, state)
 
 			out, err := runBackupRecipe(t, state)
-			if err != nil {
-				t.Fatalf("the documented recipe failed on %s: %v\n%s", tc.name, err, out)
-			}
 
 			archive := filepath.Join(dir, "gauntlet-state.tgz")
 			if tc.want == nil {
-				// Nothing recorded is not a failure, and `tar` refuses to
-				// write an archive with no members, so the page writes none.
-				if _, err := os.Stat(archive); err == nil {
+				// Nothing recorded: `tar` refuses an archive with no
+				// members, so the page writes none and exits 1, naming
+				// the empty tree on stderr — the scheduled-job failure
+				// an exit 0 would have hidden.
+				if err == nil {
+					t.Fatalf("the recipe exited 0 on an empty state tree:\n%s", out)
+				}
+				if !strings.Contains(out, "state tree empty") {
+					t.Fatalf("the empty-tree failure did not name itself:\n%s", out)
+				}
+				if _, serr := os.Stat(archive); serr == nil {
 					t.Fatalf("the recipe wrote an archive of an empty state tree: %s", archive)
 				}
 				return
+			}
+			if err != nil {
+				t.Fatalf("the documented recipe failed on %s: %v\n%s", tc.name, err, out)
 			}
 			if _, err := os.Stat(archive); err != nil {
 				t.Fatalf("the recipe wrote no archive: %v", err)

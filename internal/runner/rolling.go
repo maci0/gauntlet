@@ -174,12 +174,14 @@ func (r *Runner) closeLoop(ctx context.Context, ol *openLoop) {
 	r.loopCount++
 	loops := r.loopCount
 	r.loopMu.Unlock()
-	r.progress()
 	ev := Event{Kind: EvLoopEnd, Dir: r.cfg.Dir, Loop: loops, Elapsed: max(r.now().Sub(ol.start), 0).Seconds()}
 	if ol.lines {
 		ev.Ins, ev.Del = new(ol.ins), new(ol.del)
 	}
+	// Published before progress, as in the sequential loop: the triggered
+	// checkpoint cites this loop count.
 	r.bus.Publish(ev)
+	r.progress()
 }
 
 // runLane runs one persistent lane until nextFor has nothing more for it.

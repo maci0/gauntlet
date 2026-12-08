@@ -172,6 +172,15 @@ type Config struct {
 	// OnProgress is called after every recorded result and every finished
 	// loop, from the goroutine that recorded it. It must not block: the
 	// caller reads Unfinished, Loops, and the stats from another goroutine.
+	//
+	// The journal record for the result precedes the call that retires
+	// the review from Unfinished: publishReviewEnd (or publishPullRequest
+	// for a stack layer) runs before the record at every site, so a
+	// consumer that waits for the journal to drain after this signal
+	// holds a checkpoint whose cited results are already journaled. The
+	// one call that records without a preceding publish is the lanes'
+	// hard-cancel sweep in runLanes, which publishes each interrupted
+	// result before its single progress call.
 	OnProgress func()
 
 	RunID        string
@@ -438,7 +447,6 @@ func (r *Runner) Run(ctx context.Context) {
 		r.loopCount++
 		loops := r.loopCount
 		r.loopMu.Unlock()
-		r.progress()
 
 		ev := Event{
 			Kind: EvLoopEnd, Dir: r.cfg.Dir, Loop: loops,
@@ -454,7 +462,11 @@ func (r *Runner) Run(ctx context.Context) {
 			ins, del := delta(before, after)
 			ev.Ins, ev.Del = new(ins), new(del)
 		}
+		// Published before progress: the checkpoint the progress report
+		// triggers cites this loop count, so its loop_end record must
+		// reach the journal first.
 		r.bus.Publish(ev)
+		r.progress()
 
 		if r.finish.Load() {
 			return // the graceful quit's last loop is done
