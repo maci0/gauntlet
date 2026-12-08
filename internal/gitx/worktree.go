@@ -741,6 +741,12 @@ func (w *Worktree) mergeIn(ctx context.Context, ref string, mode ...string) ([]s
 // CommitMerge stages everything and commits the merge MergeIn started. Unlike
 // CommitAll it commits when the tree matches HEAD too: the second parent is
 // the point of the commit, not its diff.
+//
+// A second call is a no-op success. mergeUpstream can be retried after its
+// first commit landed (a lost response, a crash between commit and
+// fast-forward), and git commit with no merge in progress and nothing staged
+// would fail and re-report a landed merge as failed. So when no merge is in
+// progress and the index holds nothing, there is nothing left to record.
 func (w *Worktree) CommitMerge(ctx context.Context, message string) error {
 	if w == nil || w.repo == nil || w.Dir == "" {
 		return errors.New("nil worktree")
@@ -748,6 +754,25 @@ func (w *Worktree) CommitMerge(ctx context.Context, message string) error {
 	sub := w.subRepo()
 	if _, err := sub.run(ctx, gitNormal, "add", "-A"); err != nil {
 		return fmt.Errorf("git add: %w", err)
+	}
+	// MERGE_HEAD names the merge MergeIn started. Without it the merge is
+	// already committed (or never started), and a commit here would be an
+	// empty one or a failure. Tip fails on an unknown ref, which is the
+	// no-merge answer; a broken read fails nothingStaged too, below.
+	// With a merge in progress the commit below records it even when the
+	// resolved tree matches HEAD, which nothingStaged cannot say, so the
+	// check only short-circuits the no-merge, nothing-staged case: a
+	// second call after the first commit landed.
+	if _, err := sub.Tip(ctx, "MERGE_HEAD"); err != nil {
+		nothing, nErr := sub.nothingStaged(ctx)
+		if nErr != nil {
+			return nErr
+		}
+		if nothing {
+			return nil
+		}
+		// Staged change with no merge in progress: commit it under the
+		// caller's message, as a plain commit would.
 	}
 	if _, err := sub.run(ctx, gitNormal, "commit", "--no-verify", "--quiet", "-m", message); err != nil {
 		return fmt.Errorf("git commit: %w", err)
