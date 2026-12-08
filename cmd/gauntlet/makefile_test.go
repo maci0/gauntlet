@@ -2110,6 +2110,15 @@ func TestMakefileSiteDeployTargetsPinWrangler(t *testing.T) {
 	if doc := readRepoFile(t, filepath.Join(moduleRoot(t), "CONTRIBUTING.md")); !strings.Contains(doc, "make site-deploy") {
 		t.Error("CONTRIBUTING.md must tell a maintainer to publish with `make site-deploy`, not an unpinned wrangler")
 	}
+	// The schema reference is the same floating-`latest` hazard in editor
+	// clothing: an unversioned unpkg URL resolves whatever wrangler is
+	// current, so the file the editor validates against drifts from the
+	// pinned binary that deploys it. Pin it to WRANGLER_VERSION.
+	config := readRepoFile(t, filepath.Join(moduleRoot(t), "site", "wrangler.jsonc"))
+	want := `"https://unpkg.com/wrangler@` + pin + `/config-schema.json"`
+	if !strings.Contains(config, want) {
+		t.Errorf("site/wrangler.jsonc must pin its $schema to %q; an unversioned URL resolves the latest wrangler schema, not the pinned deploy tool", want)
+	}
 }
 
 // scripts/shots.sh names the two font families render.py draws with, and

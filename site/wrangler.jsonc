@@ -1,5 +1,5 @@
 {
-  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "$schema": "https://unpkg.com/wrangler@4.156.0/config-schema.json",
   "name": "gauntlet-site",
   "compatibility_date": "2026-10-01",
   "assets": { "directory": "./public" },

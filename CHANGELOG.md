@@ -22,6 +22,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Fixed
+
+- The site deploy config's `$schema` reference now names the pinned wrangler version instead of unpkg's unversioned `latest` resolution, so the editor schema and the deploy tool cannot drift apart.
+
 ## 1.56.0
 
 ### Security
