@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.55.0
+
 ### Changed
 
 - `--yolo` forces `--resolve-conflicts` on, even over an explicit `--resolve-conflicts=false`.
