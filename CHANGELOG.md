@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.55.1
+
 ### Fixed
 
 - A finish request (`s` on the dashboard, Ctrl-C, SIGQUIT) made while a hot reload was queued was lost: the run reloaded anyway and the new binary ran the remaining loops. The run now ends on the binary it has.
