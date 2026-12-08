@@ -981,7 +981,10 @@
       }
       suggestResultsEl.hidden = false;
       suggestApplyBtnEl.disabled = suggestions.length === 0;
-      suggestStatusEl.textContent = suggestions.length ? "" : "No suggestions returned.";
+      suggestStatusEl.textContent = suggestions.length ? ""
+        : (data && data.error
+          ? "No suggestions returned: " + String(data.error).slice(0, 300)
+          : "No suggestions for this directory. The file-signal suggester reads project files — point the directory at a repository, then Reload config.");
     }, function (err) {
       pendingSuggestions = [];
       suggestResultsEl.hidden = true;
