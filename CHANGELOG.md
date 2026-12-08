@@ -22,6 +22,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Fixed
+
+- The dashboard footer names the motion stop (`m`) on wide terminals, so a still screen is reachable without opening help first; the launcher's group headers name their expanded state in words beside the triangle; the project site's header and footer are banner and contentinfo landmarks again.
+
 ## 1.55.2
 
 ### Changed

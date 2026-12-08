@@ -1336,12 +1336,35 @@ func (m *model) footerKeys(scrollable bool) []keyHint {
 	if m.cfg.OnRerun != nil {
 		keys = append(keys, keyHint{"r", "again"})
 	}
+	// The motion stop is named on the screen that moves, not only in the
+	// help overlay a reader on a turning screen has to open first: a key
+	// that exists but is named nowhere reachable without leaving the moving
+	// screen is not a stop a reader can find in time (SC 2.2.2). It dies
+	// with the run the way the pause key does: a finished run's glyph rests
+	// already, so naming m there describes a press that does nothing. The
+	// label flips only for the session override: under GAUNTLET_NO_ANIMATION
+	// a press cannot turn motion back on, so "motion" there would name an
+	// action the key cannot take, the way pause/resume names only what
+	// space actually does in each state. m sits last, after filter, and
+	// only where the line has room for it beside the readings: the legend
+	// holds its ground and the readings take what is left, so an m segment
+	// fitted unconditionally on a narrow line costs a reading its place.
+	// Below that width the help overlay still names m, which is the route
+	// that screen already had; at ordinary widths the stop is named on the
+	// screen that moves.
+	still := "still"
+	if motionStillOverride && !motionOff() {
+		still = "motion"
+	}
 	if scrollable {
 		f := "filter"
 		if m.filter == feedSignal {
 			f = "widen"
 		}
 		keys = append(keys, keyHint{"f", f})
+	}
+	if !m.done && scrollable && m.w >= 120 {
+		keys = append(keys, keyHint{"m", still})
 	}
 	return keys
 }

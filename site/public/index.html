@@ -61,7 +61,15 @@ body {
      own 17px. rem follows that preference and scales with zoom. */
   font: 1.0625rem/1.6 var(--sans);
 }
-main { max-width: 960px; margin: 0 auto; padding: 56px 16px 72px; }
+/* One column, three landmarks: header (banner), main, and footer
+   (contentinfo) share the measure so a screen-reader landmark jump lands on
+   the same left edge the eye reads (SC 1.3.1). A header nested in main is
+   no banner at all, and a footer inside main is no contentinfo, so the
+   landmarks are siblings each carrying the column rule. */
+.col { max-width: 960px; margin: 0 auto; padding: 0 16px; }
+header.col { padding-top: 56px; }
+main.col { padding-top: 0; }
+footer.col { padding-bottom: 72px; }
 /* The h1 wraps the wordmark and nothing else: it carries no text of its own,
    so its default size only sets a line box the mark then sits on. Zeroing the
    margins is the whole fix; the font size stays, because the alt text of an
@@ -139,8 +147,7 @@ footer {
 </style>
 </head>
 <body>
-<main>
-<header>
+<header class="col">
   <h1>
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="logo-dark.svg">
@@ -154,6 +161,7 @@ footer {
   </div>
 </header>
 
+<main class="col">
 <img class="shot" src="dashboard.png" alt="Screenshot of the gauntlet terminal dashboard: an activity chart across the top, one row per agent lane with its live token rate, a grid of the scheduled reviews each with a status glyph, and a normalized output feed" width="2574" height="1564">
 
 <h2>What it does</h2>
@@ -171,8 +179,8 @@ footer {
 gauntlet pick       # compose a run
 gauntlet -r quick --stacked-prs --pr-base main</code></pre>
 <p>Works with <code>claude</code>, <code>codex</code>, <code>gemini</code>, <code>qwen</code>, <code>cursor-agent</code>, <code>opencode</code>, and more. Linux and macOS. Install steps are in the <a href="https://github.com/maci0/gauntlet#install">README</a>.</p>
-
-<footer>AGPL-3.0-or-later · <a href="https://github.com/maci0/gauntlet">github.com/maci0/gauntlet</a></footer>
 </main>
+
+<footer class="col">AGPL-3.0-or-later · <a href="https://github.com/maci0/gauntlet">github.com/maci0/gauntlet</a></footer>
 </body>
 </html>

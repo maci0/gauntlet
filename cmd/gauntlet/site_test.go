@@ -205,14 +205,30 @@ func TestSiteKeepsALeftEdge(t *testing.T) {
 	if hit := regexp.MustCompile(`(?s)\.(?:tagline|p)\s*\{[^}]*text-align:\s*center`).FindString(block); hit != "" {
 		t.Errorf("running text is centered: %q", hit)
 	}
-	if strings.Contains(block, "margin: 0 auto") && !strings.Contains(block, "main { max-width") {
+	if strings.Contains(block, "margin: 0 auto") && !strings.Contains(block, ".col { max-width") {
 		t.Error("the page centers blocks without a stated column")
 	}
 	// A wordmark 420px wide over body text at a 62ch measure reads as an
 	// unbalanced banner, so the logo stays at the column's own width.
+	// The landmarks are siblings: a header nested in main carries no banner
+	// role and a footer nested in main no contentinfo role, so a screen
+	// reader's landmark list would name main alone (SC 1.3.1). Each carries
+	// the shared .col column rule so the three read as one page.
 	html := readSiteFile(t, "index.html")
-	if !strings.Contains(html, `<header>`) {
+	if !strings.Contains(html, `<header class="col">`) {
 		t.Error("the header is gone")
+	}
+	if !strings.Contains(html, `<main class="col">`) {
+		t.Error("the main landmark is gone")
+	}
+	if !strings.Contains(html, `<footer class="col">`) {
+		t.Error("the footer landmark is gone")
+	}
+	if strings.Contains(html, `<header class="col">`) && strings.Index(html, "</header>") > strings.Index(html, "<main") {
+		t.Error("the header is nested in main, so it is no banner landmark")
+	}
+	if strings.Index(html, "</main>") > strings.Index(html, "<footer") {
+		t.Error("the footer is nested in main, so it is no contentinfo landmark")
 	}
 }
 

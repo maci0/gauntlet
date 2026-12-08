@@ -863,13 +863,20 @@ func (p *picker) reviewPanel(w, h int) string {
 					styleDim.Render("  an agent picks the reviews"), right))
 		case rowGroup:
 			g := p.cfg.Groups[r.group]
+			// The triangle is the expanded state drawn, and a screen reader
+			// reads it as a glyph with no meaning of its own (SC 1.4.1,
+			// 4.1.2): the row names the state in words beside the group
+			// name, the way the hint line already does once the cursor
+			// arrives, so the state is readable from the row itself.
 			mark := "▸"
+			state := "collapsed"
 			if p.open[r.group] {
 				mark = "▾"
+				state = "expanded"
 			}
 			on := p.groupOn(r.group)
 			count := styleDim.Render(fmt.Sprintf("%d/%d", on, len(g.Reviews)))
-			name := styleValue.Render(g.Name)
+			name := styleValue.Render(g.Name) + styleDim.Render(" ("+state+")")
 			lines = append(lines, pickLine(cur, inner,
 				styleDim.Render(mark)+" "+name,
 				count+" "+meter(float64(on)/float64(max(len(g.Reviews), 1)), 6, cMark)))
