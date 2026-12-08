@@ -50,7 +50,7 @@ See [CLI.md](CLI.md) for flags and [RUNS.md](RUNS.md) for operating guidance.
 | `internal/sbom` | release inventory from binary build info and module licenses |
 | `internal/humanize` | duration and count parsing and formatting |
 | `internal/envx` | shared interpretation of boolean environment variables |
-| `internal/fuzzy` | NFC normalization, case folding, name suggestions, and collation |
+| `internal/fuzzy` | NFC normalization, case folding, accent-insensitive search folding, name suggestions, and collation |
 | `internal/safefile` | guarded reads and appends: `O_NOFOLLOW`, regular-file checks, and nonblocking open to reject planted FIFOs |
 
 `site/public` is a static project site, outside the Go build. Its inline CSS

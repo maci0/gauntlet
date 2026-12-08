@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
@@ -305,7 +304,13 @@ func walkProject(ctx context.Context, repo *gitx.Repo, root, promptDir string) (
 	if walkErr != nil {
 		return nil, walkErr
 	}
-	slices.Sort(found)
+	// Collation, not bytes: this order decides which copy of a duplicated
+	// project prompt wins in addProjectPrompts, and the discovery comment
+	// there promises "the first found in the walk (depth first, directories
+	// and files sorted)". A path carrying an accent must not lose to every
+	// ASCII path whatever its letters, the same defect fuzzy.Sort exists
+	// to fix in the lists a reader sees; here the loser is silent content.
+	fuzzy.Sort(found)
 	return found, nil
 }
 
@@ -346,7 +351,7 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 		}
 		found = append(found, path)
 	}
-	slices.Sort(found)
+	fuzzy.Sort(found) // collation order; see walkProject's sort
 	return found, true
 }
 

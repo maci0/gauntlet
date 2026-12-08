@@ -23,7 +23,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/rivo/uniseg"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
 )
@@ -840,13 +839,14 @@ func (p *picker) groupOn(i int) int {
 // under a needle that names the set, otherwise those whose name or description
 // carries it.
 //
-// Both sides are normalized to NFC first: discovery stores every name NFC
-// (see prompt.Set), but typed text arrives in whatever form the terminal
-// sends, and a dead-key or IME spelling of the same word must find the same
-// review here that --reviews finds on the command line. Case is then folded,
-// not lowercased, so one spelling of a letter (final and ordinary sigma)
-// finds the other; the same convention guides the "did you mean" hints
-// (see fuzzy.Closest).
+// SearchFold on both sides: discovery stores every name NFC (see
+// prompt.Set), but typed text arrives in whatever form the terminal sends,
+// and a dead-key or IME spelling of the same word must find the same review
+// here that --reviews finds on the command line. Case is folded in
+// SearchFold, not lowercased, so one spelling of a letter (final and
+// ordinary sigma) finds the other; its diacritic stripping finds "café" by
+// "cafe" and back. The "did you mean" hints (see fuzzy.Closest) stay exact:
+// a hint is a correction, not a search.
 //
 // The haystack side never changes during a session, so its folded forms are
 // cached: folding walks unicode.SimpleFold orbits per rune, and doing that
@@ -855,7 +855,7 @@ func (p *picker) matching(g PickGroup) []PickReview {
 	if p.filter == "" {
 		return g.Reviews
 	}
-	needle := fuzzy.Fold(norm.NFC.String(p.filter))
+	needle := fuzzy.SearchFold(p.filter)
 	// A set's name is text the reader is looking at, so typing it has to find
 	// the set. Answering "no reviews match this filter" to a word standing in
 	// the tree teaches the reader that the word is not there, and sends them
@@ -878,7 +878,7 @@ func (p *picker) fold(s string) string {
 	if f, ok := p.folds[s]; ok {
 		return f
 	}
-	f := fuzzy.Fold(norm.NFC.String(s))
+	f := fuzzy.SearchFold(s)
 	if p.folds == nil {
 		p.folds = map[string]string{}
 	}

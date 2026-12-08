@@ -148,6 +148,44 @@ func TestFold(t *testing.T) {
 	}
 }
 
+// SearchFold is the typed-search fold: Fold plus diacritics stripped, so a
+// query spelled without an accent finds the name spelled with it and back.
+// Letters that are not an accented spelling of another letter (ø, ł) keep
+// their identity, and ASCII is untouched apart from the fold itself.
+func TestSearchFold(t *testing.T) {
+	tests := []struct {
+		a, b string
+	}{
+		{"cafe\u0301-review", "CAFÉ-review"},
+		{"cafe", "café"},
+		{"Résumé", "resume"},
+		{"åβ", "AΒ"},
+		{"Σίσυφος", "ΣΙΣΥΦΟΣ"},
+		{"quick", "QUICK"},
+	}
+	for _, tt := range tests {
+		if SearchFold(tt.a) != SearchFold(tt.b) {
+			t.Errorf("SearchFold(%q) = %q != SearchFold(%q) = %q", tt.a, SearchFold(tt.a), tt.b, SearchFold(tt.b))
+		}
+	}
+	if got, want := SearchFold("smør"), "SMØR"; got != want {
+		t.Errorf("SearchFold(smør) = %q, want %q: ø is a letter, not an o with a mark", got, want)
+	}
+	if got, want := SearchFold("łódź"), "ŁODZ"; got != want {
+		t.Errorf("SearchFold(łódź) = %q, want %q", got, want)
+	}
+	if SearchFold("ø") == SearchFold("o") || SearchFold("ł") == SearchFold("l") {
+		t.Error("SearchFold equated ø with o or ł with l, which are different letters")
+	}
+	if got := SearchFold(SearchFold("Café")); got != SearchFold("Café") {
+		t.Errorf("SearchFold is not idempotent: %q", got)
+	}
+	// Fold itself stays exact: Closest and the exact key spaces read it.
+	if Fold("cafe") == Fold("café") {
+		t.Error("Fold equated cafe and café, which it must not: only SearchFold strips")
+	}
+}
+
 func TestEditDistance(t *testing.T) {
 	tests := []struct {
 		a, b string

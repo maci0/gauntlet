@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/gitx"
 	"github.com/maci0/gauntlet/internal/normalize"
 )
@@ -1846,6 +1847,41 @@ func TestDiscoveryDropsNamesWithInvisibleMarks(t *testing.T) {
 	}
 	if len(warnings) != len(bad) {
 		t.Errorf("project warnings = %q, want one per invisible name (%d)", warnings, len(bad))
+	}
+}
+
+// walkProject order decides which copy of a duplicated project prompt wins
+// in addProjectPrompts (first found wins), so it is collation order, not
+// byte order: a duplicated prompt under an accented directory must not lose
+// to every ASCII directory whatever its letters, which is the defect
+// fuzzy.Sort exists to fix in the lists a reader sees.
+func TestWalkProjectOrdersByCollation(t *testing.T) {
+	dir := gitRepo(t)
+	accented := filepath.Join(dir, "äpfel")
+	if err := os.MkdirAll(accented, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(accented, "dup-review.md"), "Your goal is accented.\n")
+	zebra := filepath.Join(dir, "zebra")
+	if err := os.MkdirAll(zebra, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(zebra, "dup-review.md"), "Your goal is zebra.\n")
+
+	found, err := walkProject(t.Context(), gitx.Open(dir), dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 2 {
+		t.Fatalf("found = %v, want the two copies", found)
+	}
+	// Byte order puts zebra (0x7A) before ä (0xC3); collation files äpfel
+	// under a, first. The winner addProjectPrompts keeps is found[0].
+	if !strings.Contains(found[0], "äpfel") {
+		t.Errorf("first copy = %q, want the accented directory: collation, not bytes", found[0])
+	}
+	if !slices.IsSortedFunc(found, fuzzy.Comparator()) {
+		t.Errorf("found = %v, want collation order", found)
 	}
 }
 

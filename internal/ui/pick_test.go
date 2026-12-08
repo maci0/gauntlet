@@ -717,9 +717,37 @@ func TestPickFilterMatchesDecomposedSpelling(t *testing.T) {
 	}
 }
 
+// The filter is a search, so an accent typed or omitted still finds the
+// review: "cafe" finds "café-review" and "resume" finds a description
+// spelled with accents — and an accented query finds a name without them —
+// the way collation already files them side by side.
+func TestPickFilterMatchesWithoutAccent(t *testing.T) {
+	p := demoPicker()
+	p.cfg.Groups[1].Reviews = append(p.cfg.Groups[1].Reviews,
+		PickReview{Name: "café-review", Desc: "taste and aroma", Project: true},
+		PickReview{Name: "plain-review", Desc: "a résumé of the code", Project: true})
+	cases := map[string]string{
+		"cafe":   "café-review",
+		"café":   "café-review",
+		"resume": "plain-review",
+		"résumé": "plain-review",
+	}
+	for filter, want := range cases {
+		p.filter = filter
+		found := false
+		for _, r := range p.rows() {
+			if r.kind == rowReview && r.review.Name == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("filter %q did not find %q in the tree", filter, want)
+		}
+	}
+}
+
 // Case in the filter is folded, not lowercased, so one spelling of a letter
-// finds text spelled with another: lowercasing equates neither the Greek
-// final and ordinary sigma nor the long and round s, folding equates both.
+// finds text spelled with another (final vs ordinary sigma, long vs round s).
 func TestPickFilterFoldsCase(t *testing.T) {
 	p := demoPicker()
 	p.cfg.Groups[1].Reviews = append(p.cfg.Groups[1].Reviews,

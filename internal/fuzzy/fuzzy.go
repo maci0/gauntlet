@@ -161,6 +161,37 @@ func Fold(s string) string {
 	return strings.Map(foldRune, s)
 }
 
+// SearchFold is Fold for a typed search: case folded, but also stripped of
+// diacritics, so a query typed without them finds a name spelled with them.
+// A reader of "café-review" who types "cafe" (or the reverse) is still
+// looking for that review; exact folded matching made the accent invisible
+// to collation-ordered lists but visible to the filter that searches them,
+// so the accented name was on screen and unfindable by the spelling its
+// neighbours use.
+//
+// NFD first, so a precomposed letter splits into a base and its marks; the
+// marks (category Mn) drop, then the remainder folds exactly as Fold does.
+// A letter whose decomposition base is itself (ø, ł, đ) keeps its identity:
+// stripping only removable marks leaves them standing, which is the right
+// failure mode beside NFC, where they are different letters, not accented
+// spellings of one. ASCII passes through untouched, so the cost is paid
+// only where a non-ASCII rune is present.
+func SearchFold(s string) string {
+	if IsASCII(s) {
+		return Fold(s)
+	}
+	decomposed := norm.NFD.String(s)
+	var b strings.Builder
+	b.Grow(len(decomposed))
+	for _, r := range decomposed {
+		if unicode.Is(unicode.Mn, r) {
+			continue
+		}
+		b.WriteRune(foldRune(r))
+	}
+	return b.String()
+}
+
 func foldRune(r rune) rune {
 	if r < 128 {
 		if 'a' <= r && r <= 'z' {
