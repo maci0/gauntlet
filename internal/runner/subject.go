@@ -144,8 +144,12 @@ func isDocPath(slash, base string) bool {
 	if strings.HasPrefix(slash, "docs/") || strings.HasPrefix(slash, "doc/") {
 		return true
 	}
+	// base arrives lowercased (subjectType folds the path before the
+	// tables), so the names here are lowercase: an uppercase entry could
+	// never match, and LICENSE / README / COPYING (no .md suffix to save
+	// them) fell through to chore.
 	switch base {
-	case "README.md", "README", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "COPYING":
+	case "readme.md", "readme", "changelog.md", "contributing.md", "license", "copying":
 		return true
 	}
 	return strings.HasSuffix(base, ".md")

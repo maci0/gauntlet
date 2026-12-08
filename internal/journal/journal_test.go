@@ -1176,6 +1176,33 @@ func TestHistoryMatchesADirectoryThroughASymlink(t *testing.T) {
 // Journals are read whole, so History stops after a fixed number of matching
 // runs. The cap has to land on historyMatches: one more run is one more full
 // journal read, and the weighting it feeds is not an audit.
+func TestHistoryMatchesADirectoryAcrossNormalizationForms(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+
+	nfdTree := filepath.Join("cafe\u0301", "tree")
+	nfcTree := filepath.Join("caf\u00e9", "tree")
+	if nfdTree == nfcTree {
+		t.Skip("fixture spellings coincide")
+	}
+
+	now := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	j, err := Open(NewRunID(now), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Write(map[string]any{"ev": "review_end", "dir": nfdTree, "review": "sec-review", "ins": 4, "del": 1})
+	if err := j.Close(Summary{Dirs: []string{nfdTree}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := History(nfcTree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := got["sec-review"]; h.Runs != 1 {
+		t.Fatalf("across forms = %+v", h)
+	}
+}
 func TestHistoryStopsAtTheMatchCap(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GAUNTLET_HOME", home)

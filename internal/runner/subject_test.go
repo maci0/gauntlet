@@ -70,6 +70,9 @@ func TestSubjectFromChanges(t *testing.T) {
 		{"a capitalized documentation suffix is still a doc", gitx.Changes{Tracked: []string{
 			"README.MD",
 		}}, "docs: update README.MD"},
+		{"extensionless doc names keep their type after folding", gitx.Changes{Tracked: []string{
+			"LICENSE", "README",
+		}}, "docs: update LICENSE and README"},
 		{"a boring directory is boring whatever its case", gitx.Changes{Tracked: []string{
 			"SRC/parse.go",
 		}}, "chore: update parse.go"},

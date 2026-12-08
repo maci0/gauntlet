@@ -179,6 +179,24 @@ func TestResolveDirs(t *testing.T) {
 		}
 	})
 
+	t.Run("one tree in two normalization forms runs once where the volume merges them", func(t *testing.T) {
+		caf := mkdir("caf\u00e9")
+		nfd := filepath.Join(base, "cafe\u0301")
+		if nfd == caf {
+			t.Skip("fixture spellings coincide")
+		}
+		got, err := resolveDirs(&options{dirs: []string{caf, nfd}})
+		if err != nil {
+			// On a normalization-sensitive volume the NFD spelling names
+			// no directory, so the literal path is refused: that is the
+			// correct answer there, and the merge is macOS-only.
+			return
+		}
+		if len(got) != 1 {
+			t.Fatalf("one tree in two spellings would block on its own lock: %v", got)
+		}
+	})
+
 	t.Run("glob expands to directories only", func(t *testing.T) {
 		got, err := resolveDirs(&options{dirs: []string{filepath.Join(base, "d*")}})
 		if err != nil {

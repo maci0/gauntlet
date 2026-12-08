@@ -30,7 +30,6 @@ func resolveDirs(opts *options) ([]string, error) {
 	} else {
 		label = "--dirs"
 	}
-	seen := map[string]bool{}
 	out := make([]string, 0, len(list))
 	for _, entry := range list {
 		expanded, err := gauntlethome.ExpandPath(entry)
@@ -77,11 +76,29 @@ func resolveDirs(opts *options) ([]string, error) {
 				return nil, fmt.Errorf("%s: not a directory: %s", label, abs)
 			}
 			added++
-			identity := gitx.RealPath(abs)
-			if seen[identity] {
+			// Deduplicate by identity, not by resolved text: EvalSymlinks
+			// preserves the spelling it was handed, so one tree named in
+			// NFC and NFD (a macOS checkout and a shell) resolves to two
+			// strings and would run twice, blocking on its own lock. The
+			// stat above already followed symlinks, so SameFile (device
+			// and inode) decides: it merges the two spellings exactly
+			// when the filesystem does, and keeps two Linux directories
+			// that differ only by normalization form apart.
+			dup := false
+			realAbs := gitx.RealPath(abs)
+			for _, prev := range out {
+				if realAbs == gitx.RealPath(prev) {
+					dup = true
+					break
+				}
+				if pfi, err := os.Stat(prev); err == nil && os.SameFile(fi, pfi) {
+					dup = true
+					break
+				}
+			}
+			if dup {
 				continue // one tree twice would just block on its own lock
 			}
-			seen[identity] = true
 			out = append(out, abs)
 		}
 		if globbed && added == 0 {

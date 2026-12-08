@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Events replays one run's journal, handing each decodable event to visit in
@@ -387,6 +389,18 @@ func (m *dirMatcher) is(s string) bool {
 	if !ok {
 		resolved = realPath(s)
 		m.seen[s] = resolved
+	}
+	// EvalSymlinks preserves the spelling it was handed, so a directory
+	// journaled under its NFD name (a macOS checkout) and asked about in
+	// NFC (a shell, a config) resolves to two byte-different strings for
+	// one tree, and comparing them raw reads a tree with a full history
+	// as one with none. Compose both sides, the same rule the handoff
+	// key uses. On a normalization-sensitive volume the two spellings
+	// are two directories; composing the unresolved fallback (a tree
+	// since removed) can then match a same-named tree in the other form.
+	// History only weighs suggestions, so that is the acceptable side.
+	if norm.NFC.String(resolved) == norm.NFC.String(m.real) {
+		return true
 	}
 	return resolved == m.real
 }
