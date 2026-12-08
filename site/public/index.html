@@ -103,9 +103,14 @@ h2 {
   letter-spacing: 0.02em; text-transform: uppercase;
   color: var(--muted); margin: 56px 0 16px;
 }
-h2::before { content: "// "; color: var(--accent); }
+/* Generated content is part of a heading's accessible name: the slashes
+   drawn before every section head were announced as part of its name.
+   They now sit in the heading text as aria-hidden decoration, so the
+   name is the words alone (SC 4.1.2) while the visual prompt stays. The
+   accent color the pseudo-element carried moves to that span. */
 p { max-width: var(--measure); }
 ul { padding-inline-start: 1.2em; max-width: var(--measure); }
+h2 span[aria-hidden="true"] { color: var(--accent); }
 /* The feature list is the lane rows in the terminal, not three identical
    cards: each item hangs from one left rule, so the list reads as instruments,
    one per line, and the lead word takes the mark's hue as the dashboard's
@@ -152,6 +157,10 @@ footer {
   margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
   color: var(--muted); font-family: var(--mono); font-size: 0.85rem;
 }
+/* WCAG 2.2 SC 2.5.8 (target size, minimum): the footer link's line box at
+   this size is under 24px tall, so padding the link itself reaches the
+   floor without enlarging the text. */
+footer a { display: inline-block; padding-block: 0.2rem; }
 </style>
 </head>
 <body>
@@ -172,7 +181,7 @@ footer {
 <main class="col">
 <img class="shot" src="dashboard.png" alt="Screenshot of the gauntlet terminal dashboard: an activity chart across the top, one row per agent lane with its live token rate, a grid of the scheduled reviews each with a status glyph, and a normalized output feed" width="2574" height="1564">
 
-<h2>What it does</h2>
+<h2><span aria-hidden="true">// </span>What it does</h2>
 <p>One binary loops 70 review prompts over your repository, hands each one to an agent CLI you already have installed, and applies what it finds.</p>
 <ul>
   <li><strong>Isolation in parallel.</strong> <code>--jobs N</code> assigns reviews across N persistent lane worktrees. Each review has its own branch, merged back one at a time.</li>
@@ -182,7 +191,7 @@ footer {
   <li><strong>A record.</strong> Every run is JSONL under <code>~/.local/state/gauntlet</code>, replayable with <code>gauntlet show</code>.</li>
 </ul>
 
-<h2>Quick start</h2>
+<h2><span aria-hidden="true">// </span>Quick start</h2>
 <pre><code>gauntlet doctor     # which installed agents it can use
 gauntlet pick       # compose a run
 gauntlet -r quick --stacked-prs --pr-base main</code></pre>
