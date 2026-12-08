@@ -93,15 +93,15 @@ func TestThreatModelWorkflowPointersNameTheStep(t *testing.T) {
 		{"release.yml", "set -eu -o pipefail", 77},
 		{"release.yml", "set -eu -o pipefail", 281},
 		{"release.yml", "make smoke VERSION=", 228},
-		{"ci.yml", "make smoke VERSION=ci", 215},
-		{"ci.yml", "make smoke VERSION=ci", 267},
+		{"ci.yml", "make smoke VERSION=ci", 221},
+		{"ci.yml", "make smoke VERSION=ci", 273},
 		{"ci.yml", "GITHUB_TOKEN", 49},
 		{"ci.yml", "cache-dependency-path: go.sum", 69},
 		{"release.yml", "cache-dependency-path: go.sum", 64},
-		{"vulnscan.yml", "cache-dependency-path: go.sum", 92},
-		{"vulnscan.yml", "schedule:", 28},
-		{"vulnscan.yml", "GITHUB_TOKEN", 76},
-		{"vulnscan.yml", "run: make vuln", 95},
+		{"vulnscan.yml", "cache-dependency-path: go.sum", 96},
+		{"vulnscan.yml", "schedule:", 30},
+		{"vulnscan.yml", "GITHUB_TOKEN", 80},
+		{"vulnscan.yml", "run: make vuln", 99},
 	}
 	dir := filepath.Join(root, ".github", "workflows")
 	covered := map[string]bool{}
