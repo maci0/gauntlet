@@ -721,14 +721,12 @@ func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
 		return failExit("failed", err.Error())
 	}
 	// A run that started and recorded nothing has a journal, so this is not a
-	// miss, and silence reads as a successful replay of an empty run. It says
-	// so on stderr, leaving stdout as the replay and nothing else.
+	// miss, and silence reads as a successful replay of an empty run. It fails
+	// in both modes, with the note on stderr and stdout carrying only the
+	// replay, so a script sees the same exit whichever format it asked for.
 	if events == 0 {
 		msg := fmt.Sprintf("run %s recorded no events: it was interrupted before its first event was written", runID)
-		if asJSON {
-			return failExit("failed", msg)
-		}
-		fmt.Fprintln(os.Stderr, msg)
+		return failExit("failed", msg)
 	}
 	return exitOK
 }

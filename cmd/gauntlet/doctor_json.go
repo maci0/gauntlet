@@ -91,6 +91,13 @@ func writeDoctorJSON(out io.Writer, overrides map[string]string) int {
 	if err := enc.Encode(doc); err != nil {
 		return failExit("failed", fmt.Sprintf("cannot write doctor report: %v", err))
 	}
+	if code == exitFail {
+		// Noted only after the document is on stdout: the envelope is the
+		// last stderr line, and it has to name the verdict the report just
+		// printed, not a write failure that replaced it.
+		noteExit("failed", "no usable agent, or the state root is unusable",
+			"Install an agent, or fix the state root named in the report.")
+	}
 	return code
 }
 
@@ -159,8 +166,6 @@ func doctorDocument(overrides map[string]string) (doctorDoc, int) {
 	code := exitOK
 	if (usable == 0 && !pinned) || problem != "" {
 		code = exitFail
-		noteExit("failed", "no usable agent, or the state root is unusable",
-			"Install an agent, or fix the state root named in the report.")
 	}
 	doc.OK = code == exitOK
 	return doc, code

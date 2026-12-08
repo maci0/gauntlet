@@ -510,8 +510,9 @@ func TestShowPromptDiscoversInSecondDirectory(t *testing.T) {
 
 // A journal that exists but holds no events is a run interrupted before its
 // first event reached the disk. Replaying it printed nothing at all, and an
-// empty stdout reads as a successful replay of a run that did nothing. The
-// note goes to stderr, so stdout stays the replay and only the replay.
+// empty stdout reads as a successful replay of a run that did nothing. Both
+// modes fail with the note on stderr, so stdout stays the replay and only
+// the replay, and a script sees the same exit in either format.
 func TestShowSaysWhenARunRecordedNoEvents(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GAUNTLET_HOME", home)
@@ -525,8 +526,8 @@ func TestShowSaysWhenARunRecordedNoEvents(t *testing.T) {
 	var out string
 	_, errs := captureStderrFor(t, func() int {
 		out = captureStdout(t, func() {
-			if code := cmdShow(io.Discard, id); code != exitOK {
-				t.Errorf("an empty journal should still replay, exit = %d, want %d", code, exitOK)
+			if code := cmdShow(io.Discard, id); code != exitFail {
+				t.Errorf("an empty journal should fail, exit = %d, want %d", code, exitFail)
 			}
 		})
 		return 0
@@ -534,6 +535,16 @@ func TestShowSaysWhenARunRecordedNoEvents(t *testing.T) {
 	if out != "" {
 		t.Errorf("stdout carries the replay and nothing else, got:\n%s", out)
 	}
+	if !strings.Contains(errs.String(), "recorded no events") {
+		t.Errorf("stderr note = %q, want it to say the run recorded no events", errs)
+	}
+	resetExit()
+	_, errs = captureStderrFor(t, func() int {
+		if code := cmdShowAt(io.Discard, id, true); code != exitFail {
+			t.Errorf("an empty journal in JSON should fail, exit = %d, want %d", code, exitFail)
+		}
+		return 0
+	})
 	if !strings.Contains(errs.String(), "recorded no events") {
 		t.Errorf("stderr note = %q, want it to say the run recorded no events", errs)
 	}

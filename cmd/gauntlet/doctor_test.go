@@ -257,6 +257,22 @@ func TestDoctorReportsOutputFailure(t *testing.T) {
 	if code != exitFail || !strings.Contains(diagnostic.String(), "cannot write doctor report: "+io.ErrClosedPipe.Error()) {
 		t.Fatalf("exit %d, stderr %q", code, diagnostic.String())
 	}
+	// In JSON the envelope is the last stderr line, so a write failure must
+	// name itself there, not the no-usable-agent verdict the unwritten
+	// report carried. The verdict is noted only once the document lands.
+	t.Setenv("PATH", t.TempDir())
+	resetExit()
+	exitState.json = true
+	sink = &failWriter{remaining: 0}
+	code, diagnostic = captureStderrFor(t, func() int {
+		return doctorAt(sink, report.Palette{}, nil, 80, true)
+	})
+	if code != exitFail || !strings.Contains(diagnostic.String(), "cannot write doctor report: "+io.ErrClosedPipe.Error()) {
+		t.Fatalf("json exit %d, stderr %q", code, diagnostic.String())
+	}
+	if exitState.msg == "" || !strings.HasPrefix(exitState.msg, "cannot write doctor report:") {
+		t.Fatalf("json envelope names %q, want the write failure", exitState.msg)
+	}
 }
 
 // Which of the documented variables this process saw is otherwise knowable

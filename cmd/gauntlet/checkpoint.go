@@ -298,11 +298,7 @@ func listCheckpointsAt(out io.Writer, pal report.Palette, asJSON bool) int {
 		}
 		cp, err := readCheckpoint(filepath.Join(dir, name))
 		if err != nil {
-			if asJSON {
-				return failExit("failed", err.Error())
-			}
-			fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
-			continue
+			return failExit("failed", err.Error())
 		}
 		cps = append(cps, cp)
 	}

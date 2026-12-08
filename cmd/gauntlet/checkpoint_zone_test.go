@@ -91,10 +91,10 @@ func TestListCheckpointsFailsWhenOutputCannotBeWritten(t *testing.T) {
 	}
 }
 
-// A corrupt checkpoint is skipped with a warning in text mode, because the
-// rest of the list is still the answer. In JSON mode the same skip would
-// print a smaller list as the whole answer, so it fails instead, the way
-// an incomplete runs listing does.
+// A corrupt checkpoint fails the listing in both modes: the rest of the
+// list is not the whole answer, and a smaller list printed as success exits
+// 0 in text and 1 in JSON for the same tree. No partial list is printed, so
+// a script cannot read the survivors as complete.
 func TestListCheckpointsCorruptJSONFails(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	dir, err := checkpointDir()
@@ -115,7 +115,10 @@ func TestListCheckpointsCorruptJSONFails(t *testing.T) {
 		t.Fatalf("a failed list must not print a partial document:\n%s", sb.String())
 	}
 	sb.Reset()
-	if code := listCheckpoints(&sb, report.Palette{}); code != exitOK {
-		t.Fatalf("text exit %d, want %d", code, exitOK)
+	if code := listCheckpoints(&sb, report.Palette{}); code != exitFail {
+		t.Fatalf("text exit %d, want %d", code, exitFail)
+	}
+	if sb.Len() != 0 {
+		t.Fatalf("a failed list must not print a partial list:\n%s", sb.String())
 	}
 }
