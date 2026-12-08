@@ -324,7 +324,8 @@ func TestSummaryAggregatesAcrossDirectories(t *testing.T) {
 }
 
 // A status this build does not name still ran, so the Summary counts it and
-// says so, and does not list it as a failure it cannot diagnose.
+// says so. It is listed as a failure: Failed() fails it by default, so the
+// list must account for the nonzero exit, as the journal's FAILED column does.
 func TestSummaryCountsUnrecognizedOutcomes(t *testing.T) {
 	d := Dir{Loops: 1, Stats: &runner.Stats{}}
 	d.Stats.Add(runner.Result{Review: "a-review", Agent: agent.Spec{Tool: "claude"},
@@ -339,8 +340,8 @@ func TestSummaryCountsUnrecognizedOutcomes(t *testing.T) {
 			t.Errorf("Summary is missing %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "Failed reviews") {
-		t.Errorf("an unrecognized status was reported as a failure:\n%s", got)
+	if !strings.Contains(got, "Failed reviews") || !strings.Contains(got, "b-review") {
+		t.Errorf("an unrecognized status was not listed as a failure:\n%s", got)
 	}
 }
 

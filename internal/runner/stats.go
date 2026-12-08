@@ -436,28 +436,13 @@ func (c Counts) Total() int {
 	return c.OK + c.Fail + c.Timeout + c.Skipped + c.Interrupted + c.Conflict + c.Other
 }
 
-// Failures counts results that make the run exit nonzero. Which statuses
-// those are is Status.Failed's call, not a second list here: the exit code
-// reads this count, so the two enumerations drifting apart would exit zero
-// over a review Failed() calls a failure (or the reverse).
+// Failures counts results that make the run exit nonzero. The named
+// statuses follow Status.Failed; Other counts too, though no Status value
+// names it: Failed() true is the default for a status this build does not
+// name, and Other is where tally put those, so it fails the run exactly as
+// the journal index's FAILED column counts it.
 func (c Counts) Failures() int {
-	n := 0
-	for _, b := range []struct {
-		status Status
-		count  int
-	}{
-		{StatusFail, c.Fail},
-		{StatusTimeout, c.Timeout},
-		{StatusSkipped, c.Skipped},
-		{StatusConflict, c.Conflict},
-		{StatusInterrupted, c.Interrupted},
-		{StatusOK, c.OK},
-	} {
-		if b.status.Failed() {
-			n += b.count
-		}
-	}
-	return n
+	return c.Fail + c.Timeout + c.Conflict + c.Other
 }
 
 // Counts tallies the recorded results. The tally is exact for every result,
@@ -553,9 +538,9 @@ func (s *Stats) ByAgent() []AgentSummary {
 // still counted in Counts and Failures(), and DetailDropped says how many rows
 // the list left out.
 //
-// A status this build does not recognize is not listed here either: it is
-// counted in Other, and claiming a failure it may not be would make the exit
-// code a guess.
+// A status this build does not recognize is listed here, and counted in
+// Other: Failed() fails it by default, so the list must account for the
+// nonzero exit it causes, exactly as the journal's FAILED column does.
 func (s *Stats) Failures() []Result {
 	s.mu.Lock()
 	defer s.mu.Unlock()

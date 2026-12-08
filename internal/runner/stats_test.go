@@ -191,9 +191,12 @@ func TestCountsTallyUnrecognizedStatus(t *testing.T) {
 	if c.Total() != 2 {
 		t.Fatalf("Total = %d, want 2: %+v", c.Total(), c)
 	}
-	// Not a failure: this build cannot tell what the newer one meant by it.
-	if c.Failures() != 0 || len(st.Failures()) != 0 {
-		t.Fatalf("an unrecognized status must not fail the run: %+v", c)
+	// A failure: this build cannot tell what the newer one meant by it, so
+	// it cannot affirm the review passed. The journal index counts Other in
+	// its FAILED column, and the live exit must agree with that column.
+	if c.Failures() != 2 || len(st.Failures()) != 2 {
+		t.Fatalf("an unrecognized status must fail the run: %+v failures=%d listed=%d",
+			c, c.Failures(), len(st.Failures()))
 	}
 	var attributed int
 	for _, a := range st.ByAgent() {

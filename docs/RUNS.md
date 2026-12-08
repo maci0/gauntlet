@@ -562,9 +562,12 @@ newer version still reconciles: every review the row counts sits in exactly one
 of `ok`, `failed`, `timeouts`, `skipped`, `conflicts`, `interrupted`, or
 `other`, so the FAILED column keeps explaining the run's exit code. That
 column is `failed`, `timeouts`, `conflicts`, and `other`; `skipped` and
-`interrupted` are not failures. An ending
-with no status is never a pass: reading it as one put a review in `ok` that
-the run never recorded passing.
+`interrupted` are not failures. The live run exits nonzero on the same set:
+a status this build does not name (`other` in the tally) fails it, because
+this build cannot affirm the review passed. An ending
+with no status is never a pass in a rebuilt row: reading it as one put a review in `ok` that
+the run never recorded passing. Live, an empty status is publication
+metadata recovered without an agent, excluded from the tally.
 
 `timeouts` is its own count because a review the per-review deadline stopped is
 not a review the agent failed, and the live tally already kept the two apart. A

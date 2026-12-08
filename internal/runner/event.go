@@ -46,12 +46,24 @@ const (
 
 // Failed reports whether a status should make the run exit nonzero. A skip
 // does not: the review ran and found nothing of its subject to work on.
+//
+// The default is failure for a status this build does not name: one a
+// newer binary wrote across a hot reload is not a pass. Reading it as
+// success would exit 0 over a review whose outcome this build cannot affirm,
+// and would disagree with the journal index, which buckets it in `other`
+// and counts `other` in its FAILED column (docs/RUNS.md). Only the statuses
+// that affirmatively say the run is intact pass: ok, skipped, interrupted.
+//
+// The empty status does not fail: publishReviewEnd always stamps one, so
+// empty reaches here only as publication metadata recovered without an
+// agent (see Stats.fold), which is no outcome to count either way. It is
+// excluded from the tally there, not failed here.
 func (s Status) Failed() bool {
 	switch s {
-	case StatusFail, StatusTimeout, StatusConflict:
-		return true
+	case StatusOK, StatusSkipped, StatusInterrupted, "":
+		return false
 	}
-	return false
+	return true
 }
 
 // Event is one thing that happened during a run. It is both the TUI's input
