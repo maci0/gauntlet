@@ -15,10 +15,12 @@ name: vulnscan
 # compiled into the binary by go:embed, so a prompt naming a review that
 # calls a vulnerable symbol is source with no .go file changed, and the
 # gate's own configuration is read by every build the scan models, so a
-# change to the workflow's go-version pin (which TestGoVersionPinMatchesCI
+# change to a workflow's go-version pin (which TestGoVersionPinMatchesCI
 # holds to the same literal the Makefile carries) moves the toolchain the
-# scan runs under. Both triggers would rather run once too often than let
-# the weekly schedule be the first reader of either, so they list all of
+# scan runs under, so release.yml is listed beside ci.yml: it carries the
+# same pin and a bump there is a toolchain change the scan models. Both
+# triggers would rather run once too often than let the weekly schedule be
+# the first reader of either, so they list all of
 # them, plus weekly, so an advisory published against a dependency already
 # in the graph is read even when nothing in the tree moved. Runs with the
 # default build tags, which pull in the widest graph including the sqlite
@@ -39,6 +41,7 @@ on:
       - "Makefile"
       - ".github/workflows/vulnscan.yml"
       - ".github/workflows/ci.yml"
+      - ".github/workflows/release.yml"
   push:
     branches: [main]
     paths:
@@ -51,6 +54,7 @@ on:
       - "Makefile"
       - ".github/workflows/vulnscan.yml"
       - ".github/workflows/ci.yml"
+      - ".github/workflows/release.yml"
 
 permissions:
   contents: read

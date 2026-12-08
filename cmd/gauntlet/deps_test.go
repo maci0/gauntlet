@@ -414,6 +414,25 @@ func TestShotRendererRichPinMatchesCI(t *testing.T) {
 	}
 }
 
+// The scripts job's interpreter is a toolchain pin like the tools it runs:
+// without an explicit python-version, uvx discovery falls to the runner
+// image's system Python or to a managed download resolved at run time, so a
+// runner rollout changes the interpreter mypy checks against 3.11 under with
+// no code change. The declaration the tree already carries is
+// .python-version; the job must read the same number.
+func TestScriptsJobPinsTheDeclaredPython(t *testing.T) {
+	root := moduleRoot(t)
+	declared := strings.TrimSpace(readRepoFile(t, filepath.Join(root, ".python-version")))
+	if declared == "" {
+		t.Fatal(".python-version declares no interpreter for the scripts job to pin")
+	}
+	ci := readRepoFile(t, filepath.Join(root, ".github", "workflows", "ci.yml"))
+	want := `python-version: "` + declared + `"`
+	if !strings.Contains(ci, want) {
+		t.Errorf("ci.yml scripts job does not carry %q from .python-version; uvx would resolve the interpreter from the runner image instead of the tree", want)
+	}
+}
+
 // check-scripts must use the same ruff, mypy, rich, yamllint, shellcheck,
 // and node pins as the scripts job. A Makefile that lints with whatever is
 // on PATH, or a CI bump that forgets the Makefile, is an after-push failure.

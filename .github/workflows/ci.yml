@@ -108,6 +108,12 @@ jobs:
           # Pin uv itself, not just the tools it runs: this job's verdict must
           # depend on the commit, not on what uv released this week.
           version: "0.12.6"
+          # The interpreter is pinned too: .python-version declares 3.11 and
+          # mypy checks against 3.11, but without this uvx discovery falls to
+          # the runner image's system Python or to a managed download uv
+          # resolves at run time, so a runner rollout could turn a green tree
+          # red with no code change. Keep in step with .python-version.
+          python-version: "3.11"
           enable-cache: true
       # ruff, mypy, rich, and yamllint are pinned for the same reason every
       # other toolchain in the repository is: a new upstream release must not
