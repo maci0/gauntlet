@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -131,9 +132,20 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 // remote in yolo mode the way the agent used to: pull --rebase, strip the
 // replayed commit, push again. A rebase that fails goes to mergeUpstream when
 // the caller has one (--resolve-conflicts); without it the step fails.
+//
+// A push that lands server-side but whose response is lost reaches here as a
+// failure indistinguishable from a rejection. Rebasing then replays commits
+// the remote already holds and the trailer strip amends HEAD, so the retry
+// diverges from the landed push and fails non-fast-forward over work that
+// already published. Asking the remote first makes the retry converge: when
+// the remote tip is already HEAD, the push landed and there is nothing to
+// recover.
 func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool, mergeUpstream func(context.Context) error) error {
 	if err := r.Push(ctx); err == nil || !yolo {
 		return err
+	}
+	if landed, err := remoteHoldsHEAD(ctx, r); err == nil && landed {
+		return nil
 	}
 	if err := r.PullRebase(ctx); err != nil {
 		if mergeUpstream == nil {
@@ -148,6 +160,35 @@ func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool, mergeUpstream
 		return err
 	}
 	return r.Push(ctx)
+}
+
+// remoteHoldsHEAD reports whether the branch's remote tip is already HEAD, which
+// is the state a push whose response was lost leaves behind. Any failure to
+// ask — no upstream, no current branch, the remote unreachable — is reported
+// as not landed, so the caller falls through to the recovery it would have
+// run anyway rather than treating an unanswerable question as success.
+func remoteHoldsHEAD(ctx context.Context, r *gitx.Repo) (bool, error) {
+	branch, err := r.CurrentBranch(ctx)
+	if err != nil || branch == "" {
+		return false, err
+	}
+	remote, ref, err := r.BranchUpstream(ctx, branch)
+	if err != nil {
+		return false, err
+	}
+	name, ok := strings.CutPrefix(ref, "refs/heads/")
+	if !ok {
+		return false, fmt.Errorf("upstream ref %s is not a branch", ref)
+	}
+	tip, found, err := r.RemoteBranchTip(ctx, remote, name)
+	if err != nil || !found {
+		return false, err
+	}
+	head, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		return false, err
+	}
+	return tip == head, nil
 }
 
 // unfinishedCommit reports whether tracked files are still dirty after a
