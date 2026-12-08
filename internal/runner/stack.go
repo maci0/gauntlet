@@ -308,7 +308,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			// handled carries nothing here: a completed-prefix layer is
 			// recovered or collapsed, never left for an agent to run.
 			parent, parentTip, _, err = r.recoverStackLayer(
-				ctx, loopNo, i, r.cfg.Reviews[i], parent, parentTip, stackRecoverPrefix, published+1)
+				ctx, loopNo, i, queued{review: r.cfg.Reviews[i], seq: -1}, parent, parentTip, stackRecoverPrefix, published+1)
 			if parent != previous {
 				published++
 				pushed = true
@@ -344,22 +344,23 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			r.log("%s budget exhausted, finishing up", why)
 			return false
 		}
-		review, ok := r.takeNext()
+		q, ok := r.takeNext()
 		if !ok {
 			break
 		}
+		review := q.review
 
 		var handled bool
 		previous := parent
 		parent, parentTip, handled, err = r.recoverStackLayer(
-			ctx, loopNo, i, review, parent, parentTip, stackRecoverCurrent, published+1)
+			ctx, loopNo, i, q, parent, parentTip, stackRecoverCurrent, published+1)
 		if parent != previous {
 			published++
 			pushed = true
 			r.rememberStackHead(parent, parentTip, published)
 		}
 		if err != nil {
-			r.recordStackFailure(ctx, loopNo, review,
+			r.recordStackFailureTaken(ctx, loopNo, q,
 				gitx.StackLoopProvisionalBranch(r.stackBaseTip, r.stackPass(loopNo), i, review), parent, "recover stack layer", err)
 			if r.stackFailureStops(err) {
 				return false
@@ -377,7 +378,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			err = wt.StartBranch(ctx, branch, parentTip)
 		}
 		if err != nil {
-			r.recordStackFailure(ctx, loopNo, review, branch, parent, "create stack branch", err)
+			r.recordStackFailureTaken(ctx, loopNo, q, branch, parent, "create stack branch", err)
 			return false
 		}
 		// Taken after the checkout exists, so the scratch directory itself
@@ -386,7 +387,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 		// report as a review that changed nothing.
 		launchBefore, err := r.repo.LaunchTree(ctx)
 		if err != nil {
-			r.recordStackFailure(ctx, loopNo, review, branch, parent, "read the launch checkout", err)
+			r.recordStackFailureTaken(ctx, loopNo, q, branch, parent, "read the launch checkout", err)
 			return false
 		}
 
@@ -396,7 +397,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			// Recorded before anything that can fail below it: a discard that
 			// breaks must not also erase the failure that led to it, or the
 			// run reports no failed review and exits 0.
-			r.record(res)
+			r.recordTaken(res, q)
 			if err := wt.DiscardCurrent(context.WithoutCancel(ctx)); err != nil {
 				r.publishStackFailure(loopNo, review, branch, parent,
 					fmt.Errorf("discard failed layer: %w", err))
@@ -408,7 +409,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			continue
 		}
 
-		next, nextTip, done := r.publishStackLayer(ctx, loopNo, i, review, branch, wt, &res,
+		next, nextTip, done := r.publishStackLayer(ctx, loopNo, i, q, branch, wt, &res,
 			parent, parentTip, published+1, launchBefore)
 		if !done {
 			return false
@@ -432,8 +433,9 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 // its tip, or an empty branch when the layer changed nothing or its push
 // did not land. done is false only when the checkout cannot take another
 // layer. A recorded failure with done true leaves the pass running.
-func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex int, review, branch string,
+func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex int, q queued, branch string,
 	wt *gitx.Worktree, res *Result, parent, parentTip string, layer int, launchBefore string) (string, string, bool) {
+	review := q.review
 
 	changes, chErr := treeChanges(context.WithoutCancel(ctx), wt.Dir)
 	if chErr != nil {
@@ -443,7 +445,7 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	title := commitSubject(res.Subject, changes)
 	changed, err := wt.CommitAll(context.WithoutCancel(ctx), title)
 	if err != nil {
-		r.failStackLayer(res, loopNo, review, branch, parent, err)
+		r.failStackLayer(res, loopNo, q, branch, parent, err)
 		if err := wt.DiscardCurrent(context.WithoutCancel(ctx)); err != nil {
 			r.log("Cannot discard failed stack layer %s: %v", review, err)
 			r.holdStackCheckout = true
@@ -456,7 +458,7 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	// not a layer that changed nothing: recording it as one is how a pass
 	// reports every review passed and opens no pull request.
 	if err := r.launchCheckoutChanged(ctx, launchBefore); err != nil {
-		r.failStackLayer(res, loopNo, review, branch, parent, err)
+		r.failStackLayer(res, loopNo, q, branch, parent, err)
 		if !changed {
 			if err := r.discardEmptyStackLayer(ctx, wt, review); err != nil {
 				return "", "", false
@@ -472,7 +474,7 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 		// one only for a file the review changed, and a note with nothing
 		// committed means that edit landed somewhere this pass will not publish.
 		if len(res.FileNotes) > 0 {
-			r.failStackLayer(res, loopNo, review, branch, parent,
+			r.failStackLayer(res, loopNo, q, branch, parent,
 				errors.New("the review reported edits but the stack worktree has nothing to commit"))
 			if err := r.discardEmptyStackLayer(ctx, wt, review); err != nil {
 				return "", "", false
@@ -481,10 +483,10 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 		}
 		res.Ins, res.Del, res.HaveLines = 0, 0, true
 		if err := wt.DiscardCurrent(context.WithoutCancel(ctx)); err != nil {
-			r.failStackLayer(res, loopNo, review, branch, parent, err)
+			r.failStackLayer(res, loopNo, q, branch, parent, err)
 			return "", "", false
 		}
-		r.record(*res)
+		r.recordTaken(*res, q)
 		return "", "", true
 	}
 	// The commit exists, so its subject can name the branch. A rename that
@@ -508,13 +510,13 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 		res.Ins, res.Del, res.HaveLines = body.Ins, body.Del, true
 	}
 	if err := r.repo.PushBranch(ctx, r.cfg.PushRemote, branch); err != nil {
-		r.failStackLayer(res, loopNo, review, branch, parent, fmt.Errorf("push: %w", err))
+		r.failStackLayer(res, loopNo, q, branch, parent, fmt.Errorf("push: %w", err))
 		r.holdStackCheckout = true
 		return "", "", true
 	}
 	prURL, err := r.ensurePullRequest(ctx, branch, parent, body)
 	if err != nil {
-		r.failStackLayer(res, loopNo, review, branch, parent, err)
+		r.failStackLayer(res, loopNo, q, branch, parent, err)
 		r.holdStackCheckout = true
 		// The commit is on the remote, so later reviews stack on it. The
 		// missing pull request stays a failed layer until a lookup sees it.
@@ -528,7 +530,7 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 		return branch, tip, true
 	}
 	res.URL = prURL
-	r.record(*res)
+	r.recordTaken(*res, q)
 	r.publishPullRequest(loopNo, review, branch, parent, prURL, false, *res)
 	branchTip, err := r.repo.Tip(ctx, "refs/heads/"+branch)
 	if err != nil {
@@ -542,11 +544,11 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 // failStackLayer records a layer that could not be published. The result goes
 // in before the failure is published, so nothing below the record can erase
 // the failure and leave the run reporting no failed review.
-func (r *Runner) failStackLayer(res *Result, loop int, review, branch, base string, err error) {
+func (r *Runner) failStackLayer(res *Result, loop int, q queued, branch, base string, err error) {
 	res.Status = StatusFail
 	res.Detail = err.Error()
-	r.record(*res)
-	r.publishStackFailure(loop, review, branch, base, err)
+	r.recordTaken(*res, q)
+	r.publishStackFailure(loop, q.review, branch, base, err)
 }
 
 // stackResumeIndex maps the hot-reload queue back onto the stable configured
@@ -587,8 +589,9 @@ const (
 // previous layer's tip, which descends from the pinned base commit; a stale
 // same-prefixed branch from an older stack hangs off some other parent and is
 // rejected by that ancestry check.
-func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex int, review, parent, parentTip string,
+func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex int, q queued, parent, parentTip string,
 	pass stackRecoverPass, layer int) (next, nextTip string, handled bool, recoverErr error) {
+	review := q.review
 
 	prefix := gitx.StackLoopPrefix(r.stackPass(loopNo), scheduleIndex, review)
 	provisional := gitx.StackLoopProvisionalBranch(r.stackBaseTip, r.stackPass(loopNo), scheduleIndex, review)
@@ -712,7 +715,7 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 		res.Ins, res.Del, res.HaveLines = ins, del, true
 	}
 	if pass == stackRecoverCurrent {
-		r.record(res)
+		r.recordTaken(res, q)
 		r.publishPullRequest(loopNo, review, branch, parent, prURL, true, res)
 	}
 	return branch, branchTip, true, nil
@@ -927,8 +930,12 @@ func (r *Runner) publishStackFailure(loop int, review, branch, base string, err 
 }
 
 func (r *Runner) recordStackFailure(ctx context.Context, loop int, review, branch, base, step string, err error) {
+	r.recordStackFailureTaken(ctx, loop, queued{review: review, seq: -1}, branch, base, step, err)
+}
+
+func (r *Runner) recordStackFailureTaken(ctx context.Context, loop int, q queued, branch, base, step string, err error) {
 	detail := fmt.Errorf("%s: %w", step, err)
-	res := Result{Review: review, Agent: r.pickAgent(review, nil),
+	res := Result{Review: q.review, Agent: r.pickAgent(q.review, nil),
 		ExitCode: -1, Branch: branch, Base: base, Detail: detail.Error()}
 	// A cancel kills the git and gh commands that build a layer, so the step
 	// reports its own failure. The review was interrupted, not failed: calling
@@ -936,12 +943,12 @@ func (r *Runner) recordStackFailure(ctx context.Context, loop int, review, branc
 	// pull_request failure for a layer nobody attempted.
 	if ctx.Err() != nil {
 		res.Status = StatusInterrupted
-		r.record(res)
+		r.recordTaken(res, q)
 		r.publishReviewEnd(res, loop, "", "", 1)
 		return
 	}
 	res.Status = StatusFail
-	r.record(res)
+	r.recordTaken(res, q)
 	r.publishReviewEnd(res, loop, "", "", 1)
-	r.publishStackFailure(loop, review, branch, base, detail)
+	r.publishStackFailure(loop, q.review, branch, base, detail)
 }

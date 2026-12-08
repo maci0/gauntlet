@@ -173,24 +173,27 @@ func (r *Runner) perLoop() int {
 	return len(r.cfg.Reviews)
 }
 
-// queued is one unstarted review.
+// queued is one unstarted review. seq is its identity: a weighted review
+// schedules the same name twice, and identity by name alone would retire the
+// wrong occurrence when its result is recorded.
 type queued struct {
 	review string
+	seq    int
 }
 
 // takeNext pops the head of the pending queue.
 // The single-actor loops (sequential, stacked) and the cancel drain run one
 // review at a time and own the whole queue.
-func (r *Runner) takeNext() (string, bool) {
+func (r *Runner) takeNext() (queued, bool) {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
 	if len(r.pending) == 0 {
-		return "", false
+		return queued{}, false
 	}
 	next := r.pending[0]
 	r.pending = r.pending[1:]
-	r.taken = append(r.taken, next.review)
-	return next.review, true
+	r.taken = append(r.taken, next)
+	return next, true
 }
 
 // setPending records the not-yet-started reviews of the current loop, in
@@ -200,7 +203,8 @@ func (r *Runner) setPending(names []string) {
 	r.pendingMu.Lock()
 	r.pending = slices.Grow(r.pending[:0], len(names))[:0]
 	for _, name := range names {
-		r.pending = append(r.pending, queued{review: name})
+		r.pending = append(r.pending, queued{review: name, seq: r.queueSeq})
+		r.queueSeq++
 	}
 	r.pendingMu.Unlock()
 }
@@ -356,12 +360,12 @@ func (r *Runner) runLoopSequential(ctx context.Context, loopNo int) bool {
 			r.dropPending()
 			break
 		}
-		review, ok := r.takeNext()
+		q, ok := r.takeNext()
 		if !ok {
 			break
 		}
-		res := r.runReview(ctx, review, loopNo, 0, nil)
-		r.record(res)
+		res := r.runReview(ctx, q.review, loopNo, 0, nil)
+		r.recordTaken(res, q)
 		if ctx.Err() != nil {
 			// The cancel landed while this review ran or right after it; the
 			// rest of the loop's queue dies with this process, so it is
@@ -402,12 +406,12 @@ func (r *Runner) removeLanes(ctx context.Context, lanes []*gitx.Worktree) {
 // Soft stops never call this: their queue is the handoff.
 func (r *Runner) abandonQueue(loopNo int) {
 	for {
-		review, ok := r.takeNext()
+		q, ok := r.takeNext()
 		if !ok {
 			return
 		}
-		res := r.interrupted(review)
-		r.record(res)
+		res := r.interrupted(q.review)
+		r.recordTaken(res, q)
 		r.publishReviewEnd(res, loopNo, "", "", 1)
 	}
 }

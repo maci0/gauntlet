@@ -235,6 +235,8 @@ func TestParseSkip(t *testing.T) {
 	}{
 		{"RESULT: skipped (no charts in this tree)\n", "no charts in this tree", true},
 		{"thinking\n  result: Skipped: no charts\r\n", "no charts", true},
+		{"RESULT: skipped\u00a0(no charts here)\n", "no charts here", true},
+		{"RESULT: skipped\u3000no charts here\n", "no charts here", true},
 		{"RESULT: skipped\n", "", true},
 		{"RESULT: changed=0\nRESULT: skipped (late)\n", "late", true},
 		{"RESULT: skipped (early)\nRESULT: changed=2\n", "", false},
@@ -261,6 +263,7 @@ func FuzzParseSkip(f *testing.F) {
 		"RESULT: skipped (no charts in this tree)",
 		"RESULT: skipped",
 		"result:\tSKIPPED: lowercase\r\n",
+		"RESULT: skipped\u00a0(no charts here)",
 		"RESULT: skipped (\x1b[31mred\xe2\x80\xae override\x07)",
 		"RESULT: skipped (" + strings.Repeat("x", 1000) + ")",
 		"RESULT: changed=1",

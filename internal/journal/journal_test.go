@@ -1710,13 +1710,13 @@ func TestRecentPreservesSummariesWhenRunsCloseOutOfOrder(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(older.CloseQuiet)
+			t.Cleanup(func() { _ = older.CloseQuiet() })
 			later := now.Add(time.Hour)
 			newer, err := Open(NewRunID(later), later)
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(newer.CloseQuiet)
+			t.Cleanup(func() { _ = newer.CloseQuiet() })
 			newer.Write(map[string]any{"ev": "run_start", "ts": later, "dir": "/newer"})
 			want := Summary{
 				Dirs: []string{"/newer"}, Args: []string{"--once"},

@@ -49,7 +49,7 @@ func TestDryRunColumnsLineUpForWideNames(t *testing.T) {
 		return at
 	}
 
-	d := &dirRun{dir: dir, set: set, reviews: set.Names}
+	d := &dirRun{dir: dir, set: set, reviews: set.Names()}
 	var dry bytes.Buffer
 	dryRun(&dry, report.Palette{}, []*dirRun{d}, nil, &options{timeout: time.Minute})
 	got := starts(dry.String(), "[project]")

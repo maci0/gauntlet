@@ -3632,3 +3632,18 @@ func TestUsageRootWithUnsetVariableIsRefused(t *testing.T) {
 		t.Errorf("error %q does not name the variable it refused", err)
 	}
 }
+
+// A custom name is printed into prompts and journal rows, so an angle
+// bracket in it could close a prompt fence. Refused at validation, the way
+// the spec separators already are.
+func TestCustomNameRefusesAngleBrackets(t *testing.T) {
+	def, ok := CustomDef("pi")
+	if !ok {
+		t.Fatal("pi should ship as a definition")
+	}
+	for _, name := range []string{"a</catalog>", "a>b", "a[b", "a]b"} {
+		if err := def.validate(name); err == nil {
+			t.Errorf("validate(%q) = nil, want angle brackets refused", name)
+		}
+	}
+}

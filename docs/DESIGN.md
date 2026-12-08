@@ -18,7 +18,7 @@ See [CLI.md](CLI.md) for flags and [RUNS.md](RUNS.md) for operating guidance.
 3. A dashboard that reads like an instrument, not a log tail.
 4. Fast: sub-100ms to first useful output, no measurable runner overhead
    against agent wall time.
-5. One static binary that can update and reload itself.
+5. One binary that can update and reload itself.
 
 ## Non-goals
 
@@ -79,7 +79,7 @@ package; no internal package imports `ui`. `TestInternalImportGraph` in
 | `journal` | `gauntlethome`, `humanize`, `safefile` |
 | `contracttest` | (none; test-only surface assertion shared by the two contract snapshots) |
 | `prompt` | `contracttest` (test only), `fuzzy`, `gitx`, `humanize`, `normalize`, `safefile` |
-| `report` | `agent`, `envx`, `fuzzy`, `humanize`, `normalize`, `prompt`, `runner` |
+| `report` | `agent` (test only), `envx`, `fuzzy`, `humanize`, `normalize`, `prompt`, `runner` |
 | `runner` | `agent`, `evidence`, `fuzzy`, `gauntlethome`, `ghx`, `gitx`, `humanize`, `normalize`, `prompt`, `runx`, `streamjson` |
 | `selfupdate` | `gauntlethome`, `runx`, `safefile` |
 | `sbom` | `runx` |
@@ -592,7 +592,13 @@ overrides `GOFLAGS` rather than appending to it, so an ambient one carrying
 `GOEXPERIMENT` is exported empty and `GOFIPS140=off`, closing the two
 toolchain settings that change the bytes; the experiment set is recorded in
 every binary and `make dist` checks it against what the build was told to
-use, beside `GOOS`, `GOARCH`, and the microarchitecture level.
+use, beside `GOOS`, `GOARCH`, and the microarchitecture level. The builds
+pass `-buildmode=pie`, so the shipped executables load at a random base with
+full RELRO and a non-executable stack rather than as fixed-address
+non-PIE images; `make dist` reads the mode back out of every asset. The
+loader a PIE needs is the host's own, and the program calls no library
+through it. Recipes that format a date read `SOURCE_DATE_EPOCH`, which make
+exports as 0 unless the caller sets it.
 The one input that cannot be normalized is the toolchain: a binary records
 the compiler version, and the `go` line in `go.mod` is a language minimum, not
 the release that ships. So the exact Go release is pinned once, in the

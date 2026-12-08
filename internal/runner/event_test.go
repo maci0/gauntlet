@@ -12,9 +12,14 @@ import (
 
 // A status that reports the run as intact is the one a review that failed,
 // timed out, or conflicted must not carry. A review its agent skipped does:
-// its subject is not in the tree, which is nothing the run got wrong.
+// its subject is not in the tree, which is nothing the run got wrong. A
+// status this build does not name (one a newer binary wrote across a hot
+// reload) fails too: it does not affirm the review passed, and the journal
+// index already counts it in its FAILED column ("other"), so the live exit
+// code must agree. The empty status does not: it is publication metadata
+// recovered without an agent, excluded from the tally, not an outcome.
 func TestStatusFailed(t *testing.T) {
-	for _, s := range []Status{StatusFail, StatusTimeout, StatusConflict} {
+	for _, s := range []Status{StatusFail, StatusTimeout, StatusConflict, Status("deferred")} {
 		if !s.Failed() {
 			t.Errorf("%s should fail the run", s)
 		}
@@ -95,9 +100,12 @@ func TestBusDropsUsageWhenFull(t *testing.T) {
 		bus.Publish(Event{Kind: EvUsage, Tokens: 2})
 		close(released)
 	}()
+	// The bound is generous on purpose: a publish that blocks is the
+	// failure this test exists to catch, and 1s is a scheduling delay
+	// under -race on a loaded host, not a block.
 	select {
 	case <-released:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("usage publish blocked on a full subscriber")
 	}
 	got := <-ch

@@ -62,9 +62,19 @@ type handoff struct {
 	// draw from the same seed the interrupted process drew from and the run
 	// as a whole replays from that one number. Omitempty: a handoff written
 	// before the field existed resolves a fresh seed.
-	Seed    uint64                `json:"seed,omitempty"`
-	Reloads int                   `json:"reloads"`
-	Dirs    map[string]dirHandoff `json:"dirs"`
+	Seed    uint64 `json:"seed,omitempty"`
+	Reloads int    `json:"reloads"`
+	// JournalError and JournalDropped carry a predecessor's journal
+	// failure across the exec: the quiet close that precedes a reload
+	// records what this process could not write, and the exec ends the
+	// only process that could report it. The successor seeds its own
+	// journal with it, so its Close names the whole run's loss. The
+	// message already carries its dropped count; JournalDropped is the
+	// count itself, for the successor's own suffix. Empty in a handoff
+	// written before the fields existed, which reads as no loss.
+	JournalError   string                `json:"journal_error,omitempty"`
+	JournalDropped int                   `json:"journal_dropped,omitempty"`
+	Dirs           map[string]dirHandoff `json:"dirs"`
 }
 
 // handoffKey is the name one directory's progress is filed under. A path is a
@@ -267,9 +277,18 @@ func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uin
 // doReload hands control to the new binary. It returns a nonnegative exit code
 // only when no exec was attempted, because the handoff could not be saved or
 // the exec itself failed, and the caller should exit normally instead.
+// journalErr is this process's quiet-close journal failure, if any: it rides
+// the handoff so the successor's Close reports the whole run's loss, and a
+// second reload in a row carries it forward unchanged.
 func doReload(path, runID string, start time.Time, elapsed time.Duration, runs []*dirRun, prior handoff,
-	seed uint64, argv []string, out io.Writer) int {
+	seed uint64, argv []string, out io.Writer, journalErr error) int {
 	h := buildHandoff(runID, start, elapsed, seed, prior.Reloads+1, runs, carriedPending)
+	if journalErr != nil {
+		h.JournalError = journalErr.Error()
+	} else {
+		h.JournalError = prior.JournalError
+		h.JournalDropped = prior.JournalDropped
+	}
 	statePath, err := saveHandoff(runID, h)
 	if err != nil {
 		// Without the handoff the successor would start a fresh run: a new

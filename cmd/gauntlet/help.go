@@ -85,7 +85,7 @@ var helpGroups = []flagGroup{
 		{"", "stacked-prs", "", "isolated worktree; each changed review opens a PR on the previous one; -n starts a new stack from the last tip"},
 		{"", "pr-base", "BRANCH", "remote base fetched for --stacked-prs (default: current branch name)"},
 		{"", "push-remote", "REMOTE", "remote receiving stacked PR branches (default: origin)"},
-		{"", "retries", "N", fmt.Sprintf("reruns of a failed review on the same agent from the same tree, waiting longer each time (default %d)", defaultRetries)},
+		{"", "retries", "N", fmt.Sprintf("reruns of a failed review on the same agent from the same tree, waiting longer each time, at most %d (default %d)", maxRetries, defaultRetries)},
 		{"", "runtime", "DUR", "elapsed-time budget for the whole run; an NTP step cannot exhaust or extend it (0 = unlimited)"},
 		{"", "token-budget", "N", "stop at N reported tokens for the run, and stop the review that reaches it (0 = unlimited)"},
 		{"", "usage-cmd", "CMD", "command printing the percent of the provider's usage window already spent; must resolve to an executable, and is used with --usage-limit or not at all"},
@@ -177,7 +177,7 @@ var helpExamples = []struct{ Cmd, Help string }{
 
 var helpExitCodes = []struct{ Code, Meaning string }{
 	{"0", "the command did what it was asked: every review ran and passed, or the listing, replay, or report was printed"},
-	{"1", "a review failed, timed out, never launched, or would not merge; a commit step failed; doctor found no agent to launch or an unusable state root; update failed; the run listing could not be read in full; output to stdout could not be written (including a closed pipe, and a help screen nobody received)"},
+	{"1", "a review failed, timed out, never launched, would not merge, or ended in a status this build does not recognize; a commit step failed; doctor found no agent to launch or an unusable state root; update failed; the run listing could not be read in full; output to stdout could not be written (including a closed pipe, and a help screen nobody received)"},
 	{"2", "usage error; a run id that names no run; a restore of a run already in the listing"},
 	{"75", "another instance holds the lock for that directory"},
 	{"130", "interrupted"},

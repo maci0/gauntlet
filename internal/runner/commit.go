@@ -234,7 +234,7 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 	pr, overBudget := r.boundedLaunch(ctx, fmt.Sprintf("%s step with %s", action, spec.Label()), withACP(ctx, procOpts{
 		Tool: spec.Tool, NoSandbox: r.cfg.NoSandbox, SandboxWrite: r.cfg.SandboxWrite,
 		Argv: argv, Dir: r.cfg.Dir, Timeout: timeout,
-		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit, Now: r.now,
+		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit, Now: r.now, After: r.bus.AfterFn(),
 		Stream: r.cfg.Stream,
 		Sink:   r.outputSink("commit", spec.Label()),
 	}, spec, prompt.CommitPrompt(), false, ""))

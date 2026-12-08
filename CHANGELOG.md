@@ -22,8 +22,15 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Security
+
+- `--retries` is capped at 5, and one `--suggest` answer now schedules at most 20 reviews: both counts multiply whole agent launches on a model, so past those bounds they are spend, not a cushion. Custom agent names also refuse angle brackets, which could close a prompt fence wherever the name is printed.
+
 ### Fixed
 
+- A review that ends in a status this build does not recognize — one a newer binary wrote across a hot reload — now fails the run and exits nonzero, as the journal index already counted it in FAILED. It exited 0 live while `gauntlet runs` showed it under FAILED, because the live tally treated an unnamed status as a pass.
+- The test gate no longer passes over nothing in silence: a package that selects no tests under its build (or a `RUN=` pattern matching none) is refused, `-count=1 -shuffle=on` are forced after `TESTFLAGS` so a replacement flag set cannot drop the shipped order or answer from a stored result, and skipped tests are counted and named in the output of the run that passed over them. The `vulnscan` workflow's path filter now also covers assembly sources, the embedded prompt and rule texts `go:embed` compiles in, and `ci.yml`'s toolchain pin, so a change to any input the scan reasons about triggers it rather than waiting for the weekly run.
+- A journal failure no longer vanishes at a process boundary: a hot reload whose quiet close could not record the whole run carries the loss in its handoff, so the successor's summary names the events the journal never recorded instead of reading as complete, and a run that fails to start warns when its journal cannot be flushed on the way out. A plain (non-JSON) review run whose stdout dies mid-run now exits 1 naming the report write, as the listing commands already did, instead of exiting on the reviews as though the report landed.
 - Run token, reasoning, and line totals no longer wrap negative: a figure past the parsers' bound (a handoff or journal row carrying an implausible count) is refused live and on the dashboard as it already was in the journal index, and many plausible figures saturate at the bound instead of overflowing past it into reading as under every token budget. An infinite `--usage-limit` value reaching the runner is ignored like NaN instead of probing per review to learn nothing.
 - The dashboard footer names the motion stop (`m`) on wide terminals, so a still screen is reachable without opening help first; the launcher's group headers name their expanded state in words beside the triangle; the project site's header and footer are banner and contentinfo landmarks again.
 - `gauntlet show <run-id>` on a journal with no events, and `gauntlet resume` listing a checkpoint that cannot be read, now exit 1 in text mode as they already did with `--json`, instead of exiting 0 with the rest of the list printed as though complete. A JSON `doctor` report whose write fails now names the write failure in its error object instead of the no-usable-agent verdict the unwritten report carried.
@@ -46,6 +53,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   how-to, reference, and explanation. It acts on several tells together and
   keeps every fact. `slop-review` keeps padding, README theater, and filler
   messages.
+- Release binaries are now position-independent executables (`-buildmode=pie`):
+  they load at a random base with full RELRO and a non-executable stack instead of fixed addresses, `make dist` verifies the recorded mode in every asset, recipes export a default `SOURCE_DATE_EPOCH`, and `.python-version` pins the script interpreter CI already installs.
 - The project site's body now leads with the Avenir Next stack the README is set in rather than the system-ui default, its feature list hangs from a left rule in the mark's hue instead of equal cards, and the README's license and platform badges are gone: the two badges left state CI and release state the text does not already state.
 
 ## 1.55.2

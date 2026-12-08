@@ -111,6 +111,12 @@ WRANGLER_VERSION ?= 4.156.0
 # that target, so pinning them here is what makes the comparison meaningful.
 export LC_ALL := C
 export TZ := UTC
+# SOURCE_DATE_EPOCH, the reproducible-builds.org stamp for anything a recipe
+# dates: `?=` rather than `:=`, so a caller still sets it, and a recipe that
+# formats a date reads it instead of the wall clock. Nothing in the Go
+# binary embeds a timestamp today, so this pins the recipes beside it.
+SOURCE_DATE_EPOCH ?= 0
+export SOURCE_DATE_EPOCH
 
 # Tests must not write into a tmpfs (RAM) or into an ignored path inside this
 # repo, which would make prompt discovery see its own fixtures as ignored.
@@ -165,10 +171,18 @@ help: ## show available targets
 # checkout whose `git status` fails (a container running as another uid) dies
 # instead of building. Nothing at runtime reads those fields; the version
 # string comes from main.version, and sbom.json is the inventory.
+#
+# -buildmode=pie: the default mode is a non-PIE executable (ET_EXEC) with no
+# GNU_RELRO segment, so address randomization and full RELRO depend on the
+# loader rather than the link. A PIE link loads at a random base, maps its
+# relocations read-only after resolving (full RELRO), and keeps the
+# non-executable stack; the dynamic loader it needs is the one every host
+# executing the binary already has, and `ldd` still reports no library the
+# program calls. `dist` reads the mode back out of every asset (see there).
 .PHONY: build
 build: | toolchain-min
 build: ## build the gauntlet binary for this host
-	CGO_ENABLED=0 $(GO) build $(GOTAGS) -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o $(BINARY) $(CMD)
+	CGO_ENABLED=0 $(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=pie -ldflags "$(LDFLAGS)" -o $(BINARY) $(CMD)
 
 .PHONY: run
 run: build ## build, then run one loop here with the dashboard
@@ -216,9 +230,23 @@ TEST_TIMEOUT ?= 60m
 # green over a run that never happened. So an unreadable status file is a
 # failure of its own, named as one, and it is `case` rather than a test because
 # the missing arithmetic is the whole defect.
+#
+# TESTFLAGS replaces its defaults rather than appending to them, and a caller
+# who sets it to -v alone therefore silently drops -race, -shuffle=on, and
+# the cached-result bypass: -count=1 is forced after it for the same reason
+# -timeout is, so a stored pass cannot answer for tests that never ran, and
+# -shuffle=on is forced after it so the order-shuffled promise of `make test`
+# holds however TESTFLAGS was written. The skip tally reads the run's own
+# verbose verdicts (`--- SKIP:`, subtests included), so a test that skips
+# itself on an absent tool is at least visible in the output of the gate that
+# passed over it; without -v that count stays zero and the line says so rather
+# than inventing one. A package that reports `[no tests to run]` while every
+# other package ran is refused even with no RUN: a build-tagged suite whose
+# only files left the build reads green over nothing, which is the same
+# silent pass as the RUN case below in the whole-tree run.
 define RUN_TESTS
 	@log="$(TMPDIR)/test.$$$$.log"; \
-	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -timeout=$(TEST_TIMEOUT) -run '$(RUN)' $(1) 2>&1; \
+	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -timeout=$(TEST_TIMEOUT) -run '$(RUN)' $(1) 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
 	case "$$rc" in \
@@ -228,10 +256,21 @@ define RUN_TESTS
 			rm -f "$$log" "$$log.status"; exit 1 ;; \
 	esac; \
 	if [ "$$rc" -ne 0 ]; then rm -f "$$log" "$$log.status"; exit "$$rc"; fi; \
-	if [ -n "$(RUN)" ] && ! awk '/^ok / && $$0 !~ /no tests to run/ { ran = 1 } END { exit !ran }' "$$log"; then \
-		echo "test: no test matches RUN='$(RUN)'; go test reports success when a -run pattern selects nothing" >&2; \
-		echo "test: list the candidates with: go test $(GOTAGS) -list '.*' $(1)" >&2; \
+	if grep -q 'no tests to run' "$$log"; then \
+		echo "test: a package selected no tests under this build, so it passed over nothing:" >&2; \
+		grep 'no tests to run' "$$log" >&2; \
+		if [ -n "$(RUN)" ]; then \
+			echo "test: no test matches RUN='$(RUN)'; go test reports success when a -run pattern selects nothing" >&2; \
+			echo "test: list the candidates with: go test $(GOTAGS) -list '.*' $(1)" >&2; \
+		else \
+			echo "test: list the tests this build selects with: go test $(GOTAGS) -list '.*' $(1)" >&2; \
+		fi; \
 		rm -f "$$log" "$$log.status"; exit 1; \
+	fi; \
+	skipped=$$(awk '/^--- SKIP:/ || /^    --- SKIP:/ { n++ } END { print n + 0 }' "$$log"); \
+	if [ "$$skipped" -ne 0 ]; then \
+		echo "test: $$skipped test(s) skipped in this run (--- SKIP:): a gate that passed over them is not evidence they pass" >&2; \
+		grep -E '^--- SKIP:|^    --- SKIP:' "$$log" >&2 || true; \
 	fi; \
 	rm -f "$$log" "$$log.status"
 endef
@@ -329,7 +368,12 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 cover: | toolchain-min test-tmpdir test-cgo
 cover: ## test coverage summary, gated by COVER_MIN
 	@mkdir -p "$(DIST)"
-	TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -timeout=$(TEST_TIMEOUT) -coverprofile="$(DIST)/coverage.out" ./...
+# -count=1 and -shuffle=on sit after TESTFLAGS for the same reason RUN_TESTS
+# forces them: a stored pass carries no coverage profile, and an unshuffled
+# suite is a different gate than the one that set COVER_MIN. The coverprofile
+# is named after TESTFLAGS so a caller-supplied one cannot redirect the file
+# the floor below reads.
+	TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -timeout=$(TEST_TIMEOUT) -coverprofile="$(DIST)/coverage.out" ./...
 	@total=$$($(GO) tool cover -func="$(DIST)/coverage.out" | awk '/^total:/ {print $$3}'); \
 		echo "total coverage: $$total (floor $(COVER_MIN)%)"; \
 		awk -v got="$${total%\%}" -v min="$(COVER_MIN)" 'BEGIN { \
@@ -772,7 +816,11 @@ clean: ## remove build artifacts
 # The experiment set is in that list for the same reason and the same way:
 # GOEXPERIMENT is pinned empty above, so what the toolchain enables by default
 # is what every asset has to record. It is compared only when the default is
-# not empty, because `go version -m` prints no line for an empty one.
+# not empty, because `go version -m` prints no line for an empty one. The
+# build mode is in the list too, as a `-buildmode=pie` pair rather than a
+# `key=value` one: every asset has to record the PIE link, so a dropped flag
+# or a hand-built replacement fails here instead of shipping ET_EXEC bytes
+# under a release name.
 .PHONY: dist
 dist: | toolchain
 dist: ## build every release platform into dist/
@@ -783,7 +831,7 @@ dist: ## build every release platform into dist/
 		name="$(BINARY)_$(VERSION)_$${goos}_$${goarch}"; \
 		echo "building $$name"; \
 		( CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch \
-			$(GO) build $(GOTAGS) -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o "$(DIST)/$$name" $(CMD) ) & \
+			$(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=pie -ldflags "$(LDFLAGS)" -o "$(DIST)/$$name" $(CMD) ) & \
 		pids="$$pids $$name:$$!"; \
 	done; \
 	status=0; for entry in $$pids; do \
@@ -794,7 +842,7 @@ dist: ## build every release platform into dist/
 		goos=$${target%/*}; goarch=$${target#*/}; \
 		f="$(DIST)/$(BINARY)_$(VERSION)_$${goos}_$${goarch}"; \
 		info=$$($(GO) version -m "$$f" 2>/dev/null) || { echo "dist: $$f is missing or not a Go binary" >&2; exit 1; }; \
-		kv="GOOS=$$goos GOARCH=$$goarch"; \
+		kv="GOOS=$$goos GOARCH=$$goarch -buildmode=pie"; \
 		case "$$goarch" in \
 			amd64) kv="$$kv GOAMD64=$(GOAMD64)" ;; \
 			arm64) kv="$$kv GOARM64=$(GOARM64)" ;; \
@@ -997,10 +1045,10 @@ repro: ## verify reproducibility: build twice from different paths/locale/TZ, co
 			asset="$(BINARY)_$(VERSION)_$$goos_$$goarch"; \
 			echo "repro: $$target (copy a: LC_ALL=C TZ=UTC, copy b: ambient locale and TZ)"; \
 			(cd "$(REPRO_DIR)/a" && GOCACHE="$(REPRO_DIR)/a.gocache" CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch TZ=UTC LC_ALL=C \
-				$(GO) build $(GOTAGS) -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o dist/$$asset $(CMD)) & \
+				$(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=pie -ldflags "$(LDFLAGS)" -o dist/$$asset $(CMD)) & \
 			pa=$$!; \
 			(cd "$(REPRO_DIR)/b" && GOCACHE="$(REPRO_DIR)/b.gocache" CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch env -u LC_ALL -u TZ \
-				$(GO) build $(GOTAGS) -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o dist/$$asset $(CMD)) & \
+				$(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=pie -ldflags "$(LDFLAGS)" -o dist/$$asset $(CMD)) & \
 			pb=$$!; \
 			wait $$pa || exit 1; wait $$pb || exit 1; \
 			cmp "$(REPRO_DIR)/a/dist/$$asset" "$(REPRO_DIR)/b/dist/$$asset" || exit 1; \

@@ -166,6 +166,13 @@ type procOpts struct {
 	// pinned replay clock, charges the elapsed simulator time instead of
 	// machine speed.
 	Now func() time.Time
+	// After is the timer the launch timeout and kill graces fire on. Nil
+	// means time.After. Production wiring passes the run bus's timer, the
+	// same handle Now's clock drives, so whether a launch times out is a
+	// function of that clock's elapsed time: under a pinned replay clock
+	// the timeout fires on simulated time, not on how fast the host
+	// happened to run the child.
+	After func(time.Duration) <-chan time.Time
 	// Usage is called whenever the agent reports a larger token count than
 	// before, so a dashboard can show throughput while the agent is still
 	// running. Agents that report usage only at exit simply call it once.
@@ -220,6 +227,14 @@ func runProc(ctx context.Context, o procOpts) procResult {
 	o.Argv, o.Stream = o.ACPFallbackArgv, o.ACPFallbackStream
 	o.ACPPrompt, o.ACPEnv, o.ACPFallbackArgv = nil, nil, nil
 	return runProcOnce(ctx, o)
+}
+
+// after is the launch timer: the injected After, or a real timer.
+func (o procOpts) after(d time.Duration) <-chan time.Time {
+	if o.After != nil {
+		return o.After(d)
+	}
+	return time.After(d)
 }
 
 func runProcOnce(ctx context.Context, o procOpts) procResult {
@@ -576,48 +591,44 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	// fires immediately and would kill the child before it could start.
 	var timeoutC <-chan time.Time
 	if o.Timeout > 0 {
-		timer := time.NewTimer(o.Timeout)
-		defer timer.Stop()
-		timeoutC = timer.C
+		timeoutC = o.after(o.Timeout)
 	}
 
 	select {
 	case err := <-waitErr:
 		res.ExitCode = exitCode(cmd, err)
 	case acpErr := <-acpDone:
-		grace := time.NewTimer(acpExitGrace)
-		defer grace.Stop()
+		graceC := o.after(acpExitGrace)
 		select {
 		case err := <-waitErr:
 			res.ExitCode = exitCode(cmd, err)
 		case <-timeoutC:
-			res.ExitCode = terminate(cmd, waitErr)
+			res.ExitCode = terminate(cmd, waitErr, o.after)
 			if acpErr == nil && res.ExitCode != -1 {
 				res.ExitCode = 0
 			}
 		case <-ctx.Done():
 			res.Canceled = true
-			res.ExitCode = terminate(cmd, waitErr)
-		case <-grace.C:
+			res.ExitCode = terminate(cmd, waitErr, o.after)
+		case <-graceC:
 			runx.KillGroup(cmd, syscall.SIGKILL)
-			kill := time.NewTimer(killGrace)
-			defer kill.Stop()
+			killC := o.after(killGrace)
 			select {
 			case err := <-waitErr:
 				res.ExitCode = exitCode(cmd, err)
 				if acpErr == nil {
 					res.ExitCode = 0
 				}
-			case <-kill.C:
+			case <-killC:
 				res.ExitCode = -1
 			}
 		}
 	case <-timeoutC:
 		res.TimedOut = true
-		res.ExitCode = terminate(cmd, waitErr)
+		res.ExitCode = terminate(cmd, waitErr, o.after)
 	case <-ctx.Done():
 		res.Canceled = true
-		res.ExitCode = terminate(cmd, waitErr)
+		res.ExitCode = terminate(cmd, waitErr, o.after)
 	}
 	if ctx.Err() != nil && res.ExitCode != 0 {
 		res.Canceled = true
@@ -629,11 +640,9 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	// descriptors, so neither the pumps nor this function outlive it.
 	drained := make(chan struct{})
 	go func() { wg.Wait(); close(drained) }()
-	drain := time.NewTimer(drainGrace)
-	defer drain.Stop()
 	select {
 	case <-drained:
-	case <-drain.C:
+	case <-o.after(drainGrace):
 		runx.KillGroup(cmd, syscall.SIGKILL)
 		outR.Close()
 		errR.Close()
@@ -789,24 +798,25 @@ func emitStream(ev streamjson.Event, norm *normalize.Normalizer, emit func(norma
 }
 
 // terminate kills the child's process group, escalating to SIGKILL, and
-// returns the resulting exit code.
-func terminate(cmd *exec.Cmd, waitErr <-chan error) int {
+// returns the resulting exit code. after is the launch timer (procOpts.after),
+// so the graces fire on the run's clock too: a pinned replay clock that
+// fires at once escalates at once, instead of waiting out real seconds.
+func terminate(cmd *exec.Cmd, waitErr <-chan error, after func(time.Duration) <-chan time.Time) int {
+	if after == nil {
+		after = time.After
+	}
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	runx.KillGroup(cmd, syscall.SIGTERM)
-	term := time.NewTimer(killGrace)
-	defer term.Stop()
 	select {
 	case err := <-waitErr:
 		return exitCode(cmd, err)
-	case <-term.C:
+	case <-after(killGrace):
 	}
 	runx.KillGroup(cmd, syscall.SIGKILL)
-	kill := time.NewTimer(killGrace)
-	defer kill.Stop()
 	select {
 	case err := <-waitErr:
 		return exitCode(cmd, err)
-	case <-kill.C:
+	case <-after(killGrace):
 		// Unreapable (uninterruptible I/O): abandon it rather than block the
 		// loop forever.
 		return -1
@@ -831,10 +841,12 @@ func exitCode(cmd *exec.Cmd, err error) int {
 }
 
 // suggestTailBytes bounds what the triage step keeps of an agent's output.
-// The RELEVANT lines are pinned to the very end by the prompt, and dozens of
-// them at ~100 bytes each sit far below this, so nothing parseable is lost
-// while memory stays flat no matter how much the agent prints.
-const suggestTailBytes = 1 << 20
+// The RELEVANT lines are pinned to the very end by the prompt, and the
+// parser caps how many it keeps (suggestionPickedMax picks at most ~160
+// bytes each, suggestionUnknownMax names at most 200 bytes each), so a few
+// dozen lines sit far below this while memory stays flat no matter how much
+// the agent prints.
+const suggestTailBytes = 64 << 10
 
 // captureProc runs a command to completion and returns the tail of its
 // output, both streams interleaved in the order they arrived.

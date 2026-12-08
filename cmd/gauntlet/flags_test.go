@@ -1569,3 +1569,19 @@ func TestYoloForcesResolveConflicts(t *testing.T) {
 		}
 	}
 }
+
+// Every same-agent rerun is a whole launch on the same model, so --retries
+// is capped like --jobs' sibling bounds: past the cap the count is a spend
+// multiplier, not a cushion for a transient failure.
+func TestParseFlagsCapsRetries(t *testing.T) {
+	if _, err := parseFlags([]string{"--retries", "6"}); err == nil {
+		t.Fatal("--retries 6 accepted, want the cap refused")
+	}
+	o, err := parseFlags([]string{"--retries", "5"})
+	if err != nil {
+		t.Fatalf("--retries 5 refused: %v", err)
+	}
+	if o.retries != 5 {
+		t.Fatalf("retries = %d, want 5", o.retries)
+	}
+}

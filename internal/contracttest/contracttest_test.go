@@ -4,7 +4,10 @@
 package contracttest
 
 import (
+	"os"
+	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -30,4 +33,41 @@ func TestQuoteAll(t *testing.T) {
 	if got := quoteAll([]string{"a", "b"}); got != `"a", "b"` {
 		t.Fatalf("quoteAll = %q, want %q", got, `"a", "b"`)
 	}
+}
+
+// AssertSurfaceUnchanged is the guard every contract snapshot reports
+// through, so its failure path is the one path that must be pinned: a
+// version that only ever returns would let a removed flag, command, or
+// env var pass every snapshot it is meant to hold. testing.T cannot be
+// faked, so the test re-runs itself in a child process of the same test
+// binary, flagged by env var, and checks the child's failure output.
+func TestAssertSurfaceUnchangedFailsOnMismatch(t *testing.T) {
+	if mode := os.Getenv("GAUNTLET_CONTRACTTEST_CHILD"); mode != "" {
+		// Child: trigger the fatal. If the helper ever stops failing on a
+		// mismatch, this Fatal is what the parent sees instead.
+		AssertSurfaceUnchanged(t, "flag name",
+			[]string{"alpha", "beta"}, []string{"alpha", "gamma"})
+		t.Fatal("AssertSurfaceUnchanged passed on a mismatched surface")
+	}
+	out, err := runChild(t)
+	if err == nil {
+		t.Fatalf("child unexpectedly passed:\n%s", out)
+	}
+	for _, want := range []string{"removed:", `"beta"`, "added:", `"gamma"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("child failure output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// runChild re-executes this test binary running only
+// TestAssertSurfaceUnchangedFailsOnMismatch, with the env flag that selects
+// the child branch.
+func runChild(t *testing.T) (string, error) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0],
+		"-test.run", "^TestAssertSurfaceUnchangedFailsOnMismatch$", "-test.v")
+	cmd.Env = append(os.Environ(), "GAUNTLET_CONTRACTTEST_CHILD=1")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }

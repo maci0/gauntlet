@@ -27,7 +27,7 @@
   <img src="assets/dashboard.png" alt="The gauntlet dashboard: an activity chart, one lane per agent with live token rates, the review grid with each review's run count, and a normalized feed" width="900">
 </p>
 
-One static binary loops 70 review prompts over your repository, hands each one
+One binary loops 70 review prompts over your repository, hands each one
 to an agent CLI you already have installed, and applies what it finds.
 
 - **Isolation when it runs in parallel.** `--jobs N` gives N persistent lane

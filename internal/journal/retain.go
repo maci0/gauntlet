@@ -55,7 +55,7 @@ type PruneResult struct {
 // that is no longer in the listing, which is a finished run that never lists
 // and a Status that reports a disagreement. A run whose clock sits behind the
 // run that started after it is the one case the ordering mis-orders, and that
-// is the ordering walkJournals already trusts to mean "latest".
+// is the ordering the listing already trusts to mean "latest".
 func Prune(keep int) (PruneResult, error) {
 	if keep <= 0 {
 		return PruneResult{}, nil

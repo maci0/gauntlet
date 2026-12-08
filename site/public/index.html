@@ -173,7 +173,7 @@ footer {
 <img class="shot" src="dashboard.png" alt="Screenshot of the gauntlet terminal dashboard: an activity chart across the top, one row per agent lane with its live token rate, a grid of the scheduled reviews each with a status glyph, and a normalized output feed" width="2574" height="1564">
 
 <h2>What it does</h2>
-<p>One static binary loops 70 review prompts over your repository, hands each one to an agent CLI you already have installed, and applies what it finds.</p>
+<p>One binary loops 70 review prompts over your repository, hands each one to an agent CLI you already have installed, and applies what it finds.</p>
 <ul>
   <li><strong>Isolation in parallel.</strong> <code>--jobs N</code> assigns reviews across N persistent lane worktrees. Each review has its own branch, merged back one at a time.</li>
   <li><strong>Unmerged review stacks.</strong> <code>--stacked-prs</code> opens each changed review as a child PR of the previous one. The branch in your editor never changes.</li>

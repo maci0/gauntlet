@@ -66,9 +66,11 @@ func TestProbeUsageKillsRemainingGroupMembers(t *testing.T) {
 			if err := <-probeDone; (err != nil) != (ending != "echo 42") {
 				t.Errorf("probe error = %v for %q", err, ending)
 			}
+			// Generous for the same reason TestBusDropsUsageWhenFull is:
+			// 1s is a scheduling delay under load, not a survivor.
 			select {
 			case <-childDone:
-			case <-time.After(time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("process-group member survived probe completion")
 			}
 		})

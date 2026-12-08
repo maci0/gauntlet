@@ -240,10 +240,20 @@ func (r Review) Signals() []string {
 	return nil
 }
 
-// Set is an ordered, name-indexed collection of reviews.
+// Set is an ordered, name-indexed collection of reviews. The sorted name
+// list and the index are one invariant: Names() is a copy, and discovery is
+// the only constructor, so a caller cannot rename a review in the list
+// without the index, or sort the list out of collation order.
 type Set struct {
-	Names  []string // sorted
+	names  []string // sorted
 	byName map[string]Review
+}
+
+// Names is the sorted review names, as a copy: the slice is the identity
+// list the index is built from, so handing out the backing array would let
+// a caller rewrite which review a name resolves to.
+func (s Set) Names() []string {
+	return append([]string(nil), s.names...)
 }
 
 // Get returns the review with this name. The query is normalized the same way
@@ -254,12 +264,12 @@ func (s Set) Get(name string) (Review, bool) {
 	return r, ok
 }
 
-func (s Set) Len() int { return len(s.Names) }
+func (s Set) Len() int { return len(s.names) }
 
 // ProjectNames lists only the reviews that came from the reviewed tree.
 func (s Set) ProjectNames() []string {
 	var out []string
-	for _, n := range s.Names {
+	for _, n := range s.names {
 		if s.byName[n].IsProject() {
 			out = append(out, n)
 		}

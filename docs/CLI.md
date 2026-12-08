@@ -265,7 +265,7 @@ runs.
 |---|---|---|
 | `-C, --dir DIR` | cwd | Directory to review. |
 | `--dirs LIST` | none | Review several directories in parallel; globs are expanded. Conflicts with `--dir`. Also accepted as `--target-dirs`, the name the Python tool used. |
-| `--retries N` | 2 | Reruns of a failed review on the same agent, waiting longer each time (5s, then doubling, jittered, capped at 2m). Each retry starts from the same tree the first attempt saw. A run that exhausts them still falls back to another agent. Retries and fallback require a restorable starting tree; unavailable snapshots (including outside Git) or failed restoration stop them. Timeouts are never retried, and neither is a command that would not build: the same argv would fail the same way, so that goes straight to the fallback. Retries and fallback stop when a run budget is exhausted, including during backoff. |
+| `--retries N` | 2 | Reruns of a failed review on the same agent, waiting longer each time (5s, then doubling, jittered, capped at 2m; at most 5). Each retry starts from the same tree the first attempt saw. A run that exhausts them still falls back to another agent. Retries and fallback require a restorable starting tree; unavailable snapshots (including outside Git) or failed restoration stop them. Timeouts are never retried, and neither is a command that would not build: the same argv would fail the same way, so that goes straight to the fallback. Retries and fallback stop when a run budget is exhausted, including during backoff. |
 | `-j, --jobs N` | 1 | Parallel lanes **per directory**; >1 uses N persistent worktrees and merges back. A lane that has run its reviews of one loop starts its reviews of the next without waiting for the other lanes, so loops overlap; a review never runs twice at once, so a lane whose next review is still running in an earlier loop waits for it. With `--dirs`, the agents running at once are `jobs x directories`. Above 1, without `--jobs-target`, the run needs a repository with at least one commit and no uncommitted changes to tracked files, which it refuses to start without: commit or stash first. Untracked files are fine, and stay out of the review. |
 | `-t, --timeout DUR` | `30m` | Per-review timeout (`90s`, `30m`, `1h`, `2d`). |
 | `--runtime DUR` | unlimited | Elapsed-time budget for the whole run, measured on the monotonic clock so an NTP step or a manual clock change cannot exhaust or extend it. |
@@ -385,7 +385,7 @@ resume`: it names the handoff file passed across the exec.)
 | Code | Meaning |
 |---|---|
 | 0 | the command did what it was asked: every review ran and passed, or the listing, replay, or report was printed |
-| 1 | a review failed, timed out, never launched, or would not merge; a commit step failed; `doctor` found no agent to launch or an unusable state root; `update` failed; the run listing could not be read in full; output to stdout could not be written (including a closed pipe, and a help screen nobody received) |
+| 1 | a review failed, timed out, never launched, would not merge, or ended in a status this build does not recognize; a commit step failed; `doctor` found no agent to launch or an unusable state root; `update` failed; the run listing could not be read in full; output to stdout could not be written (including a closed pipe, and a help screen nobody received) |
 | 2 | usage error; a run id that names no run; a restore of a run already in the listing |
 | 75 | another instance holds the lock for that directory |
 | 130 | interrupted |

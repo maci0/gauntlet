@@ -49,9 +49,10 @@ var allowedInternalImports = map[string][]string{
 // TestInternalImportGraph fails when a package imports another against the
 // documented direction, when a new internal package appears undeclared, when
 // a declared package is gone, or when the map permits an edge nothing takes.
-// report importing agent is its test building a result's agent; the results
-// it prints carry one, so the edge is the same one runner has, and it is the
-// only place in internal/report that names a spec.
+// report importing agent is test-only: its tests build a result's agent spec.
+// No non-test file in internal/report names a spec, so the edge does not
+// widen report's production surface; the results it prints carry an agent
+// value, but report formats it through runner's types.
 // report importing runner is the plain reporter reading the same event types
 // the dashboard does, and the summary reading result types; it is the
 // counterpart of ui importing runner, one screen and one log. report importing

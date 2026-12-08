@@ -47,6 +47,24 @@ import (
 // must stay one for release stamping to reach every display surface.
 var version = "dev"
 
+// writeRecorder wraps a writer and remembers its first failure, so a
+// stream of unchecked line writes can report a dead destination once, at
+// the end, instead of every caller checking after its own line. It sits
+// under report.Serialized's lock, so concurrent writers reach it one at a
+// time and no lock of its own is needed.
+type writeRecorder struct {
+	W   io.Writer
+	Err error
+}
+
+func (w *writeRecorder) Write(p []byte) (int, error) {
+	n, err := w.W.Write(p)
+	if err != nil && w.Err == nil {
+		w.Err = err
+	}
+	return n, err
+}
+
 func main() {
 	version = resolveVersion(version)
 	// Go's runtime exits with SIGPIPE (141) on a broken stdout/stderr pipe
@@ -284,7 +302,13 @@ func run(argv []string) (code int) {
 		logWriter, out = report.LogWriters(out, f)
 		pal.On = false // escape codes would land in the file too
 	}
-	stdout := io.Writer(&report.Serialized{W: out})
+	// The review run's reporter and summary write unchecked line by line,
+	// so a dead stdout pipe would truncate the report and still exit on
+	// the reviews alone. The recorder sits under the Serialized lock, so
+	// every writer reaches it one line at a time, and the run's tail
+	// reports its first failure the way the listing commands do.
+	console := &writeRecorder{W: out}
+	stdout := io.Writer(&report.Serialized{W: console})
 
 	// Run-control messages ("Finishing: …", signal receipts) must not fight
 	// the dashboard for a screen it owns: a raw write into the alt screen
@@ -584,6 +608,12 @@ func run(argv []string) (code int) {
 		// path error to be read as a one-off.
 		fmt.Fprintf(os.Stderr, "Warning: cannot write run journal: %v\n", err)
 		fmt.Fprintln(os.Stderr, "Warning: this run leaves no history; gauntlet doctor reports why the state root cannot hold one")
+	} else if prior.JournalError != "" {
+		// A predecessor process could not record the whole run and its
+		// quiet close said so before the exec; seed this journal with
+		// that loss so this process's Close reports it instead of a
+		// summary that reads as though the journal were complete.
+		jrnl.SeedError(errors.New(prior.JournalError), prior.JournalDropped)
 	}
 
 	bus := runner.NewBus()
@@ -779,8 +809,12 @@ func run(argv []string) (code int) {
 			bus.Close()
 			consumers.Wait()
 			// The run never started, so it gets no index row; the quiet close
-			// still flushes whatever New logged before it failed.
-			jrnl.CloseQuiet()
+			// still flushes whatever New logged before it failed. A flush
+			// that itself fails loses those events, so name it rather than
+			// leaving the startup failure as the only word.
+			if jerr := jrnl.CloseQuiet(); jerr != nil {
+				fmt.Fprintf(os.Stderr, "Warning: cannot finish the run journal: %v\n", jerr)
+			}
 			return code
 		}
 		d.r = r
@@ -868,13 +902,17 @@ func run(argv []string) (code int) {
 	// all of it. pendingReload says when it does not.
 	reloadFailed := false
 	if path := pendingReload(reloadPath, rerun.Load(), graceful.asking()); path != "" {
-		jrnl.CloseQuiet()
+		// The quiet close's failure rides the handoff to the successor:
+		// a successful exec ends this process before any Close could
+		// report what the journal dropped, and a silent short journal
+		// reads as a complete run.
+		journalErr := jrnl.CloseQuiet()
 		// The run clock, not a second reading of the process's monotonic
 		// source: the handoff's elapsed has to be the same figure the
 		// checkpoint and the summary carry, or a replayed run records three
 		// slightly different elapsed times for one instant.
 		if code := doReload(path, runID, origin, max(runClock().Sub(startedAt), 0), runs, prior,
-			opts.seed, argv, stdout); code >= 0 {
+			opts.seed, argv, stdout, journalErr); code >= 0 {
 			// The exec failed, or the handoff could not be saved and the
 			// reload was aborted: no successor is coming, so finish the run
 			// here. Returning without the summary would orphan the whole
@@ -906,6 +944,16 @@ func run(argv []string) (code int) {
 	}
 	code = exitCode(interrupted, runs)
 	if reloadFailed {
+		code = exitFail
+	}
+	if console.Err != nil && lastFailExit() == "" {
+		// The reporter and the summary above wrote unchecked, so this is
+		// the first signal that stdout died: name it once and fail on it
+		// rather than exiting on the reviews as though the report landed.
+		msg := fmt.Sprintf("cannot write the run report: %v", console.Err)
+		fmt.Fprintln(os.Stderr, msg)
+		replaceExit("failed", msg, "")
+		exitState.lastWrite = msg
 		code = exitFail
 	}
 	writeSummary(jrnl, origin, runClock(), wall, dirs, agents, runs, code, opts.keepRuns)

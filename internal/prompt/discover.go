@@ -95,7 +95,7 @@ func Discover(ctx context.Context, promptDir, projectRoot string) (Set, []string
 		names = append(names, n)
 	}
 	fuzzy.Sort(names)
-	return Set{Names: names, byName: byName}, warnings, nil
+	return Set{names: names, byName: byName}, warnings, nil
 }
 
 // promptsFromDir reads an explicit --prompt-dir into a fresh set. It fails

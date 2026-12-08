@@ -215,6 +215,46 @@ func TestReporterSanitizesTheOutputPrefix(t *testing.T) {
 	}
 }
 
+// paint is how a headless run's output lines are told apart once color is
+// off: a diff removal, a diff header, and a reasoning line each carry their
+// own style even monochrome, and the palette is the only place that choice
+// lives. Pinning every branch means a swap (red for bold, green for dim)
+// fails here instead of silently recoloring a pasted patch.
+func TestReporterPaintsEveryLineKind(t *testing.T) {
+	r := &Reporter{Pal: Palette{On: true}}
+	cases := []struct {
+		kind normalize.Kind
+		text string
+		want string
+	}{
+		{normalize.DiffAdd, "+new", "\x1b[32m+new\x1b[0m"},
+		{normalize.DiffDel, "-old", "\x1b[31m-old\x1b[0m"},
+		{normalize.DiffMeta, "diff --git a/main.go b/main.go",
+			"\x1b[1mdiff --git a/main.go b/main.go\x1b[0m"},
+		{normalize.Thinking, "working through the parse",
+			"\x1b[2;3mworking through the parse\x1b[0m"},
+		{normalize.Error, "boom", "\x1b[31m!boom\x1b[0m"},
+		{normalize.Plain, "plain line", "plain line"},
+	}
+	for _, c := range cases {
+		if got := r.paint(c.kind, c.text); got != c.want {
+			t.Errorf("paint(%v, %q) = %q, want %q", c.kind, c.text, got, c.want)
+		}
+	}
+	// Color off: every kind renders as its bare text, except Error, whose
+	// mark must survive monochrome (see TestReporterMarksAgentErrorsWithoutColor).
+	plain := &Reporter{Pal: Palette{On: false}}
+	for _, c := range cases {
+		want := c.text
+		if c.kind == normalize.Error {
+			want = "!" + c.text
+		}
+		if got := plain.paint(c.kind, c.text); got != want {
+			t.Errorf("paint with color off (%v, %q) = %q, want %q", c.kind, c.text, got, want)
+		}
+	}
+}
+
 // TestSummaryAggregatesAcrossDirectories pins the end-of-run block scripts
 // parse: fixed sections, totals merged over directories, the token rate and
 // reasoning floor, and a failure list that says why each review failed.
@@ -284,7 +324,8 @@ func TestSummaryAggregatesAcrossDirectories(t *testing.T) {
 }
 
 // A status this build does not name still ran, so the Summary counts it and
-// says so, and does not list it as a failure it cannot diagnose.
+// says so. It is listed as a failure: Failed() fails it by default, so the
+// list must account for the nonzero exit, as the journal's FAILED column does.
 func TestSummaryCountsUnrecognizedOutcomes(t *testing.T) {
 	d := Dir{Loops: 1, Stats: &runner.Stats{}}
 	d.Stats.Add(runner.Result{Review: "a-review", Agent: agent.Spec{Tool: "claude"},
@@ -299,8 +340,8 @@ func TestSummaryCountsUnrecognizedOutcomes(t *testing.T) {
 			t.Errorf("Summary is missing %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "Failed reviews") {
-		t.Errorf("an unrecognized status was reported as a failure:\n%s", got)
+	if !strings.Contains(got, "Failed reviews") || !strings.Contains(got, "b-review") {
+		t.Errorf("an unrecognized status was not listed as a failure:\n%s", got)
 	}
 }
 
@@ -402,7 +443,7 @@ func TestListingColumnsLineUpForWideNames(t *testing.T) {
 	}
 
 	var list bytes.Buffer
-	ListReviews(&list, Palette{}, set, set.Names, 100)
+	ListReviews(&list, Palette{}, set, set.Names(), 100)
 	// The legend names [project] too and is not a row of the table.
 	rows := ""
 	for line := range strings.SplitSeq(list.String(), "\n") {

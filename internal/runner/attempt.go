@@ -346,6 +346,7 @@ func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, 
 		Raw:              r.cfg.Raw,
 		MaxLinesPerSec:   outputRateLimit,
 		Now:              r.now,
+		After:            r.bus.AfterFn(),
 		Sink:             r.outputSink(review, spec.Label()),
 		// Cumulative for this review: the dashboard turns successive values
 		// into a rate, and a review that never reports usage sends nothing.

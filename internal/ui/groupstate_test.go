@@ -26,4 +26,13 @@ func TestPickerGroupHeaderNamesItsState(t *testing.T) {
 	if !strings.Contains(view, "(expanded)") {
 		t.Fatalf("an expanded group header does not say so:\n%s", view)
 	}
+	// A filter holds every set open without setting open, so the header says
+	// expanded there too: the row the reader sees is open, and a header calling
+	// it collapsed while its reviews stand under it names a state they are not in.
+	p.open[0] = false
+	p.filter = "sec"
+	view = stripANSI(p.View())
+	if !strings.Contains(view, "(expanded)") || strings.Contains(view, "(collapsed)") {
+		t.Fatalf("a filtered group header does not match the open rows under it:\n%s", view)
+	}
 }

@@ -121,7 +121,12 @@ make test TESTFLAGS='-race -shuffle=on -v'
 ```
 
 Each package binary gets `-timeout=$(TEST_TIMEOUT)`, 60m by default, kept
-when `TESTFLAGS` is replaced. go test's own 10m default is shorter than
+when `TESTFLAGS` is replaced, as are `-count=1 -shuffle=on` forced after it,
+so a stored result cannot answer for tests that never ran and the shuffled
+order holds however `TESTFLAGS` was written. A package that selects no tests
+under its build, and any test the run skips (`t.Skip` on an absent tool), is
+named in the output: the gate refuses the empty package rather than passing
+over it. go test's own 10m default is shorter than
 `internal/runner` takes under `-race` on a host whose endpoint scanner delays
 the first exec of each new script. Raise it on the command line:
 `make test TEST_TIMEOUT=90m`.
