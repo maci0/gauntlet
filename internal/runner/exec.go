@@ -841,10 +841,12 @@ func exitCode(cmd *exec.Cmd, err error) int {
 }
 
 // suggestTailBytes bounds what the triage step keeps of an agent's output.
-// The RELEVANT lines are pinned to the very end by the prompt, and dozens of
-// them at ~100 bytes each sit far below this, so nothing parseable is lost
-// while memory stays flat no matter how much the agent prints.
-const suggestTailBytes = 1 << 20
+// The RELEVANT lines are pinned to the very end by the prompt, and the
+// parser caps how many it keeps (suggestionPickedMax picks at most ~160
+// bytes each, suggestionUnknownMax names at most 200 bytes each), so a few
+// dozen lines sit far below this while memory stays flat no matter how much
+// the agent prints.
+const suggestTailBytes = 64 << 10
 
 // captureProc runs a command to completion and returns the tail of its
 // output, both streams interleaved in the order they arrived.

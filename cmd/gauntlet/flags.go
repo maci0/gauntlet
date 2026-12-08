@@ -270,6 +270,11 @@ const (
 	// maxUsageLimit is the top of the percentage range --usage-limit accepts;
 	// above 100 the provider's window is already past.
 	maxUsageLimit = 100
+	// maxRetries caps --retries: every retry reruns a whole agent launch on
+	// the same model, so past a handful the count is a spend multiplier, not
+	// a transient-failure cushion (timeout retries are barred already, and
+	// the agent fallback still runs after the retries).
+	maxRetries = 5
 	// minTerminalWidth is the narrowest terminal the help screen is laid out
 	// for; narrower than that, and the default below, is the assumed width.
 	minTerminalWidth = 60
@@ -942,6 +947,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	}
 	if o.retries < 0 {
 		return nil, errors.New("--retries must be >= 0")
+	}
+	if o.retries > maxRetries {
+		return nil, fmt.Errorf("--retries must be at most %d", maxRetries)
 	}
 	if o.continueSessions && (o.jobs > 1 || o.stackedPRs) {
 		return nil, errors.New("--continue-sessions cannot be used with --jobs > 1 or --stacked-prs: isolated reviews require fresh agent sessions")

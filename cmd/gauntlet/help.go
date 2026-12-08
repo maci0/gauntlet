@@ -85,7 +85,7 @@ var helpGroups = []flagGroup{
 		{"", "stacked-prs", "", "isolated worktree; each changed review opens a PR on the previous one; -n starts a new stack from the last tip"},
 		{"", "pr-base", "BRANCH", "remote base fetched for --stacked-prs (default: current branch name)"},
 		{"", "push-remote", "REMOTE", "remote receiving stacked PR branches (default: origin)"},
-		{"", "retries", "N", fmt.Sprintf("reruns of a failed review on the same agent from the same tree, waiting longer each time (default %d)", defaultRetries)},
+		{"", "retries", "N", fmt.Sprintf("reruns of a failed review on the same agent from the same tree, waiting longer each time, at most %d (default %d)", maxRetries, defaultRetries)},
 		{"", "runtime", "DUR", "elapsed-time budget for the whole run; an NTP step cannot exhaust or extend it (0 = unlimited)"},
 		{"", "token-budget", "N", "stop at N reported tokens for the run, and stop the review that reaches it (0 = unlimited)"},
 		{"", "usage-cmd", "CMD", "command printing the percent of the provider's usage window already spent; must resolve to an executable, and is used with --usage-limit or not at all"},

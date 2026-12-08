@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
@@ -118,10 +119,18 @@ func ParseSkip(tail []byte) (reason string, ok bool) {
 		return "", false
 	}
 	rest := value[len(skipWord):]
-	if rest != "" && !strings.ContainsAny(rest[:1], " \t:(") {
-		return "", false // a longer word that starts the same way
+	if rest != "" {
+		// A separator, not a longer word ("skippedness"): any space the
+		// Unicode tables know, a colon, or the opening paren of the reason.
+		// An agent that renders the space as a non-breaking one is still
+		// printing the protocol line.
+		if r, _ := utf8.DecodeRuneInString(rest); r != '(' && r != ':' && !unicode.IsSpace(r) {
+			return "", false
+		}
 	}
-	rest = strings.TrimLeft(rest, " \t:")
+	rest = strings.TrimLeftFunc(rest, func(r rune) bool {
+		return r == ':' || unicode.IsSpace(r)
+	})
 	if strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")") {
 		rest = rest[1 : len(rest)-1]
 	}

@@ -22,6 +22,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Security
+
+- `--retries` is capped at 5, and one `--suggest` answer now schedules at most 20 reviews: both counts multiply whole agent launches on a model, so past those bounds they are spend, not a cushion. Custom agent names also refuse angle brackets, which could close a prompt fence wherever the name is printed.
+
 ### Fixed
 
 - The test gate no longer passes over nothing in silence: a package that selects no tests under its build (or a `RUN=` pattern matching none) is refused, `-count=1 -shuffle=on` are forced after `TESTFLAGS` so a replacement flag set cannot drop the shipped order or answer from a stored result, and skipped tests are counted and named in the output of the run that passed over them. The `vulnscan` workflow's path filter now also covers assembly sources, the embedded prompt and rule texts `go:embed` compiles in, and `ci.yml`'s toolchain pin, so a change to any input the scan reasons about triggers it rather than waiting for the weekly run.

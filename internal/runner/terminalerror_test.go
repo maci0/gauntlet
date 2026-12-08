@@ -142,3 +142,21 @@ func TestLastNoteLineBoundaries(t *testing.T) {
 		}
 	}
 }
+
+// The runner clamps Retries however its Config was built (see the Retries
+// field): past maxRetriesReruns a programmatic caller would otherwise
+// multiply the launches one review gets without the flag's refusal.
+func TestRunnerClampsRetries(t *testing.T) {
+	repo := testRepo(t)
+	set, _ := promptSet(t, "sec-review")
+	bin := fakeAgent(t, t.TempDir(), "claude", "echo 'Error: 429 Too Many Requests'\nexit 1")
+	cfg := baseConfig(t, repo, set, []string{"sec-review"}, bin)
+	cfg.Retries = 99
+	retryBaseDelay = time.Millisecond
+
+	_, events := runRecorded(t, cfg)
+	// First try plus the clamped reruns, no more.
+	if n := countKind(events, EvReviewStart); n != maxRetriesReruns+1 {
+		t.Fatalf("started %d attempts, want %d (first try plus the clamped reruns)", n, maxRetriesReruns+1)
+	}
+}

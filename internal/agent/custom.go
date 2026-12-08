@@ -102,8 +102,8 @@ func (c Custom) validate(name string) error {
 	if name == "" {
 		return fmt.Errorf("custom agent needs a name")
 	}
-	if strings.ContainsAny(name, " \t,:=@") {
-		return fmt.Errorf("invalid agent name %q: no spaces, commas, colons, equals signs, or at signs", name)
+	if strings.ContainsAny(name, " \t,:=@<>[]") {
+		return fmt.Errorf("invalid agent name %q: no spaces, commas, colons, equals signs, at signs, or angle brackets", name)
 	}
 	if err := namePrintable(name); err != nil {
 		return err

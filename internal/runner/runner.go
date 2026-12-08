@@ -73,7 +73,10 @@ type Config struct {
 	// launch failure or a nonzero exit, with a growing delay between tries.
 	// The failures worth waiting out are transient: a rate limit, a dropped
 	// connection, a CLI that died before it started. Zero keeps only the
-	// fallback to a different agent.
+	// fallback to a different agent. New clamps it to maxRetriesReruns,
+	// so a programmatic caller cannot turn the count into a spend
+	// multiplier either: each rerun is a whole agent launch on the same
+	// model.
 	Retries int
 
 	Commit bool
@@ -181,6 +184,11 @@ type Config struct {
 // a person offer the commit step rather than stopping.
 var ErrDirtyTree = errors.New("--jobs > 1 needs a clean working tree")
 
+// maxRetriesReruns bounds same-agent reruns however the Config was built
+// (see the Retries field): the flag refuses past it, and New clamps to
+// it, so no caller can multiply the launches one review gets past it.
+const maxRetriesReruns = 5
+
 // Runner executes Config until it is stopped, the loop limit is reached, or
 // the runtime budget runs out.
 type Runner struct {
@@ -282,6 +290,9 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 	}
 	if cfg.Jobs < 1 {
 		cfg.Jobs = 1
+	}
+	if cfg.Retries > maxRetriesReruns {
+		cfg.Retries = maxRetriesReruns
 	}
 	if cfg.StackedPRs {
 		cfg.Jobs = 1
