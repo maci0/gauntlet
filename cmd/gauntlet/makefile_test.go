@@ -1857,6 +1857,7 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 		"command -v shellcheck", // as check-scripts reads it
 		"command -v npx",        // as site-check and site-deploy read it
 		"command -v fc-match",   // as scripts/shots.sh reads it
+		"command -v bash",       // as scripts/shots.sh's shebang names it
 		"command -v magick",     // as scripts/shots.sh reads it
 		"command -v convert",    // as scripts/shots.sh reads it
 		"google-chrome-stable",  // as scripts/shots.sh reads it
@@ -2128,6 +2129,20 @@ func TestShotsPreflightTheFontsItNames(t *testing.T) {
 	}
 	if recipe := makefileRecipe(makefileText(t), "doctor"); !strings.Contains(recipe, "command -v fc-match") {
 		t.Error("make doctor must check fc-match; scripts/shots.sh refuses without it and a fresh machine should learn that from doctor")
+	}
+	if recipe := makefileRecipe(makefileText(t), "doctor"); !strings.Contains(recipe, "command -v bash") {
+		t.Error("make doctor must check bash; scripts/shots.sh runs under it and sh cannot run it, so a fresh machine should learn that from doctor")
+	}
+	// Run under sh, the script must name bash itself: its first bashism is
+	// `set -o pipefail`, which dash rejects without saying what shell the
+	// script needs, and the shebang that names bash is bypassed by `sh`.
+	if !strings.Contains(shots, "needs bash") || !strings.Contains(shots, "BASH_VERSION") {
+		t.Error("scripts/shots.sh must refuse with a bash message when run under sh, before any bashism executes")
+	}
+	guard := strings.Index(shots, "BASH_VERSION")
+	pipefail := strings.Index(shots, "set -euo pipefail")
+	if guard < 0 || pipefail < 0 || guard > pipefail {
+		t.Error("scripts/shots.sh must check BASH_VERSION before set -o pipefail, the first bashism a POSIX sh rejects")
 	}
 }
 

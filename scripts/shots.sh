@@ -6,8 +6,16 @@
 #   PNG   a browser rasterizes that, because it has the font fallback the
 #         box-drawing, braille, and geometric glyphs need
 #
-# Needs uv, a Chromium-based browser, and ImageMagick. This is a maintainer
-# task, not part of the build: the checked-in PNGs are what the README uses.
+# Needs bash, uv, a Chromium-based browser, and ImageMagick. This is a
+# maintainer task, not part of the build: the checked-in PNGs are what the
+# README uses. Bash is named as a prerequisite rather than left to the
+# shebang: `sh scripts/shots.sh` also reaches this file, and under dash the
+# first bashism is `set -o pipefail`, which exits with no usable message
+# before any preflight can name the missing shell.
+if [ -z "${BASH_VERSION:-}" ]; then
+	echo "scripts/shots.sh needs bash (try: bash scripts/shots.sh)" >&2
+	exit 1
+fi
 set -euo pipefail
 export GOFLAGS="-mod=readonly"
 export GOWORK=off

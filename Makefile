@@ -175,15 +175,19 @@ help: ## show available targets
 # Build mode is per-platform, because the two kinds carry opposite limits.
 # On Linux a PIE link (`-buildmode=pie`) gains ASLR and GNU_RELRO only by
 # naming a dynamic loader in PT_INTERP (`/lib64/ld-linux-x86-64.so.2` on
-# amd64): a `CGO_ENABLED=0` Go PIE calls no library through it (`ldd` says
-# "statically linked"), yet the kernel refuses to exec it on a musl system
-# (Alpine) whose loader is `/lib/ld-musl-*.so.1` — so the shipped Linux
-# binary links `-buildmode=exe`, fully static, and runs on glibc and musl
-# alike. Its GNU_STACK segment is RW (never executable) either way; the
-# PIE's full RELRO and random base are the price, and neither is claimed
-# for Linux. On Darwin the default `exe` link already records PIE (the
-# Mach-O `MH_PIE` flag), so `-buildmode=pie` only makes that recorded mode
-# explicit and checkable; it names no loader.
+# amd64, `/lib/ld-linux-aarch64.so.1` on arm64): a `CGO_ENABLED=0` Go PIE
+# calls no library through it (`ldd` says "statically linked"), yet the
+# kernel refuses to exec it on a musl system (Alpine) whose loader is
+# `/lib/ld-musl-*.so.1`, reporting the missing interpreter as "No such
+# file or directory" — so the shipped Linux binary links
+# `-buildmode=exe`, fully static, and runs on glibc and musl alike. A
+# musl user who builds from source gets that same static link from
+# `make build` on that host. Its GNU_STACK segment is RW (never
+# executable) either way; the PIE's full RELRO and random base are the
+# price, and neither is claimed for Linux. On Darwin the default `exe`
+# link already records PIE (the Mach-O `MH_PIE` flag), so
+# `-buildmode=pie` only makes that recorded mode explicit and checkable;
+# it names no loader.
 # `dist` reads the mode back out of every asset (see there), per GOOS.
 BUILD_MODE ?= $(if $(filter $(shell $(GO) env GOHOSTOS),linux),exe,pie)
 
@@ -1136,6 +1140,9 @@ release-version:
 # reason fc-match does: scripts/shots.sh is the only target that needs them,
 # a fresh machine learns about all three from that script's own failure
 # otherwise, and doctor already names the font preflight the script runs.
+# Bash belongs here too: the script's shebang names it, but `sh
+# scripts/shots.sh` reaches the bashisms without the shebang, and doctor
+# is where a fresh machine learns that before the first run.
 .PHONY: doctor
 doctor: ## report every missing prerequisite in one run, with what to install
 	@missing=0; \
@@ -1250,6 +1257,11 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		ok "ImageMagick (magick or convert; scripts/shots.sh writes the PNGs with it)"; \
 	else \
 		bad "ImageMagick (magick or convert)" "install ImageMagick; scripts/shots.sh writes and strips the screenshot PNGs with it" "shots"; \
+	fi; \
+	if command -v bash >/dev/null 2>&1; then \
+		ok "bash (scripts/shots.sh runs under it)"; \
+	else \
+		bad "bash" "install bash; scripts/shots.sh needs it (its shebang names it, and sh cannot run it)" "shots"; \
 	fi; \
 	if [ "$$missing" -gt 0 ]; then \
 		echo "doctor: $$missing prerequisite(s) missing; the targets above still work without them" >&2; \
