@@ -24,7 +24,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Security
 
-- `--retries` is capped at 5, and one `--suggest` answer now schedules at most 20 reviews: both counts multiply whole agent launches on a model, so past those bounds they are spend, not a cushion. Custom agent names also refuse angle brackets, which could close a prompt fence wherever the name is printed.
+- **Breaking:** `--retries` is capped at 5, and one `--suggest` answer now schedules at most 20 reviews: both counts multiply whole agent launches on a model, so past those bounds they are spend, not a cushion. Custom agent names also refuse angle brackets, which could close a prompt fence wherever the name is printed. A script passing `--retries 6` or more now fails usage instead of running; lower it to 5 or fewer. A custom agent named with `<`, `>`, `[`, or `]` in `agents.json` no longer loads; rename it without those characters. A triage answer naming more than 20 reviews now schedules only the first 20; name the rest with `--reviews` or run `--suggest` again. These narrowings need a major release under the contract above.
 
 ### Fixed
 
@@ -41,6 +41,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   instead of passing with nothing timed, and `make doctor` names the
   Chromium browser and ImageMagick the screenshot script needs beside
   the fontconfig check it already had.
+- A `RESULT: skipped` line whose reason follows a non-breaking or other
+  Unicode space is now read as a skip, where only an ASCII space or tab
+  separated the reason before. The agent output contract is unchanged; the
+  parser accepts the same line in more spellings.
+- Worktree creation, `StartBranch`, `Advance`, and `DiscardCurrent` now
+  refuse an empty or option-shaped (`-`-prefixed) base ref instead of
+  letting git read it as a flag and check out HEAD. A base that is a real
+  ref or commit works as before.
 
 ### Changed
 
