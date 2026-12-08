@@ -3691,6 +3691,31 @@ func TestAllReviewsIsSortedCompleteAndStable(t *testing.T) {
 	}
 }
 
+// Every name Valid advertises must build: ParseSpecs accepts it, isBuiltinTool
+// claims it, and only buildBuiltin can still refuse it at launch with
+// "unknown tool" -- after the run has started. Pin the two lists together so
+// adding a tool to Valid without a buildBuiltin case fails here, not mid-run.
+func TestEveryValidToolBuilds(t *testing.T) {
+	// opencode probes its own --help for the variant syntax, so it needs a
+	// binary that answers; the rest build without probing PATH.
+	bin := filepath.Join(t.TempDir(), "opencode")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho --variant\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range Valid {
+		if !isBuiltinTool(tool) {
+			t.Errorf("Valid lists %q isBuiltinTool does not claim", tool)
+		}
+		opts := BuildOpts{}
+		if tool == "opencode" {
+			opts.Binary = bin
+		}
+		if _, err := BuildCmd(Spec{Tool: tool}, "PROMPT", opts); err != nil {
+			t.Errorf("Valid lists %q but BuildCmd refuses it: %v", tool, err)
+		}
+	}
+}
+
 // sortedValid feeds the ParseSpecs error for a keyword that matched no
 // installed tool: the operator reads the supported list to pick a working
 // name, so it must be every valid name, sorted, and a copy (validating must
