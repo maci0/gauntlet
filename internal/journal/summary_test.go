@@ -44,6 +44,13 @@ func TestDecodeSummaryMarksARowThatFoldedTimeouts(t *testing.T) {
 	if !ok || got.Folded {
 		t.Fatalf("a row that recorded no timeouts was marked folded: %+v", got)
 	}
+	// A folded row stays folded when an argument names the field: the
+	// key's presence is a property of the object, not of any string in it.
+	worded := []byte(`{"run_id":"20260101T000000Z-abcd","reviews":2,"ok":1,"failed":1,"args":["--flag","timeouts"]}`)
+	got, ok = decodeSummary(worded)
+	if !ok || !got.Folded {
+		t.Fatalf("a folded row naming timeouts in its args was read as split: %+v", got)
+	}
 	if _, ok = decodeSummary([]byte(`{"run_id":`)); ok {
 		t.Fatal("a torn line decoded")
 	}
