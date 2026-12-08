@@ -17,11 +17,13 @@ import (
 	"github.com/maci0/gauntlet/internal/selfupdate"
 )
 
-// A reload whose handoff state cannot be saved must not exec: the successor
-// would start a fresh run (new id, every loop restarted) while this process's
-// journal was already quiet-closed with no index row, so the run would vanish
-// from `gauntlet runs` and the history weighting. The reload is aborted
-// instead, and the caller finishes the run in this process.
+// TestDoReloadAbortsWhenStateCannotBeSaved: a reload whose handoff state
+// cannot be saved must not exec. The successor would start a fresh run (new
+// id, every loop restarted) while this process's journal was already
+// quiet-closed with no index row, so the run would vanish from
+// `gauntlet runs` and the history weighting. The reload is aborted instead,
+// and the caller finishes the run in this process.
+//
 // resumeStart reconstructs a monotonic-bearing start from the elapsed the
 // predecessor measured. An NTP step (or a manual clock set) during the exec
 // must not count toward --runtime; an old handoff that never wrote elapsed

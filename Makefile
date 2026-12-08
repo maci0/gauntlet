@@ -1157,12 +1157,12 @@ release-version:
 			exit 1;; \
 	esac
 
-# The first command a contributor runs on a new machine has to answer the whole
-# "what is missing" question, and today no single one does: the Go minimum is
-# caught by toolchain-min, the C compiler by test-cgo, and uvx and shellcheck
-# by check-scripts, which `make verify` reaches only after `make check` has run.
-# A machine missing two of them learns about the second one by installing the
-# first and running the loop again, which is an afternoon per missing tool.
+# The first command a contributor runs on a new machine answers the whole
+# "what is missing" question in one run: without it the Go minimum is caught
+# by toolchain-min, the C compiler by test-cgo, and uvx and shellcheck by
+# check-scripts, which `make verify` reaches only after `make check` has run,
+# so a machine missing two of them learns about the second only after
+# installing the first and running the loop again.
 #
 # Every check below reports the tool, what to install, and which targets need
 # it, and the failure is counted rather than raised at the first gap: a

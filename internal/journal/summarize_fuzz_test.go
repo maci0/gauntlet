@@ -13,14 +13,13 @@ import (
 
 // FuzzSummarizeTotals drives summarizeFile, the rebuild that turns one
 // run's event stream back into its Summary row, with arbitrary journal
-// bytes. FuzzDecodeEvents already pins that the two decoders agree and that
-// no status bucket outruns the review count; what it does not pin is the
-// arithmetic the row is printed from. A journal is a file a killed process
-// left half written and a newer build may have written, so every figure in
-// it is whatever the bytes held: a line count past maxPlausibleCount, a
-// negative token count, or a thousand repetitions of a plausible one must
-// not wrap a total negative, and an unrecognized status must land in
-// Other rather than vanish or read as a pass.
+// bytes. FuzzDecodeEvents already pins that the two decoders agree; what
+// it does not pin is the arithmetic the row is printed from. A journal is
+// a file a killed process left half written and a newer build may have
+// written, so every figure in it is whatever the bytes held: a line count
+// past maxPlausibleCount, a negative token count, or a thousand repetitions
+// of a plausible one must not wrap a total negative, and an unrecognized
+// status must land in Other rather than vanish or read as a pass.
 func FuzzSummarizeTotals(f *testing.F) {
 	seeds := []string{
 		`{"ev":"run_start","ts":"2026-08-25T12:00:00Z","dir":"a","version":"1.0.0","agents":["claude"]}`,
