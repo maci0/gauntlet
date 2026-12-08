@@ -1095,6 +1095,7 @@ func TestStatusGlyphIsDistinctForEveryStatus(t *testing.T) {
 		{runner.StatusConflict, "⑂"},
 		{runner.StatusSkipped, "–"},
 		{runner.StatusInterrupted, "␘"},
+		{runner.Status("deferred"), "?"},
 	}
 	seen := map[string]runner.Status{}
 	for _, c := range cases {

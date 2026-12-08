@@ -153,6 +153,10 @@ func meter(frac float64, w int, on lipgloss.TerminalColor) string {
 // statusGlyph is the review grid's cell: one column, one meaning.
 func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {
 	switch s {
+	case statusPending:
+		// Pending is real state, not chrome: the glyph reads at text
+		// contrast, matching its faint-but-legible name in the cell.
+		return "·", cFaint
 	case statusRunning:
 		return "▸", cCyan
 	case runner.StatusOK:
@@ -168,9 +172,12 @@ func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {
 	case runner.StatusInterrupted:
 		return "␘", cYellow
 	default:
-		// Pending is real state, not chrome: the glyph reads at text
-		// contrast, matching its faint-but-legible name in the cell.
-		return "·", cFaint
+		// An unrecognized status (a reload handoff from a newer binary) or an
+		// empty one is not pending: it counts in the tally's `other`, and a
+		// pending glyph here would read as not-yet-run. Yellow, like
+		// interrupted: this build cannot affirm the outcome, so the run
+		// failed on it.
+		return "?", cYellow
 	}
 }
 
