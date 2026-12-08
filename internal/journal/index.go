@@ -752,24 +752,39 @@ func summariesFor(want []namedJournal, lookup map[string]Summary) []Summary {
 // journal, rearranged tree), only the true newest is appended, so a full
 // walk cannot duplicate every existing row.
 func recoverIndexTail(anchorID string) error {
-	var missing []namedJournal
-	found := false
-	err := walkJournals(func(j namedJournal) bool {
-		if j.id == anchorID {
-			found = true
-			return false
-		}
-		missing = append(missing, j)
-		return true
-	})
+	// The walk is filtered by key before it is sorted, not sorted whole and
+	// cut at the anchor: recovery runs on a tree whose history is mostly
+	// already indexed, so the sort would order every journal ever kept to
+	// append the handful past the anchor. Entries newer than the anchor are
+	// exactly the prefix the sorted walk visited before stopping at it (a
+	// key compares equal only for the anchor's own id), so filtering first
+	// and sorting only what is newer visits the same journals in the same
+	// order. A walk error discards the batch, as walkJournals did: appending
+	// a reconstruction from a partially read tree could duplicate rows the
+	// unread part already holds.
+	out, err := walkShards(runsDir(), journalsInDir)
 	if err != nil {
 		return err
 	}
-	if !found {
-		if len(missing) == 0 {
-			return nil
+	anchorKey := keyOf(anchorID)
+	found := false
+	var newer []namedJournal
+	for _, j := range out {
+		if j.id == anchorID {
+			found = true
+			continue
 		}
-		missing = missing[:1]
+		if keyOf(j.id).compare(anchorKey) > 0 {
+			newer = append(newer, j)
+		}
+	}
+	var missing []namedJournal
+	if found {
+		missing = sortNewestFirst(newer)
+	} else if len(out) > 0 {
+		// The indexed run's journal is gone, so there is no anchor to cut
+		// at: only the true newest is reconstructed, as before.
+		missing = sortNewestFirst(out)[:1]
 	}
 	indexed, err := indexLookup(missing, nil)
 	if err != nil {
@@ -817,21 +832,6 @@ func dedupeRunIDs(in []Summary) []Summary {
 
 type namedJournal struct {
 	id, path string
-}
-
-// walkJournals visits every run journal under runs/, newest first by run id.
-// visit returning false stops the walk.
-func walkJournals(visit func(namedJournal) bool) error {
-	all, err := allJournals()
-	if err != nil {
-		return err
-	}
-	for _, j := range all {
-		if !visit(j) {
-			return nil
-		}
-	}
-	return nil
 }
 
 // allJournals is every run journal under runs/, newest first, one entry per
