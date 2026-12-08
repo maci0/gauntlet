@@ -147,6 +147,14 @@ func pruneLocked(keep int) (PruneResult, error) {
 		keepIDs[j.id] = struct{}{}
 	}
 
+	// One walk grouped by run id serves every stray lookup below: asking
+	// for copies per moved run re-reads the whole runs/ tree per run. Read it
+	// before changing the index, since a partial walk cannot prove which
+	// duplicates a move must remove.
+	straysByID, err := copiesByID(runsDir())
+	if err != nil {
+		return PruneResult{}, err
+	}
 	// The index goes first. A row naming a journal that is about to leave
 	// runs/ would outlive the file it points at, and the listing is read off
 	// the journals under runs/: an orphan row drops out of it, so the run
@@ -175,11 +183,6 @@ func pruneLocked(keep int) (PruneResult, error) {
 	}
 
 	touched := make(map[string]struct{}, 4)
-	// One walk grouped by run id serves every stray lookup below: asking
-	// for copies per moved run re-read the whole runs/ tree per run, so a
-	// prune past the window cost O(moved * tree) directory reads. The walk
-	// runs under the index lock, so no Close appends a copy mid-pass.
-	straysByID := copiesByID(runsDir())
 	strayDirs := make(map[string]struct{}, 4)
 	res := PruneResult{}
 	for _, j := range movable {

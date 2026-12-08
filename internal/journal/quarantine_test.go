@@ -244,6 +244,18 @@ func TestListingCountsARunIDOnce(t *testing.T) {
 	}
 }
 
+func TestRestoreReportsAnUnreadableQuarantine(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	if err := os.WriteFile(filepath.Join(home, "pruned"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const id = "20260825T090000Z-0001"
+	if err := Restore(id); err == nil || errors.Is(err, ErrNotPruned) {
+		t.Fatalf("restoring with an unreadable quarantine: %v, want the filesystem failure", err)
+	}
+}
+
 // A restore must not put a second copy of a run under a run id already in the
 // listing, which is what a journal sitting in a shard its id does not name
 // would otherwise produce: the derived path is free, and the rename lands

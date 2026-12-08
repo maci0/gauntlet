@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -142,6 +143,8 @@ func locateRun(runID string) (string, bool, error) {
 	for _, p := range direct {
 		if _, err := os.Stat(p); err == nil {
 			return p, true, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", false, err
 		}
 	}
 	days, err := os.ReadDir(root)
@@ -162,6 +165,8 @@ func locateRun(runID string) (string, bool, error) {
 		p := filepath.Join(root, d.Name(), runID+".jsonl")
 		if _, err := os.Stat(p); err == nil {
 			return p, true, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", false, err
 		}
 	}
 	return "", false, nil

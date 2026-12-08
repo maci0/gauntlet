@@ -958,6 +958,22 @@ func TestLocateRunUsesTheDateInAGeneratedID(t *testing.T) {
 	}
 }
 
+func TestLocateRunReportsAStatFailure(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	const id = "20260825T131500Z-1"
+	shard := filepath.Join(home, "runs", "2026-08-25")
+	if err := os.MkdirAll(filepath.Dir(shard), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shard, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := locateRun(id); err == nil || ok {
+		t.Fatalf("locateRun with a file blocking its shard: ok=%v err=%v, want a stat failure", ok, err)
+	}
+}
+
 // Open must file a run under its generated date shard even if now has crossed
 // midnight before Open is called, so the file location always agrees with the
 // id and fast-path lookup in locateRun hits.
