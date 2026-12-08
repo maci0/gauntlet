@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.57.0
+
 ### Security
 
 - A custom agent's executable with a directory component must now be absolute (after `~`/`$VAR` expansion): a relative `./agent` in `agents.json` resolved against the reviewed tree at launch and would have run the tree's own file. Bare names still resolve on the absolute-only `PATH`, and `--agent-cmd` with a relative path executable is refused.
