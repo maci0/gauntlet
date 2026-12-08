@@ -991,6 +991,25 @@ func TestMeterShowsUnlitRemainder(t *testing.T) {
 	}
 }
 
+// TestBoundedTokenRefusesImplausibleFigures: a replayed journal row carrying
+// math.MaxInt tokens is no measurement, and two of them must not wrap the
+// dashboard total negative — the journal index refuses the same figure.
+func TestBoundedTokenRefusesImplausibleFigures(t *testing.T) {
+	if got := boundedToken(0, math.MaxInt); got != 0 {
+		t.Fatalf("boundedToken counted MaxInt: %d, want 0", got)
+	}
+	if got := boundedToken(0, -1); got != 0 {
+		t.Fatalf("boundedToken counted -1: %d, want 0", got)
+	}
+	total := 0
+	for range 3 {
+		total = boundedToken(total, 1<<40)
+	}
+	if total != 1<<40 {
+		t.Fatalf("saturated total = %d, want %d", total, 1<<40)
+	}
+}
+
 func TestClamp01HandlesNaNAndBounds(t *testing.T) {
 	if got := clamp01(math.NaN()); got != 0 {
 		t.Fatalf("clamp01(NaN) = %v, want 0", got)

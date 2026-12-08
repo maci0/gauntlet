@@ -657,6 +657,26 @@ func (m *model) sampleActivity() {
 	}
 }
 
+// boundedToken folds one reported figure into a dashboard total. A figure
+// past the parsers' 1<<40 bound is no measurement (an agent's prose, a
+// replayed journal row), and the sum saturates at the bound rather than
+// wrapping negative: the journal index refuses the same figures, so the
+// dashboard and the index must not disagree about one row.
+func boundedToken(total, add int) int {
+	if add <= 0 || int64(add) > maxTokenFigure {
+		return total
+	}
+	sum := int64(total) + int64(add)
+	if sum > maxTokenFigure {
+		sum = maxTokenFigure
+	}
+	return int(sum)
+}
+
+// maxTokenFigure is the parsers' per-figure bound as a value, so the
+// comparison and the saturation stay int64 on every word size.
+var maxTokenFigure int64 = 1 << 40
+
 func appendRing(vals []float64, v float64, maxLen int) []float64 {
 	vals = append(vals, v)
 	if len(vals) > maxLen {
@@ -679,8 +699,8 @@ func (m *model) apply(ev runner.Event) {
 		// A --jobs run starts a later loop before an earlier one ends.
 		m.loop = max(m.loop, ev.Loop)
 		if ev.Ins != nil && ev.Del != nil {
-			m.ins += *ev.Ins
-			m.del += *ev.Del
+			m.ins = boundedToken(m.ins, *ev.Ins)
+			m.del = boundedToken(m.del, *ev.Del)
 			m.haveLines = true
 		}
 	case runner.EvReviewStart:
@@ -703,13 +723,19 @@ func (m *model) apply(ev runner.Event) {
 
 	case runner.EvUsage:
 		if l := m.lane(m.laneKey(ev)); l != nil {
-			if ev.Thinking > l.liveThinking {
+			// A figure past the parser bound is no measurement: storing it
+			// would make the next delta overflow into a phantom rate.
+			if ev.Thinking > l.liveThinking && boundedToken(0, ev.Thinking) == ev.Thinking {
 				l.liveThinking = ev.Thinking
 				l.lastThinkAt = ev.Time
 			}
-			l.liveTokens = ev.Tokens
+			tokens := ev.Tokens
+			if boundedToken(0, tokens) != tokens {
+				tokens = l.lastTokens
+			}
+			l.liveTokens = tokens
 			l.liveReported = true
-			l.sampleRate(ev.Tokens, ev.Time)
+			l.sampleRate(tokens, ev.Time)
 			m.liveRate = m.aggregateRate()
 		}
 	case runner.EvReviewEnd:
@@ -727,14 +753,14 @@ func (m *model) apply(ev runner.Event) {
 			r.elapsed = d
 		}
 		m.counts[string(ev.Status)]++
-		m.tokens += ev.Tokens
-		m.thinking += ev.Thinking
+		m.tokens = boundedToken(m.tokens, ev.Tokens)
+		m.thinking = boundedToken(m.thinking, ev.Thinking)
 		m.agentTime += r.elapsed
 		if l := m.lane(m.laneKey(ev)); l != nil {
 			l.review = ""
 			l.done++
-			l.tokens += ev.Tokens
-			l.thinkTokens += ev.Thinking
+			l.tokens = boundedToken(l.tokens, ev.Tokens)
+			l.thinkTokens = boundedToken(l.thinkTokens, ev.Thinking)
 			l.liveTokens, l.liveThinking, l.tokenRate = 0, 0, 0
 			l.liveReported = false
 			if ev.Status.Failed() {

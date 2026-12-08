@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -126,13 +127,58 @@ type Tokens struct {
 	n  int
 }
 
+// maxPlausibleTotal is the bound folded token and line totals saturate at:
+// the same 1<<40 ceiling the parsers admit per figure, held on the sum so a
+// total can never wrap negative and read as under every budget. A figure past
+// the bound is refused outright (see boundedCount), so only saturation of
+// many plausible figures reaches it.
+const maxPlausibleTotal int64 = 1 << 40
+
+// maxInt64Value is math.MaxInt widened once, so the bound comparison stays a
+// value comparison on a 32-bit target (see agent.maxInt64).
+var maxInt64Value int64 = math.MaxInt
+
+// boundedCount reads one figure as a measurement or as zero: negative, and
+// past the parser bound, are not counts. It mirrors journal.count so the
+// live totals and the journal index refuse the same numbers.
+func boundedCount(v int) int {
+	if v <= 0 || int64(v) > maxPlausibleTotal {
+		return 0
+	}
+	return v
+}
+
+// plausibleTotal is maxPlausibleTotal as an int: MaxInt where int never
+// reaches the bound, which is the same refusal on that word size.
+func plausibleTotal() int {
+	if maxInt64Value >= maxPlausibleTotal {
+		return int(maxPlausibleTotal)
+	}
+	return math.MaxInt
+}
+
+// addBounded folds add into *total, holding the sum at the bound rather than
+// letting it wrap into a negative a budget check would read as headroom.
+func addBounded(total *int, add int) {
+	add = boundedCount(add)
+	if add == 0 {
+		return
+	}
+	bound := plausibleTotal()
+	if *total > bound-add {
+		*total = bound
+		return
+	}
+	*total += add
+}
+
 // Add records what one review reported.
 func (t *Tokens) Add(n int) {
 	if t == nil || n <= 0 {
 		return
 	}
 	t.mu.Lock()
-	t.n += n
+	addBounded(&t.n, n)
 	t.mu.Unlock()
 }
 
@@ -183,19 +229,19 @@ func (s *Stats) addTokens(tokens, thinking int) {
 		return
 	}
 	s.mu.Lock()
-	s.tokens += max(tokens, 0)
-	s.thinking += max(thinking, 0)
+	addBounded(&s.tokens, tokens)
+	addBounded(&s.thinking, thinking)
 	s.mu.Unlock()
 	s.run.Add(tokens)
 }
 
 // fold adds one result to the running aggregates. The caller holds s.mu.
 func (s *Stats) fold(r Result) {
-	s.tokens += r.Tokens
-	s.thinking += r.Thinking
+	addBounded(&s.tokens, r.Tokens)
+	addBounded(&s.thinking, r.Thinking)
 	if r.HaveLines {
-		s.ins += r.Ins
-		s.del += r.Del
+		addBounded(&s.ins, r.Ins)
+		addBounded(&s.del, r.Del)
 		s.haveLines = true
 	}
 	if r.Elapsed > 0 {
@@ -219,8 +265,8 @@ func (s *Stats) fold(r Result) {
 		s.byAgent[label] = a
 	}
 	a.Counts.tally(r.Status)
-	a.Tokens += r.Tokens
-	a.Thinking += r.Thinking
+	addBounded(&a.Tokens, r.Tokens)
+	addBounded(&a.Thinking, r.Thinking)
 	if r.Elapsed > 0 {
 		a.Elapsed += r.Elapsed
 	}
@@ -270,7 +316,7 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 	// of the run the cap keeps when results arrive one at a time.
 	for _, r := range results {
 		s.fold(r)
-		carried += r.Tokens
+		addBounded(&carried, r.Tokens)
 	}
 	if len(results) > maxDetailResults {
 		s.detailDropped += len(results) - maxDetailResults

@@ -5,6 +5,7 @@ package runner
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"testing"
@@ -267,6 +268,44 @@ func TestByAgentIgnoresNegativeElapsed(t *testing.T) {
 	got := st.ByAgent()
 	if len(got) != 1 || got[0].Elapsed != 10*time.Second {
 		t.Fatalf("negative elapsed should not reduce agent elapsed, got %+v", got)
+	}
+}
+
+// TestFoldRefusesImplausibleFigures: a handoff figure past the parser bound
+// is not a measurement, and two of them must not wrap a total negative into
+// reading as under every budget. The bound is the journal's: the same number
+// refused in the index was counted (and wrapped) live.
+func TestFoldRefusesImplausibleFigures(t *testing.T) {
+	st := &Stats{}
+	st.Add(Result{Status: StatusOK, Tokens: math.MaxInt, Thinking: math.MaxInt,
+		Ins: math.MaxInt, Del: -1, HaveLines: true, Agent: agent.Spec{Tool: "claude"}})
+	st.Add(Result{Status: StatusOK, Tokens: math.MaxInt, Agent: agent.Spec{Tool: "claude"}})
+	if got := st.Tokens(); got != 0 {
+		t.Fatalf("implausible token figure counted: %d, want 0", got)
+	}
+	ins, del, tokens, _, _, _ := st.Totals()
+	if ins != 0 || del != 0 || tokens != 0 {
+		t.Fatalf("implausible line/token figures counted: ins=%d del=%d tokens=%d", ins, del, tokens)
+	}
+	for _, a := range st.ByAgent() {
+		if a.Tokens != 0 || a.Thinking != 0 {
+			t.Fatalf("per-agent totals counted implausible figures: %+v", a)
+		}
+	}
+	// Many plausible figures saturate at the bound, never past it into a wrap.
+	big := &Stats{}
+	for range 3 {
+		big.Add(Result{Status: StatusOK, Tokens: 1 << 40})
+	}
+	if got := big.Tokens(); got != plausibleTotal() {
+		t.Fatalf("saturated total = %d, want %d", got, plausibleTotal())
+	}
+	run := &Tokens{}
+	run.Add(math.MaxInt)
+	run.Add(1 << 40)
+	run.Add(1 << 40)
+	if got := run.Total(); got != plausibleTotal() {
+		t.Fatalf("shared tally = %d, want %d", got, plausibleTotal())
 	}
 }
 

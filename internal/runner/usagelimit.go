@@ -48,7 +48,8 @@ const usageProbeWait = 5 * time.Second
 // short-lived process per started attempt: not per line of agent output, and
 // not one wasted per lane when there is nothing left to stop.
 func (r *Runner) checkUsageLimit(ctx context.Context) {
-	if len(r.cfg.UsageCmd) == 0 || r.cfg.UsageLimit <= 0 || math.IsNaN(r.cfg.UsageLimit) {
+	if len(r.cfg.UsageCmd) == 0 || r.cfg.UsageLimit <= 0 ||
+		math.IsNaN(r.cfg.UsageLimit) || math.IsInf(r.cfg.UsageLimit, 0) {
 		return
 	}
 	// Already quitting: the answer cannot change the outcome, and a probe per

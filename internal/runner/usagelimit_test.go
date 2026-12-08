@@ -370,6 +370,21 @@ func TestUsageLimitNaNIgnored(t *testing.T) {
 	}
 }
 
+// An infinite limit is no ceiling either: pct < +Inf holds for every probe
+// answer, so the check would spend a process per review to learn nothing.
+func TestUsageLimitInfIgnored(t *testing.T) {
+	repo := testRepo(t)
+	set, _ := promptSet(t, "first-review", "second-review")
+	bin := fakeAgent(t, t.TempDir(), "claude", "true")
+	cfg := baseConfig(t, repo, set, []string{"first-review", "second-review"}, bin)
+	cfg.UsageCmd = probeScript(t, "100")
+	cfg.UsageLimit = math.Inf(1)
+
+	if got := runQuiet(t, cfg).Stats().Counts(); got.OK != 2 {
+		t.Fatalf("ran %d reviews, want 2 with infinite limit: %+v", got.OK, got)
+	}
+}
+
 func TestBrokenUsageProbeCannotEndTheRun(t *testing.T) {
 	// Failing open is deliberate. A probe that exits nonzero, or answers with
 	// something that is not a percentage, must be reported and ignored -- not
