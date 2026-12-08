@@ -1,8 +1,10 @@
 <!-- The header hangs from the left edge the wordmark and the running text
      share, as site/public/index.html does: a centered logo, tagline, badge
      row, and screenshot is the shape every generated README has, and nothing
-     here is centered in the product either. The release badge carries the
-     mark's teal, not shields.io's default green. -->
+     here is centered in the product either. The two badges left are the CI
+     and release state, the release one in the mark's teal rather than the
+     badge service's default green; a license and platform badge say what the
+     text below already says. -->
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
@@ -19,9 +21,6 @@
 <p>
   <a href="https://github.com/maci0/gauntlet/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/maci0/gauntlet/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/maci0/gauntlet/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/maci0/gauntlet?color=0e96a8"></a>
-  <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-AGPL--3.0-blue"></a>
-  <img alt="platforms" src="https://img.shields.io/badge/platform-linux%20%7C%20macOS-lightgrey">
-  <img alt="go" src="https://img.shields.io/github/go-mod/go-version/maci0/gauntlet">
 </p>
 
 <p>

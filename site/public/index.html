@@ -32,7 +32,10 @@
   --panel: #e8eff2;
   --line: #d3dee3;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
-  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* The proportional stack the README body is set in, named once: a second
+     spelling beside --mono is unmanaged drift, and a page whose only face is
+     the platform default is the interchangeable default. */
+  --sans: "Avenir Next", Avenir, "Segoe UI", system-ui, -apple-system, sans-serif;
   /* One radius token, read by the buttons and the code panel alike. The
      terminal frames those panels with square instrument corners, so the
      page's corners stay small: a large radius on every box is the generated
@@ -103,7 +106,12 @@ h2 {
 h2::before { content: "// "; color: var(--accent); }
 p { max-width: var(--measure); }
 ul { padding-inline-start: 1.2em; max-width: var(--measure); }
-li { margin: 10px 0; }
+/* The feature list is the lane rows in the terminal, not three identical
+   cards: each item hangs from one left rule, so the list reads as instruments,
+   one per line, and the lead word takes the mark's hue as the dashboard's
+   lane names do. */
+li { margin: 10px 0; border-inline-start: 2px solid var(--line); padding-inline-start: 12px; }
+li strong { color: var(--accent); }
 /* WCAG 2.4.7 Focus Visible: the ring is drawn here rather than left to the
    user agent, so it is this page's own token against this page's own
    backgrounds on both color schemes, and it is never removed. :focus-visible

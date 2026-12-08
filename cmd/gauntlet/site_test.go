@@ -246,6 +246,11 @@ func TestTheSiteDeclaresOneTypeAndOneRadius(t *testing.T) {
 			t.Errorf("the page declares no %s token, so that choice is spelled per element instead of made once", token)
 		}
 	}
+	// The sans stack leads with Avenir Next, the face the README body is set
+	// in, rather than the system-ui default every generated page ships.
+	if !regexp.MustCompile(`--sans:\s*"Avenir Next"`).MatchString(block) {
+		t.Error("the --sans stack does not lead with Avenir Next, so the body falls back to the system-ui default every generated page ships")
+	}
 	if n := strings.Count(block, "system-ui"); n != 1 {
 		t.Errorf("the style sheet spells out a proportional stack %d times; declare it once as --sans and use the token", n)
 	}

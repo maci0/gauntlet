@@ -30,6 +30,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `MergeInto`), the fontconfig and font prerequisite the screenshot script
   needs, and the `make vuln` scan.
 
+### Changed
+
+- The project site's body now leads with the Avenir Next stack the README is set in rather than the system-ui default, its feature list hangs from a left rule in the mark's hue instead of equal cards, and the README's license and platform badges are gone: the two badges left state CI and release state the text does not already state.
+
 ## 1.55.2
 
 ### Changed
