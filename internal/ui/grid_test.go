@@ -11,11 +11,8 @@ import (
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
-// The activity marker's n/a means no rate has been measured yet, and stops
-// meaning that the moment an agent prints. A run that finished two reviews,
-// whose lanes carry tens of thousands of tokens and whose feed has lines, sat
-// next to a flat chart and a marker reading as if it had never run: the one
-// reading on the screen that could not be reconciled with the rest of it.
+// activityTitle says n/a until outputSeen (set on EvOutput; see
+// activityTitle in view.go), then a measured rate or 0.
 func TestActivityMarkerReadsZeroOnceOutputArrives(t *testing.T) {
 	m := newModel(demoConfig())
 	if got := stripANSI(m.activityTitle()); !strings.Contains(got, "n/a") {
@@ -27,9 +24,8 @@ func TestActivityMarkerReadsZeroOnceOutputArrives(t *testing.T) {
 	if got := stripANSI(m.activityTitle()); strings.Contains(got, "n/a") {
 		t.Fatalf("a run that printed output still claims no measurement: %q", got)
 	}
-	// Output with no sample in the ring yet: the first tick may not have come,
-	// and the first second of a run can hold no line at all. Zero is what
-	// both measure, and an empty chart below already says the rest.
+	// Output with no sample yet (demoEvents()[3] is the first EvOutput):
+	// activityTitle reads 0.
 	m2 := newModel(demoConfig())
 	m2.apply(demoEvents()[3])
 	if got := stripANSI(m2.activityTitle()); strings.Contains(got, "n/a") {
@@ -37,10 +33,9 @@ func TestActivityMarkerReadsZeroOnceOutputArrives(t *testing.T) {
 	}
 }
 
-// The grid is the run's roster and the only panel that says a review was
-// scheduled at all. Its last row also carries the "+N more" cell, so the
-// budget has to hold that row: it does not, and a run whose reviews exactly
-// fill the panel drops its last one with no word that any review went missing.
+// sectionHeights budgets the grid (view.go) and renderGrid draws the
+// "+N more" cell in its last row: without a spare slot, a run whose reviews
+// exactly fill the panel drops its last one uncounted.
 func TestGridKeepsItsLastReviewForTheMoreCell(t *testing.T) {
 	cfg := demoConfig()
 	cfg.Reviews = append(cfg.Reviews, "ux-review", "i18n-review")
@@ -68,10 +63,8 @@ func TestGridKeepsItsLastReviewForTheMoreCell(t *testing.T) {
 			t.Fatalf("the roster dropped %s:\n%s", name, full)
 		}
 	}
-	// A cell is the unit the grid draws in, so the panel drops reviews one
-	// cell at a time as the terminal narrows. Whatever it drops, the cell
-	// that counts them has to be there: a review that leaves the screen with
-	// no word that it did is the run's roster going quietly out of date.
+	// renderGrid drops whole cells as width narrows; any drop must come
+	// with the "+N more" cell.
 	for w := cellW; w <= inner; w++ {
 		drawn := stripANSI(m.renderGrid(w, rows))
 		dropped := false

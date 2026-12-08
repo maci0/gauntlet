@@ -134,13 +134,13 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 		}
 	}
 
-	// Whether this host can confine an agent's filesystem writes decides
-	// whether a default run starts at all, and the answer is the host's
-	// rather than the binary's: Linux kernels before 5.13, kernels built
-	// without CONFIG_SECURITY_LANDLOCK, and a macOS without its Seatbelt
-	// launcher all fail every launch with a message no agent output
-	// explains. Probed, not inferred from the platform name, and reported
-	// beside the git version because both are floors this run has to clear.
+	// Whether this host can confine filesystem writes decides whether a
+	// default (non---no-sandbox) run starts; the answer comes from probing
+	// this host, not its platform name: a kernel without Landlock
+	// (too old, or built without CONFIG_SECURITY_LANDLOCK) or a macOS
+	// without /usr/bin/sandbox-exec leaves every default launch with no
+	// confinement to apply. Reported beside the git version because both
+	// are floors the probe checks before a run starts.
 	if detail, ok, err := runner.SandboxSupport(); err != nil {
 		w.Printf("  %s %-24s %s\n", pal.Red("✗"), "filesystem sandbox",
 			pal.Red("unavailable ("+err.Error()+"); runs need --no-sandbox here"))
@@ -403,11 +403,10 @@ func binRunnable(path string) bool {
 // above it, which the same check answers, so nothing here is created on
 // doctor's account.
 //
-// Writability is proved the way the run will find out: a temp file in the
-// root, removed again. The root is gauntlet's own directory and every run
-// writes there, so the probe touches nothing the operator has not already
-// agreed to; asking the kernel instead needs a direct dependency on
-// x/sys for one call.
+// Writability is proved by creating a temp file in the root and removing
+// it. The root is gauntlet's own directory and every run writes there, so
+// the probe touches nothing the operator has not already agreed to; asking
+// the kernel instead needs a direct dependency on x/sys for one call.
 func stateRootProblem(root string) string {
 	fi, err := os.Stat(root)
 	switch {

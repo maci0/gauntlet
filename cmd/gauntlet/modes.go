@@ -28,7 +28,8 @@ import (
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
-// cmdShowPrompt prints the exact text an agent would receive.
+// cmdShowPrompt prints the prompt as composed for an agent, through
+// normalize.Document (see the display comment in the body).
 func cmdShowPrompt(out io.Writer, set prompt.Set, opts *options) int {
 	rev, ok := set.Get(opts.showPrompt)
 	if !ok {
@@ -52,16 +53,14 @@ func cmdShowPrompt(out io.Writer, set prompt.Set, opts *options) int {
 	if err != nil {
 		return failExit("failed", fmt.Sprintf("cannot read prompt for %s: %v", name, err))
 	}
-	// The point of --show-prompt is the exact text, and part of that text is
-	// what this machine has: probe the same way a run would.
+	// Probe the same way a run would: part of the prompt is the tools this
+	// machine has.
 	//
-	// What reaches the terminal is the display form, though, not the bytes:
-	// the body may come from a hostile *-review.md, and an escape sequence
-	// planted there (an OSC 52 clipboard overwrite, cursor addressing) would
-	// fire against whoever inspected it here before deciding to run. The
-	// agent still receives the exact bytes; Document strips only what could
-	// drive or spoof the terminal, and keeps the line breaks that make the
-	// prompt readable as the document it is.
+	// The terminal gets normalize.Document(body), not the composed bytes:
+	// a hostile *-review.md can plant an escape sequence (OSC 52, cursor
+	// addressing) that fires on inspection. Document strips what can
+	// drive or spoof the terminal and keeps line breaks; a run composes
+	// the same body without Document.
 	if _, err := fmt.Fprintln(out, normalize.Document(
 		prompt.Compose(body, opts.timeout, name, opts.yolo, toolsFor(name), opts.paths, opts.appendInstruction))); err != nil {
 		return failExit("failed", fmt.Sprintf("cannot write the prompt: %v", err))
@@ -243,7 +242,7 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 			picked, spec, err := runner.Suggest(ctx, runner.SuggestConfig{
 				NoSandbox: opts.noSandbox, SandboxWrite: opts.sandboxWrite,
 				// scanDir, not dir: a stacked run's suggestion signals come
-				// from the fetched base snapshot, never the dirty checkout.
+				// from the fetched base snapshot, never the checkout under review.
 				Dir: d.scanDir(), Set: d.set, Pool: pools[i], Agents: agents, Only: opts.suggestAgent,
 				Bin: opts.bin, Timeout: opts.suggestTimeout, Seed: opts.seed,
 				// The same clock the log lines are stamped from, so a
@@ -475,9 +474,9 @@ func confirm(out io.Writer, opts *options, n int) bool {
 		fmt.Fprintln(out, "Proceeding without confirmation.")
 		return true
 	}
-	// A real terminal check, not a ModeCharDevice one: /dev/null is a
+	// A real terminal check, not a character-device one: /dev/null is a
 	// character device, and a run under cron would otherwise prompt, read
-	// EOF, and abort. The same answer cmdPick's tty gate gives.
+	// EOF, and abort.
 	if !stdinIsTerminal() {
 		fmt.Fprintln(out, "stdin is not a terminal: proceeding without confirmation.")
 		return true

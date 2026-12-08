@@ -243,21 +243,15 @@ func partialsBesideBundle(t *testing.T, bundle string) []string {
 	return out
 }
 
-// TestBundleRecipeKeepsTheLastGoodBundle pins the write the recipe used to do.
-// `git bundle create "$bundle"` builds beside its output under a lock named
-// after the destination, and renames over it when it finishes. That rename is
-// atomic, so the destination never holds half a bundle, but a job killed
-// mid-create leaves the lock behind, and every later job then fails with
-// "lock file may be stale" until someone removes it by hand: the scheduled
-// copy that never happens, in a log nobody reads.
-//
-// So the recipe builds into a per-job temporary, verifies that copy reads
-// back, and renames it into place. A killed job's lock is on a name no later
-// job writes to, and the destination holds the previous bundle or the new one
-// and never half of one. This points the recipe at a `git` whose bundle create
-// writes a cut file beside a stale lock and fails, which is what an
-// interrupted job leaves behind, and requires the previous bundle untouched
-// and no lock on the destination beside it.
+// TestBundleRecipeKeepsTheLastGoodBundle pins the recipe's per-job
+// temporary. `git bundle create` truncates its target before writing (see
+// the block in docs/RUNS.md), so the recipe builds into a per-job temporary,
+// verifies that copy, records its bytes, and renames it into place. A killed
+// job then leaves only its own temporary and lock: later jobs write through
+// other names and never meet a stale lock on the destination. This points
+// the recipe at a `git` whose bundle create writes a cut file beside a stale
+// lock and fails, which is what an interrupted job leaves behind, and
+// requires the previous bundle untouched and no lock on the destination.
 func TestBundleRecipeKeepsTheLastGoodBundle(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is required")
@@ -332,13 +326,13 @@ func TestBundleRecipeKeepsTheLastGoodBundle(t *testing.T) {
 	}
 }
 
-// TestBundleRecipeRefusesAnUnrecordedBundle pins the bytes record before the
-// rename, the same record the state-tree archive carries. Syncing only the
-// directory after the move records a name pointing at blocks a power cut may
-// never have flushed, so the destination can hold a verified name over a
-// truncated bundle while the previous good copy is already replaced. The
-// sync stub fails its first call, which is the bytes record on the partial,
-// so the rename never happens and the previous bundle is untouched.
+// TestBundleRecipeRefusesAnUnrecordedBundle pins the bytes record before
+// the rename, the same record the state-tree archive carries. Recording
+// only the directory after the move names blocks a power cut may never have
+// flushed, so the destination can hold a verified name over a truncated
+// bundle while the previous good copy is already replaced. The sync stub
+// fails its first call, which is the bytes record on the partial, so the
+// rename never happens and the previous bundle is untouched.
 func TestBundleRecipeRefusesAnUnrecordedBundle(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is required")
