@@ -517,6 +517,11 @@ func TestSiteNamesEveryImageAndTheLanguage(t *testing.T) {
 	if !strings.Contains(html, `<html lang="en">`) {
 		t.Error(`the document has no lang attribute, so a screen reader picks a voice by guess (SC 3.1.1)`)
 	}
+	// List markers hang from the inline-start edge: padding-left keeps them
+	// on the left in an RTL writing direction, where the text starts at right.
+	if hit := regexp.MustCompile(`(?:padding|margin)-(?:left|right)\s*:`).FindString(siteStyle(t)); hit != "" {
+		t.Errorf("directional %q instead of a logical property: list indentation does not follow the writing direction", hit)
+	}
 	for _, tag := range regexp.MustCompile(`<img\b[^>]*>`).FindAllString(html, -1) {
 		alt := regexp.MustCompile(`\balt="([^"]*)"`).FindStringSubmatch(tag)
 		if alt == nil {
