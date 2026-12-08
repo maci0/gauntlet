@@ -17,17 +17,11 @@ import (
 	"github.com/maci0/gauntlet/internal/selfupdate"
 )
 
-// TestDoReloadAbortsWhenStateCannotBeSaved: a reload whose handoff state
-// cannot be saved must not exec. The successor would start a fresh run (new
-// id, every loop restarted) while this process's journal was already
-// quiet-closed with no index row, so the run would vanish from
-// `gauntlet runs` and the history weighting. The reload is aborted instead,
-// and the caller finishes the run in this process.
-//
-// resumeStart reconstructs a monotonic-bearing start from the elapsed the
-// predecessor measured. An NTP step (or a manual clock set) during the exec
-// must not count toward --runtime; an old handoff that never wrote elapsed
-// still has to trust the wall clock, which is what those binaries measured.
+// TestResumeStartIgnoresAWallClockJumpWhenElapsedIsKnown pins resumeStart:
+// it reconstructs a monotonic-bearing start from the elapsed the predecessor
+// measured, so an NTP step (or a manual clock set) during the exec does not
+// count toward --runtime. An old handoff that never wrote elapsed still has
+// to trust the wall clock, which is what those binaries measured.
 func TestResumeStartIgnoresAWallClockJumpWhenElapsedIsKnown(t *testing.T) {
 	origin := time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC)
 	measured := 90 * time.Minute
@@ -82,6 +76,11 @@ func TestResumeOriginKeepsAPlausibleHandoff(t *testing.T) {
 	}
 }
 
+// A reload whose handoff state cannot be saved must not exec: the successor
+// would start a fresh run (new id, every loop restarted) while this process's
+// journal was already quiet-closed with no index row, so the run would vanish
+// from `gauntlet runs` and the history weighting. The reload is aborted
+// instead, and the caller finishes the run in this process.
 func TestDoReloadAbortsWhenStateCannotBeSaved(t *testing.T) {
 	// gauntlethome.StateDir() is GAUNTLET_HOME/state; make that uncreatable by
 	// putting a regular file where the directory goes, so MkdirAll fails with

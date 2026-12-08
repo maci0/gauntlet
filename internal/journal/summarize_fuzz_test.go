@@ -51,10 +51,11 @@ func FuzzSummarizeTotals(f *testing.F) {
 			s.Skipped < 0 || s.Conflicts < 0 || s.Interrupted < 0 || s.Other < 0 {
 			t.Fatalf("negative review tally from %q: %+v", data, s)
 		}
-		// Every counted review lands in exactly one bucket. The known
-		// statuses are checked above against the live tally; an ending this
-		// build does not name (a newer journal's status, or none at all)
-		// counts in Other, so the buckets always account for Reviews.
+		// Every counted review lands in exactly one bucket, and the
+		// negative-tally check above already refused a bucket below zero.
+		// An ending this build does not name (a newer journal's status, or
+		// none at all) counts in Other, so the buckets always account for
+		// Reviews.
 		bucketed := s.OK + s.Failed + s.Timeouts + s.Skipped + s.Conflicts + s.Interrupted + s.Other
 		if bucketed != s.Reviews {
 			t.Fatalf("buckets %d do not account for %d reviews: %q -> %+v",

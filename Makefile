@@ -180,7 +180,7 @@ help: ## show available targets
 # calls no library through it (`ldd` says "statically linked"), yet the
 # kernel refuses to exec it on a musl system (Alpine) whose loader is
 # `/lib/ld-musl-*.so.1`, reporting the missing interpreter as "No such
-# file or directory" — so the shipped Linux binary links
+# file or directory". The shipped Linux binary therefore links
 # `-buildmode=exe`, fully static, and runs on glibc and musl alike. A
 # musl user who builds from source gets that same static link from
 # `make build` on that host. Its GNU_STACK segment is RW (never
@@ -254,7 +254,7 @@ TEST_TIMEOUT ?= 60m
 # (`--- SKIP:`, subtests included), which `go test` prints without -v not at
 # all. Under the old wording a caller who set TESTFLAGS=-v got the tally and
 # one who left the default got none, so a test skips itself on an absent tool
-# and the gate passes over it in silence — TestMakefileTestReportsSkippedTests
+# and the gate passes over it in silence. TestMakefileTestReportsSkippedTests
 # pins it. A package that reports `[no tests to run]` while every
 # other package ran is refused even with no RUN: a build-tagged suite whose
 # only files left the build reads green over nothing, which is the same
@@ -884,7 +884,7 @@ clean: ## remove build artifacts
 # than a `key=value` one, and it is chosen per GOOS here (see BUILD_MODE
 # above): Linux assets record `exe` (static, no PT_INTERP, so they exec on
 # musl and glibc alike) and Darwin assets record `pie`. A dropped or swapped
-# flag — or a hand-built replacement at the wrong mode — fails here instead
+# flag (or a hand-built replacement at the wrong mode) fails here instead
 # of shipping bytes its name does not describe.
 .PHONY: dist
 dist: | toolchain

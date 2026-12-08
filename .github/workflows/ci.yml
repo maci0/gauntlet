@@ -70,10 +70,11 @@ jobs:
           # The go.sum key is explicit: the action's default moved to go.mod
           # in v6.3.0, and a go.mod key does not see a go.sum-only change.
           cache-dependency-path: go.sum
-      # check compiles all three tag configurations itself and every build
-      # constraint in the tree is a tag constraint, never a GOOS one, so its
-      # verdict is identical in all six cells: run it once per OS and let the
-      # other four legs spend their runner minutes on `make test`.
+      # check compiles all three tag configurations itself, so its verdict
+      # is identical in all six cells except for the GOOS-suffixed files
+      # (sandbox_linux.go, sandbox_darwin.go) it compiles per OS: run it
+      # once per OS and let the other four legs spend their runner minutes
+      # on `make test`.
       - run: make check
         if: matrix.tags == 'sqlite'
       # cover already runs the race suite, so the linux/sqlite cell does not

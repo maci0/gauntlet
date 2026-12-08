@@ -18,16 +18,18 @@ import (
 	"github.com/maci0/gauntlet/internal/selfupdate"
 )
 
-// A crash checkpoint is trusted by `gauntlet resume` but read back from
-// disk after a process died, in the same position as any file the reviewed
-// repository can reach when GAUNTLET_HOME points inside the tree: it carries
-// the argv a successor executes, the directory it chdirs into, and the
-// results a run reports as its own. Its bytes need not be a well-formed
-// checkpoint from a completed run: a power cut truncates one mid-line, a
-// hand edit changes a field, and a blob from a newer build carries members
-// this one has no field for. It is decoded with encoding/json, which cannot
-// panic, so the fuzzer proves the small part and the assertions are what
-// make a wrong answer visible.
+// A crash checkpoint is the one file `gauntlet resume` takes on trust: it
+// carries the argv a successor executes, the directory it chdirs into, and the
+// results a run reports as its own, and it is read back from disk after a
+// process died. It sits in the same position as a file the reviewed repository
+// can place: whenever GAUNTLET_HOME points inside the tree, an agent the
+// sandbox confines to writable roots including that tree can write the
+// checkpoint path, and a planted file reaches it without any agent. Nothing about
+// the bytes is a message gauntlet wrote on a well-formed run: a power cut
+// truncates one mid-line, a hand edit changes a field, and a blob from a
+// newer build carries members this one has no field for. It is decoded with
+// encoding/json, which cannot panic, so the fuzzer proves the small part and
+// the assertions are what make a wrong answer visible.
 //
 // readCheckpoint is the whole decode path: the guarded open, the byte cap, the
 // unmarshal, and the check that the run id inside names the run the file is
@@ -215,8 +217,8 @@ func checkDecodedHandoff(t *testing.T, cp checkpoint) {
 		t.Fatalf("the resumed argv carries a line or escape break: %q", printed)
 	}
 	// And a credential planted in it is not republished: the listing is
-	// copied into issues, and a checkpoint the reviewed tree can reach is not
-	// a place to keep one.
+	// copied into issues, and a checkpoint an agent confined to a reviewed
+	// tree holding GAUNTLET_HOME can write is not a place to keep one.
 	if strings.Contains(printed, "ghp_") || strings.Contains(printed, "sk-ant-") {
 		t.Fatalf("the resumed argv carries a credential: %q", printed)
 	}
