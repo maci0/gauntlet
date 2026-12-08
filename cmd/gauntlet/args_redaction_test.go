@@ -61,7 +61,7 @@ func TestJournalKeepsCredentialsOutOfTheCommandLine(t *testing.T) {
 }
 
 // The flags around the redacted one are the run's record of what it was asked
-// to do, and a redactor that took the whole argument with it would leave a row
+// to do. A redactor that took the whole argument with it would leave a row
 // no reader can act on.
 func TestJournaledArgsRedactOnlyTheCredential(t *testing.T) {
 	got := journaledArgs([]string{"review", "--agent-cmd=wrapper=myagent --key ghp_0123456789abcdefghij", "--jobs", "4"})
@@ -79,8 +79,8 @@ func TestJournaledArgsRedactOnlyTheCredential(t *testing.T) {
 	}
 }
 
-// The flags whose names carry the words a credential does, and are none:
-// --token-budget is gauntlet's own, and a redactor that read the name rather
+// The flags whose names carry the words a credential does, and are none.
+// --token-budget is gauntlet's own. A redactor that read the name rather
 // than the list would blank the budget out of every run's record.
 func TestJournaledArgsKeepsACountThatMerelySaysToken(t *testing.T) {
 	got := journaledArgs([]string{"review", "--token-budget", "1000000", "--max-tokens", "4096"})

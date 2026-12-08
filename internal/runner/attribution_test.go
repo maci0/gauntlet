@@ -76,7 +76,7 @@ func TestLaneNarrationIsAttributable(t *testing.T) {
 	}
 	// Every journaled line is JSON a run can be replayed from, so the fields
 	// this test reads have to survive the encoding. Checking only `"ev"`
-	// passes when the tag is renamed on Review/Text: the journal line still
+	// passes when the tag is renamed on Review/Text. The journal line still
 	// carries a kind, but a replay reading ev/review/text loses the
 	// attribution this test exists to pin. Decode the marshalled form and
 	// compare all three fields, so a rename on any one fails here.

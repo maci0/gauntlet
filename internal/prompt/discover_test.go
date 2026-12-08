@@ -14,10 +14,10 @@ import (
 
 // Discovery asks git about one repository twice: once for the prompts it
 // tracks and once for which of them are ignored. Both questions go through one
-// handle, so the per-repo safe-config overlay -- rev-parse, hash-object, and
-// config --local --list -- is built once. A handle per question pays those
-// three children twice, on the startup path the sub-100ms first-output budget
-// is measured on.
+// handle, so the per-repo safe-config overlay (rev-parse, hash-object, and
+// config --show-scope --show-origin) is built once. A handle per question pays
+// those three children twice, on the startup path the sub-100ms first-output
+// budget is measured on.
 func TestDiscoverBuildsOneSafeConfigOverlayPerTree(t *testing.T) {
 	dir := gitRepo(t)
 	write(t, filepath.Join(dir, "kept-review.md"), "Your goal is to stay.\n")
