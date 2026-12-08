@@ -481,12 +481,11 @@ func restoreRun(out io.Writer, pal report.Palette, runID string, asJSON bool) in
 }
 
 // runsColumn is one column of the listing. A number is right-aligned and a
-// name is not, and every column is as wide as its widest cell rather than a
-// width picked when the flag was written: a run id is a 16-character stamp, a
-// dash, and the pid in unpadded hex, so it is 18 characters on a machine that
-// has not reused pid 1 yet and grows with the pid from there, and a fixed width
-// that lined up the header on the first shoved every column after RUN sideways
-// on the second.
+// name is not, and every column is as wide as its widest cell, not a width
+// chosen when the flag was written: a run id is a 16-character stamp, a dash,
+// and the pid in unpadded hex, so it is 18 characters at the shortest (pid 1)
+// and grows with the pid from there, and a fixed width that lined up the
+// header on the first shoved every column after RUN sideways on a longer one.
 type runsColumn struct {
 	head  string
 	right bool
@@ -634,10 +633,9 @@ func startCell(t time.Time, loc *time.Location) string {
 }
 
 // showTime renders a journal timestamp as local wall clock and its offset.
-// UnmarshalText
-// is the inverse of encoding/json's time.Time marshal, so a Z stamp, an
-// offset, and a fractional second all round-trip; Parse(RFC3339Nano) is
-// close but not that inverse, and a stamp the encoder wrote must replay.
+// UnmarshalText is the inverse of encoding/json's time.Time marshal, so a Z
+// stamp, an offset, and a fractional second all round-trip; Parse(RFC3339Nano)
+// is close but not that inverse, and a stamp the encoder wrote must replay.
 func showTime(s string) string {
 	var t time.Time
 	if err := t.UnmarshalText([]byte(s)); err != nil || t.IsZero() {

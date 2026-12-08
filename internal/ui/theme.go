@@ -332,8 +332,9 @@ func frameRow(t *frameParts, row string) string {
 // and then a left glyph, the padding, the row, the padding, and a right glyph
 // on every line, each piece in the border's own escape sequence.
 // TestPanelEqualsLipglossFrame holds that against the library's own border,
-// escape for escape; the horizontal edge is the one place the two bytes differ
-// for the same picture, and TestFrameEdgeEqualsLipgloss holds that separately.
+// as drawn; the horizontal edge is the one place the two differ in bytes for
+// the same picture, and TestFrameTableMatchesTheBorderItReplaces holds the
+// glyph table and edge separately.
 func panel(title, content string, innerW, innerH int) string {
 	f := frameTable()
 	rows := strings.Split(padBlock(content, innerW, innerH), "\n")
