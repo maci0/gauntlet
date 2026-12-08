@@ -76,14 +76,14 @@ func resolveDirs(opts *options) ([]string, error) {
 				return nil, fmt.Errorf("%s: not a directory: %s", label, abs)
 			}
 			added++
-			// Deduplicate by identity, not by resolved text: EvalSymlinks
-			// preserves the spelling it was handed, so one tree named in
-			// NFC and NFD (a macOS checkout and a shell) resolves to two
-			// strings and would run twice, blocking on its own lock. The
-			// stat above already followed symlinks, so SameFile (device
-			// and inode) decides: it merges the two spellings exactly
-			// when the filesystem does, and keeps two Linux directories
-			// that differ only by normalization form apart.
+			// Deduplicate by identity as well as by resolved text. Two
+			// spellings of one tree (NFC and NFD, a macOS checkout and a
+			// shell) resolve to two strings each: RealPath (Abs plus
+			// EvalSymlinks) keeps the handed-in spelling on Linux, and on
+			// macOS names the same entry under either form. SameFile
+			// (device and inode), from the stat above, merges them when
+			// the filesystem does and keeps two Linux directories that
+			// differ only by normalization form apart.
 			dup := false
 			realAbs := gitx.RealPath(abs)
 			for _, prev := range out {

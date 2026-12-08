@@ -23,7 +23,7 @@ import (
 // reviewed tree, so they are not all one column per character: a CJK name is
 // two columns per glyph, and a budget counted in runes or bytes puts its row
 // out of line with the rest. The --list half of this lives next to
-// listReviews; this half is the one the dry run renders.
+// report.ListReviews; this half is the one the dry run renders.
 func TestDryRunColumnsLineUpForWideNames(t *testing.T) {
 	dir := t.TempDir()
 	for _, n := range []string{"aaaa-review", "café-review", "日本語-review"} {

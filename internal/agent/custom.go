@@ -546,9 +546,7 @@ func ParseAgentCmd(s string) (string, Custom, error) {
 // hundred bytes and agents.json holds a handful, so a legitimate file is
 // kilobytes; anything larger is not a definitions file, and reading it whole
 // would size this process's heap from a file the user never meant to open
-// this way. The bound is the same one prompt.readNoFollow and LoadState put
-// on the other operator-supplied files, so every one of them refuses the same
-// way.
+// this way.
 const maxCustomFileBytes = 4 << 20
 
 // decodeDefinitionsFile reads path and strict-decodes it as a JSON object,

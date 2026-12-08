@@ -61,10 +61,10 @@ func drawIndex64(seed uint64, key string, n int64) int64 {
 // now nil means time.Now. A derived seed is never 0: 0 means "unset" and would
 // be re-derived on replay instead of reproducing the original draws.
 //
-// Exported because the seed must be resolved once per run, not once per
-// consumer: the suggest step and the review schedule draw from it, and two
-// clock reads would hand them two seeds, so the one the journal records would
-// replay only the schedule.
+// Exported because cmd/gauntlet resolves the seed once and hands it to both
+// the suggest step and the review schedule (the runner resolves its own
+// again when cfg.Seed is 0): two clock reads would hand them two seeds, so
+// the one the journal records would replay only part of the run.
 func SeedOrClock(seed uint64, now func() time.Time) uint64 {
 	if seed != 0 {
 		return seed

@@ -1,11 +1,10 @@
 // Copyright (C) 2026 Marcel W. Wysocki
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package fuzzy answers the one question a name typed by a person or read off
-// a file asks before it is compared to anything: what is it, in the form two
-// strings can be compared in? NFC and Fold are those forms, and IsASCII is
-// the fast answer that says a value cannot differ from its folded self.
-// Closest is the one fuzzy match, the "did you mean" behind a rejected name.
+// Package fuzzy holds the name forms the tool compares by. NFC and Fold are
+// those forms, IsASCII is the fast answer that skips them for plain ASCII,
+// and SearchFold is the looser form a typed filter searches by. Closest is
+// the one fuzzy match, the "did you mean" behind a rejected name.
 package fuzzy
 
 import (
@@ -35,9 +34,10 @@ func NFC(s string) string {
 // the dry run show, the set names a mistyped --reviews names back. A name
 // outside ASCII then sorts to the end of the list whatever letter it starts
 // with, and a name carrying an accent sorts nowhere near the letter a reader
-// types to find it. The same names are already matched case-insensitively and
-// accent-tolerantly by the picker filter and by Closest, so a list ordered by
-// bytes contradicts what the rest of the tool does with those names.
+// types to find it. The same names are already matched case-insensitively by
+// Closest and, accent-tolerantly through SearchFold, by the picker filter, so
+// a list ordered by bytes contradicts what the rest of the tool does with
+// those names.
 //
 // A list of lowercase ASCII letters and digits, with no punctuation, is
 // already in this order, so the built-in agent and review names do not move.

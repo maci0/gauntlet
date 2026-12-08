@@ -359,7 +359,7 @@ func TestNFC(t *testing.T) {
 // prints. Byte order puts "Zebra" before "apple" and every non-ASCII name
 // after every ASCII one; the list is read by a person scanning for the name
 // they want, and the same names are already matched case-insensitively by the
-// picker filter and by Closest.
+// picker filter (accent-tolerantly, through SearchFold) and by Closest.
 func TestSort(t *testing.T) {
 	tests := []struct {
 		name string

@@ -164,8 +164,8 @@ func TestTheTerminalWordmarkIsTheMarkInk(t *testing.T) {
 // and the monospace the wordmark is drawn in (assets/logo-*.svg). Every
 // accent, every command, and every panel title is the CLI's own vocabulary,
 // so they are set in the CLI's own face. The check is that the page sets a
-// mono stack at all, and that it is the one the logo names: a page with one
-// system-ui declaration for the whole page is the interchangeable default.
+// mono stack at all, and that it is the one the logo names: a page whose body
+// stack leads with the browser default instead is the interchangeable default.
 func TestTheSiteCarriesTheMonospaceWordmark(t *testing.T) {
 	block := siteStyle(t)
 	if !strings.Contains(block, "--mono:") {

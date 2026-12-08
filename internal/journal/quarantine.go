@@ -309,8 +309,9 @@ func Restore(runID string) error {
 		// The move is what empties the shard it came out of, so the directory
 		// goes with it, the way the prune's own move does. Left behind, one
 		// empty directory per restore is the unbounded growth the quarantine
-		// bound exists to stop, and no later trim can remove it: trimQuarantine
-		// only unlinks files and the shard no longer holds any.
+		// bound exists to stop, and no later trim can remove it: trim removes
+		// only directories it emptied itself, and this shard held no file
+		// for it to unlink.
 		if err := removeEmptyDirs(emptied, prunedDir()); err != nil {
 			return err
 		}
