@@ -8,10 +8,13 @@ import (
 	"testing"
 )
 
-// The motion stop is named on the screen that moves at ordinary widths, not
-// only in the help overlay a reader on a turning screen has to open first
-// (SC 2.2.2). The label says what a press does in the current state: still
-// while motion runs, motion again once the session override holds it.
+// The motion stop is named on the screen that moves at widths of 120 columns
+// and over (footerKeys gates the segment on m.w >= 120), not only in the help
+// overlay a reader on a turning screen has to open first (SC 2.2.2). The
+// label says what a press does in the current state: still while motion runs,
+// motion again once the session override holds it. Under
+// GAUNTLET_NO_ANIMATION the label stays "still": a press cannot turn motion
+// back on there.
 func TestFooterNamesTheMotionStop(t *testing.T) {
 	m := newModel(demoConfig())
 	m.w, m.h, m.ready = 140, 30, true
@@ -26,8 +29,8 @@ func TestFooterNamesTheMotionStop(t *testing.T) {
 	if !strings.Contains(footer, "m:motion") {
 		t.Fatalf("a still screen's footer does not say m turns motion back on:\n%s", footer)
 	}
-	// Below the width where the legend can carry it beside the readings, the
-	// segment is not named and no reading loses its place to it.
+	// Below the 120-column gate the segment is not named and no reading
+	// loses its place to it, whatever room the legend would have had.
 	motionStillOverride = false
 	m.w = 80
 	m.haveLines = true

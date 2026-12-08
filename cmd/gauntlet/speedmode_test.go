@@ -15,12 +15,11 @@ import (
 // speed in the mode a release ships. The race detector and coverage
 // instrumentation change both the code compiled and the time it takes, so
 // a figure taken under either cannot stand beside a release number. The
-// sanctioned shapes are the short named list below: the instrumented test
-// and coverage gates (which claim no speed), the shipped build itself, and
-// the one bench target, which must stay plain. Any such `go test` line
-// anywhere in the Makefile (comments excluded below) that carries
-// -bench, -cpuprofile, or -memprofile must carry no instrumentation, or
-// the gate fails naming the line.
+// guard below fails any `go test` line in the Makefile that carries -bench,
+// -cpuprofile, or -memprofile together with -race or -cover, naming the
+// line. Naming the sanctioned targets is the Makefile's bench comment, not
+// this test's job: this test enforces the instrumentation rule and the
+// bench target's plain shape.
 func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	text := makefileText(t)
 	// Commands apart from the named list: Makefile recipes and comments

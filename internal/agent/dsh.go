@@ -234,7 +234,9 @@ func dshDefaultProvider(base []string, now func() time.Time) (string, error) {
 	return p.provider, p.err
 }
 
-// DshDefaultProvider returns the headless profile's provider using the shared probe.
+// DshDefaultProvider returns the headless profile's configured provider,
+// probing with the given launcher binary. It is dshDefaultProvider over the
+// one-element argv {binary}, so the memo key is that argv.
 func DshDefaultProvider(binary string, now func() time.Time) (string, error) {
 	return dshDefaultProvider([]string{binary}, now)
 }
