@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -219,11 +220,14 @@ func writeExitEnvelope(code int) {
 // per line. The log file still receives the bytes that were written, because
 // the wrapper sits on the console side of the tee.
 type ndjsonText struct {
+	mu  sync.Mutex
 	dst io.Writer
 	buf []byte
 }
 
 func (n *ndjsonText) Write(p []byte) (int, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	n.buf = append(n.buf, p...)
 	for {
 		i := bytes.IndexByte(n.buf, '\n')
@@ -244,6 +248,8 @@ func (n *ndjsonText) Write(p []byte) (int, error) {
 }
 
 func (n *ndjsonText) Flush() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	if len(bytes.TrimSpace(n.buf)) == 0 {
 		n.buf = nil
 		return nil
