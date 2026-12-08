@@ -85,6 +85,7 @@ Instructions:
 - Prefer fewer, high-value findings over many weak ones.
 - Call out when behavior is correct but undocumented, vs documented but incorrect.
 - Where intended behavior is genuinely unknown, skip it rather than asserting an answer.
+- If available, use: the project's existing tests and one-shot commands (above) as the evidence; no dedicated helper exists. Never install tools.
 
 For each finding include:
 - Title

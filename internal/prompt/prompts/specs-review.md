@@ -69,6 +69,7 @@ Instructions:
 - Deduplicate across documents: when the same requirement or decision lives in several specs, keep the copy in its most authoritative home and replace the others with a reference to it. Merging exact or near-exact duplicates is safe; two copies that already diverged are a contradiction finding first, because picking the surviving text is a product decision.
 - Fix with the smallest edit: correct a status, add a superseded-by link, align one drifted claim. Never rewrite a document wholesale in one pass.
 - Do not review decision substance (design-review), README/API prose (doc-review), agent instruction files (agentrules-review, prompt-review, skills-review), or THREAT_MODEL.md/SECURITY.md (threat-review).
+- If available, use: `rg` for status fields and cross-references, and `git log`/`git blame` where git is writable to date a claim (read-only git is fine); no dedicated checker exists. Never install tools.
 - Prefer fewer, high-value findings; call out spec sets that are current and well-kept.
 
 For each finding include:

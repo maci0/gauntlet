@@ -53,6 +53,7 @@ Instructions:
 - In auto-fix mode make narrow, verifiable fixes: correct one broken documented command, declare one undeclared version in the ecosystem's version file, add one missing task-runner target that wraps an existing real command, fix one locally-flaky test's environment dependence, align one local/CI flag divergence. Do not introduce a new dev-environment system (devcontainer, nix), restructure the task runner, or rewrite CONTRIBUTING wholesale in one pass.
 - Do not tune analyzer strictness (lint-review), restructure CI (infra-review), or polish end-user CLI output (cli-review); name the owner instead.
 - Prefer fewer high-value findings; call out contributor paths that already work cleanly so future passes leave them alone.
+- If available, use: the project's own documented setup and test commands exactly as written (the check above); no dedicated helper exists. Never install tools.
 
 For each finding include:
 - Title

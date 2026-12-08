@@ -24,7 +24,7 @@ Review the following for concrete contradictions between intended and actual beh
 - Mocks hiding a concrete defect in the real code path
 
 Instructions:
-- Prioritize data loss, incorrect results, and broken critical workflows. A coverage gap alone is not a bug. Do not invent requirements or infer that the original authors did or did not practice TDD from the finished tree or commit order.
+- Fix order: data loss > incorrect results > broken critical workflows. A coverage gap alone is not a bug. Do not invent requirements or infer that the original authors did or did not practice TDD from the finished tree or commit order.
 - Read the actual code path and its callers. Identify the triggering input, expected observable behavior, actual behavior, and the source establishing the expectation. Skip ambiguous intent.
 - Work on one bug at a time. Complete its red–green–refactor cycle before starting another.
 
@@ -46,6 +46,7 @@ Refactor — only after green:
 
 - Do not audit coverage percentages, rewrite unrelated tests, add fuzz or simulation harnesses, edit CI, or build a new end-to-end/load/contract suite. The existing runner and a small regression test should suffice.
 - Record the exact commands and observed outcomes for red, green, and any refactor verification. Never claim a test ran or a stage passed without observing it. Distinguish pre-existing failures from failures introduced by this change.
+- If available, use: the project's existing test runner (above) to produce the red and green evidence; no dedicated helper exists. Never install tools.
 
 For each finding include:
 - Title and severity: critical / high / medium / low

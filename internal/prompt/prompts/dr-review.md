@@ -56,6 +56,7 @@ Instructions:
 - In auto-fix mode make narrow, verifiable fixes: add the missed table/bucket to an existing backup configuration, enable versioning or soft-delete where the platform supports it in config present in the repo, fix a backup job's silent-failure handling, write or correct a restore runbook from evidence in the repo. Do not provision new infrastructure, change replication topology, or alter write-durability settings (performance trade-offs the maintainer must own) in one pass; leave those for standalone reporting.
 - Much of this review is config-and-docs rather than application code; where the evidence lives outside the repo, skip that item instead of guessing.
 - Prefer fewer high-value findings; call out state that is verifiably protected so future passes leave it alone.
+- If available, use: `rg` for backup, retention, fsync, and replication settings in code and config, then judge coverage against the inventory; no dedicated checker exists. Never install tools.
 
 For each finding include:
 - Title
