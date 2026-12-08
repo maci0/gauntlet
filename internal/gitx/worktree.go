@@ -315,10 +315,10 @@ func (r *Repo) worktreeRootDir() string {
 //
 // The leaf is slugged here rather than trusted from the caller, so a name
 // carrying "..", a separator, or a leading dash cannot place a checkout
-// outside the scratch root or hand it to git as an option. Every caller in
-// this package passes an already-slugged fragment, so the slug is a no-op for
-// all of them; it is here because the guarantee belongs to the one function
-// that turns a name into a path, not to each caller's discipline.
+// outside the scratch root or hand it to git as an option. Callers pass
+// fragments that are mostly slugged already (a run tag is not), so the slug
+// here is the guarantee; it belongs to the one function that turns a name
+// into a path, not to each caller's discipline.
 func (r *Repo) worktreeDir(name string) string {
 	return filepath.Join(r.worktreeRootDir(), BranchSlug(name))
 }
@@ -954,7 +954,7 @@ func (w *Worktree) Remove(ctx context.Context) error {
 // It takes wtMu like every other worktree-bookkeeping command: deleting a
 // branch walks the registered worktrees (a branch checked out anywhere has to
 // survive), and reading that metadata while AddWorktree or PruneWorktrees is
-// halfway through its own update fails exactly the way their doc comment
+// halfway through its own update fails the way the wtMu comment on Repo
 // describes. The failure would be swallowed here, leaving the branch stranded.
 //
 // A branch that outlives its review is a leftover the operator has to find and

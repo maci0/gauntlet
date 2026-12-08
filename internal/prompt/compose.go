@@ -81,8 +81,9 @@ var (
 // stripReportSections drops report-only prompt sections for auto-fix runs.
 //
 // Each prompt carries a finding template and an Output format section that the
-// suffix overrides anyway; stripping them at composition time saves ~30% of
-// the prompt and removes text that fights the auto-fix rules. The Important
+// suffix overrides anyway; stripping them at composition time removes that
+// text from the prompt (~11% of the bundled prompts) and removes text that
+// fights the auto-fix rules. The Important
 // block that follows them is kept, and the .md files stay intact for
 // standalone use.
 func stripReportSections(text string) string {
