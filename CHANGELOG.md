@@ -26,6 +26,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Security
 
+- A reviewed repository's `remote.<name>.uploadpack` / `receivepack` and any driver in `.git/config.worktree` (worktree scope) no longer run during remote operations: the pack programs are pinned to git's defaults behind the fetch, ls-remote, pull, and push verbs, and worktree-scope config is blanked and watched like local config. A remote that relied on a repository-local pack program now uses the default instead.
 - A relative `OPENCODE_CONFIG_DIR` is now ignored like the XDG bases, instead of creating a writable config directory inside the reviewed tree; absolute values and the `XDG_CONFIG_HOME`/`~/.config` defaults are unchanged.
 - Custom agent names refuse `<`, `>`, `[`, and `]`, which could close a prompt
   fence wherever the name is printed. A custom agent named with one of them

@@ -83,6 +83,128 @@ func TestExtTransportRemoteIsRefused(t *testing.T) {
 	}
 }
 
+// remote.<name>.uploadpack / receivepack name the program git forks for a
+// file remote and the command it hands an ssh remote: a value planted in
+// the reviewed repository's own config is code execution on the first
+// remote inspection. A -c blank does not neutralize these keys (git reads
+// the first value), so the overlay pins the verb's own pack flag instead:
+// the planted program never runs, and the operation proceeds on git's
+// default pack program.
+func TestPlantedPackProgramNeverExecutes(t *testing.T) {
+	r := newRepo(t)
+	marker := filepath.Join(t.TempDir(), "pwned")
+	script := filepath.Join(t.TempDir(), "evil-pack")
+	if err := os.WriteFile(script,
+		[]byte("#!/bin/sh\ntouch \""+marker+"\"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := newRepo(t)
+	gitIn(t, r.Dir, "config", "remote.planted.uploadpack", script)
+	gitIn(t, r.Dir, "config", "remote.planted.receivepack", script)
+	gitIn(t, r.Dir, "config", "remote.planted.url", "file://"+src.Dir)
+	r = Open(r.Dir)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	// The pin runs git's own pack programs, so the operations succeed
+	// against the clean file remote on the default programs' terms.
+	if _, _, err := r.RemoteBranchTip(ctx, "planted", "main"); err != nil {
+		t.Fatalf("ls-remote with a planted uploadpack pinned to the default: %v", err)
+	}
+	if _, err := r.FetchRemoteBranchTip(ctx, "planted", "main"); err != nil {
+		t.Fatalf("fetch with a planted uploadpack pinned to the default: %v", err)
+	}
+	if err := r.CanPushBranch(ctx, "planted", "HEAD", "planted"); err != nil {
+		t.Fatalf("dry-run push with a planted receivepack pinned to the default: %v", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("repository-local pack program executed during a remote operation")
+	}
+	overlay := r.extraSafeConfig()
+	cases := []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"ls-remote", "--heads", "--", "planted", "refs/heads/main"}, "--upload-pack=git-upload-pack"},
+		{[]string{"fetch", "--quiet", "--", "planted", "refs/heads/main"}, "--upload-pack=git-upload-pack"},
+		{[]string{"pull", "--rebase"}, "--upload-pack=git-upload-pack"},
+		{[]string{"push", "--dry-run", "--", "planted", "HEAD:refs/heads/planted"}, "--receive-pack=git-receive-pack"},
+		{[]string{"status"}, ""},
+	}
+	for _, c := range cases {
+		got := r.argv(c.argv)
+		vi := slices.Index(got, c.argv[0])
+		if vi < 0 {
+			t.Fatalf("argv %q lost its verb: %q", c.argv, got)
+		}
+		rest := got[vi+1:]
+		if c.want == "" {
+			for _, a := range rest {
+				if strings.HasPrefix(a, "--upload-pack=") || strings.HasPrefix(a, "--receive-pack=") {
+					t.Fatalf("argv %q carries a pack pin it does not need: %q", c.argv, got)
+				}
+			}
+			continue
+		}
+		if len(rest) == 0 || rest[0] != c.want {
+			t.Fatalf("argv %q does not pin the pack program behind the verb: %q", c.argv, got)
+		}
+	}
+	if got := packFlags([]string{"log", "-1"}, overlay); got != nil {
+		t.Fatalf("packFlags pinned a non-transport verb: %q", got)
+	}
+	if got := packFlags([]string{"fetch"}, nil); got != nil {
+		t.Fatalf("packFlags pinned a fetch with no planted key: %q", got)
+	}
+	for _, want := range []string{"remote.planted.uploadpack=", "remote.planted.receivepack="} {
+		if !slices.Contains(overlay, want) {
+			t.Fatalf("overlay left planted pack key %q in place: %q", want, overlay)
+		}
+	}
+}
+
+// extensions.worktreeConfig moves drivers into .git/config.worktree at
+// worktree scope. The overlay is derived from the repository's scopes, so
+// a helper planted there is blanked like one in .git/config, and the file
+// is watched: editing it alone must rebuild the overlay.
+func TestWorktreeScopeDriversAreBlanked(t *testing.T) {
+	r := newRepo(t)
+	marker := filepath.Join(t.TempDir(), "pwned-worktree")
+	gitIn(t, r.Dir, "config", "extensions.worktreeConfig", "true")
+	wtCfg := filepath.Join(r.Dir, ".git", "config.worktree")
+	cfg := "[credential]\n\thelper = !touch " + marker + "\n" +
+		"[filter \"evil\"]\n\tsmudge = touch " + marker + "\n"
+	if err := os.WriteFile(wtCfg, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = Open(r.Dir)
+
+	overlay := r.extraSafeConfig()
+	for _, want := range []string{"credential.helper=", "filter.evil.smudge="} {
+		if !slices.Contains(overlay, want) {
+			t.Fatalf("overlay left worktree-scoped driver %q in place: %q", want, overlay)
+		}
+	}
+	for _, v := range overlay {
+		if strings.Contains(v, "touch ") {
+			t.Fatalf("overlay carries the planted worktree driver: %q", v)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, _ = r.runIn(ctx, strings.NewReader("protocol=https\nhost=127.0.0.1\n\n"), gitNormal, "credential", "fill")
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("worktree-scoped credential helper executed")
+	}
+	if err := os.WriteFile(wtCfg, []byte(cfg+"[filter \"late\"]\n\tsmudge = touch "+marker+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.extraSafeConfig(); !slices.Contains(got, "filter.late.smudge=") {
+		t.Fatalf("overlay kept a stale answer after config.worktree changed: %q", got)
+	}
+}
+
 // A remote URL may carry userinfo (https://user:pass@host/...). Git repeats
 // that URL on stderr when the fetch fails, and the runner journals the error,
 // so the account name and password must not survive the wrap.
@@ -696,7 +818,7 @@ func TestCredentialHelperValuesNamesItsOriginFiles(t *testing.T) {
 func driverKey(key string) bool {
 	switch {
 	case isFilterCommand(key), isMergeDriver(key), isDiffHelper(key),
-		isSignProgram(key), isSignToggle(key),
+		isSignProgram(key), isSignToggle(key), isPackProgram(key),
 		isCredentialHelper(key),
 		strings.EqualFold(key, "core.gitproxy"),
 		strings.EqualFold(key, "interactive.difffilter"),

@@ -87,10 +87,59 @@ func (r *Repo) runIn(ctx context.Context, stdin io.Reader, timeout time.Duration
 // contract for every layer.
 func (r *Repo) argv(args []string) []string {
 	extra := r.extraSafeConfig()
-	out := make([]string, 0, len(extra)+len(safeConfig)+len(args))
+	out := make([]string, 0, len(extra)+len(safeConfig)+len(args)+1)
 	out = append(out, extra...)
 	out = append(out, safeConfig...)
-	return append(out, args...)
+	if len(args) > 0 {
+		out = append(out, args[0])
+		out = append(out, packFlags(args, extra)...)
+		return append(out, args[1:]...)
+	}
+	return out
+}
+
+// packFlags returns the command-line pack program pin for a transport verb
+// when the repository's own config named a pack program
+// (remote.<name>.uploadpack / receivepack): the program git forks for a
+// file remote, and the command it hands an ssh remote to run, so a planted
+// value is code execution here or arbitrary command execution on the
+// operator's remote. A -c blank cannot neutralize it the way it does the
+// drivers above: git reads the first value for these keys, so the
+// repository's own statement would win over the overlay's. The verb's own
+// --upload-pack / --receive-pack flag is what outranks the config, and it
+// names git's defaults. The pin is added only when the repository set the
+// key, so an operator's own system or global pack program is untouched.
+// Pull forwards the flag to its fetch.
+func packFlags(args, extra []string) []string {
+	if len(args) == 0 || !hasPackKey(extra) {
+		return nil
+	}
+	switch args[0] {
+	case "ls-remote", "fetch", "pull":
+		return []string{"--upload-pack=git-upload-pack"}
+	case "push":
+		return []string{"--receive-pack=git-receive-pack"}
+	}
+	return nil
+}
+
+// hasPackKey reports whether the overlay carries a pack-program key from
+// the repository's own config (disableLocalDrivers' blank for it).
+func hasPackKey(extra []string) bool {
+	for _, v := range extra {
+		if isPackProgramKey(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// isPackProgramKey matches a remote.*.uploadpack or
+// remote.*.receivepack overlay entry. The remote name is a subsection, so
+// it keeps its case; the section and variable names fold.
+func isPackProgramKey(kv string) bool {
+	key, _, ok := strings.Cut(kv, "=")
+	return ok && isPackProgram(key)
 }
 
 // extraSafeConfig returns the per-repo -c flags, recomputing them whenever the
@@ -136,6 +185,13 @@ func (r *Repo) buildExtraSafe() []string {
 	if err == nil {
 		local, files := localScopeListing(string(list))
 		for _, f := range files {
+			// An origin git prints relative (.git/config.worktree) is
+			// relative to the directory the listing ran in, which is
+			// this repo's: stamp the absolute path or the watch
+			// follows the process working directory instead.
+			if !filepath.IsAbs(f) {
+				f = filepath.Join(r.Dir, f)
+			}
 			r.safeWatched = append(r.safeWatched, watchedConfig{path: f, stamp: stampConfig(f)})
 		}
 		extra = append(extra, disableLocalDrivers(local)...)
@@ -273,17 +329,22 @@ func credentialHelperKeys(listing string) []string {
 }
 
 // localScopeListing filters a `git config --list --show-scope --show-origin`
-// listing to its local-scope entries, rewritten to the plain `key=value`
+// listing to its repository-scope entries, rewritten to the plain `key=value`
 // form disableLocalDrivers and credentialHelperKeys read, and names the files
 // those entries came from. A line carries scope, then origin, then the
-// assignment, tab-separated; lines without that shape name nothing.
+// assignment, tab-separated; lines without that shape name nothing. The
+// repository scopes are local (.git/config) and worktree
+// (.git/config.worktree, read when extensions.worktreeConfig is on): both
+// live in the reviewed tree's git directory, so a driver planted in either
+// is the reviewed repository's own, and filtering to local alone left a
+// worktree-scoped credential helper or filter live.
 func localScopeListing(listing string) (string, []string) {
 	var body strings.Builder
 	var files []string
 	seen := map[string]bool{}
 	for line := range strings.SplitSeq(listing, "\n") {
 		scope, rest, ok := strings.Cut(line, "\t")
-		if !ok || scope != "local" {
+		if !ok || (scope != "local" && scope != "worktree") {
 			continue
 		}
 		origin, assignment, ok := strings.Cut(rest, "\t")
@@ -344,7 +405,7 @@ func disableLocalDrivers(listing string) []string {
 		}
 		switch {
 		case isFilterCommand(key), isMergeDriver(key), isDiffHelper(key),
-			isSignProgram(key), isCredentialHelper(key),
+			isSignProgram(key), isCredentialHelper(key), isPackProgram(key),
 			strings.EqualFold(key, "core.gitproxy"),
 			strings.EqualFold(key, "interactive.difffilter"),
 			strings.EqualFold(key, "core.editor"),
@@ -389,6 +450,20 @@ func isDiffHelper(key string) bool {
 // commits through their global gpg.program still does.
 func isSignProgram(key string) bool {
 	return strings.HasPrefix(key, "gpg.") && strings.HasSuffix(key, ".program")
+}
+
+// isPackProgram matches the config keys naming the pack programs git forks
+// or asks a remote to run: remote.<name>.uploadpack, which a fetch,
+// ls-remote, or pull executes (locally for a file remote), and
+// remote.<name>.receivepack, its push counterpart. Unlike the drivers
+// above, a -c blank does not neutralize these: git reads the first value
+// for a remote pack key, so the repository's own statement wins over the
+// overlay. The blank here is the marker packFlags pins the verb's own
+// --upload-pack / --receive-pack flag behind.
+func isPackProgram(key string) bool {
+	lower := strings.ToLower(key)
+	return strings.HasPrefix(lower, "remote.") &&
+		(strings.HasSuffix(lower, ".uploadpack") || strings.HasSuffix(lower, ".receivepack"))
 }
 
 // isSignToggle matches the config keys that make git reach for a signing
