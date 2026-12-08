@@ -26,6 +26,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 - The dashboard footer names the motion stop (`m`) on wide terminals, so a still screen is reachable without opening help first; the launcher's group headers name their expanded state in words beside the triangle; the project site's header and footer are banner and contentinfo landmarks again.
 - `gauntlet show <run-id>` on a journal with no events, and `gauntlet resume` listing a checkpoint that cannot be read, now exit 1 in text mode as they already did with `--json`, instead of exiting 0 with the rest of the list printed as though complete. A JSON `doctor` report whose write fails now names the write failure in its error object instead of the no-usable-agent verdict the unwritten report carried.
+- `AGENTS.md` names every checkout exception a run cuts (`MergePinned`,
+  `MergeInto`), the fontconfig and font prerequisite the screenshot script
+  needs, and the `make vuln` scan.
 
 ## 1.55.2
 
