@@ -1612,8 +1612,9 @@ func (m *model) conflictTotal() int {
 // conflictNames is the newest branches, one per review, as a person would
 // read them: which review left work behind and which branch carries it. The
 // feed title counts the branches and the help overlay lists them all; a
-// reader in a small terminal gets the first one of each, which is the pair
-// they need to go and merge one.
+// reader in a small terminal gets the newest conflictSummaryMax entries
+// (conflicts is appended newest-last), which is the pair they need to go
+// and merge one.
 func (m *model) conflictNames() string {
 	shown := m.conflicts
 	if len(shown) > conflictSummaryMax {

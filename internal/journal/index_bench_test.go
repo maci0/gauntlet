@@ -13,8 +13,9 @@ import (
 )
 
 // seedIndex points GAUNTLET_HOME at a fresh home whose index already holds
-// rows, the state both benchmarks below measure against. It returns the
-// index path so a benchmark can put the file back between iterations.
+// rows, the state the append and scan benchmarks below measure against. It
+// returns the index path so a benchmark can put the file back between
+// iterations.
 func seedIndex(b *testing.B, rows int) string {
 	b.Helper()
 	home := b.TempDir()

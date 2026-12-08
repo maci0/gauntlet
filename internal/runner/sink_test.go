@@ -13,10 +13,11 @@ import (
 )
 
 // TestOutputSinkRedactsCredentials pins what the sink owes every subscriber
-// of EvOutput. The journal writes these lines to disk and the TUI keeps them
-// in scrollback, and an agent prints a rejected key by naming it, so the bulk
-// of what the model said carries the same exposure the subject and the file
-// notes are held to.
+// of EvOutput. The run journal excludes output events, but the dashboard
+// keeps these lines in scrollback and a --log file tees the reporter's
+// rendering of them to disk, and an agent prints a rejected key by naming
+// it, so the bulk of what the model said carries the same exposure the
+// subject and the file notes are held to.
 func TestOutputSinkRedactsCredentials(t *testing.T) {
 	bus := NewBus()
 	events := bus.Subscribe(8)
