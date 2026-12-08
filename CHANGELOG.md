@@ -25,6 +25,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 ### Security
 
 - A custom agent's executable with a directory component must now be absolute (after `~`/`$VAR` expansion): a relative `./agent` in `agents.json` resolved against the reviewed tree at launch and would have run the tree's own file. Bare names still resolve on the absolute-only `PATH`, and `--agent-cmd` with a relative path executable is refused.
+- Run journals and `gauntlet runs --json` no longer keep a dotless address (`alice@myhost`, `user@localhost`) that git prints in its auto-detect error: the email redaction now covers a host with no dot, and the journal's agent list, PR URL, and branch fields pass the same redaction as the event text, on disk and on replay.
 
 ### Fixed
 

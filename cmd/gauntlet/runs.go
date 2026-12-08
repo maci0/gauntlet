@@ -367,6 +367,18 @@ func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
 			}
 			e.Dirs = dirs
 		}
+		// Agents is tool:model@effort: a model id can carry a home
+		// path or an address, and an index row written before the
+		// write-side pass, or rebuilt from a journal, carries it raw.
+		// The rendered copy is redacted here; the row on disk that
+		// writeSummary writes passes the same redaction first.
+		if e.Agents != nil {
+			agents := make([]string, len(e.Agents))
+			for j, a := range e.Agents {
+				agents[j] = redactJournalText(runx.RedactSecrets(a))
+			}
+			e.Agents = agents
+		}
 		out[i] = e
 	}
 	return out
@@ -662,9 +674,19 @@ func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
 		if dir, ok := ev["dir"].(string); ok {
 			ev["dir"] = normalize.RedactHome(dir)
 		}
-		for _, k := range []string{"text", "agent"} {
+		for _, k := range []string{"text", "agent", "url", "branch", "base"} {
 			if s, ok := ev[k].(string); ok {
 				ev[k] = redactJournalText(runx.RedactSecrets(s))
+			}
+		}
+		// A journal written before the write-side pass covered the run
+		// list, or by hand, carries it unredacted: redact it here too,
+		// or a replay pastes the home path or address back in.
+		if agents, ok := ev["agents"].([]any); ok {
+			for i, a := range agents {
+				if s, ok := a.(string); ok {
+					agents[i] = redactJournalText(runx.RedactSecrets(s))
+				}
 			}
 		}
 		if asJSON {

@@ -1230,6 +1230,24 @@ func journaledEvent(ev runner.Event) runner.Event {
 	if ev.Agent != "" {
 		ev.Agent = normalize.RedactHome(ev.Agent)
 	}
+	// Agents is the run list (tool:model@effort), URL the PR link, and
+	// Branch/Base the stack names: a model id or a branch cut from a
+	// commit subject can carry a home path or an address the scalar
+	// fields above never saw, and the journal is the copy that leaves
+	// the machine. Dir stays resolved: the run matches its own locks
+	// and index rows against it.
+	for i := range ev.Agents {
+		ev.Agents[i] = redactJournalText(runx.RedactSecrets(ev.Agents[i]))
+	}
+	if ev.URL != "" {
+		ev.URL = redactJournalText(runx.RedactSecrets(ev.URL))
+	}
+	if ev.Branch != "" {
+		ev.Branch = redactJournalText(runx.RedactSecrets(ev.Branch))
+	}
+	if ev.Base != "" {
+		ev.Base = redactJournalText(runx.RedactSecrets(ev.Base))
+	}
 	return ev
 }
 
@@ -1282,8 +1300,12 @@ func redactJournalText(s string) string {
 func writeSummary(j *journal.Journal, start, end time.Time, elapsed time.Duration, dirs []string,
 	agents []agent.Spec, runs []*dirRun, code, keepRuns int) {
 
+	summaryAgents := agent.Labels(agents)
+	for i := range summaryAgents {
+		summaryAgents[i] = redactJournalText(runx.RedactSecrets(summaryAgents[i]))
+	}
 	s := journal.Summary{
-		Version: version, Dirs: dirs, Agents: agent.Labels(agents),
+		Version: version, Dirs: dirs, Agents: summaryAgents,
 		Args: journaledArgs(os.Args[1:]), Start: start, End: end, ExitCode: &code,
 	}
 	if elapsed > 0 {
