@@ -530,10 +530,11 @@ const (
 // NO_MOTION, or REDUCED_MOTION: anything but empty, "0", "false", "no", or "off"
 // freezes the dashboard's one animated glyph, whose cycling otherwise starts
 // on its own and outlives three seconds of reasoning (WCAG 2.2.2: such motion
-// must be stoppable). The m key in ui.go toggles a session override on top:
-// an environment variable a reader has to export before launch is the only
-// route, and a keyboard user who meets the moving screen has no way to stop
-// it from the screen that is moving (SC 2.2.2 Pause, Stop, Hide).
+// must be stoppable). The m key in ui.go toggles a session override on top, so
+// a keyboard user who meets the moving screen can stop it from the screen
+// that is moving (SC 2.2.2 Pause, Stop, Hide). The variables are read on
+// every call, not once at startup: redrawEvery re-reads them each tick, so
+// one exported after launch still takes effect on the next tick.
 //
 // The values that mean off come from envx, the same reader the color-force
 // variables go through: the list is stated once in docs/CLI.md, and a second
@@ -559,15 +560,13 @@ func motionOff() bool {
 
 // motionHelpLine is the help overlay's one line on the motion accommodation.
 // The dashboard repaints itself ten times a second and one glyph turns while
-// an agent is reasoning, and a reader who needs the screen to hold still has
-// no key for it: the accommodation is an environment variable read at startup.
-// The overlay is the one place a reader on a moving screen looks for the way
-// to stop it, and a variable named nowhere on that screen is a barrier they
-// cannot find (SC 2.2.2 Pause, Stop, Hide; SC 2.3.3). It says which state the
-// run is in, so a reader who already set it is answered rather than told to
-// set it again. The m key is named first: it stops the motion from the
-// screen that is moving, which is the one route a reader who met the motion
-// without exporting anything can take.
+// an agent is reasoning. The overlay is the one place a reader on a moving
+// screen looks for the way to stop it, and a variable named nowhere on that
+// screen is a barrier they cannot find (SC 2.2.2 Pause, Stop, Hide; SC 2.3.3).
+// It says which state the run is in, so a reader who already set it is
+// answered rather than told to set it again. The m key is named first: it
+// stops the motion from the screen that is moving, which is the one route a
+// reader who met the motion without exporting anything can take.
 func motionHelpLine() string {
 	if still := motionStillNow(); still {
 		return styleDim.Render("  motion: still (m toggles it; GAUNTLET_NO_ANIMATION is set, the screen stops repainting)")

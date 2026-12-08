@@ -1635,12 +1635,11 @@ func TestRedrawRateFollowsTheMotionAccommodation(t *testing.T) {
 }
 
 // TestHelpOverlayNamesTheMotionAccommodation holds the one line that tells a
-// reader how to stop the screen moving. The accommodation is an environment
-// variable read at startup, so the dashboard's own help overlay is the only
-// place a reader on a moving screen can find it: a variable named nowhere on
-// that screen is a barrier they cannot reach. The line is state-aware, so a
-// run that already holds still is answered rather than told to set the
-// variable again.
+// reader how to stop the screen moving: the dashboard's own help overlay is
+// the place a reader on a moving screen looks for it, and a variable named
+// nowhere on that screen is a barrier they cannot reach. The line is
+// state-aware, so a run that already holds still is answered rather than
+// told to set the variable again.
 func TestHelpOverlayNamesTheMotionAccommodation(t *testing.T) {
 	m := newModel(demoConfig())
 

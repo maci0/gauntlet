@@ -485,16 +485,16 @@ listing and the history matcher need the path a person typed to still resolve.
 The `dir` field of an event is stored resolved for the same reason, and
 `gauntlet show` shortens it on the replayed line, since a replay is a copy a
 reader pastes into an issue. `review_start` and `review_end` carry
-`prompt_sha256`, the SHA-256 of the prompt text that launch was composed
-from, so an output stays attributable to exact words after the prompt file
+`prompt_sha256`, the SHA-256 of the prompt body that launch ran from
+(before the rules and suffix composition wraps it in), so an output stays
+attributable to the exact prompt body after the prompt file
 has changed or disappeared, and both carry `attempt`, the 1-based try the
 event belongs to. One `review_start` is published per attempt, and the
 attempt that decides the review publishes the `review_end` carrying its
 number, so the end names the launch it closes and shares its `review` and
 `prompt_sha256`. A launch that never got as far as building its command
 publishes an end with no matching start. A retry to a different agent carries
-on counting instead of
-restarting at 1. An attempt that failed and was retried therefore has a start
+on counting instead of restarting at 1. An attempt that failed and was retried therefore has a start
 with no end, and an end whose `attempt` is above 1 says how many tries came
 before it; only the end counts the review, since the earlier attempts have no
 outcome of their own. An end with no `prompt_sha256` is a review that never

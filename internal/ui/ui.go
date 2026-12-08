@@ -86,14 +86,13 @@ const tickEvery = 100 * time.Millisecond
 // motionTickEvery is the redraw gap under a motion accommodation: the frame
 // then changes when a review event lands or a key is pressed, and this slow
 // heartbeat keeps the elapsed clock and the timeout meters honest in between.
-// Ten frames a second is the screen moving for as long as the run lasts, and
-// starting from launch the only stop was an exported variable read at startup
-// (space pauses the feed, not the frame), which is what WCAG 2.2.2 asks a
-// moving screen to offer from the screen itself. The m key now stops the
-// glyph from the dashboard; the repaint rate still follows the variables
-// alone, so m holding the glyph does not restart a stilled frame. Half a
-// minute is far below the rate at which the eye reads a screen as moving,
-// and a run that prints nothing for that long has nothing new to show anyway.
+// Ten frames a second is the screen moving for as long as the run lasts, so
+// the accommodation slows the repaint (space pauses the feed, not the frame).
+// The m key stops the glyph from the dashboard; the repaint rate still
+// follows the variables alone, so m holding the glyph does not restart a
+// stilled frame. Half a minute is far below the rate at which the eye reads
+// a screen as moving, and a run that prints nothing for that long has nothing
+// new to show anyway.
 const motionTickEvery = 30 * time.Second
 
 // redrawEvery is the gap between unsolicited redraws. The accommodation is

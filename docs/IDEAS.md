@@ -83,7 +83,7 @@ with its own file. The parts that do not fit are the interesting ones:
   take.
 - **Traceability is already there.** The run journal records which agent,
   which model, which commit, and what changed, and each launch carries the
-  SHA-256 of the exact prompt text it ran under (`prompt_sha256` on
+  SHA-256 of the exact prompt body it ran from (`prompt_sha256` on
   `review_start`/`review_end`), so a bundled or project prompt can be cited
   by content even after its file moves on.
 

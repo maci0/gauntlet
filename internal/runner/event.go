@@ -70,10 +70,12 @@ type Event struct {
 	// are what a journal sorts by to put a replay back in the same order.
 	Lane int `json:"lane,omitempty"`
 
-	// PromptSHA is the SHA-256, hex-encoded, of the review prompt text this
-	// launch was composed from. It sits on review_start and review_end: the
-	// journal then answers "which words produced this output" without the
-	// prompt file still existing or matching what ran.
+	// PromptSHA is the SHA-256, hex-encoded, of the review body this launch
+	// ran from, before Compose wraps it in rules and a suffix. It sits on
+	// review_start and review_end: the journal then answers which prompt
+	// body produced this output without the file still existing or matching
+	// what ran. Empty when no body was fingerprinted: an unknown name, an
+	// unreadable prompt, or a review taken from the queue after a cancel.
 	PromptSHA string `json:"prompt_sha256,omitempty"`
 
 	// Attempt is which try this is, from 1. Above 1 it says a retry is under
