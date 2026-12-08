@@ -539,3 +539,72 @@ func TestBackupRecipeFindsTheLegacyRoot(t *testing.T) {
 		t.Errorf("the archive does not hold the legacy journal:\n%s", listed)
 	}
 }
+
+// bsdSyncDir returns a directory holding a sync stub with BSD semantics:
+// every operand form is a usage error, a bare invocation succeeds.
+func bsdSyncDir(t *testing.T, bare string) string {
+	t.Helper()
+	cut := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cut, "sync"), []byte("#!/bin/sh\n"+
+		"if [ $# -ne 0 ]; then echo 'usage: sync' >&2; exit 1; fi\n"+
+		"printf 'bare\\n' >>'"+bare+"'\n"+
+		"exit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return cut
+}
+
+// TestBackupRecipeRecordsOnBSDSync pins the probe's BSD branch. The GNU
+// operand forms the recipe used to call directly are usage errors there,
+// on a claimed platform.
+func TestBackupRecipeRecordsOnBSDSync(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	makeJournal(t, state, filepath.Join("runs", "2026-08-25", "20260825T131500Z-a91f.jsonl"))
+	archive := filepath.Join(dir, "gauntlet-state.tgz")
+	cut := bsdSyncDir(t, filepath.Join(dir, "bare-syncs"))
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", backupRecipeFor(t, state, archive))
+	cmd.Env = append(without(os.Environ(), "PATH="),
+		"GAUNTLET_HOME="+state, "PATH="+cut+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the recipe failed on a host whose sync takes no operands: %v\n%s", err, out)
+	}
+	asked, err := os.ReadFile(filepath.Join(dir, "bare-syncs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(asked), "bare\n"); n != 2 {
+		t.Errorf("the recipe recorded %d bare syncs, want 2 (bytes before the rename, directory after)", n)
+	}
+	if _, err := os.Stat(archive); err != nil {
+		t.Fatalf("the recipe wrote no archive on a BSD-sync host: %v", err)
+	}
+}
+
+// TestBundleRecipeRecordsOnBSDSync pins the same probe in the bundle recipe.
+func TestBundleRecipeRecordsOnBSDSync(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is required")
+	}
+	dir := t.TempDir()
+	repo, _ := gitRepo(t, "package main\n")
+	bundle := filepath.Join(dir, "repo.bundle")
+	cut := bsdSyncDir(t, filepath.Join(dir, "bare-syncs"))
+	cmd := exec.CommandContext(t.Context(), "sh", "-c",
+		bundleRecipeFor(t, repo, bundle, filepath.Join(dir, "restored-bsd")))
+	cmd.Env = append(without(os.Environ(), "PATH="),
+		"PATH="+cut+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the recipe failed on a host whose sync takes no operands: %v\n%s", err, out)
+	}
+	asked, err := os.ReadFile(filepath.Join(dir, "bare-syncs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(asked), "bare\n"); n != 2 {
+		t.Errorf("the recipe recorded %d bare syncs, want 2 (bytes before the rename, directory after)", n)
+	}
+}
