@@ -68,6 +68,7 @@ Review the following:
 - `utils`/`helpers`/`common` dumping-ground modules that grow a function per change with no cohesion
 
 9. Prose slop in docs and messages
+(doc-review owns the wording tells of generated prose: staging, inflation, AI vocabulary, rhythm. Here own padding, theater, and filler messages.)
 - README/doc sections that pad with generic filler ("This project leverages modern best practices")
 - Docs narrating the code line-by-line instead of stating intent and the why
 - Repetitive boilerplate headers on every file that convey nothing

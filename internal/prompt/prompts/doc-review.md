@@ -51,6 +51,7 @@ Review the following:
 
 7. Clarity and readability
 - Unclear or vague language
+- A page mixing kinds of documentation (tutorial, how-to steps, reference, explanation) so a reader looking for one wades through the others: split it or move the parts where their kind already lives
 - Overly long paragraphs where structure would help
 - Missing examples where examples would clarify behavior
 - Documentation that assumes too much internal knowledge
@@ -86,6 +87,19 @@ Applies to every Markdown file and code comment, not only recent changes. Rewrit
 - Leave machine-readable directives (frontmatter, build tags, `//go:` lines, markers a test or tool reads) and functional code unchanged.
 - Do not introduce assumptions, change described behavior, weaken a requirement, or drop actionable information. A sentence that cannot be shortened without one of those stays as it is.
 (slop-review owns deleting comments that only restate code; here own condensing wording that carries meaning.)
+
+12. Machine-written prose
+Rewrite the tells of generated prose in docs and comments, stating each point directly. Act on several tells together, not one weak one, and leave a phrase alone inside a quotation, a title, a proper name, or text that discusses the phrase:
+- Staging instead of stating: "not X but Y" contrasts that only add weight, one-line closers that repeat the paragraph, sayings that sound deep, run-ups before the point, generic conclusions, arguing with an objection nobody raised.
+- Rhythm by rule: forced triads, repeated sentence openings, stacked qualifiers or more than one hedge, dashes (em, en, or a hyphen used as one) as the default connector, a colon used mid-sentence as a connector.
+- Inflation: overused AI words (additionally, crucial, delve, enhance, foster, key, landscape, leverage, pivotal, robust and seamless used figuratively, showcase, testament, underscore, utilize, vibrant), significance claims a fact does not need, sales language, vague attribution ("experts say"), "serves as" or "boasts" for is or has, trailing -ing phrases that add no fact ("ensuring", "highlighting").
+- Vague abstraction: metaphor nouns where a concrete word exists (surface, substrate, harness, primitive, paradigm, north star), figurative verbs and personified code, "from X to Y" with no real scale, feelings instead of the mechanism or the number, a sentence that could appear unchanged in another project's docs.
+- Formatting by rule: bold on every term, bold labels that restate their line, Title Case headings where the document uses sentence case, decorative emoji, curly quotes.
+- Leftovers: chatbot phrases, knowledge-limit disclaimers, praise openers, a heading repeated as the first sentence, writing about the document instead of its subject, re-explaining what the reader already has.
+- Plain mechanics: one name per thing, active voice with a named actor, whole sentences with their articles, one idea per sentence, "to" for "in order to", the plain verb for "utilize" or "leverage".
+- Reader-facing docs: present tense and second person for instructions; no "please", "simply", "just", or "easy" (a step that is not simple then reads as the reader's fault); numbered lists for ordered steps; link text that names its target, never "click here" or "here"; code font for identifiers, paths, flags, and commands; dates that cannot be misread (2026-03-04, not 03/04); e.g. and i.e. spelled out as "for example" and "that is".
+- Mechanical slips: a word repeated across a line break or in a row ("the the"), cliches, and sentences opening with "So," or an empty "There is" or "It is".
+None of this overrides section 11: a rewrite keeps every fact, name, number, and constraint.
 
 Instructions:
 - Fix order: documentation that contradicts the code (actively misleads) > outdated references to removed features or APIs > missing documentation on public APIs with non-obvious behavior > consistency issues that make two docs disagree.

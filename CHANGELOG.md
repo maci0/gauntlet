@@ -37,6 +37,15 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Changed
 
+- `doc-review` also rewrites the tells of generated prose in docs and
+  comments: staging contrasts and one-line closers, forced triads, dashes as
+  connectors, AI vocabulary, inflated significance, metaphor nouns, decorative
+  formatting, and chatbot leftovers, plus reader-facing style (present tense,
+  no "simply" or "just", descriptive link text, unambiguous dates) and
+  mechanical slips like a doubled word. It flags a page that mixes tutorial,
+  how-to, reference, and explanation. It acts on several tells together and
+  keeps every fact. `slop-review` keeps padding, README theater, and filler
+  messages.
 - The project site's body now leads with the Avenir Next stack the README is set in rather than the system-ui default, its feature list hangs from a left rule in the mark's hue instead of equal cards, and the README's license and platform badges are gone: the two badges left state CI and release state the text does not already state.
 
 ## 1.55.2
