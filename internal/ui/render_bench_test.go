@@ -76,9 +76,13 @@ func mNow() time.Time {
 
 // BenchmarkView measures one frame of the dashboard at the size a real
 // terminal gives it, which is where the render path runs ten times a second
-// for the life of a run. The first frame rebuilds the grid order and the
-// filtered feed; timing from the second keeps one iteration's cost from
-// depending on how many the timer asks for.
+// for the life of a run. Each iteration is the frame a busy run draws: new
+// agent output has marked the feed dirty and a newly scheduled review the
+// grid order, so both rebuilds run inside the timed frame. Timing the
+// frame after the probe instead would time cache hits: the probe's frame
+// filled both caches, and a rebuild that grew slower — the sort, the
+// filter scan — would never be timed again, passing as no regression on
+// the path a busy frame pays for every time.
 //
 // The seeded state also sets the parts of a frame whose rebuild is gated on
 // a dirty flag: a run whose grid order stops being rebuilt, or whose feed
@@ -105,6 +109,8 @@ func BenchmarkView(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
+		m.orderDirty = true
+		m.feedDirty = true
 		if got := m.View(); got == "" {
 			b.Fatal("empty frame")
 		}

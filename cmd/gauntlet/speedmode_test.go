@@ -70,6 +70,14 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	if !strings.Contains(bench, "internal/journal") {
 		t.Fatalf("make bench ignored PKG:\n%s", bench)
 	}
+	// A one-iteration bench reports one noisy sample of process-start
+	// overhead as ns/op: no warm-up, no calibration, nothing a slower
+	// build can be told apart by. The testing package's calibrated count
+	// is the unit; pinning -benchtime=1x would silently restore verdicts
+	// that pass and fail build noise run to run.
+	if strings.Contains(bench, "-benchtime=1x") {
+		t.Fatalf("make bench forces one timed iteration, so its figures carry no verdict:\n%s", bench)
+	}
 	// A mistyped RUN pattern selects no benchmark and go test still passes;
 	// bench must refuse it the way the test targets refuse a mistyped -run,
 	// or a typo reads as a green benchmark run that timed nothing. The same

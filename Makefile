@@ -351,8 +351,10 @@ test-fast: ## run one package's tests without the race detector: make test-fast 
 # detector, no coverage, the Makefile's tags and environment, and the one
 # package named. `go test -bench` already compiles optimized; adding
 # -race would instrument the code being timed and report the detector's
-# cost as the program's. The named list in the guard test
-# (TestMakefileSpeedFiguresRunInShippedMode) is the only sanctioned
+# cost as the program's. No -benchtime override: the testing package's
+# calibrated iteration count is the unit, and one timed iteration reports
+# process-start noise as the program's speed. The named list in the guard
+# test (TestMakefileSpeedFiguresRunInShippedMode) is the only sanctioned
 # exception set: test, test-pkg, cover, bench-local, and the shipped build.
 .PHONY: bench
 bench: | toolchain-min
@@ -360,7 +362,7 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 	$(call NEEDS_PKG,bench)
 	@pat='$(if $(RUN),$(RUN),.)'; \
 	log="$(TMPDIR)/bench.$$$$.log"; \
-	{ CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench="$$pat" -benchtime=1x -count=1 $(PKG) 2>&1; \
+	{ CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench="$$pat" -count=1 $(PKG) 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
 	case "$$rc" in \
