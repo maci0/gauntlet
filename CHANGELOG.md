@@ -29,6 +29,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 ### Security
 
 - Stacked PR lookup no longer accepts a matching head and base when GitHub reports no head repository owner. A stranger's deleted fork has the same owner-less shape as the run's own deleted fork, so accepting it could attribute that PR to the run and skip creating the real one. Owner-less candidates are now ignored; candidates with a matching owner are unchanged.
+- A reviewed repository's `remote.<name>.uploadpack` / `receivepack` and any driver in `.git/config.worktree` (worktree scope) no longer run during remote operations: the pack programs are pinned to git's defaults behind the fetch, ls-remote, pull, and push verbs, and worktree-scope config is blanked and watched like local config. A remote that relied on a repository-local pack program now uses the default instead.
 
 ### Fixed
 
@@ -41,12 +42,15 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The site deploy config's `$schema` reference now names the pinned wrangler version instead of unpkg's unversioned `latest` resolution, so the editor schema and the deploy tool cannot drift apart.
 - A `--log` file is now synced before it closes, so a power cut between the last line and the close no longer loses the tail the file was kept for. The state-tree and repository-bundle backup recipes print a `gauntlet backup complete` / `gauntlet bundle complete` line with the archive size after the rename is durable, and an empty state tree names itself on stderr instead of exiting silently, so a scheduled job's missing line or unchanged size is an alertable failed backup rather than a success.
 - The dashboard's narrowed feed now keeps `OVER BUDGET` and `LOST OUTPUT` runner lines as signal beside `TIMEOUT` and `FAILED`, instead of dropping two failure verdicts the classifier had no prefix for.
+- A definitions file whose names clash only by case (`"Alpha"` and `"alpha"` in one `agents.json`, or a name an earlier load already installed) is now refused before any of its definitions reach the registry, instead of installing the earlier names and failing on the later one.
+- A generated commit subject now types an extensionless `LICENSE`, `README`, or `COPYING` change as a doc. The path is folded to lowercase before the classification tables are read, but the doc names in the table were uppercase, so the three names with no `.md` suffix to save them never matched and were typed as a chore.
+- `--dirs` deduplicates one tree named in NFC and NFD spellings. Symlink resolution preserves the spelling it was handed, so the same tree from a macOS checkout and a shell resolved to two strings and ran twice; the dedup now also compares file identity, which merges the spellings exactly when the filesystem does.
+- Journal history matches a directory across NFC and NFD spellings. A tree journaled under its decomposed name and asked about in composed form resolved to a byte-different string and read as a tree with no history; both sides are now composed before comparing, the rule the handoff key already used.
 
 ## 1.56.0
 
 ### Security
 
-- A reviewed repository's `remote.<name>.uploadpack` / `receivepack` and any driver in `.git/config.worktree` (worktree scope) no longer run during remote operations: the pack programs are pinned to git's defaults behind the fetch, ls-remote, pull, and push verbs, and worktree-scope config is blanked and watched like local config. A remote that relied on a repository-local pack program now uses the default instead.
 - A relative `OPENCODE_CONFIG_DIR` is now ignored like the XDG bases, instead of creating a writable config directory inside the reviewed tree; absolute values and the `XDG_CONFIG_HOME`/`~/.config` defaults are unchanged.
 - Custom agent names refuse `<`, `>`, `[`, and `]`, which could close a prompt
   fence wherever the name is printed. A custom agent named with one of them
@@ -55,11 +59,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 ### Fixed
 
 - `gauntlet runs --restore` now converges on re-run: restoring a run already back in the listing succeeds without moving anything instead of exiting 2, so a scripted retry after a lost response ends where one call ends; a run held in both the listing and the quarantine still exits 2 (`conflict`), and the `runs` command is now declared idempotent.
-- A definitions file whose names clash only by case (`"Alpha"` and `"alpha"` in one `agents.json`, or a name an earlier load already installed) is now refused before any of its definitions reach the registry, instead of installing the earlier names and failing on the later one.
 - Under `--yolo`, a push that reached the remote but whose response was lost is no longer recovered as a rejection: the push step asks the remote whether its tip is already HEAD and stops there, instead of rebasing commits the remote holds, amending HEAD in the trailer strip, and failing the retry non-fast-forward over work that already published.
-- A generated commit subject now types an extensionless `LICENSE`, `README`, or `COPYING` change as a doc. The path is folded to lowercase before the classification tables are read, but the doc names in the table were uppercase, so the three names with no `.md` suffix to save them never matched and were typed as a chore.
-- `--dirs` deduplicates one tree named in NFC and NFD spellings. Symlink resolution preserves the spelling it was handed, so the same tree from a macOS checkout and a shell resolved to two strings and ran twice; the dedup now also compares file identity, which merges the spellings exactly when the filesystem does.
-- Journal history matches a directory across NFC and NFD spellings. A tree journaled under its decomposed name and asked about in composed form resolved to a byte-different string and read as a tree with no history; both sides are now composed before comparing, the rule the handoff key already used.
 - The documented repository-bundle restore now brings back a parked `--jobs-target` landing: while the target branch stayed checked out, landed commits sat only on `refs/gauntlet/jobs-target/<branch>`, which the bundle held but a clone dropped, so a restore returned that branch to its pre-run tip with the landed work nowhere; the recipe fetches that namespace back and the bundle drill checks its tip and content.
 - Linux release binaries link `-buildmode=exe`, fully static, rather than naming the glibc loader (`/lib64/ld-linux-x86-64.so.2`, `/lib/ld-linux-aarch64.so.1`) as their PT_INTERP, so they exec on musl hosts as well as glibc ones, instead of failing there with "No such file or directory"; `docs/DESIGN.md` and the `Makefile` say so, and a musl user building from source gets the same static link from `make build`. `scripts/shots.sh` refuses with a bash message when run under `sh`, and `make doctor` checks `bash` beside the screenshot script's other prerequisites.
 - An index row written before the timeouts count was its own field is no longer read as carrying the split when an argument or a path in it names the field: the folded marker now comes from the row's own keys, so a deadline a folded row counted inside failed is not reported again as a known zero.
