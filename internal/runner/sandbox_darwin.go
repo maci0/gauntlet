@@ -20,7 +20,8 @@ func confinedCommand(cmd *exec.Cmd, roots []string, path string) (*exec.Cmd, err
 	if err != nil {
 		return nil, err
 	}
-	// An absolute path cannot be shadowed by the repo.
+	// path is the agent binary made absolute by sandboxCommand, so the
+	// repo cannot shadow it with a relative name.
 	args := append([]string{"-p", profile, path}, cmd.Args[1:]...)
 	child := exec.Command(seatbeltLauncher, args...)
 	child.Dir, child.Env, child.Stdin, child.SysProcAttr = cmd.Dir, cmd.Env, cmd.Stdin, cmd.SysProcAttr

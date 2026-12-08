@@ -118,9 +118,10 @@ func BenchmarkView(b *testing.B) {
 }
 
 // BenchmarkChart isolates the braille panel the activity strip is drawn
-// with: one chart at its full width (the lane history ring's width; the
-// per-lane sparklines draw at a narrower width statW grants them and one
-// row) and eight rows, the activity panel's tallest height.
+// with: one chart at the lane history ring's width (120 columns; the
+// activity strip draws at the pane's inner width and the per-lane
+// sparklines at the narrower width statW grants them, one row each) and
+// eight rows, the activity panel's tallest height.
 //
 // Every column carries a sample, as one does on a run with any history behind
 // it. A series shorter than the width is zero padded on the left, and a
