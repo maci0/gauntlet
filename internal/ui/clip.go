@@ -1,9 +1,12 @@
 // Copyright (C) 2026 Marcel W. Wysocki
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Cutting styled text to a column budget. theme.go holds the palette; this
-// holds the measurement and the cuts, because a frame that does not fit its
-// pane is a geometry problem and not a color one.
+// Cutting styled text to a column budget. theme.go holds the dashboard
+// palette (Catppuccin pairs and agent hues); this file holds the styled
+// measurement (lipgloss.Width) and cuts, because a frame that does not fit
+// its pane is a geometry problem and not a color one. Unstyled cell cutting
+// is trim in view.go, which measures with uniseg.StringWidth and needs no
+// escape handling.
 
 package ui
 

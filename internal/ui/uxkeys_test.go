@@ -77,8 +77,8 @@ func TestPickNarrowTypingArrowsMoveNothing(t *testing.T) {
 }
 
 // Below the full frame size the fallback draws no feed, so pause, scroll and
-// filter have nothing on screen to act on. There they answer nothing;
-// pressing f used to narrow an invisible feed, surfacing only on a resize.
+// filter have nothing on screen to act on. There they answer nothing, so f
+// cannot narrow an invisible feed that would surface only on a resize.
 func TestFallbackSizeFeedKeysAnswerNothing(t *testing.T) {
 	m := newModel(demoConfig())
 	m.w, m.h, m.ready = 40, 10, true

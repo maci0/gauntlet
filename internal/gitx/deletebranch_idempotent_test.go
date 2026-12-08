@@ -10,10 +10,10 @@ import (
 )
 
 // Deleting a branch twice converges: the second call finds the state the
-// first produced (no such branch) and succeeds, matching RenameBranchTwice.
-// A retry or a re-read at every DeleteBranch call site (lane advance,
-// stack discard, sweep) must not report a stranded branch over work
-// already done, while a branch git refuses to delete for another reason
+// first produced (no such branch) and succeeds, matching
+// TestRenameBranchTwiceConverges. A retry at a DeleteBranch call site (lane
+// advance, stack discard, sweep) must not report a stranded branch over
+// work already done, while a branch git refuses to delete for another reason
 // (checked out in a worktree) still reports.
 func TestDeleteBranchTwiceConverges(t *testing.T) {
 	r := newRepo(t)

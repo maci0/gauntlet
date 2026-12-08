@@ -26,11 +26,10 @@ func safePaths(paths []string) []string {
 	return out
 }
 
-// safePathList is humanize.ListOf(safePaths(paths), limit, len(paths)) for the common case,
-// without the pass it no longer needs: a tree with thousands of untracked
-// files would otherwise sanitize every one of them to render the first three.
-// Only the names that reach the message are cleaned; the count is taken from
-// the untouched length.
+// safePathList lists at most limit paths (cleaned) and counts the rest from
+// len(paths). It prints what humanize.ListOf on fully cleaned paths would,
+// without sanitizing all of them: a tree with thousands of untracked files
+// would otherwise sanitize every one to render the first three.
 func safePathList(paths []string, limit int) string {
 	limit = max(limit, 1)
 	shown := paths[:min(len(paths), limit)]

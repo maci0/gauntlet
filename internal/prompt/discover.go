@@ -369,13 +369,13 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 // compare is the common case and costs nothing. The rest exists for
 // case-insensitive volumes (the macOS default), where one directory has as many
 // spellings as it has cases and no string form of its path can tell. A fold
-// mismatch needs no stat: two spellings of one path on a
-// case-insensitive volume always fold equal, so a name that does not is a
-// different directory. The fold is NFC, lowercase, NFC again, as
-// evidence.foldKey does, and not EqualFold on the NFC forms: EqualFold's
-// orbit misses the pair lowercasing composes ("T" plus a combining
-// diaeresis versus the composed lowercase "ẗ"), so the stat would never run
-// for that spelling of one directory and the prompt-dir exclusion would miss.
+// mismatch needs no stat: two spellings of one path on a case-insensitive
+// volume always fold equal under foldPath's NFC-lowercase-NFC fold (the same
+// fold evidence.foldKey uses), so a name that does not fold equal is a
+// different directory. EqualFold on the NFC forms would miss the pair
+// lowercasing composes ("T" plus a combining diaeresis versus the composed
+// lowercase "ẗ"), so the stat would never run for that spelling of one
+// directory and the prompt-dir exclusion would miss.
 func sameDir(path, resolved string) bool {
 	if path == resolved {
 		return true
@@ -414,9 +414,11 @@ func skipProjectRel(rel string) bool {
 // sameContent reports whether a project file matches the review it shadows.
 //
 // The size check settles most pairs without reading anything, and what is
-// read is capped at one body plus a sentinel byte. Both files come from the
-// reviewed tree; discovery only runs here to decide whether a warning is
-// worth printing, and must not buffer an arbitrary file to decide that.
+// read is capped at one body plus a sentinel byte (readBounded(path, size+1)
+// refuses a file holding that many bytes). The bundled body comes from the
+// binary (or --prompt-dir); the project file comes from the reviewed tree,
+// and discovery must not buffer an arbitrary file there to decide whether a
+// warning is worth printing.
 func sameContent(prev Review, path string) bool {
 	want, err := prev.Body()
 	if err != nil {

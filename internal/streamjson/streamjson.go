@@ -39,9 +39,12 @@ type Event struct {
 	FragmentThinking bool
 	// Usage is any token counters found on the line. A counter the line did
 	// not carry stays at zero, which is also what a zero counter reports:
-	// "none found" and "found, and it was nothing" are the same answer here,
-	// and the caller treats both as unknown. Counters of zero or less are
-	// never recorded (see asInt), so zero here means absent.
+	// "none found" and "found, and it was nothing" are the same answer here.
+	// The caller also treats zero as unknown (runner's pick maps it onto
+	// agent.Usage's -1), though that is not the whole story: a line carrying
+	// only a thinking counter still reports output zero, and merging such a
+	// line field-wise with maxUsage keeps the earlier output while taking the
+	// thinking.
 	Usage Usage
 }
 

@@ -430,7 +430,7 @@ func TestRunsListsNAWhenEndPrecedesStart(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	start := time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC)
 	// An old index row with no elapsed_s, and a wall clock that stepped
-	// backward: End.Sub(Start) is negative and used to render as 0s.
+	// backward: End.Sub(Start) is negative, so DURATION prints n/a.
 	seedClosedRun(t, journal.Summary{
 		Start: start, End: start.Add(-time.Hour),
 		Dirs: []string{"/tmp/proj"},
@@ -740,8 +740,8 @@ func TestRunsRestoresAPrunedRun(t *testing.T) {
 
 // An index that has been pruned to nothing is exactly the case where the
 // quarantine is the only place the history is, so the recoverable runs are
-// named even with no rows to list. The note and the journal path used to be
-// below the table's early return and went unread with it.
+// named even with no rows to list: the note and journal path print past the
+// table's early return.
 func TestRunsNamesRecoverableRunsWithAnEmptyListing(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GAUNTLET_HOME", home)
@@ -1131,9 +1131,9 @@ func TestRunsJSONCountsARestoredTreeWithoutItsIndex(t *testing.T) {
 		t.Errorf("history reports %d agent definitions on a tree with no agents.json, want 0:\n%s", h.Agents, got)
 	}
 
-	// A page past the end never lists a row, and it used to skip the rebuild
-	// with it, so this same tree reported a disagreement the first page had
-	// already repaired. Put the index back to missing and ask for that page.
+	// A page past the end never lists a row, but the rebuild still runs:
+	// Recent reconstructs missing rows from the journals regardless of the
+	// --offset page. Put the index back to missing and ask for that page.
 	if err := os.Remove(filepath.Join(home, "index.jsonl")); err != nil {
 		t.Fatal(err)
 	}
@@ -1263,7 +1263,7 @@ func TestRunsJSONFailsOnACutJournal(t *testing.T) {
 }
 
 // --json is an alias of --output json on every command, including a bare
-// gauntlet. It used to be refused outside `gauntlet runs`.
+// gauntlet (wantsJSON in flags.go).
 func TestJSONSelectsOutputOnEveryCommand(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	for _, argv := range [][]string{{"doctor", "--json"}, {"--json"}, {"version", "-o", "json"}} {

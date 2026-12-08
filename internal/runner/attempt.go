@@ -23,11 +23,15 @@ import (
 )
 
 // outputRateLimit bounds how many lines one normalizer admits per second.
-// Above this, output is summarized instead of echoed: no dashboard and no log
-// file is improved by 10k lines/s of narration. Each of an agent's two output
-// streams carries its own normalizer, so the ceiling is per stream, and the
-// reasoning lines of a machine-readable event are emitted around it rather
-// than through it.
+// Above this, output is summarized instead of echoed (the normalizer drops
+// the excess and Flush reports the count): no dashboard and no log file is
+// improved by 10k lines/s of narration. Each of an agent's two output
+// streams carries its own normalizer, so the ceiling is per stream. Reasoning
+// lines of a machine-readable event bypass the normalizer entirely (see
+// emitStream in exec.go), with no rate limit and no duplicate collapse;
+// visible lines of such an event still go through the normalizer. Text-mode
+// stdout and stderr each get a normalizer too, and the ACP progress reporter
+// gets one whose lines are re-tagged as tool calls.
 const outputRateLimit = 200
 
 // runLaneReview runs one review in a persistent lane worktree, commits the
@@ -744,11 +748,11 @@ func (r *Runner) backoff(review string, attempt int) time.Duration {
 // sanitization removes terminal controls but does not conceal credentials.
 // The same redaction protects subjects, file notes, and child-process errors.
 // EvOutput feeds the terminal, dashboard scrollback, and optional --log file;
-// the run journal excludes output events. Redaction covers known credential
-// assignments, flags, Authorization headers, and fixed token prefixes.
-// An unlabelled value or an unknown token shape can still be displayed.
-// It is not a source-code or confidentiality filter: quoted repository
-// content and values the redactor cannot recognize remain visible.
+// the run journal excludes output events (Droppable). Redaction covers known
+// credential assignments, flags, Authorization headers, fixed token prefixes,
+// and URL userinfo. An unlabelled value or an unknown token shape can still
+// be displayed. It is not a source-code or confidentiality filter: quoted
+// repository content and values the redactor cannot recognize remain visible.
 func (r *Runner) outputSink(review, agentLabel string) func(normalize.Line) {
 	if r.cfg.Quiet {
 		return nil

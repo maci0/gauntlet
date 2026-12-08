@@ -122,11 +122,11 @@ func findRun(runID string) (string, error) {
 // Generated ids embed the UTC date they were filed under, so that shard is
 // tried first: listing every day directory and probing each one would make
 // `gauntlet show` and History cost the age of the install, not the one file
-// they want. Ids that were not generated that way (tests, a hand-named file)
-// still scan, newest shard first, which is also the fallback when the dated
-// path is missing (a tree that was rearranged). A journal sitting directly
-// under runs/, which is where a restore puts one whose id names no shard, is
-// found on that same direct path.
+// they want. The direct under-runs/ path is tried next (where a restore puts
+// a journal whose id names no shard), then a scan of every shard, newest
+// first: that scan is the fallback for ids not generated that way (tests, a
+// hand-named file) and for a dated path that is missing because the tree was
+// rearranged.
 //
 // The id is validated first: `gauntlet show` hands it over straight from the
 // command line, and an unvalidated join would let "../" climb out of the runs
@@ -173,6 +173,11 @@ func locateRun(runID string) (string, bool, error) {
 // YYYY-MM-DD from the leading YYYYMMDDTHHMMSSZ of a generated id. Anything
 // else (a custom name, a truncated stamp, an invalid calendar date or leap day)
 // returns "" so locateRun scans.
+//
+// The shard is stamped out of the digits splitRunID already validated, so a
+// listing pays one hand check per journal here instead of a time.Parse and a
+// Format per journal. journalPreference still calls this per entry on every
+// walk; the key precompute in sortNewestFirst does not cover it.
 func shardFromRunID(id string) string {
 	if _, _, ok := splitRunID(id); !ok {
 		return ""

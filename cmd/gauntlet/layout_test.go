@@ -50,17 +50,19 @@ var allowedInternalImports = map[string][]string{
 // documented direction, when a new internal package appears undeclared, when
 // a declared package is gone, or when the map permits an edge nothing takes.
 // report importing agent is test-only: its tests build a result's agent spec.
-// No non-test file in internal/report names a spec, so the edge does not
-// widen report's production surface; the results it prints carry an agent
-// value, but report formats it through runner's types.
+// No non-test file in internal/report imports agent (summary.go's agentTime
+// is an unrelated field), so the edge does not widen report's production
+// surface; the results it prints carry an agent value, but report formats
+// it through runner's types.
 // report importing runner is the plain reporter reading the same event types
 // the dashboard does, and the summary reading result types; it is the
 // counterpart of ui importing runner, one screen and one log. report importing
 // prompt is the --list rows naming reviews and sets, and importing fuzzy is
 // the collation the summary orders its merged per-agent rows and failure list
-// by. Nothing else in internal/ renders for a reader, so the palette, the
-// terminal-cell measurement, and the color decision have one owner rather than
-// being spelled per file in the composition root.
+// by. Nothing else in internal/ renders for a reader: report owns the plain
+// reporter's palette and color decision, while ui owns the dashboard's
+// Catppuccin theme and styled cell measurement, rather than the composition
+// root spelling either per file.
 // ui importing runner is the dashboard reading event types; the picker takes
 // FastSuggest on PickConfig so it does not need that edge for itself. ui
 // importing envx is the motion-off variables read by the one boolean reader,
