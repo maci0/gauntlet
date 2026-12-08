@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -233,5 +234,29 @@ func TestEffectiveSeedPrefersTheFlagThenThePredecessor(t *testing.T) {
 	}
 	if got := effectiveSeed(0, 0, now); got != uint64(now().UnixNano()) {
 		t.Errorf("a fresh run derives its seed from the clock, got %d", got)
+	}
+}
+
+// A finish request ends the run on the binary it has, even with a reload
+// queued: before this, `s` after a reload was detected was lost, and the
+// successor ran the remaining loops as if it was never pressed.
+func TestPendingReloadYieldsToFinishAndRerun(t *testing.T) {
+	var queued atomic.Pointer[string]
+	if got := pendingReload(&queued, false, false); got != "" {
+		t.Fatalf("no binary queued, got %q", got)
+	}
+	bin := "/opt/gauntlet"
+	queued.Store(&bin)
+	for _, tc := range []struct {
+		rerun, finishing bool
+		want             string
+	}{
+		{false, false, bin},
+		{false, true, ""},
+		{true, false, ""},
+	} {
+		if got := pendingReload(&queued, tc.rerun, tc.finishing); got != tc.want {
+			t.Errorf("rerun=%v finishing=%v: got %q, want %q", tc.rerun, tc.finishing, got, tc.want)
+		}
 	}
 }

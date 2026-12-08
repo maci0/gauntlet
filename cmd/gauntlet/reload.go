@@ -168,6 +168,17 @@ func effectiveSeed(flagSeed, priorSeed uint64, now func() time.Time) uint64 {
 	return runner.SeedOrClock(priorSeed, now)
 }
 
+// pendingReload is the new binary to hand the run to once its runners return,
+// "" for none. A confirmed rerun is a new run with the same arguments, and a
+// finish request (`s`, Ctrl-C, SIGQUIT) asked this run to end, so neither is
+// carried forward into a successor, whichever came first.
+func pendingReload(path *atomic.Pointer[string], rerun, finishing bool) string {
+	if p := path.Load(); p != nil && !rerun && !finishing {
+		return *p
+	}
+	return ""
+}
+
 // startReloadWatch arms the hot-reload watcher. When the executable changes,
 // every runner is asked to stop at its next quiescent point; the exec happens
 // before anything final is printed, and the successor writes the one summary

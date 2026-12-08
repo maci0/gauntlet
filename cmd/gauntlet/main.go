@@ -865,16 +865,15 @@ func run(argv []string) (code int) {
 
 	// A pending reload takes over before anything final is printed: the
 	// successor continues this run, and it writes the one summary that covers
-	// all of it. A confirmed rerun is a new run with the same arguments, so
-	// the reload does not get to carry this one forward instead.
+	// all of it. pendingReload says when it does not.
 	reloadFailed := false
-	if path := reloadPath.Load(); !rerun.Load() && path != nil && *path != "" {
+	if path := pendingReload(reloadPath, rerun.Load(), graceful.asking()); path != "" {
 		jrnl.CloseQuiet()
 		// The run clock, not a second reading of the process's monotonic
 		// source: the handoff's elapsed has to be the same figure the
 		// checkpoint and the summary carry, or a replayed run records three
 		// slightly different elapsed times for one instant.
-		if code := doReload(*path, runID, origin, max(runClock().Sub(startedAt), 0), runs, prior,
+		if code := doReload(path, runID, origin, max(runClock().Sub(startedAt), 0), runs, prior,
 			opts.seed, argv, stdout); code >= 0 {
 			// The exec failed, or the handoff could not be saved and the
 			// reload was aborted: no successor is coming, so finish the run
