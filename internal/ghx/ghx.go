@@ -190,17 +190,17 @@ func (c Client) matchPull(out []byte, head, base string) (string, error) {
 // fork that happens to carry it, and stack branch names are derived from a
 // public base commit, so without this check anyone could open a PR from their
 // own fork under a name a run is about to use and have it taken for that run's
-// own layer. A candidate whose head repository is gone reports no owner and
-// stays eligible: the branch checks that follow are what reject it.
+// own layer. A candidate whose head repository is gone reports no owner, which
+// cannot prove ownership: a stranger's deleted fork has the same shape.
 func (c Client) ownsHead(p pull) bool {
 	owner := c.HeadOwner
 	if owner == "" {
 		owner, _, _ = strings.Cut(c.Repo, "/")
 	}
-	if owner == "" || p.HeadOwner.Login == "" {
+	if owner == "" {
 		return true
 	}
-	return strings.EqualFold(p.HeadOwner.Login, owner)
+	return p.HeadOwner.Login != "" && strings.EqualFold(p.HeadOwner.Login, owner)
 }
 
 // Create opens a pull request and returns its URL. Every value is an argv

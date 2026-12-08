@@ -176,7 +176,7 @@ printf '<%s>\n' "$@" >> "$GH_TEST_LOG"
 case "$1 $2" in
   "auth status") exit 0 ;;
   "repo view") echo '{"nameWithOwner":"owner/repo"}'; exit 0 ;;
-  "pr list") echo '[{"url":"https://github.com/owner/repo/pull/7","headRefName":"child","baseRefName":"base"}]'; exit 0 ;;
+  "pr list") echo '[{"url":"https://github.com/owner/repo/pull/7","headRefName":"child","baseRefName":"base","headRepositoryOwner":{"login":"owner"}}]'; exit 0 ;;
   "pr create") echo 'https://github.com/owner/repo/pull/8'; exit 0 ;;
 esac
 exit 2
@@ -313,12 +313,11 @@ exit 2
 		got != "https://github.com/owner/repo/pull/3" {
 		t.Fatalf("Find missed the run's own PR: %q, %v", got, err)
 	}
-	// A deleted head repository reports no owner; the branch checks that
-	// follow decide, so Find must not filter it out here.
+	// A deleted head repository reports no owner. It cannot be distinguished
+	// from a stranger's deleted fork, so it is not proof this run owns the PR.
 	t.Setenv("GH_TEST_HEAD_OWNER", "")
-	if got, err := c.Find(context.Background(), "child", "base"); err != nil ||
-		got != "https://github.com/owner/repo/pull/3" {
-		t.Fatalf("Find dropped an owner-less candidate: %q, %v", got, err)
+	if got, err := c.Find(context.Background(), "child", "base"); err != nil || got != "" {
+		t.Fatalf("Find adopted an owner-less candidate: %q, %v", got, err)
 	}
 }
 
@@ -499,7 +498,7 @@ func FuzzMatchPull(f *testing.F) {
 				owner, _ := jsonField(row, "headRepositoryOwner").(map[string]any)
 				login, _ := jsonField(owner, "login").(string)
 				if jsonString(row, "headRefName") == head && jsonString(row, "baseRefName") == base &&
-					(login == "" || strings.EqualFold(login, "o")) {
+					login != "" && strings.EqualFold(login, "o") {
 					eligible = true
 				}
 			}

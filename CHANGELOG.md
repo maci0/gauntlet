@@ -26,6 +26,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 - `gauntlet web [--port N] [--host IP] [--json]` serves the browser UI on loopback (`docs/WEB.md`): a Configure screen built on the picker's argv rules — a Reviews screen showing what each review does (summary, membership, exact prompt preview) with an easy on/off toggle per review and a file-signal suggest preview, agents with model/effort pins, run/safety/output options, and a live argv preview — plus dry-run and single-flight launch through the same flag parser and run path as the CLI. The bind is one concrete IP, never a wildcard or a name (default `127.0.0.1`; `--port` default `0` picks a free port); the printed URL carries a one-time token exchanged for an HttpOnly cookie, and every API route passes a Host-header fence before auth, so the surface that launches agents answering HTTP stays local. Startup opens the browser at the token URL by default; `--no-open`, like `--json`, suppresses it. The Live screen streams the run over SSE with Pause (holds new reviews while running ones finish), Resume, Finish gracefully, and a two-click Stop. Review search is semantic over a curated per-review vocabulary (try “ui appearance” or “batch performance”); groups start collapsed, and All on/off applies to every review, or to matches only while filtering. A Target branch selector shows the exact worktree-plus-command lines for reviewing another branch and blocks Launch while a non-current branch is targeted.
 
+### Security
+
+- Stacked PR lookup no longer accepts a matching head and base when GitHub reports no head repository owner. A stranger's deleted fork has the same owner-less shape as the run's own deleted fork, so accepting it could attribute that PR to the run and skip creating the real one. Owner-less candidates are now ignored; candidates with a matching owner are unchanged.
+
 ### Fixed
 
 - The web Live screen now keeps its SSE connection and polling active while idle and after a run finishes, so it notices runs launched from another browser instead of remaining on `NO RUN` or the previous result until reload.
