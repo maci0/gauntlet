@@ -37,6 +37,14 @@ import (
 // So the block is executed here, and the assertion is the shape a restored
 // repository has to have: the unlanded review on a local branch under
 // refs/heads/gauntlet/, with its commit reachable and its content intact.
+//
+// The same shape applies to a parked --jobs-target landing. While the launch
+// checkout still has the target branch checked out, MergePinned records the
+// landed tip only on refs/gauntlet/jobs-target/<branch> (gitx.JobsTargetRef);
+// refs/heads/<branch> still points at the pre-run tip. `--all` bundles that
+// ref, but `git clone` drops it and the fetch mappings are what put it back.
+// Without the mapping a restore verified the bundle, restored every branch,
+// and lost exactly the commits the parked ref alone held.
 
 // bundleRecipe extracts the ```sh block that takes the git bundle. The
 // section opens with this block, before the state-tree archive, so it is found
@@ -69,6 +77,21 @@ func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 	run("commit", "-qm", "perf: the review the merge did not carry")
 	head := strings.TrimSpace(run2(t, repo, "rev-parse", "HEAD"))
 	run("checkout", "-q", "main")
+	// A --jobs-target landing parked while main stayed checked out: the tip
+	// is on the side ref only, so a restore that drops that ref loses the
+	// landed commit while main still reads as restored.
+	parkedRef := gitx.JobsTargetRef("main")
+	run("checkout", "-qb", "landed-work")
+	if err := os.WriteFile(filepath.Join(repo, "landed.go"),
+		[]byte("package main\n\n// landed beside the checked-out branch\nfunc landed() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "-A")
+	run("commit", "-qm", "perf: landed beside the checked-out branch")
+	parkedHead := strings.TrimSpace(run2(t, repo, "rev-parse", "HEAD"))
+	run("update-ref", parkedRef, parkedHead)
+	run("checkout", "-q", "main")
+	run("branch", "-qD", "landed-work")
 	// The branch is a name and a commit; nothing on main carries the work, so a
 	// restore that loses the branch loses the review itself.
 	if strings.Contains(run2(t, repo, "cat-file", "-p", "main"), "reviewed") {
@@ -102,10 +125,14 @@ func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 		t.Fatalf("the documented bundle recipe failed: %v\n%s%s", err, out, recipe)
 	}
 
-	// The bundle has to hold the lane branch at all. Without this the failure
-	// below reads as a restore problem when it is a create problem.
+	// The bundle has to hold the lane branch and the parked jobs-target ref.
+	// Without this the failures below read as restore problems when they are
+	// create problems.
 	if out := run2(t, dir, "bundle", "list-heads", bundle); !strings.Contains(out, "refs/heads/"+branch) {
 		t.Fatalf("the bundle does not hold the unlanded review branch %s:\n%s", branch, out)
+	}
+	if out := run2(t, dir, "bundle", "list-heads", bundle); !strings.Contains(out, parkedRef) {
+		t.Fatalf("the bundle does not hold the parked jobs-target ref %s:\n%s", parkedRef, out)
 	}
 
 	// And the restored repository has to hold it where the runner looks for it:
@@ -128,6 +155,17 @@ func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 	if !strings.Contains(run2(t, restored, "cat-file", "-p", "refs/heads/"+branch+":review.go"),
 		"the review that did not land") {
 		t.Errorf("the restored review branch does not carry the review's content")
+	}
+	// And the parked landing has to come back on its side ref, at its tip,
+	// with its content: `git clone` alone drops refs outside refs/heads/, so
+	// only the fetch mapping restores it, and refs/heads/main alone would
+	// hide the loss behind a branch that looks restored.
+	if got := strings.TrimSpace(run2(t, restored, "rev-parse", parkedRef)); got != parkedHead {
+		t.Errorf("the restored repository has %s at %s, the parked landing was %s", parkedRef, got, parkedHead)
+	}
+	if !strings.Contains(run2(t, restored, "cat-file", "-p", parkedRef+":landed.go"),
+		"landed beside the checked-out branch") {
+		t.Errorf("the restored parked landing does not carry its content")
 	}
 }
 

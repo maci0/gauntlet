@@ -685,13 +685,18 @@ trap - EXIT HUP INT TERM
 git clone "$bundle" /path/to/restored-repo
 git -C /path/to/restored-repo fetch origin \
   'refs/heads/gauntlet/*:refs/heads/gauntlet/*' \
-  'refs/heads/review/*:refs/heads/review/*'
+  'refs/heads/review/*:refs/heads/review/*' \
+  'refs/gauntlet/jobs-target/*:refs/gauntlet/jobs-target/*'
 ```
 
-The bundle includes all refs (`--all`), including unmerged reviews. Cloning
-normally leaves those review branches under `refs/remotes/origin/`; the fetch
-restores them as local branches, where `gauntlet doctor` can find the
-`gauntlet/` namespace. The mappings are fast-forward-only and safe to repeat.
+The bundle includes all refs (`--all`), including unmerged reviews and parked
+`--jobs-target` landings. Cloning normally leaves those review branches under
+`refs/remotes/origin/`; the fetch restores them as local branches, where
+`gauntlet doctor` can find the `gauntlet/` namespace. It also restores each
+`refs/gauntlet/jobs-target/<branch>`: while the launch checkout still has the
+target branch checked out, landed commits sit only on that ref, so without it
+a restore returns the branch to its pre-run tip and the landed reviews exist
+nowhere. The mappings are fast-forward-only and safe to repeat.
 Use a new clone destination for each drill: cloning into a nonempty directory
 fails. The job builds into a temporary named after the bundle and this job's
 process id beside the destination, verifies that copy with
@@ -713,7 +718,7 @@ List branches that need preserving directly; `gauntlet doctor` also lists
 leftovers under `gauntlet/`:
 
 ```sh
-git -C /path/to/repo for-each-ref refs/heads/gauntlet refs/heads/review
+git -C /path/to/repo for-each-ref refs/heads/gauntlet refs/heads/review refs/gauntlet/jobs-target
 ```
 
 Stop running CLI processes before taking the copy so the archive cannot catch
