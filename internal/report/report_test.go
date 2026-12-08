@@ -215,6 +215,46 @@ func TestReporterSanitizesTheOutputPrefix(t *testing.T) {
 	}
 }
 
+// paint is how a headless run's output lines are told apart once color is
+// off: a diff removal, a diff header, and a reasoning line each carry their
+// own style even monochrome, and the palette is the only place that choice
+// lives. Pinning every branch means a swap (red for bold, green for dim)
+// fails here instead of silently recoloring a pasted patch.
+func TestReporterPaintsEveryLineKind(t *testing.T) {
+	r := &Reporter{Pal: Palette{On: true}}
+	cases := []struct {
+		kind normalize.Kind
+		text string
+		want string
+	}{
+		{normalize.DiffAdd, "+new", "\x1b[32m+new\x1b[0m"},
+		{normalize.DiffDel, "-old", "\x1b[31m-old\x1b[0m"},
+		{normalize.DiffMeta, "diff --git a/main.go b/main.go",
+			"\x1b[1mdiff --git a/main.go b/main.go\x1b[0m"},
+		{normalize.Thinking, "working through the parse",
+			"\x1b[2;3mworking through the parse\x1b[0m"},
+		{normalize.Error, "boom", "\x1b[31m!boom\x1b[0m"},
+		{normalize.Plain, "plain line", "plain line"},
+	}
+	for _, c := range cases {
+		if got := r.paint(c.kind, c.text); got != c.want {
+			t.Errorf("paint(%v, %q) = %q, want %q", c.kind, c.text, got, c.want)
+		}
+	}
+	// Color off: every kind renders as its bare text, except Error, whose
+	// mark must survive monochrome (see TestReporterMarksAgentErrorsWithoutColor).
+	plain := &Reporter{Pal: Palette{On: false}}
+	for _, c := range cases {
+		want := c.text
+		if c.kind == normalize.Error {
+			want = "!" + c.text
+		}
+		if got := plain.paint(c.kind, c.text); got != want {
+			t.Errorf("paint with color off (%v, %q) = %q, want %q", c.kind, c.text, got, want)
+		}
+	}
+}
+
 // TestSummaryAggregatesAcrossDirectories pins the end-of-run block scripts
 // parse: fixed sections, totals merged over directories, the token rate and
 // reasoning floor, and a failure list that says why each review failed.

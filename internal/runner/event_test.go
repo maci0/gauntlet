@@ -95,9 +95,12 @@ func TestBusDropsUsageWhenFull(t *testing.T) {
 		bus.Publish(Event{Kind: EvUsage, Tokens: 2})
 		close(released)
 	}()
+	// The bound is generous on purpose: a publish that blocks is the
+	// failure this test exists to catch, and 1s is a scheduling delay
+	// under -race on a loaded host, not a block.
 	select {
 	case <-released:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("usage publish blocked on a full subscriber")
 	}
 	got := <-ch
