@@ -360,9 +360,11 @@ func TestRestoreRejectsAPageOrAProjection(t *testing.T) {
 	errorEnvelope(t, errOut)
 }
 
-// A run id that names nothing is not_found, and a restore of a run already in
-// the listing is conflict: the kinds clispec reserves for those two states.
-// usage is what the parser rejects. The exit code is 2 for all three.
+// A run id that names nothing is not_found, and a restore of a run held in
+// both the listing and the quarantine is conflict: the kinds clispec
+// reserves for those two states. A run only in the listing is a restore
+// that already landed and succeeds. usage is what the parser rejects. The
+// exit code is 2 for all three error kinds.
 func TestMissingAndAlreadyListedRunsCarryReservedKinds(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	start := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
@@ -372,6 +374,20 @@ func TestMissingAndAlreadyListedRunsCarryReservedKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := j.Close(journal.Summary{Start: start, End: start}); err != nil {
+		t.Fatal(err)
+	}
+	// The same run quarantined beside its listing: which copy is current
+	// is not knowable, so restoring it stays conflict.
+	held := filepath.Join(journal.Home(), "pruned", "2026-08-25", listed+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(held), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(journal.Home(), "runs", "2026-08-25", listed+".jsonl")
+	body, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(held, body, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	absent := journal.NewRunID(start.Add(time.Hour))
@@ -855,7 +871,7 @@ func checkClispec(t *testing.T, raw []byte) {
 	}
 	assertCommand(t, seen["doctor"], "read_only", "data")
 	assertCommand(t, seen["update"], "idempotent", "data")
-	assertCommand(t, seen["runs"], "non_idempotent", "data")
+	assertCommand(t, seen["runs"], "idempotent", "data")
 	if seen["runs"]["cardinality"] != "unbounded" || seen["runs"]["fields_arg"] != "--fields" {
 		t.Errorf("runs cardinality %v fields %v", seen["runs"]["cardinality"], seen["runs"]["fields_arg"])
 	}

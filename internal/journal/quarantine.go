@@ -227,9 +227,10 @@ func listQuarantined() ([]namedJournal, error) {
 	return sortNewestFirst(out), nil
 }
 
-// The two ways a restore has nothing to do. Both are an argument the caller
-// got wrong rather than a failure of the machine: a restore that silently
-// did nothing is how a lost run stays lost.
+// The two ways a restore has nothing to move. ErrNotPruned is an argument
+// the caller got wrong: a restore that silently did nothing is how a lost
+// run stays lost. ErrAlreadyListed is the same run sitting in both trees at
+// once, which a restore must not resolve by guessing which copy is current.
 var (
 	ErrNotPruned     = errors.New("run is not in the quarantine")
 	ErrAlreadyListed = errors.New("run is already in the listing")
@@ -237,23 +238,25 @@ var (
 
 // Restore moves a quarantined journal back under runs/, where the next
 // listing rebuilds its index row from the journal itself. A run that is not
-// quarantined, or is already in the listing, is an error.
+// quarantined is an error.
+//
+// Restore converges: a second Restore of a run the first one already put
+// back succeeds without moving anything, so a retry after a lost response
+// (or a double-click scripted over the CLI) ends where one call ends. The
+// lookup is the same one Open follows rather than a stat of the derived
+// path, so a run whose journal sits in a shard its id does not name is still
+// found: restoring it would put a second file under the same run id, and
+// the listing would show the run twice. A run sitting in both trees is the
+// exception: which copy is current is not knowable here, so it stays an
+// error rather than succeeding over a duplicate only a human can resolve.
 func Restore(runID string) error {
 	if !ValidRunID(runID) {
 		return fmt.Errorf("%w: %q", ErrInvalidRunID, runID)
 	}
 	return withIndexLock(func() error {
-		// The listing is checked first: a run already in it is the more
-		// useful thing to say than a miss in the quarantine, and the two
-		// orderings disagree exactly when a run was restored twice. The
-		// lookup is the same one Open follows rather than a stat of the
-		// derived path, so a run whose journal sits in a shard its id does
-		// not name is still found: restoring it would put a second file
-		// under the same run id, and the listing would show the run twice.
-		if _, listed, err := locateRun(runID); err != nil {
+		_, listed, err := locateRun(runID)
+		if err != nil {
 			return err
-		} else if listed {
-			return fmt.Errorf("%w: %s", ErrAlreadyListed, runID)
 		}
 		// Every copy of the run: the one in the shard its id names is the
 		// preferred copy, a stray in another shard is the same run. Restore
@@ -263,6 +266,12 @@ func Restore(runID string) error {
 		copies, err := quarantineCopies(runID)
 		if err != nil {
 			return err
+		}
+		if listed && len(copies) == 0 {
+			return nil // a repeat of a restore that already landed
+		}
+		if listed {
+			return fmt.Errorf("%w: %s", ErrAlreadyListed, runID)
 		}
 		if len(copies) == 0 {
 			return fmt.Errorf("%w: %s under %s", ErrNotPruned, runID, prunedDir())
