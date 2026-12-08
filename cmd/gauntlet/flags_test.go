@@ -555,6 +555,13 @@ func TestParseFlagsShorthandsAndConflicts(t *testing.T) {
 			"--host must be one concrete IP address", nil},
 		{"web host refuses a LAN address", []string{"web", "--host", "192.168.1.10"},
 			"loopback only", nil},
+		{"web reads its no-open", []string{"web", "--no-open"}, "", func(t *testing.T, o *options) {
+			t.Helper()
+			if o.command != "web" || !o.webNoOpen {
+				t.Fatalf("command/webNoOpen = %q/%v", o.command, o.webNoOpen)
+			}
+		}},
+		{"bare no-open requires web", []string{"--no-open"}, "--no-open requires 'gauntlet web'", nil},
 		{"global log follows runs", []string{"runs", "--log", "gauntlet.log"}, "", func(t *testing.T, o *options) {
 			t.Helper()
 			if o.logFile != "gauntlet.log" {

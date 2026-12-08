@@ -17,7 +17,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -118,6 +120,7 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 	} else {
 		fmt.Fprintf(out, "gauntlet web: %s\n", url)
 	}
+	maybeOpenBrowser(out, opts, url)
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpSrv.Serve(ln) }()
@@ -141,6 +144,46 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 }
 
 const webProtocolVersion = 1
+
+// openBrowserFunc is the startup browser opener, a var so tests stub it
+// instead of launching a real browser.
+var openBrowserFunc = openBrowser
+
+// webShouldOpenBrowser: opening is the default desktop behavior (kimi web
+// and dsh web both open), suppressed by --no-open or by --json, whose
+// ready line is for machine consumers that must not spawn a browser.
+func webShouldOpenBrowser(o *options) bool {
+	return !o.webNoOpen && !o.wantsJSON()
+}
+
+func maybeOpenBrowser(out io.Writer, o *options, url string) {
+	if !webShouldOpenBrowser(o) {
+		return
+	}
+	if err := openBrowserFunc(url); err != nil {
+		fmt.Fprintf(out, "gauntlet web: could not open a browser (%v); open this URL yourself: %s\n", err, url)
+	}
+}
+
+// openBrowser asks the desktop to open url with the default browser.
+// Argv exec only, no shell; best-effort — the caller reports failure and
+// the server keeps serving.
+func openBrowser(url string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "linux":
+		cmd = exec.Command("xdg-open", url)
+	default:
+		return fmt.Errorf("unsupported platform %s", runtime.GOOS)
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
 
 func webNewToken() (string, error) {
 	b := make([]byte, 32)

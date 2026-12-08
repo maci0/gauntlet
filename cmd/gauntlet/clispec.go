@@ -364,7 +364,7 @@ var schemaSkip = map[string]bool{
 	"h": true, "help": true, "V": true, "version": true,
 	"log": true, "no-color": true, "o": true, "output": true, "json": true,
 	"limit": true, "offset": true, "restore": true, "fields": true,
-	"check": true, "port": true, "host": true,
+	"check": true, "port": true, "host": true, "no-open": true,
 }
 
 func buildSchema() schemaDoc {
@@ -437,7 +437,7 @@ func buildSchema() schemaDoc {
 					{Name: "protocol_version", Type: "integer"},
 				},
 				Errors: []string{"usage", "failed", "interrupted"},
-				Args:   argsByName([]string{"port", "host"}),
+				Args:   argsByName([]string{"port", "host", "no-open"}),
 			},
 			{
 				Name: "schema", Effects: "read_only", OutputKind: "opaque", MediaType: "application/json",

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -425,6 +426,40 @@ func TestWebStrictStateDecode(t *testing.T) {
 	status, _, _ = webDo(t, http.MethodPost, base+"/api/v1/runs/argv", token, []byte(`{"state":{"jobs":"bad"}}`))
 	if status != http.StatusBadRequest {
 		t.Fatalf("type-erroneous argv state = %d, want 400", status)
+	}
+}
+
+func TestMaybeOpenBrowser(t *testing.T) {
+	called := ""
+	saved := openBrowserFunc
+	openBrowserFunc = func(url string) error {
+		called = url
+		return nil
+	}
+	t.Cleanup(func() { openBrowserFunc = saved })
+
+	var buf strings.Builder
+	maybeOpenBrowser(&buf, &options{}, "http://127.0.0.1:1/?token=x")
+	if called != "http://127.0.0.1:1/?token=x" {
+		t.Fatalf("default should open the browser, called = %q", called)
+	}
+
+	called = ""
+	maybeOpenBrowser(&buf, &options{webNoOpen: true}, "http://127.0.0.1:1/")
+	if called != "" {
+		t.Fatalf("--no-open opened %q", called)
+	}
+	maybeOpenBrowser(&buf, &options{json: true}, "http://127.0.0.1:1/")
+	if called != "" {
+		t.Fatalf("--json opened %q", called)
+	}
+
+	openBrowserFunc = func(string) error { return errors.New("boom") }
+	buf.Reset()
+	maybeOpenBrowser(&buf, &options{}, "http://127.0.0.1:1/?token=x")
+	if !strings.Contains(buf.String(), "could not open a browser (boom)") ||
+		!strings.Contains(buf.String(), "http://127.0.0.1:1/?token=x") {
+		t.Fatalf("failure notice = %q, want the error and the URL", buf.String())
 	}
 }
 

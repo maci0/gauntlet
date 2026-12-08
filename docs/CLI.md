@@ -355,6 +355,7 @@ so it is the version before the last one and no further back.
 |---|---|---|
 | `--port N` | `0` | `gauntlet web` listen port; `0` picks a free port. |
 | `--host IP` | `127.0.0.1` | `gauntlet web` bind address: one concrete IP, never a wildcard or a name. Loopback only; the printed URL carries a one-time token exchanged for a cookie, and every API route also passes a Host-header fence. |
+| `--no-open` | `false` | Do not open the browser on startup. Startup opens it at the token URL by default; `--json` never does. |
 
 ## Environment variables
 

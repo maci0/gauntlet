@@ -135,6 +135,7 @@ var helpGroups = []flagGroup{
 	{"Web", []flagDoc{
 		{"", "port", "N", "web: listen port (0 = pick a free port)"},
 		{"", "host", "IP", "web: bind address, one concrete IP (default 127.0.0.1, loopback only)"},
+		{"", "no-open", "", "web: do not open the browser on startup"},
 	}},
 }
 

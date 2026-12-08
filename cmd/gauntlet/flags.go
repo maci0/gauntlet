@@ -140,8 +140,9 @@ type options struct {
 	schemaArgs []string
 	json       bool
 	// web
-	webPort int
-	webHost string
+	webPort   int
+	webHost   string
+	webNoOpen bool
 	// skipAgentConfigure makes parseFlags validate without mutating the
 	// global agent registry. The web server validates argv on every form
 	// change; a preview must not redefine the agents a live run resolves.
@@ -526,6 +527,7 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 	fs.Var(&raw.fields, "fields", "runs: keep these fields of each run when the output is JSON")
 	fs.IntVar(&o.webPort, "port", 0, "web: listen port (0 = pick a free port)")
 	fs.StringVar(&o.webHost, "host", "127.0.0.1", "web: bind address, one concrete IP")
+	fs.BoolVar(&o.webNoOpen, "no-open", false, "web: do not open the browser on startup")
 
 	return fs, raw
 }
@@ -774,6 +776,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		}
 		if isFlagSet(fs, "host") && o.command != "web" {
 			return nil, errors.New("--host requires 'gauntlet web'")
+		}
+		if isFlagSet(fs, "no-open") && o.command != "web" {
+			return nil, errors.New("--no-open requires 'gauntlet web'")
 		}
 		// A second --restore is a mistake, not a choice: the last one would win
 		// and the id the first named would be restored by nobody. The rule
@@ -1275,7 +1280,7 @@ var subcommandFlags = map[string][]string{
 	"doctor": {"agent-cmd", "bin"},
 	"update": {"check", "update-repo"},
 	"runs":   {"limit", "offset", "restore", "fields", "json"},
-	"web":    {"port", "host", "json"},
+	"web":    {"port", "host", "no-open", "json"},
 	"show":   {},
 	"resume": {},
 	"schema": {},

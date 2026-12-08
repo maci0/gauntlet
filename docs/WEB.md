@@ -20,8 +20,11 @@ for a cookie, concrete-IP bind, browser-trust host fence); Mobbin Web
 - `--port 0` (default) lets the OS pick a free port. `--host` takes one
   concrete IP literal; wildcard binds are refused (dsh stance).
 - Startup prints the URL once:
-  `gauntlet web: http://127.0.0.1:<port>/?token=<token>`. `--json` instead
-  prints one ready line `{"origin":…,"token":…}` and keeps serving (kimi).
+  `gauntlet web: http://127.0.0.1:<port>/?token=<token>`, and opens the
+  browser there by default (`--no-open` suppresses it, as `--json` always
+  does; a failed opener prints the URL again and serving continues).
+  `--json` instead prints one ready line `{"origin":…,"token":…}` and
+  keeps serving (kimi).
 - The server lives as long as the process. With no run active it serves
   Configure and History. Launch starts the run in-process through the same
   bus the TUI subscribes to; the Run screen follows that run. When the run

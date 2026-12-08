@@ -46,7 +46,7 @@ var goldenFlagNames = []string{
 	"j", "jobs", "jobs-target", "json", "keep-runs",
 	"l", "limit", "list", "log",
 	"max-loops", "max-reviews", "merge-into",
-	"n", "no-color", "no-sandbox",
+	"n", "no-color", "no-open", "no-sandbox",
 	"o", "offset", "once", "opencode-db", "output",
 	"p", "paths", "port", "pr-base", "prompt-dir", "push", "push-remote",
 	"q", "quiet",
@@ -219,6 +219,7 @@ func TestDocsCLIMatchesTheContract(t *testing.T) {
 var goldenFlagDefaults = map[string]string{
 	"host":        "127.0.0.1",
 	"jobs":        "1",
+	"no-open":     "false",
 	"keep-runs":   "200",
 	"limit":       "20",
 	"offset":      "0",
