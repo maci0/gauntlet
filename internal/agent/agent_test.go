@@ -3647,3 +3647,133 @@ func TestCustomNameRefusesAngleBrackets(t *testing.T) {
 		}
 	}
 }
+
+// AllReviews must be a pure function of the catalog: doctor tables it and a
+// seeded replay compares it byte-for-byte, while ReviewTools is a map whose
+// range order changes every run. Dropping the sort sends each process a
+// different listing; dropping an entry silently omits a review from doctor
+// while --list still shows it.
+func TestAllReviewsIsSortedCompleteAndStable(t *testing.T) {
+	got := AllReviews()
+	if len(got) != len(ReviewTools)+len(ReviewsWithoutTools) {
+		t.Fatalf("AllReviews() has %d entries, want %d tool reviews + %d without tools",
+			len(got), len(ReviewTools), len(ReviewsWithoutTools))
+	}
+	if !slices.IsSorted(got) {
+		t.Fatalf("AllReviews() is not sorted: %v", got)
+	}
+	seen := map[string]bool{}
+	for _, r := range got {
+		if seen[r] {
+			t.Fatalf("AllReviews() repeats %q", r)
+		}
+		seen[r] = true
+	}
+	for r := range ReviewTools {
+		if !seen[r] {
+			t.Errorf("AllReviews() omits tool review %q", r)
+		}
+	}
+	for _, r := range ReviewsWithoutTools {
+		if !seen[r] {
+			t.Errorf("AllReviews() omits %q", r)
+		}
+	}
+	for i := range 5 {
+		if again := AllReviews(); !slices.Equal(again, got) {
+			t.Fatalf("AllReviews() call %d differs from the first: %v vs %v", i, again, got)
+		}
+	}
+	// Mutating the result must not poison the catalog for a later caller.
+	got[0] = "evil-review"
+	if AllReviews()[0] == "evil-review" {
+		t.Fatal("mutating an AllReviews result rewrote the catalog")
+	}
+}
+
+// sortedValid feeds the ParseSpecs error for a keyword that matched no
+// installed tool: the operator reads the supported list to pick a working
+// name, so it must be every valid name, sorted, and a copy (validating must
+// not sort the registry's own slice in place for the next reader).
+func TestSortedValidIsSortedCopyOfValid(t *testing.T) {
+	orig := slices.Clone(Valid)
+	t.Cleanup(func() { Valid = orig })
+	got := sortedValid()
+	if !slices.Equal(got, orig) && !slices.IsSorted(got) {
+		t.Fatalf("sortedValid() = %v, want %v sorted", got, orig)
+	}
+	if !slices.IsSorted(got) {
+		t.Fatalf("sortedValid() is not sorted: %v", got)
+	}
+	set := map[string]bool{}
+	for _, n := range got {
+		set[n] = true
+	}
+	for _, n := range orig {
+		if !set[n] {
+			t.Errorf("sortedValid() omits %q", n)
+		}
+	}
+	if len(got) != len(orig) {
+		t.Fatalf("sortedValid() has %d names, want %d", len(got), len(orig))
+	}
+	// A copy: scribbling on the result leaves Valid untouched.
+	if len(got) > 0 {
+		got[0] = "zzz-not-real"
+		for _, n := range Valid {
+			if n == "zzz-not-real" {
+				t.Fatal("mutating sortedValid result rewrote Valid")
+			}
+		}
+	}
+}
+
+// DshDefaultProvider is the exported spelling the runner's ACP path calls;
+// the probe, memo and retry logic behind it is covered via
+// dshDefaultProvider, but this wrapper must forward the binary as the whole
+// launcher argv. Forwarding a fixed or empty binary would probe the wrong
+// launcher and pin its provider on every launch.
+func TestDshDefaultProviderForwardsBinary(t *testing.T) {
+	var probed [][]string
+	probeDshConfig(t, func(base []string) (string, error) {
+		probed = append(probed, append([]string(nil), base...))
+		return "prov-wrap", nil
+	})
+	bin := "dsh-wrap-probe-bin"
+	p, err := DshDefaultProvider(bin, nil)
+	if err != nil || p != "prov-wrap" {
+		t.Fatalf("DshDefaultProvider(%q) = %q, %v; want prov-wrap", bin, p, err)
+	}
+	if len(probed) != 1 || len(probed[0]) != 1 || probed[0][0] != bin {
+		t.Fatalf("probe ran with argvs %v, want exactly [%q]", probed, bin)
+	}
+}
+
+// CustomFilePath refuses the working-directory fallback: a definitions file
+// there could be planted by the reviewed tree to define its own agents.
+// With a usable GAUNTLET_HOME it names agents.json under that root; without
+// a usable home it must answer "" rather than "./.gauntlet/agents.json".
+func TestCustomFilePathRefusesWorkingDirFallback(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	if got, want := CustomFilePath(), filepath.Join(home, "agents.json"); got != want {
+		t.Fatalf("CustomFilePath with GAUNTLET_HOME = %q, want %q", got, want)
+	}
+	// No usable root: empty HOME, no GAUNTLET_HOME, relative XDG ignored.
+	// gauntlethome.Dir degrades to a local .gauntlet with ok=false in this
+	// case, and CustomFilePath must surface that as "".
+	t.Setenv("GAUNTLET_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "relative/state")
+	t.Chdir(t.TempDir())
+	if got := CustomFilePath(); got != "" {
+		// os.UserHomeDir may still answer from a passwd entry despite an
+		// empty HOME on some platforms; only fail if the answer is the
+		// planted-tree path, which is the bug being pinned.
+		if strings.HasSuffix(got, filepath.Join(".gauntlet", "agents.json")) && !filepath.IsAbs(got) {
+			t.Fatalf("CustomFilePath fell back to a working-directory path: %q", got)
+		}
+		t.Logf("CustomFilePath without HOME answered %q (passwd home consulted); relative-fallback bug absent", got)
+	}
+}

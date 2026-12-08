@@ -628,3 +628,24 @@ func TestKillGroup(t *testing.T) {
 		t.Fatal("process was not terminated by KillGroup")
 	}
 }
+
+// SleepCtx is the wait every backoff loop relies on: false means the caller
+// must stop now, true means the full delay elapsed. Swapping the two returns
+// would make a cancelled context keep retrying and a live one quit at once.
+func TestSleepCtxReportsCancelVsElapsed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	if SleepCtx(ctx, time.Hour) {
+		t.Fatal("SleepCtx with a cancelled context = true, want false (caller must stop)")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("SleepCtx on cancelled context blocked %v for a 1h delay", d)
+	}
+	if !SleepCtx(context.Background(), 0) {
+		t.Fatal("SleepCtx with a live context and zero delay = false, want true")
+	}
+	if !SleepCtx(context.Background(), time.Millisecond) {
+		t.Fatal("SleepCtx with a live context = false, want true after the delay")
+	}
+}

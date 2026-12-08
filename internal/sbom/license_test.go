@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -238,5 +239,29 @@ func TestModuleDirsFindsTheToolchainWithAnEmptyAmbientPath(t *testing.T) {
 	}
 	if dirs[module] == "" {
 		t.Errorf("moduleDirs returned %v, want a directory for the module", dirs)
+	}
+}
+
+// LicenseFileNames is the list both the release inventory and the pull
+// request license gate read. They must agree: a name only one side knew
+// would pass the gate and then stop the tag. The returned slice is a clone,
+// so a caller scribbling on it must not rewrite the table the next reader
+// uses to find a grant — a dropped name there makes a module ship no grant
+// the inventory can record, and the release then fails on a license the
+// module does carry under that name.
+func TestLicenseFileNamesIsTheSharedClone(t *testing.T) {
+	got := LicenseFileNames()
+	want := []string{"LICENSE", "LICENSE.txt", "LICENSE.md", "LICENCE", "COPYING"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("LicenseFileNames() = %v, want %v", got, want)
+	}
+	got[0] = "EVIL"
+	if again := LicenseFileNames(); !slices.Equal(again, want) {
+		t.Fatalf("mutating a LicenseFileNames result rewrote the table: %v", again)
+	}
+	// The inventory reader must agree with the exported list, or the gate
+	// sentence above is false in the code that matters.
+	if !slices.Equal(licenseFileNames, want) {
+		t.Fatalf("licenseFileNames = %v, want %v (LicenseFileNames drifted from the reader)", licenseFileNames, want)
 	}
 }

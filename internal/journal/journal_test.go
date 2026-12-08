@@ -3671,3 +3671,23 @@ func TestIndexLockGivesUpWhenTheClockStepsBackwards(t *testing.T) {
 		t.Fatal("the wait never polled")
 	}
 }
+
+// StateSubdirs is what doctor checks to decide whether history can be
+// written: it must name exactly the runs and pruned directories a run
+// creates, by base name. A swapped or invented entry makes doctor probe a
+// directory the run never writes (or miss one it does) and report the
+// history writable when a component chain is not a directory.
+func TestStateSubdirsNamesRunsAndPruned(t *testing.T) {
+	got := StateSubdirs()
+	if len(got) != 2 || got[0] != "runs" || got[1] != "pruned" {
+		t.Fatalf("StateSubdirs() = %v, want [runs pruned]", got)
+	}
+	if got[0] != filepath.Base(runsDir()) || got[1] != filepath.Base(prunedDir()) {
+		t.Fatalf("StateSubdirs() = %v, want bases of %q and %q", got, runsDir(), prunedDir())
+	}
+	// Mutating the returned slice must not poison a later call.
+	got[0] = "evil"
+	if again := StateSubdirs(); again[0] != "runs" {
+		t.Fatalf("StateSubdirs() after mutating a prior result = %v", again)
+	}
+}

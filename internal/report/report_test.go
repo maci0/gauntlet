@@ -6,6 +6,8 @@ package report
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -624,5 +626,74 @@ func TestFailureDetailNamesEveryFailingStatus(t *testing.T) {
 				t.Fatalf("FailureDetail(%+v) = %q, want %q", c.result, got, c.want)
 			}
 		})
+	}
+}
+
+// ErrWriter keeps the first failure and ignores every write after it, so a
+// command built line by line reports once. Keeping the last error, or writing
+// past a failed one, would lose the cause or double-print after a broken pipe.
+func TestErrWriterKeepsFirstErrorAndStopsWriting(t *testing.T) {
+	boom := errors.New("boom")
+	out := &ErrWriter{Out: errWriterFail{w: io.Discard, err: boom, failAfter: 0}}
+	out.Println("first")
+	if !errors.Is(out.Err, boom) {
+		t.Fatalf("Err = %v, want the first write failure %v", out.Err, boom)
+	}
+	other := errors.New("other")
+	out.Out = errWriterFail{w: &bytes.Buffer{}, err: other, failAfter: 0}
+	out.Printf("second %s", "line")
+	out.Println("third")
+	if !errors.Is(out.Err, boom) {
+		t.Fatalf("Err after later writes = %v, want still %v", out.Err, boom)
+	}
+	// Success path: text lands and Err stays nil.
+	var buf bytes.Buffer
+	ok := &ErrWriter{Out: &buf}
+	ok.Printf("hello %s\n", "world")
+	ok.Println("again")
+	if ok.Err != nil || buf.String() != "hello world\nagain\n" {
+		t.Fatalf("ErrWriter success = %q err=%v", buf.String(), ok.Err)
+	}
+}
+
+type errWriterFail struct {
+	w         io.Writer
+	err       error
+	failAfter int
+	n         int
+}
+
+func (f errWriterFail) Write(p []byte) (int, error) {
+	if f.n >= f.failAfter {
+		return 0, f.err
+	}
+	return f.w.Write(p)
+}
+
+// ReviewNameColumn is one wider than the widest name in terminal cells, not
+// runes or bytes: a wide-script name counted by runes is short by its
+// double-width glyphs and every listing row after the names shifts left of
+// the header. cmd/gauntlet exercises it through Doctor, but the report
+// package's own contract is pinned here so a rune-count regression fails
+// where the function lives.
+func TestReviewNameColumnCountsCells(t *testing.T) {
+	cases := []struct {
+		names []string
+		want  int
+	}{
+		{nil, 1},
+		{[]string{"a-review"}, 9},
+		{[]string{"日本語-review"}, Cells("日本語-review") + 1},
+		{[]string{"short", "日本語-review", "mid-review"}, Cells("日本語-review") + 1},
+	}
+	for _, c := range cases {
+		if got := ReviewNameColumn(c.names); got != c.want {
+			t.Errorf("ReviewNameColumn(%q) = %d, want %d", c.names, got, c.want)
+		}
+	}
+	// The wide case must differ from the rune count, or this test cannot
+	// tell a Cells implementation from a len([]rune) one.
+	if got, runes := ReviewNameColumn([]string{"日本語-review"}), len([]rune("日本語-review"))+1; got <= runes {
+		t.Fatalf("ReviewNameColumn wide = %d, rune count+1 = %d; premise broken", got, runes)
 	}
 }
