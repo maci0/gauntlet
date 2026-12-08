@@ -262,6 +262,8 @@ func logKind(text string) normalize.Kind {
 		strings.HasPrefix(text, "MERGE FAILED"),
 		strings.HasPrefix(text, "FAILED"),
 		strings.HasPrefix(text, "TIMEOUT"),
+		strings.HasPrefix(text, "OVER BUDGET"),
+		strings.HasPrefix(text, "LOST OUTPUT"),
 		strings.HasPrefix(text, "STACK STOPPED"),
 		strings.HasPrefix(text, "Cannot "),
 		strings.HasPrefix(text, "Not merging"),
