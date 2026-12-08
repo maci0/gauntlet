@@ -394,6 +394,19 @@ func TestWebStaticServesShell(t *testing.T) {
 	if n, _ := io.Copy(io.Discard, resp3.Body); n != 0 {
 		t.Fatalf("304 /app.js carried %d bytes, want none", n)
 	}
+	// The tab icon is the mark the site and the dashboard wordmark draw, so
+	// the configure page is the same product in the browser's chrome.
+	resp4, err := http.Get(base + "/mark.svg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp4.Body.Close()
+	if resp4.StatusCode != http.StatusOK {
+		t.Fatalf("/mark.svg = %d, want 200", resp4.StatusCode)
+	}
+	if ct := resp4.Header.Get("Content-Type"); !strings.HasPrefix(ct, "image/svg+xml") {
+		t.Fatalf("/mark.svg content type = %q, want image/svg+xml", ct)
+	}
 }
 
 func TestWebCSRFGuards(t *testing.T) {

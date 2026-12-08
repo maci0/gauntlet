@@ -342,6 +342,9 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 	case "/app.css":
 		serveWebFile(w, r, sub, "app.css", "text/css; charset=utf-8")
 		return
+	case "/mark.svg":
+		serveWebFile(w, r, sub, "mark.svg", "image/svg+xml")
+		return
 	case "/", "/index.html":
 		if tok := r.URL.Query().Get("token"); tok != "" {
 			if !webTokenEqual(tok, s.token) {
