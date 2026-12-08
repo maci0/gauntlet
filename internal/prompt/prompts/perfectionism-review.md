@@ -54,6 +54,7 @@ Instructions:
 - Do not add assertions, split functions, or rename for style (code-review). Do not delete unused code (minimalism-review). Do not retune linters (lint-review).
 - Search for the markers and unimplemented calls named above. A hit is a lead until a caller can reach the hole. Never install tools.
 - Do not edit review prompts, SKILL.md, or agent rule files (prompt-review, skills-review, agentrules-review). Do not edit THREAT_MODEL.md or SECURITY.md (threat-review). Do not edit tests (test-review). A table missing the row its siblings already have is a report.
+- If available, use: `rg` for the markers and unimplemented calls above; no dedicated checker exists. Never install tools.
 
 For each finding include:
 - Title

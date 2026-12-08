@@ -60,6 +60,7 @@ Instructions:
 - In auto-fix mode make narrow, verifiable fixes: guard one division, fix one truncating cast, replace one float equality with the correct comparison, align one unit mismatch, switch one money calculation to the codebase's existing decimal type. Do not introduce a new numeric or unit library, and do not migrate stored representations in one pass; leave those for standalone reporting.
 - Do not chase theoretical precision in code whose tolerance is documented and met; note the tolerance and move on.
 - Prefer fewer high-value findings; call out arithmetic that is verifiably correct so future passes leave it alone.
+- If available, use: `rg` for narrowing casts, float equality, and unchecked arithmetic on money or ID paths; no dedicated checker exists, so name the concrete bad input before acting. Never install tools.
 
 For each finding include:
 - Title

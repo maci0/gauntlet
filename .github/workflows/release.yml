@@ -188,11 +188,11 @@ jobs:
           }
           # 400, not the 200 this used to ask for: the guard is only as good as the
           # published set it compares against, and 200 left this repository
-          # under two releases of headroom over the 80 it has cut. A truncated
+          # under two releases of headroom over the 80 it had cut. A truncated
           # listing names an old tag as the newest one, and the guard then
-          # publishes over it. 400 is five times what has been cut and far
-          # under the API's 1000-per-page ceiling, so it is headroom rather
-          # than a guess at the current count
+          # publishes over it. 400 is over three times the 108 releases cut
+          # so far and far under the API's 1000-per-page ceiling, so it is
+          # headroom rather than a guess at the current count
           # (TestReleaseTagGuardReadsTheWholePublishedSet).
           # shellcheck disable=SC2311
           latest="$(gh release list --limit 400 --json tagName --jq '.[].tagName' \

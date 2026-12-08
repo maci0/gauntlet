@@ -60,6 +60,7 @@ Instructions:
 - In auto-fix mode make narrow, verifiable fixes: add the missing invalidation call at one write site, add a missing key dimension, set a TTL only where the staleness tolerance is stated somewhere in the repo, bound one unbounded map with the codebase's existing cache utility, guard one recompute with the existing singleflight mechanism. Do not introduce a new cache layer or library, and do not change consistency semantics of a working cache in one pass.
 - Do not propose adding caches for speed (perf-review) or tuning HTTP cache headers (webperf-review); name the owner instead.
 - Prefer fewer high-value findings; call out caches that are correct, bounded, and coherently invalidated so future passes leave them alone.
+- If available, use: `rg` for cache clients, memoizers, and long-lived maps, then trace each one's write paths; no dedicated checker exists. Never install tools.
 
 For each finding include:
 - Title

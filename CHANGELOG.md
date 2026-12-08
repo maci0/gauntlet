@@ -24,10 +24,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Security
 
-- `--retries` is capped at 5, and one `--suggest` answer now schedules at most 20 reviews: both counts multiply whole agent launches on a model, so past those bounds they are spend, not a cushion. Custom agent names also refuse angle brackets, which could close a prompt fence wherever the name is printed.
+- A relative `OPENCODE_CONFIG_DIR` is now ignored like the XDG bases, instead of creating a writable config directory inside the reviewed tree; absolute values and the `XDG_CONFIG_HOME`/`~/.config` defaults are unchanged.
+- **Breaking:** `--retries` is capped at 5, and one `--suggest` answer now schedules at most 20 reviews: both counts multiply whole agent launches on a model, so past those bounds they are spend, not a cushion. Custom agent names also refuse angle brackets, which could close a prompt fence wherever the name is printed. A script passing `--retries 6` or more now fails usage instead of running; lower it to 5 or fewer. A custom agent named with `<`, `>`, `[`, or `]` in `agents.json` no longer loads; rename it without those characters. A triage answer naming more than 20 reviews now schedules only the first 20; name the rest with `--reviews` or run `--suggest` again. These narrowings need a major release under the contract above.
 
 ### Fixed
 
+- The documented repository-bundle restore now brings back a parked `--jobs-target` landing: while the target branch stayed checked out, landed commits sat only on `refs/gauntlet/jobs-target/<branch>`, which the bundle held but a clone dropped, so a restore returned that branch to its pre-run tip with the landed work nowhere; the recipe fetches that namespace back and the bundle drill checks its tip and content.
+- An index row written before the timeouts count was its own field is no longer read as carrying the split when an argument or a path in it names the field: the folded marker now comes from the row's own keys, so a deadline a folded row counted inside failed is not reported again as a known zero.
 - A review that ends in a status this build does not recognize — one a newer binary wrote across a hot reload — now fails the run and exits nonzero, as the journal index already counted it in FAILED. It exited 0 live while `gauntlet runs` showed it under FAILED, because the live tally treated an unnamed status as a pass.
 - The test gate no longer passes over nothing in silence: a package that selects no tests under its build (or a `RUN=` pattern matching none) is refused, `-count=1 -shuffle=on` are forced after `TESTFLAGS` so a replacement flag set cannot drop the shipped order or answer from a stored result, and skipped tests are counted and named in the output of the run that passed over them. The `vulnscan` workflow's path filter now also covers assembly sources, the embedded prompt and rule texts `go:embed` compiles in, and `ci.yml`'s toolchain pin, so a change to any input the scan reasons about triggers it rather than waiting for the weekly run.
 - A journal failure no longer vanishes at a process boundary: a hot reload whose quiet close could not record the whole run carries the loss in its handoff, so the successor's summary names the events the journal never recorded instead of reading as complete, and a run that fails to start warns when its journal cannot be flushed on the way out. A plain (non-JSON) review run whose stdout dies mid-run now exits 1 naming the report write, as the listing commands already did, instead of exiting on the reviews as though the report landed.
@@ -38,9 +41,22 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `MergeInto`), the fontconfig and font prerequisite the screenshot script
   needs, and the `make vuln` scan.
 - `make bench RUN=<pattern>` refuses a pattern that selects no benchmark
-  instead of passing with nothing timed, and `make doctor` names the
+  instead of passing with nothing timed, as it now also does with `RUN`
+  unset on a package holding no benchmark, and `make doctor` names the
   Chromium browser and ImageMagick the screenshot script needs beside
   the fontconfig check it already had.
+- A `RESULT: skipped` line whose reason follows a non-breaking or other
+  Unicode space is now read as a skip, where only an ASCII space or tab
+  separated the reason before. The agent output contract is unchanged; the
+  parser accepts the same line in more spellings.
+- Worktree creation, `StartBranch`, `Advance`, and `DiscardCurrent` now
+  refuse an empty or option-shaped (`-`-prefixed) base ref instead of
+  letting git read it as a flag and check out HEAD. A base that is a real
+  ref or commit works as before.
+- `make site-deploy` now runs the `site-check` dry run first, so a config the
+  pinned wrangler rejects fails before a publish rather than during one, and
+  the threat model's site boundary names the manual deploy it previously
+  claimed no target performed.
 
 ### Changed
 

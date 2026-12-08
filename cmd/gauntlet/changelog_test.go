@@ -219,6 +219,33 @@ func TestValidateChangelogSemVerCases(t *testing.T) {
 			wantErr: "Unreleased section contains ### Removed",
 		},
 		{
+			name: "unreleased may stage a breaking entry",
+			content: "## Unreleased\n\n### Changed\n- **Breaking:** --retries now stops at 5.\n\n" +
+				"## 1.22.1\n\n### Fixed\n- Bug fix\n",
+			wantErr: "",
+		},
+		{
+			name: "minor release contains a breaking entry",
+			content: "## Unreleased\n\n" +
+				"## 1.23.0\n\n### Changed\n- **Breaking:** --retries now stops at 5.\n\n" +
+				"## 1.22.0\n\n### Fixed\n- Bug fix\n",
+			wantErr: "minor release 1.23.0 contains a **Breaking:** entry",
+		},
+		{
+			name: "patch release contains a breaking entry",
+			content: "## Unreleased\n\n" +
+				"## 1.22.2\n\n### Security\n- **Breaking:** --retries now stops at 5.\n\n" +
+				"## 1.22.1\n\n### Fixed\n- Bug fix\n",
+			wantErr: "patch release 1.22.2 contains a **Breaking:** entry",
+		},
+		{
+			name: "major release may contain a breaking entry",
+			content: "## Unreleased\n\n" +
+				"## 2.0.0\n\n### Changed\n- **Breaking:** --retries now stops at 5.\n\n" +
+				"## 1.22.0\n\n### Fixed\n- Bug fix\n",
+			wantErr: "",
+		},
+		{
 			name: "patch release contains added",
 			content: "## Unreleased\n\n" +
 				"## 1.22.2\n\n### Added\n- New feature\n\n" +
@@ -362,6 +389,10 @@ func validateChangelogSemVer(text string) []string {
 		bullets    int
 		inChanged  bool
 		lineNum    int
+		// breaking tracks whether the section being read carries a `**Breaking:**`
+		// bullet: contract behavior narrowed under Changed or Security reaches a
+		// major release only under that mark (see the check below).
+		breaking bool
 	)
 	check := func(ver *changelogVersion, groups []string, bullets int, line int) {
 		if ver == nil {
@@ -386,6 +417,18 @@ func validateChangelogSemVer(text string) []string {
 		if maj < 1 {
 			prevVer = ver
 			return // 0.x releases allowed breaking changes in minor
+		}
+		// A `**Breaking:**` bullet is how a narrowing that is not a removal
+		// (a capped flag value, a refused name) is marked: without the mark
+		// a minor or patch could carry it silently, which is what the
+		// contract at the top of CHANGELOG.md forbids. 1.0.1/1.0.2 returned
+		// above, so the one historical `**Breaking:**` stays exempt.
+		if breaking && maj == 1 {
+			kind := "minor release"
+			if pat > 0 {
+				kind = "patch release"
+			}
+			errs = append(errs, fmt.Sprintf("line %d: %s %s contains a **Breaking:** entry; breaking changes require a major release", line, kind, *ver))
 		}
 		if pat > 0 {
 			// 1.52.1 shipped the upgrade alias as a one-time patch exception.
@@ -425,6 +468,9 @@ func validateChangelogSemVer(text string) []string {
 		n := i + 1
 		if strings.HasPrefix(line, "- ") {
 			bullets++
+			if strings.Contains(line, "**Breaking:**") {
+				breaking = true
+			}
 			if inChanged {
 				changed = append(changed, line)
 			}
@@ -442,7 +488,7 @@ func validateChangelogSemVer(text string) []string {
 			if inChanged {
 				errs = append(errs, toolchainRaiseErrors(lineNum, currentVer, changed)...)
 			}
-			groups, changed, bullets, inChanged = nil, nil, 0, false
+			groups, changed, bullets, inChanged, breaking = nil, nil, 0, false, false
 			lineNum = n
 			if title == "Unreleased" {
 				currentVer = nil

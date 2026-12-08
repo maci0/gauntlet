@@ -81,6 +81,7 @@ Instructions:
 - Fabricated content (fake testimonials, placeholder stats presented as real) is the one medium-severity item: remove or clearly mark it.
 - Do not report usability, interaction design, or a11y findings: those belong to ux-review and a11y-review.
 - Prefer fewer, well-argued findings over a taste rant. Every finding names the cluster and the specific deliberate alternative.
+- If available, use: `rg` for the defaults this review names (font stacks, gradient and shadow utilities, generic display fonts); no dedicated checker exists, so the search results are the evidence. Never install tools.
 
 For each finding include:
 - Title

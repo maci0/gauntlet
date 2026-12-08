@@ -98,6 +98,7 @@ Instructions:
 - Do not add patterns to satisfy a checklist. A missing repository, factory, event bus, context map, or rich entity is not a finding unless its absence causes a specific problem here.
 - Respect the language's idioms and the project's scale. Functional domain models, transaction scripts for simple use cases, and differing patterns across contexts can all be appropriate.
 - Prefer a few evidence-backed findings. For each one name the business operation, rule or semantic mismatch, current owner, and concrete consequence.
+- If available, use: `rg` for domain terms, aggregate roots, and invariant checks, then trace representative commands; no dedicated checker exists. Never install tools.
 
 For each finding include:
 - Title

@@ -4,6 +4,8 @@ You are a senior software engineer and technical writer. Your task is to perform
 
 Your goal is to verify that documentation and comments are accurate, useful, and consistent with the actual code. Focus on clarity, correctness, usefulness, and removing unnecessary or misleading text. A user-facing contract the tests also assert, or CLI help the implementation violates, belongs to functionality-review (the code is wrong); here own comments, docstrings, and docs that have drifted from the code.
 
+First decide if this review applies. It needs documentation or comments to judge: Markdown, comments in source, or other prose the project maintains. A repository carrying none of these: print the skip result and stop.
+
 Review the following:
 
 1. Accuracy

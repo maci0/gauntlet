@@ -38,11 +38,12 @@ func TestReleaseTagGuardReadsTheWholePublishedSet(t *testing.T) {
 	if limit == nil {
 		t.Fatalf("gh release list carries no --limit, so it reads gh's default of 30 releases:\n%s", line)
 	}
-	// Twice what this repository has published (80 `## <version>` headings in
-	// CHANGELOG.md), and far under the API's 1000-per-page ceiling, so the
-	// bound is headroom rather than a guess at today's count. Raise it as the
-	// count grows; never lower it to what the count happens to be now.
-	const published = 80
+	// Twice what this repository has published (108 tags, matching the
+	// `## <version>` headings in CHANGELOG.md), and far under the API's
+	// 1000-per-page ceiling, so the bound is headroom rather than a guess at
+	// today's count. Raise it as the count grows; never lower it to what the
+	// count happens to be now.
+	const published = 108
 	n, err := strconv.Atoi(limit[1])
 	if err != nil {
 		t.Fatalf("--limit %q is not a number: %v", limit[1], err)

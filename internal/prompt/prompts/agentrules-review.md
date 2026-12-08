@@ -72,6 +72,7 @@ Instructions:
 - Fix with the smallest edit: correct the command, delete the stale rule, merge the duplicate. Deleting a wrong rule outranks rewording it.
 - Preserve deliberate style: terse or unusual rules that are accurate are not defects.
 - Do not review README/docs content (doc-review), skills (skills-review), or review prompts (prompt-review).
+- If available, use: `rg` to verify each rule's paths, commands, and flags against the tree; no dedicated checker exists. Never install tools.
 - Prefer fewer, high-value findings; call out rule files that are accurate and lean.
 
 When the rule files are extensive

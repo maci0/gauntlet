@@ -170,6 +170,14 @@ func sandboxRoots(o procOpts) ([]string, error) {
 			}
 		}
 		config := os.Getenv("OPENCODE_CONFIG_DIR")
+		if !filepath.IsAbs(config) {
+			// Only an absolute OPENCODE_CONFIG_DIR counts, as for the data,
+			// state, cache, and config bases: a relative value would make
+			// MkdirAll below create it inside the reviewed tree. Falling
+			// through to the XDG/HOME default keeps the directory prepared
+			// without writing into the tree under review.
+			config = ""
+		}
 		if config == "" {
 			// Only an absolute XDG_CONFIG_HOME counts, as for the data,
 			// state, and cache bases above: the XDG spec ignores a relative
@@ -186,9 +194,6 @@ func sandboxRoots(o procOpts) ([]string, error) {
 			}
 		}
 		if config != "" {
-			if !filepath.IsAbs(config) {
-				config = filepath.Join(cwd, config)
-			}
 			if err := os.MkdirAll(config, 0700); err != nil {
 				return nil, fmt.Errorf("sandbox config directory: %w", err)
 			}

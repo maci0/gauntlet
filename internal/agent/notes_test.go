@@ -241,6 +241,9 @@ func TestParseSkip(t *testing.T) {
 		{"RESULT: changed=0\nRESULT: skipped (late)\n", "late", true},
 		{"RESULT: skipped (early)\nRESULT: changed=2\n", "", false},
 		{"RESULT: skippedness (x)\n", "", false},
+		// A multibyte rune in place of the ASCII word's letters is not yet
+		// the word; the match must not slice the line mid-rune to learn it.
+		{"RESULT: \u00e9kipped (x)\n", "", false},
 		{"print 'RESULT: skipped (reason)' and stop\n", "", false},
 		{"RESULT: no-changes\n", "", false},
 		{"", "", false},

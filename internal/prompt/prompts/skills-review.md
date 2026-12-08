@@ -70,6 +70,7 @@ Instructions:
 - Verify claims against the repo before flagging staleness; test example commands where cheap and side-effect-free.
 - Fix with the smallest edit: sharpen a description's trigger vocabulary, split an oversized body into references, correct a stale flag. Never rewrite a skill wholesale in one pass.
 - Do not review general documentation (doc-review), review prompts (prompt-review), or rules files (agentrules-review).
+- If available, use: `rg` to verify each skill's commands and paths against the tree; no dedicated checker exists. Never install tools.
 - Prefer fewer, high-value findings; call out skills that are well-built and should be left alone.
 
 For each finding include:

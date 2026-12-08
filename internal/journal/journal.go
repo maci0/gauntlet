@@ -320,14 +320,21 @@ func (s Summary) TimeoutsCounted() (int, bool) {
 // decodeSummary reads one index line and marks a row that predates the
 // timeouts field. json omits a false bool, so a row this build wrote cannot
 // be told from one that never had the field by the value alone: the key's
-// absence is what says the row folded deadlines into failed. A line that
-// does not decode is skipped, the same way both callers skipped it before.
+// absence at the top level is what says the row folded deadlines into
+// failed. The presence check decodes the keys rather than searching the
+// line, because an argument or a path may carry the word itself. A line
+// that does not decode is skipped, the same way both callers skipped it
+// before.
 func decodeSummary(line []byte) (Summary, bool) {
 	var s Summary
 	if err := json.Unmarshal(line, &s); err != nil {
 		return Summary{}, false
 	}
-	if !bytes.Contains(line, []byte(`"timeouts"`)) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(line, &keys); err != nil {
+		return Summary{}, false
+	}
+	if _, ok := keys["timeouts"]; !ok {
 		s.Folded = true
 	}
 	return s, true

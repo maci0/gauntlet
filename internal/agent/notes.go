@@ -115,10 +115,16 @@ func ParseSkip(tail []byte) (reason string, ok bool) {
 		return "", false
 	}
 	value := string(matches[len(matches)-1][1])
-	if len(value) < len(skipWord) || !strings.EqualFold(value[:len(skipWord)], skipWord) {
+	// Compare runes, not bytes: "skipped" is one spelling of seven ASCII
+	// bytes, but a case-folded match can span a different byte count (a
+	// multibyte rune whose fold is ASCII, or one that folds longer), and
+	// slicing at len(skipWord) bytes then cuts inside a rune or leaves a
+	// separator glued to the word. Walk the word's runes instead, so the
+	// rest starts exactly after the matched word.
+	word, rest, ok := matchWord(value, skipWord)
+	if !ok || !strings.EqualFold(word, skipWord) {
 		return "", false
 	}
-	rest := value[len(skipWord):]
 	if rest != "" {
 		// A separator, not a longer word ("skippedness"): any space the
 		// Unicode tables know, a colon, or the opening paren of the reason.
@@ -135,6 +141,23 @@ func ParseSkip(tail []byte) (reason string, ok bool) {
 		rest = rest[1 : len(rest)-1]
 	}
 	return cleanReportedLine(rest, fileNoteMax), true
+}
+
+// matchWord splits s after the first len(word) runes, reporting false when s
+// has fewer. The split is by rune, not by byte: a word matched case-folded
+// can occupy a different byte count than its ASCII spelling, and a byte
+// slice at the spelling's length would land inside a rune.
+func matchWord(s, word string) (string, string, bool) {
+	n := utf8.RuneCountInString(word)
+	i := 0
+	for range n {
+		if i >= len(s) {
+			return "", "", false
+		}
+		_, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+	}
+	return s[:i], s[i:], true
 }
 
 // cleanReportedLine sanitizes one line of agent output headed for a file

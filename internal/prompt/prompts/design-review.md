@@ -93,6 +93,7 @@ Instructions:
 - Do not edit ADR/PRD/RFC structure, status, or wording (specs-review owns those documents). Do not edit THREAT_MODEL.md or SECURITY.md (threat-review). Evaluate the decision as implemented in the code.
 - Prefer fewer findings that carry weight over many small ones.
 - Favor the simplest design that satisfies the requirements; call out when the current design is appropriately simple and should stay.
+- If available, use: `rg` to find every switch on a closed set and every caller of a contested type before recommending a change; no dedicated checker exists. Never install tools.
 
 For each finding include:
 - Title
