@@ -16,6 +16,11 @@ import (
 	"github.com/maci0/gauntlet/internal/prompt"
 )
 
+// ErrNoSuggestion is an empty suggestion: the suggester ran and picked
+// nothing. Distinct from a launch or read failure, which named reviews
+// cannot paper over.
+var ErrNoSuggestion = errors.New("no suggestion")
+
 // SuggestConfig asks which reviews apply to a repository, either by an agent
 // or, with Only naming internal/evidence, off the tree's own files.
 type SuggestConfig struct {
@@ -68,9 +73,9 @@ func Suggest(ctx context.Context, cfg SuggestConfig) ([]prompt.Suggestion, agent
 				"stay at one pass: %v", readErr)
 		}
 		if len(picked) == 0 {
-			return nil, spec, errors.New("no review matched anything in this tree " +
-				"(the file-signal suggester found no signal to go on; name reviews with --reviews, " +
-				"or use --suggest-agent to ask a model instead)")
+			return nil, spec, fmt.Errorf("%w: no review matched anything in this tree "+
+				"(the file-signal suggester found no signal to go on; name reviews with --reviews, "+
+				"or use --suggest-agent to ask a model instead)", ErrNoSuggestion)
 		}
 		return picked, spec, nil
 	}
@@ -138,8 +143,8 @@ func Suggest(ctx context.Context, cfg SuggestConfig) ([]prompt.Suggestion, agent
 				logf("Ignoring unknown suggestions: %v%s", unknown, droppedNote(dropped))
 			}
 			if len(picked) == 0 {
-				lastErr = fmt.Errorf("%s printed no usable 'RELEVANT:' lines; "+
-					"pick reviews with --reviews if no agent manages", spec.Label())
+				lastErr = fmt.Errorf("%w: %s printed no usable 'RELEVANT:' lines; "+
+					"pick reviews with --reviews if no agent manages", ErrNoSuggestion, spec.Label())
 				break
 			}
 			return picked, spec, nil

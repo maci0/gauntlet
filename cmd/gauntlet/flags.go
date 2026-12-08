@@ -926,6 +926,12 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		o.reviews = strings.Join(kept, ",")
 		o.reviewsSet = len(kept) > 0
 	}
+	// Naming who suggests also asks for a suggestion: the flag qualifies
+	// --suggest, so alone it did nothing, and a run silently kept the full
+	// schedule the operator meant to narrow.
+	if isFlagSet(fs, "suggest-agent") {
+		o.suggest = true
+	}
 	if slices.Contains(splitNames(o.exclude), prompt.Suggest) {
 		return nil, fmt.Errorf("%q is not a review name; it cannot be excluded", prompt.Suggest)
 	}

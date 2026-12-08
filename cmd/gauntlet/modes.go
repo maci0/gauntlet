@@ -264,6 +264,15 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 			if errors.Is(r.err, context.Canceled) {
 				return r.err
 			}
+			// Reviews named on the command line are scheduled beside the
+			// suggestion, so an empty suggestion alone cannot empty the
+			// schedule: the named ones still run, and saying so beats
+			// failing over an empty pick the operator never asked to rely on.
+			if named, nerr := namedIn(d, opts, excludes[i]); errors.Is(r.err, runner.ErrNoSuggestion) && nerr == nil && len(named) > 0 {
+				r.named = named
+				results[i] = r
+				continue
+			}
 			// "agent failed" is a claim about an agent, and the built-in
 			// file-signal suggester is not one: it launched nothing and spent
 			// nothing, so naming it as the failed party reports a launch that
