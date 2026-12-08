@@ -47,9 +47,10 @@ func init() {
 }
 
 // SandboxSupport reports whether this host can confine an agent's filesystem
-// writes: the mechanism it uses, or an empty ok with the reason it cannot. It
-// is a capability probe rather than a GOOS test, because the answer that
-// decides whether a run starts at all is the host's, not its name: the
+// writes: (#0: mechanism, #1: supported). On failure it returns an empty
+// mechanism, supported=false, and the reason as error. It is a capability
+// probe rather than a GOOS test, because the answer that decides whether a
+// run starts at all is the host's, not its name: the
 // launcher is probed for the file it needs and the kernel is asked whether it
 // knows the syscall. Doctor prints it, since a host without confinement fails
 // every default run at launch with a message no agent output explains.
@@ -97,10 +98,10 @@ func sandboxRoots(o procOpts) ([]string, error) {
 	roots := []string{cwd}
 	// optional marks, per root, one that is dropped rather than fatal when it
 	// does not resolve. It is a parallel slice rather than a count of
-	// leading entries: the temp roots sit at indices 1 and 2, with the git
-	// metadata root and every agent-state and --sandbox-write root after them,
-	// and a count would silently widen into those the moment a second
-	// optional root joined the list.
+	// leading entries: the temp roots are optional even when the git metadata
+	// root sits between them, with every agent-state and --sandbox-write root
+	// after them, and a count would silently widen into those the moment a
+	// second optional root joined the list.
 	optional := []bool{false}
 	if tmp := os.TempDir(); tmp != "" && filepath.IsAbs(tmp) {
 		roots = append(roots, tmp)
