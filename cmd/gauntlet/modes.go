@@ -449,9 +449,8 @@ func scheduleFor(d *dirRun, opts *options, excluded map[string]bool) ([]string, 
 
 // stdin is the one buffered view of os.Stdin for the whole process. A second
 // bufio.Reader over the same file reads ahead and drops what it buffered, so
-// two prompts in one run (the run plan, then the commit a parallel run needs)
-// would answer the second from EOF. Piped answers hit this first: bufio
-// takes every line the pipe holds in its first read.
+// a later prompt in the run would answer from EOF. Piped answers hit this
+// first: bufio takes every line the pipe holds in its first read.
 var stdin = bufio.NewReader(os.Stdin)
 
 // answeredYes reads one line from in and reports whether it accepts the

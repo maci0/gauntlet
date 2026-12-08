@@ -22,14 +22,14 @@ line-length = 100
 src = ["scripts"]
 
 [tool.ruff.lint]
-# Every category these two files already pass, plus pycodestyle errors at
+# Every category the scripts under scripts/ already pass, plus pycodestyle errors at
 # 100 columns and bandit. Defaults were E4/E7/E9/F only.
 #
 # Two of ruff's categories are deliberately absent, so the omission reads as
 # a decision rather than an oversight. `COM` is trailing-comma and whitespace
 # around it, which `ruff format` already settles; enabling both gives two
 # tools an opinion about the same line. `T20` bans `print`, and printing is
-# what these two scripts are for. `DOC` is the one category left off without
+# what the scripts are for. `DOC` is the one category left off without
 # being named here: it only exists under ruff's preview flag, and a stable
 # check must not depend on rules the tool still marks unstable.
 #

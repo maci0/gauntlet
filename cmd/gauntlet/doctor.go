@@ -42,8 +42,8 @@ func probeTools() (map[string]string, func(string) bool) {
 }
 
 // doctor reports which agent CLIs and helper tools are installed. It returns
-// the process exit code: 1 when no agent can be launched at all, or when the
-// state root cannot be written to.
+// exitFail when no agent can be launched at all, when the state root cannot be
+// written to, or when the report cannot be written.
 func doctor(out io.Writer, pal report.Palette, overrides map[string]string, width int) (code int) {
 	w := report.ErrWriter{Out: out}
 	defer func() {
@@ -53,8 +53,8 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 	}()
 
 	// One parallel probe for every binary, instead of one blocking lookup per
-	// question. This is the difference between a snappy doctor and a second of
-	// stat calls on a cold cache.
+	// question. A blocking lookup per question costs repeated stat calls on a
+	// cold cache.
 	found, have := probeTools()
 	mark := func(ok bool, missing string) string {
 		if ok {
@@ -360,8 +360,8 @@ func laneBranches() ([]string, error) {
 // without reading the source. Presence, not meaning: the value of a variable
 // is printed as the operator set it, and nothing here interprets it, because
 // the rules differ per variable (NO_COLOR counts at any value but empty after trimming, the
-// motion and color-force names count as on above empty, 0, false, no, off,
-// and TERM is compared against dumb).
+// motion and color-force names count as on above empty, 0, false, no, off (trimmed and case-folded, internal/envx),
+// and TERM is compared trimmed and case-folded against dumb).
 //
 // GAUNTLET_HOME is left out: the State line above already names it and where
 // it came from. A variable carrying a secret is reported as present and never

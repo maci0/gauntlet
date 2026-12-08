@@ -565,15 +565,11 @@ func TestNoLocalCredentialHelperMeansNoReset(t *testing.T) {
 	}
 }
 
-// The scratch path is built by one function, so that function is where a
-// name carrying a traversal or a leading dash has to be refused. Callers pass
-// already-slugged fragments, so slugging here changes none of their paths.
-
 // An include.path in .git/config pulls driver keys from another file at
 // local scope: `git config --local --list` does not follow it, so drivers
 // there (credential helper, smudge filter, signing program) reached git
 // unblanked. The overlay must be derived from the local-scope listing,
-// which does name included files, and must watch them.
+// which does name included files, and must watch them (internal/gitx/config.go).
 func TestIncludedLocalConfigDriversAreBlanked(t *testing.T) {
 	r := newRepo(t)
 	marker := filepath.Join(t.TempDir(), "pwned")
@@ -931,8 +927,8 @@ func TestBranchOperationsSeparateOptionsWithDashes(t *testing.T) {
 		t.Fatalf("reclaimEmptyBranch failed: %v", err)
 	}
 	// The same check again, now that reclaimEmptyBranch has run: it is the
-	// one call that reaches `git branch -D -- --abort`, and nothing after it
-	// used to assert that no ref took the option-shaped name.
+	// one call that reaches `git branch -D -- --abort`, and no ref may take
+	// the option-shaped name.
 	if out := gitOut(t, r.Dir, "for-each-ref", "--format=%(refname)", "refs/heads/"); strings.Contains(out, "--abort") {
 		t.Fatalf("reclaimEmptyBranch created a branch for the option-shaped name: %s", out)
 	}
