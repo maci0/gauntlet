@@ -22,6 +22,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Added
+
+- `--split REVIEW=N` runs each pass of a review as N copies at once, each
+  scoped to its own part of the tree, so the copies edit disjoint files and
+  their merges do not collide. Each loop cuts the tree into N parts of
+  similar size and logs them as `Split: REVIEW part K/N: ...`. It needs
+  `--jobs N` or more and is refused with `--paths` and `--stacked-prs`.
+
 ### Changed
 
 - `--suggest` no longer caps one triage answer at 20 reviews. Every

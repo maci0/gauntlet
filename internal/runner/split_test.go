@@ -132,7 +132,7 @@ echo done`)
 	if len(scopes) != 3 {
 		t.Fatalf("%d split parts logged, want 3", len(scopes))
 	}
-	for _, f := range strings.Split(gitOut(t, repo, "ls-files"), "\n") {
+	for f := range strings.SplitSeq(gitOut(t, repo, "ls-files"), "\n") {
 		hits := 0
 		for _, s := range scopes {
 			if covers(s, f) {

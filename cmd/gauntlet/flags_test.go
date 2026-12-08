@@ -1587,3 +1587,29 @@ func TestParseFlagsCapsRetries(t *testing.T) {
 		t.Fatalf("retries = %d, want 5", o.retries)
 	}
 }
+
+// --split takes REVIEW=N and needs as many lanes as copies; it cannot be
+// combined with a scope of its own or with stacked PRs.
+func TestParseFlagsSplit(t *testing.T) {
+	o, err := parseFlags([]string{"-j", "3", "--split", "sec=3,doc=2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.split["sec"] != 3 || o.split["doc"] != 2 {
+		t.Fatalf("split = %v", o.split)
+	}
+	for _, argv := range [][]string{
+		{"-j", "2", "--split", "sec=3"},
+		{"-j", "3", "--split", "sec=1"},
+		{"-j", "3", "--split", "sec"},
+		{"-j", "3", "--split", "=3"},
+		{"-j", "3", "--split", "sec=x"},
+		{"-j", "3", "--split", "sec=2,sec=3"},
+		{"-j", "3", "--split", "sec=2", "--paths", "internal"},
+		{"--stacked-prs", "--split", "sec=2"},
+	} {
+		if _, err := parseFlags(argv); err == nil {
+			t.Errorf("%v accepted", argv)
+		}
+	}
+}

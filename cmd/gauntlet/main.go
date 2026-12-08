@@ -159,10 +159,12 @@ type dirRun struct {
 	dir     string
 	set     prompt.Set
 	reviews []string
-	lock    *runner.Lock
-	r       *runner.Runner
-	stats   *runner.Stats
-	loops   int
+	// split is --split resolved against this directory's reviews.
+	split map[string]int
+	lock  *runner.Lock
+	r     *runner.Runner
+	stats *runner.Stats
+	loops int
 	// carriedLoops are the loops this directory finished in an earlier
 	// process, before a hot reload handed the run over.
 	carriedLoops int
@@ -562,6 +564,14 @@ func run(argv []string) (code int) {
 		return cmdShowPrompt(stdout, runs[0].set, opts)
 	}
 
+	// Resolved for every directory, a resumed one included: a hot reload keeps
+	// its schedule but must keep splitting it too.
+	for _, d := range runs {
+		var err error
+		if d.split, err = splitIn(d, opts); err != nil {
+			return failExit("usage", err.Error())
+		}
+	}
 	if err := planReviews(ctx, needPlanning(runs, prior, resumed), opts, agents, stdout, pal,
 		runClock); err != nil {
 		if errors.Is(err, errAborted) {
@@ -823,7 +833,7 @@ func run(argv []string) (code int) {
 			Seed:                 opts.seed,
 			// The dashboard renders the feed from these events, so --tui must
 			// not suppress them; only --quiet does.
-			Yolo: opts.yolo, Paths: opts.paths, AppendInstruction: opts.appendInstruction, Raw: opts.raw, Quiet: opts.quiet, Stream: opts.stream,
+			Yolo: opts.yolo, Paths: opts.paths, Split: d.split, AppendInstruction: opts.appendInstruction, Raw: opts.raw, Quiet: opts.quiet, Stream: opts.stream,
 			ContinueSessions: opts.continueSessions,
 			RunID:            runID, Version: version, OwnArtifacts: ownArtifacts,
 			Generation: prior.Reloads, OnProgress: onProgress,

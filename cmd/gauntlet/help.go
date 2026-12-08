@@ -61,6 +61,7 @@ var helpGroups = []flagGroup{
 		{"x", "exclude", "LIST", "reviews and/or sets to skip (repeatable)"},
 		{"", "append", "TEXT", "append an instruction to every review prompt (4 KiB cap)"},
 		{"", "paths", "LIST", "scope reviews to these files, directories, or globs, relative to the reviewed directory; prompt-enforced, the agent keeps the whole tree (repeatable)"},
+		{"", "split", "REVIEW=N", "run each pass of REVIEW as N copies at once, each told to edit only its own part of the tree; needs --jobs N or more, not with --paths or --stacked-prs (repeatable)"},
 		{"", "max-reviews", "N", "cap reviews per loop, cut after the seeded shuffle so --seed replays which N ran; a repeated review fills one slot per listing (0 = unlimited)"},
 		{"s", "suggest", "", "pick and weight reviews (1-3 passes); default: file signals; use --suggest-agent for a model; named reviews are scheduled as well"},
 		{"", "suggest-agent", "AGENT", "agent to run the suggest step (default: gauntlet, choosing from file signals with no model)"},
