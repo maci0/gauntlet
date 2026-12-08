@@ -1,14 +1,8 @@
 // Copyright (C) 2026 Marcel W. Wysocki
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package report renders a run for a reader, on a plain stream rather than on
-// a screen. It is the counterpart to internal/ui: both consume the same event
-// bus and the same result types, one drawing a dashboard and one writing lines,
-// and a run with no TTY is not a run with no report.
-//
-// It takes a run's contribution as values (a Dir per directory, a Result per
-// review) rather than the composition root's own run state, so the layering
-// stays one-way: cmd/gauntlet decides what ran, this decides how it reads.
+// Color policy and ANSI palette for the plain reporter. The package
+// comment lives in report.go.
 
 package report
 
