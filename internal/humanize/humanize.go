@@ -1,9 +1,9 @@
 // Copyright (C) 2026 Marcel W. Wysocki
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package humanize converts and formats durations and counts for display. One
-// implementation so the prompt text, the logs, and the dashboard never
-// disagree about what "1h05m" means.
+// Package humanize formats durations and counts for display. One
+// implementation so prompt text, logs, and the dashboard agree on
+// what "1h05m" means.
 package humanize
 
 import (
@@ -21,11 +21,11 @@ import (
 // seconds rather than a time.Duration's nanoseconds, so the multiply is the
 // conversion and every reader has to make it.
 //
-// A value at or below zero, a NaN or an infinity, and a magnitude at or past
-// the nanosecond range are all refused rather than clamped. json.Unmarshal hands
-// back whatever the bytes held, and a corrupt or hostile journal is a file the
-// tool reads: a negative duration renders as a run that never ended, and a
-// past-the-range one wraps to a negative int64 and does the same.
+// Values at or below zero, NaN, infinity, and magnitudes at or past the
+// nanosecond range are refused, not clamped: json.Unmarshal returns
+// whatever the bytes held, and a corrupt or hostile journal is a file
+// this tool reads. A negative duration renders as a run that never
+// ended, and a past-the-range value wraps to a negative int64 likewise.
 func Seconds(secs float64) (time.Duration, bool) {
 	if secs <= 0 || math.IsNaN(secs) || math.IsInf(secs, 0) {
 		return 0, false
@@ -60,16 +60,13 @@ func Duration(d time.Duration) string {
 // Clock renders an instant as local wall clock with its zone offset: the
 // prefix a log line and a journal replay carry.
 //
-// The offset is not decoration. Local wall clock alone names one instant per
-// day unambiguously, so a run long enough to cross local midnight prints
-// 23:59:59 and then 00:00:01 as if time had run backwards, and on each DST
-// transition the same wall-clock hour is either absent or repeated: a run
-// logging 02:30:00+02:00 and an hour later 02:30:00+01:00 in Europe/Warsaw
-// prints the identical stamp for two events an hour apart. The offset is what
-// tells those readings apart, and it names the zone they are in besides.
+// The offset is not decoration. Without it, a run logging 02:30:00+02:00
+// and an hour later 02:30:00+01:00 in Europe/Warsaw prints the identical
+// stamp for two events an hour apart: a fall-back repeats the wall-clock
+// hour. The offset tells those readings apart and names the zone.
 //
-// 13 characters, the width the `gauntlet show` timestamp column is already
-// padded to.
+// 13 characters. `gauntlet show` prints it before a kind column padded
+// to 13; keep the width so lines align.
 func Clock(t time.Time) string {
 	return t.Local().Format("15:04:05-0700")
 }
@@ -94,9 +91,9 @@ func Count(n int) string {
 	return b.String()
 }
 
-// Plural counts a thing in words, taking both spellings so a caller with an
-// irregular noun does not have to append an "s" to get it wrong. The count is
-// grouped, so a long figure reads as one number rather than as digits.
+// Plural renders n with the noun spelling for that count (one for 1,
+// many otherwise), so irregular nouns need no appended "s". The count
+// is grouped, so a long figure reads as one number.
 func Plural(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one
@@ -131,11 +128,10 @@ func Share(part, whole int) int {
 	return int(q)
 }
 
-// ListOf names a few items and counts the rest, for a message that has to fit
-// on one line: "a.go, b.go, c.go and 4 more". The count is taken from total,
-// so passing a shorter items than total is what makes the rest appear: a
-// caller that holds only the names it will print does not build the ones it
-// will not.
+// ListOf names up to limit items and counts the rest against total, so
+// a message fits on one line: "a.go, b.go, c.go and 4 more". A caller
+// holding only the names it prints passes that shorter slice with the
+// full total.
 func ListOf(items []string, limit, total int) string {
 	switch {
 	case len(items) == 0:

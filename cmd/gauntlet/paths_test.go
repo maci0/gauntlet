@@ -121,9 +121,10 @@ func TestStateRootAgreement(t *testing.T) {
 }
 
 // resolveDirs turns flags into absolute directories. A quoted glob still
-// expands (the shell had its chance), globs skip non-directories and may
-// match nothing only as a whole, while a literal path that is missing or a
-// file is the user naming something specific and must be refused.
+// expands (the shell had its chance); glob matches skip non-directories
+// individually, and a glob ending with no directories is an error. A
+// literal path that is missing or a file names something specific and
+// must be refused.
 func TestResolveDirs(t *testing.T) {
 	base := t.TempDir()
 	mkdir := func(name string) string {

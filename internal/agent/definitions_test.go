@@ -10,12 +10,10 @@ import (
 	"testing"
 )
 
-// DefinitionsOnDisk answers "did the copy I am checking carry the definitions
-// it was supposed to", which the registry cannot answer. A restored tree whose
-// agents.json never arrived still runs, on the built-in agents, with nothing
-// anywhere saying a definition is gone, and the registry is read from the
-// startup that loaded it rather than from the tree a restore is checking. The
-// count is what two trees are compared on, so it has to come from the file.
+// DefinitionsOnDisk answers "did this copy carry its definitions", which
+// the registry cannot: it reflects startup, not the tree under check.
+// A restored tree whose agents.json never arrived still runs on the
+// built-ins with nothing saying a definition is gone. Count the file.
 func TestDefinitionsOnDiskCountsTheFileRatherThanTheRegistry(t *testing.T) {
 	t.Cleanup(resetCustom(t))
 	dir := t.TempDir()

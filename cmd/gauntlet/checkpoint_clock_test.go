@@ -11,14 +11,12 @@ import (
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
-// A crash checkpoint is what `gauntlet resume` picks the run back up from, so
-// the two numbers it carries decide how the rest of the run is treated: the
-// stamp answers "is this process still alive" and the handoff's elapsed is
-// carried into the successor's startedAt, where it feeds --runtime. Both were
-// read from the process's own monotonic clock instead of the run clock, which
-// left the checkpoint as the one artifact in the run that no replay could
-// reproduce: two runs of one seed under one frozen run clock wrote identical
-// journals and two different checkpoints.
+// A crash checkpoint is what `gauntlet resume` picks the run back up
+// from. Its stamp answers "is this process still alive"; its handoff
+// elapsed feeds the successor's startedAt and --runtime. Both once came
+// from the process monotonic clock, not the run clock, so two runs of
+// one seed under one frozen run clock wrote identical journals and
+// different checkpoints: no replay could reproduce the checkpoint.
 //
 // The assertion is the pairing the clock promises everywhere else: the stamp
 // and the elapsed come from the same reading, and both are that reading. A
