@@ -1478,7 +1478,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		// parser sees a stray byte). Trim to the last complete rune so the
 		// head is one well-formed text value on every path.
 		head := headText(buf[:n])
-		testSignals(s, rel, head)
+		code := testSignals(s, rel, head)
 		if !legacy {
 			continue
 		}
@@ -1487,7 +1487,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 			markFound(s, wanted[len(marks):], asciiFold(scratch[:0], head))
 		} else {
 			sourceImports(s, rel, head)
-			domainSignals(s, rel, head)
+			domainSignalsCode(s, rel, head, code)
 			search := wanted
 			if !s.countsProgram(rel) {
 				search = inTests

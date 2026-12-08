@@ -65,7 +65,13 @@ func isDomainIdentStart(c byte) bool {
 // Generic entity/repository/service names need a domain boundary and guarded
 // behavior. Explicit tactical building blocks stand on their own. Operations
 // on recognizable business concepts can establish a domain without DDD names.
-func domainSignals(s *signals, rel string, head []byte) {
+func domainSignals(s *signals, rel string, head []byte) { domainSignalsCode(s, rel, head, nil) }
+
+// domainSignalsCode is domainSignals over an already-masked head: code is the
+// domainNonCode mask of head when the caller built one (testSignals does),
+// nil when it did not. Sharing the mask pays for one ReplaceAll per head
+// instead of two over the same 4 KiB.
+func domainSignalsCode(s *signals, rel string, head, code []byte) {
 	ext := foldKey(filepath.Ext(rel))
 	base := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
 	if !sourceExts[ext] || ext == ".sql" || ext == ".sh" || ext == ".bash" || ext == ".zsh" ||
@@ -79,11 +85,20 @@ func domainSignals(s *signals, rel string, head []byte) {
 			return
 		}
 	}
-	code := domainNonCode.ReplaceAll(head, []byte(" "))
-	tactical := aggregateAnnotation.Match(code)
+	// Both marks are presence flags (set to 1, never counted past it). Once
+	// both stand, only a domain path could change either reading, so off one
+	// the mask and the identifier walk buy nothing. Path verdicts hoisted
+	// above the walk for the same reason.
 	lowerPath := foldKey(filepath.ToSlash(rel))
 	tactPath := tacticalPath.MatchString(lowerPath)
 	domPath := domainPath.MatchString(lowerPath)
+	if s.mark["ddd_model"] > 0 && s.mark["ddd_behavior"] > 0 && !domPath {
+		return
+	}
+	if code == nil {
+		code = domainNonCode.ReplaceAll(head, []byte(" "))
+	}
+	tactical := aggregateAnnotation.Match(code)
 	var aggregate, business, operation, constructor, guarded, invariant, state, rejection, model bool
 	// lowerBuf/nameBuf reused per identifier: the old code allocated
 	// string(raw), ToLower, and ReplaceAll per identifier (~1.5k allocs per

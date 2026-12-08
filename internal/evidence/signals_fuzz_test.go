@@ -66,14 +66,14 @@ func freshSignals() signals {
 func scanHead(name string, head []byte) signals {
 	s := freshSignals()
 	record(&s, name)
-	testSignals(&s, name, head)
+	code := testSignals(&s, name, head)
 	switch base := strings.ToLower(filepath.Base(name)); base {
 	case "package.json", "plugin.json", "pyproject.toml", "cargo.toml", "setup.cfg":
 		packageMetadata(&s, name, head)
 	default:
 		if !testConfig(base) {
 			sourceImports(&s, name, head)
-			domainSignals(&s, name, head)
+			domainSignalsCode(&s, name, head, code)
 		}
 	}
 	search := markSearch(nil)

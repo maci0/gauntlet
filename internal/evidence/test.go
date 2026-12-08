@@ -133,10 +133,13 @@ func carriedTree(rel string) bool {
 
 // testSignals shares the bounded head scan. Comments, quoted examples, test
 // fixtures, and empty files cannot establish a production path. Config-only
-// heads do not enter the other marker scans.
-func testSignals(s *signals, rel string, head []byte) {
+// heads do not enter the other marker scans. It returns the masked code it
+// built (comments and quoted text blanked) so the caller can reuse it for
+// the domain scan instead of masking the same head a second time; nil means
+// no mask was built.
+func testSignals(s *signals, rel string, head []byte) []byte {
 	if testFixture(rel) {
-		return
+		return nil
 	}
 	name := foldKey(filepath.Base(rel))
 	if name == "deno.json" {
@@ -144,7 +147,7 @@ func testSignals(s *signals, rel string, head []byte) {
 		if json.Unmarshal(head, &config) == nil && testCommand(config.Tasks["test"]) {
 			s.mark["test_runner"] = 1
 		}
-		return
+		return nil
 	}
 	if testConfig(name) {
 		for line := range strings.SplitSeq(string(head), "\n") {
@@ -154,22 +157,23 @@ func testSignals(s *signals, rel string, head []byte) {
 				s.mark["test_runner"] = 1
 			}
 		}
-		return
+		return nil
 	}
 	ext := foldKey(filepath.Ext(rel))
 	if !sourceExts[ext] || ext == ".sql" || ext == ".h" || ext == ".hpp" || strings.HasSuffix(name, ".d.ts") {
-		return
+		return nil
 	}
 	code := domainNonCode.ReplaceAll(head, []byte(" "))
 	if len(bytes.TrimSpace(code)) == 0 {
-		return
+		return code
 	}
 	if testFile(rel) {
 		s.mark["test_contract"] = 1
-		return
+		return code
 	}
 	s.mark["test_production"] = 1
 	if ext == ".go" && s.goTests || ext == ".rs" && s.rustTests {
 		s.mark["test_runner"] = 1
 	}
+	return code
 }
