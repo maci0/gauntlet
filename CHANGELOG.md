@@ -37,6 +37,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Changed
 
+- Release binaries are now position-independent executables (`-buildmode=pie`):
+  they load at a random base with full RELRO and a non-executable stack instead of fixed addresses, `make dist` verifies the recorded mode in every asset, recipes export a default `SOURCE_DATE_EPOCH`, and `.python-version` pins the script interpreter CI already installs.
 - The project site's body now leads with the Avenir Next stack the README is set in rather than the system-ui default, its feature list hangs from a left rule in the mark's hue instead of equal cards, and the README's license and platform badges are gone: the two badges left state CI and release state the text does not already state.
 
 ## 1.55.2

@@ -1277,7 +1277,7 @@ func TestDistVerifiesTheBuildSettingsInEveryAsset(t *testing.T) {
 	}
 	for _, want := range []string{
 		"$(GO) version -m",
-		`kv="GOOS=$$goos GOARCH=$$goarch"`,
+		`kv="GOOS=$$goos GOARCH=$$goarch -buildmode=pie"`,
 		"GOAMD64=$(GOAMD64)",
 		"GOARM64=$(GOARM64)",
 		`[ "$$got" = "$$want" ]`,
@@ -1295,6 +1295,28 @@ func TestDistVerifiesTheBuildSettingsInEveryAsset(t *testing.T) {
 
 // make clean must sweep dist, build binaries, and scratch files. The paths
 // are quoted and the glob's `*` stays outside them, which is what a glob is.
+// Every place that links the shipped binary asks for the PIE mode, and
+// `dist` reads the mode back out of each asset, so a dropped flag ships
+// ET_EXEC bytes under a release name only if the check goes with it. The
+// mode travels in the same kv list as GOOS, as a `-buildmode=pie` pair
+// because the setting has no `key=value` spelling.
+func TestDistBuildsPieAndVerifiesIt(t *testing.T) {
+	text := makefileText(t)
+	for _, target := range []string{"build", "dist", "repro"} {
+		recipe := makefileRecipe(text, target)
+		if !strings.Contains(recipe, "-buildmode=pie") {
+			t.Errorf("make %s must build with -buildmode=pie: a fixed-address executable has no ASLR base and no full RELRO", target)
+		}
+	}
+	recipe := makefileRecipe(text, "dist")
+	if !strings.Contains(recipe, `kv="GOOS=$$goos GOARCH=$$goarch -buildmode=pie"`) {
+		t.Fatal("make dist must verify the recorded build mode of every asset, not only its platform")
+	}
+	if !strings.Contains(text, "SOURCE_DATE_EPOCH ?= 0") {
+		t.Fatal("Makefile must export a default SOURCE_DATE_EPOCH, so a recipe that formats a date never reads the wall clock")
+	}
+}
+
 func TestMakefileCleanRemovesScratchAndBinaries(t *testing.T) {
 	text := makefileText(t)
 	if !strings.Contains(text, `rm -rf "$(DIST)" "$(BINARY)" "$(BINARY)"_* .scratch`) {

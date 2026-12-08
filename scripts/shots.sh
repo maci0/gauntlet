@@ -40,6 +40,7 @@ export GOFIPS140=off
 # prints. The Makefile pins the same two for everything it runs.
 export LC_ALL=C
 export TZ=UTC
+export SOURCE_DATE_EPOCH=0
 
 # Walk up to the module root rather than assuming where this script sits.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
