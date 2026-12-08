@@ -321,18 +321,18 @@ func TestInterruptedSuggestReturnsContextCanceled(t *testing.T) {
 func TestListReviewsReportsOutputFailure(t *testing.T) {
 	set := promptPair(t)
 	var rendered bytes.Buffer
-	if err := report.ListReviews(&rendered, report.Palette{}, set, set.Names, 100); err != nil {
+	if err := report.ListReviews(&rendered, report.Palette{}, set, set.Names(), 100); err != nil {
 		t.Fatalf("listing exited %v", err)
 	}
 	sink := &failWriter{remaining: rendered.Len() / 2}
-	if err := report.ListReviews(sink, report.Palette{}, set, set.Names, 100); err == nil {
+	if err := report.ListReviews(sink, report.Palette{}, set, set.Names(), 100); err == nil {
 		t.Fatal("expected error on failed write")
 	}
 }
 
 func TestDryRunReportsOutputFailure(t *testing.T) {
 	set := promptPair(t)
-	d := &dirRun{dir: t.TempDir(), set: set, reviews: set.Names}
+	d := &dirRun{dir: t.TempDir(), set: set, reviews: set.Names()}
 	var rendered bytes.Buffer
 	if err := dryRun(&rendered, report.Palette{}, []*dirRun{d}, nil, &options{timeout: time.Minute}); err != nil {
 		t.Fatalf("dry run exited %v", err)

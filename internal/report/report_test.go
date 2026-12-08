@@ -402,7 +402,7 @@ func TestListingColumnsLineUpForWideNames(t *testing.T) {
 	}
 
 	var list bytes.Buffer
-	ListReviews(&list, Palette{}, set, set.Names, 100)
+	ListReviews(&list, Palette{}, set, set.Names(), 100)
 	// The legend names [project] too and is not a row of the table.
 	rows := ""
 	for line := range strings.SplitSeq(list.String(), "\n") {

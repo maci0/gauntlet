@@ -147,7 +147,7 @@ func (s Set) Expand(list, flag string, emptyOK bool) ([]string, error) {
 			var expanded []string
 			switch {
 			case name == "all":
-				expanded = append(expanded, s.Names...)
+				expanded = append(expanded, s.names...)
 			case name == "project":
 				expanded = s.ProjectNames()
 			default:
@@ -184,9 +184,9 @@ func (s Set) Expand(list, flag string, emptyOK bool) ([]string, error) {
 // match sets, full names, and suffixless stems, since all three are accepted
 // input, and compare case-insensitively so ALL and Quick still hint.
 func (s Set) unknownError(unknown map[string]bool, flag string) error {
-	candidates := make([]string, 0, len(s.Names)*2+len(Sets)+len(DynamicSets))
-	candidates = append(candidates, s.Names...)
-	for _, n := range s.Names {
+	candidates := make([]string, 0, len(s.names)*2+len(Sets)+len(DynamicSets))
+	candidates = append(candidates, s.names...)
+	for _, n := range s.names {
 		candidates = append(candidates, strings.TrimSuffix(n, "-review"))
 	}
 	candidates = append(candidates, SetNames()...)
@@ -207,5 +207,5 @@ func (s Set) unknownError(unknown map[string]bool, flag string) error {
 	}
 	return fmt.Errorf("unknown review(s) in %s: %s (Sets: %s; Reviews: %s)",
 		flag, strings.Join(described, ", "),
-		strings.Join(SetNames(), ", "), strings.Join(s.Names, ", "))
+		strings.Join(SetNames(), ", "), strings.Join(s.names, ", "))
 }

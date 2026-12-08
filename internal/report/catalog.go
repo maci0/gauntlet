@@ -28,7 +28,7 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 			"[project] discovered in the reviewed tree", width, 4)))
 	nameCol := 0
 	markCol := 2
-	for _, n := range set.Names {
+	for _, n := range set.Names() {
 		nameCol = max(nameCol, Cells(n))
 		// "x10" is three columns where every other mark is two, and PadCells
 		// only pads, so a mark wider than its column would push the rest of
@@ -36,7 +36,7 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 		markCol = max(markCol, Cells(ReviewMark(weight[n])))
 	}
 	nameCol++
-	for _, name := range set.Names {
+	for _, name := range set.Names() {
 		rev, _ := set.Get(name)
 		mark := ReviewMark(weight[name])
 		origin := ""

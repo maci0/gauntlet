@@ -33,8 +33,8 @@ func cmdShowPrompt(out io.Writer, set prompt.Set, opts *options) int {
 	rev, ok := set.Get(opts.showPrompt)
 	if !ok {
 		if rev, ok = set.Get(opts.showPrompt + "-review"); !ok {
-			candidates := append([]string{}, set.Names...)
-			for _, n := range set.Names {
+			candidates := append([]string{}, set.Names()...)
+			for _, n := range set.Names() {
 				if stem, ok := strings.CutSuffix(n, "-review"); ok {
 					candidates = append(candidates, stem)
 				}
@@ -44,7 +44,7 @@ func cmdShowPrompt(out io.Writer, set prompt.Set, opts *options) int {
 				hint = fmt.Sprintf(" (did you mean %q?)", c)
 			}
 			return failExit("usage", fmt.Sprintf("Unknown review: %s%s (Reviews: %s)",
-				opts.showPrompt, hint, strings.Join(set.Names, ", ")))
+				opts.showPrompt, hint, strings.Join(set.Names(), ", ")))
 		}
 	}
 	name := rev.Name
@@ -199,7 +199,7 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 			d.reviews = reviews
 			continue
 		}
-		for _, n := range d.set.Names {
+		for _, n := range d.set.Names() {
 			if !excluded[n] {
 				pools[i] = append(pools[i], n)
 			}
@@ -424,7 +424,7 @@ func scheduleFor(d *dirRun, opts *options, excluded map[string]bool) ([]string, 
 		}
 		scheduled = names
 	} else {
-		scheduled = append(scheduled, d.set.Names...)
+		scheduled = append(scheduled, d.set.Names()...)
 	}
 	kept := scheduled[:0]
 	for _, n := range scheduled {

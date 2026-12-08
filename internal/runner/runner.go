@@ -234,10 +234,16 @@ type Runner struct {
 	// reviews that already ran in the interrupted loop. taken is what was
 	// popped off it and has no recorded result yet, in the order it was taken:
 	// a crash checkpoint counts those as unfinished, since their agent dies
-	// with the process. A name can appear twice (a weighted review).
-	taken     []string
+	// with the process. Entries carry their queue identity, because a name
+	// can appear twice (a weighted review) and only one occurrence retires
+	// when its result is recorded.
+	taken     []queued
 	pendingMu sync.Mutex
 	pending   []queued
+	// queueSeq mints queued identities. It never resets: setPending arms a
+	// new loop over the same taken list, and an identity reused across
+	// loops would let a stale record retire a later loop's occurrence.
+	queueSeq int
 	// resume is the queue handed over by a previous process; it replaces the
 	// first loop's schedule.
 	resume []string
@@ -520,7 +526,9 @@ func (r *Runner) Unfinished() []string {
 		return append(running, queued...)
 	}
 	out := make([]string, 0, len(r.taken)+len(r.pending))
-	out = append(out, r.taken...)
+	for _, q := range r.taken {
+		out = append(out, q.review)
+	}
 	for _, q := range r.pending {
 		out = append(out, q.review)
 	}
@@ -530,10 +538,17 @@ func (r *Runner) Unfinished() []string {
 // record files one review's result. The stats come first and the in-flight
 // entry goes second, so a concurrent Unfinished-then-Results read sees the
 // review at least once.
-func (r *Runner) record(res Result) {
+func (r *Runner) record(res Result) { r.recordTaken(res, queued{review: res.Review, seq: -1}) }
+
+// recordTaken is record for a review taken from the pending queue: the
+// taken entry drops by occurrence identity, not by name, so recording the
+// second of two same-named reviews cannot retire the first still running.
+// A stack layer is recorded more than once on its way to publish; only the
+// first record retires the entry, the rest are no-ops here.
+func (r *Runner) recordTaken(res Result, q queued) {
 	r.st.Add(res)
 	r.pendingMu.Lock()
-	if i := slices.Index(r.taken, res.Review); i >= 0 {
+	if i := slices.Index(r.taken, q); i >= 0 {
 		r.taken = slices.Delete(r.taken, i, i+1)
 	}
 	r.pendingMu.Unlock()

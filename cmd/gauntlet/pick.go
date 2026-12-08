@@ -126,7 +126,7 @@ func pickGroups(set prompt.Set) []ui.PickGroup {
 		}
 	}
 	var rest []ui.PickReview
-	for _, name := range set.Names {
+	for _, name := range set.Names() {
 		if !claimed[name] {
 			rest = append(rest, describe(name))
 		}
