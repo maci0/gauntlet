@@ -39,6 +39,40 @@ func TestParseSpecs(t *testing.T) {
 	}
 }
 
+// A Spec built directly, as Config.Agents allows, must not bypass the
+// invariants ParseSpecs enforces on text: an unsupported pin was silently
+// dropped by the argv builder (agy:model ran agy with no model, gemini@high
+// ran gemini with no effort), and a leading-dash model landed in argv as the
+// next flag. The label printed on every run line named a launch that never
+// happened.
+func TestBuildCmdRefusesInvalidSpec(t *testing.T) {
+	cases := []Spec{
+		{Tool: "agy", Model: "some-model"},
+		{Tool: "clanker", Model: "m"},
+		{Tool: "zcode", Model: "m"},
+		{Tool: "gemini", Effort: "high"},
+		{Tool: "claude", Model: "-evil"},
+		{Tool: "claude", Model: "a,b"},
+		{Tool: "claude", Effort: "-x"},
+		{Tool: "dsh", Model: "bad model!"},
+		{Tool: ""},
+	}
+	for _, sp := range cases {
+		if _, err := BuildCmd(sp, "P", BuildOpts{}); err == nil {
+			t.Errorf("BuildCmd(%+v) should be rejected", sp)
+		}
+	}
+	for _, sp := range []Spec{
+		{Tool: "claude", Model: "opus", Effort: "high"},
+		{Tool: "agy"},
+		{Tool: "gemini", Model: "flash"},
+	} {
+		if _, err := BuildCmd(sp, "P", BuildOpts{}); err != nil {
+			t.Errorf("BuildCmd(%+v): %v", sp, err)
+		}
+	}
+}
+
 // The name is normalized before the case fold, so the decomposed spelling a
 // macOS terminal hands over and the composed one a definition file carries
 // name the same agent. Folding first splits them: ToLower of the decomposed

@@ -525,8 +525,43 @@ type BuildOpts struct {
 // The margin below MAX_ARG_STRLEN leaves room for the flags around it.
 const maxPromptArg = 120 << 10
 
+// validateSpec is the Spec invariant every entry point shares. ParseSpecs
+// enforces it for text it parses; BuildCmd enforces it again because a Spec
+// is a plain struct a caller can build directly (the runner's Config.Agents
+// is one), and a builder that silently dropped an unsupported pin or spliced
+// a leading-dash model in as the next flag would run a different agent than
+// the label every log line names.
+func validateSpec(spec Spec) error {
+	if !isValid(spec.Tool) {
+		return fmt.Errorf("unknown tool: %s", spec.Tool)
+	}
+	if spec.Model != "" && !takesModel(spec.Tool) {
+		return fmt.Errorf("%s does not support specifying a model: %q", spec.Tool, spec.Label())
+	}
+	if spec.Model != "" {
+		if err := validateModel(spec.Model); err != nil {
+			return err
+		}
+		if spec.Tool == "dsh" && !dshModelRe.MatchString(spec.Model) {
+			return fmt.Errorf("invalid dsh model name: %q (letters, digits, . _ / : -)", spec.Model)
+		}
+	}
+	if spec.Effort != "" {
+		if !takesEffort(spec.Tool) {
+			return fmt.Errorf("%s does not support specifying a reasoning effort: %q", spec.Tool, spec.Label())
+		}
+		if !effortRe.MatchString(spec.Effort) {
+			return fmt.Errorf("invalid effort in %q: %q (letters, digits, . _ -)", spec.Label(), spec.Effort)
+		}
+	}
+	return nil
+}
+
 // BuildCmd returns the argv that runs one prompt headlessly through spec.
 func BuildCmd(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
+	if err := validateSpec(spec); err != nil {
+		return nil, err
+	}
 	var (
 		cmd []string
 		err error
