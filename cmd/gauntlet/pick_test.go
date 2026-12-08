@@ -32,10 +32,10 @@ func TestPickNeedsBothTerminals(t *testing.T) {
 	}
 }
 
-// The launcher composes one run for one tree. A --dirs naming several used to
-// be narrowed to the first without a word, so the run covered a different set
-// of trees than the ones asked for; it is a usage error now, and the message
-// names the count so the reader can see what was dropped.
+// The launcher composes one run for one tree. A --dirs naming several is a
+// usage error, because cmdPick refuses it rather than narrowing the list to
+// the first tree, which would run a different set of trees than the ones
+// named. The message names the count.
 func TestPickRefusesSeveralDirectories(t *testing.T) {
 	first := t.TempDir()
 	second := t.TempDir()

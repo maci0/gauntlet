@@ -13,9 +13,9 @@ import (
 
 // A branch left for a human is the one thing on the fallback screen that has
 // to be acted on outside it, and the fallback is all a reader in a small
-// terminal ever sees. It named the branches but not how many, and nothing on
-// it said the line is cut: past the bound a conflict was a branch a person
-// could not find.
+// terminal ever sees. The line leads with the total branch count (kept
+// branches plus the ones the bound dropped), and names the newest branches
+// with an "older" count for the rest.
 func TestMinimalScreenCountsTheUnmergedBranches(t *testing.T) {
 	m := newModel(demoConfig())
 	m.w, m.h, m.ready = 50, 10, true
@@ -26,7 +26,7 @@ func TestMinimalScreenCountsTheUnmergedBranches(t *testing.T) {
 	if !strings.Contains(got, "unmerged: 1,") {
 		t.Fatalf("the fallback does not count the branches:\n%s", got)
 	}
-	// The review and its branch, which is the pair a person merges from.
+	// The review and its branch, the pair a person merges from.
 	if !strings.Contains(got, "sec (gauntlet/x/sec-review)") {
 		t.Fatalf("the fallback does not say which branch to merge:\n%s", got)
 	}

@@ -41,8 +41,8 @@ func TestChecksumFor(t *testing.T) {
 	if _, ok := checksumFor("deadbeef  short-hash-line", "short-hash-line"); ok {
 		t.Fatal("a short hash must not be accepted")
 	}
-	// A 64-byte field that is not hex is not a digest. Length alone used to
-	// accept one, and ToLower then returned it mangled (multibyte runes grow
+	// A 64-byte field that is not hex is not a digest. Accepting it on length
+	// alone would let ToLower return it mangled (multibyte runes can grow
 	// when folded), so Apply would fail closed against an invented value
 	// instead of reporting the missing entry.
 	// Regression: FuzzChecksumFor/ffc9bf6d6a299570.
@@ -56,9 +56,9 @@ func TestChecksumFor(t *testing.T) {
 // content. This listing crosses a trust boundary: it comes from the release
 // server and decides which digest the downloaded binary must match. The
 // contract pinned here is what applyTo relies on: whatever checksumFor
-// accepts is exactly 64 characters, lowercased, and corresponds to an entry
-// of the listing whose file basename names the requested asset, so a
-// fabricated hash or one attributed to a different file can never be chosen.
+// accepts is exactly 64 bytes, lowercased hex, from an entry whose file
+// basename names the requested asset, so a fabricated hash or one attributed
+// to a different file can never be chosen.
 func FuzzChecksumFor(f *testing.F) {
 	sum := strings.Repeat("a", 64)
 	f.Add(sum+"  gauntlet_1.2.3_linux_amd64\n", "gauntlet_1.2.3_linux_amd64")
@@ -290,10 +290,10 @@ func TestCheckRejectsMalformedRepo(t *testing.T) {
 	}
 }
 
-// stubTransport answers a Check request without network: Check builds its
-// request against api.github.com and the global client is the only seam, so a
-// stub Transport is how the happy path is pinned for a function whose request
-// line never leaves the process in a test.
+// stubTransport answers a Check request without network. Check builds its
+// URL against api.github.com, and the global client is the only seam a test
+// can swap, so a stub Transport is how the happy path is pinned: the request
+// Check sends is captured here, and no request leaves the process.
 type stubTransport struct {
 	status  int
 	body    string
@@ -633,7 +633,7 @@ func TestDownloadNamesTheAssetItCouldNotFinish(t *testing.T) {
 }
 
 // hijackAndDrop takes the connection out from under the client without a
-// response, the way a proxy dying or a laptop changing networks does.
+// response, as a proxy dying or a network changing does.
 func hijackAndDrop(w http.ResponseWriter) {
 	hj, ok := w.(http.Hijacker)
 	if !ok {

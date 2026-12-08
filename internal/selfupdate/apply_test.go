@@ -164,9 +164,10 @@ func TestApplyReplacesTargetOnMatch(t *testing.T) {
 	}
 }
 
-// The rename that installs a release is the one step an update cannot undo, so
-// the binary it replaces is kept beside it: a release that installs and then
-// misbehaves is rolled back by renaming that copy back over the new one.
+// The rename that installs a release is the one step an update cannot undo,
+// so the binary it replaces is kept beside it, with its SHA-256: a rollback
+// verifies the copy against that digest, then renames it back over the new
+// one.
 func TestApplyKeepsTheReplacedBinaryForRollback(t *testing.T) {
 	payload := []byte("#!/bin/sh\necho new\n")
 	h := sha256.Sum256(payload)
@@ -197,8 +198,8 @@ func TestApplyKeepsTheReplacedBinaryForRollback(t *testing.T) {
 	if fi.Mode().Perm()&0o111 == 0 {
 		t.Fatalf("the kept binary is not executable: %v", fi.Mode())
 	}
-	// The documented rollback is a rename, so it has to work: putting the
-	// copy back restores the old binary byte for byte.
+	// The documented rollback renames the copy back, so putting it back
+	// must restore the old binary byte for byte.
 	if err := os.Rename(prev, target); err != nil {
 		t.Fatal(err)
 	}

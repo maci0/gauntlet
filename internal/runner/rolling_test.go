@@ -33,12 +33,14 @@ echo done`)
 	cfg := baseConfig(t, repo, set, names, bin)
 	cfg.Jobs, cfg.MaxLoops, cfg.Timeout = 2, 2, 20*time.Second
 
-	// The lane a review runs in is a function of the seed. Take one that
-	// keeps each review in its lane across both loops, so the fast lane's
-	// second item is the fast review and not the one still running.
+	// A lane's share in a loop is its positions modulo Jobs in that loop's
+	// seeded order, so the lane a review runs in depends on the seed. Take a
+	// seed whose two orders agree, which keeps each review in its lane in
+	// both loops, so the fast lane's second item is the fast review and not
+	// the one still running.
 	for seed := uint64(1); ; seed++ {
 		if seed > 1000 {
-			t.Fatal("no seed in 1000 keeps both loops in the same order")
+			t.Fatal("no seed in 1000 gives both loops the same order")
 		}
 		cfg.Seed = seed
 		probe, err := New(context.Background(), cfg, NewBus())

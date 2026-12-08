@@ -15,9 +15,9 @@ import (
 // startup over arbitrary agents.json bytes. FuzzCustomDefinitions pins the
 // strict decoder beneath it; this pins what the loader does with a file that
 // decodes: acceptance is all-or-nothing. A rejected file changes no registry
-// entry, including the case-fold clash Register refuses only at store time
-// ("Alpha" and "alpha" in one file), because the loader documents that it
-// validates the complete file before changing the registry.
+// entry, including the case-fold clash between two keys in one file: the
+// loader checks for it before its Register loop, so the clash refuses the
+// whole file before any entry is stored.
 func FuzzLoadCustomFileAtomic(f *testing.F) {
 	seeds := [][]byte{
 		[]byte(`{}`),

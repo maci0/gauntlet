@@ -65,8 +65,9 @@ func stackPreflight(ctx context.Context, d *dirRun, opts *options, carried dirHa
 }
 
 // cleanupSnapshots removes the base snapshot checkouts a stacked run read its
-// prompts from. They outlive the runners on purpose: prompt bodies are read
-// from them for as long as reviews launch.
+// prompts and suggestion signals from. Callers defer it until the run ends;
+// the snapshot is read only by prompt discovery and the suggest step, which
+// run before the reviewers, in the runner's own stacked worktree.
 func cleanupSnapshots(runs []*dirRun) {
 	for _, d := range runs {
 		if d.snapshot == nil {

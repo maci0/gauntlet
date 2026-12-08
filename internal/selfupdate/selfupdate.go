@@ -143,7 +143,8 @@ func (r *Release) Version() string {
 }
 
 // assetName is the binary this platform needs from a release. It must match
-// what the Makefile's dist target produces, or self-update finds nothing.
+// the asset name the Makefile's dist target writes, or self-update finds
+// nothing.
 func assetName(version string) string {
 	return fmt.Sprintf("gauntlet_%s_%s_%s", version, runtime.GOOS, runtime.GOARCH)
 }
@@ -162,8 +163,9 @@ var client = &http.Client{
 	},
 }
 
-// Check queries the latest release. It is never called on the startup path:
-// a version check must not stand between the user and the first review.
+// Check queries the latest release. Callers keep it off the run's startup
+// path (the auto-updater waits autoUpdateDelay before its first check), so a
+// version check never stands between the user and the first review.
 func Check(ctx context.Context, repo string) (*Release, error) {
 	repo, err := ParseRepo(repo)
 	if err != nil {
@@ -209,8 +211,9 @@ func (r *Release) NewerThan(current string) bool {
 // The new binary is written next to the current one (same filesystem, so the
 // rename is atomic) and only renamed after its checksum matches. A failed
 // verification leaves the running binary untouched. The binary being replaced
-// is kept beside it under PreviousSuffix, so an install that succeeds and then
-// misbehaves can be rolled back by renaming that copy back.
+// is kept beside it under PreviousSuffix, with its SHA-256 beside that. A
+// rollback verifies the copy against that digest (VerifyPrevious) before
+// renaming it back.
 //
 // Installing a release that is already on disk is a no-op rather than a second
 // install: the rollback copy is the only state an update changes besides the
@@ -316,8 +319,8 @@ func applyTo(ctx context.Context, rel *Release, self string) (string, error) {
 // PreviousSuffix names the copy of the binary an update replaced, beside it in
 // the same directory. Renaming the new binary over the old one is the point of
 // an update, and it is also the one step here that cannot be undone, so the
-// replaced binary is kept: a release that installs and then misbehaves is
-// rolled back by renaming the copy back, without a build or a download.
+// replaced binary is kept: a rollback verifies it against the digest in
+// PreviousDigestSuffix, then renames it back, without a build or a download.
 const PreviousSuffix = ".previous"
 
 // keepPrevious copies self to self+PreviousSuffix, atomically, before the
