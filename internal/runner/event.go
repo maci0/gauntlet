@@ -198,13 +198,6 @@ func (b *Bus) AfterFn() func(time.Duration) <-chan time.Time {
 	return time.After
 }
 
-func (b *Bus) after(d time.Duration) <-chan time.Time {
-	if b != nil && b.After != nil {
-		return b.After(d)
-	}
-	return time.After(d)
-}
-
 // sleep waits for d on the bus clock and reports false if ctx ended first. A
 // real timer when none was injected, so a nil bus still waits.
 func (b *Bus) sleep(ctx context.Context, d time.Duration) bool {

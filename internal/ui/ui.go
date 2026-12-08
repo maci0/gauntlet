@@ -666,10 +666,7 @@ func boundedToken(total, add int) int {
 	if add <= 0 || int64(add) > maxTokenFigure {
 		return total
 	}
-	sum := int64(total) + int64(add)
-	if sum > maxTokenFigure {
-		sum = maxTokenFigure
-	}
+	sum := min(int64(total)+int64(add), maxTokenFigure)
 	return int(sum)
 }
 

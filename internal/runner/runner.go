@@ -546,14 +546,11 @@ func (r *Runner) Unfinished() []string {
 	return out
 }
 
-// record files one review's result. The stats come first and the in-flight
-// entry goes second, so a concurrent Unfinished-then-Results read sees the
-// review at least once.
-func (r *Runner) record(res Result) { r.recordTaken(res, queued{review: res.Review, seq: -1}) }
-
-// recordTaken is record for a review taken from the pending queue: the
-// taken entry drops by occurrence identity, not by name, so recording the
-// second of two same-named reviews cannot retire the first still running.
+// recordTaken files one review's result. The stats come first and the
+// in-flight entry goes second, so a concurrent Unfinished-then-Results read
+// sees the review at least once. The taken entry drops by occurrence
+// identity, not by name, so recording the second of two same-named reviews
+// cannot retire the first still running.
 // A stack layer is recorded more than once on its way to publish; only the
 // first record retires the entry, the rest are no-ops here.
 func (r *Runner) recordTaken(res Result, q queued) {
