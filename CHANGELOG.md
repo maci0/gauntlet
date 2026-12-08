@@ -39,7 +39,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `MergeInto`), the fontconfig and font prerequisite the screenshot script
   needs, and the `make vuln` scan.
 - `make bench RUN=<pattern>` refuses a pattern that selects no benchmark
-  instead of passing with nothing timed, and `make doctor` names the
+  instead of passing with nothing timed, as it now also does with `RUN`
+  unset on a package holding no benchmark, and `make doctor` names the
   Chromium browser and ImageMagick the screenshot script needs beside
   the fontconfig check it already had.
 - A `RESULT: skipped` line whose reason follows a non-breaking or other

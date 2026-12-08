@@ -72,10 +72,16 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	}
 	// A mistyped RUN pattern selects no benchmark and go test still passes;
 	// bench must refuse it the way the test targets refuse a mistyped -run,
-	// or a typo reads as a green benchmark run that timed nothing.
+	// or a typo reads as a green benchmark run that timed nothing. The same
+	// holds with RUN unset: a package holding no benchmark at all (or only
+	// benchmarks this build tag drops) must not pass as a timed run.
 	benchMiss := dryRun("bench", "PKG=./internal/journal", "RUN=NoSuchBenchmarkXyz123")
-	if !strings.Contains(benchMiss, "no benchmark matches RUN=") || !strings.Contains(benchMiss, "Benchmark.*") {
+	if !strings.Contains(benchMiss, "no benchmark ran in") || !strings.Contains(benchMiss, "-list 'Benchmark.*'") {
 		t.Fatalf("make bench must refuse a RUN pattern that selects nothing and name how to list candidates:\n%s", benchMiss)
+	}
+	benchEmpty := dryRun("bench", "PKG=./internal/humanize")
+	if !strings.Contains(benchEmpty, "no benchmark ran in") || !strings.Contains(benchEmpty, "-list 'Benchmark.*'") {
+		t.Fatalf("make bench must refuse a package with no benchmark to show, not pass with nothing timed:\n%s", benchEmpty)
 	}
 
 	// The instrumented gates keep their instrumentation; the guard above

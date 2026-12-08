@@ -357,8 +357,8 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 			rm -f "$$log" "$$log.status"; exit 1 ;; \
 	esac; \
 	if [ "$$rc" -ne 0 ]; then rm -f "$$log" "$$log.status"; exit "$$rc"; fi; \
-	if [ -n "$(RUN)" ] && ! awk '/^Benchmark/ { ran = 1 } END { exit !ran }' "$$log"; then \
-		echo "bench: no benchmark matches RUN='$(RUN)'; go test reports success when a -bench pattern selects nothing" >&2; \
+	if ! awk '/^Benchmark/ { ran = 1 } END { exit !ran }' "$$log"; then \
+		echo "bench: no benchmark ran in $(PKG) (RUN='$(RUN)'); go test reports success when a -bench pattern selects nothing" >&2; \
 		echo "bench: list the candidates with: go test $(GOTAGS) -list 'Benchmark.*' $(PKG)" >&2; \
 		rm -f "$$log" "$$log.status"; exit 1; \
 	fi; \

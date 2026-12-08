@@ -32,8 +32,15 @@ func BenchmarkDomainSignals(b *testing.B) {
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
+	// Each iteration's marks are checked, not just the probe's: a scan that
+	// stopped marking between probe and loop would otherwise be timed as
+	// the empty path it leaves, and a result read only here keeps the
+	// compiler from deleting the timed call as dead work.
 	for i := 0; i < b.N; i++ {
 		s := freshSignals()
 		domainSignals(&s, "domain/order.go", head)
+		if s.mark["ddd_model"] == 0 || s.mark["ddd_behavior"] == 0 {
+			b.Fatalf("iteration %d set no ddd mark: timed scan never reaches its walk", i)
+		}
 	}
 }
