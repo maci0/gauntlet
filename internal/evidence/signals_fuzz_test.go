@@ -18,7 +18,7 @@ import (
 // line-at-a-time declaration recognizer, manifests through encoding/json and
 // a bounded TOML/INI reader. That is the untrusted-input surface of the
 // suggester, and a crash in any of it takes the launcher down rather than one
-// review. scanHead is the same sequence peek performs over one file.
+// review. scanHead mirrors the scanner sequence peek performs over one file.
 
 // builtinMarkKeys is every category the regex mark table records, spelled out
 // rather than derived from marks, so a new mark has to be acknowledged here
@@ -40,10 +40,10 @@ var builtinMarkKeys = map[string]bool{
 }
 
 // structuredMarkKeys are the categories the structured readers record: the
-// import subjects in imports.go, package-field facts, and TDD prerequisites a
-// head establishes. They are listed rather than derived so this harness does
-// not inherit a widening of the subject table as a widening of its own
-// assertion; a new subject is a deliberate edit here too.
+// import subjects in imports.go, package-field facts, the domain marks, and
+// TDD prerequisites a head establishes. They are listed rather than derived
+// so this harness does not inherit a widening of the subject table as a
+// widening of its own assertion; a new subject is a deliberate edit here too.
 var structuredMarkKeys = map[string]bool{
 	"library": true, "package": true, "release": true,
 	"ddd_model": true, "ddd_behavior": true,
@@ -59,10 +59,10 @@ func freshSignals() signals {
 	}
 }
 
-// scanHead is what peek does with one file: record its name, run the scanner
-// its extension or basename selects, and search its head for the marks the
-// rule table keys on. Hoisted out of peek so a fuzzer can reach the scanners
-// without a repository, a git listing, and a journal behind them.
+// scanHead mirrors what peek does with one file: record its name, run the
+// scanner its extension or basename selects, and search its head for the
+// marks the rule table keys on. It stands beside peek so a fuzzer can reach
+// the scanners without a repository, a git listing, and a journal.
 func scanHead(name string, head []byte) signals {
 	s := freshSignals()
 	record(&s, name)

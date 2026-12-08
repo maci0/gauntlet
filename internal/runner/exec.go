@@ -175,7 +175,7 @@ type procOpts struct {
 	After func(time.Duration) <-chan time.Time
 	// Usage is called whenever the agent reports a larger token count than
 	// before, so a dashboard can show throughput while the agent is still
-	// running. Agents that report usage only at exit simply call it once.
+	// running. Agents that report usage only at exit call it once.
 	Usage func(agent.Usage)
 	// Envelope is Usage's narrower half: it is called with what the agent's
 	// machine-readable output stated, and never with a figure matched out of
@@ -232,7 +232,7 @@ func runProc(ctx context.Context, o procOpts) procResult {
 // after is the launch timer: the injected After, or a real timer. Every
 // timer runProcOnce arms through here is stopped (or fired) before it
 // returns, so a review that finishes inside its 30m timeout does not leave
-// a live runtime timer — and its channel — behind for the rest of a
+// a live runtime timer and its channel behind for the rest of a
 // --max-loops 0 run. Injected clocks return a bare channel with nothing to
 // stop, so the stop is a no-op there.
 func (o procOpts) after(d time.Duration) (<-chan time.Time, func()) {

@@ -265,19 +265,18 @@ const (
 	defaultRetries = 2
 	// defaultRunsLimit is how many past runs `gauntlet runs` prints.
 	defaultRunsLimit = 20
-	// defaultKeepRuns is how many run journals survive in the state root. A
-	// run files a journal and an index row and nothing else ever removes
-	// either, so without a bound the state tree keeps one file per run for
-	// the life of the install. Far past what a listing or the review-history
-	// weights ever read, so the bound costs no history anyone looks at.
+	// defaultKeepRuns is how many run journals survive in the state root.
+	// Without a bound the state tree keeps one file per run for the life
+	// of the install. Far past what a listing or the review-history weights
+	// ever read, so the bound costs no history anyone looks at.
 	defaultKeepRuns = 200
 	// maxUsageLimit is the top of the percentage range --usage-limit accepts;
 	// above 100 the provider's window is already past.
 	maxUsageLimit = 100
 	// maxRetries caps --retries: every retry reruns a whole agent launch on
-	// the same model, so past a handful the count is a spend multiplier, not
-	// a transient-failure cushion (timeout retries are barred already, and
-	// the agent fallback still runs after the retries).
+	// the same model, so past a handful the count is a spend multiplier.
+	// Timeout retries are barred already, and the agent fallback still
+	// runs after the retries.
 	maxRetries = 5
 	// minTerminalWidth is the narrowest terminal the help screen is laid out
 	// for; narrower than that, and the default below, is the assumed width.

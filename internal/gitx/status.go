@@ -46,7 +46,7 @@ func (r *Repo) ChangedFiles(ctx context.Context, dir, from, to string) ([]string
 // Changes splits what git status reports by whether git is tracking the path.
 // The distinction decides what may block worktree isolation: a modification
 // git tracks is work a review would neither see nor merge, while an untracked
-// file simply sits where it is, reviewed by nobody and in nobody's way.
+// file sits where it is, reviewed by nobody and in nobody's way.
 type Changes struct {
 	Tracked   []string
 	Untracked []string

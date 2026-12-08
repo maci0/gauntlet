@@ -40,17 +40,16 @@ type SuggestConfig struct {
 	// here still derives one from Now, for a caller with no run seed.
 	Seed uint64
 	// Now is the clock a zero Seed derives from. Nil means time.Now. The run
-	// passes its bus clock, so the fallback reads the same clock as the rest
-	// of the run rather than a second wall clock.
+	// passes its bus clock, so the fallback reads the run's clock.
 	Now func() time.Time
 }
 
 // Suggest runs the triage step and returns the reviews it picked: the
 // agent's, or the file-signal suggester's when Only names internal/evidence.
 //
-// An exit code of 0 with unusable output is as much a failure as a nonzero
-// exit: the next agent is tried rather than giving up, because the alternative
-// is running the entire review set by accident.
+// An exit code of 0 with unusable output is a failure like a nonzero exit:
+// the next agent is tried, because giving up would run the entire review
+// set by accident.
 func Suggest(ctx context.Context, cfg SuggestConfig) ([]prompt.Suggestion, agent.Spec, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, agent.Spec{}, err
@@ -157,8 +156,8 @@ func Suggest(ctx context.Context, cfg SuggestConfig) ([]prompt.Suggestion, agent
 	return nil, agent.Spec{}, lastErr
 }
 
-// droppedNote says how many unknown names the report left out, so a list that
-// stops at its cap reads as a truncated list rather than as the whole answer.
+// droppedNote says how many unknown names the report left out, so a capped
+// list reads as truncated.
 func droppedNote(dropped int) string {
 	if dropped == 0 {
 		return ""

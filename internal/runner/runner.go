@@ -193,8 +193,8 @@ type Config struct {
 }
 
 // ErrDirtyTree is the one worktree precondition a caller can do something
-// about: the work is there, it simply is not committed. Callers that can ask
-// a person offer the commit step rather than stopping.
+// about: the work is there, it is not committed. Callers that can ask a
+// person offer the commit step rather than stopping.
 var ErrDirtyTree = errors.New("--jobs > 1 needs a clean working tree")
 
 // maxRetriesReruns bounds same-agent reruns however the Config was built
@@ -353,8 +353,8 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 	// which is the right place for one tool's scratch.
 	if err := r.repo.ExcludeOwnArtifacts(ctx); err != nil {
 		// Nothing downstream depends on the exclusion, so the run continues.
-		// Saying so is what keeps a full disk from reading as a run that
-		// simply never created its scratch.
+		// Saying so keeps a full disk from reading as a run that never
+		// created its scratch.
 		r.log("Cannot record scratch paths in git exclude: %v", err)
 	}
 	if cfg.StackedPRs {

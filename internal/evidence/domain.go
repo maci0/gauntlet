@@ -54,9 +54,9 @@ var (
 	domainModelKeywords   = [][]byte{[]byte("class"), []byte("interface"), []byte("struct"), []byte("type"), []byte("record"), []byte("enum"), []byte("impl"), []byte("def"), []byte("func"), []byte("fn"), []byte("fun"), []byte("function")}
 )
 
-// isDomainIdentStart/Byte are the identifier alphabet
-// ([A-Za-z_$] then [A-Za-z_0-9$]*); scanning inline avoids FindAllIndex's
-// per-match allocation for what is a trivial byte class.
+// isDomainIdentStart is the identifier start ([A-Za-z_$]); the walk in
+// domainSignalsCode continues with that class plus digits. Scanning inline
+// avoids FindAllIndex's per-match allocation for a trivial byte class.
 func isDomainIdentStart(c byte) bool {
 	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_' || c == '$'
 }
