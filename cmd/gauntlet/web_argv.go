@@ -303,7 +303,7 @@ func webReviewArgs(st webState, ctx webBuildCtx) string {
 				break
 			}
 		}
-		if !all || !containsString(ctx.Reserved, g.Name) {
+		if !all || !slices.Contains(ctx.Reserved, g.Name) {
 			continue
 		}
 		parts = append(parts, g.Name)
@@ -323,7 +323,7 @@ func webReviewArgs(st webState, ctx webBuildCtx) string {
 // unless it has no suffix to drop or the stem is itself a reserved word.
 func webAbbreviate(name string, reserved []string) string {
 	short := strings.TrimSuffix(name, "-review")
-	if short == name || containsString(reserved, short) {
+	if short == name || slices.Contains(reserved, short) {
 		return name
 	}
 	return short
@@ -394,8 +394,4 @@ func webComboBlocked(st webState, jobs int) string {
 		}
 	}
 	return ""
-}
-
-func containsString(list []string, want string) bool {
-	return slices.Contains(list, want)
 }

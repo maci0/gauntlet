@@ -144,29 +144,11 @@
     return isNaN(n) ? fallback : n;
   }
 
-  function parseCommaList(value) {
+  // splitTrim splits on pattern and drops empty entries: the form fields
+  // that carry a list differ only in their separator.
+  function splitTrim(value, pattern) {
     var out = [];
-    var parts = String(value == null ? "" : value).split(",");
-    for (var i = 0; i < parts.length; i++) {
-      var s = parts[i].trim();
-      if (s) { out.push(s); }
-    }
-    return out;
-  }
-
-  function parseList(value) {
-    var out = [];
-    var parts = String(value == null ? "" : value).split(/[\s,]+/);
-    for (var i = 0; i < parts.length; i++) {
-      var s = parts[i].trim();
-      if (s) { out.push(s); }
-    }
-    return out;
-  }
-
-  function parseLines(value) {
-    var out = [];
-    var parts = String(value == null ? "" : value).split(/\r?\n/);
+    var parts = String(value == null ? "" : value).split(pattern);
     for (var i = 0; i < parts.length; i++) {
       var s = parts[i].trim();
       if (s) { out.push(s); }
@@ -292,9 +274,9 @@
       suggestOn: suggestOnEl.checked,
       suggestAgent: suggestAgentEl.value,
       suggestTimeout: suggestTimeoutEl.value.trim(),
-      exclude: parseList(excludeEl.value),
+      exclude: splitTrim(excludeEl.value, /[\s,]+/),
       append: appendEl.value,
-      paths: parseCommaList(pathsEl.value),
+      paths: splitTrim(pathsEl.value, ","),
       maxReviews: parseIntOr(maxReviewsEl.value, 0),
       selectedAgents: selectedAgents,
       continueSessions: continueSessionsEl.checked,
@@ -317,7 +299,7 @@
       yolo: yoloEl.checked,
       yes: yesEl.checked,
       noSandbox: noSandboxEl.checked,
-      sandboxWrite: parseLines(sandboxWriteEl.value),
+      sandboxWrite: splitTrim(sandboxWriteEl.value, /\r?\n/),
       keepRuns: keepRunsEl.value.trim() === "" ? null : parseIntOr(keepRunsEl.value, 0),
       semcode: semcodeEl.checked,
       usageCmd: usageCmdEl.value.trim(),
@@ -980,11 +962,8 @@
         ].join(" ");
         var entry = {
           review: review,
-          groupName: groupName,
           toggleEl: toggleEl,
           rowEl: rowEl,
-          textEl: textEl,
-          searchText: haystack,
           searchFold: fold(haystack),
           phraseFolds: (review.phrases || []).map(function (p) { return fold(String(p)); })
         };
@@ -1093,14 +1072,10 @@
     return ok;
   }
 
-  function copyPrompt() {
-    var text = promptOutputEl.textContent || "";
+  // copyText puts text on the clipboard, falling back to the selection
+  // trick when the async API is missing or refuses, and reports the outcome.
+  function copyText(text, done) {
     if (!text) { return; }
-    function done(ok) {
-      promptStatusEl.textContent = ok
-        ? "Prompt copied."
-        : "Copy failed - select the prompt text and copy it manually.";
-    }
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(function () {
         done(true);
@@ -1110,6 +1085,14 @@
     } else {
       done(fallbackCopy(text));
     }
+  }
+
+  function copyPrompt() {
+    copyText(promptOutputEl.textContent || "", function (ok) {
+      promptStatusEl.textContent = ok
+        ? "Prompt copied."
+        : "Copy failed - select the prompt text and copy it manually.";
+    });
   }
 
   function previewSuggestions() {
@@ -1641,16 +1624,9 @@
     scheduleArgvPreview();
   });
   branchCopyBtnEl.addEventListener("click", function () {
-    var text = branchCmdPreEl.textContent || "";
-    if (!text) { return; }
-    function done(ok) {
+    copyText(branchCmdPreEl.textContent || "", function (ok) {
       branchCmdStatusEl.textContent = ok ? "Copied." : "Copy failed — select the commands and copy them manually.";
-    }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(fallbackCopy(text)); });
-    } else {
-      done(fallbackCopy(text));
-    }
+    });
   });
 
   reviewsAllOnEl.addEventListener("click", function () { setAllReviews(true); });
