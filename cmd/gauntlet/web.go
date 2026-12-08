@@ -4,11 +4,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -334,10 +337,10 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/app.js":
-		serveWebFile(w, sub, "app.js", "text/javascript; charset=utf-8")
+		serveWebFile(w, r, sub, "app.js", "text/javascript; charset=utf-8")
 		return
 	case "/app.css":
-		serveWebFile(w, sub, "app.css", "text/css; charset=utf-8")
+		serveWebFile(w, r, sub, "app.css", "text/css; charset=utf-8")
 		return
 	case "/", "/index.html":
 		if tok := r.URL.Query().Get("token"); tok != "" {
@@ -355,21 +358,28 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		serveWebFile(w, sub, "index.html", "text/html; charset=utf-8")
+		serveWebFile(w, r, sub, "index.html", "text/html; charset=utf-8")
 		return
 	default:
 		writeWebError(w, http.StatusNotFound, "not found")
 	}
 }
 
-func serveWebFile(w http.ResponseWriter, sub fs.FS, name, contentType string) {
+func serveWebFile(w http.ResponseWriter, r *http.Request, sub fs.FS, name, contentType string) {
 	b, err := fs.ReadFile(sub, name)
 	if err != nil {
 		writeWebError(w, http.StatusInternalServerError, "web assets unavailable")
 		return
 	}
+	sum := sha256.Sum256(b)
 	w.Header().Set("Content-Type", contentType)
-	_, _ = w.Write(b)
+	// The shell and its assets change only with the binary, so a content
+	// hash is a validator that never goes stale: no-store would make every
+	// reload re-send and re-parse them, while a long max-age could serve a
+	// previous build's bytes.
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:16])+`"`)
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
 }
 
 type webEnvelope struct {

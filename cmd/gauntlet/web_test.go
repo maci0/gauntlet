@@ -372,6 +372,28 @@ func TestWebStaticServesShell(t *testing.T) {
 	if resp2.StatusCode != http.StatusOK {
 		t.Fatalf("/app.js = %d, want 200", resp2.StatusCode)
 	}
+	// Revalidation: the asset carries a content ETag, so an unchanged copy
+	// answers 304 with no body instead of re-sending every byte.
+	etag := resp2.Header.Get("ETag")
+	if etag == "" {
+		t.Fatal("/app.js has no ETag, so a reload cannot revalidate it")
+	}
+	req, err := http.NewRequest(http.MethodGet, base+"/app.js", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("If-None-Match", etag)
+	resp3, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp3.Body.Close()
+	if resp3.StatusCode != http.StatusNotModified {
+		t.Fatalf("conditional /app.js = %d, want 304", resp3.StatusCode)
+	}
+	if n, _ := io.Copy(io.Discard, resp3.Body); n != 0 {
+		t.Fatalf("304 /app.js carried %d bytes, want none", n)
+	}
 }
 
 func TestWebCSRFGuards(t *testing.T) {
