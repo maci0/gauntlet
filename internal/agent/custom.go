@@ -622,6 +622,29 @@ func LoadCustomFile(path string) error {
 			return fmt.Errorf("%s: %q is a built-in agent and cannot be redefined", path, name)
 		}
 	}
+	// Two keys in one file can still clash with each other after folding, as
+	// "Alpha" and "alpha" do, and a key can clash with a name an earlier load
+	// installed. Register refuses both, so catch them here, before the store
+	// loop: found only by Register, the clash refuses the later name after the
+	// earlier ones are installed, under an error that reads as though the load
+	// installed nothing. The refusal wording is Register's, so the error a
+	// caller sees does not change with where the clash was caught.
+	seen := make(map[string]string, len(names))
+	customMu.RLock()
+	for _, name := range names {
+		if prev, dup := seen[foldName(name)]; dup {
+			customMu.RUnlock()
+			return fmt.Errorf("%s: %q is already defined as %q; agent names differ by case alone, so only one spelling is selectable",
+				path, fuzzy.NFC(name), fuzzy.NFC(prev))
+		}
+		seen[foldName(name)] = name
+		if prev, clash := lookupCustom(fuzzy.NFC(name)); clash {
+			customMu.RUnlock()
+			return fmt.Errorf("%s: %q is already defined as %q; agent names differ by case alone, so only one spelling is selectable",
+				path, fuzzy.NFC(name), prev)
+		}
+	}
+	customMu.RUnlock()
 	for _, name := range names {
 		if err := Register(name, defs[name]); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
