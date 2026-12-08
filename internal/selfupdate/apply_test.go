@@ -343,7 +343,7 @@ func TestSweepStaleTempsRemovesOnlyAbandonedDownloads(t *testing.T) {
 	other := write("gauntlet")
 	// The age is expressed in StaleTempAge and the sweep reads a clock handed
 	// to it, so the verdict cannot move when the constant moves or when the
-	// walk to the temp dir takes longer than the margin a fixed 48h left.
+	// walk to the temp dir takes longer than the margin over that age leaves.
 	clock := time.Now()
 	past := clock.Add(-2 * gauntlethome.StaleTempAge)
 	if err := os.Chtimes(old, past, past); err != nil {

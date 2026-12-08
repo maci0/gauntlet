@@ -29,7 +29,7 @@ case "$last" in
 *)
 	if [ -e "`+marks+`/first" ]; then : > "`+marks+`/second"; else : > "`+marks+`/first"; fi ;;
 esac
-echo done`)
+echo "RESULT: no-changes"`)
 	cfg := baseConfig(t, repo, set, names, bin)
 	cfg.Jobs, cfg.MaxLoops, cfg.Timeout = 2, 2, 20*time.Second
 
