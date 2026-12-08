@@ -427,8 +427,6 @@ func TestBodyStripsLeadingBOM(t *testing.T) {
 	}
 }
 
-// An indented goal line and a CRLF file say the same thing as a flush LF one.
-// The prefix match runs on the trimmed line, as Summary's does.
 // A prompt file that cannot be read after discovery must say so in the
 // listing, not fall back to a blank description: blank is indistinguishable
 // from a prompt that declares no goal, and the picker would show an empty
@@ -443,6 +441,8 @@ func TestDescAndSummaryNameAnUnreadablePrompt(t *testing.T) {
 	}
 }
 
+// An indented goal line and a CRLF file say the same thing as a flush LF one.
+// The prefix match runs on the trimmed line, as Summary's does.
 func TestDescIgnoresLineLeadingWhitespaceAndCRLF(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "indent-review.md"),
