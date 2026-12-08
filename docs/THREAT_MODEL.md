@@ -7,7 +7,7 @@ bypassed or auto-approved. This document is the systemic view; individual
 vulnerability findings belong to sec-review and are recorded here only as
 threats.
 
-Last reviewed: 2026-12-08 against commit f1bf2bc, which has to be a commit
+Last reviewed: 2026-12-09 against commit b1eb680, which has to be a commit
 this repository's history carries: a stamp naming one it does not is a claim
 no reader can check.
 
@@ -24,23 +24,25 @@ no reader can check.
 | R7 | `--log` keeps source and any secret the redactor does not recognize, at an operator-chosen path | B3/B6 | Open when logging is on. The destination refuses a symlink, and known secret shapes are rewritten. See B5 and B6 |
 | R8 | `--semcode` output from a hostile tree reaches the terminal | B1 -> B3 | Closed. Both indexer streams pass through `normalize.DisplayWriter` (`cmd/gauntlet/semcode.go:82-104`) |
 | R9 | `--keep-runs` (default 200) drops journals by the run id's start instant, not by a protected property of the journal | B6 | Open. A journal still open is kept. A closed run is kept only when its start instant is inside the window. See B6, destruction |
-| R10 | Another local process, or a DNS-rebinding page, reaches the `gauntlet web` listener and asks it to launch a run | local listener | Open for any process holding the token (the token is operator equivalence for the process lifetime). Controls: one concrete loopback IP bind (wildcards, names, and LAN addresses refused at parse), a per-process token exchanged once for an HttpOnly `SameSite=Strict` cookie, a Host-header fence before auth on every route, JSON content type plus same-authority Origin on state-changing routes (any other loopback port is same-site), argv validated by the flag parser, single-flight launch. See `cmd/gauntlet/web.go` |
+| R10 | Another local process, or a DNS-rebinding page, reaches the `gauntlet web` listener and uses it to launch or steer a run, read a tree through its preview endpoints, or watch the run's event stream | local listener | Open for any process holding the token, which is operator equivalence for the process lifetime: it can launch with `--yolo`, `--no-sandbox`, a whole-subtree `--sandbox-write`, or `--push`, and can pause, resume, finish, or stop the run it launched. Controls: one concrete loopback IP bind (wildcards, names, and LAN addresses refused at parse), a per-process random token accepted as an HttpOnly `SameSite=Strict` cookie or a bearer header compared in constant time, a Host-header fence before auth on every route, JSON content type plus, when an Origin is sent, a same-authority one on state-changing methods (any other loopback port is same-site), argv validated by the flag parser, single-flight launch. A launch shares this process with the server and is forced to `--hot-reload=false`, so a binary change cannot re-exec the server mid-run. See `cmd/gauntlet/web.go`, `web_api.go`, `web_run.go`, `web_config.go` |
 
 The order reflects reachability and blast radius, not measured likelihood.
 R1/R3/R4 require only content reaching a launched agent; R2 requires control
 of the update publisher or executable path; R5 requires selecting the fallback.
-No server authentication boundary is claimed here: the operator's OS account
-supplies child-process authority (`internal/runner/exec.go:223-227`), and
-publication uses that account's Git credentials (`internal/runner/commit.go:105-113`).
+No server authentication boundary is claimed for an agent launch: the
+operator's OS account supplies child-process authority
+(`internal/runner/exec.go:223-227`), and publication uses that account's Git
+credentials (`internal/runner/commit.go:105-113`). The `gauntlet web` listener
+is the one added boundary, ranked R10.
 
 The network-facing surfaces are the published site and the `gauntlet web`
 loopback listener. The site carries no risk row because it has no
 application logic to attack (B7); what sits behind it is a hosting account
 outside this repository, a fact about the deploy rather than the code,
 recorded at that boundary and deliberately not ranked. The web listener is
-ranked (R10): it launches runs, so reaching it is reaching the tree, and
-its controls are the bind, token, and host fence above rather than the
-operator's OS account alone.
+ranked (R10): it launches and steers runs, so reaching it is reaching the
+tree, and its controls are the bind, token, and host fence above rather than
+the operator's OS account alone.
 
 ## Assets
 
@@ -419,6 +421,7 @@ Untrusted inputs with their validation point:
 | `~/.local/state/gauntlet/agents.json` | `internal/agent/custom.go:100-297,495-674` | rejects null, unknown fields, duplicate keys (including NFC-normalized case-variant duplicates and nested usage duplicates), trailing data, and built-in redefinitions; requires `{prompt}` in argv exactly once and forbids `{prompt}` in model/effort/stream/continue; requires `{model}` in model and `{effort}` in effort if set; forbids `{model}` and `{effort}` across stream and continue; forbids model when argv contains `{model}` and effort when argv contains `{effort}`; forbids placeholders in argv executable, usage roots, and usage suffix; rejects empty/blank arguments in argv, model, effort, stream, and continue; rejects whitespace-only notes and notes holding control or formatting characters, which are printed beside the agent's name in a doctor row and on the launcher's own line (`validate`, `internal/agent/custom.go:100-152`); expands tildes and environment variables in custom executable `cmd[0]` (`agent.go:312-323`); validates non-empty usage roots and model; rejects whitespace-only usage suffix; validates all definitions before registration; strips UTF-8 BOM if present; `CustomFilePath` returns empty without a state root; the read is `safefile.OpenRead` (`custom.go:580`), so a symlink at the last component and a non-regular file in its place are refused and the file is capped at `maxCustomFileBytes` (`custom.go:578-585`), the same guarded open and bound the project prompt, the run journal, and the shared exclude use; a file exactly at the bound is still read. The file is the base of the registry, not its limit: a `--agent-cmd` for the same name unregisters whatever the file and the shipped definitions said and installs the command line's own argv, and a built-in tool is not in the registry, so that removes no tool and `Register` still refuses to rename one (`configureAgents`, `cmd/gauntlet/flags.go:477-537`; `Unregister`, `custom.go:444-450`). A repeated `--agent-cmd` naming one agent two different ways is refused instead of letting the last one win, case-folded so `Claude` and `claude` cannot both install (`flags.go:491-515`), and the whole list is parsed and checked before any of it registers, so a bad entry leaves no half-configured registry. The precedence is a usability decision, not a trust claim: both the file and the flag are operator-supplied, and the flag is the more specific of the two |
 | `--usage-cmd` probe | `internal/runner/usagelimit.go:88-113` | argv-only; isolated execution directory (`os.TempDir()`); relative and cwd-relative entries dropped from `PATH` in `probeUsage` and executable resolved against absolute-only PATH (`runx.LookPath`); child process environment isolated via `runx.AbsPATHEnv()`; 10s deadline, 4 KiB per output stream; own process group killed on return as well as cancellation; final non-empty line parsed as finite 0-100, rejecting NaN and Inf (`parseUsagePercent`, `internal/runner/usagelimit.go:124-157`); usage limit check guards against NaN (`usagelimit.go:47`); failure warns once and leaves the threshold unenforced, and a command that could never launch is caught earlier, at the flag (`resolveUsage`, `cmd/gauntlet/flags.go:602-648`); finish flag set via atomic swap (`internal/runner/usagelimit.go:68-71`) |
 | `--log FILE` destination | `openLogFile`, `cmd/gauntlet/main.go:1054-1075`; `validateLog`, `flags.go:1213-1250` | startup rejects an existing directory target; at open an `os.Lstat` refuses a symlink and any non-regular file, the open itself carries `syscall.O_NOFOLLOW` with 0600, and a regular file that survived is chmod'd to 0600 before any output; the deferred close syncs before closing, so a power cut between the last write and the close does not lose the tail the operator kept the file for, and a failed sync is reported like a failed close (`cmd/gauntlet/main.go:298-307`); no parent-directory confinement, no size cap, and no rotation |
+| `gauntlet web` loopback listener (`/api/v1/*` and the shell) | `cmdWeb` (`cmd/gauntlet/web.go:68`), routes at `web.go:199-216`; bind from `--host`/`--port` (`cmd/gauntlet/flags.go:528-529`) | one concrete loopback IP only: the value must parse as an IP and `IsLoopback`, so a wildcard, a hostname, or a LAN address is refused at parse (`flags.go:1082-1090`); a 32-byte `crypto/rand` token, base64url, printed in the startup URL (`webNewToken`, `web.go:191-197`), accepted as the HttpOnly `SameSite=Strict` cookie or a bearer header and compared in constant time (`authorized`, `web.go:310-323`); the Host header is checked against the bound authority before auth on every API route (`api`, `web.go:227-254`; `allowedHost`, `web.go:261-286`) and on the shell route (`handleWebRoot`, `web.go:325-366`); state-changing methods require `application/json` and, when an `Origin` is sent, a same-authority one (`web.go:237-251`); request bodies are capped at 4 MiB with a 413 and decoded strictly, unknown fields refused, so a malformed state cannot fall through as all-zero (`readWebBody`, `web_api.go:30-45`; `decodeWebStrict`, `web_api.go:47-83`); a launch takes argv only, validated by the real flag parser in pure mode (`validateWebArgv`, `web_api.go:103-108`) and parsed again when the slot is claimed (`web_api.go:418-422`), in one process-wide single-flight slot (`web_api.go:407-439`), and runs in-process, forcing `--hot-reload=false` (`web_argv.go:168-172`); config and preview reads expand `~`/`$VAR`, stat the directory, and bound discovery at 20s with a bundled-set fallback, or skip the walk for a non-repository (`buildWebConfig`, `web_config.go:80-135`); the prompt preview re-applies the `--paths` and `--append` caps a launch would refuse (`web_api.go:176-195`); the suggest preview is the bounded file-signal walk; the event stream sends the runner's JSON events to subscribers whose channels drop an event rather than stall the run (`web_run.go:83-95,125-165`), and the browser renders event fields through `textContent`, with no `innerHTML` in `app.js`; pause/resume/finish/stop drive the same run state as the TUI keys (`web_run.go:167-217`); the shell and assets carry CSP `default-src 'self'`, `nosniff`, and a content ETag with `no-cache` (`web.go:330-383`). The shell loads without auth once the Host fence passes; data does not |
 | `--semcode` indexer | `buildSemcodeIndex`/`runIndexer`, `cmd/gauntlet/semcode.go:82-104` | `semcode-index` resolved through `agent.Resolve` (`pathNoCWD`, `internal/agent/agent.go:211-260`), so a planted `./semcode-index` in the tree cannot win; argv-only, no shell; child environment isolated with `runx.AbsPATHEnv()`; 30-minute per-directory cap with a deferred process-group SIGKILL (`runx.Guard`, `runx.KillGroup`); the child's working directory is the reviewed tree, so the tree decides both what it walks and the file names it reports, and each of its streams gets its own `normalize.DisplayWriter` (`cmd/gauntlet/semcode.go:87-96`), which passes every complete line through `Display` and holds an unterminated one until `Flush` after `Run` joins the copy goroutines (`internal/normalize/display.go:145-243`); the held partial line is capped at 1 MiB and released on a rune boundary (`display.go:196-242`) |
 | `doctor` environment report | `envSettingLines`, `cmd/gauntlet/doctor.go:364-390`; table `helpEnvVars`, `cmd/gauntlet/help.go:199-217` | reads only the documented names, so nothing the operator did not set for gauntlet is echoed; a variable the table marks secret is reported as `(set)` and never as a value, so a pasted `doctor` transcript carries no token (`doctor.go:364-390`); `GAUNTLET_HOME` is left out because the State line above already names it; nothing here interprets the value, and presence is the only thing reported. A test pins the set: every `os.Getenv`/`os.LookupEnv` name in non-test source is either in the help table or recorded as internal with a reason (`cmd/gauntlet/env_surface_test.go:31-33,35-59`) |
 | `doctor` git version probe | `Version`, `internal/gitx/version.go:39-55`, reported at `cmd/gauntlet/doctor.go:147-162` | a diagnostic subprocess on the operator's machine, resolved through the same `PATH` memo a run's first git call uses so both name the same binary, run with an absolute-only `PATH` (`runx.AbsPATHEnv()`), bounded to 256 bytes (`versionMaxBytes`, `version.go:27-29`), with its own process group and a deadline. It is the one git call this tool makes with no safe-config overlay, deliberately, because `--version` reads no repository; a `git` on the operator's `PATH` is the one R2 already assumes. The line is parsed against a floor of 2.24 (`MinVersion`, `version.go:22`) and an unparseable one is reported as unknown rather than as a pass (`BelowFloor`, `version.go:61-70`); a `git` that exits nonzero but prints a version still has that version read, because the floor check is the point and the exit status is not the claim |
@@ -987,6 +990,7 @@ fails is a warning; the run's own report has already been written
 | One checkout's directory reported gone while it is still on disk | `Remove` clears the handle's directory only after the removal returned, so a failed removal leaves the caller the only record of where the checkout is; the git handle is built with the checkout rather than on first use, removing the check-then-act a second lane would take reaching the same directory | `internal/gitx/worktree.go:690-728`, `newWorktree`, `internal/gitx/worktree.go:43-58` |
 | A cut-short agent transcript filed as a finished review, a commit, a merge, or a schedule | the read error is separated from `io.EOF` and carried on the result beside the exit code, so the exit status still says how the agent ended while every caller that parses an answer answers for the truncation: a review is a failure that retries, the commit step refuses, the conflict step keeps the branch, and the suggester hands the turn to the next agent. The arms sit below cancel and timeout, which break the same pipes deliberately | `scanLines`, `internal/runner/exec.go:679-749`; `recordStreamErr`, `internal/runner/exec.go:297-305`; `StreamErr`, `internal/runner/exec.go:124-129`; `internal/runner/attempt.go:361-373`, `internal/runner/commit.go:99-103`, `internal/runner/conflict.go:293-296`, `internal/runner/suggest.go:118-125` |
 | A commit decided on an unread answer about what is staged | both readers of the index go through one function, so `CommitAll` and `Merge` cannot disagree about a `diff --cached --quiet` exit, and an exit other than staged or clean is an error rather than an answer | `nothingStaged`, `internal/gitx/status.go:139-155`; `internal/gitx/worktree.go:533`, `internal/gitx/branch.go:171` |
+| A local process or rebinding page using the `gauntlet web` listener | loopback-only concrete-IP bind, per-process random token (cookie or bearer, constant-time compare), Host fence before auth, JSON content type plus same-authority Origin on state-changing methods, strict 4 MiB-bounded body decode, argv-only launch through the real parser, single-flight in-process run forced to `--hot-reload=false`, CSP and `nosniff` on the shell, and `textContent`-only rendering of run events in the browser | `cmd/gauntlet/web.go:191-197,227-286,310-383`, `cmd/gauntlet/web_api.go:30-83,103-108,383-465`, `cmd/gauntlet/web_run.go:83-95,125-217`, `cmd/gauntlet/flags.go:1082-1090` |
 
 Remaining reliance on the embedded containment rules
 (`internal/prompt/rules/`) carry every high-impact threat on the B1->B2 path.
@@ -1098,6 +1102,21 @@ and actions within writable roots still depend on those rules.
     `checksums.txt` or the provenance attestation before renaming it, which is
     new behavior rather than a fix, and is left to sec-review and a decision.
 
+11. **R10, web listener residual risk.** The token has no expiry or rotation,
+    and the cookie carries no `Secure` attribute (the origin is plain HTTP on
+    loopback); revocation is stopping the server (`docs/WEB.md` states the v1
+    stance). Every API route has the same all-or-nothing authority, so a token
+    holder can launch, steer, preview, and subscribe, and the preview
+    endpoints read any directory the user can read
+    (`buildWebConfig`, `web_config.go:80-135`). There is no cap on
+    `/api/v1/runs/current/events` subscribers and no rate limit on API calls:
+    each open stream holds a goroutine and a 4096-frame channel until it
+    disconnects (`web_run.go:125-165`). Run-event text reaches the browser as
+    JSON without `Display`, and `textContent` is what keeps it from being
+    markup; it does not strip bidi formatting characters from what it shows.
+    These are v1 design decisions recorded rather than fixed; token
+    rotation/expiry is the first to decide.
+
 ## Abuse cases
 
 The tool has one authenticated user (the operator), so the hostile actor is
@@ -1199,6 +1218,35 @@ the reviewed repository's author:
   still refuse whatever survives. What a name can still do is collide with
   another name in the same tree, which is why the lane tag rather than the slug
   carries the run, loop, and lane identity (`LaneBranch`, `branch.go:66-68`).
+
+- **Web token as operator equivalence.** The `gauntlet web` token carries the
+  operator's authority for the server's lifetime, and the web layer adds no
+  privilege split: a process that reads it from the printed URL, the `--json`
+  line, terminal scrollback, or browser history can launch with
+  `--yolo`, `--no-sandbox`, any `--sandbox-write`, or `--push`, and can pause,
+  resume, finish, or stop that run (`authorized`, `web.go:310-323`; launch at
+  `web_api.go:383-465`; controls at `web_run.go:167-217`). There is no rotation
+  or expiry; stopping the server is the revocation. Enabling path: read the
+  token, then `POST /api/v1/runs`.
+
+- **A "dry run" that launches an agent.** `/api/v1/runs/dry-run` is
+  informational only for the file-signal suggester. When the argv selects an
+  agent suggester, the handler temporarily registers the named definitions and
+  `planReviews` launches that agent, so a button labelled dry-run spends a
+  model call and starts a child process with the operator's authority
+  (`configureDryRunAgents`, `web_api.go:340-350,470-512`). The registry is
+  restored under the server lock; the launch is not undone. Enabling path:
+  `POST /api/v1/runs/dry-run` with `--suggest --suggest-agent <installed agent>`.
+
+- **Preview reads beyond the form.** With the token, `/api/v1/config` and
+  `/api/v1/config/prompt` accept any `dir` and `prompt_dir`, returning the
+  discovered review set and the composed prompt text for that tree, and the
+  suggest preview walks it (`buildWebConfig`, `web_config.go:80-135`;
+  `handleWebPromptPreview`, `web_api.go:128-206`). That is the read authority
+  the same token holder would have by launching a run there, but the form makes
+  it look narrower than it is; the walk is bounded (100k files, depth 12) and
+  the prompt preview keeps the `--paths` and `--append` caps
+  (`web_api.go:176-195`). Enabling path: `GET /api/v1/config?dir=...`.
 
 ## Document status
 
