@@ -355,7 +355,7 @@ test-fast: ## run one package's tests without the race detector: make test-fast 
 # (TestMakefileSpeedFiguresRunInShippedMode) is the only sanctioned
 # exception set: test, test-pkg, cover, bench-local, and the shipped build.
 .PHONY: bench
-bench: | toolchain-min
+bench: | toolchain-min test-tmpdir
 bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./internal/journal [RUN=BenchmarkNameRegex]
 	$(call NEEDS_PKG,bench)
 	@pat='$(if $(RUN),$(RUN),.)'; \
