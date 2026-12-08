@@ -135,7 +135,11 @@ type Config struct {
 	// prompts carry it: suggest, commit, and conflict prompts are unchanged.
 	Paths             []string
 	AppendInstruction string
-	Raw               bool
+	// Split divides a review across lanes: each scheduled pass of a named
+	// review becomes that many copies, each scoped to its own disjoint part of
+	// the tree (splitShards). Lane runs only; New refuses it otherwise.
+	Split map[string]int
+	Raw   bool
 	// Stream asks agents that support it for machine-readable output, which
 	// carries token usage and separates reasoning from visible text.
 	Stream           bool
@@ -228,8 +232,13 @@ type Runner struct {
 	// Only the stack loop writes it, on the goroutine that owns the run.
 	holdStackCheckout bool
 
-	mu             sync.Mutex // guards sessionStarted, stackHead, stackPublished
-	seed           uint64     // effective seed: cfg.Seed, or clock-derived when zero
+	mu sync.Mutex // guards sessionStarted, stackHead, stackPublished
+	// splits caches each split pass's shards per loop, so every copy reads the
+	// same cut, and laneScope is the scope a lane's current copy runs under.
+	// Both guarded by mu.
+	splits         map[splitKey][][]string
+	laneScope      map[int][]string
+	seed           uint64 // effective seed: cfg.Seed, or clock-derived when zero
 	sessionStarted map[agent.Spec]bool
 	acpSessions    map[agent.Spec]string
 	// tools is where this machine's helper binaries resolved to, probed once
@@ -301,6 +310,9 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 	}
 	if cfg.Retries > maxRetriesReruns {
 		cfg.Retries = maxRetriesReruns
+	}
+	if len(cfg.Split) > 0 && (cfg.Jobs < 2 || cfg.StackedPRs) {
+		return nil, errors.New("--split needs --jobs 2 or more and no --stacked-prs: its copies run side by side in lanes")
 	}
 	if cfg.StackedPRs {
 		cfg.Jobs = 1
