@@ -21,6 +21,7 @@ import (
 	"syscall"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // PruneResult is what one Prune did to the history: Moved runs left the listing for
@@ -84,7 +85,7 @@ func journalIdle(path string) (bool, error) {
 	if holdsStream(path) {
 		return false, nil
 	}
-	f, err := openRead(path)
+	f, _, err := safefile.OpenRead(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return true, nil
@@ -259,10 +260,10 @@ func pruneLocked(keep int) (PruneResult, error) {
 // this package is about to bound, and reading a bounded tail would drop the
 // rows in between.
 func readAllIndex() ([]Summary, error) {
-	// openRead, not os.Open, for the reason indexNamesRun and summarizeFile
+	// safefile.OpenRead, not os.Open, for the reason indexNamesRun and summarizeFile
 	// use it: a planted FIFO at this path blocks every reader forever, and a
 	// planted symlink is followed.
-	f, err := openRead(indexPath())
+	f, _, err := safefile.OpenRead(indexPath())
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil

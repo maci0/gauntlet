@@ -16,6 +16,7 @@ import (
 	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/gitx"
 	"github.com/maci0/gauntlet/internal/normalize"
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // reviewFileSuffix is what makes a markdown file a prompt. Discovery matches
@@ -39,7 +40,7 @@ var skipDirs = map[string]bool{
 }
 
 // skipDir reports whether a directory name is one of skipDirs, folded.
-func skipDir(name string) bool { return skipDirs[strings.ToLower(nfc(name))] }
+func skipDir(name string) bool { return skipDirs[strings.ToLower(fuzzy.NFC(name))] }
 
 // Discover maps review name to prompt for one target tree.
 //
@@ -116,7 +117,7 @@ func promptsFromDir(promptDir string) (map[string]Review, []string, error) {
 		if !isRegularFile(full) {
 			continue
 		}
-		stem := nfc(strings.TrimSuffix(name, ".md"))
+		stem := fuzzy.NFC(strings.TrimSuffix(name, ".md"))
 		if !printableStem(stem) {
 			warnings = append(warnings, "ignoring prompt whose name is not printable text: "+normalize.Sanitize(stripInvisible(full)))
 			continue
@@ -139,7 +140,7 @@ func addProjectPrompts(byName map[string]Review, candidates []string, ignored ma
 		if ignored[path] {
 			continue
 		}
-		stem := nfc(strings.TrimSuffix(filepath.Base(path), ".md"))
+		stem := fuzzy.NFC(strings.TrimSuffix(filepath.Base(path), ".md"))
 		if !printableStem(stem) {
 			warnings = append(warnings, "ignoring project prompt whose name is not printable text: "+normalize.Sanitize(stripInvisible(path)))
 			continue
@@ -369,7 +370,7 @@ func sameDir(path, resolved string) bool {
 	if path == resolved {
 		return true
 	}
-	if !strings.EqualFold(nfc(path), nfc(resolved)) {
+	if !strings.EqualFold(fuzzy.NFC(path), fuzzy.NFC(resolved)) {
 		return false
 	}
 	a, err := os.Stat(path)
@@ -455,7 +456,7 @@ func fileSize(path string) (int64, bool) {
 // bytes or more, so a caller that stats size n and passes n+1 can tell a
 // full read from truncation.
 func readBounded(path string, limit int64) ([]byte, bool) {
-	f, err := openNoFollow(path)
+	f, _, err := safefile.OpenRead(path)
 	if err != nil {
 		return nil, false
 	}

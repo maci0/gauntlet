@@ -248,20 +248,10 @@ func clean(raw string) (string, bool) {
 	}
 	// Spinner, box-drawing, and punctuation-only lines have no ASCII letter.
 	// Typical agent output does, so the three regexes are skipped for it.
-	if !hasASCIILetter(s) && (punctOnlyRe.MatchString(s) || spinnerRe.MatchString(s) || boxRe.MatchString(s)) {
+	if !strings.ContainsFunc(s, func(r rune) bool { return r < 0x80 && (r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') }) && (punctOnlyRe.MatchString(s) || spinnerRe.MatchString(s) || boxRe.MatchString(s)) {
 		return "", false
 	}
 	return s, true
-}
-
-func hasASCIILetter(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
-			return true
-		}
-	}
-	return false
 }
 
 // stripControl removes C0/C1 controls and Unicode formatting characters

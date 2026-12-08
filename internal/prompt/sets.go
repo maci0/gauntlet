@@ -135,8 +135,8 @@ func (s Set) Expand(list, flag string, emptyOK bool) ([]string, error) {
 	for raw := range strings.SplitSeq(list, ",") {
 		// Names are identity and discovery stores them NFC-normalized; a
 		// decomposed spelling typed on the command line must find the same
-		// review (see nfc).
-		name := nfc(strings.TrimSpace(raw))
+		// review (see fuzzy.NFC).
+		name := fuzzy.NFC(strings.TrimSpace(raw))
 		if name == "" {
 			continue
 		}

@@ -236,22 +236,11 @@ func grouped(s string) bool {
 		}
 		_, w := utf8.DecodeRuneInString(s[i:])
 		s = s[i+w:]
-		if len(s) < 3 || !allDigits(s[:3]) {
+		if len(s) < 3 || strings.IndexFunc(s[:3], func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
 			return false
 		}
 		s = s[3:]
 	}
-}
-
-// allDigits reports whether s is ASCII digits, which is what a group of three
-// has to be for the mark before it to be a thousands separator.
-func allDigits(s string) bool {
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 // asciiDigits rewrites every non-ASCII Unicode Nd digit in body to its

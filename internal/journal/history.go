@@ -20,6 +20,8 @@ import (
 	"strings"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // Events replays one run's journal, handing each decodable event to visit in
@@ -56,7 +58,7 @@ func events(runID string, gate func([]byte) bool, visit func([]byte)) error {
 }
 
 func eventsFile(path string, gate func([]byte) bool, visit func([]byte)) error {
-	f, err := openRead(path)
+	f, _, err := safefile.OpenRead(path)
 	if err != nil {
 		return err
 	}

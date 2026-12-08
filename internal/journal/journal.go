@@ -48,7 +48,6 @@ import (
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/humanize"
-	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // Home is the root of the state tree, resolved by gauntlethome.Dir:
@@ -98,12 +97,8 @@ func runIDFor(now time.Time, pid int) string {
 	return fmt.Sprintf("%s-%x", now.UTC().Format("20060102T150405Z"), pid)
 }
 
-// runIDStamp is the layout runIDFor writes the instant in, and the length of
-// that instant's field.
-const (
-	runIDStampLayout = "20060102T150405Z"
-	runIDStampLen    = 16
-)
+// runIDStampLen is the length of the stamp field runIDFor writes.
+const runIDStampLen = 16
 
 // runIDOrder compares two run ids oldest first, which is the order the listing,
 // the prune window, and the quarantine window all read them in.
@@ -518,17 +513,6 @@ func openNoFollow(path string, flag int) (*os.File, error) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	return os.NewFile(uintptr(fd), path), nil
-}
-
-// openRead opens an existing journal for reading, refusing a symlink and a
-// non-regular file in its place. The write side's openNoFollow covers a link
-// planted at the path; the read side needs the same refusal plus a regular-file
-// check, because a directory entry is not the file it points at: a FIFO named
-// after a run id lists as a journal, and opening one for reading blocks until
-// a writer appears, which for a planted node is never.
-func openRead(path string) (*os.File, error) {
-	f, _, err := safefile.OpenRead(path)
-	return f, err
 }
 
 // Write appends one event. A nil Journal is a no-op, so callers never branch.

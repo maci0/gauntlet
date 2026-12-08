@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/normalize"
 )
@@ -178,7 +179,7 @@ const (
 // the raw form never equalled its own rendering and the entry was refused
 // with a message about line breaks and length that the entry did not have.
 func PathEntrySafe(s string) bool {
-	s = nfc(s)
+	s = fuzzy.NFC(s)
 	if s == "" || utf8.RuneCountInString(s) > PathEntryMax {
 		return false
 	}
@@ -211,7 +212,7 @@ func pathEntry(s string) string {
 	if s == "" || utf8.RuneCountInString(s) > PathEntryMax {
 		return ""
 	}
-	return strings.ReplaceAll(nfc(s), "`", "'")
+	return strings.ReplaceAll(fuzzy.NFC(s), "`", "'")
 }
 
 // AppendInstructionMax bounds the operator's --append text. It is free text a
@@ -420,7 +421,7 @@ func SuggestPrompt(set Set, names []string) string {
 		if desc == "" {
 			desc = "(no description)"
 		}
-		desc = normalize.Truncate(nfc(catalogSafe(desc)), catalogDescMax)
+		desc = normalize.Truncate(fuzzy.NFC(catalogSafe(desc)), catalogDescMax)
 		b.WriteString("- " + name + ": " + desc + "\n")
 	}
 	return strings.ReplaceAll(rule("suggest.md"), "{reviews}", strings.TrimRight(b.String(), "\n"))
@@ -465,7 +466,7 @@ const (
 func ParseSuggestions(out string, available []string) (picked []Suggestion, unknown []string, dropped int) {
 	known := make(map[string]bool, len(available))
 	for _, a := range available {
-		known[nfc(a)] = true
+		known[fuzzy.NFC(a)] = true
 	}
 	seen := map[string]bool{}
 	for line := range strings.SplitSeq(out, "\n") {
@@ -475,8 +476,8 @@ func ParseSuggestions(out string, available []string) (picked []Suggestion, unkn
 		}
 		// The token is agent output and the pool is NFC-normalized at
 		// discovery; an agent that decomposed a name it copied must still
-		// match (see nfc).
-		name := nfc(m[1])
+		// match (see fuzzy.NFC).
+		name := fuzzy.NFC(m[1])
 		if !known[name] && known[name+"-review"] {
 			name += "-review"
 		}
@@ -515,7 +516,7 @@ func ParseSuggestions(out string, available []string) (picked []Suggestion, unkn
 		if weight == 0 || len(picked) >= suggestionPickedMax {
 			continue
 		}
-		reason := normalize.Truncate(nfc(strings.TrimSpace(normalize.Sanitize(text))), catalogDescMax)
+		reason := normalize.Truncate(fuzzy.NFC(strings.TrimSpace(normalize.Sanitize(text))), catalogDescMax)
 		picked = append(picked, Suggestion{Name: name, Reason: reason, Weight: weight})
 	}
 	return picked, unknown, dropped

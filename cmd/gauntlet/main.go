@@ -1115,9 +1115,7 @@ func setHasReview(set prompt.Set, name string) bool {
 // stdinIsTerminal reports whether stdin is a real terminal. A character
 // device check is not enough: /dev/null is a character device, and treating
 // it as interactive would park an unattended run on a prompt nobody answers.
-func stdinIsTerminal() bool { return isTerminal(os.Stdin) }
-
-func isTerminal(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
+func stdinIsTerminal() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
 
 // wasInterrupted reports whether the run was cut short instead of running to
 // its own end. A cancelled context does not say on its own: the dashboard

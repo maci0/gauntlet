@@ -1928,7 +1928,7 @@ func FuzzReviewMetadata(f *testing.F) {
 		if n := utf8.RuneCountInString(summary); n > summaryRuneMax+1 {
 			t.Fatalf("summary is %d runes, past the %d bound: %q", n, summaryRuneMax, summary)
 		}
-		if nfc(desc) != desc {
+		if fuzzy.NFC(desc) != desc {
 			t.Fatalf("desc is not in the form names are compared in: %q", desc)
 		}
 		// A body that declares neither line describes nothing. A summary

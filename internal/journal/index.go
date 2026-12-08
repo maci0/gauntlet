@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 func indexPath() string { return filepath.Join(Home(), "index.jsonl") }
@@ -312,12 +313,12 @@ func indexNamesRun(runID string) (bool, error) {
 	if runID == "" {
 		return false, nil
 	}
-	// openRead, not os.Open: the state root is beside the reviewed tree
+	// safefile.OpenRead, not os.Open: the state root is beside the reviewed tree
 	// whenever GAUNTLET_HOME is unusable and no HOME resolves, and a planted
 	// FIFO named index.jsonl otherwise blocks every run's Close on an open
 	// that waits for a writer who never comes, before the write side's
 	// O_NOFOLLOW open below is ever reached.
-	f, err := openRead(indexPath())
+	f, _, err := safefile.OpenRead(indexPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -357,7 +358,7 @@ func runIDNeedle(runID string) []byte {
 func rewriteIndexDropping(runID string, newLine []byte) error {
 	needle := runIDNeedle(runID)
 	return commitIndex(func(w io.Writer) error {
-		f, err := openRead(indexPath())
+		f, _, err := safefile.OpenRead(indexPath())
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -602,7 +603,7 @@ func Recent(n int) ([]Summary, error) {
 }
 
 func readIndex(n int) ([]Summary, error) {
-	f, err := openRead(indexPath())
+	f, _, err := safefile.OpenRead(indexPath())
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -1336,12 +1337,12 @@ func lines(p *int) int {
 // again.
 func summarizeFile(runID, path string) (Summary, error) {
 	s := Summary{RunID: runID, Path: path}
-	// openRead, not os.Open: the listing that produced path filters on the
+	// safefile.OpenRead, not os.Open: the listing that produced path filters on the
 	// suffix and the run id only, so a FIFO planted at a run id's name opens
 	// for reading and blocks until a writer appears, which for a planted node
 	// is never, and the suggester and the run listing wait on it. A symlink
 	// is refused for the same reason the write side refuses one.
-	f, err := openRead(path)
+	f, _, err := safefile.OpenRead(path)
 	if err != nil {
 		return Summary{}, err
 	}

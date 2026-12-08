@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -97,7 +96,7 @@ func descFromBody(body string) string {
 		if strings.HasPrefix(line, goalPrefix) {
 			line = strings.TrimPrefix(line, goalPrefix+" is to ")
 			line = strings.TrimPrefix(line, goalPrefix+" is ")
-			return strings.TrimSpace(nfc(normalize.Sanitize(line)))
+			return strings.TrimSpace(fuzzy.NFC(normalize.Sanitize(line)))
 		}
 	}
 	return ""
@@ -164,7 +163,7 @@ func summaryFromBody(body string) string {
 		if s == "" {
 			break
 		}
-		return normalize.Truncate(nfc(s), summaryRuneMax)
+		return normalize.Truncate(fuzzy.NFC(s), summaryRuneMax)
 	}
 	// The goal-line fallback is bounded like the declared one. Desc is the
 	// long form and runs to a full sentence or several, but the places that
@@ -216,14 +215,14 @@ func (r Review) Signals() []string {
 			// Values name files a tree carries, and macOS hands out NFD
 			// spellings while an author types NFC into the Signals: line;
 			// normalizing here mirrors what discovery does to prompt stems
-			// (see nfc) so the two forms meet byte-exactly. The composition
+			// (see fuzzy.NFC) so the two forms meet byte-exactly. The composition
 			// after the lowercase is what evidence.foldKey does on the path
 			// it stores: lowercasing the decomposed capital I ("I" plus a
 			// combining dot, the NFD of "İ") leaves a combining dot that no
 			// later composition removes, so a signal declared one way would
 			// never match a file named the other way.
-			kind = fuzzy.NFC(strings.ToLower(strings.TrimSpace(nfc(kind))))
-			value = fuzzy.NFC(strings.ToLower(strings.TrimSpace(nfc(value))))
+			kind = fuzzy.NFC(strings.ToLower(strings.TrimSpace(kind)))
+			value = fuzzy.NFC(strings.ToLower(strings.TrimSpace(value)))
 			switch {
 			case !ok, !signalKinds[kind], value == "":
 			case utf8.RuneCountInString(value) > signalValMax:
@@ -260,7 +259,7 @@ func (s Set) Names() []string {
 // discovery normalized its keys, so a name typed in one Unicode form finds a
 // review stored under another.
 func (s Set) Get(name string) (Review, bool) {
-	r, ok := s.byName[nfc(name)]
+	r, ok := s.byName[fuzzy.NFC(name)]
 	return r, ok
 }
 
@@ -301,10 +300,12 @@ func BundledNames() []string {
 // the stat keep a planted FIFO or device from blocking the open forever. The
 // size cap bounds a hostile oversized prompt.
 //
+// Every refusal names the file (safefile.OpenRead).
+//
 // Hardlinks are not refused: a package manager legitimately hardlinks prompts
 // from its cache, so a link count above one is normal.
 func readNoFollow(path string) (string, error) {
-	f, err := openNoFollow(path)
+	f, _, err := safefile.OpenRead(path)
 	if err != nil {
 		return "", err
 	}
@@ -319,27 +320,10 @@ func readNoFollow(path string) (string, error) {
 	return string(data), nil
 }
 
-// openNoFollow opens a regular file for reading, refusing a symlink at the last
-// component and returning immediately on a FIFO or device. Callers that already
-// Lstat'd still open this way: the file can be swapped between the check and
-// the read.
-//
-// Every refusal names the file. The open, the stat, the regular-file check,
-// and the clear of O_NONBLOCK each return a bare errno, so without the path a
-// failure reached the operator as "bad file descriptor" with nothing to say
-// which prompt could not be read.
-func openNoFollow(path string) (*os.File, error) {
-	f, _, err := safefile.OpenRead(path)
-	return f, err
-}
-
-// nfc is the review-name normalization form. Names are identity: they key
-// discovery maps, --reviews selection, suggest matching, and branch slugs.
-// Storing every discovered name as NFC and normalizing every name that enters
-// from text typed by a user or emitted by an agent makes those comparisons
-// byte-exact again for the same word spelled in different forms: a project
-// file created on macOS carries an NFD stem (decomposed é) while a shell or
-// keyboard produces NFC, and without this one of the two would not match.
-func nfc(s string) string {
-	return fuzzy.NFC(s)
-}
+// Review names are identity: they key discovery maps, --reviews selection,
+// suggest matching, and branch slugs. Storing every discovered name as NFC
+// (fuzzy.NFC) and normalizing every name that enters from text typed by a
+// user or emitted by an agent makes those comparisons byte-exact again for
+// the same word spelled in different forms: a project file created on macOS
+// carries an NFD stem (decomposed é) while a shell or keyboard produces NFC,
+// and without this one of the two would not match.
