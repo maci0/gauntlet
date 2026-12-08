@@ -580,7 +580,7 @@ func Recent(n int) ([]Summary, error) {
 		return out, errors.Join(problems...)
 	}
 	// A hole behind a later Close cannot be appended: that would make it
-	// the newest index row, and recoverIndex would then reconstruct the
+	// the newest index row, and recoverIndexLocked would then reconstruct the
 	// already-Closed newer run and hide its Args. The listing fills those
 	// rows from the journal for this call; the index stays a suffix cache.
 	for _, j := range want {
@@ -699,7 +699,8 @@ func newestN(all []namedJournal, n int) []namedJournal {
 
 // indexState pairs the newest journal on disk with the run the index's newest
 // row names. Either may be "": no journal under runs/, or no row the index can
-// answer with. Together they say which of the three recoveries applies, and
+// answer with. Together they say which recovery applies (rebuild, tail
+// append, or nothing), and
 // both callers read the pair under the same conditions, so a change to what
 // "stale" means cannot reach one path and miss the other.
 func indexState() (journalID, indexedID string, err error) {
@@ -792,7 +793,7 @@ func recoverIndexTail(anchorID string) error {
 	// exactly the prefix the sorted walk visited before stopping at it (a
 	// key compares equal only for the anchor's own id), so filtering first
 	// and sorting only what is newer visits the same journals in the same
-	// order. A walk error discards the batch, as walkJournals did: appending
+	// order. A walk error discards the batch: appending
 	// a reconstruction from a partially read tree could duplicate rows the
 	// unread part already holds.
 	out, err := walkShards(runsDir(), journalsInDir)
@@ -816,7 +817,7 @@ func recoverIndexTail(anchorID string) error {
 		missing = sortNewestFirst(newer)
 	} else if len(out) > 0 {
 		// The indexed run's journal is gone, so there is no anchor to cut
-		// at: only the true newest is reconstructed, as before.
+		// at: only the true newest is reconstructed.
 		missing = sortNewestFirst(out)[:1]
 	}
 	indexed, err := indexLookup(missing, nil)
@@ -980,8 +981,8 @@ func journalPreference(id, path string) int {
 
 // journalsInDir returns one shard's journals, in the order the directory
 // listed them. It does not sort: its callers order the whole tree by run id
-// straight after, and runIDOrder is expensive enough to be worth not spending
-// twice on the same pair. Only a name ValidRunID accepts counts: an
+// straight after, and runIDOrder (via keyOf) is expensive enough to be
+// worth not spending twice on the same pair. Only a name ValidRunID accepts counts: an
 // unvalidated stem in pruned/ would take a keep slot trimQuarantine unlinks
 // by, and push a real quarantined run out. A read error is the caller's to report: a
 // shard that cannot be listed is a finding, and a walk that swallowed it would
