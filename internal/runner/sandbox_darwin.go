@@ -27,6 +27,11 @@ func confinedCommand(cmd *exec.Cmd, roots []string, path string) (*exec.Cmd, err
 	return child, nil
 }
 
+// enforceSandbox is never reached on darwin: confinedCommand applies the
+// Seatbelt profile through sandbox-exec directly, so the re-exec path only
+// Linux takes has no darwin counterpart to enforce. It exists for the shared
+// signature, and its error says which launcher a darwin launch would use
+// rather than pretending a second confinement step ran.
 func enforceSandbox([]string) error { return fmt.Errorf("seatbelt uses " + seatbeltLauncher) }
 
 // sandboxSupport probes for the Seatbelt launcher rather than trusting that a

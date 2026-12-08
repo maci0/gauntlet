@@ -117,7 +117,9 @@ func TestStripAITrailersSkipsUnmovedHEAD(t *testing.T) {
 
 // FuzzStripAITrailers tests that stripping AI attribution lines from commit
 // messages is deterministic, idempotent, never panics on arbitrary input,
-// never drops non-trailer content, and never leaves trailing AI trailers.
+// never turns a non-empty message empty, and never leaves an AI trailer or
+// a trailing blank line in a cleaned message. (A cleaned message does drop
+// those trailing blank lines, and CRLF is normalized to LF.)
 func FuzzStripAITrailers(f *testing.F) {
 	seeds := []string{
 		"fix: guard the nil map write\n\nCo-Authored-By: Cursor <cursoragent@cursor.com>\nGenerated-by: Cursor\n",

@@ -245,6 +245,10 @@ the unit of safe parallelism is **the directory**, not the agent.
 - Inside one directory, reviews run **one at a time** by default, editing the
   working tree in place.
 - `--jobs N` (N > 1) turns on **isolated parallel reviews**, described below.
+- `--split REVIEW=N` (needs `--jobs N` or more) runs each pass of one review
+  as N lane copies at once, each scoped by `--paths` to one part of a
+  tree cut into N similar-sized parts at loop start, so the copies edit
+  disjoint files. It is refused with `--paths` and with `--stacked-prs`.
 - `--stacked-prs` turns on an **isolated sequential stack**, described below.
 - A review that fails to launch or exits non-zero is retried on the same
   agent (`--retries`, default 2), then on further agents until the pool is
