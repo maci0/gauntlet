@@ -103,10 +103,9 @@ func assertRestored(t *testing.T, r *Repo, head, main, wip, staged string, wantM
 }
 
 // A snapshot's trees are unreachable, so a gc that prunes them leaves a
-// snapshot nothing can be restored from. The reset that would throw away the
-// attempt's worktree runs first in the old order, so the operator learned
-// about it after their own files were gone; the check is reported before any
-// step touches the tree.
+// snapshot nothing can be restored from. Restore checks the trees before
+// any step touches the tree, so a pruned snapshot is reported with the
+// attempt's work still in place.
 func TestRestoreReportsAPrunedSnapshotBeforeTouchingTheTree(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()

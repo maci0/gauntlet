@@ -79,7 +79,8 @@ type Event struct {
 	// Lane is which persistent worktree published the event, 1-based, and
 	// zero on a sequential run. With --jobs N the lanes publish concurrently,
 	// so the order lines arrive in is the scheduler's; the lane and review
-	// are what a journal sorts by to put a replay back in the same order.
+	// identify which lane a journaled line came from, so a reader can group
+	// concurrent lines instead of trusting arrival order.
 	Lane int `json:"lane,omitempty"`
 
 	// PromptSHA is the SHA-256, hex-encoded, of the review body this launch

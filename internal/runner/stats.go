@@ -62,8 +62,8 @@ type Result struct {
 // list as the whole run.
 const maxDetailResults = 2000
 
-// MaxDetailResults is the bound maxDetailResults names, exported so the
-// summary can print it next to the number of rows it left out.
+// MaxDetailResults is the bound maxDetailResults names above, exported so
+// the summary can print it next to the number of rows it left out.
 const MaxDetailResults = maxDetailResults
 
 // Stats accumulates results across a run. Safe for concurrent use: parallel

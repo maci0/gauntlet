@@ -63,12 +63,13 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 
 	branch, targets, dirty, err := treeState(ctx, dir)
 	if err != nil {
-		// A git failure and a detached HEAD both leave the launcher with no
-		// branch to name, and the screen renders the first as "this checkout".
-		// An operator composing a run would read that as a tree with nothing to
-		// merge into and nothing uncommitted, when the truth is that git never
-		// answered. Saying so costs one line and keeps the composed run from
-		// being chosen against a repository state nobody could read.
+		// A detached HEAD also leaves the launcher with no branch to name,
+		// and the screen renders that as "this checkout" (branchLabel in
+		// ui/pick.go). A git failure must not reuse that rendering: an
+		// operator composing a run would read it as a tree with nothing to
+		// merge into and nothing uncommitted, when the truth is that git
+		// never answered. Saying so costs one line and keeps the composed
+		// run from being chosen against a repository state nobody could read.
 		return failExit("failed", fmt.Sprintf("cannot read the repository state of %s: %v", dir, err))
 	}
 	argv, ok, err := ui.Pick(ui.PickConfig{

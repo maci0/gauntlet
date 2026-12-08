@@ -17,9 +17,10 @@ import (
 // a figure taken under either cannot stand beside a release number. The
 // sanctioned shapes are the short named list below: the instrumented test
 // and coverage gates (which claim no speed), the shipped build itself, and
-// the one bench target, which must stay plain. Any other `go test` line
-// that carries -bench, -cpuprofile, or -memprofile must carry no
-// instrumentation, or the gate fails naming the line.
+// the one bench target, which must stay plain. Any such `go test` line
+// anywhere in the Makefile (comments excluded below) that carries
+// -bench, -cpuprofile, or -memprofile must carry no instrumentation, or
+// the gate fails naming the line.
 func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	text := makefileText(t)
 	// Commands apart from the named list: Makefile recipes and comments

@@ -45,10 +45,10 @@ type dot struct {
 }
 
 // chart renders a series as a braille dot matrix. Every cell is a 2x4 dot
-// grid, and a lit cell always sets both of its columns, so the extra
-// resolution is vertical: a w by h chart draws w columns by h*4 dot rows.
-// Values fill upward from the baseline and hug the right edge like a scope
-// trace, so the newest value is the rightmost column.
+// grid, and every pattern it draws sets both columns (brailleSuffix), so
+// the extra resolution is vertical: a w by h chart draws w columns by h*4
+// dot rows. Values fill upward from the baseline and hug the right edge
+// like a scope trace, so the newest value is the rightmost column.
 //
 // An empty series still draws its grid: absence of signal is information.
 func chart(vals []float64, w, h int) string {

@@ -34,7 +34,7 @@ type Totals struct {
 	byAgent     []runner.AgentSummary
 	failures    []runner.Result
 	// dropped is how many results a directory's per-result detail no longer
-	// holds, past the bound in runner.maxDetailResults. Every count above is
+	// holds, past the bound in runner.MaxDetailResults. Every count above is
 	// exact regardless; only the row lists below are short by this much, and
 	// a Summary that quietly printed a short list would read as the whole run.
 	dropped int

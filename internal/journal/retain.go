@@ -72,8 +72,10 @@ func Prune(keep int) (PruneResult, error) {
 
 // journalIdle reports whether a journal can be moved out of the listing now,
 // which is the same question as whether anyone still has it open for writing.
-// A writer holds a shared lock on the stream it appends to, so an exclusive
-// lock that cannot be taken names a run in progress.
+// A writer holds a shared lock on the stream it appends to (lockWriter in
+// index.go), so an exclusive lock that cannot be taken names another
+// process's run in progress. holdsStream covers this process's own writers,
+// whose shared lock flock would not report on every platform.
 //
 // A journal that cannot be opened is not evidence of anything except a
 // failure to open it. A run another gauntlet is appending to is exactly what
@@ -296,8 +298,8 @@ func readAllIndex() ([]Summary, error) {
 // allocate whatever the file asks for.
 const indexLineMax = 4 << 20
 
-// journalLineMax bounds one journal event line scanned by History and
-// summarizeFile. It was spelled `8<<20` at both sites; naming it keeps the
-// two readers from drifting apart (a line one accepts and the other refuses
-// would count differently in the listing and the suggester).
+// journalLineMax bounds one journal event line, scanned in History
+// (history.go) and summarizeFile (index.go). One name keeps the two readers
+// from drifting apart: a line one accepts and the other refuses would count
+// differently in the listing and the suggester.
 const journalLineMax = 8 << 20

@@ -194,9 +194,10 @@ var dumpDshConfig = func(base []string) (string, error) {
 // failure is re-probed after dshProbeRetry, because a probe that failed is
 // evidence about a moment and not about the install.
 //
-// The probe runs in its own process group and the deadline kill takes down the
-// whole group: Output reads through a pipe, and a grandchild that outlived the
-// killed child would hold that pipe open and hang this call forever. KillGroup
+// runx.Bound puts the probe in its own process group (Guard sets Setpgid),
+// and the context deadline's Cancel kills the whole group. cmd.Run waits on
+// the bounded writers, so a grandchild that outlived the killed child and
+// kept a pipe open would hang this call until WaitDelay expires. KillGroup
 // is deferred so grandchildren are reaped on normal exit as well.
 //
 // now is the clock the retry window is measured on; nil means wall time. It is
