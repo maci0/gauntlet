@@ -440,9 +440,10 @@ func isDiffHelper(key string) bool {
 // among them. It is the one exec a reviewed repository could reach without
 // an attribute file, because signing needs nothing from the working tree: a
 // repo carrying `gpg.program = !curl … | sh` beside `commit.gpgSign = true`
-// had that shell run on the first commit a review made, before any agent was
-// consulted. The blanking is local to the reviewed config, so an operator who
-// signs their own commits through their global gpg.program still does.
+// ran that shell on the first commit a review made (CommitAll and
+// CommitMerge in worktree.go, the trailer-strip amend in trailers.go). The
+// blanking is local to the reviewed config, so an operator who signs their own
+// commits through their global gpg.program still does.
 func isSignProgram(key string) bool {
 	return strings.HasPrefix(key, "gpg.") && strings.HasSuffix(key, ".program")
 }
@@ -555,8 +556,8 @@ const gitLocale = "LC_ALL=C"
 
 // gitEnv is os.Environ with cwd-relative PATH entries dropped, the locale
 // pinned, and, unless the operator already exported a non-empty one,
-// GIT_SSH_COMMAND=ssh. Git's own helpers (ssh, a credential helper) inherit
-// this, so a planted ./ssh cannot run.
+// GIT_SSH_COMMAND=ssh. Git's own helpers (ssh, credential helpers) inherit
+// this PATH, so a planted ./ssh cannot run.
 func gitEnv() []string {
 	extra := []string{gitLocale}
 	if strings.TrimSpace(os.Getenv("GIT_SSH_COMMAND")) == "" {

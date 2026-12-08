@@ -19,13 +19,13 @@ import (
 // key and the block indicator on one line, and the pattern never matched that:
 // the release notes, the tag guard, the smoke test, and the publish step are
 // all written that way, so the shell that decides whether a release is
-// published was never the shell that got linted. shellcheck reading five
-// bodies where the file has nine is silent, so nothing said so.
+// published was never the shell that got linted. shellcheck reading fewer
+// bodies than the file holds is silent, so nothing said so.
 //
-// The two spellings and both body indents are read out of a real workflow
-// and lint is run over what came out, rather than the pattern being pinned as
-// text: a pattern that matches is a claim about the regex, and the defect was
-// a regex that matched everything it was asked about.
+// The spellings and body indents below are read from a workflow shaped like
+// the real ones, and lint runs over what came out, rather than the pattern
+// being pinned as text: a pattern that matches is a claim about the regex,
+// and the defect was a regex that matched everything it was asked about.
 func TestWorkflowShellExtractorCoversEveryRunBody(t *testing.T) {
 	if _, err := exec.LookPath("shellcheck"); err != nil {
 		t.Skip("shellcheck not on PATH")
@@ -222,8 +222,8 @@ func workflowShellRecipe(t *testing.T) string {
 }
 
 // runWorkflowShellLint runs the target's extraction and lint over a tree the
-// test owns, with the two variables the recipe reads pointed at scratch paths
-// so the test writes nothing outside its own temporary directory.
+// test owns, with the recipe's TMPDIR pointed at a scratch path so the test
+// writes nothing outside its own temporary directory.
 func runWorkflowShellLint(t *testing.T, dir string) (string, error) {
 	t.Helper()
 	scratch := filepath.Join(dir, "scratch")

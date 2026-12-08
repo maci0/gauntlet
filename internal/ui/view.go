@@ -529,8 +529,9 @@ const (
 
 // motionOff reports whether the run asked for a still screen. Terminals have
 // no prefers-reduced-motion, so the accommodation is GAUNTLET_NO_ANIMATION,
-// NO_MOTION, or REDUCED_MOTION: anything but empty, "0", "false", "no", or "off"
-// freezes the dashboard's one animated glyph, whose cycling otherwise starts
+// NO_MOTION, or REDUCED_MOTION: anything but empty, "0", "false", "no", or
+// "off" (case and surrounding space ignored, per envx.On below) freezes the
+// dashboard's one animated glyph, whose cycling otherwise starts
 // on its own and outlives three seconds of reasoning (WCAG 2.2.2: such motion
 // must be stoppable). The m key in ui.go toggles a session override on top, so
 // a keyboard user who meets the moving screen can stop it from the screen
