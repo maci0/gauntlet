@@ -1321,7 +1321,10 @@ func record(s *signals, rel string) {
 	rel = nfcPath(rel)
 	lower := foldKey(rel)
 	base := path.Base(lower)
-	if !testFixture(rel) {
+	// lower already is this path folded once. The helpers below take it
+	// folded rather than refolding the same path per helper per file:
+	// record runs over every file in the tree (scanMaxFiles of them).
+	if !testFixtureFolded(lower) {
 		s.goTests = s.goTests || base == "go.mod"
 		s.rustTests = s.rustTests || base == "cargo.toml"
 	}
@@ -1337,12 +1340,12 @@ func record(s *signals, rel string) {
 	ext := foldKey(path.Ext(base))
 	if ext != "" {
 		s.ext[ext]++
-		if !engineSample(rel) {
+		if !engineSampleFolded(rel, lower) {
 			s.own[ext]++
 		}
 		if sourceExts[ext] {
 			s.source++
-			if carriedTree(lower) {
+			if carriedTreeFolded(lower) {
 				s.carriedSource++
 			}
 		}
@@ -1350,7 +1353,7 @@ func record(s *signals, rel string) {
 	root := base == "project.godot" || base == "game.project" || ext == ".uproject" || ext == ".uplugin" || ext == ".yyp" ||
 		base == "projectversion.txt" && path.Base(path.Dir(lower)) == "projectsettings"
 	content := ext == ".tscn" || ext == ".uasset" || ext == ".umap" || ext == ".unity"
-	if (root || content) && !engineSample(rel) {
+	if (root || content) && !engineSampleFolded(rel, lower) {
 		s.engineRoot = s.engineRoot || root
 		if content {
 			s.engineContent++
@@ -1362,6 +1365,10 @@ func record(s *signals, rel string) {
 // a fixture, or a file in a carried tree.
 func engineSample(rel string) bool {
 	return testPath(rel) || carriedTree(rel)
+}
+
+func engineSampleFolded(rel, lower string) bool {
+	return testPathFolded(rel, lower) || carriedTreeFolded(lower)
 }
 
 // listTree returns the tree's files relative to root, and the git handle that

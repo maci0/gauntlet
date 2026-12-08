@@ -715,7 +715,17 @@ func (m *model) renderGrid(w, h int) string {
 		if r.runs > 0 {
 			count = fmt.Sprintf(" ×%d", r.runs)
 		}
-		short := trim(reviewShort(name), cellW-3-len([]rune(count)))
+		// reviewCellWidth already measured this name into cellWidths:
+		// when that width fits the budget, trim would only re-measure
+		// and return the name whole. The budget can still be short of
+		// it once the finish count widens: reviewCellWidth folded
+		// only the longest count into cellW, so each cell gives up
+		// the difference between its own count and that one.
+		shortName := reviewShort(name)
+		short := shortName
+		if wCells, ok := m.cellWidths[name]; !ok || wCells > cellW-3-len([]rune(count)) {
+			short = trim(shortName, cellW-3-len([]rune(count)))
+		}
 		cell := styled(col, glyph) + " "
 		switch r.status {
 		case statusRunning:

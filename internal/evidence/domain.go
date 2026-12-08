@@ -79,7 +79,10 @@ func domainSignalsCode(s *signals, rel string, head, code []byte) {
 		strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs") {
 		return
 	}
-	for part := range strings.SplitSeq(foldKey(filepath.ToSlash(rel)), "/") {
+	// One fold serves both the directory check and the path regexes:
+	// folding twice re-ran NFC+lower+NFC over the same path per file.
+	lowerPath := foldKey(filepath.ToSlash(rel))
+	for part := range strings.SplitSeq(lowerPath, "/") {
 		switch part {
 		case "test", "tests", "spec", "__tests__", "testdata", "fixtures", "examples":
 			return
@@ -89,7 +92,6 @@ func domainSignalsCode(s *signals, rel string, head, code []byte) {
 	// both stand, only a domain path could change either reading, so off one
 	// the mask and the identifier walk buy nothing. Path verdicts hoisted
 	// above the walk for the same reason.
-	lowerPath := foldKey(filepath.ToSlash(rel))
 	tactPath := tacticalPath.MatchString(lowerPath)
 	domPath := domainPath.MatchString(lowerPath)
 	if s.mark["ddd_model"] > 0 && s.mark["ddd_behavior"] > 0 && !domPath {

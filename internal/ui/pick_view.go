@@ -484,12 +484,21 @@ func joinKeys(keys []keyHint, gap, fold string, w int, tight bool) (string, bool
 	}
 	// The gap is measured in cells, like the segments: a gap wider than its
 	// byte length (a middle dot, a wide space) would otherwise push a segment
-	// that fits over the line and drop it.
+	// that fits over the line and drop it. Widths are carried as a running
+	// total rather than re-measuring each joined prefix: lipgloss.Width walks
+	// graphemes, so re-joining and re-measuring on every step was O(n^2) in
+	// segments, the same trap footerLegend already avoids.
 	gapW := lipgloss.Width(gap)
+	prefixW := lipgloss.Width(segs[0])
 	for i, seg := range segs {
-		if i > 0 && lipgloss.Width(strings.Join(segs[:i], gap))+gapW+lipgloss.Width(seg) > w {
+		if i == 0 {
+			continue
+		}
+		segW := lipgloss.Width(seg)
+		if prefixW+gapW+segW > w {
 			return strings.Join(segs[:i], gap), false
 		}
+		prefixW += gapW + segW
 	}
 	return full, true
 }
@@ -515,18 +524,23 @@ const panelBorderColumns = 4
 // "/ fi" names a key that does not exist. It is the small-terminal fallback's
 // version of joinKeys, which does the same over the styled legend.
 func fitSegments(segs []string, gap string, w int) string {
+	// Running width, measured once per segment: re-measuring the accumulated
+	// string per step re-walked every prefix (footerLegend's trap).
 	out, dropped := segs[0], false
+	outW, gapW := lipgloss.Width(out), lipgloss.Width(gap)
 	for _, s := range segs[1:] {
-		if lipgloss.Width(out)+lipgloss.Width(gap)+lipgloss.Width(s) > w {
+		sw := lipgloss.Width(s)
+		if outW+gapW+sw > w {
 			dropped = true
 			break
 		}
 		out += gap + s
+		outW += gapW + sw
 	}
 	// What did not fit is marked, the way fitRight and fitTitle mark theirs. A
 	// key row that silently ends at "? help" reads as the whole set of keys, and
 	// help is the one segment a narrow pane is likeliest to lose.
-	if dropped && lipgloss.Width(out)+lipgloss.Width(gap)+1 <= w {
+	if dropped && outW+gapW+1 <= w {
 		out += gap + "…"
 	}
 	return out
