@@ -8,11 +8,12 @@ import (
 	"testing"
 )
 
-// A tree git does not manage and a git that failed on a tree it does look the
-// same from the outside: no branch name, and nothing an operator can act on.
-// The classification is what keeps a caller from rendering the second as the
-// first — a launcher that showed a failing git as "this checkout" would report
-// a clean tree nobody ever read.
+// A tree git does not manage and a git that failed on a tree it does manage
+// look the same from the outside: no branch name, and nothing an operator
+// can act on. The classification is what keeps a caller from rendering the
+// second as the first. The launcher (treeState in cmd/gauntlet/pick.go) is
+// the caller that used to throw the distinction away: a failing git rendered
+// as a branchless, clean checkout nobody had read.
 func TestCurrentBranchSeparatesNonRepoFromFailure(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()

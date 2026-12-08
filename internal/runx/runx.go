@@ -1,7 +1,8 @@
 // Copyright (C) 2026 Marcel W. Wysocki
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package runx is the shared subprocess kill and output-cap plumbing.
+// Package runx is the shared subprocess kill and output-cap plumbing, plus
+// the credential redaction and PATH handling every launch shares.
 //
 // Every external binary gauntlet launches (git, gh, a usage probe, a dsh
 // config dump, the indexer) gets its own process group so a deadline kill

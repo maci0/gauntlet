@@ -13,7 +13,7 @@ import (
 
 // Every other GOOS takes this branch. The release ships linux and darwin
 // only (see PLATFORMS in the Makefile), so this file exists so a cross-compile
-// for a platform nobody ships fails with the reason instead of three
+// for a platform nobody ships fails with the reason instead of
 // undefined-symbol errors naming functions that were never written for it.
 // Confinement is refused rather than skipped: the sandbox path must never
 // become an unconfined launch by falling through a missing branch, which is

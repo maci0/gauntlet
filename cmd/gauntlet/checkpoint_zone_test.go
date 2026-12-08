@@ -26,8 +26,9 @@ func TestListCheckpointsSeparatesRepeatedWallClock(t *testing.T) {
 	}
 	// startCell renders in the location it is handed, and the listing hands it
 	// time.Local, so the host is the zone under test here. time.Local is a
-	// package var the runtime reads through, not one a TZ change refreshes,
-	// which is why this assigns it rather than setting TZ.
+	// package var that a TZ change alone does not refresh (verified: setting
+	// TZ leaves time.Local unchanged), which is why this assigns it rather
+	// than setting TZ.
 	prev := time.Local
 	time.Local = loc
 	t.Cleanup(func() { time.Local = prev })

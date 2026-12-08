@@ -11,7 +11,8 @@ import (
 // The tally is the one row that answers whether anything broke, and a short
 // terminal used to drop it first: trimming from the top kept the header and
 // the keys, so a terminal two rows tall showed the state with no outcome
-// beside it. The resize hint and the running-work rows are what goes instead.
+// beside it. The resize hint goes first; the running-work row goes next,
+// but only when there is room for the tally and the key line alone.
 func TestMinimalViewKeepsTheTallyOnAShortTerminal(t *testing.T) {
 	for _, h := range []int{2, 3, 4, 5} {
 		m := newModel(demoConfig())
