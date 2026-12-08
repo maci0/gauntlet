@@ -432,9 +432,22 @@ func (p *picker) renderKeys() string {
 	// a fills or empties what the focused pane is showing. The run pane shows
 	// switches rather than a selection, so there is nothing there for it to
 	// take: the key is left off rather than advertised as one that does
-	// nothing. The dashboard's legend drops dead keys the same way.
-	if p.focus != paneOptions {
+	// nothing. The dashboard's legend drops dead keys the same way. An
+	// agents pane with nothing installed is the same shape in the other
+	// direction: focus reaches it, its row says what is missing, and
+	// neither space nor a can toggle a row that is not there.
+	if p.focus != paneOptions && !(p.focus == paneAgents && len(p.cfg.Agents) == 0) {
 		keys = append(keys, keyHint{"a", "all/none"})
+	}
+	if p.focus == paneAgents && len(p.cfg.Agents) == 0 {
+		// Space toggles a row of the focused pane, and this pane has none:
+		// naming it here advertised a toggle that does nothing, the one key
+		// a reader cannot tell from a broken one. Move goes with it, since
+		// move() cannot step a list of zero rows either; tab and the arrows
+		// still leave the pane, and stay named.
+		keys = slices.DeleteFunc(slices.Clone(keys), func(k keyHint) bool {
+			return k.k == "space" || k.k == "j/k"
+		})
 	}
 	switch {
 	case p.typing:
@@ -624,7 +637,7 @@ func (p *picker) renderNarrow() string {
 }
 
 func (p *picker) renderHelp() string {
-	return renderHelpPage(p.helpLines(), p.helpScroll, p.w, p.h)
+	return renderHelpPageMotion(p.helpLines(), p.helpScroll, p.w, p.h, false)
 }
 
 // qLeave is how leaving is spelled: one press arms, a second throws the run

@@ -833,6 +833,12 @@ func (m *model) renderFeed(w, h int) string {
 	feed := m.visibleFeed()
 	if len(feed) == 0 {
 		if len(m.feed) > 0 {
+			// A run that has ended will print nothing more, so "yet" would
+			// promise arrivals next to a DONE header; widening still works
+			// on the history that is retained.
+			if m.done {
+				return styleFaint.Render("nothing matches this filter (f to widen it)")
+			}
 			return styleFaint.Render("nothing matches this filter yet (f to widen it)")
 		}
 		// Once the run is over nothing can arrive, so a feed still calling
@@ -1420,9 +1426,16 @@ func helpMotionSeg() string {
 // to lay out as segments. It names every key the segments list, so a reader
 // on a phone-width terminal is left with fewer of them and not with keys that
 // work and are unmentioned: the segments exist to drop whole names, and on a
-// row too narrow for one of them there is nothing left to drop.
-func helpLegendKeyRow() string {
-	return "q/esc close  j/k scroll  pgup/pgdn  space/b  home/end  g/G  " + helpMotionSeg()
+// row too narrow for one of them there is nothing left to drop. motion
+// names whether the screen behind the overlay has the still key: the
+// launcher's overlay shares this page and its m press does nothing there,
+// so its row leaves the segment out rather than advertising a dead key.
+func helpLegendKeyRow(motion bool) string {
+	row := "q/esc close  j/k scroll  pgup/pgdn  space/b  home/end  g/G"
+	if motion {
+		row += "  " + helpMotionSeg()
+	}
+	return row
 }
 
 // helpLegend is the overlay's own key row, as whole segments a narrow pane
@@ -1444,8 +1457,18 @@ func helpLegendKeyRow() string {
 // it first: a key the reader has to press outranks knowing which page they
 // are on.
 func helpLegend(w int, pos string) string {
+	return helpLegendMotion(w, pos, true)
+}
+
+// helpLegendMotion is helpLegend for an overlay whose screen may not carry
+// the motion key. The dashboard's does, and names it; the launcher's has no
+// moving glyph and its m press changes nothing, so naming m there advertises
+// a key that reads as broken (WCAG 3.3.2).
+func helpLegendMotion(w int, pos string, motion bool) string {
 	segs := append([]string{}, helpLegendKeys[:len(helpLegendKeys)-1]...)
-	segs = append(segs, helpMotionSeg())
+	if motion {
+		segs = append(segs, helpMotionSeg())
+	}
 	if pos != "" {
 		segs = append(segs, styleFaint.Render(pos))
 	}
@@ -1455,7 +1478,7 @@ func helpLegend(w int, pos string) string {
 		// them and left the reader with nothing but the fit marker. The keys
 		// still work, so they are laid out as one row: a clipped list of them
 		// beats none.
-		row = helpLegendKeyRow()
+		row = helpLegendKeyRow(motion)
 	}
 	return styleDim.Render(clipEllipsis(row, w))
 }
@@ -1481,6 +1504,12 @@ func helpPosition(start, rows, viewport int) string {
 // page one always knows how to reach the rest (WCAG 2.1.1: help content the
 // pane cuts must stay reachable by keyboard).
 func renderHelpPage(lines []string, scroll, w, h int) string {
+	return renderHelpPageMotion(lines, scroll, w, h, true)
+}
+
+// renderHelpPageMotion is renderHelpPage for an overlay whose screen may not
+// carry the motion key, so its legend promises only the keys it binds.
+func renderHelpPageMotion(lines []string, scroll, w, h int, motion bool) string {
 	if w <= 0 || h <= 0 {
 		return ""
 	}
@@ -1491,7 +1520,7 @@ func renderHelpPage(lines []string, scroll, w, h int) string {
 	for len(out) < viewport {
 		out = append(out, "")
 	}
-	out = append(out, helpLegend(w, helpPosition(start, len(rows), viewport)))
+	out = append(out, helpLegendMotion(w, helpPosition(start, len(rows), viewport), motion))
 	return clipBlock(out, w, h)
 }
 
