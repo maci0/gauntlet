@@ -50,9 +50,8 @@ done`)
 // The cap stops work, so only the provider's own figure may stop it. A model
 // that prints a usage-shaped line, whether from a fixture it read or from its
 // own invention, is prose like any other and cannot end the review it is in.
-// The schedule still stops on what the run bills, which is the looser figure
-// the run has always charged: the review that read it finishes, the next one
-// does not start.
+// That prose still reaches the run tally the schedule reads between reviews:
+// the review that printed it finishes, the next one does not start.
 func TestReviewCapIgnoresAFigureTheModelPrinted(t *testing.T) {
 	dir := testRepo(t)
 	set, _ := promptSet(t, "a-review", "b-review")
