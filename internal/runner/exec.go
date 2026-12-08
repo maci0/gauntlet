@@ -229,12 +229,18 @@ func runProc(ctx context.Context, o procOpts) procResult {
 	return runProcOnce(ctx, o)
 }
 
-// after is the launch timer: the injected After, or a real timer.
-func (o procOpts) after(d time.Duration) <-chan time.Time {
+// after is the launch timer: the injected After, or a real timer. Every
+// timer runProcOnce arms through here is stopped (or fired) before it
+// returns, so a review that finishes inside its 30m timeout does not leave
+// a live runtime timer — and its channel — behind for the rest of a
+// --max-loops 0 run. Injected clocks return a bare channel with nothing to
+// stop, so the stop is a no-op there.
+func (o procOpts) after(d time.Duration) (<-chan time.Time, func()) {
 	if o.After != nil {
-		return o.After(d)
+		return o.After(d), func() {}
 	}
-	return time.After(d)
+	t := time.NewTimer(d)
+	return t.C, func() { t.Stop() }
 }
 
 func runProcOnce(ctx context.Context, o procOpts) procResult {
@@ -589,30 +595,35 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	var res procResult
 	// A zero Timeout means no bound. time.NewTimer(0)
 	// fires immediately and would kill the child before it could start.
+	// The timer is stopped on every exit path below: a review that ends
+	// inside its timeout must not leave the 30m timer armed in the runtime
+	// for the life of an unbounded (--max-loops 0) run.
 	var timeoutC <-chan time.Time
+	stopTimeout := func() {}
 	if o.Timeout > 0 {
-		timeoutC = o.after(o.Timeout)
+		timeoutC, stopTimeout = o.after(o.Timeout)
 	}
+	defer stopTimeout()
 
 	select {
 	case err := <-waitErr:
 		res.ExitCode = exitCode(cmd, err)
 	case acpErr := <-acpDone:
-		graceC := o.after(acpExitGrace)
+		graceC, stopGrace := o.after(acpExitGrace)
 		select {
 		case err := <-waitErr:
 			res.ExitCode = exitCode(cmd, err)
 		case <-timeoutC:
-			res.ExitCode = terminate(cmd, waitErr, o.after)
+			res.ExitCode = terminate(cmd, waitErr, o)
 			if acpErr == nil && res.ExitCode != -1 {
 				res.ExitCode = 0
 			}
 		case <-ctx.Done():
 			res.Canceled = true
-			res.ExitCode = terminate(cmd, waitErr, o.after)
+			res.ExitCode = terminate(cmd, waitErr, o)
 		case <-graceC:
 			runx.KillGroup(cmd, syscall.SIGKILL)
-			killC := o.after(killGrace)
+			killC, stopKill := o.after(killGrace)
 			select {
 			case err := <-waitErr:
 				res.ExitCode = exitCode(cmd, err)
@@ -622,13 +633,15 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			case <-killC:
 				res.ExitCode = -1
 			}
+			stopKill()
 		}
+		stopGrace()
 	case <-timeoutC:
 		res.TimedOut = true
-		res.ExitCode = terminate(cmd, waitErr, o.after)
+		res.ExitCode = terminate(cmd, waitErr, o)
 	case <-ctx.Done():
 		res.Canceled = true
-		res.ExitCode = terminate(cmd, waitErr, o.after)
+		res.ExitCode = terminate(cmd, waitErr, o)
 	}
 	if ctx.Err() != nil && res.ExitCode != 0 {
 		res.Canceled = true
@@ -640,14 +653,16 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	// descriptors, so neither the pumps nor this function outlive it.
 	drained := make(chan struct{})
 	go func() { wg.Wait(); close(drained) }()
+	drainC, stopDrain := o.after(drainGrace)
 	select {
 	case <-drained:
-	case <-o.after(drainGrace):
+	case <-drainC:
 		runx.KillGroup(cmd, syscall.SIGKILL)
 		outR.Close()
 		errR.Close()
 		<-drained
 	}
+	stopDrain()
 	usageMu.Lock()
 	emitting.Store(false)
 	usageMu.Unlock()
@@ -798,25 +813,29 @@ func emitStream(ev streamjson.Event, norm *normalize.Normalizer, emit func(norma
 }
 
 // terminate kills the child's process group, escalating to SIGKILL, and
-// returns the resulting exit code. after is the launch timer (procOpts.after),
-// so the graces fire on the run's clock too: a pinned replay clock that
-// fires at once escalates at once, instead of waiting out real seconds.
-func terminate(cmd *exec.Cmd, waitErr <-chan error, after func(time.Duration) <-chan time.Time) int {
-	if after == nil {
-		after = time.After
-	}
+// returns the resulting exit code. o.after is the launch timer, so the
+// graces fire on the run's clock too: a pinned replay clock that fires at
+// once escalates at once, instead of waiting out real seconds. Each grace
+// timer is stopped when the child reaps first, for the same reason the
+// launch timeout is: an armed 10s timer outlives every review that ends
+// inside it.
+func terminate(cmd *exec.Cmd, waitErr <-chan error, o procOpts) int {
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	runx.KillGroup(cmd, syscall.SIGTERM)
+	graceC, stopGrace := o.after(killGrace)
 	select {
 	case err := <-waitErr:
+		stopGrace()
 		return exitCode(cmd, err)
-	case <-after(killGrace):
+	case <-graceC:
 	}
 	runx.KillGroup(cmd, syscall.SIGKILL)
+	killC, stopKill := o.after(killGrace)
+	defer stopKill()
 	select {
 	case err := <-waitErr:
 		return exitCode(cmd, err)
-	case <-after(killGrace):
+	case <-killC:
 		// Unreapable (uninterruptible I/O): abandon it rather than block the
 		// loop forever.
 		return -1

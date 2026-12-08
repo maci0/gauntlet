@@ -176,7 +176,7 @@ func TestTerminateKillsChildrenAfterLeaderExits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if code := terminate(leader, waitErr, time.After); code != 128+int(syscall.SIGTERM) {
+	if code := terminate(leader, waitErr, procOpts{}); code != 128+int(syscall.SIGTERM) {
 		t.Fatalf("leader exit code = %d", code)
 	}
 	select {
