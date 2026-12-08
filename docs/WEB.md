@@ -125,6 +125,12 @@ same argv pick would print; suppressed combinations (e.g. `--jobs` under
   agents from `agents.json` listed with their argv templates,
   `--agent-cmd` entries under Advanced, `--continue-sessions` toggle.
   "No agent CLI installed" is the blocked reason, as in pick.
+- **Target branch** (in Run): gauntlet has no review-a-branch-ref mode —
+  it reviews the checked-out tree (`--jobs-target` only picks the landing
+  branch). Selecting another local branch shows the exact
+  `git worktree add` + `gauntlet -C …` commands for it and blocks browser
+  Launch until switched back, rather than launching against the wrong
+  checkout.
 - **Run**: jobs stepper (1..CPUs, or `--jobs-target` branch select),
   timeout / runtime / token budget / usage-limit fields (duration syntax
   identical to flags), retries (clamped ≤5 downstream as today), once /

@@ -95,6 +95,12 @@ Phase 2 — Live run (`de9ef24`):
   started, pause held doc-review for the whole window, resume started
   it within ~0.1s, finish drained it, `web_done exit 0`.
 
+Later the same day: a Target branch selector in the web UI's Run section
+(gauntlet has no branch-ref mode, so a non-current target shows the
+`git worktree add` + `gauntlet -C` commands and blocks Launch instead of
+launching against the wrong checkout), verified in the browser against
+this repo (`main` target).
+
 Local-only (not in this repo): the machine's OpenCode config pinned
 `stealth/tinsel-alpha` limits to the provider-published
 context 1048576 / output 943718 (was falling back to 200000/32000

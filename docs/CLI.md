@@ -124,7 +124,11 @@ Sections:
 - **Agents**, **Run**, **Safety**, **Output**: the same options as the
   flags below (model/effort pins per agent included). The footer shows
   the exact argv Launch will run, and the reason it cannot launch yet
-  when one exists.
+  when one exists. In Run, a **Target branch** selector for a branch
+  other than the current checkout shows the `git worktree add` +
+  `gauntlet -C` commands to review it (gauntlet reviews the checked-out
+  tree; there is no branch-ref mode) and blocks Launch until switched
+  back.
 - **Live** (after Launch): agents table, review outcomes, and feed over
   SSE, with **Pause** (holds new reviews; running ones finish),
   **Resume**, **Finish gracefully** (drain current reviews, then end),

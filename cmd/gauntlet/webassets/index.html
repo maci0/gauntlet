@@ -189,7 +189,21 @@
     <section id="panel-run" data-panel="run" aria-labelledby="runHeading" hidden>
       <h2 id="runHeading" tabindex="-1">Run</h2>
 
-      <h3 class="subhead first">Parallelism and limits</h3>
+      <h3 class="subhead first">Target branch</h3>
+      <div class="field">
+        <label for="targetBranch">Branch to review</label>
+        <select id="targetBranch"></select>
+        <p class="hint">Reviews run on the checked-out tree. Picking another branch shows the exact commands to check it out in a worktree and run there; browser Launch stays with the current checkout.</p>
+      </div>
+      <div id="branchCmds" hidden>
+        <pre id="branchCmdPre" class="prompt-output"></pre>
+        <div class="button-row">
+          <button id="branchCopyBtn" type="button">Copy commands</button>
+          <span id="branchCmdStatus" class="hint" role="status"></span>
+        </div>
+      </div>
+
+      <h3 class="subhead">Parallelism and limits</h3>
       <div class="form-grid">
         <div class="field">
           <label for="jobs">Jobs</label>

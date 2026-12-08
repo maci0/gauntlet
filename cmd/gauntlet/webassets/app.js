@@ -28,6 +28,11 @@
   var reviewsLoadingEl = $("reviewsLoading");
   var reviewsAllOnEl = $("reviewsAllOn");
   var reviewsAllOffEl = $("reviewsAllOff");
+  var targetBranchEl = $("targetBranch");
+  var branchCmdsEl = $("branchCmds");
+  var branchCmdPreEl = $("branchCmdPre");
+  var branchCopyBtnEl = $("branchCopyBtn");
+  var branchCmdStatusEl = $("branchCmdStatus");
   var navLiveBtnEl = $("navLive");
   var liveEmptyEl = $("liveEmpty");
   var liveBodyEl = $("liveBody");
@@ -120,6 +125,9 @@
   var fileSignalName = "gauntlet";
   var serverBlocked = "";
   var configLoaded = false;
+  var currentBranch = "";
+  var currentConfigDir = "";
+  var lastPreviewArgv = [];
   var launchBusy = false;
   var previewTimer = null;
   var previewSeq = 0;
@@ -230,6 +238,9 @@
   }
 
   function clientBlockedText() {
+    if (targetBranchEl.value) {
+      return "Target branch " + targetBranchEl.value + " is not checked out here — run the commands in Run → Target branch, or switch back to the current checkout to launch in the browser.";
+    }
     var jobs = parseIntOr(jobsEl.value, 1);
     if (currentDirty && jobs > 1 && !stackedEl.checked) {
       return "Working tree is dirty and jobs is " + jobs + ": parallel runs need a clean tree. " +
@@ -335,6 +346,8 @@
     apiPost("/api/v1/runs/argv", { state: state }).then(function (data) {
       if (seq !== previewSeq) { return; }
       var argv = (data && data.argv) || [];
+      lastPreviewArgv = argv;
+      renderBranchCommands();
       argvPreviewEl.textContent = "gauntlet " + argv.join(" ");
       serverBlocked = (data && data.blocked) || "";
       renderBlocked();
@@ -392,8 +405,75 @@
     });
   }
 
+  function shellQuote(s) {
+    s = String(s);
+    if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s)) { return s; }
+    return "'" + s.replace(/'/g, "'\\''") + "'";
+  }
+
+  function branchWorktreePath(dir, branch) {
+    var slug = String(branch).replace(/[^A-Za-z0-9._-]+/g, "-");
+    return String(dir).replace(/\/+$/, "") + "-web-" + slug;
+  }
+
+  // Target-branch helper: gauntlet has no review-a-branch-ref mode (it
+  // reviews the checked-out tree; --jobs-target only picks the landing
+  // branch), so a non-current target shows the exact worktree + gauntlet
+  // commands for the operator to run instead of silently launching
+  // against the wrong checkout.
+  function renderBranchCommands() {
+    var branch = targetBranchEl.value;
+    if (!branch) {
+      branchCmdsEl.hidden = true;
+      branchCmdPreEl.textContent = "";
+      return;
+    }
+    var dir = dirInputEl.value.trim() || currentConfigDir;
+    var wt = branchWorktreePath(dir, branch);
+    var argv = lastPreviewArgv.slice();
+    var replaced = false;
+    for (var i = 0; i + 1 < argv.length; i++) {
+      if (argv[i] === "-C") { argv[i + 1] = wt; replaced = true; break; }
+    }
+    if (!replaced) { argv = ["-C", wt].concat(argv); }
+    branchCmdPreEl.textContent =
+      "git -C " + shellQuote(dir) + " worktree add " + shellQuote(wt) + " " + shellQuote(branch) + "\n" +
+      "gauntlet " + argv.map(shellQuote).join(" ");
+    branchCmdsEl.hidden = false;
+    branchCmdStatusEl.textContent = "";
+  }
+
+  function buildTargetBranches(cfg) {
+    var preserved = targetBranchEl.value;
+    currentBranch = cfg.branch ? String(cfg.branch) : "";
+    targetBranchEl.textContent = "";
+    var cur = document.createElement("option");
+    cur.value = "";
+    cur.textContent = currentBranch ? "Current checkout (" + currentBranch + ")" : "Current checkout (detached HEAD)";
+    targetBranchEl.appendChild(cur);
+    var branches = cfg.branches || [];
+    for (var i = 0; i < branches.length; i++) {
+      var opt = document.createElement("option");
+      opt.value = String(branches[i]);
+      opt.textContent = String(branches[i]);
+      targetBranchEl.appendChild(opt);
+    }
+    var restored = false;
+    if (preserved) {
+      for (var m = 0; m < targetBranchEl.options.length; m++) {
+        if (targetBranchEl.options[m].value === preserved) {
+          targetBranchEl.value = preserved;
+          restored = true;
+          break;
+        }
+      }
+    }
+    if (!restored) { targetBranchEl.value = ""; }
+    renderBranchCommands();
+  }
+
   function applyConfig(cfg) {
-    if (cfg.dir) { dirInputEl.value = String(cfg.dir); }
+    if (cfg.dir) { dirInputEl.value = String(cfg.dir); currentConfigDir = String(cfg.dir); }
     promptDirEl.placeholder = cfg.promptDir ? String(cfg.promptDir) : "";
     if (cfg.defaults && cfg.defaults.timeout) {
       timeoutEl.placeholder = String(cfg.defaults.timeout);
@@ -434,6 +514,7 @@
     buildAgents(cfg);
     buildReviews(cfg);
     buildMergeInto(cfg);
+    buildTargetBranches(cfg);
     updateSuggestPreviewState();
     serverBlocked = "";
     configLoaded = true;
@@ -1562,6 +1643,23 @@
       return function () { switchSection(btn.getAttribute("data-section")); };
     }(navButtons[nb]));
   }
+
+  targetBranchEl.addEventListener("change", function () {
+    renderBranchCommands();
+    scheduleArgvPreview();
+  });
+  branchCopyBtnEl.addEventListener("click", function () {
+    var text = branchCmdPreEl.textContent || "";
+    if (!text) { return; }
+    function done(ok) {
+      branchCmdStatusEl.textContent = ok ? "Copied." : "Copy failed — select the commands and copy them manually.";
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(fallbackCopy(text)); });
+    } else {
+      done(fallbackCopy(text));
+    }
+  });
 
   reviewsAllOnEl.addEventListener("click", function () { setAllReviews(true); });
   reviewsAllOffEl.addEventListener("click", function () { setAllReviews(false); });
