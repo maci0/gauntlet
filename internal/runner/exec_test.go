@@ -53,6 +53,29 @@ func TestZeroTimeoutMeansUnlimited(t *testing.T) {
 	}
 }
 
+// A launch timeout fires on the injected timer, not on host speed: with a
+// pinned (immediately firing) After, a child that would sleep past any
+// real timeout reports TimedOut at once, the same outcome on a fast host
+// and a loaded one. This is the seam a seeded replay drives: the timeout
+// is a function of the run's clock, not of wall time spent in the child.
+func TestLaunchTimeoutFiresOnInjectedTimer(t *testing.T) {
+	started := time.Now()
+	_, res := runFakeProc(t, "sleep 30", func(o *procOpts) {
+		o.Timeout = time.Hour
+		o.After = func(time.Duration) <-chan time.Time {
+			ch := make(chan time.Time, 1)
+			ch <- time.Now()
+			return ch
+		}
+	})
+	if !res.TimedOut {
+		t.Fatalf("pinned timer did not time the launch out: %+v", res)
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("pinned timer took %v of wall time; timeout must fire on the injected clock", elapsed)
+	}
+}
+
 // A force-kill leaves the process through os.Exit, which runs no deferred
 // function, so the group kill runProc defers on every other exit does not fire
 // there. The live registry is what KillAgents reads instead, and it must hold a
@@ -153,7 +176,7 @@ func TestTerminateKillsChildrenAfterLeaderExits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if code := terminate(leader, waitErr); code != 128+int(syscall.SIGTERM) {
+	if code := terminate(leader, waitErr, time.After); code != 128+int(syscall.SIGTERM) {
 		t.Fatalf("leader exit code = %d", code)
 	}
 	select {

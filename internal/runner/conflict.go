@@ -279,7 +279,7 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 	pr, overBudget := r.boundedLaunch(ctx, fmt.Sprintf("conflict step for %s with %s", review, spec.Label()), withACP(ctx, procOpts{
 		Tool: spec.Tool, NoSandbox: r.cfg.NoSandbox, SandboxWrite: r.cfg.SandboxWrite,
 		Argv: argv, Dir: wt.Dir, Timeout: timeout,
-		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit, Now: r.now,
+		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit, Now: r.now, After: r.bus.AfterFn(),
 		Stream: r.cfg.Stream,
 		Sink:   r.outputSink(review, spec.Label()),
 	}, spec, prompt.ConflictPrompt(named), false, ""))

@@ -148,6 +148,11 @@ type Bus struct {
 	// spends simulated time instead of seconds. Injectable for tests and
 	// simulation; nil means a real timer.
 	Sleep func(ctx context.Context, d time.Duration) bool
+	// After is the run's timer: it fires a channel after d on the same
+	// clock Now reads, so a launch timeout is a function of simulated
+	// elapsed time in a replay rather than of host speed. Injectable for
+	// tests and simulation together with Now; nil means time.After.
+	After func(d time.Duration) <-chan time.Time
 }
 
 func NewBus() *Bus { return &Bus{} }
@@ -169,6 +174,23 @@ func (b *Bus) Clock() func() time.Time {
 		return b.Now
 	}
 	return time.Now
+}
+
+// AfterFn returns the bus's timer as a handle, so a launch timeout fires on
+// the same clock Now reads rather than on its own wall timer. Wall time
+// when none was injected.
+func (b *Bus) AfterFn() func(time.Duration) <-chan time.Time {
+	if b != nil && b.After != nil {
+		return b.After
+	}
+	return time.After
+}
+
+func (b *Bus) after(d time.Duration) <-chan time.Time {
+	if b != nil && b.After != nil {
+		return b.After(d)
+	}
+	return time.After(d)
 }
 
 // sleep waits for d on the bus clock and reports false if ctx ended first. A
