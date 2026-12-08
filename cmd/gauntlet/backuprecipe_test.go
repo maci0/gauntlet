@@ -18,16 +18,13 @@ import (
 // docs/RUNS.md tells an operator to take the state tree's backup with the shell
 // block printed there, and to run the restore commands after changing the
 // archive job or on a schedule, because a backup that has only been written has
-// not been proven restorable. Nothing ran that block: the two drills the page
-// names build the tree in Go and never touch the recipe a cron job or a
-// systemd timer actually executes, so the failure modes the recipe has are
-// the ones no test sees. `tar` exits non-zero on a member that is not there
+// not been proven restorable. `tar` exits non-zero on a member that is not there
 // and refuses to write an empty archive, so naming `runs` unconditionally
 // fails on a fresh machine and on a state root whose history is only in the
 // quarantine — the copy of that machine's history that never happens, in a log
 // nobody reads.
 //
-// So this runs the block as written, against every shape a state root takes:
+// This runs the block as written, against every shape a state root takes:
 // nothing recorded yet, a listed run, a history the keep bound moved into the
 // quarantine, and all three members at once. A change to the page that breaks
 // any of them fails here rather than at the first restore.
