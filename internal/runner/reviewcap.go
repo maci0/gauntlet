@@ -15,7 +15,6 @@ import (
 	"sync"
 
 	"github.com/maci0/gauntlet/internal/agent"
-	"github.com/maci0/gauntlet/internal/humanize"
 )
 
 // reviewCap is the run's --token-budget applied to one launch. A launch that
@@ -101,8 +100,8 @@ func (r *Runner) boundedLaunch(ctx context.Context, start string, o procOpts) (p
 	}
 	r.st.addTokens(tokens, max(pr.Usage.Thinking, 0))
 	if overBudget {
-		r.log("OVER BUDGET: %s stopped after spending %d tokens, the run's whole budget (%s)",
-			start, spentTokens, humanize.Duration(r.cfg.Timeout))
+		r.log("OVER BUDGET: %s stopped after spending %d tokens, the run's whole budget (%d)",
+			start, spentTokens, r.cfg.TokenBudget)
 	}
 	return pr, overBudget
 }
