@@ -26,6 +26,8 @@
   var reviewFilterEl = $("reviewFilter");
   var reviewGroupsEl = $("reviewGroups");
   var reviewsLoadingEl = $("reviewsLoading");
+  var reviewsAllOnEl = $("reviewsAllOn");
+  var reviewsAllOffEl = $("reviewsAllOff");
   var reviewsEmptyEl = $("reviewsEmpty");
   var reviewCountEl = $("reviewCount");
 
@@ -646,21 +648,60 @@
     updateReviewCount();
   }
 
+  function filterActive() {
+    return fold(reviewFilterEl.value.trim()) !== "";
+  }
+
+  // Semantic match: a curated phrase containing the whole query wins
+  // outright; otherwise every query token must appear somewhere in the
+  // review's folded haystack (name, summary, goal, sets, keywords,
+  // phrases, layman line). Token order and extra words do not matter.
+  function semanticMatch(entry, tokens, joined) {
+    if (entry.phraseFolds) {
+      for (var i = 0; i < entry.phraseFolds.length; i++) {
+        if (entry.phraseFolds[i].indexOf(joined) !== -1) { return true; }
+      }
+    }
+    for (var t = 0; t < tokens.length; t++) {
+      if (entry.searchFold.indexOf(tokens[t]) === -1) { return false; }
+    }
+    return true;
+  }
+
+  function renderGroupOpen(gs) {
+    gs.rowsEl.hidden = !gs.open && !filterActive();
+    gs.nameEl.textContent = (gs.open ? "▾ " : "▸ ") + gs.name;
+  }
+
   function applyFilter() {
-    var query = fold(reviewFilterEl.value.trim());
+    var rawQuery = fold(reviewFilterEl.value.trim());
+    var tokens = rawQuery ? rawQuery.split(/\s+/).filter(Boolean) : [];
     var anyVisible = false;
     for (var g = 0; g < reviewGroupsState.length; g++) {
       var group = reviewGroupsState[g];
       var visible = 0;
       for (var r = 0; r < group.rows.length; r++) {
         var entry = group.rows[r];
-        var show = !query || fold(entry.searchText).indexOf(query) !== -1;
+        var show = tokens.length === 0 || semanticMatch(entry, tokens, rawQuery);
         entry.rowEl.hidden = !show;
         if (show) { visible++; anyVisible = true; }
       }
-      group.el.hidden = visible === 0;
+      group.el.hidden = tokens.length > 0 && visible === 0;
+      renderGroupOpen(group);
     }
     reviewsEmptyEl.hidden = !(reviewGroupsState.length > 0 && !anyVisible);
+  }
+
+  // All on/off: with a filter active it applies to the matches only
+  // (rows the filter left visible), otherwise to every review.
+  function setAllReviews(on) {
+    var filtering = filterActive();
+    for (var i = 0; i < reviewEntries.length; i++) {
+      var entry = reviewEntries[i];
+      if (!filtering || !entry.rowEl.hidden) { entry.toggleEl.checked = on; }
+    }
+    refreshAllGroupStates();
+    scheduleArgvPreview();
   }
 
   function clearSelection() {
@@ -674,6 +715,14 @@
 
   function selectReview(entry) {
     selectedEntry = entry;
+    for (var gi = 0; gi < reviewGroupsState.length; gi++) {
+      var gs = reviewGroupsState[gi];
+      if (gs.rows.indexOf(entry) !== -1) {
+        gs.open = true;
+        renderGroupOpen(gs);
+        break;
+      }
+    }
     for (var i = 0; i < reviewEntries.length; i++) {
       reviewEntries[i].rowEl.classList.toggle("selected", reviewEntries[i] === entry);
     }
@@ -736,14 +785,29 @@
       headEl.appendChild(countEl);
       groupEl.appendChild(headEl);
 
+      var rowsEl = document.createElement("div");
+      rowsEl.className = "group-rows";
+      rowsEl.hidden = true;
+      groupEl.appendChild(rowsEl);
+
       var groupState = {
         name: groupName,
         el: groupEl,
         checkboxEl: groupCheckbox,
         countEl: countEl,
+        nameEl: nameEl,
+        rowsEl: rowsEl,
+        open: false,
         rows: []
       };
       reviewGroupsState.push(groupState);
+
+      nameEl.addEventListener("click", function (gs) {
+        return function () {
+          gs.open = !gs.open;
+          renderGroupOpen(gs);
+        };
+      }(groupState));
 
       groupCheckbox.addEventListener("change", function (gs) {
         return function () {
@@ -805,13 +869,24 @@
         }
         rowEl.appendChild(metaEl);
 
+        var haystack = [
+          groupName, reviewName,
+          review.summary ? String(review.summary) : "",
+          review.desc ? String(review.desc) : "",
+          (review.sets || []).join(" "),
+          (review.keywords || []).join(" "),
+          (review.phrases || []).join(" "),
+          review.layman ? String(review.layman) : ""
+        ].join(" ");
         var entry = {
           review: review,
           groupName: groupName,
           toggleEl: toggleEl,
           rowEl: rowEl,
           textEl: textEl,
-          searchText: groupName + " " + reviewName + " " + (review.summary ? String(review.summary) : "")
+          searchText: haystack,
+          searchFold: fold(haystack),
+          phraseFolds: (review.phrases || []).map(function (p) { return fold(String(p)); })
         };
         reviewEntries.push(entry);
         groupState.rows.push(entry);
@@ -842,9 +917,10 @@
           };
         }(entry));
 
-        groupEl.appendChild(rowEl);
+        rowsEl.appendChild(rowEl);
       }
 
+      renderGroupOpen(groupState);
       updateGroupState(groupState);
       reviewGroupsEl.appendChild(groupEl);
     }
@@ -1101,6 +1177,9 @@
       return function () { switchSection(btn.getAttribute("data-section")); };
     }(navButtons[nb]));
   }
+
+  reviewsAllOnEl.addEventListener("click", function () { setAllReviews(true); });
+  reviewsAllOffEl.addEventListener("click", function () { setAllReviews(false); });
 
   suggestAgentEl.addEventListener("change", function () {
     updateSuggestPreviewState();

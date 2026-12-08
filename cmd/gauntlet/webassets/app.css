@@ -194,6 +194,8 @@ input[type="checkbox"] { accent-color: var(--accent); }
   padding: 8px 12px; display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline;
 }
 .suggestion-name { font-family: var(--mono); font-weight: 700; }
+.group-name { cursor: pointer; }
+.reviews-master { margin: 0 0 12px; }
 .suggestion-include { width: 18px; height: 18px; flex: none; accent-color: var(--accent); align-self: center; }
 .suggest-steps { margin: 0 0 16px; padding-left: 20px; }
 .suggestion-reason { overflow-wrap: anywhere; }

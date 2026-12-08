@@ -46,11 +46,14 @@ type webAgentDoc struct {
 }
 
 type webReviewDoc struct {
-	Name    string   `json:"name"`
-	Summary string   `json:"summary"`
-	Desc    string   `json:"desc"`
-	Origin  string   `json:"origin"`
-	Sets    []string `json:"sets"`
+	Name     string   `json:"name"`
+	Summary  string   `json:"summary"`
+	Desc     string   `json:"desc"`
+	Origin   string   `json:"origin"`
+	Sets     []string `json:"sets"`
+	Keywords []string `json:"keywords"`
+	Phrases  []string `json:"phrases"`
+	Layman   string   `json:"layman"`
 }
 
 type webGroupDoc struct {
@@ -158,11 +161,14 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 			sets = []string{}
 		}
 		return webReviewDoc{
-			Name:    name,
-			Summary: rev.Summary(),
-			Desc:    rev.Desc(),
-			Origin:  webOriginString(rev.Origin),
-			Sets:    sets,
+			Name:     name,
+			Summary:  rev.Summary(),
+			Desc:     rev.Desc(),
+			Origin:   webOriginString(rev.Origin),
+			Sets:     sets,
+			Keywords: rev.Keywords(),
+			Phrases:  rev.Phrases(),
+			Layman:   rev.Layman(),
 		}
 	}
 

@@ -52,9 +52,14 @@
             <div class="field grow">
               <label for="reviewFilter">Filter reviews</label>
               <input id="reviewFilter" type="search" autocomplete="off" spellcheck="false"
-                     placeholder="Filter by name, summary, or group">
+                     placeholder="Search reviews — try “ui appearance” or “batch performance”">
             </div>
             <p id="reviewCount" class="hint review-count" aria-live="polite"></p>
+          </div>
+          <div class="button-row reviews-master">
+            <button id="reviewsAllOn" type="button">All on</button>
+            <button id="reviewsAllOff" type="button">All off</button>
+            <span class="hint">With a filter on, applies to matches only. Groups start collapsed — click a group name to expand it.</span>
           </div>
           <p id="reviewsLoading" class="hint" role="status">Loading reviews…</p>
           <div id="reviewGroups"></div>

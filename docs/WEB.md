@@ -83,9 +83,16 @@ same argv pick would print; suppressed combinations (e.g. `--jobs` under
   grouped by set (`quick`, `standard`, …, plus dynamic `all`/`project`),
   one row per review: toggle switch, name, the one-line `Summary()` from
   the prompt body, an origin badge (bundled / project / `--prompt-dir`),
-  and set-membership chips. Group headers toggle the whole group
-  (all / none / indeterminate) and count "N of M on". A fuzzy filter box
-  folds name, summary, and group name, as pick's `/` does.
+  and set-membership chips. Groups start collapsed (click the group name
+  to expand; a search auto-expands matches). Group headers toggle the
+  whole group (all / none / indeterminate) and count "N of M on", and
+  **All on** / **All off** buttons apply to every review (to matches only
+  while a search is active). The search box is semantic over a curated
+  per-review vocabulary (`internal/prompt`'s semantic table, derived from
+  each prompt body: keywords, natural requests like "improve ui
+  appearance", and a layman line): every typed token must appear in the
+  review's name/summary/goal/sets/vocabulary, diacritic-folded as pick's
+  `/` folds.
   Selecting a row opens a detail pane: full `Desc()` (the prompt's goal
   lines), membership, origin path when on disk, and **Preview prompt** —
   the exact composed text `prompt.Compose` would send that agent
