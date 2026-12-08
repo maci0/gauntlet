@@ -1574,8 +1574,10 @@ func TestYoloForcesResolveConflicts(t *testing.T) {
 // is capped like --jobs' sibling bounds: past the cap the count is a spend
 // multiplier, not a cushion for a transient failure.
 func TestParseFlagsCapsRetries(t *testing.T) {
-	if _, err := parseFlags([]string{"--retries", "6"}); err == nil {
-		t.Fatal("--retries 6 accepted, want the cap refused")
+	// A value above the cap is clamped with a warning rather than refused, so a
+	// script that passed it before the cap existed keeps running.
+	if o, err := parseFlags([]string{"--retries", "9"}); err != nil || o.retries != maxRetries {
+		t.Fatalf("--retries 9 = %v, %v; want it clamped to %d", o, err, maxRetries)
 	}
 	o, err := parseFlags([]string{"--retries", "5"})
 	if err != nil {

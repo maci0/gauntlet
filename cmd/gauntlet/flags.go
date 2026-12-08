@@ -949,7 +949,10 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		return nil, errors.New("--retries must be >= 0")
 	}
 	if o.retries > maxRetries {
-		return nil, fmt.Errorf("--retries must be at most %d", maxRetries)
+		// Clamped, not refused: a script that passed a larger count before the
+		// cap existed keeps running, at the bound.
+		fmt.Fprintf(os.Stderr, "Warning: --retries %d is above the cap; using %d\n", o.retries, maxRetries)
+		o.retries = maxRetries
 	}
 	if o.continueSessions && (o.jobs > 1 || o.stackedPRs) {
 		return nil, errors.New("--continue-sessions cannot be used with --jobs > 1 or --stacked-prs: isolated reviews require fresh agent sessions")

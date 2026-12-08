@@ -25,7 +25,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 ### Security
 
 - A relative `OPENCODE_CONFIG_DIR` is now ignored like the XDG bases, instead of creating a writable config directory inside the reviewed tree; absolute values and the `XDG_CONFIG_HOME`/`~/.config` defaults are unchanged.
-- **Breaking:** `--retries` is capped at 5, and one `--suggest` answer now schedules at most 20 reviews: both counts multiply whole agent launches on a model, so past those bounds they are spend, not a cushion. Custom agent names also refuse angle brackets, which could close a prompt fence wherever the name is printed. A script passing `--retries 6` or more now fails usage instead of running; lower it to 5 or fewer. A custom agent named with `<`, `>`, `[`, or `]` in `agents.json` no longer loads; rename it without those characters. A triage answer naming more than 20 reviews now schedules only the first 20; name the rest with `--reviews` or run `--suggest` again. These narrowings need a major release under the contract above.
+- Custom agent names refuse `<`, `>`, `[`, and `]`, which could close a prompt
+  fence wherever the name is printed. A custom agent named with one of them
+  in `agents.json` no longer loads: rename it without those characters.
 
 ### Fixed
 
@@ -60,6 +62,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Changed
 
+- `--retries` above 5 is clamped to 5 with a warning: every retry reruns a
+  whole agent launch on the same model, so past that bound the count is
+  spend, not a cushion. A script passing a larger value keeps running.
+- One `--suggest` answer schedules at most 20 reviews; a triage answer
+  naming more schedules the first 20. Name the rest with `--reviews`.
 - `doc-review` also rewrites the tells of generated prose in docs and
   comments: staging contrasts and one-line closers, forced triads, dashes as
   connectors, AI vocabulary, inflated significance, metaphor nouns, decorative
