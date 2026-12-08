@@ -69,8 +69,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   how-to, reference, and explanation. It acts on several tells together and
   keeps every fact. `slop-review` keeps padding, README theater, and filler
   messages.
-- Release binaries are now position-independent executables (`-buildmode=pie`):
-  they load at a random base with full RELRO and a non-executable stack instead of fixed addresses, `make dist` verifies the recorded mode in every asset, recipes export a default `SOURCE_DATE_EPOCH`, and `.python-version` pins the script interpreter CI already installs.
+- Release binaries link per platform: Darwin binaries are position-independent executables (`-buildmode=pie`), loading at a random base, and Linux binaries link `-buildmode=exe`, fully static, so they carry no glibc `PT_INTERP` loader and exec on musl (Alpine) hosts as well as glibc ones; `make dist` verifies the recorded mode in every asset per GOOS, recipes export a default `SOURCE_DATE_EPOCH`, and `.python-version` pins the script interpreter CI already installs. Linux assets no longer carry the PIE loader/ASLR/RELRO properties the earlier entry claimed for every asset.
 - The project site's body now leads with the Avenir Next stack the README is set in rather than the system-ui default, its feature list hangs from a left rule in the mark's hue instead of equal cards, and the README's license and platform badges are gone: the two badges left state CI and release state the text does not already state.
 
 ## 1.55.2

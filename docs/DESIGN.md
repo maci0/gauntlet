@@ -593,11 +593,15 @@ overrides `GOFLAGS` rather than appending to it, so an ambient one carrying
 toolchain settings that change the bytes; the experiment set is recorded in
 every binary and `make dist` checks it against what the build was told to
 use, beside `GOOS`, `GOARCH`, and the microarchitecture level. The builds
-pass `-buildmode=pie`, so the shipped executables load at a random base with
-full RELRO and a non-executable stack rather than as fixed-address
-non-PIE images; `make dist` reads the mode back out of every asset. The
-loader a PIE needs is the host's own, and the program calls no library
-through it. Recipes that format a date read `SOURCE_DATE_EPOCH`, which make
+pass a per-platform build mode: Darwin links `-buildmode=pie` (loads at a
+random base; its default link already records PIE), while Linux links
+`-buildmode=exe`, fully static. A Linux PIE names a glibc loader in
+`PT_INTERP` and will not exec on musl (Alpine) systems, whose loader
+differs, though it calls no library through it; the static link runs on
+glibc and musl alike, at the price of ASLR and full RELRO. The non-executable
+stack (`GNU_STACK` RW) holds either way. `make dist` reads the recorded
+mode back out of every asset, per GOOS. Recipes that format a date read
+`SOURCE_DATE_EPOCH`, which make
 exports as 0 unless the caller sets it.
 The one input that cannot be normalized is the toolchain: a binary records
 the compiler version, and the `go` line in `go.mod` is a language minimum, not
