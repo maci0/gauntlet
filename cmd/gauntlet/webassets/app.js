@@ -1327,7 +1327,6 @@
       if (ev.run_id) { L.runId = ev.run_id; }
       renderLive();
       renderLiveAgents();
-      disconnectLive();
       return;
     }
     if (!L.startedAt && ev.ts) {
@@ -1503,13 +1502,6 @@
         if (live.running) { renderLiveAgents(); }
       }, 1000);
     }
-  }
-
-  function disconnectLive() {
-    if (!live) { return; }
-    if (live.es) { live.es.close(); live.es = null; }
-    if (live.pollTimer) { clearInterval(live.pollTimer); live.pollTimer = null; }
-    if (live.tickTimer) { clearInterval(live.tickTimer); live.tickTimer = null; }
   }
 
   function applyLiveMeta(d) {
@@ -1734,6 +1726,7 @@
     await loadMeta();
     await loadConfig();
     await syncLiveState();
+    connectLive();
     if (live && live.running) { switchSection("live"); }
   })();
 })();
