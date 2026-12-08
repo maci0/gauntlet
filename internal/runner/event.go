@@ -167,6 +167,8 @@ type Bus struct {
 	After func(d time.Duration) <-chan time.Time
 }
 
+// NewBus returns an empty bus with the wall clock and real timers. Callers
+// that inject a test or simulated clock set Now, Sleep, and After on it.
 func NewBus() *Bus { return &Bus{} }
 
 // now is the bus clock: the injected Now, or wall time. Nil-safe so New can

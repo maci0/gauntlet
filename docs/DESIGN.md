@@ -101,7 +101,7 @@ Eight direct modules, with import sites constrained by tests:
 | `muesli/termenv` | color-profile control for `--no-color`; lipgloss v1's profile API takes a termenv profile, so setting it means importing the type | `internal/ui.SetMonochrome` only |
 | `maci0/toktop` | transcript token counts for agents that print none | `usage_toktop.go` in `internal/runner` and `transcript_toktop.go` in `cmd/gauntlet` only; build tag `-tags notoktop` drops both |
 | `rivo/uniseg` | grapheme-cluster width, truncation, and segmentation so CJK and emoji remain intact and aligned | display paths in `internal/ui`, the plain reporter in `internal/report`, text truncation in `internal/normalize`, and the cell widths the CLI tests measure in `cmd/gauntlet` |
-| `golang.org/x/text` | NFC normalization under fuzzy matching, the picker's filter, git ref and branch slugs, and the reload handoff's directory key. Prompt names and the file-signal suggester compose through `internal/fuzzy` rather than importing it themselves; their tests still import it to build the decomposed spellings they assert against | `cmd/gauntlet`, `internal/evidence`, `internal/fuzzy`, `internal/gitx`, `internal/prompt`, `internal/runner`, `internal/ui` |
+| `golang.org/x/text` | NFC normalization under fuzzy matching, the picker's filter, git ref and branch slugs, the reload handoff's directory key, and the journal's directory match across normalization forms. Prompt names and the file-signal suggester compose through `internal/fuzzy` rather than importing it themselves; their tests still import it to build the decomposed spellings they assert against | `cmd/gauntlet`, `internal/evidence`, `internal/fuzzy`, `internal/gitx`, `internal/journal`, `internal/prompt`, `internal/runner`, `internal/ui` |
 | `golang.org/x/sys` | Landlock syscalls and ABI constants for filesystem write confinement | `internal/runner` only |
 | `golang.org/x/term` | terminal detection and size before the TUI starts | `cmd/gauntlet` only |
 
@@ -696,7 +696,7 @@ Some reviews answer call-graph and type questions that a plain text search
 cannot. For those, `--semcode` builds a semantic index with the `semcode-index`
 helper before the loop starts. It is a precondition of the run rather than a
 review of its own: it runs once per directory ahead of every review, and a build
-that fails fails the run instead of quietly degrading the reviews that asked for
+that fails the run instead of quietly degrading the reviews that asked for
 the index.
 
 `cmd/gauntlet/semcode.go` names the helper once (`semcodeIndexer`), so the
@@ -991,7 +991,7 @@ existing scores and thresholds. The preview, additive manual repeats and
   cutoff measured back from the run's clock (`evidence.Reviews`' `now`), not
   git's relative `"90 days ago"`: git resolves a relative phrase against its
   own wall clock, which would make the pick a function of the date the run
-  happened on instead of of the tree and the seed. Without commit history the
+  happened on instead of depending on the tree and the seed. Without commit history the
   weighting is skipped rather than guessed.
 - **What happened here before.** The journal already records each review's outcome
   per directory. A review that has finished here three times without changing

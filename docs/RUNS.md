@@ -69,8 +69,8 @@ gauntlet -j 4 -a mixed --once
 - Lane checkouts are removed at the end of the loop; merged review branches
   are deleted; unmerged ones survive.
 
-Without `--jobs`, reviews run one at a time and edit the tree in place, exactly
-like the Python original, dirty tree and all.
+Without `--jobs`, reviews run one at a time and edit the tree in place, dirty
+tree and all.
 
 `--jobs` counts per directory, not per run: every directory in `--dirs` gets
 its own loop, its own lock, and its own pool of `N`. `--dirs a,b,c -j 4` is up

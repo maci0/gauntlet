@@ -378,6 +378,9 @@ var absPATHMemo struct {
 	abs  string
 }
 
+// AbsPATH returns the absolute-only PATH derived above, memoized on the raw
+// PATH and $HOME inputs. The fallback to the system prefixes applies when
+// the filtered PATH is empty.
 func AbsPATH() string {
 	raw := os.Getenv("PATH")
 	home, _ := os.UserHomeDir()

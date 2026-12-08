@@ -187,7 +187,7 @@ in ZCode, and there is no per-run override.
 If `zcode --version` already works on your `PATH`, use that CLI directly.
 For a Mac with ZCode installed at `/Applications/ZCode.app` and no terminal
 command, the [example launcher and Keychain preload](../examples/zcode/macos/)
-run the bundled CLI with the app’s embedded Node and provider catalog.
+run the bundled CLI with the app's embedded Node and provider catalog.
 The preload lets it read the configured terminal credentials. Configure the
 API key separately as described above.
 
