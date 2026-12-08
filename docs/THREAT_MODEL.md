@@ -158,13 +158,11 @@ boundary and deliberately not ranked among these rows.
   tree the agent is already meant to edit (`internal/runner/sandbox.go:96-157`).
   For `opencode` it also adds the `opencode` subtree of each absolute
   `XDG_DATA_HOME`/`XDG_STATE_HOME`/`XDG_CACHE_HOME`, and its config directory:
-  `OPENCODE_CONFIG_DIR`, else `<XDG_CONFIG_HOME>/opencode` when that variable
-  is absolute (a relative one is ignored, as the XDG spec says, so it cannot
-  place the prepared directory inside the reviewed tree), else
-  `~/.config/opencode`; a relative `OPENCODE_CONFIG_DIR` is still joined onto
-  the reviewed tree's directory instead of being refused, so a relative one
-  makes a config directory inside the tree under review writable
-  (`internal/runner/sandbox.go:158-193`). Every one of these is
+  `OPENCODE_CONFIG_DIR` when absolute (a relative one is ignored, as for the
+  XDG bases, so it cannot place the prepared directory inside the reviewed
+  tree), else `<XDG_CONFIG_HOME>/opencode` when that variable
+  is absolute (a relative one is ignored, as the XDG spec says), else
+  `~/.config/opencode` (`internal/runner/sandbox.go:158-193`). Every one of these is
   non-optional: a state directory that cannot be created refuses the launch
   (`sandbox state directory`), so only the temp roots trade a grant for
   continuing. Reads and network remain allowed; the advisory fence still

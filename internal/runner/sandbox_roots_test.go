@@ -120,15 +120,36 @@ func TestSandboxRootsIgnoreRelativeXDGConfigHome(t *testing.T) {
 func TestSandboxPreparesOpenCodeConfigOverride(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("OPENCODE_CONFIG_DIR", "custom-config")
+	override := t.TempDir()
+	t.Setenv("OPENCODE_CONFIG_DIR", override)
 	dir := t.TempDir()
 	roots, err := sandboxRoots(procOpts{Dir: dir, Tool: "opencode"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	config, err := filepath.EvalSymlinks(filepath.Join(dir, "custom-config"))
+	config, err := filepath.EvalSymlinks(override)
 	if err != nil || slices.Contains(roots, config) {
 		t.Fatalf("config directory %q, err %v, roots %q", config, err, roots)
+	}
+}
+
+// A relative OPENCODE_CONFIG_DIR is ignored like every other XDG-family
+// base: honouring it created the prepared directory inside the reviewed
+// tree. The HOME config fallback is prepared instead.
+func TestSandboxRootsIgnoreRelativeOpenCodeConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("OPENCODE_CONFIG_DIR", "custom-config")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	dir := t.TempDir()
+	if _, err := sandboxRoots(procOpts{Dir: dir, Tool: "opencode"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "custom-config")); !os.IsNotExist(err) {
+		t.Fatalf("relative OPENCODE_CONFIG_DIR created a directory in the reviewed tree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "opencode")); err != nil {
+		t.Fatalf("HOME config fallback was not prepared: %v", err)
 	}
 }
 
