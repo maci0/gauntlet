@@ -2110,6 +2110,9 @@ func TestMakefileSiteDeployTargetsPinWrangler(t *testing.T) {
 	if doc := readRepoFile(t, filepath.Join(moduleRoot(t), "CONTRIBUTING.md")); !strings.Contains(doc, "make site-deploy") {
 		t.Error("CONTRIBUTING.md must tell a maintainer to publish with `make site-deploy`, not an unpinned wrangler")
 	}
+	if doc := readRepoFile(t, filepath.Join(moduleRoot(t), "CONTRIBUTING.md")); !strings.Contains(doc, "no rollback target") {
+		t.Error("CONTRIBUTING.md must state that a site deploy has no rollback target, so a bad publish is fixed and redeployed rather than rolled back")
+	}
 	// The schema reference is the same floating-`latest` hazard in editor
 	// clothing: an unversioned unpkg URL resolves whatever wrangler is
 	// current, so the file the editor validates against drifts from the

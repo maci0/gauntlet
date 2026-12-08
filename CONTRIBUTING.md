@@ -331,6 +331,9 @@ same deploy without uploading, so a config the pinned wrangler rejects
 fails before a publish rather than during one; `site-deploy` depends on it.
 Publishing needs an authenticated wrangler session (`npx wrangler login`, or
 `CLOUDFLARE_API_TOKEN` scoped to this site): no credential lives in this tree.
+There is no rollback target: each deploy replaces the served assets in place,
+so a bad publish is undone by fixing `site/public/` and running
+`make site-deploy` again, not by redeploying a prior version.
 Nothing in the Go tree reads it, so only the tests in
 [cmd/gauntlet](cmd/gauntlet) check it: `site_test.go` pins the color tokens and
 markup invariants WCAG 2.2 AA needs, and `siteassets_test.go` the assets the
