@@ -870,7 +870,7 @@ func (p *picker) reviewPanel(w, h int) string {
 			// arrives, so the state is readable from the row itself.
 			mark := "▸"
 			state := "collapsed"
-			if p.open[r.group] {
+			if p.open[r.group] || p.filter != "" {
 				mark = "▾"
 				state = "expanded"
 			}

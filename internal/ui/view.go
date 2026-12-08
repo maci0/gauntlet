@@ -1391,15 +1391,27 @@ func helpRows(lines []string, w int) []string {
 // scrollHelp binds them here too: while the overlay is up they move it, the
 // way they move the feed below it. m is named last: it is the one overlay
 // key that acts on the dashboard behind it, and a row too narrow for it
-// drops it whole rather than leaving the segments above cut.
+// drops it whole rather than leaving the segments above cut. The last segment
+// names what the press does in the current state, the way footerKeys names it
+// on the dashboard: m still while motion runs, m motion once the screen is
+// held still and a press turns it back on.
 var helpLegendKeys = []string{"q/esc close", "j/k scroll", "pgup/pgdn, space/b", "home/end, g/G", "m still"}
+
+func helpMotionSeg() string {
+	if motionStillOverride && !motionOff() {
+		return "m motion"
+	}
+	return "m still"
+}
 
 // helpLegendKeyRow is helpLegendKeys as one string, for a key row too narrow
 // to lay out as segments. It names every key the segments list, so a reader
 // on a phone-width terminal is left with fewer of them and not with keys that
 // work and are unmentioned: the segments exist to drop whole names, and on a
 // row too narrow for one of them there is nothing left to drop.
-const helpLegendKeyRow = "q/esc close  j/k scroll  pgup/pgdn  space/b  home/end  g/G  m still"
+func helpLegendKeyRow() string {
+	return "q/esc close  j/k scroll  pgup/pgdn  space/b  home/end  g/G  " + helpMotionSeg()
+}
 
 // helpLegend is the overlay's own key row, as whole segments a narrow pane
 // drops from the right. The first survives always: a reader with no way to
@@ -1420,9 +1432,10 @@ const helpLegendKeyRow = "q/esc close  j/k scroll  pgup/pgdn  space/b  home/end 
 // it first: a key the reader has to press outranks knowing which page they
 // are on.
 func helpLegend(w int, pos string) string {
-	segs := helpLegendKeys
+	segs := append([]string{}, helpLegendKeys[:len(helpLegendKeys)-1]...)
+	segs = append(segs, helpMotionSeg())
 	if pos != "" {
-		segs = append(append([]string{}, segs...), styleFaint.Render(pos))
+		segs = append(segs, styleFaint.Render(pos))
 	}
 	row := fitSegments(segs, "  ", w)
 	if w > 0 && lipgloss.Width(row) == 0 {
@@ -1430,7 +1443,7 @@ func helpLegend(w int, pos string) string {
 		// them and left the reader with nothing but the fit marker. The keys
 		// still work, so they are laid out as one row: a clipped list of them
 		// beats none.
-		row = helpLegendKeyRow
+		row = helpLegendKeyRow()
 	}
 	return styleDim.Render(clipEllipsis(row, w))
 }
