@@ -113,12 +113,12 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	// The license of each module is read out of the module cache the build
-	// that produced these binaries just filled, so the inventory records the
-	// grant that shipped rather than one a consumer would have to rebuild to
-	// find. A module whose grant is missing or unrecognized stops the run
-	// here: an inventory that says nothing about a module's terms is what
-	// this closes, and a document carrying one anyway closed nothing.
+	// The license of each module is read from the module cache the build
+	// that produced these binaries just filled, so the inventory records
+	// the grant that shipped rather than one a consumer would have to
+	// rebuild to find. A module whose grant is missing or unrecognized
+	// stops the run here, so no document ships silent about a module's
+	// terms.
 	licensed, err := sbom.ResolveLicenses(mods)
 	if err != nil {
 		return err

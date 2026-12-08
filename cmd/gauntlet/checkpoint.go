@@ -46,11 +46,11 @@ type checkpoint struct {
 const maxCheckpointBytes = 16 << 20
 
 // checkpointDir is where checkpoints live: beside the reload handoffs but not
-// among them, because SaveState sweeps every file in the state dir older than a
-// day as a handoff nobody picked up, and a crashed run may wait longer than
-// that. The working-directory fallback is refused, as for a handoff: a
-// checkpoint carries the argv a resume executes, and that fallback sits inside
-// the tree under review, where a repository could plant one.
+// among them, because SaveState sweeps every regular file in the state dir
+// older than a day as a handoff nobody picked up, and a crashed run may wait
+// longer than that. The working-directory fallback is refused, as for a
+// handoff: a checkpoint carries the argv a resume executes, and that fallback
+// sits inside the tree under review, where a repository could plant one.
 func checkpointDir() (string, error) {
 	if _, ok := gauntlethome.Dir(); !ok {
 		return "", errors.New("no usable state root: set GAUNTLET_HOME to a directory this process can write")
