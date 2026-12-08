@@ -9,12 +9,12 @@ import (
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
-// Rendering one frame outside a running program is what the tests assert on
-// and what scripts/shots.sh photographs. Nothing in the shipped binary calls
-// it, so it lives here rather than beside the dashboard it renders.
-// staticFrame renders one frame from a sequence of events, for tests and for
-// non-interactive snapshots. It is the same code path the live view uses, so a
-// layout regression shows up here too.
+// staticFrame renders one frame from a sequence of events, for tests and
+// for the scripts/shots.sh snapshots. Nothing in the shipped binary calls
+// it, so it lives in this test file rather than beside the dashboard it
+// renders. It drives the live model (apply, then View) and folds one
+// activity sample at Started+90s, the tick a live view would take at that
+// age, so a layout regression shows up here too.
 func staticFrame(cfg Config, events []runner.Event, w, h int) string {
 	mod := newModel(cfg)
 	mod.w, mod.h, mod.ready = w, h, true

@@ -499,14 +499,14 @@ func (l *lineBuffer) Wrote() bool {
 }
 
 // openNoFollow opens an existing file for writing, refusing a symlink in its
-// place. os.OpenFile has no O_NOFOLLOW, and the two appends that reach an
-// already-existing file here are the ones with no O_EXCL to prove the create:
-// the journal for a run id that is already on disk, and the index row. The
-// state root is 0700, but a GAUNTLET_HOME that resolves beside the working
-// directory (no usable HOME) puts it inside the reviewed tree, where a
-// committed .gauntlet/runs/<shard>/<id>.jsonl link would otherwise receive
-// the run's paths, prompt names, and agent output. The lock file and the
-// journals prune probes already carry the flag; these two were the gap.
+// place. os.OpenFile has no O_NOFOLLOW, and the two appends through it are
+// the ones with no O_EXCL to prove the create: the journal for a run id
+// that is already on disk, and the index row. The state root is 0700, but
+// Dir degrades to ".gauntlet" beside the working directory when no usable
+// root resolves, which puts it inside the reviewed tree, where a committed
+// .gauntlet/runs/<shard>/<id>.jsonl link would otherwise receive the run's
+// paths, prompt names, and agent output. The index lock and the journals
+// prune probes already carry the flag; these two appends carry it too.
 func openNoFollow(path string, flag int) (*os.File, error) {
 	fd, err := syscall.Open(path, flag|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {

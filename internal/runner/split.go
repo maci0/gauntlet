@@ -13,9 +13,9 @@ import (
 	"github.com/maci0/gauntlet/internal/gitx"
 )
 
-// splitEntriesMax is the most entries one shard names: the scope block a
-// prompt carries holds this many (prompt's pathsNoteMax), and an entry past it
-// would leave files no copy covers.
+// splitEntriesMax is the most entries one shard names. It matches the
+// scope block's cap (prompt's pathsNoteMax), which names at most that many
+// surviving entries, so a shard within the cap is named whole.
 const splitEntriesMax = 20
 
 // splitShards divides a file listing into n disjoint scopes for the copies of

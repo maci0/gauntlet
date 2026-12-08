@@ -139,8 +139,10 @@ func (g *gracefulStop) request(out io.Writer) {
 	}
 }
 
-// asking reports whether a graceful quit was requested, for the caller that
-// decides whether the dashboard should close itself.
+// asking reports whether a graceful quit was requested, by a signal, the
+// dashboard finish key, or another caller of request. It reads the request
+// flag itself, so arming the runners without asking reports false until a
+// request arrives; TestArmedRequestLandsOnTheRunStream pins that.
 func (g *gracefulStop) asking() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
