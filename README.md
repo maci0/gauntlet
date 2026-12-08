@@ -294,6 +294,13 @@ you do:
 `?` on either screen lists its keys; both key tables and the review glyphs
 are in [docs/CLI.md](docs/CLI.md#dashboard-keys).
 
+`gauntlet web` serves the same compose-and-watch flow in the browser on
+loopback: it prints a token URL and opens it, mirrors `pick` (with
+semantic review search — try "ui appearance" — and a suggest preview),
+launches through the same parser and run path, and shows the run live
+with pause/resume/finish/stop controls. See
+[docs/CLI.md](docs/CLI.md#web-ui) and [docs/WEB.md](docs/WEB.md).
+
 ## Trust model
 
 Agents run with filesystem writes sandboxed by default (Landlock on Linux,
@@ -332,6 +339,8 @@ are in [docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md).
 | [docs/RUNS.md](docs/RUNS.md) | worktree isolation and merging, the run journal, updating and hot reload |
 | [docs/DESIGN.md](docs/DESIGN.md) | architecture, concurrency model, and what each decision costs |
 | [docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md) | where token counts come from, per agent, and the public reading API |
+| [docs/WEB.md](docs/WEB.md) | the browser UI: screens, API, security stance, and phasing |
+| [docs/DEVLOG.md](docs/DEVLOG.md) | dated development notes for releases in progress |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | trust boundaries, what is validated where, and what is out of scope |
 | [docs/IDEAS.md](docs/IDEAS.md) | things deliberately not built yet, and why |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, and the checks a pull request runs |

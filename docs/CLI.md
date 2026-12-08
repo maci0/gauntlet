@@ -96,6 +96,43 @@ Review glyphs: `·` pending, `▸` running, `✓` ok, `✗` fail, `⧖` timeout,
 finished at least once carries its count after the name, as in `sec ×3`:
 every finish counts, whatever its outcome.
 
+## Web UI
+
+`gauntlet web` serves the browser UI on loopback (design and API:
+[Web UI](WEB.md)). It prints a one-time token URL and opens the browser
+there; `--no-open` suppresses that, and `--json` never opens it (the
+ready line is for scripts). The directory defaults to where the server
+was started; type another path and choose **Reload config** to re-read
+it. Outside a git repository the Reviews list shows the bundled reviews
+only, with a warning, instead of walking the whole tree.
+
+Sections:
+
+- **Reviews**: grouped by set (`quick`, `standard`, …), collapsed until
+  a group name is clicked; filtering auto-expands matches. **All on** /
+  **All off** applies to every review (to matches only while a search is
+  active). The search box is semantic over a curated per-review
+  vocabulary — name, summary, goal, sets, keywords, natural requests
+  (`ui appearance`, `batch performance`), and a layman line — so intent
+  phrases find reviews their names would not. Selecting a review shows
+  what it checks and the exact prompt it would receive.
+- **Suggest**: preview the file-signal suggester's picks for the tree
+  (each with its reason and weight), tick which to include, and Apply
+  to switch them on in Reviews. The default suggester previews for
+  free; an agent suggester runs only at launch. With **Suggest reviews**
+  on, the run also includes suggester picks as `--suggest` does.
+- **Agents**, **Run**, **Safety**, **Output**: the same options as the
+  flags below (model/effort pins per agent included). The footer shows
+  the exact argv Launch will run, and the reason it cannot launch yet
+  when one exists.
+- **Live** (after Launch): agents table, review outcomes, and feed over
+  SSE, with **Pause** (holds new reviews; running ones finish),
+  **Resume**, **Finish gracefully** (drain current reviews, then end),
+  and **Stop** (two-click hard cancel). Pause feed is view-only.
+
+Run history stays in the terminal for now: `gauntlet runs` and
+`gauntlet show`.
+
 ## Options
 
 Path values (`--dir`, `--dirs`, `--log`, `--prompt-dir`, and the path half of

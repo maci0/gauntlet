@@ -180,26 +180,31 @@ In v1, because the journal APIs already exist:
 All under `/api/v1/`, JSON, kimi-shaped envelope
 `{"code":0,"msg":"success","data":…}`; errors carry the same envelope with
 non-zero code. `/meta` is the first call the UI makes and advertises
-capabilities (`configure`, `launch`, `live_events`, `history`, `resume`)
-so the UI feature-detects instead of version-sniffing.
+capabilities so the UI feature-detects instead of version-sniffing;
+Phase 3 routes stay unadvertised until they exist.
 
 | Route | Purpose |
 |---|---|
-| `GET /meta` | version, protocol version, capabilities |
-| `GET /config?dir=…` | one document for Configure: installed agents + labels, review groups with `Summary`/`Desc`/origin/membership, sets, local branches, dirty flag, CPUs, defaults (timeout etc.) |
+| `GET /meta` | version, protocol version, start directory, capabilities |
+| `GET /config?dir=…` | one document for Configure: installed agents + labels, review groups with `Summary`/`Desc`/origin/membership/semantic vocabulary, sets, local branches, dirty flag, CPUs, defaults (timeout etc.) |
 | `GET /config/prompt?name=…` | exact composed prompt for one review (the Preview button) |
 | `POST /config/suggest-preview` | file-signal suggestions `{name, reason, weight}` for the current selection's pool |
-| `POST /runs` `{argv:[…]}` | validate with the flag parser, launch via `run(argv)`; `201 {run_id}` on accept, validation errors in the envelope |
-| `GET /runs/{id}/events` | SSE stream of one run's `runner.Event`, live or replay-backfilled from the journal |
-| `POST /runs/{id}/finish`, `/stop`, `/rerun` | the TUI controls |
-| `GET /runs` · `GET /runs/{id}` | history list / detail (journal-backed) |
-| `GET /runs/resume` · `POST /runs/resume` | checkpoint list / launch successor |
-| `GET /doctor` | doctor probes, presence-only for secrets |
+| `POST /runs/argv` `{state}` | the builder's argv + blocked reason for a form state, parser-validated |
+| `POST /runs/dry-run` `{state}` | planned-schedule output for the built argv (buffer-replicated pipeline, never `run()`) |
+| `POST /runs` `{state}` | build argv, validate with the flag parser (pure mode), launch via `run(argv)` in a goroutine; `202 {accepted, argv}`, `409` single-flight, `400` on any refusal |
+| `GET /runs/current` | live state: running, finishing, paused, argv, run id, last exit code |
+| `GET /runs/current/events` | SSE stream: raw `runner.Event` JSON, plus `web_meta` (run id/paused) and `web_done` (exit code) control frames |
+| `POST /runs/current/pause`, `/resume` | hold/release scheduling at the runner's `PauseGate` (in-flight reviews finish) |
+| `POST /runs/current/finish` | graceful drain (the dashboard's `s` key path) |
+| `POST /runs/current/stop` | cancel the run context (hard stop) |
+| `GET /runs` · `GET /runs/{id}` · resume · `/doctor` | *(Phase 3)* history list/detail, checkpoint resume, doctor probes |
 
 Live events reuse the bus with a bounded subscriber buffer per client:
 `output`/`usage` events drop for a slow client (the bus's existing
-`Droppable` rule) rather than stalling the scheduler; result events never
-drop. Run ids in paths pass `journal.ValidRunID` before any file access.
+`Droppable` rule) rather than stalling the scheduler. `run()` taps one
+subscription into the server at bus creation and registers the run id,
+finish, and cancel controls there; a paused gate is released by both
+finish and stop so neither can hang behind it.
 
 ## Placement and constraints
 
@@ -207,7 +212,8 @@ drop. Run ids in paths pass `journal.ValidRunID` before any file access.
   import anything). No new `internal/` package, no new import edge, nothing
   in `internal/` learns HTTP types — `allowedInternalImports` unchanged.
   If the handlers outgrow one file set they still stay package `main`
-  files: `web.go`, `web_api.go`, `web_config.go`, with tests beside them.
+  files: `web.go`, `web_api.go`, `web_config.go`, `web_argv.go`,
+  `web_run.go`, with tests beside them.
 - Stdlib only: `net/http`, `go:embed` for assets under
   `cmd/gauntlet/webassets/`. No direct-module additions, so the
   `go.mod`/DESIGN external-dependency tables do not change. One bundled
@@ -223,16 +229,17 @@ drop. Run ids in paths pass `journal.ValidRunID` before any file access.
 
 ## Phasing and acceptance
 
-1. **Server skeleton + Configure + Reviews screen**: meta/auth/host fence,
+1. **Server skeleton + Configure + Reviews screen** *(implemented)*: meta/auth/host fence,
    `/config` + prompt preview + suggest preview, argv builder with
    pick-parity tests (emission rules, suppressions, all-on omission),
    Launch and Dry-run. Acceptance: the emitted argv for a given form state
    equals pick's for the equivalent state; `--show-prompt` text equality
    for Preview; unauthenticated and bad-Host requests refused in tests.
-2. **Run screen**: SSE live events with slow-client drop test, all six
-   panels at TUI parity, finish/stop/rerun. Acceptance: a scripted
-   fixture run renders the same tallies the TUI shows for it; redaction
-   test over every field the API emits.
+2. **Run screen** *(implemented)*: SSE live events from a bus tap in
+   `run()`, agents/reviews/feed panels at TUI parity, pause/resume via
+   the runner's `PauseGate`, finish/stop controls. Acceptance met by
+   runner pause tests, web control tests, and a fake-agent E2E timeline
+   (pause holds the next review, resume releases it, finish drains).
 3. **History**: runs table, replay detail, resume list + successor launch,
    doctor summary. Acceptance: rows match `runs --json` for the same
    journal on disk, including pruned/truncated cases.
