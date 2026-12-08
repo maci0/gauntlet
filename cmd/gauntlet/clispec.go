@@ -27,7 +27,7 @@ const clispecVersion = "0.3"
 
 // flaggedError is a usage failure whose envelope kind is narrower than usage.
 // confirmation_bypass_arg is deliberately unset: that key promises every
-// prompt refuses without a terminal, and the plan prompt proceeds.
+// prompt refuses without a terminal, and not every prompt does.
 type flaggedError struct {
 	error
 	kind string
@@ -489,7 +489,7 @@ func reviewCommand() schemaCommand {
 		Args:        reviewArgs(),
 		Extensions: map[string]any{
 			"retry":        "The tree is the input. --dry-run, --list, --once, and --seed are the safe moves. A retry can change more files.",
-			"confirmation": "The plan prompt proceeds when stdin is not a terminal. Commit confirmation and a stacked run's dirty-checkout exclusion refuse unless --yes or --yolo is set. confirmation_bypass_arg is omitted because it would promise that every prompt refuses without a terminal.",
+			"confirmation": "Not every prompt refuses without a terminal. Commit confirmation and a stacked run's dirty-checkout exclusion refuse unless --yes or --yolo is set. confirmation_bypass_arg is omitted because it would promise that every prompt refuses without a terminal.",
 			"invocation":   "Also invocable as a bare gauntlet, with no subcommand.",
 			"stream":       "JSON mode emits one {\"text\": \"...\"} record per line of the existing human feed. Text mode stays that feed.",
 		},

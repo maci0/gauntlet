@@ -40,7 +40,8 @@ type Event struct {
 	// Usage is any token counters found on the line. A counter the line did
 	// not carry stays at zero, which is also what a zero counter reports:
 	// "none found" and "found, and it was nothing" are the same answer here,
-	// and the caller treats both as unknown (see runner's pick helper).
+	// and the caller treats both as unknown. Counters of zero or less are
+	// never recorded (see asInt), so zero here means absent.
 	Usage Usage
 }
 
@@ -55,7 +56,9 @@ type Usage struct {
 
 // Keys recognized as token counters, mapped onto the fields above. These are
 // the names used by the Anthropic, OpenAI, and Gemini shaped APIs, which every
-// supported agent's output follows in one dialect or another.
+// supported agent's output follows in one dialect or another. "output" among
+// outputKeys matches an agent that reports a bare `output` count; a
+// string value under any counter key is not a count (see extractObject).
 var (
 	outputKeys = map[string]bool{
 		"output_tokens": true, "outputtokens": true, "completion_tokens": true,

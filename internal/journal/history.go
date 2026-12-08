@@ -179,8 +179,7 @@ func shardFromRunID(id string) string {
 	}
 	// YYYY-MM-DD is stamped out of the digits splitRunID already validated,
 	// so a listing pays one hand check per journal here instead of a
-	// time.Parse and a Format per journal (journalPreference ran this per
-	// entry on every walk before the key precompute kept it to once).
+	// time.Parse and a Format per journal.
 	return id[0:4] + "-" + id[4:6] + "-" + id[6:8]
 }
 
