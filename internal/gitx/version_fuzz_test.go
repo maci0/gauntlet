@@ -4,7 +4,6 @@
 package gitx
 
 import (
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -69,15 +68,11 @@ func FuzzBelowFloor(f *testing.F) {
 			t.Fatalf("BelowFloor(%q) below=%v, want %v (parsed %d.%d vs floor %d.%d)",
 				line, below, want, major, minor, minVersion[0], minVersion[1])
 		}
-		// No-digit and overflow lines must be unknown, not a pass.
+		// A line with no dot has no dotted pair to read.
 		if !strings.Contains(line, ".") {
 			t.Fatalf("BelowFloor(%q) known=%v without a dotted pair", line, known)
 		}
-		if found := strings.Contains(line, "."); found {
-			// If either side of the first dot is not all digits up to a
-			// non-digit, the regex oracle should agree; strconv check guards
-			// overflowed components being silently accepted.
-			_ = strconv.Itoa(major)
-		}
+		// Overflowed components are unknown, not a pass: parseVersion
+		// reports them as unread, and the ok==known check above pins that.
 	})
 }
