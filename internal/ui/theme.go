@@ -86,8 +86,8 @@ var (
 
 	// panelStyle is the frame panel used to draw and no longer does: it is the
 	// library's own border, padding included, and it is kept as the oracle
-	// TestPanelEqualsLipglossFrame measures the hand-drawn frame against.
-	// Nothing renders with it.
+	// the panel tests (TestPanelEqualsLipglossFrame and kin) measure the
+	// hand-drawn frame against. Nothing renders with it.
 	panelStyle = lipgloss.NewStyle().
 			Border(lipgloss.NormalBorder()).
 			BorderForeground(cBorder).
@@ -121,7 +121,7 @@ func brandHue(label string) (lipgloss.AdaptiveColor, bool) {
 	return c, ok
 }
 
-// hueFor assigns a stable color per agent label, in first-seen order.
+// hueMap assigns one stable color per agent label, in first-seen order.
 type hueMap struct {
 	mu     sync.Mutex
 	order  []string

@@ -13,12 +13,12 @@ import (
 	"github.com/maci0/gauntlet/internal/report"
 )
 
-// The resume listing prints when each interrupted run was last written, so an
-// operator tells a crash from yesterday from one an hour ago. Local wall clock
-// alone cannot say that across a fall-back: one local hour is repeated, so the
-// two checkpoints below are an hour apart as instants and land on the same
-// wall clock. The offset is what tells them apart, and the listing carries it
-// for the same reason the `runs` listing's STARTED column and humanize.Clock do.
+// The resume listing prints when each interrupted run was last written, with
+// its zone offset. Across a fall-back one local hour repeats, so wall clock
+// alone lands the two checkpoints below, an hour apart as instants, on the
+// same reading; the offset tells them apart. The listing carries it for the
+// same reason the `runs` listing's STARTED column (startCell) and
+// humanize.Clock do.
 func TestListCheckpointsSeparatesRepeatedWallClock(t *testing.T) {
 	loc, err := time.LoadLocation("Europe/Warsaw")
 	if err != nil {

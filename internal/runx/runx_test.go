@@ -129,6 +129,11 @@ func TestRedactSecrets(t *testing.T) {
 		// the flag, which the assignment rule above cannot see because there
 		// is no "=" to key off.
 		{"myagent --api-key A1b2C3d4E5f6G7h8 -p x", "myagent --api-key " + Redacted + " -p x"},
+		// --bearer-token and --bot-token match secretFlagRe, but neither
+		// name carries a trigram the other flag names carry, so the
+		// prefilter needs its own for each or the value never reaches it.
+		{"myagent --bearer-token A1b2C3d4E5f6G7h8 -p x", "myagent --bearer-token " + Redacted + " -p x"},
+		{"myagent --bot-token A1b2C3d4E5f6G7h8", "myagent --bot-token " + Redacted},
 		{"gh auth login --password hunter2secret", "gh auth login --password " + Redacted},
 		// The flag names that carry a credential are enumerated, and these are
 		// the ones that must not swallow a value which is none: a bare header

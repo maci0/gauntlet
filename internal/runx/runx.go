@@ -218,13 +218,14 @@ const secretValueMin = 8
 const Redacted = "[redacted]"
 
 // mayCarrySecret is a cheap prefilter for RedactSecrets: every pattern it
-// runs carries one of these trigrams (case-insensitively) - a credential
-// word core (key->key/sec/tok/pas/cre/aut/api aki), a fixed token-prefix
-// head (sk-, ghp_/gho_/ghu_/ghs_/ghr_, github_pat_, glpat-, xox),
-// or "://" for userinfo. A line with none cannot match any pattern, so the
-// five regexes (measured ~9us and 15 allocs per line on the per-line output
-// sink) are skipped for most agent output. Overmatching only costs the
-// regex pass; the switch mirrors normalize.maybeError.
+// runs carries one of these trigrams (case-insensitively): a credential
+// word core (key, sec, tok, pas, cre, aut, api, aki, bea for --bearer, bot
+// for --bot-token), a fixed token-prefix head (sk-, ghp_/gho_/ghu_/ghs_/ghr_
+// for gh[pousr]_, github_pat_ and glpat- via git/glp, xox), or "://" for
+// userinfo. A line with none cannot match any pattern, so the five regexes
+// (measured ~9us and 15 allocs per line on the per-line output sink) are
+// skipped for most agent output. Overmatching only costs the regex pass;
+// the switch mirrors normalize.maybeError.
 func mayCarrySecret(s string) bool {
 	if strings.Contains(s, "://") {
 		return true
@@ -233,7 +234,8 @@ func mayCarrySecret(s string) bool {
 		switch [3]byte{s[i] | 32, s[i+1] | 32, s[i+2] | 32} {
 		case [3]byte{'k', 'e', 'y'}, [3]byte{'s', 'e', 'c'}, [3]byte{'t', 'o', 'k'},
 			[3]byte{'p', 'a', 's'}, [3]byte{'c', 'r', 'e'}, [3]byte{'a', 'u', 't'},
-			[3]byte{'a', 'p', 'i'}, [3]byte{'a', 'k', 'i'},
+			[3]byte{'a', 'p', 'i'}, [3]byte{'a', 'k', 'i'}, [3]byte{'b', 'e', 'a'},
+			[3]byte{'b', 'o', 't'},
 			[3]byte{'s', 'k', '-'}, [3]byte{'g', 'h', 'p'}, [3]byte{'g', 'h', 'o'},
 			[3]byte{'g', 'h', 'u'}, [3]byte{'g', 'h', 's'}, [3]byte{'g', 'h', 'r'},
 			[3]byte{'g', 'i', 't'}, [3]byte{'g', 'l', 'p'}, [3]byte{'x', 'o', 'x'}:
@@ -364,14 +366,15 @@ func defaultPath() string {
 // a box that launchd started finds the agent CLI and then fails every run with
 // "git is not available", which reads as a broken install rather than a
 // missing variable.
-// absPATHMemo caches AbsPATH's answer under the inputs it was computed
-// from, like the agent resolve memo keyed on the same PATH. AbsPATH runs
-// for every git and agent launch, and recomputing it splits and rejoins the
-// whole PATH each time (and, when PATH is empty, stats every fallback
-// directory under $HOME). Either input changing is a different key, so a
-// changed environment is never answered from a stale memo. The mutex is
-// load-bearing: ResolveMany probes PATH concurrently from many goroutines
-// on first use, and an unguarded memo races read-against-write there.
+//
+// The answer is memoized on the raw PATH and $HOME inputs (absPATHMemo
+// below), like the agent resolve memo keyed on the same PATH: recomputing
+// it splits and rejoins the whole PATH for every git and agent launch and,
+// when PATH is empty, stats every fallback directory under $HOME. Either
+// input changing is a different key, so a changed environment is never
+// answered from a stale memo. The mutex is load-bearing: ResolveMany
+// probes PATH concurrently from many goroutines on first use, and an
+// unguarded memo races read-against-write there.
 var absPATHMemo struct {
 	mu   sync.Mutex
 	raw  string
@@ -379,9 +382,6 @@ var absPATHMemo struct {
 	abs  string
 }
 
-// AbsPATH returns the absolute-only PATH derived above, memoized on the raw
-// PATH and $HOME inputs. The fallback to the system prefixes applies when
-// the filtered PATH is empty.
 func AbsPATH() string {
 	raw := os.Getenv("PATH")
 	home, _ := os.UserHomeDir()
