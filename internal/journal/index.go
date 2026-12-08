@@ -1348,7 +1348,7 @@ func summarizeFile(runID, path string) (Summary, error) {
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64<<10), 8<<20)
+	sc.Buffer(make([]byte, 0, 64<<10), journalLineMax)
 	seenDir := map[string]bool{}
 	counted := map[layerKey]bool{}
 	// ended maps a key to the process and instant of the ending that claimed

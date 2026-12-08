@@ -157,11 +157,13 @@ type markEntry struct {
 var countedKinds = map[string]bool{"gameengine": true, "unitytype": true}
 
 // mark is one built-in boundary-aware search. ASCII needles are stored as bytes
-// once so peek does not allocate a copy per file per mark.
+// once so peek does not allocate a copy per file per mark. text must be
+// non-empty: every caller in the table below spells a non-empty needle, and
+// text[0] would panic on an empty one.
 func mark(text, says string) markEntry {
 	e := markEntry{text: text, says: says,
 		left: identifierByte(text[0]), right: identifierByte(text[len(text)-1]) && !strings.HasSuffix(text, "_"),
-		counted: countedKinds[says]}
+		counted: countedKinds[says]} // invariant: text != "" (see above)
 	if fuzzy.IsASCII(text) {
 		e.needle = []byte(text)
 	}

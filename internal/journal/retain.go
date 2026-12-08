@@ -295,3 +295,9 @@ func readAllIndex() ([]Summary, error) {
 // multi-megabyte row is a corrupt file, and Scanner must stop there rather than
 // allocate whatever the file asks for.
 const indexLineMax = 4 << 20
+
+// journalLineMax bounds one journal event line scanned by History and
+// summarizeFile. It was spelled `8<<20` at both sites; naming it keeps the
+// two readers from drifting apart (a line one accepts and the other refuses
+// would count differently in the listing and the suggester).
+const journalLineMax = 8 << 20

@@ -25,11 +25,11 @@ var rules embed.FS
 // time, so their bytes are the same for the life of the process, and Compose
 // reads several of them once per attempt: without this a run composing one
 // prompt per review re-read and re-copied the same immutable text every time.
-var ruleCache sync.Map
+var ruleCache sync.Map // string -> string; the unchecked assertion below holds by construction (only Store call site)
 
 func rule(name string) string {
 	if cached, ok := ruleCache.Load(name); ok {
-		return cached.(string)
+		return cached.(string) // invariant: only rule() stores here, always string
 	}
 	b, err := rules.ReadFile("rules/" + name)
 	if err != nil {

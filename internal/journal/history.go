@@ -64,7 +64,7 @@ func eventsFile(path string, gate func([]byte) bool, visit func([]byte)) error {
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64<<10), 8<<20)
+	sc.Buffer(make([]byte, 0, 64<<10), journalLineMax)
 	for sc.Scan() {
 		line := sc.Bytes()
 		if gate != nil && !gate(line) {

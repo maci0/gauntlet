@@ -226,6 +226,12 @@ type ndjsonText struct {
 	buf []byte
 }
 
+// ndjsonPendingMax bounds a partial line with no newline yet. Without it a
+// producer streaming one endless line (no '\n') grows buf without bound
+// before emit ever runs; past the cap the oldest chunk is emitted as a line,
+// matching normalize.DisplayWriter and runner.scanLines.
+const ndjsonPendingMax = 1 << 20
+
 func (n *ndjsonText) Write(p []byte) (int, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -241,6 +247,16 @@ func (n *ndjsonText) Write(p []byte) (int, error) {
 			return len(p), err
 		}
 		n.buf = n.buf[i+1:]
+	}
+	// No newline: emit oldest chunk once past the cap rather than holding
+	// an ever-growing partial line. emit skips blank lines, so a long
+	// whitespace-only run still drains here.
+	for len(n.buf) > ndjsonPendingMax {
+		line := n.buf[:ndjsonPendingMax]
+		if err := n.emit(line); err != nil {
+			return len(p), err
+		}
+		n.buf = append(n.buf[:0], n.buf[ndjsonPendingMax:]...)
 	}
 	if len(n.buf) == 0 {
 		n.buf = nil
