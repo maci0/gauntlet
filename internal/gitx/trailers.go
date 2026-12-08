@@ -13,7 +13,9 @@ import (
 // aiTrailer reports whether one commit message line is AI attribution.
 // Cursor injects these at git commit despite the commit prompt ban:
 // "Co-Authored-By: Cursor <cursoragent@cursor.com>", "Generated-by: Cursor",
-// "Made-with: Cursor".
+// "Made-with: Cursor". The Co-Authored-By key alone does not count: the
+// value must name Cursor, so a human co-author survives. Generated-by
+// and Made-with count by key alone.
 func aiTrailer(line string) bool {
 	t := strings.TrimSpace(line)
 	if t == "" {
@@ -65,8 +67,8 @@ func stripAITrailers(msg string) string {
 // StripAITrailers removes AI attribution trailers from HEAD's message,
 // amending in place. since is the tip before this step's commit: when HEAD
 // has not moved there is nothing new to clean and it leaves history alone,
-// unless since is empty, which means "clean HEAD whatever it is" and is
-// what the yolo rebase path uses after the replay. --amend without
+// unless since is empty, which means "clean HEAD whatever it is"; the yolo
+// push recovery calls it that way after its rebase replay. --amend without
 // --reset-author keeps the original author; --no-verify matches CommitAll.
 func (r *Repo) StripAITrailers(ctx context.Context, since string) (bool, error) {
 	head, err := r.Tip(ctx, "HEAD")

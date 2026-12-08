@@ -18,13 +18,10 @@ import (
 	"github.com/maci0/gauntlet/internal/fuzzy"
 )
 
-// filterMissedMsg is what a filter that matched nothing says, in the two
-// places that have room for a sentence: the block line and the hint. It is
-// built by filterMissedMsgFor so a near miss can name the review it meant,
-// the way --reviews and the agent spec parser already answer a mistyped name
-// (see prompt.Set's unknownError and fuzzy.Closest). Telling a reader that
-// nothing matched, when one edit away a review would have, is the search
-// dead end this screen exists to avoid.
+// filterMissedMsg is what a filter that matched nothing says where the
+// line has room for a sentence. filterMissedMsgFor builds the near-miss
+// form, naming the closest review as prompt.Set.unknownError and the
+// agent spec parser already do for a mistyped name.
 const filterMissedMsg = "no reviews match this filter (esc clears it)"
 
 // filterMissedMsgFor is filterMissedMsg, naming the nearest review when the
@@ -69,12 +66,8 @@ func (p *picker) View() string {
 	}
 	leftW := clampi(p.w*3/5, min(34, capW), capW)
 	rightW := p.w - leftW - 1
-	// The two panels on the right divide the rows they have between them, and
-	// the tree beside them takes what it needs.
 	runH := p.paneHeight(paneOptions)
 	agentH := p.paneHeight(paneAgents)
-	// The tree takes what it needs and no more; the panels beside it are
-	// sized by the terminal, not by how many groups happen to be open.
 	reviewH := p.paneHeight(paneReviews)
 
 	right := lipgloss.JoinVertical(lipgloss.Left,
@@ -90,12 +83,9 @@ func (p *picker) View() string {
 	}, "\n"), "\n"), p.h)
 }
 
-// bottomAnchor drops the room a taller terminal leaves between the panels and
-// the three lines under them. The panes are sized by what they hold, so a
-// terminal with few groups open and a short agent list leaves a gap; the gap
-// belongs above the command, the status line, and the keys, never inside the
-// last row. That is where the dashboard puts its footer too, so the keys a
-// reader reaches for sit on the bottom row at every terminal size.
+// bottomAnchor drops unused rows between the panels and the three lines
+// under them (command, status, keys), so the keys sit on the bottom row
+// at every terminal size, as the dashboard's footer does.
 func bottomAnchor(rows []string, h int) string {
 	const floor = 3 // command, status, keys
 	if gap := h - len(rows); gap > 0 && len(rows) > floor {
@@ -175,10 +165,9 @@ func (p *picker) renderCommand() string {
 	return clipEllipsis(styleDim.Render(prompt)+styleValue.Render("gauntlet "+strings.Join(argv, " ")), p.w)
 }
 
-// filterSummary says how much of the catalog a kept filter still covers,
-// which is the reading the review pane would have given and this view has
-// nowhere else to put. A filter that matched nothing says so in the same
-// words the wide view warns with, so the two screens agree on the miss.
+// filterSummary is the narrow view's filter line: how much of the catalog
+// the filter still covers. A miss reuses filterMissedMessage, so the two
+// views name the same near miss.
 func (p *picker) filterSummary() string {
 	n := len(p.visibleReviews())
 	// While the reader is still typing, the line is the field they are editing,
@@ -199,9 +188,8 @@ func (p *picker) filterSummary() string {
 	return fmt.Sprintf("filter %q: %d of %d reviews", p.filter, n, len(p.knownReviews))
 }
 
-// filterMissedMessage is filterMissedMsgFor over this run's reviews, so the
-// block line, the reviews pane, and the status line all name the same review
-// for the same filter.
+// filterMissedMessage is filterMissedMsgFor over this run's reviews, so
+// every surface that reports a miss names the same near miss.
 func (p *picker) filterMissedMessage() string {
 	return filterMissedMsgFor(p.filter, p.knownReviews)
 }
