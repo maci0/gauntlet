@@ -79,6 +79,14 @@ Review the following:
 - Move architectural explanations to higher-level docs
 - Add short summaries for complex modules
 
+11. Density
+Applies to every Markdown file and code comment, not only recent changes. Rewrite for fewer words with the same meaning:
+- Cut redundancy, unnecessary qualifiers, and verbose phrasing; merge overlapping statements and rules without changing their meaning, scope, or precedence.
+- Keep every constraint, invariant, requirement, prohibition, exception, verification step, path, command, reference, status, and decision. Losing one is a defect, not a saving.
+- Leave machine-readable directives (frontmatter, build tags, `//go:` lines, markers a test or tool reads) and functional code unchanged.
+- Do not introduce assumptions, change described behavior, weaken a requirement, or drop actionable information. A sentence that cannot be shortened without one of those stays as it is.
+(slop-review owns deleting comments that only restate code; here own condensing wording that carries meaning.)
+
 Instructions:
 - Fix order: documentation that contradicts the code (actively misleads) > outdated references to removed features or APIs > missing documentation on public APIs with non-obvious behavior > consistency issues that make two docs disagree.
 - Do not refactor or restyle the code a comment sits on (code-review). Here own comments, docstrings, and docs that have gone stale relative to the code and tests. A user-facing contract the tests also assert, or CLI help the code violates, belongs to functionality-review (fix the code, not the docs).
@@ -89,7 +97,7 @@ Instructions:
 - Verify claims against the code. Do not assume documentation is correct.
 - Prefer concise and precise documentation.
 - Favor explaining "why" and constraints instead of restating "what the code does".
-- Do not delete merely-obvious comments (slop-review). Delete or rewrite a comment only when it contradicts the code or actively misleads.
+- Do not delete merely-obvious comments (slop-review). Delete a comment only when it contradicts the code or actively misleads; condense one under section 11.
 - Do not add comments for trivial code.
 - Distinguish between:
   - incorrect documentation

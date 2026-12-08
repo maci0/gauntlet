@@ -134,6 +134,11 @@ hand.
 
 ## Docs
 
+- Any Markdown or comment you touch is held to doc-review's density rule
+  (`internal/prompt/prompts/doc-review.md`, section 11): fewest words for
+  the same meaning, no redundancy or filler, with every constraint, path,
+  command, reference, status, and decision kept and machine-readable
+  directives unchanged.
 - `uv run scripts/suggest-calibrate.py` scores the file-signal suggester
   against what `--suggest-agent gauntlet` picked in past runs, read from the
   journal under `GAUNTLET_HOME`; a machine that has run none exits with

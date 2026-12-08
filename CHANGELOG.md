@@ -22,6 +22,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Changed
+
+- `doc-review` also condenses every Markdown file and code comment: fewer
+  words with the same meaning, keeping every constraint, path, command,
+  reference, and decision, and leaving machine-readable directives as they
+  are.
+
 ## 1.55.1
 
 ### Fixed
