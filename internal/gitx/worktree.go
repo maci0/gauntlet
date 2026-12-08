@@ -415,6 +415,9 @@ func (r *Repo) addDetachedWorktree(ctx context.Context, name, base string) (*Wor
 	}
 	defer r.wtMu.Unlock()
 
+	if !commitIshUsable(base) {
+		return nil, errOptionRefused(base)
+	}
 	dir := r.worktreeDir(name)
 	// A leftover snapshot from a killed run sits at this same deterministic
 	// path; it is gauntlet's own and carries nothing, so it is replaced.
@@ -572,6 +575,9 @@ func shortSHA(s string) string {
 // addBranchWorktree creates a checkout of base on a fresh branch at dir.
 // Callers hold wtMu and have already proved the worktree root.
 func (r *Repo) addBranchWorktree(ctx context.Context, dir, branch, base string) (*Worktree, error) {
+	if !commitIshUsable(base) {
+		return nil, errOptionRefused(base)
+	}
 	if err := r.prepareWorktreeDir(ctx, dir); err != nil {
 		return nil, err
 	}
@@ -603,8 +609,11 @@ func (w *Worktree) StartBranch(ctx context.Context, branch, base string) error {
 	if err := w.repo.ValidateBranchName(ctx, branch); err != nil {
 		return err
 	}
+	if !commitIshUsable(base) {
+		return errOptionRefused(base)
+	}
 	sub := w.subRepo()
-	if _, err := sub.run(ctx, gitNormal, "switch", "--quiet", "-c", branch, base); err != nil {
+	if _, err := sub.run(ctx, gitNormal, "switch", "--quiet", "-c", branch, base, "--"); err != nil {
 		tip, tipErr := w.repo.Tip(ctx, "refs/heads/"+branch)
 		baseTip, baseErr := w.repo.Tip(ctx, base)
 		if tipErr != nil || baseErr != nil {
@@ -614,7 +623,7 @@ func (w *Worktree) StartBranch(ctx context.Context, branch, base string) error {
 			return fmt.Errorf("branch %s already exists at %s, not base %s; merge or delete it first",
 				branch, shortSHA(tip), shortSHA(baseTip))
 		}
-		if _, swErr := sub.run(ctx, gitNormal, "switch", "--quiet", branch); swErr != nil {
+		if _, swErr := sub.run(ctx, gitNormal, "switch", "--quiet", "--", branch); swErr != nil {
 			return fmt.Errorf("git switch %s: %w", branch, swErr)
 		}
 	}
@@ -634,11 +643,14 @@ func (w *Worktree) DiscardCurrent(ctx context.Context) error {
 		return nil
 	}
 	branch, base := w.Branch, w.base
+	if !commitIshUsable(base) {
+		return errOptionRefused(base)
+	}
 	if err := w.ResetToBase(ctx); err != nil {
 		return err
 	}
 	sub := w.subRepo()
-	if _, err := sub.run(ctx, gitNormal, "switch", "--quiet", "--detach", base); err != nil {
+	if _, err := sub.run(ctx, gitNormal, "switch", "--quiet", "--detach", base, "--"); err != nil {
 		return fmt.Errorf("git switch --detach: %w", err)
 	}
 	delErr := w.repo.DeleteBranch(ctx, branch)
@@ -871,6 +883,9 @@ func (w *Worktree) Advance(ctx context.Context, newBase string) error {
 	}
 	w.repo.wtMu.Lock()
 	defer w.repo.wtMu.Unlock()
+	if !commitIshUsable(newBase) {
+		return errOptionRefused(newBase)
+	}
 	sub := w.subRepo()
 	if _, err := sub.run(ctx, gitNormal, "checkout", "--quiet", "--force", "--detach", newBase, "--"); err != nil {
 		return fmt.Errorf("git checkout --detach: %w", err)

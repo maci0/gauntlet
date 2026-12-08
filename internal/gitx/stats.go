@@ -236,7 +236,6 @@ func countLinesFrom(f *os.File) int {
 	n, read := 0, 0
 	var last byte
 	truncated := false
-	first := true
 	for {
 		if read >= untrackedLineCap {
 			truncated = true
@@ -244,10 +243,11 @@ func countLinesFrom(f *os.File) int {
 		}
 		c, err := f.Read(buf)
 		if c > 0 {
-			if first && bytes.IndexByte(buf[:min(c, binarySniffBytes)], 0) >= 0 {
+			// Sniff the first binarySniffBytes bytes in total, across reads:
+			// a short first read (pipe-like file) must not shrink the window.
+			if read < binarySniffBytes && bytes.IndexByte(buf[:min(c, binarySniffBytes-read)], 0) >= 0 {
 				return 0 // binary: no line count to speak of
 			}
-			first = false
 			n += bytes.Count(buf[:c], nlByte)
 			read += c
 			last = buf[c-1]

@@ -927,6 +927,45 @@ func TestMergeIntoRefusesOptionShapedTarget(t *testing.T) {
 	}
 }
 
+// `git worktree add` and `git switch -c` take the base as a bare positional
+// with no separator, so an option-shaped base must be refused rather than
+// read as a flag: a force flag otherwise silently checks out HEAD on a
+// fresh lane branch instead of the requested base.
+func TestAddWorktreeRefusesOptionShapedBase(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	for _, base := range []string{"--force", "--detach", "-f", ""} {
+		wt, err := r.AddWorktree(ctx, "lane", "opttag", base)
+		if wt != nil || err == nil {
+			t.Fatalf("AddWorktree base=%q = %v, %v; want refused", base, wt, err)
+		}
+		if !strings.Contains(err.Error(), "option-shaped") {
+			t.Fatalf("AddWorktree base=%q error = %v; want option-shaped refusal", base, err)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(r.Dir, filepath.FromSlash(worktreeRoot)))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("reading the worktree root: %v", err)
+	}
+	for _, e := range entries {
+		t.Fatalf("created %q for an option-shaped base", e.Name())
+	}
+	if out := gitOut(t, r.Dir, "branch", "--format=%(refname:short)"); strings.Contains(out, "opttag") {
+		t.Fatalf("created a branch for an option-shaped base: %s", out)
+	}
+	wt, err := r.AddWorktree(ctx, "lane", "opttag", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wt.Remove(ctx)
+	if err := wt.StartBranch(ctx, "review/opt", "--force"); err == nil {
+		t.Fatal("StartBranch with an option-shaped base must refuse")
+	}
+	if err := wt.StartBranch(ctx, "review/opt", "HEAD"); err != nil {
+		t.Fatalf("StartBranch with HEAD: %v", err)
+	}
+}
+
 // The reviewed tree picks gitDir, so a planted symlink at .git/info must not
 // redirect the exclude append outside the repository: the run would create a
 // file in a directory the operator never pointed gauntlet at.

@@ -60,6 +60,20 @@ func (r *Repo) run(ctx context.Context, timeout time.Duration, args ...string) (
 	return r.runIn(ctx, nil, timeout, args...)
 }
 
+// errOptionRefused names a commit-ish that would land in an option
+// position. Commands with no `--` separator (worktree add, switch -c)
+// read a leading dash as a flag: `--force` would silently check out HEAD
+// instead of the requested base, so the shape is refused before git runs.
+func errOptionRefused(ref string) error {
+	return fmt.Errorf("invalid ref %q: option-shaped refs are refused", ref)
+}
+
+// commitIshUsable reports whether ref may occupy a commit-ish position with
+// no `--` separator: non-empty and not option-shaped.
+func commitIshUsable(ref string) bool {
+	return ref != "" && !strings.HasPrefix(ref, "-")
+}
+
 // runIn executes one git command with the safe config applied. stdin, when
 // non-nil, is wired to the command's standard input (check-ignore reads its
 // path list that way); nil keeps git's stdin closed.
