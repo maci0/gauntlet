@@ -14,10 +14,11 @@ import (
 
 // enableOpenCodeDB turns reading of opencode's SQLite session store on or
 // off: the store is the only way to see what an opencode review spends, since
-// it prints no counters and keeps no JSONL. It reports false unless this
-// build also carries the `sqlite` tag, since the database driver is linked
+// it prints no counters and keeps no JSONL. The reader reports false unless
+// the build carries the `sqlite` tag, since the database driver is linked
 // in by that tag alone, and calling it with false leaves the file source
-// registered for the tool instead.
+// registered for the tool instead. This wrapper adds nothing: this file is
+// built whenever transcript reading is, with or without the driver.
 func enableOpenCodeDB(on bool) bool { return agentusage.EnableOpenCodeDB(on) }
 
 // registerTranscript teaches the reader where a defined agent keeps its
