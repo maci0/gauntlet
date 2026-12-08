@@ -1173,6 +1173,39 @@ func TestHistoryMatchesADirectoryThroughASymlink(t *testing.T) {
 	}
 }
 
+// A case-insensitive volume accepts different case spellings for one tree.
+func TestHistoryMatchesADirectoryAcrossCaseSpellings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+
+	real := filepath.Join(t.TempDir(), "Project")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alternate := filepath.Join(filepath.Dir(real), "project")
+	if _, err := os.Stat(alternate); err != nil {
+		t.Skip("filesystem is case-sensitive")
+	}
+
+	now := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	j, err := Open(NewRunID(now), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Write(map[string]any{"ev": "review_end", "dir": real, "review": "sec-review", "ins": 4, "del": 1})
+	if err := j.Close(Summary{Dirs: []string{real}}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := History(alternate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := got["sec-review"]; h.Runs != 1 || h.Changed != 1 {
+		t.Fatalf("sec-review through another case spelling = %+v, want the run journaled under %s", h, real)
+	}
+}
+
 // Journals are read whole, so History stops after a fixed number of matching
 // runs. The cap has to land on historyMatches: one more run is one more full
 // journal read, and the weighting it feeds is not an audit.

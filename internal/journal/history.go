@@ -249,8 +249,9 @@ func historyGate(line []byte) bool {
 // history says why the weighting is thin instead of applying it as if the run
 // had never landed.
 //
-// A directory is matched by its resolved path, not by its spelling. On macOS
-// /tmp is a symlink into /private/tmp, so the same tree is journaled under
+// A directory is matched by its resolved path and, when case differs, file
+// identity, not by its spelling. On macOS /tmp is a symlink into /private/tmp,
+// so the same tree is journaled under
 // whichever of the two the operator typed, and comparing the text would read a
 // tree with a full history as one with none.
 func History(dir string) (map[string]ReviewHistory, error) {
@@ -260,7 +261,7 @@ func History(dir string) (map[string]ReviewHistory, error) {
 	// The directory is asked about once per journal line, and resolving a
 	// spelling costs a syscall per path component, so both sides are resolved
 	// once here instead of per line.
-	same := &dirMatcher{want: dir, real: realPath(dir), seen: map[string]string{}}
+	same := &dirMatcher{want: dir, real: realPath(dir), seen: map[string]string{}, same: map[string]bool{}}
 	matched := 0
 	for _, run := range runs {
 		if !slices.ContainsFunc(run.Dirs, same.is) {
@@ -378,6 +379,7 @@ type dirMatcher struct {
 	want string
 	real string
 	seen map[string]string
+	same map[string]bool
 }
 
 // is reports whether s names the wanted directory.
@@ -402,7 +404,19 @@ func (m *dirMatcher) is(s string) bool {
 	if norm.NFC.String(resolved) == norm.NFC.String(m.real) {
 		return true
 	}
-	return resolved == m.real
+	// Case folding identifies candidates, not matches: equally folded paths
+	// can name different directories on a case-sensitive volume.
+	if !strings.EqualFold(norm.NFC.String(resolved), norm.NFC.String(m.real)) {
+		return false
+	}
+	if matched, ok := m.same[s]; ok {
+		return matched
+	}
+	a, aerr := os.Stat(resolved)
+	b, berr := os.Stat(m.real)
+	matched := aerr == nil && berr == nil && os.SameFile(a, b)
+	m.same[s] = matched
+	return matched
 }
 
 // realPath is filepath.Abs followed by symlink resolution, falling back to the
