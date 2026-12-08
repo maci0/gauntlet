@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -297,6 +298,14 @@ func run(argv []string) (code int) {
 			serr := f.Sync()
 			if err := f.Close(); serr == nil {
 				serr = err
+			}
+			// The synced bytes are half of a new file: its name lives in
+			// the directory until that is synced, so a power cut keeps the
+			// contents and loses the file the operator kept them for. The
+			// journal records the same entry on create; the log's close is
+			// the only place left that claimed durability without it.
+			if serr == nil {
+				serr = gauntlethome.SyncDir(filepath.Dir(opts.logFile))
 			}
 			if serr != nil {
 				fmt.Fprintf(os.Stderr, "Warning: closing log file %s: %v\n", opts.logFile, serr)

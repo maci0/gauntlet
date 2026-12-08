@@ -448,8 +448,12 @@ func Source() string {
 // other, and it replaces nothing but an empty directory. Two trees are not
 // merged, and a rename that fails (another filesystem, a parent that cannot be
 // created) is not retried as a copy: the old tree is left whole either way,
-// and Dir keeps answering with it until the new root exists. GAUNTLET_HOME set
-// means the operator chose the root, so nothing moves.
+// and Dir keeps answering with it until the new root exists, which
+// MkdirAllPrivateDurable records before the rename. GAUNTLET_HOME set means
+// the operator chose the root, so nothing moves. Both parents are synced
+// after the rename: without them a power cut loses the rename itself and the
+// tree reappears at the old root, which Dir no longer reads once the new root
+// exists.
 func Migrate() string {
 	if strings.TrimSpace(os.Getenv("GAUNTLET_HOME")) != "" {
 		return ""
@@ -462,12 +466,17 @@ func Migrate() string {
 	if fi, err := os.Lstat(from); err != nil || !fi.IsDir() {
 		return ""
 	}
-	if err = MkdirAllPrivate(filepath.Dir(to)); err == nil {
+	if err = MkdirAllPrivateDurable(filepath.Dir(to)); err == nil {
 		err = os.Rename(from, to)
 	}
 	if err == nil {
-		return fmt.Sprintf("the state tree moved from %s to %s, its XDG location; "+
-			"set GAUNTLET_HOME to keep it somewhere else", from, to)
+		err = errors.Join(SyncDir(filepath.Dir(to)), SyncDir(home))
+		if err == nil {
+			return fmt.Sprintf("the state tree moved from %s to %s, its XDG location; "+
+				"set GAUNTLET_HOME to keep it somewhere else", from, to)
+		}
+		return fmt.Sprintf("the state tree moved from %s to %s, its XDG location, but the move cannot be recorded: %v; "+
+			"set GAUNTLET_HOME to keep it somewhere else", from, to, err)
 	}
 	// Another process finished the same move between the check and the rename.
 	if _, statErr := os.Lstat(from); errors.Is(statErr, fs.ErrNotExist) {

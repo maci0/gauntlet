@@ -69,7 +69,7 @@ func shBlockInSection(t *testing.T, anchor, before, kind string) string {
 // the block whose first command resolves GAUNTLET_HOME.
 func backupRecipe(t *testing.T) string {
 	t.Helper()
-	return shBlockInSection(t, "state=${GAUNTLET_HOME",
+	return shBlockInSection(t, "archive=/path/on/other-storage/gauntlet-state.tgz",
 		"the backup section documents no state-tree archive recipe", "state-tree")
 }
 
@@ -504,5 +504,38 @@ func TestBackupRecipeGivesOverlappingJobsTheirOwnTemporary(t *testing.T) {
 	}
 	if left := partialsBeside(t, archive); len(left) != 0 {
 		t.Errorf("%v left beside the archive after both jobs finished", left)
+	}
+}
+
+// TestBackupRecipeFindsTheLegacyRoot pins the root resolution against
+// gauntlethome.Dir: a tree a failed migration left at $HOME/.gauntlet is the
+// root in use until the XDG root exists, so a recipe resolving only the XDG
+// path archives nothing while the history sits in the old tree. The recipe
+// runs with GAUNTLET_HOME unset, HOME at the scratch tree holding only the
+// legacy root, and the archive beside it.
+func TestBackupRecipeFindsTheLegacyRoot(t *testing.T) {
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	legacy := filepath.Join(home, ".gauntlet")
+	makeJournal(t, legacy, filepath.Join("runs", "2026-08-25", "20260825T131500Z-a91f.jsonl"))
+
+	archive := filepath.Join(dir, "gauntlet-state.tgz")
+	recipe := strings.ReplaceAll(backupRecipe(t),
+		"/path/on/other-storage/gauntlet-state.tgz", archive)
+	recipe = strings.ReplaceAll(recipe, "/path/to/empty-restore", filepath.Join(dir, "restored"))
+	recipe = strings.ReplaceAll(recipe, "/path/to/repo", home)
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", recipe)
+	cmd.Env = append(without(without(os.Environ(), "GAUNTLET_HOME="), "XDG_STATE_HOME="),
+		"HOME="+home)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the recipe failed on a legacy-only tree: %v\n%s", err, out)
+	}
+	listed, err := exec.Command("tar", "-tzf", archive).Output()
+	if err != nil {
+		t.Fatalf("the legacy tree archived nothing readable: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(listed), "20260825T131500Z-a91f.jsonl") {
+		t.Errorf("the archive does not hold the legacy journal:\n%s", listed)
 	}
 }

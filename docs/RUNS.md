@@ -678,6 +678,10 @@ partial=$bundle.$$.partial
 trap 'rm -f "$partial" "$partial.lock"' EXIT HUP INT TERM
 git -C /path/to/repo bundle create "$partial" --all
 git bundle verify "$partial" >/dev/null
+# The bundle's bytes are recorded before its name is, as the state-tree
+# archive below does: syncing only the directory after the rename records
+# the entry pointing at blocks a power cut may never have flushed.
+sync "$partial" || exit 1
 mv -f "$partial" "$bundle" || exit 1
 # The rename is a directory entry. Until the directory that holds the bundle
 # records it, a power cut loses the copy this job just verified, with the
@@ -703,16 +707,17 @@ nowhere. The mappings are fast-forward-only and safe to repeat.
 Use a new clone destination for each drill: cloning into a nonempty directory
 fails. The job builds into a temporary named after the bundle and this job's
 process id beside the destination, verifies that copy with
-`git bundle verify`, and renames it into place with the rename recorded by
-`sync -f`, so the destination holds the previous bundle or the new one and
-never half of one, and overlapping jobs write through separate names. A job
-cut by a full disk or a kill leaves the previous bundle intact rather than a
-truncated one in its place; a failed job exits non-zero with the previous
-bundle untouched, and a killed job leaves only its own temporary and lock
-beside the destination, never a lock on the destination itself, so no later
-job fails with a stale lock. `sync -f` makes the rename durable on systems
-that support that option; failure is reported rather than claiming a
-durable backup. Check this command on your backup host before scheduling it.
+`git bundle verify`, syncs its bytes, and renames it into place with the
+rename recorded by `sync -f`, so the destination holds the previous bundle or
+the new one and never half of one, and overlapping jobs write through
+separate names. A job cut by a full disk or a kill leaves the previous bundle
+intact rather than a truncated one in its place; a failed job exits non-zero
+with the previous bundle untouched, and a killed job leaves only its own
+temporary and lock beside the destination, never a lock on the destination
+itself, so no later job fails with a stale lock. `sync` and `sync -f` make
+the bytes and the rename durable on systems that support those options;
+failure is reported rather than claiming a durable backup. Check this command
+on your backup host before scheduling it.
 
 `cmd/gauntlet/bundlerecipe_test.go` executes this block, checks the restored
 local branches and their content, and repeats the backup to the same path.
@@ -746,7 +751,22 @@ what a restored tree needs; the checkpoint is only meaningful next to the
 machine it was written on.
 
 ```sh
-state=${GAUNTLET_HOME:-"${XDG_STATE_HOME:-$HOME/.local/state}/gauntlet"}
+# The root the CLI resolves, including a tree a failed migration left at
+# $HOME/.gauntlet: Dir reads that legacy root until the XDG root exists, so
+# resolving only the XDG path archives an empty tree while the history sits
+# in the old one. GAUNTLET_HOME is the operator's choice and is never
+# second-guessed, so the legacy fallback applies only when it is unset.
+# XDG_STATE_HOME counts only when absolute, as Dir ignores a relative one.
+state=${GAUNTLET_HOME:-}
+if [ -z "$state" ]; then
+  case ${XDG_STATE_HOME:-} in
+    /*) state=$XDG_STATE_HOME/gauntlet ;;
+    *) state=$HOME/.local/state/gauntlet ;;
+  esac
+  if [ ! -e "$state" ] && [ -d "$HOME/.gauntlet" ]; then
+    state=$HOME/.gauntlet
+  fi
+fi
 archive=/path/on/other-storage/gauntlet-state.tgz
 set --
 [ ! -d "$state/runs" ] || set -- "$@" runs

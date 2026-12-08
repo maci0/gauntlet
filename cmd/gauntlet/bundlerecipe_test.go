@@ -331,3 +331,56 @@ func TestBundleRecipeKeepsTheLastGoodBundle(t *testing.T) {
 		t.Errorf("the failed run left a lock on the bundle itself, so the next scheduled job fails until it is removed by hand")
 	}
 }
+
+// TestBundleRecipeRefusesAnUnrecordedBundle pins the bytes record before the
+// rename, the same record the state-tree archive carries. Syncing only the
+// directory after the move records a name pointing at blocks a power cut may
+// never have flushed, so the destination can hold a verified name over a
+// truncated bundle while the previous good copy is already replaced. The
+// sync stub fails its first call, which is the bytes record on the partial,
+// so the rename never happens and the previous bundle is untouched.
+func TestBundleRecipeRefusesAnUnrecordedBundle(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is required")
+	}
+	dir := t.TempDir()
+	repo, _ := gitRepo(t, "package main\n")
+	bundle := filepath.Join(dir, "repo.bundle")
+	good := []byte("previous good bundle\n")
+	if err := os.WriteFile(bundle, good, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cut := t.TempDir()
+	log := filepath.Join(dir, "sync.log")
+	if err := os.WriteFile(filepath.Join(cut, "sync"), []byte("#!/bin/sh\n"+
+		"# sync, standing in for the bundle records: it notes that it was\n"+
+		"# asked, then fails, which is bytes a reboot will not remember.\n"+
+		"printf '%s\n' \"$*\" >>'"+log+"'\n"+
+		"exit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "sh", "-c",
+		bundleRecipeFor(t, repo, bundle, filepath.Join(dir, "restored-sync")))
+	cmd.Env = append(without(os.Environ(), "PATH="),
+		"PATH="+cut+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("a job that could not record the bundle reported success:\n%s", out)
+	}
+	asked, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("the recipe never asked to record the bundle: %v", err)
+	}
+	if !strings.Contains(string(asked), bundle+".") || !strings.Contains(string(asked), ".partial") {
+		t.Errorf("the recipe recorded %q, want the temporary bundle's bytes before the rename", asked)
+	}
+	after, err := os.ReadFile(bundle)
+	if err != nil {
+		t.Fatalf("the failed record removed the bundle at the destination: %v", err)
+	}
+	if string(after) != string(good) {
+		t.Fatal("an unrecorded bundle replaced the previous good copy")
+	}
+	if left := partialsBesideBundle(t, bundle); len(left) != 0 {
+		t.Errorf("the failed record left %v beside the bundle", left)
+	}
+}
