@@ -354,8 +354,9 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 // compare is the common case and costs nothing. The rest exists for
 // case-insensitive volumes (the macOS default), where one directory has as many
 // spellings as it has cases and no string form of its path can tell. An
-// EqualFold mismatch needs no stat: two spellings of one path always fold
-// equal, so a name that does not is a different directory. NFC first, because
+// EqualFold mismatch needs no stat: two spellings of one path on a
+// case-insensitive volume always fold equal, so a name that does not is a
+// different directory. NFC first, because
 // a macOS volume hands out NFD spellings while the resolved path may be NFC:
 // EqualFold alone leaves decomposed and composed spellings of the same name
 // unequal, so the stat would never run and the prompt-dir exclusion would miss.

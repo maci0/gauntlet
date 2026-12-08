@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -121,7 +122,7 @@ func jsonRequested(argv []string) bool {
 		name, value, attached := strings.Cut(body, "=")
 		// -ojson is the short flag with its value glued on. The flag parser
 		// sees that form only after the attached value is split.
-		if !attached && dashes == 1 && len(name) > 1 {
+		if !attached && dashes == 1 && len(name) > 1 && name[0] < utf8.RuneSelf {
 			if f := fs.Lookup(name[:1]); f != nil && !isBoolFlag(f) {
 				name, value, attached = name[:1], name[1:], true
 			}

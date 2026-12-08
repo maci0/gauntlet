@@ -194,6 +194,17 @@ func TestReviewParsesAsTheNamedRun(t *testing.T) {
 	}
 }
 
+// A short flag whose first byte is half a multi-byte rune is unknown, not a
+// glued value: name[:1] would hand the flag set an invalid-UTF-8 name.
+func TestJSONRequestedNonASCIIFlag(t *testing.T) {
+	if jsonRequested([]string{"-éjson"}) {
+		t.Fatal("-éjson asked for JSON")
+	}
+	if !jsonRequested([]string{"-ojson"}) {
+		t.Fatal("-ojson did not ask for JSON")
+	}
+}
+
 func TestOutputSelectionAndEnvelopes(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 
