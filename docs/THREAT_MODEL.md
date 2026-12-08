@@ -190,25 +190,27 @@ boundary and deliberately not ranked among these rows.
   and uploads the assets `update` verifies (the write token is in the
   environment only for that upload), and `vulnscan.yml` runs
   govulncheck weekly and on every pull-request change and main push that
-  touches `go.mod`, `go.sum`, a Go source file, the Makefile, or this
-  workflow: reachability is a property of the code, so the source is an
-  input the manifests do not cover, and `make vuln` resolves the scanner
-  version and build tags from the Makefile
-  (`.github/workflows/vulnscan.yml:19-37`). Actions are commit-pinned,
+  touches `go.mod`, `go.sum`, a Go or assembly source file, an embedded
+  prompt or rule text, the Makefile, this workflow, or `ci.yml`:
+  reachability is a property of the code, so the source is an input the
+  manifests do not cover, the embedded texts are compiled in by
+  `go:embed`, and `ci.yml` carries the toolchain pin the scan runs under,
+  and `make vuln` resolves the scanner version and build tags from the
+  Makefile (`.github/workflows/vulnscan.yml:19-53`). Actions are commit-pinned,
   every runner image is named rather than `-latest` (`ubuntu-24.04` and
   `macos-15`, the release job on the former alone), and checkout disables
   persisted credentials.
   The scanner is version-pinned through `GOVULNCHECK_VERSION` in `Makefile:90`,
-  invoked by `make vuln` (`.github/workflows/vulnscan.yml:79`).
+  invoked by `make vuln` (`.github/workflows/vulnscan.yml:95`).
   The module cache those jobs restore is keyed on `go.sum`
   (`cache-dependency-path`, `.github/workflows/ci.yml:69-72`, the same pin in
   `.github/workflows/release.yml:64-66` and
-  `.github/workflows/vulnscan.yml:74-76`). The cache still carries only
+  `.github/workflows/vulnscan.yml:92`). The cache still carries only
   downloads a previous run verified against `go.sum`, and `-mod=readonly`
   still refuses a graph the manifests do not describe.
   Every job in every workflow clears `GITHUB_TOKEN` and `GH_TOKEN`
   (`.github/workflows/ci.yml:49-51` for the pull-request `test` job, and
-  `.github/workflows/vulnscan.yml:59-61` for the scanner). The release job
+  `.github/workflows/vulnscan.yml:76` for the scanner). The release job
   uses the same pattern and puts the write token back only in Publish.
   The CHANGELOG extraction sets `set -eu -o pipefail`
   (`.github/workflows/release.yml:77-79`), so a failed extraction fails the

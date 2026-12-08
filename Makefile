@@ -230,9 +230,23 @@ TEST_TIMEOUT ?= 60m
 # green over a run that never happened. So an unreadable status file is a
 # failure of its own, named as one, and it is `case` rather than a test because
 # the missing arithmetic is the whole defect.
+#
+# TESTFLAGS replaces its defaults rather than appending to them, and a caller
+# who sets it to -v alone therefore silently drops -race, -shuffle=on, and
+# the cached-result bypass: -count=1 is forced after it for the same reason
+# -timeout is, so a stored pass cannot answer for tests that never ran, and
+# -shuffle=on is forced after it so the order-shuffled promise of `make test`
+# holds however TESTFLAGS was written. The skip tally reads the run's own
+# verbose verdicts (`--- SKIP:`, subtests included), so a test that skips
+# itself on an absent tool is at least visible in the output of the gate that
+# passed over it; without -v that count stays zero and the line says so rather
+# than inventing one. A package that reports `[no tests to run]` while every
+# other package ran is refused even with no RUN: a build-tagged suite whose
+# only files left the build reads green over nothing, which is the same
+# silent pass as the RUN case below in the whole-tree run.
 define RUN_TESTS
 	@log="$(TMPDIR)/test.$$$$.log"; \
-	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -timeout=$(TEST_TIMEOUT) -run '$(RUN)' $(1) 2>&1; \
+	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -timeout=$(TEST_TIMEOUT) -run '$(RUN)' $(1) 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
 	case "$$rc" in \
@@ -242,10 +256,21 @@ define RUN_TESTS
 			rm -f "$$log" "$$log.status"; exit 1 ;; \
 	esac; \
 	if [ "$$rc" -ne 0 ]; then rm -f "$$log" "$$log.status"; exit "$$rc"; fi; \
-	if [ -n "$(RUN)" ] && ! awk '/^ok / && $$0 !~ /no tests to run/ { ran = 1 } END { exit !ran }' "$$log"; then \
-		echo "test: no test matches RUN='$(RUN)'; go test reports success when a -run pattern selects nothing" >&2; \
-		echo "test: list the candidates with: go test $(GOTAGS) -list '.*' $(1)" >&2; \
+	if grep -q 'no tests to run' "$$log"; then \
+		echo "test: a package selected no tests under this build, so it passed over nothing:" >&2; \
+		grep 'no tests to run' "$$log" >&2; \
+		if [ -n "$(RUN)" ]; then \
+			echo "test: no test matches RUN='$(RUN)'; go test reports success when a -run pattern selects nothing" >&2; \
+			echo "test: list the candidates with: go test $(GOTAGS) -list '.*' $(1)" >&2; \
+		else \
+			echo "test: list the tests this build selects with: go test $(GOTAGS) -list '.*' $(1)" >&2; \
+		fi; \
 		rm -f "$$log" "$$log.status"; exit 1; \
+	fi; \
+	skipped=$$(awk '/^--- SKIP:/ || /^    --- SKIP:/ { n++ } END { print n + 0 }' "$$log"); \
+	if [ "$$skipped" -ne 0 ]; then \
+		echo "test: $$skipped test(s) skipped in this run (--- SKIP:): a gate that passed over them is not evidence they pass" >&2; \
+		grep -E '^--- SKIP:|^    --- SKIP:' "$$log" >&2 || true; \
 	fi; \
 	rm -f "$$log" "$$log.status"
 endef
@@ -343,7 +368,12 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 cover: | toolchain-min test-tmpdir test-cgo
 cover: ## test coverage summary, gated by COVER_MIN
 	@mkdir -p "$(DIST)"
-	TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -timeout=$(TEST_TIMEOUT) -coverprofile="$(DIST)/coverage.out" ./...
+# -count=1 and -shuffle=on sit after TESTFLAGS for the same reason RUN_TESTS
+# forces them: a stored pass carries no coverage profile, and an unshuffled
+# suite is a different gate than the one that set COVER_MIN. The coverprofile
+# is named after TESTFLAGS so a caller-supplied one cannot redirect the file
+# the floor below reads.
+	TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -timeout=$(TEST_TIMEOUT) -coverprofile="$(DIST)/coverage.out" ./...
 	@total=$$($(GO) tool cover -func="$(DIST)/coverage.out" | awk '/^total:/ {print $$3}'); \
 		echo "total coverage: $$total (floor $(COVER_MIN)%)"; \
 		awk -v got="$${total%\%}" -v min="$(COVER_MIN)" 'BEGIN { \
