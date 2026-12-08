@@ -161,6 +161,18 @@ func TestDirDefaultsToTheXDGStateDirectory(t *testing.T) {
 	}
 }
 
+// Source must not blame a missing HOME when GAUNTLET_HOME caused the fallback.
+func TestSourceNamesUnusableGauntletHome(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", "$GAUNTLET_TEST_UNSET_VAR/state")
+	t.Setenv("GAUNTLET_TEST_UNSET_VAR", "")
+	if _, ok := Dir(); ok {
+		t.Fatal("Dir accepted an unusable GAUNTLET_HOME")
+	}
+	if got := Source(); got != "no usable root: GAUNTLET_HOME names nothing usable, so beside the working directory" {
+		t.Errorf("Source = %q", got)
+	}
+}
+
 // A pre-XDG tree still at $HOME/.gauntlet is Dir's answer until Migrate runs,
 // and doctor must not call it the XDG default: an operator sent to
 // ~/.local/state/gauntlet looks in an empty directory while the history sits
@@ -504,11 +516,11 @@ func TestWriteFileAtomicReplacesTheWholeFile(t *testing.T) {
 
 // The other half of the contract, and the half the callers depend on: writing
 // the same payload again leaves the tree in the state one write leaves. Every
-// caller of this is re-executed in the ordinary course of a run — the reload
+// caller of this is re-executed in the ordinary course of a run. The reload
 // handoff is written again by a successor that takes the swap to a second
-// safe point, the checkpoint is rewritten after every recorded result, the dsh
-// overlay is rewritten when a second run picks the same provider and model —
-// and a write that appended, accumulated a temp, or left a stale sibling would
+// safe point, the checkpoint is rewritten after every recorded result, and the dsh
+// overlay is rewritten when a second run picks the same provider and model.
+// A write that appended, accumulated a temp, or left a stale sibling would
 // grow the state tree with every repetition.
 //
 // Replacement is the separate property TestWriteFileAtomicReplacesTheWholeFile
@@ -798,7 +810,7 @@ func TestMkdirAllPrivateRefusesASymlinkedComponent(t *testing.T) {
 // journal inside runs/<shard>/ whose ancestors the filesystem has never been
 // told about is a journal a power cut loses even though every file in it was
 // synced. What can be asserted here is the chain it builds, the refusal it
-// keeps, and that a tree already on disk reports nothing made — the last is
+// keeps, and that a tree already on disk reports nothing made. The last is
 // what keeps a long-lived state root from paying a sync per existing
 // directory on every append.
 func TestMkdirAllPrivateDurableBuildsTheChainAndKeepsTheRefusal(t *testing.T) {

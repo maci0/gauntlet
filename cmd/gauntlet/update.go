@@ -129,8 +129,10 @@ func writeUpdateJSON(out io.Writer, current, latest string, changed bool, url, i
 
 // writeStatus writes one line of what the update found and returns the exit
 // code the command ends with: exitFail once a failed write has been reported,
-// exitOK otherwise. Every branch of cmdUpdate ends in such a line, and the
-// failure reads the same whichever branch it came from.
+// exitOK otherwise. Human-readable branches of cmdUpdate end in such a line
+// (the newer-release branch writes two), and a failed write reads the same
+// whichever branch it came from. JSON and error branches return through
+// writeUpdateJSON and failExit instead.
 func writeStatus(out io.Writer, format string, args ...any) int {
 	if _, err := fmt.Fprintf(out, format, args...); err != nil {
 		return failExit("failed", fmt.Sprintf("cannot write update status: %v", err))
