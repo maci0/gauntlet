@@ -19,6 +19,7 @@ import (
 
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/prompt"
+	"github.com/maci0/gauntlet/internal/runner"
 )
 
 type webTestEnvelope struct {
@@ -489,5 +490,71 @@ func TestWebWaitForRunEnd(t *testing.T) {
 	srv.mu.Unlock()
 	if !srv.waitForRunEnd(2 * time.Second) {
 		t.Fatal("run ending during the wait was not observed")
+	}
+}
+
+func TestWebRunControls(t *testing.T) {
+	base, token, _ := startWebTestServer(t, t.TempDir())
+
+	// Nothing running: every control refuses.
+	for _, action := range []string{"pause", "resume", "finish", "stop"} {
+		status, _, _ := webDo(t, http.MethodPost, base+"/api/v1/runs/current/"+action, token, []byte("{}"))
+		if status != http.StatusConflict {
+			t.Fatalf("%s with no run = %d, want 409", action, status)
+		}
+	}
+
+	gate := runner.NewPauseGate()
+	finished, stopped := false, false
+	webRun.mu.Lock()
+	webRun.running = true
+	webRun.gate = gate
+	webRun.finishFn = func() { finished = true }
+	webRun.cancelFn = func() { stopped = true }
+	webRun.mu.Unlock()
+	t.Cleanup(func() {
+		webRun.mu.Lock()
+		webRun.running = false
+		webRun.gate = nil
+		webRun.finishFn = nil
+		webRun.cancelFn = nil
+		webRun.paused = false
+		webRun.finishing = false
+		webRun.mu.Unlock()
+	})
+
+	status, _, _ := webDo(t, http.MethodGet, base+"/api/v1/runs/current", token, nil)
+	if status != http.StatusOK {
+		t.Fatalf("current = %d, want 200", status)
+	}
+
+	status, _, _ = webDo(t, http.MethodPost, base+"/api/v1/runs/current/pause", token, []byte("{}"))
+	if status != http.StatusOK || !gate.Paused() {
+		t.Fatalf("pause = %d paused=%v, want 200/true", status, gate.Paused())
+	}
+	status, _, _ = webDo(t, http.MethodPost, base+"/api/v1/runs/current/resume", token, []byte("{}"))
+	if status != http.StatusOK || gate.Paused() {
+		t.Fatalf("resume = %d paused=%v, want 200/false", status, gate.Paused())
+	}
+	status, _, _ = webDo(t, http.MethodPost, base+"/api/v1/runs/current/finish", token, []byte("{}"))
+	if status != http.StatusOK || !finished {
+		t.Fatalf("finish = %d called=%v, want 200/true", status, finished)
+	}
+	status, _, _ = webDo(t, http.MethodPost, base+"/api/v1/runs/current/stop", token, []byte("{}"))
+	if status != http.StatusOK || !stopped {
+		t.Fatalf("stop = %d called=%v, want 200/true", status, stopped)
+	}
+	// A POST without a JSON content type is refused by the CSRF fence
+	// before the handler runs (webDo sends JSON; this one does not).
+	req, _ := http.NewRequest(http.MethodPost, base+"/api/v1/runs/current/pause", strings.NewReader("{}"))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "text/plain")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("text/plain control POST = %d, want 415", resp.StatusCode)
 	}
 }

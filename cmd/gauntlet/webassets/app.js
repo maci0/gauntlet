@@ -28,6 +28,25 @@
   var reviewsLoadingEl = $("reviewsLoading");
   var reviewsAllOnEl = $("reviewsAllOn");
   var reviewsAllOffEl = $("reviewsAllOff");
+  var navLiveBtnEl = $("navLive");
+  var liveEmptyEl = $("liveEmpty");
+  var liveBodyEl = $("liveBody");
+  var liveStateEl = $("liveState");
+  var liveRunIdEl = $("liveRunId");
+  var liveElapsedEl = $("liveElapsed");
+  var liveArgvEl = $("liveArgv");
+  var livePauseBtnEl = $("livePauseBtn");
+  var liveFinishBtnEl = $("liveFinishBtn");
+  var liveStopBtnEl = $("liveStopBtn");
+  var liveBackBtnEl = $("liveBackBtn");
+  var liveStatusEl = $("liveStatus");
+  var liveAgentsBodyEl = $("liveAgentsBody");
+  var liveCountsEl = $("liveCounts");
+  var liveReviewListEl = $("liveReviewList");
+  var liveFeedEl = $("liveFeed");
+  var liveFeedAllBtnEl = $("liveFeedAllBtn");
+  var liveFeedErrBtnEl = $("liveFeedErrBtn");
+  var liveFeedPauseBtnEl = $("liveFeedPauseBtn");
   var reviewsEmptyEl = $("reviewsEmpty");
   var reviewCountEl = $("reviewCount");
 
@@ -1099,6 +1118,370 @@
       : "Suggested reviews are already on.";
   }
 
+  // Live run panel: an SSE mirror of the TUI dashboard's event state,
+  // plus pause/resume/finish/stop controls against the server's run.
+  var live = null;
+  var liveKindNames = ["Plain", "Tool", "Error", "Result", "Progress", "DiffAdd", "DiffDel", "DiffMeta", "Thinking"];
+
+  function newLiveState() {
+    return {
+      es: null, pollTimer: null, tickTimer: null, renderTimer: null,
+      argv: [], runId: "", running: false, finishing: false, paused: false,
+      lastCode: null, startedAt: 0,
+      lanes: {}, laneOrd: [], reviews: {}, reviewOrd: [], counts: {}, tokens: 0,
+      feed: [], feedPaused: false, feedFilter: "all", stopArmed: false
+    };
+  }
+
+  function ensureLive() {
+    if (!live) { live = newLiveState(); }
+    return live;
+  }
+
+  function fmtElapsed(ms) {
+    if (!ms || ms < 0) { ms = 0; }
+    var s = Math.floor(ms / 1000);
+    var h = Math.floor(s / 3600);
+    var m = Math.floor((s % 3600) / 60);
+    var sec = s % 60;
+    function p(n) { return (n < 10 ? "0" : "") + n; }
+    return h > 0 ? h + ":" + p(m) + ":" + p(sec) : p(m) + ":" + p(sec);
+  }
+
+  function liveLaneKey(ev) {
+    return (ev.agent || "") + "|" + (ev.dir || "");
+  }
+
+  function liveLane(ev) {
+    var k = liveLaneKey(ev);
+    if (!live.lanes[k]) {
+      live.lanes[k] = {
+        agent: ev.agent || "", dir: ev.dir || "", review: "", attempt: 0,
+        start: 0, done: 0, failed: 0, tokens: 0, liveTokens: 0,
+        rate: 0, lastTokens: 0, lastAt: 0
+      };
+      live.laneOrd.push(k);
+    }
+    return live.lanes[k];
+  }
+
+  function liveFailed(status) {
+    return !!status && status !== "ok" && status !== "skipped" && status !== "interrupted";
+  }
+
+  function liveMarkReview(name, status, agent) {
+    if (!name) { return; }
+    if (!live.reviews[name]) {
+      live.reviews[name] = { status: status, runs: 0, agent: agent || "" };
+      live.reviewOrd.push(name);
+    } else {
+      live.reviews[name].status = status;
+      if (agent) { live.reviews[name].agent = agent; }
+    }
+  }
+
+  function liveKindName(k) {
+    if (typeof k === "number") { return liveKindNames[k] || "Plain"; }
+    return k ? String(k) : "Plain";
+  }
+
+  function pushLiveFeed(line) {
+    live.feed.push(line);
+    if (live.feed.length > 300) { live.feed.splice(0, live.feed.length - 300); }
+    scheduleFeedRender();
+  }
+
+  var feedRenderTimer = null;
+  function scheduleFeedRender() {
+    if (!live || live.feedPaused || feedRenderTimer) { return; }
+    feedRenderTimer = setTimeout(function () {
+      feedRenderTimer = null;
+      renderLiveFeed();
+    }, 120);
+  }
+
+  function renderLiveFeed() {
+    if (!live || live.feedPaused) { return; }
+    liveFeedEl.textContent = "";
+    for (var i = 0; i < live.feed.length; i++) {
+      var line = live.feed[i];
+      if (live.feedFilter === "err" && line.kind !== "Error" && line.kind !== "Result") { continue; }
+      var li = document.createElement("li");
+      var text = "";
+      if (line.review) { text += line.review + " | "; }
+      if (line.kind === "Error") { text += "! "; }
+      text += line.text;
+      if (line.repeat > 1) { text += " (x" + line.repeat + ")"; }
+      li.textContent = text;
+      liveFeedEl.appendChild(li);
+    }
+    liveFeedEl.scrollTop = liveFeedEl.scrollHeight;
+  }
+
+  function scheduleLiveRender() {
+    if (!live || live.renderTimer) { return; }
+    live.renderTimer = setTimeout(function () {
+      live.renderTimer = null;
+      renderLiveAgents();
+      renderLiveReviews();
+      renderLive();
+    }, 150);
+  }
+
+  function applyLiveEvent(ev) {
+    if (!ev || !ev.ev) { return; }
+    var L = ensureLive();
+    if (ev.ev === "web_meta") {
+      if (ev.run_id) { L.runId = ev.run_id; }
+      if (typeof ev.paused === "boolean") { L.paused = ev.paused; }
+      if (typeof ev.running === "boolean") { L.running = ev.running; }
+      renderLive();
+      return;
+    }
+    if (ev.ev === "web_done") {
+      L.running = false;
+      L.finishing = false;
+      L.paused = false;
+      if (typeof ev.exit_code === "number") { L.lastCode = ev.exit_code; }
+      if (ev.run_id) { L.runId = ev.run_id; }
+      renderLive();
+      renderLiveAgents();
+      disconnectLive();
+      return;
+    }
+    if (!L.startedAt && ev.ts) {
+      var parsed = Date.parse(ev.ts);
+      if (!isNaN(parsed)) { L.startedAt = parsed; }
+    }
+    switch (ev.ev) {
+      case "run_start":
+        L.running = true;
+        if (ev.agents) {
+          for (var a = 0; a < ev.agents.length; a++) {
+            liveLane({ agent: String(ev.agents[a]), dir: ev.dir || "" });
+          }
+        }
+        break;
+      case "review_start": {
+        var ls = liveLane(ev);
+        ls.review = ev.review || "";
+        ls.attempt = ev.attempt || 1;
+        ls.start = Date.now();
+        ls.liveTokens = 0;
+        ls.rate = 0;
+        ls.lastTokens = 0;
+        ls.lastAt = 0;
+        liveMarkReview(ev.review, "running", ev.agent);
+        break;
+      }
+      case "usage": {
+        var lu = liveLane(ev);
+        lu.liveTokens = ev.tokens || 0;
+        var t = ev.ts ? Date.parse(ev.ts) : 0;
+        if (t && lu.lastAt && t - lu.lastAt >= 500) {
+          lu.rate = Math.round((lu.liveTokens - lu.lastTokens) / ((t - lu.lastAt) / 1000));
+        }
+        if (t) { lu.lastTokens = lu.liveTokens; lu.lastAt = t; }
+        break;
+      }
+      case "review_end": {
+        var lr = liveLane(ev);
+        lr.review = "";
+        lr.done++;
+        lr.tokens += ev.tokens || 0;
+        lr.liveTokens = 0;
+        lr.rate = 0;
+        if (liveFailed(ev.status)) { lr.failed++; }
+        var statusKey = ev.status || "";
+        L.counts[statusKey] = (L.counts[statusKey] || 0) + 1;
+        L.tokens += ev.tokens || 0;
+        liveMarkReview(ev.review, statusKey, ev.agent);
+        if (live.reviews[ev.review]) { live.reviews[ev.review].runs++; }
+        break;
+      }
+      case "merge":
+        if (ev.status === "conflict") {
+          pushLiveFeed({ text: (ev.review || "") + " (" + (ev.branch || "") + ") unmerged", kind: "Result", review: ev.review || "" });
+        }
+        break;
+      case "log":
+        pushLiveFeed({ text: ev.text || "", kind: "Result", review: "runner" });
+        break;
+      case "output":
+        pushLiveFeed({ text: ev.text || "", kind: liveKindName(ev.line_kind), review: ev.review || "", repeat: ev.repeat || 0 });
+        break;
+      default:
+        break;
+    }
+    scheduleLiveRender();
+  }
+
+  function laneDisplay(lane) {
+    var label = lane.agent || "agent";
+    var same = 0;
+    for (var i = 0; i < live.laneOrd.length; i++) {
+      if (live.lanes[live.laneOrd[i]].agent === lane.agent) { same++; }
+    }
+    if (same > 1 && lane.dir) {
+      var base = lane.dir.split("/").filter(Boolean).pop();
+      if (base) { label += " @" + base; }
+    }
+    return label;
+  }
+
+  function renderLiveAgents() {
+    if (!live) { return; }
+    liveAgentsBodyEl.textContent = "";
+    for (var i = 0; i < live.laneOrd.length; i++) {
+      var lane = live.lanes[live.laneOrd[i]];
+      var tr = document.createElement("tr");
+      var cells = [
+        laneDisplay(lane),
+        lane.review ? lane.review + (lane.attempt > 1 ? " ↻" + lane.attempt : "") : "—",
+        lane.review && lane.start ? fmtElapsed(Date.now() - lane.start) : "—",
+        String(lane.done),
+        String(lane.failed),
+        String(lane.tokens + lane.liveTokens),
+        lane.rate > 0 ? String(lane.rate) : "n/a"
+      ];
+      for (var c = 0; c < cells.length; c++) {
+        var td = document.createElement("td");
+        td.textContent = cells[c];
+        tr.appendChild(td);
+      }
+      liveAgentsBodyEl.appendChild(tr);
+    }
+  }
+
+  function renderLiveReviews() {
+    if (!live) { return; }
+    var order = ["ok", "fail", "timeout", "skipped", "conflict", "interrupted"];
+    var parts = [];
+    for (var i = 0; i < order.length; i++) {
+      if (live.counts[order[i]]) { parts.push(order[i] + " " + live.counts[order[i]]); }
+    }
+    for (var k in live.counts) {
+      if (order.indexOf(k) === -1 && live.counts[k]) { parts.push(k + " " + live.counts[k]); }
+    }
+    liveCountsEl.textContent = parts.length ? parts.join(" · ") + " · tokens " + live.tokens : "";
+    liveReviewListEl.textContent = "";
+    for (var r = 0; r < live.reviewOrd.length; r++) {
+      var rev = live.reviews[live.reviewOrd[r]];
+      if (rev.status === "running") { continue; }
+      var li = document.createElement("li");
+      li.textContent = live.reviewOrd[r] + " · " + (rev.status || "pending") + (rev.runs > 1 ? " ×" + rev.runs : "");
+      liveReviewListEl.appendChild(li);
+    }
+  }
+
+  function renderLiveElapsed() {
+    if (!live || !live.startedAt) {
+      liveElapsedEl.textContent = "";
+      return;
+    }
+    liveElapsedEl.textContent = fmtElapsed(Date.now() - live.startedAt);
+  }
+
+  function renderLive() {
+    var L = ensureLive();
+    var state = "NO RUN";
+    var ds = "";
+    if (L.running && L.paused) { state = "PAUSED"; ds = "paused"; }
+    else if (L.running && L.finishing) { state = "FINISHING"; ds = "paused"; }
+    else if (L.running) { state = "RUNNING"; ds = "running"; }
+    else if (L.lastCode !== null && L.startedAt) { state = "DONE (exit " + L.lastCode + ")"; ds = "done"; }
+    liveStateEl.textContent = state;
+    liveStateEl.setAttribute("data-state", ds);
+    liveRunIdEl.textContent = L.runId ? "run " + L.runId : "";
+    liveArgvEl.textContent = L.argv.length ? "gauntlet " + L.argv.join(" ") : "";
+    var hasRun = L.running || L.startedAt > 0;
+    liveEmptyEl.hidden = hasRun;
+    liveBodyEl.hidden = !hasRun;
+    livePauseBtnEl.disabled = !L.running;
+    livePauseBtnEl.textContent = L.paused ? "Resume" : "Pause";
+    liveFinishBtnEl.disabled = !L.running || L.finishing;
+    liveStopBtnEl.disabled = !L.running;
+    if (!L.stopArmed) { liveStopBtnEl.textContent = "Stop"; }
+    liveBackBtnEl.hidden = L.running;
+    navLiveBtnEl.textContent = L.running ? "Live ●" : "Live";
+    renderLiveElapsed();
+  }
+
+  function connectLive() {
+    var L = ensureLive();
+    if (L.es) { return; }
+    L.es = new EventSource("/api/v1/runs/current/events");
+    L.es.onmessage = function (msg) {
+      try { applyLiveEvent(JSON.parse(msg.data)); } catch (e) { /* ignore malformed frames */ }
+    };
+    if (!L.pollTimer) { L.pollTimer = setInterval(syncLiveState, 2000); }
+    if (!L.tickTimer) {
+      L.tickTimer = setInterval(function () {
+        if (!live) { return; }
+        renderLiveElapsed();
+        if (live.running) { renderLiveAgents(); }
+      }, 1000);
+    }
+  }
+
+  function disconnectLive() {
+    if (!live) { return; }
+    if (live.es) { live.es.close(); live.es = null; }
+    if (live.pollTimer) { clearInterval(live.pollTimer); live.pollTimer = null; }
+    if (live.tickTimer) { clearInterval(live.tickTimer); live.tickTimer = null; }
+  }
+
+  function applyLiveMeta(d) {
+    var L = ensureLive();
+    if (!d) { return; }
+    if (typeof d.running === "boolean") { L.running = d.running; }
+    if (typeof d.finishing === "boolean") { L.finishing = d.finishing; }
+    if (typeof d.paused === "boolean") { L.paused = d.paused; }
+    if (d.runId) { L.runId = d.runId; }
+    if (d.argv && d.argv.length) { L.argv = d.argv; }
+    if (d.lastCode !== null && d.lastCode !== undefined) { L.lastCode = d.lastCode; }
+    renderLive();
+  }
+
+  function syncLiveState() {
+    return apiGet("/api/v1/runs/current").then(function (d) {
+      if (!d) { return; }
+      var L = ensureLive();
+      applyLiveMeta(d);
+      if (d.running) {
+        if (!L.startedAt) { L.startedAt = Date.now(); }
+        connectLive();
+      }
+    }, function () { /* next poll retries */ });
+  }
+
+  function resetLiveForLaunch(argv) {
+    live = newLiveState();
+    live.argv = (argv || []).slice();
+    live.running = true;
+    live.startedAt = Date.now();
+    renderLive();
+    connectLive();
+  }
+
+  function liveControl(action) {
+    return apiPost("/api/v1/runs/current/" + action, {}).then(function (d) {
+      applyLiveMeta(d);
+      renderLiveAgents();
+      renderLiveReviews();
+    }, function (err) {
+      liveStatusEl.textContent = err && err.message ? err.message : "Control failed.";
+    });
+  }
+
+  function setLiveFeedFilter(f) {
+    if (!live) { return; }
+    live.feedFilter = f;
+    liveFeedAllBtnEl.setAttribute("aria-pressed", f === "all" ? "true" : "false");
+    liveFeedErrBtnEl.setAttribute("aria-pressed", f === "err" ? "true" : "false");
+    renderLiveFeed();
+  }
+
   function launchRun() {
     if (effectiveBlockedText() || launchBusy) { return; }
     launchBusy = true;
@@ -1106,6 +1489,8 @@
     footerStatusEl.textContent = "Launching...";
     apiPost("/api/v1/runs", { state: collectState() }).then(function (data) {
       var argv = (data && data.argv) || [];
+      resetLiveForLaunch(argv);
+      switchSection("live");
       showResult("Run accepted", argv.length ? "gauntlet " + argv.join(" ") : "Accepted.");
       footerStatusEl.textContent = "Run accepted.";
     }, function (err) {
@@ -1204,6 +1589,40 @@
     scheduleArgvPreview();
   });
 
+  livePauseBtnEl.addEventListener("click", function () {
+    if (!live || !live.running) { return; }
+    liveControl(live.paused ? "resume" : "pause");
+  });
+  liveFinishBtnEl.addEventListener("click", function () {
+    if (!live || !live.running) { return; }
+    liveStatusEl.textContent = "Finishing after current reviews…";
+    liveControl("finish");
+  });
+  liveStopBtnEl.addEventListener("click", function () {
+    if (!live || !live.running) { return; }
+    if (!live.stopArmed) {
+      live.stopArmed = true;
+      liveStopBtnEl.textContent = "Confirm stop";
+      setTimeout(function () {
+        if (live) { live.stopArmed = false; renderLive(); }
+      }, 3000);
+      return;
+    }
+    live.stopArmed = false;
+    liveStatusEl.textContent = "Stopping…";
+    renderLive();
+    liveControl("stop");
+  });
+  liveBackBtnEl.addEventListener("click", function () { switchSection("reviews"); });
+  liveFeedAllBtnEl.addEventListener("click", function () { setLiveFeedFilter("all"); });
+  liveFeedErrBtnEl.addEventListener("click", function () { setLiveFeedFilter("err"); });
+  liveFeedPauseBtnEl.addEventListener("click", function () {
+    if (!live) { return; }
+    live.feedPaused = !live.feedPaused;
+    liveFeedPauseBtnEl.textContent = live.feedPaused ? "Resume feed" : "Pause feed";
+    if (!live.feedPaused) { renderLiveFeed(); }
+  });
+
   launchBtnEl.addEventListener("click", launchRun);
   dryRunBtnEl.addEventListener("click", dryRun);
   resultCloseEl.addEventListener("click", function () {
@@ -1216,5 +1635,7 @@
   (async function init() {
     await loadMeta();
     await loadConfig();
+    await syncLiveState();
+    if (live && live.running) { switchSection("live"); }
   })();
 })();

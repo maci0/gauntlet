@@ -153,7 +153,7 @@ var openBrowserFunc = openBrowser
 // and dsh web both open), suppressed by --no-open or by --json, whose
 // ready line is for machine consumers that must not spawn a browser.
 func webShouldOpenBrowser(o *options) bool {
-	return !o.webNoOpen && !o.wantsJSON()
+	return !o.webNoOpen && !o.json && !o.wantsJSON()
 }
 
 func maybeOpenBrowser(out io.Writer, o *options, url string) {
@@ -202,6 +202,12 @@ func (s *webServer) routes() http.Handler {
 	mux.HandleFunc("/api/v1/runs/argv", s.api(s.handleWebArgv))
 	mux.HandleFunc("/api/v1/runs/dry-run", s.api(s.handleWebDryRun))
 	mux.HandleFunc("/api/v1/runs", s.api(s.handleWebLaunch))
+	mux.HandleFunc("/api/v1/runs/current", s.api(s.handleWebCurrent))
+	mux.HandleFunc("/api/v1/runs/current/events", s.api(s.handleWebCurrentEvents))
+	mux.HandleFunc("/api/v1/runs/current/pause", s.api(s.handleWebRunControl("pause")))
+	mux.HandleFunc("/api/v1/runs/current/resume", s.api(s.handleWebRunControl("resume")))
+	mux.HandleFunc("/api/v1/runs/current/finish", s.api(s.handleWebRunControl("finish")))
+	mux.HandleFunc("/api/v1/runs/current/stop", s.api(s.handleWebRunControl("stop")))
 	mux.HandleFunc("/", s.handleWebRoot)
 	return mux
 }

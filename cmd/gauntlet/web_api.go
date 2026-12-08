@@ -19,6 +19,7 @@ import (
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/report"
+	"github.com/maci0/gauntlet/internal/runner"
 )
 
 // Phase 1 API (docs/WEB.md): configure, preview, argv, dry-run, launch.
@@ -419,6 +420,21 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 		writeWebError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	gate := runner.NewPauseGate()
+	webTapSink = s.onRunEvent
+	webTapGate = gate
+	webRun.mu.Lock()
+	webRun.running = true
+	webRun.finishing = false
+	webRun.paused = false
+	webRun.argv = append([]string(nil), argv...)
+	webRun.runID = ""
+	webRun.lastCode = nil
+	webRun.gate = gate
+	webRun.finishFn = nil
+	webRun.cancelFn = nil
+	webRun.startedAt = time.Now()
+	webRun.mu.Unlock()
 	s.running = true
 	s.mu.Unlock()
 
@@ -427,7 +443,20 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.lastCode = code
 		s.running = false
+		webTapSink = nil
+		webTapGate = nil
 		s.mu.Unlock()
+		webRun.mu.Lock()
+		webRun.running = false
+		webRun.finishing = false
+		webRun.paused = false
+		webRun.lastCode = &code
+		webRun.finishFn = nil
+		webRun.cancelFn = nil
+		runID := webRun.runID
+		webRun.mu.Unlock()
+		webRun.broadcast([]byte(fmt.Sprintf(`{"ev":"web_done","exit_code":%d,"run_id":%q}`, code, runID)))
+		webRun.broadcast(webRun.metaEvent())
 		if s.out != nil {
 			fmt.Fprintf(s.out, "gauntlet web: run finished (exit %d)\n", code)
 		}

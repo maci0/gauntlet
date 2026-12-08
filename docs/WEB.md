@@ -1,7 +1,9 @@
 # Web UI: `gauntlet web`
 
-Status: planned (2026-12-08). Decisions locked: subcommand entry, Option B
-(launcher + live run), History in v1, loopback only in v1.
+Status: Phases 1–2 implemented on the `web-ui` branch (configure, launch,
+live run with pause/resume/finish/stop); History is Phase 3. Decisions
+locked: subcommand entry, Option B (launcher + live run), loopback only
+in v1.
 
 The web UI is the browser surface for the two terminal surfaces that already
 exist: `--pick` (configure) and `--tui` (watch). It adds no new run semantics:

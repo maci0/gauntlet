@@ -1,0 +1,217 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/runner"
+)
+
+// Phase 2 live run surface (docs/WEB.md): the launching process's run
+// publishes its bus events to the web server through webTapSink (set by
+// the launch handler, captured by run() at bus creation), which fans
+// them out to SSE subscribers. Control endpoints drive the same
+// mechanisms the TUI keys use: finish = the dashboard's graceful
+// request, stop = the run context cancel, pause/resume = the runner's
+// PauseGate. Single-flight launch means at most one run feeds this state.
+
+var (
+	webTapSink func(runner.Event)
+	webTapGate *runner.PauseGate
+)
+
+// setWebRunControls records the live run's finish/cancel/run id in the
+// locked run state, called by run() at bus creation (run() holds the id
+// directly, so no journal correlation is needed). Cleared by the launch
+// goroutine when the run returns.
+func setWebRunControls(finish func(), cancel context.CancelFunc, runID string) {
+	webRun.mu.Lock()
+	webRun.finishFn = finish
+	webRun.cancelFn = cancel
+	webRun.runID = runID
+	webRun.mu.Unlock()
+	webRun.broadcast(webRun.metaEvent())
+}
+
+type webRunState struct {
+	mu        sync.Mutex
+	running   bool
+	finishing bool
+	paused    bool
+	argv      []string
+	runID     string
+	lastCode  *int
+	startedAt time.Time
+	gate      *runner.PauseGate
+	finishFn  func()
+	cancelFn  context.CancelFunc
+	subs      map[chan []byte]struct{}
+}
+
+func newWebRunState() *webRunState {
+	return &webRunState{subs: map[chan []byte]struct{}{}}
+}
+
+// webRun is the one live run this server process can have (single-flight
+// launch); its mutex guards every field.
+var webRun = newWebRunState()
+
+func (s *webRunState) snapshot() map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var lastCode any
+	if s.lastCode != nil {
+		lastCode = *s.lastCode
+	}
+	return map[string]any{
+		"running":   s.running,
+		"finishing": s.finishing,
+		"paused":    s.paused,
+		"argv":      s.argv,
+		"runId":     s.runID,
+		"lastCode":  lastCode,
+	}
+}
+
+func (s *webRunState) broadcast(b []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ch := range s.subs {
+		select {
+		case ch <- b:
+		default:
+			// Slow client: drop rather than stall the run's consumer.
+			// The journal remains the ground truth; the UI re-syncs
+			// state from /runs/current on its poll.
+		}
+	}
+}
+
+func (s *webRunState) metaEvent() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, _ := json.Marshal(map[string]any{
+		"ev":      "web_meta",
+		"run_id":  s.runID,
+		"paused":  s.paused,
+		"running": s.running,
+	})
+	return b
+}
+
+// onRunEvent is the webTapSink run() captured: fan the event out to SSE
+// subscribers. The run id arrives via setWebRunControls at bus creation.
+func (s *webServer) onRunEvent(ev runner.Event) {
+	if b, err := json.Marshal(ev); err == nil {
+		webRun.broadcast(b)
+	}
+}
+
+func (s *webServer) handleWebCurrent(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	writeWebJSON(w, http.StatusOK, webRun.snapshot())
+}
+
+func (s *webServer) handleWebCurrentEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeWebError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	ch := make(chan []byte, 4096)
+	webRun.mu.Lock()
+	webRun.subs[ch] = struct{}{}
+	webRun.mu.Unlock()
+	defer func() {
+		webRun.mu.Lock()
+		delete(webRun.subs, ch)
+		webRun.mu.Unlock()
+	}()
+
+	fmt.Fprintf(w, "data: %s\n\n", webRun.metaEvent())
+	flusher.Flush()
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case b := <-ch:
+			fmt.Fprintf(w, "data: %s\n\n", b)
+			flusher.Flush()
+		case <-ticker.C:
+			fmt.Fprint(w, ": heartbeat\n\n")
+			flusher.Flush()
+		}
+	}
+}
+
+func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		webRun.mu.Lock()
+		running := webRun.running
+		gate := webRun.gate
+		finishFn := webRun.finishFn
+		cancelFn := webRun.cancelFn
+		webRun.mu.Unlock()
+		if !running {
+			writeWebError(w, http.StatusConflict, "no run in progress")
+			return
+		}
+		switch action {
+		case "pause":
+			if gate != nil {
+				gate.Pause()
+			}
+			webRun.mu.Lock()
+			webRun.paused = true
+			webRun.mu.Unlock()
+		case "resume":
+			if gate != nil {
+				gate.Resume()
+			}
+			webRun.mu.Lock()
+			webRun.paused = false
+			webRun.mu.Unlock()
+		case "finish":
+			if finishFn == nil {
+				writeWebError(w, http.StatusConflict, "no run in progress")
+				return
+			}
+			finishFn()
+			webRun.mu.Lock()
+			webRun.finishing = true
+			webRun.mu.Unlock()
+		case "stop":
+			if cancelFn == nil {
+				writeWebError(w, http.StatusConflict, "no run in progress")
+				return
+			}
+			cancelFn()
+		}
+		webRun.broadcast(webRun.metaEvent())
+		writeWebJSON(w, http.StatusOK, webRun.snapshot())
+	}
+}

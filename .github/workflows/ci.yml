@@ -173,6 +173,7 @@ jobs:
           shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode
           echo "node $(node --version) (pin ${NODE_VERSION})"
           node --check examples/zcode/macos/zcode-keyring.cjs
+          node --check cmd/gauntlet/webassets/app.js
 
   dist:
     runs-on: ubuntu-24.04

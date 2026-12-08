@@ -35,6 +35,7 @@
   <nav class="section-nav" aria-label="Configure sections">
     <button type="button" data-section="reviews" aria-pressed="true">Reviews</button>
     <button type="button" data-section="suggest" aria-pressed="false">Suggest</button>
+    <button type="button" data-section="live" aria-pressed="false" id="navLive">Live</button>
     <button type="button" data-section="agents" aria-pressed="false">Agents</button>
     <button type="button" data-section="run" aria-pressed="false">Run</button>
     <button type="button" data-section="safety" aria-pressed="false">Safety</button>
@@ -135,6 +136,41 @@
           </div>
         </div>
         <p id="suggestStatus" class="hint" role="status"></p>
+      </div>
+    </section>
+
+    <section id="panel-live" data-panel="live" aria-labelledby="liveHeading" hidden>
+      <h2 id="liveHeading" tabindex="-1">Live run</h2>
+      <p id="liveEmpty" class="empty">No run in progress. Configure a run and choose Launch — its live dashboard appears here.</p>
+      <div id="liveBody" hidden>
+        <div class="live-head">
+          <span id="liveState" class="live-state" data-state="">NO RUN</span>
+          <span id="liveRunId" class="hint"></span>
+          <span id="liveElapsed" class="hint"></span>
+        </div>
+        <p id="liveArgv" class="live-argv"></p>
+        <div class="button-row live-controls">
+          <button id="livePauseBtn" type="button">Pause</button>
+          <button id="liveFinishBtn" type="button">Finish gracefully</button>
+          <button id="liveStopBtn" type="button">Stop</button>
+          <button id="liveBackBtn" type="button" hidden>Back to Configure</button>
+          <span id="liveStatus" class="hint" role="status"></span>
+        </div>
+        <h3 class="subhead">Agents</h3>
+        <table class="live-table">
+          <thead><tr><th>Agent</th><th>Review</th><th>Elapsed</th><th>Done</th><th>Fail</th><th>Tokens</th><th>Tok/s</th></tr></thead>
+          <tbody id="liveAgentsBody"></tbody>
+        </table>
+        <h3 class="subhead">Reviews</h3>
+        <p id="liveCounts" class="hint"></p>
+        <ul id="liveReviewList" class="live-review-list"></ul>
+        <h3 class="subhead">Feed</h3>
+        <div class="button-row">
+          <button id="liveFeedAllBtn" type="button" aria-pressed="true">All</button>
+          <button id="liveFeedErrBtn" type="button" aria-pressed="false">Results + errors</button>
+          <button id="liveFeedPauseBtn" type="button">Pause feed</button>
+        </div>
+        <ol id="liveFeed" class="live-feed"></ol>
       </div>
     </section>
 

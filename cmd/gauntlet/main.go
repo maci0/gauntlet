@@ -648,6 +648,19 @@ func run(argv []string) (code int) {
 	lockEvents := bus.Subscribe(1024)
 
 	var consumers sync.WaitGroup
+	// The web server's live tap: when a launch set webTapSink, forward a
+	// subscription to it and record this run's finish/cancel controls for
+	// the web endpoints. The CLI path leaves all three unset.
+	if webTapSink != nil {
+		tapEvents := bus.Subscribe(8192)
+		sink := webTapSink
+		consumers.Go(func() {
+			for ev := range tapEvents {
+				sink(ev)
+			}
+		})
+		setWebRunControls(func() { graceful.request(nil) }, stop, runID)
+	}
 	consumers.Go(func() { noteLocks(runs, runID, lockEvents) })
 	consumers.Go(func() {
 		for ev := range journalEvents {
@@ -804,6 +817,7 @@ func run(argv []string) (code int) {
 			// not suppress them; only --quiet does.
 			Yolo: opts.yolo, Paths: opts.paths, AppendInstruction: opts.appendInstruction, Raw: opts.raw, Quiet: opts.quiet, Stream: opts.stream,
 			ContinueSessions: opts.continueSessions,
+			Gate:             webTapGate,
 			RunID:            runID, Version: version, OwnArtifacts: ownArtifacts,
 			Generation: prior.Reloads, OnProgress: onProgress,
 		}
