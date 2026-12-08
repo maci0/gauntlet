@@ -68,10 +68,16 @@ func webDo(t *testing.T, method, url, token string, body []byte) (int, webTestEn
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var env webTestEnvelope
-	_ = json.Unmarshal(raw, &env)
-	if env.Msg == "" && len(raw) > 0 {
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
+		if err := json.Unmarshal(raw, &env); err != nil {
+			t.Fatalf("invalid JSON response: %v\n%s", err, raw)
+		}
+	} else if len(raw) > 0 {
 		env.Msg = string(raw)
 	}
 	return resp.StatusCode, env, resp.Header
