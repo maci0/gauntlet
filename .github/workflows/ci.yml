@@ -109,13 +109,13 @@ jobs:
           # depend on the commit, not on what uv released this week.
           version: "0.12.6"
           # The interpreter is pinned too: .python-version declares 3.11 and
-          # mypy checks against 3.11, but without this uvx discovery falls to
+          # ty checks against 3.11, but without this uvx discovery falls to
           # the runner image's system Python or to a managed download uv
           # resolves at run time, so a runner rollout could turn a green tree
           # red with no code change. Keep in step with .python-version.
           python-version: "3.11"
           enable-cache: true
-      # ruff, mypy, rich, and yamllint are pinned for the same reason every
+      # ruff, ty, rich, and yamllint are pinned for the same reason every
       # other toolchain in the repository is: a new upstream release must not
       # turn a green tree red with no code change, and the two ruff steps must
       # never resolve different versions within one run. The rich pin must
@@ -127,8 +127,8 @@ jobs:
       # .yamllint for the workflow step.
       - run: uvx ruff@0.16.4 check scripts
       - run: uvx ruff@0.16.4 format --check scripts
-      # rich has type information, so mypy needs it installed to see it.
-      - run: uvx --with rich==15.0.0 mypy@2.3.1 --strict scripts
+      # rich has type information, so ty needs it installed to see it.
+      - run: uvx --with rich==15.0.0 ty@1.3.0 check scripts
       # A malformed workflow is a syntax error nothing else in this repository
       # can see: the Go build never reads it, and the job it breaks is the one
       # already running. .github rather than .github/workflows, so

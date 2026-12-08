@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.58.0
+
 ### Added
 
 - `--split REVIEW=N` runs each pass of a review as N copies at once, each

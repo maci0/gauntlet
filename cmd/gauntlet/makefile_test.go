@@ -549,7 +549,7 @@ func TestMakefileCheckScriptsPreflight(t *testing.T) {
 		"gofmt not found",
 		"uvx ruff@$(RUFF_VERSION) check scripts",
 		"uvx ruff@$(RUFF_VERSION) format --check scripts",
-		"uvx --with rich==$(RICH_VERSION) mypy@$(MYPY_VERSION) --strict scripts",
+		"uvx --with rich==$(RICH_VERSION) ty@$(TY_VERSION) check scripts",
 		"uvx yamllint@$(YAMLLINT_VERSION) --strict .github",
 		"node --check examples/zcode/macos/zcode-keyring.cjs",
 	} {

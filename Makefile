@@ -77,7 +77,7 @@ GO_VERSION ?= 1.27.4
 
 # Scripts job pins, matching .github/workflows/ci.yml (TestScriptsToolPinsMatchCI).
 RUFF_VERSION ?= 0.16.4
-MYPY_VERSION ?= 2.3.1
+TY_VERSION ?= 1.3.0
 RICH_VERSION ?= 15.0.0
 YAMLLINT_VERSION ?= 1.38.0
 UV_VERSION ?= 0.12.6
@@ -677,12 +677,12 @@ verify: check check-scripts ## the pull request's static checks and all three ta
 # 0.0.0, so the drift note below compared that against UV_VERSION and fired
 # on every run, on every machine, whatever uv was installed.
 .PHONY: check-scripts
-check-scripts: check-workflow-shell ## ruff, mypy --strict, and yamllint --strict, plus shellcheck and node --check (CI parity)
+check-scripts: check-workflow-shell ## ruff, ty check, and yamllint --strict, plus shellcheck and node --check (CI parity)
 	@command -v uvx >/dev/null 2>&1 || { \
 		echo "check-scripts: uvx not found on PATH (install uv $(UV_VERSION): https://docs.astral.sh/uv/getting-started/installation/)" >&2; \
 		echo "CI runs: uvx ruff@$(RUFF_VERSION) check scripts" >&2; \
 		echo "         uvx ruff@$(RUFF_VERSION) format --check scripts" >&2; \
-		echo "         uvx --with rich==$(RICH_VERSION) mypy@$(MYPY_VERSION) --strict scripts" >&2; \
+		echo "         uvx --with rich==$(RICH_VERSION) ty@$(TY_VERSION) check scripts" >&2; \
 		echo "         uvx yamllint@$(YAMLLINT_VERSION) --strict .github" >&2; \
 		echo "         shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode" >&2; \
 		echo "         node --check examples/zcode/macos/zcode-keyring.cjs" >&2; \
@@ -710,7 +710,7 @@ check-scripts: check-workflow-shell ## ruff, mypy --strict, and yamllint --stric
 		fi
 	uvx ruff@$(RUFF_VERSION) check scripts
 	uvx ruff@$(RUFF_VERSION) format --check scripts
-	uvx --with rich==$(RICH_VERSION) mypy@$(MYPY_VERSION) --strict scripts
+	uvx --with rich==$(RICH_VERSION) ty@$(TY_VERSION) check scripts
 	uvx yamllint@$(YAMLLINT_VERSION) --strict .github
 	shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode
 	node --check examples/zcode/macos/zcode-keyring.cjs

@@ -14,7 +14,7 @@ import (
 
 // agents.example.json is the template an operator copies into agents.json
 // under the state root. No code path reads it and no analyzer judges it: the
-// Go tree is vetted, scripts/ is ruffed and mypy-checked, the workflows are
+// Go tree is vetted, scripts/ is ruffed and ty-checked, the workflows are
 // yamllinted, and this file, the one hand-maintained data file in the
 // repository, had nothing. So every key in it is checked by whoever copies it,
 // and a field the parser stopped accepting, a pinned list without its

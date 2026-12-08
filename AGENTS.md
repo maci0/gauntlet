@@ -68,7 +68,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the release workflow.
   coverage, release artifacts, smoke checks, and reproducibility.
 - `make verify` runs `make check`, `make check-scripts`, and tests under all
   three tag sets. It excludes coverage and the release checks.
-- `make check-scripts` runs version-pinned ruff, mypy `--strict` (with rich's
+- `make check-scripts` runs version-pinned ruff, `ty check` (with rich's
   type information), and yamllint `--strict` through uvx, plus shellcheck and
   `node --check` from PATH. Rules live in `pyproject.toml` and `.yamllint`.
   Shellcheck and node version drift warn rather than fail.
@@ -179,4 +179,4 @@ hand.
 
 ## Python type checking
 
-Use `ty` for local Python type checking. Run `uvx ty check` on the relevant paths from the project root, or `uv run ty check` if the project already pins `ty`. Run existing mypy-based commands only when reproducing a required CI or hook check that still uses mypy.
+Use `ty` for local Python type checking. Run `uvx ty check` on the relevant paths from the project root, or `uv run ty check` if the project already pins `ty`.
