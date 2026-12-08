@@ -172,17 +172,25 @@ help: ## show available targets
 # instead of building. Nothing at runtime reads those fields; the version
 # string comes from main.version, and sbom.json is the inventory.
 #
-# -buildmode=pie: the default mode is a non-PIE executable (ET_EXEC) with no
-# GNU_RELRO segment, so address randomization and full RELRO depend on the
-# loader rather than the link. A PIE link loads at a random base, maps its
-# relocations read-only after resolving (full RELRO), and keeps the
-# non-executable stack; the dynamic loader it needs is the one every host
-# executing the binary already has, and `ldd` still reports no library the
-# program calls. `dist` reads the mode back out of every asset (see there).
+# Build mode is per-platform, because the two kinds carry opposite limits.
+# On Linux a PIE link (`-buildmode=pie`) gains ASLR and GNU_RELRO only by
+# naming a dynamic loader in PT_INTERP (`/lib64/ld-linux-x86-64.so.2` on
+# amd64): a `CGO_ENABLED=0` Go PIE calls no library through it (`ldd` says
+# "statically linked"), yet the kernel refuses to exec it on a musl system
+# (Alpine) whose loader is `/lib/ld-musl-*.so.1` — so the shipped Linux
+# binary links `-buildmode=exe`, fully static, and runs on glibc and musl
+# alike. Its GNU_STACK segment is RW (never executable) either way; the
+# PIE's full RELRO and random base are the price, and neither is claimed
+# for Linux. On Darwin the default `exe` link already records PIE (the
+# Mach-O `MH_PIE` flag), so `-buildmode=pie` only makes that recorded mode
+# explicit and checkable; it names no loader.
+# `dist` reads the mode back out of every asset (see there), per GOOS.
+BUILD_MODE ?= $(if $(filter $(shell $(GO) env GOHOSTOS),linux),exe,pie)
+
 .PHONY: build
 build: | toolchain-min
 build: ## build the gauntlet binary for this host
-	CGO_ENABLED=0 $(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=pie -ldflags "$(LDFLAGS)" -o $(BINARY) $(CMD)
+	CGO_ENABLED=0 $(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=$(BUILD_MODE) -ldflags "$(LDFLAGS)" -o $(BINARY) $(CMD)
 
 .PHONY: run
 run: build ## build, then run one loop here with the dashboard
@@ -816,10 +824,12 @@ clean: ## remove build artifacts
 # GOEXPERIMENT is pinned empty above, so what the toolchain enables by default
 # is what every asset has to record. It is compared only when the default is
 # not empty, because `go version -m` prints no line for an empty one. The
-# build mode is in the list too, as a `-buildmode=pie` pair rather than a
-# `key=value` one: every asset has to record the PIE link, so a dropped flag
-# or a hand-built replacement fails here instead of shipping ET_EXEC bytes
-# under a release name.
+# The build mode is in the list too, as a `-buildmode=<mode>` pair rather
+# than a `key=value` one, and it is chosen per GOOS here (see BUILD_MODE
+# above): Linux assets record `exe` (static, no PT_INTERP, so they exec on
+# musl and glibc alike) and Darwin assets record `pie`. A dropped or swapped
+# flag — or a hand-built replacement at the wrong mode — fails here instead
+# of shipping bytes its name does not describe.
 .PHONY: dist
 dist: | toolchain
 dist: ## build every release platform into dist/
@@ -827,10 +837,11 @@ dist: ## build every release platform into dist/
 	@rm -f "$(DIST)"/$(BINARY)_* "$(DIST)/checksums.txt" "$(DIST)/sbom.json" "$(DIST)/LICENSE"
 	@set -e; pids=; for target in $(PLATFORMS); do \
 		goos=$${target%/*}; goarch=$${target#*/}; \
+		case "$$goos" in linux) mode=exe ;; *) mode=pie ;; esac; \
 		name="$(BINARY)_$(VERSION)_$${goos}_$${goarch}"; \
 		echo "building $$name"; \
 		( CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch \
-			$(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=pie -ldflags "$(LDFLAGS)" -o "$(DIST)/$$name" $(CMD) ) & \
+			$(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=$$mode -ldflags "$(LDFLAGS)" -o "$(DIST)/$$name" $(CMD) ) & \
 		pids="$$pids $$name:$$!"; \
 	done; \
 	status=0; for entry in $$pids; do \
@@ -839,9 +850,10 @@ dist: ## build every release platform into dist/
 	done; [ $$status -eq 0 ] || exit $$status
 	@set -e; experiments="$$($(GO) env GOEXPERIMENT)"; for target in $(PLATFORMS); do \
 		goos=$${target%/*}; goarch=$${target#*/}; \
+		case "$$goos" in linux) mode=exe ;; *) mode=pie ;; esac; \
 		f="$(DIST)/$(BINARY)_$(VERSION)_$${goos}_$${goarch}"; \
 		info=$$($(GO) version -m "$$f" 2>/dev/null) || { echo "dist: $$f is missing or not a Go binary" >&2; exit 1; }; \
-		kv="GOOS=$$goos GOARCH=$$goarch -buildmode=pie"; \
+		kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode"; \
 		case "$$goarch" in \
 			amd64) kv="$$kv GOAMD64=$(GOAMD64)" ;; \
 			arm64) kv="$$kv GOARM64=$(GOARM64)" ;; \
@@ -1041,13 +1053,14 @@ repro: ## verify reproducibility: build twice from different paths/locale/TZ, co
 		done; \
 		for target in $(PLATFORMS); do \
 			goos=$${target%/*}; goarch=$${target#*/}; \
+			case "$$goos" in linux) mode=exe ;; *) mode=pie ;; esac; \
 			asset="$(BINARY)_$(VERSION)_$$goos_$$goarch"; \
 			echo "repro: $$target (copy a: LC_ALL=C TZ=UTC, copy b: ambient locale and TZ)"; \
 			(cd "$(REPRO_DIR)/a" && GOCACHE="$(REPRO_DIR)/a.gocache" CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch TZ=UTC LC_ALL=C \
-				$(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=pie -ldflags "$(LDFLAGS)" -o dist/$$asset $(CMD)) & \
+				$(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=$$mode -ldflags "$(LDFLAGS)" -o dist/$$asset $(CMD)) & \
 			pa=$$!; \
 			(cd "$(REPRO_DIR)/b" && GOCACHE="$(REPRO_DIR)/b.gocache" CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch env -u LC_ALL -u TZ \
-				$(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=pie -ldflags "$(LDFLAGS)" -o dist/$$asset $(CMD)) & \
+				$(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=$$mode -ldflags "$(LDFLAGS)" -o dist/$$asset $(CMD)) & \
 			pb=$$!; \
 			wait $$pa || exit 1; wait $$pb || exit 1; \
 			cmp "$(REPRO_DIR)/a/dist/$$asset" "$(REPRO_DIR)/b/dist/$$asset" || exit 1; \

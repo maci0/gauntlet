@@ -1277,7 +1277,7 @@ func TestDistVerifiesTheBuildSettingsInEveryAsset(t *testing.T) {
 	}
 	for _, want := range []string{
 		"$(GO) version -m",
-		`kv="GOOS=$$goos GOARCH=$$goarch -buildmode=pie"`,
+		`kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode"`,
 		"GOAMD64=$(GOAMD64)",
 		"GOARM64=$(GOARM64)",
 		`[ "$$got" = "$$want" ]`,
@@ -1295,21 +1295,33 @@ func TestDistVerifiesTheBuildSettingsInEveryAsset(t *testing.T) {
 
 // make clean must sweep dist, build binaries, and scratch files. The paths
 // are quoted and the glob's `*` stays outside them, which is what a glob is.
-// Every place that links the shipped binary asks for the PIE mode, and
-// `dist` reads the mode back out of each asset, so a dropped flag ships
-// ET_EXEC bytes under a release name only if the check goes with it. The
-// mode travels in the same kv list as GOOS, as a `-buildmode=pie` pair
-// because the setting has no `key=value` spelling.
+// Every place that links the shipped binary asks for the per-GOOS build
+// mode, and `dist` reads the mode back out of each asset, so a dropped or
+// swapped flag ships a wrong-mode binary only if the check goes with it.
+// The mode travels in the same kv list as GOOS, as a `-buildmode=<mode>`
+// pair because the setting has no `key=value` spelling. Linux links `exe`:
+// a Go PIE names a glibc loader (PT_INTERP) and will not exec on musl,
+// while the static `exe` link runs on both; Darwin links `pie`.
 func TestDistBuildsPieAndVerifiesIt(t *testing.T) {
 	text := makefileText(t)
-	for _, target := range []string{"build", "dist", "repro"} {
+	for _, target := range []string{"dist", "repro"} {
 		recipe := makefileRecipe(text, target)
-		if !strings.Contains(recipe, "-buildmode=pie") {
-			t.Errorf("make %s must build with -buildmode=pie: a fixed-address executable has no ASLR base and no full RELRO", target)
+		if !strings.Contains(recipe, `-buildmode=$$mode`) {
+			t.Errorf("make %s must build with -buildmode=$$mode, chosen per GOOS: Linux needs the static exe link to exec on musl as well as glibc", target)
+		}
+		if !strings.Contains(recipe, `linux) mode=exe`) {
+			t.Errorf("make %s must link linux with -buildmode=exe, so the shipped binary carries no glibc PT_INTERP", target)
 		}
 	}
+	build := makefileRecipe(text, "build")
+	if !strings.Contains(build, "-buildmode=$(BUILD_MODE)") {
+		t.Errorf("make build must build with -buildmode=$(BUILD_MODE), so a host build records the same per-GOOS mode dist ships")
+	}
+	if !strings.Contains(text, "BUILD_MODE ?=") {
+		t.Fatal("Makefile must define BUILD_MODE, so the host link mode cannot drift from the per-GOOS rule dist applies")
+	}
 	recipe := makefileRecipe(text, "dist")
-	if !strings.Contains(recipe, `kv="GOOS=$$goos GOARCH=$$goarch -buildmode=pie"`) {
+	if !strings.Contains(recipe, `kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode"`) {
 		t.Fatal("make dist must verify the recorded build mode of every asset, not only its platform")
 	}
 	if !strings.Contains(text, "SOURCE_DATE_EPOCH ?= 0") {
