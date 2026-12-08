@@ -1277,9 +1277,9 @@ var maxPlausibleCountValue int64 = maxPlausibleCount
 // refusal: nothing past it is a count a 32-bit total could hold anyway.
 func plausibleCount() int {
 	if maxInt64 >= maxPlausibleCount {
-		return math.MaxInt
+		return int(maxPlausibleCountValue)
 	}
-	return int(maxPlausibleCountValue)
+	return math.MaxInt
 }
 
 // count reads one counted figure as a measurement or as zero. A figure past
