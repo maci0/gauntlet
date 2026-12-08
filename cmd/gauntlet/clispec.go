@@ -364,7 +364,7 @@ var schemaSkip = map[string]bool{
 	"h": true, "help": true, "V": true, "version": true,
 	"log": true, "no-color": true, "o": true, "output": true, "json": true,
 	"limit": true, "offset": true, "restore": true, "fields": true,
-	"check": true,
+	"check": true, "port": true, "host": true,
 }
 
 func buildSchema() schemaDoc {
@@ -426,6 +426,18 @@ func buildSchema() schemaDoc {
 				StdoutSchema: json.RawMessage("{}"),
 				Description:  "With no id, list runs a crash cut off. With an id, continue that run. The two successes have different shapes, so the stdout schema accepts either document.",
 				Errors:       []string{"usage", "not_found", "failed", "locked"},
+			},
+			{
+				Name: "web", Effects: "non_idempotent", OutputKind: "data", Cardinality: "single",
+				Description: "Serve the browser UI on loopback: compose a run (the picker's argv rules), launch it, and dry-run it. The printed URL carries a one-time token that exchanges for a cookie; the bind address must be one concrete loopback IP. With --json, startup prints one ready JSON line and keeps serving.",
+				OutputFields: []schemaField{
+					{Name: "origin", Type: "string"},
+					{Name: "url", Type: "string"},
+					{Name: "token", Type: "string"},
+					{Name: "protocol_version", Type: "integer"},
+				},
+				Errors: []string{"usage", "failed", "interrupted"},
+				Args:   argsByName([]string{"port", "host"}),
 			},
 			{
 				Name: "schema", Effects: "read_only", OutputKind: "opaque", MediaType: "application/json",

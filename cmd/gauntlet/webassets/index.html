@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gauntlet — Configure</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <h1>gauntlet <span class="brand-sub">configure</span></h1>
+    <p class="meta-line">Version <span id="metaVersion">n/a</span>
+      <span id="protocolVersion" hidden></span></p>
+  </div>
+  <div class="head-right">
+    <form id="dirForm" class="dir-form">
+      <div class="field grow">
+        <label for="dirInput">Repository directory</label>
+        <input id="dirInput" type="text" autocomplete="off" spellcheck="false"
+               placeholder="/path/to/repository">
+      </div>
+      <button id="reloadConfig" type="submit">Reload config</button>
+    </form>
+    <p id="configInfo" class="config-info" aria-live="polite"></p>
+  </div>
+</header>
+
+<div id="errorBanner" class="banner" role="alert" hidden>
+  <span id="errorText"></span>
+  <button id="errorDismiss" type="button">Dismiss</button>
+</div>
+
+<div class="layout">
+  <nav class="section-nav" aria-label="Configure sections">
+    <button type="button" data-section="reviews" aria-pressed="true">Reviews</button>
+    <button type="button" data-section="agents" aria-pressed="false">Agents</button>
+    <button type="button" data-section="run" aria-pressed="false">Run</button>
+    <button type="button" data-section="safety" aria-pressed="false">Safety</button>
+    <button type="button" data-section="output" aria-pressed="false">Output</button>
+  </nav>
+
+  <main class="main">
+    <section id="panel-reviews" data-panel="reviews" aria-labelledby="reviewsHeading">
+      <h2 id="reviewsHeading" tabindex="-1">Reviews</h2>
+
+      <div class="suggest-card">
+        <div class="suggest-head">
+          <label class="switch">
+            <input id="suggestOn" type="checkbox" role="switch">
+            <span class="switch-text">Suggest reviews</span>
+          </label>
+          <span id="suggestNote" class="hint" hidden></span>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="suggestAgent">Suggester</label>
+            <select id="suggestAgent">
+              <option value="">Default</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="suggestTimeout">Suggest timeout</label>
+            <input id="suggestTimeout" type="text" autocomplete="off" spellcheck="false">
+            <p class="hint">Empty uses the server default.</p>
+          </div>
+          <div class="field align-end">
+            <button id="suggestPreviewBtn" type="button" disabled>Preview suggestion</button>
+          </div>
+        </div>
+        <div id="suggestResults" hidden>
+          <h3 class="subhead">Suggestions</h3>
+          <ul id="suggestList" class="suggest-list"></ul>
+          <div class="button-row">
+            <button id="suggestApplyBtn" type="button" disabled>Apply suggestions</button>
+            <span class="hint">Apply switches suggested reviews on; others are left as-is.</span>
+          </div>
+        </div>
+        <p id="suggestStatus" class="hint" role="status"></p>
+      </div>
+
+      <div class="reviews-layout">
+        <div class="reviews-main">
+          <div class="filter-row">
+            <div class="field grow">
+              <label for="reviewFilter">Filter reviews</label>
+              <input id="reviewFilter" type="search" autocomplete="off" spellcheck="false"
+                     placeholder="Filter by name, summary, or group">
+            </div>
+            <p id="reviewCount" class="hint review-count" aria-live="polite"></p>
+          </div>
+          <div id="reviewGroups"></div>
+          <p id="reviewsEmpty" class="empty" hidden>No reviews match the filter.</p>
+        </div>
+
+        <aside id="reviewDetail" class="detail" aria-labelledby="detailTitle">
+          <h3 id="detailTitle" class="detail-title">Review detail</h3>
+          <p id="detailEmpty" class="hint">Select a review to see what it does.</p>
+          <div id="detailBody" hidden>
+            <h4 id="detailName" class="detail-name"></h4>
+            <p id="detailSummary" class="detail-summary"></p>
+            <p id="detailDesc" class="detail-desc"></p>
+            <dl class="detail-meta">
+              <div>
+                <dt>Origin</dt>
+                <dd id="detailOrigin"></dd>
+              </div>
+              <div>
+                <dt>Sets</dt>
+                <dd id="detailSets"></dd>
+              </div>
+            </dl>
+            <div class="button-row">
+              <button id="promptPreviewBtn" type="button">Preview prompt</button>
+              <button id="promptCopyBtn" type="button" disabled>Copy prompt</button>
+            </div>
+            <pre id="promptOutput" class="prompt-output" hidden></pre>
+            <p id="promptStatus" class="hint" role="status"></p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="panel-agents" data-panel="agents" aria-labelledby="agentsHeading" hidden>
+      <h2 id="agentsHeading" tabindex="-1">Agents</h2>
+      <p id="agentsEmpty" class="empty" hidden>No agent CLI installed. Install an agent or add a custom agent, then reload the config.</p>
+      <div id="agentRows"></div>
+      <div class="toggle-field">
+        <label class="switch">
+          <input id="continueSessions" type="checkbox" role="switch">
+          <span class="switch-text">Continue sessions</span>
+        </label>
+      </div>
+    </section>
+
+    <section id="panel-run" data-panel="run" aria-labelledby="runHeading" hidden>
+      <h2 id="runHeading" tabindex="-1">Run</h2>
+
+      <h3 class="subhead first">Parallelism and limits</h3>
+      <div class="form-grid">
+        <div class="field">
+          <label for="jobs">Jobs</label>
+          <div class="stepper">
+            <button id="jobsDec" type="button" aria-label="Decrease jobs">-</button>
+            <input id="jobs" type="number" min="1" step="1" value="1" inputmode="numeric">
+            <button id="jobsInc" type="button" aria-label="Increase jobs">+</button>
+          </div>
+          <p id="jobsHint" class="hint"></p>
+        </div>
+        <div class="field">
+          <label for="jobsTarget">Jobs target</label>
+          <input id="jobsTarget" type="text" autocomplete="off" spellcheck="false"
+                 placeholder="HEAD / branch">
+        </div>
+        <div class="field">
+          <label for="timeout">Timeout</label>
+          <input id="timeout" type="text" autocomplete="off" spellcheck="false">
+          <p class="hint">Empty uses the server default.</p>
+        </div>
+        <div class="field">
+          <label for="runtime">Runtime</label>
+          <input id="runtime" type="text" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="tokenBudget">Token budget</label>
+          <input id="tokenBudget" type="number" min="0" step="1" placeholder="0" inputmode="numeric">
+        </div>
+        <div class="field">
+          <label for="retries">Retries</label>
+          <input id="retries" type="number" min="0" step="1" placeholder="0" inputmode="numeric">
+        </div>
+        <div class="field">
+          <label for="maxLoops">Max loops</label>
+          <input id="maxLoops" type="number" min="0" step="1" placeholder="0" inputmode="numeric">
+        </div>
+        <div class="field">
+          <label for="seed">Seed</label>
+          <input id="seed" type="number" step="1" inputmode="numeric">
+          <p class="hint">Empty means no seed.</p>
+        </div>
+        <div class="field">
+          <label for="maxReviews">Max reviews</label>
+          <input id="maxReviews" type="number" min="0" step="1" placeholder="0" inputmode="numeric">
+        </div>
+      </div>
+
+      <h3 class="subhead">Publishing</h3>
+      <div class="form-grid">
+        <div class="toggle-field">
+          <label class="switch">
+            <input id="once" type="checkbox" role="switch" checked>
+            <span class="switch-text">Once</span>
+          </label>
+        </div>
+        <div class="toggle-field">
+          <label class="switch">
+            <input id="commit" type="checkbox" role="switch">
+            <span class="switch-text">Commit</span>
+          </label>
+        </div>
+        <div class="toggle-field">
+          <label class="switch">
+            <input id="push" type="checkbox" role="switch">
+            <span class="switch-text">Push</span>
+          </label>
+        </div>
+        <div class="field">
+          <label for="mergeInto">Merge into</label>
+          <select id="mergeInto">
+            <option value="">Stay on current branch</option>
+          </select>
+        </div>
+        <div class="toggle-field">
+          <label class="switch">
+            <input id="stacked" type="checkbox" role="switch">
+            <span class="switch-text">Stacked PRs</span>
+          </label>
+        </div>
+        <div class="field">
+          <label for="prBase">PR base</label>
+          <input id="prBase" type="text" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="pushRemote">Push remote</label>
+          <input id="pushRemote" type="text" autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+
+      <h3 class="subhead">Usage</h3>
+      <div class="form-grid">
+        <div class="field grow-field">
+          <label for="usageCmd">Usage command</label>
+          <input id="usageCmd" type="text" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="usageLimit">Usage limit</label>
+          <input id="usageLimit" type="number" min="0" step="1" placeholder="0" inputmode="numeric">
+        </div>
+      </div>
+
+      <h3 class="subhead">Prompt source</h3>
+      <div class="form-grid">
+        <div class="field wide">
+          <label for="promptDir">Prompt directory</label>
+          <input id="promptDir" type="text" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field wide">
+          <label for="append">Append prompt text</label>
+          <textarea id="append" rows="3" spellcheck="false"></textarea>
+        </div>
+        <div class="field">
+          <label for="paths">Paths</label>
+          <input id="paths" type="text" autocomplete="off" spellcheck="false"
+                 placeholder="comma-separated">
+        </div>
+        <div class="field">
+          <label for="exclude">Exclude reviews</label>
+          <input id="exclude" type="text" autocomplete="off" spellcheck="false"
+                 placeholder="comma-separated review names">
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-safety" data-panel="safety" aria-labelledby="safetyHeading" hidden>
+      <h2 id="safetyHeading" tabindex="-1">Safety</h2>
+      <div class="form-grid">
+        <div class="toggle-field">
+          <label class="switch">
+            <input id="yolo" type="checkbox" role="switch">
+            <span class="switch-text">Yolo</span>
+          </label>
+        </div>
+        <div class="toggle-field">
+          <label class="switch">
+            <input id="yes" type="checkbox" role="switch">
+            <span class="switch-text">Yes (auto-confirm)</span>
+          </label>
+        </div>
+        <div class="toggle-field">
+          <label class="switch">
+            <input id="resolveConflicts" type="checkbox" role="switch" checked>
+            <span class="switch-text">Resolve conflicts</span>
+          </label>
+        </div>
+        <div class="toggle-field">
+          <label class="switch">
+            <input id="noSandbox" type="checkbox" role="switch">
+            <span class="switch-text">No sandbox</span>
+          </label>
+        </div>
+        <div class="field wide">
+          <label for="sandboxWrite">Sandbox-write directories</label>
+          <textarea id="sandboxWrite" rows="3" spellcheck="false"
+                    placeholder="One directory per line"></textarea>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-output" data-panel="output" aria-labelledby="outputHeading" hidden>
+      <h2 id="outputHeading" tabindex="-1">Output</h2>
+      <div class="form-grid">
+        <div class="toggle-field">
+          <label class="switch">
+            <input id="quiet" type="checkbox" role="switch">
+            <span class="switch-text">Quiet</span>
+          </label>
+        </div>
+        <div class="toggle-field">
+          <label class="switch">
+            <input id="raw" type="checkbox" role="switch">
+            <span class="switch-text">Raw</span>
+          </label>
+        </div>
+        <div class="toggle-field">
+          <label class="switch">
+            <input id="stream" type="checkbox" role="switch" checked>
+            <span class="switch-text">Stream</span>
+          </label>
+        </div>
+        <div class="toggle-field">
+          <label class="switch">
+            <input id="semcode" type="checkbox" role="switch">
+            <span class="switch-text">Semcode</span>
+          </label>
+        </div>
+        <div class="field wide">
+          <label for="logFile">Log file</label>
+          <input id="logFile" type="text" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="keepRuns">Keep runs</label>
+          <input id="keepRuns" type="number" min="0" step="1" placeholder="0" inputmode="numeric">
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<section id="resultPanel" class="result-panel" aria-labelledby="resultTitle" hidden>
+  <div class="result-head">
+    <h2 id="resultTitle">Result</h2>
+    <button id="resultClose" type="button">Close</button>
+  </div>
+  <pre id="resultOutput"></pre>
+</section>
+
+<footer class="app-footer">
+  <div class="argv-line">
+    <span id="argvLabel" class="argv-label">Command preview</span>
+    <code id="argvPreview" aria-labelledby="argvLabel">gauntlet </code>
+  </div>
+  <p id="blockedMsg" class="blocked" role="alert" hidden></p>
+  <div class="footer-actions">
+    <button id="launchBtn" type="button" class="primary">Launch</button>
+    <button id="dryRunBtn" type="button">Dry run</button>
+    <span id="footerStatus" class="hint" role="status"></span>
+  </div>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,454 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/normalize"
+	"github.com/maci0/gauntlet/internal/prompt"
+)
+
+type webTestEnvelope struct {
+	Code int             `json:"code"`
+	Msg  string          `json:"msg"`
+	Data json.RawMessage `json:"data"`
+}
+
+func startWebTestServer(t *testing.T, dir string) (base, token string, srv *webServer) {
+	t.Helper()
+	token = "test-token-do-not-care"
+	srv = &webServer{token: token, bindIP: "127.0.0.1", defaultDir: dir}
+	ts := httptest.NewServer(srv.routes())
+	t.Cleanup(ts.Close)
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(u.Port())
+	srv.port = port
+	srv.addr = u.Host
+	return ts.URL, token, srv
+}
+
+func webDo(t *testing.T, method, url, token string, body []byte) (int, webTestEnvelope, http.Header) {
+	t.Helper()
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequest(method, url, rd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	var env webTestEnvelope
+	_ = json.Unmarshal(raw, &env)
+	if env.Msg == "" && len(raw) > 0 {
+		env.Msg = string(raw)
+	}
+	return resp.StatusCode, env, resp.Header
+}
+
+func TestWebMetaNeedsAuth(t *testing.T) {
+	base, token, _ := startWebTestServer(t, t.TempDir())
+
+	status, _, _ := webDo(t, http.MethodGet, base+"/api/v1/meta", "", nil)
+	if status != http.StatusUnauthorized {
+		t.Fatalf("meta without token = %d, want 401", status)
+	}
+
+	status, env, _ := webDo(t, http.MethodGet, base+"/api/v1/meta", token, nil)
+	if status != http.StatusOK || env.Code != 0 {
+		t.Fatalf("meta with token = %d code %d msg %q", status, env.Code, env.Msg)
+	}
+	var meta struct {
+		Version         string   `json:"version"`
+		ProtocolVersion int      `json:"protocol_version"`
+		Capabilities    []string `json:"capabilities"`
+	}
+	if err := json.Unmarshal(env.Data, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.ProtocolVersion != webProtocolVersion || meta.Version == "" {
+		t.Fatalf("meta = %+v", meta)
+	}
+	found := false
+	for _, c := range meta.Capabilities {
+		if c == "configure" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("capabilities = %v, want configure", meta.Capabilities)
+	}
+}
+
+func TestWebHostFence(t *testing.T) {
+	base, token, _ := startWebTestServer(t, t.TempDir())
+	u, _ := url.Parse(base)
+
+	req, _ := http.NewRequest(http.MethodGet, base+"/api/v1/meta", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Host = "evil.example:" + u.Port()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("foreign Host = %d, want 403", resp.StatusCode)
+	}
+}
+
+func TestWebTokenExchange(t *testing.T) {
+	base, token, _ := startWebTestServer(t, t.TempDir())
+
+	status, _, header := webDo(t, http.MethodGet, base+"/?token="+token, "", nil)
+	if status != http.StatusSeeOther {
+		t.Fatalf("token exchange = %d, want 303", status)
+	}
+	cookie := ""
+	for _, c := range header.Values("Set-Cookie") {
+		if strings.HasPrefix(c, webCookieName+"=") {
+			cookie = c
+		}
+	}
+	if cookie == "" || !strings.Contains(cookie, "HttpOnly") || !strings.Contains(cookie, "SameSite=Strict") {
+		t.Fatalf("exchange cookie = %q, want HttpOnly SameSite=Strict", cookie)
+	}
+
+	status, _, _ = webDo(t, http.MethodGet, base+"/?token=wrong", "", nil)
+	if status != http.StatusForbidden {
+		t.Fatalf("bad token = %d, want 403", status)
+	}
+}
+
+func TestWebConfigDoc(t *testing.T) {
+	dir := t.TempDir()
+	base, token, _ := startWebTestServer(t, dir)
+
+	status, env, _ := webDo(t, http.MethodGet, base+"/api/v1/config?dir="+url.QueryEscape(dir), token, nil)
+	if status != http.StatusOK {
+		t.Fatalf("config = %d msg %q", status, env.Msg)
+	}
+	var doc webConfigDoc
+	if err := json.Unmarshal(env.Data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Dir != dir || doc.CPUs < 1 {
+		t.Fatalf("dir/cpus = %q/%d", doc.Dir, doc.CPUs)
+	}
+	if doc.Defaults.Timeout != "30m" || doc.Defaults.Retries != defaultRetries || doc.Defaults.KeepRuns != defaultKeepRuns {
+		t.Fatalf("defaults = %+v", doc.Defaults)
+	}
+	if doc.Suggest.FileSignalName != "gauntlet" {
+		t.Fatalf("fileSignalName = %q", doc.Suggest.FileSignalName)
+	}
+	found := false
+	for _, g := range doc.ReviewGroups {
+		for _, r := range g.Reviews {
+			if r.Name == "sec-review" && r.Summary != "" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("sec-review with a summary not found in config groups")
+	}
+}
+
+func TestWebPromptPreviewMatchesShowPrompt(t *testing.T) {
+	dir := t.TempDir()
+	base, token, _ := startWebTestServer(t, dir)
+
+	set, _, err := prompt.Discover(context.Background(), "", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, ok := set.Get("sec-review")
+	if !ok {
+		t.Fatal("sec-review not discovered")
+	}
+	body, err := rev.Body()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := normalize.Document(
+		prompt.Compose(body, defaultTimeout, rev.Name, false, toolsFor(rev.Name), nil, ""))
+
+	status, env, _ := webDo(t, http.MethodGet, base+"/api/v1/config/prompt?name=sec&dir="+url.QueryEscape(dir), token, nil)
+	if status != http.StatusOK {
+		t.Fatalf("prompt preview = %d msg %q", status, env.Msg)
+	}
+	var data struct {
+		Name   string `json:"name"`
+		Prompt string `json:"prompt"`
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data.Name != "sec-review" || data.Prompt != want {
+		t.Fatalf("preview mismatch:\n got name=%q len=%d\nwant name=%q len=%d", data.Name, len(data.Prompt), rev.Name, len(want))
+	}
+
+	status, env, _ = webDo(t, http.MethodGet, base+"/api/v1/config/prompt?name=secc&dir="+url.QueryEscape(dir), token, nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("unknown review = %d msg %q, want 404", status, env.Msg)
+	}
+}
+
+func TestWebSuggestPreview(t *testing.T) {
+	dir := t.TempDir()
+	base, token, _ := startWebTestServer(t, dir)
+	body, _ := json.Marshal(map[string]any{"dir": dir})
+	status, env, _ := webDo(t, http.MethodPost, base+"/api/v1/config/suggest-preview", token, body)
+	if status != http.StatusOK {
+		t.Fatalf("suggest preview = %d msg %q", status, env.Msg)
+	}
+	var data struct {
+		Suggestions []webSuggestion `json:"suggestions"`
+		Error       string          `json:"error"`
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data.Suggestions == nil {
+		t.Fatal("suggestions is null, want a (possibly empty) list")
+	}
+}
+
+func TestWebArgvEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	base, token, _ := startWebTestServer(t, dir)
+	state := map[string]any{"dir": dir, "once": true, "jobs": 1, "selectedReviews": []string{"sec-review"}}
+	body, _ := json.Marshal(state)
+	status, env, _ := webDo(t, http.MethodPost, base+"/api/v1/runs/argv", token, body)
+	if status != http.StatusOK {
+		t.Fatalf("argv = %d msg %q", status, env.Msg)
+	}
+	var data struct {
+		Argv    []string `json:"argv"`
+		Blocked string   `json:"blocked"`
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(data.Argv, " ")
+	for _, want := range []string{"-C " + dir, "-r sec", "--once", "--hot-reload=false"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("argv %q: missing %q (blocked %q)", joined, want, data.Blocked)
+		}
+	}
+}
+
+func TestWebArgvEndpointAcceptsWrappedState(t *testing.T) {
+	// The UI posts {"state": {...}}; the flat form decodes the same. A
+	// wrapped body decoded flat would silently zero every field (--once
+	// lost first), so pin the wrapper the browser actually sends.
+	dir := t.TempDir()
+	base, token, _ := startWebTestServer(t, dir)
+	body, _ := json.Marshal(map[string]any{"state": map[string]any{
+		"dir": dir, "once": true, "jobs": 1, "selectedReviews": []string{"sec-review"},
+	}})
+	status, env, _ := webDo(t, http.MethodPost, base+"/api/v1/runs/argv", token, body)
+	if status != http.StatusOK {
+		t.Fatalf("argv wrapped = %d msg %q", status, env.Msg)
+	}
+	var data struct {
+		Argv []string `json:"argv"`
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if joined := strings.Join(data.Argv, " "); !strings.Contains(joined, "--once") || !strings.Contains(joined, "-r sec") {
+		t.Fatalf("wrapped argv %q: want --once and -r sec decoded", joined)
+	}
+}
+
+func TestWebDryRunEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	base, token, _ := startWebTestServer(t, dir)
+	state := map[string]any{"dir": dir, "once": true, "jobs": 1, "selectedReviews": []string{"sec-review"}}
+	body, _ := json.Marshal(state)
+	status, env, _ := webDo(t, http.MethodPost, base+"/api/v1/runs/dry-run", token, body)
+	if status != http.StatusOK {
+		t.Fatalf("dry-run = %d msg %q", status, env.Msg)
+	}
+	var data struct {
+		Argv   []string `json:"argv"`
+		Output string   `json:"output"`
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(data.Output, "Dry run") || !strings.Contains(data.Output, "sec-review") {
+		t.Fatalf("dry-run output = %q", data.Output)
+	}
+}
+
+func TestWebLaunchGuards(t *testing.T) {
+	dir := t.TempDir()
+	base, token, srv := startWebTestServer(t, dir)
+
+	// Bad suggester is refused by the parser (or blocked earlier when no
+	// agent is installed): either way, refused before anything launches.
+	state := map[string]any{
+		"dir": dir, "once": true, "jobs": 1,
+		"suggestOn": true, "suggestAgent": "notatool",
+	}
+	body, _ := json.Marshal(state)
+	status, _, _ := webDo(t, http.MethodPost, base+"/api/v1/runs", token, body)
+	if status != http.StatusBadRequest {
+		t.Fatalf("launch with bad suggester = %d, want 400", status)
+	}
+
+	// Single-flight: a claimed slot refuses the next launch with 409.
+	srv.mu.Lock()
+	srv.running = true
+	srv.mu.Unlock()
+	status, _, _ = webDo(t, http.MethodPost, base+"/api/v1/runs", token, body)
+	if status != http.StatusConflict {
+		t.Fatalf("second launch = %d, want 409", status)
+	}
+}
+
+func TestWebStaticServesShell(t *testing.T) {
+	base, _, _ := startWebTestServer(t, t.TempDir())
+	resp, err := http.Get(base + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("root = %d, want 200 shell", resp.StatusCode)
+	}
+	if !strings.Contains(strings.ToLower(string(raw)), "<!doctype html>") {
+		t.Fatalf("root body does not look like the shell: %.100q", raw)
+	}
+	resp2, err := http.Get(base + "/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("/app.js = %d, want 200", resp2.StatusCode)
+	}
+}
+
+func TestWebCSRFGuards(t *testing.T) {
+	dir := t.TempDir()
+	base, token, _ := startWebTestServer(t, dir)
+	post := func(contentType, origin string, body string) int {
+		req, _ := http.NewRequest(http.MethodPost, base+"/api/v1/runs/argv", strings.NewReader(body))
+		req.Header.Set("Cookie", webCookieName+"="+token)
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	good := `{"state":{"dir":"` + dir + `","once":true,"jobs":1}}`
+	if got := post("text/plain", "", good); got != http.StatusUnsupportedMediaType {
+		t.Fatalf("text/plain POST = %d, want 415", got)
+	}
+	if got := post("application/json", "http://127.0.0.1:9", good); got != http.StatusForbidden {
+		t.Fatalf("foreign-origin POST = %d, want 403", got)
+	}
+	if got := post("application/json", base, good); got != http.StatusOK {
+		t.Fatalf("same-origin JSON POST = %d, want 200", got)
+	}
+}
+
+func TestWebHostAllowsLoopbackAliases(t *testing.T) {
+	base, token, _ := startWebTestServer(t, t.TempDir())
+	u, _ := url.Parse(base)
+	req, _ := http.NewRequest(http.MethodGet, base+"/api/v1/meta", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Host = "127.0.0.2:" + u.Port()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("127.0.0.2 Host = %d, want 200 on a loopback bind", resp.StatusCode)
+	}
+}
+
+func TestWebStrictStateDecode(t *testing.T) {
+	dir := t.TempDir()
+	base, token, _ := startWebTestServer(t, dir)
+
+	badWrapped := []byte(`{"state":{"dir":"` + dir + `","jobs":"bad"}}`)
+	status, _, _ := webDo(t, http.MethodPost, base+"/api/v1/runs", token, badWrapped)
+	if status != http.StatusBadRequest {
+		t.Fatalf("type-erroneous wrapped state = %d, want 400 (never a zero-state launch)", status)
+	}
+	status, _, _ = webDo(t, http.MethodPost, base+"/api/v1/runs", token, []byte(`{}`))
+	if status != http.StatusBadRequest {
+		t.Fatalf("empty launch state = %d, want 400 (dir required)", status)
+	}
+	status, _, _ = webDo(t, http.MethodPost, base+"/api/v1/runs/argv", token, []byte(`{"state":{"jobs":"bad"}}`))
+	if status != http.StatusBadRequest {
+		t.Fatalf("type-erroneous argv state = %d, want 400", status)
+	}
+}
+
+func TestWebWaitForRunEnd(t *testing.T) {
+	srv := &webServer{}
+	if !srv.waitForRunEnd(10 * time.Millisecond) {
+		t.Fatal("idle server should report no run in flight")
+	}
+	srv.mu.Lock()
+	srv.running = true
+	srv.mu.Unlock()
+	if srv.waitForRunEnd(20 * time.Millisecond) {
+		t.Fatal("busy server reported finished")
+	}
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		srv.mu.Lock()
+		srv.running = false
+		srv.mu.Unlock()
+	}()
+	srv.mu.Lock()
+	srv.running = true
+	srv.mu.Unlock()
+	if !srv.waitForRunEnd(2 * time.Second) {
+		t.Fatal("run ending during the wait was not observed")
+	}
+}

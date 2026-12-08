@@ -1,0 +1,401 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/agent"
+)
+
+// webState is the Configure form's state, as posted by the web UI. Pointer
+// fields distinguish "the form never said" (nil, omit) from an explicit
+// value that happens to differ only by spelling. Everything else mirrors
+// the picker's state names so the argv rules below stay a transcription of
+// internal/ui/pick.go's argv(), reviewArgs(), and pickedAgents().
+type webState struct {
+	Dir        string   `json:"dir"`
+	PromptDir  string   `json:"promptDir"`
+	Selected   []string `json:"selectedReviews"`
+	Exclude    []string `json:"exclude"`
+	Append     string   `json:"append"`
+	Paths      []string `json:"paths"`
+	MaxReviews int      `json:"maxReviews"`
+
+	SuggestOn        bool          `json:"suggestOn"`
+	SuggestAgent     string        `json:"suggestAgent"`
+	SuggestTimeout   string        `json:"suggestTimeout"`
+	SelectedAgents   []webAgentSel `json:"selectedAgents"`
+	BinOverrides     []string      `json:"binOverrides"`
+	AgentCmds        []string      `json:"agentCmds"`
+	ContinueSessions bool          `json:"continueSessions"`
+
+	Jobs        int     `json:"jobs"`
+	JobsTarget  string  `json:"jobsTarget"`
+	Timeout     string  `json:"timeout"`
+	Runtime     string  `json:"runtime"`
+	TokenBudget int     `json:"tokenBudget"`
+	UsageCmd    string  `json:"usageCmd"`
+	UsageLimit  float64 `json:"usageLimit"`
+	Retries     *int    `json:"retries"`
+	Once        bool    `json:"once"`
+	MaxLoops    int     `json:"maxLoops"`
+	Seed        *uint64 `json:"seed"`
+
+	Commit           bool   `json:"commit"`
+	Push             bool   `json:"push"`
+	MergeInto        string `json:"mergeInto"`
+	Stacked          bool   `json:"stacked"`
+	PRBase           string `json:"prBase"`
+	PushRemote       string `json:"pushRemote"`
+	ResolveConflicts *bool  `json:"resolveConflicts"`
+
+	Yolo         bool     `json:"yolo"`
+	Yes          bool     `json:"yes"`
+	NoSandbox    bool     `json:"noSandbox"`
+	SandboxWrite []string `json:"sandboxWrite"`
+
+	LogFile  string `json:"logFile"`
+	Quiet    bool   `json:"quiet"`
+	Raw      bool   `json:"raw"`
+	Stream   *bool  `json:"stream"`
+	KeepRuns *int   `json:"keepRuns"`
+	Semcode  bool   `json:"semcode"`
+}
+
+// webAgentSel is one ticked agent row: the installed tool and the form's
+// model/effort pins for it.
+type webAgentSel struct {
+	Tool   string `json:"tool"`
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
+}
+
+// webBuildCtx is everything buildWebArgv needs from the directory that
+// --pick would have read: the installed agents in Installed() order, the
+// review groups in pickGroups order (names only), the reserved-word list
+// pick collapses against, the distinct review universe in first-seen
+// order, and the tree probe. Tests build it from fixtures; the server
+// builds it from Discover/pickGroups/treeState.
+type webBuildCtx struct {
+	Installed []agent.Spec
+	Groups    []webReviewGroup
+	Reserved  []string
+	Known     []string
+	Dirty     bool
+	CPUs      int
+}
+
+type webReviewGroup struct {
+	Name    string
+	Reviews []string
+}
+
+// buildWebArgv renders the form state to argv and reports pick's blocked
+// reasons verbatim. The argv is always returned (Launch refuses while
+// blocked is non-empty, the preview shows both). Emission rules are
+// pick's: internal/ui/pick.go argv() (order and suppressions),
+// reviewArgs()/abbreviate(), pickedAgents(). The one deliberate divergence
+// is --tui, which the web UI never emits. Fields pick cannot express
+// follow the same omit-on-default rule against the parser defaults.
+func buildWebArgv(st webState, ctx webBuildCtx) (argv []string, blocked string) {
+	// Server-side clamp, as pick clamps its stepper: the form's client-side
+	// limit is not a boundary a direct API caller respects.
+	jobs := max(st.Jobs, 1)
+	if ctx.CPUs > 0 && jobs > ctx.CPUs {
+		jobs = ctx.CPUs
+	}
+	if len(ctx.Installed) == 0 {
+		blocked = "no agent CLI is installed: install one (see: gauntlet doctor)"
+	} else if ctx.Dirty && jobs > 1 && !st.Stacked {
+		blocked = "concurrency above 1 needs a clean tree: commit or stash first, or set it back to 1"
+	} else if reason := webComboBlocked(st, jobs); reason != "" {
+		blocked = reason
+	}
+
+	add := func(v ...string) { argv = append(argv, v...) }
+
+	if st.Dir != "" {
+		add("-C", st.Dir)
+	}
+	if st.PromptDir != "" {
+		add("--prompt-dir", st.PromptDir)
+	}
+	if st.SuggestOn {
+		add("--suggest")
+		if st.SuggestAgent != "" {
+			add("--suggest-agent", st.SuggestAgent)
+		}
+		if !durIs(st.SuggestTimeout, defaultTimeout) && st.SuggestTimeout != "" {
+			add("--suggest-timeout", st.SuggestTimeout)
+		}
+	}
+	if r := webReviewArgs(st, ctx); r != "" {
+		add("-r", r)
+	}
+	if a := webAgentArgs(st, ctx); a != "" {
+		add("-a", a)
+	}
+
+	stacked := st.Stacked
+	committing := !stacked && (st.Push || st.Commit)
+	if jobs > 1 && !stacked {
+		add("-j", strconv.Itoa(jobs))
+	}
+	if st.Once {
+		add("--once")
+	}
+	if stacked {
+		add("--stacked-prs")
+	}
+	if st.Commit && !st.Push && !stacked {
+		add("--commit")
+	}
+	if st.Push && !stacked {
+		add("--push")
+	}
+	if st.MergeInto != "" && committing {
+		add("--merge-into", st.MergeInto)
+	}
+	if st.Yolo {
+		add("--yolo")
+	}
+
+	// The launched run shares this process with the server. Hot reload
+	// re-execs the process on a binary change, which would take the server
+	// with it mid-run, so a web launch always opts out (the CLI default is
+	// on). This is the second deliberate divergence from pick's argv.
+	add("--hot-reload=false")
+
+	// Fields with no picker row: omit-on-default against the parser's.
+	if st.Timeout != "" && !durIs(st.Timeout, defaultTimeout) {
+		add("--timeout", st.Timeout)
+	}
+	if st.Runtime != "" && !durIs(st.Runtime, 0) {
+		add("--runtime", st.Runtime)
+	}
+	if st.TokenBudget != 0 {
+		add("--token-budget", strconv.Itoa(st.TokenBudget))
+	}
+	if st.Retries != nil && *st.Retries != defaultRetries {
+		add("--retries", strconv.Itoa(*st.Retries))
+	}
+	if st.MaxLoops != 0 {
+		add("--max-loops", strconv.Itoa(st.MaxLoops))
+	}
+	if st.Seed != nil && *st.Seed != 0 {
+		add("--seed", strconv.FormatUint(*st.Seed, 10))
+	}
+	if st.JobsTarget != "" {
+		add("--jobs-target", st.JobsTarget)
+	}
+	if stacked && st.PRBase != "" {
+		add("--pr-base", st.PRBase)
+	}
+	if stacked && st.PushRemote != "" && st.PushRemote != "origin" {
+		add("--push-remote", st.PushRemote)
+	}
+	if len(st.Exclude) > 0 {
+		add("-x", strings.Join(st.Exclude, ","))
+	}
+	if st.Append != "" {
+		add("--append", st.Append)
+	}
+	if len(st.Paths) > 0 {
+		add("--paths", strings.Join(st.Paths, ","))
+	}
+	if st.MaxReviews != 0 {
+		add("--max-reviews", strconv.Itoa(st.MaxReviews))
+	}
+	for _, b := range st.BinOverrides {
+		if b != "" {
+			add("--bin", b)
+		}
+	}
+	for _, c := range st.AgentCmds {
+		if c != "" {
+			add("--agent-cmd", c)
+		}
+	}
+	if st.ContinueSessions {
+		add("--continue-sessions")
+	}
+	if st.ResolveConflicts != nil && !*st.ResolveConflicts && !st.Yolo {
+		add("--resolve-conflicts=false")
+	}
+	if st.NoSandbox {
+		add("--no-sandbox")
+	}
+	for _, d := range st.SandboxWrite {
+		if d != "" {
+			add("--sandbox-write", d)
+		}
+	}
+	if st.Yes {
+		add("--yes")
+	}
+	if st.Semcode {
+		add("--semcode")
+	}
+	if st.UsageCmd != "" {
+		add("--usage-cmd", st.UsageCmd)
+	}
+	if st.UsageLimit != 0 {
+		add("--usage-limit", strconv.FormatFloat(st.UsageLimit, 'f', -1, 64))
+	}
+	if st.KeepRuns != nil && *st.KeepRuns != defaultKeepRuns {
+		add("--keep-runs", strconv.Itoa(*st.KeepRuns))
+	}
+	if st.LogFile != "" {
+		add("--log", st.LogFile)
+	}
+	if st.Quiet {
+		add("--quiet")
+	}
+	if st.Raw {
+		add("--raw")
+	}
+	if st.Stream != nil && !*st.Stream {
+		add("--stream=false")
+	}
+	return argv, blocked
+}
+
+// durIs reports whether raw parses (by the flag parser's own rules) to
+// want. An unparseable value is never the default: it is emitted verbatim
+// and the parser refuses it at launch with the real error.
+func durIs(raw string, want time.Duration) bool {
+	d, err := parseDuration(raw)
+	return err == nil && d == want
+}
+
+// webReviewArgs transcribes pick's reviewArgs(): no -r when nothing is
+// chosen, or everything is chosen without suggest; whole reserved groups
+// collapse to the set name; the rest are abbreviated per review.
+func webReviewArgs(st webState, ctx webBuildCtx) string {
+	selected := map[string]bool{}
+	for _, n := range st.Selected {
+		selected[n] = true
+	}
+	chosen := 0
+	for _, n := range ctx.Known {
+		if selected[n] {
+			chosen++
+		}
+	}
+	if chosen == 0 || (!st.SuggestOn && chosen == len(ctx.Known)) {
+		return ""
+	}
+	var parts []string
+	covered := map[string]bool{}
+	for _, g := range ctx.Groups {
+		if len(g.Reviews) == 0 {
+			continue
+		}
+		all := true
+		for _, n := range g.Reviews {
+			if !selected[n] {
+				all = false
+				break
+			}
+		}
+		if !all || !containsString(ctx.Reserved, g.Name) {
+			continue
+		}
+		parts = append(parts, g.Name)
+		for _, n := range g.Reviews {
+			covered[n] = true
+		}
+	}
+	for _, n := range ctx.Known {
+		if selected[n] && !covered[n] {
+			parts = append(parts, webAbbreviate(n, ctx.Reserved))
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+// webAbbreviate is pick's abbreviate(): the stem without "-review",
+// unless it has no suffix to drop or the stem is itself a reserved word.
+func webAbbreviate(name string, reserved []string) string {
+	short := strings.TrimSuffix(name, "-review")
+	if short == name || containsString(reserved, short) {
+		return name
+	}
+	return short
+}
+
+// webAgentArgs transcribes pick's pickedAgents() + emission: the ticked
+// installed agents in Installed() order, omitted when all or none are
+// ticked (all means auto-detect) — unless a ticked agent carries a
+// model/effort pin, which auto-detect cannot express, so the pin forces
+// an explicit -a naming every ticked agent.
+func webAgentArgs(st webState, ctx webBuildCtx) string {
+	byTool := map[string]webAgentSel{}
+	for _, s := range st.SelectedAgents {
+		byTool[s.Tool] = s
+	}
+	var out []string
+	pinned := false
+	for _, spec := range ctx.Installed {
+		if s, ok := byTool[spec.Tool]; ok {
+			if s.Model != "" || s.Effort != "" {
+				pinned = true
+			}
+			out = append(out, (agent.Spec{Tool: s.Tool, Model: s.Model, Effort: s.Effort}).Label())
+		}
+	}
+	if len(out) == 0 || (len(out) == len(ctx.Installed) && !pinned) {
+		return ""
+	}
+	return strings.Join(out, ",")
+}
+
+// webComboBlocked names the combinations the flag parser refuses, in
+// builder terms, so the preview blocks Launch with the field to fix
+// named instead of a parser error from another panel. jobs is the
+// already-clamped count.
+func webComboBlocked(st webState, jobs int) string {
+	if st.Once && st.MaxLoops != 0 {
+		return "--once conflicts with --max-loops: set one of them"
+	}
+	if st.ContinueSessions && (jobs > 1 || st.Stacked) {
+		return "--continue-sessions conflicts with --jobs above 1 and --stacked-prs"
+	}
+	if st.JobsTarget != "" && (jobs <= 1 || st.Stacked || st.MergeInto != "") {
+		return "--jobs-target needs --jobs above 1, no --stacked-prs, and no --merge-into"
+	}
+	if !st.Stacked && (st.PRBase != "" || (st.PushRemote != "" && st.PushRemote != "origin")) {
+		return "--pr-base and --push-remote need --stacked-prs"
+	}
+	if (st.UsageCmd == "") != (st.UsageLimit == 0) {
+		return "--usage-cmd and --usage-limit must be set together"
+	}
+	// Comma-joined emission would smuggle a second agent/path past the
+	// form's intent (the parser re-splits on commas): refuse the entries
+	// that would split.
+	for _, s := range st.SelectedAgents {
+		if strings.ContainsAny(s.Model+s.Effort, ", \t") {
+			return "agent model/effort must not contain commas or spaces"
+		}
+	}
+	for _, e := range st.Exclude {
+		if strings.Contains(e, ",") {
+			return "--exclude entries must not contain commas"
+		}
+	}
+	for _, p := range st.Paths {
+		if strings.Contains(p, ",") {
+			return "--paths entries must not contain commas"
+		}
+	}
+	return ""
+}
+
+func containsString(list []string, want string) bool {
+	return slices.Contains(list, want)
+}

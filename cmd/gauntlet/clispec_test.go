@@ -857,7 +857,7 @@ func checkClispec(t *testing.T, raw []byte) {
 		}
 	}
 
-	wantCommands := []string{"review", "pick", "doctor", "update", "runs", "show", "resume", "schema", "version", "help"}
+	wantCommands := []string{"review", "pick", "doctor", "update", "runs", "show", "resume", "web", "schema", "version", "help"}
 	if len(seen) != len(wantCommands) {
 		t.Errorf("commands = %d, want %d", len(seen), len(wantCommands))
 	}
@@ -898,6 +898,10 @@ func checkClispec(t *testing.T, raw []byte) {
 	}
 	if schema, ok := seen["resume"]["stdout_schema"].(map[string]any); !ok || len(schema) != 0 {
 		t.Errorf("resume stdout_schema = %#v, want {}", seen["resume"]["stdout_schema"])
+	}
+	assertCommand(t, seen["web"], "non_idempotent", "data")
+	if seen["web"]["cardinality"] != "single" {
+		t.Errorf("web cardinality = %v, want single", seen["web"]["cardinality"])
 	}
 	assertCommand(t, seen["schema"], "read_only", "opaque")
 	if !stringListHas(seen["schema"]["errors"], "failed") {

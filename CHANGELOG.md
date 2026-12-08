@@ -22,6 +22,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Added
+
+- `gauntlet web [--port N] [--host IP] [--json]` serves the browser UI on loopback (`docs/WEB.md`): a Configure screen built on the picker's argv rules — a Reviews screen showing what each review does (summary, membership, exact prompt preview) with an easy on/off toggle per review and a file-signal suggest preview, agents with model/effort pins, run/safety/output options, and a live argv preview — plus dry-run and single-flight launch through the same flag parser and run path as the CLI. The bind is one concrete IP, never a wildcard or a name (default `127.0.0.1`; `--port` default `0` picks a free port); the printed URL carries a one-time token exchanged for an HttpOnly cookie, and every API route passes a Host-header fence before auth, so the surface that launches agents answering HTTP stays local.
+
 ### Fixed
 
 - The `gauntlet pick` filter now matches without diacritics: typing `cafe` finds a project review named `café-…`, and an accented query finds a name spelled without the accent. Matching folded case and normalization form but kept accents exact, so an accented name that collation filed beside its neighbours could not be found by the spelling they use. The search fold strips combining marks after NFD while leaving letters that are not accented spellings of another (`ø`, `ł`) distinct; the exact `did you mean` hints are unchanged. Project prompt discovery now also orders duplicate candidates by collation rather than byte value, so an accented directory wins or loses a duplicated prompt by its letters, not by after every ASCII directory.

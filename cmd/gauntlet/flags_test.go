@@ -536,6 +536,25 @@ func TestParseFlagsShorthandsAndConflicts(t *testing.T) {
 				t.Fatalf("dir = %q, want %q", o.dir, ".")
 			}
 		}},
+		{"web reads its port and host", []string{"web", "--port", "8080", "--host", "127.0.0.1"}, "", func(t *testing.T, o *options) {
+			t.Helper()
+			if o.command != "web" {
+				t.Fatalf("command = %q, want %q", o.command, "web")
+			}
+			if o.webPort != 8080 || o.webHost != "127.0.0.1" {
+				t.Fatalf("webPort/webHost = %d/%q", o.webPort, o.webHost)
+			}
+		}},
+		{"stray jobs under web", []string{"web", "--jobs", "4"}, "does not apply to 'gauntlet web'", nil},
+		{"bare port requires web", []string{"--port", "8080"}, "--port requires 'gauntlet web'", nil},
+		{"bare host requires web", []string{"--host", "127.0.0.1"}, "--host requires 'gauntlet web'", nil},
+		{"web port out of range", []string{"web", "--port", "70000"}, "--port must be between 0 and 65535", nil},
+		{"web host must be an IP, not a name", []string{"web", "--host", "localhost"},
+			"--host must be one concrete IP address", nil},
+		{"web host refuses a wildcard", []string{"web", "--host", "0.0.0.0"},
+			"--host must be one concrete IP address", nil},
+		{"web host refuses a LAN address", []string{"web", "--host", "192.168.1.10"},
+			"loopback only", nil},
 		{"global log follows runs", []string{"runs", "--log", "gauntlet.log"}, "", func(t *testing.T, o *options) {
 			t.Helper()
 			if o.logFile != "gauntlet.log" {
@@ -785,7 +804,7 @@ func TestParseFlagsSeedLiterals(t *testing.T) {
 
 func TestParseFlagsSubcommands(t *testing.T) {
 	for _, c := range []struct{ argv, cmd string }{
-		{"doctor", "doctor"}, {"update", "update"}, {"upgrade", "update"}, {"runs", "runs"}, {"version", "version"},
+		{"doctor", "doctor"}, {"update", "update"}, {"upgrade", "update"}, {"runs", "runs"}, {"version", "version"}, {"web", "web"},
 	} {
 		o, err := parseFlags([]string{c.argv})
 		if err != nil {

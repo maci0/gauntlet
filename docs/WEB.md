@@ -43,7 +43,13 @@ execution by design if reachable, so the defaults are the product:
   HttpOnly, `SameSite=Strict` cookie scoped to the authority (dsh pattern).
   API routes require the cookie or bearer token; unauthenticated API calls
   get a JSON 401. The SPA shell itself may load unauthenticated, as kimi's
-  does; data never does.
+  does; data never does. The token is operator equivalence for the process
+  lifetime — anyone holding it (printed URL, `--json` line, terminal
+  scrollback, a `--log` copy) can launch runs — so stop the server when
+  done. State-changing routes additionally require a JSON content type and,
+  when an `Origin` is sent, a same-authority one: any other loopback port
+  is same-site with this origin, and the cookie alone would ride along on
+  a forged simple request from a compromised local page.
 - Every `/api` route checks the `Host` header against the bound authority
   (plus `localhost`) — the DNS-rebinding fence both examples ship. A forged
   Host gets 403 before auth is even considered.

@@ -1,0 +1,219 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/gauntlet/internal/evidence"
+	"github.com/maci0/gauntlet/internal/gauntlethome"
+	"github.com/maci0/gauntlet/internal/prompt"
+)
+
+// webConfigDoc is the one document the Configure screen renders from. It
+// is pick's input (Discover + pickGroups + treeState + Installed) plus the
+// per-review display text pick compresses away: Summary, Desc, origin,
+// and set membership, so the Reviews screen can say what each review does.
+type webConfigDoc struct {
+	Version      string        `json:"version"`
+	Dir          string        `json:"dir"`
+	PromptDir    string        `json:"promptDir"`
+	Warnings     []string      `json:"warnings"`
+	Agents       []webAgentDoc `json:"agents"`
+	ReviewGroups []webGroupDoc `json:"reviewGroups"`
+	SetNames     []string      `json:"setNames"`
+	Branch       string        `json:"branch"`
+	Branches     []string      `json:"branches"`
+	Dirty        bool          `json:"dirty"`
+	CPUs         int           `json:"cpus"`
+	Defaults     webDefaults   `json:"defaults"`
+	Suggest      webSuggestDoc `json:"suggest"`
+}
+
+type webAgentDoc struct {
+	Tool         string   `json:"tool"`
+	Label        string   `json:"label"`
+	Custom       bool     `json:"custom"`
+	ArgvTemplate []string `json:"argvTemplate,omitempty"`
+}
+
+type webReviewDoc struct {
+	Name    string   `json:"name"`
+	Summary string   `json:"summary"`
+	Desc    string   `json:"desc"`
+	Origin  string   `json:"origin"`
+	Sets    []string `json:"sets"`
+}
+
+type webGroupDoc struct {
+	Name    string         `json:"name"`
+	Reviews []webReviewDoc `json:"reviews"`
+}
+
+type webDefaults struct {
+	Timeout        string `json:"timeout"`
+	SuggestTimeout string `json:"suggestTimeout"`
+	Retries        int    `json:"retries"`
+	KeepRuns       int    `json:"keepRuns"`
+}
+
+type webSuggestDoc struct {
+	FileSignalName string   `json:"fileSignalName"`
+	Agents         []string `json:"agents"`
+}
+
+// buildWebConfig discovers reviews for dir and assembles both the doc the
+// browser renders and the webBuildCtx the argv builder consumes. The two
+// are built from the same pickGroups output so they cannot disagree about
+// grouping or order.
+func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (webConfigDoc, webBuildCtx, prompt.Set, error) {
+	if dir == "" {
+		dir = s.defaultDir
+	}
+	// Expand ~ and $VAR exactly as the parser expands --dir/--prompt-dir
+	// at launch, so Configure previews the tree a launch would run.
+	expanded, err := gauntlethome.ExpandPath(dir)
+	if err != nil {
+		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, fmt.Errorf("dir %q: %v", dir, err)
+	}
+	dir = expanded
+	if promptDir != "" {
+		expanded, err := gauntlethome.ExpandPath(promptDir)
+		if err != nil {
+			return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, fmt.Errorf("prompt-dir %q: %v", promptDir, err)
+		}
+		promptDir = expanded
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, fmt.Errorf("dir %q: %v", dir, err)
+	}
+	dir = abs
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, fmt.Errorf("dir %s does not exist", dir)
+	}
+	set, warnings, err := prompt.Discover(ctx, promptDir, dir)
+	if err != nil {
+		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, err
+	}
+	if set.Len() == 0 {
+		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, fmt.Errorf("no reviews found for %s", dir)
+	}
+	branch, targets, dirty, err := treeState(ctx, dir)
+	if err != nil {
+		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, err
+	}
+	if warnings == nil {
+		warnings = []string{}
+	}
+	if targets == nil {
+		targets = []string{}
+	}
+
+	// Set membership per review, static sets only (dynamic all/project
+	// would decorate every row identically).
+	memberOf := map[string][]string{}
+	for _, setName := range prompt.SetNames() {
+		for _, member := range prompt.Sets[setName] {
+			memberOf[member] = append(memberOf[member], setName)
+		}
+	}
+	reviewDoc := func(name string) webReviewDoc {
+		rev, _ := set.Get(name)
+		sets := memberOf[name]
+		if sets == nil {
+			sets = []string{}
+		}
+		return webReviewDoc{
+			Name:    name,
+			Summary: rev.Summary(),
+			Desc:    rev.Desc(),
+			Origin:  webOriginString(rev.Origin),
+			Sets:    sets,
+		}
+	}
+
+	groups := pickGroups(set)
+	docGroups := make([]webGroupDoc, 0, len(groups))
+	bctx := webBuildCtx{Reserved: append(prompt.SetNames(), prompt.Suggest), Dirty: dirty, CPUs: runtime.NumCPU()}
+	seen := map[string]bool{}
+	for _, g := range groups {
+		dg := webGroupDoc{Name: g.Name}
+		bg := webReviewGroup{Name: g.Name}
+		for _, r := range g.Reviews {
+			dg.Reviews = append(dg.Reviews, reviewDoc(r.Name))
+			bg.Reviews = append(bg.Reviews, r.Name)
+			if !seen[r.Name] {
+				seen[r.Name] = true
+				bctx.Known = append(bctx.Known, r.Name)
+			}
+		}
+		docGroups = append(docGroups, dg)
+		bctx.Groups = append(bctx.Groups, bg)
+	}
+
+	installed := agent.Installed()
+	bctx.Installed = installed
+	agentDocs := make([]webAgentDoc, 0, len(installed))
+	for _, spec := range installed {
+		doc := webAgentDoc{Tool: spec.Tool, Label: spec.Label()}
+		if def, ok := agent.CustomDef(spec.Tool); ok {
+			doc.Custom = true
+			doc.ArgvTemplate = def.Argv
+		}
+		agentDocs = append(agentDocs, doc)
+	}
+
+	doc := webConfigDoc{
+		Version:      version,
+		Dir:          dir,
+		PromptDir:    promptDir,
+		Warnings:     warnings,
+		Agents:       agentDocs,
+		ReviewGroups: docGroups,
+		SetNames:     prompt.SetNames(),
+		Branch:       branch,
+		Branches:     targets,
+		Dirty:        dirty,
+		CPUs:         runtime.NumCPU(),
+		Defaults: webDefaults{
+			Timeout:        webDurString(defaultTimeout),
+			SuggestTimeout: webDurString(defaultTimeout),
+			Retries:        defaultRetries,
+			KeepRuns:       defaultKeepRuns,
+		},
+		Suggest: webSuggestDoc{
+			FileSignalName: evidence.AgentName,
+			Agents:         agent.Labels(installed),
+		},
+	}
+	return doc, bctx, set, nil
+}
+
+func webOriginString(origin prompt.Origin) string {
+	switch origin {
+	case prompt.Project:
+		return "project"
+	case prompt.Dir:
+		return "dir"
+	default:
+		return "bundled"
+	}
+}
+
+// webDurString formats a duration in the flag parser's own spelling:
+// whole minutes as "30m", anything else as total seconds. Never the
+// compound humanize form, which parseDuration rejects.
+func webDurString(d time.Duration) string {
+	if d%time.Minute == 0 {
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	}
+	return fmt.Sprintf("%ds", int(d/time.Second))
+}

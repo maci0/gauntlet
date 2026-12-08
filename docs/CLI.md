@@ -17,6 +17,7 @@ installed.
 | `gauntlet runs [--limit N] [--offset N] [--restore RUN-ID] [--json]` | list recent runs recorded under `~/.local/state/gauntlet`. A listing rebuilds a missing `index.jsonl` from the journal files, appends every newer unindexed journal when the listing is stale, and fills a crashed run that sits behind a later Close from its journal. The journal path and the note naming pruned runs still recoverable are printed even when the listing itself is empty. |
 | `gauntlet show <run-id>` | replay one run's journal |
 | `gauntlet resume [<run-id>]` | with no id, list the runs a crash cut off (an OOM kill, a crashed session, a power cut) and whether each can continue; with one, continue that run where it stopped. See [Resuming after a crash](RUNS.md#resuming-after-a-crash). |
+| `gauntlet web [--port N] [--json]` | serve the browser UI on loopback: compose a run with the picker's argv rules, launch it, and dry-run it. See [Web UI](WEB.md). |
 | `gauntlet schema [command]` | print the clispec description of this command. No network, no config, and no state root. A command path keeps that command and the top-level fields. The description follows [the CLI Spec](https://clispec.dev) v0.3, which is a candidate and not a conformance badge. |
 | `gauntlet version` / `help` | print the version / this help. In JSON the version document also carries `build_mode` (`plain`, `race`, `cover`, or `race+cover`), naming how this binary was compiled |
 
@@ -24,7 +25,7 @@ Each subcommand reads only the flags that mean something to it: `pick` takes
 `-C/--dir`, `--dirs` (and its `--target-dirs` alias), and `--prompt-dir`;
 `doctor` takes `--bin` and `--agent-cmd`; `update` takes `--check` and
 `--update-repo`; `runs` takes `--limit`, `--offset`, `--restore`, and
-`--fields`; `show`, `resume`, `schema`, `version`, and `help` take none of
+`--fields`; `web` takes `--port` and `--host`; `show`, `resume`, `schema`, `version`, and `help` take none of
 their own. `review` takes the same flags as a bare `gauntlet`, which in turn
 refuses `--check` and the `runs` flags rather than starting a run that ignores
 them. `--output`, `--json`, `--log`, and `--no-color` work on every command and
@@ -347,6 +348,13 @@ so it is the version before the last one and no further back.
 | `--restore RUN-ID` | none | Put a pruned run back in the listing, by the id `gauntlet runs` names under "Pruned, still recoverable". The journal moves out of `pruned/` and its index row is written again, so `gauntlet show RUN-ID` replays it. A run that is not pruned (JSON kind `not_found`) exits 2; a run already back in the listing with nothing quarantined succeeds without moving anything, so a retry converges; only a run held in both the listing and the quarantine is `conflict` (exit 2). Given twice, it is a usage error too: the last value would otherwise win and the id the first named would be restored by nobody. |
 | `--fields LIST` | none | With JSON output, keep these fields of each run. Names are the keys of a `runs` record. An unknown name is a usage error (exit 2), and an empty value is refused. The flag does not apply to the error envelope or to `--restore`; that combination is a usage error. A field the row left out stays absent. |
 | `--json` | off | Alias of `--output json`. On `gauntlet runs`, print the listing as one JSON object on stdout, for a script or a dashboard: `home` and `journals` (the state paths, with the home directory shortened to `~`, so a script expands the leading `~` before handing either to a tool), `runs` (the index rows, each the same fields the journal wrote, with every count a number rather than a humanized column, and an `args` argument a credential was stripped from reading `[redacted]` where the key was, since an operator's `--agent-cmd` names one), `pruned` (the ids `--restore` takes, all of them rather than the five the table names), and `history` (the state tree behind the rows: `journals`, `rows`, `disagreed`, `pruned`, `truncated`, and `agents`, how many custom agent definitions `GAUNTLET_HOME/agents.json` holds, so a restored tree can be checked against the copy it came from; every count but `rows` is one `gauntlet doctor` prints on its Run history line). The same object also carries `items` (the same records as `runs`, narrowed by `--fields` when that flag is set), `total`, `offset`, `limit`, and `truncated` for the page. `history.truncated` counts journals cut mid-line and is not the page flag. Nothing else is written to stdout, and the table's legend and column layout are left behind, so a pipe carries the document alone. An empty listing is `{"runs": [], ...}`, not a message. With `--restore` it prints `{"restored": "RUN-ID"}` and does not add the page fields. Errors are unchanged, including the exit codes, with one exception: an `agents.json` that cannot be parsed is reported on stderr and exits 1 rather than counting as zero definitions, so a corrupt copy of the file is not read as a tree that had none. |
+
+### Web
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `--port N` | `0` | `gauntlet web` listen port; `0` picks a free port. |
+| `--host IP` | `127.0.0.1` | `gauntlet web` bind address: one concrete IP, never a wildcard or a name. Loopback only; the printed URL carries a one-time token exchanged for a cookie, and every API route also passes a Host-header fence. |
 
 ## Environment variables
 

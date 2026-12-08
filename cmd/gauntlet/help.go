@@ -132,6 +132,10 @@ var helpGroups = []flagGroup{
 		{"", "restore", "RUN-ID", "runs: put a pruned run back in the listing"},
 		{"", "fields", "LIST", "runs: keep these fields of each run when the output is JSON"},
 	}},
+	{"Web", []flagDoc{
+		{"", "port", "N", "web: listen port (0 = pick a free port)"},
+		{"", "host", "IP", "web: bind address, one concrete IP (default 127.0.0.1, loopback only)"},
+	}},
 }
 
 var helpCommands = []struct{ Cmd, Help string }{
@@ -144,6 +148,7 @@ var helpCommands = []struct{ Cmd, Help string }{
 	{"gauntlet runs [--limit N] [--json]", "list recent runs; rebuilds a missing index from the journals"},
 	{"gauntlet show <run-id>", "replay one run's journal"},
 	{"gauntlet resume [<run-id>]", "list runs a crash cut off, or continue one where it stopped"},
+	{"gauntlet web [--port N] [--json]", "serve the browser UI on loopback: configure, launch, dry-run"},
 	{"gauntlet schema [command]", "print the clispec description of this command"},
 	{"gauntlet version", "print the version and exit"},
 	{"gauntlet help", "show this help and exit"},
@@ -153,7 +158,7 @@ var helpCommands = []struct{ Cmd, Help string }{
 // the unknown-command hint both read this list, so a new word cannot land in
 // one place and not the other.
 var commandNames = []string{
-	"help", "review", "pick", "doctor", "update", "upgrade", "runs", "show", "resume", "schema", "version",
+	"help", "review", "pick", "doctor", "update", "upgrade", "runs", "show", "resume", "schema", "version", "web",
 }
 
 func canonicalCommand(name string) string {

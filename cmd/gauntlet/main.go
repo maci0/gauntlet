@@ -361,6 +361,8 @@ func run(argv []string) (code int) {
 		return cmdShowAt(stdout, opts.showRun, opts.wantsJSON())
 	case "resume":
 		return cmdResumeAt(stdout, pal, opts.resumeRun, opts.wantsJSON())
+	case "web":
+		return cmdWeb(ctx, stdout, opts)
 	case "schema":
 		return cmdSchema(stdout, opts.schemaArgs)
 	case "version":
