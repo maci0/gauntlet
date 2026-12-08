@@ -16,10 +16,10 @@ import (
 // The root being writable is not the question a run asks: every journal is
 // created through MkdirAllPrivateDurable, which refuses to create through a
 // component that is not a real directory. A runs/ that arrived as a symlink
-// refuses every journal write while a plain create in the root still succeeds,
-// and a run reports that loss as one warning line that scrolls past mid-run.
-// doctor has to call such a root unusable, or an install that records nothing
-// looks healthy.
+// refuses every journal write while a plain create in the root still succeeds.
+// A run reports that loss at startup (two Warning lines in main.go) and
+// then runs without a journal; doctor has to call such a root unusable, or
+// an install that records nothing looks healthy.
 func TestDoctorReportsAStateRootWhoseJournalsCannotBeCreated(t *testing.T) {
 	state := t.TempDir()
 	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
@@ -57,8 +57,8 @@ func TestDoctorReportsAStateRootWhoseJournalsCannotBeCreated(t *testing.T) {
 // one no journal directory can be created under, so the chain is walked rather
 // than the root stat-ed alone. This is the shape a state root under the system
 // temporary directory has on macOS, where /var is a link to private/var, and a
-// root there does not exist yet -- the branch a stat-and-probe alone reports as
-// healthy.
+// root there does not exist yet. Stat-and-probe alone (no chain walk) would
+// report that missing root as healthy.
 func TestStateRootProblemWalksTheChainAboveTheRoot(t *testing.T) {
 	base := t.TempDir()
 	link := filepath.Join(t.TempDir(), "link")

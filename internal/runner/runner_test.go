@@ -1108,8 +1108,8 @@ func TestLockNoteWithATrailingFragment(t *testing.T) {
 }
 
 // Note is written from the event consumer while Release runs on the process
-// that owns the lock. Overlapping them used to Pwrite a descriptor that
-// Release had already closed, which is a recycled-fd bug under the detector.
+// that owns the lock. Overlapping them must not Pwrite a descriptor that
+// Release has already closed, which is a recycled-fd bug under the detector.
 func TestLockNoteAndReleaseDoNotRace(t *testing.T) {
 	dir := t.TempDir()
 	lock, err := Acquire(LockPath(dir))
@@ -1705,8 +1705,8 @@ echo "RESULT: changed=1"`)
 
 // Untracked files do not block --merge-into. The merge is a scratch checkout
 // of committed work, so a local notes.txt was never going to be in it, and
-// --jobs has allowed untracked files since 1.12. Treating them as dirty used
-// to skip the merge and drop a loop's committed work.
+// --jobs allows untracked files for the same reason. Treating them as dirty
+// would skip the merge and drop a loop's committed work.
 func TestMergeIntoIgnoresUntrackedFiles(t *testing.T) {
 	repo := testRepo(t)
 	gitRun(t, repo, "branch", "main-line")
@@ -1900,7 +1900,7 @@ sleep 0.2`)
 // Untracked files are not what --jobs objects to: a review works from a
 // commit, so a file git never heard of is not work it would miss, and it
 // cannot collide with a merge that does not create that path. Refusing to run
-// over someone's scratch script was a dead end, since the commit step stages
+// over someone's scratch script is a dead end, since the commit step stages
 // tracked files only and would leave it there forever.
 func TestUntrackedFilesDoNotBlockWorktreeMode(t *testing.T) {
 	repo := testRepo(t)
@@ -2029,10 +2029,11 @@ func TestCommitNowFailureNamesWhyTheAgentStopped(t *testing.T) {
 }
 
 // What a run writes into a project's history is the project's, not this
-// tool's. This is the regression guard for a repository that once carried 125
-// commits authored by "gauntlet <gauntlet@localhost>", every one of them
-// subjected "X-review: automated review fixes" and threaded through a merge
-// node saying which run produced it. None of that may come back.
+// tool's. No commit subject, author, or merge message a run writes may name
+// this tool, the review pass, or the automation behind it. This test is the
+// guard: it fails if a run writes a subject like "X-review: automated
+// review fixes", an author crediting the tool, or a merge node naming the
+// run that produced it.
 func TestRunLeavesNoTraceOfItselfInTheHistory(t *testing.T) {
 	repo := testRepo(t)
 	before := gitOut(t, repo, "rev-parse", "HEAD")
@@ -2311,9 +2312,9 @@ echo "RESULT: no-changes"`)
 }
 
 // holdAfterCancel is a transcript reader that publishes after the agent is
-// gone, once the test unblocks it. It is the race runReview used to have:
-// review_end went out while Run was still in flight, and the tick landed on
-// the next review sharing that agent lane.
+// gone, once the test unblocks it. It reproduces the race where review_end
+// goes out while Run is still in flight and the tick lands on the next
+// review sharing that agent lane.
 type holdAfterCancel struct {
 	cancelled chan struct{}
 	release   chan struct{}

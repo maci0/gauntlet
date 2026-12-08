@@ -21,7 +21,8 @@ import (
 	"github.com/maci0/gauntlet/internal/selfupdate"
 )
 
-// documentedFlags is every flag name the help screen claims to have.
+// documentedFlags is every flag name in the helpGroups table. printUsage
+// renders those rows, so this is the set the help screen shows.
 func documentedFlags() map[string]bool {
 	out := map[string]bool{}
 	for _, g := range helpGroups {
@@ -34,7 +35,9 @@ func documentedFlags() map[string]bool {
 	return out
 }
 
-// registeredFlags is every flag the CLI actually accepts.
+// registeredFlags is every name buildFlagSet registers on the main flag
+// set. Subcommand-only flags a command reads itself are not in this set;
+// they are covered against their own tables elsewhere.
 func registeredFlags() map[string]bool {
 	fs, _ := buildFlagSet(&options{})
 	out := map[string]bool{}
@@ -443,8 +446,8 @@ func TestParseFlagsShorthandsAndConflicts(t *testing.T) {
 		{"usage limit without a probe", []string{"--usage-limit", "80"}, "used together", nil},
 		{"usage probe without a limit", []string{"--usage-cmd", "true"}, "used together", nil},
 		// The probe is split on whitespace, so a blank one is no probe at
-		// all: it used to pass the pairing check above and leave the limit
-		// set and inert for the whole run.
+		// all. Passing the pairing check would leave the limit set and
+		// inert for the whole run.
 		{"blank usage probe", []string{"--usage-cmd", "   ", "--usage-limit", "80"},
 			"--usage-cmd is blank", nil},
 		{"usage probe and limit together", []string{"--usage-cmd", "sh -c 'echo 1'", "--usage-limit", "80"}, "", func(t *testing.T, o *options) {
@@ -967,8 +970,9 @@ func TestUnknownFlagSuggestsClosest(t *testing.T) {
 }
 
 // The flag package names every flag with one dash, whatever its length, so
-// `--timeout` used to come back as `-timeout`: a spelling no flag on this CLI
-// has, printed next to messages that write the same flag as `--timeout`. A
+// `--timeout` would come back as `-timeout`: a spelling no flag on this CLI
+// has, printed next to messages that write the same flag as `--timeout`.
+// enhanceFlagError rewrites registered names to the help spelling. A
 // shorthand keeps the one dash, and it is the only form that has one.
 func TestFlagErrorsSpellFlagsTheWayTheHelpScreenDoes(t *testing.T) {
 	for _, c := range []struct{ args, want string }{
@@ -1277,9 +1281,9 @@ func TestParseFlagsRejectsFilePromptDir(t *testing.T) {
 
 // A path that is not a directory is a flag value the parser refuses, so every
 // way of getting it wrong is reported from the same place, with the usage
-// screen behind the message. The missing case used to be the one that lost it:
-// --dir and --dirs were resolved when the run started, and --prompt-dir only
-// for the half where the path exists and is a file.
+// screen behind the message. Missing and is-a-file are checked for --dir,
+// --dirs, and --prompt-dir alike: checking only the is-a-file half would
+// report the two mistakes a user can make with one flag differently.
 func TestParseFlagsRejectsPathsThatAreNotDirectories(t *testing.T) {
 	base := t.TempDir()
 	file := filepath.Join(base, "not-a-dir")

@@ -42,7 +42,7 @@ func runFakeProc(t *testing.T, body string, tune func(*procOpts)) ([]normalize.L
 }
 
 // Timeout 0 is "no bound", the same contract --runtime 0 has. time.NewTimer(0)
-// fires immediately, so a zero timeout used to kill the child before it ran.
+// fires immediately, so a zero timeout must not kill the child before it ran.
 func TestZeroTimeoutMeansUnlimited(t *testing.T) {
 	_, res := runFakeProc(t, "sleep 0.3\necho done", func(o *procOpts) { o.Timeout = 0 })
 	if res.TimedOut {
@@ -280,9 +280,9 @@ func TestStreamUsageWithoutCallback(t *testing.T) {
 }
 
 func TestOverlongLineDoesNotStallTheStream(t *testing.T) {
-	// One physical line past maxLineBytes used to end the read: the child
-	// then blocked on a full pipe until the timeout killed it. The whole
-	// stream must survive instead.
+	// One physical line past maxLineBytes must not end the read: the child
+	// would then block on a full pipe until the timeout killed it. The whole
+	// stream must survive.
 	got, res := runFakeProc(t,
 		`{ printf 'x'; head -c 5000000 /dev/zero | tr '\0' 'x'; printf '\nafter\nRESULT: ok\n'; }`,
 		func(o *procOpts) { o.Timeout = 15 * time.Second })
