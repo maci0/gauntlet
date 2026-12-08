@@ -164,13 +164,13 @@ func canonicalCommand(name string) string {
 }
 
 var helpExamples = []struct{ Cmd, Help string }{
-	{"gauntlet -a claude --once", "one pass over every review, then stop"},
-	{"gauntlet -r quick -x test-review", "a named set, minus one review"},
-	{"gauntlet -j 4 -a mixed", "four at a time, worktree-isolated and merged"},
-	{"gauntlet -r quick --stacked-prs --pr-base main", "selected reviews as an unmerged PR stack"},
+	{"gauntlet --agents claude --once", "one pass over every review, then stop"},
+	{"gauntlet --reviews quick --exclude test-review", "a named set, minus one review"},
+	{"gauntlet --jobs 4 --agents mixed", "four at a time, worktree-isolated and merged"},
+	{"gauntlet --reviews quick --stacked-prs --pr-base main", "selected reviews as an unmerged PR stack"},
 	{"gauntlet --dirs ~/src/*", "every repo under ~/src, in parallel"},
 	{"gauntlet --suggest --yes --tui", "agent-picked reviews, live dashboard"},
-	{"gauntlet --agent-cmd pi='pi -p {prompt}' -a pi", "run an agent gauntlet does not ship"},
+	{"gauntlet --agent-cmd pi='pi -p {prompt}' --agents pi", "run an agent gauntlet does not ship"},
 	{"gauntlet runs --restore <run-id>", "put a pruned run back in the listing"},
 	{"gauntlet runs --json | jq '.runs[].run_id'", "the run index, for a script"},
 }

@@ -362,6 +362,11 @@ func TestRestoreRejectsAPageOrAProjection(t *testing.T) {
 		t.Fatalf("--offset --restore: exit %d\n%s", code, errOut)
 	}
 	errorEnvelope(t, errOut)
+	code, _, errOut = runBoth(t, []string{"runs", "--json", "--limit", "3", "--restore", "20260102T150405Z-1"})
+	if code != exitUsage || !strings.Contains(errOut, "--limit does not apply with --restore") {
+		t.Fatalf("--limit --restore: exit %d\n%s", code, errOut)
+	}
+	errorEnvelope(t, errOut)
 	// An empty --restore names no run: it must refuse rather than fall through
 	// to the listing, which is the opposite of what was asked for.
 	code, _, errOut = runBoth(t, []string{"runs", "--json", "--restore="})
@@ -412,6 +417,7 @@ func TestMissingAndAlreadyListedRunsCarryReservedKinds(t *testing.T) {
 		{[]string{"runs", "--json", "--restore", absent}, "not_found"},
 		{[]string{"runs", "--json", "--restore", listed}, "conflict"},
 		{[]string{"runs", "--json", "--restore", "not a run id"}, "usage"},
+		{[]string{"show", "../evil", "--json"}, "usage"},
 	} {
 		code, _, errOut := runBoth(t, tc.argv)
 		if code != exitUsage {

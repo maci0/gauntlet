@@ -708,7 +708,13 @@ func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
 	if err != nil {
 		// An id that names nothing is a bad argument, like an unknown review
 		// name for --show-prompt: exit 2, kind not_found. A journal that
-		// exists but cannot be read is a general failure.
+		// exists but cannot be read is a general failure. An id outside the
+		// safe charset never named a run at all: usage, the kind resume and
+		// restore give the same value, so a script need not learn two spellings
+		// for one bad argument.
+		if !journal.ValidRunID(runID) {
+			return failExit("usage", fmt.Sprintf("invalid run id: %q", runID))
+		}
 		if errors.Is(err, journal.ErrNoJournal) {
 			// A pruned journal is not missing, and sending its reader to
 			// gauntlet runs shows the id only under the quarantine note, with

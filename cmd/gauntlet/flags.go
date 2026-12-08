@@ -771,6 +771,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 			if isFlagSet(fs, "offset") {
 				return nil, errors.New("--offset does not apply with --restore")
 			}
+			if isFlagSet(fs, "limit") {
+				return nil, errors.New("--limit does not apply with --restore")
+			}
 		}
 		if o.command == "runs" && isFlagSet(fs, "fields") {
 			if !o.wantsJSON() {
