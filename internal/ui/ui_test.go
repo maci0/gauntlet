@@ -788,6 +788,12 @@ func TestDirLabelSanitizesTheName(t *testing.T) {
 	if got := dirLabel("/path/to/red", 40); !strings.Contains(got, "red") {
 		t.Fatalf("dirLabel dropped the directory name: %q", got)
 	}
+	// The home prefix is recognized in either normalization form: a
+	// directory spelled decomposed under a composed home still shortens.
+	t.Setenv("HOME", "/Users/caf\u00e9")
+	if got := dirLabel("/Users/cafe\u0301/repo", 40); !strings.HasPrefix(got, "~/") {
+		t.Fatalf("dirLabel did not shorten an NFD path under an NFC home: %q", got)
+	}
 }
 
 func TestChartDrawsGridWhenEmpty(t *testing.T) {
@@ -1174,6 +1180,12 @@ func TestAgentHuesPreferTheVendorColor(t *testing.T) {
 	}
 	if first, again := h.get("claude"), h.get("claude"); first != again {
 		t.Fatal("an agent's color must be stable across lookups")
+	}
+	// One agent in two normalization forms is one agent: the composed and
+	// decomposed spellings of a name take the same hue, not two.
+	nfcName, nfdName := "café-agent", "cafe\u0301-agent"
+	if a, b := h.get(nfcName), h.get(nfdName); a != b {
+		t.Fatalf("NFC and NFD spellings of one name took different hues: %v and %v", a, b)
 	}
 }
 

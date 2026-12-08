@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/rivo/uniseg"
 
+	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/normalize"
 )
 
@@ -134,6 +135,11 @@ func (h *hueMap) get(label string) lipgloss.AdaptiveColor {
 	if label == "" {
 		return cDim
 	}
+	// One agent, one hue: labels arrive from agent output and the command
+	// line in whatever normalization form typed them, so the composed and
+	// decomposed spellings of one name key the same entry instead of
+	// taking two hues for one agent.
+	label = fuzzy.NFC(label)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if c, ok := h.byName[label]; ok {
@@ -170,9 +176,15 @@ func dirLabel(dir string, w int) string {
 	}
 	dir = normalize.Sanitize(dir)
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if dir == home {
+		// Compare in NFC: the home path the OS reports and the directory a
+		// run was given can spell one name in different normalization forms
+		// (a macOS volume answers NFD, a config or shell NFC), and a byte
+		// prefix test would then leave the home expanded in full where the
+		// short "~" form belongs. Only the comparison is normalized; the
+		// remainder keeps the spelling it arrived in.
+		if fuzzy.NFC(dir) == fuzzy.NFC(home) {
 			dir = "~"
-		} else if rest, ok := strings.CutPrefix(dir, home+string(os.PathSeparator)); ok {
+		} else if rest, ok := strings.CutPrefix(fuzzy.NFC(dir), fuzzy.NFC(home)+string(os.PathSeparator)); ok {
 			dir = "~" + string(os.PathSeparator) + rest
 		}
 	}
