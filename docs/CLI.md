@@ -324,12 +324,17 @@ Only the latest release is supported, and `gauntlet update` resolves
 `releases/latest`; see [Supported versions](../CONTRIBUTING.md#supported-versions).
 
 An update keeps the binary it replaced beside the new one, as
-`<binary>.previous`, so an install that succeeds and then misbehaves is
-rolled back by copying the current binary aside, then moving the previous
-copy into place. A failed copy stops the replacement:
+`<binary>.previous`, with its SHA-256 in `<binary>.previous.sha256`, so an
+install that succeeds and then misbehaves is rolled back by verifying the
+copy against that digest, copying the current binary aside, then moving
+the previous copy into place. A mismatched or missing digest stops the
+rollback; a failed copy stops the replacement:
 
 ```sh
 binary_path=$(command -v gauntlet) &&
+  expected=$(cat "$binary_path.previous.sha256") &&
+  if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$binary_path.previous" | cut -d' ' -f1); else actual=$(shasum -a 256 "$binary_path.previous" | cut -d' ' -f1); fi &&
+  [ "$actual" = "$expected" ] &&
   cp -p "$binary_path" "$binary_path.broken" &&
   mv "$binary_path.previous" "$binary_path"
 ```

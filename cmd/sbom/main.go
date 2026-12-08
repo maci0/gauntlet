@@ -22,6 +22,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/sbom"
 )
 
@@ -130,7 +131,15 @@ func run(args []string) error {
 	if err := doc.Write(&buf); err != nil {
 		return err
 	}
-	if err := os.WriteFile(*out, buf.Bytes(), 0o644); err != nil {
+	outDir := filepath.Dir(*out)
+	outAbs, err := filepath.Abs(*out)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", *out, err)
+	}
+	if err := gauntlethome.WriteStreamAtomic(outDir, "."+filepath.Base(*out)+"-", outAbs, 0o644, func(w io.Writer) error {
+		_, err := w.Write(buf.Bytes())
+		return err
+	}); err != nil {
 		return fmt.Errorf("write %s: %w", *out, err)
 	}
 	fmt.Fprintf(os.Stderr, "sbom: %s lists %d modules\n", *out, len(doc.Components))

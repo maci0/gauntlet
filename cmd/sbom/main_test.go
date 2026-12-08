@@ -317,3 +317,44 @@ func TestRunRejectsMixedBinaries(t *testing.T) {
 		t.Fatalf("run on a mixed set returned %v, want a build info failure", err)
 	}
 }
+
+// The output path is operator-chosen, but a planted symlink there must
+// not redirect the inventory write outside dist/: the write goes through
+// an atomic rename in the destination directory at 0644, so a symlink at
+// the destination is replaced, not followed, and a pre-existing file's
+// looser mode does not survive.
+func TestRunOutputSymlinkIsNotFollowed(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	outside := filepath.Join(dir, "outside.txt")
+	if err := os.WriteFile(outside, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(outside, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "sbom.json")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"-o", link, "-version", "1.0.0", self}); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	got, err := os.ReadFile(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "keep" {
+		t.Fatalf("symlink target overwritten: %q", got)
+	}
+	fi, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || fi.Mode().Perm() != 0o644 {
+		t.Fatalf("output at link is mode %v, want regular 0644", fi.Mode())
+	}
+}

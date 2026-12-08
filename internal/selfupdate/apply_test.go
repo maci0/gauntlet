@@ -360,3 +360,37 @@ func TestSweepStaleTempsRemovesOnlyAbandonedDownloads(t *testing.T) {
 		t.Errorf("the abandoned download should be gone (stat err=%v)", err)
 	}
 }
+
+// Rollback installs <binary>.previous by name, so the copy keepPrevious
+// leaves must carry the digest of the bytes it copied: a copy changed
+// after the update (or planted before one) then fails the verification
+// VerifyPrevious makes before the documented mv, instead of installing
+// whatever a writer of the install directory put there.
+func TestPreviousDigestDetectsTampering(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "gauntlet")
+	if err := os.WriteFile(target, []byte("old binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := keepPrevious(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPrevious(target); err != nil {
+		t.Fatalf("fresh rollback copy refused: %v", err)
+	}
+	prev := target + PreviousSuffix
+	if err := os.WriteFile(prev, []byte("planted binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPrevious(target); err == nil {
+		t.Fatal("tampered rollback copy verified")
+	}
+	// A copy with no recorded digest (planted before any update, or left
+	// by an older build) is unverifiable and refused the same way.
+	if err := os.Remove(target + PreviousDigestSuffix); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPrevious(target); err == nil {
+		t.Fatal("rollback copy without a recorded digest verified")
+	}
+}

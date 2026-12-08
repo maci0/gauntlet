@@ -349,7 +349,8 @@ func keepPrevious(self string) error {
 		tmp.Close()
 		os.Remove(tmpName) // no-op once the rename succeeded
 	}()
-	if _, err := io.Copy(tmp, in); err != nil {
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(tmp, h), in); err != nil {
 		return fmt.Errorf("cannot keep %s for rollback: %w", prev, err)
 	}
 	if err := tmp.Sync(); err != nil {
@@ -369,6 +370,46 @@ func keepPrevious(self string) error {
 	// boot cannot find.
 	if err := gauntlethome.SyncDir(filepath.Dir(self)); err != nil {
 		return fmt.Errorf("cannot record %s: %w", prev, err)
+	}
+	// The digest is what makes the copy verifiable at rollback time, so it
+	// is written through the same atomic path and recorded the same way;
+	// a copy whose digest could not be recorded is still kept, but
+	// VerifyPrevious refuses it, which is the safe direction.
+	digest := hex.EncodeToString(h.Sum(nil))
+	if err := gauntlethome.WriteStreamAtomic(filepath.Dir(self), "."+filepath.Base(self)+PreviousDigestSuffix+"-", self+PreviousDigestSuffix, 0o644, func(w io.Writer) error {
+		_, err := io.WriteString(w, digest+"\n")
+		return err
+	}); err != nil {
+		return fmt.Errorf("cannot record the rollback digest for %s: %w", prev, err)
+	}
+	return nil
+}
+
+// PreviousDigestSuffix names the SHA-256 keepPrevious records beside the
+// rollback copy: the hex digest of the previous binary's bytes, one line.
+const PreviousDigestSuffix = ".previous.sha256"
+
+// VerifyPrevious checks the rollback copy at self+PreviousSuffix against
+// the digest keepPrevious recorded for it, so a documented rollback
+// installs the binary the update replaced and not whatever a writer of
+// the install directory left at that name since. A copy with no recorded
+// digest, or whose bytes no longer match it, is refused.
+func VerifyPrevious(self string) error {
+	prev := self + PreviousSuffix
+	want, err := os.ReadFile(self + PreviousDigestSuffix)
+	if err != nil {
+		return fmt.Errorf("cannot verify rollback copy %s: %w", prev, err)
+	}
+	expect := strings.TrimSpace(string(want))
+	if !isHexDigest(expect) {
+		return fmt.Errorf("recorded rollback digest for %s is malformed", prev)
+	}
+	got, err := fileSum(prev)
+	if err != nil {
+		return fmt.Errorf("cannot verify rollback copy %s: %w", prev, err)
+	}
+	if subtle.ConstantTimeCompare([]byte(got), []byte(strings.ToLower(expect))) != 1 {
+		return fmt.Errorf("rollback copy %s does not match its recorded digest", prev)
 	}
 	return nil
 }

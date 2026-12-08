@@ -846,7 +846,7 @@ install: build ## install into $(BINDIR) (BINDIR defaults to $(HOME)/.local/bin)
 	@# update` gives its copy, so a locally built install can be rolled back
 	@# the same way a released one is, unless it is the same binary: a second
 	@# `make install` of an unchanged build would leave nothing to roll back to.
-	@if [ -f "$(BINDIR)/$(BINARY)" ] && ! cmp -s "$(BINARY)" "$(BINDIR)/$(BINARY)"; then cp -p "$(BINDIR)/$(BINARY)" "$(BINDIR)/$(BINARY).previous"; fi
+	@if [ -f "$(BINDIR)/$(BINARY)" ] && ! cmp -s "$(BINARY)" "$(BINDIR)/$(BINARY)"; then cp -p "$(BINDIR)/$(BINARY)" "$(BINDIR)/$(BINARY).previous"; if command -v sha256sum >/dev/null 2>&1; then sha256sum "$(BINDIR)/$(BINARY).previous" | cut -d' ' -f1 > "$(BINDIR)/$(BINARY).previous.sha256"; else shasum -a 256 "$(BINDIR)/$(BINARY).previous" | cut -d' ' -f1 > "$(BINDIR)/$(BINARY).previous.sha256"; fi; fi
 	install -m 0755 "$(BINARY)" "$(BINDIR)/$(BINARY)"
 	@case ":$$PATH:" in *:"$(BINDIR)":*) ;; *) \
 		echo "note: $(BINDIR) is not on PATH; add it so $(BINARY) can be found" >&2 ;; esac

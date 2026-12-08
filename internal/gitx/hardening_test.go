@@ -1348,3 +1348,53 @@ func TestUnresolvedRefusesAPlantedSymlink(t *testing.T) {
 		t.Fatal("the marker scan followed a symlink out of the checkout")
 	}
 }
+
+// A remote argument shaped as a URL or path (ext::, file://, /path,
+// host:path, -option) is not a configured remote name: git fetch/push/
+// ls-remote <repository> accepts any of them, so a push-remote flag shaped
+// that way fetches from an arbitrary source instead of the named remote
+// whose URL and pack pins the stack preflight validated. Every
+// remote-taking method refuses anything that is not a plain remote name.
+func TestRemoteNameRefusesURLAndPathShapes(t *testing.T) {
+	r := newRepo(t)
+	src := newRepo(t)
+	gitIn(t, r.Dir, "remote", "add", "origin", "file://"+src.Dir)
+	ctx := context.Background()
+	if _, _, err := r.RemoteBranchTip(ctx, "origin", "main"); err != nil {
+		t.Fatalf("configured remote refused: %v", err)
+	}
+	bad := []string{
+		"ext::sh -c true", "file://" + src.Dir, src.Dir, "./local",
+		"https://127.0.0.1:1/o/r.git", "git@host.invalid:o/r.git",
+		"-upload-pack=touch pwned", "--upload-pack=touch pwned", "", "a/b", "a..b",
+	}
+	for _, remote := range bad {
+		if _, _, err := r.RemoteBranchTip(ctx, remote, "main"); err == nil {
+			t.Errorf("RemoteBranchTip accepted remote %q", remote)
+		}
+		if _, err := r.FetchRemoteBranchTip(ctx, remote, "main"); err == nil {
+			t.Errorf("FetchRemoteBranchTip accepted remote %q", remote)
+		}
+		if _, err := r.RemoteURL(ctx, remote); err == nil {
+			t.Errorf("RemoteURL accepted remote %q", remote)
+		}
+		if _, err := r.RemotePushURL(ctx, remote); err == nil {
+			t.Errorf("RemotePushURL accepted remote %q", remote)
+		}
+		if _, err := r.RemoteBranchesWithPrefix(ctx, remote, "review"); err == nil {
+			t.Errorf("RemoteBranchesWithPrefix accepted remote %q", remote)
+		}
+		if err := r.PushBranch(ctx, remote, "review/x"); err == nil {
+			t.Errorf("PushBranch accepted remote %q", remote)
+		}
+		if err := r.CanPushBranch(ctx, remote, "HEAD", "review/x"); err == nil {
+			t.Errorf("CanPushBranch accepted remote %q", remote)
+		}
+		if err := r.FetchBranch(ctx, remote, "review/x"); err == nil {
+			t.Errorf("FetchBranch accepted remote %q", remote)
+		}
+		if err := r.PushRef(ctx, remote, "HEAD", "refs/heads/review/x"); err == nil {
+			t.Errorf("PushRef accepted remote %q", remote)
+		}
+	}
+}
