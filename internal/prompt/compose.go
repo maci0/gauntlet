@@ -451,18 +451,13 @@ const (
 	// rest are counted, not kept: a list that stops early and says it did
 	// tells the reader what a list that stops early silently does not.
 	suggestionUnknownMax = 20
-	// suggestionPickedMax bounds how many picked reviews one triage answer
-	// schedules. Each pick is a full agent launch, so the answer's pick
-	// count is a spend multiplier: a tree with hundreds of reviews would
-	// otherwise let one output line per review schedule hundreds of runs.
-	suggestionPickedMax = 20
 )
 
 // ParseSuggestions extracts RELEVANT: lines from an agent's output. Names not
 // in available are returned separately so the caller can report them instead
 // of silently running something else, capped at suggestionUnknownMax with the
-// remainder counted in dropped. Picks stop at suggestionPickedMax, the bound
-// on how many reviews one answer schedules.
+// remainder counted in dropped. Picks need no cap of their own: each names a
+// discovered review at most once, so the catalog bounds them.
 func ParseSuggestions(out string, available []string) (picked []Suggestion, unknown []string, dropped int) {
 	known := make(map[string]bool, len(available))
 	for _, a := range available {
@@ -513,7 +508,7 @@ func ParseSuggestions(out string, available []string) (picked []Suggestion, unkn
 			text = rest
 		}
 		seen[name] = true
-		if weight == 0 || len(picked) >= suggestionPickedMax {
+		if weight == 0 {
 			continue
 		}
 		reason := normalize.Truncate(fuzzy.NFC(strings.TrimSpace(normalize.Sanitize(text))), catalogDescMax)

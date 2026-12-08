@@ -861,7 +861,7 @@ func exitCode(cmd *exec.Cmd, err error) int {
 
 // suggestTailBytes bounds what the triage step keeps of an agent's output.
 // The RELEVANT lines are pinned to the very end by the prompt, and the
-// parser caps how many it keeps (suggestionPickedMax picks at most ~160
+// parser bounds what it keeps (one pick per discovered review, at most ~160
 // bytes each, suggestionUnknownMax names at most 200 bytes each), so a few
 // dozen lines sit far below this while memory stays flat no matter how much
 // the agent prints.

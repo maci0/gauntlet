@@ -22,6 +22,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Changed
+
+- `--suggest` no longer caps one triage answer at 20 reviews. Every
+  discovered review the answer names is scheduled, each once at its weight,
+  so the catalog bounds the picks.
+
 ## 1.57.0
 
 ### Security
