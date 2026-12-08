@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/maci0/gauntlet/internal/prompt"
-	"github.com/rivo/uniseg"
 )
 
 // ListReviews prints the available reviews, which are scheduled, and the sets.
@@ -95,99 +94,4 @@ func ReviewMark(weight int) string {
 	default:
 		return "○"
 	}
-}
-
-// Cells is how many terminal columns s occupies.
-//
-// Neither bytes nor runes answer that. A CJK glyph is two columns wide and a
-// combining mark is none, so a column budget counted either way lets a review
-// name from the reviewed tree push everything after it out of line. The
-// dashboard already measures this way; these listings are the same text on
-// the same terminal, and were the last place still counting something else.
-func Cells(s string) int { return uniseg.StringWidth(s) }
-
-// PadCells right-pads s to w terminal columns. fmt's %-*s pads to a rune
-// count, which is the same number only for text that happens to be narrow.
-func PadCells(s string, w int) string {
-	if gap := w - Cells(s); gap > 0 {
-		return s + strings.Repeat(" ", gap)
-	}
-	return s
-}
-
-// PadCellsLeft left-pads s to w terminal columns, the %*s side. fmt's
-// right-aligning verb has the same rune-count limit PadCells exists to avoid.
-func PadCellsLeft(s string, w int) string {
-	if gap := w - Cells(s); gap > 0 {
-		return strings.Repeat(" ", gap) + s
-	}
-	return s
-}
-
-// ReviewNameColumn is the width the per-review listings give a review name,
-// one column wider than the widest of them. Measured in Cells for the reason
-// Cells exists: every one of these names can come from a reviewed repository
-// and be written in any script, and a column budget counted in bytes or runes
-// is short by exactly the double-width glyphs in the longest name, which puts
-// the whole rest of the line one column-group left of the header.
-func ReviewNameColumn(names []string) int {
-	w := 0
-	for _, n := range names {
-		w = max(w, Cells(n))
-	}
-	return w + 1
-}
-
-// TrimCells cuts s to at most w terminal columns, ellipsis included, between
-// grapheme clusters so a cut never lands inside one.
-func TrimCells(s string, w int) string {
-	if w <= 0 {
-		return ""
-	}
-	if Cells(s) <= w {
-		return s
-	}
-	if w == 1 {
-		return "…"
-	}
-	var b strings.Builder
-	used := 0
-	for len(s) > 0 {
-		cluster, rest, _, _ := uniseg.FirstGraphemeClusterInString(s, -1)
-		cw := Cells(cluster)
-		if used+cw > w-1 { // one column is reserved for the ellipsis
-			break
-		}
-		used += cw
-		b.WriteString(cluster)
-		s = rest
-	}
-	return strings.TrimRight(b.String(), " ") + "…"
-}
-
-// WrapIndent wraps a comma-separated list under a hanging indent. Columns
-// count terminal Cells, the same measurement Cells gives every other column
-// here, so a name from the reviewed tree that is not narrow does not push the
-// rest of its line out of place.
-func WrapIndent(s string, width, indent int) string {
-	if width-indent < 20 {
-		return s
-	}
-	var b strings.Builder
-	col := indent
-	for i, word := range strings.Split(s, " ") {
-		n := Cells(word)
-		if i > 0 {
-			if col+n+1 > width {
-				b.WriteString("\n" + strings.Repeat(" ", indent))
-				col = indent
-			} else {
-				b.WriteString(" ")
-				col++
-			}
-		}
-		b.WriteString(word)
-		col += n
-	}
-	return b.String()
 }
