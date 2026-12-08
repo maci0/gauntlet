@@ -41,7 +41,8 @@ names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
 - `uvx` (from [uv](https://docs.astral.sh/uv/getting-started/installation/)),
   shellcheck, and node on `PATH`, for `make check-scripts` and so for
   `make verify`. The Go half of the tree needs none of them. macOS ships no
-  shellcheck: `brew install shellcheck`.
+  shellcheck: `brew install shellcheck`. Node's pin is in `.node-version`
+  (read by nvm/fnm/volta) and must match `NODE_VERSION` in the Makefile.
 
 ## Build and test
 
@@ -192,13 +193,14 @@ so a manual run never cancels the push it repeats.
 ## Maintainer scripts
 
 `scripts/` is not part of the build; only its lint runs on a pull request.
-The two entry points below are run by hand and have no `make` target.
+The screenshot entry point has the `make shots` target below; the suggester
+calibrator is run by hand.
 
 The README screenshots (`assets/dashboard.png`, `assets/launcher.png`) are
 regenerated with:
 
 ```sh
-./scripts/shots.sh
+make shots
 ```
 
 It needs uv, a Chromium-based browser, ImageMagick, and fontconfig
@@ -339,7 +341,7 @@ Nothing in the Go tree reads it, so only the tests in
 markup invariants WCAG 2.2 AA needs, and `siteassets_test.go` the assets the
 deploy publishes. Its logos and dashboard
 screenshot are copies of the ones in `assets/`, because the site deploys
-`site/public` alone. `./scripts/shots.sh` rewrites the deployed copy of the
+`site/public` alone. `make shots` (via `./scripts/shots.sh`) rewrites the deployed copy of the
 dashboard beside the asset it renders, so regenerating the screenshots no
 longer leaves the site on the previous picture. `siteassets_test.go` in the
 same package holds the deploy to that: a deployed copy that differs from the

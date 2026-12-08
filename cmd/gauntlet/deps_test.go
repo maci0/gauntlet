@@ -469,6 +469,9 @@ func TestScriptsToolPinsMatchCI(t *testing.T) {
 	if scriptVer := richPin(script); scriptVer != makefilePin(makefile, "RICH_VERSION") {
 		t.Errorf("rich pin mismatch: render.py has %s, Makefile has %s", scriptVer, makefilePin(makefile, "RICH_VERSION"))
 	}
+	if nodeFile := strings.TrimSpace(readRepoFile(t, filepath.Join(root, ".node-version"))); nodeFile != strings.TrimPrefix(makefilePin(makefile, "NODE_VERSION"), "v") {
+		t.Errorf(".node-version is %q; Makefile NODE_VERSION is %q; bump them together so nvm/fnm install the pinned node", nodeFile, makefilePin(makefile, "NODE_VERSION"))
+	}
 }
 
 // Matching pins are not the same as running the same checks: the two can

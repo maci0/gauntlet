@@ -691,8 +691,33 @@ func TestMakefileTestPkgRunsAMatchingTest(t *testing.T) {
 	}
 }
 
-// `make test-fast` exists to cut the wait between two edits, so the only thing
-// it may drop is the race detector. Everything else it passes has to match
+// `make test RUN=TestName` is the documented one-test-anywhere loop: the
+// pattern lives in one package, so every other package reports
+// `[no tests to run]` and that shape must pass, while a pattern matching
+// nowhere still fails.
+func TestMakefileTestRunPassesWhenOnePackageMatches(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "test", "RUN=TestDuration")
+	cmd.Dir = moduleRoot(t)
+	cmd.Env = cleanMakeEnv()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("make test RUN=TestDuration: %v\n%s", err, out)
+	}
+	cmd = exec.CommandContext(ctx, "make", "--no-print-directory", "test", "RUN=TestNoSuchTestNameAnywhere")
+	cmd.Dir = moduleRoot(t)
+	cmd.Env = cleanMakeEnv()
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("make test RUN=TestNoSuchTestNameAnywhere reported success:\n%s", out)
+	}
+	if !strings.Contains(string(out), "no test matches RUN=") {
+		t.Fatalf("the failure must name the pattern:\n%s", out)
+	}
+}
+
+// `make test-fast` exists to cut the wait between two edits, so it drops only
+// the race detector. Everything else it passes has to match
 // what `test-pkg` passes, build tags above all: a bare `go test` leaves those
 // off and runs the no-database build, which is the trap the target replaces.
 func TestMakefileTestFastDropsOnlyTheRaceDetector(t *testing.T) {

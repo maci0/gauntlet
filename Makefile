@@ -256,7 +256,11 @@ TEST_TIMEOUT ?= 60m
 # than inventing one. A package that reports `[no tests to run]` while every
 # other package ran is refused even with no RUN: a build-tagged suite whose
 # only files left the build reads green over nothing, which is the same
-# silent pass as the RUN case below in the whole-tree run.
+# silent pass as the RUN case below in the whole-tree run. With RUN set on
+# the whole tree (`make test RUN=TestName`, the documented one-test loop),
+# only a run where no package matched is refused: the other packages
+# reporting `[no tests to run]` is the expected shape of a pattern that
+# lives in one package.
 define RUN_TESTS
 	@log="$(TMPDIR)/test.$$$$.log"; \
 	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -timeout=$(TEST_TIMEOUT) -run '$(RUN)' $(1) 2>&1; \
@@ -269,7 +273,10 @@ define RUN_TESTS
 			rm -f "$$log" "$$log.status"; exit 1 ;; \
 	esac; \
 	if [ "$$rc" -ne 0 ]; then rm -f "$$log" "$$log.status"; exit "$$rc"; fi; \
-	if grep -q 'no tests to run' "$$log"; then \
+	notests=$$(grep -c 'no tests to run' "$$log" 2>/dev/null || true); \
+	rantests=$$(grep -c '^ok' "$$log" 2>/dev/null || true); \
+	if [ -n "$(RUN)" ] && [ "$$notests" -lt "$$rantests" ]; then :; \
+	elif grep -q 'no tests to run' "$$log"; then \
 		echo "test: a package selected no tests under this build, so it passed over nothing:" >&2; \
 		grep 'no tests to run' "$$log" >&2; \
 		if [ -n "$(RUN)" ]; then \
@@ -770,6 +777,14 @@ fmt-scripts: ## rewrite scripts with ruff format
 		exit 1; \
 	}
 	uvx ruff@$(RUFF_VERSION) format scripts
+
+# Maintainer screenshot regeneration. The script stays the owner of its
+# preflights (bash, browser, ImageMagick, fc-match fonts); this target only
+# gives the documented command a discoverable name in `make help`, matching
+# what `make doctor` already calls the prerequisite set.
+.PHONY: shots
+shots: ## regenerate the README screenshots with scripts/shots.sh
+	./scripts/shots.sh
 
 # Advisory scan of the dependency graph, the same invocation vulnscan.yml
 # runs on pull requests that touch go.mod or go.sum. The executable is pinned
