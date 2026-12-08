@@ -758,8 +758,7 @@ vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs
 # relative to the config file: `wrangler deploy` from another directory
 # with `--config site/wrangler.jsonc` either fails to read the file or reads
 # a different site/public. The pin is fetched with npx so no global install
-# is needed; `--yes` accepts npx's install prompt non-interactively, and
-# the version is the one in WRANGLER_VERSION above.
+# WRANGLER_VERSION above. `site-deploy` depends on the dry run first.
 .PHONY: site-check
 site-check: ## validate the site config with a dry-run deploy (no upload)
 	@command -v npx >/dev/null 2>&1 || { \
@@ -769,7 +768,7 @@ site-check: ## validate the site config with a dry-run deploy (no upload)
 	npx --yes wrangler@$(WRANGLER_VERSION) deploy --dry-run --config "$(CURDIR)/site/wrangler.jsonc"
 
 .PHONY: site-deploy
-site-deploy: ## publish the project site with the pinned wrangler
+site-deploy: site-check ## publish the project site with the pinned wrangler
 	@command -v npx >/dev/null 2>&1 || { \
 		echo "site-deploy: npx not found on PATH; install Node.js so the pinned wrangler ($(WRANGLER_VERSION)) can be fetched" >&2; \
 		exit 1; \

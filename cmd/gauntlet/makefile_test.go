@@ -2085,6 +2085,12 @@ func TestMakefileSiteDeployTargetsPinWrangler(t *testing.T) {
 	if strings.Contains(makefileRecipe(makefileText(t), "site-deploy"), "--dry-run") {
 		t.Error("make site-deploy must not dry-run; it is the publish")
 	}
+	// A deploy that skips the dry run turns a config the pinned wrangler
+	// rejects into a publish-time failure; the dependency is what makes
+	// site-check a gate rather than advice.
+	if !strings.Contains(makefileText(t), "site-deploy: site-check") {
+		t.Error("make site-deploy must depend on site-check, so the dry run precedes every publish")
+	}
 	if doc := readRepoFile(t, filepath.Join(moduleRoot(t), "CONTRIBUTING.md")); !strings.Contains(doc, "make site-deploy") {
 		t.Error("CONTRIBUTING.md must tell a maintainer to publish with `make site-deploy`, not an unpinned wrangler")
 	}

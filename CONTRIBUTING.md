@@ -326,7 +326,9 @@ with no build step, published with `make site-deploy`, which runs the
 pinned wrangler (`WRANGLER_VERSION` in the Makefile) against
 `site/wrangler.jsonc` by absolute path; `make site-check` dry-runs the
 same deploy without uploading, so a config the pinned wrangler rejects
-fails before a publish rather than during one.
+fails before a publish rather than during one; `site-deploy` depends on it.
+Publishing needs an authenticated wrangler session (`npx wrangler login`, or
+`CLOUDFLARE_API_TOKEN` scoped to this site): no credential lives in this tree.
 Nothing in the Go tree reads it, so only the tests in
 [cmd/gauntlet](cmd/gauntlet) check it: `site_test.go` pins the color tokens and
 markup invariants WCAG 2.2 AA needs, and `siteassets_test.go` the assets the

@@ -50,6 +50,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   refuse an empty or option-shaped (`-`-prefixed) base ref instead of
   letting git read it as a flag and check out HEAD. A base that is a real
   ref or commit works as before.
+- `make site-deploy` now runs the `site-check` dry run first, so a config the
+  pinned wrangler rejects fails before a publish rather than during one, and
+  the threat model's site boundary names the manual deploy it previously
+  claimed no target performed.
 
 ### Changed
 
