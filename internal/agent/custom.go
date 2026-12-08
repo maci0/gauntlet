@@ -57,7 +57,7 @@ type Custom struct {
 	ACP []string `json:"acp,omitempty"`
 
 	// OptIn keeps the agent out of auto-detection and "mixed": it runs only
-	// when named with --agents. Definitions whose invocation has not been
+	// when named explicitly. Definitions whose invocation has not been
 	// verified against the real CLI should set this.
 	OptIn bool `json:"opt_in,omitempty"`
 

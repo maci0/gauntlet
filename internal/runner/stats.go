@@ -55,11 +55,9 @@ type Result struct {
 // its reader treats as a corrupt blob and the successor exits on.
 //
 // The cap is on detail only. Every number a run reports is folded in as the
-// result arrives and stays exact for all of them; past the cap the summary
-// stops listing individual rows (the pull-request list, the per-review failure
-// list) and keeps counting. detailDropped records how many it stopped
-// listing, so a run that hit the cap says so rather than reporting a short
-// list as the whole run.
+// result arrives and stays exact for all of them. Past the cap, rows are
+// dropped oldest-first and detailDropped records how many, so a summary
+// listing fewer rows than the run produced says so.
 const maxDetailResults = 2000
 
 // MaxDetailResults is the bound maxDetailResults names above, exported so
@@ -92,7 +90,7 @@ type Stats struct {
 	timed     int
 	haveLines bool
 
-	// detailDropped is how many results the detail slice has discarded.
+	// detailDropped is how many results the detail ring has discarded.
 	detailDropped int
 
 	commitRuns  int
@@ -340,8 +338,8 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 	s.run.Add(carried)
 }
 
-// DetailDropped is how many results the detail slice has discarded. It is
-// nonzero only on a run long enough to pass maxDetailResults, and it is
+// DetailDropped is how many results the detail ring has discarded. It is
+// nonzero only on a run long enough to pass MaxDetailResults, and it is
 // reported so a summary that lists fewer rows than the run ran says why.
 func (s *Stats) DetailDropped() int {
 	s.mu.Lock()

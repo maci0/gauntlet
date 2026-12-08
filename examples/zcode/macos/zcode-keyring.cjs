@@ -1,4 +1,4 @@
-// Preload for the zcode launcher (see ~/.local/bin/zcode).
+// Preload for the zcode launcher beside this file.
 //
 // The ZCode CLI bundle loads its Keychain addon, @napi-rs/keyring, with a
 // dynamic import. Node resolves that by walking up from the bundle's own

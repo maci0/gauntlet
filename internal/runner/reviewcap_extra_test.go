@@ -39,9 +39,8 @@ echo "RESULT: changed=1"`)
 	}
 }
 
-// A launch that reaches the whole budget on its own is stopped wherever it
-// runs: a commit agent that keeps spending past the ceiling is stopped and
-// the step fails rather than freeing the work it never landed.
+// A commit agent that keeps spending past the budget ceiling is stopped, and
+// the step fails rather than freeing work it never landed.
 func TestReviewCapStopsARunawayCommitStep(t *testing.T) {
 	repo := testRepo(t)
 	set, _ := promptSet(t, "a-review")

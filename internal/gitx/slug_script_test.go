@@ -13,12 +13,13 @@ import (
 )
 
 // A repository whose history is in its own script has to get the same branch
-// names out of a stacked run as an ASCII one. Both slugs were ASCII-only
-// character classes, so a review the reviewed repository names in Japanese or
-// Russian was erased to the placeholder "review", and a commit subject it
-// wrote in any non-Latin script distilled to "" so the layer never shed its
-// provisional "-wip-" name: a reader opening the published branch found the
-// internal name instead of the topic.
+// names out of a stacked run as an ASCII one:
+//
+//   - An ASCII-only BranchSlug erased a Japanese or Russian review name to
+//     the placeholder "review".
+//   - An ASCII-only TopicSlug distilled a non-Latin subject to "", so the
+//     layer never shed its provisional "-wip-" name and a reader opening the
+//     published branch found the internal name instead of the topic.
 func TestSlugsNameNonLatinReviewsAndSubjects(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()
@@ -78,12 +79,8 @@ func TestSlugsNameNonLatinReviewsAndSubjects(t *testing.T) {
 // language in the form they look for.
 //
 // The mapping is the locale-independent one, and that is the right choice for
-// a ref name: Go's strings.ToLower maps Greek final sigma to sigma rather than
-// to the final form, and U+0130 to a dotted i rather than to a dotless one,
-// because the rule that differs between locales depends on context this
-// function has none of. A ref has to be reproducible on every machine, and a
-// locale-dependent branch name would name a different branch on the reader's
-// machine than on the writer's.
+// a ref name. A locale-dependent branch name would differ between the
+// writer's machine and the reader's.
 func TestTopicSlugLowercasesInEveryScript(t *testing.T) {
 	cases := map[string]string{
 		"fix: ΕΛΕΓΧΟΣ ΚΑΙ ΕΛΕΓΧΟΣ": "ελεγχοσ-και-ελεγχοσ",

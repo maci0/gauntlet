@@ -146,8 +146,8 @@ make verify           # check, check-scripts, and the suite under all three tag 
 
 `make check` is `go mod tidy -diff`, a gofmt check, `go fix -diff`, vet, and
 staticcheck, across the three tag configurations CI tests (default `sqlite`,
-bare, and `notoktop`). It mirrors the first step of ci.yml. Each finding names
-its fix:
+bare, and `notoktop`). It mirrors the first step of
+[ci.yml](.github/workflows/ci.yml). Each finding names its fix:
 
 - `needs gofmt:` is fixed by `make fmt`.
 - A `go fix` diff names the invocation that applies it, under the tag set it

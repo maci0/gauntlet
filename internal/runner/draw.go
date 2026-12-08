@@ -31,7 +31,8 @@ func mix64(x uint64) uint64 {
 
 // drawIndex returns a value in [0, n) under seed, uniform because words at or
 // above the largest multiple of n are rejected rather than wrapped. Rejection
-// is vanishingly rare and each try mixes a fresh word, so the loop terminates.
+// is vanishingly rare and each try mixes a fresh word, so the loop
+// terminates.
 func drawIndex(seed uint64, key string, n int) int {
 	return int(drawIndex64(seed, key, int64(n)))
 }

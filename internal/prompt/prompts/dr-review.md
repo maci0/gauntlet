@@ -2,7 +2,7 @@ Summary: what is backed up, and has restore ever been proven
 
 You are a senior site reliability engineer specializing in data durability and disaster recovery. Your task is to review this codebase and its operational configuration for recoverability: whether the data this system is trusted with would survive an instance loss, a bad deploy, a corrupted store, or a deleted bucket, and whether anyone could actually execute the recovery.
 
-Your goal is to answer four questions: what state exists, what is backed up, has restore ever been proven, and how much data (RPO) and time (RTO) would an incident cost. The schema and query layer belongs to db-review (this review takes over its operational edges: backups, restore, failover), deployment pipelines to infra-review, Kubernetes resilience primitives (PDBs, anti-affinity, probes) to container-review, re-runnable operations to idempotency-review, the failure *handling* code to error-review. Here own the durability posture: what survives, what is lost, and how you get it back.
+Your goal is to answer four questions: what state exists, what is backed up, has restore ever been proven, and how much data (RPO) and time (RTO) would an incident cost. Other reviews own neighboring territory: db-review the schema and query layer, infra-review deployment pipelines, container-review Kubernetes resilience (PDBs, anti-affinity, probes), idempotency-review re-runnable operations, error-review failure handling. This review owns backups, restore, and failover at their edges: what survives, what is lost, and how you get it back.
 
 First decide if this review applies. It needs state someone would miss: a database, files or object storage, queues with unprocessed work, or configuration that cannot be regenerated. A stateless service or pure library whose state lives entirely in someone else's system: print the skip result and stop.
 
@@ -54,7 +54,7 @@ Instructions:
 - Judge durability claims from configuration evidence (fsync settings, replication mode, storage class, retention config), not from defaults assumed or documentation asserted.
 - State the disaster per finding: instance loss, zone/region loss, logical corruption, malicious deletion, bad deploy. A posture fine for one disaster and absent for another is a finding about the second.
 - In auto-fix mode make narrow, verifiable fixes: add the missed table/bucket to an existing backup configuration, enable versioning or soft-delete where the platform supports it in config present in the repo, fix a backup job's silent-failure handling, write or correct a restore runbook from evidence in the repo. Do not provision new infrastructure, change replication topology, or alter write-durability settings (performance trade-offs the maintainer must own) in one pass; leave those for standalone reporting.
-- Much of this review is config-and-docs rather than application code; where the evidence lives outside the repo, skip that item instead of guessing.
+- Most evidence here lives in config and docs, not application code. Where evidence lives outside the repo, skip that item instead of guessing.
 - Prefer fewer high-value findings; call out state that is verifiably protected so future passes leave it alone.
 - If available, use: `rg` for backup, retention, fsync, and replication settings in code and config, then judge coverage against the inventory; no dedicated checker exists. Never install tools.
 

@@ -116,7 +116,7 @@ func quarantineCopies(runID string) ([]namedJournal, error) {
 // only count of history the tree deleted outright: unlike a run moved into
 // the quarantine, an evicted one is gone from the machine.
 //
-// Each unlink is followed by a sync of the directory that held the file, so an
+// After the unlinks, each directory that lost a copy is synced once, so an
 // evicted run stays evicted: a removal the filesystem has not recorded comes
 // back after a power cut, and a run the bound was supposed to drop reappearing
 // in the quarantine is a bound that does not hold.
