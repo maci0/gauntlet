@@ -34,7 +34,7 @@ func TestSemcodeWithoutTheIndexerIsAUsageError(t *testing.T) {
 	if code != exitUsage {
 		t.Fatalf("a run without %s exited %d, want %d:\n%s", semcodeIndexer, code, exitUsage, said)
 	}
-	if !strings.Contains(said.String(), semcodeIndexer) {
+	if !strings.Contains(said, semcodeIndexer) {
 		t.Fatalf("the missing helper was not named:\n%s", said)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".gauntlet.lock")); err == nil {
@@ -63,7 +63,7 @@ func TestSemcodeDryRunWarnsWithoutTheIndexer(t *testing.T) {
 			t.Fatalf("a dry run without %s exited %d, want %d:\n%s",
 				semcodeIndexer, code, exitOK, said)
 		}
-		if !strings.Contains(said.String(), semcodeIndexer) {
+		if !strings.Contains(said, semcodeIndexer) {
 			t.Errorf("the dry run did not mention the missing helper:\n%s", said)
 		}
 	})

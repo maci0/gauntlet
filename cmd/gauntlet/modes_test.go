@@ -150,8 +150,8 @@ func TestShowPromptFailsWhenOutputCannotBeWritten(t *testing.T) {
 		code, diagnostic := captureStderrFor(t, func() int {
 			return cmdShowPrompt(sink, set, opts)
 		})
-		if code != exitFail || !strings.Contains(diagnostic.String(), "cannot write the prompt: "+io.ErrClosedPipe.Error()) {
-			t.Fatalf("limit %d: exit %d, stderr %q", limit, code, diagnostic.String())
+		if code != exitFail || !strings.Contains(diagnostic, "cannot write the prompt: "+io.ErrClosedPipe.Error()) {
+			t.Fatalf("limit %d: exit %d, stderr %q", limit, code, diagnostic)
 		}
 		if sink.String() != rendered.String()[:limit] {
 			t.Fatalf("limit %d: unexpected partial prompt %q", limit, sink.String())
@@ -230,8 +230,8 @@ func TestShowPromptDistinguishesUnknownFromUnreadable(t *testing.T) {
 	if code != exitFail {
 		t.Errorf("unreadable prompt body should exit %d, got %d", exitFail, code)
 	}
-	if !strings.Contains(diagnostic.String(), "cannot read prompt for sec-review") {
-		t.Errorf("expected read error diagnostic, got %q", diagnostic.String())
+	if !strings.Contains(diagnostic, "cannot read prompt for sec-review") {
+		t.Errorf("expected read error diagnostic, got %q", diagnostic)
 	}
 }
 

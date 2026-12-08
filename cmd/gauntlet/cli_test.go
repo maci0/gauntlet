@@ -88,8 +88,8 @@ func TestVersionReportsOutputFailure(t *testing.T) {
 			code, diagnostic := captureStderrFor(t, func() int {
 				return run([]string{arg})
 			})
-			if code != exitFail || !strings.Contains(diagnostic.String(), "cannot write the version:") {
-				t.Fatalf("exit %d, stderr %q", code, diagnostic.String())
+			if code != exitFail || !strings.Contains(diagnostic, "cannot write the version:") {
+				t.Fatalf("exit %d, stderr %q", code, diagnostic)
 			}
 		})
 	}
@@ -109,8 +109,8 @@ func TestHelpReportsOutputFailure(t *testing.T) {
 			os.Stdout = out
 			defer func() { os.Stdout = original }()
 			code, diagnostic := captureStderrFor(t, func() int { return run(argv) })
-			if code != exitFail || !strings.Contains(diagnostic.String(), "cannot write the help screen:") {
-				t.Fatalf("exit %d, stderr %q", code, diagnostic.String())
+			if code != exitFail || !strings.Contains(diagnostic, "cannot write the help screen:") {
+				t.Fatalf("exit %d, stderr %q", code, diagnostic)
 			}
 		})
 	}
@@ -535,7 +535,7 @@ func TestShowSaysWhenARunRecordedNoEvents(t *testing.T) {
 	if out != "" {
 		t.Errorf("stdout carries the replay and nothing else, got:\n%s", out)
 	}
-	if !strings.Contains(errs.String(), "recorded no events") {
+	if !strings.Contains(errs, "recorded no events") {
 		t.Errorf("stderr note = %q, want it to say the run recorded no events", errs)
 	}
 	resetExit()
@@ -545,7 +545,7 @@ func TestShowSaysWhenARunRecordedNoEvents(t *testing.T) {
 		}
 		return 0
 	})
-	if !strings.Contains(errs.String(), "recorded no events") {
+	if !strings.Contains(errs, "recorded no events") {
 		t.Errorf("stderr note = %q, want it to say the run recorded no events", errs)
 	}
 }

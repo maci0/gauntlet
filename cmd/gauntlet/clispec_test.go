@@ -111,17 +111,17 @@ func TestSchemaReportsAWriteFailure(t *testing.T) {
 			code, diagnostic := captureStderrFor(t, func() int {
 				return run(argv)
 			})
-			if code != exitFail || !strings.Contains(diagnostic.String(), "cannot write the schema:") {
-				t.Fatalf("exit %d, stderr %q", code, diagnostic.String())
+			if code != exitFail || !strings.Contains(diagnostic, "cannot write the schema:") {
+				t.Fatalf("exit %d, stderr %q", code, diagnostic)
 			}
 			if argv[len(argv)-1] == "json" {
-				env := errorEnvelope(t, diagnostic.String())
+				env := errorEnvelope(t, diagnostic)
 				msg, _ := env["message"].(string)
 				if env["kind"] != "failed" || !strings.Contains(msg, "cannot write the schema") {
 					t.Fatalf("envelope = %#v", env)
 				}
 			} else {
-				noEnvelope(t, diagnostic.String())
+				noEnvelope(t, diagnostic)
 			}
 		})
 	}

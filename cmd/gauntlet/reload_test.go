@@ -109,7 +109,7 @@ func TestDoReloadAbortsWhenStateCannotBeSaved(t *testing.T) {
 	if code != exitFail {
 		t.Errorf("an unsavable handoff should abort the reload with exit %d, got %d", exitFail, code)
 	}
-	if msg := errs.String(); !strings.Contains(msg, "Reload aborted") {
+	if msg := errs; !strings.Contains(msg, "Reload aborted") {
 		t.Errorf("the abort should be named as such, got: %q", msg)
 	}
 	if msg := out.String(); strings.Contains(msg, "Reloading into the new binary") {
@@ -138,7 +138,7 @@ func TestRunAbortsOnUnreadableHandoff(t *testing.T) {
 	if code != exitFail {
 		t.Errorf("an unreadable handoff should exit %d, got %d", exitFail, code)
 	}
-	if msg := errs.String(); !strings.Contains(msg, "Cannot resume the interrupted run") {
+	if msg := errs; !strings.Contains(msg, "Cannot resume the interrupted run") {
 		t.Errorf("the abort should name the handoff, got: %q", msg)
 	}
 }
@@ -146,10 +146,9 @@ func TestRunAbortsOnUnreadableHandoff(t *testing.T) {
 // captureStderrFor swaps os.Stderr for a pipe, runs f, and returns its exit
 // code along with whatever it wrote to stderr. Unlike captureStderr it makes
 // no assumption about which code a failure should produce.
-func captureStderrFor(t *testing.T, f func() int) (int, *bytes.Buffer) {
+func captureStderrFor(t *testing.T, f func() int) (int, string) {
 	t.Helper()
-	code, out := captureFD(t, &os.Stderr, f)
-	return code, bytes.NewBufferString(out)
+	return captureFD(t, &os.Stderr, f)
 }
 
 // The seed has to survive the exec: the journal records the number the run

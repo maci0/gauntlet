@@ -202,18 +202,18 @@ func TestCleanPATH(t *testing.T) {
 	}
 }
 
-func TestWriterUnlimitedAndBytes(t *testing.T) {
+func TestWriterUnlimited(t *testing.T) {
 	w := &Writer{Limit: 0}
 	n, err := w.Write([]byte("hello world"))
 	if err != nil || n != 11 {
 		t.Fatalf("Write = %d, %v", n, err)
 	}
-	if w.Hit || string(w.Bytes()) != "hello world" || w.String() != "hello world" {
-		t.Fatalf("unlimited write: hit=%v, bytes=%q", w.Hit, string(w.Bytes()))
+	if w.Hit || w.String() != "hello world" {
+		t.Fatalf("unlimited write: hit=%v, got=%q", w.Hit, w.String())
 	}
 	n, err = w.Write([]byte(" more"))
-	if err != nil || n != 5 || string(w.Bytes()) != "hello world more" {
-		t.Fatalf("second write: %d %v %q", n, err, string(w.Bytes()))
+	if err != nil || n != 5 || w.String() != "hello world more" {
+		t.Fatalf("second write: %d %v %q", n, err, w.String())
 	}
 }
 
@@ -277,11 +277,11 @@ func TestBound(t *testing.T) {
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
-	if !out.Hit || out.String() != "1234567890" || string(out.Bytes()) != "1234567890" {
-		t.Fatalf("out: hit=%v str=%q bytes=%q", out.Hit, out.String(), string(out.Bytes()))
+	if !out.Hit || out.String() != "1234567890" {
+		t.Fatalf("out: hit=%v got=%q", out.Hit, out.String())
 	}
-	if !errOut.Hit || errOut.String() != "abcdefghij" || string(errOut.Bytes()) != "abcdefghij" {
-		t.Fatalf("errOut: hit=%v str=%q bytes=%q", errOut.Hit, errOut.String(), string(errOut.Bytes()))
+	if !errOut.Hit || errOut.String() != "abcdefghij" {
+		t.Fatalf("errOut: hit=%v got=%q", errOut.Hit, errOut.String())
 	}
 }
 

@@ -349,8 +349,8 @@ func TestRunsPrintsJournalLocationOnStderr(t *testing.T) {
 		t.Fatalf("listing exited %d", code)
 	}
 	want := normalize.RedactHome(filepath.Join(journal.Home(), "runs"))
-	if !strings.Contains(note.String(), want) {
-		t.Fatalf("stderr should name the journal directory, got %q", note.String())
+	if !strings.Contains(note, want) {
+		t.Fatalf("stderr should name the journal directory, got %q", note)
 	}
 	if strings.Contains(table.String(), want) {
 		t.Fatalf("the journal path belongs on stderr, not in the table:\n%s", table.String())
@@ -374,8 +374,8 @@ func TestRunsFailsWhenOutputCannotBeWritten(t *testing.T) {
 				code, diagnostic := captureStderrFor(t, func() int {
 					return cmdRuns(sink, report.Palette{}, 10, "", false)
 				})
-				if code != exitFail || !strings.Contains(diagnostic.String(), "cannot write the run listing: "+io.ErrClosedPipe.Error()) {
-					t.Fatalf("limit %d: exit %d, stderr %q", limit, code, diagnostic.String())
+				if code != exitFail || !strings.Contains(diagnostic, "cannot write the run listing: "+io.ErrClosedPipe.Error()) {
+					t.Fatalf("limit %d: exit %d, stderr %q", limit, code, diagnostic)
 				}
 				if sink.String() != rendered.String()[:limit] {
 					t.Fatalf("limit %d: unexpected partial listing %q", limit, sink.String())
@@ -733,8 +733,8 @@ func TestRunsRestoresAPrunedRun(t *testing.T) {
 	code, diagnostic := captureStderrFor(t, func() int {
 		return cmdRuns(io.Discard, report.Palette{}, 10, journal.NewRunID(base.Add(9*time.Hour)), false)
 	})
-	if code != exitUsage || !strings.Contains(diagnostic.String(), "not in the quarantine") {
-		t.Fatalf("restoring an unpruned run: exit %d, stderr %q", code, diagnostic.String())
+	if code != exitUsage || !strings.Contains(diagnostic, "not in the quarantine") {
+		t.Fatalf("restoring an unpruned run: exit %d, stderr %q", code, diagnostic)
 	}
 }
 
@@ -785,8 +785,8 @@ func TestRunsNamesRecoverableRunsWithAnEmptyListing(t *testing.T) {
 		t.Fatalf("the recoverable run %s is not named on an empty listing:\n%s", ids[0], buf.String())
 	}
 	// The listing shortens the journal path when under the user's home.
-	if want := normalize.RedactHome(filepath.Join(home, "runs")); !strings.Contains(diagnostic.String(), want) {
-		t.Fatalf("the journal path is missing from stderr:\n%s", diagnostic.String())
+	if want := normalize.RedactHome(filepath.Join(home, "runs")); !strings.Contains(diagnostic, want) {
+		t.Fatalf("the journal path is missing from stderr:\n%s", diagnostic)
 	}
 }
 
@@ -809,7 +809,7 @@ func TestRunsTableKeepsTheAccountNameOut(t *testing.T) {
 	})
 	for name, out := range map[string]string{
 		"stdout": buf.String(),
-		"stderr": diagnostic.String(),
+		"stderr": diagnostic,
 	} {
 		if strings.Contains(out, home) {
 			t.Errorf("%s names the account:\n%s", name, out)
