@@ -1125,6 +1125,10 @@ The dashboard presents measured state on one screen.
 - The throughput chart is braille (2x4 dots per cell) and hugs the right
   edge, with a current-value marker at the live end.
 - Missing data shows as missing (`~`, `n/a`), never as zero or an interpolation.
+- The browser surface (`gauntlet web`, planned; `docs/WEB.md`) renders this
+  same state and drives `--pick`'s argv from a form. It is server code in
+  `cmd/gauntlet`, stdlib-only and loopback-first, so the layering above does
+  not change: no package in `internal/` learns HTTP.
 
 ## Trust model
 
