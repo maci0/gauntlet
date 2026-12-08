@@ -458,8 +458,8 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 	fs.StringVar(&o.pushRemote, "push-remote", "origin",
 		"Git remote that receives --stacked-prs branches")
 	fs.BoolVar(&o.resolveConflicts, "resolve-conflicts", true,
-		"hand a review branch that will not merge to an agent to resolve "+
-			"(--resolve-conflicts=false keeps it for a human)")
+		"hand a review branch that will not merge, or an upstream a --yolo push cannot rebase onto, to an agent to resolve "+
+			"(--resolve-conflicts=false keeps it for a human; --yolo forces it on)")
 	fs.BoolVar(&o.noSandbox, "no-sandbox", false, "disable kernel filesystem write confinement for trusted runs")
 	fs.Func("sandbox-write", "allow writes under an additional existing directory (repeatable)", func(v string) error {
 		if strings.TrimSpace(v) == "" {
@@ -644,6 +644,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	reviews, exclude, agents := raw.reviews, raw.exclude, raw.agents
 	bins, dirs, agentCmds := raw.bins, raw.dirs, raw.agentCmds
 	suggestAgent, suggest, once, showVersion := raw.suggestAgent, raw.suggest, raw.once, raw.showVersion
+	// --yolo always resolves conflicts: it already answers yes for the
+	// operator, and a run that cannot push piles up work nobody sees.
+	o.resolveConflicts = o.resolveConflicts || o.yolo
 
 	// Help wins over every other flag and validation: an explicitly requested
 	// screen belongs on stdout, where redirection and pipes can capture it.

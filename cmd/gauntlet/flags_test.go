@@ -1548,3 +1548,24 @@ func TestParseFlagsExpandsSandboxWriteGrants(t *testing.T) {
 		t.Fatalf("grants %q, want %q", got, strings.Join(want, ","))
 	}
 }
+
+// --yolo always resolves conflicts, even over an explicit
+// --resolve-conflicts=false; without it the flag keeps its own value.
+func TestYoloForcesResolveConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		argv []string
+		want bool
+	}{
+		{nil, true},
+		{[]string{"--resolve-conflicts=false"}, false},
+		{[]string{"--yolo", "--resolve-conflicts=false"}, true},
+	} {
+		opts, err := parseFlags(tc.argv)
+		if err != nil {
+			t.Fatalf("%v: %v", tc.argv, err)
+		}
+		if opts.resolveConflicts != tc.want {
+			t.Errorf("%v: resolveConflicts %v, want %v", tc.argv, opts.resolveConflicts, tc.want)
+		}
+	}
+}

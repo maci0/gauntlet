@@ -22,6 +22,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Changed
+
+- `--yolo` forces `--resolve-conflicts` on, even over an explicit `--resolve-conflicts=false`.
+
+### Fixed
+
+- Under `--yolo`, a push whose `pull --rebase` hit a conflict failed, and every later push in the run hit the same conflict while unpushed commits piled up behind it. With `--resolve-conflicts`, the push now merges the upstream into the local tip in a scratch checkout, hands any conflict to the conflict agent, fast-forwards the branch to that merge, and pushes it without force. A merge the branch then refuses is kept on its own branch, named in the log.
+
 ## 1.54.1
 
 ### Fixed

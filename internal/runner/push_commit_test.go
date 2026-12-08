@@ -15,6 +15,7 @@ import (
 
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/gitx"
+	"github.com/maci0/gauntlet/internal/prompt"
 )
 
 // git runs one command in dir and returns its combined output, failing the
@@ -84,7 +85,7 @@ func TestPushAfterCommitRefusesADivergentRemoteWithoutYolo(t *testing.T) {
 	runGit(t, cloneDir, "add", "-A")
 	runGit(t, cloneDir, "commit", "-qm", "local work")
 
-	if err := pushAfterCommit(context.Background(), repo, false); err == nil {
+	if err := pushAfterCommit(context.Background(), repo, false, nil); err == nil {
 		t.Fatal("a divergent remote was pushed over without --yolo")
 	}
 	// The local history is untouched: the commit is still there, still the
@@ -129,7 +130,7 @@ func TestPushAfterCommitRecoversADivergentRemoteUnderYolo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := pushAfterCommit(ctx, repo, true); err != nil {
+	if err := pushAfterCommit(ctx, repo, true, nil); err != nil {
 		t.Fatalf("yolo recovery failed: %v", err)
 	}
 
@@ -191,5 +192,69 @@ git commit -q -m "fix: the write" -m "Co-Authored-By: Cursor <cursoragent@cursor
 	}
 	if strings.Contains(body, "Co-Authored-By") {
 		t.Fatalf("the push published an attribution trailer:\n%s", body)
+	}
+}
+
+// A remote that moved over the same lines the run changed is the case the
+// rebase cannot recover: it stops on a conflict and aborts, and before the
+// upstream merge every later push hit the same conflict while unpushed work
+// piled up behind it. With --resolve-conflicts the commit step merges the
+// upstream once in a scratch checkout, the conflict agent resolves it, and
+// the main tree fast-forwards to a merge the remote accepts without force.
+func TestCommitStepMergesAConflictingUpstreamUnderYolo(t *testing.T) {
+	origin, dir := pushFixture(t)
+	if err := gitx.Open(dir).Push(t.Context()); err != nil {
+		t.Fatalf("seeding the remote: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(origin, "main.go"), []byte("package main\n\nfunc main() { up() }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, origin, "commit", "-qam", "upstream edit")
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\nfunc main() { local() }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ran := filepath.Join(t.TempDir(), "conflicts")
+	t.Setenv("GAUNTLET_TEST_CONFLICTS", ran)
+	bin := fakeAgent(t, t.TempDir(), "claude", `
+case "$*" in
+*"Conflicted files:"*)
+	echo ran >> "$GAUNTLET_TEST_CONFLICTS"
+	grep -v -e '^<<<<<<<' -e '^=======$' -e '^>>>>>>>' main.go > merged.tmp
+	mv merged.tmp main.go ;;
+*)
+	git add -A
+	git commit -qm "fix: local edit" ;;
+esac`)
+
+	cfg := baseConfig(t, dir, prompt.Set{}, []string{"a-review"}, bin)
+	cfg.Commit, cfg.Push, cfg.Yolo, cfg.ResolveConflicts = true, true, true, true
+	bus := NewBus()
+	defer bus.Close()
+	drain(bus)
+	r, err := New(t.Context(), cfg, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.runCommitStep(t.Context())
+
+	if _, err := os.Stat(ran); err != nil {
+		t.Fatal("the rebase did not conflict: the test proved nothing")
+	}
+	if parents := strings.Fields(runGit(t, origin, "log", "-1", "--format=%P", "main")); len(parents) != 2 {
+		t.Fatalf("the remote tip is not the upstream merge; parents %v", parents)
+	}
+	body := runGit(t, origin, "show", "main:main.go")
+	if !strings.Contains(body, "up()") || !strings.Contains(body, "local()") || strings.Contains(body, "<<<<<<<") {
+		t.Fatalf("the pushed merge did not keep both sides cleanly:\n%s", body)
+	}
+	if local, remote := gitOut(t, dir, "rev-parse", "HEAD"), strings.TrimSpace(runGit(t, origin, "rev-parse", "main")); local != remote {
+		t.Fatalf("the main tree did not move to the pushed merge: local %s, remote %s", local, remote)
+	}
+	if out := gitOut(t, dir, "branch", "--list", "gauntlet/*"); out != "" {
+		t.Fatalf("the landed upstream merge left its branch behind:\n%s", out)
+	}
+	if out := gitOut(t, dir, "status", "--porcelain"); out != "" {
+		t.Fatalf("the tree should be clean after the merge:\n%s", out)
 	}
 }

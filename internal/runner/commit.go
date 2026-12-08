@@ -120,7 +120,7 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 		return fmt.Errorf("cannot strip AI trailers after the commit step: %w", err)
 	}
 	if o.Push {
-		if err := pushAfterCommit(ctx, repo, o.Yolo); err != nil {
+		if err := pushAfterCommit(ctx, repo, o.Yolo, nil); err != nil {
 			return fmt.Errorf("cannot push after the commit step: %w", err)
 		}
 	}
@@ -129,14 +129,20 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 
 // pushAfterCommit pushes the stripped commit, recovering from a divergent
 // remote in yolo mode the way the agent used to: pull --rebase, strip the
-// replayed commit, push again. A rebase conflict fails the step; the runner
-// has no resolver to hand it to.
-func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool) error {
+// replayed commit, push again. A rebase that fails goes to mergeUpstream when
+// the caller has one (--resolve-conflicts); without it the step fails.
+func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool, mergeUpstream func(context.Context) error) error {
 	if err := r.Push(ctx); err == nil || !yolo {
 		return err
 	}
 	if err := r.PullRebase(ctx); err != nil {
-		return err
+		if mergeUpstream == nil {
+			return err
+		}
+		if mErr := mergeUpstream(ctx); mErr != nil {
+			return fmt.Errorf("%w; merging the upstream instead failed: %w", err, mErr)
+		}
+		return r.Push(ctx)
 	}
 	if _, err := r.StripAITrailers(ctx, ""); err != nil {
 		return err
@@ -270,7 +276,7 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 				r.log("Cannot strip AI trailers after the commit step: %v", err)
 				status = StatusFail
 			} else if r.cfg.Push {
-				if err := pushAfterCommit(ctx, r.repo, r.cfg.Yolo); err != nil {
+				if err := pushAfterCommit(ctx, r.repo, r.cfg.Yolo, r.upstreamMerger(r.log)); err != nil {
 					r.log("Push after the commit step failed: %v", err)
 					status = StatusFail
 				}

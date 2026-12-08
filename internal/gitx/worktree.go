@@ -689,17 +689,29 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 // It is how a conflict gets somewhere private to be resolved: the conflicted
 // state lives in a scratch checkout, never in the tree the user is working in.
 func (w *Worktree) SquashIn(ctx context.Context, branch string) ([]string, error) {
+	return w.mergeIn(ctx, branch, "--squash")
+}
+
+// MergeIn starts a true merge of ref into this checkout without committing
+// it, and reports the paths git could not merge on its own, as SquashIn does.
+// CommitMerge records it with ref as the second parent, which is what lets
+// the result fast-forward a branch that ref's history already holds.
+func (w *Worktree) MergeIn(ctx context.Context, ref string) ([]string, error) {
+	return w.mergeIn(ctx, ref, "--no-commit", "--no-ff")
+}
+
+func (w *Worktree) mergeIn(ctx context.Context, ref string, mode ...string) ([]string, error) {
 	if w == nil || w.repo == nil || w.Dir == "" {
 		return nil, errors.New("nil worktree")
 	}
 	sub := w.subRepo()
-	out, err := sub.run(ctx, gitSlow, "merge", "--squash", "--no-verify", "--", branch)
+	out, err := sub.run(ctx, gitSlow, append(append([]string{"merge"}, mode...), "--no-verify", "--", ref)...)
 	if err == nil {
 		return nil, nil
 	}
 	paths, uErr := sub.unmergedPaths(ctx)
 	if uErr != nil {
-		return nil, fmt.Errorf("git merge --squash %s: %w (unmerged paths: %v)", branch, err, uErr)
+		return nil, fmt.Errorf("git merge %s %s: %w (unmerged paths: %v)", strings.Join(mode, " "), ref, err, uErr)
 	}
 	if len(paths) == 0 {
 		// The merge failed for a reason no editing can fix (a bad ref, a
@@ -707,11 +719,28 @@ func (w *Worktree) SquashIn(ctx context.Context, branch string) ([]string, error
 		// so a caller matching on the failure type still sees the narration.
 		detail := strings.TrimSpace(string(out))
 		if detail == "" {
-			return nil, fmt.Errorf("git merge --squash %s: %w", branch, err)
+			return nil, fmt.Errorf("git merge %s %s: %w", strings.Join(mode, " "), ref, err)
 		}
-		return nil, fmt.Errorf("git merge --squash %s: %w: %s", branch, err, runx.FirstLine(detail))
+		return nil, fmt.Errorf("git merge %s %s: %w: %s", strings.Join(mode, " "), ref, err, runx.FirstLine(detail))
 	}
 	return paths, nil
+}
+
+// CommitMerge stages everything and commits the merge MergeIn started. Unlike
+// CommitAll it commits when the tree matches HEAD too: the second parent is
+// the point of the commit, not its diff.
+func (w *Worktree) CommitMerge(ctx context.Context, message string) error {
+	if w == nil || w.repo == nil || w.Dir == "" {
+		return errors.New("nil worktree")
+	}
+	sub := w.subRepo()
+	if _, err := sub.run(ctx, gitNormal, "add", "-A"); err != nil {
+		return fmt.Errorf("git add: %w", err)
+	}
+	if _, err := sub.run(ctx, gitNormal, "commit", "--no-verify", "--quiet", "-m", message); err != nil {
+		return fmt.Errorf("git commit: %w", err)
+	}
+	return nil
 }
 
 // CommitScope lists the paths CommitAll would stage in this checkout, tracked

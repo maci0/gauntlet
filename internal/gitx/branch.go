@@ -379,6 +379,19 @@ func (r *Repo) PullRebase(ctx context.Context) error {
 	return nil
 }
 
+// FastForward moves the checked-out branch to tip, refusing anything that is
+// not a fast-forward so no local commit can be dropped.
+func (r *Repo) FastForward(ctx context.Context, tip string) error {
+	if r == nil || !Available() {
+		return errGitUnavailable
+	}
+	r.Invalidate()
+	if out, err := r.run(ctx, gitSlow, "merge", "--ff-only", "--no-verify", "--", tip); err != nil {
+		return withDetail(fmt.Errorf("git merge --ff-only: %w", err), out)
+	}
+	return nil
+}
+
 // PushBranch publishes one stack layer under the same local and remote name.
 // It never force-pushes: a divergent remote branch is preserved and reported.
 func (r *Repo) PushBranch(ctx context.Context, remote, branch string) error {

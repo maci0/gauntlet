@@ -427,26 +427,29 @@ func (r *Runner) mergeReview(ctx context.Context, branch, message string) gitx.M
 	return r.repo.Merge(ctx, branch, message)
 }
 
-// pushLanded pushes what just landed on this branch and returns the line to
-// publish, "" when there is nothing to say. A failure is counted, never fatal:
-// the work is committed, and the next review's push (or the commit step)
-// carries it. It runs under the merge lock, so the caller publishes the line
-// once that lock is free. A remote that moved is recovered under --yolo the
-// way the commit step recovers it; the lock keeps the rebase from racing a
-// merge into this checkout.
-func (r *Runner) pushLanded(ctx context.Context, review string) string {
+// pushLanded pushes what just landed on this branch and returns the lines to
+// publish. A failure is counted, never fatal: the work is committed, and the
+// next review's push (or the commit step) carries it. It runs under the merge
+// lock, so the caller publishes the lines once that lock is free. A remote
+// that moved is recovered under --yolo the way the commit step recovers it;
+// the lock keeps the rebase or upstream merge from racing a merge into this
+// checkout.
+func (r *Runner) pushLanded(ctx context.Context, review string) []string {
 	ctx = context.WithoutCancel(ctx)
+	var notes []string
 	var err error
 	if r.cfg.JobsTarget != "" {
 		err = r.repo.PushRef(ctx, r.jobsPushRemote, r.jobsBase(ctx), r.jobsPushRef)
 	} else {
-		err = pushAfterCommit(ctx, r.repo, r.cfg.Yolo)
+		err = pushAfterCommit(ctx, r.repo, r.cfg.Yolo, r.upstreamMerger(func(format string, args ...any) {
+			notes = append(notes, fmt.Sprintf(format, args...))
+		}))
 	}
 	if err != nil {
 		r.st.addCommitFail()
-		return fmt.Sprintf("Push after %s failed: %v", review, err)
+		return append(notes, fmt.Sprintf("Push after %s failed: %v", review, err))
 	}
-	return fmt.Sprintf("Pushed %s", review)
+	return append(notes, fmt.Sprintf("Pushed %s", review))
 }
 
 // runMergeStep merges what this loop produced into --merge-into. It runs

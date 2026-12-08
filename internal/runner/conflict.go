@@ -9,6 +9,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -121,6 +122,85 @@ func (r *Runner) resolveConflict(ctx context.Context, review, branch, tag, messa
 	note("Keeping the %s resolution on branch %s (%s)", review, wt.Branch, mr.Detail)
 	note("To land it after resolving: %s", r.landingHint(wt.Branch, message))
 	return mr, notes
+}
+
+// upstreamMergeMessage is the subject of the merge commit mergeUpstream writes.
+const upstreamMergeMessage = "Merge upstream changes"
+
+// upstreamMerger returns pushAfterCommit's fallback for a --yolo rebase that
+// failed, or nil when --resolve-conflicts is off. note receives the log lines.
+func (r *Runner) upstreamMerger(note func(string, ...any)) func(context.Context) error {
+	if !r.cfg.ResolveConflicts {
+		return nil
+	}
+	return func(ctx context.Context) error { return r.mergeUpstream(ctx, note) }
+}
+
+// mergeUpstream lands a remote that moved under the run when the rebase
+// conflicted. A rebase replays every unpushed commit and can stop at each
+// one, so instead the upstream is merged into the current tip once, in a
+// scratch checkout, any conflict goes to the conflict agent, and the main
+// tree fast-forwards to the merge, which the push that follows can then
+// publish without force. The caller holds the merge lock or runs alone.
+//
+// What does not resolve leaves the main tree untouched. A merge commit the
+// main tree then refuses keeps its branch, as a review resolution does.
+func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) error {
+	upstream, err := r.repo.Tip(ctx, "@{upstream}")
+	if err != nil {
+		return fmt.Errorf("cannot read the upstream: %w", err)
+	}
+	tip, err := r.repo.Tip(ctx, "HEAD")
+	if err != nil {
+		return fmt.Errorf("cannot read HEAD: %w", err)
+	}
+	wt, err := r.repo.AddWorktree(ctx, "upstream", r.cfg.RunID+"-push-"+tip[:12], tip)
+	if err != nil {
+		return err
+	}
+	keepBranch := false
+	defer func() {
+		if err := wt.Remove(context.WithoutCancel(ctx)); err != nil {
+			note("Cannot remove the upstream merge checkout: %v", err)
+		}
+		if keepBranch {
+			return
+		}
+		if err := r.repo.DeleteBranch(context.WithoutCancel(ctx), wt.Branch); err != nil {
+			note("Cannot delete the upstream merge branch: %v", err)
+		}
+	}()
+
+	paths, err := wt.MergeIn(ctx, upstream)
+	if err != nil {
+		return err
+	}
+	if len(paths) > 0 && !r.runConflictAgent(ctx, "upstream", paths, wt, note) {
+		return errors.New("the upstream conflict was not resolved")
+	}
+	left, err := wt.Unresolved(ctx, commitScope(ctx, wt, paths))
+	if err != nil {
+		return fmt.Errorf("cannot verify the upstream conflict resolution: %w", err)
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("conflict markers remain in %s", safePathList(left, pathListLimit))
+	}
+	if err := wt.CommitMerge(context.WithoutCancel(ctx), upstreamMergeMessage); err != nil {
+		return err
+	}
+	merged, err := r.repo.Tip(ctx, wt.Branch)
+	if err != nil {
+		return err
+	}
+	keepBranch = true
+	if err := r.repo.FastForward(context.WithoutCancel(ctx), merged); err != nil {
+		note("Keeping the upstream merge on branch %s; land it with git merge --ff-only %s",
+			wt.Branch, runx.ShQuote(wt.Branch))
+		return err
+	}
+	keepBranch = false
+	note("Merged the upstream as %s", merged[:12])
+	return nil
 }
 
 // commitScope is what the resolution's commit will actually contain: the

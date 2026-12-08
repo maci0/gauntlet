@@ -149,7 +149,7 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, review st
 			held = append(held, mr.Detail)
 		}
 		if r.cfg.Push {
-			held = append(held, r.pushLanded(ctx, review))
+			held = append(held, r.pushLanded(ctx, review)...)
 		}
 	}
 	r.mergeMu.Unlock()
