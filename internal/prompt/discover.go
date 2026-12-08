@@ -64,19 +64,9 @@ func skipDir(name string) bool { return skipDirs[strings.ToLower(nfc(name))] }
 // are two questions about one repository, and a handle per question pays the
 // per-repo safe-config overlay -- three git children -- twice.
 func Discover(ctx context.Context, promptDir, projectRoot string) (Set, []string, error) {
-	byName := map[string]Review{}
-	var warnings []string
-
-	if promptDir != "" {
-		dir, dirWarnings, err := promptsFromDir(promptDir)
-		if err != nil {
-			return Set{}, dirWarnings, err
-		}
-		byName, warnings = dir, dirWarnings
-	} else {
-		for _, name := range BundledNames() {
-			byName[name] = Review{Name: name, Origin: Bundled}
-		}
+	byName, warnings, err := seedSet(promptDir)
+	if err != nil {
+		return Set{}, warnings, err
 	}
 
 	repo := gitx.Open(projectRoot)
@@ -89,6 +79,38 @@ func Discover(ctx context.Context, promptDir, projectRoot string) (Set, []string
 	ignored := repo.CheckIgnore(ctx, candidates)
 	warnings = append(warnings, addProjectPrompts(byName, candidates, ignored)...)
 
+	names := make([]string, 0, len(byName))
+	for n := range byName {
+		names = append(names, n)
+	}
+	fuzzy.Sort(names)
+	return Set{names: names, byName: byName}, warnings, nil
+}
+
+// seedSet builds the starting set: an explicit --prompt-dir's files, or
+// the bundled prompts when none is named. Discover and DiscoverBundled
+// share it so the two cannot seed differently.
+func seedSet(promptDir string) (map[string]Review, []string, error) {
+	if promptDir != "" {
+		return promptsFromDir(promptDir)
+	}
+	byName := map[string]Review{}
+	for _, name := range BundledNames() {
+		byName[name] = Review{Name: name, Origin: Bundled}
+	}
+	return byName, nil, nil
+}
+
+// DiscoverBundled builds the set from --prompt-dir or the bundled prompts
+// only, without scanning a project tree. Callers that must bound the scan
+// (the web configure screen, whose directory may be a huge non-repository
+// tree) fall back to it when the full scan's context expires; a launch
+// still runs the full Discover.
+func DiscoverBundled(promptDir string) (Set, []string, error) {
+	byName, warnings, err := seedSet(promptDir)
+	if err != nil {
+		return Set{}, warnings, err
+	}
 	names := make([]string, 0, len(byName))
 	for n := range byName {
 		names = append(names, n)

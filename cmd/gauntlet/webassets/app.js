@@ -25,6 +25,7 @@
 
   var reviewFilterEl = $("reviewFilter");
   var reviewGroupsEl = $("reviewGroups");
+  var reviewsLoadingEl = $("reviewsLoading");
   var reviewsEmptyEl = $("reviewsEmpty");
   var reviewCountEl = $("reviewCount");
 
@@ -97,6 +98,7 @@
   var currentCpus = 0;
   var fileSignalName = "gauntlet";
   var serverBlocked = "";
+  var configLoaded = false;
   var launchBusy = false;
   var previewTimer = null;
   var previewSeq = 0;
@@ -105,6 +107,7 @@
   var agentRowsState = [];
   var selectedEntry = null;
   var pendingSuggestions = [];
+  var pendingSuggestionChecks = [];
   var hasLoadedReviews = false;
 
   function parseIntOr(value, fallback) {
@@ -220,6 +223,7 @@
 
   function renderBlocked() {
     var text = effectiveBlockedText();
+    if (!configLoaded && !text) { text = "Loading configuration…"; }
     blockedMsgEl.textContent = text;
     blockedMsgEl.hidden = !text;
     launchBtnEl.disabled = !!text || launchBusy;
@@ -335,6 +339,9 @@
         protocolVersionEl.textContent = "";
         protocolVersionEl.hidden = true;
       }
+      if (data && data.dir && !dirInputEl.value.trim()) {
+        dirInputEl.value = String(data.dir);
+      }
     }, function (err) {
       metaVersionEl.textContent = "n/a";
       showError("Could not load server info: " + (err && err.message ? err.message : "request failed"));
@@ -346,10 +353,17 @@
     var qs = dir ? "?dir=" + encodeURIComponent(dir) : "";
     reloadConfigEl.disabled = true;
     reloadConfigEl.textContent = "Loading...";
+    if (reviewsLoadingEl) {
+      reviewsLoadingEl.hidden = false;
+      reviewsLoadingEl.textContent = "Loading reviews…";
+    }
     return apiGet("/api/v1/config" + qs).then(function (data) {
       applyConfig(data || {});
       hideError();
     }, function (err) {
+      if (reviewsLoadingEl) {
+        reviewsLoadingEl.textContent = "Could not load reviews. Fix the directory above and choose Reload config.";
+      }
       showError("Could not load configuration: " + (err && err.message ? err.message : "request failed"));
     }).then(function () {
       reloadConfigEl.disabled = false;
@@ -387,6 +401,12 @@
     if (cfg.branch) { infoParts.push("branch " + String(cfg.branch)); }
     infoParts.push(currentDirty ? "working tree dirty" : "working tree clean");
     if (currentCpus > 0) { infoParts.push(currentCpus + " CPUs"); }
+    if (cfg.warnings && cfg.warnings.length) {
+      infoParts.push(cfg.warnings.length + (cfg.warnings.length === 1 ? " config warning" : " config warnings"));
+      configInfoEl.title = cfg.warnings.join("\n");
+    } else {
+      configInfoEl.title = "";
+    }
     configInfoEl.textContent = infoParts.join(" · ");
 
     buildSuggestOptions(cfg);
@@ -395,6 +415,8 @@
     buildMergeInto(cfg);
     updateSuggestPreviewState();
     serverBlocked = "";
+    configLoaded = true;
+    if (reviewsLoadingEl) { reviewsLoadingEl.hidden = true; }
     scheduleArgvPreview();
   }
 
@@ -449,15 +471,15 @@
   }
 
   function updateSuggestPreviewState() {
-    var isFileSignal = suggestAgentEl.value !== "" && suggestAgentEl.value === fileSignalName;
+    // The default suggester (empty value) IS the file-signal suggester,
+    // so previewing is available before anything is selected.
+    var isFileSignal = suggestAgentEl.value === "" || suggestAgentEl.value === fileSignalName;
     suggestPreviewBtnEl.disabled = !isFileSignal;
     if (isFileSignal) {
       suggestNoteEl.hidden = true;
     } else {
       suggestNoteEl.hidden = false;
-      suggestNoteEl.textContent = suggestAgentEl.value === ""
-        ? "Select " + fileSignalName + " to preview suggestions."
-        : "Agent suggesters run at launch.";
+      suggestNoteEl.textContent = "Agent suggesters run at launch; preview uses file signals.";
     }
   }
 
@@ -925,12 +947,20 @@
     }).then(function (data) {
       var suggestions = (data && data.suggestions) || [];
       pendingSuggestions = [];
+      pendingSuggestionChecks = [];
       suggestListEl.textContent = "";
       for (var i = 0; i < suggestions.length; i++) {
         var suggestion = suggestions[i] || {};
         var name = suggestion.name ? String(suggestion.name) : "n/a";
         pendingSuggestions.push(name);
         var li = document.createElement("li");
+        var includeEl = document.createElement("input");
+        includeEl.type = "checkbox";
+        includeEl.className = "suggestion-include";
+        includeEl.checked = true;
+        includeEl.setAttribute("aria-label", "Include " + name);
+        pendingSuggestionChecks.push({ name: name, el: includeEl });
+        li.appendChild(includeEl);
         var nameEl = document.createElement("span");
         nameEl.className = "suggestion-name";
         nameEl.textContent = name;
@@ -966,8 +996,14 @@
   function applySuggestions() {
     if (!pendingSuggestions.length) { return; }
     var wanted = {};
-    for (var i = 0; i < pendingSuggestions.length; i++) {
-      wanted[pendingSuggestions[i]] = true;
+    for (var i = 0; i < pendingSuggestionChecks.length; i++) {
+      if (pendingSuggestionChecks[i].el.checked) {
+        wanted[pendingSuggestionChecks[i].name] = true;
+      }
+    }
+    if (!Object.keys(wanted).length) {
+      suggestStatusEl.textContent = "Tick at least one suggestion to apply.";
+      return;
     }
     var switched = 0;
     for (var j = 0; j < reviewEntries.length; j++) {
@@ -1003,6 +1039,10 @@
   }
 
   function dryRun() {
+    if (!configLoaded) {
+      footerStatusEl.textContent = "Loading configuration…";
+      return;
+    }
     footerStatusEl.textContent = "Running dry run...";
     dryRunBtnEl.disabled = true;
     apiPost("/api/v1/runs/dry-run", { state: collectState() }).then(function (data) {

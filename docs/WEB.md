@@ -96,16 +96,19 @@ same argv pick would print; suppressed combinations (e.g. `--jobs` under
   emission rules (all-on and no suggest ⇒ omit `-r`; set names where the
   group is a real set; repeats are weights, preserved if the user ever
   builds them).
-  - **Suggest card**, pinned above the list (pick's suggest row, made
-    legible): on/off toggle, suggester select (file-signal `gauntlet`
-    first — `evidence.AgentName` — then installed agents), timeout field.
-    **Preview suggestion** is enabled for the file-signal suggester only:
-    it calls `evidence.Reviews(dir, pool, set, now)` server-side (no agent
-    cost) and lists each `Suggestion{Name, Reason, Weight}` with its
-    reason; *Apply* switches those reviews on and leaves the rest as-is.
-    With an agent suggester the button is disabled with the note "runs at
-    launch" — previewing it would spend a model call. Suggest composes
-    with named reviews; the builder emits `--suggest` /
+  - **Suggest step** (its own nav section, before launch): on/off toggle,
+    suggester select (file-signal `gauntlet` first — `evidence.AgentName`
+    — then installed agents), timeout field. **Preview suggestion** is
+    enabled for the file-signal suggester, the default included: it calls
+    `evidence.Reviews(dir, pool, set, now)` server-side (no agent cost)
+    and lists each `Suggestion{Name, Reason, Weight}` with its reason and
+    a tick box; *Apply* switches the ticked reviews on in Reviews and
+    leaves the rest as-is. With an agent suggester the button is disabled
+    with the note "runs at launch" — previewing it would spend a model
+    call. The directory field defaults to the server's start directory
+    (from `/meta`), and a non-repository directory previews the bundled
+    set after a bounded scan instead of walking the whole tree. Suggest
+    composes with named reviews; the builder emits `--suggest` /
     `--suggest-agent` exactly as pick does.
 - **Agents**: installed agents installed-label rows (`agent.Installed()`),
   each with model and effort text fields (what `--pick` lacks vs

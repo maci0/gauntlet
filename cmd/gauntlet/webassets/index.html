@@ -34,6 +34,7 @@
 <div class="layout">
   <nav class="section-nav" aria-label="Configure sections">
     <button type="button" data-section="reviews" aria-pressed="true">Reviews</button>
+    <button type="button" data-section="suggest" aria-pressed="false">Suggest</button>
     <button type="button" data-section="agents" aria-pressed="false">Agents</button>
     <button type="button" data-section="run" aria-pressed="false">Run</button>
     <button type="button" data-section="safety" aria-pressed="false">Safety</button>
@@ -43,6 +44,58 @@
   <main class="main">
     <section id="panel-reviews" data-panel="reviews" aria-labelledby="reviewsHeading">
       <h2 id="reviewsHeading" tabindex="-1">Reviews</h2>
+
+
+      <div class="reviews-layout">
+        <div class="reviews-main">
+          <div class="filter-row">
+            <div class="field grow">
+              <label for="reviewFilter">Filter reviews</label>
+              <input id="reviewFilter" type="search" autocomplete="off" spellcheck="false"
+                     placeholder="Filter by name, summary, or group">
+            </div>
+            <p id="reviewCount" class="hint review-count" aria-live="polite"></p>
+          </div>
+          <p id="reviewsLoading" class="hint" role="status">Loading reviews…</p>
+          <div id="reviewGroups"></div>
+          <p id="reviewsEmpty" class="empty" hidden>No reviews match the filter.</p>
+        </div>
+
+        <aside id="reviewDetail" class="detail" aria-labelledby="detailTitle">
+          <h3 id="detailTitle" class="detail-title">Review detail</h3>
+          <p id="detailEmpty" class="hint">Select a review to see what it does.</p>
+          <div id="detailBody" hidden>
+            <h4 id="detailName" class="detail-name"></h4>
+            <p id="detailSummary" class="detail-summary"></p>
+            <p id="detailDesc" class="detail-desc"></p>
+            <dl class="detail-meta">
+              <div>
+                <dt>Origin</dt>
+                <dd id="detailOrigin"></dd>
+              </div>
+              <div>
+                <dt>Sets</dt>
+                <dd id="detailSets"></dd>
+              </div>
+            </dl>
+            <div class="button-row">
+              <button id="promptPreviewBtn" type="button">Preview prompt</button>
+              <button id="promptCopyBtn" type="button" disabled>Copy prompt</button>
+            </div>
+            <pre id="promptOutput" class="prompt-output" hidden></pre>
+            <p id="promptStatus" class="hint" role="status"></p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="panel-suggest" data-panel="suggest" aria-labelledby="suggestHeading" hidden>
+      <h2 id="suggestHeading" tabindex="-1">Suggest</h2>
+      <ol class="hint suggest-steps">
+        <li>Preview what the suggester proposes for this tree.</li>
+        <li>Tick which suggestions to include.</li>
+        <li>Apply — they switch on in Reviews. Then launch (or Dry run) below.</li>
+      </ol>
 
       <div class="suggest-card">
         <div class="suggest-head">
@@ -77,47 +130,6 @@
           </div>
         </div>
         <p id="suggestStatus" class="hint" role="status"></p>
-      </div>
-
-      <div class="reviews-layout">
-        <div class="reviews-main">
-          <div class="filter-row">
-            <div class="field grow">
-              <label for="reviewFilter">Filter reviews</label>
-              <input id="reviewFilter" type="search" autocomplete="off" spellcheck="false"
-                     placeholder="Filter by name, summary, or group">
-            </div>
-            <p id="reviewCount" class="hint review-count" aria-live="polite"></p>
-          </div>
-          <div id="reviewGroups"></div>
-          <p id="reviewsEmpty" class="empty" hidden>No reviews match the filter.</p>
-        </div>
-
-        <aside id="reviewDetail" class="detail" aria-labelledby="detailTitle">
-          <h3 id="detailTitle" class="detail-title">Review detail</h3>
-          <p id="detailEmpty" class="hint">Select a review to see what it does.</p>
-          <div id="detailBody" hidden>
-            <h4 id="detailName" class="detail-name"></h4>
-            <p id="detailSummary" class="detail-summary"></p>
-            <p id="detailDesc" class="detail-desc"></p>
-            <dl class="detail-meta">
-              <div>
-                <dt>Origin</dt>
-                <dd id="detailOrigin"></dd>
-              </div>
-              <div>
-                <dt>Sets</dt>
-                <dd id="detailSets"></dd>
-              </div>
-            </dl>
-            <div class="button-row">
-              <button id="promptPreviewBtn" type="button">Preview prompt</button>
-              <button id="promptCopyBtn" type="button" disabled>Copy prompt</button>
-            </div>
-            <pre id="promptOutput" class="prompt-output" hidden></pre>
-            <p id="promptStatus" class="hint" role="status"></p>
-          </div>
-        </aside>
       </div>
     </section>
 

@@ -14,6 +14,7 @@ import (
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/evidence"
 	"github.com/maci0/gauntlet/internal/gauntlethome"
+	"github.com/maci0/gauntlet/internal/gitx"
 	"github.com/maci0/gauntlet/internal/prompt"
 )
 
@@ -99,16 +100,41 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, fmt.Errorf("dir %s does not exist", dir)
 	}
-	set, warnings, err := prompt.Discover(ctx, promptDir, dir)
+	branch, targets, dirty, err := treeState(ctx, dir)
+	if err != nil {
+		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, err
+	}
+	// Outside a git repository, Discover falls back to walking the whole
+	// filesystem tree — minutes on a directory like $HOME, which is
+	// exactly where a bare `gauntlet web` may have been started. Probe
+	// repository-ness first (one fast git call) and preview the bundled
+	// set there instead of walking; a launch from such a directory still
+	// runs the full Discover. Repo dirs take the git-listing path, with
+	// the timeout as a bound on the no-git walk fallback.
+	_, probeErr := gitx.Open(dir).CurrentBranch(ctx)
+	var set prompt.Set
+	var warnings []string
+	if probeErr != nil && gitx.IsNotRepository(probeErr) && promptDir == "" {
+		set, warnings, err = prompt.DiscoverBundled(promptDir)
+		if err == nil {
+			warnings = append(warnings, "not a git repository: showing bundled reviews; project prompts are listed from git in repositories")
+		}
+	} else {
+		scanCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		set, warnings, err = prompt.Discover(scanCtx, promptDir, dir)
+		if err != nil && scanCtx.Err() != nil {
+			set, warnings, err = prompt.DiscoverBundled(promptDir)
+			if err == nil {
+				warnings = append(warnings, "project prompt scan timed out; showing bundled reviews only for this directory")
+			}
+		}
+	}
 	if err != nil {
 		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, err
 	}
 	if set.Len() == 0 {
 		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, fmt.Errorf("no reviews found for %s", dir)
-	}
-	branch, targets, dirty, err := treeState(ctx, dir)
-	if err != nil {
-		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, err
 	}
 	if warnings == nil {
 		warnings = []string{}

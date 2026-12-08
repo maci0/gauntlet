@@ -77,7 +77,7 @@ func webDo(t *testing.T, method, url, token string, body []byte) (int, webTestEn
 }
 
 func TestWebMetaNeedsAuth(t *testing.T) {
-	base, token, _ := startWebTestServer(t, t.TempDir())
+	base, token, srv := startWebTestServer(t, t.TempDir())
 
 	status, _, _ := webDo(t, http.MethodGet, base+"/api/v1/meta", "", nil)
 	if status != http.StatusUnauthorized {
@@ -91,6 +91,7 @@ func TestWebMetaNeedsAuth(t *testing.T) {
 	var meta struct {
 		Version         string   `json:"version"`
 		ProtocolVersion int      `json:"protocol_version"`
+		Dir             string   `json:"dir"`
 		Capabilities    []string `json:"capabilities"`
 	}
 	if err := json.Unmarshal(env.Data, &meta); err != nil {
@@ -98,6 +99,9 @@ func TestWebMetaNeedsAuth(t *testing.T) {
 	}
 	if meta.ProtocolVersion != webProtocolVersion || meta.Version == "" {
 		t.Fatalf("meta = %+v", meta)
+	}
+	if meta.Dir != srv.defaultDir {
+		t.Fatalf("meta dir = %q, want the server's start directory %q", meta.Dir, srv.defaultDir)
 	}
 	found := false
 	for _, c := range meta.Capabilities {

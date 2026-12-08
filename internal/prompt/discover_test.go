@@ -55,3 +55,32 @@ func TestDiscoverBuildsOneSafeConfigOverlayPerTree(t *testing.T) {
 		}
 	}
 }
+
+// DiscoverBundled seeds the same set Discover starts from, with no project
+// scan: the web configure screen falls back to it when a directory's scan
+// cannot finish in its bound.
+func TestDiscoverBundledSeedsWithoutScanning(t *testing.T) {
+	set, _, err := DiscoverBundled("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := set.Get("sec-review"); !ok {
+		t.Fatal("bundled sec-review missing")
+	}
+	if set.Len() != len(BundledNames()) {
+		t.Fatalf("bundled set = %d reviews, want %d", set.Len(), len(BundledNames()))
+	}
+
+	promptDir := t.TempDir()
+	write(t, filepath.Join(promptDir, "only-review.md"), "Your goal is to stay.\n")
+	set, _, err = DiscoverBundled(promptDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set.Len() != 1 {
+		t.Fatalf("prompt-dir set = %d reviews, want 1", set.Len())
+	}
+	if rev, ok := set.Get("only-review"); !ok || rev.Origin != Dir {
+		t.Fatalf("only-review origin = %+v ok=%v, want Dir", rev, ok)
+	}
+}

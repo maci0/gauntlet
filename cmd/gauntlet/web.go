@@ -394,6 +394,7 @@ func (s *webServer) handleWebMeta(w http.ResponseWriter, r *http.Request) {
 	writeWebJSON(w, http.StatusOK, map[string]any{
 		"version":          version,
 		"protocol_version": webProtocolVersion,
+		"dir":              s.defaultDir,
 		"capabilities":     []string{"configure", "launch", "dry_run", "prompt_preview", "suggest_preview"},
 	})
 }
