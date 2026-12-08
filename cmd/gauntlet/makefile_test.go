@@ -1823,6 +1823,9 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 		"command -v shellcheck", // as check-scripts reads it
 		"command -v npx",        // as site-check and site-deploy read it
 		"command -v fc-match",   // as scripts/shots.sh reads it
+		"command -v magick",     // as scripts/shots.sh reads it
+		"command -v convert",    // as scripts/shots.sh reads it
+		"google-chrome-stable",  // as scripts/shots.sh reads it
 		`mkdir -p "$(TMPDIR)"`,  // the test scratch directory test-tmpdir creates
 		"command -v tar",        // the archive repro cuts twice
 		"command -v cmp",        // the comparison repro ends on
@@ -1877,7 +1880,7 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 	// before, and the failure arrived later as a raw unknown-option error.
 	stubDir := t.TempDir()
 	// The Go test jobs and release builds need none of these tools.
-	for _, name := range []string{"uv", "uvx", "shellcheck", "npx", "fc-match"} {
+	for _, name := range []string{"uv", "uvx", "shellcheck", "npx", "fc-match", "chromium", "magick"} {
 		if err := os.WriteFile(filepath.Join(stubDir, name), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}

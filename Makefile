@@ -306,7 +306,24 @@ test-fast: ## run one package's tests without the race detector: make test-fast 
 bench: | toolchain-min
 bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./internal/journal [RUN=BenchmarkNameRegex]
 	$(call NEEDS_PKG,bench)
-	CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench='$(if $(RUN),$(RUN),.)' -benchtime=1x -count=1 $(PKG)
+	@pat='$(if $(RUN),$(RUN),.)'; \
+	log="$(TMPDIR)/bench.$$$$.log"; \
+	{ CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench="$$pat" -benchtime=1x -count=1 $(PKG) 2>&1; \
+	echo $$? >"$$log.status"; } | tee "$$log"; \
+	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
+	case "$$rc" in \
+		''|*[!0-9]*) \
+			echo "bench: the test scratch directory $(TMPDIR) is not writable, so this run reported nothing to check" >&2; \
+			echo "bench: point TMPDIR at a disk-backed directory you own, on the make command line: make bench PKG=$(PKG) TMPDIR=/path/to/scratch" >&2; \
+			rm -f "$$log" "$$log.status"; exit 1 ;; \
+	esac; \
+	if [ "$$rc" -ne 0 ]; then rm -f "$$log" "$$log.status"; exit "$$rc"; fi; \
+	if [ -n "$(RUN)" ] && ! awk '/^Benchmark/ { ran = 1 } END { exit !ran }' "$$log"; then \
+		echo "bench: no benchmark matches RUN='$(RUN)'; go test reports success when a -bench pattern selects nothing" >&2; \
+		echo "bench: list the candidates with: go test $(GOTAGS) -list 'Benchmark.*' $(PKG)" >&2; \
+		rm -f "$$log" "$$log.status"; exit 1; \
+	fi; \
+	rm -f "$$log" "$$log.status"
 
 .PHONY: cover
 cover: | toolchain-min test-tmpdir test-cgo
@@ -1054,6 +1071,11 @@ release-version:
 # same reason and was the one gap left: `make install` writes the binary with
 # it and compares the one it replaces with cmp, and neither was named anywhere
 # but the recipe that needed them.
+#
+# The screenshot script's browser and image tool belong here for the same
+# reason fc-match does: scripts/shots.sh is the only target that needs them,
+# a fresh machine learns about all three from that script's own failure
+# otherwise, and doctor already names the font preflight the script runs.
 .PHONY: doctor
 doctor: ## report every missing prerequisite in one run, with what to install
 	@missing=0; \
@@ -1152,6 +1174,22 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		ok "fc-match (scripts/shots.sh preflights the fonts it names)"; \
 	else \
 		bad "fc-match" "install fontconfig; scripts/shots.sh needs it to refuse a substitute font before rendering" "shots"; \
+	fi; \
+	browser=""; \
+	for c in chromium chromium-browser google-chrome google-chrome-stable; do \
+		if command -v "$$c" >/dev/null 2>&1; then browser="$$c"; break; fi; \
+	done; \
+	if [ -n "$$browser" ]; then \
+		ok "$$browser (scripts/shots.sh rasterizes the screenshots with it)"; \
+	elif [ -x "/Applications/Chromium.app/Contents/MacOS/Chromium" ] || [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then \
+		ok "Chromium or Google Chrome app (scripts/shots.sh rasterizes the screenshots with it)"; \
+	else \
+		bad "chromium or Google Chrome" "install a Chromium-based browser; scripts/shots.sh rasterizes the SVG screenshots with it" "shots"; \
+	fi; \
+	if command -v magick >/dev/null 2>&1 || command -v convert >/dev/null 2>&1; then \
+		ok "ImageMagick (magick or convert; scripts/shots.sh writes the PNGs with it)"; \
+	else \
+		bad "ImageMagick (magick or convert)" "install ImageMagick; scripts/shots.sh writes and strips the screenshot PNGs with it" "shots"; \
 	fi; \
 	if [ "$$missing" -gt 0 ]; then \
 		echo "doctor: $$missing prerequisite(s) missing; the targets above still work without them" >&2; \

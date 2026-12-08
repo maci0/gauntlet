@@ -70,6 +70,13 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	if !strings.Contains(bench, "internal/journal") {
 		t.Fatalf("make bench ignored PKG:\n%s", bench)
 	}
+	// A mistyped RUN pattern selects no benchmark and go test still passes;
+	// bench must refuse it the way the test targets refuse a mistyped -run,
+	// or a typo reads as a green benchmark run that timed nothing.
+	benchMiss := dryRun("bench", "PKG=./internal/journal", "RUN=NoSuchBenchmarkXyz123")
+	if !strings.Contains(benchMiss, "no benchmark matches RUN=") || !strings.Contains(benchMiss, "Benchmark.*") {
+		t.Fatalf("make bench must refuse a RUN pattern that selects nothing and name how to list candidates:\n%s", benchMiss)
+	}
 
 	// The instrumented gates keep their instrumentation; the guard above
 	// forbids only speed figures under it.
