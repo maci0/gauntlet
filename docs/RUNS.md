@@ -591,6 +591,8 @@ What this tree holds, and what a lost `GAUNTLET_HOME` actually costs:
 | `state/checkpoints/<id>.json` | crash checkpoint | rewritten after every recorded result and finished loop, deleted when the run ends on its own; one still on disk is a run `gauntlet resume` can continue |
 | `<repo>/.gauntlet.lock` | directory lock | persistent inode; holder note cleared on release; do not remove while runs can start |
 | `<repo>/.gauntlet/worktrees/` | isolated checkouts, `0700` | ephemeral; unmerged review branches stay in git |
+| `--log FILE` contents | every line the run wrote, tee'd beside the journal | synced on close, not replicated: back the file up beside `GAUNTLET_HOME` if its retention matters beyond the machine |
+| `$XDG_CACHE_HOME/gauntlet/dsh/` (`~/.cache/gauntlet/dsh` by default) | `dsh` overlay configs written per agent spec | regenerable cache: a loss rebuilds it on the next run; never back it up |
 | `<repo>` refs under `gauntlet/` and `review/` | reviews that did not land, the only output no copy of `GAUNTLET_HOME` holds | back up the repository's refs: the journal names the branch and none of its contents; `gauntlet doctor` lists the `gauntlet/` ones still on disk |
 
 Review output lives in the reviewed repository's git history, not here. A
@@ -682,6 +684,7 @@ mv -f "$partial" "$bundle" || exit 1
 # previous bundle already replaced.
 sync -f "$(dirname "$bundle")" || exit 1
 trap - EXIT HUP INT TERM
+printf 'gauntlet bundle complete: %s (%s bytes)\n' "$bundle" "$(wc -c <"$bundle")"
 git clone "$bundle" /path/to/restored-repo
 git -C /path/to/restored-repo fetch origin \
   'refs/heads/gauntlet/*:refs/heads/gauntlet/*' \
@@ -765,10 +768,16 @@ if [ "$#" -gt 0 ]; then
     # archive records it, a power cut loses the copy this job just checked
     # and reports as written, and the previous archive is already gone.
     sync -f "$(dirname "$archive")" || exit 1
+    printf 'gauntlet backup complete: %s (%s bytes)\n' "$archive" "$(wc -c <"$archive")"
   else
     echo "gauntlet: archive not written, $archive left as it was" >&2
     exit 1
   fi
+else
+  # An empty tree writes nothing, by design above. A scheduled job must not
+  # read that silence as a completed backup: name it, or a fresh install's
+  # timer looks healthy while holding no archive at all.
+  echo "gauntlet: state tree empty, no archive written (previous archive kept)" >&2
 fi
 ```
 
@@ -782,11 +791,26 @@ those options; failure is reported rather than claiming a durable backup.
 Check these commands on your backup host before scheduling it.
 
 Only existing members are added. An empty state tree writes nothing, preserving
-any previous archive.
+any previous archive, and says so on stderr: a scheduled job treats a silent
+exit as success, so an install that has recorded nothing yet would otherwise
+look backed up while holding no archive. A completed archive prints one line,
+`gauntlet backup complete: <archive> (<bytes> bytes)` (and `gauntlet bundle
+complete: …` for the repository bundle), after the rename is recorded. Treat
+a missing line, a non-zero exit, or an archive whose size did not move across
+runs as a failed backup and alert on it; job exit code alone proves only that
+the last command ran.
 
 Protect the destination with credentials and deletion controls independent of
 the machine holding `GAUNTLET_HOME`; another directory on the same disk does
-not protect against instance loss or malicious deletion.
+not protect against instance loss or malicious deletion. Keep at least one
+copy the backup credential cannot delete (versioning, object lock, or a
+separate account): both recipes rename over their destination, so a credential
+that can write there can overwrite the last good copy as readily as an attacker
+can, and a single overwrite destroys the only archive the restore below reads.
+Back up the `--log` file beside the state tree when its retention matters: the
+recipes above cover `GAUNTLET_HOME` and the repository, not an operator-chosen
+log path. The `dsh` cache under `$XDG_CACHE_HOME/gauntlet/dsh/` needs no copy;
+it is regenerated on the next run.
 
 Restore into an empty directory first rather than overwriting live state. Set
 `restore` to a directory that does not exist yet, and `run` to one run id the

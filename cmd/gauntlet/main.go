@@ -287,8 +287,19 @@ func run(argv []string) (code int) {
 			return exitUsage
 		}
 		defer func() {
-			if err := f.Close(); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: closing log file %s: %v\n", opts.logFile, err)
+			// Record the log before closing it: a run's --log file is the
+			// copy kept where the terminal was not, so a power cut between
+			// the last write and the close must not lose the tail the
+			// operator kept the file for. Close alone leaves the bytes in
+			// the page cache, the same window the journal's Flush closes
+			// with a sync. A failed sync is the failure, reported like a
+			// failed close, and the close still runs.
+			serr := f.Sync()
+			if err := f.Close(); serr == nil {
+				serr = err
+			}
+			if serr != nil {
+				fmt.Fprintf(os.Stderr, "Warning: closing log file %s: %v\n", opts.logFile, serr)
 			}
 		}()
 		// The lock belongs on the file, not on the console stream: while the
