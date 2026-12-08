@@ -41,6 +41,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The site deploy config's `$schema` reference now names the pinned wrangler version instead of unpkg's unversioned `latest` resolution, so the editor schema and the deploy tool cannot drift apart.
 - A `--log` file is now synced before it closes, so a power cut between the last line and the close no longer loses the tail the file was kept for. The state-tree and repository-bundle backup recipes print a `gauntlet backup complete` / `gauntlet bundle complete` line with the archive size after the rename is durable, and an empty state tree names itself on stderr instead of exiting silently, so a scheduled job's missing line or unchanged size is an alertable failed backup rather than a success.
 - The dashboard's narrowed feed now keeps `OVER BUDGET` and `LOST OUTPUT` runner lines as signal beside `TIMEOUT` and `FAILED`, instead of dropping two failure verdicts the classifier had no prefix for.
+- `make test` and `make cover` now count and name skipped tests under the default flags: `-v` is forced after `TESTFLAGS` beside `-count=1` and `-shuffle=on`, so the skip tally reads the verbose verdicts `go test` only prints with it instead of silently reporting none, and the tally matches any subtest indent rather than only the first level.
 
 ## 1.56.0
 
