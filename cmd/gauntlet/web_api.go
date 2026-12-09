@@ -47,7 +47,19 @@ func readWebBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 func decodeWebStrict(body []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
-	return dec.Decode(v)
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	// Exactly one JSON value per body: Decode stops after the first, so a
+	// second value would be silently ignored instead of refused.
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("unexpected JSON after the first value")
+		}
+		return err
+	}
+	return nil
 }
 
 // decodeWebState accepts the UI's {"state": {...}} wrapper and the flat
@@ -109,7 +121,7 @@ func (s *webServer) validateWebArgv(argv []string) error {
 
 func (s *webServer) handleWebConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeWebMethodNotAllowed(w, http.MethodGet)
 		return
 	}
 	q := r.URL.Query()
@@ -127,7 +139,7 @@ func (s *webServer) handleWebConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *webServer) handleWebPromptPreview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeWebMethodNotAllowed(w, http.MethodGet)
 		return
 	}
 	q := r.URL.Query()
@@ -220,7 +232,7 @@ type webSuggestion struct {
 
 func (s *webServer) handleWebSuggestPreview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeWebMethodNotAllowed(w, http.MethodPost)
 		return
 	}
 	body, ok := readWebBody(w, r)
@@ -273,7 +285,7 @@ func (s *webServer) handleWebSuggestPreview(w http.ResponseWriter, r *http.Reque
 
 func (s *webServer) handleWebArgv(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeWebMethodNotAllowed(w, http.MethodPost)
 		return
 	}
 	st, ok := decodeWebState(w, r)
@@ -295,7 +307,7 @@ func (s *webServer) handleWebArgv(w http.ResponseWriter, r *http.Request) {
 
 func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeWebMethodNotAllowed(w, http.MethodPost)
 		return
 	}
 	st, ok := decodeWebState(w, r)
@@ -382,7 +394,7 @@ func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
 
 func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeWebMethodNotAllowed(w, http.MethodPost)
 		return
 	}
 	st, ok := decodeWebState(w, r)

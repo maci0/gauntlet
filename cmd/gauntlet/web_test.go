@@ -350,6 +350,53 @@ func TestWebLaunchGuards(t *testing.T) {
 	}
 }
 
+func TestWebErrorsCarryProtocolHeaders(t *testing.T) {
+	base, token, _ := startWebTestServer(t, t.TempDir())
+
+	// A 405 names the methods the route serves (RFC 9110 requires Allow).
+	status, _, header := webDo(t, http.MethodGet, base+"/api/v1/runs/argv", token, nil)
+	if status != http.StatusMethodNotAllowed {
+		t.Fatalf("GET argv = %d, want 405", status)
+	}
+	if got := header.Get("Allow"); got != http.MethodPost {
+		t.Fatalf("405 Allow = %q, want POST", got)
+	}
+	status, _, header = webDo(t, http.MethodPost, base+"/api/v1/meta", token, []byte("{}"))
+	if status != http.StatusMethodNotAllowed {
+		t.Fatalf("POST meta = %d, want 405", status)
+	}
+	if got := header.Get("Allow"); got != http.MethodGet {
+		t.Fatalf("405 Allow = %q, want GET", got)
+	}
+
+	// A 401 carries a challenge next to the JSON envelope.
+	status, env, header := webDo(t, http.MethodGet, base+"/api/v1/meta", "", nil)
+	if status != http.StatusUnauthorized || env.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated meta = %d code %d, want 401", status, env.Code)
+	}
+	if got := header.Get("WWW-Authenticate"); !strings.HasPrefix(got, "Bearer") {
+		t.Fatalf("401 WWW-Authenticate = %q, want a Bearer challenge", got)
+	}
+}
+
+func TestWebStrictDecodeRejectsTrailingJSON(t *testing.T) {
+	dir := t.TempDir()
+	base, token, _ := startWebTestServer(t, dir)
+	body := []byte(`{"dir":"` + dir + `"} {"dir":"` + dir + `"}`)
+	status, env, _ := webDo(t, http.MethodPost, base+"/api/v1/config/suggest-preview", token, body)
+	if status != http.StatusBadRequest {
+		t.Fatalf("two JSON values = %d msg %q, want 400", status, env.Msg)
+	}
+}
+
+func TestWebRunSnapshotArgvIsAlwaysAList(t *testing.T) {
+	snap := newWebRunState().snapshot()
+	argv, ok := snap["argv"].([]string)
+	if !ok || argv == nil {
+		t.Fatalf("argv = %#v, want an empty list, not null", snap["argv"])
+	}
+}
+
 func TestWebStaticServesShell(t *testing.T) {
 	base, _, _ := startWebTestServer(t, t.TempDir())
 	resp, err := http.Get(base + "/")

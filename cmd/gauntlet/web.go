@@ -231,6 +231,9 @@ func (s *webServer) api(h http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if !s.authorized(r) {
+			// RFC 9110 requires a challenge on 401; the API's non-cookie
+			// scheme is the bearer token the printed URL's token equals.
+			w.Header().Set("WWW-Authenticate", `Bearer realm="gauntlet web"`)
 			writeWebError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -405,9 +408,17 @@ func writeWebError(w http.ResponseWriter, status int, msg string) {
 	_ = json.NewEncoder(w).Encode(webEnvelope{Code: status, Msg: msg, Data: nil})
 }
 
+// writeWebMethodNotAllowed answers a route with the methods it serves.
+// RFC 9110 requires Allow on every 405, so a caller learns the verb from
+// the response instead of guessing or parsing prose.
+func writeWebMethodNotAllowed(w http.ResponseWriter, allowed ...string) {
+	w.Header().Set("Allow", strings.Join(allowed, ", "))
+	writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
+}
+
 func (s *webServer) handleWebMeta(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeWebMethodNotAllowed(w, http.MethodGet)
 		return
 	}
 	writeWebJSON(w, http.StatusOK, map[string]any{

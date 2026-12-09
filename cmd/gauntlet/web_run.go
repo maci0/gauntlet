@@ -70,11 +70,17 @@ func (s *webRunState) snapshot() map[string]any {
 	if s.lastCode != nil {
 		lastCode = *s.lastCode
 	}
+	// argv is a list in every run state; null before the first launch would
+	// make a typed client handle two shapes for one field.
+	argv := s.argv
+	if argv == nil {
+		argv = []string{}
+	}
 	return map[string]any{
 		"running":   s.running,
 		"finishing": s.finishing,
 		"paused":    s.paused,
-		"argv":      s.argv,
+		"argv":      argv,
 		"runId":     s.runID,
 		"lastCode":  lastCode,
 	}
@@ -116,7 +122,7 @@ func (s *webServer) onRunEvent(ev runner.Event) {
 
 func (s *webServer) handleWebCurrent(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeWebMethodNotAllowed(w, http.MethodGet)
 		return
 	}
 	writeWebJSON(w, http.StatusOK, webRun.snapshot())
@@ -124,7 +130,7 @@ func (s *webServer) handleWebCurrent(w http.ResponseWriter, r *http.Request) {
 
 func (s *webServer) handleWebCurrentEvents(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeWebMethodNotAllowed(w, http.MethodGet)
 		return
 	}
 	flusher, ok := w.(http.Flusher)
@@ -167,7 +173,7 @@ func (s *webServer) handleWebCurrentEvents(w http.ResponseWriter, r *http.Reques
 func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
+			writeWebMethodNotAllowed(w, http.MethodPost)
 			return
 		}
 		webRun.mu.Lock()
