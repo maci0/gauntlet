@@ -1106,16 +1106,7 @@ func newestJournal() (id, path string, ok bool, err error) {
 }
 
 func listJournals() ([]namedJournal, error) {
-	return listJournalsN(0)
-}
-
-// listJournalsN returns the newest n journals, newest first. n <= 0 means
-// every journal, which is the walk the index rebuild uses.
-func listJournalsN(n int) ([]namedJournal, error) {
-	all, err := allJournals()
-	// Truncating the list does not make the entries the walk could not read
-	// readable, so the report of them rides along with the shorter list.
-	return newestN(all, n), err
+	return allJournals()
 }
 
 // rebuildIndex rewrites index.jsonl from every run journal, oldest first, so
