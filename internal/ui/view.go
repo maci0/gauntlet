@@ -569,9 +569,17 @@ func motionOff() bool {
 // answered rather than told to set it again. The m key is named first: it
 // stops the motion from the screen that is moving, which is the one route a
 // reader who met the motion without exporting anything can take.
+//
+// The two still states are not the same accommodation: a motion variable stops
+// the repaint as well, while m alone holds the glyph in a screen that keeps
+// repainting. Saying the variable is set whenever the glyph is still would
+// tell a motion-sensitive reader the screen has stopped when it has not.
 func motionHelpLine() string {
-	if still := motionStillNow(); still {
+	if motionOff() {
 		return styleDim.Render("  motion: still (m toggles it; GAUNTLET_NO_ANIMATION is set, the screen stops repainting)")
+	}
+	if motionStillOverride {
+		return styleDim.Render("  motion: still (m toggles it; the screen still repaints; GAUNTLET_NO_ANIMATION=1 stops that)")
 	}
 	return styleDim.Render("  motion: m toggles a still screen; GAUNTLET_NO_ANIMATION=1 also stops the repainting ten times a second")
 }

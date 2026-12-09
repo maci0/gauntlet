@@ -37,13 +37,13 @@
 
 <div class="layout">
   <nav class="section-nav" aria-label="Configure sections">
-    <button type="button" data-section="reviews" aria-pressed="true">Reviews</button>
-    <button type="button" data-section="suggest" aria-pressed="false">Suggest</button>
-    <button type="button" data-section="live" aria-pressed="false" id="navLive">Live</button>
-    <button type="button" data-section="agents" aria-pressed="false">Agents</button>
-    <button type="button" data-section="run" aria-pressed="false">Run</button>
-    <button type="button" data-section="safety" aria-pressed="false">Safety</button>
-    <button type="button" data-section="output" aria-pressed="false">Output</button>
+    <button type="button" data-section="reviews" aria-controls="panel-reviews" aria-pressed="true">Reviews</button>
+    <button type="button" data-section="suggest" aria-controls="panel-suggest" aria-pressed="false">Suggest</button>
+    <button type="button" data-section="live" aria-controls="panel-live" aria-pressed="false" id="navLive">Live</button>
+    <button type="button" data-section="agents" aria-controls="panel-agents" aria-pressed="false">Agents</button>
+    <button type="button" data-section="run" aria-controls="panel-run" aria-pressed="false">Run</button>
+    <button type="button" data-section="safety" aria-controls="panel-safety" aria-pressed="false">Safety</button>
+    <button type="button" data-section="output" aria-controls="panel-output" aria-pressed="false">Output</button>
   </nav>
 
   <main class="main">
@@ -92,7 +92,7 @@
               <button id="promptPreviewBtn" type="button">Preview prompt</button>
               <button id="promptCopyBtn" type="button" disabled>Copy prompt</button>
             </div>
-            <pre id="promptOutput" class="prompt-output" hidden></pre>
+            <pre id="promptOutput" class="prompt-output" hidden tabindex="0"></pre>
             <p id="promptStatus" class="hint" role="status"></p>
           </div>
         </aside>
@@ -174,7 +174,7 @@
           <button id="liveFeedErrBtn" type="button" aria-pressed="false">Results + errors</button>
           <button id="liveFeedPauseBtn" type="button">Pause feed</button>
         </div>
-        <ol id="liveFeed" class="live-feed"></ol>
+        <ol id="liveFeed" class="live-feed" tabindex="0"></ol>
       </div>
     </section>
 
@@ -200,7 +200,7 @@
         <p class="hint">Reviews run on the checked-out tree. Picking another branch shows the exact commands to check it out in a worktree and run there; browser Launch stays with the current checkout.</p>
       </div>
       <div id="branchCmds" hidden>
-        <pre id="branchCmdPre" class="prompt-output"></pre>
+        <pre id="branchCmdPre" class="prompt-output" tabindex="0"></pre>
         <div class="button-row">
           <button id="branchCopyBtn" type="button">Copy commands</button>
           <span id="branchCmdStatus" class="hint" role="status"></span>
@@ -413,13 +413,13 @@
     <h2 id="resultTitle">Result</h2>
     <button id="resultClose" type="button">Close</button>
   </div>
-  <pre id="resultOutput"></pre>
+  <pre id="resultOutput" tabindex="0"></pre>
 </section>
 
 <footer class="app-footer">
   <div class="argv-line">
     <span id="argvLabel" class="argv-label">Command preview</span>
-    <code id="argvPreview" aria-labelledby="argvLabel">gauntlet </code>
+    <code id="argvPreview" aria-labelledby="argvLabel" tabindex="0">gauntlet </code>
   </div>
   <p id="blockedMsg" class="blocked" role="alert" hidden></p>
   <div class="footer-actions">

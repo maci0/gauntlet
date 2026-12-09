@@ -50,6 +50,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - Retrying the upstream merge after its commit already landed no longer fails the run: with no merge in progress and nothing staged, the merge commit is a no-op success, so a lost response or a crash before the fast-forward converges instead of re-reporting a landed merge as failed.
 - A rebuilt journal index now counts a landing's outcome as the review's own: a branch that would not merge reads as a conflict and a stacked layer that could not be pushed or opened as a failure, matching the live tally and the FAILED column instead of reporting the review as a pass.
 - Run token, reasoning, and line totals now saturate at the journal's plausible bound on 64-bit builds. The bound was read as `math.MaxInt` there, so an implausible figure in a journal row could push a total past it instead of being held.
+- The web Configure screen is keyboard-operable end to end: a review group's name is a button that opens it, the scrollable feed, command preview, prompt and result blocks can take focus, a section switch moves focus to the heading it reveals (each nav button names its panel through `aria-controls`), a focusable review row exposes its button role, and the switch thumb stops animating under `prefers-reduced-motion`. Form-control borders now clear the 3:1 non-text floor (WCAG 1.4.11).
+- The dashboard help no longer says `GAUNTLET_NO_ANIMATION` is set when only the `m` key is holding the reasoning glyph: it says the screen still repaints and how to stop that.
 
 ## 1.56.0
 

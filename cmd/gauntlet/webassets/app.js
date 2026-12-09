@@ -800,6 +800,7 @@
   function renderGroupOpen(gs) {
     gs.rowsEl.hidden = !gs.open && !filterActive();
     gs.nameEl.textContent = (gs.open ? "▾ " : "▸ ") + gs.name;
+    gs.nameEl.setAttribute("aria-expanded", gs.rowsEl.hidden ? "false" : "true");
   }
 
   function applyFilter() {
@@ -904,10 +905,19 @@
       toggleLabel.appendChild(toggleAllText);
       headEl.appendChild(toggleLabel);
 
-      var nameEl = document.createElement("h3");
-      nameEl.className = "group-name";
-      nameEl.textContent = groupName;
-      headEl.appendChild(nameEl);
+      // The group name is the only way into a group's rows, so it is a real
+      // button inside its heading: a clickable h3 has no key of its own, and a
+      // keyboard user could never reach a single review in a collapsed group.
+      var nameHeading = document.createElement("h3");
+      nameHeading.className = "group-name";
+      var nameEl = document.createElement("button");
+      nameEl.type = "button";
+      nameEl.className = "group-name-btn";
+      nameEl.setAttribute("aria-label", groupName);
+      nameEl.setAttribute("aria-expanded", "false");
+      nameEl.textContent = "▸ " + groupName;
+      nameHeading.appendChild(nameEl);
+      headEl.appendChild(nameHeading);
 
       var countEl = document.createElement("span");
       countEl.className = "group-count";
@@ -970,7 +980,11 @@
 
         var textEl = document.createElement("div");
         textEl.className = "review-text";
+        // Focusable and activated by Enter/Space, so it has to say what it
+        // is: a bare focusable div is announced as nothing and the key
+        // handler is a behaviour no assistive tech can name.
         textEl.setAttribute("tabindex", "0");
+        textEl.setAttribute("role", "button");
         var nameSpan = document.createElement("span");
         nameSpan.className = "review-name";
         nameSpan.textContent = reviewName || "n/a";
@@ -1661,7 +1675,7 @@
     return "reviews";
   }
 
-  function renderSection(name) {
+  function renderSection(name, focusHeading) {
     var buttons = document.querySelectorAll("[data-section]");
     for (var i = 0; i < buttons.length; i++) {
       buttons[i].setAttribute("aria-pressed",
@@ -1671,10 +1685,18 @@
     for (var j = 0; j < panels.length; j++) {
       panels[j].hidden = panels[j].getAttribute("data-panel") !== name;
     }
+    // The heading of the panel just shown takes focus when the switch was the
+    // reader's own action: hiding the old panel can strand focus, and a
+    // screen reader otherwise has no word that the page changed. The h2s are
+    // tabindex="-1" for exactly this.
+    if (focusHeading) {
+      var heading = document.querySelector('[data-panel="' + name + '"] h2');
+      if (heading) { heading.focus(); }
+    }
   }
 
-  function switchSection(name) {
-    renderSection(name);
+  function switchSection(name, focusHeading) {
+    renderSection(name, focusHeading);
     if (sectionFromHash() !== name) {
       location.hash = name;
     }
@@ -1709,7 +1731,7 @@
   var navButtons = document.querySelectorAll("[data-section]");
   for (var nb = 0; nb < navButtons.length; nb++) {
     navButtons[nb].addEventListener("click", function (btn) {
-      return function () { switchSection(btn.getAttribute("data-section")); };
+      return function () { switchSection(btn.getAttribute("data-section"), true); };
     }(navButtons[nb]));
   }
 
@@ -1780,7 +1802,7 @@
     renderLive();
     liveControl("stop");
   });
-  liveBackBtnEl.addEventListener("click", function () { switchSection("reviews"); });
+  liveBackBtnEl.addEventListener("click", function () { switchSection("reviews", true); });
   liveFeedAllBtnEl.addEventListener("click", function () { setLiveFeedFilter("all"); });
   liveFeedErrBtnEl.addEventListener("click", function () { setLiveFeedFilter("err"); });
   liveFeedPauseBtnEl.addEventListener("click", function () {
