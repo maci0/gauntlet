@@ -36,9 +36,9 @@ func TestSafePathsStripsHostileBytes(t *testing.T) {
 }
 
 // safePathList names a few paths and counts the rest. It has to read exactly
-// as the full sanitize followed by humanize.List did, including the count: a
-// short list, an empty one, and a list longer than the limit with a hostile
-// name in the part that only the count covers.
+// as humanize.ListOf(safePaths(paths), limit, len(paths)) does, including
+// the count: a short list, an empty one, and a list longer than the limit
+// with a hostile name in the part only the count covers.
 func TestSafePathListMatchesFullSanitize(t *testing.T) {
 	cases := []struct {
 		name  string

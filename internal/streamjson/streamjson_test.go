@@ -344,9 +344,10 @@ func TestFloatCountersAreIntegersInRange(t *testing.T) {
 // text-bearing keys, or two sibling blocks each holding text, swapped places
 // from one parse to the next.
 //
-// Parsed many times on purpose. One parse of the old code agreed with the
-// document order about nine times in ten, so a single assertion would have
-// passed nearly always and failed in someone else's run instead.
+// Parsed many times on purpose. A map-ordered decode would agree with the
+// document order only about nine times in ten for the two-key cases, so a
+// single assertion would usually pass and fail in someone else's run
+// instead.
 func TestTextKeepsTheOrderTheAgentWroteIt(t *testing.T) {
 	for _, c := range []struct{ name, line, text, thinking string }{
 		{"two text keys in one record", `{"text":"FIRST","content":"SECOND"}`,
@@ -468,10 +469,11 @@ func FuzzParse(f *testing.F) {
 		if ev.Usage.Output < 0 || ev.Usage.Thinking < 0 || ev.Usage.Total < 0 {
 			t.Fatalf("negative counter: %q -> %+v", line, ev.Usage)
 		}
-		// The upper bound matters as much as the lower one. runner divides
-		// these to get a percentage, and asInt refuses a counter past
-		// maxPlausible precisely so a 2^62 cannot wrap that division
-		// negative. Nothing above the walk can add to them, so a counter past
+		// The upper bound matters as much as the lower one. asInt refuses a
+		// counter past maxPlausible (1<<40, the same cap agent.maxMatch
+		// enforces) so two accepted counters cannot overflow a run total when
+		// added, and 100*thinking cannot wrap a percentage negative. Nothing
+		// above the walk can add to the per-line counters, so a counter past
 		// the cap means the guard stopped applying somewhere.
 		if ev.Usage.Output > maxPlausible || ev.Usage.Thinking > maxPlausible ||
 			ev.Usage.Total > maxPlausible {

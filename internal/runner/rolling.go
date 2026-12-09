@@ -18,6 +18,9 @@ import (
 type laneItem struct {
 	review          string
 	loop, lane, idx int
+	// part and parts name which copy of a --split review this is, 1-based;
+	// parts is 0 for a review that is not split.
+	part, parts int
 }
 
 // openLoop is a loop some lane has started and not every lane has finished.
@@ -64,12 +67,15 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 		ro := r.roll
 		i := slices.IndexFunc(ro.queue, func(q laneItem) bool { return q.lane == lane })
 		if i < 0 {
-			loopNo, opened := r.openNextLocked(lane)
+			loopNo, opened, mine := r.openNextLocked(lane)
 			r.pendingMu.Unlock()
 			if !opened {
 				return laneItem{}, false
 			}
 			r.bus.Publish(Event{Kind: EvLoopStart, Dir: r.cfg.Dir, Loop: loopNo, Total: r.perLoop()})
+			if !mine {
+				return laneItem{}, false // this loop has no slot for the lane, so no later one does
+			}
 			continue
 		}
 		q := ro.queue[i]
@@ -91,27 +97,41 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 
 // openNextLocked queues the next loop's schedule, split across the lanes by
 // position. It refuses past --max-loops, and for a lane the schedule is too
-// short to ever reach, which would otherwise open loops forever.
-func (r *Runner) openNextLocked(lane int) (int, bool) {
+// short to ever reach, which would otherwise open loops forever. mine reports
+// whether the opened loop gave the lane a slot: --split copies make a loop
+// longer than its review count, so the count alone cannot tell.
+func (r *Runner) openNextLocked(lane int) (loopNo int, opened, mine bool) {
 	ro := r.roll
-	loopNo := ro.next
+	loopNo = ro.next
 	if r.cfg.MaxLoops > 0 && loopNo > r.cfg.MaxLoops {
-		return 0, false
+		return 0, false, false
 	}
-	if lane >= r.perLoop() && lane >= len(r.resume) {
-		return 0, false
+	parts := 1
+	for _, n := range r.cfg.Split {
+		parts = max(parts, n)
+	}
+	if lane >= r.perLoop()*parts && lane >= len(r.resume) {
+		return 0, false, false
 	}
 	order := r.order(loopNo)
 	if len(order) == 0 {
-		return 0, false
+		return 0, false, false
 	}
 	jobs := max(r.cfg.Jobs, 1)
-	for i, name := range order {
-		ro.queue = append(ro.queue, laneItem{review: name, loop: loopNo, lane: i % jobs, idx: i / jobs})
+	i := 0
+	for _, name := range order {
+		parts := r.cfg.Split[name]
+		for part := range max(parts, 1) {
+			// Consecutive positions, so the copies of one pass land in
+			// different lanes and run side by side.
+			ro.queue = append(ro.queue, laneItem{review: name, loop: loopNo, lane: i % jobs, idx: i / jobs,
+				part: part + 1, parts: parts})
+			i++
+		}
 	}
-	ro.open[loopNo] = &openLoop{left: len(order), start: r.now()}
+	ro.open[loopNo] = &openLoop{left: i, start: r.now()}
 	ro.next++
-	return loopNo, true
+	return loopNo, true, slices.ContainsFunc(ro.queue, func(q laneItem) bool { return q.lane == lane })
 }
 
 // settle files one lane review's result against its loop and wakes the lanes
@@ -174,12 +194,14 @@ func (r *Runner) closeLoop(ctx context.Context, ol *openLoop) {
 	r.loopCount++
 	loops := r.loopCount
 	r.loopMu.Unlock()
-	r.progress()
 	ev := Event{Kind: EvLoopEnd, Dir: r.cfg.Dir, Loop: loops, Elapsed: max(r.now().Sub(ol.start), 0).Seconds()}
 	if ol.lines {
 		ev.Ins, ev.Del = new(ol.ins), new(ol.del)
 	}
+	// Published before progress, as in the sequential loop: the triggered
+	// checkpoint cites this loop count.
 	r.bus.Publish(ev)
+	r.progress()
 }
 
 // runLane runs one persistent lane until nextFor has nothing more for it.
@@ -198,7 +220,11 @@ func (r *Runner) runLane(ctx context.Context, wt *gitx.Worktree, lane int) {
 		if r.finish.Load() {
 			return // the probe just spent the window: this review must not start
 		}
-		r.settle(q, r.runLaneReview(ctx, wt, q.review, q.loop, lane, q.idx))
+		if q.parts > 0 {
+			r.settle(q, r.runSplitPart(ctx, wt, q))
+		} else {
+			r.settle(q, r.runLaneReview(ctx, wt, q.review, q.loop, lane, q.idx))
+		}
 		r.endLoops(ctx)
 	}
 }

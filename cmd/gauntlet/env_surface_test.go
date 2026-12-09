@@ -19,15 +19,16 @@ import (
 // list to the names the binary actually reads, so a new knob could ship
 // undocumented: invisible in `gauntlet help`, absent from docs/CLI.md and
 // .env.example, and read from the operator's environment by a package no
-// document mentions. This walks the source for os.Getenv and os.LookupEnv
-// with a literal name and requires each one to be either documented (the
-// help table) or listed below with the reason it is not a knob.
+// document mentions. This walks the source for os.Getenv and
+// os.LookupEnv, following literal, constant, and ranged-slice names
+// (see envNamesReadIn), and requires each to be documented in the help
+// table or listed below with the reason it is not a knob.
 
 // envInternalNames are read by the code and deliberately not part of the
 // consumer contract. Each entry says why.
 var envInternalNames = map[string]string{
 	"PATH":           "where executables are resolved from; a security control (absolute-only PATH), not a setting",
-	"HOME":           "read through os.UserHomeDir, the default state root; GAUNTLET_HOME is the documented knob",
+	"HOME":           "not read by name here; os.UserHomeDir supplies the default state root, and GAUNTLET_HOME is the documented knob",
 	"GAUNTLET_STATE": "names the handoff file across one hot reload; docs/CLI.md says so, and it is set by the process itself",
 }
 

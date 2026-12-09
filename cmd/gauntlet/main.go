@@ -159,10 +159,12 @@ type dirRun struct {
 	dir     string
 	set     prompt.Set
 	reviews []string
-	lock    *runner.Lock
-	r       *runner.Runner
-	stats   *runner.Stats
-	loops   int
+	// split is --split resolved against this directory's reviews.
+	split map[string]int
+	lock  *runner.Lock
+	r     *runner.Runner
+	stats *runner.Stats
+	loops int
 	// carriedLoops are the loops this directory finished in an earlier
 	// process, before a hot reload handed the run over.
 	carriedLoops int
@@ -564,6 +566,14 @@ func run(argv []string) (code int) {
 		return cmdShowPrompt(stdout, runs[0].set, opts)
 	}
 
+	// Resolved for every directory, a resumed one included: a hot reload keeps
+	// its schedule but must keep splitting it too.
+	for _, d := range runs {
+		var err error
+		if d.split, err = splitIn(d, opts); err != nil {
+			return failExit("usage", err.Error())
+		}
+	}
 	if err := planReviews(ctx, needPlanning(runs, prior, resumed), opts, agents, stdout, pal,
 		runClock); err != nil {
 		if errors.Is(err, errAborted) {
@@ -647,6 +657,24 @@ func run(argv []string) (code int) {
 	journalEvents := bus.Subscribe(1024)
 	lockEvents := bus.Subscribe(1024)
 
+	// journalDrained is closed by the journal consumer after it has
+	// written and, at a review or loop boundary, flushed the event it just
+	// handled. The checkpoint writer waits on it: a checkpoint saved
+	// before the flush would be durable (saveCheckpoint syncs) while the
+	// journal record for the review it just retired sat in the page
+	// cache, so a power cut would lose that result and resume would skip
+	// the review. Events published before the checkpoint snapshot entered
+	// the channel before the snapshot; the consumer is FIFO, so once the
+	// post-snapshot drain reports back, every record the snapshot cited
+	// is on disk. A nil journal (Open failed) still signals, so the
+	// checkpoint remains the only record and resume stays available.
+	// Buffered one: a level signal, not a counting token. The consumer
+	// keeps at most one pending signal, and the writer takes at most
+	// one per checkpoint, so a progress report with no fresh journal
+	// event behind it never blocks — the Flush the writer takes itself
+	// covers that tail.
+	journalDrained := make(chan struct{}, 1)
+	journalDone := make(chan struct{})
 	var consumers sync.WaitGroup
 	// The web server's live tap: when a launch set webTapSink, forward a
 	// subscription to it and record this run's finish/cancel controls for
@@ -674,7 +702,12 @@ func run(argv []string) (code int) {
 			if ev.Kind == runner.EvLoopEnd || ev.Kind == runner.EvReviewEnd {
 				jrnl.Flush()
 			}
+			select {
+			case journalDrained <- struct{}{}:
+			default:
+			}
 		}
+		close(journalDone)
 	})
 
 	var dash *ui.Dashboard
@@ -815,7 +848,7 @@ func run(argv []string) (code int) {
 			Seed:                 opts.seed,
 			// The dashboard renders the feed from these events, so --tui must
 			// not suppress them; only --quiet does.
-			Yolo: opts.yolo, Paths: opts.paths, AppendInstruction: opts.appendInstruction, Raw: opts.raw, Quiet: opts.quiet, Stream: opts.stream,
+			Yolo: opts.yolo, Paths: opts.paths, Split: d.split, AppendInstruction: opts.appendInstruction, Raw: opts.raw, Quiet: opts.quiet, Stream: opts.stream,
 			ContinueSessions: opts.continueSessions,
 			Gate:             webTapGate,
 			RunID:            runID, Version: version, OwnArtifacts: ownArtifacts,
@@ -861,7 +894,7 @@ func run(argv []string) (code int) {
 
 	var checkpoints sync.WaitGroup
 	checkpoints.Go(func() {
-		writeCheckpoints(progress, runs, runID, origin, startedAt, opts.seed, prior.Reloads, argv, bus, runClock)
+		writeCheckpoints(progress, journalDrained, journalDone, jrnl, runs, runID, origin, startedAt, opts.seed, prior.Reloads, argv, bus, runClock)
 	})
 
 	// From here a graceful quit has runners to reach; one that arrived while
@@ -1028,7 +1061,7 @@ func run(argv []string) (code int) {
 // inside the run: two runs of one seed under one frozen run clock wrote
 // checkpoints whose `updated` and whose handoff elapsed differed, so
 // `gauntlet resume` after a replay was not the state the replay described.
-func writeCheckpoints(progress <-chan struct{}, runs []*dirRun, runID string, origin, startedAt time.Time,
+func writeCheckpoints(progress <-chan struct{}, journalDrained chan struct{}, journalDone <-chan struct{}, jrnl *journal.Journal, runs []*dirRun, runID string, origin, startedAt time.Time,
 	seed uint64, reloads int, argv []string, bus *runner.Bus, now func() time.Time) {
 
 	cwd, err := os.Getwd()
@@ -1051,14 +1084,43 @@ func writeCheckpoints(progress <-chan struct{}, runs []*dirRun, runID string, or
 			warn(err)
 			continue
 		}
-		// One reading for both fields, as the run id takes one reading: a
-		// stamp and an elapsed either side of a tick would disagree about
-		// when this progress happened.
+		// Snapshot first, then wait for the journal consumer to drain
+		// everything enqueued before the snapshot and flush it. Every
+		// result the snapshot cites had its event published before the
+		// snapshot read it (publishReviewEnd precedes recordTaken at the
+		// call sites that matter, and publishPullRequest precedes the
+		// stack record), so the FIFO drain covers them. Waiting before
+		// the snapshot would race a review finishing in between.
 		at := now()
 		cp := checkpoint{
 			Handoff: buildHandoff(runID, origin, max(at.Sub(startedAt), 0), seed, reloads, runs, unfinished),
 			Argv:    argv, Cwd: cwd, PID: os.Getpid(), Version: version, Updated: at,
 		}
+		if journalDrained != nil {
+			select {
+			case <-journalDrained:
+			case <-journalDone:
+				// Consumer drained every queued event; the Flush
+				// below records what it handed the journal.
+			default:
+				// No signal yet: wait for the consumer to catch
+				// up, or for it to finish. Progress cannot close
+				// while a runner still publishes, and the only
+				// close path runs after the workers return, by
+				// which point every cited event is queued and
+				// the consumer signal follows.
+				select {
+				case <-journalDrained:
+				case <-journalDone:
+				}
+			}
+		}
+		if jrnl != nil {
+			jrnl.Flush()
+		}
+		// The stamp and the elapsed above share one reading: a stamp and
+		// an elapsed either side of a tick would disagree about when this
+		// progress happened.
 		if serr := saveCheckpoint(cp); serr != nil {
 			warn(serr)
 		}
@@ -1131,9 +1193,7 @@ func setHasReview(set prompt.Set, name string) bool {
 // stdinIsTerminal reports whether stdin is a real terminal. A character
 // device check is not enough: /dev/null is a character device, and treating
 // it as interactive would park an unattended run on a prompt nobody answers.
-func stdinIsTerminal() bool { return isTerminal(os.Stdin) }
-
-func isTerminal(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
+func stdinIsTerminal() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
 
 // wasInterrupted reports whether the run was cut short instead of running to
 // its own end. A cancelled context does not say on its own: the dashboard
@@ -1248,6 +1308,24 @@ func journaledEvent(ev runner.Event) runner.Event {
 	if ev.Agent != "" {
 		ev.Agent = normalize.RedactHome(ev.Agent)
 	}
+	// Agents is the run list (tool:model@effort), URL the PR link, and
+	// Branch/Base the stack names: a model id or a branch cut from a
+	// commit subject can carry a home path or an address the scalar
+	// fields above never saw, and the journal is the copy that leaves
+	// the machine. Dir stays resolved: the run matches its own locks
+	// and index rows against it.
+	for i := range ev.Agents {
+		ev.Agents[i] = redactJournalText(runx.RedactSecrets(ev.Agents[i]))
+	}
+	if ev.URL != "" {
+		ev.URL = redactJournalText(runx.RedactSecrets(ev.URL))
+	}
+	if ev.Branch != "" {
+		ev.Branch = redactJournalText(runx.RedactSecrets(ev.Branch))
+	}
+	if ev.Base != "" {
+		ev.Base = redactJournalText(runx.RedactSecrets(ev.Base))
+	}
 	return ev
 }
 
@@ -1300,8 +1378,12 @@ func redactJournalText(s string) string {
 func writeSummary(j *journal.Journal, start, end time.Time, elapsed time.Duration, dirs []string,
 	agents []agent.Spec, runs []*dirRun, code, keepRuns int) {
 
+	summaryAgents := agent.Labels(agents)
+	for i := range summaryAgents {
+		summaryAgents[i] = redactJournalText(runx.RedactSecrets(summaryAgents[i]))
+	}
 	s := journal.Summary{
-		Version: version, Dirs: dirs, Agents: agent.Labels(agents),
+		Version: version, Dirs: dirs, Agents: summaryAgents,
 		Args: journaledArgs(os.Args[1:]), Start: start, End: end, ExitCode: &code,
 	}
 	if elapsed > 0 {

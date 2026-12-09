@@ -74,3 +74,30 @@ func TestJournalRedactsIdentityFromTextAndAgent(t *testing.T) {
 		t.Fatalf("event dir = %q, want %q", ev.Dir, want)
 	}
 }
+
+func TestJournalRedactsIdentityFromAgentsAndURL(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	t.Setenv("HOME", home)
+	ev := journaledEvent(runner.Event{
+		Kind:   runner.EvRunStart,
+		Agents: []string{"claude:" + home + "/model", "tool:alice@myhost"},
+		URL:    "https://alice:hunter2secret@example.com/o/r/pull/1",
+		Branch: "review/alice@myhost",
+		Base:   "main",
+	})
+	if want := "claude:~/model"; ev.Agents[0] != want {
+		t.Fatalf("agents[0] = %q, want %q", ev.Agents[0], want)
+	}
+	if want := "tool:[redacted]"; ev.Agents[1] != want {
+		t.Fatalf("agents[1] = %q, want %q", ev.Agents[1], want)
+	}
+	if want := "https://example.com/o/r/pull/1"; ev.URL != want {
+		t.Fatalf("url = %q, want %q", ev.URL, want)
+	}
+	if want := "review/[redacted]"; ev.Branch != want {
+		t.Fatalf("branch = %q, want %q", ev.Branch, want)
+	}
+	if ev.Base != "main" {
+		t.Fatalf("base = %q, want main", ev.Base)
+	}
+}

@@ -17,7 +17,7 @@ import (
 // keep going when the push itself fails. The push is a step of its own with
 // its own failure mode, and the line it publishes is the only record the
 // operator has that the work left the machine, so all three halves are pinned
-// here rather than left to the run smoke tests, which never set the flag.
+// here rather than left to the run smoke tests.
 
 // A review that merges under --push reaches the remote and says so. A review
 // that merges and never announces the push reads as unpublished work sitting

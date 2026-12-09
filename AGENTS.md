@@ -3,7 +3,7 @@
 The Go implementation of gauntlet, dispatching bundled review prompts to installed AI
 coding agents, which apply fixes to the working tree.
 `TAGS=notoktop` drops transcript reading; `TAGS=` keeps transcript reading
-but drops the sqlite driver.
+but drops the sqlite driver (see `cmd/gauntlet/help_sqlite.go`).
 
 ## Rules that are not style preferences
 
@@ -15,15 +15,14 @@ but drops the sqlite driver.
   Those are the only modes, and each keeps the invariant: no flag lets two
   agents share a tree. The per-review and lane checkouts live under
   `.gauntlet/worktrees` in the reviewed repository, gitignored, and a run cuts
-  no other checkout. The exceptions are the base snapshot a stacked run
-  reads prompts from (`AddSnapshotWorktree`, cut in
-  `cmd/gauntlet/stack_preflight.go`): same root, detached at the fetched base,
-  so an uncommitted or local-only `*-review.md` cannot steer a run that
-  publishes remote-based work; the detached landing checkout
-  (`MergePinned`) a `--jobs-target` land cuts under the same root; and the
-  merge-into scratch checkout (`MergeInto`) under the same root. The other
-  paths it writes are `.gauntlet.lock`
-  at the reviewed tree's root and the journal under `GAUNTLET_HOME`
+  no other checkout. Three more checkouts share that root: the base snapshot
+  a stacked run reads prompts from (`AddSnapshotWorktree`, cut in
+  `cmd/gauntlet/stack_preflight.go`), detached at the fetched base so an
+  uncommitted or local-only `*-review.md` cannot steer a run that publishes
+  remote-based work; the detached landing checkout (`MergePinned`) a
+  `--jobs-target` land cuts; and the merge-into scratch checkout
+  (`MergeInto`). The other paths it writes are `.gauntlet.lock` at the
+  reviewed tree's root and the journal under `GAUNTLET_HOME`
   (`~/.local/state/gauntlet/runs` by default).
 - **Never fake data in the dashboard.** Missing is missing (`n/a`, `~`), an
   unlit meter shows its remainder, and no series is smoothed or interpolated.
@@ -59,24 +58,24 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the release workflow.
   target that needs it. Add any new target prerequisite to this check in the
   same change.
 - `make check` requires an empty `go mod tidy -diff`, checks formatting without
-  rewriting, then runs `go fix -diff`, vet, and staticcheck under `sqlite`,
-  bare, and `notoktop` tags. Use `make fmt` for formatting; apply Go fixes under
-  the tag set that reported them. Staticcheck is fetched with `go run` at
-  `STATICCHECK_VERSION`, pinned only in the Makefile.
+  rewriting, then runs `go fix -diff`, `go vet`, and staticcheck under
+  `sqlite`, bare, and `notoktop` tags. Use `make fmt` for formatting; apply
+  Go fixes under the tag set that reported them. Staticcheck is fetched
+  with `go run` at `STATICCHECK_VERSION`, pinned only in the Makefile.
 - `make ci` runs `make check` and `make test` for the selected `TAGS` (default
   `sqlite`). CI also tests all three tag sets on Linux and macOS, scripts,
   coverage, release artifacts, smoke checks, and reproducibility.
 - `make verify` runs `make check`, `make check-scripts`, and tests under all
   three tag sets. It excludes coverage and the release checks.
-- `make check-scripts` runs version-pinned ruff, mypy `--strict` (with rich's
+- `make check-scripts` runs version-pinned ruff, `ty check` (with rich's
   type information), and yamllint `--strict` through uvx, plus shellcheck and
   `node --check` from PATH. Rules live in `pyproject.toml` and `.yamllint`.
   Shellcheck and node version drift warn rather than fail.
   `make fmt-scripts` applies ruff formatting.
 - `make check-workflow-shell`, also part of `check-scripts`, extracts every
   workflow `run:` step under `TMPDIR` and shellchecks it: a `|` block and a
-  one-line command both, while a folded `>` body is refused by name. Finding no
-  body fails, and a new workflow step needs no Makefile change.
+  one-line command both, while a folded `>` body is refused by name. Finding
+  no body fails, and a new workflow step needs no Makefile change.
 - `make vuln` scans dependencies for reachable vulnerabilities with the
   pinned `GOVULNCHECK_VERSION`; run it when a change touches `go.mod`,
   `go.sum`, or a Go source file (the `vulnscan` workflow does the same).
@@ -92,8 +91,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the release workflow.
   twice from separate trees; `make release` also requires `make clean-tree`.
 - Tests must use a disk-backed scratch directory outside this repository's
   ignored paths, or prompt discovery sees its own fixtures as ignored.
-  The Makefile sets `TMPDIR` and ignores an exported value; override it on the
-  make command line.
+  The Makefile sets `TMPDIR` to `$(HOME)/.cache/gauntlet/test` and unexports
+  an inherited value; override it on the make command line.
 - Makefile recipes, workflow behavior, and tool pins are held by
   `cmd/gauntlet/{makefile,ci,deps}_test.go`. Update their contracts with changes.
 - Record user-visible changes under `## Unreleased` in `CHANGELOG.md`. Each
@@ -119,8 +118,8 @@ grid cell, plus its stem in `goldenReviewNames`
 names are API. The set it belongs to is `internal/prompt/sets.go`, and a new
 set name is pinned in `goldenSetNames`, beside `goldenReviewNames`. The grid
 lives between the `BEGIN REVIEWS` and `END REVIEWS` markers in `README.md`, and
-its test prints the finished block to paste back, so no cell is transcribed by
-hand.
+its test (`TestReadmeGridMatchesBundled`) prints the finished block to paste
+back, so no cell is transcribed by hand.
 
 ## Tree conventions
 
@@ -134,7 +133,9 @@ hand.
 - A direct module in `go.mod` must be a tagged release, imported by a non-test
   file, allowed for its import sites in `directModuleSites`, licensed MIT or
   BSD-3-Clause, and named in the tables under `## External dependencies` in
-  `docs/DESIGN.md`: `cmd/gauntlet/deps_test.go` fails on any of the five.
+  `docs/DESIGN.md`: `cmd/gauntlet/deps_test.go` fails on any of the five
+  (`TestDirectModule*, TestDesignDocumentsLinkedModules,
+  TestLinkedModuleLicenses`).
 - `CLAUDE.md` is a symlink to `AGENTS.md`, not a copy: edit `AGENTS.md` and
   leave the link alone, or every Claude session reads whatever the copy last
   said. `TestClaudeMdLinksToAgentsMd` holds it.
@@ -142,10 +143,10 @@ hand.
 ## Docs
 
 - Any Markdown or comment you touch is held to doc-review's density rule
-  (`internal/prompt/prompts/doc-review.md`, section 11): fewest words for
-  the same meaning, no redundancy or filler, with every constraint, path,
-  command, reference, status, and decision kept and machine-readable
-  directives unchanged.
+  (`internal/prompt/prompts/doc-review.md`, section 11, "Density"): fewest
+  words for the same meaning, no redundancy or filler, with every
+  constraint, path, command, reference, status, and decision kept and
+  machine-readable directives unchanged.
 - `uv run scripts/suggest-calibrate.py` scores the file-signal suggester
   against what `--suggest-agent gauntlet` picked in past runs, read from the
   journal under `GAUNTLET_HOME`; a machine that has run none exits with
@@ -164,8 +165,9 @@ hand.
   Mono faces `render.py` names, and nothing else in the build reads them.
 - `docs/THREAT_MODEL.md` carries a `Last reviewed: <date> against commit
   <sha>` stamp. Its `Makefile:<line>` pointers are checked against the named
-  target by `cmd/gauntlet/makefile_test.go`; other source pointers are checked
-  by `cmd/gauntlet/threatmodel_test.go`. Re-read the controls and update the
+  target by `TestDocsPointAtTheMakefileLineTheyName`
+  (`cmd/gauntlet/makefile_test.go`); other source pointers are checked by
+  `cmd/gauntlet/threatmodel_test.go`. Re-read the controls and update the
   stamp when a change adds or removes a surface.
 - `README.md` is the landing page: keep it short; detail belongs in `docs/`.
 - A new flag is documented in `docs/CLI.md`, the help table in
@@ -176,3 +178,7 @@ hand.
   test reads both directions, so a leftover template name also fails.
 - `docs/IDEAS.md` records what was deliberately not built, and why. Move an
   entry out of it when it ships; do not leave both.
+
+## Python type checking
+
+Use `ty` for local Python type checking. Run `uvx ty check` on the relevant paths from the project root, or `uv run ty check` if the project already pins `ty`.

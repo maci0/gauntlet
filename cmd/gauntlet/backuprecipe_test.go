@@ -18,16 +18,13 @@ import (
 // docs/RUNS.md tells an operator to take the state tree's backup with the shell
 // block printed there, and to run the restore commands after changing the
 // archive job or on a schedule, because a backup that has only been written has
-// not been proven restorable. Nothing ran that block: the two drills the page
-// names build the tree in Go and never touch the recipe a cron job or a
-// systemd timer actually executes, so the failure modes the recipe has are
-// the ones no test sees. `tar` exits non-zero on a member that is not there
+// not been proven restorable. `tar` exits non-zero on a member that is not there
 // and refuses to write an empty archive, so naming `runs` unconditionally
 // fails on a fresh machine and on a state root whose history is only in the
 // quarantine — the copy of that machine's history that never happens, in a log
 // nobody reads.
 //
-// So this runs the block as written, against every shape a state root takes:
+// This runs the block as written, against every shape a state root takes:
 // nothing recorded yet, a listed run, a history the keep bound moved into the
 // quarantine, and all three members at once. A change to the page that breaks
 // any of them fails here rather than at the first restore.
@@ -102,8 +99,9 @@ func TestBackupRecipeArchivesEveryShapeOfStateTree(t *testing.T) {
 			// recipe naming `runs` unconditionally cannot take.
 			name:  "nothing recorded yet",
 			build: func(*testing.T, string) {},
-			// An empty state tree has nothing to lose, so there is nothing to
-			// archive and nothing to fail.
+			// An empty state tree writes no archive and exits 1: a scheduled
+			// job that exited 0 here would report a healthy backup holding
+			// nothing, so silence is the failure, not the empty tree.
 			want: nil,
 		},
 		{
@@ -160,18 +158,26 @@ func TestBackupRecipeArchivesEveryShapeOfStateTree(t *testing.T) {
 			tc.build(t, state)
 
 			out, err := runBackupRecipe(t, state)
-			if err != nil {
-				t.Fatalf("the documented recipe failed on %s: %v\n%s", tc.name, err, out)
-			}
 
 			archive := filepath.Join(dir, "gauntlet-state.tgz")
 			if tc.want == nil {
-				// Nothing recorded is not a failure, and `tar` refuses to
-				// write an archive with no members, so the page writes none.
-				if _, err := os.Stat(archive); err == nil {
+				// Nothing recorded: `tar` refuses an archive with no
+				// members, so the page writes none and exits 1, naming
+				// the empty tree on stderr — the scheduled-job failure
+				// an exit 0 would have hidden.
+				if err == nil {
+					t.Fatalf("the recipe exited 0 on an empty state tree:\n%s", out)
+				}
+				if !strings.Contains(out, "state tree empty") {
+					t.Fatalf("the empty-tree failure did not name itself:\n%s", out)
+				}
+				if _, serr := os.Stat(archive); serr == nil {
 					t.Fatalf("the recipe wrote an archive of an empty state tree: %s", archive)
 				}
 				return
+			}
+			if err != nil {
+				t.Fatalf("the documented recipe failed on %s: %v\n%s", tc.name, err, out)
 			}
 			if _, err := os.Stat(archive); err != nil {
 				t.Fatalf("the recipe wrote no archive: %v", err)
@@ -537,5 +543,74 @@ func TestBackupRecipeFindsTheLegacyRoot(t *testing.T) {
 	}
 	if !strings.Contains(string(listed), "20260825T131500Z-a91f.jsonl") {
 		t.Errorf("the archive does not hold the legacy journal:\n%s", listed)
+	}
+}
+
+// bsdSyncDir returns a directory holding a sync stub with BSD semantics:
+// every operand form is a usage error, a bare invocation succeeds.
+func bsdSyncDir(t *testing.T, bare string) string {
+	t.Helper()
+	cut := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cut, "sync"), []byte("#!/bin/sh\n"+
+		"if [ $# -ne 0 ]; then echo 'usage: sync' >&2; exit 1; fi\n"+
+		"printf 'bare\\n' >>'"+bare+"'\n"+
+		"exit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return cut
+}
+
+// TestBackupRecipeRecordsOnBSDSync pins the probe's BSD branch. The GNU
+// operand forms the recipe used to call directly are usage errors there,
+// on a claimed platform.
+func TestBackupRecipeRecordsOnBSDSync(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	makeJournal(t, state, filepath.Join("runs", "2026-08-25", "20260825T131500Z-a91f.jsonl"))
+	archive := filepath.Join(dir, "gauntlet-state.tgz")
+	cut := bsdSyncDir(t, filepath.Join(dir, "bare-syncs"))
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", backupRecipeFor(t, state, archive))
+	cmd.Env = append(without(os.Environ(), "PATH="),
+		"GAUNTLET_HOME="+state, "PATH="+cut+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the recipe failed on a host whose sync takes no operands: %v\n%s", err, out)
+	}
+	asked, err := os.ReadFile(filepath.Join(dir, "bare-syncs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(asked), "bare\n"); n != 2 {
+		t.Errorf("the recipe recorded %d bare syncs, want 2 (bytes before the rename, directory after)", n)
+	}
+	if _, err := os.Stat(archive); err != nil {
+		t.Fatalf("the recipe wrote no archive on a BSD-sync host: %v", err)
+	}
+}
+
+// TestBundleRecipeRecordsOnBSDSync pins the same probe in the bundle recipe.
+func TestBundleRecipeRecordsOnBSDSync(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is required")
+	}
+	dir := t.TempDir()
+	repo, _ := gitRepo(t, "package main\n")
+	bundle := filepath.Join(dir, "repo.bundle")
+	cut := bsdSyncDir(t, filepath.Join(dir, "bare-syncs"))
+	cmd := exec.CommandContext(t.Context(), "sh", "-c",
+		bundleRecipeFor(t, repo, bundle, filepath.Join(dir, "restored-bsd")))
+	cmd.Env = append(without(os.Environ(), "PATH="),
+		"PATH="+cut+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the recipe failed on a host whose sync takes no operands: %v\n%s", err, out)
+	}
+	asked, err := os.ReadFile(filepath.Join(dir, "bare-syncs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(asked), "bare\n"); n != 2 {
+		t.Errorf("the recipe recorded %d bare syncs, want 2 (bytes before the rename, directory after)", n)
 	}
 }

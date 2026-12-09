@@ -130,8 +130,13 @@ var streamFlags = map[string][]string{
 // it is the name a run selects an agent by, prints in the journal, and shows
 // in the launcher. Folding to the smallest rune of each orbit turns "işık" into
 // "IŞIK", so the two would have to disagree about what the operator wrote.
+//
+// The trailing NFC is what evidence.foldKey does and this fold omitted:
+// lowercasing can leave a sequence another spelling composes. "T" plus a
+// combining diaeresis lowercases to "t" plus that mark, while the composed
+// lowercase "ẗ" stays one rune, so NFC first alone keyed one agent as two.
 func foldName(s string) string {
-	return strings.ToLower(fuzzy.NFC(strings.TrimSpace(s)))
+	return fuzzy.NFC(strings.ToLower(fuzzy.NFC(strings.TrimSpace(s))))
 }
 
 // isValid reports whether name is a supported agent CLI, built in or defined.
@@ -525,8 +530,43 @@ type BuildOpts struct {
 // The margin below MAX_ARG_STRLEN leaves room for the flags around it.
 const maxPromptArg = 120 << 10
 
+// validateSpec is the Spec invariant every entry point shares. ParseSpecs
+// enforces it for text it parses; BuildCmd enforces it again because a Spec
+// is a plain struct a caller can build directly (the runner's Config.Agents
+// is one), and a builder that silently dropped an unsupported pin or spliced
+// a leading-dash model in as the next flag would run a different agent than
+// the label every log line names.
+func validateSpec(spec Spec) error {
+	if !isValid(spec.Tool) {
+		return fmt.Errorf("unknown tool: %s", spec.Tool)
+	}
+	if spec.Model != "" && !takesModel(spec.Tool) {
+		return fmt.Errorf("%s does not support specifying a model: %q", spec.Tool, spec.Label())
+	}
+	if spec.Model != "" {
+		if err := validateModel(spec.Model); err != nil {
+			return err
+		}
+		if spec.Tool == "dsh" && !dshModelRe.MatchString(spec.Model) {
+			return fmt.Errorf("invalid dsh model name: %q (letters, digits, . _ / : -)", spec.Model)
+		}
+	}
+	if spec.Effort != "" {
+		if !takesEffort(spec.Tool) {
+			return fmt.Errorf("%s does not support specifying a reasoning effort: %q", spec.Tool, spec.Label())
+		}
+		if !effortRe.MatchString(spec.Effort) {
+			return fmt.Errorf("invalid effort in %q: %q (letters, digits, . _ -)", spec.Label(), spec.Effort)
+		}
+	}
+	return nil
+}
+
 // BuildCmd returns the argv that runs one prompt headlessly through spec.
 func BuildCmd(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
+	if err := validateSpec(spec); err != nil {
+		return nil, err
+	}
 	var (
 		cmd []string
 		err error
@@ -568,6 +608,13 @@ func BuildCmd(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
 			return nil, fmt.Errorf("custom agent %q executable %s: %w", spec.Tool, cmd[0], err)
 		}
 		cmd[0] = expanded
+	}
+	// A path-form executable that is still relative after expansion would
+	// resolve against the child's working directory (the reviewed tree) at
+	// exec. Registration refuses one written relative; this is the same
+	// refusal at launch, where a $VAR that expands to a relative path lands.
+	if len(cmd) > 0 && opts.Binary == "" && strings.ContainsRune(cmd[0], filepath.Separator) && !filepath.IsAbs(cmd[0]) {
+		return nil, fmt.Errorf("custom agent %q executable %q is relative; use an absolute path or a bare name resolved on PATH", spec.Tool, cmd[0])
 	}
 	for _, a := range cmd {
 		if len(a) > maxPromptArg {

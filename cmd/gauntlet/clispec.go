@@ -27,7 +27,7 @@ const clispecVersion = "0.3"
 
 // flaggedError is a usage failure whose envelope kind is narrower than usage.
 // confirmation_bypass_arg is deliberately unset: that key promises every
-// prompt refuses without a terminal, and the plan prompt proceeds.
+// prompt refuses without a terminal, and not every prompt does.
 type flaggedError struct {
 	error
 	kind string
@@ -193,8 +193,11 @@ func defaultExitMessage(kind string, code int) string {
 }
 
 // writeExitEnvelope appends the structured error as the last line of stderr
-// when the caller asked for JSON and the process is failing. Text mode keeps
-// the prose already written. Exit 0 writes nothing.
+// when the caller asked for JSON (exitState.json) and the process is failing.
+// run defers it, so it fires after the ndjson flush defer above it: a flush
+// failure printed in that defer ("cannot write JSON output") therefore lands
+// before the envelope, which stays last. Text mode keeps the prose already
+// written. Exit 0 writes nothing.
 func writeExitEnvelope(code int) {
 	if code == 0 || !exitState.json {
 		return
@@ -226,6 +229,12 @@ type ndjsonText struct {
 	buf []byte
 }
 
+// ndjsonPendingMax bounds a partial line with no newline yet. Without it a
+// producer streaming one endless line (no '\n') grows buf without bound
+// before emit ever runs; past the cap the oldest chunk is emitted as a line,
+// matching normalize.DisplayWriter and runner.scanLines.
+const ndjsonPendingMax = 1 << 20
+
 func (n *ndjsonText) Write(p []byte) (int, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -241,6 +250,16 @@ func (n *ndjsonText) Write(p []byte) (int, error) {
 			return len(p), err
 		}
 		n.buf = n.buf[i+1:]
+	}
+	// No newline: emit oldest chunk once past the cap rather than holding
+	// an ever-growing partial line. emit skips blank lines, so a long
+	// whitespace-only run still drains here.
+	for len(n.buf) > ndjsonPendingMax {
+		line := n.buf[:ndjsonPendingMax]
+		if err := n.emit(line); err != nil {
+			return len(p), err
+		}
+		n.buf = append(n.buf[:0], n.buf[ndjsonPendingMax:]...)
 	}
 	if len(n.buf) == 0 {
 		n.buf = nil
@@ -485,7 +504,7 @@ func reviewCommand() schemaCommand {
 		Args:        reviewArgs(),
 		Extensions: map[string]any{
 			"retry":        "The tree is the input. --dry-run, --list, --once, and --seed are the safe moves. A retry can change more files.",
-			"confirmation": "The plan prompt proceeds when stdin is not a terminal. Commit confirmation and a stacked run's dirty-checkout exclusion refuse unless --yes or --yolo is set. confirmation_bypass_arg is omitted because it would promise that every prompt refuses without a terminal.",
+			"confirmation": "Not every prompt refuses without a terminal. Commit confirmation and a stacked run's dirty-checkout exclusion refuse unless --yes or --yolo is set. confirmation_bypass_arg is omitted because it would promise that every prompt refuses without a terminal.",
 			"invocation":   "Also invocable as a bare gauntlet, with no subcommand.",
 			"stream":       "JSON mode emits one {\"text\": \"...\"} record per line of the existing human feed. Text mode stays that feed.",
 		},

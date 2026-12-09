@@ -32,9 +32,9 @@ func (s Snapshot) Valid() bool {
 	return isHex(s.fullTree) && isHex(s.indexTree) && isHex(s.head)
 }
 
-// Snapshot records the current checkout so Restore can put it back. The
-// worktree walk uses a private index, so the real index and files are not
-// touched; the tree objects sit in the object store until gc.
+// Snapshot records the current checkout so Restore can put it back.
+// The worktree tree uses a private index, so the real index and files
+// are not touched; tree objects sit in the object store until gc.
 func (r *Repo) Snapshot(ctx context.Context) (Snapshot, error) {
 	if r == nil || !Available() {
 		return Snapshot{}, errGitUnavailable
@@ -63,8 +63,9 @@ func (r *Repo) Snapshot(ctx context.Context) (Snapshot, error) {
 	return Snapshot{head: head, indexTree: indexTree, fullTree: fullTree}, nil
 }
 
-// Restore resets HEAD, the index, and the worktree to s. A second call with
-// the same snapshot is a no-op: the retry path restores before every attempt.
+// Restore resets HEAD, the index, and the worktree to s. Calling it
+// again with the same snapshot repeats those steps and converges on
+// the same tree: the retry path restores before every attempt.
 //
 // Files the attempt created that were not in the snapshot are removed
 // (`git clean -fd`); ignored files stay, matching ResetToBase.
@@ -140,17 +141,16 @@ func (r *Repo) hasObject(ctx context.Context, sha, kind string) (bool, error) {
 	}
 }
 
-// worktreeTree writes a tree of the current worktree, including untracked
-// files and excluding ignored ones, without changing the real index.
+// worktreeTree is snapshotTree without scratch removal.
 func (r *Repo) worktreeTree(ctx context.Context) (string, error) {
 	return r.snapshotTree(ctx, false)
 }
 
-// LaunchTree is that same tree with this run's scratch removed. A stack
-// checkout lives under .gauntlet inside the launch directory when the run
-// was started from a subdirectory, and a commit there would otherwise
-// change this id. The outside-write check compares two readings: scratch
-// moving must not count, and a file anywhere else must.
+// LaunchTree is that tree with this run's scratch removed. A stack
+// checkout lives under .gauntlet inside the launch directory when the
+// run started from a subdirectory; a commit there would change this
+// id. The outside-write check compares two readings: scratch moving
+// must not count, a file anywhere else must.
 func (r *Repo) LaunchTree(ctx context.Context) (string, error) {
 	return r.snapshotTree(ctx, true)
 }

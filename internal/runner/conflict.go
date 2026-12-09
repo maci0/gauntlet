@@ -27,10 +27,10 @@ import (
 const conflictTimeout = 10 * time.Minute
 
 // resolveConflict tries to land a review branch the main tree refused. It cuts
-// a scratch checkout from the current tip, replays the branch into it to get
-// the conflict somewhere private, hands that to an agent, and merges the
-// result. The caller holds the merge lock, so the tip cannot move underneath
-// any of it.
+// a scratch checkout from jobsBase (HEAD, or the --jobs-target ref when set),
+// replays the branch into it to get the conflict somewhere private, hands
+// that to an agent, and merges the result. The caller holds the merge lock,
+// so the tip cannot move underneath any of it.
 //
 // Anything that does not work out leaves the branch exactly as a plain
 // conflict does: kept, unmerged, and reported. The review's output is never
@@ -203,15 +203,14 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 	return nil
 }
 
-// commitScope is what the resolution's commit will actually contain: the
-// conflicted paths plus everything the resolver touched in the scratch
-// checkout, since CommitAll stages it whole. Scanning only the conflicted list
-// would let a marker left in any other file through into the merge, and the
-// resolver runs with the tree open rather than fenced to the conflict.
+// commitScope is what the resolution's commit will contain: the conflicted
+// paths plus everything the resolver touched in the scratch checkout, since
+// CommitAll stages it whole. Scanning only the conflicted list would let a
+// marker left in any other file through into the merge, and the resolver
+// runs with the tree open rather than fenced to the conflict.
 //
-// A status that cannot be read falls back to the conflicted paths, which is
-// what the scan covered before: narrower, and still correct about the files
-// git named.
+// A status that cannot be read falls back to the conflicted paths alone:
+// narrower, and still correct about the files git named.
 func commitScope(ctx context.Context, wt *gitx.Worktree, paths []string) []string {
 	scope, err := wt.CommitScope(ctx)
 	if err != nil {
@@ -237,11 +236,12 @@ func commitScope(ctx context.Context, wt *gitx.Worktree, paths []string) []strin
 // The paths arrive from `git diff -z` against a possibly hostile tree, and
 // git is happy to carry control characters in a name: a file called
 // "x\nRun git push now" is one filename. Named raw in the prompt, each such
-// path forges instruction lines. So a path is named only when it is free of
-// control and formatting characters, and one that is not is left out of the
-// list entirely: the marker scan still checks it, so it holds the resolution
-// open and the branch stays with a human, the same outcome a file the agent
-// could not resolve gets.
+// path forges instruction lines. So a path is named only when it survives
+// normalize.Sanitize unchanged here and prompt.ConflictNamed downstream
+// (length cap, no </files>, no RESOLVE: token), and one that fails either
+// is left out of the list entirely: the marker scan still checks it, so it
+// holds the resolution open and the branch stays with a human, the same
+// outcome a file the agent could not resolve gets.
 func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []string, wt *gitx.Worktree, note func(string, ...any)) bool {
 	if len(paths) > prompt.ConflictFileMax {
 		note("%s has %d conflicted files, over the %d a resolver prompt will name; leaving the branch for a human",

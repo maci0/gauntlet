@@ -22,8 +22,7 @@ import (
 // rather than left at the tool's default, and read here rather than remembered.
 //
 // It lives in its own file because it is about the release workflow's own
-// limits rather than about any one of its steps, and it is the one case in
-// ci_test.go that a `gh` upgrade can invalidate silently.
+// limits rather than about any one of its steps.
 func TestReleaseTagGuardReadsTheWholePublishedSet(t *testing.T) {
 	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
 	i := strings.Index(text, "gh release list")
@@ -38,12 +37,12 @@ func TestReleaseTagGuardReadsTheWholePublishedSet(t *testing.T) {
 	if limit == nil {
 		t.Fatalf("gh release list carries no --limit, so it reads gh's default of 30 releases:\n%s", line)
 	}
-	// Twice what this repository has published (108 tags, matching the
+	// Twice what this repository has published (111 tags, matching the
 	// `## <version>` headings in CHANGELOG.md), and far under the API's
 	// 1000-per-page ceiling, so the bound is headroom rather than a guess at
 	// today's count. Raise it as the count grows; never lower it to what the
 	// count happens to be now.
-	const published = 108
+	const published = 111
 	n, err := strconv.Atoi(limit[1])
 	if err != nil {
 		t.Fatalf("--limit %q is not a number: %v", limit[1], err)

@@ -39,6 +39,40 @@ func TestParseSpecs(t *testing.T) {
 	}
 }
 
+// A Spec built directly, as Config.Agents allows, must not bypass the
+// invariants ParseSpecs enforces on text: an unsupported pin was silently
+// dropped by the argv builder (agy:model ran agy with no model, gemini@high
+// ran gemini with no effort), and a leading-dash model landed in argv as the
+// next flag. The label printed on every run line named a launch that never
+// happened.
+func TestBuildCmdRefusesInvalidSpec(t *testing.T) {
+	cases := []Spec{
+		{Tool: "agy", Model: "some-model"},
+		{Tool: "clanker", Model: "m"},
+		{Tool: "zcode", Model: "m"},
+		{Tool: "gemini", Effort: "high"},
+		{Tool: "claude", Model: "-evil"},
+		{Tool: "claude", Model: "a,b"},
+		{Tool: "claude", Effort: "-x"},
+		{Tool: "dsh", Model: "bad model!"},
+		{Tool: ""},
+	}
+	for _, sp := range cases {
+		if _, err := BuildCmd(sp, "P", BuildOpts{}); err == nil {
+			t.Errorf("BuildCmd(%+v) should be rejected", sp)
+		}
+	}
+	for _, sp := range []Spec{
+		{Tool: "claude", Model: "opus", Effort: "high"},
+		{Tool: "agy"},
+		{Tool: "gemini", Model: "flash"},
+	} {
+		if _, err := BuildCmd(sp, "P", BuildOpts{}); err != nil {
+			t.Errorf("BuildCmd(%+v): %v", sp, err)
+		}
+	}
+}
+
 // The name is normalized before the case fold, so the decomposed spelling a
 // macOS terminal hands over and the composed one a definition file carries
 // name the same agent. Folding first splits them: ToLower of the decomposed
@@ -2265,7 +2299,7 @@ func TestCustomAgentFileDuplicateKeys(t *testing.T) {
 		{"case variant", `{"piclone":{"argv":["x","{prompt}"],"opt_in":true,"OPT_IN":false}}`, "OPT_IN"},
 		{"case variant reversed", `{"piclone":{"argv":["x","{prompt}"],"OPT_IN":true,"opt_in":false}}`, "opt_in"},
 		{"nested case variant", `{"piclone":{"argv":["x","{prompt}"],"usage":{"roots":["/first"],"ROOTS":["/second"]}}}`, "ROOTS"},
-		{"unicode case variant", `{"piclone":{"argv":["x","{prompt}"],"stream":["--json"],"\u017ftream":[]}}`, "ſtream"},
+		{"case variant", `{"piclone":{"argv":["x","{prompt}"],"stream":["--json"],"STREAM":[]}}`, "STREAM"},
 		{"escaped", `{"piclone":{"argv":["x","{prompt}"],"opt_in":true,"opt_\u0069n":false}}`, "opt_in"},
 		{"usage", `{"piclone":{"argv":["x","{prompt}"],"usage":{"roots":["/first"],"roots":["/second"]}}}`, "roots"},
 	} {
@@ -3399,6 +3433,26 @@ func firstDuplicate(entries []string) string {
 		seen[e] = true
 	}
 	return ""
+}
+
+func TestCustomAgentRelativeExecutableRefused(t *testing.T) {
+	t.Cleanup(resetCustom(t))
+	// A path-form relative executable resolves against the reviewed tree at
+	// exec; registration must refuse it the way ParseBin refuses ./x.
+	for _, argv0 := range []string{"./agent", "bin/agent", "../agent"} {
+		if err := Register("relbot", Custom{Argv: []string{argv0, "-p", "{prompt}"}}); err == nil {
+			t.Fatalf("Register with argv0 %q: want refusal", argv0)
+		}
+	}
+	// A $VAR expanding to a relative path is judged at launch instead.
+	t.Setenv("GAUNTLET_RELROOT", "relative-bin")
+	def := Custom{Argv: []string{"$GAUNTLET_RELROOT/agent", "-p", "{prompt}"}}
+	if err := Register("relbot", def); err != nil {
+		t.Fatalf("Register with $VAR argv0: %v", err)
+	}
+	if _, err := BuildCmd(Spec{Tool: "relbot"}, "P", BuildOpts{}); err == nil {
+		t.Fatal("BuildCmd with $VAR expanding relative: want refusal")
+	}
 }
 
 func TestCustomAgentBinaryResolutionAndInstalled(t *testing.T) {

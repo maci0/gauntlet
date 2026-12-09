@@ -34,8 +34,8 @@ func TestSeedPrependsCarriedOverResults(t *testing.T) {
 }
 
 func TestDetailCapKeepsTheMostRecentAndSeedPrependsToThem(t *testing.T) {
-	// Results sorts by review name, so the ring's own order is read through the
-	// accessor that keeps it.
+	// Results sorts by review name, so the ring's own order is read through
+	// detail(), the accessor that keeps it.
 	detail := func(s *Stats) []Result {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -94,10 +94,10 @@ func TestCountsTotalsAndFailures(t *testing.T) {
 	if c.Interrupted != 1 {
 		t.Fatalf("interrupted: %+v", c)
 	}
-	// A failure, a timeout, and a conflict fail the run, matching exit code
-	// 1's documented meaning. An interruption does not, because it says
-	// nothing about the review's outcome, and neither does a skip: the agent
-	// found none of the review's subject in the tree.
+	// A failure, a timeout, and a conflict fail the run. An interruption
+	// does not: it says nothing about the review's outcome. A skip does not
+	// either: the agent found none of the review's subject in the tree, so
+	// there was nothing to get wrong.
 	if c.Failures() != 3 || c.Skipped != 1 {
 		t.Fatalf("failures: %+v", c)
 	}
@@ -179,7 +179,9 @@ func TestCountsAdd(t *testing.T) {
 // written by a newer binary. It has to land in a bucket: the journal row the
 // run closes must add up (journal.Summary counts Reviews against its own
 // buckets), and the reporter's total has to match the dashboard's, which
-// tallies by raw status string and never loses one.
+// tallies by raw status string and never loses one. The empty status is the
+// one exception: fold skips it before tallying, because it is publication
+// metadata recovered without an agent, not an outcome.
 func TestCountsTallyUnrecognizedStatus(t *testing.T) {
 	st := &Stats{}
 	st.Add(Result{Review: "future", Status: Status("deferred")})
@@ -522,9 +524,10 @@ func TestRunningTokenTotalMatchesTheRecordedResults(t *testing.T) {
 }
 
 // A run long enough to pass maxDetailResults keeps the newest ones and says
-// how many it dropped. An off-by-one in the window either duplicates a row or
-// drops a review that is not the oldest, and the count is what a summary
-// prints next to a short list, so a wrong number there reads as the whole run.
+// how many it dropped. An off-by-one in the window either duplicates a row
+// or drops a review that is not the oldest. The count is what the summary
+// prints next to a short list, so a wrong number there makes the short list
+// read as the whole run.
 func TestDetailKeepsTheNewestResultsAndCountsTheRest(t *testing.T) {
 	st := &Stats{Start: time.Now()}
 	const over = 10

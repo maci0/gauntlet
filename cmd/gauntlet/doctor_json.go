@@ -23,9 +23,10 @@ import (
 
 // doctorAt is doctor with a JSON document beside it. The text printer stays
 // as it is. JSON probes again and keeps the same exit: 1 when no agent can
-// be launched and no --bin override is runnable, or the state root cannot be
-// written. A history that cannot be read is a null field and does not change
-// the exit.
+// be launched and no --bin override is runnable, or the state root cannot
+// be written or created. A history that cannot be read is a null field
+// and does not change the exit. The JSON error block names the failure
+// class in code; the text printer has no code field.
 func doctorAt(out io.Writer, pal report.Palette, overrides map[string]string, width int, asJSON bool) int {
 	if !asJSON {
 		return doctor(out, pal, overrides, width)

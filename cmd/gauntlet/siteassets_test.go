@@ -16,11 +16,11 @@ import (
 
 // The published copy of an asset is the one a visitor downloads, and the site
 // deploys site/public alone: the README reads assets/, the browser does not.
-// Regenerating assets/dashboard.png with ./scripts/shots.sh therefore rewrites
-// the picture the README shows and, until somebody copies it over by hand,
-// leaves the site serving the previous one. CONTRIBUTING said to update both in
-// one change and nothing compared them; this is that comparison, byte for byte,
-// which is the difference a re-encoded or half-copied file would show.
+// Regenerating assets/dashboard.png with ./scripts/shots.sh rewrites both
+// copies, but a copy made any other way (a hand-copied file, a partial deploy)
+// can still leave the site serving the previous picture. This compares the
+// two byte for byte, which is the difference a re-encoded or half-copied
+// file would show.
 func TestSiteServesCopiesOfTheShippedAssets(t *testing.T) {
 	dir := siteRoot(t)
 	entries, err := os.ReadDir(dir)

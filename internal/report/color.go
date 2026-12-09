@@ -1,6 +1,9 @@
 // Copyright (C) 2026 Marcel W. Wysocki
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+// Color policy and ANSI palette for the plain reporter. The package
+// comment lives in report.go.
+
 package report
 
 import (
@@ -46,9 +49,10 @@ const (
 const termDumb = "dumb"
 
 // ColorEnabled honors NO_COLOR (any value but empty after trimming, see
-// no-color.org), TERM=dumb, and whether the stream is a terminal.
-// CLICOLOR_FORCE / FORCE_COLOR turn color back on for a pipe, which is what
-// `gauntlet … | less -R` needs.
+// no-color.org) and TERM=dumb; either one wins over CLICOLOR_FORCE /
+// FORCE_COLOR, which turn color back on for a pipe, which is what
+// `gauntlet … | less -R` needs. Failing both, it asks whether the stream
+// is a terminal.
 //
 // TERM and NO_COLOR are compared the way every other documented value is
 // read, trimmed (and TERM case-folded). An exact match let TERM=DUMB, or a

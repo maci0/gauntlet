@@ -565,15 +565,11 @@ func TestNoLocalCredentialHelperMeansNoReset(t *testing.T) {
 	}
 }
 
-// The scratch path is built by one function, so that function is where a
-// name carrying a traversal or a leading dash has to be refused. Callers pass
-// already-slugged fragments, so slugging here changes none of their paths.
-
 // An include.path in .git/config pulls driver keys from another file at
 // local scope: `git config --local --list` does not follow it, so drivers
 // there (credential helper, smudge filter, signing program) reached git
 // unblanked. The overlay must be derived from the local-scope listing,
-// which does name included files, and must watch them.
+// which does name included files, and must watch them (internal/gitx/config.go).
 func TestIncludedLocalConfigDriversAreBlanked(t *testing.T) {
 	r := newRepo(t)
 	marker := filepath.Join(t.TempDir(), "pwned")
@@ -931,8 +927,8 @@ func TestBranchOperationsSeparateOptionsWithDashes(t *testing.T) {
 		t.Fatalf("reclaimEmptyBranch failed: %v", err)
 	}
 	// The same check again, now that reclaimEmptyBranch has run: it is the
-	// one call that reaches `git branch -D -- --abort`, and nothing after it
-	// used to assert that no ref took the option-shaped name.
+	// one call that reaches `git branch -D -- --abort`, and no ref may take
+	// the option-shaped name.
 	if out := gitOut(t, r.Dir, "for-each-ref", "--format=%(refname)", "refs/heads/"); strings.Contains(out, "--abort") {
 		t.Fatalf("reclaimEmptyBranch created a branch for the option-shaped name: %s", out)
 	}
@@ -1346,5 +1342,55 @@ func TestUnresolvedRefusesAPlantedSymlink(t *testing.T) {
 	}
 	if _, err := w.Unresolved(ctx, []string{"notes.md"}); err == nil {
 		t.Fatal("the marker scan followed a symlink out of the checkout")
+	}
+}
+
+// A remote argument shaped as a URL or path (ext::, file://, /path,
+// host:path, -option) is not a configured remote name: git fetch/push/
+// ls-remote <repository> accepts any of them, so a push-remote flag shaped
+// that way fetches from an arbitrary source instead of the named remote
+// whose URL and pack pins the stack preflight validated. Every
+// remote-taking method refuses anything that is not a plain remote name.
+func TestRemoteNameRefusesURLAndPathShapes(t *testing.T) {
+	r := newRepo(t)
+	src := newRepo(t)
+	gitIn(t, r.Dir, "remote", "add", "origin", "file://"+src.Dir)
+	ctx := context.Background()
+	if _, _, err := r.RemoteBranchTip(ctx, "origin", "main"); err != nil {
+		t.Fatalf("configured remote refused: %v", err)
+	}
+	bad := []string{
+		"ext::sh -c true", "file://" + src.Dir, src.Dir, "./local",
+		"https://127.0.0.1:1/o/r.git", "git@host.invalid:o/r.git",
+		"-upload-pack=touch pwned", "--upload-pack=touch pwned", "", "a/b", "a..b",
+	}
+	for _, remote := range bad {
+		if _, _, err := r.RemoteBranchTip(ctx, remote, "main"); err == nil {
+			t.Errorf("RemoteBranchTip accepted remote %q", remote)
+		}
+		if _, err := r.FetchRemoteBranchTip(ctx, remote, "main"); err == nil {
+			t.Errorf("FetchRemoteBranchTip accepted remote %q", remote)
+		}
+		if _, err := r.RemoteURL(ctx, remote); err == nil {
+			t.Errorf("RemoteURL accepted remote %q", remote)
+		}
+		if _, err := r.RemotePushURL(ctx, remote); err == nil {
+			t.Errorf("RemotePushURL accepted remote %q", remote)
+		}
+		if _, err := r.RemoteBranchesWithPrefix(ctx, remote, "review"); err == nil {
+			t.Errorf("RemoteBranchesWithPrefix accepted remote %q", remote)
+		}
+		if err := r.PushBranch(ctx, remote, "review/x"); err == nil {
+			t.Errorf("PushBranch accepted remote %q", remote)
+		}
+		if err := r.CanPushBranch(ctx, remote, "HEAD", "review/x"); err == nil {
+			t.Errorf("CanPushBranch accepted remote %q", remote)
+		}
+		if err := r.FetchBranch(ctx, remote, "review/x"); err == nil {
+			t.Errorf("FetchBranch accepted remote %q", remote)
+		}
+		if err := r.PushRef(ctx, remote, "HEAD", "refs/heads/review/x"); err == nil {
+			t.Errorf("PushRef accepted remote %q", remote)
+		}
 	}
 }

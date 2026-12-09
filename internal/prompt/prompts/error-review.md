@@ -22,7 +22,7 @@ Review the following:
 - No distinction between recoverable and unrecoverable errors
 - Programmer errors (broken invariants, impossible states) handled as recoverable operating errors, or the reverse: expected operating errors crashed via assert. Assertions crash on corrupt code; operating errors are handled. (code-review owns adding the assertions; here own the mishandling)
 - Missing error codes or error types for programmatic handling
-- Generic error types used where specific types would aid handling (e.g., "Error" instead of "NotFoundError", "ValidationError")
+- Generic error types used where specific types would aid handling (for example, "Error" instead of "NotFoundError", "ValidationError")
 - Inconsistent error class hierarchy or error code scheme
 - Errors that conflate different failure modes into one type
 - Missing sentinel errors or error constants for known conditions

@@ -252,7 +252,8 @@ func TestResumeListsCheckpointsAndRefusesUnknownRuns(t *testing.T) {
 	}
 }
 
-// The checkpoint is rewritten on every progress tick, so saving the same run
+// The checkpoint is rewritten after every recorded result and finished loop
+// (progress requests coalesce into one waiting write), so saving the same run
 // again is the normal case rather than an edge case: a loop that reports a
 // result and then finishes saves twice, and a run that resumes and crashes
 // again saves once more under the same run id. Each save must leave the state

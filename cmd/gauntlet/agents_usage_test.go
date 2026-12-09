@@ -12,13 +12,13 @@ import (
 	"github.com/maci0/gauntlet/internal/agent"
 )
 
-// A definitions file is where a custom agent's transcript location is
-// configured, and the reader it is handed expands neither $VAR nor anything
-// else: a root written "$AGENT_HOME/sessions" used to reach the walk verbatim
-// and the agent's live token counts stayed at zero with nothing reporting why.
-// Every other operator path expands through ExpandPath, so a root naming an
-// unset variable is refused at startup like the rest of them, rather than
-// resolving to an empty segment that names a directory belonging to nobody.
+// A definitions file configures a custom agent's transcript location
+// (usage.roots). ResolvedRoots expands ~ and $VAR through ExpandPath before
+// the transcript reader sees a root, because that reader expands neither
+// $VAR nor anything else (it expands a leading ~ itself and substitutes
+// {dir}). A root naming an unset variable is refused at startup, like every
+// other operator path, rather than resolving to an empty segment that names
+// a directory belonging to nobody.
 func TestAgentsFileUsageRootExpandsEnvironmentVariables(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GAUNTLET_TEST_ROOT", home)

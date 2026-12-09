@@ -48,7 +48,6 @@ import (
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/humanize"
-	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // Home is the root of the state tree, resolved by gauntlethome.Dir:
@@ -98,8 +97,7 @@ func runIDFor(now time.Time, pid int) string {
 	return fmt.Sprintf("%s-%x", now.UTC().Format("20060102T150405Z"), pid)
 }
 
-// runIDStampLen is the width of the UTC instant runIDFor writes at the head of
-// a run id, in the layout "20060102T150405Z".
+// runIDStampLen is the length of the stamp field runIDFor writes.
 const runIDStampLen = 16
 
 // runIDOrder compares two run ids oldest first, which is the order the listing,
@@ -501,31 +499,20 @@ func (l *lineBuffer) Wrote() bool {
 }
 
 // openNoFollow opens an existing file for writing, refusing a symlink in its
-// place. os.OpenFile has no O_NOFOLLOW, and the two appends that reach an
-// already-existing file here are the ones with no O_EXCL to prove the create:
-// the journal for a run id that is already on disk, and the index row. The
-// state root is 0700, but a GAUNTLET_HOME that resolves beside the working
-// directory (no usable HOME) puts it inside the reviewed tree, where a
-// committed .gauntlet/runs/<shard>/<id>.jsonl link would otherwise receive
-// the run's paths, prompt names, and agent output. The lock file and the
-// journals prune probes already carry the flag; these two were the gap.
+// place. os.OpenFile has no O_NOFOLLOW, and the two appends through it are
+// the ones with no O_EXCL to prove the create: the journal for a run id
+// that is already on disk, and the index row. The state root is 0700, but
+// Dir degrades to ".gauntlet" beside the working directory when no usable
+// root resolves, which puts it inside the reviewed tree, where a committed
+// .gauntlet/runs/<shard>/<id>.jsonl link would otherwise receive the run's
+// paths, prompt names, and agent output. The index lock and the journals
+// prune probes already carry the flag; these two appends carry it too.
 func openNoFollow(path string, flag int) (*os.File, error) {
 	fd, err := syscall.Open(path, flag|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	return os.NewFile(uintptr(fd), path), nil
-}
-
-// openRead opens an existing journal for reading, refusing a symlink and a
-// non-regular file in its place. The write side's openNoFollow covers a link
-// planted at the path; the read side needs the same refusal plus a regular-file
-// check, because a directory entry is not the file it points at: a FIFO named
-// after a run id lists as a journal, and opening one for reading blocks until
-// a writer appears, which for a planted node is never.
-func openRead(path string) (*os.File, error) {
-	f, _, err := safefile.OpenRead(path)
-	return f, err
 }
 
 // Write appends one event. A nil Journal is a no-op, so callers never branch.

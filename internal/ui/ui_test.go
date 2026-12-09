@@ -813,10 +813,10 @@ func TestChartDrawsGridWhenEmpty(t *testing.T) {
 	}
 }
 
-// chartCellByCell is the chart as a plain cell-by-cell walk: every cell asks
+// chartCellByCell is the chart as a plain cell-by-cell walk. Every cell asks
 // for its own column's fraction, level, and ramp step. It is the reference
 // chart is measured against, kept at the resolution the loop is free to
-// change -- one value per cell -- so the per-column form that does the
+// change (one value per cell) so the per-column form that does the
 // invariant part once cannot quietly draw a different picture.
 func chartCellByCell(vals []float64, w, h int) string {
 	if w <= 0 || h <= 0 {
@@ -999,7 +999,7 @@ func TestMeterShowsUnlitRemainder(t *testing.T) {
 
 // TestBoundedTokenRefusesImplausibleFigures: a replayed journal row carrying
 // math.MaxInt tokens is no measurement, and two of them must not wrap the
-// dashboard total negative — the journal index refuses the same figure.
+// dashboard total negative. The journal index refuses the same figure.
 func TestBoundedTokenRefusesImplausibleFigures(t *testing.T) {
 	if got := boundedToken(0, math.MaxInt); got != 0 {
 		t.Fatalf("boundedToken counted MaxInt: %d, want 0", got)
@@ -1095,6 +1095,7 @@ func TestStatusGlyphIsDistinctForEveryStatus(t *testing.T) {
 		{runner.StatusConflict, "⑂"},
 		{runner.StatusSkipped, "–"},
 		{runner.StatusInterrupted, "␘"},
+		{runner.Status("deferred"), "?"},
 	}
 	seen := map[string]runner.Status{}
 	for _, c := range cases {

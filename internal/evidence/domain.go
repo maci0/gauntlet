@@ -54,9 +54,9 @@ var (
 	domainModelKeywords   = [][]byte{[]byte("class"), []byte("interface"), []byte("struct"), []byte("type"), []byte("record"), []byte("enum"), []byte("impl"), []byte("def"), []byte("func"), []byte("fn"), []byte("fun"), []byte("function")}
 )
 
-// isDomainIdentStart/Byte are the identifier alphabet
-// ([A-Za-z_$] then [A-Za-z_0-9$]*); scanning inline avoids FindAllIndex's
-// per-match allocation for what is a trivial byte class.
+// isDomainIdentStart is the identifier start ([A-Za-z_$]); the walk in
+// domainSignalsCode continues with that class plus digits. Scanning inline
+// avoids FindAllIndex's per-match allocation for a trivial byte class.
 func isDomainIdentStart(c byte) bool {
 	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_' || c == '$'
 }
@@ -79,7 +79,10 @@ func domainSignalsCode(s *signals, rel string, head, code []byte) {
 		strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs") {
 		return
 	}
-	for part := range strings.SplitSeq(foldKey(filepath.ToSlash(rel)), "/") {
+	// One fold serves both the directory check and the path regexes:
+	// folding twice re-ran NFC+lower+NFC over the same path per file.
+	lowerPath := foldKey(filepath.ToSlash(rel))
+	for part := range strings.SplitSeq(lowerPath, "/") {
 		switch part {
 		case "test", "tests", "spec", "__tests__", "testdata", "fixtures", "examples":
 			return
@@ -89,7 +92,6 @@ func domainSignalsCode(s *signals, rel string, head, code []byte) {
 	// both stand, only a domain path could change either reading, so off one
 	// the mask and the identifier walk buy nothing. Path verdicts hoisted
 	// above the walk for the same reason.
-	lowerPath := foldKey(filepath.ToSlash(rel))
 	tactPath := tacticalPath.MatchString(lowerPath)
 	domPath := domainPath.MatchString(lowerPath)
 	if s.mark["ddd_model"] > 0 && s.mark["ddd_behavior"] > 0 && !domPath {

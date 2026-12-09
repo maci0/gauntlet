@@ -163,8 +163,9 @@ func TestRestoreRejectsWhatItCannotRestore(t *testing.T) {
 	}
 }
 
-// A name this package would not open must not sit in the quarantine either.
+// A name this package would not open must not sit in the quarantine either:
 // trimQuarantine unlinks whatever falls outside the keep window, so a planted
+// unvalidated stem would take a keep slot and push a real quarantined run out.
 func TestQuarantineIgnoresUnvalidatedRunIDs(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)

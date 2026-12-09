@@ -61,6 +61,7 @@ var helpGroups = []flagGroup{
 		{"x", "exclude", "LIST", "reviews and/or sets to skip (repeatable)"},
 		{"", "append", "TEXT", "append an instruction to every review prompt (4 KiB cap)"},
 		{"", "paths", "LIST", "scope reviews to these files, directories, or globs, relative to the reviewed directory; prompt-enforced, the agent keeps the whole tree (repeatable)"},
+		{"", "split", "REVIEW=N", "run each pass of REVIEW as N copies at once, each told to edit only its own part of the tree; needs --jobs N or more, not with --paths or --stacked-prs (repeatable)"},
 		{"", "max-reviews", "N", "cap reviews per loop, cut after the seeded shuffle so --seed replays which N ran; a repeated review fills one slot per listing (0 = unlimited)"},
 		{"s", "suggest", "", "pick and weight reviews (1-3 passes); default: file signals; use --suggest-agent for a model; named reviews are scheduled as well"},
 		{"", "suggest-agent", "AGENT", "agent to run the suggest step (default: gauntlet, choosing from file signals with no model)"},
@@ -170,13 +171,13 @@ func canonicalCommand(name string) string {
 }
 
 var helpExamples = []struct{ Cmd, Help string }{
-	{"gauntlet -a claude --once", "one pass over every review, then stop"},
-	{"gauntlet -r quick -x test-review", "a named set, minus one review"},
-	{"gauntlet -j 4 -a mixed", "four at a time, worktree-isolated and merged"},
-	{"gauntlet -r quick --stacked-prs --pr-base main", "selected reviews as an unmerged PR stack"},
+	{"gauntlet --agents claude --once", "one pass over every review, then stop"},
+	{"gauntlet --reviews quick --exclude test-review", "a named set, minus one review"},
+	{"gauntlet --jobs 4 --agents mixed", "four in parallel, worktree-isolated"},
+	{"gauntlet --reviews quick --stacked-prs --pr-base main", "selected reviews as an unmerged PR stack"},
 	{"gauntlet --dirs ~/src/*", "every repo under ~/src, in parallel"},
 	{"gauntlet --suggest --yes --tui", "agent-picked reviews, live dashboard"},
-	{"gauntlet --agent-cmd pi='pi -p {prompt}' -a pi", "run an agent gauntlet does not ship"},
+	{"gauntlet --agent-cmd pi='pi -p {prompt}' --agents pi", "run an agent gauntlet does not ship"},
 	{"gauntlet runs --restore <run-id>", "put a pruned run back in the listing"},
 	{"gauntlet runs --json | jq '.runs[].run_id'", "the run index, for a script"},
 }
@@ -211,8 +212,8 @@ var helpEnvVars = []helpEnvVar{
 	{"OPENCODE_CONFIG_DIR", "absolute OpenCode config directory override; prepared before sandboxing (relative ignored)", false},
 	{"GAUNTLET_HOME", "root of the state tree: journals, reload handoff, agents.json; ~ and $VAR expand, an empty value is the variable unset, and one naming something that is not a directory -- or a tilde left unexpanded -- is refused (default $XDG_STATE_HOME/gauntlet, else ~/.local/state/gauntlet; a tree left at ~/.gauntlet is moved there)", false},
 	{"GAUNTLET_NO_ANIMATION", "stop the dashboard moving (reduced motion): the reasoning glyph holds one frame and the screen stops redrawing ten times a second; read first, so set to 0 or false it outranks the two below", false},
-	{"NO_MOTION", "same as GAUNTLET_NO_ANIMATION, unless that one is set to a false value", false},
-	{"REDUCED_MOTION", "same as GAUNTLET_NO_ANIMATION, unless that one is set to a false value", false},
+	{"NO_MOTION", "same as GAUNTLET_NO_ANIMATION; an explicit false GAUNTLET_NO_ANIMATION (non-empty) outranks it, an empty one defers to it", false},
+	{"REDUCED_MOTION", "same as GAUNTLET_NO_ANIMATION; an explicit false GAUNTLET_NO_ANIMATION (non-empty) outranks it, an empty one defers to it", false},
 	{report.EnvNoColor, "disable color, at any value but empty after trimming", false},
 	{report.EnvCLIColorForce, "keep color when the output is piped", false},
 	{report.EnvForceColor, "same as CLICOLOR_FORCE", false},

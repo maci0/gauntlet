@@ -1,10 +1,10 @@
 // Copyright (C) 2026 Marcel W. Wysocki
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// The loop: what one pass over the schedule does, in the three shapes it takes.
-// Sequential runs review in place, --jobs > 1 gives each lane a persistent
-// worktree, and the merge step folds what a loop committed back into the tree
-// the caller named.
+// The loop: what one pass over the schedule does. Sequential runs review in
+// place, --jobs > 1 gives each lane a persistent worktree, and --stacked-prs
+// advances one isolated worktree sequentially (see stack.go); the merge step
+// folds what a loop committed back into the tree the caller named.
 
 package runner
 

@@ -1,9 +1,12 @@
 // Copyright (C) 2026 Marcel W. Wysocki
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Cutting styled text to a column budget. theme.go holds the palette; this
-// holds the measurement and the cuts, because a frame that does not fit its
-// pane is a geometry problem and not a color one.
+// Cutting styled text to a column budget. theme.go holds the dashboard
+// palette (Catppuccin pairs and agent hues); this file holds the styled
+// measurement (lipgloss.Width) and cuts, because a frame that does not fit
+// its pane is a geometry problem and not a color one. Unstyled cell cutting
+// is trim in view.go, which measures with uniseg.StringWidth and needs no
+// escape handling.
 
 package ui
 
@@ -61,18 +64,22 @@ func clipWords(s string, w int) string {
 	}
 	words := strings.Fields(s)
 	out := ""
+	// Carried width of out: re-measuring it per word re-walked every prefix.
+	outW := 0
 	for _, word := range words {
+		wordW := lipgloss.Width(word)
 		if out == "" {
-			if lipgloss.Width(word)+1 > w {
+			if wordW+1 > w {
 				return "…"
 			}
-			out = word
+			out, outW = word, wordW
 			continue
 		}
-		if lipgloss.Width(out)+1+lipgloss.Width(word)+1 > w {
+		if outW+1+wordW+1 > w {
 			break
 		}
 		out += " " + word
+		outW += 1 + wordW
 	}
 	if out == "" {
 		return "…"

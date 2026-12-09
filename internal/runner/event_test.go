@@ -68,7 +68,7 @@ func TestBusSubscribeAfterClose(t *testing.T) {
 
 // TestBusInjectedClock pins the stamping contract: an event published without
 // a timestamp gets the bus's Now when one is injected, wall time otherwise.
-// Elapsed, budget, and clock-derived seeds share this same Now; see seed_test.
+// Elapsed, budget, and clock-derived seeds share this same Now; see seed_test.go.
 func TestBusInjectedClock(t *testing.T) {
 	stamp := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 
@@ -88,9 +88,9 @@ func TestBusInjectedClock(t *testing.T) {
 	}
 }
 
-// TestBusDropsUsageWhenFull pins the droppable contract for live usage ticks:
-// they are high-volume and reconstructible, so a full subscriber must not
-// stall the scheduler the way a result event would.
+// TestBusDropsUsageWhenFull pins the droppable contract for live usage
+// ticks: they are high-volume and reconstructible from the next tick, so a
+// full subscriber must not stall the scheduler the way a result event would.
 func TestBusDropsUsageWhenFull(t *testing.T) {
 	bus := NewBus()
 	ch := bus.Subscribe(1)
@@ -101,7 +101,7 @@ func TestBusDropsUsageWhenFull(t *testing.T) {
 		close(released)
 	}()
 	// The bound is generous on purpose: a publish that blocks is the
-	// failure this test exists to catch, and 1s is a scheduling delay
+	// failure this test exists to catch, and 10s is a scheduling delay
 	// under -race on a loaded host, not a block.
 	select {
 	case <-released:

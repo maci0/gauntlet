@@ -389,9 +389,9 @@ func TestUsageLimitInfIgnored(t *testing.T) {
 
 func TestBrokenUsageProbeCannotEndTheRun(t *testing.T) {
 	// Failing open is deliberate. A probe that exits nonzero, or answers with
-	// something that is not a percentage, must be reported and ignored -- not
-	// read as a reason to stop, which would let a typo in the command quietly
-	// truncate every run.
+	// something that is not a percentage, must be reported and ignored. It
+	// must not be read as a reason to stop. That would let a typo in the
+	// command quietly truncate every run.
 	for name, probe := range map[string][]string{
 		"exits nonzero":       {"/bin/sh", "-c", "exit 3"},
 		"prints no number":    {"/bin/sh", "-c", "echo unavailable"},

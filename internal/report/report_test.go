@@ -569,33 +569,26 @@ func TestWrapIndentBreaksOnSpacesAndGivesUpWhenNarrow(t *testing.T) {
 }
 
 func TestPaletteColors(t *testing.T) {
-	off := Palette{On: false}
-	if off.Think("text") != "text" || off.Bold("text") != "text" || off.Dim("text") != "text" ||
-		off.Red("text") != "text" || off.Green("text") != "text" || off.Yellow("text") != "text" || off.Blue("text") != "text" {
-		t.Error("Palette with color off should return plain text")
+	cases := []struct {
+		name string
+		fn   func(Palette, string) string
+		want string
+	}{
+		{"think", Palette.Think, "\x1b[2;3mtext\x1b[0m"},
+		{"bold", Palette.Bold, "\x1b[1mtext\x1b[0m"},
+		{"dim", Palette.Dim, "\x1b[2mtext\x1b[0m"},
+		{"red", Palette.Red, "\x1b[31mtext\x1b[0m"},
+		{"green", Palette.Green, "\x1b[32mtext\x1b[0m"},
+		{"yellow", Palette.Yellow, "\x1b[33mtext\x1b[0m"},
+		{"blue", Palette.Blue, "\x1b[34mtext\x1b[0m"},
 	}
-
-	on := Palette{On: true}
-	if on.Think("text") != "\x1b[2;3mtext\x1b[0m" {
-		t.Errorf("on.think = %q", on.Think("text"))
-	}
-	if on.Bold("text") != "\x1b[1mtext\x1b[0m" {
-		t.Errorf("on.bold = %q", on.Bold("text"))
-	}
-	if on.Dim("text") != "\x1b[2mtext\x1b[0m" {
-		t.Errorf("on.dim = %q", on.Dim("text"))
-	}
-	if on.Red("text") != "\x1b[31mtext\x1b[0m" {
-		t.Errorf("on.red = %q", on.Red("text"))
-	}
-	if on.Green("text") != "\x1b[32mtext\x1b[0m" {
-		t.Errorf("on.green = %q", on.Green("text"))
-	}
-	if on.Yellow("text") != "\x1b[33mtext\x1b[0m" {
-		t.Errorf("on.yellow = %q", on.Yellow("text"))
-	}
-	if on.Blue("text") != "\x1b[34mtext\x1b[0m" {
-		t.Errorf("on.blue = %q", on.Blue("text"))
+	for _, tc := range cases {
+		if got := tc.fn(Palette{On: false}, "text"); got != "text" {
+			t.Errorf("%s with color off = %q, want plain text", tc.name, got)
+		}
+		if got := tc.fn(Palette{On: true}, "text"); got != tc.want {
+			t.Errorf("%s = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

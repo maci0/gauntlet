@@ -3,8 +3,9 @@
 
 package main
 
-// Reading a help row's flag names is what the drift test does with them, and
-// nothing else does at all, so the accessor lives with its one caller.
+// Reading a help row's flag names is what documentedFlags does with them, for
+// TestHelpMatchesTheRealFlags, and nothing else does, so the accessor lives
+// with its one caller.
 func (f flagDoc) names() []string {
 	out := []string{f.Long}
 	if f.Short != "" {

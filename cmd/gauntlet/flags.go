@@ -66,6 +66,10 @@ type options struct {
 	// paths scopes review prompts to these files/dirs/globs, relative to the
 	// reviewed directory. Prompt-enforced: the agent keeps the whole tree.
 	paths []string
+	// split runs each pass of a named review as that many copies at once,
+	// each scoped to its own part of the tree. Names are resolved per
+	// directory (splitIn).
+	split map[string]int
 
 	// agents
 	agents []agent.Spec
@@ -270,19 +274,18 @@ const (
 	defaultRetries = 2
 	// defaultRunsLimit is how many past runs `gauntlet runs` prints.
 	defaultRunsLimit = 20
-	// defaultKeepRuns is how many run journals survive in the state root. A
-	// run files a journal and an index row and nothing else ever removes
-	// either, so without a bound the state tree keeps one file per run for
-	// the life of the install. Far past what a listing or the review-history
-	// weights ever read, so the bound costs no history anyone looks at.
+	// defaultKeepRuns is how many run journals survive in the state root.
+	// Without a bound the state tree keeps one file per run for the life
+	// of the install. Far past what a listing or the review-history weights
+	// ever read, so the bound costs no history anyone looks at.
 	defaultKeepRuns = 200
 	// maxUsageLimit is the top of the percentage range --usage-limit accepts;
 	// above 100 the provider's window is already past.
 	maxUsageLimit = 100
 	// maxRetries caps --retries: every retry reruns a whole agent launch on
-	// the same model, so past a handful the count is a spend multiplier, not
-	// a transient-failure cushion (timeout retries are barred already, and
-	// the agent fallback still runs after the retries).
+	// the same model, so past a handful the count is a spend multiplier.
+	// Timeout retries are barred already, and the agent fallback still
+	// runs after the retries.
 	maxRetries = 5
 	// minTerminalWidth is the narrowest terminal the help screen is laid out
 	// for; narrower than that, and the default below, is the assumed width.
@@ -390,7 +393,7 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 // options: repeatable lists, and the shorthands that rewrite other fields.
 type rawFlags struct {
 	reviews, exclude, agents, bins, dirs listFlag
-	agentCmds, paths, fields             listFlag
+	agentCmds, paths, fields, split      listFlag
 	suggestAgent                         string
 	restore                              countedString
 	suggest, once, showVersion, help     bool
@@ -417,6 +420,8 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 	alias("x", "exclude", func(n string) { fs.Var(&raw.exclude, n, "reviews and/or sets to skip") })
 	fs.Var(&raw.paths, "paths", "scope reviews to these files, directories, or globs, "+
 		"relative to the reviewed directory (comma-separated, repeatable)")
+	fs.Var(&raw.split, "split", "run each pass of a review as N copies at once, each on its own part of "+
+		"the tree: REVIEW=N (comma-separated, repeatable)")
 	alias("s", "suggest", func(n string) {
 		fs.BoolVar(&raw.suggest, n, false, "pick relevant reviews, beside any named with --reviews")
 	})
@@ -561,10 +566,16 @@ func configureAgents(o *options, fs *flag.FlagSet, agentCmds listFlag) error {
 		if err != nil {
 			return fmt.Errorf("--agent-cmd %s: %w", c, err)
 		}
-		if prev, dup := cmdDefs[strings.ToLower(name)]; dup && prev != c {
+		// The duplicate key is agent.foldName's spelling (NFC, lowercase,
+		// NFC again; ParseAgentCmd already composed the name). Bare
+		// ToLower keyed "T" plus a combining diaeresis apart from the
+		// composed lowercase "ẗ", so one name given twice slipped past
+		// and the last definition silently won.
+		key := fuzzy.NFC(strings.ToLower(name))
+		if prev, dup := cmdDefs[key]; dup && prev != c {
 			return fmt.Errorf("--agent-cmd given twice for %s: %s and %s", name, prev, c)
 		}
-		cmdDefs[strings.ToLower(name)] = c
+		cmdDefs[key] = c
 		defs = append(defs, namedDef{raw: c, def: def, name: name})
 	}
 	for _, d := range defs {
@@ -802,6 +813,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 			if isFlagSet(fs, "offset") {
 				return nil, errors.New("--offset does not apply with --restore")
 			}
+			if isFlagSet(fs, "limit") {
+				return nil, errors.New("--limit does not apply with --restore")
+			}
 		}
 		if o.command == "runs" && isFlagSet(fs, "fields") {
 			if !o.wantsJSON() {
@@ -948,6 +962,12 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		o.reviews = strings.Join(kept, ",")
 		o.reviewsSet = len(kept) > 0
 	}
+	// Naming who suggests also asks for a suggestion: the flag qualifies
+	// --suggest, so alone it did nothing, and a run silently kept the full
+	// schedule the operator meant to narrow.
+	if isFlagSet(fs, "suggest-agent") {
+		o.suggest = true
+	}
 	if slices.Contains(splitNames(o.exclude), prompt.Suggest) {
 		return nil, fmt.Errorf("%q is not a review name; it cannot be excluded", prompt.Suggest)
 	}
@@ -984,6 +1004,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		// cap existed keeps running, at the bound.
 		fmt.Fprintf(os.Stderr, "Warning: --retries %d is above the cap; using %d\n", o.retries, maxRetries)
 		o.retries = maxRetries
+	}
+	if err := parseSplit(o, raw.split); err != nil {
+		return nil, err
 	}
 	if o.continueSessions && (o.jobs > 1 || o.stackedPRs) {
 		return nil, errors.New("--continue-sessions cannot be used with --jobs > 1 or --stacked-prs: isolated reviews require fresh agent sessions")
@@ -1789,4 +1812,35 @@ func readableFlags(o *options, fs *flag.FlagSet) []string {
 		}
 	}
 	return names
+}
+
+// parseSplit reads --split REVIEW=N entries. The copies run side by side in
+// lanes, so it needs --jobs of at least N, no --stacked-prs, and no --paths,
+// whose scope the parts would replace.
+func parseSplit(o *options, entries []string) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	switch {
+	case o.stackedPRs:
+		return errors.New("--split cannot be used with --stacked-prs: its copies run side by side in lanes")
+	case len(o.paths) > 0:
+		return errors.New("--split cannot be used with --paths: each copy's scope is its part of the tree")
+	}
+	o.split = map[string]int{}
+	for _, e := range entries {
+		name, count, ok := strings.Cut(e, "=")
+		n, err := strconv.Atoi(count)
+		if !ok || name == "" || err != nil || n < 2 {
+			return fmt.Errorf("invalid --split entry %q: want REVIEW=N with N of at least 2", e)
+		}
+		if n > o.jobs {
+			return fmt.Errorf("--split %s needs --jobs %d or more: its copies run at once, one per lane", e, n)
+		}
+		if _, dup := o.split[name]; dup {
+			return fmt.Errorf("--split names %s twice", name)
+		}
+		o.split[name] = n
+	}
+	return nil
 }

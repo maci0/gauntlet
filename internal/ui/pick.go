@@ -48,7 +48,7 @@ type PickConfig struct {
 	Reserved []string
 	// FastSuggest is the --suggest-agent value that picks reviews from file
 	// signals instead of asking a model. Empty omits that choice. Passed in
-	// rather than looked up here: the picker imports neither internal/evidence
+	// rather than looked up here: pick.go imports neither internal/evidence
 	// nor internal/runner.
 	FastSuggest string
 }
@@ -464,19 +464,32 @@ func (p *picker) filterKey(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
 		if p.filter != "" {
 			p.filter = trimLastCluster(p.filter)
 		}
-	case "up":
-		p.move(-1)
-	case "down":
-		p.move(+1)
-	case "pgup", "pageup":
-		p.pageMove(-1)
-	case "pgdown", "pagedown":
-		p.pageMove(+1)
-	case "home":
-		p.cursor[paneReviews] = 0
-	case "end":
-		if n := p.paneLen(paneReviews); n > 0 {
-			p.cursor[paneReviews] = n - 1
+	case "up", "down", "pgup", "pageup", "pgdown", "pagedown", "home", "end":
+		// The narrow fallback draws no pane, so the cursor these keys move
+		// is on no screen: pressing one there changed a row the reader
+		// cannot see and confirmed nothing until a resize or an enter made
+		// it land somewhere unexplained. The fallback's legend already
+		// declines to name them while typing, so the keys answer nothing
+		// at that size either; a known size is required, as on the
+		// dashboard's fallback.
+		if p.ready && (p.w < minPickerW || p.h < minPickerH) {
+			break
+		}
+		switch key {
+		case "up":
+			p.move(-1)
+		case "down":
+			p.move(+1)
+		case "pgup", "pageup":
+			p.pageMove(-1)
+		case "pgdown", "pagedown":
+			p.pageMove(+1)
+		case "home":
+			p.cursor[paneReviews] = 0
+		case "end":
+			if n := p.paneLen(paneReviews); n > 0 {
+				p.cursor[paneReviews] = n - 1
+			}
 		}
 	default:
 		if key == " " {

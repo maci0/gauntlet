@@ -123,7 +123,7 @@ func quarantineCopies(runID string) ([]namedJournal, error) {
 // only count of history the tree deleted outright: unlike a run moved into
 // the quarantine, an evicted one is gone from the machine.
 //
-// Each unlink is followed by a sync of the directory that held the file, so an
+// After the unlinks, each directory that lost a copy is synced once, so an
 // evicted run stays evicted: a removal the filesystem has not recorded comes
 // back after a power cut, and a run the bound was supposed to drop reappearing
 // in the quarantine is a bound that does not hold.
@@ -319,8 +319,9 @@ func Restore(runID string) error {
 		// The move is what empties the shard it came out of, so the directory
 		// goes with it, the way the prune's own move does. Left behind, one
 		// empty directory per restore is the unbounded growth the quarantine
-		// bound exists to stop, and no later trim can remove it: trimQuarantine
-		// only unlinks files and the shard no longer holds any.
+		// bound exists to stop, and no later trim can remove it: trim removes
+		// only directories it emptied itself, and this shard held no file
+		// for it to unlink.
 		if err := removeEmptyDirs(emptied, prunedDir()); err != nil {
 			return err
 		}

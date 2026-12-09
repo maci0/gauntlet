@@ -13,12 +13,15 @@ import (
 	"github.com/muesli/termenv"
 )
 
-// panel draws its own border and pads its own body where lipgloss used to do
-// both, because the library re-measured every row of a block whose width
-// padBlock had already forced, and a dashboard frame is drawn ten times a
-// second for the life of a run. This holds the hand-drawn frame against the
-// library's own border, escape for escape, so the frame the dashboard draws
-// is the frame it always drew.
+// panel draws its own border and pads its own body instead of using
+// lipgloss for either, because the library re-measured every row of a block
+// whose width padBlock had already forced, and a dashboard frame is drawn
+// ten times a second for the life of a run. This holds the hand-drawn frame
+// against the library's own border in panelStyle (the NormalBorder with
+// padding below), so a change to the hand-drawn escapes shows up here
+// rather than on screen. The horizontal edge has its own hold in
+// TestFrameTableMatchesTheBorderItReplaces, because the edge below wraps a
+// run of cells in one escape pair where the library wraps each cell.
 func TestPanelEqualsLipglossFrame(t *testing.T) {
 	for _, profile := range []termenv.Profile{termenv.Ascii, termenv.TrueColor} {
 		t.Run(profileName(profile), func(t *testing.T) {

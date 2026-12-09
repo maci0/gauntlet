@@ -21,6 +21,7 @@ import (
 	"syscall"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // PruneResult is what one Prune did to the history: Moved runs left the listing for
@@ -71,8 +72,10 @@ func Prune(keep int) (PruneResult, error) {
 
 // journalIdle reports whether a journal can be moved out of the listing now,
 // which is the same question as whether anyone still has it open for writing.
-// A writer holds a shared lock on the stream it appends to, so an exclusive
-// lock that cannot be taken names a run in progress.
+// A writer holds a shared lock on the stream it appends to (lockWriter in
+// index.go), so an exclusive lock that cannot be taken names another
+// process's run in progress. holdsStream covers this process's own writers,
+// whose shared lock flock would not report on every platform.
 //
 // A journal that cannot be opened is not evidence of anything except a
 // failure to open it. A run another gauntlet is appending to is exactly what
@@ -84,7 +87,7 @@ func journalIdle(path string) (bool, error) {
 	if holdsStream(path) {
 		return false, nil
 	}
-	f, err := openRead(path)
+	f, _, err := safefile.OpenRead(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return true, nil
@@ -262,10 +265,10 @@ func pruneLocked(keep int) (PruneResult, error) {
 // this package is about to bound, and reading a bounded tail would drop the
 // rows in between.
 func readAllIndex() ([]Summary, error) {
-	// openRead, not os.Open, for the reason indexNamesRun and summarizeFile
+	// safefile.OpenRead, not os.Open, for the reason indexNamesRun and summarizeFile
 	// use it: a planted FIFO at this path blocks every reader forever, and a
 	// planted symlink is followed.
-	f, err := openRead(indexPath())
+	f, _, err := safefile.OpenRead(indexPath())
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
@@ -297,3 +300,9 @@ func readAllIndex() ([]Summary, error) {
 // multi-megabyte row is a corrupt file, and Scanner must stop there rather than
 // allocate whatever the file asks for.
 const indexLineMax = 4 << 20
+
+// journalLineMax bounds one journal event line, scanned in History
+// (history.go) and summarizeFile (index.go). One name keeps the two readers
+// from drifting apart: a line one accepts and the other refuses would count
+// differently in the listing and the suggester.
+const journalLineMax = 8 << 20

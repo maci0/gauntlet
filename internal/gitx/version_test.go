@@ -9,9 +9,10 @@ import (
 	"testing"
 )
 
-// A git older than MinVersion answers "unknown option: --end-of-options" to
-// every call this package makes, so the floor is a comparison the distribution
-// suffix must not be able to move.
+// A git older than MinVersion answers "unknown option" where a broken
+// repository would have answered something else: calls this package makes
+// take --end-of-options (git 2.24) or git switch (2.23). The floor is a
+// comparison the distribution suffix must not be able to move.
 func TestBelowFloor(t *testing.T) {
 	cases := []struct {
 		line  string

@@ -143,7 +143,8 @@ func (r *Release) Version() string {
 }
 
 // assetName is the binary this platform needs from a release. It must match
-// what the Makefile's dist target produces, or self-update finds nothing.
+// the asset name the Makefile's dist target writes, or self-update finds
+// nothing.
 func assetName(version string) string {
 	return fmt.Sprintf("gauntlet_%s_%s_%s", version, runtime.GOOS, runtime.GOARCH)
 }
@@ -162,8 +163,9 @@ var client = &http.Client{
 	},
 }
 
-// Check queries the latest release. It is never called on the startup path:
-// a version check must not stand between the user and the first review.
+// Check queries the latest release. Callers keep it off the run's startup
+// path (the auto-updater waits autoUpdateDelay before its first check), so a
+// version check never stands between the user and the first review.
 func Check(ctx context.Context, repo string) (*Release, error) {
 	repo, err := ParseRepo(repo)
 	if err != nil {
@@ -209,8 +211,9 @@ func (r *Release) NewerThan(current string) bool {
 // The new binary is written next to the current one (same filesystem, so the
 // rename is atomic) and only renamed after its checksum matches. A failed
 // verification leaves the running binary untouched. The binary being replaced
-// is kept beside it under PreviousSuffix, so an install that succeeds and then
-// misbehaves can be rolled back by renaming that copy back.
+// is kept beside it under PreviousSuffix, with its SHA-256 beside that. A
+// rollback verifies the copy against that digest (VerifyPrevious) before
+// renaming it back.
 //
 // Installing a release that is already on disk is a no-op rather than a second
 // install: the rollback copy is the only state an update changes besides the
@@ -316,8 +319,8 @@ func applyTo(ctx context.Context, rel *Release, self string) (string, error) {
 // PreviousSuffix names the copy of the binary an update replaced, beside it in
 // the same directory. Renaming the new binary over the old one is the point of
 // an update, and it is also the one step here that cannot be undone, so the
-// replaced binary is kept: a release that installs and then misbehaves is
-// rolled back by renaming the copy back, without a build or a download.
+// replaced binary is kept: a rollback verifies it against the digest in
+// PreviousDigestSuffix, then renames it back, without a build or a download.
 const PreviousSuffix = ".previous"
 
 // keepPrevious copies self to self+PreviousSuffix, atomically, before the
@@ -349,7 +352,8 @@ func keepPrevious(self string) error {
 		tmp.Close()
 		os.Remove(tmpName) // no-op once the rename succeeded
 	}()
-	if _, err := io.Copy(tmp, in); err != nil {
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(tmp, h), in); err != nil {
 		return fmt.Errorf("cannot keep %s for rollback: %w", prev, err)
 	}
 	if err := tmp.Sync(); err != nil {
@@ -369,6 +373,46 @@ func keepPrevious(self string) error {
 	// boot cannot find.
 	if err := gauntlethome.SyncDir(filepath.Dir(self)); err != nil {
 		return fmt.Errorf("cannot record %s: %w", prev, err)
+	}
+	// The digest is what makes the copy verifiable at rollback time, so it
+	// is written through the same atomic path and recorded the same way;
+	// a copy whose digest could not be recorded is still kept, but
+	// VerifyPrevious refuses it, which is the safe direction.
+	digest := hex.EncodeToString(h.Sum(nil))
+	if err := gauntlethome.WriteStreamAtomic(filepath.Dir(self), "."+filepath.Base(self)+PreviousDigestSuffix+"-", self+PreviousDigestSuffix, 0o644, func(w io.Writer) error {
+		_, err := io.WriteString(w, digest+"\n")
+		return err
+	}); err != nil {
+		return fmt.Errorf("cannot record the rollback digest for %s: %w", prev, err)
+	}
+	return nil
+}
+
+// PreviousDigestSuffix names the SHA-256 keepPrevious records beside the
+// rollback copy: the hex digest of the previous binary's bytes, one line.
+const PreviousDigestSuffix = ".previous.sha256"
+
+// VerifyPrevious checks the rollback copy at self+PreviousSuffix against
+// the digest keepPrevious recorded for it, so a documented rollback
+// installs the binary the update replaced and not whatever a writer of
+// the install directory left at that name since. A copy with no recorded
+// digest, or whose bytes no longer match it, is refused.
+func VerifyPrevious(self string) error {
+	prev := self + PreviousSuffix
+	want, err := os.ReadFile(self + PreviousDigestSuffix)
+	if err != nil {
+		return fmt.Errorf("cannot verify rollback copy %s: %w", prev, err)
+	}
+	expect := strings.TrimSpace(string(want))
+	if !isHexDigest(expect) {
+		return fmt.Errorf("recorded rollback digest for %s is malformed", prev)
+	}
+	got, err := fileSum(prev)
+	if err != nil {
+		return fmt.Errorf("cannot verify rollback copy %s: %w", prev, err)
+	}
+	if subtle.ConstantTimeCompare([]byte(got), []byte(strings.ToLower(expect))) != 1 {
+		return fmt.Errorf("rollback copy %s does not match its recorded digest", prev)
 	}
 	return nil
 }

@@ -349,8 +349,8 @@ func TestRunsPrintsJournalLocationOnStderr(t *testing.T) {
 		t.Fatalf("listing exited %d", code)
 	}
 	want := normalize.RedactHome(filepath.Join(journal.Home(), "runs"))
-	if !strings.Contains(note.String(), want) {
-		t.Fatalf("stderr should name the journal directory, got %q", note.String())
+	if !strings.Contains(note, want) {
+		t.Fatalf("stderr should name the journal directory, got %q", note)
 	}
 	if strings.Contains(table.String(), want) {
 		t.Fatalf("the journal path belongs on stderr, not in the table:\n%s", table.String())
@@ -374,8 +374,8 @@ func TestRunsFailsWhenOutputCannotBeWritten(t *testing.T) {
 				code, diagnostic := captureStderrFor(t, func() int {
 					return cmdRuns(sink, report.Palette{}, 10, "", false)
 				})
-				if code != exitFail || !strings.Contains(diagnostic.String(), "cannot write the run listing: "+io.ErrClosedPipe.Error()) {
-					t.Fatalf("limit %d: exit %d, stderr %q", limit, code, diagnostic.String())
+				if code != exitFail || !strings.Contains(diagnostic, "cannot write the run listing: "+io.ErrClosedPipe.Error()) {
+					t.Fatalf("limit %d: exit %d, stderr %q", limit, code, diagnostic)
 				}
 				if sink.String() != rendered.String()[:limit] {
 					t.Fatalf("limit %d: unexpected partial listing %q", limit, sink.String())
@@ -430,7 +430,7 @@ func TestRunsListsNAWhenEndPrecedesStart(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	start := time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC)
 	// An old index row with no elapsed_s, and a wall clock that stepped
-	// backward: End.Sub(Start) is negative and used to render as 0s.
+	// backward: End.Sub(Start) is negative, so DURATION prints n/a.
 	seedClosedRun(t, journal.Summary{
 		Start: start, End: start.Add(-time.Hour),
 		Dirs: []string{"/tmp/proj"},
@@ -733,15 +733,15 @@ func TestRunsRestoresAPrunedRun(t *testing.T) {
 	code, diagnostic := captureStderrFor(t, func() int {
 		return cmdRuns(io.Discard, report.Palette{}, 10, journal.NewRunID(base.Add(9*time.Hour)), false)
 	})
-	if code != exitUsage || !strings.Contains(diagnostic.String(), "not in the quarantine") {
-		t.Fatalf("restoring an unpruned run: exit %d, stderr %q", code, diagnostic.String())
+	if code != exitUsage || !strings.Contains(diagnostic, "not in the quarantine") {
+		t.Fatalf("restoring an unpruned run: exit %d, stderr %q", code, diagnostic)
 	}
 }
 
 // An index that has been pruned to nothing is exactly the case where the
 // quarantine is the only place the history is, so the recoverable runs are
-// named even with no rows to list. The note and the journal path used to be
-// below the table's early return and went unread with it.
+// named even with no rows to list: the note and journal path print past the
+// table's early return.
 func TestRunsNamesRecoverableRunsWithAnEmptyListing(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GAUNTLET_HOME", home)
@@ -785,8 +785,8 @@ func TestRunsNamesRecoverableRunsWithAnEmptyListing(t *testing.T) {
 		t.Fatalf("the recoverable run %s is not named on an empty listing:\n%s", ids[0], buf.String())
 	}
 	// The listing shortens the journal path when under the user's home.
-	if want := normalize.RedactHome(filepath.Join(home, "runs")); !strings.Contains(diagnostic.String(), want) {
-		t.Fatalf("the journal path is missing from stderr:\n%s", diagnostic.String())
+	if want := normalize.RedactHome(filepath.Join(home, "runs")); !strings.Contains(diagnostic, want) {
+		t.Fatalf("the journal path is missing from stderr:\n%s", diagnostic)
 	}
 }
 
@@ -809,7 +809,7 @@ func TestRunsTableKeepsTheAccountNameOut(t *testing.T) {
 	})
 	for name, out := range map[string]string{
 		"stdout": buf.String(),
-		"stderr": diagnostic.String(),
+		"stderr": diagnostic,
 	} {
 		if strings.Contains(out, home) {
 			t.Errorf("%s names the account:\n%s", name, out)
@@ -1131,9 +1131,9 @@ func TestRunsJSONCountsARestoredTreeWithoutItsIndex(t *testing.T) {
 		t.Errorf("history reports %d agent definitions on a tree with no agents.json, want 0:\n%s", h.Agents, got)
 	}
 
-	// A page past the end never lists a row, and it used to skip the rebuild
-	// with it, so this same tree reported a disagreement the first page had
-	// already repaired. Put the index back to missing and ask for that page.
+	// A page past the end never lists a row, but the rebuild still runs:
+	// Recent reconstructs missing rows from the journals regardless of the
+	// --offset page. Put the index back to missing and ask for that page.
 	if err := os.Remove(filepath.Join(home, "index.jsonl")); err != nil {
 		t.Fatal(err)
 	}
@@ -1263,7 +1263,7 @@ func TestRunsJSONFailsOnACutJournal(t *testing.T) {
 }
 
 // --json is an alias of --output json on every command, including a bare
-// gauntlet. It used to be refused outside `gauntlet runs`.
+// gauntlet (wantsJSON in flags.go).
 func TestJSONSelectsOutputOnEveryCommand(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	for _, argv := range [][]string{{"doctor", "--json"}, {"--json"}, {"version", "-o", "json"}} {

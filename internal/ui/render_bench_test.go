@@ -76,9 +76,13 @@ func mNow() time.Time {
 
 // BenchmarkView measures one frame of the dashboard at the size a real
 // terminal gives it, which is where the render path runs ten times a second
-// for the life of a run. The first frame rebuilds the grid order and the
-// filtered feed; timing from the second keeps one iteration's cost from
-// depending on how many the timer asks for.
+// for the life of a run. Each iteration is the frame a busy run draws: new
+// agent output has marked the feed dirty and a newly scheduled review the
+// grid order, so both rebuilds run inside the timed frame. Timing the
+// frame after the probe instead would time cache hits: the probe's frame
+// filled both caches, and a rebuild that grew slower — the sort, the
+// filter scan — would never be timed again, passing as no regression on
+// the path a busy frame pays for every time.
 //
 // The seeded state also sets the parts of a frame whose rebuild is gated on
 // a dirty flag: a run whose grid order stops being rebuilt, or whose feed
@@ -105,6 +109,8 @@ func BenchmarkView(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
+		m.orderDirty = true
+		m.feedDirty = true
 		if got := m.View(); got == "" {
 			b.Fatal("empty frame")
 		}
@@ -112,9 +118,10 @@ func BenchmarkView(b *testing.B) {
 }
 
 // BenchmarkChart isolates the braille panel the activity strip is drawn
-// with: one chart at its full width (the lane history ring's width; the
-// per-lane sparklines draw at a narrower width statW grants them and one
-// row) and eight rows, the activity panel's tallest height.
+// with: one chart at the lane history ring's width (120 columns; the
+// activity strip draws at the pane's inner width and the per-lane
+// sparklines at the narrower width statW grants them, one row each) and
+// eight rows, the activity panel's tallest height.
 //
 // Every column carries a sample, as one does on a run with any history behind
 // it. A series shorter than the width is zero padded on the left, and a

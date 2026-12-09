@@ -146,10 +146,10 @@ func TestPruneLeavesTheRunInProgress(t *testing.T) {
 	}
 }
 
-// A run another gauntlet still has open is not stale whatever its id says. A
-// run that began before the one that is pruning still has its journal open
-// whenever it is long, so the keep window must not move it: the move would file
-// a live event stream under pruned/, and the row its Close appends would name a
+// A run another gauntlet still has open is not stale whatever its id says.
+// The keep window orders by run id, so a long run that began before the
+// pruning run can fall outside it. Prune leaves it, because moving a live
+// event stream into pruned/ would leave the row its Close appends naming a
 // file the listing no longer holds.
 func TestPruneLeavesAnOlderRunInProgress(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())

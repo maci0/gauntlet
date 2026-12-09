@@ -82,11 +82,10 @@ type StackPrep struct {
 	Base    string
 	BaseTip string
 	GH      ghx.Client
-	// ReadRemote is what ls-remote and fetch are pointed at to inspect stack
-	// branches: the raw push URL when it differs from the fetch URL (a fork
-	// workflow pushes there, and git's read operations follow the fetch URL),
-	// the remote name otherwise.
-	ReadRemote string
+	// ReadFromPushURL is true when ls-remote and fetch must read from the
+	// remote's push URL instead of its fetch URL (a fork workflow pushes
+	// there, and git's read operations follow the fetch URL).
+	ReadFromPushURL bool
 	// Warnings are what the preflight proved about the tree rather than the
 	// stack: they name something an operator has to act on, such as a checkout
 	// under the worktree root that a startup sweep could not remove, and the
@@ -150,10 +149,10 @@ func PrepareStack(ctx context.Context, cfg Config) (*StackPrep, error) {
 	// Stack branches are pushed to the remote's push URL, while ls-remote and
 	// fetch follow its fetch URL. When the two differ, recovery must read the
 	// branches from where the pushes actually landed.
-	readRemote := cfg.PushRemote
+	readFromPushURL := false
 	pushURL, pushErr := repo.RemotePushURL(ctx, cfg.PushRemote)
 	if pushErr == nil && pushURL != remoteURL {
-		readRemote = pushURL
+		readFromPushURL = true
 	}
 	if repoName == "" {
 		repoName, host, err = ghx.ParseRemote(remoteURL)
@@ -225,7 +224,7 @@ func PrepareStack(ctx context.Context, cfg Config) (*StackPrep, error) {
 	if err := repo.SweepWorktreeRoot(ctx); err != nil {
 		sweepWarnings = append(sweepWarnings, err.Error())
 	}
-	return &StackPrep{Base: base, BaseTip: baseTip, GH: gh, ReadRemote: readRemote,
+	return &StackPrep{Base: base, BaseTip: baseTip, GH: gh, ReadFromPushURL: readFromPushURL,
 		Warnings: sweepWarnings}, nil
 }
 
@@ -599,7 +598,12 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	if err != nil {
 		return parent, parentTip, false, err
 	}
-	remotes, err := r.repo.RemoteBranchesWithPrefix(ctx, r.stackReadRemote, prefix)
+	var remotes map[string]string
+	if r.stackReadFromPush {
+		remotes, err = r.repo.RemotePushBranchesWithPrefix(ctx, r.cfg.PushRemote, prefix)
+	} else {
+		remotes, err = r.repo.RemoteBranchesWithPrefix(ctx, r.cfg.PushRemote, prefix)
+	}
 	if err != nil {
 		return parent, parentTip, false, err
 	}
@@ -616,8 +620,14 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 		localTip, localErr := r.repo.Tip(ctx, "refs/heads/"+name)
 		remoteTip, remoteFound := remotes[name]
 		if localErr != nil && remoteFound {
-			if err := r.repo.FetchBranch(ctx, r.stackReadRemote, name); err != nil {
-				return parent, parentTip, false, err
+			var fetchErr error
+			if r.stackReadFromPush {
+				fetchErr = r.repo.FetchPushBranch(ctx, r.cfg.PushRemote, name)
+			} else {
+				fetchErr = r.repo.FetchBranch(ctx, r.cfg.PushRemote, name)
+			}
+			if fetchErr != nil {
+				return parent, parentTip, false, fetchErr
 			}
 			localTip, localErr = r.repo.Tip(ctx, "refs/heads/"+name)
 		}
@@ -749,7 +759,13 @@ func (r *Runner) stackNameTaken(ctx context.Context, name string) bool {
 	if _, err := r.repo.Tip(ctx, "refs/heads/"+name); err == nil {
 		return true
 	}
-	_, found, err := r.repo.RemoteBranchTip(ctx, r.stackReadRemote, name)
+	var found bool
+	var err error
+	if r.stackReadFromPush {
+		_, found, err = r.repo.RemotePushBranchTip(ctx, r.cfg.PushRemote, name)
+	} else {
+		_, found, err = r.repo.RemoteBranchTip(ctx, r.cfg.PushRemote, name)
+	}
 	return err != nil || found
 }
 

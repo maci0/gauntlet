@@ -999,6 +999,10 @@ func TestRedactEmails(t *testing.T) {
 	for _, tt := range []struct{ in, want string }{
 		{"sign as plain@example.test", "sign as [redacted]"},
 		{"got 'alice@myhost.(none)'", "got '[redacted]'"},
+		{"contact alice@myhost now", "contact [redacted] now"},
+		{"user@localhost", "[redacted]"},
+		{"Alice <alice@workstation>", "Alice <[redacted]>"},
+		{"sign as alice@myhost.", "sign as [redacted]."},
 		{"no mail here", "no mail here"},
 		{"", ""},
 	} {

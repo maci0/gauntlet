@@ -14,8 +14,8 @@ import (
 )
 
 // TestDrawIndexIsDeterministicAndBounded checks the primitive every keyed
-// choice rests on: the same seed and key always give the same index, and the
-// index never escapes [0, n).
+// choice rests on: same seed and key give the same index, in [0, n) for
+// n > 1 and 0 otherwise.
 func TestDrawIndexIsDeterministicAndBounded(t *testing.T) {
 	if got := drawIndex(42, "any", 0); got != 0 {
 		t.Fatalf("drawIndex(n=0) = %d, want 0", got)

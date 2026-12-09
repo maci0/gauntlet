@@ -14,9 +14,10 @@ import (
 	"time"
 )
 
-// A crash checkpoint has to count the review whose agent is running as
-// unfinished, and never a review whose result is recorded: the first would be
-// lost on resume, the second run twice.
+// Unfinished has to name the review whose agent is running and never one
+// whose result is recorded: the first would be lost on resume, the second
+// would run twice. The checkpoint path that consumes it is pinned in
+// the checkpoint tests.
 func TestUnfinishedCountsTheRunningReviewAndNotTheRecordedOnes(t *testing.T) {
 	repo := testRepo(t)
 	set, _ := promptSet(t, "a-review", "b-review", "c-review")

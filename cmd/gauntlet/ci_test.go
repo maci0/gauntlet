@@ -18,7 +18,11 @@ import (
 )
 
 var (
-	workflowUses = regexp.MustCompile(`^\s+- uses:\s+(\S+)`)
+	// An action step is spelled two ways: `- uses:` on its own line, or a
+	// bare `uses:` under a `- name:` step (the release job's attestation
+	// step). The bare spelling must not fall out of the pin check: a tag
+	// there would run unreviewed code with the job's id-token.
+	workflowUses = regexp.MustCompile(`^\s+(?:- )?uses:\s+(\S+)`)
 	pinnedAction = regexp.MustCompile(`^[A-Za-z0-9._/-]+@[0-9a-f]{40}$`)
 )
 
@@ -96,6 +100,60 @@ func TestWorkflowsPinSupplyChain(t *testing.T) {
 	}
 	if files == 0 {
 		t.Fatal("no workflow files under .github/workflows")
+	}
+}
+
+// An action step is spelled two ways: `- uses:` on its own line, or a bare
+// `uses:` under a `- name:` step. The pin check must read both, or the bare
+// spelling — the release job's attestation step, running with id-token —
+// sits outside the SHA pin and a tag there passes unnoticed.
+func TestWorkflowUsesReaderCoversEveryUsesLine(t *testing.T) {
+	readRef := func(line string) string {
+		m := workflowUses.FindStringSubmatch(line)
+		if m == nil {
+			return ""
+		}
+		return m[1]
+	}
+	for _, line := range []string{
+		"      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+		"        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2",
+	} {
+		ref := readRef(line)
+		if ref == "" {
+			t.Errorf("uses line not read: %q", line)
+		} else if !pinnedAction.MatchString(ref) {
+			t.Errorf("pinned uses line reads as unpinned %q: %q", ref, line)
+		}
+	}
+	for _, line := range []string{
+		"      - uses: actions/checkout@v4",
+		"        uses: actions/attest-build-provenance@v4",
+	} {
+		ref := readRef(line)
+		if ref == "" {
+			t.Errorf("unpinned uses line not read: %q", line)
+		} else if pinnedAction.MatchString(ref) {
+			t.Errorf("unpinned uses line reads as pinned %q: %q", ref, line)
+		}
+	}
+	dir := filepath.Join(moduleRoot(t), ".github", "workflows")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".yml") {
+			continue
+		}
+		for line := range strings.SplitSeq(readRepoFile(t, filepath.Join(dir, ent.Name())), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "uses:") || strings.HasPrefix(trimmed, "- uses:") {
+				if workflowUses.FindStringSubmatch(line) == nil {
+					t.Errorf("%s: uses line the pin check cannot read: %s", ent.Name(), trimmed)
+				}
+			}
+		}
 	}
 }
 

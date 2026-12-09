@@ -8,11 +8,12 @@ import (
 	"testing"
 )
 
-// A release binary is stamped with -ldflags and must keep exactly what the
-// tag put there. Everything else comes from what the toolchain embedded, so
-// `go install ...@v1.10.0` names its version (update checks compare against
-// it), a plain go build stays dev rather than inventing a number, and so does
-// a toolchain that recorded no build information at all.
+// A release binary is stamped with -ldflags and keeps exactly what the tag
+// put there. Everything else comes from what the toolchain embedded: a
+// module install (`go install ...@v1.10.0`) names its tag (minus the leading
+// v), a toolchain tag with a suffix (`v1.2.3+dirty`) passes through, and a
+// plain go build ((devel)), an empty Main.Version, or no build info at all
+// stays dev rather than inventing a number an update check could act on.
 func TestResolveStamped(t *testing.T) {
 	cases := []struct {
 		name    string

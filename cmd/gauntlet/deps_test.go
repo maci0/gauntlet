@@ -394,7 +394,7 @@ func designModules(design string) map[string]bool {
 }
 
 // The screenshot renderer and the scripts CI job must resolve the same rich.
-// `uv run scripts/shots/render.py` reads the PEP 723 header; the mypy step
+// `uv run scripts/shots/render.py` reads the PEP 723 header; the ty step
 // passes `--with rich==...`. A floating header would screenshot with a
 // different renderer than CI typechecks.
 func TestShotRendererRichPinMatchesCI(t *testing.T) {
@@ -417,7 +417,7 @@ func TestShotRendererRichPinMatchesCI(t *testing.T) {
 // The scripts job's interpreter is a toolchain pin like the tools it runs:
 // without an explicit python-version, uvx discovery falls to the runner
 // image's system Python or to a managed download resolved at run time, so a
-// runner rollout changes the interpreter mypy checks against 3.11 under with
+// runner rollout changes the interpreter ty checks against 3.11 under with
 // no code change. The declaration the tree already carries is
 // .python-version; the job must read the same number.
 func TestScriptsJobPinsTheDeclaredPython(t *testing.T) {
@@ -433,7 +433,7 @@ func TestScriptsJobPinsTheDeclaredPython(t *testing.T) {
 	}
 }
 
-// check-scripts must use the same ruff, mypy, rich, yamllint, shellcheck,
+// check-scripts must use the same ruff, ty, rich, yamllint, shellcheck,
 // and node pins as the scripts job. A Makefile that lints with whatever is
 // on PATH, or a CI bump that forgets the Makefile, is an after-push failure.
 func TestScriptsToolPinsMatchCI(t *testing.T) {
@@ -446,7 +446,7 @@ func TestScriptsToolPinsMatchCI(t *testing.T) {
 		name, makefile, ci string
 	}{
 		{"ruff", makefilePin(makefile, "RUFF_VERSION"), toolAtPin(ci, "ruff")},
-		{"mypy", makefilePin(makefile, "MYPY_VERSION"), toolAtPin(ci, "mypy")},
+		{"ty", makefilePin(makefile, "TY_VERSION"), toolAtPin(ci, "ty")},
 		{"rich", makefilePin(makefile, "RICH_VERSION"), richPin(ci)},
 		{"yamllint", makefilePin(makefile, "YAMLLINT_VERSION"), toolAtPin(ci, "yamllint")},
 		{"uv", makefilePin(makefile, "UV_VERSION"), uvSetupPin(ci)},
@@ -468,6 +468,9 @@ func TestScriptsToolPinsMatchCI(t *testing.T) {
 	}
 	if scriptVer := richPin(script); scriptVer != makefilePin(makefile, "RICH_VERSION") {
 		t.Errorf("rich pin mismatch: render.py has %s, Makefile has %s", scriptVer, makefilePin(makefile, "RICH_VERSION"))
+	}
+	if nodeFile := strings.TrimSpace(readRepoFile(t, filepath.Join(root, ".node-version"))); nodeFile != strings.TrimPrefix(makefilePin(makefile, "NODE_VERSION"), "v") {
+		t.Errorf(".node-version is %q; Makefile NODE_VERSION is %q; bump them together so nvm/fnm install the pinned node", nodeFile, makefilePin(makefile, "NODE_VERSION"))
 	}
 }
 
@@ -522,7 +525,7 @@ func TestScriptsJobChecksAreReproducedLocally(t *testing.T) {
 // lintOwner names the tool that has an opinion about a file extension, and so
 // the path a file of that extension must sit under to be analyzed at all.
 var lintOwner = map[string][]string{
-	".py":   {"ruff", "mypy"},
+	".py":   {"ruff", "ty"},
 	".sh":   {"shellcheck"},
 	".yml":  {"yamllint"},
 	".yaml": {"yamllint"},
@@ -540,7 +543,7 @@ func TestAnalysisScopesCoverEveryLintedFile(t *testing.T) {
 	root := moduleRoot(t)
 	scopes := analysisScopes(readRepoFile(t, filepath.Join(root, "Makefile")))
 
-	for _, tool := range []string{"ruff", "mypy", "shellcheck", "yamllint", "node"} {
+	for _, tool := range []string{"ruff", "ty", "shellcheck", "yamllint", "node"} {
 		if len(scopes[tool]) == 0 {
 			t.Errorf("check-scripts never points %s at a path, so nothing of the language it owns is analyzed", tool)
 		}
@@ -603,13 +606,13 @@ func analysisScopes(makefile string) map[string][]string {
 				tool = "shellcheck"
 			case strings.HasPrefix(f, "ruff@"):
 				tool = "ruff"
-			case strings.HasPrefix(f, "mypy@"):
-				tool = "mypy"
+			case strings.HasPrefix(f, "ty@"):
+				tool = "ty"
 			case strings.HasPrefix(f, "yamllint@"):
 				tool = "yamllint"
 			case f == "node":
 				tool = "node"
-			case tool == "", strings.HasPrefix(f, "-"):
+			case tool == "", f == "check", strings.HasPrefix(f, "-"):
 				continue
 			default:
 				// Ruff's subcommand is not a path, and node's `--check`
@@ -685,7 +688,7 @@ func analysisCommand(line string) (string, bool) {
 // reference the recipe is written with, so the two are compared as written
 // rather than as spelled by three different files.
 func unresolveMakeVars(cmd, makefile string) string {
-	for _, name := range []string{"RUFF_VERSION", "MYPY_VERSION", "RICH_VERSION", "YAMLLINT_VERSION"} {
+	for _, name := range []string{"RUFF_VERSION", "TY_VERSION", "RICH_VERSION", "YAMLLINT_VERSION"} {
 		if v := makefilePin(makefile, name); v != "" {
 			cmd = strings.ReplaceAll(cmd, v, "$("+name+")")
 		}
@@ -714,7 +717,7 @@ func checkScriptsCommands(makefile string) []string {
 
 // resolveMakeVars replaces $(NAME_VERSION) with the Makefile's assignment.
 func resolveMakeVars(cmd, makefile string) string {
-	for _, name := range []string{"RUFF_VERSION", "MYPY_VERSION", "RICH_VERSION", "YAMLLINT_VERSION"} {
+	for _, name := range []string{"RUFF_VERSION", "TY_VERSION", "RICH_VERSION", "YAMLLINT_VERSION"} {
 		if v := makefilePin(makefile, name); v != "" {
 			cmd = strings.ReplaceAll(cmd, "$("+name+")", v)
 		}

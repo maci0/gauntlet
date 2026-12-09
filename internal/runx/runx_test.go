@@ -129,6 +129,11 @@ func TestRedactSecrets(t *testing.T) {
 		// the flag, which the assignment rule above cannot see because there
 		// is no "=" to key off.
 		{"myagent --api-key A1b2C3d4E5f6G7h8 -p x", "myagent --api-key " + Redacted + " -p x"},
+		// --bearer-token and --bot-token match secretFlagRe, but neither
+		// name carries a trigram the other flag names carry, so the
+		// prefilter needs its own for each or the value never reaches it.
+		{"myagent --bearer-token A1b2C3d4E5f6G7h8 -p x", "myagent --bearer-token " + Redacted + " -p x"},
+		{"myagent --bot-token A1b2C3d4E5f6G7h8", "myagent --bot-token " + Redacted},
 		{"gh auth login --password hunter2secret", "gh auth login --password " + Redacted},
 		// The flag names that carry a credential are enumerated, and these are
 		// the ones that must not swallow a value which is none: a bare header
@@ -202,18 +207,18 @@ func TestCleanPATH(t *testing.T) {
 	}
 }
 
-func TestWriterUnlimitedAndBytes(t *testing.T) {
+func TestWriterUnlimited(t *testing.T) {
 	w := &Writer{Limit: 0}
 	n, err := w.Write([]byte("hello world"))
 	if err != nil || n != 11 {
 		t.Fatalf("Write = %d, %v", n, err)
 	}
-	if w.Hit || string(w.Bytes()) != "hello world" || w.String() != "hello world" {
-		t.Fatalf("unlimited write: hit=%v, bytes=%q", w.Hit, string(w.Bytes()))
+	if w.Hit || w.String() != "hello world" {
+		t.Fatalf("unlimited write: hit=%v, got=%q", w.Hit, w.String())
 	}
 	n, err = w.Write([]byte(" more"))
-	if err != nil || n != 5 || string(w.Bytes()) != "hello world more" {
-		t.Fatalf("second write: %d %v %q", n, err, string(w.Bytes()))
+	if err != nil || n != 5 || w.String() != "hello world more" {
+		t.Fatalf("second write: %d %v %q", n, err, w.String())
 	}
 }
 
@@ -277,11 +282,11 @@ func TestBound(t *testing.T) {
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
-	if !out.Hit || out.String() != "1234567890" || string(out.Bytes()) != "1234567890" {
-		t.Fatalf("out: hit=%v str=%q bytes=%q", out.Hit, out.String(), string(out.Bytes()))
+	if !out.Hit || out.String() != "1234567890" {
+		t.Fatalf("out: hit=%v got=%q", out.Hit, out.String())
 	}
-	if !errOut.Hit || errOut.String() != "abcdefghij" || string(errOut.Bytes()) != "abcdefghij" {
-		t.Fatalf("errOut: hit=%v str=%q bytes=%q", errOut.Hit, errOut.String(), string(errOut.Bytes()))
+	if !errOut.Hit || errOut.String() != "abcdefghij" {
+		t.Fatalf("errOut: hit=%v got=%q", errOut.Hit, errOut.String())
 	}
 }
 

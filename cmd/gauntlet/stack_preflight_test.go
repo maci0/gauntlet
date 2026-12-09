@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/term"
+
 	"github.com/maci0/gauntlet/internal/prompt"
 )
 
@@ -238,7 +240,7 @@ func TestIsTerminalRejectsDevNullAndPipes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer null.Close()
-	if isTerminal(null) {
+	if term.IsTerminal(int(null.Fd())) {
 		t.Fatal("/dev/null passed the terminal check")
 	}
 	r, w, err := os.Pipe()
@@ -247,7 +249,7 @@ func TestIsTerminalRejectsDevNullAndPipes(t *testing.T) {
 	}
 	defer r.Close()
 	defer w.Close()
-	if isTerminal(r) || isTerminal(w) {
+	if term.IsTerminal(int(r.Fd())) || term.IsTerminal(int(w.Fd())) {
 		t.Fatal("a pipe passed the terminal check")
 	}
 }

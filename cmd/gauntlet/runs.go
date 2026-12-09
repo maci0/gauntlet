@@ -367,6 +367,18 @@ func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
 			}
 			e.Dirs = dirs
 		}
+		// Agents is tool:model@effort: a model id can carry a home
+		// path or an address, and an index row written before the
+		// write-side pass, or rebuilt from a journal, carries it raw.
+		// The rendered copy is redacted here; the row on disk that
+		// writeSummary writes passes the same redaction first.
+		if e.Agents != nil {
+			agents := make([]string, len(e.Agents))
+			for j, a := range e.Agents {
+				agents[j] = redactJournalText(runx.RedactSecrets(a))
+			}
+			e.Agents = agents
+		}
 		out[i] = e
 	}
 	return out
@@ -469,12 +481,11 @@ func restoreRun(out io.Writer, pal report.Palette, runID string, asJSON bool) in
 }
 
 // runsColumn is one column of the listing. A number is right-aligned and a
-// name is not, and every column is as wide as its widest cell rather than a
-// width picked when the flag was written: a run id is a 16-character stamp, a
-// dash, and the pid in unpadded hex, so it is 18 characters on a machine that
-// has not reused pid 1 yet and grows with the pid from there, and a fixed width
-// that lined up the header on the first shoved every column after RUN sideways
-// on the second.
+// name is not, and every column is as wide as its widest cell, not a width
+// chosen when the flag was written: a run id is a 16-character stamp, a dash,
+// and the pid in unpadded hex, so it is 18 characters at the shortest (pid 1)
+// and grows with the pid from there, and a fixed width that lined up the
+// header on the first shoved every column after RUN sideways on a longer one.
 type runsColumn struct {
 	head  string
 	right bool
@@ -622,10 +633,9 @@ func startCell(t time.Time, loc *time.Location) string {
 }
 
 // showTime renders a journal timestamp as local wall clock and its offset.
-// UnmarshalText
-// is the inverse of encoding/json's time.Time marshal, so a Z stamp, an
-// offset, and a fractional second all round-trip; Parse(RFC3339Nano) is
-// close but not that inverse, and a stamp the encoder wrote must replay.
+// UnmarshalText is the inverse of encoding/json's time.Time marshal, so a Z
+// stamp, an offset, and a fractional second all round-trip; Parse(RFC3339Nano)
+// is close but not that inverse, and a stamp the encoder wrote must replay.
 func showTime(s string) string {
 	var t time.Time
 	if err := t.UnmarshalText([]byte(s)); err != nil || t.IsZero() {
@@ -662,9 +672,19 @@ func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
 		if dir, ok := ev["dir"].(string); ok {
 			ev["dir"] = normalize.RedactHome(dir)
 		}
-		for _, k := range []string{"text", "agent"} {
+		for _, k := range []string{"text", "agent", "url", "branch", "base"} {
 			if s, ok := ev[k].(string); ok {
 				ev[k] = redactJournalText(runx.RedactSecrets(s))
+			}
+		}
+		// A journal written before the write-side pass covered the run
+		// list, or by hand, carries it unredacted: redact it here too,
+		// or a replay pastes the home path or address back in.
+		if agents, ok := ev["agents"].([]any); ok {
+			for i, a := range agents {
+				if s, ok := a.(string); ok {
+					agents[i] = redactJournalText(runx.RedactSecrets(s))
+				}
 			}
 		}
 		if asJSON {
@@ -708,7 +728,13 @@ func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
 	if err != nil {
 		// An id that names nothing is a bad argument, like an unknown review
 		// name for --show-prompt: exit 2, kind not_found. A journal that
-		// exists but cannot be read is a general failure.
+		// exists but cannot be read is a general failure. An id outside the
+		// safe charset never named a run at all: usage, the kind resume and
+		// restore give the same value, so a script need not learn two spellings
+		// for one bad argument.
+		if !journal.ValidRunID(runID) {
+			return failExit("usage", fmt.Sprintf("invalid run id: %q", runID))
+		}
 		if errors.Is(err, journal.ErrNoJournal) {
 			// A pruned journal is not missing, and sending its reader to
 			// gauntlet runs shows the id only under the quarantine note, with

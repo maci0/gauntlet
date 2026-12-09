@@ -36,6 +36,7 @@ func (nopReader) Run(context.Context, func(int, int)) {}
 func (nopReader) Final() (int, int)                   { return 0, 0 }
 
 // openTranscript builds the reader that tails an agent's session log. A var
-// so tests can substitute a reader that outlives the agent, which is the
-// race usageWatch.halt's join is there to close.
+// so a test can substitute a reader that outlives the agent process; the
+// `halt` path in usageWatch then joins its goroutine instead of attributing
+// its late ticks to the next review on the same lane.
 var openTranscript = newTranscriptReader

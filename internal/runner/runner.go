@@ -135,7 +135,11 @@ type Config struct {
 	// prompts carry it: suggest, commit, and conflict prompts are unchanged.
 	Paths             []string
 	AppendInstruction string
-	Raw               bool
+	// Split divides a review across lanes: each scheduled pass of a named
+	// review becomes that many copies, each scoped to its own disjoint part of
+	// the tree (splitShards). Lane runs only; New refuses it otherwise.
+	Split map[string]int
+	Raw   bool
 	// Stream asks agents that support it for machine-readable output, which
 	// carries token usage and separates reasoning from visible text.
 	Stream           bool
@@ -172,6 +176,15 @@ type Config struct {
 	// OnProgress is called after every recorded result and every finished
 	// loop, from the goroutine that recorded it. It must not block: the
 	// caller reads Unfinished, Loops, and the stats from another goroutine.
+	//
+	// The journal record for the result precedes the call that retires
+	// the review from Unfinished: publishReviewEnd (or publishPullRequest
+	// for a stack layer) runs before the record at every site, so a
+	// consumer that waits for the journal to drain after this signal
+	// holds a checkpoint whose cited results are already journaled. The
+	// one call that records without a preceding publish is the lanes'
+	// hard-cancel sweep in runLanes, which publishes each interrupted
+	// result before its single progress call.
 	OnProgress func()
 
 	// Gate, when set, holds scheduling while paused (the web UI's
@@ -185,8 +198,8 @@ type Config struct {
 }
 
 // ErrDirtyTree is the one worktree precondition a caller can do something
-// about: the work is there, it simply is not committed. Callers that can ask
-// a person offer the commit step rather than stopping.
+// about: the work is there, it is not committed. Callers that can ask a
+// person offer the commit step rather than stopping.
 var ErrDirtyTree = errors.New("--jobs > 1 needs a clean working tree")
 
 // maxRetriesReruns bounds same-agent reruns however the Config was built
@@ -215,18 +228,22 @@ type Runner struct {
 	stackHead      string
 	stackHeadTip   string
 	stackPublished int
-	// stackReadRemote is where stack branches are read back from (ls-remote,
-	// fetch): the push URL when it differs from the fetch URL, else the
-	// remote name. Pushes keep using the remote name.
-	stackReadRemote string
+	// stackReadFromPush records whether ls-remote and fetch must read from the
+	// remote's push URL instead of its fetch URL (fork workflows).
+	stackReadFromPush bool
 	// holdStackCheckout is set when a stacked pass leaves a commit that was
 	// not pushed, or a pull request the head/base lookup cannot see. Later
 	// passes of the same run reuse that checkout instead of deleting it.
 	// Only the stack loop writes it, on the goroutine that owns the run.
 	holdStackCheckout bool
 
-	mu             sync.Mutex // guards sessionStarted, stackHead, stackPublished
-	seed           uint64     // effective seed: cfg.Seed, or clock-derived when zero
+	mu sync.Mutex // guards sessionStarted, stackHead, stackPublished
+	// splits caches each split pass's shards per loop, so every copy reads the
+	// same cut, and laneScope is the scope a lane's current copy runs under.
+	// Both guarded by mu.
+	splits         map[splitKey][][]string
+	laneScope      map[int][]string
+	seed           uint64 // effective seed: cfg.Seed, or clock-derived when zero
 	sessionStarted map[agent.Spec]bool
 	acpSessions    map[agent.Spec]string
 	// tools is where this machine's helper binaries resolved to, probed once
@@ -299,6 +316,9 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 	if cfg.Retries > maxRetriesReruns {
 		cfg.Retries = maxRetriesReruns
 	}
+	if len(cfg.Split) > 0 && (cfg.Jobs < 2 || cfg.StackedPRs) {
+		return nil, errors.New("--split needs --jobs 2 or more and no --stacked-prs: its copies run side by side in lanes")
+	}
 	if cfg.StackedPRs {
 		cfg.Jobs = 1
 		if cfg.PushRemote == "" {
@@ -338,8 +358,8 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 	// which is the right place for one tool's scratch.
 	if err := r.repo.ExcludeOwnArtifacts(ctx); err != nil {
 		// Nothing downstream depends on the exclusion, so the run continues.
-		// Saying so is what keeps a full disk from reading as a run that
-		// simply never created its scratch.
+		// Saying so keeps a full disk from reading as a run that never
+		// created its scratch.
 		r.log("Cannot record scratch paths in git exclude: %v", err)
 	}
 	if cfg.StackedPRs {
@@ -359,10 +379,7 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 			r.stackHeadTip = cfg.ResumeStackHeadTip
 			r.stackPublished = cfg.ResumeStackPublished
 		}
-		r.stackReadRemote = prep.ReadRemote
-		if r.stackReadRemote == "" {
-			r.stackReadRemote = r.cfg.PushRemote
-		}
+		r.stackReadFromPush = prep.ReadFromPushURL
 	} else if cfg.Jobs > 1 {
 		if err := r.prepareWorktreeMode(ctx); err != nil {
 			return nil, err
@@ -443,7 +460,6 @@ func (r *Runner) Run(ctx context.Context) {
 		r.loopCount++
 		loops := r.loopCount
 		r.loopMu.Unlock()
-		r.progress()
 
 		ev := Event{
 			Kind: EvLoopEnd, Dir: r.cfg.Dir, Loop: loops,
@@ -459,7 +475,11 @@ func (r *Runner) Run(ctx context.Context) {
 			ins, del := delta(before, after)
 			ev.Ins, ev.Del = new(ins), new(del)
 		}
+		// Published before progress: the checkpoint the progress report
+		// triggers cites this loop count, so its loop_end record must
+		// reach the journal first.
 		r.bus.Publish(ev)
+		r.progress()
 
 		if r.finish.Load() {
 			return // the graceful quit's last loop is done

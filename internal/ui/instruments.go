@@ -45,10 +45,10 @@ type dot struct {
 }
 
 // chart renders a series as a braille dot matrix. Every cell is a 2x4 dot
-// grid, and a lit cell always sets both of its columns, so the extra
-// resolution is vertical: a w by h chart draws w columns by h*4 dot rows.
-// Values fill upward from the baseline and hug the right edge like a scope
-// trace, so the newest value is the rightmost column.
+// grid, and every pattern it draws sets both columns (brailleSuffix), so
+// the extra resolution is vertical: a w by h chart draws w columns by h*4
+// dot rows. Values fill upward from the baseline and hug the right edge
+// like a scope trace, so the newest value is the rightmost column.
 //
 // An empty series still draws its grid: absence of signal is information.
 func chart(vals []float64, w, h int) string {
@@ -153,6 +153,10 @@ func meter(frac float64, w int, on lipgloss.TerminalColor) string {
 // statusGlyph is the review grid's cell: one column, one meaning.
 func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {
 	switch s {
+	case statusPending:
+		// Pending is real state, not chrome: the glyph reads at text
+		// contrast, matching its faint-but-legible name in the cell.
+		return "·", cFaint
 	case statusRunning:
 		return "▸", cCyan
 	case runner.StatusOK:
@@ -168,9 +172,12 @@ func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {
 	case runner.StatusInterrupted:
 		return "␘", cYellow
 	default:
-		// Pending is real state, not chrome: the glyph reads at text
-		// contrast, matching its faint-but-legible name in the cell.
-		return "·", cFaint
+		// An unrecognized status (a reload handoff from a newer binary) or an
+		// empty one is not pending: it counts in the tally's `other`, and a
+		// pending glyph here would read as not-yet-run. Yellow, like
+		// interrupted: this build cannot affirm the outcome, so the run
+		// failed on it.
+		return "?", cYellow
 	}
 }
 

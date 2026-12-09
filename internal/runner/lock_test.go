@@ -11,9 +11,9 @@ import (
 	"testing"
 )
 
-// The lock note names the run id, the review, and the agent CLI, and the
-// reviewed tree chooses where the file lands, so the lock is not readable by
-// every local account.
+// The lock note names the run id, the review, and the agent CLI (see
+// cmd/gauntlet's lock notes), and the reviewed tree chooses where the file
+// lands, so the lock is not readable by every local account.
 func TestLockFileIsNotWorldReadable(t *testing.T) {
 	dir := t.TempDir()
 	path := LockPath(dir)

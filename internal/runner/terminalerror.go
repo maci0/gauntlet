@@ -15,9 +15,9 @@ import "regexp"
 // spent or exhausted quota, a rejected key, a model the account cannot reach.
 //
 // The list is deliberately narrow, and each entry is a phrase no ordinary
-// sentence of a review uses. A review's own findings live in the report
-// sections, not in the one line the classifier reads, and the ambiguous words
-// those findings do use ("rate limit", "unauthorized", "quota", "api key")
+// sentence of a review uses. A review's findings usually sit below the
+// last line the classifier reads, and the ambiguous words those findings
+// do use ("rate limit", "unauthorized", "quota", "api key")
 // are left out for exactly that reason. The cost of a miss is one wasted
 // attempt; the cost of a false positive is a review that is not retried on the
 // agent that just failed it. Narrow errs the second way only when a phrase
@@ -45,12 +45,10 @@ var terminalAgentRe = regexp.MustCompile(`(?i)` +
 	`|\bunknown model\b` +
 	`|\binvalid model\b`)
 
-// terminalAgentFailure reports whether the agent's own last line says the
-// launch failed for a reason a retry cannot clear. The line is model-adjacent
-// output: it is the agent's statement of why it stopped, and the runner already
-// trusts it that far when it explains a failure to the operator. Reading it for
-// a retry decision is the same signal used once more, not a new dependency on
-// the text.
+// terminalAgentFailure reports whether note says the launch failed for a
+// reason a retry cannot clear. Callers pass it through lastNote: the
+// agent's last line, or a stream error's last line. The runner already
+// trusts that line that far when it explains a failure to the operator.
 //
 // Transient conditions are absent on purpose: a 429, an overloaded region, and
 // a dropped connection clear in seconds, which is what the backoff is for.

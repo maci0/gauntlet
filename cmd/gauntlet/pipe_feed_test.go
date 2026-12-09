@@ -31,7 +31,7 @@ func TestShowPromptJSONWriteFailureIsReportedOnce(t *testing.T) {
 	if code != exitFail {
 		t.Fatalf("exit %d, want %d", code, exitFail)
 	}
-	note := diagnostic.String()
+	note := diagnostic
 	if strings.Count(note, "cannot write the prompt: "+io.ErrClosedPipe.Error()) != 2 {
 		t.Fatalf("the write failure belongs once in prose and once in the envelope, got %q", note)
 	}

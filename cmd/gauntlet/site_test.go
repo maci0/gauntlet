@@ -164,8 +164,8 @@ func TestTheTerminalWordmarkIsTheMarkInk(t *testing.T) {
 // and the monospace the wordmark is drawn in (assets/logo-*.svg). Every
 // accent, every command, and every panel title is the CLI's own vocabulary,
 // so they are set in the CLI's own face. The check is that the page sets a
-// mono stack at all, and that it is the one the logo names: a page with one
-// system-ui declaration for the whole page is the interchangeable default.
+// mono stack at all, and that it is the one the logo names: a page whose body
+// stack leads with the browser default instead is the interchangeable default.
 func TestTheSiteCarriesTheMonospaceWordmark(t *testing.T) {
 	block := siteStyle(t)
 	if !strings.Contains(block, "--mono:") {
@@ -600,6 +600,22 @@ func TestSiteNamesEveryLinkAndHeading(t *testing.T) {
 	}
 	if n := strings.Count(html, "<h1"); n != 1 {
 		t.Errorf("the page has %d h1 elements, want exactly one", n)
+	}
+	// The slashes before each section head are decoration, and generated
+	// content joins the heading's accessible name (SC 4.1.2): drawn by a
+	// pseudo-element they were announced at the head of every heading.
+	// They sit in the text behind aria-hidden, so the name is the words
+	// alone, and no pseudo-element carries content into a name again.
+	if hit := regexp.MustCompile(`::before\s*\{[^}]*content:`).FindString(siteStyle(t)); hit != "" {
+		t.Errorf("a pseudo-element carries text into an accessible name: %q", hit)
+	}
+	if n := strings.Count(html, `<h2><span aria-hidden="true">// </span>`); n != 2 {
+		t.Errorf("%d section heads carry the hidden decorative mark, want both", n)
+	}
+	// WCAG 2.2 SC 2.5.8: the footer link's line box alone is under the
+	// 24px target floor, so the link itself carries the padding.
+	if !regexp.MustCompile(`footer a\s*\{[^}]*padding-block`).MatchString(siteStyle(t)) {
+		t.Error("the footer link is under the 24px target floor (SC 2.5.8)")
 	}
 	prev := 0
 	for _, m := range regexp.MustCompile(`<h([1-6])\b`).FindAllStringSubmatch(html, -1) {

@@ -51,7 +51,7 @@ var goldenFlagNames = []string{
 	"p", "paths", "port", "pr-base", "prompt-dir", "push", "push-remote",
 	"q", "quiet",
 	"r", "raw", "resolve-conflicts", "restore", "retries", "reviews", "runtime",
-	"s", "sandbox-write", "seed", "semcode", "show-prompt", "stacked-prs", "stream", "suggest",
+	"s", "sandbox-write", "seed", "semcode", "show-prompt", "split", "stacked-prs", "stream", "suggest",
 	"suggest-agent", "suggest-timeout",
 	"t", "target-dirs", "timeout", "token-budget", "tui",
 	"update-repo", "usage-cmd", "usage-limit",

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 func indexPath() string { return filepath.Join(Home(), "index.jsonl") }
@@ -312,12 +313,12 @@ func indexNamesRun(runID string) (bool, error) {
 	if runID == "" {
 		return false, nil
 	}
-	// openRead, not os.Open: the state root is beside the reviewed tree
+	// safefile.OpenRead, not os.Open: the state root is beside the reviewed tree
 	// whenever GAUNTLET_HOME is unusable and no HOME resolves, and a planted
 	// FIFO named index.jsonl otherwise blocks every run's Close on an open
 	// that waits for a writer who never comes, before the write side's
 	// O_NOFOLLOW open below is ever reached.
-	f, err := openRead(indexPath())
+	f, _, err := safefile.OpenRead(indexPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -357,7 +358,7 @@ func runIDNeedle(runID string) []byte {
 func rewriteIndexDropping(runID string, newLine []byte) error {
 	needle := runIDNeedle(runID)
 	return commitIndex(func(w io.Writer) error {
-		f, err := openRead(indexPath())
+		f, _, err := safefile.OpenRead(indexPath())
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -579,7 +580,7 @@ func Recent(n int) ([]Summary, error) {
 		return out, errors.Join(problems...)
 	}
 	// A hole behind a later Close cannot be appended: that would make it
-	// the newest index row, and recoverIndex would then reconstruct the
+	// the newest index row, and recoverIndexLocked would then reconstruct the
 	// already-Closed newer run and hide its Args. The listing fills those
 	// rows from the journal for this call; the index stays a suffix cache.
 	for _, j := range want {
@@ -602,7 +603,7 @@ func Recent(n int) ([]Summary, error) {
 }
 
 func readIndex(n int) ([]Summary, error) {
-	f, err := openRead(indexPath())
+	f, _, err := safefile.OpenRead(indexPath())
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -698,7 +699,8 @@ func newestN(all []namedJournal, n int) []namedJournal {
 
 // indexState pairs the newest journal on disk with the run the index's newest
 // row names. Either may be "": no journal under runs/, or no row the index can
-// answer with. Together they say which of the three recoveries applies, and
+// answer with. Together they say which recovery applies (rebuild, tail
+// append, or nothing), and
 // both callers read the pair under the same conditions, so a change to what
 // "stale" means cannot reach one path and miss the other.
 func indexState() (journalID, indexedID string, err error) {
@@ -791,7 +793,7 @@ func recoverIndexTail(anchorID string) error {
 	// exactly the prefix the sorted walk visited before stopping at it (a
 	// key compares equal only for the anchor's own id), so filtering first
 	// and sorting only what is newer visits the same journals in the same
-	// order. A walk error discards the batch, as walkJournals did: appending
+	// order. A walk error discards the batch: appending
 	// a reconstruction from a partially read tree could duplicate rows the
 	// unread part already holds.
 	out, err := walkShards(runsDir(), journalsInDir)
@@ -815,7 +817,7 @@ func recoverIndexTail(anchorID string) error {
 		missing = sortNewestFirst(newer)
 	} else if len(out) > 0 {
 		// The indexed run's journal is gone, so there is no anchor to cut
-		// at: only the true newest is reconstructed, as before.
+		// at: only the true newest is reconstructed.
 		missing = sortNewestFirst(out)[:1]
 	}
 	indexed, err := indexLookup(missing, nil)
@@ -979,8 +981,8 @@ func journalPreference(id, path string) int {
 
 // journalsInDir returns one shard's journals, in the order the directory
 // listed them. It does not sort: its callers order the whole tree by run id
-// straight after, and runIDOrder is expensive enough to be worth not spending
-// twice on the same pair. Only a name ValidRunID accepts counts: an
+// straight after, and runIDOrder (via keyOf) is expensive enough to be
+// worth not spending twice on the same pair. Only a name ValidRunID accepts counts: an
 // unvalidated stem in pruned/ would take a keep slot trimQuarantine unlinks
 // by, and push a real quarantined run out. A read error is the caller's to report: a
 // shard that cannot be listed is a finding, and a walk that swallowed it would
@@ -1399,18 +1401,18 @@ func lines(p *int) int {
 // again.
 func summarizeFile(runID, path string) (Summary, error) {
 	s := Summary{RunID: runID, Path: path}
-	// openRead, not os.Open: the listing that produced path filters on the
+	// safefile.OpenRead, not os.Open: the listing that produced path filters on the
 	// suffix and the run id only, so a FIFO planted at a run id's name opens
 	// for reading and blocks until a writer appears, which for a planted node
 	// is never, and the suggester and the run listing wait on it. A symlink
 	// is refused for the same reason the write side refuses one.
-	f, err := openRead(path)
+	f, _, err := safefile.OpenRead(path)
 	if err != nil {
 		return Summary{}, err
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64<<10), 8<<20)
+	sc.Buffer(make([]byte, 0, 64<<10), journalLineMax)
 	seenDir := map[string]bool{}
 	counted := map[layerKey]bool{}
 	// ended maps a key to the process and instant of the ending that claimed

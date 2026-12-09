@@ -29,9 +29,10 @@ type FileNote struct {
 // describes nothing, and is dropped rather than guessed at.
 var fileNoteRe = regexp.MustCompile(`(?im)^[ \t]*PATH:[ \t]*(.+?)[ \t]*$`)
 
-// fileNoteMax bounds one note and filePathMax one path. Both are untrusted
-// agent output headed for a PR body, which bounds them again for display;
-// these caps only keep a hostile line from bloating what the run carries.
+// fileNoteMax bounds one note and filePathMax one path, in code points
+// after cleanReportedLine. Both are untrusted agent output headed for a PR
+// body, which bounds them again for display; these caps keep a hostile line
+// from bloating what the run carries. fileNotesMax caps the count.
 const (
 	fileNoteMax  = 300
 	filePathMax  = 500
@@ -161,20 +162,22 @@ func matchWord(s, word string) (string, string, bool) {
 }
 
 // cleanReportedLine sanitizes one line of agent output headed for a file
-// people read. Credentials go first, then formatting and separators, then the
-// trim: a rejected key is reported by printing it, so an agent the reviewed
+// people read. Credentials go first, then hidden runes, then the trim. A
+// rejected key is reported by printing it, so an agent the reviewed
 // repository steered can print a token it read out of the operator's
-// environment, and these lines are the ones that outlive the run, as the commit
-// message and as the PR title and body. The note the same tail carries is
-// already redacted (runx.FirstLine); these two were parsed one line away from
-// it and missed. Then the trim: dropping a hidden character can expose
-// whitespace that was hiding behind it, and the result is a line of text, not a
-// line of text with a ragged end. A subject becomes a commit message, where a
-// newline would forge a body or an author trailer and a bidi override would
-// reverse the log line; a file note lands in a PR body with the same exposure.
-// The cut is by code points and lands on a grapheme boundary: a commit subject
-// survives verbatim, and a byte count would land inside the UTF-8 encoding of
-// anything past ASCII.
+// environment. These lines outlive the run as the commit message and as the
+// PR title and body. RedactSecrets covers flag-shaped credentials and URL
+// userinfo; it does not cover a bare token with no flag or URL shape, so a
+// note that prints one bare keeps it. The last-note text the same tail
+// carries reaches logs only after runx.FirstLine (which also cuts at the
+// first newline); these lines are the ones persisted, so they need the same
+// redaction here. Dropping a hidden character can expose whitespace that
+// was hiding behind it, so the trim follows the map. A subject becomes a
+// commit message, where a newline would forge a body or an author trailer
+// and a bidi override would reverse the log line; a file note lands in a PR
+// body with the same exposure. The cut is by code points and lands on a
+// grapheme boundary (normalize.Clip), so a byte count cannot land inside
+// the UTF-8 encoding of anything past ASCII.
 func cleanReportedLine(s string, maxRunes int) string {
 	s = runx.RedactSecrets(s)
 	s = strings.Map(func(r rune) rune {

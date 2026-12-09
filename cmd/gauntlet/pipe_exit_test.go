@@ -40,7 +40,7 @@ func TestRunsJSONEnvelopeNamesTheWriteFailureNotTheShortfall(t *testing.T) {
 	if code != exitFail {
 		t.Fatalf("exit %d, want %d", code, exitFail)
 	}
-	note := diagnostic.String()
+	note := diagnostic
 	if !strings.Contains(note, "run listing is incomplete") ||
 		!strings.Contains(note, "cannot write the run listing: "+io.ErrClosedPipe.Error()) {
 		t.Fatalf("both prose failures belong on stderr, got %q", note)
@@ -49,7 +49,7 @@ func TestRunsJSONEnvelopeNamesTheWriteFailureNotTheShortfall(t *testing.T) {
 		writeExitEnvelope(code)
 		return code
 	})
-	note += extra.String()
+	note += extra
 	last := note[strings.LastIndex(strings.TrimSpace(note), "\n")+1:]
 	var env struct {
 		Error struct {

@@ -5,6 +5,8 @@
 // change is called; the body has to say enough that someone who did not run
 // it can tell what they are looking at before they open the diff: which area
 // was examined, which files moved, and where the branch sits in the chain.
+// The overview paragraph (when the caller supplied notes) also rides in
+// Summary; see the Overview field.
 
 package runner
 

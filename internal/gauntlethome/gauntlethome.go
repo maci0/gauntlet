@@ -307,8 +307,8 @@ const StaleTempAge = 24 * time.Hour
 
 // WriteFileAtomic writes data to path atomically: see WriteStreamAtomic,
 // which also syncs dir so the rename itself survives a power cut. Callers
-// whose write is itself a durability claim — a checkpoint, a reload
-// handoff — already sync the directory after this returns; WriteStreamAtomic
+// whose write is itself a durability claim, a checkpoint or a reload
+// handoff, already sync the directory after this returns; WriteStreamAtomic
 // does it too, so a caller that trusts "atomic" is not silently trusting a
 // rename the next boot may not remember.
 func WriteFileAtomic(dir, prefix, path string, data []byte) error {
@@ -426,6 +426,9 @@ func Source() string {
 	root, ok := Dir()
 	switch {
 	case !ok:
+		if strings.TrimSpace(os.Getenv("GAUNTLET_HOME")) != "" {
+			return "no usable root: GAUNTLET_HOME names nothing usable, so beside the working directory"
+		}
 		return "no usable HOME: GAUNTLET_HOME unset and HOME missing, so beside the working directory"
 	case strings.TrimSpace(os.Getenv("GAUNTLET_HOME")) != "":
 		return "from GAUNTLET_HOME"

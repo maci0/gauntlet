@@ -11,9 +11,9 @@ import (
 	"testing"
 )
 
-// CHANGELOG.md states the consumer contract: the event stream under
-// ~/.gauntlet/runs is API, because docs/RUNS.md tells operators to read it
-// with jq or their own tools. Every other surface the contract names has a
+// CHANGELOG.md states the consumer contract: the run journal's event
+// stream is API, because docs/RUNS.md tells operators to read it with jq
+// or their own tools. Every other surface the contract names has a
 // snapshot (flags, commands, exit codes, environment variables in
 // cmd/gauntlet; review and set names in internal/prompt). The `ev` values had
 // none, so renaming or dropping one would break a consumer's jq query with

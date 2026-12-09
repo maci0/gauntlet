@@ -10,14 +10,12 @@ import (
 	"time"
 )
 
-// A restore is verified by listing the extracted tree, and the listing rebuilds
-// the derived index. A tree restored under a path whose ancestor is a link --
-// /var on macOS, the system temporary directory, a home directory that is
-// itself a link -- still holds every journal, so the rebuild has to be allowed
-// there: refusing it made the listing exit nonzero with a disagreement it could
-// not repair, which reads as an archive that lost runs when the archive is
-// whole. The directories the journals live in are not created here, which is
-// what a restore gives: they came out of the archive.
+// A restored tree verified by listing rebuilds its derived index
+// (rebuildIndex via Recent; see homeForWrite in index.go). A tree under a
+// linked ancestor (/var on macOS, a home directory that is itself a link)
+// still holds every journal, so the rebuild is allowed there; refusing it
+// made the listing report a disagreement it could not repair. The journal
+// directories here are planted by this test, as a restore extracts them.
 func TestRestoredTreeBehindALinkedAncestorRebuildsItsIndex(t *testing.T) {
 	real := t.TempDir()
 	link := filepath.Join(t.TempDir(), "link")
@@ -39,10 +37,9 @@ func TestRestoredTreeBehindALinkedAncestorRebuildsItsIndex(t *testing.T) {
 	}
 	t.Setenv("GAUNTLET_HOME", state)
 
-	// A journal directory is still refused there: the link above the root is
-	// allowed for the derived index alone, and runs/ stays uncreatable, so a
-	// run on such a machine keeps failing loudly in doctor rather than
-	// recording through a path nobody chose.
+	// Open is still refused there: homeForWrite allows the linked ancestor
+	// for the derived index alone, while journal creation goes through
+	// MkdirAllPrivateDurable, which rejects the linked chain.
 	if _, err := Open(runIDFor(base.Add(time.Hour), 0x1f5), base.Add(time.Hour)); err == nil {
 		t.Fatal("a journal directory was created under a linked ancestor")
 	}

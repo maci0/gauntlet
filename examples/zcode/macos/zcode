@@ -9,9 +9,9 @@ APP=/Applications/ZCode.app
 RES="$APP/Contents/Resources"
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 
-# The TUI is not shipped in this packaging: doctor --json calls it
-# "node-bundle", and the TUI package is embedded only in the single-executable
-# build. Fail with the reason instead of a module-resolution stack trace.
+# The TUI is not shipped in this packaging: the TUI package is embedded only
+# in the single-executable build. Fail with the reason instead of a
+# module-resolution stack trace.
 case "${1-}" in
   ""|tui)
     if [ -z "${ZCODE_LAUNCHER_ALLOW_TUI:-}" ]; then

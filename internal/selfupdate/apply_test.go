@@ -164,9 +164,10 @@ func TestApplyReplacesTargetOnMatch(t *testing.T) {
 	}
 }
 
-// The rename that installs a release is the one step an update cannot undo, so
-// the binary it replaces is kept beside it: a release that installs and then
-// misbehaves is rolled back by renaming that copy back over the new one.
+// The rename that installs a release is the one step an update cannot undo,
+// so the binary it replaces is kept beside it, with its SHA-256: a rollback
+// verifies the copy against that digest, then renames it back over the new
+// one.
 func TestApplyKeepsTheReplacedBinaryForRollback(t *testing.T) {
 	payload := []byte("#!/bin/sh\necho new\n")
 	h := sha256.Sum256(payload)
@@ -197,8 +198,8 @@ func TestApplyKeepsTheReplacedBinaryForRollback(t *testing.T) {
 	if fi.Mode().Perm()&0o111 == 0 {
 		t.Fatalf("the kept binary is not executable: %v", fi.Mode())
 	}
-	// The documented rollback is a rename, so it has to work: putting the
-	// copy back restores the old binary byte for byte.
+	// The documented rollback renames the copy back, so putting it back
+	// must restore the old binary byte for byte.
 	if err := os.Rename(prev, target); err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +343,7 @@ func TestSweepStaleTempsRemovesOnlyAbandonedDownloads(t *testing.T) {
 	other := write("gauntlet")
 	// The age is expressed in StaleTempAge and the sweep reads a clock handed
 	// to it, so the verdict cannot move when the constant moves or when the
-	// walk to the temp dir takes longer than the margin a fixed 48h left.
+	// walk to the temp dir takes longer than the margin over that age leaves.
 	clock := time.Now()
 	past := clock.Add(-2 * gauntlethome.StaleTempAge)
 	if err := os.Chtimes(old, past, past); err != nil {
@@ -358,5 +359,39 @@ func TestSweepStaleTempsRemovesOnlyAbandonedDownloads(t *testing.T) {
 	}
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Errorf("the abandoned download should be gone (stat err=%v)", err)
+	}
+}
+
+// Rollback installs <binary>.previous by name, so the copy keepPrevious
+// leaves must carry the digest of the bytes it copied: a copy changed
+// after the update (or planted before one) then fails the verification
+// VerifyPrevious makes before the documented mv, instead of installing
+// whatever a writer of the install directory put there.
+func TestPreviousDigestDetectsTampering(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "gauntlet")
+	if err := os.WriteFile(target, []byte("old binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := keepPrevious(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPrevious(target); err != nil {
+		t.Fatalf("fresh rollback copy refused: %v", err)
+	}
+	prev := target + PreviousSuffix
+	if err := os.WriteFile(prev, []byte("planted binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPrevious(target); err == nil {
+		t.Fatal("tampered rollback copy verified")
+	}
+	// A copy with no recorded digest (planted before any update, or left
+	// by an older build) is unverifiable and refused the same way.
+	if err := os.Remove(target + PreviousDigestSuffix); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPrevious(target); err == nil {
+		t.Fatal("rollback copy without a recorded digest verified")
 	}
 }

@@ -150,7 +150,7 @@ func moduleDirs(root string, paths []string) (map[string]string, error) {
 	// than handed to exec.Command as a bare name. exec.Command looks a bare
 	// name up in the ambient PATH of this process, so a release built by a
 	// program launchd or systemd started, which is handed none, failed to
-	// find go there even though AbsPATHEnv below would have given the child
+	// find go there even though OverlayEnv below would have given the child
 	// the fallback list that does hold it. The error names the missing
 	// toolchain instead of a bare exec.ErrNotFound.
 	goBin := runx.LookPath("go")

@@ -91,7 +91,7 @@ func handoffKey(dir string) string {
 }
 
 // Dir returns what the interrupted process recorded for dir, or the zero
-// handoff when it recorded nothing.
+// dirHandoff when it recorded nothing.
 func (h handoff) Dir(dir string) dirHandoff { return h.Dirs[handoffKey(dir)] }
 
 // dirHandoff is one directory's progress at the moment of the swap.

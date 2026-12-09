@@ -74,10 +74,10 @@ const countReadBytes = 1 << 20
 // than this still leaves a line count, which is the same tradeoff.
 const binarySniffBytes = 64 << 10
 
-// lineBufs recycles read buffers across the untracked-file walk. Sample runs
-// every few hundred milliseconds and touches every untracked file each time,
-// so a fresh 1 MiB per file would hand the GC tens of megabytes of garbage
-// per sample while reviews accumulate new files.
+// lineBufs recycles read buffers across the untracked-file walk. Sample is
+// debounced by minSampleInterval, but each uncached sample still touches
+// every untracked file, so a fresh 1 MiB per file would hand the GC tens of
+// megabytes of garbage per sample while reviews accumulate new files.
 var lineBufs = sync.Pool{
 	New: func() any {
 		buf := make([]byte, countReadBytes)

@@ -529,8 +529,9 @@ const (
 
 // motionOff reports whether the run asked for a still screen. Terminals have
 // no prefers-reduced-motion, so the accommodation is GAUNTLET_NO_ANIMATION,
-// NO_MOTION, or REDUCED_MOTION: anything but empty, "0", "false", "no", or "off"
-// freezes the dashboard's one animated glyph, whose cycling otherwise starts
+// NO_MOTION, or REDUCED_MOTION: anything but empty, "0", "false", "no", or
+// "off" (case and surrounding space ignored, per envx.On below) freezes the
+// dashboard's one animated glyph, whose cycling otherwise starts
 // on its own and outlives three seconds of reasoning (WCAG 2.2.2: such motion
 // must be stoppable). The m key in ui.go toggles a session override on top, so
 // a keyboard user who meets the moving screen can stop it from the screen
@@ -723,7 +724,17 @@ func (m *model) renderGrid(w, h int) string {
 		if r.runs > 0 {
 			count = fmt.Sprintf(" ×%d", r.runs)
 		}
-		short := trim(reviewShort(name), cellW-3-len([]rune(count)))
+		// reviewCellWidth already measured this name into cellWidths:
+		// when that width fits the budget, trim would only re-measure
+		// and return the name whole. The budget can still be short of
+		// it once the finish count widens: reviewCellWidth folded
+		// only the longest count into cellW, so each cell gives up
+		// the difference between its own count and that one.
+		shortName := reviewShort(name)
+		short := shortName
+		if wCells, ok := m.cellWidths[name]; !ok || wCells > cellW-3-len([]rune(count)) {
+			short = trim(shortName, cellW-3-len([]rune(count)))
+		}
 		cell := styled(col, glyph) + " "
 		switch r.status {
 		case statusRunning:
@@ -831,6 +842,12 @@ func (m *model) renderFeed(w, h int) string {
 	feed := m.visibleFeed()
 	if len(feed) == 0 {
 		if len(m.feed) > 0 {
+			// A run that has ended will print nothing more, so "yet" would
+			// promise arrivals next to a DONE header; widening still works
+			// on the history that is retained.
+			if m.done {
+				return styleFaint.Render("nothing matches this filter (f to widen it)")
+			}
 			return styleFaint.Render("nothing matches this filter yet (f to widen it)")
 		}
 		// Once the run is over nothing can arrive, so a feed still calling
@@ -1245,7 +1262,7 @@ func (m *model) helpLines() []string {
 		motionHelpLine(),
 		styleDim.Render("  Feed mark: "+feedMarkError+" an error the agent reported. Every other line kind names itself in its own text."),
 		"",
-		styleDim.Render("  Review glyphs: · pending  ▸ running  ✓ ok  ✗ fail  ⧖ timeout  ⑂ merge conflict  – skipped  ␘ interrupted"),
+		styleDim.Render("  Review glyphs: · pending  ▸ running  ✓ ok  ✗ fail  ⧖ timeout  ⑂ merge conflict  – skipped  ␘ interrupted  ? other"),
 	)
 	// The grid is the run's roster, and a cell is one column wide: a review
 	// whose name is longer than that is drawn with a cut, and the feed trims
@@ -1418,9 +1435,16 @@ func helpMotionSeg() string {
 // to lay out as segments. It names every key the segments list, so a reader
 // on a phone-width terminal is left with fewer of them and not with keys that
 // work and are unmentioned: the segments exist to drop whole names, and on a
-// row too narrow for one of them there is nothing left to drop.
-func helpLegendKeyRow() string {
-	return "q/esc close  j/k scroll  pgup/pgdn  space/b  home/end  g/G  " + helpMotionSeg()
+// row too narrow for one of them there is nothing left to drop. motion
+// names whether the screen behind the overlay has the still key: the
+// launcher's overlay shares this page and its m press does nothing there,
+// so its row leaves the segment out rather than advertising a dead key.
+func helpLegendKeyRow(motion bool) string {
+	row := "q/esc close  j/k scroll  pgup/pgdn  space/b  home/end  g/G"
+	if motion {
+		row += "  " + helpMotionSeg()
+	}
+	return row
 }
 
 // helpLegend is the overlay's own key row, as whole segments a narrow pane
@@ -1442,8 +1466,18 @@ func helpLegendKeyRow() string {
 // it first: a key the reader has to press outranks knowing which page they
 // are on.
 func helpLegend(w int, pos string) string {
+	return helpLegendMotion(w, pos, true)
+}
+
+// helpLegendMotion is helpLegend for an overlay whose screen may not carry
+// the motion key. The dashboard's does, and names it; the launcher's has no
+// moving glyph and its m press changes nothing, so naming m there advertises
+// a key that reads as broken (WCAG 3.3.2).
+func helpLegendMotion(w int, pos string, motion bool) string {
 	segs := append([]string{}, helpLegendKeys[:len(helpLegendKeys)-1]...)
-	segs = append(segs, helpMotionSeg())
+	if motion {
+		segs = append(segs, helpMotionSeg())
+	}
 	if pos != "" {
 		segs = append(segs, styleFaint.Render(pos))
 	}
@@ -1453,7 +1487,7 @@ func helpLegend(w int, pos string) string {
 		// them and left the reader with nothing but the fit marker. The keys
 		// still work, so they are laid out as one row: a clipped list of them
 		// beats none.
-		row = helpLegendKeyRow()
+		row = helpLegendKeyRow(motion)
 	}
 	return styleDim.Render(clipEllipsis(row, w))
 }
@@ -1479,6 +1513,12 @@ func helpPosition(start, rows, viewport int) string {
 // page one always knows how to reach the rest (WCAG 2.1.1: help content the
 // pane cuts must stay reachable by keyboard).
 func renderHelpPage(lines []string, scroll, w, h int) string {
+	return renderHelpPageMotion(lines, scroll, w, h, true)
+}
+
+// renderHelpPageMotion is renderHelpPage for an overlay whose screen may not
+// carry the motion key, so its legend promises only the keys it binds.
+func renderHelpPageMotion(lines []string, scroll, w, h int, motion bool) string {
 	if w <= 0 || h <= 0 {
 		return ""
 	}
@@ -1489,7 +1529,7 @@ func renderHelpPage(lines []string, scroll, w, h int) string {
 	for len(out) < viewport {
 		out = append(out, "")
 	}
-	out = append(out, helpLegend(w, helpPosition(start, len(rows), viewport)))
+	out = append(out, helpLegendMotion(w, helpPosition(start, len(rows), viewport), motion))
 	return clipBlock(out, w, h)
 }
 
@@ -1581,8 +1621,9 @@ func (m *model) conflictTotal() int {
 // conflictNames is the newest branches, one per review, as a person would
 // read them: which review left work behind and which branch carries it. The
 // feed title counts the branches and the help overlay lists them all; a
-// reader in a small terminal gets the first one of each, which is the pair
-// they need to go and merge one.
+// reader in a small terminal gets the newest conflictSummaryMax entries
+// (conflicts is appended newest-last), which is the pair they need to go
+// and merge one.
 func (m *model) conflictNames() string {
 	shown := m.conflicts
 	if len(shown) > conflictSummaryMax {

@@ -88,7 +88,12 @@ var (
 	// meaning. These match the shapes that can only be a diff.
 	diffStartRe = regexp.MustCompile(`^(diff --git |index [0-9a-f]{4,}|--- (a/|/dev/null)|\+\+\+ (b/|/dev/null)|@@ .* @@|=== modified file)`)
 
-	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.\(none\)`)
+	// A host with no dot is still an address when git prints one:
+	// alice@myhost.(none) is the auto-detect error, and user@localhost
+	// names the account on the machine. Require the host part to start
+	// and end alphanumeric, so a sentence-ending dot or a trailing
+	// separator is not taken for part of the address.
+	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?:\.\(none\))?`)
 )
 
 // RedactEmails replaces email addresses in s with [redacted].
@@ -248,20 +253,10 @@ func clean(raw string) (string, bool) {
 	}
 	// Spinner, box-drawing, and punctuation-only lines have no ASCII letter.
 	// Typical agent output does, so the three regexes are skipped for it.
-	if !hasASCIILetter(s) && (punctOnlyRe.MatchString(s) || spinnerRe.MatchString(s) || boxRe.MatchString(s)) {
+	if !strings.ContainsFunc(s, func(r rune) bool { return r < 0x80 && (r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') }) && (punctOnlyRe.MatchString(s) || spinnerRe.MatchString(s) || boxRe.MatchString(s)) {
 		return "", false
 	}
 	return s, true
-}
-
-func hasASCIILetter(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
-			return true
-		}
-	}
-	return false
 }
 
 // stripControl removes C0/C1 controls and Unicode formatting characters

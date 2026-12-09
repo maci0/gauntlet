@@ -111,17 +111,17 @@ func TestSchemaReportsAWriteFailure(t *testing.T) {
 			code, diagnostic := captureStderrFor(t, func() int {
 				return run(argv)
 			})
-			if code != exitFail || !strings.Contains(diagnostic.String(), "cannot write the schema:") {
-				t.Fatalf("exit %d, stderr %q", code, diagnostic.String())
+			if code != exitFail || !strings.Contains(diagnostic, "cannot write the schema:") {
+				t.Fatalf("exit %d, stderr %q", code, diagnostic)
 			}
 			if argv[len(argv)-1] == "json" {
-				env := errorEnvelope(t, diagnostic.String())
+				env := errorEnvelope(t, diagnostic)
 				msg, _ := env["message"].(string)
 				if env["kind"] != "failed" || !strings.Contains(msg, "cannot write the schema") {
 					t.Fatalf("envelope = %#v", env)
 				}
 			} else {
-				noEnvelope(t, diagnostic.String())
+				noEnvelope(t, diagnostic)
 			}
 		})
 	}
@@ -362,6 +362,11 @@ func TestRestoreRejectsAPageOrAProjection(t *testing.T) {
 		t.Fatalf("--offset --restore: exit %d\n%s", code, errOut)
 	}
 	errorEnvelope(t, errOut)
+	code, _, errOut = runBoth(t, []string{"runs", "--json", "--limit", "3", "--restore", "20260102T150405Z-1"})
+	if code != exitUsage || !strings.Contains(errOut, "--limit does not apply with --restore") {
+		t.Fatalf("--limit --restore: exit %d\n%s", code, errOut)
+	}
+	errorEnvelope(t, errOut)
 	// An empty --restore names no run: it must refuse rather than fall through
 	// to the listing, which is the opposite of what was asked for.
 	code, _, errOut = runBoth(t, []string{"runs", "--json", "--restore="})
@@ -412,6 +417,7 @@ func TestMissingAndAlreadyListedRunsCarryReservedKinds(t *testing.T) {
 		{[]string{"runs", "--json", "--restore", absent}, "not_found"},
 		{[]string{"runs", "--json", "--restore", listed}, "conflict"},
 		{[]string{"runs", "--json", "--restore", "not a run id"}, "usage"},
+		{[]string{"show", "../evil", "--json"}, "usage"},
 	} {
 		code, _, errOut := runBoth(t, tc.argv)
 		if code != exitUsage {

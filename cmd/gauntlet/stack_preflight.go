@@ -18,7 +18,8 @@ import (
 // stackPreflight runs one directory's stacked-mode checks before any agent
 // (the suggestion agent included) can start: the dirty-checkout consent, the
 // remote and gh validation, the pinned base fetch, and the snapshot worktree
-// that prompt discovery and the suggest step read instead of the checkout.
+// that prompt discovery reads instead of the checkout. The suggest step also
+// reads the snapshot, through dirRun.scanDir.
 func stackPreflight(ctx context.Context, d *dirRun, opts *options, carried dirHandoff,
 	resumed bool, runID string, ownArtifacts map[string]bool,
 	in *bufio.Reader, interactive bool, out io.Writer) error {
@@ -65,8 +66,9 @@ func stackPreflight(ctx context.Context, d *dirRun, opts *options, carried dirHa
 }
 
 // cleanupSnapshots removes the base snapshot checkouts a stacked run read its
-// prompts from. They outlive the runners on purpose: prompt bodies are read
-// from them for as long as reviews launch.
+// prompts and suggestion signals from. Callers defer it until the run ends;
+// the snapshot is read only by prompt discovery and the suggest step, which
+// run before the reviewers.
 func cleanupSnapshots(runs []*dirRun) {
 	for _, d := range runs {
 		if d.snapshot == nil {

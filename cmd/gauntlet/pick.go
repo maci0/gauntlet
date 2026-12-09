@@ -63,12 +63,14 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 
 	branch, targets, dirty, err := treeState(ctx, dir)
 	if err != nil {
-		// A git failure and a detached HEAD both leave the launcher with no
-		// branch to name, and the screen renders the first as "this checkout".
+		// A git failure leaves the launcher with no branch to name, and the
+		// screen renders an empty branch as "this checkout".
 		// An operator composing a run would read that as a tree with nothing to
 		// merge into and nothing uncommitted, when the truth is that git never
 		// answered. Saying so costs one line and keeps the composed run from
-		// being chosen against a repository state nobody could read.
+		// being chosen against a repository state nobody could read. A detached
+		// HEAD is not an error here: CurrentBranch reports ("", nil) for it,
+		// so it reaches the picker branchless instead of failing it.
 		return failExit("failed", fmt.Sprintf("cannot read the repository state of %s: %v", dir, err))
 	}
 	argv, ok, err := ui.Pick(ui.PickConfig{
@@ -152,7 +154,8 @@ func pickGroups(set prompt.Set) []ui.PickGroup {
 // nothing to merge into and nothing uncommitted. A directory git does not
 // manage is still not a failure — there is no branch to offer — so
 // ErrNotRepository keeps the preflight's answers empty instead of refusing
-// the launcher over a tree that never had git state to read.
+// the launcher over a tree that never had git state to read. A detached
+// HEAD likewise reaches the caller as ("", nil): branchless, not an error.
 func treeState(ctx context.Context, dir string) (branch string, targets []string, dirty bool, err error) {
 	repo := gitx.Open(dir)
 	branch, err = repo.CurrentBranch(ctx)

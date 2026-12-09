@@ -392,11 +392,39 @@ func (r *Repo) FastForward(ctx context.Context, tip string) error {
 	return nil
 }
 
+// remoteNameUsable reports whether remote is a plain configured remote
+// name. Git's <repository> position accepts a URL or a local path as well
+// as a remote name, so a value shaped that way (ext::, file://, /path,
+// host:path, -option) would fetch or push to an arbitrary source instead
+// of the named remote. Every transport here takes only the name.
+func remoteNameUsable(remote string) bool {
+	if remote == "" || strings.HasPrefix(remote, "-") || strings.Contains(remote, "..") || strings.HasSuffix(remote, ".lock") {
+		return false
+	}
+	for _, c := range remote {
+		if c <= ' ' || c == 0x7f {
+			return false
+		}
+		switch c {
+		case '/', '\\', ':', '~', '^', '?', '*', '[':
+			return false
+		}
+	}
+	return remote != "."
+}
+
+func errRemoteName(remote string) error {
+	return fmt.Errorf("invalid Git remote %q", remote)
+}
+
 // PushBranch publishes one stack layer under the same local and remote name.
 // It never force-pushes: a divergent remote branch is preserved and reported.
 func (r *Repo) PushBranch(ctx context.Context, remote, branch string) error {
 	if r == nil || !Available() {
 		return errGitUnavailable
+	}
+	if !remoteNameUsable(remote) {
+		return errRemoteName(remote)
 	}
 	out, err := r.run(ctx, gitPush, "push", "--set-upstream", "--", remote,
 		"refs/heads/"+branch+":refs/heads/"+branch)
@@ -411,6 +439,9 @@ func (r *Repo) CanPushBranch(ctx context.Context, remote, source, branch string)
 	if r == nil || !Available() {
 		return errGitUnavailable
 	}
+	if !remoteNameUsable(remote) {
+		return errRemoteName(remote)
+	}
 	out, err := r.run(ctx, gitPush, "push", "--dry-run", "--", remote,
 		source+":refs/heads/"+branch)
 	if err != nil {
@@ -423,6 +454,9 @@ func (r *Repo) CanPushBranch(ctx context.Context, remote, source, branch string)
 // url.<base>.insteadOf rewriting: the rewrite redirects transport, while what
 // the user configured is what names the repository.
 func (r *Repo) RemoteURL(ctx context.Context, remote string) (string, error) {
+	if !remoteNameUsable(remote) {
+		return "", errRemoteName(remote)
+	}
 	out, err := r.run(ctx, gitQuick, "config", "--get", "remote."+remote+".url")
 	if err != nil {
 		if exitsWith(err, 1) {
@@ -437,6 +471,9 @@ func (r *Repo) RemoteURL(ctx context.Context, remote string) (string, error) {
 // configured push URL when one exists, the fetch URL otherwise. Raw like
 // RemoteURL, for the same reason.
 func (r *Repo) RemotePushURL(ctx context.Context, remote string) (string, error) {
+	if !remoteNameUsable(remote) {
+		return "", errRemoteName(remote)
+	}
 	out, err := r.run(ctx, gitQuick, "config", "--get", "remote."+remote+".pushurl")
 	if err == nil {
 		return strings.TrimSpace(string(out)), nil
@@ -482,10 +519,43 @@ func isHex(s string) bool {
 	return err == nil
 }
 
+// resolveReadTarget validates remote as a plain remote name and returns
+// either remote itself or its configured push URL when fromPush is true.
+func (r *Repo) resolveReadTarget(ctx context.Context, remote string, fromPush bool) (string, error) {
+	if !remoteNameUsable(remote) {
+		return "", errRemoteName(remote)
+	}
+	if !fromPush {
+		return remote, nil
+	}
+	u, err := r.RemotePushURL(ctx, remote)
+	if err != nil {
+		return "", err
+	}
+	if u == "" || strings.HasPrefix(u, "-") || strings.HasPrefix(strings.ToLower(u), "ext::") {
+		return "", errRemoteName(u)
+	}
+	return u, nil
+}
+
 // RemoteBranchTip reports a remote branch's object id without updating local
 // refs. Missing is a normal answer used by stack resumption.
 func (r *Repo) RemoteBranchTip(ctx context.Context, remote, branch string) (tip string, found bool, err error) {
-	out, runErr := r.run(ctx, gitPush, "ls-remote", "--heads", "--", remote, "refs/heads/"+branch)
+	return r.remoteBranchTip(ctx, remote, branch, false)
+}
+
+// RemotePushBranchTip is RemoteBranchTip against remote's push URL, for fork
+// workflows where fetch and push point at different repositories.
+func (r *Repo) RemotePushBranchTip(ctx context.Context, remote, branch string) (tip string, found bool, err error) {
+	return r.remoteBranchTip(ctx, remote, branch, true)
+}
+
+func (r *Repo) remoteBranchTip(ctx context.Context, remote, branch string, fromPush bool) (tip string, found bool, err error) {
+	target, err := r.resolveReadTarget(ctx, remote, fromPush)
+	if err != nil {
+		return "", false, err
+	}
+	out, runErr := r.run(ctx, gitPush, "ls-remote", "--heads", "--", target, "refs/heads/"+branch)
 	if runErr != nil {
 		return "", false, runErr
 	}
@@ -514,7 +584,22 @@ func (r *Repo) LocalBranchesWithPrefix(ctx context.Context, prefix string) ([]st
 // would then read as two fields, fail the arity check, and be
 // dropped from a recovery pass that could not see the layer it had published.
 func (r *Repo) RemoteBranchesWithPrefix(ctx context.Context, remote, prefix string) (map[string]string, error) {
-	out, err := r.run(ctx, gitPush, "ls-remote", "--heads", "--", remote,
+	return r.remoteBranchesWithPrefix(ctx, remote, prefix, false)
+}
+
+// RemotePushBranchesWithPrefix is RemoteBranchesWithPrefix against remote's
+// push URL, for fork workflows where fetch and push point at different
+// repositories.
+func (r *Repo) RemotePushBranchesWithPrefix(ctx context.Context, remote, prefix string) (map[string]string, error) {
+	return r.remoteBranchesWithPrefix(ctx, remote, prefix, true)
+}
+
+func (r *Repo) remoteBranchesWithPrefix(ctx context.Context, remote, prefix string, fromPush bool) (map[string]string, error) {
+	target, err := r.resolveReadTarget(ctx, remote, fromPush)
+	if err != nil {
+		return nil, err
+	}
+	out, err := r.run(ctx, gitPush, "ls-remote", "--heads", "--", target,
 		"refs/heads/"+prefix, "refs/heads/"+prefix+"-*")
 	if err != nil {
 		return nil, err
@@ -579,6 +664,9 @@ func (r *Repo) renamedAlready(ctx context.Context, from, to string) bool {
 // process-local staging ref here: the repository lock prevents another
 // gauntlet in the same clone from racing this preparation step.
 func (r *Repo) FetchRemoteBranchTip(ctx context.Context, remote, branch string) (string, error) {
+	if !remoteNameUsable(remote) {
+		return "", errRemoteName(remote)
+	}
 	if _, err := r.run(ctx, gitPush, "fetch", "--quiet", "--no-tags", "--", remote,
 		"refs/heads/"+branch); err != nil {
 		return "", err
@@ -595,7 +683,21 @@ func (r *Repo) FetchRemoteBranchTip(ctx context.Context, remote, branch string) 
 
 // FetchBranch restores a stack branch into local refs for a resumed run.
 func (r *Repo) FetchBranch(ctx context.Context, remote, branch string) error {
-	if _, err := r.run(ctx, gitPush, "fetch", "--quiet", "--", remote,
+	return r.fetchBranch(ctx, remote, branch, false)
+}
+
+// FetchPushBranch is FetchBranch against remote's push URL, for fork workflows
+// where fetch and push point at different repositories.
+func (r *Repo) FetchPushBranch(ctx context.Context, remote, branch string) error {
+	return r.fetchBranch(ctx, remote, branch, true)
+}
+
+func (r *Repo) fetchBranch(ctx context.Context, remote, branch string, fromPush bool) error {
+	target, err := r.resolveReadTarget(ctx, remote, fromPush)
+	if err != nil {
+		return err
+	}
+	if _, err := r.run(ctx, gitPush, "fetch", "--quiet", "--", target,
 		"refs/heads/"+branch+":refs/heads/"+branch); err != nil {
 		return fmt.Errorf("fetch branch %s: %w", branch, err)
 	}
@@ -758,6 +860,9 @@ func (r *Repo) BranchUpstream(ctx context.Context, branch string) (remote, ref s
 
 // PushRef publishes one explicit ref without force or upstream changes.
 func (r *Repo) PushRef(ctx context.Context, remote, source, target string) error {
+	if !remoteNameUsable(remote) {
+		return errRemoteName(remote)
+	}
 	out, err := r.run(ctx, gitPush, "push", "--no-follow-tags", "--recurse-submodules=no", "--", remote, source+":"+target)
 	if err != nil {
 		return withDetail(err, out)

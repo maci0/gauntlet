@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // status.go: what the state tree holds and whether the two copies of the run
-// history agree. A listing repairs a disagreement on its own, so nothing here
-// writes: this is the report an operator reads after a restore, when the
-// question is not "can a run list" but "is what survived complete".
+// history agree. Inspect itself writes nothing, but a listing calls it
+// around a repair (Recent rebuilds a missing index), so a caller must not
+// read a Status as a snapshot taken at one instant: `runs` reads again after
+// the repair and reports the second read. The report answers "is what
+// survived complete", not "can a run list".
 
 package journal
 
@@ -24,8 +26,9 @@ type Status struct {
 	// listing that has not repaired it yet) plus a row whose journal is gone.
 	// The index tail repair appends a journal left at the end of the file;
 	// a hole behind a later Close is filled for the listing only and never
-	// appended, and nothing reconstructs a row whose journal is gone, which
-	// is why that counts.
+	// appended (appending it would make it the newest index row and hide
+	// the later Close and its Args), and nothing reconstructs a row whose
+	// journal is gone, which is why that counts.
 	Disagreed int
 	// Pruned is how many journals the retention bound moved to pruned/ and
 	// can still restore.

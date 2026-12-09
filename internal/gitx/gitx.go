@@ -255,9 +255,9 @@ func (r *Repo) HasBaseline() bool {
 }
 
 // ensureBaseline records HEAD once, and only once it has been read. Every
-// caller that compares a commit against the baseline needs it; ListFiles,
-// Status, and CheckIgnore share the handle and must not each spawn a git
-// process for a commit they never compare against.
+// caller that compares a commit against the baseline needs it; ListFilesAtMost
+// and ListFilesMatching, Status, and CheckIgnore share the handle and must not
+// each spawn a git process for a commit they never compare against.
 //
 // The memo is keyed on having read a commit, not on having asked. A probe
 // that failed describes a moment: git missing from PATH, a worktree whose

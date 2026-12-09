@@ -11,5 +11,6 @@ import "time"
 // reading with `-tags notoktop`, so tokens come only from what agents print.
 func newTranscriptReader(string, string, time.Time) transcriptReader { return nopReader{} }
 
-// transcriptSource names where the optional numbers come from, for `doctor`.
+// transcriptSource names where the optional numbers come from. Empty here:
+// this build has no transcript reader, and the usage tests skip on it.
 const transcriptSource = ""

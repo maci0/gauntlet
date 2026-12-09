@@ -549,7 +549,7 @@ func TestMakefileCheckScriptsPreflight(t *testing.T) {
 		"gofmt not found",
 		"uvx ruff@$(RUFF_VERSION) check scripts",
 		"uvx ruff@$(RUFF_VERSION) format --check scripts",
-		"uvx --with rich==$(RICH_VERSION) mypy@$(MYPY_VERSION) --strict scripts",
+		"uvx --with rich==$(RICH_VERSION) ty@$(TY_VERSION) check scripts",
 		"uvx yamllint@$(YAMLLINT_VERSION) --strict .github",
 		"node --check examples/zcode/macos/zcode-keyring.cjs",
 	} {
@@ -691,8 +691,33 @@ func TestMakefileTestPkgRunsAMatchingTest(t *testing.T) {
 	}
 }
 
-// `make test-fast` exists to cut the wait between two edits, so the only thing
-// it may drop is the race detector. Everything else it passes has to match
+// `make test RUN=TestName` is the documented one-test-anywhere loop: the
+// pattern lives in one package, so every other package reports
+// `[no tests to run]` and that shape must pass, while a pattern matching
+// nowhere still fails.
+func TestMakefileTestRunPassesWhenOnePackageMatches(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "test", "RUN=TestDuration")
+	cmd.Dir = moduleRoot(t)
+	cmd.Env = cleanMakeEnv()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("make test RUN=TestDuration: %v\n%s", err, out)
+	}
+	cmd = exec.CommandContext(ctx, "make", "--no-print-directory", "test", "RUN=TestNoSuchTestNameAnywhere")
+	cmd.Dir = moduleRoot(t)
+	cmd.Env = cleanMakeEnv()
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("make test RUN=TestNoSuchTestNameAnywhere reported success:\n%s", out)
+	}
+	if !strings.Contains(string(out), "no test matches RUN=") {
+		t.Fatalf("the failure must name the pattern:\n%s", out)
+	}
+}
+
+// `make test-fast` exists to cut the wait between two edits, so it drops only
+// the race detector. Everything else it passes has to match
 // what `test-pkg` passes, build tags above all: a bare `go test` leaves those
 // off and runs the no-database build, which is the trap the target replaces.
 func TestMakefileTestFastDropsOnlyTheRaceDetector(t *testing.T) {
@@ -2110,6 +2135,9 @@ func TestMakefileSiteDeployTargetsPinWrangler(t *testing.T) {
 	if doc := readRepoFile(t, filepath.Join(moduleRoot(t), "CONTRIBUTING.md")); !strings.Contains(doc, "make site-deploy") {
 		t.Error("CONTRIBUTING.md must tell a maintainer to publish with `make site-deploy`, not an unpinned wrangler")
 	}
+	if doc := readRepoFile(t, filepath.Join(moduleRoot(t), "CONTRIBUTING.md")); !strings.Contains(doc, "no rollback target") {
+		t.Error("CONTRIBUTING.md must state that a site deploy has no rollback target, so a bad publish is fixed and redeployed rather than rolled back")
+	}
 	// The schema reference is the same floating-`latest` hazard in editor
 	// clothing: an unversioned unpkg URL resolves whatever wrangler is
 	// current, so the file the editor validates against drifts from the
@@ -2162,6 +2190,58 @@ func TestShotsPreflightTheFontsItNames(t *testing.T) {
 // the race detector on a slow host, so every recipe that runs the suite
 // names its deadline, and a command-line TESTFLAGS, which replaces the
 // default flags, keeps it.
+// A test that skips itself (TestWriteShots off a shot run) passes `go test`
+// either way, and only the verbose verdict names it. RUN_TESTS tallies those
+// verdicts, so -v has to be forced after TESTFLAGS the way -count=1 and
+// -shuffle=on are: under the defaults a skipped test read as a pass with no
+// count at all, which is a silent skip in the gate that promised to print one.
+// The tally matches any indent, since a subtest nested under a subtest is
+// indented past four spaces and the old four-space match missed it.
+//
+// TestWriteShots lives in internal/ui and skips unless SHOT_DIR is set, so it
+// is the one test that provably skips under every gate invocation. The
+// dry-run assertions pin cover's forced -v without paying for a second full
+// suite: cover's tally is the same awk the recipe here exercises.
+func TestMakefileTestReportsSkippedTests(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "test-pkg",
+		"PKG=./internal/ui", "RUN=TestWriteShots")
+	cmd.Dir = moduleRoot(t)
+	cmd.Env = cleanMakeEnv()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make test-pkg on a skipping test: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "1 test(s) skipped in this run") {
+		t.Fatalf("a skipped test must be counted in the output of the gate that passed over it:\n%s", out)
+	}
+	if !strings.Contains(string(out), "--- SKIP: TestWriteShots") {
+		t.Fatalf("the report must name the skipped test:\n%s", out)
+	}
+	for _, target := range [][]string{
+		{"test"},
+		{"test-pkg", "PKG=./internal/humanize"},
+		{"test-fast", "PKG=./internal/humanize"},
+		{"cover"},
+		{"test", "TESTFLAGS=-race"},
+	} {
+		dry := exec.CommandContext(ctx, "make", append([]string{"--no-print-directory", "--dry-run"}, target...)...)
+		dry.Dir = moduleRoot(t)
+		dry.Env = cleanMakeEnv()
+		dout, derr := dry.CombinedOutput()
+		if derr != nil {
+			t.Fatalf("make --dry-run %v: %v\n%s", target, derr, dout)
+		}
+		if !strings.Contains(string(dout), "-shuffle=on -v ") {
+			t.Errorf("make %v does not force -v after TESTFLAGS, so its skip tally reads nothing:\n%s", target, dout)
+		}
+		if !strings.Contains(string(dout), "[[:space:]]*--- SKIP:") {
+			t.Errorf("make %v skip tally does not match any subtest indent:\n%s", target, dout)
+		}
+	}
+}
+
 func TestMakefileTestRecipesNameTheirDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()

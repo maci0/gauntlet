@@ -61,11 +61,10 @@ func TestDuration(t *testing.T) {
 	}
 }
 
-// The prefix a log line and a journal replay carry has to name the zone, not
-// only the wall clock. A fall-back transition repeats one local hour, so the
-// two instants below render as the same 02:30:00 without it, an hour apart in
-// real time; the reading also has to fit the 13-column timestamp `gauntlet
-// show` pads to.
+// A log or replay prefix must name the zone, not only the wall clock:
+// a fall-back repeats one local hour, so the two instants below would
+// both render 02:30:00 without it, an hour apart in real time. Width
+// stays 13 to match the `gauntlet show` layout.
 func TestClockSeparatesRepeatedWallClock(t *testing.T) {
 	loc, err := time.LoadLocation("Europe/Warsaw")
 	if err != nil {
@@ -129,8 +128,9 @@ func TestCount(t *testing.T) {
 	}
 }
 
-// The reasoning share is displayed by two callers, so the percentage they
-// print has one definition: truncated, clamped, and undefined-safe.
+// Every display of the reasoning share goes through Share, so the
+// percentage has one definition: truncated, clamped, and safe when
+// whole is not positive.
 func TestShare(t *testing.T) {
 	cases := []struct {
 		part, whole, want int

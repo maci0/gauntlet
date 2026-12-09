@@ -17,15 +17,11 @@ import (
 	"github.com/maci0/gauntlet/internal/selfupdate"
 )
 
-// A reload whose handoff state cannot be saved must not exec: the successor
-// would start a fresh run (new id, every loop restarted) while this process's
-// journal was already quiet-closed with no index row, so the run would vanish
-// from `gauntlet runs` and the history weighting. The reload is aborted
-// instead, and the caller finishes the run in this process.
-// resumeStart reconstructs a monotonic-bearing start from the elapsed the
-// predecessor measured. An NTP step (or a manual clock set) during the exec
-// must not count toward --runtime; an old handoff that never wrote elapsed
-// still has to trust the wall clock, which is what those binaries measured.
+// TestResumeStartIgnoresAWallClockJumpWhenElapsedIsKnown pins resumeStart:
+// it reconstructs a monotonic-bearing start from the elapsed the predecessor
+// measured, so an NTP step (or a manual clock set) during the exec does not
+// count toward --runtime. An old handoff that never wrote elapsed still has
+// to trust the wall clock, which is what those binaries measured.
 func TestResumeStartIgnoresAWallClockJumpWhenElapsedIsKnown(t *testing.T) {
 	origin := time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC)
 	measured := 90 * time.Minute
@@ -80,6 +76,11 @@ func TestResumeOriginKeepsAPlausibleHandoff(t *testing.T) {
 	}
 }
 
+// A reload whose handoff state cannot be saved must not exec: the successor
+// would start a fresh run (new id, every loop restarted) while this process's
+// journal was already quiet-closed with no index row, so the run would vanish
+// from `gauntlet runs` and the history weighting. The reload is aborted
+// instead, and the caller finishes the run in this process.
 func TestDoReloadAbortsWhenStateCannotBeSaved(t *testing.T) {
 	// gauntlethome.StateDir() is GAUNTLET_HOME/state; make that uncreatable by
 	// putting a regular file where the directory goes, so MkdirAll fails with
@@ -109,7 +110,7 @@ func TestDoReloadAbortsWhenStateCannotBeSaved(t *testing.T) {
 	if code != exitFail {
 		t.Errorf("an unsavable handoff should abort the reload with exit %d, got %d", exitFail, code)
 	}
-	if msg := errs.String(); !strings.Contains(msg, "Reload aborted") {
+	if msg := errs; !strings.Contains(msg, "Reload aborted") {
 		t.Errorf("the abort should be named as such, got: %q", msg)
 	}
 	if msg := out.String(); strings.Contains(msg, "Reloading into the new binary") {
@@ -138,7 +139,7 @@ func TestRunAbortsOnUnreadableHandoff(t *testing.T) {
 	if code != exitFail {
 		t.Errorf("an unreadable handoff should exit %d, got %d", exitFail, code)
 	}
-	if msg := errs.String(); !strings.Contains(msg, "Cannot resume the interrupted run") {
+	if msg := errs; !strings.Contains(msg, "Cannot resume the interrupted run") {
 		t.Errorf("the abort should name the handoff, got: %q", msg)
 	}
 }
@@ -146,10 +147,9 @@ func TestRunAbortsOnUnreadableHandoff(t *testing.T) {
 // captureStderrFor swaps os.Stderr for a pipe, runs f, and returns its exit
 // code along with whatever it wrote to stderr. Unlike captureStderr it makes
 // no assumption about which code a failure should produce.
-func captureStderrFor(t *testing.T, f func() int) (int, *bytes.Buffer) {
+func captureStderrFor(t *testing.T, f func() int) (int, string) {
 	t.Helper()
-	code, out := captureFD(t, &os.Stderr, f)
-	return code, bytes.NewBufferString(out)
+	return captureFD(t, &os.Stderr, f)
 }
 
 // The seed has to survive the exec: the journal records the number the run

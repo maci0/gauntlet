@@ -427,8 +427,6 @@ func TestBodyStripsLeadingBOM(t *testing.T) {
 	}
 }
 
-// An indented goal line and a CRLF file say the same thing as a flush LF one.
-// The prefix match runs on the trimmed line, as Summary's does.
 // A prompt file that cannot be read after discovery must say so in the
 // listing, not fall back to a blank description: blank is indistinguishable
 // from a prompt that declares no goal, and the picker would show an empty
@@ -443,6 +441,8 @@ func TestDescAndSummaryNameAnUnreadablePrompt(t *testing.T) {
 	}
 }
 
+// An indented goal line and a CRLF file say the same thing as a flush LF one.
+// The prefix match runs on the trimmed line, as Summary's does.
 func TestDescIgnoresLineLeadingWhitespaceAndCRLF(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "indent-review.md"),
@@ -1928,7 +1928,7 @@ func FuzzReviewMetadata(f *testing.F) {
 		if n := utf8.RuneCountInString(summary); n > summaryRuneMax+1 {
 			t.Fatalf("summary is %d runes, past the %d bound: %q", n, summaryRuneMax, summary)
 		}
-		if nfc(desc) != desc {
+		if fuzzy.NFC(desc) != desc {
 			t.Fatalf("desc is not in the form names are compared in: %q", desc)
 		}
 		// A body that declares neither line describes nothing. A summary
@@ -1942,19 +1942,18 @@ func FuzzReviewMetadata(f *testing.F) {
 	})
 }
 
-// One triage answer schedules at most suggestionPickedMax agent launches.
-// Past the cap the extra lines are model output naming reviews the operator
-// did not ask to pay for this pass.
-func TestParseSuggestionsCapsPicks(t *testing.T) {
+// Every discovered review the answer names is kept, however many: the
+// catalog bounds the picks, since a name repeated counts once.
+func TestParseSuggestionsKeepsEveryKnownPick(t *testing.T) {
 	var b strings.Builder
 	var names []string
-	for i := range suggestionPickedMax + 10 {
+	for i := range 40 {
 		name := "r" + strings.Repeat("x", i) + "-review"
 		names = append(names, name)
-		b.WriteString("RELEVANT: " + name + "\n")
+		b.WriteString("RELEVANT: " + name + "\n" + "RELEVANT: " + name + "\n")
 	}
 	picked, _, _ := ParseSuggestions(b.String(), names)
-	if len(picked) != suggestionPickedMax {
-		t.Fatalf("picked %d, want the %d cap", len(picked), suggestionPickedMax)
+	if len(picked) != len(names) {
+		t.Fatalf("picked %d, want all %d named reviews once each", len(picked), len(names))
 	}
 }

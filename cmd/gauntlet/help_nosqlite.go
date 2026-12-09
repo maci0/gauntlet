@@ -5,4 +5,7 @@
 
 package main
 
+// haveSQLite reports whether this build linked the sqlite driver (see
+// help_sqlite.go for the sqlite build). crushNote in help.go words the
+// crush line from it.
 const haveSQLite = false

@@ -11,10 +11,10 @@ import (
 
 // TestMain points TMPDIR at its own resolved path before any test runs.
 //
-// Every test here puts GAUNTLET_HOME under t.TempDir(), and mkdirAllPrivate
-// refuses a state root reached through a component that is not a real
-// directory, which is what keeps a planted runs/ symlink from deciding where
-// the journal writes. macOS's system TMPDIR is /var/folders/..., and /var is a
+// Tests here put GAUNTLET_HOME under t.TempDir(), and the mkdir-all-private
+// helper behind the state root refuses a path reached through a component
+// that is not a real directory, which is what keeps a planted runs/ symlink
+// from deciding where the journal writes. macOS's system TMPDIR is /var/folders/..., and /var is a
 // link to private/var, so the scratch tree is refused with
 // "/var is not a real directory" and the whole package fails on a correct
 // setup. Resolving the path once keeps the refusal above under test and makes

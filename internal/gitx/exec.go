@@ -39,10 +39,10 @@ var safeConfig = []string{
 // are closed out from under whoever still holds them. A grandchild git spawned
 // (a merge driver, a signing program, a credential helper) inherits those
 // pipes, and without this bound one lingering child parks Run, and with it
-// the mutexes around Sample, Merge, and the worktree calls, forever past the
-// deadline. It is runx.WaitGrace, the bound every git child gets, since one
-// lingering helper is the same failure whichever command spawned it; a var
-// only so tests can shrink it.
+// r.mu (Sample) and wtMu (the worktree calls), forever past the deadline. It
+// is runx.WaitGrace, the bound every git child gets, since one lingering
+// helper is the same failure whichever command spawned it; a var only so
+// tests can shrink it.
 var waitGrace = runx.WaitGrace
 
 // How long one git command may take, by what it has to do. A query answers
@@ -109,7 +109,8 @@ func (r *Repo) argv(args []string) []string {
 // --upload-pack / --receive-pack flag is what outranks the config, and it
 // names git's defaults. The pin is added only when the repository set the
 // key, so an operator's own system or global pack program is untouched.
-// Pull forwards the flag to its fetch.
+// Pull forwards the flag to its fetch; the other transport verbs
+// (ls-remote, fetch) take it directly.
 func packFlags(args, extra []string) []string {
 	if len(args) == 0 || !hasPackKey(extra) {
 		return nil
@@ -439,8 +440,8 @@ func isDiffHelper(key string) bool {
 // among them. It is the one exec a reviewed repository could reach without
 // an attribute file, because signing needs nothing from the working tree: a
 // repo carrying `gpg.program = !curl … | sh` beside `commit.gpgSign = true`
-// ran that shell on the first commit a review made, in the lane worktrees at
-// worktree.go:540 and trailers.go:90, before any agent was consulted. The
+// ran that shell on the first commit a review made (CommitAll and
+// CommitMerge in worktree.go, the trailer-strip amend in trailers.go). The
 // blanking is local to the reviewed config, so an operator who signs their own
 // commits through their global gpg.program still does.
 func isSignProgram(key string) bool {
@@ -555,8 +556,8 @@ const gitLocale = "LC_ALL=C"
 
 // gitEnv is os.Environ with cwd-relative PATH entries dropped, the locale
 // pinned, and, unless the operator already exported a non-empty one,
-// GIT_SSH_COMMAND=ssh. Git's own helpers (ssh, a credential helper, diffie)
-// inherit this, so a planted ./ssh cannot run.
+// GIT_SSH_COMMAND=ssh. Git's own helpers (ssh, credential helpers) inherit
+// this PATH, so a planted ./ssh cannot run.
 func gitEnv() []string {
 	extra := []string{gitLocale}
 	if strings.TrimSpace(os.Getenv("GIT_SSH_COMMAND")) == "" {

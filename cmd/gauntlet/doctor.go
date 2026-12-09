@@ -42,8 +42,8 @@ func probeTools() (map[string]string, func(string) bool) {
 }
 
 // doctor reports which agent CLIs and helper tools are installed. It returns
-// the process exit code: 1 when no agent can be launched at all, or when the
-// state root cannot be written to.
+// exitFail when no agent can be launched at all, when the state root cannot be
+// written to, or when the report cannot be written.
 func doctor(out io.Writer, pal report.Palette, overrides map[string]string, width int) (code int) {
 	w := report.ErrWriter{Out: out}
 	defer func() {
@@ -53,8 +53,8 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 	}()
 
 	// One parallel probe for every binary, instead of one blocking lookup per
-	// question. This is the difference between a snappy doctor and a second of
-	// stat calls on a cold cache.
+	// question. A blocking lookup per question costs repeated stat calls on a
+	// cold cache.
 	found, have := probeTools()
 	mark := func(ok bool, missing string) string {
 		if ok {
@@ -134,13 +134,13 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 		}
 	}
 
-	// Whether this host can confine an agent's filesystem writes decides
-	// whether a default run starts at all, and the answer is the host's
-	// rather than the binary's: Linux kernels before 5.13, kernels built
-	// without CONFIG_SECURITY_LANDLOCK, and a macOS without its Seatbelt
-	// launcher all fail every launch with a message no agent output
-	// explains. Probed, not inferred from the platform name, and reported
-	// beside the git version because both are floors this run has to clear.
+	// Whether this host can confine filesystem writes decides whether a
+	// default (non---no-sandbox) run starts; the answer comes from probing
+	// this host, not its platform name: a kernel without Landlock
+	// (too old, or built without CONFIG_SECURITY_LANDLOCK) or a macOS
+	// without /usr/bin/sandbox-exec leaves every default launch with no
+	// confinement to apply. Reported beside the git version because both
+	// are floors the probe checks before a run starts.
 	if detail, ok, err := runner.SandboxSupport(); err != nil {
 		w.Printf("  %s %-24s %s\n", pal.Red("✗"), "filesystem sandbox",
 			pal.Red("unavailable ("+err.Error()+"); runs need --no-sandbox here"))
@@ -360,8 +360,8 @@ func laneBranches() ([]string, error) {
 // without reading the source. Presence, not meaning: the value of a variable
 // is printed as the operator set it, and nothing here interprets it, because
 // the rules differ per variable (NO_COLOR counts at any value but empty after trimming, the
-// motion and color-force names count as on above empty, 0, false, no, off,
-// and TERM is compared against dumb).
+// motion and color-force names count as on above empty, 0, false, no, off (trimmed and case-folded, internal/envx),
+// and TERM is compared trimmed and case-folded against dumb).
 //
 // GAUNTLET_HOME is left out: the State line above already names it and where
 // it came from. A variable carrying a secret is reported as present and never
@@ -403,11 +403,10 @@ func binRunnable(path string) bool {
 // above it, which the same check answers, so nothing here is created on
 // doctor's account.
 //
-// Writability is proved the way the run will find out: a temp file in the
-// root, removed again. The root is gauntlet's own directory and every run
-// writes there, so the probe touches nothing the operator has not already
-// agreed to; asking the kernel instead needs a direct dependency on
-// x/sys for one call.
+// Writability is proved by creating a temp file in the root and removing
+// it. The root is gauntlet's own directory and every run writes there, so
+// the probe touches nothing the operator has not already agreed to; asking
+// the kernel instead needs a direct dependency on x/sys for one call.
 func stateRootProblem(root string) string {
 	fi, err := os.Stat(root)
 	switch {

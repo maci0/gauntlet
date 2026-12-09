@@ -7,10 +7,9 @@ import (
 	"testing"
 )
 
-// A review whose agent prints the skip line the suffix asks for, and changes
-// nothing, is recorded as skipped with the agent's reason. It is not a pass
-// and not a failure: the grid, the journal, and the exit code all read the
-// status. Sequential and lane runs agree.
+// An agent that prints the skip line and changes nothing is recorded as
+// skipped with its reason (attempt.go: StatusSkipped when
+// leftTreeAlone). Sequential and lane runs agree.
 func TestAgentDeclaredSkipIsRecordedAsSkipped(t *testing.T) {
 	bin := fakeAgent(t, t.TempDir(), "claude",
 		`echo "looking"; echo "RESULT: skipped (no charts in this tree)"`)
@@ -42,9 +41,9 @@ func TestAgentDeclaredSkipIsRecordedAsSkipped(t *testing.T) {
 	}
 }
 
-// The skip line is the agent's claim that it changed nothing. An agent that
-// prints it and edits a file anyway did review work: the result stays a pass
-// and a lane still commits and merges the edit rather than discarding it.
+// The skip line claims nothing changed. Editing anyway makes
+// leftTreeAlone false: the result stays StatusOK, and a lane commits and
+// merges the edit rather than discarding it.
 func TestSkipLineWithChangesStaysAPass(t *testing.T) {
 	bin := fakeAgent(t, t.TempDir(), "claude",
 		`echo "// edited" >> main.go; echo "RESULT: skipped (nothing to do)"`)

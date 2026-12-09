@@ -15,11 +15,11 @@ import (
 // speed in the mode a release ships. The race detector and coverage
 // instrumentation change both the code compiled and the time it takes, so
 // a figure taken under either cannot stand beside a release number. The
-// sanctioned shapes are the short named list below: the instrumented test
-// and coverage gates (which claim no speed), the shipped build itself, and
-// the one bench target, which must stay plain. Any other `go test` line
-// that carries -bench, -cpuprofile, or -memprofile must carry no
-// instrumentation, or the gate fails naming the line.
+// guard below fails any `go test` line in the Makefile that carries -bench,
+// -cpuprofile, or -memprofile together with -race or -cover, naming the
+// line. Naming the sanctioned targets is the Makefile's bench comment, not
+// this test's job: this test enforces the instrumentation rule and the
+// bench target's plain shape.
 func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	text := makefileText(t)
 	// Commands apart from the named list: Makefile recipes and comments
@@ -69,6 +69,14 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	}
 	if !strings.Contains(bench, "internal/journal") {
 		t.Fatalf("make bench ignored PKG:\n%s", bench)
+	}
+	// A one-iteration bench reports one noisy sample of process-start
+	// overhead as ns/op: no warm-up, no calibration, nothing a slower
+	// build can be told apart by. The testing package's calibrated count
+	// is the unit; pinning -benchtime=1x would silently restore verdicts
+	// that pass and fail build noise run to run.
+	if strings.Contains(bench, "-benchtime=1x") {
+		t.Fatalf("make bench forces one timed iteration, so its figures carry no verdict:\n%s", bench)
 	}
 	// A mistyped RUN pattern selects no benchmark and go test still passes;
 	// bench must refuse it the way the test targets refuse a mistyped -run,

@@ -16,6 +16,7 @@ import (
 	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/gitx"
 	"github.com/maci0/gauntlet/internal/normalize"
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // reviewFileSuffix is what makes a markdown file a prompt. Discovery matches
@@ -38,8 +39,17 @@ var skipDirs = map[string]bool{
 	".gradle": true, "pods": true, ".terraform": true,
 }
 
+// foldPath is the case-insensitive path fold: NFC, lowercase, NFC again,
+// as evidence.foldKey does. Composition after the lowercase matters:
+// lowercasing "T" plus a combining diaeresis leaves "t" plus that mark,
+// while the composed lowercase "ẗ" stays one rune, and a folded lookup
+// must meet the folded key.
+func foldPath(s string) string {
+	return fuzzy.NFC(strings.ToLower(fuzzy.NFC(s)))
+}
+
 // skipDir reports whether a directory name is one of skipDirs, folded.
-func skipDir(name string) bool { return skipDirs[strings.ToLower(nfc(name))] }
+func skipDir(name string) bool { return skipDirs[foldPath(name)] }
 
 // Discover maps review name to prompt for one target tree.
 //
@@ -138,7 +148,7 @@ func promptsFromDir(promptDir string) (map[string]Review, []string, error) {
 		if !isRegularFile(full) {
 			continue
 		}
-		stem := nfc(strings.TrimSuffix(name, ".md"))
+		stem := fuzzy.NFC(strings.TrimSuffix(name, ".md"))
 		if !printableStem(stem) {
 			warnings = append(warnings, "ignoring prompt whose name is not printable text: "+normalize.Sanitize(stripInvisible(full)))
 			continue
@@ -161,7 +171,7 @@ func addProjectPrompts(byName map[string]Review, candidates []string, ignored ma
 		if ignored[path] {
 			continue
 		}
-		stem := nfc(strings.TrimSuffix(filepath.Base(path), ".md"))
+		stem := fuzzy.NFC(strings.TrimSuffix(filepath.Base(path), ".md"))
 		if !printableStem(stem) {
 			warnings = append(warnings, "ignoring project prompt whose name is not printable text: "+normalize.Sanitize(stripInvisible(path)))
 			continue
@@ -380,18 +390,19 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 // sameDir reports whether two resolved paths name one directory. The string
 // compare is the common case and costs nothing. The rest exists for
 // case-insensitive volumes (the macOS default), where one directory has as many
-// spellings as it has cases and no string form of its path can tell. An
-// EqualFold mismatch needs no stat: two spellings of one path on a
-// case-insensitive volume always fold equal, so a name that does not is a
-// different directory. NFC first, because
-// a macOS volume hands out NFD spellings while the resolved path may be NFC:
-// EqualFold alone leaves decomposed and composed spellings of the same name
-// unequal, so the stat would never run and the prompt-dir exclusion would miss.
+// spellings as it has cases and no string form of its path can tell. A fold
+// mismatch needs no stat: two spellings of one path on a case-insensitive
+// volume always fold equal under foldPath's NFC-lowercase-NFC fold (the same
+// fold evidence.foldKey uses), so a name that does not fold equal is a
+// different directory. EqualFold on the NFC forms would miss the pair
+// lowercasing composes ("T" plus a combining diaeresis versus the composed
+// lowercase "ẗ"), so the stat would never run for that spelling of one
+// directory and the prompt-dir exclusion would miss.
 func sameDir(path, resolved string) bool {
 	if path == resolved {
 		return true
 	}
-	if !strings.EqualFold(nfc(path), nfc(resolved)) {
+	if foldPath(path) != foldPath(resolved) {
 		return false
 	}
 	a, err := os.Stat(path)
@@ -425,9 +436,11 @@ func skipProjectRel(rel string) bool {
 // sameContent reports whether a project file matches the review it shadows.
 //
 // The size check settles most pairs without reading anything, and what is
-// read is capped at one body plus a sentinel byte. Both files come from the
-// reviewed tree; discovery only runs here to decide whether a warning is
-// worth printing, and must not buffer an arbitrary file to decide that.
+// read is capped at one body plus a sentinel byte (readBounded(path, size+1)
+// refuses a file holding that many bytes). The bundled body comes from the
+// binary (or --prompt-dir); the project file comes from the reviewed tree,
+// and discovery must not buffer an arbitrary file there to decide whether a
+// warning is worth printing.
 func sameContent(prev Review, path string) bool {
 	want, err := prev.Body()
 	if err != nil {
@@ -477,7 +490,7 @@ func fileSize(path string) (int64, bool) {
 // bytes or more, so a caller that stats size n and passes n+1 can tell a
 // full read from truncation.
 func readBounded(path string, limit int64) ([]byte, bool) {
-	f, err := openNoFollow(path)
+	f, _, err := safefile.OpenRead(path)
 	if err != nil {
 		return nil, false
 	}

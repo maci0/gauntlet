@@ -130,12 +130,9 @@ func FuzzACPSession(f *testing.F) {
 	})
 }
 
-// decodeJSONString returns the input with JSON string literals decoded:
-// decode via a generic decode of each line's string values is overkill —
-// instead walk the input, and for each quoted run decode escapes with
-// strconv-equivalent handling by re-encoding through encoding/json on
-// the maximal quoted slice. Simpler: decode the whole input as JSON
-// values where possible and collect every string.
+// decodeJSONString decodes the whole input as JSON values where possible
+// and collects every string in them, so an escaped payload that passed
+// through acpSession shows up in its decoded form.
 func decodeJSONString(input string) string {
 	var b strings.Builder
 	dec := json.NewDecoder(strings.NewReader(input))

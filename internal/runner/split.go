@@ -1,0 +1,175 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package runner
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/maci0/gauntlet/internal/gitx"
+)
+
+// splitEntriesMax is the most entries one shard names. It matches the
+// scope block's cap (prompt's pathsNoteMax), which names at most that many
+// surviving entries, so a shard within the cap is named whole.
+const splitEntriesMax = 20
+
+// splitShards divides a file listing into n disjoint scopes for the copies of
+// one --split review. A scope entry is a directory ("dir/") or a file. The
+// tree is cut at the top level, then the largest directory is split into its
+// children until none holds more than half a shard or the units would not fit
+// the shards' entry caps; units are dealt largest first to the lightest shard.
+// The result depends on the listing alone. A shard is empty when there are
+// fewer units than copies.
+//
+// shortcut: a run whose top level alone holds more than splitEntriesMax*n
+// entries (hundreds of root files) cannot be named within the cap, so the
+// units past it go to no copy. Group root files under a glob entry if that
+// shows up.
+func splitShards(files []string, n int) [][]string {
+	type unit struct {
+		name  string // "dir/" or a file path
+		files []string
+	}
+	group := func(prefix string, fs []string) []unit {
+		byName := map[string][]string{}
+		var order []string
+		for _, f := range fs {
+			rest := strings.TrimPrefix(f, prefix)
+			name := f
+			if i := strings.IndexByte(rest, '/'); i >= 0 {
+				name = prefix + rest[:i+1]
+			}
+			if _, seen := byName[name]; !seen {
+				order = append(order, name)
+			}
+			byName[name] = append(byName[name], f)
+		}
+		out := make([]unit, 0, len(order))
+		for _, name := range order {
+			out = append(out, unit{name, byName[name]})
+		}
+		return out
+	}
+	units := group("", files)
+	for {
+		i := -1
+		for j, u := range units {
+			if strings.HasSuffix(u.name, "/") && len(u.files) > 1 && (i < 0 || len(u.files) > len(units[i].files)) {
+				i = j
+			}
+		}
+		if i < 0 || len(units[i].files)*2*n <= len(files) {
+			break
+		}
+		children := group(units[i].name, units[i].files)
+		if len(units)-1+len(children) > splitEntriesMax*n {
+			break // the units would no longer fit the shards' scope blocks
+		}
+		units = slices.Concat(units[:i], children, units[i+1:])
+	}
+	slices.SortFunc(units, func(a, b unit) int {
+		return cmp.Or(cmp.Compare(len(b.files), len(a.files)), strings.Compare(a.name, b.name))
+	})
+	shards := make([][]string, n)
+	load := make([]int, n)
+	for _, u := range units {
+		best := -1
+		for k := range n {
+			if len(shards[k]) < splitEntriesMax && (best < 0 || load[k] < load[best]) {
+				best = k
+			}
+		}
+		if best < 0 {
+			break // every shard is at the cap: see the shortcut above
+		}
+		shards[best] = append(shards[best], u.name)
+		load[best] += len(u.files)
+	}
+	for _, s := range shards {
+		slices.Sort(s)
+	}
+	return shards
+}
+
+// splitKey names one split pass: a review's shards are cut once per loop.
+type splitKey struct {
+	review string
+	loop   int
+}
+
+// splitScope is the scope copy q of a split pass runs under. The first copy
+// of a pass to ask lists the tree its lane checkout holds and cuts it; the
+// rest reuse that cut, so the copies never overlap.
+func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) ([]string, error) {
+	key := splitKey{q.review, q.loop}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	shards, ok := r.splits[key]
+	if !ok {
+		files, err := gitx.Open(wt.Dir).ListFilesAtMost(ctx, 0)
+		if err != nil {
+			return nil, err
+		}
+		shards = splitShards(files, q.parts)
+		if r.splits == nil {
+			r.splits = map[splitKey][][]string{}
+		}
+		r.splits[key] = shards
+	}
+	return shards[q.part-1], nil
+}
+
+// scopeFor is the scope a review in lane runs under: its split part when it
+// is one, else the operator's --paths.
+func (r *Runner) scopeFor(lane int, wt *gitx.Worktree) []string {
+	if wt == nil {
+		return r.cfg.Paths
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s, ok := r.laneScope[lane]; ok {
+		return s
+	}
+	return r.cfg.Paths
+}
+
+// runSplitPart runs one copy of a split pass under its scope. A copy whose
+// part is empty (fewer parts in the tree than copies) does not run: running it
+// unscoped would overlap the others.
+func (r *Runner) runSplitPart(ctx context.Context, wt *gitx.Worktree, q laneItem) Result {
+	scope, err := r.splitScope(ctx, wt, q)
+	if err != nil {
+		r.logReview(q.loop, q.lane, q.review, "Cannot list the tree to split %s: %v", q.review, err)
+		res := Result{Review: q.review, Agent: r.pickAgent(q.review, nil), ExitCode: -1,
+			Status: StatusFail, Detail: "split: cannot list the tree: " + err.Error()}
+		r.publishReviewEnd(res, q.loop, "", "", 1)
+		return res
+	}
+	if len(scope) == 0 {
+		r.logReview(q.loop, q.lane, q.review, "Split: %s part %d/%d has no files left, so it does not run",
+			q.review, q.part, q.parts)
+		res := Result{Review: q.review, Agent: r.pickAgent(q.review, nil), ExitCode: -1,
+			Status: StatusSkipped, Detail: fmt.Sprintf("split part %d/%d: no files left", q.part, q.parts)}
+		r.publishReviewEnd(res, q.loop, "", "", 1)
+		return res
+	}
+	r.logReview(q.loop, q.lane, q.review, "Split: %s part %d/%d: %s", q.review, q.part, q.parts,
+		strings.Join(scope, ", "))
+	r.mu.Lock()
+	if r.laneScope == nil {
+		r.laneScope = map[int][]string{}
+	}
+	r.laneScope[q.lane] = scope
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.laneScope, q.lane)
+		r.mu.Unlock()
+	}()
+	return r.runLaneReview(ctx, wt, q.review, q.loop, q.lane, q.idx)
+}

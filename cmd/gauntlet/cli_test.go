@@ -88,8 +88,8 @@ func TestVersionReportsOutputFailure(t *testing.T) {
 			code, diagnostic := captureStderrFor(t, func() int {
 				return run([]string{arg})
 			})
-			if code != exitFail || !strings.Contains(diagnostic.String(), "cannot write the version:") {
-				t.Fatalf("exit %d, stderr %q", code, diagnostic.String())
+			if code != exitFail || !strings.Contains(diagnostic, "cannot write the version:") {
+				t.Fatalf("exit %d, stderr %q", code, diagnostic)
 			}
 		})
 	}
@@ -109,8 +109,8 @@ func TestHelpReportsOutputFailure(t *testing.T) {
 			os.Stdout = out
 			defer func() { os.Stdout = original }()
 			code, diagnostic := captureStderrFor(t, func() int { return run(argv) })
-			if code != exitFail || !strings.Contains(diagnostic.String(), "cannot write the help screen:") {
-				t.Fatalf("exit %d, stderr %q", code, diagnostic.String())
+			if code != exitFail || !strings.Contains(diagnostic, "cannot write the help screen:") {
+				t.Fatalf("exit %d, stderr %q", code, diagnostic)
 			}
 		})
 	}
@@ -535,7 +535,7 @@ func TestShowSaysWhenARunRecordedNoEvents(t *testing.T) {
 	if out != "" {
 		t.Errorf("stdout carries the replay and nothing else, got:\n%s", out)
 	}
-	if !strings.Contains(errs.String(), "recorded no events") {
+	if !strings.Contains(errs, "recorded no events") {
 		t.Errorf("stderr note = %q, want it to say the run recorded no events", errs)
 	}
 	resetExit()
@@ -545,7 +545,7 @@ func TestShowSaysWhenARunRecordedNoEvents(t *testing.T) {
 		}
 		return 0
 	})
-	if !strings.Contains(errs.String(), "recorded no events") {
+	if !strings.Contains(errs, "recorded no events") {
 		t.Errorf("stderr note = %q, want it to say the run recorded no events", errs)
 	}
 }
@@ -607,10 +607,11 @@ func TestShowNamesTheRestoreCommandForAPrunedRun(t *testing.T) {
 var ansiEscapeRe = regexp.MustCompile("\x1b\\[[0-9;]*m")
 
 // The columns must line up with the header whatever the cells hold: a run id
-// is a stamp plus the pid in hex, so it is 17 characters on one machine and 24
-// on the next, and a fixed width lined the header up on the first and shoved
-// every column after RUN sideways on the second. The FAILED column has to
-// survive color as well: escapes inside a width verb count as width.
+// is a 16-character stamp, a dash, and the pid in unpadded hex, so it is
+// 20 characters for the pid in the first entry below and 22 for the second,
+// and a fixed width would line the header up on one and shove every column
+// after RUN sideways on the other. The FAILED column has to survive color as
+// well: escapes inside a width verb count as width.
 func TestRunsColumnsLineUp(t *testing.T) {
 	strip := func(s string) string { return ansiEscapeRe.ReplaceAllString(s, "") }
 	entries := []journal.Summary{

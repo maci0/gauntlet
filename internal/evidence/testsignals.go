@@ -57,7 +57,14 @@ func testConfig(name string) bool {
 }
 
 func testFixture(rel string) bool {
-	for part := range strings.SplitSeq(foldKey(filepath.ToSlash(rel)), "/") {
+	return testFixtureFolded(foldKey(filepath.ToSlash(rel)))
+}
+
+// testFixtureFolded is testFixture over an already-folded path. record and
+// the peek path classify every file in a tree, and refolding the same path
+// in each helper re-ran NFC+lower+NFC per helper per file.
+func testFixtureFolded(lower string) bool {
+	for part := range strings.SplitSeq(lower, "/") {
 		if part == "testdata" || part == "fixtures" || part == "examples" {
 			return true
 		}
@@ -76,14 +83,21 @@ func testDir(part string) bool {
 
 // testFile is a test by its own name or by a test directory it sits in.
 func testFile(rel string) bool {
-	if isTestFile(foldKey(filepath.Base(rel))) {
+	return testFileFolded(rel, foldKey(filepath.ToSlash(rel)))
+}
+
+// testFileFolded is testFile over an already-folded path: lower is
+// foldKey(filepath.ToSlash(rel)), and base is filepath.Base(rel) unfolded
+// for the case-sensitive suffix checks testFile keeps.
+func testFileFolded(rel, lower string) bool {
+	if isTestFile(pathBaseFolded(lower)) {
 		return true
 	}
 	base := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
 	if strings.HasSuffix(base, "Test") || strings.HasSuffix(base, "Tests") || strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs") {
 		return true
 	}
-	for part := range strings.SplitSeq(foldKey(filepath.ToSlash(rel)), "/") {
+	for part := range strings.SplitSeq(lower, "/") {
 		if testDir(part) {
 			return true
 		}
@@ -91,9 +105,17 @@ func testFile(rel string) bool {
 	return false
 }
 
-// testPath is a test, or a fixture tree a test reads.
-func testPath(rel string) bool {
-	return testFixture(rel) || testFile(rel)
+// pathBaseFolded is the last element of an already-folded slash path.
+func pathBaseFolded(lower string) string {
+	if i := strings.LastIndexByte(lower, '/'); i >= 0 {
+		return lower[i+1:]
+	}
+	return lower
+}
+
+// testPathFolded is a test, or a fixture tree a test reads.
+func testPathFolded(rel, lower string) bool {
+	return testFixtureFolded(lower) || testFileFolded(rel, lower)
 }
 
 // programData is a file whose game, graphics and machine-level code is data
@@ -103,10 +125,14 @@ func testPath(rel string) bool {
 // named for what it does (DepthTest.cpp, HitTest.cpp) outside a test directory
 // is production code, so neither is data.
 func programData(rel string) bool {
-	if testFixture(rel) || carriedTree(rel) {
+	return programDataFolded(rel, foldKey(filepath.ToSlash(rel)))
+}
+
+func programDataFolded(rel, lower string) bool {
+	if testFixtureFolded(lower) || carriedTreeFolded(lower) {
 		return true
 	}
-	if isTestFile(foldKey(filepath.Base(rel))) {
+	if isTestFile(pathBaseFolded(lower)) {
 		return false
 	}
 	for part := range strings.SplitSeq(foldKey(filepath.ToSlash(filepath.Dir(rel))), "/") {
@@ -122,7 +148,11 @@ func programData(rel string) bool {
 // Unity's package convention), a template a tool copies out, or a project
 // under external/.
 func carriedTree(rel string) bool {
-	for part := range strings.SplitSeq(foldKey(filepath.ToSlash(rel)), "/") {
+	return carriedTreeFolded(foldKey(filepath.ToSlash(rel)))
+}
+
+func carriedTreeFolded(lower string) bool {
+	for part := range strings.SplitSeq(lower, "/") {
 		switch part {
 		case "examples", "sample", "samples", "samples~", "demo", "demos", "template", "templates", "external", "extern":
 			return true

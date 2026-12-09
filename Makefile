@@ -77,7 +77,7 @@ GO_VERSION ?= 1.27.4
 
 # Scripts job pins, matching .github/workflows/ci.yml (TestScriptsToolPinsMatchCI).
 RUFF_VERSION ?= 0.16.4
-MYPY_VERSION ?= 2.3.1
+TY_VERSION ?= 1.3.0
 RICH_VERSION ?= 15.0.0
 YAMLLINT_VERSION ?= 1.38.0
 UV_VERSION ?= 0.12.6
@@ -180,7 +180,7 @@ help: ## show available targets
 # calls no library through it (`ldd` says "statically linked"), yet the
 # kernel refuses to exec it on a musl system (Alpine) whose loader is
 # `/lib/ld-musl-*.so.1`, reporting the missing interpreter as "No such
-# file or directory" — so the shipped Linux binary links
+# file or directory". The shipped Linux binary therefore links
 # `-buildmode=exe`, fully static, and runs on glibc and musl alike. A
 # musl user who builds from source gets that same static link from
 # `make build` on that host. Its GNU_STACK segment is RW (never
@@ -249,17 +249,23 @@ TEST_TIMEOUT ?= 60m
 # the cached-result bypass: -count=1 is forced after it for the same reason
 # -timeout is, so a stored pass cannot answer for tests that never ran, and
 # -shuffle=on is forced after it so the order-shuffled promise of `make test`
-# holds however TESTFLAGS was written. The skip tally reads the run's own
-# verbose verdicts (`--- SKIP:`, subtests included), so a test that skips
-# itself on an absent tool is at least visible in the output of the gate that
-# passed over it; without -v that count stays zero and the line says so rather
-# than inventing one. A package that reports `[no tests to run]` while every
+# holds however TESTFLAGS was written. -v sits after TESTFLAGS too, for the
+# same reason: the skip tally below reads the run's verbose verdicts
+# (`--- SKIP:`, subtests included), which `go test` prints without -v not at
+# all. Under the old wording a caller who set TESTFLAGS=-v got the tally and
+# one who left the default got none, so a test skips itself on an absent tool
+# and the gate passes over it in silence. TestMakefileTestReportsSkippedTests
+# pins it. A package that reports `[no tests to run]` while every
 # other package ran is refused even with no RUN: a build-tagged suite whose
 # only files left the build reads green over nothing, which is the same
-# silent pass as the RUN case below in the whole-tree run.
+# silent pass as the RUN case below in the whole-tree run. With RUN set on
+# the whole tree (`make test RUN=TestName`, the documented one-test loop),
+# only a run where no package matched is refused: the other packages
+# reporting `[no tests to run]` is the expected shape of a pattern that
+# lives in one package.
 define RUN_TESTS
 	@log="$(TMPDIR)/test.$$$$.log"; \
-	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -timeout=$(TEST_TIMEOUT) -run '$(RUN)' $(1) 2>&1; \
+	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -v -timeout=$(TEST_TIMEOUT) -run '$(RUN)' $(1) 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
 	case "$$rc" in \
@@ -269,7 +275,10 @@ define RUN_TESTS
 			rm -f "$$log" "$$log.status"; exit 1 ;; \
 	esac; \
 	if [ "$$rc" -ne 0 ]; then rm -f "$$log" "$$log.status"; exit "$$rc"; fi; \
-	if grep -q 'no tests to run' "$$log"; then \
+	notests=$$(grep -c '^ok.*\[no tests to run\]' "$$log" 2>/dev/null || true); \
+	rantests=$$(grep -c '^ok' "$$log" 2>/dev/null || true); \
+	if [ -n "$(RUN)" ] && [ "$$notests" -lt "$$rantests" ]; then :; \
+	elif grep -q 'no tests to run' "$$log"; then \
 		echo "test: a package selected no tests under this build, so it passed over nothing:" >&2; \
 		grep 'no tests to run' "$$log" >&2; \
 		if [ -n "$(RUN)" ]; then \
@@ -280,10 +289,10 @@ define RUN_TESTS
 		fi; \
 		rm -f "$$log" "$$log.status"; exit 1; \
 	fi; \
-	skipped=$$(awk '/^--- SKIP:/ || /^    --- SKIP:/ { n++ } END { print n + 0 }' "$$log"); \
+	skipped=$$(awk '/^[[:space:]]*--- SKIP:/ { n++ } END { print n + 0 }' "$$log"); \
 	if [ "$$skipped" -ne 0 ]; then \
 		echo "test: $$skipped test(s) skipped in this run (--- SKIP:): a gate that passed over them is not evidence they pass" >&2; \
-		grep -E '^--- SKIP:|^    --- SKIP:' "$$log" >&2 || true; \
+		grep -E '^[[:space:]]*--- SKIP:' "$$log" >&2 || true; \
 	fi; \
 	rm -f "$$log" "$$log.status"
 endef
@@ -351,16 +360,19 @@ test-fast: ## run one package's tests without the race detector: make test-fast 
 # detector, no coverage, the Makefile's tags and environment, and the one
 # package named. `go test -bench` already compiles optimized; adding
 # -race would instrument the code being timed and report the detector's
-# cost as the program's. TestMakefileSpeedFiguresRunInShippedMode fails
-# any `go test` line carrying -bench, -cpuprofile or -memprofile that
-# also carries -race or -cover.
+# cost as the program's. No -benchtime override: the testing package's
+# calibrated iteration count is the unit, and one timed iteration reports
+# process-start noise as the program's speed.
+# TestMakefileSpeedFiguresRunInShippedMode fails any `go test` line
+# carrying -bench, -cpuprofile or -memprofile that also carries -race or
+# -cover.
 .PHONY: bench
 bench: | toolchain-min test-tmpdir
 bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./internal/journal [RUN=BenchmarkNameRegex]
 	$(call NEEDS_PKG,bench)
 	@pat='$(if $(RUN),$(RUN),.)'; \
 	log="$(TMPDIR)/bench.$$$$.log"; \
-	{ CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench="$$pat" -benchtime=1x -count=1 $(PKG) 2>&1; \
+	{ CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench="$$pat" -count=1 $(PKG) 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
 	case "$$rc" in \
@@ -381,12 +393,28 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 cover: | toolchain-min test-tmpdir test-cgo
 cover: ## test coverage summary, gated by COVER_MIN
 	@mkdir -p "$(DIST)"
-# -count=1 and -shuffle=on sit after TESTFLAGS for the same reason RUN_TESTS
-# forces them: a stored pass carries no coverage profile, and an unshuffled
-# suite is a different gate than the one that set COVER_MIN. The coverprofile
-# is named after TESTFLAGS so a caller-supplied one cannot redirect the file
-# the floor below reads.
-	TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -timeout=$(TEST_TIMEOUT) -coverprofile="$(DIST)/coverage.out" ./...
+# -count=1, -shuffle=on, and -v sit after TESTFLAGS for the same reason
+# RUN_TESTS forces them: a stored pass carries no coverage profile, an
+# unshuffled suite is a different gate than the one that set COVER_MIN, and
+# without -v a skipped test reports nothing for the tally below to count. The
+# coverprofile is named after TESTFLAGS so a caller-supplied one cannot
+# redirect the file the floor below reads.
+	@log="$(DIST)/coverage.log"; \
+	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -v -timeout=$(TEST_TIMEOUT) -coverprofile="$(DIST)/coverage.out" ./... 2>&1; \
+	echo $$? >"$$log.status"; } | tee "$$log"; \
+	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
+	case "$$rc" in \
+		''|*[!0-9]*) \
+			echo "cover: the test scratch directory $(TMPDIR) is not writable, so this run reported nothing to check" >&2; \
+			rm -f "$$log" "$$log.status"; exit 1 ;; \
+	esac; \
+	if [ "$$rc" -ne 0 ]; then rm -f "$$log" "$$log.status"; exit "$$rc"; fi; \
+	skipped=$$(awk '/^[[:space:]]*--- SKIP:/ { n++ } END { print n + 0 }' "$$log"); \
+	if [ "$$skipped" -ne 0 ]; then \
+		echo "cover: $$skipped test(s) skipped in this run (--- SKIP:): a gate that passed over them is not evidence they pass" >&2; \
+		grep -E '^[[:space:]]*--- SKIP:' "$$log" >&2 || true; \
+	fi; \
+	rm -f "$$log" "$$log.status"
 	@total=$$($(GO) tool cover -func="$(DIST)/coverage.out" | awk '/^total:/ {print $$3}'); \
 		echo "total coverage: $$total (floor $(COVER_MIN)%)"; \
 		awk -v got="$${total%\%}" -v min="$(COVER_MIN)" 'BEGIN { \
@@ -650,12 +678,12 @@ verify: check check-scripts ## the pull request's static checks and all three ta
 # 0.0.0, so the drift note below compared that against UV_VERSION and fired
 # on every run, on every machine, whatever uv was installed.
 .PHONY: check-scripts
-check-scripts: check-workflow-shell ## ruff, mypy --strict, and yamllint --strict, plus shellcheck and node --check (CI parity)
+check-scripts: check-workflow-shell ## ruff, ty check, and yamllint --strict, plus shellcheck and node --check (CI parity)
 	@command -v uvx >/dev/null 2>&1 || { \
 		echo "check-scripts: uvx not found on PATH (install uv $(UV_VERSION): https://docs.astral.sh/uv/getting-started/installation/)" >&2; \
 		echo "CI runs: uvx ruff@$(RUFF_VERSION) check scripts" >&2; \
 		echo "         uvx ruff@$(RUFF_VERSION) format --check scripts" >&2; \
-		echo "         uvx --with rich==$(RICH_VERSION) mypy@$(MYPY_VERSION) --strict scripts" >&2; \
+		echo "         uvx --with rich==$(RICH_VERSION) ty@$(TY_VERSION) check scripts" >&2; \
 		echo "         uvx yamllint@$(YAMLLINT_VERSION) --strict .github" >&2; \
 		echo "         shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode" >&2; \
 		echo "         node --check examples/zcode/macos/zcode-keyring.cjs" >&2; \
@@ -684,7 +712,7 @@ check-scripts: check-workflow-shell ## ruff, mypy --strict, and yamllint --stric
 		fi
 	uvx ruff@$(RUFF_VERSION) check scripts
 	uvx ruff@$(RUFF_VERSION) format --check scripts
-	uvx --with rich==$(RICH_VERSION) mypy@$(MYPY_VERSION) --strict scripts
+	uvx --with rich==$(RICH_VERSION) ty@$(TY_VERSION) check scripts
 	uvx yamllint@$(YAMLLINT_VERSION) --strict .github
 	shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode
 	node --check examples/zcode/macos/zcode-keyring.cjs
@@ -771,6 +799,14 @@ fmt-scripts: ## rewrite scripts with ruff format
 	}
 	uvx ruff@$(RUFF_VERSION) format scripts
 
+# Maintainer screenshot regeneration. The script stays the owner of its
+# preflights (bash, browser, ImageMagick, fc-match fonts); this target only
+# gives the documented command a discoverable name in `make help`, matching
+# what `make doctor` already calls the prerequisite set.
+.PHONY: shots
+shots: ## regenerate the README screenshots with scripts/shots.sh
+	./scripts/shots.sh
+
 # Advisory scan of the dependency graph, the same invocation vulnscan.yml
 # runs on pull requests that touch go.mod or go.sum. The executable is pinned
 # for reproducibility; it still reads the current advisory database. One of
@@ -813,7 +849,7 @@ install: build ## install into $(BINDIR) (BINDIR defaults to $(HOME)/.local/bin)
 	@# update` gives its copy, so a locally built install can be rolled back
 	@# the same way a released one is, unless it is the same binary: a second
 	@# `make install` of an unchanged build would leave nothing to roll back to.
-	@if [ -f "$(BINDIR)/$(BINARY)" ] && ! cmp -s "$(BINARY)" "$(BINDIR)/$(BINARY)"; then cp -p "$(BINDIR)/$(BINARY)" "$(BINDIR)/$(BINARY).previous"; fi
+	@if [ -f "$(BINDIR)/$(BINARY)" ] && ! cmp -s "$(BINARY)" "$(BINDIR)/$(BINARY)"; then cp -p "$(BINDIR)/$(BINARY)" "$(BINDIR)/$(BINARY).previous"; if command -v sha256sum >/dev/null 2>&1; then sha256sum "$(BINDIR)/$(BINARY).previous" | cut -d' ' -f1 > "$(BINDIR)/$(BINARY).previous.sha256"; else shasum -a 256 "$(BINDIR)/$(BINARY).previous" | cut -d' ' -f1 > "$(BINDIR)/$(BINARY).previous.sha256"; fi; fi
 	install -m 0755 "$(BINARY)" "$(BINDIR)/$(BINARY)"
 	@case ":$$PATH:" in *:"$(BINDIR)":*) ;; *) \
 		echo "note: $(BINDIR) is not on PATH; add it so $(BINARY) can be found" >&2 ;; esac
@@ -851,7 +887,7 @@ clean: ## remove build artifacts
 # than a `key=value` one, and it is chosen per GOOS here (see BUILD_MODE
 # above): Linux assets record `exe` (static, no PT_INTERP, so they exec on
 # musl and glibc alike) and Darwin assets record `pie`. A dropped or swapped
-# flag — or a hand-built replacement at the wrong mode — fails here instead
+# flag (or a hand-built replacement at the wrong mode) fails here instead
 # of shipping bytes its name does not describe.
 .PHONY: dist
 dist: | toolchain
@@ -1124,12 +1160,12 @@ release-version:
 			exit 1;; \
 	esac
 
-# The first command a contributor runs on a new machine has to answer the whole
-# "what is missing" question, and today no single one does: the Go minimum is
-# caught by toolchain-min, the C compiler by test-cgo, and uvx and shellcheck
-# by check-scripts, which `make verify` reaches only after `make check` has run.
-# A machine missing two of them learns about the second one by installing the
-# first and running the loop again, which is an afternoon per missing tool.
+# The first command a contributor runs on a new machine answers the whole
+# "what is missing" question in one run: without it the Go minimum is caught
+# by toolchain-min, the C compiler by test-cgo, and uvx and shellcheck by
+# check-scripts, which `make verify` reaches only after `make check` has run,
+# so a machine missing two of them learns about the second only after
+# installing the first and running the loop again.
 #
 # Every check below reports the tool, what to install, and which targets need
 # it, and the failure is counted rather than raised at the first gap: a

@@ -8,6 +8,19 @@ import (
 	"testing"
 )
 
+// foldName composes after the lowercase, as evidence.foldKey does.
+// "T" plus a combining diaeresis lowercases to "t" plus that mark, while
+// the composed lowercase "ẗ" (U+1E97) stays one rune, so folding with NFC
+// first alone keyed the two spellings of one name apart.
+func TestFoldNameComposesAfterLowercase(t *testing.T) {
+	decomposed := "T\u0308-agent"
+	composed := "\u1e97-agent"
+	if foldName(decomposed) != foldName(composed) {
+		t.Errorf("foldName(%q) = %q, foldName(%q) = %q; one name stored as two keys",
+			decomposed, foldName(decomposed), composed, foldName(composed))
+	}
+}
+
 // An agent name is keyed on foldName at every site that stores one or looks one
 // up, and isBuiltinTool is one of those sites. It compared with EqualFold,
 // whose SimpleFold orbits equate runes the name key keeps apart: the long s

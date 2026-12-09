@@ -41,7 +41,8 @@ names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
 - `uvx` (from [uv](https://docs.astral.sh/uv/getting-started/installation/)),
   shellcheck, and node on `PATH`, for `make check-scripts` and so for
   `make verify`. The Go half of the tree needs none of them. macOS ships no
-  shellcheck: `brew install shellcheck`.
+  shellcheck: `brew install shellcheck`. Node's pin is in `.node-version`
+  (read by nvm/fnm/volta) and must match `NODE_VERSION` in the Makefile.
 
 ## Build and test
 
@@ -145,8 +146,8 @@ make verify           # check, check-scripts, and the suite under all three tag 
 
 `make check` is `go mod tidy -diff`, a gofmt check, `go fix -diff`, vet, and
 staticcheck, across the three tag configurations CI tests (default `sqlite`,
-bare, and `notoktop`). It mirrors the first step of ci.yml. Each finding names
-its fix:
+bare, and `notoktop`). It mirrors the first step of
+[ci.yml](.github/workflows/ci.yml). Each finding names its fix:
 
 - `needs gofmt:` is fixed by `make fmt`.
 - A `go fix` diff names the invocation that applies it, under the tag set it
@@ -161,7 +162,7 @@ adds fails the gate instead of staying off. `make staticcheck TAGS=...` runs
 one tag set.
 
 The `scripts` job lints `scripts/` with ruff (rules in
-[pyproject.toml](pyproject.toml)) and mypy `--strict`, the YAML in
+[pyproject.toml](pyproject.toml)) and `ty check`, the YAML in
 [.github/](.github) with yamllint `--strict` (rules in [.yamllint](.yamllint)),
 runs shellcheck on `scripts/shots.sh`, on the
 `examples/zcode/macos/zcode` launcher, and on every workflow `run:` body
@@ -192,13 +193,14 @@ so a manual run never cancels the push it repeats.
 ## Maintainer scripts
 
 `scripts/` is not part of the build; only its lint runs on a pull request.
-The two entry points below are run by hand and have no `make` target.
+The screenshot entry point has the `make shots` target below; the suggester
+calibrator is run by hand.
 
 The README screenshots (`assets/dashboard.png`, `assets/launcher.png`) are
 regenerated with:
 
 ```sh
-./scripts/shots.sh
+make shots
 ```
 
 It needs uv, a Chromium-based browser, ImageMagick, and fontconfig
@@ -331,12 +333,15 @@ same deploy without uploading, so a config the pinned wrangler rejects
 fails before a publish rather than during one; `site-deploy` depends on it.
 Publishing needs an authenticated wrangler session (`npx wrangler login`, or
 `CLOUDFLARE_API_TOKEN` scoped to this site): no credential lives in this tree.
+There is no rollback target: each deploy replaces the served assets in place,
+so a bad publish is undone by fixing `site/public/` and running
+`make site-deploy` again, not by redeploying a prior version.
 Nothing in the Go tree reads it, so only the tests in
 [cmd/gauntlet](cmd/gauntlet) check it: `site_test.go` pins the color tokens and
 markup invariants WCAG 2.2 AA needs, and `siteassets_test.go` the assets the
 deploy publishes. Its logos and dashboard
 screenshot are copies of the ones in `assets/`, because the site deploys
-`site/public` alone. `./scripts/shots.sh` rewrites the deployed copy of the
+`site/public` alone. `make shots` (via `./scripts/shots.sh`) rewrites the deployed copy of the
 dashboard beside the asset it renders, so regenerating the screenshots no
 longer leaves the site on the previous picture. `siteassets_test.go` in the
 same package holds the deploy to that: a deployed copy that differs from the

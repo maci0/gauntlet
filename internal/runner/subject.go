@@ -22,8 +22,9 @@ import (
 
 // subjectMax is the conventional 72-character cap for a subject, applied to
 // the generated and the agent-supplied alike. An agent's SUBJECT: line is
-// bounded separately at 100 runes by agent.ParseSubject and already went
-// through that sanitizer; the clip here is the second half, the one that keeps
+// bounded separately at 100 runes by agent.ParseSubject, through
+// cleanReportedLine (secret redaction, hidden-rune stripping, trim, then a
+// grapheme-safe clip); the clip here is the second half, the one that keeps
 // that 100-rune line from reaching history, a PR title, and a merge message.
 const subjectMax = 72
 
@@ -56,9 +57,11 @@ var attributionRe = regexp.MustCompile(`(?i)(?:^|[\s(])(?:co-authored-by|generat
 	`|cursoragent|🤖|\bwith (?:claude|chatgpt|codex|gemini|copilot|cursor|qwen|deepseek|kimi|openai|anthropic)\b`)
 
 // attributesTheModel reports whether a subject credits a model or an agent
-// CLI. gitx strips these from a message's trailers once the commit exists; the
-// subject is written by the agent's own hand and would carry one straight
-// through that sweep, into a permanent history line and a pull request title.
+// CLI. gitx.StripAITrailers strips AI attribution trailers (co-authored-by,
+// generated-by, made-with, and cursoragent lines) from a commit message once
+// the commit exists; the subject is written by the agent's own hand and would
+// carry one straight through that sweep, into a permanent history line and a
+// pull request title.
 func attributesTheModel(s string) bool {
 	return attributionRe.MatchString(s)
 }
@@ -83,7 +86,9 @@ func subjectFromChanges(ch gitx.Changes) string {
 	// Sorting by byte value names "Zebra.go" ahead of "apple.go" and every
 	// capitalized path ahead of every lowercase one, and that name is what
 	// reaches the history, the PR title, and the merge message. fuzzy.Sort is
-	// the one ordering in this tree (see its doc for why).
+	// the collation ordering in this tree (see its doc for why); internal
+	// sorts that never reach a reader (stack branch names, sandbox roots)
+	// still use byte order.
 	fuzzy.Sort(files)
 	typ := subjectType(files)
 	what := subjectWhat(files, len(ch.Tracked) == 0)

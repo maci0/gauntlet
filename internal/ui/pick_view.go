@@ -18,13 +18,10 @@ import (
 	"github.com/maci0/gauntlet/internal/fuzzy"
 )
 
-// filterMissedMsg is what a filter that matched nothing says, in the two
-// places that have room for a sentence: the block line and the hint. It is
-// built by filterMissedMsgFor so a near miss can name the review it meant,
-// the way --reviews and the agent spec parser already answer a mistyped name
-// (see prompt.Set's unknownError and fuzzy.Closest). Telling a reader that
-// nothing matched, when one edit away a review would have, is the search
-// dead end this screen exists to avoid.
+// filterMissedMsg is what a filter that matched nothing says where the
+// line has room for a sentence. filterMissedMsgFor builds the near-miss
+// form, naming the closest review as prompt.Set.unknownError and the
+// agent spec parser already do for a mistyped name.
 const filterMissedMsg = "no reviews match this filter (esc clears it)"
 
 // filterMissedMsgFor is filterMissedMsg, naming the nearest review when the
@@ -69,12 +66,8 @@ func (p *picker) View() string {
 	}
 	leftW := clampi(p.w*3/5, min(34, capW), capW)
 	rightW := p.w - leftW - 1
-	// The two panels on the right divide the rows they have between them, and
-	// the tree beside them takes what it needs.
 	runH := p.paneHeight(paneOptions)
 	agentH := p.paneHeight(paneAgents)
-	// The tree takes what it needs and no more; the panels beside it are
-	// sized by the terminal, not by how many groups happen to be open.
 	reviewH := p.paneHeight(paneReviews)
 
 	right := lipgloss.JoinVertical(lipgloss.Left,
@@ -90,12 +83,9 @@ func (p *picker) View() string {
 	}, "\n"), "\n"), p.h)
 }
 
-// bottomAnchor drops the room a taller terminal leaves between the panels and
-// the three lines under them. The panes are sized by what they hold, so a
-// terminal with few groups open and a short agent list leaves a gap; the gap
-// belongs above the command, the status line, and the keys, never inside the
-// last row. That is where the dashboard puts its footer too, so the keys a
-// reader reaches for sit on the bottom row at every terminal size.
+// bottomAnchor drops unused rows between the panels and the three lines
+// under them (command, status, keys), so the keys sit on the bottom row
+// at every terminal size, as the dashboard's footer does.
 func bottomAnchor(rows []string, h int) string {
 	const floor = 3 // command, status, keys
 	if gap := h - len(rows); gap > 0 && len(rows) > floor {
@@ -175,10 +165,9 @@ func (p *picker) renderCommand() string {
 	return clipEllipsis(styleDim.Render(prompt)+styleValue.Render("gauntlet "+strings.Join(argv, " ")), p.w)
 }
 
-// filterSummary says how much of the catalog a kept filter still covers,
-// which is the reading the review pane would have given and this view has
-// nowhere else to put. A filter that matched nothing says so in the same
-// words the wide view warns with, so the two screens agree on the miss.
+// filterSummary is the narrow view's filter line: how much of the catalog
+// the filter still covers. A miss reuses filterMissedMessage, so the two
+// views name the same near miss.
 func (p *picker) filterSummary() string {
 	n := len(p.visibleReviews())
 	// While the reader is still typing, the line is the field they are editing,
@@ -199,9 +188,8 @@ func (p *picker) filterSummary() string {
 	return fmt.Sprintf("filter %q: %d of %d reviews", p.filter, n, len(p.knownReviews))
 }
 
-// filterMissedMessage is filterMissedMsgFor over this run's reviews, so the
-// block line, the reviews pane, and the status line all name the same review
-// for the same filter.
+// filterMissedMessage is filterMissedMsgFor over this run's reviews, so
+// every surface that reports a miss names the same near miss.
 func (p *picker) filterMissedMessage() string {
 	return filterMissedMsgFor(p.filter, p.knownReviews)
 }
@@ -432,9 +420,22 @@ func (p *picker) renderKeys() string {
 	// a fills or empties what the focused pane is showing. The run pane shows
 	// switches rather than a selection, so there is nothing there for it to
 	// take: the key is left off rather than advertised as one that does
-	// nothing. The dashboard's legend drops dead keys the same way.
-	if p.focus != paneOptions {
+	// nothing. The dashboard's legend drops dead keys the same way. An
+	// agents pane with nothing installed is the same shape in the other
+	// direction: focus reaches it, its row says what is missing, and
+	// neither space nor a can toggle a row that is not there.
+	if p.focus != paneOptions && !(p.focus == paneAgents && len(p.cfg.Agents) == 0) {
 		keys = append(keys, keyHint{"a", "all/none"})
+	}
+	if p.focus == paneAgents && len(p.cfg.Agents) == 0 {
+		// Space toggles a row of the focused pane, and this pane has none:
+		// naming it here advertised a toggle that does nothing, the one key
+		// a reader cannot tell from a broken one. Move goes with it, since
+		// move() cannot step a list of zero rows either; tab and the arrows
+		// still leave the pane, and stay named.
+		keys = slices.DeleteFunc(slices.Clone(keys), func(k keyHint) bool {
+			return k.k == "space" || k.k == "j/k"
+		})
 	}
 	switch {
 	case p.typing:
@@ -484,12 +485,21 @@ func joinKeys(keys []keyHint, gap, fold string, w int, tight bool) (string, bool
 	}
 	// The gap is measured in cells, like the segments: a gap wider than its
 	// byte length (a middle dot, a wide space) would otherwise push a segment
-	// that fits over the line and drop it.
+	// that fits over the line and drop it. Widths are carried as a running
+	// total rather than re-measuring each joined prefix: lipgloss.Width walks
+	// graphemes, so re-joining and re-measuring on every step was O(n^2) in
+	// segments, the same trap footerLegend already avoids.
 	gapW := lipgloss.Width(gap)
+	prefixW := lipgloss.Width(segs[0])
 	for i, seg := range segs {
-		if i > 0 && lipgloss.Width(strings.Join(segs[:i], gap))+gapW+lipgloss.Width(seg) > w {
+		if i == 0 {
+			continue
+		}
+		segW := lipgloss.Width(seg)
+		if prefixW+gapW+segW > w {
 			return strings.Join(segs[:i], gap), false
 		}
+		prefixW += gapW + segW
 	}
 	return full, true
 }
@@ -515,18 +525,23 @@ const panelBorderColumns = 4
 // "/ fi" names a key that does not exist. It is the small-terminal fallback's
 // version of joinKeys, which does the same over the styled legend.
 func fitSegments(segs []string, gap string, w int) string {
+	// Running width, measured once per segment: re-measuring the accumulated
+	// string per step re-walked every prefix (footerLegend's trap).
 	out, dropped := segs[0], false
+	outW, gapW := lipgloss.Width(out), lipgloss.Width(gap)
 	for _, s := range segs[1:] {
-		if lipgloss.Width(out)+lipgloss.Width(gap)+lipgloss.Width(s) > w {
+		sw := lipgloss.Width(s)
+		if outW+gapW+sw > w {
 			dropped = true
 			break
 		}
 		out += gap + s
+		outW += gapW + sw
 	}
 	// What did not fit is marked, the way fitRight and fitTitle mark theirs. A
 	// key row that silently ends at "? help" reads as the whole set of keys, and
 	// help is the one segment a narrow pane is likeliest to lose.
-	if dropped && lipgloss.Width(out)+lipgloss.Width(gap)+1 <= w {
+	if dropped && outW+gapW+1 <= w {
 		out += gap + "…"
 	}
 	return out
@@ -610,7 +625,7 @@ func (p *picker) renderNarrow() string {
 }
 
 func (p *picker) renderHelp() string {
-	return renderHelpPage(p.helpLines(), p.helpScroll, p.w, p.h)
+	return renderHelpPageMotion(p.helpLines(), p.helpScroll, p.w, p.h, false)
 }
 
 // qLeave is how leaving is spelled: one press arms, a second throws the run

@@ -23,8 +23,8 @@ import (
 // their packages, or `strings` on their binaries, and the same fixtures appear
 // in internal/streamjson and in toktop's agentusage.
 //
-// Transcript cases need the optional reader, so they run only under
-// every build but `-tags notoktop`; the stream cases run in all of them.
+// Transcript cases need the optional reader, so they run only in builds
+// without `-tags notoktop`; the stream cases run in all of them.
 //
 // A rate needs two things: a growing count and the time between the readings.
 // Stream cases print each report to stdout, so each one is read and published

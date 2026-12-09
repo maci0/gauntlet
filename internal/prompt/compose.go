@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/normalize"
 )
@@ -24,11 +25,11 @@ var rules embed.FS
 // time, so their bytes are the same for the life of the process, and Compose
 // reads several of them once per attempt: without this a run composing one
 // prompt per review re-read and re-copied the same immutable text every time.
-var ruleCache sync.Map
+var ruleCache sync.Map // string -> string; the unchecked assertion below holds by construction (only Store call site)
 
 func rule(name string) string {
 	if cached, ok := ruleCache.Load(name); ok {
-		return cached.(string)
+		return cached.(string) // invariant: only rule() stores here, always string
 	}
 	b, err := rules.ReadFile("rules/" + name)
 	if err != nil {
@@ -80,8 +81,9 @@ var (
 // stripReportSections drops report-only prompt sections for auto-fix runs.
 //
 // Each prompt carries a finding template and an Output format section that the
-// suffix overrides anyway; stripping them at composition time saves ~30% of
-// the prompt and removes text that fights the auto-fix rules. The Important
+// suffix overrides anyway; stripping them at composition time removes that
+// text from the prompt (~11% of the bundled prompts) and removes text that
+// fights the auto-fix rules. The Important
 // block that follows them is kept, and the .md files stay intact for
 // standalone use.
 func stripReportSections(text string) string {
@@ -178,7 +180,7 @@ const (
 // the raw form never equalled its own rendering and the entry was refused
 // with a message about line breaks and length that the entry did not have.
 func PathEntrySafe(s string) bool {
-	s = nfc(s)
+	s = fuzzy.NFC(s)
 	if s == "" || utf8.RuneCountInString(s) > PathEntryMax {
 		return false
 	}
@@ -211,7 +213,7 @@ func pathEntry(s string) string {
 	if s == "" || utf8.RuneCountInString(s) > PathEntryMax {
 		return ""
 	}
-	return strings.ReplaceAll(nfc(s), "`", "'")
+	return strings.ReplaceAll(fuzzy.NFC(s), "`", "'")
 }
 
 // AppendInstructionMax bounds the operator's --append text. It is free text a
@@ -420,7 +422,7 @@ func SuggestPrompt(set Set, names []string) string {
 		if desc == "" {
 			desc = "(no description)"
 		}
-		desc = normalize.Truncate(nfc(catalogSafe(desc)), catalogDescMax)
+		desc = normalize.Truncate(fuzzy.NFC(catalogSafe(desc)), catalogDescMax)
 		b.WriteString("- " + name + ": " + desc + "\n")
 	}
 	return strings.ReplaceAll(rule("suggest.md"), "{reviews}", strings.TrimRight(b.String(), "\n"))
@@ -450,22 +452,17 @@ const (
 	// rest are counted, not kept: a list that stops early and says it did
 	// tells the reader what a list that stops early silently does not.
 	suggestionUnknownMax = 20
-	// suggestionPickedMax bounds how many picked reviews one triage answer
-	// schedules. Each pick is a full agent launch, so the answer's pick
-	// count is a spend multiplier: a tree with hundreds of reviews would
-	// otherwise let one output line per review schedule hundreds of runs.
-	suggestionPickedMax = 20
 )
 
 // ParseSuggestions extracts RELEVANT: lines from an agent's output. Names not
 // in available are returned separately so the caller can report them instead
 // of silently running something else, capped at suggestionUnknownMax with the
-// remainder counted in dropped. Picks stop at suggestionPickedMax, the bound
-// on how many reviews one answer schedules.
+// remainder counted in dropped. Picks need no cap of their own: each names a
+// discovered review at most once, so the catalog bounds them.
 func ParseSuggestions(out string, available []string) (picked []Suggestion, unknown []string, dropped int) {
 	known := make(map[string]bool, len(available))
 	for _, a := range available {
-		known[nfc(a)] = true
+		known[fuzzy.NFC(a)] = true
 	}
 	seen := map[string]bool{}
 	for line := range strings.SplitSeq(out, "\n") {
@@ -475,8 +472,8 @@ func ParseSuggestions(out string, available []string) (picked []Suggestion, unkn
 		}
 		// The token is agent output and the pool is NFC-normalized at
 		// discovery; an agent that decomposed a name it copied must still
-		// match (see nfc).
-		name := nfc(m[1])
+		// match (see fuzzy.NFC).
+		name := fuzzy.NFC(m[1])
 		if !known[name] && known[name+"-review"] {
 			name += "-review"
 		}
@@ -512,10 +509,10 @@ func ParseSuggestions(out string, available []string) (picked []Suggestion, unkn
 			text = rest
 		}
 		seen[name] = true
-		if weight == 0 || len(picked) >= suggestionPickedMax {
+		if weight == 0 {
 			continue
 		}
-		reason := normalize.Truncate(nfc(strings.TrimSpace(normalize.Sanitize(text))), catalogDescMax)
+		reason := normalize.Truncate(fuzzy.NFC(strings.TrimSpace(normalize.Sanitize(text))), catalogDescMax)
 		picked = append(picked, Suggestion{Name: name, Reason: reason, Weight: weight})
 	}
 	return picked, unknown, dropped

@@ -34,8 +34,8 @@ var indexerWait = runx.WaitGrace
 
 // semcodeIndexer is the helper --semcode builds the index with. Named once so
 // the check run() makes before taking the locks, the one buildSemcodeIndex
-// makes when it gets there, and the dry-run warning cannot each go looking for
-// a different binary.
+// makes when it gets there, and the dry-run warning in dryRun cannot each go
+// looking for a different binary.
 const semcodeIndexer = "semcode-index"
 
 // buildSemcodeIndex runs the indexer once per directory before the loop, so

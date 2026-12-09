@@ -101,7 +101,7 @@ Eight direct modules, with import sites constrained by tests:
 | `muesli/termenv` | color-profile control for `--no-color`; lipgloss v1's profile API takes a termenv profile, so setting it means importing the type | `internal/ui.SetMonochrome` only |
 | `maci0/toktop` | transcript token counts for agents that print none | `usage_toktop.go` in `internal/runner` and `transcript_toktop.go` in `cmd/gauntlet` only; build tag `-tags notoktop` drops both |
 | `rivo/uniseg` | grapheme-cluster width, truncation, and segmentation so CJK and emoji remain intact and aligned | display paths in `internal/ui`, the plain reporter in `internal/report`, text truncation in `internal/normalize`, and the cell widths the CLI tests measure in `cmd/gauntlet` |
-| `golang.org/x/text` | NFC normalization under fuzzy matching, git ref and branch slugs, the reload handoff's directory key, and the journal's directory match across normalization forms. Prompt names and the file-signal suggester compose through `internal/fuzzy` rather than importing it themselves; their tests still import it to build the decomposed spellings they assert against | `cmd/gauntlet`, `internal/evidence`, `internal/fuzzy`, `internal/gitx`, `internal/journal`, `internal/prompt`, `internal/runner` |
+| `golang.org/x/text` | NFC normalization under fuzzy matching, the picker's filter, git ref and branch slugs, the reload handoff's directory key, and the journal's directory match across normalization forms. Prompt names and the file-signal suggester compose through `internal/fuzzy` rather than importing it themselves; their tests still import it to build the decomposed spellings they assert against | `cmd/gauntlet`, `internal/evidence`, `internal/fuzzy`, `internal/gitx`, `internal/journal`, `internal/prompt`, `internal/runner` |
 | `golang.org/x/sys` | Landlock syscalls and ABI constants for filesystem write confinement | `internal/runner` only |
 | `golang.org/x/term` | terminal detection and size before the TUI starts | `cmd/gauntlet` only |
 
@@ -245,6 +245,10 @@ the unit of safe parallelism is **the directory**, not the agent.
 - Inside one directory, reviews run **one at a time** by default, editing the
   working tree in place.
 - `--jobs N` (N > 1) turns on **isolated parallel reviews**, described below.
+- `--split REVIEW=N` (needs `--jobs N` or more) runs each pass of one review
+  as N lane copies at once, each scoped by `--paths` to one part of a
+  tree cut into N similar-sized parts at loop start, so the copies edit
+  disjoint files. It is refused with `--paths` and with `--stacked-prs`.
 - `--stacked-prs` turns on an **isolated sequential stack**, described below.
 - A review that fails to launch or exits non-zero is retried on the same
   agent (`--retries`, default 2), then on further agents until the pool is
@@ -678,7 +682,11 @@ rewrites `state/checkpoints/<run-id>.json` (`writeCheckpoints` in
 running counted unfinished (`runner.Unfinished`), plus the argv and working
 directory. Results are recorded before a review leaves the in-flight list and
 the checkpoint reads that list before the results, so a review is never in
-neither. The checkpoint stamp and carried elapsed time use one reading of
+neither. The checkpoint then waits for the journal consumer to drain and flush
+everything enqueued before that read before it saves, so a result the
+checkpoint retires is journaled first; the runner publishes each outcome
+before the record that retires it, and each loop end before the progress
+report that cites its count. The checkpoint stamp and carried elapsed time use one reading of
 the run clock. `gauntlet resume <run-id>` refuses a directory whose lock is
 held, changes to the recorded directory, saves the handoff with its process
 count raised, and execs this binary. The count becomes the runner's `Generation`, which names lane and

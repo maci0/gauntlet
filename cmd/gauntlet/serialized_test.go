@@ -38,10 +38,10 @@ func (s *splitWriter) whole() string {
 	return strings.Join(s.part, "")
 }
 
-// The reporter and the signal handlers share one destination, and with --log
-// that destination writes to two files in sequence. Unsynchronized, a signal
-// line lands between the halves of an output line: the terminal hides it (one
-// write syscall per file), the log file keeps the wreckage.
+// report.Serialized (see internal/report) makes one destination safe for
+// several goroutines: the Reporter and both signal handlers share it, and
+// with --log it tees to two files. Unsynchronized, a signal line lands
+// between the halves of an output line; the log file keeps the wreckage.
 func TestSerializedKeepsLinesWholeUnderAMultiWriter(t *testing.T) {
 	var log bytes.Buffer
 	dst := &splitWriter{}
@@ -77,10 +77,9 @@ func TestSerializedKeepsLinesWholeUnderAMultiWriter(t *testing.T) {
 	}
 }
 
-// With the dashboard up, three writers reach the log file and only one of them
-// goes through the console stream: the file reporter, both signal handlers, and
-// whatever the console stream copies. Each must be a whole line, whichever of
-// them the kernel happens to split.
+// With the dashboard up, report.LogWriters (see internal/report) gives the
+// log file its own lock: the file Reporter, both signal handlers, and the
+// console stream (which tees through that lock) each write whole lines.
 func TestLogWritersSerializeEveryWriterToTheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "run.log")
 	f, err := openLogFile(path)

@@ -58,7 +58,7 @@ type Custom struct {
 	ACP []string `json:"acp,omitempty"`
 
 	// OptIn keeps the agent out of auto-detection and "mixed": it runs only
-	// when named with --agents. Definitions whose invocation has not been
+	// when named explicitly. Definitions whose invocation has not been
 	// verified against the real CLI should set this.
 	OptIn bool `json:"opt_in,omitempty"`
 
@@ -197,6 +197,16 @@ func (c Custom) validateArgv(name string) error {
 		if strings.Contains(c.Argv[0], p) {
 			return fmt.Errorf("custom agent %q: argv executable cannot contain %s", name, p)
 		}
+	}
+	// A relative executable carrying a directory component resolves against
+	// the child's working directory at exec, so a reviewed tree naming
+	// `./agent` in agents.json (reachable through a GAUNTLET_HOME inside the
+	// tree) would run its own file with permissions bypassed. Bare names
+	// stay PATH-resolved (absolute-only there); path forms must be absolute
+	// once ~/$VAR expansion -- the same expansion the launch performs -- has
+	// run. An unset variable cannot be judged here: BuildCmd refuses it.
+	if strings.ContainsRune(c.Argv[0], filepath.Separator) && !needsExpand(c.Argv[0]) && !filepath.IsAbs(c.Argv[0]) {
+		return fmt.Errorf("custom agent %q: argv executable %q is relative; use an absolute path or a bare name resolved on PATH", name, c.Argv[0])
 	}
 	prompts := 0
 	for _, a := range c.Argv {
@@ -572,9 +582,7 @@ func ParseAgentCmd(s string) (string, Custom, error) {
 // hundred bytes and agents.json holds a handful, so a legitimate file is
 // kilobytes; anything larger is not a definitions file, and reading it whole
 // would size this process's heap from a file the user never meant to open
-// this way. The bound is the same one prompt.readNoFollow and LoadState put
-// on the other operator-supplied files, so every one of them refuses the same
-// way.
+// this way.
 const maxCustomFileBytes = 4 << 20
 
 // decodeDefinitionsBytes strict-decodes data as a JSON object, naming
@@ -797,7 +805,12 @@ func rejectDuplicateKeys(dec *json.Decoder, foldCase bool) error {
 			}
 			if foldCase {
 				for previous := range keys {
-					if strings.EqualFold(previous, normKey) {
+					// The case fold is foldName's, not EqualFold's:
+					// EqualFold's orbit misses the pair lowercasing
+					// composes ("T" plus a combining diaeresis versus
+					// the composed lowercase "ẗ"), and it equates the
+					// long s with the s, which foldName keeps apart.
+					if foldName(previous) == foldName(normKey) {
 						return fmt.Errorf("duplicate key %q", key)
 					}
 				}

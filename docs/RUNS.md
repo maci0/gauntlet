@@ -679,16 +679,19 @@ trap 'rm -f "$partial" "$partial.lock"' EXIT HUP INT TERM
 git -C /path/to/repo bundle create "$partial" --all
 git bundle verify "$partial" >/dev/null
 # The bundle's bytes are recorded before its name is, as the state-tree
-# archive below does: syncing only the directory after the rename records
+# archive below does: recording only the directory after the rename records
 # the entry pointing at blocks a power cut may never have flushed.
-sync "$partial" || exit 1
+# `sync FILE` and `sync -f` are GNU options the BSD sync on macOS rejects;
+# the probe falls back to a bare `sync`, which flushes every filesystem.
+record() { sync "$1" 2>/dev/null || sync -f "$1" 2>/dev/null || sync; }
+record "$partial" || exit 1
 mv -f "$partial" "$bundle" || exit 1
 # The rename is a directory entry. Until the directory that holds the bundle
 # records it, a power cut loses the copy this job just verified, with the
 # previous bundle already replaced.
-sync -f "$(dirname "$bundle")" || exit 1
+record "$(dirname "$bundle")" || exit 1
 trap - EXIT HUP INT TERM
-printf 'gauntlet bundle complete: %s (%s bytes)\n' "$bundle" "$(wc -c <"$bundle")"
+printf 'gauntlet bundle complete: %s (%s bytes)\n' "$bundle" "$(wc -c <"$bundle" | tr -d ' ')"
 git clone "$bundle" /path/to/restored-repo
 git -C /path/to/restored-repo fetch origin \
   'refs/heads/gauntlet/*:refs/heads/gauntlet/*' \
@@ -707,17 +710,18 @@ nowhere. The mappings are fast-forward-only and safe to repeat.
 Use a new clone destination for each drill: cloning into a nonempty directory
 fails. The job builds into a temporary named after the bundle and this job's
 process id beside the destination, verifies that copy with
-`git bundle verify`, syncs its bytes, and renames it into place with the
-rename recorded by `sync -f`, so the destination holds the previous bundle or
+`git bundle verify`, records its bytes, and renames it into place with the
+rename recorded, so the destination holds the previous bundle or
 the new one and never half of one, and overlapping jobs write through
 separate names. A job cut by a full disk or a kill leaves the previous bundle
 intact rather than a truncated one in its place; a failed job exits non-zero
 with the previous bundle untouched, and a killed job leaves only its own
 temporary and lock beside the destination, never a lock on the destination
-itself, so no later job fails with a stale lock. `sync` and `sync -f` make
-the bytes and the rename durable on systems that support those options;
-failure is reported rather than claiming a durable backup. Check this command
-on your backup host before scheduling it.
+itself, so no later job fails with a stale lock. The `record` probe tries
+`sync FILE`, then `sync -f`, then a bare `sync`, so the bytes and the rename
+are durable on GNU and BSD hosts alike; failure is reported rather than
+claiming a durable backup. Check this command on your backup host before
+scheduling it.
 
 `cmd/gauntlet/bundlerecipe_test.go` executes this block, checks the restored
 local branches and their content, and repeats the backup to the same path.
@@ -777,18 +781,22 @@ if [ "$#" -gt 0 ]; then
   partial=$archive.$$.partial
   trap 'rm -f "$partial"' EXIT HUP INT TERM
   if tar -C "$state" -czf "$partial" "$@" && tar -tzf "$partial" >/dev/null; then
-    # The archive's bytes are recorded before its name is: syncing only the
-    # directory after the rename records the entry pointing at blocks a
+    # The archive's bytes are recorded before its name is: recording only
+    # the directory after the rename records the entry pointing at blocks a
     # power cut may never have flushed, and a name that survives pointing at
     # a zero-length file is the corrupt archive this job exists to prevent.
-    sync "$partial" || exit 1
+    # `sync FILE` and `sync -f` are GNU options the BSD sync on macOS
+    # rejects; the probe falls back to a bare `sync`, which flushes every
+    # filesystem.
+    record() { sync "$1" 2>/dev/null || sync -f "$1" 2>/dev/null || sync; }
+    record "$partial" || exit 1
     mv -f "$partial" "$archive" || exit 1
     trap - EXIT HUP INT TERM
     # The rename is a directory entry. Until the directory that holds the
     # archive records it, a power cut loses the copy this job just checked
     # and reports as written, and the previous archive is already gone.
-    sync -f "$(dirname "$archive")" || exit 1
-    printf 'gauntlet backup complete: %s (%s bytes)\n' "$archive" "$(wc -c <"$archive")"
+    record "$(dirname "$archive")" || exit 1
+    printf 'gauntlet backup complete: %s (%s bytes)\n' "$archive" "$(wc -c <"$archive" | tr -d ' ')"
   else
     echo "gauntlet: archive not written, $archive left as it was" >&2
     exit 1
@@ -798,6 +806,7 @@ else
   # read that silence as a completed backup: name it, or a fresh install's
   # timer looks healthy while holding no archive at all.
   echo "gauntlet: state tree empty, no archive written (previous archive kept)" >&2
+  exit 1
 fi
 ```
 
@@ -805,15 +814,16 @@ The recipe builds and verifies a temporary archive beside the destination,
 syncs its bytes, then renames it into place and syncs the directory holding
 the rename. A failed write leaves the previous archive intact; keeping both
 paths on one filesystem preserves atomic rename. The PID suffix separates
-overlapping jobs, and the trap removes a failed job's temporary. `sync` and
-`sync -f` make the bytes and the rename durable on systems that support
-those options; failure is reported rather than claiming a durable backup.
-Check these commands on your backup host before scheduling it.
+overlapping jobs, and the trap removes a failed job's temporary. The
+`record` probe tries `sync FILE`, then `sync -f`, then a bare `sync`, so the
+bytes and the rename are durable on GNU and BSD hosts alike; failure is
+reported rather than claiming a durable backup. Check these commands on your
+backup host before scheduling it.
 
 Only existing members are added. An empty state tree writes nothing, preserving
-any previous archive, and says so on stderr: a scheduled job treats a silent
-exit as success, so an install that has recorded nothing yet would otherwise
-look backed up while holding no archive. A completed archive prints one line,
+any previous archive, says so on stderr, and exits 1: a scheduled job treats a
+silent exit as success, so an install that has recorded nothing yet would
+otherwise look backed up while holding no archive. A completed archive prints one line,
 `gauntlet backup complete: <archive> (<bytes> bytes)` (and `gauntlet bundle
 complete: …` for the repository bundle), after the rename is recorded. Treat
 a missing line, a non-zero exit, or an archive whose size did not move across

@@ -12,10 +12,9 @@ import (
 )
 
 // busyDir names the first directory that blocks a resume, in the same
-// collation the listing beside it uses. Two directories are both locked
-// here, so which one gets named is the sort's choice: byte order reaches
-// "Ärchi" last, after every ASCII name, while collation files it under A
-// where the operator looking at the listing expects it.
+// collation the listing beside it uses. Both directories are locked here, so
+// the sort chooses which one gets named: byte order reaches "Ärchi" last,
+// collation files it under A, where the operator expects it.
 func TestBusyDirNamesFirstBusyByCollation(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	root := t.TempDir()

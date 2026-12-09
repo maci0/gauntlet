@@ -1,9 +1,9 @@
 // Copyright (C) 2026 Marcel W. Wysocki
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package contracttest holds the one surface assertion the contract
-// snapshots in cmd/gauntlet and internal/prompt share. It is test-only
-// support code with no production importers.
+// Package contracttest holds the surface assertion shared by the
+// contract snapshots in cmd/gauntlet and internal/prompt. It is
+// test-only support code with no production importers.
 package contracttest
 
 import (
@@ -13,8 +13,10 @@ import (
 	"testing"
 )
 
-// AssertSurfaceUnchanged fails with the SemVer consequence spelled out,
-// separating removals from additions so the required bump kind is obvious.
+// AssertSurfaceUnchanged fails on any difference between want and got,
+// listing removals and additions separately so the required SemVer
+// bump is obvious. Inputs are sorted copies; the slices passed in are
+// not mutated.
 func AssertSurfaceUnchanged(t *testing.T, what string, want, got []string) {
 	t.Helper()
 	removed, added := nameDiff(slices.Sorted(slices.Values(want)), slices.Sorted(slices.Values(got)))

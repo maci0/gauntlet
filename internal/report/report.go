@@ -175,7 +175,7 @@ func (r *Reporter) paint(k normalize.Kind, text string) string {
 		// dashboard's feed, doctor's failures, the Summary's tally); yellow
 		// here would read as a warning, one degree softer than what it is.
 		//
-		// The ! is the dashboard's feedMark, and it is here for the same
+		// The ! is the dashboard's feedMarkError, and it is here for the same
 		// reason. Every other line kind names itself in its own text: a diff
 		// carries the sign it was added or removed with, a result line begins
 		// RESULT: or PATH:, reasoning is italic, progress says what it is

@@ -3,7 +3,7 @@
 
 // Package ui renders the live gauntlet dashboard, and the pick launcher.
 //
-// It follows the instrument rules the project borrowed from TMOG: the screen
+// It follows one set of instrument rules on both screens: the screen
 // is a cockpit, not a report. Live data is the brightest thing on it, chrome
 // and grids stay dim, one hue means one agent everywhere, meters show their
 // unlit remainder, and nothing is interpolated or faked when data is missing.
@@ -583,6 +583,34 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			return m, tea.Quit
+		}
+		// Below the full frame's size the fallback draws no feed, so the keys
+		// that act only on it (pause, scroll, filter, and the motion glyph it
+		// also leaves out) have nothing on screen to show their effect on:
+		// pressing f there narrowed a feed nobody could see, and the change
+		// surfaced only on a resize, as if f had been broken and then acted
+		// on its own. They answer nothing at that size, the way the
+		// fallback's legend already declines to name them; a pause or scroll
+		// taken at full size still clears with esc, which the fallback names.
+		if m.ready && (m.w < minDashboardW || m.h < minDashboardH) {
+			switch key {
+			case "s":
+				if m.cfg.OnFinish != nil && !m.finishing && !m.done {
+					m.finishing = true
+					m.cfg.OnFinish()
+				}
+			case "?", "h":
+				m.help = !m.help
+				m.helpScroll = 0
+			case "r":
+				if m.cfg.OnRerun != nil {
+					m.quitArmed = false
+					m.rerunArmed = true
+				}
+			}
+			return m, nil
+		}
+		switch key {
 		case " ":
 			if !m.done {
 				m.paused = !m.paused
