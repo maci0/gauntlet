@@ -4,6 +4,8 @@
 package main
 
 import (
+	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 
@@ -108,6 +110,10 @@ func TestBuildWebArgvPickParity(t *testing.T) {
 		{"concurrency above one is passed", func(s *webState) {
 			s.Jobs = 4
 		}, "-C /home/dev/project -j 4 --once --hot-reload=false"},
+		{"a seed past 2^53 keeps every digit", func(s *webState) {
+			seed := webSeed(1<<63 + 1)
+			s.Seed = &seed
+		}, "-C /home/dev/project --once --hot-reload=false --seed 9223372036854775809"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -121,6 +127,33 @@ func TestBuildWebArgvPickParity(t *testing.T) {
 				t.Fatalf("argv is %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// TestWebSeedReadsBothJSONForms pins the two spellings of --seed the page
+// sends: a JSON number while it is exact in a JS number, a decimal string
+// past 2^53, where a number would round. The string form is what keeps a
+// uint64 seed from silently becoming a different one.
+func TestWebSeedReadsBothJSONForms(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want uint64
+	}{
+		{`{"seed":12345}`, 12345},
+		{`{"seed":"18446744073709551615"}`, math.MaxUint64},
+		{`{"seed":"0x1f"}`, 31},
+	} {
+		var st webState
+		if err := json.Unmarshal([]byte(tc.in), &st); err != nil {
+			t.Fatalf("%s: %v", tc.in, err)
+		}
+		if st.Seed == nil || uint64(*st.Seed) != tc.want {
+			t.Fatalf("%s: seed = %v, want %d", tc.in, st.Seed, tc.want)
+		}
+	}
+	var st webState
+	if err := json.Unmarshal([]byte(`{"seed":1.5}`), &st); err == nil {
+		t.Fatal("a fractional seed decoded, want an error")
 	}
 }
 

@@ -265,8 +265,16 @@
     var seedText = seedEl.value.trim();
     var seedValue = null;
     if (seedText !== "") {
-      var parsedSeed = parseInt(seedText, 10);
-      seedValue = isNaN(parsedSeed) ? null : parsedSeed;
+      // --seed is a uint64 and a JS number is exact only to 2^53: parseInt
+      // would round a larger seed and the run would replay a different one.
+      // BigInt reads every digit, and the decimal string carries it exactly
+      // (the server takes a number or a string for this field). Text BigInt
+      // refuses is sent as typed, so the server's parse is what reports why.
+      try {
+        seedValue = BigInt(seedText).toString();
+      } catch (e) {
+        seedValue = seedText;
+      }
     }
     var selectedAgents = [];
     for (var i = 0; i < agentRowsState.length; i++) {

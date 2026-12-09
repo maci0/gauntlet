@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,17 +35,17 @@ type webState struct {
 	AgentCmds        []string      `json:"agentCmds"`
 	ContinueSessions bool          `json:"continueSessions"`
 
-	Jobs        int     `json:"jobs"`
-	JobsTarget  string  `json:"jobsTarget"`
-	Timeout     string  `json:"timeout"`
-	Runtime     string  `json:"runtime"`
-	TokenBudget int     `json:"tokenBudget"`
-	UsageCmd    string  `json:"usageCmd"`
-	UsageLimit  float64 `json:"usageLimit"`
-	Retries     *int    `json:"retries"`
-	Once        bool    `json:"once"`
-	MaxLoops    int     `json:"maxLoops"`
-	Seed        *uint64 `json:"seed"`
+	Jobs        int      `json:"jobs"`
+	JobsTarget  string   `json:"jobsTarget"`
+	Timeout     string   `json:"timeout"`
+	Runtime     string   `json:"runtime"`
+	TokenBudget int      `json:"tokenBudget"`
+	UsageCmd    string   `json:"usageCmd"`
+	UsageLimit  float64  `json:"usageLimit"`
+	Retries     *int     `json:"retries"`
+	Once        bool     `json:"once"`
+	MaxLoops    int      `json:"maxLoops"`
+	Seed        *webSeed `json:"seed"`
 
 	Commit           bool   `json:"commit"`
 	Push             bool   `json:"push"`
@@ -65,6 +66,27 @@ type webState struct {
 	Stream   *bool  `json:"stream"`
 	KeepRuns *int   `json:"keepRuns"`
 	Semcode  bool   `json:"semcode"`
+}
+
+// webSeed is a --seed value from the page. The flag is a uint64, which a
+// JavaScript number cannot carry exactly past 2^53, so the page sends a
+// decimal string for a value that large; parseSeed reads either form, the
+// same parser the flag uses, so the run gets the seed that was asked for.
+type webSeed uint64
+
+func (s *webSeed) UnmarshalJSON(b []byte) error {
+	text := string(b)
+	if len(text) > 0 && text[0] == '"' {
+		if err := json.Unmarshal(b, &text); err != nil {
+			return err
+		}
+	}
+	n, err := parseSeed(text)
+	if err != nil {
+		return err
+	}
+	*s = webSeed(n)
+	return nil
 }
 
 // webAgentSel is one ticked agent row: the installed tool and the form's
@@ -188,7 +210,7 @@ func buildWebArgv(st webState, ctx webBuildCtx) (argv []string, blocked string) 
 		add("--max-loops", strconv.Itoa(st.MaxLoops))
 	}
 	if st.Seed != nil && *st.Seed != 0 {
-		add("--seed", strconv.FormatUint(*st.Seed, 10))
+		add("--seed", strconv.FormatUint(uint64(*st.Seed), 10))
 	}
 	if st.JobsTarget != "" {
 		add("--jobs-target", st.JobsTarget)
