@@ -24,6 +24,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Changed
 
+- `doc-review` also uses `proselint` and `write-good` when they are installed,
+  for the wording tells its prose rules name.
 - `doc-review` also applies the US Federal Plain Language Guidelines: "must"
   instead of "shall", verbs instead of their nouns, no noun strings or double
   negatives, terms defined once, the most important point first, and
