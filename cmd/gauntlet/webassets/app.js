@@ -1540,6 +1540,17 @@
   }
 
   function resetLiveForLaunch(argv) {
+    // The stream and the timers belong to the page, not to the run state:
+    // dropping the old object without releasing them leaves one open
+    // EventSource and two intervals behind per launch, and the server keeps
+    // an SSE subscriber for each connection. The connection itself stays up
+    // between runs (web_done does not close it), so only a new launch resets.
+    if (live) {
+      if (live.es) { live.es.close(); }
+      if (live.pollTimer) { clearInterval(live.pollTimer); }
+      if (live.tickTimer) { clearInterval(live.tickTimer); }
+      if (live.renderTimer) { clearTimeout(live.renderTimer); }
+    }
     live = newLiveState();
     live.argv = (argv || []).slice();
     live.running = true;

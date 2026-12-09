@@ -46,6 +46,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - A generated commit subject now types an extensionless `LICENSE`, `README`, or `COPYING` change as a doc. The path is folded to lowercase before the classification tables are read, but the doc names in the table were uppercase, so the three names with no `.md` suffix to save them never matched and were typed as a chore.
 - `--dirs` deduplicates one tree named in NFC and NFD spellings. Symlink resolution preserves the spelling it was handed, so the same tree from a macOS checkout and a shell resolved to two strings and ran twice; the dedup now also compares file identity, which merges the spellings exactly when the filesystem does.
 - Journal history matches a directory across NFC and NFD spellings. A tree journaled under its decomposed name and asked about in composed form resolved to a byte-different string and read as a tree with no history; both sides are now composed before comparing, the rule the handoff key already used.
+- The web Live screen releases the previous run's event stream and timers when a new run is launched, instead of leaving one open SSE connection and two running intervals behind per launch, which kept their server-side subscribers alive for the life of the tab.
 
 ## 1.56.0
 
