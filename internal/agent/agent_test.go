@@ -1583,15 +1583,15 @@ func TestCustomAgentDropsArgumentsWithNothingToPutInThem(t *testing.T) {
 
 	// The two spellings agree with each other, pinned or not.
 	for _, c := range []struct {
-		spec       Spec
-		argv, want string
+		spec Spec
+		want string
 	}{
-		{Spec{Tool: "inargv"}, "inargv", "inargv -p PROMPT"},
-		{Spec{Tool: "blocks"}, "blocks", "blocks -p PROMPT"},
-		{Spec{Tool: "inargv", Model: "m1"}, "inargv", "inargv --model=m1 -p PROMPT"},
-		{Spec{Tool: "inargv", Model: "m1", Effort: "high"}, "inargv",
+		{Spec{Tool: "inargv"}, "inargv -p PROMPT"},
+		{Spec{Tool: "blocks"}, "blocks -p PROMPT"},
+		{Spec{Tool: "inargv", Model: "m1"}, "inargv --model=m1 -p PROMPT"},
+		{Spec{Tool: "inargv", Model: "m1", Effort: "high"},
 			"inargv --model=m1 --effort=high -p PROMPT"},
-		{Spec{Tool: "inargv", Effort: "high"}, "inargv", "inargv --effort=high -p PROMPT"},
+		{Spec{Tool: "inargv", Effort: "high"}, "inargv --effort=high -p PROMPT"},
 	} {
 		argv, err := BuildCmd(c.spec, "PROMPT", BuildOpts{})
 		if err != nil {
