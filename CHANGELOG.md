@@ -22,6 +22,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Changed
+
+- `doc-review` also applies the US Federal Plain Language Guidelines: "must"
+  instead of "shall", verbs instead of their nouns, no noun strings or double
+  negatives, terms defined once, the most important point first, and
+  multi-case conditions as a list or table.
+
 ## 1.58.0
 
 ### Added

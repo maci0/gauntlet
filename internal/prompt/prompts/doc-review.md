@@ -101,6 +101,7 @@ Rewrite the tells of generated prose in docs and comments, stating each point di
 - Plain mechanics: one name per thing, active voice with a named actor, whole sentences with their articles, one idea per sentence, "to" for "in order to", the plain verb for "utilize" or "leverage".
 - Reader-facing docs: present tense and second person for instructions; no "please", "simply", "just", or "easy" (a step that is not simple then reads as the reader's fault); numbered lists for ordered steps; link text that names its target, never "click here" or "here"; code font for identifiers, paths, flags, and commands; dates that cannot be misread (2026-03-04, not 03/04); e.g. and i.e. spelled out as "for example" and "that is".
 - Mechanical slips: a word repeated across a line break or in a row ("the the"), cliches, and sentences opening with "So," or an empty "There is" or "It is".
+- Plain language (US Federal Plain Language Guidelines): "must" for a requirement, never "shall"; the verb, not its noun ("apply", not "make an application"); no strings of three or more nouns; subject, verb, and object kept close; no double negatives or exceptions to exceptions; a term defined once where it first appears; the most important point first; conditions with several cases as a list or table.
 None of this overrides section 11: a rewrite keeps every fact, name, number, and constraint.
 
 Instructions:
