@@ -1,9 +1,11 @@
 # Web UI: `gauntlet web`
 
 Status: Phases 1–2 implemented on the `web-ui` branch (configure, launch,
-live run with pause/resume/finish/stop); History is Phase 3. Decisions
-locked: subcommand entry, Option B (launcher + live run), loopback only
-in v1.
+live run with pause/resume/finish/stop); History is Phase 3. The Run screen
+is not yet at full TUI parity: lines/s, think share, the sparkline and
+activity chart, the per-lane timeout bar, the footer budget meter, the
+conflicts list, and the Rerun control are still to come. Decisions locked:
+subcommand entry, Option B (launcher + live run), loopback only in v1.
 
 The web UI is the browser surface for the two terminal surfaces that already
 exist: `--pick` (configure) and `--tui` (watch). It adds no new run semantics:
@@ -55,9 +57,10 @@ execution by design if reachable, so the defaults are the product:
   when an `Origin` is sent, a same-authority one: any other loopback port
   is same-site with this origin, and the cookie alone would ride along on
   a forged simple request from a compromised local page.
-- Every `/api` route checks the `Host` header against the bound authority
-  (plus `localhost`) — the DNS-rebinding fence both examples ship. A forged
-  Host gets 403 before auth is even considered.
+- Every `/api` route checks the `Host` header for the bound port and a
+  loopback host (the bound address, `localhost`, or another loopback
+  spelling) — the DNS-rebinding fence both examples ship. A forged Host gets
+  403 before auth is even considered.
 - Launch accepts argv only, validated by the real flag parser. There is no
   second config path to drift from the CLI, and no shell anywhere: dirs,
   agents, and branches are validated exactly as flags validate them today.
