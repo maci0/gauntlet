@@ -105,6 +105,8 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .head-right { flex: 1 1 420px; max-width: 720px; }
 .dir-form { display: flex; gap: 10px; align-items: flex-end; }
 .config-info { margin: 6px 0 0; color: var(--muted); font-family: var(--mono); font-size: 0.82rem; min-height: 1.2em; }
+.config-warnings { margin: 4px 0 0; padding-left: 18px; color: var(--muted); font-family: var(--mono); font-size: 0.82rem; }
+.config-warnings li { overflow-wrap: anywhere; }
 
 /* Error banner */
 .banner {

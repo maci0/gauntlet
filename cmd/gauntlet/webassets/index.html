@@ -26,6 +26,7 @@
       <button id="reloadConfig" type="submit">Reload config</button>
     </form>
     <p id="configInfo" class="config-info" aria-live="polite"></p>
+    <ul id="configWarnings" class="config-warnings" hidden></ul>
   </div>
 </header>
 
@@ -124,7 +125,7 @@
           <div class="field">
             <label for="suggestTimeout">Suggest timeout</label>
             <input id="suggestTimeout" type="text" autocomplete="off" spellcheck="false">
-            <p class="hint">Empty uses the server default.</p>
+            <p class="hint">e.g. 90s, 30m, 1h; empty uses the server default.</p>
           </div>
           <div class="field align-end">
             <button id="suggestPreviewBtn" type="button" disabled>Preview suggestion</button>
@@ -225,11 +226,12 @@
         <div class="field">
           <label for="timeout">Timeout</label>
           <input id="timeout" type="text" autocomplete="off" spellcheck="false">
-          <p class="hint">Empty uses the server default.</p>
+          <p class="hint">e.g. 90s, 30m, 1h; empty uses the server default.</p>
         </div>
         <div class="field">
           <label for="runtime">Runtime</label>
           <input id="runtime" type="text" autocomplete="off" spellcheck="false">
+          <p class="hint">e.g. 90s, 30m, 1h; empty means unlimited.</p>
         </div>
         <div class="field">
           <label for="tokenBudget">Token budget</label>
@@ -259,7 +261,7 @@
         <div class="toggle-field">
           <label class="switch">
             <input id="once" type="checkbox" role="switch" checked>
-            <span class="switch-text">Once</span>
+            <span class="switch-text">Once (single loop)</span>
           </label>
         </div>
         <div class="toggle-field">

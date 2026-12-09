@@ -9,6 +9,7 @@
   var dirInputEl = $("dirInput");
   var reloadConfigEl = $("reloadConfig");
   var configInfoEl = $("configInfo");
+  var configWarningsEl = $("configWarnings");
   var errorBannerEl = $("errorBanner");
   var errorTextEl = $("errorText");
   var errorDismissEl = $("errorDismiss");
@@ -125,6 +126,7 @@
   var fileSignalName = "gauntlet";
   var serverBlocked = "";
   var configLoaded = false;
+  var configFailed = false;
   var currentBranch = "";
   var currentConfigDir = "";
   var lastPreviewArgv = [];
@@ -238,6 +240,9 @@
   }
 
   function clientBlockedText() {
+    if (live && live.running) {
+      return "A run is already in progress: open Live to watch, pause, or stop it.";
+    }
     if (targetBranchEl.value) {
       return "Target branch " + targetBranchEl.value + " is not checked out here — run the commands in Run → Target branch, or switch back to the current checkout to launch in the browser.";
     }
@@ -255,7 +260,11 @@
 
   function renderBlocked() {
     var text = effectiveBlockedText();
-    if (!configLoaded && !text) { text = "Loading configuration…"; }
+    if (!configLoaded && !text) {
+      text = configFailed
+        ? "Configuration did not load: fix the directory above and choose Reload config."
+        : "Loading configuration…";
+    }
     blockedMsgEl.textContent = text;
     blockedMsgEl.hidden = !text;
     launchBtnEl.disabled = !!text || launchBusy;
@@ -393,6 +402,8 @@
   function loadConfig() {
     var dir = dirInputEl.value.trim();
     var qs = dir ? "?dir=" + encodeURIComponent(dir) : "";
+    configFailed = false;
+    renderBlocked();
     reloadConfigEl.disabled = true;
     reloadConfigEl.textContent = "Loading...";
     if (reviewsLoadingEl) {
@@ -403,6 +414,7 @@
       applyConfig(data || {});
       hideError();
     }, function (err) {
+      configFailed = true;
       if (reviewsLoadingEl) {
         reviewsLoadingEl.textContent = "Could not load reviews. Fix the directory above and choose Reload config.";
       }
@@ -410,6 +422,7 @@
     }).then(function () {
       reloadConfigEl.disabled = false;
       reloadConfigEl.textContent = "Reload config";
+      renderBlocked();
     });
   }
 
@@ -510,13 +523,21 @@
     if (cfg.branch) { infoParts.push("branch " + String(cfg.branch)); }
     infoParts.push(currentDirty ? "working tree dirty" : "working tree clean");
     if (currentCpus > 0) { infoParts.push(currentCpus + " CPUs"); }
-    if (cfg.warnings && cfg.warnings.length) {
-      infoParts.push(cfg.warnings.length + (cfg.warnings.length === 1 ? " config warning" : " config warnings"));
-      configInfoEl.title = cfg.warnings.join("\n");
-    } else {
-      configInfoEl.title = "";
+    var warnings = (cfg.warnings || []).map(String);
+    if (warnings.length) {
+      infoParts.push(warnings.length + (warnings.length === 1 ? " config warning" : " config warnings"));
     }
     configInfoEl.textContent = infoParts.join(" · ");
+    // The warnings are the reason a review may be missing or overridden, so
+    // they are shown as text: a title tooltip is hover-only, and the CLI
+    // prints the same lines to stderr.
+    configWarningsEl.textContent = "";
+    for (var w = 0; w < warnings.length; w++) {
+      var warningEl = document.createElement("li");
+      warningEl.textContent = warnings[w];
+      configWarningsEl.appendChild(warningEl);
+    }
+    configWarningsEl.hidden = warnings.length === 0;
 
     buildSuggestOptions(cfg);
     buildAgents(cfg);
@@ -1059,6 +1080,10 @@
 
   function loadPromptPreview() {
     if (!selectedEntry) { return; }
+    // The response belongs to the review selected when Preview was pressed.
+    // Selecting another row while it is in flight must not paint this
+    // review's prompt under that one's name.
+    var entry = selectedEntry;
     var state = collectState();
     var params = new URLSearchParams();
     params.set("name", String(selectedEntry.review.name || ""));
@@ -1071,12 +1096,14 @@
     promptPreviewBtnEl.disabled = true;
     promptStatusEl.textContent = "Loading prompt...";
     apiGet("/api/v1/config/prompt?" + params.toString()).then(function (data) {
+      if (selectedEntry !== entry) { return; }
       var prompt = data && data.prompt ? String(data.prompt) : "";
       promptOutputEl.textContent = prompt;
       promptOutputEl.hidden = !prompt;
       promptCopyBtnEl.disabled = !prompt;
       promptStatusEl.textContent = prompt ? "" : "No prompt returned.";
     }, function (err) {
+      if (selectedEntry !== entry) { return; }
       promptOutputEl.textContent = "";
       promptOutputEl.hidden = true;
       promptCopyBtnEl.disabled = true;
@@ -1496,6 +1523,7 @@
     liveBackBtnEl.hidden = L.running;
     navLiveBtnEl.textContent = L.running ? "Live ●" : "Live";
     renderLiveElapsed();
+    renderBlocked();
   }
 
   function connectLive() {
@@ -1620,7 +1648,20 @@
     });
   }
 
-  function switchSection(name) {
+  // The section is kept in the hash so the browser's own Back returns to the
+  // previous section, a reload lands where the reader was, and a view can be
+  // linked. An unknown hash falls back to the first section rather than
+  // hiding every panel.
+  function sectionFromHash() {
+    var name = String(location.hash || "").replace(/^#/, "");
+    var panels = document.querySelectorAll("[data-panel]");
+    for (var i = 0; i < panels.length; i++) {
+      if (panels[i].getAttribute("data-panel") === name) { return name; }
+    }
+    return "reviews";
+  }
+
+  function renderSection(name) {
     var buttons = document.querySelectorAll("[data-section]");
     for (var i = 0; i < buttons.length; i++) {
       buttons[i].setAttribute("aria-pressed",
@@ -1631,6 +1672,17 @@
       panels[j].hidden = panels[j].getAttribute("data-panel") !== name;
     }
   }
+
+  function switchSection(name) {
+    renderSection(name);
+    if (sectionFromHash() !== name) {
+      location.hash = name;
+    }
+  }
+
+  window.addEventListener("hashchange", function () {
+    renderSection(sectionFromHash());
+  });
 
   // Any state change refreshes the argv preview, debounced. The filter box
   // is view-local and the directory applies on Reload, so neither schedules.
@@ -1748,6 +1800,7 @@
   renderBlocked();
 
   (async function init() {
+    renderSection(sectionFromHash());
     await loadMeta();
     await loadConfig();
     await syncLiveState();
