@@ -98,12 +98,9 @@ func runIDFor(now time.Time, pid int) string {
 	return fmt.Sprintf("%s-%x", now.UTC().Format("20060102T150405Z"), pid)
 }
 
-// runIDStamp is the layout runIDFor writes the instant in, and the length of
-// that instant's field.
-const (
-	runIDStampLayout = "20060102T150405Z"
-	runIDStampLen    = 16
-)
+// runIDStampLen is the width of the UTC instant runIDFor writes at the head of
+// a run id, in the layout "20060102T150405Z".
+const runIDStampLen = 16
 
 // runIDOrder compares two run ids oldest first, which is the order the listing,
 // the prune window, and the quarantine window all read them in.
