@@ -1215,9 +1215,27 @@ type indexEvent struct {
 // own. Both fields earn their place: the process is a boundary the journal
 // records, and the instant separates two passes of one process, whose endings
 // carry no field that tells them apart.
+//
+// bucket is the ending's status as the row counted it, and reconciled says a
+// later landing already folded its own outcome into this claim. seq orders the
+// claims so a landing that has to pair with an earlier one picks the latest by
+// when it was read, not by map iteration.
 type claim struct {
-	proc int
-	at   time.Time
+	proc       int
+	at         time.Time
+	bucket     string
+	seq        int
+	reconciled bool
+}
+
+// landingKey is the part of a layer key a landing shares with the ending it
+// follows. A review_end names the branch the review ran on, and a stacked
+// layer's pull request names the topic branch its commit was renamed to, so a
+// landing is matched to its ending by directory, review, and loop when the
+// branch cannot match.
+type landingKey struct {
+	dir, review string
+	loop        int
 }
 
 // layerKey names one published layer by what its merge or pull_request event
@@ -1233,6 +1251,60 @@ type claim struct {
 type layerKey struct {
 	dir, review, branch string
 	loop                int
+}
+
+// reconcileLanding folds a landing's own outcome into the review it landed.
+// A review's ending is published before its branch is merged, so the ending
+// records the agent's outcome (ok) while the landing records what became of
+// its work: a branch that would not merge is a conflict, and a stacked layer
+// that could not be pushed or opened is a failure. The live tally counts the
+// review once, under the landing's outcome -- runLaneReview replaces the
+// result's status after the merge -- and the FAILED column reads it from
+// there. A rebuilt row has to count the same review the same way, or a
+// restored index reports a conflicted review as a pass.
+//
+// The ending is matched by the full layer key first, which is the --jobs
+// shape: the landing names the same review branch the ending did. A stacked
+// layer's pull request names the topic branch its commit was renamed to, so
+// for a pull_request the latest unreconciled ok ending of that directory,
+// review, and loop is the layer it belongs to; layers publish one at a time
+// in a pass. A merge is never matched that way, because the loop's own merge
+// into --merge-into also publishes one, and its review field is a branch
+// name, not an ending here.
+func reconcileLanding(s *Summary, ended map[layerKey]claim, key layerKey, e indexEvent) {
+	if e.Status != "conflict" && e.Status != "fail" {
+		return
+	}
+	var found layerKey
+	var match claim
+	have := false
+	if had, ok := ended[key]; ok {
+		found, match, have = key, had, true
+	} else if e.Ev == "pull_request" {
+		want := landingKey{dir: e.Dir, review: e.Review, loop: e.Loop}
+		for k, had := range ended {
+			if (landingKey{dir: k.dir, review: k.review, loop: k.loop}) != want ||
+				had.reconciled || had.bucket != "ok" {
+				continue
+			}
+			if !have || had.seq > match.seq {
+				found, match, have = k, had, true
+			}
+		}
+	}
+	if !have || match.reconciled || match.bucket != "ok" {
+		return
+	}
+	match.reconciled = true
+	ended[found] = match
+	switch e.Status {
+	case "conflict":
+		s.OK--
+		s.Conflicts++
+	case "fail":
+		s.OK--
+		s.Failed++
+	}
 }
 
 // historyEvent holds only the fields History inspects, avoiding the agent
@@ -1353,6 +1425,9 @@ func summarizeFile(runID, path string) (Summary, error) {
 	// ended maps a key to the process and instant of the ending that claimed
 	// it, so a repeat can be read against the one it repeats.
 	ended := map[layerKey]claim{}
+	// endedSeq orders claims as they are read, so pairing a landing with an
+	// ending whose branch differs is deterministic.
+	endedSeq := 0
 	// proc counts the processes that have written to this journal, one per
 	// run_start. It is the boundary a replayed ending crosses: a hot-reload
 	// successor appends its own run_start before it re-runs what its
@@ -1423,7 +1498,8 @@ func summarizeFile(runID, path string) (Summary, error) {
 				(had.proc != proc || !e.TS.After(had.at)) {
 				break
 			}
-			ended[key] = claim{proc: proc, at: e.TS}
+			ended[key] = claim{proc: proc, at: e.TS, bucket: e.Status, seq: endedSeq}
+			endedSeq++
 			s.Reviews++
 			switch e.Status {
 			case "ok":
@@ -1478,6 +1554,7 @@ func summarizeFile(runID, path string) (Summary, error) {
 			// claims none, so it never keeps a counted one out, and neither
 			// does one whose review's own ending already carried them.
 			key := layerKey{dir: e.Dir, review: e.Review, branch: e.Branch, loop: e.Loop}
+			reconcileLanding(&s, ended, key, e)
 			if counted[key] {
 				break
 			}

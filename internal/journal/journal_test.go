@@ -2439,6 +2439,73 @@ func TestSummarizeFileTakesIsolatedLinesFromPullRequest(t *testing.T) {
 	}
 }
 
+// A review's ending is published before its branch is merged, so a landing
+// that conflicts is recorded on the merge, after the ending already said ok.
+// The live tally counts the review once, as a conflict: a rebuilt row that
+// kept it in ok would report a different run from the one that happened.
+func TestSummarizeFileCountsAMergeConflictAsTheReviewsOutcome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+
+	now := time.Date(2026, 8, 25, 13, 15, 0, 0, time.UTC)
+	id := NewRunID(now)
+	j, err := Open(id, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exactly what a --jobs run writes for a review whose agent passed but
+	// whose branch would not merge.
+	j.Write(map[string]any{"ev": "review_end", "dir": "/w", "loop": 1,
+		"review": "sec-review", "branch": "gauntlet/r/lane-0", "status": "ok"})
+	j.Write(map[string]any{"ev": "merge", "dir": "/w", "loop": 1,
+		"review": "sec-review", "branch": "gauntlet/r/lane-0", "status": "conflict"})
+	j.Flush()
+	j.CloseQuiet()
+
+	s, err := summarizeFile(id, j.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Reviews != 1 || s.OK != 0 || s.Conflicts != 1 {
+		t.Fatalf("a conflicted merge should count its review as a conflict: %+v", s)
+	}
+	if s.Reviews != s.OK+s.Failed+s.Timeouts+s.Skipped+s.Conflicts+s.Interrupted+s.Other {
+		t.Fatalf("the row does not reconcile against its own buckets: %+v", s)
+	}
+}
+
+// A stacked layer's pull request names the topic branch its commit was
+// renamed to, which is not the branch its review_end named. The landing still
+// belongs to that ending, and a failed one is the review's outcome.
+func TestSummarizeFilePairsAStackedLandingAfterABranchRename(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+
+	now := time.Date(2026, 8, 25, 13, 15, 0, 0, time.UTC)
+	id := NewRunID(now)
+	j, err := Open(id, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Write(map[string]any{"ev": "review_end", "dir": "/w", "loop": 1,
+		"review": "sec-review", "branch": "gauntlet/s/l1-00-sec-review", "status": "ok"})
+	j.Write(map[string]any{"ev": "pull_request", "dir": "/w", "loop": 1,
+		"review": "sec-review", "branch": "gauntlet/s/l1-00-sec-review-a-topic", "status": "fail"})
+	j.Flush()
+	j.CloseQuiet()
+
+	s, err := summarizeFile(id, j.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Reviews != 1 || s.OK != 0 || s.Failed != 1 {
+		t.Fatalf("a failed stacked landing should count its review as failed: %+v", s)
+	}
+	if s.Reviews != s.OK+s.Failed+s.Timeouts+s.Skipped+s.Conflicts+s.Interrupted+s.Other {
+		t.Fatalf("the row does not reconcile against its own buckets: %+v", s)
+	}
+}
+
 // An isolated review publishes its own diffstat on review_end *and* on the
 // merge (or pull_request) that landed it, both under the same
 // {dir, review, branch, loop} key: publishReviewEnd and publishMerge (and
