@@ -47,6 +47,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - `--dirs` deduplicates one tree named in NFC and NFD spellings. Symlink resolution preserves the spelling it was handed, so the same tree from a macOS checkout and a shell resolved to two strings and ran twice; the dedup now also compares file identity, which merges the spellings exactly when the filesystem does.
 - Journal history matches a directory across NFC and NFD spellings. A tree journaled under its decomposed name and asked about in composed form resolved to a byte-different string and read as a tree with no history; both sides are now composed before comparing, the rule the handoff key already used.
 - The web Live screen releases the previous run's event stream and timers when a new run is launched, instead of leaving one open SSE connection and two running intervals behind per launch, which kept their server-side subscribers alive for the life of the tab.
+- Retrying the upstream merge after its commit already landed no longer fails the run: with no merge in progress and nothing staged, the merge commit is a no-op success, so a lost response or a crash before the fast-forward converges instead of re-reporting a landed merge as failed.
+- A rebuilt journal index now counts a landing's outcome as the review's own: a branch that would not merge reads as a conflict and a stacked layer that could not be pushed or opened as a failure, matching the live tally and the FAILED column instead of reporting the review as a pass.
+- Run token, reasoning, and line totals now saturate at the journal's plausible bound on 64-bit builds. The bound was read as `math.MaxInt` there, so an implausible figure in a journal row could push a total past it instead of being held.
 
 ## 1.56.0
 
