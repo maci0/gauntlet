@@ -194,6 +194,9 @@ func TestBuildWebArgvWebOnlyFields(t *testing.T) {
 				{Tool: "codex"},
 			}
 		}, []string{"-a", "claude:opus@high,codex"}},
+		{"a model pin with @ round-trips when an effort follows", func(s *webState) {
+			s.SelectedAgents = []webAgentSel{{Tool: "codex", Model: "gpt-5@2024", Effort: "high"}}
+		}, []string{"-a", "codex:gpt-5@2024@high"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -271,6 +274,12 @@ func TestBuildWebArgvComboBlocked(t *testing.T) {
 		{"comma in model pin", func(s *webState) {
 			s.SelectedAgents = []webAgentSel{{Tool: "claude", Model: "a,b"}}
 		}, "must not contain commas"},
+		{"@ in model pin without effort", func(s *webState) {
+			s.SelectedAgents = []webAgentSel{{Tool: "claude", Model: "sonnet@20240620"}}
+		}, "needs a reasoning effort"},
+		{"@ in effort pin", func(s *webState) {
+			s.SelectedAgents = []webAgentSel{{Tool: "claude", Model: "sonnet", Effort: "high@x"}}
+		}, "must not contain @"},
 		{"comma in paths entry", func(s *webState) {
 			s.Paths = []string{"a,b"}
 		}, "must not contain commas"},

@@ -404,6 +404,15 @@ func webComboBlocked(st webState, jobs int) string {
 		if strings.ContainsAny(s.Model+s.Effort, ", \t") {
 			return "agent model/effort must not contain commas or spaces"
 		}
+		// The agent list reads the part after the last @ as the reasoning
+		// effort, so a model pin carrying one is only expressible when an
+		// effort follows it, and an effort can never contain one.
+		if strings.Contains(s.Effort, "@") {
+			return "agent effort must not contain @: it is the model@effort separator"
+		}
+		if s.Effort == "" && strings.Contains(s.Model, "@") {
+			return "agent model containing @ needs a reasoning effort: the agent list reads the last @ as the effort"
+		}
 	}
 	for _, e := range st.Exclude {
 		if strings.Contains(e, ",") {
