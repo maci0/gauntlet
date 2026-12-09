@@ -1,7 +1,7 @@
 # Web UI: `gauntlet web`
 
-Status: Phases 1–2 implemented on the `web-ui` branch (configure, launch,
-live run with pause/resume/finish/stop); History is Phase 3. The Run screen
+Status: Phases 1–2 implemented (configure, launch, live run with
+pause/resume/finish/stop); History is Phase 3. The Run screen
 is not yet at full TUI parity: lines/s, think share, the sparkline and
 activity chart, the per-lane timeout bar, the footer budget meter, the
 conflicts list, and the Rerun control are still to come. Decisions locked:

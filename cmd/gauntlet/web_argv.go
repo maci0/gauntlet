@@ -121,9 +121,10 @@ type webReviewGroup struct {
 // reasons verbatim. The argv is always returned (Launch refuses while
 // blocked is non-empty, the preview shows both). Emission rules are
 // pick's: internal/ui/pick.go argv() (order and suppressions),
-// reviewArgs()/abbreviate(), pickedAgents(). The one deliberate divergence
-// is --tui, which the web UI never emits. Fields pick cannot express
-// follow the same omit-on-default rule against the parser defaults.
+// reviewArgs()/abbreviate(), pickedAgents(). Two deliberate divergences:
+// --tui is never emitted, and --hot-reload=false is (below). Fields pick
+// cannot express follow the same omit-on-default rule against the parser
+// defaults.
 func buildWebArgv(st webState, ctx webBuildCtx) (argv []string, blocked string) {
 	// Server-side clamp, as pick clamps its stepper: the form's client-side
 	// limit is not a boundary a direct API caller respects.

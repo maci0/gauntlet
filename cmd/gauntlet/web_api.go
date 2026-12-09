@@ -22,10 +22,10 @@ import (
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
-// Phase 1 API (docs/WEB.md): configure, preview, argv, dry-run, launch.
-// History and the live Run stream are later phases; launch therefore
-// returns acceptance without a run id — run() mints the id internally
-// and exposes no hook for it yet.
+// API for the Configure and Run screens (docs/WEB.md): configure, preview,
+// argv, dry-run, launch, and the live run. History is a later phase. Launch
+// returns acceptance without a run id; run() hands the id to the stream's
+// control frames (setWebRunControls).
 
 const webMaxBody = 4 << 20
 

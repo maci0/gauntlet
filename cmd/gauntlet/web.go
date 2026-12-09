@@ -33,9 +33,8 @@ import (
 
 // The web UI (docs/WEB.md): a loopback HTTP server in the composition
 // root. It launches runs by re-entering run(argv) — the same path pick
-// takes — and serves the Configure screen that builds that argv. Phase 1
-// is Configure plus launch/dry-run; the live Run screen and History pages
-// follow in later phases of the spec.
+// takes — and serves the Configure screen that builds that argv and the
+// Run screen that follows it. History pages remain a later phase.
 //
 // Security stance, in one paragraph: this server launches agent CLIs that
 // edit the tree, so it binds loopback (one concrete IP, never a wildcard)
