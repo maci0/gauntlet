@@ -186,30 +186,34 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 			writeWebError(w, http.StatusConflict, "no run in progress")
 			return
 		}
+		// The run can end, and another launch begin, between the snapshot
+		// above and the write below; each launch has its own gate, so a
+		// state write lands only on the run it was aimed at.
+		setIfSameRun := func(set func()) {
+			webRun.mu.Lock()
+			if webRun.running && webRun.gate == gate {
+				set()
+			}
+			webRun.mu.Unlock()
+		}
 		switch action {
 		case "pause":
 			if gate != nil {
 				gate.Pause()
 			}
-			webRun.mu.Lock()
-			webRun.paused = true
-			webRun.mu.Unlock()
+			setIfSameRun(func() { webRun.paused = true })
 		case "resume":
 			if gate != nil {
 				gate.Resume()
 			}
-			webRun.mu.Lock()
-			webRun.paused = false
-			webRun.mu.Unlock()
+			setIfSameRun(func() { webRun.paused = false })
 		case "finish":
 			if finishFn == nil {
 				writeWebError(w, http.StatusConflict, "no run in progress")
 				return
 			}
 			finishFn()
-			webRun.mu.Lock()
-			webRun.finishing = true
-			webRun.mu.Unlock()
+			setIfSameRun(func() { webRun.finishing = true })
 		case "stop":
 			if cancelFn == nil {
 				writeWebError(w, http.StatusConflict, "no run in progress")
