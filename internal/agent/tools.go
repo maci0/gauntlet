@@ -80,7 +80,7 @@ var ReviewTools = map[string][]string{
 	"db-review":        {"sqlfluff", "pg_format"},
 	"deps-review": {"osv-scanner", "govulncheck", "pip-audit", "deptry", "cargo-audit",
 		"cargo-udeps", "cargo-deny", "depcheck", "knip", "syft", "grype", "trivy", "cosign"},
-	"doc-review":         {"vale", "markdownlint", "lychee", "codespell", "typos"},
+	"doc-review":         {"vale", "markdownlint", "lychee", "codespell", "typos", "proselint", "write-good"},
 	"fuzz-review":        {"cargo-fuzz", "afl-fuzz", "honggfuzz"},
 	"gitops-review":      {"kustomize", "helm", "kubeconform", "kube-linter", "yq"},
 	"helm-review":        {"helm", "kubeconform", "kube-score", "pluto", "yamllint"},
