@@ -1115,7 +1115,7 @@ repro: ## verify reproducibility: build twice from different paths/locale/TZ, co
 		for target in $(PLATFORMS); do \
 			goos=$${target%/*}; goarch=$${target#*/}; \
 			case "$$goos" in linux) mode=exe ;; *) mode=pie ;; esac; \
-			asset="$(BINARY)_$(VERSION)_$$goos_$$goarch"; \
+			asset="$(BINARY)_$(VERSION)_$${goos}_$${goarch}"; \
 			echo "repro: $$target (copy a: LC_ALL=C TZ=UTC, copy b: ambient locale and TZ)"; \
 			(cd "$(REPRO_DIR)/a" && GOCACHE="$(REPRO_DIR)/a.gocache" CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch TZ=UTC LC_ALL=C \
 				$(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=$$mode -ldflags "$(LDFLAGS)" -o dist/$$asset $(CMD)) & \
