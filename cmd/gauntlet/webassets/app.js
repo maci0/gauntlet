@@ -525,6 +525,16 @@
   }
 
   function applyConfig(cfg) {
+    // Previewed suggestions describe the repository they were read from:
+    // Apply must not carry them over to another one.
+    if (cfg.dir && String(cfg.dir) !== currentConfigDir) {
+      pendingSuggestions = [];
+      pendingSuggestionChecks = [];
+      suggestListEl.textContent = "";
+      suggestResultsEl.hidden = true;
+      suggestApplyBtnEl.disabled = true;
+      suggestStatusEl.textContent = "";
+    }
     if (cfg.dir) { dirInputEl.value = String(cfg.dir); currentConfigDir = String(cfg.dir); }
     promptDirEl.placeholder = cfg.promptDir ? String(cfg.promptDir) : "";
     if (cfg.defaults && cfg.defaults.timeout) {
@@ -1549,6 +1559,8 @@
       // The transient "Stopping…" / "Finishing…" note has served its
       // purpose; the state pill carries the outcome now.
       liveStatusEl.textContent = "";
+      // "Run started." under Start run would outlive the run otherwise.
+      footerStatusEl.textContent = "";
       renderLive();
       renderLiveAgents();
       return;
@@ -1915,6 +1927,9 @@
     // A new run starts with no transient note: the previous run's
     // "Stopping…" or "Finishing…" outlived its state object otherwise.
     liveStatusEl.textContent = "";
+    // The new state shows every line, live: the feed buttons say so too.
+    liveFeedPauseBtnEl.textContent = "Pause feed";
+    setLiveFeedFilter("all");
     renderLive();
     connectLive();
   }
