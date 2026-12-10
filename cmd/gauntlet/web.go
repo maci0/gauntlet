@@ -140,7 +140,9 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 		// A launched run is a goroutine in this process; returning here
 		// would let main os.Exit mid-unwind (journal flush, log sync,
 		// lock cleanup). Give it a bounded window to finish cleanly.
-		srv.waitForRunEnd(30 * time.Second)
+		if !srv.waitForRunEnd(30 * time.Second) {
+			return failExit("failed", "web server: the launched run did not finish within 30s of shutdown; it was cut off and its journal may be incomplete")
+		}
 		return exitOK
 	}
 }

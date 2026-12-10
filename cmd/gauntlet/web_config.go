@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -100,8 +101,14 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, fmt.Errorf("dir %q: %v", dir, err)
 	}
 	dir = abs
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+	info, err := os.Stat(dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
 		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, fmt.Errorf("dir %s does not exist", dir)
+	case err != nil:
+		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, fmt.Errorf("dir %s: %w", dir, err)
+	case !info.IsDir():
+		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, fmt.Errorf("dir %s is not a directory", dir)
 	}
 	branch, targets, dirty, err := treeState(ctx, dir)
 	if err != nil {

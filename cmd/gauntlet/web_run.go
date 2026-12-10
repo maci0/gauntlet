@@ -209,14 +209,14 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 			setIfSameRun(func() { webRun.paused = false })
 		case "finish":
 			if finishFn == nil {
-				writeWebError(w, http.StatusConflict, "no run in progress")
+				writeWebError(w, http.StatusConflict, "run is still starting; try again in a moment")
 				return
 			}
 			finishFn()
 			setIfSameRun(func() { webRun.finishing = true })
 		case "stop":
 			if cancelFn == nil {
-				writeWebError(w, http.StatusConflict, "no run in progress")
+				writeWebError(w, http.StatusConflict, "run is still starting; try again in a moment")
 				return
 			}
 			cancelFn()

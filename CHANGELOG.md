@@ -41,6 +41,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `gauntlet web` no longer exits 0 when shutdown cuts off a launched run that has not finished within 30 seconds: it reports the cut-off run and exits as failed. A Configure directory that is unreadable or not a directory is now reported as such instead of as missing, and Finish or Stop pressed while a run is still starting says so instead of "no run in progress".
 - The web Run screen now keeps its SSE connection and polling active while idle and after a run finishes, so it notices runs launched from another browser instead of remaining on "No run" or the previous result until reload.
 - Journal history now matches one directory across case spellings on a case-insensitive volume (macOS by default), using file identity rather than case folding alone so distinct case-variant directories on Linux stay separate.
 - Journal lookups now propagate filesystem failures instead of reporting a missing run, and prune and restore abort on an incomplete journal-tree walk before changing history.
