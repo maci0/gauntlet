@@ -184,8 +184,7 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 		// Either way keep the cause's words; the check must run before abort,
 		// which throws away exactly this state.
 		paths, uErr := r.unmergedPaths(ctx)
-		r.abortMerge(ctx)
-		return classifyMergeFailure(out, err, paths, uErr)
+		return withAbort(classifyMergeFailure(out, err, paths, uErr), r.abortMerge(ctx))
 	}
 	// A squash stages; it never commits. Nothing staged means the branch held
 	// nothing this tree does not already have.
@@ -195,8 +194,7 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 		// does not put it back: every other failure below aborts for the same
 		// reason, and a tree left holding a foreign index is dirty to the next
 		// review and to the next run.
-		r.abortMerge(ctx)
-		return MergeResult{Detail: cErr.Error()}
+		return withAbort(MergeResult{Detail: cErr.Error()}, r.abortMerge(ctx))
 	}
 	if clean {
 		return MergeResult{Merged: true}
@@ -206,8 +204,7 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 	if err != nil {
 		// The squash applied cleanly, so whatever failed is bookkeeping and
 		// not a conflict for anyone to resolve.
-		r.abortMerge(ctx)
-		return MergeResult{Detail: mergeNarration(out, err)}
+		return withAbort(MergeResult{Detail: mergeNarration(out, err)}, r.abortMerge(ctx))
 	}
 	return MergeResult{Merged: true}
 }
@@ -215,11 +212,25 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 // abortMerge clears whatever a failed merge left behind, so the next review
 // does not inherit it. A squash leaves staged changes rather than a merge in
 // progress, which `merge --abort` does not know about: the hard reset is what
-// covers both.
-func (r *Repo) abortMerge(ctx context.Context) {
+// covers both, so only its failure is reported: `merge --abort` refuses a
+// squash by design.
+func (r *Repo) abortMerge(ctx context.Context) error {
 	cleanCtx := context.WithoutCancel(ctx)
 	_, _ = r.run(cleanCtx, gitNormal, "merge", "--abort")
-	_, _ = r.run(cleanCtx, gitNormal, "reset", "--hard", "HEAD", "--")
+	if out, err := r.run(cleanCtx, gitNormal, "reset", "--hard", "HEAD", "--"); err != nil {
+		return withDetail(fmt.Errorf("cannot restore the tree after a failed merge: git reset --hard: %w", err), out)
+	}
+	return nil
+}
+
+// withAbort appends a failed abortMerge to a merge result's detail, so a tree
+// left holding the review's staged changes is named rather than reported as
+// restored.
+func withAbort(mr MergeResult, abortErr error) MergeResult {
+	if abortErr != nil {
+		mr.Detail = strings.TrimSpace(strings.TrimSuffix(mr.Detail, ".") + " (" + abortErr.Error() + ")")
+	}
+	return mr
 }
 
 // MergeInto merges branch into target, in a scratch checkout of target rather

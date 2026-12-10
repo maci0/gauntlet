@@ -471,12 +471,14 @@ func (l *lineBuffer) writeThrough(n int) error {
 	if n == 0 {
 		return nil
 	}
-	if _, err := l.f.Write(l.buf[:n]); err != nil {
-		return err
+	// A failed write (ENOSPC) can still land a prefix. Dropping only what
+	// reached the file keeps a later Flush from writing that prefix twice.
+	w, err := l.f.Write(l.buf[:n])
+	if w > 0 {
+		l.wrote = true
+		l.buf = l.buf[:copy(l.buf, l.buf[w:])]
 	}
-	l.wrote = true
-	l.buf = l.buf[:copy(l.buf, l.buf[n:])]
-	return nil
+	return err
 }
 
 // sync records the journal file. A journal with no syncFile of its own uses the
