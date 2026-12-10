@@ -178,7 +178,3 @@ back, so no cell is transcribed by hand.
   test reads both directions, so a leftover template name also fails.
 - `docs/IDEAS.md` records what was deliberately not built, and why. Move an
   entry out of it when it ships; do not leave both.
-
-## Python type checking
-
-Use `ty` for local Python type checking. Run `uvx ty check` on the relevant paths from the project root, or `uv run ty check` if the project already pins `ty`.
