@@ -178,6 +178,7 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 		}
 		webRun.mu.Lock()
 		running := webRun.running
+		finishing := webRun.finishing
 		gate := webRun.gate
 		finishFn := webRun.finishFn
 		cancelFn := webRun.cancelFn
@@ -198,6 +199,12 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 		}
 		switch action {
 		case "pause":
+			// Finish resumed the gate once (RequestFinish); pausing again
+			// would park the drain until a hard stop.
+			if finishing {
+				writeWebError(w, http.StatusConflict, "run is finishing; it cannot be paused")
+				return
+			}
 			if gate != nil {
 				gate.Pause()
 			}
@@ -213,7 +220,8 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 				return
 			}
 			finishFn()
-			setIfSameRun(func() { webRun.finishing = true })
+			// RequestFinish resumes the gate, so the run is no longer paused.
+			setIfSameRun(func() { webRun.finishing, webRun.paused = true, false })
 		case "stop":
 			if cancelFn == nil {
 				writeWebError(w, http.StatusConflict, "run is still starting; try again in a moment")
