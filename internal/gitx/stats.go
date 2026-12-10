@@ -61,9 +61,10 @@ func parseShortstat(out []byte) Stats {
 	return st
 }
 
-// untrackedLineCap bounds the per-file line count of untracked files. This
-// stat runs repeatedly for the life of the loop, so one huge untracked file
-// must not make every sample re-read gigabytes.
+// untrackedLineCap bounds the bytes read, not lines counted, per untracked
+// file: a larger file counts only the newlines in its first 8 MiB. This stat
+// runs repeatedly for the life of the loop, so one huge untracked file must
+// not make every sample re-read gigabytes.
 const untrackedLineCap = 8 << 20
 
 // countReadBytes is the size of one read chunk over an untracked file.
