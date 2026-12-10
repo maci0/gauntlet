@@ -238,6 +238,14 @@ func (s *webServer) api(h http.HandlerFunc) http.HandlerFunc {
 			writeWebError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
+		// A page on another loopback port is same-site, so even its GETs
+		// carry the cookie and could aim git and prompt discovery at any
+		// directory. Browsers label such fetches; non-browser clients send
+		// no Sec-Fetch-Site and are unaffected.
+		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
+			writeWebError(w, http.StatusForbidden, "cross-site request refused")
+			return
+		}
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 			ct := strings.TrimSpace(strings.SplitN(r.Header.Get("Content-Type"), ";", 2)[0])
@@ -401,6 +409,7 @@ type webEnvelope struct {
 func writeWebJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(webEnvelope{Code: 0, Msg: "success", Data: data})
 }
@@ -408,6 +417,7 @@ func writeWebJSON(w http.ResponseWriter, status int, data any) {
 func writeWebError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(webEnvelope{Code: status, Msg: msg, Data: nil})
 }

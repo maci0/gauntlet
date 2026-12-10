@@ -38,6 +38,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 ### Security
 
 - Stacked PR lookup no longer accepts a matching head and base when GitHub reports no head repository owner. A stranger's deleted fork has the same owner-less shape as the run's own deleted fork, so accepting it could attribute that PR to the run and skip creating the real one. Owner-less candidates are now ignored; candidates with a matching owner are unchanged.
+- `gauntlet web` refuses API requests a browser labels as not same-origin (`Sec-Fetch-Site`), GETs included. A page on another loopback port is same-site, so its requests carried the session cookie and could make the server run git and prompt discovery in any directory. API responses now also send `X-Content-Type-Options: nosniff`.
 
 ### Fixed
 

@@ -551,6 +551,21 @@ func TestWebCSRFGuards(t *testing.T) {
 	if got := post("application/json", base, good); got != http.StatusOK {
 		t.Fatalf("same-origin JSON POST = %d, want 200", got)
 	}
+	// A same-site page on another loopback port: its GET carries the cookie
+	// and no Origin, so only Sec-Fetch-Site tells it apart.
+	for site, want := range map[string]int{"same-site": http.StatusForbidden, "cross-site": http.StatusForbidden, "same-origin": http.StatusOK} {
+		req, _ := http.NewRequest(http.MethodGet, base+"/api/v1/meta", nil)
+		req.Header.Set("Cookie", webCookieName+"="+token)
+		req.Header.Set("Sec-Fetch-Site", site)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("Sec-Fetch-Site %s GET = %d, want %d", site, resp.StatusCode, want)
+		}
+	}
 }
 
 func TestWebHostAllowsLoopbackAliases(t *testing.T) {
