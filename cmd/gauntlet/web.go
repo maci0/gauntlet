@@ -341,6 +341,9 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 	case "/app.js":
 		serveWebFile(w, r, sub, "app.js", "text/javascript; charset=utf-8")
 		return
+	case "/logos.js":
+		serveWebFile(w, r, sub, "logos.js", "text/javascript; charset=utf-8")
+		return
 	case "/app.css":
 		serveWebFile(w, r, sub, "app.css", "text/css; charset=utf-8")
 		return

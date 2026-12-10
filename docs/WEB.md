@@ -15,7 +15,9 @@ References checked while designing: `kimi web` (loopback bearer-token server,
 `/api/v1/meta` capability advertisement) and `dsh web` (token URL exchanged
 for a cookie, concrete-IP bind, browser-trust host fence); Mobbin Web
 *Dashboard*/*Settings & Preferences* patterns, Linear Web as exemplar
-(left section nav, dense table, detail pane).
+(left section nav, dense table, detail pane); Fresha (checkbox list with
+search), Mintlify/Plane (described option rows, danger zone), Snowflake
+(pre-launch summary and red destructive confirm), n8n/Stripe (run status).
 
 ## Entry and lifecycle
 
@@ -70,99 +72,120 @@ execution by design if reachable, so the defaults are the product:
 
 ## Screens
 
-Layout follows the site palette, not a new one: `--accent` teal and chevron
-slate neutrals from `site/public` (DESIGN.md, "Dashboard"), one hue per
-agent across lane, rows, and trace, WCAG floors as pinned there. Missing
-data renders as missing (`n/a`), an unlit meter shows its remainder, and no
-series is smoothed — the dashboard rules apply unchanged.
+Layout follows the site palette: `--accent` teal and chevron slate
+neutrals from `site/public` (DESIGN.md, "Dashboard"), plus one warning red
+used only for failure and for options that remove a safeguard. Colour and
+motion beyond that belong to the agent marks, and only while an agent
+works. Missing data renders as missing (`n/a`, a hidden progress bar when
+the run reported no total). Counts and the progress bar animate to each
+reported value and land on it; `prefers-reduced-motion` sets them at once.
+Animation is the browser's own (Web Animations, `requestAnimationFrame`):
+no animation library is bundled.
+
+Two modes in the header, **Configure** and **Run**; Configure has a left
+rail (Reviews, Agents, Options) and a pinned launch bar.
 
 ### Configure
 
-Left section nav (Mobbin *Settings & Preferences* pattern), dense form
-panes, and a persistent footer with the live argv preview (copyable),
-the blocked-reason line, and Launch / Dry-run buttons. The preview is the
-same argv pick would print; suppressed combinations (e.g. `--jobs` under
-`--stacked-prs`) are disabled in the form and never emitted.
-
-- **Reviews** (the screen pick cannot give: what each review *does*):
-  grouped by set (`quick`, `standard`, …, plus dynamic `all`/`project`),
-  one row per review: toggle switch, name, the one-line `Summary()` from
-  the prompt body, an origin badge (bundled / project / `--prompt-dir`),
-  and set-membership chips. Groups start collapsed (click the group name
-  to expand; a search auto-expands matches). Group headers toggle the
-  whole group (all / none / indeterminate) and count "N of M on", and
-  **All on** / **All off** buttons apply to every review (to matches only
-  while a search is active). The search box is semantic over a curated
-  per-review vocabulary (`internal/prompt`'s semantic table, derived from
-  each prompt body: keywords, natural requests like "improve ui
-  appearance", and a layman line): every typed token must appear in the
-  review's name/summary/goal/sets/vocabulary, diacritic-folded as pick's
-  `/` folds.
-  Selecting a row opens a detail pane: full `Desc()` (the prompt's goal
-  lines), membership, origin path when on disk, and **Preview prompt** —
-  the exact composed text `prompt.Compose` would send that agent
-  (same composition as `--show-prompt`, including current timeout/yolo/
-  paths/append settings), rendered escaped.
+- **Reviews** (the screen pick cannot give: what each review *does*): one
+  flat list, one row per review however many sets name it: checkbox, name,
+  the one-line `Summary()` from the prompt body. Set chips (`quick`,
+  `standard`, …, plus dynamic `all`/`project`) narrow the list to one set,
+  **Select all shown** / **Clear all shown** act on the rows left, and
+  the count line says how many are shown and selected. The search box is
+  semantic over a curated per-review vocabulary (`internal/prompt`'s
+  semantic table, derived from each prompt body: keywords, natural
+  requests like "improve ui appearance", and a layman line): every typed
+  token must appear in the review's name/summary/goal/sets/vocabulary,
+  diacritic-folded as pick's `/` folds.
+  Selecting a row opens a detail column: the layman line, summary,
+  membership, origin, full `Desc()` (the prompt's goal lines), an include
+  checkbox, and **Show the exact prompt** — the composed text
+  `prompt.Compose` would send that agent (same composition as
+  `--show-prompt`, including current timeout/yolo/paths/append settings),
+  rendered escaped.
   Toggles are instant and client-side; nothing reaches the server until
-  Launch, where the argv builder re-derives `-r`/`-x` with pick's
+  Start run, where the argv builder re-derives `-r`/`-x` with pick's
   emission rules (all-on and no suggest ⇒ omit `-r`; set names where the
   group is a real set; repeats are weights, preserved if the user ever
   builds them).
-  - **Suggest step** (its own nav section, before launch): on/off toggle,
-    suggester select (file-signal `gauntlet` first — `evidence.AgentName`
-    — then installed agents), timeout field. **Preview suggestion** is
+  - **Suggest** (a disclosure above the list): **Preview suggestions** is
     enabled for the file-signal suggester, the default included: it calls
     `evidence.Reviews(dir, pool, set, now)` server-side (no agent cost)
     and lists each `Suggestion{Name, Reason, Weight}` with its reason and
-    a tick box; *Apply* switches the ticked reviews on in Reviews and
-    leaves the rest as-is. With an agent suggester the button is disabled
-    with the note "runs at launch" — previewing it would spend a model
-    call. The directory field defaults to the server's start directory
+    a tick box; *Apply* switches the ticked reviews on and leaves the rest
+    as-is. With an agent suggester the button is disabled with the note
+    "runs at launch" — previewing it would spend a model call. Below it:
+    the `--suggest` switch, suggester select (file-signal `gauntlet`
+    first — `evidence.AgentName` — then installed agents), and timeout
+    field. The directory field defaults to the server's start directory
     (from `/meta`), and a non-repository directory previews the bundled
     set after a bounded scan instead of walking the whole tree. Suggest
     composes with named reviews; the builder emits `--suggest` /
     `--suggest-agent` exactly as pick does.
-- **Agents**: installed agents installed-label rows (`agent.Installed()`),
-  each with model and effort text fields (what `--pick` lacks vs
-  `agent.Spec{Tool, Model, Effort}`), a `--bin` override field, custom
-  agents from `agents.json` listed with their argv templates,
-  `--agent-cmd` entries under Advanced, `--continue-sessions` toggle.
-  "No agent CLI installed" is the blocked reason, as in pick.
-- **Target branch** (in Run): gauntlet has no review-a-branch-ref mode —
-  it reviews the checked-out tree (`--jobs-target` only picks the landing
-  branch). Selecting another local branch shows the exact
-  `git worktree add` + `gauntlet -C …` commands for it and blocks browser
-  Launch until switched back, rather than launching against the wrong
-  checkout.
-- **Run**: jobs stepper (1..CPUs, or `--jobs-target` branch select),
-  timeout / runtime / token budget / usage-limit fields (duration syntax
-  identical to flags), retries (clamped ≤5 downstream as today), once /
-  max-loops, seed, commit / push / merge-into (branch dropdown from
-  local branches) / stacked PRs with pr-base and push-remote. Dirty-tree
-  state from the same probe pick uses; dirty + parallel stays blocked
-  pre-launch with the worktree explanation.
-- **Safety**: `--yolo`, `--yes`, `--resolve-conflicts`, `--no-sandbox`,
-  repeatable `--sandbox-write` directory fields (existing dirs only,
-  validated server-side).
-- **Output**: mode (`--tui` is meaningless here and never emitted; offered
-  modes are the web run itself), quiet/raw/stream toggles, log file,
-  `--keep-runs`, prompt-dir. Dry-run button emits `--dry-run` argv and
-  renders the planned schedule pick and `--list` already produce.
+- **Agents**: a table of installed agents (`agent.Installed()`), each with
+  its mark, an include checkbox, and model and effort text fields (what
+  `--pick` lacks vs `agent.Spec{Tool, Model, Effort}`); custom agents from
+  `agents.json` listed with their argv templates; `--continue-sessions`
+  toggle. "No agent CLI installed" is the blocked reason, as in pick.
+  Not yet built: a `--bin` override field and `--agent-cmd` entries.
+  A mark is the vendor's logo from `webassets/logos.js` (SVG text taken
+  from `@lobehub/icons-static-svg` 1.107.0, MIT; each logo remains its
+  owner's trademark), inlined so the page loads nothing for it, or two
+  drawn shapes for an agent with no logo there.
+- **Options**: every option is a row with a plain label, its flag, one
+  sentence on what it does, and its control.
+  - **Target branch**: gauntlet has no review-a-branch-ref mode — it
+    reviews the checked-out tree (`--jobs-target` only picks the landing
+    branch). Selecting another local branch shows the exact
+    `git worktree add` + `gauntlet -C …` commands for it and blocks
+    browser launch until switched back, rather than launching against the
+    wrong checkout.
+  - **Scale and limits**: jobs stepper (1..CPUs), `--jobs-target`,
+    timeout / runtime / token budget / max reviews / usage command and
+    limit (duration syntax identical to flags). Dirty-tree state from the
+    same probe pick uses; dirty + parallel stays blocked pre-launch with
+    the worktree explanation.
+  - **Passes and retries**: once / max-loops, retries (clamped ≤5
+    downstream as today), seed.
+  - **What happens to the changes**: commit / push / merge-into (branch
+    dropdown from local branches) / stacked PRs with pr-base and
+    push-remote, `--resolve-conflicts`.
+  - **Prompts and scope**: paths, exclude, prompt-dir, append.
+  - **Output**: quiet/raw/stream toggles, semcode, log file,
+    `--keep-runs` (`--tui` is meaningless here and never emitted).
+  - **Fewer safeguards**, boxed in the warning colour: `--no-sandbox`,
+    `--yolo`, `--yes`, repeatable `--sandbox-write` directories (existing
+    dirs only, validated server-side).
+- **Launch bar**, pinned: a sentence built from the form (how many
+  reviews, how many agents, pace, what happens to the changes, any
+  safeguard that is off, in the warning colour), the live argv preview
+  (copyable; the same argv pick would print), the blocked-reason line,
+  **Dry run** (emits `--dry-run` argv and shows the planned schedule pick
+  and `--list` already produce), and **Start run**. Start run opens a
+  confirmation naming the same facts when more than 30 reviews are
+  selected, `--no-sandbox` or `--yolo` is on, or the run pushes or opens
+  pull requests; with a safeguard off its button is red and says so.
 
 ### Run
 
-The TUI panes as web panels, fed by SSE (below): header strip (version,
-run id, mode, dirs, loop, elapsed, state pill), Agents table (one row per
-lane: agent, current review + attempt, timeout progress bar against the
-named ceiling, done/fail, tokens, tok/s, lines/s, think share, sparkline),
-Reviews table (status chips ok/fail/timeout/skipped/conflict/interrupted,
-×runs, tallies), Activity chart (the dashboard's sampling, `n/a` until
-first output), Feed (retained lines, `!` error mark, repeat counts;
-filter chips all/results/diffs replacing `f`, pause button replacing
-`space`, autoscroll with a "lines back" affordance replacing scroll keys),
-footer budget meter with its percentage. Conflicts list unmerged branches
-as in the TUI help overlay. Controls: **Finish** (graceful), **Stop**
-(two-step confirm, the `q`×2 rule), **Rerun** (confirm, same-argv re-exec).
+Fed by SSE (below): state pill (Running, Paused, Finishing, Finished,
+Finished with failures, Ended early, with the exit code), "N of M reviews
+finished" against `total` from `run_start`/`loop_start` times the pass
+number, a progress bar split into finished-without-failure and failed,
+counts (finished, failed, running, elapsed, tokens), the argv, an Agents
+table with fixed columns (one row per lane: mark, agent, current review +
+attempt, time on it, done/failed, tokens, tok/s; the mark moves only
+while that lane works, and pops or shakes when its review ends), a
+Reviews list (Passed/Failed/Timed out/Skipped/Unmerged/Interrupted,
+×runs, filter chips with tallies, "N not started yet"), and the Feed
+(retained lines, `!` error mark, repeat counts; all / results-and-errors
+filter, pause button). The tab title carries progress and outcome.
+Controls: **Pause**/**Resume**, **Finish current reviews, then stop**
+(graceful), **Stop now** (two-step confirm, the `q`×2 rule); they leave
+when the run ends. Not yet at dashboard parity: timeout bar, lines/s,
+think share, sparkline, activity chart, budget meter, conflicts list,
+rerun.
 Every string — review names, branch names, agent output, dirs, argv — is
 sanitized and home-redacted before it leaves the process, as `show` and
 `runs --json` already do.
@@ -225,7 +248,9 @@ finish and stop so neither can hang behind it.
   `web_run.go`, with tests beside them.
 - Stdlib only: `net/http`, `go:embed` for assets under
   `cmd/gauntlet/webassets/`. No direct-module additions, so the
-  `go.mod`/DESIGN external-dependency tables do not change. One bundled
+  `go.mod`/DESIGN external-dependency tables do not change. The assets are
+  hand-written except `logos.js` (see Agents above); each served file is a
+  case in `handleWebRoot`. One bundled
   app, served as static files — explicitly not dsh's serve-time plugin
   composition.
 - New subcommand goes through the contract process: `goldenCommands` +

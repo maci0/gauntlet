@@ -175,6 +175,7 @@ jobs:
           echo "node $(node --version) (pin ${NODE_VERSION})"
           node --check examples/zcode/macos/zcode-keyring.cjs
           node --check cmd/gauntlet/webassets/app.js
+          node --check cmd/gauntlet/webassets/logos.js
 
   dist:
     runs-on: ubuntu-24.04

@@ -34,7 +34,6 @@
   var branchCmdPreEl = $("branchCmdPre");
   var branchCopyBtnEl = $("branchCopyBtn");
   var branchCmdStatusEl = $("branchCmdStatus");
-  var navLiveBtnEl = $("navLive");
   var liveEmptyEl = $("liveEmpty");
   var liveBodyEl = $("liveBody");
   var liveStateEl = $("liveState");
@@ -47,7 +46,6 @@
   var liveBackBtnEl = $("liveBackBtn");
   var liveStatusEl = $("liveStatus");
   var liveAgentsBodyEl = $("liveAgentsBody");
-  var liveCountsEl = $("liveCounts");
   var liveReviewListEl = $("liveReviewList");
   var liveFeedEl = $("liveFeed");
   var liveFeedAllBtnEl = $("liveFeedAllBtn");
@@ -56,8 +54,6 @@
   var reviewsEmptyEl = $("reviewsEmpty");
   var reviewCountEl = $("reviewCount");
 
-  var detailEmptyEl = $("detailEmpty");
-  var detailBodyEl = $("detailBody");
   var detailNameEl = $("detailName");
   var detailSummaryEl = $("detailSummary");
   var detailDescEl = $("detailDesc");
@@ -121,6 +117,33 @@
   var resultOutputEl = $("resultOutput");
   var resultCloseEl = $("resultClose");
 
+  var railReviewsEl = $("railReviews");
+  var railAgentsEl = $("railAgents");
+  var railOptionsEl = $("railOptions");
+  var runBadgeEl = $("runBadge");
+  var setChipsEl = $("setChips");
+  var reviewDetailEl = $("reviewDetail");
+  var detailCloseEl = $("detailClose");
+  var detailLaymanEl = $("detailLayman");
+  var detailIncludeEl = $("detailInclude");
+  var runSummaryEl = $("runSummary");
+  var argvCopyEl = $("argvCopy");
+  var confirmDialogEl = $("confirmDialog");
+  var confirmListEl = $("confirmList");
+  var confirmWarnEl = $("confirmWarn");
+  var confirmCancelEl = $("confirmCancel");
+  var confirmGoEl = $("confirmGo");
+  var liveTitleEl = $("liveTitle");
+  var liveMeterEl = $("liveMeter");
+  var meterOkEl = $("meterOk");
+  var meterBadEl = $("meterBad");
+  var statDoneEl = $("statDone");
+  var statFailEl = $("statFail");
+  var statRunEl = $("statRun");
+  var statTokEl = $("statTok");
+  var liveTabsEl = $("liveTabs");
+  var liveWaitingEl = $("liveWaiting");
+
   var currentDirty = false;
   var currentCpus = 0;
   var fileSignalName = "gauntlet";
@@ -134,7 +157,6 @@
   var previewTimer = null;
   var previewSeq = 0;
   var reviewEntries = [];
-  var reviewGroupsState = [];
   var agentRowsState = [];
   var selectedEntry = null;
   var pendingSuggestions = [];
@@ -241,15 +263,15 @@
 
   function clientBlockedText() {
     if (live && live.running) {
-      return "A run is already in progress: open Live to watch, pause, or stop it.";
+      return "A run is already in progress: open Run to watch, pause, or stop it.";
     }
     if (targetBranchEl.value) {
-      return "Target branch " + targetBranchEl.value + " is not checked out here — run the commands in Run → Target branch, or switch back to the current checkout to launch in the browser.";
+      return "Target branch " + targetBranchEl.value + " is not checked out here — run the commands in Options → Target branch, or switch back to the current checkout to launch in the browser.";
     }
     var jobs = parseIntOr(jobsEl.value, 1);
     if (currentDirty && jobs > 1 && !stackedEl.checked) {
       return "Working tree is dirty and jobs is " + jobs + ": parallel runs need a clean tree. " +
-        "Set jobs to 1, commit or stash your changes, or enable stacked PRs.";
+        "Set jobs to 1, commit or stash your changes, or turn on stacked pull requests.";
     }
     return "";
   }
@@ -268,6 +290,7 @@
     blockedMsgEl.textContent = text;
     blockedMsgEl.hidden = !text;
     launchBtnEl.disabled = !!text || launchBusy;
+    renderSummary();
   }
 
   function collectState() {
@@ -527,7 +550,7 @@
     if (warnings.length) {
       infoParts.push(warnings.length + (warnings.length === 1 ? " config warning" : " config warnings"));
     }
-    configInfoEl.textContent = infoParts.join(" · ");
+    configInfoEl.textContent = infoParts.join(", ");
     // The warnings are the reason a review may be missing or overridden, so
     // they are shown as text: a title tooltip is hover-only, and the CLI
     // prints the same lines to stderr.
@@ -614,6 +637,181 @@
     }
   }
 
+  // Agent marks and motion. Colour and movement show where an agent is
+  // working and the rest of the page stays still. All of it is the browser's
+  // own animation API: nothing is loaded for it, and prefers-reduced-motion
+  // turns it off.
+  var GLOW = { agy: "#7fb0ff", claude: "#f0a184", codex: "#a3b1ff", gemini: "#a99bff", kimi: "#6fb2ff" };
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  var markSeq = 0;
+  var reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+  function motionOK() {
+    return !reducedMotion.matches && typeof Element.prototype.animate === "function";
+  }
+
+  function svgEl(name, attrs) {
+    var el = document.createElementNS(SVG_NS, name);
+    for (var k in attrs) { el.setAttribute(k, attrs[k]); }
+    return el;
+  }
+
+  // The mark for one agent: its vendor logo from logos.js, or two
+  // overlapping shapes for a tool that has none. An agent label can carry a
+  // model and effort (tool:model@effort); the tool picks the logo. Gradient
+  // and mask ids are renamed per copy so two copies of a logo never share one.
+  function agentMark(label) {
+    var tool = String(label || "").split(":")[0].split("@")[0];
+    var wrap = document.createElement("span");
+    wrap.className = "agent-ic";
+    var glow = document.createElement("span");
+    glow.className = "glow";
+    glow.style.background = "radial-gradient(circle, " + (GLOW[tool] || "#9fb3c4") + " 0%, transparent 68%)";
+    wrap.appendChild(glow);
+    var logos = window.LOGO_SVG || {};
+    var svg = null;
+    if (Object.prototype.hasOwnProperty.call(logos, tool)) {
+      var text = String(logos[tool]).split("lobe-icons-").join("m" + (++markSeq) + "-");
+      var root = new DOMParser().parseFromString(text, "image/svg+xml").documentElement;
+      if (root && root.nodeName === "svg") { svg = document.importNode(root, true); }
+    }
+    if (!svg) {
+      svg = svgEl("svg", { viewBox: "0 0 24 24" });
+      svg.appendChild(svgEl("circle", { cx: "9.5", cy: "10", r: "6.5", "class": "f1" }));
+      svg.appendChild(svgEl("rect", { x: "9", y: "9", width: "11", height: "11", rx: "2.5", "class": "f2" }));
+    }
+    svg.setAttribute("aria-hidden", "true");
+    wrap.appendChild(svg);
+    return { el: wrap, glow: glow, svg: svg };
+  }
+
+  function wake(ui) {
+    if (!motionOK() || ui.anims) { return; }
+    var opts = { duration: 900 + Math.random() * 500, iterations: Infinity, direction: "alternate", easing: "ease-in-out" };
+    ui.anims = [
+      ui.mark.glow.animate([
+        { opacity: 0.25, transform: "scale(0.9)" },
+        { opacity: 0.9, transform: "scale(1.5)" }
+      ], opts),
+      ui.mark.svg.animate([
+        { transform: "translateY(1.5px) rotate(-7deg) scale(0.96)" },
+        { transform: "translateY(-1.5px) rotate(7deg) scale(1.12)" }
+      ], opts)
+    ];
+  }
+
+  function rest(ui) {
+    if (!ui.anims) { return; }
+    for (var i = 0; i < ui.anims.length; i++) { ui.anims[i].cancel(); }
+    ui.anims = null;
+  }
+
+  // One review ended on this lane: a pop for a pass, a shake for a failure.
+  function flash(ui, bad) {
+    if (!motionOK()) { return; }
+    ui.mark.svg.animate(bad ? [
+      { transform: "translateX(-4px)" }, { transform: "translateX(4px)" },
+      { transform: "translateX(-3px)" }, { transform: "translateX(2px)" },
+      { transform: "translateX(0)" }
+    ] : [
+      { transform: "scale(1.3)" }, { transform: "scale(1)" }
+    ], { duration: bad ? 450 : 350, easing: bad ? "ease-out" : "cubic-bezier(0.34, 1.56, 0.64, 1)" });
+  }
+
+  // A number rolls to its new value instead of jumping. It always lands on
+  // the reported value, and with reduced motion it is set at once.
+  var counters = new Map();
+  function countTo(el, target, fmt) {
+    var c = counters.get(el);
+    if (!c) { c = { shown: 0, target: null, from: 0, t0: 0, raf: 0 }; counters.set(el, c); }
+    if (c.target === target) { return; }
+    c.target = target;
+    c.from = c.shown;
+    c.t0 = performance.now();
+    if (!motionOK()) {
+      c.shown = target;
+      el.textContent = fmt(target);
+      return;
+    }
+    function step(now) {
+      var k = Math.min(1, (now - c.t0) / 700);
+      c.shown = c.from + (c.target - c.from) * (1 - Math.pow(1 - k, 3));
+      el.textContent = fmt(Math.round(c.shown));
+      c.raf = k < 1 ? requestAnimationFrame(step) : 0;
+    }
+    if (!c.raf) { c.raf = requestAnimationFrame(step); }
+  }
+
+  // The progress bar is a damped spring toward the reported share. A target
+  // that moves while the bar is still travelling keeps its velocity, so the
+  // bar speeds up rather than restarting.
+  var SPRING = 90;
+  var DAMPING = 11;
+  var meter = {
+    parts: [{ el: meterOkEl, x: 0, v: 0, t: 0 }, { el: meterBadEl, x: 0, v: 0, t: 0 }],
+    raf: 0, last: 0
+  };
+
+  function stepMeter(now) {
+    var dt = meter.last ? Math.min(now - meter.last, 50) / 1000 : 0.016;
+    meter.last = now;
+    var moving = false;
+    for (var i = 0; i < meter.parts.length; i++) {
+      var m = meter.parts[i];
+      m.v += (SPRING * (m.t - m.x) - DAMPING * m.v) * dt;
+      m.x += m.v * dt;
+      if (Math.abs(m.t - m.x) < 0.02 && Math.abs(m.v) < 0.02) {
+        m.x = m.t;
+        m.v = 0;
+      } else {
+        moving = true;
+      }
+      m.el.style.width = Math.max(0, m.x) + "%";
+    }
+    meter.raf = moving ? requestAnimationFrame(stepMeter) : 0;
+    if (!moving) { meter.last = 0; }
+  }
+
+  function setMeter(ok, bad, snap) {
+    meter.parts[0].t = ok;
+    meter.parts[1].t = bad;
+    if (snap || !motionOK()) {
+      for (var i = 0; i < meter.parts.length; i++) {
+        var m = meter.parts[i];
+        m.x = m.t;
+        m.v = 0;
+        m.el.style.width = m.x + "%";
+      }
+      return;
+    }
+    if (!meter.raf) { meter.raf = requestAnimationFrame(stepMeter); }
+  }
+
+  function renderRail() {
+    var included = 0;
+    for (var i = 0; i < agentRowsState.length; i++) {
+      var row = agentRowsState[i];
+      row.trEl.classList.toggle("off", !row.includeEl.checked);
+      if (row.includeEl.checked) { included++; }
+    }
+    railAgentsEl.textContent = agentRowsState.length ? included + "/" + agentRowsState.length : "";
+    var off = (noSandboxEl.checked ? 1 : 0) + (yoloEl.checked ? 1 : 0) + (yesEl.checked ? 1 : 0);
+    railOptionsEl.textContent = off ? off + " off" : "";
+    railOptionsEl.classList.toggle("warn", off > 0);
+    railOptionsEl.title = off ? off + (off === 1 ? " safeguard is off" : " safeguards are off") : "";
+  }
+
+  function agentInput(kind, tool, value) {
+    var el = document.createElement("input");
+    el.type = "text";
+    el.autocomplete = "off";
+    el.spellcheck = false;
+    el.placeholder = "Default";
+    el.setAttribute("aria-label", kind + " for agent " + tool);
+    el.value = value;
+    return el;
+  }
+
   function buildAgents(cfg) {
     var previous = {};
     for (var i = 0; i < agentRowsState.length; i++) {
@@ -631,98 +829,65 @@
       var agent = agents[idx];
       var tool = agent.tool ? String(agent.tool) : "";
       var label = agent.label ? String(agent.label) : "";
+      var shown = tool || label || "n/a";
       var prior = previous[tool] || null;
 
-      var row = document.createElement("div");
-      row.className = "agent-row";
-
-      var includeLabel = document.createElement("label");
-      includeLabel.className = "check-label";
+      var tr = document.createElement("tr");
+      var includeTd = document.createElement("td");
       var includeEl = document.createElement("input");
       includeEl.type = "checkbox";
       includeEl.checked = prior ? prior.include : true;
-      includeEl.setAttribute("aria-label", "Include agent " + (tool || label || "agent"));
-      var includeText = document.createElement("span");
-      includeText.textContent = "Include";
-      includeLabel.appendChild(includeEl);
-      includeLabel.appendChild(includeText);
-      row.appendChild(includeLabel);
+      includeEl.setAttribute("aria-label", "Include agent " + shown);
+      includeTd.appendChild(includeEl);
+      tr.appendChild(includeTd);
 
-      var identity = document.createElement("div");
-      identity.className = "agent-id";
-      var toolEl = document.createElement("span");
-      toolEl.className = "agent-tool";
-      toolEl.textContent = tool || label || "n/a";
-      identity.appendChild(toolEl);
+      var nameTd = document.createElement("td");
+      nameTd.appendChild(agentMark(tool).el);
+      var nameEl = document.createElement("span");
+      nameEl.className = "a-name";
+      nameEl.textContent = shown;
+      nameTd.appendChild(nameEl);
       if (label && label !== tool) {
         var labelEl = document.createElement("span");
-        labelEl.className = "agent-label";
+        labelEl.className = "a-label";
         labelEl.textContent = label;
-        identity.appendChild(labelEl);
+        nameTd.appendChild(labelEl);
       }
       if (agent.custom) {
-        var badgeEl = document.createElement("span");
-        badgeEl.className = "badge";
-        badgeEl.textContent = "custom";
-        identity.appendChild(badgeEl);
+        var tagEl = document.createElement("span");
+        tagEl.className = "tag";
+        tagEl.textContent = "custom";
+        nameTd.appendChild(tagEl);
       }
-      row.appendChild(identity);
-
-      var modelField = document.createElement("div");
-      modelField.className = "field";
-      var modelLabel = document.createElement("label");
-      modelLabel.htmlFor = "agentModel" + idx;
-      modelLabel.textContent = "Model";
-      var modelEl = document.createElement("input");
-      modelEl.type = "text";
-      modelEl.id = "agentModel" + idx;
-      modelEl.className = "agent-model-input";
-      modelEl.autocomplete = "off";
-      modelEl.spellcheck = false;
-      modelEl.value = prior ? prior.model : "";
-      modelField.appendChild(modelLabel);
-      modelField.appendChild(modelEl);
-      row.appendChild(modelField);
-
-      var effortField = document.createElement("div");
-      effortField.className = "field";
-      var effortLabel = document.createElement("label");
-      effortLabel.htmlFor = "agentEffort" + idx;
-      effortLabel.textContent = "Effort";
-      var effortEl = document.createElement("input");
-      effortEl.type = "text";
-      effortEl.id = "agentEffort" + idx;
-      effortEl.className = "agent-effort-input";
-      effortEl.autocomplete = "off";
-      effortEl.spellcheck = false;
-      effortEl.value = prior ? prior.effort : "";
-      effortField.appendChild(effortLabel);
-      effortField.appendChild(effortEl);
-      row.appendChild(effortField);
-
       var hasTemplate = !!(agent.argvTemplate && agent.argvTemplate.length);
       if (hasTemplate || agent.custom) {
-        var templateWrap = document.createElement("div");
-        templateWrap.className = "agent-template";
-        var templateLabel = document.createElement("span");
-        templateLabel.className = "template-label";
-        templateLabel.textContent = "Argv template";
-        var templateCode = document.createElement("code");
-        templateCode.textContent = hasTemplate ? agent.argvTemplate.join(" ") : "n/a";
-        templateWrap.appendChild(templateLabel);
-        templateWrap.appendChild(templateCode);
-        row.appendChild(templateWrap);
+        var templateEl = document.createElement("code");
+        templateEl.className = "a-template";
+        templateEl.textContent = "Argv template: " + (hasTemplate ? agent.argvTemplate.join(" ") : "n/a");
+        nameTd.appendChild(templateEl);
       }
+      tr.appendChild(nameTd);
 
-      agentRowsEl.appendChild(row);
+      var modelEl = agentInput("Model", shown, prior ? prior.model : "");
+      var modelTd = document.createElement("td");
+      modelTd.appendChild(modelEl);
+      tr.appendChild(modelTd);
+      var effortEl = agentInput("Effort", shown, prior ? prior.effort : "");
+      var effortTd = document.createElement("td");
+      effortTd.appendChild(effortEl);
+      tr.appendChild(effortTd);
+
+      agentRowsEl.appendChild(tr);
       agentRowsState.push({
         tool: tool,
+        trEl: tr,
         includeEl: includeEl,
         modelEl: modelEl,
         effortEl: effortEl
       });
     }
     agentsEmptyEl.hidden = agents.length > 0;
+    renderRail();
   }
 
   function buildMergeInto(cfg) {
@@ -752,35 +917,6 @@
     if (!restored) { mergeIntoEl.value = ""; }
   }
 
-  function updateGroupState(group) {
-    var on = 0;
-    for (var i = 0; i < group.rows.length; i++) {
-      if (group.rows[i].toggleEl.checked) { on++; }
-    }
-    group.checkboxEl.checked = group.rows.length > 0 && on === group.rows.length;
-    group.checkboxEl.indeterminate = on > 0 && on < group.rows.length;
-    group.countEl.textContent = on + " of " + group.rows.length + " on";
-  }
-
-  function updateReviewCount() {
-    var on = 0;
-    for (var i = 0; i < reviewEntries.length; i++) {
-      if (reviewEntries[i].toggleEl.checked) { on++; }
-    }
-    reviewCountEl.textContent = on + " of " + reviewEntries.length + " reviews on";
-  }
-
-  function refreshAllGroupStates() {
-    for (var i = 0; i < reviewGroupsState.length; i++) {
-      updateGroupState(reviewGroupsState[i]);
-    }
-    updateReviewCount();
-  }
-
-  function filterActive() {
-    return fold(reviewFilterEl.value.trim()) !== "";
-  }
-
   // Semantic match: a curated phrase containing the whole query wins
   // outright; otherwise every query token must appear somewhere in the
   // review's folded haystack (name, summary, goal, sets, keywords,
@@ -797,41 +933,67 @@
     return true;
   }
 
-  function renderGroupOpen(gs) {
-    gs.rowsEl.hidden = !gs.open && !filterActive();
-    gs.nameEl.textContent = (gs.open ? "▾ " : "▸ ") + gs.name;
-    gs.nameEl.setAttribute("aria-expanded", gs.rowsEl.hidden ? "false" : "true");
+  // The list is flat: one row per review, however many sets name it. A set
+  // chip narrows the list to that set, the search narrows it further, and
+  // "Select all shown" / "Clear all shown" act on what is left.
+  var activeSet = "";
+  var setChipButtons = [];
+
+  function selectedReviewCount() {
+    var on = 0;
+    for (var i = 0; i < reviewEntries.length; i++) {
+      if (reviewEntries[i].toggleEl.checked) { on++; }
+    }
+    return on;
+  }
+
+  function refreshReviews() {
+    var on = selectedReviewCount();
+    var total = reviewEntries.length;
+    var shown = 0;
+    for (var i = 0; i < total; i++) {
+      if (!reviewEntries[i].rowEl.hidden) { shown++; }
+    }
+    reviewCountEl.textContent = !total ? ""
+      : (shown === total ? "" : "Showing " + shown + " of " + total + ". ") + on + " of " + total + " selected.";
+    railReviewsEl.textContent = total ? on + "/" + total : "";
+    if (selectedEntry) { detailIncludeEl.checked = selectedEntry.toggleEl.checked; }
+    renderSummary();
   }
 
   function applyFilter() {
     var rawQuery = fold(reviewFilterEl.value.trim());
     var tokens = rawQuery ? rawQuery.split(/\s+/).filter(Boolean) : [];
     var anyVisible = false;
-    for (var g = 0; g < reviewGroupsState.length; g++) {
-      var group = reviewGroupsState[g];
-      var visible = 0;
-      for (var r = 0; r < group.rows.length; r++) {
-        var entry = group.rows[r];
-        var show = tokens.length === 0 || semanticMatch(entry, tokens, rawQuery);
-        entry.rowEl.hidden = !show;
-        if (show) { visible++; anyVisible = true; }
-      }
-      group.el.hidden = tokens.length > 0 && visible === 0;
-      renderGroupOpen(group);
+    for (var r = 0; r < reviewEntries.length; r++) {
+      var entry = reviewEntries[r];
+      var show = (!activeSet || entry.groups.indexOf(activeSet) !== -1) &&
+        (tokens.length === 0 || semanticMatch(entry, tokens, rawQuery));
+      entry.rowEl.hidden = !show;
+      if (show) { anyVisible = true; }
     }
-    reviewsEmptyEl.hidden = !(reviewGroupsState.length > 0 && !anyVisible);
+    reviewsEmptyEl.hidden = !(reviewEntries.length > 0 && !anyVisible);
+    for (var c = 0; c < setChipButtons.length; c++) {
+      setChipButtons[c].el.setAttribute("aria-pressed", setChipButtons[c].name === activeSet ? "true" : "false");
+    }
+    refreshReviews();
   }
 
-  // All on/off: with a filter active it applies to the matches only
-  // (rows the filter left visible), otherwise to every review.
+  // Applies to the rows the set chip and the search left visible.
   function setAllReviews(on) {
-    var filtering = filterActive();
     for (var i = 0; i < reviewEntries.length; i++) {
-      var entry = reviewEntries[i];
-      if (!filtering || !entry.rowEl.hidden) { entry.toggleEl.checked = on; }
+      if (!reviewEntries[i].rowEl.hidden) { reviewEntries[i].toggleEl.checked = on; }
     }
-    refreshAllGroupStates();
+    refreshReviews();
     scheduleArgvPreview();
+  }
+
+  // The detail column belongs to the Reviews section: it closes with the
+  // section and comes back with it.
+  function syncDetail() {
+    var open = !!selectedEntry && currentSection === "reviews";
+    reviewDetailEl.hidden = !open;
+    document.body.classList.toggle("has-detail", open);
   }
 
   function clearSelection() {
@@ -839,36 +1001,44 @@
     for (var i = 0; i < reviewEntries.length; i++) {
       reviewEntries[i].rowEl.classList.remove("selected");
     }
-    detailBodyEl.hidden = true;
-    detailEmptyEl.hidden = false;
+    syncDetail();
   }
 
   function selectReview(entry) {
     selectedEntry = entry;
-    for (var gi = 0; gi < reviewGroupsState.length; gi++) {
-      var gs = reviewGroupsState[gi];
-      if (gs.rows.indexOf(entry) !== -1) {
-        gs.open = true;
-        renderGroupOpen(gs);
-        break;
-      }
-    }
     for (var i = 0; i < reviewEntries.length; i++) {
       reviewEntries[i].rowEl.classList.toggle("selected", reviewEntries[i] === entry);
     }
     var review = entry.review || {};
     detailNameEl.textContent = review.name ? String(review.name) : "n/a";
+    detailLaymanEl.textContent = review.layman ? String(review.layman) : "";
+    detailLaymanEl.hidden = !review.layman;
     detailSummaryEl.textContent = review.summary ? String(review.summary) : "n/a";
     detailDescEl.textContent = review.desc ? String(review.desc) : "n/a";
     detailOriginEl.textContent = review.origin ? String(review.origin) : "n/a";
-    detailSetsEl.textContent = (review.sets && review.sets.length)
-      ? review.sets.join(", ") : "n/a";
+    detailSetsEl.textContent = entry.groups.length ? entry.groups.join(", ") : "n/a";
+    detailIncludeEl.checked = entry.toggleEl.checked;
     promptOutputEl.textContent = "";
     promptOutputEl.hidden = true;
     promptCopyBtnEl.disabled = true;
     promptStatusEl.textContent = "";
-    detailBodyEl.hidden = false;
-    detailEmptyEl.hidden = true;
+    syncDetail();
+  }
+
+  function setChip(name, label, count) {
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = label;
+    var n = document.createElement("span");
+    n.className = "n";
+    n.textContent = String(count);
+    btn.appendChild(n);
+    btn.addEventListener("click", function () {
+      activeSet = activeSet === name ? "" : name;
+      applyFilter();
+    });
+    setChipsEl.appendChild(btn);
+    setChipButtons.push({ name: name, el: btn });
   }
 
   function buildReviews(cfg) {
@@ -880,216 +1050,191 @@
     }
     var rememberedName = selectedEntry ? selectedEntry.review.name : "";
     reviewEntries = [];
-    reviewGroupsState = [];
     selectedEntry = null;
     reviewGroupsEl.textContent = "";
+    setChipsEl.textContent = "";
+    setChipButtons = [];
 
+    // A review appears once per set in the config; fold those into one entry
+    // that remembers every set naming it.
+    var byName = {};
     var groups = cfg.reviewGroups || [];
+    var groupCounts = [];
     for (var gi = 0; gi < groups.length; gi++) {
-      var groupData = groups[gi];
-      var groupName = groupData.name ? String(groupData.name) : "n/a";
-
-      var groupEl = document.createElement("div");
-      groupEl.className = "review-group";
-      var headEl = document.createElement("div");
-      headEl.className = "group-head";
-
-      var toggleLabel = document.createElement("label");
-      toggleLabel.className = "group-toggle";
-      var groupCheckbox = document.createElement("input");
-      groupCheckbox.type = "checkbox";
-      groupCheckbox.setAttribute("aria-label", "Toggle all reviews in group " + groupName);
-      var toggleAllText = document.createElement("span");
-      toggleAllText.textContent = "Toggle all";
-      toggleLabel.appendChild(groupCheckbox);
-      toggleLabel.appendChild(toggleAllText);
-      headEl.appendChild(toggleLabel);
-
-      // The group name is the only way into a group's rows, so it is a real
-      // button inside its heading: a clickable h3 has no key of its own, and a
-      // keyboard user could never reach a single review in a collapsed group.
-      var nameHeading = document.createElement("h3");
-      nameHeading.className = "group-name";
-      var nameEl = document.createElement("button");
-      nameEl.type = "button";
-      nameEl.className = "group-name-btn";
-      nameEl.setAttribute("aria-label", groupName);
-      nameEl.setAttribute("aria-expanded", "false");
-      nameEl.textContent = "▸ " + groupName;
-      nameHeading.appendChild(nameEl);
-      headEl.appendChild(nameHeading);
-
-      var countEl = document.createElement("span");
-      countEl.className = "group-count";
-      headEl.appendChild(countEl);
-      groupEl.appendChild(headEl);
-
-      var rowsEl = document.createElement("div");
-      rowsEl.className = "group-rows";
-      rowsEl.hidden = true;
-      groupEl.appendChild(rowsEl);
-
-      var groupState = {
-        name: groupName,
-        el: groupEl,
-        checkboxEl: groupCheckbox,
-        countEl: countEl,
-        nameEl: nameEl,
-        rowsEl: rowsEl,
-        open: false,
-        rows: []
-      };
-      reviewGroupsState.push(groupState);
-
-      nameEl.addEventListener("click", function (gs) {
-        return function () {
-          gs.open = !gs.open;
-          renderGroupOpen(gs);
-        };
-      }(groupState));
-
-      groupCheckbox.addEventListener("change", function (gs) {
-        return function () {
-          var value = gs.checkboxEl.checked;
-          for (var i = 0; i < gs.rows.length; i++) {
-            gs.rows[i].toggleEl.checked = value;
-          }
-          updateGroupState(gs);
-          updateReviewCount();
-        };
-      }(groupState));
-
-      var reviews = groupData.reviews || [];
+      var groupName = groups[gi].name ? String(groups[gi].name) : "n/a";
+      var reviews = groups[gi].reviews || [];
+      groupCounts.push({ name: groupName, count: reviews.length });
       for (var ri = 0; ri < reviews.length; ri++) {
-        var review = reviews[ri];
-        var reviewName = review.name ? String(review.name) : "";
-
-        var rowEl = document.createElement("div");
-        rowEl.className = "review-row";
-
-        var switchLabel = document.createElement("label");
-        switchLabel.className = "switch";
-        var toggleEl = document.createElement("input");
-        toggleEl.type = "checkbox";
-        toggleEl.setAttribute("role", "switch");
-        toggleEl.setAttribute("aria-label", "Toggle review " + reviewName);
-        toggleEl.checked = hasLoadedReviews && previousSelection.hasOwnProperty(reviewName)
-          ? previousSelection[reviewName] : true;
-        switchLabel.appendChild(toggleEl);
-        rowEl.appendChild(switchLabel);
-
-        var textEl = document.createElement("div");
-        textEl.className = "review-text";
-        // Focusable and activated by Enter/Space, so it has to say what it
-        // is: a bare focusable div is announced as nothing and the key
-        // handler is a behaviour no assistive tech can name.
-        textEl.setAttribute("tabindex", "0");
-        textEl.setAttribute("role", "button");
-        var nameSpan = document.createElement("span");
-        nameSpan.className = "review-name";
-        nameSpan.textContent = reviewName || "n/a";
-        var summarySpan = document.createElement("span");
-        summarySpan.className = "review-summary";
-        summarySpan.textContent = review.summary ? String(review.summary) : "n/a";
-        textEl.appendChild(nameSpan);
-        textEl.appendChild(summarySpan);
-        rowEl.appendChild(textEl);
-
-        var metaEl = document.createElement("span");
-        metaEl.className = "review-meta";
-        if (review.origin) {
-          var originBadge = document.createElement("span");
-          originBadge.className = "badge";
-          originBadge.textContent = String(review.origin);
-          metaEl.appendChild(originBadge);
+        var name = reviews[ri].name ? String(reviews[ri].name) : "";
+        if (!name) { continue; }
+        if (!Object.prototype.hasOwnProperty.call(byName, name)) {
+          byName[name] = { review: reviews[ri], groups: [] };
+          reviewEntries.push(byName[name]);
         }
-        var sets = review.sets || [];
-        for (var si = 0; si < sets.length; si++) {
-          var chip = document.createElement("span");
-          chip.className = "chip";
-          chip.textContent = String(sets[si]);
-          metaEl.appendChild(chip);
-        }
-        rowEl.appendChild(metaEl);
-
-        var haystack = [
-          groupName, reviewName,
-          review.summary ? String(review.summary) : "",
-          review.desc ? String(review.desc) : "",
-          (review.sets || []).join(" "),
-          (review.keywords || []).join(" "),
-          (review.phrases || []).join(" "),
-          review.layman ? String(review.layman) : ""
-        ].join(" ");
-        var entry = {
-          review: review,
-          groupName: groupName,
-          toggleEl: toggleEl,
-          rowEl: rowEl,
-          textEl: textEl,
-          searchText: haystack,
-          searchFold: fold(haystack),
-          phraseFolds: (review.phrases || []).map(function (p) { return fold(String(p)); })
-        };
-        reviewEntries.push(entry);
-        groupState.rows.push(entry);
-
-        toggleEl.addEventListener("change", function (gs) {
-          return function () {
-            updateGroupState(gs);
-            updateReviewCount();
-          };
-        }(groupState));
-
-        rowEl.addEventListener("click", function (en) {
-          return function (ev) {
-            if (ev.target && ev.target.closest &&
-                ev.target.closest("input, label, button, select, textarea, a")) {
-              return;
-            }
-            selectReview(en);
-          };
-        }(entry));
-
-        textEl.addEventListener("keydown", function (en) {
-          return function (ev) {
-            if (ev.key === "Enter" || ev.key === " ") {
-              ev.preventDefault();
-              selectReview(en);
-            }
-          };
-        }(entry));
-
-        rowsEl.appendChild(rowEl);
+        byName[name].groups.push(groupName);
       }
+    }
+    reviewEntries.sort(function (a, b) {
+      return String(a.review.name) < String(b.review.name) ? -1 : 1;
+    });
 
-      renderGroupOpen(groupState);
-      updateGroupState(groupState);
-      reviewGroupsEl.appendChild(groupEl);
+    var groupStillThere = false;
+    setChip("", "All", reviewEntries.length);
+    for (var gc = 0; gc < groupCounts.length; gc++) {
+      setChip(groupCounts[gc].name, groupCounts[gc].name, groupCounts[gc].count);
+      if (groupCounts[gc].name === activeSet) { groupStillThere = true; }
+    }
+    if (!groupStillThere) { activeSet = ""; }
+
+    for (var e = 0; e < reviewEntries.length; e++) {
+      var entry = reviewEntries[e];
+      var review = entry.review;
+      var reviewName = String(review.name);
+
+      var rowEl = document.createElement("li");
+      var toggleEl = document.createElement("input");
+      toggleEl.type = "checkbox";
+      toggleEl.setAttribute("aria-label", "Include review " + reviewName);
+      toggleEl.checked = hasLoadedReviews && previousSelection.hasOwnProperty(reviewName)
+        ? previousSelection[reviewName] : true;
+      rowEl.appendChild(toggleEl);
+
+      // The name is a real button: it is the keyboard's way into the detail.
+      var nameBtn = document.createElement("button");
+      nameBtn.type = "button";
+      nameBtn.className = "r-name";
+      nameBtn.textContent = reviewName;
+      nameBtn.title = reviewName;
+      rowEl.appendChild(nameBtn);
+
+      var summaryEl = document.createElement("span");
+      summaryEl.className = "r-sum";
+      summaryEl.textContent = review.summary ? String(review.summary) : "n/a";
+      rowEl.appendChild(summaryEl);
+
+      var haystack = [
+        entry.groups.join(" "), reviewName,
+        review.summary ? String(review.summary) : "",
+        review.desc ? String(review.desc) : "",
+        (review.sets || []).join(" "),
+        (review.keywords || []).join(" "),
+        (review.phrases || []).join(" "),
+        review.layman ? String(review.layman) : ""
+      ].join(" ");
+      entry.toggleEl = toggleEl;
+      entry.rowEl = rowEl;
+      entry.nameEl = nameBtn;
+      entry.searchFold = fold(haystack);
+      entry.phraseFolds = (review.phrases || []).map(function (ph) { return fold(String(ph)); });
+
+      rowEl.addEventListener("click", function (en) {
+        return function (ev) {
+          if (ev.target === en.toggleEl) { return; }
+          selectReview(en);
+        };
+      }(entry));
+
+      reviewGroupsEl.appendChild(rowEl);
     }
 
     hasLoadedReviews = true;
-    updateReviewCount();
-    applyFilter();
-
-    if (rememberedName) {
-      for (var q = 0; q < reviewEntries.length; q++) {
-        if (reviewEntries[q].review.name === rememberedName) {
-          selectReview(reviewEntries[q]);
-          break;
-        }
-      }
+    if (rememberedName && Object.prototype.hasOwnProperty.call(byName, rememberedName)) {
+      selectReview(byName[rememberedName]);
+    } else {
+      clearSelection();
     }
-    if (!selectedEntry) { clearSelection(); }
+    applyFilter();
+  }
+
+  // What Start run will do, in one sentence, next to the exact command.
+  // Anything that removes a safeguard is said in the warning colour.
+  function summaryParts() {
+    var on = selectedReviewCount();
+    var total = reviewEntries.length;
+    var included = 0;
+    for (var i = 0; i < agentRowsState.length; i++) {
+      if (agentRowsState[i].includeEl.checked) { included++; }
+    }
+    var jobs = clampJobs(parseIntOr(jobsEl.value, 1));
+    var loops = parseIntOr(maxLoopsEl.value, 0);
+    return {
+      count: on || total,
+      reviews: on === 0 ? "No review selected, so the run uses the command's default set"
+        : (suggestOnEl.checked ? "The suggester picks from " : "") +
+          (on === total ? "all " + total : on + " of " + total) + " reviews",
+      agents: included ? included + (included === 1 ? " agent" : " agents") : "auto-detected agents",
+      pace: (jobs > 1 ? jobs + " at a time" : "one at a time") +
+        (onceEl.checked ? "" : loops > 0 ? ", " + loops + (loops === 1 ? " pass" : " passes") : ", repeating until stopped"),
+      changes: stackedEl.checked ? "Each review that changes something opens a stacked pull request."
+        : pushEl.checked ? "Changes are committed and pushed."
+        : commitEl.checked ? "Changes are committed."
+        : "Changes stay uncommitted in the working tree.",
+      unsafe: [
+        noSandboxEl.checked ? "The write sandbox is off: nothing limits where agents can write." : "",
+        yoloEl.checked ? "Caution rules are off: agents are told to make bigger changes." : ""
+      ].filter(Boolean),
+      outward: [
+        pushEl.checked && !stackedEl.checked ? "Commits are pushed to the remote as the run goes." : "",
+        stackedEl.checked ? "Pull requests are opened as the run goes." : ""
+      ].filter(Boolean)
+    };
+  }
+
+  function renderSummary() {
+    var s = summaryParts();
+    var lead = s.reviews.charAt(0).toUpperCase() + s.reviews.slice(1);
+    runSummaryEl.textContent = lead + ", shared across " + s.agents + ", " + s.pace + ". " + s.changes;
+    for (var i = 0; i < s.unsafe.length; i++) {
+      var bad = document.createElement("span");
+      bad.className = "bad";
+      bad.textContent = " " + s.unsafe[i];
+      runSummaryEl.appendChild(bad);
+    }
+    renderRail();
+  }
+
+  function confirmRow(term, text) {
+    var div = document.createElement("div");
+    var dt = document.createElement("dt");
+    dt.textContent = term;
+    var dd = document.createElement("dd");
+    dd.textContent = text;
+    div.appendChild(dt);
+    div.appendChild(dd);
+    confirmListEl.appendChild(div);
+  }
+
+  // Start asks first when the run is large, removes a safeguard, or reaches
+  // outside this machine. A small run that keeps every safeguard starts at
+  // once, the same as before.
+  function askOrLaunch() {
+    if (effectiveBlockedText() || launchBusy) { return; }
+    var s = summaryParts();
+    var warnings = s.unsafe.concat(s.outward);
+    if (s.count <= 30 && !warnings.length) {
+      launchRun();
+      return;
+    }
+    confirmListEl.textContent = "";
+    confirmRow("Reviews", s.reviews.charAt(0).toUpperCase() + s.reviews.slice(1) + ".");
+    confirmRow("Agents", s.agents.charAt(0).toUpperCase() + s.agents.slice(1) + ", " + s.pace + ".");
+    confirmRow("Changes", s.changes);
+    confirmRow("Command", argvPreviewEl.textContent || "");
+    confirmWarnEl.textContent = "";
+    for (var i = 0; i < warnings.length; i++) {
+      var li = document.createElement("li");
+      li.textContent = warnings[i];
+      confirmWarnEl.appendChild(li);
+    }
+    confirmGoEl.textContent = s.unsafe.length ? "Start with safeguards off" : "Start run";
+    confirmGoEl.classList.toggle("unsafe", s.unsafe.length > 0);
+    confirmDialogEl.showModal();
   }
 
   function showResult(title, text) {
     resultTitleEl.textContent = title;
     resultOutputEl.textContent = text;
-    resultPanelEl.hidden = false;
-    try {
-      resultPanelEl.scrollIntoView({ block: "nearest" });
-    } catch (e) { /* scrolling is a nicety, never a failure */ }
+    if (!resultPanelEl.open) { resultPanelEl.showModal(); }
   }
 
   function loadPromptPreview() {
@@ -1241,7 +1386,7 @@
         switched++;
       }
     }
-    refreshAllGroupStates();
+    refreshReviews();
     scheduleArgvPreview();
     suggestStatusEl.textContent = switched
       ? "Applied " + switched + (switched === 1 ? " suggestion." : " suggestions.")
@@ -1257,7 +1402,7 @@
     return {
       es: null, pollTimer: null, tickTimer: null, renderTimer: null,
       argv: [], runId: "", running: false, finishing: false, paused: false,
-      lastCode: null, startedAt: 0,
+      lastCode: null, startedAt: 0, endedAt: 0, total: 0, loop: 0, tab: "all",
       lanes: {}, laneOrd: [], reviews: {}, reviewOrd: [], counts: {}, tokens: 0,
       feed: [], feedPaused: false, feedFilter: "all", stopArmed: false
     };
@@ -1337,12 +1482,17 @@
       var line = live.feed[i];
       if (live.feedFilter === "err" && line.kind !== "Error" && line.kind !== "Result") { continue; }
       var li = document.createElement("li");
-      var text = "";
-      if (line.review) { text += line.review + " | "; }
-      if (line.kind === "Error") { text += "! "; }
-      text += line.text;
-      if (line.repeat > 1) { text += " (x" + line.repeat + ")"; }
-      li.textContent = text;
+      li.setAttribute("data-k", line.kind);
+      var who = document.createElement("span");
+      who.className = "who";
+      who.textContent = line.review || "";
+      var txt = document.createElement("span");
+      txt.className = "txt";
+      // The "!" says error without relying on the colour.
+      txt.textContent = (line.kind === "Error" ? "! " : "") + line.text +
+        (line.repeat > 1 ? " (x" + line.repeat + ")" : "");
+      li.appendChild(who);
+      li.appendChild(txt);
       liveFeedEl.appendChild(li);
     }
     liveFeedEl.scrollTop = liveFeedEl.scrollHeight;
@@ -1388,11 +1538,16 @@
     switch (ev.ev) {
       case "run_start":
         L.running = true;
+        if (ev.total) { L.total = ev.total; }
         if (ev.agents) {
           for (var a = 0; a < ev.agents.length; a++) {
             liveLane({ agent: String(ev.agents[a]), dir: ev.dir || "" });
           }
         }
+        break;
+      case "loop_start":
+        if (ev.loop) { L.loop = ev.loop; }
+        if (ev.total) { L.total = ev.total; }
         break;
       case "review_start": {
         var ls = liveLane(ev);
@@ -1461,48 +1616,124 @@
     return label;
   }
 
+  function setText(el, text) {
+    if (el.textContent !== text) { el.textContent = text; }
+  }
+
+  function fmtCount(n) { return String(n); }
+  function fmtTokens(n) { return n.toLocaleString("en-US"); }
+
+  // A lane's row is built once and then only its text changes, so the
+  // columns hold their place and the mark keeps its animation between ticks.
+  function laneRow(lane) {
+    if (lane.ui) { return lane.ui; }
+    var tr = document.createElement("tr");
+    var ui = { tr: tr, mark: agentMark(lane.agent), cells: [], anims: null, done: lane.done, failed: lane.failed };
+    for (var c = 0; c < 7; c++) {
+      var td = document.createElement("td");
+      if (c >= 2) { td.className = "num"; }
+      tr.appendChild(td);
+      ui.cells.push(td);
+    }
+    ui.cells[0].appendChild(ui.mark.el);
+    ui.label = document.createElement("span");
+    ui.cells[0].appendChild(ui.label);
+    liveAgentsBodyEl.appendChild(tr);
+    if (motionOK()) { tr.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 350, easing: "ease-out" }); }
+    lane.ui = ui;
+    return ui;
+  }
+
   function renderLiveAgents() {
     if (!live) { return; }
-    liveAgentsBodyEl.textContent = "";
     for (var i = 0; i < live.laneOrd.length; i++) {
       var lane = live.lanes[live.laneOrd[i]];
-      var tr = document.createElement("tr");
-      var cells = [
-        laneDisplay(lane),
-        lane.review ? lane.review + (lane.attempt > 1 ? " ↻" + lane.attempt : "") : "—",
-        lane.review && lane.start ? fmtElapsed(Date.now() - lane.start) : "—",
-        String(lane.done),
-        String(lane.failed),
-        String(lane.tokens + lane.liveTokens),
-        lane.rate > 0 ? String(lane.rate) : "n/a"
-      ];
-      for (var c = 0; c < cells.length; c++) {
-        var td = document.createElement("td");
-        td.textContent = cells[c];
-        tr.appendChild(td);
-      }
-      liveAgentsBodyEl.appendChild(tr);
+      var ui = laneRow(lane);
+      var work = lane.review ? lane.review + (lane.attempt > 1 ? " ↻" + lane.attempt : "") : "—";
+      setText(ui.label, laneDisplay(lane));
+      setText(ui.cells[1], work);
+      ui.cells[1].title = lane.review || "";
+      setText(ui.cells[2], lane.review && lane.start ? fmtElapsed(Date.now() - lane.start) : "—");
+      setText(ui.cells[3], String(lane.done));
+      setText(ui.cells[4], String(lane.failed));
+      ui.cells[4].classList.toggle("bad", lane.failed > 0);
+      setText(ui.cells[5], fmtTokens(lane.tokens + lane.liveTokens));
+      setText(ui.cells[6], lane.rate > 0 ? String(lane.rate) : "n/a");
+      ui.tr.classList.toggle("idle", !lane.review);
+
+      if (lane.done > ui.done) { flash(ui, lane.failed > ui.failed); }
+      ui.done = lane.done;
+      ui.failed = lane.failed;
+      if (lane.review && live.running && !live.paused) { wake(ui); } else { rest(ui); }
+    }
+  }
+
+  var STATUS_TEXT = {
+    running: "Running", ok: "Passed", fail: "Failed", timeout: "Timed out",
+    skipped: "Skipped", conflict: "Unmerged", interrupted: "Interrupted"
+  };
+  var LIVE_TABS = [["all", "All"], ["running", "Running"], ["failed", "Failed"], ["ok", "Passed"]];
+  var liveTabButtons = {};
+
+  function liveBucket(status) {
+    if (status === "running") { return "running"; }
+    if (liveFailed(status)) { return "failed"; }
+    return status === "ok" ? "ok" : "other";
+  }
+
+  function buildLiveTabs() {
+    for (var i = 0; i < LIVE_TABS.length; i++) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = LIVE_TABS[i][1];
+      var n = document.createElement("span");
+      n.className = "n";
+      btn.appendChild(n);
+      btn.addEventListener("click", function (key) {
+        return function () {
+          if (!live) { return; }
+          live.tab = key;
+          renderLiveReviews();
+        };
+      }(LIVE_TABS[i][0]));
+      liveTabsEl.appendChild(btn);
+      liveTabButtons[LIVE_TABS[i][0]] = { el: btn, n: n };
     }
   }
 
   function renderLiveReviews() {
     if (!live) { return; }
-    var order = ["ok", "fail", "timeout", "skipped", "conflict", "interrupted"];
-    var parts = [];
-    for (var i = 0; i < order.length; i++) {
-      if (live.counts[order[i]]) { parts.push(order[i] + " " + live.counts[order[i]]); }
-    }
-    for (var k in live.counts) {
-      if (order.indexOf(k) === -1 && live.counts[k]) { parts.push(k + " " + live.counts[k]); }
-    }
-    liveCountsEl.textContent = parts.length ? parts.join(" · ") + " · tokens " + live.tokens : "";
+    var tally = { all: 0, running: 0, failed: 0, ok: 0 };
     liveReviewListEl.textContent = "";
     for (var r = 0; r < live.reviewOrd.length; r++) {
-      var rev = live.reviews[live.reviewOrd[r]];
-      if (rev.status === "running") { continue; }
+      var name = live.reviewOrd[r];
+      var rev = live.reviews[name];
+      var bucket = liveBucket(rev.status);
+      tally.all++;
+      if (tally.hasOwnProperty(bucket)) { tally[bucket]++; }
+      if (live.tab !== "all" && live.tab !== bucket) { continue; }
       var li = document.createElement("li");
-      li.textContent = live.reviewOrd[r] + " · " + (rev.status || "pending") + (rev.runs > 1 ? " ×" + rev.runs : "");
+      li.setAttribute("data-s", rev.status || "");
+      if (bucket === "failed") { li.className = "bad"; }
+      var st = document.createElement("span");
+      st.className = "st";
+      st.textContent = STATUS_TEXT.hasOwnProperty(rev.status) ? STATUS_TEXT[rev.status] : (rev.status || "n/a");
+      var nm = document.createElement("span");
+      nm.className = "nm";
+      nm.textContent = name;
+      nm.title = name;
+      var by = document.createElement("span");
+      by.className = "by";
+      by.textContent = (rev.agent || "") + (rev.runs > 1 ? " ×" + rev.runs : "");
+      li.appendChild(st);
+      li.appendChild(nm);
+      li.appendChild(by);
       liveReviewListEl.appendChild(li);
+    }
+    for (var key in liveTabButtons) {
+      liveTabButtons[key].n.textContent = String(tally[key]);
+      liveTabButtons[key].el.setAttribute("aria-pressed", live.tab === key ? "true" : "false");
+      liveTabButtons[key].el.classList.toggle("bad", key === "failed" && tally.failed > 0);
     }
   }
 
@@ -1511,17 +1742,54 @@
       liveElapsedEl.textContent = "";
       return;
     }
+    // The clock stops with the run; the tick keeps firing after it.
+    if (!live.running && live.endedAt) {
+      liveElapsedEl.textContent = fmtElapsed(live.endedAt - live.startedAt);
+      return;
+    }
     liveElapsedEl.textContent = fmtElapsed(Date.now() - live.startedAt);
+  }
+
+  // Finished, failed and running counts, and the denominator when the run
+  // reported one. The total is per pass, so it scales with the pass number;
+  // without one there is no share to show and the bar stays hidden.
+  function liveTotals() {
+    var t = { done: 0, failed: 0, running: 0, tokens: live.tokens, of: 0 };
+    for (var k in live.counts) {
+      t.done += live.counts[k];
+      if (liveFailed(k)) { t.failed += live.counts[k]; }
+    }
+    for (var i = 0; i < live.laneOrd.length; i++) {
+      var lane = live.lanes[live.laneOrd[i]];
+      if (lane.review) { t.running++; }
+      t.tokens += lane.liveTokens;
+    }
+    if (live.total > 0) { t.of = Math.max(live.total * Math.max(live.loop, 1), t.done); }
+    return t;
+  }
+
+  function resetLiveUi() {
+    liveAgentsBodyEl.textContent = "";
+    liveReviewListEl.textContent = "";
+    liveFeedEl.textContent = "";
+    counters.clear();
+    setMeter(0, 0, true);
   }
 
   function renderLive() {
     var L = ensureLive();
-    var state = "NO RUN";
+    var t = liveTotals();
+    var state = "No run";
     var ds = "";
-    if (L.running && L.paused) { state = "PAUSED"; ds = "paused"; }
-    else if (L.running && L.finishing) { state = "FINISHING"; ds = "paused"; }
-    else if (L.running) { state = "RUNNING"; ds = "running"; }
-    else if (L.lastCode !== null && L.startedAt) { state = "DONE (exit " + L.lastCode + ")"; ds = "done"; }
+    if (L.running && L.paused) { state = "Paused"; ds = "paused"; }
+    else if (L.running && L.finishing) { state = "Finishing"; ds = "paused"; }
+    else if (L.running) { state = "Running"; ds = "running"; }
+    else if (L.lastCode !== null && L.startedAt) {
+      if (!L.endedAt) { L.endedAt = Date.now(); }
+      if (t.failed > 0) { state = "Finished with failures (exit " + L.lastCode + ")"; ds = "bad"; }
+      else if (L.lastCode !== 0) { state = "Ended early (exit " + L.lastCode + ")"; ds = "bad"; }
+      else { state = "Finished"; ds = "done"; }
+    }
     liveStateEl.textContent = state;
     liveStateEl.setAttribute("data-state", ds);
     liveRunIdEl.textContent = L.runId ? "run " + L.runId : "";
@@ -1533,9 +1801,33 @@
     livePauseBtnEl.textContent = L.paused ? "Resume" : "Pause";
     liveFinishBtnEl.disabled = !L.running || L.finishing;
     liveStopBtnEl.disabled = !L.running;
-    if (!L.stopArmed) { liveStopBtnEl.textContent = "Stop"; }
+    if (!L.stopArmed) {
+      liveStopBtnEl.textContent = "Stop now";
+      liveStopBtnEl.classList.remove("armed");
+    }
+    // The run controls leave with the run: three dead buttons beside the
+    // outcome only ask to be clicked.
+    livePauseBtnEl.hidden = liveFinishBtnEl.hidden = liveStopBtnEl.hidden = !L.running;
     liveBackBtnEl.hidden = L.running;
-    navLiveBtnEl.textContent = L.running ? "Live ●" : "Live";
+    runBadgeEl.hidden = !L.running;
+
+    var progress = t.of ? t.done + " of " + t.of : String(t.done);
+    liveTitleEl.textContent = progress + (t.done === 1 && !t.of ? " review finished" : " reviews finished");
+    liveMeterEl.hidden = !t.of;
+    if (t.of) {
+      liveMeterEl.setAttribute("aria-valuemax", String(t.of));
+      liveMeterEl.setAttribute("aria-valuenow", String(t.done));
+      setMeter(100 * (t.done - t.failed) / t.of, 100 * t.failed / t.of);
+    }
+    countTo(statDoneEl, t.done, fmtCount);
+    countTo(statFailEl, t.failed, fmtCount);
+    statFailEl.classList.toggle("bad", t.failed > 0);
+    countTo(statRunEl, t.running, fmtCount);
+    countTo(statTokEl, t.tokens, fmtTokens);
+    var left = t.of - t.done - t.running;
+    liveWaitingEl.textContent = L.running && left > 0 ? left + " not started yet." : "";
+    // The tab says how the run is going while the reader is elsewhere.
+    document.title = (hasRun ? (L.running ? "(" + progress + ") " : "") + state + " — " : "") + "gauntlet";
     renderLiveElapsed();
     renderBlocked();
   }
@@ -1593,6 +1885,7 @@
       if (live.tickTimer) { clearInterval(live.tickTimer); }
       if (live.renderTimer) { clearTimeout(live.renderTimer); }
     }
+    resetLiveUi();
     live = newLiveState();
     live.argv = (argv || []).slice();
     live.running = true;
@@ -1626,16 +1919,14 @@
     if (effectiveBlockedText() || launchBusy) { return; }
     launchBusy = true;
     renderBlocked();
-    footerStatusEl.textContent = "Launching...";
+    footerStatusEl.textContent = "Starting…";
     apiPost("/api/v1/runs", { state: collectState() }).then(function (data) {
-      var argv = (data && data.argv) || [];
-      resetLiveForLaunch(argv);
-      switchSection("live");
-      showResult("Run accepted", argv.length ? "gauntlet " + argv.join(" ") : "Accepted.");
-      footerStatusEl.textContent = "Run accepted.";
+      resetLiveForLaunch((data && data.argv) || []);
+      switchSection("live", true);
+      footerStatusEl.textContent = "Run started.";
     }, function (err) {
-      showResult("Launch failed", err && err.message ? err.message : "Launch failed.");
-      footerStatusEl.textContent = "Launch failed.";
+      showResult("The run did not start", err && err.message ? err.message : "The server refused the run.");
+      footerStatusEl.textContent = "The run did not start.";
     }).then(function () {
       launchBusy = false;
       renderBlocked();
@@ -1665,7 +1956,11 @@
   // The section is kept in the hash so the browser's own Back returns to the
   // previous section, a reload lands where the reader was, and a view can be
   // linked. An unknown hash falls back to the first section rather than
-  // hiding every panel.
+  // hiding every panel. "live" is the Run mode; every other section is a
+  // Configure section, and Configure returns to the one last open.
+  var currentSection = "reviews";
+  var lastConfigSection = "reviews";
+
   function sectionFromHash() {
     var name = String(location.hash || "").replace(/^#/, "");
     var panels = document.querySelectorAll("[data-panel]");
@@ -1676,6 +1971,15 @@
   }
 
   function renderSection(name, focusHeading) {
+    var mode = name === "live" ? "run" : "configure";
+    currentSection = name;
+    if (mode === "configure") { lastConfigSection = name; }
+    document.body.setAttribute("data-mode", mode);
+    var modeButtons = document.querySelectorAll(".modes [data-mode-btn]");
+    for (var m = 0; m < modeButtons.length; m++) {
+      modeButtons[m].setAttribute("aria-pressed",
+        modeButtons[m].getAttribute("data-mode-btn") === mode ? "true" : "false");
+    }
     var buttons = document.querySelectorAll("[data-section]");
     for (var i = 0; i < buttons.length; i++) {
       buttons[i].setAttribute("aria-pressed",
@@ -1685,6 +1989,7 @@
     for (var j = 0; j < panels.length; j++) {
       panels[j].hidden = panels[j].getAttribute("data-panel") !== name;
     }
+    syncDetail();
     // The heading of the panel just shown takes focus when the switch was the
     // reader's own action: hiding the old panel can strand focus, and a
     // screen reader otherwise has no word that the page changed. The h2s are
@@ -1734,6 +2039,28 @@
       return function () { switchSection(btn.getAttribute("data-section"), true); };
     }(navButtons[nb]));
   }
+  var modeButtons = document.querySelectorAll("[data-mode-btn]");
+  for (var mb = 0; mb < modeButtons.length; mb++) {
+    modeButtons[mb].addEventListener("click", function (btn) {
+      return function () {
+        switchSection(btn.getAttribute("data-mode-btn") === "run" ? "live" : lastConfigSection, true);
+      };
+    }(modeButtons[mb]));
+  }
+
+  // A row's own checkbox, and the copy of it in the detail column.
+  reviewGroupsEl.addEventListener("change", refreshReviews);
+  detailIncludeEl.addEventListener("change", function () {
+    if (!selectedEntry) { return; }
+    selectedEntry.toggleEl.checked = detailIncludeEl.checked;
+    refreshReviews();
+  });
+  detailCloseEl.addEventListener("click", function () {
+    var back = selectedEntry ? selectedEntry.nameEl : null;
+    clearSelection();
+    if (back) { back.focus(); }
+  });
+  agentRowsEl.addEventListener("change", renderRail);
 
   targetBranchEl.addEventListener("change", function () {
     renderBranchCommands();
@@ -1791,7 +2118,8 @@
     if (!live || !live.running) { return; }
     if (!live.stopArmed) {
       live.stopArmed = true;
-      liveStopBtnEl.textContent = "Confirm stop";
+      liveStopBtnEl.textContent = "Click again to stop";
+      liveStopBtnEl.classList.add("armed");
       setTimeout(function () {
         if (live) { live.stopArmed = false; renderLive(); }
       }, 3000);
@@ -1802,7 +2130,7 @@
     renderLive();
     liveControl("stop");
   });
-  liveBackBtnEl.addEventListener("click", function () { switchSection("reviews", true); });
+  liveBackBtnEl.addEventListener("click", function () { switchSection(lastConfigSection, true); });
   liveFeedAllBtnEl.addEventListener("click", function () { setLiveFeedFilter("all"); });
   liveFeedErrBtnEl.addEventListener("click", function () { setLiveFeedFilter("err"); });
   liveFeedPauseBtnEl.addEventListener("click", function () {
@@ -1812,11 +2140,26 @@
     if (!live.feedPaused) { renderLiveFeed(); }
   });
 
-  launchBtnEl.addEventListener("click", launchRun);
+  launchBtnEl.addEventListener("click", askOrLaunch);
   dryRunBtnEl.addEventListener("click", dryRun);
-  resultCloseEl.addEventListener("click", function () {
-    resultPanelEl.hidden = true;
+  resultCloseEl.addEventListener("click", function () { resultPanelEl.close(); });
+  confirmCancelEl.addEventListener("click", function () { confirmDialogEl.close(); });
+  confirmGoEl.addEventListener("click", function () {
+    confirmDialogEl.close();
+    launchRun();
   });
+  argvCopyEl.addEventListener("click", function () {
+    var text = argvPreviewEl.textContent || "";
+    function done(ok) {
+      footerStatusEl.textContent = ok ? "Command copied." : "Copy failed: select the command and copy it manually.";
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(fallbackCopy(text)); });
+    } else {
+      done(fallbackCopy(text));
+    }
+  });
+  buildLiveTabs();
 
   updateSuggestPreviewState();
   renderBlocked();

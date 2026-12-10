@@ -106,33 +106,45 @@ was started; type another path and choose **Reload config** to re-read
 it. Outside a git repository the Reviews list shows the bundled reviews
 only, with a warning, instead of walking the whole tree.
 
-Sections:
+The page has two modes, **Configure** and **Run**, and a launch bar
+that stays at the bottom of Configure.
 
-- **Reviews**: grouped by set (`quick`, `standard`, …), collapsed until
-  a group name is clicked; filtering auto-expands matches. **All on** /
-  **All off** applies to every review (to matches only while a search is
-  active). The search box is semantic over a curated per-review
-  vocabulary — name, summary, goal, sets, keywords, natural requests
-  (`ui appearance`, `batch performance`), and a layman line — so intent
-  phrases find reviews their names would not. Selecting a review shows
-  what it checks and the exact prompt it would receive.
-- **Suggest**: preview the file-signal suggester's picks for the tree
-  (each with its reason and weight), tick which to include, and Apply
-  to switch them on in Reviews. The default suggester previews for
-  free; an agent suggester runs only at launch. With **Suggest reviews**
-  on, the run also includes suggester picks as `--suggest` does.
-- **Agents**, **Run**, **Safety**, **Output**: the same options as the
-  flags below (model/effort pins per agent included). The footer shows
-  the exact argv Launch will run, and the reason it cannot launch yet
-  when one exists. In Run, a **Target branch** selector for a branch
-  other than the current checkout shows the `git worktree add` +
+- **Reviews**: one row per review, in one flat list. A set chip (`quick`,
+  `standard`, …) narrows the list to that set, and **Select all shown** /
+  **Clear all shown** act on the rows left. The search box is semantic
+  over a curated per-review vocabulary — name, summary, goal, sets,
+  keywords, natural requests (`ui appearance`, `batch performance`), and
+  a layman line — so intent phrases find reviews their names would not.
+  Selecting a review opens a detail column: what it checks in plain
+  words, its sets, and the exact prompt it would receive.
+  **Suggest reviews for this repository** previews the file-signal
+  suggester's picks (each with its reason and weight); tick which to
+  include and Apply switches them on. The default suggester previews for
+  free; an agent suggester runs only at launch. With **Let the suggester
+  choose at launch** on, the run also includes suggester picks as
+  `--suggest` does.
+- **Agents**: the installed agents with model/effort pins, and
+  `--continue-sessions`.
+- **Options**: the same options as the flags below, each with its flag
+  name and one sentence on what it does. The options that remove a
+  protection (`--no-sandbox`, `--yolo`, `--yes`, `--sandbox-write`) sit
+  in a red **Fewer safeguards** box. A **Target branch** selector for a
+  branch other than the current checkout shows the `git worktree add` +
   `gauntlet -C` commands to review it (gauntlet reviews the checked-out
-  tree; there is no branch-ref mode) and blocks Launch until switched
+  tree; there is no branch-ref mode) and blocks Start run until switched
   back.
-- **Live** (after Launch): agents table, review outcomes, and feed over
-  SSE, with **Pause** (holds new reviews; running ones finish),
-  **Resume**, **Finish gracefully** (drain current reviews, then end),
-  and **Stop** (two-click hard cancel). Pause feed is view-only.
+- **Launch bar**: one sentence saying what the run will do, the exact
+  argv, the reason it cannot start yet when one exists, **Dry run**, and
+  **Start run**. Start run asks for confirmation first when more than 30
+  reviews are selected, when `--no-sandbox` or `--yolo` is on, or when
+  the run pushes or opens pull requests.
+- **Run** (after Start run): progress against the scheduled total,
+  finished/failed/running counts, an agents table, review outcomes, and
+  the feed over SSE, with **Pause** (holds new reviews; running ones
+  finish), **Resume**, **Finish current reviews, then stop**, and
+  **Stop now** (two-click hard cancel). Failures are red in the state,
+  the bar, the lists, and the tab title, which also carries the progress.
+  Pause feed is view-only.
 
 Run history stays in the terminal for now: `gauntlet runs` and
 `gauntlet show`.

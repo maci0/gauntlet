@@ -3,432 +3,522 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>gauntlet — Configure</title>
+<title>gauntlet</title>
 <link rel="icon" href="mark.svg" type="image/svg+xml">
 <meta name="theme-color" content="#f6f9fa" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#11191e" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="app.css">
 </head>
-<body>
-<header class="topbar">
-  <div class="brand">
-    <h1>gauntlet <span class="brand-sub">configure</span></h1>
-    <p class="meta-line">Version <span id="metaVersion">n/a</span>
-      <span id="protocolVersion" hidden></span></p>
-  </div>
-  <div class="head-right">
-    <form id="dirForm" class="dir-form">
-      <div class="field grow">
-        <label for="dirInput">Repository directory</label>
-        <input id="dirInput" type="text" autocomplete="off" spellcheck="false"
-               placeholder="/path/to/repository">
-      </div>
-      <button id="reloadConfig" type="submit">Reload config</button>
-    </form>
-    <p id="configInfo" class="config-info" aria-live="polite"></p>
-    <ul id="configWarnings" class="config-warnings" hidden></ul>
+<body data-mode="configure">
+<header class="top">
+  <h1 class="brand">gauntlet</h1>
+  <nav class="modes" aria-label="Mode">
+    <button type="button" data-mode-btn="configure" aria-pressed="true">Configure</button>
+    <button type="button" data-mode-btn="run" id="navLive" aria-pressed="false">Run<span id="runBadge" class="run-badge" hidden></span></button>
+  </nav>
+  <form id="dirForm" class="dir-form">
+    <label for="dirInput">Repository</label>
+    <input id="dirInput" type="text" autocomplete="off" spellcheck="false"
+           placeholder="/path/to/repository">
+    <button id="reloadConfig" type="submit">Reload config</button>
+  </form>
+  <p class="meta-line">
+    <span id="configInfo" aria-live="polite"></span>
+    <span class="version">Version <span id="metaVersion">n/a</span>
+      <span id="protocolVersion" hidden></span></span>
+  </p>
+  <ul id="configWarnings" class="config-warnings" hidden></ul>
+  <div id="errorBanner" class="banner" role="alert" hidden>
+    <span id="errorText"></span>
+    <button id="errorDismiss" type="button">Dismiss</button>
   </div>
 </header>
 
-<div id="errorBanner" class="banner" role="alert" hidden>
-  <span id="errorText"></span>
-  <button id="errorDismiss" type="button">Dismiss</button>
-</div>
-
-<div class="layout">
-  <nav class="section-nav" aria-label="Configure sections">
-    <button type="button" data-section="reviews" aria-controls="panel-reviews" aria-pressed="true">Reviews</button>
-    <button type="button" data-section="suggest" aria-controls="panel-suggest" aria-pressed="false">Suggest</button>
-    <button type="button" data-section="live" aria-controls="panel-live" aria-pressed="false" id="navLive">Live</button>
-    <button type="button" data-section="agents" aria-controls="panel-agents" aria-pressed="false">Agents</button>
-    <button type="button" data-section="run" aria-controls="panel-run" aria-pressed="false">Run</button>
-    <button type="button" data-section="safety" aria-controls="panel-safety" aria-pressed="false">Safety</button>
-    <button type="button" data-section="output" aria-controls="panel-output" aria-pressed="false">Output</button>
+<div class="stage">
+  <nav class="rail" aria-label="Configure sections">
+    <button type="button" data-section="reviews" aria-controls="panel-reviews" aria-pressed="true">Reviews <span id="railReviews" class="rail-count"></span></button>
+    <button type="button" data-section="agents" aria-controls="panel-agents" aria-pressed="false">Agents <span id="railAgents" class="rail-count"></span></button>
+    <button type="button" data-section="options" aria-controls="panel-options" aria-pressed="false">Options <span id="railOptions" class="rail-count"></span></button>
   </nav>
 
-  <main class="main">
+  <main class="main" id="main">
     <section id="panel-reviews" data-panel="reviews" aria-labelledby="reviewsHeading">
       <h2 id="reviewsHeading" tabindex="-1">Reviews</h2>
+      <p class="lead">Each review is one prompt an agent runs against this repository. Choose which ones this run includes.</p>
 
-
-      <div class="reviews-layout">
-        <div class="reviews-main">
-          <div class="filter-row">
-            <div class="field grow">
-              <label for="reviewFilter">Filter reviews</label>
-              <input id="reviewFilter" type="search" autocomplete="off" spellcheck="false"
-                     placeholder="Search reviews — try “ui appearance” or “batch performance”">
-            </div>
-            <p id="reviewCount" class="hint review-count" aria-live="polite"></p>
-          </div>
-          <div class="button-row reviews-master">
-            <button id="reviewsAllOn" type="button">All on</button>
-            <button id="reviewsAllOff" type="button">All off</button>
-            <span class="hint">With a filter on, applies to matches only. Groups start collapsed — click a group name to expand it.</span>
-          </div>
-          <p id="reviewsLoading" class="hint" role="status">Loading reviews…</p>
-          <div id="reviewGroups"></div>
-          <p id="reviewsEmpty" class="empty" hidden>No reviews match the filter.</p>
-        </div>
-
-        <aside id="reviewDetail" class="detail" aria-labelledby="detailTitle">
-          <h3 id="detailTitle" class="detail-title">Review detail</h3>
-          <p id="detailEmpty" class="hint">Select a review to see what it does.</p>
-          <div id="detailBody" hidden>
-            <h4 id="detailName" class="detail-name"></h4>
-            <p id="detailSummary" class="detail-summary"></p>
-            <p id="detailDesc" class="detail-desc"></p>
-            <dl class="detail-meta">
-              <div>
-                <dt>Origin</dt>
-                <dd id="detailOrigin"></dd>
-              </div>
-              <div>
-                <dt>Sets</dt>
-                <dd id="detailSets"></dd>
-              </div>
-            </dl>
-            <div class="button-row">
-              <button id="promptPreviewBtn" type="button">Preview prompt</button>
-              <button id="promptCopyBtn" type="button" disabled>Copy prompt</button>
-            </div>
-            <pre id="promptOutput" class="prompt-output" hidden tabindex="0"></pre>
-            <p id="promptStatus" class="hint" role="status"></p>
-          </div>
-        </aside>
+      <div class="toolbar">
+        <input id="reviewFilter" type="search" autocomplete="off" spellcheck="false"
+               aria-label="Search reviews"
+               placeholder="Search by name or by what you want checked, such as “ui appearance”">
       </div>
-    </section>
 
-    <section id="panel-suggest" data-panel="suggest" aria-labelledby="suggestHeading" hidden>
-      <h2 id="suggestHeading" tabindex="-1">Suggest</h2>
-      <ol class="hint suggest-steps">
-        <li>Preview what the suggester proposes for this tree.</li>
-        <li>Tick which suggestions to include.</li>
-        <li>Apply — they switch on in Reviews. Then launch (or Dry run) below.</li>
-      </ol>
-
-      <div class="suggest-card">
-        <div class="suggest-head">
-          <label class="switch">
-            <input id="suggestOn" type="checkbox" role="switch">
-            <span class="switch-text">Suggest reviews</span>
-          </label>
+      <details id="suggestBox" class="suggest">
+        <summary>Suggest reviews for this repository</summary>
+        <p class="hint">Preview what the suggester proposes from this repository's files, tick the ones you want, then apply them to the list below.</p>
+        <div class="row">
+          <button id="suggestPreviewBtn" type="button" disabled>Preview suggestions</button>
           <span id="suggestNote" class="hint" hidden></span>
         </div>
-        <div class="form-grid">
-          <div class="field">
-            <label for="suggestAgent">Suggester</label>
-            <select id="suggestAgent">
-              <option value="">Default</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="suggestTimeout">Suggest timeout</label>
-            <input id="suggestTimeout" type="text" autocomplete="off" spellcheck="false">
-            <p class="hint">e.g. 90s, 30m, 1h; empty uses the server default.</p>
-          </div>
-          <div class="field align-end">
-            <button id="suggestPreviewBtn" type="button" disabled>Preview suggestion</button>
-          </div>
-        </div>
         <div id="suggestResults" hidden>
-          <h3 class="subhead">Suggestions</h3>
           <ul id="suggestList" class="suggest-list"></ul>
-          <div class="button-row">
+          <div class="row">
             <button id="suggestApplyBtn" type="button" disabled>Apply suggestions</button>
-            <span class="hint">Apply switches suggested reviews on; others are left as-is.</span>
+            <span class="hint">Switches the ticked reviews on and leaves the rest as they are.</span>
           </div>
         </div>
         <p id="suggestStatus" class="hint" role="status"></p>
-      </div>
-    </section>
 
-    <section id="panel-live" data-panel="live" aria-labelledby="liveHeading" hidden>
-      <h2 id="liveHeading" tabindex="-1">Live run</h2>
-      <p id="liveEmpty" class="empty">No run in progress. Configure a run and choose Launch — its live dashboard appears here.</p>
-      <div id="liveBody" hidden>
-        <div class="live-head">
-          <span id="liveState" class="live-state" data-state="">NO RUN</span>
-          <span id="liveRunId" class="hint"></span>
-          <span id="liveElapsed" class="hint"></span>
+        <div class="opt">
+          <div class="opt-text">
+            <label for="suggestOn">Let the suggester choose at launch</label> <code class="flag">--suggest</code>
+            <p>The suggester picks from the reviews selected below when the run starts.</p>
+          </div>
+          <div class="opt-ctl"><input id="suggestOn" class="switch" type="checkbox" role="switch"></div>
         </div>
-        <p id="liveArgv" class="live-argv"></p>
-        <div class="button-row live-controls">
-          <button id="livePauseBtn" type="button">Pause</button>
-          <button id="liveFinishBtn" type="button">Finish gracefully</button>
-          <button id="liveStopBtn" type="button">Stop</button>
-          <button id="liveBackBtn" type="button" hidden>Back to Configure</button>
-          <span id="liveStatus" class="hint" role="status"></span>
+        <div class="opt">
+          <div class="opt-text">
+            <label for="suggestAgent">Suggester</label> <code class="flag">--suggest-agent</code>
+            <p>The default reads file signals. An agent suggester runs at launch and cannot be previewed.</p>
+          </div>
+          <div class="opt-ctl"><select id="suggestAgent"><option value="">Default</option></select></div>
         </div>
-        <h3 class="subhead">Agents</h3>
-        <table class="live-table">
-          <thead><tr><th>Agent</th><th>Review</th><th>Elapsed</th><th>Done</th><th>Fail</th><th>Tokens</th><th>Tok/s</th></tr></thead>
-          <tbody id="liveAgentsBody"></tbody>
-        </table>
-        <h3 class="subhead">Reviews</h3>
-        <p id="liveCounts" class="hint"></p>
-        <ul id="liveReviewList" class="live-review-list"></ul>
-        <h3 class="subhead">Feed</h3>
-        <div class="button-row">
-          <button id="liveFeedAllBtn" type="button" aria-pressed="true">All</button>
-          <button id="liveFeedErrBtn" type="button" aria-pressed="false">Results + errors</button>
-          <button id="liveFeedPauseBtn" type="button">Pause feed</button>
+        <div class="opt">
+          <div class="opt-text">
+            <label for="suggestTimeout">Suggester time limit</label> <code class="flag">--suggest-timeout</code>
+            <p>Write it as 90s, 30m or 1h. Empty uses the default.</p>
+          </div>
+          <div class="opt-ctl"><input id="suggestTimeout" type="text" autocomplete="off" spellcheck="false"></div>
         </div>
-        <ol id="liveFeed" class="live-feed" tabindex="0"></ol>
+      </details>
+
+      <div id="setChips" class="chips" role="group" aria-label="Show one set"></div>
+
+      <div class="list-head">
+        <p id="reviewCount" aria-live="polite"></p>
+        <div class="row">
+          <button id="reviewsAllOn" type="button" class="quiet">Select all shown</button>
+          <button id="reviewsAllOff" type="button" class="quiet">Clear all shown</button>
+        </div>
       </div>
+      <p id="reviewsLoading" class="hint" role="status">Loading reviews…</p>
+      <ul id="reviewGroups" class="review-list"></ul>
+      <p id="reviewsEmpty" class="empty" hidden>No review matches. Try a different word, clear the search, or show all reviews.</p>
     </section>
 
     <section id="panel-agents" data-panel="agents" aria-labelledby="agentsHeading" hidden>
       <h2 id="agentsHeading" tabindex="-1">Agents</h2>
+      <p class="lead">The agent CLIs found on this machine. Reviews are shared out across the ones you include.</p>
       <p id="agentsEmpty" class="empty" hidden>No agent CLI installed. Install an agent or add a custom agent, then reload the config.</p>
-      <div id="agentRows"></div>
-      <div class="toggle-field">
-        <label class="switch">
-          <input id="continueSessions" type="checkbox" role="switch">
-          <span class="switch-text">Continue sessions</span>
-        </label>
+      <table class="agents">
+        <thead><tr><th>Include</th><th>Agent</th><th>Model</th><th>Effort</th></tr></thead>
+        <tbody id="agentRows"></tbody>
+      </table>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="continueSessions">Continue sessions</label> <code class="flag">--continue-sessions</code>
+          <p>Each agent resumes its own session between reviews. Not available with more than one parallel job or with stacked pull requests.</p>
+        </div>
+        <div class="opt-ctl"><input id="continueSessions" class="switch" type="checkbox" role="switch"></div>
       </div>
     </section>
 
-    <section id="panel-run" data-panel="run" aria-labelledby="runHeading" hidden>
-      <h2 id="runHeading" tabindex="-1">Run</h2>
+    <section id="panel-options" data-panel="options" aria-labelledby="optionsHeading" hidden>
+      <h2 id="optionsHeading" tabindex="-1">Options</h2>
+      <p class="lead">Everything here has a default. Change only what this run needs.</p>
 
-      <h3 class="subhead first">Target branch</h3>
-      <div class="field">
-        <label for="targetBranch">Branch to review</label>
-        <select id="targetBranch"></select>
-        <p class="hint">Reviews run on the checked-out tree. Picking another branch shows the exact commands to check it out in a worktree and run there; browser Launch stays with the current checkout.</p>
+      <h3>Target branch</h3>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="targetBranch">Branch to review</label>
+          <p>Reviews run on the checked-out tree. Picking another branch shows the commands to check it out in a worktree and run there. Starting a run from this page stays with the current checkout.</p>
+        </div>
+        <div class="opt-ctl"><select id="targetBranch"></select></div>
       </div>
       <div id="branchCmds" hidden>
-        <pre id="branchCmdPre" class="prompt-output" tabindex="0"></pre>
-        <div class="button-row">
+        <pre id="branchCmdPre" class="block" tabindex="0"></pre>
+        <div class="row">
           <button id="branchCopyBtn" type="button">Copy commands</button>
           <span id="branchCmdStatus" class="hint" role="status"></span>
         </div>
       </div>
 
-      <h3 class="subhead">Parallelism and limits</h3>
-      <div class="form-grid">
-        <div class="field">
-          <label for="jobs">Jobs</label>
+      <h3>Scale and limits</h3>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="jobs">Parallel jobs</label> <code class="flag">--jobs</code>
+          <p>How many reviews run at once. Above 1, each runs in its own worktree and is merged back. <span id="jobsHint"></span></p>
+        </div>
+        <div class="opt-ctl">
           <div class="stepper">
             <button id="jobsDec" type="button" aria-label="Decrease jobs">-</button>
             <input id="jobs" type="number" min="1" step="1" value="1" inputmode="numeric">
             <button id="jobsInc" type="button" aria-label="Increase jobs">+</button>
           </div>
-          <p id="jobsHint" class="hint"></p>
-        </div>
-        <div class="field">
-          <label for="jobsTarget">Jobs target</label>
-          <input id="jobsTarget" type="text" autocomplete="off" spellcheck="false"
-                 placeholder="HEAD / branch">
-        </div>
-        <div class="field">
-          <label for="timeout">Timeout</label>
-          <input id="timeout" type="text" autocomplete="off" spellcheck="false">
-          <p class="hint">e.g. 90s, 30m, 1h; empty uses the server default.</p>
-        </div>
-        <div class="field">
-          <label for="runtime">Runtime</label>
-          <input id="runtime" type="text" autocomplete="off" spellcheck="false">
-          <p class="hint">e.g. 90s, 30m, 1h; empty means unlimited.</p>
-        </div>
-        <div class="field">
-          <label for="tokenBudget">Token budget</label>
-          <input id="tokenBudget" type="number" min="0" step="1" placeholder="0" inputmode="numeric">
-        </div>
-        <div class="field">
-          <label for="retries">Retries</label>
-          <input id="retries" type="number" min="0" step="1" placeholder="0" inputmode="numeric">
-        </div>
-        <div class="field">
-          <label for="maxLoops">Max loops</label>
-          <input id="maxLoops" type="number" min="0" step="1" placeholder="0" inputmode="numeric">
-        </div>
-        <div class="field">
-          <label for="seed">Seed</label>
-          <input id="seed" type="number" step="1" inputmode="numeric">
-          <p class="hint">Empty means no seed.</p>
-        </div>
-        <div class="field">
-          <label for="maxReviews">Max reviews</label>
-          <input id="maxReviews" type="number" min="0" step="1" placeholder="0" inputmode="numeric">
         </div>
       </div>
-
-      <h3 class="subhead">Publishing</h3>
-      <div class="form-grid">
-        <div class="toggle-field">
-          <label class="switch">
-            <input id="once" type="checkbox" role="switch" checked>
-            <span class="switch-text">Once (single loop)</span>
-          </label>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="jobsTarget">Branch for parallel work</label> <code class="flag">--jobs-target</code>
+          <p>The branch parallel reviews land on. HEAD pins the branch the run started from.</p>
         </div>
-        <div class="toggle-field">
-          <label class="switch">
-            <input id="commit" type="checkbox" role="switch">
-            <span class="switch-text">Commit</span>
-          </label>
+        <div class="opt-ctl"><input id="jobsTarget" type="text" autocomplete="off" spellcheck="false" placeholder="HEAD or a branch"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="timeout">Time limit per review</label> <code class="flag">--timeout</code>
+          <p>A review that runs longer is stopped and marked as timed out. Write it as 90s, 30m or 1h.</p>
         </div>
-        <div class="toggle-field">
-          <label class="switch">
-            <input id="push" type="checkbox" role="switch">
-            <span class="switch-text">Push</span>
-          </label>
+        <div class="opt-ctl"><input id="timeout" type="text" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="runtime">Time limit for the whole run</label> <code class="flag">--runtime</code>
+          <p>Empty means no limit.</p>
         </div>
-        <div class="field">
-          <label for="mergeInto">Merge into</label>
-          <select id="mergeInto">
-            <option value="">Stay on current branch</option>
-          </select>
+        <div class="opt-ctl"><input id="runtime" type="text" autocomplete="off" spellcheck="false" placeholder="No limit"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="tokenBudget">Token budget</label> <code class="flag">--token-budget</code>
+          <p>The run stops when agents have reported this many tokens. 0 means no limit.</p>
         </div>
-        <div class="toggle-field">
-          <label class="switch">
-            <input id="stacked" type="checkbox" role="switch">
-            <span class="switch-text">Stacked PRs</span>
-          </label>
+        <div class="opt-ctl"><input id="tokenBudget" type="number" min="0" step="1" placeholder="0" inputmode="numeric"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="maxReviews">Reviews per pass</label> <code class="flag">--max-reviews</code>
+          <p>Run at most this many reviews in each pass. 0 means no limit.</p>
         </div>
-        <div class="field">
-          <label for="prBase">PR base</label>
-          <input id="prBase" type="text" autocomplete="off" spellcheck="false">
+        <div class="opt-ctl"><input id="maxReviews" type="number" min="0" step="1" placeholder="0" inputmode="numeric"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="usageCmd">Usage command</label> <code class="flag">--usage-cmd</code>
+          <p>A command that prints the percent of your provider's usage window already spent. Used only with a usage limit.</p>
         </div>
-        <div class="field">
-          <label for="pushRemote">Push remote</label>
-          <input id="pushRemote" type="text" autocomplete="off" spellcheck="false">
+        <div class="opt-ctl"><input id="usageCmd" type="text" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="usageLimit">Usage limit</label> <code class="flag">--usage-limit</code>
+          <p>Stop starting reviews at this percent of the usage window. 0 means no limit. Needs a usage command.</p>
         </div>
+        <div class="opt-ctl"><input id="usageLimit" type="number" min="0" step="1" placeholder="0" inputmode="numeric"></div>
       </div>
 
-      <h3 class="subhead">Usage</h3>
-      <div class="form-grid">
-        <div class="field grow-field">
-          <label for="usageCmd">Usage command</label>
-          <input id="usageCmd" type="text" autocomplete="off" spellcheck="false">
+      <h3>Passes and retries</h3>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="once">Single pass</label> <code class="flag">--once</code>
+          <p>Run every selected review once, then stop.</p>
         </div>
-        <div class="field">
-          <label for="usageLimit">Usage limit</label>
-          <input id="usageLimit" type="number" min="0" step="1" placeholder="0" inputmode="numeric">
+        <div class="opt-ctl"><input id="once" class="switch" type="checkbox" role="switch" checked></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="maxLoops">Passes</label> <code class="flag">--max-loops</code>
+          <p>With single pass off, stop after this many passes. 0 means no limit.</p>
         </div>
+        <div class="opt-ctl"><input id="maxLoops" type="number" min="0" step="1" placeholder="0" inputmode="numeric"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="retries">Retries</label> <code class="flag">--retries</code>
+          <p>How many times a failed review is run again on the same agent.</p>
+        </div>
+        <div class="opt-ctl"><input id="retries" type="number" min="0" step="1" placeholder="0" inputmode="numeric"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="seed">Seed</label> <code class="flag">--seed</code>
+          <p>Fixes the review order and agent picks so a run can be replayed. Empty picks a random seed.</p>
+        </div>
+        <div class="opt-ctl"><input id="seed" type="number" step="1" inputmode="numeric"></div>
       </div>
 
-      <h3 class="subhead">Prompt source</h3>
-      <div class="form-grid">
-        <div class="field wide">
-          <label for="promptDir">Prompt directory</label>
-          <input id="promptDir" type="text" autocomplete="off" spellcheck="false">
+      <h3>What happens to the changes</h3>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="commit">Commit</label> <code class="flag">--commit</code>
+          <p>An agent commits the changes after each review. Off leaves them uncommitted in the working tree.</p>
         </div>
-        <div class="field wide">
-          <label for="append">Append prompt text</label>
-          <textarea id="append" rows="3" spellcheck="false"></textarea>
+        <div class="opt-ctl"><input id="commit" class="switch" type="checkbox" role="switch"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="push">Push</label> <code class="flag">--push</code>
+          <p>Commits, and also pushes.</p>
         </div>
-        <div class="field">
-          <label for="paths">Paths</label>
-          <input id="paths" type="text" autocomplete="off" spellcheck="false"
-                 placeholder="comma-separated">
+        <div class="opt-ctl"><input id="push" class="switch" type="checkbox" role="switch"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="mergeInto">Merge into</label> <code class="flag">--merge-into</code>
+          <p>After each pass, merge this branch's committed work into another branch.</p>
         </div>
-        <div class="field">
-          <label for="exclude">Exclude reviews</label>
-          <input id="exclude" type="text" autocomplete="off" spellcheck="false"
-                 placeholder="comma-separated review names">
+        <div class="opt-ctl"><select id="mergeInto"><option value="">Stay on current branch</option></select></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="stacked">Stacked pull requests</label> <code class="flag">--stacked-prs</code>
+          <p>Works in a separate worktree. Each review that changes something opens a pull request on top of the previous one.</p>
+        </div>
+        <div class="opt-ctl"><input id="stacked" class="switch" type="checkbox" role="switch"></div>
+      </div>
+      <div class="opt sub">
+        <div class="opt-text">
+          <label for="prBase">Base branch for the stack</label> <code class="flag">--pr-base</code>
+          <p>Used with stacked pull requests. Empty uses the current branch.</p>
+        </div>
+        <div class="opt-ctl"><input id="prBase" type="text" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <div class="opt sub">
+        <div class="opt-text">
+          <label for="pushRemote">Remote for the stack</label> <code class="flag">--push-remote</code>
+          <p>Used with stacked pull requests. Empty uses origin.</p>
+        </div>
+        <div class="opt-ctl"><input id="pushRemote" type="text" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="resolveConflicts">Resolve conflicts</label> <code class="flag">--resolve-conflicts</code>
+          <p>An agent resolves a review branch that will not merge. What stays unresolved keeps its branch.</p>
+        </div>
+        <div class="opt-ctl"><input id="resolveConflicts" class="switch" type="checkbox" role="switch" checked></div>
+      </div>
+
+      <h3>Prompts and scope</h3>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="paths">Paths</label> <code class="flag">--paths</code>
+          <p>Limit reviews to these files, directories or globs, comma-separated. The agent still sees the whole tree.</p>
+        </div>
+        <div class="opt-ctl"><input id="paths" type="text" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="exclude">Leave out</label> <code class="flag">--exclude</code>
+          <p>Reviews or sets to skip, by name.</p>
+        </div>
+        <div class="opt-ctl"><input id="exclude" type="text" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="promptDir">Prompt directory</label> <code class="flag">--prompt-dir</code>
+          <p>Read review prompts from this directory instead of the bundled set.</p>
+        </div>
+        <div class="opt-ctl"><input id="promptDir" type="text" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <div class="opt tall">
+        <div class="opt-text">
+          <label for="append">Extra instruction</label> <code class="flag">--append</code>
+          <p>Added to every review prompt.</p>
+        </div>
+        <div class="opt-ctl"><textarea id="append" rows="3" spellcheck="false"></textarea></div>
+      </div>
+
+      <h3>Output</h3>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="quiet">Discard agent output</label> <code class="flag">--quiet</code>
+          <p>The feed shows results and errors only.</p>
+        </div>
+        <div class="opt-ctl"><input id="quiet" class="switch" type="checkbox" role="switch"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="raw">Raw output</label> <code class="flag">--raw</code>
+          <p>Show agent output without tidying. Secrets are still redacted.</p>
+        </div>
+        <div class="opt-ctl"><input id="raw" class="switch" type="checkbox" role="switch"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="stream">Live token counts</label> <code class="flag">--stream</code>
+          <p>Ask agents for machine-readable output where they support it.</p>
+        </div>
+        <div class="opt-ctl"><input id="stream" class="switch" type="checkbox" role="switch" checked></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="semcode">Semcode index</label> <code class="flag">--semcode</code>
+          <p>Build a semcode index before the run. Needs semcode-index on your PATH.</p>
+        </div>
+        <div class="opt-ctl"><input id="semcode" class="switch" type="checkbox" role="switch"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="logFile">Log file</label> <code class="flag">--log</code>
+          <p>Also write all output to this file.</p>
+        </div>
+        <div class="opt-ctl"><input id="logFile" type="text" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-text">
+          <label for="keepRuns">Run records to keep</label> <code class="flag">--keep-runs</code>
+          <p>Older records are moved aside at the end of a run. 0 keeps all.</p>
+        </div>
+        <div class="opt-ctl"><input id="keepRuns" type="number" min="0" step="1" placeholder="0" inputmode="numeric"></div>
+      </div>
+
+      <div class="danger">
+        <h3>Fewer safeguards</h3>
+        <p class="lead">These remove protections. Leave them off unless you trust the repository and every agent in this run.</p>
+        <div class="opt">
+          <div class="opt-text">
+            <label for="noSandbox">Turn off the write sandbox</label> <code class="flag">--no-sandbox</code>
+            <p>Disables the kernel confinement that limits where agents can write.</p>
+          </div>
+          <div class="opt-ctl"><input id="noSandbox" class="switch" type="checkbox" role="switch"></div>
+        </div>
+        <div class="opt">
+          <div class="opt-text">
+            <label for="yolo">Drop the caution rules</label> <code class="flag">--yolo</code>
+            <p>Agents are told to make bigger, more ambitious changes.</p>
+          </div>
+          <div class="opt-ctl"><input id="yolo" class="switch" type="checkbox" role="switch"></div>
+        </div>
+        <div class="opt">
+          <div class="opt-text">
+            <label for="yes">Skip confirmation prompts</label> <code class="flag">--yes</code>
+            <p>Answers yes to every confirmation the run would ask for.</p>
+          </div>
+          <div class="opt-ctl"><input id="yes" class="switch" type="checkbox" role="switch"></div>
+        </div>
+        <div class="opt tall">
+          <div class="opt-text">
+            <label for="sandboxWrite">Extra writable directories</label> <code class="flag">--sandbox-write</code>
+            <p>Directories outside the repository that agents may write to, one per line.</p>
+          </div>
+          <div class="opt-ctl"><textarea id="sandboxWrite" rows="3" spellcheck="false"></textarea></div>
         </div>
       </div>
     </section>
 
-    <section id="panel-safety" data-panel="safety" aria-labelledby="safetyHeading" hidden>
-      <h2 id="safetyHeading" tabindex="-1">Safety</h2>
-      <div class="form-grid">
-        <div class="toggle-field">
-          <label class="switch">
-            <input id="yolo" type="checkbox" role="switch">
-            <span class="switch-text">Yolo</span>
-          </label>
-        </div>
-        <div class="toggle-field">
-          <label class="switch">
-            <input id="yes" type="checkbox" role="switch">
-            <span class="switch-text">Yes (auto-confirm)</span>
-          </label>
-        </div>
-        <div class="toggle-field">
-          <label class="switch">
-            <input id="resolveConflicts" type="checkbox" role="switch" checked>
-            <span class="switch-text">Resolve conflicts</span>
-          </label>
-        </div>
-        <div class="toggle-field">
-          <label class="switch">
-            <input id="noSandbox" type="checkbox" role="switch">
-            <span class="switch-text">No sandbox</span>
-          </label>
-        </div>
-        <div class="field wide">
-          <label for="sandboxWrite">Sandbox-write directories</label>
-          <textarea id="sandboxWrite" rows="3" spellcheck="false"
-                    placeholder="One directory per line"></textarea>
-        </div>
+    <section id="panel-live" data-panel="live" aria-labelledby="liveHeading" hidden>
+      <h2 id="liveHeading" class="visually-hidden" tabindex="-1">Run</h2>
+      <div id="liveEmpty" class="empty big">
+        <p><strong>No run yet.</strong> Choose reviews and agents in Configure, then start a run. It appears here while it works.</p>
+        <button type="button" data-mode-btn="configure">Go to Configure</button>
       </div>
-    </section>
+      <div id="liveBody" hidden>
+        <div class="run-head">
+          <div class="run-status">
+            <span id="liveState" class="state" data-state="">No run</span>
+            <p id="liveTitle" class="run-title"></p>
+            <span id="liveRunId" class="hint"></span>
+          </div>
+          <div class="row live-controls">
+            <button id="livePauseBtn" type="button">Pause</button>
+            <button id="liveFinishBtn" type="button">Finish current reviews, then stop</button>
+            <button id="liveStopBtn" type="button" class="warn">Stop now</button>
+            <button id="liveBackBtn" type="button" hidden>Back to Configure</button>
+          </div>
+        </div>
+        <p id="liveStatus" class="run-note" role="status"></p>
 
-    <section id="panel-output" data-panel="output" aria-labelledby="outputHeading" hidden>
-      <h2 id="outputHeading" tabindex="-1">Output</h2>
-      <div class="form-grid">
-        <div class="toggle-field">
-          <label class="switch">
-            <input id="quiet" type="checkbox" role="switch">
-            <span class="switch-text">Quiet</span>
-          </label>
+        <div id="liveMeter" class="meter" role="progressbar" aria-label="Reviews finished" aria-valuemin="0">
+          <span id="meterOk"></span><span id="meterBad"></span>
         </div>
-        <div class="toggle-field">
-          <label class="switch">
-            <input id="raw" type="checkbox" role="switch">
-            <span class="switch-text">Raw</span>
-          </label>
-        </div>
-        <div class="toggle-field">
-          <label class="switch">
-            <input id="stream" type="checkbox" role="switch" checked>
-            <span class="switch-text">Stream</span>
-          </label>
-        </div>
-        <div class="toggle-field">
-          <label class="switch">
-            <input id="semcode" type="checkbox" role="switch">
-            <span class="switch-text">Semcode</span>
-          </label>
-        </div>
-        <div class="field wide">
-          <label for="logFile">Log file</label>
-          <input id="logFile" type="text" autocomplete="off" spellcheck="false">
-        </div>
-        <div class="field">
-          <label for="keepRuns">Keep runs</label>
-          <input id="keepRuns" type="number" min="0" step="1" placeholder="0" inputmode="numeric">
+        <dl class="stats">
+          <div><dt>Finished</dt><dd id="statDone">0</dd></div>
+          <div><dt>Failed</dt><dd id="statFail">0</dd></div>
+          <div><dt>Running</dt><dd id="statRun">0</dd></div>
+          <div><dt>Elapsed</dt><dd id="liveElapsed"></dd></div>
+          <div><dt>Tokens</dt><dd id="statTok">0</dd></div>
+        </dl>
+        <p id="liveArgv" class="run-cmd"></p>
+
+        <div class="run-cols">
+          <div>
+            <h3>Agents</h3>
+            <table class="lanes">
+              <thead><tr><th>Agent</th><th>Working on</th><th class="num">Time</th><th class="num">Done</th><th class="num">Failed</th><th class="num">Tokens</th><th class="num">Tok/s</th></tr></thead>
+              <tbody id="liveAgentsBody"></tbody>
+            </table>
+
+            <div class="list-head">
+              <h3>Reviews</h3>
+              <div id="liveTabs" class="chips" role="group" aria-label="Show reviews"></div>
+            </div>
+            <ul id="liveReviewList" class="run-reviews"></ul>
+            <p id="liveWaiting" class="hint"></p>
+          </div>
+          <div>
+            <div class="list-head">
+              <h3>Feed</h3>
+              <div class="row">
+                <button id="liveFeedAllBtn" type="button" class="quiet" aria-pressed="true">All</button>
+                <button id="liveFeedErrBtn" type="button" class="quiet" aria-pressed="false">Results and errors</button>
+                <button id="liveFeedPauseBtn" type="button" class="quiet">Pause feed</button>
+              </div>
+            </div>
+            <ol id="liveFeed" class="feed" tabindex="0" aria-label="Run feed"></ol>
+          </div>
         </div>
       </div>
     </section>
   </main>
+
+  <aside id="reviewDetail" class="detail" aria-labelledby="detailName" hidden>
+    <div class="detail-head">
+      <h3 id="detailName" class="detail-name"></h3>
+      <button id="detailClose" type="button" class="quiet" aria-label="Close review detail">Close</button>
+    </div>
+    <p id="detailLayman" class="detail-lead"></p>
+    <dl class="detail-meta">
+      <div><dt>Checks</dt><dd id="detailSummary"></dd></div>
+      <div><dt>In sets</dt><dd id="detailSets"></dd></div>
+      <div><dt>Origin</dt><dd id="detailOrigin"></dd></div>
+    </dl>
+    <label class="check"><input id="detailInclude" type="checkbox"> Include in this run</label>
+    <details>
+      <summary>What it covers and what it leaves to other reviews</summary>
+      <p id="detailDesc" class="detail-desc"></p>
+    </details>
+    <div class="row">
+      <button id="promptPreviewBtn" type="button">Show the exact prompt</button>
+      <button id="promptCopyBtn" type="button" disabled>Copy prompt</button>
+    </div>
+    <pre id="promptOutput" class="block" hidden tabindex="0"></pre>
+    <p id="promptStatus" class="hint" role="status"></p>
+  </aside>
 </div>
 
-<section id="resultPanel" class="result-panel" aria-labelledby="resultTitle" hidden>
-  <div class="result-head">
-    <h2 id="resultTitle">Result</h2>
-    <button id="resultClose" type="button">Close</button>
+<footer class="launch">
+  <div class="launch-main">
+    <p id="runSummary" class="summary" aria-live="polite"></p>
+    <p id="blockedMsg" class="blocked" role="alert" hidden></p>
+    <div class="cmd">
+      <span id="argvLabel" class="visually-hidden">Command preview</span>
+      <code id="argvPreview" aria-labelledby="argvLabel" tabindex="0">gauntlet </code>
+      <button id="argvCopy" type="button" class="quiet">Copy command</button>
+    </div>
   </div>
-  <pre id="resultOutput" tabindex="0"></pre>
-</section>
-
-<footer class="app-footer">
-  <div class="argv-line">
-    <span id="argvLabel" class="argv-label">Command preview</span>
-    <code id="argvPreview" aria-labelledby="argvLabel" tabindex="0">gauntlet </code>
-  </div>
-  <p id="blockedMsg" class="blocked" role="alert" hidden></p>
-  <div class="footer-actions">
-    <button id="launchBtn" type="button" class="primary">Launch</button>
-    <button id="dryRunBtn" type="button">Dry run</button>
+  <div class="launch-actions">
     <span id="footerStatus" class="hint" role="status"></span>
+    <button id="dryRunBtn" type="button">Dry run</button>
+    <button id="launchBtn" type="button" class="primary">Start run</button>
   </div>
 </footer>
 
+<dialog id="confirmDialog" aria-labelledby="confirmTitle">
+  <h2 id="confirmTitle">Start this run?</h2>
+  <dl id="confirmList"></dl>
+  <ul id="confirmWarn" class="confirm-warn"></ul>
+  <div class="row end">
+    <button id="confirmCancel" type="button">Cancel</button>
+    <button id="confirmGo" type="button" class="primary">Start run</button>
+  </div>
+</dialog>
+
+<dialog id="resultPanel" class="result" aria-labelledby="resultTitle">
+  <h2 id="resultTitle">Result</h2>
+  <pre id="resultOutput" class="block" tabindex="0"></pre>
+  <div class="row end"><button id="resultClose" type="button">Close</button></div>
+</dialog>
+
+<script src="logos.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

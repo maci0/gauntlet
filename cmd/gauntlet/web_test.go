@@ -454,6 +454,19 @@ func TestWebStaticServesShell(t *testing.T) {
 	if ct := resp4.Header.Get("Content-Type"); !strings.HasPrefix(ct, "image/svg+xml") {
 		t.Fatalf("/mark.svg content type = %q, want image/svg+xml", ct)
 	}
+	// The shell loads the agent logos as a second script: a route the switch
+	// forgot would leave every agent on the fallback mark, with no error.
+	resp5, err := http.Get(base + "/logos.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp5.Body.Close()
+	if resp5.StatusCode != http.StatusOK {
+		t.Fatalf("/logos.js = %d, want 200", resp5.StatusCode)
+	}
+	if ct := resp5.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") {
+		t.Fatalf("/logos.js content type = %q, want text/javascript", ct)
+	}
 }
 
 func TestWebCSRFGuards(t *testing.T) {

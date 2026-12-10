@@ -5,6 +5,33 @@ verified. Newest first. Releases themselves are recorded in
 [CHANGELOG.md](../CHANGELOG.md); this log keeps the session-level detail
 (research, dead ends, verification) that a changelog entry compresses away.
 
+## 2026-12-11 — Web UI redesign (`1.59-tommy-dev`)
+
+`gauntlet-web` at upstream v1.58.0 plus later `main` commits, merged in
+`d256726`. Tagged locally `v1.59-tommy-dev` (not pushed); binary installed
+to `~/.local/bin`, with the `1.57-tommy-dev` build kept as
+`gauntlet.previous`.
+
+The page was rebuilt from a UX review and a throwaway mockup (layout and
+screens: [WEB.md](WEB.md)). Decisions the code does not show:
+
+- No animation library. GSAP was tried in the mockup and dropped: its
+  "standard no charge" licence is not open source, and this tree is
+  AGPL-3.0. The motion is Web Animations and `requestAnimationFrame`.
+- Agent logos are SVG text from `@lobehub/icons-static-svg` 1.107.0 (MIT)
+  in `webassets/logos.js`. Each logo is its owner's trademark; upstream
+  may not want them. `zcode` uses the Z.ai logo, a guess; `dsh` and `pi`
+  have none and get the drawn mark.
+- Counts and the progress bar animate to each reported value, which shows
+  in-between numbers for under a second. The dashboard rule against
+  smoothing is about series; this was asked for and is off under
+  `prefers-reduced-motion`.
+
+Verification: `make check`, `make check-scripts`, `make test`. Browser:
+Configure and a real dry run against the real server; the Run view
+against a stand-in server replaying scripted events, not a real run.
+Not checked: a real run end to end, dark mode, narrow widths.
+
 ## 2026-12-08 — Web UI dev build (`1.57-tommy-dev`)
 
 Branch `web-ui` off `main` at `eb69e70` (v1.56.0 + 18). Tagged locally

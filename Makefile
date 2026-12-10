@@ -657,11 +657,11 @@ verify: check check-scripts ## the pull request's static checks and all three ta
 # checked rather than installed and a mismatch is a note, not a failure. The
 # workflow definitions are linted with the same uvx pins as the Python
 # tools, since a malformed one is a syntax error the Go build never sees.
-# Two JavaScript files are checked with `node --check`, which parses them
+# Three JavaScript files are checked with `node --check`, which parses them
 # without running them: a syntax error in the keyring preload or the web
-# UI's app.js fails here rather than at the first launch it breaks. It is
+# UI's app.js or logos.js fails here rather than at the first launch it breaks. It is
 # a parse check, not a lint: no linter rule would find more than the
-# parser does for either file, and adding a tool for them would add a
+# parser does for any of them, and adding a tool for them would add a
 # second JavaScript toolchain to maintain.
 #
 # shellcheck runs with `--enable=all`, not the default set, so a check a
@@ -688,6 +688,7 @@ check-scripts: check-workflow-shell ## ruff, ty check, and yamllint --strict, pl
 		echo "         shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode" >&2; \
 		echo "         node --check examples/zcode/macos/zcode-keyring.cjs" >&2; \
 		echo "         node --check cmd/gauntlet/webassets/app.js" >&2; \
+		echo "         node --check cmd/gauntlet/webassets/logos.js" >&2; \
 		exit 1; \
 	}
 	@command -v shellcheck >/dev/null 2>&1 || { \
@@ -717,6 +718,7 @@ check-scripts: check-workflow-shell ## ruff, ty check, and yamllint --strict, pl
 	shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode
 	node --check examples/zcode/macos/zcode-keyring.cjs
 	node --check cmd/gauntlet/webassets/app.js
+	node --check cmd/gauntlet/webassets/logos.js
 
 # A `run:` body is shell too: the release path runs four of them on every tag,
 # and one of those bodies is what decides whether a release is published. The
