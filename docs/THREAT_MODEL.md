@@ -24,7 +24,7 @@ no reader can check.
 | R7 | `--log` keeps source and any secret the redactor does not recognize, at an operator-chosen path | B3/B6 | Open when logging is on. The destination refuses a symlink, and known secret shapes are rewritten. See B5 and B6 |
 | R8 | `--semcode` output from a hostile tree reaches the terminal | B1 -> B3 | Closed. Both indexer streams pass through `normalize.DisplayWriter` (`cmd/gauntlet/semcode.go:82-104`) |
 | R9 | `--keep-runs` (default 200) drops journals by the run id's start instant, not by a protected property of the journal | B6 | Open. A journal still open is kept. A closed run is kept only when its start instant is inside the window. See B6, destruction |
-| R10 | Another local process, or a DNS-rebinding page, reaches the `gauntlet web` listener and uses it to launch or steer a run, read a tree through its preview endpoints, or watch the run's event stream | local listener | Open for any process holding the token, which is operator equivalence for the process lifetime: it can launch with `--yolo`, `--no-sandbox`, a whole-subtree `--sandbox-write`, or `--push`, and can pause, resume, finish, or stop the run it launched. Controls: one concrete loopback IP bind (wildcards, names, and LAN addresses refused at parse), a per-process random token accepted as an HttpOnly `SameSite=Strict` cookie or a bearer header compared in constant time, a Host-header fence before auth on every route, JSON content type plus, when an Origin is sent, a same-authority one on state-changing methods (any other loopback port is same-site), argv validated by the flag parser, single-flight launch. A launch shares this process with the server and is forced to `--hot-reload=false`, so a binary change cannot re-exec the server mid-run. See `cmd/gauntlet/web.go`, `web_api.go`, `web_run.go`, `web_config.go` |
+| R10 | Another local process, or a DNS-rebinding page, reaches the `gauntlet web` listener and uses it to launch or steer a run, read a tree through its preview endpoints, or watch the run's event stream | local listener | Open for any process holding the token, which is operator equivalence for the process lifetime: it can launch with `--yolo`, `--no-sandbox`, a whole-subtree `--sandbox-write`, or `--push`, run any program as an agent (`--agent-cmd`, `--bin`) or usage probe (`--usage-cmd`), write a `--log` at any path the user can, and can pause, resume, finish, or stop the run it launched. Controls: one concrete loopback IP bind (wildcards, names, and LAN addresses refused at parse), a per-process random token accepted as an HttpOnly `SameSite=Strict` cookie or a bearer header compared in constant time, a Host-header fence before auth on every route, JSON content type plus, when an Origin is sent, a same-authority one on state-changing methods (any other loopback port is same-site), argv validated by the flag parser, single-flight launch. A launch shares this process with the server and is forced to `--hot-reload=false`, so a binary change cannot re-exec the server mid-run. See `cmd/gauntlet/web.go`, `web_api.go`, `web_run.go`, `web_config.go` |
 
 The order reflects reachability and blast radius, not measured likelihood.
 R1/R3/R4 require only content reaching a launched agent; R2 requires control
@@ -1110,10 +1110,12 @@ and actions within writable roots still depend on those rules.
     stance). Every API route has the same all-or-nothing authority, so a token
     holder can launch, steer, preview, and subscribe, and the preview
     endpoints read any directory the user can read
-    (`buildWebConfig`, `web_config.go:80-135`). There is no cap on
+    (`buildWebConfig`, `web_config.go:77-237`). There is no cap on
     `/api/v1/runs/current/events` subscribers and no rate limit on API calls:
     each open stream holds a goroutine and a 4096-frame channel until it
-    disconnects (`web_run.go:125-165`). Run-event text reaches the browser as
+    disconnects (`handleWebCurrentEvents`, `web_run.go:131-171`). Stopping the
+    server waits 30s for a launched run, then exits with the run cut off and
+    its journal possibly incomplete (`waitForRunEnd`, `web.go:296-312`). Run-event text reaches the browser as
     JSON without `Display`, and `textContent` is what keeps it from being
     markup; it does not strip bidi formatting characters from what it shows.
     These are v1 design decisions recorded rather than fixed; token
@@ -1226,8 +1228,13 @@ the reviewed repository's author:
   privilege split: a process that reads it from the printed URL, the `--json`
   line, terminal scrollback, or browser history can launch with
   `--yolo`, `--no-sandbox`, any `--sandbox-write`, or `--push`, and can pause,
-  resume, finish, or stop that run (`authorized`, `web.go:310-323`; launch at
-  `web_api.go:383-465`; controls at `web_run.go:167-217`). There is no rotation
+  resume, finish, or stop that run (`authorized`, `web.go:314-323`; launch at
+  `web_api.go:399-481`; controls at `web_run.go:173-227`). The form state is
+  not limited to installed agents: `agentCmds`, `binOverrides`, and
+  `usageCmd` become `--agent-cmd`, `--bin`, and `--usage-cmd`, each an
+  operator-chosen program, and `logFile` becomes `--log`
+  (`buildWebArgv`, `web_argv.go:120-289`), so the token is arbitrary
+  command execution as the user, not only steering of the installed agents. There is no rotation
   or expiry; stopping the server is the revocation. Enabling path: read the
   token, then `POST /api/v1/runs`.
 
@@ -1236,19 +1243,20 @@ the reviewed repository's author:
   agent suggester, the handler temporarily registers the named definitions and
   `planReviews` launches that agent, so a button labelled dry-run spends a
   model call and starts a child process with the operator's authority
-  (`configureDryRunAgents`, `web_api.go:340-350,470-512`). The registry is
-  restored under the server lock; the launch is not undone. Enabling path:
-  `POST /api/v1/runs/dry-run` with `--suggest --suggest-agent <installed agent>`.
+  (`configureDryRunAgents`, `web_api.go:356-366,483-528`). The registry is
+  restored under the server lock; the launch is not undone. The agent need not
+  be installed: the same body's `agentCmds` defines it first. Enabling path:
+  `POST /api/v1/runs/dry-run` with `--suggest --suggest-agent <agent>`.
 
 - **Preview reads beyond the form.** With the token, `/api/v1/config` and
   `/api/v1/config/prompt` accept any `dir` and `prompt_dir`, returning the
   discovered review set and the composed prompt text for that tree, and the
   suggest preview walks it (`buildWebConfig`, `web_config.go:80-135`;
-  `handleWebPromptPreview`, `web_api.go:128-206`). That is the read authority
+  `handleWebPromptPreview`, `web_api.go:140-218`). That is the read authority
   the same token holder would have by launching a run there, but the form makes
   it look narrower than it is; the walk is bounded (100k files, depth 12) and
   the prompt preview keeps the `--paths` and `--append` caps
-  (`web_api.go:176-195`). Enabling path: `GET /api/v1/config?dir=...`.
+  (`web_api.go:194-207`). Enabling path: `GET /api/v1/config?dir=...`.
 
 ## Document status
 
