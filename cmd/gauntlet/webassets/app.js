@@ -168,9 +168,9 @@
     return isNaN(n) ? fallback : n;
   }
 
-  function parseCommaList(value) {
+  function splitTrimmed(value, sep) {
     var out = [];
-    var parts = String(value == null ? "" : value).split(",");
+    var parts = String(value == null ? "" : value).split(sep);
     for (var i = 0; i < parts.length; i++) {
       var s = parts[i].trim();
       if (s) { out.push(s); }
@@ -178,25 +178,9 @@
     return out;
   }
 
-  function parseList(value) {
-    var out = [];
-    var parts = String(value == null ? "" : value).split(/[\s,]+/);
-    for (var i = 0; i < parts.length; i++) {
-      var s = parts[i].trim();
-      if (s) { out.push(s); }
-    }
-    return out;
-  }
-
-  function parseLines(value) {
-    var out = [];
-    var parts = String(value == null ? "" : value).split(/\r?\n/);
-    for (var i = 0; i < parts.length; i++) {
-      var s = parts[i].trim();
-      if (s) { out.push(s); }
-    }
-    return out;
-  }
+  function parseCommaList(value) { return splitTrimmed(value, ","); }
+  function parseList(value) { return splitTrimmed(value, /[\s,]+/); }
+  function parseLines(value) { return splitTrimmed(value, /\r?\n/); }
 
   // Best-effort Unicode fold for the review filter: strip combining marks
   // after NFD decomposition, then case-fold. Covers accented Latin names;
@@ -1315,14 +1299,8 @@
     return ok;
   }
 
-  function copyPrompt() {
-    var text = promptOutputEl.textContent || "";
-    if (!text) { return; }
-    function done(ok) {
-      promptStatusEl.textContent = ok
-        ? "Prompt copied."
-        : "Copy failed - select the prompt text and copy it manually.";
-    }
+  // Calls done(ok) once the clipboard write settles.
+  function copyText(text, done) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(function () {
         done(true);
@@ -1332,6 +1310,16 @@
     } else {
       done(fallbackCopy(text));
     }
+  }
+
+  function copyPrompt() {
+    var text = promptOutputEl.textContent || "";
+    if (!text) { return; }
+    copyText(text, function (ok) {
+      promptStatusEl.textContent = ok
+        ? "Prompt copied."
+        : "Copy failed - select the prompt text and copy it manually.";
+    });
   }
 
   function previewSuggestions() {
@@ -2109,14 +2097,9 @@
   branchCopyBtnEl.addEventListener("click", function () {
     var text = branchCmdPreEl.textContent || "";
     if (!text) { return; }
-    function done(ok) {
+    copyText(text, function (ok) {
       branchCmdStatusEl.textContent = ok ? "Copied." : "Copy failed — select the commands and copy them manually.";
-    }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(fallbackCopy(text)); });
-    } else {
-      done(fallbackCopy(text));
-    }
+    });
   });
 
   reviewsAllOnEl.addEventListener("click", function () { setAllReviews(true); });
@@ -2189,15 +2172,9 @@
     launchRun();
   });
   argvCopyEl.addEventListener("click", function () {
-    var text = argvPreviewEl.textContent || "";
-    function done(ok) {
+    copyText(argvPreviewEl.textContent || "", function (ok) {
       footerStatusEl.textContent = ok ? "Command copied." : "Copy failed: select the command and copy it manually.";
-    }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(fallbackCopy(text)); });
-    } else {
-      done(fallbackCopy(text));
-    }
+    });
   });
   buildLiveTabs();
 
