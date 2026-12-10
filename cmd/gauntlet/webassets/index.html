@@ -54,7 +54,7 @@
 
       <details id="suggestBox" class="suggest">
         <summary>Suggest reviews for this repository</summary>
-        <p class="hint">Preview what the suggester proposes from this repository's files, tick the ones you want, then apply them to the list below.</p>
+        <p class="hint">Preview what the suggester proposes from this repository's files, tick the ones you want, then apply them: they replace the selection below.</p>
         <div class="row">
           <button id="suggestPreviewBtn" type="button" disabled>Preview suggestions</button>
           <span id="suggestNote" class="hint" hidden></span>
@@ -63,7 +63,7 @@
           <ul id="suggestList" class="suggest-list"></ul>
           <div class="row">
             <button id="suggestApplyBtn" type="button" disabled>Apply suggestions</button>
-            <span class="hint">Switches the ticked reviews on and leaves the rest as they are.</span>
+            <span class="hint">Selects the ticked reviews and clears every other review.</span>
           </div>
         </div>
         <p id="suggestStatus" class="hint" role="status"></p>

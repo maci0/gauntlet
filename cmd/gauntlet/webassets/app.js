@@ -369,6 +369,22 @@
     };
   }
 
+  // The header line under the repository field. The tree state in it is
+  // re-read with every command preview, so it cannot disagree with a
+  // refusal that is about the tree.
+  var infoBranch = "";
+  var infoWarnings = 0;
+  function renderConfigInfo() {
+    var parts = [];
+    if (infoBranch) { parts.push("branch " + infoBranch); }
+    parts.push(currentDirty ? "uncommitted changes in the working tree" : "working tree clean");
+    if (currentCpus > 0) { parts.push(currentCpus + " CPUs"); }
+    if (infoWarnings) {
+      parts.push(infoWarnings + (infoWarnings === 1 ? " config warning" : " config warnings"));
+    }
+    configInfoEl.textContent = parts.join(", ");
+  }
+
   function scheduleArgvPreview() {
     renderBlocked();
     if (previewTimer) { clearTimeout(previewTimer); }
@@ -390,6 +406,12 @@
       renderBranchCommands();
       argvPreviewEl.textContent = "gauntlet " + argv.join(" ");
       serverBlocked = (data && data.blocked) || "";
+      // The answer is about the directory in the field; the header is about
+      // the one last loaded. Only when they are the same does it apply.
+      if (data && typeof data.dirty === "boolean" && state.dir === currentConfigDir) {
+        currentDirty = data.dirty;
+        renderConfigInfo();
+      }
       renderBlocked();
     }, function (err) {
       if (seq !== previewSeq) { return; }
@@ -541,16 +563,10 @@
     }
     jobsEl.value = String(clampJobs(parseIntOr(jobsEl.value, 1)));
     currentDirty = !!cfg.dirty;
-
-    var infoParts = [];
-    if (cfg.branch) { infoParts.push("branch " + String(cfg.branch)); }
-    infoParts.push(currentDirty ? "working tree dirty" : "working tree clean");
-    if (currentCpus > 0) { infoParts.push(currentCpus + " CPUs"); }
+    infoBranch = cfg.branch ? String(cfg.branch) : "";
     var warnings = (cfg.warnings || []).map(String);
-    if (warnings.length) {
-      infoParts.push(warnings.length + (warnings.length === 1 ? " config warning" : " config warnings"));
-    }
-    configInfoEl.textContent = infoParts.join(", ");
+    infoWarnings = warnings.length;
+    renderConfigInfo();
     // The warnings are the reason a review may be missing or overridden, so
     // they are shown as text: a title tooltip is hover-only, and the CLI
     // prints the same lines to stderr.
@@ -1378,19 +1394,25 @@
       suggestStatusEl.textContent = "Tick at least one suggestion to apply.";
       return;
     }
-    var switched = 0;
+    // Apply replaces the selection: the ticked suggestions become the
+    // checked reviews and everything else is cleared. A suggestion the list
+    // does not hold cannot be checked, and if none of them is in the list
+    // the selection is left alone: clearing it would run the default set.
+    var matched = 0;
+    for (var m = 0; m < reviewEntries.length; m++) {
+      if (wanted[reviewEntries[m].review.name]) { matched++; }
+    }
+    if (!matched) {
+      suggestStatusEl.textContent = "None of the ticked suggestions is in the review list; the selection is unchanged.";
+      return;
+    }
     for (var j = 0; j < reviewEntries.length; j++) {
-      var entry = reviewEntries[j];
-      if (wanted[entry.review.name] && !entry.toggleEl.checked) {
-        entry.toggleEl.checked = true;
-        switched++;
-      }
+      reviewEntries[j].toggleEl.checked = !!wanted[reviewEntries[j].review.name];
     }
     refreshReviews();
     scheduleArgvPreview();
-    suggestStatusEl.textContent = switched
-      ? "Applied " + switched + (switched === 1 ? " suggestion." : " suggestions.")
-      : "Suggested reviews are already on.";
+    suggestStatusEl.textContent = "Selected " + matched +
+      (matched === 1 ? " suggested review" : " suggested reviews") + " and cleared the rest.";
   }
 
   // Live run panel: an SSE mirror of the TUI dashboard's event state,
@@ -2006,6 +2028,12 @@
       location.hash = name;
     }
   }
+
+  // Files change while the reader is in an editor or a terminal: coming
+  // back to the tab re-reads the tree state and the refusal with it.
+  window.addEventListener("focus", function () {
+    if (configLoaded) { scheduleArgvPreview(); }
+  });
 
   window.addEventListener("hashchange", function () {
     renderSection(sectionFromHash());

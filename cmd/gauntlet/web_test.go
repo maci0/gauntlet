@@ -12,6 +12,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -276,6 +279,56 @@ func TestWebArgvEndpoint(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("argv %q: missing %q (blocked %q)", joined, want, data.Blocked)
 		}
+	}
+}
+
+// The page shows the tree state it read at config load. A file edited after
+// that made the header say "clean" beside a refusal saying the tree was not,
+// so the preview answer carries the probe its refusal was derived from.
+func TestWebArgvReportsTheTreeStateItsRefusalCameFrom(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	tracked := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(tracked, []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("init", "-q")
+	git("add", "a.txt")
+	git("commit", "-q", "-m", "add a file")
+	base, token, _ := startWebTestServer(t, dir)
+	probe := func() (bool, string) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"dir": dir, "once": true, "jobs": 2})
+		status, env, _ := webDo(t, http.MethodPost, base+"/api/v1/runs/argv", token, body)
+		if status != http.StatusOK {
+			t.Fatalf("argv = %d msg %q", status, env.Msg)
+		}
+		var data struct {
+			Blocked string `json:"blocked"`
+			Dirty   *bool  `json:"dirty"`
+		}
+		if err := json.Unmarshal(env.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		if data.Dirty == nil {
+			t.Fatal("argv answer has no dirty field")
+		}
+		return *data.Dirty, data.Blocked
+	}
+	if dirty, blocked := probe(); dirty || strings.Contains(blocked, "clean tree") {
+		t.Fatalf("clean tree: dirty = %v, blocked = %q", dirty, blocked)
+	}
+	if err := os.WriteFile(tracked, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if dirty, blocked := probe(); !dirty || !strings.Contains(blocked, "clean tree") {
+		t.Fatalf("edited tree: dirty = %v, blocked = %q, want dirty and the clean-tree refusal", dirty, blocked)
 	}
 }
 

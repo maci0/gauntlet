@@ -97,14 +97,14 @@ func decodeWebState(w http.ResponseWriter, r *http.Request) (webState, bool) {
 // argvForState builds the config context for the state's dir (normalizing
 // st.Dir to the absolute dir the doc resolved, so -C is absolute exactly
 // as resolvedDirs would make it) and renders argv+blocked from it.
-func (s *webServer) argvForState(ctx context.Context, st webState) ([]string, string, error) {
+func (s *webServer) argvForState(ctx context.Context, st webState) ([]string, string, bool, error) {
 	doc, bctx, _, err := s.buildWebConfig(ctx, st.Dir, st.PromptDir)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	st.Dir = doc.Dir
 	argv, blocked := buildWebArgv(st, bctx)
-	return argv, blocked, nil
+	return argv, blocked, bctx.Dirty, nil
 }
 
 // validateWebArgv runs the real flag parser in its pure mode: every
@@ -292,7 +292,7 @@ func (s *webServer) handleWebArgv(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	argv, blocked, err := s.argvForState(r.Context(), st)
+	argv, blocked, dirty, err := s.argvForState(r.Context(), st)
 	if err != nil {
 		writeWebError(w, http.StatusBadRequest, err.Error())
 		return
@@ -302,7 +302,11 @@ func (s *webServer) handleWebArgv(w http.ResponseWriter, r *http.Request) {
 			blocked = verr.Error()
 		}
 	}
-	writeWebJSON(w, http.StatusOK, map[string]any{"argv": argv, "blocked": blocked})
+	// dirty is the probe this answer's blocked reason was derived from. The
+	// page shows the tree state from its config load, which goes stale the
+	// moment a file changes; without this it can say "clean" beside a
+	// refusal that says the tree is not.
+	writeWebJSON(w, http.StatusOK, map[string]any{"argv": argv, "blocked": blocked, "dirty": dirty})
 }
 
 func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
@@ -314,7 +318,7 @@ func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	argv, _, err := s.argvForState(r.Context(), st)
+	argv, _, _, err := s.argvForState(r.Context(), st)
 	if err != nil {
 		writeWebError(w, http.StatusBadRequest, err.Error())
 		return
@@ -407,7 +411,7 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 		writeWebError(w, http.StatusBadRequest, "dir is required")
 		return
 	}
-	argv, blocked, err := s.argvForState(r.Context(), st)
+	argv, blocked, _, err := s.argvForState(r.Context(), st)
 	if err != nil {
 		writeWebError(w, http.StatusBadRequest, err.Error())
 		return

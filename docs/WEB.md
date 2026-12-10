@@ -113,8 +113,8 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
     enabled for the file-signal suggester, the default included: it calls
     `evidence.Reviews(dir, pool, set, now)` server-side (no agent cost)
     and lists each `Suggestion{Name, Reason, Weight}` with its reason and
-    a tick box; *Apply* switches the ticked reviews on and leaves the rest
-    as-is. With an agent suggester the button is disabled with the note
+    a tick box; *Apply* makes the ticked reviews the selection and clears
+    every other review. With an agent suggester the button is disabled with the note
     "runs at launch" — previewing it would spend a model call. Below it:
     the `--suggest` switch, suggester select (file-signal `gauntlet`
     first — `evidence.AgentName` — then installed agents), and timeout
@@ -221,7 +221,7 @@ Phase 3 routes stay unadvertised until they exist.
 | `GET /config?dir=…` | one document for Configure: installed agents + labels, review groups with `Summary`/`Desc`/origin/membership/semantic vocabulary, sets, local branches, dirty flag, CPUs, defaults (timeout etc.) |
 | `GET /config/prompt?name=…` | exact composed prompt for one review (the Preview button) |
 | `POST /config/suggest-preview` | file-signal suggestions `{name, reason, weight}` for the current selection's pool |
-| `POST /runs/argv` `{state}` | the builder's argv + blocked reason for a form state, parser-validated |
+| `POST /runs/argv` `{state}` | the builder's argv + blocked reason for a form state, parser-validated, plus `dirty`, the tree probe that reason came from |
 | `POST /runs/dry-run` `{state}` | planned-schedule output for the built argv (buffer-replicated pipeline, never `run()`) |
 | `POST /runs` `{state}` | build argv, validate with the flag parser (pure mode), launch via `run(argv)` in a goroutine; `202 {accepted, argv}`, `409` single-flight, `400` on any refusal |
 | `GET /runs/current` | live state: running, finishing, paused, argv, run id, last exit code |

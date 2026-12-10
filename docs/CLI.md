@@ -119,7 +119,8 @@ that stays at the bottom of Configure.
   words, its sets, and the exact prompt it would receive.
   **Suggest reviews for this repository** previews the file-signal
   suggester's picks (each with its reason and weight); tick which to
-  include and Apply switches them on. The default suggester previews for
+  include and Apply makes them the selection, clearing every other
+  review. The default suggester previews for
   free; an agent suggester runs only at launch. With **Let the suggester
   choose at launch** on, the run also includes suggester picks as
   `--suggest` does.
