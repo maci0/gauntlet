@@ -259,11 +259,11 @@ dialog.result { width: min(760px, 92vw); }
 .run-status { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .run-title { font: 700 1.35rem/1.2 var(--sans); }
 .state { font: 700 0.8rem var(--sans); padding: 3px 10px; border-radius: var(--radius); border: 1px solid var(--control-line); white-space: nowrap; }
-.state[data-state="running"] { background: linear-gradient(100deg, var(--accent), #3fa9d6); border-color: transparent; color: var(--bg); }
+.state[data-state="running"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
 .state[data-state="bad"] { background: var(--warn); border-color: var(--warn); color: var(--bg); }
 .run-note { color: var(--muted); min-height: 1.5em; margin-top: 4px; }
 .meter { display: flex; height: 8px; background: var(--panel); border: 1px solid var(--line); margin: 10px 0 12px; overflow: hidden; }
-#meterOk { background: linear-gradient(90deg, var(--accent), #45c4b0); width: 0; }
+#meterOk { background: var(--accent); width: 0; }
 #meterBad { background: var(--warn); width: 0; }
 .stats { display: flex; gap: 36px; flex-wrap: wrap; margin: 0 0 10px; }
 .stats dt { color: var(--muted); font-size: 0.84rem; }
