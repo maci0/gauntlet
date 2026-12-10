@@ -15,8 +15,8 @@ GOFMT   ?= $(shell $(GO) env GOROOT)/bin/gofmt
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 # Honor go.sum: a missing or extra module must fail the command rather than
-# rewrite the manifests. `make vuln` clears this because govulncheck is not a
-# build input.
+# rewrite the manifests. `make staticcheck` and `make vuln` clear this: the
+# analyzers they `go run` are not build inputs. `make tidy` uses -mod=mod.
 #
 # `override`, not `+=`: an exported GOFLAGS is a build input like any other,
 # and a `go env -w GOFLAGS=-tags=notoktop` or an inherited GOFLAGS carrying
@@ -69,7 +69,7 @@ GOTAGS  := $(if $(TAGS),-tags $(TAGS),)
 # The one build input that cannot be normalized away is the compiler: a Go
 # binary records the version that compiled it, so the same source under two
 # toolchains is not the same artifact. The `go` line in go.mod is a language
-# minimum, and GOTOOLCHAIN=local below compiles with whatever is installed, so
+# minimum, and GOTOOLCHAIN=local above compiles with whatever is installed, so
 # without this pin the release is built by whichever 1.27.x the runner happened
 # to have that week. Every workflow installs exactly this release, and the
 # artifact targets refuse any other (TestGoVersionPinMatchesCI).
@@ -251,18 +251,18 @@ TEST_TIMEOUT ?= 60m
 # -shuffle=on is forced after it so the order-shuffled promise of `make test`
 # holds however TESTFLAGS was written. -v sits after TESTFLAGS too, for the
 # same reason: the skip tally below reads the run's verbose verdicts
-# (`--- SKIP:`, subtests included), which `go test` prints without -v not at
-# all. Under the old wording a caller who set TESTFLAGS=-v got the tally and
-# one who left the default got none, so a test skips itself on an absent tool
-# and the gate passes over it in silence. TestMakefileTestReportsSkippedTests
-# pins it. A package that reports `[no tests to run]` while every
-# other package ran is refused even with no RUN: a build-tagged suite whose
-# only files left the build reads green over nothing, which is the same
-# silent pass as the RUN case below in the whole-tree run. With RUN set on
-# the whole tree (`make test RUN=TestName`, the documented one-test loop),
-# only a run where no package matched is refused: the other packages
-# reporting `[no tests to run]` is the expected shape of a pattern that
-# lives in one package.
+# (`--- SKIP:`, subtests included), which `go test` prints only under -v.
+# Without it, a TESTFLAGS that omits -v, the default included, would get no
+# tally, and a test that skips itself on an absent tool would pass the gate
+# in silence.
+# TestMakefileTestReportsSkippedTests pins it. A package that reports
+# `[no tests to run]` while every other package ran is refused even with no
+# RUN: a build-tagged suite whose only files left the build reads green
+# over nothing, which is the same silent pass as the RUN case below in the
+# whole-tree run. With RUN set on the whole tree (`make test RUN=TestName`,
+# the documented one-test loop), only a run where no package matched is
+# refused: the other packages reporting `[no tests to run]` is the expected
+# shape of a pattern that lives in one package.
 define RUN_TESTS
 	@log="$(TMPDIR)/test.$$$$.log"; \
 	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -v -timeout=$(TEST_TIMEOUT) -run '$(RUN)' $(1) 2>&1; \

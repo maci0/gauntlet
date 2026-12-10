@@ -30,7 +30,8 @@ names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
   installs; a toolchain bump edits that one line, and
   `make dist GO_VERSION=<x.y.z>` overrides it.
 - GNU make and git 2.24 or newer, on Linux or macOS. The runner needs POSIX
-  process groups, `flock`, and `O_NOFOLLOW`, so there is no Windows build.
+  process groups, `flock`, `O_NOFOLLOW`, and `execve`, so there is no Windows
+  build.
   `make doctor` checks the git floor the same way `gauntlet doctor` does.
 - A C compiler for the race detector behind `make test`, `make test-pkg`,
   `make cover`, and `make ci`: GCC or Clang on Linux, the Xcode Command Line
