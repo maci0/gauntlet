@@ -48,7 +48,6 @@ type webRunState struct {
 	argv      []string
 	runID     string
 	lastCode  *int
-	startedAt time.Time
 	gate      *runner.PauseGate
 	finishFn  func()
 	cancelFn  context.CancelFunc

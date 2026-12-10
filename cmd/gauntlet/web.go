@@ -55,13 +55,12 @@ type webServer struct {
 	bindIP     string
 	defaultDir string
 
-	// mu guards running/lastCode (the single-flight launch slot) and
-	// serializes the dry-run pipeline. Plain argv validation is pure
-	// (parseFlagsMode without agent configure) and needs no lock.
-	mu       sync.Mutex
-	running  bool
-	lastCode int
-	out      io.Writer
+	// mu guards running (the single-flight launch slot) and serializes
+	// the dry-run pipeline. Plain argv validation is pure (parseFlagsMode
+	// without agent configure) and needs no lock.
+	mu      sync.Mutex
+	running bool
+	out     io.Writer
 }
 
 func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {

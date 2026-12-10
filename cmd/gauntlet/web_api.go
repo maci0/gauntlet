@@ -449,7 +449,6 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 	webRun.gate = gate
 	webRun.finishFn = nil
 	webRun.cancelFn = nil
-	webRun.startedAt = time.Now()
 	webRun.mu.Unlock()
 	s.running = true
 	s.mu.Unlock()
@@ -457,7 +456,6 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		code := run(argv)
 		s.mu.Lock()
-		s.lastCode = code
 		s.running = false
 		webTapSink = nil
 		webTapGate = nil
