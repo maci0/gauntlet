@@ -5,7 +5,8 @@
 ## Checks
 
 - [ ] `make ci` passes
-- [ ] `make verify` passes if the change touches tagged files or `scripts/`
+- [ ] `make verify` passes: CI runs the scripts lint and the bare and
+      `notoktop` suites on every pull request, and `make ci` runs neither
 - [ ] `make vuln` passes if the change touches `go.mod`, `go.sum`, or a Go
       source file
 - [ ] `make cover` passes if the change removes tested code

@@ -827,7 +827,7 @@ vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs
 # relative to the config file: `wrangler deploy` from another directory
 # with `--config site/wrangler.jsonc` either fails to read the file or reads
 # a different site/public. The pin is fetched with npx so no global install
-# WRANGLER_VERSION above. `site-deploy` depends on the dry run first.
+# is needed, at WRANGLER_VERSION above. `site-deploy` runs the dry run first.
 .PHONY: site-check
 site-check: ## validate the site config with a dry-run deploy (no upload)
 	@command -v npx >/dev/null 2>&1 || { \
@@ -884,7 +884,7 @@ clean: ## remove build artifacts
 # The experiment set is in that list for the same reason and the same way:
 # GOEXPERIMENT is pinned empty above, so what the toolchain enables by default
 # is what every asset has to record. It is compared only when the default is
-# not empty, because `go version -m` prints no line for an empty one. The
+# not empty, because `go version -m` prints no line for an empty one.
 # The build mode is in the list too, as a `-buildmode=<mode>` pair rather
 # than a `key=value` one, and it is chosen per GOOS here (see BUILD_MODE
 # above): Linux assets record `exe` (static, no PT_INTERP, so they exec on
