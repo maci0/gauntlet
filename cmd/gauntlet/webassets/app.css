@@ -337,6 +337,32 @@ dialog.result { width: min(760px, 92vw); }
   .dir-form { margin-left: 0; }
   .lanes { table-layout: auto; }
 }
+/* WCAG 1.4.10 Reflow: at 400% zoom the header and launch bar alone can fill
+   a short viewport, and with the body clipped the panels get no height at
+   all. There the page scrolls as one document instead. */
+@media (max-height: 560px) {
+  body { height: auto; min-height: 100dvh; overflow: visible; }
+}
+/* Forced colors drop author backgrounds and box shadows: a switch's on
+   state, the pressed mode, section and chip buttons, and the selected
+   review were carried by them alone (WCAG 1.4.1, 1.4.11). */
+@media (forced-colors: active) {
+  input.switch, input.switch::after, [aria-pressed="true"], .run-badge, #meterOk, #meterBad { forced-color-adjust: none; }
+  input.switch { background: Canvas; border-color: ButtonText; }
+  input.switch::after { background: ButtonText; }
+  input.switch:checked, .danger input.switch:checked { background: Highlight; border-color: Highlight; }
+  input.switch:checked::after { background: HighlightText; }
+  button[aria-pressed="true"], button.quiet[aria-pressed="true"], .rail button[aria-pressed="true"],
+  .chips button[aria-pressed="true"], .modes button[aria-pressed="true"] {
+    background: Highlight; border-color: Highlight; color: HighlightText;
+  }
+  [aria-pressed="true"] .rail-count { color: inherit; }
+  :focus-visible { outline-color: Highlight; }
+  .run-badge, .modes button[aria-pressed="true"] .run-badge { background: currentColor; }
+  .review-list li.selected { outline: 2px solid Highlight; outline-offset: -2px; }
+  #meterOk { background: Highlight; }
+  #meterBad { background: CanvasText; }
+}
 @media (prefers-reduced-motion: reduce) {
   input.switch::after, .agent-ic svg { transition: none; }
 }

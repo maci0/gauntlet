@@ -1831,6 +1831,9 @@
     var hasRun = L.running || L.startedAt > 0;
     liveEmptyEl.hidden = hasRun;
     liveBodyEl.hidden = !hasRun;
+    // Read before the controls are disabled: a disabled button can lose focus.
+    var controlFocused = !L.running &&
+      [livePauseBtnEl, liveFinishBtnEl, liveStopBtnEl].indexOf(document.activeElement) !== -1;
     livePauseBtnEl.disabled = !L.running;
     livePauseBtnEl.textContent = L.paused ? "Resume" : "Pause";
     liveFinishBtnEl.disabled = !L.running || L.finishing;
@@ -1840,9 +1843,12 @@
       liveStopBtnEl.classList.remove("armed");
     }
     // The run controls leave with the run: three dead buttons beside the
-    // outcome only ask to be clicked.
+    // outcome only ask to be clicked. Hiding the focused one would drop
+    // keyboard focus to the page (SC 2.4.3), so it moves to the button
+    // that replaces them.
     livePauseBtnEl.hidden = liveFinishBtnEl.hidden = liveStopBtnEl.hidden = !L.running;
     liveBackBtnEl.hidden = L.running;
+    if (controlFocused) { liveBackBtnEl.focus(); }
     runBadgeEl.hidden = !L.running;
 
     var progress = t.of ? t.done + " of " + t.of : String(t.done);
@@ -2158,7 +2164,11 @@
       live.stopArmed = true;
       liveStopBtnEl.textContent = "Click again to stop";
       liveStopBtnEl.classList.add("armed");
+      // The relabel alone is not reliably announced on a focused button.
+      var armedNote = "Press Stop again within 3 seconds to stop the run.";
+      liveStatusEl.textContent = armedNote;
       setTimeout(function () {
+        if (liveStatusEl.textContent === armedNote) { liveStatusEl.textContent = ""; }
         if (live) { live.stopArmed = false; renderLive(); }
       }, 3000);
       return;
