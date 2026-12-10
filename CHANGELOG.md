@@ -41,11 +41,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
-- The web Live screen now keeps its SSE connection and polling active while idle and after a run finishes, so it notices runs launched from another browser instead of remaining on `NO RUN` or the previous result until reload.
+- The web Run screen now keeps its SSE connection and polling active while idle and after a run finishes, so it notices runs launched from another browser instead of remaining on "No run" or the previous result until reload.
 - Journal history now matches one directory across case spellings on a case-insensitive volume (macOS by default), using file identity rather than case folding alone so distinct case-variant directories on Linux stay separate.
 - Journal lookups now propagate filesystem failures instead of reporting a missing run, and prune and restore abort on an incomplete journal-tree walk before changing history.
 - Loading agent definitions from the definitions file twice in one process no longer refuses by case-clash with itself: an unchanged file is a no-op reload, a changed file replaces its previous definitions atomically (a rejected new file leaves the previous ones registered), and deleting the file unregisters them. A long-lived process that validates argv repeatedly — the web server — depended on this.
-- The web Live screen releases the previous run's event stream and timers when a new run is launched, instead of leaving one open SSE connection and two running intervals behind per launch, which kept their server-side subscribers alive for the life of the tab.
+- The web Run screen releases the previous run's event stream and timers when a new run is launched, instead of leaving one open SSE connection and two running intervals behind per launch, which kept their server-side subscribers alive for the life of the tab.
 - Retrying the upstream merge after its commit already landed no longer fails the run: with no merge in progress and nothing staged, the merge commit is a no-op success, so a lost response or a crash before the fast-forward converges instead of re-reporting a landed merge as failed.
 - A rebuilt journal index now counts a landing's outcome as the review's own: a branch that would not merge reads as a conflict and a stacked layer that could not be pushed or opened as a failure, matching the live tally and the FAILED column instead of reporting the review as a pass.
 - Run token, reasoning, and line totals now saturate at the journal's plausible bound on 64-bit builds. The bound was read as `math.MaxInt` there, so an implausible figure in a journal row could push a total past it instead of being held.

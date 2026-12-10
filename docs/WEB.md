@@ -29,16 +29,18 @@ search), Mintlify/Plane (described option rows, danger zone), Snowflake
   `gauntlet web: http://127.0.0.1:<port>/?token=<token>`, and opens the
   browser there by default (`--no-open` suppresses it, as `--json` always
   does; a failed opener prints the URL again and serving continues).
-  `--json` instead prints one ready line `{"origin":…,"token":…}` and
-  keeps serving (kimi).
+  `--json` instead prints one ready line
+  `{"origin":…,"url":…,"token":…,"protocol_version":…}` and keeps
+  serving (kimi).
 - The server lives as long as the process. With no run active it serves
-  Configure and History. Launch starts the run in-process through the same
-  bus the TUI subscribes to; the Run screen follows that run. When the run
-  ends the server stays up on History/Configure for the next run. A second
+  Configure. Launch starts the run in-process through the same bus the
+  TUI subscribes to; the Run screen follows that run. When the run ends
+  the server stays up on Configure for the next run. A second
   launch against the same tree contends on `.gauntlet.lock` and loses with
   the same exit 75 shape as the CLI — never a second writer.
-- Stop/finish/rerun are the TUI operations under other names: graceful
-  finish (`s`), hard stop (cancel context), rerun (same-argv re-exec).
+- Finish and stop are the TUI operations under other names: graceful
+  finish (`s`), hard stop (cancel context). Rerun (same-argv re-exec) is
+  still to come.
   Feed pause/filter/scroll are view-local, as in the TUI.
 
 ## Security stance
@@ -270,7 +272,7 @@ finish and stop so neither can hang behind it.
    equals pick's for the equivalent state; `--show-prompt` text equality
    for Preview; unauthenticated and bad-Host requests refused in tests.
 2. **Run screen** *(implemented)*: SSE live events from a bus tap in
-   `run()`, agents/reviews/feed panels at TUI parity, pause/resume via
+   `run()`, agents/reviews/feed panels (parity gaps under Run above), pause/resume via
    the runner's `PauseGate`, finish/stop controls. Acceptance met by
    runner pause tests, web control tests, and a fake-agent E2E timeline
    (pause holds the next review, resume releases it, finish drains).
