@@ -219,7 +219,7 @@ Phase 3 routes stay unadvertised until they exist.
 
 | Route | Purpose |
 |---|---|
-| `GET /meta` | version, protocol version, start directory, capabilities |
+| `GET /meta` | version, protocol version, start directory, capabilities (`configure`, `launch`, `dry_run`, `prompt_preview`, `suggest_preview`, `live_run`, `run_control`) |
 | `GET /config?dir=…` | one document for Configure: installed agents + labels, review groups with `Summary`/`Desc`/origin/membership/semantic vocabulary, sets, local branches, dirty flag, CPUs, defaults (timeout etc.) |
 | `GET /config/prompt?name=…` | exact composed prompt for one review (the Preview button) |
 | `POST /config/suggest-preview` | file-signal suggestions `{name, reason, weight}` for the current selection's pool |
