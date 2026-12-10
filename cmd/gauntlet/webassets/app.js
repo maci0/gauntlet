@@ -287,7 +287,9 @@
         ? "Configuration did not load: fix the directory above and choose Reload config."
         : "Loading configuration…";
     }
-    blockedMsgEl.textContent = text;
+    // role="alert": a rewrite with the same text is announced again, and
+    // this runs on every live event.
+    setText(blockedMsgEl, text);
     blockedMsgEl.hidden = !text;
     launchBtnEl.disabled = !!text || launchBusy;
     renderSummary();
@@ -382,7 +384,7 @@
     if (infoWarnings) {
       parts.push(infoWarnings + (infoWarnings === 1 ? " config warning" : " config warnings"));
     }
-    configInfoEl.textContent = parts.join(", ");
+    setText(configInfoEl, parts.join(", "));
   }
 
   function scheduleArgvPreview() {
@@ -970,8 +972,8 @@
     for (var i = 0; i < total; i++) {
       if (!reviewEntries[i].rowEl.hidden) { shown++; }
     }
-    reviewCountEl.textContent = !total ? ""
-      : (shown === total ? "" : "Showing " + shown + " of " + total + ". ") + on + " of " + total + " selected.";
+    setText(reviewCountEl, !total ? ""
+      : (shown === total ? "" : "Showing " + shown + " of " + total + ". ") + on + " of " + total + " selected.");
     railReviewsEl.textContent = total ? on + "/" + total : "";
     if (selectedEntry) { detailIncludeEl.checked = selectedEntry.toggleEl.checked; }
     renderSummary();
@@ -1147,6 +1149,9 @@
         return function (ev) {
           if (ev.target === en.toggleEl) { return; }
           selectReview(en);
+          // The detail sits after the whole list in tab order; the name
+          // button takes the reader there, and Close brings them back.
+          if (ev.target === en.nameEl) { detailNameEl.focus(); }
         };
       }(entry));
 
@@ -1199,7 +1204,14 @@
   function renderSummary() {
     var s = summaryParts();
     var lead = s.reviews.charAt(0).toUpperCase() + s.reviews.slice(1);
-    runSummaryEl.textContent = lead + ", shared across " + s.agents + ", " + s.pace + ". " + s.changes;
+    var text = lead + ", shared across " + s.agents + ", " + s.pace + ". " + s.changes;
+    // aria-live: rebuild only when the sentence changes, or every live
+    // event re-announces it.
+    if (runSummaryEl.textContent === text + s.unsafe.map(function (u) { return " " + u; }).join("")) {
+      renderRail();
+      return;
+    }
+    runSummaryEl.textContent = text;
     for (var i = 0; i < s.unsafe.length; i++) {
       var bad = document.createElement("span");
       bad.className = "bad";
@@ -1812,7 +1824,7 @@
       else if (L.lastCode !== 0) { state = "Ended early (exit " + L.lastCode + ")"; ds = "bad"; }
       else { state = "Finished"; ds = "done"; }
     }
-    liveStateEl.textContent = state;
+    setText(liveStateEl, state);
     liveStateEl.setAttribute("data-state", ds);
     liveRunIdEl.textContent = L.runId ? "run " + L.runId : "";
     liveArgvEl.textContent = L.argv.length ? "gauntlet " + L.argv.join(" ") : "";

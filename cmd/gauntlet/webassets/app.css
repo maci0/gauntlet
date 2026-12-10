@@ -52,7 +52,7 @@ code, pre { font-family: var(--mono); font-size: 0.86em; }
   clip-path: inset(50%); white-space: nowrap;
 }
 :focus-visible { outline: 3px solid var(--fg); outline-offset: 2px; }
-h2:focus { outline: none; }
+h2:focus, .detail-name:focus { outline: none; }
 
 button {
   font: 600 0.88rem var(--sans); padding: 7px 13px; min-height: 34px;

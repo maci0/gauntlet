@@ -14,7 +14,7 @@
   <h1 class="brand">gauntlet</h1>
   <nav class="modes" aria-label="Mode">
     <button type="button" data-mode-btn="configure" aria-pressed="true">Configure</button>
-    <button type="button" data-mode-btn="run" id="navLive" aria-pressed="false">Run<span id="runBadge" class="run-badge" hidden></span></button>
+    <button type="button" data-mode-btn="run" id="navLive" aria-pressed="false">Run<span id="runBadge" class="run-badge" hidden><span class="visually-hidden">, in progress</span></span></button>
   </nav>
   <form id="dirForm" class="dir-form">
     <label for="dirInput">Repository</label>
@@ -404,7 +404,7 @@
       <div id="liveBody" hidden>
         <div class="run-head">
           <div class="run-status">
-            <span id="liveState" class="state" data-state="">No run</span>
+            <span id="liveState" class="state" data-state="" aria-live="polite">No run</span>
             <p id="liveTitle" class="run-title"></p>
             <span id="liveRunId" class="hint"></span>
           </div>
@@ -462,7 +462,7 @@
 
   <aside id="reviewDetail" class="detail" aria-labelledby="detailName" hidden>
     <div class="detail-head">
-      <h3 id="detailName" class="detail-name"></h3>
+      <h3 id="detailName" class="detail-name" tabindex="-1"></h3>
       <button id="detailClose" type="button" class="quiet" aria-label="Close review detail">Close</button>
     </div>
     <p id="detailLayman" class="detail-lead"></p>
