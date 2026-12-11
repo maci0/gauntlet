@@ -441,6 +441,88 @@ func BenchmarkNewestJournal(b *testing.B) {
 	}
 }
 
+// TestNewestFirstNMatchesAllJournals pins the bounded listing to the
+// whole-tree sort it replaces: newestFirstN keeps only n candidates
+// through a heap, so a copy displaced on a tie, or a duplicate id
+// spending two slots, reads as a faster page that lost a run. The
+// reference is allJournals over the same tree, on cases the seeded
+// benchmark never reaches: a duplicate id in its own shard and a stray
+// one, same-second ids ordering by pid, and a hand-named id ordering
+// as text. The benchmark's probe checks only the newest ten distinct
+// stamps, so a heap that kept the wrong copies of a duplicated newest
+// id would pass there while Recent returned the stray copy.
+func TestNewestFirstNMatchesAllJournals(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	base := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
+	write := func(id, shard string) {
+		t.Helper()
+		dir := filepath.Join(home, "runs", shard)
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Same-second generated ids: order is by numeric pid, not text.
+	sameSecond := base
+	lo := runIDFor(sameSecond, 0x1f4)
+	hi := runIDFor(sameSecond, 0x1f400)
+	write(lo, shardFromRunID(lo))
+	write(hi, shardFromRunID(hi))
+	// The newest id, duplicated: its own shard wins the preference.
+	newest := NewRunID(base.Add(999 * time.Second))
+	write(newest, shardFromRunID(newest))
+	write(newest, "1999-01-01")
+	// A hand-named id orders as text against generated ones.
+	write("hand-named", "1999-01-01")
+	for i := range 50 {
+		id := NewRunID(base.Add(time.Duration(i) * time.Second))
+		write(id, shardFromRunID(id))
+	}
+	root := filepath.Join(home, "runs")
+	all, err := allJournals()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{1, 2, 3, 10, len(all)} {
+		got, err := newestFirstN(root, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := all
+		if n < len(want) {
+			want = want[:n]
+		}
+		if len(got) != len(want) {
+			t.Fatalf("newestFirstN(%d) listed %d, want %d (%v)", n, len(got), len(want), got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("newestFirstN(%d)[%d] = %+v, want %+v (allJournals reference)", n, i, got[i], want[i])
+			}
+		}
+	}
+	// The duplicate must resolve to the copy in the id's own shard.
+	full, err := newestFirstN(root, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, j := range full {
+		if j.id == newest {
+			found = true
+			if filepath.Base(filepath.Dir(j.path)) != shardFromRunID(newest) {
+				t.Fatalf("duplicate %s resolved to %s, want the copy in shard %s", j.id, j.path, shardFromRunID(newest))
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("duplicate %s missing from newestFirstN(0): %v", newest, full)
+	}
+}
+
 // BenchmarkNewestFirstN measures the bounded listing Recent(n) takes: the
 // newest page of a long history, otherwise answered by sorting every journal.
 func BenchmarkNewestFirstN(b *testing.B) {
@@ -458,6 +540,11 @@ func BenchmarkNewestFirstN(b *testing.B) {
 		}
 	}
 	root := filepath.Join(home, "runs")
+	// The probe compares against allJournals, not the ten newest stamps
+	// alone: a heap that displaced a kept copy on a tie or spent two
+	// slots on one id would still name ten newest stamps here while
+	// Recent returned a different page. TestNewestFirstNMatchesAllJournals
+	// pins the same equality on duplicate and same-second cases.
 	want, err := newestFirstN(root, 10)
 	if err != nil || len(want) != 10 {
 		b.Fatalf("seeded 1000 journals, listed %d (%v)", len(want), err)
@@ -465,6 +552,15 @@ func BenchmarkNewestFirstN(b *testing.B) {
 	for i, j := range want {
 		if exp := NewRunID(base.Add(time.Duration(999-i) * time.Second)); j.id != exp {
 			b.Fatalf("newestFirstN[%d] = %q, want %q", i, j.id, exp)
+		}
+	}
+	if all, err := allJournals(); err != nil || len(all) < len(want) {
+		b.Fatalf("allJournals reference listed %d (%v)", len(all), err)
+	} else {
+		for i := range want {
+			if want[i] != all[i] {
+				b.Fatalf("newestFirstN[%d] = %+v, allJournals names %+v: the heap kept a different page than the sort it replaces", i, want[i], all[i])
+			}
 		}
 	}
 	b.ReportAllocs()
