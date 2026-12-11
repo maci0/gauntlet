@@ -34,7 +34,13 @@ import (
 func requireShellcheck(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("shellcheck"); err != nil {
-		if os.Getenv("GAUNTLET_REQUIRE_SHELLCHECK") != "" {
+		// A gating CI runner must fail here, never skip: with shellcheck
+		// absent and no require flag set, six lint/extractor tests SKIP
+		// and the suite passes over a verdict that covered nothing.
+		// GITHUB_ACTIONS is set by every GitHub-hosted runner; CI=true
+		// covers other CI images. A local machine shown to lack the
+		// tool still skips, as before.
+		if os.Getenv("GAUNTLET_REQUIRE_SHELLCHECK") != "" || os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("CI") == "true" {
 			t.Fatalf("shellcheck not on PATH, but this run requires it: %v", err)
 		}
 		t.Skip("shellcheck not on PATH")

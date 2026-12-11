@@ -728,6 +728,9 @@ func TestDisableLocalDriversCoversSigningKeys(t *testing.T) {
 // asks git for a credential, so it proves the blank, not just the listing.
 func TestPlantedScopedCredentialHelperNeverExecutes(t *testing.T) {
 	if !Available() {
+		if os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("CI") == "true" {
+			t.Fatal("git is required for gitx tests")
+		}
 		t.Skip("git is required for gitx tests")
 	}
 	r := newRepo(t)
@@ -1253,6 +1256,9 @@ func TestExtraSafeConfigRebuildsAfterConfigChanges(t *testing.T) {
 func TestExtraSafeConfigRebuildsAfterGlobalConfigChanges(t *testing.T) {
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	if !Available() {
+		if os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("CI") == "true" {
+			t.Fatal("git is required for gitx tests")
+		}
 		t.Skip("git is required for gitx tests")
 	}
 	home := t.TempDir()
