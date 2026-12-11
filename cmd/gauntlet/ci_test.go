@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -29,6 +30,42 @@ var (
 	// hoisting changes no semantics, only avoids a compile per run.
 	sha256Guarded = regexp.MustCompile(`(?s)if command -v sha256sum[^\n]*\n[^\n]*sha256sum -c checksums\.txt[^\n]*\n\s*else`)
 )
+
+// workflowTextOnce caches each workflow file's bytes for the process: a dozen
+// tests read the same three files, and re-reading them per test pays the disk
+// and allocation cost a dozen times for bytes that cannot change mid-run.
+var workflowTextOnce = sync.OnceValues(func() (map[string]string, error) {
+	dir := filepath.Join("..", "..", ".github", "workflows")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	texts := make(map[string]string, len(entries))
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".yml") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, ent.Name()))
+		if err != nil {
+			return nil, err
+		}
+		texts[ent.Name()] = string(b)
+	}
+	return texts, nil
+})
+
+func workflowText(t *testing.T, name string) string {
+	t.Helper()
+	texts, err := workflowTextOnce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, ok := texts[name]
+	if !ok {
+		t.Fatalf("no workflow file %s", name)
+	}
+	return text
+}
 
 // levelNames are the Makefile variables that pin the shipped
 // instruction-set level and the flag value exported beside it.
@@ -248,7 +285,7 @@ func TestGoStepsCacheTheModuleGraph(t *testing.T) {
 			continue
 		}
 		name := ent.Name()
-		lines := strings.Split(readRepoFile(t, filepath.Join(dir, name)), "\n")
+		lines := strings.Split(workflowText(t, name), "\n")
 		for i, line := range lines {
 			if !strings.Contains(line, "uses: actions/setup-go") {
 				continue
@@ -296,7 +333,7 @@ func TestUvStepsPinOneActionCommit(t *testing.T) {
 			continue
 		}
 		name := ent.Name()
-		for line := range strings.SplitSeq(readRepoFile(t, filepath.Join(dir, name)), "\n") {
+		for line := range strings.SplitSeq(workflowText(t, name), "\n") {
 			m := workflowUses.FindStringSubmatch(line)
 			if m == nil || !strings.HasPrefix(m[1], "astral-sh/setup-uv@") {
 				continue
@@ -331,9 +368,7 @@ func TestWorkflowsPinSupplyChain(t *testing.T) {
 			continue
 		}
 		files++
-		path := filepath.Join(dir, ent.Name())
-		text := readRepoFile(t, path)
-		checkWorkflow(t, ent.Name(), text)
+		checkWorkflow(t, ent.Name(), workflowText(t, ent.Name()))
 	}
 	if files == 0 {
 		t.Fatal("no workflow files under .github/workflows")
@@ -377,7 +412,7 @@ func TestWorkflowsDoNotOverrideTheShippedMicroarchitectureLevel(t *testing.T) {
 		}
 		files++
 		name := ent.Name()
-		for i, line := range strings.Split(readRepoFile(t, filepath.Join(dir, name)), "\n") {
+		for i, line := range strings.Split(workflowText(t, name), "\n") {
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "#") {
 				continue
@@ -435,7 +470,7 @@ func TestWorkflowUsesReaderCoversEveryUsesLine(t *testing.T) {
 		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".yml") {
 			continue
 		}
-		for line := range strings.SplitSeq(readRepoFile(t, filepath.Join(dir, ent.Name())), "\n") {
+		for line := range strings.SplitSeq(workflowText(t, ent.Name()), "\n") {
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "uses:") || strings.HasPrefix(trimmed, "- uses:") {
 				if workflowUses.FindStringSubmatch(line) == nil {
@@ -503,7 +538,7 @@ func checkWorkflow(t *testing.T, name, text string) {
 }
 
 func TestReleaseConcurrencyIsPerTag(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	_, rest, ok := strings.Cut(text, "\nconcurrency:\n")
 	if !ok {
 		t.Fatal("release.yml has no workflow concurrency group")
@@ -527,7 +562,7 @@ func TestReleaseConcurrencyIsPerTag(t *testing.T) {
 // read. The two upload sites (a draft being repaired, a first publish) have to
 // carry the same set, so the list is read out of both.
 func TestReleaseUploadsEveryArtifact(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	var uploads int
 	for line := range strings.SplitSeq(text, "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(line), "dist/gauntlet_*") {
@@ -546,7 +581,7 @@ func TestReleaseUploadsEveryArtifact(t *testing.T) {
 }
 
 func TestReleaseWriteTokenIsPublishOnly(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	if !strings.Contains(text, "GITHUB_TOKEN: \"\"") || !strings.Contains(text, "GH_TOKEN: \"\"") {
 		t.Fatal("release job must clear GITHUB_TOKEN and GH_TOKEN so make release and the smoke test cannot use the write token")
 	}
@@ -600,7 +635,7 @@ func TestEveryJobClearsTheTokenItsProcessesInherit(t *testing.T) {
 			continue
 		}
 		name := ent.Name()
-		for job, block := range workflowJobs(readRepoFile(t, filepath.Join(dir, name))) {
+		for job, block := range workflowJobs(workflowText(t, name)) {
 			jobs++
 			for _, want := range []string{`GITHUB_TOKEN: ""`, `GH_TOKEN: ""`} {
 				if !strings.Contains(block, want) {
@@ -653,7 +688,7 @@ func workflowJobs(text string) map[string]string {
 // both serve the tag. CONTRIBUTING says to cut it from a commit main carries,
 // so the workflow has to be what makes that true.
 func TestReleaseRefusesATagThatIsNotOnMain(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	if !strings.Contains(text, "fetch-depth: 0") {
 		t.Error("release checkout must fetch the full history; the ancestry check reads main")
 	}
@@ -674,7 +709,7 @@ func TestReleaseRefusesATagThatIsNotOnMain(t *testing.T) {
 }
 
 func TestReleaseKeepsPublishedVersionsImmutable(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	for _, want := range []string{"--draft", "--json isDraft", `if [ "$draft" == false ]`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("release.yml must publish through a draft and refuse to overwrite a published release; missing %q", want)
@@ -683,7 +718,7 @@ func TestReleaseKeepsPublishedVersionsImmutable(t *testing.T) {
 }
 
 func TestReleasePublicationClassification(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	_, step, ok := strings.Cut(text, "- name: Publish\n")
 	if !ok {
 		t.Fatal("release.yml has no Publish step")
@@ -773,7 +808,7 @@ func TestReleasePublicationClassification(t *testing.T) {
 // back. A tag on a commit main does not carry publishes code the next release
 // from main reverts. The guard is what reads both facts.
 func TestReleaseRefusesAStaleOrUnmergedTag(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	_, step, ok := strings.Cut(text, "- name: Refuse a tag that is not a new release\n")
 	if !ok {
 		t.Fatal("release.yml has no step refusing a tag that is not a new release")
@@ -893,7 +928,7 @@ func runCapture(t *testing.T, dir string, args ...string) string {
 }
 
 func TestReleaseRejectsEmptyNotes(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	_, step, ok := strings.Cut(text, "- name: Extract this version's CHANGELOG section\n")
 	if !ok {
 		t.Fatal("release.yml has no release notes step")
@@ -963,7 +998,7 @@ func TestReleaseRejectsEmptyNotes(t *testing.T) {
 // second time, cold, on every push. One build per job is the difference
 // between the job fitting its timeout and not.
 func TestDistJobCrossCompilesEveryPlatformOnce(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
+	text := workflowText(t, "ci.yml")
 	if !strings.Contains(text, "run: make artifacts VERSION=ci") {
 		t.Fatal("dist job must build the platform binaries through `make artifacts`, which depends on dist")
 	}
@@ -979,7 +1014,7 @@ func TestDistJobCrossCompilesEveryPlatformOnce(t *testing.T) {
 // but never executed, and the release cut by a macOS maintainer is the one
 // that finds out. The coverage has to be pinned, not remembered.
 func TestReproMacosJobRunsTheBSDArtifactBranches(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
+	text := workflowText(t, "ci.yml")
 	job, ok := workflowJob(text, "repro-macos")
 	if !ok {
 		t.Fatal("ci.yml has no repro-macos job to cover the BSD branches of `make artifacts`")
@@ -1021,7 +1056,7 @@ func workflowJob(text, name string) (string, bool) {
 // second copy of it: `make smoke` resolves the asset through host-artifact and
 // runs it. A job that inlines the comparison again is the drift this pins.
 func TestDistJobSmokeTestsHostBinary(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
+	text := workflowText(t, "ci.yml")
 	if !strings.Contains(text, "make smoke VERSION=ci") {
 		t.Fatal("dist job must run `make smoke VERSION=ci`, the check that runs the binary dist built")
 	}
@@ -1045,7 +1080,7 @@ func TestManualDispatchIsNotCancelledByTheRunItRepeats(t *testing.T) {
 			continue
 		}
 		name := ent.Name()
-		text := readRepoFile(t, filepath.Join(dir, name))
+		text := workflowText(t, name)
 		if !strings.Contains(text, "workflow_dispatch:") {
 			continue
 		}
@@ -1065,7 +1100,7 @@ func TestManualDispatchIsNotCancelledByTheRunItRepeats(t *testing.T) {
 // conditions are read and evaluated here rather than trusted to the comments
 // beside them.
 func TestTestJobRunsTheSuiteOnEveryMatrixCell(t *testing.T) {
-	job := workflowJobs(readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml")))["test"]
+	job := workflowJobs(workflowText(t, "ci.yml"))["test"]
 	if job == "" {
 		t.Fatal("ci.yml has no test job")
 	}
@@ -1345,7 +1380,7 @@ func TestWorkflowConditionReader(t *testing.T) {
 }
 
 func TestVulnscanUsesLocalTargetAndRunsOnMainGoModPush(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "vulnscan.yml"))
+	text := workflowText(t, "vulnscan.yml")
 	if !strings.Contains(text, "run: make vuln") {
 		t.Fatal("vulnscan must use make vuln so its local and CI invocations stay identical")
 	}
@@ -1377,7 +1412,7 @@ func TestVulnscanUsesLocalTargetAndRunsOnMainGoModPush(t *testing.T) {
 // with no workflow or Makefile file touched. Narrowing any of them back out
 // fails here.
 func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "vulnscan.yml"))
+	text := workflowText(t, "vulnscan.yml")
 	_, after, ok := strings.Cut(text, "\non:")
 	if !ok {
 		t.Fatal("vulnscan.yml has no on: block")
@@ -1423,7 +1458,7 @@ func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 // Both uploads run always and name their artifact by leg, because six legs
 // upload in parallel under one run and a shared name would collide.
 func TestCoverLogIsUploadedFromTheLegThatRunsCover(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
+	text := workflowText(t, "ci.yml")
 	if !strings.Contains(text, "uses: actions/upload-artifact@") {
 		t.Fatal("ci.yml uploads no artifact, so the kept coverage log dies with its runner")
 	}
@@ -1516,7 +1551,7 @@ func TestReadmeInstallVerifiesReleaseChecksum(t *testing.T) {
 // release job asks for one: the permissions that sign it, the pinned action,
 // and the checksums it covers.
 func TestReleaseAttestsBuildProvenance(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	for _, want := range []string{
 		"id-token: write",
 		"attestations: write",
@@ -1540,7 +1575,7 @@ func TestReleaseAttestsBuildProvenance(t *testing.T) {
 }
 
 func TestReleaseSmokeTestsSbom(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	if !strings.Contains(text, "test -s dist/sbom.json") {
 		t.Fatal("release job smoke test must verify dist/sbom.json is non-empty before publication")
 	}
@@ -1563,7 +1598,7 @@ func TestReleaseSmokeTestsSbom(t *testing.T) {
 // status the next line discards reports success over checksums that never
 // matched, and the attest step then signs the binaries nothing checked.
 func TestReleaseVerifiesChecksumsWithTheSamePairItWritesThem(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	_, step, ok := strings.Cut(text, "- name: Smoke-test what would be published\n")
 	if !ok {
 		t.Fatal("release.yml has no smoke-test step")
