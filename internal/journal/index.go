@@ -238,6 +238,16 @@ func appendIndexLocked(s Summary) (err error) {
 	if drop {
 		return rewriteIndexDropping(s.RunID, line)
 	}
+	return appendLinesLocked(line)
+}
+
+// appendLinesLocked writes already-marshalled, newline-terminated index
+// lines in one append and one sync, with no duplicate check: the caller has
+// already settled that none of these rows names a run the index holds.
+// appendIndexLocked is that caller for one row; recoverIndexTail is it for a
+// batch, where indexLookup has already read the whole index once and a
+// per-row rescan would re-read it once per recovered run.
+func appendLinesLocked(lines ...[]byte) (err error) {
 	f, created, err := openIndexForAppend()
 	if err != nil {
 		return err
@@ -274,8 +284,10 @@ func appendIndexLocked(s Summary) (err error) {
 			}
 		}
 	}
-	if _, err = f.Write(line); err != nil {
-		return errors.Join(err, f.Truncate(end))
+	for _, line := range lines {
+		if _, err = f.Write(line); err != nil {
+			return errors.Join(err, f.Truncate(end))
+		}
 	}
 	if err := f.Sync(); err != nil {
 		return err
@@ -322,9 +334,20 @@ func openIndexForAppend() (*os.File, bool, error) {
 // index yet.
 //
 // The index is append-only and lives for the life of the install, so this
-// walks it a line at a time and stops at the first row that matches: nothing
-// the size of the file is held, and only a line that already carries the run id
-// is decoded at all.
+// streams it in bounded chunks and stops at the first row that matches:
+// nothing the size of the file is held, and only a line that already carries
+// the run id is decoded at all.
+//
+// A Close is the common case, and its row is absent — the duplicate this
+// exists to prevent is the rare one (a reconstruction, a second ending). The
+// absent answer is the one a line walk pays for in full on every Close, so it
+// is settled first by searching the raw bytes for the needle in bounded
+// chunks: memmem over the stream, off memmem's word-parallel search rather
+// than a decode attempt per row. Only a hit pays the exact line walk, which
+// confirms the needle is this run's id and not the same bytes inside another
+// field, and keeps the oversized-line refusal a line walk makes on a corrupt
+// file. An id with no needle has no raw spelling to search for, so it takes
+// the line walk directly.
 func indexNamesRun(runID string) (bool, error) {
 	if runID == "" {
 		return false, nil
@@ -343,6 +366,23 @@ func indexNamesRun(runID string) (bool, error) {
 	}
 	defer f.Close()
 	needle := runIDNeedle(runID)
+	if needle != nil {
+		hit, at, err := indexHasNeedle(f, needle)
+		if err != nil || !hit {
+			return hit, err
+		}
+		// Confirm from the start of the line holding the hit, not from 0:
+		// the hit may sit at the end of a long index, and re-walking the
+		// prefix would pay the full scan twice for the rare duplicate.
+		// Seek to the line start and let indexLines read from there.
+		start, err := lineStartBefore(f, at)
+		if err != nil {
+			return false, err
+		}
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			return false, err
+		}
+	}
 	found := false
 	err = indexLines(f, func(line []byte) bool {
 		if !namesRun(line, needle, runID) {
@@ -352,6 +392,65 @@ func indexNamesRun(runID string) (bool, error) {
 		return false
 	})
 	return found, err
+}
+
+// indexHasNeedle streams f in indexBufBytes chunks and reports whether any
+// chunk holds needle, overlapping each read by len(needle)-1 bytes so a
+// needle straddling a chunk boundary is still found. The overlap is the
+// whole carry: nothing the size of the file is held, and a needle longer
+// than the buffer is still a contiguous substring of one chunk because the
+// buffer grows to hold it whole. at is the file offset of the first hit, for
+// the caller to confirm from its line start. The caller treats a miss as
+// settled — no row can name the run, so no row is decoded — and a hit as
+// only a candidate for the exact line walk to confirm.
+func indexHasNeedle(f *os.File, needle []byte) (bool, int64, error) {
+	buf := make([]byte, max(indexBufBytes, len(needle)))
+	overlap := 0
+	var base int64
+	for {
+		n, err := f.Read(buf[overlap:])
+		if n > 0 {
+			if i := bytes.Index(buf[:overlap+n], needle); i >= 0 {
+				return true, base + int64(i), nil
+			}
+			carry := min(len(needle)-1, overlap+n)
+			base += int64(overlap + n - carry)
+			copy(buf, buf[overlap+n-carry:overlap+n])
+			overlap = carry
+		}
+		if errors.Is(err, io.EOF) {
+			return false, 0, nil
+		}
+		if err != nil {
+			return false, 0, err
+		}
+	}
+}
+
+// lineStartBefore returns the offset of the start of the line holding
+// offset at: one backward chunk at a time until the preceding newline (or
+// the file start) is found. A needle cannot span a newline in a marshalled
+// row, so the hit's line is the candidate row; a corrupt file with no
+// newline before the hit walks back to 0 and indexLines refuses it from
+// there, exactly as a walk from 0 would.
+func lineStartBefore(f *os.File, offset int64) (int64, error) {
+	if offset == 0 {
+		return 0, nil
+	}
+	const back = indexBufBytes
+	buf := make([]byte, back)
+	for end := offset; end > 0; {
+		start := max(end-back, 0)
+		n, err := f.ReadAt(buf[:end-start], start)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return 0, err
+		}
+		if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
+			return start + int64(i) + 1, nil
+		}
+		end = start
+	}
+	return 0, nil
 }
 
 // runIDNeedle is how a marshalled row spells the run id, used to skip rows
@@ -845,6 +944,18 @@ func recoverIndexTail(anchorID string) error {
 	if err != nil {
 		return err
 	}
+	// Every journal past the anchor that the index does not hold is
+	// reconstructed and appended in one batch: indexLookup has just read the
+	// whole index to say which those are, so the append needs no fresh
+	// duplicate check per row (appendIndexLocked would rescan the file once
+	// per recovered run, an O(runs^2) recovery scan) and no sync per row.
+	// Ids are known absent under the index lock, and this caller holds it,
+	// so no peer can append one in between. Summaries that fail to build are
+	// skipped as before (!found: only the newest was to be reconstructed, so
+	// its failure still fails the recovery); the batch append keeps the
+	// oldest-first order the per-row appends wrote.
+	var lines [][]byte
+	var ids []string
 	for _, journal := range slices.Backward(missing) {
 		if _, ok := indexed[journal.id]; ok {
 			continue
@@ -856,9 +967,21 @@ func recoverIndexTail(anchorID string) error {
 			}
 			continue
 		}
-		if err := appendIndexLocked(s); err != nil {
+		line, err := json.Marshal(s)
+		if err != nil {
 			return fmt.Errorf("cannot append reconstructed run %s to the index: %w", journal.id, err)
 		}
+		lines = append(lines, append(line, '\n'))
+		ids = append(ids, journal.id)
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	if err := appendLinesLocked(lines...); err != nil {
+		// Name the first id of the batch: the caller reports the tail
+		// recovery as a unit, and no row of it landed (the append truncates
+		// back on failure), so the next listing retries the whole batch.
+		return fmt.Errorf("cannot append reconstructed run %s to the index: %w", ids[0], err)
 	}
 	return nil
 }
