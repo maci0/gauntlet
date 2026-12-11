@@ -1901,15 +1901,21 @@ func TestMaintainerScriptsBuildThroughTheMakefile(t *testing.T) {
 	}
 
 	// shots.sh cannot call `make build`: it needs `go test` to write the
-	// frames, not a linked binary. It does have to name the same tag set the
-	// Makefile's default does, or a picture is drawn from a build flavor no
-	// release ships and nothing downstream notices.
+	// frames, not a linked binary. It renders through `make test-pkg`
+	// (pinned by TestShotsPreflightTheFontsItNames), which inherits the
+	// Makefile's default TAGS, or a picture is drawn from a build flavor no
+	// release ships and nothing downstream notices. An ambient TAGS in the
+	// environment would override that default on the command line, so the
+	// script must not carry one and the delegation must stay tag-free.
 	tags := makefileDefault(makefileText(t), "TAGS")
 	if tags == "" {
 		t.Fatal("Makefile does not give TAGS a default")
 	}
-	if want := "-tags " + tags; !strings.Contains(shots, want) {
-		t.Errorf("scripts/shots.sh must build the frames with %q, the Makefile's default tag set", want)
+	if strings.Contains(shots, "-tags "+tags) {
+		t.Error("scripts/shots.sh must not spell -tags itself: make test-pkg owns the tag set, and a second spelling drifts from the Makefile default")
+	}
+	if strings.Contains(shots, "TAGS=") {
+		t.Error("scripts/shots.sh must not set TAGS: make test-pkg inherits the Makefile default, and an ambient assignment would move the shipped tag set")
 	}
 
 	// The build environment is the other half of that. shots.sh compiles the
@@ -2007,10 +2013,20 @@ func makefileDefault(makefile, name string) string {
 // not a missing assignment. Same line scan as makefileDefault, for the same
 // reason: compiling a pattern per exported pin (five per run of the shots
 // test) bought nothing the lines do not say.
+//
+// The level pins carry `override` as well (`override export GOAMD64 := v1`),
+// so a command-line assignment cannot move the shipped ISA beside the pin;
+// the reader accepts that prefix or none, and either must still end in an
+// export so the pin reaches recipes. Reading only the plain spelling left
+// GOAMD64 and GOARM64 unread, so shots.sh and the sbom nested build were
+// held to no level at all.
 func makefileExportedPin(makefile, name string) (string, bool) {
-	prefix := "export "
 	for line := range strings.SplitSeq(makefile, "\n") {
-		rest, ok := strings.CutPrefix(line, prefix)
+		rest := strings.TrimLeft(line, " \t")
+		rest = strings.TrimPrefix(rest, "override ")
+		rest = strings.TrimLeft(rest, " \t")
+		var ok bool
+		rest, ok = strings.CutPrefix(rest, "export ")
 		if !ok {
 			continue
 		}
