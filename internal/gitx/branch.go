@@ -450,6 +450,15 @@ func (r *Repo) CanPushBranch(ctx context.Context, remote, source, branch string)
 	return nil
 }
 
+// remoteConfig reads one remote.<name>.<key> config value, trimmed.
+func (r *Repo) remoteConfig(ctx context.Context, remote, key string) (string, error) {
+	out, err := r.run(ctx, gitQuick, "config", "--get", "remote."+remote+"."+key)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 // RemoteURL returns the remote's configured fetch URL, as written, before any
 // url.<base>.insteadOf rewriting: the rewrite redirects transport, while what
 // the user configured is what names the repository.
@@ -457,14 +466,14 @@ func (r *Repo) RemoteURL(ctx context.Context, remote string) (string, error) {
 	if !remoteNameUsable(remote) {
 		return "", errRemoteName(remote)
 	}
-	out, err := r.run(ctx, gitQuick, "config", "--get", "remote."+remote+".url")
+	u, err := r.remoteConfig(ctx, remote, "url")
 	if err != nil {
 		if exitsWith(err, 1) {
 			return "", fmt.Errorf("no Git remote %s", remote)
 		}
 		return "", fmt.Errorf("git remote %s: %w", remote, err)
 	}
-	return strings.TrimSpace(string(out)), nil
+	return u, nil
 }
 
 // RemotePushURL returns where `git push` sends this remote's branches: the
@@ -474,9 +483,9 @@ func (r *Repo) RemotePushURL(ctx context.Context, remote string) (string, error)
 	if !remoteNameUsable(remote) {
 		return "", errRemoteName(remote)
 	}
-	out, err := r.run(ctx, gitQuick, "config", "--get", "remote."+remote+".pushurl")
+	u, err := r.remoteConfig(ctx, remote, "pushurl")
 	if err == nil {
-		return strings.TrimSpace(string(out)), nil
+		return u, nil
 	}
 	// Exit 1 is "no such key": fall back to the fetch URL. Any other failure
 	// (timeout, not a repository) must not be papered over with a different URL.
@@ -789,7 +798,7 @@ func (r *Repo) MergePinned(ctx context.Context, branch, reviewBranch, message st
 	if err := r.advanceJobsTarget(ctx, branch, baseRef, base, tip); err != nil {
 		return MergeResult{Detail: err.Error()}
 	}
-	if err := r.AttachJobsTarget(ctx, branch); err != nil && mr.Detail == "" {
+	if err := r.attachJobsTarget(ctx, branch, tip, base); err != nil && mr.Detail == "" {
 		mr.Detail = err.Error()
 	}
 	return mr
@@ -818,6 +827,15 @@ func (r *Repo) AttachJobsTarget(ctx context.Context, branch string) error {
 	if err != nil {
 		return nil
 	}
+	return r.attachJobsTarget(ctx, branch, tip, "")
+}
+
+// attachJobsTarget is AttachJobsTarget with the parked tip already known.
+// knownBase, when non-empty, is the base the tip was built on: the branch
+// can still move to it by other means, so the fast-forward is checked
+// against that value in the compare-and-swap rather than a fresh Tip plus
+// a merge-base walk. A missing base falls back to that walk.
+func (r *Repo) attachJobsTarget(ctx context.Context, branch, tip, knownBase string) error {
 	cur, err := r.CurrentBranch(ctx)
 	if err != nil {
 		return err
@@ -825,12 +843,45 @@ func (r *Repo) AttachJobsTarget(ctx context.Context, branch string) error {
 	if cur == branch {
 		return nil
 	}
-	if err := r.fastForwardRef(ctx, "refs/heads/"+branch, tip); err != nil {
+	ref := "refs/heads/" + branch
+	if knownBase != "" {
+		if err := r.advanceRefFrom(ctx, ref, tip, knownBase); err != nil {
+			if errors.Is(err, errRefMoved) {
+				// The branch moved after the landing checkout was cut;
+				// fall back to the ancestor check rather than failing.
+				if ferr := r.fastForwardRef(ctx, ref, tip); ferr != nil {
+					return ferr
+				}
+			} else {
+				return err
+			}
+		}
+	} else if err := r.fastForwardRef(ctx, ref, tip); err != nil {
 		return err
 	}
 	out, err := r.run(context.WithoutCancel(ctx), gitNormal, "update-ref", "--no-deref", "-d", JobsTargetRef(branch), tip)
 	if err != nil {
 		return withDetail(fmt.Errorf("cannot clear %s: %w", JobsTargetRef(branch), err), out)
+	}
+	return nil
+}
+
+var errRefMoved = errors.New("ref moved")
+
+// advanceRefFrom moves ref to tip when ref still points at old, failing
+// with errRefMoved when it does not.
+func (r *Repo) advanceRefFrom(ctx context.Context, ref, tip, old string) error {
+	if old == tip {
+		return nil
+	}
+	if out, err := r.run(ctx, gitNormal, "update-ref", "--no-deref", ref, tip, old); err != nil {
+		// update-ref with an old value fails the same way for a moved ref
+		// and for any other error; distinguish by re-reading the ref.
+		cur, terr := r.Tip(ctx, ref)
+		if terr == nil && cur != old {
+			return errRefMoved
+		}
+		return withDetail(fmt.Errorf("cannot advance %s: %w", ref, err), out)
 	}
 	return nil
 }

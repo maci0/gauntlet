@@ -44,12 +44,12 @@ func TestEveryEnvVarReadIsDocumented(t *testing.T) {
 	if len(read) == 0 {
 		t.Fatal("no environment variable was found being read; the walk is broken, not the binary")
 	}
-	documented := make([]string, 0, len(helpEnvVars))
+	documented := make(map[string]bool, len(helpEnvVars))
 	for _, e := range helpEnvVars {
-		documented = append(documented, e.Name)
+		documented[e.Name] = true
 	}
 	for _, name := range read {
-		if slices.Contains(documented, name) || envInternalNames[name] != "" {
+		if documented[name] || envInternalNames[name] != "" {
 			continue
 		}
 		t.Errorf("the code reads %s but `gauntlet help` does not list it, so docs/CLI.md and .env.example cannot be expected to either. Add it to helpEnvVars, goldenEnvVars, docs/CLI.md and .env.example, or record why it is internal in envInternalNames.", name)
