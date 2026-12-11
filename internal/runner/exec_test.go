@@ -669,6 +669,57 @@ func TestSinkSerializedAcrossStdoutAndStderr(t *testing.T) {
 	}
 }
 
+// The two pumps run concurrently into one sink and one Tail, so the
+// threaded form has to prove it still yields the one-thread result:
+// every stdout line and every stderr line arrives whole and in its own
+// stream's order, and the report lines the tail parses at the join
+// (SUBJECT:, PATH:) survive the interleave under load. A pump that
+// dropped, reordered within its stream, or interleaved mid-line into
+// the tail passes TestSinkSerializedAcrossStdoutAndStderr's count yet
+// loses the subject to the fallback and the notes outright. The
+// trailing sleep holds the report lines inside the 64KiB tail's last
+// window while stderr floods: without it the subject is the last line
+// written and nothing can evict it, so the flood would prove nothing.
+func TestConcurrentStreamsKeepPerStreamOrderAndTail(t *testing.T) {
+	script := "for i in $(seq 1 300); do\n" +
+		"  echo \"out $i\"\n" +
+		"  echo \"err $i\" >&2\n" +
+		"done\n" +
+		"printf 'SUBJECT: fix: concurrent streams\\nPATH: real.go: kept under load\\nRESULT: changed=1\\n'\n" +
+		"for i in $(seq 301 600); do echo \"err $i\" >&2; done\n"
+	got, res := runFakeProc(t, script, func(o *procOpts) { o.Raw = true })
+	if res.Err != nil || res.ExitCode != 0 {
+		t.Fatalf("run failed: %+v", res)
+	}
+	outs, errs := 0, 0
+	for _, l := range got {
+		text := l.Text
+		if strings.HasPrefix(text, "out ") {
+			outs++
+			if want := fmt.Sprintf("out %d", outs); text != want {
+				t.Fatalf("stdout line %d = %q, want %q: lines dropped, split, or reordered within the stream", outs, text, want)
+			}
+			continue
+		}
+		if strings.HasPrefix(text, "err ") {
+			errs++
+			if want := fmt.Sprintf("err %d", errs); text != want {
+				t.Fatalf("stderr line %d = %q, want %q: lines dropped, split, or reordered within the stream", errs, text, want)
+			}
+		}
+	}
+	if outs != 300 || errs != 600 {
+		t.Fatalf("got %d stdout and %d stderr lines, want 300 and 600", outs, errs)
+	}
+	if want := "fix: concurrent streams"; res.Subject != want {
+		t.Fatalf("subject = %q, want %q: the interleaved tail lost the report line", res.Subject, want)
+	}
+	if len(res.FileNotes) != 1 || res.FileNotes[0].Path != "real.go" ||
+		res.FileNotes[0].Note != "kept under load" {
+		t.Fatalf("file notes = %+v, want real.go under load", res.FileNotes)
+	}
+}
+
 func TestRunProcPreCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
