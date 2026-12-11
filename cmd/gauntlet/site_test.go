@@ -148,7 +148,19 @@ func TestSiteAccentIsTheMarkInk(t *testing.T) {
 	}
 }
 
-// TestTheTerminalWordmarkIsTheMarkInk holds the dashboard's wordmark to the
+// TestSiteHueWrapsNegativeRed pins the red-max branch for g < b: math.Mod is
+// truncated, so #ff00ff read -60 without the fold, and a hue comparison
+// against the mark's ~187 would then pass or fail for the wrong reason.
+func TestSiteHueWrapsNegativeRed(t *testing.T) {
+	if got := siteHue("#ff00ff"); math.Abs(got-300) > 1e-9 {
+		t.Errorf("siteHue(#ff00ff) = %v, want 300", got)
+	}
+	if got := siteHue("#ff0080"); got < 0 || got >= 360 {
+		t.Errorf("siteHue(#ff0080) = %v, want in [0, 360)", got)
+	}
+}
+
+// TestTheTerminalWordmarkIsTheMarkInk holds the dashboard wordmark to the
 // same mark the page and the logo draw. cMark is the one token in the terminal
 // palette that names a brand color rather than a Catppuccin tone, and a hand
 // edit to it would leave the screens, the mark, and the site in three hues.
@@ -328,7 +340,14 @@ func siteHue(hexv string) float64 {
 	}
 	switch maxc {
 	case r:
-		return math.Mod(60*math.Mod((g-b)/d, 6), 360)
+		// math.Mod keeps the sign of its argument, so a red-max color
+		// with g < b (magenta family, e.g. #ff00ff) would read hue -60
+		// rather than 300. Fold the negative residue back into 0..360.
+		h := math.Mod(60*math.Mod((g-b)/d, 6), 360)
+		if h < 0 {
+			h += 360
+		}
+		return h
 	case g:
 		return 60 * ((b-r)/d + 2)
 	default:

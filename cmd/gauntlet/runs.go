@@ -198,7 +198,14 @@ func pageRuns(limit, offset int, st journal.Status) (entries []journal.Summary, 
 	}
 	n := limit
 	if offset > 0 {
-		n = min(offset+limit, total)
+		// Saturate instead of offset+limit: a caller bypassing flag
+		// validation (the offset guard lives in flags.go, out of scope
+		// here) with offset near MaxInt wraps the sum negative, and
+		// min(wrapped, total) then asks Recent for a negative count.
+		n = total
+		if limit < total-offset {
+			n = offset + limit
+		}
 	}
 	entries, err = journal.Recent(n)
 	if offset > 0 {
@@ -330,11 +337,13 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 			Truncated: st.Truncated,
 			Agents:    definitions,
 		},
-		Items:     records,
-		Total:     total,
-		Offset:    offset,
-		Limit:     limit,
-		Truncated: offset+len(entries) < total,
+		Items:  records,
+		Total:  total,
+		Offset: offset,
+		Limit:  limit,
+		// offset+len(entries) can wrap when offset is near MaxInt (see
+		// pageRuns), reading as a fresh page that is not truncated.
+		Truncated: len(entries) < total-offset,
 	}
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
