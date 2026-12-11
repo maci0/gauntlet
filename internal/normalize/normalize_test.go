@@ -1103,6 +1103,40 @@ func TestRedactHome(t *testing.T) {
 	}
 }
 
+// TestRedactHomeMemoFollowsChangedHome pins the homePrefix memo: its
+// key is the resolved home, so a changed $HOME must not answer stale,
+// and an unresolved or root home must not redact. TestRedactHome above
+// exercises one home only, so a memo that ignored the key would pass it.
+func TestRedactHomeMemoFollowsChangedHome(t *testing.T) {
+	homeA := filepath.Join(t.TempDir(), "alice")
+	homeB := filepath.Join(t.TempDir(), "bob")
+	t.Setenv("HOME", homeA)
+	if got := RedactHome(homeA + "/src"); got != "~/src" {
+		t.Fatalf("RedactHome under first home = %q, want %q", got, "~/src")
+	}
+	t.Setenv("HOME", homeB)
+	if got := RedactHome(homeA + "/src"); got != homeA+"/src" {
+		t.Errorf("RedactHome answered stale under changed HOME: %q, want unchanged %q", got, homeA+"/src")
+	}
+	if got := RedactHome(homeB + "/src"); got != "~/src" {
+		t.Errorf("RedactHome under changed HOME = %q, want %q", got, "~/src")
+	}
+	// An unresolved home stays uncached: clearing HOME stops redacting,
+	// and setting it again resumes (os.UserHomeDir reads HOME on unix).
+	t.Setenv("HOME", "")
+	if got := RedactHome(homeB + "/src"); got != homeB+"/src" {
+		t.Errorf("RedactHome with no HOME = %q, want unchanged %q", got, homeB+"/src")
+	}
+	t.Setenv("HOME", homeB)
+	if got := RedactHome(homeB + "/src"); got != "~/src" {
+		t.Errorf("RedactHome after HOME restored = %q, want %q", got, "~/src")
+	}
+	t.Setenv("HOME", "/")
+	if got := RedactHome("/src"); got != "/src" {
+		t.Errorf("RedactHome under root HOME = %q, want unchanged %q", got, "/src")
+	}
+}
+
 func TestRedactEmails(t *testing.T) {
 	for _, tt := range []struct{ in, want string }{
 		{"sign as plain@example.test", "sign as [redacted]"},

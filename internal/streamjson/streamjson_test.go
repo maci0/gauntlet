@@ -558,55 +558,96 @@ func TestSkipValueRejectsACloser(t *testing.T) {
 // build (make bench) and the Go version running it; other levels or
 // flags are a different build and a different verdict.
 func BenchmarkParse(b *testing.B) {
-	line := []byte(`{"type":"assistant","message":{"role":"assistant","content":[
+	// The two blocks are cost classes, timed as sub-benchmarks and never
+	// pooled into one ns/op: the thinking block is counted, not shipped
+	// as Event text, and the text block ships. They do different work
+	// per byte, so a pooled figure is the blend at this line's mix: a
+	// slower thinking fold (or text extract) moves it by a fraction of
+	// its own regression and reads as noise. Each class line is probed
+	// for the exact event it names before its timer.
+	thought := []byte(`{"type":"assistant","message":{"role":"assistant","content":[
+		{"type":"thinking","thinking":"Fixed the leak in pool.go by bounding the ring buffer."}],
+		"usage":{"input_tokens":900,"output_tokens":120,
+		"output_tokens_details":{"thinking_tokens":40}}}}`)
+	text := []byte(`{"type":"assistant","message":{"role":"assistant","content":[
 		{"type":"text","text":"Fixed the leak in pool.go by bounding the ring buffer."}],
 		"usage":{"input_tokens":900,"output_tokens":120,
 		"output_tokens_details":{"thinking_tokens":40}}}}`)
-	if ev, ok := Parse(line); !ok || ev.Text == "" || ev.Usage.Output != 120 {
-		b.Fatalf("seeded line parsed to %+v, %v: the timed loop would discard the work it names", ev, ok)
-	}
-	b.SetBytes(int64(len(line)))
-	b.ReportAllocs()
-	for b.Loop() {
-		ev, ok := Parse(line)
-		if !ok {
-			b.Fatal("valid JSON was rejected")
-		}
-		parseSink = ev
-		if parseSink.Text != "Fixed the leak in pool.go by bounding the ring buffer." || parseSink.Usage.Output != 120 {
-			b.Fatalf("Parse sink = %+v, want the seeded event", parseSink)
-		}
+	for _, tc := range []struct {
+		name string
+		line []byte
+		want Event
+	}{
+		{"thinking", thought, Event{Thinking: "Fixed the leak in pool.go by bounding the ring buffer.", Usage: Usage{Output: 120, Thinking: 40}}},
+		{"text", text, Event{Text: "Fixed the leak in pool.go by bounding the ring buffer.", Usage: Usage{Output: 120, Thinking: 40}}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			if ev, ok := Parse(tc.line); !ok || ev != tc.want {
+				b.Fatalf("seeded line parsed to %+v, %v: the timed loop would discard the work it names", ev, ok)
+			}
+			parseSink = tc.want
+			b.SetBytes(int64(len(tc.line)))
+			b.ReportAllocs()
+			for b.Loop() {
+				ev, ok := Parse(tc.line)
+				if !ok {
+					b.Fatal("valid JSON was rejected")
+				}
+				parseSink = ev
+				if parseSink != tc.want {
+					b.Fatalf("Parse sink = %+v, want the seeded event", parseSink)
+				}
+			}
+		})
 	}
 }
 
 // BenchmarkDecoderParseString times the entry point the shipped stream
 // pump uses (runner/exec.go feeds Decoder.ParseString), on the same seeded
-// line as BenchmarkParse. A fresh Decoder per iteration would time
+// lines as BenchmarkParse, which keeps its thinking/text classes timed
+// separately; pooling them here would re-blend what BenchmarkParse
+// separates. A fresh Decoder per iteration would time
 // construction instead of the steady per-line cost; one Decoder reused
 // across iterations is the shipped shape, and this seeded line is a whole
 // (non-fragment) record, so no held line accumulates between iterations
 // and every iteration does the same work. The sink and per-iteration
 // checks match BenchmarkParse's: a discarded result could be deleted.
 func BenchmarkDecoderParseString(b *testing.B) {
-	line := `{"type":"assistant","message":{"role":"assistant","content":[
+	thought := `{"type":"assistant","message":{"role":"assistant","content":[
+		{"type":"thinking","thinking":"Fixed the leak in pool.go by bounding the ring buffer."}],
+		"usage":{"input_tokens":900,"output_tokens":120,
+		"output_tokens_details":{"thinking_tokens":40}}}}`
+	text := `{"type":"assistant","message":{"role":"assistant","content":[
 		{"type":"text","text":"Fixed the leak in pool.go by bounding the ring buffer."}],
 		"usage":{"input_tokens":900,"output_tokens":120,
 		"output_tokens_details":{"thinking_tokens":40}}}}`
-	var dec Decoder
-	if ev, ok := dec.ParseString(line); !ok || ev.Text == "" || ev.Usage.Output != 120 {
-		b.Fatalf("seeded line parsed to %+v, %v: the timed loop would discard the work it names", ev, ok)
-	}
-	b.SetBytes(int64(len(line)))
-	b.ReportAllocs()
-	for b.Loop() {
-		ev, ok := dec.ParseString(line)
-		if !ok {
-			b.Fatal("valid JSON was rejected")
-		}
-		parseSink = ev
-		if parseSink.Text != "Fixed the leak in pool.go by bounding the ring buffer." || parseSink.Usage.Output != 120 {
-			b.Fatalf("DecoderParseString sink = %+v, want the seeded event", parseSink)
-		}
+	for _, tc := range []struct {
+		name string
+		line string
+		want Event
+	}{
+		{"thinking", thought, Event{Thinking: "Fixed the leak in pool.go by bounding the ring buffer.", Usage: Usage{Output: 120, Thinking: 40}}},
+		{"text", text, Event{Text: "Fixed the leak in pool.go by bounding the ring buffer.", Usage: Usage{Output: 120, Thinking: 40}}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var dec Decoder
+			if ev, ok := dec.ParseString(tc.line); !ok || ev != tc.want {
+				b.Fatalf("seeded line parsed to %+v, %v: the timed loop would discard the work it names", ev, ok)
+			}
+			parseSink = tc.want
+			b.SetBytes(int64(len(tc.line)))
+			b.ReportAllocs()
+			for b.Loop() {
+				ev, ok := dec.ParseString(tc.line)
+				if !ok {
+					b.Fatal("valid JSON was rejected")
+				}
+				parseSink = ev
+				if parseSink != tc.want {
+					b.Fatalf("DecoderParseString sink = %+v, want the seeded event", parseSink)
+				}
+			}
+		})
 	}
 }
 

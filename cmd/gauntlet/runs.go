@@ -707,13 +707,11 @@ func (cs runsColumns) header() string {
 		if i > 0 {
 			b.WriteString(runsGap)
 		}
-		if i == len(cs)-1 {
-			b.WriteString(strings.TrimRight(cs[i].headField(cs[i].w), " "))
-		} else {
-			b.WriteString(cs[i].headField(cs[i].w))
-		}
+		b.WriteString(cs[i].headField(cs[i].w))
 	}
-	return b.String()
+	// The last column's padding is the only trailing space; strip it as
+	// trimRunsGap did on the joined line.
+	return strings.TrimRight(b.String(), " ")
 }
 
 func (cs runsColumns) row(i int, pal report.Palette) string {
@@ -722,13 +720,12 @@ func (cs runsColumns) row(i int, pal report.Palette) string {
 		if j > 0 {
 			b.WriteString(runsGap)
 		}
-		if j == len(cs)-1 {
-			b.WriteString(strings.TrimRight(cs[j].field(i, cs[j].w, pal), " "))
-		} else {
-			b.WriteString(cs[j].field(i, cs[j].w, pal))
-		}
+		b.WriteString(cs[j].field(i, cs[j].w, pal))
 	}
-	return b.String()
+	// The last column's padding is the only trailing space a joined
+	// line can carry; strip it as trimRunsGap did, including when the
+	// last cell is empty and the line ends in the gap itself.
+	return strings.TrimRight(b.String(), " ")
 }
 
 // startCell renders a run's start for the listing: local wall clock with the
