@@ -323,6 +323,75 @@ func TestRollingShuffleMatchesSequential(t *testing.T) {
 	}
 }
 
+// TestRollingShuffleMatchesSequentialWithSplit is the split half of the
+// banded-vs-one-thread schedule contract: openNextLocked expands each
+// review into max(Split,1) consecutive lane items, so a seeded --jobs
+// schedule with splits must still deal, lane by lane, exactly the items
+// the sequential schedule would run expanded the same way. The plain
+// shuffle test above never sets Split, so the expansion loop (part
+// numbering, consecutive positions, parts=0 for unsplit reviews) had no
+// one-thread reference: a position drift there replays a different
+// banded schedule than the seed promises and nothing caught it. Queue
+// lengths past the lane count, past one loop, and across the cap are
+// covered so an off-by-one band start shows as a dealt-order mismatch.
+func TestRollingShuffleMatchesSequentialWithSplit(t *testing.T) {
+	reviews := []string{"aa-review", "ab-review", "ac-review"}
+	split := map[string]int{"ab-review": 3, "ac-review": 2}
+	for _, seed := range []uint64{1, 42} {
+		for _, maxReviews := range []int{0, 2} {
+			cfg := Config{Reviews: reviews, Jobs: 4, Seed: seed, MaxReviews: maxReviews, MaxLoops: 2, Split: split}
+			seq := &Runner{cfg: cfg}
+			roll := &Runner{cfg: cfg}
+			roll.roll = newRolling()
+			for loopNo := 1; loopNo <= 2; loopNo++ {
+				wantOrder := seq.order(loopNo)
+				if _, opened := roll.openNextLocked(0); !opened {
+					t.Fatalf("seed %d cap %d loop %d: rolling loop did not open", seed, maxReviews, loopNo)
+				}
+				// The one-thread expansion: consecutive positions, lane by
+				// position%Jobs, part 1..max(parts,1), parts 0 when unsplit.
+				// The split map is keyed by review name, so an unsplit
+				// review reads 0 exactly as the flag path leaves it.
+				var want []laneItem
+				i := 0
+				for _, name := range wantOrder {
+					parts := max(split[name], 0)
+					for part := range max(parts, 1) {
+						want = append(want, laneItem{review: name, loop: loopNo, lane: i % cfg.Jobs, idx: i / cfg.Jobs, part: part + 1, parts: parts})
+						i++
+					}
+				}
+				var got []laneItem
+				for _, q := range roll.roll.queue {
+					if q.loop == loopNo {
+						got = append(got, q)
+					}
+				}
+				if len(got) != len(want) {
+					t.Fatalf("seed %d cap %d loop %d: rolling dealt %d items %v, want %d %v", seed, maxReviews, loopNo, len(got), got, len(want), want)
+				}
+				for j := range want {
+					if got[j] != want[j] {
+						t.Fatalf("seed %d cap %d loop %d: item %d = %+v, want %+v (full got %v, want %v)", seed, maxReviews, loopNo, j, got[j], want[j], got, want)
+					}
+				}
+				// The banded path must actually band: with splits expanding
+				// past one lane, every lane in range carries an item, or
+				// this compares the one-thread expansion with itself.
+				if maxReviews == 0 && len(want) > 1 {
+					lanes := map[int]bool{}
+					for _, q := range got {
+						lanes[q.lane] = true
+					}
+					if len(lanes) < 2 {
+						t.Fatalf("seed %d loop %d: rolling items ran on %v lanes, want the banded path over more than one lane", seed, loopNo, lanes)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestACPProbesRunOncePerKey(t *testing.T) {
 	dir := t.TempDir()
 	counter := filepath.Join(dir, "calls")

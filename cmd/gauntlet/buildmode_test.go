@@ -89,6 +89,9 @@ func TestBuildMode(t *testing.T) {
 	// The level this binary actually recorded must be named: a mode that
 	// dropped it would read a native or wider build alike as the shipped
 	// level, which is the gap the table above pins for synthetic settings.
+	// The value matters, not only the prefix: a mode that swapped the
+	// shipped level for a canonical one (or dropped the value) would read
+	// a v3 binary alike as shipped while still containing "amd64=".
 	arch := ""
 	switch runtime.GOARCH {
 	case "amd64":
@@ -98,5 +101,30 @@ func TestBuildMode(t *testing.T) {
 	}
 	if arch != "" && !strings.Contains(got, "+"+arch) {
 		t.Fatalf("buildModeOf() = %q, want the recorded %s level named", got, arch)
+	}
+	// The recorded value rides along after the level key, and the mode
+	// names no level twice. Read the binary's own settings back rather
+	// than assuming the build machine's level: under `make test` the
+	// Makefile pins v1/v8.0, under a bare `go test` it is whatever the
+	// toolchain recorded. Either way the named value must equal the
+	// recorded one, or a figure taken beside the version silently
+	// compares across instruction-set levels.
+	wantLevel := ""
+	if bi, ok := debug.ReadBuildInfo(); ok && bi != nil {
+		for _, s := range bi.Settings {
+			if (runtime.GOARCH == "amd64" && s.Key == "GOAMD64") ||
+				(runtime.GOARCH == "arm64" && s.Key == "GOARM64") {
+				wantLevel = s.Value
+			}
+		}
+	}
+	if wantLevel != "" {
+		want := "+" + arch + wantLevel
+		if !strings.Contains(got, want) {
+			t.Fatalf("buildModeOf() = %q, want the recorded level %q named", got, want)
+		}
+		if n := strings.Count(got, arch); n != 1 {
+			t.Fatalf("buildModeOf() = %q names the %s level %d times, want once", got, arch, n)
+		}
 	}
 }
