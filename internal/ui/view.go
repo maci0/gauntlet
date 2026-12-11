@@ -1697,6 +1697,38 @@ func cellWidth(s string) int {
 	return w
 }
 
+// cellWidthUpTo is cellWidth for a caller that only needs to know whether
+// s fits w columns and, if it does, its width: it stops the byte scan once
+// the count passes w and answers w+1, the same over-budget answer a cut
+// test reads it for. A string that fits is counted whole, exactly as
+// cellWidth counts it, escapes included. The fallback past the budget
+// differs from cellWidth's in one way only: a non-ASCII string already
+// counted past w by its plain ASCII bytes is over budget whatever its
+// wide glyphs measure, so it answers w+1 without the grapheme walk. A
+// non-ASCII string still within budget at its first non-ASCII byte falls
+// back to lipgloss.Width unchanged.
+func cellWidthUpTo(s string, w int) int {
+	n := 0
+	for i := 0; i < len(s); {
+		switch c := s[i]; {
+		case c == 0x1b:
+			i = escapeEnd(s, i)
+		case c >= 0x20 && c <= 0x7e:
+			n++
+			i++
+			if n > w {
+				return w + 1
+			}
+		default:
+			if n > w {
+				return w + 1
+			}
+			return lipgloss.Width(s)
+		}
+	}
+	return n
+}
+
 // spread lays left and right on one row, w columns wide.
 func spread(left, right string, w int) string {
 	gap := w - cellWidth(left) - cellWidth(right)

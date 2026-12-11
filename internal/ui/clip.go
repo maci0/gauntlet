@@ -25,7 +25,7 @@ func clip(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
-	if cellWidth(s) <= w {
+	if cellWidthUpTo(s, w) <= w {
 		return s
 	}
 	return clipNarrow(s, w)
@@ -52,7 +52,7 @@ func clipEllipsis(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
-	if cellWidth(s) <= w {
+	if cellWidthUpTo(s, w) <= w {
 		return s
 	}
 	if w == 1 {
@@ -68,7 +68,7 @@ func clipWords(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
-	if cellWidth(s) <= w {
+	if cellWidthUpTo(s, w) <= w {
 		return s
 	}
 	if w == 1 {

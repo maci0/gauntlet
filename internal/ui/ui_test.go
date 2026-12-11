@@ -1444,6 +1444,30 @@ func TestEscapeEndAndClipKeepVisibleBytesAfterEscapes(t *testing.T) {
 	if got := cellWidth("\x1b[31mab\x1b[0m"); got != 2 {
 		t.Errorf("cellWidth(CSI) = %d, want 2", got)
 	}
+	// cellWidthUpTo counts a fitting string whole and answers one past the
+	// budget for one that does not, on styled and wide text alike: the cut
+	// tests read only that answer, so a string past the budget must never
+	// report a fitting width.
+	for _, c := range []struct {
+		s    string
+		w    int
+		want int
+	}{
+		{"abc", 3, 3},
+		{"abc", 5, 3},
+		{"abcdef", 3, 4},
+		{"\x1b[31mab\x1b[0m", 2, 2},
+		{"\x1b[31mabcdef\x1b[0m", 3, 4},
+		{"認証認証", 5, 8},
+		{"認証認証", 8, 8},
+		{"認証認証", 10, 8},
+		{"abcdef認証", 3, 4},
+		{"ab認証", 6, 6},
+	} {
+		if got, want := cellWidthUpTo(c.s, c.w), c.want; got != want {
+			t.Errorf("cellWidthUpTo(%q, %d) = %d, want %d", c.s, c.w, got, want)
+		}
+	}
 	// clip closes a styled run it cut, so the reset follows the visible bytes.
 	if got := clip("\x1bMabcdef", 3); got != "\x1bMabc\x1b[0m" {
 		t.Errorf("clip(ESC M abcdef, 3) = %q, want the escape plus three visible bytes plus reset", got)

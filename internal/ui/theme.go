@@ -686,10 +686,12 @@ func paddedLines(content string, innerW, innerH int) []string {
 	}
 	for i, ln := range lines {
 		ln = strings.TrimRight(ln, "\r")
-		// One measurement per line. A frame measures every row of every panel
-		// twice over when the width is asked for once here and again inside
-		// clip.
-		w := cellWidth(ln)
+		// One measurement per line, stopped at the budget: a line past
+		// innerW is cut below whatever it measures, so counting it whole
+		// paid the grapheme walk for a number nothing reads. A frame
+		// measures every row of every panel twice over when the width is
+		// asked for once here and again inside clip.
+		w := cellWidthUpTo(ln, innerW)
 		switch {
 		case innerW <= 0:
 			ln, w = "", 0
