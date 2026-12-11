@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/runner"
@@ -75,6 +76,10 @@ func TestCheckpointStampsFromTheRunClock(t *testing.T) {
 // the signal is withheld, and the checkpoint must not appear until the
 // signal lands.
 func TestCheckpointWaitsForTheJournalDrain(t *testing.T) {
+	synctest.Test(t, testCheckpointWaitsForTheJournalDrain)
+}
+
+func testCheckpointWaitsForTheJournalDrain(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 
 	const runID = "20261001T015123Z-9c9d"
@@ -103,24 +108,22 @@ func TestCheckpointWaitsForTheJournalDrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// With the drain withheld the checkpoint must not land.
-	deadline := time.Now().Add(300 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if _, serr := os.Stat(cpPath); serr == nil {
-			t.Fatal("checkpoint written before the journal drain signal")
-		}
-		time.Sleep(10 * time.Millisecond)
+	// With the drain withheld the checkpoint must not land. synctest.Wait
+	// returns once the writer is durably parked on the drain wait, so the
+	// withheld window is proven by the writer's own block, not by how long
+	// the wall clock ran: a scheduling delay past a fixed window read as
+	// "still withheld" even if the writer had never been scheduled, and
+	// the drain then passed on a writer that had not waited at all.
+	synctest.Wait()
+	if _, serr := os.Stat(cpPath); serr == nil {
+		t.Fatal("checkpoint written before the journal drain signal")
 	}
 	journalDrained <- struct{}{}
-	deadline = time.Now().Add(5 * time.Second)
-	for {
-		if _, serr := os.Stat(cpPath); serr == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("checkpoint never written after the journal drain signal")
-		}
-		time.Sleep(10 * time.Millisecond)
+	// The writer now runs to the save and parks on the next progress tick;
+	// Wait returns only once it is blocked there, which is after the save.
+	synctest.Wait()
+	if _, serr := os.Stat(cpPath); serr != nil {
+		t.Fatalf("checkpoint never written after the journal drain signal: %v", serr)
 	}
 	close(progress)
 	close(journalDone)

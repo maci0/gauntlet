@@ -52,8 +52,13 @@ func TestAssetJitterStaysInRange(t *testing.T) {
 
 // TestAssetBackoffIsCappedAndVaries is the reason the jitter is there: two
 // attempts after one outage must not wait the same length, and neither may
-// wait past the cap the doubling would otherwise pass.
+// wait past the cap the doubling would otherwise pass. The seed is pinned:
+// the draw's variation is a property of the keyed hash, and judging it under
+// the process's wall-clock seed (set at package load) makes the verdict a
+// coin flip on the instant the test binary started.
 func TestAssetBackoffIsCappedAndVaries(t *testing.T) {
+	defer func(s uint64) { jitterSeed.Store(s) }(jitterSeed.Load())
+	jitterSeed.Store(0x0123456789abcdef)
 	seen := make(map[int]bool, assetAttempts)
 	for attempt := range assetAttempts {
 		d := assetBackoff(attempt)

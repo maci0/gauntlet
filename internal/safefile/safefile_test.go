@@ -59,7 +59,11 @@ func TestRefusesAFIFO(t *testing.T) {
 	dir := t.TempDir()
 	fifo := filepath.Join(dir, "fifo")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Skipf("mkfifo: %v", err)
+		// A missing FIFO node is a machine that cannot run this refusal,
+		// and a skip reads as a pass in a green suite: say which gate is
+		// skipped so the absence is visible, as the LoadState FIFO test
+		// in internal/selfupdate does.
+		t.Fatalf("cannot create a FIFO here: %v (a skipped gate reads as a passed FIFO refusal)", err)
 	}
 	for _, tc := range []struct {
 		name string
@@ -96,7 +100,10 @@ func TestAcceptsAHardlink(t *testing.T) {
 	}
 	link := filepath.Join(dir, "hardlink")
 	if err := os.Link(target, link); err != nil {
-		t.Skipf("link: %v", err)
+		// As with mkfifo above: a hardlink the filesystem refuses is a
+		// capability this machine lacks, and skipping would pass the
+		// acceptance gate without ever opening through the link.
+		t.Fatalf("cannot create a hardlink here: %v (a skipped gate reads as a passed hardlink acceptance)", err)
 	}
 	f, fi, err := OpenRead(link)
 	if err != nil {

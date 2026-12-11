@@ -158,6 +158,19 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 		if len(b) < 30 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" || string(b[12:16]) != "VP8L" || b[20] != 0x2f {
 			t.Fatalf("site/public/%s is not a lossless WebP", name)
 		}
+		// The header alone passes a truncated or padded twin: a file cut
+		// mid-chunk still opens with a complete VP8L header and still
+		// beats its PNG on bytes, so the size checks below would pass a
+		// screenshot no browser can decode, and trailing garbage sized
+		// under the PNG would pass too. The RIFF size (file size minus
+		// the 8-byte RIFF header) and the VP8L chunk size (plus its pad
+		// byte when odd) must both consume the file exactly.
+		if riff := int64(binary.LittleEndian.Uint32(b[4:8])) + 8; riff != int64(len(b)) {
+			t.Fatalf("site/public/%s declares %d RIFF bytes, want its %d-byte file size: the file is truncated or padded", name, riff, len(b))
+		}
+		if chunkEnd := int64(20) + int64(binary.LittleEndian.Uint32(b[16:20])); chunkEnd != int64(len(b)) && chunkEnd+1 != int64(len(b)) {
+			t.Fatalf("site/public/%s declares a VP8L chunk ending at byte %d, want its %d-byte file size: the file is truncated or padded", name, chunkEnd, len(b))
+		}
 		// VP8L packs width-1 and height-1 in 14 bits each at bytes 21-24.
 		// The comment above promises each twin sits at its PNG's canvas
 		// size; without this read a twin regenerated at half size passes
@@ -195,5 +208,13 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 	wantSource := `<source type="image/webp" srcset="dashboard-928.webp 928w, dashboard-1856.webp 1856w, dashboard.webp 2574w" sizes="(max-width: 960px) calc(100vw - 32px), 928px">`
 	if !strings.Contains(pic, wantSource) {
 		t.Errorf("the WebP source does not declare %s: %s", wantSource, pic[:min(len(pic), 200)])
+	}
+	// A cancelled source is not a skipped case: an earlier <source> that
+	// a browser accepts (a duplicate WebP arm, or a stray PNG arm) wins
+	// over the checked one, so the pinned source can be present yet
+	// never serve the smaller file the whole gate exists for. Nothing
+	// may precede it in the picture.
+	if i := strings.Index(pic, "<source"); i >= 0 && !strings.HasPrefix(pic[i:], wantSource) {
+		t.Errorf("the WebP source is not the picture's first source, so an earlier source wins and browsers never download the WebP: %s", pic[:min(len(pic), 200)])
 	}
 }
