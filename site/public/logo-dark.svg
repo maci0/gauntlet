@@ -1,6 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 128" role="img" aria-label="gauntlet">
   <title>gauntlet</title>
-  <desc>Running the gauntlet: two facing rows of faceted steel blades, the code's path arrowing through.</desc>
   <defs>
     <linearGradient id="beam" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="#0e96a8" stop-opacity="0.25"/>

@@ -37,7 +37,10 @@ var (
 // lossless WebP twin of each candidate (a picture source ahead of the
 // PNG img) is pixel-identical (RGBA-equal) and smaller at every width,
 // so a browser that decodes WebP downloads the smaller file and one
-// that does not keeps the PNG. This holds the three together: each
+// that does not keeps the PNG; ahead of the WebP an AVIF twin of each
+// candidate is smaller still (21,117 vs 27,350 bytes at 928w) at about
+// 50 dB PSNR against its PNG, so an AVIF-capable browser downloads
+// fewer bytes again. This holds the three together: each
 // variant exists in both formats and is a complete PNG, its IHDR is
 // the source scaled to its name, its bytes are smaller than the
 // source's (and the WebP's than the PNG's), and the img tag declares
@@ -335,13 +338,83 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 	if !strings.Contains(pic, wantSource) {
 		t.Errorf("the WebP source does not declare %s: %s", wantSource, pic[:min(len(pic), 200)])
 	}
+	// The AVIF source sits ahead of the WebP one: smaller than the
+	// lossless WebP at every width (21,117 vs 27,350 bytes at 928w,
+	// 51,486 vs 67,694 at 1856w, 60,303 vs 62,260 at 2574w) at a measured
+	// PSNR of about 50 dB against its PNG, so an AVIF-capable browser
+	// downloads the AVIF and the rest keep the lossless WebP. Each AVIF
+	// is a complete avif-brand file smaller than its WebP twin at the
+	// same canvas, proved against the PNG by the same decode path the
+	// WebP twins use.
+	wantAvif := `<source type="image/avif" srcset="dashboard-928.avif 928w, dashboard-1856.avif 1856w, dashboard.avif 2574w" sizes="(max-width: 960px) calc(100vw - 32px), 928px">`
+	if !strings.Contains(pic, wantAvif) {
+		t.Errorf("the AVIF source does not declare %s: %s", wantAvif, pic[:min(len(pic), 200)])
+	}
+	for _, name := range []string{"dashboard-928.avif", "dashboard-1856.avif", "dashboard.avif"} {
+		b, err := os.ReadFile(filepath.Join(siteRoot(t), name))
+		if err != nil {
+			t.Fatalf("reading site/public/%s: %v", name, err)
+		}
+		if len(b) < 12 || string(b[4:8]) != "ftyp" || string(b[8:12]) != "avif" {
+			t.Fatalf("site/public/%s is not an AVIF file", name)
+		}
+		webpName := strings.TrimSuffix(name, ".avif") + ".webp"
+		wb, err := os.ReadFile(filepath.Join(siteRoot(t), webpName))
+		if err != nil {
+			t.Fatalf("reading site/public/%s: %v", webpName, err)
+		}
+		if int64(len(b)) >= int64(len(wb)) {
+			t.Errorf("%s is %d bytes, no smaller than the %d-byte %s it replaces for AVIF-capable browsers", name, len(b), len(wb), webpName)
+		}
+		// The AVIF is lossy where the WebP twin is lossless, so bytes
+		// alone would pass a blurry re-encode: ffmpeg decodes it and
+		// the RGBA mean absolute difference against its PNG stays under
+		// the same sample ceiling the resized variants are held to,
+		// rather than the exact equality a lossless twin owes.
+		if ffmpegErr == nil {
+			cmd := exec.Command(ffmpeg, "-v", "error", "-i", filepath.Join(siteRoot(t), name), "-f", "rawvideo", "-pix_fmt", "rgba", "-")
+			var out, errb bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &errb
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("decoding %s with ffmpeg: %v: %s", name, err, strings.TrimSpace(errb.String()))
+			}
+			avifPx := out.Bytes()
+			pngName := strings.TrimSuffix(name, ".avif") + ".png"
+			cmd = exec.Command(ffmpeg, "-v", "error", "-i", filepath.Join(siteRoot(t), pngName), "-f", "rawvideo", "-pix_fmt", "rgba", "-")
+			out.Reset()
+			cmd.Stdout, cmd.Stderr = &out, &errb
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("decoding %s with ffmpeg: %v: %s", pngName, err, strings.TrimSpace(errb.String()))
+			}
+			pngPx := out.Bytes()
+			if len(avifPx) == 0 || len(avifPx) != len(pngPx) {
+				t.Fatalf("%s decodes to %d RGBA bytes, its PNG %s to %d: the canvases differ", name, len(avifPx), pngName, len(pngPx))
+			}
+			var sum float64
+			for i := 0; i+3 < len(avifPx) && i+3 < len(pngPx); i += 4 * 97 {
+				for c := 0; c < 4; c++ {
+					d := float64(avifPx[i+c]) - float64(pngPx[i+c])
+					if d < 0 {
+						d = -d
+					}
+					sum += d
+				}
+			}
+			if mean := sum / float64(len(avifPx)/4/97*4); mean > 4 {
+				t.Errorf("%s differs from %s by %.1f per sampled channel on average, want at most 4: it is not the dashboard at a readable quality", name, pngName, mean)
+			}
+		}
+	}
 	// A cancelled source is not a skipped case: an earlier <source> that
 	// a browser accepts (a duplicate WebP arm, or a stray PNG arm) wins
 	// over the checked one, so the pinned source can be present yet
 	// never serve the smaller file the whole gate exists for. Nothing
-	// may precede it in the picture.
-	if i := strings.Index(pic, "<source"); i >= 0 && !strings.HasPrefix(pic[i:], wantSource) {
-		t.Errorf("the WebP source is not the picture's first source, so an earlier source wins and browsers never download the WebP: %s", pic[:min(len(pic), 200)])
+	// may precede the AVIF source, the first one, in the picture.
+	if i := strings.Index(pic, "<source"); i >= 0 && !strings.HasPrefix(pic[i:], wantAvif) {
+		t.Errorf("the AVIF source is not the picture's first source, so an earlier source wins and browsers never download the AVIF: %s", pic[:min(len(pic), 200)])
+	}
+	if i := strings.Index(pic, wantAvif); i < 0 || strings.Index(pic[i:], wantSource) < 0 || strings.Index(pic, wantAvif) > strings.Index(pic, wantSource) {
+		t.Error("the WebP source does not follow the AVIF source, so AVIF-capable browsers never reach the smaller file")
 	}
 }
 
@@ -470,7 +543,7 @@ func sitePolygonPoints(points string, step int, h int) string {
 
 // The first paint the site asks a browser for is the document, the
 // scheme's wordmark and the favicon mark, all same-origin: at the last
-// measurement 2,615 + 691 + 584 = 3,890 gzipped bytes, inside one initial
+// measurement 2,637 + 627 + 514 = 3,778 gzipped bytes, inside one initial
 // congestion window, with the dashboard screenshot lazy and low priority
 // behind it. Nothing else on the page may join that set unmeasured, so
 // this budgets the three together with headroom for the copy and the

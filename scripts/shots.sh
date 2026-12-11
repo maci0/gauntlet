@@ -276,6 +276,23 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 					-c:v libwebp -lossless 1 "$root/site/public/$name-$variant.webp"
 				echo "site/public/$name-$variant.webp"
 			done
+			# AVIF ahead of the lossless WebP twins at the same three
+			# widths: smaller than the WebP at every width (21,117 vs
+			# 27,350 bytes at 928w) at about 50 dB PSNR against the PNG,
+			# so a browser that decodes AVIF downloads that file and the
+			# rest keep the pixel-identical WebP. yuv444p keeps the
+			# screenshot's text at full chroma; the source is opaque
+			# (every alpha is 255), so no alpha plane is encoded.
+			# TestSiteScreenshotIsSizedForItsColumn holds the sizes and
+			# the decode difference.
+			ffmpeg -y -v error -i "$root/site/public/$name.png" -pix_fmt yuv444p \
+				-c:v libaom-av1 -crf 25 -b:v 0 -cpu-used 8 "$root/site/public/$name.avif"
+			echo "site/public/$name.avif"
+			for variant in 928 1856; do
+				ffmpeg -y -v error -i "$root/site/public/$name-$variant.png" -pix_fmt yuv444p \
+					-c:v libaom-av1 -crf 25 -b:v 0 -cpu-used 8 "$root/site/public/$name-$variant.avif"
+				echo "site/public/$name-$variant.avif"
+			done
 		fi
 	fi
 	echo "assets/$name.png"

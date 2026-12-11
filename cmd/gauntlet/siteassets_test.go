@@ -41,9 +41,12 @@ func TestSiteServesCopiesOfTheShippedAssets(t *testing.T) {
 		name := ent.Name()
 		// The page and its header file are written here rather than copied.
 		// The resized screenshot variants are derived from dashboard.png by
-		// scripts/shots.sh (see TestSiteScreenshotIsSizedForItsColumn) in both
-		// formats, so they have no assets/ copy to compare against.
-		if ent.IsDir() || name == "_headers" || name == "index.html" || strings.HasPrefix(name, "dashboard-") {
+		// scripts/shots.sh (see TestSiteScreenshotIsSizedForItsColumn) in every
+		// format, so they have no assets/ copy to compare against. The
+		// full-width AVIF is site-only too: the README offers WebP ahead of
+		// PNG there, and the AVIF smaller at every width is derived at the
+		// same regeneration rather than shipped under assets/.
+		if ent.IsDir() || name == "_headers" || name == "index.html" || name == "dashboard.avif" || strings.HasPrefix(name, "dashboard-") {
 			continue
 		}
 		deployed, err := os.ReadFile(filepath.Join(dir, name))

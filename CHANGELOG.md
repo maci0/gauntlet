@@ -34,6 +34,16 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   and the icon likewise, with no change to the rendered marks, and the
   site's first paint — document, wordmark and favicon mark, 3,890
   gzipped bytes — is budgeted in `TestSiteCriticalPathStaysInOneCongestionWindow`.
+- The logos and mark no longer carry a `<desc>` no `<img>` consumer can
+  reach, since the `alt` on the page's `<img>` is the name a reader hears:
+  each logo drops by 112 bytes (64 gzipped) and the mark by 128 (70),
+  putting the first paint at 3,778 gzipped bytes, with no change to the
+  rendered marks.
+- The site's dashboard screenshot is offered as AVIF ahead of the lossless
+  WebP twins, smaller at every width (21,117 vs 27,350 bytes at 928w,
+  51,486 vs 67,694 at 1856w, 60,303 vs 62,260 at 2574w) at about 50 dB
+  PSNR against its PNG, so a browser that decodes AVIF downloads fewer
+  bytes below the fold and the rest keep the pixel-identical WebP.
 
 ### Fixed
 
