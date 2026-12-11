@@ -184,7 +184,7 @@ var userinfoRe = regexp.MustCompile(`(?i)((?:https?|ssh|git|ftps?)://)[^/?#\s"]*
 // does not land in an error string. Idempotent; strings with no "://" are
 // returned unchanged.
 func RedactUserinfo(s string) string {
-	if !strings.Contains(s, "://") {
+	if !strings.Contains(s, "://") || !strings.Contains(s, "@") {
 		return s
 	}
 	return userinfoRe.ReplaceAllString(s, "$1")
@@ -382,39 +382,82 @@ func secretHintsOf(s string) secretHints {
 		// trigram early otherwise pays the lowered loads and the
 		// three-byte compare at every later candidate byte for bits
 		// already decided.
-		assignOpen := !h.assign && !pendAssign
-		authOpen := !h.flagAuth && !pendAuth
-		flagOpen := !h.flagAuth && !pendFlag
 		if i+3 > n || !secretTrigRound[s[i]|32] ||
-			(!assignOpen && !authOpen && !flagOpen && h.url && h.prefix) {
+			((h.assign || pendAssign) && (h.flagAuth || pendAuth) && (h.flagAuth || pendFlag) && h.url && h.prefix) {
 			continue
 		}
 		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32
-		switch [3]byte{a, b, c} {
-		case [3]byte{':', '/', '/'}:
-			h.url = true
-		case [3]byte{'k', 'e', 'y'}, [3]byte{'s', 'e', 'c'}, [3]byte{'t', 'o', 'k'},
-			[3]byte{'p', 'a', 's'}, [3]byte{'c', 'r', 'e'}, [3]byte{'a', 'p', 'i'}:
-			pendAssign = true
-			// The flag pattern anchors its name at the dashes, so a
-			// trigram starting a name (or following the "_" in
-			// "--access_token") with a dash or underscore before it
-			// can be that name; a trigram buried mid-word cannot.
-			if i > 0 && (s[i-1] == '-' || s[i-1] == '_') {
-				pendFlag = true
+		switch a {
+		case ':':
+			if b == '/' && c == '/' {
+				h.url = true
 			}
-		case [3]byte{'a', 'u', 't'}, [3]byte{'b', 'e', 'a'}, [3]byte{'b', 'o', 't'}:
-			if i > 0 && s[i-1] == '-' {
-				pendFlag = true
+		case 'k':
+			if b == 'e' && c == 'y' {
+				pendAssign = true
+				if i > 0 && (s[i-1] == '-' || s[i-1] == '_') {
+					pendFlag = true
+				}
 			}
-			if a == 'a' && b == 'u' {
+		case 's':
+			if b == 'e' && c == 'c' {
+				pendAssign = true
+				if i > 0 && (s[i-1] == '-' || s[i-1] == '_') {
+					pendFlag = true
+				}
+			} else if b == 'k' && c == '-' {
+				h.prefix = true
+			}
+		case 't':
+			if b == 'o' && c == 'k' {
+				pendAssign = true
+				if i > 0 && (s[i-1] == '-' || s[i-1] == '_') {
+					pendFlag = true
+				}
+			}
+		case 'p':
+			if b == 'a' && c == 's' {
+				pendAssign = true
+				if i > 0 && (s[i-1] == '-' || s[i-1] == '_') {
+					pendFlag = true
+				}
+			}
+		case 'c':
+			if b == 'r' && c == 'e' {
+				pendAssign = true
+				if i > 0 && (s[i-1] == '-' || s[i-1] == '_') {
+					pendFlag = true
+				}
+			}
+		case 'a':
+			if b == 'u' && c == 't' {
+				if i > 0 && s[i-1] == '-' {
+					pendFlag = true
+				}
 				pendAuth = true
+			} else if b == 'p' && c == 'i' {
+				pendAssign = true
+				if i > 0 && (s[i-1] == '-' || s[i-1] == '_') {
+					pendFlag = true
+				}
+			} else if b == 'k' && c == 'i' {
+				h.prefix = true
 			}
-		case [3]byte{'s', 'k', '-'}, [3]byte{'g', 'h', 'p'}, [3]byte{'g', 'h', 'o'},
-			[3]byte{'g', 'h', 'u'}, [3]byte{'g', 'h', 's'}, [3]byte{'g', 'h', 'r'},
-			[3]byte{'g', 'i', 't'}, [3]byte{'g', 'l', 'p'}, [3]byte{'x', 'o', 'x'},
-			[3]byte{'a', 'k', 'i'}:
-			h.prefix = true
+		case 'b':
+			if (b == 'e' && c == 'a') || (b == 'o' && c == 't') {
+				if i > 0 && s[i-1] == '-' {
+					pendFlag = true
+				}
+			}
+		case 'g':
+			if (b == 'h' && (c == 'p' || c == 'o' || c == 'u' || c == 's' || c == 'r')) ||
+				(b == 'i' && c == 't') || (b == 'l' && c == 'p') {
+				h.prefix = true
+			}
+		case 'x':
+			if b == 'o' && c == 'x' {
+				h.prefix = true
+			}
 		}
 		if h.url && h.assign && h.flagAuth && h.prefix {
 			return h

@@ -494,7 +494,20 @@ var schemaSkip = map[string]bool{
 	"check": true,
 }
 
+// buildSchema is rebuilt on every call by the concurrent-builds test and
+// once per schema invocation in production; memoizing the result cuts the
+// per-call reflection walk (30µs, 184 allocs) to a single build. Callers
+// must not mutate the returned slices: cmdSchema filters Commands into a
+// fresh slice before trimming, and tests only marshal.
+var schemaOnce sync.Once
+var schemaCached schemaDoc
+
 func buildSchema() schemaDoc {
+	schemaOnce.Do(func() { schemaCached = buildSchemaUncached() })
+	return schemaCached
+}
+
+func buildSchemaUncached() schemaDoc {
 	return schemaDoc{
 		Clispec:     clispecVersion,
 		Name:        "gauntlet",
@@ -922,7 +935,7 @@ func cmdSchema(out io.Writer, filter []string) int {
 	doc := buildSchema()
 	if len(filter) == 1 {
 		name := canonicalCommand(filter[0])
-		kept := doc.Commands[:0]
+		kept := make([]schemaCommand, 0, len(doc.Commands))
 		for _, c := range doc.Commands {
 			if c.Name == name || strings.HasPrefix(c.Name, name+" ") {
 				kept = append(kept, c)
