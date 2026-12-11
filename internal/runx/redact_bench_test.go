@@ -123,33 +123,57 @@ func probeBenchmark(b *testing.B, miss, hit []string) {
 		}
 	}
 	// Isolated hint probes: one line per trigram in secretHintsOf, the
-	// token chosen so that trigram is the line's only hint. The check is
-	// on the hint bit itself, not the rewritten form: most tokens here
-	// match no regex (they exist only to prove the bit sets), so pinning
-	// the form would pass even with the trigram dead. A trigram that
-	// stops setting its bit fails here while the timed loop — which
-	// reaches its passes through other trigrams on its seeded lines —
-	// would otherwise report the drop as a speed-up.
+	// token chosen so that trigram is the line's only hint. Each gated
+	// trigram carries the separator its pass needs (":=" for assign,
+	// "-name value" for the flag pass, "aut...:" for the header
+	// pass), because a bare trigram in prose arms nothing — see the
+	// near-miss probes below. The check is on the hint bit itself,
+	// not the rewritten form: most tokens here match no regex (they
+	// exist only to prove the bit sets), so pinning the form would
+	// pass even with the trigram dead. A trigram that stops setting
+	// its bit fails here while the timed loop — which reaches its
+	// passes through other trigrams on its seeded lines — would
+	// otherwise report the drop as a speed-up.
 	hints := []struct {
 		name string
 		in   string
 		want secretHints
 	}{
 		{"url", "a://b", secretHints{url: true}},
-		{"key", "xkeyx", secretHints{assign: true, flagAuth: true}},
-		{"sec", "xsecx", secretHints{assign: true, flagAuth: true}},
-		{"tok", "xtokx", secretHints{assign: true, flagAuth: true}},
-		{"pas", "xpasx", secretHints{assign: true, flagAuth: true}},
-		{"cre", "xcrex", secretHints{assign: true, flagAuth: true}},
-		{"api", "xapix", secretHints{assign: true, flagAuth: true}},
-		{"aut", "xautx", secretHints{flagAuth: true}},
-		{"bea", "xbeax", secretHints{flagAuth: true}},
-		{"bot", "xbotx", secretHints{flagAuth: true}},
+		{"key", "xkeyx:v", secretHints{assign: true}},
+		{"sec", "xsecx:v", secretHints{assign: true}},
+		{"tok", "xtokx=v", secretHints{assign: true}},
+		{"pas", "xpasx:v", secretHints{assign: true}},
+		{"cre", "xcrex:v", secretHints{assign: true}},
+		{"api", "xapix=v", secretHints{assign: true}},
+		{"aut", "xautx:v", secretHints{flagAuth: true}},
+		{"bea", "--bea v", secretHints{flagAuth: true}},
+		{"bot", "--bot v", secretHints{flagAuth: true}},
 		{"sk-", "xsk-x", secretHints{prefix: true}},
 		{"xox", "xxoxx", secretHints{prefix: true}},
 		{"aki", "xakix", secretHints{prefix: true}},
 		{"git", "xgitx", secretHints{prefix: true}},
 		{"glp", "xglpx", secretHints{prefix: true}},
+	}
+	// Near-miss probes: a hint word with no separator its pattern
+	// needs arms nothing, so ordinary prose ("the token budget is
+	// exhausted") stays on the prefilter-alone path instead of
+	// paying regex scans that cannot match. Each line carries
+	// exactly one gated trigram and no separator for it.
+	for _, in := range []string{
+		"xkeyx", "xsecx", "xtokx", "xpasx", "xcrex", "xapix",
+		"xautx", "xbeax", "xbotx",
+		"the token budget is exhausted for this quarter",
+		"secret santa is coming to town this weekend ok",
+		"authorization failed while reading the remote file",
+		"bearer instruments are not accepted here at all",
+	} {
+		if got := secretHintsOf(in); got != (secretHints{}) {
+			b.Fatalf("near-miss probe %q: secretHintsOf = %+v, want no hints (a separator-less hint word must not arm a gated pass)", in, got)
+		}
+		if !mayCarrySecret(in) == false {
+			b.Fatalf("near-miss probe %q trips mayCarrySecret", in)
+		}
 	}
 	for _, h := range hints {
 		if got := secretHintsOf(h.in); got != h.want {
@@ -168,11 +192,12 @@ func probeBenchmark(b *testing.B, miss, hit []string) {
 	// never reaches the switch at all, including trigrams the seeded
 	// lines reach only through a second occurrence. 's' and 'x' start
 	// sec/sk- and xox, already pinned above; pin the remaining starts
-	// with isolated lines that carry no other hint.
+	// with isolated lines that carry no other hint. Gated trigrams
+	// carry their separator here, as in the isolated probes above.
 	for name, in := range map[string]string{
-		"table-g": "xgitx", "table-k": "xkeyx", "table-p": "xpasx",
-		"table-t": "xtokx", "table-c": "xcrex", "table-b": "xbotx",
-		"table-a": "xautx", "table-colon": "a://b",
+		"table-g": "xgitx", "table-k": "xkeyx:v", "table-p": "xpasx:v",
+		"table-t": "xtokx=v", "table-c": "xcrex:v", "table-b": "--bot v",
+		"table-a": "xautx:v", "table-colon": "a://b",
 	} {
 		if secretHintsOf(in) == (secretHints{}) {
 			b.Fatalf("isolated %s probe %q sets no hint: its first byte left the trigram table, so the switch never sees it", name, in)

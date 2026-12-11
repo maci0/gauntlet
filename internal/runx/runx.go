@@ -260,11 +260,13 @@ const Redacted = "[redacted]"
 // word core (key, sec, tok, pas, cre, aut, api, aki, bea for --bearer, bot
 // for --bot-token), a fixed token-prefix head (sk-, ghp_/gho_/ghu_/ghs_/ghr_
 // for gh[pousr]_, github_pat_ and glpat- via git/glp, xox), or "://" for
-// userinfo. A line with none cannot match any pattern, so the five regexes
-// (measured ~9us and 15 allocs per line on the per-line output sink) are
-// skipped for most agent output. Overmatching only costs the regex pass;
-// the switch mirrors normalize.maybeError. BenchmarkRedactPerLine times
-// this sink; its miss/hit split is the cost-class figure, not this comment.
+// userinfo — and, for the assign/flag/header patterns, the separator
+// after the name that pattern requires (see secretHintsOf). A line with
+// none cannot match any pattern, so the five regexes (measured ~9us and
+// 15 allocs per line on the per-line output sink) are skipped for most
+// agent output. Overmatching only costs the regex pass; the switch
+// mirrors normalize.maybeError. BenchmarkRedactPerLine times this sink;
+// its miss/hit split is the cost-class figure, not this comment.
 //
 // The trigram scan is byte-wise, but the patterns are (?i): Go folds K
 // (U+212A) to k and ſ (U+017F) to s, so "TOKEN=…" and "PAſSWORD=…" match
@@ -283,8 +285,8 @@ const Redacted = "[redacted]"
 // the bits is mayCarrySecret's old condition, unchanged.
 type secretHints struct {
 	url      bool // "://" present: the userinfo pass can match
-	assign   bool // key/sec/tok/pas/cre/api in a name: the assignment pass can match
-	flagAuth bool // aut/bea/bot, or any assign trigram: the flag and Authorization passes can match
+	assign   bool // a credential-name trigram with ":=" later on the line, or a non-ASCII byte: the assignment pass can match
+	flagAuth bool // an auth trigram with a separator later on the line, or a non-ASCII byte: the flag or Authorization pass can match
 	prefix   bool // sk-/gh?_*/git/glp/xox/aki: the fixed-prefix pass can match
 }
 
@@ -310,9 +312,35 @@ func secretHintsOf(s string) secretHints {
 	// table is indexed by the lowered byte and the full trigram is
 	// still checked, so the fold costs nothing and proves nothing.
 	n := len(s)
+	// Each gated pattern needs a separator after its name that the
+	// trigram alone does not prove: secretAssignRe a ":" or "=",
+	// secretFlagRe a "-name value" shape (a dash before the name, a
+	// whitespace run after it), secretAuthRe a ":" or "=" after an
+	// "aut" name. Prose carrying a hint word ("the token budget is
+	// exhausted") tripped the trigram and paid regex scans that
+	// cannot match. Three pending flags record what was seen; a
+	// later separator arms the gated bit, from the same pass — no
+	// rescan — and a separator before every hint cannot serve a
+	// match, so only later ones count. A non-ASCII byte arms every
+	// gated bit outright, as before, because (?i) folding can hide
+	// the trigram the gates key on.
+	pendAssign, pendFlag, pendAuth := false, false, false
 	for i := 0; i < n; i++ {
 		if s[i] >= 0x80 {
 			return secretHints{url: h.url, assign: true, flagAuth: true, prefix: true}
+		}
+		switch s[i] {
+		case ':', '=':
+			if pendAssign {
+				h.assign = true
+			}
+			if pendAuth {
+				h.flagAuth = true
+			}
+		case ' ', '\t', '\n', '\r', '\v', '\f':
+			if pendFlag {
+				h.flagAuth = true
+			}
 		}
 		if i+3 > n || !secretTrigRound[s[i]|32] {
 			continue
@@ -323,10 +351,21 @@ func secretHintsOf(s string) secretHints {
 			h.url = true
 		case [3]byte{'k', 'e', 'y'}, [3]byte{'s', 'e', 'c'}, [3]byte{'t', 'o', 'k'},
 			[3]byte{'p', 'a', 's'}, [3]byte{'c', 'r', 'e'}, [3]byte{'a', 'p', 'i'}:
-			h.assign = true
-			h.flagAuth = true
+			pendAssign = true
+			// The flag pattern anchors its name at the dashes, so a
+			// trigram starting a name (or following the "_" in
+			// "--access_token") with a dash or underscore before it
+			// can be that name; a trigram buried mid-word cannot.
+			if i > 0 && (s[i-1] == '-' || s[i-1] == '_') {
+				pendFlag = true
+			}
 		case [3]byte{'a', 'u', 't'}, [3]byte{'b', 'e', 'a'}, [3]byte{'b', 'o', 't'}:
-			h.flagAuth = true
+			if i > 0 && s[i-1] == '-' {
+				pendFlag = true
+			}
+			if a == 'a' && b == 'u' {
+				pendAuth = true
+			}
 		case [3]byte{'s', 'k', '-'}, [3]byte{'g', 'h', 'p'}, [3]byte{'g', 'h', 'o'},
 			[3]byte{'g', 'h', 'u'}, [3]byte{'g', 'h', 's'}, [3]byte{'g', 'h', 'r'},
 			[3]byte{'g', 'i', 't'}, [3]byte{'g', 'l', 'p'}, [3]byte{'x', 'o', 'x'},
