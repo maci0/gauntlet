@@ -74,7 +74,14 @@ func (e *ErrWriter) Println(args ...any) {
 
 // Reporter turns the event stream into terminal output. It is the non-TUI
 // consumer, and the only one that writes to stdout.
+//
+// One Reporter is shared by the Consume goroutine and the goroutine that
+// writes the run header lines through Logf before the run starts (main.go),
+// so the writes to Out go through mu: a caller-supplied writer is not
+// required to be goroutine-safe, and without the lock the two writers can
+// interleave one line's bytes with another's.
 type Reporter struct {
+	mu       sync.Mutex
 	Out      io.Writer
 	Pal      Palette
 	MultiDir bool
@@ -93,8 +100,15 @@ func (r *Reporter) Logf(at time.Time, format string, args ...any) {
 		}
 		at = now()
 	}
-	fmt.Fprintf(r.Out, "[%s] %s\n", humanize.Clock(at),
+	line := fmt.Sprintf("[%s] %s\n", humanize.Clock(at),
 		normalize.Sanitize(fmt.Sprintf(format, args...)))
+	r.write(line)
+}
+
+func (r *Reporter) write(s string) {
+	r.mu.Lock()
+	_, _ = io.WriteString(r.Out, s)
+	r.mu.Unlock()
 }
 
 // Consume drains the bus until it closes.
@@ -134,7 +148,7 @@ func (r *Reporter) handle(ev runner.Event) {
 		// sanitize: sanitize it here or a stem holding an escape sequence
 		// draws whatever it names in the reader's terminal.
 		prefix := r.Pal.Dim(fmt.Sprintf("%s%s │ ", tag, normalize.Sanitize(ev.Review)))
-		fmt.Fprintf(r.Out, "%s%s\n", prefix, line)
+		r.write(fmt.Sprintf("%s%s\n", prefix, line))
 	case runner.EvMerge:
 		if ev.Status == runner.StatusConflict {
 			r.Logf(ev.Time, "%sMERGE CONFLICT: %s kept on %s", tag, ev.Review, ev.Branch)
@@ -151,10 +165,10 @@ func (r *Reporter) handle(ev runner.Event) {
 		if d, ok := humanize.Seconds(ev.Elapsed); ok {
 			loopElapsed = humanize.Duration(d)
 		}
-		fmt.Fprintln(r.Out)
+		r.write("\n")
 		r.Logf(ev.Time, "%s=== Loop %d complete in %s%s ===", tag, ev.Loop,
 			loopElapsed, lines)
-		fmt.Fprintln(r.Out)
+		r.write("\n")
 	}
 }
 

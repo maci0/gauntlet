@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -165,6 +166,38 @@ func TestReporterConsumeDrainsUntilClosed(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("Consume missing %q:\n%s", want, got)
 		}
+	}
+}
+
+// main.go shares one Reporter between its Consume goroutine and the Logf
+// header lines it writes before the run starts. Under -race, that sharing
+// must not touch the writer concurrently: bytes.Buffer is not goroutine-safe,
+// so a race here proves the header lines and the event stream can interleave.
+func TestReporterIsSafeForConcurrentLogf(t *testing.T) {
+	var out bytes.Buffer
+	r := &Reporter{Out: &out}
+	ch := make(chan runner.Event, 16)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.Consume(ch)
+	}()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				r.Logf(time.Time{}, "header")
+			}
+		})
+	}
+	for range 8 {
+		ch <- runner.Event{Kind: runner.EvLog, Text: "event"}
+	}
+	close(ch)
+	wg.Wait()
+	<-done
+	if got := strings.Count(out.String(), "header\n"); got != 400 {
+		t.Fatalf("header lines = %d, want 400:\n%s", got, out.String())
 	}
 }
 
