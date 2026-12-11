@@ -446,15 +446,15 @@ func TestBackoffConcurrentWithDelayReplacement(t *testing.T) {
 	t.Cleanup(func() { setRetryDelays(oldBase, oldMax) })
 	r := &Runner{cfg: Config{Seed: 1}}
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		wg.Go(func() {
-			for j := 0; j < 2000; j++ {
+			for range 2000 {
 				_ = r.backoff("x-review", 1)
 			}
 		})
 	}
 	wg.Go(func() {
-		for j := 0; j < 2000; j++ {
+		for range 2000 {
 			setRetryDelays(time.Millisecond, 2*time.Minute)
 		}
 	})

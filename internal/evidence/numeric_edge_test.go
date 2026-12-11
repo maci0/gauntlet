@@ -125,7 +125,10 @@ func TestCountSums(t *testing.T) {
 // real rule naming it below minScore). No shipped rule returns NaN today;
 // the guard is what keeps a future one from failing silently.
 func TestNaNStrengthDoesNotPoisonReviews(t *testing.T) {
-	if math.NaN() > 0 {
+	// Indirect through a slice element: a direct math.NaN() comparison is
+	// constant-folded by staticcheck (SA4012).
+	nan := []float64{math.NaN()}[0]
+	if nan > 0 {
 		t.Fatal("NaN > 0, want false")
 	}
 	if scoreAtLeast(math.NaN(), minScore) {

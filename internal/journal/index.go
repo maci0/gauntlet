@@ -1691,16 +1691,11 @@ func walkShards(root string, readDir func(string) ([]namedJournal, error)) ([]na
 	return out, nil
 }
 
-// journalPreference ranks the copies of one run id: the one in the shard its
-// id names, which is where Open, Restore, and the prune file a run, ahead of a
-// stray filed beside it.
-func journalPreference(id, path string) int {
-	return journalPreferenceKey(keyOf(id), path)
-}
-
-// journalPreferenceKey is journalPreference over a key computed once for
-// the entry: the stamp it carries is already validated, so a listing's
-// tie path stamps the shard from it instead of revalidating per copy.
+// journalPreferenceKey ranks the copies of one run id: the one in the shard
+// its id names, which is where Open, Restore, and the prune file a run, ahead
+// of a stray filed beside it. It takes a key computed once for the entry: the
+// stamp it carries is already validated, so a listing's tie path stamps the
+// shard from it instead of revalidating per copy.
 func journalPreferenceKey(k runIDKey, path string) int {
 	if shard := shardFromStamp(k.stamp); shard != "" &&
 		filepath.Base(filepath.Dir(path)) == shard {
