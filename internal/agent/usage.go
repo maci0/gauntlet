@@ -7,6 +7,7 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -178,7 +179,10 @@ func parseCount(s []byte) int {
 }
 
 // Tail is a fixed-size ring that keeps only the last size bytes of a stream.
+// WriteString and Bytes are safe for concurrent use; Bytes copies under the
+// same lock, so a snapshot never aliases the ring.
 type Tail struct {
+	mu    sync.Mutex
 	buf   []byte
 	size  int
 	off   int // index in buf of the first retained byte
@@ -197,7 +201,12 @@ func NewTail(size int) *Tail {
 // O(len(s)): the oldest bytes are abandoned behind a moving offset, never
 // shifted, so a chatty stream pays per byte written rather than per byte kept.
 func (t *Tail) WriteString(s string) (int, error) {
-	if t == nil || t.size <= 0 {
+	if t == nil {
+		return 0, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.size <= 0 {
 		return 0, nil
 	}
 	n := len(s)
@@ -226,9 +235,8 @@ func (t *Tail) WriteString(s string) (int, error) {
 	return n, nil
 }
 
-// Bytes returns the retained tail. It aliases the ring until the retained
-// bytes wrap; when they do it is a fresh copy assembled from both ends.
-// Either way: copy before holding past the next Write.
+// Bytes returns a copy of the retained tail, so a caller holding the result
+// cannot race a concurrent WriteString through the ring's backing array.
 //
 // The ring keeps whole bytes, so the window it returns can start in the middle
 // of a multi-byte sequence. Only the head can, since bytes leave at the front,
@@ -238,16 +246,22 @@ func (t *Tail) WriteString(s string) (int, error) {
 // already truncated. This is the same cut internal/runner/lock.go makes on the
 // lock line it reads back.
 func (t *Tail) Bytes() []byte {
-	if t == nil || t.valid == 0 {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.valid == 0 {
 		return nil
 	}
 	end := t.off + t.valid
-	if end <= t.size {
-		return dropLeadingPartialRune(t.buf[t.off:end])
-	}
 	out := make([]byte, t.valid)
-	copied := copy(out, t.buf[t.off:])
-	copy(out[copied:], t.buf[:end-t.size])
+	if end <= t.size {
+		copy(out, t.buf[t.off:end])
+	} else {
+		copied := copy(out, t.buf[t.off:])
+		copy(out[copied:], t.buf[:end-t.size])
+	}
 	return dropLeadingPartialRune(out)
 }
 

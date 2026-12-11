@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -1278,6 +1279,37 @@ func TestTailDropsAPartialRuneAtItsHead(t *testing.T) {
 	if got := tl.Bytes(); len(got) != 0 {
 		t.Errorf("a window holding only half a rune returned %q, want empty", got)
 	}
+}
+
+// Bytes must not alias the ring: a snapshot taken while another goroutine
+// writes has to stay whole, and must not race the write through the shared
+// backing array. Callers in runner hold tailMu, but Tail is also the
+// exported io.Writer shape, so the copy is the ownership boundary.
+func TestTailBytesDoesNotAliasRing(t *testing.T) {
+	tl := NewTail(64)
+	tl.WriteString("0123456789abcdef")
+	snap := tl.Bytes()
+	if string(snap) != "0123456789abcdef" {
+		t.Fatalf("snapshot = %q, want the written bytes", snap)
+	}
+	tl.WriteString(strings.Repeat("x", 64))
+	if string(snap) != "0123456789abcdef" {
+		t.Fatalf("snapshot mutated by a later write: %q", snap)
+	}
+	concurrent := NewTail(64)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 200 {
+			concurrent.WriteString(strings.Repeat("y", 32))
+		}
+	})
+	for range 200 {
+		got := string(concurrent.Bytes())
+		if len(got) > 64 {
+			t.Fatalf("snapshot longer than the ring: %d", len(got))
+		}
+	}
+	wg.Wait()
 }
 
 // FuzzUsageTail drives the output-tail ring buffer with arbitrary writes in
