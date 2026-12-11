@@ -13,6 +13,72 @@ import (
 	"github.com/maci0/gauntlet/internal/agent"
 )
 
+// TestLanesMatchOneThreadResults pins the banded form against the
+// one-thread form: the same seeded reviews with the same deterministic
+// agent must record the same per-review outcome in either mode. Lane
+// narration compares two --jobs runs with each other, so a fault present
+// in both lane runs passed it; this comparison is the one that fails when
+// the lane split changes which agent a review gets or drops a result.
+// Elapsed, Branch and HaveLines are mode state the
+// sequential run sets differently by design (only a sole writer can
+// attribute line counts, and a landed or unchanged lane review records
+// no branch), so they are dropped; events carry the branch a review ran
+// on, so the band proof rides on the review_end events. The lane
+// side must carry a branch per event and more than one lane must have
+// run, or the test compares the one-thread code with itself.
+func TestLanesMatchOneThreadResults(t *testing.T) {
+	reviews := []string{"aa-review", "ab-review", "ac-review", "ad-review", "ae-review"}
+	repo := testRepo(t)
+	set, _ := promptSet(t, reviews...)
+	bin := fakeAgent(t, t.TempDir(), "claude", `echo "RESULT: no-changes"`)
+
+	run := func(jobs int) ([]Result, []Event) {
+		t.Helper()
+		cfg := baseConfig(t, repo, set, reviews, bin)
+		cfg.Jobs, cfg.Seed = jobs, 4242
+		r, events := runRecorded(t, cfg)
+		return r.Stats().Results(), events
+	}
+	key := func(rs []Result) map[string]Result {
+		out := make(map[string]Result, len(rs))
+		for _, r := range rs {
+			if _, dup := out[r.Review]; dup {
+				t.Fatalf("review %q recorded twice", r.Review)
+			}
+			r.Elapsed, r.Branch, r.HaveLines, r.Ins, r.Del = 0, "", false, 0, 0
+			out[r.Review] = r
+		}
+		return out
+	}
+	seqResults, _ := run(1)
+	seq := key(seqResults)
+	laneResults, laneEvents := run(3)
+	lanes := key(laneResults)
+	if len(seq) != len(reviews) || len(lanes) != len(reviews) {
+		t.Fatalf("recorded %d sequential and %d lane results, want %d each", len(seq), len(lanes), len(reviews))
+	}
+	branches := map[string]bool{}
+	for _, name := range reviews {
+		got, want := lanes[name], seq[name]
+		if got.Agent != want.Agent || got.Status != want.Status || got.ExitCode != want.ExitCode ||
+			got.Tokens != want.Tokens || got.Thinking != want.Thinking || got.Subject != want.Subject ||
+			!slices.Equal(got.FileNotes, want.FileNotes) {
+			t.Errorf("%s lane result %+v differs from the one-thread result %+v", name, got, want)
+		}
+	}
+	for _, ev := range laneEvents {
+		if ev.Kind == EvReviewEnd && ev.Review != "" {
+			if ev.Branch == "" {
+				t.Fatalf("%s ended with no branch: the lanes did not run", ev.Review)
+			}
+			branches[ev.Branch] = true
+		}
+	}
+	if len(branches) < 2 {
+		t.Fatalf("lane reviews ran on %v: want the banded path over more than one lane", branches)
+	}
+}
+
 // TestLaneNarrationIsAttributable pins what a --jobs run's journal needs to be
 // replayable: a line a lane published while running a review names that review
 // and that lane. The lanes publish concurrently, so which lane's line lands
