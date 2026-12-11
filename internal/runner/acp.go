@@ -57,7 +57,7 @@ func withACP(ctx context.Context, o procOpts, spec agent.Spec, prompt string, co
 			if !filepath.IsAbs(server) && strings.ContainsRune(server, filepath.Separator) {
 				server = filepath.Join(o.Dir, server)
 			}
-			if err == nil && o.Argv[0] == executable && (continuing || runx.LookPath(server) != "") {
+			if err == nil && o.Argv[0] == executable && (continuing || agent.Resolve(server) != "") {
 				o.Argv = slices.Clone(def.ACP)
 				o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume = &prompt, spec.Model, spec.Effort, resume
 				o.Stream = false
@@ -82,7 +82,7 @@ func withACP(ctx context.Context, o procOpts, spec agent.Spec, prompt string, co
 	adapterEffort := spec.Effort == "" || (spec.Tool == "claude" && slices.Contains([]string{"low", "medium", "high", "max"}, spec.Effort))
 	if (spec.Tool == "codex" || spec.Tool == "claude") && adapterEffort {
 		adapter := map[string]string{"codex": "codex-acp", "claude": "claude-agent-acp"}[spec.Tool]
-		binary, executable := runx.LookPath(adapter), runx.LookPath(spec.Tool)
+		binary, executable := agent.Resolve(adapter), agent.Resolve(spec.Tool)
 		if binary != "" && executable != "" {
 			o.Argv = []string{binary}
 			o.ACPPrompt, o.ACPResume = &prompt, resume

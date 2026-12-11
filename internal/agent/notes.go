@@ -123,14 +123,27 @@ const skipWord = "skipped"
 // The last RESULT line decides, so a review that printed the skip line and
 // then did the work and reported it is not a skip. The reason may be empty.
 func ParseSkip(tail []byte) (reason string, ok bool) {
-	// Only the last RESULT line decides, so take its span directly rather
-	// than copying every match's bytes into a fresh slice to keep the last.
-	matches := resultRe.FindAllSubmatchIndex(tail, -1)
-	if len(matches) == 0 {
+	// Only the last RESULT line decides, so keep its span while scanning
+	// rather than allocating one span per match to keep the last. The
+	// pattern can match empty (`.*?`), so advance one byte past an empty
+	// match to guarantee progress.
+	found, start, end := false, 0, 0
+	for off := 0; off < len(tail); {
+		m := resultRe.FindSubmatchIndex(tail[off:])
+		if m == nil {
+			break
+		}
+		wholeEnd := off + m[1]
+		found, start, end = true, off+m[2], off+m[3]
+		off = wholeEnd
+		if m[1] == m[0] {
+			off++
+		}
+	}
+	if !found {
 		return "", false
 	}
-	last := matches[len(matches)-1]
-	value := string(tail[last[2]:last[3]])
+	value := string(tail[start:end])
 	// Compare runes, not bytes: "skipped" is one spelling of seven ASCII
 	// bytes, but a case-folded match can span a different byte count (a
 	// multibyte rune whose fold is ASCII, or one that folds longer), and
