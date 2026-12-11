@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -179,10 +180,14 @@ var errArchivedKimi = errors.New("kimi-cli 1.52.0 no longer runs prompts; instal
 // withACP call, which is once per review launch, every retry included. An
 // installed CLI's help does not change between launches in one run, so the
 // answers are memoized for the process lifetime, keyed on the resolved
-// binary path, the argv, the working directory the probe ran in, and the
-// PATH it resolved against: a different binary (a --bin override), a
-// different PATH, or a probe in another tree is a different question and
-// probes fresh. Lanes probe concurrently, so one in-flight answer is shared
+// binary path, a fingerprint of that file (size and modification time), the
+// argv, the working directory the probe ran in, and the PATH it resolved
+// against: a different binary (a --bin override), a binary replaced at the
+// same path, a different PATH, or a probe in another tree is a different
+// question and probes fresh. Without the fingerprint a replaced binary
+// would be served the cached answer for its predecessor, and the gate
+// would pass or fail a launch on a program that is no longer there.
+// Lanes probe concurrently, so one in-flight answer is shared
 // (singleflight) rather than exec'd once per lane. A probe a cancelled
 // context cut short stores nothing: cancellation is this caller's state,
 // not the binary's, and caching its false would misreport every later
@@ -191,9 +196,12 @@ var errArchivedKimi = errors.New("kimi-cli 1.52.0 no longer runs prompts; instal
 // the installed toolset, not input size.
 type acpProbeKey struct {
 	binary string
-	dir    string
-	path   string
-	argv   string
+	// stamp is the resolved file's size and modification time, taken at
+	// key time; a binary replaced in place changes at least one.
+	stamp string
+	dir   string
+	path  string
+	argv  string
 }
 
 type acpProbeCall struct {
@@ -209,7 +217,10 @@ var acpProbes = struct {
 
 // probeKey resolves binary the way the probe's child environment does
 // (absolute-only PATH, in dir), so a bare name keys on the file that would
-// actually run, and a PATH change between probes keys anew.
+// actually run, and a PATH change between probes keys anew. The resolved
+// file is fingerprinted by size and modification time, so the same path
+// naming a replaced binary keys anew as well; an unstattable binary keeps
+// an empty stamp and keys on its path alone, as before.
 func probeKey(binary, dir string, argv ...string) acpProbeKey {
 	resolved := binary
 	if !filepath.IsAbs(binary) && !strings.ContainsRune(binary, filepath.Separator) {
@@ -217,7 +228,11 @@ func probeKey(binary, dir string, argv ...string) acpProbeKey {
 			resolved = p
 		}
 	}
-	return acpProbeKey{binary: resolved, dir: dir, path: runx.AbsPATH(), argv: strings.Join(argv, "\x00")}
+	stamp := ""
+	if fi, err := os.Stat(resolved); err == nil {
+		stamp = fmt.Sprintf("%d:%d", fi.Size(), fi.ModTime().UnixNano())
+	}
+	return acpProbeKey{binary: resolved, stamp: stamp, dir: dir, path: runx.AbsPATH(), argv: strings.Join(argv, "\x00")}
 }
 
 // runProbe executes fn once per key: a completed answer is served from

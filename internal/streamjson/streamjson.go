@@ -289,13 +289,19 @@ func lowerKey(key string) string {
 	for i := 0; i < len(key); i++ {
 		// Non-ASCII folds the Unicode way (Kelvin sign, dotted I), which
 		// only strings.ToLower knows; agent keys are ASCII, so this is
-		// the rare path.
+		// the rare path. It is checked before the ASCII fast path runs
+		// to completion: an uppercase ASCII letter ahead of a non-ASCII
+		// byte ("AÄ") takes the copy path below, which folds ASCII
+		// only, so the scan must not stop at that first uppercase.
 		if key[i] >= utf8.RuneSelf {
 			return strings.ToLower(key)
 		}
 		if c := key[i]; c >= 'A' && c <= 'Z' {
 			b := []byte(key)
 			for ; i < len(b); i++ {
+				if b[i] >= utf8.RuneSelf {
+					return strings.ToLower(key)
+				}
 				if c = b[i]; c >= 'A' && c <= 'Z' {
 					b[i] = c + ('a' - 'A')
 				}

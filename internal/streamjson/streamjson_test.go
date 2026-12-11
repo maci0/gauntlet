@@ -19,6 +19,21 @@ import (
 // usageFound reports whether any counter was found.
 func usageFound(u Usage) bool { return u.Output > 0 || u.Total > 0 || u.Thinking > 0 }
 
+// TestLowerKeyMatchesToLower pins the optimized fold against the
+// strings.ToLower it replaced, on the shapes that fold differently:
+// already-lowercase (no allocation, same string), ASCII uppercase, and a
+// mixed uppercase-then-non-ASCII key, where an ASCII-only copy would
+// leave the non-ASCII byte unfolded ("AÄ" must become "aä", and the
+// Kelvin sign "AK" must become "ak"). A fold that disagrees changes
+// which keys and block types Parse recognizes.
+func TestLowerKeyMatchesToLower(t *testing.T) {
+	for _, in := range []string{"", "text", "TEXT", "Output_Tokens", "AÄ", "AK", "ÄA", "outputÄ", "İ", "K", "already-lower_123"} {
+		if got, want := lowerKey(in), strings.ToLower(in); got != want {
+			t.Errorf("lowerKey(%q) = %q, want %q (strings.ToLower)", in, got, want)
+		}
+	}
+}
+
 func TestParseJSONCompatibility(t *testing.T) {
 	ev, ok := Parse([]byte("{\"text\":\"first\",\"text\":\"second\xff\"}"))
 	if !ok || ev.Text != "first\nsecond\ufffd" {
@@ -171,6 +186,12 @@ func TestMetadataDoesNotAffectTextClassification(t *testing.T) {
 	}
 }
 
+// parseSink is package-level, as in runx's per-line benchmark, so the
+// timed loop's result is read after the loop and cannot be deleted as
+// dead work; a local sink the compiler can see only this check reads
+// proves nothing about the calls inside the timer.
+var parseSink Event
+
 func BenchmarkParseMetadata(b *testing.B) {
 	line := []byte(`{"text":"first",` + strings.Repeat(`"metadata":"ignored",`, 1000) +
 		`"usage":{"output_tokens":12},"nested":{"text":"second"},"type":"reasoning"}`)
@@ -179,16 +200,15 @@ func BenchmarkParseMetadata(b *testing.B) {
 	}
 	b.SetBytes(int64(len(line)))
 	b.ReportAllocs()
-	var sink Event
 	for b.Loop() {
 		ev, ok := Parse(line)
 		if !ok {
 			b.Fatal("valid JSON was rejected")
 		}
-		sink = ev
+		parseSink = ev
 	}
-	if sink.Thinking == "" {
-		b.Fatal("ParseMetadata sink stayed empty")
+	if parseSink.Thinking != "first\nsecond" || parseSink.Usage.Output != 12 {
+		b.Fatalf("ParseMetadata sink = %+v, want the seeded event", parseSink)
 	}
 }
 
@@ -429,16 +449,15 @@ func BenchmarkParse(b *testing.B) {
 	}
 	b.SetBytes(int64(len(line)))
 	b.ReportAllocs()
-	var sink Event
 	for b.Loop() {
 		ev, ok := Parse(line)
 		if !ok {
 			b.Fatal("valid JSON was rejected")
 		}
-		sink = ev
+		parseSink = ev
 	}
-	if sink.Text == "" {
-		b.Fatal("Parse sink stayed empty")
+	if parseSink.Text != "Fixed the leak in pool.go by bounding the ring buffer." || parseSink.Usage.Output != 120 {
+		b.Fatalf("Parse sink = %+v, want the seeded event", parseSink)
 	}
 }
 
