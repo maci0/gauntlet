@@ -220,6 +220,15 @@ var acpProbes = struct {
 	strs  map[acpProbeKey]string
 }{calls: map[acpProbeKey]*acpProbeCall{}, ans: map[acpProbeKey]bool{}, strs: map[acpProbeKey]string{}}
 
+// probeStamp fingerprints a binary by size and modification time.
+// Seconds plus nanosecond remainder, not UnixNano: UnixNano overflows
+// outside 1678-2262, so a binary stamped at 1600 and one at 2184 (same
+// size) share a wrapped stamp and the memo would serve the first
+// file's probe answer for the second.
+func probeStamp(size int64, mtime time.Time) string {
+	return fmt.Sprintf("%d:%d:%d", size, mtime.Unix(), mtime.Nanosecond())
+}
+
 // probeKey resolves binary the way the probe's child environment does
 // (absolute-only PATH, in dir), so a bare name keys on the file that would
 // actually run, and a PATH change between probes keys anew. The resolved
@@ -237,7 +246,7 @@ func probeKey(binary, dir string, argv ...string) acpProbeKey {
 	}
 	stamp := ""
 	if fi, err := os.Stat(resolved); err == nil {
-		stamp = fmt.Sprintf("%d:%d", fi.Size(), fi.ModTime().UnixNano())
+		stamp = probeStamp(fi.Size(), fi.ModTime())
 	}
 	return acpProbeKey{binary: resolved, stamp: stamp, dir: dir, path: runx.AbsPATH(), argv: strings.Join(argv, "\x00")}
 }

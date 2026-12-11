@@ -465,3 +465,50 @@ func TestACPProbesRunOncePerKey(t *testing.T) {
 		t.Fatal("probe after a timed-out one did not re-exec: timeout was stored as a settled false")
 	}
 }
+
+// TestProbeKeyDistinguishesOutOfRangeMtimes pins the probeKey stamp in
+// acp.go: a same-size replacement stamped outside UnixNano's range must
+// not key on the wrapped int64 another stamp shares. The pair collides
+// under UnixNano (both 6770648073709551616); the stamp is size, Unix
+// seconds, and nanosecond remainder instead. Asserted on the stamp
+// itself and, where the filesystem holds the stamps, end to end through
+// probeKey: ext4 here clamps pre-1901 to its floor, so the 1600 stamp
+// cannot be stored and the pair arrives equal.
+func TestProbeKeyDistinguishesOutOfRangeMtimes(t *testing.T) {
+	before := time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC)
+	after := time.Date(2184, 7, 20, 23, 34, 33, 709551616, time.UTC)
+	if before.UnixNano() != after.UnixNano() {
+		t.Fatalf("pair no longer collides under UnixNano: %d vs %d", before.UnixNano(), after.UnixNano())
+	}
+	if probeStamp(29, before) == probeStamp(29, after) {
+		t.Fatalf("stamps %v and %v share the probe stamp %q", before, after, probeStamp(29, before))
+	}
+	if got, want := probeStamp(29, after), "29:6770648073:709551616"; got != want {
+		t.Fatalf("probeStamp(%v) = %q, want %q (size:unix-seconds:nanoseconds)", after, got, want)
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fakebin")
+	body := "#!/bin/sh\necho probe\n"
+	stamped := func(when time.Time) (acpProbeKey, time.Time) {
+		t.Helper()
+		if err := os.WriteFile(bin, []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(bin, when, when); err != nil {
+			t.Fatal(err)
+		}
+		fi, err := os.Stat(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return probeKey(bin, dir, "--help"), fi.ModTime()
+	}
+	bk, b := stamped(before)
+	ak, a := stamped(after)
+	if b.Equal(a) {
+		t.Skipf("filesystem clamped both stamps to %v; stamp-level assertions above already ran", b)
+	}
+	if bk == ak {
+		t.Fatalf("stamps %v and %v share a probe key (stamp %q)", b, a, bk.stamp)
+	}
+}
