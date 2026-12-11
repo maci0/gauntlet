@@ -281,21 +281,25 @@ TEST_TIMEOUT ?= 60m
 # `-benchtime` alone carries none either, and a test name containing
 # "bench" trips nothing. Every spelling `go test` accepts is matched:
 # one or two dashes, the `-test.` prefix, and `=value` or a following
-# word for non-bool flags. A bool written `-race=false` or `-race=0`
-# disables it, while the space form `-race false` does not bind a value
-# and still enables it. `-covermode` and `-coverpkg` set `-cover`, and
-# `-gcflags`, `-asan`, and `-msan` change the build without
-# instrumenting it. `make bench` is the shipped-mode runner.
+# word for non-bool flags. Only a bool flag can be written off: `-race=false`
+# or `-race=0` (any case) disables `-race`, `-cover`, `-asan`, or `-msan`,
+# while the space form `-race false` does not bind a value and still enables
+# it. Every other flag here takes a value, so `=false` or `=0` on it is its
+# argument, never a switch: `-cpuprofile=false` names a profile file
+# "false", `-bench=0` still pairs a (empty) bench selection with the
+# detector, and `-gcflags=false` is a gcflags value. `-coverprofile`,
+# `-covermode`, and `-coverpkg` set `-cover`, and `-gcflags` changes the
+# build without instrumenting it. `make bench` is the shipped-mode runner.
 define RUN_TESTS
 	@speed=""; other=""; \
 	for w in $(TESTFLAGS); do \
 		case "$$w" in -*) ;; *) continue ;; esac; \
 		n=$${w#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
 		case "$$n" in \
-			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) \
-				case "$$w" in *=false|*=0) ;; *) speed=1 ;; esac ;; \
-			race|cover|coverprofile|covermode|coverpkg|gcflags|asan|msan) \
-				case "$$w" in *=false|*=0) ;; *) other=1 ;; esac ;; \
+			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) speed=1 ;; \
+			race|cover|asan|msan) \
+				case "$$w" in *=false|*=False|*=FALSE|*=0) ;; *) other=1 ;; esac ;; \
+			coverprofile|covermode|coverpkg|gcflags) other=1 ;; \
 		esac; \
 	done; \
 	if [ -n "$$speed" ] && [ -n "$$other" ]; then \
@@ -440,15 +444,16 @@ cover: ## test coverage summary, gated by COVER_MIN
 # refused for the RUN_TESTS reason: this recipe always passes
 # -coverprofile, so any -bench, profile, or trace here would time covered
 # code. Flags are matched by name in every spelling `go test` accepts, as
-# in RUN_TESTS, so `-test.bench` and `--cpuprofile=` are caught too, while
-# a bool written `-bench=false` carries no figure.
+# in RUN_TESTS, so `-test.bench` and `--cpuprofile=` are caught too. A
+# speed flag's `=false` or `=0` carries a figure-shaped selection all the
+# same (RUN_TESTS: only a bool flag can be written off), so it is refused
+# here as there.
 	@speed=""; \
 	for w in $(TESTFLAGS); do \
 		case "$$w" in -*) ;; *) continue ;; esac; \
 		n=$${w#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
 		case "$$n" in \
-			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) \
-				case "$$w" in *=false|*=0) ;; *) speed=1 ;; esac ;; \
+			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) speed=1 ;; \
 		esac; \
 	done; \
 	if [ -n "$$speed" ]; then \

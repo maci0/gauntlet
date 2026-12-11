@@ -36,6 +36,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- A speed flag beside an instrumented build in `TESTFLAGS` is now refused
+  in every spelling at run time, not only in the expanded command: the
+  `make test*` and `make cover` guards read `=false`/`=0` on a value flag
+  (`-cpuprofile=false`, `-bench=0`, `-gcflags=false`) as off, so a profile
+  or bench selection timed the race/covered build while the shipped-mode
+  guard believed it clean. Only a bool flag (`-race`, `-cover`, `-asan`,
+  `-msan`) can be written off.
 - The run history no longer loses data to a copy it did not check: a prune
   now keeps a run whole while any copy of it, listed or stray, is still open
   by a writer, a quarantine destination that is not a regular file (a planted

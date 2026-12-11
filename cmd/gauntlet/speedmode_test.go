@@ -497,10 +497,83 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	}
 }
 
-// nonShippedISALevel reports the first GOAMD64/GOARM64 assignment in
-// text that is not the shipped level. An allowlist, not the denylist
-// of levels known today: v4 and GOARM64=v9.0 already exist, and a level
-// nobody listed yet must fail here rather than time vector code the
+// The dry runs above only expand the guard; the shell loop in RUN_TESTS
+// (and cover's copy) is what refuses at run time, and it once read
+// `=false`/`=0` as off for every flag, so `-cpuprofile=false` (a profile
+// file named "false") and `-bench=0` ran under -race while the model
+// above refused them. Each pairing below is executed, not expanded, and
+// must be refused before anything compiles; the benign control (a bool
+// actually written off) still runs its one test.
+func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"profile file named false under race", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-race -cpuprofile=false", "RUN=TestDuration"}},
+		{"bench equals zero under race", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-race -bench=0", "RUN=TestDuration"}},
+		{"bench equals false under race", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-race -bench=false", "RUN=TestDuration"}},
+		{"gcflags false beside bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-gcflags=false -bench=.", "RUN=TestDuration"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "make",
+				append([]string{"--no-print-directory", "test-pkg"}, tc.args...)...)
+			cmd.Dir = moduleRoot(t)
+			cmd.Env = cleanMakeEnv()
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("make test-pkg %v reported success; the pairing must be refused:\n%s", tc.args, out)
+			}
+			if !strings.Contains(string(out), "speed figure") {
+				t.Fatalf("make test-pkg %v must refuse the pairing and name it, got:\n%s", tc.args, out)
+			}
+		})
+	}
+	// cover's guard is a second copy of the loop; same execution check,
+	// by the target that carries it.
+	t.Run("bench equals zero under cover", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "cover",
+			"TESTFLAGS=-bench=0", "RUN=TestDuration")
+		cmd.Dir = moduleRoot(t)
+		cmd.Env = cleanMakeEnv()
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("make cover TESTFLAGS=-bench=0 reported success; the pairing must be refused:\n%s", out)
+		}
+		if !strings.Contains(string(out), "speed figure") {
+			t.Fatalf("make cover must refuse a speed figure under -coverprofile, got:\n%s", out)
+		}
+	})
+	// A bool genuinely written off (`-race=false`, any case) keeps the
+	// loop working: only the pairing is refused, never the flag alone.
+	t.Run("race written off still runs", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "test-pkg",
+			"PKG=./internal/humanize", "TESTFLAGS=-race=FALSE -bench=0", "RUN=TestDuration")
+		cmd.Dir = moduleRoot(t)
+		cmd.Env = cleanMakeEnv()
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			if strings.Contains(string(out), "speed figure") {
+				t.Fatalf("a -race=FALSE build takes no instrumented figure, so the guard must not refuse it:\n%s", out)
+			}
+			t.Fatalf("make test-pkg with -race=FALSE: %v\n%s", err, out)
+		}
+	})
+}
+
+// nonShippedISALevel lists each GOAMD64/GOARM64 assignment in text and
+// judges it against the shipped level: an allowlist, not a denylist of
+// levels known today (v4 and GOARM64=v9.0 already exist), so a level
+// nobody listed yet fails here rather than timing vector code the
 // shipped binary never runs while reading as the shipped figure.
 //
 // Every assignment on a line is read, not the first per key: the shell
