@@ -99,3 +99,14 @@ func TestTwentiethShareDoesNotWrap(t *testing.T) {
 		t.Errorf("lang(share below a twentieth) = %v, want 0", got)
 	}
 }
+
+// TestCountSums pins count and hasDocs past the wrap threshold.
+func TestCountSums(t *testing.T) {
+	s := signals{ext: map[string]int{".a": math.MaxInt, ".b": math.MaxInt, ".md": math.MaxInt, ".rst": math.MaxInt}, name: map[string]bool{}, path: map[string]bool{}, mark: map[string]int{}, hot: map[string]int{}, own: map[string]int{}}
+	if got := s.count(".a", ".b"); got != math.MaxInt {
+		t.Errorf("count = %d, want %d", got, math.MaxInt)
+	}
+	if !hasDocs(s) {
+		t.Error("hasDocs false, want true")
+	}
+}

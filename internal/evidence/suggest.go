@@ -547,7 +547,18 @@ func (s *signals) countsProgramKinded(k pathKinds) bool {
 func (s signals) count(exts ...string) int {
 	n := 0
 	for _, e := range exts {
-		n += s.ext[e]
+		v := s.ext[e]
+		// Saturate like the summary tallies do: two shares at MaxInt
+		// would wrap negative and read a present language as absent.
+		// Counts are never negative here, so a negative addend (only a
+		// hand-built signal) is skipped rather than shrunk below zero.
+		if v <= 0 {
+			continue
+		}
+		if n > math.MaxInt-v {
+			return math.MaxInt
+		}
+		n += v
 	}
 	return n
 }
@@ -653,7 +664,8 @@ var (
 		return s.tests || s.anyPath("test", "tests", "spec", "__tests__") || s.anyName("conftest.py")
 	}
 	hasDocs = func(s signals) bool {
-		return s.ext[".md"]+s.ext[".rst"]+s.ext[".adoc"] > 0
+		// Presence, not the sum: the addition wraps negative at MaxInt.
+		return s.ext[".md"] > 0 || s.ext[".rst"] > 0 || s.ext[".adoc"] > 0
 	}
 	hasCI = func(s signals) bool {
 		return s.anyPath(".github/workflows", ".gitlab-ci.yml") ||
