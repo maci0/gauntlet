@@ -67,7 +67,7 @@ func sourceImports(s *signals, rel string, head []byte) {
 	// NFC before the fold and after: a macOS NFD extension spelling must
 	// meet the ASCII keys below, and lowercasing can leave a sequence
 	// another spelling composes.
-	ext := foldKey(filepath.Ext(rel))
+	ext := foldKey(fileExt(rel))
 	if ext == ".go" {
 		// A partial AST preserves complete imports and top-level declarations
 		// before a cut-off body. Comments and strings never become declarations.

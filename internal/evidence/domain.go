@@ -72,10 +72,14 @@ func domainSignals(s *signals, rel string, head []byte) { domainSignalsCode(s, r
 // nil when it did not. Sharing the mask pays for one ReplaceAll per head
 // instead of two over the same 4 KiB.
 func domainSignalsCode(s *signals, rel string, head, code []byte) {
-	ext := foldKey(filepath.Ext(rel))
-	base := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
+	// One scan finds both the base and its extension: Base and Ext each
+	// walked back from the end of the same path.
+	fileBase := pathBaseOf(rel)
+	rawExt := fileExt(rel)
+	ext := foldKey(rawExt)
+	base := strings.TrimSuffix(fileBase, rawExt)
 	if !sourceExts[ext] || ext == ".sql" || ext == ".sh" || ext == ".bash" || ext == ".zsh" ||
-		isTestFile(filepath.Base(rel)) || strings.HasSuffix(base, "Test") || strings.HasSuffix(base, "Tests") ||
+		isTestFile(fileBase) || strings.HasSuffix(base, "Test") || strings.HasSuffix(base, "Tests") ||
 		strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs") {
 		return
 	}

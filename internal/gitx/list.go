@@ -110,17 +110,22 @@ func splitNULAtMost(out []byte, n int) []string {
 	}
 	paths := make([]string, 0, n)
 	start := 0
-	for i := 0; i <= len(out); i++ {
-		if i < len(out) && out[i] != 0 {
-			continue
+	for start < len(out) {
+		rel := bytes.IndexByte(out[start:], 0)
+		end := len(out)
+		if rel >= 0 {
+			end = start + rel
 		}
-		if i > start {
-			paths = append(paths, string(out[start:i]))
+		if end > start {
+			paths = append(paths, string(out[start:end]))
 			if len(paths) == n {
 				return paths
 			}
 		}
-		start = i + 1
+		if rel < 0 {
+			break
+		}
+		start = end + 1
 	}
 	return paths
 }

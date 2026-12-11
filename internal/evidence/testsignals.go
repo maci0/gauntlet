@@ -93,7 +93,8 @@ func testFileFolded(rel, lower string) bool {
 	if isTestFile(pathBaseFolded(lower)) {
 		return true
 	}
-	base := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
+	// The stem stays unfolded: Test/Tests/Spec/Specs are case-sensitive.
+	base := strings.TrimSuffix(pathBaseOf(rel), fileExt(rel))
 	if strings.HasSuffix(base, "Test") || strings.HasSuffix(base, "Tests") || strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs") {
 		return true
 	}
@@ -111,6 +112,21 @@ func pathBaseFolded(lower string) string {
 		return lower[i+1:]
 	}
 	return lower
+}
+
+// dirFolded is the directory part of an already-folded slash path, the
+// folded Dir(rel) its callers used to recompute with a second ToSlash and
+// foldKey pass over the same path. Clean only collapses runs of slashes
+// and drops a trailing slash; the segment scan over its result reads the
+// same test directories either way, so no new value is needed here.
+func dirFolded(lower string) string {
+	if i := strings.LastIndexByte(lower, '/'); i >= 0 {
+		if i == 0 {
+			return "/"
+		}
+		return lower[:i]
+	}
+	return "."
 }
 
 // testPathFolded is a test, or a fixture tree a test reads.
@@ -135,7 +151,7 @@ func programDataFolded(rel, lower string) bool {
 	if isTestFile(pathBaseFolded(lower)) {
 		return false
 	}
-	for part := range strings.SplitSeq(foldKey(filepath.ToSlash(filepath.Dir(rel))), "/") {
+	for part := range strings.SplitSeq(dirFolded(lower), "/") {
 		if testDir(part) {
 			return true
 		}
@@ -189,7 +205,7 @@ func testSignals(s *signals, rel string, head []byte) []byte {
 		}
 		return nil
 	}
-	ext := foldKey(filepath.Ext(rel))
+	ext := foldKey(fileExt(rel))
 	if !sourceExts[ext] || ext == ".sql" || ext == ".h" || ext == ".hpp" || strings.HasSuffix(name, ".d.ts") {
 		return nil
 	}

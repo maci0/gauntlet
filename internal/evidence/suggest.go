@@ -1063,7 +1063,43 @@ var fastRules = []rule{
 // isTestFile recognizes the naming conventions test files follow, since a
 // project is as likely to keep them beside the code as in a tests directory.
 func isTestFile(name string) bool {
-	base := strings.TrimSuffix(name, filepath.Ext(name))
+	// filepath.Ext scans back to the last dot; one scan serves both the
+	// extension and the stem it trims.
+	return hasTestStem(strings.TrimSuffix(name, fileExt(name)))
+}
+
+// pathBaseOf is filepath.Base(path) for a slash path, found in the same
+// backward scan fileExt makes.
+func pathBaseOf(path string) string {
+	orig := path
+	for len(path) > 0 && path[len(path)-1] == '/' {
+		path = path[:len(path)-1]
+	}
+	if path == "" {
+		if len(orig) == 0 {
+			return "."
+		}
+		return "/"
+	}
+	if i := strings.LastIndexByte(path, '/'); i >= 0 {
+		return path[i+1:]
+	}
+	return path
+}
+
+// fileExt is filepath.Ext(path) computed once.
+func fileExt(path string) string {
+	for i := len(path) - 1; i >= 0 && path[i] != '/'; i-- {
+		if path[i] == '.' {
+			return path[i:]
+		}
+	}
+	return ""
+}
+
+// hasTestStem reports whether a file name without its extension follows a
+// test naming convention.
+func hasTestStem(base string) bool {
 	return strings.HasSuffix(base, "_test") || strings.HasSuffix(base, "_spec") ||
 		strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".spec") ||
 		strings.HasPrefix(base, "test_")
@@ -1301,7 +1337,7 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 	case len(changed) > 0:
 		s.churn = true
 		for _, rel := range changed {
-			s.hot[foldKey(filepath.Ext(nfcPath(rel)))]++
+			s.hot[foldKey(fileExt(nfcPath(rel)))]++
 		}
 	}
 	return s, errors.Join(err, peekErr, churnErr)
@@ -1357,7 +1393,7 @@ func record(s *signals, rel string) {
 		s.path[dir] = true
 		s.path[path.Base(dir)] = true
 	}
-	ext := foldKey(path.Ext(base))
+	ext := foldKey(fileExt(base))
 	if ext != "" {
 		s.ext[ext]++
 		if !engineSampleFolded(rel, lower) {
@@ -1476,7 +1512,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		}
 		name := foldKey(filepath.Base(rel))
 		config := testConfig(name)
-		legacy := sourceExts[foldKey(filepath.Ext(rel))] || manifestNames[name]
+		legacy := sourceExts[foldKey(fileExt(rel))] || manifestNames[name]
 		if !legacy && !config {
 			continue
 		}
@@ -1744,5 +1780,5 @@ func asciiFold(dst, b []byte) []byte {
 // IsSource reports whether path is code by its extension, the test the
 // suggester applies.
 func IsSource(path string) bool {
-	return sourceExts[foldKey(filepath.Ext(path))]
+	return sourceExts[foldKey(fileExt(path))]
 }

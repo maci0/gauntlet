@@ -61,7 +61,8 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 	if timeout <= 0 || timeout > commitTimeout {
 		timeout = commitTimeout
 	}
-	argv, err := agent.BuildCmd(o.Agent, prompt.CommitPrompt(),
+	commitPrompt := prompt.CommitPrompt()
+	argv, err := agent.BuildCmd(o.Agent, commitPrompt,
 		agent.BuildOpts{Context: ctx, Binary: o.Bin[o.Agent.Tool], Timeout: timeout, Dir: o.Dir, Now: o.Now})
 	if err != nil {
 		return fmt.Errorf("cannot build the commit command for %s: %w", o.Agent.Label(), err)
@@ -93,7 +94,7 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 		Tool: o.Agent.Tool, NoSandbox: o.NoSandbox, SandboxWrite: o.SandboxWrite,
 		Argv: argv, Dir: o.Dir, Timeout: timeout,
 		MaxLinesPerSec: outputRateLimit, Sink: sink, Now: o.Now,
-	}, o.Agent, prompt.CommitPrompt(), false, ""))
+	}, o.Agent, commitPrompt, false, ""))
 	mu.Lock()
 	tailText := string(tail.Bytes())
 	mu.Unlock()
@@ -256,7 +257,8 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 	if timeout <= 0 || timeout > commitTimeout {
 		timeout = commitTimeout
 	}
-	argv, err := agent.BuildCmd(spec, prompt.CommitPrompt(),
+	commitPrompt := prompt.CommitPrompt()
+	argv, err := agent.BuildCmd(spec, commitPrompt,
 		agent.BuildOpts{Context: ctx, Binary: r.cfg.Bin[spec.Tool], Stream: r.cfg.Stream, Timeout: timeout, Dir: r.cfg.Dir,
 			Now: r.bus.Clock()})
 	if err != nil {
@@ -278,7 +280,7 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit, Now: r.now, After: r.bus.AfterFn(),
 		Stream: r.cfg.Stream,
 		Sink:   r.outputSink("commit", spec.Label()),
-	}, spec, prompt.CommitPrompt(), false, ""))
+	}, spec, commitPrompt, false, ""))
 
 	status := StatusOK
 	switch {
