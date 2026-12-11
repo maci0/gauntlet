@@ -45,7 +45,6 @@ func TestRunIndexerKillsProcessGroup(t *testing.T) {
 	// above that grace.
 	old := indexerWait
 	indexerWait = 200 * time.Millisecond
-	defer func() { indexerWait = old }()
 
 	dir := t.TempDir()
 
@@ -59,17 +58,43 @@ func TestRunIndexerKillsProcessGroup(t *testing.T) {
 	defer cancel()
 	exited := make(chan int, 1)
 	go func() { exited <- runIndexer(ctx, tree, nil, dir) }()
+	// indexerWait is a package var runIndexer reads on its goroutine, so the
+	// restore must wait for that goroutine's result on every path, including
+	// a failure exit before the receive below: waitForPid's Fatalf and the
+	// 10-second select both Goexit, and a deferred restore would then run
+	// beside a goroutine still inside Guard. t.Cleanup drains the channel
+	// first (after cancel, so a live indexer dies), and the explicit restore
+	// after the receive keeps the passing path's restore beside it rather
+	// than at test end. The buffered channel means the send itself never
+	// blocks the drain; drained records the receive below so the cleanup
+	// does not wait for a second result nobody sends.
+	drained := false
+	t.Cleanup(func() {
+		if !drained {
+			cancel()
+			// Bounded like the select below: a drain that waited without a
+			// bound would turn the goroutine's own hang into a suite hang
+			// at cleanup, with no test left to name it.
+			select {
+			case <-exited:
+			case <-time.After(10 * time.Second):
+			}
+		}
+		indexerWait = old
+	})
 
 	pid := waitForPid(t, pidFile)
 	cancel()
 	select {
 	case code := <-exited:
+		drained = true
 		if code == 0 {
 			t.Fatal("the indexer reported success after the cancel killed it")
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the indexer outlived its cancel")
 	}
+	indexerWait = old
 
 	// kill(pid, 0) reports whether anything still answers at that pid, on
 	// every POSIX target this project ships for, so no /proc walk is needed.
