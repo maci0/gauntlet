@@ -18,13 +18,13 @@ import (
 // report of what the updater waited cannot be checked, because nothing about
 // the sequence survives the process.
 func TestAssetJitterIsReproducibleFromTheSeed(t *testing.T) {
-	defer func(s uint64) { jitterSeed = s }(jitterSeed)
-	jitterSeed = 0x0123456789abcdef
+	defer func(s uint64) { jitterSeed.Store(s) }(jitterSeed.Load())
+	jitterSeed.Store(0x0123456789abcdef)
 	first := assetJitter(2, 1000)
 	if again := assetJitter(2, 1000); again != first {
 		t.Errorf("assetJitter(2, 1000) = %d then %d under one seed; want a stable draw", first, again)
 	}
-	jitterSeed = 0xfedcba9876543210
+	jitterSeed.Store(0xfedcba9876543210)
 	if other := assetJitter(2, 1000); other == first {
 		t.Errorf("assetJitter(2, 1000) = %d under both seeds; the seed decorrelates nothing", first)
 	}
@@ -76,8 +76,8 @@ func TestAssetBackoffIsCappedAndVaries(t *testing.T) {
 // collapsed to exactly half the doubling. The draw must still move off
 // that half at the cap attempt, seed pinned so the case is not a coin flip.
 func TestAssetBackoffKeepsJitterPastInt32(t *testing.T) {
-	defer func(s uint64) { jitterSeed = s }(jitterSeed)
-	jitterSeed = 0x0123456789abcdef
+	defer func(s uint64) { jitterSeed.Store(s) }(jitterSeed.Load())
+	jitterSeed.Store(0x0123456789abcdef)
 	if d := assetBackoff(3); d == assetRetryMax/2 {
 		t.Errorf("assetBackoff(3) = %v, exactly half the cap; the jitter bound truncated away", d)
 	}

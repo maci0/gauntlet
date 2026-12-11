@@ -32,6 +32,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -150,7 +151,7 @@ func assetName(version string) string {
 	return fmt.Sprintf("gauntlet_%s_%s_%s", version, runtime.GOOS, runtime.GOARCH)
 }
 
-var client = &http.Client{
+var defaultClient = &http.Client{
 	Timeout: 5 * time.Minute,
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -162,6 +163,19 @@ var client = &http.Client{
 		setGitHubAuth(req)
 		return nil
 	},
+}
+
+// client is an atomic so tests can swap the transport while a request is in
+// flight on another goroutine; a plain var races that read against the swap.
+var client atomic.Pointer[http.Client]
+
+func init() { client.Store(defaultClient) }
+
+func httpClient() *http.Client {
+	if c := client.Load(); c != nil {
+		return c
+	}
+	return defaultClient
 }
 
 // Check queries the latest release. Callers keep it off the run's startup
@@ -179,7 +193,7 @@ func Check(ctx context.Context, repo string) (*Release, error) {
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	setGitHubAuth(req)
-	resp, err := client.Do(req)
+	resp, err := httpClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", url, err)
 	}
@@ -518,7 +532,7 @@ func getAssetOnce(ctx context.Context, url string) (*http.Response, error) {
 		return nil, err
 	}
 	setGitHubAuth(req)
-	resp, err := client.Do(req)
+	resp, err := httpClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", url, err)
 	}
@@ -571,7 +585,8 @@ func transient(err error) bool {
 // sequence can be reproduced once the value is known. A draw from the
 // package-wide math/rand generator could not be: that generator is seeded
 // from OS entropy when it loads, so nothing about the sequence it produced
-// survives the process. A var so a test can pin it.
+// survives the process. An atomic so a test can pin it while another
+// goroutine draws: a plain var would race that read against the pin.
 //
 // jitterSeedFor folds a UnixNano reading into a seed without the wrap a
 // pre-epoch (stepped-back or test-double) clock would take as uint64 near
@@ -592,7 +607,9 @@ func jitterSeedFor(now time.Time) uint64 {
 	return uint64(n)
 }
 
-var jitterSeed = jitterSeedFor(time.Now())
+var jitterSeed atomic.Uint64
+
+func init() { jitterSeed.Store(jitterSeedFor(time.Now())) }
 
 // assetJitter returns a value in [0, n) drawn from jitterSeed and attempt.
 // Words at or above the largest multiple of n are rejected rather than
@@ -618,7 +635,7 @@ func assetJitter(attempt int, n int64) int64 {
 	for i := uint64(0); ; i++ {
 		// splitmix64: the key alone is too structured for the low bits the
 		// modulo takes, and neighbouring attempts would land together.
-		x := (jitterSeed ^ keyHash) + i*0x9e3779b97f4a7c15
+		x := (jitterSeed.Load() ^ keyHash) + i*0x9e3779b97f4a7c15
 		x = (x ^ x>>30) * 0xbf58476d1ce4e5b9
 		x = (x ^ x>>27) * 0x94d049bb133111eb
 		if v := x ^ (x >> 31); v < ceil {

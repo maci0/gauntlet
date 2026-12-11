@@ -325,9 +325,9 @@ func (s *stubTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 func stubCheckClient(t *testing.T, status int, body string) *stubTransport {
 	t.Helper()
 	tr := &stubTransport{status: status, body: body}
-	old := client
-	client = &http.Client{Transport: tr}
-	t.Cleanup(func() { client = old })
+	old := client.Load()
+	client.Store(&http.Client{Transport: tr})
+	t.Cleanup(func() { client.Store(old) })
 	return tr
 }
 
@@ -521,9 +521,9 @@ func TestGetAssetRetriesATransientFailure(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	old := client
-	client = &http.Client{Timeout: 5 * time.Second}
-	t.Cleanup(func() { client = old })
+	old := client.Load()
+	client.Store(&http.Client{Timeout: 5 * time.Second})
+	t.Cleanup(func() { client.Store(old) })
 
 	data, err := fetch(context.Background(), ts.URL, 1024)
 	if err != nil {
