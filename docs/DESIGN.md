@@ -44,7 +44,7 @@ See [CLI.md](CLI.md) for flags and [RUNS.md](RUNS.md) for operating guidance.
 | `internal/journal` | JSONL journals, derived index, retention quarantine, restore, and history inspection |
 | `internal/gauntlethome` | state-root resolution, the one-rename move of a pre-XDG `~/.gauntlet` tree, path expansion, atomic writes, directory sync, and stale-temp cleanup |
 | `internal/streamjson` | envelope-agnostic parsing of machine-readable agent output |
-| `internal/telemetry` | OTLP/HTTP JSON export of spans and metrics from the event stream, and the W3C trace context each review agent inherits ([TOKEN_TELEMETRY.md](TOKEN_TELEMETRY.md#exporting-over-otlp)) |
+| `internal/telemetry` | the loopback Prometheus scrape endpoint and OTLP/HTTP JSON export of spans and metrics from the event stream, and the W3C trace context each review agent inherits ([TOKEN_TELEMETRY.md](TOKEN_TELEMETRY.md#metrics-and-spans)) |
 | `internal/ui` | dashboard and `pick` launcher |
 | `internal/report` | plain event reporter, summaries, catalog columns, and terminal color policy |
 | `internal/selfupdate` | release checks, verified download, atomic replacement, reload detection, and handoff |

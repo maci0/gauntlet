@@ -1,0 +1,94 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package telemetry
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+// promContentType is the Prometheus text exposition format, version 0.0.4.
+const promContentType = "text/plain; version=0.0.4; charset=utf-8"
+
+// labelValue escapes a label value as the exposition format requires.
+var labelValue = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+
+// serveMetrics writes the instruments in the text exposition format, under
+// the names a collector derives from the OTLP push: dots become underscores,
+// counters gain _total, and the duration gains its unit.
+func (t *Telemetry) serveMetrics(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", promContentType)
+	_, _ = io.WriteString(w, t.exposition()) // a scraper that hung up has nothing to tell
+}
+
+func (t *Telemetry) exposition() string {
+	var b strings.Builder
+	family := func(name, kind, help string) {
+		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, kind)
+	}
+	series := func(p point, label string) string {
+		s := `gen_ai_agent_name="` + labelValue.Replace(p.agent) + `",gauntlet_review="` + labelValue.Replace(p.review) + `"`
+		if label != "" {
+			s += "," + label + `="` + labelValue.Replace(p.label) + `"`
+		}
+		return s
+	}
+	float := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
+
+	family("target_info", "gauge", "Target metadata")
+	var info []string
+	for _, a := range t.resource {
+		info = append(info, labelName(a.Key)+`="`+labelValue.Replace(a.Value["stringValue"])+`"`)
+	}
+	fmt.Fprintf(&b, "target_info{%s} 1\n", strings.Join(info, ","))
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.tokens) > 0 {
+		family("gauntlet_tokens_total", "counter", "Tokens agents reported; thinking is part of output.")
+		for _, p := range sortedPoints(t.tokens) {
+			fmt.Fprintf(&b, "gauntlet_tokens_total{%s} %d\n", series(p, "gauntlet_token_type"), t.tokens[p])
+		}
+	}
+	if len(t.reviews) > 0 {
+		family("gauntlet_reviews_total", "counter", "Review attempts finished, by status.")
+		for _, p := range sortedPoints(t.reviews) {
+			fmt.Fprintf(&b, "gauntlet_reviews_total{%s} %d\n", series(p, "gauntlet_status"), t.reviews[p])
+		}
+		family("gauntlet_review_duration_seconds", "histogram", "Review attempt wall time.")
+		for _, p := range sortedPoints(t.durations) {
+			h, s := t.durations[p], series(p, "")
+			var cum int64
+			for i, bound := range durationBounds {
+				cum += h.buckets[i]
+				fmt.Fprintf(&b, "gauntlet_review_duration_seconds_bucket{%s,le=\"%s\"} %d\n", s, float(bound), cum)
+			}
+			fmt.Fprintf(&b, "gauntlet_review_duration_seconds_bucket{%s,le=\"+Inf\"} %d\n", s, h.count)
+			fmt.Fprintf(&b, "gauntlet_review_duration_seconds_sum{%s} %s\n", s, float(h.sum))
+			fmt.Fprintf(&b, "gauntlet_review_duration_seconds_count{%s} %d\n", s, h.count)
+		}
+	}
+	family("gauntlet_reviews_in_flight", "gauge", "Review attempts running now.")
+	fmt.Fprintf(&b, "gauntlet_reviews_in_flight %d\n", t.inFlight)
+	return b.String()
+}
+
+// labelName maps an attribute key to a Prometheus label name as the OTel
+// translation does: every character outside [a-zA-Z0-9_] becomes _, and a
+// leading digit gains a key_ prefix.
+func labelName(key string) string {
+	name := strings.Map(func(r rune) rune {
+		if r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '_'
+	}, key)
+	if name != "" && name[0] >= '0' && name[0] <= '9' {
+		name = "key_" + name
+	}
+	return name
+}

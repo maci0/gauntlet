@@ -314,16 +314,22 @@ inference engines, with no cooperation required from the agent. An agent
 connected to an engine toktop is already watching is suppressed rather than
 added, since counting both would double the number.
 
-## Exporting over OTLP
+## Metrics and spans
 
-With `OTEL_EXPORTER_OTLP_ENDPOINT` set, a review run pushes what it measured to
-an OTLP/HTTP JSON collector, for machines a scraper cannot reach; a collector
-can expose it to Prometheus. `internal/telemetry` does it on the standard
+`internal/telemetry` publishes what a review run measured, on the standard
 library: no OTel SDK, no new module. The variables are in
 [CLI.md](CLI.md#environment-variables).
 
+- **Prometheus, on by default.** `GET http://127.0.0.1:9464/metrics`, text
+  format 0.0.4, for a local scraper. It listens on loopback only; another run
+  holding the port costs a warning, not the run. `OTEL_METRICS_EXPORTER=none`
+  turns it off.
+- **OTLP/HTTP JSON, with `OTEL_EXPORTER_OTLP_ENDPOINT` set.** Spans and the
+  same metrics are pushed to a collector, for machines a scraper cannot reach;
+  the collector can expose them to Prometheus under the names below.
+
 Spans, from the same `review_start`, `usage`, and `review_end` events the
-journal records:
+journal records, pushed over OTLP only:
 
 - `gauntlet run`, one per process, parented by a valid inbound `TRACEPARENT`.
 - `invoke_agent {agent}`, one per review attempt, child of the run span, with
@@ -336,13 +342,21 @@ journal records:
   reasoning part of the output) only when measured; a review that reported
   nothing has neither, never a zero.
 
-Metrics, cumulative, each with `gen_ai.agent.name` and `gauntlet.review`:
+Metrics, cumulative. The first three carry `gen_ai.agent.name` and
+`gauntlet.review` (Prometheus: `gen_ai_agent_name`, `gauntlet_review`):
 
-| Name | Kind | Unit | Also keyed by |
-|---|---|---|---|
-| `gauntlet.tokens` | monotonic sum | `{token}` | `gauntlet.token.type` (`output`, `thinking`) |
-| `gauntlet.reviews` | monotonic sum | `{review}` | `gauntlet.status` |
-| `gauntlet.review.duration` | histogram, OTel default bounds | `s` | `gauntlet.status` |
+| OTLP name | Prometheus name | Kind | Unit | Also keyed by |
+|---|---|---|---|---|
+| `gauntlet.tokens` | `gauntlet_tokens_total` | counter | `{token}` | `gauntlet.token.type` (`output`, `thinking`) |
+| `gauntlet.reviews` | `gauntlet_reviews_total` | counter | `{review}` | `gauntlet.status` |
+| `gauntlet.review.duration` | `gauntlet_review_duration_seconds` | histogram, OTel default bounds | `s` | |
+| `gauntlet.reviews.in_flight` | `gauntlet_reviews_in_flight` | gauge (OTLP: non-monotonic sum), no labels | `{review}` | |
+
+The scrape also carries `target_info` 1, labelled with the resource:
+`service_name`, `service_version`, and each `OTEL_RESOURCE_ATTRIBUTES` key with
+characters outside `[a-zA-Z0-9_]` turned to `_`. A series exists once it has a
+measurement: no tokens series before an agent reports one, no review series
+before a review ends.
 
 `gauntlet.tokens` grows with each live `usage` reading, by what the review's
 cumulative count gained, and `review_end` adds any final remainder, so a
@@ -352,11 +366,11 @@ agent's own `gen_ai.client.*` metrics.
 
 No prompt text, file contents, agent output, or header value is exported.
 Spans queue up to 2048 and go out every 5 seconds, metrics every
-`OTEL_METRIC_EXPORT_INTERVAL`; a full queue drops spans. A failed export is
+`OTEL_METRIC_EXPORT_INTERVAL`; a full queue drops spans. A failed push is
 one log line per failure streak, naming the URL and error but never a header,
-and never fails or slows the run. On exit the run span ends and everything
-pending is flushed, bounded by 10 seconds; a failure there is a `Warning:` on
-stderr.
+and never fails or slows the run. On exit the endpoint closes, the run span
+ends, and everything pending is flushed, bounded by 10 seconds; a failure there
+is a `Warning:` on stderr.
 
 ## Where this code lives
 

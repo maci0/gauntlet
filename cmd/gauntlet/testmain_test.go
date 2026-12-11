@@ -35,6 +35,10 @@ import (
 // would fail on a correct setup. Resolved once, plain `go test` agrees with
 // `make test`, whose TMPDIR already is a real path; t.TempDir() reads TMPDIR,
 // so this is what every test below picks up. CONTRIBUTING states the rule.
+//
+// OTEL_SDK_DISABLED keeps every review run here off the machine's metrics
+// port, 127.0.0.1:9464 by default, which an operator's own run may hold;
+// internal/telemetry tests the endpoint on a free port.
 func TestMain(m *testing.M) {
 	if base, err := filepath.EvalSymlinks(os.TempDir()); err == nil {
 		os.Setenv("TMPDIR", base)
@@ -45,6 +49,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("GAUNTLET_HOME", dir)
 	os.Unsetenv("XDG_STATE_HOME")
+	os.Setenv("OTEL_SDK_DISABLED", "true")
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

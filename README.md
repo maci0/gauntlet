@@ -324,21 +324,31 @@ build you have. opencode's store holds every project on the machine, so it is
 read only with `--opencode-db`. Per-agent coverage and the public reading API
 are in [docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md).
 
-## OpenTelemetry
+## Metrics and tracing
 
-Set `OTEL_EXPORTER_OTLP_ENDPOINT` and a review run pushes OTLP/HTTP JSON to it:
-a `gauntlet run` span, an `invoke_agent {agent}` span per review attempt, and
-the `gauntlet.tokens`, `gauntlet.reviews`, and `gauntlet.review.duration`
-metrics. Each agent gets a `TRACEPARENT` naming its review span, and a valid
-inbound `TRACEPARENT` parents the run. Unset, nothing is exported.
+A review run serves Prometheus metrics on loopback, with no setup:
 
 ```sh
-OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318 \
+curl -s http://127.0.0.1:9464/metrics | grep '^gauntlet_'
+```
+
+`gauntlet_tokens_total` (live, by agent, review, and output or thinking),
+`gauntlet_reviews_total` (by status), `gauntlet_review_duration_seconds`, and
+`gauntlet_reviews_in_flight`. `OTEL_EXPORTER_PROMETHEUS_PORT` moves it,
+`OTEL_METRICS_EXPORTER=none` turns it off.
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` and the run also pushes OTLP/HTTP JSON: a
+`gauntlet run` span, an `invoke_agent {agent}` span per review attempt, and the
+same metrics. Each agent gets a `TRACEPARENT` naming its review span, and a
+valid inbound `TRACEPARENT` parents the run.
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=https://collector:4318 \
 OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20TOKEN' gauntlet
 ```
 
 The other variables and what is exported:
-[docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md#exporting-over-otlp).
+[docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md#metrics-and-spans).
 
 ## Documentation
 
@@ -347,7 +357,7 @@ The other variables and what is exported:
 | [docs/CLI.md](docs/CLI.md) | every flag, environment variable, and exit code; defining your own agent |
 | [docs/RUNS.md](docs/RUNS.md) | worktree isolation and merging, the run journal, updating and hot reload |
 | [docs/DESIGN.md](docs/DESIGN.md) | architecture, concurrency model, and what each decision costs |
-| [docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md) | where token counts come from, per agent, the public reading API, and OTLP export |
+| [docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md) | where token counts come from, per agent, the public reading API, and metrics and span export |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | trust boundaries, what is validated where, and what is out of scope |
 | [docs/IDEAS.md](docs/IDEAS.md) | things deliberately not built yet, and why |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, and the checks a pull request runs |

@@ -43,15 +43,23 @@ func TestFromEnv(t *testing.T) {
 		errHas string // substring the error must carry
 		errNot string // substring the error must not carry
 	}{
-		{name: "no endpoint is off", env: map[string]string{envHeaders: "a=b"}, off: true},
+		{name: "no endpoint, metrics none is off", env: map[string]string{envHeaders: "a=b", envMetricsExport: "none"}, off: true},
+		{name: "no endpoint serves metrics", env: map[string]string{}},
+		{name: "metrics prometheus", env: map[string]string{envMetricsExport: "prometheus", envPromPort: "1"}},
+		{name: "metrics none with an endpoint", env: map[string]string{envMetricsExport: "none", envEndpoint: "http://127.0.0.1:1"}},
+		{name: "metrics otlp refused", env: map[string]string{envMetricsExport: "otlp"}, errHas: envMetricsExport},
+		{name: "prometheus host refused", env: map[string]string{envPromHost: "0.0.0.0"}, errHas: envPromHost},
+		{name: "port zero refused", env: map[string]string{envPromPort: "0"}, errHas: envPromPort},
+		{name: "port too large refused", env: map[string]string{envPromPort: "65536"}, errHas: envPromPort},
+		{name: "port not a number refused", env: map[string]string{envPromPort: "http"}, errHas: envPromPort},
 		{name: "disabled is off", env: map[string]string{envEndpoint: "http://127.0.0.1:1", envDisabled: "TRUE"}, off: true},
 		{name: "enabled", env: map[string]string{envEndpoint: "http://127.0.0.1:1", envProtocol: "http/json"}},
 		{name: "protobuf refused", env: map[string]string{envEndpoint: "http://127.0.0.1:1", envProtocol: "http/protobuf"},
 			errHas: envProtocol},
 		{name: "signal endpoint refused", env: map[string]string{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:1"},
 			errHas: "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"},
-		{name: "exporter selector refused", env: map[string]string{"OTEL_METRICS_EXPORTER": "none"},
-			errHas: "OTEL_METRICS_EXPORTER"},
+		{name: "traces exporter selector refused", env: map[string]string{"OTEL_TRACES_EXPORTER": "none"},
+			errHas: "OTEL_TRACES_EXPORTER"},
 		{name: "malformed header hides its value", env: map[string]string{envEndpoint: "http://127.0.0.1:1", envHeaders: "ok=1,secret-token"},
 			errHas: envHeaders, errNot: "secret-token"},
 		{name: "bad percent escape hides its value", env: map[string]string{envHeaders: "auth=Bearer%zzsecret"},
@@ -149,6 +157,7 @@ func startCollector(t *testing.T, status int) *collector {
 	t.Cleanup(srv.Close)
 	clearEnv(t)
 	t.Setenv(envEndpoint, srv.URL+"/")
+	t.Setenv(envPromPort, freePort(t))
 	t.Setenv(envHeaders, "Authorization=Bearer%20s3cret")
 	return c
 }
@@ -297,6 +306,12 @@ func TestExportsSpansAndMetrics(t *testing.T) {
 		path(hist, "bucketCounts", 2) != "1" || hist["startTimeUnixNano"] != "1000000000000" {
 		t.Errorf("gauntlet.review.duration = %v", hist)
 	}
+	if _, ok := attrs(hist["attributes"])["gauntlet.status"]; ok {
+		t.Errorf("duration keyed by status: %v", hist["attributes"])
+	}
+	if f := ms["gauntlet.reviews.in_flight"]; path(f, "sum", "isMonotonic") != false || path(f, "sum", "dataPoints", 0, "asInt") != "0" {
+		t.Errorf("gauntlet.reviews.in_flight = %v", f)
+	}
 }
 
 func TestInvalidTraceparentStartsANewTrace(t *testing.T) {
@@ -368,7 +383,7 @@ func TestUnmeasuredTokensAreAbsent(t *testing.T) {
 	for _, m := range path(c.bodies["/v1/metrics"][0], "resourceMetrics", 0, "scopeMetrics", 0, "metrics").([]any) {
 		names = append(names, m.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, " ") != "gauntlet.reviews gauntlet.review.duration" {
+	if strings.Join(names, " ") != "gauntlet.reviews.in_flight gauntlet.reviews gauntlet.review.duration" {
 		t.Fatalf("metrics = %v", names)
 	}
 }

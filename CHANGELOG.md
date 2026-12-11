@@ -24,17 +24,25 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Added
 
+- Prometheus metrics, on by default: a review run serves
+  `http://127.0.0.1:9464/metrics` (text format 0.0.4) with
+  `gauntlet_tokens_total`, `gauntlet_reviews_total`,
+  `gauntlet_review_duration_seconds`, `gauntlet_reviews_in_flight`, and
+  `target_info`. `OTEL_EXPORTER_PROMETHEUS_PORT` moves it,
+  `OTEL_METRICS_EXPORTER` set to `none` turns it and the OTLP metrics push
+  off (`prometheus` is the default, any other value a startup error), and
+  `OTEL_EXPORTER_PROMETHEUS_HOST` is refused: the endpoint is loopback only.
+  A port already taken is a warning, and the run goes on without the
+  endpoint.
 - OpenTelemetry export: with `OTEL_EXPORTER_OTLP_ENDPOINT` set, a review run
   pushes OTLP/HTTP JSON spans (`gauntlet run`, and `invoke_agent {agent}` per
-  review attempt) and the `gauntlet.tokens`, `gauntlet.reviews`, and
-  `gauntlet.review.duration` metrics. `OTEL_EXPORTER_OTLP_HEADERS`,
+  review attempt) and the same metrics. `OTEL_EXPORTER_OTLP_HEADERS`,
   `OTEL_EXPORTER_OTLP_PROTOCOL` (`http/json` only), `OTEL_SERVICE_NAME`,
   `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SDK_DISABLED`, and
   `OTEL_METRIC_EXPORT_INTERVAL` are read; any other `OTEL_EXPORTER_OTLP_*` or
   `OTEL_*_EXPORTER` variable is a startup error. A valid `TRACEPARENT` (with
   `TRACESTATE`) parents the run, and each review agent gets a `TRACEPARENT`
-  naming its review span. Unset, nothing is exported and no connection is
-  made.
+  naming its review span. Unset, nothing is pushed and no connection is made.
 
 ### Changed
 

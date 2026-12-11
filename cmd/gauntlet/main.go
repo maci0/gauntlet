@@ -980,7 +980,7 @@ func run(argv []string) (code int) {
 			RunID:            runID, Version: version, OwnArtifacts: ownArtifacts,
 			Generation: prior.Reloads, OnProgress: onProgress,
 		}
-		if tel != nil {
+		if tel != nil && tel.Tracing() {
 			cfg.TraceChild = tel.ChildTrace
 		}
 		r, err := runner.New(ctx, cfg, bus)
