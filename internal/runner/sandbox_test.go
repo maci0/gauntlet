@@ -269,3 +269,21 @@ func TestPutBackHandsEveryJobOnce(t *testing.T) {
 		t.Fatalf("Unfinished = %v, want lane 1's %d queued jobs only", r.Unfinished(), len(lane1Before))
 	}
 }
+
+// A loop line total holds at the parser bound rather than wrapping negative:
+// gitx.parseCount admits up to 1<<40 lines per review, so two such reviews
+// in one loop saturate like Stats.fold totals instead of publishing a
+// negative count on the loop-end event.
+func TestSettleLineTotalsSaturate(t *testing.T) {
+	r := &Runner{bus: NewBus(), st: &Stats{}}
+	r.roll = &rolling{open: map[int]*openLoop{1: {left: 2}}, wake: make(chan struct{})}
+	q := laneItem{review: "a-review", loop: 1}
+	res := Result{Review: "a-review", Status: StatusOK, HaveLines: true, Ins: 1 << 40, Del: 1 << 40}
+	r.settle(q, res)
+	r.settle(q, res)
+	ol := r.roll.open[1]
+	want := plausibleTotal()
+	if ol.ins != want || ol.del != want {
+		t.Fatalf("loop line totals = %d/%d, want saturated %d/%d", ol.ins, ol.del, want, want)
+	}
+}

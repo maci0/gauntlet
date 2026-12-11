@@ -191,7 +191,9 @@ func (r *Runner) settle(q laneItem, res Result) {
 	if ol := ro.open[q.loop]; ol != nil {
 		ol.left--
 		if res.HaveLines {
-			ol.ins, ol.del, ol.lines = ol.ins+res.Ins, ol.del+res.Del, true
+			addBounded(&ol.ins, res.Ins)
+			addBounded(&ol.del, res.Del)
+			ol.lines = true
 		}
 	}
 	close(ro.wake)
