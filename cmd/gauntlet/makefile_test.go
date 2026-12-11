@@ -2743,11 +2743,18 @@ func benchLineGOFLAGSInstrumented(line string) bool {
 }
 
 // benchLineBuildEnv reports whether one logical line prefixes the
-// command with CGO_ENABLED=1 or a non-empty GOEXPERIMENT: the two
-// environment assignments that change the timed build without naming a
-// flag at all (cgo on where the bench target pins it off, or an
-// experiment the shipped build does not carry). The bench line's own
-// CGO_ENABLED=0 pin and an empty GOEXPERIMENT= stay accepted.
+// command with an environment assignment that changes the timed build
+// without naming a flag at all: CGO_ENABLED=1 (cgo on where the bench
+// target pins it off), a non-empty GOEXPERIMENT (an experiment the
+// shipped build does not carry), or a GOAMD64/GOARM64 level other than
+// the shipped v1/v8.0 (vector code the shipped binary never runs; a
+// per-command prefix is the one door the Makefile's exported level
+// pins do not close, because a shell assignment beside the command
+// wins over the exported value, where GOENV=off and the pins cover
+// the env file and the command line). The bench line's own
+// CGO_ENABLED=0 pin, an empty GOEXPERIMENT=, and the shipped levels
+// stay accepted; a make expansion names no level here and stays
+// accepted, its effective value being the probe's job.
 func benchLineBuildEnv(line string) bool {
 	for _, field := range strings.FieldsFunc(line, func(r rune) bool {
 		return r == ' ' || r == '\t' || r == '"' || r == '\'' || r == '`' || r == ';' || r == '&' || r == '|' || r == '(' || r == ')'
@@ -2757,6 +2764,14 @@ func benchLineBuildEnv(line string) bool {
 		}
 		if v, ok := strings.CutPrefix(field, "GOEXPERIMENT="); ok && v != "" {
 			return true
+		}
+		for _, level := range []struct{ key, want string }{
+			{"GOAMD64=", "v1"},
+			{"GOARM64=", "v8.0"},
+		} {
+			if v, ok := strings.CutPrefix(field, level.key); ok && v != "" && !strings.HasPrefix(v, "$") && v != level.want {
+				return true
+			}
 		}
 	}
 	return false
@@ -2842,6 +2857,18 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		{"cgo on beside bench", "CGO_ENABLED=1 $(GO) test -bench=. ./...", true},
 		{"goexperiment beside bench", "GOEXPERIMENT=simd $(GO) test -bench=. ./...", true},
 		{"cgo off beside bench", "CGO_ENABLED=0 $(GO) test -bench=. ./...", false},
+		// A GOAMD64/GOARM64 prefix is the one spelling the exported
+		// level pins cannot close: a shell assignment beside the
+		// command wins over the exported value, so v3 times vector
+		// code the shipped v1 binary never runs while the pin and
+		// probe still read v1. The shipped levels and a make
+		// expansion stay accepted; anything else refuses.
+		{"amd64 v3 beside bench", "GOAMD64=v3 $(GO) test -bench=. ./...", true},
+		{"arm64 v9 beside bench", "GOARM64=v9.0 $(GO) test -bench=. ./...", true},
+		{"amd64 native beside bench", "GOAMD64=native $(GO) test -bench=. ./...", true},
+		{"amd64 shipped beside bench", "GOAMD64=v1 $(GO) test -bench=. ./...", false},
+		{"arm64 shipped beside bench", "GOARM64=v8.0 $(GO) test -bench=. ./...", false},
+		{"amd64 expansion beside bench", "GOAMD64=$(GOAMD64) $(GO) test -bench=. ./...", false},
 	} {
 		flags := speedFlags(tc.command)
 		got := (hasEnabledSpeedFlag(flags, "race") || hasEnabledSpeedFlag(flags, "cover") || hasEnabledSpeedFlag(flags, "coverprofile") ||
