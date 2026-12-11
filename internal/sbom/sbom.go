@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -252,15 +251,19 @@ func purlOf(path, version string) string {
 	return "pkg:golang/" + path + "@" + version
 }
 
-// majorVersionSuffix is the /v2 a module path ends in for a major version
-// above 1. The suffix is part of the path, not the name.
-var majorVersionSuffix = regexp.MustCompile(`^v[2-9][0-9]*$`)
-
-// stripMajorVersion drops a /vN segment, which CycloneDX carries as the
-// component version rather than the name.
+// stripMajorVersion drops a /vN segment (N of at least 2), which CycloneDX
+// carries as the component version rather than the name. The suffix is
+// checked byte by byte — 'v', a digit 2-9, then digits only — rather than
+// by a regexp compiled for the one call New makes per module.
 func stripMajorVersion(path string) string {
-	if base, suffix, found := strings.CutLast(path, "/"); found && majorVersionSuffix.MatchString(suffix) {
-		return base
+	base, suffix, found := strings.CutLast(path, "/")
+	if !found || len(suffix) < 2 || suffix[0] != 'v' || suffix[1] < '2' || suffix[1] > '9' {
+		return path
 	}
-	return path
+	for i := 2; i < len(suffix); i++ {
+		if suffix[i] < '0' || suffix[i] > '9' {
+			return path
+		}
+	}
+	return base
 }

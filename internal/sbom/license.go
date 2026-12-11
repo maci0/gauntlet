@@ -86,25 +86,41 @@ func ResolveLicenses(mods []Module) ([]Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	// One entry per module path: Merge already unions by path, but a caller
+	// handing duplicate paths would otherwise repeat the path on `go list`'s
+	// command line and re-read the same grant file once per duplicate.
+	seen := make(map[string]bool, len(mods))
 	paths := make([]string, 0, len(mods))
 	for _, m := range mods {
-		paths = append(paths, m.Path)
+		if !seen[m.Path] {
+			seen[m.Path] = true
+			paths = append(paths, m.Path)
+		}
 	}
 	dirs, err := moduleDirs(root, paths)
 	if err != nil {
 		return nil, err
 	}
 	out := slices.Clone(mods)
+	licenses := make(map[string]string, len(paths))
 	for i := range out {
+		if lic, done := licenses[out[i].Path]; done {
+			out[i].License = lic
+			continue
+		}
 		dir := dirs[out[i].Path]
 		if dir == "" {
+			licenses[out[i].Path] = ""
 			continue
 		}
 		body, ok := readLicenseFile(dir)
 		if !ok {
+			licenses[out[i].Path] = ""
 			continue
 		}
-		out[i].License = spdxID(body)
+		lic := spdxID(body)
+		licenses[out[i].Path] = lic
+		out[i].License = lic
 	}
 	return out, nil
 }

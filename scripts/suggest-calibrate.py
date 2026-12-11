@@ -75,18 +75,22 @@ def run_picks(run: pathlib.Path) -> tuple[str, set[str]]:
     """Read one recorded run: its directory and the reviews it started in loop 1."""
     directory: str = ""
     loop, reviews = 0, set()
-    for entry in run.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            event = json.loads(entry)
-        except json.JSONDecodeError:
-            continue
-        match event.get("ev"):
-            case "run_start":
-                directory = event.get("dir")
-            case "loop_start":
-                loop = event.get("loop", 0)
-            case "review_start" if loop == 1:
-                reviews.add(event.get("review"))
+    # Streamed line by line: a long run's journal is the largest file this
+    # script reads, and holding it whole (plus its splitlines copy) to walk
+    # it once buys nothing.
+    with run.open(encoding="utf-8", errors="replace") as journal:
+        for entry in journal:
+            try:
+                event = json.loads(entry)
+            except json.JSONDecodeError:
+                continue
+            match event.get("ev"):
+                case "run_start":
+                    directory = event.get("dir")
+                case "loop_start":
+                    loop = event.get("loop", 0)
+                case "review_start" if loop == 1:
+                    reviews.add(event.get("review"))
     return directory, reviews
 
 
@@ -97,19 +101,22 @@ def agent_picks() -> dict[str, set[str]]:
         msg = f"no runs to calibrate against: {index} is missing"
         raise SystemExit(msg)
     picks: dict[str, set[str]] = {}
-    for line in index.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            summary = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not any(a in ("--suggest", "-s") for a in summary.get("args") or []):
-            continue
-        run = pathlib.Path(summary.get("path", ""))
-        if not run.is_file():
-            continue
-        directory, reviews = run_picks(run)
-        if directory and PICK_MIN <= len(reviews) <= PICK_MAX:
-            picks.setdefault(directory, set()).update(reviews)
+    # Streamed like run_picks: the index is append-only across a machine's
+    # whole history, so it only ever grows.
+    with index.open(encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            try:
+                summary = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not any(a in ("--suggest", "-s") for a in summary.get("args") or []):
+                continue
+            run = pathlib.Path(summary.get("path", ""))
+            if not run.is_file():
+                continue
+            directory, reviews = run_picks(run)
+            if directory and PICK_MIN <= len(reviews) <= PICK_MAX:
+                picks.setdefault(directory, set()).update(reviews)
     return picks
 
 

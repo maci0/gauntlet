@@ -19,6 +19,13 @@ import (
 // surviving entries, so a shard within the cap is named whole.
 const splitEntriesMax = 20
 
+// splitMaxFiles is the most paths one split cut lists, the same cap the
+// suggester applies (evidence's scanMaxFiles). A million-file tree's whole
+// listing buys a split no better shard than the first hundred thousand paths
+// do — shards name at most splitEntriesMax entries each — while keeping every
+// path alive as a substring of one giant string it does not need.
+const splitMaxFiles = 100_000
+
 // splitShards divides a file listing into n disjoint scopes for the copies of
 // one --split review. Only source files are dealt (non-code files are in no
 // scope) unless the tree has none. A scope entry is a directory ("dir/") or a
@@ -152,19 +159,31 @@ func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) 
 		return nil, nil
 	}
 	key := splitKey{q.review, q.loop}
+	// The listing and the cut run without mu: `git ls-files` over a large
+	// tree is the slow part, and holding the runner's lock across it stalls
+	// every other lane's scope and session reads behind one subprocess.
+	// Copies of the same pass that arrive together may each cut the same
+	// listing; the result depends on the listing alone, so the cuts agree
+	// and the loser's is simply discarded.
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	shards, ok := r.splits[key]
+	r.mu.Unlock()
 	if !ok {
-		files, err := gitx.Open(wt.Dir).ListFilesAtMost(ctx, 0)
+		files, err := gitx.Open(wt.Dir).ListFilesAtMost(ctx, splitMaxFiles)
 		if err != nil {
 			return nil, err
 		}
 		shards = splitShards(files, q.parts)
-		if r.splits == nil {
-			r.splits = map[splitKey][][]string{}
+		r.mu.Lock()
+		if existing, raced := r.splits[key]; raced && existing != nil {
+			shards = existing
+		} else {
+			if r.splits == nil {
+				r.splits = map[splitKey][][]string{}
+			}
+			r.splits[key] = shards
 		}
-		r.splits[key] = shards
+		r.mu.Unlock()
 	}
 	if q.part-1 >= len(shards) {
 		return nil, nil

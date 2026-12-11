@@ -96,7 +96,35 @@ func Duration(d time.Duration) string {
 // 13 characters. `gauntlet show` prints it before a kind column padded
 // to 13; keep the width so lines align.
 func Clock(t time.Time) string {
-	return t.Local().Format("15:04:05-0700")
+	// Written straight into a stack buffer like Duration's: this stamp is
+	// taken per log line and per journal replay, and Format re-parses its
+	// layout on every call. The fields are the layout's, verbatim: local
+	// hh:mm:ss, a sign, and the zone offset in hhmm. An offset with a
+	// seconds component keeps the layout's truncation (seconds dropped);
+	// one of 100 hours or more falls back to Format, which prints more
+	// digits than the 13 columns callers pad to.
+	lt := t.Local()
+	h, m, s := lt.Clock()
+	_, offset := lt.Zone()
+	sign := byte('+')
+	if offset < 0 {
+		sign = '-'
+		offset = -offset
+	}
+	oh, om := offset/3600, (offset%3600)/60
+	if oh > 99 {
+		return lt.Format("15:04:05-0700")
+	}
+	var buf [13]byte
+	buf[0], buf[1] = byte('0'+h/10), byte('0'+h%10)
+	buf[2] = ':'
+	buf[3], buf[4] = byte('0'+m/10), byte('0'+m%10)
+	buf[5] = ':'
+	buf[6], buf[7] = byte('0'+s/10), byte('0'+s%10)
+	buf[8] = sign
+	buf[9], buf[10] = byte('0'+oh/10), byte('0'+oh%10)
+	buf[11], buf[12] = byte('0'+om/10), byte('0'+om%10)
+	return string(buf[:])
 }
 
 // Count renders an integer with thousands separators.
