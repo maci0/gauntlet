@@ -50,8 +50,11 @@ func TestMakefileHonorsGoSum(t *testing.T) {
 	if !strings.Contains(text, "export GOTOOLCHAIN := local") {
 		t.Fatal("Makefile must export GOTOOLCHAIN=local so builds use the local toolchain rather than downloading over the network")
 	}
-	if !strings.Contains(text, "GOFLAGS= $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)") {
-		t.Fatal("make vuln must clear GOFLAGS and use the pinned govulncheck version")
+	if !strings.Contains(text, "GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)") {
+		t.Fatal("make vuln must clear GOFLAGS, name the pinned toolchain, and use the pinned govulncheck version")
+	}
+	if !strings.Contains(text, "GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)") {
+		t.Fatal("make staticcheck must clear GOFLAGS, name the pinned toolchain, and use the pinned staticcheck version")
 	}
 	if !strings.Contains(text, `mkdir -p "$(TMPDIR)"`) {
 		t.Fatal(`mkdir TMPDIR must quote the path: HOME can contain spaces`)
@@ -2491,6 +2494,16 @@ func TestShotsPreflightTheFontsItNames(t *testing.T) {
 	if guard < 0 || pipefail < 0 || guard > pipefail {
 		t.Error("scripts/shots.sh must check BASH_VERSION before set -o pipefail, the first bashism a POSIX sh rejects")
 	}
+	// The renderer runs under uv, so the interpreter is pinned from
+	// .python-version and the ambient project is isolated: without either,
+	// uv takes the newest patch at or above the floor or the host system
+	// Python, and reads whatever project the maintainer's shell carries, so
+	// the checked-in picture follows the machine it was made on.
+	for _, want := range []string{"UV_PYTHON", ".python-version", "uv run --isolated"} {
+		if !strings.Contains(shots, want) {
+			t.Errorf("scripts/shots.sh must pin %q so the renderer interpreter does not follow the host", want)
+		}
+	}
 	// The frame render goes through make test-pkg, whose RUN_TESTS refuses
 	// a run that selected nothing: a bare `go test -run` exits 0 over a
 	// renamed or constrained-away TestWriteShots and the script then
@@ -2632,7 +2645,12 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 // (-gcflags, which can switch optimization off) likewise time a
 // different build than ships, so a bench command carrying any of
 // them, in any spelling go test accepts, must fail here rather
-// than pass as the shipped-mode figure.
+// than pass as the shipped-mode figure. The same holds for a
+// -tags (a different program), an -exec wrapper (a different
+// runner), a -short (shortened work), and the CGO_ENABLED=1 or
+// GOEXPERIMENT= environment prefixes: none instruments, and each
+// moved the figure off the shipped build or workload while the
+// name scan read it clean.
 //
 // The scan reads logical lines and tokenizes flags the way
 // speedmode_test.go does, not physical lines by substring: a
@@ -2666,7 +2684,10 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 // command through the environment, where speedFlags (which reads only
 // dash-led words) never sees it. The exported Makefile pin (override
 // GOFLAGS := -mod=readonly) covers the ambient value; a per-command
-// prefix is the same flags arriving by the other door.
+// prefix is the same flags arriving by the other door. A -tags, -exec,
+// or -short in the value changes the program, its runner, or its
+// workload the same way it does spelled beside the command, so it
+// refuses here too rather than only under the dash-led scan.
 func benchLineGOFLAGSInstrumented(line string) bool {
 	for _, field := range strings.FieldsFunc(line, func(r rune) bool {
 		return r == ' ' || r == '\t' || r == '"' || r == '\'' || r == '`' || r == ';' || r == '&' || r == '|' || r == '(' || r == ')'
@@ -2675,7 +2696,29 @@ func benchLineGOFLAGSInstrumented(line string) bool {
 		if !ok {
 			continue
 		}
-		if instrumentedSpeedFlags(speedFlags("-x " + value)) {
+		flags := speedFlags("-x " + value)
+		if instrumentedSpeedFlags(flags) || hasEnabledSpeedFlag(flags, "tags") ||
+			hasEnabledSpeedFlag(flags, "exec") || hasEnabledSpeedFlag(flags, "short") {
+			return true
+		}
+	}
+	return false
+}
+
+// benchLineBuildEnv reports whether one logical line prefixes the
+// command with CGO_ENABLED=1 or a non-empty GOEXPERIMENT: the two
+// environment assignments that change the timed build without naming a
+// flag at all (cgo on where the bench target pins it off, or an
+// experiment the shipped build does not carry). The bench line's own
+// CGO_ENABLED=0 pin and an empty GOEXPERIMENT= stay accepted.
+func benchLineBuildEnv(line string) bool {
+	for _, field := range strings.FieldsFunc(line, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '"' || r == '\'' || r == '`' || r == ';' || r == '&' || r == '|' || r == '(' || r == ')'
+	}) {
+		if v, ok := strings.CutPrefix(field, "CGO_ENABLED="); ok && v == "1" {
+			return true
+		}
+		if v, ok := strings.CutPrefix(field, "GOEXPERIMENT="); ok && v != "" {
 			return true
 		}
 	}
@@ -2705,7 +2748,7 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		if !isBench {
 			continue
 		}
-		for _, flag := range []string{"fuzz", "race", "cover", "coverprofile", "gcflags", "ldflags", "toolexec", "asan", "msan", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile"} {
+		for _, flag := range []string{"fuzz", "race", "cover", "coverprofile", "gcflags", "ldflags", "toolexec", "asan", "msan", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile", "tags", "exec", "short"} {
 			if hasEnabledSpeedFlag(flags, flag) {
 				t.Errorf("make bench carries -%s, so its figure is not the shipped-mode workload it promises:\n%s", flag, line)
 			}
@@ -2715,6 +2758,9 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		}
 		if benchLineGOFLAGSInstrumented(line) {
 			t.Errorf("make bench sets GOFLAGS carrying instrumentation the shipped figure never takes:\n%s", line)
+		}
+		if benchLineBuildEnv(line) {
+			t.Errorf("make bench prefixes a build-changing environment assignment (CGO_ENABLED=1 or GOEXPERIMENT), so its figure is not the shipped build it promises:\n%s", line)
 		}
 		if benchtimePinned(line) {
 			t.Errorf("make bench pins -benchtime to a fixed iteration count, so its figure is not the calibrated workload it promises:\n%s", line)
@@ -2748,15 +2794,28 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		{"TESTFLAGS expansion carries default race", "$(GO) test $(TESTFLAGS) -bench=. ./...", true},
 		{"GOFLAGS prefix carries race", "GOFLAGS=-race $(GO) test -bench=. ./...", true},
 		{"GOFLAGS prefix without instrumentation", "GOFLAGS=-mod=readonly $(GO) test -bench=. ./...", false},
+		// -tags, -exec, and -short change the program, its runner, or
+		// its workload without instrumenting it, so the name scan
+		// passed them as shipped-mode figures; the environment
+		// prefixes change the build without naming a flag at all.
+		{"non-shipped tags beside bench", "$(GO) test -bench=. -tags=notoktop ./...", true},
+		{"exec wrapper beside bench", "$(GO) test -bench=. -exec=taskset ./...", true},
+		{"short mode beside bench", "$(GO) test -bench=. -short ./...", true},
+		{"GOFLAGS prefix carries tags", "GOFLAGS=-tags=notoktop $(GO) test -bench=. ./...", true},
+		{"cgo on beside bench", "CGO_ENABLED=1 $(GO) test -bench=. ./...", true},
+		{"goexperiment beside bench", "GOEXPERIMENT=simd $(GO) test -bench=. ./...", true},
+		{"cgo off beside bench", "CGO_ENABLED=0 $(GO) test -bench=. ./...", false},
 	} {
 		flags := speedFlags(tc.command)
 		got := (hasEnabledSpeedFlag(flags, "race") || hasEnabledSpeedFlag(flags, "cover") || hasEnabledSpeedFlag(flags, "coverprofile") ||
 			hasEnabledSpeedFlag(flags, "gcflags") || hasEnabledSpeedFlag(flags, "ldflags") || hasEnabledSpeedFlag(flags, "toolexec") || hasEnabledSpeedFlag(flags, "asan") || hasEnabledSpeedFlag(flags, "msan") || hasEnabledSpeedFlag(flags, "fuzz") ||
 			hasEnabledSpeedFlag(flags, "cpuprofile") || hasEnabledSpeedFlag(flags, "memprofile") ||
 			hasEnabledSpeedFlag(flags, "trace") || hasEnabledSpeedFlag(flags, "blockprofile") ||
-			hasEnabledSpeedFlag(flags, "mutexprofile") || benchtimePinned(tc.command) ||
+			hasEnabledSpeedFlag(flags, "mutexprofile") || hasEnabledSpeedFlag(flags, "tags") ||
+			hasEnabledSpeedFlag(flags, "exec") || hasEnabledSpeedFlag(flags, "short") ||
+			benchtimePinned(tc.command) ||
 			strings.Contains(tc.command, "$(TESTFLAGS)") || strings.Contains(tc.command, "${TESTFLAGS}") ||
-			benchLineGOFLAGSInstrumented(tc.command)) &&
+			benchLineGOFLAGSInstrumented(tc.command) || benchLineBuildEnv(tc.command)) &&
 			(hasSpeedFigure(flags) || benchtimePinned(tc.command))
 		if got != tc.want {
 			t.Errorf("%s: bench guard refused %v, want %v:\n%s", tc.name, got, tc.want, tc.command)

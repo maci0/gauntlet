@@ -46,6 +46,49 @@ func TestMaskNonCodePinsRegexSemantics(t *testing.T) {
 	}
 }
 
+// TestIsDomainArrowPinsRegexSemantics pins isDomainArrow to the former
+// domainArrow regex, as TestMaskNonCodePinsRegexSemantics pins maskNonCode.
+// The regex was: ^=\\s*(?:async\\s+)?(?:\\([^{};\\n]*\\)|[A-Za-z_$][A-Za-z_0-9$]*)\\s*=>
+// Each case below is the regex's answer, rest starting with "=". The rows
+// the hand scan needed care on are pinned by name: the bare-async fallback
+// (=async => reads async as the identifier, the prefixed path alone would
+// miss it), the greedy last-closer choice ((a) => (b) still matches only
+// via the earlier closer), and a forbidden byte ending the paren search.
+// A future edit that breaks one of these changes which identifiers count
+// as callable arrows, and with it the domain marks, silently.
+func TestIsDomainArrowPinsRegexSemantics(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{"= x =>", true},
+		{"=async x =>", true},
+		{"= async =>", true},
+		{"=(a, b) =>", true},
+		{"=(a) => (b) =>", true},
+		{"=x=>", true},
+		{"=$_x9 =>", true},
+		{"= async (a) =>", true},
+		{"=", false},
+		{"= ", false},
+		{"= 9x =>", false},
+		{"= (a =>", false},
+		{"= (a;b) =>", false},
+		{"= (a\nb) =>", false},
+		{"= x => y", true},
+		{"= x", false},
+		{"= _ =>", true},
+		{"= $ =>", true},
+		{"= async =>", true},
+		{"= asyncx =>", true},
+		{"= (a) x =>", false},
+	} {
+		if got := isDomainArrow([]byte(tc.in)); got != tc.want {
+			t.Errorf("isDomainArrow(%q) = %v, want %v (former domainArrow regex)", tc.in, got, tc.want)
+		}
+	}
+}
+
 // domainBenchHead builds one production-sized head: peekBytes bytes, the
 // bound peek reads in suggest.go, holding one copy of the seeded domain
 // code. seedLast puts that code at the end, so the scan's early exit (it

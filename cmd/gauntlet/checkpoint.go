@@ -164,31 +164,66 @@ func readCheckpoint(path string) (checkpoint, error) {
 // still owns. err is that failure, and the caller refuses the resume over it
 // while saying which of the two it is, because the two need different things
 // of the operator.
+//
+// The resume caller holds every lock this probe takes until the probe
+// ends, so no directory can be claimed between its check and the next
+// directory's check; the locks come off before the exec, as doReload's do,
+// and the successor's own Acquire is the gate that keeps another run out
+// of the tree. A listing only reports state, and releases each probe lock
+// as it goes.
 func busyDir(cp checkpoint) (string, error) {
+	dir, _, err := probeBusy(checkpointDirs(cp), false)
+	return dir, err
+}
+
+func checkpointDirs(cp checkpoint) []string {
 	dirs := make([]string, 0, len(cp.Handoff.Dirs))
 	for dir := range cp.Handoff.Dirs {
 		dirs = append(dirs, dir)
+	}
+	return dirs
+}
+
+// probeBusy tries the directories in collation order and names the first
+// busy one. With holdLocks it keeps each lock it takes until the probe
+// ends and returns them for the caller to release; a listing passes false
+// and the probe releases each lock as it goes.
+func probeBusy(dirs []string, holdLocks bool) (string, []*runner.Lock, error) {
+	var held []*runner.Lock
+	release := func() {
+		for _, lock := range held {
+			lock.Release()
+		}
 	}
 	// Collation, not byte order, for the same reason summarizeCheckpoint
 	// sorts its listing that way: the directory this names is printed to
 	// the operator, and a checkout called "Ökonto" has to be the one the
 	// collated listing leads with rather than the one byte order reaches
-	// last. The traversal order is otherwise invisible — every directory
-	// is tried until one blocks — but which busy directory gets named
-	// when two block is this order's first, and it has to agree with the
-	// listing beside it.
+	// last.
 	fuzzy.Sort(dirs)
 	for _, dir := range dirs {
 		lock, err := runner.Acquire(runner.LockPath(dir))
 		if errors.Is(err, runner.ErrLocked) {
-			return dir, nil
+			if holdLocks {
+				return dir, held, nil
+			}
+			release()
+			return dir, nil, nil
 		}
 		if err != nil {
-			return dir, err
+			if holdLocks {
+				return dir, held, err
+			}
+			release()
+			return dir, nil, err
 		}
-		lock.Release()
+		if holdLocks {
+			held = append(held, lock)
+		} else {
+			lock.Release()
+		}
 	}
-	return "", nil
+	return "", held, nil
 }
 
 // reexec is the exec a resume ends in, a variable so a test can run the
@@ -217,18 +252,32 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 	if err != nil {
 		return failExit("failed", err.Error())
 	}
-	switch dir, lerr := busyDir(cp); {
+	// Keep each probed lock until the probe ends, so no directory can be
+	// claimed between its check and the next directory's check; the locks
+	// come off again before the exec, as doReload's do, with the successor
+	// taking them itself. Another run's lockAll takes directories in
+	// schedule order and never blocks on a lock this probe is acquiring
+	// briefly: its Acquire refuses rather than waits, so holding an
+	// earlier directory while it holds a later one cannot deadlock here.
+	busyDirName, heldLocks, lerr := probeBusy(checkpointDirs(cp), true)
+	releaseHeld := func() {
+		for _, lock := range heldLocks {
+			lock.Release()
+		}
+	}
+	defer releaseHeld()
+	switch {
 	case lerr != nil:
 		msg := fmt.Sprintf("run %s cannot resume: cannot tell whether %s is busy: %v",
-			runID, normalize.Sanitize(normalize.RedactHome(dir)), lerr)
+			runID, normalize.Sanitize(normalize.RedactHome(busyDirName)), lerr)
 		fmt.Fprintln(os.Stderr, msg)
 		// The same Acquire failure is a failed command everywhere else. Exit
 		// 75 would tell a script that another instance holds the lock.
 		noteExit("failed", msg, "")
 		return exitFail
-	case dir != "":
+	case busyDirName != "":
 		msg := fmt.Sprintf("run %s cannot resume: a gauntlet is running in %s", runID,
-			normalize.Sanitize(normalize.RedactHome(dir)))
+			normalize.Sanitize(normalize.RedactHome(busyDirName)))
 		fmt.Fprintln(os.Stderr, msg)
 		noteExit("locked", msg, "")
 		return exitLocked
@@ -279,17 +328,24 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 			if err != nil {
 				return failExit("failed", fmt.Sprintf("run %s cannot resume: %v", runID, err))
 			}
+			// Locks come off before the exec, as doReload's do: the
+			// successor takes them itself, and a real exec would drop
+			// them with the image either way. Another run starting in
+			// the gap loses to the successor's own Acquire, which
+			// refuses rather than sharing the tree.
+			releaseHeld()
 			err = reexec(exe, statePath, cp.Argv)
 		} else {
 			fmt.Fprintf(out, "Resuming run %s in %s: gauntlet %s\n", runID,
 				normalize.Sanitize(normalize.RedactHome(cp.Cwd)),
 				normalize.Sanitize(strings.Join(journaledArgs(cp.Argv), " ")))
+			releaseHeld()
 			err = reexec(exe, statePath, cp.Argv)
 		}
 	}
 	if err != nil {
-		// No successor will read the handoff, and one left behind would be
-		// swept as stale anyway; the checkpoint stays for the next attempt.
+		// A failed reexec leaves this process running, so the held locks
+		// go with its exit path below; a real reexec never returns here.
 		msg := fmt.Sprintf("run %s cannot resume: %v", runID, err)
 		if derr := selfupdate.DropState(statePath); derr != nil {
 			msg = fmt.Sprintf("%s\n%s", msg, derr)

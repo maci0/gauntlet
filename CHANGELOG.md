@@ -32,6 +32,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   index, and a counter that cannot be read or written aborts the rewrite
   with the old index untouched instead of landing new rows beside a stale
   counter peers still trusted.
+- `make staticcheck` and `make vuln` now name the pinned Go release for the
+  tool they fetch with `go run`, so a newer local toolchain no longer runs
+  those checks with a compiler the pin never ran. `scripts/shots.sh` pins
+  its renderer's interpreter from `.python-version` and isolates the
+  `uv run`, so the checked-in screenshots no longer follow the maintainer's
+  Python or project. Every workflow's `setup-uv` step is held to one
+  action commit by `TestUvStepsPinOneActionCommit`.
 
 ## 1.61.1
 

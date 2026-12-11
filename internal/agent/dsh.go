@@ -251,8 +251,26 @@ func dshDefaultProvider(base []string, now func() time.Time) (string, error) {
 		dshProbes.inflight[key] = done
 		dshProbes.Unlock()
 
-		p = dshProviderProbe{at: now()}
-		p.provider, p.err = (*dumpDshConfig.Load())(base)
+		// A panicking probe must still retire its in-flight entry and wake
+		// its waiters, the way runProbeCtx in internal/runner/acp.go does:
+		// without this, a waiter parks forever on a channel nobody closes,
+		// and this wait has no context to cancel out of it. The panic
+		// re-raises after cleanup so it is not swallowed; the woken waiter
+		// loops and becomes the next leader.
+		p = func() (probe dshProviderProbe) {
+			defer func() {
+				if rec := recover(); rec != nil {
+					dshProbes.Lock()
+					delete(dshProbes.inflight, key)
+					close(done)
+					dshProbes.Unlock()
+					panic(rec)
+				}
+			}()
+			probe.at = now()
+			probe.provider, probe.err = (*dumpDshConfig.Load())(base)
+			return probe
+		}()
 
 		dshProbes.Lock()
 		if len(dshProbes.byBase) >= dshProbeMapMax {

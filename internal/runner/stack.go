@@ -438,7 +438,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 		}
 
 		next, nextTip, done := r.publishStackLayer(ctx, loopNo, i, q, branch, wt, &res,
-			parent, parentTip, published+1, launchBefore)
+			parent, parentTip, published+1, launchBefore, probe)
 		if !done {
 			return false
 		}
@@ -462,7 +462,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 // did not land. done is false only when the checkout cannot take another
 // layer. A recorded failure with done true leaves the pass running.
 func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex int, q queued, branch string,
-	wt *gitx.Worktree, res *Result, parent, parentTip string, layer int, launchBefore string) (string, string, bool) {
+	wt *gitx.Worktree, res *Result, parent, parentTip string, layer int, launchBefore string, probe *stackProbe) (string, string, bool) {
 	review := q.review
 
 	changes, chErr := treeChanges(context.WithoutCancel(ctx), wt.Dir)
@@ -521,12 +521,13 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	// cannot happen (no usable topic, or the name is taken locally or on
 	// the remote) keeps the provisional name, which is unique by
 	// construction; the stack stays publishable either way.
-	if final := r.stackFinalBranch(ctx, loopNo, scheduleIndex, review, title, branch); final != "" {
+	if final := r.stackFinalBranch(ctx, loopNo, scheduleIndex, review, title, branch, probe); final != "" {
 		if err := wt.RenameBranch(ctx, final); err != nil {
 			r.log("Keeping provisional stack branch %s: %v", branch, err)
 		} else {
 			branch = final
 			res.Branch = final
+			probe.remember(final)
 		}
 	}
 	body := r.stackBody(ctx, review, title, wt.Dir, parentTip, "HEAD", parent, layer, res.FileNotes)
@@ -828,11 +829,12 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	// but never for a name the remote already knows: the remote must stay
 	// self-describing, and renaming under an open PR would strand its head.
 	if branch == provisional && !remoteFound {
-		if final := r.stackFinalBranch(ctx, loopNo, scheduleIndex, review, title, branch); final != "" {
+		if final := r.stackFinalBranch(ctx, loopNo, scheduleIndex, review, title, branch, probe); final != "" {
 			if err := r.repo.RenameBranch(ctx, branch, final); err != nil {
 				r.log("Keeping provisional stack branch %s: %v", branch, err)
 			} else {
 				branch = final
+				probe.remember(final)
 			}
 		}
 	}
@@ -879,25 +881,37 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 // stack's short base tip appended at the end, where nobody reads it; if even
 // that is taken, "" says to keep the provisional name, which is unique by
 // construction.
-func (r *Runner) stackFinalBranch(ctx context.Context, loopNo, index int, review, subject, current string) string {
+func (r *Runner) stackFinalBranch(ctx context.Context, loopNo, index int, review, subject, current string, probe *stackProbe) string {
 	final := gitx.StackLoopFinalBranch(r.stackPass(loopNo), index, review, subject)
 	if final == "" || final == current {
 		return ""
 	}
-	if !r.stackNameTaken(ctx, final) {
+	if !r.stackNameTaken(ctx, final, probe) {
 		return final
 	}
 	final += "-" + normalize.Clip(r.stackBaseTip, shortDisambiguatorLen)
-	if final == current || r.stackNameTaken(ctx, final) {
+	if final == current || r.stackNameTaken(ctx, final, probe) {
 		return ""
 	}
 	return final
 }
 
 // stackNameTaken reports whether a branch name is already in use locally or
-// on the remote. An unreadable remote counts as taken: renaming onto a name
-// that cannot be checked risks a rejected push over what is only cosmetics.
-func (r *Runner) stackNameTaken(ctx context.Context, name string) bool {
+// on the remote. The pass probe already listed every review/ branch locally
+// and on the remote, so a loaded probe answers from that listing instead of
+// paying a Tip and an ls-remote per layer for a name only a pre-existing
+// branch could hold: a layer's candidate embeds its schedule index, which
+// no earlier layer in the pass shares, and probe.remember folds each rename
+// back in. An unreadable remote counts as taken on the live path: renaming
+// onto a name that cannot be checked risks a rejected push over what is only
+// cosmetics.
+func (r *Runner) stackNameTaken(ctx context.Context, name string, probe *stackProbe) bool {
+	if probe != nil && probe.loaded && probe.err == nil {
+		if _, ok := probe.remotes[name]; ok {
+			return true
+		}
+		return slices.Contains(probe.locals, name)
+	}
 	if _, err := r.repo.Tip(ctx, "refs/heads/"+name); err == nil {
 		return true
 	}
@@ -909,6 +923,18 @@ func (r *Runner) stackNameTaken(ctx context.Context, name string) bool {
 		_, found, err = r.repo.RemoteBranchTip(ctx, r.cfg.PushRemote, name)
 	}
 	return err != nil || found
+}
+
+// remember folds a branch this pass renamed into the probe listing, so a
+// later taken-check in the same pass sees it without a fresh listing. A
+// not-yet-loaded probe has nothing to fold into.
+func (p *stackProbe) remember(name string) {
+	if p == nil || !p.loaded || p.err != nil {
+		return
+	}
+	if _, ok := p.remotes[name]; !ok && !slices.Contains(p.locals, name) {
+		p.locals = append(p.locals, name)
+	}
 }
 
 // stackKeep is a layer whose commit stays and whose failure must not end

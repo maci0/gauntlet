@@ -637,16 +637,58 @@ func mergeGitEnv(extra []string) []string {
 	if len(extra) == 0 {
 		return gitEnv()
 	}
-	return runx.OverlayOn(gitEnv(), extra)
+	// One OverlayOn over AbsPATHEnv with gitEnv's pins and the caller's
+	// extra together, instead of building AbsPATHEnv twice: gitEnv's
+	// OverlayOn on extra, then this one's on the result. The combined
+	// drop set is the union, so every ambient entry either pass dropped
+	// is still dropped, and the append order is gitLocale,
+	// GIT_SSH_COMMAND (when defaulted), then extra — the same order the
+	// two passes produced, since the second pass appended extra last.
+	// A caller extra naming LC_ALL or GIT_SSH_COMMAND would have won in
+	// the two-pass form by replacing the pin the first pass appended;
+	// here it wins the same way, in the append itself.
+	// The locale pin and the ssh default are added only when extra does
+	// not name them itself: in the two-pass form a caller-supplied
+	// LC_ALL or GIT_SSH_COMMAND replaced the pin the first pass had
+	// appended, so emitting both would leave the pin standing behind
+	// it (getenv returns the first match).
+	has := func(key string) bool {
+		for _, e := range extra {
+			if k, _, _ := strings.Cut(e, "="); k == key {
+				return true
+			}
+		}
+		return false
+	}
+	pins := make([]string, 0, len(extra)+2)
+	if !has("LC_ALL") {
+		pins = append(pins, gitLocale)
+	}
+	if !has("GIT_SSH_COMMAND") && strings.TrimSpace(os.Getenv("GIT_SSH_COMMAND")) == "" {
+		pins = append(pins, "GIT_SSH_COMMAND=ssh")
+	}
+	pins = append(pins, extra...)
+	return runx.OverlayOn(runx.AbsPATHEnv(), pins)
 }
 
 // extraSafeConfigLocked is extraSafeConfig for a caller already holding
 // safeMu, and for a handle that has inherited another one's overlay.
 func (r *Repo) extraSafeConfigLocked() []string {
-	if !r.safeReady || r.safeStamp != stampConfig(r.safeConfig) || r.safeWatchedStale() {
+	// The local config is stamped once per call and that stamp files the
+	// rebuilt overlay, instead of stamping twice (the stale check, then
+	// again after the rebuild). buildExtraSafe re-resolves safeConfig, so
+	// the stamp is re-read after it only when the path changed under the
+	// rebuild — the cold case, where safeConfig was "" on entry.
+	prevPath := r.safeConfig
+	stamp := stampConfig(prevPath)
+	if !r.safeReady || r.safeStamp != stamp || r.safeWatchedStale() {
 		r.extraSafe = r.buildExtraSafe()
 		r.safeReady = true
-		r.safeStamp = stampConfig(r.safeConfig)
+		if r.safeConfig != prevPath {
+			r.safeStamp = stampConfig(r.safeConfig)
+		} else {
+			r.safeStamp = stamp
+		}
 	}
 	return r.extraSafe
 }

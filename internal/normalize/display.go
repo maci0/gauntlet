@@ -20,7 +20,46 @@ import (
 // survives it unchanged is safe to show and to store as text; one that does
 // not carried something a reader could not be shown verbatim.
 func Sanitize(s string) string {
-	return stripControl(strings.ReplaceAll(s, "\t", " "))
+	// One scan settles tab, control, and validity together: the previous
+	// ReplaceAll pass allocated a copy of every tabbed string and then
+	// stripControl rescanned it. A tab here becomes one space (not the
+	// four stripControl uses: Sanitize's contract, pinned by tests).
+	if printableASCIIPrefix(s, len(s)) {
+		return s
+	}
+	// Slow path: rebuild rune by rune. Printable-ASCII runs (the common
+	// shape: a long path with one hostile byte near the end) are copied
+	// whole, and only the tail from the first byte needing a rewrite —
+	// tab, control, formatting, or invalid UTF-8 — is decoded per rune.
+	clean := true
+	at := 0
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if (r == utf8.RuneError && size <= 1) || needsStripControl(r) {
+			clean, at = false, i
+			break
+		}
+		i += size
+	}
+	if clean {
+		return s
+	}
+	// The prefix before the first bad rune is already clean text. A tab
+	// in the tail becomes one space here, unlike stripControl below,
+	// which expands it to four.
+	var b strings.Builder
+	b.Grow(len(s))
+	b.WriteString(s[:at])
+	for _, r := range s[at:] {
+		switch {
+		case r == '\t':
+			b.WriteByte(' ')
+		case isControl(r):
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // Display makes untrusted text safe to write to a terminal while leaving every
@@ -232,6 +271,23 @@ func NewDisplayWriter(dst io.Writer) *DisplayWriter {
 	return &DisplayWriter{dst: dst}
 }
 
+// displayClean reports whether Display would return the line's text
+// unchanged: no ESC byte (any escape needs the regex in Display), and
+// every byte printable ASCII. '\n' never reaches it (Write splits at the
+// newline), and '\r' is outside the printable range, so a CRLF line
+// takes the Display path and keeps its rendering through stripControl.
+func displayClean(line []byte) bool {
+	if bytes.IndexByte(line, 0x1b) >= 0 {
+		return false
+	}
+	for _, c := range line {
+		if c < 0x20 || c > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 // Write implements io.Writer, forwarding the line-structured form of whatever
 // p carries. It always reports len(p): a line the destination rejects comes
 // back as the error, which is where an io.Writer reports it.
@@ -255,7 +311,18 @@ func (w *DisplayWriter) Write(p []byte) (int, error) {
 			return n, w.drain("", false)
 		}
 		if len(w.held) == 0 {
-			if _, err := io.WriteString(w.dst, Display(string(p[:i]))+"\n"); err != nil {
+			// A clean line (by far the common case for a child writing
+			// ordinary output) goes to dst without a string copy or a
+			// concatenation: it is the caller's bytes plus its newline.
+			line := p[:i]
+			if displayClean(line) {
+				if _, err := w.dst.Write(line); err != nil {
+					return n, err
+				}
+				if _, err := io.WriteString(w.dst, "\n"); err != nil {
+					return n, err
+				}
+			} else if _, err := io.WriteString(w.dst, Display(string(line))+"\n"); err != nil {
 				return n, err
 			}
 			p = p[i+1:]

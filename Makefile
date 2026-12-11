@@ -650,7 +650,10 @@ vet: ## run go vet
 # the gate, and the version a run uses is the one this Makefile records
 # instead of whatever is on PATH. GOFLAGS is cleared for the same reason
 # govulncheck clears it: -mod=readonly is this module's build flag, and the
-# analyzer is a separate module resolved by the proxy.
+# analyzer is a separate module resolved by the proxy. GOTOOLCHAIN names
+# the pinned release explicitly: the analyzer's module graph names a
+# toolchain too, and a local toolchain newer than the pin would run checks
+# that pin never ran.
 #
 # The tag set is the caller's, the same variable vet reads, so one of the
 # three shipped configurations can be checked on its own.
@@ -680,7 +683,7 @@ staticcheck: ## run every staticcheck check under $(TAGS)
 			exit 1; \
 		fi; \
 		rm -f "$$probe"
-	GOFLAGS= $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -checks=all $(GOTAGS) ./...
+	GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -checks=all $(GOTAGS) ./...
 
 # go.mod carries the supply chain and go.sum the hashes, and nothing else
 # reads either: -mod=readonly stops a build from rewriting them, and the
@@ -988,8 +991,10 @@ shots: ## regenerate the README screenshots with scripts/shots.sh
 
 # Advisory scan of the dependency graph, the same invocation vulnscan.yml
 # runs on pull requests that touch go.mod or go.sum. The executable is pinned
-# for reproducibility; it still reads the current advisory database. One of
-# three network targets, with check-scripts and the first go command.
+# for reproducibility, and GOTOOLCHAIN names the pinned release for it, the
+# same way `make staticcheck` names it for the analyzer; it still reads the
+# current advisory database. One of three network targets, with
+# check-scripts and the first go command.
 .PHONY: vuln
 vuln: | test-tmpdir
 vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs)
@@ -1001,7 +1006,7 @@ vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs
 			exit 1; \
 		fi; \
 		rm -f "$$probe"
-	GOFLAGS= $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(GOTAGS) ./...
+	GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(GOTAGS) ./...
 
 # The published site is the one deploy this tree ships, and it had no
 # make target at all: a maintainer ran an unpinned wrangler from PATH with

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/maci0/gauntlet/internal/fuzzy"
 )
 
 // TailBytes is how much of an agent's output is kept for usage parsing. Usage
@@ -83,9 +85,16 @@ func ParseUsage(tail []byte) Usage {
 }
 
 // MayCarryUsage is a fast pre-filter: agents print thousands of lines and only
-// a handful mention tokens, so the regexes should not see the rest.
+// a handful mention tokens, so the regexes should not see the rest. The
+// case-insensitive patterns spell the word in any casing, so the gate folds
+// case too: the two-case substring test passed a mixed-case "ToKeN used"
+// line the (?i) patterns would have read, and the live rate then reported
+// no tokens for a run that printed them. fuzzy.Fold uppercases, so the
+// folded needle is uppercase; its fast path copies only past the first
+// lowercase letter, and a mixed-case token word always has one.
 func MayCarryUsage(line string) bool {
-	return strings.Contains(line, "oken") || strings.Contains(line, "OKEN")
+	return strings.Contains(line, "oken") || strings.Contains(line, "OKEN") ||
+		strings.Contains(fuzzy.Fold(line), "OKEN")
 }
 
 // maxPlausible bounds what a counter may claim. Agents print their own

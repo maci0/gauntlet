@@ -235,11 +235,12 @@ func (r *Repo) snapshotTree(ctx context.Context, dropScratch bool) (string, erro
 		return "", fmt.Errorf("cannot snapshot the worktree: %w", err)
 	}
 	if dropScratch {
-		for _, p := range []string{".gauntlet", ".gauntlet.lock"} {
-			if _, err := r.runIndex(ctx, tmpName, gitNormal,
-				"rm", "-r", "--cached", "--ignore-unmatch", "--", p); err != nil {
-				return "", fmt.Errorf("cannot ignore scratch in the launch checkout: %w", err)
-			}
+		// One rm for both paths: --ignore-unmatch covers whichever of the
+		// two scratch names is absent, so a single process does the work
+		// two did on every LaunchTree call (twice per stacked review).
+		if _, err := r.runIndex(ctx, tmpName, gitNormal,
+			"rm", "-r", "--cached", "--ignore-unmatch", "--", ".gauntlet", ".gauntlet.lock"); err != nil {
+			return "", fmt.Errorf("cannot ignore scratch in the launch checkout: %w", err)
 		}
 	}
 	out, err := r.runIndex(ctx, tmpName, gitQuick, "write-tree")

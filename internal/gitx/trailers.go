@@ -86,18 +86,34 @@ func foldByte(b byte) byte {
 // whole body is trailers keeps its original text rather than becoming
 // an empty commit.
 func stripAITrailers(msg string) string {
-	lines := strings.Split(strings.ReplaceAll(msg, "\r\n", "\n"), "\n")
-	keep := lines[:0:0]
+	// SplitSeq walks the lines without materializing the slice ReplaceAll
+	// would build a copy for: the common case (no trailer) returns msg
+	// untouched, so the only allocation then is the keep slice the strip
+	// itself needs. Lines are read with any trailing '\r' folded away,
+	// the same normalization ReplaceAll applied.
+	// The kept lines must be materialised for the trailing-blank trim and
+	// the join below, so collect them in the same pass.
+	var keep []string
 	dropped := false
-	for _, l := range lines {
+	lastKept := false
+	for l := range strings.SplitSeq(msg, "\n") {
+		l = strings.TrimSuffix(l, "\r")
 		if aiTrailer(l) {
 			dropped = true
+			lastKept = false
 			continue
 		}
 		keep = append(keep, l)
+		lastKept = true
 	}
 	if !dropped {
 		return msg
+	}
+	// ReplaceAll only folds a '\r' that precedes a '\n'; the final line has
+	// no '\n' after it, so a trailing '\r' there survives verbatim. Restore
+	// the one TrimSuffix above took from a kept final line.
+	if lastKept && strings.HasSuffix(msg, "\r") {
+		keep[len(keep)-1] += "\r"
 	}
 	for len(keep) > 0 && strings.TrimSpace(keep[len(keep)-1]) == "" {
 		keep = keep[:len(keep)-1]

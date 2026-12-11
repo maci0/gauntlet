@@ -60,11 +60,10 @@ const WaitGrace = 10 * time.Second
 // mu, and Bytes returns a copy, since handing the buffer's own slice to a
 // caller racing a late Write would still race whatever copy the caller
 // then reads from it, and the buffer's own slice would alias the next
-// Write. Hit is the one field a caller reads directly, so its read is
-// ordered only after the copy goroutines have been joined (cmd.Run
-// returning) with no grandchild holding the pipe — the way every caller
-// here uses it; a read concurrent with Write still races on it, and new
-// code reads Capped instead.
+// Write. Hit's direct read is ordered only after the copy goroutines
+// have been joined (Cmd.Run returning) with no grandchild holding the
+// pipe; a read concurrent with Write races on it, so callers read
+// Capped instead.
 type Writer struct {
 	mu    sync.Mutex
 	buf   bytes.Buffer
@@ -538,27 +537,26 @@ func FirstLine(s string) string {
 // and relative segments so subprocesses never resolve binaries from the
 // working directory.
 func CleanPATH(raw string) string {
-	// A raw PATH already made only of absolute entries (the common
-	// launch case, and every memo fill after the first) cleans to
-	// itself: SplitList+Join would rebuild the same string through a
-	// slice. Any empty or relative entry falls through to the filter.
-	clean := raw != ""
-	for _, dir := range filepath.SplitList(raw) {
-		if dir == "" || !filepath.IsAbs(dir) {
-			clean = false
-			break
+	// One SplitList pass, not two: the entries kept here are the ones the
+	// dirty case joins, so a PATH with a relative or empty entry splits
+	// once instead of being scanned to prove it dirty and split again to
+	// filter it. When nothing was dropped the kept entries are raw's own
+	// entries, so the join is skipped and raw returns itself — the common
+	// launch case, and every memo fill after the first.
+	parts := filepath.SplitList(raw)
+	kept := parts[:0]
+	dropped := false
+	for _, dir := range parts {
+		if dir != "" && filepath.IsAbs(dir) {
+			kept = append(kept, dir)
+		} else {
+			dropped = true
 		}
 	}
-	if clean {
+	if !dropped && raw != "" {
 		return raw
 	}
-	keep := make([]string, 0, 16)
-	for _, dir := range filepath.SplitList(raw) {
-		if dir != "" && filepath.IsAbs(dir) {
-			keep = append(keep, dir)
-		}
-	}
-	return strings.Join(keep, string(os.PathListSeparator))
+	return strings.Join(kept, string(os.PathListSeparator))
 }
 
 // defaultPathDirs are the absolute directories a process with no PATH falls
@@ -703,18 +701,24 @@ func OverlayOn(env, extra []string) []string {
 	if len(extra) == 0 {
 		return env
 	}
-	drop := make(map[string]struct{}, len(extra))
-	for _, kv := range extra {
-		key, _, _ := strings.Cut(kv, "=")
-		drop[key] = struct{}{}
+	keys := make([]string, len(extra))
+	for i, e := range extra {
+		k, _, _ := strings.Cut(e, "=")
+		keys[i] = k
 	}
 	out := make([]string, 0, len(env)+len(extra))
 	for _, kv := range env {
 		key, _, _ := strings.Cut(kv, "=")
-		if _, ok := drop[key]; ok {
-			continue
+		drop := false
+		for _, ekey := range keys {
+			if key == ekey {
+				drop = true
+				break
+			}
 		}
-		out = append(out, kv)
+		if !drop {
+			out = append(out, kv)
+		}
 	}
 	return append(out, extra...)
 }

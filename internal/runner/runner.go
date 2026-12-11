@@ -519,16 +519,23 @@ func (r *Runner) RequestFinish() { r.finish.Store(true); r.wakeLanes() }
 // reload or a resume, because only this loop's queue is handed over; carry
 // the later loops' progress in the handoff if that repeat work shows up.
 func (ro *rolling) oldestLocked() (running, queued []string) {
-	oldest := 0
+	// found, not a 0 sentinel: loop 0 is a real value here (the zero-value
+	// laneItem), and a sentinel of 0 treats "oldest is loop 0" as "nothing
+	// seen yet", so a later loop overwrites it and loop 0's reviews drop
+	// out of the handoff a successor continues from, silently lost.
+	oldest, found := 0, false
 	for _, q := range ro.running {
-		if oldest == 0 || q.loop < oldest {
-			oldest = q.loop
+		if !found || q.loop < oldest {
+			oldest, found = q.loop, true
 		}
 	}
 	for _, q := range ro.queue {
-		if oldest == 0 || q.loop < oldest {
-			oldest = q.loop
+		if !found || q.loop < oldest {
+			oldest, found = q.loop, true
 		}
+	}
+	if !found {
+		return nil, nil
 	}
 	for _, q := range ro.running {
 		if q.loop == oldest {

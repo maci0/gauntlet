@@ -398,7 +398,9 @@ func keepPrevious(self string) error {
 		os.Remove(tmpName) // no-op once the rename succeeded
 	}()
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, h), in); err != nil {
+	// Buffer the copy, as fileSum does: an unbuffered MultiWriter copy reads
+	// through the hash in small fragments; a 128 KiB buffer runs at page size.
+	if _, err := io.CopyBuffer(io.MultiWriter(tmp, h), in, make([]byte, 128<<10)); err != nil {
 		return fmt.Errorf("cannot keep %s for rollback: %w", prev, err)
 	}
 	if err := tmp.Sync(); err != nil {
