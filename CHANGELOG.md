@@ -52,6 +52,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   exports `GOENV=off`, so that write never reached the next probe and the
   named remedy left the failure in place. Each message names only the
   environment-variable override that takes effect.
+- One oversized journal event or index row no longer hides a whole run:
+  the journal writer turns an event past its line bound away alone
+  (counted, and named at Close) instead of writing a line every reader
+  refuses, and the index writers refuse an oversized row the same way;
+  readers skip a pre-existing oversized line or row whole, so the runs
+  around it still list, rebuild, and prune.
 - `make check` passes again: two unreachable helpers (`prefixFor`,
   `helpMotionSeg`) and one `strings.Index` comparison the pinned
   staticcheck simplification flagged made `staticcheck -checks=all` red

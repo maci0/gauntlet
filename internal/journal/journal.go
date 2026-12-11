@@ -559,13 +559,17 @@ type Journal struct {
 	mu  sync.Mutex
 	f   *os.File
 	w   *lineBuffer
-	enc *json.Encoder
 	err error
 	// dropped counts the events Write turned away after err was set. The
 	// error itself names the failure once; the count is what says how much
 	// of the run the journal never recorded, so a summary that reads as
 	// complete is not taken at face value.
 	dropped int
+	// oversized says err holds ErrLineTooLong: a per-event refusal, so
+	// Write does not wall off on it the way it does a failed write. The
+	// dropped count still names every event turned away, and Close
+	// still fails on err, so the loss is reported once, not hidden.
+	oversized bool
 	// syncedAt is the journal length the last successful sync recorded.
 	// Flush syncs only bytes past it, which includes complete lines the
 	// buffer wrote through on size alone: those reached the file but no
@@ -653,7 +657,7 @@ func Open(runID string, now time.Time) (*Journal, error) {
 		}
 	}
 	w := &lineBuffer{f: f, buf: make([]byte, 0, journalBufferBytes)}
-	return &Journal{runID: runID, path: path, f: f, w: w, enc: json.NewEncoder(w)}, nil
+	return &Journal{runID: runID, path: path, f: f, w: w}, nil
 }
 
 // journalBufferBytes is how much a journal holds before it writes. It trades
@@ -783,12 +787,27 @@ func (j *Journal) countDroppedOneLocked() {
 	}
 }
 
+// ErrLineTooLong marks an event Write turned away for exceeding
+// journalLineMax. It is recorded once, like the first write failure, and
+// the events after it are counted rather than walled off: one oversized
+// event (a multi-megabyte output line) must not cost the rest of the run.
+var ErrLineTooLong = errors.New("journal event exceeds line limit")
+
 // Write appends one event. A nil Journal is a no-op, so callers never branch.
 //
 // Once an event has failed to write, later events are turned away rather than
 // each retried into the same failure, and the ones turned away are counted so
 // Close can report the gap. Silently dropping them would leave a journal that
 // ends mid-run and a summary that reads as though the run ended there.
+//
+// An event whose encoded line passes journalLineMax is turned away on its
+// own and counted: every reader scans with that bound, so writing it would
+// make the whole run unreadable ("token too long") and invisible in the
+// listing, while turning it away loses only that one event. The refusal is
+// recorded in err (ErrLineTooLong) so Close reports the loss, but it does
+// not wall off later events the way a failed write does — those still land,
+// and dropped counts every event turned away. The encode goes to a scratch
+// buffer so the oversized bytes never reach the file.
 func (j *Journal) Write(v any) {
 	if j == nil {
 		return
@@ -802,11 +821,26 @@ func (j *Journal) Write(v any) {
 		j.countDroppedOneLocked()
 		return
 	}
-	if j.err != nil {
+	if j.err != nil && !j.oversized {
 		j.countDroppedOneLocked()
 		return
 	}
-	if err := j.enc.Encode(v); err != nil {
+	var scratch bytes.Buffer
+	if err := json.NewEncoder(&scratch).Encode(v); err != nil {
+		j.err = err
+		return
+	}
+	if scratch.Len() > journalLineMax {
+		if !j.oversized {
+			j.oversized = true
+			if j.err == nil {
+				j.err = ErrLineTooLong
+			}
+		}
+		j.countDroppedOneLocked()
+		return
+	}
+	if _, err := j.w.Write(scratch.Bytes()); err != nil {
 		j.err = err
 	}
 }

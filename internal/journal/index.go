@@ -375,6 +375,14 @@ func appendIndexLocked(s Summary) (err error) {
 	if err != nil {
 		return err
 	}
+	// A row past indexLineMax (an argv grown multi-megabyte) would be
+	// skipped by every reader that honours the bound, so appending it
+	// writes a run no listing can show and no walk can pass whole.
+	// Refuse it here instead: Close reports the failure, and the journal
+	// still rebuilds the run without the oversized Args.
+	if len(line) > indexLineMax {
+		return fmt.Errorf("index row for %s exceeds %d bytes", s.RunID, indexLineMax)
+	}
 	line = append(line, '\n')
 	if cachedIndexKnown(s.RunID) {
 		if err := rewriteIndexDropping(s.RunID, line); err != nil {
@@ -719,19 +727,34 @@ func indexLines(f *os.File, visit func([]byte) bool) error {
 		if err == bufio.ErrBufferFull {
 			// A row longer than the buffer: gather it, since a visitor may
 			// need the whole line and the copy outlives the read. The gather
-			// stops at indexLineMax, the ceiling readAllIndex already puts on
-			// a row of this same file, because a line with no newline in it
-			// otherwise grows the buffer by whatever the file asks for. The
-			// walk ends there rather than allocating it: a row that size is
-			// a corrupt file, and every visitor here answers "not a row"
-			// about one.
+			// stops at indexLineMax, the ceiling scanIndex puts on a row of
+			// this same file, because a line with no newline in it otherwise
+			// grows the buffer by whatever the file asks for. A row past
+			// the ceiling is skipped whole and the walk continues past its
+			// newline: it is a corrupt file, every visitor here answers
+			// "not a row" about one, and refusing the whole walk would
+			// brick every later Close and Prune on one bad row.
 			long = append(long[:0], chunk...)
+			over := len(long) > indexLineMax
 			for err == bufio.ErrBufferFull {
-				if len(long) >= indexLineMax {
-					return fmt.Errorf("index line exceeds %d bytes", indexLineMax)
-				}
 				chunk, err = r.ReadSlice('\n')
+				if over {
+					continue
+				}
 				long = append(long, chunk...)
+				if len(long) > indexLineMax {
+					over = true
+					long = long[:0]
+				}
+			}
+			if over {
+				if err != nil && !errors.Is(err, io.EOF) {
+					return err
+				}
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				continue
 			}
 			line = long
 		}
@@ -1386,6 +1409,13 @@ func recoverIndexTail(anchorID string) error {
 		if err != nil {
 			return fmt.Errorf("cannot append reconstructed run %s to the index: %w", journal.id, err)
 		}
+		if len(line) > indexLineMax {
+			// The bounded walks would skip this row, so appending it
+			// lays down a run no listing can show. Refuse the row
+			// (the journal still lists for this call); a later Close
+			// row, without the rebuilt fields, is the one that lands.
+			return fmt.Errorf("cannot append reconstructed run %s to the index: index row exceeds %d bytes", journal.id, indexLineMax)
+		}
 		lines = append(lines, append(line, '\n'))
 		ids = append(ids, journal.id)
 	}
@@ -1790,9 +1820,18 @@ func rebuildIndex() (int, error) {
 // writeIndex replaces index.jsonl. The caller holds the index lock.
 func writeIndex(rows []Summary) error {
 	return commitIndex(func(w io.Writer) error {
-		enc := json.NewEncoder(w)
 		for _, s := range rows {
-			if err := enc.Encode(sanitizedElapsed(s)); err != nil {
+			// The same bound appendIndexLocked holds, checked on the
+			// encoded row: a rewrite must never lay down a row the
+			// bounded walks would skip or refuse.
+			line, err := json.Marshal(sanitizedElapsed(s))
+			if err != nil {
+				return err
+			}
+			if len(line) > indexLineMax {
+				return fmt.Errorf("index row for %s exceeds %d bytes", s.RunID, indexLineMax)
+			}
+			if _, err := w.Write(append(line, '\n')); err != nil {
 				return err
 			}
 		}
@@ -2116,8 +2155,6 @@ func summarizeFile(runID, path string) (Summary, error) {
 		return Summary{}, err
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64<<10), journalLineMax)
 	seenDir := map[string]bool{}
 	counted := map[layerKey]bool{}
 	// The kinds below are the only ones this fold reads; every other line
@@ -2150,10 +2187,12 @@ func summarizeFile(runID, path string) (Summary, error) {
 	// predecessor was interrupted on.
 	proc := 0
 	var lastTS time.Time
-	for sc.Scan() {
-		line := sc.Bytes()
+	// scanJournalLines, not a Scanner: one oversized line (a journal
+	// written before the writer held the bound, or by hand) is skipped
+	// whole rather than refusing the run, so its later events still fold.
+	scanErr := scanJournalLines(f, func(line []byte) bool {
 		if !gate(line) {
-			continue
+			return true
 		}
 		// A line whose kind the fold does not read contributes only its
 		// timestamp (Start/End) and dir, read here without a full decode;
@@ -2161,7 +2200,7 @@ func summarizeFile(runID, path string) (Summary, error) {
 		if kind, anchored := anchoredKind(line); anchored && !summarizeFoldKind(kind) {
 			ts, dir, ok := tsAndDir(line)
 			if !ok {
-				continue // a bad timestamp made the decode fail too
+				return true // a bad timestamp made the decode fail too
 			}
 			if !ts.IsZero() {
 				if s.Start.IsZero() {
@@ -2173,11 +2212,11 @@ func summarizeFile(runID, path string) (Summary, error) {
 				seenDir[dir] = true
 				s.Dirs = append(s.Dirs, dir)
 			}
-			continue
+			return true
 		}
 		var e indexEvent
 		if err := json.Unmarshal(line, &e); err != nil {
-			continue
+			return true
 		}
 		if !e.TS.IsZero() {
 			if s.Start.IsZero() {
@@ -2334,9 +2373,10 @@ func summarizeFile(runID, path string) (Summary, error) {
 			addCount(&s.Del, lines(e.Del))
 		}
 		s.LinesMeasured = s.LinesMeasured || e.Ins != nil || e.Del != nil
-	}
-	if err := sc.Err(); err != nil {
-		return Summary{}, err
+		return true
+	})
+	if scanErr != nil {
+		return Summary{}, scanErr
 	}
 	s.End = lastTS
 	return s, nil

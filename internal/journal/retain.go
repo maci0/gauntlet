@@ -10,7 +10,6 @@
 package journal
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -368,31 +367,31 @@ func scanIndex(visit func(Summary) bool) error {
 		return err
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64<<10), indexLineMax)
-	for sc.Scan() {
-		if len(sc.Bytes()) == 0 {
-			continue
-		}
-		s, ok := decodeSummary(sc.Bytes())
+	// indexLines, not a Scanner: a row past indexLineMax is skipped whole
+	// rather than ending the scan with token-too-long, which would refuse
+	// every later Close, Prune, and Inspect on one corrupt row.
+	return indexLines(f, func(line []byte) bool {
+		s, ok := decodeSummary(line)
 		if !ok {
-			continue
+			return true
 		}
-		if !visit(s) {
-			return nil
-		}
-	}
-	return sc.Err()
+		return visit(s)
+	})
 }
 
 // indexLineMax bounds one index line. A row carries the argv that produced the
 // run, so the line grows with the command, but not without limit: a
-// multi-megabyte row is a corrupt file, and Scanner must stop there rather than
-// allocate whatever the file asks for.
+// multi-megabyte row is a corrupt file, and the walk must skip it rather than
+// allocate whatever the file asks for. The writers hold the same bound
+// (appendIndexLocked and writeIndex in index.go): a row past it is refused
+// there, so no line this build writes can brick the walks above.
 const indexLineMax = 4 << 20
 
 // journalLineMax bounds one journal event line, scanned in History
 // (history.go) and summarizeFile (index.go). One name keeps the two readers
 // from drifting apart: a line one accepts and the other refuses would count
-// differently in the listing and the suggester.
+// differently in the listing and the suggester. The writer holds the same
+// bound (Write in journal.go): an event past it is turned away and counted,
+// so no line this build writes can make every later reader refuse the whole
+// run with "token too long".
 const journalLineMax = 8 << 20
