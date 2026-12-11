@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -308,11 +309,16 @@ const mainModule = "github.com/maci0/gauntlet"
 // shippedModulesCache holds the union the tests below share. Each test asks
 // for the same union over the same tree, and the ask is twelve `go list`
 // subprocesses that answer identically within a run, so the second caller
-// would pay the toolchain again for an answer nothing changed. Tests in this
-// package run sequentially (no t.Parallel), so no lock is needed, the same
-// as the pin-regexp maps below. Keyed by root so a test in a different tree
-// never reads another tree's graph.
-var shippedModulesCache map[string][]string
+// would pay the toolchain again for an answer nothing changed. Keyed by
+// root so a test in a different tree never reads another tree's graph.
+// Guarded by its mutex: the pin-regexp maps beside it are written from
+// concurrent helpers, and a map read/write pair without a lock is a data
+// race (and, for maps, a fatal concurrent-access crash) even when tests
+// themselves stay sequential.
+var shippedModulesCache = struct {
+	sync.Mutex
+	m map[string][]string
+}{m: map[string][]string{}}
 
 // shippedModules returns every third-party module whose packages link into a
 // build under any shipped tag set, on any shipped platform. go.mod lists more
@@ -321,11 +327,12 @@ var shippedModulesCache map[string][]string
 // consumer's binary contains.
 func shippedModules(t *testing.T, root string) []string {
 	t.Helper()
-	if shippedModulesCache != nil {
-		if mods, ok := shippedModulesCache[root]; ok {
-			return mods
-		}
+	shippedModulesCache.Lock()
+	if mods, ok := shippedModulesCache.m[root]; ok {
+		shippedModulesCache.Unlock()
+		return mods
 	}
+	shippedModulesCache.Unlock()
 	seen := make(map[string]bool)
 	for _, tags := range shipTagSets {
 		for _, target := range shipTargets {
@@ -338,10 +345,9 @@ func shippedModules(t *testing.T, root string) []string {
 	if len(mods) == 0 {
 		t.Fatal("no module links into any shipped build")
 	}
-	if shippedModulesCache == nil {
-		shippedModulesCache = make(map[string][]string)
-	}
-	shippedModulesCache[root] = mods
+	shippedModulesCache.Lock()
+	shippedModulesCache.m[root] = mods
+	shippedModulesCache.Unlock()
 	return mods
 }
 
@@ -1159,14 +1165,20 @@ func richPin(text string) string {
 // The pin helpers compile their per-name pattern once per distinct name:
 // makefilePin alone is called for every version variable on every
 // resolveMakeVars/unresolveMakeVars pass over the Makefile, and the pattern
-// depends only on the name, never on the text. Tests in this package run
-// sequentially (no t.Parallel), so the maps need no lock.
+// depends only on the name, never on the text. Both maps sit behind one
+// mutex: compiling a pattern while another goroutine reads the map is a
+// data race on the map (and a possible fatal concurrent map access),
+// which a sequential-test assumption does not prevent once any helper
+// runs concurrently.
 var (
+	pinResMu       sync.Mutex
 	makefilePinRes = map[string]*regexp.Regexp{}
 	toolAtPinRes   = map[string]*regexp.Regexp{}
 )
 
 func makefilePinRe(name string) *regexp.Regexp {
+	pinResMu.Lock()
+	defer pinResMu.Unlock()
 	if re, ok := makefilePinRes[name]; ok {
 		return re
 	}
@@ -1176,6 +1188,8 @@ func makefilePinRe(name string) *regexp.Regexp {
 }
 
 func toolAtPinRe(tool string) *regexp.Regexp {
+	pinResMu.Lock()
+	defer pinResMu.Unlock()
 	if re, ok := toolAtPinRes[tool]; ok {
 		return re
 	}

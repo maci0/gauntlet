@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -55,6 +56,17 @@ func (r *Runner) checkUsageLimit(ctx context.Context) {
 	}
 	// Already quitting: the answer cannot change the outcome, and a probe per
 	// remaining loop would keep spawning processes on the way out.
+	if r.finish.Load() || r.soft.Load() || ctx.Err() != nil {
+		return
+	}
+	// One probe at a time: every lane asks before starting an attempt, so
+	// without this a --jobs run spawns one probe process per lane, all
+	// reading the same window. Serializing on this package-level lock
+	// (the probe is bounded by usageProbeTimeout, so a waiter waits at
+	// most that long) lets a lane that queued behind a tripping probe
+	// re-check finish/soft below and spawn no second probe.
+	usageProbeMu.Lock()
+	defer usageProbeMu.Unlock()
 	if r.finish.Load() || r.soft.Load() || ctx.Err() != nil {
 		return
 	}
@@ -120,6 +132,9 @@ func probeUsage(ctx context.Context, argv []string) (float64, error) {
 // concurrently without racing the read in probeUsage; production
 // always sees 4 KiB.
 var usageProbeMaxBytes atomic.Int64
+
+// usageProbeMu serializes probeUsage across lanes; see checkUsageLimit.
+var usageProbeMu sync.Mutex
 
 func usageProbeLimit() int64 {
 	if n := usageProbeMaxBytes.Load(); n > 0 {

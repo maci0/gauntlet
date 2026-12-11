@@ -255,7 +255,11 @@ func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) 
 	if q.part-1 >= len(shards) {
 		return nil, nil
 	}
-	return shards[q.part-1], nil
+	// Copy: shards is shared by every copy of the pass, and a caller
+	// holding the slice past the lock must not alias it (a later pass
+	// reusing laneScope, or a test mutating a returned scope, would
+	// rewrite another copy's scope).
+	return slices.Clone(shards[q.part-1]), nil
 }
 
 // scopeFor is the scope a review in lane runs under: its split part when it
