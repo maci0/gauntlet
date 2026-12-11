@@ -81,24 +81,27 @@ func (e *ErrWriter) Println(args ...any) {
 // required to be goroutine-safe, and without the lock the two writers can
 // interleave one line's bytes with another's. Two Consume goroutines
 // sharing one Reporter (two subscriptions) race the same way, so the
-// handle memo below carries its own lock: memoMu guards tags/prefixes,
-// never held across a write.
+// handle memo below carries its own lock: memoMu guards the tag/prefix
+// maps, never held across a write.
 type Reporter struct {
 	mu sync.Mutex
-	// tags and prefixes memoize the two sanitized strings handle rebuilds
-	// per output line, keyed by their exact inputs (directory; review and
-	// tag). The key sets are the run's directories and reviews, bounded by
-	// the schedule --jobs lanes them over -- so a lane interleaving hits
-	// instead of thrashing one slot. Logf, the other caller, writes under
-	// mu and does not touch these. A miss recomputes verbatim, so output
-	// bytes are unchanged.
-	memoMu   sync.Mutex
-	tags     map[string]string
-	prefixes map[prefixKey]string
-	Out      io.Writer
-	Pal      Palette
-	MultiDir bool
-	Quiet    bool
+	// tags/prefixes memoize the two sanitized strings handle rebuilds per
+	// output line, keyed by Dir and by (Review, tag), bounded
+	// (memoMaxEntries, least recently used evicted) so alternating lanes
+	// keep hits a one-slot memo lost. Logf, the other caller, writes
+	// under mu and does not touch these. A miss recomputes verbatim, so
+	// output bytes are unchanged.
+	memoMu    sync.Mutex
+	tags      map[tagKey]string
+	prefixes  map[prefixKey]string
+	tagSeq    uint64
+	prefixSeq uint64
+	touched   map[tagKey]uint64
+	touchedP  map[prefixKey]uint64
+	Out       io.Writer
+	Pal       Palette
+	MultiDir  bool
+	Quiet     bool
 	// now stamps a line whose event carried no timestamp of its own. Nil
 	// means time.Now; the run's own clock is passed in so a line written
 	// outside the event stream reads the same clock the events do.
@@ -136,6 +139,72 @@ func (r *Reporter) Consume(events <-chan runner.Event) {
 	}
 }
 
+type tagKey struct{ dir string }
+
+const memoMaxEntries = 16
+
+func (r *Reporter) tagFor(dir string) string {
+	k := tagKey{dir}
+	r.memoMu.Lock()
+	defer r.memoMu.Unlock()
+	if r.tags == nil {
+		r.tags = make(map[tagKey]string, 4)
+		r.touched = make(map[tagKey]uint64, 4)
+	}
+	if v, ok := r.tags[k]; ok {
+		r.tagSeq++
+		r.touched[k] = r.tagSeq
+		return v
+	}
+	v := "[" + normalize.Sanitize(filepath.Base(dir)) + "] "
+	if len(r.tags) >= memoMaxEntries {
+		var oldK tagKey
+		var oldSeq uint64 = ^uint64(0)
+		for kk, seq := range r.touched {
+			if seq < oldSeq {
+				oldSeq, oldK = seq, kk
+			}
+		}
+		delete(r.tags, oldK)
+		delete(r.touched, oldK)
+	}
+	r.tags[k] = v
+	r.tagSeq++
+	r.touched[k] = r.tagSeq
+	return v
+}
+
+func (r *Reporter) prefixFor(review, tag string) string {
+	k := prefixKey{review, tag}
+	r.memoMu.Lock()
+	defer r.memoMu.Unlock()
+	if r.prefixes == nil {
+		r.prefixes = make(map[prefixKey]string, 4)
+		r.touchedP = make(map[prefixKey]uint64, 4)
+	}
+	if v, ok := r.prefixes[k]; ok {
+		r.prefixSeq++
+		r.touchedP[k] = r.prefixSeq
+		return v
+	}
+	v := r.Pal.Dim(fmt.Sprintf("%s%s │ ", tag, normalize.Sanitize(review)))
+	if len(r.prefixes) >= memoMaxEntries {
+		var oldK prefixKey
+		var oldSeq uint64 = ^uint64(0)
+		for kk, seq := range r.touchedP {
+			if seq < oldSeq {
+				oldSeq, oldK = seq, kk
+			}
+		}
+		delete(r.prefixes, oldK)
+		delete(r.touchedP, oldK)
+	}
+	r.prefixes[k] = v
+	r.prefixSeq++
+	r.touchedP[k] = r.prefixSeq
+	return v
+}
+
 func (r *Reporter) handle(ev runner.Event) {
 	// Quiet EvOutput is the high-volume kind: drop it before building the
 	// tag or sanitizing anything, so a quiet run pays one comparison per
@@ -155,17 +224,7 @@ func (r *Reporter) handle(ev runner.Event) {
 	// whichever slot serves a line.
 	tag := ""
 	if r.MultiDir && ev.Dir != "" {
-		r.memoMu.Lock()
-		if r.tags == nil {
-			r.tags = map[string]string{}
-		}
-		if cached, ok := r.tags[ev.Dir]; ok {
-			tag = cached
-		} else {
-			tag = "[" + normalize.Sanitize(filepath.Base(ev.Dir)) + "] "
-			r.tags[ev.Dir] = tag
-		}
-		r.memoMu.Unlock()
+		tag = r.tagFor(ev.Dir)
 	}
 	switch ev.Kind {
 	case runner.EvRunStart:
@@ -185,19 +244,7 @@ func (r *Reporter) handle(ev runner.Event) {
 		// the same way the directory is, and this line bypasses Logf's
 		// sanitize: sanitize it here or a stem holding an escape sequence
 		// draws whatever it names in the reader's terminal.
-		var prefix string
-		r.memoMu.Lock()
-		key := prefixKey{review: ev.Review, tag: tag}
-		if r.prefixes == nil {
-			r.prefixes = map[prefixKey]string{}
-		}
-		if cached, ok := r.prefixes[key]; ok {
-			prefix = cached
-		} else {
-			prefix = r.Pal.Dim(fmt.Sprintf("%s%s │ ", tag, normalize.Sanitize(ev.Review)))
-			r.prefixes[key] = prefix
-		}
-		r.memoMu.Unlock()
+		prefix := r.prefixFor(ev.Review, tag)
 		// Concatenation, not Sprintf: EvOutput is the high-volume kind and
 		// a format parse per streamed line bought nothing.
 		r.write(prefix + line + suffix + "\n")

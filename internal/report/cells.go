@@ -9,11 +9,24 @@ import (
 	"github.com/rivo/uniseg"
 )
 
-// Cells is how many terminal columns s occupies: neither bytes nor runes
-// answer that (a CJK glyph is two columns, a combining mark none), so a
-// column budget counted either way lets a wide review name push the rest
-// of its line out of line.
-func Cells(s string) int { return uniseg.StringWidth(s) }
+// Cells is how many terminal columns s occupies.
+//
+// Neither bytes nor runes answer that. A CJK glyph is two columns wide and a
+// combining mark is none, so a column budget counted either way lets a review
+// name from the reviewed tree push everything after it out of line. The
+// dashboard already measures this way; these listings are the same text on
+// the same terminal, and were the last place still counting something else.
+func Cells(s string) int {
+	// Printable ASCII is one column per byte under uniseg's table, so it
+	// skips the grapheme walk; a control byte (width 0 there) or any
+	// non-ASCII byte falls back to the full measurement.
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 || c >= 0x7f {
+			return uniseg.StringWidth(s)
+		}
+	}
+	return len(s)
+}
 
 // PadCells right-pads s to w terminal columns. fmt's %-*s pads to a rune
 // count, which is the same number only for text that happens to be narrow.
