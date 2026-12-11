@@ -97,8 +97,10 @@ override export GOARM64 := v8.0
 # go env file compiles the same source into a different binary, and the
 # compiler records what it used. GOEXPERIMENT is recorded in every binary
 # (`go version -m` prints it), so `dist` checks it below; GOFIPS140 selects a
-# FIPS module for the standard library and is recorded by neither, so it is
-# closed here rather than checked. Empty GOEXPERIMENT is the toolchain's own
+# FIPS module for the standard library; a non-off selection is recorded
+# (`GOFIPS140=…`, plus `fips140=on` in DefaultGODEBUG) and the version line
+# names it, but `off` records no line, so it is closed here rather than
+# checked. Empty GOEXPERIMENT is the toolchain's own
 # default set, not "no experiments": a Go release that turns one on by default
 # still gets it.
 override export GOEXPERIMENT :=

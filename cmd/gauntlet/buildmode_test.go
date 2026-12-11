@@ -32,7 +32,10 @@ import (
 // not ride along, because the shipped build stamps its
 // version through it. The recorded GOOS and GOARCH ride along too: a
 // linux/arm64 figure beside a darwin/amd64 one read alike as plain while
-// timing a different binary.
+// timing a different binary. A FIPS selection rides along the same way:
+// GOFIPS140=off records no line, while inprocess (or a pinned module)
+// stamps the selected module, so a FIPS binary read alike as the shipped
+// off build otherwise.
 func TestBuildMode(t *testing.T) {
 	with := func(pairs ...string) *debug.BuildInfo {
 		bi := &debug.BuildInfo{}
@@ -74,6 +77,10 @@ func TestBuildMode(t *testing.T) {
 		{"a recorded experiment set is named", with("-compiler", "gc", "GOEXPERIMENT", "greenteagc"), "plain+experiments=greenteagc"},
 		{"an empty experiment set names none", with("GOEXPERIMENT", ""), "plain"},
 		{"race under an experiment names both", with("-race", "true", "GOEXPERIMENT", "greenteagc"), "race+experiments=greenteagc"},
+		{"a recorded FIPS selection is named", with("-compiler", "gc", "GOFIPS140", "v1.26.0"), "plain+fips140=v1.26.0"},
+		{"FIPS under shipped tags reads unlike shipped", with("CGO_ENABLED", "0", "-tags", "sqlite,fips140v1.26", "GOFIPS140", "v1.26.0"), "plain+tags=sqlite,fips140v1.26+cgo=0+fips140=v1.26.0"},
+		{"inprocess FIPS is named", with("GOFIPS140", "inprocess"), "plain+fips140=inprocess"},
+		{"no FIPS selection recorded names none", with("-compiler", "gc"), "plain"},
 		{"ldflags version stamp names no oddity", with("-ldflags", "-X main.version=1.2.3"), "plain"},
 		{"platform names beside the level", with("GOOS", "linux", "GOARCH", "amd64", "GOAMD64", "v1"), "plain+linux/amd64+amd64=v1"},
 		{"a figure from the other platform reads unlike this one", with("GOOS", "darwin", "GOARCH", "arm64", "GOARM64", "v8.0"), "plain+darwin/arm64+arm64=v8.0"},
@@ -154,5 +161,21 @@ func TestBuildMode(t *testing.T) {
 	}
 	if wantExp != "" && !strings.Contains(got, "+experiments="+wantExp) {
 		t.Fatalf("buildModeOf() = %q, want the recorded experiment set %q named", got, wantExp)
+	}
+	// The recorded FIPS selection rides along the same way, read back
+	// rather than assumed: under `make test` the Makefile pins off (no
+	// line, so nothing to name), under a bare FIPS build the selection
+	// is stamped and a mode that dropped it would read that binary
+	// alike as the shipped off build.
+	wantFIPS := ""
+	if bi, ok := debug.ReadBuildInfo(); ok && bi != nil {
+		for _, s := range bi.Settings {
+			if s.Key == "GOFIPS140" {
+				wantFIPS = s.Value
+			}
+		}
+	}
+	if wantFIPS != "" && !strings.Contains(got, "+fips140="+wantFIPS) {
+		t.Fatalf("buildModeOf() = %q, want the recorded FIPS selection %q named", got, wantFIPS)
 	}
 }

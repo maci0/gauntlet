@@ -59,8 +59,9 @@ export GOARM64=v8.0
 # GOEXPERIMENT is recorded in every binary `go version -m` prints, so an
 # ambient `go env -w GOEXPERIMENT=loopvar` compiles the same source into
 # different bytes than the one `make dist` ships, and `dist` checks that
-# field. GOFIPS140 selects a FIPS module for the standard library and is
-# recorded by neither, which is why the Makefile closes it rather than
+# field. GOFIPS140 selects a FIPS module for the standard library; a
+# non-off selection is recorded and named by the version line, but `off`
+# records no line, which is why the Makefile closes it rather than
 # checking it. Empty GOEXPERIMENT is the toolchain's own default set, not
 # "no experiments".
 export GOEXPERIMENT=

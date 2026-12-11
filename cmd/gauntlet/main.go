@@ -174,7 +174,12 @@ func resolveStamped(stamped string, bi *debug.BuildInfo) string {
 // the Makefile's bench guard refuses by name — or an ambient
 // `go env GOEXPERIMENT` turns on code generation this figure never
 // ran, yet read alike as plain. An empty recording (the shipped
-// default set, or no line at all) names none. -ldflags does not
+// default set, or no line at all) names none. The recorded GOFIPS140
+// travels for the same reason: `off` records no line, while
+// `inprocess` (or a pinned module version) stamps the FIPS module it
+// selects — with `fips140=on` in DefaultGODEBUG and a
+// `fips140v1.26` entry in -tags — so a FIPS build read alike as the
+// shipped `off` build unless the selection travels. -ldflags does not
 // travel: the shipped build stamps the version through it, so naming
 // it would mark the release binary itself as odd. A -toolexec wrapper
 // is recorded nowhere in the binary, so no name here can carry it; the
@@ -184,7 +189,7 @@ func buildMode(bi *debug.BuildInfo) string {
 		return ""
 	}
 	var race, cover, asan, msan bool
-	var tags, cgo, level, gcflags, goos, goarch, linkmode, experiments string
+	var tags, cgo, level, gcflags, goos, goarch, linkmode, experiments, fips string
 	for _, s := range bi.Settings {
 		switch s.Key {
 		case "-race":
@@ -213,6 +218,8 @@ func buildMode(bi *debug.BuildInfo) string {
 			level = "arm64=" + s.Value
 		case "GOEXPERIMENT":
 			experiments = s.Value
+		case "GOFIPS140":
+			fips = s.Value
 		}
 	}
 	platform := goos
@@ -259,6 +266,9 @@ func buildMode(bi *debug.BuildInfo) string {
 	}
 	if experiments != "" {
 		parts = append(parts, "experiments="+experiments)
+	}
+	if fips != "" {
+		parts = append(parts, "fips140="+fips)
 	}
 	return strings.Join(parts, "+")
 }

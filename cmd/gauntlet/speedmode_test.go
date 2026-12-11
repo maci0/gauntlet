@@ -174,7 +174,8 @@ func figureChangingSpeedFlags(flags []speedFlag) bool {
 // it off), a non-empty GOEXPERIMENT (an experiment the shipped build
 // does not carry; recorded in the binary, so a figure beside its
 // version would name it), GOFIPS140 other than off (the Makefile
-// closes it off; recorded nowhere, so a figure cannot name it), or
+// closes it off; a non-off selection is recorded and named beside the
+// version, but the shipped off build records no line), or
 // GOFLAGS carrying an instrumentation, figure-changing, or build
 // flag, or a pinned -benchtime. GOFLAGS arrives through the
 // environment, where speedFlags (dash-led words only) never sees it,
