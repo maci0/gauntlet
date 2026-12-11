@@ -374,11 +374,13 @@ func (s Set) ProjectNames() []string {
 	return out
 }
 
-// BundledNames lists the reviews compiled into the binary, sorted. It is the
-// catalog every other bundled-review list is checked against: doctor's tool
-// table and the review sets must cover exactly these names.
+// bundledNamesOnce computes BundledNames once for the process.
 var bundledNamesOnce = sync.OnceValues(computeBundledNames)
 
+// BundledNames lists the reviews compiled into the binary, sorted. It is the
+// catalog every other bundled-review list is checked against: doctor's tool
+// table and the review sets must cover exactly these names. The result is a
+// copy; mutating it does not affect later calls.
 func BundledNames() []string {
 	names, _ := bundledNamesOnce()
 	return append([]string(nil), names...)

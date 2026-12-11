@@ -525,7 +525,8 @@ func defaultPath() string {
 }
 
 // AbsPATH returns the environment's PATH filtered to absolute directories
-// only, or the system prefixes when nothing usable remains in it.
+// only, or the system prefixes when nothing usable remains in it. The result
+// is memoized on the raw PATH and home directory inputs.
 //
 // The fallback lives here rather than in one caller because PATH is resolved
 // for every executable this process launches, and the rule has to be the same

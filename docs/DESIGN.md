@@ -293,9 +293,9 @@ reviews in that lane can reuse the agent's prompt cache (see below).
 
 ```
 baseline commit
-   ├── git worktree add  lane-0   .gauntlet/worktrees/<run>-l<loop>-lane-0
-   ├── git worktree add  lane-1   .gauntlet/worktrees/<run>-l<loop>-lane-1
-   └── git worktree add  lane-2   .gauntlet/worktrees/<run>-l<loop>-lane-2
+   ├── git worktree add  lane-0   .gauntlet/worktrees/<run>-l1-lane-0
+   ├── git worktree add  lane-1   .gauntlet/worktrees/<run>-l1-lane-1
+   └── git worktree add  lane-2   .gauntlet/worktrees/<run>-l1-lane-2
          N agents run concurrently, each in a stable checkout
          scheduled review i runs in lane i%N
    ↓

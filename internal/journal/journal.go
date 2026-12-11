@@ -10,7 +10,9 @@
 //	  index.jsonl                      one summary line per finished run
 //	  pruned/2026-08-25/<run-id>.jsonl journals Prune moved out of the listing
 //	  .index.lock                      serializes index rebuilds and Close
+//	  index.gen                        index rewrite generation, rebuilt with the index
 //	  state/<run-id>.json              hot-reload handoff, deleted after pickup
+//	  state/checkpoints/<run-id>.json  crash checkpoints, one per run in progress
 //
 // agents.json sits in the same root and is the one file there this package
 // never writes: it holds the user's custom agent definitions, so it is theirs
