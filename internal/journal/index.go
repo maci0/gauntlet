@@ -1161,11 +1161,29 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 		}
 		return aSeq < b.seq
 	}
+	// at maps each kept id to its heap index only once the heap is wide
+	// enough that the per-journal linear scan costs more than a map
+	// lookup: a page of ten never pays the map's allocation, a listing
+	// at n=10000 no longer pays a 10^4 scan per journal. Sifts move
+	// entries between slots, so every swap re-keys both ids; a slot
+	// replaced in place keeps its index.
+	tracked := n > 64
+	var at map[string]int
+	if tracked {
+		at = make(map[string]int, n)
+	}
 	// siftUp and siftDown maintain heap as a weakest-first heap: heap[0] is
 	// the copy a challenger must beat to be kept.
 	var siftUp, siftDown func(i int)
 	weaker := func(a, b *kept) bool { // a ranks behind b
 		return ahead(b.key, func() int { return prefOf(b) }, b.seq, a)
+	}
+	swap := func(i, p int) {
+		heap[i], heap[p] = heap[p], heap[i]
+		if tracked {
+			at[heap[i].j.id] = i
+			at[heap[p].j.id] = p
+		}
 	}
 	siftUp = func(i int) {
 		for i > 0 {
@@ -1173,7 +1191,7 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 			if !weaker(&heap[i], &heap[p]) {
 				break
 			}
-			heap[i], heap[p] = heap[p], heap[i]
+			swap(i, p)
 			i = p
 		}
 	}
@@ -1189,7 +1207,7 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 			if m == i {
 				return
 			}
-			heap[i], heap[m] = heap[m], heap[i]
+			swap(i, m)
 			i = m
 		}
 	}
@@ -1206,14 +1224,18 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 			}
 			return pv
 		}
-		sameIdx := -1
-		for i := range heap {
-			if heap[i].j.id == j.id {
-				sameIdx = i
-				break
+		sameIdx, dup := -1, false
+		if tracked {
+			sameIdx, dup = at[j.id]
+		} else {
+			for i := range heap {
+				if heap[i].j.id == j.id {
+					sameIdx, dup = i, true
+					break
+				}
 			}
 		}
-		if sameIdx >= 0 {
+		if dup {
 			if ahead(k, pref, seq, &heap[sameIdx]) {
 				heap[sameIdx] = kept{j, k, pv, seq}
 				siftUp(sameIdx)
@@ -1222,6 +1244,9 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 			continue
 		}
 		if len(heap) < n {
+			if tracked {
+				at[j.id] = len(heap)
+			}
 			heap = append(heap, kept{j, k, -1, seq})
 			siftUp(len(heap) - 1)
 			continue
@@ -1230,6 +1255,10 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 			// pv is the preference ahead just computed on the tie that
 			// let this copy in; a win by key alone leaves it at -1,
 			// which prefOf fills if a later tie ever owes it.
+			if tracked {
+				delete(at, heap[0].j.id)
+				at[j.id] = 0
+			}
 			heap[0] = kept{j, k, pv, seq}
 			siftDown(0)
 		}
@@ -1582,13 +1611,47 @@ func sortNewestFirst(out []namedJournal) []namedJournal {
 // once per entry. readDir's errors are collected beside its batch: a shard
 // the walk could not read is not a reason to throw the rest of the tree
 // away, so the error travels back instead of replacing the batch.
+//
+// The shard names come from opens streaming root in ReadDir order
+// (sortDirList order, as os.ReadDir gives), not from a ReadDir of root:
+// root is read once either way, and the entries' ids above are what the
+// walk needs, so holding every entry of an ever-growing root (one
+// journal per run filed at its top) as []fs.DirEntry bought nothing a
+// per-entry name check does not. The top batch is still the one
+// readDir(root) os.ReadDir call inside journalsInDir — its own listing,
+// kept because its entries carry type data for the stat skip.
 func walkShards(root string, readDir func(string) ([]namedJournal, error)) ([]namedJournal, error) {
-	entries, err := os.ReadDir(root)
+	rf, err := os.Open(root)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
+	}
+	// Collect shard names first, then close: descending into a shard
+	// while root is held open keeps one fd per level for the walk's
+	// duration, and the name list is every shard's name, not every file.
+	var shards []string
+	for {
+		entries, rerr := rf.ReadDir(128)
+		for _, e := range entries {
+			if e.IsDir() {
+				shards = append(shards, e.Name())
+			}
+		}
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				rf.Close()
+				return nil, rerr
+			}
+			break
+		}
+		if len(entries) == 0 {
+			break
+		}
+	}
+	if cerr := rf.Close(); cerr != nil {
+		return nil, cerr
 	}
 	var unread []error
 	top, err := readDir(root)
@@ -1596,11 +1659,8 @@ func walkShards(root string, readDir func(string) ([]namedJournal, error)) ([]na
 		unread = append(unread, err)
 	}
 	out := top
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		batch, err := readDir(filepath.Join(root, e.Name()))
+	for _, name := range shards {
+		batch, err := readDir(filepath.Join(root, name))
 		if err != nil {
 			unread = append(unread, err)
 		}

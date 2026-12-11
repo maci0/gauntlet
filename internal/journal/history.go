@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -150,13 +149,23 @@ func ValidRunID(s string) bool {
 	if s == "" || len(s) > maxRunIDLen || s == "." {
 		return false
 	}
-	if strings.Contains(s, "..") {
-		return false
-	}
-	for _, r := range s {
+	// One byte scan decides both halves: the ".." refusal is two
+	// consecutive dots, caught as the last byte is classified. Only
+	// ASCII bytes pass the charset, so byte order matches range order.
+	prevDot := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '.' {
+			if prevDot {
+				return false
+			}
+			prevDot = true
+			continue
+		}
+		prevDot = false
 		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z',
-			r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z',
+			c >= '0' && c <= '9', c == '-', c == '_':
 		default:
 			return false
 		}
