@@ -262,6 +262,16 @@ func BenchmarkIndexScan(b *testing.B) {
 			if found, err := scanIndexFor(last); err != nil || !found {
 				b.Fatalf("seeded index did not name %s: found=%v err=%v", last, found, err)
 			}
+			// The probe also names a row by a field other than the id:
+			// the seeded path spelling in every row. A scan that answered
+			// from the raw bytes alone, returning a hit for any field's
+			// spelling, would pass the last-row probe while naming runs
+			// the index does not hold; the confirmation is what rejects
+			// it. (An id the charset refuses gets no needle and takes the
+			// line walk, so this reaches the walk either way.)
+			if found, err := scanIndexFor("/home/u/.gauntlet/runs/2026-08-25/r0.jsonl"); err != nil || found {
+				b.Fatalf("seeded index named a path needle: found=%v err=%v, want false, true only of a run id", found, err)
+			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {

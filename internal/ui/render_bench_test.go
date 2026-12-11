@@ -5,10 +5,12 @@ package ui
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/runner"
 )
@@ -103,6 +105,15 @@ func mNow() time.Time {
 // instead of passing on cache hits; the per-frame check that the cache is
 // refilled catches a frame that stopped measuring.
 //
+// The probe frame is also the timed frame's reference output: dirty flags
+// and cache lengths alone pass a frame that cleared its flags without
+// drawing — an order left unsorted, a panel dropped, a chart emptied all
+// leave the flags clear and the sink non-empty, and would read as a
+// speed-up. Comparing each timed frame to the probe, and the grid order
+// to an independent sort, fails that change instead. The seeded model is
+// fixed (no clock tick or agent turn advances it), so the frame is
+// identical across iterations, as the probe verifies before the timer.
+//
 // The result is kept in a sink read after the loop: an emptiness check
 // alone would let the compiler delete a frame whose string nothing reads,
 // and the benchmark would time the rebuild setup for a frame it never
@@ -113,11 +124,20 @@ var viewSink string
 
 func BenchmarkView(b *testing.B) {
 	m := renderModel(b)
-	if m.View() == "" {
+	wantFrame := m.View()
+	if wantFrame == "" {
 		b.Fatal("empty frame")
 	}
 	if m.orderDirty || len(m.sorted) != len(m.order) {
 		b.Fatalf("first frame left the grid order unbuilt: dirty=%v sorted=%d order=%d", m.orderDirty, len(m.sorted), len(m.order))
+	}
+	// The grid order must be the collation sort of the seeded order, not
+	// merely the right length: a rebuild that copied without sorting
+	// clears orderDirty and keeps the length, so only the values tell.
+	wantOrder := append([]string(nil), m.order...)
+	fuzzy.Sort(wantOrder)
+	if !slices.Equal(m.sorted, wantOrder) {
+		b.Fatalf("first frame left the grid order unsorted: sorted=%v, want %v", m.sorted, wantOrder)
 	}
 	if m.feedDirty || len(m.feedView) != 0 {
 		b.Fatalf("first frame left the filtered feed unbuilt: dirty=%v view=%d feed=%d", m.feedDirty, len(m.feedView), len(m.feed))
@@ -140,6 +160,9 @@ func BenchmarkView(b *testing.B) {
 		viewSink = m.View()
 		if viewSink == "" {
 			b.Fatal("empty frame")
+		}
+		if viewSink != wantFrame {
+			b.Fatal("frame differs from the probe frame: a rebuild stopped drawing what the probe drew")
 		}
 		// The dirty flags are the work: a frame that stopped rebuilding
 		// either cache would leave its flag set and time a cache hit as a
