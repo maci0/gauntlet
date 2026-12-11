@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/maci0/gauntlet/internal/contracttest"
@@ -130,13 +131,25 @@ func TestSetNameShadowsAProjectReviewStem(t *testing.T) {
 // out as a README that undersells or lies. Nothing generates the table at
 // build time; this rebuilds it and diffs, and the failure prints the block to
 // paste back between the markers.
-func TestReadmeGridMatchesBundled(t *testing.T) {
-	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+// readmeOnce reads README.md once for the tests below: both README tests
+// read the whole file, and the second read bought nothing.
+var readmeOnce = sync.OnceValues(func() ([]byte, error) {
+	return os.ReadFile(filepath.Join("..", "..", "README.md"))
+})
+
+func readmeBytes(t *testing.T) string {
+	t.Helper()
+	b, err := readmeOnce()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return string(b)
+}
+
+func TestReadmeGridMatchesBundled(t *testing.T) {
+	readme := readmeBytes(t)
 	const begin, end = "<!-- BEGIN REVIEWS", "<!-- END REVIEWS -->"
-	_, rest, ok := strings.Cut(string(readme), begin)
+	_, rest, ok := strings.Cut(readme, begin)
 	if !ok {
 		t.Fatalf("README.md has no %q marker", begin)
 	}
@@ -175,11 +188,7 @@ func TestReadmeGridMatchesBundled(t *testing.T) {
 // from the same directory, and a test that demanded the whole URL spelled out
 // inline would fail on a script that is right.
 func TestReadmeInstallPinsTheResolvedTag(t *testing.T) {
-	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(readme)
+	text := readmeBytes(t)
 	if strings.Contains(text, "releases/latest/download/") {
 		t.Fatal("README install fetches from releases/latest/download/; use releases/download/v${ver} so the binary matches the tag just resolved")
 	}

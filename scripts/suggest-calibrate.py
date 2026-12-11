@@ -147,7 +147,7 @@ def agent_picks() -> dict[str, set[str]]:
                 summary = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if not any(a in {"--suggest", "-s"} for a in summary.get("args") or []):
+            if not any(a in ("--suggest", "-s") for a in summary.get("args") or []):
                 continue
             run = pathlib.Path(summary.get("path", ""))
             if not run.is_file():
@@ -323,8 +323,12 @@ def main() -> None:
     # SystemExit fast_picks raises in a worker is re-raised here on the
     # main thread when its result is read.
     picks_by_dir = sorted(agent_picks().items())
-    skipped = [d for d, _ in picks_by_dir if not pathlib.Path(d).is_dir()]
-    live = [(d, p) for d, p in picks_by_dir if pathlib.Path(d).is_dir()]
+    # One stat per directory: two is_dir() passes re-stat every recorded
+    # directory to partition it.
+    skipped: list[tuple[str, set[str]]] = []
+    live: list[tuple[str, set[str]]] = []
+    for d, p in picks_by_dir:
+        (live if pathlib.Path(d).is_dir() else skipped).append((d, p))
 
     def score_one(item: tuple[str, set[str]]) -> tuple[int, int, int, list[str]]:
         directory, picked = item
@@ -369,7 +373,10 @@ def main() -> None:
             )
             print(f"   missed: {missed}")
     if skipped:
-        print(f"skipped {len(skipped)} recorded directories no longer on disk: {skipped}")
+        print(
+            f"skipped {len(skipped)} recorded directories no longer on disk: "
+            f"{[d for d, _ in skipped]}"
+        )
     if not scores:
         msg = "no --suggest runs recorded yet: nothing to calibrate against"
         raise SystemExit(msg)
