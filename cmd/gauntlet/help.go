@@ -50,6 +50,20 @@ func (f flagDoc) left() string {
 	return b.String()
 }
 
+// leftLen is left()'s length without building the string. It is the same
+// count the builder writes: the short column, the long name, and the
+// metavar when one is present.
+func (f flagDoc) leftLen() int {
+	n := 4 + 2 + len(f.Long)
+	if f.Short != "" {
+		n += len(f.Short)
+	}
+	if f.Arg != "" {
+		n += 1 + len(f.Arg)
+	}
+	return n
+}
+
 type flagGroup struct {
 	Title string
 	Flags []flagDoc
@@ -323,7 +337,7 @@ func renderUsage(out io.Writer, pal report.Palette, width int) {
 	flagCol := 0
 	for _, g := range helpGroups {
 		for _, f := range g.Flags {
-			flagCol = max(flagCol, len(f.left()))
+			flagCol = max(flagCol, f.leftLen())
 		}
 	}
 	indent := flagCol + 4

@@ -7,7 +7,6 @@ import (
 	"math"
 	"regexp"
 	"sync"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -203,6 +202,15 @@ func matchOkenAtBytes(tail []byte, i int) bool {
 // orbit, with ASCII lower case uppercased. It is spelled out here rather
 // than calling fuzzy.Fold because the scan needs the fold of one rune at a
 // time, without materializing the folded line.
+//
+// The only values any caller compares against are O, K, E, and N. Their
+// orbits hold no other member: verified exhaustively over the rune range,
+// the runes folding to one of those letters are exactly o/O, k/K plus the
+// Kelvin sign, e/E, and n/N. A non-ASCII rune outside that set therefore
+// folds to a value no comparison matches, and the walk that finds the
+// orbit minimum is skipped: returning r itself is unequal to every wanted
+// letter, as the full walk's answer would be. ASCII keeps the general
+// fold, where lower case maps to its upper promptly.
 func foldedRune(r rune) rune {
 	if r < utf8.RuneSelf {
 		if 'a' <= r && r <= 'z' {
@@ -210,13 +218,17 @@ func foldedRune(r rune) rune {
 		}
 		return r
 	}
-	lo := r
-	for t := unicode.SimpleFold(r); t != r; t = unicode.SimpleFold(t) {
-		if t < lo {
-			lo = t
-		}
+	switch r {
+	case 'o':
+		return 'O'
+	case 'k', 0x212A:
+		return 'K'
+	case 'e':
+		return 'E'
+	case 'n':
+		return 'N'
 	}
-	return lo
+	return r
 }
 
 // maxPlausible bounds what a counter may claim. Agents print their own
