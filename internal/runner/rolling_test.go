@@ -23,9 +23,13 @@ func TestLaneStartsTheNextLoopWhileAnotherLaneIsBusy(t *testing.T) {
 	set, _ := promptSet(t, names...)
 	marks := t.TempDir()
 	bin := fakeAgent(t, t.TempDir(), "claude", `
-for last; do :; done
-case "$last" in
-*slow-review*)
+# Both prompts mention both review names (the set lists every review), so
+# the last argument cannot tell the passes apart. The lane worktree can:
+# the seed search below keeps each review in its own lane in both loops,
+# and one lane is the slow one. It waits for the other lane's second pass
+# to have started, which the fast lane marks with the second file.
+case "$PWD" in
+*lane-1*)
 	while [ ! -e "`+marks+`/second" ]; do sleep 0.05; done ;;
 *)
 	if [ -e "`+marks+`/first" ]; then : > "`+marks+`/second"; else : > "`+marks+`/first"; fi ;;
@@ -48,7 +52,10 @@ echo "RESULT: no-changes"`)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if slices.Equal(probe.order(1), probe.order(2)) {
+		// The lane a review sits in is its position modulo Jobs, so the
+		// order alone does not say which lane waits: pin slow-review to
+		// lane 1, the lane the fake agent above treats as slow.
+		if ord := probe.order(1); slices.Equal(ord, probe.order(2)) && len(ord) == 2 && ord[1] == "slow-review" {
 			break
 		}
 	}
