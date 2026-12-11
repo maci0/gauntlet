@@ -209,16 +209,33 @@ func (r *Runner) closeLoop(ctx context.Context, ol *openLoop) {
 // directory. Cache reuse depends on the agent and provider.
 func (r *Runner) runLane(ctx context.Context, wt *gitx.Worktree, lane int) {
 	for {
+		// One probe per attempt this lane actually starts, and none on the way
+		// out: asked before nextFor takes an item, a probe that spends the
+		// window leaves the queue untouched, so the item is handed over or
+		// counted by the drain below instead of sitting in running with no
+		// settle. nextFor then refuses it on the same flag.
+		r.checkUsageLimit(ctx)
+		if r.finish.Load() {
+			return // the probe just spent the window: nothing more starts
+		}
 		q, ok := r.nextFor(ctx, lane)
 		if !ok {
 			return
 		}
-		// One probe per attempt this lane actually starts, and none on the way
-		// out: asked first, a lane that is about to stop waits out the probe
-		// anyway, to learn there was nothing to stop.
-		r.checkUsageLimit(ctx)
 		if r.finish.Load() {
-			return // the probe just spent the window: this review must not start
+			// Another lane's probe tripped while this lane was taking: put
+			// the item back and wake the lanes, so no taken item is lost
+			// from every loop count.
+			r.pendingMu.Lock()
+			ro := r.roll
+			if i := slices.Index(ro.running, q); i >= 0 {
+				ro.running = slices.Delete(ro.running, i, i+1)
+			}
+			ro.queue = append(ro.queue, q)
+			close(ro.wake)
+			ro.wake = make(chan struct{})
+			r.pendingMu.Unlock()
+			return
 		}
 		if q.parts > 0 {
 			r.settle(q, r.runSplitPart(ctx, wt, q))
