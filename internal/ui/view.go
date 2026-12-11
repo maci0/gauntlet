@@ -8,7 +8,6 @@
 package ui
 
 import (
-	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -207,9 +206,9 @@ func (m *model) renderHeader() string {
 	if m.cfg.StackedPRs {
 		mode = "stacked PRs"
 	} else if m.cfg.Jobs > 1 {
-		mode = fmt.Sprintf("%d×lane", m.cfg.Jobs)
+		mode = itoa(m.cfg.Jobs) + "×lane"
 	}
-	loop := fmt.Sprintf("loop %d", m.loop)
+	loop := "loop " + itoa(m.loop)
 	stateTxt, stateStyle := m.stateLabel()
 	right := strings.Join([]string{
 		renderPalette(paletteDim, loop),
@@ -253,7 +252,7 @@ func (m *model) renderHeader() string {
 			left = append(left, renderPalette(paletteDim, piece))
 			leftW += 2 + cellWidthUpTo(piece, room)
 		}
-	} else if text := fmt.Sprintf("%d dirs", len(m.cfg.Dirs)); headerPieceFits(m.w, leftW, cellWidth(text), rightW) {
+	} else if text := itoa(len(m.cfg.Dirs)) + " dirs"; headerPieceFits(m.w, leftW, cellWidth(text), rightW) {
 		left = append(left, renderPalette(paletteDim, text))
 		leftW += 2 + len(text) // ASCII: one cell per byte, as cellWidth counted it
 	}
@@ -445,7 +444,7 @@ func (m *model) renderLanes(w, h int) string {
 			if l.attempt > 1 {
 				// A retry looks like a restart otherwise: same review, same
 				// lane, clock back to zero.
-				name = fmt.Sprintf("%s ↻%d", name, l.attempt)
+				name = name + " ↻" + itoa(l.attempt)
 			}
 			work = pad(renderPalette(paletteValue, trim(name, revW)), revW) + " " +
 				meter(frac, meterW, hue) + " " +
@@ -513,7 +512,7 @@ func (m *model) renderLanes(w, h int) string {
 		}
 	}
 	if hiddenLanes > 0 {
-		rows = append(rows, clip(renderPalette(paletteFaint, fmt.Sprintf("+%d more agents", hiddenLanes)), w))
+		rows = append(rows, clip(renderPalette(paletteFaint, "+"+itoa(hiddenLanes)+" more agents"), w))
 	}
 	return strings.Join(rows, "\n")
 }
@@ -852,12 +851,18 @@ func (m *model) renderGrid(w, h int) string {
 		default:
 			cell += styled(col, short)
 		}
-		cell += renderPalette(paletteFaint, count)
 		// With the name cached and untrimmed, the cell's width is its
 		// pieces': every status glyph is one cell, then the space, the
 		// measured name, and the finish count. padW then pads without the
 		// measurement walk pad pays per cell per frame. A trimmed or
 		// unmeasured name keeps pad's measurement.
+		//
+		// The count carries its own faint style only when it is non-empty:
+		// renderPalette would wrap "" in open+reset escapes, allocating a
+		// styled-empty string per uncounted cell per frame.
+		if count != "" {
+			cell += renderPalette(paletteFaint, count)
+		}
 		if cached {
 			cur.WriteString(padW(cell, cellW, 1+1+nameW+countW))
 		} else {
@@ -871,7 +876,7 @@ func (m *model) renderGrid(w, h int) string {
 		}
 	}
 	if hidden > 0 {
-		more := renderPalette(paletteFaint, trim(fmt.Sprintf("+%d more", hidden), cellW-2))
+		more := renderPalette(paletteFaint, trim("+"+itoa(hidden)+" more", cellW-2))
 		cur.WriteString(pad(more, cellW))
 		inRow++
 		if inRow == cols {
@@ -949,7 +954,7 @@ func (m *model) feedTitle(w int) string {
 		// subtraction off the cached view, not a rebuild: visibleFeed
 		// already holds the filtered lines while feedDirty is clear.
 		if hidden := len(m.feed) - m.feedViewLen(); hidden > 0 {
-			l = fmt.Sprintf("%s, %d hidden", l, hidden)
+			l = l + ", " + itoa(hidden) + " hidden"
 		}
 		segs = append(segs, renderPalette(paletteInfo, l))
 	}
@@ -958,7 +963,7 @@ func (m *model) feedTitle(w int) string {
 		// are, and a kept branch is work only they can do. The pointer is in
 		// the same segment as the count so a narrow pane that has to drop it
 		// drops the whole reading rather than half of it.
-		segs = append(segs, renderPalette(paletteWarn, fmt.Sprintf("%d unmerged, ? lists them", n)))
+		segs = append(segs, renderPalette(paletteWarn, itoa(n)+" unmerged, ? lists them"))
 	}
 	if m.scroll > 0 {
 		// The unmerged count names the key that lists its branches, and the
@@ -966,7 +971,7 @@ func (m *model) feedTitle(w int) string {
 		// and drops it first. A title that reports the scrollback without
 		// saying how to leave it is a state the reader has to guess the way
 		// out of, which is the one reading this panel is read for.
-		segs = append(segs, renderPalette(paletteDim, fmt.Sprintf("%d lines back, esc to live", m.scroll)))
+		segs = append(segs, renderPalette(paletteDim, itoa(m.scroll)+" lines back, esc to live"))
 	}
 	return fitTitle(segs, w)
 }
@@ -1010,7 +1015,7 @@ func (m *model) renderFeed(w, h int) string {
 		}
 		text := l.text
 		if l.repeat > 1 {
-			text += fmt.Sprintf(" (x%d)", l.repeat)
+			text += " (x" + itoa(l.repeat) + ")"
 		}
 		// Error lines carry no marker in their text, so one cell says what
 		// hue alone would (SC 1.4.1).
@@ -1148,7 +1153,7 @@ func fitRightW(segs []string, room int) (string, int) {
 func (m *model) footerReadings() []string {
 	var segs []string
 	if m.haveLines {
-		segs = append(segs, renderPalette(paletteDim, fmt.Sprintf("+%d/-%d lines", m.ins, m.del)))
+		segs = append(segs, renderPalette(paletteDim, "+"+itoa(m.ins)+"/-"+itoa(m.del)+" lines"))
 	}
 	if m.tokens > 0 || m.liveRate > 0 {
 		segs = append(segs, renderPalette(paletteValue, humanize.Count(m.tokens))+renderPalette(paletteDim, " tok"))
@@ -1191,9 +1196,9 @@ func (m *model) footerReadings() []string {
 		if frac >= 1 {
 			pctNum = int(min(frac, 1e15)*100 + 0.5)
 		}
-		pct := renderPalette(paletteValue, fmt.Sprintf("%d%%", pctNum))
+		pct := renderPalette(paletteValue, itoa(pctNum)+"%")
 		if frac >= 1 {
-			pct = renderPalette(paletteWarn, fmt.Sprintf("%d%% over", pctNum))
+			pct = renderPalette(paletteWarn, itoa(pctNum)+"% over")
 		}
 		segs = append(segs, meter(frac, 10, heatColor(frac))+renderPalette(paletteDim, " budget ")+pct)
 	}
@@ -1208,14 +1213,14 @@ func (m *model) footerReadings() []string {
 func (m *model) renderMinimal() string {
 	c := m.counts
 	var tally strings.Builder
-	tally.WriteString(fmt.Sprintf("pass %d  fail %d  timeout %d", c["ok"], c["fail"], c["timeout"]))
+	tally.WriteString("pass " + itoa(c["ok"]) + "  fail " + itoa(c["fail"]) + "  timeout " + itoa(c["timeout"]))
 	for _, s := range []string{"skipped", "conflict", "interrupted"} {
 		if n := c[s]; n > 0 {
-			tally.WriteString(fmt.Sprintf("  %s %d", s, n))
+			tally.WriteString("  " + s + " " + itoa(n))
 		}
 	}
 	if n := m.otherCount(); n > 0 {
-		tally.WriteString(fmt.Sprintf("  other %d", n))
+		tally.WriteString("  other " + itoa(n))
 	}
 	stateTxt, stateStyle := m.stateLabel()
 	// The keys degrade the way the launcher's footer does: whole segments
@@ -1250,16 +1255,14 @@ func (m *model) renderMinimal() string {
 	// there is anything to do at all. The full list and the key that shows it
 	// are a panel this screen does not draw, so nothing else on it says so.
 	if len(m.conflicts) > 0 {
-		rows = append(rows, renderPalette(paletteWarn, fmt.Sprintf("unmerged: %d, %s",
-			m.conflictTotal(), m.conflictNames())))
+		rows = append(rows, renderPalette(paletteWarn, "unmerged: "+itoa(m.conflictTotal())+", "+m.conflictNames()))
 	}
 	var active []string
 	for _, label := range m.laneOrd {
 		if l := m.lanes[label]; l != nil && l.review != "" {
 			// Same lane label and same reason as the lane row above: the base
 			// of a directory the reviewed repository named.
-			active = append(active, fmt.Sprintf("%s: %s",
-				normalize.Sanitize(label), reviewShort(l.review)))
+			active = append(active, normalize.Sanitize(label)+": "+reviewShort(l.review))
 		}
 	}
 	if len(active) > 0 {
@@ -1274,7 +1277,7 @@ func (m *model) renderMinimal() string {
 		}
 		line := "running: " + strings.Join(shown, ", ")
 		if n := len(active) - len(shown); n > 0 {
-			line += fmt.Sprintf(" (+%d more)", n)
+			line += " (+" + itoa(n) + " more)"
 		}
 		rows = append(rows, renderPalette(paletteInfo, line))
 	}
@@ -1283,8 +1286,7 @@ func (m *model) renderMinimal() string {
 		// screen with no next action. Resizing is the next action, and it is
 		// immediate: the model takes a new window size and draws the panels on
 		// the next frame, so the fallback names the size that brings them back.
-		renderPalette(paletteDim, fmt.Sprintf("dashboard needs %d×%d; resize for the panels",
-			minDashboardW, minDashboardH)),
+		renderPalette(paletteDim, "dashboard needs "+itoa(minDashboardW)+"×"+itoa(minDashboardH)+"; resize for the panels"),
 		renderPalette(paletteDim, hint.String()),
 	)
 	if m.h > 0 && len(rows) > m.h {
@@ -1334,7 +1336,7 @@ func (m *model) minimalHeader(stateTxt string, stateStyle paletteStyle) string {
 	}
 	lead := []string{
 		renderPalette(paletteDim, "gauntlet "+m.cfg.Version),
-		renderPalette(paletteDim, fmt.Sprintf("loop %d", m.loop)),
+		renderPalette(paletteDim, "loop "+itoa(m.loop)),
 	}
 	for i := range lead {
 		row := strings.Join(append(append([]string{}, lead[i:]...), tail...), "  ")
@@ -1460,9 +1462,8 @@ func (m *model) helpLines() []string {
 			lines = append(lines, "  "+c)
 		}
 		if m.conflictsDropped > 0 {
-			lines = append(lines, renderPalette(paletteDim, fmt.Sprintf(
-				"  and %d older one(s); every conflict is in the run summary and the journal",
-				m.conflictsDropped)))
+			lines = append(lines, renderPalette(paletteDim,
+				"  and "+itoa(m.conflictsDropped)+" older one(s); every conflict is in the run summary and the journal"))
 		}
 	}
 	return lines
@@ -1665,7 +1666,7 @@ func helpPosition(start, rows, viewport int) string {
 	}
 	page := start/viewport + 1
 	pages := (rows + viewport - 1) / viewport
-	return fmt.Sprintf("page %d/%d", page, pages)
+	return "page " + itoa(page) + "/" + itoa(pages)
 }
 
 // renderHelpPage draws the overlay from its scroll position over a wrapped
@@ -1934,11 +1935,11 @@ func (m *model) conflictNames() string {
 			out = append(out, c)
 			continue
 		}
-		out = append(out, fmt.Sprintf("%s (%s)", reviewShort(review), strings.TrimSuffix(branch, ")")))
+		out = append(out, reviewShort(review)+" ("+strings.TrimSuffix(branch, ")")+")")
 	}
 	line := strings.Join(out, ", ")
 	if m.conflictsDropped > 0 {
-		line = fmt.Sprintf("%d older, %s", m.conflictsDropped, line)
+		line = itoa(m.conflictsDropped) + " older, " + line
 	}
 	return line
 }

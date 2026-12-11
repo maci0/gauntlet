@@ -686,16 +686,11 @@ func spaces(n int) string {
 }
 
 // frameRow is one row inside a frame: a left glyph, the padding, the content,
-// the padding, a right glyph.
+// the padding, a right glyph. One concatenation: the builder form allocated
+// its buffer per row on top of the joined frame string it feeds, where the
+// concat is the single copy the row owes.
 func frameRow(t *frameParts, row string) string {
-	var b strings.Builder
-	b.Grow(len(t.side) + len(row) + 2*len(t.pad) + len(t.side))
-	b.WriteString(t.side)
-	b.WriteString(t.pad)
-	b.WriteString(row)
-	b.WriteString(t.pad)
-	b.WriteString(t.side)
-	return b.String()
+	return t.side + t.pad + row + t.pad + t.side
 }
 
 // panel wraps content in a titled instrument frame, forcing exact inner
