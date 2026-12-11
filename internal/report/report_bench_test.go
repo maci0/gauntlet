@@ -4,7 +4,6 @@
 package report
 
 import (
-	"io"
 	"strings"
 	"testing"
 	"time"
@@ -17,17 +16,46 @@ import (
 // times steady-state hits (one dir, or alternating dirs). It proves the
 // seeded lines reached the writer, so a handle that stopped writing or
 // memoizing the wrong key fails here instead of timing an empty path.
+//
+// The writer is a counting sink, not io.Discard: Discard's Write is a
+// no-op the compiler can see through, so a handle that stopped
+// formatting its line (an early return past the memo, a dropped
+// concatenation) still paid the memo locks and timed near the same
+// figure. A sink that sums the bytes it is handed keeps the formatting
+// live: a handle that writes nothing fails the post-loop count, and one
+// that writes the wrong prefix or text fails the seeded-output check
+// above. The timed loop charges the sink's sum like the shipped
+// MultiWriter charges its copies; the formatting under test is the
+// string handle builds, which is what the sum forces it to keep.
+type countingWriter struct{ n int }
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	w.n += len(p)
+	return len(p), nil
+}
+
+// WriteString keeps io.WriteString on the string the shipped *os.File
+// takes, instead of charging a []byte conversion the shipped path
+// never pays.
+func (w *countingWriter) WriteString(s string) (int, error) {
+	w.n += len(s)
+	return len(s), nil
+}
+
 func benchHandle(b *testing.B, alternate bool) {
 	var out strings.Builder
 	r := &Reporter{Out: &out, MultiDir: true}
 	evA := runner.Event{Kind: runner.EvOutput, Dir: "/repo/a", Review: "sec-review", Text: "an ordinary agent output line", LineKind: normalize.Plain}
 	evB := runner.Event{Kind: runner.EvOutput, Dir: "/repo/b", Review: "doc-review", Text: "another ordinary agent output line", LineKind: normalize.Plain}
+	wantA := "[a] sec-review │ an ordinary agent output line\n"
+	wantB := "[b] doc-review │ another ordinary agent output line\n"
 	r.handle(evA)
 	r.handle(evB)
-	if got := out.String(); !strings.Contains(got, "an ordinary agent output line") || !strings.Contains(got, "another ordinary agent output line") {
-		b.Fatalf("seeded handles wrote %q, want both lines", got)
+	if got := out.String(); got != wantA+wantB {
+		b.Fatalf("seeded handles wrote %q, want %q", got, wantA+wantB)
 	}
-	r.Out = io.Discard
+	sink := &countingWriter{}
+	r.Out = sink
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
@@ -35,6 +63,14 @@ func benchHandle(b *testing.B, alternate bool) {
 		if alternate {
 			r.handle(evB)
 		}
+	}
+	b.StopTimer()
+	per := len(wantA)
+	if alternate {
+		per += len(wantB)
+	}
+	if sink.n != b.N*per {
+		b.Fatalf("timed handle wrote %d bytes over %d iterations, want %d per iteration: a line that stopped being formatted times as a speed-up", sink.n, b.N, per)
 	}
 }
 
@@ -53,6 +89,18 @@ func BenchmarkPaintPlainNoColor(b *testing.B) {
 	b.ReportAllocs()
 	for range b.N {
 		benchSink = r.paint(normalize.Plain, text)
+		// benchSink is package-level and overwritten each iteration,
+		// so only the last call is kept live by the store itself; the
+		// read here is what stops the compiler deleting the earlier
+		// calls as dead stores (see BenchmarkParse in streamjson).
+		// For the identity branch the read also proves no wrap crept
+		// in: a paint that allocates and copies here still returns
+		// text, so the equality alone would pass, but the per-call
+		// cost is the regression this figure exists to catch, and
+		// deleting the call would read as its removal.
+		if benchSink != text {
+			b.Fatalf("paint(Plain, %q) = %q in the timed loop, want the text unchanged", text, benchSink)
+		}
 	}
 }
 
@@ -70,6 +118,9 @@ func BenchmarkPaintPaintedColorOn(b *testing.B) {
 	b.ReportAllocs()
 	for range b.N {
 		benchSink = r.paint(normalize.DiffAdd, text)
+		if benchSink != want {
+			b.Fatalf("paint(DiffAdd, %q) = %q in the timed loop, want %q", text, benchSink, want)
+		}
 	}
 }
 
@@ -86,20 +137,38 @@ func BenchmarkPaintErrorNoColor(b *testing.B) {
 	b.ReportAllocs()
 	for range b.N {
 		benchSink = r.paint(normalize.Error, text)
+		if benchSink != want {
+			b.Fatalf("paint(Error, %q) = %q in the timed loop, want %q", text, benchSink, want)
+		}
 	}
 }
 
+// BenchmarkTimestamped times Logf's line builder on the input Logf
+// actually passes it: a message carrying a control byte and a tab, so
+// Sanitize's slow path (the rebuild) runs inside the timer. A clean
+// printable message returns from Sanitize's fast prefix scan and times
+// only that scan plus the clock format, so a regression in the rebuild
+// (a second scan, a per-rune allocation) would pass unseen while the
+// figure claims the stamping cost shipped log lines pay. The exact
+// rewritten form is pinned here and per iteration, so a timed loop
+// that stopped sanitizing falls below the probe: the probe value
+// differs from the raw message by the stripped BEL and the tab folded
+// to one space.
 func BenchmarkTimestamped(b *testing.B) {
 	r := &Reporter{}
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	const msg = "a log line that needs stamping"
+	const msg = "a log line\tthat needs\x07 stamping"
+	const wantSuffix = "a log line that needs stamping\n"
 	probe := r.timestamped(at, msg)
-	if !strings.HasPrefix(probe, "[03:04:05") || !strings.HasSuffix(probe, msg+"\n") {
-		b.Fatalf("timestamped probe = %q, want the clocked stamp around %q", probe, msg)
+	if !strings.HasPrefix(probe, "[03:04:05") || !strings.HasSuffix(probe, wantSuffix) {
+		b.Fatalf("timestamped probe = %q, want the clocked stamp around %q (tab folded, BEL stripped)", probe, wantSuffix)
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
 		benchSink = r.timestamped(at, msg)
+		if !strings.HasSuffix(benchSink, wantSuffix) {
+			b.Fatalf("timestamped = %q in the timed loop, want suffix %q: the sanitize slow path stopped running", benchSink, wantSuffix)
+		}
 	}
 }
