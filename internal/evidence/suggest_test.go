@@ -2480,6 +2480,39 @@ func TestScoreAtLeastExactDecimalBoundaries(t *testing.T) {
 	if scoreAtLeast(2.999, 3) || scoreAtLeast(0.499, minScore) || scoreAtLeast(7.999, 8) {
 		t.Fatal("a score a thousandth below a cutoff reached it")
 	}
+
+}
+
+// TestIsSourcePinsTheExtensionTableDirect is the direct test for the
+// exported IsSource the split dealers rely on (runner/split.go): a copy
+// handed only LICENSE and a lockfile spends a whole run on nothing.
+func TestIsSourcePinsTheExtensionTableDirect(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"main.go", true}, {"src/app/main.PY", true}, {"a/b/c.rs", true},
+		{"script.SH", true}, {"dir.d/main", false}, {"noext", false},
+		{"trailing.", false}, {".go", true}, {"README.md", false},
+		{"LICENSE", false}, {"go.mod", false}, {"archive.tar.gz", false},
+		{"", false}, {"a/b/", false}, {"x/.hidden.py", true}, {"UPPER.GO", true},
+	}
+	for _, c := range cases {
+		if got := IsSource(c.path); got != c.want {
+			t.Errorf("IsSource(%q) = %v, want %v", c.path, got, c.want)
+		}
+	}
+	if len(sourceExts) == 0 {
+		t.Fatal("sourceExts is empty; the loop below would assert nothing")
+	}
+	for ext := range sourceExts {
+		if !IsSource("file" + ext) {
+			t.Errorf("IsSource(%q) = false, want true for a table extension", "file"+ext)
+		}
+		if !IsSource("FILE" + strings.ToUpper(ext)) {
+			t.Errorf("IsSource folded = false for %q, want true", ext)
+		}
+	}
 }
 
 // TestScoreUnitsSaturate pins the cast at the edges int64(score*1000+0.5)

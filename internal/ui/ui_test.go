@@ -3028,7 +3028,10 @@ func TestHelpOverlayNamesEveryKeyItBinds(t *testing.T) {
 		t.Fatal("the overlay does not say how to close it")
 	}
 	closeLine := strings.TrimSpace(strings.Split(head, "\n")[len(strings.Split(head, "\n"))-1])
-	if !strings.Contains(closeLine, "h") {
+	// The whole close line, not a lone "h": any line containing the letter h
+	// (most English words do) would pass a one-character check even if the
+	// key binding were dropped from the line entirely.
+	if closeLine != "q  esc  ?  h  ctrl+c" {
 		t.Fatalf("h closes this overlay but the close line does not say so: %q", closeLine)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("h")})
@@ -3120,7 +3123,10 @@ func TestMinimalViewKeepsTheKeysOnAShortTerminal(t *testing.T) {
 		m := newModel(demoConfig())
 		m.w, m.h, m.ready = 40, h, true
 		keys := stripANSI(lastLine(m.renderMinimal()))
-		if !strings.Contains(keys, "q") || !strings.Contains(keys, "help") {
+		// Exact segment names, not single letters: "q" appears in almost any
+		// tally, so a lone-character check passes even if the quit key is
+		// dropped from the footerKeys list.
+		if !strings.Contains(keys, "q quit") || !strings.Contains(keys, "? help") {
 			t.Errorf("h=%d: the last row is not the key line: %q", h, keys)
 		}
 		if got := len(strings.Split(m.renderMinimal(), "\n")); got > h {

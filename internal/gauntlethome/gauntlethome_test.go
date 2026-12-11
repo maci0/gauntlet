@@ -4,6 +4,8 @@
 package gauntlethome
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -600,6 +602,70 @@ func TestWriteFileAtomicLeavesNoTempBehindOnFailure(t *testing.T) {
 		if e.Name() != "target" {
 			t.Errorf("failed write left %q behind in %s", e.Name(), dir)
 		}
+	}
+}
+
+// TestWriteStreamAtomicDirect pins the exported streaming variant the
+// index commit, self-update digest, and sbom writer call directly.
+func TestWriteStreamAtomicDirect(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "index.jsonl")
+	if err := WriteFileAtomic(dir, ".index-", path, []byte("old\n")); err != nil {
+		t.Fatal(err)
+	}
+	err := WriteStreamAtomic(dir, ".index-", path, 0o640, func(w io.Writer) error {
+		_, err := io.WriteString(w, "new-line-1\nnew-line-2\n")
+		return err
+	})
+	if err != nil {
+		t.Fatalf("WriteStreamAtomic: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "new-line-1\nnew-line-2\n"; string(got) != want {
+		t.Fatalf("file = %q, want %q", got, want)
+	}
+	if info, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	} else if info.Mode().Perm() != 0o640 {
+		t.Fatalf("mode = %o, want 640 (perm was not applied before rename)", info.Mode().Perm())
+	}
+	boom := errors.New("stream failed mid-write")
+	err = WriteStreamAtomic(dir, ".index-", path, 0o600, func(w io.Writer) error {
+		_, _ = io.WriteString(w, "partial")
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("WriteStreamAtomic error = %v, want the callback error %v", err, boom)
+	}
+	got, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "new-line-1\nnew-line-2\n"; string(got) != want {
+		t.Fatalf("failed stream replaced the file: %q, want previous %q", got, want)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != "index.jsonl" {
+			t.Errorf("failed stream left %q behind in %s", e.Name(), dir)
+		}
+	}
+	if err := WriteStreamAtomic(dir, ".index-", path, 0, func(w io.Writer) error {
+		_, err := io.WriteString(w, "zero-perm\n")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	} else if info.Mode().Perm()&0o077 != 0 {
+		t.Errorf("zero-perm write widened the mode to %o, want no group/other bits", info.Mode().Perm())
 	}
 }
 

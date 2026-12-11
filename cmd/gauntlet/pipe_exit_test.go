@@ -110,12 +110,18 @@ func TestPeeledWordHonorsHelpAndVersionRules(t *testing.T) {
 		{"show", "20260102T150405Z-1"},
 	} {
 		o, err := parseFlags(argv)
-		if err != nil && err != errHelp {
-			t.Errorf("%v: want success or help, got %v", argv, err)
-			continue
-		}
-		if strings.Contains(strings.Join(argv, " "), "--help") && err != errHelp {
-			t.Errorf("%v: want the help screen", argv)
+		// Exact expectations per argv, not "success or help": a regression
+		// that turned --help into a plain success (or a bare id into errHelp)
+		// passed the permissive check while printing the wrong screen.
+		switch strings.Join(argv, " ") {
+		case "show --help", "schema doctor --help":
+			if err != errHelp {
+				t.Errorf("%v: want the help screen (errHelp), got %v", argv, err)
+			}
+		case "show --version", "schema doctor", "show 20260102T150405Z-1":
+			if err != nil {
+				t.Errorf("%v: want success, got %v", argv, err)
+			}
 		}
 		if o != nil && o.command == "show" && o.showRun != "" && o.showRun != "20260102T150405Z-1" {
 			t.Errorf("%v: showRun %q", argv, o.showRun)
