@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.61.0
+
 ### Added
 
 - Prometheus metrics, on by default: a review run serves
