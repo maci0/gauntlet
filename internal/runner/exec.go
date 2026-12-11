@@ -34,8 +34,24 @@ const acpExitGrace = time.Second
 // drainGrace is how long the output readers get to see EOF after the child
 // is gone before runProc returns and closes their descriptors out from under
 // them. A var only so tests can shrink it; production always sees the
-// default.
+// default. Lanes run concurrent launches that read it, so tests write it
+// through setDrainGrace: a plain write racing a lane's read is a data race.
+// Same guard as retryDelays in attempt.go.
 var drainGrace = 5 * time.Second
+
+var drainGraceMu sync.RWMutex
+
+func getDrainGrace() time.Duration {
+	drainGraceMu.RLock()
+	defer drainGraceMu.RUnlock()
+	return drainGrace
+}
+
+func setDrainGrace(d time.Duration) {
+	drainGraceMu.Lock()
+	defer drainGraceMu.Unlock()
+	drainGrace = d
+}
 
 // maxLineBytes bounds one logical line handed to the parsers. Agent output is
 // untrusted, and a single physical line can be megabytes (a minified bundle,
@@ -44,8 +60,23 @@ var drainGrace = 5 * time.Second
 // draining the pipe, the child then blocks on write and sits there until the
 // timeout kills it, so one huge line would burn the review's whole budget on
 // display plumbing. A var only so tests can shrink it; production always
-// sees the default.
+// sees the default. Pump goroutines read it per chunk, so tests write it
+// through setMaxLineBytes for the same reason as setDrainGrace.
 var maxLineBytes = 4 << 20
+
+var maxLineBytesMu sync.RWMutex
+
+func getMaxLineBytes() int {
+	maxLineBytesMu.RLock()
+	defer maxLineBytesMu.RUnlock()
+	return maxLineBytes
+}
+
+func setMaxLineBytes(n int) {
+	maxLineBytesMu.Lock()
+	defer maxLineBytesMu.Unlock()
+	maxLineBytes = n
+}
 
 // streamLineCols is the cap on one line of agent output, shared by the
 // normalizer and by stream events that bypass it (thinking lines, raw echo).
@@ -683,7 +714,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	// descriptors, so neither the pumps nor this function outlive it.
 	drained := make(chan struct{})
 	go func() { wg.Wait(); close(drained) }()
-	drainC, stopDrain := o.after(drainGrace)
+	drainC, stopDrain := o.after(getDrainGrace())
 	select {
 	case <-drained:
 	case <-drainC:
@@ -790,6 +821,7 @@ func maxUsage(a, b agent.Usage) agent.Usage {
 // lines already handled stand either way; what the error adds is the fact
 // that the tail is incomplete.
 func scanLines(r io.Reader, handle func(line string)) error {
+	limit := getMaxLineBytes()
 	br := bufio.NewReaderSize(r, 64<<10)
 	var buf []byte
 	emit := func(b []byte) {
@@ -807,7 +839,7 @@ func scanLines(r io.Reader, handle func(line string)) error {
 			// across chunks; bytes that decode as nothing (binary garbage)
 			// split as-is rather than buffering forever.
 			buf = append(buf, chunk...)
-			if len(buf) >= maxLineBytes {
+			if len(buf) >= limit {
 				cut := len(buf)
 				if r, size := utf8.DecodeLastRune(buf); r == utf8.RuneError && size == 1 {
 					p := len(buf) - 1
