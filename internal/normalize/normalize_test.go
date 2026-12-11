@@ -275,6 +275,19 @@ func TestMaybeErrorCoversErrorWords(t *testing.T) {
 	}
 }
 
+// A non-ASCII rune that folds to no ASCII letter skips the error regex
+// entirely, so classifying an accented line costs the ASCII line price.
+// The fold tables above keep the folds tripping; this pins the skip: the
+// line is errorRe-clean, and an error word behind the accent still fires.
+func TestMaybeErrorSkipsNonASCIIWithoutFold(t *testing.T) {
+	if maybeError("café résumé — no problems here") {
+		t.Fatal("maybeError tripped on a line no error word folds into")
+	}
+	if kind, _ := New(Config{}).classify("café: the build failed"); kind != Error {
+		t.Fatalf("classify = %v, want Error", kind)
+	}
+}
+
 func TestSanitizeStripsBidiAndControls(t *testing.T) {
 	// U+202E reverses everything after it on a terminal, and BEL rings it:
 	// both must vanish while the visible text and the tab's spacing survive.

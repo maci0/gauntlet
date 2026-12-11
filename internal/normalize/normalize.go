@@ -283,12 +283,32 @@ func stripControl(s string) string {
 	if printableASCIIPrefix(s, len(s)) {
 		return s
 	}
-	if !strings.ContainsFunc(s, needsStripControl) && utf8.ValidString(s) {
+	// One rune scan settles what the check below used to ask in three:
+	// ContainsFunc decoded every rune, ValidString decoded them again,
+	// and the rebuild loop a third time when either said yes. A needs-
+	// strip rune, or an invalid byte (RuneError at width 1), writes the
+	// prefix held so far and rebuilds the tail; a clean string returns
+	// untouched. Indexing the tail at the first rebuild keeps the
+	// prefix a slice, so the common no-strip line pays no copy.
+	clean := true
+	at := 0
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if (r == utf8.RuneError && size <= 1) || needsStripControl(r) {
+			clean, at = false, i
+			break
+		}
+		i += size
+	}
+	if clean {
 		return s
 	}
+	// The prefix before the first bad rune is already clean text, so
+	// the builder holds it whole instead of re-decoding it rune by rune.
 	var b strings.Builder
 	b.Grow(len(s))
-	for _, r := range s {
+	b.WriteString(s[:at])
+	for _, r := range s[at:] {
 		switch {
 		case r == '\t':
 			b.WriteString("    ")
@@ -495,10 +515,13 @@ func hasASCIILetter(s string) bool {
 //
 // The scan is byte-wise but errorRe is (?i): Go folds K (U+212A) to k and
 // ſ (U+017F) to s, so a spelling folded onto an error word can match
-// errorRe while no ASCII trigram trips. A non-ASCII byte therefore trips
-// the prefilter outright — invalid bytes included, whose fold cannot be
-// judged byte-wise at all — and the regex pass runs on the rare
-// non-ASCII line. Overmatching only costs that pass.
+// errorRe while no ASCII trigram trips. Those two runes are the only
+// non-ASCII runes whose simple fold is an ASCII letter (verified over
+// every rune), so a non-ASCII byte is decoded and tested: a foldable
+// rune, or an invalid byte whose fold cannot be judged, trips the
+// prefilter, and any other non-ASCII rune is skipped at its width.
+// Tripping on every non-ASCII byte instead ran errorRe on every line
+// carrying an accented letter or an emoji.
 
 // errorTrigRound marks lowered first bytes that can start an errorRe
 // trigram. Digits and punctuation fold onto letters under |32, so the
@@ -508,21 +531,28 @@ var errorTrigRound = [256]bool{
 }
 
 func maybeError(s string) bool {
-	// One pass: a non-ASCII byte trips outright, no validity answer
-	// needed — an invalid sequence holds a byte >= 0x80 by definition,
-	// so this trips on invalid text exactly where ValidString did, and
-	// on a valid non-ASCII rune at its lead byte as the old scan did.
-	// Bytes that cannot start an error trigram leave after the range
-	// test (errorTrigRound), so plain narration pays one lookup per
-	// byte rather than three lowered loads and a nine-arm compare.
-	for i := 0; i < len(s); i++ {
+	// One pass. A non-ASCII byte is decoded once: ſ and K (the only
+	// fold-to-ASCII runes) and invalid bytes trip outright, every other
+	// rune is skipped at its width so the trigram test never starts
+	// inside it. Bytes that cannot start an error trigram leave after
+	// the range test (errorTrigRound), so plain narration pays one
+	// lookup per byte rather than three lowered loads and a nine-arm
+	// compare.
+	for i := 0; i < len(s); {
 		if s[i] >= 0x80 {
-			return true
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if r == utf8.RuneError || r == 'ſ' || r == 'K' {
+				return true
+			}
+			i += size
+			continue
 		}
 		if i+3 > len(s) || !errorTrigRound[s[i]|32] {
+			i++
 			continue
 		}
 		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32
+		i++
 		switch [3]byte{a, b, c} {
 		case [3]byte{'e', 'r', 'r'}, [3]byte{'f', 'a', 'i'}, [3]byte{'p', 'a', 'n'},
 			[3]byte{'f', 'a', 't'}, [3]byte{'d', 'e', 'n'}, [3]byte{'r', 'e', 'f'},
