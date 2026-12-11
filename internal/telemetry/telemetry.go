@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -152,8 +153,13 @@ func FromEnv(version string) (*Telemetry, error) {
 	if base == "" {
 		return nil, nil
 	}
-	if u, err := url.Parse(base); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("%s: want an http or https URL", envEndpoint)
+	}
+	// Headers usually carry a bearer token: plain http only to a local collector.
+	if len(headers) > 0 && u.Scheme == "http" && !loopback(u.Hostname()) {
+		return nil, fmt.Errorf("%s is set, so %s must be https or a loopback host", envHeaders, envEndpoint)
 	}
 	base = strings.TrimSuffix(base, "/")
 
@@ -175,6 +181,12 @@ func FromEnv(version string) (*Telemetry, error) {
 		t.traceID, t.parentID, t.traceState = trace, parent, strings.TrimSpace(os.Getenv(envTracestate))
 	}
 	return t, nil
+}
+
+// loopback reports whether host is localhost, 127.0.0.0/8, or ::1.
+func loopback(host string) bool {
+	ip := net.ParseIP(host)
+	return strings.EqualFold(host, "localhost") || ip != nil && ip.IsLoopback()
 }
 
 // keyValues parses a comma-separated key=value list with percent-encoded
