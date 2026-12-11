@@ -48,6 +48,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `GOMODCACHE` (a read-only home or a stale root-owned cache) passed
   `make doctor` and failed `make check` in `tidy` with permission errors that
   named neither the path nor the `GOMODCACHE` override; both now name them.
+- A speed flag paired with `-race` or `-cover` through `TESTFLAGS` is now
+  refused in every spelling `go test` accepts (two dashes, the `-test.`
+  prefix, `-covermode`/`-coverpkg` setting `-cover`, and the `-trace`,
+  `-blockprofile`, and `-mutexprofile` profiles): the runtime guard matched
+  only the single-dash forms, so `make test TESTFLAGS='--race --bench=.'`
+  timed the detector's cost as the program's while the guard test read
+  clean.
 - `make test` and `make cover` no longer pass over a package with no test
   files in silence: `[no test files]` is refused by name beside
   `[no tests to run]`, so a package that loses its tests reads red. `make

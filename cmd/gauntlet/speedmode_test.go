@@ -113,6 +113,20 @@ func instrumentedSpeedFlags(flags []speedFlag) bool {
 		hasEnabledSpeedFlag(flags, "asan") || hasEnabledSpeedFlag(flags, "msan")
 }
 
+// hasSpeedFigure reports whether the list carries an enabled speed
+// figure flag: a benchmark or a profile a gate could read as the
+// program's speed. -trace, -blockprofile, and -mutexprofile time the
+// same instrumented code -bench does, so they stand beside it rather
+// than beside the instrumentation they must not pair with.
+func hasSpeedFigure(flags []speedFlag) bool {
+	for _, name := range []string{"bench", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile"} {
+		if hasEnabledSpeedFlag(flags, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // logicalLines joins a Makefile's backslash-continued physical lines into
 // the logical commands make actually runs. A recipe is one command however
 // many physical lines it wraps over, so a speed flag on the first line and
@@ -146,8 +160,8 @@ func logicalLines(text string) []string {
 // instrumentation change both the code compiled and the time it takes, so
 // a figure taken under either cannot stand beside a release number. The
 // guard below fails any `go test` command in the Makefile that carries
-// -bench, -cpuprofile, or -memprofile together with -race or -cover (or a
-// coverprofile, which is coverage), naming the command, and the dry runs
+// a speed figure (-bench, a profile, or a trace) together with -race or
+// -cover (or a coverprofile, which is coverage), naming the command, and the dry runs
 // below fail the same pairing when it arrives through TESTFLAGS, which no
 // Makefile line spells out: `make test TESTFLAGS='-race -bench=.'` once
 // expanded to a benchmark timed under the detector while this text scan
@@ -188,8 +202,7 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 			continue
 		}
 		flags := speedFlags(line)
-		if !hasSpeedFlag(flags, "bench") && !hasSpeedFlag(flags, "cpuprofile") && !hasSpeedFlag(flags, "memprofile") &&
-			!hasSpeedFlag(flags, "trace") && !hasSpeedFlag(flags, "blockprofile") && !hasSpeedFlag(flags, "mutexprofile") {
+		if !hasSpeedFigure(flags) {
 			continue
 		}
 		instrumented := instrumentedSpeedFlags(flags)
@@ -325,6 +338,9 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"race on the continued line", "$(GO) test -bench=. \\\n -race ./...", true},
 		{"coverprofile on the same line", "$(GO) test -bench=. -coverprofile=c.out ./...", true},
 		{"cpuprofile under cover", "$(GO) test -cpuprofile=c.out -cover ./...", true},
+		{"trace under race", "$(GO) test -trace=t.out --race ./...", true},
+		{"blockprofile under cover", "$(GO) test -blockprofile=b.out -test.cover ./...", true},
+		{"mutexprofile under race", "$(GO) test --mutexprofile=m.out -race ./...", true},
 		{"test. spellings", "$(GO) test -test.bench=. -test.race=true ./...", true},
 		{"double-dash spellings", "$(GO) test --bench=. --race ./...", true},
 		{"covermode sets cover", "$(GO) test -bench=. -covermode=count ./...", true},
@@ -410,17 +426,29 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race -bench=."}},
 		{"test-fast", []string{"PKG=./internal/journal", "TESTFLAGS=-cover -cpuprofile=cpu.out"}},
 		{"cover", []string{"TESTFLAGS=-race -bench=."}},
-		// Spellings and partners the old word match missed: each ran
-		// the pair above past the guard while timing instrumented or
-		// unoptimized work as a shipped figure.
+		// Spellings and partners the old word match missed: two dashes,
+		// the -test. prefix, -covermode/-coverpkg setting -cover,
+		// -gcflags/-asan changing the build, and a profile flag beyond
+		// -bench/-cpuprofile/-memprofile. Each ran the pair above past
+		// the guard while timing instrumented or unoptimized work as a
+		// shipped figure.
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race --bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=--race --bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-test.bench=. -test.race=true"}},
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race -test.trace=trace.out"}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-bench=. -covermode=count"}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-cpuprofile=cpu.out -test.cover"}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-trace=t.out --race"}},
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race -blockprofile=block.out"}},
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race -mutexprofile=mutex.out"}},
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-gcflags=all=-N -bench=."}},
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-asan -bench=."}},
+		{"test-fast", []string{"PKG=./internal/journal", "TESTFLAGS=-blockprofile=b.out -race"}},
 		{"cover", []string{"TESTFLAGS=-test.bench=."}},
+		{"cover", []string{"TESTFLAGS=--bench=."}},
 		{"cover", []string{"TESTFLAGS=--cpuprofile=cpu.out"}},
+		{"cover", []string{"TESTFLAGS=-test.memprofile=m.out"}},
+		{"cover", []string{"TESTFLAGS=-mutexprofile=m.out"}},
 	} {
 		got := dryRun(tc.target, tc.args...)
 		// The refusal text names every speed flag, so the expansion
@@ -431,9 +459,7 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		if start := strings.Index(got, "{ TMPDIR="); start >= 0 {
 			inv = got[start:]
 		}
-		invFlags := speedFlags(inv)
-		if !hasSpeedFlag(invFlags, "bench") && !hasSpeedFlag(invFlags, "cpuprofile") && !hasSpeedFlag(invFlags, "memprofile") &&
-			!hasSpeedFlag(invFlags, "trace") && !hasSpeedFlag(invFlags, "blockprofile") && !hasSpeedFlag(invFlags, "mutexprofile") {
+		if !hasSpeedFigure(speedFlags(inv)) {
 			t.Fatalf("make %s TESTFLAGS=%v expansion carries no speed flag, so the guard below tested nothing:\n%s", tc.target, tc.args, got)
 		}
 		if !strings.Contains(got, "speed figure") {
@@ -541,8 +567,7 @@ func isaBadLine(text, level string) string {
 // instrumented speed figure, expanding $(TESTFLAGS) the way make does.
 func refuses(command string, testFlagsList []speedFlag) bool {
 	flags := speedFlags(command)
-	if !hasSpeedFlag(flags, "bench") && !hasSpeedFlag(flags, "cpuprofile") && !hasSpeedFlag(flags, "memprofile") &&
-		!hasSpeedFlag(flags, "trace") && !hasSpeedFlag(flags, "blockprofile") && !hasSpeedFlag(flags, "mutexprofile") {
+	if !hasSpeedFigure(flags) {
 		return false
 	}
 	if instrumentedSpeedFlags(flags) {

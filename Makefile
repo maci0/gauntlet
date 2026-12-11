@@ -276,23 +276,30 @@ TEST_TIMEOUT ?= 60m
 # anything compiles: TESTFLAGS is the one place a caller can pair them,
 # because the Makefile's own lines never do, and the figure would
 # otherwise be the instrumented or unoptimized build's cost read as the
-# program's (TestMakefileSpeedFiguresRunInShippedMode). Flags are matched
-# by name, dashes and any `test.` prefix stripped, so every spelling
-# `go test` accepts is caught (`--bench=.`, `-test.trace=…`) while
-# `-benchtime` alone and a test name containing "bench" do not trip it;
-# `make bench` is the shipped-mode runner.
+# program's (TestMakefileSpeedFiguresRunInShippedMode). The match is by
+# flag name, not substring: `-benchmem` beside `-race` carries no figure,
+# `-benchtime` alone carries none either, and a test name containing
+# "bench" trips nothing. Every spelling `go test` accepts is matched:
+# one or two dashes, the `-test.` prefix, and `=value` or a following
+# word for non-bool flags. A bool written `-race=false` or `-race=0`
+# disables it, while the space form `-race false` does not bind a value
+# and still enables it. `-covermode` and `-coverpkg` set `-cover`, and
+# `-gcflags`, `-asan`, and `-msan` change the build without
+# instrumenting it. `make bench` is the shipped-mode runner.
 define RUN_TESTS
 	@speed=""; other=""; \
-	for f in $(TESTFLAGS); do \
-		case "$$f" in -*) ;; *) continue ;; esac; \
-		n=$${f#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
+	for w in $(TESTFLAGS); do \
+		case "$$w" in -*) ;; *) continue ;; esac; \
+		n=$${w#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
 		case "$$n" in \
-			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) speed=1 ;; \
-			race|cover|coverprofile|gcflags|asan|msan) other=1 ;; \
+			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) \
+				case "$$w" in *=false|*=0) ;; *) speed=1 ;; esac ;; \
+			race|cover|coverprofile|covermode|coverpkg|gcflags|asan|msan) \
+				case "$$w" in *=false|*=0) ;; *) other=1 ;; esac ;; \
 		esac; \
 	done; \
 	if [ -n "$$speed" ] && [ -n "$$other" ]; then \
-		echo "test: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) beside -race/-cover/-gcflags/-asan/-msan times a build that is not the shipped mode, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
+		echo "test: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) beside -race/-cover/-coverprofile/-covermode/-coverpkg/-gcflags/-asan/-msan times a build that is not the shipped mode, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
 		exit 1; \
 	fi; \
 	log="$(TMPDIR)/test.$$$$.log"; \
@@ -393,9 +400,9 @@ test-fast: ## run one package's tests without the race detector: make test-fast 
 # -race would instrument the code being timed and report the detector's
 # cost as the program's. No -benchtime override: the testing package's
 # calibrated iteration count is the unit, and one timed iteration reports
-# process-start noise as the program's speed. The named list in the guard
-# test (TestMakefileSpeedFiguresRunInShippedMode) is the only sanctioned
-# exception set: test, test-pkg, cover, bench-local, and the shipped build.
+# process-start noise as the program's speed. The guard test
+# (TestMakefileSpeedFiguresRunInShippedMode) is the only sanctioned
+# exception set: test, test-pkg, cover, and the shipped build.
 .PHONY: bench
 bench: | toolchain-min test-tmpdir
 bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./internal/journal [RUN=BenchmarkNameRegex]
@@ -432,14 +439,16 @@ cover: ## test coverage summary, gated by COVER_MIN
 # redirect the file the floor below reads. A speed flag in TESTFLAGS is
 # refused for the RUN_TESTS reason: this recipe always passes
 # -coverprofile, so any -bench, profile, or trace here would time covered
-# code. Flags are matched by name as in RUN_TESTS, so `-test.bench` and
-# `--cpuprofile=` are caught too.
+# code. Flags are matched by name in every spelling `go test` accepts, as
+# in RUN_TESTS, so `-test.bench` and `--cpuprofile=` are caught too, while
+# a bool written `-bench=false` carries no figure.
 	@speed=""; \
-	for f in $(TESTFLAGS); do \
-		case "$$f" in -*) ;; *) continue ;; esac; \
-		n=$${f#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
+	for w in $(TESTFLAGS); do \
+		case "$$w" in -*) ;; *) continue ;; esac; \
+		n=$${w#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
 		case "$$n" in \
-			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) speed=1 ;; \
+			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) \
+				case "$$w" in *=false|*=0) ;; *) speed=1 ;; esac ;; \
 		esac; \
 	done; \
 	if [ -n "$$speed" ]; then \

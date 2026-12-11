@@ -1833,8 +1833,8 @@ func TestThinkGlyphPreEpochDoesNotPanic(t *testing.T) {
 	// share it, so clear it here and restore the prior value on exit, or a
 	// preceding m-key test leaves the index unreachable and the switch
 	// passes on the held frame alone.
-	defer func() { motionStillOverride = false }()
-	motionStillOverride = false
+	defer func() { motionStillOverride.Store(false) }()
+	motionStillOverride.Store(false)
 	t.Setenv("GAUNTLET_NO_ANIMATION", "")
 	t.Setenv("NO_MOTION", "")
 	t.Setenv("REDUCED_MOTION", "")
