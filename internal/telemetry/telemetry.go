@@ -93,6 +93,11 @@ type Telemetry struct {
 	stopCtx  context.Context
 	cancel   context.CancelFunc
 	loopDone sync.WaitGroup
+	// warnDone tracks the one detached queue-full warning goroutine
+	// queue may spawn: Close waits on it, so no warn call outlives Close
+	// (a late call races a caller that has already moved on, and in
+	// main it publishes to a closed bus).
+	warnDone sync.WaitGroup
 	closed   sync.Once
 	closeErr error
 
@@ -530,12 +535,12 @@ func (t *Telemetry) queue(s span) {
 			// Capture warn under the lock: t.warn is written by Start
 			// before any queue call, but a bare read here in a fresh
 			// goroutine would race that write if Start is still
-			// running when Consume starts. The goroutine also outlives
-			// Close's loopDone wait, so it must hold its own copy, not
-			// reach through t.
+			// running when Consume starts. The goroutine itself is
+			// tracked in warnDone so Close can join it.
 			warn := t.warn
 			if warn != nil {
-				go warn(fmt.Sprintf("telemetry: span queue full (%d), dropping spans", maxPendingSpans))
+				msg := fmt.Sprintf("telemetry: span queue full (%d), dropping spans", maxPendingSpans)
+				t.warnDone.Go(func() { warn(msg) })
 			}
 		}
 		return
@@ -601,6 +606,10 @@ func (t *Telemetry) Close() error {
 		t.mu.Lock()
 		t.queue(run)
 		t.mu.Unlock()
+		// Join the queue-full warning (and any re-report the flush
+		// below makes through report) before returning: after Close,
+		// no warn call may still be in flight.
+		t.warnDone.Wait()
 		t.closeErr = errors.Join(serveErr, t.exportSpans(ctx), t.exportMetrics(ctx))
 		t.cancel()
 	})

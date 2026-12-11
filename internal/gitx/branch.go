@@ -851,7 +851,18 @@ func (r *Repo) advanceJobsTarget(ctx context.Context, branch, baseRef, base, tip
 // AttachJobsTarget points the local branch at the parked tip once this
 // checkout is no longer on it, then drops the side ref. A checkout that is
 // still on the branch is left untouched.
+//
+// The side-ref read, the branch advance, and the side-ref delete run
+// under pinnedMu, the same lock MergePinned holds for a whole landing:
+// without it, a landing that records a newer tip between this read and
+// the delete would have its tip deleted here as if it were the one
+// attached (update-ref -d ... tip only refuses when the ref moved past
+// the value read, so the delete itself is refused and the error is
+// reported, but the branch has already been advanced to the older tip
+// and the newer parked tip is left stranded until the next attach).
 func (r *Repo) AttachJobsTarget(ctx context.Context, branch string) error {
+	pinnedMu.Lock()
+	defer pinnedMu.Unlock()
 	tip, err := r.Tip(ctx, JobsTargetRef(branch))
 	if err != nil {
 		return nil
@@ -964,12 +975,14 @@ func (r *Repo) PushRef(ctx context.Context, remote, source, target string) error
 	return nil
 }
 
-// pinnedMu serializes MergePinned landings. The wtMu guard in worktree.go
-// is taken and released inside addDetachedWorktree and Remove, so it cannot
-// span the fixed "landing" checkout, the squash, and the side-ref CAS as
-// one unit. A package mutex here spans it instead, at the cost of also
-// serializing landings into different targets on different Repo handles;
-// landings were already serialized by the caller's merge lock, and the
-// checkout is a single fixed path per repository, so narrower would buy
-// nothing observable.
+// pinnedMu serializes MergePinned landings and AttachJobsTarget: the
+// wtMu guard in worktree.go is taken and released inside
+// addDetachedWorktree and Remove, so it cannot span the fixed "landing"
+// checkout, the squash, and the side-ref CAS as one unit. A package
+// mutex here spans it instead, at the cost of also serializing landings
+// into different targets on different Repo handles; landings were
+// already serialized by the caller's merge lock, and the checkout is a
+// single fixed path per repository, so narrower would buy nothing
+// observable. Holding it in AttachJobsTarget too keeps that read,
+// advance, and delete from interleaving with a landing's record.
 var pinnedMu sync.Mutex

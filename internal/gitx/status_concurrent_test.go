@@ -44,9 +44,12 @@ func (s *sharedOwnArtifacts) dirty(r *Repo) ([]string, error) {
 // Status and DirtyPaths read the caller's own-artifact set through a clone
 // taken at entry, as Sample does: the run shares one map across runners, so
 // a concurrent add during the checker reads would be a fatal concurrent map
-// access. This holds readers against a writer growing the set, each pair
-// serialized by the shared lock, to pin that one snapshot makes a whole
-// scan read one set.
+// access. The clone at entry is itself a read, so the snapshot protects the
+// scan after entry, not the entry clone. This holds readers against a writer
+// growing the set, each pair serialized by the shared lock, to pin that one
+// snapshot makes a whole scan read one set. The production caller meets the
+// same rule by finishing every add (log file, each directory's lock) before
+// any runner starts.
 func TestStatusSnapshotsSharedOwnArtifacts(t *testing.T) {
 	r := newRepo(t)
 	if err := os.WriteFile(filepath.Join(r.Dir, "a.txt"), []byte("x\n"), 0o644); err != nil {
@@ -80,4 +83,8 @@ func TestStatusSnapshotsSharedOwnArtifacts(t *testing.T) {
 		own.add(filepath.Join(r.Dir, fmt.Sprintf("probe-%d", i)))
 	}
 	wg.Wait()
+	// The grown set is still readable: the adds landed whole.
+	if _, err := own.status(r); err != nil {
+		t.Fatal(err)
+	}
 }
