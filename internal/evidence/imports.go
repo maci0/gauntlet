@@ -45,9 +45,7 @@ var importSubjects = map[string]string{
 var moduleImport = regexp.MustCompile(`(?m)^\s*(?:import\s+(?:[\w{},*\s$]+\s+from\s+)?["']([^"']+)["']|(?:const|let|var)\s+[^=\n]+\s*=\s*(?:await\s+)?(?:require|@?import)\(\s*["']([^"']+)["']\s*\)|(?:use|extern\s+crate)\s+([a-zA-Z_]\w*))`)
 var moduleVersion = regexp.MustCompile(`(?m)^(?:__version__\s*=|export\s+const\s+(?:VERSION|version)\s*=)\s*["'][^"'\r\n]+["']`)
 
-func imported(s *signals, rel, module string) { importedFolded(s, rel, module, testFixture(rel)) }
-
-// importedFolded is imported over an already-folded path: inFixture is
+// importedFolded marks subject for module: inFixture is
 // testFixtureFolded(lower), which peek computed once for the head.
 func importedFolded(s *signals, rel, module string, inFixture bool) {
 	// Every registered name the module is, or sits under at a "." or "/"

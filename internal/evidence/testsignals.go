@@ -81,14 +81,10 @@ func testDir(part string) bool {
 	return false
 }
 
-// testFile is a test by its own name or by a test directory it sits in.
-func testFile(rel string) bool {
-	return testFileFolded(rel, foldKey(filepath.ToSlash(rel)))
-}
-
-// testFileFolded is testFile over an already-folded path: lower is
-// foldKey(filepath.ToSlash(rel)), and base is filepath.Base(rel) unfolded
-// for the case-sensitive suffix checks testFile keeps.
+// testFileFolded reports whether rel is a test by its own name or by a test
+// directory it sits in, over an already-folded path: lower is
+// foldKey(filepath.ToSlash(rel)), and the stem stays unfolded for the
+// case-sensitive suffix checks.
 func testFileFolded(rel, lower string) bool {
 	if isTestFile(pathBaseFolded(lower)) {
 		return true
@@ -134,16 +130,13 @@ func testPathFolded(rel, lower string) bool {
 	return testFixtureFolded(lower) || testFileFolded(rel, lower)
 }
 
-// programData is a file whose game, graphics and machine-level code is data
-// the repository checks, reads or carries: anything in a fixture tree or a
-// carried tree, and a file in a test directory that is not a test by its own
-// name. A test by its own name exercises the repository's own code, and a file
-// named for what it does (DepthTest.cpp, HitTest.cpp) outside a test directory
-// is production code, so neither is data.
-func programData(rel string) bool {
-	return programDataFolded(rel, foldKey(filepath.ToSlash(rel)))
-}
-
+// programDataFolded reports whether rel is a file whose game, graphics and
+// machine-level code is data the repository checks, reads or carries:
+// anything in a fixture tree or a carried tree, and a file in a test
+// directory that is not a test by its own name. A test by its own name
+// exercises the repository's own code, and a file named for what it does
+// (DepthTest.cpp, HitTest.cpp) outside a test directory is production code,
+// so neither is data.
 func programDataFolded(rel, lower string) bool {
 	if testFixtureFolded(lower) || carriedTreeFolded(lower) {
 		return true
@@ -159,14 +152,10 @@ func programDataFolded(rel, lower string) bool {
 	return false
 }
 
-// carriedTree is a file in a project the repository carries rather than its
-// own: an example, sample or demo shipped beside a library (Samples~ is
-// Unity's package convention), a template a tool copies out, or a project
-// under external/.
-func carriedTree(rel string) bool {
-	return carriedTreeFolded(foldKey(filepath.ToSlash(rel)))
-}
-
+// carriedTreeFolded reports whether lower is in a project the repository
+// carries rather than its own: an example, sample or demo shipped beside a
+// library (Samples~ is Unity's package convention), a template a tool
+// copies out, or a project under external/.
 func carriedTreeFolded(lower string) bool {
 	for part := range strings.SplitSeq(lower, "/") {
 		switch part {

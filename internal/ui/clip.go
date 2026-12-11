@@ -125,23 +125,12 @@ func clipNarrow(s string, w int) string {
 	return b.String()
 }
 
-// widthTokens splits s into the atomic units of column math: each ANSI
+// walkTokens calls fn on each atomic unit of column math in s: each ANSI
 // escape sequence is one zero-width unit, and everything between them is
 // split into grapheme clusters, so a wide glyph or an emoji sequence moves
-// as one piece.
-func widthTokens(s string) []string {
-	var toks []string
-	walkTokens(s, func(tok string) bool {
-		toks = append(toks, tok)
-		return true
-	})
-	return toks
-}
-
-// walkTokens calls fn on each token widthTokens would return, stopping when
-// fn returns false. clipNarrow and trim consume tokens one at a time until
-// their budget runs out; collecting the whole list first allocated it for
-// text the cut then threw away.
+// as one piece. Stopping when fn returns false is the point: clipNarrow and
+// trim consume tokens one at a time until their budget runs out, and
+// collecting the whole list first allocated it for text the cut threw away.
 func walkTokens(s string, fn func(string) bool) {
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b {

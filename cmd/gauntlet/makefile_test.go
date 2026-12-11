@@ -748,11 +748,11 @@ func TestMakefileTestFastDropsOnlyTheRaceDetector(t *testing.T) {
 			t.Fatalf("dry run carries no go test invocation:\n%s", dry)
 		}
 		rest := dry[start:]
-		end := strings.Index(rest, "; echo")
-		if end < 0 {
+		before, _, ok := strings.Cut(rest, "; echo")
+		if !ok {
 			t.Fatalf("dry run carries no go test invocation:\n%s", dry)
 		}
-		return rest[:end]
+		return before
 	}
 
 	fast := goTestLine(flags("test-fast"))
