@@ -264,23 +264,49 @@ const Redacted = "[redacted]"
 // (measured ~9us and 15 allocs per line on the per-line output sink) are
 // skipped for most agent output. Overmatching only costs the regex pass;
 // the switch mirrors normalize.maybeError.
-func mayCarrySecret(s string) bool {
-	if strings.Contains(s, "://") {
-		return true
-	}
+// secretHints is the per-pass form of the prefilter: one scan of s
+// records which pattern families can match, so RedactSecrets runs only
+// those passes instead of rescanning for "://" and then running every
+// regex on a line only one can hit. Each bit is a necessary condition
+// for its pass: every literal a pattern requires carries one of the
+// trigrams (case-insensitively lowered) that set the bit. The union of
+// the bits is mayCarrySecret's old condition, unchanged.
+type secretHints struct {
+	url      bool // "://" present: the userinfo pass can match
+	assign   bool // key/sec/tok/pas/cre/api in a name: the assignment pass can match
+	flagAuth bool // aut/bea/bot, or any assign trigram: the flag and Authorization passes can match
+	prefix   bool // sk-/gh?_*/git/glp/xox/aki: the fixed-prefix pass can match
+}
+
+func secretHintsOf(s string) secretHints {
+	var h secretHints
 	for i := 0; i+3 <= len(s); i++ {
-		switch [3]byte{s[i] | 32, s[i+1] | 32, s[i+2] | 32} {
+		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32
+		switch [3]byte{a, b, c} {
+		case [3]byte{':', '/', '/'}:
+			h.url = true
 		case [3]byte{'k', 'e', 'y'}, [3]byte{'s', 'e', 'c'}, [3]byte{'t', 'o', 'k'},
-			[3]byte{'p', 'a', 's'}, [3]byte{'c', 'r', 'e'}, [3]byte{'a', 'u', 't'},
-			[3]byte{'a', 'p', 'i'}, [3]byte{'a', 'k', 'i'}, [3]byte{'b', 'e', 'a'},
-			[3]byte{'b', 'o', 't'},
-			[3]byte{'s', 'k', '-'}, [3]byte{'g', 'h', 'p'}, [3]byte{'g', 'h', 'o'},
+			[3]byte{'p', 'a', 's'}, [3]byte{'c', 'r', 'e'}, [3]byte{'a', 'p', 'i'}:
+			h.assign = true
+			h.flagAuth = true
+		case [3]byte{'a', 'u', 't'}, [3]byte{'b', 'e', 'a'}, [3]byte{'b', 'o', 't'}:
+			h.flagAuth = true
+		case [3]byte{'s', 'k', '-'}, [3]byte{'g', 'h', 'p'}, [3]byte{'g', 'h', 'o'},
 			[3]byte{'g', 'h', 'u'}, [3]byte{'g', 'h', 's'}, [3]byte{'g', 'h', 'r'},
-			[3]byte{'g', 'i', 't'}, [3]byte{'g', 'l', 'p'}, [3]byte{'x', 'o', 'x'}:
-			return true
+			[3]byte{'g', 'i', 't'}, [3]byte{'g', 'l', 'p'}, [3]byte{'x', 'o', 'x'},
+			[3]byte{'a', 'k', 'i'}:
+			h.prefix = true
+		}
+		if h.url && h.assign && h.flagAuth && h.prefix {
+			return h
 		}
 	}
-	return false
+	return h
+}
+
+func mayCarrySecret(s string) bool {
+	h := secretHintsOf(s)
+	return h.url || h.assign || h.flagAuth || h.prefix
 }
 
 // RedactSecrets replaces credentials in s: a value assigned to a name that says
@@ -296,7 +322,8 @@ func mayCarrySecret(s string) bool {
 // operator. RedactUserinfo covers the one shape git prints, and cannot see
 // this one.
 func RedactSecrets(s string) string {
-	if !mayCarrySecret(s) {
+	h := secretHintsOf(s)
+	if h == (secretHints{}) {
 		return s
 	}
 	// A URL carrying a password is a credential whoever wrote the line, and the
@@ -304,7 +331,13 @@ func RedactSecrets(s string) string {
 	// already cleaned: a persisted argv is one argument, not one line. The
 	// userinfo runs to the closing "@", so the scheme, the host, and the path
 	// around it are kept and only the part that authenticates is not.
-	s = userinfoRe.ReplaceAllString(s, "$1")
+	//
+	// Each pass runs only when its hint bit is set, and a pass that changes
+	// the string re-arms every later pass: a rewrite can join characters
+	// from either side of the replaced span into a trigram the prefilter
+	// never saw, so a bit computed on the pre-pass string no longer proves
+	// the later pass cannot match. "[redacted]" itself carries no hint
+	// trigram, but the bytes moved together around it can still form one.
 	// Each pass walks the matches once with FindAllStringSubmatchIndex and
 	// rebuilds from the indices it already has, so a credential is not
 	// matched twice: ReplaceAllStringFunc hands the closure only the matched
@@ -313,10 +346,31 @@ func RedactSecrets(s string) string {
 	// Indices are into s; the value is group 1 (g[4]:g[5]) in each pattern.
 	// The flag name, the colon/equals, and any quotes are kept, so the line
 	// reads as the command or header it was rather than losing its shape.
-	s = replaceSubmatch(s, secretFlagRe)
-	s = replaceAssign(s)
-	s = replaceSubmatch(s, secretAuthRe)
-	return secretPrefixRe.ReplaceAllString(s, Redacted)
+	changed := false
+	if h.url {
+		if next := userinfoRe.ReplaceAllString(s, "$1"); next != s {
+			s, changed = next, true
+		}
+	}
+	if h.flagAuth || changed {
+		if next := replaceSubmatch(s, secretFlagRe); next != s {
+			s, changed = next, true
+		}
+	}
+	if h.assign || changed {
+		if next := replaceAssign(s); next != s {
+			s, changed = next, true
+		}
+	}
+	if h.flagAuth || changed {
+		if next := replaceSubmatch(s, secretAuthRe); next != s {
+			s, changed = next, true
+		}
+	}
+	if h.prefix || changed {
+		s = secretPrefixRe.ReplaceAllString(s, Redacted)
+	}
+	return s
 }
 
 // replaceSubmatch replaces group 1 (g[4]:g[5]) of every match of re in s

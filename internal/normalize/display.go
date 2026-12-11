@@ -124,34 +124,48 @@ func RedactHome(s string) string {
 		return s
 	}
 	// Most values carry no home at all (a relative dir, a path on another
-	// mount): hand them back without copying. The scan below still starts
-	// from the first whole-component hit, which a plain Contains cannot see.
-	if !strings.Contains(s, home) {
+	// mount): hand them back without copying. The first hit is the scan's
+	// start, not a separate Contains pass over the same bytes.
+	first := strings.Index(s, home)
+	if first < 0 {
 		return s
 	}
+	// Until a whole-component hit is replaced, the output is byte-identical
+	// to the input, so a line of partial-component hits only (somebody
+	// else's path that merely starts with home's bytes, "/home/alice2")
+	// returns without the copy a builder would have made. The partial
+	// branch below is left whole and the scan resumes past it: emitting
+	// one byte of home and rewinding the cursor to i+1 dropped the rest
+	// of the match, so the account name stayed in the output
+	// ("/home/alice and /home/alice/x" kept its first occurrence) and the
+	// search could no longer see a later one.
 	var b strings.Builder
-	b.Grow(len(s))
+	rest := s[first:]
 	for {
-		i := strings.Index(s, home)
+		i := strings.Index(rest, home)
 		if i < 0 {
-			b.WriteString(s)
+			if b.Cap() == 0 {
+				return s
+			}
+			b.WriteString(rest)
 			return b.String()
 		}
-		b.WriteString(s[:i])
-		rest := s[i+len(home):]
-		// A partial component is somebody else's path that merely starts with
-		// the same bytes. It is left whole and the scan resumes past it:
-		// emitting one byte of home and rewinding the cursor to i+1 dropped
-		// the rest of the match, so the account name stayed in the output
-		// ("/home/alice and /home/alice/x" kept its first occurrence) and the
-		// search could no longer see a later one.
-		if rest != "" && rest[0] != os.PathSeparator {
-			b.WriteString(home)
-			s = rest
+		after := rest[i+len(home):]
+		if after != "" && after[0] != os.PathSeparator {
+			if b.Cap() > 0 {
+				b.WriteString(rest[:i+len(home)])
+			}
+			rest = after
 			continue
 		}
+		if b.Cap() == 0 {
+			b.Grow(len(s))
+			b.WriteString(s[:len(s)-len(rest)+i])
+		} else {
+			b.WriteString(rest[:i])
+		}
 		b.WriteString("~")
-		s = rest
+		rest = after
 	}
 }
 
