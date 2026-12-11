@@ -2922,8 +2922,9 @@ func benchLineGOFLAGSInstrumented(line string) bool {
 
 // benchLineBuildEnv reports whether one logical line prefixes the
 // command with an environment assignment that changes the timed build
-// without naming a flag at all: CGO_ENABLED=1 (cgo on where the bench
-// target pins it off), a non-empty GOEXPERIMENT (an experiment the
+// without naming a flag at all: a CGO_ENABLED other than 0 (cgo on
+// where the bench target pins it off: every value but "0" resolves to
+// cgo enabled, empty included), a non-empty GOEXPERIMENT (an experiment the
 // shipped build does not carry), a GOFIPS140 other than off (a FIPS
 // module the shipped off build does not link), or a GOAMD64/GOARM64 level other than
 // the shipped v1/v8.0 (vector code the shipped binary never runs; a
@@ -2982,7 +2983,14 @@ func benchLineBuildEnv(line string) bool {
 			}
 		}
 	}
-	if anyValue("CGO_ENABLED=", func(v string) bool { return v == "1" }) {
+	// A backquoted value is a command substitution, not the literal
+	// the scan reads: a backquoted 0 runs a command that prints
+	// nothing, so the go command sees an empty value (cgo on) while
+	// the stripped backquotes read as "0".
+	if strings.Contains(line, "CGO_ENABLED=`") {
+		return true
+	}
+	if anyValue("CGO_ENABLED=", func(v string) bool { return v != "0" }) {
 		return true
 	}
 	if anyValue("GOEXPERIMENT=", func(v string) bool { return v != "" }) {
@@ -3163,6 +3171,8 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		{"short mode beside bench", "$(GO) test -bench=. -short ./...", true},
 		{"GOFLAGS prefix carries tags", "GOFLAGS=-tags=notoktop $(GO) test -bench=. ./...", true},
 		{"cgo on beside bench", "CGO_ENABLED=1 $(GO) test -bench=. ./...", true},
+		{"cgo empty beside bench", "CGO_ENABLED= $(GO) test -bench=. ./...", true},
+		{"cgo backquoted beside bench", "CGO_ENABLED=`0` $(GO) test -bench=. ./...", true},
 		{"goexperiment beside bench", "GOEXPERIMENT=simd $(GO) test -bench=. ./...", true},
 		{"cgo off beside bench", "CGO_ENABLED=0 $(GO) test -bench=. ./...", false},
 		// A GOAMD64/GOARM64 prefix is the one spelling the exported
