@@ -497,11 +497,16 @@ func parseEntry(entry string, add func(Spec)) error {
 		}
 		return nil
 	}
-	if !isValid(tool) {
+	// One definition fetch serves the validity, model and effort checks:
+	// CustomDef clones a custom definition's slices, so isValid+takesModel+
+	// takesEffort paid that clone thrice per entry. Error precedence is
+	// unchanged (valid, then model support, then the checks below).
+	def, custom := CustomDef(tool)
+	if !isBuiltinTool(tool) && !custom {
 		return fmt.Errorf("unknown tool: %q%s (valid: %s, or mixed for all)",
 			tool, didYouMean(tool), strings.Join(AllNames(), ", "))
 	}
-	if !takesModel(tool) && (model != "" || hasModel) {
+	if !takesModelDef(tool, def, custom) && (model != "" || hasModel) {
 		return fmt.Errorf("%s does not support specifying a model: %q", tool, entry)
 	}
 	if hasModel && model == "" {
@@ -513,7 +518,7 @@ func parseEntry(entry string, add func(Spec)) error {
 		}
 	}
 	if effort != "" {
-		if !takesEffort(tool) {
+		if !takesEffortDef(tool, def, custom) {
 			return fmt.Errorf("%s does not support specifying a reasoning effort: %q", tool, entry)
 		}
 		if !effortRe.MatchString(effort) {
