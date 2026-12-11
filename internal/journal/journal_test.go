@@ -191,6 +191,41 @@ func TestFlushRecordsTheLinesItWrote(t *testing.T) {
 	}
 }
 
+// TestFlushSyncsLinesTheBufferWroteThrough covers the size-triggered write:
+// lines past the buffer size reach the file mid-run without any Flush, so
+// the next Flush owes a sync for bytes it did not itself write. Reading
+// the old wrote flag as that Flush's own write would leave those lines in
+// the page cache until some later event happened to write again.
+func TestFlushSyncsLinesTheBufferWroteThrough(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	id := NewRunID(time.Now())
+	j, err := Open(id, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.CloseQuiet()
+	var syncs int
+	j.syncFile = func(f *os.File) error {
+		syncs++
+		return f.Sync()
+	}
+	// Oversize one event so the buffer writes through on size, with no
+	// Flush in between.
+	j.Write(map[string]any{"ev": "review_end", "review": "security", "status": "ok",
+		"text": strings.Repeat("x", journalBufferBytes)})
+	if syncs != 0 {
+		t.Fatalf("the size-triggered write synced %d times before any flush", syncs)
+	}
+	j.Flush()
+	if syncs != 1 {
+		t.Fatalf("the flush after a write-through synced %d times, want 1", syncs)
+	}
+	j.Flush()
+	if syncs != 1 {
+		t.Fatalf("a quiet flush after the write-through synced again: %d syncs", syncs)
+	}
+}
+
 // orphanRun writes the journal a process that died before Close leaves: the
 // file is on disk, flushed, and no index row names it, so a listing has to
 // rebuild the row from the events. It returns the run id.

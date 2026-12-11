@@ -54,4 +54,19 @@ func TestDecodeSummaryMarksARowThatFoldedTimeouts(t *testing.T) {
 	if _, ok = decodeSummary([]byte(`{"run_id":`)); ok {
 		t.Fatal("a torn line decoded")
 	}
+
+	// The presence scan walks values, so a nested object key and an
+	// escaped quote inside a string answer for nothing either: only a
+	// key at the top level of the row counts.
+	nested := []byte(`{"run_id":"20260101T000000Z-abcd","failed":1,"path":"a\"timeouts\":0","args":["{\"timeouts\":0}"]}`)
+	got, ok = decodeSummary(nested)
+	if !ok || !got.Folded {
+		t.Fatalf("a row naming timeouts only nested or escaped was read as split: %+v", got)
+	}
+	// Spacing and a real key after a nested value still count.
+	spaced := []byte("{ \"run_id\" : \"20260101T000000Z-abcd\", \"args\" : [\"x\"], \"timeouts\" : 2 }")
+	got, ok = decodeSummary(spaced)
+	if !ok || got.Folded || got.Timeouts != 2 {
+		t.Fatalf("a spaced row with a real timeouts key was read as folded: %+v", got)
+	}
 }

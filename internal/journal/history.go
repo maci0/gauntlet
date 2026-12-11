@@ -267,7 +267,7 @@ func History(dir string) (map[string]ReviewHistory, error) {
 	// spelling costs a syscall per path component, so both sides are resolved
 	// once here instead of per line.
 	sameReal := realPath(dir)
-	same := &dirMatcher{want: dir, real: sameReal, realNFC: norm.NFC.String(sameReal), seen: map[string]string{}}
+	same := &dirMatcher{want: dir, real: sameReal, realNFC: norm.NFC.String(sameReal), seen: map[string]seenDir{}}
 	matched := 0
 	for _, run := range runs {
 		if !slices.ContainsFunc(run.Dirs, same.is) {
@@ -385,7 +385,16 @@ type dirMatcher struct {
 	want    string
 	real    string
 	realNFC string
-	seen    map[string]string
+	// seen memoizes both the resolved path and its NFC form per spelling:
+	// the same few directories repeat on every journal line, so composing
+	// the resolved side per line was the remaining per-line normalization
+	// after EvalSymlinks itself was cached.
+	seen map[string]seenDir
+}
+
+type seenDir struct {
+	resolved string
+	nfc      string
 }
 
 // is reports whether s names the wanted directory.
@@ -393,10 +402,11 @@ func (m *dirMatcher) is(s string) bool {
 	if s == m.want {
 		return true
 	}
-	resolved, ok := m.seen[s]
+	entry, ok := m.seen[s]
 	if !ok {
-		resolved = realPath(s)
-		m.seen[s] = resolved
+		resolved := realPath(s)
+		entry = seenDir{resolved: resolved, nfc: norm.NFC.String(resolved)}
+		m.seen[s] = entry
 	}
 	// EvalSymlinks preserves the spelling it was handed, so a directory
 	// journaled under its NFD name (a macOS checkout) and asked about in
@@ -407,12 +417,13 @@ func (m *dirMatcher) is(s string) bool {
 	// are two directories; composing the unresolved fallback (a tree
 	// since removed) can then match a same-named tree in the other form.
 	// History only weighs suggestions, so that is the acceptable side.
-	// m.realNFC is norm.NFC.String(m.real), computed once at construction:
-	// m.real never changes, and History asks this per journal line.
-	if norm.NFC.String(resolved) == m.realNFC {
+	// Both NFC forms are computed once (realNFC at construction, the
+	// entry's nfc on first sight of a spelling): neither side changes,
+	// and History asks this per journal line.
+	if entry.nfc == m.realNFC {
 		return true
 	}
-	return resolved == m.real
+	return entry.resolved == m.real
 }
 
 // realPath is filepath.Abs followed by symlink resolution, falling back to the

@@ -324,23 +324,125 @@ func (s Summary) TimeoutsCounted() (int, bool) {
 // timeouts field. json omits a false bool, so a row this build wrote cannot
 // be told from one that never had the field by the value alone: the key's
 // absence at the top level is what says the row folded deadlines into
-// failed. The presence check decodes the keys rather than searching the
-// line, because an argument or a path may carry the word itself. A line
-// that does not decode is skipped, the same way both callers skipped it
-// before.
+// failed. The presence check is one top-level scan of the same decode
+// rather than a second decode into a key map, because a listing decodes
+// every row this reads. It still never matches the word inside a value:
+// the scan advances by whole strings, nested objects, and arrays, and
+// only a key at depth one counts. A line that does not decode is skipped,
+// the same way both callers skipped it before.
 func decodeSummary(line []byte) (Summary, bool) {
 	var s Summary
 	if err := json.Unmarshal(line, &s); err != nil {
 		return Summary{}, false
 	}
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(line, &keys); err != nil {
-		return Summary{}, false
-	}
-	if _, ok := keys["timeouts"]; !ok {
+	if !hasTopLevelKey(line, "timeouts") {
 		s.Folded = true
 	}
 	return s, true
+}
+
+// hasTopLevelKey reports whether a JSON object line carries key at its top
+// level. The line already decoded as a Summary, so the scan may trust its
+// shape; a malformed tail simply reports absent, which reads as folded.
+// Skipping a value is its own walk, so a nested string never answers for
+// the key and an escaped quote never ends a string early.
+func hasTopLevelKey(line []byte, key string) bool {
+	i := skipJSONSpace(line, 0)
+	if i >= len(line) || line[i] != '{' {
+		return false
+	}
+	i++
+	for {
+		i = skipJSONSpace(line, i)
+		if i >= len(line) || line[i] == '}' {
+			return false
+		}
+		if line[i] != '"' {
+			return false
+		}
+		name, next := scanJSONString(line, i)
+		i = skipJSONSpace(line, next)
+		if i >= len(line) || line[i] != ':' {
+			return false
+		}
+		i = skipJSONSpace(line, i+1)
+		if name == key {
+			return true
+		}
+		i = skipJSONSpace(line, skipJSONValue(line, i))
+		if i < len(line) && line[i] == ',' {
+			i++
+			continue
+		}
+		return false
+	}
+}
+
+func skipJSONSpace(line []byte, i int) int {
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t' || line[i] == '\n' || line[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+// scanJSONString returns the decoded string starting at line[i] (a quote)
+// and the index just past its closing quote. An escape keeps the next byte
+// quoted; the \uXXXX form of a key this scan looks for is not a key any
+// writer here emits (json.Marshal writes "timeouts" plainly), and a
+// malformed escape is left to the decode that already accepted the line.
+func scanJSONString(line []byte, i int) (string, int) {
+	start := i + 1
+	j := start
+	for j < len(line) {
+		switch line[j] {
+		case '\\':
+			j += 2
+		case '"':
+			return string(line[start:j]), j + 1
+		default:
+			j++
+		}
+	}
+	return string(line[start:]), len(line)
+}
+
+func skipJSONValue(line []byte, i int) int {
+	switch {
+	case i >= len(line):
+		return i
+	case line[i] == '"':
+		_, next := scanJSONString(line, i)
+		return next
+	case line[i] == '{' || line[i] == '[':
+		open := line[i]
+		closeByte := byte(']')
+		if open == '{' {
+			closeByte = '}'
+		}
+		depth := 0
+		for i < len(line) {
+			switch line[i] {
+			case '"':
+				_, next := scanJSONString(line, i)
+				i = next
+				continue
+			case open:
+				depth++
+			case closeByte:
+				depth--
+				if depth == 0 {
+					return i + 1
+				}
+			}
+			i++
+		}
+		return i
+	default:
+		for i < len(line) && line[i] != ',' && line[i] != '}' && line[i] != ']' {
+			i++
+		}
+		return i
+	}
 }
 
 // Journal is the append-only event log of one run. It is safe for concurrent
@@ -359,6 +461,11 @@ type Journal struct {
 	// of the run the journal never recorded, so a summary that reads as
 	// complete is not taken at face value.
 	dropped int
+	// syncedAt is the journal length the last successful sync recorded.
+	// Flush syncs only bytes past it, which includes complete lines the
+	// buffer wrote through on size alone: those reached the file but no
+	// boundary had recorded them yet.
+	syncedAt int64
 
 	closed  bool // the file is flushed and closed; a later Close only indexes
 	indexed bool // the summary row is written; further Closes add nothing
@@ -450,9 +557,15 @@ const journalBufferBytes = 32 << 10
 // mid-line while it is still writing, and doctor sends the operator to re-take
 // an archive that was never short.
 type lineBuffer struct {
-	f     *os.File
-	buf   []byte
-	wrote bool
+	f   *os.File
+	buf []byte
+	// wroteAt is the journal length after the last write a Flush synced,
+	// so a later Flush syncs only when bytes past it reached the file.
+	// Counting bytes rather than a flag matters when the size-triggered
+	// write already landed complete lines: that write is only in the
+	// kernel's page cache, and a flag a Flush clears without syncing
+	// would leave it unsynced until some future event happened to write.
+	wroteAt int64
 }
 
 // Write takes the bytes json.Encoder produced, a whole value plus its
@@ -482,7 +595,7 @@ func (l *lineBuffer) writeThrough(n int) error {
 	if _, err := l.f.Write(l.buf[:n]); err != nil {
 		return err
 	}
-	l.wrote = true
+	l.wroteAt += int64(n)
 	l.buf = l.buf[:copy(l.buf, l.buf[n:])]
 	return nil
 }
@@ -496,14 +609,17 @@ func (j *Journal) sync() error {
 	return j.f.Sync()
 }
 
-// Wrote reports whether a write has reached the file since the last take.
-// Flush uses it to sync only a journal that changed: the flag is cleared as it
-// is read, so a boundary that flushed nothing does not sync, and the next one
-// that did write does.
-func (l *lineBuffer) Wrote() bool {
-	wrote := l.wrote
-	l.wrote = false
-	return wrote
+// NeedsSync reports whether bytes reached the file since the last synced
+// length, and records that length as synced. Flush uses it to sync only a
+// journal that changed: a boundary that wrote nothing does not sync, and
+// the next one that did write does. The caller takes the length only after
+// the sync it decides succeeds, so a failed sync is retried by the next
+// Flush rather than read as recorded.
+func (l *lineBuffer) NeedsSync(synced int64) (int64, bool) {
+	if l.wroteAt <= synced {
+		return synced, false
+	}
+	return l.wroteAt, true
 }
 
 // openNoFollow opens an existing file for writing, refusing a symlink in its
@@ -570,9 +686,13 @@ func (j *Journal) Flush() {
 	if err := j.w.Flush(); err != nil && j.err == nil {
 		j.err = err
 	}
-	if j.w.Wrote() {
-		if err := j.sync(); err != nil && j.err == nil {
-			j.err = err
+	if at, needs := j.w.NeedsSync(j.syncedAt); needs {
+		if err := j.sync(); err != nil {
+			if j.err == nil {
+				j.err = err
+			}
+		} else {
+			j.syncedAt = at
 		}
 	}
 }
