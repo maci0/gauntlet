@@ -265,12 +265,13 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 	}
 	named := make([]string, 0, len(paths))
 	for _, p := range paths {
-		if p == normalize.Sanitize(p) {
+		clean := normalize.Sanitize(p)
+		if p == clean {
 			named = append(named, p)
 			continue
 		}
 		note("Not naming %s in the conflict prompt: the path carries control characters",
-			normalize.Sanitize(p))
+			clean)
 	}
 	named = prompt.ConflictNamed(named)
 	if len(named) == 0 {
