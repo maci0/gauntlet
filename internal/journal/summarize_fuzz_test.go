@@ -82,6 +82,12 @@ func FuzzSummarizeTotals(f *testing.F) {
 				t.Fatalf("%s = %d, outside [0, %d] for %q", name, total, maxPlausibleCount, data)
 			}
 		}
+		// Thinking is a share of Tokens: bounded per ending before the
+		// fold, so the rebuilt row never carries Thinking > Tokens for
+		// clampCounts to re-read as thinking == tokens on the way back.
+		if s.Thinking > s.Tokens {
+			t.Fatalf("Thinking %d exceeds Tokens %d for %q", s.Thinking, s.Tokens, data)
+		}
 		// LinesMeasured is set by any event carrying either field, counted
 		// or not: a del-only (or ins-only) line is measured even when the
 		// count it carries saturates to zero below.

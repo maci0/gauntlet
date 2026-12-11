@@ -1197,11 +1197,16 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 	}
 	siftDown = func(i int) {
 		for {
-			l, r, m := 2*i+1, 2*i+2, i
+			// Child indices by addition from the parent, never by
+			// doubling: 2*i+1 wraps negative past MaxInt/2, and a
+			// negative child index reads as in-bounds against len(heap)
+			// only until it indexes the slice. i stays below len(heap),
+			// so i+1 cannot wrap on a heap that exists.
+			l, m := i+1, i
 			if l < len(heap) && weaker(&heap[l], &heap[m]) {
 				m = l
 			}
-			if r < len(heap) && weaker(&heap[r], &heap[m]) {
+			if r := l + 1; r < len(heap) && weaker(&heap[r], &heap[m]) {
 				m = r
 			}
 			if m == i {
@@ -1265,8 +1270,19 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 	}
 	// Order the survivors newest first, ties in read order: the stable sort
 	// over a seq-ordered slice keeps read order for equal ranks (same id,
-	// same preference), as sortNewestFirst's index sort does.
-	slices.SortFunc(heap, func(a, b kept) int { return a.seq - b.seq })
+	// same preference), as sortNewestFirst's index sort does. seq is a
+	// read-order index into out, so ordering by sign rather than by
+	// difference keeps the comparator total at every int value.
+	slices.SortFunc(heap, func(a, b kept) int {
+		switch {
+		case a.seq < b.seq:
+			return -1
+		case a.seq > b.seq:
+			return 1
+		default:
+			return 0
+		}
+	})
 	slices.SortStableFunc(heap, func(a, b kept) int {
 		if c := b.key.compare(a.key); c != 0 {
 			return c
@@ -2419,7 +2435,16 @@ func summarizeFile(runID, path string) (Summary, error) {
 				counted[key] = true
 			}
 			addCount(&s.Tokens, e.Tokens)
-			addCount(&s.Thinking, e.Thinking)
+			// Thinking is a share of this ending's tokens, so it is
+			// bounded by them before it is folded: summed raw, one
+			// ending reporting more thinking than tokens (a split that
+			// does not add up, from an agent or a damaged journal) would
+			// leave the row with Thinking > Tokens, and clampCounts on
+			// the way into the index would then re-read the part as the
+			// whole on every later listing. Bounding per ending keeps
+			// the row's invariant without inventing tokens the ending
+			// did not report.
+			addCount(&s.Thinking, min(count(e.Thinking), count(e.Tokens)))
 		case "merge", "pull_request":
 			// A layer's counts are added once, keyed by the branch its work
 			// landed on. A publication that reaches the journal twice (a
