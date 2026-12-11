@@ -175,7 +175,10 @@ func SplitTools(entries []string, found map[string]string) (have, missing []stri
 	for _, entry := range entries {
 		present := false
 		for alt := range strings.SplitSeq(entry, "|") {
-			present = present || found[alt] != ""
+			if found[alt] != "" {
+				present = true
+				break
+			}
 		}
 		primary, _, _ := strings.Cut(entry, "|")
 		if present {

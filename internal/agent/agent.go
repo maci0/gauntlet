@@ -332,10 +332,25 @@ func ResolveMany(names []string) map[string]string {
 	}
 	out := make(map[string]string, len(uniq))
 	path := runx.AbsPATH()
+	// Names already memoized for this PATH need no probe at all: answer
+	// them inline, verbatim from the memo Resolve would read, and fan out
+	// only over true misses. Repeated batches (Installed, doctor, then
+	// tools) are then mostly table lookups instead of a goroutine and
+	// semaphore slot per name.
+	var misses []string
+	for _, n := range uniq {
+		if p, ok := resolveLookup(n, path); ok {
+			if p != "" {
+				out[n] = p
+			}
+		} else {
+			misses = append(misses, n)
+		}
+	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, resolveProbeLimit)
-	for _, n := range uniq {
+	for _, n := range misses {
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
