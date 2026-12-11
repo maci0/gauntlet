@@ -258,6 +258,18 @@ func grouped(s string) bool {
 // so what reaches here is a digit or a separator; anything else is left
 // standing for ParseFloat to refuse.
 func asciiDigits(body string) string {
+	// Pure ASCII is already rewritten; a copy would be thrown away by the
+	// ParseFloat in the no-mark branch anyway.
+	ascii := true
+	for i := 0; i < len(body); i++ {
+		if body[i] >= 0x80 {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		return body
+	}
 	var b strings.Builder
 	b.Grow(len(body))
 	for _, r := range body {

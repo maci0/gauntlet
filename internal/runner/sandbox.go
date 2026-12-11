@@ -22,6 +22,23 @@ import (
 
 const sandboxExecArg = "--internal-sandbox-exec"
 
+// sandboxStateDirs is each tool's writable state under HOME. Package state,
+// not a per-launch map literal: sandboxRoots runs on every agent launch.
+var sandboxStateDirs = map[string][]string{
+	"claude": {".claude"}, "codex": {".codex"}, "gemini": {".gemini"},
+	"qwen": {".qwen"}, "grok": {".grok"}, "agy": {".gemini/antigravity-cli"},
+	"cursor-agent": {".cursor"}, "kimi": {".kimi-code"},
+	"microagent": {".microagent"}, "dsh": {".dsh"},
+	"zcode":       {".zcode"},
+	"copilot":     {".copilot"},
+	"pi":          {".pi/agent"},
+	"prime-agent": {".prime/agent"},
+	"feynman":     {".feynman"},
+	"omp":         {".omp/agent"},
+	"opencode":    {".local/share/opencode", ".local/state/opencode", ".cache/opencode"},
+	"crush":       {".local/share/crush", ".local/state/crush", ".cache/crush"},
+}
+
 // Re-exec confines only the agent, never the scheduler. Lock the thread before
 // applying Landlock: its policy is per-thread and exec must inherit that thread.
 func init() {
@@ -136,21 +153,7 @@ func sandboxRoots(o procOpts) ([]string, error) {
 	// agents and nonstandard state/cache locations use --sandbox-write.
 	home, _ := os.UserHomeDir()
 	if filepath.IsAbs(home) {
-		state := map[string][]string{
-			"claude": {".claude"}, "codex": {".codex"}, "gemini": {".gemini"},
-			"qwen": {".qwen"}, "grok": {".grok"}, "agy": {".gemini/antigravity-cli"},
-			"cursor-agent": {".cursor"}, "kimi": {".kimi-code"},
-			"microagent": {".microagent"}, "dsh": {".dsh"},
-			"zcode":       {".zcode"},
-			"copilot":     {".copilot"},
-			"pi":          {".pi/agent"},
-			"prime-agent": {".prime/agent"},
-			"feynman":     {".feynman"},
-			"omp":         {".omp/agent"},
-			"opencode":    {".local/share/opencode", ".local/state/opencode", ".cache/opencode"},
-			"crush":       {".local/share/crush", ".local/state/crush", ".cache/crush"},
-		}
-		for _, name := range state[o.Tool] {
+		for _, name := range sandboxStateDirs[o.Tool] {
 			root := filepath.Join(home, name)
 			if err := os.MkdirAll(root, 0700); err != nil {
 				return nil, fmt.Errorf("sandbox state directory: %w", err)

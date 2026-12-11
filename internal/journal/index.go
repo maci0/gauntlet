@@ -1048,10 +1048,21 @@ func allJournals() ([]namedJournal, error) {
 // and reparses every pid on each of the O(n log n) compares.
 func sortNewestFirst(out []namedJournal) []namedJournal {
 	keys := make([]runIDKey, len(out))
-	prefs := make([]int, len(out))
 	for i, j := range out {
 		keys[i] = keyOf(j.id)
-		prefs[i] = journalPreference(j.id, j.path)
+	}
+	// Preferences separate only copies of one id, and compare==0 holds only
+	// for the same id (see runIDKey.compare), so they are computed on that
+	// rare tie rather than for every journal and memoized (-1: not yet).
+	prefs := make([]int, len(out))
+	for i := range prefs {
+		prefs[i] = -1
+	}
+	pref := func(i int) int {
+		if prefs[i] < 0 {
+			prefs[i] = journalPreference(out[i].id, out[i].path)
+		}
+		return prefs[i]
 	}
 	idx := make([]int, len(out))
 	for i := range idx {
@@ -1061,7 +1072,7 @@ func sortNewestFirst(out []namedJournal) []namedJournal {
 		if c := keys[b].compare(keys[a]); c != 0 {
 			return c
 		}
-		return prefs[a] - prefs[b]
+		return pref(a) - pref(b)
 	})
 	sorted := make([]namedJournal, len(out))
 	for i, k := range idx {
