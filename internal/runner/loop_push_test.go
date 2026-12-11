@@ -216,6 +216,9 @@ echo "RESULT: changed=1"`)
 			var r *Runner
 			var sideMu sync.Mutex
 			var sideTip, sideStatus string
+			// dirtyLaunch rewrites the launch tree's index and working
+			// copy; callers hold sideMu, so concurrent lane probes and
+			// the stay setup below cannot race the tree.
 			dirtyLaunch := func() string {
 				writeIn(t, dir, "operator.txt", "staged\n")
 				git(dir, "add", "operator.txt")
@@ -223,7 +226,9 @@ echo "RESULT: changed=1"`)
 				return git(dir, "status", "--porcelain")
 			}
 			if tc.stay {
+				sideMu.Lock()
 				sideStatus = dirtyLaunch()
+				sideMu.Unlock()
 			}
 			cfg.OnProgress = func() {
 				// OnProgress runs on lane goroutines (settle) and on the loop
