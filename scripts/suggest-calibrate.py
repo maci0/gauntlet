@@ -194,8 +194,10 @@ def main() -> None:
     shutil.move(root / "gauntlet", binary)
 
     scores: list[tuple[int, int, int, list[str]]] = []
+    skipped: list[str] = []
     for directory, picked in sorted(agent_picks().items()):
         if not pathlib.Path(directory).is_dir():
+            skipped.append(directory)
             continue
         proposed = fast_picks(binary, directory)
         scores.append(
@@ -217,6 +219,8 @@ def main() -> None:
                 f"precision={precision_txt}"
             )
             print(f"   missed: {missed}")
+    if skipped:
+        print(f"skipped {len(skipped)} recorded directories no longer on disk: {skipped}")
     if not scores:
         msg = "no --suggest runs recorded yet: nothing to calibrate against"
         raise SystemExit(msg)

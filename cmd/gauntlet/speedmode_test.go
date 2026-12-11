@@ -204,8 +204,24 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	if got, err := probe.CombinedOutput(); err != nil || !strings.Contains(string(got), "GOAMD64=v1 GOARM64=v8.0") {
 		t.Fatalf("make bench does not run at the shipped level (GOAMD64=v1 GOARM64=v8.0): %v\n%s", err, got)
 	}
-	if strings.Contains(bench, "GOAMD64=native") || strings.Contains(bench, "GOAMD64=v2") || strings.Contains(bench, "GOAMD64=v3") || strings.Contains(bench, "GOARM64=native") {
-		t.Fatalf("make bench names a non-shipped instruction-set level, so its figure times a build nothing ships:\n%s", bench)
+	// A denylist of the levels known today passes the next one: v4 (and
+	// GOARM64=v9.0) exist and time vector code the shipped v1/v8.0 binary
+	// never runs. Allowlist instead: every GOAMD64/GOARM64 assignment
+	// the bench expansion names must be the shipped level, so a level
+	// nobody listed yet fails here rather than slipping past as shipped.
+	// A target-specific value (bench: GOAMD64 := v3) never appears in a
+	// dry-run expansion, so the expansion reads clean over a bench that
+	// compiles at v3; the text scan below is the same check for that
+	// form, and the probe above covers the effective values.
+	if level, bad := nonShippedISALevel(bench); bad {
+		t.Fatalf("make bench names %s, a non-shipped instruction-set level, so its figure times a build nothing ships:\n%s", level, bench)
+	}
+	for _, want := range []string{"GOAMD64 := v1", "GOARM64 := v8.0"} {
+		for line := range strings.SplitSeq(text, "\n") {
+			if strings.Contains(line, ": "+want) {
+				t.Fatalf("Makefile carries a target-specific level, so a timed target can compile at a level the shipped pin never named:\n%s", line)
+			}
+		}
 	}
 	// A one-iteration bench reports one noisy sample of process-start
 	// overhead as ns/op: no warm-up, no calibration, nothing a slower
@@ -270,12 +286,18 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	if !refuses("$(GO) test $(TESTFLAGS) -bench=. ./...", testFlagsList) {
 		t.Error("a bench recipe expanding $(TESTFLAGS) (default -race) must be refused as instrumented")
 	}
-	// One iteration in either spelling, and any other fixed count.
+	// One iteration in either spelling, and any other fixed count. The
+	// quoted = forms are the planted cases for the FieldsFunc split: the
+	// quote that binds the value there is part of the field, so an
+	// unstripped value ends x" and reads as a duration.
 	for _, cmd := range []string{
 		"$(GO) test -bench=. -benchtime=1x ./...",
 		"$(GO) test -bench=. -benchtime 1x ./...",
 		"$(GO) test -bench=. --benchtime=100x ./...",
 		"$(GO) test -bench=. -test.benchtime=1x ./...",
+		`$(GO) test -bench=. -benchtime="1x" ./...`,
+		`$(GO) test -bench=. -benchtime='100x' ./...`,
+		`$(GO) test -bench=. -test.benchtime="1x" ./...`,
 	} {
 		if !benchtimePinned(cmd) {
 			t.Errorf("a fixed benchtime must be refused as uncalibrated:\n%s", cmd)
@@ -284,17 +306,37 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	for _, cmd := range []string{
 		"$(GO) test -bench=. -count=1 ./...",
 		"$(GO) test -bench=. -benchtime=1s ./...",
+		`$(GO) test -bench=. -benchtime="1s" ./...`,
 	} {
 		if benchtimePinned(cmd) {
 			t.Errorf("a calibrated bench (no iteration count, or a duration) must not be refused:\n%s", cmd)
 		}
 	}
+	// The ISA allowlist's own planted cases: a level nobody listed yet
+	// (v4, GOARM64=v9.0) and an inline recipe assignment must fail,
+	// while the shipped levels pass. Without these the allowlist reads
+	// clean over the next level the way the denylist did over v4.
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"shipped levels", "GOAMD64=v1 go test -bench=. ./...", false},
+		{"v4 not listed yet", "GOAMD64=v4 go test -bench=. ./...", true},
+		{"arm v9", "GOARM64=v9.0 go test -bench=. ./...", true},
+		{"native", "GOAMD64=native go test -bench=. ./...", true},
+		{"inline after semicolon", "go test -bench=. ./...; GOAMD64=v2 go test -bench=. ./...", true},
+	} {
+		if _, got := nonShippedISALevel(tc.text); got != tc.want {
+			t.Errorf("%s: nonShippedISALevel refused %v, want %v:\n%s", tc.name, got, tc.want, tc.text)
+		}
+	}
 	// A speed flag smuggled in through TESTFLAGS lands on the same
-	// expanded `go test` line the text scan above reads in the Makefile,
-	// so the dry run must refuse the pairing there too. This is the
-	// expansion a contributor reaches for to time one package from the
-	// test target they already know; `make bench` is the shipped-mode
-	// runner it must be sent to instead.
+	// expanded line the text scan above reads in the Makefile, so the
+	// dry run must refuse the pairing there too. This is the expansion
+	// a contributor reaches for to time one package from the test
+	// target they already know; the shipped-mode runner is its
+	// replacement.
 	for _, tc := range []struct {
 		target string
 		args   []string
@@ -330,7 +372,44 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	}
 }
 
-// refuses reports whether the guard rejects one logical command as an
+// nonShippedISALevel reports the first GOAMD64/GOARM64 assignment in
+// text that is not the shipped level. An allowlist, not the denylist
+// of levels known today: v4 and GOARM64=v9.0 already exist, and a level
+// nobody listed yet must fail here rather than time vector code the
+// shipped binary never runs while reading as the shipped figure. Only
+// the first assignment per key per line is read; a line naming a second
+// level for the same key is the probe's job, not this scan's.
+func nonShippedISALevel(text string) (string, bool) {
+	for line := range strings.SplitSeq(text, "\n") {
+		for _, kv := range []struct{ key, want string }{
+			{"GOAMD64=", "v1"},
+			{"GOARM64=", "v8.0"},
+		} {
+			_, rest, ok := strings.Cut(line, kv.key)
+			if !ok {
+				continue
+			}
+			rest = strings.TrimSpace(rest)
+			end := strings.IndexFunc(rest, func(r rune) bool {
+				switch r {
+				case ' ', '\t', '\'', '"', '`', ';', '&', '|', ')':
+					return true
+				}
+				return false
+			})
+			value := rest
+			if end >= 0 {
+				value = rest[:end]
+			}
+			if value != kv.want {
+				return kv.key + value, true
+			}
+		}
+	}
+	return "", false
+}
+
+// refuses reports whether the guard refuses one logical command as an
 // instrumented speed figure, expanding $(TESTFLAGS) the way make does.
 func refuses(command string, testFlagsList []speedFlag) bool {
 	flags := speedFlags(command)
@@ -349,6 +428,16 @@ func refuses(command string, testFlagsList []speedFlag) bool {
 // benchtimePinned reports whether a command fixes its iteration count with
 // -benchtime Nx, in either the = or the space spelling and either dash form.
 // A duration (-benchtime 1s) still calibrates and is not pinned.
+//
+// FieldsFunc cuts on quotes, so the quoted = spelling
+// (-benchtime="1x") fields as -benchtime= followed by 1x: the attached
+// value is empty and the count sits in the next field, which the code
+// below reads when the attached value is empty. Without that, a quoted
+// count read as a duration and passed while the testing package ran
+// exactly that many iterations: one noisy sample as ns/op, the verdict
+// this guard exists to refuse. The Trim below still strips a quote
+// that survives attached (-benchtime=1x" in a spelling FieldsFunc did
+// not split).
 func benchtimePinned(command string) bool {
 	fields := strings.FieldsFunc(command, func(r rune) bool {
 		switch r {
@@ -363,6 +452,13 @@ func benchtimePinned(command string) bool {
 		if strings.TrimPrefix(trimmed, "test.") != "benchtime" {
 			continue
 		}
+		// FieldsFunc cuts on quotes, so the = form's value arrives as
+		// the next field with an empty attached value (-benchtime=,
+		// "1x"); read that field the way the space form does.
+		if value == "" && i+1 < len(fields) {
+			value = fields[i+1]
+			hasEq = false
+		}
 		if !hasEq {
 			if i+1 < len(fields) {
 				value = fields[i+1]
@@ -370,7 +466,7 @@ func benchtimePinned(command string) bool {
 				continue
 			}
 		}
-		_, pinned := strings.CutSuffix(strings.TrimSuffix(value, ";"), "x")
+		_, pinned := strings.CutSuffix(strings.Trim(value, `"'`+"`;"+"`"), "x")
 		if pinned {
 			return true
 		}
