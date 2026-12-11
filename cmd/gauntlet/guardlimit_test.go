@@ -23,6 +23,8 @@ import (
 //
 // It lives in its own file because it is about the release workflow's own
 // limits rather than about any one of its steps.
+var releaseLimitRe = regexp.MustCompile(`--limit[= ]+(\d+)`)
+
 func TestReleaseTagGuardReadsTheWholePublishedSet(t *testing.T) {
 	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
 	i := strings.Index(text, "gh release list")
@@ -33,7 +35,7 @@ func TestReleaseTagGuardReadsTheWholePublishedSet(t *testing.T) {
 	if end := strings.IndexByte(line, '\n'); end >= 0 {
 		line = line[:end]
 	}
-	limit := regexp.MustCompile(`--limit[= ]+(\d+)`).FindStringSubmatch(line)
+	limit := releaseLimitRe.FindStringSubmatch(line)
 	if limit == nil {
 		t.Fatalf("gh release list carries no --limit, so it reads gh's default of 30 releases:\n%s", line)
 	}

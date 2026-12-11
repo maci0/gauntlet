@@ -176,7 +176,67 @@ func IsASCII(s string) bool {
 // round s), so a query typed with one spelling would not find text spelled
 // with the other; folding equates them on both sides.
 func Fold(s string) string {
-	return strings.Map(foldRune, s)
+	// ASCII fast path: the common case for names. A string with no
+	// lowercase letter is already folded and returns without copying;
+	// strings.Map would allocate either way. A non-ASCII byte hands
+	// off to the rune path below.
+	firstLower := -1
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return foldString(s)
+		}
+		if firstLower < 0 && 'a' <= c && c <= 'z' {
+			firstLower = i
+		}
+	}
+	if firstLower < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	b.WriteString(s[:firstLower])
+	for i := firstLower; i < len(s); i++ {
+		c := s[i]
+		if 'a' <= c && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// foldString is Fold's non-ASCII path: foldRune per rune, returning s
+// itself when every rune already reads as its fold. An invalid byte
+// reads as utf8.RuneError of size 1, which foldRune leaves alone but
+// which must still be rewritten as the replacement rune, so it starts
+// the changed tail like any other changed rune.
+func foldString(s string) string {
+	i := 0
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if (r == utf8.RuneError && size == 1) || foldRune(r) != r {
+			break
+		}
+		i += size
+	}
+	if i >= len(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	b.WriteString(s[:i])
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			b.WriteRune(utf8.RuneError)
+			i++
+			continue
+		}
+		b.WriteRune(foldRune(r))
+		i += size
+	}
+	return b.String()
 }
 
 // SearchFold is Fold for a typed search: case folded, but also stripped of

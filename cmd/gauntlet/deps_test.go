@@ -1036,12 +1036,39 @@ func richPin(text string) string {
 	return m[1]
 }
 
+// The pin helpers compile their per-name pattern once per distinct name:
+// makefilePin alone is called for every version variable on every
+// resolveMakeVars/unresolveMakeVars pass over the Makefile, and the pattern
+// depends only on the name, never on the text. Tests in this package run
+// sequentially (no t.Parallel), so the maps need no lock.
+var (
+	makefilePinRes = map[string]*regexp.Regexp{}
+	toolAtPinRes   = map[string]*regexp.Regexp{}
+)
+
+func makefilePinRe(name string) *regexp.Regexp {
+	if re, ok := makefilePinRes[name]; ok {
+		return re
+	}
+	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + ` \?= (v?[0-9][0-9A-Za-z._-]*)$`)
+	makefilePinRes[name] = re
+	return re
+}
+
+func toolAtPinRe(tool string) *regexp.Regexp {
+	if re, ok := toolAtPinRes[tool]; ok {
+		return re
+	}
+	re := regexp.MustCompile(regexp.QuoteMeta(tool) + `@([0-9][0-9A-Za-z._-]*)`)
+	toolAtPinRes[tool] = re
+	return re
+}
+
 // makefilePin reads a `NAME ?= VERSION` line. The leading v is optional: a
 // Go module version carries one and a Python or shell tool version does not,
 // and both spellings are a version the recipe pastes into a command.
 func makefilePin(text, name string) string {
-	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + ` \?= (v?[0-9][0-9A-Za-z._-]*)$`)
-	m := re.FindStringSubmatch(text)
+	m := makefilePinRe(name).FindStringSubmatch(text)
 	if m == nil {
 		return ""
 	}
@@ -1049,8 +1076,7 @@ func makefilePin(text, name string) string {
 }
 
 func toolAtPin(text, tool string) string {
-	re := regexp.MustCompile(regexp.QuoteMeta(tool) + `@([0-9][0-9A-Za-z._-]*)`)
-	m := re.FindStringSubmatch(text)
+	m := toolAtPinRe(tool).FindStringSubmatch(text)
 	if m == nil {
 		return ""
 	}

@@ -699,8 +699,12 @@ func fileSum(path string) (string, error) {
 		return "", fmt.Errorf("cannot read %s: %w", path, err)
 	}
 	defer f.Close()
+	// Buffer the copy: io.Copy to a hash alone has no buffer and reads
+	// in 32 KiB fragments through the hash's Write; a buffered copy runs
+	// at the page size with one fewer pass. The installed binary this
+	// sums is tens of megabytes, read once per install.
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.CopyBuffer(h, f, make([]byte, 128<<10)); err != nil {
 		return "", fmt.Errorf("cannot read %s: %w", path, err)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

@@ -51,9 +51,13 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, review st
 
 	// Start from the latest landing tip so the review sees work merged by other
 	// lanes, not the stale tip from when the loop (or the last review) began.
+	// jobsBase is itself a git probe when --jobs-target is set (it rev-parses
+	// the side ref to choose it), so resolve it once here and reuse the name
+	// for the tip read and the log line instead of probing again per use.
 	base := wt.Base()
-	if tip, err := r.repo.Tip(cleanCtx, r.jobsBase(cleanCtx)); err != nil {
-		r.logReview(loopNo, laneIdx, review, "Cannot read %s before %s, using the lane's previous base: %v", r.jobsBase(cleanCtx), review, err)
+	baseRef := r.jobsBase(cleanCtx)
+	if tip, err := r.repo.Tip(cleanCtx, baseRef); err != nil {
+		r.logReview(loopNo, laneIdx, review, "Cannot read %s before %s, using the lane's previous base: %v", baseRef, review, err)
 	} else if tip != "" {
 		base = tip
 	}
@@ -80,9 +84,9 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, review st
 	advance := func(deleteBranch bool) {
 		branchToDelete := wt.Branch
 		tip := base
-		if t, err := r.repo.Tip(cleanCtx, r.jobsBase(cleanCtx)); err != nil {
+		if t, err := r.repo.Tip(cleanCtx, baseRef); err != nil {
 			r.logReview(loopNo, laneIdx, review, "Cannot read %s after %s, advancing lane %d to its previous base: %v",
-				r.jobsBase(cleanCtx), review, laneIdx, err)
+				baseRef, review, laneIdx, err)
 		} else if t != "" {
 			tip = t
 		}

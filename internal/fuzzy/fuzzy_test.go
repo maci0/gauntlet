@@ -354,6 +354,19 @@ func FuzzClosest(f *testing.F) {
 	})
 }
 
+var foldSink string
+
+func BenchmarkFold(b *testing.B) {
+	inputs := []string{"cafe-review", "CAFE-REVIEW", "plain", "already"}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		for _, s := range inputs {
+			foldSink = Fold(s)
+		}
+	}
+}
+
 func TestNFC(t *testing.T) {
 	nfd := "cafe\u0301"
 	want := "caf\u00e9"
