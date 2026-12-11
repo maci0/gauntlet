@@ -505,7 +505,11 @@ func (s *signals) countsProgram(rel string) bool {
 // countsProgramFolded is countsProgram over an already-folded path, so
 // peek folds the path once instead of once per helper.
 func (s *signals) countsProgramFolded(rel, lower string) bool {
-	return !programDataFolded(rel, lower) || carriedTreeFolded(lower) && s.source > 0 && s.carriedSource == s.source
+	return s.countsProgramKinded(classifyPath(rel, lower))
+}
+
+func (s *signals) countsProgramKinded(k pathKinds) bool {
+	return !(k.fixture || k.carried || !k.named && k.inTestDir) || k.carried && s.source > 0 && s.carriedSource == s.source
 }
 
 func (s signals) count(exts ...string) int {
@@ -1471,10 +1475,11 @@ func record(s *signals, rel string) {
 	rel = nfcPath(rel)
 	lower := foldKey(rel)
 	base := path.Base(lower)
-	// lower already is this path folded once. The helpers below take it
-	// folded rather than refolding the same path per helper per file:
-	// record runs over every file in the tree (scanMaxFiles of them).
-	if !testFixtureFolded(lower) {
+	// lower already is this path folded once. One classifyPath walk
+	// serves fixture, carried, test-file and sample below: record
+	// runs over every file in the tree (scanMaxFiles of them).
+	kinds := classifyPath(rel, lower)
+	if !kinds.fixture {
 		s.goTests = s.goTests || base == "go.mod"
 		s.rustTests = s.rustTests || base == "cargo.toml"
 	}
@@ -1503,16 +1508,9 @@ func record(s *signals, rel string) {
 		rest = dir
 	}
 	ext := fileExt(base)
-	// One sample test serves both the own count and the engine-root
-	// gate below: each scanned every path segment again. It is only
-	// asked when one of the two consumers needs it.
-	sampleKnown, sample := false, false
-	isSample := func() bool {
-		if !sampleKnown {
-			sample, sampleKnown = engineSampleFolded(rel, lower), true
-		}
-		return sample
-	}
+	// The sample test is the classifyPath verdicts above, asked
+	// only when one of the two consumers needs it.
+	isSample := func() bool { return kinds.fixture || kinds.testFile || kinds.carried }
 	if ext != "" {
 		s.ext[ext]++
 		if !isSample() {
@@ -1520,7 +1518,7 @@ func record(s *signals, rel string) {
 		}
 		if sourceExts[ext] {
 			s.source++
-			if carriedTreeFolded(lower) {
+			if kinds.carried {
 				s.carriedSource++
 			}
 		}
@@ -1534,12 +1532,6 @@ func record(s *signals, rel string) {
 			s.engineContent++
 		}
 	}
-}
-
-// engineSampleFolded is a file that is not the repository's own project: a test
-// or a fixture, or a file in a carried tree.
-func engineSampleFolded(rel, lower string) bool {
-	return testPathFolded(rel, lower) || carriedTreeFolded(lower)
 }
 
 // listTree returns the tree's files relative to root, and the git handle that
@@ -1675,14 +1667,17 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		lower := pathLower
 		ext := fileExt(lower)
 		isTest := isTestFile(pathBaseOf(lower))
+		// One classifyPath walk serves the fixture gate, the test
+		// marks and every program-data verdict below.
+		kinds := classifyPath(rel, lower)
 		// A settled domain scan reads nothing more from this head, so the
 		// mask testSignals builds for it is dead work: pass a flag instead
 		// of a mask the domain scan will not use.
 		var code []byte
 		if !legacy || !domainSettled(s, lower) {
-			code = testSignalsFolded(s, rel, head, lower, name, ext, isTest)
+			code = testSignalsFolded(s, rel, head, lower, name, ext, isTest, kinds)
 		} else {
-			code = domainMask(s, rel, head, lower, ext, isTest)
+			code = domainMask(s, rel, head, lower, ext, isTest, kinds)
 		}
 		if buildFile && !legacy {
 			// A Make or Meson head is build configuration, not code: record the
@@ -1690,7 +1685,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 			// letting it establish a production test contract. testSignals
 			// above already read a Makefile test target into test_runner.
 			search := wanted
-			if testFixtureFolded(lower) || isTestFile(pathBaseOf(lower)) {
+			if kinds.fixture || kinds.named {
 				search = inTests
 			}
 			markFound(s, search, asciiFold(scratch[:0], head))
@@ -1707,17 +1702,17 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 			// domain: only its level flag, searched for here, and only at a path
 			// that ships it (a testdata Makefile is data the tree reads).
 			search := wanted
-			if !s.countsProgramFolded(rel, lower) {
+			if !s.countsProgramKinded(kinds) {
 				search = inTests
 			}
 			markFound(s, search, asciiFold(scratch[:0], head))
 		} else {
-			sourceImportsFolded(s, rel, head, ext, isTest, testFixtureFolded(lower))
+			sourceImportsFolded(s, rel, head, ext, isTest, kinds.fixture)
 			if !domainSettled(s, lower) {
 				domainSignalsFolded(s, rel, head, code, lower)
 			}
 			search := wanted
-			if !s.countsProgramFolded(rel, lower) {
+			if !s.countsProgramKinded(kinds) {
 				search = inTests
 			}
 			markFound(s, search, asciiFold(scratch[:0], head))
