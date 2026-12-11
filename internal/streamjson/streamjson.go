@@ -64,10 +64,14 @@ type Usage struct {
 // string value under any counter key is not a count (see extractObject).
 //
 // The sets are switches, not maps: Parse runs once per output line and
-// consults them per key, and a string switch compiles to length-and-byte
-// compares instead of a hash per key. BenchmarkParse is unchanged within
-// noise (the decoder dominates a short line); BenchmarkParseMetadata,
-// which pays the lookup 1000 times per parse, trends faster.
+// consults them per key, and a string switch compares length and bytes
+// instead of hashing per key. Any speed claim for this shape needs an
+// interleaved benchstat run in the shipped mode (make bench) naming
+// base, hardware and noise floor; BenchmarkParseMetadata, which pays
+// the lookup 1000 times per parse, is the workload that would show a
+// lookup-cost difference, while BenchmarkParse's short line is
+// decoder-dominated. TestFoldHelpersMatchStdlib pins every alias
+// against the stdlib form, so the switch cannot silently drop one.
 func outputKey(k string) bool {
 	switch k {
 	case "output_tokens", "outputtokens", "completion_tokens", "completiontokens",
@@ -310,9 +314,10 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 
 // lowerKey folds key to lowercase without allocating when it is already
 // lowercase, which almost every agent key is. strings.ToLower allocated a
-// fresh string per key (per line: ~62 allocs measured on BenchmarkParse),
-// and nearly every key only needed the comparison, so the hot path read
-// the lowercase spare the allocation bought and nothing else did.
+// fresh string per upper-case key, and nearly every key only needed the
+// comparison, so the hot path reads the key itself when it is already
+// folded. TestLowerKeyMatchesToLower pins this fold against
+// strings.ToLower, including the non-ASCII shapes.
 func lowerKey(key string) string {
 	for i := 0; i < len(key); i++ {
 		// Non-ASCII folds the Unicode way (Kelvin sign, dotted I), which

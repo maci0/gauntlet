@@ -245,10 +245,14 @@ func TestMetadataDoesNotAffectTextClassification(t *testing.T) {
 	}
 }
 
-// parseSink holds the timed loop's last result, in the shape runx's per-line
-// benchmark uses: the loop overwrites the same sink every iteration rather
-// than accumulating, so a reused package-level sink cannot hide a Parse that
-// quietly stops returning the seeded event.
+// parseSink is package-level, as in runx's per-line benchmark, so the
+// timed loop's result is read and checked every iteration and cannot
+// be deleted as dead work; a local sink the compiler can see only
+// this check reads proves nothing about the calls inside the timer,
+// and a package-level sink read only after the loop proves only the
+// last call. The loop overwrites the same sink every iteration rather
+// than accumulating, so a reused package-level sink cannot hide a
+// Parse that quietly stops returning the seeded event.
 var parseSink Event
 
 func BenchmarkParseMetadata(b *testing.B) {
@@ -265,9 +269,9 @@ func BenchmarkParseMetadata(b *testing.B) {
 			b.Fatal("valid JSON was rejected")
 		}
 		parseSink = ev
-	}
-	if parseSink.Thinking != "first\nsecond" || parseSink.Usage.Output != 12 {
-		b.Fatalf("ParseMetadata sink = %+v, want the seeded event", parseSink)
+		if parseSink.Thinking != "first\nsecond" || parseSink.Usage.Output != 12 {
+			b.Fatalf("ParseMetadata sink = %+v, want the seeded event", parseSink)
+		}
 	}
 }
 
@@ -496,8 +500,12 @@ func TestSkipValueRejectsACloser(t *testing.T) {
 
 // BenchmarkParse measures the per-line cost every stream-mode output line and
 // every transcript record pays. The result is kept in a sink rather than
-// discarded: a call whose answer is thrown away is one the compiler may
-// delete outright.
+// discarded and checked every iteration: a call whose answer is thrown
+// away is one the compiler may delete outright, and a sink overwritten
+// each iteration proves only the last call (see BenchmarkClosest's
+// sink note). The figure holds for the shipped GOAMD64=v1/GOARM64=v8.0
+// build (make bench) and the Go version running it; other levels or
+// flags are a different build and a different verdict.
 func BenchmarkParse(b *testing.B) {
 	line := []byte(`{"type":"assistant","message":{"role":"assistant","content":[
 		{"type":"text","text":"Fixed the leak in pool.go by bounding the ring buffer."}],
@@ -514,9 +522,9 @@ func BenchmarkParse(b *testing.B) {
 			b.Fatal("valid JSON was rejected")
 		}
 		parseSink = ev
-	}
-	if parseSink.Text != "Fixed the leak in pool.go by bounding the ring buffer." || parseSink.Usage.Output != 120 {
-		b.Fatalf("Parse sink = %+v, want the seeded event", parseSink)
+		if parseSink.Text != "Fixed the leak in pool.go by bounding the ring buffer." || parseSink.Usage.Output != 120 {
+			b.Fatalf("Parse sink = %+v, want the seeded event", parseSink)
+		}
 	}
 }
 
