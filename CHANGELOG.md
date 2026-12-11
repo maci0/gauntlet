@@ -22,8 +22,6 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
-## 1.60.0
-
 ### Added
 
 - Prometheus metrics, on by default: a review run serves
@@ -37,17 +35,35 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `OTEL_TRACES_EXPORTER` takes `otlp` (the default) or `none`. Any other value
   is a startup error. A port already taken is a warning, and the run goes on
   without the endpoint.
+
+### Changed
+
+- `OTEL_LOGS_EXPORTER` and the `OTEL_EXPORTER_OTLP_LOGS_*` variables are left
+  to the agents instead of failing startup.
+
+### Fixed
+
+- The Linux sandbox asks for Landlock's unix-socket right only on ABI 9
+  kernels; ABI 6 to 8 kernels refused the ruleset.
+- A `notoktop` build no longer refuses every command over the shipped agent
+  definitions that name transcript roots.
+- An untracked nested repository no longer fails the changed-lines sample.
+
+## 1.60.0
+
+### Added
+
 - OpenTelemetry export: with `OTEL_EXPORTER_OTLP_ENDPOINT` set, a review run
   pushes OTLP/HTTP JSON spans (`gauntlet run`, and `invoke_agent {agent}` per
-  review attempt) and the same metrics. `OTEL_EXPORTER_OTLP_HEADERS`,
+  review attempt) and the `gauntlet.tokens`, `gauntlet.reviews`, and
+  `gauntlet.review.duration` metrics. `OTEL_EXPORTER_OTLP_HEADERS`,
   `OTEL_EXPORTER_OTLP_PROTOCOL` (`http/json` only), `OTEL_SERVICE_NAME`,
   `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SDK_DISABLED`, and
-  `OTEL_METRIC_EXPORT_INTERVAL` are read; any other `OTEL_EXPORTER_OTLP_*`
-  variable is a startup error, except the `OTEL_EXPORTER_OTLP_LOGS_*` ones,
-  which with `OTEL_LOGS_EXPORTER` are left to the agents. A valid
-  `TRACEPARENT` (with `TRACESTATE`) parents the run, and each review agent
-  gets a `TRACEPARENT` naming its review span. Unset, nothing is pushed and no
-  connection is made.
+  `OTEL_METRIC_EXPORT_INTERVAL` are read; any other `OTEL_EXPORTER_OTLP_*` or
+  `OTEL_*_EXPORTER` variable is a startup error. A valid `TRACEPARENT` (with
+  `TRACESTATE`) parents the run, and each review agent gets a `TRACEPARENT`
+  naming its review span. Unset, nothing is exported and no connection is
+  made.
 
 ### Changed
 
