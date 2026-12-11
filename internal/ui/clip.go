@@ -32,6 +32,19 @@ func clip(s string, w int) string {
 	return clipNarrow(s, w)
 }
 
+// visibleASCII reports whether s is printable ASCII: one cell per byte, no
+// tab, escape, or control for a style render or a clip to reinterpret. A
+// caller that knows a row's width arithmetically can skip measuring it
+// only under this guard; anything else is measured, as clip does.
+func visibleASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 // clipEllipsis is clip with the cut announced: the last cell becomes the
 // marker, so styled text too wide for its pane reads as cut rather than as a
 // word that happens to end there. trim does the same for unstyled names; a

@@ -423,11 +423,22 @@ func (m *model) renderLanes(w, h int) string {
 		// character would reach this screen: sanitize here, where every lane
 		// label is drawn, rather than at each place one is built.
 		prefix := pad(styled(hue, trim(normalize.Sanitize(label), nameW)), nameW) + " " + work + "  "
+		// The prefix's width is arithmetic: trim holds each name to its
+		// column and pad fills it there, the meter is meterW one-cell
+		// glyphs (meter floors a narrower width at three), and the joins
+		// are single spaces. It is exact while every column is positive;
+		// a zero column would leave pad measuring instead, so that case
+		// keeps the measured width.
+		prefixW := nameW + 1 + (revW + 1 + max(meterW, 3) + 1 + elapsedW) + 2
+		prefixExact := nameW > 0 && revW > 0 && elapsedW > 0 && meterW >= 3
+		if !prefixExact {
+			prefixW = lipgloss.Width(prefix)
+		}
 		// The counters are built by priority into the room the prefix leaves,
 		// so a narrow pane leaves out the reasoning share whole rather than
 		// cutting its token count to "◌ 11": a number that reads as a
 		// measurement and is not one is worse than no number.
-		statW := w - lipgloss.Width(prefix) - 2
+		statW := w - prefixW - 2
 		statLine, statLineW, dropped := laneStats(m, l, hue, statW)
 		// The counters keep a fixed column wherever there is room for it, so
 		// the eye learns where each number lives and the sparkline starts at
@@ -441,15 +452,26 @@ func (m *model) renderLanes(w, h int) string {
 		// done" into a bare count that reads as a measurement. Drop the
 		// counters instead of showing a partial one.
 		row := prefix
+		rowW := prefixW
 		if statLineW <= statW {
-			row += padW(statLine, statCol, statLineW)
+			padded := padW(statLine, statCol, statLineW)
+			row += padded
+			rowW += max(statLineW, statCol)
 			if !dropped {
 				if sparkW := statW - statCol; sparkW > 4 {
 					row += "  " + chart(l.lines, sparkW, 1)
+					rowW += 2 + sparkW
 				}
 			}
 		}
-		rows = append(rows, clip(row, w))
+		// A row whose parts were all measured or counted on the way in and
+		// that fits the pane needs no clip walk; clip returns a fitting row
+		// unchanged, so this is that half of it, arithmetic.
+		if prefixExact && rowW <= w {
+			rows = append(rows, row)
+		} else {
+			rows = append(rows, clip(row, w))
+		}
 	}
 	if hiddenLanes > 0 {
 		rows = append(rows, clip(styleFaint.Render(fmt.Sprintf("+%d more agents", hiddenLanes)), w))
@@ -737,8 +759,10 @@ func (m *model) renderGrid(w, h int) string {
 		shortName := reviewShort(name)
 		short := shortName
 		countW := utf8.RuneCountInString(count)
-		if wCells, ok := m.cellWidths[name]; !ok || wCells > cellW-3-countW {
+		nameW, cached := m.cellWidths[name]
+		if !cached || nameW > cellW-3-countW {
 			short = trim(shortName, cellW-3-countW)
+			cached = false
 		}
 		cell := styled(col, glyph) + " "
 		switch r.status {
@@ -750,7 +774,16 @@ func (m *model) renderGrid(w, h int) string {
 			cell += styled(col, short)
 		}
 		cell += styleFaint.Render(count)
-		cur.WriteString(pad(cell, cellW))
+		// With the name cached and untrimmed, the cell's width is its
+		// pieces': every status glyph is one cell, then the space, the
+		// measured name, and the finish count. padW then pads without the
+		// measurement walk pad pays per cell per frame. A trimmed or
+		// unmeasured name keeps pad's measurement.
+		if cached {
+			cur.WriteString(padW(cell, cellW, 1+1+nameW+countW))
+		} else {
+			cur.WriteString(pad(cell, cellW))
+		}
 		inRow++
 		if inRow == cols {
 			rows = append(rows, cur.String())
@@ -873,8 +906,12 @@ func (m *model) renderFeed(w, h int) string {
 	rows := make([]string, 0, len(visible))
 	for _, l := range visible {
 		prefix := ""
+		prefixW := 0
 		if l.review != "" {
 			prefix = styled(m.hues.get(l.agent), pad(trim(reviewShort(l.review), 16), 16)) + styleFaint.Render(" │ ")
+			// trim holds the name to sixteen cells and pad fills it there,
+			// so the prefix column is sixteen cells whatever the name held.
+			prefixW = 16 + 3 // name column plus " │ "
 		}
 		text := l.text
 		if l.repeat > 1 {
@@ -883,10 +920,21 @@ func (m *model) renderFeed(w, h int) string {
 		// Error lines carry no marker in their text, so one cell says what
 		// hue alone would (SC 1.4.1).
 		mark := ""
+		markW := 0
 		if l.kind == normalize.Error {
 			mark = styleBad.Render(feedMarkError)
+			markW = 1
 		}
-		rows = append(rows, clip(prefix+mark+lineStyle(l.kind).Render(text), w))
+		row := prefix + mark + lineStyle(l.kind).Render(text)
+		// A printable-ASCII text is one cell per byte and carries no tab,
+		// escape, or newline for Render or clip to reinterpret, so its row
+		// width is arithmetic and a row that fits skips clip's measurement
+		// walk. Anything else takes clip as before.
+		if visibleASCII(text) && prefixW+markW+len(text) <= w {
+			rows = append(rows, row)
+		} else {
+			rows = append(rows, clip(row, w))
+		}
 	}
 	return strings.Join(rows, "\n")
 }
