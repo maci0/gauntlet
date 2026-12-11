@@ -387,9 +387,8 @@ func BenchmarkSortASCII(b *testing.B) {
 	}
 	// sink holds one buffer reused every iteration, restored to base's
 	// order under StopTimer: cloning inside the timer would price the
-	// clone and the GC it feeds (~2-3x the sort at this size, varying run
-	// to run) as Sort's cost, hiding a Sort regression under clone
-	// variance. The reset keeps the timed region to Sort alone, the way
+	// clone and the GC it feeds as Sort's cost, hiding a Sort regression
+	// under clone variance. The reset keeps the timed region to Sort alone, the way
 	// the journal benchmarks rebuild their seeded index there. The
 	// result is checked every iteration, for the same reason as
 	// BenchmarkClosest: a sink read only after the loop proves only the

@@ -530,7 +530,7 @@ func WriteStreamAtomic(dir, prefix, path string, perm os.FileMode, write func(io
 //
 // The sweep is throttled per directory and prefix: it scans the whole
 // directory, so running it on every write makes each atomic write O(dir
-// size) (2000 entries measured ~3.7ms and ~10k allocs per write). A temp
+// size). A temp
 // must be a day old before it is swept, so a minute between sweeps removes
 // nothing later than that bound by more than a minute.
 func NewTempFile(dir, prefix string, now func() time.Time) (*os.File, error) {

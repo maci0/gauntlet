@@ -71,7 +71,7 @@ func Sort(names []string) {
 	// slices.SortFunc compares sequentially, so the shared collator's
 	// per-comparison lock (rootCollatorMu, taken ~n log n times by
 	// Comparator) and its contention with concurrent sorts are both
-	// avoided, and the pool amortizes collate.New (~1.4µs) to a
+	// avoided, and the pool amortizes collate.New to a
 	// checkout. The pool retains at most a few collators (one per
 	// goroutine that sorted, GC-droppable) — the ceiling accepting
 	// that is a sync.Pool instead of a mutex held across a whole sort.
