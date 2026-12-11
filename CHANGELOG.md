@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.59.0
+
 ### Changed
 
 - `--split` divides only source files, so no copy is handed just config or
