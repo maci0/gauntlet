@@ -41,6 +41,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `make check-scripts` and the CI scripts job dry-run the site config with
   the pinned wrangler, so a config it rejects fails the pull request rather
   than the deploy.
+- Ruff's `COM` (trailing commas) is now selected for `scripts/` in
+  `make check-scripts` and CI: it was omitted on the premise that
+  `ruff format` already settles trailing commas, but at 100 columns the
+  formatter reflows six multi-line calls one argument per line and drops
+  the trailing comma that layout implies, leaving the omission's premise
+  false and the drift invisible. The scripts now carry the commas and
+  pass the formatter with them.
 
 ### Fixed
 

@@ -167,7 +167,9 @@ def main() -> None:
     """Build the binary, replay the suggester, and print recall and precision."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
-        "--detail", action="store_true", help="print each directory and what was missed"
+        "--detail",
+        action="store_true",
+        help="print each directory and what was missed",
     )
     args = ap.parse_args()
 
@@ -201,7 +203,7 @@ def main() -> None:
             continue
         proposed = fast_picks(binary, directory)
         scores.append(
-            (len(picked), len(proposed), len(picked & proposed), sorted(picked - proposed))
+            (len(picked), len(proposed), len(picked & proposed), sorted(picked - proposed)),
         )
         if args.detail:
             picked_n, proposed_n, shared, missed = scores[-1]
@@ -216,7 +218,7 @@ def main() -> None:
                 f"{pathlib.Path(directory).name:<16} "
                 f"agent={picked_n:>3} fast={proposed_n:>3} "
                 f"recall={shared / picked_n:.2f} "
-                f"precision={precision_txt}"
+                f"precision={precision_txt}",
             )
             print(f"   missed: {missed}")
     if skipped:
@@ -261,14 +263,14 @@ def main() -> None:
         print(
             f"{len(scores)} directories: recall={recall:.2f} "
             f"precision={precision:.2f} f1={f1:.2f}  (pooled over every pick; "
-            f"per-directory means recall={macro[0]:.2f} precision={macro[1]:.2f})"
+            f"per-directory means recall={macro[0]:.2f} precision={macro[1]:.2f})",
         )
     else:
         # Nothing was proposed anywhere, so no proposal was shared: precision
         # and f1 are undefined rather than zero.
         print(
             f"{len(scores)} directories: recall={recall:.2f} "
-            f"precision=n/a f1=n/a  (nothing proposed in any directory)"
+            f"precision=n/a f1=n/a  (nothing proposed in any directory)",
         )
 
 

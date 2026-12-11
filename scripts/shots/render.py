@@ -53,7 +53,10 @@ def main() -> None:
         console.save_svg(str(args.dest), title=args.title, theme=None)
 
     svg = re.sub(
-        r"@font-face \{.*?\}\n", "", args.dest.read_text(encoding="utf-8"), flags=re.DOTALL
+        r"@font-face \{.*?\}\n",
+        "",
+        args.dest.read_text(encoding="utf-8"),
+        flags=re.DOTALL,
     )
     svg = re.sub(r"font-family:[^;\n]*", f"font-family: {FONTS}", svg)
     args.dest.write_text(svg, encoding="utf-8")
