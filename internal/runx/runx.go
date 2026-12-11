@@ -344,7 +344,21 @@ func secretHintsOf(s string) secretHints {
 				h.flagAuth = true
 			}
 		}
-		if i+3 > n || !secretTrigRound[s[i]|32] {
+		// Skip the trigram when nothing it could set is still open:
+		// url/prefix once their bit is set, pendAssign/pendAuth once
+		// armed and all three pending flags off, pendFlag once armed
+		// (even while pendAssign/pendAuth stay open, a flag trigram
+		// that cannot arm flagAuth sets nothing else new: assign
+		// trigrams still set pendAssign and aut sets pendAuth, both
+		// checked per case below). A miss line that trips one
+		// trigram early otherwise pays the lowered loads and the
+		// three-byte compare at every later candidate byte for bits
+		// already decided.
+		assignOpen := !h.assign && !pendAssign
+		authOpen := !h.flagAuth && !pendAuth
+		flagOpen := !h.flagAuth && !pendFlag
+		if i+3 > n || !secretTrigRound[s[i]|32] ||
+			(!assignOpen && !authOpen && !flagOpen && h.url && h.prefix) {
 			continue
 		}
 		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32
@@ -643,9 +657,29 @@ func AbsPATH() string {
 	return absPATHMemo.abs
 }
 
+// absPATHEnvMemo caches AbsPATHEnv on the raw environment, like
+// gitEnvMemo caches its overlay on os.Environ. Every subprocess launch
+// rebuilds this slice (an Environ copy plus a PATH-prefix scan and a
+// string concat per PATH entry); the result is a pure function of env and
+// the memoized AbsPATH, so an unchanged environment reuses it. Callers get
+// a clone: EnvIn filters the returned slice in place (env[:0]), and
+// handing the memoized slice out would let that rewrite and retention
+// corrupt the cache entry other launches read.
+var absPATHEnvMemo struct {
+	mu   sync.Mutex
+	raw  []string
+	env  []string
+	warm bool
+}
+
 // AbsPATHEnv returns the current process environment with PATH replaced by AbsPATH.
 func AbsPATHEnv() []string {
 	env := os.Environ()
+	absPATHEnvMemo.mu.Lock()
+	defer absPATHEnvMemo.mu.Unlock()
+	if absPATHEnvMemo.warm && slices.Equal(absPATHEnvMemo.raw, env) {
+		return slices.Clone(absPATHEnvMemo.env)
+	}
 	abs := AbsPATH()
 	out := make([]string, 0, len(env)+1)
 	seen := false
@@ -660,7 +694,8 @@ func AbsPATHEnv() []string {
 	if !seen {
 		out = append(out, "PATH="+abs)
 	}
-	return out
+	absPATHEnvMemo.raw, absPATHEnvMemo.env, absPATHEnvMemo.warm = env, out, true
+	return slices.Clone(out)
 }
 
 // EnvIn is AbsPATHEnv for a child whose working directory is dir, with PWD

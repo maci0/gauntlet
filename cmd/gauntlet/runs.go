@@ -511,42 +511,72 @@ type runsColumn struct {
 	head  string
 	right bool
 	cells []string
-	// w is what the column prints at, measured once from the header and the
-	// cells by newRunsColumns. Measuring per row made the listing quadratic in
-	// --limit: every cell of every column was walked and run through a
-	// grapheme count once for the header and again for each of the rows.
-	w int
+	// ws is each cell's measured terminal width, head first, parallel to
+	// cells. Measuring per row made the listing quadratic in --limit:
+	// every cell of every column was walked through a grapheme count once
+	// for the header, again for each of the rows, and again when padding
+	// re-measured it. Padding now reads the width measure() already took.
+	ws []int
+	// w is what the column prints at, the widest width in ws.
+	w      int
+	hw     int
+	failed bool
 }
 
-// measure records what the column prints at: the widest of its header and its
-// cells. The RUN and DIRS cells hold names from the reviewed tree, so the
-// measure is terminal cells (cells), not the byte or rune count the same table
-// used to take. Every other column here is ASCII, so the two differ only on
-// the two that are not.
 func (c *runsColumn) measure() {
-	c.w = report.Cells(c.head)
-	for _, cell := range c.cells {
-		c.w = max(c.w, report.Cells(cell))
+	c.hw = report.Cells(c.head)
+	c.w = c.hw
+	c.ws = make([]int, len(c.cells))
+	for i, cell := range c.cells {
+		c.ws[i] = report.Cells(cell)
+		c.w = max(c.w, c.ws[i])
 	}
+	c.failed = c.head == "FAILED"
 }
 
-// field pads one cell to the column. The FAILED column is colored, so it pads
-// the number before the escape codes go on: fmt counts a color escape as
-// width, and a padded colored cell shoves every later column off its header.
+// field pads one cell to the column. The FAILED column is coloured, so it
+// pads the number before the escape codes go on: fmt counts a colour escape
+// as width, and a padded coloured cell shoves every later column off its
+// header. When width is this column's measured width, padding reuses the
+// per-cell width measure() already took instead of re-running Cells(cell)
+// inside PadCells; any other width falls back to PadCells verbatim.
 func (c runsColumn) field(row int, width int, pal report.Palette) string {
 	cell := c.cells[row]
-	if c.right {
-		cell = report.PadCellsLeft(cell, width)
+	padded := cell
+	if width == c.w && row >= 0 && row < len(c.ws) && c.ws[row] <= width {
+		gap := width - c.ws[row]
+		if c.right {
+			if gap > 0 {
+				padded = strings.Repeat(" ", gap) + cell
+			}
+		} else if gap > 0 {
+			padded = cell + strings.Repeat(" ", gap)
+		}
+	} else if c.right {
+		padded = report.PadCellsLeft(cell, width)
 	} else {
-		cell = report.PadCells(cell, width)
+		padded = report.PadCells(cell, width)
 	}
-	if c.head == "FAILED" && strings.TrimSpace(cell) != "0" {
-		return pal.Red(cell)
+	if (c.failed || c.head == "FAILED") && strings.TrimSpace(padded) != "0" {
+		return pal.Red(padded)
 	}
-	return cell
+	return padded
 }
 
 func (c runsColumn) headField(width int) string {
+	if width == c.w && c.hw <= width {
+		gap := width - c.hw
+		if c.right {
+			if gap > 0 {
+				return strings.Repeat(" ", gap) + c.head
+			}
+			return c.head
+		}
+		if gap > 0 {
+			return c.head + strings.Repeat(" ", gap)
+		}
+		return c.head
+	}
 	if c.right {
 		return report.PadCellsLeft(c.head, width)
 	}
