@@ -6,6 +6,7 @@ package telemetry
 import (
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -457,5 +458,29 @@ func TestUntimedReviewRecordsNoDurationSample(t *testing.T) {
 	}
 	if strings.Contains(expo, `le="0"`+"} 1") {
 		t.Errorf("scrape records a 0s sample for the untimed review:\n%s", expo)
+	}
+}
+
+// TestNonFiniteElapsedRecordsNoDurationSample: a non-finite elapsed is
+// no measurement either. ev.Elapsed <= 0 is false for NaN, so without the
+// guard the bus applies, one NaN sample poisons the histogram sum for
+// every later scrape and a +Inf sample lands in the overflow bucket with
+// an infinite sum. Both must leave the duration series absent, as zero
+// does in TestUntimedReviewRecordsNoDurationSample.
+func TestNonFiniteElapsedRecordsNoDurationSample(t *testing.T) {
+	for _, elapsed := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		tel := &Telemetry{
+			open:      map[reviewKey]*openReview{},
+			tokens:    map[point]int64{},
+			reviews:   map[point]int64{},
+			durations: map[point]*histogram{},
+		}
+		events := make(chan runner.Event, 1)
+		events <- runner.Event{Kind: runner.EvReviewEnd, Time: time.Now(), Review: "r", Agent: "a", Status: runner.StatusOK, Elapsed: elapsed}
+		close(events)
+		tel.Consume(events)
+		if len(tel.durations) != 0 {
+			t.Errorf("elapsed %v recorded a duration sample, want none", elapsed)
+		}
 	}
 }

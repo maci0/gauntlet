@@ -5,6 +5,9 @@ package main
 
 import (
 	"encoding/binary"
+	"image"
+	_ "image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -107,7 +110,7 @@ func TestReadmeScreenshotsAreSizedForTheirWidth(t *testing.T) {
 		_, h900, _ := pngSize(shot + "-900.png")
 		for _, want := range []string{
 			`src="assets/` + shot + `-900.png"`,
-			`srcset="assets/` + shot + `-900.png 900w, assets/` + shot + `-1800.png 1800w, assets/` + shot + `.png 2574w"`,
+			`srcset="assets/` + shot + `-900.png 900w, assets/` + shot + `-1800.png 1800w, assets/` + shot + `.png ` + strconv.FormatUint(uint64(srcW), 10) + `w"`,
 			`sizes="(max-width: 900px) 100vw, 900px"`,
 			`width="900" height="` + strconv.FormatUint(uint64(h900), 10) + `"`,
 			`loading="lazy"`,
@@ -118,7 +121,7 @@ func TestReadmeScreenshotsAreSizedForTheirWidth(t *testing.T) {
 				t.Errorf("the README %s img does not declare %s: %s", shot, want, img)
 			}
 		}
-		wantSource := `<source type="image/webp" srcset="assets/` + shot + `-900.webp 900w, assets/` + shot + `-1800.webp 1800w, assets/` + shot + `.webp 2574w" sizes="(max-width: 900px) 100vw, 900px">`
+		wantSource := `<source type="image/webp" srcset="assets/` + shot + `-900.webp 900w, assets/` + shot + `-1800.webp 1800w, assets/` + shot + `.webp ` + strconv.FormatUint(uint64(srcW), 10) + `w" sizes="(max-width: 900px) 100vw, 900px">`
 		pic := ""
 		for _, cand := range readmePictureRe.FindAllString(readme, -1) {
 			if strings.Contains(cand, "assets/"+shot+"-900.webp") {
@@ -136,5 +139,74 @@ func TestReadmeScreenshotsAreSizedForTheirWidth(t *testing.T) {
 	}
 	if !strings.Contains(readme, `<img src="assets/logo-light.svg" alt="gauntlet" width="420" height="122">`) {
 		t.Error("the README wordmark does not declare width and height, so its box reflows when the SVG loads")
+	}
+}
+
+// Each resized PNG variant must be the source scaled, not another
+// picture at the right size: the byte and IHDR checks above pass a
+// same-aspect wrong screenshot, so each variant is compared against
+// the box average of the source it maps to, as
+// TestSiteScreenshotIsSizedForItsColumn does for the site's variants.
+// A sample count is asserted so a degenerate comparison cannot pass
+// vacuously.
+func TestReadmeVariantsAreTheirSourceScaled(t *testing.T) {
+	assets := filepath.Join(moduleRoot(t), "assets")
+	decode := func(name string) image.Image {
+		t.Helper()
+		f, err := os.Open(filepath.Join(assets, name))
+		if err != nil {
+			t.Fatalf("reading assets/%s: %v", name, err)
+		}
+		defer f.Close()
+		img, _, err := image.Decode(f)
+		if err != nil {
+			t.Fatalf("decoding assets/%s: %v", name, err)
+		}
+		return img
+	}
+	for _, shot := range []string{"dashboard", "launcher"} {
+		srcImg := decode(shot + ".png")
+		sb := srcImg.Bounds()
+		for _, variant := range []string{"900", "1800"} {
+			name := shot + "-" + variant + ".png"
+			vImg := decode(name)
+			vb := vImg.Bounds()
+			const stride = 7
+			var sum float64
+			var samples int64
+			for y := vb.Min.Y; y < vb.Max.Y; y += stride {
+				y0 := sb.Min.Y + (y-vb.Min.Y)*sb.Dy()/vb.Dy()
+				y1 := sb.Min.Y + (y-vb.Min.Y+1)*sb.Dy()/vb.Dy()
+				if y1 <= y0 {
+					y1 = y0 + 1
+				}
+				for x := vb.Min.X; x < vb.Max.X; x += stride {
+					x0 := sb.Min.X + (x-vb.Min.X)*sb.Dx()/vb.Dx()
+					x1 := sb.Min.X + (x-vb.Min.X+1)*sb.Dx()/vb.Dx()
+					if x1 <= x0 {
+						x1 = x0 + 1
+					}
+					var ar, ag, ab, n float64
+					for yy := y0; yy < y1; yy++ {
+						for xx := x0; xx < x1; xx++ {
+							r, g, b, _ := srcImg.At(xx, yy).RGBA()
+							ar += float64(r >> 8)
+							ag += float64(g >> 8)
+							ab += float64(b >> 8)
+							n++
+						}
+					}
+					r2, g2, b2, _ := vImg.At(x, y).RGBA()
+					sum += math.Abs(ar/n-float64(r2>>8)) + math.Abs(ag/n-float64(g2>>8)) + math.Abs(ab/n-float64(b2>>8))
+					samples++
+				}
+			}
+			if samples < 1000 {
+				t.Fatalf("%s pixel proof sampled only %d pixels; the comparison did not run", name, samples)
+			}
+			if mean := sum / float64(samples); mean > 12 {
+				t.Errorf("%s differs from %s.png by %d per sampled pixel on average (channel sum), want at most 12: it is not the source scaled to its name", name, shot, int(mean))
+			}
+		}
 	}
 }

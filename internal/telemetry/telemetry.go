@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -421,8 +422,11 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	// le="0" bucket and drag every percentile this series feeds toward
 	// zero, so a regression in real durations reads as unchanged. The
 	// attempt still counts in t.reviews above; only the duration series
-	// skips it, so its count stays the timed-review count.
-	if ev.Elapsed <= 0 {
+	// skips it, so its count stays the timed-review count. Non-finite
+	// values are no measurement on the same terms: ev.Elapsed <= 0 is
+	// false for NaN, and recording one would poison the sum (NaN, or
+	// +Inf in the overflow bucket) for every later scrape.
+	if ev.Elapsed <= 0 || math.IsNaN(ev.Elapsed) || math.IsInf(ev.Elapsed, 0) {
 		return
 	}
 	p.label = ""
