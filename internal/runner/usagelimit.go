@@ -340,13 +340,18 @@ func asciiDigits(body string) string {
 // in runs of ten in codepoint order (Arabic-Indic U+0660-U+0669, Extended
 // Arabic-Indic U+06F0-U+06F9, Devanagari U+0966-U+096F, fullwidth
 // U+FF10-U+FF19), so walking down while the rune below is still Nd lands on
-// the zero.
+// the zero. Walking down alone is not enough where two runs sit back to
+// back (mathematical digits follow another decimal block): the walk then
+// overshoots into the earlier run and reports offsets past 9, and
+// asciiDigits would write ':' or ';' for a digit. Take the offset modulo
+// the ten-run, so a digit in the second run reads by its value within
+// its own run.
 func digitOffset(r rune) int {
 	zero := r
 	for unicode.IsDigit(zero - 1) {
 		zero--
 	}
-	return int(r - zero)
+	return int(r-zero) % 10
 }
 
 // localeNumberParts splits a signed decimal number whose digits may be grouped

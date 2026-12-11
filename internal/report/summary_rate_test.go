@@ -52,6 +52,28 @@ func TestSummaryRateIgnoresEmptyStatusResults(t *testing.T) {
 	}
 }
 
+// The reasoning note is the same pairing: Stats.Thinking and the run
+// token total fold an empty-status publication result, so a phantom
+// 900 thinking tokens beside a real 100-token/50-thinking review
+// printed "950 reasoning (95%)" over a denominator those 950 never
+// shared with the per-agent rows below. The note must divide the
+// per-agent rows' thinking by those rows' tokens.
+func TestSummaryReasoningIgnoresEmptyStatusResults(t *testing.T) {
+	claude := agent.Spec{Tool: "claude"}
+	d := Dir{Loops: 1, Stats: &runner.Stats{}}
+	d.Stats.Add(runner.Result{Review: "a-review", Agent: claude, Status: runner.StatusOK, Tokens: 100, Thinking: 50, Elapsed: 20 * time.Second})
+	d.Stats.Add(runner.Result{Review: "pub", Agent: claude, Status: "", Tokens: 900, Thinking: 900, Elapsed: 20 * time.Second})
+	var out bytes.Buffer
+	Summary(&out, Palette{}, []Dir{d}, time.Second)
+	got := out.String()
+	if !strings.Contains(got, "50 reasoning (50%)") {
+		t.Errorf("run reasoning pairs mismatched units:\n%s", got)
+	}
+	if strings.Contains(got, "950 reasoning") {
+		t.Errorf("run reasoning counts the empty-status result:\n%s", got)
+	}
+}
+
 // Past the detail cap the retained rows are only the most recent ones, so
 // the retained timed count would divide agentTime (still summed over every
 // row) by too few reviews and overstate the average. Summary must print no

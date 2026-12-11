@@ -41,8 +41,15 @@ type Totals struct {
 	// tok/s for a run of length zero. Both are summed from the
 	// per-agent rows below, the only figures that share one unit.
 	timedTokens int
-	thinking    int
-	agentTime   time.Duration
+	// reviewThinking and reviewTokens are the reasoning share over the
+	// per-agent rows, the same set timedTokens sums. The run reasoning
+	// note divides by this pair, never by Stats.Totals: Totals folds the
+	// empty-status publication tokens and thinking in, so pairing that
+	// count with that total printed a percentage over work no per-agent
+	// row below it carries.
+	reviewThinking int
+	reviewTokens   int
+	agentTime      time.Duration
 	// timed is the count of timed results over the per-agent rows, the
 	// same results agentTime sums. It is not taken from Stats.Totals:
 	// Totals folds an empty-status publication result there, which no
@@ -95,7 +102,6 @@ func collectTotals(dirs []Dir) Totals {
 		t.commitRuns = addSaturating(t.commitRuns, d.Stats.CommitRuns())
 		t.commitFails = addSaturating(t.commitFails, d.Stats.CommitFails())
 		t.dropped = addSaturating(t.dropped, d.Stats.DetailDropped())
-		t.thinking = addSaturating(t.thinking, d.Stats.Thinking())
 		// One copy serves both row lists: Results() sorts and deep-copies
 		// FileNotes, and Failures() would sort and copy the same rows a
 		// second time. The failure predicate is Status.Failed, the one
@@ -133,6 +139,8 @@ func collectTotals(dirs []Dir) Totals {
 			// directory set, never carry. Saturate like the merge.
 			t.agentTime = addSaturatingDuration(t.agentTime, a.Elapsed)
 			t.timedTokens = addSaturating(t.timedTokens, a.TimedTokens)
+			t.reviewThinking = addSaturating(t.reviewThinking, a.Thinking)
+			t.reviewTokens = addSaturating(t.reviewTokens, a.Tokens)
 			merged[a.Label] = cur
 		}
 	}
@@ -282,11 +290,15 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 			rate = fmt.Sprintf(", ~%.0f tok/s", float64(t.timedTokens)/t.agentTime.Seconds())
 		}
 		note := ""
-		if t.thinking > 0 {
+		if t.reviewThinking > 0 {
 			// Only agents that disclose the split contribute here, so this is
-			// a floor on reasoning, not a measurement of every agent.
-			pct := humanize.Share(t.thinking, t.tokens)
-			note = fmt.Sprintf(", %s reasoning (%d%%)", humanize.Count(t.thinking), pct)
+			// a floor on reasoning, not a measurement of every agent. The
+			// share divides the per-agent rows' thinking by those rows'
+			// tokens, the same set the rate above sums: Stats.Totals also
+			// folds empty-status publication figures in, and pairing them
+			// here printed 950 reasoning (95%) over 100 real tokens.
+			pct := humanize.Share(t.reviewThinking, t.reviewTokens)
+			note = fmt.Sprintf(", %s reasoning (%d%%)", humanize.Count(t.reviewThinking), pct)
 		}
 		fmt.Fprintf(out, "%s %s reported%s%s\n", pal.Blue("Tokens:"),
 			humanize.Count(t.tokens), rate, note)

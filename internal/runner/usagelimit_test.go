@@ -122,6 +122,10 @@ func TestParseUsagePercent(t *testing.T) {
 		{in: "1,500", want: 1.5},
 		// Still not a single number, however it is punctuated.
 		{in: "1,2,3", bad: true},
+		// Mathematical digits sit back to back with an earlier decimal
+		// run, so walking down to a zero overshoots into that run and
+		// wrote ':' for 𝟚 before this pinned the within-run offset.
+		{in: "𝟙𝟚", want: 12},
 		{in: "85,5%er", bad: true},
 		// A pipeline that narrates before printing the figure: the answer is
 		// the last line, not the first.
