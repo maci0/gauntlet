@@ -6,6 +6,7 @@ package gitx
 import (
 	"bytes"
 	"context"
+	"io"
 	"maps"
 	"math"
 	"os"
@@ -339,6 +340,14 @@ func (r *Repo) countLinesMeasured(path string) (int, bool) {
 
 // countLinesFrom counts newlines on an open regular file.
 func countLinesFrom(f *os.File) int {
+	return countLinesRead(f)
+}
+
+// countLinesRead is countLinesFrom over any reader, so a test can drive
+// the shipped loop with short reads — the pipe shape a regular file's
+// Read does not produce on demand — instead of a copy of the loop that
+// could drift from it.
+func countLinesRead(f io.Reader) int {
 	bp := lineBufs.Get().(*[]byte)
 	defer lineBufs.Put(bp)
 	buf := *bp

@@ -31,43 +31,14 @@ func (r *shortReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// countLinesShort mirrors countLinesFrom's loop (cap peek, sniff window
-// across reads, final-line bump) over an io.Reader. It exists only so the
-// short-read subtest above drives a reader that actually returns short
-// reads; countLinesFrom itself is checked against the same oracle
-// through a regular file in that subtest.
+// countLinesShort drives the shipped loop (countLinesRead, reached
+// through countLinesFrom) over a reader that returns short reads, so a
+// fault in the production loop — a sniff window that stops at the first
+// chunk, a cap peek that drops the final line — fails here instead of
+// passing behind a copy of the loop that never drifted because nothing
+// ran it in production.
 func countLinesShort(r io.Reader) int {
-	buf := make([]byte, countReadBytes)
-	n, read := 0, 0
-	var last byte
-	seen := false
-	truncated := false
-	for {
-		if read >= untrackedLineCap {
-			var probe [1]byte
-			if c, err := r.Read(probe[:]); c == 0 && err != nil {
-				break
-			}
-			truncated = true
-			break
-		}
-		c, err := r.Read(buf)
-		if c > 0 {
-			if read < binarySniffBytes && bytes.IndexByte(buf[:min(c, binarySniffBytes-read)], 0) >= 0 {
-				return 0
-			}
-			n += bytes.Count(buf[:c], nlByte)
-			read += c
-			last, seen = buf[c-1], true
-		}
-		if err != nil {
-			break
-		}
-	}
-	if !truncated && seen && last != '\n' {
-		n++
-	}
-	return n
+	return countLinesRead(r)
 }
 
 // TestCountLinesFromChunkBoundaries pins the chunked scan countLinesFrom
@@ -130,12 +101,11 @@ func TestCountLinesFromChunkBoundaries(t *testing.T) {
 		}
 	}
 	// A short reader must be counted to EOF, not to its first short
-	// chunk. os.File/pipe cannot cap Read size, so the subtest plants the
-	// same loop shape over a 7-byte reader instead of claiming to drive
-	// countLinesFrom: each Read returns at most 7 bytes, the sniff window
-	// spans reads, and the counted total must equal the whole-bytes
-	// oracle. A loop that stopped at the first short read, or that let
-	// the sniff window shrink to the first chunk, fails here.
+	// chunk. os.File/pipe cannot cap Read size, so the subtest drives the
+	// shipped loop over a 7-byte reader: each Read returns at most 7 bytes,
+	// the sniff window spans reads, and the counted total must equal the
+	// whole-bytes oracle. A loop that stopped at the first short read, or
+	// that let the sniff window shrink to the first chunk, fails here.
 	t.Run("short reads still reach EOF", func(t *testing.T) {
 		for name, body := range map[string][]byte{
 			"plain":       bytes.Repeat([]byte("ab\ncd\n"), 5000),
@@ -151,7 +121,7 @@ func TestCountLinesFromChunkBoundaries(t *testing.T) {
 			}
 		}
 		// The real scanner must agree on the same bytes through a regular
-		// file, so the stand-in loop above cannot drift from production.
+		// file.
 		body := bytes.Repeat([]byte("ab\ncd\n"), 5000)
 		dir := t.TempDir()
 		p := filepath.Join(dir, "short.txt")
