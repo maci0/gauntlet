@@ -356,7 +356,7 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 		case runner.EvReviewStart:
 			t.open[key] = &openReview{start: ev.Time, spanID: ev.SpanID}
 			t.mu.Lock()
-			t.inFlight++
+			t.inFlight = saturatingAdd64(t.inFlight, 1)
 			t.mu.Unlock()
 		case runner.EvUsage:
 			if o := t.open[key]; o != nil {
@@ -369,7 +369,7 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 				o = &openReview{start: ev.Time, spanID: newID(8)}
 			} else {
 				t.mu.Lock()
-				t.inFlight--
+				t.inFlight = saturatingAdd64(t.inFlight, -1)
 				t.mu.Unlock()
 			}
 			t.endReview(o, ev)
@@ -409,9 +409,11 @@ func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 }
 
 // saturatingDelta64 is hi-lo (hi>lo) as int64, held at MaxInt64 past range:
-// on 64-bit int, MaxInt-MinInt wraps int64 to -1.
+// on 64-bit int, MaxInt-MinInt wraps int64 to -1. The bound is hi >
+// MaxInt64+lo: hi=0, lo=MinInt64 gives a true delta of 2^63, past range,
+// yet hi itself is not positive, so gating on hi > 0 missed it.
 func saturatingDelta64(hi, lo int) int64 {
-	if int64(hi) > 0 && int64(lo) < 0 && int64(hi) > math.MaxInt64+int64(lo) {
+	if int64(lo) < 0 && int64(hi) > math.MaxInt64+int64(lo) {
 		return math.MaxInt64
 	}
 	return int64(hi) - int64(lo)
@@ -456,7 +458,7 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.queue(s)
-	t.reviews[p]++
+	t.reviews[p] = saturatingAdd64(t.reviews[p], 1)
 	// Zero is no measurement (an unlaunched review, a folded summary with
 	// no timed sample): recording it would land a false 0s sample in the
 	// le="0" bucket and drag every percentile this series feeds toward
@@ -489,10 +491,10 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 		h = &histogram{buckets: make([]int64, len(durationBounds)+1)}
 		t.durations[p] = h
 	}
-	h.count++
+	h.count = saturatingAdd64(h.count, 1)
 	h.sum += ev.Elapsed
 	i, _ := slices.BinarySearch(durationBounds, ev.Elapsed)
-	h.buckets[i]++
+	h.buckets[i] = saturatingAdd64(h.buckets[i], 1)
 }
 
 // measurableElapsed reports whether a float64-seconds elapsed is a
@@ -635,7 +637,7 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 		var pts []any
 		for _, p := range sortedPoints(values) {
 			pts = append(pts, map[string]any{"attributes": attrs(p, label),
-				"startTimeUnixNano": start, "timeUnixNano": now, "asInt": strconv.FormatInt(values[p], 10)})
+				"startTimeUnixNano": start, "timeUnixNano": now, "asInt": strconv.FormatInt(max(values[p], 0), 10)})
 		}
 		return map[string]any{"name": name, "unit": unit, "sum": map[string]any{
 			"aggregationTemporality": temporalityCum, "isMonotonic": true, "dataPoints": pts}}
