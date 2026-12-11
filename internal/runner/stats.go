@@ -527,7 +527,7 @@ func (c *Counts) Add(o Counts) {
 // fewer reviews than it ran. A negative bucket contributes nothing.
 func (c Counts) Total() int {
 	total := 0
-	for _, n := range []int{c.OK, c.Fail, c.Timeout, c.Skipped, c.Interrupted, c.Conflict, c.Other} {
+	for _, n := range [7]int{c.OK, c.Fail, c.Timeout, c.Skipped, c.Interrupted, c.Conflict, c.Other} {
 		addSaturating(&total, n)
 	}
 	return total
@@ -540,7 +540,7 @@ func (c Counts) Total() int {
 // the journal index's FAILED column counts it.
 func (c Counts) Failures() int {
 	total := 0
-	for _, n := range []int{c.Fail, c.Timeout, c.Conflict, c.Other} {
+	for _, n := range [4]int{c.Fail, c.Timeout, c.Conflict, c.Other} {
 		addSaturating(&total, n)
 	}
 	return total
