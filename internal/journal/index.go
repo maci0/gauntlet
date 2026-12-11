@@ -1147,13 +1147,14 @@ func journalsInDir(dir string) ([]namedJournal, error) {
 	if err != nil {
 		return nil, err
 	}
-	var batch []namedJournal
+	batch := make([]namedJournal, 0, len(files))
 	var statErrs []error
 	for _, f := range files {
-		if !strings.HasSuffix(f.Name(), ".jsonl") {
+		name := f.Name()
+		if !strings.HasSuffix(name, ".jsonl") {
 			continue
 		}
-		id := strings.TrimSuffix(f.Name(), ".jsonl")
+		id := strings.TrimSuffix(name, ".jsonl")
 		if !ValidRunID(id) {
 			continue
 		}
@@ -1187,14 +1188,14 @@ func journalsInDir(dir string) ([]namedJournal, error) {
 		default:
 			fi, err := f.Info()
 			if err != nil {
-				statErrs = append(statErrs, fmt.Errorf("%s: %w", filepath.Join(dir, f.Name()), err))
+				statErrs = append(statErrs, fmt.Errorf("%s: %w", filepath.Join(dir, name), err))
 				continue
 			}
 			if fi.IsDir() {
 				continue
 			}
 		}
-		batch = append(batch, namedJournal{id: id, path: filepath.Join(dir, f.Name())})
+		batch = append(batch, namedJournal{id: id, path: filepath.Join(dir, name)})
 	}
 	if len(statErrs) > 0 {
 		return batch, errors.Join(statErrs...)

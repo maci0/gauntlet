@@ -124,9 +124,9 @@ func findRun(runID string) (string, error) {
 // `gauntlet show` and History cost the age of the install, not the one file
 // they want. The direct under-runs/ path is tried next (where a restore puts
 // a journal whose id names no shard), then a scan of every shard, newest
-// first: that scan is the fallback for ids not generated that way (tests, a
-// hand-named file) and for a dated path that is missing because the tree was
-// rearranged.
+// first, excluding shards already probed directly: that scan is the fallback
+// for ids not generated that way (tests, a hand-named file) and for a dated
+// path that is missing because the tree was rearranged.
 //
 // The id is validated first: `gauntlet show` hands it over straight from the
 // command line, and an unvalidated join would let "../" climb out of the runs
@@ -136,15 +136,17 @@ func locateRun(runID string) (string, bool, error) {
 		return "", false, nil
 	}
 	root := filepath.Join(Home(), "runs")
-	var direct []string
+	probedShard := ""
 	if shard := shardFromRunID(runID); shard != "" {
-		direct = append(direct, filepath.Join(root, shard, runID+".jsonl"))
-	}
-	direct = append(direct, filepath.Join(root, runID+".jsonl"))
-	for _, p := range direct {
+		p := filepath.Join(root, shard, runID+".jsonl")
+		probedShard = shard
 		if _, err := os.Stat(p); err == nil {
 			return p, true, nil
 		}
+	}
+	top := filepath.Join(root, runID+".jsonl")
+	if _, err := os.Stat(top); err == nil {
+		return top, true, nil
 	}
 	days, err := os.ReadDir(root)
 	if err != nil {
@@ -158,7 +160,7 @@ func locateRun(runID string) (string, bool, error) {
 	}
 	slices.Reverse(days)
 	for _, d := range days {
-		if !d.IsDir() {
+		if !d.IsDir() || d.Name() == probedShard {
 			continue
 		}
 		p := filepath.Join(root, d.Name(), runID+".jsonl")
@@ -292,7 +294,7 @@ func History(dir string) (map[string]ReviewHistory, error) {
 				proc++
 				return
 			}
-			if e.Review == "" || !same.is(e.Dir) {
+			if e.Review == "" || e.Dir == "" || !same.is(e.Dir) {
 				return
 			}
 			// count before the sum: ins+del is an int add over two numbers
