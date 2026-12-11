@@ -1085,6 +1085,9 @@ func checkOutputFields(t *testing.T, name string, v any, types map[string]bool) 
 // Seated here rather than semcode_test.go because that file is outside this
 // pass's scope; package and helpers are the same.
 func TestBuildSemcodeIndexMultiDirRunsEveryJobOnceAndReportsFirstInRunOrder(t *testing.T) {
+	prevLanes := semcodeIndexLanes
+	semcodeIndexLanes = func() int { return 4 }
+	t.Cleanup(func() { semcodeIndexLanes = prevLanes })
 	bindir := t.TempDir()
 	gate := t.TempDir()
 	failDir := t.TempDir()
