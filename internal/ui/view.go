@@ -1070,7 +1070,11 @@ func (m *model) footerReadings() []string {
 		// to MinInt64 in Go, not to a ceiling, so an over-budget figure
 		// computed from a tiny budget and a long elapsed span would print
 		// that sentinel as a percent.
-		pctNum := int(min(max(frac, 0), 1) * 100)
+		// clamp01, not min/max: max(NaN, 0) is NaN, and int(NaN*100) is
+		// MinInt, so a NaN fraction (a zero Started against a zero now is
+		// 0/0 in seconds) would print that sentinel beside a meter that
+		// correctly read empty. clamp01 maps NaN to 0 with the bar.
+		pctNum := int(clamp01(frac) * 100)
 		if frac >= 1 {
 			pctNum = int(min(frac, 1e15) * 100)
 		}

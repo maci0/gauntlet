@@ -180,6 +180,21 @@ func addElapsed(total, d time.Duration) time.Duration {
 	return total + d
 }
 
+// addSaturating folds add into *total, ignoring a negative add and holding
+// the sum at MaxInt rather than wrapping negative. For counters (commit
+// runs, dropped rows) whose plausible magnitude is a count of events, not
+// the 1<<40 token bound addBounded enforces.
+func addSaturating(total *int, add int) {
+	if add <= 0 {
+		return
+	}
+	if *total > math.MaxInt-add {
+		*total = math.MaxInt
+		return
+	}
+	*total += add
+}
+
 // addBounded folds add into *total, holding the sum at the bound rather than
 // letting it wrap into a negative a budget check would read as headroom.
 func addBounded(total *int, add int) {
@@ -344,7 +359,7 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 		addBounded(&carried, r.Tokens)
 	}
 	if len(results) > maxDetailResults {
-		s.detailDropped += len(results) - maxDetailResults
+		addSaturating(&s.detailDropped, len(results)-maxDetailResults)
 		kept = append(kept, results[len(results)-maxDetailResults:]...)
 	} else {
 		kept = append(kept, results...)
@@ -352,12 +367,17 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 	merged := append(kept, s.detail()...)
 	if n := len(merged) - maxDetailResults; n > 0 {
 		merged = append([]Result(nil), merged[len(merged)-maxDetailResults:]...)
-		s.detailDropped += n
+		addSaturating(&s.detailDropped, n)
 	}
 	s.results = merged
 	s.resultsStart = 0
-	s.commitRuns += commitRuns
-	s.commitFails += commitFails
+	// A handoff is a file an older or newer binary wrote, so its counters
+	// are untrusted like any other figure it carries: a negative would
+	// subtract from the live tally, and a sum past MaxInt would wrap to a
+	// negative the summary reads as fewer runs than happened. Hold both
+	// at zero-below and saturated-above, as addBounded holds tokens.
+	addSaturating(&s.commitRuns, commitRuns)
+	addSaturating(&s.commitFails, commitFails)
 	s.mu.Unlock()
 	// Carried tokens go on the shared tally too: the ceiling is a run budget,
 	// and a reload's successor must continue the run it inherited rather than

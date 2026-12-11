@@ -10,6 +10,7 @@
 package ui
 
 import (
+	"math"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -791,7 +792,16 @@ func (m *model) apply(ev runner.Event) {
 		m.counts[string(ev.Status)]++
 		m.tokens = boundedToken(m.tokens, ev.Tokens)
 		m.thinking = boundedToken(m.thinking, ev.Thinking)
-		m.agentTime += r.elapsed
+		// Saturate like runner.addElapsed: two near-maximum durations from a
+		// replayed journal wrap a plain sum negative, and the footer then
+		// reads the longest run as no rate at all.
+		if r.elapsed > 0 {
+			if m.agentTime > time.Duration(math.MaxInt64)-r.elapsed {
+				m.agentTime = time.Duration(math.MaxInt64)
+			} else {
+				m.agentTime += r.elapsed
+			}
+		}
 		if l := m.lane(m.laneKey(ev)); l != nil {
 			l.review = ""
 			l.done++

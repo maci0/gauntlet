@@ -3256,3 +3256,33 @@ func TestLaneShowsNoTokenCountUntilUsageIsReported(t *testing.T) {
 		t.Fatalf("a lane that reported zero hid it: %q", row)
 	}
 }
+
+// Two near-maximum durations in a replayed journal must saturate the
+// dashboard agent time, not wrap it negative.
+func TestAgentTimeSaturatesInsteadOfWrapping(t *testing.T) {
+	base := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
+	m := newModel(demoConfig())
+	half := float64(math.MaxInt64) / float64(time.Second) / 2 * 0.999999
+	for range 3 {
+		m.apply(runner.Event{Kind: runner.EvReviewEnd, Review: "sec-review",
+			Agent: "claude", Status: runner.StatusOK, Elapsed: half, Time: base})
+	}
+	if m.agentTime != time.Duration(math.MaxInt64) {
+		t.Fatalf("agentTime = %v, want saturated MaxInt64 duration", m.agentTime)
+	}
+}
+
+// A NaN budget fraction must print 0%, never the MinInt sentinel.
+func TestBudgetPercentHandlesNaNFraction(t *testing.T) {
+	m := newModel(demoConfig())
+	m.cfg.Budget = time.Hour
+	m.cfg.Started = time.Time{}
+	m.now = time.Time{}
+	footer := stripANSI(strings.Join(m.footerReadings(), "|"))
+	if strings.Contains(footer, "9223372036854775808") {
+		t.Fatalf("NaN budget fraction printed MinInt magnitude: %q", footer)
+	}
+	if !strings.Contains(footer, "budget 0%") {
+		t.Fatalf("NaN budget fraction = %q, want budget 0%%", footer)
+	}
+}
