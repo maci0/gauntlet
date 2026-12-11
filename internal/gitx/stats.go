@@ -117,6 +117,11 @@ func (r *Repo) Sample(ctx context.Context, ownArtifacts map[string]bool) (Stats,
 	if !r.HasBaseline() {
 		return Stats{}, false
 	}
+	// Snapshot the caller's set before measuring: the run shares one map
+	// across runners, and a concurrent add during the walk below would race
+	// the checker reads (a fatal concurrent map access). One snapshot makes
+	// the whole sample read one set.
+	ownArtifacts = maps.Clone(ownArtifacts)
 	// Read the sha before taking r.mu: a baseline is retired exactly once,
 	// so the value read here is the one the diff below is taken against.
 	base := r.baselineSHA()
@@ -231,6 +236,10 @@ func (r *Repo) pruneLineCounts(live []string) {
 // use this form, because a zero it cannot tell from a measured empty file
 // would pass as one.
 func (r *Repo) countLinesCached(path string) int {
+	// Sample holds r.mu; this form is also reached without it (tests, and
+	// any future caller), so take the same lock rather than racing the map.
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	n, _ := r.countLinesMeasured(path)
 	return n
 }

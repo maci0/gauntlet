@@ -581,7 +581,11 @@ var cachedSummaryFieldDocs = sync.OnceValues(func() ([]schemaField, error) {
 
 func summaryFieldDocs() []schemaField {
 	v, _ := cachedSummaryFieldDocs()
-	return v
+	// Copy: the cached slice is shared across goroutines, and a caller that
+	// sorts or edits its result would race every other reader.
+	out := make([]schemaField, len(v))
+	copy(out, v)
+	return out
 }
 
 func summaryFieldNames() map[string]bool {
