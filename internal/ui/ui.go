@@ -57,6 +57,9 @@ func SetMonochrome() {
 	paletteFormatsMu.Lock()
 	paletteFormats.Store(nil)
 	paletteFormatsMu.Unlock()
+	helpRowsMu.Lock()
+	helpRowsCache = nil
+	helpRowsMu.Unlock()
 }
 
 // Config describes the run the dashboard is watching.

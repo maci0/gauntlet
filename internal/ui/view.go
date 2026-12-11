@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -1605,8 +1606,37 @@ func clipBlock(lines []string, w, h int) string {
 	return strings.Join(lines, "\n")
 }
 
+// helpRowsCache memoizes helpRows's wrap: the overlay re-wraps its whole
+// page every frame (10fps) and on every scroll keypress, though the lines
+// and width only change when one of them does. Keyed by (width, the joined
+// lines) — the join is the identity of the input, and a hit returns the
+// cached rows without re-joining or re-wrapping. The mutex serializes
+// builders and drops, as the other per-profile tables do: SetMonochrome
+// clears it under the same lock, so a colored wrap cannot be re-stored
+// after the profile change returns. One entry suffices: both overlays
+// (dashboard, picker) have one page each, and the two never interleave
+// within a frame.
+var (
+	helpRowsMu    sync.Mutex
+	helpRowsCache *helpRowsEntry
+)
+
+type helpRowsEntry struct {
+	w    int
+	join string
+	rows []string
+}
+
 func helpRows(lines []string, w int) []string {
-	return strings.Split(lipgloss.NewStyle().Width(max(w, 1)).Render(strings.Join(lines, "\n")), "\n")
+	join := strings.Join(lines, "\n")
+	helpRowsMu.Lock()
+	defer helpRowsMu.Unlock()
+	if c := helpRowsCache; c != nil && c.w == w && c.join == join {
+		return c.rows
+	}
+	rows := strings.Split(lipgloss.NewStyle().Width(max(w, 1)).Render(join), "\n")
+	helpRowsCache = &helpRowsEntry{w: w, join: join, rows: rows}
+	return rows
 }
 
 // helpLegendKeys are the segments of the overlay's own key row, in the order
