@@ -500,15 +500,7 @@ func scanJSONBytes(line []byte, i int) ([]byte, int) {
 }
 
 func equalStringBytes(b []byte, s string) bool {
-	if len(b) != len(s) {
-		return false
-	}
-	for i := range b {
-		if b[i] != s[i] {
-			return false
-		}
-	}
-	return true
+	return bytes.Equal(b, []byte(s))
 }
 
 func skipJSONValue(line []byte, i int) int {
