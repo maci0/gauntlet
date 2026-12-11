@@ -272,6 +272,88 @@ esac`
 }
 
 // renameDir moves a test directory so its basename is predictable.
+// TestSuggestFanOutAsksEveryDirectoryOnce pins the threaded suggest step in
+// planReviews: one goroutine per directory, each reading its own pools[i]
+// and writing only results[i]. Every directory must be asked exactly once,
+// its answer must land in its own schedule (prefilled with noise so a missed
+// write shows), a shared-index capture that sent every goroutine to the
+// last directory fails, and the report stays in directory order.
+func TestSuggestFanOutAsksEveryDirectoryOnce(t *testing.T) {
+	bar := t.TempDir()
+	body := `
+slots="` + bar + `/slots"
+log="` + bar + `/asked.log"
+mkdir -p "$slots"
+basename "$PWD" >> "$log"
+mkdir "$slots/$(basename "$PWD")" 2>/dev/null
+i=0
+while [ "$i" -lt 150 ]; do
+	if [ "$(ls "$slots" | wc -l)" -ge 3 ]; then
+		echo overlapping > "` + bar + `/concurrent"
+		break
+	fi
+	i=$((i+1))
+	sleep 0.02
+done
+case "$(basename "$PWD")" in
+dir-a) echo "RELEVANT: sec-review: alpha";;
+dir-b) echo "RELEVANT: doc-review: bravo";;
+*) echo "RELEVANT: sec-review: charlie";;
+esac`
+	names := []string{"dir-a", "dir-b", "dir-c"}
+	want := map[string]string{"dir-a": "sec-review", "dir-b": "doc-review", "dir-c": "sec-review"}
+	reason := map[string]string{"dir-a": "alpha", "dir-b": "bravo", "dir-c": "charlie"}
+	var runs []*dirRun
+	var opts *options
+	for _, name := range names {
+		d, o := suggestFixture(t, body)
+		if opts == nil {
+			opts = o
+			opts.noSandbox = true
+		}
+		d.dir = renameDir(t, d.dir, name)
+		d.reviews = []string{"stale-review"}
+		runs = append(runs, d)
+	}
+
+	var out bytes.Buffer
+	if err := planReviews(context.Background(), runs, opts,
+		[]agent.Spec{{Tool: "claude"}}, &out, report.Palette{}, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range runs {
+		name := filepath.Base(d.dir)
+		if got := d.reviews; len(got) != 1 || got[0] != want[name] {
+			t.Fatalf("%s scheduled %v, want its own answer %q", name, got, want[name])
+		}
+	}
+	asked, err := os.ReadFile(filepath.Join(bar, "asked.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotNames := strings.Fields(string(asked))
+	if len(gotNames) != len(names) {
+		t.Fatalf("suggest asked %v, want each of %v exactly once", gotNames, names)
+	}
+	counts := map[string]int{}
+	for _, g := range gotNames {
+		counts[g]++
+	}
+	for _, name := range names {
+		if counts[name] != 1 {
+			t.Fatalf("suggest asked %s %d times in %v, want once", name, counts[name], gotNames)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(bar, "concurrent")); err != nil {
+		t.Fatalf("the three suggest steps never overlapped, so the fan-out fell back to one thread: %v", err)
+	}
+	reportText := out.String()
+	ia, ib, ic := strings.Index(reportText, reason["dir-a"]), strings.Index(reportText, reason["dir-b"]), strings.Index(reportText, reason["dir-c"])
+	if ia < 0 || ib < 0 || ic < 0 || !(ia < ib && ib < ic) {
+		t.Fatalf("report is not in directory order (alpha=%d bravo=%d charlie=%d):\n%s", ia, ib, ic, reportText)
+	}
+}
+
 func renameDir(t *testing.T, dir, name string) string {
 	t.Helper()
 	next := filepath.Join(filepath.Dir(dir), name)
