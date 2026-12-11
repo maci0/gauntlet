@@ -57,6 +57,13 @@ func TestFromEnv(t *testing.T) {
 		{name: "bad percent escape hides its value", env: map[string]string{envHeaders: "auth=Bearer%zzsecret"},
 			errHas: envHeaders, errNot: "secret"},
 		{name: "endpoint without scheme", env: map[string]string{envEndpoint: "127.0.0.1:4318"}, errHas: envEndpoint},
+		{name: "loopback http with headers", env: map[string]string{envEndpoint: "http://127.0.0.2:4318", envHeaders: "authorization=Bearer%20s3cret"}},
+		{name: "ipv6 loopback http with headers", env: map[string]string{envEndpoint: "http://[::1]:4318", envHeaders: "authorization=x"}},
+		{name: "localhost http with headers", env: map[string]string{envEndpoint: "http://LocalHost:4318", envHeaders: "authorization=x"}},
+		{name: "remote http with headers refused", env: map[string]string{envEndpoint: "http://collector.example:4318", envHeaders: "authorization=Bearer%20s3cret"},
+			errHas: envHeaders + " is set, so " + envEndpoint, errNot: "s3cret"},
+		{name: "remote http without headers", env: map[string]string{envEndpoint: "http://collector.example:4318"}},
+		{name: "remote https with headers", env: map[string]string{envEndpoint: "https://collector.example:4318", envHeaders: "authorization=x"}},
 		{name: "zero interval", env: map[string]string{envMetricInterval: "0"}, errHas: envMetricInterval},
 		{name: "malformed resource", env: map[string]string{envResource: "nokey"}, errHas: envResource},
 	}

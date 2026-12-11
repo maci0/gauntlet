@@ -216,7 +216,7 @@ var helpEnvVars = []helpEnvVar{
 	{"GH_TOKEN", "same as GITHUB_TOKEN; wins when both carry a token, an empty one is ignored", true},
 	{"GIT_SSH_COMMAND", "command git uses for SSH; defaults to ssh, so repository-local config cannot replace it", false},
 	{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTLP/HTTP base URL; set, the run exports spans and metrics to its /v1/traces and /v1/metrics (unset: no export, no connection). Other OTEL_EXPORTER_OTLP_* and OTEL_*_EXPORTER variables are refused at startup", false},
-	{"OTEL_EXPORTER_OTLP_HEADERS", "comma-separated key=value request headers, values percent-decoded; never printed", true},
+	{"OTEL_EXPORTER_OTLP_HEADERS", "comma-separated key=value request headers, values percent-decoded; never printed, and refused with a plain http endpoint that is not loopback", true},
 	{"OTEL_EXPORTER_OTLP_PROTOCOL", "only http/json is accepted; any other value is refused at startup", false},
 	{"OTEL_SERVICE_NAME", "resource service.name (default gauntlet)", false},
 	{"OTEL_RESOURCE_ATTRIBUTES", "comma-separated key=value resource attributes, values percent-decoded", false},
