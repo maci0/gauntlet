@@ -60,29 +60,57 @@ type Usage struct {
 // Keys recognized as token counters, mapped onto the fields above. These are
 // the names used by the Anthropic, OpenAI, and Gemini shaped APIs, which every
 // supported agent's output follows in one dialect or another. "output" among
-// outputKeys matches an agent that reports a bare `output` count; a
+// the output keys matches an agent that reports a bare `output` count; a
 // string value under any counter key is not a count (see extractObject).
-var (
-	outputKeys = map[string]bool{
-		"output_tokens": true, "outputtokens": true, "completion_tokens": true,
-		"completiontokens": true, "candidatestokencount": true, "output": true,
-		"outputtokencount": true,
+//
+// The sets are switches, not maps: Parse runs once per output line and
+// consults them per key, and a string switch compiles to length-and-byte
+// compares instead of a hash per key. BenchmarkParse is unchanged within
+// noise (the decoder dominates a short line); BenchmarkParseMetadata,
+// which pays the lookup 1000 times per parse, trends faster.
+func outputKey(k string) bool {
+	switch k {
+	case "output_tokens", "outputtokens", "completion_tokens", "completiontokens",
+		"candidatestokencount", "output", "outputtokencount":
+		return true
 	}
-	thinkingKeys = map[string]bool{
-		"thinking_tokens": true, "thinkingtokens": true, "reasoning_tokens": true,
-		"reasoning_output_tokens": true, "thoughtstokencount": true,
-		"reasoningtokens": true, "reasoning": true, "thinking": true,
+	return false
+}
+
+func thinkingKey(k string) bool {
+	switch k {
+	case "thinking_tokens", "thinkingtokens", "reasoning_tokens", "reasoning_output_tokens",
+		"thoughtstokencount", "reasoningtokens", "reasoning", "thinking":
+		return true
 	}
-	totalKeys = map[string]bool{
-		"total_tokens": true, "totaltokens": true, "totaltokencount": true,
+	return false
+}
+
+func totalKey(k string) bool {
+	switch k {
+	case "total_tokens", "totaltokens", "totaltokencount":
+		return true
 	}
-	// Fields whose string value is visible assistant text.
-	textKeys = map[string]bool{"text": true, "content": true, "delta": true, "message": true}
-	// Fields whose string value is reasoning output.
-	thinkingTextKeys = map[string]bool{
-		"thinking": true, "reasoning": true, "thought": true, "reasoning_content": true,
+	return false
+}
+
+// textKey reports whether a string value under k is visible assistant text.
+func textKey(k string) bool {
+	switch k {
+	case "text", "content", "delta", "message":
+		return true
 	}
-)
+	return false
+}
+
+// thinkingTextKey reports whether a string value under k is reasoning output.
+func thinkingTextKey(k string) bool {
+	switch k {
+	case "thinking", "reasoning", "thought", "reasoning_content":
+		return true
+	}
+	return false
+}
 
 // Parse reads one line of an agent's JSON stream. ok is false when the line is
 // not JSON at all, which is how a caller knows to treat it as plain text.
@@ -226,7 +254,7 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 			if lower == "role" {
 				role = lowerKey(v)
 			}
-			if textKeys[lower] || thinkingTextKeys[lower] {
+			if textKey(lower) || thinkingTextKey(lower) {
 				fields = append(fields, objField{key: lower, str: v, hasStr: true})
 			}
 		case float64:
@@ -251,11 +279,11 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 	kindDelta := hasSuffixFold(kindStr, "_delta")
 	for _, f := range fields {
 		switch {
-		case f.hasStr && thinkingTextKeys[f.key]:
+		case f.hasStr && thinkingTextKey(f.key):
 			appendText(thinking, f.str)
-		case f.hasStr && (outputKeys[f.key] || thinkingKeys[f.key] || totalKeys[f.key]):
+		case f.hasStr && (outputKey(f.key) || thinkingKey(f.key) || totalKey(f.key)):
 			// a numeric counter that arrived as a string is not a count
-		case f.hasStr && textKeys[f.key]:
+		case f.hasStr && textKey(f.key):
 			if thinkingHere {
 				appendText(thinking, f.str)
 				ev.FragmentThinking = ev.FragmentThinking || kindDelta
@@ -429,11 +457,11 @@ func skipRest(dec *json.Decoder, first json.Delim) error {
 // this line: agents sometimes repeat a total in a nested summary.
 func assign(ev *Event, lower string, n int) {
 	switch {
-	case thinkingKeys[lower]:
+	case thinkingKey(lower):
 		ev.Usage.Thinking = max(ev.Usage.Thinking, n)
-	case outputKeys[lower]:
+	case outputKey(lower):
 		ev.Usage.Output = max(ev.Usage.Output, n)
-	case totalKeys[lower]:
+	case totalKey(lower):
 		ev.Usage.Total = max(ev.Usage.Total, n)
 	}
 }

@@ -246,10 +246,16 @@ func absolute(p string) string {
 // class of miss: the path would otherwise be taken relative to cwd.
 func ExpandPath(p string) (string, error) {
 	var missing []string
-	seen := map[string]bool{}
+	// seen stays nil until the first miss: most expansions name no missing
+	// variable (many name none at all), and an empty map per call is one
+	// allocation on a path gauntlethome.Dir takes for every state read.
+	var seen map[string]bool
 	expanded := os.Expand(p, func(key string) string {
 		v, ok := os.LookupEnv(key)
 		if !ok || v == "" {
+			if seen == nil {
+				seen = map[string]bool{}
+			}
 			if !seen[key] {
 				seen[key] = true
 				missing = append(missing, key)

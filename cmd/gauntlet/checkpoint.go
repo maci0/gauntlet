@@ -53,10 +53,14 @@ const maxCheckpointBytes = 16 << 20
 // handoff: a checkpoint carries the argv a resume executes, and that fallback
 // sits inside the tree under review, where a repository could plant one.
 func checkpointDir() (string, error) {
-	if _, ok := gauntlethome.Dir(); !ok {
+	root, ok := gauntlethome.Dir()
+	if !ok {
 		return "", errors.New("no usable state root: set GAUNTLET_HOME to a directory this process can write")
 	}
-	return filepath.Join(gauntlethome.StateDir(), "checkpoints"), nil
+	// Join the root Dir just resolved instead of StateDir(), which resolves
+	// it again (a stat, an env expansion, a path clean) on every checkpoint
+	// save, read, and listing.
+	return filepath.Join(root, "state", "checkpoints"), nil
 }
 
 func checkpointPath(runID string) (string, error) {
@@ -86,10 +90,10 @@ func saveCheckpoint(cp checkpoint) error {
 	if err != nil {
 		return err
 	}
-	if err := gauntlethome.WriteFileAtomic(dir, "."+cp.Handoff.RunID+".json-", path, data); err != nil {
-		return err
-	}
-	return gauntlethome.SyncDir(dir)
+	// WriteFileAtomic already syncs dir after the rename (WriteStreamAtomic
+	// ends in SyncDir), so a second SyncDir here would pay a second fsync
+	// to record the same rename.
+	return gauntlethome.WriteFileAtomic(dir, "."+cp.Handoff.RunID+".json-", path, data)
 }
 
 // dropCheckpoint removes the run's checkpoint once the run has ended on its

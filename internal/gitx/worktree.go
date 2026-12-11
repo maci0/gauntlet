@@ -1053,9 +1053,16 @@ func (r *Repo) DeleteBranchesMatching(ctx context.Context, pattern string) error
 	// the walk this was before.
 	pending := names
 	if still, lErr := r.listBranchesMatching(ctx, pattern); lErr == nil {
+		// A set, not a scan: a sweep names one branch per lane and a
+		// cancelled run's leftovers, and slices.Contains per name is
+		// O(len(names)*len(still)) over the same two lists.
+		alive := make(map[string]bool, len(still))
+		for _, name := range still {
+			alive[name] = true
+		}
 		pending = nil
 		for _, name := range names {
-			if slices.Contains(still, name) {
+			if alive[name] {
 				pending = append(pending, name)
 			}
 		}
