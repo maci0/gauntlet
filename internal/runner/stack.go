@@ -616,6 +616,7 @@ const (
 // index in its name, so no later query in the pass matches it.
 type stackProbe struct {
 	locals  []string
+	local   map[string]bool
 	remotes map[string]string
 	// byIndex groups the listing's names by the schedule position their
 	// prefix carries, built once at load: recovery used to scan every
@@ -700,6 +701,10 @@ func (p *stackProbe) load(ctx context.Context, r *Runner) error {
 	p.locals, p.err = r.repo.LocalBranchesWithPrefix(ctx, gitx.StackBranchPrefix)
 	if p.err != nil {
 		return p.err
+	}
+	p.local = make(map[string]bool, len(p.locals))
+	for _, n := range p.locals {
+		p.local[n] = true
 	}
 	// Remotes: ls-remote patterns are globs, not prefixes — "review/"
 	// matches nothing there, while the old per-layer prefix worked only
@@ -917,7 +922,7 @@ func (r *Runner) stackNameTaken(ctx context.Context, name string, probe *stackPr
 		if _, ok := probe.remotes[name]; ok {
 			return true
 		}
-		return slices.Contains(probe.locals, name)
+		return probe.local[name]
 	}
 	if _, err := r.repo.Tip(ctx, "refs/heads/"+name); err == nil {
 		return true
@@ -939,8 +944,12 @@ func (p *stackProbe) remember(name string) {
 	if p == nil || !p.loaded || p.err != nil {
 		return
 	}
-	if _, ok := p.remotes[name]; !ok && !slices.Contains(p.locals, name) {
+	if _, ok := p.remotes[name]; !ok && !p.local[name] {
 		p.locals = append(p.locals, name)
+		if p.local == nil {
+			p.local = map[string]bool{}
+		}
+		p.local[name] = true
 	}
 }
 

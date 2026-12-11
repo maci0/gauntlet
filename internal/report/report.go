@@ -233,18 +233,20 @@ func (r *Reporter) handle(ev runner.Event) {
 	// stream and a one-slot memo misses on every line, re-sanitizing each
 	// one. A miss recomputes verbatim, so output bytes are unchanged
 	// whichever slot serves a line.
-	tag := ""
-	if r.MultiDir && ev.Dir != "" {
-		tag = r.tagFor(ev.Dir)
-	}
+	//
+	// The tag is built by the kinds that print it (dirTag), not here:
+	// kinds that never read it (EvUsage ticks, a non-conflicting merge)
+	// paid a memo lock and an LRU write per event for a string they
+	// discarded. Under the same MultiDir and non-empty-Dir tests, so the
+	// bytes are unchanged.
 	switch ev.Kind {
 	case runner.EvRunStart:
 		// The effective seed, not the configured one: --seed 0 derives it
 		// from the clock, so this is the only place a headless run states
 		// the seed that replays it.
-		r.Logf(ev.Time, "%sseed %d, rerun with --seed %d", tag, ev.Seed, ev.Seed)
+		r.Logf(ev.Time, "%sseed %d, rerun with --seed %d", r.dirTag(ev), ev.Seed, ev.Seed)
 	case runner.EvLog:
-		r.Logf(ev.Time, "%s%s", tag, ev.Text)
+		r.Logf(ev.Time, "%s%s", r.dirTag(ev), ev.Text)
 	case runner.EvOutput:
 		line := r.paint(ev.LineKind, ev.Text)
 		suffix := ""
@@ -255,13 +257,13 @@ func (r *Reporter) handle(ev runner.Event) {
 		// the same way the directory is, and this line bypasses Logf's
 		// sanitize: sanitize it here or a stem holding an escape sequence
 		// draws whatever it names in the reader's terminal.
-		prefix := r.prefixFor(ev.Review, tag)
+		prefix := r.prefixFor(ev.Review, r.dirTag(ev))
 		// Concatenation, not Sprintf: EvOutput is the high-volume kind and
 		// a format parse per streamed line bought nothing.
 		r.write(prefix + line + suffix + "\n")
 	case runner.EvMerge:
 		if ev.Status == runner.StatusConflict {
-			r.Logf(ev.Time, "%sMERGE CONFLICT: %s kept on %s", tag, ev.Review, ev.Branch)
+			r.Logf(ev.Time, "%sMERGE CONFLICT: %s kept on %s", r.dirTag(ev), ev.Review, ev.Branch)
 		}
 	case runner.EvLoopEnd:
 		lines := ""
@@ -279,8 +281,18 @@ func (r *Reporter) handle(ev runner.Event) {
 		// let a concurrent Logf (the documented sharing) land between the
 		// blanks and detach the banner from them.
 		r.write("\n" + r.timestamped(ev.Time, fmt.Sprintf("%s=== Loop %d complete in %s%s ===",
-			tag, ev.Loop, loopElapsed, lines)) + "\n")
+			r.dirTag(ev), ev.Loop, loopElapsed, lines)) + "\n")
 	}
+}
+
+// dirTag is the memoized directory tag for ev, or "" when single-directory
+// or the event names no directory. Only the kinds that print the tag call
+// it, so a kind that ignores it costs no memo lock or LRU write.
+func (r *Reporter) dirTag(ev runner.Event) string {
+	if r.MultiDir && ev.Dir != "" {
+		return r.tagFor(ev.Dir)
+	}
+	return ""
 }
 
 // paint colors one agent output line by what it is. Diffs are the case that
