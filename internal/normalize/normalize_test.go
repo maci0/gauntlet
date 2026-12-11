@@ -196,6 +196,40 @@ func TestClassify(t *testing.T) {
 // error regex matches must trip maybeError, or classify silently downgrades
 // Error lines to Plain. This is a work counter, not a timing gate: it holds
 // on a loaded machine.
+// TestClassifyPrefiltersCoverPatterns pins the classify prefilters: one line
+// per anchored shape whose regex must still fire, so a word added to a regex
+// alternation without its prefilter list fails here rather than silently
+// downgrading the line to Plain.
+func TestClassifyPrefiltersCoverPatterns(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		kind Kind
+		verb string
+	}{
+		{"RESULT: changed=3", Result, ""},
+		{"  PATH: internal/x.go: fixed", Result, ""},
+		{"RELEVANT: sec-review: has auth code", Result, ""},
+		{"COMMIT: abc1234", Result, ""},
+		{"SUBJECT: the subject", Result, ""},
+		{"Bash(go test ./...)", Tool, ""},
+		{"\u2022 Read src/main.rs", Tool, ""},
+		{"\u23fa Bash(go test ./...)", Tool, ""},
+		{"> build \u00b7 ox-alpha-free", Progress, ""},
+		{"Analyzing the module graph", Progress, "analyzing"},
+		{"reading files", Progress, "reading"},
+		{"  Searching for callers", Progress, "searching"},
+	} {
+		n := New(Config{})
+		kind, verb := n.classify(c.in)
+		if kind != c.kind || verb != c.verb {
+			t.Errorf("classify(%q) = (%v, %q), want (%v, %q)", c.in, kind, verb, c.kind, c.verb)
+		}
+	}
+	if kind, _ := New(Config{}).classify("readable code"); kind != Plain {
+		t.Errorf("classify(%q) = %v, want Plain", "readable code", kind)
+	}
+}
+
 func TestMaybeErrorCoversErrorWords(t *testing.T) {
 	words := []string{"error", "failed", "failure", "exception", "traceback", "panic", "fatal", "refused", "denied", "timed out"}
 	for _, w := range words {

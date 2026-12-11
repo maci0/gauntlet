@@ -128,11 +128,10 @@ func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 	// The bundle has to hold the lane branch and the parked jobs-target ref.
 	// Without this the failures below read as restore problems when they are
 	// create problems.
-	if out := run2(t, dir, "bundle", "list-heads", bundle); !strings.Contains(out, "refs/heads/"+branch) {
-		t.Fatalf("the bundle does not hold the unlanded review branch %s:\n%s", branch, out)
-	}
-	if out := run2(t, dir, "bundle", "list-heads", bundle); !strings.Contains(out, parkedRef) {
-		t.Fatalf("the bundle does not hold the parked jobs-target ref %s:\n%s", parkedRef, out)
+	if heads := run2(t, dir, "bundle", "list-heads", bundle); !strings.Contains(heads, "refs/heads/"+branch) {
+		t.Fatalf("the bundle does not hold the unlanded review branch %s:\n%s", branch, heads)
+	} else if !strings.Contains(heads, parkedRef) {
+		t.Fatalf("the bundle does not hold the parked jobs-target ref %s:\n%s", parkedRef, heads)
 	}
 
 	// And the restored repository has to hold it where the runner looks for it:

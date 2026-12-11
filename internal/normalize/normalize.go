@@ -244,8 +244,10 @@ func clean(raw string) (string, bool) {
 	// before the emptiness checks is what turns opencode's "|" continuation
 	// lines into either real content or nothing. The index pair, not
 	// FindString, so the matched gutter is not allocated per line.
-	if g := gutterRe.FindStringIndex(s); g != nil && g[1] < len(s) {
-		s = s[g[1]:]
+	if maybeGutter(s) {
+		if g := gutterRe.FindStringIndex(s); g != nil && g[1] < len(s) {
+			s = s[g[1]:]
+		}
 	}
 	s = strings.TrimRightFunc(s, unicode.IsSpace)
 	if s == "" {
@@ -253,7 +255,7 @@ func clean(raw string) (string, bool) {
 	}
 	// Spinner, box-drawing, and punctuation-only lines have no ASCII letter.
 	// Typical agent output does, so the three regexes are skipped for it.
-	if !strings.ContainsFunc(s, func(r rune) bool { return r < 0x80 && (r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') }) && (punctOnlyRe.MatchString(s) || spinnerRe.MatchString(s) || boxRe.MatchString(s)) {
+	if !hasASCIILetter(s) && (punctOnlyRe.MatchString(s) || spinnerRe.MatchString(s) || boxRe.MatchString(s)) {
 		return "", false
 	}
 	return s, true
@@ -271,6 +273,11 @@ func clean(raw string) (string, bool) {
 // rewrites them to U+FFFD wherever a journal or a report keeps one, so leaving
 // them raw made a name depend on what else sat beside it.
 func stripControl(s string) string {
+	// Printable ASCII is its own fast path: one byte scan settles both the
+	// control scan and the UTF-8 validity scan the slow path runs.
+	if printableASCIIPrefix(s, len(s)) {
+		return s
+	}
 	if !strings.ContainsFunc(s, needsStripControl) && utf8.ValidString(s) {
 		return s
 	}
@@ -305,30 +312,149 @@ func isControl(r rune) bool {
 // classify labels one line, tracking diff state across calls. The second
 // return is the progress verb when the line is a progress line matching
 // progressRe, and empty for every other kind.
+//
+// Each regex passes a prefilter first, as errorRe already does for
+// maybeError: the anchored patterns can only match where the line starts,
+// so most lines (plain narration is the commonest shape an agent emits)
+// pay a leading-word check instead of five regex runs, and the progress
+// verb is recovered from the match indices rather than a second pass.
 func (n *Normalizer) classify(s string) (Kind, string) {
 	if k, ok := n.classifyDiff(s); ok {
 		return k, ""
 	}
 	switch {
-	case opencodeHeaderRe.MatchString(s):
+	case len(s) > 1 && s[0] == '>' && opencodeHeaderRe.MatchString(s):
 		// Which model an agent picked is worth knowing once; opencode reprints
 		// it, so it is treated as progress and collapsed by verb.
 		return Progress, ""
-	case resultRe.MatchString(s):
+	case maybeResult(s):
 		return Result, ""
-	case toolRe.MatchString(s):
+	case maybeTool(s):
 		return Tool, ""
 	}
-	// One run carries both the verdict and the verb: a second pass over every
-	// progress line to recover a capture group the first one already had is
-	// waste on the one line shape an agent repeats most.
-	if m := progressRe.FindStringSubmatch(s); m != nil {
-		return Progress, strings.ToLower(m[1])
+	if maybeProgress(s) {
+		if m := progressRe.FindStringSubmatchIndex(s); m != nil {
+			return Progress, strings.ToLower(s[m[2]:m[3]])
+		}
 	}
 	if maybeError(s) && errorRe.MatchString(s) {
 		return Error, ""
 	}
 	return Plain, ""
+}
+
+// progressWords and toolWords mirror the alternations in progressRe and
+// toolRe. A prefilter list that drifts from its regex silently downgrades
+// lines to Plain, so the two stay beside each other and
+// TestClassifyPrefiltersCoverPatterns pins one line per shape.
+var (
+	progressWords = []string{"reading", "searching", "scanning", "thinking", "indexing", "analyzing", "analysing", "processing", "loading", "writing", "compiling", "running", "checking", "fetching", "downloading", "uploading", "applying", "saving", "generating", "querying", "watching", "waiting"}
+	toolWords     = []string{"bash", "read", "edit", "write", "grep", "glob", "list", "search", "patch", "apply_patch", "str_replace", "multiedit", "todowrite", "todoread", "webfetch", "websearch", "task", "shell", "exec"}
+)
+
+// anchoredStart returns s with a leading run of spaces and separators
+// removed, plus runs of symbols when symbols is non-empty: where an
+// anchored pattern's word would start, found without running it. Spaces
+// are unicode.IsSpace, a superset of the regexes' [\s\p{Z}], so a match
+// the regex sees is never skipped.
+func anchoredStart(s, symbols string) string {
+	for len(s) > 0 {
+		c := s[0]
+		if c < 0x80 {
+			if c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r' || strings.IndexByte(symbols, c) >= 0 {
+				s = s[1:]
+				continue
+			}
+			break
+		}
+		r, size := utf8.DecodeRuneInString(s)
+		if unicode.IsSpace(r) || (symbols != "" && strings.ContainsRune(symbols, r)) {
+			s = s[size:]
+			continue
+		}
+		break
+	}
+	return s
+}
+
+// hasAnchoredWord reports whether s starts with a word from words
+// (case-insensitively) at a word boundary, as the \b after each anchored
+// alternation in progressRe and toolRe requires.
+func hasAnchoredWord(s string, words []string) bool {
+	for _, w := range words {
+		if len(s) < len(w) || !asciiFoldEqual(s[:len(w)], w) {
+			continue
+		}
+		if len(s) == len(w) {
+			return true
+		}
+		switch c := s[len(w)]; {
+		case c >= '0' && c <= '9', c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c == '_':
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+func asciiFoldEqual(a, b string) bool {
+	for i := 0; i < len(a); i++ {
+		if asciiLower(a[i]) != asciiLower(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiLower(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + 'a' - 'A'
+	}
+	return c
+}
+
+// maybeResult gates resultRe: it anchors on the exact uppercase protocol
+// words, colon included.
+func maybeResult(s string) bool {
+	t := anchoredStart(s, "")
+	switch {
+	case strings.HasPrefix(t, "RESULT:"), strings.HasPrefix(t, "PATH:"),
+		strings.HasPrefix(t, "RELEVANT:"), strings.HasPrefix(t, "COMMIT:"),
+		strings.HasPrefix(t, "SUBJECT:"):
+		return true
+	}
+	return false
+}
+
+// maybeProgress gates progressRe: an anchored verb at a word boundary.
+func maybeProgress(s string) bool {
+	return hasAnchoredWord(anchoredStart(s, ""), progressWords)
+}
+
+// maybeTool gates toolRe: an anchored tool word, optionally behind the
+// decoration symbols the regex allows before it.
+func maybeTool(s string) bool {
+	return hasAnchoredWord(anchoredStart(s, "✓✔✗✘⏺⎿·•>"), toolWords)
+}
+
+// maybeGutter gates gutterRe: the first non-space rune must be one of the
+// gutter symbols, since the regex requires at least one after the spaces.
+func maybeGutter(s string) bool {
+	t := anchoredStart(s, "")
+	if t == "" {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(t)
+	return strings.ContainsRune("|│┃⎿⏺•▌", r)
+}
+
+func hasASCIILetter(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' {
+			return true
+		}
+	}
+	return false
 }
 
 // maybeError is a case-insensitive trigram prefilter for errorRe. Every
@@ -367,8 +493,33 @@ func maybeError(s string) bool {
 // one. A diff is entered on an unmistakable header and left on the first line
 // that cannot belong to one, so ordinary prose starting with "-" is never
 // mistaken for a deletion.
+// maybeDiffStart gates diffStartRe by its literal prefixes. The hunk
+// alternative needs a trailing @@ only the regex can settle, so '@'
+// defers to it; every other alternative starts with the prefix checked
+// here, which is what makes the check a necessary condition.
+func maybeDiffStart(s string) bool {
+	if s == "" {
+		return false
+	}
+	switch s[0] {
+	case 'd':
+		return strings.HasPrefix(s, "diff --git ")
+	case 'i':
+		return strings.HasPrefix(s, "index ")
+	case '-':
+		return strings.HasPrefix(s, "--- ")
+	case '+':
+		return strings.HasPrefix(s, "+++ ")
+	case '@':
+		return true
+	case '=':
+		return strings.HasPrefix(s, "=== modified file")
+	}
+	return false
+}
+
 func (n *Normalizer) classifyDiff(s string) (Kind, bool) {
-	if diffStartRe.MatchString(s) {
+	if maybeDiffStart(s) && diffStartRe.MatchString(s) {
 		n.inDiff = true
 		switch {
 		case strings.HasPrefix(s, "+++"):

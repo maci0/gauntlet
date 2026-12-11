@@ -93,16 +93,47 @@ func Repair(s string) string {
 // holding the half of a character the terminal and every width measurement
 // downstream have to guess at.
 func Truncate(s string, w int) string {
-	s = Repair(s)
-	if w <= 1 || len(s) <= w {
-		return s
+	if w <= 1 {
+		return Repair(s)
+	}
+	if len(s) <= w {
+		return Repair(s)
+	}
+	// The repair and the rune count run only over the window that decides
+	// the cut: every code point past w+1 can sit unchanged behind the mark,
+	// so a line megabytes long costs the same as one just past the cap.
+	win, more := cutWindow(s, w)
+	if !more {
+		return Repair(s)
 	}
 	// The mark reports a cut, so it appears only when Clip took one: a string
 	// longer in bytes than w but within w code points comes back whole.
-	if cut := clipRunes(s, w); len(cut) < len(s) {
+	if cut := clipRunes(win, w); len(cut) < len(win) || more {
 		return cut + "…"
 	}
-	return s
+	return Repair(s)
+}
+
+// cutWindow returns a prefix of s holding w+1 code points (after repair in
+// window) and whether more code points follow it. Repairing only the
+// window keeps the cut on rune boundaries, since a repair past the window
+// is behind the ellipsis and never shown; the window's own tail keeps one
+// spare code point so an oversized cluster straddling the boundary is
+// decided by the grapheme walk over the window, as it was over the whole.
+func cutWindow(s string, w int) (string, bool) {
+	if len(s) > w && printableASCIIPrefix(s, w+1) {
+		return s[:w+1], true
+	}
+	n := 0
+	for i := 0; i < len(s); {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		n++
+		if n > w {
+			return Repair(s[:i+size]), true
+		}
+		i += size
+	}
+	return s, false
 }
 
 // RedactHome rewrites the operator's home directory to "~" wherever it appears
@@ -298,11 +329,12 @@ func Clip(s string, max int) string {
 	if max <= 0 {
 		return ""
 	}
-	s = Repair(s)
 	if len(s) <= max {
-		return s
+		return Repair(s)
 	}
-	return clipRunes(s, max)
+	win, more := cutWindow(s, max)
+	_ = more
+	return clipRunes(win, max)
 }
 
 // clipRunes cuts repaired s to at most max code points on a grapheme
@@ -322,9 +354,9 @@ func clipRunes(s string, max int) string {
 	if len(s) > max && printableASCIIPrefix(s, max+1) {
 		return s[:max]
 	}
-	if utf8.RuneCountInString(s) <= max {
-		return s
-	}
+	// The window may end mid-cluster; counting code points alone could
+	// claim it fits. The grapheme walk runs only over the window, so a
+	// line past the cap costs the segmentation of the kept prefix.
 	n := 0
 	clusters := uniseg.NewGraphemes(s)
 	for clusters.Next() {
