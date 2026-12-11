@@ -31,3 +31,12 @@
 
 /mark.svg
   Cache-Control: public, max-age=3600
+
+/logo-dark.png
+  Cache-Control: public, max-age=3600
+
+/logo-light.png
+  Cache-Control: public, max-age=3600
+
+/icon.png
+  Cache-Control: public, max-age=3600
