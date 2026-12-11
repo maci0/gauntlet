@@ -3597,3 +3597,37 @@ func TestBudgetPercentHandlesNaNFraction(t *testing.T) {
 		t.Fatalf("NaN budget fraction = %q, want budget 0%%", footer)
 	}
 }
+
+// A lane panel budgeted no rows draws nothing rather than sizing its row
+// slice by a negative capacity.
+func TestRenderLanesNonPositiveHeightDrawsNothing(t *testing.T) {
+	m := newModel(demoConfig())
+	for _, h := range []int{0, -1} {
+		if got := m.renderLanes(100, h); got != "" {
+			t.Fatalf("renderLanes(100, %d) = %q, want empty", h, got)
+		}
+	}
+}
+
+// The conflict tally saturates at MaxInt rather than wrapping negative
+// when the dropped count runs to the ceiling beside the bounded list.
+func TestConflictTotalSaturatesInsteadOfWrapping(t *testing.T) {
+	m := newModel(demoConfig())
+	m.conflicts = make([]string, 3)
+	m.conflictsDropped = math.MaxInt - 1
+	if got := m.conflictTotal(); got != math.MaxInt {
+		t.Fatalf("conflictTotal = %d, want saturated %d", got, math.MaxInt)
+	}
+}
+
+// A picker pane budgeted no height shows no slice rather than returning
+// an inverted (from, to) that inflates paneHidden's below-fold count.
+func TestWindowNonPositiveHeightShowsNothing(t *testing.T) {
+	p := demoPicker()
+	for _, h := range []int{0, -2} {
+		from, to := p.window(paneReviews, 10, h)
+		if from != 0 || to != 0 {
+			t.Fatalf("window(10, %d) = (%d, %d), want (0, 0)", h, from, to)
+		}
+	}
+}

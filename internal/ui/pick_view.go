@@ -807,6 +807,10 @@ func (p *picker) stateLines() []string {
 // window keeps the cursor inside the visible slice of a pane, scrolling only
 // when it would otherwise leave.
 func (p *picker) window(which pane, n, h int) (from, to int) {
+	if h <= 0 || n <= 0 {
+		p.scroll[which] = 0
+		return 0, 0
+	}
 	cur := min(p.cursor[which], max(0, n-1))
 	top := min(cur, p.scroll[which])
 	if cur >= top+h {

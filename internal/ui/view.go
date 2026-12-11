@@ -9,6 +9,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -370,6 +371,9 @@ func (m *model) lanesTitle(w int) string {
 // doing it, and its recent output rate. Columns are fixed so the eye learns
 // where each number lives.
 func (m *model) renderLanes(w, h int) string {
+	if h <= 0 {
+		return ""
+	}
 	nameW := 16
 	if len(m.cfg.Dirs) > 1 {
 		nameW = 24
@@ -1849,9 +1853,19 @@ func clampi(v, lo, hi int) int {
 }
 
 // conflictTotal is every branch the run left for a human, the bounded list
-// and what it dropped.
+// and what it dropped. The sum saturates at MaxInt rather than wrapping
+// negative: conflictsDropped is a plain counter a long run increments per
+// dropped entry, and a wrapped total would read as no conflicts at all
+// beside the branches conflictNames still names.
 func (m *model) conflictTotal() int {
-	return len(m.conflicts) + m.conflictsDropped
+	n := len(m.conflicts)
+	if m.conflictsDropped > 0 {
+		if n > math.MaxInt-m.conflictsDropped {
+			return math.MaxInt
+		}
+		n += m.conflictsDropped
+	}
+	return n
 }
 
 // conflictNames is the newest branches, one per review, as a person would
