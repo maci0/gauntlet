@@ -458,7 +458,21 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	// values are no measurement on the same terms: ev.Elapsed <= 0 is
 	// false for NaN, and recording one would poison the sum (NaN, or
 	// +Inf in the overflow bucket) for every later scrape.
-	if ev.Elapsed <= 0 || math.IsNaN(ev.Elapsed) || math.IsInf(ev.Elapsed, 0) {
+	// A sub-nanosecond elapsed is no measurement on the same terms: it is
+	// below the resolution every producer rounds to (a time.Duration),
+	// and humanize.Seconds refuses it as missing because it truncates to
+	// a zero duration a reader would take for measured. Recording it
+	// here would land it in the le="0" bucket this guard exists to keep
+	// empty, dragging percentiles toward zero for a review that did
+	// measured work too fast to resolve. The bus already maps a
+	// below-resolution round-trip to missing; this is the same refusal
+	// at the histogram, for an event that reaches a Telemetry which is
+	// not that bus's subscriber.
+	// measurableElapsed spells the same refusal for a float64-seconds
+	// value: non-positive, non-finite, or below one nanosecond (the
+	// +0.5 round landing under 1.5, matching humanize.Seconds) records
+	// no sample.
+	if !measurableElapsed(ev.Elapsed) {
 		return
 	}
 	p.label = ""
@@ -471,6 +485,19 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	h.sum += ev.Elapsed
 	i, _ := slices.BinarySearch(durationBounds, ev.Elapsed)
 	h.buckets[i]++
+}
+
+// measurableElapsed reports whether a float64-seconds elapsed is a
+// measurement the duration histogram may record: positive, finite, and
+// at least one nanosecond after the +0.5 round humanize.Seconds applies
+// before converting. A value under that floor rounds to a zero duration
+// every other reader treats as missing, so recording it would put a
+// sample in the le="0" bucket for work no reader can distinguish from
+// an unmeasured attempt. The import graph forbids this package reaching
+// humanize for the one predicate, so the floor is spelled here and
+// pinned against humanize.Seconds in the tests.
+func measurableElapsed(s float64) bool {
+	return s > 0 && !math.IsNaN(s) && !math.IsInf(s, 0) && s*float64(time.Second)+0.5 >= 1.5
 }
 
 // queue adds a finished span when spans are exported, dropping it when the

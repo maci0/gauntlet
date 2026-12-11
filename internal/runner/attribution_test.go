@@ -455,10 +455,47 @@ func TestContainsFoldMatchesMayCarry(t *testing.T) {
 
 var foldSinkB bool
 
+// BenchmarkContainsFoldASCII times the live usage probe's two cost
+// classes as sub-benchmarks, never pooled. A line with no "oken" walks
+// the whole string gating on the needle's first byte; a line carrying
+// it — the handful per run that proceed to ParseUsage — stops at the
+// hit and takes the inner compare, whose first byte is uppercase here
+// so the gate's upper-case arm runs too. Timing only the miss let the
+// hit class regress unseen, and a gate that stopped searching (or a
+// first-byte gate narrowed to 'o' alone) still returns the miss
+// benchmark's false, so its sink alone proved nothing. Each class is
+// therefore pinned to its expected result before the timer and the
+// sink is read back and checked every iteration, matching
+// BenchmarkClosest in internal/fuzzy: the compiler cannot prove the
+// value dead, and a gate that stops finding the hit fails inside the
+// loop rather than reporting the dropped work as a speed-up. The
+// compare is charged to the loop, so no per-iteration Fatalf formats.
 func BenchmarkContainsFoldASCII(b *testing.B) {
-	line := "running the review across all of the scheduled prompts now"
-	for range b.N {
-		foldSinkB = containsFoldASCII(line, "oken")
+	for _, tc := range []struct {
+		name string
+		line string
+		want bool
+	}{
+		{name: "miss", line: "running the review across all of the scheduled prompts now", want: false},
+		{name: "hit", line: "Total Tokens: 120", want: true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			if got := containsFoldASCII(tc.line, "oken"); got != tc.want {
+				b.Fatalf("containsFoldASCII(%q) = %v, want %v", tc.line, got, tc.want)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				foldSinkB = containsFoldASCII(tc.line, "oken")
+				if foldSinkB != tc.want {
+					b.Fatalf("containsFoldASCII(%q) = %v, want %v", tc.line, foldSinkB, tc.want)
+				}
+			}
+			b.StopTimer()
+			if foldSinkB != tc.want {
+				b.Fatalf("containsFoldASCII(%q) = %v, want %v", tc.line, foldSinkB, tc.want)
+			}
+		})
 	}
 }
 

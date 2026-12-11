@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
@@ -499,6 +500,47 @@ func TestNonFiniteElapsedRecordsNoDurationSample(t *testing.T) {
 		tel.Consume(events)
 		if len(tel.durations) != 0 {
 			t.Errorf("elapsed %v recorded a duration sample, want none", elapsed)
+		}
+	}
+}
+
+// TestSubNanosecondElapsedRecordsNoDurationSample: an elapsed under one
+// nanosecond is below the resolution every producer rounds to, and
+// humanize.Seconds refuses it as missing because the +0.5 round still
+// lands under 1.5ns. Recording it would put a sample in the le="0"
+// bucket, dragging percentiles toward zero for a measured attempt —
+// the same false-zero the zero guard exists to refuse, reached through
+// a journaled or replayed event rather than the bus. At the floor
+// (1ns) a sample is recorded, as humanize.Seconds accepts it.
+func TestSubNanosecondElapsedRecordsNoDurationSample(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		elapsed float64
+		want    int
+	}{
+		{"below floor", 1e-12, 0},
+		{"at floor", 1e-9, 1},
+		{"timed", 7, 1},
+	} {
+		tel := &Telemetry{
+			open:      map[reviewKey]*openReview{},
+			tokens:    map[point]int64{},
+			reviews:   map[point]int64{},
+			durations: map[point]*histogram{},
+		}
+		events := make(chan runner.Event, 1)
+		events <- runner.Event{Kind: runner.EvReviewEnd, Time: time.Now(), Review: "r", Agent: "a", Status: runner.StatusOK, Elapsed: tc.elapsed}
+		close(events)
+		tel.Consume(events)
+		got := 0
+		for _, h := range tel.durations {
+			got += int(h.count)
+		}
+		if got != tc.want {
+			t.Errorf("%s: elapsed %v recorded %d duration samples, want %d", tc.name, tc.elapsed, got, tc.want)
+		}
+		if _, ok := humanize.Seconds(tc.elapsed); ok != (tc.want > 0) {
+			t.Errorf("%s: humanize.Seconds(%v) ok disagrees with the histogram floor", tc.name, tc.elapsed)
 		}
 	}
 }
