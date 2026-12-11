@@ -348,7 +348,14 @@ func run(argv []string) (code int) {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	graceful := &gracefulStop{}
-	watchSignals(ctx, stop, runCtl, graceful)
+	if stagesInterrupts(opts.command) {
+		watchSignals(ctx, stop, runCtl, graceful)
+	} else {
+		// No reviews to finish: Ctrl-C or SIGTERM stops the command.
+		var stopSignals context.CancelFunc
+		ctx, stopSignals = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stopSignals()
+	}
 
 	switch opts.command {
 	case "pick":

@@ -22,6 +22,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Fixed
+
+- Ctrl-C during `gauntlet update`, `doctor`, `runs`, `show`, and the other
+  commands that run no reviews stops them on the first press. It used to print
+  the review run's "Finishing" line and carry on. `gauntlet update` also
+  prints `Downloading and verifying <tag>...` before the download, so it no
+  longer sits silent.
+
 ## 1.59.0
 
 ### Changed

@@ -216,3 +216,19 @@ func TestInterruptClosedChannelDoesNotForceKill(t *testing.T) {
 		}
 	})
 }
+
+// Only a command that runs reviews has a graceful finish to offer on the
+// first Ctrl-C. Every other command stops on it: `update` used to answer the
+// first press with the run's "Finishing" line and keep downloading.
+func TestOnlyReviewRunsStageInterrupts(t *testing.T) {
+	for _, c := range []string{"", "review", "pick", "resume"} {
+		if !stagesInterrupts(c) {
+			t.Errorf("%q runs reviews and should stage Ctrl-C", c)
+		}
+	}
+	for _, c := range []string{"update", "doctor", "runs", "show", "schema", "version", "help"} {
+		if stagesInterrupts(c) {
+			t.Errorf("%q runs no reviews and should stop on the first Ctrl-C", c)
+		}
+	}
+}

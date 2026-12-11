@@ -148,3 +148,13 @@ func (g *gracefulStop) asking() bool {
 	defer g.mu.Unlock()
 	return g.asked
 }
+
+// stagesInterrupts reports whether command runs reviews, and so answers the
+// first Ctrl-C with a graceful finish rather than stopping.
+func stagesInterrupts(command string) bool {
+	switch command {
+	case "", "review", "pick", "resume":
+		return true
+	}
+	return false
+}

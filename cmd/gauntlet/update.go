@@ -98,6 +98,11 @@ func cmdUpdate(ctx context.Context, out io.Writer, pal report.Palette, opts *opt
 	if opts.checkOnly {
 		return writeStatus(out, "%s\n", rel.HTMLURL)
 	}
+	// The download and checksum check take a while on a slow link; say so
+	// rather than sit silent.
+	if code := writeStatus(out, "Downloading and verifying %s...\n", rel.TagName); code != exitOK {
+		return code
+	}
 	path, err := selfupdate.Apply(ctx, rel)
 	if err != nil {
 		if interrupted(ctx, err) {
