@@ -557,18 +557,22 @@ func (r *Runner) watchUsage(ctx context.Context, spec agent.Spec, dir, review st
 }
 
 // report records a reading and publishes it only when it grew, so a repeated
-// tick does not republish the same counts.
+// tick does not republish the same counts. The publish stays under mu: the
+// inline launch path and the transcript watcher report from different
+// goroutines, and a tick released to overtake the one already in flight
+// regresses the counter a consumer reads (the dashboard keys lanes by agent
+// and samples rates from successive ticks). Holding mu across the publish
+// cannot park a reporter: EvUsage is droppable, so Bus.Publish never blocks
+// on a full subscriber, and no other lock is taken inside it.
 func (w *usageWatch) report(tokens, thinking int) {
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	if tokens <= w.best && thinking <= w.bestThink {
-		w.mu.Unlock()
 		return
 	}
 	w.best = max(w.best, tokens)
 	w.bestThink = max(w.bestThink, thinking)
-	best, bestThink := w.best, w.bestThink
-	w.mu.Unlock()
-	w.publish(best, bestThink)
+	w.publish(w.best, w.bestThink)
 }
 
 // settle ends the watcher and returns the highest counts either source saw.

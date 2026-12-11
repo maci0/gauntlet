@@ -7,6 +7,7 @@ import (
 	"context"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -268,6 +269,58 @@ func TestUsageWatchSettleJoinsWatcherAndIsIdempotent(t *testing.T) {
 	// halt after settle is the deferred pair in the launch path: cancelling
 	// an already-cancelled context and waiting a finished group is a no-op.
 	w.halt()
+}
+
+// Concurrent reports must publish in the order they raised best: the inline
+// launch path and the transcript watcher call report from different
+// goroutines, and a tick that overtakes an earlier one reads as a regressed
+// (then recovered) counter on the dashboard, which keys lanes by agent.
+func TestUsageWatchReportPublishesInOrderUnderConcurrency(t *testing.T) {
+	var mu sync.Mutex
+	var order []int
+	var calls int
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	w := &usageWatch{
+		reader: replayReader{},
+		stop:   func() {},
+		publish: func(tokens, thinking int) {
+			mu.Lock()
+			calls++
+			first := calls == 1
+			mu.Unlock()
+			if first {
+				close(firstStarted)
+				<-releaseFirst
+			}
+			mu.Lock()
+			order = append(order, tokens)
+			mu.Unlock()
+		},
+	}
+	go w.report(10, 0)
+	<-firstStarted
+	secondDone := make(chan struct{})
+	go func() {
+		w.report(20, 0)
+		close(secondDone)
+	}()
+	select {
+	case <-secondDone:
+		close(releaseFirst)
+		mu.Lock()
+		got := append([]int(nil), order...)
+		mu.Unlock()
+		t.Fatalf("second report finished ahead of first publish, order=%v", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(releaseFirst)
+	<-secondDone
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) != 2 || order[0] != 10 || order[1] != 20 {
+		t.Fatalf("publish order = %v, want [10 20]", order)
+	}
 }
 
 // A non-positive retry bound would make the wait negative -- retrying at
