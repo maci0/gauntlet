@@ -226,7 +226,7 @@ func appendIndexLocked(s Summary) (err error) {
 	if err := homeForWrite(); err != nil {
 		return err
 	}
-	line, err := json.Marshal(s)
+	line, err := json.Marshal(sanitizedElapsed(s))
 	if err != nil {
 		return err
 	}
@@ -1322,7 +1322,7 @@ func writeIndex(rows []Summary) error {
 	return commitIndex(func(w io.Writer) error {
 		enc := json.NewEncoder(w)
 		for _, s := range rows {
-			if err := enc.Encode(s); err != nil {
+			if err := enc.Encode(sanitizedElapsed(s)); err != nil {
 				return err
 			}
 		}

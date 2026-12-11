@@ -2835,6 +2835,46 @@ func TestSummaryDurationMissingWhenClockSteppedBack(t *testing.T) {
 	}
 }
 
+// A non-finite elapsed cannot be marshaled to JSON, so a row carrying one
+// must still be written, with the span absent, instead of failing the append
+// or aborting the rewrite: one poisoned row is missing data, not a lost run.
+func TestIndexWritesDropNonFiniteElapsed(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	for _, elapsed := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		id := fmt.Sprintf("run-%v", elapsed)
+		if err := appendIndex(Summary{RunID: id, Elapsed: elapsed}); err != nil {
+			t.Fatalf("appendIndex(elapsed %v): %v", elapsed, err)
+		}
+		rows, err := Recent(10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, r := range rows {
+			if r.RunID == id {
+				found = true
+				if r.Elapsed != 0 || math.IsNaN(r.Elapsed) || math.IsInf(r.Elapsed, 0) {
+					t.Errorf("appended row %s elapsed = %v, want absent (0)", id, r.Elapsed)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("Recent after appendIndex(%v) = %+v, want row %s", elapsed, rows, id)
+		}
+		if err := writeIndex([]Summary{{RunID: id, Elapsed: elapsed}}); err != nil {
+			t.Fatalf("writeIndex(elapsed %v): %v", elapsed, err)
+		}
+		rows, err = Recent(10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].Elapsed != 0 {
+			t.Fatalf("Recent after writeIndex(%v) = %+v, want the one row with absent elapsed", elapsed, rows)
+		}
+	}
+}
+
 func TestWriteIndexCleansStaleTemps(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GAUNTLET_HOME", home)

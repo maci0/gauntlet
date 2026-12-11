@@ -38,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -275,6 +276,19 @@ type Summary struct {
 	// it, and a row rebuilt from a run that died before Close has none. A
 	// plain int would serialize that absence as a passing exit.
 	ExitCode *int `json:"exit_code,omitempty"`
+}
+
+// sanitizedElapsed drops a non-finite elapsed before a Summary is written:
+// json.Marshal refuses NaN and infinities, so one such value would fail the
+// whole index append (appendIndexLocked) or abort a rewrite (writeIndex)
+// instead of losing only the span it cannot represent. Negative and
+// past-the-range finite values are kept: they marshal, and Duration already
+// reads them as missing, so the row still names it as absent on read.
+func sanitizedElapsed(s Summary) Summary {
+	if math.IsNaN(s.Elapsed) || math.IsInf(s.Elapsed, 0) {
+		s.Elapsed = 0
+	}
+	return s
 }
 
 // Duration is how long the run lasted, and whether that span is known.
