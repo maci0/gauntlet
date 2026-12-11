@@ -163,9 +163,17 @@ type tagKey struct{ dir string }
 const memoMaxEntries = 16
 
 func (r *Reporter) tagFor(dir string) string {
-	k := tagKey{dir}
 	r.memoMu.Lock()
 	defer r.memoMu.Unlock()
+	return r.tagLocked(dir)
+}
+
+// tagLocked is tagFor with memoMu already held. An EvOutput line takes the
+// tag and then the prefix built from it, so it resolves both under one
+// lock instead of two: the map operations and the bytes, hit or miss, are
+// the two calls' own, only the lock pair collapses.
+func (r *Reporter) tagLocked(dir string) string {
+	k := tagKey{dir}
 	if r.tags == nil {
 		r.tags = make(map[tagKey]string, 4)
 		r.touched = make(map[tagKey]uint64, 4)
@@ -194,9 +202,14 @@ func (r *Reporter) tagFor(dir string) string {
 }
 
 func (r *Reporter) prefixFor(review, tag string) string {
-	k := prefixKey{review, tag}
 	r.memoMu.Lock()
 	defer r.memoMu.Unlock()
+	return r.prefixLocked(review, tag)
+}
+
+// prefixLocked is prefixFor with memoMu already held.
+func (r *Reporter) prefixLocked(review, tag string) string {
+	k := prefixKey{review, tag}
 	if r.prefixes == nil {
 		r.prefixes = make(map[prefixKey]string, 4)
 		r.touchedP = make(map[prefixKey]uint64, 4)
@@ -265,7 +278,18 @@ func (r *Reporter) handle(ev runner.Event) {
 		// the same way the directory is, and this line bypasses Logf's
 		// sanitize: sanitize it here or a stem holding an escape sequence
 		// draws whatever it names in the reader's terminal.
-		prefix := r.prefixFor(ev.Review, r.dirTag(ev))
+		//
+		// One memo lock for the line: the prefix is keyed on the tag, so
+		// the tag and the prefix it builds resolve together. dirTag's
+		// MultiDir and non-empty-Dir tests still decide whether a tag
+		// exists at all, and a miss on either memo recomputes verbatim.
+		r.memoMu.Lock()
+		tag := ""
+		if r.MultiDir && ev.Dir != "" {
+			tag = r.tagLocked(ev.Dir)
+		}
+		prefix := r.prefixLocked(ev.Review, tag)
+		r.memoMu.Unlock()
 		// Concatenation, not Sprintf: EvOutput is the high-volume kind and
 		// a format parse per streamed line bought nothing.
 		r.write(prefix + line + suffix + "\n")

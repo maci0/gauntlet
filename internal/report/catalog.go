@@ -30,23 +30,33 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 	room := -1
 	// One copy for both passes: Names() copies the slice, so calling it
 	// twice per listing copied the list twice to read the same names.
+	// Each name's width is measured here, beside the maximum, rather than
+	// again inside PadCells when its row is padded: one Cells call per
+	// name, not two.
 	reviewNames := set.Names()
-	for _, n := range reviewNames {
-		nameCol = max(nameCol, Cells(n))
+	nameCells := make([]int, len(reviewNames))
+	for i, n := range reviewNames {
+		nameCells[i] = Cells(n)
+		nameCol = max(nameCol, nameCells[i])
 		// "x10" is three columns where every other mark is two, and PadCells
 		// only pads, so a mark wider than its column would push the rest of
-		// that row out of line with the rows around it.
-		markCol = max(markCol, Cells(ReviewMark(weight[n])))
+		// that row out of line with the rows around it. The mark's width
+		// follows its weight alone ("✓"/"○" are one column, "xN" is one plus
+		// its digits), so it is counted from the weight instead of built
+		// and measured: the same column, with no Sprintf per review.
+		if w := weight[n]; w > 1 {
+			markCol = max(markCol, reviewMarkCells(w))
+		}
 	}
 	nameCol++
-	for _, name := range reviewNames {
+	for i, name := range reviewNames {
 		rev, _ := set.Get(name)
 		mark := ReviewMark(weight[name])
 		origin := ""
 		if rev.IsProject() {
 			origin = "[project]"
 		}
-		prefix := "  " + PadCells(mark, markCol) + " " + PadCells(name, nameCol) + PadCells(origin, 10) + " "
+		prefix := "  " + PadCells(mark, markCol) + " " + padCellsWidth(name, nameCol, nameCells[i]) + PadCells(origin, 10) + " "
 		desc := rev.Summary()
 		if desc == "" {
 			desc = "(no description)"
@@ -72,17 +82,19 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 	names := prompt.SetNames()
 	w.Printf("Sets usable with --reviews/--exclude (%d):\n", len(names))
 	setCol := 0
-	for _, n := range names {
-		setCol = max(setCol, Cells(n))
+	setCells := make([]int, len(names))
+	for i, n := range names {
+		setCells[i] = Cells(n)
+		setCol = max(setCol, setCells[i])
 	}
 	setCol++
-	for _, name := range names {
+	for i, name := range names {
 		if desc, dynamic := prompt.DynamicSets[name]; dynamic {
 			count := set.Len()
 			if name == "project" {
 				count = len(set.ProjectNames())
 			}
-			w.Printf("  %s %s (%d)\n", PadCells(name, setCol), desc, count)
+			w.Printf("  %s %s (%d)\n", padCellsWidth(name, setCol, setCells[i]), desc, count)
 			continue
 		}
 		var present []string
@@ -95,9 +107,32 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 		if body == "" {
 			body = "(no members in this prompt dir)"
 		}
-		w.Printf("  %s %s\n", PadCells(name, setCol), WrapIndent(body, width, setCol+3))
+		w.Printf("  %s %s\n", padCellsWidth(name, setCol, setCells[i]), WrapIndent(body, width, setCol+3))
 	}
 	return w.Err
+}
+
+// padCellsWidth is PadCells with the cell's Cells(s) already taken: the
+// caller measured s for the column maximum, so padding reads that width
+// instead of measuring s a second time. The comparison, the repeat, and
+// the return are PadCells verbatim.
+func padCellsWidth(s string, w, cells int) string {
+	if w > cells {
+		return s + strings.Repeat(" ", w-cells)
+	}
+	return s
+}
+
+// reviewMarkCells is Cells(ReviewMark(weight)) for a weight above one:
+// "x" plus the decimal digits, each one column of printable ASCII. The
+// caller keeps the one- and zero-weight marks at the listing's floor of
+// two, where their single-column width never decides the maximum.
+func reviewMarkCells(weight int) int {
+	cells := 2 // "x" and the first digit
+	for n := weight / 10; n > 0; n /= 10 {
+		cells++
+	}
+	return cells
 }
 
 // ReviewMark is the leading glyph for a review in the listing: how often it
