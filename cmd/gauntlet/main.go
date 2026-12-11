@@ -162,15 +162,20 @@ func resolveStamped(stamped string, bi *debug.BuildInfo) string {
 // optimization it never ran. The recorded -asan and -msan travel as
 // `asan` and `msan` for the same reason: both instrument the code they
 // time the way -race does, and their absence is recorded only when the
-// flag went unpassed. -ldflags does not travel: the shipped build stamps
-// the version through it, so naming it would mark the release binary
-// itself as odd.
+// flag went unpassed. The recorded -buildmode travels as its value for
+// the same reason: the shipped build links `exe` on Linux and `pie`
+// elsewhere, and a figure from the other link read alike as plain while
+// timing a different link. -ldflags does not travel: the shipped build
+// stamps the version through it, so naming it would mark the release
+// binary itself as odd. A -toolexec wrapper is recorded nowhere in the
+// binary, so no name here can carry it; the Makefile refuses it beside a
+// timed figure instead.
 func buildMode(bi *debug.BuildInfo) string {
 	if bi == nil {
 		return ""
 	}
 	var race, cover, asan, msan bool
-	var tags, cgo, level, gcflags, goos, goarch string
+	var tags, cgo, level, gcflags, goos, goarch, linkmode string
 	for _, s := range bi.Settings {
 		switch s.Key {
 		case "-race":
@@ -183,6 +188,8 @@ func buildMode(bi *debug.BuildInfo) string {
 			msan = s.Value == "true"
 		case "-gcflags":
 			gcflags = s.Value
+		case "-buildmode":
+			linkmode = s.Value
 		case "-tags":
 			tags = s.Value
 		case "CGO_ENABLED":
@@ -229,6 +236,9 @@ func buildMode(bi *debug.BuildInfo) string {
 	}
 	if gcflags != "" {
 		parts = append(parts, "gcflags="+gcflags)
+	}
+	if linkmode != "" {
+		parts = append(parts, "buildmode="+linkmode)
 	}
 	if asan {
 		parts = append(parts, "asan")

@@ -1009,7 +1009,8 @@ func TestReleaseSmokeTestsAskTheMakefileForTheAsset(t *testing.T) {
 // The check the two workflows share must live in the Makefile, ask
 // host-artifact for the asset, and compare what the binary reports against the
 // version it was stamped with. A workflow that inlines the comparison again
-// is the duplication this target exists to end.
+// is the duplication this target exists to end. Smoke compares the full
+// reported mode: lead word, tags, platform, cgo, level, and buildmode.
 func TestSmokeTargetRunsTheHostArtifact(t *testing.T) {
 	recipe := makefileRecipe(makefileText(t), "smoke")
 	if recipe == "" {
@@ -1041,6 +1042,11 @@ func TestSmokePassesAndFailsOnWhatTheBinaryReports(t *testing.T) {
 	case "arm64":
 		mode += "+arm64=v8.0"
 	}
+	if runtime.GOOS == "linux" {
+		mode += "+buildmode=exe"
+	} else {
+		mode += "+buildmode=pie"
+	}
 	for _, tc := range []struct {
 		name    string
 		reports string
@@ -1051,12 +1057,14 @@ func TestSmokePassesAndFailsOnWhatTheBinaryReports(t *testing.T) {
 		// records, so it is not the asset dist built.
 		{name: "stamped plain without inputs", reports: "gauntlet " + version + " (plain)", wantErr: true},
 		{name: "stamped plain at another level", reports: "gauntlet " + version + " (" + mode + "+gcflags=all=-N)", wantErr: true},
+		{name: "stamped plain at the wrong link mode", reports: "gauntlet " + version + " (" + strings.NewReplacer("buildmode=exe", "buildmode=pie", "buildmode=pie", "buildmode=exe").Replace(mode) + ")", wantErr: true},
+		{name: "stamped plain without its link mode", reports: "gauntlet " + version + " (" + strings.TrimSuffix(strings.TrimSuffix(mode, "+buildmode=exe"), "+buildmode=pie") + ")", wantErr: true},
 		// A release asset reporting an instrumented mode is not the plain
 		// build its name claims, even at the right version: smoke refuses
 		// it so a race/cover binary never stands in for a shipped figure.
 		{name: "stamped but race", reports: "gauntlet " + version + " (race)", wantErr: true},
 		{name: "stamped with no mode", reports: "gauntlet " + version, wantErr: true},
-		{name: "wrong version", reports: "gauntlet 0.0.1 (plain)", wantErr: true},
+		{name: "wrong version", reports: "gauntlet 0.0.1 (plain+x)", wantErr: true},
 		{name: "not the binary", reports: "segfault", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1153,11 +1153,14 @@ host-artifact: ## print the path dist/ uses for the binary built for this host
 # passes dist and fails only where it is used. Both workflows that build one
 # run this target instead of the same block of shell twice, so the check a
 # release is gated on is the one a contributor can run by hand before tagging.
-# The version line also names the build mode (`plain`, then the tags,
-# platform, cgo, and instruction level dist builds with): a release binary
-# must report the plain mode, so a race or covered build staged as the asset
-# fails here rather than passing on version alone and carrying its
-# instrumentation into a figure a reader takes beside it.
+# The version line also names the full build mode (`plain`, then the tags,
+# platform, cgo, instruction level, and buildmode dist builds with): a
+# release binary must report that mode, so a race, covered, or otherwise
+# differently built asset staged here fails rather than passing on version
+# alone and carrying its instrumentation into a figure a reader takes
+# beside it. `dist` checks the same settings against the binary itself;
+# smoke repeats the comparison against what the binary reports, so a
+# gcflags, asan/msan, or wrong-link build fails here too.
 .PHONY: smoke
 smoke: ## run the host binary dist built and check the version it reports
 	@binary="$$($(MAKE) --no-print-directory host-artifact VERSION=$(VERSION))"; \
@@ -1167,7 +1170,7 @@ smoke: ## run the host binary dist built and check the version it reports
 	}; \
 	os="$$($(GO) env GOHOSTOS)"; arch="$$($(GO) env GOHOSTARCH)"; \
 	case "$$arch" in amd64) level="+amd64=$(GOAMD64)" ;; arm64) level="+arm64=$(GOARM64)" ;; *) level= ;; esac; \
-	want="$(BINARY) $(VERSION) (plain$(if $(TAGS),+tags=$(TAGS),)+$$os/$$arch+cgo=0$$level)"; \
+	want="$(BINARY) $(VERSION) (plain$(if $(TAGS),+tags=$(TAGS),)+$$os/$$arch+cgo=0$$level+buildmode=$(if $(filter $(shell $(GO) env GOHOSTOS),linux),exe,pie))"; \
 	got="$$("$$binary" version)"; \
 	echo "$$binary: $$got"; \
 	[ "$$got" = "$$want" ] || { \

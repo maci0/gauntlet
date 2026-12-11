@@ -22,7 +22,10 @@ import (
 // than guessing a mode nobody recorded. The recorded -gcflags rides
 // along as its value, and -asan/-msan as their names: an unoptimized
 // or sanitizer build read alike as plain while timing different code.
-// -ldflags does not ride along, because the shipped build stamps its
+// The recorded -buildmode rides along as its value: the shipped build
+// links `exe` on Linux and `pie` elsewhere, and a figure from the other
+// link read alike as plain while timing a different link. -ldflags does
+// not ride along, because the shipped build stamps its
 // version through it. The recorded GOOS and GOARCH ride along too: a
 // linux/arm64 figure beside a darwin/amd64 one read alike as plain while
 // timing a different binary.
@@ -60,6 +63,10 @@ func TestBuildMode(t *testing.T) {
 		{"asan recorded off reads plain", with("-asan", "false"), "plain"},
 		{"msan build reads unlike plain", with("-msan", "true"), "plain+msan"},
 		{"race under unoptimized gcflags names both", with("-race", "true", "-gcflags", "all=-N"), "race+gcflags=all=-N"},
+		{"shipped linux link mode is named", with("-buildmode", "exe", "CGO_ENABLED", "0"), "plain+cgo=0+buildmode=exe"},
+		{"other link mode reads unlike shipped", with("-buildmode", "pie", "CGO_ENABLED", "0"), "plain+cgo=0+buildmode=pie"},
+		{"empty link mode names none", with("-buildmode", ""), "plain"},
+		{"compiler alone names no link mode", with("-compiler", "gc"), "plain"},
 		{"ldflags version stamp names no oddity", with("-ldflags", "-X main.version=1.2.3"), "plain"},
 		{"platform names beside the level", with("GOOS", "linux", "GOARCH", "amd64", "GOAMD64", "v1"), "plain+linux/amd64+amd64=v1"},
 		{"a figure from the other platform reads unlike this one", with("GOOS", "darwin", "GOARCH", "arm64", "GOARM64", "v8.0"), "plain+darwin/arm64+arm64=v8.0"},
