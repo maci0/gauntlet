@@ -226,6 +226,12 @@ func pendingReload(path *atomic.Pointer[string], rerun, finishing bool) string {
 // every runner is asked to stop at its next quiescent point; the exec happens
 // before anything final is printed, and the successor writes the one summary
 // that covers the whole run.
+//
+// The watcher goroutine stops the runners built by arm time, snapshotted
+// here before it starts: reading dirRun.r from that goroutine raced the
+// assignment in run() and the checkpoint writer's reads of the same
+// field. run() assigns every runner before arming, and no runner is
+// built after, so the snapshot is the whole set.
 func startReloadWatch(ctx context.Context, opts *options, runs []*dirRun, bus *runner.Bus) *atomic.Pointer[string] {
 	var pending atomic.Pointer[string]
 	if !opts.hotReload {
@@ -239,6 +245,10 @@ func startReloadWatch(ctx context.Context, opts *options, runs []*dirRun, bus *r
 			Text: fmt.Sprintf("hot reload disabled: %v", err)})
 		return &pending
 	}
+	runners := make([]*runner.Runner, 0, len(runs))
+	for _, d := range runs {
+		runners = append(runners, d.r)
+	}
 	go func() {
 		path, ok := <-w.Change
 		if !ok || path == "" {
@@ -249,9 +259,9 @@ func startReloadWatch(ctx context.Context, opts *options, runs []*dirRun, bus *r
 			Kind: runner.EvReload,
 			Text: "new binary detected, reloading after in-flight reviews finish",
 		})
-		for _, d := range runs {
-			if d.r != nil {
-				d.r.RequestStop()
+		for _, r := range runners {
+			if r != nil {
+				r.RequestStop()
 			}
 		}
 	}()
