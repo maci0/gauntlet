@@ -217,6 +217,49 @@ func TestRedactSecrets(t *testing.T) {
 	}
 }
 
+// TestRedactSecretsFastPathMatchesScalarReference pins the hints-gated
+// dispatch to running every pass unconditionally: a prefilter miss that
+// skips a pass the regexes would match leaks the credential, so both
+// forms must agree byte-for-byte, including near-boundary and joined
+// cases an earlier pass rewrite can create for a later pass.
+func TestRedactSecretsFastPathMatchesScalarReference(t *testing.T) {
+	refRedact := func(s string) string {
+		s = userinfoRe.ReplaceAllString(s, "$1")
+		s = replaceSubmatch(s, secretFlagRe)
+		s = replaceAssign(s)
+		s = replaceSubmatch(s, secretAuthRe)
+		return secretPrefixRe.ReplaceAllString(s, Redacted)
+	}
+	for _, in := range []string{
+		"toke=12345678",
+		"token=x password=y",
+		"see docs/AUTHORIZATION.md",
+		"Authorization: Bearer",
+		"Authorization: Bearer short",
+		"https://u:p@h/x",
+		"https://example.com/repo.git",
+		"hunter2secret@example.com",
+		"API_KEY=1234567",
+		"API_KEY=12345678",
+		"--token 1234567",
+		"--token 12345678",
+		"git@github.com:owner/repo.git",
+		"xoxb-1234567890abcdef",
+		"glpat-1234567890abcdef",
+		"AKIAIOSFODNN7EXAMPLE",
+		"ghp_0123456789abcdef",
+		"sk-1234567890abcdef",
+		"toke=12345678 password=abcdefghij",
+		"--password hunter2secret",
+		"proxy-authorization: Bearer tok_0123456789abcdef",
+		"Authorization: Basic YWxhZGRpbjpvcGVuc2VzYW1l",
+	} {
+		if got, want := RedactSecrets(in), refRedact(in); got != want {
+			t.Errorf("RedactSecrets(%q)=%q, scalar reference %q", in, got, want)
+		}
+	}
+}
+
 func TestFirstLineRedactsCredentialsAndStopsAtTheNewline(t *testing.T) {
 	in := "authentication failed: ANTHROPIC_API_KEY=sk-ant-api03-AbCdEf0123456789\nmore\n"
 	want := "authentication failed: ANTHROPIC_API_KEY=" + Redacted
