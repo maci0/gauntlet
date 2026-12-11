@@ -210,6 +210,7 @@ func (m *model) renderHeader() string {
 		styleValue.Render(humanize.Duration(elapsed)),
 		stateStyle.Render(stateTxt),
 	}, "  ")
+	rightW := cellWidth(right)
 
 	// The right side is orientation: the loop, the elapsed time, and the run
 	// state. Dim chrome yields to it piece by piece, so a narrow terminal
@@ -220,7 +221,7 @@ func (m *model) renderHeader() string {
 		styleDim.Render(m.cfg.RunID),
 		styleInfo.Render(mode),
 	} {
-		if headerFits(m.w, left, right, piece) {
+		if headerFits(m.w, left, right, piece, rightW) {
 			left = append(left, piece)
 		}
 	}
@@ -231,11 +232,11 @@ func (m *model) renderHeader() string {
 	// more: when there is none, it goes rather than pushing the state off the
 	// line.
 	if len(m.cfg.Dirs) == 1 {
-		room := m.w - lipgloss.Width(strings.Join(left, "  ")) - lipgloss.Width(right) - 4
+		room := m.w - cellWidth(strings.Join(left, "  ")) - rightW - 4
 		if room >= 4 {
 			left = append(left, styleDim.Render(dirLabel(m.cfg.Dirs[0], room)))
 		}
-	} else if headerFits(m.w, left, right, fmt.Sprintf("%d dirs", len(m.cfg.Dirs))) {
+	} else if headerFits(m.w, left, right, fmt.Sprintf("%d dirs", len(m.cfg.Dirs)), rightW) {
 		left = append(left, styleDim.Render(fmt.Sprintf("%d dirs", len(m.cfg.Dirs))))
 	}
 	return spread(strings.Join(left, "  "), right, m.w)
@@ -438,7 +439,7 @@ func (m *model) renderLanes(w, h int) string {
 		prefixW := nameW + 1 + (revW + 1 + max(meterW, 3) + 1 + elapsedW) + 2
 		prefixExact := nameW > 0 && revW > 0 && elapsedW > 0 && meterW >= 3
 		if !prefixExact {
-			prefixW = lipgloss.Width(prefix)
+			prefixW = cellWidth(prefix)
 		}
 		// The counters are built by priority into the room the prefix leaves,
 		// so a narrow pane leaves out the reasoning share whole rather than
@@ -523,9 +524,9 @@ func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (strin
 		segs = append(segs, styleThink.Render(thinkGlyph(m.now, l.lastThinkAt)+" "+humanize.Count(t)))
 	}
 	out := segs[0]
-	outW := lipgloss.Width(out)
+	outW := cellWidth(out)
 	for _, s := range segs[1:] {
-		sw := lipgloss.Width(s)
+		sw := cellWidth(s)
 		if outW+2+sw > w {
 			return out, outW, true
 		}
@@ -721,9 +722,9 @@ func (m *model) gridTitle(w int) string {
 // any word is broken. The first segment always stays: it is the panel's name.
 func fitTitle(segs []string, w int) string {
 	out := segs[0]
-	dw := lipgloss.Width(out)
+	dw := cellWidth(out)
 	for _, s := range segs[1:] {
-		sw := lipgloss.Width(s)
+		sw := cellWidth(s)
 		if dw+2+sw > w {
 			if dw+3 <= w {
 				out += "  " + styleFaint.Render("…")
@@ -1004,7 +1005,7 @@ func (m *model) footerLegend(avail int) (string, int) {
 	w := 0
 	for _, k := range m.footerKeys(true) {
 		seg := styleValue.Render(k.k) + styleDim.Render(":"+k.v)
-		segW := lipgloss.Width(seg)
+		segW := cellWidth(seg)
 		if w > 0 && w+2+segW > avail {
 			break
 		}
@@ -1026,13 +1027,13 @@ func fitRight(segs []string, room int) string {
 		return ""
 	}
 	out := segs[0]
-	w := lipgloss.Width(out)
+	w := cellWidth(out)
 	if w > room {
 		return styleFaint.Render("…")
 	}
 	dropped := false
 	for _, s := range segs[1:] {
-		sw := lipgloss.Width(s)
+		sw := cellWidth(s)
 		if w+2+sw > room {
 			dropped = true
 			break
@@ -1242,11 +1243,11 @@ func (m *model) minimalHeader(stateTxt string, stateStyle lipgloss.Style) string
 	}
 	for i := range lead {
 		row := strings.Join(append(append([]string{}, lead[i:]...), tail...), "  ")
-		if lipgloss.Width(row) <= m.w {
+		if cellWidth(row) <= m.w {
 			return row
 		}
 	}
-	if row := strings.Join(tail, "  "); lipgloss.Width(row) <= m.w {
+	if row := strings.Join(tail, "  "); cellWidth(row) <= m.w {
 		return row
 	}
 	// The clock and the state together are wider than the pane. The state is
@@ -1564,7 +1565,7 @@ func helpLegendMotion(w int, pos string, motion bool) string {
 		segs = append(segs, styleFaint.Render(pos))
 	}
 	row := fitSegments(segs, "  ", w)
-	if w > 0 && lipgloss.Width(row) == 0 {
+	if w > 0 && cellWidth(row) == 0 {
 		// Too narrow for a single segment, so fitting dropped every one of
 		// them and left the reader with nothing but the fit marker. The keys
 		// still work, so they are laid out as one row: a clipped list of them
@@ -1646,14 +1647,72 @@ func scrollHelp(scroll int, key string, lines []string, w, h int) int {
 
 // headerFits reports whether one more piece of dim header chrome still fits on
 // a line of w cells beside right, given the left pieces already there.
-func headerFits(w int, left []string, right, piece string) bool {
+// rightW is cellWidth(right), carried by the caller: re-measuring the
+// right side for every candidate piece re-walked the same graphemes per frame.
+func headerFits(w int, left []string, right, piece string, rightW int) bool {
 	joined := strings.Join(left, "  ") + "  " + piece
-	return lipgloss.Width(joined)+lipgloss.Width(right)+2 <= w
+	return cellWidth(joined)+rightW+2 <= w
+}
+
+// cellWidth is lipgloss.Width with a byte-wise fast path: a string whose
+// only non-printable bytes open ANSI escapes and whose remaining bytes
+// are printable ASCII is one cell per byte outside the escapes, so the
+// width is a byte scan with no grapheme walk. Anything else (tab,
+// control, non-ASCII) falls back to lipgloss.Width unchanged, so wide
+// and combining clusters keep their measured widths. The frame measures
+// styled ASCII rows (headers, titles, counters) several times per
+// frame; the walk lipgloss.Width pays there is pure overhead.
+func cellWidth(s string) int {
+	w := 0
+	for i := 0; i < len(s); {
+		switch c := s[i]; {
+		case c == 0x1b:
+			// Skip the escape sequence the same way walkTokens does:
+			// CSI runs to its final byte, OSC to BEL or ESC, a lone
+			// escape plus one rune otherwise.
+			j := i + 1
+			if j < len(s) {
+				switch s[j] {
+				case '[':
+					j++
+					for j < len(s) {
+						r, size := utf8.DecodeRuneInString(s[j:])
+						j += size
+						if r >= '@' && r <= '~' {
+							break
+						}
+					}
+				case ']':
+					j++
+					for j < len(s) {
+						r, size := utf8.DecodeRuneInString(s[j:])
+						if r == 0x07 || r == 0x1b {
+							if r == 0x07 {
+								j += size
+							}
+							break
+						}
+						j += size
+					}
+				default:
+					_, size := utf8.DecodeRuneInString(s[j:])
+					j += size
+				}
+			}
+			i = j
+		case c >= 0x20 && c <= 0x7e:
+			w++
+			i++
+		default:
+			return lipgloss.Width(s)
+		}
+	}
+	return w
 }
 
 // spread lays left and right on one row, w columns wide.
 func spread(left, right string, w int) string {
-	gap := w - lipgloss.Width(left) - lipgloss.Width(right)
+	gap := w - cellWidth(left) - cellWidth(right)
 	if gap < 1 {
 		return clip(left, w)
 	}
@@ -1661,7 +1720,7 @@ func spread(left, right string, w int) string {
 }
 
 func pad(s string, w int) string {
-	if gap := w - lipgloss.Width(s); gap > 0 {
+	if gap := w - cellWidth(s); gap > 0 {
 		return s + strings.Repeat(" ", gap)
 	}
 	return s

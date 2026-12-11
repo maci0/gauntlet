@@ -14,7 +14,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/rivo/uniseg"
 )
 
@@ -26,7 +25,7 @@ func clip(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
-	if lipgloss.Width(s) <= w {
+	if cellWidth(s) <= w {
 		return s
 	}
 	return clipNarrow(s, w)
@@ -53,7 +52,7 @@ func clipEllipsis(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
-	if lipgloss.Width(s) <= w {
+	if cellWidth(s) <= w {
 		return s
 	}
 	if w == 1 {
@@ -69,7 +68,7 @@ func clipWords(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
-	if lipgloss.Width(s) <= w {
+	if cellWidth(s) <= w {
 		return s
 	}
 	if w == 1 {
@@ -80,7 +79,7 @@ func clipWords(s string, w int) string {
 	// Carried width of out: re-measuring it per word re-walked every prefix.
 	outW := 0
 	for _, word := range words {
-		wordW := lipgloss.Width(word)
+		wordW := cellWidth(word)
 		if out == "" {
 			if wordW+1 > w {
 				return "…"

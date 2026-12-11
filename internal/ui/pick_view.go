@@ -118,6 +118,7 @@ func (p *picker) renderHeader() string {
 		styleValue.Render(scope),
 		styleDim.Render(agents),
 	}, "  ")
+	rightW := cellWidth(right)
 
 	// The right side is what this run would be: the scope changes with every
 	// toggle and is the header's reason to exist. Dim chrome yields to it
@@ -127,13 +128,13 @@ func (p *picker) renderHeader() string {
 		styleDim.Render("v" + p.cfg.Version),
 		styleInfo.Render("compose a run"),
 	} {
-		if headerFits(p.w, left, right, piece) {
+		if headerFits(p.w, left, right, piece, rightW) {
 			left = append(left, piece)
 		}
 	}
 	// The directory takes what the rest of the header leaves, and none of it
 	// when there is none to take.
-	room := p.w - lipgloss.Width(strings.Join(left, "  ")) - lipgloss.Width(right) - 4
+	room := p.w - cellWidth(strings.Join(left, "  ")) - rightW - 4
 	if room >= 4 {
 		left = append(left, styleDim.Render(dirLabel(p.cfg.Dir, room)))
 	}
@@ -151,7 +152,7 @@ func (p *picker) renderCommand() string {
 	argv := p.argv()
 	// Width past the prompt, minus a column so the marker never fuses with the
 	// last argument kept.
-	room := p.w - lipgloss.Width(prompt) - 1
+	room := p.w - cellWidth(prompt) - 1
 	used := len("gauntlet")
 	for i, arg := range argv {
 		if used+1+len(arg) > room {
@@ -480,7 +481,7 @@ func joinKeys(keys []keyHint, gap, fold string, w int, tight bool) (string, bool
 		segs = append(segs, styleValue.Render(k.k)+styleDim.Render(":"+action))
 	}
 	full := strings.Join(segs, gap)
-	if lipgloss.Width(full) <= w {
+	if cellWidth(full) <= w {
 		return full, true
 	}
 	// The gap is measured in cells, like the segments: a gap wider than its
@@ -489,13 +490,13 @@ func joinKeys(keys []keyHint, gap, fold string, w int, tight bool) (string, bool
 	// total rather than re-measuring each joined prefix: lipgloss.Width walks
 	// graphemes, so re-joining and re-measuring on every step was O(n^2) in
 	// segments, the same trap footerLegend already avoids.
-	gapW := lipgloss.Width(gap)
-	prefixW := lipgloss.Width(segs[0])
+	gapW := cellWidth(gap)
+	prefixW := cellWidth(segs[0])
 	for i, seg := range segs {
 		if i == 0 {
 			continue
 		}
-		segW := lipgloss.Width(seg)
+		segW := cellWidth(seg)
 		if prefixW+gapW+segW > w {
 			return strings.Join(segs[:i], gap), false
 		}
@@ -528,9 +529,9 @@ func fitSegments(segs []string, gap string, w int) string {
 	// Running width, measured once per segment: re-measuring the accumulated
 	// string per step re-walked every prefix (footerLegend's trap).
 	out, dropped := segs[0], false
-	outW, gapW := lipgloss.Width(out), lipgloss.Width(gap)
+	outW, gapW := cellWidth(out), cellWidth(gap)
 	for _, s := range segs[1:] {
-		sw := lipgloss.Width(s)
+		sw := cellWidth(s)
 		if outW+gapW+sw > w {
 			dropped = true
 			break
@@ -855,7 +856,7 @@ func (p *picker) reviewPanel(w, h int) string {
 	nameW := 4
 	for _, r := range rows {
 		if r.kind == rowReview {
-			nameW = max(nameW, lipgloss.Width(reviewLabel(r.review)))
+			nameW = max(nameW, cellWidth(reviewLabel(r.review)))
 		}
 	}
 	nameW = min(nameW, inner/3)
@@ -903,7 +904,7 @@ func (p *picker) reviewPanel(w, h int) string {
 			// The description is what makes a name mean something. It sits in
 			// one column so the eye can run down it, and is the first thing to
 			// go when the pane is narrow.
-			if room := inner - lipgloss.Width(row) - 3; room > 12 {
+			if room := inner - cellWidth(row) - 3; room > 12 {
 				row += " " + styleFaint.Render(trim(rev.Desc, room))
 			}
 			lines = append(lines, pickLine(cur, inner, row, ""))
@@ -1011,7 +1012,7 @@ func (p *picker) runPanel(w, h int) string {
 			frac := float64(o.n) / float64(max(p.cfg.CPUs, 1))
 			value := styleValue.Render(fmt.Sprint(o.n)) + styleDim.Render(fmt.Sprintf("/%d cpu", p.cfg.CPUs))
 			right = meter(frac, 8, heatColor(frac)) + " " + value
-			if lipgloss.Width(left)+lipgloss.Width(right)+1 > inner-2 {
+			if cellWidth(left)+cellWidth(right)+1 > inner-2 {
 				right = value
 			}
 			if inert {
@@ -1062,7 +1063,7 @@ func (p *picker) runPanel(w, h int) string {
 			// "suggest agent …" beside "gauntlet (defaul…", naming neither the
 			// option nor the reason it is unavailable.
 			bodyW := inner - 2
-			lw, rw := lipgloss.Width(left), lipgloss.Width(right)
+			lw, rw := cellWidth(left), cellWidth(right)
 			if strings.TrimSpace(note) != "" {
 				if lw+1 > bodyW {
 					left, right = clipEllipsis(left, bodyW), ""
@@ -1079,7 +1080,7 @@ func (p *picker) runPanel(w, h int) string {
 					right = clipEllipsis(right, max(bodyW-lw-1, 1))
 				} else {
 					right = clipEllipsis(right, max(bodyW/2, 1))
-					left = clipEllipsis(left, max(bodyW-lipgloss.Width(right)-1, 1))
+					left = clipEllipsis(left, max(bodyW-cellWidth(right)-1, 1))
 				}
 			}
 		}

@@ -196,14 +196,29 @@ func dirLabel(dir string, w int) string {
 	if w == 1 {
 		return "…"
 	}
-	for uniseg.StringWidth(dir) > w-1 {
-		_, rest, _, _ := uniseg.FirstGraphemeClusterInString(dir, -1)
-		if rest == dir {
-			break
-		}
-		dir = rest
+	// One forward pass collecting cluster byte offsets and widths, then a
+	// single slice for the fitting tail: re-measuring the whole remainder
+	// after dropping each leading cluster was O(n^2) in path cells, paid
+	// every frame the header draws the directory.
+	var starts []int
+	var widths []int
+	total := 0
+	rest := dir
+	for len(rest) > 0 {
+		_, next, width, _ := uniseg.FirstGraphemeClusterInString(rest, -1)
+		starts = append(starts, len(dir)-len(rest))
+		widths = append(widths, width)
+		total += width
+		rest = next
 	}
-	return "…" + dir
+	for excess := total - (w - 1); excess > 0 && len(starts) > 0; {
+		excess -= widths[0]
+		starts, widths = starts[1:], widths[1:]
+	}
+	if len(starts) == 0 {
+		return "…"
+	}
+	return "…" + dir[starts[0]:]
 }
 
 // reviewShort is a review as the screens name it: the -review suffix is noise
@@ -407,7 +422,7 @@ func paddedLines(content string, innerW, innerH int) []string {
 		// One measurement per line. A frame measures every row of every panel
 		// twice over when the width is asked for once here and again inside
 		// clip.
-		w := lipgloss.Width(ln)
+		w := cellWidth(ln)
 		switch {
 		case innerW <= 0:
 			ln, w = "", 0
@@ -416,7 +431,7 @@ func paddedLines(content string, innerW, innerH int) []string {
 			// innerW (two 2-cell glyphs do not fit in 5). The remainder is
 			// real, so the cut result is measured again before it is padded.
 			ln = clipNarrow(ln, innerW)
-			w = lipgloss.Width(ln)
+			w = cellWidth(ln)
 		}
 		if gap := innerW - w; gap > 0 {
 			ln += strings.Repeat(" ", gap)
