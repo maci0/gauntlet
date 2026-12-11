@@ -123,6 +123,14 @@ var usageProbeMaxBytes atomic.Int64
 
 func usageProbeLimit() int64 {
 	if n := usageProbeMaxBytes.Load(); n > 0 {
+		// probeUsage hands this to runx.Bound as an int, where Writer
+		// reads a non-positive limit as unlimited: a value past MaxInt
+		// would wrap negative on a 32-bit build and drop the cap the
+		// probe exists to keep. Hold it at MaxInt, the largest cap the
+		// int conversion still reads as positive.
+		if n > int64(math.MaxInt) {
+			return math.MaxInt
+		}
 		return n
 	}
 	return 4 << 10

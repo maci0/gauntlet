@@ -5,8 +5,10 @@ package journal
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -68,6 +70,65 @@ func TestRestoredTreeBehindALinkedAncestorRebuildsItsIndex(t *testing.T) {
 // needle lost at a chunk boundary, or an offset off by one, must not
 // pass. Every case compares against bytes.Index over the whole content,
 // and lineStartBefore must land on the line holding the hit.
+// readIndexWindow must agree with parseTail over every window shape:
+// piece boundaries inside lines, a window head inside a line, and a
+// window covering the whole file. The window is read in recentChunk
+// pieces, so a line straddling a piece is the case parseTail over the
+// whole window cannot see.
+func TestReadIndexWindowMatchesParseTail(t *testing.T) {
+	line := func(id string) string {
+		return `{"run_id":"` + id + `","loops":1}`
+	}
+	var b strings.Builder
+	for i := range 20000 {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(line("r" + fmt.Sprint(i)))
+	}
+	b.WriteString("\n")
+	content := []byte(b.String())
+	path := filepath.Join(t.TempDir(), "index.jsonl")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for _, n := range []int{1, 3, 17, 300, 1000} {
+		got, enough, err := readIndexWindow(f, 0, int64(len(content)), n)
+		if err != nil {
+			t.Fatalf("n=%d: %v", n, err)
+		}
+		want, wantEnough := parseTail(content, false, n)
+		if enough != wantEnough || len(got) != len(want) {
+			t.Fatalf("n=%d: got %d enough=%v, want %d enough=%v", n, len(got), enough, len(want), wantEnough)
+		}
+		for i := range want {
+			if got[i].RunID != want[i].RunID {
+				t.Fatalf("n=%d row %d: got %q, want %q", n, i, got[i].RunID, want[i].RunID)
+			}
+		}
+	}
+	// A mid-line window start drops the head fragment, as parseTail does.
+	start := int64(recentChunk + 7)
+	got, _, err := readIndexWindow(f, start, int64(len(content)), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := parseTail(content[start:], true, 5)
+	if len(got) != len(want) {
+		t.Fatalf("mid-line start: got %d rows, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i].RunID != want[i].RunID {
+			t.Fatalf("mid-line start row %d: got %q, want %q", i, got[i].RunID, want[i].RunID)
+		}
+	}
+}
+
 func TestIndexHasNeedleFindsEveryNeedle(t *testing.T) {
 	needle := runIDNeedle("20260825T120000Z-0001")
 	if needle == nil {

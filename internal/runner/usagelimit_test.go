@@ -492,6 +492,21 @@ func TestLowerPathMatchesToLower(t *testing.T) {
 	}
 }
 
+// A probe cap past MaxInt must not truncate to a non-positive int at the
+// Bound call, where a non-positive limit reads as unlimited: the cap
+// holds at MaxInt, the largest value the conversion still reads positive,
+// on every word size.
+func TestUsageProbeLimitHoldsAtMaxInt(t *testing.T) {
+	usageProbeMaxBytes.Store(math.MaxInt64)
+	defer usageProbeMaxBytes.Store(0)
+	if got := usageProbeLimit(); got != math.MaxInt {
+		t.Fatalf("usageProbeLimit() = %d, want MaxInt %d", got, math.MaxInt)
+	}
+	if got := int(usageProbeLimit()); got <= 0 {
+		t.Fatalf("int(usageProbeLimit()) = %d, want positive (an unlimited cap)", got)
+	}
+}
+
 func TestSafeTagFastPath(t *testing.T) {
 	cases := map[string]string{
 		"20260825T130000Z-abcd": "20260825T130000Z-abcd",

@@ -26,6 +26,13 @@ const splitEntriesMax = 20
 // path alive as a substring of one giant string it does not need.
 const splitMaxFiles = 100_000
 
+// splitShardsMax is the largest copy count whose shards are materialized
+// whole, empty tail included. Past it the result stops at the dealing
+// width: splitScope reads a part past the result as an empty scope, so
+// no caller needs the tail, and allocating a count past any memory
+// (a Config built outside parseSplit can carry one) cannot panic.
+const splitShardsMax = 1 << 20
+
 // splitShards divides a file listing into n disjoint scopes for the copies of
 // one --split review. Only source files are dealt (non-code files are in no
 // scope) unless the tree has none. A scope entry is a directory ("dir/") or a
@@ -48,11 +55,15 @@ const splitMaxFiles = 100_000
 //
 // The dealing below works over a width capped by the unit count: a
 // count past the listing can give at most one shard per unit, and every
-// shard past the units is empty anyway (--split REVIEW=N is the
-// operator's count, bounded only by --jobs). Dealing over the full
-// count would zero a load slice of that size to learn the same thing.
-// The result still has n shards, the tail empty, so a part past the
-// units reads as an empty scope and does not run.
+// shard past the width is empty anyway (--split REVIEW=N is the
+// operator's count, bounded only by --jobs, and a Config built outside
+// parseSplit can carry a count past any memory). Dealing over the full
+// count would zero a load slice of that size to learn the same thing,
+// and allocating n shards would panic at a count past MaxInt/element
+// size. The result therefore has n shards only up to splitShardsMax;
+// past it, it has the width shards and splitScope reads a part past
+// the width as an empty scope, so a tail part never runs unscoped and
+// no caller needs the empty tail materialized to learn that.
 func splitShards(files []string, n int) [][]string {
 	if n < 1 {
 		return nil
@@ -169,7 +180,15 @@ func splitShards(files []string, n int) [][]string {
 	// dealt only while an under-cap shard remains), so the search and
 	// the load slice stop there. The shards past the width stay empty.
 	width := min(n, max(1, len(units)))
-	shards := make([][]string, n)
+	// Materialize the empty tail only while the count is allocatable:
+	// n shards at 24 bytes each past splitShardsMax is the allocation
+	// that panicked, and past the width every tail shard is empty, so
+	// splitScope's past-the-result guard answers those parts already.
+	shardCount := width
+	if n <= splitShardsMax {
+		shardCount = n
+	}
+	shards := make([][]string, shardCount)
 	load := make([]int, width)
 	for _, u := range units {
 		best := -1

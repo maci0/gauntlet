@@ -5,6 +5,7 @@ package runner
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -74,16 +75,22 @@ func TestSplitShardsCoverEveryFileOnce(t *testing.T) {
 }
 
 // Fewer files than copies leaves a shard empty: the caller skips that copy
-// rather than running it unscoped.
+// rather than running it unscoped. A count past the units returns only the
+// width past which splitScope reads a part as an empty scope, so a count
+// any memory could not hold cannot panic the allocation.
 func TestSplitShardsWithFewerFilesThanCopies(t *testing.T) {
+	shards := splitShards([]string{"a.go", "b.go"}, 3)
 	empty := 0
-	for _, s := range splitShards([]string{"a.go", "b.go"}, 3) {
+	for _, s := range shards {
 		if len(s) == 0 {
 			empty++
 		}
 	}
-	if empty != 1 {
-		t.Fatalf("want exactly one empty shard, got %d", empty)
+	if got := 3 - len(shards) + empty; got != 1 {
+		t.Fatalf("want exactly one empty part (materialized or past the width), got %d from %d shards", got, len(shards))
+	}
+	if shards := splitShards([]string{"a.go", "b.go"}, math.MaxInt); len(shards) != 2 {
+		t.Fatalf("huge count: %d shards, want the width 2", len(shards))
 	}
 }
 

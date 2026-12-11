@@ -905,12 +905,10 @@ func readIndex(n int) ([]Summary, error) {
 
 	for chunk := int64(recentChunk); ; {
 		start := max(size-chunk, 0)
-		data := make([]byte, size-start)
-		nRead, err := f.ReadAt(data, start)
-		if err != nil && !errors.Is(err, io.EOF) {
+		out, enough, err := readIndexWindow(f, start, size, n)
+		if err != nil {
 			return nil, err
 		}
-		out, enough := parseTail(data[:nRead], start > 0, n)
 		if enough || start == 0 {
 			return out, nil
 		}
@@ -922,6 +920,88 @@ func readIndex(n int) ([]Summary, error) {
 		}
 		chunk *= 2
 	}
+}
+
+// readIndexWindow parses up to n summaries from the index bytes in
+// [start, size), newest first, in pieces of at most recentChunk. It is
+// parseTail over that window without materializing it: size-start grows
+// to the whole file as readIndex doubles its window, and allocating it
+// panics past MaxInt on a 32-bit build (and holds a planted
+// multi-gigabyte index whole on any build). The walk goes backward
+// piece by piece, carrying only the fragment of the line straddling a
+// piece boundary, so no allocation exceeds one piece plus that
+// fragment. A start past byte 0 drops its head fragment exactly as
+// parseTail drops a line cut at the window's head.
+func readIndexWindow(f *os.File, start, size int64, n int) (out []Summary, enough bool, err error) {
+	if n <= 0 {
+		return nil, false, nil
+	}
+	out = make([]Summary, 0, min(n, maxTailHint))
+	// tail holds the bytes after the last newline seen so far: the head
+	// of the line the next older piece completes, or, on the first
+	// (newest) piece, the file's last line still awaiting its start.
+	var tail []byte
+	end := size
+	for end > start {
+		from := max(end-recentChunk, start)
+		buf := make([]byte, end-from)
+		nRead, rerr := f.ReadAt(buf, from)
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			return nil, false, rerr
+		}
+		buf = buf[:nRead]
+		data := append(buf, tail...)
+		// Lines in data run from its head to the first newline; every
+		// line after a newline is complete. Walk them newest first,
+		// leaving the head fragment (before the first newline) as the
+		// new tail when the window continues older.
+		pos := len(data)
+		for pos > 0 {
+			lineStart := 0
+			if i := bytes.LastIndexByte(data[:pos], '\n'); i >= 0 {
+				lineStart = i + 1
+			}
+			if lineStart > 0 {
+				if line := bytes.TrimSpace(data[lineStart:pos]); len(line) > 0 {
+					if s, ok := decodeSummary(line); ok {
+						out = append(out, s)
+						if len(out) == n {
+							return out, true, nil
+						}
+					}
+				}
+			} else if from == 0 {
+				if line := bytes.TrimSpace(data[:pos]); len(line) > 0 {
+					if s, ok := decodeSummary(line); ok {
+						out = append(out, s)
+						if len(out) == n {
+							return out, true, nil
+						}
+					}
+				}
+			}
+			// At from == start > 0 with lineStart == 0 the head
+			// fragment is a line cut at the window's head: parseTail
+			// drops it, and so does this walk.
+			if lineStart == 0 {
+				break
+			}
+			pos = lineStart - 1
+		}
+		if from == start {
+			break
+		}
+		// Carry the head fragment older: everything before the first
+		// newline in data, which the next piece's tail completes. When
+		// data holds no newline the whole piece is that fragment.
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			tail = append(tail[:0], data[:i]...)
+		} else {
+			tail = append(tail[:0], data...)
+		}
+		end = from
+	}
+	return out, false, nil
 }
 
 // recoverIndexFrom restores the listing from the run journals when the index
