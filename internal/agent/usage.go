@@ -125,7 +125,7 @@ func maxMatch(pats []*regexp.Regexp, text []byte) int {
 				}
 			}
 			n := parseCount(text[m[2]:end])
-			if n > best && int64(n) <= maxPlausible {
+			if n > best && int64(n) <= maxPlausibleValue {
 				best = n
 			}
 		}
@@ -159,21 +159,19 @@ func parseCount(s []byte) int {
 		// most maxPlausible, so n*10+9 stays far inside int64.
 		n = n*10 + int64(c-'0')
 		if n > maxPlausible {
-			// Compared through values, not constants: maxPlausible against
-			// an untyped MaxInt bound is itself a constant comparison, and
-			// on a 32-bit target the constant overflows int before the
-			// branch can be taken.
-			if maxInt64 >= maxPlausible {
-				return math.MaxInt // over the bound, as large as an int holds
-			}
-			return int(maxPlausibleValue) + 1 // over the bound: not a measurement
+			// Over the bound is not a measurement, whatever the word size:
+			// -1 leaves the caller's best where it was. A MaxInt sentinel
+			// would be rejected by maxMatch's int64 check only where int
+			// can hold the bound; on a 32-bit target int(bound)+1 wraps
+			// to 1, which that check admits as a token count.
+			return -1
 		}
 		digits++
 	}
 	if digits == 0 {
 		return -1
 	}
-	if n > math.MaxInt {
+	if n > maxInt64 {
 		return math.MaxInt
 	}
 	return int(n)
