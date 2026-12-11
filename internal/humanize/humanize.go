@@ -182,6 +182,23 @@ func Plural(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one
 	}
+	// Fast path for the counts a per-frame dashboard actually renders:
+	// n in [0,1000) needs no separator, so Count's reverse-digit loop is
+	// skipped and the digit bytes go straight onto the stack with the
+	// word. Verbatim digits: Count(-1) case still falls through below.
+	if n >= 0 && n < 1000 {
+		var buf [24]byte
+		b := buf[:0]
+		if n >= 100 {
+			b = append(b, byte('0'+n/100))
+		}
+		if n >= 10 {
+			b = append(b, byte('0'+(n/10)%10))
+		}
+		b = append(b, byte('0'+n%10), ' ')
+		b = append(b, many...)
+		return string(b)
+	}
 	return Count(n) + " " + many
 }
 
@@ -235,10 +252,19 @@ func ListOf(items []string, limit, total int) string {
 	if total > len(shown) {
 		// Bytes, like Count above: this appends a counted suffix to a joined
 		// list, and parsing a format string would cost more than the suffix.
-		buf := make([]byte, 0, len(out)+24)
+		// Sizing is exact: len(out) + len(" and ") + digits + len(" more"),
+		// so the appends below never grow the buffer a second time. The
+		// digit count is taken from the value itself (verbatim Count
+		// digits for the common small case, no separator path).
+		rest := total - len(shown)
+		digits := 1
+		for v := rest; v >= 10; v /= 10 {
+			digits++
+		}
+		buf := make([]byte, 0, len(out)+5+digits+5)
 		buf = append(buf, out...)
 		buf = append(buf, " and "...)
-		buf = strconv.AppendInt(buf, int64(total-len(shown)), 10)
+		buf = strconv.AppendInt(buf, int64(rest), 10)
 		buf = append(buf, " more"...)
 		out = string(buf)
 	}

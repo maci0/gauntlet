@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -223,11 +222,30 @@ type pendingMutex struct {
 func goroutineID() uint64 {
 	var buf [64]byte
 	n := runtime.Stack(buf[:], false)
-	fields := strings.Fields(string(buf[:n]))
-	if len(fields) < 2 {
+	// The header is "goroutine <id> ["; the id is the field after the
+	// first space. Scanning for it directly skips the string copy and
+	// the Fields slice the old parse built on every Lock, which pendingMu
+	// pays on every nextFor/openNextLocked pair in the lanes loop.
+	fields := buf[:n]
+	sp := -1
+	for i := range fields {
+		if fields[i] == ' ' {
+			sp = i
+			break
+		}
+	}
+	if sp < 0 {
 		return 0
 	}
-	id, err := strconv.ParseUint(fields[1], 10, 64)
+	rest := fields[sp+1:]
+	end := 0
+	for end < len(rest) && rest[end] != ' ' && rest[end] != '\n' {
+		end++
+	}
+	if end == 0 {
+		return 0
+	}
+	id, err := strconv.ParseUint(string(rest[:end]), 10, 64)
 	if err != nil {
 		return 0
 	}

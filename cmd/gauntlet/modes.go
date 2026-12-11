@@ -100,19 +100,38 @@ func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Sp
 			fuzzy.Sort(names)
 		}
 		col := 0
-		for _, n := range names {
-			col = max(col, report.Cells(n))
+		widths := make([]int, len(names))
+		for i, n := range names {
+			widths[i] = report.Cells(n)
+			col = max(col, widths[i])
 		}
-		for _, n := range names {
+		for i, n := range names {
 			rev, _ := d.set.Get(n)
 			origin := ""
 			if rev.IsProject() {
 				origin = " [project]"
 			}
-			w.Printf("  %s%s\n", report.PadCells(n, col+1), origin)
+			// Pad from the measured width instead of re-measuring in
+			// PadCells: same gap, one StringWidth per name.
+			padded := n
+			if gap := col + 1 - widths[i]; gap > 0 {
+				padded = n + strings.Repeat(" ", gap)
+			}
+			w.Printf("  %s%s\n", padded, origin)
 		}
 		w.Println()
-		repeats := len(d.reviews) - len(uniq(d.reviews))
+		// Repeat count inline: uniq builds a deduped copy just to count
+		// it, allocating on every dry-run directory. One map pass over
+		// d.reviews gives the same count with no slice built.
+		seen := make(map[string]bool, len(d.reviews))
+		repeats := 0
+		for _, n := range d.reviews {
+			if seen[n] {
+				repeats++
+			} else {
+				seen[n] = true
+			}
+		}
 		extra := ""
 		if repeats > 0 {
 			extra = fmt.Sprintf(" (%d extra from repeats)", repeats)
@@ -385,7 +404,7 @@ func refuseEmptyReviews(opts *options) error {
 // weighted names a schedule the way a person reads it: one entry per review,
 // with the repeats that give it weight spelled out.
 func weighted(names []string) string {
-	counts := map[string]int{}
+	counts := make(map[string]int, len(names))
 	order := make([]string, 0, len(names))
 	for _, n := range names {
 		if counts[n] == 0 {
@@ -393,15 +412,22 @@ func weighted(names []string) string {
 		}
 		counts[n]++
 	}
-	parts := make([]string, 0, len(order))
-	for _, n := range order {
+	// One pass over the joined text: most schedules name each review
+	// once, so every part is the bare name and the parts slice fed to
+	// Join was pure overhead. The weighted spelling is built only
+	// where a repeat actually occurs.
+	var b strings.Builder
+	for i, n := range order {
+		if i > 0 {
+			b.WriteString(", ")
+		}
 		if counts[n] > 1 {
-			parts = append(parts, fmt.Sprintf("%s (x%d)", n, counts[n]))
+			fmt.Fprintf(&b, "%s (x%d)", n, counts[n])
 			continue
 		}
-		parts = append(parts, n)
+		b.WriteString(n)
 	}
-	return strings.Join(parts, ", ")
+	return b.String()
 }
 
 // excludedIn expands --exclude against one directory's discovered set.
