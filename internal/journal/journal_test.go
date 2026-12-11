@@ -2727,10 +2727,13 @@ func TestSummaryDurationPrefersMeasuredElapsed(t *testing.T) {
 
 func TestSummaryDurationRejectsUnrepresentableElapsed(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	for _, elapsed := range []float64{math.Inf(1), 1e20} {
+	// A corrupt elapsed is missing, not a reason to print the wall-clock
+	// span as the measured length: only a row with no elapsed at all falls
+	// back, and that case is TestSummaryDurationFallsBackToInstants.
+	for _, elapsed := range []float64{math.Inf(1), math.Inf(-1), math.NaN(), 1e20, -5} {
 		s := Summary{Start: start, End: start.Add(time.Hour), Elapsed: elapsed}
-		if d, ok := s.Duration(); !ok || d != time.Hour {
-			t.Fatalf("Duration() with elapsed %g = %s, %v; want wall-clock fallback 1h, true", elapsed, d, ok)
+		if d, ok := s.Duration(); ok {
+			t.Fatalf("Duration() with elapsed %g = %s, true; want missing", elapsed, d)
 		}
 	}
 }
@@ -3669,6 +3672,34 @@ func TestIndexLockGivesUpWhenTheClockStepsBackwards(t *testing.T) {
 	}
 	if polls == 0 {
 		t.Fatal("the wait never polled")
+	}
+}
+
+// A clock that steps back 20s and then forward again must not discard the
+// sleeps already spent: the 30s bound is reached from the accumulated
+// sleeps once the reading returns, not reset to zero by it.
+func TestIndexLockBoundSurvivesAStepBackAndReturn(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	_, other := heldIndexLock(t)
+	start := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	at := start
+	polls := 0
+	clock := func() time.Time { return at }
+	sleep := func(d time.Duration) {
+		polls++
+		if polls == 1 {
+			at = at.Add(-20 * time.Second)
+		} else {
+			at = at.Add(50 * time.Millisecond)
+		}
+	}
+	err := lockIndex(int(other.Fd()), 30*time.Second, clock, sleep)
+	if err == nil {
+		t.Fatal("a second acquisition succeeded while the lock was held")
+	}
+	slept := time.Duration(polls) * indexLockPoll
+	if slept > 30*time.Second {
+		t.Fatalf("the wait ran %v of sleeps past its 30s bound", slept)
 	}
 }
 

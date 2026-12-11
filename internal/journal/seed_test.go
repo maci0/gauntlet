@@ -63,3 +63,20 @@ func TestSeedErrorKeepsFirstFailure(t *testing.T) {
 		t.Fatalf("the first failure should win, got %v", closeErr)
 	}
 }
+
+// A negative dropped count is no count: the handoff is a file, and adding
+// one would hide dropped events behind a smaller total.
+func TestSeedErrorRefusesANegativeDroppedCount(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	now := time.Now()
+	j, err := Open("seed-negative-run", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.SeedError(errors.New("predecessor lost"), 3)
+	j.SeedError(errors.New("second loss"), -10)
+	if closeErr := j.Close(Summary{Version: "test", Start: now, End: now}); closeErr == nil ||
+		!strings.Contains(closeErr.Error(), "3 further events were not recorded") {
+		t.Fatalf("the negative seed hid dropped events, got %v", closeErr)
+	}
+}

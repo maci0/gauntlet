@@ -290,6 +290,14 @@ func (s Summary) Duration() (time.Duration, bool) {
 	if d, ok := humanize.Seconds(s.Elapsed); ok {
 		return d, true
 	}
+	// An unrepresentable elapsed is a corrupt row, not an absent one: only a
+	// zero elapsed falls back to the wall-clock span, because that is the row
+	// Close never wrote one on. A negative, non-finite, or past-the-range
+	// value is what the bytes held, and printing the span beside it would
+	// read as the measured length of a run that never measured one.
+	if s.Elapsed != 0 {
+		return 0, false
+	}
 	if s.Start.IsZero() || s.End.IsZero() || s.End.Before(s.Start) {
 		return 0, false
 	}

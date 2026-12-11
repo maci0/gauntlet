@@ -68,7 +68,7 @@ func lockIndex(fd int, wait time.Duration, now func() time.Time, sleep func(time
 		sleep = time.Sleep
 	}
 	start := now()
-	var waited time.Duration
+	var waited, slept time.Duration
 	for {
 		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
@@ -77,16 +77,22 @@ func lockIndex(fd int, wait time.Duration, now func() time.Time, sleep func(time
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			return err
 		}
-		if elapsed := now().Sub(start); elapsed >= 0 {
+		// Bound the wait by the larger of the clock's elapsed reading and
+		// the sleeps spent: the reading alone is reset by a step back and
+		// then forward again (a 20s step back would let a 30s bound wait
+		// 50s), and the sleeps alone never advance when the injected
+		// clock jumps past the deadline. Sleeps accumulate on every
+		// failed try, so neither reading can discard the other.
+		waited = slept
+		if elapsed := now().Sub(start); elapsed > waited {
 			waited = elapsed
-		} else {
-			waited += indexLockPoll
 		}
 		if waited >= wait {
 			return fmt.Errorf("index lock %s is held by another gauntlet: %w",
 				indexLockPath(), err)
 		}
 		sleep(indexLockPoll)
+		slept += indexLockPoll
 	}
 }
 
@@ -497,7 +503,12 @@ func (j *Journal) SeedError(err error, dropped int) {
 	if j.err == nil {
 		j.err = err
 	}
-	j.dropped += dropped
+	// A negative count is no count: the handoff that carries it is a file
+	// this tool reads, and adding one would hide events this process
+	// dropped behind a smaller total, or vanish the count entirely.
+	if dropped > 0 {
+		j.dropped += dropped
+	}
 }
 
 // closeFileLocked flushes and closes the journal file under j.mu.
