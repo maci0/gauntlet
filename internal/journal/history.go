@@ -378,7 +378,7 @@ func History(dir string) (map[string]ReviewHistory, error) {
 	// spelling costs a syscall per path component, so both sides are resolved
 	// once here instead of per line.
 	sameReal := realPath(dir)
-	same := &dirMatcher{want: dir, real: sameReal, realNFC: norm.NFC.String(sameReal), seen: map[string]seenDir{}}
+	same := &dirMatcher{want: dir, real: sameReal, realNFC: nfcString(sameReal), seen: map[string]seenDir{}}
 	matched := 0
 	for _, run := range runs {
 		if !slices.ContainsFunc(run.Dirs, same.is) {
@@ -527,7 +527,7 @@ func (m *dirMatcher) is(s string) bool {
 	entry, ok := m.seen[s]
 	if !ok {
 		resolved := realPath(s)
-		entry = seenDir{resolved: resolved, nfc: norm.NFC.String(resolved)}
+		entry = seenDir{resolved: resolved, nfc: nfcString(resolved)}
 		m.seen[s] = entry
 	}
 	// EvalSymlinks preserves the spelling it was handed, so a directory
@@ -546,6 +546,20 @@ func (m *dirMatcher) is(s string) bool {
 		return true
 	}
 	return entry.resolved == m.real
+}
+
+// nfcString is norm.NFC.String with the ASCII identity pinned: an
+// all-ASCII string is already normalized (NFC touches only combining
+// sequences and compatibility characters, none below 0x80), so it
+// returns s itself instead of a second scan inside the normalizer.
+// Non-ASCII keeps norm's verdict; the return value is identical.
+func nfcString(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return norm.NFC.String(s)
+		}
+	}
+	return s
 }
 
 // realPath is filepath.Abs followed by symlink resolution, falling back to the
