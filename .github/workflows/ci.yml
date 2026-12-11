@@ -171,7 +171,8 @@ jobs:
           # than reshaped into a second copy of the command CI runs.
           # shellcheck disable=SC2312
           echo "shellcheck $(shellcheck --version | awk '/^version:/ {print $2}') (pin ${SHELLCHECK_VERSION})"
-          shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode
+          shellcheck --enable=all --exclude=SC2250,SC2292 scripts/*.sh
+          shellcheck --enable=all --exclude=SC2250,SC2292 examples/zcode/macos/zcode
           echo "node $(node --version) (pin ${NODE_VERSION})"
           node --check examples/zcode/macos/zcode-keyring.cjs
       # The site config is validated by the pinned wrangler's dry run, the

@@ -635,11 +635,23 @@ func TestAnalysisScopesCoverEveryLintedFile(t *testing.T) {
 }
 
 // underScope reports whether a repository-relative file is one of the paths a
-// tool was given, or sits under one of them.
+// tool was given, or sits under one of them. A glob path such as
+// `scripts/*.sh` covers the files its pattern matches, so a new script under
+// `scripts/` is analysed without naming it.
 func underScope(file string, paths []string) bool {
 	for _, path := range paths {
 		if file == path || strings.HasPrefix(file, path+"/") {
 			return true
+		}
+		if strings.Contains(path, "*") {
+			if ok, err := filepath.Match(path, file); err == nil && ok {
+				return true
+			}
+			if dir := filepath.Dir(path); dir != "." && file != path && strings.HasPrefix(file, dir+"/") {
+				if ok, err := filepath.Match(path, file); err == nil && ok {
+					return true
+				}
+			}
 		}
 	}
 	return false

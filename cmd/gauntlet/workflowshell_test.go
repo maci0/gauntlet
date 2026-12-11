@@ -197,6 +197,28 @@ func TestWorkflowShellLintRefusesAnEmptyBody(t *testing.T) {
 	}
 }
 
+// GitHub accepts both `.yml` and `.yaml` workflow suffixes. A target that
+// globs only `*.yml` lints every body in the tree except the one file a
+// contributor named `.yaml`, and a defect there passes the gate in silence.
+func TestWorkflowShellLintCoversYamlSuffix(t *testing.T) {
+	requireShellcheck(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tree := "name: yaml\non: push\njobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cd $(mktemp -d)\n"
+	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "x.yaml"), []byte(tree), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runWorkflowShellLint(t, dir)
+	if err == nil {
+		t.Fatalf("a masked command substitution in a `.yaml` workflow must fail the lint: %s", out)
+	}
+	if !strings.Contains(out, "SC2312") {
+		t.Errorf("lint failed for the wrong reason: %v\n%s", err, out)
+	}
+}
+
 // The two helpers above share the tree the real target builds, so a change to
 // the Makefile that moves the recipe reaches them: they read the recipe out of
 // the Makefile itself rather than keeping a second awk program here.

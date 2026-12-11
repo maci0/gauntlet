@@ -766,7 +766,7 @@ check-scripts: check-workflow-shell site-check ## ruff, ty check, and yamllint -
 		echo "         uvx ruff@$(RUFF_VERSION) format --check scripts" >&2; \
 		echo "         uvx --with rich==$(RICH_VERSION) ty@$(TY_VERSION) check scripts" >&2; \
 		echo "         uvx yamllint@$(YAMLLINT_VERSION) --strict .github" >&2; \
-		echo "         shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode" >&2; \
+		echo "         shellcheck --enable=all --exclude=SC2250,SC2292 scripts/*.sh; shellcheck --enable=all --exclude=SC2250,SC2292 examples/zcode/macos/zcode" >&2; \
 		echo "         node --check examples/zcode/macos/zcode-keyring.cjs" >&2; \
 		echo "         make site-check" >&2; \
 		exit 1; \
@@ -795,7 +795,8 @@ check-scripts: check-workflow-shell site-check ## ruff, ty check, and yamllint -
 	uvx ruff@$(RUFF_VERSION) format --check scripts
 	uvx --with rich==$(RICH_VERSION) ty@$(TY_VERSION) check scripts
 	uvx yamllint@$(YAMLLINT_VERSION) --strict .github
-	shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode
+	shellcheck --enable=all --exclude=SC2250,SC2292 scripts/*.sh
+	shellcheck --enable=all --exclude=SC2250,SC2292 examples/zcode/macos/zcode
 	node --check examples/zcode/macos/zcode-keyring.cjs
 
 # A `run:` body is shell too: the release path runs four of them on every tag,
@@ -849,7 +850,8 @@ check-workflow-shell: ## shellcheck the shell the workflow `run:` steps execute
 	}
 	@dir="$(TMPDIR)/workflow-shell"; \
 	rm -rf "$$dir"; mkdir -p "$$dir"; \
-	for wf in .github/workflows/*.yml; do \
+	for wf in .github/workflows/*.yml .github/workflows/*.yaml; do \
+		[ -f "$$wf" ] || continue; \
 		stem="$${wf##*/}"; stem="$${stem%.*}"; \
 		awk -v dir="$$dir" -v stem="$$stem" 'function head(f) { print "#!/bin/bash" > f; print "# Generated from a `run:` body in " stem ".yml by `make check-workflow-shell`." > f; print "# The variables it reads (GITHUB_REF_NAME, SHELLCHECK_VERSION) are set by the runner, and a GitHub expression is written __GH_EXPR__." > f; print "# shellcheck disable=SC2154" > f } function neutralize(s) { gsub(/\$$\{[^}]*\}\}/, "__GH_EXPR__", s); return s } function flush() { if (out != "") { body = neutralize(body); head(out); print body > out; close(out); if (body !~ /[^[:space:]]/) print "EMPTY " stem ".yml body " n > "/dev/stderr"; out = ""; body = ""; cut = 0 } } /^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*\|[[:space:]]*$$/ { flush(); n++; out = dir "/" stem "-" n ".sh"; next } out != "" { if ($$0 ~ /^[[:space:]]*$$/) { if (cut > 0) body = body "\n"; next } match($$0, /^[[:space:]]*/); if (cut == 0) { cut = RLENGTH; body = body substr($$0, cut + 1) "\n"; next } if (RLENGTH >= cut) { body = body substr($$0, cut + 1) "\n"; next } flush() } /^[[:space:]]*(-[[:space:]]*)?run:/ { v = $$0; sub(/^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*/, "", v); sub(/[[:space:]]+$$/, "", v); if (v == "|") next; if (v ~ /^[|>]/) { print "UNSUPPORTED " stem ".yml line " NR ": run: " v > "/dev/stderr"; next } if (v != "") { v = neutralize(v); f = dir "/" stem "-inline-" NR ".sh"; head(f); print v > f; close(f) } } END { flush() }' "$$wf" 1>/dev/null 2>"$$dir/.empty" || true; \
 		if [ -s "$$dir/.empty" ]; then \
