@@ -828,6 +828,9 @@ func TestRollingUnfinishedMatchesSequentialSchedule(t *testing.T) {
 	}
 }
 
+// closeLoop saturates through nextLoopNo at the ceiling, like the
+// sequential loop: a plain ++ at math.MaxInt wraps the completed count
+// negative, and endLoops' Loops()+1 lookup would then open loop MinInt
 // rather than the saturated loop it closed.
 func TestRollingLoopCountSaturatesAtMaxInt(t *testing.T) {
 	r := &Runner{bus: NewBus(), st: &Stats{}, cfg: Config{Dir: "/repo", Jobs: 2}, roll: newRolling(), loopCount: math.MaxInt}
