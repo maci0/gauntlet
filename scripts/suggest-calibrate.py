@@ -107,6 +107,11 @@ def run_picks(run: pathlib.Path) -> tuple[str, set[str]]:
                 event = json.loads(entry)
             except json.JSONDecodeError:
                 continue
+            # A journal line that is valid JSON but not an object (123,
+            # "x", null) has no fields to read: skip it like an
+            # undecodable line instead of crashing the whole scoring.
+            if not isinstance(event, dict):
+                continue
             match event.get("ev"):
                 case "run_start":
                     # A journal is read, not trusted: a non-string `dir` is
@@ -115,7 +120,14 @@ def run_picks(run: pathlib.Path) -> tuple[str, set[str]]:
                     if isinstance(picked_dir, str):
                         directory = picked_dir
                 case "loop_start":
-                    loop = event.get("loop", 0)
+                    # Exact int only: True == 1 and 1.0 == 1 in Python, so a
+                    # corrupt or foreign journal naming loop:true or 1.0
+                    # would count its reviews as loop 1 picks and inflate
+                    # the recall denominator for a loop never scored.
+                    # type() rather than isinstance() keeps bool out (bool
+                    # is an int subclass); the Go writer emits a JSON int.
+                    picked_loop = event.get("loop", 0)
+                    loop = picked_loop if type(picked_loop) is int else 0
                 case "review_start" if loop == 1:
                     review = event.get("review")
                     if isinstance(review, str):
@@ -147,9 +159,16 @@ def agent_picks() -> dict[str, set[str]]:
                 summary = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(summary, dict):
+                continue
             if not any(a in {"--suggest", "-s"} for a in summary.get("args") or []):
                 continue
-            run = pathlib.Path(summary.get("path", ""))
+            # A non-string path cannot name a journal: skip the row rather
+            # than crash the scoring on a corrupt index line.
+            picked_path = summary.get("path", "")
+            if not isinstance(picked_path, str):
+                continue
+            run = pathlib.Path(picked_path)
             if not run.is_file():
                 continue
             directory, reviews = run_picks(run)
