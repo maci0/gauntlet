@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
@@ -93,16 +94,49 @@ func Repair(s string) string {
 // holding the half of a character the terminal and every width measurement
 // downstream have to guess at.
 func Truncate(s string, w int) string {
-	s = Repair(s)
-	if w <= 1 || len(s) <= w {
-		return s
+	if w <= 1 {
+		return Repair(s)
+	}
+	if len(s) <= w {
+		return Repair(s)
+	}
+	// The repair and the rune count run only over the window that decides
+	// the cut: every code point past w+1 can sit unchanged behind the mark,
+	// so a line megabytes long costs the same as one just past the cap.
+	win, more, ascii := cutWindow(s, w)
+	if !more {
+		return Repair(s)
 	}
 	// The mark reports a cut, so it appears only when Clip took one: a string
 	// longer in bytes than w but within w code points comes back whole.
-	if cut := clipRunes(s, w); len(cut) < len(s) {
+	if cut := clipRunes(win, w, ascii); len(cut) < len(win) || more {
 		return cut + "…"
 	}
-	return s
+	return Repair(s)
+}
+
+// cutWindow returns a prefix of s holding w+1 code points (after repair in
+// window) and whether more code points follow it. Repairing only the
+// window keeps the cut on rune boundaries, since a repair past the window
+// is behind the ellipsis and never shown; the window's own tail keeps one
+// spare code point so an oversized cluster straddling the boundary is
+// decided by the grapheme walk over the window, as it was over the whole.
+// ascii reports the first w+1 bytes proved printable ASCII by the fast
+// path below, so clipRunes need not rescan a prefix cutWindow just proved.
+func cutWindow(s string, w int) (string, bool, bool) {
+	if len(s) > w && printableASCIIPrefix(s, w+1) {
+		return s[:w+1], true, true
+	}
+	n := 0
+	for i := 0; i < len(s); {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		n++
+		if n > w {
+			return Repair(s[:i+size]), true, false
+		}
+		i += size
+	}
+	return s, false, false
 }
 
 // RedactHome rewrites the operator's home directory to "~" wherever it appears
@@ -123,29 +157,49 @@ func RedactHome(s string) string {
 	if home == "" {
 		return s
 	}
+	// Most values carry no home at all (a relative dir, a path on another
+	// mount): hand them back without copying. The first hit is the scan's
+	// start, not a separate Contains pass over the same bytes.
+	first := strings.Index(s, home)
+	if first < 0 {
+		return s
+	}
+	// Until a whole-component hit is replaced, the output is byte-identical
+	// to the input, so a line of partial-component hits only (somebody
+	// else's path that merely starts with home's bytes, "/home/alice2")
+	// returns without the copy a builder would have made. The partial
+	// branch below is left whole and the scan resumes past it: emitting
+	// one byte of home and rewinding the cursor to i+1 dropped the rest
+	// of the match, so the account name stayed in the output
+	// ("/home/alice and /home/alice/x" kept its first occurrence) and the
+	// search could no longer see a later one.
 	var b strings.Builder
-	b.Grow(len(s))
+	rest := s[first:]
 	for {
-		i := strings.Index(s, home)
+		i := strings.Index(rest, home)
 		if i < 0 {
-			b.WriteString(s)
+			if b.Cap() == 0 {
+				return s
+			}
+			b.WriteString(rest)
 			return b.String()
 		}
-		b.WriteString(s[:i])
-		rest := s[i+len(home):]
-		// A partial component is somebody else's path that merely starts with
-		// the same bytes. It is left whole and the scan resumes past it:
-		// emitting one byte of home and rewinding the cursor to i+1 dropped
-		// the rest of the match, so the account name stayed in the output
-		// ("/home/alice and /home/alice/x" kept its first occurrence) and the
-		// search could no longer see a later one.
-		if rest != "" && rest[0] != os.PathSeparator {
-			b.WriteString(home)
-			s = rest
+		after := rest[i+len(home):]
+		if after != "" && after[0] != os.PathSeparator {
+			if b.Cap() > 0 {
+				b.WriteString(rest[:i+len(home)])
+			}
+			rest = after
 			continue
 		}
+		if b.Cap() == 0 {
+			b.Grow(len(s))
+			b.WriteString(s[:len(s)-len(rest)+i])
+		} else {
+			b.WriteString(rest[:i])
+		}
 		b.WriteString("~")
-		s = rest
+		rest = after
 	}
 }
 
@@ -157,13 +211,16 @@ const maxPendingBytes = 1 << 20
 
 // DisplayWriter filters untrusted bytes on their way to a terminal, for a
 // child process whose output is streamed rather than parsed line by line. Give
-// each of the child's streams its own: it is not safe for concurrent use.
+// each of the child's streams its own: mu serializes Write and Flush so two
+// goroutines copying one stream into one writer cannot interleave held
+// appends and lose or duplicate bytes.
 //
 // Every visible character survives, so this changes no output a normal program
 // produces. What it removes is the part of the child's output the producer does
 // not control: a file name read out of a hostile tree carries escape sequences
 // and bidi overrides into the operator's terminal.
 type DisplayWriter struct {
+	mu   sync.Mutex
 	dst  io.Writer
 	held []byte
 }
@@ -178,13 +235,31 @@ func NewDisplayWriter(dst io.Writer) *DisplayWriter {
 // Write implements io.Writer, forwarding the line-structured form of whatever
 // p carries. It always reports len(p): a line the destination rejects comes
 // back as the error, which is where an io.Writer reports it.
+//
+// A complete line that arrives whole in p and needs no held prefix is
+// displayed in place, without copying p into held first: the copy bought
+// nothing for that line, since drain renders held[:cut] and then discards
+// it. Only a line split across writes, or one still growing past the
+// pending cap, goes through held.
 func (w *DisplayWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	n := len(p)
 	for {
 		i := bytes.IndexByte(p, '\n')
 		if i < 0 {
+			// Still growing: hold it, subject to the pending cap.
+			// Past the cap drain emits the oldest prefix now, so
+			// an endless line cannot grow without bound.
 			w.held = append(w.held, p...)
 			return n, w.drain("", false)
+		}
+		if len(w.held) == 0 {
+			if _, err := io.WriteString(w.dst, Display(string(p[:i]))+"\n"); err != nil {
+				return n, err
+			}
+			p = p[i+1:]
+			continue
 		}
 		w.held = append(w.held, p[:i]...)
 		if err := w.drain("\n", false); err != nil {
@@ -197,6 +272,8 @@ func (w *DisplayWriter) Write(p []byte) (int, error) {
 // Flush writes back a partial line the child left unterminated, which is the
 // last thing a killed or newline-less process owes the reader.
 func (w *DisplayWriter) Flush() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	return w.drain("", true)
 }
 
@@ -278,11 +355,11 @@ func Clip(s string, max int) string {
 	if max <= 0 {
 		return ""
 	}
-	s = Repair(s)
 	if len(s) <= max {
-		return s
+		return Repair(s)
 	}
-	return clipRunes(s, max)
+	win, _, ascii := cutWindow(s, max)
+	return clipRunes(win, max, ascii)
 }
 
 // clipRunes cuts repaired s to at most max code points on a grapheme
@@ -290,10 +367,24 @@ func Clip(s string, max int) string {
 // the rune count settles the common within-limit case (a long ASCII line
 // under a 2000-column cap) in one linear scan, where the grapheme walk
 // segmented the whole string only to return it whole.
-func clipRunes(s string, max int) string {
-	if utf8.RuneCountInString(s) <= max {
-		return s
+//
+// A printable-ASCII prefix needs no segmentation at all: no combining
+// marks, joiners, or regional indicators exist below 0x80 outside the
+// controls, so each such byte is its own grapheme cluster and its own
+// code point. When the first max+1 bytes are printable the cut is
+// already known — the count is past max and the prefix to keep is max
+// bytes — whatever follows, at a byte scan's price instead of one
+// segmentation step per character on the lines a stream repeats most.
+func clipRunes(s string, max int, asciiPrefix bool) string {
+	if asciiPrefix {
+		return s[:max]
 	}
+	if len(s) > max && printableASCIIPrefix(s, max+1) {
+		return s[:max]
+	}
+	// The window may end mid-cluster; counting code points alone could
+	// claim it fits. The grapheme walk runs only over the window, so a
+	// line past the cap costs the segmentation of the kept prefix.
 	n := 0
 	clusters := uniseg.NewGraphemes(s)
 	for clusters.Next() {
@@ -304,4 +395,18 @@ func clipRunes(s string, max int) string {
 		}
 	}
 	return s
+}
+
+// printableASCIIPrefix reports whether the first n bytes of s (all of s
+// when it is shorter) are printable ASCII, 0x20 through 0x7e.
+func printableASCIIPrefix(s string, n int) bool {
+	if n > len(s) {
+		n = len(s)
+	}
+	for i := 0; i < n; i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }

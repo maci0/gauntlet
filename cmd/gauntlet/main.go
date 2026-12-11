@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -51,20 +52,51 @@ var version = "dev"
 
 // writeRecorder wraps a writer and remembers its first failure, so a
 // stream of unchecked line writes can report a dead destination once, at
-// the end, instead of every caller checking after its own line. It sits
-// under report.Serialized's lock, so concurrent writers reach it one at a
-// time and no lock of its own is needed.
+// the end, instead of every caller checking after its own line. Writers
+// reach it under report.Serialized's lock, but the run's tail reads the
+// failure without that lock and signal handlers are not joined before it
+// runs, so Err is guarded by mu and read through firstErr.
 type writeRecorder struct {
 	W   io.Writer
+	mu  sync.Mutex
 	Err error
 }
 
 func (w *writeRecorder) Write(p []byte) (int, error) {
 	n, err := w.W.Write(p)
-	if err != nil && w.Err == nil {
-		w.Err = err
+	if err != nil {
+		w.mu.Lock()
+		if w.Err == nil {
+			w.Err = err
+		}
+		w.mu.Unlock()
 	}
 	return n, err
+}
+
+// firstErr returns the first write failure recorded, synchronised with Write.
+func (w *writeRecorder) firstErr() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.Err
+}
+
+func setExitJSON() {
+	exitMu.Lock()
+	exitState.json = true
+	exitMu.Unlock()
+}
+
+func exitKind() string {
+	exitMu.Lock()
+	defer exitMu.Unlock()
+	return exitState.kind
+}
+
+func setLastFailExit(msg string) {
+	exitMu.Lock()
+	exitState.lastWrite = msg
+	exitMu.Unlock()
 }
 
 func main() {
@@ -78,19 +110,18 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+// buildInfo is this binary's recorded build info, read once: both the
+// version stamp and the build mode come from it.
+var buildInfo, _ = debug.ReadBuildInfo()
+
 // resolveVersion returns the stamped version unless nothing was stamped, in
 // which case it falls back to the module version the build recorded.
 func resolveVersion(stamped string) string {
-	bi, _ := debug.ReadBuildInfo()
-	return resolveStamped(stamped, bi)
+	return resolveStamped(stamped, buildInfo)
 }
 
-// buildModeOf reads this binary's recorded settings. It is a separate read
-// from resolveVersion's because each names one fact; the cost is one
-// in-process parse at startup, and version output is not a hot path.
 func buildModeOf() string {
-	bi, _ := debug.ReadBuildInfo()
-	return buildMode(bi)
+	return buildMode(buildInfo)
 }
 
 // resolveStamped keeps an explicit -ldflags stamp untouched. A toolchain build
@@ -109,33 +140,103 @@ func resolveStamped(stamped string, bi *debug.BuildInfo) string {
 // toolchain recorded in it. A figure read beside the version is only
 // comparable when the mode that produced the binary travels with it: a
 // race-detector test binary and a plain release build differ in
-// optimization and instrumentation, yet carried the same version line.
-// The go command records -race and -cover only when they were passed, so
-// absent means plain. No build info at all (a fixture carrying none) names
-// nothing rather than guessing.
+// optimization and instrumentation, yet carried the same version line. The
+// go command records -race and -cover only when they were passed, so absent
+// means neither was used. The recorded -tags and CGO_ENABLED travel too:
+// `make bench` and a shipped build differ in them (bench pins CGO off;
+// TAGS=notoktop or an empty TAGS drops a driver or transcript reading), and
+// a mode that named only instrumentation read those builds alike as
+// "plain", so a figure from one passed for a figure from the other. The
+// recorded GOAMD64 or GOARM64 travels for the same reason: the shipped
+// level is v1 or v8.0, and a GOAMD64=v3 build beside it read alike as
+// "plain" while carrying different, wider instruction encodings, so a
+// figure timed on the v3 binary passed for a shipped-level figure. The
+// recorded GOOS and GOARCH travel the same way: a linux/arm64 figure beside
+// a darwin/amd64 one read alike as "plain" while timing a different
+// binary, so the platform is named whenever the toolchain recorded it. A
+// binary recorded at no level names none rather than guessing the host's.
+// No build info at all (a fixture carrying none) names nothing rather
+// than guessing. The recorded -gcflags travel too, as the value itself:
+// `-gcflags=all=-N` compiles unoptimized, so a figure from that binary
+// read alike as a plain shipped figure while times over (or under)
+// optimization it never ran. The recorded -asan and -msan travel as
+// `asan` and `msan` for the same reason: both instrument the code they
+// time the way -race does, and their absence is recorded only when the
+// flag went unpassed. -ldflags does not travel: the shipped build stamps
+// the version through it, so naming it would mark the release binary
+// itself as odd.
 func buildMode(bi *debug.BuildInfo) string {
 	if bi == nil {
 		return ""
 	}
-	var race, cover bool
+	var race, cover, asan, msan bool
+	var tags, cgo, level, gcflags, goos, goarch string
 	for _, s := range bi.Settings {
 		switch s.Key {
 		case "-race":
 			race = s.Value == "true"
 		case "-cover":
 			cover = s.Value == "true"
+		case "-asan":
+			asan = s.Value == "true"
+		case "-msan":
+			msan = s.Value == "true"
+		case "-gcflags":
+			gcflags = s.Value
+		case "-tags":
+			tags = s.Value
+		case "CGO_ENABLED":
+			cgo = s.Value
+		case "GOOS":
+			goos = s.Value
+		case "GOARCH":
+			goarch = s.Value
+		case "GOAMD64":
+			level = "amd64=" + s.Value
+		case "GOARM64":
+			level = "arm64=" + s.Value
 		}
 	}
+	platform := goos
+	if goos != "" && goarch != "" {
+		platform = goos + "/" + goarch
+	} else if goarch != "" {
+		platform = goarch
+	}
+	var parts []string
 	switch {
 	case race && cover:
-		return "race+cover"
+		parts = append(parts, "race+cover")
 	case race:
-		return "race"
+		parts = append(parts, "race")
 	case cover:
-		return "cover"
+		parts = append(parts, "cover")
 	default:
-		return "plain"
+		parts = append(parts, "plain")
 	}
+	if tags != "" {
+		parts = append(parts, "tags="+tags)
+	}
+	if platform != "" {
+		parts = append(parts, platform)
+	}
+	switch cgo {
+	case "0", "1":
+		parts = append(parts, "cgo="+cgo)
+	}
+	if level != "" {
+		parts = append(parts, level)
+	}
+	if gcflags != "" {
+		parts = append(parts, "gcflags="+gcflags)
+	}
+	if asan {
+		parts = append(parts, "asan")
+	}
+	if msan {
+		parts = append(parts, "msan")
+	}
+	return strings.Join(parts, "+")
 }
 
 // Exit codes, matching the Python original so scripts keep working.
@@ -220,7 +321,7 @@ func run(argv []string) (code int) {
 	if err != nil {
 		if hw, ok := errors.AsType[errHelpWrite](err); ok {
 			if jsonRequested(argv) {
-				exitState.json = true
+				setExitJSON()
 			}
 			return failExit("failed", hw.Error())
 		}
@@ -228,7 +329,7 @@ func run(argv []string) (code int) {
 			return exitOK
 		}
 		if jsonRequested(argv) {
-			exitState.json = true
+			setExitJSON()
 		}
 		if pe, ok := errors.AsType[parseError](err); ok {
 			kind := pe.kind
@@ -244,7 +345,7 @@ func run(argv []string) (code int) {
 	}
 	if opts.wantsJSON() {
 		opts.noColor = true
-		exitState.json = true
+		setExitJSON()
 	}
 
 	// A state tree from before the root moved to the XDG state directory is
@@ -352,7 +453,8 @@ func run(argv []string) (code int) {
 	if stagesInterrupts(opts.command) {
 		watchSignals(ctx, stop, runCtl, graceful)
 	} else {
-		// No reviews to finish: Ctrl-C or SIGTERM stops the command.
+		// No reviews run in this process (`pick` composes one and calls run
+		// again; `resume` re-execs into one): Ctrl-C or SIGTERM stops it.
 		var stopSignals context.CancelFunc
 		ctx, stopSignals = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stopSignals()
@@ -366,9 +468,9 @@ func run(argv []string) (code int) {
 	case "update":
 		return cmdUpdate(ctx, stdout, pal, opts)
 	case "runs":
-		return cmdRunsAt(stdout, pal, opts.runsLimit, opts.runsOffset, opts.fields, opts.restoreRun, opts.wantsJSON())
+		return cmdRuns(stdout, pal, opts.runsLimit, opts.runsOffset, opts.fields, opts.restoreRun, opts.wantsJSON())
 	case "show":
-		return cmdShowAt(stdout, opts.showRun, opts.wantsJSON())
+		return cmdShow(stdout, opts.showRun, opts.wantsJSON())
 	case "resume":
 		return cmdResumeAt(stdout, pal, opts.resumeRun, opts.wantsJSON())
 	case "schema":
@@ -377,7 +479,17 @@ func run(argv []string) (code int) {
 		if opts.wantsJSON() {
 			return writeVersionJSON(stdout)
 		}
-		if _, err := fmt.Fprintf(stdout, "gauntlet %s\n", version); err != nil {
+		// The mode rides beside the version in text too, not only in JSON:
+		// a figure copied from this line (a benchmark transcript, a
+		// `make smoke` log) otherwise reads alike for a plain release build
+		// and a race-detector build, which differ in instrumentation and
+		// in what a timing taken beside them means. No build info recorded
+		// means mode "" and the bare line, as writeVersionJSON's omitempty.
+		line := "gauntlet " + version
+		if mode := buildModeOf(); mode != "" {
+			line += " (" + mode + ")"
+		}
+		if _, err := fmt.Fprintf(stdout, "%s\n", line); err != nil {
 			return failExit("failed", fmt.Sprintf("cannot write the version: %v", err))
 		}
 		return exitOK
@@ -404,6 +516,12 @@ func run(argv []string) (code int) {
 	}
 	if prior.Dirs == nil {
 		prior.Dirs = map[string]dirHandoff{}
+	}
+	// A negative Reloads is not a count (LoadState reads unvalidated JSON):
+	// it would read as generation 0 in laneTag, colliding with a fresh run's
+	// branch names, and nextReloads would hand it back to the successor.
+	if prior.Reloads < 0 {
+		prior.Reloads = 0
 	}
 
 	// Agents: explicit list, or everything installed. --list and --show-prompt
@@ -829,7 +947,14 @@ func run(argv []string) (code int) {
 		carried := prior.Dir(d.dir)
 		maxLoops := opts.maxLoops
 		if maxLoops > 0 {
-			maxLoops -= carried.Loops
+			// Compare, do not subtract: carried.Loops is read back from a
+			// handoff file, so a corrupt MinInt would wrap the subtraction
+			// back positive and restart a directory that already finished.
+			if carried.Loops >= maxLoops {
+				maxLoops = 0
+			} else if carried.Loops > 0 {
+				maxLoops -= carried.Loops
+			}
 			if maxLoops <= 0 {
 				// This directory already ran its loops; keep its results for
 				// the summary and do not start it again.
@@ -889,7 +1014,7 @@ func run(argv []string) (code int) {
 				code = exitInterrupted
 			} else {
 				fmt.Fprintln(os.Stderr, err)
-				if exitState.kind == "" {
+				if exitKind() == "" {
 					noteExit("usage", err.Error(), "")
 				}
 			}
@@ -936,7 +1061,10 @@ func run(argv []string) (code int) {
 		}
 		workers.Go(func() {
 			d.r.Run(ctx)
-			d.loops = d.carriedLoops + d.r.Loops()
+			// Saturating, as buildHandoff's read of the same sum: carriedLoops
+			// comes from a handoff file, and a plain sum at MaxInt wraps
+			// negative into the journal's Loops count.
+			d.loops = addLoopsSaturating(d.carriedLoops, d.r.Loops())
 		})
 	}
 
@@ -1035,14 +1163,14 @@ func run(argv []string) (code int) {
 	if reloadFailed {
 		code = exitFail
 	}
-	if console.Err != nil && lastFailExit() == "" {
+	if err := console.firstErr(); err != nil && lastFailExit() == "" {
 		// The reporter and the summary above wrote unchecked, so this is
 		// the first signal that stdout died: name it once and fail on it
 		// rather than exiting on the reviews as though the report landed.
-		msg := fmt.Sprintf("cannot write the run report: %v", console.Err)
+		msg := fmt.Sprintf("cannot write the run report: %v", err)
 		fmt.Fprintln(os.Stderr, msg)
 		replaceExit("failed", msg, "")
-		exitState.lastWrite = msg
+		setLastFailExit(msg)
 		code = exitFail
 	}
 	writeSummary(jrnl, origin, runClock(), wall, dirs, agents, runs, code, opts.keepRuns)
@@ -1414,21 +1542,25 @@ func writeSummary(j *journal.Journal, start, end time.Time, elapsed time.Duratio
 			continue
 		}
 		c := d.stats.Counts()
-		s.Loops += d.loops
-		s.Reviews += c.Total()
-		s.OK += c.OK
-		s.Failed += c.Fail
-		s.Timeouts += c.Timeout
-		s.Skipped += c.Skipped
-		s.Conflicts += c.Conflict
-		s.Interrupted += c.Interrupted
-		s.Other += c.Other
+		// Saturating adds, as Counts.Add and Stats.Seed already hold: the
+		// per-directory tallies fold a handoff's seeded figures, so a plain
+		// sum across directories could wrap a saturated bucket negative in
+		// the persisted row and report fewer failures than either held.
+		addSummarySaturating(&s.Loops, d.loops)
+		addSummarySaturating(&s.Reviews, c.Total())
+		addSummarySaturating(&s.OK, c.OK)
+		addSummarySaturating(&s.Failed, c.Fail)
+		addSummarySaturating(&s.Timeouts, c.Timeout)
+		addSummarySaturating(&s.Skipped, c.Skipped)
+		addSummarySaturating(&s.Conflicts, c.Conflict)
+		addSummarySaturating(&s.Interrupted, c.Interrupted)
+		addSummarySaturating(&s.Other, c.Other)
 		ins, del, tokens, _, _, haveLines := d.stats.Totals()
-		s.Ins += ins
-		s.Del += del
+		addSummarySaturating(&s.Ins, ins)
+		addSummarySaturating(&s.Del, del)
 		s.LinesMeasured = s.LinesMeasured || haveLines
-		s.Tokens += tokens
-		s.Thinking += d.stats.Thinking()
+		addSummarySaturating(&s.Tokens, tokens)
+		addSummarySaturating(&s.Thinking, d.stats.Thinking())
 	}
 	if err := j.Close(s); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: run journal incomplete: %v\n", err)
@@ -1451,6 +1583,21 @@ func writeSummary(j *journal.Journal, start, end time.Time, elapsed time.Duratio
 		fmt.Fprintf(os.Stderr, "Warning: the --keep-runs %d bound unlinked %s from the quarantine, and nothing else holds them\n",
 			keepRuns, humanize.Plural(res.Evicted, "run", "runs"))
 	}
+}
+
+// addSummarySaturating folds add into *total, ignoring a negative add and
+// holding the sum at MaxInt rather than wrapping negative: writeSummary sums
+// tallies a handoff seeded, and a wrapped-negative bucket in the persisted
+// row would read as fewer failures than the run had.
+func addSummarySaturating(total *int, add int) {
+	if add <= 0 {
+		return
+	}
+	if *total > math.MaxInt-add {
+		*total = math.MaxInt
+		return
+	}
+	*total += add
 }
 
 // needPlanning returns the directories whose reviews still have to be chosen,

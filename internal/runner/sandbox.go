@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
@@ -21,6 +22,49 @@ import (
 )
 
 const sandboxExecArg = "--internal-sandbox-exec"
+
+// commonDirCache memoizes Repo.CommonDir per checkout directory:
+// sandboxRoots runs on every agent launch and otherwise forked
+// `git rev-parse --git-common-dir` for the same linked worktree on every
+// attempt. The common dir of a checkout does not move during a run.
+var commonDirCache = struct {
+	sync.Mutex
+	m map[string]string
+}{m: map[string]string{}}
+
+func commonDirFor(cwd string) (string, error) {
+	commonDirCache.Lock()
+	if v, ok := commonDirCache.m[cwd]; ok {
+		commonDirCache.Unlock()
+		return v, nil
+	}
+	commonDirCache.Unlock()
+	common, err := (&gitx.Repo{Dir: cwd}).CommonDir(context.Background())
+	if err != nil {
+		return "", err
+	}
+	commonDirCache.Lock()
+	commonDirCache.m[cwd] = common
+	commonDirCache.Unlock()
+	return common, nil
+}
+
+// sandboxStateDirs is each tool's writable state under HOME. Package state,
+// not a per-launch map literal: sandboxRoots runs on every agent launch.
+var sandboxStateDirs = map[string][]string{
+	"claude": {".claude"}, "codex": {".codex"}, "gemini": {".gemini"},
+	"qwen": {".qwen"}, "grok": {".grok"}, "agy": {".gemini/antigravity-cli"},
+	"cursor-agent": {".cursor"}, "kimi": {".kimi-code"},
+	"microagent": {".microagent"}, "dsh": {".dsh"},
+	"zcode":       {".zcode"},
+	"copilot":     {".copilot"},
+	"pi":          {".pi/agent"},
+	"prime-agent": {".prime/agent"},
+	"feynman":     {".feynman"},
+	"omp":         {".omp/agent"},
+	"opencode":    {".local/share/opencode", ".local/state/opencode", ".cache/opencode"},
+	"crush":       {".local/share/crush", ".local/state/crush", ".cache/crush"},
+}
 
 // Re-exec confines only the agent, never the scheduler. Lock the thread before
 // applying Landlock: its policy is per-thread and exec must inherit that thread.
@@ -111,7 +155,7 @@ func sandboxRoots(o procOpts) ([]string, error) {
 	// Only conventional .git metadata is granted automatically, never an
 	// arbitrary directory named by a repository-controlled gitdir file.
 	if _, err := os.Lstat(filepath.Join(cwd, ".git")); err == nil {
-		common, err := (&gitx.Repo{Dir: cwd}).CommonDir(context.Background())
+		common, err := commonDirFor(cwd)
 		if err != nil {
 			return nil, fmt.Errorf("sandbox git metadata: %w", err)
 		}
@@ -136,21 +180,7 @@ func sandboxRoots(o procOpts) ([]string, error) {
 	// agents and nonstandard state/cache locations use --sandbox-write.
 	home, _ := os.UserHomeDir()
 	if filepath.IsAbs(home) {
-		state := map[string][]string{
-			"claude": {".claude"}, "codex": {".codex"}, "gemini": {".gemini"},
-			"qwen": {".qwen"}, "grok": {".grok"}, "agy": {".gemini/antigravity-cli"},
-			"cursor-agent": {".cursor"}, "kimi": {".kimi-code"},
-			"microagent": {".microagent"}, "dsh": {".dsh"},
-			"zcode":       {".zcode"},
-			"copilot":     {".copilot"},
-			"pi":          {".pi/agent"},
-			"prime-agent": {".prime/agent"},
-			"feynman":     {".feynman"},
-			"omp":         {".omp/agent"},
-			"opencode":    {".local/share/opencode", ".local/state/opencode", ".cache/opencode"},
-			"crush":       {".local/share/crush", ".local/state/crush", ".cache/crush"},
-		}
-		for _, name := range state[o.Tool] {
+		for _, name := range sandboxStateDirs[o.Tool] {
 			root := filepath.Join(home, name)
 			if err := os.MkdirAll(root, 0700); err != nil {
 				return nil, fmt.Errorf("sandbox state directory: %w", err)
@@ -239,6 +269,12 @@ func sandboxRoots(o procOpts) ([]string, error) {
 	return slices.Compact(kept), nil
 }
 
+// sandboxEscaper escapes the two characters a Seatbelt quoted subpath cannot
+// carry raw. It is package state, not a per-call construction: seatbeltProfile
+// runs on every agent launch on darwin, and NewReplacer builds a trie it never
+// needs to rebuild.
+var sandboxEscaper = strings.NewReplacer("\\", "\\\\", "\"", "\\\"")
+
 func seatbeltProfile(roots []string) (string, error) {
 	var b strings.Builder
 	b.WriteString("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n  (literal \"/dev/null\")\n  (literal \"/dev/tty\")\n  (literal \"/dev/dtracehelper\")\n")
@@ -248,7 +284,7 @@ func seatbeltProfile(roots []string) (string, error) {
 				return "", fmt.Errorf("sandbox root %q contains a control character", root)
 			}
 		}
-		escaped := strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(root)
+		escaped := sandboxEscaper.Replace(root)
 		fmt.Fprintf(&b, "  (subpath \"%s\")\n", escaped)
 	}
 	b.WriteString(")\n")

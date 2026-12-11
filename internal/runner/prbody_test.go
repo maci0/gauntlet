@@ -417,7 +417,6 @@ func FuzzPRBodyRender(f *testing.F) {
 			t.Fatalf("body length %d runes exceeds cap %d", runes, prBodyMax+1)
 		}
 
-		// Untrusted helper invariants
 		txt := mdText(title, prBodyTitleMax)
 		if strings.ContainsAny(txt, "\r\n") {
 			t.Fatalf("mdText contains newlines: %q", txt)
@@ -440,7 +439,6 @@ func FuzzPRBodyRender(f *testing.F) {
 			t.Fatalf("mdCode contains newlines: %q", code)
 		}
 
-		// Changes section invariants
 		changes := b.changes()
 		fileLines := 0
 		for line := range strings.SplitSeq(changes, "\n") {
@@ -461,7 +459,6 @@ func FuzzPRBodyRender(f *testing.F) {
 			t.Fatalf("changes listed %d files, cap is %d", fileLines, prBodyFileMax)
 		}
 
-		// Stack note invariants
 		note := b.stackNote()
 		for line := range strings.SplitSeq(note, "\n") {
 			if strings.HasPrefix(line, "#") {

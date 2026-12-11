@@ -6,18 +6,37 @@ package runner
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
+// landlockABICache caches the kernel's Landlock ABI: it cannot change while
+// this process lives, and confinedCommand probes it before every agent
+// launch (the re-exec'd child probes again inside enforceSandbox). Only a
+// success is cached — a failure is retried, so a transient refusal is not
+// latched for the run's lifetime.
+var landlockABICache struct {
+	sync.Mutex
+	abi uintptr
+	ok  bool
+}
+
 func landlockABI() (uintptr, error) {
+	landlockABICache.Lock()
+	defer landlockABICache.Unlock()
+	if landlockABICache.ok {
+		return landlockABICache.abi, nil
+	}
 	abi, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
 	if errno != 0 {
 		return 0, fmt.Errorf("landlock unavailable: %w (use --no-sandbox only for trusted runs)", errno)
 	}
+	landlockABICache.abi, landlockABICache.ok = abi, true
 	return abi, nil
 }
 
@@ -50,6 +69,9 @@ func landlockAccess(abi uintptr) uint64 {
 	if abi >= 5 {
 		rights |= unix.LANDLOCK_ACCESS_FS_IOCTL_DEV
 	}
+	if abi >= 6 {
+		rights |= unix.LANDLOCK_ACCESS_FS_RESOLVE_UNIX
+	}
 	return rights
 }
 
@@ -76,6 +98,9 @@ func enforceSandbox(roots []string) error {
 			return fmt.Errorf("sandbox root %q: %w", path, err)
 		}
 		defer unix.Close(parent)
+		if parent < 0 || int64(parent) > int64(math.MaxInt32) {
+			return fmt.Errorf("sandbox root %q: fd %d out of range for Landlock", path, parent)
+		}
 		rule := unix.LandlockPathBeneathAttr{Allowed_access: access, Parent_fd: int32(parent)}
 		_, _, errno := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, fd, unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&rule)), 0, 0, 0)
 		if errno != 0 {

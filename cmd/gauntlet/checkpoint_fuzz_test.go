@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -174,7 +175,17 @@ func checkDecodedHandoff(t *testing.T, cp checkpoint) {
 	// recomputed from the decoded map.
 	want := 0
 	for _, d := range h.Dirs {
-		want += d.Loops
+		// Mirror Loops(): a negative count adds nothing, and the sum
+		// saturates at MaxInt. A plain sum wraps negative on a planted
+		// MaxInt-per-directory handoff and would fail a reader that
+		// saturates correctly.
+		if d.Loops > 0 {
+			if d.Loops > math.MaxInt-want {
+				want = math.MaxInt
+			} else {
+				want += d.Loops
+			}
+		}
 	}
 	if got := h.Loops(); got != want {
 		t.Fatalf("Loops() = %d over %d directories, want %d", got, len(h.Dirs), want)

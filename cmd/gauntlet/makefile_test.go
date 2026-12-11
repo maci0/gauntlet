@@ -9,24 +9,32 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/gitx"
 )
 
+var makefileTextOnce = sync.OnceValues(func() (string, error) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+})
+
 func makefileText(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	text, err := makefileTextOnce()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(b)
+	return text
 }
 
 // The Makefile is the build: a go command that can rewrite go.mod/go.sum
@@ -171,6 +179,12 @@ func TestGoVersionPinMatchesCI(t *testing.T) {
 	if steps == 0 {
 		t.Fatal("no workflow installs Go")
 	}
+	// .go-version is the same declaration for gimme/goenv switchers, and
+	// nothing else held it to the pin: bump GO_VERSION and every workflow
+	// follows while a local switcher keeps installing the old release.
+	if got := strings.TrimSpace(readRepoFile(t, filepath.Join(root, ".go-version"))); got != pin {
+		t.Errorf(".go-version is %q, Makefile GO_VERSION is %q; bump them together so local switchers install the pinned release", got, pin)
+	}
 }
 
 // goPinFromMakefile returns the Makefile's GO_VERSION, without the variable's
@@ -211,18 +225,18 @@ func TestMakefileExportsBuildEnvironment(t *testing.T) {
 	for _, env := range os.Environ() {
 		key, _, _ := strings.Cut(env, "=")
 		switch key {
-		case "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "GOFLAGS", "GOWORK", "GOAMD64", "GOARM64", "GOTOOLCHAIN", "GOEXPERIMENT", "GOFIPS140", "TMPDIR", "GOENV", "GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE":
+		case "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "GOFLAGS", "GOWORK", "GOAMD64", "GOARM64", "GOTOOLCHAIN", "GOOS", "GOARCH", "GOEXPERIMENT", "GOFIPS140", "TMPDIR", "GOENV", "GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE":
 			continue
 		}
 		cmd.Env = append(cmd.Env, env)
 	}
-	cmd.Env = append(cmd.Env, "GOWORK=/nonexistent/go.work", "GOFLAGS=-buildvcs=false", "GOAMD64=v3", "GOARM64=v9.0", "GOTOOLCHAIN=auto",
+	cmd.Env = append(cmd.Env, "GOWORK=/nonexistent/go.work", "GOFLAGS=-buildvcs=false", "GOAMD64=v3", "GOARM64=v9.0", "GOTOOLCHAIN=auto", "GOOS=darwin", "GOARCH=arm64",
 		"GOEXPERIMENT=loopvar", "GOFIPS140=inprocess", "TMPDIR="+t.TempDir(), "GOENV=/nonexistent/go/env", "GOPROXY=https://example.invalid", "GOSUMDB=off", "GOPRIVATE=*", "GONOPROXY=*", "GONOSUMDB=*", "GOINSECURE=*")
 	cmd.Stdin = strings.NewReader(strings.Join([]string{
 		"include Makefile",
 		"print-env:",
 		"\t@printf 'TMPDIR=%s\\n' \"$$TMPDIR\"",
-		"\t@printf 'GOFLAGS=%s\\nGOWORK=%s\\nGOAMD64=%s\\nGOARM64=%s\\nGOTOOLCHAIN=%s\\nGOEXPERIMENT=%s\\nGOFIPS140=%s\\nGOENV=%s\\nGOPROXY=%s\\nGOSUMDB=%s\\nGOPRIVATE=%s\\nGONOPROXY=%s\\nGONOSUMDB=%s\\nGOINSECURE=%s\\n' \"$$GOFLAGS\" \"$$GOWORK\" \"$$GOAMD64\" \"$$GOARM64\" \"$$GOTOOLCHAIN\" \"$$GOEXPERIMENT\" \"$$GOFIPS140\" \"$$GOENV\" \"$$GOPROXY\" \"$$GOSUMDB\" \"$$GOPRIVATE\" \"$$GONOPROXY\" \"$$GONOSUMDB\" \"$$GOINSECURE\"",
+		"\t@printf 'GOFLAGS=%s\\nGOWORK=%s\\nGOAMD64=%s\\nGOARM64=%s\\nGOTOOLCHAIN=%s\\nGOOS=%s\\nGOARCH=%s\\nGOEXPERIMENT=%s\\nGOFIPS140=%s\\nGOENV=%s\\nGOPROXY=%s\\nGOSUMDB=%s\\nGOPRIVATE=%s\\nGONOPROXY=%s\\nGONOSUMDB=%s\\nGOINSECURE=%s\\n' \"$$GOFLAGS\" \"$$GOWORK\" \"$$GOAMD64\" \"$$GOARM64\" \"$$GOTOOLCHAIN\" \"$$GOOS\" \"$$GOARCH\" \"$$GOEXPERIMENT\" \"$$GOFIPS140\" \"$$GOENV\" \"$$GOPROXY\" \"$$GOSUMDB\" \"$$GOPRIVATE\" \"$$GONOPROXY\" \"$$GONOSUMDB\" \"$$GOINSECURE\"",
 		"",
 	}, "\n"))
 	out, err := cmd.CombinedOutput()
@@ -245,7 +259,7 @@ func TestMakefileExportsBuildEnvironment(t *testing.T) {
 	if env := got["GOTOOLCHAIN"]; env != "local" {
 		t.Fatalf("GOTOOLCHAIN in a recipe environment: %q, want \"local\"", env)
 	}
-	for key, want := range map[string]string{"GOAMD64": "v1", "GOARM64": "v8.0", "GOEXPERIMENT": "", "GOFIPS140": "off", "TMPDIR": "", "GOENV": "off", "GOPROXY": "https://proxy.golang.org,direct", "GOSUMDB": "sum.golang.org", "GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": "", "GOINSECURE": ""} {
+	for key, want := range map[string]string{"GOAMD64": "v1", "GOARM64": "v8.0", "GOOS": "", "GOARCH": "", "GOEXPERIMENT": "", "GOFIPS140": "off", "TMPDIR": "", "GOENV": "off", "GOPROXY": "https://proxy.golang.org,direct", "GOSUMDB": "sum.golang.org", "GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": "", "GOINSECURE": ""} {
 		if env := got[key]; env != want {
 			t.Errorf("%s in a recipe environment: %q, want %q", key, env, want)
 		}
@@ -255,6 +269,61 @@ func TestMakefileExportsBuildEnvironment(t *testing.T) {
 // AGENTS.md is loaded into every agent session. The three shipped tag
 // sets must be named the way make and CI invoke them: a wrong command
 // here is re-run by something that trusts it.
+// TestMakefileLevelPinsBeatCommandLine pins the shipped instruction-set
+// level against the command line itself. GOFLAGS carries override, so a
+// command-line GOFLAGS cannot replace it; the level exports above carry
+// none, and a command-line assignment outranks an ordinary := in make, so
+// `make GOAMD64=v3` (or a sub-make spelling it beside a target, which
+// MAKEOVERRIDES forwards) builds and tests at v3 while every recipe-env
+// check still reads the pin. dist would then verify against the moved
+// level rather than refuse it, and a local build could fault on a CPU the
+// shipped v1 binary runs on. Each pin needs its own override and export,
+// the way GOFLAGS has both.
+func TestMakefileLevelPinsBeatCommandLine(t *testing.T) {
+	text := makefileText(t)
+	for _, pin := range []string{"GOAMD64", "GOARM64"} {
+		line := ""
+		for l := range strings.SplitSeq(text, "\n") {
+			trimmed := strings.TrimSpace(l)
+			if strings.HasPrefix(trimmed, "export "+pin+" :=") || strings.HasPrefix(trimmed, "override "+pin+" :=") ||
+				strings.HasPrefix(trimmed, "override export "+pin+" :=") {
+				line = trimmed
+				break
+			}
+		}
+		if line == "" {
+			t.Fatalf("Makefile assigns no %s pin", pin)
+		}
+		if !strings.HasPrefix(line, "override ") {
+			t.Errorf("the %s assignment %q must carry override beside export: a command-line %s outranks the pin and moves the shipped ISA", pin, line, pin)
+		}
+	}
+	const (
+		stub    = "include Makefile\nprint-level:\n\t@printf 'GOAMD64=%s GOARM64=%s\\n' \"$$GOAMD64\" \"$$GOARM64\"\n"
+		wantAll = "GOAMD64=v1 GOARM64=v8.0"
+	)
+	for _, args := range [][]string{
+		{"GOAMD64=v3"},
+		{"GOARM64=v9.0"},
+		{"GOAMD64=v3", "GOARM64=v9.0"},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "-f", "-", "print-level")
+		cmd.Args = append(cmd.Args, args...)
+		cmd.Dir = moduleRoot(t)
+		cmd.Env = os.Environ()
+		cmd.Stdin = strings.NewReader(stub)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Fatalf("make %v print-level: %v\n%s", args, err, out)
+		}
+		if got := strings.TrimSpace(string(out)); got != wantAll {
+			t.Errorf("make %v print-level = %q, want the pins %q: the command line moved the shipped ISA level", args, got, wantAll)
+		}
+	}
+}
+
 func TestAgentsMdDocumentsTheThreeTagSets(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "..", "AGENTS.md"))
 	if err != nil {
@@ -736,7 +805,27 @@ func TestMakefileTestFastDropsOnlyTheRaceDetector(t *testing.T) {
 		return string(out)
 	}
 
-	fast := flags("test-fast")
+	// Only the expanded `go test` line counts: the shared recipe now
+	// carries a guard whose echo text names -race, and a dry run prints
+	// that text whether or not the flag reaches the compiler.
+	goTestLine := func(dry string) string {
+		t.Helper()
+		// The recipe is one physical line holding both the guard and the
+		// invocation; the `{ TMPDIR=... go test ...;` segment is the part
+		// that reaches the compiler.
+		start := strings.Index(dry, "{ TMPDIR=")
+		if start < 0 {
+			t.Fatalf("dry run carries no go test invocation:\n%s", dry)
+		}
+		rest := dry[start:]
+		before, _, ok := strings.Cut(rest, "; echo")
+		if !ok {
+			t.Fatalf("dry run carries no go test invocation:\n%s", dry)
+		}
+		return before
+	}
+
+	fast := goTestLine(flags("test-fast"))
 	if strings.Contains(fast, "-race") {
 		t.Fatalf("make test-fast still passes -race, so it is the slow loop under a new name:\n%s", fast)
 	}
@@ -746,7 +835,7 @@ func TestMakefileTestFastDropsOnlyTheRaceDetector(t *testing.T) {
 	if !strings.Contains(fast, "-shuffle=on") {
 		t.Fatalf("make test-fast dropped -shuffle=on, so it is not the run test-pkg does:\n%s", fast)
 	}
-	if !strings.Contains(flags("test-pkg"), "-race") {
+	if !strings.Contains(goTestLine(flags("test-pkg")), "-race") {
 		t.Fatal("make test-pkg no longer passes -race, so the gate a contributor runs before pushing stopped checking for races")
 	}
 }
@@ -924,7 +1013,7 @@ func TestSmokeTargetRunsTheHostArtifact(t *testing.T) {
 	for _, want := range []string{
 		"host-artifact VERSION=$(VERSION)",
 		`"$$binary" version`,
-		`[ "$$got" = "$(BINARY) $(VERSION)" ]`,
+		`[ "$$got" = "$(BINARY) $(VERSION) (plain)" ]`,
 	} {
 		if !strings.Contains(recipe, want) {
 			t.Errorf("make smoke missing %q", want)
@@ -943,8 +1032,13 @@ func TestSmokePassesAndFailsOnWhatTheBinaryReports(t *testing.T) {
 		reports string
 		wantErr bool
 	}{
-		{name: "stamped", reports: "gauntlet " + version},
-		{name: "wrong version", reports: "gauntlet 0.0.1", wantErr: true},
+		{name: "stamped plain", reports: "gauntlet " + version + " (plain)"},
+		// A release asset reporting an instrumented mode is not the plain
+		// build its name claims, even at the right version: smoke refuses
+		// it so a race/cover binary never stands in for a shipped figure.
+		{name: "stamped but race", reports: "gauntlet " + version + " (race)", wantErr: true},
+		{name: "stamped with no mode", reports: "gauntlet " + version, wantErr: true},
+		{name: "wrong version", reports: "gauntlet 0.0.1 (plain)", wantErr: true},
 		{name: "not the binary", reports: "segfault", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1304,13 +1398,26 @@ func TestDistVerifiesTheBuildSettingsInEveryAsset(t *testing.T) {
 	}
 	for _, want := range []string{
 		"$(GO) version -m",
-		`kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode"`,
+		`kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode CGO_ENABLED=0 -trimpath=true"`,
 		"GOAMD64=$(GOAMD64)",
 		"GOARM64=$(GOARM64)",
 		`[ "$$got" = "$$want" ]`,
 	} {
 		if !strings.Contains(recipe, want) {
 			t.Errorf("make dist missing %q: the built settings are read out of the binary, not trusted from the asset name", want)
+		}
+	}
+	// CGO_ENABLED and -trimpath are recorded per asset too: a cgo build
+	// (dynamic link, cgo net resolver) or an untrimmed build (absolute build
+	// paths embedded, not reproducible from another directory) must not ship
+	// under the release name. The tag set is compared separately because an
+	// empty TAGS= records no -tags line at all.
+	for _, want := range []string{
+		"CGO_ENABLED=0 -trimpath=true",
+		`[ "$$gottags" = "$(TAGS)" ]`,
+	} {
+		if !strings.Contains(recipe, want) {
+			t.Errorf("make dist missing %q: the recorded CGO_ENABLED, -trimpath, and tag set are part of what the asset name claims", want)
 		}
 	}
 	for _, want := range []string{"export GOAMD64 := v1", "export GOARM64 := v8.0"} {
@@ -1348,7 +1455,7 @@ func TestDistBuildsPieAndVerifiesIt(t *testing.T) {
 		t.Fatal("Makefile must define BUILD_MODE, so the host link mode cannot drift from the per-GOOS rule dist applies")
 	}
 	recipe := makefileRecipe(text, "dist")
-	if !strings.Contains(recipe, `kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode"`) {
+	if !strings.Contains(recipe, `kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode CGO_ENABLED=0 -trimpath=true"`) {
 		t.Fatal("make dist must verify the recorded build mode of every asset, not only its platform")
 	}
 	if !strings.Contains(text, "SOURCE_DATE_EPOCH ?= 0") {
@@ -1358,8 +1465,8 @@ func TestDistBuildsPieAndVerifiesIt(t *testing.T) {
 
 func TestMakefileCleanRemovesScratchAndBinaries(t *testing.T) {
 	text := makefileText(t)
-	if !strings.Contains(text, `rm -rf "$(DIST)" "$(BINARY)" "$(BINARY)"_* .scratch`) {
-		t.Fatal("make clean must remove dist, binaries, and scratch files")
+	if !strings.Contains(text, `rm -rf "$(DIST)" "$(BINARY)" "$(BINARY)"_* *.test .scratch`) {
+		t.Fatal("make clean must remove dist, binaries, test binaries, and scratch files")
 	}
 }
 
@@ -1548,7 +1655,7 @@ func TestMakefileReproComparesTheWholeAssetSet(t *testing.T) {
 	recipe := reproRecipe(t, "repro")
 	for _, want := range []string{
 		`asset="$(BINARY)_$(VERSION)_$$goos_$$goarch"`,
-		`sha256sum $(BINARY)_* > checksums.txt`,
+		`LC_ALL=C sha256sum $(BINARY)_* > checksums.txt`,
 		`$(GO) run ./cmd/sbom -o dist/sbom.json -version $(VERSION) dist/$(BINARY)_$(VERSION)_*`,
 		`for f in checksums.txt sbom.json; do`,
 	} {
@@ -1580,7 +1687,7 @@ func TestToolchainPreflightsDoNotRequireTheTestScratchDirectory(t *testing.T) {
 			t.Errorf("make %s must not depend on test-tmpdir (%s): it runs no test and needs no scratch directory", target, line)
 		}
 	}
-	for _, target := range []string{"test", "test-pkg", "cover", "tidy", "vet"} {
+	for _, target := range []string{"test", "test-pkg", "bench", "cover", "tidy", "vet"} {
 		if line := dependencies(target); !strings.Contains(line, "test-tmpdir") {
 			t.Errorf("make %s must create the test scratch directory it hands to go (%s)", target, line)
 		}
@@ -1598,6 +1705,25 @@ func TestMakefileReproPreflight(t *testing.T) {
 // An exported TMPDIR points at the tmpfs the test rules exist to avoid, and
 // `?=` would keep it: make treats an environment variable as already defined.
 // The assignments must be `:=`, which a command-line override still beats.
+// Side b is the hostile copy: ambient locale and zone, an unset
+// SOURCE_DATE_EPOCH (the Makefile exports a default of 0, so inheriting it
+// would pin both sides to one stamp), and every file's mtime reset, since
+// tar preserves mtimes and identical stamps on both sides would let a build
+// that embedded file times compare equal to itself. checksums.txt is
+// written under LC_ALL=C on both sides so glob order cannot differ.
+func TestMakefileReproVariesEpochAndMtimesOnTheHostileSide(t *testing.T) {
+	recipe := reproRecipe(t, "repro")
+	for _, want := range []string{
+		"env -u LC_ALL -u TZ -u SOURCE_DATE_EPOCH",
+		`find "$(REPRO_DIR)/b" -exec touch -t 200102030405.06 {} +`,
+		"LC_ALL=C sha256sum $(BINARY)_* > checksums.txt",
+	} {
+		if !strings.Contains(recipe, want) {
+			t.Errorf("make repro missing %q: the hostile copy must differ in locale, zone, epoch, and file mtimes, or the comparison cannot see those leaks", want)
+		}
+	}
+}
+
 func TestAmbientTMPDIRDoesNotReachARecipe(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -1775,15 +1901,21 @@ func TestMaintainerScriptsBuildThroughTheMakefile(t *testing.T) {
 	}
 
 	// shots.sh cannot call `make build`: it needs `go test` to write the
-	// frames, not a linked binary. It does have to name the same tag set the
-	// Makefile's default does, or a picture is drawn from a build flavor no
-	// release ships and nothing downstream notices.
+	// frames, not a linked binary. It renders through `make test-pkg`
+	// (pinned by TestShotsPreflightTheFontsItNames), which inherits the
+	// Makefile's default TAGS, or a picture is drawn from a build flavor no
+	// release ships and nothing downstream notices. An ambient TAGS in the
+	// environment would override that default on the command line, so the
+	// script must not carry one and the delegation must stay tag-free.
 	tags := makefileDefault(makefileText(t), "TAGS")
 	if tags == "" {
 		t.Fatal("Makefile does not give TAGS a default")
 	}
-	if want := "-tags " + tags; !strings.Contains(shots, want) {
-		t.Errorf("scripts/shots.sh must build the frames with %q, the Makefile's default tag set", want)
+	if strings.Contains(shots, "-tags "+tags) {
+		t.Error("scripts/shots.sh must not spell -tags itself: make test-pkg owns the tag set, and a second spelling drifts from the Makefile default")
+	}
+	if strings.Contains(shots, "TAGS=") {
+		t.Error("scripts/shots.sh must not set TAGS: make test-pkg inherits the Makefile default, and an ambient assignment would move the shipped tag set")
 	}
 
 	// The build environment is the other half of that. shots.sh compiles the
@@ -1797,7 +1929,7 @@ func TestMaintainerScriptsBuildThroughTheMakefile(t *testing.T) {
 	// checking it. The values are read from the Makefile, so a pin moved
 	// there is held to the script as well.
 	makefile := makefileText(t)
-	for _, name := range []string{"GOENV", "GOEXPERIMENT", "GOFIPS140", "GOAMD64", "GOARM64"} {
+	for _, name := range []string{"GOENV", "GOEXPERIMENT", "GOFIPS140", "GOAMD64", "GOARM64", "GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE"} {
 		pin, ok := makefileExportedPin(makefile, name)
 		if !ok {
 			t.Errorf("Makefile does not export %s with := , so there is no pin to hold shots.sh to", name)
@@ -1806,6 +1938,28 @@ func TestMaintainerScriptsBuildThroughTheMakefile(t *testing.T) {
 		if want := "export " + name + "=" + pin; !strings.Contains(shots, want) {
 			t.Errorf("scripts/shots.sh must set %q, the pin the Makefile closes the ambient `go env` file with", want)
 		}
+	}
+	// The sbom inventory test's nested build is a second copy of the same
+	// recipe: it inherits the test binary's environment, which carries none
+	// of the Makefile's exports when the test is run outside `make test`, so
+	// an ambient `go env` file or `GOPRIVATE=*` there compiles a program no
+	// release contains and the component set it proves is the wrong set.
+	sbomTest := readRepoFile(t, filepath.Join(root, "cmd", "sbom", "main_test.go"))
+	for _, name := range []string{"GOENV", "GOEXPERIMENT", "GOFIPS140", "GOAMD64", "GOARM64", "GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE"} {
+		pin, ok := makefileExportedPin(makefile, name)
+		if !ok {
+			continue
+		}
+		if want := `"` + name + "=" + pin + `"`; !strings.Contains(sbomTest, want) {
+			t.Errorf("cmd/sbom/main_test.go must set %q in its nested build, the pin the Makefile closes the ambient `go env` file with", want)
+		}
+	}
+	// The zcode launcher execs the bundled CLI: a failed `cd` computing HERE
+	// left it empty, and without `set -eu` the exec ran with a wrong preload
+	// path rather than stopping.
+	zcode := readRepoFile(t, filepath.Join(root, "examples", "zcode", "macos", "zcode"))
+	if !strings.Contains(zcode, "set -eu") {
+		t.Error("examples/zcode/macos/zcode must run under `set -eu`, so a failed path computation stops it instead of exec'ing with a wrong preload")
 	}
 }
 
@@ -1831,14 +1985,23 @@ func TestSuggestCalibratorRefusesAFailedRun(t *testing.T) {
 
 // makefileDefault reads the default value of a Makefile variable, so a
 // reference to it names the tree's setting rather than a value typed again
-// where it is checked.
+// where it is checked. Line scan, not a compiled pattern: the pattern's only
+// variable part was `name`, so each call paid a regexp compile to match one
+// of a handful of lines in a file the suite reads whole anyway.
 func makefileDefault(makefile, name string) string {
-	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + `\s+\?=\s*(\S+)$`)
-	m := re.FindStringSubmatch(makefile)
-	if m == nil {
-		return ""
+	for line := range strings.SplitSeq(makefile, "\n") {
+		rest, ok := strings.CutPrefix(line, name)
+		if !ok {
+			continue
+		}
+		rest = strings.TrimLeft(rest, " \t")
+		if v, ok := strings.CutPrefix(rest, "?="); ok {
+			if v = strings.TrimLeft(v, " \t"); v != "" && !strings.ContainsAny(v, " \t\r") {
+				return v
+			}
+		}
 	}
-	return m[1]
+	return ""
 }
 
 // makefileExportedPin reads one `export NAME := value` line, which is how the
@@ -1847,14 +2010,40 @@ func makefileDefault(makefile, name string) string {
 // these are build inputs rather than defaults, and the reason GOEXPERIMENT is
 // empty is that an empty value means the toolchain's own default set rather
 // than no experiments, so the empty string is a value to hold something to and
-// not a missing assignment.
+// not a missing assignment. Same line scan as makefileDefault, for the same
+// reason: compiling a pattern per exported pin (five per run of the shots
+// test) bought nothing the lines do not say.
+//
+// The level pins carry `override` as well (`override export GOAMD64 := v1`),
+// so a command-line assignment cannot move the shipped ISA beside the pin;
+// the reader accepts that prefix or none, and either must still end in an
+// export so the pin reaches recipes. Reading only the plain spelling left
+// GOAMD64 and GOARM64 unread, so shots.sh and the sbom nested build were
+// held to no level at all.
 func makefileExportedPin(makefile, name string) (string, bool) {
-	re := regexp.MustCompile(`(?m)^export\s+` + regexp.QuoteMeta(name) + `\s*:=\s*(\S*)$`)
-	m := re.FindStringSubmatch(makefile)
-	if m == nil {
-		return "", false
+	for line := range strings.SplitSeq(makefile, "\n") {
+		rest := strings.TrimLeft(line, " \t")
+		rest = strings.TrimPrefix(rest, "override ")
+		rest = strings.TrimLeft(rest, " \t")
+		var ok bool
+		rest, ok = strings.CutPrefix(rest, "export ")
+		if !ok {
+			continue
+		}
+		rest = strings.TrimLeft(rest, " \t")
+		rest, ok = strings.CutPrefix(rest, name)
+		if !ok {
+			continue
+		}
+		rest = strings.TrimLeft(rest, " \t")
+		if v, ok := strings.CutPrefix(rest, ":="); ok {
+			v = strings.TrimLeft(v, " \t")
+			if !strings.ContainsAny(v, " \t\r") {
+				return v, true
+			}
+		}
 	}
-	return m[1], true
+	return "", false
 }
 
 // A new machine finds out what it is missing one target at a time otherwise:
@@ -1881,6 +2070,7 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 		"command -v git",        //
 		`gitwant="2.24"`,        // the floor gauntlet doctor enforces (gitx.MinVersion)
 		"command -v uvx",        // as check-scripts reads it
+		"uv python find",        // the .python-version interpreter uv resolves for check-scripts
 		"command -v shellcheck", // as check-scripts reads it
 		"command -v node",       // as check-scripts reads it
 		"command -v npx",        // as site-check and site-deploy read it
@@ -1888,6 +2078,7 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 		"command -v bash",       // as scripts/shots.sh's shebang names it
 		"command -v magick",     // as scripts/shots.sh reads it
 		"command -v convert",    // as scripts/shots.sh reads it
+		"command -v ffmpeg",     // as scripts/shots.sh reads it for the WebP twins
 		"google-chrome-stable",  // as scripts/shots.sh reads it
 		`mkdir -p "$(TMPDIR)"`,  // the test scratch directory test-tmpdir creates
 		"command -v tar",        // the archive repro cuts twice
@@ -2061,6 +2252,106 @@ func TestWritableTestScratchDirectoryStillPasses(t *testing.T) {
 	}
 }
 
+// The module cache is where the first tidy or build downloads, and it is the
+// one writable directory the doctor and tidy preflights did not probe: a
+// read-only home or a stale root-owned cache made `make check` fail in tidy
+// with a wall of permission errors while `make doctor` reported every
+// prerequisite present. Both must name the cache and the GOMODCACHE override.
+//
+// GOPATH is the same gap one level up: `go run` fetches the pinned
+// staticcheck and govulncheck under GOPATH, not under GOMODCACHE, so an
+// unwritable GOPATH passed the cache probe and failed mid-fetch with a
+// sumdb permission error. doctor, staticcheck, and vuln must probe it and
+// name the GOPATH override.
+
+// GOCACHE is the same gap one level further: every build and test compiles
+// there, so an unwritable build cache passed doctor and failed the first
+// `make build` with 'failed to initialize build cache' and no fix named.
+// doctor must probe it, and toolchain-min (the gate build, tidy, check,
+// test, and ci all run first) must refuse before any compile starts.
+func TestMakefileDoctorAndTidyProbeTheModuleCache(t *testing.T) {
+	text := makefileText(t)
+	for _, want := range []string{
+		"$(GO) env GOMODCACHE",
+		"a writable Go module cache",
+		"GOMODCACHE=/path/to/modcache",
+		"tidy: the Go module cache",
+		"$(GO) env GOPATH",
+		"a writable Go path",
+		"GOPATH=/path/to/gopath",
+		"staticcheck: GOPATH",
+		"vuln: GOPATH",
+		"$(GO) env GOCACHE",
+		"a writable Go build cache",
+		"GOCACHE=/path/to/gocache",
+		"toolchain-min: the Go build cache",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("Makefile must probe the module cache and name the override (%q)", want)
+		}
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root writes into a directory with mode 555")
+	}
+	modcache := filepath.Join(t.TempDir(), "modcache")
+	if err := os.MkdirAll(modcache, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(modcache, 0o755) })
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	for _, tc := range []struct {
+		target string
+		want   string
+	}{
+		{target: "doctor", want: "MISSING a writable Go module cache (" + modcache + ")"},
+		{target: "tidy", want: "tidy: the Go module cache " + modcache + " is not writable"},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			cmd := exec.CommandContext(ctx, "make", "--no-print-directory", tc.target)
+			cmd.Dir = moduleRoot(t)
+			env := without(cleanMakeEnv(), "GOMODCACHE=")
+			cmd.Env = append(env, "GOMODCACHE="+modcache)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("make %s with an unwritable GOMODCACHE reported success:\n%s", tc.target, out)
+			}
+			if !strings.Contains(string(out), tc.want) {
+				t.Errorf("make %s must name the unwritable module cache:\n%s", tc.target, out)
+			}
+			if !strings.Contains(string(out), "GOMODCACHE") {
+				t.Errorf("make %s must name the GOMODCACHE override:\n%s", tc.target, out)
+			}
+		})
+	}
+	gocache := filepath.Join(t.TempDir(), "gocache")
+	if err := os.MkdirAll(gocache, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(gocache, 0o755) })
+	for _, tc := range []struct{ target, want string }{
+		{target: "doctor", want: "MISSING a writable Go build cache (" + gocache + ")"},
+		{target: "toolchain-min", want: "toolchain-min: the Go build cache " + gocache + " is not writable"},
+	} {
+		t.Run(tc.target+"_gocache", func(t *testing.T) {
+			cmd := exec.CommandContext(ctx, "make", "--no-print-directory", tc.target)
+			cmd.Dir = moduleRoot(t)
+			env := without(cleanMakeEnv(), "GOCACHE=")
+			cmd.Env = append(env, "GOCACHE="+gocache)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("make %s with an unwritable GOCACHE reported success:\n%s", tc.target, out)
+			}
+			if !strings.Contains(string(out), tc.want) {
+				t.Errorf("make %s must name the unwritable build cache:\n%s", tc.target, out)
+			}
+			if !strings.Contains(string(out), "GOCACHE") {
+				t.Errorf("make %s must name the GOCACHE override:\n%s", tc.target, out)
+			}
+		})
+	}
+}
+
 // The help listing is the only index of the targets a contributor runs, and
 // its column was 14 wide: check-workflow-shell, the longest documented name,
 // overran it and ate the gap before its description, so the one target a
@@ -2184,6 +2475,19 @@ func TestShotsPreflightTheFontsItNames(t *testing.T) {
 	if guard < 0 || pipefail < 0 || guard > pipefail {
 		t.Error("scripts/shots.sh must check BASH_VERSION before set -o pipefail, the first bashism a POSIX sh rejects")
 	}
+	// The frame render goes through make test-pkg, whose RUN_TESTS refuses
+	// a run that selected nothing: a bare `go test -run` exits 0 over a
+	// renamed or constrained-away TestWriteShots and the script then
+	// rasterizes frames an earlier run left behind.
+	renderLine := ""
+	for line := range strings.SplitSeq(shots, "\n") {
+		if strings.Contains(line, "TestWriteShots") && !strings.HasPrefix(strings.TrimSpace(line), "#") {
+			renderLine = line
+		}
+	}
+	if !strings.Contains(renderLine, "test-pkg PKG=./internal/ui RUN=TestWriteShots") {
+		t.Errorf("scripts/shots.sh must render through make test-pkg (PKG=./internal/ui RUN=TestWriteShots); a bare go test passes over a test it never ran, got: %q", renderLine)
+	}
 }
 
 // go test's own 10m default is shorter than internal/runner takes under
@@ -2202,6 +2506,15 @@ func TestShotsPreflightTheFontsItNames(t *testing.T) {
 // is the one test that provably skips under every gate invocation. The
 // dry-run assertions pin cover's forced -v without paying for a second full
 // suite: cover's tally is the same awk the recipe here exercises.
+//
+// `go test` also exits 0 when a -run pattern selects nothing, or when a
+// package's tests all leave the build under the tags in use. RUN_TESTS
+// refuses both shapes; cover runs its own copy of the recipe rather than
+// RUN_TESTS, so it carries the same refusal, and a PKG= names its
+// whole-tree refusal the way it does for `test`. A full cover suite to
+// prove the refusal from the log would pay the gate it guards, so the
+// refusal is pinned on the recipe text and on the PKG= refusal, which
+// does run.
 func TestMakefileTestReportsSkippedTests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
@@ -2238,6 +2551,197 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 		}
 		if !strings.Contains(string(dout), "[[:space:]]*--- SKIP:") {
 			t.Errorf("make %v skip tally does not match any subtest indent:\n%s", target, dout)
+		}
+		// The kept exits stamp elapsed and start onto the log before
+		// deciding, and remove only the status file; a log deleted on the
+		// failing exit is the record the gate most needs gone.
+		if !strings.Contains(string(dout), "elapsed ${elapsed}s started ${started}") {
+			t.Errorf("make %v does not stamp elapsed/start onto its kept log:\n%s", target, dout)
+		}
+		if !strings.Contains(string(dout), `kept per-package times in $log (elapsed ${elapsed}s)" >&2; rm -f "$log.status"; exit "$rc"`) {
+			t.Errorf("make %v deletes its kept log on a failing exit instead of naming it:\n%s", target, dout)
+		}
+	}
+	coverDry := exec.CommandContext(ctx, "make", "--no-print-directory", "--dry-run", "cover")
+	coverDry.Dir = moduleRoot(t)
+	coverDry.Env = cleanMakeEnv()
+	cout, cerr := coverDry.CombinedOutput()
+	if cerr != nil {
+		t.Fatalf("make --dry-run cover: %v\n%s", cerr, cout)
+	}
+	if !strings.Contains(string(cout), "cover: a package selected no tests") || !strings.Contains(string(cout), "no tests to run|no test files") {
+		t.Errorf("make cover passes over an empty package in silence, where `go test` exits 0 on a pattern that selects nothing:\n%s", cout)
+	}
+	if !strings.Contains(string(cout), "NEEDS_NO_PKG") && !strings.Contains(string(cout), "make test-pkg") {
+		t.Errorf("make cover drops a PKG= in silence instead of naming the whole-tree refusal test names:\n%s", cout)
+	}
+	if !strings.Contains(string(cout), "cover: kept per-package times") || !strings.Contains(string(cout), "coverage.log") {
+		t.Errorf("make cover discards its per-package times, so a slow package has no kept record to read:\n%s", cout)
+	}
+	// Every exit that kept the log names it; the only `rm -f` of the log
+	// itself is the unwritable-scratch refusal, whose log records a run that
+	// never happened. A dry run cannot tell those exits apart, so the
+	// kept exits are pinned by their own lines instead: each must remove
+	// only the status file.
+	for _, kept := range []string{
+		`kept per-package times in $log (elapsed ${elapsed}s)" >&2; rm -f "$log.status"; exit "$rc"`,
+		`kept per-package times in $log (elapsed ${elapsed}s)" >&2; rm -f "$log.status"; exit 1`,
+	} {
+		if !strings.Contains(string(cout), kept) {
+			t.Errorf("make cover discards its kept log on a failing exit; missing %q:\n%s", kept, cout)
+		}
+	}
+	if !strings.Contains(string(cout), "elapsed ${elapsed}s started ${started}") {
+		t.Errorf("make cover stamps no elapsed time and start onto its kept log, so its times cannot be compared across runs:\n%s", cout)
+	}
+	pkgCmd := exec.CommandContext(ctx, "make", "--no-print-directory", "cover", "PKG=./internal/prompt")
+	pkgCmd.Dir = moduleRoot(t)
+	pkgCmd.Env = cleanMakeEnv()
+	pout, perr := pkgCmd.CombinedOutput()
+	if perr == nil {
+		t.Fatalf("make cover PKG=./internal/prompt succeeded, so the dropped package passed over nothing:\n%s", pout)
+	}
+	if !strings.Contains(string(pout), "cover runs the whole tree and takes no PKG") {
+		t.Errorf("make cover PKG= must refuse rather than ignore the package:\n%s", pout)
+	}
+}
+
+// The bench line carries no flags that change which work is timed
+// or how it is measured. A `-fuzz`, `-benchtime`, profile or trace
+// flag turns the figure into a different workload than the shipped
+// mode the target promises; a pattern selecting nothing is already
+// refused by the target's own no-benchmark check (see
+// TestMakefileSpeedFiguresRunInShippedMode in speedmode_test.go).
+// Instrumentation (-race, -cover/-coverprofile) and compiler flags
+// (-gcflags, which can switch optimization off) likewise time a
+// different build than ships, so a bench command carrying any of
+// them, in any spelling go test accepts, must fail here rather
+// than pass as the shipped-mode figure.
+//
+// The scan reads logical lines and tokenizes flags the way
+// speedmode_test.go does, not physical lines by substring: a
+// continued recipe puts the flag that matters on the next line, a
+// `-test.bench` spelling carries no "-bench" substring at all, and
+// a bare `go test` names the same command without $(GO). Each of
+// those spellings read clean under the old substring scan while
+// timing instrumented or uncalibrated work as a shipped figure.
+// The Makefile's own refusal echoes name the flags it refuses on
+// the same logical line as a `go test` mention (see the echoed
+// bench help case in speedmode_test.go) and are not timed
+// commands, so they are skipped by that marker.
+//
+// Bool flags are judged enabled, as speedmode_test.go judges them:
+// `-race=false` beside `-bench=.` times the shipped build (the
+// "race explicitly off" case there), so the name-only scan here
+// refused it and failed an unchanged bench for a switch that is
+// off. A non-bool flag's =value is its argument, never a switch
+// (-cpuprofile=false names a file), so hasEnabledSpeedFlag's
+// always-on rule for those keeps them refused. Two spellings carry
+// their flags where speedFlags never looks: a bench line expanding
+// $(TESTFLAGS) inherits the default `-race` the variable holds
+// today (TESTFLAGS ?= -race -shuffle=on), and a `GOFLAGS=-race`
+// assignment prefixing the command sets flags through the
+// environment the exported override otherwise pins. Both read clean
+// under the name scan while timing instrumented work as shipped.
+//
+// benchLineGOFLAGSInstrumented reports whether one logical line sets
+// GOFLAGS=<value> with an instrumentation flag in the value: the
+// assignment prefix a recipe puts before the test command reaches the go
+// command through the environment, where speedFlags (which reads only
+// dash-led words) never sees it. The exported Makefile pin (override
+// GOFLAGS := -mod=readonly) covers the ambient value; a per-command
+// prefix is the same flags arriving by the other door.
+func benchLineGOFLAGSInstrumented(line string) bool {
+	for _, field := range strings.FieldsFunc(line, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '"' || r == '\'' || r == '`' || r == ';' || r == '&' || r == '|' || r == '(' || r == ')'
+	}) {
+		value, ok := strings.CutPrefix(field, "GOFLAGS=")
+		if !ok {
+			continue
+		}
+		if instrumentedSpeedFlags(speedFlags("-x " + value)) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
+	text := makefileText(t)
+	for _, line := range logicalLines(text) {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.Contains(line, "a speed figure (-bench") {
+			continue
+		}
+		if !strings.Contains(line, "go test") && !strings.Contains(line, "$(GO) test") && !strings.Contains(line, "`go test") {
+			continue
+		}
+		flags := speedFlags(line)
+		isBench := hasSpeedFlag(flags, "bench") ||
+			hasSpeedFlag(flags, "cpuprofile") || hasSpeedFlag(flags, "memprofile") ||
+			hasSpeedFlag(flags, "trace") || hasSpeedFlag(flags, "blockprofile") ||
+			hasSpeedFlag(flags, "mutexprofile")
+		if !isBench {
+			continue
+		}
+		for _, flag := range []string{"fuzz", "race", "cover", "coverprofile", "gcflags", "ldflags", "toolexec", "asan", "msan", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile"} {
+			if hasEnabledSpeedFlag(flags, flag) {
+				t.Errorf("make bench carries -%s, so its figure is not the shipped-mode workload it promises:\n%s", flag, line)
+			}
+		}
+		if strings.Contains(line, "$(TESTFLAGS)") || strings.Contains(line, "${TESTFLAGS}") {
+			t.Errorf("make bench expands TESTFLAGS, whose default carries -race, so its figure times instrumented work:\n%s", line)
+		}
+		if benchLineGOFLAGSInstrumented(line) {
+			t.Errorf("make bench sets GOFLAGS carrying instrumentation the shipped figure never takes:\n%s", line)
+		}
+		if benchtimePinned(line) {
+			t.Errorf("make bench pins -benchtime to a fixed iteration count, so its figure is not the calibrated workload it promises:\n%s", line)
+		}
+	}
+	// Planted spellings the old substring scan passed, each refused
+	// here or the guard reads clean over the workload it exists
+	// to refuse. A plain shipped bench stays accepted.
+	for _, tc := range []struct {
+		name    string
+		command string
+		want    bool
+	}{
+		{"plain bench", "$(GO) test $(GOTAGS) -run='^$$' -bench=. -count=1 ./internal/journal", false},
+		{"race beside bench", "$(GO) test -bench=. -race ./...", true},
+		{"coverprofile beside bench", "$(GO) test -bench=. -coverprofile=c.out ./...", true},
+		{"unoptimized gcflags", "$(GO) test -bench=. -gcflags=all=-N ./...", true},
+		{"stripped ldflags", "$(GO) test -bench=. -ldflags='-s -w' ./...", true},
+		{"toolexec wrapper", "$(GO) test -bench=. -toolexec=wrapper ./...", true},
+		{"test. bench spelling with pinned benchtime", "$(GO) test -test.bench=. -test.benchtime=1x ./...", true},
+		{"bare go test with pinned benchtime", "go test -bench=. -benchtime=1x ./...", true},
+		{"fuzz beside bench", "$(GO) test -bench=. -fuzz=FuzzX ./...", true},
+		{"race as separate token", "$(GO) test -bench=.  -race ./...", true},
+		{"trace under race", "$(GO) test -trace=t.out -race ./...", true},
+		{"blockprofile under cover", "$(GO) test -blockprofile=b.out -cover ./...", true},
+		{"mutexprofile under race", "$(GO) test -mutexprofile=m.out -race ./...", true},
+		{"duration benchtime calibrates", "$(GO) test -bench=. -benchtime=1s ./...", false},
+		{"race explicitly off", "$(GO) test -bench=. -race=false ./...", false},
+		{"cover explicitly off", "$(GO) test -bench=. -cover=false ./...", false},
+		{"race off, cover on", "$(GO) test -bench=. -race=false -cover ./...", true},
+		{"TESTFLAGS expansion carries default race", "$(GO) test $(TESTFLAGS) -bench=. ./...", true},
+		{"GOFLAGS prefix carries race", "GOFLAGS=-race $(GO) test -bench=. ./...", true},
+		{"GOFLAGS prefix without instrumentation", "GOFLAGS=-mod=readonly $(GO) test -bench=. ./...", false},
+	} {
+		flags := speedFlags(tc.command)
+		got := (hasEnabledSpeedFlag(flags, "race") || hasEnabledSpeedFlag(flags, "cover") || hasEnabledSpeedFlag(flags, "coverprofile") ||
+			hasEnabledSpeedFlag(flags, "gcflags") || hasEnabledSpeedFlag(flags, "ldflags") || hasEnabledSpeedFlag(flags, "toolexec") || hasEnabledSpeedFlag(flags, "asan") || hasEnabledSpeedFlag(flags, "msan") || hasEnabledSpeedFlag(flags, "fuzz") ||
+			hasEnabledSpeedFlag(flags, "cpuprofile") || hasEnabledSpeedFlag(flags, "memprofile") ||
+			hasEnabledSpeedFlag(flags, "trace") || hasEnabledSpeedFlag(flags, "blockprofile") ||
+			hasEnabledSpeedFlag(flags, "mutexprofile") || benchtimePinned(tc.command) ||
+			strings.Contains(tc.command, "$(TESTFLAGS)") || strings.Contains(tc.command, "${TESTFLAGS}") ||
+			benchLineGOFLAGSInstrumented(tc.command)) &&
+			(hasSpeedFigure(flags) || benchtimePinned(tc.command))
+		if got != tc.want {
+			t.Errorf("%s: bench guard refused %v, want %v:\n%s", tc.name, got, tc.want, tc.command)
 		}
 	}
 }

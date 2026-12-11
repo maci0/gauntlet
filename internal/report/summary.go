@@ -6,6 +6,7 @@ package report
 import (
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -26,9 +27,29 @@ type Totals struct {
 	commitFails int
 	ins, del    int
 	tokens      int
+	// timedTokens is the share of tokens from results with positive
+	// Elapsed, the same results agentTime sums. The tok/s rate divides
+	// this by agentTime, never the run total: untimed tokens have no
+	// seconds behind them, and counting them against timed seconds
+	// alone inflates the rate past any regression the timed work made.
+	// It mirrors Stats.TimedTokens and AgentSummary.TimedTokens.
+	//
+	// agentTime is not kept beside it from Stats.Totals: Stats folds an
+	// empty-status publication result by its Elapsed but skips it
+	// before any per-agent row, so a run-level rate over those figures
+	// would divide timed tokens by seconds no review ran and print a
+	// tok/s for a run of length zero. Both are summed from the
+	// per-agent rows below, the only figures that share one unit.
+	timedTokens int
 	thinking    int
 	agentTime   time.Duration
-	timed       int
+	// timed is the count of timed results over the per-agent rows, the
+	// same results agentTime sums. It is not taken from Stats.Totals:
+	// Totals folds an empty-status publication result there, which no
+	// per-agent row carries, so dividing agentTime by that count
+	// paired seconds from one set of units with a count from another.
+	timed int
+
 	haveLines   bool
 	pullRequest []runner.Result
 	byAgent     []runner.AgentSummary
@@ -58,31 +79,62 @@ func collectTotals(dirs []Dir) Totals {
 			continue
 		}
 		t.counts.Add(d.Stats.Counts())
-		i, dl, tok, at, tm, hl := d.Stats.Totals()
-		t.ins, t.del, t.tokens = t.ins+i, t.del+dl, t.tokens+tok
-		t.agentTime += at
-		t.timed += tm
+		i, dl, tok, _, _, hl := d.Stats.Totals()
+		// Each directory's figures already saturate where they were folded
+		// (see runner's bounded totals), so a plain sum here is the one
+		// place a run-wide figure could still wrap: saturate likewise.
+		// agentTime and the timed-token share are not taken from
+		// Stats.Totals here: those fold an empty-status publication
+		// result, which no per-agent row carries, so they are summed
+		// below from the rows that share one unit.
+		t.ins = addSaturating(t.ins, i)
+		t.del = addSaturating(t.del, dl)
+		t.tokens = addSaturating(t.tokens, tok)
 		t.haveLines = t.haveLines || hl
-		t.loops += d.Loops
-		t.commitRuns += d.Stats.CommitRuns()
-		t.commitFails += d.Stats.CommitFails()
-		t.dropped += d.Stats.DetailDropped()
-		t.thinking += d.Stats.Thinking()
+		t.loops = addSaturating(t.loops, d.Loops)
+		t.commitRuns = addSaturating(t.commitRuns, d.Stats.CommitRuns())
+		t.commitFails = addSaturating(t.commitFails, d.Stats.CommitFails())
+		t.dropped = addSaturating(t.dropped, d.Stats.DetailDropped())
+		t.thinking = addSaturating(t.thinking, d.Stats.Thinking())
+		// One copy serves both row lists: Results() sorts and deep-copies
+		// FileNotes, and Failures() would sort and copy the same rows a
+		// second time. The failure predicate is Status.Failed, the one
+		// Failures uses, so filtering the retained copy keeps its rows.
 		for _, r := range d.Stats.Results() {
 			if r.URL != "" {
 				t.pullRequest = append(t.pullRequest, r)
+			}
+			if r.Status != "" && r.Elapsed > 0 {
+				t.timed = addSaturating(t.timed, 1)
+			}
+			if r.Status.Failed() {
+				t.failures = append(t.failures, r)
 			}
 		}
 		for _, a := range d.Stats.ByAgent() {
 			cur := merged[a.Label]
 			cur.Label = a.Label
 			cur.Counts.Add(a.Counts)
-			cur.Tokens += a.Tokens
-			cur.Thinking += a.Thinking
-			cur.Elapsed += a.Elapsed
+			cur.Tokens = addSaturating(cur.Tokens, a.Tokens)
+			cur.Thinking = addSaturating(cur.Thinking, a.Thinking)
+			cur.Elapsed = addSaturatingDuration(cur.Elapsed, a.Elapsed)
+			cur.TimedTokens = addSaturating(cur.TimedTokens, a.TimedTokens)
+			// HasTimed must survive the merge: a directory whose timed
+			// results reported no tokens has TimedTokens 0 but did time
+			// work, and dropping the flag lets TokensPerSec fall back to
+			// the untimed total over the timed seconds.
+			cur.HasTimed = cur.HasTimed || a.HasTimed
+			// The run totals are the sum of the merged rows, not of
+			// Stats.Totals: fold counts an empty-status publication
+			// result's elapsed and tokens in Totals but skips it
+			// before ByAgent, so summing Totals here printed a rate
+			// (and an Agent time average) for work no review ran —
+			// units the per-agent rows, summed over the same
+			// directory set, never carry. Saturate like the merge.
+			t.agentTime = addSaturatingDuration(t.agentTime, a.Elapsed)
+			t.timedTokens = addSaturating(t.timedTokens, a.TimedTokens)
 			merged[a.Label] = cur
 		}
-		t.failures = append(t.failures, d.Stats.Failures()...)
 	}
 	t.byAgent = make([]runner.AgentSummary, 0, len(merged))
 	for _, a := range merged {
@@ -100,6 +152,48 @@ func collectTotals(dirs []Dir) Totals {
 	})
 	slices.SortStableFunc(t.failures, func(a, b runner.Result) int { return byName(a.Review, b.Review) })
 	return t
+}
+
+// addSaturating folds b into a, holding the sum at the largest int rather
+// than letting it wrap into a negative a budget or a rate would read as
+// headroom. A negative addend is not a count and changes nothing, the
+// reading runner's bounded totals give a figure.
+func addSaturating(a, b int) int {
+	if b <= 0 {
+		return a
+	}
+	// A negative accumulator (a Counts bucket merged from a handoff, say)
+	// is no count either: return the addend, or a+b wraps past the
+	// ceiling below and the saturated return hands back MaxInt for a
+	// total no input held.
+	if a <= 0 {
+		return b
+	}
+	if a > int(^uint(0)>>1)-b {
+		return int(^uint(0) >> 1)
+	}
+	return a + b
+}
+
+// failedCount sums the two buckets the Failed line names, saturating
+// like every other figure collectTotals merges.
+func failedCount(c runner.Counts) int {
+	return addSaturating(c.Fail, c.Timeout)
+}
+
+// addSaturatingDuration is addSaturating for a summed wall time: agent
+// elapsed figures are durations, and their total is bounded the same way.
+func addSaturatingDuration(a, b time.Duration) time.Duration {
+	if b <= 0 {
+		return a
+	}
+	if a <= 0 {
+		return b
+	}
+	if a > time.Duration(math.MaxInt64)-b {
+		return time.Duration(math.MaxInt64)
+	}
+	return a + b
 }
 
 // Summary prints the end-of-run statistics block.
@@ -125,7 +219,7 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 	}
 	fmt.Fprintf(out, "%s %d\n", pal.Blue("Total reviews run:"), t.counts.Total())
 	fmt.Fprintf(out, "  Passed: %s\n", pal.Green(fmt.Sprint(t.counts.OK)))
-	fmt.Fprintf(out, "  Failed: %s\n", pal.Red(fmt.Sprint(t.counts.Fail+t.counts.Timeout)))
+	fmt.Fprintf(out, "  Failed: %s\n", pal.Red(fmt.Sprint(failedCount(t.counts))))
 	for _, row := range []struct {
 		label string
 		n     int
@@ -147,16 +241,27 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 			"note: the per-review detail list holds the most recent %d results; %d earlier ones are counted above but not listed",
 			runner.MaxDetailResults, t.dropped)))
 	}
-	fmt.Fprintf(out, "%s %s\n", pal.Blue("Total time:"), humanize.Duration(wall))
-	if t.timed > 0 {
-		fmt.Fprintf(out, "%s %s across %d reviews (avg %s)\n", pal.Blue("Agent time:"),
+	fmt.Fprintf(out, "%s %s\n", pal.Blue("Total time (wall):"), humanize.Duration(wall))
+	if t.timed > 0 && t.agentTime > 0 && t.dropped == 0 {
+		// Agent time is summed wall time per review, not CPU time: under
+		// --jobs lanes overlap, so the sum can exceed Total time and must
+		// not be read as the run's duration. Label both as wall time, the
+		// one measure that stays comparable only within its own column.
+		// The guard is on the summed seconds, not the counts: both
+		// figures below exclude empty-status publication results, so a
+		// run whose timed seconds all sit on those has no count to
+		// average and must print no Agent time line at all. A run past
+		// the detail cap drops its oldest results: the count then
+		// covers only the retained rows, while agentTime still sums
+		// every row — so no average is printed there either.
+		fmt.Fprintf(out, "%s %s across %d reviews (avg %s, summed wall)\n", pal.Blue("Agent time:"),
 			humanize.Duration(t.agentTime), t.timed,
 			humanize.Duration(t.agentTime/time.Duration(t.timed)))
 	}
 	if t.tokens > 0 {
 		rate := ""
-		if t.agentTime >= time.Second {
-			rate = fmt.Sprintf(", ~%.0f tok/s", float64(t.tokens)/t.agentTime.Seconds())
+		if t.timedTokens > 0 && t.agentTime >= time.Second {
+			rate = fmt.Sprintf(", ~%.0f tok/s", float64(t.timedTokens)/t.agentTime.Seconds())
 		}
 		note := ""
 		if t.thinking > 0 {

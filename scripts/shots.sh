@@ -26,6 +26,17 @@ export GOTOOLCHAIN=local
 # there by an earlier `go env -w`, and the frames would be drawn from a
 # build no release ships.
 export GOENV=off
+# The proxy and checksum pins follow the same rule: with GOENV=off they fall
+# back to the defaults, but naming them here closes an ambient GOPRIVATE=*
+# (or GOPROXY=off) in this process's environment, which GOENV does not
+# reach. The frames must be built from the same verified graph `make dist`
+# builds from, not from whatever proxy or privacy setting the shell carries.
+export GOPROXY=https://proxy.golang.org,direct
+export GOSUMDB=sum.golang.org
+export GOPRIVATE=
+export GONOPROXY=
+export GONOSUMDB=
+export GOINSECURE=
 export CGO_ENABLED=0
 # The baseline the shots are built from, named here as the Makefile names it:
 # both are the go defaults, so pinning them only closes the ambient `go env`
@@ -43,6 +54,9 @@ export GOARM64=v8.0
 # "no experiments".
 export GOEXPERIMENT=
 export GOFIPS140=off
+# The test binary must run on this host, so an inherited cross target would
+# either fail to exec or draw frames from a foreign build.
+unset GOOS GOARCH
 # The PNGs are checked in, so they must not follow the host the maintainer
 # happens to be on. LC_ALL fixes collation, TZ fixes any date the renderer
 # prints. The Makefile pins the same two for everything it runs.
@@ -102,6 +116,14 @@ else
 	exit 1
 fi
 
+# ffmpeg writes the lossless WebP twins beside every PNG. Optional here it
+# was a warning and an exit 0: a fresh PNG beside a stale WebP, green until
+# the next `make test` compares the pair. Refuse up front instead.
+if ! command -v ffmpeg >/dev/null 2>&1; then
+	echo "ffmpeg is required (it writes the lossless WebP twins)" >&2
+	exit 1
+fi
+
 # The faces render.py names have to be the ones the browser drew with.
 # Chromium substitutes a fallback at another advance width when a family
 # is missing (macOS ships neither), and the result is a valid PNG that is
@@ -128,8 +150,13 @@ done
 # The screenshots come from the build configuration `make build` ships, the
 # Makefile's default TAGS. The two agree today; the tag is here so a future
 # tag-gated code path cannot quietly change a picture out from under the
-# checked-in PNGs, which nothing else would notice.
-CLICOLOR_FORCE=1 SHOT_DIR="$work" go test -tags sqlite "$root/internal/ui" -run TestWriteShots -count=1 >/dev/null
+# checked-in PNGs, which nothing else would notice. The render goes through
+# `make test-pkg` rather than a bare `go test`: a bare run exits 0 when the
+# -run pattern selects nothing (or the test skips), so a renamed or
+# constrained-away TestWriteShots left the script rasterizing stale frames
+# from an earlier run; the Makefile's RUN_TESTS refuses a run that selected
+# nothing anywhere, and names what to run instead.
+CLICOLOR_FORCE=1 SHOT_DIR="$work" make -C "$root" --no-print-directory test-pkg PKG=./internal/ui RUN=TestWriteShots >/dev/null
 
 for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 	name="${shot%%:*}"
@@ -170,6 +197,27 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 
 	"$im" "$work/$name.raw.png" -strip -colors 128 \
 		-define png:compression-level=9 "$root/assets/$name.png"
+	# The README renders each screenshot at 900 CSS px wide, so the 2574px
+	# original is never the right first candidate there either: it serves
+	# 900/1800 variants through srcset with lossless WebP twins ahead of the
+	# PNGs, keeping the original only as the largest candidate, exactly as
+	# the site does at 928/1856. Deriving them here, with the same strip and
+	# colour reduction as the source, keeps a regenerated README from
+	# silently returning the original bytes; TestReadmeScreenshotsAreSizedForTheirWidth
+	# holds the sizes.
+	for variant in 900 1800; do
+		"$im" "$root/assets/$name.png" -resize "${variant}x" -strip -colors 128 \
+			-define png:compression-level=9 "$root/assets/$name-$variant.png"
+		echo "assets/$name-$variant.png"
+	done
+	ffmpeg -y -v error -i "$root/assets/$name.png" -pix_fmt rgba \
+		-c:v libwebp -lossless 1 "$root/assets/$name.webp"
+	echo "assets/$name.webp"
+	for variant in 900 1800; do
+		ffmpeg -y -v error -i "$root/assets/$name-$variant.png" -pix_fmt rgba \
+			-c:v libwebp -lossless 1 "$root/assets/$name-$variant.webp"
+		echo "assets/$name-$variant.webp"
+	done
 	# The site deploys site/public alone, so the copy of this picture under it is
 	# the one a visitor downloads: regenerating only the asset leaves the site
 	# serving the previous dashboard until somebody copies it over by hand. Any
@@ -179,6 +227,35 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 	if [ -f "$root/site/public/$name.png" ]; then
 		cp "$root/assets/$name.png" "$root/site/public/$name.png"
 		echo "site/public/$name.png"
+		# The site's screenshot renders at most 928 CSS px wide, so the
+		# 2574px original is never the right first candidate there: the
+		# page serves these resized variants through srcset and keeps the
+		# original only as the largest. Deriving them here, with the same
+		# strip and colour reduction as the source, is what keeps a
+		# regenerated page from silently returning the original bytes;
+		# TestSiteScreenshotIsSizedForItsColumn holds the sizes.
+		if [ "$name" = dashboard ]; then
+			for variant in 928 1856; do
+				"$im" "$root/assets/$name.png" -resize "${variant}x" -strip -colors 128 \
+					-define png:compression-level=9 "$root/site/public/$name-$variant.png"
+				echo "site/public/$name-$variant.png"
+			done
+			# Lossless WebP twins at the same three widths: the page offers
+			# them ahead of the PNGs, and a WebP-capable browser downloads
+			# the smaller file. ImagMagick writes WebP when its delegate
+			# is present; ffmpeg, which ships on the same machines, is the
+			# fallback. Regenerating only the PNGs would leave a stale
+			# WebP twin beside a fresh PNG, and
+			# TestSiteScreenshotIsSizedForItsColumn would then compare
+			# files from two renders.
+			cp "$root/assets/$name.webp" "$root/site/public/$name.webp"
+			echo "site/public/$name.webp"
+			for variant in 928 1856; do
+				ffmpeg -y -v error -i "$root/site/public/$name-$variant.png" -pix_fmt rgba \
+					-c:v libwebp -lossless 1 "$root/site/public/$name-$variant.webp"
+				echo "site/public/$name-$variant.webp"
+			done
+		fi
 	fi
 	echo "assets/$name.png"
 done

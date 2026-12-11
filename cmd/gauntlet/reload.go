@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sync/atomic"
 	"time"
@@ -124,13 +125,45 @@ type dirHandoff struct {
 	StackPublished int    `json:"stack_published,omitempty"`
 }
 
-// Loops totals the loops finished before the reload.
+// Loops totals the loops finished before the reload. The sum saturates:
+// a handoff is read back from disk, so a corrupt or planted file can carry
+// math.MaxInt per directory, and a plain sum would wrap negative and read
+// as a run that finished no loops (checkpoint.go saturates Reloads the
+// same way). A negative recorded count is not a count and adds nothing.
 func (h handoff) Loops() int {
 	n := 0
 	for _, d := range h.Dirs {
-		n += d.Loops
+		n = addLoopsSaturating(n, d.Loops)
 	}
 	return n
+}
+
+func addLoopsSaturating(a, b int) int {
+	if b <= 0 {
+		return a
+	}
+	if a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	return a + b
+}
+
+// nextReloads is the reload count a successor records. It saturates at
+// math.MaxInt rather than wrapping negative, for the same corrupt-handoff
+// reason Loops saturates (and the same guard checkpoint.go applies to the
+// resume path into doReload). A negative recorded count is not a count
+// either: it reads as zero prior reloads, so its successor is the first
+// reload rather than staying negative — a negative Generation is dropped
+// by laneTag's > 0 guard, which would name the resumed run as generation
+// 0, indistinguishable from a fresh run it must not reuse branches with.
+func nextReloads(prior int) int {
+	if prior < 0 {
+		return 1
+	}
+	if prior < math.MaxInt {
+		return prior + 1
+	}
+	return math.MaxInt
 }
 
 // resumeStart reconstructs a start time that carries this process's
@@ -246,7 +279,7 @@ func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uin
 		// checkpoint writer calls this while workers are still running.
 		var loops int
 		if d.r != nil {
-			loops = d.carriedLoops + d.r.Loops()
+			loops = addLoopsSaturating(d.carriedLoops, d.r.Loops())
 		} else {
 			loops = d.loops
 		}
@@ -282,7 +315,7 @@ func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uin
 // second reload in a row carries it forward unchanged.
 func doReload(path, runID string, start time.Time, elapsed time.Duration, runs []*dirRun, prior handoff,
 	seed uint64, argv []string, out io.Writer, journalErr error) int {
-	h := buildHandoff(runID, start, elapsed, seed, prior.Reloads+1, runs, carriedPending)
+	h := buildHandoff(runID, start, elapsed, seed, nextReloads(prior.Reloads), runs, carriedPending)
 	if journalErr != nil {
 		h.JournalError = journalErr.Error()
 	} else {

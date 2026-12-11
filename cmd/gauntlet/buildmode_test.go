@@ -4,15 +4,28 @@
 package main
 
 import (
+	"runtime"
 	"runtime/debug"
+	"strings"
 	"testing"
 )
 
 // A figure taken beside the version compares only when the mode that
 // compiled the binary travels with it. The settings the go command records
 // name that mode: -race and -cover appear only when passed, so their
-// absence is a plain build, and no build info at all names nothing rather
-// than guessing a mode nobody recorded.
+// absence is uninstrumented, and the recorded -tags and CGO_ENABLED ride
+// along because `make bench` (CGO off) and a shipped or TAGS-selected
+// build differ there while reading alike as plain otherwise. The recorded
+// GOAMD64 or GOARM64 rides along for the same reason: the shipped level
+// is v1 or v8.0, and a v3 build timed beside it read alike as plain while
+// carrying different bytes. No build info at all names nothing rather
+// than guessing a mode nobody recorded. The recorded -gcflags rides
+// along as its value, and -asan/-msan as their names: an unoptimized
+// or sanitizer build read alike as plain while timing different code.
+// -ldflags does not ride along, because the shipped build stamps its
+// version through it. The recorded GOOS and GOARCH ride along too: a
+// linux/arm64 figure beside a darwin/amd64 one read alike as plain while
+// timing a different binary.
 func TestBuildMode(t *testing.T) {
 	with := func(pairs ...string) *debug.BuildInfo {
 		bi := &debug.BuildInfo{}
@@ -27,11 +40,31 @@ func TestBuildMode(t *testing.T) {
 		want string
 	}{
 		{"no build info names nothing", nil, ""},
-		{"plain build", with("-compiler", "gc", "CGO_ENABLED", "0", "-tags", "sqlite"), "plain"},
-		{"race test binary", with("-race", "true", "-tags", "sqlite"), "race"},
+		{"plain build", with("-compiler", "gc", "CGO_ENABLED", "0", "-tags", "sqlite"), "plain+tags=sqlite+cgo=0"},
+		{"race test binary", with("-race", "true", "-tags", "sqlite"), "race+tags=sqlite"},
 		{"coverage build", with("-cover", "true"), "cover"},
 		{"race suite under cover", with("-race", "true", "-cover", "true"), "race+cover"},
 		{"explicit false is not instrumented", with("-race", "false", "-cover", "false"), "plain"},
+		{"cgo on reads unlike cgo off", with("CGO_ENABLED", "1", "-tags", "sqlite"), "plain+tags=sqlite+cgo=1"},
+		{"a different tag set reads unlike the shipped one", with("CGO_ENABLED", "0", "-tags", "notoktop"), "plain+tags=notoktop+cgo=0"},
+		{"no tags recorded names no tag set", with("CGO_ENABLED", "0"), "plain+cgo=0"},
+		{"an unrecorded cgo value names no cgo", with("CGO_ENABLED", ""), "plain"},
+		{"shipped amd64 level is named", with("CGO_ENABLED", "0", "GOAMD64", "v1"), "plain+cgo=0+amd64=v1"},
+		{"a wider amd64 level reads unlike the shipped one", with("CGO_ENABLED", "0", "GOAMD64", "v3"), "plain+cgo=0+amd64=v3"},
+		{"shipped arm64 level is named", with("GOARM64", "v8.0"), "plain+arm64=v8.0"},
+		{"a wider arm64 level reads unlike the shipped one", with("GOARM64", "v9.0"), "plain+arm64=v9.0"},
+		{"no level recorded names no level", with("-compiler", "gc"), "plain"},
+		{"unoptimized gcflags are named", with("-gcflags", "all=-N"), "plain+gcflags=all=-N"},
+		{"an empty gcflags names none", with("-gcflags", ""), "plain"},
+		{"asan build reads unlike plain", with("-asan", "true"), "plain+asan"},
+		{"asan recorded off reads plain", with("-asan", "false"), "plain"},
+		{"msan build reads unlike plain", with("-msan", "true"), "plain+msan"},
+		{"race under unoptimized gcflags names both", with("-race", "true", "-gcflags", "all=-N"), "race+gcflags=all=-N"},
+		{"ldflags version stamp names no oddity", with("-ldflags", "-X main.version=1.2.3"), "plain"},
+		{"platform names beside the level", with("GOOS", "linux", "GOARCH", "amd64", "GOAMD64", "v1"), "plain+linux/amd64+amd64=v1"},
+		{"a figure from the other platform reads unlike this one", with("GOOS", "darwin", "GOARCH", "arm64", "GOARM64", "v8.0"), "plain+darwin/arm64+arm64=v8.0"},
+		{"architecture alone names the platform", with("GOARCH", "amd64"), "plain+amd64"},
+		{"an empty platform names none", with("GOOS", "", "GOARCH", ""), "plain"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -42,10 +75,56 @@ func TestBuildMode(t *testing.T) {
 	}
 	// This test binary itself was compiled by the go command, so it carries
 	// settings; under make test that is the race detector. Whatever mode
-	// it was built in, the name must be one of the known set, never empty:
-	// an empty answer here would mean the version document dropped the
-	// field for a binary that does record how it was built.
-	if got := buildModeOf(); got != "plain" && got != "race" && got != "cover" && got != "race+cover" {
+	// it was built in, the name must be non-empty and lead with a known
+	// instrumentation word: an empty answer here would mean the version
+	// document dropped the field for a binary that does record how it was
+	// built, and a lead word outside the set would mean a mode nobody
+	// pinned. The tags, cgo, and level it carries are the test invocation's
+	// own, so only their presence is checked, not their values.
+	got := buildModeOf()
+	lead, _, _ := strings.Cut(got, "+")
+	if lead != "plain" && lead != "race" && lead != "cover" && lead != "race+cover" {
 		t.Fatalf("buildModeOf() = %q, want a recorded mode for this binary", got)
+	}
+	// The level this binary actually recorded must be named: a mode that
+	// dropped it would read a native or wider build alike as the shipped
+	// level, which is the gap the table above pins for synthetic settings.
+	// The value matters, not only the prefix: a mode that swapped the
+	// shipped level for a canonical one (or dropped the value) would read
+	// a v3 binary alike as shipped while still containing "amd64=".
+	arch := ""
+	switch runtime.GOARCH {
+	case "amd64":
+		arch = "amd64="
+	case "arm64":
+		arch = "arm64="
+	}
+	if arch != "" && !strings.Contains(got, "+"+arch) {
+		t.Fatalf("buildModeOf() = %q, want the recorded %s level named", got, arch)
+	}
+	// The recorded value rides along after the level key, and the mode
+	// names no level twice. Read the binary's own settings back rather
+	// than assuming the build machine's level: under `make test` the
+	// Makefile pins v1/v8.0, under a bare `go test` it is whatever the
+	// toolchain recorded. Either way the named value must equal the
+	// recorded one, or a figure taken beside the version silently
+	// compares across instruction-set levels.
+	wantLevel := ""
+	if bi, ok := debug.ReadBuildInfo(); ok && bi != nil {
+		for _, s := range bi.Settings {
+			if (runtime.GOARCH == "amd64" && s.Key == "GOAMD64") ||
+				(runtime.GOARCH == "arm64" && s.Key == "GOARM64") {
+				wantLevel = s.Value
+			}
+		}
+	}
+	if wantLevel != "" {
+		want := "+" + arch + wantLevel
+		if !strings.Contains(got, want) {
+			t.Fatalf("buildModeOf() = %q, want the recorded level %q named", got, want)
+		}
+		if n := strings.Count(got, arch); n != 1 {
+			t.Fatalf("buildModeOf() = %q names the %s level %d times, want once", got, arch, n)
+		}
 	}
 }

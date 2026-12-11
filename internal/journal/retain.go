@@ -118,14 +118,9 @@ func pruneLocked(keep int) (PruneResult, error) {
 	}
 	// listJournals is newest first, so everything past the window is the tail.
 	stale := all[keep:]
-	keepIDs := make(map[string]struct{}, keep)
-	for _, j := range all[:keep] {
-		keepIDs[j.id] = struct{}{}
-	}
 	// A run another gauntlet still has open is not stale, whatever the keep
-	// window says, and it is decided here rather than at the move: the index
-	// below is written from keepIDs, so a run that keeps its journal has to
-	// keep its row in the same pass.
+	// window says: it is not movable, so it moves nothing and keeps its row
+	// with its journal below.
 	//
 	// Every failure the probe meets is kept, not just the first, so the count
 	// returned below is what moved and the error is everything that did not:
@@ -145,44 +140,60 @@ func pruneLocked(keep int) (PruneResult, error) {
 		}
 		if idle {
 			movable = append(movable, j)
-			continue
 		}
-		keepIDs[j.id] = struct{}{}
 	}
 
-	// The index goes first. A row naming a journal that is about to leave
-	// runs/ would outlive the file it points at, and the listing is read off
-	// the journals under runs/: an orphan row drops out of it, so the run
-	// disappears from the listing the moment its journal does. Prune is the
-	// only thing that brings it back, from pruned/.
+	// One walk grouped by run id serves every stray lookup below, and the
+	// idle probe for the copies it names: asking for copies per moved run
+	// re-read the whole runs/ tree per run, so a prune past the window cost
+	// O(moved * tree) directory reads. The walk runs under the index lock,
+	// so no Close appends a copy mid-pass.
+	straysByID := copiesByID(runsDir())
+	// A run is movable only when every copy of it is idle: a still-open
+	// stray would be unlinked below while its writer appends to the
+	// unlinked inode, losing the tail of that run's stream with no error
+	// anywhere. One open copy keeps the whole run: its listed copy, its
+	// strays, and its index row all stay, the same answer the listed-copy
+	// probe already gives for the copy it names.
+	if len(movable) > 0 {
+		kept := movable[:0]
+		for _, j := range movable {
+			busy := false
+			for _, stray := range straysByID[j.id] {
+				if stray.path == j.path {
+					continue
+				}
+				idle, err := journalIdle(stray.path)
+				if err != nil {
+					note(fmt.Errorf("cannot tell whether %s is in use: %w", j.id, err))
+					idle = false
+				}
+				if !idle {
+					busy = true
+					break
+				}
+			}
+			if !busy {
+				kept = append(kept, j)
+			}
+		}
+		movable = kept
+	}
+
+	// The index rows are read now, before anything moves, and rewritten
+	// after: a row naming a journal that has left runs/ would outlive the
+	// file it points at. Reading first keeps the compaction from failing on
+	// a read after the moves, but only runs that actually moved lose their
+	// row below: a journal whose rename failed is still listed, and dropping
+	// its row here would lose the Close-only fields (Args, ExitCode,
+	// Elapsed) that no rebuild from the journal can restore.
 	rows, err := readAllIndex()
 	if err != nil {
 		return PruneResult{}, err
 	}
-	kept := rows[:0:0]
-	for _, s := range rows {
-		// A row with no run id cannot be matched to a journal, and the tail
-		// passes it through. Keep it: this is a bound, not a repair.
-		if s.RunID == "" {
-			kept = append(kept, s)
-			continue
-		}
-		if _, ok := keepIDs[s.RunID]; ok {
-			kept = append(kept, s)
-		}
-	}
-	if len(kept) != len(rows) {
-		if err := writeIndex(kept); err != nil {
-			return PruneResult{}, err
-		}
-	}
+	movedIDs := make(map[string]struct{}, len(movable))
 
 	touched := make(map[string]struct{}, 4)
-	// One walk grouped by run id serves every stray lookup below: asking
-	// for copies per moved run re-read the whole runs/ tree per run, so a
-	// prune past the window cost O(moved * tree) directory reads. The walk
-	// runs under the index lock, so no Close appends a copy mid-pass.
-	straysByID := copiesByID(runsDir())
 	strayDirs := make(map[string]struct{}, 4)
 	res := PruneResult{}
 	for _, j := range movable {
@@ -198,6 +209,7 @@ func pruneLocked(keep int) (PruneResult, error) {
 			continue
 		}
 		res.Moved++
+		movedIDs[j.id] = struct{}{}
 		touched[filepath.Dir(j.path)] = struct{}{}
 		// Every other copy of the same run under runs/ goes too:
 		// allJournals dedupes by id, so the listed copy is the only one
@@ -225,6 +237,31 @@ func pruneLocked(keep int) (PruneResult, error) {
 	for _, dir := range slices.Sorted(maps.Keys(strayDirs)) {
 		if err := gauntlethome.SyncDir(dir); err != nil {
 			note(err)
+		}
+	}
+	// Drop the index rows of the runs that actually moved, now that their
+	// journals have left runs/: a row that outlived the file it points at
+	// would be an orphan, counted as a disagreement. A run whose rename
+	// failed above keeps its row, so its Close-only fields survive.
+	if len(movedIDs) > 0 {
+		kept := rows[:0:0]
+		for _, s := range rows {
+			// A row with no run id cannot be matched to a journal and no
+			// listing shows it (Recent dedupes them past the exit, and
+			// summariesFor only emits rows for wanted journals), so a
+			// rewrite that kept it would copy garbage forward forever:
+			// a bound that rewrites the index is the one place it can go.
+			if s.RunID == "" {
+				continue
+			}
+			if _, moved := movedIDs[s.RunID]; !moved {
+				kept = append(kept, s)
+			}
+		}
+		if len(kept) != len(rows) {
+			if err := writeIndex(kept); err != nil {
+				note(err)
+			}
 		}
 	}
 	// Moving the journals is what empties a shard, and os.Remove on a
@@ -289,6 +326,7 @@ func readAllIndex() ([]Summary, error) {
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
+	cacheIndexSummaries(rows)
 	return rows, nil
 }
 

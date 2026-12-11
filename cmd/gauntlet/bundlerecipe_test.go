@@ -60,7 +60,7 @@ func bundleRecipe(t *testing.T) string {
 // restored repository to hold it the way the runner reads a review back.
 func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is required")
+		t.Fatal("git is required: a skipped gate reads as a passed archive drill")
 	}
 	dir := t.TempDir()
 	repo, run := gitRepo(t, "package main\n")
@@ -128,11 +128,10 @@ func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 	// The bundle has to hold the lane branch and the parked jobs-target ref.
 	// Without this the failures below read as restore problems when they are
 	// create problems.
-	if out := run2(t, dir, "bundle", "list-heads", bundle); !strings.Contains(out, "refs/heads/"+branch) {
-		t.Fatalf("the bundle does not hold the unlanded review branch %s:\n%s", branch, out)
-	}
-	if out := run2(t, dir, "bundle", "list-heads", bundle); !strings.Contains(out, parkedRef) {
-		t.Fatalf("the bundle does not hold the parked jobs-target ref %s:\n%s", parkedRef, out)
+	if heads := run2(t, dir, "bundle", "list-heads", bundle); !strings.Contains(heads, "refs/heads/"+branch) {
+		t.Fatalf("the bundle does not hold the unlanded review branch %s:\n%s", branch, heads)
+	} else if !strings.Contains(heads, parkedRef) {
+		t.Fatalf("the bundle does not hold the parked jobs-target ref %s:\n%s", parkedRef, heads)
 	}
 
 	// And the restored repository has to hold it where the runner looks for it:
@@ -176,7 +175,7 @@ func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 // a drill taken once and fail the first scheduled copy after it.
 func TestBundleRecipeRunsTwiceOverTheSamePaths(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is required")
+		t.Fatal("git is required: a skipped gate reads as a passed archive drill")
 	}
 	dir := t.TempDir()
 	repo, run := gitRepo(t, "package main\n")
@@ -254,7 +253,7 @@ func partialsBesideBundle(t *testing.T, bundle string) []string {
 // requires the previous bundle untouched and no lock on the destination.
 func TestBundleRecipeKeepsTheLastGoodBundle(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is required")
+		t.Fatal("git is required: a skipped gate reads as a passed archive drill")
 	}
 	dir := t.TempDir()
 	repo, _ := gitRepo(t, "package main\n")
@@ -335,7 +334,7 @@ func TestBundleRecipeKeepsTheLastGoodBundle(t *testing.T) {
 // rename never happens and the previous bundle is untouched.
 func TestBundleRecipeRefusesAnUnrecordedBundle(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is required")
+		t.Fatal("git is required: a skipped gate reads as a passed archive drill")
 	}
 	dir := t.TempDir()
 	repo, _ := gitRepo(t, "package main\n")

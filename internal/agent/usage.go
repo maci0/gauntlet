@@ -7,6 +7,7 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -68,12 +69,16 @@ var (
 // Heuristic by design: headless CLIs print usage in a dozen shapes or not at
 // all. A miss leaves the fields at -1; a hit that misreads a label only skews
 // a display-only stat, never the loop itself.
+//
+// The patterns scan the bytes in place: string(tail) copied the whole tail on
+// every qualifying line, and ParseUsage runs per such line in the live path.
+// FindAllSubmatchIndex on []byte keeps the match spans and the arithmetic in
+// maxMatch identical, so the parsed counts are byte-for-byte the same.
 func ParseUsage(tail []byte) Usage {
-	text := string(tail)
 	return Usage{
-		Output:   maxMatch(outputTokenRes, text),
-		Thinking: maxMatch(thinkingTokenRes, text),
-		Total:    maxMatch(totalTokenRes, text),
+		Output:   maxMatch(outputTokenRes, tail),
+		Thinking: maxMatch(thinkingTokenRes, tail),
+		Total:    maxMatch(totalTokenRes, tail),
 	}
 }
 
@@ -102,10 +107,10 @@ var maxInt64 int64 = math.MaxInt
 // where converting the variable is a defined value conversion.
 var maxPlausibleValue int64 = maxPlausible
 
-func maxMatch(pats []*regexp.Regexp, text string) int {
+func maxMatch(pats []*regexp.Regexp, text []byte) int {
 	best := -1
 	for _, p := range pats {
-		for _, m := range p.FindAllStringSubmatchIndex(text, -1) {
+		for _, m := range p.FindAllSubmatchIndex(text, -1) {
 			// A sign is not part of the digits the pattern starts on, so
 			// "-1" would otherwise be read as one token counted. A negative
 			// count is not a measurement, whatever the agent meant by it.
@@ -115,13 +120,19 @@ func maxMatch(pats []*regexp.Regexp, text string) int {
 			end := m[3]
 			if end < len(text) {
 				next := text[end]
-				if next == 'e' || next == 'E' ||
+				// A digit run glued to a letter or a fraction is not the
+				// decimal count the pattern read: "1e12" and "1.9" are
+				// already refused, and "0x10" is a hex 16 whose leading
+				// "0" would otherwise be billed as zero tokens. Letters
+				// already in the match (a trailing separator) stay
+				// parseCount's to refuse.
+				if next == 'e' || next == 'E' || next == 'x' || next == 'X' ||
 					(next == '.' && end+1 < len(text) && text[end+1] >= '0' && text[end+1] <= '9') {
 					continue
 				}
 			}
 			n := parseCount(text[m[2]:end])
-			if n > best && int64(n) <= maxPlausible {
+			if n > best && int64(n) <= maxPlausibleValue {
 				best = n
 			}
 		}
@@ -134,49 +145,70 @@ func maxMatch(pats []*regexp.Regexp, text string) int {
 // separator allocates nothing, where the replacer this replaced built a
 // replacement trie per match. -1 stands for a span that is not a number, so a
 // miss leaves the caller's best where it was.
-func parseCount(s string) int {
+//
+// A separator separates: it may not lead (the patterns start on a digit, so
+// only a direct caller could hand one in) or double up, and one grouping
+// style may not mix with the other. Ignoring those spans anyway would read
+// "1_2,345" and "1,,2" as 12345 and 12, billing counts no agent printed, and
+// a malformed span is as likely a misparse of something else as a count with
+// untidy grouping. A trailing separator is trimmed before the walk: in JSON
+// it is the field separator the greedy pattern swallowed, in prose it is
+// sentence punctuation, and either way the digits before it are the count.
+func parseCount(s []byte) int {
+	for len(s) > 0 && (s[len(s)-1] == ',' || s[len(s)-1] == '_') {
+		s = s[:len(s)-1]
+	}
 	// The accumulator is an int64 for the same reason maxPlausible is: on a
 	// 32-bit target an int stops at 2^31-1, so a ten-digit claim the bound
 	// exists to refuse would wrap the int before the comparison. int64 holds
 	// every figure either bound admits and the first figure past it.
 	var n int64
 	digits := 0
-	for i := 0; i < len(s); i++ {
+	var sep byte    // the one separator style seen so far, 0 for none yet
+	prevSep := true // a leading separator has no digit before it either
+	for i := range s {
 		c := s[i]
 		if c == ',' || c == '_' {
+			if prevSep || (sep != 0 && sep != c) {
+				return -1
+			}
+			sep = c
+			prevSep = true
 			continue
 		}
 		if c < '0' || c > '9' {
 			return -1
 		}
+		prevSep = false
 		// maxPlausible is checked on every step, not at the end, so a long run
 		// of digits cannot overflow the accumulator before it is compared.
 		// The digit that crosses the bound is the last one read: n here is at
 		// most maxPlausible, so n*10+9 stays far inside int64.
 		n = n*10 + int64(c-'0')
 		if n > maxPlausible {
-			// Compared through values, not constants: maxPlausible against
-			// an untyped MaxInt bound is itself a constant comparison, and
-			// on a 32-bit target the constant overflows int before the
-			// branch can be taken.
-			if maxInt64 >= maxPlausible {
-				return math.MaxInt // over the bound, as large as an int holds
-			}
-			return int(maxPlausibleValue) + 1 // over the bound: not a measurement
+			// Over the bound is not a measurement, whatever the word size:
+			// -1 leaves the caller's best where it was. A MaxInt sentinel
+			// would be rejected by maxMatch's int64 check only where int
+			// can hold the bound; on a 32-bit target int(bound)+1 wraps
+			// to 1, which that check admits as a token count.
+			return -1
 		}
 		digits++
 	}
 	if digits == 0 {
 		return -1
 	}
-	if n > math.MaxInt {
+	if n > maxInt64 {
 		return math.MaxInt
 	}
 	return int(n)
 }
 
 // Tail is a fixed-size ring that keeps only the last size bytes of a stream.
+// WriteString and Bytes are safe for concurrent use; Bytes copies under the
+// same lock, so a snapshot never aliases the ring.
 type Tail struct {
+	mu    sync.Mutex
 	buf   []byte
 	size  int
 	off   int // index in buf of the first retained byte
@@ -191,11 +223,21 @@ func NewTail(size int) *Tail {
 	return &Tail{size: size}
 }
 
-// WriteString appends s and keeps only the last size bytes. Cost is
-// O(len(s)): the oldest bytes are abandoned behind a moving offset, never
-// shifted, so a chatty stream pays per byte written rather than per byte kept.
-func (t *Tail) WriteString(s string) (int, error) {
-	if t == nil || t.size <= 0 {
+// WriteLine appends s and a newline, as one locked write, so two pumps
+// feeding one Tail cannot interleave a newline between a line and its end.
+func (t *Tail) WriteLine(s string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.writeLocked(s)
+	t.writeLocked("\n")
+}
+
+// writeLocked is WriteString without the lock; the caller holds t.mu.
+func (t *Tail) writeLocked(s string) (int, error) {
+	if t.size <= 0 {
 		return 0, nil
 	}
 	n := len(s)
@@ -224,9 +266,20 @@ func (t *Tail) WriteString(s string) (int, error) {
 	return n, nil
 }
 
-// Bytes returns the retained tail. It aliases the ring until the retained
-// bytes wrap; when they do it is a fresh copy assembled from both ends.
-// Either way: copy before holding past the next Write.
+// WriteString appends s and keeps only the last size bytes. Cost is
+// O(len(s)): the oldest bytes are abandoned behind a moving offset, never
+// shifted, so a chatty stream pays per byte written rather than per byte kept.
+func (t *Tail) WriteString(s string) (int, error) {
+	if t == nil {
+		return 0, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.writeLocked(s)
+}
+
+// Bytes returns a copy of the retained tail, so a caller holding the result
+// cannot race a concurrent WriteString through the ring's backing array.
 //
 // The ring keeps whole bytes, so the window it returns can start in the middle
 // of a multi-byte sequence. Only the head can, since bytes leave at the front,
@@ -236,16 +289,22 @@ func (t *Tail) WriteString(s string) (int, error) {
 // already truncated. This is the same cut internal/runner/lock.go makes on the
 // lock line it reads back.
 func (t *Tail) Bytes() []byte {
-	if t == nil || t.valid == 0 {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.valid == 0 {
 		return nil
 	}
 	end := t.off + t.valid
-	if end <= t.size {
-		return dropLeadingPartialRune(t.buf[t.off:end])
-	}
 	out := make([]byte, t.valid)
-	copied := copy(out, t.buf[t.off:])
-	copy(out[copied:], t.buf[:end-t.size])
+	if end <= t.size {
+		copy(out, t.buf[t.off:end])
+	} else {
+		copied := copy(out, t.buf[t.off:])
+		copy(out[copied:], t.buf[:end-t.size])
+	}
 	return dropLeadingPartialRune(out)
 }
 

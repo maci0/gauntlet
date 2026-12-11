@@ -83,7 +83,7 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 		Branch:      branch,
 		Merge:       targets,
 		Dirty:       dirty,
-		CPUs:        runtime.NumCPU(),
+		CPUs:        availableCPUs(),
 		Version:     version,
 	})
 	if err != nil {
@@ -102,12 +102,30 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 	return run(argv)
 }
 
+// availableCPUs is the picker's concurrency ceiling: what a run started
+// from here can actually run on, intersected with what --jobs accepts.
+// GOMAXPROCS(0) reflects the process affinity mask and a cgroup quota,
+// and the runtime keeps an unpinned default up to date as the mask
+// moves. An explicit GOMAXPROCS=100 on a host pinned to one CPU still
+// reads 100, so a pinned value is capped by the mask NumCPU counted at
+// startup instead. NumCPU alone stays stale if the mask moves after
+// startup, which is why the live GOMAXPROCS reading leads and NumCPU
+// only caps it. The ceiling is also bounded by maxJobs: a picker that
+// offers more --jobs than the parser accepts (64) composes a run its
+// own refusal rejects.
+func availableCPUs() int {
+	n := runtime.GOMAXPROCS(0)
+	if c := runtime.NumCPU(); c > 0 && n > c {
+		n = c
+	}
+	return min(max(n, 1), maxJobs)
+}
+
 // pickGroups turns the discovered reviews into the launcher's collapsible
 // categories: the named sets first, then whatever no set claims, so every
 // review is reachable from the tree.
 func pickGroups(set prompt.Set) []ui.PickGroup {
-	describe := func(name string) ui.PickReview {
-		rev, _ := set.Get(name)
+	describe := func(name string, rev prompt.Review) ui.PickReview {
 		return ui.PickReview{Name: name, Desc: rev.Summary(), Project: rev.IsProject()}
 	}
 	claimed := map[string]bool{}
@@ -118,8 +136,8 @@ func pickGroups(set prompt.Set) []ui.PickGroup {
 		}
 		var members []ui.PickReview
 		for _, r := range prompt.Sets[name] {
-			if _, ok := set.Get(r); ok {
-				members = append(members, describe(r))
+			if rev, ok := set.Get(r); ok {
+				members = append(members, describe(r, rev))
 				claimed[r] = true
 			}
 		}
@@ -130,7 +148,8 @@ func pickGroups(set prompt.Set) []ui.PickGroup {
 	var rest []ui.PickReview
 	for _, name := range set.Names() {
 		if !claimed[name] {
-			rest = append(rest, describe(name))
+			rev, _ := set.Get(name)
+			rest = append(rest, describe(name, rev))
 		}
 	}
 	if len(rest) > 0 {

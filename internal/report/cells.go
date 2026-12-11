@@ -16,13 +16,25 @@ import (
 // name from the reviewed tree push everything after it out of line. The
 // dashboard already measures this way; these listings are the same text on
 // the same terminal, and were the last place still counting something else.
-func Cells(s string) int { return uniseg.StringWidth(s) }
+func Cells(s string) int {
+	// Printable ASCII is one column per byte under uniseg's table, so it
+	// skips the grapheme walk; a control byte (width 0 there) or any
+	// non-ASCII byte falls back to the full measurement.
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 || c >= 0x7f {
+			return uniseg.StringWidth(s)
+		}
+	}
+	return len(s)
+}
 
 // PadCells right-pads s to w terminal columns. fmt's %-*s pads to a rune
 // count, which is the same number only for text that happens to be narrow.
 func PadCells(s string, w int) string {
-	if gap := w - Cells(s); gap > 0 {
-		return s + strings.Repeat(" ", gap)
+	// Compare before subtracting: w-Cells(s) wraps positive for a w near
+	// MinInt and a non-empty s, and strings.Repeat would then panic.
+	if n := Cells(s); w > n {
+		return s + strings.Repeat(" ", w-n)
 	}
 	return s
 }
@@ -30,8 +42,8 @@ func PadCells(s string, w int) string {
 // PadCellsLeft left-pads s to w terminal columns, the %*s side. fmt's
 // right-aligning verb has the same rune-count limit PadCells exists to avoid.
 func PadCellsLeft(s string, w int) string {
-	if gap := w - Cells(s); gap > 0 {
-		return strings.Repeat(" ", gap) + s
+	if n := Cells(s); w > n {
+		return strings.Repeat(" ", w-n) + s
 	}
 	return s
 }
@@ -47,6 +59,12 @@ func ReviewNameColumn(names []string) int {
 	for _, n := range names {
 		w = max(w, Cells(n))
 	}
+	// Saturate: Cells is bounded by len(s), so w+1 cannot wrap for a
+	// real string; the ceiling keeps a hand-built maximum from wrapping
+	// to a negative column.
+	if w == int(^uint(0)>>1) {
+		return w
+	}
 	return w + 1
 }
 
@@ -56,17 +74,30 @@ func TrimCells(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
+	if w == 1 {
+		if len(s) <= 1 && Cells(s) <= 1 {
+			return s
+		}
+		return "…"
+	}
+	// Printable ASCII is one column per byte (see Cells), so the cut is a
+	// byte slice: the grapheme walk below would segment every byte only
+	// to keep w-1 of them.
+	if allPrintableASCII(s) {
+		if len(s) <= w {
+			return s
+		}
+		return strings.TrimRight(s[:w-1], " ") + "…"
+	}
 	if Cells(s) <= w {
 		return s
-	}
-	if w == 1 {
-		return "…"
 	}
 	var b strings.Builder
 	used := 0
 	for len(s) > 0 {
-		cluster, rest, _, _ := uniseg.FirstGraphemeClusterInString(s, -1)
-		cw := Cells(cluster)
+		// The cluster's width comes back with the cluster: Cells(cluster)
+		// would walk it again to reach the same number StringWidth sums.
+		cluster, rest, cw, _ := uniseg.FirstGraphemeClusterInString(s, -1)
 		if used+cw > w-1 { // one column is reserved for the ellipsis
 			break
 		}
@@ -77,21 +108,47 @@ func TrimCells(s string, w int) string {
 	return strings.TrimRight(b.String(), " ") + "…"
 }
 
+// allPrintableASCII reports whether every byte of s is printable ASCII
+// (0x20 through 0x7e), the class Cells measures without the grapheme walk
+// and in which each byte is its own cluster of width one.
+func allPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 || c >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // WrapIndent wraps a comma-separated list under a hanging indent. Columns
 // count terminal Cells, the same measurement Cells gives every other column
 // here, so a name from the reviewed tree that is not narrow does not push the
 // rest of its line out of place.
 func WrapIndent(s string, width, indent int) string {
-	if width-indent < 20 {
+	// indent is untrusted width arithmetic: a negative indent makes
+	// width-indent exceed width (and a sufficiently negative one wraps the
+	// subtraction itself), so the room test must refuse it before it
+	// subtracts, or a caller passing a derived indent wraps text it meant
+	// to leave whole. The width side wraps too (MinInt minus a positive
+	// indent goes positive), so width is refused below the floor first
+	// and the remaining subtraction stays in range.
+	if indent < 0 || width < 20 || indent > width-20 {
 		return s
 	}
+	// The hanging indent is built on the first wrap, not per wrapped
+	// line and not when nothing wraps.
+	indentStr := ""
 	var b strings.Builder
 	col := indent
-	for i, word := range strings.Split(s, " ") {
+	first := true
+	for word := range strings.SplitSeq(s, " ") {
 		n := Cells(word)
-		if i > 0 {
+		if !first {
 			if col+n+1 > width {
-				b.WriteString("\n" + strings.Repeat(" ", indent))
+				if indentStr == "" {
+					indentStr = strings.Repeat(" ", indent)
+				}
+				b.WriteString("\n" + indentStr)
 				col = indent
 			} else {
 				b.WriteString(" ")
@@ -100,6 +157,7 @@ func WrapIndent(s string, width, indent int) string {
 		}
 		b.WriteString(word)
 		col += n
+		first = false
 	}
 	return b.String()
 }

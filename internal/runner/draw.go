@@ -13,11 +13,7 @@
 
 package runner
 
-import (
-	"hash/fnv"
-	"strconv"
-	"time"
-)
+import "time"
 
 // mix64 is the splitmix64 finalizer. FNV alone leaves structured inputs
 // correlated in low bits; this spreads them across the word so drawIndex's
@@ -46,12 +42,50 @@ func drawIndex64(seed uint64, key string, n int64) int64 {
 	ceil := (^uint64(0) / uint64(n)) * uint64(n)
 	// The NUL separator keeps a trailing digit of the key from merging with
 	// the try counter's digits (key "a1" try 2 vs key "a" try 12).
-	for i := uint64(0); ; i++ {
-		h := fnv.New64a()
-		_, _ = h.Write([]byte(key))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(strconv.FormatUint(i, 10)))
-		if v := mix64(seed ^ h.Sum64()); v < ceil {
+	// fnv.New64a's offset basis and prime, folded by hand over the key's
+	// bytes, yields the same sum Hash64a.Write would, with no []byte(key)
+	// copy and no hasher allocation per draw: a shuffle draws once per
+	// element, so both were per-element churn on the schedule path.
+	const (
+		offset = uint64(14695981039346656037)
+		prime  = uint64(1099511628211)
+	)
+	base := offset
+	for i := 0; i < len(key); i++ {
+		base ^= uint64(key[i])
+		base *= prime
+	}
+	// The key and its NUL are invariant across rejection tries, so their
+	// FNV state is folded once and each try starts from it: a try's h is
+	// that state with the counter's digits mixed in, exactly what Write
+	// over key, NUL, then digits produced. The common case rejects
+	// nothing, so the digits for try 0 (the single byte '0') are folded
+	// inline rather than through the digit buffer the rejection path
+	// keeps. The NUL separator: xor 0 is a no-op, so only the multiply
+	// shows.
+	nul := base * prime
+	if v := mix64(seed ^ (nul^uint64('0'))*prime); v < ceil {
+		return int64(v % uint64(n))
+	}
+	for i := uint64(1); ; i++ {
+		h := nul
+		// The try counter's decimal digits, most significant first, as
+		// Write would see them.
+		var digits [20]byte
+		d := i
+		j := len(digits)
+		for {
+			j--
+			digits[j] = byte('0' + d%10)
+			if d /= 10; d == 0 {
+				break
+			}
+		}
+		for _, b := range digits[j:] {
+			h ^= uint64(b)
+			h *= prime
+		}
+		if v := mix64(seed ^ h); v < ceil {
 			return int64(v % uint64(n))
 		}
 	}
@@ -77,9 +111,16 @@ func SeedOrClock(seed uint64, now func() time.Time) uint64 {
 	if t.IsZero() {
 		return 1
 	}
-	n := uint64(t.UnixNano())
-	if n == 0 {
-		n = 1
+	// A pre-epoch clock (a stepped wall clock, a test double) has a
+	// negative UnixNano; as uint64 it wraps to near MaxUint64, a seed no
+	// post-epoch replay of the same instant reproduces. Fold the sign
+	// away so the mapping stays injective across the epoch instead.
+	n := t.UnixNano()
+	if n < 0 {
+		return uint64(-(n + 1)) + 1<<63
 	}
-	return n
+	if n == 0 {
+		return 1
+	}
+	return uint64(n)
 }

@@ -77,14 +77,44 @@ jobs:
       # on `make test`.
       - run: make check
         if: matrix.tags == 'sqlite'
+      - name: make check skipped here (runs on the sqlite leg)
+        if: matrix.tags != 'sqlite'
+        run: |
+          echo "skipped: make check (matrix.tags='${{ matrix.tags }}')"
+          echo "it runs on the sqlite leg of this runner OS, where it compiles all three tag sets"
       # cover already runs the race suite, so the linux/sqlite cell does not
       # pay for the same tests a second time.
       - run: make test TAGS='${{ matrix.tags }}'
         if: matrix.tags != 'sqlite' || runner.os != 'Linux'
+      - name: make test skipped here (covered by make cover)
+        if: matrix.tags == 'sqlite' && runner.os == 'Linux'
+        run: |
+          echo "skipped: make test (matrix.tags='${{ matrix.tags }}' on ${{ runner.os }})"
+          echo "make cover below runs the same race suite"
       # The floor ratchets: a change that drops a tested path fails here
       # rather than being noticed a release later.
       - run: make cover TAGS='${{ matrix.tags }}'
         if: matrix.tags == 'sqlite' && runner.os == 'Linux'
+      # The kept log is the only per-package timing record this gate saves;
+      # without an upload it dies with the runner, and a failed or cancelled
+      # run keeps none. Uploaded always so failures keep theirs too. The
+      # action is pinned by SHA like every other. if-no-files-found warns
+      # rather than fails: a run cancelled before cover writes its log has
+      # no record to upload, and that absence is itself the signal, not a
+      # second failure.
+      - name: Upload gate timings (linux/sqlite)
+        if: always() && matrix.tags == 'sqlite' && runner.os == 'Linux'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gate-timings-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/coverage.log
+          if-no-files-found: warn
+          retention-days: 30
+      - name: make cover skipped here (floor enforced on linux/sqlite)
+        if: matrix.tags != 'sqlite' || runner.os != 'Linux'
+        run: |
+          echo "skipped: make cover (matrix.tags='${{ matrix.tags }}' on ${{ runner.os }})"
+          echo "the coverage floor is enforced on the linux/sqlite leg"
 
   # Maintainer scripts (the screenshot renderer, the suggester calibrator,
   # and shots.sh) gate the same way every other language in this repository
@@ -109,12 +139,15 @@ jobs:
           # Pin uv itself, not just the tools it runs: this job's verdict must
           # depend on the commit, not on what uv released this week.
           version: "0.12.6"
-          # The interpreter is pinned too: .python-version declares 3.11 and
-          # ty checks against 3.11, but without this uvx discovery falls to
-          # the runner image's system Python or to a managed download uv
-          # resolves at run time, so a runner rollout could turn a green tree
-          # red with no code change. Keep in step with .python-version.
-          python-version: "3.11"
+          # The interpreter is pinned to the patch too: .python-version
+          # declares a full version and ty checks against it, but without
+          # this uvx discovery falls to the runner image's system Python or
+          # to a managed download uv resolves at run time, so a runner
+          # rollout could turn a green tree red with no code change. A
+          # major.minor pin is not enough: uv would resolve the newest patch
+          # at or above it, linting the same commit under a different
+          # interpreter after a patch release. Keep in step.
+          python-version: "3.11.16"
           enable-cache: true
       # ruff, ty, rich, and yamllint are pinned for the same reason every
       # other toolchain in the repository is: a new upstream release must not
@@ -171,9 +204,31 @@ jobs:
           # than reshaped into a second copy of the command CI runs.
           # shellcheck disable=SC2312
           echo "shellcheck $(shellcheck --version | awk '/^version:/ {print $2}') (pin ${SHELLCHECK_VERSION})"
-          shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode
+          shellcheck --enable=all --exclude=SC2250,SC2292 scripts/*.sh
+          shellcheck --enable=all --exclude=SC2250,SC2292 examples/zcode/macos/zcode
+          # shellcheck disable=SC2312
           echo "node $(node --version) (pin ${NODE_VERSION})"
+          # Node is the one runner-image tool no action installs here (see
+          # TestScriptsToolPins): the pin records the version the image is
+          # expected to carry, and this compares the two the way
+          # `make toolchain` enforces the Go pin. Without the gate a runner
+          # rollout floats `node --check` and the wrangler dry run onto a
+          # new Node under a green check; with it, drift fails here and the
+          # pin moves deliberately. Shellcheck stays record-and-warn
+          # (make check-scripts) because its pin is a floor for lint rules,
+          # not a runtime the outputs execute under.
+          nodever=$(node --version)
+          if [ "$nodever" != "${NODE_VERSION}" ]; then
+            echo "check-scripts: node is $nodever, pin is ${NODE_VERSION}" >&2
+            echo "update NODE_VERSION in the Makefile, .node-version, and this env together" >&2
+            exit 1
+          fi
           node --check examples/zcode/macos/zcode-keyring.cjs
+      # The site config is validated by the pinned wrangler's dry run, the
+      # same target `make check-scripts` depends on, so a config the
+      # deployed wrangler rejects fails on the pull request rather than at
+      # the deploy that publishes it. npx comes with the runner's node.
+      - run: make site-check
 
   dist:
     runs-on: ubuntu-24.04

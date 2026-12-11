@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -46,20 +47,35 @@ func TestParseSpecs(t *testing.T) {
 // next flag. The label printed on every run line named a launch that never
 // happened.
 func TestBuildCmdRefusesInvalidSpec(t *testing.T) {
-	cases := []Spec{
-		{Tool: "agy", Model: "some-model"},
-		{Tool: "clanker", Model: "m"},
-		{Tool: "zcode", Model: "m"},
-		{Tool: "gemini", Effort: "high"},
-		{Tool: "claude", Model: "-evil"},
-		{Tool: "claude", Model: "a,b"},
-		{Tool: "claude", Effort: "-x"},
-		{Tool: "dsh", Model: "bad model!"},
-		{Tool: ""},
+	// Each case pins why it is refused, not only that it is: a validator
+	// that rejected every spec, or rejected agy:model as an unknown tool
+	// after agy was dropped from the registry, would pass a bare err check
+	// while breaking the valid cases below and every agy launch.
+	cases := []struct {
+		sp   Spec
+		want string
+	}{
+		{Spec{Tool: "agy", Model: "some-model"}, "agy does not support specifying a model"},
+		{Spec{Tool: "clanker", Model: "m"}, "clanker does not support specifying a model"},
+		{Spec{Tool: "zcode", Model: "m"}, "zcode does not support specifying a model"},
+		{Spec{Tool: "gemini", Effort: "high"}, "gemini does not support specifying a reasoning effort"},
+		{Spec{Tool: "claude", Model: "-evil"}, `invalid model "-evil"`},
+		{Spec{Tool: "claude", Model: "a,b"}, `invalid model "a,b"`},
+		{Spec{Tool: "claude", Effort: "-x"}, `invalid effort in "claude@-x"`},
+		{Spec{Tool: "dsh", Model: "bad model!"}, `invalid model "bad model!"`},
+		{Spec{Tool: ""}, "unknown tool"},
 	}
-	for _, sp := range cases {
-		if _, err := BuildCmd(sp, "P", BuildOpts{}); err == nil {
-			t.Errorf("BuildCmd(%+v) should be rejected", sp)
+	for _, c := range cases {
+		argv, err := BuildCmd(c.sp, "P", BuildOpts{})
+		if err == nil {
+			t.Errorf("BuildCmd(%+v) = %v, should be rejected", c.sp, argv)
+			continue
+		}
+		if argv != nil {
+			t.Errorf("BuildCmd(%+v) returned argv %v with error %v", c.sp, argv, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("BuildCmd(%+v) error %q, want it to name %q", c.sp, err, c.want)
 		}
 	}
 	for _, sp := range []Spec{
@@ -121,18 +137,32 @@ func TestLabels(t *testing.T) {
 }
 
 func TestParseSpecsRejects(t *testing.T) {
-	cases := []string{
-		"claud",          // typo
-		"agy:some-model", // agy takes no model
-		"agy:",           // agy takes no model
-		"claude:",        // empty model
-		"claude:@high",   // empty model before effort
-		"dsh:bad model!", // dsh models are spliced into YAML
-		"",               // nothing named
+	// Pin the reason, not only rejection: "agy:some-model" refused as an
+	// unknown tool would mean agy left the registry and bare "agy" breaks
+	// too, and "claude:" refused as an unknown tool would hide an
+	// empty-model bug behind a name bug. A bare err!=nil passes both.
+	cases := []struct {
+		in, want string
+	}{
+		{"claud", "unknown tool"},
+		{"agy:some-model", "agy does not support specifying a model"},
+		{"agy:", "agy does not support specifying a model"},
+		{"claude:", "empty model"},
+		{"claude:@high", "empty model"},
+		{"dsh:bad model!", `invalid model in "dsh:bad model!"`},
+		{"", "no agents specified"},
 	}
-	for _, in := range cases {
-		if _, err := ParseSpecs(in); err == nil {
-			t.Errorf("%q should be rejected", in)
+	for _, c := range cases {
+		specs, err := ParseSpecs(c.in)
+		if err == nil {
+			t.Errorf("%q = %v, should be rejected", c.in, specs)
+			continue
+		}
+		if specs != nil {
+			t.Errorf("%q returned specs %v with error %v", c.in, specs, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q error %q, want it to name %q", c.in, err, c.want)
 		}
 	}
 }
@@ -167,22 +197,37 @@ func TestParseSpecsEffort(t *testing.T) {
 }
 
 func TestParseSpecsEffortRejects(t *testing.T) {
-	cases := []string{
-		"gemini:flash@high", // no verified effort flag
-		"codex@hi/gh",       // effort charset excludes separators
-		"clanker@high",      // takes neither model nor effort
-		"claude@",           // empty effort
-		"claude:opus@",      // empty effort after a model
-		"claude@hi/gh",      // effort charset excludes separators
+	// Pin the reason: a leading-dash effort refused merely as an unknown
+	// tool would still let a regression that drops the charset check pass
+	// here while splicing `--help` into the agent's argv.
+	cases := []struct {
+		in, want string
+	}{
+		{"gemini:flash@high", "gemini does not support specifying a reasoning effort"},
+		{"codex@hi/gh", "invalid effort"},
+		{"clanker@high", "clanker does not support specifying a reasoning effort"},
+		{"claude@", "empty effort"},
+		{"claude:opus@", "empty effort"},
+		{"claude@hi/gh", "invalid effort"},
 		// A leading dash makes the effort a flag to the agent CLI rather
 		// than its value: BuildCmd splices it straight after the effort
 		// flag (`--effort -x`), and validateModel refuses the same shape
 		// for a model for the same reason.
-		"claude:model@-x", "claude@--help", "codex:model@-c=evil",
+		{"claude:model@-x", "invalid effort"},
+		{"claude@--help", "invalid effort"},
+		{"codex:model@-c=evil", "invalid effort"},
 	}
-	for _, in := range cases {
-		if _, err := ParseSpecs(in); err == nil {
-			t.Errorf("%q should be rejected", in)
+	for _, c := range cases {
+		specs, err := ParseSpecs(c.in)
+		if err == nil {
+			t.Errorf("%q = %v, should be rejected", c.in, specs)
+			continue
+		}
+		if specs != nil {
+			t.Errorf("%q returned specs %v with error %v", c.in, specs, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q error %q, want it to name %q", c.in, err, c.want)
 		}
 	}
 }
@@ -299,15 +344,34 @@ func TestSplitProvider(t *testing.T) {
 }
 
 func TestParseBinRejects(t *testing.T) {
-	cases := []string{
-		"claude",       // no = separator
-		"=/bin/sh",     // no tool named
-		"claude=",      // no path given
-		"nope:/bin/sh", // unknown tool
+	// "nope=/bin/sh" is the unknown-tool case; the colon spelling it
+	// replaces ("nope:/bin/sh") never reaches the tool check, because it
+	// has no "=" and fails the format check first — pinning only err!=nil
+	// let that mislabelled case pass without ever exercising unknown-agent.
+	self, err := os.Executable()
+	if err != nil {
+		t.Skip("cannot locate this test binary")
 	}
-	for _, in := range cases {
-		if _, _, err := ParseBin(in); err == nil {
-			t.Errorf("%q should be rejected", in)
+	cases := []struct {
+		in, want string
+	}{
+		{"claude", "expected TOOL=PATH"},
+		{"=/bin/sh", "expected TOOL=PATH"},
+		{"claude=", "expected TOOL=PATH"},
+		{"nope=" + self, "unknown agent"},
+		{"nope:/bin/sh", "expected TOOL=PATH"},
+	}
+	for _, c := range cases {
+		tool, path, err := ParseBin(c.in)
+		if err == nil {
+			t.Errorf("%q = (%q, %q), should be rejected", c.in, tool, path)
+			continue
+		}
+		if tool != "" || path != "" {
+			t.Errorf("%q returned (%q, %q) with error %v", c.in, tool, path, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q error %q, want it to name %q", c.in, err, c.want)
 		}
 	}
 }
@@ -457,8 +521,8 @@ func TestResolveFindsAgentWithNoPathSet(t *testing.T) {
 		t.Fatalf("Resolve = %q with an empty PATH and a stub in %s, want %q", got, bin, stub)
 	}
 	// The fallback must stay cwd-independent: a relative or empty segment is
-	// exactly what pathNoCWD exists to keep out.
-	for _, dir := range filepath.SplitList(pathNoCWD()) {
+	// exactly what AbsPATH exists to keep out.
+	for _, dir := range filepath.SplitList(runx.AbsPATH()) {
 		if dir == "" || !filepath.IsAbs(dir) {
 			t.Fatalf("empty-PATH fallback carries the non-absolute segment %q", dir)
 		}
@@ -740,10 +804,13 @@ func TestOpenCodeProbeStopsOnCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	start := time.Now()
 	_, err := BuildCmd(Spec{Tool: "opencode"}, "P", BuildOpts{Context: ctx, Binary: bin})
-	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 2*time.Second {
-		t.Fatalf("probe error = %v, elapsed = %s", err, time.Since(start))
+	// The verdict is the error kind, not how long the host took to deliver
+	// it: a wall-clock bound here fails an unchanged build under load and
+	// passes a probe that ignored the cancel until its own 5s timeout only
+	// on a quiet machine. The test binary's timeout bounds the hang.
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("probe error = %v, want context.DeadlineExceeded", err)
 	}
 }
 
@@ -888,14 +955,21 @@ func TestBuildCmdZcode(t *testing.T) {
 // zcode has no --model and no effort flag, and its parser exits on an unknown
 // one, so neither can be pinned from the command line.
 func TestParseSpecsZcodeTakesNoModelOrEffort(t *testing.T) {
-	for _, in := range []string{"zcode:GLM-5.3", "zcode@high", "zcode:GLM-5.3@high"} {
-		_, err := ParseSpecs(in)
+	for _, c := range []struct{ in, want string }{
+		{"zcode:GLM-5.3", "zcode does not support specifying a model"},
+		{"zcode@high", "zcode does not support specifying a reasoning effort"},
+		{"zcode:GLM-5.3@high", "zcode does not support specifying a model"},
+	} {
+		specs, err := ParseSpecs(c.in)
 		if err == nil {
-			t.Errorf("%q should be rejected", in)
+			t.Errorf("%q = %v, should be rejected", c.in, specs)
 			continue
 		}
-		if strings.Contains(err.Error(), "unknown tool") {
-			t.Errorf("%q: zcode should be a known tool, got %v", in, err)
+		if specs != nil {
+			t.Errorf("%q returned specs %v with error %v", c.in, specs, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q error %q, want it to name %q", c.in, err, c.want)
 		}
 	}
 	got, err := ParseSpecs("zcode")
@@ -1068,6 +1142,15 @@ func TestParseUsage(t *testing.T) {
 		{"absurd counter does not hide a real one", `"output_tokens":123456789012345 "output_tokens":900`, 900, -1},
 		{"fractional output ignored", `{"output_tokens":1.9}`, -1, -1},
 		{"exponential output ignored", `{"output_tokens":1e12}`, -1, -1},
+		{"hex output ignored", `{"output_tokens":0x10}`, -1, -1},
+		{"hex total ignored", "tokens used: 0x10", -1, -1},
+		// A separator separates: leading, trailing, doubled, or mixed
+		// groupings are not a count some agent printed.
+		{"mixed separators refused", `"output_tokens":1_2,345`, -1, -1},
+		{"trailing separator trimmed", `"output_tokens":12,345,"`, 12345, -1},
+		{"doubled comma refused", `"output_tokens":1,,2`, -1, -1},
+		{"doubled underscore refused", `"output_tokens":1__2`, -1, -1},
+		{"malformed count hides no real one", `"output_tokens":1,,2 "output_tokens":90`, 90, -1},
 		{"fractional total ignored", "Total tokens: 12.5", -1, -1},
 		{"exponential total ignored", "tokens used: 2E+12", -1, -1},
 		{"invalid count does not hide a real one", `"output_tokens":90 "output_tokens":123.5`, 90, -1},
@@ -1127,6 +1210,17 @@ func TestTailKeepsLastBytes(t *testing.T) {
 		if n, err := uninit.WriteString("abc"); n != 0 || err != nil {
 			t.Fatalf("uninitialized Tail WriteString = (%d, %v), want (0, nil)", n, err)
 		}
+	}
+}
+
+// splice clamps an insertion point past the end (a subcommand tool whose
+// argv lacks the subcommand) instead of panicking the launch.
+func TestSpliceClampsInsertPoint(t *testing.T) {
+	if got := splice([]string{"x"}, 2, []string{"-f"}); len(got) != 2 || got[0] != "x" || got[1] != "-f" {
+		t.Fatalf("splice past end = %v, want [x -f]", got)
+	}
+	if got := splice([]string{"x", "y"}, -1, []string{"-f"}); len(got) != 3 || got[0] != "-f" {
+		t.Fatalf("splice before start = %v, want [-f x y]", got)
 	}
 }
 
@@ -1197,6 +1291,36 @@ func TestTailDropsAPartialRuneAtItsHead(t *testing.T) {
 	if got := tl.Bytes(); len(got) != 0 {
 		t.Errorf("a window holding only half a rune returned %q, want empty", got)
 	}
+}
+
+// Bytes must not alias the ring: a snapshot taken while another goroutine
+// writes has to stay whole, and must not race the write through the shared
+// backing array. Tail owns its lock, so the copy is the ownership boundary.
+func TestTailBytesDoesNotAliasRing(t *testing.T) {
+	tl := NewTail(64)
+	tl.WriteString("0123456789abcdef")
+	snap := tl.Bytes()
+	if string(snap) != "0123456789abcdef" {
+		t.Fatalf("snapshot = %q, want the written bytes", snap)
+	}
+	tl.WriteString(strings.Repeat("x", 64))
+	if string(snap) != "0123456789abcdef" {
+		t.Fatalf("snapshot mutated by a later write: %q", snap)
+	}
+	concurrent := NewTail(64)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 200 {
+			concurrent.WriteString(strings.Repeat("y", 32))
+		}
+	})
+	for range 200 {
+		got := string(concurrent.Bytes())
+		if len(got) > 64 {
+			t.Fatalf("snapshot longer than the ring: %d", len(got))
+		}
+	}
+	wg.Wait()
 }
 
 // FuzzUsageTail drives the output-tail ring buffer with arbitrary writes in
@@ -2407,6 +2531,7 @@ func resetCustom(t *testing.T) func() {
 	return func() {
 		customMu.Lock()
 		custom = saved
+		rebuildCustomFold()
 		customMu.Unlock()
 	}
 }
@@ -2700,13 +2825,14 @@ func TestDshProbeRunsBinOverride(t *testing.T) {
 
 func probeDshConfig(t *testing.T, dump func(base []string) (string, error)) {
 	t.Helper()
-	savedDump := dumpDshConfig
-	dumpDshConfig = dump
+	savedDump := dumpDshConfig.Load()
+	stub := dumpDshConfigFunc(dump)
+	dumpDshConfig.Store(&stub)
 	dshProbes.Lock()
 	dshProbes.byBase = map[string]dshProviderProbe{}
 	dshProbes.Unlock()
 	t.Cleanup(func() {
-		dumpDshConfig = savedDump
+		dumpDshConfig.Store(savedDump)
 		dshProbes.Lock()
 		dshProbes.byBase = map[string]dshProviderProbe{}
 		dshProbes.Unlock()

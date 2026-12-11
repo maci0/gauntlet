@@ -74,18 +74,54 @@ func (e *ErrWriter) Println(args ...any) {
 
 // Reporter turns the event stream into terminal output. It is the non-TUI
 // consumer, and the only one that writes to stdout.
+//
+// One Reporter is shared by the Consume goroutine and the goroutine that
+// writes the run header lines through Logf before the run starts (main.go),
+// so the writes to Out go through mu: a caller-supplied writer is not
+// required to be goroutine-safe, and without the lock the two writers can
+// interleave one line's bytes with another's. Two Consume goroutines
+// sharing one Reporter (two subscriptions) race the same way, so the
+// handle memo below carries its own lock: memoMu guards the tag/prefix
+// maps, never held across a write.
 type Reporter struct {
-	Out      io.Writer
-	Pal      Palette
-	MultiDir bool
-	Quiet    bool
+	mu sync.Mutex
+	// tags/prefixes memoize the two sanitized strings handle rebuilds per
+	// output line, keyed by Dir and by (Review, tag), bounded
+	// (memoMaxEntries, least recently used evicted) so alternating lanes
+	// keep hits a one-slot memo lost. Logf, the other caller, writes
+	// under mu and does not touch these. A miss recomputes verbatim, so
+	// output bytes are unchanged.
+	memoMu    sync.Mutex
+	tags      map[tagKey]string
+	prefixes  map[prefixKey]string
+	tagSeq    uint64
+	prefixSeq uint64
+	touched   map[tagKey]uint64
+	touchedP  map[prefixKey]uint64
+	Out       io.Writer
+	Pal       Palette
+	MultiDir  bool
+	Quiet     bool
 	// now stamps a line whose event carried no timestamp of its own. Nil
 	// means time.Now; the run's own clock is passed in so a line written
 	// outside the event stream reads the same clock the events do.
 	Now func() time.Time
 }
 
+// prefixKey is the EvOutput prefix memo's exact key: the review name and
+// the directory tag it is printed under. Both must match, or the line
+// recomputes.
+type prefixKey struct{ review, tag string }
+
 func (r *Reporter) Logf(at time.Time, format string, args ...any) {
+	r.write(r.timestamped(at, fmt.Sprintf(format, args...)))
+}
+
+// timestamped is Logf's line, built without writing it, so a caller that
+// writes around the line (EvLoopEnd's blank lines) can hold the lock once
+// for the whole block instead of letting a concurrent Logf land between
+// the blanks.
+func (r *Reporter) timestamped(at time.Time, msg string) string {
 	if at.IsZero() {
 		now := r.Now
 		if now == nil {
@@ -93,8 +129,13 @@ func (r *Reporter) Logf(at time.Time, format string, args ...any) {
 		}
 		at = now()
 	}
-	fmt.Fprintf(r.Out, "[%s] %s\n", humanize.Clock(at),
-		normalize.Sanitize(fmt.Sprintf(format, args...)))
+	return fmt.Sprintf("[%s] %s\n", humanize.Clock(at), normalize.Sanitize(msg))
+}
+
+func (r *Reporter) write(s string) {
+	r.mu.Lock()
+	_, _ = io.WriteString(r.Out, s)
+	r.mu.Unlock()
 }
 
 // Consume drains the bus until it closes.
@@ -104,14 +145,92 @@ func (r *Reporter) Consume(events <-chan runner.Event) {
 	}
 }
 
+type tagKey struct{ dir string }
+
+const memoMaxEntries = 16
+
+func (r *Reporter) tagFor(dir string) string {
+	k := tagKey{dir}
+	r.memoMu.Lock()
+	defer r.memoMu.Unlock()
+	if r.tags == nil {
+		r.tags = make(map[tagKey]string, 4)
+		r.touched = make(map[tagKey]uint64, 4)
+	}
+	if v, ok := r.tags[k]; ok {
+		r.tagSeq++
+		r.touched[k] = r.tagSeq
+		return v
+	}
+	v := "[" + normalize.Sanitize(filepath.Base(dir)) + "] "
+	if len(r.tags) >= memoMaxEntries {
+		var oldK tagKey
+		var oldSeq uint64 = ^uint64(0)
+		for kk, seq := range r.touched {
+			if seq < oldSeq {
+				oldSeq, oldK = seq, kk
+			}
+		}
+		delete(r.tags, oldK)
+		delete(r.touched, oldK)
+	}
+	r.tags[k] = v
+	r.tagSeq++
+	r.touched[k] = r.tagSeq
+	return v
+}
+
+func (r *Reporter) prefixFor(review, tag string) string {
+	k := prefixKey{review, tag}
+	r.memoMu.Lock()
+	defer r.memoMu.Unlock()
+	if r.prefixes == nil {
+		r.prefixes = make(map[prefixKey]string, 4)
+		r.touchedP = make(map[prefixKey]uint64, 4)
+	}
+	if v, ok := r.prefixes[k]; ok {
+		r.prefixSeq++
+		r.touchedP[k] = r.prefixSeq
+		return v
+	}
+	v := r.Pal.Dim(fmt.Sprintf("%s%s │ ", tag, normalize.Sanitize(review)))
+	if len(r.prefixes) >= memoMaxEntries {
+		var oldK prefixKey
+		var oldSeq uint64 = ^uint64(0)
+		for kk, seq := range r.touchedP {
+			if seq < oldSeq {
+				oldSeq, oldK = seq, kk
+			}
+		}
+		delete(r.prefixes, oldK)
+		delete(r.touchedP, oldK)
+	}
+	r.prefixes[k] = v
+	r.prefixSeq++
+	r.touchedP[k] = r.prefixSeq
+	return v
+}
+
 func (r *Reporter) handle(ev runner.Event) {
+	// Quiet EvOutput is the high-volume kind: drop it before building the
+	// tag or sanitizing anything, so a quiet run pays one comparison per
+	// line instead of a filepath.Base and two Sanitize scans.
+	if ev.Kind == runner.EvOutput && r.Quiet {
+		return
+	}
 	// The tag carries a directory name the reviewed repository chose, so it is
 	// sanitized where it is built rather than at each write: EvOutput below
 	// prints it next to a review name without going through Logf, and that
 	// path is where an escape sequence would otherwise reach a terminal.
+	//
+	// The memo is keyed by directory, not a single last slot: --jobs lanes
+	// interleave their output lines, so two directories alternate on this
+	// stream and a one-slot memo misses on every line, re-sanitizing each
+	// one. A miss recomputes verbatim, so output bytes are unchanged
+	// whichever slot serves a line.
 	tag := ""
 	if r.MultiDir && ev.Dir != "" {
-		tag = "[" + normalize.Sanitize(filepath.Base(ev.Dir)) + "] "
+		tag = r.tagFor(ev.Dir)
 	}
 	switch ev.Kind {
 	case runner.EvRunStart:
@@ -122,19 +241,19 @@ func (r *Reporter) handle(ev runner.Event) {
 	case runner.EvLog:
 		r.Logf(ev.Time, "%s%s", tag, ev.Text)
 	case runner.EvOutput:
-		if r.Quiet {
-			return
-		}
 		line := r.paint(ev.LineKind, ev.Text)
+		suffix := ""
 		if ev.Repeat > 1 {
-			line = fmt.Sprintf("%s %s", line, r.Pal.Dim(fmt.Sprintf("(x%d)", ev.Repeat)))
+			suffix = " " + r.Pal.Dim(fmt.Sprintf("(x%d)", ev.Repeat))
 		}
 		// The review name is a project prompt's file stem, so it is untrusted
 		// the same way the directory is, and this line bypasses Logf's
 		// sanitize: sanitize it here or a stem holding an escape sequence
 		// draws whatever it names in the reader's terminal.
-		prefix := r.Pal.Dim(fmt.Sprintf("%s%s │ ", tag, normalize.Sanitize(ev.Review)))
-		fmt.Fprintf(r.Out, "%s%s\n", prefix, line)
+		prefix := r.prefixFor(ev.Review, tag)
+		// Concatenation, not Sprintf: EvOutput is the high-volume kind and
+		// a format parse per streamed line bought nothing.
+		r.write(prefix + line + suffix + "\n")
 	case runner.EvMerge:
 		if ev.Status == runner.StatusConflict {
 			r.Logf(ev.Time, "%sMERGE CONFLICT: %s kept on %s", tag, ev.Review, ev.Branch)
@@ -151,10 +270,11 @@ func (r *Reporter) handle(ev runner.Event) {
 		if d, ok := humanize.Seconds(ev.Elapsed); ok {
 			loopElapsed = humanize.Duration(d)
 		}
-		fmt.Fprintln(r.Out)
-		r.Logf(ev.Time, "%s=== Loop %d complete in %s%s ===", tag, ev.Loop,
-			loopElapsed, lines)
-		fmt.Fprintln(r.Out)
+		// One write for the blank-line-wrapped block: three locked writes
+		// let a concurrent Logf (the documented sharing) land between the
+		// blanks and detach the banner from them.
+		r.write("\n" + r.timestamped(ev.Time, fmt.Sprintf("%s=== Loop %d complete in %s%s ===",
+			tag, ev.Loop, loopElapsed, lines)) + "\n")
 	}
 }
 

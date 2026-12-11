@@ -207,6 +207,15 @@ var ErrDirtyTree = errors.New("--jobs > 1 needs a clean working tree")
 // it, so no caller can multiply the launches one review gets past it.
 const maxRetriesReruns = 5
 
+// pendingMu guards the queue state (pending, taken, roll, resume). A plain
+// mutex suffices: openNextLocked consumes the resume queue inline under the
+// lock nextFor holds, and order (the other resume consumer) is only reached
+// unlocked, so no path re-enters. The reentrant wrapper this replaced parsed
+// its goroutine id from runtime.Stack on every Lock -- an allocation per
+// acquire, on every nextFor/settle/putBack in the lanes loop -- for a
+// nested acquire no caller makes.
+type pendingMu = sync.Mutex
+
 // Runner executes Config until it is stopped, the loop limit is reached, or
 // the runtime budget runs out.
 type Runner struct {
@@ -252,10 +261,6 @@ type Runner struct {
 	tools   map[string]string
 	mergeMu sync.Mutex // serializes merges into the main tree
 
-	// retrySnap is the in-place tree as it was before the current review.
-	// Isolated reviews rewind a worktree to its base commit instead.
-	retrySnap gitx.Snapshot
-
 	loopMu    sync.Mutex
 	loopCount int
 
@@ -268,7 +273,7 @@ type Runner struct {
 	// can appear twice (a weighted review) and only one occurrence retires
 	// when its result is recorded.
 	taken     []queued
-	pendingMu sync.Mutex
+	pendingMu pendingMu
 	pending   []queued
 	// queueSeq mints queued identities. It never resets: setPending arms a
 	// new loop over the same taken list, and an identity reused across
@@ -313,9 +318,11 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 	if cfg.Jobs < 1 {
 		cfg.Jobs = 1
 	}
-	if cfg.Retries > maxRetriesReruns {
-		cfg.Retries = maxRetriesReruns
-	}
+	// A negative count is no retries, not a sentinel the retry path
+	// could read as a budget of attempts: attempt starts at 0, so
+	// attempt < Retries is already false, but the log line would name
+	// Retries+1 as its total.
+	cfg.Retries = min(max(cfg.Retries, 0), maxRetriesReruns)
 	if len(cfg.Split) > 0 && (cfg.Jobs < 2 || cfg.StackedPRs) {
 		return nil, errors.New("--split needs --jobs 2 or more and no --stacked-prs: its copies run side by side in lanes")
 	}
@@ -513,7 +520,12 @@ func (r *Runner) RequestFinish() { r.finish.Store(true); r.wakeLanes() }
 // the later loops' progress in the handoff if that repeat work shows up.
 func (ro *rolling) oldestLocked() (running, queued []string) {
 	oldest := 0
-	for _, q := range slices.Concat(ro.running, ro.queue) {
+	for _, q := range ro.running {
+		if oldest == 0 || q.loop < oldest {
+			oldest = q.loop
+		}
+	}
+	for _, q := range ro.queue {
 		if oldest == 0 || q.loop < oldest {
 			oldest = q.loop
 		}

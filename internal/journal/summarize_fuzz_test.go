@@ -5,6 +5,7 @@ package journal
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,7 +57,16 @@ func FuzzSummarizeTotals(f *testing.F) {
 		// An ending this build does not name (a newer journal's status, or
 		// none at all) counts in Other, so the buckets always account for
 		// Reviews.
-		bucketed := s.OK + s.Failed + s.Timeouts + s.Skipped + s.Conflicts + s.Interrupted + s.Other
+		// Saturating sum: a plain sum of buckets at the int ceiling wraps
+		// (MaxInt+MaxInt reads -2) and reports a mismatch never made.
+		bucketed := 0
+		for _, n := range []int{s.OK, s.Failed, s.Timeouts, s.Skipped, s.Conflicts, s.Interrupted, s.Other} {
+			if n > 0 && bucketed <= math.MaxInt-n {
+				bucketed += n
+			} else if n > 0 {
+				bucketed = math.MaxInt
+			}
+		}
 		if bucketed != s.Reviews {
 			t.Fatalf("buckets %d do not account for %d reviews: %q -> %+v",
 				bucketed, s.Reviews, data, s)

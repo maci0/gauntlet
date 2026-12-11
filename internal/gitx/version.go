@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strconv"
+	"sync"
 	"syscall"
 
 	"github.com/maci0/gauntlet/internal/runx"
@@ -32,6 +33,19 @@ const versionMaxBytes = 256
 // the pair.
 var versionRe = regexp.MustCompile(`(\d+)\.(\d+)`)
 
+// The version line is memoized per resolved binary: a version string does
+// not change while one binary stays on PATH, and doctor's text and JSON
+// reports each fork `git --version` to learn it. Keying the memo on the
+// binary the PATH memo resolved keeps PATH changes honest the same way
+// gitPath's does. An empty answer is not memoized: git present but unreadable
+// now may read next call, and caching its failure would pin that first miss
+// for the run.
+var (
+	versionMu   sync.Mutex
+	versionFor  string
+	versionLine string
+)
+
 // Version returns the first line of `git --version` for the git on PATH, as
 // git printed it ("git version 2.43.0"), or "" when git is missing, not
 // executable, or printed nothing. The same PATH memo gitPath keeps applies, so
@@ -41,6 +55,13 @@ func Version(ctx context.Context) string {
 	if git == "" {
 		return ""
 	}
+	versionMu.Lock()
+	if versionLine != "" && versionFor == git {
+		line := versionLine
+		versionMu.Unlock()
+		return line
+	}
+	versionMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, gitQuick)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, git, "--version")
@@ -51,7 +72,13 @@ func Version(ctx context.Context) string {
 	if err := runx.Outcome(ctx, cmd.Run()); err != nil && out.String() == "" {
 		return ""
 	}
-	return runx.FirstLine(out.String())
+	line := runx.FirstLine(out.String())
+	if line != "" {
+		versionMu.Lock()
+		versionFor, versionLine = git, line
+		versionMu.Unlock()
+	}
+	return line
 }
 
 // BelowFloor reports whether a `git --version` line names a git older than the

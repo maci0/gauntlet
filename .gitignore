@@ -2,6 +2,7 @@
 .scratch_*
 .scratch-*
 /gauntlet
+*.test
 dist/
 .gauntlet.lock
 .gauntlet/

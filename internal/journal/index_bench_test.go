@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -37,7 +38,12 @@ func seedIndex(b *testing.B, rows int) string {
 // summary row to an index that already holds rows. The row is removed
 // between iterations. Left in place, the file would grow with b.N and a
 // faster machine, running more iterations, would time a different scan than
-// a slower one.
+// a slower one. The timed row is always absent, so this is the append
+// (memmem miss, then write and sync), not the duplicate path: a run id the
+// index already holds takes rewriteIndexDropping, which streams and
+// rewrites the whole file and can cost orders of magnitude more. That
+// branch is BenchmarkAppendIndexLockedDuplicate below; reading this case
+// as the cost of a repeated ending would pass that regression unseen.
 func BenchmarkAppendIndexLocked(b *testing.B) {
 	for _, rows := range []int{100, 1000, 10000} {
 		b.Run(label(rows), func(b *testing.B) {
@@ -70,6 +76,7 @@ func BenchmarkAppendIndexLocked(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
+			beforeDev, beforeIno := indexIno(b, path)
 			if err := appendIndexLocked(row); err != nil {
 				b.Fatal(err)
 			}
@@ -80,7 +87,16 @@ func BenchmarkAppendIndexLocked(b *testing.B) {
 			if len(grown) <= len(snapshot) {
 				b.Fatalf("appendIndexLocked left the index at %d bytes, was %d: the row never landed", len(grown), len(snapshot))
 			}
+			// The fresh id must take the append, not a rewrite: the timed
+			// loop restores these bytes with WriteFile (same inode), so a
+			// rewrite here would time commitIndex against a snapshot its
+			// own restore undoes, and a later rewrite would read a file
+			// this probe never rewrote.
+			if dev, ino := indexIno(b, path); dev != beforeDev || ino != beforeIno {
+				b.Fatalf("fresh append replaced the index (dev %d ino %d, was %d %d): the rewrite ran, not the append this benchmark names", dev, ino, beforeDev, beforeIno)
+			}
 			restore()
+			clearIndexCache()
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
@@ -89,6 +105,140 @@ func BenchmarkAppendIndexLocked(b *testing.B) {
 				}
 				b.StopTimer()
 				restore()
+				// The append parked the timed id; the restore put the
+				// file back without it, so the next iteration must start
+				// cold or it takes the cached-known rewrite instead of
+				// the scan and append this benchmark names.
+				clearIndexCache()
+				b.StartTimer()
+			}
+		})
+	}
+}
+
+// indexIno is the file identity a rewrite changes and an append keeps:
+// WriteStreamAtomic renames a fresh temp over index.jsonl, so inode (and
+// device) differ after commitIndex while appendLinesLocked keeps both. The
+// append benchmarks pin their branch on it because row counts alone cannot:
+// a rewrite that dropped and re-added the timed row leaves one row, as an
+// append of a fresh id does.
+func indexIno(b *testing.B, path string) (uint64, uint64) {
+	b.Helper()
+	st, err := os.Stat(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		b.Fatalf("stat %s: no syscall.Stat_t", path)
+	}
+	return uint64(sys.Dev), sys.Ino
+}
+
+// clearIndexCache drops every parked id, as commitIndex does on a rewrite,
+// so a benchmark iteration starts from the cold cache its snapshot implies:
+// no prior iteration's append may park the timed id and reroute the next
+// iteration through cachedIndexKnown instead of the scan it names.
+func clearIndexCache() {
+	cachedIndexState.Lock()
+	cachedIndexState.ids = nil
+	cachedIndexState.genKnown = false
+	cachedIndexState.Unlock()
+}
+
+// BenchmarkAppendIndexLockedDuplicate measures the other ending: a row
+// whose run id the index already holds, so appendIndexLocked drops the old
+// row and rewrites the whole index. The snapshot carries the seeded row
+// for the timed id, so every iteration takes that branch; a probe append
+// before the timer proves the rewrite lands (the timed id present exactly
+// once, carrying the new row) and the snapshot goes back afterwards.
+// Without it, a rewrite that silently appended would pass as the cheap
+// absent path and report a fast repeated ending.
+func BenchmarkAppendIndexLockedDuplicate(b *testing.B) {
+	for _, rows := range []int{100, 1000, 10000} {
+		b.Run(label(rows), func(b *testing.B) {
+			// seedIndex writes r0..rN-1 for rows-1; the duplicate row is
+			// appended as the last line so the timed id is present.
+			path := seedIndex(b, rows-1)
+			last := "r" + strconv.Itoa(rows-1)
+			dupLine := `{"run_id":"` + last + `","path":"/home/u/.gauntlet/runs/2026-08-25/r` + strconv.Itoa(rows-1) + `.jsonl","version":"0.1.0","dirs":["/w"],"agents":["claude:sonnet"],"start":"2026-08-25T13:00:00Z","end":"2026-08-25T13:10:00Z","loops":1,"reviews":6,"ok":5,"failed":1,"ins":40,"del":12,"lines_measured":true,"tokens":123456}` + "\n"
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if _, err := f.WriteString(dupLine); err != nil {
+				b.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				b.Fatal(err)
+			}
+			snapshot, err := os.ReadFile(path)
+			if err != nil {
+				b.Fatal(err)
+			}
+			now := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
+			row := Summary{
+				RunID:         last,
+				Path:          "/home/u/.gauntlet/runs/2026-08-25/new.jsonl",
+				Dirs:          []string{"/w"},
+				Start:         now,
+				End:           now.Add(10 * time.Minute),
+				Reviews:       6,
+				OK:            5,
+				Failed:        1,
+				Ins:           40,
+				Del:           12,
+				LinesMeasured: true,
+			}
+			restore := func() {
+				if err := os.WriteFile(path, snapshot, 0o600); err != nil {
+					b.Fatal(err)
+				}
+			}
+			// Probe: the rewrite must leave the timed id present exactly
+			// once, carrying the new row. A plain append would leave it
+			// twice; a no-op would leave the old row in place.
+			beforeDev, beforeIno := indexIno(b, path)
+			if err := appendIndexLocked(row); err != nil {
+				b.Fatal(err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				b.Fatal(err)
+			}
+			needle := `"run_id":"` + last + `"`
+			if n := strings.Count(string(after), needle); n != 1 {
+				b.Fatalf("duplicate append left %d rows naming %s, want 1: the rewrite did not run", n, last)
+			}
+			if !strings.Contains(string(after), `"path":"/home/u/.gauntlet/runs/2026-08-25/new.jsonl"`) {
+				b.Fatalf("duplicate append did not write the new row")
+			}
+			// Row counts cannot tell a rewrite from a drop-and-append that
+			// also leaves one row; the rename can. Without this a rewrite
+			// replaced by an in-place edit passes as the rewrite path.
+			if dev, ino := indexIno(b, path); dev == beforeDev && ino == beforeIno {
+				b.Fatalf("duplicate append kept inode %d: no rewrite ran, the append path took a duplicate this benchmark names", ino)
+			}
+			if len(after) == 0 || after[len(after)-1] != '\n' {
+				b.Fatalf("duplicate append left an unterminated index")
+			}
+			restore()
+			// The probe's rewrite bumped the generation and cleared the
+			// cache; the restore undoes the bytes but not the counter.
+			// Clearing here keeps the timed loop on the scan branch:
+			// a parked id from the probe would otherwise reroute it
+			// through cachedIndexKnown, timing the cache hit for the
+			// rewrite this benchmark names.
+			clearIndexCache()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if err := appendIndexLocked(row); err != nil {
+					b.Fatal(err)
+				}
+				b.StopTimer()
+				restore()
+				clearIndexCache()
 				b.StartTimer()
 			}
 		})
@@ -101,24 +251,28 @@ func BenchmarkIndexScan(b *testing.B) {
 	for _, rows := range []int{100, 1000, 10000} {
 		b.Run(label(rows), func(b *testing.B) {
 			seedIndex(b, rows)
-			// The rows are there to be walked: a scan that never opens the
-			// file still finds nothing, so without this the case would time
-			// an empty read and report a fast walk of an index it does not
-			// touch.
-			if found, err := scanIndexFor("r0"); err != nil || !found {
-				b.Fatalf("seeded index did not name r0: found=%v err=%v", found, err)
+			// The timed needle sits on the last row, so each iteration walks
+			// the whole file before it can answer. A scan that stopped at
+			// the first row would still answer an absent needle correctly
+			// (not found, BenchmarkIndexScanAbsent below) and time a prefix
+			// as a speed-up; the last-row needle fails that probe. A scan
+			// that never opens the file still finds nothing, so the probe
+			// also covers the empty read.
+			last := "r" + strconv.Itoa(rows-1)
+			if found, err := scanIndexFor(last); err != nil || !found {
+				b.Fatalf("seeded index did not name %s: found=%v err=%v", last, found, err)
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				// The answer is kept rather than dropped, and the absent run
-				// has to stay absent: a walk that stopped looking would report
+				// The answer is kept rather than dropped, and the last row
+				// has to stay found: a walk that stopped looking would report
 				// the not-found path as the cost of a whole scan.
-				switch found, err := scanIndexFor("absent"); {
+				switch found, err := scanIndexFor(last); {
 				case err != nil:
 					b.Fatal(err)
-				case found:
-					b.Fatal("the index named a run it does not carry")
+				case !found:
+					b.Fatalf("the index lost its last row %s", last)
 				}
 			}
 		})
@@ -129,13 +283,41 @@ func scanIndexFor(runID string) (bool, error) {
 	return indexNamesRun(runID)
 }
 
-func label(n int) string {
-	switch {
-	case n >= 1000:
-		return strconv.Itoa(n/1000) + "k"
-	default:
-		return strconv.Itoa(n)
+// BenchmarkIndexScanAbsent measures the other duplicate-check ending: a
+// needle the index does not hold. indexNamesRun settles a miss in the
+// streaming memmem pass alone, with no per-line decode walk, so this case
+// is the miss path's cost on its own. Without it, a change that sped the
+// hit path (BenchmarkIndexScan) by making the miss path walk and decode
+// every line -- or the reverse -- moved a verdict no figure reported: the
+// append benchmarks include this scan, but under a write and sync that
+// bury a miss-only regression at small row counts.
+func BenchmarkIndexScanAbsent(b *testing.B) {
+	for _, rows := range []int{100, 1000, 10000} {
+		b.Run(label(rows), func(b *testing.B) {
+			seedIndex(b, rows)
+			absent := "r" + strconv.Itoa(rows)
+			if found, err := scanIndexFor(absent); err != nil || found {
+				b.Fatalf("seeded index named absent %s: found=%v err=%v", absent, found, err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				switch found, err := scanIndexFor(absent); {
+				case err != nil:
+					b.Fatal(err)
+				case found:
+					b.Fatalf("the index gained a row naming absent %s", absent)
+				}
+			}
+		})
 	}
+}
+
+func label(n int) string {
+	if n >= 1000 {
+		return strconv.Itoa(n/1000) + "k"
+	}
+	return strconv.Itoa(n)
 }
 
 // BenchmarkAllJournals measures listing the whole runs tree: every journal
@@ -156,16 +338,40 @@ func BenchmarkAllJournals(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
+			// Count, identity, and order are the work: a walk that returned
+			// rows-many empty entries, or this batch unsorted, would pass a
+			// count-only probe and time less than the listing it names.
 			got, err := allJournals()
 			if err != nil || len(got) != rows {
 				b.Fatalf("seeded %d journals, listed %d (%v)", rows, len(got), err)
 			}
+			for i, j := range got {
+				if j.id == "" || j.path == "" {
+					b.Fatalf("listed journal %d has an empty id or path: %+v", i, j)
+				}
+				// Seeded ids differ by second, so text order is newest-first
+				// order here; same-second pid ordering is pinned by its own
+				// tests, not by this probe.
+				if i > 0 && j.id >= got[i-1].id {
+					b.Fatalf("listed journals not newest-first at %d: %q then %q", i, got[i-1].id, j.id)
+				}
+			}
+			want := got
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
 				got, err := allJournals()
 				if err != nil || len(got) != rows {
 					b.Fatalf("listed %d (%v)", len(got), err)
+				}
+				// Same full check as the probe: endpoints alone would
+				// pass a walk that dropped or reordered the middle and
+				// timed less than the listing it names. Every id and
+				// path must match want, in order, each iteration.
+				for i, j := range got {
+					if j.id != want[i].id || j.path != want[i].path {
+						b.Fatalf("listing changed at %d: %q %q, want %q %q", i, j.id, j.path, want[i].id, want[i].path)
+					}
 				}
 			}
 		})
@@ -189,8 +395,8 @@ func BenchmarkNewestJournal(b *testing.B) {
 		}
 	}
 	id, _, ok, err := newestJournal()
-	if !ok || err != nil || id == "" {
-		b.Fatalf("newest = %q, %v, %v", id, ok, err)
+	if !ok || err != nil || id == "" || id != NewRunID(base.Add(999*time.Second)) {
+		b.Fatalf("newest = %q, %v, %v, want the last seeded run", id, ok, err)
 	}
 	b.ReportAllocs()
 	b.ResetTimer()

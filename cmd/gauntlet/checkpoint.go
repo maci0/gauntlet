@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,10 +53,14 @@ const maxCheckpointBytes = 16 << 20
 // handoff: a checkpoint carries the argv a resume executes, and that fallback
 // sits inside the tree under review, where a repository could plant one.
 func checkpointDir() (string, error) {
-	if _, ok := gauntlethome.Dir(); !ok {
+	root, ok := gauntlethome.Dir()
+	if !ok {
 		return "", errors.New("no usable state root: set GAUNTLET_HOME to a directory this process can write")
 	}
-	return filepath.Join(gauntlethome.StateDir(), "checkpoints"), nil
+	// Join the root Dir just resolved instead of StateDir(), which resolves
+	// it again (a stat, an env expansion, a path clean) on every checkpoint
+	// save, read, and listing.
+	return filepath.Join(root, "state", "checkpoints"), nil
 }
 
 func checkpointPath(runID string) (string, error) {
@@ -78,17 +83,27 @@ func saveCheckpoint(cp checkpoint) error {
 		return err
 	}
 	dir := filepath.Dir(path)
-	if err := gauntlethome.MkdirAllPrivateDurable(dir); err != nil {
-		return err
+	// The checkpoints dir is created once per run (the first save); after
+	// that it exists with private permissions and a durable ancestor chain,
+	// so re-creating and re-syncing it on every recorded result — the hot
+	// path of a long run — is a path walk plus component joins per save for
+	// nothing. Probe it with one stat and only pay the durable mkdir when
+	// it is missing or not a directory: MkdirAllPrivateDurable already
+	// syncs only the directories it created, so an existing dir needs
+	// nothing recorded.
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		if err := gauntlethome.MkdirAllPrivateDurable(dir); err != nil {
+			return err
+		}
 	}
 	data, err := json.Marshal(cp)
 	if err != nil {
 		return err
 	}
-	if err := gauntlethome.WriteFileAtomic(dir, "."+cp.Handoff.RunID+".json-", path, data); err != nil {
-		return err
-	}
-	return gauntlethome.SyncDir(dir)
+	// WriteFileAtomic already syncs dir after the rename (WriteStreamAtomic
+	// ends in SyncDir), so a second SyncDir here would pay a second fsync
+	// to record the same rename.
+	return gauntlethome.WriteFileAtomic(dir, "."+cp.Handoff.RunID+".json-", path, data)
 }
 
 // dropCheckpoint removes the run's checkpoint once the run has ended on its
@@ -223,7 +238,16 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 		return failExit("failed", fmt.Sprintf("run %s cannot resume: %v", runID, err))
 	}
 	h := cp.Handoff
-	h.Reloads++
+	// Saturate rather than wrap: a checkpoint is readable from a planted
+	// file (see readCheckpoint), and Reloads is the successor's
+	// Generation. At math.MaxInt h.Reloads++ wraps to a negative, and the
+	// generation-naming guard that skips non-positive generations would
+	// then name the resumed run as generation 0, indistinguishable from
+	// a fresh run. No run reloads that many times; the ceiling is a
+	// corrupt-file guard, not a reachable count.
+	if h.Reloads < math.MaxInt {
+		h.Reloads++
+	}
 	statePath, err := saveHandoff(runID, h)
 	if err != nil {
 		return failExit("failed", fmt.Sprintf("run %s cannot resume: cannot save the handoff: %v", runID, err))
@@ -358,9 +382,17 @@ type checkpointSummary struct {
 
 func summarizeCheckpoint(cp checkpoint) checkpointSummary {
 	pending := 0
-	dirs := make([]string, 0, len(cp.Handoff.Dirs))
+	// One sorted key list serves both the printed names and the lock
+	// probe: busyDir would range the map and sort the same directories
+	// again, heap-allocating a second list per checkpoint in a listing.
+	raw := make([]string, 0, len(cp.Handoff.Dirs))
 	for d, dh := range cp.Handoff.Dirs {
 		pending += len(dh.Pending)
+		raw = append(raw, d)
+	}
+	fuzzy.Sort(raw)
+	dirs := make([]string, 0, len(raw))
+	for _, d := range raw {
 		dirs = append(dirs, normalize.RedactHome(d))
 	}
 	// Collation, not byte order: this list is printed, and the directory
@@ -369,9 +401,8 @@ func summarizeCheckpoint(cp checkpoint) checkpointSummary {
 	// the end of the list after every capital. This is the one ordering
 	// every other printed list of names in the tool uses; see
 	// internal/fuzzy for why.
-	fuzzy.Sort(dirs)
 	state := "ready"
-	switch dir, lerr := busyDir(cp); {
+	switch dir, lerr := lockState(raw); {
 	case lerr != nil:
 		state = "unknown: cannot read the lock in " +
 			normalize.Sanitize(normalize.RedactHome(dir))
@@ -379,6 +410,24 @@ func summarizeCheckpoint(cp checkpoint) checkpointSummary {
 		state = "busy: a gauntlet holds its directory"
 	}
 	return checkpointSummary{pending: pending, dirs: dirs, state: state}
+}
+
+// lockState runs busyDir's lock probe over directories already in the
+// order busyDir would try them, so a caller holding that order need not
+// sort twice. busyDir itself keeps its sorted traversal for the resume
+// path, which names a busy directory directly.
+func lockState(dirs []string) (string, error) {
+	for _, dir := range dirs {
+		lock, err := runner.Acquire(runner.LockPath(dir))
+		if errors.Is(err, runner.ErrLocked) {
+			return dir, nil
+		}
+		if err != nil {
+			return dir, err
+		}
+		lock.Release()
+	}
+	return "", nil
 }
 
 func resumeItemFrom(cp checkpoint) resumeItem {

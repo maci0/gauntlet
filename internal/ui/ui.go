@@ -10,6 +10,7 @@
 package ui
 
 import (
+	"math"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -35,9 +36,27 @@ func SetMonochrome() {
 	// The chart's glyphs and the frame's border are rendered once against the
 	// profile they were drawn under, so a table built in color would outlive
 	// this call and leave color on the screen the flag asked to be plain.
+	// Hold each builder's lock across the drop: a Store(nil) racing a builder
+	// that already passed its nil check re-stores a colored table after
+	// this call returns, so the drop has to wait the builders out.
+	chartGlyphsMu.Lock()
 	chartGlyphs.Store(nil)
+	chartGlyphsMu.Unlock()
+	frameGlyphsMu.Lock()
 	frameGlyphs.Store(nil)
+	frameGlyphsMu.Unlock()
+	styledStylesMu.Lock()
 	styledStyles.Store(nil)
+	styledStylesMu.Unlock()
+	wordmarkGlyphsMu.Lock()
+	wordmarkGlyphs.Store(nil)
+	wordmarkGlyphsMu.Unlock()
+	plainFormatsMu.Lock()
+	plainFormats.Store(nil)
+	plainFormatsMu.Unlock()
+	paletteFormatsMu.Lock()
+	paletteFormats.Store(nil)
+	paletteFormatsMu.Unlock()
 }
 
 // Config describes the run the dashboard is watching.
@@ -227,7 +246,11 @@ type model struct {
 	w, h  int
 	ready bool
 
-	order   []string
+	order []string
+	// maxRuns is the largest finish count any review carries, maintained in
+	// EvReviewEnd beside r.runs. reviewCellWidth reads it each frame
+	// instead of re-scanning every review for the same figure.
+	maxRuns int
 	reviews map[string]*reviewState
 	lanes   map[string]*laneState
 	laneOrd []string
@@ -238,8 +261,14 @@ type model struct {
 	sorted     []string       // order, sorted; stale while orderDirty
 	orderDirty bool           // order grew and sorted must be rebuilt
 	cellWidths map[string]int // review name -> terminal cells, names never change
-	feedView   []feedLine     // feed through the current filter, while feedDirty is false
-	feedDirty  bool           // the feed or the filter changed; feedView must be rebuilt
+	cellMax    int            // widest entry in cellWidths (0 = unmeasured); kept in reviewCellWidth so a frame does not re-scan every review for it
+	// cellMeasured is how many leading entries of order cellWidths already
+	// holds, so reviewCellWidth resumes at the first unmeasured name
+	// instead of re-checking every cached name on every frame. Names only
+	// append to order, so the measured prefix never shrinks.
+	cellMeasured int
+	feedView     []feedLine // feed through the current filter, while feedDirty is false
+	feedDirty    bool       // the feed or the filter changed; feedView must be rebuilt
 
 	feed       []feedLine
 	scroll     int
@@ -253,13 +282,16 @@ type model struct {
 	quitArmed  bool // q/esc was pressed once; a second press stops the run
 	rerunArmed bool // r was pressed; y starts the same command again, n declines
 
-	loop      int
-	counts    map[string]int
-	tokens    int
-	thinking  int
-	agentTime time.Duration
-	ins, del  int
-	haveLines bool
+	loop   int
+	counts map[string]int
+	tokens int
+	// timedTokens is tokens's share from review ends that carried a usable
+	// elapsed: the only tokens agentTime's seconds can faithfully rate.
+	timedTokens int
+	thinking    int
+	agentTime   time.Duration
+	ins, del    int
+	haveLines   bool
 	// outputSeen says an agent has printed something this run. The activity
 	// marker draws n/a until the first line, which stands for a rate nothing
 	// has been measured against: right for a run that has not started, and a
@@ -689,8 +721,17 @@ func (m *model) sampleActivity() {
 // past the parsers' 1<<40 bound is no measurement (an agent's prose, a
 // replayed journal row), and the sum saturates at the bound rather than
 // wrapping negative: the journal index refuses the same figures, so the
-// dashboard and the index must not disagree about one row.
+// dashboard and the index must not disagree about one row. A hostile total
+// past the bound saturates to it rather than folding through int64: total
+// is only ever a prior boundedToken result, but a total at int64's edge
+// would overflow the sum to a negative that min then kept.
 func boundedToken(total, add int) int {
+	if total < 0 {
+		total = 0
+	}
+	if int64(total) >= maxTokenFigure {
+		return int(maxTokenFigure)
+	}
 	if add <= 0 || int64(add) > maxTokenFigure {
 		return total
 	}
@@ -703,11 +744,18 @@ func boundedToken(total, add int) int {
 var maxTokenFigure int64 = 1 << 40
 
 func appendRing(vals []float64, v float64, maxLen int) []float64 {
-	vals = append(vals, v)
-	if len(vals) > maxLen {
-		vals = vals[len(vals)-maxLen:]
+	if maxLen <= 0 {
+		return vals[:0]
 	}
-	return vals
+	if len(vals) >= maxLen {
+		// Shift in place: appending past the cap and reslicing left the
+		// backing array drifting forward and regrowing, where the retained
+		// samples are the ring's whole content.
+		copy(vals, vals[1:])
+		vals[len(vals)-1] = v
+		return vals
+	}
+	return append(vals, v)
 }
 
 func (m *model) apply(ev runner.Event) {
@@ -767,6 +815,7 @@ func (m *model) apply(ev runner.Event) {
 		r := m.review(ev.Review)
 		r.status = ev.Status
 		r.runs++
+		m.maxRuns = max(m.maxRuns, r.runs)
 		r.agentLbl = ev.Agent
 		// Cleared first, so a run that reports no usable duration (zero, a
 		// NaN, a value past the nanosecond range) does not leave the previous
@@ -780,7 +829,17 @@ func (m *model) apply(ev runner.Event) {
 		m.counts[string(ev.Status)]++
 		m.tokens = boundedToken(m.tokens, ev.Tokens)
 		m.thinking = boundedToken(m.thinking, ev.Thinking)
-		m.agentTime += r.elapsed
+		// Saturate like runner.addElapsed: two near-maximum durations from a
+		// replayed journal wrap a plain sum negative, and the footer then
+		// reads the longest run as no rate at all.
+		if r.elapsed > 0 {
+			if m.agentTime > time.Duration(math.MaxInt64)-r.elapsed {
+				m.agentTime = time.Duration(math.MaxInt64)
+			} else {
+				m.agentTime += r.elapsed
+			}
+			m.timedTokens = boundedToken(m.timedTokens, ev.Tokens)
+		}
 		if l := m.lane(m.laneKey(ev)); l != nil {
 			l.review = ""
 			l.done++

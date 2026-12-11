@@ -19,6 +19,13 @@ import (
 // surviving entries, so a shard within the cap is named whole.
 const splitEntriesMax = 20
 
+// splitMaxFiles is the most paths one split cut lists, the same cap the
+// suggester applies (evidence's scanMaxFiles). A million-file tree's whole
+// listing buys a split no better shard than the first hundred thousand paths
+// do — shards name at most splitEntriesMax entries each — while keeping every
+// path alive as a substring of one giant string it does not need.
+const splitMaxFiles = 100_000
+
 // splitShards divides a file listing into n disjoint scopes for the copies of
 // one --split review. Only source files are dealt (non-code files are in no
 // scope) unless the tree has none. A scope entry is a directory ("dir/") or a
@@ -33,26 +40,76 @@ const splitEntriesMax = 20
 // entries (hundreds of root files) cannot be named within the cap, so the
 // units past it go to no copy. Group root files under a glob entry if that
 // shows up.
+//
+// n is a copy count: the flag path only ever passes >= 2 (parseSplit), and
+// a non-split review passes 0 parts only on copies that never reach here.
+// Anything below 1 is that no-copy case made total rather than a panic:
+// an empty result, so a part index into it needs the caller's own guard.
+//
+// The dealing below works over a width capped by the unit count: a
+// count past the listing can give at most one shard per unit, and every
+// shard past the units is empty anyway (--split REVIEW=N is the
+// operator's count, bounded only by --jobs). Dealing over the full
+// count would zero a load slice of that size to learn the same thing.
+// The result still has n shards, the tail empty, so a part past the
+// units reads as an empty scope and does not run.
 func splitShards(files []string, n int) [][]string {
+	if n < 1 {
+		return nil
+	}
 	type unit struct {
 		name  string // "dir/" or a file path
 		files []string
 	}
 	group := func(prefix string, fs []string) []unit {
+		// Every f carries prefix ("" at the top, the unit's name for its
+		// children), so the child's name is f up to its next slash: a
+		// slice of f, where prefix+rest built a fresh string per file
+		// just to hash it.
+		childName := func(f string) string {
+			if i := strings.IndexByte(f[len(prefix):], '/'); i >= 0 {
+				return f[:len(prefix)+i+1]
+			}
+			return f
+		}
+		// git ls-files output is sorted, so same-child files arrive
+		// contiguously and one pass of runs needs no map: run names
+		// increase strictly, and a name out of order means the listing
+		// was not sorted, so fall back to the map below, which groups
+		// regardless. The check is one comparison per run, not a scan
+		// of the runs so far.
+		var out []unit
+		sorted := true
+		for i := 0; i < len(fs); {
+			name := childName(fs[i])
+			j := i + 1
+			for j < len(fs) && childName(fs[j]) == name {
+				j++
+			}
+			if len(out) > 0 && name <= out[len(out)-1].name {
+				sorted = false
+				break
+			}
+			// Copy the run: fs[i:j] aliases the caller's listing, and
+			// a later Concat in the caller would share it.
+			run := make([]string, j-i)
+			copy(run, fs[i:j])
+			out = append(out, unit{name, run})
+			i = j
+		}
+		if sorted {
+			return out
+		}
 		byName := map[string][]string{}
 		var order []string
 		for _, f := range fs {
-			rest := strings.TrimPrefix(f, prefix)
-			name := f
-			if i := strings.IndexByte(rest, '/'); i >= 0 {
-				name = prefix + rest[:i+1]
-			}
+			name := childName(f)
 			if _, seen := byName[name]; !seen {
 				order = append(order, name)
 			}
 			byName[name] = append(byName[name], f)
 		}
-		out := make([]unit, 0, len(order))
+		out = make([]unit, 0, len(order))
 		for _, name := range order {
 			out = append(out, unit{name, byName[name]})
 		}
@@ -60,7 +117,13 @@ func splitShards(files []string, n int) [][]string {
 	}
 	// Only code is dealt: a copy handed LICENSE and a lockfile spends a whole
 	// agent run on nothing. A tree with no code splits what it has.
-	if code := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return !evidence.IsSource(f) }); len(code) > 0 {
+	var code []string
+	for _, f := range files {
+		if evidence.IsSource(f) {
+			code = append(code, f)
+		}
+	}
+	if len(code) > 0 {
 		files = code
 	}
 	units := group("", files)
@@ -68,16 +131,29 @@ func splitShards(files []string, n int) [][]string {
 	for {
 		i := -1
 		for j, u := range units {
+			// Largest first; on a tie the smaller name wins, so the
+			// choice does not depend on the order the listing named
+			// the directories (the unsorted grouping's order).
 			if strings.HasSuffix(u.name, "/") && len(u.files) > 1 && !whole[u.name] &&
-				(i < 0 || len(u.files) > len(units[i].files)) {
+				(i < 0 || len(u.files) > len(units[i].files) ||
+					(len(u.files) == len(units[i].files) && u.name < units[i].name)) {
 				i = j
 			}
 		}
-		if i < 0 || len(units[i].files)*2*n <= len(files) {
+		// The two comparisons against n are divided forms, not products:
+		// len(files) and len(units) are bounded by the listing in memory,
+		// but n is a flag value, and splitEntriesMax*n wrapping negative
+		// at a huge n would read the entry cap as already exceeded (or
+		// never exceeded) the wrong way. Dividing first is exact here
+		// because the left operands are integers: f*2*n <= L iff
+		// f*2 <= L/n, and count > 20*n iff count/20 > n, or count/20 == n
+		// with a remainder.
+		if i < 0 || len(units[i].files)*2 <= len(files)/n {
 			break
 		}
 		children := group(units[i].name, units[i].files)
-		if len(units)-1+len(children) > splitEntriesMax*n {
+		count := len(units) - 1 + len(children)
+		if count/splitEntriesMax > n || count/splitEntriesMax == n && count%splitEntriesMax != 0 {
 			// Kept whole, and the next largest is tried: one flat directory
 			// must not stop a deep one from being split.
 			whole[units[i].name] = true
@@ -88,11 +164,16 @@ func splitShards(files []string, n int) [][]string {
 	slices.SortFunc(units, func(a, b unit) int {
 		return cmp.Or(cmp.Compare(len(b.files), len(a.files)), strings.Compare(a.name, b.name))
 	})
+	// Dealing width: no shard past the first len(units) can win a unit
+	// (the lightest empty shard is the first empty one, and a unit is
+	// dealt only while an under-cap shard remains), so the search and
+	// the load slice stop there. The shards past the width stay empty.
+	width := min(n, max(1, len(units)))
 	shards := make([][]string, n)
-	load := make([]int, n)
+	load := make([]int, width)
 	for _, u := range units {
 		best := -1
-		for k := range n {
+		for k := range width {
 			if len(shards[k]) < splitEntriesMax && (best < 0 || load[k] < load[best]) {
 				best = k
 			}
@@ -117,22 +198,43 @@ type splitKey struct {
 
 // splitScope is the scope copy q of a split pass runs under. The first copy
 // of a pass to ask lists the tree its lane checkout holds and cuts it; the
-// rest reuse that cut, so the copies never overlap.
+// rest reuse that cut, so the copies never overlap. A part outside the cut
+// (a non-split copy, parts 0, or a part past the copies the cut was made
+// for) is an empty scope rather than an index into another copy's shard:
+// indexing would hand one copy another's files, overlapping their work.
 func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) ([]string, error) {
+	if q.part < 1 || q.part > q.parts {
+		return nil, nil
+	}
 	key := splitKey{q.review, q.loop}
+	// The listing and the cut run without mu: `git ls-files` over a large
+	// tree is the slow part, and holding the runner's lock across it stalls
+	// every other lane's scope and session reads behind one subprocess.
+	// Copies of the same pass that arrive together may each cut the same
+	// listing; the result depends on the listing alone, so the cuts agree
+	// and the loser's is simply discarded.
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	shards, ok := r.splits[key]
+	r.mu.Unlock()
 	if !ok {
-		files, err := gitx.Open(wt.Dir).ListFilesAtMost(ctx, 0)
+		files, err := gitx.Open(wt.Dir).ListFilesAtMost(ctx, splitMaxFiles)
 		if err != nil {
 			return nil, err
 		}
 		shards = splitShards(files, q.parts)
-		if r.splits == nil {
-			r.splits = map[splitKey][][]string{}
+		r.mu.Lock()
+		if existing, raced := r.splits[key]; raced && existing != nil {
+			shards = existing
+		} else {
+			if r.splits == nil {
+				r.splits = map[splitKey][][]string{}
+			}
+			r.splits[key] = shards
 		}
-		r.splits[key] = shards
+		r.mu.Unlock()
+	}
+	if q.part-1 >= len(shards) {
+		return nil, nil
 	}
 	return shards[q.part-1], nil
 }

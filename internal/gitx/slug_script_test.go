@@ -107,6 +107,27 @@ func TestTopicSlugLowercasesInEveryScript(t *testing.T) {
 	}
 }
 
+func TestProvisionalTipFragmentCutsOnRuneBoundary(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	for _, baseTip := range []string{"a漢字漢字", "ab漢字", "é漢字漢", "abcdef123456"} {
+		name := StackLoopProvisionalBranch(baseTip, 1, 0, "sec-review")
+		if !utf8.ValidString(name) {
+			t.Errorf("StackLoopProvisionalBranch(%q) = %q, not valid UTF-8", baseTip, name)
+		}
+		if err := r.ValidateBranchName(ctx, name); err != nil {
+			t.Errorf("StackLoopProvisionalBranch(%q) = %q is not a valid ref: %v", baseTip, name, err)
+		}
+		tip := name[strings.LastIndex(name, "-wip-")+5:]
+		if len(tip) > 6 || len(tip) == 0 {
+			t.Errorf("tip fragment %q for %q is %d bytes, want 1..6 on a rune boundary", tip, baseTip, len(tip))
+		}
+	}
+	if got := StackLoopProvisionalBranch("abcdef123456", 1, 0, "sec-review"); !strings.HasSuffix(got, "-wip-abcdef") {
+		t.Fatalf("ASCII tip fragment = %q, want -wip-abcdef (6 bytes unchanged)", got)
+	}
+}
+
 // topicSlugMax bounds the bytes of the ref fragment, not its runes. Charging a
 // multi-byte letter one unit let a subject of two-byte Cyrillic overshoot the
 // budget, and the fragment is what lands in refs/heads.

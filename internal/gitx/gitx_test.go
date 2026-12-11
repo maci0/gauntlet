@@ -264,14 +264,15 @@ func newRepo(t *testing.T) *Repo {
 		}
 	}
 	run("init", "-q", "-b", "main")
-	run("config", "user.email", "test@example.invalid")
-	run("config", "user.name", "test")
 	if err := os.WriteFile(filepath.Join(dir, "main.go"),
 		[]byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	run("add", "-A")
-	run("commit", "-qm", "init")
+	// Identity as -c flags on the commit itself: two `git config` spawns
+	// per newRepo (35 callers) bought a config the commit was the only
+	// reader of.
+	run("-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit", "-qm", "init")
 
 	r := Open(dir)
 	if !r.HasBaseline() {
@@ -315,6 +316,24 @@ func TestSampleCountsUntrackedAndSkipsOwnArtifacts(t *testing.T) {
 	st, ok = r.Sample(ctx, nil)
 	if !ok || st.Ins != 5 {
 		t.Fatalf("the cached sample must serve a caller holding the same set, got %+v ok=%v", st, ok)
+	}
+}
+
+// The human-co-author case is a kept seed in FuzzStripAITrailers, but a
+// fuzz seed is not a verdict: it runs only under -fuzz. This pins the
+// documented contract so a key-only match cannot strip a person.
+func TestStripAITrailersKeepsAHumanCoAuthor(t *testing.T) {
+	msg := "fix: guard the nil map write\n\nCo-Authored-By: Human <human@example.com>\nSigned-off-by: Human <human@example.com>\n"
+	if got := stripAITrailers(msg); got != msg {
+		t.Fatalf("a human co-author was stripped:\ngot  %q\nwant %q", got, msg)
+	}
+	ai := "fix: guard the nil map write\n\nCo-Authored-By: Cursor <cursoragent@cursor.com>\nGenerated-by: Cursor\n"
+	got := stripAITrailers(ai)
+	if strings.Contains(got, "cursoragent") || strings.Contains(got, "Generated-by") {
+		t.Fatalf("an AI trailer survived the strip:\n%q", got)
+	}
+	if !strings.Contains(got, "fix: guard the nil map write") {
+		t.Fatalf("the subject was lost:\n%q", got)
 	}
 }
 

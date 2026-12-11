@@ -202,6 +202,8 @@ func dropPartialRune(b []byte) []byte {
 	return b
 }
 
+// Release clears the noted lock file and closes the lock. It is a no-op on
+// a nil or already-released lock.
 func (l *Lock) Release() {
 	if l == nil {
 		return
@@ -213,8 +215,12 @@ func (l *Lock) Release() {
 	}
 	fd := l.fd
 	l.fd = -1
-	unhold(l.path)
+	// Clear the note and drop the flock before freeing the registry slot:
+	// a successor registers the instant the slot frees, and on macOS,
+	// where flock is per-process, this process's unlock would otherwise
+	// drop the successor's just-acquired lock on the same file.
 	_ = syscall.Ftruncate(fd, 0)
 	_ = syscall.Flock(fd, syscall.LOCK_UN)
+	unhold(l.path)
 	_ = syscall.Close(fd)
 }

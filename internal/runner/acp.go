@@ -10,10 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -174,18 +178,186 @@ var errACPAgentUnsupported = errors.New("ACP agent cannot reliably report failed
 var errACPPromptFailed = errors.New("ACP prompt failed")
 var errArchivedKimi = errors.New("kimi-cli 1.52.0 no longer runs prompts; install a working Kimi CLI")
 
-func archivedKimi(parent context.Context, binary, dir string) bool {
+// ACP capability probes exec the agent CLI (`--help`, `--version`) once per
+// withACP call, which is once per review launch, every retry included. An
+// installed CLI's help does not change between launches in one run, so the
+// answers are memoized for the process lifetime, keyed on the resolved
+// binary path, a fingerprint of that file (size and modification time), the
+// argv, the working directory the probe ran in, and the PATH it resolved
+// against: a different binary (a --bin override), a binary replaced at the
+// same path, a different PATH, or a probe in another tree is a different
+// question and probes fresh. Without the fingerprint a replaced binary
+// would be served the cached answer for its predecessor, and the gate
+// would pass or fail a launch on a program that is no longer there.
+// Lanes probe concurrently, so one in-flight answer is shared
+// (singleflight) rather than exec'd once per lane.
+// TestACPProbesRunOncePerKey counts execs so a memoization regression fails
+// as a test, not as slower launches a benchmark without a budget would
+// pass. A probe a cancelled context cut short stores nothing: cancellation
+// is this caller's state,
+// not the binary's, and caching its false would misreport every later
+// launch. The cache is process-lifetime and unbounded in entries, but its
+// keys are the handful of agent binaries a run addresses, so the bound is
+// the installed toolset, not input size.
+type acpProbeKey struct {
+	binary string
+	// stamp is the resolved file's size and modification time, taken at
+	// key time; a binary replaced in place changes at least one.
+	stamp string
+	dir   string
+	path  string
+	argv  string
+}
+
+type acpProbeCall struct {
+	done chan struct{}
+}
+
+var acpProbes = struct {
+	sync.Mutex
+	calls map[acpProbeKey]*acpProbeCall
+	ans   map[acpProbeKey]bool
+	strs  map[acpProbeKey]string
+}{calls: map[acpProbeKey]*acpProbeCall{}, ans: map[acpProbeKey]bool{}, strs: map[acpProbeKey]string{}}
+
+// probeKey resolves binary the way the probe's child environment does
+// (absolute-only PATH, in dir), so a bare name keys on the file that would
+// actually run, and a PATH change between probes keys anew. The resolved
+// file is fingerprinted by size and modification time, so the same path
+// naming a replaced binary keys anew as well; an unstattable binary keeps
+// an empty stamp and keys on its path alone, as before.
+func probeKey(binary, dir string, argv ...string) acpProbeKey {
+	resolved := binary
+	if !filepath.IsAbs(binary) && !strings.ContainsRune(binary, filepath.Separator) {
+		// agent.Resolve is the memoized PATH walk; runx.LookPath re-stats
+		// every PATH entry on every launch, cache hit or not.
+		if p := agent.Resolve(binary); p != "" {
+			resolved = p
+		}
+	}
+	stamp := ""
+	if fi, err := os.Stat(resolved); err == nil {
+		stamp = fmt.Sprintf("%d:%d", fi.Size(), fi.ModTime().UnixNano())
+	}
+	return acpProbeKey{binary: resolved, stamp: stamp, dir: dir, path: runx.AbsPATH(), argv: strings.Join(argv, "\x00")}
+}
+
+// runProbe executes fn once per key: a completed answer is served from
+// store, concurrent callers wait for the in-flight probe, and a probe fn
+// reports as aborted (a cancelled context) stores nothing.
+func runProbe[T any](store map[acpProbeKey]T, key acpProbeKey, fn func() (T, bool)) T {
+	return runProbeCtx(context.Background(), store, key, fn)
+}
+
+// runProbeCtx is runProbe for a caller whose context may cancel while a
+// lane-mate's probe is in flight: the waiter stops waiting with the zero
+// answer its own cancelled launch would get from fn, instead of parking
+// until the leader finishes (up to its probe timeout past this caller's
+// cancellation). The leader is unaffected: it still stores its answer.
+func runProbeCtx[T any](ctx context.Context, store map[acpProbeKey]T, key acpProbeKey, fn func() (T, bool)) T {
+	for {
+		acpProbes.Lock()
+		if v, ok := store[key]; ok {
+			acpProbes.Unlock()
+			return v
+		}
+		if c, ok := acpProbes.calls[key]; ok {
+			acpProbes.Unlock()
+			select {
+			case <-c.done:
+			case <-ctx.Done():
+				var zero T
+				return zero
+			}
+			continue
+		}
+		c := &acpProbeCall{done: make(chan struct{})}
+		acpProbes.calls[key] = c
+		acpProbes.Unlock()
+		probeExecs.Add(1)
+		// A panicking leader must still retire its in-flight entry and
+		// wake its waiters: without this, a waiter parks forever on a
+		// call nobody will finish, and Background-context callers have
+		// no cancellation to escape with. The panic re-raises after
+		// cleanup so it is not swallowed.
+		v, done := func() (v T, done bool) {
+			defer func() {
+				if p := recover(); p != nil {
+					acpProbes.Lock()
+					delete(acpProbes.calls, key)
+					close(c.done)
+					acpProbes.Unlock()
+					panic(p)
+				}
+			}()
+			return fn()
+		}()
+		acpProbes.Lock()
+		if done {
+			store[key] = v
+		}
+		delete(acpProbes.calls, key)
+		close(c.done)
+		acpProbes.Unlock()
+		return v
+	}
+}
+
+func probeBool(ctx context.Context, key acpProbeKey, fn func() (bool, bool)) bool {
+	return runProbeCtx(ctx, acpProbes.ans, key, fn)
+}
+
+func probeStr(ctx context.Context, key acpProbeKey, fn func() (string, bool)) string {
+	return runProbeCtx(ctx, acpProbes.strs, key, fn)
+}
+
+// probeHelp runs argv in dir under a five-second timeout and returns its
+// combined stdout and stderr. ok is false, with the settled verdict for a
+// failed run, when the command does not run to completion.
+func probeHelp(parent context.Context, binary, dir string, argv ...string) (help string, ok, settled bool) {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "--version")
+	cmd := exec.CommandContext(ctx, binary, argv...)
 	cmd.Dir, cmd.Env = dir, runx.EnvIn(dir)
-	out, _ := runx.Bound(cmd, 64<<10, runx.WaitGrace)
+	out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	if cmd.Run() != nil {
+		return "", false, probeSettled(ctx, parent)
+	}
+	return out.String() + "\n" + errOut.String(), true, true
+}
+
+// probeExecs counts probe fn runs process-wide. Memoization is proved by
+// counting execs, not by wall time on a shared machine: a cache that stopped
+// memoizing would pass a timing check on a fast host while exec'ing once per
+// launch. TestACPProbesRunOncePerKey reads it; no verdict reads it.
+var probeExecs atomic.Int64
+
+func probeExecCount() int64 { return probeExecs.Load() }
+
+// probeSettled reports whether a failed probe ran to a settled answer:
+// the probe's own deadline fired, or its parent ended first, and either
+// says the command did not finish rather than that it answered false.
+// Only a probe that ended on its own (exit error, parent alive, own
+// deadline unfired) settles false. A probe a cancelled context cut
+// short stores nothing (runProbe's rule), so the next caller probes
+// fresh instead of inheriting a timeout read as a verdict.
+func probeSettled(ctx, parent context.Context) bool {
+	if ctx.Err() != nil || parent.Err() != nil {
 		return false
 	}
-	line, _, _ := strings.Cut(out.String(), "\n")
-	return strings.TrimSpace(line) == "kimi, version 1.52.0"
+	return true
+}
+
+func archivedKimi(parent context.Context, binary, dir string) bool {
+	return probeBool(parent, probeKey(binary, dir, "--version"), func() (bool, bool) {
+		help, ok, settled := probeHelp(parent, binary, dir, "--version")
+		if !ok {
+			return false, settled
+		}
+		line, _, _ := strings.Cut(help, "\n")
+		return strings.TrimSpace(line) == "kimi, version 1.52.0", true
+	})
 }
 
 func acpErrorText(s string) string {
@@ -195,66 +367,62 @@ func acpErrorText(s string) string {
 
 // dshACP detects the automation profile without invoking bunx or a wrapper.
 func dshACP(parent context.Context, binary, dir string) bool {
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "--profile", "acp", "--help")
-	cmd.Dir, cmd.Env = dir, runx.EnvIn(dir)
-	out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
-	defer runx.KillGroup(cmd, syscall.SIGKILL)
-	return cmd.Run() == nil && strings.Contains(out.String()+"\n"+errOut.String(), "Agent Client Protocol")
+	return probeBool(parent, probeKey(binary, dir, "--profile", "acp", "--help"), func() (bool, bool) {
+		help, ok, settled := probeHelp(parent, binary, dir, "--profile", "acp", "--help")
+		if !ok {
+			return false, settled
+		}
+		return strings.Contains(help, "Agent Client Protocol"), true
+	})
 }
 
 // grokACP requires the local-only and approval flags as well as stdio support.
 func grokACP(parent context.Context, binary, dir string) bool {
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "agent", "--help")
-	cmd.Dir, cmd.Env = dir, runx.EnvIn(dir)
-	out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
-	defer runx.KillGroup(cmd, syscall.SIGKILL)
-	if cmd.Run() != nil {
-		return false
-	}
-	help := out.String() + "\n" + errOut.String()
-	return strings.Contains(help, "stdio") && strings.Contains(help, "--no-leader") && strings.Contains(help, "--always-approve")
+	return probeBool(parent, probeKey(binary, dir, "agent", "--help"), func() (bool, bool) {
+		help, ok, settled := probeHelp(parent, binary, dir, "agent", "--help")
+		if !ok {
+			return false, settled
+		}
+		return strings.Contains(help, "stdio") && strings.Contains(help, "--no-leader") && strings.Contains(help, "--always-approve"), true
+	})
 }
 
 // subcommandACP detects the native subcommand without assuming all versions have it.
 func subcommandACP(parent context.Context, binary, dir string) bool {
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "acp", "--help")
-	cmd.Dir = dir
-	cmd.Env = runx.EnvIn(dir)
-	out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
-	defer runx.KillGroup(cmd, syscall.SIGKILL)
-	return cmd.Run() == nil && strings.Contains(out.String()+"\n"+errOut.String(), "Agent Client Protocol")
+	return probeBool(parent, probeKey(binary, dir, "acp", "--help"), func() (bool, bool) {
+		help, ok, settled := probeHelp(parent, binary, dir, "acp", "--help")
+		if !ok {
+			return false, settled
+		}
+		return strings.Contains(help, "Agent Client Protocol"), true
+	})
 }
 
 // acpFlag selects a documented ACP flag only when the installed CLI lists it.
 func acpFlag(parent context.Context, binary, dir string) string {
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "--help")
-	cmd.Dir = dir
-	cmd.Env = runx.EnvIn(dir)
-	out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
-	defer runx.KillGroup(cmd, syscall.SIGKILL)
-	if cmd.Run() != nil {
-		return ""
-	}
-	help := out.String() + "\n" + errOut.String()
-	for field := range strings.FieldsSeq(help) {
-		if strings.TrimRight(field, ",") == "--acp" {
-			return "--acp"
+	return probeStr(parent, probeKey(binary, dir, "--help"), func() (string, bool) {
+		help, ok, settled := probeHelp(parent, binary, dir, "--help")
+		if !ok {
+			return "", settled
 		}
-	}
-	for field := range strings.FieldsSeq(help) {
-		if strings.TrimRight(field, ",") == "--experimental-acp" {
-			return "--experimental-acp"
+		// One pass: --acp wins wherever it appears, so an earlier
+		// --experimental-acp is only remembered, never returned ahead of a
+		// later --acp; the second scan this replaces re-tokenized the whole
+		// help text to learn whether the first flag was absent.
+		experimental := false
+		for field := range strings.FieldsSeq(help) {
+			switch strings.TrimRight(field, ",") {
+			case "--acp":
+				return "--acp", true
+			case "--experimental-acp":
+				experimental = true
+			}
 		}
-	}
-	return ""
+		if experimental {
+			return "--experimental-acp", true
+		}
+		return "", true
+	})
 }
 
 // acpSession exchanges newline-delimited JSON-RPC with one agent process.
@@ -270,6 +438,16 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 		return err
 	}
 	stage := 1
+	// stageKey is strconv.Itoa(stage), kept beside it: the per-message id
+	// check below builds it once per streamed line, and a session/prompt
+	// turn streams many (text chunks, tool calls), so fmt.Sprint here was
+	// an allocation per streamed event on the hot path. Every stage
+	// assignment updates both (see setStage).
+	stageKey := "1"
+	setStage := func(n int) {
+		stage = n
+		stageKey = strconv.Itoa(n)
+	}
 	session := ""
 	sessionMethod := "session/new"
 	sessionParams := map[string]any{"cwd": dir, "mcpServers": []any{}}
@@ -379,7 +557,7 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 			}
 			continue
 		}
-		if string(msg.ID) != fmt.Sprint(stage) {
+		if string(msg.ID) != stageKey {
 			continue
 		}
 		if msg.Error != nil {
@@ -388,7 +566,7 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 			}
 			if stage == 2 && msg.Error.Code == -32000 && authMethod != "" && !triedAuthentication {
 				triedAuthentication = true
-				stage = 7
+				setStage(7)
 				if err := request(stage, "authenticate", map[string]string{"methodId": authMethod}); err != nil {
 					return err
 				}
@@ -410,14 +588,14 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 				return fmt.Errorf("%w: %s", errACPAuthenticationRequired, acpErrorText(message))
 			}
 			if stage == 6 && msg.Error.Code == -32601 && legacyModeAdvertised {
-				stage = 8
+				setStage(8)
 				if err := request(stage, "session/set_mode", map[string]string{"sessionId": session, "modeId": mode}); err != nil {
 					return err
 				}
 				continue
 			}
 			if stage == 3 && msg.Error.Code == -32601 && legacyModelAdvertised {
-				stage = 9
+				setStage(9)
 				if err := request(stage, "session/set_model", map[string]string{"sessionId": session, "modelId": model}); err != nil {
 					return err
 				}
@@ -488,7 +666,7 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 			if requireResume && !canResume && !result.Capabilities.LoadSession {
 				return errACPResumeUnsupported
 			}
-			stage = 2
+			setStage(2)
 			if resume != "" {
 				if canResume {
 					sessionMethod = "session/resume"
@@ -503,7 +681,7 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 				return err
 			}
 		case 7:
-			stage = 2
+			setStage(2)
 			if err := request(stage, sessionMethod, sessionParams); err != nil {
 				return err
 			}
@@ -549,14 +727,14 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 			if sessionID != nil {
 				sessionID(session)
 			}
-			stage = 5
+			setStage(5)
 			if model != "" {
-				stage = 3
+				setStage(3)
 			} else if effort != "" {
-				stage = 4
+				setStage(4)
 			}
 			if mode != "" {
-				stage = 6
+				setStage(6)
 			}
 			if err := advance(); err != nil {
 				return err
@@ -572,11 +750,11 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 			} else {
 				confirmedModel = true
 			}
-			stage = 5
+			setStage(5)
 			if selectedMode && model != "" {
-				stage = 3
+				setStage(3)
 			} else if effort != "" {
-				stage = 4
+				setStage(4)
 			}
 			if err := advance(); err != nil {
 				return err
@@ -623,11 +801,11 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 				confirmedEffort = true
 			}
 			if stage == 6 && model != "" {
-				stage = 3
+				setStage(3)
 			} else if (stage == 3 || stage == 6) && effort != "" {
-				stage = 4
+				setStage(4)
 			} else {
-				stage = 5
+				setStage(5)
 			}
 			if err := advance(); err != nil {
 				return err

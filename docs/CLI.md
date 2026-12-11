@@ -18,7 +18,7 @@ installed.
 | `gauntlet show <run-id>` | replay one run's journal |
 | `gauntlet resume [<run-id>]` | with no id, list the runs a crash cut off (an OOM kill, a crashed session, a power cut) and whether each can continue; with one, continue that run where it stopped. See [Resuming after a crash](RUNS.md#resuming-after-a-crash). |
 | `gauntlet schema [command]` | print the clispec description of this command. No network, no config, and no state root. A command path keeps that command and the top-level fields. The description follows [the CLI Spec](https://clispec.dev) v0.3, which is a candidate and not a conformance badge. |
-| `gauntlet version` / `help` | print the version / this help. In JSON the version document also carries `build_mode` (`plain`, `race`, `cover`, or `race+cover`), naming how this binary was compiled |
+| `gauntlet version` / `help` | print the version and, in text, the build mode beside it (`gauntlet <version> (plain)`; `race`, `cover`, or `race+cover` otherwise, with `gcflags=…`, `asan`, or `msan` named beside them when recorded) / this help. In JSON the version document carries the same mode as `build_mode`, naming how this binary was compiled |
 
 Each subcommand reads only the flags that mean something to it: `pick` takes
 `-C/--dir`, `--dirs` (and its `--target-dirs` alias), and `--prompt-dir`;
@@ -148,7 +148,7 @@ before changing code.
 |---|---|---|
 | `-a, --agents LIST` | auto-detect | `tool`, `tool:model`, `tool@effort`, or `tool:model@effort` entries (`claude:opus-5@xhigh`, `codex@medium`); `mixed` (also `all` or `random`) means every installed agent eligible for auto-detection; opt-in agents must be named explicitly. The model id and effort level are passed to the agent verbatim: gauntlet cannot know which pairs a third-party agent serves, so an unserved value fails at launch. The part after the **last** `@` is the effort, since `:` and `/` occur inside model ids; a model id that itself ends in `@something` therefore cannot be written without an effort. Only `claude`, `codex`, `opencode`, `microagent`, and defined agents with an `effort` list (or an `{effort}` placeholder) accept an effort; the rest refuse at startup. OpenCode 2 requires a model when an effort is specified. Repeatable. |
 | `--bin TOOL=PATH` | none | Run an agent from a specific executable. Repeatable. |
-| `--agent-cmd NAME=ARGV` | none | Define an agent gauntlet does not ship, e.g. `pi='pi -p {prompt}'`. Repeatable; `~/.local/state/gauntlet/agents.json` makes it permanent. |
+| `--agent-cmd NAME=ARGV` | none | Define an agent gauntlet does not ship, for example `pi='pi -p {prompt}'`. Repeatable; `~/.local/state/gauntlet/agents.json` makes it permanent. |
 | `--continue-sessions` | off | Resume each agent's session between reviews (reuses context, bleeds context). Conflicts with `--jobs > 1` and `--stacked-prs`, which require fresh agent sessions for isolated reviews. |
 
 #### Selecting the model for `zcode`
@@ -267,7 +267,7 @@ runs.
 | `-C, --dir DIR` | cwd | Directory to review. |
 | `--dirs LIST` | none | Review several directories in parallel; globs are expanded. Conflicts with `--dir`. Also accepted as `--target-dirs`, the name the Python tool used. |
 | `--retries N` | 2 | Reruns of a failed review on the same agent, waiting longer each time (5s, then doubling, jittered, capped at 2m). A value above 5 is clamped to 5 with a warning. Each retry starts from the same tree the first attempt saw. A run that exhausts them still falls back to another agent. Retries and fallback require a restorable starting tree; unavailable snapshots (including outside Git) or failed restoration stop them. Timeouts are never retried, and neither is a command that would not build: the same argv would fail the same way, so that goes straight to the fallback. Retries and fallback stop when a run budget is exhausted, including during backoff. |
-| `-j, --jobs N` | 1 | Parallel lanes **per directory**; >1 uses N persistent worktrees and merges back. A lane that has run its reviews of one loop starts its reviews of the next without waiting for the other lanes, so loops overlap; a review never runs twice at once, so a lane whose next review is still running in an earlier loop waits for it. With `--dirs`, the agents running at once are `jobs x directories`. Above 1, without `--jobs-target`, the run needs a repository with at least one commit and no uncommitted changes to tracked files, which it refuses to start without: commit or stash first. Untracked files are fine, and stay out of the review. |
+| `-j, --jobs N` | 1 | Parallel lanes **per directory**, capped at 64: a larger value is refused (each lane sizes a slice entry, a goroutine, and an agent process); >1 uses N persistent worktrees and merges back. A lane that has run its reviews of one loop starts its reviews of the next without waiting for the other lanes, so loops overlap; a review never runs twice at once, so a lane whose next review is still running in an earlier loop waits for it. With `--dirs`, the agents running at once are `jobs x directories`. Above 1, without `--jobs-target`, the run needs a repository with at least one commit and no uncommitted changes to tracked files, which it refuses to start without: commit or stash first. Untracked files are fine, and stay out of the review. |
 | `-t, --timeout DUR` | `30m` | Per-review timeout (`90s`, `30m`, `1h`, `2d`). |
 | `--runtime DUR` | unlimited | Elapsed-time budget for the whole run, measured on the monotonic clock so an NTP step or a manual clock change cannot exhaust or extend it. |
 | `--token-budget N` | unlimited | Stop starting reviews once reported tokens total N across all loops, lanes, agents, and directories. A review reaching N on its own is stopped as `OVER BUDGET` and not retried; other in-flight reviews finish. Final commit and merge steps still run. The live cap trusts machine-readable usage or transcript counters, not numbers in prose. `--stream=false` can still use transcript counts where available. Commit and conflict agent usage is excluded, and missing counters can undercount, so this is not a hard provider spend quota. |
@@ -391,7 +391,7 @@ resume`: it names the handoff file passed across the exec.)
 | Signal | Effect |
 |---|---|
 | `SIGQUIT` (`Ctrl-\`) | Finish gracefully: no new review starts, running reviews finish and complete the configured commit, push, publication, and merge steps, then the run exits normally. `s` on the dashboard does the same. |
-| `SIGINT` (`Ctrl-C`) | Staged. The first finishes gracefully, exactly like `SIGQUIT`: running reviews finish and complete the configured commit, push, publication, and merge steps. The second terminates the running reviews and exits 130. The third force-kills. A `Ctrl-C` after any finish request skips straight to terminating. |
+| `SIGINT` (`Ctrl-C`) | Staged during a review run. The first finishes gracefully, exactly like `SIGQUIT`: running reviews finish and complete the configured commit, push, publication, and merge steps. The second terminates the running reviews and exits 130. The third force-kills. A `Ctrl-C` after any finish request skips straight to terminating. Other commands (`pick`, `resume`, `update`, `doctor`, `runs`, `show`) stop on the first `Ctrl-C`. |
 | `SIGTERM` | Terminate the running reviews and exit 130. A second one force-kills. Not staged: a supervisor's `SIGTERM` means stop now. |
 
 ## Exit codes
@@ -484,9 +484,9 @@ root may mix it with a variable (`$AGENT_HOME/{dir}/sessions`). `usage.cumulativ
 switches the reader to subtracting a per-session baseline, for a format whose
 counters only ever grow across the whole file rather than resetting per record;
 `usage.header_cwd` says the working directory appears once at the top of a
-session file rather than on every record. `model` (e.g.
+session file rather than on every record. `model` (for example
 `["--model", "{model}"]`) is appended when a spec pins a model, and `effort`
-(e.g. `["--effort", "{effort}"]`) likewise when a spec pins a reasoning
+(for example `["--effort", "{effort}"]`) likewise when a spec pins a reasoning
 effort; without an `effort` list (or an `{effort}` placeholder in `argv`),
 `name:model@effort` is refused at startup. When specified, `model` must contain
 the `{model}` placeholder, and `effort` must contain `{effort}`; neither `model`,

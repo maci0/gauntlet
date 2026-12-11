@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/lipgloss"
+
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -44,5 +46,26 @@ func TestFeedFilterDoesNotShowLinesItHides(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("f")})
 	if got := stripANSI(m.renderFeed(90, 6)); strings.Contains(got, "nothing matches") {
 		t.Fatalf("widening left the notice up:\n%s", got)
+	}
+}
+
+// A feed line that bypasses pushFeed's sanitizing still takes the measured
+// clip: a tab expands under Render, a wide glyph is two cells, and neither
+// may ride the ASCII width arithmetic past the pane.
+func TestFeedUnmeasuredTextStillClipsToThePane(t *testing.T) {
+	m := newModel(demoConfig())
+	m.w, m.h, m.ready = 100, 40, true
+	for _, text := range []string{
+		"a\tb\tc\td\te\tf\tg\th\ti\tj\tk\tl\tm\tn\to\tp",
+		"你好你好你好你好你好你好你好你好你好你好你好你好你好你好",
+		"plain ascii line that fits",
+	} {
+		m.feed = []feedLine{{text: text, kind: normalize.Plain}}
+		m.feedDirty = true
+		for line := range strings.SplitSeq(m.renderFeed(24, 2), "\n") {
+			if w := lipgloss.Width(line); w > 24 {
+				t.Errorf("renderFeed(24) drew %d columns for %q:\n%s", w, text, line)
+			}
+		}
 	}
 }

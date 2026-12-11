@@ -16,7 +16,15 @@ make doctor            # every prerequisite below, checked in one run
 ```
 
 It reports every missing tool at once, with what to install and which targets
-need it, and exits 0 when nothing is missing. The targets also preflight their
+need it, and exits 0 when nothing is missing. It also probes the three
+directories a fresh clone writes before it compiles anything: the test
+scratch directory, the Go module cache (`GOMODCACHE`), and `GOPATH`, under
+which `go run` fetches the pinned analyzers. An unwritable module cache (a
+read-only home, a stale root-owned cache) otherwise passes `make doctor`
+and fails `make check` in `tidy` with permission errors naming neither path
+nor fix; `make doctor` and `make tidy` now name it and the
+`GOMODCACHE=/path/to/modcache` override, and the same probe on `GOPATH`
+names its override for the analyzer fetch. The targets also preflight their
 own tools, so an older Go fails `make build` directly and `make check-scripts`
 names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
 `make install`, and a checksum tool for `artifacts` are checked by
@@ -28,10 +36,13 @@ names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
   when the local Go is older. `make dist` and `make repro` instead require the
   exact release in `GO_VERSION` in the [Makefile](Makefile), which every CI job
   installs; a toolchain bump edits that one line, and
-  `make dist GO_VERSION=<x.y.z>` overrides it.
+  `make dist GO_VERSION=<x.y.z>` overrides it. `.go-version` declares that
+  exact release for gimme/goenv-style switchers; it does not resolve the
+  `go` line in `go.mod`.
 - GNU make and git 2.24 or newer, on Linux or macOS. The runner needs POSIX
   process groups, `flock`, and `O_NOFOLLOW`, so there is no Windows build.
-  `make doctor` checks the git floor the same way `gauntlet doctor` does.
+  `make doctor` checks the git floor and `flock` (or a `python3` fallback)
+  the same way `gauntlet doctor` does.
 - A C compiler for the race detector behind `make test`, `make test-pkg`,
   `make cover`, and `make ci`: GCC or Clang on Linux, the Xcode Command Line
   Tools on macOS. The test targets set `CGO_ENABLED=1` and check for one;
@@ -43,6 +54,9 @@ names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
   `make verify`. The Go half of the tree needs none of them. macOS ships no
   shellcheck: `brew install shellcheck`. Node's pin is in `.node-version`
   (read by nvm/fnm/volta) and must match `NODE_VERSION` in the Makefile.
+  Python is pinned in `.python-version`; with uv installed, the declared
+  interpreter is fetched on demand, and `make doctor` reports when neither a
+  local Python nor uv can provide it.
 
 ## Build and test
 
@@ -166,8 +180,9 @@ The `scripts` job lints `scripts/` with ruff (rules in
 [.github/](.github) with yamllint `--strict` (rules in [.yamllint](.yamllint)),
 runs shellcheck on `scripts/shots.sh`, on the
 `examples/zcode/macos/zcode` launcher, and on every workflow `run:` body
-(`make check-workflow-shell`), and parses the one JavaScript file,
-`examples/zcode/macos/zcode-keyring.cjs`, with `node --check`.
+(`make check-workflow-shell`), parses the one JavaScript file,
+`examples/zcode/macos/zcode-keyring.cjs`, with `node --check`, and dry-runs
+the site config with the pinned wrangler (`make site-check`).
 `make check-scripts` runs the same steps at the versions CI pins. shellcheck
 and node come from the runner image rather than `uvx`, so a local version
 that differs from `SHELLCHECK_VERSION` or `NODE_VERSION` gets a note, not a

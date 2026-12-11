@@ -31,7 +31,7 @@ func TestReadCheckpointRefusesPlantedNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
-		t.Skipf("cannot create a FIFO here: %v", err)
+		t.Fatalf("cannot create a FIFO here: %v (a skipped gate reads as a passed planted-node refusal)", err)
 	}
 
 	done := make(chan error, 1)

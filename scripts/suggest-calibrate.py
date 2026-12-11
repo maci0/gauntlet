@@ -36,7 +36,15 @@ PICK_MAX = 30
 
 
 def module_root() -> pathlib.Path:
-    """Find the repository root by walking up for go.mod."""
+    """Find the repository root by walking up for go.mod.
+
+    Returns:
+        The first parent directory containing a `go.mod` file.
+
+    Raises:
+        SystemExit: If no `go.mod` is found from this file's directory.
+
+    """
     here = pathlib.Path(__file__).resolve()
     for d in here.parents:
         if (d / "go.mod").is_file():
@@ -54,9 +62,16 @@ def gauntlet_home() -> pathlib.Path:
     the CLI, so it is refused here too rather than read. Without the variable
     the root is the XDG state directory, and a tree the CLI has not yet moved
     from ~/.gauntlet is read where it is.
+
+    Returns:
+        The directory holding the run journal.
+
+    Raises:
+        SystemExit: If `GAUNTLET_HOME` names a path that is not a directory.
+
     """
     raw = os.environ.get("GAUNTLET_HOME")
-    if raw and raw.strip():
+    if raw is not None and raw.strip():
         path = pathlib.Path(os.path.expandvars(raw.strip())).expanduser()
         if path.exists() and not path.is_dir():
             msg = f"GAUNTLET_HOME {path}: not a directory"
@@ -72,72 +87,117 @@ def gauntlet_home() -> pathlib.Path:
 
 
 def run_picks(run: pathlib.Path) -> tuple[str, set[str]]:
-    """Read one recorded run: its directory and the reviews it started in loop 1."""
+    """Read one recorded run: its directory and the reviews it started in loop 1.
+
+    Returns:
+        The run's directory (empty when the journal names none) and the
+        review names started in loop 1.
+
+    """
     directory: str = ""
-    loop, reviews = 0, set()
-    for entry in run.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            event = json.loads(entry)
-        except json.JSONDecodeError:
-            continue
-        match event.get("ev"):
-            case "run_start":
-                directory = event.get("dir")
-            case "loop_start":
-                loop = event.get("loop", 0)
-            case "review_start" if loop == 1:
-                reviews.add(event.get("review"))
+    loop = 0
+    reviews: set[str] = set()
+    # Streamed line by line: a long run's journal is the largest file this
+    # script reads, and holding it whole (plus its splitlines copy) to walk
+    # it once buys nothing.
+    with run.open(encoding="utf-8", errors="replace") as journal:
+        for entry in journal:
+            try:
+                event = json.loads(entry)
+            except json.JSONDecodeError:
+                continue
+            match event.get("ev"):
+                case "run_start":
+                    # A journal is read, not trusted: a non-string `dir` is
+                    # skipped rather than carried into the typed result.
+                    picked_dir = event.get("dir")
+                    if isinstance(picked_dir, str):
+                        directory = picked_dir
+                case "loop_start":
+                    loop = event.get("loop", 0)
+                case "review_start" if loop == 1:
+                    review = event.get("review")
+                    if isinstance(review, str):
+                        reviews.add(review)
     return directory, reviews
 
 
 def agent_picks() -> dict[str, set[str]]:
-    """Collect what the triage step scheduled, per directory, across recorded runs."""
+    """Collect what the triage step scheduled, per directory, across recorded runs.
+
+    Returns:
+        A mapping from each directory to the reviews its triage step
+        scheduled across recorded runs.
+
+    Raises:
+        SystemExit: If the run index is missing.
+
+    """
     index = gauntlet_home() / "index.jsonl"
     if not index.is_file():
         msg = f"no runs to calibrate against: {index} is missing"
         raise SystemExit(msg)
     picks: dict[str, set[str]] = {}
-    for line in index.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            summary = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not any(a in ("--suggest", "-s") for a in summary.get("args") or []):
-            continue
-        run = pathlib.Path(summary.get("path", ""))
-        if not run.is_file():
-            continue
-        directory, reviews = run_picks(run)
-        if directory and PICK_MIN <= len(reviews) <= PICK_MAX:
-            picks.setdefault(directory, set()).update(reviews)
+    # Streamed like run_picks: the index is append-only across a machine's
+    # whole history, so it only ever grows.
+    with index.open(encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            try:
+                summary = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not any(a in {"--suggest", "-s"} for a in summary.get("args") or []):
+                continue
+            run = pathlib.Path(summary.get("path", ""))
+            if not run.is_file():
+                continue
+            directory, reviews = run_picks(run)
+            if directory and PICK_MIN <= len(reviews) <= PICK_MAX:
+                picks.setdefault(directory, set()).update(reviews)
     return picks
 
 
 def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
-    """List what --suggest-agent gauntlet proposes for one directory today."""
+    """List what --suggest-agent gauntlet proposes for one directory today.
+
+    Returns:
+        The review names the suggester proposes for the directory.
+
+    Raises:
+        SystemExit: If the suggester run times out or exits nonzero.
+
+    """
     # The binary writes UTF-8; text=True alone would decode with the locale
     # encoding, which under a C/POSIX locale is ASCII and raises on the first
     # non-ASCII review name instead of scoring it.
-    proc = subprocess.run(
-        [
-            str(binary),
-            "-C",
-            directory,
-            "--suggest",
-            "--suggest-agent",
-            "gauntlet",
-            "--dry-run",
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
     # A run that failed proposed nothing, and an empty proposal set reads as a
     # complete miss: the directory keeps its place in the recall denominator
     # while nothing was actually compared. Refuse it instead of scoring it,
-    # naming the tree and what the binary said.
+    # naming the tree and what the binary said. A timed-out run refuses the
+    # same way: subprocess.TimeoutExpired carries no returncode, so without
+    # this branch the kill propagates as an uncaught traceback naming the
+    # harness instead of the tree, and no score is printed either way.
+    try:
+        proc = subprocess.run(
+            [
+                str(binary),
+                "-C",
+                directory,
+                "--suggest",
+                "--suggest-agent",
+                "gauntlet",
+                "--dry-run",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        msg = f"--suggest-agent gauntlet timed out in {directory} after 120s: nothing was compared"
+        raise SystemExit(msg) from None
     if proc.returncode != 0:
         said = proc.stderr.strip() or proc.stdout.strip() or "no output"
         msg = f"--suggest-agent gauntlet failed in {directory} (exit {proc.returncode}): {said}"
@@ -150,10 +210,18 @@ def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
 
 
 def main() -> None:
-    """Build the binary, replay the suggester, and print recall and precision."""
+    """Build the binary, replay the suggester, and print recall and precision.
+
+    Raises:
+        SystemExit: If `make` is not on PATH, the build or scoring run
+            fails, or no `--suggest` runs are recorded.
+
+    """
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
-        "--detail", action="store_true", help="print each directory and what was missed"
+        "--detail",
+        action="store_true",
+        help="print each directory and what was missed",
     )
     args = ap.parse_args()
 
@@ -180,12 +248,14 @@ def main() -> None:
     shutil.move(root / "gauntlet", binary)
 
     scores: list[tuple[int, int, int, list[str]]] = []
+    skipped: list[str] = []
     for directory, picked in sorted(agent_picks().items()):
         if not pathlib.Path(directory).is_dir():
+            skipped.append(directory)
             continue
         proposed = fast_picks(binary, directory)
         scores.append(
-            (len(picked), len(proposed), len(picked & proposed), sorted(picked - proposed))
+            (len(picked), len(proposed), len(picked & proposed), sorted(picked - proposed)),
         )
         if args.detail:
             picked_n, proposed_n, shared, missed = scores[-1]
@@ -200,9 +270,11 @@ def main() -> None:
                 f"{pathlib.Path(directory).name:<16} "
                 f"agent={picked_n:>3} fast={proposed_n:>3} "
                 f"recall={shared / picked_n:.2f} "
-                f"precision={precision_txt}"
+                f"precision={precision_txt}",
             )
             print(f"   missed: {missed}")
+    if skipped:
+        print(f"skipped {len(skipped)} recorded directories no longer on disk: {skipped}")
     if not scores:
         msg = "no --suggest runs recorded yet: nothing to calibrate against"
         raise SystemExit(msg)
@@ -217,26 +289,40 @@ def main() -> None:
     picked_total = sum(p for p, _, _, _ in scores)
     shared_total = sum(s for _, _, s, _ in scores)
     proposed_total = sum(f for _, f, _, _ in scores)
-    recall = shared_total / picked_total
-    per_dir = [(s / p, s / f) for p, f, s, _ in scores if f > 0]
+    # agent_picks keeps only directories with PICK_MIN..PICK_MAX picks, so a
+    # non-empty scores list has picked_total > 0 today; guard the division
+    # anyway, the way precision below is guarded, so a future loosening of
+    # that filter cannot turn this into a ZeroDivisionError.
+    recall = shared_total / picked_total if picked_total else 0.0
+    # Per-directory means divide by the directories they average over, not
+    # by the subset that proposed something: a directory where the suggester
+    # proposed nothing has recall 0 (it shared nothing of what the agent
+    # picked), and dropping it from the recall mean lets that directory's
+    # emptiness raise the reported mean. Precision stays undefined there,
+    # so its mean averages only the directories that did propose, the way
+    # the per-directory line above prints n/a. A directory with no picks
+    # (impossible under agent_picks' filter today) has no recall either, so
+    # it is excluded from the recall mean on the same terms.
+    recall_dirs = [(s / p) for p, _, s, _ in scores if p > 0]
+    precision_dirs = [(s / f) for _, f, s, _ in scores if f > 0]
     if proposed_total:
         precision = shared_total / proposed_total
         f1 = 2 * recall * precision / (recall + precision) if recall + precision else 0.0
         macro = (
-            sum(r for r, _ in per_dir) / len(per_dir),
-            sum(p for _, p in per_dir) / len(per_dir),
+            sum(recall_dirs) / len(recall_dirs) if recall_dirs else 0.0,
+            sum(precision_dirs) / len(precision_dirs) if precision_dirs else 0.0,
         )
         print(
             f"{len(scores)} directories: recall={recall:.2f} "
             f"precision={precision:.2f} f1={f1:.2f}  (pooled over every pick; "
-            f"per-directory means recall={macro[0]:.2f} precision={macro[1]:.2f})"
+            f"per-directory means recall={macro[0]:.2f} precision={macro[1]:.2f})",
         )
     else:
         # Nothing was proposed anywhere, so no proposal was shared: precision
         # and f1 are undefined rather than zero.
         print(
             f"{len(scores)} directories: recall={recall:.2f} "
-            f"precision=n/a f1=n/a  (nothing proposed in any directory)"
+            f"precision=n/a f1=n/a  (nothing proposed in any directory)",
         )
 
 

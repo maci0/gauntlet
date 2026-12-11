@@ -6,25 +6,216 @@ package main
 import (
 	"context"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
+// speedFlag is one flag a `go test` command can carry, in the spellings the
+// go command accepts: a single dash or two, an optional "test." prefix
+// (every test flag also answers to its -test. form), and either "=value" or
+// a following argument. Matching on the flag name, not on a substring, is
+// what keeps -benchmem from reading as -bench and -test.bench from slipping
+// past as neither.
+//
+// Two spellings carry more than their name. -covermode and -coverpkg set
+// -cover (go help testflag), so each implies the instrumentation its bare
+// name omits; speedFlags folds both to "cover" rather than judge them
+// clean. And a bool flag's space form does not consume the next word
+// (-race false still enables -race), so a value never hides the following
+// flag; only -flag=value can carry false, and refuses reads that value.
+type speedFlag struct {
+	name  string // canonical name without dashes: "bench", "race", ...
+	value string // attached =value, "" for the space/bare form
+	hasEq bool
+}
+
+// speedFlags returns the flags in one logical command, blanks standing in
+// for quotes, so a quoted '-race' still reads as the flag it is. A flag's
+// value rides with it only when written -flag=value: the space form's
+// argument is the next token, which the callers that care (benchtime) read
+// themselves.
+func speedFlags(logical string) []speedFlag {
+	fields := strings.FieldsFunc(logical, func(r rune) bool {
+		switch r {
+		case ' ', '\t', '\'', '"', '`':
+			return true
+		}
+		return false
+	})
+	var flags []speedFlag
+	for _, f := range fields {
+		f = speedToken(f)
+		name, ok := strings.CutPrefix(f, "-")
+		if !ok {
+			continue
+		}
+		name, _ = strings.CutPrefix(name, "-")
+		namePart, value, hasEq := strings.Cut(name, "=")
+		name = namePart
+		if name == "" {
+			continue
+		}
+		canonical := strings.TrimPrefix(name, "test.")
+		switch canonical {
+		case "covermode", "coverpkg": // each sets -cover (go help testflag)
+			canonical = "cover"
+		}
+		flags = append(flags, speedFlag{canonical, value, hasEq})
+	}
+	return flags
+}
+
+func hasSpeedFlag(flags []speedFlag, name string) bool {
+	for _, f := range flags {
+		if f.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// speedToken cuts trailing shell punctuation from a flag word, keeping
+// the word the shell hands go.
+//
+// Flags are words: the shell ends one at any operator, so a spelling
+// glued to an operator is still that flag beside the next command. The
+// whitespace-only split read "-race&&..." as a name no flag answers to
+// and passed a detector build timed as shipped. Cutting at the first
+// operator or quote is what the shell does; '=' stays off the list
+// because it carries the value.
+func speedToken(word string) string {
+	word = strings.TrimLeft(word, "(;")
+	if cut := strings.IndexFunc(word, func(r rune) bool {
+		switch r {
+		case ';', '&', '|', '(', ')', '<', '>', '\'', '"', '`':
+			return true
+		}
+		return false
+	}); cut >= 0 {
+		return word[:cut]
+	}
+	return word
+}
+
+// speedFlagEnabled reports whether one occurrence enables its flag.
+// Only a bool flag can be written off: -race=false (or 0) disables it,
+// a bare or -flag=true enables it, and the space form (-race false)
+// does not bind a value, so it enables. A non-bool flag's =value is its
+// argument, never a switch: -cpuprofile=false names the profile file
+// "false" and -bench=0 selects no benchmark, so judging those values
+// off passed a profile taken under -race and a figure over zero units
+// as a clean shipped run. Any =value on a non-bool flag enables it.
+func speedFlagEnabled(f speedFlag) bool {
+	if !f.hasEq {
+		return true
+	}
+	switch f.name {
+	case "race", "cover", "asan", "msan":
+	default:
+		return true
+	}
+	switch strings.ToLower(strings.Trim(f.value, `"'`+"`")) {
+	case "false", "0":
+		return false
+	}
+	return true
+}
+
+func hasEnabledSpeedFlag(flags []speedFlag, name string) bool {
+	for _, f := range flags {
+		if f.name == name && speedFlagEnabled(f) {
+			return true
+		}
+	}
+	return false
+}
+
+// instrumentedSpeedFlags reports whether the list carries an enabled
+// instrumentation flag (-race, -cover, -coverprofile) or a build flag
+// that is not the shipped mode (-gcflags, -asan, -msan). -covermode and
+// -coverpkg already fold to cover in speedFlags.
+func instrumentedSpeedFlags(flags []speedFlag) bool {
+	return hasEnabledSpeedFlag(flags, "race") || hasEnabledSpeedFlag(flags, "cover") ||
+		hasEnabledSpeedFlag(flags, "coverprofile") || hasEnabledSpeedFlag(flags, "gcflags") ||
+		hasEnabledSpeedFlag(flags, "asan") || hasEnabledSpeedFlag(flags, "msan")
+}
+
+// hasSpeedFigure reports whether the list carries an enabled speed
+// figure flag: a benchmark or a profile a gate could read as the
+// program's speed. -trace, -blockprofile, and -mutexprofile time the
+// same instrumented code -bench does, so they stand beside it rather
+// than beside the instrumentation they must not pair with.
+func hasSpeedFigure(flags []speedFlag) bool {
+	for _, name := range []string{"bench", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile"} {
+		if hasEnabledSpeedFlag(flags, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// logicalLines joins a Makefile's backslash-continued physical lines into
+// the logical commands make actually runs. A recipe is one command however
+// many physical lines it wraps over, so a speed flag on the first line and
+// -race on the next are one command timed under the detector: scanning
+// physical lines judges each half as a command that never ran.
+func logicalLines(text string) []string {
+	var out []string
+	var cur strings.Builder
+	for line := range strings.SplitSeq(text, "\n") {
+		cont := strings.HasSuffix(line, "\\")
+		if cont {
+			line = strings.TrimSuffix(line, "\\")
+		}
+		if cur.Len() > 0 {
+			cur.WriteByte(' ')
+		}
+		cur.WriteString(line)
+		if !cont {
+			out = append(out, cur.String())
+			cur.Reset()
+		}
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
 // A speed figure (a benchmark, a timing, a profile) is only the program's
 // speed in the mode a release ships. The race detector and coverage
 // instrumentation change both the code compiled and the time it takes, so
 // a figure taken under either cannot stand beside a release number. The
-// guard below fails any `go test` line in the Makefile that carries -bench,
-// -cpuprofile, or -memprofile together with -race or -cover, naming the
-// line. Naming the sanctioned targets is the Makefile's bench comment, not
-// this test's job: this test enforces the instrumentation rule and the
-// bench target's plain shape.
+// guard below fails any `go test` command in the Makefile that carries
+// a speed figure (-bench, a profile, or a trace) together with -race or
+// -cover (or a coverprofile, which is coverage), naming the command, and the dry runs
+// below fail the same pairing when it arrives through TESTFLAGS, which no
+// Makefile line spells out: `make test TESTFLAGS='-race -bench=.'` once
+// expanded to a benchmark timed under the detector while this text scan
+// read clean, because the -race sat in a variable, not on the line. Naming
+// the sanctioned targets is the Makefile's bench comment, not this test's
+// job: this test enforces the instrumentation rule and the bench target's
+// plain shape.
 func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	text := makefileText(t)
-	// Commands apart from the named list: Makefile recipes and comments
-	// only, so the guard reads the same lines a reader does.
+	// $(TESTFLAGS) carries the instrumentation a recipe never spells out:
+	// its default is TESTFLAGS ?= -race -shuffle=on, so a bench recipe that
+	// expands it times under the detector while its text names neither. The
+	// variable's own assignment is the one place the expansion is read from,
+	// so a -race added there is judged with every recipe that expands it.
+	testFlags := ""
 	for line := range strings.SplitSeq(text, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "TESTFLAGS ?="); ok {
+			testFlags = strings.TrimSpace(v)
+		}
+	}
+	testFlagsList := speedFlags(testFlags)
+	// Commands apart from the named list: Makefile recipes and comments
+	// only, so the guard reads the same commands a reader does. Logical
+	// (continued) lines, because make runs the joined command.
+	for _, line := range logicalLines(text) {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
@@ -32,21 +223,74 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		if !strings.Contains(line, "go test") && !strings.Contains(line, "$(GO) test") && !strings.Contains(line, "`go test") {
 			continue
 		}
-		if !strings.Contains(line, "-bench") && !strings.Contains(line, "-cpuprofile") && !strings.Contains(line, "-memprofile") {
+		// The Makefile's own TESTFLAGS guard echoes the flag names it
+		// refuses and expands $(GO) test on the same logical line; it is
+		// the refusal, not a timed command, so the scan must not read it
+		// as one (as the "echoed bench help" case below pins).
+		if strings.Contains(line, "a speed figure (-bench") {
 			continue
 		}
-		if strings.Contains(line, "-race") || strings.Contains(line, "-cover") {
+		flags := speedFlags(line)
+		if !hasSpeedFigure(flags) {
+			continue
+		}
+		instrumented := instrumentedSpeedFlags(flags)
+		// A recipe that expands $(TESTFLAGS) runs with whatever the
+		// variable holds today, race included, even though the recipe's
+		// own text never spells it.
+		if strings.Contains(line, "$(TESTFLAGS)") || strings.Contains(line, "${TESTFLAGS}") {
+			instrumented = instrumented || instrumentedSpeedFlags(testFlagsList)
+		}
+		if instrumented {
 			t.Errorf("speed figure taken under instrumentation in the Makefile; benchmarks run in the shipped mode (make bench), instrumented gates claim no speed:\n%s", line)
 		}
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
+	// The same rule outside the Makefile: a script or workflow that
+	// takes a speed figure (a benchmark, a profile, a trace) under
+	// -race or coverage times instrumented work as if it were the
+	// program's speed, and a figure a gate or record reads then carries
+	// the detector's cost under the program's name. Scripts and
+	// workflows are the only other places a go test command can live;
+	// scripts/shots.sh renders through make test-pkg (pinned in
+	// TestShotsPreflightTheFontsItNames), so its render line is a named
+	// unoptimized use: it writes pictures, not figures, and the race
+	// detector can only change its timing, never its output.
+	root := moduleRoot(t)
+	for _, f := range []string{
+		"scripts/shots.sh",
+		".github/workflows/ci.yml",
+		".github/workflows/release.yml",
+		".github/workflows/vulnscan.yml",
+	} {
+		body := readRepoFile(t, filepath.Join(root, f))
+		for _, line := range logicalLines(body) {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if !strings.Contains(line, "go test") && !strings.Contains(line, "$(GO) test") && !strings.Contains(line, "`go test") {
+				continue
+			}
+			if strings.Contains(line, "test-pkg PKG=./internal/ui RUN=TestWriteShots") {
+				continue // renders pictures, takes no figure; see above
+			}
+			flags := speedFlags(line)
+			if hasSpeedFigure(flags) && instrumentedSpeedFlags(flags) {
+				t.Errorf("%s: speed figure taken under instrumentation outside make bench:\n%s", f, line)
+			}
+			if hasSpeedFigure(flags) && benchtimePinned(line) {
+				t.Errorf("%s: fixed benchtime outside make bench takes an uncalibrated figure:\n%s", f, line)
+			}
+		}
+	}
 	dryRun := func(target string, args ...string) string {
 		t.Helper()
 		argv := append([]string{"--no-print-directory", "--dry-run", target}, args...)
 		cmd := exec.CommandContext(ctx, "make", argv...)
-		cmd.Dir = moduleRoot(t)
+		cmd.Dir = root
 		cmd.Env = cleanMakeEnv()
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -58,10 +302,11 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	// bench is the shipped-mode runner: no detector, no coverage, the
 	// Makefile's tags, and the named package only.
 	bench := dryRun("bench", "PKG=./internal/journal")
-	if !strings.Contains(bench, "-bench") {
+	benchFlags := speedFlags(bench)
+	if !hasSpeedFlag(benchFlags, "bench") {
 		t.Fatalf("make bench takes no benchmark:\n%s", bench)
 	}
-	if strings.Contains(bench, "-race") || strings.Contains(bench, "-cover") {
+	if instrumentedSpeedFlags(benchFlags) {
 		t.Fatalf("make bench instruments the code it times:\n%s", bench)
 	}
 	if !strings.Contains(bench, "-tags sqlite") {
@@ -70,13 +315,58 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	if !strings.Contains(bench, "internal/journal") {
 		t.Fatalf("make bench ignored PKG:\n%s", bench)
 	}
+	// Shipped mode is also a shipped instruction-set level. The Makefile
+	// exports GOAMD64=v1 and GOARM64=v8.0 (closed against an ambient
+	// `go env -w` by GOENV=off), so the bench above compiles at the
+	// baseline releases ship. Pin the effective values here: a bench
+	// whose recipe or environment carried GOAMD64=native would time
+	// vector code the shipped binary never runs while reading as the
+	// shipped figure, the same mismatch -race causes by changing the
+	// target rather than the code. A command-line override
+	// (`make bench GOAMD64=native`) still wins over the := pin by make
+	// semantics; that spelling names its own level, so it is the
+	// operator's measurement to label, not this target's default.
+	for _, want := range []string{"export GOAMD64 := v1", "export GOARM64 := v8.0"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("Makefile missing %q: without the pin a speed figure is taken at whatever level the build machine defaults to:\n%s", want, text)
+		}
+	}
+	probe := exec.CommandContext(ctx, "make", "--no-print-directory", "-s", "--eval",
+		`p:; @printf 'GOAMD64=%s GOARM64=%s\n' "$(GOAMD64)" "$(GOARM64)"`, "p")
+	probe.Dir = root
+	probe.Env = cleanMakeEnv()
+	if got, err := probe.CombinedOutput(); err != nil || !strings.Contains(string(got), "GOAMD64=v1 GOARM64=v8.0") {
+		t.Fatalf("make bench does not run at the shipped level (GOAMD64=v1 GOARM64=v8.0): %v\n%s", err, got)
+	}
+	// A denylist of the levels known today passes the next one: v4 (and
+	// GOARM64=v9.0) exist and time vector code the shipped v1/v8.0 binary
+	// never runs. Allowlist instead: every GOAMD64/GOARM64 assignment
+	// the bench expansion names must be the shipped level, so a level
+	// nobody listed yet fails here rather than slipping past as shipped.
+	// A target-specific value (bench: GOAMD64 := v3) never appears in a
+	// dry-run expansion, so the expansion reads clean over a bench that
+	// compiles at v3; the text scan below is the same check for that
+	// form, and the probe above covers the effective values. The scan
+	// reads every assignment, not any one spelling of it: a pin at the
+	// wrong level, a target-specific pin, or a second assignment on one
+	// line (the shell's last wins) each name a level releases never
+	// ship. The probe above stays the effective-values check.
+	if level, bad := nonShippedISALevel(bench); bad {
+		t.Fatalf("make bench names %s, a non-shipped instruction-set level, so its figure times a build nothing ships:\n%s", level, bench)
+	}
+	if level, bad := nonShippedISALevel(text); bad {
+		t.Fatalf("Makefile names %s, a non-shipped instruction-set level, so a timed target can compile at a level the shipped pin never named:\n%s", level, isaBadLine(text, level))
+	}
 	// A one-iteration bench reports one noisy sample of process-start
 	// overhead as ns/op: no warm-up, no calibration, nothing a slower
 	// build can be told apart by. The testing package's calibrated count
 	// is the unit; pinning -benchtime=1x would silently restore verdicts
-	// that pass and fail build noise run to run.
-	if strings.Contains(bench, "-benchtime=1x") {
-		t.Fatalf("make bench forces one timed iteration, so its figures carry no verdict:\n%s", bench)
+	// that pass and fail build noise run to run. Both flag spellings are
+	// refused (-benchtime=1x and -benchtime 1x), and so is any other
+	// iteration count: a fixed count, however large, stops the testing
+	// package calibrating to the machine the figure is taken on.
+	if benchtimePinned(bench) {
+		t.Fatalf("make bench forces a fixed iteration count, so its figures carry no calibrated verdict:\n%s", bench)
 	}
 	// A mistyped RUN pattern selects no benchmark and go test still passes;
 	// bench must refuse it the way the test targets refuse a mistyped -run,
@@ -94,7 +384,432 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 
 	// The instrumented gates keep their instrumentation; the guard above
 	// forbids only speed figures under it.
-	if got := dryRun("test-pkg", "PKG=./internal/humanize"); !strings.Contains(got, "-race") {
+	if got := dryRun("test-pkg", "PKG=./internal/humanize"); !hasSpeedFlag(speedFlags(got), "race") {
 		t.Fatalf("make test-pkg lost -race, so the gate stopped checking for races:\n%s", got)
 	}
+
+	// The guard's own parsing is exercised here, because a guard that
+	// misreads the spellings it forbids passes every recipe that uses one
+	// of them: the continued recipe, the $(TESTFLAGS) expansion, and the
+	// -test. flag forms are each a command the old per-line substring scan
+	// judged clean. Each case is the planted slowdown this guard exists to
+	// refuse; a case that stops refusing is a regression in the gate, not
+	// in a benchmark.
+	for _, tc := range []struct {
+		name    string
+		command string
+		want    bool // instrumented speed command the guard must refuse
+	}{
+		{"plain bench, no instrumentation", "\t$(GO) test -bench=. -count=1 ./internal/journal", false},
+		{"race on the same line", "$(GO) test -bench=. -race ./...", true},
+		{"race on the continued line", "$(GO) test -bench=. \\\n -race ./...", true},
+		{"coverprofile on the same line", "$(GO) test -bench=. -coverprofile=c.out ./...", true},
+		{"cpuprofile under cover", "$(GO) test -cpuprofile=c.out -cover ./...", true},
+		{"trace under race", "$(GO) test -trace=t.out --race ./...", true},
+		{"blockprofile under cover", "$(GO) test -blockprofile=b.out -test.cover ./...", true},
+		{"mutexprofile under race", "$(GO) test --mutexprofile=m.out -race ./...", true},
+		{"test. spellings", "$(GO) test -test.bench=. -test.race=true ./...", true},
+		{"double-dash spellings", "$(GO) test --bench=. --race ./...", true},
+		{"covermode sets cover", "$(GO) test -bench=. -covermode=count ./...", true},
+		{"coverpkg sets cover", "$(GO) test -bench=. -coverpkg=./pkg ./...", true},
+		{"race explicitly off", "$(GO) test -bench=. -race=false ./...", false},
+		{"cover explicitly off", "$(GO) test -bench=. -cover=false ./...", false},
+		{"cpuprofile=false names a file, not off", "$(GO) test -cpuprofile=false -race ./...", true},
+		{"bench=0 beside race still a speed pairing", "$(GO) test -bench=0 -race ./...", true},
+		{"coverprofile=false names a file under race", "$(GO) test -bench=. -coverprofile=false -race ./...", true},
+		{"gcflags=false is an argument, not off", "$(GO) test -bench=. -gcflags=false ./...", true},
+		{"race space false still on", "$(GO) test -bench=. -race false ./...", true},
+		{"race glued to and", "$(GO) test -bench=. -race&&true ./...", true},
+		{"bench glued to pipe", "$(GO) test -bench=.|tee log ./...", false},
+		{"race in subshell", "$(GO) test -bench=. (-race) ./...", true},
+		{"benchmem is not bench", "$(GO) test -benchmem ./...", false},
+		{"race without a speed flag", "$(GO) test -race ./...", false},
+		{"echoed bench help", "\techo \"bench: list with: go test $(GOTAGS) -list 'Benchmark.*' $(PKG)\"", false},
+	} {
+		if got := refuses(tc.command, testFlagsList); got != tc.want {
+			t.Errorf("%s: guard refused %v, want %v:\n%s", tc.name, got, tc.want, tc.command)
+		}
+	}
+	// $(TESTFLAGS) expands to its default, which carries -race: a bench
+	// recipe through it is instrumented though its text never spells -race.
+	if !refuses("$(GO) test $(TESTFLAGS) -bench=. ./...", testFlagsList) {
+		t.Error("a bench recipe expanding $(TESTFLAGS) (default -race) must be refused as instrumented")
+	}
+	// One iteration in either spelling, and any other fixed count. The
+	// quoted = forms are the planted cases for the FieldsFunc split: the
+	// quote that binds the value there is part of the field, so an
+	// unstripped value ends x" and reads as a duration.
+	for _, cmd := range []string{
+		"$(GO) test -bench=. -benchtime=1x ./...",
+		"$(GO) test -bench=. -benchtime 1x ./...",
+		"$(GO) test -bench=. --benchtime=100x ./...",
+		"$(GO) test -bench=. -test.benchtime=1x ./...",
+		`$(GO) test -bench=. -benchtime="1x" ./...`,
+		`$(GO) test -bench=. -benchtime='100x' ./...`,
+		`$(GO) test -bench=. -test.benchtime="1x" ./...`,
+		"$(GO) test -bench=. -benchtime=100X ./...",
+	} {
+		if !benchtimePinned(cmd) {
+			t.Errorf("a fixed benchtime must be refused as uncalibrated:\n%s", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		"$(GO) test -bench=. -count=1 ./...",
+		"$(GO) test -bench=. -benchtime=1s ./...",
+		`$(GO) test -bench=. -benchtime="1s" ./...`,
+	} {
+		if benchtimePinned(cmd) {
+			t.Errorf("a calibrated bench (no iteration count, or a duration) must not be refused:\n%s", cmd)
+		}
+	}
+	// The ISA allowlist's own planted cases: a level nobody listed yet
+	// (v4, GOARM64=v9.0) and an inline recipe assignment must fail,
+	// while the shipped levels pass. Without these the allowlist reads
+	// clean over the next level the way the denylist did over v4.
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"shipped levels", "GOAMD64=v1 go test -bench=. ./...", false},
+		{"v4 not listed yet", "GOAMD64=v4 go test -bench=. ./...", true},
+		{"arm v9", "GOARM64=v9.0 go test -bench=. ./...", true},
+		{"native", "GOAMD64=native go test -bench=. ./...", true},
+		{"inline after semicolon", "go test -bench=. ./...; GOAMD64=v2 go test -bench=. ./...", true},
+		{"second assignment on the line wins in the shell", "GOAMD64=v1 GOAMD64=v3 go test -bench=. ./...", true},
+		{"make pin at the wrong level", "GOAMD64 := v3", true},
+		{"target-specific pin", "bench: GOAMD64 := v3", true},
+		{"quoted level", `GOAMD64="v3" go test -bench=. ./...`, true},
+		{"make expansion names no level", "GOAMD64=$(GOAMD64) go test -bench=. ./...", false},
+		{"expansion of another variable names no level here", "GOAMD64=$(LEVEL) go test -bench=. ./...", false},
+		{"target-specific expansion of another variable", "bench: GOAMD64 := $(LEVEL)", true},
+		{"comment naming a level", "# a GOAMD64=v3 left behind once would differ", false},
+		{"immediate assignment", "GOAMD64 ::= v3", true},
+		{"immediate assignment shipped", "GOAMD64 ::= v1", false},
+		{"shell assignment", "GOAMD64 != v3", true},
+		{"target-specific immediate", "bench: GOAMD64 ::= v3", true},
+		{"target-specific shell", "bench: GOAMD64 != v3", true},
+		{"quoted level without trailing space", `GOAMD64="v3"`, true},
+		{"quoted shipped level without trailing space", `GOAMD64="v1"`, false},
+		{"bad level in trailing comment", "GOAMD64 := v1 # GOAMD64=v3", false},
+	} {
+		if _, got := nonShippedISALevel(tc.text); got != tc.want {
+			t.Errorf("%s: nonShippedISALevel refused %v, want %v:\n%s", tc.name, got, tc.want, tc.text)
+		}
+	}
+	// A speed flag smuggled in through TESTFLAGS lands on the same
+	// expanded line the text scan above reads in the Makefile, so the
+	// dry run must refuse the pairing there too. This is the expansion
+	// a contributor reaches for to time one package from the test
+	// target they already know; the shipped-mode runner is its
+	// replacement.
+	for _, tc := range []struct {
+		target string
+		args   []string
+	}{
+		{"test", []string{"TESTFLAGS=-race -bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race -bench=."}},
+		{"test-fast", []string{"PKG=./internal/journal", "TESTFLAGS=-cover -cpuprofile=cpu.out"}},
+		{"cover", []string{"TESTFLAGS=-race -bench=."}},
+		// Spellings and partners the old word match missed: two dashes,
+		// the -test. prefix, -covermode/-coverpkg setting -cover,
+		// -gcflags/-asan changing the build, and a profile flag beyond
+		// -bench/-cpuprofile/-memprofile. Each ran the pair above past
+		// the guard while timing instrumented or unoptimized work as a
+		// shipped figure.
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race --bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=--race --bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-test.bench=. -test.race=true"}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race -test.trace=trace.out"}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-bench=. -covermode=count"}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-cpuprofile=cpu.out -test.cover"}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-trace=t.out --race"}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race -blockprofile=block.out"}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race -mutexprofile=mutex.out"}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-gcflags=all=-N -bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-asan -bench=."}},
+		{"test-fast", []string{"PKG=./internal/journal", "TESTFLAGS=-blockprofile=b.out -race"}},
+		{"cover", []string{"TESTFLAGS=-test.bench=."}},
+		{"cover", []string{"TESTFLAGS=--bench=."}},
+		{"cover", []string{"TESTFLAGS=--cpuprofile=cpu.out"}},
+		{"cover", []string{"TESTFLAGS=-test.memprofile=m.out"}},
+		{"cover", []string{"TESTFLAGS=-mutexprofile=m.out"}},
+	} {
+		got := dryRun(tc.target, tc.args...)
+		// The refusal text names every speed flag, so the expansion
+		// reading clean needs the invocation itself, not the echo, and
+		// the parsed flags, not substrings: `-test.trace` carries no
+		// `-trace` substring.
+		inv := got
+		if start := strings.Index(got, "{ TMPDIR="); start >= 0 {
+			inv = got[start:]
+		}
+		if !hasSpeedFigure(speedFlags(inv)) {
+			t.Fatalf("make %s TESTFLAGS=%v expansion carries no speed flag, so the guard below tested nothing:\n%s", tc.target, tc.args, got)
+		}
+		if !strings.Contains(got, "speed figure") {
+			t.Fatalf("make %s with a speed figure under -race/-cover via TESTFLAGS must refuse it and name make bench, got:\n%s", tc.target, got)
+		}
+	}
+	// A plain test run through TESTFLAGS keeps working: only the pairing
+	// is refused, not the flag variable itself. The dry run prints the
+	// guard's own echo text, so compare the expanded `go test` line: it
+	// must carry no speed flag for the plain case to pass this check.
+	plain := dryRun("test-pkg", "PKG=./internal/journal", "TESTFLAGS=-shuffle=on -v")
+	start := strings.Index(plain, "{ TMPDIR=")
+	if start < 0 {
+		t.Fatalf("plain dry run carries no go test invocation:\n%s", plain)
+	}
+	invocation := plain[start:]
+	if end := strings.Index(invocation, "; echo"); end >= 0 {
+		invocation = invocation[:end]
+	}
+	if strings.Contains(invocation, "-bench") || strings.Contains(invocation, "-cpuprofile") || strings.Contains(invocation, "-memprofile") {
+		t.Fatalf("a plain TESTFLAGS expansion carries a speed flag:\n%s", invocation)
+	}
+}
+
+// The dry runs above only expand the guard; the shell loop in RUN_TESTS
+// (and cover's copy) is what refuses at run time, and it once read
+// `=false`/`=0` as off for every flag, so `-cpuprofile=false` (a profile
+// file named "false") and `-bench=0` ran under -race while the model
+// above refused them. Each pairing below is executed, not expanded, and
+// must be refused before anything compiles; the benign control (a bool
+// actually written off) still runs its one test.
+func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
+	root := moduleRoot(t)
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"profile file named false under race", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-race -cpuprofile=false", "RUN=TestDuration"}},
+		{"bench equals zero under race", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-race -bench=0", "RUN=TestDuration"}},
+		{"bench equals false under race", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-race -bench=false", "RUN=TestDuration"}},
+		{"gcflags false beside bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-gcflags=false -bench=.", "RUN=TestDuration"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "make",
+				append([]string{"--no-print-directory", "test-pkg"}, tc.args...)...)
+			cmd.Dir = root
+			cmd.Env = cleanMakeEnv()
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("make test-pkg %v reported success; the pairing must be refused:\n%s", tc.args, out)
+			}
+			if !strings.Contains(string(out), "speed figure") {
+				t.Fatalf("make test-pkg %v must refuse the pairing and name it, got:\n%s", tc.args, out)
+			}
+		})
+	}
+	// cover's guard is a second copy of the loop; same execution check,
+	// by the target that carries it.
+	t.Run("bench equals zero under cover", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "cover",
+			"TESTFLAGS=-bench=0", "RUN=TestDuration")
+		cmd.Dir = root
+		cmd.Env = cleanMakeEnv()
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("make cover TESTFLAGS=-bench=0 reported success; the pairing must be refused:\n%s", out)
+		}
+		if !strings.Contains(string(out), "speed figure") {
+			t.Fatalf("make cover must refuse a speed figure under -coverprofile, got:\n%s", out)
+		}
+	})
+	// A bool genuinely written off (`-race=false`, any case) keeps the
+	// loop working: only the pairing is refused, never the flag alone.
+	t.Run("race written off still runs", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "test-pkg",
+			"PKG=./internal/humanize", "TESTFLAGS=-race=FALSE -bench=0", "RUN=TestDuration")
+		cmd.Dir = root
+		cmd.Env = cleanMakeEnv()
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			if strings.Contains(string(out), "speed figure") {
+				t.Fatalf("a -race=FALSE build takes no instrumented figure, so the guard must not refuse it:\n%s", out)
+			}
+			t.Fatalf("make test-pkg with -race=FALSE: %v\n%s", err, out)
+		}
+	})
+}
+
+// nonShippedISALevel lists each GOAMD64/GOARM64 assignment in text and
+// judges it against the shipped level: an allowlist, not a denylist of
+// levels known today (v4 and GOARM64=v9.0 already exist), so a level
+// nobody listed yet fails here rather than timing vector code the
+// shipped binary never runs while reading as the shipped figure.
+//
+// Every assignment on a line is read, not the first per key: the shell
+// takes the last word, so GOAMD64=v1 GOAMD64=v3 times v3 while a
+// first-only scan reads the shipped v1 and passes. The make forms
+// (:=, ?=, ::=, !=, target-specific "bench: GOAMD64 := v3") count beside
+// the shell form (GOAMD64=v3 prefix), because each names the level a
+// timed target compiles at. A value that is a make expansion ($(GOAMD64))
+// names no level here; its effective value is the probe's job. A
+// target-specific expansion names one it wherever the expansion's
+// variable is defined ("bench: GOAMD64 := $(LEVEL)" with LEVEL := v3
+// times v3), so it counts here even though the probe never sees it;
+// a global expansion of another variable still names no level on its
+// own line and is left to the probe, which reads its effective value.
+// Comment lines name no assignment either: the Makefile explains
+// GOAMD64=v3 in one, and a scan that judged prose would fail the tree
+// it guards. The scan skips a comment's tail of a live line too: a
+// comment marker behind the first assignment is where a planted bad
+// level would hide while the prose that names the shipped level reads
+// clean.
+func nonShippedISALevel(text string) (string, bool) {
+	for line := range strings.SplitSeq(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		line, _, _ = strings.Cut(line, "#")
+		for _, kv := range []struct{ key, want string }{
+			{"GOAMD64", "v1"},
+			{"GOARM64", "v8.0"},
+		} {
+			for rest := line; ; {
+				_, after, ok := strings.Cut(rest, kv.key)
+				if !ok {
+					break
+				}
+				rest = after
+				after = strings.TrimLeft(after, " \t\"'`")
+				var value string
+				switch {
+				case strings.HasPrefix(after, "::="):
+					value = strings.TrimLeft(after[3:], " \t\"'`")
+				case strings.HasPrefix(after, ":="), strings.HasPrefix(after, "!="):
+					value = strings.TrimLeft(after[2:], " \t\"'`")
+				case strings.HasPrefix(after, "?="), strings.HasPrefix(after, "+="):
+					value = strings.TrimLeft(after[2:], " \t\"'`")
+				case strings.HasPrefix(after, "="):
+					value = strings.TrimLeft(after[1:], " \t\"'`")
+				default:
+					continue // a use ($(GOAMD64), $$GOAMD64), not an assignment
+				}
+				end := strings.IndexFunc(value, func(r rune) bool {
+					switch r {
+					case ' ', '\t', '\'', '"', '`', ';', '&', '|', ')', ',', '#':
+						return true
+					}
+					return false
+				})
+				if end >= 0 {
+					value = value[:end]
+				}
+				value = strings.Trim(value, "\"'`")
+				if strings.HasPrefix(value, "$") {
+					// A make expansion names no level on this line,
+					// except target-specific: "bench: GOAMD64 :=
+					// $(LEVEL)" times whatever LEVEL holds, and the
+					// probe never sees it. A self-expansion
+					// ("GOAMD64=$(GOAMD64)", the Makefile's kv line)
+					// defers to the pin the probe reads.
+					if strings.Contains(line, ":") && !strings.HasPrefix(value, "$"+kv.key) && !strings.HasPrefix(value, "${"+kv.key) {
+						return kv.key + "=" + value, true
+					}
+					continue
+				}
+				if value != kv.want {
+					return kv.key + "=" + value, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// isaBadLine returns the first line naming level ("GOAMD64=v3"), for the
+// whole-Makefile scan's message.
+func isaBadLine(text, level string) string {
+	key, value, ok := strings.Cut(level, "=")
+	if !ok {
+		return level
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		if strings.Contains(line, key) && strings.Contains(line, value) {
+			return line
+		}
+	}
+	return level
+}
+
+// refuses reports whether the guard refuses one logical command as an
+// instrumented speed figure, expanding $(TESTFLAGS) the way make does.
+func refuses(command string, testFlagsList []speedFlag) bool {
+	flags := speedFlags(command)
+	if !hasSpeedFigure(flags) {
+		return false
+	}
+	if instrumentedSpeedFlags(flags) {
+		return true
+	}
+	if strings.Contains(command, "$(TESTFLAGS)") || strings.Contains(command, "${TESTFLAGS}") {
+		return instrumentedSpeedFlags(testFlagsList)
+	}
+	return false
+}
+
+// benchtimePinned reports whether a command fixes its iteration count with
+// -benchtime Nx, in either the = or the space spelling and either dash form.
+// A duration (-benchtime 1s) still calibrates and is not pinned.
+//
+// FieldsFunc cuts on quotes, so the quoted = spelling
+// (-benchtime="1x") fields as -benchtime= followed by 1x: the attached
+// value is empty and the count sits in the next field, which the code
+// below reads when the attached value is empty. Without that, a quoted
+// count read as a duration and passed while the testing package ran
+// exactly that many iterations: one noisy sample as ns/op, the verdict
+// this guard exists to refuse. The Trim below still strips a quote
+// that survives attached (-benchtime=1x" in a spelling FieldsFunc did
+// not split).
+func benchtimePinned(command string) bool {
+	fields := strings.FieldsFunc(command, func(r rune) bool {
+		switch r {
+		case ' ', '\t', '\'', '"', '`':
+			return true
+		}
+		return false
+	})
+	for i, f := range fields {
+		f = speedToken(f)
+		name, value, hasEq := strings.Cut(f, "=")
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(name, "-"), "-")
+		if strings.TrimPrefix(trimmed, "test.") != "benchtime" {
+			continue
+		}
+		// FieldsFunc cuts on quotes, so the = form's value arrives as
+		// the next field with an empty attached value (-benchtime=,
+		// "1x"); read that field the way the space form does.
+		if value == "" && i+1 < len(fields) {
+			value = fields[i+1]
+			hasEq = false
+		}
+		if !hasEq {
+			if i+1 < len(fields) {
+				value = fields[i+1]
+			} else {
+				continue
+			}
+		}
+		trimmedValue := strings.Trim(value, "\"'`;")
+		// The testing package accepts either case for the count
+		// suffix; a capital X read as a duration passed a pinned
+		// count while the package ran exactly that many iterations.
+		_, pinned := strings.CutSuffix(trimmedValue, "x")
+		if pinned || strings.HasSuffix(trimmedValue, "X") {
+			return true
+		}
+	}
+	return false
 }

@@ -415,7 +415,52 @@ var (
 		maps.Copy(m, builtinCustom)
 		return m
 	}()
+	// customFold indexes custom by foldName, so a lookup is one map probe
+	// rather than a fold of every registered name: foldName normalizes and
+	// lowercases, and CustomDef runs per spec validation. Register refuses
+	// a second key for one fold, so the index stays one-to-one. It is
+	// rebuilt wholesale on Register/Unregister rather than trimmed: both
+	// are rare, and a partial edit that drifts from custom answers worse
+	// than a rebuild costs.
+	customFold = func() map[string]string {
+		m := make(map[string]string, len(builtinCustom))
+		for name := range builtinCustom {
+			m[foldName(name)] = name
+		}
+		return m
+	}()
 )
+
+// rebuildCustomFold recomputes customFold from custom. The caller holds
+// customMu (write).
+func rebuildCustomFold() {
+	customFold = make(map[string]string, len(custom))
+	for name := range custom {
+		customFold[foldName(name)] = name
+	}
+}
+
+// cloneCustom deep-copies the slice fields a Custom carries. The registry
+// hands structs out by value (CustomDef) and stores them by value (Register),
+// but the slices inside still alias one backing array across the boundary:
+// without the copy, a caller mutating a returned Argv element writes the
+// registry's own copy, so two lanes building argv for one tool corrupt each
+// other's definition. The copy is the ownership boundary the lock alone
+// cannot give.
+func cloneCustom(c Custom) Custom {
+	c.Argv = slices.Clone(c.Argv)
+	c.Model = slices.Clone(c.Model)
+	c.Effort = slices.Clone(c.Effort)
+	c.Stream = slices.Clone(c.Stream)
+	c.Continue = slices.Clone(c.Continue)
+	c.ACP = slices.Clone(c.ACP)
+	if c.Usage != nil {
+		u := *c.Usage
+		u.Roots = slices.Clone(u.Roots)
+		c.Usage = &u
+	}
+	return c
+}
 
 // Register adds a custom agent definition. It refuses a name that is already
 // defined, by any spelling, so a redefinition is a visible error rather than a
@@ -433,7 +478,8 @@ func Register(name string, def Custom) error {
 	if prev, clash := lookupCustom(name); clash {
 		return fmt.Errorf("%q is already defined as %q; agent names differ by case alone, so only one spelling is selectable", name, prev)
 	}
-	custom[name] = def
+	custom[name] = cloneCustom(def)
+	rebuildCustomFold()
 	return nil
 }
 
@@ -443,6 +489,7 @@ func Unregister(name string) {
 	defer customMu.Unlock()
 	if prev, ok := lookupCustom(fuzzy.NFC(name)); ok {
 		delete(custom, prev)
+		rebuildCustomFold()
 	}
 }
 
@@ -456,26 +503,27 @@ func CustomDef(name string) (Custom, bool) {
 	key, ok := lookupCustom(fuzzy.NFC(name))
 	if !ok {
 		def, exists := optionalCustom[foldName(name)]
-		return def, exists
+		if !exists {
+			return Custom{}, false
+		}
+		return cloneCustom(def), true
 	}
-	return custom[key], true
+	return cloneCustom(custom[key]), true
 }
 
 // lookupCustom finds the stored key for a name, matching it through foldName
 // so a definition is found by the same spelling every other agent-name lookup
 // produces. The caller holds customMu. A name differing from an existing one
-// only by case is refused at Register, so at most one key can match.
+// only by case is refused at Register, so at most one key can match; the
+// customFold index is that one key, so the fold costs once per lookup rather
+// than once per registered name. A direct hit is checked first because the
+// index is keyed on the fold, and a stored spelling may fold to itself.
 func lookupCustom(name string) (string, bool) {
 	if _, ok := custom[name]; ok {
 		return name, true
 	}
-	key := foldName(name)
-	for k := range custom {
-		if foldName(k) == key {
-			return k, true
-		}
-	}
-	return "", false
+	key, ok := customFold[foldName(name)]
+	return key, ok
 }
 
 // CustomNames lists the defined custom agents, in name order.
@@ -640,13 +688,18 @@ func LoadCustomFile(path string) error {
 	seen := make(map[string]string, len(names))
 	customMu.RLock()
 	for _, name := range names {
-		if prev, dup := seen[foldName(name)]; dup {
+		// One fold serves the seen check, the store, and (through the
+		// index) the registry lookup, verbatim: lookupCustom folds its
+		// argument again on a miss, so passing the folded spelling
+		// returns the same hit or miss as passing the raw name.
+		folded := foldName(name)
+		if prev, dup := seen[folded]; dup {
 			customMu.RUnlock()
 			return fmt.Errorf("%s: %q is already defined as %q; agent names differ by case alone, so only one spelling is selectable",
 				path, fuzzy.NFC(name), fuzzy.NFC(prev))
 		}
-		seen[foldName(name)] = name
-		if prev, clash := lookupCustom(fuzzy.NFC(name)); clash {
+		seen[folded] = name
+		if prev, clash := lookupCustom(folded); clash {
 			customMu.RUnlock()
 			return fmt.Errorf("%s: %q is already defined as %q; agent names differ by case alone, so only one spelling is selectable",
 				path, fuzzy.NFC(name), prev)

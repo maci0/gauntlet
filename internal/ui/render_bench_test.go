@@ -91,7 +91,26 @@ func mNow() time.Time {
 // dropped either rebuild would then fail here instead of being timed as a
 // faster frame for the occupied size. The feed carries only Plain lines and
 // the filter is feedSignal, so the narrowed view is empty by construction;
-// rebuilding it is the work, and serving a cached view is not.
+// rebuilding it is the work, and serving a cached view is not. The cell
+// widths are the same kind of gated work: names arrive once, so later
+// frames legitimately hit the cache and a busy frame pays only the map
+// reads in renderGrid. Forcing re-measurement each iteration therefore has
+// to drop the entries themselves, not just rewind cellMeasured: with the
+// entries kept, reviewCellWidth skips every cached name before it reaches
+// StringWidth, so the reset charged only map lookups and a slower width
+// measurement passed unseen. Deleting the entries charges the
+// re-measurement a new names batch pays, so a regression there fails here
+// instead of passing on cache hits; the per-frame check that the cache is
+// refilled catches a frame that stopped measuring.
+//
+// The result is kept in a sink read after the loop: an emptiness check
+// alone would let the compiler delete a frame whose string nothing reads,
+// and the benchmark would time the rebuild setup for a frame it never
+// drew. The sink is package-level, as in runx's per-line benchmark, so
+// nothing after the loop reads it back into an allocation the timer
+// would charge; the post-loop length check reads only its size.
+var viewSink string
+
 func BenchmarkView(b *testing.B) {
 	m := renderModel(b)
 	if m.View() == "" {
@@ -103,6 +122,9 @@ func BenchmarkView(b *testing.B) {
 	if m.feedDirty || len(m.feedView) != 0 {
 		b.Fatalf("first frame left the filtered feed unbuilt: dirty=%v view=%d feed=%d", m.feedDirty, len(m.feedView), len(m.feed))
 	}
+	if len(m.feed) == 0 {
+		b.Fatal("seeded feed is empty: the filter scan the frame pays for never runs")
+	}
 	if len(m.cellWidths) == 0 {
 		b.Fatal("first frame measured no review cell: the grid width path never ran")
 	}
@@ -111,9 +133,29 @@ func BenchmarkView(b *testing.B) {
 	for b.Loop() {
 		m.orderDirty = true
 		m.feedDirty = true
-		if got := m.View(); got == "" {
+		for name := range m.cellWidths {
+			delete(m.cellWidths, name)
+		}
+		m.cellMeasured, m.cellMax = 0, 0
+		viewSink = m.View()
+		if viewSink == "" {
 			b.Fatal("empty frame")
 		}
+		// The dirty flags are the work: a frame that stopped rebuilding
+		// either cache would leave its flag set and time a cache hit as a
+		// faster rebuild. The probe above only covers the first frame.
+		if m.orderDirty || m.feedDirty {
+			b.Fatalf("frame left a rebuild dirty: order=%v feed=%v", m.orderDirty, m.feedDirty)
+		}
+		if len(m.feedView) != 0 {
+			b.Fatalf("filtered feed grew %d lines: the Plain seed must stay filtered out", len(m.feedView))
+		}
+		if m.cellMeasured != len(m.order) {
+			b.Fatalf("frame left cell widths unmeasured: measured=%d order=%d", m.cellMeasured, len(m.order))
+		}
+	}
+	if len(viewSink) == 0 {
+		b.Fatal("empty frame")
 	}
 }
 
@@ -130,20 +172,55 @@ func BenchmarkView(b *testing.B) {
 // asks of the same call. The series is drawn once before the timer starts, so
 // the glyph table -- built on the first chart of a process, and not what a
 // per-frame draw pays -- is not measured either.
+//
+// The result is kept in a sink read after the loop for the same reason as
+// BenchmarkView's: an emptiness check does not stop the compiler deleting
+// a chart whose string nothing reads.
+var chartSink string
+
+// The timed series rotates by one sample per iteration: a chart that
+// memoized its last drawing and served it without looking at the values
+// would time cache hits on the identical series, so the input changes
+// each round and the probe below checks the rotation changes the drawing.
+// The rotation runs under StopTimer, so the harness's own shift is not
+// charged to the chart it feeds; a timed math.Sin per iteration would
+// price the measuring tool into every figure.
 func BenchmarkChart(b *testing.B) {
 	const w, h = laneSamples, 8
 	vals := make([]float64, w)
 	for i := range vals {
 		vals[i] = math.Sin(float64(i)/5)*20 + 20
 	}
-	if chart(vals, w, h) == "" {
+	// One pre-filled sentinel column: chart writes every cell from vals,
+	// so a column changed here must show in the drawn result. A chart
+	// that served a cached string would pass the emptiness check below
+	// while timing no drawing at all.
+	warm := append([]float64(nil), vals...)
+	warm[len(warm)-1] = vals[0] + 500
+	probe := chart(warm, w, h)
+	if probe == "" {
 		b.Fatal("empty chart")
+	}
+	if probe == chart(vals, w, h) {
+		b.Fatal("chart ignored a changed column: it served a cached drawing, not the series")
+	}
+	rotated := append(append([]float64(nil), vals[1:]...), vals[0])
+	if chart(rotated, w, h) == chart(vals, w, h) {
+		b.Fatal("chart ignored a rotated series: the probe rotation never changes the drawing")
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if chart(vals, w, h) == "" {
+		b.StopTimer()
+		copy(vals, vals[1:])
+		vals[len(vals)-1] = vals[0]
+		b.StartTimer()
+		chartSink = chart(vals, w, h)
+		if chartSink == "" {
 			b.Fatal("empty chart")
 		}
+	}
+	if len(chartSink) == 0 {
+		b.Fatal("empty chart")
 	}
 }

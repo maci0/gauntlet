@@ -45,14 +45,16 @@ var importSubjects = map[string]string{
 var moduleImport = regexp.MustCompile(`(?m)^\s*(?:import\s+(?:[\w{},*\s$]+\s+from\s+)?["']([^"']+)["']|(?:const|let|var)\s+[^=\n]+\s*=\s*(?:await\s+)?(?:require|@?import)\(\s*["']([^"']+)["']\s*\)|(?:use|extern\s+crate)\s+([a-zA-Z_]\w*))`)
 var moduleVersion = regexp.MustCompile(`(?m)^(?:__version__\s*=|export\s+const\s+(?:VERSION|version)\s*=)\s*["'][^"'\r\n]+["']`)
 
-func imported(s *signals, rel, module string) {
+// importedFolded marks subject for module: inFixture is
+// testFixtureFolded(lower), which peek computed once for the head.
+func importedFolded(s *signals, rel, module string, inFixture bool) {
 	// Every registered name the module is, or sits under at a "." or "/"
 	// boundary: the module itself first, then each segment-trimmed prefix.
 	// Walking the module's own prefixes replaces a scan of the whole table
 	// per import, which peek paid once per imported module in up to
 	// peekMaxFiles files.
 	for rest := module; ; {
-		if subject, ok := importSubjects[rest]; ok && (subject != "test_runner" || !testFixture(rel)) {
+		if subject, ok := importSubjects[rest]; ok && (subject != "test_runner" || !inFixture) {
 			s.mark[subject] = 1
 		}
 		i := max(strings.LastIndexByte(rest, '.'), strings.LastIndexByte(rest, '/'))
@@ -64,10 +66,15 @@ func imported(s *signals, rel, module string) {
 }
 
 func sourceImports(s *signals, rel string, head []byte) {
-	// NFC before the fold and after: a macOS NFD extension spelling must
-	// meet the ASCII keys below, and lowercasing can leave a sequence
-	// another spelling composes.
-	ext := foldKey(filepath.Ext(rel))
+	sourceImportsFolded(s, rel, head, foldKey(fileExt(rel)), isTestFile(filepath.Base(rel)), testFixture(rel))
+}
+
+// sourceImportsFolded is sourceImports over the folds peek already made
+// for this head: ext is its folded extension. isTest is isTestFile over
+// the file base, split out so peek's one stem scan serves both scans; a
+// wrapper recomputes it. inFixture is testFixtureFolded(lower), the gate
+// for the test_runner import subjects.
+func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest, inFixture bool) {
 	if ext == ".go" {
 		// A partial AST preserves complete imports and top-level declarations
 		// before a cut-off body. Comments and strings never become declarations.
@@ -75,10 +82,10 @@ func sourceImports(s *signals, rel string, head []byte) {
 		if file != nil {
 			for _, spec := range file.Imports {
 				if module, err := strconv.Unquote(spec.Path.Value); err == nil {
-					imported(s, rel, module)
+					importedFolded(s, rel, module, inFixture)
 				}
 			}
-			if !isTestFile(filepath.Base(rel)) {
+			if !isTest {
 				publicRoot := file.Name.Name != "main" && filepath.Dir(rel) == "."
 				for _, decl := range file.Decls {
 					if fn, ok := decl.(*ast.FuncDecl); publicRoot && ok && fn.Name.IsExported() {
@@ -146,16 +153,16 @@ func sourceImports(s *signals, rel string, head []byte) {
 			continue
 		}
 		if ext == ".py" {
-			if !isTestFile(filepath.Base(rel)) && moduleVersion.MatchString(line) {
+			if !isTest && moduleVersion.MatchString(line) {
 				s.mark["release"] = 1
 			}
 			fields := strings.Fields(trim)
 			if len(fields) >= 3 && fields[0] == "from" && fields[2] == "import" {
-				imported(s, rel, fields[1])
+				importedFolded(s, rel, fields[1], inFixture)
 			} else if len(fields) >= 2 && fields[0] == "import" {
 				for module := range strings.SplitSeq(strings.TrimPrefix(trim, "import"), ",") {
 					if parts := strings.Fields(module); len(parts) > 0 {
-						imported(s, rel, parts[0])
+						importedFolded(s, rel, parts[0], inFixture)
 					}
 				}
 			}
@@ -165,7 +172,7 @@ func sourceImports(s *signals, rel string, head []byte) {
 		}
 	}
 	codeText := code.String()
-	if !isTestFile(filepath.Base(rel)) && moduleVersion.MatchString(codeText) {
+	if !isTest && moduleVersion.MatchString(codeText) {
 		s.mark["release"] = 1
 	}
 	for _, match := range moduleImport.FindAllStringSubmatch(codeText, -1) {
@@ -174,7 +181,7 @@ func sourceImports(s *signals, rel string, head []byte) {
 		}
 		for _, module := range match[1:] {
 			if module != "" {
-				imported(s, rel, module)
+				importedFolded(s, rel, module, inFixture)
 			}
 		}
 	}

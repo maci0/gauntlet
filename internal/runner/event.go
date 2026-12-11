@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"math"
 	"sync"
 	"time"
 
@@ -219,6 +220,9 @@ func (b *Bus) sleep(ctx context.Context, d time.Duration) bool {
 // closed bus it returns an already-closed channel, so a late subscriber drains
 // immediately instead of waiting forever.
 func (b *Bus) Subscribe(buffer int) <-chan Event {
+	if buffer < 0 {
+		buffer = 0
+	}
 	ch := make(chan Event, buffer)
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -246,6 +250,16 @@ func Droppable(k Kind) bool { return k == EvOutput || k == EvUsage }
 // one subscriber. Close waits for the deliveries already under way before it
 // closes the channels, which is why the snapshot is safe.
 func (b *Bus) Publish(e Event) {
+	// Elapsed is journaled as JSON, which cannot represent NaN or
+	// infinities: one such value would fail that event's encode and lose
+	// the record. Clock arithmetic on durations cannot produce them in
+	// practice, the same guard journal.Summary carries. A negative span
+	// (a clock stepped backwards between start and stamp) is likewise
+	// dropped to zero, which readers treat as no measurement rather
+	// than as a review that ended before it began.
+	if math.IsNaN(e.Elapsed) || math.IsInf(e.Elapsed, 0) || e.Elapsed < 0 {
+		e.Elapsed = 0
+	}
 	if e.Time.IsZero() {
 		e.Time = b.now()
 	}
@@ -258,8 +272,9 @@ func (b *Bus) Publish(e Event) {
 	b.inflight.Add(1)
 	b.mu.RUnlock()
 	defer b.inflight.Done()
+	droppable := Droppable(e.Kind)
 	for _, ch := range subs {
-		if Droppable(e.Kind) {
+		if droppable {
 			select {
 			case ch <- e:
 			default:

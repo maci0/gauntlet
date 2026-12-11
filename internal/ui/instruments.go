@@ -77,11 +77,17 @@ func chart(vals []float64, w, h int) string {
 		// step is the index of the color a data cell of this column is drawn
 		// in: the heat ramp's for data, the track for the unlit baseline.
 		step := heatIndex(frac)
+		// rowBase is dotH-cy*4, stepped down by four per row as the row
+		// descends, so the inner loop carries it instead of recomputing the
+		// descent. Set beside lit, before any continue, so an unlit cell
+		// cannot strand it.
+		rowBase := dotH
 		for cy := range h {
 			// Sub-row sr lights when dotH-(cy*4+sr) <= level, that is when
 			// sr >= dotH-cy*4-level, so the lit run is the sub-rows from
 			// that bound to the cell's last.
-			lit := 4 - clampi(int(math.Ceil(float64(dotH-cy*4)-level)), 0, 4)
+			lit := 4 - clampi(int(math.Ceil(float64(rowBase)-level)), 0, 4)
+			rowBase -= 4
 			pattern := brailleSuffix[lit]
 			cellStep := step
 			if pattern == 0 {
@@ -114,6 +120,13 @@ func chart(vals []float64, w, h int) string {
 
 // tailCols returns exactly w columns carrying the last w values, zero padded on
 // the left, plus their peak (floored at 1 so an all-zero series still renders).
+// A non-finite sample is carried as zero: it raises no peak, and left in the
+// column it scaled to a full-height bar through clamp01 (+Inf/peak is +Inf,
+// which clamps to full), putting an unmeasurable spike at the live edge where
+// the eye reads it as the run's peak. A negative sample is carried as zero
+// for the same reason at the other end: a rate cannot be negative, and a
+// column below the baseline would draw as an empty the chart's own baseline
+// already states.
 func tailCols(vals []float64, w int) ([]float64, float64) {
 	if w <= 0 {
 		return nil, 1
@@ -124,7 +137,7 @@ func tailCols(vals []float64, w int) ([]float64, float64) {
 	}
 	peak := 0.0
 	for _, v := range vs {
-		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+		if !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 {
 			peak = max(peak, v)
 		}
 	}
@@ -132,7 +145,12 @@ func tailCols(vals []float64, w int) ([]float64, float64) {
 		peak = 1
 	}
 	cols := make([]float64, w)
-	copy(cols[w-len(vs):], vs)
+	for i, v := range vs {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			continue
+		}
+		cols[w-len(vs)+i] = v
+	}
 	return cols, peak
 }
 
@@ -146,9 +164,50 @@ func meter(frac float64, w int, on lipgloss.TerminalColor) string {
 	frac = clamp01(frac)
 	filled := int(frac*float64(w) + 0.5)
 	filled = max(0, min(filled, w))
-	return styled(on, strings.Repeat("▰", filled)) +
-		styleTrack.Render(strings.Repeat("▱", w-filled))
+	// The runs are pre-rendered per width below: a lane draws this ten times
+	// a second and the filled count changes only as the fraction crosses a
+	// cell, so the repeat-and-render per frame was rebuilding two strings
+	// whose bytes are fixed once the color is known.
+	if filled == 0 {
+		return renderPalette(paletteTrack, meterTrackRun(w))
+	}
+	if filled == w {
+		return styled(on, meterFillRun(w))
+	}
+	return styled(on, meterFillRun(filled)) + renderPalette(paletteTrack, meterTrackRun(w-filled))
 }
+
+// meterFillRun and meterTrackRun are the two segment runs a meter draws,
+// rendered once per run length the meters use. Widths are fixed by the lane
+// tiers (3..12) and the budget meter (10), and a request past the table
+// falls back to the repeat it replaces.
+func meterFillRun(n int) string {
+	if n >= 0 && n < len(meterFillRuns) {
+		return meterFillRuns[n]
+	}
+	return strings.Repeat("▰", n)
+}
+
+func meterTrackRun(n int) string {
+	if n >= 0 && n < len(meterTrackRuns) {
+		return meterTrackRuns[n]
+	}
+	return strings.Repeat("▱", n)
+}
+
+var meterFillRuns = func() (t [13]string) {
+	for i := range t {
+		t[i] = strings.Repeat("▰", i)
+	}
+	return t
+}()
+
+var meterTrackRuns = func() (t [13]string) {
+	for i := range t {
+		t[i] = strings.Repeat("▱", i)
+	}
+	return t
+}()
 
 // statusGlyph is the review grid's cell: one column, one meaning.
 func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {
@@ -181,15 +240,23 @@ func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {
 	}
 }
 
-// fmtRate formats a tokens-per-second figure compactly.
+// fmtRate formats a tokens-per-second figure compactly. The .0f branch is
+// bounded below 999.5 -- not 1000 -- so a figure that rounds to 1000 there
+// prints as "1.0k" instead of a unitless "1000" beside the "1.5k" figures
+// past the threshold; and a positive figure under 0.05 prints "<0.1"
+// rather than "0.0", which reads as a measured zero. The activity marker
+// reads itself the same way: zero is a measurement, and a rate too small
+// to print at one decimal is not one.
 func fmtRate(v float64) string {
 	switch {
 	case math.IsNaN(v) || math.IsInf(v, 0) || v <= 0:
 		return "n/a"
-	case v >= 1000:
+	case v >= 999.5:
 		return fmt.Sprintf("%.1fk", v/1000)
 	case v >= 100:
 		return fmt.Sprintf("%.0f", v)
+	case v < 0.05:
+		return "<0.1"
 	default:
 		return fmt.Sprintf("%.1f", v)
 	}

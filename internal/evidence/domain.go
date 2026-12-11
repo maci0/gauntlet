@@ -14,11 +14,169 @@ import (
 // manifest descriptions, test fixtures, comments, or strings. This bounded
 // lexical pass masks comments and quoted text before recognizing identifiers;
 // it is a hint of domain behavior, not a parser or proof of an invariant.
-var domainNonCode = regexp.MustCompile("(?s)/\\*.*?(?:\\*/|$)|//[^\\n]*|#[^\\n]*|\"\"\".*?(?:\"\"\"|$)|'''.*?(?:'''|$)|\"(?:\\\\.|[^\"\\\\])*(?:\"|$)|'(?:\\\\.|[^'\\\\])*(?:'|$)|`[^`]*(?:`|$)")
+//
+// maskNonCode replaces every comment and quoted literal with one space:
+// /*...*/ (or to EOF), //... and #... to end of line, triple-quoted
+// strings (or to EOF), "..." with backslash escapes, '...' with backslash
+// escapes, and `...` to the next backtick (or EOF). Hand-scanned: the
+// regex this replaced was ~72% of the domain scan's CPU (pprof on
+// BenchmarkDomainSignals), and no other consumer needs the match spans.
+// Triple-quote openers win over their single-quote forms, as the regex
+// alternation ordered them. One deliberate departure: a single-quoted
+// literal whose last byte before EOF is a backslash (an escape with
+// nothing after it) is not a literal at all — the regex's (?:\\.|...) star
+// cannot consume that byte, so the branch failed and the text passed
+// through verbatim. Reproducing that failure would leave a truncated
+// escape's tail readable as code, so the scan masks to EOF instead.
+func maskNonCode(head []byte) []byte {
+	var out []byte
+	for i := 0; i < len(head); {
+		c := head[i]
+		// Line comments: // and # run to the newline, which is kept (it is
+		// not part of either branch in the regex).
+		if c == '#' || c == '/' && i+1 < len(head) && head[i+1] == '/' {
+			out = append(out, ' ')
+			for i < len(head) && head[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		// Block comment: to */ or EOF.
+		if c == '/' && i+1 < len(head) && head[i+1] == '*' {
+			out = append(out, ' ')
+			i += 2
+			for i < len(head) {
+				if head[i] == '*' && i+1 < len(head) && head[i+1] == '/' {
+					i += 2
+					break
+				}
+				i++
+			}
+			continue
+		}
+		// Triple-quoted strings: to the closing triple or EOF.
+		if c == '"' && i+2 < len(head) && head[i+1] == '"' && head[i+2] == '"' ||
+			c == '\'' && i+2 < len(head) && head[i+1] == '\'' && head[i+2] == '\'' {
+			out = append(out, ' ')
+			q := head[i]
+			i += 3
+			for i < len(head) {
+				if head[i] == q && i+2 < len(head) && head[i+1] == q && head[i+2] == q {
+					i += 3
+					break
+				}
+				i++
+			}
+			continue
+		}
+		// Double/single quoted: backslash escapes the next byte; an
+		// unterminated literal runs to EOF, including one ending on a
+		// lone backslash (see the departure note above).
+		if c == '"' || c == '\'' {
+			out = append(out, ' ')
+			q := c
+			i++
+			for i < len(head) {
+				if head[i] == '\\' {
+					i += 2
+					continue
+				}
+				if head[i] == q {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		// Backtick raw string: no escapes, to the next backtick or EOF.
+		if c == '`' {
+			out = append(out, ' ')
+			i++
+			for i < len(head) && head[i] != '`' {
+				i++
+			}
+			if i < len(head) {
+				i++
+			}
+			continue
+		}
+		out = append(out, c)
+		i++
+	}
+	return out
+}
+
 var domainPath = regexp.MustCompile(`(?:^|/)(?:domain|domains|aggregates?|value[_-]?objects?|bounded[_-]?contexts?)(?:/|$)`)
 var tacticalPath = regexp.MustCompile(`(?:^|[/._-])(?:aggregates?|value[_-]?objects?|domain[_-]?events?|bounded[_-]?contexts?)(?:[/._-]|$)`)
 var aggregateAnnotation = regexp.MustCompile(`@(?:[A-Za-z_][A-Za-z_0-9]*\.)*[Aa]ggregate\b`)
-var domainArrow = regexp.MustCompile(`^=\s*(?:async\s+)?(?:\([^{};\n]*\)|[A-Za-z_$][A-Za-z_0-9$]*)\s*=>`)
+
+// isDomainArrow reports whether rest (already left-trimmed, first byte '=')
+// matches the former regex
+// `^=\s*(?:async\s+)?(?:\([^{};\n]*\)|[A-Za-z_$][A-Za-z_0-9$]*)\s*=>`.
+// Hand-scanned because the regex ran once per identifier whose next byte was
+// '=' — the profile's remaining regex cost. The async prefix is optional and
+// regex backtracking lets a bare `async` read as the identifier itself
+// (`=async =>`), so the prefixed path is tried first and the plain one after.
+func isDomainArrow(rest []byte) bool {
+	// afterParen is the regex's \s*=> tail after a parameter closer.
+	afterParen := func(i int) bool {
+		for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == '\n' || rest[i] == '\f' || rest[i] == '\r') {
+			i++
+		}
+		return i+1 < len(rest) && rest[i] == '=' && rest[i+1] == '>'
+	}
+	arrowAt := func(i int) bool {
+		for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == '\n' || rest[i] == '\f' || rest[i] == '\r') {
+			i++
+		}
+		if i < len(rest) && rest[i] == '(' {
+			// The regex's [^{};\n]* is greedy: it prefers the LAST ')'
+			// that still leaves \s*=> behind it, so try closers from the
+			// last back toward the first. A forbidden byte anywhere in
+			// the candidate content ends the search: every later closer
+			// contains it too.
+			for j := i + 1; j < len(rest); j++ {
+				if c := rest[j]; c == '{' || c == '}' || c == ';' || c == '\n' {
+					break
+				}
+				if rest[j] == ')' && afterParen(j+1) {
+					return true
+				}
+			}
+			return false
+		} else {
+			if i >= len(rest) || !isDomainIdentStart(rest[i]) {
+				return false
+			}
+			for i < len(rest) && (isDomainIdentStart(rest[i]) || rest[i] >= '0' && rest[i] <= '9') {
+				i++
+			}
+		}
+		for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == '\n' || rest[i] == '\f' || rest[i] == '\r') {
+			i++
+		}
+		return i+1 < len(rest) && rest[i] == '=' && rest[i+1] == '>'
+	}
+	i := 1 // rest[0] == '=', guaranteed by the caller
+	for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == '\n' || rest[i] == '\f' || rest[i] == '\r') {
+		i++
+	}
+	// The optional async prefix needs \s+ after it; a bare `async` before
+	// `=>` still matches as the identifier parameter itself, so on a
+	// prefixed failure the plain path below gets its turn.
+	if bytes.HasPrefix(rest[i:], []byte("async")) && i+5 < len(rest) &&
+		(rest[i+5] == ' ' || rest[i+5] == '\t' || rest[i+5] == '\n' || rest[i+5] == '\f' || rest[i+5] == '\r') {
+		j := i + 5
+		for j < len(rest) && (rest[j] == ' ' || rest[j] == '\t' || rest[j] == '\n' || rest[j] == '\f' || rest[j] == '\r') {
+			j++
+		}
+		if arrowAt(j) {
+			return true
+		}
+	}
+	return arrowAt(i)
+}
 
 var (
 	domainTacticalSuffixes = [][]byte{
@@ -40,6 +198,23 @@ var (
 	}
 	domainGuardPrefixes = [][]byte{[]byte("validate"), []byte("ensure"), []byte("checkinvariant")}
 )
+
+// Suffix buckets by last byte, built once from the tables above: the walk
+// pays one table lookup per identifier instead of a memeq per suffix.
+var (
+	domainTacticalSuffixesByLast = suffixesByLast(domainTacticalSuffixes)
+	domainBusinessSuffixesByLast = suffixesByLast(domainBusinessSuffixes)
+)
+
+func suffixesByLast(table [][]byte) [256][][]byte {
+	var out [256][][]byte
+	for _, suffix := range table {
+		if len(suffix) > 0 {
+			out[suffix[len(suffix)-1]] = append(out[suffix[len(suffix)-1]], suffix)
+		}
+	}
+	return out
+}
 
 var (
 	domainAggregateSuffix = []byte("aggregate")
@@ -67,21 +242,41 @@ func isDomainIdentStart(c byte) bool {
 // on recognizable business concepts can establish a domain without DDD names.
 func domainSignals(s *signals, rel string, head []byte) { domainSignalsCode(s, rel, head, nil) }
 
+// domainSettled reports whether both domain marks already stand and this
+// path cannot change either reading: the domain scan's own early exit,
+// hoisted so peek can skip building the mask for the head at all. A
+// domain path is the one case domainSignalsFolded keeps scanning past
+// settled marks, since it can still flip a mark the scan would otherwise
+// leave unset on a shorter path.
+func domainSettled(s *signals, lowerPath string) bool {
+	return s.mark["ddd_model"] > 0 && s.mark["ddd_behavior"] > 0 && !domainPath.MatchString(lowerPath)
+}
+
 // domainSignalsCode is domainSignals over an already-masked head: code is the
-// domainNonCode mask of head when the caller built one (testSignals does),
+// maskNonCode mask of head when the caller built one (testSignals does),
 // nil when it did not. Sharing the mask pays for one ReplaceAll per head
 // instead of two over the same 4 KiB.
 func domainSignalsCode(s *signals, rel string, head, code []byte) {
-	ext := foldKey(filepath.Ext(rel))
-	base := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
+	domainSignalsFolded(s, rel, head, code, foldKey(filepath.ToSlash(rel)))
+}
+
+// domainSignalsFolded is domainSignalsCode over an already-folded path:
+// lowerPath is foldKey(filepath.ToSlash(rel)), which peek made once for
+// the head. The extension and base come off that one fold, so the scan
+// folds the path zero times rather than twice; a wrapper folds it here.
+func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath string) {
+	// One scan finds both the base and its extension: Base and Ext each
+	// walked back from the end of the same path.
+	fileBase := pathBaseOf(rel)
+	rawExt := fileExt(rel)
+	ext := foldKey(rawExt)
+	base := strings.TrimSuffix(fileBase, rawExt)
 	if !sourceExts[ext] || ext == ".sql" || ext == ".sh" || ext == ".bash" || ext == ".zsh" ||
-		isTestFile(filepath.Base(rel)) || strings.HasSuffix(base, "Test") || strings.HasSuffix(base, "Tests") ||
+		isTestFile(fileBase) || strings.HasSuffix(base, "Test") || strings.HasSuffix(base, "Tests") ||
 		strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs") {
 		return
 	}
-	// One fold serves both the directory check and the path regexes:
-	// folding twice re-ran NFC+lower+NFC over the same path per file.
-	lowerPath := foldKey(filepath.ToSlash(rel))
+	// The directory check and the path regexes share the one fold above.
 	for part := range strings.SplitSeq(lowerPath, "/") {
 		switch part {
 		case "test", "tests", "spec", "__tests__", "testdata", "fixtures", "examples":
@@ -98,9 +293,10 @@ func domainSignalsCode(s *signals, rel string, head, code []byte) {
 		return
 	}
 	if code == nil {
-		code = domainNonCode.ReplaceAll(head, []byte(" "))
+		code = maskNonCode(head)
 	}
-	tactical := aggregateAnnotation.Match(code)
+	// The annotation regex needs a literal '@'; most heads have none.
+	tactical := bytes.IndexByte(code, '@') >= 0 && aggregateAnnotation.Match(code)
 	var aggregate, business, operation, constructor, guarded, invariant, state, rejection, model bool
 	// lowerBuf/nameBuf reused per identifier: the old code allocated
 	// string(raw), ToLower, and ReplaceAll per identifier (~1.5k allocs per
@@ -134,33 +330,52 @@ func domainSignalsCode(s *signals, rel string, head, code []byte) {
 			}
 		}
 		name, lower := nameBuf, lowerBuf
-		for _, suffix := range domainTacticalSuffixes {
-			if bytes.HasSuffix(name, suffix) {
-				tactical = true
+		// Bucket by last byte: most identifiers end in a byte no suffix
+		// ends in, and HasSuffix still memeq-compared every suffix of that
+		// length. Grouping by the byte both sides already read turns the
+		// common case into one comparison.
+		if !tactical && len(name) > 0 {
+			for _, suffix := range domainTacticalSuffixesByLast[name[len(name)-1]] {
+				if bytes.HasSuffix(name, suffix) {
+					tactical = true
+					break
+				}
 			}
 		}
 		aggregate = aggregate || bytes.HasSuffix(name, domainAggregateSuffix) && rawBytes[0] >= 'A' && rawBytes[0] <= 'Z'
-		for _, suffix := range domainBusinessSuffixes {
-			if bytes.HasSuffix(name, suffix) {
-				business = true
+		if !business && len(name) > 0 {
+			for _, suffix := range domainBusinessSuffixesByLast[name[len(name)-1]] {
+				if bytes.HasSuffix(name, suffix) {
+					business = true
+					break
+				}
 			}
 		}
-		rest := bytes.TrimSpace(code[id[1]:])
-		callable := len(rest) > 0 && (rest[0] == '(' || rest[0] == '=' && domainArrow.Match(rest))
-		for _, value := range domainValueNames {
-			if callable && (bytes.Equal(name, value) || bytes.HasSuffix(name, value) && bytes.HasPrefix(lower, domainNewPrefix)) {
-				constructor = true
-			}
+		// Left-trim only: the original TrimSpace scanned to the end of
+		// the head per identifier (the whole remainder after the last
+		// identifier, and a copy-free view but O(n) per id). Only the
+		// first non-space byte is ever read.
+		rest := code[id[1]:]
+		for len(rest) > 0 && (rest[0] == ' ' || rest[0] == '\t' || rest[0] == '\n' || rest[0] == '\r' || rest[0] == '\v' || rest[0] == '\f') {
+			rest = rest[1:]
 		}
-		for _, prefix := range domainOperationPrefixes {
-			if callable && bytes.HasPrefix(lower, prefix) && (len(rawBytes) == len(prefix) || rawBytes[len(prefix)] == '_' || rawBytes[len(prefix)] >= 'A' && rawBytes[len(prefix)] <= 'Z') {
-				operation = true
+		callable := len(rest) > 0 && (rest[0] == '(' || rest[0] == '=' && isDomainArrow(rest))
+		if callable {
+			for _, value := range domainValueNames {
+				if bytes.Equal(name, value) || bytes.HasSuffix(name, value) && bytes.HasPrefix(lower, domainNewPrefix) {
+					constructor = true
+				}
 			}
-		}
-		for _, prefix := range domainGuardPrefixes {
-			if callable && bytes.HasPrefix(name, prefix) {
-				guarded = true
-				invariant = true
+			for _, prefix := range domainOperationPrefixes {
+				if bytes.HasPrefix(lower, prefix) && (len(rawBytes) == len(prefix) || rawBytes[len(prefix)] == '_' || rawBytes[len(prefix)] >= 'A' && rawBytes[len(prefix)] <= 'Z') {
+					operation = true
+				}
+			}
+			for _, prefix := range domainGuardPrefixes {
+				if bytes.HasPrefix(name, prefix) {
+					guarded = true
+					invariant = true
+				}
 			}
 		}
 		for _, kw := range domainGuardKeywords {

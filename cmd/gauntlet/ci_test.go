@@ -26,6 +26,51 @@ var (
 	pinnedAction = regexp.MustCompile(`^[A-Za-z0-9._/-]+@[0-9a-f]{40}$`)
 )
 
+// The exported level (GOAMD64=v1, GOARM64=v8.0) is a pin only while no
+// ambient flag can move it. GOFLAGS is exported as -mod=readonly, but a
+// compiler flag rides in GOFLAGS in the wild (d=checkptr builds do), and
+// one naming a microarchitecture would build and test at a different
+// level than the release ships — or fault on older CPUs — with the env
+// pin still reading v1 to every recipe-env check below. So the exported
+// GOFLAGS line itself must name no level spelling, and the level pins
+// must stay exported beside it. The GOFLAGS assignment must also carry
+// `override` and a separate export: without override a command-line
+// GOFLAGS replaces it, and without the export the ambient value reaches
+// recipes instead — either way the value read here is not the value
+// every build carries.
+func TestMakefileLevelPinCannotBeOverriddenByGOFLAGS(t *testing.T) {
+	text := makefileText(t)
+	recipe := ""
+	for line := range strings.SplitSeq(text, "\n") {
+		if strings.Contains(line, "GOFLAGS :=") {
+			recipe = line
+			break
+		}
+	}
+	if recipe == "" {
+		t.Fatal("Makefile assigns no GOFLAGS; the level pin rides beside it and needs its value named")
+	}
+	if !strings.HasPrefix(strings.TrimSpace(recipe), "override GOFLAGS :=") {
+		t.Errorf("GOFLAGS assignment %q must carry override: a command-line GOFLAGS would replace -mod=readonly and move the shipped ISA beside the pin", recipe)
+	}
+	if !strings.Contains(text, "\nexport GOFLAGS\n") {
+		t.Error("Makefile must export GOFLAGS on its own line: without the export the ambient value, not -mod=readonly, reaches recipes beside the pin")
+	}
+	if !strings.Contains(recipe, "-mod=readonly") {
+		t.Errorf("GOFLAGS assignment %q must keep -mod=readonly as its whole value beside the level pins", recipe)
+	}
+	for _, level := range []string{"GOAMD64", "GOARM64", "-march", "-mcpu", "-mavx", "-mfma", "target-cpu", "native"} {
+		if strings.Contains(recipe, level) {
+			t.Errorf("GOFLAGS export %q names %q: a level spelling in the GOFLAGS value moves the shipped ISA without moving the pin", recipe, level)
+		}
+	}
+	for _, pin := range []string{"export GOAMD64 := v1", "export GOARM64 := v8.0"} {
+		if !strings.Contains(text, pin) {
+			t.Errorf("Makefile missing %q: the shipped level pin itself moved", pin)
+		}
+	}
+}
+
 // Every Go job compiles this tree, so the first `go` command in it downloads
 // the whole module graph from the proxy. actions/setup-go caches that graph,
 // keyed on go.sum, the way the scripts job already caches uv's tools: a
@@ -103,10 +148,62 @@ func TestWorkflowsPinSupplyChain(t *testing.T) {
 	}
 }
 
+// workflowLevelSetting reads every spelling of a level setting: shell
+// `GOAMD64=v3`, YAML `GOAMD64: v3`, either with spaces, and `GOAMD64:` at
+// end of line (empty is GitHub's unset). A reader taking only `=` misses
+// the YAML map a workflow's env block most naturally uses.
+var workflowLevelSetting = regexp.MustCompile(`\bGO(AMD64|ARM64)\s*[:=]`)
+
+// workflowLevelName reports the variable name a workflow line sets, for the
+// error above.
+func workflowLevelName(line string) string {
+	m := workflowLevelSetting.FindStringSubmatch(line)
+	if m == nil {
+		return ""
+	}
+	return "GO" + m[1]
+}
+
+// The shipped microarchitecture level (GOAMD64=v1, GOARM64=v8.0) is pinned
+// once, in the Makefile, and every workflow build reaches it through a make
+// target. A workflow that set GOAMD64 or GOARM64 itself would build or test
+// at a different level than the release ships — or fault on older CPUs —
+// with nothing red: make dist verifies the level in the assets it builds,
+// not in a benchmark or test binary a workflow compiled beside it. Read
+// over every workflow, so the next one added is covered; a mention in a
+// comment is not a setting.
+func TestWorkflowsDoNotOverrideTheShippedMicroarchitectureLevel(t *testing.T) {
+	dir := filepath.Join(moduleRoot(t), ".github", "workflows")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files int
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".yml") {
+			continue
+		}
+		files++
+		name := ent.Name()
+		for i, line := range strings.Split(readRepoFile(t, filepath.Join(dir, name)), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if level := workflowLevelName(line); level != "" {
+				t.Errorf("%s:%d: workflow sets %s; the shipped level is the Makefile's pin (GOAMD64=v1, GOARM64=v8.0), reached through make, not set here", name, i+1, level)
+			}
+		}
+	}
+	if files == 0 {
+		t.Fatal("no workflow files under .github/workflows")
+	}
+}
+
 // An action step is spelled two ways: `- uses:` on its own line, or a bare
 // `uses:` under a `- name:` step. The pin check must read both, or the bare
 // spelling — the release job's attestation step, running with id-token —
-// sits outside the SHA pin and a tag there passes unnoticed.
+// escapes the SHA pin and a tag there passes unnoticed.
 func TestWorkflowUsesReaderCoversEveryUsesLine(t *testing.T) {
 	readRef := func(line string) string {
 		m := workflowUses.FindStringSubmatch(line)
@@ -331,10 +428,10 @@ var jobName = regexp.MustCompile(`^[a-z][a-z0-9_-]*:$`)
 // at exactly two spaces of indent and nothing else, which is what keeps a
 // shell keyword inside a `run: |` body from reading as one.
 func workflowJobs(text string) map[string]string {
-	lines := strings.Split(text, "\n")
 	jobs := map[string]string{}
+	blocks := map[string]*strings.Builder{}
 	inJobs, name := false, ""
-	for _, line := range lines {
+	for line := range strings.SplitSeq(text, "\n") {
 		switch {
 		case line == "jobs:":
 			inJobs = true
@@ -347,10 +444,14 @@ func workflowJobs(text string) map[string]string {
 			}
 		case jobName.MatchString(strings.TrimPrefix(line, "  ")) && !strings.HasPrefix(line, "   "):
 			name = strings.TrimSuffix(strings.TrimPrefix(line, "  "), ":")
-			jobs[name] = ""
+			blocks[name] = &strings.Builder{}
 		case name != "":
-			jobs[name] += line + "\n"
+			blocks[name].WriteString(line)
+			blocks[name].WriteString("\n")
 		}
+	}
+	for job, b := range blocks {
+		jobs[job] = b.String()
 	}
 	return jobs
 }
@@ -820,6 +921,27 @@ func TestTestJobRunsTheSuiteOnEveryMatrixCell(t *testing.T) {
 			t.Errorf("%s: no cell runs make check", os)
 		}
 	}
+	// Every conditional make step must name its skip in the log of the cells
+	// it does not run in: GitHub prints no line for an `if:`-skipped step, so a
+	// dropped leg reads as an ordinary green cell unless a paired echo says
+	// what was skipped and where it runs instead. Pairing is by target name in
+	// both the echo's step name and its body.
+	for _, step := range steps {
+		if step.ifExpr == "true" {
+			continue
+		}
+		name := "make " + step.target + " skipped here"
+		found := false
+		for line := range strings.SplitSeq(job, "\n") {
+			if strings.Contains(line, name) || strings.Contains(line, "skipped: make "+step.target) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("test job step %q (if: %s) has no skip-naming echo; a cell skipping it prints nothing", step.target, step.ifExpr)
+		}
+	}
 }
 
 var (
@@ -1048,10 +1170,17 @@ func TestVulnscanUsesLocalTargetAndRunsOnMainGoModPush(t *testing.T) {
 // narrowed back to go.mod and go.sum fails here instead of leaving the weekly
 // run to read the change a week after it merged. Assembly is source the same
 // way, and the embedded prompt and rule texts are compiled in by go:embed
-// (`internal/prompt/prompt.go`, `compose.go`), so a prompt edit that starts
-// naming a call into a required module moves the verdict with no .go file
-// changed; ci.yml carries the go-version pin the Makefile holds to one
-// literal, so it is an input too. Narrowing any of them back out fails here.
+// (`internal/prompt/prompt.go` reads `prompts/*.md`, `compose.go` reads
+// `rules/*`), so a prompt edit that starts naming a call into a required
+// module moves the verdict with no .go file changed, and header.txt, the one
+// non-markdown rule file the `rules/*` embed compiles in, moves it the same
+// way: the filter names the directory rather than the markdown glob, so a
+// change to header.txt alone still triggers the scan. ci.yml carries the
+// go-version pin the Makefile holds to one literal, so it is an input too,
+// and the filter names the whole workflow directory: a new workflow carrying
+// a pin moves the scan's toolchain the same way, and a list naming only the
+// files that exist today narrows the scan by omission. Narrowing any of them
+// back out fails here.
 func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "vulnscan.yml"))
 	_, after, ok := strings.Cut(text, "\non:")
@@ -1077,7 +1206,7 @@ func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 		if len(paths[want]) == 0 {
 			t.Fatalf("vulnscan.yml has no %s path filter, so what it scans is unread", want)
 		}
-		for _, path := range []string{"go.mod", "go.sum", "**/*.go", "**/*.s", "internal/prompt/prompts/*.md", "internal/prompt/rules/*.md", "Makefile", ".github/workflows/vulnscan.yml", ".github/workflows/ci.yml", ".github/workflows/release.yml"} {
+		for _, path := range []string{"go.mod", "go.sum", "**/*.go", "**/*.s", "internal/prompt/prompts/*.md", "internal/prompt/rules/*", "Makefile", ".github/workflows/*"} {
 			if !slices.Contains(paths[want], path) {
 				t.Errorf("vulnscan.yml %s paths are %v, which do not include %q: the scan reports vulnerabilities reachable from this code, so its inputs are the source as well as the manifests, and a filter over the manifests alone skips the change that starts calling a vulnerable symbol",
 					want, paths[want], path)
@@ -1086,8 +1215,37 @@ func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 	}
 }
 
-// The install script is the only path that puts a release binary on a user's
-// machine without going through `gauntlet update`, which verifies against
+// `make cover` keeps dist/coverage.log with the per-package times, but a file
+// written on a hosted runner dies with it: no step uploaded it, so no run's
+// times survived to read, and a failed or cancelled run kept none at all.
+// The upload runs on the one leg that runs cover, always, so failures keep
+// theirs; if-no-files-found warns because a run cancelled before cover
+// writes its log has no record, and that absence is the signal.
+func TestCoverLogIsUploadedFromTheLegThatRunsCover(t *testing.T) {
+	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
+	if !strings.Contains(text, "uses: actions/upload-artifact@") {
+		t.Fatal("ci.yml uploads no artifact, so the kept coverage log dies with its runner")
+	}
+	for _, want := range []string{
+		"if: always() && matrix.tags == 'sqlite' && runner.os == 'Linux'",
+		"path: dist/coverage.log",
+		"if-no-files-found: warn",
+		"retention-days: 30",
+		"gate-timings-${{ github.run_id }}-${{ github.run_attempt }}",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("ci.yml gate-timings upload missing %q: the kept log must reach a record a later run can read, including on failure", want)
+		}
+	}
+	cover := strings.Index(text, "- run: make cover")
+	upload := strings.Index(text, "name: Upload gate timings")
+	if cover < 0 || upload < 0 || upload < cover {
+		t.Fatal("ci.yml must upload the coverage log after the cover step that writes it")
+	}
+}
+
+// The install script is the only path that puts a release binary
+// on a user's machine without going through `gauntlet update`, which verifies against
 // checksums.txt. Every release ships that file, so the script must too, and
 // must verify before the binary is made executable.
 func TestReadmeInstallVerifiesReleaseChecksum(t *testing.T) {

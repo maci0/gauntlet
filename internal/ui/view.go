@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/rivo/uniseg"
@@ -63,6 +65,11 @@ func (m *model) View() string {
 	// been handed and then every row of them again to pad to it, and a profile
 	// of a busy frame put a third of its CPU there.
 	rows := []string{m.renderHeader()}
+	// One frame table and one edge for the whole frame: every block below
+	// is inner wide, so the table lookup and the edge run were rebuilt
+	// four times a frame for the same bytes.
+	f := frameTable()
+	edge := frameEdge(f, max(inner+2, 1))
 	for _, block := range []struct {
 		title          string
 		content        string
@@ -77,9 +84,13 @@ func (m *model) View() string {
 		// panes read it as such, so panel leaves a short one short. Here every
 		// other row is the pane's width, and the join was what filled a title
 		// out to it, so the four titles are filled where the width is known.
-		framed := strings.Split(panel(block.title, block.content, block.innerW, block.innerH), "\n")
-		rows = append(rows, pad(framed[0], m.w))
-		rows = append(rows, framed[1:]...)
+		// The rows are built directly: splitting panel's joined string here
+		// allocated a slice per panel per frame only to re-join it below.
+		body := panelLines(f, block.content, block.innerW, block.innerH)
+		rows = append(rows, pad(panelTitleRow(block.title, block.innerW), m.w),
+			f.topStart+edge+f.topEnd)
+		rows = append(rows, body...)
+		rows = append(rows, f.bottomStart+edge+f.bottomEnd)
 	}
 	content := max(m.h-1, 1)
 	// The frame is exactly h rows: the footer owns the last one, and content
@@ -150,12 +161,23 @@ func (m *model) gridCols() int {
 // finish count once any review has one. The longest name is measured in
 // terminal cells, not bytes or runes, so a non-ASCII name budgets the space it
 // will actually occupy. Names are fixed for the life of a run, so each is
-// segmented once.
+// segmented once. The finish count widens every cell alike: the largest count
+// is tracked on the model as reviews finish, so the scan below reads the
+// longest name once and never re-reads every review to find it each frame.
+// m.maxRuns changes only in EvReviewEnd (ui.go increments r.runs there), which
+// keeps it fresh wherever reviewCellWidth is read.
 func (m *model) reviewCellWidth() int {
-	longest := 8
-	for _, n := range m.order {
-		if w, ok := m.cellWidths[n]; ok {
-			longest = max(longest, w)
+	// cellMax holds the widest measured name, so a frame after the first
+	// pays no scan over m.order (called twice per frame: sectionHeights
+	// via gridCols and renderGrid). Names never change, so a cached entry
+	// may only widen it; a name added between calls is measured below.
+	longest := max(m.cellMax, 8)
+	// Names only append to order, so everything below cellMeasured is
+	// already in cellWidths and only the tail can be new. Resuming there
+	// gives the same widths as re-checking each cached name, without a
+	// map lookup per name per frame.
+	for _, n := range m.order[min(m.cellMeasured, len(m.order)):] {
+		if _, ok := m.cellWidths[n]; ok {
 			continue
 		}
 		w := uniseg.StringWidth(reviewShort(n))
@@ -165,12 +187,11 @@ func (m *model) reviewCellWidth() int {
 		m.cellWidths[n] = w
 		longest = max(longest, w)
 	}
+	m.cellMeasured = len(m.order)
+	m.cellMax = longest
 	// The finish count after the name, " ×N", widens every cell alike so the
 	// columns stay aligned and no name is cut to make room for it.
-	most := 0
-	for _, r := range m.reviews {
-		most = max(most, r.runs)
-	}
+	most := m.maxRuns
 	if most > 0 {
 		longest += len(fmt.Sprint(most)) + 2 // " ×" then the digits
 	}
@@ -188,22 +209,28 @@ func (m *model) renderHeader() string {
 	loop := fmt.Sprintf("loop %d", m.loop)
 	stateTxt, stateStyle := m.stateLabel()
 	right := strings.Join([]string{
-		styleDim.Render(loop),
-		styleValue.Render(humanize.Duration(elapsed)),
-		stateStyle.Render(stateTxt),
+		renderPalette(paletteDim, loop),
+		renderPalette(paletteValue, humanize.Duration(elapsed)),
+		renderPalette(stateStyle, stateTxt),
 	}, "  ")
+	rightW := cellWidth(right)
 
 	// The right side is orientation: the loop, the elapsed time, and the run
 	// state. Dim chrome yields to it piece by piece, so a narrow terminal
 	// loses the version or the run id before it loses where the run stands.
 	left := []string{wordmark()}
+	// leftW is the joined left side's width, carried across pieces: joining
+	// and measuring the prefix again for every candidate re-walked it.
+	leftW := cellWidth(left[0])
 	for _, piece := range []string{
-		styleDim.Render("v" + m.cfg.Version),
-		styleDim.Render(m.cfg.RunID),
-		styleInfo.Render(mode),
+		renderPalette(paletteDim, "v"+m.cfg.Version),
+		renderPalette(paletteDim, m.cfg.RunID),
+		renderPalette(paletteInfo, mode),
 	} {
-		if headerFits(m.w, left, right, piece) {
+		pieceW := cellWidth(piece)
+		if headerPieceFits(m.w, leftW, pieceW, rightW) {
 			left = append(left, piece)
+			leftW += 2 + pieceW
 		}
 	}
 
@@ -213,43 +240,43 @@ func (m *model) renderHeader() string {
 	// more: when there is none, it goes rather than pushing the state off the
 	// line.
 	if len(m.cfg.Dirs) == 1 {
-		room := m.w - lipgloss.Width(strings.Join(left, "  ")) - lipgloss.Width(right) - 4
+		room := m.w - leftW - rightW - 4
 		if room >= 4 {
-			left = append(left, styleDim.Render(dirLabel(m.cfg.Dirs[0], room)))
+			left = append(left, renderPalette(paletteDim, dirLabel(m.cfg.Dirs[0], room)))
 		}
-	} else if headerFits(m.w, left, right, fmt.Sprintf("%d dirs", len(m.cfg.Dirs))) {
-		left = append(left, styleDim.Render(fmt.Sprintf("%d dirs", len(m.cfg.Dirs))))
+	} else if text := fmt.Sprintf("%d dirs", len(m.cfg.Dirs)); headerPieceFits(m.w, leftW, cellWidth(text), rightW) {
+		left = append(left, renderPalette(paletteDim, text))
 	}
 	return spread(strings.Join(left, "  "), right, m.w)
 }
 
 // stateLabel names the run's phase for the header and the small-terminal
 // fallback, so both views tell the run's state the same way.
-func (m *model) stateLabel() (string, lipgloss.Style) {
+func (m *model) stateLabel() (string, paletteStyle) {
 	switch {
 	case m.rerunArmed:
 		// A finished run is the ordinary case: the same command, again. A run
 		// that is still going stops on the way there, and the header says so
 		// before y is pressed.
 		if m.done {
-			return "● RUN THIS AGAIN?", styleWarn
+			return "● RUN THIS AGAIN?", paletteWarn
 		}
-		return "● STOP AND RUN AGAIN?", styleWarn
+		return "● STOP AND RUN AGAIN?", paletteWarn
 	case m.quitArmed:
 		// "again" is the word the state was missing: the key that set it is
 		// the one that has to be pressed a second time, which the launcher's
 		// own armed line says in as many words.
-		return "● q AGAIN TO STOP", styleBad
+		return "● q AGAIN TO STOP", paletteBad
 	case m.done:
-		return "● DONE", styleDim
+		return "● DONE", paletteDim
 	case m.finishing:
-		return "● FINISHING", styleWarn
+		return "● FINISHING", paletteWarn
 	case m.reloading:
-		return "● RELOADING", styleInfo
+		return "● RELOADING", paletteInfo
 	case m.paused:
-		return "‖ FEED PAUSED", styleWarn
+		return "‖ FEED PAUSED", paletteWarn
 	default:
-		return "● RUNNING", styleOK
+		return "● RUNNING", paletteOK
 	}
 }
 
@@ -316,8 +343,8 @@ func (m *model) activityTitle() string {
 			fg = cTeal
 		}
 	}
-	return "ACTIVITY " + styleDim.Render("agent lines/s") + "  " +
-		lipgloss.NewStyle().Bold(true).Foreground(fg).Render("◆ "+value)
+	return "ACTIVITY " + renderPalette(paletteDim, "agent lines/s") + "  " +
+		renderPlain(lipgloss.NewStyle().Bold(true).Foreground(fg), "◆ "+value)
 }
 
 // lanesTitle names the limit the lane meters are drawn against.
@@ -333,7 +360,7 @@ func (m *model) activityTitle() string {
 func (m *model) lanesTitle(w int) string {
 	segs := []string{"AGENTS"}
 	if m.cfg.Timeout > 0 {
-		segs = append(segs, styleDim.Render("timeout "+humanize.Duration(m.cfg.Timeout)))
+		segs = append(segs, renderPalette(paletteDim, "timeout "+humanize.Duration(m.cfg.Timeout)))
 	}
 	return fitTitle(segs, w)
 }
@@ -377,6 +404,9 @@ func (m *model) renderLanes(w, h int) string {
 		maxRows = h - 1
 	}
 	hiddenLanes := max(len(m.laneOrd)-maxRows, 0)
+	// The timeout seconds are frame-constant (cfg never mutates): hoisted
+	// verbatim so each busy lane pays one division, not one per lane.
+	timeoutSecs := m.cfg.Timeout.Seconds()
 	for _, label := range m.laneOrd {
 		if len(rows) >= maxRows {
 			break
@@ -386,9 +416,13 @@ func (m *model) renderLanes(w, h int) string {
 
 		var work string
 		if l.review != "" {
+			// Elapsed since the lane started is read twice below (the meter
+			// fraction and the elapsed column) and is the same duration
+			// both times: m.now is fixed for the frame.
+			elapsed := m.now.Sub(l.start)
 			frac := 0.0
 			if m.cfg.Timeout > 0 {
-				frac = m.now.Sub(l.start).Seconds() / m.cfg.Timeout.Seconds()
+				frac = elapsed.Seconds() / timeoutSecs
 			}
 			name := reviewShort(l.review)
 			if l.attempt > 1 {
@@ -396,13 +430,13 @@ func (m *model) renderLanes(w, h int) string {
 				// lane, clock back to zero.
 				name = fmt.Sprintf("%s ↻%d", name, l.attempt)
 			}
-			work = pad(styleValue.Render(trim(name, revW)), revW) + " " +
+			work = pad(renderPalette(paletteValue, trim(name, revW)), revW) + " " +
 				meter(frac, meterW, hue) + " " +
-				pad(styleDim.Render(trim(humanize.Duration(m.now.Sub(l.start)), elapsedW)), elapsedW)
+				pad(renderPalette(paletteDim, trim(humanize.Duration(elapsed), elapsedW)), elapsedW)
 		} else {
-			work = pad(styleDim.Render("idle"), revW) + " " +
-				styleTrack.Render(strings.Repeat("▱", meterW)) + " " +
-				strings.Repeat(" ", elapsedW)
+			work = pad(renderPalette(paletteDim, "idle"), revW) + " " +
+				renderPalette(paletteTrack, meterTrackRun(meterW)) + " " +
+				spaces(elapsedW)
 		}
 
 		// The label is an agent name plus, on a multi-directory run, a directory
@@ -411,12 +445,23 @@ func (m *model) renderLanes(w, h int) string {
 		// character would reach this screen: sanitize here, where every lane
 		// label is drawn, rather than at each place one is built.
 		prefix := pad(styled(hue, trim(normalize.Sanitize(label), nameW)), nameW) + " " + work + "  "
+		// The prefix's width is arithmetic: trim holds each name to its
+		// column and pad fills it there, the meter is meterW one-cell
+		// glyphs (meter floors a narrower width at three), and the joins
+		// are single spaces. It is exact while every column is positive;
+		// a zero column would leave pad measuring instead, so that case
+		// keeps the measured width.
+		prefixW := nameW + 1 + (revW + 1 + max(meterW, 3) + 1 + elapsedW) + 2
+		prefixExact := nameW > 0 && revW > 0 && elapsedW > 0 && meterW >= 3
+		if !prefixExact {
+			prefixW = cellWidth(prefix)
+		}
 		// The counters are built by priority into the room the prefix leaves,
 		// so a narrow pane leaves out the reasoning share whole rather than
 		// cutting its token count to "◌ 11": a number that reads as a
 		// measurement and is not one is worse than no number.
-		statW := w - lipgloss.Width(prefix) - 2
-		statLine, dropped := laneStats(m, l, hue, statW)
+		statW := w - prefixW - 2
+		statLine, statLineW, dropped := laneStats(m, l, hue, statW)
 		// The counters keep a fixed column wherever there is room for it, so
 		// the eye learns where each number lives and the sparkline starts at
 		// the same place on every lane. statsW is the column budget, statW
@@ -429,18 +474,29 @@ func (m *model) renderLanes(w, h int) string {
 		// done" into a bare count that reads as a measurement. Drop the
 		// counters instead of showing a partial one.
 		row := prefix
-		if lipgloss.Width(statLine) <= statW {
-			row += pad(statLine, statCol)
+		rowW := prefixW
+		if statLineW <= statW {
+			padded := padW(statLine, statCol, statLineW)
+			row += padded
+			rowW += max(statLineW, statCol)
 			if !dropped {
 				if sparkW := statW - statCol; sparkW > 4 {
 					row += "  " + chart(l.lines, sparkW, 1)
+					rowW += 2 + sparkW
 				}
 			}
 		}
-		rows = append(rows, clip(row, w))
+		// A row whose parts were all measured or counted on the way in and
+		// that fits the pane needs no clip walk; clip returns a fitting row
+		// unchanged, so this is that half of it, arithmetic.
+		if prefixExact && rowW <= w {
+			rows = append(rows, row)
+		} else {
+			rows = append(rows, clip(row, w))
+		}
 	}
 	if hiddenLanes > 0 {
-		rows = append(rows, clip(styleFaint.Render(fmt.Sprintf("+%d more agents", hiddenLanes)), w))
+		rows = append(rows, clip(renderPalette(paletteFaint, fmt.Sprintf("+%d more agents", hiddenLanes)), w))
 	}
 	return strings.Join(rows, "\n")
 }
@@ -449,21 +505,21 @@ func (m *model) renderLanes(w, h int) string {
 // broke, what it cost, then the measured rate, then the reasoning share. A
 // segment that does not fit is left out whole, and dropped says so, because a
 // count cut to a few digits is a false reading rather than a missing one.
-func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (string, bool) {
-	failStyle := styleDim
+func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (string, int, bool) {
+	failStyle := paletteDim
 	if l.failed > 0 {
-		failStyle = styleBad
+		failStyle = paletteBad
 	}
 	segs := []string{
-		styleValue.Render(fmt.Sprint(l.done)) + styleDim.Render(" done"),
-		failStyle.Render(fmt.Sprint(l.failed)) + styleDim.Render(" fail"),
+		renderPalette(paletteValue, fmt.Sprint(l.done)) + renderPalette(paletteDim, " done"),
+		renderPalette(failStyle, fmt.Sprint(l.failed)) + renderPalette(paletteDim, " fail"),
 	}
 	// A count is shown once one was reported, by the finished reviews or by
 	// the running one. An agent that reports only at the end of a turn has
 	// reported nothing until then, and a zero read mid-run is taken for a
 	// measurement of nothing.
 	if l.tokens > 0 || l.liveReported {
-		segs = append(segs, styleDim.Render(humanize.Count(l.tokens+l.liveTokens))+styleDim.Render(" tok"))
+		segs = append(segs, renderPalette(paletteDim, humanize.Count(boundedToken(l.tokens, l.liveTokens)))+renderPalette(paletteDim, " tok"))
 	}
 	if l.tokenRate > 0 {
 		segs = append(segs, styled(hue, fmtRate(l.tokenRate)+"/s"))
@@ -474,25 +530,25 @@ func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (strin
 	// it is the one of the two the counters can be read without, and above
 	// the reasoning share, which is a share of a total rather than a rate.
 	if l.lineRate > 0 {
-		segs = append(segs, styleDim.Render(fmtRate(l.lineRate)+" lines/s"))
+		segs = append(segs, renderPalette(paletteDim, fmtRate(l.lineRate)+" lines/s"))
 	}
 	// Reasoning: the share of output the model spent before writing anything,
 	// and a marker while it is still spending it. It is drawn subordinate to
 	// the counters, so it is the first one a narrow pane gives up.
-	if t := l.thinkTokens + l.liveThinking; t > 0 {
-		segs = append(segs, styleThink.Render(thinkGlyph(m.now, l.lastThinkAt)+" "+humanize.Count(t)))
+	if t := boundedToken(l.thinkTokens, l.liveThinking); t > 0 {
+		segs = append(segs, renderPalette(paletteThink, thinkGlyph(m.now, l.lastThinkAt)+" "+humanize.Count(t)))
 	}
 	out := segs[0]
-	outW := lipgloss.Width(out)
+	outW := cellWidth(out)
 	for _, s := range segs[1:] {
-		sw := lipgloss.Width(s)
+		sw := cellWidth(s)
 		if outW+2+sw > w {
-			return out, true
+			return out, outW, true
 		}
 		out += "  " + s
 		outW += 2 + sw
 	}
-	return out, false
+	return out, outW, false
 }
 
 // thinkingStill is how long after the last growth in reasoning the glyph stops
@@ -508,6 +564,10 @@ const (
 // same set the animation uses, so "thinking now" stays readable without
 // anything moving.
 const motionStill = "◐"
+
+// thinkingFrames is thinkGlyph's turning set, fixed: building the slice
+// literal per call allocated it on every glyph draw.
+var thinkingFrames = []string{"◐", "◓", "◑", "◒"}
 
 // feedMarkError is the one-cell character prefixed to an error feed line and
 // the word the help overlay names it by. It was styled "!" inline at one call
@@ -542,8 +602,12 @@ const (
 // The values that mean off come from envx, the same reader the color-force
 // variables go through: the list is stated once in docs/CLI.md, and a second
 // copy here is one that answers differently the moment one of them is edited.
+// motionEnvs is the read order motionOff consults, fixed for the process
+// life: building the slice per call allocated it on every tick lookup.
+var motionEnvs = []string{envNoAnimation, envNoMotion, envReducedMotion}
+
 func motionOff() bool {
-	for _, env := range []string{envNoAnimation, envNoMotion, envReducedMotion} {
+	for _, env := range motionEnvs {
 		v, set := os.LookupEnv(env)
 		if !set {
 			continue
@@ -572,22 +636,29 @@ func motionOff() bool {
 // reader who met the motion without exporting anything can take.
 func motionHelpLine() string {
 	if still := motionStillNow(); still {
-		return styleDim.Render("  motion: still (m toggles it; GAUNTLET_NO_ANIMATION is set, the screen stops repainting)")
+		return renderPalette(paletteDim, "  motion: still (m toggles it; GAUNTLET_NO_ANIMATION is set, the screen stops repainting)")
 	}
-	return styleDim.Render("  motion: m toggles a still screen; GAUNTLET_NO_ANIMATION=1 also stops the repainting ten times a second")
+	return renderPalette(paletteDim, "  motion: m toggles a still screen; GAUNTLET_NO_ANIMATION=1 also stops the repainting ten times a second")
 }
 
 // motionStillOverride is the m key's session answer: it only ever holds
 // true, so the glyph reads motionOff() || override and a later environment
-// change is never masked by a stale session answer.
-var motionStillOverride bool
+// change is never masked by a stale session answer. Atomic: bubbletea runs
+// Update (the m key, which writes it) and View (which reads it) as separate
+// goroutines' work, and two dashboard models can share the process, so a
+// plain bool raced between the key handler and the renderer.
+var motionStillOverride atomic.Bool
 
 // motionStillNow is motionOff with the session override applied. The glyph
 // honors the override; redrawEvery reads motionOff alone, so m never speeds
 // a screen an environment variable already stilled.
 func motionStillNow() bool {
-	return motionOff() || motionStillOverride
+	return motionOff() || motionStillOverride.Load()
 }
+
+// motionStillHeld reports the session override alone, for the labels that
+// name what an m press does in this state.
+func motionStillHeld() bool { return motionStillOverride.Load() }
 
 // toggleMotionStill sets the session override and reports the new state.
 // It only ever turns motion off: turning it back on is the environment's
@@ -595,10 +666,10 @@ func motionStillNow() bool {
 // motion on a run whose shell asked for a still screen.
 func toggleMotionStill() bool {
 	if motionStillNow() {
-		motionStillOverride = false
+		motionStillOverride.Store(false)
 		return motionOff()
 	}
-	motionStillOverride = true
+	motionStillOverride.Store(true)
 	return true
 }
 
@@ -613,14 +684,13 @@ func thinkGlyph(now, last time.Time) string {
 	if motionStillNow() {
 		return motionStill
 	}
-	frames := []string{"◐", "◓", "◑", "◒"}
 	// UnixNano is negative before 1970, and Go's remainder keeps the
 	// dividend's sign, so a pre-epoch now would index frames at -1 and panic.
-	i := now.UnixNano() / int64(thinkingFrame) % int64(len(frames))
+	i := now.UnixNano() / int64(thinkingFrame) % int64(len(thinkingFrames))
 	if i < 0 {
-		i += int64(len(frames))
+		i += int64(len(thinkingFrames))
 	}
-	return frames[i]
+	return thinkingFrames[i]
 }
 
 // otherCount is how many reviews ended in a status this build does not name.
@@ -648,21 +718,21 @@ func (m *model) otherCount() int {
 func (m *model) gridTitle(w int) string {
 	c := m.counts
 	segs := []string{"REVIEWS",
-		styleOK.Render("pass") + " " + styleValue.Render(fmt.Sprint(c["ok"])),
-		styleBad.Render("fail") + " " + styleValue.Render(fmt.Sprint(c["fail"])),
-		styleWarn.Render("timeout") + " " + styleValue.Render(fmt.Sprint(c["timeout"])),
-		styleConflict.Render("conflict") + " " + styleValue.Render(fmt.Sprint(c["conflict"])),
-		styleDim.Render("skip") + " " + styleValue.Render(fmt.Sprint(c["skipped"])),
+		renderPalette(paletteOK, "pass") + " " + renderPalette(paletteValue, fmt.Sprint(c["ok"])),
+		renderPalette(paletteBad, "fail") + " " + renderPalette(paletteValue, fmt.Sprint(c["fail"])),
+		renderPalette(paletteWarn, "timeout") + " " + renderPalette(paletteValue, fmt.Sprint(c["timeout"])),
+		renderPalette(paletteConflict, "conflict") + " " + renderPalette(paletteValue, fmt.Sprint(c["conflict"])),
+		renderPalette(paletteDim, "skip") + " " + renderPalette(paletteValue, fmt.Sprint(c["skipped"])),
 	}
 	// Interrupted cells carry the ␘ glyph; once any exist, the tally says how
 	// many, the way the summary's own conditional rows do.
 	if n := c["interrupted"]; n > 0 {
-		segs = append(segs, styleWarn.Render("interrupted")+" "+styleValue.Render(fmt.Sprint(n)))
+		segs = append(segs, renderPalette(paletteWarn, "interrupted")+" "+renderPalette(paletteValue, fmt.Sprint(n)))
 	}
 	// Likewise an outcome the tally cannot name: a row that hid a review
 	// would report a run shorter than the one that happened.
 	if n := m.otherCount(); n > 0 {
-		segs = append(segs, styleDim.Render("other")+" "+styleValue.Render(fmt.Sprint(n)))
+		segs = append(segs, renderPalette(paletteDim, "other")+" "+renderPalette(paletteValue, fmt.Sprint(n)))
 	}
 	return fitTitle(segs, w)
 }
@@ -674,12 +744,12 @@ func (m *model) gridTitle(w int) string {
 // any word is broken. The first segment always stays: it is the panel's name.
 func fitTitle(segs []string, w int) string {
 	out := segs[0]
-	dw := lipgloss.Width(out)
+	dw := cellWidth(out)
 	for _, s := range segs[1:] {
-		sw := lipgloss.Width(s)
+		sw := cellWidth(s)
 		if dw+2+sw > w {
 			if dw+3 <= w {
-				out += "  " + styleFaint.Render("…")
+				out += "  " + renderPalette(paletteFaint, "…")
 			}
 			return out
 		}
@@ -698,6 +768,9 @@ func (m *model) renderGrid(w, h int) string {
 	cols := max(w/cellW, 1)
 	names := m.sortedOrder()
 
+	if h <= 0 {
+		return ""
+	}
 	capacity, hidden := cols*h, 0
 	if extra := len(names) - capacity; extra > 0 {
 		// One slot goes to the marker itself, so what stays hidden is
@@ -724,20 +797,32 @@ func (m *model) renderGrid(w, h int) string {
 		// the difference between its own count and that one.
 		shortName := reviewShort(name)
 		short := shortName
-		if wCells, ok := m.cellWidths[name]; !ok || wCells > cellW-3-len([]rune(count)) {
-			short = trim(shortName, cellW-3-len([]rune(count)))
+		countW := utf8.RuneCountInString(count)
+		nameW, cached := m.cellWidths[name]
+		if !cached || nameW > cellW-3-countW {
+			short = trim(shortName, cellW-3-countW)
+			cached = false
 		}
 		cell := styled(col, glyph) + " "
 		switch r.status {
 		case statusRunning:
 			cell += styled(m.hues.get(r.agentLbl), short)
 		case statusPending:
-			cell += styleFaint.Render(short)
+			cell += renderPalette(paletteFaint, short)
 		default:
 			cell += styled(col, short)
 		}
-		cell += styleFaint.Render(count)
-		cur.WriteString(pad(cell, cellW))
+		cell += renderPalette(paletteFaint, count)
+		// With the name cached and untrimmed, the cell's width is its
+		// pieces': every status glyph is one cell, then the space, the
+		// measured name, and the finish count. padW then pads without the
+		// measurement walk pad pays per cell per frame. A trimmed or
+		// unmeasured name keeps pad's measurement.
+		if cached {
+			cur.WriteString(padW(cell, cellW, 1+1+nameW+countW))
+		} else {
+			cur.WriteString(pad(cell, cellW))
+		}
 		inRow++
 		if inRow == cols {
 			rows = append(rows, cur.String())
@@ -746,7 +831,7 @@ func (m *model) renderGrid(w, h int) string {
 		}
 	}
 	if hidden > 0 {
-		more := styleFaint.Render(trim(fmt.Sprintf("+%d more", hidden), cellW-2))
+		more := renderPalette(paletteFaint, trim(fmt.Sprintf("+%d more", hidden), cellW-2))
 		cur.WriteString(pad(more, cellW))
 		inRow++
 		if inRow == cols {
@@ -793,6 +878,20 @@ func (m *model) visibleFeed() []feedLine {
 	return feed
 }
 
+// feedViewLen is the filtered feed's length without rebuilding the view:
+// the count feedTitle reports. Under feedAll the view is the feed itself;
+// otherwise the cached feedView, rebuilt only when feedDirty says the
+// filter or the feed changed under it.
+func (m *model) feedViewLen() int {
+	if m.filter == feedAll {
+		return len(m.feed)
+	}
+	if m.feedDirty {
+		_ = m.visibleFeed()
+	}
+	return len(m.feedView)
+}
+
 // feedTitle keeps the reader oriented while scrolled back or narrowed:
 // nothing else on screen distinguishes reading history from pausing at the
 // live edge, or a quiet feed from a filtered one. w is the row the title has to
@@ -800,24 +899,26 @@ func (m *model) visibleFeed() []feedLine {
 func (m *model) feedTitle(w int) string {
 	segs := []string{"FEED"}
 	if m.paused {
-		segs = append(segs, styleWarn.Render("paused"))
+		segs = append(segs, renderPalette(paletteWarn, "paused"))
 	}
 	if l := m.filter.label(); l != "" {
 		// The label names what is shown and not how much was taken away, so a
 		// feed that looks short reads as a quiet run. The count is the lines
 		// the filter is holding back, which is the reading the empty state
-		// below can only give once nothing at all survived.
-		if hidden := len(m.feed) - len(m.visibleFeed()); hidden > 0 {
+		// below can only give once nothing at all survived. It is a length
+		// subtraction off the cached view, not a rebuild: visibleFeed
+		// already holds the filtered lines while feedDirty is clear.
+		if hidden := len(m.feed) - m.feedViewLen(); hidden > 0 {
 			l = fmt.Sprintf("%s, %d hidden", l, hidden)
 		}
-		segs = append(segs, styleInfo.Render(l))
+		segs = append(segs, renderPalette(paletteInfo, l))
 	}
 	if n := len(m.conflicts); n > 0 {
 		// The count alone leaves the reader to guess where the branch names
 		// are, and a kept branch is work only they can do. The pointer is in
 		// the same segment as the count so a narrow pane that has to drop it
 		// drops the whole reading rather than half of it.
-		segs = append(segs, styleWarn.Render(fmt.Sprintf("%d unmerged, ? lists them", n)))
+		segs = append(segs, renderPalette(paletteWarn, fmt.Sprintf("%d unmerged, ? lists them", n)))
 	}
 	if m.scroll > 0 {
 		// The unmerged count names the key that lists its branches, and the
@@ -825,7 +926,7 @@ func (m *model) feedTitle(w int) string {
 		// and drops it first. A title that reports the scrollback without
 		// saying how to leave it is a state the reader has to guess the way
 		// out of, which is the one reading this panel is read for.
-		segs = append(segs, styleDim.Render(fmt.Sprintf("%d lines back, esc to live", m.scroll)))
+		segs = append(segs, renderPalette(paletteDim, fmt.Sprintf("%d lines back, esc to live", m.scroll)))
 	}
 	return fitTitle(segs, w)
 }
@@ -838,9 +939,9 @@ func (m *model) renderFeed(w, h int) string {
 			// promise arrivals next to a DONE header; widening still works
 			// on the history that is retained.
 			if m.done {
-				return styleFaint.Render("nothing matches this filter (f to widen it)")
+				return renderPalette(paletteFaint, "nothing matches this filter (f to widen it)")
 			}
-			return styleFaint.Render("nothing matches this filter yet (f to widen it)")
+			return renderPalette(paletteFaint, "nothing matches this filter yet (f to widen it)")
 		}
 		// Once the run is over nothing can arrive, so a feed still calling
 		// itself waiting promises output that will never come, next to a
@@ -848,9 +949,9 @@ func (m *model) renderFeed(w, h int) string {
 		// ever launched, every agent refused to start) has to say so here:
 		// this panel is where a reader looks for what happened.
 		if m.done {
-			return styleFaint.Render("no agent output this run")
+			return renderPalette(paletteFaint, "no agent output this run")
 		}
-		return styleFaint.Render("waiting for agent output…")
+		return renderPalette(paletteFaint, "waiting for agent output…")
 	}
 	end := len(feed) - m.scroll
 	end = clampi(end, 1, len(feed))
@@ -860,8 +961,12 @@ func (m *model) renderFeed(w, h int) string {
 	rows := make([]string, 0, len(visible))
 	for _, l := range visible {
 		prefix := ""
+		prefixW := 0
 		if l.review != "" {
-			prefix = styled(m.hues.get(l.agent), pad(trim(reviewShort(l.review), 16), 16)) + styleFaint.Render(" │ ")
+			prefix = styled(m.hues.get(l.agent), pad(trim(reviewShort(l.review), 16), 16)) + renderPalette(paletteFaint, " │ ")
+			// trim holds the name to sixteen cells and pad fills it there,
+			// so the prefix column is sixteen cells whatever the name held.
+			prefixW = 16 + 3 // name column plus " │ "
 		}
 		text := l.text
 		if l.repeat > 1 {
@@ -870,10 +975,21 @@ func (m *model) renderFeed(w, h int) string {
 		// Error lines carry no marker in their text, so one cell says what
 		// hue alone would (SC 1.4.1).
 		mark := ""
+		markW := 0
 		if l.kind == normalize.Error {
-			mark = styleBad.Render(feedMarkError)
+			mark = renderPalette(paletteBad, feedMarkError)
+			markW = 1
 		}
-		rows = append(rows, clip(prefix+mark+lineStyle(l.kind).Render(text), w))
+		row := prefix + mark + renderKind(l.kind, text)
+		// A printable-ASCII text is one cell per byte and carries no tab,
+		// escape, or newline for Render or clip to reinterpret, so its row
+		// width is arithmetic and a row that fits skips clip's measurement
+		// walk. Anything else takes clip as before.
+		if visibleASCII(text) && prefixW+markW+len(text) <= w {
+			rows = append(rows, row)
+		} else {
+			rows = append(rows, clip(row, w))
+		}
 	}
 	return strings.Join(rows, "\n")
 }
@@ -898,6 +1014,29 @@ func lineStyle(k normalize.Kind) lipgloss.Style {
 		return styleFaint
 	default:
 		return styleDim
+	}
+}
+
+func renderKind(k normalize.Kind, s string) string {
+	switch k {
+	case normalize.DiffAdd:
+		return renderPalette(paletteOK, s)
+	case normalize.DiffDel:
+		return renderPalette(paletteBad, s)
+	case normalize.DiffMeta:
+		return renderPalette(paletteMagic, s)
+	case normalize.Thinking:
+		return renderPalette(paletteThink, s)
+	case normalize.Error:
+		return renderPalette(paletteBad, s)
+	case normalize.Result:
+		return renderPalette(paletteValue, s)
+	case normalize.Tool:
+		return renderPalette(paletteInfo, s)
+	case normalize.Progress:
+		return renderPalette(paletteFaint, s)
+	default:
+		return renderPalette(paletteDim, s)
 	}
 }
 
@@ -929,8 +1068,8 @@ func (m *model) footerLegend(avail int) (string, int) {
 	var b strings.Builder
 	w := 0
 	for _, k := range m.footerKeys(true) {
-		seg := styleValue.Render(k.k) + styleDim.Render(":"+k.v)
-		segW := lipgloss.Width(seg)
+		seg := renderPalette(paletteValue, k.k) + renderPalette(paletteDim, ":"+k.v)
+		segW := cellWidth(seg)
 		if w > 0 && w+2+segW > avail {
 			break
 		}
@@ -952,13 +1091,13 @@ func fitRight(segs []string, room int) string {
 		return ""
 	}
 	out := segs[0]
-	w := lipgloss.Width(out)
+	w := cellWidth(out)
 	if w > room {
-		return styleFaint.Render("…")
+		return renderPalette(paletteFaint, "…")
 	}
 	dropped := false
 	for _, s := range segs[1:] {
-		sw := lipgloss.Width(s)
+		sw := cellWidth(s)
 		if w+2+sw > room {
 			dropped = true
 			break
@@ -970,7 +1109,7 @@ func fitRight(segs []string, room int) string {
 	// not fit says so rather than letting the line end as if the budget were
 	// the last thing it had to report.
 	if dropped && w+3 <= room {
-		out += "  " + styleFaint.Render("…")
+		out += "  " + renderPalette(paletteFaint, "…")
 	}
 	return out
 }
@@ -981,20 +1120,24 @@ func fitRight(segs []string, room int) string {
 func (m *model) footerReadings() []string {
 	var segs []string
 	if m.haveLines {
-		segs = append(segs, styleDim.Render(fmt.Sprintf("+%d/-%d lines", m.ins, m.del)))
+		segs = append(segs, renderPalette(paletteDim, fmt.Sprintf("+%d/-%d lines", m.ins, m.del)))
 	}
 	if m.tokens > 0 || m.liveRate > 0 {
-		segs = append(segs, styleValue.Render(humanize.Count(m.tokens))+styleDim.Render(" tok"))
+		segs = append(segs, renderPalette(paletteValue, humanize.Count(m.tokens))+renderPalette(paletteDim, " tok"))
 		if m.thinking > 0 && m.tokens > 0 {
 			pct := humanize.Share(m.thinking, m.tokens)
-			segs = append(segs, styleThink.Render("◌ "+fmt.Sprint(pct)+"% think"))
+			segs = append(segs, renderPalette(paletteThink, "◌ "+fmt.Sprint(pct)+"% think"))
 		}
 		switch {
 		case m.liveRate > 0:
 			// Measured from what the agents report as they stream.
-			segs = append(segs, styleValue.Render(fmtRate(m.liveRate))+styleDim.Render(" tok/s live"))
-		case m.agentTime >= time.Second && m.tokens > 0:
-			segs = append(segs, styleDim.Render("~"+fmtRate(float64(m.tokens)/m.agentTime.Seconds())+" tok/s avg"))
+			segs = append(segs, renderPalette(paletteValue, fmtRate(m.liveRate))+renderPalette(paletteDim, " tok/s live"))
+		case m.agentTime >= time.Second && m.timedTokens > 0:
+			// The numerator is the timed share alone, as in runner's
+			// rates: tokens from ends with no usable elapsed never
+			// contributed to these seconds, so counting them would
+			// inflate the average with work no time was measured for.
+			segs = append(segs, renderPalette(paletteDim, "~"+fmtRate(float64(m.timedTokens)/m.agentTime.Seconds())+" tok/s avg"))
 		}
 	}
 	if m.cfg.Budget > 0 {
@@ -1005,11 +1148,23 @@ func (m *model) footerReadings() []string {
 		// past the ceiling the bar has nothing left to say: the run says so
 		// in words instead. The figure is clamped with the bar, so a clock
 		// that stepped back does not print a negative the bar does not show.
-		pct := styleValue.Render(fmt.Sprintf("%d%%", int(max(frac, 0)*100)))
+		// The figure saturates with the bar: a float past int range converts
+		// to MinInt64 in Go, not to a ceiling, so an over-budget figure
+		// computed from a tiny budget and a long elapsed span would print
+		// that sentinel as a percent.
+		// clamp01, not min/max: max(NaN, 0) is NaN, and int(NaN*100) is
+		// MinInt, so a NaN fraction (a zero Started against a zero now is
+		// 0/0 in seconds) would print that sentinel beside a meter that
+		// correctly read empty. clamp01 maps NaN to 0 with the bar.
+		pctNum := int(clamp01(frac) * 100)
 		if frac >= 1 {
-			pct = styleWarn.Render(fmt.Sprintf("%d%% over", int(frac*100)))
+			pctNum = int(min(frac, 1e15) * 100)
 		}
-		segs = append(segs, meter(frac, 10, heatColor(frac))+styleDim.Render(" budget ")+pct)
+		pct := renderPalette(paletteValue, fmt.Sprintf("%d%%", pctNum))
+		if frac >= 1 {
+			pct = renderPalette(paletteWarn, fmt.Sprintf("%d%% over", pctNum))
+		}
+		segs = append(segs, meter(frac, 10, heatColor(frac))+renderPalette(paletteDim, " budget ")+pct)
 	}
 	return segs
 }
@@ -1064,7 +1219,7 @@ func (m *model) renderMinimal() string {
 	// there is anything to do at all. The full list and the key that shows it
 	// are a panel this screen does not draw, so nothing else on it says so.
 	if len(m.conflicts) > 0 {
-		rows = append(rows, styleWarn.Render(fmt.Sprintf("unmerged: %d, %s",
+		rows = append(rows, renderPalette(paletteWarn, fmt.Sprintf("unmerged: %d, %s",
 			m.conflictTotal(), m.conflictNames())))
 	}
 	var active []string
@@ -1090,16 +1245,16 @@ func (m *model) renderMinimal() string {
 		if n := len(active) - len(shown); n > 0 {
 			line += fmt.Sprintf(" (+%d more)", n)
 		}
-		rows = append(rows, styleInfo.Render(line))
+		rows = append(rows, renderPalette(paletteInfo, line))
 	}
 	rows = append(rows,
 		// A fallback that only says it is the fallback leaves the reader at a
 		// screen with no next action. Resizing is the next action, and it is
 		// immediate: the model takes a new window size and draws the panels on
 		// the next frame, so the fallback names the size that brings them back.
-		styleDim.Render(fmt.Sprintf("dashboard needs %d×%d; resize for the panels",
+		renderPalette(paletteDim, fmt.Sprintf("dashboard needs %d×%d; resize for the panels",
 			minDashboardW, minDashboardH)),
-		styleDim.Render(hint.String()),
+		renderPalette(paletteDim, hint.String()),
 	)
 	if m.h > 0 && len(rows) > m.h {
 		// The key line is the last row and is the one that stays: a terminal
@@ -1141,22 +1296,22 @@ const activeSummaryMax = 3
 // are what a narrow terminal gives up first. A row cut at the right instead
 // took the state with it ("‖ FEED…"), which is the one reading the reader
 // came for.
-func (m *model) minimalHeader(stateTxt string, stateStyle lipgloss.Style) string {
+func (m *model) minimalHeader(stateTxt string, stateStyle paletteStyle) string {
 	tail := []string{
-		styleDim.Render(humanize.Duration(m.now.Sub(m.cfg.Started))),
-		stateStyle.Render(stateTxt),
+		renderPalette(paletteDim, humanize.Duration(m.now.Sub(m.cfg.Started))),
+		renderPalette(stateStyle, stateTxt),
 	}
 	lead := []string{
-		styleDim.Render("gauntlet " + m.cfg.Version),
-		styleDim.Render(fmt.Sprintf("loop %d", m.loop)),
+		renderPalette(paletteDim, "gauntlet "+m.cfg.Version),
+		renderPalette(paletteDim, fmt.Sprintf("loop %d", m.loop)),
 	}
 	for i := range lead {
 		row := strings.Join(append(append([]string{}, lead[i:]...), tail...), "  ")
-		if lipgloss.Width(row) <= m.w {
+		if cellWidth(row) <= m.w {
 			return row
 		}
 	}
-	if row := strings.Join(tail, "  "); lipgloss.Width(row) <= m.w {
+	if row := strings.Join(tail, "  "); cellWidth(row) <= m.w {
 		return row
 	}
 	// The clock and the state together are wider than the pane. The state is
@@ -1178,14 +1333,14 @@ func (m *model) helpLines() []string {
 	// watches the help close instead. The entries after it are the dashboard's
 	// own keys, so the overlay says which screen they describe.
 	lines := []string{
-		styleTitle.Render("gauntlet dashboard"),
+		renderPalette(paletteTitle, "gauntlet dashboard"),
 		// h closes the overlay here and toggles it from the dashboard below, so
 		// it belongs in the close line too: a key that works and that the one
 		// line saying how to leave this screen leaves out is a key a reader
 		// cannot find (WCAG 3.3.2). The launcher's overlay is this same page
 		// with h dropped, because there h folds a set instead.
-		styleDim.Render("q  esc  ?  h  ctrl+c  close this help"),
-		styleDim.Render("  The keys below are what they do with the dashboard showing."),
+		renderPalette(paletteDim, "q  esc  ?  h  ctrl+c  close this help"),
+		renderPalette(paletteDim, "  The keys below are what they do with the dashboard showing."),
 		"",
 	}
 	qLine := "  q           stop the run, killing what is running (press twice; esc cancels)"
@@ -1252,9 +1407,9 @@ func (m *model) helpLines() []string {
 	lines = append(lines,
 		"  ?, h        toggle this help",
 		motionHelpLine(),
-		styleDim.Render("  Feed mark: "+feedMarkError+" an error the agent reported. Every other line kind names itself in its own text."),
+		renderPalette(paletteDim, "  Feed mark: "+feedMarkError+" an error the agent reported. Every other line kind names itself in its own text."),
 		"",
-		styleDim.Render("  Review glyphs: · pending  ▸ running  ✓ ok  ✗ fail  ⧖ timeout  ⑂ merge conflict  – skipped  ␘ interrupted  ? other"),
+		renderPalette(paletteDim, "  Review glyphs: · pending  ▸ running  ✓ ok  ✗ fail  ⧖ timeout  ⑂ merge conflict  – skipped  ␘ interrupted  ? other"),
 	)
 	// The grid is the run's roster, and a cell is one column wide: a review
 	// whose name is longer than that is drawn with a cut, and the feed trims
@@ -1269,12 +1424,12 @@ func (m *model) helpLines() []string {
 	// bindings pushes the keys the page exists to document below the fold once
 	// a run has conflicted enough branches.
 	if len(m.conflicts) > 0 {
-		lines = append(lines, "", styleWarn.Render("Unmerged branches (kept for you to merge):"))
+		lines = append(lines, "", renderPalette(paletteWarn, "Unmerged branches (kept for you to merge):"))
 		for _, c := range m.conflicts {
 			lines = append(lines, "  "+c)
 		}
 		if m.conflictsDropped > 0 {
-			lines = append(lines, styleDim.Render(fmt.Sprintf(
+			lines = append(lines, renderPalette(paletteDim, fmt.Sprintf(
 				"  and %d older one(s); every conflict is in the run summary and the journal",
 				m.conflictsDropped)))
 		}
@@ -1291,12 +1446,12 @@ func (m *model) reviewLines() []string {
 	if len(names) == 0 {
 		return nil
 	}
-	lines := []string{"", styleTitle.Render("Reviews")}
+	lines := []string{"", renderPalette(paletteTitle, "Reviews")}
 	for _, name := range names {
 		r := m.reviews[name]
 		glyph, col := statusGlyph(r.status)
 		lines = append(lines, "  "+styled(col, glyph)+" "+reviewShort(name)+
-			"  "+styleDim.Render(string(r.status)))
+			"  "+renderPalette(paletteDim, string(r.status)))
 	}
 	return lines
 }
@@ -1371,7 +1526,7 @@ func (m *model) footerKeys(scrollable bool) []keyHint {
 	// that screen already had; at ordinary widths the stop is named on the
 	// screen that moves.
 	still := "still"
-	if motionStillOverride && !motionOff() {
+	if motionStillHeld() && !motionOff() {
 		still = "motion"
 	}
 	if scrollable {
@@ -1417,26 +1572,10 @@ func helpRows(lines []string, w int) []string {
 var helpLegendKeys = []string{"q/esc close", "j/k scroll", "pgup/pgdn, space/b", "home/end, g/G", "m still"}
 
 func helpMotionSeg() string {
-	if motionStillOverride && !motionOff() {
+	if motionStillHeld() && !motionOff() {
 		return "m motion"
 	}
 	return "m still"
-}
-
-// helpLegendKeyRow is helpLegendKeys as one string, for a key row too narrow
-// to lay out as segments. It names every key the segments list, so a reader
-// on a phone-width terminal is left with fewer of them and not with keys that
-// work and are unmentioned: the segments exist to drop whole names, and on a
-// row too narrow for one of them there is nothing left to drop. motion
-// names whether the screen behind the overlay has the still key: the
-// launcher's overlay shares this page and its m press does nothing there,
-// so its row leaves the segment out rather than advertising a dead key.
-func helpLegendKeyRow(motion bool) string {
-	row := "q/esc close  j/k scroll  pgup/pgdn  space/b  home/end  g/G"
-	if motion {
-		row += "  " + helpMotionSeg()
-	}
-	return row
 }
 
 // helpLegend is the overlay's own key row, as whole segments a narrow pane
@@ -1471,17 +1610,9 @@ func helpLegendMotion(w int, pos string, motion bool) string {
 		segs = append(segs, helpMotionSeg())
 	}
 	if pos != "" {
-		segs = append(segs, styleFaint.Render(pos))
+		segs = append(segs, renderPalette(paletteFaint, pos))
 	}
-	row := fitSegments(segs, "  ", w)
-	if w > 0 && lipgloss.Width(row) == 0 {
-		// Too narrow for a single segment, so fitting dropped every one of
-		// them and left the reader with nothing but the fit marker. The keys
-		// still work, so they are laid out as one row: a clipped list of them
-		// beats none.
-		row = helpLegendKeyRow(motion)
-	}
-	return styleDim.Render(clipEllipsis(row, w))
+	return renderPalette(paletteDim, clipEllipsis(fitSegments(segs, "  ", w), w))
 }
 
 // helpPosition names the reader's place in a help page taller than the pane.
@@ -1517,7 +1648,10 @@ func renderHelpPageMotion(lines []string, scroll, w, h int, motion bool) string 
 	rows := helpRows(lines, w)
 	viewport := max(h-1, 1)
 	start := clampi(scroll, 0, max(len(rows)-viewport, 0))
-	out := append([]string{}, rows[start:min(len(rows), start+viewport)]...)
+	// One allocation for the page plus its legend row: appending the fills
+	// and the legend to a copy of the slice regrew it row by row.
+	out := make([]string, 0, viewport+1)
+	out = append(out, rows[start:min(len(rows), start+viewport)]...)
 	for len(out) < viewport {
 		out = append(out, "")
 	}
@@ -1551,25 +1685,60 @@ func scrollHelp(scroll int, key string, lines []string, w, h int) int {
 	return clampi(scroll, 0, bound)
 }
 
-// headerFits reports whether one more piece of dim header chrome still fits on
-// a line of w cells beside right, given the left pieces already there.
-func headerFits(w int, left []string, right, piece string) bool {
-	joined := strings.Join(left, "  ") + "  " + piece
-	return lipgloss.Width(joined)+lipgloss.Width(right)+2 <= w
+// headerPieceFits reports whether one more piece of dim header chrome
+// still fits on a line of w cells: leftW is the joined left side's width
+// and pieceW the candidate's, both carried by the caller, so checking a
+// piece joins and measures nothing but the piece.
+func headerPieceFits(w, leftW, pieceW, rightW int) bool {
+	return leftW+2+pieceW+rightW+2 <= w
+}
+
+// cellWidth is lipgloss.Width with a byte-wise fast path: a string whose
+// only non-printable bytes open ANSI escapes and whose remaining bytes
+// are printable ASCII is one cell per byte outside the escapes, so the
+// width is a byte scan with no grapheme walk. Anything else (tab,
+// control, non-ASCII) falls back to lipgloss.Width unchanged, so wide
+// and combining clusters keep their measured widths. The frame measures
+// styled ASCII rows (headers, titles, counters) several times per
+// frame; the walk lipgloss.Width pays there is pure overhead.
+func cellWidth(s string) int {
+	w := 0
+	for i := 0; i < len(s); {
+		switch c := s[i]; {
+		case c == 0x1b:
+			i = escapeEnd(s, i)
+		case c >= 0x20 && c <= 0x7e:
+			w++
+			i++
+		default:
+			return lipgloss.Width(s)
+		}
+	}
+	return w
 }
 
 // spread lays left and right on one row, w columns wide.
 func spread(left, right string, w int) string {
-	gap := w - lipgloss.Width(left) - lipgloss.Width(right)
+	gap := w - cellWidth(left) - cellWidth(right)
 	if gap < 1 {
 		return clip(left, w)
 	}
-	return left + strings.Repeat(" ", gap) + right
+	return left + spaces(gap) + right
 }
 
 func pad(s string, w int) string {
-	if gap := w - lipgloss.Width(s); gap > 0 {
-		return s + strings.Repeat(" ", gap)
+	if gap := w - cellWidth(s); gap > 0 {
+		return s + spaces(gap)
+	}
+	return s
+}
+
+// padW is pad for a string whose visible width is already known: the caller
+// measured it building the string, and re-measuring in pad walked every
+// grapheme again for the same number.
+func padW(s string, w, width int) string {
+	if gap := w - width; gap > 0 {
+		return s + spaces(gap)
 	}
 	return s
 }
@@ -1589,14 +1758,22 @@ func trim(s string, w int) string {
 	}
 	var b strings.Builder
 	visible := 0
-	for _, tok := range widthTokens(s) {
+	walkTokens(s, func(tok string) bool {
 		cw := uniseg.StringWidth(tok)
 		if visible+cw > w-1 { // the cut reserves one cell for the ellipsis
-			break
+			// The fitting prefix of an over-long ASCII run is kept, the
+			// same bytes the per-byte walk kept before runs were tokens.
+			if visibleASCII(tok) {
+				if keep := w - 1 - visible; keep > 0 {
+					b.WriteString(tok[:keep])
+				}
+			}
+			return false
 		}
 		visible += cw
 		b.WriteString(tok)
-	}
+		return true
+	})
 	return b.String() + "…"
 }
 

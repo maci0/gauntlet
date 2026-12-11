@@ -115,27 +115,31 @@ func (p *picker) renderHeader() string {
 		agents = fmt.Sprintf("%d of %d agents", len(picked), len(p.cfg.Agents))
 	}
 	right := strings.Join([]string{
-		styleValue.Render(scope),
-		styleDim.Render(agents),
+		renderPalette(paletteValue, scope),
+		renderPalette(paletteDim, agents),
 	}, "  ")
+	rightW := cellWidth(right)
 
 	// The right side is what this run would be: the scope changes with every
 	// toggle and is the header's reason to exist. Dim chrome yields to it
 	// piece by piece, so a narrow terminal loses the version or the title
 	// before it loses what the run would cover.
+	leftW := cellWidth(left[0])
 	for _, piece := range []string{
-		styleDim.Render("v" + p.cfg.Version),
-		styleInfo.Render("compose a run"),
+		renderPalette(paletteDim, "v"+p.cfg.Version),
+		renderPalette(paletteInfo, "compose a run"),
 	} {
-		if headerFits(p.w, left, right, piece) {
+		pieceW := cellWidth(piece)
+		if headerPieceFits(p.w, leftW, pieceW, rightW) {
 			left = append(left, piece)
+			leftW += 2 + pieceW
 		}
 	}
 	// The directory takes what the rest of the header leaves, and none of it
 	// when there is none to take.
-	room := p.w - lipgloss.Width(strings.Join(left, "  ")) - lipgloss.Width(right) - 4
+	room := p.w - leftW - rightW - 4
 	if room >= 4 {
-		left = append(left, styleDim.Render(dirLabel(p.cfg.Dir, room)))
+		left = append(left, renderPalette(paletteDim, dirLabel(p.cfg.Dir, room)))
 	}
 	return spread(strings.Join(left, "  "), right, p.w)
 }
@@ -151,18 +155,18 @@ func (p *picker) renderCommand() string {
 	argv := p.argv()
 	// Width past the prompt, minus a column so the marker never fuses with the
 	// last argument kept.
-	room := p.w - lipgloss.Width(prompt) - 1
+	room := p.w - cellWidth(prompt) - 1
 	used := len("gauntlet")
 	for i, arg := range argv {
 		if used+1+len(arg) > room {
-			kept := styleDim.Render(prompt) + styleValue.Render("gauntlet "+strings.Join(argv[:i], " "))
+			kept := renderPalette(paletteDim, prompt) + renderPalette(paletteValue, "gauntlet "+strings.Join(argv[:i], " "))
 			// The loop stopped a column short of the width, so the marker
 			// fits without the line having to cut the argument it kept.
-			return kept + styleDim.Render("…")
+			return kept + renderPalette(paletteDim, "…")
 		}
 		used += 1 + len(arg)
 	}
-	return clipEllipsis(styleDim.Render(prompt)+styleValue.Render("gauntlet "+strings.Join(argv, " ")), p.w)
+	return clipEllipsis(renderPalette(paletteDim, prompt)+renderPalette(paletteValue, "gauntlet "+strings.Join(argv, " ")), p.w)
 }
 
 // filterSummary is the narrow view's filter line: how much of the catalog
@@ -326,7 +330,7 @@ func (p *picker) renderStatus() string {
 	// the only line that answers it. It names the key that asked, because
 	// the press that confirms and the one that declines differ with it.
 	if p.quitArmed {
-		return clipEllipsis(styleWarn.Render(
+		return clipEllipsis(renderPalette(paletteWarn,
 			fmt.Sprintf("⚠ %s again to discard the run, %s to keep it", p.quitKey, otherQuitKey(p.quitKey))), p.w)
 	}
 	if p.typing {
@@ -336,14 +340,14 @@ func (p *picker) renderStatus() string {
 		// agent CLI installed read as a working launcher for as long as the
 		// search was open.
 		if why := p.blockReason(); why != "" {
-			return clipEllipsis(styleWarn.Render("⚠ "+why), p.w)
+			return clipEllipsis(renderPalette(paletteWarn, "⚠ "+why), p.w)
 		}
-		return clipEllipsis(styleDim.Render(p.hint()), p.w)
+		return clipEllipsis(renderPalette(paletteDim, p.hint()), p.w)
 	}
 	if why := p.blocked(); why != "" {
-		return clipEllipsis(styleWarn.Render("⚠ "+why), p.w)
+		return clipEllipsis(renderPalette(paletteWarn, "⚠ "+why), p.w)
 	}
-	return clipEllipsis(styleDim.Render(p.hint()), p.w)
+	return clipEllipsis(renderPalette(paletteDim, p.hint()), p.w)
 }
 
 // otherQuitKey is the key that takes an armed quit back: the one of the two
@@ -477,10 +481,10 @@ func joinKeys(keys []keyHint, gap, fold string, w int, tight bool) (string, bool
 		if tight && k.v == "open/close" {
 			action = fold
 		}
-		segs = append(segs, styleValue.Render(k.k)+styleDim.Render(":"+action))
+		segs = append(segs, renderPalette(paletteValue, k.k)+renderPalette(paletteDim, ":"+action))
 	}
 	full := strings.Join(segs, gap)
-	if lipgloss.Width(full) <= w {
+	if cellWidth(full) <= w {
 		return full, true
 	}
 	// The gap is measured in cells, like the segments: a gap wider than its
@@ -489,13 +493,13 @@ func joinKeys(keys []keyHint, gap, fold string, w int, tight bool) (string, bool
 	// total rather than re-measuring each joined prefix: lipgloss.Width walks
 	// graphemes, so re-joining and re-measuring on every step was O(n^2) in
 	// segments, the same trap footerLegend already avoids.
-	gapW := lipgloss.Width(gap)
-	prefixW := lipgloss.Width(segs[0])
+	gapW := cellWidth(gap)
+	prefixW := cellWidth(segs[0])
 	for i, seg := range segs {
 		if i == 0 {
 			continue
 		}
-		segW := lipgloss.Width(seg)
+		segW := cellWidth(seg)
 		if prefixW+gapW+segW > w {
 			return strings.Join(segs[:i], gap), false
 		}
@@ -528,9 +532,9 @@ func fitSegments(segs []string, gap string, w int) string {
 	// Running width, measured once per segment: re-measuring the accumulated
 	// string per step re-walked every prefix (footerLegend's trap).
 	out, dropped := segs[0], false
-	outW, gapW := lipgloss.Width(out), lipgloss.Width(gap)
+	outW, gapW := cellWidth(out), cellWidth(gap)
 	for _, s := range segs[1:] {
-		sw := lipgloss.Width(s)
+		sw := cellWidth(s)
 		if outW+gapW+sw > w {
 			dropped = true
 			break
@@ -552,14 +556,14 @@ func fitSegments(segs []string, gap string, w int) string {
 // the pane for the same reason the dashboard's fallback does: a wrapped
 // fallback is a taller broken screen, not a smaller one.
 func (p *picker) renderNarrow() string {
-	command := styleValue.Render("gauntlet " + strings.Join(p.argv(), " "))
+	command := renderPalette(paletteValue, "gauntlet "+strings.Join(p.argv(), " "))
 	rows := []string{
-		wordmark() + styleDim.Render("  compose a run"),
+		wordmark() + renderPalette(paletteDim, "  compose a run"),
 		// A fallback that only says it is the fallback leaves the reader on a
 		// screen with no way to choose anything. Resizing is the way out, and
 		// it is immediate: the panes draw on the next frame, so the fallback
 		// names the size that brings them back.
-		styleDim.Render(fmt.Sprintf("launcher needs %d×%d; resize to pick reviews",
+		renderPalette(paletteDim, fmt.Sprintf("launcher needs %d×%d; resize to pick reviews",
 			minPickerW, minPickerH)),
 		command,
 	}
@@ -568,16 +572,16 @@ func (p *picker) renderNarrow() string {
 	// but this view has no status line to carry it. An armed q replaces it:
 	// this view has no status line either, so the warning goes here.
 	if p.quitArmed {
-		rows = append(rows, styleWarn.Render(
+		rows = append(rows, renderPalette(paletteWarn,
 			fmt.Sprintf("⚠ %s again to discard, %s to keep", p.quitKey, otherQuitKey(p.quitKey))))
 	} else if why := p.blocked(); why != "" {
-		rows = append(rows, styleWarn.Render("⚠ "+why))
+		rows = append(rows, renderPalette(paletteWarn, "⚠ "+why))
 	}
 	// The panes are what show which reviews a filter kept, and this view
 	// draws none of them. Without a count, / changes the command and the
 	// reader cannot tell whether it matched one review or all of them.
 	if p.filter != "" {
-		rows = append(rows, styleInfo.Render(p.filterSummary()))
+		rows = append(rows, renderPalette(paletteInfo, p.filterSummary()))
 	}
 	// The filter key is named here, and not dropped with the panes: without the
 	// panels the composed command is the whole screen, and / is the only key
@@ -594,7 +598,7 @@ func (p *picker) renderNarrow() string {
 	} else if p.filter != "" {
 		keys = []string{"⏎ run", "/ filter", "esc clear", "q cancel", "? help"}
 	}
-	rows = append(rows, styleDim.Render(fitSegments(keys, "  ", p.w)))
+	rows = append(rows, renderPalette(paletteDim, fitSegments(keys, "  ", p.w)))
 	if p.h > 0 && len(rows) > p.h {
 		// A terminal too short for the whole view keeps the command it
 		// composes and the keys that act on it. The wordmark and the notice
@@ -613,7 +617,7 @@ func (p *picker) renderNarrow() string {
 			// row to spare, ahead of the wordmark the trim throws away. The
 			// prefix already holds it once the trim keeps three rows or more.
 			if p.filter != "" && p.h == 3 {
-				keep = []string{command, styleInfo.Render(p.filterSummary()), keys}
+				keep = []string{command, renderPalette(paletteInfo, p.filterSummary()), keys}
 			}
 			rows = append(rows[:max(p.h-len(keep), 0):len(rows)-1], keep...)
 		}
@@ -640,8 +644,8 @@ const escLeave = "  esc          cancel an armed quit, clear the filter, or leav
 
 func (p *picker) helpLines() []string {
 	lines := []string{
-		styleTitle.Render("compose a run"),
-		styleDim.Render("q  esc  ?  ctrl+c  close this help"),
+		renderPalette(paletteTitle, "compose a run"),
+		renderPalette(paletteDim, "q  esc  ?  ctrl+c  close this help"),
 		"",
 	}
 	lines = append(lines, p.focusedLines()...)
@@ -669,9 +673,9 @@ func (p *picker) helpLines() []string {
 		qLeave,
 		escLeave,
 		"",
-		styleDim.Render("  Picking no reviews runs all of them."),
-		styleDim.Render("  suggest: an agent proposes the reviews; anything ticked is also scheduled."),
-		styleDim.Render("  stacked PRs: each changed review opens a PR on the previous one."),
+		renderPalette(paletteDim, "  Picking no reviews runs all of them."),
+		renderPalette(paletteDim, "  suggest: an agent proposes the reviews; anything ticked is also scheduled."),
+		renderPalette(paletteDim, "  stacked PRs: each changed review opens a PR on the previous one."),
 	)
 	// The key lines, like the legend, list what this screen can act on: a
 	// stack owns the job count, and one cpu leaves nothing to raise it to.
@@ -679,7 +683,7 @@ func (p *picker) helpLines() []string {
 		lines = append(lines, "  + / -        raise or lower concurrency, up to the cpu count")
 	}
 	if why := p.blocked(); why != "" {
-		lines = append(lines, "", styleWarn.Render("  "+why))
+		lines = append(lines, "", renderPalette(paletteWarn, "  "+why))
 	}
 	return lines
 }
@@ -855,7 +859,7 @@ func (p *picker) reviewPanel(w, h int) string {
 	nameW := 4
 	for _, r := range rows {
 		if r.kind == rowReview {
-			nameW = max(nameW, lipgloss.Width(reviewLabel(r.review)))
+			nameW = max(nameW, cellWidth(reviewLabel(r.review)))
 		}
 	}
 	nameW = min(nameW, inner/3)
@@ -870,12 +874,12 @@ func (p *picker) reviewPanel(w, h int) string {
 				if a := p.suggestAgent(); a != "" {
 					right = styled(p.hues.get(a), a)
 				} else {
-					right = styleDim.Render("any agent")
+					right = renderPalette(paletteDim, "any agent")
 				}
 			}
 			lines = append(lines, pickLine(cur, inner,
-				checkbox(p.suggest)+" "+styleValue.Render("suggest")+
-					styleDim.Render("  an agent picks the reviews"), right))
+				checkbox(p.suggest)+" "+renderPalette(paletteValue, "suggest")+
+					renderPalette(paletteDim, "  an agent picks the reviews"), right))
 		case rowGroup:
 			g := p.cfg.Groups[r.group]
 			// The triangle is the expanded state drawn, and a screen reader
@@ -890,10 +894,10 @@ func (p *picker) reviewPanel(w, h int) string {
 				state = "expanded"
 			}
 			on := p.groupOn(r.group)
-			count := styleDim.Render(fmt.Sprintf("%d/%d", on, len(g.Reviews)))
-			name := styleValue.Render(g.Name) + styleDim.Render(" ("+state+")")
+			count := renderPalette(paletteDim, fmt.Sprintf("%d/%d", on, len(g.Reviews)))
+			name := renderPalette(paletteValue, g.Name) + renderPalette(paletteDim, " ("+state+")")
 			lines = append(lines, pickLine(cur, inner,
-				styleDim.Render(mark)+" "+name,
+				renderPalette(paletteDim, mark)+" "+name,
 				count+" "+meter(float64(on)/float64(max(len(g.Reviews), 1)), 6, cMark)))
 		case rowReview:
 			rev := r.review
@@ -903,8 +907,8 @@ func (p *picker) reviewPanel(w, h int) string {
 			// The description is what makes a name mean something. It sits in
 			// one column so the eye can run down it, and is the first thing to
 			// go when the pane is narrow.
-			if room := inner - lipgloss.Width(row) - 3; room > 12 {
-				row += " " + styleFaint.Render(trim(rev.Desc, room))
+			if room := inner - cellWidth(row) - 3; room > 12 {
+				row += " " + renderPalette(paletteFaint, trim(rev.Desc, room))
 			}
 			lines = append(lines, pickLine(cur, inner, row, ""))
 		}
@@ -913,7 +917,7 @@ func (p *picker) reviewPanel(w, h int) string {
 	// silence reads as an empty prompt set rather than a search that missed.
 	// The dashboard's feed carries a parallel message for the same reason.
 	if p.filterMissed(rows) {
-		lines = append(lines, styleFaint.Render(p.filterMissedMessage()))
+		lines = append(lines, renderPalette(paletteFaint, p.filterMissedMessage()))
 	}
 	// The title is laid as segments, so a pane too narrow for them all drops
 	// whole readings instead of being cut mid-word, and what it dropped is
@@ -923,7 +927,7 @@ func (p *picker) reviewPanel(w, h int) string {
 	// The dashboard's panel titles are fitted this way already.
 	segs := []string{"REVIEWS"}
 	if hidden := paneHidden(from, to, len(rows)); hidden != "" {
-		segs = append(segs, styleDim.Render(hidden))
+		segs = append(segs, renderPalette(paletteDim, hidden))
 	}
 	switch n := p.chosen(); {
 	case p.suggest && n > 0:
@@ -932,16 +936,16 @@ func (p *picker) reviewPanel(w, h int) string {
 		// the two, so where both describe the state they read alike rather
 		// than leaving the reader to work out that "plus N" and "N" are one
 		// count told twice.
-		segs = append(segs, styleInfo.Render(fmt.Sprintf("agent-picked, %d also scheduled", n)))
+		segs = append(segs, renderPalette(paletteInfo, fmt.Sprintf("agent-picked, %d also scheduled", n)))
 	case p.suggest:
-		segs = append(segs, styleInfo.Render("chosen by an agent at run time"))
+		segs = append(segs, renderPalette(paletteInfo, "chosen by an agent at run time"))
 	case n == 0:
 		segs = append(segs, fmt.Sprintf("all %d", len(p.knownReviews)))
 	default:
 		segs = append(segs, fmt.Sprintf("%d of %d", n, len(p.knownReviews)))
 	}
 	if p.filter != "" {
-		segs = append(segs, styleInfo.Render("/"+p.filter))
+		segs = append(segs, renderPalette(paletteInfo, "/"+p.filter))
 	}
 	return panel(paneTitle(segs, inner), strings.Join(lines, "\n"), inner, h)
 }
@@ -956,9 +960,9 @@ func (p *picker) agentPanel(w, h int) string {
 		// clause naming the fix is cut mid-word ("gauntlet doc") with nothing
 		// to mark the cut. The full sentence is on the status line, and in
 		// the help and the narrow fallback, all of which have room for it.
-		body := styleBad.Render("none installed")
+		body := renderPalette(paletteBad, "none installed")
 		if p.focus == paneAgents {
-			body = styleInfo.Render("❯ ") + body
+			body = renderPalette(paletteInfo, "❯ ") + body
 		} else {
 			body = "  " + body
 		}
@@ -974,7 +978,7 @@ func (p *picker) agentPanel(w, h int) string {
 	}
 	segs := []string{"AGENTS"}
 	if hidden := paneHidden(from, to, len(p.cfg.Agents)); hidden != "" {
-		segs = append(segs, styleDim.Render(hidden))
+		segs = append(segs, renderPalette(paletteDim, hidden))
 	}
 	checked := 0
 	for _, on := range p.agents {
@@ -984,11 +988,11 @@ func (p *picker) agentPanel(w, h int) string {
 	}
 	switch {
 	case checked == 0:
-		segs = append(segs, styleDim.Render("none picked: auto-detect"))
+		segs = append(segs, renderPalette(paletteDim, "none picked: auto-detect"))
 	case checked == len(p.cfg.Agents):
-		segs = append(segs, styleDim.Render("all picked"))
+		segs = append(segs, renderPalette(paletteDim, "all picked"))
 	default:
-		segs = append(segs, styleDim.Render(fmt.Sprintf("%d of %d picked", checked, len(p.cfg.Agents))))
+		segs = append(segs, renderPalette(paletteDim, fmt.Sprintf("%d of %d picked", checked, len(p.cfg.Agents))))
 	}
 	return panel(paneTitle(segs, inner), strings.Join(lines, "\n"), inner, h)
 }
@@ -1009,9 +1013,9 @@ func (p *picker) runPanel(w, h int) string {
 			// Concurrency against the machine, drawn like every other meter:
 			// the unlit remainder is the headroom left.
 			frac := float64(o.n) / float64(max(p.cfg.CPUs, 1))
-			value := styleValue.Render(fmt.Sprint(o.n)) + styleDim.Render(fmt.Sprintf("/%d cpu", p.cfg.CPUs))
+			value := renderPalette(paletteValue, fmt.Sprint(o.n)) + renderPalette(paletteDim, fmt.Sprintf("/%d cpu", p.cfg.CPUs))
 			right = meter(frac, 8, heatColor(frac)) + " " + value
-			if lipgloss.Width(left)+lipgloss.Width(right)+1 > inner-2 {
+			if cellWidth(left)+cellWidth(right)+1 > inner-2 {
 				right = value
 			}
 			if inert {
@@ -1025,14 +1029,14 @@ func (p *picker) runPanel(w, h int) string {
 			applies := !p.optionDisabled(&o)
 			chosen := styled(p.hues.get(value), value)
 			if o.flag == "--merge-into" {
-				chosen = styleValue.Render(value)
+				chosen = renderPalette(paletteValue, value)
 			}
 			left = "  " + o.label
 			switch {
 			case !applies:
 				left, right = inertRow("  "+o.label, note, value)
 			case o.idx == 0:
-				right = styleDim.Render(value)
+				right = renderPalette(paletteDim, value)
 			default:
 				right = chosen
 			}
@@ -1062,7 +1066,7 @@ func (p *picker) runPanel(w, h int) string {
 			// "suggest agent …" beside "gauntlet (defaul…", naming neither the
 			// option nor the reason it is unavailable.
 			bodyW := inner - 2
-			lw, rw := lipgloss.Width(left), lipgloss.Width(right)
+			lw, rw := cellWidth(left), cellWidth(right)
 			if strings.TrimSpace(note) != "" {
 				if lw+1 > bodyW {
 					left, right = clipEllipsis(left, bodyW), ""
@@ -1079,7 +1083,7 @@ func (p *picker) runPanel(w, h int) string {
 					right = clipEllipsis(right, max(bodyW-lw-1, 1))
 				} else {
 					right = clipEllipsis(right, max(bodyW/2, 1))
-					left = clipEllipsis(left, max(bodyW-lipgloss.Width(right)-1, 1))
+					left = clipEllipsis(left, max(bodyW-cellWidth(right)-1, 1))
 				}
 			}
 		}
@@ -1087,7 +1091,7 @@ func (p *picker) runPanel(w, h int) string {
 	}
 	segs := []string{"RUN"}
 	if hidden := paneHidden(from, to, len(p.opts)); hidden != "" {
-		segs = append(segs, styleDim.Render(hidden))
+		segs = append(segs, renderPalette(paletteDim, hidden))
 	}
 	return panel(paneTitle(segs, inner), strings.Join(lines, "\n"), inner, h)
 }
@@ -1106,9 +1110,9 @@ func (p *picker) runPanel(w, h int) string {
 // spaces a count or a cycle row indents by stay on the row that has them.
 func inertRow(left, note, value string) (string, string) {
 	if note = strings.TrimSpace(note); note != "" {
-		return styleFaint.Render(left), styleFaint.Render(note)
+		return renderPalette(paletteFaint, left), renderPalette(paletteFaint, note)
 	}
-	return styleFaint.Render(left), styleFaint.Render(value)
+	return renderPalette(paletteFaint, left), renderPalette(paletteFaint, value)
 }
 
 // reviewLabel is a review's name as the pane shows it: the -review suffix is
@@ -1124,9 +1128,9 @@ func reviewLabel(rev PickReview) string {
 
 func checkbox(on bool) string {
 	if on {
-		return styleOK.Render("[x]")
+		return renderPalette(paletteOK, "[x]")
 	}
-	return styleDim.Render("[ ]")
+	return renderPalette(paletteDim, "[ ]")
 }
 
 // pickLine lays one row out: left text, right text, and the cursor bar that
@@ -1134,7 +1138,7 @@ func checkbox(on bool) string {
 func pickLine(cursor bool, w int, left, right string) string {
 	body := spread(left, right, max(w-2, 1))
 	if cursor {
-		return styleInfo.Render("❯ ") + body
+		return renderPalette(paletteInfo, "❯ ") + body
 	}
 	return "  " + body
 }

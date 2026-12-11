@@ -8,7 +8,7 @@
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo-light.svg" alt="gauntlet" width="420">
+    <img src="assets/logo-light.svg" alt="gauntlet" width="420" height="122">
   </picture>
 </p>
 
@@ -24,7 +24,10 @@
 </p>
 
 <p>
-  <img src="assets/dashboard.png" alt="The gauntlet dashboard: an activity chart, one lane per agent with live token rates, the review grid with each review's run count, and a normalized feed" width="900">
+  <picture>
+    <source type="image/webp" srcset="assets/dashboard-900.webp 900w, assets/dashboard-1800.webp 1800w, assets/dashboard.webp 2574w" sizes="(max-width: 900px) 100vw, 900px">
+    <img src="assets/dashboard-900.png" srcset="assets/dashboard-900.png 900w, assets/dashboard-1800.png 1800w, assets/dashboard.png 2574w" sizes="(max-width: 900px) 100vw, 900px" alt="The gauntlet dashboard: an activity chart, one lane per agent with live token rates, the review grid with each review's run count, and a normalized feed" width="900" height="547" loading="lazy" decoding="async" fetchpriority="low">
+  </picture>
 </p>
 
 One binary loops 70 review prompts over your repository, hands each one
@@ -288,7 +291,10 @@ composes a run before it starts, and shows the command it is building while
 you do:
 
 <p>
-  <img src="assets/launcher.png" alt="The gauntlet launcher: review sets with descriptions, the installed agents, concurrency against the CPU count, and the composed command line" width="900">
+  <picture>
+    <source type="image/webp" srcset="assets/launcher-900.webp 900w, assets/launcher-1800.webp 1800w, assets/launcher.webp 2574w" sizes="(max-width: 900px) 100vw, 900px">
+    <img src="assets/launcher-900.png" srcset="assets/launcher-900.png 900w, assets/launcher-1800.png 1800w, assets/launcher.png 2574w" sizes="(max-width: 900px) 100vw, 900px" alt="The gauntlet launcher: review sets with descriptions, the installed agents, concurrency against the CPU count, and the composed command line" width="900" height="513" loading="lazy" decoding="async" fetchpriority="low">
+  </picture>
 </p>
 
 `?` on either screen lists its keys; both key tables and the review glyphs

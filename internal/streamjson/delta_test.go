@@ -243,3 +243,48 @@ func TestHeldBoundsUnbrokenFragments(t *testing.T) {
 		t.Fatal("oversized line split inside rune or lost text")
 	}
 }
+
+// TestDecoderParseStringMatchesParse pins the borrowed-string form the
+// output pump actually feeds (runner/exec.go) to the byte form: both must
+// hand back the same Event and the same ok for every record, fragment
+// joins and held tails included, because a divergence would file a line
+// under a different lane than the bytes would have. The string form is
+// exercised only here before this test; the decoder tests above all feed
+// []byte.
+func TestDecoderParseStringMatchesParse(t *testing.T) {
+	sequences := [][]string{
+		{
+			streamDelta("text_start", ""),
+			streamDelta("text_delta", "first line\n"),
+			streamDelta("text_delta", "second line"),
+			streamDelta("text_delta", "\n"),
+			streamDelta("text_delta", "RESULT: mock review fini"),
+			streamDelta("text_end", ""),
+		},
+		{
+			streamDelta("reasoning_delta", "Earlier.\n"),
+			streamDelta("reasoning_delta", "The user asks"),
+			streamDelta("reasoning_delta", " me.\nNow"),
+			streamDelta("text_delta", "The file compiles."),
+		},
+		{
+			`not json`,
+			``,
+			`{"type":"assistant","message":{"content":[{"type":"text","text":"RESULT: done"}]}}`,
+			streamDelta("tool_input_delta", `{"content":"file body"}`),
+		},
+	}
+	for si, seq := range sequences {
+		var byBytes, byString Decoder
+		for step, line := range seq {
+			want, wantOK := byBytes.Parse([]byte(line))
+			got, gotOK := byString.ParseString(line)
+			if gotOK != wantOK || got != want {
+				t.Errorf("sequence %d step %d (%q): ParseString = %+v, %v; Parse = %+v, %v", si, step, line, got, gotOK, want, wantOK)
+			}
+		}
+		if got, want := byString.Flush(), byBytes.Flush(); got != want {
+			t.Errorf("sequence %d Flush: ParseString path = %+v, Parse path = %+v", si, got, want)
+		}
+	}
+}

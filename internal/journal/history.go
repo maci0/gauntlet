@@ -124,9 +124,9 @@ func findRun(runID string) (string, error) {
 // `gauntlet show` and History cost the age of the install, not the one file
 // they want. The direct under-runs/ path is tried next (where a restore puts
 // a journal whose id names no shard), then a scan of every shard, newest
-// first: that scan is the fallback for ids not generated that way (tests, a
-// hand-named file) and for a dated path that is missing because the tree was
-// rearranged.
+// first, excluding shards already probed directly: that scan is the fallback
+// for ids not generated that way (tests, a hand-named file) and for a dated
+// path that is missing because the tree was rearranged.
 //
 // The id is validated first: `gauntlet show` hands it over straight from the
 // command line, and an unvalidated join would let "../" climb out of the runs
@@ -136,15 +136,17 @@ func locateRun(runID string) (string, bool, error) {
 		return "", false, nil
 	}
 	root := filepath.Join(Home(), "runs")
-	var direct []string
+	probedShard := ""
 	if shard := shardFromRunID(runID); shard != "" {
-		direct = append(direct, filepath.Join(root, shard, runID+".jsonl"))
-	}
-	direct = append(direct, filepath.Join(root, runID+".jsonl"))
-	for _, p := range direct {
+		p := filepath.Join(root, shard, runID+".jsonl")
+		probedShard = shard
 		if _, err := os.Stat(p); err == nil {
 			return p, true, nil
 		}
+	}
+	top := filepath.Join(root, runID+".jsonl")
+	if _, err := os.Stat(top); err == nil {
+		return top, true, nil
 	}
 	days, err := os.ReadDir(root)
 	if err != nil {
@@ -158,7 +160,7 @@ func locateRun(runID string) (string, bool, error) {
 	}
 	slices.Reverse(days)
 	for _, d := range days {
-		if !d.IsDir() {
+		if !d.IsDir() || d.Name() == probedShard {
 			continue
 		}
 		p := filepath.Join(root, d.Name(), runID+".jsonl")
@@ -226,8 +228,32 @@ var pullRequestJSON = []byte(`"pull_request"`)
 // successor's replayed ending from a review scheduled twice.
 var runStartJSON = []byte(`"run_start"`)
 
+// evJSON anchors historyGate on the ev field every journal line carries
+// first (Event.Kind is the first field of the encoded struct). One search
+// for it replaces four whole-line scans on the lines this gate exists to
+// reject, which are nearly all of them: output and log lines.
+var evJSON = []byte(`"ev":"`)
+
 // historyGate filters out lines that cannot be one of the events History counts.
 func historyGate(line []byte) bool {
+	// A line the encoder wrote carries `"ev":"<kind>"` first, so the kind
+	// decides it here. A line without that anchor (a hand-written journal,
+	// an escaped ev) falls back to the whole-line scans, which are the
+	// conservative prefilter this gate promises: a stray occurrence of a
+	// kind's bytes anywhere in the line still passes to the decode, and a
+	// genuine counted line is never dropped.
+	if _, after, ok := bytes.Cut(line, evJSON); ok {
+		rest := after
+		switch {
+		case bytes.HasPrefix(rest, reviewEndJSON[1:]), bytes.HasPrefix(rest, mergeJSON[1:]),
+			bytes.HasPrefix(rest, pullRequestJSON[1:]), bytes.HasPrefix(rest, runStartJSON[1:]):
+			return true
+		}
+		// The anchored kind is a counted kind only under those bytes, so an
+		// anchored miss is a reject: the fallback scans could only add a
+		// stray occurrence in a later field, which the decode then ignores.
+		return false
+	}
 	return bytes.Contains(line, reviewEndJSON) || bytes.Contains(line, mergeJSON) ||
 		bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON)
 }
@@ -266,7 +292,8 @@ func History(dir string) (map[string]ReviewHistory, error) {
 	// The directory is asked about once per journal line, and resolving a
 	// spelling costs a syscall per path component, so both sides are resolved
 	// once here instead of per line.
-	same := &dirMatcher{want: dir, real: realPath(dir), seen: map[string]string{}}
+	sameReal := realPath(dir)
+	same := &dirMatcher{want: dir, real: sameReal, realNFC: norm.NFC.String(sameReal), seen: map[string]seenDir{}}
 	matched := 0
 	for _, run := range runs {
 		if !slices.ContainsFunc(run.Dirs, same.is) {
@@ -291,13 +318,14 @@ func History(dir string) (map[string]ReviewHistory, error) {
 				proc++
 				return
 			}
-			if e.Review == "" || !same.is(e.Dir) {
+			if e.Review == "" || e.Dir == "" || !same.is(e.Dir) {
 				return
 			}
-			// count before the sum: ins+del is an int add over two numbers
-			// a journal chose, and one that carried past its end reads as a
-			// review that deleted a negative number of lines, which is a
-			// review that changed nothing.
+			// count before the comparison: both figures are journal-chosen,
+			// and "changed anything" is asked as ins>0 || del>0 below rather
+			// than ins+del>0, so no sum of two untrusted counts is ever
+			// formed: on a 32-bit int, two counts near MaxInt wrap the sum
+			// negative and read as a review that changed nothing.
 			ins, del := count(e.Ins), count(e.Del)
 			switch e.Ev {
 			case "review_end":
@@ -313,7 +341,7 @@ func History(dir string) (map[string]ReviewHistory, error) {
 				ended[key] = claim{proc: proc, at: e.TS}
 				h := out[e.Review]
 				h.Runs++
-				if ins+del > 0 {
+				if ins > 0 || del > 0 {
 					h.Changed++
 				}
 				out[e.Review] = h
@@ -326,7 +354,7 @@ func History(dir string) (map[string]ReviewHistory, error) {
 				if e.Status != "ok" {
 					return
 				}
-				if ins+del > 0 {
+				if ins > 0 || del > 0 {
 					h := out[e.Review]
 					if h.Changed < h.Runs {
 						h.Changed++
@@ -381,9 +409,19 @@ func History(dir string) (map[string]ReviewHistory, error) {
 // journal written on another machine) compares as its own text, so a missing
 // directory never matches a present one.
 type dirMatcher struct {
-	want string
-	real string
-	seen map[string]string
+	want    string
+	real    string
+	realNFC string
+	// seen memoizes both the resolved path and its NFC form per spelling:
+	// the same few directories repeat on every journal line, so composing
+	// the resolved side per line was the remaining per-line normalization
+	// after EvalSymlinks itself was cached.
+	seen map[string]seenDir
+}
+
+type seenDir struct {
+	resolved string
+	nfc      string
 }
 
 // is reports whether s names the wanted directory.
@@ -391,10 +429,11 @@ func (m *dirMatcher) is(s string) bool {
 	if s == m.want {
 		return true
 	}
-	resolved, ok := m.seen[s]
+	entry, ok := m.seen[s]
 	if !ok {
-		resolved = realPath(s)
-		m.seen[s] = resolved
+		resolved := realPath(s)
+		entry = seenDir{resolved: resolved, nfc: norm.NFC.String(resolved)}
+		m.seen[s] = entry
 	}
 	// EvalSymlinks preserves the spelling it was handed, so a directory
 	// journaled under its NFD name (a macOS checkout) and asked about in
@@ -405,10 +444,13 @@ func (m *dirMatcher) is(s string) bool {
 	// are two directories; composing the unresolved fallback (a tree
 	// since removed) can then match a same-named tree in the other form.
 	// History only weighs suggestions, so that is the acceptable side.
-	if norm.NFC.String(resolved) == norm.NFC.String(m.real) {
+	// Both NFC forms are computed once (realNFC at construction, the
+	// entry's nfc on first sight of a spelling): neither side changes,
+	// and History asks this per journal line.
+	if entry.nfc == m.realNFC {
 		return true
 	}
-	return resolved == m.real
+	return entry.resolved == m.real
 }
 
 // realPath is filepath.Abs followed by symlink resolution, falling back to the

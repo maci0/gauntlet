@@ -279,6 +279,18 @@ func walkProject(ctx context.Context, repo *gitx.Repo, root, promptDir string) (
 	// skipped whatever the walk had not reached, so the walk's own error is
 	// handed to the caller. A single unreadable subtree is not that case and
 	// stays skipped below.
+	// The prompt-dir's fold and FileInfo are properties of one directory,
+	// computed once for the whole walk rather than per directory in it:
+	// sameDir folds and stats both sides, and a large tree asks about every
+	// directory it holds. Verbatim hoist of the same values sameDirFolded
+	// takes; the per-directory fold of path itself cannot be hoisted, as it
+	// is the variable under test.
+	foldedPromptDir := ""
+	var promptDirInfo fs.FileInfo
+	if absPromptDir != "" {
+		foldedPromptDir = foldPath(absPromptDir)
+		promptDirInfo, _ = os.Stat(absPromptDir)
+	}
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -294,7 +306,7 @@ func walkProject(ctx context.Context, repo *gitx.Repo, root, promptDir string) (
 			if skipDir(name) || strings.HasPrefix(name, ".") {
 				return fs.SkipDir
 			}
-			if absPromptDir != "" && sameDir(abspath(path), absPromptDir) {
+			if absPromptDir != "" && sameDirFolded(abspath(path), absPromptDir, foldedPromptDir, promptDirInfo) {
 				return fs.SkipDir
 			}
 			return nil
@@ -335,6 +347,16 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 	}
 	found := make([]string, 0, len(rels))
 	sep := string(os.PathSeparator)
+	// The prompt-dir's fold and FileInfo are properties of one directory,
+	// computed once here rather than per listed file: sameDir folds and stats
+	// both sides, and the listing can hold thousands of candidates that all
+	// ask about the same directory.
+	foldedPromptDir := ""
+	var promptDirInfo fs.FileInfo
+	if absPromptDir != "" {
+		foldedPromptDir = foldPath(absPromptDir)
+		promptDirInfo, _ = os.Stat(absPromptDir)
+	}
 	for _, rel := range rels {
 		if skipProjectRel(rel) {
 			continue
@@ -352,7 +374,7 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 			// case-insensitive volume (macOS by default) can spell one
 			// directory two ways, so ask the filesystem about the directory
 			// holding the file rather than about its text.
-			if sameDir(filepath.Dir(abs), absPromptDir) {
+			if sameDirFolded(filepath.Dir(abs), absPromptDir, foldedPromptDir, promptDirInfo) {
 				continue
 			}
 		}
@@ -365,7 +387,7 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 	return found, true
 }
 
-// sameDir reports whether two resolved paths name one directory. The string
+// sameDirFolded is the fold-and-stat test both callers share. The string
 // compare is the common case and costs nothing. The rest exists for
 // case-insensitive volumes (the macOS default), where one directory has as many
 // spellings as it has cases and no string form of its path can tell. A fold
@@ -375,23 +397,42 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 // different directory. EqualFold on the NFC forms would miss the pair
 // lowercasing composes ("T" plus a combining diaeresis versus the composed
 // lowercase "ẗ"), so the stat would never run for that spelling of one
-// directory and the prompt-dir exclusion would miss.
-func sameDir(path, resolved string) bool {
+// directory and the prompt-dir exclusion would miss. A caller asking about
+// the same resolved directory many times (the tree walk, the git listing)
+// computes foldedResolved and resolvedInfo once and passes them in; sameDir
+// is the one-shot form that computes them itself.
+func sameDirFolded(path, resolved, foldedResolved string, resolvedInfo fs.FileInfo) bool {
 	if path == resolved {
 		return true
 	}
-	if foldPath(path) != foldPath(resolved) {
+	if foldPath(path) != foldedResolved {
+		return false
+	}
+	if resolvedInfo == nil {
 		return false
 	}
 	a, err := os.Stat(path)
 	if err != nil {
 		return false
 	}
-	b, err := os.Stat(resolved)
-	if err != nil {
-		return false
-	}
-	return os.SameFile(a, b)
+	return os.SameFile(a, resolvedInfo)
+}
+
+func sameDir(path, resolved string) bool {
+	// One-shot form of sameDirFolded: compute the resolved side's fold and
+	// FileInfo here, once, rather than leaving the shared test to fold it
+	// per call. Behaviour is the shared test's: equal strings, then a fold
+	// gate, then a stat of each side. Stat'ing resolved here saves the
+	// shared test's nil check nothing on this path, so it stays verbatim.
+	return sameDirFolded(path, resolved, foldPath(resolved), statOrNil(resolved))
+}
+
+// statOrNil is os.Stat with its error folded to nil: sameDirFolded already
+// reads a nil resolvedInfo as "no stat", which is the answer a failed stat
+// gave the one-shot form this replaces.
+func statOrNil(path string) fs.FileInfo {
+	fi, _ := os.Stat(path)
+	return fi
 }
 
 // skipProjectRel reports whether a repo-relative path sits in a directory

@@ -37,7 +37,10 @@ type flaggedError struct {
 func (e flaggedError) Unwrap() error { return e.error }
 
 // exitRecord is what the process-exit envelope is built from. run resets it
-// on entry so one test's failure cannot leak into the next call.
+// on entry so one test's failure cannot leak into the next call. exitMu
+// guards it: the checkpoint writer and the deferred envelope read it while
+// a run's goroutines may still call failExit or noteExit, and resetExit on
+// entry would otherwise race their writes.
 type exitRecord struct {
 	json bool
 	kind string
@@ -48,11 +51,20 @@ type exitRecord struct {
 	lastWrite string
 }
 
-var exitState exitRecord
+var (
+	exitMu    sync.Mutex
+	exitState exitRecord
+)
 
-func resetExit() { exitState = exitRecord{} }
+func resetExit() {
+	exitMu.Lock()
+	exitState = exitRecord{}
+	exitMu.Unlock()
+}
 
 func noteExit(kind, msg, hint string) {
+	exitMu.Lock()
+	defer exitMu.Unlock()
 	if exitState.kind != "" {
 		return
 	}
@@ -66,13 +78,19 @@ func noteExit(kind, msg, hint string) {
 // stderr line, so it has to name the failure that made the exit nonzero
 // last, not the first warning on the way to it.
 func replaceExit(kind, msg, hint string) {
+	exitMu.Lock()
+	defer exitMu.Unlock()
 	exitState.kind = kind
 	exitState.msg = msg
 	exitState.hint = hint
 }
 
 // lastFailExit returns the most recent failExit sentence.
-func lastFailExit() string { return exitState.lastWrite }
+func lastFailExit() string {
+	exitMu.Lock()
+	defer exitMu.Unlock()
+	return exitState.lastWrite
+}
 
 // failExit prints msg to stderr and records it as the JSON error of kind.
 // Text mode still ends in the prose; JSON appends the same sentence as the
@@ -80,7 +98,9 @@ func lastFailExit() string { return exitState.lastWrite }
 // different failure than the line above it.
 func failExit(kind, msg string) int {
 	fmt.Fprintln(os.Stderr, msg)
+	exitMu.Lock()
 	exitState.lastWrite = msg
+	exitMu.Unlock()
 	noteExit(kind, msg, "")
 	switch kind {
 	case "usage", "tty_required", "confirmation_required", "not_found", "conflict":
@@ -96,6 +116,16 @@ func failExit(kind, msg string) int {
 
 func (o *options) wantsJSON() bool { return o != nil && o.output == "json" }
 
+// flagProbeSet is the one flagset jsonRequested consults. Building it
+// registers ~70 flags; jsonRequested runs on the error path of every
+// invocation before any parse, so rebuilding it per call only to ask
+// "is this name boolean" is pure startup waste. The flagset is never
+// parsed and never mutated after construction, so sharing it is safe.
+var flagProbeSet = sync.OnceValue(func() *flag.FlagSet {
+	fs, _ := buildFlagSet(&options{})
+	return fs
+})
+
 // jsonRequested reports whether argv asked for JSON even when parsing did
 // not finish. The envelope is owed whenever that request is visible. One
 // dash and two are the same flag, the last --json and the last --output
@@ -103,7 +133,7 @@ func (o *options) wantsJSON() bool { return o != nil && o.output == "json" }
 // --output json still asks for JSON when a later --json=false only clears
 // the alias, which is how the parsed flags resolve.
 func jsonRequested(argv []string) bool {
-	fs, _ := buildFlagSet(&options{})
+	fs := flagProbeSet()
 	var jsonSet, jsonOn, outputSet bool
 	var output string
 	for i := 0; i < len(argv); i++ {
@@ -199,20 +229,23 @@ func defaultExitMessage(kind string, code int) string {
 // before the envelope, which stays last. Text mode keeps the prose already
 // written. Exit 0 writes nothing.
 func writeExitEnvelope(code int) {
-	if code == 0 || !exitState.json {
+	exitMu.Lock()
+	snap := exitState
+	exitMu.Unlock()
+	if code == 0 || !snap.json {
 		return
 	}
-	kind := exitState.kind
+	kind := snap.kind
 	if kind == "" {
 		kind = kindForCode(code)
 	}
-	msg := exitState.msg
+	msg := snap.msg
 	if msg == "" {
 		msg = defaultExitMessage(kind, code)
 	}
 	msg = normalize.Sanitize(strings.ReplaceAll(msg, "\n", "; "))
 	errObj := map[string]any{"kind": kind, "message": msg}
-	if hint := normalize.Sanitize(exitState.hint); hint != "" {
+	if hint := normalize.Sanitize(snap.hint); hint != "" {
 		errObj["hint"] = hint
 	}
 	enc := json.NewEncoder(os.Stderr)
@@ -227,6 +260,12 @@ type ndjsonText struct {
 	mu  sync.Mutex
 	dst io.Writer
 	buf []byte
+	enc bytes.Buffer
+	// jenc is set once, on first emit: a *json.Encoder over n.enc holds no
+	// per-line state beyond its writer and indent, so reusing it with the
+	// buffer's Reset per line beats a fresh encoder allocation per line on
+	// the JSON feed, the one writer that runs per log line for a whole run.
+	jenc *json.Encoder
 }
 
 // ndjsonPendingMax bounds a partial line with no newline yet. Without it a
@@ -251,15 +290,25 @@ func (n *ndjsonText) Write(p []byte) (int, error) {
 		}
 		n.buf = n.buf[i+1:]
 	}
-	// No newline: emit oldest chunk once past the cap rather than holding
+	// No newline: emit oldest chunks past the cap rather than holding
 	// an ever-growing partial line. emit skips blank lines, so a long
-	// whitespace-only run still drains here.
-	for len(n.buf) > ndjsonPendingMax {
-		line := n.buf[:ndjsonPendingMax]
-		if err := n.emit(line); err != nil {
+	// whitespace-only run still drains here. The chunks go first and the
+	// tail compacts once afterwards: compacting per chunk copied the
+	// remainder (up to len(p)) after every max-sized emit, quadratic in
+	// one oversized write.
+	if excess := len(n.buf) - ndjsonPendingMax; excess > 0 {
+		drain := (excess + ndjsonPendingMax - 1) / ndjsonPendingMax * ndjsonPendingMax
+		var err error
+		for off := 0; off < drain; off += ndjsonPendingMax {
+			if err = n.emit(n.buf[off : off+ndjsonPendingMax]); err != nil {
+				drain = off + ndjsonPendingMax
+				break
+			}
+		}
+		n.buf = append(n.buf[:0], n.buf[drain:]...)
+		if err != nil {
 			return len(p), err
 		}
-		n.buf = append(n.buf[:0], n.buf[ndjsonPendingMax:]...)
 	}
 	if len(n.buf) == 0 {
 		n.buf = nil
@@ -284,15 +333,17 @@ func (n *ndjsonText) emit(line []byte) error {
 	if strings.TrimSpace(s) == "" {
 		return nil
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(struct {
+	n.enc.Reset()
+	if n.jenc == nil {
+		n.jenc = json.NewEncoder(&n.enc)
+		n.jenc.SetEscapeHTML(false)
+	}
+	if err := n.jenc.Encode(struct {
 		Text string `json:"text"`
 	}{normalize.Sanitize(s)}); err != nil {
 		return err
 	}
-	_, err := n.dst.Write(buf.Bytes())
+	_, err := n.dst.Write(n.enc.Bytes())
 	return err
 }
 
@@ -530,7 +581,9 @@ func doctorOutputFields() []schemaField {
 	}
 }
 
-func summaryFieldDocs() []schemaField {
+// summaryFieldDocs is a pure function of journal.Summary's fields, which
+// never change at run time, so the reflection runs once. Callers only read.
+var cachedSummaryFieldDocs = sync.OnceValues(func() ([]schemaField, error) {
 	var out []schemaField
 	typ := reflect.TypeFor[journal.Summary]()
 	for field := range typ.Fields() {
@@ -540,6 +593,15 @@ func summaryFieldDocs() []schemaField {
 		}
 		out = append(out, schemaFieldFor(name, field.Type))
 	}
+	return out, nil
+})
+
+func summaryFieldDocs() []schemaField {
+	v, _ := cachedSummaryFieldDocs()
+	// Copy: the cached slice is shared across goroutines, and a caller that
+	// sorts or edits its result would race every other reader.
+	out := make([]schemaField, len(v))
+	copy(out, v)
 	return out
 }
 
@@ -579,8 +641,11 @@ func schemaFieldFor(name string, t reflect.Type) schemaField {
 
 // schemaFlagSet registers the real flag defaults. Duration flags report
 // whatever value they already hold as their default text, so this matches
-// the options parseFlags builds before it registers them.
-func schemaFlagSet() *flag.FlagSet {
+// the options parseFlags builds before it registers them. The defaults are
+// constants, so one set serves every schema build: buildSchema asks for
+// args repeatedly, and registering the full flag set per ask re-pays the
+// same registrations `gauntlet schema` does once per process.
+var cachedSchemaFlagSet = sync.OnceValues(func() (*flag.FlagSet, error) {
 	o := &options{
 		bin:            map[string]string{},
 		timeout:        defaultTimeout,
@@ -593,6 +658,11 @@ func schemaFlagSet() *flag.FlagSet {
 		keepRuns:       defaultKeepRuns,
 	}
 	fs, _ := buildFlagSet(o)
+	return fs, nil
+})
+
+func schemaFlagSet() *flag.FlagSet {
+	fs, _ := cachedSchemaFlagSet()
 	return fs
 }
 

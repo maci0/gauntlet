@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -88,6 +89,7 @@ type options struct {
 	usageCmd         string
 	usageArgv        []string
 	usageLimit       float64
+	usageLimitSet    bool
 	jobs             int
 	retries          int
 	mergeInto        string
@@ -203,6 +205,46 @@ func (f durationFlag) Set(v string) error {
 	return nil
 }
 
+// intFlag is a decimal integer flag. The flag package's own int value
+// parses with base 0, so a leading zero reads as octal (--jobs 010 is 8,
+// and --jobs 08 is refused outright) and a 0x prefix reads as hex: a
+// different count than typed, with no error to show for it. parseDuration
+// and parseSeed already refuse base 0 for the same reason; this is that
+// refusal for the plain integer flags, which feed counts, budgets, and
+// pagination the rest of the run is judged against.
+type intFlag struct{ dst *int }
+
+func (f intFlag) String() string {
+	if f.dst == nil {
+		return ""
+	}
+	return strconv.Itoa(*f.dst)
+}
+
+func (f intFlag) Set(v string) error {
+	n, err := strconv.ParseInt(v, 10, strconv.IntSize)
+	if err != nil {
+		return errParseInt
+	}
+	*f.dst = int(n)
+	return nil
+}
+
+// errParseInt keeps the flag package's error text for a bad integer: it
+// reports every parse failure as "parse error" beside the value and flag
+// name it already prints, which is the shape the usage errors above are
+// pinned to. The value that failed is the user's to read back there.
+var errParseInt = errors.New("parse error")
+
+// intVar registers an intFlag under name, writing def through first the
+// way flag.IntVar does: Var never calls Set at registration, so without
+// the write a bare options value reads 0 where the flag's default says
+// otherwise, and DefValue (taken from String below) would spell 0.
+func intVar(fs *flag.FlagSet, dst *int, name string, def int, usage string) {
+	*dst = def
+	fs.Var(intFlag{dst: dst}, name, usage)
+}
+
 func parseDuration(s string) (time.Duration, error) {
 	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
@@ -253,6 +295,36 @@ func parseSeed(v string) (uint64, error) {
 	return strconv.ParseUint(digits, base, 64)
 }
 
+// parseUsageLimit reads a --usage-limit value as a decimal percentage. The
+// flag package's float parser would take a hex float ("0x1p5" as 32) and
+// underscores ("1_0" as 10), neither of which the help documents and both of
+// which read as a different percentage than typed; a value that underflows
+// to 0 ("2e-324") would then trip the pairing check in resolveUsage as
+// "alone" rather than as a limit. ParseFloat on a value with both refused
+// keeps the documented decimal and exponent forms, and resolveUsage then
+// judges presence by whether the flag was set, not by whether the parsed
+// float is 0, so an explicit 0 stays paired and means unlimited at the
+// runner, exactly as the help states.
+func parseUsageLimit(v string) (float64, error) {
+	if strings.Contains(v, "_") {
+		return 0, fmt.Errorf("--usage-limit %q: want a percentage between 0 and %d", v, maxUsageLimit)
+	}
+	trimmed := strings.TrimSpace(v)
+	lowered := strings.ToLower(trimmed)
+	if strings.HasPrefix(lowered, "0x") || strings.HasPrefix(lowered, "+0x") || strings.HasPrefix(lowered, "-0x") {
+		return 0, fmt.Errorf("--usage-limit %q: want a percentage between 0 and %d", v, maxUsageLimit)
+	}
+	n, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil {
+		// A range error still yields a value (0 or ±Inf); the range check
+		// in resolveUsage judges it, so only a syntax error is refused here.
+		if !errors.Is(err, strconv.ErrRange) {
+			return 0, fmt.Errorf("--usage-limit %q: want a percentage between 0 and %d", v, maxUsageLimit)
+		}
+	}
+	return n, nil
+}
+
 // Flag defaults the documentation quotes. They live here so docs/CLI.md, the
 // help table, and the parser cannot drift apart.
 const (
@@ -277,7 +349,7 @@ const (
 	// the same model, so past a handful the count is a spend multiplier.
 	// Timeout retries are barred already, and the agent fallback still
 	// runs after the retries.
-	maxRetries = 5
+	maxRetries, maxJobs = 5, 64 // --jobs ceiling: a lane sizes a slice entry, a goroutine, and an agent process
 	// minTerminalWidth is the narrowest terminal the help screen is laid out
 	// for; narrower than that, and the default below, is the assumed width.
 	minTerminalWidth = 60
@@ -290,6 +362,27 @@ const (
 // argv at all.
 var errUsageCmdBlank = errors.New("--usage-cmd is blank: it is split on whitespace " +
 	"and executed directly, so it needs a command to run")
+
+// maxTokenBudgetValue is the tally's saturation bound as a value
+// (internal/runner maxPlausibleTotal, 1<<40): the run tally folds saturating
+// there, so a budget above it can never trip and reads as unlimited while
+// the operator believes a ceiling is in force. Compared as an int64 value,
+// never an int constant, so it compiles on every word size; where int never
+// reaches it the cap is MaxInt instead, which is the same refusal.
+var maxTokenBudgetValue int64 = 1 << 40
+
+// maxInt64Value is math.MaxInt widened once, for the budget comparison
+// above on a 32-bit target.
+var maxInt64Value int64 = math.MaxInt
+
+// maxTokenBudget is the largest --token-budget that can still trip: the
+// saturation bound where int reaches it, MaxInt where it does not.
+func maxTokenBudget() int {
+	if maxInt64Value >= maxTokenBudgetValue {
+		return int(maxTokenBudgetValue)
+	}
+	return math.MaxInt
+}
 
 func parseFlags(argv []string) (*options, error) {
 	o := &options{
@@ -430,18 +523,25 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 			fmt.Sprintf("per-review timeout (default %dm)", int(defaultTimeout/time.Minute)))
 	})
 	fs.Var(durationFlag{d: &o.runtime, allowZero: true}, "runtime", "elapsed-time budget for the whole run (0 = unlimited)")
-	fs.IntVar(&o.tokenBudget, "token-budget", 0,
+	intVar(fs, &o.tokenBudget, "token-budget", 0,
 		"stop starting reviews once the run's agents have reported this many tokens in total (0 = unlimited)")
 	fs.StringVar(&o.usageCmd, "usage-cmd", "",
 		"command printing the percentage of the provider's usage window already spent, for --usage-limit")
-	fs.Float64Var(&o.usageLimit, "usage-limit", 0,
-		"stop starting reviews at this percentage of the provider's usage window, per --usage-cmd (0 = unlimited)")
-	alias("j", "jobs", func(n string) {
-		fs.IntVar(&o.jobs, n, 1, "reviews to run at once per directory; >1 gives each its own git worktree and merges back")
+	fs.Func("usage-limit", "stop starting reviews at this percentage of the provider's usage window, per --usage-cmd (0 = unlimited)", func(v string) error {
+		n, err := parseUsageLimit(v)
+		if err != nil {
+			return err
+		}
+		o.usageLimit = n
+		o.usageLimitSet = true
+		return nil
 	})
-	fs.IntVar(&o.retries, "retries", defaultRetries, "reruns of a failed review on the same agent from the same tree, waiting longer each time (0 = none)")
-	alias("n", "max-loops", func(n string) { fs.IntVar(&o.maxLoops, n, 0, "stop after N loops (0 = unlimited)") })
-	fs.IntVar(&o.maxReviews, "max-reviews", 0, "cap reviews per loop, cut after the seeded shuffle; "+
+	alias("j", "jobs", func(n string) {
+		intVar(fs, &o.jobs, n, 1, "reviews to run at once per directory; >1 gives each its own git worktree and merges back")
+	})
+	intVar(fs, &o.retries, "retries", defaultRetries, "reruns of a failed review on the same agent from the same tree, waiting longer each time (0 = none)")
+	alias("n", "max-loops", func(n string) { intVar(fs, &o.maxLoops, n, 0, "stop after N loops (0 = unlimited)") })
+	intVar(fs, &o.maxReviews, "max-reviews", 0, "cap reviews per loop, cut after the seeded shuffle; "+
 		"a repeated review fills one slot per listing (0 = unlimited)")
 	fs.Func("seed", "RNG seed for review order and agent picks; recorded in the journal (0 = random)", func(v string) error {
 		n, err := parseSeed(v)
@@ -482,7 +582,7 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 	alias("y", "yes", func(n string) { fs.BoolVar(&o.yes, n, false, "answer yes to confirmation prompts") })
 	fs.BoolVar(&o.semcode, "semcode", false, "build a semcode index before the loop")
 	fs.BoolVar(&o.continueSessions, "continue-sessions", false, "resume each agent's session between reviews")
-	fs.IntVar(&o.keepRuns, "keep-runs", defaultKeepRuns,
+	intVar(fs, &o.keepRuns, "keep-runs", defaultKeepRuns,
 		"how many run journals to keep in the state root; older ones move to pruned/ at the end of a run (0 = keep all)")
 
 	alias("l", "list", func(n string) { fs.BoolVar(&o.list, n, false, "list available reviews and sets, then exit") })
@@ -507,8 +607,8 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 			"output format: auto, text, or json (auto stays text, including when piped)")
 	})
 	fs.BoolVar(&o.json, "json", false, "alias of --output json")
-	fs.IntVar(&o.runsLimit, "limit", defaultRunsLimit, "runs: how many entries to list")
-	fs.IntVar(&o.runsOffset, "offset", 0, "runs: skip this many newest entries before the page")
+	intVar(fs, &o.runsLimit, "limit", defaultRunsLimit, "runs: how many entries to list")
+	intVar(fs, &o.runsOffset, "offset", 0, "runs: skip this many newest entries before the page")
 	raw.restore.dst = &o.restoreRun
 	fs.Var(&raw.restore, "restore", "runs: put a pruned run back in the listing by run id")
 	fs.Var(&raw.fields, "fields", "runs: keep these fields of each run when the output is JSON")
@@ -596,8 +696,12 @@ func resolveUsage(o *options, fs *flag.FlagSet) error {
 	}
 	// Either flag alone is a misconfiguration worth refusing rather than
 	// silently ignoring: a limit with no probe never trips, and a probe with
-	// no limit spawns a process per review to no effect.
-	if (o.usageCmd == "") != (o.usageLimit == 0) {
+	// no limit spawns a process per review to no effect. Presence is whether
+	// the flag was set, not whether the parsed float is 0: an explicit
+	// --usage-limit 0 is paired and unlimited at the runner, as the help
+	// states, and a value that underflows to 0 in float64 (2e-324) is still
+	// the limit the operator wrote.
+	if (o.usageCmd == "") != !o.usageLimitSet {
 		return errors.New("--usage-cmd and --usage-limit are used together, or not at all")
 	}
 	// ParseFloat accepts "NaN" and the infinities as valid floats. Every
@@ -766,7 +870,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		if o.command == "runs" && raw.restore.n > 1 {
 			return nil, errors.New("--restore given more than once: want one run id")
 		}
-		// An empty --restore is a named restore of nothing: cmdRunsAt dispatches
+		// An empty --restore is a named restore of nothing: cmdRuns dispatches
 		// on restoreRun != "", so --restore= would silently list instead of
 		// restoring, the opposite of what was asked for.
 		if o.command == "runs" && isFlagSet(fs, "restore") && o.restoreRun == "" {
@@ -931,9 +1035,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		o.reviews = strings.Join(kept, ",")
 		o.reviewsSet = len(kept) > 0
 	}
-	// Naming who suggests also asks for a suggestion: the flag qualifies
-	// --suggest, so alone it did nothing, and a run silently kept the full
-	// schedule the operator meant to narrow.
+	// Naming who suggests also asks for a suggestion: alone it did nothing, and a run silently kept the full schedule.
 	if isFlagSet(fs, "suggest-agent") {
 		o.suggest = true
 	}
@@ -959,18 +1061,24 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	if o.tokenBudget < 0 {
 		return nil, errors.New("--token-budget must be >= 0")
 	}
+	if cap := maxTokenBudget(); o.tokenBudget > cap {
+		fmt.Fprintf(os.Stderr, "Warning: --token-budget %d is above the cap; using %d\n", o.tokenBudget, cap)
+		o.tokenBudget = cap
+	}
 	if o.push {
 		o.commit = true
 	}
 	if o.jobs < 1 {
 		return nil, errors.New("--jobs must be >= 1")
 	}
+	if o.jobs > maxJobs {
+		return nil, fmt.Errorf("--jobs %d exceeds the maximum of %d lanes", o.jobs, maxJobs)
+	}
 	if o.retries < 0 {
 		return nil, errors.New("--retries must be >= 0")
 	}
 	if o.retries > maxRetries {
-		// Clamped, not refused: a script that passed a larger count before the
-		// cap existed keeps running, at the bound.
+		// Clamped, not refused: a larger historic count keeps running, at the bound.
 		fmt.Fprintf(os.Stderr, "Warning: --retries %d is above the cap; using %d\n", o.retries, maxRetries)
 		o.retries = maxRetries
 	}
@@ -1467,6 +1575,23 @@ func isBoolFlag(f *flag.Flag) bool {
 	return ok && b.IsBoolFlag()
 }
 
+// peelFlagSet is the read-only flag set peelSubcommand consults for which
+// flags take a value. Registration is the whole cost of building one, so it
+// is built once per process rather than once per pre-scan; the pre-scan only
+// Looks up, never Parses, so sharing it cannot carry a parsed value from one
+// invocation into the next. It is a separate instance from the one
+// parseFlags builds for the real parse, whose values the pre-scan must not
+// touch.
+var peelFlagSet = sync.OnceValues(func() (*flag.FlagSet, error) {
+	fs, _ := buildFlagSet(&options{})
+	return fs, nil
+})
+
+func sharedPeelFlagSet() *flag.FlagSet {
+	fs, _ := peelFlagSet()
+	return fs
+}
+
 // peelSubcommand pulls a subcommand word off argv. It may sit first, or after
 // only global flags, so `gauntlet --no-color doctor` is the same command as
 // `gauntlet doctor --no-color`. A non-global flag stops the scan: then this
@@ -1478,7 +1603,7 @@ func peelSubcommand(argv []string) (cmd string, rest []string) {
 	if argv[0] != "" && !strings.HasPrefix(argv[0], "-") {
 		return argv[0], argv[1:]
 	}
-	dummy, _ := buildFlagSet(&options{})
+	dummy := sharedPeelFlagSet()
 	argv = expandAttachedValues(dummy, argv)
 	i := 0
 	for i < len(argv) {
@@ -1644,13 +1769,21 @@ func spellFlag(name string) string {
 func spellFlags(names []string) string {
 	// A shorthand and the long name it is registered beside are one flag, so
 	// the pair is written as `-C/--dir` and the long name is not repeated.
-	paired := map[string]bool{}
+	// One pass over the help table, with membership in names as a set.
+	inNames := make(map[string]bool, len(names))
 	for _, n := range names {
-		for _, g := range helpGroups {
-			for _, f := range g.Flags {
-				if f.Short == n && slices.Contains(names, f.Long) {
-					paired[f.Long] = true
-				}
+		inNames[n] = true
+	}
+	paired := map[string]bool{}
+	longForms := map[string]string{}
+	for _, g := range helpGroups {
+		for _, f := range g.Flags {
+			if f.Short == "" {
+				continue
+			}
+			longForms[f.Short] = "/--" + f.Long
+			if inNames[f.Short] && inNames[f.Long] {
+				paired[f.Long] = true
 			}
 		}
 	}
@@ -1659,27 +1792,20 @@ func spellFlags(names []string) string {
 		if paired[n] {
 			continue
 		}
-		spelled = append(spelled, spellFlag(n)+longForm(n))
+		spelled = append(spelled, spellFlag(n)+longFormOf(longForms, n))
 	}
 	return strings.Join(spelled, ", ")
 }
 
-// longForm is the "/--dir" beside a shorthand, empty for a flag registered
+// longFormOf is the "/--dir" beside a shorthand, empty for a flag registered
 // under its long name only. The pairs are the help table's, which a test holds
 // against the registered flags, so neither this nor the screen can fall behind
 // the parser.
-func longForm(short string) string {
+func longFormOf(longForms map[string]string, short string) string {
 	if utf8.RuneCountInString(short) != 1 {
 		return ""
 	}
-	for _, g := range helpGroups {
-		for _, f := range g.Flags {
-			if f.Short == short {
-				return "/--" + f.Long
-			}
-		}
-	}
-	return ""
+	return longForms[short]
 }
 
 // enhanceFlagError rewrites the flag package's own failure messages. The

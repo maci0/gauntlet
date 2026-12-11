@@ -16,9 +16,11 @@
 package normalize
 
 import (
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -77,11 +79,7 @@ var (
 
 	progressRe = regexp.MustCompile(`(?i)^[\s\p{Z}]*(reading|searching|scanning|thinking|indexing|analyzing|analysing|processing|loading|writing|compiling|running|checking|fetching|downloading|uploading|applying|saving|generating|querying|watching|waiting)\b`)
 
-	toolRe = regexp.MustCompile(`(?i)^[\s\p{Z}]*(?:[✓✔✗✘⏺⎿·•>]+[\s\p{Z}]*)?(bash|read|edit|write|grep|glob|list|search|patch|apply_patch|str_replace|multiedit|todowrite|todoread|webfetch|websearch|task|shell|exec)\b[\s\p{Z}(:]`)
-
 	errorRe = regexp.MustCompile(`(?i)\b(error|failed|failure|exception|traceback|panic|fatal|refused|denied|timed out)\b`)
-
-	resultRe = regexp.MustCompile(`^[\s\p{Z}]*(RESULT|PATH|RELEVANT|COMMIT|SUBJECT):`)
 
 	// Diff recognition. Agents paste unified diffs constantly, and a diff read
 	// as prose is unreadable: the sign at the start of the line is the whole
@@ -118,9 +116,13 @@ type Config struct {
 	Now func() time.Time
 }
 
-// Normalizer filters one agent's output stream. It is not safe for concurrent
-// use: give each stream its own.
+// Normalizer filters one agent's output stream. Push and Flush are safe for
+// concurrent use: mu serializes the diff/collapse/rate state below, so two
+// pumps sharing one Normalizer interleave as whole lines rather than as torn
+// pendCount/suppressed updates. One stream still gets its own in the runner;
+// the lock makes a shared one defined, not wrong.
 type Normalizer struct {
+	mu  sync.Mutex // guards every field below cfg; cfg is fixed at New
 	cfg Config
 
 	// inDiff tracks whether the stream is inside a unified diff, so a bare
@@ -148,6 +150,8 @@ func New(cfg Config) *Normalizer {
 // the lines to emit. Duplicate collapsing means a line can be held back until
 // the next non-matching line arrives, so callers must also call Flush at EOF.
 func (n *Normalizer) Push(raw string) []Line {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	text, ok := clean(raw)
 	if !ok {
 		return nil
@@ -170,14 +174,20 @@ func (n *Normalizer) Push(raw string) []Line {
 	}
 
 	// Collapse exact consecutive duplicates into one line with a count.
+	// Saturate at MaxInt: an unbounded same-line flood must not wrap the
+	// count negative (flushPending treats <=0 as nothing held).
 	if n.pendCount > 0 && text == n.lastText {
-		n.pendCount++
+		if n.pendCount < math.MaxInt {
+			n.pendCount++
+		}
 		return nil
 	}
 
 	out := n.flushPending()
 	if !n.allow() {
-		n.suppressed++
+		if n.suppressed < math.MaxInt {
+			n.suppressed++
+		}
 		return out
 	}
 	n.lastText, n.pendKind, n.pendCount = text, kind, 1
@@ -187,6 +197,8 @@ func (n *Normalizer) Push(raw string) []Line {
 // Flush emits any line held back for duplicate collapsing, plus a note about
 // rate-limited lines. Call it when the stream ends.
 func (n *Normalizer) Flush() []Line {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	out := n.flushPending()
 	if n.suppressed > 0 {
 		out = append(out, Line{
@@ -217,8 +229,6 @@ func (n *Normalizer) allow() bool {
 	now := n.cfg.Now()
 	if n.inWindow == 0 || now.Sub(n.windowFrom) >= time.Second || now.Sub(n.windowFrom) < 0 {
 		n.windowFrom, n.inWindow = now, 0
-		// Drops are not reported here: they accumulate in suppressed until
-		// Flush emits one summary line.
 	}
 	if n.inWindow >= n.cfg.MaxLinesPerSec {
 		return false
@@ -244,8 +254,10 @@ func clean(raw string) (string, bool) {
 	// before the emptiness checks is what turns opencode's "|" continuation
 	// lines into either real content or nothing. The index pair, not
 	// FindString, so the matched gutter is not allocated per line.
-	if g := gutterRe.FindStringIndex(s); g != nil && g[1] < len(s) {
-		s = s[g[1]:]
+	if maybeGutter(s) {
+		if g := gutterRe.FindStringIndex(s); g != nil && g[1] < len(s) {
+			s = s[g[1]:]
+		}
 	}
 	s = strings.TrimRightFunc(s, unicode.IsSpace)
 	if s == "" {
@@ -253,7 +265,7 @@ func clean(raw string) (string, bool) {
 	}
 	// Spinner, box-drawing, and punctuation-only lines have no ASCII letter.
 	// Typical agent output does, so the three regexes are skipped for it.
-	if !strings.ContainsFunc(s, func(r rune) bool { return r < 0x80 && (r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') }) && (punctOnlyRe.MatchString(s) || spinnerRe.MatchString(s) || boxRe.MatchString(s)) {
+	if !hasASCIILetter(s) && (punctOnlyRe.MatchString(s) || spinnerRe.MatchString(s) || boxRe.MatchString(s)) {
 		return "", false
 	}
 	return s, true
@@ -271,12 +283,37 @@ func clean(raw string) (string, bool) {
 // rewrites them to U+FFFD wherever a journal or a report keeps one, so leaving
 // them raw made a name depend on what else sat beside it.
 func stripControl(s string) string {
-	if !strings.ContainsFunc(s, needsStripControl) && utf8.ValidString(s) {
+	// Printable ASCII is its own fast path: one byte scan settles both the
+	// control scan and the UTF-8 validity scan the slow path runs.
+	if printableASCIIPrefix(s, len(s)) {
 		return s
 	}
+	// One rune scan settles what the check below used to ask in three:
+	// ContainsFunc decoded every rune, ValidString decoded them again,
+	// and the rebuild loop a third time when either said yes. A needs-
+	// strip rune, or an invalid byte (RuneError at width 1), writes the
+	// prefix held so far and rebuilds the tail; a clean string returns
+	// untouched. Indexing the tail at the first rebuild keeps the
+	// prefix a slice, so the common no-strip line pays no copy.
+	clean := true
+	at := 0
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if (r == utf8.RuneError && size <= 1) || needsStripControl(r) {
+			clean, at = false, i
+			break
+		}
+		i += size
+	}
+	if clean {
+		return s
+	}
+	// The prefix before the first bad rune is already clean text, so
+	// the builder holds it whole instead of re-decoding it rune by rune.
 	var b strings.Builder
 	b.Grow(len(s))
-	for _, r := range s {
+	b.WriteString(s[:at])
+	for _, r := range s[at:] {
 		switch {
 		case r == '\t':
 			b.WriteString("    ")
@@ -305,25 +342,33 @@ func isControl(r rune) bool {
 // classify labels one line, tracking diff state across calls. The second
 // return is the progress verb when the line is a progress line matching
 // progressRe, and empty for every other kind.
+//
+// Each regex passes a prefilter first, as errorRe already does for
+// maybeError: the anchored patterns can only match where the line starts,
+// so most lines (plain narration is the commonest shape an agent emits)
+// pay a leading-word check instead of five regex runs, and the progress
+// verb is recovered from the match indices rather than a second pass.
 func (n *Normalizer) classify(s string) (Kind, string) {
 	if k, ok := n.classifyDiff(s); ok {
 		return k, ""
 	}
+	// maybeResult and maybeProgress both anchor on anchoredStart(s, "");
+	// compute that leading-space strip once per line instead of twice.
+	start := anchoredStart(s, "")
 	switch {
-	case opencodeHeaderRe.MatchString(s):
+	case len(s) > 1 && s[0] == '>' && opencodeHeaderRe.MatchString(s):
 		// Which model an agent picked is worth knowing once; opencode reprints
 		// it, so it is treated as progress and collapsed by verb.
 		return Progress, ""
-	case resultRe.MatchString(s):
+	case maybeResult(s, start):
 		return Result, ""
-	case toolRe.MatchString(s):
+	case maybeTool(s):
 		return Tool, ""
 	}
-	// One run carries both the verdict and the verb: a second pass over every
-	// progress line to recover a capture group the first one already had is
-	// waste on the one line shape an agent repeats most.
-	if m := progressRe.FindStringSubmatch(s); m != nil {
-		return Progress, strings.ToLower(m[1])
+	if maybeProgress(s, start) {
+		if m := progressRe.FindStringSubmatchIndex(s); m != nil {
+			return Progress, strings.ToLower(s[m[2]:m[3]])
+		}
 	}
 	if maybeError(s) && errorRe.MatchString(s) {
 		return Error, ""
@@ -331,12 +376,188 @@ func (n *Normalizer) classify(s string) (Kind, string) {
 	return Plain, ""
 }
 
-// maybeError is a case-insensitive trigram prefilter for errorRe: the regex
-// costs ~1.7µs per plain line, the Contains scan ~60ns. Every errorRe word
-// carries one of these trigrams; a line without any cannot match.
+// progressWords mirrors progressRe's alternation; toolWords is the
+// anchored tool list classify matches directly. A prefilter list that
+// drifts silently downgrades lines to Plain, so
+// TestClassifyPrefiltersCoverPatterns pins one line per shape.
+var (
+	progressWords = []string{"reading", "searching", "scanning", "thinking", "indexing", "analyzing", "analysing", "processing", "loading", "writing", "compiling", "running", "checking", "fetching", "downloading", "uploading", "applying", "saving", "generating", "querying", "watching", "waiting"}
+	toolWords     = []string{"bash", "read", "edit", "write", "grep", "glob", "list", "search", "patch", "apply_patch", "str_replace", "multiedit", "todowrite", "todoread", "webfetch", "websearch", "task", "shell", "exec"}
+)
+
+// anchoredStart returns s with a leading run of spaces and separators
+// removed, plus runs of symbols when symbols is non-empty: where an
+// anchored pattern's word would start, found without running it. Spaces
+// are unicode.IsSpace, a superset of the regexes' [\s\p{Z}], so a match
+// the regex sees is never skipped.
+func anchoredStart(s, symbols string) string {
+	for len(s) > 0 {
+		c := s[0]
+		if c < 0x80 {
+			if c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r' || strings.IndexByte(symbols, c) >= 0 {
+				s = s[1:]
+				continue
+			}
+			break
+		}
+		r, size := utf8.DecodeRuneInString(s)
+		if unicode.IsSpace(r) || (symbols != "" && strings.ContainsRune(symbols, r)) {
+			s = s[size:]
+			continue
+		}
+		break
+	}
+	return s
+}
+
+// hasAnchoredWordIn reports whether s starts with a word from the
+// byFirst group (words bucketed by lowercased first byte) at a word
+// boundary, as the \b after each anchored alternation in progressRe
+// requires. Bucketing by first byte means a line whose head starts
+// with none of the listed words leaves after one lookup instead of a
+// fold-compare against every word: plain narration is the commonest
+// shape an agent emits, and classify asks this twice per line
+// (progress, then tool).
+func hasAnchoredWordIn(s string, byFirst *[256][]string) bool {
+	if s == "" {
+		return false
+	}
+	for _, w := range byFirst[asciiLower(s[0])] {
+		if len(s) < len(w) || !asciiFoldEqual(s[:len(w)], w) {
+			continue
+		}
+		if len(s) == len(w) {
+			return true
+		}
+		switch c := s[len(w)]; {
+		case c >= '0' && c <= '9', c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c == '_':
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// groupByFirst buckets words by lowercased first byte, for
+// hasAnchoredWordIn. Built once at package init for each word list.
+func groupByFirst(words []string) [256][]string {
+	var byFirst [256][]string
+	for _, w := range words {
+		if w == "" {
+			continue
+		}
+		k := asciiLower(w[0])
+		byFirst[k] = append(byFirst[k], w)
+	}
+	return byFirst
+}
+
+var (
+	progressByFirst = groupByFirst(progressWords)
+	toolByFirst     = groupByFirst(toolWords)
+)
+
+func asciiFoldEqual(a, b string) bool {
+	for i := 0; i < len(a); i++ {
+		if asciiLower(a[i]) != asciiLower(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiLower(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + 'a' - 'A'
+	}
+	return c
+}
+
+// maybeResult anchors on the exact uppercase protocol words, colon included.
+// start is anchoredStart(s, ""), computed once by the caller.
+func maybeResult(s, start string) bool {
+	return strings.HasPrefix(start, "RESULT:") || strings.HasPrefix(start, "PATH:") ||
+		strings.HasPrefix(start, "RELEVANT:") || strings.HasPrefix(start, "COMMIT:") ||
+		strings.HasPrefix(start, "SUBJECT:")
+}
+
+// maybeProgress gates progressRe: an anchored verb at a word boundary.
+// start is anchoredStart(s, ""), computed once by the caller.
+func maybeProgress(s, start string) bool {
+	return hasAnchoredWordIn(start, &progressByFirst)
+}
+
+// maybeTool: an anchored tool word, optionally behind the decoration
+// symbols allowed before it.
+func maybeTool(s string) bool {
+	return hasAnchoredWordIn(anchoredStart(s, "✓✔✗✘⏺⎿·•>"), &toolByFirst)
+}
+
+// maybeGutter gates gutterRe: the first non-space rune must be one of the
+// gutter symbols, since the regex requires at least one after the spaces.
+func maybeGutter(s string) bool {
+	t := anchoredStart(s, "")
+	if t == "" {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(t)
+	return strings.ContainsRune("|│┃⎿⏺•▌", r)
+}
+
+func hasASCIILetter(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' {
+			return true
+		}
+	}
+	return false
+}
+
+// maybeError is a case-insensitive trigram prefilter for errorRe. Every
+// errorRe word carries one of these trigrams; a line without any cannot
+// match. No benchmark backs a figure here: the prefilter is a work-count
+// gate (TestMaybeErrorCoversErrorWords), not a timed verdict.
+//
+// The scan is byte-wise but errorRe is (?i): Go folds K (U+212A) to k and
+// ſ (U+017F) to s, so a spelling folded onto an error word can match
+// errorRe while no ASCII trigram trips. Those two runes are the only
+// non-ASCII runes whose simple fold is an ASCII letter (verified over
+// every rune), so a non-ASCII byte is decoded and tested: a foldable
+// rune, or an invalid byte whose fold cannot be judged, trips the
+// prefilter, and any other non-ASCII rune is skipped at its width.
+// Tripping on every non-ASCII byte instead ran errorRe on every line
+// carrying an accented letter or an emoji.
+
+// errorTrigRound marks lowered first bytes that can start an errorRe
+// trigram. Digits and punctuation fold onto letters under |32, so the
+// table is checked on the lowered byte and the switch still decides.
+var errorTrigRound = [256]bool{
+	'd': true, 'e': true, 'f': true, 'p': true, 'r': true, 't': true,
+}
+
 func maybeError(s string) bool {
-	for i := 0; i+3 <= len(s); i++ {
+	// One pass. A non-ASCII byte is decoded once: ſ and K (the only
+	// fold-to-ASCII runes) and invalid bytes trip outright, every other
+	// rune is skipped at its width so the trigram test never starts
+	// inside it. Bytes that cannot start an error trigram leave after
+	// the range test (errorTrigRound), so plain narration pays one
+	// lookup per byte rather than three lowered loads and a nine-arm
+	// compare.
+	for i := 0; i < len(s); {
+		if s[i] >= 0x80 {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if r == utf8.RuneError || r == 'ſ' || r == 'K' {
+				return true
+			}
+			i += size
+			continue
+		}
+		if i+3 > len(s) || !errorTrigRound[s[i]|32] {
+			i++
+			continue
+		}
 		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32
+		i++
 		switch [3]byte{a, b, c} {
 		case [3]byte{'e', 'r', 'r'}, [3]byte{'f', 'a', 'i'}, [3]byte{'p', 'a', 'n'},
 			[3]byte{'f', 'a', 't'}, [3]byte{'d', 'e', 'n'}, [3]byte{'r', 'e', 'f'},
@@ -351,8 +572,33 @@ func maybeError(s string) bool {
 // one. A diff is entered on an unmistakable header and left on the first line
 // that cannot belong to one, so ordinary prose starting with "-" is never
 // mistaken for a deletion.
+// maybeDiffStart gates diffStartRe by its literal prefixes. The hunk
+// alternative needs a trailing @@ only the regex can settle, so '@'
+// defers to it; every other alternative starts with the prefix checked
+// here, which is what makes the check a necessary condition.
+func maybeDiffStart(s string) bool {
+	if s == "" {
+		return false
+	}
+	switch s[0] {
+	case 'd':
+		return strings.HasPrefix(s, "diff --git ")
+	case 'i':
+		return strings.HasPrefix(s, "index ")
+	case '-':
+		return strings.HasPrefix(s, "--- ")
+	case '+':
+		return strings.HasPrefix(s, "+++ ")
+	case '@':
+		return true
+	case '=':
+		return strings.HasPrefix(s, "=== modified file")
+	}
+	return false
+}
+
 func (n *Normalizer) classifyDiff(s string) (Kind, bool) {
-	if diffStartRe.MatchString(s) {
+	if maybeDiffStart(s) && diffStartRe.MatchString(s) {
 		n.inDiff = true
 		switch {
 		case strings.HasPrefix(s, "+++"):
@@ -363,7 +609,7 @@ func (n *Normalizer) classifyDiff(s string) (Kind, bool) {
 			return DiffMeta, true
 		}
 	}
-	if !n.inDiff {
+	if !n.inDiff || s == "" {
 		return Plain, false
 	}
 	switch s[0] {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/maci0/gauntlet/internal/gitx"
+	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/prompt"
 )
 
@@ -354,6 +356,9 @@ func TestFastSuggestProposesGameAndPerformanceReviews(t *testing.T) {
 		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"src/sum.c\x00#include <immintrin.h>\n__m256 zero(void) { return _mm256_setzero_ps(); }\n"}},
 		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"kernels/blur.ispc", "src/main.c\x00int main(void) { return 0; }\n"}},
 		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"src/simd/sum.rs\x00pub fn sum(v: &[f32]) -> f32 { v.iter().sum() }\n"}},
+		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"Makefile\x00all:\n\tcc -march=native -O2 -o x main.c\n", "main.c\x00int main(void) { return 0; }\n"}},
+		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"Cargo.toml\x00[package]\nname=\"x\"\nversion=\"0.1.0\"\n", ".cargo/config.toml\x00[build]\nrustflags=[\"-C\",\"target-cpu=native\"]\n", "src/main.rs\x00fn main(){}\n"}},
+		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"Makefile\x00export GOAMD64 := v3\nall:\n\tgo build ./...\n", "main.go\x00package main\nfunc main(){}\n"}},
 		// Go's assembler spells SSE and AVX its own way, and Go code asks
 		// cpuid or x/sys/cpu for the features.
 		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"sum_amd64.s\x00TEXT ·sum(SB), NOSPLIT, $0-32\n\tMOVOU (SI), X0\n\tPSHUFB X1, X0\n\tRET\n"}},
@@ -428,6 +433,11 @@ func TestFastSuggestKnowsEachFileItLooksFor(t *testing.T) {
 		rows = append(rows, row{"animation-review", numbered(3, "art/a%d"+ext, "")})
 	}
 	rows = append(rows, row{"simd-review", []string{"kernels/k.ispc", code}}, row{"simd-review", []string{"src/simd/k.py\x00import json\n"}})
+	for _, flag := range []string{"CFLAGS += -march=native\n", "CFLAGS += -mavx2\n", "GOAMD64=v3\n"} {
+		rows = append(rows, row{"simd-review", []string{"Makefile\x00" + flag}})
+	}
+	rows = append(rows, row{"simd-review", []string{"meson.build\x00project('x', 'c', default_options: ['c_args=-march=native'])\n"}})
+	rows = append(rows, row{"simd-review", []string{"CMakeLists.txt\x00set(CMAKE_CXX_FLAGS \"-mavx2\")\n"}})
 	c30 := numbered(30, "src/f%02d.c", "int f(void) { return 0; }\n")
 	for _, system := range [][]string{
 		{"Makefile"}, {"GNUmakefile"}, {"CMakeLists.txt"}, {"meson.build"}, {"build.ninja"}, {"build.zig"},
@@ -1111,6 +1121,18 @@ var gamePerfLines = []struct{ kind, line string }{
 	{"simd", "if (__builtin_cpu_supports(\"avx2\")) {"},
 	{"simd", "if is_x86_feature_detected!(\"avx2\") {"},
 	{"simd", "#pragma omp simd reduction(+:sum)"},
+	{"simd", "CFLAGS += -march=native\n"},
+	{"simd", "CFLAGS := -mcpu=native -O2\n"},
+	{"simd", "CFLAGS += -mavx2\n"},
+	{"simd", "CFLAGS += -mfma\n"},
+	{"simd", "CFLAGS += -msse4.2\n"},
+	{"simd", "RUSTFLAGS=-C target-cpu=native\n"},
+	{"simd", "GOAMD64=v3\n"},
+	{"simd", "GOARM64=v8.0\n"},
+	{"simd", "CFLAGS += -march=x86-64-v3\n"},
+	{"simd", "CFLAGS += -march=armv8-a\n"},
+	{"simd", "CPPFLAGS += -mavx512f\n"},
+	{"simd", "RUSTFLAGS=\"-C target-cpu=native\" make\n"},
 	{"simd", "#include <x86intrin.h>"},
 	{"simd", "#include <smmintrin.h>"},
 	{"simd", "#include <tmmintrin.h>"},
@@ -1144,6 +1166,34 @@ var gamePerfLines = []struct{ kind, line string }{
 	{"simd", "if std::arch::is_aarch64_feature_detected!(\"neon\") {"},
 	{"simd", "import jdk.incubator.vector.FloatVector;"},
 	{"simd", "use wide::f32x8;"},
+	{"simd", "CFLAGS += -march=native -O3"},
+	{"simd", "cc -mcpu=native -o app main.c"},
+	{"simd", "-march=x86-64-v3 -O2"},
+	{"simd", "rustflags = [\"-C\", \"target-cpu=native\"]"},
+	{"simd", "\"target-cpu=x86-64-v2\""},
+	{"simd", "export GOAMD64=v3"},
+	{"simd", "export GOAMD64 := v3"},
+	{"simd", "GOARM64=v8.2"},
+	{"simd", "export GOARM64 := v8.2"},
+	{"simd", "GOAMD64:=v3\n"},
+	{"simd", "GOAMD64 = v3\n"},
+	{"simd", "GOAMD64 ?= v3\n"},
+	{"simd", "GOAMD64 += v3\n"},
+	{"simd", "GOARM64:=v8.2\n"},
+	{"simd", "GOAMD64: v3\n"},
+	{"simd", "#pragma GCC target(\"avx2,fma\")\n"},
+	{"simd", "__attribute__((target(\"avx2\"))) float f(float *p){return p[0];}\n"},
+	{"simd", "#[target_feature(enable = \"avx2\")]\nunsafe fn f() {}\n"},
+	{"simd", "@setFloatMode(.Optimized);\n"},
+	{"simd", "import simde/simde-common.h\n"},
+	{"simd", "float16x8_t v;\n"},
+	{"simd", "float64x2_t v;\n"},
+	{"simd", "int8x16_t v;\n"},
+	{"simd", "uint32x4_t v;\n"},
+	{"simd", "GOARM64 = v8.2\n"},
+	{"simd", "GOARM64 ?= v8.2\n"},
+	{"simd", "GOARM64 += v8.2\n"},
+	{"simd", "GOARM64: v8.2\n"},
 	{"window", "#include <GLFW/glfw3.h>"},
 	{"window", "#include <SDL3/SDL.h>"},
 	{"window", "#include \"SDL.h\""},
@@ -1398,11 +1448,62 @@ func TestGamePerfNeedlesMatchRealCode(t *testing.T) {
 	}
 }
 
+// A level flag alone is SIMD evidence only at the path that ships it: the same
+// flag in a testdata Makefile or a carried example's build file is data the
+// repository reads, not the level its own binary ships at. A flagless Makefile
+// (and prose naming native) marks nothing.
+func TestSimdLevelFlagsOnlyAtShippingPaths(t *testing.T) {
+	flag := "all:\n\tcc -march=native -O2 -o x main.c\n"
+	for _, dir := range []string{"testdata", "fixtures", "examples", "tests"} {
+		root := tree(t, dir+"/Makefile\x00"+flag, "main.c\x00int main(void) { return 0; }\n")
+		s, err := scan(root, nil, func() time.Time { return frozenClock })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.mark["simd"] > 0 {
+			t.Errorf("level flag under %s/ recorded simd", dir)
+		}
+	}
+	// A CI workflow env carries the level too (YAML `GOAMD64: v3`), so it
+	// records simd at its shipping path and not under a test tree.
+	{
+		root := tree(t, ".github/workflows/ci.yml\x00jobs:\n  build:\n    env:\n      GOAMD64: v3\n", "main.go\x00package main\nfunc main(){}\n")
+		s, err := scan(root, nil, func() time.Time { return frozenClock })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.mark["simd"] == 0 {
+			t.Error("level flag in a CI workflow recorded no simd")
+		}
+		root = tree(t, "testdata/.github/workflows/ci.yml\x00env:\n  GOAMD64: v3\n", "main.go\x00package main\nfunc main(){}\n")
+		s, err = scan(root, nil, func() time.Time { return frozenClock })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.mark["simd"] > 0 {
+			t.Error("level flag under testdata/ CI workflow recorded simd")
+		}
+	}
+	for _, f := range []string{
+		"Makefile\x00all:\n\tcc -O2 -o x main.c\n",
+		"Makefile\x00# built natively, at the shipped level\nall:\n\tcc -O2 -o x main.c\n",
+	} {
+		root := tree(t, f, "main.c\x00int main(void) { return 0; }\n")
+		s, err := scan(root, nil, func() time.Time { return frozenClock })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.mark["simd"] > 0 {
+			t.Errorf("flagless or prose Makefile recorded simd: %q", f)
+		}
+	}
+}
+
 // A file in a test, fixture or carried tree is code the repository checks,
 // reads or carries, so it establishes none of the program kinds, and every one
 // of them is recorded from the same line outside such a tree; benchmark
-// harnesses and GPU timing count in both. The set is spelled out here, so a kind dropped from
-// programKinds fails rather than moving the expectation with it.
+// harnesses and GPU timing count in both. The set is spelled out here, so a
+// kind dropped from programKinds fails rather than moving the expectation.
 func TestProgramKindsStayOutOfTestTrees(t *testing.T) {
 	countInTests := map[string]bool{"benchmark": true, "gputiming": true}
 	seen := map[string]bool{}
@@ -2428,4 +2529,140 @@ func TestFastSuggestPassWeights(t *testing.T) {
 			t.Fatalf("failed churn read returned %+v, %v; want one pass plus the read error", got, err)
 		}
 	})
+}
+
+// TestScoreAtLeastExactDecimalBoundaries pins the float64 sums that land a
+// hair below a cutoff their exact decimal value reaches: 0.5 x3 + 0.3 x5 is
+// 2.9999999999999996 in float64, and 0.5 x3 + 0.3 + 2.5 + 0.6 x2 + 2.5 is
+// 7.999999999999999. Both must count as reaching 3 and 8, and a score a
+// thousandth below a cutoff must not.
+func TestScoreAtLeastExactDecimalBoundaries(t *testing.T) {
+	sum := func(points ...float64) float64 {
+		s := 0.0
+		for _, v := range points {
+			s += v
+		}
+		return s
+	}
+	// The sort reads the same thousandths: a clean 3.0 must tie with the
+	// dirty exact 3.0 below (2.9999999999999996), not outrank it, or the
+	// pool-rank tie-break never orders two equal scores.
+	dirtyThree := sum(weightWeak, weightWeak, weightWeak,
+		weightWeak*churnDormant, weightWeak*churnDormant, weightWeak*churnDormant,
+		weightWeak*churnDormant, weightWeak*churnDormant)
+	out := []scored{
+		{name: "later-review", score: 3.0},
+		{name: "earlier-review", score: dirtyThree},
+	}
+	sortScored(out, map[string]int{"earlier-review": 0, "later-review": 1})
+	if out[0].name != "earlier-review" || out[1].name != "later-review" {
+		t.Fatalf("sorted order = %v, %v; want the earlier-ranked exact 3.0 first", out[0].name, out[1].name)
+	}
+	three := sum(weightWeak, weightWeak, weightWeak,
+		weightWeak*churnDormant, weightWeak*churnDormant, weightWeak*churnDormant,
+		weightWeak*churnDormant, weightWeak*churnDormant)
+	if !scoreAtLeast(three, 3) {
+		t.Fatalf("exact 3.0 accumulated as %v does not reach 3", three)
+	}
+	if got := (scored{score: three}).passWeight(journal.ReviewHistory{}, true); got != 2 {
+		t.Fatalf("exact 3.0 got %d passes, want 2", got)
+	}
+	eight := sum(weightWeak, weightWeak, weightWeak, weightWeak*churnDormant,
+		weightStrong*churnBonus, weightNormal*churnDormant, weightNormal*churnDormant,
+		weightStrong*churnBonus)
+	if !scoreAtLeast(eight, 8) {
+		t.Fatalf("exact 8.0 accumulated as %v does not reach 8", eight)
+	}
+	if got := (scored{score: eight}).passWeight(journal.ReviewHistory{}, true); got != 3 {
+		t.Fatalf("exact 8.0 got %d passes, want 3", got)
+	}
+	if scoreAtLeast(2.999, 3) || scoreAtLeast(0.499, minScore) || scoreAtLeast(7.999, 8) {
+		t.Fatal("a score a thousandth below a cutoff reached it")
+	}
+
+}
+
+// TestIsSourcePinsTheExtensionTableDirect is the direct test for the
+// exported IsSource the split dealers rely on (runner/split.go): a copy
+// handed only LICENSE and a lockfile spends a whole run on nothing.
+func TestIsSourcePinsTheExtensionTableDirect(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"main.go", true}, {"src/app/main.PY", true}, {"a/b/c.rs", true},
+		{"script.SH", true}, {"dir.d/main", false}, {"noext", false},
+		{"trailing.", false}, {".go", true}, {"README.md", false},
+		{"LICENSE", false}, {"go.mod", false}, {"archive.tar.gz", false},
+		{"", false}, {"a/b/", false}, {"x/.hidden.py", true}, {"UPPER.GO", true},
+	}
+	for _, c := range cases {
+		if got := IsSource(c.path); got != c.want {
+			t.Errorf("IsSource(%q) = %v, want %v", c.path, got, c.want)
+		}
+	}
+	if len(sourceExts) == 0 {
+		t.Fatal("sourceExts is empty; the loop below would assert nothing")
+	}
+	for ext := range sourceExts {
+		if !IsSource("file" + ext) {
+			t.Errorf("IsSource(%q) = false, want true for a table extension", "file"+ext)
+		}
+		if !IsSource("FILE" + strings.ToUpper(ext)) {
+			t.Errorf("IsSource folded = false for %q, want true", ext)
+		}
+	}
+}
+
+// TestScoreUnitsRoundHalfAwayFromZero pins the thousandth rounding: a
+// score on the half-thousandth boundary rounds away from zero, and one
+// below it rounds toward zero, on both signs. Truncation or banker's
+// rounding would move a boundary score across a cutoff.
+func TestScoreUnitsRoundHalfAwayFromZero(t *testing.T) {
+	cases := []struct {
+		score float64
+		want  int64
+	}{
+		{2.9995, 3000},
+		{3.0004, 3000},
+		{2.9994, 2999},
+		{0.0005, 1},
+		{-0.0005, -1},
+		{-2.9995, -3000},
+		{-2.9994, -2999},
+	}
+	for _, c := range cases {
+		if got := scoreUnits(c.score); got != c.want {
+			t.Errorf("scoreUnits(%v) = %d, want %d", c.score, got, c.want)
+		}
+	}
+	if !scoreAtLeast(2.9995, 3) || scoreAtLeast(2.9994, 3) {
+		t.Fatal("half-thousandth rounding does not straddle the 3 cutoff")
+	}
+}
+
+// TestScoreUnitsSaturate pins the cast at the edges int64(score*1000+0.5)
+// wrapped: a huge or infinite score converted to MinInt64 and sorted below
+// every real score, and a negative half rounded toward zero instead of
+// away. Scores in range are unchanged (see the boundary test above); NaN
+// must reach no cutoff.
+func TestScoreUnitsSaturate(t *testing.T) {
+	if got := scoreUnits(math.Inf(1)); got != math.MaxInt64 {
+		t.Fatalf("scoreUnits(+Inf) = %d, want MaxInt64", got)
+	}
+	if got := scoreUnits(math.Inf(-1)); got != math.MinInt64 {
+		t.Fatalf("scoreUnits(-Inf) = %d, want MinInt64", got)
+	}
+	if got := scoreUnits(1e18); got != math.MaxInt64 {
+		t.Fatalf("scoreUnits(1e18) = %d, want MaxInt64", got)
+	}
+	if got := scoreUnits(-0.0005); got != -1 {
+		t.Fatalf("scoreUnits(-0.0005) = %d, want -1 (round half away from zero)", got)
+	}
+	if scoreAtLeast(math.NaN(), minScore) {
+		t.Fatal("NaN score reached the minScore cutoff")
+	}
+	if !scoreAtLeast(math.Inf(1), 8) || scoreAtLeast(math.Inf(-1), minScore) {
+		t.Fatal("infinite scores do not saturate to the cutoff extremes")
+	}
 }

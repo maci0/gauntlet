@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -108,4 +109,54 @@ func TestLaneWaitsForAnEarlierPassOfTheSameReview(t *testing.T) {
 			t.Fatal("lane 0 still waits after the earlier pass ended")
 		}
 	})
+}
+
+// A handoff may seed every counter at MaxInt (Seed saturates there), and the
+// next increments must saturate too: a bare ++ wraps to MinInt, and the
+// summary then reports a negative count of commit steps and failures for
+// the run with the most work.
+func TestStatsCountersSaturateAtMaxInt(t *testing.T) {
+	st := NewStats(time.Now(), nil)
+	st.Seed([]Result{{Review: "a-review", Status: StatusFail, Elapsed: time.Second}}, math.MaxInt, math.MaxInt)
+	st.addCommitRun()
+	st.addCommitFail()
+	if got := st.CommitRuns(); got != math.MaxInt {
+		t.Errorf("CommitRuns = %d, want %d", got, math.MaxInt)
+	}
+	if got := st.CommitFails(); got != math.MaxInt {
+		t.Errorf("CommitFails = %d, want %d", got, math.MaxInt)
+	}
+	c := Counts{Fail: math.MaxInt, OK: math.MaxInt}
+	c.tally(StatusFail)
+	c.tally(StatusOK)
+	if c.Fail != math.MaxInt || c.OK != math.MaxInt {
+		t.Errorf("tally at MaxInt gave %+v, want both buckets held", c)
+	}
+	if got := c.Total(); got != math.MaxInt {
+		t.Errorf("Total at the ceiling = %d, want %d", got, math.MaxInt)
+	}
+	st.mu.Lock()
+	st.detailDropped = math.MaxInt
+	st.timed = math.MaxInt
+	st.results = nil
+	st.resultsStart = 0
+	st.mu.Unlock()
+	for range maxDetailResults + 1 {
+		st.mu.Lock()
+		st.keepDetail(Result{Review: "b-review"})
+		st.mu.Unlock()
+	}
+	st.mu.Lock()
+	gotDropped := st.detailDropped
+	st.mu.Unlock()
+	if gotDropped != math.MaxInt {
+		t.Errorf("DetailDropped after drops at MaxInt = %d, want %d", gotDropped, math.MaxInt)
+	}
+	st.Add(Result{Review: "c-review", Status: StatusOK, Elapsed: time.Second})
+	st.mu.Lock()
+	gotTimed := st.timed
+	st.mu.Unlock()
+	if gotTimed != math.MaxInt {
+		t.Errorf("timed after a timed result at MaxInt = %d, want %d", gotTimed, math.MaxInt)
+	}
 }

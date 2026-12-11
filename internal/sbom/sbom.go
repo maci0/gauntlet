@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -180,13 +179,14 @@ func New(name, modulePath, version string, mods []Module) *Document {
 		if !found {
 			group, module = "", path
 		}
+		purl := purlOf(m.Path, m.Version)
 		c := Component{
 			Type:    "library",
-			BOMRef:  purlOf(m.Path, m.Version),
+			BOMRef:  purl,
 			Name:    module,
 			Group:   group,
 			Version: m.Version,
-			PURL:    purlOf(m.Path, m.Version),
+			PURL:    purl,
 		}
 		if m.Sum != "" {
 			c.Properties = []Property{{Name: sumProperty, Value: m.Sum}}
@@ -251,15 +251,29 @@ func purlOf(path, version string) string {
 	return "pkg:golang/" + path + "@" + version
 }
 
-// majorVersionSuffix is the /v2 a module path ends in for a major version
-// above 1. The suffix is part of the path, not the name.
-var majorVersionSuffix = regexp.MustCompile(`^v[2-9][0-9]*$`)
-
-// stripMajorVersion drops a /vN segment, which CycloneDX carries as the
-// component version rather than the name.
+// stripMajorVersion drops a trailing /vN segment (N of at least 2), which
+// CycloneDX carries as the component version rather than the name. The
+// suffix is the whole last segment: 'v' then decimal digits with no leading
+// zero, and the numeric value at least 2, so /v10 and /v100 strip like /v2
+// while /v0, /v1, /v02, and /v2x stay. The value is compared by length
+// first, so a major version past int range (/v followed by a thousand
+// digits) still strips without overflowing an atoi. Checked byte by byte
+// rather than by a regexp compiled for the one call New makes per module.
 func stripMajorVersion(path string) string {
-	if base, suffix, found := strings.CutLast(path, "/"); found && majorVersionSuffix.MatchString(suffix) {
-		return base
+	base, suffix, found := strings.CutLast(path, "/")
+	if !found || len(suffix) < 2 || suffix[0] != 'v' {
+		return path
 	}
-	return path
+	digits := suffix[1:]
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return path
+		}
+	}
+	// No leading zero (the Go module rule), and at least 2: a single digit
+	// is 2-9, a longer digit string is at least 10.
+	if digits[0] == '0' || (len(digits) == 1 && digits[0] < '2') {
+		return path
+	}
+	return base
 }

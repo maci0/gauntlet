@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -154,7 +155,12 @@ func TestSandboxRootsIgnoreRelativeOpenCodeConfig(t *testing.T) {
 }
 
 func TestSandboxRootsGrantThePlatformTempDir(t *testing.T) {
+	// Pin HOME: the claude state root is prepared under it, and this case
+	// judges the temp grant, not whether the host's HOME is writable. Every
+	// sibling case that needs a state root already pins its own.
+	t.Setenv("HOME", t.TempDir())
 	base := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	// A temp directory of its own, so the test discriminates on both claimed
 	// platforms. On Linux os.TempDir() is /tmp anyway, and a check against it
 	// would pass against the hardcoded literal it replaced; here TMPDIR is
@@ -199,7 +205,9 @@ func TestSandboxRootsGrantThePlatformTempDir(t *testing.T) {
 // down every sandboxed review on a host whose TMPDIR had been cleaned up, on
 // a rule the design states as skipped rather than fatal.
 func TestSandboxRootsSkipAMissingTempDir(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	base := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("TMPDIR", filepath.Join(base, "no-such-tmp"))
 	roots, err := sandboxRoots(procOpts{Dir: base, Tool: "claude"})
 	if err != nil {
@@ -219,22 +227,41 @@ func TestSandboxRootsSkipAMissingTempDir(t *testing.T) {
 // agent that cannot write where the operator said it could.
 func TestSandboxRootsStillRejectAMissingFatalGrant(t *testing.T) {
 	base := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("TMPDIR", t.TempDir())
-	_, err := sandboxRoots(procOpts{Dir: base, Tool: "claude",
-		SandboxWrite: []string{filepath.Join(base, "missing")}})
+	missing := filepath.Join(base, "missing")
+	roots, err := sandboxRoots(procOpts{Dir: base, Tool: "claude",
+		SandboxWrite: []string{missing}})
 	if err == nil {
-		t.Fatal("a --sandbox-write path that does not exist was granted silently")
+		t.Fatalf("a --sandbox-write path that does not exist was granted silently: roots %q", roots)
+	}
+	// The refusal must name the missing grant: an unrelated failure (a
+	// broken HOME state dir, say) would pass a bare err!=nil check while
+	// the missing grant itself was silently dropped into the roots.
+	if !strings.Contains(err.Error(), missing) {
+		t.Fatalf("error %q does not name the missing grant %q", err, missing)
+	}
+	if slices.Contains(roots, missing) {
+		t.Fatalf("the missing grant %q was returned despite the error: roots %q", missing, roots)
 	}
 }
 
 func TestSandboxRootsRejectAMissingGrant(t *testing.T) {
 	base := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	// An explicit --sandbox-write names a path the operator expects to be
 	// writable, so a missing one refuses the launch rather than being dropped:
 	// the agent would otherwise fail on its first write, mid-review.
-	_, err := sandboxRoots(procOpts{Dir: base, Tool: "claude",
-		SandboxWrite: []string{filepath.Join(base, "missing")}})
+	missing := filepath.Join(base, "missing")
+	roots, err := sandboxRoots(procOpts{Dir: base, Tool: "claude",
+		SandboxWrite: []string{missing}})
 	if err == nil {
-		t.Fatal("a --sandbox-write path that does not exist was granted silently")
+		t.Fatalf("a --sandbox-write path that does not exist was granted silently: roots %q", roots)
+	}
+	if !strings.Contains(err.Error(), missing) {
+		t.Fatalf("error %q does not name the missing grant %q", err, missing)
+	}
+	if slices.Contains(roots, missing) {
+		t.Fatalf("the missing grant %q was returned despite the error: roots %q", missing, roots)
 	}
 }

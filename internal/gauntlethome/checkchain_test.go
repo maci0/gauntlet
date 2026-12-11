@@ -7,10 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
-// CheckChain is the no-create twin of MkdirAllPrivate: it answers whether the
+// CheckChain is the no-create twin of mkdirAllPrivateOnly: it answers whether the
 // call would succeed, which is what a diagnostic needs. Creating the
 // directories to find out would make doctor a writer of the state tree it is
 // reporting on.
@@ -31,7 +32,7 @@ func TestCheckChainAnswersWithoutCreating(t *testing.T) {
 		}
 	}
 
-	// What MkdirAllPrivate refuses, it refuses: the two have to agree, or a
+	// What mkdirAllPrivateOnly refuses, it refuses: the two have to agree, or a
 	// diagnostic blesses a root every journal write is turned away from.
 	outside := filepath.Join(root, "outside")
 	if err := os.Mkdir(outside, 0o700); err != nil {
@@ -46,8 +47,8 @@ func TestCheckChainAnswersWithoutCreating(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "is not a real directory") {
 		t.Fatalf("a symlinked component reported %v, want the refusal", err)
 	}
-	if err := MkdirAllPrivate(chain); err == nil {
-		t.Fatal("MkdirAllPrivate created through a component CheckChain refused")
+	if err := mkdirAllPrivateOnly(chain); err == nil {
+		t.Fatal("mkdirAllPrivateOnly created through a component CheckChain refused")
 	}
 
 	// A component that is a file rather than a link is refused the same way.
@@ -57,5 +58,69 @@ func TestCheckChainAnswersWithoutCreating(t *testing.T) {
 	}
 	if err := CheckChain(filepath.Join(file, "runs")); err == nil {
 		t.Fatal("CheckChain accepted a regular file where a directory belongs")
+	}
+}
+
+// The components are checked and created one at a time under the held
+// parent, so swapping a verified component for a symlink while the walk
+// is below it cannot redirect the creation outside the chain. A
+// path-based lstat-then-mkdir walk slips exactly there: the swap lands
+// between the check of the parent and the mkdir of the child. The
+// assertion is the one the refusal exists for: nothing is ever created
+// through the link, however the race lands.
+func TestMkdirAllPrivateCannotBeSlippedThroughASwappedComponent(t *testing.T) {
+	root := t.TempDir()
+	if err := CheckChain(root); err != nil {
+		t.Skipf("the scratch directory's own chain is not creatable: %v", err)
+	}
+	outside := filepath.Join(root, "outside")
+	if err := os.Mkdir(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	real := filepath.Join(root, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(link, "pwned", "runs")
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	wg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = os.RemoveAll(real)
+			_ = os.Remove(link)
+			_ = os.Symlink(outside, link)
+			_ = os.Remove(link)
+			_ = os.Mkdir(real, 0o700)
+		}
+	})
+
+	for range 200 {
+		_ = MkdirAllPrivate(filepath.Join(real, "state", "runs"))
+		_ = MkdirAllPrivate(child)
+	}
+	close(stop)
+	wg.Wait()
+	_ = os.RemoveAll(real)
+	_ = os.Remove(link)
+	_ = os.RemoveAll(link)
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatalf("recreating the link after the swap loop: %v", err)
+	}
+
+	if err := MkdirAllPrivate(child); err == nil {
+		t.Fatal("MkdirAllPrivate created through a symlinked component")
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatalf("directory was created through a symlinked component: %v entries, %v", entries, err)
 	}
 }

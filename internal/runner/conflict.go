@@ -154,7 +154,7 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 	if err != nil {
 		return fmt.Errorf("cannot read HEAD: %w", err)
 	}
-	wt, err := r.repo.AddWorktree(ctx, "upstream", r.cfg.RunID+"-push-"+tip[:12], tip)
+	wt, err := r.repo.AddWorktree(ctx, "upstream", r.cfg.RunID+"-push-"+gitx.ShortSHA(tip), tip)
 	if err != nil {
 		return err
 	}
@@ -199,7 +199,7 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 		return err
 	}
 	keepBranch = false
-	note("Merged the upstream as %s", merged[:12])
+	note("Merged the upstream as %s", gitx.ShortSHA(merged))
 	return nil
 }
 
@@ -267,7 +267,11 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 	if r.cfg.Timeout > 0 {
 		timeout = min(r.cfg.Timeout, conflictTimeout)
 	}
-	argv, err := agent.BuildCmd(spec, prompt.ConflictPrompt(named),
+	// Build the prompt once: ConflictPrompt re-runs ConflictNamed (a
+	// Sanitize per path) and re-joins the rule text, and the launch below
+	// needs the same string BuildCmd just embedded.
+	conflictPrompt := prompt.ConflictPrompt(named)
+	argv, err := agent.BuildCmd(spec, conflictPrompt,
 		agent.BuildOpts{Context: ctx, Binary: r.cfg.Bin[spec.Tool], Stream: r.cfg.Stream, Timeout: timeout, Dir: wt.Dir,
 			Now: r.bus.Clock()})
 	if err != nil {
@@ -282,7 +286,7 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit, Now: r.now, After: r.bus.AfterFn(),
 		Stream: r.cfg.Stream,
 		Sink:   r.outputSink(review, spec.Label()),
-	}, spec, prompt.ConflictPrompt(named), false, ""))
+	}, spec, conflictPrompt, false, ""))
 	switch {
 	case overBudget:
 		note("Conflict step for %s stopped over budget, the resolution cannot be trusted", review)

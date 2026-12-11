@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -31,6 +32,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -149,7 +151,7 @@ func assetName(version string) string {
 	return fmt.Sprintf("gauntlet_%s_%s_%s", version, runtime.GOOS, runtime.GOARCH)
 }
 
-var client = &http.Client{
+var defaultClient = &http.Client{
 	Timeout: 5 * time.Minute,
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -161,6 +163,19 @@ var client = &http.Client{
 		setGitHubAuth(req)
 		return nil
 	},
+}
+
+// client is an atomic so tests can swap the transport while a request is in
+// flight on another goroutine; a plain var races that read against the swap.
+var client atomic.Pointer[http.Client]
+
+func init() { client.Store(defaultClient) }
+
+func httpClient() *http.Client {
+	if c := client.Load(); c != nil {
+		return c
+	}
+	return defaultClient
 }
 
 // Check queries the latest release. Callers keep it off the run's startup
@@ -178,7 +193,7 @@ func Check(ctx context.Context, repo string) (*Release, error) {
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	setGitHubAuth(req)
-	resp, err := client.Do(req)
+	resp, err := httpClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", url, err)
 	}
@@ -231,6 +246,25 @@ func Apply(ctx context.Context, rel *Release) (string, error) {
 	return applyTo(ctx, rel, self)
 }
 
+// withInstallLock holds an exclusive flock on a sibling lock file for fn, so
+// two updaters -- goroutines of one process, or two processes sharing one
+// install directory -- cannot interleave the check-then-copy-then-rename
+// sequence in applyTo: without it, a second installer can copy the first's
+// freshly renamed binary into the rollback copy, leaving no way back.
+func withInstallLock(self string, fn func() error) (err error) {
+	lockPath := self + ".update.lock"
+	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		return fmt.Errorf("cannot lock install of %s: %w", self, err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("cannot lock install of %s: %w", self, err)
+	}
+	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
+	return fn()
+}
+
 // applyTo is Apply with an explicit target, so the install path can be tested
 // without replacing the test binary.
 func applyTo(ctx context.Context, rel *Release, self string) (string, error) {
@@ -261,9 +295,14 @@ func applyTo(ctx context.Context, rel *Release, self string) (string, error) {
 	}
 
 	dir := filepath.Dir(self)
-	// NewTempFile sweeps first: a kill, an OOM, or a power cut skips every
-	// defer, so without it each interrupted download leaves up to
-	// maxAssetBytes beside the binary.
+	// The download runs unlocked: the bytes are staged in a private temp
+	// file, so concurrent installers cannot corrupt each other's staging.
+	// Only the check against the installed binary, the rollback copy, and
+	// the two renames need the lock, because that read-modify-write is what
+	// two installers used to interleave into a rollback copy of the new
+	// binary. NewTempFile sweeps first: a kill, an OOM, or a power cut
+	// skips every defer, so without it each interrupted download leaves up
+	// to maxAssetBytes beside the binary.
 	tmp, err := gauntlethome.NewTempFile(dir, ".gauntlet-update-", nil)
 	if err != nil {
 		return "", fmt.Errorf("cannot write next to %s: %w", self, err)
@@ -287,31 +326,37 @@ func applyTo(ctx context.Context, rel *Release, self string) (string, error) {
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
-	installed, err := fileSum(self)
+	err = withInstallLock(self, func() error {
+		installed, err := fileSum(self)
+		if err != nil {
+			return err
+		}
+		if subtle.ConstantTimeCompare([]byte(installed), []byte(sum)) == 1 {
+			return nil
+		}
+		if err := os.Chmod(tmpName, 0o755); err != nil {
+			return err
+		}
+		if err := keepPrevious(self); err != nil {
+			return err
+		}
+		if err := os.Rename(tmpName, self); err != nil {
+			return fmt.Errorf("cannot replace %s: %w", self, err)
+		}
+		// The install is not finished until the directory records the rename.
+		// The new binary's bytes are synced and the rollback copy's name is
+		// recorded before this point, so a power cut between the rename and the
+		// record leaves the replaced binary in place, under a name an update has
+		// already reported replacing. The binary itself is in place either way,
+		// so the message names it rather than reading as an update that did not
+		// happen.
+		if err := gauntlethome.SyncDir(dir); err != nil {
+			return fmt.Errorf("%s is installed, but the rename cannot be recorded: %w", self, err)
+		}
+		return nil
+	})
 	if err != nil {
 		return "", err
-	}
-	if subtle.ConstantTimeCompare([]byte(installed), []byte(sum)) == 1 {
-		return self, nil
-	}
-	if err := os.Chmod(tmpName, 0o755); err != nil {
-		return "", err
-	}
-	if err := keepPrevious(self); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmpName, self); err != nil {
-		return "", fmt.Errorf("cannot replace %s: %w", self, err)
-	}
-	// The install is not finished until the directory records the rename.
-	// The new binary's bytes are synced and the rollback copy's name is
-	// recorded before this point, so a power cut between the rename and the
-	// record leaves the replaced binary in place, under a name an update has
-	// already reported replacing. The binary itself is in place either way,
-	// so the message names it rather than reading as an update that did not
-	// happen.
-	if err := gauntlethome.SyncDir(dir); err != nil {
-		return "", fmt.Errorf("%s is installed, but the rename cannot be recorded: %w", self, err)
 	}
 	return self, nil
 }
@@ -487,7 +532,7 @@ func getAssetOnce(ctx context.Context, url string) (*http.Response, error) {
 		return nil, err
 	}
 	setGitHubAuth(req)
-	resp, err := client.Do(req)
+	resp, err := httpClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", url, err)
 	}
@@ -540,15 +585,40 @@ func transient(err error) bool {
 // sequence can be reproduced once the value is known. A draw from the
 // package-wide math/rand generator could not be: that generator is seeded
 // from OS entropy when it loads, so nothing about the sequence it produced
-// survives the process. A var so a test can pin it.
-var jitterSeed = uint64(time.Now().UnixNano())
+// survives the process. An atomic so a test can pin it while another
+// goroutine draws: a plain var would race that read against the pin.
+//
+// jitterSeedFor folds a UnixNano reading into a seed without the wrap a
+// pre-epoch (stepped-back or test-double) clock would take as uint64 near
+// MaxUint64: the sign is folded away as runner.SeedOrClock does, so the
+// mapping stays injective across the epoch instead of colliding with a
+// post-epoch seed near the top of the range.
+func jitterSeedFor(now time.Time) uint64 {
+	if now.IsZero() {
+		return 1
+	}
+	n := now.UnixNano()
+	if n < 0 {
+		return uint64(-(n + 1)) + 1<<63
+	}
+	if n == 0 {
+		return 1
+	}
+	return uint64(n)
+}
+
+var jitterSeed atomic.Uint64
+
+func init() { jitterSeed.Store(jitterSeedFor(time.Now())) }
 
 // assetJitter returns a value in [0, n) drawn from jitterSeed and attempt.
 // Words at or above the largest multiple of n are rejected rather than
 // wrapped, so the draw is uniform instead of biased toward the low residues,
 // and each rejection mixes a fresh counter so the loop terminates. n <= 1 is
-// 0.
-func assetJitter(attempt, n int) int64 {
+// 0. The bound is an int64 so a caller passing a duration's half in
+// nanoseconds never truncates it on a 32-bit platform, where an int stops
+// below the 8s cap's half and the draw would collapse to 0.
+func assetJitter(attempt int, n int64) int64 {
 	if n <= 1 {
 		return 0
 	}
@@ -565,7 +635,7 @@ func assetJitter(attempt, n int) int64 {
 	for i := uint64(0); ; i++ {
 		// splitmix64: the key alone is too structured for the low bits the
 		// modulo takes, and neighbouring attempts would land together.
-		x := (jitterSeed ^ keyHash) + i*0x9e3779b97f4a7c15
+		x := (jitterSeed.Load() ^ keyHash) + i*0x9e3779b97f4a7c15
 		x = (x ^ x>>30) * 0xbf58476d1ce4e5b9
 		x = (x ^ x>>27) * 0x94d049bb133111eb
 		if v := x ^ (x >> 31); v < ceil {
@@ -589,7 +659,7 @@ func assetBackoff(attempt int) time.Duration {
 			d = v
 		}
 	}
-	return d/2 + time.Duration(assetJitter(attempt, int(d/2)+1))
+	return d/2 + time.Duration(assetJitter(attempt, int64(d/2)+1))
 }
 
 func responseError(resp *http.Response, url string) error {
@@ -610,6 +680,13 @@ func drainBody(resp *http.Response, limit int64) {
 }
 
 func fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
+	// limit+1 below is the oversize probe; a bound at the int64 ceiling
+	// would wrap it negative, read nothing, and report the empty body as
+	// the asset. No caller passes one today (the checksums listing asks
+	// for 1 MiB); refuse the shape rather than trust the next caller.
+	if limit < 0 || limit == math.MaxInt64 {
+		return nil, fmt.Errorf("%s: invalid byte limit %d", url, limit)
+	}
 	resp, err := getAsset(ctx, url)
 	if err != nil {
 		return nil, err
@@ -659,8 +736,12 @@ func fileSum(path string) (string, error) {
 		return "", fmt.Errorf("cannot read %s: %w", path, err)
 	}
 	defer f.Close()
+	// Buffer the copy: io.Copy to a hash alone has no buffer and reads
+	// in 32 KiB fragments through the hash's Write; a buffered copy runs
+	// at the page size with one fewer pass. The installed binary this
+	// sums is tens of megabytes, read once per install.
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.CopyBuffer(h, f, make([]byte, 128<<10)); err != nil {
 		return "", fmt.Errorf("cannot read %s: %w", path, err)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

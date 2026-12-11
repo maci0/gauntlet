@@ -5,6 +5,8 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -305,8 +307,14 @@ echo "RESULT: no-changes"`,
 				if span <= 0 {
 					t.Fatalf("readings carry no time span, so no rate is computable")
 				}
-				if rate := float64(last.Tokens-usage[0].Tokens) / span.Seconds(); rate <= 0 {
-					t.Fatalf("computed rate is %.2f tok/s", rate)
+				// Subtract in float64, not int: a corrupt reading near
+				// MaxInt/MinInt would wrap the int subtraction negative
+				// and mask a grown rate as a failure (or the reverse).
+				// Tokens are cumulative readings here, so the delta is
+				// nonnegative in int form above-checked; the float form
+				// keeps the division's operand in the type it divides in.
+				if delta := float64(last.Tokens) - float64(usage[0].Tokens); !(delta > 0) || !(delta/span.Seconds() > 0) {
+					t.Fatalf("computed rate is %.2f tok/s", delta/span.Seconds())
 				}
 			}
 
@@ -432,5 +440,73 @@ echo "RESULT: no-changes"`)
 	}
 	if strings.TrimSpace(os.Getenv("HOME")) == "" {
 		t.Fatal("HOME was not isolated")
+	}
+}
+
+// TestElapsedSumsSaturate pins the duration fold: two results a near-maximum
+// apart must saturate at the ceiling, never wrap negative, or TokensPerSec
+// would report no rate for the run that took the longest.
+func TestElapsedSumsSaturate(t *testing.T) {
+	st := NewStats(time.Now(), nil)
+	st.Add(Result{Review: "a-review", Status: StatusOK, Tokens: 100, Elapsed: maxDuration})
+	st.Add(Result{Review: "b-review", Status: StatusOK, Tokens: 100, Elapsed: time.Hour})
+	_, _, _, agentTime, _, _ := st.Totals()
+	if agentTime != maxDuration {
+		t.Fatalf("agentTime = %v, want saturation at %v", agentTime, maxDuration)
+	}
+	for _, a := range st.ByAgent() {
+		if a.Elapsed != maxDuration {
+			t.Fatalf("by-agent elapsed = %v, want saturation at %v", a.Elapsed, maxDuration)
+		}
+		if rate := a.TokensPerSec(); !(rate > 0) || math.IsInf(rate, 0) {
+			t.Fatalf("TokensPerSec = %v, want a finite positive rate", rate)
+		}
+	}
+	if got := addElapsed(0, -time.Second); got != 0 {
+		t.Fatalf("addElapsed with negative = %v, want 0", got)
+	}
+	if got := addElapsed(time.Second, 2*time.Second); got != 3*time.Second {
+		t.Fatalf("addElapsed(1s,2s) = %v, want 3s", got)
+	}
+}
+
+// TestByAgentRateUsesTimedShareAlone pins the zero case of the timed-share
+// rule: a timed result that reported no tokens leaves TimedTokens at 0, and
+// untimed tokens folded for the same agent must not ride its seconds into an
+// inflated rate. The hand-built fallback (no timed result folded) still
+// reads Tokens; that case is pinned in stats_test.go.
+func TestByAgentRateUsesTimedShareAlone(t *testing.T) {
+	st := NewStats(time.Now(), nil)
+	st.Add(Result{Review: "a-review", Status: StatusOK, Elapsed: 20 * time.Second,
+		Agent: agent.Spec{Tool: "claude"}})
+	st.Add(Result{Review: "b-review", Status: StatusOK, Tokens: 900,
+		Agent: agent.Spec{Tool: "claude"}})
+	for _, a := range st.ByAgent() {
+		if a.Tokens != 900 || a.TimedTokens != 0 {
+			t.Fatalf("per-agent totals = %+v, want 900 tokens, 0 timed", a)
+		}
+		if got := a.TokensPerSec(); got != 0 {
+			t.Fatalf("TokensPerSec = %v, want 0: untimed tokens over timed seconds", got)
+		}
+	}
+}
+
+// TestPublishDropsNonFiniteElapsed pins the journal contract at the bus:
+// JSON encodes neither NaN nor infinities, so Publish must hand subscribers
+// a finite Elapsed or the journal consumer's encode fails and the
+// review_end record is lost.
+func TestPublishDropsNonFiniteElapsed(t *testing.T) {
+	for _, elapsed := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		bus := NewBus()
+		ch := bus.Subscribe(1)
+		bus.Publish(Event{Kind: EvReviewEnd, Review: "x-review", Elapsed: elapsed})
+		got := <-ch
+		if got.Elapsed != 0 || math.IsNaN(got.Elapsed) || math.IsInf(got.Elapsed, 0) {
+			t.Fatalf("published elapsed = %v, want 0 for input %v", got.Elapsed, elapsed)
+		}
+		if _, err := json.Marshal(got); err != nil {
+			t.Fatalf("published event does not marshal: %v", err)
+		}
+		bus.Close()
 	}
 }

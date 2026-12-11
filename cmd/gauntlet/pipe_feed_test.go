@@ -19,7 +19,7 @@ func TestShowPromptJSONWriteFailureIsReportedOnce(t *testing.T) {
 	dead := &failWriter{remaining: 0}
 	feed := &ndjsonText{dst: dead}
 	resetExit()
-	exitState.json = true
+	setExitJSON()
 	code, diagnostic := captureStderrFor(t, func() int {
 		c := cmdShowPrompt(feed, set, opts)
 		if err := feed.Flush(); err != nil && lastFailExit() == "" {

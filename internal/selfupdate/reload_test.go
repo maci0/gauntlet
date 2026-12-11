@@ -341,7 +341,7 @@ func TestLoadStateRefusesFIFOWithoutBlocking(t *testing.T) {
 	dir := t.TempDir()
 	fifo := filepath.Join(dir, "run-1.json")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Skipf("cannot create a FIFO here: %v", err)
+		t.Fatalf("cannot create a FIFO here: %v (a skipped gate reads as a passed planted-node refusal)", err)
 	}
 	t.Setenv(stateEnv, fifo)
 
@@ -463,8 +463,8 @@ func watchFile(t *testing.T, ctx context.Context, path string) <-chan string {
 		t.Fatal(err)
 	}
 	ch := make(chan string, 1)
-	w := &Watcher{path: path, every: 10 * time.Millisecond, base: base, Change: ch}
-	go w.run(ctx, ch)
+	w := &Watcher{path: path, every: 10 * time.Millisecond, Change: ch}
+	go w.run(ctx, ch, base)
 	return ch
 }
 

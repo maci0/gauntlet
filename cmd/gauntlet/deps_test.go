@@ -7,6 +7,7 @@ import (
 	"context"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -300,6 +301,15 @@ var shipTargets = []struct {
 
 const mainModule = "github.com/maci0/gauntlet"
 
+// shippedModulesCache holds the union the tests below share. Each test asks
+// for the same union over the same tree, and the ask is twelve `go list`
+// subprocesses that answer identically within a run, so the second caller
+// would pay the toolchain again for an answer nothing changed. Tests in this
+// package run sequentially (no t.Parallel), so no lock is needed, the same
+// as the pin-regexp maps below. Keyed by root so a test in a different tree
+// never reads another tree's graph.
+var shippedModulesCache map[string][]string
+
 // shippedModules returns every third-party module whose packages link into a
 // build under any shipped tag set, on any shipped platform. go.mod lists more
 // than this: the modules it requires to resolve the graph but no binary
@@ -307,6 +317,11 @@ const mainModule = "github.com/maci0/gauntlet"
 // consumer's binary contains.
 func shippedModules(t *testing.T, root string) []string {
 	t.Helper()
+	if shippedModulesCache != nil {
+		if mods, ok := shippedModulesCache[root]; ok {
+			return mods
+		}
+	}
 	seen := make(map[string]bool)
 	for _, tags := range shipTagSets {
 		for _, target := range shipTargets {
@@ -319,6 +334,10 @@ func shippedModules(t *testing.T, root string) []string {
 	if len(mods) == 0 {
 		t.Fatal("no module links into any shipped build")
 	}
+	if shippedModulesCache == nil {
+		shippedModulesCache = make(map[string][]string)
+	}
+	shippedModulesCache[root] = mods
 	return mods
 }
 
@@ -522,6 +541,34 @@ func TestScriptsJobChecksAreReproducedLocally(t *testing.T) {
 	}
 }
 
+// The site dry run is a make target, not an analysis command line, so the
+// comparisons above cannot see it: drop the dependency from either side
+// and the config the pinned wrangler rejects is discovered at publish.
+func TestSiteCheckRunsInCIScriptsJobAndCheckScripts(t *testing.T) {
+	makefile := makefileText(t)
+	rule := checkScriptsRule(t, makefile)
+	if !strings.Contains(rule, "site-check") {
+		t.Error("make check-scripts must depend on site-check, so the site config is dry-run validated locally")
+	}
+	ci := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
+	if !strings.Contains(ci, "run: make site-check") {
+		t.Error("ci.yml's scripts job must run make site-check, so a rejected site config fails the pull request")
+	}
+}
+
+// checkScriptsRule returns the `check-scripts:` rule line itself, whose
+// prerequisites are the part the recipe reader does not return.
+func checkScriptsRule(t *testing.T, makefile string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(makefile, "\n") {
+		if strings.HasPrefix(line, "check-scripts:") {
+			return line
+		}
+	}
+	t.Fatal("Makefile declares no check-scripts rule")
+	return ""
+}
+
 // lintOwner names the tool that has an opinion about a file extension, and so
 // the path a file of that extension must sit under to be analyzed at all.
 var lintOwner = map[string][]string{
@@ -559,7 +606,16 @@ func TestAnalysisScopesCoverEveryLintedFile(t *testing.T) {
 			if filepath.Ext(file) != "" {
 				continue
 			}
-			head, err := os.ReadFile(filepath.Join(root, file))
+			// Only the first line decides this, so read that much: an
+			// extensionless tracked file can be a binary or a large
+			// fixture, and the whole file is not evidence about its
+			// shebang.
+			f, err := os.Open(filepath.Join(root, file))
+			if err != nil {
+				continue
+			}
+			head, err := io.ReadAll(io.LimitReader(f, 128))
+			f.Close()
 			if err != nil || !strings.HasPrefix(string(head), "#!") || !strings.Contains(strings.SplitN(string(head), "\n", 2)[0], "sh") {
 				continue
 			}
@@ -579,11 +635,23 @@ func TestAnalysisScopesCoverEveryLintedFile(t *testing.T) {
 }
 
 // underScope reports whether a repository-relative file is one of the paths a
-// tool was given, or sits under one of them.
+// tool was given, or sits under one of them. A glob path such as
+// `scripts/*.sh` covers the files its pattern matches, so a new script under
+// `scripts/` is analysed without naming it.
 func underScope(file string, paths []string) bool {
 	for _, path := range paths {
 		if file == path || strings.HasPrefix(file, path+"/") {
 			return true
+		}
+		if strings.Contains(path, "*") {
+			if ok, err := filepath.Match(path, file); err == nil && ok {
+				return true
+			}
+			if dir := filepath.Dir(path); dir != "." && file != path && strings.HasPrefix(file, dir+"/") {
+				if ok, err := filepath.Match(path, file); err == nil && ok {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -645,8 +713,11 @@ func analysisScopes(makefile string) map[string][]string {
 // of it.
 func trackedFiles(t *testing.T, root string) []string {
 	t.Helper()
+	// Fatal, not a skip: a gate that needs git to list the tree must fail
+	// where git is missing rather than pass without comparing anything;
+	// `make doctor` names the same prerequisite.
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is required")
+		t.Fatalf("git is required: %v", err)
 	}
 	cmd := exec.Command("git", "ls-files")
 	cmd.Dir = root
@@ -677,6 +748,17 @@ func analysisCommand(line string) (string, bool) {
 		}
 		cmd := trimmed[i:]
 		if strings.HasPrefix(trimmed[:i], "echo ") {
+			continue
+		}
+		// A version probe invokes the tool only to compare or record its
+		// version (`nodever=$(node --version)`, `if [ "$(node --version)" != ... ]`):
+		// the tool sits inside a command substitution and the line carries
+		// `--version`, but no check runs. It is not an analysis command:
+		// locally the same drift is a note in check-scripts (the
+		// developer's node is their choice), while in CI it fails the job
+		// (the runner image is a fixed input), so the two spellings differ
+		// on purpose and neither reproduces the other.
+		if strings.Contains(trimmed[:i], "$(") && strings.Contains(cmd, "--version") {
 			continue
 		}
 		return cmd, true
@@ -972,7 +1054,7 @@ func readLicense(t *testing.T, dir, module string) string {
 func licenseKind(body string) string {
 	switch {
 	case strings.Contains(body, "Redistribution and use in source and binary forms") &&
-		nonEndorsement.MatchString(body):
+		nonEndorsement(body):
 		return "BSD-3-Clause"
 	case strings.Contains(body, "Redistribution and use in source and binary forms"):
 		return "BSD-2-Clause"
@@ -983,7 +1065,7 @@ func licenseKind(body string) string {
 	case strings.Contains(body, "MIT License"):
 		return "MIT"
 	case strings.Contains(body, "Permission is hereby granted") &&
-		!nonEndorsement.MatchString(body):
+		!nonEndorsement(body):
 		return "MIT"
 	default:
 		return "unknown"
@@ -995,8 +1077,36 @@ var pseudoVersion = regexp.MustCompile(`\d{14}-[0-9a-f]{12}$`)
 // nonEndorsement is the third BSD condition, the one that separates
 // BSD-3-Clause from BSD-2-Clause. Projects word it with a singular or a
 // plural name ("Neither the name of ...", "Neither the names of ..."), so
-// the marker is the endorsement clause, not the count of bullets.
-var nonEndorsement = regexp.MustCompile(`(?i)neither the names? of`)
+// the marker is the endorsement clause, not the count of bullets. The
+// release binary's scanner (internal/sbom) carries the same scan; it is
+// duplicated here because this test package may not import that helper's
+// logic ahead of licenseKind's own verdict.
+func nonEndorsement(body string) bool {
+	const stem = "neither the name"
+	for i := 0; i+len(stem) <= len(body); i++ {
+		if foldByte(body[i]) != 'n' {
+			continue
+		}
+		if !strings.EqualFold(body[i:i+len(stem)], stem) {
+			continue
+		}
+		rest := body[i+len(stem):]
+		if len(rest) > 0 && (rest[0] == 's' || rest[0] == 'S') {
+			rest = rest[1:]
+		}
+		if len(rest) >= 3 && strings.EqualFold(rest[:3], " of") {
+			return true
+		}
+	}
+	return false
+}
+
+func foldByte(b byte) byte {
+	if 'A' <= b && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
 
 var richPinned = regexp.MustCompile(`rich==([0-9][0-9A-Za-z._-]*)`)
 
@@ -1008,12 +1118,39 @@ func richPin(text string) string {
 	return m[1]
 }
 
+// The pin helpers compile their per-name pattern once per distinct name:
+// makefilePin alone is called for every version variable on every
+// resolveMakeVars/unresolveMakeVars pass over the Makefile, and the pattern
+// depends only on the name, never on the text. Tests in this package run
+// sequentially (no t.Parallel), so the maps need no lock.
+var (
+	makefilePinRes = map[string]*regexp.Regexp{}
+	toolAtPinRes   = map[string]*regexp.Regexp{}
+)
+
+func makefilePinRe(name string) *regexp.Regexp {
+	if re, ok := makefilePinRes[name]; ok {
+		return re
+	}
+	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + ` \?= (v?[0-9][0-9A-Za-z._-]*)$`)
+	makefilePinRes[name] = re
+	return re
+}
+
+func toolAtPinRe(tool string) *regexp.Regexp {
+	if re, ok := toolAtPinRes[tool]; ok {
+		return re
+	}
+	re := regexp.MustCompile(regexp.QuoteMeta(tool) + `@([0-9][0-9A-Za-z._-]*)`)
+	toolAtPinRes[tool] = re
+	return re
+}
+
 // makefilePin reads a `NAME ?= VERSION` line. The leading v is optional: a
 // Go module version carries one and a Python or shell tool version does not,
 // and both spellings are a version the recipe pastes into a command.
 func makefilePin(text, name string) string {
-	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + ` \?= (v?[0-9][0-9A-Za-z._-]*)$`)
-	m := re.FindStringSubmatch(text)
+	m := makefilePinRe(name).FindStringSubmatch(text)
 	if m == nil {
 		return ""
 	}
@@ -1021,8 +1158,7 @@ func makefilePin(text, name string) string {
 }
 
 func toolAtPin(text, tool string) string {
-	re := regexp.MustCompile(regexp.QuoteMeta(tool) + `@([0-9][0-9A-Za-z._-]*)`)
-	m := re.FindStringSubmatch(text)
+	m := toolAtPinRe(tool).FindStringSubmatch(text)
 	if m == nil {
 		return ""
 	}

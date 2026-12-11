@@ -168,7 +168,12 @@ func AllNames() []string {
 
 // takesModel reports whether the agent accepts a model on the command line.
 func takesModel(tool string) bool {
-	if d, ok := CustomDef(tool); ok {
+	d, custom := CustomDef(tool)
+	return takesModelDef(tool, d, custom)
+}
+
+func takesModelDef(tool string, d Custom, custom bool) bool {
+	if custom {
 		return len(d.Model) > 0 || containsPlaceholder(d.Argv, modelPlaceholder)
 	}
 	return !noModel[tool]
@@ -188,7 +193,12 @@ var effortFlags = map[string]string{
 // takesEffort reports whether the agent accepts a reasoning effort on the
 // command line.
 func takesEffort(tool string) bool {
-	if d, ok := CustomDef(tool); ok {
+	d, custom := CustomDef(tool)
+	return takesEffortDef(tool, d, custom)
+}
+
+func takesEffortDef(tool string, d Custom, custom bool) bool {
+	if custom {
 		return len(d.Effort) > 0 || containsPlaceholder(d.Argv, effortPlaceholder)
 	}
 	return effortFlags[tool] != ""
@@ -209,17 +219,38 @@ func IsOptIn(tool string) bool {
 	return false
 }
 
-// pathNoCWD returns PATH entries that cannot change meaning after a chdir.
-// Empty slots and "." mean cwd, and relative slots mean $CWD/<slot>: after a
-// cd into the review target, either one would pick up a planted executable
-// with the same name as an agent.
-//
-// runx.AbsPATH is the one implementation of that rule, including what an empty
-// PATH falls back to, so an agent and the git it drives are resolved the same
-// way. It is also what keys the memo below, so a PATH change is seen by both.
-func pathNoCWD() string {
-	return runx.AbsPATH()
+// isOptInDef is IsOptIn over a definition already fetched, so a caller
+// walking every name fetches each definition once (see Installed). The
+// builtin optIn table still wins for a tool with no definition, exactly as
+// IsOptIn's does.
+func isOptInDef(tool string, d Custom, custom bool) bool {
+	if optIn[tool] {
+		return true
+	}
+	return custom && d.OptIn
 }
+
+// binaryOfDef is Binary over a definition already fetched. ok reports a
+// custom definition with a non-empty Argv, the only case Binary reads the
+// definition for.
+func binaryOfDef(tool string, d Custom, custom bool) (bin string, ok bool) {
+	if custom && len(d.Argv) > 0 {
+		bin = d.Argv[0]
+		if needsExpand(bin) {
+			if expanded, err := gauntlethome.ExpandPath(bin); err == nil && expanded != "" {
+				return expanded, true
+			}
+		}
+		return bin, true
+	}
+	return tool, false
+}
+
+// Empty PATH slots and "." mean cwd, and relative slots mean $CWD/<slot>:
+// after a cd into the review target, either one would pick up a planted
+// executable with the same name as an agent. runx.AbsPATH drops them (and
+// supplies the empty-PATH fallback), so an agent and the git it drives are
+// resolved the same way; it also keys the memo below.
 
 // The cache is keyed by the PATH it was filled from, and every entry is looked
 // up on that same PATH: a memo that outlives its input answers for a machine
@@ -261,7 +292,7 @@ func resolveStore(name, path, found string) {
 // what runs on it, is runx's, so an agent and the git it drives cannot be
 // resolved by two walkers that answer differently.
 func Resolve(name string) string {
-	path := pathNoCWD()
+	path := runx.AbsPATH()
 	if got, ok := resolveLookup(name, path); ok {
 		return got
 	}
@@ -279,11 +310,22 @@ const resolveProbeLimit = 32
 // which is well over a hundred names, and one pool of goroutines beats a
 // serial stat walk over all of them.
 func ResolveMany(names []string) map[string]string {
-	out := make(map[string]string, len(names))
+	// One probe per distinct name: a duplicate pays no second goroutine,
+	// semaphore slot, or Resolve lookup for an answer already in flight.
+	// First-seen order is kept so the fan-out names are the caller's names.
+	seen := make(map[string]bool, len(names))
+	uniq := make([]string, 0, len(names))
+	for _, n := range names {
+		if !seen[n] {
+			seen[n] = true
+			uniq = append(uniq, n)
+		}
+	}
+	out := make(map[string]string, len(uniq))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, resolveProbeLimit)
-	for _, n := range names {
+	for _, n := range uniq {
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
@@ -308,16 +350,9 @@ func needsExpand(p string) bool {
 // For built-in agents, this is the tool name itself.
 // For custom agents, it is the first argument of the agent's Argv definition.
 func Binary(tool string) string {
-	if def, ok := CustomDef(tool); ok && len(def.Argv) > 0 {
-		bin := def.Argv[0]
-		if needsExpand(bin) {
-			if expanded, err := gauntlethome.ExpandPath(bin); err == nil && expanded != "" {
-				return expanded
-			}
-		}
-		return bin
-	}
-	return tool
+	def, custom := CustomDef(tool)
+	bin, _ := binaryOfDef(tool, def, custom)
+	return bin
 }
 
 // BinaryError reports why Binary's answer for a custom agent is not usable:
@@ -349,20 +384,27 @@ func BinaryError(tool string) error {
 // its own name must be named explicitly (see --bin).
 func Installed() []Spec {
 	all := AllNames()
+	// One definition fetch per name serves both questions (opt-in and
+	// executable): CustomDef clones a custom definition's slices, so
+	// IsOptIn+Binary per name paid that clone plus a locked registry scan
+	// and three foldName normalizations twice.
 	names := make([]string, 0, len(all))
+	bins := make([]string, 0, len(all))
 	for _, t := range all {
-		if !IsOptIn(t) {
-			names = append(names, t)
+		def, custom := CustomDef(t)
+		if isOptInDef(t, def, custom) {
+			continue
 		}
-	}
-	bins := make([]string, 0, len(names))
-	for _, t := range names {
-		bins = append(bins, Binary(t))
+		names = append(names, t)
+		bin, _ := binaryOfDef(t, def, custom)
+		bins = append(bins, bin)
 	}
 	found := ResolveMany(bins)
 	specs := make([]Spec, 0, len(names))
-	for _, t := range names {
-		if found[Binary(t)] != "" {
+	for i, t := range names {
+		// bins[i] already holds Binary(t) from the pass above, so the
+		// lookup does not expand a custom agent's executable a second time.
+		if found[bins[i]] != "" {
 			specs = append(specs, Spec{Tool: t})
 		}
 	}
@@ -536,11 +578,15 @@ const maxPromptArg = 120 << 10
 // is one), and a builder that silently dropped an unsupported pin or spliced
 // a leading-dash model in as the next flag would run a different agent than
 // the label every log line names.
-func validateSpec(spec Spec) error {
-	if !isValid(spec.Tool) {
+//
+// validateSpecDef is validateSpec over a definition already fetched, so
+// BuildCmd's one fetch serves validation and the argv build instead of
+// re-fetching (and re-cloning) per check.
+func validateSpecDef(spec Spec, def Custom, custom bool) error {
+	if !isBuiltinTool(spec.Tool) && !custom {
 		return fmt.Errorf("unknown tool: %s", spec.Tool)
 	}
-	if spec.Model != "" && !takesModel(spec.Tool) {
+	if spec.Model != "" && !takesModelDef(spec.Tool, def, custom) {
 		return fmt.Errorf("%s does not support specifying a model: %q", spec.Tool, spec.Label())
 	}
 	if spec.Model != "" {
@@ -552,7 +598,7 @@ func validateSpec(spec Spec) error {
 		}
 	}
 	if spec.Effort != "" {
-		if !takesEffort(spec.Tool) {
+		if !takesEffortDef(spec.Tool, def, custom) {
 			return fmt.Errorf("%s does not support specifying a reasoning effort: %q", spec.Tool, spec.Label())
 		}
 		if !effortRe.MatchString(spec.Effort) {
@@ -564,14 +610,15 @@ func validateSpec(spec Spec) error {
 
 // BuildCmd returns the argv that runs one prompt headlessly through spec.
 func BuildCmd(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
-	if err := validateSpec(spec); err != nil {
+	def, custom := CustomDef(spec.Tool)
+	if err := validateSpecDef(spec, def, custom); err != nil {
 		return nil, err
 	}
 	var (
 		cmd []string
 		err error
 	)
-	if def, ok := CustomDef(spec.Tool); ok {
+	if custom {
 		cmd = buildCustom(def, spec, prompt, opts)
 	} else if cmd, err = buildBuiltin(spec, prompt, opts); err != nil {
 		return nil, err
@@ -796,11 +843,63 @@ func buildBuiltin(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
 	return cmd, nil
 }
 
+// opencodeV2Memo caches one successful help probe per executable. The probe
+// is a subprocess per BuildCmd otherwise — once per review attempt, and again
+// for a commit or suggest launch — while its answer is a property of the
+// binary, like the dsh provider probe's. The key is the resolved path with
+// the file's size and mtime beside it: a binary replaced mid-run (the tests
+// rewrite one in place) must not keep being answered for from before the
+// swap, and a bare name has more than one file it could resolve to, so the
+// probe resolves it through Resolve first. A failed probe is never cached:
+// a missing or hung binary is evidence about a moment, not about the install,
+// and the next launch must get its own chance to say so.
+var opencodeV2Memo = struct {
+	sync.Mutex
+	vals map[opencodeV2Key]bool
+}{vals: map[opencodeV2Key]bool{}}
+
+type opencodeV2Key struct {
+	path  string
+	size  int64
+	mtime time.Time // the executable's ModTime, compared as a time
+}
+
+// openCodeV2Key names the executable binary as it stands now, resolved the
+// way a launch resolves it. ok=false leaves the probe uncached and keyless:
+// an unresolvable name still runs (and fails) on its own, and a stat failure
+// must not turn a would-be answer into a different error.
+func openCodeV2Key(binary string) (opencodeV2Key, bool) {
+	path := binary
+	if !filepath.IsAbs(path) && !strings.ContainsRune(path, filepath.Separator) {
+		if resolved := Resolve(path); resolved != "" {
+			path = resolved
+		}
+	}
+	fi, err := os.Stat(path)
+	if err != nil || fi.IsDir() {
+		return opencodeV2Key{}, false
+	}
+	// ModTime as a time, not UnixNano: UnixNano overflows outside
+	// 1678-2262, so a binary stamped before 1678 (or past 2262, where the
+	// filesystem may hand back a clamped pre-epoch time) keyed on a
+	// wrapped value another file's stamp can share.
+	return opencodeV2Key{path: path, size: fi.Size(), mtime: fi.ModTime()}, true
+}
+
 // openCodeV2 detects the run command's model selector without assuming a
 // version string, which may identify a development or custom build.
 func openCodeV2(parent context.Context, binary, dir string) (bool, error) {
 	if binary == "" {
 		binary = "opencode"
+	}
+	key, keyed := openCodeV2Key(binary)
+	if keyed {
+		opencodeV2Memo.Lock()
+		v2, cached := opencodeV2Memo.vals[key]
+		opencodeV2Memo.Unlock()
+		if cached {
+			return v2, nil
+		}
 	}
 	if parent == nil {
 		parent = context.Background()
@@ -816,13 +915,31 @@ func openCodeV2(parent context.Context, binary, dir string) (bool, error) {
 		return false, fmt.Errorf("cannot determine opencode variant syntax: %w: %s", err, runx.FirstLine(errOut.String()))
 	}
 	help := out.String() + "\n" + errOut.String()
-	if strings.Contains(help, "provider/model#variant") {
-		return true, nil
+	v2, recognised := false, true
+	switch {
+	case strings.Contains(help, "provider/model#variant"):
+		v2 = true
+	case strings.Contains(help, "--variant"):
+	default:
+		recognised = false
 	}
-	if strings.Contains(help, "--variant") {
-		return false, nil
+	if !recognised {
+		return false, errors.New("cannot determine opencode variant syntax from run --help")
 	}
-	return false, errors.New("cannot determine opencode variant syntax from run --help")
+	if keyed {
+		// Re-stat under the lock: the binary may have been replaced while
+		// the probe ran, and caching its old answer under the new file's
+		// key would pin the wrong syntax to it for the rest of the run.
+		if now, ok := openCodeV2Key(binary); ok && now == key {
+			opencodeV2Memo.Lock()
+			if len(opencodeV2Memo.vals) >= 64 {
+				clear(opencodeV2Memo.vals)
+			}
+			opencodeV2Memo.vals[key] = v2
+			opencodeV2Memo.Unlock()
+		}
+	}
+	return v2, nil
 }
 
 // flagInsertAt is where output and session flags go: directly after the
@@ -835,8 +952,12 @@ func flagInsertAt(tool string) int {
 }
 
 // splice inserts flags after the first at elements of cmd, returning a fresh
-// slice so the caller's argv is never aliased or overwritten in place.
+// slice so the caller's argv is never aliased or overwritten in place. An at
+// past the end (a subcommand tool whose argv somehow lacks the subcommand)
+// clamps to the end instead of panicking the launch: the flags still land,
+// after everything the builder produced.
 func splice(cmd []string, at int, flags []string) []string {
+	at = min(max(at, 0), len(cmd))
 	out := make([]string, 0, len(cmd)+len(flags))
 	out = append(out, cmd[:at]...)
 	out = append(out, flags...)

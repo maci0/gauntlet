@@ -23,6 +23,12 @@ import (
 //
 // It lives in its own file because it is about the release workflow's own
 // limits rather than about any one of its steps.
+var releaseLimitRe = regexp.MustCompile(`--limit[= ]+(\d+)`)
+
+// releaseVersionRe counts published versions in CHANGELOG.md. Compiled
+// once at package level: an in-body MustCompile recompiles per run.
+var releaseVersionRe = regexp.MustCompile(`(?m)^## \d`)
+
 func TestReleaseTagGuardReadsTheWholePublishedSet(t *testing.T) {
 	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
 	i := strings.Index(text, "gh release list")
@@ -33,16 +39,23 @@ func TestReleaseTagGuardReadsTheWholePublishedSet(t *testing.T) {
 	if end := strings.IndexByte(line, '\n'); end >= 0 {
 		line = line[:end]
 	}
-	limit := regexp.MustCompile(`--limit[= ]+(\d+)`).FindStringSubmatch(line)
+	limit := releaseLimitRe.FindStringSubmatch(line)
 	if limit == nil {
 		t.Fatalf("gh release list carries no --limit, so it reads gh's default of 30 releases:\n%s", line)
 	}
-	// Twice what this repository has published (111 tags, matching the
-	// `## <version>` headings in CHANGELOG.md), and far under the API's
-	// 1000-per-page ceiling, so the bound is headroom rather than a guess at
-	// today's count. Raise it as the count grows; never lower it to what the
-	// count happens to be now.
-	const published = 111
+	// Twice what this repository has published, counted from the
+	// `## <version>` headings in CHANGELOG.md rather than typed in, and far
+	// under the API's 1000-per-page ceiling, so the bound is headroom rather
+	// than a guess at today's count. A typed count goes stale on the next
+	// release and passes below the real ceiling while claiming to match;
+	// counting makes the guard fail the release that outgrows twice its own
+	// published set. The workflow limit itself must still be raised by hand
+	// before that point.
+	changelog := readRepoFile(t, filepath.Join(moduleRoot(t), "CHANGELOG.md"))
+	published := len(releaseVersionRe.FindAllString(changelog, -1))
+	if published == 0 {
+		t.Fatal("CHANGELOG.md names no released version, so the --limit comparison below is over nothing and passes for any limit")
+	}
 	n, err := strconv.Atoi(limit[1])
 	if err != nil {
 		t.Fatalf("--limit %q is not a number: %v", limit[1], err)

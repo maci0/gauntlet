@@ -94,11 +94,20 @@ func FuzzACPSession(f *testing.F) {
 		}
 		// Every emitted text segment is a substring the input carried:
 		// acpSession concatenates and forwards, it never authors.
+		// The decoded form is built once, lazily: decoding the whole
+		// input again per unmatched segment made the check itself
+		// O(segments x input) and charged that to every fuzz input,
+		// so a long session was explored at a fraction of the rate a
+		// short one is -- and the slower the harness, the shallower
+		// the verdict on exactly the inputs with the most to check.
+		dec := ""
+		decBuilt := false
 		for _, s := range texts1 {
 			if s != "" && !strings.Contains(input, s) {
-				// JSON-escaped text decodes to characters not literally
-				// present; compare against the decoded form.
-				dec := decodeJSONString(input)
+				if !decBuilt {
+					dec = decodeJSONString(input)
+					decBuilt = true
+				}
 				if !strings.Contains(dec, s) {
 					t.Fatalf("acpSession emitted %q not carried by %q", s, input)
 				}

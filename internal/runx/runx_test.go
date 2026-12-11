@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -22,12 +23,38 @@ func TestWriterKeepsThenDiscards(t *testing.T) {
 	if err != nil || n != 11 {
 		t.Fatalf("Write = %d, %v", n, err)
 	}
-	if !w.Hit || w.String() != "hello wo" {
-		t.Fatalf("got %q hit=%v", w.String(), w.Hit)
+	if !w.Capped() || w.String() != "hello wo" {
+		t.Fatalf("got %q hit=%v", w.String(), w.Capped())
 	}
 	n, err = w.Write([]byte("more"))
 	if err != nil || n != 4 || w.String() != "hello wo" {
 		t.Fatalf("discarded write: %d %v %q", n, err, w.String())
+	}
+}
+
+// Concurrent Write with Bytes/String reads is the interleaving exec's
+// copying goroutine allows; before the mutex this raced on the buffer.
+func TestWriterConcurrentWriteAndRead(t *testing.T) {
+	w := &Writer{Limit: 1 << 20}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 500 {
+				if _, err := w.Write([]byte("hello\n")); err != nil {
+					t.Error(err)
+					return
+				}
+				_ = w.String()
+				_ = w.Bytes()
+			}
+		})
+	}
+	wg.Wait()
+	if w.Hit {
+		t.Fatal("Hit set under the limit")
+	}
+	if got := len(w.Bytes()); got != 4*500*len("hello\n") {
+		t.Fatalf("len = %d, want %d", got, 4*500*len("hello\n"))
 	}
 }
 
@@ -174,6 +201,11 @@ func TestRedactSecrets(t *testing.T) {
 		// FirstLine has already cleaned.
 		{"https://alice:hunter2secret@example.com/repo.git", "https://example.com/repo.git"},
 		{"https://example.com/repo.git", "https://example.com/repo.git"},
+		// Go's (?i) folds K (U+212A) to k and ſ (U+017F) to s, so these match
+		// the ASCII patterns above. The prefilter must trip on them, or the
+		// line is returned with its credential standing.
+		{"TO\u212aEN=abcdefgh12345678", "TO\u212aEN=" + Redacted},
+		{"PA\u017fSWORD=abcdefgh12345678", "PA\u017fSWORD=" + Redacted},
 	}
 	for _, c := range cases {
 		if got := RedactSecrets(c.in); got != c.want {
@@ -181,6 +213,49 @@ func TestRedactSecrets(t *testing.T) {
 		}
 		if got := RedactSecrets(c.want); got != c.want {
 			t.Errorf("RedactSecrets is not idempotent on %q: got %q", c.want, got)
+		}
+	}
+}
+
+// TestRedactSecretsFastPathMatchesScalarReference pins the hints-gated
+// dispatch to running every pass unconditionally: a prefilter miss that
+// skips a pass the regexes would match leaks the credential, so both
+// forms must agree byte-for-byte, including near-boundary and joined
+// cases an earlier pass rewrite can create for a later pass.
+func TestRedactSecretsFastPathMatchesScalarReference(t *testing.T) {
+	refRedact := func(s string) string {
+		s = userinfoRe.ReplaceAllString(s, "$1")
+		s = replaceSubmatch(s, secretFlagRe)
+		s = replaceAssign(s)
+		s = replaceSubmatch(s, secretAuthRe)
+		return secretPrefixRe.ReplaceAllString(s, Redacted)
+	}
+	for _, in := range []string{
+		"toke=12345678",
+		"token=x password=y",
+		"see docs/AUTHORIZATION.md",
+		"Authorization: Bearer",
+		"Authorization: Bearer short",
+		"https://u:p@h/x",
+		"https://example.com/repo.git",
+		"hunter2secret@example.com",
+		"API_KEY=1234567",
+		"API_KEY=12345678",
+		"--token 1234567",
+		"--token 12345678",
+		"git@github.com:owner/repo.git",
+		"xoxb-1234567890abcdef",
+		"glpat-1234567890abcdef",
+		"AKIAIOSFODNN7EXAMPLE",
+		"ghp_0123456789abcdef",
+		"sk-1234567890abcdef",
+		"toke=12345678 password=abcdefghij",
+		"--password hunter2secret",
+		"proxy-authorization: Bearer tok_0123456789abcdef",
+		"Authorization: Basic YWxhZGRpbjpvcGVuc2VzYW1l",
+	} {
+		if got, want := RedactSecrets(in), refRedact(in); got != want {
+			t.Errorf("RedactSecrets(%q)=%q, scalar reference %q", in, got, want)
 		}
 	}
 }
@@ -213,8 +288,8 @@ func TestWriterUnlimited(t *testing.T) {
 	if err != nil || n != 11 {
 		t.Fatalf("Write = %d, %v", n, err)
 	}
-	if w.Hit || w.String() != "hello world" {
-		t.Fatalf("unlimited write: hit=%v, got=%q", w.Hit, w.String())
+	if w.Capped() || w.String() != "hello world" {
+		t.Fatalf("unlimited write: hit=%v, got=%q", w.Capped(), w.String())
 	}
 	n, err = w.Write([]byte(" more"))
 	if err != nil || n != 5 || w.String() != "hello world more" {
@@ -282,11 +357,11 @@ func TestBound(t *testing.T) {
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
-	if !out.Hit || out.String() != "1234567890" {
-		t.Fatalf("out: hit=%v got=%q", out.Hit, out.String())
+	if !out.Capped() || out.String() != "1234567890" {
+		t.Fatalf("out: hit=%v got=%q", out.Capped(), out.String())
 	}
-	if !errOut.Hit || errOut.String() != "abcdefghij" {
-		t.Fatalf("errOut: hit=%v got=%q", errOut.Hit, errOut.String())
+	if !errOut.Capped() || errOut.String() != "abcdefghij" {
+		t.Fatalf("errOut: hit=%v got=%q", errOut.Capped(), errOut.String())
 	}
 }
 
@@ -409,23 +484,20 @@ func TestAbsPATHEnv(t *testing.T) {
 func TestOverlayEnvReplacesAmbientEntries(t *testing.T) {
 	t.Setenv("GAUNTLET_OVERLAY_PROBE", "ambient")
 	env := OverlayEnv([]string{"GAUNTLET_OVERLAY_PROBE=pinned", "GAUNTLET_OVERLAY_NEW=only"})
-	var got []string
-	for _, kv := range env {
-		if after, ok := strings.CutPrefix(kv, "GAUNTLET_OVERLAY_PROBE="); ok {
-			got = append(got, after)
+	values := func(key string) []string {
+		var out []string
+		for _, kv := range env {
+			if after, ok := strings.CutPrefix(kv, key+"="); ok {
+				out = append(out, after)
+			}
 		}
+		return out
 	}
-	if !slices.Equal(got, []string{"pinned"}) {
+	if got := values("GAUNTLET_OVERLAY_PROBE"); !slices.Equal(got, []string{"pinned"}) {
 		t.Fatalf("GAUNTLET_OVERLAY_PROBE entries = %q, want exactly [%s]", got, "pinned")
 	}
-	var added []string
-	for _, kv := range env {
-		if after, ok := strings.CutPrefix(kv, "GAUNTLET_OVERLAY_NEW="); ok {
-			added = append(added, after)
-		}
-	}
-	if !slices.Equal(added, []string{"only"}) {
-		t.Fatalf("GAUNTLET_OVERLAY_NEW entries = %q, want exactly [%s]", added, "only")
+	if got := values("GAUNTLET_OVERLAY_NEW"); !slices.Equal(got, []string{"only"}) {
+		t.Fatalf("GAUNTLET_OVERLAY_NEW entries = %q, want exactly [%s]", got, "only")
 	}
 	if env := OverlayEnv(nil); len(env) == 0 {
 		t.Fatal("OverlayEnv(nil) returned an empty environment")

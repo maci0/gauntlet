@@ -59,7 +59,6 @@ func stat(path string) (fingerprint, error) {
 type Watcher struct {
 	path   string
 	every  time.Duration
-	base   fingerprint
 	Change <-chan string // receives the executable path once it changes
 }
 
@@ -80,12 +79,12 @@ func Watch(ctx context.Context, every time.Duration) (*Watcher, error) {
 		every = 5 * time.Second
 	}
 	ch := make(chan string, 1)
-	w := &Watcher{path: self, every: every, base: base, Change: ch}
-	go w.run(ctx, ch)
+	w := &Watcher{path: self, every: every, Change: ch}
+	go w.run(ctx, ch, base)
 	return w, nil
 }
 
-func (w *Watcher) run(ctx context.Context, ch chan<- string) {
+func (w *Watcher) run(ctx context.Context, ch chan<- string, base fingerprint) {
 	defer close(ch)
 	t := time.NewTicker(w.every)
 	defer t.Stop()
@@ -98,7 +97,7 @@ func (w *Watcher) run(ctx context.Context, ch chan<- string) {
 			if err != nil || !cur.valid() {
 				continue // mid-rename: the next tick sees the new file
 			}
-			if cur.same(w.base) {
+			if cur.same(base) {
 				continue
 			}
 			// Re-stat at once and require the same reading: a file caught
@@ -110,7 +109,6 @@ func (w *Watcher) run(ctx context.Context, ch chan<- string) {
 			if err != nil || !settled.same(cur) {
 				continue
 			}
-			w.base = cur
 			select {
 			case ch <- w.path:
 			default:

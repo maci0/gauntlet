@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,15 +24,10 @@ import (
 	"github.com/maci0/gauntlet/internal/runx"
 )
 
-// cmdRuns lists recent runs from the state root's index.jsonl. A run id restores a
-// pruned run, which is a different job from listing and happens instead of it.
-func cmdRuns(out io.Writer, pal report.Palette, limit int, restore string, asJSON bool) (code int) {
-	return cmdRunsAt(out, pal, limit, 0, nil, restore, asJSON)
-}
-
-// cmdRunsAt is cmdRuns with a page offset and a field projection. Offset 0
-// and no fields is the listing cmdRuns has always printed.
-func cmdRunsAt(out io.Writer, pal report.Palette, limit, offset int, fields []string, restore string, asJSON bool) (code int) {
+// cmdRuns lists recent runs from the state root's index.jsonl, with a page
+// offset and a field projection. A run id restores a pruned run instead of
+// listing.
+func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []string, restore string, asJSON bool) (code int) {
 	if restore != "" {
 		return restoreRun(out, pal, restore, asJSON)
 	}
@@ -188,17 +184,36 @@ const listedQuarantined = 5
 // read the same way a page that returns rows rebuilds it. total stays the
 // count from before that rebuild.
 func pageRuns(limit, offset int, st journal.Status) (entries []journal.Summary, total int, err error) {
+	// The flag contract (limit >= 1, offset >= 0, offset+limit fits) is
+	// enforced upstream, but this arithmetic does not trust it: a negative
+	// offset sends Recent(limit) and then reports len < total-offset with
+	// the inflated remainder, so a complete first page reads truncated; a
+	// negative limit panics on entries[:limit]; a negative total takes the
+	// past-the-end branch for every page. Clamp to the valid domain here so
+	// total-offset stays a real remainder in [0, total].
 	total = st.Journals
 	if total == 0 {
 		total = st.Rows
 	}
+	total = max(total, 0)
+	limit = max(limit, 0)
+	offset = max(offset, 0)
 	if offset > 0 && offset >= total {
 		_, err = journal.Recent(1)
 		return []journal.Summary{}, total, err
 	}
 	n := limit
 	if offset > 0 {
-		n = min(offset+limit, total)
+		// Saturate instead of offset+limit: a caller bypassing flag
+		// validation (the offset guard lives in flags.go, out of scope
+		// here) with offset near MaxInt wraps the sum negative, and
+		// min(wrapped, total) then asks Recent for a negative count.
+		// total-offset cannot overflow: offset < total just held, so the
+		// difference is in (0, total].
+		n = total
+		if limit < total-offset {
+			n = offset + limit
+		}
 	}
 	entries, err = journal.Recent(n)
 	if offset > 0 {
@@ -207,9 +222,12 @@ func pageRuns(limit, offset int, st journal.Status) (entries []journal.Summary, 
 		} else {
 			entries = nil
 		}
-		if len(entries) > limit {
-			entries = entries[:limit]
-		}
+	}
+	// The limit trims at offset 0 too: Recent is asked for n, and a journal
+	// count read before an index rebuild can leave Recent returning more
+	// rows than the page holds.
+	if len(entries) > limit {
+		entries = entries[:limit]
 	}
 	return entries, total, err
 }
@@ -311,7 +329,7 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 		return failExit("failed", fmt.Sprintf("cannot write the run listing: %v", rerr))
 	}
 	if len(fields) > 0 {
-		projected, perr := projectSummaries(rows, fields)
+		projected, perr := projectSummaries(records, fields)
 		if perr != nil {
 			return failExit("failed", fmt.Sprintf("cannot write the run listing: %v", perr))
 		}
@@ -330,11 +348,15 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 			Truncated: st.Truncated,
 			Agents:    definitions,
 		},
-		Items:     records,
-		Total:     total,
-		Offset:    offset,
-		Limit:     limit,
-		Truncated: offset+len(entries) < total,
+		Items:  records,
+		Total:  total,
+		Offset: offset,
+		Limit:  limit,
+		// offset+len(entries) can wrap when offset is near MaxInt (see
+		// pageRuns), reading as a fresh page that is not truncated. The
+		// remainder is clamped the same way pageRuns clamps its inputs, so
+		// a negative offset cannot inflate it past the rows that exist.
+		Truncated: len(entries) < max(total-max(offset, 0), 0),
 	}
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
@@ -384,17 +406,16 @@ func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
 	return out
 }
 
-// projectSummaries keeps the named keys of each row. Marshaling first is what
-// preserves omitempty: a requested field the row left out stays absent, and
-// the keys are the ones a consumer of the unprojected document already reads.
-func projectSummaries(entries []journal.Summary, fields []string) ([]any, error) {
+// projectSummaries keeps the named keys of each rendered row. presentSummaries
+// has already marshaled, which is what preserves omitempty: a requested field
+// the row left out stays absent, and the keys are the ones a consumer of the
+// unprojected document already reads. Re-marshaling the rows here would run the
+// marshal/unmarshal round trip a second time for a projection of a slice the
+// caller has already rendered.
+func projectSummaries(rendered []any, fields []string) ([]any, error) {
 	want := map[string]bool{}
 	for _, f := range fields {
 		want[f] = true
-	}
-	rendered, err := presentSummaries(entries)
-	if err != nil {
-		return nil, err
 	}
 	out := make([]any, 0, len(rendered))
 	for _, row := range rendered {
@@ -562,7 +583,19 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 		for _, d := range e.Dirs {
 			dirs = append(dirs, normalize.Sanitize(filepath.Base(d)))
 		}
-		bad := e.Failed + e.Timeouts + e.Conflicts + e.Other
+		// TimeoutsCounted, not e.Timeouts: a folded (pre-field) row
+		// already counted its deadlines inside Failed and its
+		// Timeouts number is unrecoverable, so adding it would
+		// count those reviews twice in FAILED.
+		timeouts, _ := e.TimeoutsCounted()
+		// Saturate like the stats folds that wrote these counts: a row
+		// read from a journal/index a hand-written or newer build left
+		// can carry near-MaxInt buckets, and a plain sum wraps negative,
+		// printing a failed run as a negative FAILED count beside its
+		// own OK column.
+		bad := saturatingAdd(e.Failed, timeouts)
+		bad = saturatingAdd(bad, e.Conflicts)
+		bad = saturatingAdd(bad, e.Other)
 		// A run that reported no tokens says so, rather than showing zero.
 		tokens := "n/a"
 		if e.Tokens > 0 {
@@ -644,16 +677,12 @@ func showTime(s string) string {
 	return humanize.Clock(t)
 }
 
-// cmdShow replays one run's journal as readable lines.
-func cmdShow(out io.Writer, runID string) int {
-	return cmdShowAt(out, runID, false)
-}
-
-// cmdShowAt replays one run. Text mode is a timestamp, the event kind, and
-// the remaining fields. JSON mode is one object per event, including ts and
-// ev. The encoder keeps HTML escaping on: a journaled directory name reaches
-// a terminal through this line, and the encoder is what quotes it.
-func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
+// cmdShow replays one run's journal. Text mode is a timestamp, the event
+// kind, and the remaining fields. JSON mode is one object per event,
+// including ts and ev. The encoder keeps HTML escaping on: a journaled
+// directory name reaches a terminal through this line, and the encoder is
+// what quotes it.
+func cmdShow(out io.Writer, runID string, asJSON bool) int {
 	// One event in memory at a time: a long run's journal can be far larger
 	// than the screen it is being replayed onto.
 	bw := bufio.NewWriter(out)
@@ -755,4 +784,17 @@ func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
 		return failExit("failed", msg)
 	}
 	return exitOK
+}
+
+// saturatingAdd is a+b clamped to [MinInt, MaxInt]: a journal row's
+// buckets are counts, but nothing in the file guarantees they are small,
+// and a wrapped sum would print a negative FAILED beside a positive OK.
+func saturatingAdd(a, b int) int {
+	if b > 0 && a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	if b < 0 && a < math.MinInt-b {
+		return math.MinInt
+	}
+	return a + b
 }

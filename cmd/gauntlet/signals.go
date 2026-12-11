@@ -149,11 +149,14 @@ func (g *gracefulStop) asking() bool {
 	return g.asked
 }
 
-// stagesInterrupts reports whether command runs reviews, and so answers the
-// first Ctrl-C with a graceful finish rather than stopping.
+// stagesInterrupts reports whether command runs reviews in this process, and
+// so answers the first Ctrl-C with a graceful finish rather than stopping.
+// `pick` only composes a run and then calls run again, and `resume` only
+// re-execs into a review run, so neither stages its own interrupts: the
+// successor process installs the staged handler for the reviews it runs.
 func stagesInterrupts(command string) bool {
 	switch command {
-	case "", "review", "pick", "resume":
+	case "", "review":
 		return true
 	}
 	return false

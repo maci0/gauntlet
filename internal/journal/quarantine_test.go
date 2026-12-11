@@ -396,6 +396,15 @@ func TestQuarantineCountsARunIDOnce(t *testing.T) {
 	if _, err := os.Stat(quarantinePath("20260825T090000Z-0001")); err != nil {
 		t.Errorf("the older run was pushed out by its own duplicate: %v", err)
 	}
+	// Evicting that run outright counts the run once, however many copies
+	// the tree holds: Prune reports Evicted as runs permanently lost.
+	evicted, err := trimQuarantine(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evicted != 1 {
+		t.Errorf("trimQuarantine evicted %d, want the one older run", evicted)
+	}
 }
 
 // A restore is the other move that empties a directory, so the shard it took
@@ -517,6 +526,26 @@ func TestInspectCountsBothDisagreements(t *testing.T) {
 	}
 	if st.Journals != 1 || st.Rows != 2 || st.Disagreed != 1 {
 		t.Fatalf("after losing a journal, Inspect reports %+v, want one disagreement", st)
+	}
+
+	// A second row for the same missing run is still one disagreement: the
+	// run id is the key, so duplicates name one lost run, not two.
+	f, err := os.OpenFile(indexPath(), os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"run_id":"20260825T090000Z-0001","start":"2026-08-25T09:00:00Z","end":"2026-08-25T09:01:00Z","timeouts":0}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Inspect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Rows != 2 || st.Disagreed != 1 {
+		t.Fatalf("with a duplicate orphan row, Inspect reports %+v, want the run held once and one disagreement", st)
 	}
 }
 

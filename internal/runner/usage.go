@@ -29,7 +29,9 @@ type transcriptReader interface {
 }
 
 // nopReader is what a build without the tag uses, and what a supported build
-// uses for an agent that keeps no readable transcript.
+// uses for an agent that keeps no readable transcript. It reads nothing, so
+// every figure built on it is stdout's alone: a zero from it is "not read",
+// never "the agent spent nothing".
 type nopReader struct{}
 
 func (nopReader) Run(context.Context, func(int, int)) {}

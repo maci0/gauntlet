@@ -73,9 +73,9 @@ Without `--jobs`, reviews run one at a time and edit the tree in place, dirty
 tree and all.
 
 `--jobs` counts per directory, not per run: every directory in `--dirs` gets
-its own loop, its own lock, and its own pool of `N`. `--dirs a,b,c -j 4` is up
-to 12 agents at once, so size it against your CPU count and your API limits,
-not against the review list.
+its own loop, its own lock, and its own pool of `N`, capped at 64 per
+directory. `--dirs a,b,c -j 4` is up to 12 agents at once, so size it against
+your CPU count and your API limits, not against the review list.
 
 ## Stacked pull requests
 
@@ -111,7 +111,7 @@ original directory never moves and no stack branch is merged automatically.
 
 ### How a branch is named
 
-A published layer is named `review/<NN>-<review>-<topic>`, e.g.
+A published layer is named `review/<NN>-<review>-<topic>`, for example
 `review/03-sec-bolide-input-validation`: `NN` is the layer's 1-based schedule
 position, which keeps merge order visible and sortable, and the topic is a
 short slug cut from the commit subject. Later `--max-loops` passes insert the
@@ -328,7 +328,9 @@ already draining (`s`, `SIGQUIT`, a tripped usage limit), the next `Ctrl-C`
 skips straight to terminating: the "finishing" message has been seen, and
 pressing again means stop now. `SIGTERM` is never staged, because a
 supervisor's `SIGTERM` means stop now and is usually followed by a `SIGKILL`
-on a schedule gauntlet does not control.
+on a schedule gauntlet does not control. A command that runs no reviews in
+its own process (`pick` before it launches one, `resume` before it re-execs,
+`update`, `doctor`, `runs`, `show`) stops on the first `Ctrl-C` instead.
 
 ### Stopping on a provider usage limit
 
@@ -439,6 +441,7 @@ release is moved there by the first command that reads it; see
   index.jsonl                                    one summary line per run
   pruned/2026-08-25/                             journals the keep bound moved out
   .index.lock                                    serializes index rebuilds and Close
+  index.gen                                      index rewrite generation; rebuilt with the index
   state/                                         hot-reload handoff files
   state/checkpoints/                             crash checkpoints, one per run in progress
   agents.json                                    custom agent definitions, not written by the CLI
@@ -531,7 +534,7 @@ rewritten.
 `tokens` and `thinking` are sums over `review_end` events, `thinking` the
 reasoning share of `tokens` where an agent reported a split; a row rebuilt
 from its journal carries both, and a row written before `thinking` existed
-simply omits it. Run summaries and per-agent rows show the share the same
+omits it. Run summaries and per-agent rows show the share the same
 way.
 
 `ins` and `del` carry the same rule through `lines_measured`. Line counts are
@@ -586,6 +589,7 @@ What this tree holds, and what a lost `GAUNTLET_HOME` actually costs:
 | `index.jsonl` | listing cache carrying `args`, `exit_code`, and `elapsed_s` only Close records | rebuilt from `runs/`; those three fields are absent in the rebuild, so back the file up beside the journals |
 | `pruned/YYYY-MM-DD/<id>.jsonl` | runs the retention bound moved out of the listing | kept until `--keep-runs` newer runs replace them; `gauntlet runs --restore <id>` moves one back |
 | `.index.lock` | serializes index rebuilds and Close | ephemeral |
+| `index.gen` | index rewrite generation the in-process id cache checks | ephemeral; a missing counter reads as generation 0 |
 | `agents.json` | custom agent definitions | not written by gauntlet; copy it yourself if you need it after a disk loss |
 | `state/<id>.json` | hot-reload handoff | ephemeral, deleted and the deletion synced after pickup, so a power cut cannot bring a handoff back and resume a run that already finished; a lost one aborts the successor (see [Updating and hot reload](#updating-and-hot-reload)) |
 | `state/checkpoints/<id>.json` | crash checkpoint | rewritten after every recorded result and finished loop, deleted when the run ends on its own; one still on disk is a run `gauntlet resume` can continue |
@@ -883,7 +887,7 @@ Compare `history` with the source tree:
 | Field | Check |
 |---|---|
 | `journals` | same number of event streams |
-| `rows` | persisted summaries; matches journals after rebuilding the absent index in a fresh restore |
+| `rows` | distinct persisted summaries (a second row for one run counts once, as a listing shows it once); matches journals after rebuilding the absent index in a fresh restore |
 | `disagreed` | zero after that fresh rebuild; an index row cannot replace a lost journal |
 | `pruned` | same number of quarantined runs |
 | `truncated` | zero; a journal ending mid-line may list and replay while missing events |

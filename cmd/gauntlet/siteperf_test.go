@@ -1,0 +1,185 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// Compiled once at package level, not per run of the one test that uses
+// them: MustCompile in a test body re-parses the pattern on every run. The
+// shot pattern reuses siteShotImgRe from site_test.go, the same pattern
+// compiled once there.
+var (
+	siteLogoImgRe = regexp.MustCompile(`<img[^>]*src="logo-light\.svg"[^>]*>`)
+	sitePictureRe = regexp.MustCompile(`(?s)<picture>.*?</picture>`)
+)
+
+// The screenshot renders at most 928 CSS px wide (the 960px column less
+// 2x16px padding), so the 2574px original is 2.8x the pixels a visitor
+// displays and, at 83919 bytes against 32488 at 928px, most of what the
+// page costs to fetch. The page therefore serves resized variants through
+// srcset and keeps the original only as the largest candidate. A
+// lossless WebP twin of each candidate (a picture source ahead of the
+// PNG img) is pixel-identical (RGBA-equal) and smaller at every width,
+// so a browser that decodes WebP downloads the smaller file and one
+// that does not keeps the PNG. This holds the three together: each
+// variant exists in both formats and is a complete PNG, its IHDR is
+// the source scaled to its name, its bytes are smaller than the
+// source's (and the WebP's than the PNG's), and the img tag declares
+// the srcset, a sizes matching the column, and lazy loading, since the
+// screenshot sits below the tagline and the calls to action that are
+// the first paint. A variant regenerated at another size, a truncated
+// one, or a srcset that stops matching the files, fails here instead
+// of silently returning the original bytes to the column.
+func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
+	pngSize := func(name string) (uint32, uint32, int64) {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(siteRoot(t), name))
+		if err != nil {
+			t.Fatalf("reading site/public/%s: %v", name, err)
+		}
+		if len(b) < 24 || string(b[0:8]) != "\x89PNG\r\n\x1a\n" || string(b[12:16]) != "IHDR" {
+			t.Fatalf("site/public/%s is not a PNG with an IHDR chunk", name)
+		}
+		// IHDR alone passes a truncated file: a variant cut mid-stream
+		// keeps its header and dimensions and fails only when a browser
+		// decodes it. The terminating IEND chunk is the last twelve
+		// bytes (zero length, "IEND", its CRC), so requiring it makes a
+		// cut file fail here instead of shipping a broken screenshot
+		// that the byte-size checks below would still call smaller.
+		if len(b) < 12 || string(b[len(b)-8:len(b)-4]) != "IEND" {
+			t.Fatalf("site/public/%s has no terminating IEND chunk: the file is truncated", name)
+		}
+		return binary.BigEndian.Uint32(b[16:20]), binary.BigEndian.Uint32(b[20:24]), int64(len(b))
+	}
+	srcW, srcH, srcBytes := pngSize("dashboard.png")
+	if srcW == 0 || srcH == 0 {
+		t.Fatalf("dashboard.png is %dx%d, want positive source dimensions to scale variants from", srcW, srcH)
+	}
+	prevBytes := int64(0)
+	for _, name := range []string{"dashboard-928.png", "dashboard-1856.png"} {
+		w, h, size := pngSize(name)
+		wantW, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimSuffix(name, ".png"), "dashboard-"), 10, 32)
+		if err != nil {
+			t.Fatalf("variant name %s does not carry its width: %v", name, err)
+		}
+		if uint64(w) != wantW {
+			t.Errorf("%s is %dpx wide, want %d from its name", name, w, wantW)
+		}
+		wantH := uint64(srcH) * uint64(w) / uint64(srcW)
+		if d := uint64(h); d+1 < wantH || d > wantH+1 {
+			t.Errorf("%s is %dx%d, want height %d scaled from the %dx%d source", name, w, h, wantH, srcW, srcH)
+		}
+		if size >= srcBytes {
+			t.Errorf("%s is %d bytes, no smaller than the %d-byte source it exists to replace", name, size, srcBytes)
+		}
+		if prevBytes > 0 && size <= prevBytes {
+			t.Errorf("%s is %d bytes, no larger than the smaller variant's %d; candidates must grow with their width", name, size, prevBytes)
+		}
+		prevBytes = size
+	}
+	indexHTML := readSiteFile(t, "index.html")
+	shot := siteShotImgRe.FindString(indexHTML)
+	if shot == "" {
+		t.Fatal("the dashboard screenshot is gone from the page")
+	}
+	for _, want := range []string{
+		`fetchpriority="low"`,
+		`src="dashboard-928.png"`,
+		`srcset="dashboard-928.png 928w, dashboard-1856.png 1856w, dashboard.png 2574w"`,
+		`sizes="(max-width: 960px) calc(100vw - 32px), 928px"`,
+		`loading="lazy"`,
+		`decoding="async"`,
+	} {
+		if !strings.Contains(shot, want) {
+			t.Errorf("the screenshot img does not declare %s: %s", want, shot)
+		}
+	}
+	if strings.Contains(shot, `fetchpriority="high"`) {
+		t.Error("the below-the-fold screenshot claims high fetch priority, competing with the logo the first paint needs")
+	}
+	logo := siteLogoImgRe.FindString(indexHTML)
+	if logo == "" || !strings.Contains(logo, `fetchpriority="high"`) {
+		t.Errorf("the wordmark the first paint needs does not claim high fetch priority: %s", logo)
+	}
+	if strings.Contains(logo, `loading="lazy"`) {
+		t.Error("the wordmark above the fold is lazy-loaded, so the heading paints without its name")
+	}
+	// The wordmark is the first paint, so the page preloads the one its
+	// colour scheme selects: `media` keeps the unmatched scheme's file
+	// off the wire, and `fetchpriority="high"` alone only reorders
+	// requests the parser has already reached. A preload dropped for one
+	// scheme, or pointed at the other scheme's file, costs a round trip
+	// on that scheme's first paint while the img tag still looks eager.
+	// The preload itself carries the high priority too: a default-priority
+	// preload is discovered in the head but competes at default priority
+	// with the below-fold screenshot the scanner reaches moments later,
+	// so the round trip the preload saves can still be spent queuing.
+	for _, want := range []string{
+		`<link rel="preload" href="logo-light.svg" as="image" type="image/svg+xml" media="(prefers-color-scheme: light)" fetchpriority="high">`,
+		`<link rel="preload" href="logo-dark.svg" as="image" type="image/svg+xml" media="(prefers-color-scheme: dark)" fetchpriority="high">`,
+	} {
+		if !strings.Contains(indexHTML, want) {
+			t.Errorf("the page does not preload %s", want)
+		}
+	}
+	// The WebP twins a WebP-capable browser downloads instead of the PNG.
+	// Each is RIFF/WEBP with a lossless VP8L chunk at the source's canvas
+	// size, smaller than the PNG at the same width, and the picture must
+	// offer them in the same srcset/sizes shape as the PNG candidates, so
+	// the smaller encoding is the one a modern browser picks per width.
+	for _, name := range []string{"dashboard-928.webp", "dashboard-1856.webp", "dashboard.webp"} {
+		b, err := os.ReadFile(filepath.Join(siteRoot(t), name))
+		if err != nil {
+			t.Fatalf("reading site/public/%s: %v", name, err)
+		}
+		if len(b) < 30 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" || string(b[12:16]) != "VP8L" || b[20] != 0x2f {
+			t.Fatalf("site/public/%s is not a lossless WebP", name)
+		}
+		// VP8L packs width-1 and height-1 in 14 bits each at bytes 21-24.
+		// The comment above promises each twin sits at its PNG's canvas
+		// size; without this read a twin regenerated at half size passes
+		// on header bytes alone, smaller than its PNG, while the browser
+		// scales a blurry image into the column the srcset chose it for.
+		packed := binary.LittleEndian.Uint32(b[21:25])
+		webpW, webpH := packed&0x3fff+1, packed>>14&0x3fff+1
+		pngName := strings.TrimSuffix(name, ".webp") + ".png"
+		pngW, pngH, pngBytes := pngSize(pngName)
+		if webpW != pngW || webpH != pngH {
+			t.Errorf("%s is %dx%d, want its PNG twin's %dx%d canvas", name, webpW, webpH, pngW, pngH)
+		}
+		if int64(len(b)) >= pngBytes {
+			t.Errorf("%s is %d bytes, no smaller than the %d-byte %s it is a twin of", name, len(b), pngBytes, pngName)
+		}
+	}
+	pic := ""
+	for _, cand := range sitePictureRe.FindAllString(indexHTML, -1) {
+		if strings.Contains(cand, "dashboard-928.webp") {
+			pic = cand
+			break
+		}
+	}
+	if pic == "" {
+		t.Fatal("the screenshot has no picture element, so WebP-capable browsers download the PNG")
+	}
+	// The source carries its own sizes, identical to the img's. Omitting it
+	// is not inheritance in Chromium/Firefox, which default a source with no
+	// sizes to 100vw, so a 1440px DPR-1 viewport downloads the 1856w WebP
+	// (67694 bytes) for a 928px slot instead of the 928w one (27350 bytes).
+	// Safari inherits the img's sizes and the HTML spec now does too, but
+	// the explicit attribute is the only spelling every engine reads alike.
+	// The img check above already holds the img's sizes; this holds the
+	// source's, so dropping either is a failure rather than a silent demotion.
+	wantSource := `<source type="image/webp" srcset="dashboard-928.webp 928w, dashboard-1856.webp 1856w, dashboard.webp 2574w" sizes="(max-width: 960px) calc(100vw - 32px), 928px">`
+	if !strings.Contains(pic, wantSource) {
+		t.Errorf("the WebP source does not declare %s: %s", wantSource, pic[:min(len(pic), 200)])
+	}
+}

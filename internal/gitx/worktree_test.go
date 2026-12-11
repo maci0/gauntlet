@@ -772,7 +772,7 @@ func TestRemovePrunedMetadataConverges(t *testing.T) {
 	}
 	dir := wt.Dir
 
-	// Simulate worktree prune while dir remains (e.g. metadata removed manually or pruned).
+	// Simulate worktree prune while dir remains (for example, metadata removed manually or pruned).
 	// We prune git's metadata by temporarily renaming dir, running prune, and renaming back.
 	tmpDir := dir + "-tmp"
 	if err := os.Rename(dir, tmpDir); err != nil {

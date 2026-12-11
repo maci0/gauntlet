@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -64,6 +66,7 @@ func (r *Repo) statusPorcelain(ctx context.Context, ownArtifacts map[string]bool
 	if err != nil {
 		return err
 	}
+	checker := newOwnArtifactChecker(ownArtifacts)
 	for line := range strings.SplitSeq(string(out), "\n") {
 		line = strings.TrimRight(line, "\r")
 		if strings.TrimSpace(line) == "" {
@@ -73,7 +76,7 @@ func (r *Repo) statusPorcelain(ctx context.Context, ownArtifacts map[string]bool
 		if p == "" {
 			continue
 		}
-		if isOwnArtifact(ownArtifacts, filepath.Join(r.Dir, p)) {
+		if checker.isOwn(filepath.Join(r.Dir, p)) {
 			continue
 		}
 		visit(line, p)
@@ -81,18 +84,54 @@ func (r *Repo) statusPorcelain(ctx context.Context, ownArtifacts map[string]bool
 	return nil
 }
 
-// isOwnArtifact reports whether p is one of the run's own artifacts. The real
-// path is consulted too, so a symlink pointing into the run's own tree is
-// recognized as well as a plain match. An empty set owns nothing.
-func isOwnArtifact(ownArtifacts map[string]bool, p string) bool {
-	if len(ownArtifacts) == 0 {
+// ownArtifactChecker answers, for many paths from one set, whether a path
+// is one of the run's own artifacts. The real path is consulted too, so a
+// symlink pointing into the run's own tree is recognized as well as a plain
+// match. An empty set owns nothing.
+// EvalSymlinks stats every component of the path it resolves, so resolving
+// each status entry separately turned one git call into one symlink walk per
+// dirty file. The checker resolves each distinct parent directory once per
+// status scan and joins the result with the file's base name, which is the
+// same real path EvalSymlinks(p) would return for a regular file: the walk
+// is per directory, not per file. A symlink as the final component keeps
+// the full resolution, because its target may live in an artifact's
+// directory while the link itself does not. The memo lives for one scan
+// only, so a link planted between scans is seen by the next one.
+type ownArtifactChecker struct {
+	set  map[string]bool
+	dirs map[string]string // parent directory -> resolved directory; "" = did not resolve
+}
+
+func newOwnArtifactChecker(ownArtifacts map[string]bool) ownArtifactChecker {
+	return ownArtifactChecker{set: ownArtifacts, dirs: map[string]string{}}
+}
+
+func (c ownArtifactChecker) isOwn(p string) bool {
+	if len(c.set) == 0 {
 		return false
 	}
-	if ownArtifacts[p] {
+	if c.set[p] {
 		return true
 	}
-	real, err := filepath.EvalSymlinks(p)
-	return err == nil && ownArtifacts[real]
+	// A symlinked final component can point anywhere, including an
+	// artifact's directory from an unrelated one: resolve it whole. The
+	// lstat that tells the cases apart is the one stat the memoized path
+	// still pays per file, and it is owed for every file: a directory
+	// memoized by an earlier regular file says nothing about this file's
+	// final component, which may itself be a symlink into the set.
+	if fi, err := os.Lstat(p); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+		real, err := filepath.EvalSymlinks(p)
+		return err == nil && c.set[real]
+	}
+	dir := filepath.Dir(p)
+	realDir, ok := c.dirs[dir]
+	if !ok {
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			realDir = real
+		}
+		c.dirs[dir] = realDir
+	}
+	return realDir != "" && c.set[filepath.Join(realDir, filepath.Base(p))]
 }
 
 // Status reports the working tree's changes, excluding the runner's own

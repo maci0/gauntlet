@@ -6,6 +6,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,6 +20,10 @@ import (
 	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/report"
 )
+
+// commandNamePattern matches a flat command path: one or more words.
+// Package-level so the pattern compiles once per test binary, not per run.
+var commandNamePattern = regexp.MustCompile(`^[^\s]+( [^\s]+)*$`)
 
 // The schema is checked by hand. Fetching the document at test time, or
 // pulling in a JSON Schema library, would make the suite depend on a network
@@ -180,9 +186,37 @@ func TestHelpNamesSchema(t *testing.T) {
 	noEnvelope(t, errOut)
 }
 
+// --jobs sizes the lane slice and one goroutine and agent process apiece,
+// so an unbounded value is a multi-gigabyte allocation before any review
+// starts. The ceiling stays a fixed lane count, not the CPU count:
+// lanes mostly wait on remote agents, so oversubscribing CPUs is fine.
+func TestJobsPastTheLaneCeilingIsRefused(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	if _, err := parseFlags([]string{"-j", fmt.Sprint(maxJobs + 1)}); err == nil {
+		t.Fatalf("--jobs %d parsed past the %d-lane ceiling", maxJobs+1, maxJobs)
+	}
+}
+
 // review is the named form of a bare gauntlet. It is not its own flag list:
 // a flag the default run accepts has to parse here too, and the word is not
 // an unknown command the way `run` is.
+// A --token-budget above the tally saturation bound can never trip, so
+// it is clamped with a warning like --retries, rather than read as a
+// ceiling that silently never fires.
+func TestTokenBudgetPastTheTallyCapIsClamped(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	opts, err := parseFlags([]string{"--token-budget", fmt.Sprint(maxTokenBudget() + 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.tokenBudget != maxTokenBudget() {
+		t.Fatalf("--token-budget past the cap kept %d, want %d", opts.tokenBudget, maxTokenBudget())
+	}
+	if _, err := parseFlags([]string{"--token-budget", fmt.Sprint(maxTokenBudget())}); err != nil {
+		t.Fatalf("budget at the cap refused: %v", err)
+	}
+}
+
 func TestReviewParsesAsTheNamedRun(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	opts, err := parseFlags([]string{"review", "--list"})
@@ -230,21 +264,27 @@ func TestOutputSelectionAndEnvelopes(t *testing.T) {
 	}
 	noEnvelope(t, errOut)
 
+	// Text names the build mode beside the version as JSON does: a figure
+	// copied from this line must not read alike for a plain release build
+	// and a race-detector build. This test binary records a mode, so the
+	// line carries it; the bare `gauntlet <version>` form is only the
+	// no-build-info fallback.
+	wantText := "gauntlet " + version + " (" + buildModeOf() + ")\n"
 	code, out, errOut = runBoth(t, []string{"version", "-o", "text"})
-	if code != exitOK || out != "gauntlet "+version+"\n" {
-		t.Fatalf("version -o text: exit %d stdout %q stderr %q", code, out, errOut)
+	if code != exitOK || out != wantText {
+		t.Fatalf("version -o text: exit %d stdout %q stderr %q, want %q", code, out, errOut, wantText)
 	}
 	noEnvelope(t, errOut)
 
 	code, out, _ = runBoth(t, []string{"version"})
-	if code != exitOK || out != "gauntlet "+version+"\n" {
-		t.Fatalf("version auto: exit %d stdout %q", code, out)
+	if code != exitOK || out != wantText {
+		t.Fatalf("version auto: exit %d stdout %q, want %q", code, out, wantText)
 	}
 
 	// --json=false is a boolean value, not a request for the envelope.
 	code, out, errOut = runBoth(t, []string{"--json=false", "version"})
-	if code != exitOK || out != "gauntlet "+version+"\n" {
-		t.Fatalf("--json=false version: exit %d stdout %q stderr %q", code, out, errOut)
+	if code != exitOK || out != wantText {
+		t.Fatalf("--json=false version: exit %d stdout %q stderr %q, want %q", code, out, errOut, wantText)
 	}
 	noEnvelope(t, errOut)
 
@@ -761,7 +801,7 @@ func checkClispec(t *testing.T, raw []byte) {
 		t.Errorf("missing error kind %s", kind)
 	}
 
-	namePattern := regexp.MustCompile(`^[^\s]+( [^\s]+)*$`)
+	namePattern := commandNamePattern
 	fieldTypes := map[string]bool{
 		"string": true, "integer": true, "number": true,
 		"boolean": true, "object": true, "array": true,
@@ -1051,7 +1091,19 @@ func asSlice(t *testing.T, v any, what string) []any {
 
 func asInt(v any) (int, bool) {
 	n, ok := v.(float64)
-	if !ok || float64(int(n)) != n {
+	if !ok || math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) {
+		return 0, false
+	}
+	// int(n) truncates silently when n is out of range, and a wrapped
+	// value only fails the round-trip check below when it cannot
+	// convert back to n, so the range is checked first. float64(math.MaxInt)
+	// rounds up to 2^63 on 64-bit, so >= rejects that boundary value
+	// (which int() cannot hold) rather than letting it through to the
+	// conversion; float64(math.MinInt) is exact (-2^63), so < is right there.
+	if n < float64(math.MinInt) || n >= float64(math.MaxInt) {
+		return 0, false
+	}
+	if float64(int(n)) != n {
 		return 0, false
 	}
 	return int(n), true

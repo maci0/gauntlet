@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -556,7 +557,7 @@ func (r *Repo) reclaimEmptyBranch(ctx context.Context, branch, base string) erro
 	}
 	if tip != base {
 		return fmt.Errorf("branch %s already exists at %s, not base %s; merge or delete it first",
-			branch, shortSHA(tip), shortSHA(base))
+			branch, ShortSHA(tip), ShortSHA(base))
 	}
 	// A failure here is not swallowed for long: the worktree add then fails
 	// on the branch that is still there, with git's own words.
@@ -568,7 +569,9 @@ func (r *Repo) reclaimEmptyBranch(ctx context.Context, branch, base string) erro
 // name a commit in `git log` without letting a full hash crowd out the message.
 const shortSHALen = 12
 
-func shortSHA(s string) string {
+// ShortSHA returns the bounded prefix of a commit id; slicing without the
+// length cap panics on a short id ("abc"[:12]).
+func ShortSHA(s string) string {
 	return s[:min(shortSHALen, len(s))]
 }
 
@@ -621,7 +624,7 @@ func (w *Worktree) StartBranch(ctx context.Context, branch, base string) error {
 		}
 		if tip != baseTip {
 			return fmt.Errorf("branch %s already exists at %s, not base %s; merge or delete it first",
-				branch, shortSHA(tip), shortSHA(baseTip))
+				branch, ShortSHA(tip), ShortSHA(baseTip))
 		}
 		if _, swErr := sub.run(ctx, gitNormal, "switch", "--quiet", "--", branch); swErr != nil {
 			return fmt.Errorf("git switch %s: %w", branch, swErr)
@@ -832,7 +835,14 @@ func readScanFile(name string) (body []byte, err error) {
 	if fi.Size() > maxScanBytes {
 		return nil, fmt.Errorf("file is %d bytes, over the %d-byte scan limit", fi.Size(), maxScanBytes)
 	}
-	body, err = io.ReadAll(io.LimitReader(f, maxScanBytes))
+	// One byte past the limit: a file that grows between the stat above
+	// and this read is refused by what was read, not cut at the limit and
+	// scanned as if it ended there. A marker past the cut would otherwise
+	// read as resolved and authorize the commit.
+	body, err = io.ReadAll(io.LimitReader(f, maxScanBytes+1))
+	if err == nil && len(body) > maxScanBytes {
+		return nil, fmt.Errorf("file is over the %d-byte scan limit", maxScanBytes)
+	}
 	return body, err
 }
 
@@ -1047,9 +1057,16 @@ func (r *Repo) DeleteBranchesMatching(ctx context.Context, pattern string) error
 	// the walk this was before.
 	pending := names
 	if still, lErr := r.listBranchesMatching(ctx, pattern); lErr == nil {
+		// A set, not a scan: a sweep names one branch per lane and a
+		// cancelled run's leftovers, and slices.Contains per name is
+		// O(len(names)*len(still)) over the same two lists.
+		alive := make(map[string]bool, len(still))
+		for _, name := range still {
+			alive[name] = true
+		}
 		pending = nil
 		for _, name := range names {
-			if slices.Contains(still, name) {
+			if alive[name] {
 				pending = append(pending, name)
 			}
 		}
@@ -1105,7 +1122,22 @@ func (r *Repo) DeleteMergedBranchesMatching(ctx context.Context, pattern string)
 	if err != nil {
 		return 0, fmt.Errorf("list branches matching %s: %w", pattern, err)
 	}
-	return len(names) - len(left), nil
+	// The re-list is not a subset of names: a branch matching the pattern
+	// created between the two listings (another process cutting its own
+	// lane branch) makes len(left) exceed len(names), and a bare
+	// subtraction would report a negative deletion count. Count only
+	// names this sweep actually removed.
+	stillThere := make(map[string]bool, len(left))
+	for _, name := range left {
+		stillThere[name] = true
+	}
+	deleted := 0
+	for _, name := range names {
+		if !stillThere[name] {
+			deleted++
+		}
+	}
+	return deleted, nil
 }
 
 // listBranchesMatching is `branch --list` over the pattern, one name per
@@ -1278,10 +1310,24 @@ func BranchSlug(s string) string {
 // passes insert the loop number (review/<loop>-<NN>-<review>) so they cannot
 // be mistaken for an earlier pass's layer.
 func StackLoopPrefix(loop, index int, review string) string {
-	if loop < 2 {
-		return fmt.Sprintf("review/%02d-%s", index+1, BranchSlug(review))
+	// The pass and schedule position are zero-based counters this run
+	// increments; index+1 is the 1-based form in the name. A counter at
+	// math.MaxInt wraps that addition to a negative, and %02d pads a
+	// negative with its sign ("review/-5-…") rather than with a zero, so
+	// clamp both to the non-negative range the names are built for. Loop
+	// values below 2 already take the one-pass form, which is also where a
+	// wrapped negative pass from a resumed run lands.
+	loopNo := max(loop, 0)
+	pos := index
+	if pos < 0 {
+		pos = 0
+	} else if pos == math.MaxInt {
+		pos = math.MaxInt - 1
 	}
-	return fmt.Sprintf("review/%02d-%02d-%s", loop, index+1, BranchSlug(review))
+	if loopNo < 2 {
+		return fmt.Sprintf("review/%02d-%s", pos+1, BranchSlug(review))
+	}
+	return fmt.Sprintf("review/%02d-%02d-%s", loopNo, pos+1, BranchSlug(review))
 }
 
 // StackLoopProvisionalBranch names a layer before its commit exists, when
@@ -1295,7 +1341,15 @@ func StackLoopProvisionalBranch(baseTip string, loop, index int, review string) 
 	const tipFragment = 6
 	tip := BranchSlug(baseTip)
 	if len(tip) > tipFragment {
-		tip = tip[:tipFragment]
+		// Cut on a rune boundary: BranchSlug keeps non-ASCII letters, so a
+		// byte cut at 6 can split one ("a漢字…" would end mid-rune) and
+		// hand git an invalid UTF-8 ref fragment. A full hash is ASCII and
+		// unaffected; this only shortens a non-ASCII tip by one rune.
+		cut := tipFragment
+		for cut > 0 && !utf8.RuneStart(tip[cut]) {
+			cut--
+		}
+		tip = tip[:cut]
 	}
 	return StackLoopPrefix(loop, index, review) + "-wip-" + tip
 }

@@ -152,7 +152,9 @@ func TestRunnerClampsRetries(t *testing.T) {
 	bin := fakeAgent(t, t.TempDir(), "claude", "echo 'Error: 429 Too Many Requests'\nexit 1")
 	cfg := baseConfig(t, repo, set, []string{"sec-review"}, bin)
 	cfg.Retries = 99
+	oldDelay := retryBaseDelay
 	retryBaseDelay = time.Millisecond
+	t.Cleanup(func() { retryBaseDelay = oldDelay })
 
 	_, events := runRecorded(t, cfg)
 	// First try plus the clamped reruns, no more.

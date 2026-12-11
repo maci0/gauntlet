@@ -53,6 +53,7 @@ See [CLI.md](CLI.md) for flags and [RUNS.md](RUNS.md) for operating guidance.
 | `internal/envx` | shared interpretation of boolean environment variables |
 | `internal/fuzzy` | NFC normalization, case folding, accent-insensitive search folding, name suggestions, and collation |
 | `internal/safefile` | guarded reads and appends: `O_NOFOLLOW`, regular-file checks, and nonblocking open to reject planted FIFOs |
+| `internal/contracttest` | test-only surface assertion shared by the contract snapshots; no production importers |
 
 `site/public` is a static project site, outside the Go build. Its inline CSS
 shares the dashboard palette; `_headers` supplies its security policy and
@@ -247,10 +248,12 @@ the unit of safe parallelism is **the directory**, not the agent.
 - Inside one directory, reviews run **one at a time** by default, editing the
   working tree in place.
 - `--jobs N` (N > 1) turns on **isolated parallel reviews**, described below.
-- `--split REVIEW=N` (needs `--jobs N` or more) runs each pass of one review
+- `--split REVIEW=N` (needs `--jobs N` or more) runs each pass of a review
   as N lane copies at once, each scoped by `--paths` to one part of a
   tree cut into N similar-sized parts at loop start, so the copies edit
-  disjoint files. It is refused with `--paths` and with `--stacked-prs`.
+  disjoint files. A set name splits each review in the set, and only
+  source files are divided. It is refused with `--paths` and with
+  `--stacked-prs`.
 - `--stacked-prs` turns on an **isolated sequential stack**, described below.
 - A review that fails to launch or exits non-zero is retried on the same
   agent (`--retries`, default 2), then on further agents until the pool is
@@ -293,9 +296,9 @@ reviews in that lane can reuse the agent's prompt cache (see below).
 
 ```
 baseline commit
-   ├── git worktree add  lane-0   .gauntlet/worktrees/<run>-l<loop>-lane-0
-   ├── git worktree add  lane-1   .gauntlet/worktrees/<run>-l<loop>-lane-1
-   └── git worktree add  lane-2   .gauntlet/worktrees/<run>-l<loop>-lane-2
+   ├── git worktree add  lane-0   .gauntlet/worktrees/<run>-l1-lane-0
+   ├── git worktree add  lane-1   .gauntlet/worktrees/<run>-l1-lane-1
+   └── git worktree add  lane-2   .gauntlet/worktrees/<run>-l1-lane-2
          N agents run concurrently, each in a stable checkout
          scheduled review i runs in lane i%N
    ↓
@@ -1032,6 +1035,7 @@ runs/YYYY-MM-DD/<run-id>.jsonl   the event stream, one JSON object per line
 index.jsonl                      one summary line per finished run
 pruned/YYYY-MM-DD/<run-id>.jsonl journals the --keep-runs bound moved out
 .index.lock                      serializes index rebuilds and Close
+index.gen                        rewrite generation the cached index ids check
 state/<run-id>.json              hot-reload handoff, removed after pickup
 state/checkpoints/<run-id>.json  crash checkpoint, removed when the run ends on its own
 ```

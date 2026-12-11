@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -226,6 +227,57 @@ func TestZeroSeedUsesInjectedClock(t *testing.T) {
 	}
 	if r.seed == 0 {
 		t.Fatal("epoch clock derived seed 0, which means unset")
+	}
+}
+
+// TestStackPassKeepsOrdinaryValues pins that stackPass is the plain
+// ResumeLoops offset for ordinary values, the property the seeded
+// schedule keys its shuffles on.
+func TestStackPassKeepsOrdinaryValues(t *testing.T) {
+	r := &Runner{cfg: Config{ResumeLoops: 2}}
+	if got := r.stackPass(1); got != 3 {
+		t.Errorf("stackPass(1) = %d, want 3", got)
+	}
+	if got := r.stackPass(0); got != 2 {
+		t.Errorf("stackPass(0) = %d, want 2", got)
+	}
+}
+
+// TestCountsAddSaturates pins that merging tallies cannot wrap a bucket
+// negative: a handoff-seeded count near the ceiling plus another run's
+// tally reported fewer failures than either held alone.
+func TestCountsAddSaturates(t *testing.T) {
+	c := Counts{Fail: math.MaxInt - 1, OK: 5}
+	c.Add(Counts{Fail: 10, OK: math.MaxInt, Timeout: -3})
+	if c.Fail != math.MaxInt {
+		t.Fatalf("Fail = %d, want saturated %d", c.Fail, math.MaxInt)
+	}
+	if c.OK != math.MaxInt {
+		t.Fatalf("OK = %d, want saturated %d", c.OK, math.MaxInt)
+	}
+	if c.Timeout != 0 {
+		t.Fatalf("Timeout = %d, want 0 (a negative add merges nothing)", c.Timeout)
+	}
+}
+
+// TestParseUsagePercentRejectsSpaceDecimal pins that a grouping space is
+// never read as a decimal separator: "85 5" is not 85.5 (the space sits
+// after two digits, so grouped() refused it only because the fraction
+// was one digit), and a second decimal mark in the fraction refuses
+// rather than leaving the last mark to decide the split.
+func TestParseUsagePercentRejectsSpaceDecimal(t *testing.T) {
+	for _, in := range []string{"85 5", "85 50", "1\u00a05", "1 23", "85 5,5", "1.2.3", "1,234.5,6"} {
+		if got, err := parseUsagePercent(in); err == nil {
+			t.Errorf("parseUsagePercent(%q) = %v, want an error", in, got)
+		}
+	}
+	// A grouped whole still reads through its real decimal mark: the
+	// space groups "1" and "234", the comma is the fraction's mark, and
+	// 1234.5 is refused by the range check, not read as 1.2345.
+	for _, in := range []string{"1 234,5", "1,234.5"} {
+		if got, err := parseUsagePercent(in); err == nil {
+			t.Errorf("parseUsagePercent(%q) = %v, want an error", in, got)
+		}
 	}
 }
 

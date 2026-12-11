@@ -10,6 +10,7 @@ package fuzzy
 import (
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -62,7 +63,36 @@ func Sort(names []string) {
 	if len(names) < 2 {
 		return
 	}
+	if plainNames(names) {
+		slices.Sort(names)
+		return
+	}
 	slices.SortFunc(names, Comparator())
+}
+
+// plainNames reports whether every name is lowercase ASCII letters, digits,
+// and hyphens only. Such names collate exactly as their bytes order —
+// hyphen below digits below letters in both orders — so a byte sort gives
+// the collation order without building a collator or locking one per
+// comparison. Every built-in review and agent name is in this class.
+func plainNames(names []string) bool {
+	for _, n := range names {
+		if !plainName(n) {
+			return false
+		}
+	}
+	return true
+}
+
+func plainName(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '-' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // Comparator returns the three-way comparison Sort orders by, for a caller
@@ -71,18 +101,32 @@ func Sort(names []string) {
 // Ordering such a list by byte value is the same defect Sort exists to fix,
 // one package away from it.
 //
-// The collator carries per-comparison state, so the returned function is not
-// safe to share across goroutines and builds one collator per call. Build it
-// once per sort and reuse it for every comparison the sort makes.
+// The returned function is safe to share across goroutines: it guards the
+// collator, which carries per-comparison state, with a mutex.
 //
 // A name the collator calls equal falls back to byte order, so the
 // comparison is a total order: a caller that sorts a list built from a map
 // gets the same arrangement on every run rather than one the map's iteration
 // order decided.
+//
+// Every comparator orders by the one root collator, whose construction is
+// pure in the language argument, so it is shared rather than built per
+// Comparator call: a sort pays the construction once per call today, and
+// callers that build a comparator per sort (stats, summary) would pay it
+// per report for the same table every time. The lock is the collator's,
+// held at package level: comparators sharing one collator state need one
+// exclusion, not one per closure.
+var (
+	rootCollator   = collate.New(language.Und)
+	rootCollatorMu sync.Mutex
+)
+
 func Comparator() func(a, b string) int {
-	c := collate.New(language.Und)
 	return func(a, b string) int {
-		if v := c.CompareString(a, b); v != 0 {
+		rootCollatorMu.Lock()
+		v := rootCollator.CompareString(a, b)
+		rootCollatorMu.Unlock()
+		if v != 0 {
 			return v
 		}
 		return strings.Compare(a, b)
@@ -106,34 +150,63 @@ func Closest(want string, candidates []string) string {
 // name short enough that the shared limit would be noise: three edits turn
 // "limt" into "log", which reads as a guess rather than a correction.
 func ClosestWithin(want string, candidates []string, max int) string {
+	if want == "" || max < 0 {
+		return ""
+	}
 	wantNorm := NFC(want)
-	if wantNorm == "" || max < 0 {
+	if wantNorm == "" {
 		return ""
 	}
 	var wantArr [32]rune
 	wantRunes := foldRunesInto(wantNorm, wantArr[:0])
-	best, bestD := "", max+1
+	// bestD is the distance to beat, seeded one past the ceiling so a
+	// match at exactly max is accepted. That seed cannot be max+1 at the
+	// largest int, where it wraps negative and rejects every candidate,
+	// so a found best carries its own acceptance until then.
+	best, bestD := "", max
+	found := false
 	var prevArr, curArr [32]int
 	prev, cur := prevArr[:], curArr[:]
 	var candArr [32]rune
 	candBuf := candArr[:0]
 	for _, c := range candidates {
-		candNorm := NFC(c)
-		if candNorm == "" {
+		if c == "" {
 			continue
 		}
+		candNorm := c
 		candLen := len(c)
 		if !IsASCII(c) {
+			candNorm = NFC(c)
+			if candNorm == "" {
+				continue
+			}
 			candLen = utf8.RuneCountInString(candNorm)
 		}
-		if candLen-len(wantRunes) >= bestD || len(wantRunes)-candLen >= bestD {
+		// A candidate farther off in length than the distance to beat
+		// cannot beat it, the edit distance being at least the length
+		// difference. Before any best, the distance to beat is the
+		// ceiling: a difference at the ceiling can still land exactly
+		// on it, so it is kept.
+		if found && (candLen-len(wantRunes) >= bestD || len(wantRunes)-candLen >= bestD) ||
+			!found && (candLen-len(wantRunes) > max || len(wantRunes)-candLen > max) {
 			continue
 		}
 		candBuf = foldRunesInto(candNorm, candBuf[:0])
+		// The cutoff is the first distance the caller rejects: bestD once
+		// a best exists (only a strictly nearer candidate displaces it),
+		// one past the ceiling before that (a match at the ceiling is
+		// accepted), capped at the largest int so max+1 cannot wrap.
+		cutoff := bestD
+		if !found {
+			cutoff = maxInt
+			if max < maxInt {
+				cutoff = max + 1
+			}
+		}
 		var d int
-		d, prev, cur = editDistanceFolded(wantRunes, candBuf, prev, cur)
-		if d < bestD {
-			best, bestD = c, d
+		d, prev, cur = editDistanceFoldedWithin(wantRunes, candBuf, prev, cur, cutoff)
+		if !found && d <= max || found && d < bestD {
+			best, bestD, found = c, d, true
 			if bestD == 0 {
 				return best
 			}
@@ -158,7 +231,67 @@ func IsASCII(s string) bool {
 // round s), so a query typed with one spelling would not find text spelled
 // with the other; folding equates them on both sides.
 func Fold(s string) string {
-	return strings.Map(foldRune, s)
+	// ASCII fast path: the common case for names. A string with no
+	// lowercase letter is already folded and returns without copying;
+	// strings.Map would allocate either way. A non-ASCII byte hands
+	// off to the rune path below.
+	firstLower := -1
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return foldString(s)
+		}
+		if firstLower < 0 && 'a' <= c && c <= 'z' {
+			firstLower = i
+		}
+	}
+	if firstLower < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	b.WriteString(s[:firstLower])
+	for i := firstLower; i < len(s); i++ {
+		c := s[i]
+		if 'a' <= c && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// foldString is Fold's non-ASCII path: foldRune per rune, returning s
+// itself when every rune already reads as its fold. An invalid byte
+// reads as utf8.RuneError of size 1, which foldRune leaves alone but
+// which must still be rewritten as the replacement rune, so it starts
+// the changed tail like any other changed rune.
+func foldString(s string) string {
+	i := 0
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if (r == utf8.RuneError && size == 1) || foldRune(r) != r {
+			break
+		}
+		i += size
+	}
+	if i >= len(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	b.WriteString(s[:i])
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			b.WriteRune(utf8.RuneError)
+			i++
+			continue
+		}
+		b.WriteRune(foldRune(r))
+		i += size
+	}
+	return b.String()
 }
 
 // SearchFold is Fold for a typed search: case folded, but also stripped of
@@ -220,7 +353,17 @@ func foldRunesInto(s string, dst []rune) []rune {
 // ClosestWithin.
 const Limit = 3
 
-func editDistanceFolded(ar, br []rune, prev, cur []int) (int, []int, []int) {
+const maxInt = int(^uint(0) >> 1)
+
+// editDistanceFoldedWithin compares ar and br with a caller bound: the
+// caller only needs to know whether the distance beats bound, so a row
+// whose minimum already reaches bound proves the answer cannot be
+// accepted and the rest of the rows are skipped. The returned distance
+// is exact whenever it is below bound, and otherwise a value at or past
+// bound, which callers compare only against bound. Levenshtein row minima
+// are non-decreasing from one row to the next, so once a row's minimum
+// reaches bound no later cell can drop below it.
+func editDistanceFoldedWithin(ar, br []rune, prev, cur []int, bound int) (int, []int, []int) {
 	if len(br) > len(ar) {
 		ar, br = br, ar
 	}
@@ -235,16 +378,25 @@ func editDistanceFolded(ar, br []rune, prev, cur []int) (int, []int, []int) {
 	for j := range prev {
 		prev[j] = j
 	}
+	// A row of 0..len(br) has minimum 0, so the first row never cuts.
 	for i := 1; i <= len(ar); i++ {
 		cur[0] = i
+		rowMin := i
 		for j := 1; j <= len(br); j++ {
 			cost := 1
 			if ar[i-1] == br[j-1] {
 				cost = 0
 			}
 			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+			rowMin = min(rowMin, cur[j])
 		}
 		prev, cur = cur, prev
+		if rowMin >= bound {
+			// The true distance is at least rowMin, so reporting rowMin
+			// keeps every comparison the caller makes against bound
+			// correct: it is rejected either way.
+			return rowMin, prev, cur
+		}
 	}
 	return prev[len(br)], prev, cur
 }

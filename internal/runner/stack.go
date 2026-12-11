@@ -50,8 +50,17 @@ func (e *StackDirtyError) DisplayPaths() []string {
 	if e == nil {
 		return nil
 	}
-	paths := slices.Concat(e.Tracked, e.Untracked)
-	return safePaths(paths)
+	// Sanitize tracked then untracked into one slice: concatenating first
+	// copied every path into a slice safePaths then replaced element by
+	// element, two full-size allocations for one display list.
+	out := make([]string, 0, len(e.Tracked)+len(e.Untracked))
+	for _, p := range e.Tracked {
+		out = append(out, normalize.Sanitize(p))
+	}
+	for _, p := range e.Untracked {
+		out = append(out, normalize.Sanitize(p))
+	}
+	return out
 }
 
 // PathList is DisplayPaths rendered for a one-line message, which names a few
@@ -236,16 +245,31 @@ const (
 )
 
 func safeTag(tag string) string {
-	var b strings.Builder
-	for _, r := range tag {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' {
-			b.WriteRune(r)
+	// One pass with no builder: a run id is already tag-safe, so the common
+	// case returns it untouched instead of copying it byte by byte.
+	for i := 0; i < len(tag); i++ {
+		c := tag[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' {
+			continue
 		}
+		var b strings.Builder
+		b.Grow(len(tag))
+		b.WriteString(tag[:i])
+		for ; i < len(tag); i++ {
+			c = tag[i]
+			if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' {
+				b.WriteByte(c)
+			}
+		}
+		if b.Len() == 0 {
+			return "run"
+		}
+		return b.String()
 	}
-	if b.Len() == 0 {
+	if tag == "" {
 		return "run"
 	}
-	return b.String()
+	return tag
 }
 
 // runLoopStack builds a linear chain in one worktree. A layer becomes the
@@ -300,6 +324,10 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 	// there was a no-change or failed review and correctly leaves the parent.
 	// When the predecessor persisted the head, that walk would start from the
 	// last published tip rather than this pass's base and find nothing.
+	// One recovery listing serves the whole pass: the prefix walk and the
+	// live loop each query every index once, and a branch a layer
+	// publishes carries that layer's index, so no later query matches it.
+	probe := &stackProbe{}
 	if r.cfg.ResumeStackHeadTip == "" {
 		for i := range start {
 			var err error
@@ -307,7 +335,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			// handled carries nothing here: a completed-prefix layer is
 			// recovered or collapsed, never left for an agent to run.
 			parent, parentTip, _, err = r.recoverStackLayer(
-				ctx, loopNo, i, queued{review: r.cfg.Reviews[i], seq: -1}, parent, parentTip, stackRecoverPrefix, published+1)
+				ctx, loopNo, i, queued{review: r.cfg.Reviews[i], seq: -1}, parent, parentTip, stackRecoverPrefix, published+1, probe)
 			if parent != previous {
 				published++
 				pushed = true
@@ -352,7 +380,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 		var handled bool
 		previous := parent
 		parent, parentTip, handled, err = r.recoverStackLayer(
-			ctx, loopNo, i, q, parent, parentTip, stackRecoverCurrent, published+1)
+			ctx, loopNo, i, q, parent, parentTip, stackRecoverCurrent, published+1, probe)
 		if parent != previous {
 			published++
 			pushed = true
@@ -577,6 +605,126 @@ const (
 	stackRecoverCurrent
 )
 
+// stackProbe is one pass's recovery listing, loaded once at the first
+// recoverStackLayer call: every review/ branch name locally and its remote
+// tip. Recovery used to ls-remote once per layer; a pass over N reviews
+// paid N network round trips to learn what one listing answers. The
+// snapshot never goes stale inside a pass: each schedule index is queried
+// once, in order, and a branch a layer publishes carries that layer's
+// index in its name, so no later query in the pass matches it.
+type stackProbe struct {
+	locals  []string
+	remotes map[string]string
+	// byIndex groups the listing's names by the schedule position their
+	// prefix carries, built once at load: recovery used to scan every
+	// local name and range every remote per layer, so a pass over N
+	// reviews paid N scans of a listing that grows with every stack ever
+	// pushed to the remote. A name whose position does not parse (a
+	// topic branch, a foreign stack's) groups under none and is never a
+	// layer candidate either way.
+	byIndex map[int][]string
+	loaded  bool
+	err     error
+}
+
+// stackLayerIndex parses the 1-based schedule position out of a stack
+// branch name ("review/07-…" on pass 1, "review/02-07-…" on later
+// passes), the same position StackLoopPrefix stamps. The second number
+// on a multi-pass name is the position; the first is the pass, which the
+// prefix match in recoverStackLayer still checks. Reports false for a
+// name with no position, which no layer prefix has either.
+func stackLayerIndex(name string) (int, bool) {
+	rest, ok := strings.CutPrefix(name, gitx.StackBranchPrefix)
+	if !ok {
+		return 0, false
+	}
+	// One or two numeric fields, then '-': the position is the last field
+	// before the review stem.
+	for fields := range 2 {
+		i := 0
+		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+			i++
+		}
+		if i == 0 || i >= len(rest) || rest[i] != '-' {
+			return 0, false
+		}
+		n := 0
+		for _, c := range rest[:i] {
+			n = n*10 + int(c-'0')
+			if n > 1<<30 {
+				return 0, false
+			}
+		}
+		rest = rest[i+1:]
+		if fields == 1 || !stackLooksNumericField(rest) {
+			return n, n > 0
+		}
+	}
+	return 0, false
+}
+
+// stackLooksNumericField reports whether s opens with a numeric field
+// followed by '-', the pass number of a multi-pass name.
+func stackLooksNumericField(s string) bool {
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	return i > 0 && i < len(s) && s[i] == '-'
+}
+
+// stackPrefixOf reports whether name is prefix itself or extends it past
+// a hyphen: the shape every name under a StackLoopPrefix takes.
+func stackPrefixOf(name, prefix string) bool {
+	return name == prefix || strings.HasPrefix(name, prefix+"-")
+}
+
+// load takes the pass listing on first use. A listing failure is cached
+// and returned by every later call, as the per-layer listing returned it
+// at the first layer it failed on.
+func (p *stackProbe) load(ctx context.Context, r *Runner) error {
+	if p.loaded {
+		return p.err
+	}
+	p.loaded = true
+	// Locals: for-each-ref with the trailing slash matches every child.
+	p.locals, p.err = r.repo.LocalBranchesWithPrefix(ctx, gitx.StackBranchPrefix)
+	if p.err != nil {
+		return p.err
+	}
+	// Remotes: ls-remote patterns are globs, not prefixes — "review/"
+	// matches nothing there, while the old per-layer prefix worked only
+	// because its "-*" pattern caught the topic suffix. The "*" makes
+	// the interpolated pattern refs/heads/review/*, one round trip for
+	// the pass; recoverStackLayer filters to its layer's prefix after.
+	remotePrefix := gitx.StackBranchPrefix + "*"
+	if r.stackReadFromPush {
+		p.remotes, p.err = r.repo.RemotePushBranchesWithPrefix(ctx, r.cfg.PushRemote, remotePrefix)
+	} else {
+		p.remotes, p.err = r.repo.RemoteBranchesWithPrefix(ctx, r.cfg.PushRemote, remotePrefix)
+	}
+	if p.err != nil {
+		return p.err
+	}
+	// Group the listing by schedule position once, so each layer reads
+	// only its own candidates instead of scanning the whole listing.
+	seen := make(map[string]bool, len(p.locals)+len(p.remotes))
+	p.byIndex = make(map[int][]string)
+	add := func(name string) {
+		if idx, ok := stackLayerIndex(name); ok && !seen[name] {
+			seen[name] = true
+			p.byIndex[idx] = append(p.byIndex[idx], name)
+		}
+	}
+	for _, name := range p.locals {
+		add(name)
+	}
+	for name := range p.remotes {
+		add(name)
+	}
+	return nil
+}
+
 // recoverStackLayer finishes or reuses a layer left by an earlier process. It
 // returns handled=false only when the agent must run.
 //
@@ -589,27 +737,20 @@ const (
 // same-prefixed branch from an older stack hangs off some other parent and is
 // rejected by that ancestry check.
 func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex int, q queued, parent, parentTip string,
-	pass stackRecoverPass, layer int) (next, nextTip string, handled bool, recoverErr error) {
+	pass stackRecoverPass, layer int, probe *stackProbe) (next, nextTip string, handled bool, recoverErr error) {
 	review := q.review
 
 	prefix := gitx.StackLoopPrefix(r.stackPass(loopNo), scheduleIndex, review)
 	provisional := gitx.StackLoopProvisionalBranch(r.stackBaseTip, r.stackPass(loopNo), scheduleIndex, review)
-	locals, err := r.repo.LocalBranchesWithPrefix(ctx, prefix)
-	if err != nil {
+	if err := probe.load(ctx, r); err != nil {
 		return parent, parentTip, false, err
 	}
-	var remotes map[string]string
-	if r.stackReadFromPush {
-		remotes, err = r.repo.RemotePushBranchesWithPrefix(ctx, r.cfg.PushRemote, prefix)
-	} else {
-		remotes, err = r.repo.RemoteBranchesWithPrefix(ctx, r.cfg.PushRemote, prefix)
-	}
-	if err != nil {
-		return parent, parentTip, false, err
-	}
-	names := slices.Clone(locals)
-	for name := range remotes {
-		if !slices.Contains(names, name) {
+	remotes := probe.remotes
+	// Only this layer's position group can hold its prefix, so the filter
+	// runs over that group instead of the pass's whole listing.
+	var names []string
+	for _, name := range probe.byIndex[scheduleIndex+1] {
+		if stackPrefixOf(name, prefix) {
 			names = append(names, name)
 		}
 	}

@@ -21,8 +21,22 @@ func TestSeconds(t *testing.T) {
 	}{
 		{0, 0, false},
 		{-1, 0, false},
+		// Below one nanosecond the multiply truncates to a zero duration,
+		// which a caller reads as a measured zero: journal.Summary.Duration
+		// would return (0, true) instead of falling back, and the
+		// reporter/dashboard would clear a row's elapsed as if measured.
+		// The writer measures in Duration, so its smallest nonzero is 1ns.
+		{1e-12, 0, false},
+		{4.9e-10, 0, false},
+		{1e-9, time.Nanosecond, true},
 		{0.5, 500 * time.Millisecond, true},
 		{1, time.Second, true},
+		// Round-trip at nanosecond scale: a Duration of 1001ms reaches the
+		// journal as 1.001 float seconds, whose product with 1e9 is
+		// 1000999999.9999999. Truncating read that back a nanosecond short
+		// of what the writer measured; decoding rounds to nearest.
+		{1.001, 1001 * time.Millisecond, true},
+		{1.5e-9, 2 * time.Nanosecond, true},
 		{1800.25, 30*time.Minute + 250*time.Millisecond, true},
 		{math.NaN(), 0, false},
 		{math.Inf(1), 0, false},
@@ -44,15 +58,53 @@ func TestSeconds(t *testing.T) {
 	}
 }
 
+// Every duration the writer can measure reads back as itself: a
+// Duration stored as float64 seconds (Event.Elapsed, Summary.Elapsed)
+// comes through Seconds unchanged. The writer's smallest nonzero report
+// is 1ns, and the largest value whose seconds still decode is the last
+// representable one below the quotient TestSeconds pins, so the round
+// trip is pinned at both ends and across the range a review actually
+// lasts; below the writer's floor (under half a nanosecond) stays
+// refused. MaxInt64 itself is not in the list: its seconds are the
+// refused quotient, which TestSeconds already pins.
+func TestSecondsRoundTripsWriterDurations(t *testing.T) {
+	for _, want := range []time.Duration{
+		time.Nanosecond,
+		2 * time.Nanosecond,
+		999 * time.Nanosecond,
+		time.Microsecond,
+		123456789 * time.Nanosecond,
+		1001 * time.Millisecond,
+		45 * time.Second,
+		90*time.Minute + 123456789*time.Nanosecond,
+		time.Duration(1) << 62,
+		time.Duration(int64(9223372036854774784)),
+	} {
+		if got, ok := Seconds(want.Seconds()); !ok || got != want {
+			t.Errorf("Seconds(%v.Seconds()) = (%v, %v), want (%v, true)", want, got, ok, want)
+		}
+	}
+	// Below half a nanosecond the rounded value is the refused zero band,
+	// not a measured nanosecond nobody reported.
+	for _, secs := range []float64{0.4e-9, 5e-324, math.Copysign(0, -1)} {
+		if got, ok := Seconds(secs); ok || got != 0 {
+			t.Errorf("Seconds(%v) = (%v, %v), want (0, false)", secs, got, ok)
+		}
+	}
+}
+
 func TestDuration(t *testing.T) {
 	cases := map[time.Duration]string{
-		0:                  "0s",
-		45 * time.Second:   "45s",
-		60 * time.Second:   "1m00s",
-		90 * time.Second:   "1m30s",
-		3600 * time.Second: "1h00m",
-		7500 * time.Second: "2h05m",
-		-5 * time.Second:   "0s",
+		0:                   "0s",
+		45 * time.Second:    "45s",
+		60 * time.Second:    "1m00s",
+		90 * time.Second:    "1m30s",
+		3600 * time.Second:  "1h00m",
+		7500 * time.Second:  "2h05m",
+		-5 * time.Second:    "0s",
+		3599 * time.Second:  "59m59s",
+		36000 * time.Second: "10h00m",
+		90061 * time.Second: "25h01m",
 	}
 	for in, want := range cases {
 		if got := Duration(in); got != want {
@@ -96,6 +148,28 @@ func TestClockSeparatesRepeatedWallClock(t *testing.T) {
 	}
 }
 
+// A FixedZone can carry any int offset. Negating MinInt overflows back
+// onto itself, so the magnitude is taken unsigned: a MinInt offset must
+// fall back to Format (more than 99 hours) instead of emitting non-digit
+// bytes from negative divisions. tzdata never produces such an offset;
+// this pins the arithmetic, not a real zone.
+func TestClockHugeNegativeOffsetFallsBack(t *testing.T) {
+	prev := time.Local
+	time.Local = time.FixedZone("min", math.MinInt)
+	t.Cleanup(func() { time.Local = prev })
+	stamp := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
+	got := Clock(stamp)
+	want := stamp.Local().Format("15:04:05-0700")
+	if got != want {
+		t.Errorf("Clock(MinInt offset) = %q, want Format fallback %q", got, want)
+	}
+	// A large negative ordinary offset still takes the 13-byte path.
+	time.Local = time.FixedZone("neg", -(5*3600 + 30*60))
+	if got := Clock(stamp); got != "09:34:05-0530" {
+		t.Errorf("Clock(-0530 offset) = %q, want %q", got, "09:34:05-0530")
+	}
+}
+
 // Plural is how a listing counts a thing, and the callers pass an irregular
 // plural rather than appending "s". One is the singular spelling with the
 // digit ungrouped; everything else, including zero and a negative, is the
@@ -120,7 +194,8 @@ func TestPlural(t *testing.T) {
 }
 
 func TestCount(t *testing.T) {
-	cases := map[int]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567", -4321: "-4,321"}
+	cases := map[int]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567", -4321: "-4,321",
+		-9223372036854775808: "-9,223,372,036,854,775,808", 9223372036854775807: "9,223,372,036,854,775,807"}
 	for in, want := range cases {
 		if got := Count(in); got != want {
 			t.Errorf("Count(%d) = %q, want %q", in, got, want)
@@ -192,6 +267,9 @@ func TestListOfCountsTheRestFromTheStatedTotal(t *testing.T) {
 		{[]string{"a"}, 0, 1, "a"},
 		{[]string{"a", "b"}, 5, 1, "a, b"},
 		{nil, 3, 7, ""},
+		// A total at MinInt wrapped total-len(shown) positive and printed
+		// an invented "and 9223372036854775807 more".
+		{[]string{"a"}, 3, math.MinInt, "a"},
 	}
 	for _, c := range cases {
 		if got := ListOf(c.items, c.limit, c.total); got != c.want {

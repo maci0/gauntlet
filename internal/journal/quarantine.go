@@ -62,12 +62,22 @@ func journalPath(runID string) string {
 // to under the stated id. Prune already moves the run's listed copy first
 // (allJournals dedupes by id); a second copy that arrives at this path is
 // the same run by the id-is-the-key rule, so dropping it loses no run.
+//
+// Only a regular file there earns that duplicate drop, though. A symlink,
+// a FIFO, or a directory planted at the destination is not this run's
+// journal, and dropping the listed copy into it would lose the run while
+// the planted node stays: the quarantine would hold a link to somewhere
+// else and the listing would have lost its only real copy. Anything but a
+// regular file is refused and the source stays.
 func quarantine(runID, path string) error {
 	dst := quarantinePath(runID)
 	if err := gauntlethome.MkdirAllPrivateDurable(filepath.Dir(dst)); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(dst); err == nil {
+	if fi, err := os.Lstat(dst); err == nil {
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("quarantine destination %s is not a regular file", dst)
+		}
 		return removeQuarantineDuplicate(path)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -112,9 +122,11 @@ func quarantineCopies(runID string) ([]namedJournal, error) {
 
 // trimQuarantine deletes the quarantines a keep no longer covers, oldest
 // first, so the directory is bounded by the same number the listing is. The
-// caller holds the index lock. It returns how many it unlinked, which is the
-// only count of history the tree deleted outright: unlike a run moved into
-// the quarantine, an evicted one is gone from the machine.
+// caller holds the index lock. It returns how many runs it unlinked, which is
+// the only count of history the tree deleted outright: unlike a run moved
+// into the quarantine, an evicted one is gone from the machine. A run held
+// as several copies counts once, the one-entry-per-id rule the listing and
+// the keep window apply, so duplicate copies never inflate the loss.
 //
 // After the unlinks, each directory that lost a copy is synced once, so an
 // evicted run stays evicted: a removal the filesystem has not recorded comes
@@ -141,6 +153,7 @@ func trimQuarantine(keep int) (int, error) {
 		if len(copies) == 0 {
 			copies = []namedJournal{q}
 		}
+		removed := false
 		for _, copy := range copies {
 			// A file already gone was destroyed by something else, and the
 			// caller warns about permanent loss, so it does not enter the
@@ -152,8 +165,11 @@ func trimQuarantine(keep int) (int, error) {
 				}
 				return evicted, err
 			}
-			evicted++
+			removed = true
 			touched[filepath.Dir(copy.path)] = struct{}{}
+		}
+		if removed {
+			evicted++
 		}
 	}
 	// One sync per directory that lost a copy, after every unlink: syncing

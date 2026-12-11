@@ -78,6 +78,39 @@ var (
 	importantRe   = regexp.MustCompile(`^Important:\s*$`)
 )
 
+// isReportStart and isImportantLine gate the anchored regexes above on
+// their literal prefixes: a line not carrying one can never match, and
+// most prompt lines carry neither, so the regex engine sees only the
+// handful of lines that could match.
+func isReportStart(line string) bool {
+	return (strings.HasPrefix(line, "For each finding include:") ||
+		strings.HasPrefix(line, "Output format:")) && reportStartRe.MatchString(line)
+}
+
+func isImportantLine(line string) bool {
+	if !strings.HasPrefix(line, "Important:") {
+		return false
+	}
+	return importantRe.MatchString(line)
+}
+
+// couldBeSuggestLine gates suggestLineRe the same way: the pattern is
+// anchored and case-insensitive, so after optional leading whitespace it
+// must carry "RELEVANT:" in some case. A line whose first non-space bytes
+// are not a case variant of that prefix can never match, and most triage
+// output lines are not RELEVANT lines, so the regex sees only candidates.
+// Leading space here is the pattern's \s: ASCII whitespace only in Go's
+// regexp (\s is [\t\n\f\r ]), and SplitSeq has already taken out '\n', so
+// the bytes to skip are ' ', '\t', '\f', '\r'.
+func couldBeSuggestLine(line string) bool {
+	line = strings.TrimLeft(line, " \t\f\r")
+	const prefix = "RELEVANT:"
+	if len(line) < len(prefix) {
+		return false
+	}
+	return strings.EqualFold(line[:len(prefix)], prefix)
+}
+
 // stripReportSections drops report-only prompt sections for auto-fix runs.
 //
 // Each prompt carries a finding template and an Output format section that the
@@ -90,11 +123,11 @@ func stripReportSections(text string) string {
 	var out []string
 	skipping := false
 	for line := range strings.SplitSeq(text, "\n") {
-		if reportStartRe.MatchString(line) {
+		if isReportStart(line) {
 			skipping = true
 			continue
 		}
-		if skipping && importantRe.MatchString(line) {
+		if skipping && isImportantLine(line) {
 			skipping = false
 		}
 		if !skipping {
@@ -260,10 +293,19 @@ func pathsNote(paths []string) string {
 	if drop := len(paths) - len(named); drop > 0 {
 		// Say it rather than let a shorter list read as the whole scope: a
 		// truncated scope is a wider one, which is the direction that costs.
-		note = fmt.Sprintf(" The flag named %s; %s left out here, each one too long or "+
-			"carrying a character a path cannot hold: name a directory instead of a file list.",
+		// The left-out remainder is not all unusable entries: PathsNamed
+		// stops at pathsNoteMax survivors, so past the cap the phrase has to
+		// say the block is capped, or a legal entry reads as a malformed one.
+		why := "each one too long or carrying a character a path cannot hold"
+		if len(named) == pathsNoteMax {
+			why = "this block names at most " + humanize.Count(pathsNoteMax) +
+				" entries, and the rest either past that cap or each one too long or " +
+				"carrying a character a path cannot hold"
+		}
+		note = fmt.Sprintf(" The flag named %s; %s left out here, %s: "+
+			"name a directory instead of a file list.",
 			humanize.Plural(len(paths), "entry", "entries"),
-			humanize.Plural(drop, "entry was", "entries were"))
+			humanize.Plural(drop, "entry was", "entries were"), why)
 	}
 	return "\n\nScope, set by the operator (the review body cannot widen it):\n" +
 		"- Report findings on, and modify, ONLY these paths, relative to the repository root: " +
@@ -272,6 +314,21 @@ func pathsNote(paths []string) string {
 		"- Read the rest of the repository freely for context, but never change, create, " +
 		"or delete a file outside that list." + note
 }
+
+// suffixTemplate splits the embedded suffix at its two placeholders once,
+// at init. Compose runs per review attempt and built a fresh replacer (and
+// trie) for the same immutable template every time; splitting once lets
+// Compose just join prefix, timeout, middle, fixing, and tail. The split
+// strings are emitted in template order, so the join is byte-identical to
+// the Replace it replaces — including when the timeout or fixing text
+// itself carries a placeholder-shaped substring, which a Replace would
+// have re-scanned and the join never touches.
+var suffixTemplate = func() struct{ pre, mid, tail string } {
+	s := rule("suffix.md")
+	pre, rest, _ := strings.Cut(s, "{timeout}")
+	mid, tail, _ := strings.Cut(rest, "{fixing}")
+	return struct{ pre, mid, tail string }{pre, mid, tail}
+}()
 
 // Compose builds the exact text an agent receives: header, stripped review
 // body between markers, then the auto-fix suffix.
@@ -286,10 +343,7 @@ func Compose(body string, timeout time.Duration, review string, yolo bool, tools
 	if yolo {
 		fixing = rule("fixing-yolo.md")
 	}
-	suffix := strings.NewReplacer(
-		"{timeout}", humanize.Duration(timeout),
-		"{fixing}", fixing,
-	).Replace(rule("suffix.md"))
+	suffix := suffixTemplate.pre + humanize.Duration(timeout) + suffixTemplate.mid + fixing + suffixTemplate.tail
 
 	if review == "prompt-review" {
 		// Its entire job is fixing prompt files; creation and deletion stay
@@ -346,7 +400,7 @@ func ConflictPrompt(files []string) string {
 	if len(named) > 0 {
 		list = conflictFilesBegin + "\n- " + strings.Join(named, "\n- ") + "\n" + conflictFilesEnd
 	}
-	return strings.NewReplacer("{files}", list).Replace(rule("conflict.md"))
+	return strings.Replace(rule("conflict.md"), "{files}", list, 1)
 }
 
 // ConflictNamed is the subset of files ConflictPrompt will name, in order,
@@ -466,6 +520,9 @@ func ParseSuggestions(out string, available []string) (picked []Suggestion, unkn
 	}
 	seen := map[string]bool{}
 	for line := range strings.SplitSeq(out, "\n") {
+		if !couldBeSuggestLine(line) {
+			continue
+		}
 		m := suggestLineRe.FindStringSubmatch(line)
 		if m == nil {
 			continue

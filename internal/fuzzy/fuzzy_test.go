@@ -6,6 +6,7 @@ package fuzzy
 import (
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -62,6 +63,11 @@ func TestClosestWithin(t *testing.T) {
 	}
 	if got := ClosestWithin("limt", candidates, -1); got != "" {
 		t.Errorf("a negative ceiling returned %q, want empty", got)
+	}
+	// The largest ceiling is no ceiling: one past it would wrap negative
+	// and reject every candidate, so the nearest still wins.
+	if got := ClosestWithin("limt", candidates, int(^uint(0)>>1)); got != "limit" {
+		t.Errorf("ClosestWithin at the largest ceiling = %q, want limit", got)
 	}
 }
 
@@ -215,9 +221,13 @@ func foldRunes(s string) []rune {
 
 func editDistance(a, b string) int {
 	var prevArr, curArr [32]int
-	d, _, _ := editDistanceFolded(foldRunes(a), foldRunes(b), prevArr[:], curArr[:])
+	d, _, _ := editDistanceFoldedWithin(foldRunes(a), foldRunes(b), prevArr[:], curArr[:], maxInt)
 	return d
 }
+
+// closestSink is package-level so the compiler cannot delete a timed
+// Closest call as a dead store; see BenchmarkClosest.
+var closestSink string
 
 func BenchmarkClosest(b *testing.B) {
 	candidates := []string{
@@ -228,40 +238,40 @@ func BenchmarkClosest(b *testing.B) {
 		"container-review", "db-review", "deps-review", "doc-review",
 		"fuzz-review", "gitops-review", "helm-review", "i18n-review",
 	}
-	// The three queries are the shapes a caller types: a name missing its
-	// separator, a one-edit typo, and one with nothing near it. Each is
-	// checked once before the timer, so a change that stopped searching --
-	// a ceiling that accepts nothing returns "" at the top of ClosestWithin
-	// -- fails here instead of being timed as an empty path and read as a
-	// speed-up. The loop keeps each answer in its own variable rather than
-	// discarding it, so no measured call is one whose result is thrown away;
-	// one sink per call is also what SA4006 asks for, since a value assigned
-	// and then overwritten before it is read is a dead store. Each answer is
-	// checked again after the loop.
-	for _, q := range []string{"secreview", "quck"} {
-		if got := Closest(q, candidates); got == "" {
-			b.Fatalf("Closest(%q) resolved to no candidate", q)
-		}
-	}
-	if got := Closest("zzzzzz", candidates); got != "" {
-		b.Fatalf("Closest(%q) = %q, want no candidate within the limit", "zzzzzz", got)
-	}
-	b.ReportAllocs()
-	b.ResetTimer()
-	var nosep, typo, miss string
-	for b.Loop() {
-		nosep = Closest("secreview", candidates)
-		typo = Closest("quck", candidates)
-		miss = Closest("zzzzzz", candidates)
-	}
-	if nosep == "" {
-		b.Fatalf("Closest(%q) resolved to no candidate", "secreview")
-	}
-	if typo == "" {
-		b.Fatalf("Closest(%q) resolved to no candidate", "quck")
-	}
-	if miss != "" {
-		b.Fatalf("Closest(%q) = %q, want no candidate within the limit", "zzzzzz", miss)
+	// Three unit classes, timed as sub-benchmarks, never pooled: a hit
+	// stops at its match, a miss walks every candidate, and pooling them
+	// into one ns/op would let a regression in either hide inside the
+	// blend at this mix. Each class is checked once before the timer, so
+	// a change that stopped searching -- a ceiling that accepts nothing
+	// returns "" at the top of ClosestWithin -- fails here instead of
+	// being timed as an empty path and read as a speed-up. The queries
+	// stay the cases production types: a name missing its separator, a
+	// one-edit typo, and one with nothing near it.
+	//
+	// Results go to a package-level sink, read after the loop: local
+	// variables checked once after the loop let the compiler keep only
+	// the last call's work and delete the rest as dead stores, timing a
+	// fraction of the claimed unit. A package-level sink the compiler
+	// cannot prove dead forces every call to materialize its answer.
+	for _, tc := range []struct{ name, query, want string }{
+		{name: "hit", query: "secreview", want: "sec-review"},
+		{name: "typo", query: "quck", want: "quick"},
+		{name: "miss", query: "zzzzzz", want: ""},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			if got := Closest(tc.query, candidates); got != tc.want {
+				b.Fatalf("Closest(%q) = %q, want %q", tc.query, got, tc.want)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				closestSink = Closest(tc.query, candidates)
+			}
+			b.StopTimer()
+			if closestSink != tc.want {
+				b.Fatalf("Closest(%q) = %q, want %q", tc.query, closestSink, tc.want)
+			}
+		})
 	}
 }
 
@@ -341,6 +351,106 @@ func FuzzClosest(f *testing.F) {
 			}
 		}
 	})
+}
+
+var foldSink string
+
+var sortSink []string
+
+func BenchmarkSortASCII(b *testing.B) {
+	base := []string{"sec-review", "a11y-review", "code-review", "error-review", "lint-review", "mobile-review", "privacy-review", "api-review", "arch-review", "authz-review", "build-review", "cli-review", "compat-review", "concurrency-review", "config-review", "container-review", "db-review", "deps-review", "doc-review", "fuzz-review", "gitops-review", "helm-review", "i18n-review", "quick", "standard", "zeta-review", "alpha-review", "beta-review", "gamma-review", "delta-review", "omega-review", "kappa-review", "lambda-review", "sigma-review", "theta-review", "vector-review", "query-review", "cache-review", "perf-review", "hotpath-review", "webperf-review", "sec2-review", "x-review", "y-review", "z-review", "w-review", "v-review", "u-review", "t-review"}
+	want := slices.Clone(base)
+	slices.Sort(want)
+	got := slices.Clone(base)
+	Sort(got)
+	if !slices.Equal(got, want) {
+		b.Fatalf("Sort(%q) = %q, want byte-sorted %q", base, got, want)
+	}
+	// sink holds one buffer reused every iteration, restored to base's
+	// order under StopTimer: cloning inside the timer would price the
+	// clone and the GC it feeds (~2-3x the sort at this size, varying run
+	// to run) as Sort's cost, hiding a Sort regression under clone
+	// variance. The reset keeps the timed region to Sort alone, the way
+	// the journal benchmarks rebuild their seeded index there.
+	sortSink = slices.Clone(base)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		b.StopTimer()
+		copy(sortSink, base)
+		b.StartTimer()
+		Sort(sortSink)
+	}
+	b.StopTimer()
+	if !slices.Equal(sortSink, want) {
+		b.Fatalf("Sort(%q) = %q, want byte-sorted %q", base, sortSink, want)
+	}
+}
+
+// BenchmarkSortCollation times Sort's second cost class, which
+// BenchmarkSortASCII never reaches: any name outside lowercase ASCII
+// letters, digits, and hyphens sends the whole list through the collator
+// under a mutex, so the class pays Comparator's per-comparison lock and
+// collation state on top of the sort. Gating only the ASCII class lets a
+// regression in Comparator -- or in the plainNames dispatch that routes
+// lists to it -- pass unseen behind the fast path's verdict. The names
+// stay real review names with one uppercase each: enough to leave the
+// plain class, close enough to production lists that the collator still
+// does the ordering work Sort's callers depend on.
+func BenchmarkSortCollation(b *testing.B) {
+	base := []string{"Sec-review", "A11y-review", "Code-review", "Error-review", "Lint-review", "Mobile-review", "Privacy-review", "Api-review", "Arch-review", "Authz-review", "Build-review", "Cli-review", "Compat-review", "Concurrency-review", "Config-review", "Container-review", "Db-review", "Deps-review", "Doc-review", "Fuzz-review", "Gitops-review", "Helm-review", "I18n-review", "Quick", "Standard", "Zeta-review", "Alpha-review", "Beta-review", "Gamma-review", "Delta-review", "Omega-review", "Kappa-review", "Lambda-review", "Sigma-review", "Theta-review", "Vector-review", "Query-review", "Cache-review", "Perf-review", "Hotpath-review", "Webperf-review", "Sec2-review", "X-review", "Y-review", "Z-review", "W-review", "V-review", "U-review", "T-review"}
+	want := slices.Clone(base)
+	Sort(want)
+	if plainNames(base) {
+		b.Fatal("collation fixture is all plain names; it times the wrong class")
+	}
+	sortSink = slices.Clone(base)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		b.StopTimer()
+		copy(sortSink, base)
+		b.StartTimer()
+		Sort(sortSink)
+	}
+	b.StopTimer()
+	if !slices.Equal(sortSink, want) {
+		b.Fatalf("Sort(%q) = %q, want collated %q", base, sortSink, want)
+	}
+}
+
+func BenchmarkFold(b *testing.B) {
+	// Two cost classes, timed as sub-benchmarks, never pooled: a string
+	// carrying a lowercase letter pays the copy, an already folded one
+	// returns itself without allocating. Pooling them into one 4-call
+	// ns/op prices the blend at this mix: a regression in the unchanged
+	// fast path (a builder allocated on every call) moves the pooled
+	// figure by a quarter of its own cost and reads as noise, and a
+	// gain there is credited to the copy path that dominates the blend.
+	// Each class is checked before the timer and once after the loop,
+	// untimed: charging the per-call comparison to the loop prices the
+	// harness's own check as Fold's cost, and a Fold that stopped
+	// folding -- or stopped returning the input unchanged -- still
+	// fails here instead of being timed as the other class.
+	for _, tc := range []struct{ name, in, want string }{
+		{name: "changed", in: "cafe-review", want: "CAFE-REVIEW"},
+		{name: "unchanged", in: "CAFE-REVIEW", want: "CAFE-REVIEW"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			if got := Fold(tc.in); got != tc.want {
+				b.Fatalf("Fold(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				foldSink = Fold(tc.in)
+			}
+			b.StopTimer()
+			if foldSink != tc.want {
+				b.Fatalf("Fold(%q) = %q, want %q", tc.in, foldSink, tc.want)
+			}
+		})
+	}
 }
 
 func TestNFC(t *testing.T) {
@@ -494,6 +604,80 @@ func TestComparator(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Errorf("sorted by Comparator = %q, want %q", names, want)
 	}
+}
+
+// TestSortPlainNamesMatchesCollation pins Sort's byte shortcut against the
+// collation it replaces: a list of lowercase ASCII letters, digits, and
+// hyphens only takes slices.Sort, so that form must order exactly as
+// Comparator orders it — hyphen below digits below letters, prefix first.
+// Every plain name up to length three over one representative of each class
+// plus its edges covers each adjacent-class pair in both orders, a trailing
+// hyphen/digit/letter switch, and the empty name; a shortcut that widened
+// plainName to a class collation orders differently (a capital, an
+// underscore) would move a name the shortcut's own lists never contain, so
+// the non-plain lists below pin the guard from the other side: with one
+// such name present the whole list must collate, not byte-sort.
+func TestSortPlainNamesMatchesCollation(t *testing.T) {
+	alpha := []byte{'-', '0', '9', 'a', 'z'}
+	var plain []string
+	plain = append(plain, "")
+	var gen func(string, int)
+	gen = func(prefix string, depth int) {
+		if prefix != "" {
+			plain = append(plain, prefix)
+		}
+		if depth == 0 {
+			return
+		}
+		for _, ch := range alpha {
+			gen(prefix+string(ch), depth-1)
+		}
+	}
+	gen("", 3)
+	less := Comparator()
+	for _, in := range [][]string{
+		plain,
+		{"z9", "z-", "za", "z"},
+		{"Beta", "alpha", "_under"},
+		{"aB", "aa", "a-"},
+		{"a_", "aa", "a1"},
+	} {
+		got := slices.Clone(in)
+		Sort(got)
+		want := slices.Clone(in)
+		slices.SortFunc(want, less)
+		if !slices.Equal(got, want) {
+			t.Fatalf("Sort(%q) = %q, want collation order %q", in, got, want)
+		}
+	}
+	if !plainNames(plain) {
+		t.Fatal("probe list is not all plain names")
+	}
+	byteSorted := slices.Clone(plain)
+	slices.Sort(byteSorted)
+	gotPlain := slices.Clone(plain)
+	Sort(gotPlain)
+	if !slices.Equal(gotPlain, byteSorted) {
+		t.Fatalf("Sort(plain names) = %q, want byte order %q", gotPlain, byteSorted)
+	}
+}
+
+// The collator carries per-comparison state, so one Comparator shared
+// across goroutines raced under -race before it guarded the collator.
+func TestComparatorSharedAcrossGoroutines(t *testing.T) {
+	less := Comparator()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 200 {
+				if less("Ätna-review", "Zebra-review") >= 0 {
+					t.Error("shared Comparator misordered tied names")
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // TestSortIsPermutation drives Sort over arbitrary names: it must reorder

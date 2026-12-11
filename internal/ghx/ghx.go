@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -124,11 +125,27 @@ func (c Client) Preflight(ctx context.Context) error {
 	if !Available() {
 		return errors.New("stacked PRs need the gh CLI")
 	}
-	if _, err := c.run(ctx, "auth", "status", "--hostname", c.host()); err != nil {
-		return fmt.Errorf("gh is not authenticated for %s: %w", c.host(), err)
+	// Independent reads, one round trip wide: auth status and repo view
+	// touch different API surfaces and neither feeds the other, so running
+	// them back to back only doubles stacked-PR startup latency. Error
+	// precedence is unchanged: auth is reported first.
+	var authErr, repoErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, authErr = c.run(ctx, "auth", "status", "--hostname", c.host())
+	}()
+	go func() {
+		defer wg.Done()
+		_, repoErr = c.run(ctx, "repo", "view", c.selector(), "--json", "nameWithOwner")
+	}()
+	wg.Wait()
+	if authErr != nil {
+		return fmt.Errorf("gh is not authenticated for %s: %w", c.host(), authErr)
 	}
-	if _, err := c.run(ctx, "repo", "view", c.selector(), "--json", "nameWithOwner"); err != nil {
-		return fmt.Errorf("cannot access GitHub repository %s: %w", c.Repo, err)
+	if repoErr != nil {
+		return fmt.Errorf("cannot access GitHub repository %s: %w", c.Repo, repoErr)
 	}
 	return nil
 }
@@ -175,9 +192,15 @@ func (c Client) matchPull(out []byte, head, base string) (string, error) {
 	if err := json.Unmarshal(out, &prs); err != nil {
 		return "", fmt.Errorf("decode gh PR list: %w", err)
 	}
+	// The owner check is per candidate, but its answer depends only on
+	// this client, so resolve it once before the listing walk.
+	owner := c.HeadOwner
+	if owner == "" {
+		owner, _, _ = strings.Cut(c.Repo, "/")
+	}
 	for _, pr := range prs {
 		if pr.HeadRefName == head && pr.BaseRefName == base && pr.URL != "" &&
-			c.ownsHead(pr) {
+			ownsHead(pr, owner) {
 			return c.validateURL(pr.URL)
 		}
 	}
@@ -192,11 +215,7 @@ func (c Client) matchPull(out []byte, head, base string) (string, error) {
 // own fork under a name a run is about to use and have it taken for that run's
 // own layer. A candidate whose head repository is gone reports no owner and
 // stays eligible: the branch checks that follow are what reject it.
-func (c Client) ownsHead(p pull) bool {
-	owner := c.HeadOwner
-	if owner == "" {
-		owner, _, _ = strings.Cut(c.Repo, "/")
-	}
+func ownsHead(p pull, owner string) bool {
 	if owner == "" || p.HeadOwner.Login == "" {
 		return true
 	}
@@ -295,7 +314,7 @@ func (c Client) run(ctx context.Context, args ...string) ([]byte, error) {
 		}
 		return out.Bytes(), err
 	}
-	if out.Hit || errOut.Hit {
+	if out.Capped() || errOut.Capped() {
 		return out.Bytes(), fmt.Errorf("gh output exceeded %d bytes", ghOutputMax)
 	}
 	return out.Bytes(), nil
