@@ -413,7 +413,7 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 	if i := strings.Index(pic, "<source"); i >= 0 && !strings.HasPrefix(pic[i:], wantAvif) {
 		t.Errorf("the AVIF source is not the picture's first source, so an earlier source wins and browsers never download the AVIF: %s", pic[:min(len(pic), 200)])
 	}
-	if i := strings.Index(pic, wantAvif); i < 0 || strings.Index(pic[i:], wantSource) < 0 || strings.Index(pic, wantAvif) > strings.Index(pic, wantSource) {
+	if i := strings.Index(pic, wantAvif); i < 0 || !strings.Contains(pic[i:], wantSource) || strings.Index(pic, wantAvif) > strings.Index(pic, wantSource) {
 		t.Error("the WebP source does not follow the AVIF source, so AVIF-capable browsers never reach the smaller file")
 	}
 }

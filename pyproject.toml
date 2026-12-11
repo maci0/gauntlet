@@ -46,7 +46,10 @@ preview = true
 # `AIR`, `DJ`, `NPY`, and `PD` stay even though nothing here imports Airflow,
 # Django, NumPy, or pandas. All pass today, and a rule with no site to fire
 # on costs nothing while a later import of any of them would otherwise land
-# with no check on it.
+# with no check on it. The one remaining flake8-print rule beyond the two
+# siblings and T10 above is T201, the print ban this comment opens with:
+# `--select ALL` minus T201 passes on this tree, so no other rule waits
+# off behind an unlisted prefix.
 select = [
     "A",
     "AIR",

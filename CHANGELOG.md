@@ -47,6 +47,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `make check` passes again: two unreachable helpers (`prefixFor`,
+  `helpMotionSeg`) and one `strings.Index` comparison the pinned
+  staticcheck simplification flagged made `staticcheck -checks=all` red
+  on a clean tree under all three tag sets.
 - `make install` now fails when it cannot digest the binary it replaces:
   the hash was piped through `cut`, and POSIX sh without `pipefail`
   reports only `cut`'s exit, so a failed `sha256sum` wrote an empty

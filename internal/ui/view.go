@@ -1579,13 +1579,10 @@ func helpRows(lines []string, w int) []string {
 // held still and a press turns it back on.
 var helpLegendKeys = []string{"q/esc close", "j/k scroll", "pgup/pgdn, space/b", "home/end, g/G", "m still"}
 
-func helpMotionSeg() string {
-	return helpMotionSegStill(motionStillOverride.Load(), motionOff())
-}
-
-// helpMotionSegStill is helpMotionSeg with both frame/episode-constant
-// answers as parameters, so a caller that already resolved them (the
-// legend builders below) pays no second env read for the same answer.
+// helpMotionSegStill names the motion segment from both
+// frame/episode-constant answers as parameters, so a caller that already
+// resolved them (the legend builders below) pays no second env read for
+// the same answer.
 func helpMotionSegStill(held, off bool) string {
 	if held && !off {
 		return "m motion"
@@ -1622,8 +1619,7 @@ func helpLegend(w int, pos string) string {
 func helpLegendMotion(w int, pos string, motion bool) string {
 	segs := append([]string{}, helpLegendKeys[:len(helpLegendKeys)-1]...)
 	if motion {
-		// Held and off are read once here (motionOff is three env reads);
-		// helpMotionSegStill is the same answer helpMotionSeg gives.
+		// Held and off are read once here (motionOff is three env reads).
 		segs = append(segs, helpMotionSegStill(motionStillOverride.Load(), motionOff()))
 	}
 	if pos != "" {

@@ -201,13 +201,7 @@ func (r *Reporter) tagLocked(dir string) string {
 	return v
 }
 
-func (r *Reporter) prefixFor(review, tag string) string {
-	r.memoMu.Lock()
-	defer r.memoMu.Unlock()
-	return r.prefixLocked(review, tag)
-}
-
-// prefixLocked is prefixFor with memoMu already held.
+// prefixLocked resolves a review prefix; memoMu is already held.
 func (r *Reporter) prefixLocked(review, tag string) string {
 	k := prefixKey{review, tag}
 	if r.prefixes == nil {
