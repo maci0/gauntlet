@@ -46,20 +46,35 @@ func TestParseSpecs(t *testing.T) {
 // next flag. The label printed on every run line named a launch that never
 // happened.
 func TestBuildCmdRefusesInvalidSpec(t *testing.T) {
-	cases := []Spec{
-		{Tool: "agy", Model: "some-model"},
-		{Tool: "clanker", Model: "m"},
-		{Tool: "zcode", Model: "m"},
-		{Tool: "gemini", Effort: "high"},
-		{Tool: "claude", Model: "-evil"},
-		{Tool: "claude", Model: "a,b"},
-		{Tool: "claude", Effort: "-x"},
-		{Tool: "dsh", Model: "bad model!"},
-		{Tool: ""},
+	// Each case pins why it is refused, not only that it is: a validator
+	// that rejected every spec, or rejected agy:model as an unknown tool
+	// after agy was dropped from the registry, would pass a bare err check
+	// while breaking the valid cases below and every agy launch.
+	cases := []struct {
+		sp   Spec
+		want string
+	}{
+		{Spec{Tool: "agy", Model: "some-model"}, "agy does not support specifying a model"},
+		{Spec{Tool: "clanker", Model: "m"}, "clanker does not support specifying a model"},
+		{Spec{Tool: "zcode", Model: "m"}, "zcode does not support specifying a model"},
+		{Spec{Tool: "gemini", Effort: "high"}, "gemini does not support specifying a reasoning effort"},
+		{Spec{Tool: "claude", Model: "-evil"}, `invalid model "-evil"`},
+		{Spec{Tool: "claude", Model: "a,b"}, `invalid model "a,b"`},
+		{Spec{Tool: "claude", Effort: "-x"}, `invalid effort in "claude@-x"`},
+		{Spec{Tool: "dsh", Model: "bad model!"}, `invalid model "bad model!"`},
+		{Spec{Tool: ""}, "unknown tool"},
 	}
-	for _, sp := range cases {
-		if _, err := BuildCmd(sp, "P", BuildOpts{}); err == nil {
-			t.Errorf("BuildCmd(%+v) should be rejected", sp)
+	for _, c := range cases {
+		argv, err := BuildCmd(c.sp, "P", BuildOpts{})
+		if err == nil {
+			t.Errorf("BuildCmd(%+v) = %v, should be rejected", c.sp, argv)
+			continue
+		}
+		if argv != nil {
+			t.Errorf("BuildCmd(%+v) returned argv %v with error %v", c.sp, argv, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("BuildCmd(%+v) error %q, want it to name %q", c.sp, err, c.want)
 		}
 	}
 	for _, sp := range []Spec{
@@ -121,18 +136,32 @@ func TestLabels(t *testing.T) {
 }
 
 func TestParseSpecsRejects(t *testing.T) {
-	cases := []string{
-		"claud",          // typo
-		"agy:some-model", // agy takes no model
-		"agy:",           // agy takes no model
-		"claude:",        // empty model
-		"claude:@high",   // empty model before effort
-		"dsh:bad model!", // dsh models are spliced into YAML
-		"",               // nothing named
+	// Pin the reason, not only rejection: "agy:some-model" refused as an
+	// unknown tool would mean agy left the registry and bare "agy" breaks
+	// too, and "claude:" refused as an unknown tool would hide an
+	// empty-model bug behind a name bug. A bare err!=nil passes both.
+	cases := []struct {
+		in, want string
+	}{
+		{"claud", "unknown tool"},
+		{"agy:some-model", "agy does not support specifying a model"},
+		{"agy:", "agy does not support specifying a model"},
+		{"claude:", "empty model"},
+		{"claude:@high", "empty model"},
+		{"dsh:bad model!", `invalid model in "dsh:bad model!"`},
+		{"", "no agents specified"},
 	}
-	for _, in := range cases {
-		if _, err := ParseSpecs(in); err == nil {
-			t.Errorf("%q should be rejected", in)
+	for _, c := range cases {
+		specs, err := ParseSpecs(c.in)
+		if err == nil {
+			t.Errorf("%q = %v, should be rejected", c.in, specs)
+			continue
+		}
+		if specs != nil {
+			t.Errorf("%q returned specs %v with error %v", c.in, specs, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q error %q, want it to name %q", c.in, err, c.want)
 		}
 	}
 }
@@ -167,22 +196,37 @@ func TestParseSpecsEffort(t *testing.T) {
 }
 
 func TestParseSpecsEffortRejects(t *testing.T) {
-	cases := []string{
-		"gemini:flash@high", // no verified effort flag
-		"codex@hi/gh",       // effort charset excludes separators
-		"clanker@high",      // takes neither model nor effort
-		"claude@",           // empty effort
-		"claude:opus@",      // empty effort after a model
-		"claude@hi/gh",      // effort charset excludes separators
+	// Pin the reason: a leading-dash effort refused merely as an unknown
+	// tool would still let a regression that drops the charset check pass
+	// here while splicing `--help` into the agent's argv.
+	cases := []struct {
+		in, want string
+	}{
+		{"gemini:flash@high", "gemini does not support specifying a reasoning effort"},
+		{"codex@hi/gh", "invalid effort"},
+		{"clanker@high", "clanker does not support specifying a reasoning effort"},
+		{"claude@", "empty effort"},
+		{"claude:opus@", "empty effort"},
+		{"claude@hi/gh", "invalid effort"},
 		// A leading dash makes the effort a flag to the agent CLI rather
 		// than its value: BuildCmd splices it straight after the effort
 		// flag (`--effort -x`), and validateModel refuses the same shape
 		// for a model for the same reason.
-		"claude:model@-x", "claude@--help", "codex:model@-c=evil",
+		{"claude:model@-x", "invalid effort"},
+		{"claude@--help", "invalid effort"},
+		{"codex:model@-c=evil", "invalid effort"},
 	}
-	for _, in := range cases {
-		if _, err := ParseSpecs(in); err == nil {
-			t.Errorf("%q should be rejected", in)
+	for _, c := range cases {
+		specs, err := ParseSpecs(c.in)
+		if err == nil {
+			t.Errorf("%q = %v, should be rejected", c.in, specs)
+			continue
+		}
+		if specs != nil {
+			t.Errorf("%q returned specs %v with error %v", c.in, specs, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q error %q, want it to name %q", c.in, err, c.want)
 		}
 	}
 }
@@ -299,15 +343,34 @@ func TestSplitProvider(t *testing.T) {
 }
 
 func TestParseBinRejects(t *testing.T) {
-	cases := []string{
-		"claude",       // no = separator
-		"=/bin/sh",     // no tool named
-		"claude=",      // no path given
-		"nope:/bin/sh", // unknown tool
+	// "nope=/bin/sh" is the unknown-tool case; the colon spelling it
+	// replaces ("nope:/bin/sh") never reaches the tool check, because it
+	// has no "=" and fails the format check first — pinning only err!=nil
+	// let that mislabelled case pass without ever exercising unknown-agent.
+	self, err := os.Executable()
+	if err != nil {
+		t.Skip("cannot locate this test binary")
 	}
-	for _, in := range cases {
-		if _, _, err := ParseBin(in); err == nil {
-			t.Errorf("%q should be rejected", in)
+	cases := []struct {
+		in, want string
+	}{
+		{"claude", "expected TOOL=PATH"},
+		{"=/bin/sh", "expected TOOL=PATH"},
+		{"claude=", "expected TOOL=PATH"},
+		{"nope=" + self, "unknown agent"},
+		{"nope:/bin/sh", "expected TOOL=PATH"},
+	}
+	for _, c := range cases {
+		tool, path, err := ParseBin(c.in)
+		if err == nil {
+			t.Errorf("%q = (%q, %q), should be rejected", c.in, tool, path)
+			continue
+		}
+		if tool != "" || path != "" {
+			t.Errorf("%q returned (%q, %q) with error %v", c.in, tool, path, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q error %q, want it to name %q", c.in, err, c.want)
 		}
 	}
 }
@@ -888,14 +951,21 @@ func TestBuildCmdZcode(t *testing.T) {
 // zcode has no --model and no effort flag, and its parser exits on an unknown
 // one, so neither can be pinned from the command line.
 func TestParseSpecsZcodeTakesNoModelOrEffort(t *testing.T) {
-	for _, in := range []string{"zcode:GLM-5.3", "zcode@high", "zcode:GLM-5.3@high"} {
-		_, err := ParseSpecs(in)
+	for _, c := range []struct{ in, want string }{
+		{"zcode:GLM-5.3", "zcode does not support specifying a model"},
+		{"zcode@high", "zcode does not support specifying a reasoning effort"},
+		{"zcode:GLM-5.3@high", "zcode does not support specifying a model"},
+	} {
+		specs, err := ParseSpecs(c.in)
 		if err == nil {
-			t.Errorf("%q should be rejected", in)
+			t.Errorf("%q = %v, should be rejected", c.in, specs)
 			continue
 		}
-		if strings.Contains(err.Error(), "unknown tool") {
-			t.Errorf("%q: zcode should be a known tool, got %v", in, err)
+		if specs != nil {
+			t.Errorf("%q returned specs %v with error %v", c.in, specs, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q error %q, want it to name %q", c.in, err, c.want)
 		}
 	}
 	got, err := ParseSpecs("zcode")
