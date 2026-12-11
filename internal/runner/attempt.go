@@ -386,6 +386,10 @@ func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneI
 		}
 	}
 
+	// spec.Label() is a string-allocating rendering of the one agent this
+	// attempt ran; the outcome switch below reads it in more than one arm
+	// (log line and Detail), so render it once, verbatim, before the switch.
+	label := spec.Label()
 	spentTokens, overBudget := cap.spent()
 	switch {
 	case overBudget:
@@ -394,21 +398,21 @@ func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneI
 		// costs what the last one did. The reading that stopped it is the
 		// ceiling, not a sum the caller has to add up.
 		r.logReview(loopNo, laneIdx, review, "OVER BUDGET: %s with %s after %s: one review spent %d tokens, "+
-			"the run's whole budget", review, spec.Label(),
+			"the run's whole budget", review, label,
 			humanize.Duration(res.Elapsed), spentTokens)
 		res.Status = StatusFail
 		res.Detail = fmt.Sprintf("stopped at %d tokens, the run's token budget", spentTokens)
 		r.forgetSession(spec)
 	case pr.Canceled:
-		r.logReview(loopNo, laneIdx, review, "Interrupted: %s (%s) after %s", review, spec.Label(), humanize.Duration(res.Elapsed))
+		r.logReview(loopNo, laneIdx, review, "Interrupted: %s (%s) after %s", review, label, humanize.Duration(res.Elapsed))
 		res.Status = StatusInterrupted
 		r.forgetSession(spec)
 	case pr.TimedOut:
-		r.logReview(loopNo, laneIdx, review, "TIMEOUT: %s (%s) after %s", review, spec.Label(), humanize.Duration(r.cfg.Timeout))
+		r.logReview(loopNo, laneIdx, review, "TIMEOUT: %s (%s) after %s", review, label, humanize.Duration(r.cfg.Timeout))
 		res.Status = StatusTimeout
 		r.forgetSession(spec)
 	case pr.Err != nil:
-		r.logReview(loopNo, laneIdx, review, "FAILED to launch %s for %s: %v", spec.Label(), review, pr.Err)
+		r.logReview(loopNo, laneIdx, review, "FAILED to launch %s for %s: %v", label, review, pr.Err)
 		res.Status = StatusFail
 		res.Detail = pr.Err.Error()
 		r.forgetSession(spec)
@@ -427,7 +431,7 @@ func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneI
 		// finished review. This sits below the cancel and timeout arms
 		// because those close the pipes on purpose, which a reader sees as
 		// the same broken pipe.
-		r.logReview(loopNo, laneIdx, review, "LOST OUTPUT: %s (%s) after %s: %v", review, spec.Label(),
+		r.logReview(loopNo, laneIdx, review, "LOST OUTPUT: %s (%s) after %s: %v", review, label,
 			humanize.Duration(res.Elapsed), pr.StreamErr)
 		res.Status = StatusFail
 		res.Detail = withNote("output stream ended early", pr.StreamErr.Error())
@@ -441,10 +445,10 @@ func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneI
 		}
 		interruptedOnCancel(ctx, &res)
 	case pr.ExitCode != 0:
-		r.logReview(loopNo, laneIdx, review, "FAILED: %s (%s) after %s, exit %d", review, spec.Label(),
+		r.logReview(loopNo, laneIdx, review, "FAILED: %s (%s) after %s, exit %d", review, label,
 			humanize.Duration(res.Elapsed), pr.ExitCode)
 		res.Status = StatusFail
-		res.Detail = withNote(fmt.Sprintf("%s exited %d", spec.Label(), pr.ExitCode), pr.Note)
+		res.Detail = withNote(fmt.Sprintf("%s exited %d", label, pr.ExitCode), pr.Note)
 		r.forgetSession(spec)
 		if retry, ok := r.retrySnapCall(ctx, review, pr.Note, false, loopNo, laneIdx, wt, snap, exclude, spec, firstAttempt, attempt); ok {
 			return retry
@@ -462,10 +466,10 @@ func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneI
 		}
 		if pr.Skipped && r.leftTreeAlone(ctx, wt, res) {
 			res.Status, res.Detail = StatusSkipped, pr.SkipReason
-			r.logReview(loopNo, laneIdx, review, "Skipped: %s (%s) in %s%s", review, spec.Label(),
+			r.logReview(loopNo, laneIdx, review, "Skipped: %s (%s) in %s%s", review, label,
 				humanize.Duration(res.Elapsed), withNote("", pr.SkipReason))
 		} else {
-			r.logReview(loopNo, laneIdx, review, "Done: %s (%s) in %s%s", review, spec.Label(),
+			r.logReview(loopNo, laneIdx, review, "Done: %s (%s) in %s%s", review, label,
 				humanize.Duration(res.Elapsed), linesNote(res))
 		}
 	}
