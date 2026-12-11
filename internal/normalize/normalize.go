@@ -502,9 +502,48 @@ func maybeResult(s, start string) bool {
 
 // maybeProgress gates progressRe: an anchored verb at a word boundary.
 // start is anchoredStart(s, ""), computed once by the caller.
+//
+// progressRe is (?i), and Go folds ſ (U+017F) to s and K (U+212A) to k, so
+// a verb spelled with either ("ſearching", "checKing", "proceſsing")
+// matches progressRe while no ASCII bucket matches it: hasAnchoredWordIn
+// buckets by the folded ASCII first byte and compares bytes, so a folded
+// rune at the anchor never reaches its bucket, and one in the interior
+// fails the byte compare against the bucket word. A non-ASCII rune among
+// the first maxProgressRunes runes of the anchor therefore defers to
+// progressRe -- the same trip-or-skip discipline maybeError applies to
+// the whole line. Lines the bucket already matched never scan, and
+// ordinary non-ASCII narration whose accent falls inside that window
+// pays one anchored regex run the ASCII fast path skipped; that is the
+// soundness price, and the alternative is downgrading folded verbs to
+// Plain. When the regex matches a folded spelling, classify's fallback
+// returns strings.ToLower of the matched text, ſ/K retained, which is
+// the collapse key those spellings have always had from that fallback.
 func maybeProgress(s, start string) bool {
-	return hasAnchoredWordIn(start, &progressByFirst)
+	if hasAnchoredWordIn(start, &progressByFirst) {
+		return true
+	}
+	for n, i := 0, 0; n < maxProgressRunes && i < len(start); n++ {
+		r, size := utf8.DecodeRuneInString(start[i:])
+		if r >= 0x80 {
+			return true
+		}
+		i += size
+	}
+	return false
 }
+
+// maxProgressRunes is the rune count of the longest progress word, the
+// window maybeProgress scans for a folded rune: a folded verb's runes
+// are the bucket word's runes, so no fold spelling reaches past it.
+var maxProgressRunes = func() int {
+	n := 0
+	for _, w := range progressWords {
+		if l := utf8.RuneCountInString(w); l > n {
+			n = l
+		}
+	}
+	return n
+}()
 
 // maybeTool: an anchored tool word, optionally behind the decoration
 // symbols allowed before it.
