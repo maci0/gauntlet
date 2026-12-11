@@ -50,8 +50,11 @@ func TestMakefileHonorsGoSum(t *testing.T) {
 	if !strings.Contains(text, "export GOTOOLCHAIN := local") {
 		t.Fatal("Makefile must export GOTOOLCHAIN=local so builds use the local toolchain rather than downloading over the network")
 	}
-	if !strings.Contains(text, "GOFLAGS= $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)") {
-		t.Fatal("make vuln must clear GOFLAGS and use the pinned govulncheck version")
+	if !strings.Contains(text, "GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)") {
+		t.Fatal("make vuln must clear GOFLAGS, name the pinned toolchain, and use the pinned govulncheck version")
+	}
+	if !strings.Contains(text, "GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)") {
+		t.Fatal("make staticcheck must clear GOFLAGS, name the pinned toolchain, and use the pinned staticcheck version")
 	}
 	if !strings.Contains(text, `mkdir -p "$(TMPDIR)"`) {
 		t.Fatal(`mkdir TMPDIR must quote the path: HOME can contain spaces`)
@@ -2477,6 +2480,16 @@ func TestShotsPreflightTheFontsItNames(t *testing.T) {
 	pipefail := strings.Index(shots, "set -euo pipefail")
 	if guard < 0 || pipefail < 0 || guard > pipefail {
 		t.Error("scripts/shots.sh must check BASH_VERSION before set -o pipefail, the first bashism a POSIX sh rejects")
+	}
+	// The renderer runs under uv, so the interpreter is pinned from
+	// .python-version and the ambient project is isolated: without either,
+	// uv takes the newest patch at or above the floor or the host system
+	// Python, and reads whatever project the maintainer's shell carries, so
+	// the checked-in picture follows the machine it was made on.
+	for _, want := range []string{"UV_PYTHON", ".python-version", "uv run --isolated"} {
+		if !strings.Contains(shots, want) {
+			t.Errorf("scripts/shots.sh must pin %q so the renderer interpreter does not follow the host", want)
+		}
 	}
 	// The frame render goes through make test-pkg, whose RUN_TESTS refuses
 	// a run that selected nothing: a bare `go test -run` exits 0 over a

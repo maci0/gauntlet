@@ -413,7 +413,7 @@ func designModules(design string) map[string]bool {
 }
 
 // The screenshot renderer and the scripts CI job must resolve the same rich.
-// `uv run scripts/shots/render.py` reads the PEP 723 header; the ty step
+// `uv run --isolated scripts/shots/render.py` reads the PEP 723 header; the ty step
 // passes `--with rich==...`. A floating header would screenshot with a
 // different renderer than CI typechecks.
 func TestShotRendererRichPinMatchesCI(t *testing.T) {
@@ -449,6 +449,10 @@ func TestScriptsJobPinsTheDeclaredPython(t *testing.T) {
 	want := `python-version: "` + declared + `"`
 	if !strings.Contains(ci, want) {
 		t.Errorf("ci.yml scripts job does not carry %q from .python-version; uvx would resolve the interpreter from the runner image instead of the tree", want)
+	}
+	shots := readRepoFile(t, filepath.Join(root, "scripts", "shots.sh"))
+	if !strings.Contains(shots, "UV_PYTHON") || !strings.Contains(shots, ".python-version") {
+		t.Errorf("scripts/shots.sh does not pin UV_PYTHON from .python-version; uv would resolve the newest patch at or above it or the host system Python, so a patch release changes the checked-in picture")
 	}
 }
 

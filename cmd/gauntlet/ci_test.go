@@ -126,6 +126,42 @@ func TestGoStepsCacheTheModuleGraph(t *testing.T) {
 	}
 }
 
+// Every workflow that installs uv must name the same action commit: the
+// SHA pin keeps each copy honest on its own, but two copies can still drift
+// to different commits, so the scripts job and any future job would run
+// different installers under the same UV_VERSION pin. Read over every
+// setup-uv step, so the next workflow that adds uv is covered.
+func TestUvStepsPinOneActionCommit(t *testing.T) {
+	dir := filepath.Join(moduleRoot(t), ".github", "workflows")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var steps int
+	ref := ""
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".yml") {
+			continue
+		}
+		name := ent.Name()
+		for line := range strings.SplitSeq(readRepoFile(t, filepath.Join(dir, name)), "\n") {
+			m := workflowUses.FindStringSubmatch(line)
+			if m == nil || !strings.HasPrefix(m[1], "astral-sh/setup-uv@") {
+				continue
+			}
+			steps++
+			if ref == "" {
+				ref = m[1]
+			} else if m[1] != ref {
+				t.Errorf("%s: astral-sh/setup-uv pins %q, earlier workflows pin %q; bump the action commit in one change so every job installs uv the same way", name, m[1], ref)
+			}
+		}
+	}
+	if steps == 0 {
+		t.Fatal("no workflow installs uv")
+	}
+}
+
 // Workflows are the supply-chain and release path. DESIGN.md pins actions by
 // commit SHA and runner images by name; a tag or a -latest image sneaking
 // back in would only be noticed after it had already run.

@@ -63,6 +63,15 @@ unset GOOS GOARCH
 export LC_ALL=C
 export TZ=UTC
 export SOURCE_DATE_EPOCH=0
+# The interpreter that renders the frames is pinned too: `uv run` otherwise
+# resolves the newest patch at or above .python-version, or the runner
+# image's system Python where uv has no managed one, so the same commit
+# screenshots under a different interpreter after a patch release.
+# SCRIPT_DIR is set before root is walked below; it names the repo root.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+UV_PYTHON="$(awk '{print; exit}' "$SCRIPT_DIR/.python-version" 2>/dev/null)"
+[ -n "$UV_PYTHON" ] || { echo "scripts/shots.sh cannot read .python-version at the repo root" >&2; exit 1; }
+export UV_PYTHON
 
 # Walk up to the module root rather than assuming where this script sits.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -165,7 +174,7 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 	# A process substitution masks the renderer's exit status, so a failed
 	# render used to leave w and h empty and rasterize an empty page. Take
 	# the output as a value instead and stop on a non-zero status.
-	if ! size="$(uv run --quiet "$root/scripts/shots/render.py" \
+	if ! size="$(uv run --isolated --quiet "$root/scripts/shots/render.py" \
 		"$work/$name.ansi" "$work/$name.svg" "$title")"; then
 		echo "$name: render failed" >&2
 		exit 1
