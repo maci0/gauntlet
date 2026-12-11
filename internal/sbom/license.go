@@ -56,6 +56,17 @@ var goListEnv = []string{
 	"GOINSECURE=",
 	"GOWORK=off",
 	"GOTOOLCHAIN=local",
+	// The two that relocate the lookup itself, closed the way the Makefile
+	// closes them: GO111MODULE=off would drop go.mod into GOPATH mode and
+	// resolve nothing here, and an ambient GOROOT points the toolchain at
+	// another standard library (an empty GOROOT is the documented "derive
+	// it from the binary" spelling, so the child finds its own root).
+	// GOEXPERIMENT and GOFIPS140 are closed empty/off for the same reason:
+	// either changes which toolchain runs the listing.
+	"GO111MODULE=on",
+	"GOROOT=",
+	"GOEXPERIMENT=",
+	"GOFIPS140=off",
 }
 
 // goListMaxBytes caps what `go list` may print. One line per module path and

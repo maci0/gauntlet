@@ -1466,7 +1466,7 @@ repro: ## verify reproducibility: build twice from different paths/locale/TZ, co
 				LC_ALL=C shasum -a 256 $(BINARY)_* > checksums.txt; \
 			fi) || exit 1; \
 			(cd "$(REPRO_DIR)/$$side" && $(GO) run ./cmd/sbom -o dist/sbom.json -version $(VERSION) dist/$(BINARY)_$(VERSION)_*) \
-				|| exit 1; \
+				|| { echo "repro: sbom generation failed on copy $$side" >&2; exit 1; }; \
 		done; \
 		for f in checksums.txt sbom.json; do \
 			cmp "$(REPRO_DIR)/a/dist/$$f" "$(REPRO_DIR)/b/dist/$$f" || exit 1; \

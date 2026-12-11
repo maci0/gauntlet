@@ -84,6 +84,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `make build GOEXPERIMENT=loopvar`, an ambient `GOROOT`, or
   `GO111MODULE=off` can no longer change the binary or break the build
   under the same command.
+- The SBOM inventory's license lookup closed the same toolchain pins the
+  Makefile closes (`GO111MODULE`, `GOROOT`, `GOEXPERIMENT`, `GOFIPS140`)
+  out of its `go list` child, so an ambient value cannot repoint the graph
+  the release inventory records; `make repro` likewise names a failed SBOM
+  generation instead of letting the comparison run over stale output.
 - The history prune now also drops index rows naming no journal under `runs/`
   (and id-less rows) on a within-bound prune that moves nothing, so `gauntlet
   runs` and doctor stop reporting a disagreement no listing can repair. It
