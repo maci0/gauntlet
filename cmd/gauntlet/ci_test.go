@@ -33,7 +33,11 @@ var (
 // level than the release ships — or fault on older CPUs — with the env
 // pin still reading v1 to every recipe-env check below. So the exported
 // GOFLAGS line itself must name no level spelling, and the level pins
-// must stay exported beside it.
+// must stay exported beside it. The GOFLAGS assignment must also carry
+// `override` and a separate export: without override a command-line
+// GOFLAGS replaces it, and without the export the ambient value reaches
+// recipes instead — either way the value read here is not the value
+// every build carries.
 func TestMakefileLevelPinCannotBeOverriddenByGOFLAGS(t *testing.T) {
 	text := makefileText(t)
 	recipe := ""
@@ -45,6 +49,12 @@ func TestMakefileLevelPinCannotBeOverriddenByGOFLAGS(t *testing.T) {
 	}
 	if recipe == "" {
 		t.Fatal("Makefile assigns no GOFLAGS; the level pin rides beside it and needs its value named")
+	}
+	if !strings.HasPrefix(strings.TrimSpace(recipe), "override GOFLAGS :=") {
+		t.Errorf("GOFLAGS assignment %q must carry override: a command-line GOFLAGS would replace -mod=readonly and move the shipped ISA beside the pin", recipe)
+	}
+	if !strings.Contains(text, "\nexport GOFLAGS\n") {
+		t.Error("Makefile must export GOFLAGS on its own line: without the export the ambient value, not -mod=readonly, reaches recipes beside the pin")
 	}
 	if !strings.Contains(recipe, "-mod=readonly") {
 		t.Errorf("GOFLAGS assignment %q must keep -mod=readonly as its whole value beside the level pins", recipe)
