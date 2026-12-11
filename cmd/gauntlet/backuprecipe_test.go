@@ -468,9 +468,15 @@ func TestBackupRecipeGivesOverlappingJobsTheirOwnTemporary(t *testing.T) {
 	dir := t.TempDir()
 	state := filepath.Join(dir, "state")
 	// Random bytes, so compressing 48 MiB of it takes long enough to be caught
-	// mid-write rather than over before the directory is read.
+	// mid-write rather than over before the directory is read. A zero slice
+	// compresses to almost nothing and finishes before the poll below can
+	// ever see two temporaries, so the overlap the test names never runs.
+	blob := make([]byte, 48<<20)
+	if _, err := rand.Read(blob); err != nil {
+		t.Fatal(err)
+	}
 	makeBlob(t, state, filepath.Join("runs", "2026-08-25", "20260825T131500Z-a91f.jsonl"),
-		make([]byte, 48<<20))
+		blob)
 
 	archive := filepath.Join(dir, "gauntlet-state.tgz")
 	recipe := backupRecipeFor(t, state, archive)

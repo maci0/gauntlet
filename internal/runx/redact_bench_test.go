@@ -67,13 +67,27 @@ func BenchmarkRedactPerLine(b *testing.B) {
 		"https://alice:hunter2secret@example.com/repo.git",
 		"ghp_0123456789abcdefABCDEF",
 	}
+	// hitWant[i] is the exact rewritten form of hit[i], as probeBenchmark
+	// pins below. The timed loop checks against it rather than merely
+	// "changed": a pass that stops reaching one seeded line while
+	// another pass still rewrites it would pass a changed-only check
+	// and report the dropped pass as a speed-up.
+	hitWant := []string{
+		"API_KEY=" + Redacted,
+		`{"client_secret": "` + Redacted + `"}`,
+		"myagent --api-key " + Redacted + " -p x",
+		"Authorization: Bearer " + Redacted,
+		"https://example.com/repo.git",
+		Redacted,
+	}
 	probeBenchmark(b, miss, hit)
 	for _, tc := range []struct {
 		name  string
 		lines []string
+		want  []string // exact expected output per line; hit only
 	}{
-		{"miss", miss},
-		{"hit", hit},
+		{"miss", miss, nil},
+		{"hit", hit, hitWant},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			b.ReportAllocs()
@@ -94,8 +108,8 @@ func BenchmarkRedactPerLine(b *testing.B) {
 					if benchSink != line {
 						b.Fatal("miss line was rewritten in the timed loop")
 					}
-				} else if benchSink == line {
-					b.Fatal("hit line left unredacted in the timed loop")
+				} else if want := tc.want[i%len(tc.lines)]; benchSink != want {
+					b.Fatal("hit line rewritten to the wrong form in the timed loop")
 				}
 			}
 			b.StopTimer()

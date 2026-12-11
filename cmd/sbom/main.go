@@ -189,6 +189,14 @@ func refuse(fs *flag.FlagSet, err error) error {
 // against anything. Nothing here says the module is untrustworthy, it says
 // the inventory cannot account for it, which is the gap this refuses.
 func checkInventory(mods []sbom.Module) error {
+	// An empty inventory is the verdict that covers nothing: a binary built
+	// with no third-party modules (or a test binary) yields no components,
+	// the loops below run zero times, and the release ships a document
+	// naming no dependency at all. Refuse it here so the gate in the
+	// release recipe fails rather than passing over nothing.
+	if len(mods) == 0 {
+		return errors.New("no modules to inventory: the binaries link nothing, so the document would name no dependency")
+	}
 	var unlicensed, unhashed []string
 	for _, m := range mods {
 		if m.License == "" {
