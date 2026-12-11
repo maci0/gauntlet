@@ -288,3 +288,19 @@ func TestDecoderParseStringMatchesParse(t *testing.T) {
 		}
 	}
 }
+
+// TestHeldTakePendingOverCap pins the room clamp: pending past the cap
+// (unreachable through take today, which appends only within room) must
+// emit the held line rather than slice with a negative bound and panic.
+func TestHeldTakePendingOverCap(t *testing.T) {
+	var h held
+	over := strings.Repeat("x", maxFragmentLine+100)
+	h.pending.WriteString(over)
+	got := h.take("abc\ndef")
+	if got != over+"\nabc" {
+		t.Fatalf("over-cap pending: take head = %q, want held line then fragment head", got[:min(len(got), 24)])
+	}
+	if rest := h.rest(); rest != "def" {
+		t.Fatalf("over-cap pending: rest = %q, want %q", rest, "def")
+	}
+}

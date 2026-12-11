@@ -538,7 +538,11 @@ const maxFragmentLine = 4 << 20
 func (h *held) take(fragment string) string {
 	var out strings.Builder
 	for fragment != "" {
-		room := maxFragmentLine - h.pending.Len()
+		// Clamp at zero: pending is bounded by construction (only the
+		// n == len(fragment) arm appends, and only within room), but a
+		// negative room would slice fragment[:negative] and panic if a
+		// future caller ever held more than the cap.
+		room := max(0, maxFragmentLine-h.pending.Len())
 		n := min(room, len(fragment))
 		if i := strings.IndexByte(fragment[:n], '\n'); i >= 0 {
 			out.WriteString(h.rest())
