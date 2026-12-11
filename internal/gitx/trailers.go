@@ -43,7 +43,10 @@ func aiTrailer(line string) bool {
 
 // containsFold reports whether s holds sub under ASCII case folding. The
 // trailers this matches are ASCII words; a non-ASCII rune simply never
-// matches those bytes, which is the answer ToLower gave for them too.
+// matches those bytes. ToLower folded most such runes the same way, with
+// one exception: U+0130 lowers to "i" plus a combining dot, so a key
+// spelled "made-wİth" compared equal after ToLower and is kept verbatim
+// here — the safe direction for a sweep that must not strip a human line.
 func containsFold(s, sub string) bool {
 	if len(sub) > len(s) {
 		return false

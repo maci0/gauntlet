@@ -15,14 +15,19 @@ import (
 // lexical pass masks comments and quoted text before recognizing identifiers;
 // it is a hint of domain behavior, not a parser or proof of an invariant.
 //
-// maskNonCode replaces every comment and quoted literal with one space,
-// exactly as the former domainNonCode regex did: /*...*/ (or to EOF), //...
-// and #... to end of line, triple-quoted strings (or to EOF), "..." with
-// backslash escapes, '...' with backslash escapes, and `...` to the next
-// backtick (or EOF). Hand-scanned: the regex was ~72% of the domain scan's
-// CPU (pprof on BenchmarkDomainSignals), and no other consumer needs the
-// match spans. Triple-quote openers win over their single-quote forms, as
-// the regex alternation ordered them.
+// maskNonCode replaces every comment and quoted literal with one space:
+// /*...*/ (or to EOF), //... and #... to end of line, triple-quoted
+// strings (or to EOF), "..." with backslash escapes, '...' with backslash
+// escapes, and `...` to the next backtick (or EOF). Hand-scanned: the
+// regex this replaced was ~72% of the domain scan's CPU (pprof on
+// BenchmarkDomainSignals), and no other consumer needs the match spans.
+// Triple-quote openers win over their single-quote forms, as the regex
+// alternation ordered them. One deliberate departure: a single-quoted
+// literal whose last byte before EOF is a backslash (an escape with
+// nothing after it) is not a literal at all — the regex's (?:\\.|...) star
+// cannot consume that byte, so the branch failed and the text passed
+// through verbatim. Reproducing that failure would leave a truncated
+// escape's tail readable as code, so the scan masks to EOF instead.
 func maskNonCode(head []byte) []byte {
 	var out []byte
 	for i := 0; i < len(head); {
@@ -65,7 +70,8 @@ func maskNonCode(head []byte) []byte {
 			continue
 		}
 		// Double/single quoted: backslash escapes the next byte; an
-		// unterminated literal runs to EOF.
+		// unterminated literal runs to EOF, including one ending on a
+		// lone backslash (see the departure note above).
 		if c == '"' || c == '\'' {
 			out = append(out, ' ')
 			q := c

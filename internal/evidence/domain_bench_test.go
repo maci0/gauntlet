@@ -12,6 +12,8 @@ import (
 // domainNonCode regex: each non-code span becomes one space, code bytes
 // pass through, line comments keep their newline, unterminated spans run
 // to EOF, and backslash escapes hold inside quoted literals.
+// The trailing-backslash rows below pin the one departure documented
+// on maskNonCode: the regex left that tail verbatim, the scan masks it.
 func TestMaskNonCodePinsRegexSemantics(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"a/*x*/b", "a b"},
@@ -27,6 +29,9 @@ func TestMaskNonCodePinsRegexSemantics(t *testing.T) {
 		{"a'''x'''b", "a b"},
 		{`a"""x`, "a "},
 		{"a\"x", "a "},
+		{`a"x\`, "a "},
+		{`a'x\`, "a "},
+		{`"#\`, " "},
 		{"OrderAggregateRoot", "OrderAggregateRoot"},
 		{"s := \"hi\" // c\nt := 1", "s :=    \nt := 1"},
 	} {
