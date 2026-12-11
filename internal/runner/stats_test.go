@@ -302,15 +302,15 @@ func TestFoldRefusesImplausibleFigures(t *testing.T) {
 	for range 3 {
 		big.Add(Result{Status: StatusOK, Tokens: 1 << 40})
 	}
-	if got := big.Tokens(); got != plausibleTotal() {
-		t.Fatalf("saturated total = %d, want %d", got, plausibleTotal())
+	if got := big.Tokens(); got != plausibleTotalValue {
+		t.Fatalf("saturated total = %d, want %d", got, plausibleTotalValue)
 	}
 	run := &Tokens{}
 	run.Add(math.MaxInt)
 	run.Add(1 << 40)
 	run.Add(1 << 40)
-	if got := run.Total(); got != plausibleTotal() {
-		t.Fatalf("shared tally = %d, want %d", got, plausibleTotal())
+	if got := run.Total(); got != plausibleTotalValue {
+		t.Fatalf("shared tally = %d, want %d", got, plausibleTotalValue)
 	}
 }
 

@@ -348,7 +348,7 @@ func TestSettleLineTotalsSaturate(t *testing.T) {
 	r.settle(q, res)
 	r.settle(q, res)
 	ol := r.roll.open[1]
-	want := plausibleTotal()
+	want := plausibleTotalValue
 	if ol.ins != want || ol.del != want {
 		t.Fatalf("loop line totals = %d/%d, want saturated %d/%d", ol.ins, ol.del, want, want)
 	}

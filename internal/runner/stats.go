@@ -153,7 +153,7 @@ func boundedCount(v int) int {
 	return v
 }
 
-// plausibleTotal is maxPlausibleTotal as an int: MaxInt where int never
+// plausibleTotalValue is maxPlausibleTotal as an int: MaxInt where int never
 // reaches the bound, which is the same refusal on that word size. Computed
 // once, at init: maxInt64Value never changes, and addBounded folds it per
 // added figure.
@@ -163,8 +163,6 @@ var plausibleTotalValue = func() int {
 	}
 	return math.MaxInt
 }()
-
-func plausibleTotal() int { return plausibleTotalValue }
 
 // maxDuration is the largest representable elapsed time. Summed elapsed times
 // saturate here rather than wrapping: an unwrapped sum goes negative past
@@ -206,7 +204,7 @@ func addBounded(total *int, add int) {
 	if add == 0 {
 		return
 	}
-	bound := plausibleTotal()
+	bound := plausibleTotalValue
 	if *total > bound-add {
 		*total = bound
 		return

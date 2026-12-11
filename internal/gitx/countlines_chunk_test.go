@@ -75,9 +75,7 @@ func countLinesShort(r io.Reader) int {
 // in gitx_test.go and fails only on a file larger than one read. The oracle
 // is a whole-bytes count over the same bodies, including the cap and sniff
 // boundaries the production constants name, so changing either constant
-// without the contract moving fails here. A short reader is planted too:
-// a read that returns less than the buffer must still be counted to EOF,
-// not to the first short chunk.
+// without the contract moving fails here.
 func TestCountLinesFromChunkBoundaries(t *testing.T) {
 	chunkOracle := func(body []byte) int {
 		if len(body) == 0 {
