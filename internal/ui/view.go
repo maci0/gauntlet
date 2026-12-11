@@ -65,6 +65,11 @@ func (m *model) View() string {
 	// been handed and then every row of them again to pad to it, and a profile
 	// of a busy frame put a third of its CPU there.
 	rows := []string{m.renderHeader()}
+	// One frame table and one edge for the whole frame: every block below
+	// is inner wide, so the table lookup and the edge run were rebuilt
+	// four times a frame for the same bytes.
+	f := frameTable()
+	edge := frameEdge(f, max(inner+2, 1))
 	for _, block := range []struct {
 		title          string
 		content        string
@@ -81,8 +86,6 @@ func (m *model) View() string {
 		// out to it, so the four titles are filled where the width is known.
 		// The rows are built directly: splitting panel's joined string here
 		// allocated a slice per panel per frame only to re-join it below.
-		f := frameTable()
-		edge := frameEdge(f, max(block.innerW+2, 1))
 		body := panelLines(f, block.content, block.innerW, block.innerH)
 		rows = append(rows, pad(panelTitleRow(block.title, block.innerW), m.w),
 			f.topStart+edge+f.topEnd)
@@ -405,9 +408,13 @@ func (m *model) renderLanes(w, h int) string {
 
 		var work string
 		if l.review != "" {
+			// Elapsed since the lane started is read twice below (the meter
+			// fraction and the elapsed column) and is the same duration
+			// both times: m.now is fixed for the frame.
+			elapsed := m.now.Sub(l.start)
 			frac := 0.0
 			if m.cfg.Timeout > 0 {
-				frac = m.now.Sub(l.start).Seconds() / m.cfg.Timeout.Seconds()
+				frac = elapsed.Seconds() / m.cfg.Timeout.Seconds()
 			}
 			name := reviewShort(l.review)
 			if l.attempt > 1 {
@@ -417,11 +424,11 @@ func (m *model) renderLanes(w, h int) string {
 			}
 			work = pad(styleValue.Render(trim(name, revW)), revW) + " " +
 				meter(frac, meterW, hue) + " " +
-				pad(styleDim.Render(trim(humanize.Duration(m.now.Sub(l.start)), elapsedW)), elapsedW)
+				pad(styleDim.Render(trim(humanize.Duration(elapsed), elapsedW)), elapsedW)
 		} else {
 			work = pad(styleDim.Render("idle"), revW) + " " +
 				styleTrack.Render(meterTrackRun(meterW)) + " " +
-				strings.Repeat(" ", elapsedW)
+				spaces(elapsedW)
 		}
 
 		// The label is an agent name plus, on a multi-directory run, a directory
@@ -550,6 +557,10 @@ const (
 // anything moving.
 const motionStill = "◐"
 
+// thinkingFrames is thinkGlyph's turning set, fixed: building the slice
+// literal per call allocated it on every glyph draw.
+var thinkingFrames = []string{"◐", "◓", "◑", "◒"}
+
 // feedMarkError is the one-cell character prefixed to an error feed line and
 // the word the help overlay names it by. It was styled "!" inline at one call
 // site and spelled as a bare "!" in the overlay, so a rename of one left the
@@ -583,8 +594,12 @@ const (
 // The values that mean off come from envx, the same reader the color-force
 // variables go through: the list is stated once in docs/CLI.md, and a second
 // copy here is one that answers differently the moment one of them is edited.
+// motionEnvs is the read order motionOff consults, fixed for the process
+// life: building the slice per call allocated it on every tick lookup.
+var motionEnvs = []string{envNoAnimation, envNoMotion, envReducedMotion}
+
 func motionOff() bool {
-	for _, env := range []string{envNoAnimation, envNoMotion, envReducedMotion} {
+	for _, env := range motionEnvs {
 		v, set := os.LookupEnv(env)
 		if !set {
 			continue
@@ -661,14 +676,13 @@ func thinkGlyph(now, last time.Time) string {
 	if motionStillNow() {
 		return motionStill
 	}
-	frames := []string{"◐", "◓", "◑", "◒"}
 	// UnixNano is negative before 1970, and Go's remainder keeps the
 	// dividend's sign, so a pre-epoch now would index frames at -1 and panic.
-	i := now.UnixNano() / int64(thinkingFrame) % int64(len(frames))
+	i := now.UnixNano() / int64(thinkingFrame) % int64(len(thinkingFrames))
 	if i < 0 {
-		i += int64(len(frames))
+		i += int64(len(thinkingFrames))
 	}
-	return frames[i]
+	return thinkingFrames[i]
 }
 
 // otherCount is how many reviews ended in a status this build does not name.
@@ -1676,12 +1690,12 @@ func spread(left, right string, w int) string {
 	if gap < 1 {
 		return clip(left, w)
 	}
-	return left + strings.Repeat(" ", gap) + right
+	return left + spaces(gap) + right
 }
 
 func pad(s string, w int) string {
 	if gap := w - cellWidth(s); gap > 0 {
-		return s + strings.Repeat(" ", gap)
+		return s + spaces(gap)
 	}
 	return s
 }
@@ -1691,7 +1705,7 @@ func pad(s string, w int) string {
 // grapheme again for the same number.
 func padW(s string, w, width int) string {
 	if gap := w - width; gap > 0 {
-		return s + strings.Repeat(" ", gap)
+		return s + spaces(gap)
 	}
 	return s
 }

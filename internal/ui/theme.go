@@ -341,7 +341,37 @@ func frameEdge(t *frameParts, n int) string {
 	if n <= 0 {
 		return ""
 	}
+	if n < len(edgeRuns) {
+		return t.edgeOpen + edgeRuns[n] + t.reset
+	}
 	return t.edgeOpen + strings.Repeat("\u2500", n) + t.reset
+}
+
+// edgeRuns and spaceRuns are the runs frameEdge and the padding below draw
+// again and again: a panel edge is the pane width every frame and a padding
+// gap is a handful of spaces, so both were rebuilt by strings.Repeat per
+// call. A run past the table falls back to the repeat it replaces.
+var edgeRuns = func() (t []string) {
+	for n := range 512 {
+		t = append(t, strings.Repeat("\u2500", n))
+	}
+	return t
+}()
+
+var spaceRuns = func() (t []string) {
+	for n := range 513 {
+		t = append(t, strings.Repeat(" ", n))
+	}
+	return t
+}()
+
+// spaces is n spaces: the table above for the short runs a frame pads and
+// spreads, the repeat past it.
+func spaces(n int) string {
+	if n >= 0 && n < len(spaceRuns) {
+		return spaceRuns[n]
+	}
+	return strings.Repeat(" ", n)
 }
 
 // frameRow is one row inside a frame: a left glyph, the padding, the content,
@@ -422,8 +452,16 @@ func padBlock(content string, innerW, innerH int) string {
 // hand rather than by strings.Split on the joined copy, so a panel pays the
 // split-and-join round trip once instead of twice.
 func paddedLines(content string, innerW, innerH int) []string {
-	content = strings.ReplaceAll(content, "\r\n", "\n")
-	content = strings.ReplaceAll(content, "\t", strings.Repeat(" ", tabCells))
+	// Both rewrites copy the whole block even when nothing matches, and a
+	// panel's content carries neither a tab nor a CRLF on the frame path
+	// (every builder under it writes bare \n lines), so the copy is paid
+	// only for a block that actually carries one.
+	if strings.Contains(content, "\r\n") {
+		content = strings.ReplaceAll(content, "\r\n", "\n")
+	}
+	if strings.Contains(content, "\t") {
+		content = strings.ReplaceAll(content, "\t", strings.Repeat(" ", tabCells))
+	}
 	lines := strings.Split(content, "\n")
 	if len(lines) > innerH {
 		lines = lines[:innerH]
@@ -445,12 +483,12 @@ func paddedLines(content string, innerW, innerH int) []string {
 			w = cellWidth(ln)
 		}
 		if gap := innerW - w; gap > 0 {
-			ln += strings.Repeat(" ", gap)
+			ln += spaces(gap)
 		}
 		lines[i] = ln
 	}
 	for len(lines) < innerH {
-		lines = append(lines, strings.Repeat(" ", innerW))
+		lines = append(lines, spaces(innerW))
 	}
 	return lines
 }
