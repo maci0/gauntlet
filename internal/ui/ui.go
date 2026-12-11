@@ -167,13 +167,20 @@ type reviewState struct {
 }
 
 type laneState struct {
-	review  string
-	start   time.Time
-	done    int
-	failed  int
-	tokens  int       // finished reviews only
-	lines   []float64 // output lines per second, newest last
-	pending float64
+	// label is the lane's key as drawn, and labelRaw the key it was
+	// sanitized from. A lane's key never changes after lane() appends it
+	// to laneOrd, so renderLanes reads the sanitized form back instead
+	// of re-running Sanitize(trim) per lane per frame; a test that
+	// rewrites laneOrd in place misses on labelRaw and re-sanitizes.
+	labelRaw string
+	label    string
+	review   string
+	start    time.Time
+	done     int
+	failed   int
+	tokens   int       // finished reviews only
+	lines    []float64 // output lines per second, newest last
+	pending  float64
 	// lineRate is the last sampled output rate, the figure the lane's
 	// sparkline draws. A sparkline is a shape, so the number beside it is
 	// what says the same thing in text (SC 1.1.1); it stays zero for a lane
@@ -991,7 +998,7 @@ func (m *model) lane(label string) *laneState {
 	if l, ok := m.lanes[label]; ok {
 		return l
 	}
-	l := &laneState{}
+	l := &laneState{labelRaw: label, label: normalize.Sanitize(label)}
 	m.lanes[label] = l
 	m.laneOrd = append(m.laneOrd, label)
 	m.hues.get(label)

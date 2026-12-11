@@ -186,6 +186,17 @@ type picker struct {
 	needleFor string
 	needleVal string
 	needleOk  bool
+
+	// nameW caches reviewPanel's widest review label over the visible
+	// rows, keyed exactly like rowsCache: (filter, open, a by-value
+	// groups snapshot). The width is a pure function of that key, so a
+	// hit returns the identical column; cursor and window moves keep it.
+	nameW       int
+	nameWFilter string
+	nameWOpen   []bool
+	nameWGroups []PickGroup
+	nameWCount  int
+	nameWValid  bool
 }
 
 // The indexes of the run-pane rows that the other panes reach into.

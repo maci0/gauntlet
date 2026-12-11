@@ -458,9 +458,17 @@ func (m *model) renderLanes(w, h int) string {
 		// The label is an agent name plus, on a multi-directory run, a directory
 		// name the reviewed repository chose. trim measures and cuts it but does
 		// not clean it, so a label holding an escape sequence or a control
-		// character would reach this screen: sanitize here, where every lane
-		// label is drawn, rather than at each place one is built.
-		prefix := pad(styled(hue, trim(normalize.Sanitize(label), nameW)), nameW) + " " + work + "  "
+		// character would reach this screen: lane() sanitizes it once, when
+		// the lane is created, and the sanitized form is read back here.
+		// A lane a test built by writing lanes/laneOrd directly has no
+		// cached form, so the raw label is sanitized once here and cached
+		// on the lane: the bytes are Sanitize(label) either way.
+		cleanLabel := l.label
+		if l.labelRaw != label {
+			cleanLabel = normalize.Sanitize(label)
+			l.label, l.labelRaw = cleanLabel, label
+		}
+		prefix := pad(styled(hue, trim(cleanLabel, nameW)), nameW) + " " + work + "  "
 		// The prefix's width is arithmetic: trim holds each name to its
 		// column and pad fills it there, the meter is meterW one-cell
 		// glyphs (meter floors a narrower width at three), and the joins

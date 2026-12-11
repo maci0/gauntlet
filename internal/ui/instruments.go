@@ -55,7 +55,25 @@ func chart(vals []float64, w, h int) string {
 	if w <= 0 || h <= 0 {
 		return ""
 	}
-	colAt, peak := tailWindow(vals, w)
+	// The tail window tailCols materializes, taken inline: the column
+	// loop below reads off+index directly instead of calling tailWindow's
+	// closure once per column (chart runs per lane plus the activity
+	// strip every frame). Zero padding and cleanSample are verbatim:
+	// cx < off is the closure's 0, and cleanSample(0) is 0.
+	vs := vals
+	if len(vs) > w {
+		vs = vs[len(vs)-w:]
+	}
+	peak := 0.0
+	for _, v := range vs {
+		if v > peak && !math.IsInf(v, 0) {
+			peak = v
+		}
+	}
+	if peak <= 0 {
+		peak = 1
+	}
+	off := w - len(vs)
 	dotH := h * 4
 	// One lookup of the glyph table for the whole chart, not one per cell.
 	glyphs := chartGlyphTable()
@@ -78,7 +96,11 @@ func chart(vals []float64, w, h int) string {
 	// The activity strip is the frame's widest chart, and asking for them per
 	// cell asked h times for the same division and the same ramp step.
 	for cx := range w {
-		frac := clamp01(colAt(cx) / peak)
+		sample := 0.0
+		if cx >= off {
+			sample = cleanSample(vs[cx-off])
+		}
+		frac := clamp01(sample / peak)
 		level := frac * float64(dotH)
 		// step is the index of the color a data cell of this column is drawn
 		// in: the heat ramp's for data, the track for the unlit baseline.

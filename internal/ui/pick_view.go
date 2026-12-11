@@ -880,11 +880,33 @@ func (p *picker) reviewPanel(w, h int) string {
 	rows := p.rows()
 	from, to := p.window(paneReviews, len(rows), h)
 	// One name column for the whole pane, so the descriptions line up.
+	// The widest label over the visible rows is cached under the same
+	// key rows() itself validates (filter, open, and a by-value groups
+	// snapshot): a frame that only moves the cursor reuses it instead
+	// of re-scanning every label through Sanitize and cellWidth, and a
+	// handler that rewrites a review misses rows()'s key, rebuilds the
+	// rows, and recomputes the width with them. rows() above has just
+	// re-validated p.rowsKey* against the live config, so the cached
+	// answer is reused only while that key still matches this frame.
 	nameW := 4
-	for _, r := range rows {
-		if r.kind == rowReview {
-			nameW = max(nameW, cellWidth(reviewLabel(r.review)))
+	if p.nameWValid && p.nameWFilter == p.filter && rowsOpenEqual(p.nameWOpen, p.open) &&
+		groupsEqual(p.nameWGroups, p.cfg.Groups) && p.nameWCount == len(rows) {
+		nameW = p.nameW
+	} else {
+		for _, r := range rows {
+			if r.kind == rowReview {
+				nameW = max(nameW, cellWidth(reviewLabel(r.review)))
+			}
 		}
+		p.nameW, p.nameWFilter = nameW, p.filter
+		p.nameWOpen = append(p.nameWOpen[:0], p.open...)
+		p.nameWGroups = p.nameWGroups[:0]
+		for _, g := range p.cfg.Groups {
+			p.nameWGroups = append(p.nameWGroups, PickGroup{Name: g.Name,
+				Reviews: append([]PickReview(nil), g.Reviews...)})
+		}
+		p.nameWCount = len(rows)
+		p.nameWValid = true
 	}
 	nameW = min(nameW, inner/3)
 	lines := make([]string, 0, h)
