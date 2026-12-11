@@ -462,3 +462,24 @@ func TestElapsedSumsSaturate(t *testing.T) {
 		t.Fatalf("addElapsed(1s,2s) = %v, want 3s", got)
 	}
 }
+
+// TestByAgentRateUsesTimedShareAlone pins the zero case of the timed-share
+// rule: a timed result that reported no tokens leaves TimedTokens at 0, and
+// untimed tokens folded for the same agent must not ride its seconds into an
+// inflated rate. The hand-built fallback (no timed result folded) still
+// reads Tokens; that case is pinned in stats_test.go.
+func TestByAgentRateUsesTimedShareAlone(t *testing.T) {
+	st := NewStats(time.Now(), nil)
+	st.Add(Result{Review: "a-review", Status: StatusOK, Elapsed: 20 * time.Second,
+		Agent: agent.Spec{Tool: "claude"}})
+	st.Add(Result{Review: "b-review", Status: StatusOK, Tokens: 900,
+		Agent: agent.Spec{Tool: "claude"}})
+	for _, a := range st.ByAgent() {
+		if a.Tokens != 900 || a.TimedTokens != 0 {
+			t.Fatalf("per-agent totals = %+v, want 900 tokens, 0 timed", a)
+		}
+		if got := a.TokensPerSec(); got != 0 {
+			t.Fatalf("TokensPerSec = %v, want 0: untimed tokens over timed seconds", got)
+		}
+	}
+}

@@ -307,6 +307,7 @@ func (s *Stats) fold(r Result) {
 	addBounded(&a.Tokens, r.Tokens)
 	addBounded(&a.Thinking, r.Thinking)
 	if r.Elapsed > 0 {
+		a.HasTimed = true
 		a.Elapsed = addElapsed(a.Elapsed, r.Elapsed)
 		addBounded(&a.TimedTokens, r.Tokens)
 	}
@@ -564,9 +565,12 @@ type AgentSummary struct {
 	Thinking int
 	Elapsed  time.Duration
 	// TimedTokens is the share of Tokens from results with positive
-	// Elapsed. Zero on a summary built by hand: TokensPerSec then falls
-	// back to Tokens, the only numerator such a summary carries.
+	// Elapsed. HasTimed distinguishes a folded summary whose timed
+	// results reported no tokens (TimedTokens 0, no rate) from one built
+	// by hand, where TokensPerSec falls back to Tokens, the only
+	// numerator such a summary carries.
 	TimedTokens int
+	HasTimed    bool
 }
 
 // TokensPerSec is the agent's throughput, or 0 when there is nothing to divide
@@ -575,7 +579,7 @@ type AgentSummary struct {
 // results cannot inflate a rate whose denominator never counted their seconds.
 func (a AgentSummary) TokensPerSec() float64 {
 	tokens := a.TimedTokens
-	if tokens == 0 {
+	if tokens == 0 && !a.HasTimed {
 		tokens = a.Tokens
 	}
 	if tokens <= 0 || a.Elapsed < time.Second {
