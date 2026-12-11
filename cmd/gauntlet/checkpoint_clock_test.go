@@ -4,6 +4,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"testing"
 	"time"
@@ -134,4 +135,17 @@ func mustCheckpointPath(t *testing.T, runID string) string {
 		t.Fatalf("checkpoint path for %s: %v", runID, err)
 	}
 	return path
+}
+
+// A planted negative Reloads is not a count: its successor is the first
+// reload, not a still-negative generation laneTag drops to generation 0,
+// indistinguishable from a fresh run. Pins nextReloads on the resume
+// path's saturating guard (checkpoint_busy_test covers positive saturation).
+func TestNextReloadsTreatsNegativeAsNoPriorReload(t *testing.T) {
+	if got := nextReloads(-5); got != 1 {
+		t.Fatalf("nextReloads(-5) = %d, want 1", got)
+	}
+	if got := nextReloads(math.MinInt); got != 1 {
+		t.Fatalf("nextReloads(MinInt) = %d, want 1", got)
+	}
 }

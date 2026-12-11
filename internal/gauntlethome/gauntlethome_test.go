@@ -932,3 +932,22 @@ func TestMkdirAllPrivateDurableBuildsTheChainAndKeepsTheRefusal(t *testing.T) {
 		t.Errorf("mkdirAllPrivate reported creating %v on a tree that exists", made)
 	}
 }
+
+// A negative age is not a duration: the cutoff would move into the future
+// and sweep every file the prefix matches, however fresh. The sweep is a
+// no-op instead, for the ordinary negative and for a value whose negation
+// would overflow a Duration.
+func TestSweepStaleTempsNegativeAgeSweepsNothing(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	fresh := filepath.Join(dir, ".prefix-new")
+	if err := os.WriteFile(fresh, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, age := range []time.Duration{-time.Hour, -1 << 62} {
+		SweepStaleTemps(dir, ".prefix-", age, func() time.Time { return now })
+		if _, err := os.Stat(fresh); err != nil {
+			t.Errorf("age %v swept a fresh file: %v", age, err)
+		}
+	}
+}

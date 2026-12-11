@@ -479,6 +479,15 @@ func SweepStaleTemps(dir, prefix string, age time.Duration, now func() time.Time
 	if now == nil {
 		now = time.Now
 	}
+	// Age is a duration, so a negative one is not a duration either: the
+	// cutoff would move into the future and sweep every file the prefix
+	// matches, however fresh, where the caller meant "keep everything
+	// younger than age". Clamp it to a no-op age that sweeps nothing: a
+	// file modified exactly now still survives the After check below, and
+	// one modified in the future keeps surviving it too.
+	if age < 0 {
+		return
+	}
 	cutoff := now().Add(-age)
 	for _, e := range entries {
 		name := e.Name()

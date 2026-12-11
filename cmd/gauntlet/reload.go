@@ -151,8 +151,15 @@ func addLoopsSaturating(a, b int) int {
 // nextReloads is the reload count a successor records. It saturates at
 // math.MaxInt rather than wrapping negative, for the same corrupt-handoff
 // reason Loops saturates (and the same guard checkpoint.go applies to the
-// resume path into doReload).
+// resume path into doReload). A negative recorded count is not a count
+// either: it reads as zero prior reloads, so its successor is the first
+// reload rather than staying negative — a negative Generation is dropped
+// by laneTag's > 0 guard, which would name the resumed run as generation
+// 0, indistinguishable from a fresh run it must not reuse branches with.
 func nextReloads(prior int) int {
+	if prior < 0 {
+		return 1
+	}
 	if prior < math.MaxInt {
 		return prior + 1
 	}
