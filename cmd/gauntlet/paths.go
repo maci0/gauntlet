@@ -31,6 +31,13 @@ func resolveDirs(opts *options) ([]string, error) {
 		label = "--dirs"
 	}
 	out := make([]string, 0, len(list))
+	// seenReal and seenInfo parallel out: each accepted dir's RealPath and
+	// FileInfo, computed once when it is accepted. Recomputing them per
+	// candidate re-ran EvalSymlinks (a stat per path component) and a Stat
+	// for every preceding dir on every new dir, so a glob matching N trees
+	// cost O(N^2) symlink walks.
+	var seenReal []string
+	var seenInfo []os.FileInfo
 	for _, entry := range list {
 		expanded, err := gauntlethome.ExpandPath(entry)
 		if err != nil {
@@ -86,12 +93,12 @@ func resolveDirs(opts *options) ([]string, error) {
 			// differ only by normalization form apart.
 			dup := false
 			realAbs := gitx.RealPath(abs)
-			for _, prev := range out {
-				if realAbs == gitx.RealPath(prev) {
+			for j := range out {
+				if realAbs == seenReal[j] {
 					dup = true
 					break
 				}
-				if pfi, err := os.Stat(prev); err == nil && os.SameFile(fi, pfi) {
+				if os.SameFile(fi, seenInfo[j]) {
 					dup = true
 					break
 				}
@@ -100,6 +107,8 @@ func resolveDirs(opts *options) ([]string, error) {
 				continue // one tree twice would just block on its own lock
 			}
 			out = append(out, abs)
+			seenReal = append(seenReal, realAbs)
+			seenInfo = append(seenInfo, fi)
 		}
 		if globbed && added == 0 {
 			return nil, fmt.Errorf("%s: %q matched no directories", label, entry)

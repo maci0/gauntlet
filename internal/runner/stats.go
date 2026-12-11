@@ -386,8 +386,8 @@ func (s *Stats) DetailDropped() int {
 // end of the list.
 func (s *Stats) Results() []Result {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	out := append([]Result(nil), s.detail()...)
+	s.mu.Unlock()
 	slices.SortStableFunc(out, byReviewName())
 	return out
 }
@@ -534,11 +534,11 @@ func (a AgentSummary) TokensPerSec() float64 {
 // look for it.
 func (s *Stats) ByAgent() []AgentSummary {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	out := make([]AgentSummary, 0, len(s.byAgent))
 	for _, a := range s.byAgent {
 		out = append(out, *a)
 	}
+	s.mu.Unlock()
 	byLabel := fuzzy.Comparator()
 	slices.SortFunc(out, func(a, b AgentSummary) int { return byLabel(a.Label, b.Label) })
 	return out
@@ -563,13 +563,13 @@ func (s *Stats) ByAgent() []AgentSummary {
 // nonzero exit it causes, exactly as the journal's FAILED column does.
 func (s *Stats) Failures() []Result {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	var out []Result
 	for _, r := range s.detail() {
 		if r.Status.Failed() {
 			out = append(out, r)
 		}
 	}
+	s.mu.Unlock()
 	slices.SortStableFunc(out, byReviewName())
 	return out
 }

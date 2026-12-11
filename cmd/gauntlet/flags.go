@@ -1644,13 +1644,16 @@ func spellFlag(name string) string {
 func spellFlags(names []string) string {
 	// A shorthand and the long name it is registered beside are one flag, so
 	// the pair is written as `-C/--dir` and the long name is not repeated.
-	paired := map[string]bool{}
+	// One pass over the help table, with membership in names as a set.
+	inNames := make(map[string]bool, len(names))
 	for _, n := range names {
-		for _, g := range helpGroups {
-			for _, f := range g.Flags {
-				if f.Short == n && slices.Contains(names, f.Long) {
-					paired[f.Long] = true
-				}
+		inNames[n] = true
+	}
+	paired := map[string]bool{}
+	for _, g := range helpGroups {
+		for _, f := range g.Flags {
+			if inNames[f.Short] && inNames[f.Long] {
+				paired[f.Long] = true
 			}
 		}
 	}
