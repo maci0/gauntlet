@@ -191,12 +191,12 @@ func BenchmarkIndexScan(b *testing.B) {
 		b.Run(label(rows), func(b *testing.B) {
 			seedIndex(b, rows)
 			// The timed needle sits on the last row, so each iteration walks
-			// the whole file before it can answer. An absent needle would
-			// walk it too, but a scan that stopped at the first row would
-			// still answer absent correctly (not found) and time a prefix as
-			// a speed-up; the last-row needle fails that probe. A scan that
-			// never opens the file still finds nothing, so the probe also
-			// covers the empty read.
+			// the whole file before it can answer. A scan that stopped at
+			// the first row would still answer an absent needle correctly
+			// (not found, BenchmarkIndexScanAbsent below) and time a prefix
+			// as a speed-up; the last-row needle fails that probe. A scan
+			// that never opens the file still finds nothing, so the probe
+			// also covers the empty read.
 			last := "r" + strconv.Itoa(rows-1)
 			if found, err := scanIndexFor(last); err != nil || !found {
 				b.Fatalf("seeded index did not name %s: found=%v err=%v", last, found, err)
@@ -222,13 +222,41 @@ func scanIndexFor(runID string) (bool, error) {
 	return indexNamesRun(runID)
 }
 
-func label(n int) string {
-	switch {
-	case n >= 1000:
-		return strconv.Itoa(n/1000) + "k"
-	default:
-		return strconv.Itoa(n)
+// BenchmarkIndexScanAbsent measures the other duplicate-check ending: a
+// needle the index does not hold. indexNamesRun settles a miss in the
+// streaming memmem pass alone, with no per-line decode walk, so this case
+// is the miss path's cost on its own. Without it, a change that sped the
+// hit path (BenchmarkIndexScan) by making the miss path walk and decode
+// every line -- or the reverse -- moved a verdict no figure reported: the
+// append benchmarks include this scan, but under a write and sync that
+// bury a miss-only regression at small row counts.
+func BenchmarkIndexScanAbsent(b *testing.B) {
+	for _, rows := range []int{100, 1000, 10000} {
+		b.Run(label(rows), func(b *testing.B) {
+			seedIndex(b, rows)
+			absent := "r" + strconv.Itoa(rows)
+			if found, err := scanIndexFor(absent); err != nil || found {
+				b.Fatalf("seeded index named absent %s: found=%v err=%v", absent, found, err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				switch found, err := scanIndexFor(absent); {
+				case err != nil:
+					b.Fatal(err)
+				case found:
+					b.Fatalf("the index gained a row naming absent %s", absent)
+				}
+			}
+		})
 	}
+}
+
+func label(n int) string {
+	if n >= 1000 {
+		return strconv.Itoa(n/1000) + "k"
+	}
+	return strconv.Itoa(n)
 }
 
 // BenchmarkAllJournals measures listing the whole runs tree: every journal
