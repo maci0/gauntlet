@@ -511,10 +511,13 @@ func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (strin
 	if l.failed > 0 {
 		failStyle = paletteBad
 	}
-	segs := []string{
-		renderPalette(paletteValue, fmt.Sprint(l.done)) + renderPalette(paletteDim, " done"),
-		renderPalette(failStyle, fmt.Sprint(l.failed)) + renderPalette(paletteDim, " fail"),
-	}
+	// Fixed capacity: the most segments there are is seven, and growing the
+	// slice past two reallocated it on every frame.
+	segs := make([]string, 0, 7)
+	segs = append(segs,
+		renderPalette(paletteValue, fmt.Sprint(l.done))+renderPalette(paletteDim, " done"),
+		renderPalette(failStyle, fmt.Sprint(l.failed))+renderPalette(paletteDim, " fail"),
+	)
 	// A count is shown once one was reported, by the finished reviews or by
 	// the running one. An agent that reports only at the end of a turn has
 	// reported nothing until then, and a zero read mid-run is taken for a
@@ -539,17 +542,22 @@ func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (strin
 	if t := boundedToken(l.thinkTokens, l.liveThinking); t > 0 {
 		segs = append(segs, renderPalette(paletteThink, thinkGlyph(m.now, l.lastThinkAt)+" "+humanize.Count(t)))
 	}
-	out := segs[0]
-	outW := cellWidth(out)
+	// Join in one builder sized from the visible segments: the += form
+	// copied the whole prefix again per segment, every frame.
+	var b strings.Builder
+	b.Grow(len(segs[0]))
+	b.WriteString(segs[0])
+	outW := cellWidth(segs[0])
 	for _, s := range segs[1:] {
 		sw := cellWidth(s)
 		if outW+2+sw > w {
-			return out, outW, true
+			return b.String(), outW, true
 		}
-		out += "  " + s
+		b.WriteString("  ")
+		b.WriteString(s)
 		outW += 2 + sw
 	}
-	return out, outW, false
+	return b.String(), outW, false
 }
 
 // thinkingStill is how long after the last growth in reasoning the glyph stops
@@ -744,20 +752,24 @@ func (m *model) gridTitle(w int) string {
 // the ones carrying the most state, so the least important segment goes before
 // any word is broken. The first segment always stays: it is the panel's name.
 func fitTitle(segs []string, w int) string {
-	out := segs[0]
-	dw := cellWidth(out)
+	var b strings.Builder
+	b.Grow(len(segs[0]))
+	b.WriteString(segs[0])
+	dw := cellWidth(segs[0])
 	for _, s := range segs[1:] {
 		sw := cellWidth(s)
 		if dw+2+sw > w {
 			if dw+3 <= w {
-				out += "  " + renderPalette(paletteFaint, "…")
+				b.WriteString("  ")
+				b.WriteString(renderPalette(paletteFaint, "…"))
 			}
-			return out
+			return b.String()
 		}
-		out += "  " + s
+		b.WriteString("  ")
+		b.WriteString(s)
 		dw += 2 + sw
 	}
-	return out
+	return b.String()
 }
 
 // renderGrid draws every scheduled review as one cell: glyph plus short name,

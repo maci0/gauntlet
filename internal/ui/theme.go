@@ -734,8 +734,14 @@ func paddedLines(content string, innerW, innerH int) []string {
 		}
 		lines[i] = ln
 	}
-	for len(lines) < innerH {
-		lines = append(lines, spaces(innerW))
+	// One blank row value fills every missing row: spaces(innerW) reads the
+	// prebuilt table, so the fill was never an allocation, only a lookup
+	// repeated per row.
+	if n := innerH - len(lines); n > 0 {
+		blank := spaces(innerW)
+		for range n {
+			lines = append(lines, blank)
+		}
 	}
 	return lines
 }

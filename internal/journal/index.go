@@ -548,6 +548,16 @@ func indexNamesRun(runID string) (bool, error) {
 	return found, err
 }
 
+// indexScanBufs pools the needle-scan buffers, so a run's Close does not
+// zero and drop 64KiB per duplicate check. A reused buffer's stale tail is
+// never searched: the scan only looks at buf[:overlap+n], and the overlap
+// is copied there from the current read's tail each round. A needle longer
+// than the pool's buffer allocates its own, as before.
+var indexScanBufs = sync.Pool{New: func() any {
+	b := make([]byte, indexBufBytes)
+	return &b
+}}
+
 // indexHasNeedle streams f in indexBufBytes chunks and reports whether any
 // chunk holds needle, overlapping each read by len(needle)-1 bytes so a
 // needle straddling a chunk boundary is still found. The overlap is the
@@ -558,7 +568,20 @@ func indexNamesRun(runID string) (bool, error) {
 // settled — no row can name the run, so no row is decoded — and a hit as
 // only a candidate for the exact line walk to confirm.
 func indexHasNeedle(f *os.File, needle []byte) (bool, int64, error) {
-	buf := make([]byte, max(indexBufBytes, len(needle)))
+	size := max(indexBufBytes, len(needle))
+	if fi, err := f.Stat(); err == nil && fi.Size() > 0 && fi.Size() < int64(size) {
+		// Never below len(needle): a full overlap would leave the read no
+		// room and spin at EOF instead of ending.
+		size = max(int(fi.Size()), len(needle))
+	}
+	var buf []byte
+	if size <= indexBufBytes {
+		bp := indexScanBufs.Get().(*[]byte)
+		buf = (*bp)[:size]
+		defer indexScanBufs.Put(bp)
+	} else {
+		buf = make([]byte, size)
+	}
 	overlap := 0
 	var base int64
 	for {
