@@ -421,6 +421,169 @@ func TestCappedSplitLoopsAfterResumeRunEveryJobOnce(t *testing.T) {
 	}
 }
 
+// TestNonpositiveSplitDrainRunsEveryJobOnce pins the drain cell the split
+// matrices leave open: a Config built outside parseSplit can carry a zero or
+// negative split count, which openNextLocked normalizes to one unsplit copy
+// (parts 0, part 1) rather than the raw count. The queue drains above key
+// split jobs on positive parts only, so a raw negative reaching the queue
+// (parts -3, part 1/-3 in the log lines, the split discriminator inverted)
+// passed them. Every (loop, lane, idx) still runs exactly once per loop.
+func TestNonpositiveSplitDrainRunsEveryJobOnce(t *testing.T) {
+	const jobs, loops = 2, 2
+	reviews := []string{"review-00", "review-01"}
+	r := &Runner{bus: NewBus(), st: &Stats{}, roll: newRolling()}
+	r.cfg = Config{Jobs: jobs, Reviews: reviews, MaxLoops: loops,
+		Split: map[string]int{"review-00": 0, "review-01": -3}}
+	type job struct{ loop, lane, idx, part, parts int }
+	var mu sync.Mutex
+	taken := make(map[job]int)
+	var wg sync.WaitGroup
+	for lane := range jobs {
+		wg.Go(func() {
+			for {
+				q, ok := r.nextFor(context.Background(), lane)
+				if !ok {
+					return
+				}
+				mu.Lock()
+				taken[job{q.loop, q.lane, q.idx, q.part, q.parts}]++
+				if q.lane != lane {
+					t.Errorf("lane %d was handed lane %d's %s (loop %d)", lane, q.lane, q.review, q.loop)
+				}
+				mu.Unlock()
+				r.settle(q, Result{Review: q.review})
+			}
+		})
+	}
+	wg.Wait()
+	want := loops * len(reviews)
+	total := 0
+	for j, n := range taken {
+		total += n
+		if n != 1 {
+			t.Fatalf("job %+v handed out %d times, want once", j, n)
+		}
+		if j.part != 1 || j.parts != 0 {
+			t.Fatalf("job %+v: a zero/negative split is one unsplit copy (part 1, parts 0)", j)
+		}
+		if j.idx != 0 || j.loop < 1 || j.loop > loops {
+			t.Fatalf("job %+v is outside the two-loop schedule", j)
+		}
+	}
+	if len(taken) != want || total != want {
+		t.Fatalf("handed out %d distinct jobs (%d total), want %d: %v", len(taken), total, want, taken)
+	}
+	for loop := 1; loop <= loops; loop++ {
+		for lane := range jobs {
+			found := false
+			for j := range taken {
+				if j.loop == loop && j.lane == lane {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("loop %d lane %d took no job; want the banded schedule, not a one-lane fallback", loop, lane)
+			}
+		}
+	}
+	if left := r.Pending(); len(left) != 0 {
+		t.Fatalf("queue still holds %v after all loops, want it empty", left)
+	}
+}
+
+// TestPutBackDrainRunsEveryJobOnce pins the handed-over cell the drains
+// above never take: a lane that took an item and found the run finishing
+// puts it back (runLane's second finish check) instead of settling it. The
+// sandbox pin checks the queue shape once; no drain runs the put-back item
+// to completion, so a put-back that duplicated the item, moved it behind
+// its lane successor, or left it in running where Unfinished counts it
+// twice passed every drain. Take lane 0's first item, put it back, then
+// drain every lane concurrently: the item runs exactly once, ahead of its
+// lane successor, and the queue empties.
+func TestPutBackDrainRunsEveryJobOnce(t *testing.T) {
+	const jobs, loops = 4, 2
+	scheduled := []string{"review-00", "review-01", "review-02", "review-03", "review-04", "review-05"}
+	r := &Runner{bus: NewBus(), st: &Stats{}, roll: newRolling()}
+	r.cfg = Config{Jobs: jobs, Reviews: scheduled, MaxLoops: loops}
+
+	first, ok := r.nextFor(context.Background(), 0)
+	if !ok {
+		t.Fatal("lane 0 took nothing from an opened loop")
+	}
+	if first.lane != 0 {
+		t.Fatalf("lane 0 was handed lane %d's %s", first.lane, first.review)
+	}
+	r.putBack(first)
+	r.pendingMu.Lock()
+	if len(r.roll.running) != 0 {
+		r.pendingMu.Unlock()
+		t.Fatalf("put-back item still in running: %v", r.roll.running)
+	}
+	r.pendingMu.Unlock()
+
+	type job struct{ loop, lane, idx int }
+	var mu sync.Mutex
+	taken := make(map[job]int)
+	order := make(map[int][]job)
+	var wg sync.WaitGroup
+	for lane := range jobs {
+		wg.Go(func() {
+			for {
+				q, ok := r.nextFor(context.Background(), lane)
+				if !ok {
+					return
+				}
+				j := job{q.loop, q.lane, q.idx}
+				mu.Lock()
+				taken[j]++
+				if q.lane != lane {
+					t.Errorf("lane %d was handed lane %d's %s (loop %d)", lane, q.lane, q.review, q.loop)
+				}
+				if lane == 0 && q.loop == first.loop {
+					order[lane] = append(order[lane], j)
+				}
+				mu.Unlock()
+				r.settle(q, Result{Review: q.review})
+			}
+		})
+	}
+	wg.Wait()
+	want := loops * len(scheduled)
+	total := 0
+	for j, n := range taken {
+		total += n
+		if n != 1 {
+			t.Fatalf("job %+v handed out %d times, want once", j, n)
+		}
+	}
+	if len(taken) != want || total != want {
+		t.Fatalf("handed out %d distinct jobs (%d total), want %d: %v", len(taken), total, want, taken)
+	}
+	seq := order[0]
+	if len(seq) == 0 {
+		t.Fatal("lane 0 took no loop-1 job after the put-back")
+	}
+	if seq[0] != (job{first.loop, 0, first.idx}) {
+		t.Fatalf("lane 0 loop-1 order after put-back starts %v, want put-back job %+v first", seq, first)
+	}
+	for lane := range jobs {
+		found := false
+		for j := range taken {
+			if j.loop == 2 && j.lane == lane {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("lane %d took no loop-2 job after the put-back drain", lane)
+		}
+	}
+	if left := r.Pending(); len(left) != 0 {
+		t.Fatalf("queue still holds %v after all loops, want it empty", left)
+	}
+}
+
 // TestShortResumeLoopDoesNotStarveLaterLanes pins the lane exit gate for a
 // short handed-over remainder as loop 1: lanes past that remainder must still
 // open the next loop, where the full schedule has a slot for them.
