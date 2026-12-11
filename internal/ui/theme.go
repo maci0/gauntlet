@@ -500,7 +500,8 @@ func chartGlyphTable() [len(heatSteps) + 1]map[int]string {
 var wordmarkGlyphs atomic.Pointer[map[termenv.Profile]string]
 var wordmarkGlyphsMu sync.RWMutex
 
-func wordmarkCached() string {
+// wordmark is the name in the path-arrow teal of assets/mark.svg, one hue.
+func wordmark() string {
 	prof := lipgloss.DefaultRenderer().ColorProfile()
 	if t := wordmarkGlyphs.Load(); t != nil {
 		wordmarkGlyphsMu.RLock()
@@ -525,6 +526,3 @@ func wordmarkCached() string {
 	wordmarkGlyphsMu.Unlock()
 	return g
 }
-
-// wordmark is the name in the path-arrow teal of assets/mark.svg, one hue.
-func wordmark() string { return wordmarkCached() }
