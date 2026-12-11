@@ -2319,20 +2319,80 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 // mode the target promises; a pattern selecting nothing is already
 // refused by the target's own no-benchmark check (see
 // TestMakefileSpeedFiguresRunInShippedMode in speedmode_test.go).
-// The flags checked here (-fuzz, -benchtime overrides that fix one
-// noisy iteration, -cpuprofile/-memprofile/-trace and the other
-// profile flags) each make the figure a different workload than
-// the shipped mode.
+// Instrumentation (-race, -cover/-coverprofile) and compiler flags
+// (-gcflags, which can switch optimization off) likewise time a
+// different build than ships, so a bench command carrying any of
+// them, in any spelling go test accepts, must fail here rather
+// than pass as the shipped-mode figure.
+//
+// The scan reads logical lines and tokenizes flags the way
+// speedmode_test.go does, not physical lines by substring: a
+// continued recipe puts the flag that matters on the next line, a
+// `-test.bench` spelling carries no "-bench" substring at all, and
+// a bare `go test` names the same command without $(GO). Each of
+// those spellings read clean under the old substring scan while
+// timing instrumented or uncalibrated work as a shipped figure.
+// The Makefile's own refusal echoes name the flags it refuses on
+// the same logical line as a `go test` mention (see the echoed
+// bench help case in speedmode_test.go) and are not timed
+// commands, so they are skipped by that marker.
 func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 	text := makefileText(t)
-	for line := range strings.SplitSeq(text, "\n") {
-		if !strings.Contains(line, "$(GO) test") || !strings.Contains(line, "-bench") {
+	for _, line := range logicalLines(text) {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		for _, flag := range []string{"-fuzz", "-benchtime", "-cpuprofile", "-memprofile", "-trace", "-blockprofile", "-mutexprofile"} {
-			if strings.Contains(line, flag) {
-				t.Errorf("make bench carries %s, so its figure is not the shipped-mode workload it promises:\n%s", flag, line)
+		if strings.Contains(line, "a speed figure (-bench") {
+			continue
+		}
+		if !strings.Contains(line, "go test") && !strings.Contains(line, "$(GO) test") && !strings.Contains(line, "`go test") {
+			continue
+		}
+		flags := speedFlags(line)
+		isBench := hasSpeedFlag(flags, "bench") ||
+			hasSpeedFlag(flags, "cpuprofile") || hasSpeedFlag(flags, "memprofile") ||
+			hasSpeedFlag(flags, "trace") || hasSpeedFlag(flags, "blockprofile") ||
+			hasSpeedFlag(flags, "mutexprofile")
+		if !isBench {
+			continue
+		}
+		for _, flag := range []string{"fuzz", "race", "cover", "coverprofile", "gcflags", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile"} {
+			if hasSpeedFlag(flags, flag) {
+				t.Errorf("make bench carries -%s, so its figure is not the shipped-mode workload it promises:\n%s", flag, line)
 			}
+		}
+		if benchtimePinned(line) {
+			t.Errorf("make bench pins -benchtime to a fixed iteration count, so its figure is not the calibrated workload it promises:\n%s", line)
+		}
+	}
+	// Planted spellings the old substring scan passed, each refused
+	// here or the guard reads clean over the workload it exists
+	// to refuse. A plain shipped bench stays accepted.
+	for _, tc := range []struct {
+		name    string
+		command string
+		want    bool
+	}{
+		{"plain bench", "$(GO) test $(GOTAGS) -run='^$$' -bench=. -count=1 ./internal/journal", false},
+		{"race beside bench", "$(GO) test -bench=. -race ./...", true},
+		{"coverprofile beside bench", "$(GO) test -bench=. -coverprofile=c.out ./...", true},
+		{"unoptimized gcflags", "$(GO) test -bench=. -gcflags=all=-N ./...", true},
+		{"test. bench spelling with pinned benchtime", "$(GO) test -test.bench=. -test.benchtime=1x ./...", true},
+		{"bare go test with pinned benchtime", "go test -bench=. -benchtime=1x ./...", true},
+		{"fuzz beside bench", "$(GO) test -bench=. -fuzz=FuzzX ./...", true},
+		{"race as separate token", "$(GO) test -bench=.  -race ./...", true},
+		{"duration benchtime calibrates", "$(GO) test -bench=. -benchtime=1s ./...", false},
+	} {
+		flags := speedFlags(tc.command)
+		got := (hasSpeedFlag(flags, "race") || hasSpeedFlag(flags, "cover") || hasSpeedFlag(flags, "coverprofile") ||
+			hasSpeedFlag(flags, "gcflags") || hasSpeedFlag(flags, "fuzz") ||
+			hasSpeedFlag(flags, "cpuprofile") || hasSpeedFlag(flags, "memprofile") ||
+			hasSpeedFlag(flags, "trace") || hasSpeedFlag(flags, "blockprofile") ||
+			hasSpeedFlag(flags, "mutexprofile") || benchtimePinned(tc.command)) &&
+			(hasSpeedFlag(flags, "bench") || hasSpeedFlag(flags, "cpuprofile") || hasSpeedFlag(flags, "memprofile"))
+		if got != tc.want {
+			t.Errorf("%s: bench guard refused %v, want %v:\n%s", tc.name, got, tc.want, tc.command)
 		}
 	}
 }
