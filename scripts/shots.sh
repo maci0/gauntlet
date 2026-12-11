@@ -6,7 +6,8 @@
 #   PNG   a browser rasterizes that, because it has the font fallback the
 #         box-drawing, braille, and geometric glyphs need
 #
-# Needs bash, uv, a Chromium-based browser, and ImageMagick. This is a
+# Needs bash, uv, a Chromium-based browser, ImageMagick, ffmpeg, and
+# fontconfig (fc-match). This is a
 # maintainer task, not part of the build: the checked-in PNGs are what the
 # README uses. Bash is named as a prerequisite rather than left to the
 # shebang: `sh scripts/shots.sh` also reaches this file, and under dash the

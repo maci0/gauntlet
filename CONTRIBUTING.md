@@ -193,14 +193,16 @@ The `scripts` job lints `scripts/` with ruff (rules in
 [pyproject.toml](pyproject.toml)) and `ty check`, the YAML in
 [.github/](.github) with yamllint `--strict` (rules in [.yamllint](.yamllint)),
 runs shellcheck on `scripts/shots.sh`, on the
-`examples/zcode/macos/zcode` launcher, and on every workflow `run:` body
-(`make check-workflow-shell`), parses the one JavaScript file,
+`examples/zcode/macos/zcode` launcher, on every workflow `run:` body
+(`make check-workflow-shell`), and on every fenced `sh` block in
+[README.md](README.md) (`make check-readme-shell`), parses the one JavaScript file,
 `examples/zcode/macos/zcode-keyring.cjs`, with `node --check`, and dry-runs
 the site config with the pinned wrangler (`make site-check`).
 `make check-scripts` runs the same steps at the versions CI pins. shellcheck
 and node come from the runner image rather than `uvx`, so a local version
 that differs from `SHELLCHECK_VERSION` or `NODE_VERSION` gets a note, not a
-failure. `make fmt-scripts` rewrites scripts with ruff format.
+failure. CI gates on the node pin (a mismatch fails the job) and only
+records the shellcheck pin. `make fmt-scripts` rewrites scripts with ruff format.
 
 CI also runs, and `make verify` leaves out:
 
@@ -232,9 +234,9 @@ regenerated with:
 make shots
 ```
 
-It needs uv, a Chromium-based browser, ImageMagick, and fontconfig
-(`fc-match`), which CI does not install, so the checked-in PNGs are what
-a clone gets.
+It needs bash, uv, a Chromium-based browser, ImageMagick, ffmpeg, and
+fontconfig (`fc-match`), which CI does not install, so the checked-in PNGs
+are what a clone gets. ffmpeg writes the WebP twins beside every PNG.
 `internal/ui/shots_test.go` writes the renderer's ANSI frames into
 `.scratch/shots`, `scripts/shots/render.py` exports SVG from them, and the
 browser rasterizes that. It also needs the two faces `render.py` names,
