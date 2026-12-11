@@ -563,9 +563,13 @@ func (t *Telemetry) report(err error) {
 	t.mu.Lock()
 	first := err != nil && !t.failing
 	t.failing = err != nil
+	// Capture warn under the lock, as queue does: Start writes t.warn
+	// without it, so a bare read here races that write (and a report
+	// before Start would call a nil function).
+	warn := t.warn
 	t.mu.Unlock()
-	if first {
-		t.warn("telemetry export failed: " + err.Error())
+	if first && warn != nil {
+		warn("telemetry export failed: " + err.Error())
 	}
 }
 
