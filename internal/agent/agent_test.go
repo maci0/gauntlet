@@ -3506,6 +3506,30 @@ func TestMayCarryUsageMatchesFold(t *testing.T) {
 	}
 }
 
+// ParseUsage's oken gate must answer exactly MayCarryUsage on bytes,
+// Kelvin and decomposed spellings included, and a tail with no folded
+// oken must parse to all -1 (no pattern matches without it).
+func TestParseUsageGateMatchesMayCarryUsage(t *testing.T) {
+	for _, in := range []string{
+		"", "x", "oken", "OKEN", "ToKeN used: 12", "tOkEn count: 3",
+		"running review", "checking providers", "completed review step",
+		"fixed leak in pool.go", "prompt token count: 50",
+		"Total Tokens: 120", "output_tokens: 30", "THINKING_TOKENS: 10",
+		"token", "TO\u212aEN", "t\u212aen used", "\u212aoken",
+		"o\u0308ken", "\u00f6ken", "tok", "oke", "okenx", "xoken",
+		"TOKE", "okEN", "tokens used: 12345", "no usage here",
+	} {
+		if got, want := mayCarryUsageBytes([]byte(in)), MayCarryUsage(in); got != want {
+			t.Errorf("mayCarryUsageBytes(%q) = %v, MayCarryUsage = %v", in, got, want)
+		}
+		if !MayCarryUsage(in) {
+			if u := ParseUsage([]byte(in)); u.Output != -1 || u.Thinking != -1 || u.Total != -1 {
+				t.Errorf("ParseUsage(%q) = %+v, want all -1 without oken", in, u)
+			}
+		}
+	}
+}
+
 func TestAllProbeNames(t *testing.T) {
 	names := AllProbeNames()
 	if len(names) == 0 {

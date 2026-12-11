@@ -74,7 +74,16 @@ var (
 // every qualifying line, and ParseUsage runs per such line in the live path.
 // FindAllSubmatchIndex on []byte keeps the match spans and the arithmetic in
 // maxMatch identical, so the parsed counts are byte-for-byte the same.
+//
+// Every pattern carries "oken" (in output_tokens, tokens used, and so on),
+// so a tail with no case-folded "oken" cannot match any of them. The gate
+// skips six regex scans over 64 KiB for the common agent that prints no
+// usage at all; a tail carrying the word pays the gate plus the same scans
+// as before.
 func ParseUsage(tail []byte) Usage {
+	if !mayCarryUsageBytes(tail) {
+		return Usage{Output: -1, Thinking: -1, Total: -1}
+	}
 	return Usage{
 		Output:   maxMatch(outputTokenRes, tail),
 		Thinking: maxMatch(thinkingTokenRes, tail),
@@ -124,6 +133,65 @@ func MayCarryUsage(line string) bool {
 			}
 		}
 		i += size
+	}
+	return false
+}
+
+// mayCarryUsageBytes is MayCarryUsage over tail's bytes without copying
+// them. ASCII bytes fold by case alone and scan by byte; any rune that
+// could start a folded "OKEN" (including a Kelvin K) is decoded and
+// folded with foldedRune, exactly as MayCarryUsage does over a string.
+func mayCarryUsageBytes(tail []byte) bool {
+	for i := 0; i < len(tail); {
+		c := tail[i]
+		if c >= utf8.RuneSelf {
+			r, size := utf8.DecodeRune(tail[i:])
+			if foldedRune(r) == 'O' {
+				j := i
+				matched := true
+				for _, want := range "OKEN" {
+					if j >= len(tail) {
+						matched = false
+						break
+					}
+					wr, ws := utf8.DecodeRune(tail[j:])
+					if foldedRune(wr) != want {
+						matched = false
+						break
+					}
+					j += ws
+				}
+				if matched {
+					return true
+				}
+			}
+			i += size
+			continue
+		}
+		folded := c
+		if 'a' <= folded && folded <= 'z' {
+			folded -= 'a' - 'A'
+		}
+		if folded == 'O' {
+			j := i
+			matched := true
+			for _, want := range "OKEN" {
+				if j >= len(tail) {
+					matched = false
+					break
+				}
+				wr, ws := utf8.DecodeRune(tail[j:])
+				if foldedRune(wr) != want {
+					matched = false
+					break
+				}
+				j += ws
+			}
+			if matched {
+				return true
+			}
+		}
+		i++
 	}
 	return false
 }
