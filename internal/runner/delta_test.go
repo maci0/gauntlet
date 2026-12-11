@@ -65,6 +65,15 @@ func TestDelta(t *testing.T) {
 			wantIns: 8,
 		},
 		{
+			// Reverting ten prior additions (Ins 10 to 0, Del 5 to 10 pairs
+			// five of them) and deleting five more at the baseline (Del 10
+			// to 15) are ten deletions total, not five.
+			name:    "revert plus baseline deletion",
+			before:  gitx.Stats{Ins: 10, Del: 5},
+			after:   gitx.Stats{Ins: 0, Del: 15},
+			wantDel: 10,
+		},
+		{
 			name:   "no change",
 			before: gitx.Stats{Ins: 4, Del: 2},
 			after:  gitx.Stats{Ins: 4, Del: 2},

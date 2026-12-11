@@ -545,15 +545,16 @@ func (r *Runner) sample(ctx context.Context) (gitx.Stats, bool) {
 // Both samples are diffs against the same baseline, so a removal of a
 // previously added line moves Ins down and Del up by the same count: those
 // two readings are one event. Additions and restorations are independent
-// (adding lines and restoring deleted ones both raise Ins), so those add;
-// a drop in Ins is not independent of a rise in Del, and Del already
-// counts it.
+// (adding lines and restoring deleted ones both raise Ins), so those add.
+// A drop in Ins pairs with at most an equal rise in Del, and a drop in Del
+// pairs with at most an equal rise in Ins: the excess either way is a fresh
+// deletion or insertion. Each side therefore takes the larger of its own
+// movement and the unpaired excess on the other, so a review that reverts
+// prior additions and deletes baseline lines reports both.
 func delta(before, after gitx.Stats) (ins, del int) {
 	dIns := after.Ins - before.Ins
 	dDel := after.Del - before.Del
 	ins = max(dIns, 0) + max(-dDel, 0)
-	if dDel > 0 {
-		return ins, dDel
-	}
-	return ins, max(-dIns, 0)
+	del = max(dDel, 0) + max(-dIns-max(dDel, 0), 0)
+	return ins, del
 }
