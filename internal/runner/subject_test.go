@@ -227,9 +227,11 @@ func FuzzSubjectFromChanges(f *testing.F) {
 		f.Add(s.tracked, s.untracked)
 	}
 	f.Fuzz(func(t *testing.T, rawTracked, rawUntracked string) {
-		if !utf8.ValidString(rawTracked) || !utf8.ValidString(rawUntracked) {
-			t.Skip()
-		}
+		// Invalid UTF-8 is not skipped: git hands out raw filename bytes
+		// (a non-UTF-8 name is legal on ext4 and APFS), so the subject is
+		// built from them before any repair runs. Skipping here would
+		// leave that path -- Sanitize's RuneError rewrite, the collator's
+		// sort over raw bytes -- outside the fuzz verdict entirely.
 		split := func(s string) []string {
 			if s == "" {
 				return nil
