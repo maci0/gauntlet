@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
@@ -327,6 +328,69 @@ func TestNextForDoesNotSelfDeadlock(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("nextFor self-deadlocked opening its first loop")
+	}
+}
+
+// TestNextForParkedLaneExitsOnStopAndFinish pins the wake half of the
+// same-review wait in nextFor: a lane parked while an earlier loop's pass
+// of its next review is still running must leave with no job when a stop
+// or finish is requested, not stay parked until that pass settles. The
+// settle wake is pinned in rolling_test.go; this is the other wake the
+// parked select waits on (RequestStop/RequestFinish close roll.wake under
+// pendingMu), and the drains above never park a lane this way because
+// they settle every take. Dropping the soft/finish exit at the top of
+// nextFor, or a RequestStop that stored without waking, keeps every
+// drain green while a real stop hangs the parked lane until the earlier
+// pass ends.
+func TestNextForParkedLaneExitsOnStopAndFinish(t *testing.T) {
+	earlier := laneItem{review: "a-review", loop: 1, lane: 1}
+	later := laneItem{review: "a-review", loop: 2, lane: 0}
+	for _, tc := range []struct {
+		name string
+		stop func(r *Runner)
+	}{
+		{"stop", func(r *Runner) { r.RequestStop() }},
+		{"finish", func(r *Runner) { r.RequestFinish() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := &Runner{bus: NewBus(), st: &Stats{}}
+				r.roll = &rolling{
+					queue: []laneItem{later}, running: []laneItem{earlier},
+					open: map[int]*openLoop{1: {left: 1}, 2: {left: 1}}, next: 3,
+					wake: make(chan struct{}),
+				}
+				r.cfg.MaxLoops = 2
+				got := make(chan bool, 1)
+				go func() {
+					_, ok := r.nextFor(t.Context(), 0)
+					got <- ok
+				}()
+				synctest.Wait()
+				select {
+				case ok := <-got:
+					t.Fatalf("lane 0 returned ok=%v while loop 1's pass was running and no stop was requested", ok)
+				default:
+				}
+				tc.stop(r)
+				synctest.Wait()
+				select {
+				case ok := <-got:
+					if ok {
+						t.Fatal("parked lane 0 was handed its job after the stop request")
+					}
+				default:
+					t.Fatal("parked lane 0 did not exit on the stop request")
+				}
+				// The job it refused stays queued for a successor, once.
+				r.pendingMu.Lock()
+				queued := append([]laneItem(nil), r.roll.queue...)
+				r.pendingMu.Unlock()
+				if len(queued) != 1 || queued[0] != later {
+					t.Fatalf("queue after parked exit = %v, want [%+v] once", queued, later)
+				}
+			})
+		})
 	}
 }
 
