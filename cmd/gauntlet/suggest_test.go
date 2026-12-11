@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +138,76 @@ func TestSuggestAddsWhatWasNamed(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "named on the command line") {
 		t.Fatalf("the report hides what was named:\n%s", out.String())
+	}
+}
+
+// TestPaddedNamesAndWeightedMatchReference pins the one-pass name
+// formatting in modes.go to the two-pass forms it replaced, on every
+// shape the previews render: names are right-padded one column past the
+// widest, measured in terminal cells, and a weighted schedule spells
+// each distinct name once, with repeats as "(xN)", in first-seen order.
+// The dry-run column test and the suggest previews check the rendering
+// agrees with itself; this reference catches a gap or a count the
+// one-pass form drops or adds.
+func TestPaddedNamesAndWeightedMatchReference(t *testing.T) {
+	refPadded := func(names []string) []string {
+		col := 0
+		for _, n := range names {
+			col = max(col, report.Cells(n))
+		}
+		out := make([]string, len(names))
+		for i, n := range names {
+			out[i] = report.PadCells(n, col+1)
+		}
+		return out
+	}
+	refWeighted := func(names []string) string {
+		counts := map[string]int{}
+		order := []string{}
+		for _, n := range names {
+			if counts[n] == 0 {
+				order = append(order, n)
+			}
+			counts[n]++
+		}
+		parts := make([]string, len(order))
+		for i, n := range order {
+			parts[i] = n
+			if counts[n] > 1 {
+				parts[i] = n + " (x" + strconv.Itoa(counts[n]) + ")"
+			}
+		}
+		return strings.Join(parts, ", ")
+	}
+	cases := [][]string{
+		nil,
+		{},
+		{"only-review"},
+		{"sec-review", "doc-review"},
+		{"a-review", "longer-review-name", "x-review"},
+		{"café-review", "日本語-review", "aaaa-review"},
+		{"sec-review", "sec-review", "doc-review"},
+		{"doc-review", "sec-review", "doc-review", "sec-review", "sec-review"},
+		{"", "x-review"},
+	}
+	for _, names := range cases {
+		if got, want := paddedNames(names), refPadded(names); !slices.Equal(got, want) {
+			t.Errorf("paddedNames(%q) = %q, want PadCells reference %q", names, got, want)
+		}
+		if len(names) == 0 {
+			continue
+		}
+		if got, want := weighted(names), refWeighted(names); got != want {
+			t.Errorf("weighted(%q) = %q, want %q", names, got, want)
+		}
+	}
+	// Premise: the corpus reaches a repeat in each position, so a
+	// first-seen-only or last-seen-only count cannot pass.
+	if got := weighted([]string{"sec-review", "doc-review", "sec-review", "doc-review", "sec-review"}); got != "sec-review (x3), doc-review (x2)" {
+		t.Fatalf("weighted premise = %q, want repeated names spelled out", got)
+	}
+	if got := paddedNames([]string{"a-review", "longer-review"}); len(got) != 2 || report.Cells(got[0]) != report.Cells(got[1]) || report.Cells(got[1]) != report.Cells("longer-review")+1 {
+		t.Fatalf("paddedNames premise = %q, want one column past the widest", got)
 	}
 }
 
