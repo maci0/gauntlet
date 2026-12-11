@@ -254,7 +254,7 @@ func TestReadmeVariantsAreTheirSourceScaled(t *testing.T) {
 				t.Fatalf("%s pixel proof sampled only %d pixels; the comparison did not run", name, samples)
 			}
 			if mean := sum / float64(samples); mean > 12 {
-				t.Errorf("%s differs from %s.png by %d per sampled pixel on average (channel sum), want at most 12: it is not the source scaled to its name", name, shot, int(mean))
+				t.Errorf("%s differs from %s.png by %.2f per sampled pixel on average (channel sum), want at most 12: it is not the source scaled to its name", name, shot, mean)
 			}
 		}
 	}

@@ -780,7 +780,12 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 			return a
 		case uint64, *uint64, uint, *uint:
 			a.Type = "integer"
-			if n, err := strconv.ParseUint(rf.DefValue, 10, 64); err == nil {
+			// A default past 2^53-1 cannot round-trip through a JSON
+			// consumer reading numbers as float64 (9007199254740993
+			// reads back 9007199254740992): omit it, as the float case
+			// above omits a non-finite default, rather than publish a
+			// number that silently changes value at the boundary.
+			if n, err := strconv.ParseUint(rf.DefValue, 10, 64); err == nil && n <= 1<<53-1 {
 				a.Default = schemaValue{v: n, set: true}
 			}
 			return a
@@ -799,7 +804,9 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 	}
 	if n, err := strconv.ParseUint(rf.DefValue, 10, 64); err == nil {
 		a.Type = "integer"
-		a.Default = schemaValue{v: n, set: true}
+		if n <= 1<<53-1 {
+			a.Default = schemaValue{v: n, set: true}
+		}
 		return a
 	}
 	if f, err := strconv.ParseFloat(rf.DefValue, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
@@ -817,8 +824,15 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 // humanize.Duration, which already dropped sub-second parts, so
 // seconds are whole; the division is exact for every spelling
 // humanize produces (a nonzero minute or second remainder falls
-// through to the smaller unit rather than rounding).
+// through to the smaller unit rather than rounding). A negative d
+// spells "0s", as humanize.Duration clamps it: parseDuration refuses
+// negatives, so "-90s" or "-1d" from the modulo below would publish
+// a default no consumer can pass back, and Go's truncating division
+// would spell -1.5s as "-1s" besides.
 func durationSpelling(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
 	switch secs := int64(d / time.Second); {
 	case secs == 0:
 		return "0s"

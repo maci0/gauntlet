@@ -200,4 +200,12 @@ func TestDurationSpellingRoundTripsHumanize(t *testing.T) {
 	if !strings.HasSuffix(durationSpelling(30*time.Minute), "m") {
 		t.Error("30 minutes must spell as minutes, not seconds")
 	}
+	// A negative duration spells "0s" like humanize.Duration clamps it:
+	// parseDuration refuses negatives, so "-90s"/"-1d" (Go modulo of a
+	// negative) would publish a default no consumer can pass back.
+	for _, d := range []time.Duration{-90 * time.Second, -24 * time.Hour, -1500 * time.Millisecond} {
+		if got := durationSpelling(d); got != "0s" {
+			t.Errorf("durationSpelling(%s) = %q, want %q", d, got, "0s")
+		}
+	}
 }
