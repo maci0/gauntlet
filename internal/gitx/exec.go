@@ -513,6 +513,16 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, extraEnv []strin
 	out, errBuf := runx.Bound(cmd, gitOutputMax, waitGrace)
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	err := runx.Outcome(ctx, cmd.Run())
+	// A capped read is a truncated read, never a complete prefix the caller
+	// may parse as the whole listing: a Sample that counted the first half
+	// of ls-files would pass as a smaller tree. Refuse it whatever the exit
+	// was, and read the cap through Capped, not the racy Hit field.
+	if out.Capped() || errBuf.Capped() {
+		if err == nil {
+			err = fmt.Errorf("git output exceeded %d bytes", gitOutputMax)
+		}
+		return nil, err
+	}
 	if err != nil {
 		// Git explains itself on stderr; dropping it turns every failure into
 		// a bare exit status that says nothing about the cause. Userinfo and
@@ -526,11 +536,6 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, extraEnv []strin
 		// path in the tree already does through runx.FirstLine.
 		if msg := runx.RedactSecrets(runx.RedactUserinfo(strings.TrimSpace(errBuf.String()))); msg != "" {
 			return out.Bytes(), fmt.Errorf("%w: %s", err, msg)
-		}
-	}
-	if out.Hit || errBuf.Hit {
-		if err == nil {
-			err = fmt.Errorf("git output exceeded %d bytes", gitOutputMax)
 		}
 	}
 	return out.Bytes(), err

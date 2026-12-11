@@ -155,7 +155,17 @@ func (r *Repo) Sample(ctx context.Context, ownArtifacts map[string]bool) (Stats,
 	}
 	r.pruneLineCounts(live)
 	for _, p := range live {
-		st.Ins += r.countLinesCached(p)
+		n, ok := r.countLinesMeasured(p)
+		if !ok {
+			// A file git listed but this sample could not read (a symlink
+			// it refuses to follow, a permission error, a race past
+			// ls-files) measured nothing: counting it as zero would pass
+			// a tree that grew, and caching that zero would pin the
+			// pass. Report the sample unavailable, as a failed git call
+			// does, and leave the last good cache untouched.
+			return Stats{}, false
+		}
+		st.Ins += n
 	}
 
 	r.lastVal, r.lastAt, r.haveLast = st, r.now(), true
@@ -200,8 +210,21 @@ func (r *Repo) pruneLineCounts(live []string) {
 // sample cache: an unchanged file (same size and mtime) returns its
 // remembered count instead of being read again. Sample calls this for every
 // untracked file every sample, so the cache is what keeps repeated sampling
-// at stat cost.
+// at stat cost. A file that cannot be opened counts 0 here; Sample does not
+// use this form, because a zero it cannot tell from a measured empty file
+// would pass as one.
 func (r *Repo) countLinesCached(path string) int {
+	n, _ := r.countLinesMeasured(path)
+	return n
+}
+
+// countLinesMeasured is countLinesCached with the verdict Sample owes its
+// caller: a file that vanished between ls-files and the open is decided
+// absent (0, true, cache dropped), while a file still present but unreadable
+// — a symlink OpenRead refuses to follow, a permission error — is not
+// measured at all (0, false). Callers with no file left to account for use
+// countLinesCached; Sample sums only measured counts.
+func (r *Repo) countLinesMeasured(path string) (int, bool) {
 	// Answer from the cache off an Lstat, before opening. A cached file is one
 	// the previous sample already read, so this is the whole cost of it: the
 	// open is not skipped for a hit, and a no-follow open of an unchanged tree
@@ -211,18 +234,25 @@ func (r *Repo) countLinesCached(path string) int {
 	if li, err := os.Lstat(path); err == nil {
 		if e, ok := r.lineCounts[path]; ok && li.Mode().IsRegular() &&
 			e.size == li.Size() && e.modTime.Equal(li.ModTime()) {
-			return e.lines
+			return e.lines, true
 		}
+	} else if os.IsNotExist(err) {
+		delete(r.lineCounts, path)
+		return 0, true // vanished between ls-files and here: absent, not unmeasured
 	}
 	f, fi, err := safefile.OpenRead(path)
 	if err != nil {
+		if _, lerr := os.Lstat(path); lerr != nil && os.IsNotExist(lerr) {
+			delete(r.lineCounts, path)
+			return 0, true
+		}
 		delete(r.lineCounts, path)
-		return 0
+		return 0, false
 	}
 	defer f.Close()
 	size, mod := fi.Size(), fi.ModTime()
 	if e, ok := r.lineCounts[path]; ok && e.size == size && e.modTime.Equal(mod) {
-		return e.lines
+		return e.lines, true
 	}
 	n := countLinesFrom(f)
 	if r.lineCounts == nil {
@@ -231,7 +261,7 @@ func (r *Repo) countLinesCached(path string) int {
 	if _, exists := r.lineCounts[path]; exists || len(r.lineCounts) < lineCountCacheMax {
 		r.lineCounts[path] = lineCount{size: size, modTime: mod, lines: n}
 	}
-	return n
+	return n, true
 }
 
 // countLinesFrom counts newlines on an open regular file.
