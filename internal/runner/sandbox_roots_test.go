@@ -4,11 +4,14 @@
 package runner
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/maci0/gauntlet/internal/gitx"
 )
 
 func TestSandboxRootsIncludeOMPState(t *testing.T) {
@@ -263,5 +266,59 @@ func TestSandboxRootsRejectAMissingGrant(t *testing.T) {
 	}
 	if slices.Contains(roots, missing) {
 		t.Fatalf("the missing grant %q was returned despite the error: roots %q", missing, roots)
+	}
+}
+
+// TestUnresolvedFindsAMarkerStraddlingAChunk pins gitx's streaming marker
+// scan to the whole-file reference it stands in for: Unresolved authorizes
+// a conflict-resolution commit on a clean answer, so a marker split across
+// the scan's 32 KiB chunk boundary (the overlap carry's whole job) or
+// completed by a previous file's tail in the reused buffer must not read
+// as resolved. Lives here because conflict resolution is sandbox-adjacent
+// runner surface; the scan itself is gitx.Worktree.Unresolved.
+func TestUnresolvedFindsAMarkerStraddlingAChunk(t *testing.T) {
+	repo := testRepo(t)
+	ctx := context.Background()
+	r := &gitx.Repo{Dir: repo}
+	base, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := r.AddWorktree(ctx, "a-review", "t1", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wt.Remove(context.WithoutCancel(ctx)) }()
+
+	const chunk = 32 << 10
+	const marker = "<<<<<<<"
+	write := func(name string, b []byte) {
+		if err := os.WriteFile(filepath.Join(wt.Dir, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The marker starts len(marker)-1 bytes before the first chunk end, so
+	// only its first byte is in chunk 1. Only a full overlap carry finds it.
+	write("straddle.go", append([]byte(strings.Repeat("x", chunk-len(marker)+1)), marker...))
+	// A clean file ending in the marker's first bytes, then a file opening
+	// with the marker's last byte: the reused buffer's overlap must be
+	// cleared per file, or the second file gains a false marker from the
+	// first file's tail. The first file on its own is clean.
+	write("tail.go", append([]byte(strings.Repeat("y", chunk)), marker[:len(marker)-1]...))
+	write("head.go", []byte{marker[len(marker)-1]})
+
+	left, err := wt.Unresolved(ctx, []string{"straddle.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(left, []string{"straddle.go"}) {
+		t.Fatalf("Unresolved = %q, want the chunk-straddling marker reported", left)
+	}
+	left, err = wt.Unresolved(ctx, []string{"tail.go", "head.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 {
+		t.Fatalf("Unresolved = %q, want no cross-file false marker from the reused buffer", left)
 	}
 }
