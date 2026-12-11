@@ -1211,6 +1211,7 @@ func newestJournal() (id, path string, ok bool, err error) {
 	bestPref := 0
 	consider := func(j namedJournal) {
 		k := keyOf(j.id)
+		pref := -1
 		if ok {
 			if c := k.compare(bestKey); c < 0 {
 				return
@@ -1218,12 +1219,16 @@ func newestJournal() (id, path string, ok bool, err error) {
 				// Equal keys: only the shard preference can displace the
 				// incumbent. The incumbent's read-order position wins ties
 				// the preference cannot separate, as in allJournals.
-				if p := journalPreference(j.id, j.path); p >= bestPref {
+				pref = journalPreference(j.id, j.path)
+				if pref >= bestPref {
 					return
 				}
 			}
 		}
-		best, bestKey, bestPref, ok = j, k, journalPreference(j.id, j.path), true
+		if pref < 0 {
+			pref = journalPreference(j.id, j.path)
+		}
+		best, bestKey, bestPref, ok = j, k, pref, true
 	}
 	// Same read order as allJournals (top of runs/, then shards in ReadDir
 	// order, names within a directory sorted), so a tie the preference cannot

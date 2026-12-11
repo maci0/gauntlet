@@ -67,23 +67,19 @@ func Inspect() (Status, error) {
 	}
 	var st Status
 	orphaned := make(map[string]struct{}, len(rows))
+	named := make(map[string]struct{}, len(rows))
 	for _, r := range rows {
 		if r.RunID == "" {
 			// A row with no id cannot be matched to a journal either way;
 			// it is a line the writer could not close, not a disagreement.
 			continue
 		}
+		named[r.RunID] = struct{}{}
 		if _, ok := present[r.RunID]; !ok {
 			orphaned[r.RunID] = struct{}{}
 		}
 	}
 	st.Disagreed += len(orphaned)
-	named := make(map[string]struct{}, len(rows))
-	for _, r := range rows {
-		if r.RunID != "" {
-			named[r.RunID] = struct{}{}
-		}
-	}
 	for _, j := range journals {
 		if _, ok := named[j.id]; !ok {
 			st.Disagreed++

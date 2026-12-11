@@ -371,15 +371,21 @@ func acpFlag(parent context.Context, binary, dir string) string {
 			return "", parent.Err() == nil
 		}
 		help := out.String() + "\n" + errOut.String()
+		// One pass: --acp wins wherever it appears, so an earlier
+		// --experimental-acp is only remembered, never returned ahead of a
+		// later --acp; the second scan this replaces re-tokenized the whole
+		// help text to learn whether the first flag was absent.
+		experimental := false
 		for field := range strings.FieldsSeq(help) {
-			if strings.TrimRight(field, ",") == "--acp" {
+			switch strings.TrimRight(field, ",") {
+			case "--acp":
 				return "--acp", true
+			case "--experimental-acp":
+				experimental = true
 			}
 		}
-		for field := range strings.FieldsSeq(help) {
-			if strings.TrimRight(field, ",") == "--experimental-acp" {
-				return "--experimental-acp", true
-			}
+		if experimental {
+			return "--experimental-acp", true
 		}
 		return "", true
 	})
