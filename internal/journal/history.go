@@ -228,8 +228,32 @@ var pullRequestJSON = []byte(`"pull_request"`)
 // successor's replayed ending from a review scheduled twice.
 var runStartJSON = []byte(`"run_start"`)
 
+// evJSON anchors historyGate on the ev field every journal line carries
+// first (Event.Kind is the first field of the encoded struct). One search
+// for it replaces four whole-line scans on the lines this gate exists to
+// reject, which are nearly all of them: output and log lines.
+var evJSON = []byte(`"ev":"`)
+
 // historyGate filters out lines that cannot be one of the events History counts.
 func historyGate(line []byte) bool {
+	// A line the encoder wrote carries `"ev":"<kind>"` first, so the kind
+	// decides it here. A line without that anchor (a hand-written journal,
+	// an escaped ev) falls back to the whole-line scans, which are the
+	// conservative prefilter this gate promises: a stray occurrence of a
+	// kind's bytes anywhere in the line still passes to the decode, and a
+	// genuine counted line is never dropped.
+	if i := bytes.Index(line, evJSON); i >= 0 {
+		rest := line[i+len(evJSON):]
+		switch {
+		case bytes.HasPrefix(rest, reviewEndJSON[1:]), bytes.HasPrefix(rest, mergeJSON[1:]),
+			bytes.HasPrefix(rest, pullRequestJSON[1:]), bytes.HasPrefix(rest, runStartJSON[1:]):
+			return true
+		}
+		// The anchored kind is a counted kind only under those bytes, so an
+		// anchored miss is a reject: the fallback scans could only add a
+		// stray occurrence in a later field, which the decode then ignores.
+		return false
+	}
 	return bytes.Contains(line, reviewEndJSON) || bytes.Contains(line, mergeJSON) ||
 		bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON)
 }

@@ -377,13 +377,13 @@ func hasTopLevelKey(line []byte, key string) bool {
 		if line[i] != '"' {
 			return false
 		}
-		name, next := scanJSONString(line, i)
+		name, next := scanJSONBytes(line, i)
 		i = skipJSONSpace(line, next)
 		if i >= len(line) || line[i] != ':' {
 			return false
 		}
 		i = skipJSONSpace(line, i+1)
-		if name == key {
+		if equalStringBytes(name, key) {
 			return true
 		}
 		i = skipJSONSpace(line, skipJSONValue(line, i))
@@ -402,12 +402,14 @@ func skipJSONSpace(line []byte, i int) int {
 	return i
 }
 
-// scanJSONString returns the decoded string starting at line[i] (a quote)
+// scanJSONBytes returns the raw string bytes starting at line[i] (a quote)
 // and the index just past its closing quote. An escape keeps the next byte
 // quoted; the \uXXXX form of a key this scan looks for is not a key any
 // writer here emits (json.Marshal writes "timeouts" plainly), and a
 // malformed escape is left to the decode that already accepted the line.
-func scanJSONString(line []byte, i int) (string, int) {
+// The bytes alias line: a caller comparing only, not keeping, pays no copy
+// per string skipped (skipJSONValue discards every value's strings).
+func scanJSONBytes(line []byte, i int) ([]byte, int) {
 	start := i + 1
 	j := start
 	for j < len(line) {
@@ -415,12 +417,24 @@ func scanJSONString(line []byte, i int) (string, int) {
 		case '\\':
 			j += 2
 		case '"':
-			return string(line[start:j]), j + 1
+			return line[start:j], j + 1
 		default:
 			j++
 		}
 	}
-	return string(line[start:]), len(line)
+	return line[start:], len(line)
+}
+
+func equalStringBytes(b []byte, s string) bool {
+	if len(b) != len(s) {
+		return false
+	}
+	for i := range b {
+		if b[i] != s[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func skipJSONValue(line []byte, i int) int {
@@ -428,7 +442,7 @@ func skipJSONValue(line []byte, i int) int {
 	case i >= len(line):
 		return i
 	case line[i] == '"':
-		_, next := scanJSONString(line, i)
+		_, next := scanJSONBytes(line, i)
 		return next
 	case line[i] == '{' || line[i] == '[':
 		open := line[i]
@@ -440,7 +454,7 @@ func skipJSONValue(line []byte, i int) int {
 		for i < len(line) {
 			switch line[i] {
 			case '"':
-				_, next := scanJSONString(line, i)
+				_, next := scanJSONBytes(line, i)
 				i = next
 				continue
 			case open:
