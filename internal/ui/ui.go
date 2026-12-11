@@ -919,7 +919,12 @@ func (l *laneState) sampleRate(tokens int, at time.Time) {
 		}
 		return
 	}
-	if d := tokens - l.lastTokens; d <= 0 {
+	// Compare before subtracting: a baseline at MaxInt against a small
+	// report wraps the int subtraction positive and reads as phantom
+	// growth, and int64 widening wraps at the same corner (MaxInt64+5).
+	// The growth arm below then only sees a delta in [1, MaxInt64],
+	// whose float conversion cannot overflow.
+	if tokens <= l.lastTokens {
 		// No growth is no measurement, not a zero: keep the last measured
 		// rate standing. A poisoned seed must not stand in its place.
 		if poisoned {
@@ -931,12 +936,13 @@ func (l *laneState) sampleRate(tokens int, at time.Time) {
 	// Smooth just enough that the number is readable without hiding a
 	// real change. The weights say how much of the new reading the
 	// number carries.
-	rate := float64(tokens-l.lastTokens) / dt
+	rate := float64(int64(tokens)-int64(l.lastTokens)) / dt
 	// Reseed rather than smooth on any reading no measurement yields:
 	// a non-finite or negative seed would otherwise carry through
 	// every later blend, since none of the weights is zero, and the
 	// aggregate would report it as a live rate. rate itself is finite
-	// here: dt >= rateWindow and d is a bounded token delta.
+	// here: dt >= rateWindow and the guarded delta is at most
+	// MaxInt64, so the quotient stays far below +Inf.
 	if poisoned {
 		l.tokenRate = rate
 	} else {

@@ -133,3 +133,24 @@ func TestSampleRateClearsPoisonedSeedOnAnyReport(t *testing.T) {
 		t.Errorf("healthy flat: tokenRate = %v, want 250 kept", l.tokenRate)
 	}
 }
+
+// The delta must not wrap in int arithmetic: a baseline at MaxInt against
+// a small report subtracted negative in int64 terms, but wrapped positive
+// as an int and read as phantom growth. The widened delta keeps it the
+// no-measurement arm it is.
+func TestSampleRateDeltaDoesNotWrapInt(t *testing.T) {
+	base := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
+	l := &laneState{tokenRate: 250, lastTokens: math.MaxInt, lastAt: base}
+	l.sampleRate(-5, base.Add(time.Second))
+	if l.tokenRate != 250 {
+		t.Fatalf("wrapped delta: tokenRate = %v, want 250 kept", l.tokenRate)
+	}
+	if l.lastTokens != -5 {
+		t.Fatalf("wrapped delta: lastTokens = %d, want -5 baseline", l.lastTokens)
+	}
+	l = &laneState{lastTokens: 0, lastAt: base}
+	l.sampleRate(1<<40, base.Add(time.Second))
+	if l.tokenRate != float64(int64(1)<<40) {
+		t.Fatalf("bound delta: tokenRate = %v, want %v", l.tokenRate, float64(int64(1)<<40))
+	}
+}

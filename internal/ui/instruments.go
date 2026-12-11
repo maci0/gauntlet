@@ -289,6 +289,14 @@ func fmtRate(v float64) string {
 	switch {
 	case math.IsNaN(v) || math.IsInf(v, 0) || v <= 0:
 		return "n/a"
+	case v >= 999_950_000:
+		// Past here the k figure needs seven digits before the point
+		// (a replayed 1<<40-token report over the half-second rate
+		// window reads 2199023255.6k): scale on so the figure stays
+		// dashboard-width instead of pushing its column out.
+		return fmt.Sprintf("%.1fG", v/1e9)
+	case v >= 999_950:
+		return fmt.Sprintf("%.1fM", v/1e6)
 	case v >= 999.5:
 		return fmt.Sprintf("%.1fk", v/1000)
 	case v >= 100:

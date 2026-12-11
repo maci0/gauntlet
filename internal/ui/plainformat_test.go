@@ -49,3 +49,24 @@ func TestRenderPaletteMatchesLipgloss(t *testing.T) {
 		}
 	}
 }
+
+// A rate a replayed bound figure yields (1<<40 tokens over the
+// half-second window, ~2.2e12) must stay dashboard-width: the k branch
+// printed its thirteen digits verbatim and pushed the lane row out.
+func TestFmtRateScalesPastK(t *testing.T) {
+	for _, tc := range []struct {
+		v    float64
+		want string
+	}{
+		{999_949, "999.9k"},
+		{999_950, "1.0M"},
+		{1_500_000, "1.5M"},
+		{999_949_999, "999.9M"},
+		{999_950_000, "1.0G"},
+		{2_199_023_255_552, "2199.0G"},
+	} {
+		if got := fmtRate(tc.v); got != tc.want {
+			t.Errorf("fmtRate(%v) = %q, want %q", tc.v, got, tc.want)
+		}
+	}
+}
