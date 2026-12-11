@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -358,6 +359,28 @@ func TestBuiltinSuggestWithNoSignalIsAUsageErrorNotAFailedAgent(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the message does not say what to do (%s): %v", want, err)
 		}
+	}
+}
+
+// The lane ceiling the picker offers must stay inside what --jobs
+// accepts and inside the CPUs the process may run on. An explicit
+// GOMAXPROCS above the affinity count must not raise the offer past
+// the mask, and no machine may offer more than maxJobs lanes.
+func TestAvailableCPUsRespectsAffinityAndJobsCeiling(t *testing.T) {
+	prev := runtime.GOMAXPROCS(0)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
+	runtime.GOMAXPROCS(maxJobs + 10)
+	if got := availableCPUs(); got > maxJobs {
+		t.Errorf("availableCPUs with GOMAXPROCS above ceiling = %d, want at most --jobs ceiling %d", got, maxJobs)
+	}
+	if c := runtime.NumCPU(); c > 0 {
+		if got := availableCPUs(); got > c {
+			t.Errorf("availableCPUs = %d, want at most NumCPU %d (affinity mask)", got, c)
+		}
+	}
+	runtime.GOMAXPROCS(1)
+	if got := availableCPUs(); got != 1 {
+		t.Errorf("availableCPUs with GOMAXPROCS=1 = %d, want 1", got)
 	}
 }
 

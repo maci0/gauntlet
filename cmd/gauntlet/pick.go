@@ -103,19 +103,21 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 }
 
 // availableCPUs is the picker's concurrency ceiling: what a run started
-// from here can actually run on. GOMAXPROCS (read without changing it)
-// reflects the process affinity mask and a cgroup CPU quota, where
-// NumCPU counts every logical CPU on the machine, usable or not. A
-// pinned process handed NumCPU lanes runs more bands than cores it may
-// use; its picker would offer --jobs its own mask cannot serve. The
-// runtime keeps the default up to date as the mask moves, so reading
-// it is the cap that follows the process, and it is also the ceiling
-// for the runtime's own goroutines.
+// from here can actually run on, intersected with what --jobs accepts.
+// NumCPU counts the CPUs in the process affinity mask at startup, where
+// GOMAXPROCS(0) also reflects a cgroup quota and a GOMAXPROCS setting:
+// an explicit GOMAXPROCS=100 on a host pinned to one CPU still reads
+// 100, so neither reading alone is the mask. The runtime keeps the
+// default GOMAXPROCS up to date as the mask moves; a pinned value is
+// capped by NumCPU here instead. The ceiling is also bounded by
+// maxJobs: a picker that offers more --jobs than the parser accepts
+// (64) composes a run its own refusal rejects.
 func availableCPUs() int {
-	if n := runtime.GOMAXPROCS(0); n > 0 {
-		return n
+	n := runtime.GOMAXPROCS(0)
+	if c := runtime.NumCPU(); c > 0 && (n <= 0 || c < n) {
+		n = c
 	}
-	return max(runtime.NumCPU(), 1)
+	return min(max(n, 1), maxJobs)
 }
 
 // pickGroups turns the discovered reviews into the launcher's collapsible
