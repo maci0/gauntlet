@@ -835,7 +835,14 @@ func readScanFile(name string) (body []byte, err error) {
 	if fi.Size() > maxScanBytes {
 		return nil, fmt.Errorf("file is %d bytes, over the %d-byte scan limit", fi.Size(), maxScanBytes)
 	}
-	body, err = io.ReadAll(io.LimitReader(f, maxScanBytes))
+	// One byte past the limit: a file that grows between the stat above
+	// and this read is refused by what was read, not cut at the limit and
+	// scanned as if it ended there. A marker past the cut would otherwise
+	// read as resolved and authorize the commit.
+	body, err = io.ReadAll(io.LimitReader(f, maxScanBytes+1))
+	if err == nil && len(body) > maxScanBytes {
+		return nil, fmt.Errorf("file is over the %d-byte scan limit", maxScanBytes)
+	}
 	return body, err
 }
 

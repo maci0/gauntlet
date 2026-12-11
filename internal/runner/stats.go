@@ -488,15 +488,19 @@ func (c *Counts) tally(s Status) {
 	}
 }
 
-// Add merges another tally into this one.
+// Add merges another tally into this one. Each bucket saturates rather
+// than wrapping: a tally seeded from a handoff, or merged across
+// directories here, is untrusted arithmetic like the counters Seed
+// already holds, and a wrapped-negative bucket would read as fewer
+// failures than the run had.
 func (c *Counts) Add(o Counts) {
-	c.OK += o.OK
-	c.Fail += o.Fail
-	c.Timeout += o.Timeout
-	c.Skipped += o.Skipped
-	c.Interrupted += o.Interrupted
-	c.Conflict += o.Conflict
-	c.Other += o.Other
+	addSaturating(&c.OK, o.OK)
+	addSaturating(&c.Fail, o.Fail)
+	addSaturating(&c.Timeout, o.Timeout)
+	addSaturating(&c.Skipped, o.Skipped)
+	addSaturating(&c.Interrupted, o.Interrupted)
+	addSaturating(&c.Conflict, o.Conflict)
+	addSaturating(&c.Other, o.Other)
 }
 
 // Total is every recorded result.
