@@ -976,3 +976,24 @@ func TestSweepStaleTempsNegativeAgeSweepsNothing(t *testing.T) {
 		}
 	}
 }
+
+// The throttle measures from the last sweep: a clock behind that marker
+// is a negative interval, not a due sweep. Arming from the past would
+// make every following write due until the clock passes the marker,
+// which is the per-write rescan the throttle exists to remove.
+func TestSweepDueRefusesAClockBehindTheLastSweep(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	if !sweepDue(dir, ".sweepdue-", now) {
+		t.Fatal("first ask is due")
+	}
+	if sweepDue(dir, ".sweepdue-", now.Add(-time.Hour)) {
+		t.Fatal("a clock behind the last sweep read as due")
+	}
+	if sweepDue(dir, ".sweepdue-", now.Add(sweepMinInterval-time.Second)) {
+		t.Fatal("a clock inside the interval read as due")
+	}
+	if !sweepDue(dir, ".sweepdue-", now.Add(sweepMinInterval)) {
+		t.Fatal("a clock at the interval is due")
+	}
+}

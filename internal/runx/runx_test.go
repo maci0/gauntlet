@@ -254,6 +254,14 @@ func TestRedactSecretsFastPathMatchesScalarReference(t *testing.T) {
 		"--password hunter2secret",
 		"proxy-authorization: Bearer tok_0123456789abcdef",
 		"Authorization: Basic YWxhZGRpbjpvcGVuc2VzYW1l",
+		// A non-ASCII byte before a URL arms the gated passes but
+		// proves nothing about a scheme later in the line: returning
+		// there with url unset skipped the userinfo pass and left
+		// the credential standing.
+		"héllo https://alice:hunter2secret@example.com/repo.git",
+		"é https://alice:hunter2secret@example.com/repo.git",
+		"TO\u212aEN=abcd1234efgh https://u:p@h/x",
+		"https://alice:hunter2secret@example.com/repo.git héllo",
 	} {
 		if got, want := RedactSecrets(in), refRedact(in); got != want {
 			t.Errorf("RedactSecrets(%q)=%q, scalar reference %q", in, got, want)

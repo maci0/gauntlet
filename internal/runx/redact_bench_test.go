@@ -283,6 +283,28 @@ func probeBenchmark(b *testing.B, miss, hit []string) {
 	if got := secretHintsOf("TO\u212aEN=abcd1234efgh"); !got.assign || !got.flagAuth || !got.prefix {
 		b.Fatalf("non-ASCII probe: secretHintsOf = %+v, want assign, flagAuth and prefix set", got)
 	}
+	// A non-ASCII byte arms the gated bits but must not stop the scan
+	// before a later scheme: returning there with url unset skipped
+	// the userinfo pass on a line like "héllo https://u:p@h/", and
+	// the hint probe above (a lone non-ASCII token, expecting no url)
+	// passed while the timed hit loop dropped that pass's work.
+	for _, in := range []string{
+		"héllo https://alice:hunter2secret@example.com/repo.git",
+		"TO\u212aEN=abcd1234efgh https://u:p@h/x",
+	} {
+		if got := secretHintsOf(in); !got.url {
+			b.Fatalf("non-ASCII scheme probe %q: secretHintsOf = %+v, want url set (an early return at the non-ASCII byte drops the userinfo pass from the timed loop)", in, got)
+		}
+		if got, want := RedactSecrets(in), func(s string) string {
+			s = userinfoRe.ReplaceAllString(s, "$1")
+			s = replaceSubmatch(s, secretFlagRe)
+			s = replaceAssign(s)
+			s = replaceSubmatch(s, secretAuthRe)
+			return secretPrefixRe.ReplaceAllString(s, Redacted)
+		}(in); got != want {
+			b.Fatalf("non-ASCII scheme probe: RedactSecrets(%q) = %q, want %q", in, got, want)
+		}
+	}
 	// Each fixed-prefix alternative gets a bare token no other pass
 	// touches, pinned to Redacted: narrowing sk- from {16,} to {40,}
 	// otherwise leaves every seeded form green (the API_KEY line still

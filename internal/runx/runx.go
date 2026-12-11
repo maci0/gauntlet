@@ -305,6 +305,9 @@ func secretHintsOf(s string) secretHints {
 	// it at its lead byte just as the old scan tripped at its first
 	// byte. The early return on all bits set keeps a line that hits
 	// everything at one scan; a no-secret line pays the one pass.
+	// The non-ASCII arm does not return early unless the scheme bit
+	// is already set: the byte proves nothing about a "://" later in
+	// the line, so the scan continues for that bit alone.
 	//
 	// The trigram switch keys on the first lowered byte in a small
 	// table instead of three lowered loads and a nine-arm array
@@ -329,7 +332,20 @@ func secretHintsOf(s string) secretHints {
 	pendAssign, pendFlag, pendAuth := false, false, false
 	for i := range n {
 		if s[i] >= 0x80 {
-			return secretHints{url: h.url, assign: true, flagAuth: true, prefix: true}
+			// A non-ASCII byte arms every gated bit outright, but it does
+			// not prove the tail holds no "://": returning here with
+			// url unset (the byte before any scheme) skipped the
+			// userinfo pass on a line like "héllo https://u:p@h/",
+			// and the credential stood. Arm the gated bits and keep
+			// scanning for the scheme (the trigram switch below);
+			// only once url is also set does the tail change nothing.
+			h.assign = true
+			h.flagAuth = true
+			h.prefix = true
+			if h.url {
+				return h
+			}
+			continue
 		}
 		switch s[i] {
 		case ':', '=':

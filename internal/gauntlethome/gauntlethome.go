@@ -548,6 +548,11 @@ func sweepDue(dir, prefix string, now time.Time) bool {
 	key := dir + "\x00" + prefix
 	sweepSeen.Lock()
 	defer sweepSeen.Unlock()
+	// A clock behind the last sweep (a replayed or injected clock, a
+	// stepped wall clock) reads as a negative interval: refuse it as
+	// not due and leave the marker, so the interval still measures
+	// from the last real sweep instead of re-arming from the past and
+	// sweeping on every write until the clock passes the marker.
 	if t, ok := sweepSeen.last[key]; ok && now.Sub(t) < sweepMinInterval {
 		return false
 	}
