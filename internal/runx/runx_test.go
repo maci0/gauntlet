@@ -503,6 +503,14 @@ func TestOverlayEnvReplacesAmbientEntries(t *testing.T) {
 	if env := OverlayEnv(nil); len(env) == 0 {
 		t.Fatal("OverlayEnv(nil) returned an empty environment")
 	}
+	// A repeated key in the pin set drops the ambient entry once and the
+	// pins ride verbatim (the child's first match wins, which is the
+	// first pin); the overlay's drop test is a set, so the duplicate pin
+	// must not resurrect the ambient value between them.
+	overlay := OverlayOn([]string{"A=ambient", "B=keep"}, []string{"A=one", "A=two"})
+	if !slices.Equal(overlay, []string{"B=keep", "A=one", "A=two"}) {
+		t.Fatalf("OverlayOn with a repeated key = %q, want the ambient entry dropped and both pins appended", overlay)
+	}
 }
 
 func TestEnvInNamesTheChildDirectory(t *testing.T) {

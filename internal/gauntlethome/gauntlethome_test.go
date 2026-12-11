@@ -43,6 +43,32 @@ func TestDirMakesRelativeGauntletHomeAbsolute(t *testing.T) {
 	}
 }
 
+// Dir is memoized on its env inputs: a repeated read answers from the memo,
+// and a GAUNTLET_HOME naming another variable bypasses the memo so the named
+// variable's change is never answered stale.
+func TestDirMemoTracksEnvInputs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GAUNTLET_HOME", "")
+	want := filepath.Join(home, ".local", "state", "gauntlet")
+	for i := range 2 {
+		if got, ok := Dir(); !ok || got != want {
+			t.Fatalf("Dir call %d = %q, %v, want %q", i, got, ok, want)
+		}
+	}
+	base := t.TempDir()
+	t.Setenv("GAUNTLET_TEST_BASE", base)
+	t.Setenv("GAUNTLET_HOME", "$GAUNTLET_TEST_BASE/root")
+	if got, ok := Dir(); !ok || got != filepath.Join(base, "root") {
+		t.Fatalf("Dir with $VAR GAUNTLET_HOME = %q, %v", got, ok)
+	}
+	other := t.TempDir()
+	t.Setenv("GAUNTLET_TEST_BASE", other)
+	if got, _ := Dir(); got != filepath.Join(other, "root") {
+		t.Fatalf("Dir after the named variable changed = %q, want the re-resolved root", got)
+	}
+}
+
 func TestDirExpandsTildeGauntletHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

@@ -747,16 +747,21 @@ func OverlayOn(env, extra []string) []string {
 	if len(extra) == 0 {
 		return env
 	}
-	keys := make([]string, len(extra))
-	for i, e := range extra {
+	// A set, not a slice scan: this runs per git launch (gitEnv and
+	// mergeGitEnv overlay AbsPATHEnv on every gitx exec), so the per-entry
+	// Contains was O(|env| x |extra|) with the inner scan re-walking the
+	// pin list for every environment entry. The set also collapses a
+	// repeated key in extra to one drop test; the append below still
+	// carries extra verbatim.
+	keys := make(map[string]bool, len(extra))
+	for _, e := range extra {
 		k, _, _ := strings.Cut(e, "=")
-		keys[i] = k
+		keys[k] = true
 	}
 	out := make([]string, 0, len(env)+len(extra))
 	for _, kv := range env {
 		key, _, _ := strings.Cut(kv, "=")
-		drop := slices.Contains(keys, key)
-		if !drop {
+		if !keys[key] {
 			out = append(out, kv)
 		}
 	}

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -46,7 +47,63 @@ import (
 // agents, which is what the boolean exists to refuse. Dir then degrades to
 // ".gauntlet" beside the working directory, acceptable for the journal (nothing
 // it writes is load-bearing) and refused for anything carrying executable argv.
+//
+// The answer is memoized on its three environment inputs (GAUNTLET_HOME,
+// XDG_STATE_HOME, HOME) plus the working directory, which a relative
+// GAUNTLET_HOME resolves against. Dir is taken for every state read: the
+// journal resolves the root per index commit, per quarantine move, and per
+// lock path, and the resolution is a stat (GAUNTLET_HOME), two Lstats
+// (legacy-root probe), an env expansion, and an absolute-path clean. Memoizing
+// on the inputs keeps a run's common case to three Getenv calls and compares —
+// no stat, no expansion, no allocation — while any input change re-resolves
+// exactly as before. Two inputs a key cannot see are handled explicitly:
+// a GAUNTLET_HOME naming another variable ($BASE/root) resolves through that
+// variable, so the memo is bypassed whenever GAUNTLET_HOME names one — an
+// env-only key would answer a changed $BASE with the old root — and the
+// filesystem itself (a legacy tree appearing, or the root being removed,
+// mid-process) is the one the process creates at startup: Migrate runs
+// before any first read in main, and clears the memo when it moves the tree,
+// so the next read re-resolves. A root created by another process after this
+// one's first Dir read is not picked up until restart, whereas the journal's
+// next write creates the chain under the already-resolved root either way, so
+// no write lands somewhere else.
+var dirMemo struct {
+	mu       sync.Mutex
+	warm     bool
+	gauntlet string
+	xdg      string
+	home     string
+	cwd      string
+	result   string
+	ok       bool
+}
+
 func Dir() (string, bool) {
+	gauntletHome := os.Getenv("GAUNTLET_HOME")
+	if strings.Contains(gauntletHome, "$") {
+		return resolveDir()
+	}
+	xdg := os.Getenv("XDG_STATE_HOME")
+	home, _ := os.UserHomeDir()
+	cwd, _ := os.Getwd()
+	dirMemo.mu.Lock()
+	if dirMemo.warm && gauntletHome == dirMemo.gauntlet && xdg == dirMemo.xdg &&
+		home == dirMemo.home && cwd == dirMemo.cwd {
+		result, ok := dirMemo.result, dirMemo.ok
+		dirMemo.mu.Unlock()
+		return result, ok
+	}
+	dirMemo.mu.Unlock()
+	result, ok := resolveDir()
+	dirMemo.mu.Lock()
+	dirMemo.warm = true
+	dirMemo.gauntlet, dirMemo.xdg, dirMemo.home, dirMemo.cwd = gauntletHome, xdg, home, cwd
+	dirMemo.result, dirMemo.ok = result, ok
+	dirMemo.mu.Unlock()
+	return result, ok
+}
+
+func resolveDir() (string, bool) {
 	if h := strings.TrimSpace(os.Getenv("GAUNTLET_HOME")); h != "" {
 		if exp, err := ExpandPath(h); err == nil && strings.TrimSpace(exp) != "" {
 			// A bare "~" is a value ExpandPath deliberately leaves alone,
@@ -576,6 +633,14 @@ func Migrate() string {
 	if strings.TrimSpace(os.Getenv("GAUNTLET_HOME")) != "" {
 		return ""
 	}
+	// The move below changes what Dir answers (its legacy probe keys on the
+	// filesystem, which the memo cannot see), so a memo warmed before the
+	// move is dropped here: the next Dir re-resolves from the moved tree.
+	defer func() {
+		dirMemo.mu.Lock()
+		dirMemo.warm = false
+		dirMemo.mu.Unlock()
+	}()
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""

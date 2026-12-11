@@ -68,6 +68,10 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 		}
 		return exitCodeFor(short)
 	}
+	// One resolution for every path this listing prints: journal.Home()
+	// resolves the state root per call, and the table names it in up to
+	// three places.
+	home := journal.Home()
 	bw := bufio.NewWriter(out)
 	w := report.ErrWriter{Out: bw}
 	defer func() {
@@ -85,7 +89,7 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 		if offset > 0 {
 			w.Printf("No runs in this page.\n")
 		} else {
-			w.Printf("No runs recorded yet under %s\n", normalize.RedactHome(journal.Home()))
+			w.Printf("No runs recorded yet under %s\n", normalize.RedactHome(home))
 		}
 	} else {
 		cols := newRunsColumns(entries)
@@ -109,7 +113,7 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 	// people paste into an issue or a chat, and a resolved path under
 	// /Users/<account> names the operator in every copy of it. "~" is the
 	// spelling the operator reads, and the one a shell expands for them.
-	fmt.Fprintf(os.Stderr, "\nJournals: %s\n", normalize.RedactHome(filepath.Join(journal.Home(), "runs")))
+	fmt.Fprintf(os.Stderr, "\nJournals: %s\n", normalize.RedactHome(filepath.Join(home, "runs")))
 	// A prune is unattended, so the runs it moved out of the listing are
 	// named where the user reads the listing: a dropped run is recoverable
 	// only by someone who knows it is still on disk. The bound keeps a
@@ -128,7 +132,7 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 		more := ""
 		if len(shown) > listedQuarantined {
 			more = fmt.Sprintf(" and %d more under %s",
-				len(shown)-listedQuarantined, normalize.RedactHome(filepath.Join(journal.Home(), "pruned")))
+				len(shown)-listedQuarantined, normalize.RedactHome(filepath.Join(home, "pruned")))
 			shown = shown[:listedQuarantined]
 		}
 		w.Printf("%s\n", pal.Dim(fmt.Sprintf(
@@ -319,7 +323,10 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 	// is an error rather than a zero, because a corrupt definitions file is
 	// not a tree that had no agents, it is an archive whose copy of them
 	// cannot be read, and the two need opposite responses.
-	definitions, defErr := agent.DefinitionsOnDisk(filepath.Join(journal.Home(), "agents.json"))
+	// One resolution for the three paths this document carries (see the
+	// table form in cmdRuns).
+	home := journal.Home()
+	definitions, defErr := agent.DefinitionsOnDisk(filepath.Join(home, "agents.json"))
 	if defErr != nil {
 		return failExit("failed", fmt.Sprintf("cannot read the agent definitions: %v", defErr))
 	}
@@ -336,8 +343,8 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 		records = projected
 	}
 	doc := runsJSON{
-		Home:     normalize.RedactHome(journal.Home()),
-		Journals: normalize.RedactHome(filepath.Join(journal.Home(), "runs")),
+		Home:     normalize.RedactHome(home),
+		Journals: normalize.RedactHome(filepath.Join(home, "runs")),
 		Runs:     records,
 		Pruned:   pruned,
 		History: historyJSON{
