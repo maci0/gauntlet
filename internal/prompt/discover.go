@@ -549,7 +549,14 @@ func readCapped(r io.Reader, hint, limit int64) ([]byte, error) {
 			// Growth past the hint (file grew after the stat): double like
 			// io.ReadAll, still capped at limit so a hostile file cannot
 			// force an allocation past what the caller allowed.
-			grow := int64(len(buf)) * 2
+			// Saturate the doubling: len(buf)*2 wraps negative past
+			// MaxInt64/2, and the <512 floor would then hand make a tiny
+			// cap that the following Read already filled, looping nowhere.
+			length := int64(len(buf))
+			grow := length * 2
+			if length > 0 && grow/length != 2 {
+				grow = limit
+			}
 			if grow < 512 {
 				grow = 512
 			}
