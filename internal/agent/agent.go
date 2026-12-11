@@ -798,11 +798,59 @@ func buildBuiltin(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
 	return cmd, nil
 }
 
+// opencodeV2Memo caches one successful help probe per executable. The probe
+// is a subprocess per BuildCmd otherwise — once per review attempt, and again
+// for a commit or suggest launch — while its answer is a property of the
+// binary, like the dsh provider probe's. The key is the resolved path with
+// the file's size and mtime beside it: a binary replaced mid-run (the tests
+// rewrite one in place) must not keep being answered for from before the
+// swap, and a bare name has more than one file it could resolve to, so the
+// probe resolves it through Resolve first. A failed probe is never cached:
+// a missing or hung binary is evidence about a moment, not about the install,
+// and the next launch must get its own chance to say so.
+var opencodeV2Memo = struct {
+	sync.Mutex
+	vals map[opencodeV2Key]bool
+}{vals: map[opencodeV2Key]bool{}}
+
+type opencodeV2Key struct {
+	path  string
+	size  int64
+	mtime int64 // UnixNano of the executable's ModTime
+}
+
+// openCodeV2Key names the executable binary as it stands now, resolved the
+// way a launch resolves it. ok=false leaves the probe uncached and keyless:
+// an unresolvable name still runs (and fails) on its own, and a stat failure
+// must not turn a would-be answer into a different error.
+func openCodeV2Key(binary string) (opencodeV2Key, bool) {
+	path := binary
+	if !filepath.IsAbs(path) && !strings.ContainsRune(path, filepath.Separator) {
+		if resolved := Resolve(path); resolved != "" {
+			path = resolved
+		}
+	}
+	fi, err := os.Stat(path)
+	if err != nil || fi.IsDir() {
+		return opencodeV2Key{}, false
+	}
+	return opencodeV2Key{path: path, size: fi.Size(), mtime: fi.ModTime().UnixNano()}, true
+}
+
 // openCodeV2 detects the run command's model selector without assuming a
 // version string, which may identify a development or custom build.
 func openCodeV2(parent context.Context, binary, dir string) (bool, error) {
 	if binary == "" {
 		binary = "opencode"
+	}
+	key, keyed := openCodeV2Key(binary)
+	if keyed {
+		opencodeV2Memo.Lock()
+		v2, cached := opencodeV2Memo.vals[key]
+		opencodeV2Memo.Unlock()
+		if cached {
+			return v2, nil
+		}
 	}
 	if parent == nil {
 		parent = context.Background()
@@ -818,13 +866,31 @@ func openCodeV2(parent context.Context, binary, dir string) (bool, error) {
 		return false, fmt.Errorf("cannot determine opencode variant syntax: %w: %s", err, runx.FirstLine(errOut.String()))
 	}
 	help := out.String() + "\n" + errOut.String()
-	if strings.Contains(help, "provider/model#variant") {
-		return true, nil
+	v2, recognised := false, true
+	switch {
+	case strings.Contains(help, "provider/model#variant"):
+		v2 = true
+	case strings.Contains(help, "--variant"):
+	default:
+		recognised = false
 	}
-	if strings.Contains(help, "--variant") {
-		return false, nil
+	if !recognised {
+		return false, errors.New("cannot determine opencode variant syntax from run --help")
 	}
-	return false, errors.New("cannot determine opencode variant syntax from run --help")
+	if keyed {
+		// Re-stat under the lock: the binary may have been replaced while
+		// the probe ran, and caching its old answer under the new file's
+		// key would pin the wrong syntax to it for the rest of the run.
+		if now, ok := openCodeV2Key(binary); ok && now == key {
+			opencodeV2Memo.Lock()
+			if len(opencodeV2Memo.vals) >= 64 {
+				clear(opencodeV2Memo.vals)
+			}
+			opencodeV2Memo.vals[key] = v2
+			opencodeV2Memo.Unlock()
+		}
+	}
+	return v2, nil
 }
 
 // flagInsertAt is where output and session flags go: directly after the
