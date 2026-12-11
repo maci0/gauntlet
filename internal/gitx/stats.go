@@ -191,10 +191,14 @@ func (r *Repo) Sample(ctx context.Context, ownArtifacts map[string]bool) (Stats,
 	}
 
 	r.lastVal, r.lastAt, r.haveLast = st, r.now(), true
-	// A copy, not the caller's map: the run adds a directory's lock file to
-	// the one map it shares with every other directory's runner, and a stored
-	// reference would then describe a set that never existed.
-	r.lastOwn = maps.Clone(ownArtifacts)
+	// The snapshot taken at entry, not the caller's map: the run adds a
+	// directory's lock file to the one map it shares with every other
+	// directory's runner, and a stored reference would then describe a
+	// set that never existed. Nothing writes ownArtifacts after the
+	// entry clone (the walk and checker only read it), so the snapshot
+	// already describes this sample exactly and a second clone would
+	// copy the same set again.
+	r.lastOwn = ownArtifacts
 	return st, true
 }
 
