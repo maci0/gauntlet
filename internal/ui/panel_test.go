@@ -197,6 +197,18 @@ func TestFrameTableMatchesTheBorderItReplaces(t *testing.T) {
 // from the repeat they replace; both paths draw the same bytes, past the
 // table too (a pane wider than the table, a pad longer than it).
 func TestSpacesAndEdgesMatchTheRepeat(t *testing.T) {
+	// A negative count is no run, not a panic: a pane narrower than its
+	// chrome hands paddedLines a negative innerW, and the fill past the
+	// content rows repeats it.
+	if got := spaces(-1); got != "" {
+		t.Errorf("spaces(-1) = %q, want empty", got)
+	}
+	if got := padBlock("x", -1, 2); strings.Count(got, "\n") != 1 {
+		t.Errorf("padBlock at negative width = %q, want two rows", got)
+	}
+	if got := panel("T", "x", -1, -1); strings.Contains(got, "x") {
+		t.Errorf("panel at negative size = %q, want no content row", got)
+	}
 	for _, n := range []int{0, 1, 3, 511, 512, 513, 600} {
 		if got, want := spaces(n), strings.Repeat(" ", n); got != want {
 			t.Errorf("spaces(%d) = %q, want %d spaces", n, got, n)

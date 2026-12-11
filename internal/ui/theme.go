@@ -570,9 +570,14 @@ var spaceRuns = func() (t []string) {
 }()
 
 // spaces is n spaces: the table above for the short runs a frame pads and
-// spreads, the repeat past it.
+// spreads, the repeat past it. A negative count is no run at all, like
+// frameEdge above: a pane width past its chrome (w-4 at a tiny pane) reaches
+// here as a negative innerW, and the repeat would panic on it.
 func spaces(n int) string {
-	if n >= 0 && n < len(spaceRuns) {
+	if n <= 0 {
+		return ""
+	}
+	if n < len(spaceRuns) {
 		return spaceRuns[n]
 	}
 	return strings.Repeat(" ", n)
@@ -667,6 +672,9 @@ func paddedLines(content string, innerW, innerH int) []string {
 		content = strings.ReplaceAll(content, "\t", strings.Repeat(" ", tabCells))
 	}
 	lines := strings.Split(content, "\n")
+	if innerH < 0 {
+		innerH = 0
+	}
 	if len(lines) > innerH {
 		lines = lines[:innerH]
 	}
