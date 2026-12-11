@@ -414,6 +414,31 @@ func TestBackoffHugeBaseStaysAtCapInsteadOfWrapping(t *testing.T) {
 	}
 }
 
+// A cap past half the Duration range must still read as the cap: the last
+// doubling toward it overflows a plain grown+grown, and the wrapped sum
+// would pass as a small grown. An attempt at 32 with a 1ns base is owed
+// 2^32ns, not the cap: 32 doublings fit a Duration, so the only honest
+// bound is the type's width.
+func TestBackoffLargeCapAndBoundAttemptsStayHonest(t *testing.T) {
+	oldDelay, oldMax := retryBaseDelay, retryMaxDelay
+	t.Cleanup(func() { retryBaseDelay, retryMaxDelay = oldDelay, oldMax })
+	r := &Runner{cfg: Config{Seed: 1}}
+
+	retryBaseDelay = time.Duration(4657131523995266014)
+	retryMaxDelay = time.Duration(9010575328357783639)
+	if d := r.backoff("sec-review", 31); d < retryMaxDelay/2 || d > retryMaxDelay {
+		t.Errorf("backoff(huge base, huge cap, attempt=31) = %s, want within [%s, %s] (the cap, jittered)",
+			d, retryMaxDelay/2, retryMaxDelay)
+	}
+
+	retryBaseDelay = time.Nanosecond
+	retryMaxDelay = time.Duration(1) << 62
+	want := time.Duration(1) << 32
+	if d := r.backoff("sec-review", 32); d < want/2 || d > want {
+		t.Errorf("backoff(1ns, attempt=32) = %s, want within [%s, %s]", d, want/2, want)
+	}
+}
+
 // A saturated line count must not read as an untouched tree: Ins and Del
 // each clamp at MaxInt on a sample that hit the line bound, and their sum
 // wraps past zero. The in-place skip check tests each side, so saturated

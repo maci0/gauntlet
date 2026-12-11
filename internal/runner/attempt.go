@@ -627,10 +627,12 @@ var (
 	retryMaxDelay  = 2 * time.Minute
 )
 
-// maxBackoffDoublings is the largest attempt that can be shifted rather than
-// taken as the cap: past it, base<<attempt leaves a time.Duration's range and
-// the cap is the honest answer.
-const maxBackoffDoublings = 32
+// maxBackoffDoublings bounds the doubling loop in backoff: a Duration has
+// 63 bits, so past 32 doublings even a 1ns base is owed the cap, and stopping
+// there keeps the loop short when the cap itself is enormous. Attempts at or
+// past it still double under the cap (see backoff), they just stop early
+// once the cap is reached.
+const maxBackoffDoublings = 63
 
 // retry reruns a review after a launch failure or a nonzero exit: first on the
 // same agent, backing off between tries, then on a different one. Timeouts are
@@ -746,16 +748,26 @@ func (r *Runner) backoff(review string, attempt int) time.Duration {
 		// var tests may raise past retryMaxDelay, and an uncapped first wait
 		// would exceed the stated maximum.
 		d = min(base, retryMaxDelay)
-	} else if attempt < maxBackoffDoublings {
+	} else {
 		// Doubled by repeated addition under the cap rather than one shift:
 		// base<<attempt wraps a large base (a var tests raise) past the
 		// Duration ceiling, and a wrap landing small and positive would
 		// pass both guards and wait a wrapped sliver where the cap is
 		// owed. The loop stops at the cap, so it runs at most
-		// log-doublings past it before the bound is honest again.
+		// log-doublings past it before the bound is honest again. The
+		// cap check is written without subtraction: grown + grown can
+		// itself overflow when the cap is past half the Duration range,
+		// and the wrapped sum would read as a small grown instead of
+		// the cap. Attempt is bounded by maxBackoffDoublings so a
+		// caller passing MaxInt loops no longer than any Duration needs.
 		grown := base
-		for range attempt {
+		for i := 0; i < attempt && i < maxBackoffDoublings; i++ {
 			if grown >= retryMaxDelay {
+				break
+			}
+			if grown > retryMaxDelay-grown {
+				// The next doubling reaches or passes the cap.
+				grown = retryMaxDelay
 				break
 			}
 			grown += grown
