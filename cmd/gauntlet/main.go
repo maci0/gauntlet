@@ -37,6 +37,7 @@ import (
 	"github.com/maci0/gauntlet/internal/runner"
 	"github.com/maci0/gauntlet/internal/runx"
 	"github.com/maci0/gauntlet/internal/selfupdate"
+	"github.com/maci0/gauntlet/internal/telemetry"
 	"github.com/maci0/gauntlet/internal/ui"
 )
 
@@ -495,6 +496,13 @@ func run(argv []string) (code int) {
 
 	dirs := opts.resolvedDirs
 
+	// OTel export is configured once, before any work, so a bad variable stops
+	// the run instead of losing its telemetry.
+	tel, err := telemetry.FromEnv(version)
+	if err != nil {
+		return failExit("usage", err.Error())
+	}
+
 	// Continue a run that a hot reload interrupted, so counters and the
 	// journal survive the swap. Loaded before discovery: a resumed stacked
 	// run must pin its predecessor's base commit before anything is read.
@@ -772,6 +780,19 @@ func run(argv []string) (code int) {
 	reportEvents := bus.Subscribe(1024)
 	journalEvents := bus.Subscribe(1024)
 	lockEvents := bus.Subscribe(1024)
+	var telEvents <-chan runner.Event
+	if tel != nil {
+		telEvents = bus.Subscribe(1024)
+		tel.Start(bus.Clock(), func(msg string) { bus.Publish(runner.Event{Kind: runner.EvLog, Text: msg}) })
+	}
+	closeTelemetry := func() {
+		if tel == nil {
+			return
+		}
+		if err := tel.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: telemetry flush failed: %v\n", err)
+		}
+	}
 
 	// journalDrained is closed by the journal consumer after it has
 	// written and, at a review or loop boundary, flushed the event it just
@@ -793,6 +814,9 @@ func run(argv []string) (code int) {
 	journalDone := make(chan struct{})
 	var consumers sync.WaitGroup
 	consumers.Go(func() { noteLocks(runs, runID, lockEvents) })
+	if tel != nil {
+		consumers.Go(func() { tel.Consume(telEvents) })
+	}
 	consumers.Go(func() {
 		for ev := range journalEvents {
 			if runner.Droppable(ev.Kind) {
@@ -956,6 +980,9 @@ func run(argv []string) (code int) {
 			RunID:            runID, Version: version, OwnArtifacts: ownArtifacts,
 			Generation: prior.Reloads, OnProgress: onProgress,
 		}
+		if tel != nil {
+			cfg.TraceChild = tel.ChildTrace
+		}
 		r, err := runner.New(ctx, cfg, bus)
 		if errors.Is(err, runner.ErrDirtyTree) && !opts.stackedPRs {
 			committed, refused := commitFirst(ctx, d.dir, agents, opts, stdout, pal, bus.Clock())
@@ -979,6 +1006,7 @@ func run(argv []string) (code int) {
 			}
 			bus.Close()
 			consumers.Wait()
+			closeTelemetry()
 			// The run never started, so it gets no index row; the quiet close
 			// still flushes whatever New logged before it failed. A flush
 			// that itself fails loses those events, so name it rather than
@@ -1067,6 +1095,7 @@ func run(argv []string) (code int) {
 	autoDone.Wait()
 	bus.Close()
 	consumers.Wait()
+	closeTelemetry()
 
 	// A pending reload takes over before anything final is printed: the
 	// successor continues this run, and it writes the one summary that covers

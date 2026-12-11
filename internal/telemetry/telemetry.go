@@ -1,0 +1,510 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Package telemetry exports a run's spans and metrics as OTLP/HTTP JSON,
+// configured from the standard OTel environment variables. It reads the run's
+// events, so spans and metrics agree with the journal.
+package telemetry
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/runner"
+)
+
+const (
+	envEndpoint       = "OTEL_EXPORTER_OTLP_ENDPOINT"
+	envHeaders        = "OTEL_EXPORTER_OTLP_HEADERS"
+	envProtocol       = "OTEL_EXPORTER_OTLP_PROTOCOL"
+	envServiceName    = "OTEL_SERVICE_NAME"
+	envResource       = "OTEL_RESOURCE_ATTRIBUTES"
+	envDisabled       = "OTEL_SDK_DISABLED"
+	envMetricInterval = "OTEL_METRIC_EXPORT_INTERVAL"
+	envTraceparent    = "TRACEPARENT"
+	envTracestate     = "TRACESTATE"
+)
+
+const (
+	// exportTimeout bounds one OTLP request and the flush on exit.
+	exportTimeout         = 10 * time.Second
+	defaultMetricInterval = 60 * time.Second
+	spanInterval          = 5 * time.Second
+	// maxPendingSpans bounds the span queue; spans past it are dropped.
+	maxPendingSpans = 2048
+	// maxResponseBytes is how much of a collector's reply is read and discarded.
+	maxResponseBytes = 64 << 10
+	spanKindInternal = 1
+	statusCodeError  = 2
+	temporalityCum   = 2
+)
+
+// durationBounds are the OTel default explicit histogram bounds, in seconds.
+var durationBounds = []float64{0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000}
+
+// Telemetry is one process's exporter. ChildTrace is safe for concurrent use;
+// Consume runs on one goroutine, and Close after it returns.
+type Telemetry struct {
+	tracesURL, metricsURL string
+	headers               map[string]string
+	interval              time.Duration
+	resource              []kv
+	scope                 map[string]string
+	client                *http.Client
+
+	traceID    string
+	runSpanID  string
+	parentID   string // inbound TRACEPARENT span, empty for a new trace
+	traceState string
+
+	now      func() time.Time
+	warn     func(string)
+	runStart time.Time
+	stop     chan struct{}
+	stopCtx  context.Context
+	cancel   context.CancelFunc
+	loopDone sync.WaitGroup
+	closed   sync.Once
+	closeErr error
+
+	open map[reviewKey]*openReview // touched by Consume only
+
+	mu        sync.Mutex
+	spans     []span
+	dropped   bool
+	failing   bool
+	tokens    map[point]int64
+	reviews   map[point]int64
+	durations map[point]*histogram
+}
+
+type reviewKey struct {
+	dir, review, agent string
+	loop               int
+}
+
+type openReview struct {
+	start            time.Time
+	spanID           string
+	tokens, thinking int
+}
+
+// point names one metric series: agent, review, and the token type or status.
+type point struct{ agent, review, label string }
+
+type histogram struct {
+	count   int64
+	sum     float64
+	buckets []int64
+}
+
+// FromEnv reads the OTel environment once. It returns nil when export is off:
+// OTEL_SDK_DISABLED=true, or no OTEL_EXPORTER_OTLP_ENDPOINT. Misconfiguration
+// is an error naming the variable, never a header value.
+func FromEnv(version string) (*Telemetry, error) {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(envDisabled)), "true") {
+		return nil, nil
+	}
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		supported := name == envEndpoint || name == envHeaders || name == envProtocol
+		if !supported && (strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_") ||
+			strings.HasPrefix(name, "OTEL_") && strings.HasSuffix(name, "_EXPORTER")) {
+			return nil, fmt.Errorf("%s is not supported; gauntlet reads %s, %s, and %s", name, envEndpoint, envHeaders, envProtocol)
+		}
+	}
+	if p := strings.TrimSpace(os.Getenv(envProtocol)); p != "" && p != "http/json" {
+		return nil, fmt.Errorf("%s=%q: only http/json is supported", envProtocol, p)
+	}
+	headers, err := keyValues(os.Getenv(envHeaders))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", envHeaders, err)
+	}
+	attrs, err := keyValues(os.Getenv(envResource))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", envResource, err)
+	}
+	interval := defaultMetricInterval
+	if s := strings.TrimSpace(os.Getenv(envMetricInterval)); s != "" {
+		ms, err := strconv.Atoi(s)
+		if err != nil || ms <= 0 {
+			return nil, fmt.Errorf("%s=%q: want a positive number of milliseconds", envMetricInterval, s)
+		}
+		interval = time.Duration(ms) * time.Millisecond
+	}
+	base := strings.TrimSpace(os.Getenv(envEndpoint))
+	if base == "" {
+		return nil, nil
+	}
+	if u, err := url.Parse(base); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("%s: want an http or https URL", envEndpoint)
+	}
+	base = strings.TrimSuffix(base, "/")
+
+	attrs["service.name"] = cmp.Or(strings.TrimSpace(os.Getenv(envServiceName)), attrs["service.name"], "gauntlet")
+	attrs["service.version"] = version
+	t := &Telemetry{
+		tracesURL: base + "/v1/traces", metricsURL: base + "/v1/metrics",
+		headers: headers, interval: interval,
+		scope:   map[string]string{"name": "gauntlet", "version": version},
+		client:  &http.Client{Timeout: exportTimeout},
+		traceID: newID(16), runSpanID: newID(8),
+		open:   map[reviewKey]*openReview{},
+		tokens: map[point]int64{}, reviews: map[point]int64{}, durations: map[point]*histogram{},
+	}
+	for _, k := range slices.Sorted(maps.Keys(attrs)) {
+		t.resource = append(t.resource, str(k, attrs[k]))
+	}
+	if trace, parent, ok := parseTraceparent(os.Getenv(envTraceparent)); ok {
+		t.traceID, t.parentID, t.traceState = trace, parent, strings.TrimSpace(os.Getenv(envTracestate))
+	}
+	return t, nil
+}
+
+// keyValues parses a comma-separated key=value list with percent-encoded
+// values. Errors never quote a value: header values are credentials.
+func keyValues(s string) (map[string]string, error) {
+	out := map[string]string{}
+	for i, item := range strings.Split(s, ",") {
+		if strings.TrimSpace(item) == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(item, "=")
+		k = strings.TrimSpace(k)
+		val, err := url.PathUnescape(strings.TrimSpace(v))
+		if !ok || k == "" || err != nil {
+			return nil, fmt.Errorf("entry %d is not a key=value pair with a percent-encoded value", i+1)
+		}
+		out[k] = val
+	}
+	return out, nil
+}
+
+// parseTraceparent validates a W3C traceparent and returns its trace and
+// parent span ids. Anything invalid is ignored, as the spec requires.
+func parseTraceparent(s string) (trace, parent string, ok bool) {
+	s = strings.TrimSpace(s)
+	f := strings.Split(s, "-")
+	if len(f) < 4 || len(f[0]) != 2 || f[0] == "ff" || !isHex(f[0]) ||
+		(f[0] == "00" && len(f) != 4) || len(f[1]) != 32 || len(f[2]) != 16 || len(f[3]) != 2 {
+		return "", "", false
+	}
+	if !isHex(f[1]) || !isHex(f[2]) || !isHex(f[3]) ||
+		strings.Trim(f[1], "0") == "" || strings.Trim(f[2], "0") == "" {
+		return "", "", false
+	}
+	return f[1], f[2], true
+}
+
+func isHex(s string) bool {
+	return strings.Trim(s, "0123456789abcdef") == ""
+}
+
+// newID returns n random bytes as lowercase hex.
+func newID(n int) string {
+	b := make([]byte, n)
+	rand.Read(b) // never fails since Go 1.24
+	return hex.EncodeToString(b)
+}
+
+// Start opens the run span and starts the export loop. now is the run clock
+// events are stamped with; warn reports export failures, never headers.
+func (t *Telemetry) Start(now func() time.Time, warn func(string)) {
+	t.now, t.warn, t.runStart = now, warn, now()
+	t.stop = make(chan struct{})
+	t.stopCtx, t.cancel = context.WithCancel(context.Background())
+	t.loopDone.Go(t.loop)
+}
+
+// ChildTrace names a new span in the run's trace and returns its id and the
+// TRACEPARENT and TRACESTATE entries that make it an agent's parent. It is
+// runner.Config.TraceChild.
+func (t *Telemetry) ChildTrace() (string, []string) {
+	id := newID(8)
+	return id, []string{
+		envTraceparent + "=00-" + t.traceID + "-" + id + "-01",
+		envTracestate + "=" + t.traceState,
+	}
+}
+
+// Consume turns review events into spans and metric points until events
+// closes. It does no I/O, so it never holds up the bus.
+func (t *Telemetry) Consume(events <-chan runner.Event) {
+	for ev := range events {
+		key := reviewKey{ev.Dir, ev.Review, ev.Agent, ev.Loop}
+		switch ev.Kind {
+		case runner.EvReviewStart:
+			t.open[key] = &openReview{start: ev.Time, spanID: ev.SpanID}
+		case runner.EvUsage:
+			if o := t.open[key]; o != nil {
+				t.addTokens(o, ev)
+			}
+		case runner.EvReviewEnd:
+			o := t.open[key]
+			delete(t.open, key)
+			if o == nil {
+				o = &openReview{start: ev.Time, spanID: newID(8)}
+			}
+			t.endReview(o, ev)
+		}
+	}
+}
+
+// addTokens adds what a cumulative usage reading grew by since the last one.
+func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ev.Tokens > o.tokens {
+		t.tokens[point{ev.Agent, ev.Review, "output"}] += int64(ev.Tokens - o.tokens)
+		o.tokens = ev.Tokens
+	}
+	if ev.Thinking > o.thinking {
+		t.tokens[point{ev.Agent, ev.Review, "thinking"}] += int64(ev.Thinking - o.thinking)
+		o.thinking = ev.Thinking
+	}
+}
+
+func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
+	t.addTokens(o, ev)
+	attrs := []kv{
+		str("gen_ai.operation.name", "invoke_agent"),
+		str("gen_ai.agent.name", ev.Agent),
+		str("gauntlet.review", ev.Review),
+		num("gauntlet.attempt", int64(ev.Attempt)),
+		num("gauntlet.loop", int64(ev.Loop)),
+		str("gauntlet.status", string(ev.Status)),
+	}
+	// Zero is no measurement: missing stays absent.
+	if ev.Tokens > 0 {
+		attrs = append(attrs, num("gen_ai.usage.output_tokens", int64(ev.Tokens)))
+	}
+	if ev.Thinking > 0 {
+		attrs = append(attrs, num("gauntlet.usage.thinking_tokens", int64(ev.Thinking)))
+	}
+	s := span{
+		TraceID: t.traceID, SpanID: o.spanID, ParentSpanID: t.runSpanID, TraceState: t.traceState,
+		Name: "invoke_agent " + ev.Agent, Kind: spanKindInternal,
+		Start: nanos(o.start), End: nanos(ev.Time), Attributes: attrs,
+	}
+	if ev.Status.Failed() {
+		s.Status = &spanStatus{Code: statusCodeError}
+	}
+	p := point{ev.Agent, ev.Review, string(ev.Status)}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.queue(s)
+	t.reviews[p]++
+	h := t.durations[p]
+	if h == nil {
+		h = &histogram{buckets: make([]int64, len(durationBounds)+1)}
+		t.durations[p] = h
+	}
+	h.count++
+	h.sum += ev.Elapsed
+	i, _ := slices.BinarySearch(durationBounds, ev.Elapsed)
+	h.buckets[i]++
+}
+
+// queue adds a finished span, dropping it when the queue is full. Callers
+// hold t.mu.
+func (t *Telemetry) queue(s span) {
+	if len(t.spans) >= maxPendingSpans {
+		if !t.dropped {
+			t.dropped = true
+			go t.warn(fmt.Sprintf("telemetry: span queue full (%d), dropping spans", maxPendingSpans))
+		}
+		return
+	}
+	t.spans = append(t.spans, s)
+}
+
+func (t *Telemetry) loop() {
+	spans, metrics := time.NewTicker(spanInterval), time.NewTicker(t.interval)
+	defer spans.Stop()
+	defer metrics.Stop()
+	for {
+		select {
+		case <-t.stop:
+			return
+		case <-spans.C:
+			t.report(t.exportSpans(t.stopCtx))
+		case <-metrics.C:
+			t.report(t.exportMetrics(t.stopCtx))
+		}
+	}
+}
+
+// report warns on the first failure of a streak, so a dead collector costs
+// one line rather than one per interval.
+func (t *Telemetry) report(err error) {
+	t.mu.Lock()
+	first := err != nil && !t.failing
+	t.failing = err != nil
+	t.mu.Unlock()
+	if first {
+		t.warn("telemetry export failed: " + err.Error())
+	}
+}
+
+// Close ends the run span and flushes what is pending, bounded by
+// exportTimeout. Call it after Consume has returned; later calls return the
+// first result.
+func (t *Telemetry) Close() error {
+	t.closed.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), exportTimeout)
+		defer cancel()
+		stopLoop := context.AfterFunc(ctx, t.cancel)
+		defer stopLoop()
+		close(t.stop)
+		t.loopDone.Wait()
+		run := span{
+			TraceID: t.traceID, SpanID: t.runSpanID, ParentSpanID: t.parentID, TraceState: t.traceState,
+			Name: "gauntlet run", Kind: spanKindInternal, Start: nanos(t.runStart), End: nanos(t.now()),
+		}
+		t.mu.Lock()
+		t.queue(run)
+		t.mu.Unlock()
+		t.closeErr = errors.Join(t.exportSpans(ctx), t.exportMetrics(ctx))
+		t.cancel()
+	})
+	return t.closeErr
+}
+
+func (t *Telemetry) exportSpans(ctx context.Context) error {
+	t.mu.Lock()
+	batch := t.spans
+	t.spans = nil
+	t.mu.Unlock()
+	if len(batch) == 0 {
+		return nil
+	}
+	return t.post(ctx, t.tracesURL, map[string]any{"resourceSpans": []any{map[string]any{
+		"resource":   map[string]any{"attributes": t.resource},
+		"scopeSpans": []any{map[string]any{"scope": t.scope, "spans": batch}},
+	}}})
+}
+
+func (t *Telemetry) exportMetrics(ctx context.Context) error {
+	start, now := nanos(t.runStart), nanos(t.now())
+	attrs := func(p point, label string) []kv {
+		return []kv{str("gen_ai.agent.name", p.agent), str("gauntlet.review", p.review), str(label, p.label)}
+	}
+	sum := func(name, unit, label string, values map[point]int64) map[string]any {
+		var pts []any
+		for _, p := range sortedPoints(values) {
+			pts = append(pts, map[string]any{"attributes": attrs(p, label),
+				"startTimeUnixNano": start, "timeUnixNano": now, "asInt": strconv.FormatInt(values[p], 10)})
+		}
+		return map[string]any{"name": name, "unit": unit, "sum": map[string]any{
+			"aggregationTemporality": temporalityCum, "isMonotonic": true, "dataPoints": pts}}
+	}
+	// A metric with no series yet is left out rather than sent empty.
+	var metrics []any
+	t.mu.Lock()
+	if len(t.tokens) > 0 {
+		metrics = append(metrics, sum("gauntlet.tokens", "{token}", "gauntlet.token.type", t.tokens))
+	}
+	if len(t.reviews) > 0 {
+		var hist []any
+		for _, p := range sortedPoints(t.durations) {
+			h := t.durations[p]
+			buckets := make([]string, len(h.buckets))
+			for i, n := range h.buckets {
+				buckets[i] = strconv.FormatInt(n, 10)
+			}
+			hist = append(hist, map[string]any{"attributes": attrs(p, "gauntlet.status"),
+				"startTimeUnixNano": start, "timeUnixNano": now, "count": strconv.FormatInt(h.count, 10),
+				"sum": h.sum, "bucketCounts": buckets, "explicitBounds": durationBounds})
+		}
+		metrics = append(metrics, sum("gauntlet.reviews", "{review}", "gauntlet.status", t.reviews),
+			map[string]any{"name": "gauntlet.review.duration", "unit": "s", "histogram": map[string]any{
+				"aggregationTemporality": temporalityCum, "dataPoints": hist}})
+	}
+	t.mu.Unlock()
+	if len(metrics) == 0 {
+		return nil
+	}
+	return t.post(ctx, t.metricsURL, map[string]any{"resourceMetrics": []any{map[string]any{
+		"resource":     map[string]any{"attributes": t.resource},
+		"scopeMetrics": []any{map[string]any{"scope": t.scope, "metrics": metrics}},
+	}}})
+}
+
+// post sends one OTLP/JSON request. The error names the URL and status,
+// never a header.
+func (t *Telemetry) post(ctx context.Context, url string, body any) error {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range t.headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return err // net/http strips any URL password from this error
+	}
+	defer resp.Body.Close()
+	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("POST %s: %s", req.URL.Redacted(), resp.Status)
+	}
+	return err
+}
+
+type kv struct {
+	Key   string            `json:"key"`
+	Value map[string]string `json:"value"`
+}
+
+func str(k, v string) kv { return kv{k, map[string]string{"stringValue": v}} }
+
+// num encodes an int64 as OTLP/JSON does: a decimal string.
+func num(k string, v int64) kv { return kv{k, map[string]string{"intValue": strconv.FormatInt(v, 10)}} }
+
+type span struct {
+	TraceID      string      `json:"traceId"`
+	SpanID       string      `json:"spanId"`
+	ParentSpanID string      `json:"parentSpanId,omitempty"`
+	TraceState   string      `json:"traceState,omitempty"`
+	Name         string      `json:"name"`
+	Kind         int         `json:"kind"`
+	Start        string      `json:"startTimeUnixNano"`
+	End          string      `json:"endTimeUnixNano"`
+	Attributes   []kv        `json:"attributes,omitempty"`
+	Status       *spanStatus `json:"status,omitempty"`
+}
+
+type spanStatus struct {
+	Code int `json:"code"`
+}
+
+func nanos(t time.Time) string { return strconv.FormatInt(t.UnixNano(), 10) }
+
+// sortedPoints orders series so an export is deterministic.
+func sortedPoints[V any](m map[point]V) []point {
+	return slices.SortedFunc(maps.Keys(m), func(a, b point) int {
+		return cmp.Or(cmp.Compare(a.agent, b.agent), cmp.Compare(a.review, b.review), cmp.Compare(a.label, b.label))
+	})
+}

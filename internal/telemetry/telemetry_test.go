@@ -1,0 +1,367 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package telemetry
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/runner"
+)
+
+const (
+	inboundTrace  = "4bf92f3577b34da6a3ce929d0e0e4736"
+	inboundParent = "00f067aa0ba902b7"
+	inbound       = "00-" + inboundTrace + "-" + inboundParent + "-01"
+)
+
+// clearEnv unsets every OTel and trace-context variable for the test.
+func clearEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "OTEL_") || name == envTraceparent || name == envTracestate {
+			t.Setenv(name, "")
+			os.Unsetenv(name)
+		}
+	}
+}
+
+func TestFromEnv(t *testing.T) {
+	cases := []struct {
+		name   string
+		env    map[string]string
+		off    bool
+		errHas string // substring the error must carry
+		errNot string // substring the error must not carry
+	}{
+		{name: "no endpoint is off", env: map[string]string{envHeaders: "a=b"}, off: true},
+		{name: "disabled is off", env: map[string]string{envEndpoint: "http://127.0.0.1:1", envDisabled: "TRUE"}, off: true},
+		{name: "enabled", env: map[string]string{envEndpoint: "http://127.0.0.1:1", envProtocol: "http/json"}},
+		{name: "protobuf refused", env: map[string]string{envEndpoint: "http://127.0.0.1:1", envProtocol: "http/protobuf"},
+			errHas: envProtocol},
+		{name: "signal endpoint refused", env: map[string]string{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:1"},
+			errHas: "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"},
+		{name: "exporter selector refused", env: map[string]string{"OTEL_METRICS_EXPORTER": "none"},
+			errHas: "OTEL_METRICS_EXPORTER"},
+		{name: "malformed header hides its value", env: map[string]string{envEndpoint: "http://127.0.0.1:1", envHeaders: "ok=1,secret-token"},
+			errHas: envHeaders, errNot: "secret-token"},
+		{name: "bad percent escape hides its value", env: map[string]string{envHeaders: "auth=Bearer%zzsecret"},
+			errHas: envHeaders, errNot: "secret"},
+		{name: "endpoint without scheme", env: map[string]string{envEndpoint: "127.0.0.1:4318"}, errHas: envEndpoint},
+		{name: "zero interval", env: map[string]string{envMetricInterval: "0"}, errHas: envMetricInterval},
+		{name: "malformed resource", env: map[string]string{envResource: "nokey"}, errHas: envResource},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			clearEnv(t)
+			for k, v := range c.env {
+				t.Setenv(k, v)
+			}
+			tel, err := FromEnv("1.2.3")
+			switch {
+			case c.errHas != "":
+				if err == nil || !strings.Contains(err.Error(), c.errHas) {
+					t.Fatalf("err = %v, want one naming %s", err, c.errHas)
+				}
+				if c.errNot != "" && strings.Contains(err.Error(), c.errNot) {
+					t.Fatalf("err %q leaks %q", err, c.errNot)
+				}
+			case err != nil:
+				t.Fatal(err)
+			case (tel == nil) != c.off:
+				t.Fatalf("telemetry = %v, want off %v", tel, c.off)
+			}
+		})
+	}
+}
+
+func TestHeadersArePercentDecoded(t *testing.T) {
+	got, err := keyValues(" Authorization = Bearer%20a%2Cb ,x-tenant=t1,")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["Authorization"] != "Bearer a,b" || got["x-tenant"] != "t1" || len(got) != 2 {
+		t.Fatalf("headers = %q", got)
+	}
+}
+
+func TestParseTraceparent(t *testing.T) {
+	cases := map[string]bool{
+		inbound: true,
+		"cc-" + inboundTrace + "-" + inboundParent + "-01-future":           true,
+		"00-" + inboundTrace + "-" + inboundParent + "-01-extra":            false,
+		"ff-" + inboundTrace + "-" + inboundParent + "-01":                  false,
+		"00-" + strings.ToUpper(inboundTrace) + "-" + inboundParent + "-01": false,
+		"00-00000000000000000000000000000000-" + inboundParent + "-01":      false,
+		"00-" + inboundTrace + "-0000000000000000-01":                       false,
+		"00-" + inboundTrace + "-" + inboundParent:                          false,
+		"": false,
+	}
+	for in, want := range cases {
+		if _, _, ok := parseTraceparent(in); ok != want {
+			t.Errorf("parseTraceparent(%q) ok = %v, want %v", in, ok, want)
+		}
+	}
+}
+
+// collector is an OTLP/HTTP endpoint that records each request body by path.
+type collector struct {
+	mu     sync.Mutex
+	bodies map[string][]map[string]any
+	auth   []string
+	status int
+}
+
+func (c *collector) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	data, _ := io.ReadAll(r.Body)
+	var body map[string]any
+	if err := json.Unmarshal(data, &body); err != nil || r.Header.Get("Content-Type") != "application/json" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.bodies[r.URL.Path] = append(c.bodies[r.URL.Path], body)
+	c.auth = append(c.auth, r.Header.Get("Authorization"))
+	w.WriteHeader(c.status)
+}
+
+func startCollector(t *testing.T, status int) *collector {
+	t.Helper()
+	c := &collector{bodies: map[string][]map[string]any{}, status: status}
+	srv := httptest.NewServer(c)
+	t.Cleanup(srv.Close)
+	clearEnv(t)
+	t.Setenv(envEndpoint, srv.URL+"/")
+	t.Setenv(envHeaders, "Authorization=Bearer%20s3cret")
+	return c
+}
+
+// path walks decoded JSON by map keys and slice indexes.
+func path(v any, keys ...any) any {
+	for _, k := range keys {
+		switch k := k.(type) {
+		case string:
+			v = v.(map[string]any)[k]
+		case int:
+			v = v.([]any)[k]
+		}
+	}
+	return v
+}
+
+// attrs flattens an OTLP attribute list to key -> string or int value.
+func attrs(v any) map[string]string {
+	out := map[string]string{}
+	for _, a := range v.([]any) {
+		a := a.(map[string]any)
+		for _, val := range a["value"].(map[string]any) {
+			out[a["key"].(string)] = val.(string)
+		}
+	}
+	return out
+}
+
+func TestExportsSpansAndMetrics(t *testing.T) {
+	c := startCollector(t, http.StatusOK)
+	t.Setenv(envTraceparent, inbound)
+	t.Setenv(envTracestate, "vendor=1")
+	tel, err := FromEnv("1.2.3")
+	if err != nil || tel == nil {
+		t.Fatalf("FromEnv = %v, %v", tel, err)
+	}
+	t0 := time.Unix(1000, 0)
+	clock := t0
+	tel.Start(func() time.Time { return clock }, func(s string) { t.Errorf("warned: %s", s) })
+
+	id, env := tel.ChildTrace()
+	if want := []string{"TRACEPARENT=00-" + inboundTrace + "-" + id + "-01", "TRACESTATE=vendor=1"}; strings.Join(env, " ") != strings.Join(want, " ") {
+		t.Fatalf("child env = %q, want %q", env, want)
+	}
+	ev := runner.Event{Dir: "/r", Review: "sec-review", Agent: "claude", Loop: 1, Attempt: 2}
+	at := func(kind runner.Kind, sec int, edit func(*runner.Event)) runner.Event {
+		e := ev
+		e.Kind, e.Time = kind, t0.Add(time.Duration(sec)*time.Second)
+		if edit != nil {
+			edit(&e)
+		}
+		return e
+	}
+	events := make(chan runner.Event, 8)
+	events <- at(runner.EvReviewStart, 0, func(e *runner.Event) { e.SpanID = id })
+	events <- at(runner.EvUsage, 1, func(e *runner.Event) { e.Tokens, e.Thinking = 10, 2 })
+	events <- at(runner.EvUsage, 2, func(e *runner.Event) { e.Tokens, e.Thinking = 25, 5 })
+	events <- at(runner.EvReviewEnd, 7, func(e *runner.Event) {
+		e.Status, e.Tokens, e.Thinking, e.Elapsed = runner.StatusFail, 30, 5, 7
+	})
+	// A review nothing measured: no token attributes, no token points.
+	events <- runner.Event{Kind: runner.EvReviewEnd, Time: t0, Review: "doc-review", Agent: "codex", Status: runner.StatusOK, Attempt: 1}
+	close(events)
+	tel.Consume(events)
+	clock = t0.Add(time.Minute)
+	if err := tel.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, a := range c.auth {
+		if a != "Bearer s3cret" {
+			t.Errorf("Authorization = %q", a)
+		}
+	}
+	traces, metrics := c.bodies["/v1/traces"], c.bodies["/v1/metrics"]
+	if len(traces) != 1 || len(metrics) != 1 {
+		t.Fatalf("requests: %d traces, %d metrics", len(traces), len(metrics))
+	}
+	res := attrs(path(traces[0], "resourceSpans", 0, "resource", "attributes"))
+	if res["service.name"] != "gauntlet" || res["service.version"] != "1.2.3" {
+		t.Errorf("resource = %v", res)
+	}
+	spans := map[string]map[string]any{}
+	for _, s := range path(traces[0], "resourceSpans", 0, "scopeSpans", 0, "spans").([]any) {
+		s := s.(map[string]any)
+		spans[s["name"].(string)] = s
+		if s["traceId"] != inboundTrace {
+			t.Errorf("span %s traceId = %v", s["name"], s["traceId"])
+		}
+	}
+	run, review, quiet := spans["gauntlet run"], spans["invoke_agent claude"], spans["invoke_agent codex"]
+	if run == nil || review == nil || quiet == nil || len(spans) != 3 {
+		t.Fatalf("spans = %v", spans)
+	}
+	if run["parentSpanId"] != inboundParent || run["traceState"] != "vendor=1" || run["endTimeUnixNano"] != "1060000000000" {
+		t.Errorf("run span = %v", run)
+	}
+	if review["spanId"] != id || review["parentSpanId"] != run["spanId"] ||
+		review["startTimeUnixNano"] != "1000000000000" || review["endTimeUnixNano"] != "1007000000000" ||
+		path(review, "status", "code") != float64(statusCodeError) || review["kind"] != float64(spanKindInternal) {
+		t.Errorf("review span = %v", review)
+	}
+	want := map[string]string{
+		"gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": "claude", "gauntlet.review": "sec-review",
+		"gauntlet.attempt": "2", "gauntlet.loop": "1", "gauntlet.status": "fail",
+		"gen_ai.usage.output_tokens": "30", "gauntlet.usage.thinking_tokens": "5",
+	}
+	if got := attrs(review["attributes"]); len(got) != len(want) {
+		t.Errorf("review attributes = %v, want %v", got, want)
+	} else {
+		for k, v := range want {
+			if got[k] != v {
+				t.Errorf("review attribute %s = %q, want %q", k, got[k], v)
+			}
+		}
+	}
+	if got := attrs(quiet["attributes"]); got["gen_ai.usage.output_tokens"] != "" || got["gauntlet.usage.thinking_tokens"] != "" || quiet["status"] != nil {
+		t.Errorf("unmeasured review span = %v", quiet)
+	}
+
+	ms := map[string]map[string]any{}
+	for _, m := range path(metrics[0], "resourceMetrics", 0, "scopeMetrics", 0, "metrics").([]any) {
+		ms[m.(map[string]any)["name"].(string)] = m.(map[string]any)
+	}
+	tokens := path(ms["gauntlet.tokens"], "sum", "dataPoints").([]any)
+	if len(tokens) != 2 || ms["gauntlet.tokens"]["unit"] != "{token}" || path(ms["gauntlet.tokens"], "sum", "isMonotonic") != true ||
+		path(ms["gauntlet.tokens"], "sum", "aggregationTemporality") != float64(temporalityCum) {
+		t.Fatalf("gauntlet.tokens = %v", ms["gauntlet.tokens"])
+	}
+	for i, wantType := range []string{"output", "thinking"} {
+		a := attrs(path(tokens[i], "attributes"))
+		if a["gauntlet.token.type"] != wantType || a["gen_ai.agent.name"] != "claude" || a["gauntlet.review"] != "sec-review" ||
+			path(tokens[i], "asInt") != map[string]string{"output": "30", "thinking": "5"}[wantType] {
+			t.Errorf("token point %d = %v", i, tokens[i])
+		}
+	}
+	reviews := path(ms["gauntlet.reviews"], "sum", "dataPoints").([]any)
+	if len(reviews) != 2 || attrs(path(reviews[0], "attributes"))["gauntlet.status"] != "fail" || path(reviews[0], "asInt") != "1" {
+		t.Errorf("gauntlet.reviews = %v", reviews)
+	}
+	hist := path(ms["gauntlet.review.duration"], "histogram", "dataPoints", 0).(map[string]any)
+	if ms["gauntlet.review.duration"]["unit"] != "s" || hist["count"] != "1" || hist["sum"] != float64(7) ||
+		path(hist, "bucketCounts", 2) != "1" || hist["startTimeUnixNano"] != "1000000000000" {
+		t.Errorf("gauntlet.review.duration = %v", hist)
+	}
+}
+
+func TestInvalidTraceparentStartsANewTrace(t *testing.T) {
+	startCollector(t, http.StatusOK)
+	t.Setenv(envTraceparent, "00-"+inboundTrace+"-"+inboundParent)
+	t.Setenv(envTracestate, "vendor=1")
+	tel, err := FromEnv("1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tel.traceID == inboundTrace || tel.parentID != "" || len(tel.traceID) != 32 {
+		t.Fatalf("trace %q parent %q", tel.traceID, tel.parentID)
+	}
+	if _, env := tel.ChildTrace(); env[1] != "TRACESTATE=" {
+		t.Fatalf("child env = %q, want the inbound tracestate dropped", env)
+	}
+}
+
+func TestExportFailureWarnsOnceWithoutHeaders(t *testing.T) {
+	c := startCollector(t, http.StatusServiceUnavailable)
+	tel, err := FromEnv("1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var warned []string
+	tel.Start(time.Now, func(s string) { warned = append(warned, s) })
+	events := make(chan runner.Event, 1)
+	events <- runner.Event{Kind: runner.EvReviewEnd, Time: time.Now(), Review: "r", Agent: "a", Status: runner.StatusOK}
+	close(events)
+	tel.Consume(events)
+	tel.report(tel.exportSpans(t.Context()))
+	tel.mu.Lock()
+	tel.queue(span{Name: "y"})
+	tel.mu.Unlock()
+	tel.report(tel.exportSpans(t.Context()))
+	if len(warned) != 1 || !strings.Contains(warned[0], "503") {
+		t.Fatalf("warned = %q, want one line naming the status", warned)
+	}
+	err = tel.Close()
+	if err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("Close = %v, want a failure without the header", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.bodies) == 0 {
+		t.Fatal("collector saw no request")
+	}
+}
+
+// A run that measured no tokens sends no gauntlet.tokens metric, not an
+// empty one.
+func TestUnmeasuredTokensAreAbsent(t *testing.T) {
+	c := startCollector(t, http.StatusOK)
+	tel, err := FromEnv("1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tel.Start(time.Now, func(s string) { t.Errorf("warned: %s", s) })
+	events := make(chan runner.Event, 1)
+	events <- runner.Event{Kind: runner.EvReviewEnd, Time: time.Now(), Review: "r", Agent: "a", Status: runner.StatusOK}
+	close(events)
+	tel.Consume(events)
+	if err := tel.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var names []string
+	for _, m := range path(c.bodies["/v1/metrics"][0], "resourceMetrics", 0, "scopeMetrics", 0, "metrics").([]any) {
+		names = append(names, m.(map[string]any)["name"].(string))
+	}
+	if strings.Join(names, " ") != "gauntlet.reviews gauntlet.review.duration" {
+		t.Fatalf("metrics = %v", names)
+	}
+}

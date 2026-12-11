@@ -96,6 +96,10 @@ type Event struct {
 	// way, which is otherwise invisible: the review looks like it restarted.
 	Attempt int `json:"attempt,omitempty"`
 
+	// SpanID is the review_start span Config.TraceChild named for this
+	// attempt; not journaled.
+	SpanID string `json:"-"`
+
 	Status   Status  `json:"status,omitempty"`
 	ExitCode *int    `json:"exit_code,omitempty"`
 	Elapsed  float64 `json:"elapsed_s,omitempty"`

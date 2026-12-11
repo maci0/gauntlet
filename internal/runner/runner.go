@@ -189,6 +189,11 @@ type Config struct {
 	// result before its single progress call.
 	OnProgress func()
 
+	// TraceChild, when set, names a new span for each review attempt: it returns
+	// the span id, which rides on review_start, and the environment entries
+	// that make that span the agent's parent.
+	TraceChild func() (spanID string, env []string)
+
 	RunID        string
 	Version      string
 	OwnArtifacts map[string]bool // real paths the runner itself created

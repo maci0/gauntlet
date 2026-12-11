@@ -308,10 +308,16 @@ func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneI
 	}
 	r.logReview(loopNo, laneIdx, review, "Running %s%s with %s (timeout %s)", review, origin, spec.Label(),
 		humanize.Duration(r.cfg.Timeout))
+	var spanID string
+	var traceEnv []string
+	if r.cfg.TraceChild != nil {
+		spanID, traceEnv = r.cfg.TraceChild()
+	}
 	r.bus.Publish(Event{
 		Kind: EvReviewStart, Dir: r.cfg.Dir, Review: review,
 		Agent: spec.Label(), Loop: loopNo, Attempt: number,
 		PromptSHA: promptSHA, Branch: lane,
+		SpanID: spanID,
 	})
 
 	before, haveBefore := gitx.Stats{}, false
@@ -356,6 +362,7 @@ func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneI
 		Usage:    func(u agent.Usage) { usage.report(u.Reported(), max(u.Thinking, 0)) },
 		Envelope: func(u agent.Usage) { cap.reading(u.Reported()) },
 		Stream:   r.cfg.Stream,
+		Env:      traceEnv,
 	}, spec, text, resume, acpResume))
 	tokens, thinking := usage.settle()
 	res.Elapsed = max(r.now().Sub(start), 0)
