@@ -267,6 +267,9 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 			if lower == "role" {
 				role = lowerKey(v)
 			}
+			// Only text and thinking keys enter fields, so a counter
+			// key arriving as a string is no count and needs no drop
+			// case at emit time.
 			if textKey(lower) || thinkingTextKey(lower) {
 				fields = append(fields, objField{key: lower, str: v, hasStr: true})
 			}
@@ -298,8 +301,6 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 		switch {
 		case f.hasStr && thinkingTextKey(f.key):
 			appendText(thinking, f.str)
-		case f.hasStr && (outputKey(f.key) || thinkingKey(f.key) || totalKey(f.key)):
-			// a numeric counter that arrived as a string is not a count
 		case f.hasStr && textKey(f.key):
 			if thinkingHere {
 				appendText(thinking, f.str)
