@@ -1780,12 +1780,48 @@ func journalsInDir(dir string) ([]namedJournal, error) {
 // acquisition, on histories that only grow.
 func newestJournal() (id, path string, ok bool, err error) {
 	root := runsDir()
-	entries, err := os.ReadDir(root)
+	// One walk, streamed: the shards are named by opening root (in ReadDir
+	// order, as walkShards does) and each directory is read once through
+	// journalsInDir. The previous shape ReadDir'd root twice — once for the
+	// shard names, once inside journalsInDir(root) for the top batch — and
+	// materialized the whole top/shard slices only to keep one winner.
+	// Streaming each shard's entries and considering them on arrival keeps
+	// the same read order (top of runs/, then shards in ReadDir order,
+	// names within a directory sorted by journalsInDir's ReadDir), so a tie
+	// the preference cannot separate still keeps the copy
+	// allJournals would list first: consider only replaces on a strict win.
+	rf, err := os.Open(root)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", "", false, nil
 		}
 		return "", "", false, err
+	}
+	var shards []string
+	collectErr := func() error {
+		for {
+			entries, rerr := rf.ReadDir(128)
+			for _, e := range entries {
+				if e.IsDir() {
+					shards = append(shards, e.Name())
+				}
+			}
+			if rerr != nil {
+				if errors.Is(rerr, io.EOF) {
+					return nil
+				}
+				return rerr
+			}
+			if len(entries) == 0 {
+				return nil
+			}
+		}
+	}()
+	if cerr := rf.Close(); cerr != nil && collectErr == nil {
+		collectErr = cerr
+	}
+	if collectErr != nil {
+		return "", "", false, collectErr
 	}
 	var unread []error
 	var best namedJournal
@@ -1812,28 +1848,18 @@ func newestJournal() (id, path string, ok bool, err error) {
 		}
 		best, bestKey, bestPref, ok = j, k, pref, true
 	}
-	// Same read order as allJournals (top of runs/, then shards in ReadDir
-	// order, names within a directory sorted), so a tie the preference cannot
-	// separate keeps the copy allJournals would list first: consider only
-	// replaces on a strict win.
-	top, topErr := journalsInDir(root)
-	if topErr != nil {
-		unread = append(unread, topErr)
-	}
-	for _, j := range top {
-		consider(j)
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		batch, berr := journalsInDir(filepath.Join(root, e.Name()))
-		if berr != nil {
-			unread = append(unread, berr)
+	considerDir := func(dir string) {
+		batch, derr := journalsInDir(dir)
+		if derr != nil {
+			unread = append(unread, derr)
 		}
 		for _, j := range batch {
 			consider(j)
 		}
+	}
+	considerDir(root)
+	for _, name := range shards {
+		considerDir(filepath.Join(root, name))
 	}
 	return best.id, best.path, ok, errors.Join(unread...)
 }
@@ -1955,16 +1981,17 @@ func commitIndex(write func(io.Writer) error) error {
 	if err := writeIndexGeneration(next); err != nil {
 		return fmt.Errorf("cannot record index generation: %w", err)
 	}
+	// One Home() for the cache stamp and for the target directory and the
+	// index path it holds: WriteStreamAtomic joins dir with the index name,
+	// so resolving the root once keeps the two spellings the same value and
+	// pays one memo lookup instead of two.
+	home := Home()
 	cachedIndexState.Lock()
 	cachedIndexState.gen = next
 	cachedIndexState.genKnown = true
 	cachedIndexState.ids = nil
-	cachedIndexState.home = Home()
+	cachedIndexState.home = home
 	cachedIndexState.Unlock()
-	// One Home() for the target directory and the index path it holds:
-	// WriteStreamAtomic joins dir with the index name, so resolving the
-	// root once keeps the two spellings the same value.
-	home := Home()
 	return gauntlethome.WriteStreamAtomic(home, ".index.jsonl-", filepath.Join(home, "index.jsonl"), 0o600, write)
 }
 

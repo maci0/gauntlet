@@ -379,15 +379,33 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 // GAUNTLET_HOME outside the home directory, or a reviewed tree on another
 // mount, has no account in it and comes out whole.
 func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
+	// Copy-on-write: RedactHome and RedactSecrets return the input string
+	// unchanged when nothing matches, so a page whose paths and agent labels
+	// carry no home prefix and no credential hint needs no per-entry slice
+	// copies at all. The previous shape allocated a fresh Dirs and Agents
+	// slice for every entry (plus the outer slice) even when every string
+	// came back identical, at the --limit the JSON listing exists for.
 	out := make([]journal.Summary, len(entries))
 	for i, e := range entries {
 		e.Path = normalize.RedactHome(e.Path)
+		// e is a copy; only replace its slices when a string actually
+		// changed, so the shared backing array of the untouched entries
+		// stays shared and nothing is allocated for them.
 		if e.Dirs != nil {
-			dirs := make([]string, len(e.Dirs))
+			var dirs []string
 			for j, d := range e.Dirs {
-				dirs[j] = normalize.RedactHome(d)
+				rd := normalize.RedactHome(d)
+				if rd != d && dirs == nil {
+					dirs = make([]string, len(e.Dirs))
+					copy(dirs, e.Dirs[:j])
+				}
+				if dirs != nil {
+					dirs[j] = rd
+				}
 			}
-			e.Dirs = dirs
+			if dirs != nil {
+				e.Dirs = dirs
+			}
 		}
 		// Agents is tool:model@effort: a model id can carry a home
 		// path or an address, and an index row written before the
@@ -395,11 +413,20 @@ func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
 		// The rendered copy is redacted here; the row on disk that
 		// writeSummary writes passes the same redaction first.
 		if e.Agents != nil {
-			agents := make([]string, len(e.Agents))
+			var agents []string
 			for j, a := range e.Agents {
-				agents[j] = redactJournalText(runx.RedactSecrets(a))
+				ra := redactJournalText(runx.RedactSecrets(a))
+				if ra != a && agents == nil {
+					agents = make([]string, len(e.Agents))
+					copy(agents, e.Agents[:j])
+				}
+				if agents != nil {
+					agents[j] = ra
+				}
 			}
-			e.Agents = agents
+			if agents != nil {
+				e.Agents = agents
+			}
 		}
 		out[i] = e
 	}
