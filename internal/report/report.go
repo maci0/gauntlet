@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -133,7 +134,7 @@ func (r *Reporter) timestamped(at time.Time, msg string) string {
 		}
 		at = now()
 	}
-	return fmt.Sprintf("[%s] %s\n", humanize.Clock(at), normalize.Sanitize(msg))
+	return "[" + humanize.Clock(at) + "] " + normalize.Sanitize(msg) + "\n"
 }
 
 func (r *Reporter) write(s string) {
@@ -197,7 +198,7 @@ func (r *Reporter) prefixFor(review, tag string) string {
 		r.touchedP[k] = r.prefixSeq
 		return v
 	}
-	v := r.Pal.Dim(fmt.Sprintf("%s%s │ ", tag, normalize.Sanitize(review)))
+	v := r.Pal.Dim(tag + normalize.Sanitize(review) + " │ ")
 	if len(r.prefixes) >= memoMaxEntries {
 		var oldK prefixKey
 		oldSeq := ^uint64(0)
@@ -248,7 +249,7 @@ func (r *Reporter) handle(ev runner.Event) {
 		line := r.paint(ev.LineKind, ev.Text)
 		suffix := ""
 		if ev.Repeat > 1 {
-			suffix = " " + r.Pal.Dim(fmt.Sprintf("(x%d)", ev.Repeat))
+			suffix = " " + r.Pal.Dim("(x"+strconv.Itoa(ev.Repeat)+")")
 		}
 		// The review name is a project prompt's file stem, so it is untrusted
 		// the same way the directory is, and this line bypasses Logf's
@@ -285,6 +286,15 @@ func (r *Reporter) handle(ev runner.Event) {
 // paint colors one agent output line by what it is. Diffs are the case that
 // matters: a pasted patch is unreadable without the signs standing out.
 func (r *Reporter) paint(k normalize.Kind, text string) string {
+	// Color off, every kind below wraps to its bare text except Error,
+	// whose mark must survive: settle that here instead of switching
+	// per line to reach the same default.
+	if !r.Pal.On {
+		if k == normalize.Error {
+			return "!" + text
+		}
+		return text
+	}
 	switch k {
 	case normalize.DiffAdd:
 		return r.Pal.Green(text)
