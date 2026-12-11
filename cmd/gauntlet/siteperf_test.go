@@ -18,13 +18,14 @@ import (
 // displays and, at 83919 bytes against 32488 at 928px, most of what the
 // page costs to fetch. The page therefore serves resized variants through
 // srcset and keeps the original only as the largest candidate. This holds
-// the three together: each variant exists, its IHDR is the source scaled
-// to its name, its bytes are smaller than the source's, and the img tag
-// declares the srcset, a sizes matching the column, and lazy loading,
-// since the screenshot sits below the tagline and the calls to action
-// that are the first paint. A variant regenerated at another size, or a
-// srcset that stops matching the files, fails here instead of silently
-// returning the original bytes to the column.
+// the three together: each variant exists and is a complete PNG, its IHDR
+// is the source scaled to its name, its bytes are smaller than the
+// source's, and the img tag declares the srcset, a sizes matching the
+// column, and lazy loading, since the screenshot sits below the tagline
+// and the calls to action that are the first paint. A variant regenerated
+// at another size, a truncated one, or a srcset that stops matching the
+// files, fails here instead of silently returning the original bytes to
+// the column.
 func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 	pngSize := func(name string) (uint32, uint32, int64) {
 		t.Helper()
@@ -32,8 +33,17 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reading site/public/%s: %v", name, err)
 		}
-		if len(b) < 24 || string(b[12:16]) != "IHDR" {
+		if len(b) < 24 || string(b[0:8]) != "\x89PNG\r\n\x1a\n" || string(b[12:16]) != "IHDR" {
 			t.Fatalf("site/public/%s is not a PNG with an IHDR chunk", name)
+		}
+		// IHDR alone passes a truncated file: a variant cut mid-stream
+		// keeps its header and dimensions and fails only when a browser
+		// decodes it. The terminating IEND chunk is the last twelve
+		// bytes (zero length, "IEND", its CRC), so requiring it makes a
+		// cut file fail here instead of shipping a broken screenshot
+		// that the byte-size checks below would still call smaller.
+		if len(b) < 12 || string(b[len(b)-8:len(b)-4]) != "IEND" {
+			t.Fatalf("site/public/%s has no terminating IEND chunk: the file is truncated", name)
 		}
 		return binary.BigEndian.Uint32(b[16:20]), binary.BigEndian.Uint32(b[20:24]), int64(len(b))
 	}

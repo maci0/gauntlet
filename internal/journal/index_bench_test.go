@@ -37,7 +37,12 @@ func seedIndex(b *testing.B, rows int) string {
 // summary row to an index that already holds rows. The row is removed
 // between iterations. Left in place, the file would grow with b.N and a
 // faster machine, running more iterations, would time a different scan than
-// a slower one.
+// a slower one. The timed row is always absent, so this is the append
+// (memmem miss, then write and sync), not the duplicate path: a run id the
+// index already holds takes rewriteIndexDropping, which streams and
+// rewrites the whole file and can cost orders of magnitude more. That
+// branch is BenchmarkAppendIndexLockedDuplicate below; reading this case
+// as the cost of a repeated ending would pass that regression unseen.
 func BenchmarkAppendIndexLocked(b *testing.B) {
 	for _, rows := range []int{100, 1000, 10000} {
 		b.Run(label(rows), func(b *testing.B) {
@@ -79,6 +84,90 @@ func BenchmarkAppendIndexLocked(b *testing.B) {
 			}
 			if len(grown) <= len(snapshot) {
 				b.Fatalf("appendIndexLocked left the index at %d bytes, was %d: the row never landed", len(grown), len(snapshot))
+			}
+			restore()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if err := appendIndexLocked(row); err != nil {
+					b.Fatal(err)
+				}
+				b.StopTimer()
+				restore()
+				b.StartTimer()
+			}
+		})
+	}
+}
+
+// BenchmarkAppendIndexLockedDuplicate measures the other ending: a row
+// whose run id the index already holds, so appendIndexLocked drops the old
+// row and rewrites the whole index. The snapshot carries the seeded row
+// for the timed id, so every iteration takes that branch; a probe append
+// before the timer proves the rewrite lands (the timed id present exactly
+// once, carrying the new row) and the snapshot goes back afterwards.
+// Without it, a rewrite that silently appended would pass as the cheap
+// absent path and report a fast repeated ending.
+func BenchmarkAppendIndexLockedDuplicate(b *testing.B) {
+	for _, rows := range []int{100, 1000, 10000} {
+		b.Run(label(rows), func(b *testing.B) {
+			// seedIndex writes r0..rN-1 for rows-1; the duplicate row is
+			// appended as the last line so the timed id is present.
+			path := seedIndex(b, rows-1)
+			last := "r" + strconv.Itoa(rows-1)
+			dupLine := `{"run_id":"` + last + `","path":"/home/u/.gauntlet/runs/2026-08-25/r` + strconv.Itoa(rows-1) + `.jsonl","version":"0.1.0","dirs":["/w"],"agents":["claude:sonnet"],"start":"2026-08-25T13:00:00Z","end":"2026-08-25T13:10:00Z","loops":1,"reviews":6,"ok":5,"failed":1,"ins":40,"del":12,"lines_measured":true,"tokens":123456}` + "\n"
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if _, err := f.WriteString(dupLine); err != nil {
+				b.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				b.Fatal(err)
+			}
+			snapshot, err := os.ReadFile(path)
+			if err != nil {
+				b.Fatal(err)
+			}
+			now := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
+			row := Summary{
+				RunID:         last,
+				Path:          "/home/u/.gauntlet/runs/2026-08-25/new.jsonl",
+				Dirs:          []string{"/w"},
+				Start:         now,
+				End:           now.Add(10 * time.Minute),
+				Reviews:       6,
+				OK:            5,
+				Failed:        1,
+				Ins:           40,
+				Del:           12,
+				LinesMeasured: true,
+			}
+			restore := func() {
+				if err := os.WriteFile(path, snapshot, 0o600); err != nil {
+					b.Fatal(err)
+				}
+			}
+			// Probe: the rewrite must leave the timed id present exactly
+			// once, carrying the new row. A plain append would leave it
+			// twice; a no-op would leave the old row in place.
+			if err := appendIndexLocked(row); err != nil {
+				b.Fatal(err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				b.Fatal(err)
+			}
+			needle := `"run_id":"` + last + `"`
+			if n := strings.Count(string(after), needle); n != 1 {
+				b.Fatalf("duplicate append left %d rows naming %s, want 1: the rewrite did not run", n, last)
+			}
+			if !strings.Contains(string(after), `"path":"/home/u/.gauntlet/runs/2026-08-25/new.jsonl"`) {
+				b.Fatalf("duplicate append did not write the new row")
+			}
+			if len(after) == 0 || after[len(after)-1] != '\n' {
+				b.Fatalf("duplicate append left an unterminated index")
 			}
 			restore()
 			b.ReportAllocs()
@@ -186,9 +275,14 @@ func BenchmarkAllJournals(b *testing.B) {
 				if err != nil || len(got) != rows {
 					b.Fatalf("listed %d (%v)", len(got), err)
 				}
-				if got[0].id != want[0].id || got[len(got)-1].id != want[len(want)-1].id {
-					b.Fatalf("listing changed: first %q, last %q, want %q..%q",
-						got[0].id, got[len(got)-1].id, want[0].id, want[len(want)-1].id)
+				// Same full check as the probe: endpoints alone would
+				// pass a walk that dropped or reordered the middle and
+				// timed less than the listing it names. Every id and
+				// path must match want, in order, each iteration.
+				for i, j := range got {
+					if j.id != want[i].id || j.path != want[i].path {
+						b.Fatalf("listing changed at %d: %q %q, want %q %q", i, j.id, j.path, want[i].id, want[i].path)
+					}
 				}
 			}
 		})
