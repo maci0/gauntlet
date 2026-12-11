@@ -88,7 +88,27 @@ func isReportStart(line string) bool {
 }
 
 func isImportantLine(line string) bool {
-	return strings.HasPrefix(line, "Important:") && importantRe.MatchString(line)
+	if !strings.HasPrefix(line, "Important:") {
+		return false
+	}
+	return importantRe.MatchString(line)
+}
+
+// couldBeSuggestLine gates suggestLineRe the same way: the pattern is
+// anchored and case-insensitive, so after optional leading whitespace it
+// must carry "RELEVANT:" in some case. A line whose first non-space bytes
+// are not a case variant of that prefix can never match, and most triage
+// output lines are not RELEVANT lines, so the regex sees only candidates.
+// Leading space here is the pattern's \s: ASCII whitespace only in Go's
+// regexp (\s is [\t\n\f\r ]), and SplitSeq has already taken out '\n', so
+// the bytes to skip are ' ', '\t', '\f', '\r'.
+func couldBeSuggestLine(line string) bool {
+	line = strings.TrimLeft(line, " \t\f\r")
+	const prefix = "RELEVANT:"
+	if len(line) < len(prefix) {
+		return false
+	}
+	return strings.EqualFold(line[:len(prefix)], prefix)
 }
 
 // stripReportSections drops report-only prompt sections for auto-fix runs.
@@ -500,6 +520,9 @@ func ParseSuggestions(out string, available []string) (picked []Suggestion, unkn
 	}
 	seen := map[string]bool{}
 	for line := range strings.SplitSeq(out, "\n") {
+		if !couldBeSuggestLine(line) {
+			continue
+		}
 		m := suggestLineRe.FindStringSubmatch(line)
 		if m == nil {
 			continue
