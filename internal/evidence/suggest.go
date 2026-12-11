@@ -1614,7 +1614,11 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		if read >= peekMaxFiles {
 			return nil
 		}
-		name := pathBaseOf(foldKey(filepath.ToSlash(rel)))
+		// One fold serves the name/ext gate below and every consumer
+		// after the read: the gate used to fold the same path again
+		// for `name` before the read and again for `lower` after it.
+		pathLower := foldKey(filepath.ToSlash(rel))
+		name := pathBaseOf(pathLower)
 		config := testConfig(name)
 		legacy := sourceExts[fileExt(name)] || manifestNames[name]
 		if !legacy && !config {
@@ -1641,12 +1645,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		// parser sees a stray byte). Trim to the last complete rune so the
 		// head is one well-formed text value on every path.
 		head := headText(buf[:n])
-		// One fold of this path serves every consumer below. Each used to
-		// fold it again (testSignals twice, sourceImports per import,
-		// domainSignalsCode, countsProgram twice via programData and
-		// carriedTree), so a head paid up to six NFC+lower+NFC passes over
-		// the same string.
-		lower := foldKey(filepath.ToSlash(rel))
+		lower := pathLower
 		ext := fileExt(lower)
 		isTest := isTestFile(pathBaseOf(lower))
 		// A settled domain scan reads nothing more from this head, so the

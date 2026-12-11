@@ -195,19 +195,19 @@ func testSignalsFolded(s *signals, rel string, head []byte, lower, name, ext str
 
 // domainMask is testSignalsFolded's source-file tail without the mask:
 // the test marks it sets depend only on whether the masked code is
-// non-empty, and checking the head directly answers that without a
-// full mask build. peek calls it when the domain scan is settled and no
-// consumer needs the mask. The empty check mirrors the masked tail:
-// it asks whether anything survives masking, which only the mask
-// answers, so this branch still pays one mask build when the head is
-// non-empty after trimming. What it saves is the domain walk and the
-// second mask domainSignalsFolded would build from a nil code.
+// non-empty. A head has surviving code iff it holds a byte that is not
+// whitespace and not inside a comment or quoted literal; maskNonCode
+// leaves exactly those bytes (plus spaces for masked spans and kept
+// newlines), so TrimSpace on the mask answers it. Checking the head
+// directly would need the same state machine, so this branch pays
+// one mask build. peek calls it when the domain scan is settled and
+// no consumer needs the mask, saving the domain walk and the second
+// mask domainSignalsFolded would build from a nil code.
 func domainMask(s *signals, rel string, head []byte, lower, ext string, isTest bool) []byte {
 	code := maskNonCode(head)
 	if len(bytes.TrimSpace(code)) == 0 {
 		return nil
 	}
-	_ = code
 	if isTest || testFileFolded(rel, lower) {
 		s.mark["test_contract"] = 1
 		return nil
