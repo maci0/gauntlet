@@ -2781,13 +2781,14 @@ func TestDshProbeRunsBinOverride(t *testing.T) {
 
 func probeDshConfig(t *testing.T, dump func(base []string) (string, error)) {
 	t.Helper()
-	savedDump := dumpDshConfig
-	dumpDshConfig = dump
+	savedDump := dumpDshConfig.Load()
+	stub := dumpDshConfigFunc(dump)
+	dumpDshConfig.Store(&stub)
 	dshProbes.Lock()
 	dshProbes.byBase = map[string]dshProviderProbe{}
 	dshProbes.Unlock()
 	t.Cleanup(func() {
-		dumpDshConfig = savedDump
+		dumpDshConfig.Store(savedDump)
 		dshProbes.Lock()
 		dshProbes.byBase = map[string]dshProviderProbe{}
 		dshProbes.Unlock()

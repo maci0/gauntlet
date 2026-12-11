@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -156,11 +157,20 @@ const dshProbeRetry = 30 * time.Second
 const dshProbeMapMax = 256
 
 // dumpDshConfig runs the launcher's config dump and returns the provider the
-// headless profile's agent-default-model entry names. A var because the call
-// leaves the process: a test supplies a listing, or the failure a missing
-// binary produces, without a launcher on PATH and without the fetch the bunx
-// fallback would make.
-var dumpDshConfig = func(base []string) (string, error) {
+// headless profile's agent-default-model entry names. Atomic because lanes
+// probe concurrently while a test swaps the implementation: a plain var is a
+// data race on the func value even when every probe is serialized by
+// dshProbes (the swap does not take that lock).
+type dumpDshConfigFunc func(base []string) (string, error)
+
+var dumpDshConfig atomic.Pointer[dumpDshConfigFunc]
+
+func init() {
+	f := dumpDshConfigFunc(defaultDumpDshConfig)
+	dumpDshConfig.Store(&f)
+}
+
+func defaultDumpDshConfig(base []string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), dshProbeTimeout)
 	defer cancel()
 	argv := append(append([]string{}, base...), "--profile", "headless", "--dump-config")
@@ -226,7 +236,7 @@ func dshDefaultProvider(base []string, now func() time.Time) (string, error) {
 		}
 	}
 	p = dshProviderProbe{at: now()}
-	p.provider, p.err = dumpDshConfig(base)
+	p.provider, p.err = (*dumpDshConfig.Load())(base)
 	if len(dshProbes.byBase) >= dshProbeMapMax {
 		clear(dshProbes.byBase)
 	}
