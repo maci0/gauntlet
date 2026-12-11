@@ -455,6 +455,24 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 // own and the main tree's line counts are not attributable to a review.
 func (r *Runner) isolated() bool { return r.cfg.StackedPRs || r.cfg.Jobs > 1 }
 
+// laneGateWidth is the loop width the lane exit gate tests against: the
+// widest loop left to open. While a resume remainder is pending the next
+// loop is that short remainder, but later loops are full-size, so every
+// lane below the normal width must stay alive past it.
+func (r *Runner) laneGateWidth() int {
+	width := r.perLoop()
+	for _, n := range r.cfg.Split {
+		if n > 1 {
+			width *= n
+			break
+		}
+	}
+	if len(r.resume) > width {
+		width = len(r.resume)
+	}
+	return width
+}
+
 // JobsTarget returns the resolved landing branch for a run handoff.
 func (r *Runner) JobsTarget() string { return r.cfg.JobsTarget }
 

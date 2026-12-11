@@ -74,7 +74,7 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 			}
 			r.bus.Publish(Event{Kind: EvLoopStart, Dir: r.cfg.Dir, Loop: loopNo, Total: r.perLoop()})
 			if !mine {
-				return laneItem{}, false // this loop has no slot for the lane, so no later one does
+				continue // no slot in this loop (a short resume remainder); a later loop may have one
 			}
 			continue
 		}
@@ -106,11 +106,7 @@ func (r *Runner) openNextLocked(lane int) (loopNo int, opened, mine bool) {
 	if r.cfg.MaxLoops > 0 && loopNo > r.cfg.MaxLoops {
 		return 0, false, false
 	}
-	parts := 1
-	for _, n := range r.cfg.Split {
-		parts = max(parts, n)
-	}
-	if lane >= r.perLoop()*parts && lane >= len(r.resume) {
+	if lane >= r.laneGateWidth() {
 		return 0, false, false
 	}
 	// order locks pendingMu to consume r.resume, so it self-deadlocks

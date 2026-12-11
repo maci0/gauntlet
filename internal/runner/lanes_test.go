@@ -230,3 +230,65 @@ func TestPendingQueueMultiLoopOddSizesEveryJobOnce(t *testing.T) {
 		})
 	}
 }
+
+// TestShortResumeLoopDoesNotStarveLaterLanes pins the lane exit gate when the
+// first loop is a short handed-over remainder: lanes past that remainder must
+// still open the next loop, where the full schedule has slots for them.
+func TestShortResumeLoopDoesNotStarveLaterLanes(t *testing.T) {
+	const jobs = 4
+	scheduled := []string{"review-00", "review-01", "review-02", "review-03", "review-04"}
+	r := &Runner{bus: NewBus(), st: &Stats{}, roll: newRolling()}
+	r.resume = []string{"queued-review"} // New copies cfg.ResumeQueue here.
+	r.cfg = Config{Jobs: jobs, Reviews: scheduled, MaxLoops: 2, ResumeQueue: []string{"queued-review"}}
+	type job struct{ loop, lane, idx int }
+	var mu sync.Mutex
+	taken := make(map[job]int)
+	var wg sync.WaitGroup
+	for lane := range jobs {
+		wg.Go(func() {
+			for {
+				q, ok := r.nextFor(context.Background(), lane)
+				if !ok {
+					return
+				}
+				mu.Lock()
+				taken[job{q.loop, q.lane, q.idx}]++
+				if q.lane != lane {
+					t.Errorf("lane %d was handed lane %d's %s (loop %d)", lane, q.lane, q.review, q.loop)
+				}
+				mu.Unlock()
+				r.settle(q, Result{Review: q.review})
+			}
+		})
+	}
+	wg.Wait()
+	want := 1 + len(scheduled)
+	total := 0
+	for j, n := range taken {
+		total += n
+		if n != 1 {
+			t.Fatalf("job (loop %d, lane %d, slot %d) handed out %d times, want once", j.loop, j.lane, j.idx, n)
+		}
+		if j.loop == 1 && (j.lane != 0 || j.idx != 0) {
+			t.Fatalf("resume-loop job %+v, want the single lane-0 job", j)
+		}
+	}
+	if len(taken) != want || total != want {
+		t.Fatalf("handed out %d distinct jobs (%d total), want %d (1 resume + %d loop-2): %v", len(taken), total, want, len(scheduled), taken)
+	}
+	for lane := range jobs {
+		found := false
+		for j := range taken {
+			if j.loop == 2 && j.lane == lane {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("lane %d took no loop-2 job after the short resume loop", lane)
+		}
+	}
+	if left := r.Pending(); len(left) != 0 {
+		t.Fatalf("queue still holds %v after all loops, want it empty", left)
+	}
+}
