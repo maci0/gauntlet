@@ -536,7 +536,15 @@ func TestFastSuggestCIGateRanksLast(t *testing.T) {
 	dir := tree(t, ".github/workflows/ci.yml", "src/sum.c\x00int x;\n", "tests/sum_test.c")
 	t.Setenv("GAUNTLET_HOME", home)
 	writeHistory(t, home, dir, "cispeed-review", 3, 0)
-	for _, s := range reviews(t, dir, gamePerfPool, prompt.Set{}) {
+	after := reviews(t, dir, gamePerfPool, prompt.Set{})
+	// The absence loop below is vacuous on an empty result: a suggester
+	// that dropped every review under this history would pass it while
+	// proposing nothing. The tree's source evidence must still propose
+	// code-review, proving the loop ran over a live suggestion set.
+	if reasonOf(after, "code-review") == "" {
+		t.Fatalf("after the history, picks = %+v, want code-review still proposed from the tree's sources", after)
+	}
+	for _, s := range after {
 		if s.Name == "cispeed-review" {
 			t.Fatalf("cispeed-review finished three times without a change here and is still proposed: %+v", s)
 		}
@@ -2170,7 +2178,16 @@ func TestFastSuggestIgnoresASubstringTheTreeLacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	set := discover(t, promptDir)
-	for _, s := range reviews(t, dir, []string{"comptime-review"}, set) {
+	got := reviews(t, dir, []string{"comptime-review"}, set)
+	// The loop below is vacuous if the fixture is broken (undiscovered
+	// prompt, empty pool): a suggester that proposed nothing for every
+	// tree would pass it. Pin the whole negative outcome here, and the
+	// positive control in TestFastSuggestFindsASubstringAReviewDeclares
+	// pins the same fixture proposing the review once the mark is present.
+	if len(got) != 0 {
+		t.Fatalf("a tree without the declared mark proposed %+v, want nothing", got)
+	}
+	for _, s := range got {
 		if s.Name == "comptime-review" && strings.Contains(s.Reason, "mark:comptime") {
 			t.Fatalf("claimed a mark the tree does not carry: %q", s.Reason)
 		}

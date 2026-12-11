@@ -250,6 +250,13 @@ func TestParseSpecsMixedTakesNoPin(t *testing.T) {
 		if strings.Contains(err.Error(), "unknown tool") {
 			t.Errorf("%q: want the every-installed-agent error, got %v", in, err)
 		}
+		// Not-unknown is not enough: any other rejection (an empty-model
+		// or matched-no-tools error from a reordered parse) would pass
+		// the check above while telling the operator the pin, not the
+		// keyword, is the problem. Pin the set-keyword wording.
+		if !strings.Contains(err.Error(), "cannot pin a model or effort") {
+			t.Errorf("%q: want the cannot-pin error, got %v", in, err)
+		}
 	}
 }
 

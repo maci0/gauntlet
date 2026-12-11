@@ -229,6 +229,12 @@ func TestCountedStringSaturatesAtMaxInt(t *testing.T) {
 	if c.n != math.MaxInt {
 		t.Fatalf("count = %d, want saturated MaxInt", c.n)
 	}
+	// Saturation must not swallow the value: the flag package reads the
+	// last value back through dst/String, so a Set that only guarded the
+	// count would pass the check above and silently drop the flag.
+	if dst != "x" || c.String() != "x" {
+		t.Fatalf("saturated Set left dst=%q String()=%q, want the value kept", dst, c.String())
+	}
 }
 
 func TestReviewParsesAsTheNamedRun(t *testing.T) {
