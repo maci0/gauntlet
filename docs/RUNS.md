@@ -456,8 +456,10 @@ jq 'select(.ev=="review_end")' ~/.local/state/gauntlet/runs/*/*.jsonl   # or use
 Events are one JSON object per line (`run_start`, `loop_start`,
 `review_start`, `review_end`, `merge`, `pull_request`, `commit`, `loop_end`,
 `reload`, `run_end`, plus the runner's own `log` lines, which carry the
-narration in `text`). The `text` field and the `args` on an index row are
-written with the home directory shortened to `~` and email addresses
+narration in `text`). The high-volume `output` and `usage` events are not
+written to the journal: their final counts ride on `review_end`, and a
+`jq` query over a journal never sees them. The `text` field and the `args` on
+an index row are written with the home directory shortened to `~` and email addresses
 replaced with `[redacted]`, because git errors and path errors reach them
 carrying the absolute path of the reviewed tree, and this is the copy that
 leaves the machine. `gauntlet show` applies the same shortening and email

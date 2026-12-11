@@ -305,8 +305,11 @@ treat as "cannot tell". `Watch` and `Rate` work wherever the transcripts do.
 
 `Rate` refuses to answer without two readings and a positive span, which is the
 same rule the dashboard follows: no span, no rate, rather than a zero.
-`LoadDefinitions` reads the same `~/.local/state/gauntlet/agents.json`, so a tool that
-imports this package inherits any agent the user has defined.
+A tool that imports this package can call `LoadDefinitions(DefinitionsPath())` to
+teach it the agents the user defined in `agents.json` in the state root
+(`GAUNTLET_HOME`, else the XDG state directory). Gauntlet itself does not load that
+file through `agentusage`: it resolves each custom agent's transcript roots and
+registers them with `RegisterSpec` (see `cmd/gauntlet/transcript_toktop.go`).
 
 toktop is where this lives, and it uses it exactly this way: it discovers
 agent processes, reads their transcripts, and shows their throughput beside the
@@ -484,6 +487,6 @@ The shape that would be acceptable:
 - A conformance test per runtime, because a silent regression here is
   indistinguishable from an idle agent.
 
-Sources 1 and 2 above produce the same number, for the agents this project
+Sources 1, 2, and 3 above produce the same number, for the agents this project
 actually runs, at a fraction of that cost. That is why they exist and this
 does not.

@@ -95,6 +95,13 @@ func plainName(s string) bool {
 	return true
 }
 
+// rootCollator is the one root collator Comparator orders by, and
+// rootCollatorMu guards the per-comparison state it carries.
+var (
+	rootCollator   = collate.New(language.Und)
+	rootCollatorMu sync.Mutex
+)
+
 // Comparator returns the three-way comparison Sort orders by, for a caller
 // that sorts records of its own by a name field rather than a bare list of
 // names: a stat sorted by review name, a breakdown sorted by tool:model label.
@@ -112,15 +119,10 @@ func plainName(s string) bool {
 // Every comparator orders by the one root collator, whose construction is
 // pure in the language argument, so it is shared rather than built per
 // Comparator call: a sort pays the construction once per call today, and
-// callers that build a comparator per sort (stats, summary) would pay it
-// per report for the same table every time. The lock is the collator's,
-// held at package level: comparators sharing one collator state need one
-// exclusion, not one per closure.
-var (
-	rootCollator   = collate.New(language.Und)
-	rootCollatorMu sync.Mutex
-)
-
+// callers that build a comparator per sort (stats, summary) would pay it per
+// report for the same table every time. The lock is the collator's, held at
+// package level: comparators sharing one collator state need one exclusion,
+// not one per closure.
 func Comparator() func(a, b string) int {
 	return func(a, b string) int {
 		rootCollatorMu.Lock()
