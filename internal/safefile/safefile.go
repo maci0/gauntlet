@@ -15,9 +15,9 @@ import (
 	"syscall"
 )
 
-// errNotRegular is a descriptor stat says is not a regular file, which a
+// ErrNotRegular is a descriptor stat says is not a regular file, which a
 // no-follow open still admits when the target itself is a FIFO or a device.
-var errNotRegular = errors.New("not a regular file")
+var ErrNotRegular = errors.New("not a regular file")
 
 // OpenRead opens path read-only and returns it with the stat taken at open
 // time, refusing a symlink at the last component and a non-regular file in its
@@ -87,7 +87,7 @@ func adoptRegular(fd int, path string) (*os.File, os.FileInfo, error) {
 	}
 	if !fi.Mode().IsRegular() {
 		f.Close()
-		return nil, nil, &os.PathError{Op: "open", Path: path, Err: errNotRegular}
+		return nil, nil, &os.PathError{Op: "open", Path: path, Err: ErrNotRegular}
 	}
 	return f, fi, nil
 }

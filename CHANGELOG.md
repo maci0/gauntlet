@@ -36,6 +36,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- The run history no longer loses data to a copy it did not check: a prune
+  now keeps a run whole while any copy of it, listed or stray, is still open
+  by a writer, a quarantine destination that is not a regular file (a planted
+  link or FIFO) is refused instead of dropping the listed journal as a
+  duplicate, and opening an existing journal or index path that is a FIFO
+  is refused instead of blocking.
 - `make check` and `make check-scripts` pass again on the current tree: a
   dashboard test still assigned a plain `bool` to the motion override after
   it became an `atomic.Bool`, so `internal/ui` tests no longer compiled, a

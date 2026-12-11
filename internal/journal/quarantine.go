@@ -62,12 +62,22 @@ func journalPath(runID string) string {
 // to under the stated id. Prune already moves the run's listed copy first
 // (allJournals dedupes by id); a second copy that arrives at this path is
 // the same run by the id-is-the-key rule, so dropping it loses no run.
+//
+// Only a regular file there earns that duplicate drop, though. A symlink,
+// a FIFO, or a directory planted at the destination is not this run's
+// journal, and dropping the listed copy into it would lose the run while
+// the planted node stays: the quarantine would hold a link to somewhere
+// else and the listing would have lost its only real copy. Anything but a
+// regular file is refused and the source stays.
 func quarantine(runID, path string) error {
 	dst := quarantinePath(runID)
 	if err := gauntlethome.MkdirAllPrivateDurable(filepath.Dir(dst)); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(dst); err == nil {
+	if fi, err := os.Lstat(dst); err == nil {
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("quarantine destination %s is not a regular file", dst)
+		}
 		return removeQuarantineDuplicate(path)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err

@@ -49,6 +49,7 @@ import (
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/humanize"
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // Home is the root of the state tree, resolved by gauntlethome.Dir:
@@ -645,12 +646,36 @@ func (l *lineBuffer) NeedsSync(synced int64) (int64, bool) {
 // .gauntlet/runs/<shard>/<id>.jsonl link would otherwise receive the run's
 // paths, prompt names, and agent output. The index lock and the journals
 // prune probes already carry the flag; these two appends carry it too.
+//
+// O_NONBLOCK and the regular-file check are safefile's, for the same
+// reason: a FIFO planted at either path opens for writing with no writer
+// on the other end and blocks forever, so the open itself must not wait,
+// and only a regular file is written to. The flag clears the nonblock
+// once the descriptor is known regular, so a later write cannot see
+// EAGAIN. A caller that passes O_NONBLOCK itself keeps it on the regular
+// file, as it asked.
 func openNoFollow(path string, flag int) (*os.File, error) {
-	fd, err := syscall.Open(path, flag|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	fd, err := syscall.Open(path, flag|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	return os.NewFile(uintptr(fd), path), nil
+	f := os.NewFile(uintptr(fd), path)
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, &os.PathError{Op: "stat", Path: path, Err: err}
+	}
+	if !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, &os.PathError{Op: "open", Path: path, Err: safefile.ErrNotRegular}
+	}
+	if flag&syscall.O_NONBLOCK == 0 {
+		if err := syscall.SetNonblock(fd, false); err != nil {
+			f.Close()
+			return nil, &os.PathError{Op: "setnonblock", Path: path, Err: err}
+		}
+	}
+	return f, nil
 }
 
 // Write appends one event. A nil Journal is a no-op, so callers never branch.

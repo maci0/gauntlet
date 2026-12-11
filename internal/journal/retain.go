@@ -143,6 +143,43 @@ func pruneLocked(keep int) (PruneResult, error) {
 		}
 	}
 
+	// One walk grouped by run id serves every stray lookup below, and the
+	// idle probe for the copies it names: asking for copies per moved run
+	// re-read the whole runs/ tree per run, so a prune past the window cost
+	// O(moved * tree) directory reads. The walk runs under the index lock,
+	// so no Close appends a copy mid-pass.
+	straysByID := copiesByID(runsDir())
+	// A run is movable only when every copy of it is idle: a still-open
+	// stray would be unlinked below while its writer appends to the
+	// unlinked inode, losing the tail of that run's stream with no error
+	// anywhere. One open copy keeps the whole run: its listed copy, its
+	// strays, and its index row all stay, the same answer the listed-copy
+	// probe already gives for the copy it names.
+	if len(movable) > 0 {
+		kept := movable[:0]
+		for _, j := range movable {
+			busy := false
+			for _, stray := range straysByID[j.id] {
+				if stray.path == j.path {
+					continue
+				}
+				idle, err := journalIdle(stray.path)
+				if err != nil {
+					note(fmt.Errorf("cannot tell whether %s is in use: %w", j.id, err))
+					idle = false
+				}
+				if !idle {
+					busy = true
+					break
+				}
+			}
+			if !busy {
+				kept = append(kept, j)
+			}
+		}
+		movable = kept
+	}
+
 	// The index rows are read now, before anything moves, and rewritten
 	// after: a row naming a journal that has left runs/ would outlive the
 	// file it points at. Reading first keeps the compaction from failing on
@@ -157,11 +194,6 @@ func pruneLocked(keep int) (PruneResult, error) {
 	movedIDs := make(map[string]struct{}, len(movable))
 
 	touched := make(map[string]struct{}, 4)
-	// One walk grouped by run id serves every stray lookup below: asking
-	// for copies per moved run re-read the whole runs/ tree per run, so a
-	// prune past the window cost O(moved * tree) directory reads. The walk
-	// runs under the index lock, so no Close appends a copy mid-pass.
-	straysByID := copiesByID(runsDir())
 	strayDirs := make(map[string]struct{}, 4)
 	res := PruneResult{}
 	for _, j := range movable {
