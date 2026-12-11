@@ -484,8 +484,13 @@ type Journal struct {
 	// boundary had recorded them yet.
 	syncedAt int64
 
-	closed  bool // the file is flushed and closed; a later Close only indexes
-	indexed bool // the summary row is written; further Closes add nothing
+	closed bool // the file is flushed and closed; a later Close only indexes
+	// indexing claims the one index append in flight (its outcome rides
+	// indexDone), so Close can release mu across the append without a
+	// second Close appending a second row.
+	indexing  bool
+	indexDone chan struct{}
+	indexed   bool // the summary row is written; further Closes add nothing
 
 	// syncFile records the journal. Nil means the file's own Sync, which is
 	// what every journal uses; a test sets its own to count the syncs a flush
@@ -760,11 +765,25 @@ func (j *Journal) Close(s Summary) error {
 	if j == nil {
 		return nil
 	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.indexed {
-		return j.err
+	for {
+		j.mu.Lock()
+		if j.indexed {
+			err := j.err
+			j.mu.Unlock()
+			return err
+		}
+		if !j.indexing {
+			break
+		}
+		// A Close on another goroutine claimed the append. Wait for its
+		// outcome rather than appending a second row; if its append
+		// failed, loop and retry as the new claimant.
+		done := j.indexDone
+		j.mu.Unlock()
+		<-done
 	}
+	j.indexing = true
+	j.indexDone = make(chan struct{})
 	j.closeFileLocked()
 	s.RunID, s.Path = j.runID, j.path
 	// The summary describes the whole run, so a run whose journal is missing
@@ -774,7 +793,17 @@ func (j *Journal) Close(s Summary) error {
 	if journalErr != nil && j.dropped > 0 {
 		journalErr = fmt.Errorf("%w (%d further events were not recorded)", journalErr, j.dropped)
 	}
-	if err := appendIndex(s); err != nil {
+	j.mu.Unlock()
+	// The append takes the cross-process index lock and scans the index;
+	// holding mu across it stalls every concurrent Write and Flush behind
+	// one Close for its whole duration. The claim above keeps exactly one
+	// append in flight, so releasing mu here cannot double the row.
+	err := appendIndex(s)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.indexing = false
+	close(j.indexDone)
+	if err != nil {
 		// An index failure is not sticky: a later Close retries the append.
 		// A journal write error that already landed in j.err still wins,
 		// but both are preserved so neither is swallowed.
@@ -784,5 +813,13 @@ func (j *Journal) Close(s Summary) error {
 		return fmt.Errorf("append index: %w", err)
 	}
 	j.indexed = true
+	// Writes during the append landed after the snapshot above; reread so
+	// their loss is named here as it was under the held lock.
+	if j.err != nil && j.dropped > 0 {
+		return fmt.Errorf("%w (%d further events were not recorded)", j.err, j.dropped)
+	}
+	if j.err != nil {
+		return j.err
+	}
 	return journalErr
 }

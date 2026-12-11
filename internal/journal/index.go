@@ -277,18 +277,34 @@ func cachedIndexKnown(runID string) bool {
 	if runID == "" {
 		return false
 	}
+	home := Home()
 	cachedIndexState.Lock()
-	defer cachedIndexState.Unlock()
-	if cachedIndexState.ids == nil || cachedIndexState.home != Home() {
+	if cachedIndexState.ids == nil || cachedIndexState.home != home {
+		cachedIndexState.Unlock()
 		return false
 	}
-	if cachedIndexState.genKnown {
-		gen, err := indexGeneration()
-		if err != nil || gen != cachedIndexState.gen {
-			cachedIndexState.ids = nil
-			cachedIndexState.genKnown = false
-			return false
-		}
+	genKnown, gen := cachedIndexState.genKnown, cachedIndexState.gen
+	if !genKnown {
+		_, ok := cachedIndexState.ids[runID]
+		cachedIndexState.Unlock()
+		return ok
+	}
+	cachedIndexState.Unlock()
+	// The generation read is file I/O, kept outside mu so a slow state root
+	// does not stall every concurrent cache update behind it. The re-lock
+	// re-validates: a rewrite landing while the counter was read bumps gen
+	// under mu, so a stale snapshot is answered as a miss.
+	cur, err := indexGeneration()
+	cachedIndexState.Lock()
+	defer cachedIndexState.Unlock()
+	if err != nil || cur != gen {
+		cachedIndexState.ids = nil
+		cachedIndexState.genKnown = false
+		return false
+	}
+	if cachedIndexState.ids == nil || cachedIndexState.home != home ||
+		!cachedIndexState.genKnown || cachedIndexState.gen != gen {
+		return false
 	}
 	_, ok := cachedIndexState.ids[runID]
 	return ok
@@ -298,17 +314,24 @@ func cacheIndexID(runID string) {
 	if runID == "" {
 		return
 	}
+	home := Home()
+	cachedIndexState.Lock()
+	if cachedIndexState.ids != nil && cachedIndexState.home == home {
+		cachedIndexState.ids[runID] = struct{}{}
+		cachedIndexState.Unlock()
+		return
+	}
+	cachedIndexState.Unlock()
+	// Seed a fresh cache outside mu (see cachedIndexKnown); a concurrent
+	// seeder that landed first wins, and this id joins its map.
+	gen, err := indexGeneration()
 	cachedIndexState.Lock()
 	defer cachedIndexState.Unlock()
-	if cachedIndexState.ids == nil || cachedIndexState.home != Home() {
+	if cachedIndexState.ids == nil || cachedIndexState.home != home {
 		cachedIndexState.ids = map[string]struct{}{}
-		cachedIndexState.home = Home()
-		if gen, err := indexGeneration(); err == nil {
-			cachedIndexState.gen = gen
-			cachedIndexState.genKnown = true
-		} else {
-			cachedIndexState.genKnown = false
-		}
+		cachedIndexState.home = home
+		cachedIndexState.genKnown = err == nil
+		cachedIndexState.gen = gen
 	}
 	cachedIndexState.ids[runID] = struct{}{}
 }

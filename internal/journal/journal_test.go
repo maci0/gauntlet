@@ -602,6 +602,38 @@ func TestJournalSurvivesConcurrentWriters(t *testing.T) {
 	}
 }
 
+// Concurrent Closes converge on one row: exactly one goroutine claims the
+// append, the rest wait for its outcome, and a failed claim is retried by
+// the next waiter rather than stranding the run unindexed.
+func TestConcurrentCloseWritesOneIndexRow(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	now := time.Date(2026, 8, 25, 13, 15, 0, 0, time.UTC)
+	id := NewRunID(now)
+	j, err := Open(id, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Write(map[string]string{"ev": "run_start"})
+
+	const closers = 8
+	var wg sync.WaitGroup
+	for range closers {
+		wg.Go(func() {
+			_ = j.Close(Summary{Version: "test", Start: now, End: now})
+		})
+	}
+	wg.Wait()
+
+	runs, err := Recent(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].RunID != id {
+		t.Fatalf("concurrent Close wrote %d rows, want one: %+v", len(runs), runs)
+	}
+}
+
 func TestOpenShardsByUTCNotLocalZone(t *testing.T) {
 	// The shard must agree with the UTC date embedded in the run id no matter
 	// which zone the host runs in. This instant is 2026-08-26 local and
