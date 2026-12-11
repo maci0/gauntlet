@@ -202,6 +202,8 @@ func dropPartialRune(b []byte) []byte {
 	return b
 }
 
+// Release clears the noted lock file and closes the lock. It is a no-op on
+// a nil or already-released lock.
 func (l *Lock) Release() {
 	if l == nil {
 		return

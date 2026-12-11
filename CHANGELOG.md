@@ -24,10 +24,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Changed
 
-- The environment overlay now lives once in `runx.OverlayOn`, shared by
-  the runner and `gitx`'s environment instead of two verbatim copies, and
-  `gauntlethome.MkdirAllPrivate` is unexported (`mkdirAllPrivateOnly`):
-  no production caller used the exported form.
+- The environment overlay now lives once in `runx.OverlayOn`, which
+  `gitx`'s environment uses to replace ambient entries instead of
+  appending pins behind them.
 - `make dist` now verifies each asset's recorded `CGO_ENABLED=0`,
   `-trimpath=true`, and build-tag set alongside its platform and build
   mode, `make repro`'s second copy now builds with no ambient

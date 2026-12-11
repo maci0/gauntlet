@@ -59,6 +59,10 @@ func (r Review) IsProject() bool { return r.Origin == Project }
 // Without this each call re-reads and copies the embedded file.
 var bundledBodyCache sync.Map // string -> string; same invariant as ruleCache
 
+// Body reads the review's prompt text, with any byte-order mark stripped.
+// Bundled bodies come from the embedded files and are cached for the life
+// of the process; project and `--prompt-dir` bodies are read from disk on
+// every call.
 func (r Review) Body() (string, error) {
 	if r.Origin == Bundled {
 		if cached, ok := bundledBodyCache.Load(r.Name); ok {

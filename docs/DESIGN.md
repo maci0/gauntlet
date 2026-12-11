@@ -52,6 +52,7 @@ See [CLI.md](CLI.md) for flags and [RUNS.md](RUNS.md) for operating guidance.
 | `internal/envx` | shared interpretation of boolean environment variables |
 | `internal/fuzzy` | NFC normalization, case folding, accent-insensitive search folding, name suggestions, and collation |
 | `internal/safefile` | guarded reads and appends: `O_NOFOLLOW`, regular-file checks, and nonblocking open to reject planted FIFOs |
+| `internal/contracttest` | test-only surface assertion shared by the contract snapshots; no production importers |
 
 `site/public` is a static project site, outside the Go build. Its inline CSS
 shares the dashboard palette; `_headers` supplies its security policy and
