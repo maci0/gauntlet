@@ -186,7 +186,7 @@ func testSignalsFolded(s *signals, head []byte, name, ext string, isTest bool, k
 	if testConfig(name) {
 		for line := range bytes.SplitSeq(head, []byte{'\n'}) {
 			trim := bytes.TrimSpace(line)
-			if (name == "pytest.ini" || name == "tox.ini") && bytes.Equal(trim, []byte("[pytest]")) ||
+			if (name == "pytest.ini" || name == "tox.ini") && bytes.Equal(trim, impPytestSect) ||
 				(name == "makefile" || name == "justfile") && len(line) > 0 && (line[0] == '\t' || line[0] == ' ') && testCommand(string(trim)) {
 				s.mark["test_runner"] = 1
 			}

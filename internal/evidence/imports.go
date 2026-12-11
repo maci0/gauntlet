@@ -84,6 +84,11 @@ var (
 	impComma       = []byte(",")
 	impFrom        = []byte("from")
 	impImport      = []byte("import")
+	impImportType  = []byte("import type ")
+	impPytestSect  = []byte("[pytest]")
+	impRequire     = []byte("require(")
+	impUse         = []byte("use ")
+	impExternCrate = []byte("extern crate")
 )
 
 // importedFolded marks subject for module: inFixture is
@@ -206,13 +211,20 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 			if !isTest && s.mark["release"] == 0 && hasModuleVersionDelim(line) && moduleVersion.Match(line) {
 				s.mark["release"] = 1
 			}
-			fields := bytes.Fields(trim)
-			if len(fields) >= 3 && bytes.Equal(fields[0], impFrom) && bytes.Equal(fields[2], impImport) {
-				importedFolded(s, rel, string(fields[1]), inFixture)
-			} else if len(fields) >= 2 && bytes.Equal(fields[0], impImport) {
-				for module := range bytes.SplitSeq(bytes.TrimPrefix(trim, impImport), impComma) {
-					if parts := bytes.Fields(module); len(parts) > 0 {
-						importedFolded(s, rel, string(parts[0]), inFixture)
+			// Gate on the substring both import forms contain: Fields
+			// allocated a slice per line over every Python head, most of
+			// which import nothing. The forms are `import x` and
+			// `from x import y`; both spell "import" (the second only
+			// after its module, so a prefix test would miss it).
+			if bytes.Contains(trim, impImport) {
+				fields := bytes.Fields(trim)
+				if len(fields) >= 3 && bytes.Equal(fields[0], impFrom) && bytes.Equal(fields[2], impImport) {
+					importedFolded(s, rel, string(fields[1]), inFixture)
+				} else if len(fields) >= 2 && bytes.Equal(fields[0], impImport) {
+					for module := range bytes.SplitSeq(bytes.TrimPrefix(trim, impImport), impComma) {
+						if parts := bytes.Fields(module); len(parts) > 0 {
+							importedFolded(s, rel, string(parts[0]), inFixture)
+						}
 					}
 				}
 			}
@@ -224,8 +236,15 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 	if !isTest && s.mark["release"] == 0 && hasModuleVersionDelim(code) && moduleVersion.Match(code) {
 		s.mark["release"] = 1
 	}
+	// Every moduleImport alternative needs "import", "require(",
+	// "use ", or "extern crate": skip the regex scan over a head with
+	// none, as hasModuleVersionDelim gates moduleVersion above.
+	if !bytes.Contains(code, impImport) && !bytes.Contains(code, impRequire) &&
+		!bytes.Contains(code, impUse) && !bytes.Contains(code, impExternCrate) {
+		return
+	}
 	for _, match := range moduleImport.FindAllSubmatch(code, -1) {
-		if bytes.HasPrefix(bytes.TrimSpace(match[0]), []byte("import type ")) {
+		if bytes.HasPrefix(bytes.TrimSpace(match[0]), impImportType) {
 			continue
 		}
 		for _, module := range match[1:] {

@@ -67,7 +67,25 @@ func Sort(names []string) {
 		slices.Sort(names)
 		return
 	}
-	slices.SortFunc(names, Comparator())
+	// Sort on this goroutine with a pooled private collator:
+	// slices.SortFunc compares sequentially, so the shared collator's
+	// per-comparison lock (rootCollatorMu, taken ~n log n times by
+	// Comparator) and its contention with concurrent sorts are both
+	// avoided, and the pool amortizes collate.New (~1.4µs) to a
+	// checkout. The pool retains at most a few collators (one per
+	// goroutine that sorted, GC-droppable) — the ceiling accepting
+	// that is a sync.Pool instead of a mutex held across a whole sort.
+	// CompareString resets its iterators per call, so a returned
+	// collator is clean. The byte tie-break and the collation itself
+	// are the root collator's, so the order is unchanged.
+	c := collatorPool.Get().(*collate.Collator)
+	defer collatorPool.Put(c)
+	slices.SortFunc(names, func(a, b string) int {
+		if v := c.CompareString(a, b); v != 0 {
+			return v
+		}
+		return strings.Compare(a, b)
+	})
 }
 
 // plainNames reports whether every name is lowercase ASCII letters, digits,
@@ -100,6 +118,8 @@ func plainName(s string) bool {
 var (
 	rootCollator   = collate.New(language.Und)
 	rootCollatorMu sync.Mutex
+	// collatorPool lends Sort a private root collator; see Sort.
+	collatorPool = sync.Pool{New: func() any { return collate.New(language.Und) }}
 )
 
 // Comparator returns the three-way comparison Sort orders by, for a caller

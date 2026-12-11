@@ -169,7 +169,7 @@ func isDomainArrow(rest []byte) bool {
 	// The optional async prefix needs \s+ after it; a bare `async` before
 	// `=>` still matches as the identifier parameter itself, so on a
 	// prefixed failure the plain path below gets its turn.
-	if bytes.HasPrefix(rest[i:], []byte("async")) && i+5 < len(rest) &&
+	if bytes.HasPrefix(rest[i:], domainAsyncPrefix) && i+5 < len(rest) &&
 		(rest[i+5] == ' ' || rest[i+5] == '\t' || rest[i+5] == '\n' || rest[i+5] == '\f' || rest[i+5] == '\r') {
 		j := i + 5
 		for j < len(rest) && (rest[j] == ' ' || rest[j] == '\t' || rest[j] == '\n' || rest[j] == '\f' || rest[j] == '\r') {
@@ -249,6 +249,7 @@ func isDomainKeyword(name []byte, byFirst [256][][]byte) bool {
 }
 
 var (
+	domainAsyncPrefix     = []byte("async")
 	domainAggregateSuffix = []byte("aggregate")
 	domainNewPrefix       = []byte("new")
 	domainErrPrefix       = []byte("Err")
