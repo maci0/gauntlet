@@ -175,8 +175,14 @@ func collectTotals(dirs []Dir) Totals {
 		}
 		return strings.Compare(a.Branch, b.Branch)
 	}
-	slices.SortStableFunc(t.failures, byReview)
-	slices.SortStableFunc(t.pullRequest, byReview)
+	// A single directory's filtered lists inherit Results' order (the same
+	// key), so sorting them again only re-proves it: O(n log n) collation
+	// comparisons per summary for rows already in final order. Merge only
+	// when more than one directory contributed rows.
+	if len(dirs) > 1 {
+		slices.SortStableFunc(t.failures, byReview)
+		slices.SortStableFunc(t.pullRequest, byReview)
+	}
 	return t
 }
 
