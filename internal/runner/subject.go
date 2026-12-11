@@ -90,17 +90,24 @@ func subjectFromChanges(ch gitx.Changes) string {
 	// sorts that never reach a reader (stack branch names, sandbox roots)
 	// still use byte order.
 	fuzzy.Sort(files)
-	typ := subjectType(files)
-	what := subjectWhat(files, len(ch.Tracked) == 0)
-	if scope := subjectScope(files); scope != "" {
+	// slash folds each path once for the three passes below, which each
+	// called filepath.ToSlash (and its separator scan) on the same path.
+	// Built after the sort so slash[i] stays aligned with files[i].
+	slash := make([]string, len(files))
+	for i, f := range files {
+		slash[i] = filepath.ToSlash(f)
+	}
+	typ := subjectType(slash)
+	what := subjectWhat(files, slash, len(ch.Tracked) == 0)
+	if scope := subjectScope(slash); scope != "" {
 		return clipSubject(typ + "(" + scope + "): " + what)
 	}
 	return clipSubject(typ + ": " + what)
 }
 
-func subjectType(files []string) string {
+func subjectType(slashFiles []string) string {
 	docs, tests, ci := 0, 0, 0
-	for _, f := range files {
+	for _, f := range slashFiles {
 		// Classification reads the folded path. The tables it consults are
 		// lowercase by convention, and the rest of this tree folds a path
 		// before looking it up (internal/evidence/suggest.go records a lowercased
@@ -112,7 +119,7 @@ func subjectType(files []string) string {
 		// lowerPath short-circuits an already-lowercase path (the common
 		// case) without allocating, so a changed-file list pays one
 		// allocation per mixed-case path rather than one per path.
-		slash := lowerPath(filepath.ToSlash(f))
+		slash := lowerPath(f)
 		base := path.Base(slash)
 		switch {
 		case isTestPath(slash, base):
@@ -123,7 +130,7 @@ func subjectType(files []string) string {
 			ci++
 		}
 	}
-	n := len(files)
+	n := len(slashFiles)
 	switch {
 	case tests == n:
 		return "test"
@@ -193,10 +200,10 @@ var boringScopes = map[string]bool{
 	"workflows": true, "github": true, "circleci": true,
 }
 
-func subjectScope(files []string) string {
+func subjectScope(slashFiles []string) string {
 	var scope string
-	for _, f := range files {
-		dir := path.Base(path.Dir(filepath.ToSlash(f)))
+	for _, f := range slashFiles {
+		dir := path.Base(path.Dir(f))
 		if dir == "." || dir == "" || dir == "/" || strings.HasPrefix(dir, ".") ||
 			boringScopes[lowerPath(dir)] {
 			return ""
@@ -216,12 +223,12 @@ func subjectScope(files []string) string {
 	return scope
 }
 
-func subjectWhat(files []string, allNew bool) string {
+func subjectWhat(files, slashFiles []string, allNew bool) string {
 	verb := "update"
 	if allNew {
 		verb = "add"
 	}
-	names := displayNames(files)
+	names := displayNames(files, slashFiles)
 	switch len(names) {
 	case 1:
 		return verb + " " + names[0]
@@ -232,24 +239,24 @@ func subjectWhat(files []string, allNew bool) string {
 	}
 }
 
-func displayNames(files []string) []string {
+func displayNames(files, slashFiles []string) []string {
 	// One pass computes each file's base token; the paths that share a
 	// token, and whether the full path needs its own token, are settled
 	// from the tallies the pass left behind. The second pass allocs no
 	// map entry and re-derives no base token: it reuses both arrays.
 	bases := make(map[string]int, len(files))
 	toks := make([]string, len(files))
-	for i, f := range files {
-		tok := commitToken(path.Base(filepath.ToSlash(f)))
+	for i := range files {
+		tok := commitToken(path.Base(slashFiles[i]))
 		toks[i] = tok
 		bases[tok]++
 	}
 	out := make([]string, len(files))
-	for i, f := range files {
+	for i := range files {
 		tok := toks[i]
 		name := tok
 		if bases[tok] > 1 {
-			name = commitToken(filepath.ToSlash(f))
+			name = commitToken(slashFiles[i])
 		}
 		if name == "" {
 			name = "file"

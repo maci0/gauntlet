@@ -688,13 +688,18 @@ func LoadCustomFile(path string) error {
 	seen := make(map[string]string, len(names))
 	customMu.RLock()
 	for _, name := range names {
-		if prev, dup := seen[foldName(name)]; dup {
+		// One fold serves the seen check, the store, and (through the
+		// index) the registry lookup, verbatim: lookupCustom folds its
+		// argument again on a miss, so passing the folded spelling
+		// returns the same hit or miss as passing the raw name.
+		folded := foldName(name)
+		if prev, dup := seen[folded]; dup {
 			customMu.RUnlock()
 			return fmt.Errorf("%s: %q is already defined as %q; agent names differ by case alone, so only one spelling is selectable",
 				path, fuzzy.NFC(name), fuzzy.NFC(prev))
 		}
-		seen[foldName(name)] = name
-		if prev, clash := lookupCustom(fuzzy.NFC(name)); clash {
+		seen[folded] = name
+		if prev, clash := lookupCustom(folded); clash {
 			customMu.RUnlock()
 			return fmt.Errorf("%s: %q is already defined as %q; agent names differ by case alone, so only one spelling is selectable",
 				path, fuzzy.NFC(name), prev)

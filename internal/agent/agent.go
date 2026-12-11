@@ -310,11 +310,22 @@ const resolveProbeLimit = 32
 // which is well over a hundred names, and one pool of goroutines beats a
 // serial stat walk over all of them.
 func ResolveMany(names []string) map[string]string {
-	out := make(map[string]string, len(names))
+	// One probe per distinct name: a duplicate pays no second goroutine,
+	// semaphore slot, or Resolve lookup for an answer already in flight.
+	// First-seen order is kept so the fan-out names are the caller's names.
+	seen := make(map[string]bool, len(names))
+	uniq := make([]string, 0, len(names))
+	for _, n := range names {
+		if !seen[n] {
+			seen[n] = true
+			uniq = append(uniq, n)
+		}
+	}
+	out := make(map[string]string, len(uniq))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, resolveProbeLimit)
-	for _, n := range names {
+	for _, n := range uniq {
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
