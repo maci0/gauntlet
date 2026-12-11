@@ -91,14 +91,19 @@ func TrimCells(s string, w int) string {
 	// until the cut; reaching the end within w means the text fits whole.
 	// Measuring first (Cells) then walking again doubled the segmentation
 	// cost on every long non-ASCII line.
-	used := 0
+	// cut is where the text ends if it needs the ellipsis: the last cluster
+	// boundary within w-1 columns. Text of exactly w columns stays whole.
+	used, cut := 0, -1
 	rest := s
 	for len(rest) > 0 {
 		_, tail, cw, _ := uniseg.FirstGraphemeClusterInString(rest, -1)
-		if used+cw > w-1 { // one column is reserved for the ellipsis
-			return strings.TrimRight(s[:len(s)-len(rest)], " ") + "…"
+		if cut < 0 && used+cw > w-1 {
+			cut = len(s) - len(rest)
 		}
 		used += cw
+		if used > w {
+			return strings.TrimRight(s[:cut], " ") + "…"
+		}
 		rest = tail
 	}
 	return s

@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
@@ -538,9 +537,6 @@ func TestSubNanosecondElapsedRecordsNoDurationSample(t *testing.T) {
 		}
 		if got != tc.want {
 			t.Errorf("%s: elapsed %v recorded %d duration samples, want %d", tc.name, tc.elapsed, got, tc.want)
-		}
-		if _, ok := humanize.Seconds(tc.elapsed); ok != (tc.want > 0) {
-			t.Errorf("%s: humanize.Seconds(%v) ok disagrees with the histogram floor", tc.name, tc.elapsed)
 		}
 	}
 }

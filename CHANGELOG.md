@@ -53,6 +53,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   and the README's fenced `sh` blocks — install snippet included — are
   now shellchecked by a new `check-readme-shell` target both gates run,
   where no lint read them before.
+- Table cells exactly as wide as their column print whole instead of losing
+  their last character to an ellipsis.
 - The unwritable-cache refusals in `make doctor`, `toolchain-min`, `tidy`,
   `staticcheck`, and `vuln` no longer advise `go env -w`: the Makefile
   exports `GOENV=off`, so that write never reached the next probe and the
