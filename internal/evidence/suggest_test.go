@@ -2515,6 +2515,33 @@ func TestIsSourcePinsTheExtensionTableDirect(t *testing.T) {
 	}
 }
 
+// TestScoreUnitsRoundHalfAwayFromZero pins the thousandth rounding: a
+// score on the half-thousandth boundary rounds away from zero, and one
+// below it rounds toward zero, on both signs. Truncation or banker's
+// rounding would move a boundary score across a cutoff.
+func TestScoreUnitsRoundHalfAwayFromZero(t *testing.T) {
+	cases := []struct {
+		score float64
+		want  int64
+	}{
+		{2.9995, 3000},
+		{3.0004, 3000},
+		{2.9994, 2999},
+		{0.0005, 1},
+		{-0.0005, -1},
+		{-2.9995, -3000},
+		{-2.9994, -2999},
+	}
+	for _, c := range cases {
+		if got := scoreUnits(c.score); got != c.want {
+			t.Errorf("scoreUnits(%v) = %d, want %d", c.score, got, c.want)
+		}
+	}
+	if !scoreAtLeast(2.9995, 3) || scoreAtLeast(2.9994, 3) {
+		t.Fatal("half-thousandth rounding does not straddle the 3 cutoff")
+	}
+}
+
 // TestScoreUnitsSaturate pins the cast at the edges int64(score*1000+0.5)
 // wrapped: a huge or infinite score converted to MinInt64 and sorted below
 // every real score, and a negative half rounded toward zero instead of
