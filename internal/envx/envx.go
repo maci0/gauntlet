@@ -19,10 +19,19 @@ import "strings"
 // Anything else, including a value that is not a boolean at all, means "on":
 // the variable is an opt-in the operator sets deliberately, and refusing to
 // read it would silently ignore a setting someone typed.
+//
+// TrimSpace and EqualFold, not ToLower: the trim is a slice and the compares
+// are case-insensitive, so no lowercased copy is allocated. On is read on
+// every dashboard tick (motionOff), so the allocation was per-tick churn.
 func off(value string) bool {
-	switch value {
-	case "", "0", "false", "no", "off":
+	value = strings.TrimSpace(value)
+	if value == "" || value == "0" {
 		return true
+	}
+	for _, word := range [...]string{"false", "no", "off"} {
+		if strings.EqualFold(value, word) {
+			return true
+		}
 	}
 	return false
 }
@@ -35,5 +44,5 @@ func off(value string) bool {
 // set up. NO_COLOR is not one of them and is not routed here: it counts at any
 // value but empty, 0 and false included (no-color.org).
 func On(value string) bool {
-	return !off(strings.ToLower(strings.TrimSpace(value)))
+	return !off(value)
 }

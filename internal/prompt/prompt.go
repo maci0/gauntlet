@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
@@ -51,10 +52,25 @@ type Review struct {
 // IsProject reports whether the prompt came from the reviewed tree.
 func (r Review) IsProject() bool { return r.Origin == Project }
 
+// bundledBodyCache memoizes bundled bodies by name. Bundled bytes are
+// immutable for the life of the process (like ruleCache in compose.go), and
+// Body is called repeatedly for the same review: Discover's duplicate
+// check, each launch's Fingerprint, and Desc/Summary for every listing row.
+// Without this each call re-reads and copies the embedded file.
+var bundledBodyCache sync.Map // string -> string; same invariant as ruleCache
+
 func (r Review) Body() (string, error) {
 	if r.Origin == Bundled {
+		if cached, ok := bundledBodyCache.Load(r.Name); ok {
+			return cached.(string), nil
+		}
 		b, err := bundled.ReadFile("prompts/" + r.Name + ".md")
-		return stripBOM(string(b)), err
+		if err != nil {
+			return "", err
+		}
+		text := stripBOM(string(b))
+		bundledBodyCache.Store(r.Name, text)
+		return text, nil
 	}
 	b, err := readNoFollow(r.Path)
 	return stripBOM(b), err
@@ -279,17 +295,24 @@ func (s Set) ProjectNames() []string {
 // BundledNames lists the reviews compiled into the binary, sorted. It is the
 // catalog every other bundled-review list is checked against: doctor's tool
 // table and the review sets must cover exactly these names.
+var bundledNamesOnce = sync.OnceValues(computeBundledNames)
+
 func BundledNames() []string {
+	names, _ := bundledNamesOnce()
+	return append([]string(nil), names...)
+}
+
+func computeBundledNames() ([]string, error) {
 	entries, err := fs.Glob(bundled, "prompts/*-review.md")
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	out := make([]string, 0, len(entries))
 	for _, e := range entries {
 		out = append(out, strings.TrimSuffix(filepath.Base(e), ".md"))
 	}
 	fuzzy.Sort(out)
-	return out
+	return out, nil
 }
 
 // readNoFollow reads a regular file, refusing symlinks at open time.
