@@ -93,7 +93,7 @@ def main() -> None:
             int(size[0].to_integral_value(rounding=ROUND_CEILING)),
             int(size[1].to_integral_value(rounding=ROUND_CEILING)),
         )
-    except InvalidOperation:
+    except (InvalidOperation, ValueError):
         msg = f"{args.dest}: rich wrote no readable viewBox to size the shot by"
         raise SystemExit(msg) from None
     print(pixels[0], pixels[1])

@@ -186,7 +186,11 @@ func TestResumeContinuesARunCutOffMidReview(t *testing.T) {
 	if row["run_id"] != cp.Handoff.RunID {
 		t.Errorf("the resumed run wrote its row under %v, not %s", row["run_id"], cp.Handoff.RunID)
 	}
-	if row["reviews"] != float64(3) || row["ok"] != float64(3) {
+	// json.Number, not float64: a plain decode reads every JSON number as a
+	// float64, where a count past 2^53 rounds to a neighbour and an equality
+	// against the rounded literal passes on the wrong count (the journal's
+	// own reader decodes with UseNumber for the same reason).
+	if row["reviews"] != json.Number("3") || row["ok"] != json.Number("3") {
 		t.Errorf("the row should count all three reviews as done: reviews=%v ok=%v", row["reviews"], row["ok"])
 	}
 }
@@ -207,7 +211,12 @@ func indexRows(t *testing.T, path string) []map[string]any {
 	sc.Buffer(nil, 16<<20)
 	for sc.Scan() {
 		var row map[string]any
-		if err := json.Unmarshal(sc.Bytes(), &row); err != nil {
+		// UseNumber keeps counts exact: the default float64 decode rounds
+		// integers past 2^53, so the assertions on these rows would compare
+		// rounded values instead of the counts the index wrote.
+		dec := json.NewDecoder(strings.NewReader(sc.Text()))
+		dec.UseNumber()
+		if err := dec.Decode(&row); err != nil {
 			t.Fatalf("index row %q: %v", sc.Text(), err)
 		}
 		rows = append(rows, row)

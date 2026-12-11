@@ -375,10 +375,15 @@ func TestSaveStateMarshalsWhatLoadStateReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var viaJSON map[string]any
-	if err := json.Unmarshal(raw, &viaJSON); err != nil {
+	// UseNumber keeps loops exact: the default float64 decode rounds
+	// integers past 2^53, so an equality on the decoded value would pass
+	// on a neighbour of the count SaveState wrote.
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	if err := dec.Decode(&viaJSON); err != nil {
 		t.Fatal(err)
 	}
-	if viaJSON["loops"] != float64(7) {
+	if viaJSON["loops"] != json.Number("7") {
 		t.Fatalf("loops not encoded: %s", raw)
 	}
 }
