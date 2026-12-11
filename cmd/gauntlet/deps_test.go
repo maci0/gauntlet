@@ -7,6 +7,7 @@ import (
 	"context"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -300,6 +301,15 @@ var shipTargets = []struct {
 
 const mainModule = "github.com/maci0/gauntlet"
 
+// shippedModulesCache holds the union the tests below share. Each test asks
+// for the same union over the same tree, and the ask is twelve `go list`
+// subprocesses that answer identically within a run, so the second caller
+// would pay the toolchain again for an answer nothing changed. Tests in this
+// package run sequentially (no t.Parallel), so no lock is needed, the same
+// as the pin-regexp maps below. Keyed by root so a test in a different tree
+// never reads another tree's graph.
+var shippedModulesCache map[string][]string
+
 // shippedModules returns every third-party module whose packages link into a
 // build under any shipped tag set, on any shipped platform. go.mod lists more
 // than this: the modules it requires to resolve the graph but no binary
@@ -307,6 +317,11 @@ const mainModule = "github.com/maci0/gauntlet"
 // consumer's binary contains.
 func shippedModules(t *testing.T, root string) []string {
 	t.Helper()
+	if shippedModulesCache != nil {
+		if mods, ok := shippedModulesCache[root]; ok {
+			return mods
+		}
+	}
 	seen := make(map[string]bool)
 	for _, tags := range shipTagSets {
 		for _, target := range shipTargets {
@@ -319,6 +334,10 @@ func shippedModules(t *testing.T, root string) []string {
 	if len(mods) == 0 {
 		t.Fatal("no module links into any shipped build")
 	}
+	if shippedModulesCache == nil {
+		shippedModulesCache = make(map[string][]string)
+	}
+	shippedModulesCache[root] = mods
 	return mods
 }
 
@@ -587,7 +606,16 @@ func TestAnalysisScopesCoverEveryLintedFile(t *testing.T) {
 			if filepath.Ext(file) != "" {
 				continue
 			}
-			head, err := os.ReadFile(filepath.Join(root, file))
+			// Only the first line decides this, so read that much: an
+			// extensionless tracked file can be a binary or a large
+			// fixture, and the whole file is not evidence about its
+			// shebang.
+			f, err := os.Open(filepath.Join(root, file))
+			if err != nil {
+				continue
+			}
+			head, err := io.ReadAll(io.LimitReader(f, 128))
+			f.Close()
 			if err != nil || !strings.HasPrefix(string(head), "#!") || !strings.Contains(strings.SplitN(string(head), "\n", 2)[0], "sh") {
 				continue
 			}
