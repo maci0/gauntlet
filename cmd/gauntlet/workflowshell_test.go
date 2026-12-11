@@ -26,10 +26,23 @@ import (
 // the real ones, and lint runs over what came out, rather than the pattern
 // being pinned as text: a pattern that matches is a claim about the regex,
 // and the defect was a regex that matched everything it was asked about.
-func TestWorkflowShellExtractorCoversEveryRunBody(t *testing.T) {
+//
+// requireShellcheck refuses a run whose verdict would cover nothing: tests
+// below skipped on a missing shellcheck, and the extractor they hold honest
+// passed a suite that never extracted a body. A gating machine sets
+// GAUNTLET_REQUIRE_SHELLCHECK; a machine shown to lack it still skips.
+func requireShellcheck(t *testing.T) {
+	t.Helper()
 	if _, err := exec.LookPath("shellcheck"); err != nil {
+		if os.Getenv("GAUNTLET_REQUIRE_SHELLCHECK") != "" {
+			t.Fatalf("shellcheck not on PATH, but this run requires it: %v", err)
+		}
 		t.Skip("shellcheck not on PATH")
 	}
+}
+
+func TestWorkflowShellExtractorCoversEveryRunBody(t *testing.T) {
+	requireShellcheck(t)
 	// Three spellings, all valid: the block scalar on its own line, on the
 	// step line, and a `with:` key one level deeper. A body two indents deep
 	// is the one a fixed cut of ten spaces misses, so it is here.
@@ -100,9 +113,7 @@ jobs:
 // linted. The body below is a defect the target exists to catch, in the shape
 // it used to miss.
 func TestWorkflowShellLintCoversAOneLineBody(t *testing.T) {
-	if _, err := exec.LookPath("shellcheck"); err != nil {
-		t.Skip("shellcheck not on PATH")
-	}
+	requireShellcheck(t)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
 		t.Fatal(err)
@@ -125,9 +136,7 @@ func TestWorkflowShellLintCoversAOneLineBody(t *testing.T) {
 // shell it is SC2016, a red step about the template rather than a defect in
 // the command, and a gate nobody can turn green is one that gets bypassed.
 func TestWorkflowShellLintReadsExpressionAsAWord(t *testing.T) {
-	if _, err := exec.LookPath("shellcheck"); err != nil {
-		t.Skip("shellcheck not on PATH")
-	}
+	requireShellcheck(t)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
 		t.Fatal(err)
@@ -146,9 +155,7 @@ func TestWorkflowShellLintReadsExpressionAsAWord(t *testing.T) {
 // program. Reading the indicator as a one-line body would lint `>` and nothing
 // else, so the target names the step instead.
 func TestWorkflowShellLintRefusesAFoldedBody(t *testing.T) {
-	if _, err := exec.LookPath("shellcheck"); err != nil {
-		t.Skip("shellcheck not on PATH")
-	}
+	requireShellcheck(t)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
 		t.Fatal(err)
@@ -170,9 +177,7 @@ func TestWorkflowShellLintRefusesAFoldedBody(t *testing.T) {
 // linted: shellcheck reads a preamble-only script as a clean one, so the
 // failure is silent. The target has to name it instead.
 func TestWorkflowShellLintRefusesAnEmptyBody(t *testing.T) {
-	if _, err := exec.LookPath("shellcheck"); err != nil {
-		t.Skip("shellcheck not on PATH")
-	}
+	requireShellcheck(t)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
 		t.Fatal(err)

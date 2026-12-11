@@ -318,6 +318,24 @@ func TestSampleCountsUntrackedAndSkipsOwnArtifacts(t *testing.T) {
 	}
 }
 
+// The human-co-author case is a kept seed in FuzzStripAITrailers, but a
+// fuzz seed is not a verdict: it runs only under -fuzz. This pins the
+// documented contract so a key-only match cannot strip a person.
+func TestStripAITrailersKeepsAHumanCoAuthor(t *testing.T) {
+	msg := "fix: guard the nil map write\n\nCo-Authored-By: Human <human@example.com>\nSigned-off-by: Human <human@example.com>\n"
+	if got := stripAITrailers(msg); got != msg {
+		t.Fatalf("a human co-author was stripped:\ngot  %q\nwant %q", got, msg)
+	}
+	ai := "fix: guard the nil map write\n\nCo-Authored-By: Cursor <cursoragent@cursor.com>\nGenerated-by: Cursor\n"
+	got := stripAITrailers(ai)
+	if strings.Contains(got, "cursoragent") || strings.Contains(got, "Generated-by") {
+		t.Fatalf("an AI trailer survived the strip:\n%q", got)
+	}
+	if !strings.Contains(got, "fix: guard the nil map write") {
+		t.Fatalf("the subject was lost:\n%q", got)
+	}
+}
+
 func TestSampleNegativeElapsedBypassesCache(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()

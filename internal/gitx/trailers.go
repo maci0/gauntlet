@@ -25,12 +25,16 @@ func aiTrailer(line string) bool {
 	if strings.Contains(low, "cursoragent") {
 		return true
 	}
-	key, _, ok := strings.Cut(low, ":")
+	key, value, ok := strings.Cut(low, ":")
 	if !ok {
 		return false
 	}
 	switch strings.TrimSpace(key) {
-	case "co-authored-by", "generated-by", "made-with":
+	case "co-authored-by":
+		// A human co-author carries the same key: only a value naming
+		// Cursor is attribution this sweep may strip.
+		return strings.Contains(value, "cursor")
+	case "generated-by", "made-with":
 		return true
 	}
 	return false

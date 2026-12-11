@@ -87,8 +87,11 @@ type Stats struct {
 	// agentTime and timed are summed only over results with a positive
 	// Elapsed, and haveLines only over results that reported lines.
 	agentTime time.Duration
-	timed     int
-	haveLines bool
+	// timedTokens is the tokens folded from the same results as agentTime,
+	// so a rate divides tokens by the time those tokens were produced in.
+	timedTokens int
+	timed       int
+	haveLines   bool
 
 	// detailDropped is how many results the detail ring has discarded.
 	detailDropped int
@@ -266,6 +269,7 @@ func (s *Stats) fold(r Result) {
 	}
 	if r.Elapsed > 0 {
 		s.agentTime = addElapsed(s.agentTime, r.Elapsed)
+		addBounded(&s.timedTokens, r.Tokens)
 		s.timed++
 	}
 	// An empty status is publication metadata recovered without launching an
@@ -289,6 +293,7 @@ func (s *Stats) fold(r Result) {
 	addBounded(&a.Thinking, r.Thinking)
 	if r.Elapsed > 0 {
 		a.Elapsed = addElapsed(a.Elapsed, r.Elapsed)
+		addBounded(&a.TimedTokens, r.Tokens)
 	}
 }
 
@@ -507,6 +512,28 @@ func (s *Stats) Totals() (ins, del, tokens int, agentTime time.Duration, timed i
 	return s.ins, s.del, s.tokens, s.agentTime, s.timed, s.haveLines
 }
 
+// TimedTokens is the share of Tokens() recorded by results with positive
+// Elapsed, the same results agentTime sums. A rate over agentTime divides
+// this, never the run total: untimed results (a commit step's tokens, folded
+// without a result) have no seconds behind them, and counting them against
+// timed seconds alone inflates the rate.
+func (s *Stats) TimedTokens() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.timedTokens
+}
+
+// TokensPerSec is the run's timed throughput, or 0 under a second of agent
+// time. It shares AgentSummary.TokensPerSec's floor and numerator rule.
+func (s *Stats) TokensPerSec() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.timedTokens <= 0 || s.agentTime < time.Second {
+		return 0
+	}
+	return float64(s.timedTokens) / s.agentTime.Seconds()
+}
+
 // AgentSummary is one agent's slice of the run.
 type AgentSummary struct {
 	Label  string
@@ -516,15 +543,25 @@ type AgentSummary struct {
 	// report one.
 	Thinking int
 	Elapsed  time.Duration
+	// TimedTokens is the share of Tokens from results with positive
+	// Elapsed. Zero on a summary built by hand: TokensPerSec then falls
+	// back to Tokens, the only numerator such a summary carries.
+	TimedTokens int
 }
 
 // TokensPerSec is the agent's throughput, or 0 when there is nothing to divide
-// by. Sub-second totals make any rate noise, so they report 0.
+// by. Sub-second totals make any rate noise, so they report 0. The numerator
+// is the timed share when the summary carries one, so tokens from untimed
+// results cannot inflate a rate whose denominator never counted their seconds.
 func (a AgentSummary) TokensPerSec() float64 {
-	if a.Tokens <= 0 || a.Elapsed < time.Second {
+	tokens := a.TimedTokens
+	if tokens == 0 {
+		tokens = a.Tokens
+	}
+	if tokens <= 0 || a.Elapsed < time.Second {
 		return 0
 	}
-	return float64(a.Tokens) / a.Elapsed.Seconds()
+	return float64(tokens) / a.Elapsed.Seconds()
 }
 
 // ByAgent breaks the run down per tool:model, in label order. The breakdown
