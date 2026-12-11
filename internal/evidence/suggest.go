@@ -132,6 +132,10 @@ var manifestNames = map[string]bool{
 	"package.json": true, "pyproject.toml": true, "cargo.toml": true,
 	"plugin.json": true, "cmakelists.txt": true, "setup.cfg": true,
 	"dockerfile": true, "containerfile": true,
+	// Build files carry the ISA level a tree ships at (Makefile, .cargo/config.toml):
+	// peek reads their heads for markFound alone, no import or domain scan. A Makefile
+	// with no level flag marks nothing (the needles above require the flag).
+	"makefile": true, "gnumakefile": true, "justfile": true, "config.toml": true,
 }
 
 // markEntry is a capability marker. Built-ins bound identifiers; a review's
@@ -339,6 +343,14 @@ var marks = []markEntry{
 	mark("system.runtime.intrinsics", "simd"), mark("vector128<", "simd"), mark("vector256<", "simd"),
 	mark("__builtin_cpu_supports", "simd"), mark("is_x86_feature_detected!", "simd"),
 	mark("#pragma omp simd", "simd"),
+	// A release flag that picks a level is this review's subject on its own
+	// (section 3): -march=native, target-cpu=native and a GOAMD64 above v1
+	// name a shipped level even with no lane in the tree. Match the level
+	// prefix, never bare native: a comment naming a native build at a
+	// shipped level is prose, not a flag.
+	mark("-march=native", "simd"), mark("-mcpu=native", "simd"), prefixMark("-march=x86-64-v", "simd"),
+	mark("target-cpu=native", "simd"), prefixMark("target-cpu=x86-64-v", "simd"), prefixMark("goamd64=v", "simd"),
+	prefixMark("goarm64=v", "simd"), prefixMark("goamd64 := v", "simd"), prefixMark("goarm64 := v", "simd"),
 	// A window library and its event pump are no evidence of a frame budget by
 	// themselves (an image viewer has both); the rule pairs them with a second
 	// piece of evidence. An audio callback has a deadline by construction.
@@ -1664,6 +1676,15 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		if name == "package.json" || name == "plugin.json" || name == "pyproject.toml" || name == "cargo.toml" || name == "setup.cfg" {
 			packageMetadata(s, rel, head)
 			markFound(s, wanted[len(marks):], asciiFold(scratch[:0], head))
+		} else if !sourceExts[ext] {
+			// A build file (Makefile, .cargo/config.toml) carries no imports or
+			// domain: only its level flag, searched for here, and only at a path
+			// that ships it (a testdata Makefile is data the tree reads).
+			search := wanted
+			if !s.countsProgramFolded(rel, lower) {
+				search = inTests
+			}
+			markFound(s, search, asciiFold(scratch[:0], head))
 		} else {
 			sourceImportsFolded(s, rel, head, ext, isTest, testFixtureFolded(lower))
 			if !domainSettled(s, lower) {

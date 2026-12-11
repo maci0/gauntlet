@@ -356,6 +356,9 @@ func TestFastSuggestProposesGameAndPerformanceReviews(t *testing.T) {
 		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"src/sum.c\x00#include <immintrin.h>\n__m256 zero(void) { return _mm256_setzero_ps(); }\n"}},
 		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"kernels/blur.ispc", "src/main.c\x00int main(void) { return 0; }\n"}},
 		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"src/simd/sum.rs\x00pub fn sum(v: &[f32]) -> f32 { v.iter().sum() }\n"}},
+		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"Makefile\x00all:\n\tcc -march=native -O2 -o x main.c\n", "main.c\x00int main(void) { return 0; }\n"}},
+		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"Cargo.toml\x00[package]\nname=\"x\"\nversion=\"0.1.0\"\n", ".cargo/config.toml\x00[build]\nrustflags=[\"-C\",\"target-cpu=native\"]\n", "src/main.rs\x00fn main(){}\n"}},
+		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"Makefile\x00export GOAMD64 := v3\nall:\n\tgo build ./...\n", "main.go\x00package main\nfunc main(){}\n"}},
 		// Go's assembler spells SSE and AVX its own way, and Go code asks
 		// cpuid or x/sys/cpu for the features.
 		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"sum_amd64.s\x00TEXT ·sum(SB), NOSPLIT, $0-32\n\tMOVOU (SI), X0\n\tPSHUFB X1, X0\n\tRET\n"}},
@@ -1146,6 +1149,15 @@ var gamePerfLines = []struct{ kind, line string }{
 	{"simd", "if std::arch::is_aarch64_feature_detected!(\"neon\") {"},
 	{"simd", "import jdk.incubator.vector.FloatVector;"},
 	{"simd", "use wide::f32x8;"},
+	{"simd", "CFLAGS += -march=native -O3"},
+	{"simd", "cc -mcpu=native -o app main.c"},
+	{"simd", "-march=x86-64-v3 -O2"},
+	{"simd", "rustflags = [\"-C\", \"target-cpu=native\"]"},
+	{"simd", "\"target-cpu=x86-64-v2\""},
+	{"simd", "export GOAMD64=v3"},
+	{"simd", "export GOAMD64 := v3"},
+	{"simd", "GOARM64=v8.2"},
+	{"simd", "export GOARM64 := v8.2"},
 	{"window", "#include <GLFW/glfw3.h>"},
 	{"window", "#include <SDL3/SDL.h>"},
 	{"window", "#include \"SDL.h\""},
@@ -1400,11 +1412,42 @@ func TestGamePerfNeedlesMatchRealCode(t *testing.T) {
 	}
 }
 
+// A level flag alone is SIMD evidence only at the path that ships it: the same
+// flag in a testdata Makefile or a carried example's build file is data the
+// repository reads, not the level its own binary ships at. A flagless Makefile
+// (and prose naming native) marks nothing.
+func TestSimdLevelFlagsOnlyAtShippingPaths(t *testing.T) {
+	flag := "all:\n\tcc -march=native -O2 -o x main.c\n"
+	for _, dir := range []string{"testdata", "fixtures", "examples", "tests"} {
+		root := tree(t, dir+"/Makefile\x00"+flag, "main.c\x00int main(void) { return 0; }\n")
+		s, err := scan(root, nil, func() time.Time { return frozenClock })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.mark["simd"] > 0 {
+			t.Errorf("level flag under %s/ recorded simd", dir)
+		}
+	}
+	for _, f := range []string{
+		"Makefile\x00all:\n\tcc -O2 -o x main.c\n",
+		"Makefile\x00# built natively, at the shipped level\nall:\n\tcc -O2 -o x main.c\n",
+	} {
+		root := tree(t, f, "main.c\x00int main(void) { return 0; }\n")
+		s, err := scan(root, nil, func() time.Time { return frozenClock })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.mark["simd"] > 0 {
+			t.Errorf("flagless or prose Makefile recorded simd: %q", f)
+		}
+	}
+}
+
 // A file in a test, fixture or carried tree is code the repository checks,
 // reads or carries, so it establishes none of the program kinds, and every one
 // of them is recorded from the same line outside such a tree; benchmark
-// harnesses and GPU timing count in both. The set is spelled out here, so a kind dropped from
-// programKinds fails rather than moving the expectation with it.
+// harnesses and GPU timing count in both. The set is spelled out here, so a
+// kind dropped from programKinds fails rather than moving the expectation.
 func TestProgramKindsStayOutOfTestTrees(t *testing.T) {
 	countInTests := map[string]bool{"benchmark": true, "gputiming": true}
 	seen := map[string]bool{}
