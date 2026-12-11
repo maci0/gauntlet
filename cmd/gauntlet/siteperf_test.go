@@ -106,11 +106,22 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reading site/public/%s: %v", name, err)
 		}
-		if len(b) < 30 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" || string(b[12:16]) != "VP8L" {
+		if len(b) < 30 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" || string(b[12:16]) != "VP8L" || b[20] != 0x2f {
 			t.Fatalf("site/public/%s is not a lossless WebP", name)
 		}
+		// VP8L packs width-1 and height-1 in 14 bits each at bytes 21-24.
+		// The comment above promises each twin sits at its PNG's canvas
+		// size; without this read a twin regenerated at half size passes
+		// on header bytes alone, smaller than its PNG, while the browser
+		// scales a blurry image into the column the srcset chose it for.
+		packed := binary.LittleEndian.Uint32(b[21:25])
+		webpW, webpH := packed&0x3fff+1, packed>>14&0x3fff+1
 		pngName := strings.TrimSuffix(name, ".webp") + ".png"
-		if _, _, pngBytes := pngSize(pngName); int64(len(b)) >= pngBytes {
+		pngW, pngH, pngBytes := pngSize(pngName)
+		if webpW != pngW || webpH != pngH {
+			t.Errorf("%s is %dx%d, want its PNG twin's %dx%d canvas", name, webpW, webpH, pngW, pngH)
+		}
+		if int64(len(b)) >= pngBytes {
 			t.Errorf("%s is %d bytes, no smaller than the %d-byte %s it is a twin of", name, len(b), pngBytes, pngName)
 		}
 	}
