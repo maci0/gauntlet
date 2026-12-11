@@ -517,7 +517,16 @@ func (t *Telemetry) queue(s span) {
 	if len(t.spans) >= maxPendingSpans {
 		if !t.dropped {
 			t.dropped = true
-			go t.warn(fmt.Sprintf("telemetry: span queue full (%d), dropping spans", maxPendingSpans))
+			// Capture warn under the lock: t.warn is written by Start
+			// before any queue call, but a bare read here in a fresh
+			// goroutine would race that write if Start is still
+			// running when Consume starts. The goroutine also outlives
+			// Close's loopDone wait, so it must hold its own copy, not
+			// reach through t.
+			warn := t.warn
+			if warn != nil {
+				go warn(fmt.Sprintf("telemetry: span queue full (%d), dropping spans", maxPendingSpans))
+			}
 		}
 		return
 	}
