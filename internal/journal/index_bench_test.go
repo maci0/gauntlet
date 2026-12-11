@@ -390,6 +390,12 @@ func TestIndexScanProbesReachTheWork(t *testing.T) {
 // every line -- or the reverse -- moved a verdict no figure reported: the
 // append benchmarks include this scan, but under a write and sync that
 // bury a miss-only regression at small row counts.
+//
+// The absent-only probe below proves only the miss answer: a scan that
+// never opens the file answers it too, and this case would then time an
+// empty read as the miss path, reporting a deletion of the scan as its
+// speed-up. The present-needle probe fails that scan, as the hit
+// benchmark's probes do.
 func BenchmarkIndexScanAbsent(b *testing.B) {
 	for _, rows := range []int{100, 1000, 10000} {
 		b.Run(label(rows), func(b *testing.B) {
@@ -397,6 +403,10 @@ func BenchmarkIndexScanAbsent(b *testing.B) {
 			absent := "r" + strconv.Itoa(rows)
 			if found, err := scanIndexFor(absent); err != nil || found {
 				b.Fatalf("seeded index named absent %s: found=%v err=%v", absent, found, err)
+			}
+			present := "r" + strconv.Itoa(rows-1)
+			if found, err := scanIndexFor(present); err != nil || !found {
+				b.Fatalf("seeded index did not name present %s: found=%v err=%v (a scan that never opens the file settles the absent needle too, and would read as the miss path's speed)", present, found, err)
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
@@ -541,6 +551,15 @@ func BenchmarkNewestJournal(b *testing.B) {
 // as text. The benchmark's probe checks only the newest ten distinct
 // stamps, so a heap that kept the wrong copies of a duplicated newest
 // id would pass there while Recent returned the stray copy.
+//
+// The page sizes below span the heap's tracked switch: past 64 kept
+// candidates the kept ids move to a map (newestFirstN's tracked branch),
+// which the ten-wide probe never runs. A page past the tree size takes
+// the whole-sort branch instead, so the cases that reach the heap need
+// more journals than the page and a page above the switch; the ids are
+// seeded past that count and a duplicated id rides along, so a map
+// that lost its slot on a sift swap fails here rather than only on a
+// page a reader asked for.
 func TestNewestFirstNMatchesAllJournals(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GAUNTLET_HOME", home)
@@ -571,12 +590,23 @@ func TestNewestFirstNMatchesAllJournals(t *testing.T) {
 		id := NewRunID(base.Add(time.Duration(i) * time.Second))
 		write(id, shardFromRunID(id))
 	}
+	// Past the tracked switch (n > 64): enough distinct ids that a page
+	// above it still goes through the heap, each with its own shard, and
+	// the newest of them duplicated so the tracked duplicate path runs
+	// at that width too. The stamps sit below `newest` (999s), so the
+	// page's head stays the copy compared above.
+	for i := range 80 {
+		id := NewRunID(base.Add(100*time.Second + time.Duration(i)*time.Second))
+		write(id, shardFromRunID(id))
+	}
+	trackedDup := NewRunID(base.Add(500 * time.Second))
+	write(trackedDup, "1999-01-01")
 	root := filepath.Join(home, "runs")
 	all, err := allJournals()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []int{1, 2, 3, 10, len(all)} {
+	for _, n := range []int{1, 2, 3, 10, 65, 80, len(all)} {
 		got, err := newestFirstN(root, n)
 		if err != nil {
 			t.Fatal(err)
