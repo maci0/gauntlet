@@ -850,6 +850,23 @@ func scanLines(r io.Reader, handle func(line string)) error {
 	}
 }
 
+// blankLine reports whether l holds no visible text, the emitStream gate
+// strings.TrimSpace(l) == "" answered without TrimSpace's two-end scan of
+// every line: the common line carries text, so one byte settles it once
+// its first byte is not whitespace, and only a line opening with
+// whitespace (a blank or indented line) pays the full TrimSpace. Exact:
+// TrimSpace is "" exactly when every rune is unicode.IsSpace, which the
+// fallback still decides.
+func blankLine(l string) bool {
+	if l == "" {
+		return true
+	}
+	if c := l[0]; c >= '!' && c <= '~' {
+		return false
+	}
+	return strings.TrimSpace(l) == ""
+}
+
 // emitStream turns one parsed event into feed lines: reasoning first, then
 // visible output. Reasoning lines bypass the normalizer's clean() (they are
 // already the text of a JSON event, not terminal output), so they are
@@ -857,7 +874,7 @@ func scanLines(r io.Reader, handle func(line string)) error {
 // normalizer so duplicates and noise collapse the same way they do for text.
 func emitStream(ev streamjson.Event, norm *normalize.Normalizer, emit func(normalize.Line)) {
 	for l := range strings.SplitSeq(ev.Thinking, "\n") {
-		if strings.TrimSpace(l) == "" {
+		if blankLine(l) {
 			continue
 		}
 		emit(normalize.Line{
@@ -867,7 +884,7 @@ func emitStream(ev streamjson.Event, norm *normalize.Normalizer, emit func(norma
 		})
 	}
 	for l := range strings.SplitSeq(ev.Text, "\n") {
-		if strings.TrimSpace(l) == "" {
+		if blankLine(l) {
 			continue
 		}
 		for _, out := range norm.Push(l) {
