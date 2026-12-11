@@ -1466,6 +1466,16 @@ func TestPathsNamedIsCappedOnSurvivors(t *testing.T) {
 		t.Fatalf("the block must name the first %d entries in order, got %q", pathsNoteMax, got)
 	}
 
+	// Past the cap the left-out entries are legal paths the block chose not
+	// to name, not malformed ones: the note must say the block is capped,
+	// or an operator reading "each one too long" rewrites entries that were
+	// never refused for their spelling.
+	capped := pathsNote(many)
+	if !strings.Contains(capped, "The flag named 40 entries; 20 entries were left out") ||
+		!strings.Contains(capped, "at most 20 entries") {
+		t.Fatalf("the capped block must count the remainder and name the cap:\n%s", capped)
+	}
+
 	// Unusable entries ahead of the legal ones do not consume the cap.
 	tooLong := strings.Repeat("d", PathEntryMax+10)
 	mixed := make([]string, 0, len(many)+pathsNoteMax)

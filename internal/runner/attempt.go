@@ -748,7 +748,10 @@ func (r *Runner) backoff(review string, attempt int) time.Duration {
 	base := retryBaseDelay
 	d := retryMaxDelay
 	if attempt <= 0 {
-		d = base
+		// The cap bounds every attempt, first included: retryBaseDelay is a
+		// var tests may raise past retryMaxDelay, and an uncapped first wait
+		// would exceed the stated maximum.
+		d = min(base, retryMaxDelay)
 	} else if attempt < maxBackoffDoublings {
 		if grown := base << attempt; grown > 0 && grown < retryMaxDelay {
 			d = grown

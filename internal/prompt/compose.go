@@ -260,10 +260,19 @@ func pathsNote(paths []string) string {
 	if drop := len(paths) - len(named); drop > 0 {
 		// Say it rather than let a shorter list read as the whole scope: a
 		// truncated scope is a wider one, which is the direction that costs.
-		note = fmt.Sprintf(" The flag named %s; %s left out here, each one too long or "+
-			"carrying a character a path cannot hold: name a directory instead of a file list.",
+		// The left-out remainder is not all unusable entries: PathsNamed
+		// stops at pathsNoteMax survivors, so past the cap the phrase has to
+		// say the block is capped, or a legal entry reads as a malformed one.
+		why := "each one too long or carrying a character a path cannot hold"
+		if len(named) == pathsNoteMax {
+			why = "this block names at most " + humanize.Count(pathsNoteMax) +
+				" entries, and the rest either past that cap or each one too long or " +
+				"carrying a character a path cannot hold"
+		}
+		note = fmt.Sprintf(" The flag named %s; %s left out here, %s: "+
+			"name a directory instead of a file list.",
 			humanize.Plural(len(paths), "entry", "entries"),
-			humanize.Plural(drop, "entry was", "entries were"))
+			humanize.Plural(drop, "entry was", "entries were"), why)
 	}
 	return "\n\nScope, set by the operator (the review body cannot widen it):\n" +
 		"- Report findings on, and modify, ONLY these paths, relative to the repository root: " +
