@@ -406,6 +406,8 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"target-specific pin", "bench: GOAMD64 := v3", true},
 		{"quoted level", `GOAMD64="v3" go test -bench=. ./...`, true},
 		{"make expansion names no level", "GOAMD64=$(GOAMD64) go test -bench=. ./...", false},
+		{"expansion of another variable names no level here", "GOAMD64=$(LEVEL) go test -bench=. ./...", false},
+		{"target-specific expansion of another variable", "bench: GOAMD64 := $(LEVEL)", true},
 		{"comment naming a level", "# a GOAMD64=v3 left behind once would differ", false},
 	} {
 		if _, got := nonShippedISALevel(tc.text); got != tc.want {
@@ -496,9 +498,15 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 // (:=, ?=, target-specific "bench: GOAMD64 := v3") count beside the
 // shell form (GOAMD64=v3 prefix), because each names the level a timed
 // target compiles at. A value that is a make expansion ($(GOAMD64))
-// names no level here; its effective value is the probe's job. Comment
-// lines name no assignment either: the Makefile explains GOAMD64=v3 in
-// one, and a scan that judged prose would fail the tree it guards.
+// names no level here; its effective value is the probe's job. A
+// target-specific expansion names one it wherever the expansion's
+// variable is defined ("bench: GOAMD64 := $(LEVEL)" with LEVEL := v3
+// times v3), so it counts here even though the probe never sees it;
+// a global expansion of another variable still names no level on its
+// own line and is left to the probe, which reads its effective value.
+// Comment lines name no assignment either: the Makefile explains
+// GOAMD64=v3 in one, and a scan that judged prose would fail the tree
+// it guards.
 func nonShippedISALevel(text string) (string, bool) {
 	for line := range strings.SplitSeq(text, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "#") {
@@ -537,7 +545,16 @@ func nonShippedISALevel(text string) (string, bool) {
 					value = value[:end]
 				}
 				if strings.HasPrefix(value, "$") {
-					continue // a make expansion; the probe judges its value
+					// A make expansion names no level on this line,
+					// except target-specific: "bench: GOAMD64 :=
+					// $(LEVEL)" times whatever LEVEL holds, and the
+					// probe never sees it. A self-expansion
+					// ("GOAMD64=$(GOAMD64)", the Makefile's kv line)
+					// defers to the pin the probe reads.
+					if strings.Contains(line, ":") && !strings.HasPrefix(value, "$"+kv.key) && !strings.HasPrefix(value, "${"+kv.key) {
+						return kv.key + "=" + value, true
+					}
+					continue
 				}
 				if value != kv.want {
 					return kv.key + "=" + value, true
