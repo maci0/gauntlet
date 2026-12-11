@@ -631,6 +631,11 @@ func TestWrapIndentBreaksOnSpacesAndGivesUpWhenNarrow(t *testing.T) {
 	if got := WrapIndent("alpha beta gamma delta epsilon zeta", 24, -10); got != "alpha beta gamma delta epsilon zeta" {
 		t.Errorf("a negative indent wrapped anyway: %q", got)
 	}
+	// A width near MinInt wraps width-indent positive, which read as
+	// room and put one word on every line; the width is refused first.
+	if got := WrapIndent("alpha beta gamma delta epsilon zeta", -9223372036854775808, 5); got != "alpha beta gamma delta epsilon zeta" {
+		t.Errorf("a MinInt width wrapped anyway: %q", got)
+	}
 }
 
 func TestPaletteColors(t *testing.T) {

@@ -97,8 +97,10 @@ func WrapIndent(s string, width, indent int) string {
 	// width-indent exceed width (and a sufficiently negative one wraps the
 	// subtraction itself), so the room test must refuse it before it
 	// subtracts, or a caller passing a derived indent wraps text it meant
-	// to leave whole.
-	if indent < 0 || width-indent < 20 {
+	// to leave whole. The width side wraps too (MinInt minus a positive
+	// indent goes positive), so width is refused below the floor first
+	// and the remaining subtraction stays in range.
+	if indent < 0 || width < 20 || indent > width-20 {
 		return s
 	}
 	var b strings.Builder

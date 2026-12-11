@@ -217,6 +217,19 @@ func TestDelta(t *testing.T) {
 			after:  gitx.Stats{Ins: 4, Del: 2},
 		},
 		{
+			// A negative sample field is no count (Sample never
+			// produces one): clamping at entry keeps a corrupt or
+			// hand-built Stats from reading as phantom lines.
+			name:   "negative before counts as zero",
+			before: gitx.Stats{Ins: -5, Del: -3},
+			after:  gitx.Stats{},
+		},
+		{
+			name:   "negative after counts as zero",
+			before: gitx.Stats{},
+			after:  gitx.Stats{Ins: -7, Del: -2},
+		},
+		{
 			// Samples saturate at MaxInt (gitx addLinesSaturating). Both
 			// movements at once are MaxInt each; their plain sum wrapped
 			// to -2, recording a review that added lines as deleting

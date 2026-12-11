@@ -590,6 +590,12 @@ func (r *Runner) sample(ctx context.Context) (gitx.Stats, bool) {
 // movement and the unpaired excess on the other, so a review that reverts
 // prior additions and deletes baseline lines reports both.
 func delta(before, after gitx.Stats) (ins, del int) {
+	// A negative sample field is no count: Sample never produces one
+	// (parseCount and addLinesSaturating hold at zero-below), but a
+	// corrupt or hand-built Stats reaching here would otherwise read as
+	// phantom insertions/deletions subSat faithfully preserves.
+	before.Ins, before.Del = max(before.Ins, 0), max(before.Del, 0)
+	after.Ins, after.Del = max(after.Ins, 0), max(after.Del, 0)
 	dIns := subSat(after.Ins, before.Ins)
 	dDel := subSat(after.Del, before.Del)
 	ins = addSat(max(dIns, 0), max(negSat(dDel), 0))

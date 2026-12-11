@@ -57,7 +57,13 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 		// the same width whichever review or origin a row carries.
 		// Measured once, from the first row, rather than per row.
 		if room < 0 {
-			room = max(width-Cells(prefix), 20)
+			// Subtraction only once width clears the prefix plus the
+			// floor: a width near MinInt would wrap width-Cells(prefix)
+			// positive and hand TrimCells a near-MaxInt room.
+			room = 20
+			if w := Cells(prefix); width > w+20 {
+				room = width - w
+			}
 		}
 		w.Println(prefix + pal.Dim(TrimCells(desc, room)))
 	}
