@@ -26,3 +26,17 @@ func TestSetNamesReturnsACopy(t *testing.T) {
 		t.Fatalf("second Names() = %v, want the original name", again)
 	}
 }
+
+// SetNames hands out a copy of the memoized list: renaming a returned
+// name must not rename the set for the next caller.
+func TestSetNamesFunctionReturnsACopy(t *testing.T) {
+	first := SetNames()
+	if len(first) == 0 {
+		t.Fatal("SetNames() is empty")
+	}
+	want := first[0]
+	first[0] = "renamed-set"
+	if again := SetNames(); again[0] != want {
+		t.Fatalf("second SetNames()[0] = %q, want %q", again[0], want)
+	}
+}

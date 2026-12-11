@@ -5,6 +5,8 @@ package runner
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -261,5 +263,57 @@ func TestSplitShardsPartitionEveryFileOnceAtOddSizes(t *testing.T) {
 		if got := splitShards(reversed, tc.bands); !slices.EqualFunc(shards, got, slices.Equal[[]string]) {
 			t.Fatalf("files=%d bands=%d: reversed listing cut %v, want %v", tc.files, tc.bands, got, shards)
 		}
+	}
+}
+
+// Concurrent copies of one split pass share one cut and one listing:
+// every part reads back its own shard, the shards are the deterministic
+// splitShards cut, and no copy aliases another's returned slice.
+func TestSplitScopeConcurrentCopiesShareOneCut(t *testing.T) {
+	repo := testRepo(t)
+	for _, d := range []string{"calpha", "cbravo", "ccharlie", "cdelta"} {
+		if err := os.MkdirAll(filepath.Join(repo, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for f := range 3 {
+			if err := os.WriteFile(filepath.Join(repo, d, fmt.Sprintf("f%d.go", f)), []byte("package x\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	gitOut(t, repo, "add", "-A")
+	gitOut(t, repo, "commit", "-qm", "tree")
+	wt := &gitx.Worktree{Dir: repo}
+	r := &Runner{bus: NewBus(), st: &Stats{}}
+	const parts = 4
+	want := splitShards(strings.Split(strings.TrimSpace(gitOut(t, repo, "ls-files")), "\n"), parts)
+	var wg sync.WaitGroup
+	errs := make([]error, parts)
+	got := make([][]string, parts)
+	for part := range parts {
+		wg.Add(1)
+		go func(part int) {
+			defer wg.Done()
+			got[part], errs[part] = r.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: 1, part: part + 1, parts: parts})
+		}(part)
+	}
+	wg.Wait()
+	for part := range parts {
+		if errs[part] != nil {
+			t.Fatalf("part %d: %v", part+1, errs[part])
+		}
+		if !slices.Equal(got[part], want[part]) {
+			t.Errorf("part %d scope = %v, want %v", part+1, got[part], want[part])
+		}
+	}
+	if len(got[0]) > 0 {
+		got[0][0] = "mutated/"
+	}
+	again, err := r.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: 1, part: 1, parts: parts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(again, want[0]) {
+		t.Errorf("cached scope after caller mutation = %v, want %v", again, want[0])
 	}
 }

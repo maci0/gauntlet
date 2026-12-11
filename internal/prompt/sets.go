@@ -6,6 +6,7 @@ package prompt
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
 )
@@ -107,8 +108,23 @@ var DynamicSets = map[string]string{
 // an agent run plus confirmation before the loop starts.
 const Suggest = "suggest"
 
-// SetNames lists every named set, sorted.
+// setNamesOnce computes SetNames once for the process. Sets and
+// DynamicSets are compile-time constants no caller mutates (the map
+// reads in Expand and pickGroups only look), so the sorted name list is
+// immutable for the process life, like bundledNamesOnce. Without this
+// every call rebuilt the list and paid a collation sort: pickGroups
+// calls it once per launch, unknownError twice, and the catalog once
+// per report, each for the same 16 names.
+var setNamesOnce = sync.OnceValues(computeSetNames)
+
+// SetNames lists every named set, sorted. The result is a copy;
+// mutating it does not affect later calls.
 func SetNames() []string {
+	names, _ := setNamesOnce()
+	return append([]string(nil), names...)
+}
+
+func computeSetNames() ([]string, error) {
 	out := make([]string, 0, len(Sets)+len(DynamicSets))
 	for n := range Sets {
 		out = append(out, n)
@@ -117,7 +133,7 @@ func SetNames() []string {
 		out = append(out, n)
 	}
 	fuzzy.Sort(out)
-	return out
+	return out, nil
 }
 
 // Expand turns a comma-separated list of review names and set names into

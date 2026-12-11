@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/maci0/gauntlet/internal/evidence"
 	"github.com/maci0/gauntlet/internal/gitx"
@@ -215,6 +216,61 @@ type splitKey struct {
 	loop   int
 }
 
+// splitCut is one in-flight cut: the first copy of a pass leads it and
+// the copies that arrive while it runs wait on done, then read shards
+// (written before done closes, so the close publishes them). err is the
+// leader's listing failure, shared so a failed listing fails the pass
+// once instead of being retried once per copy.
+type splitCut struct {
+	done   chan struct{}
+	shards [][]string
+	err    error
+}
+
+// splitInflight is the single-flight registry for splitScope, keyed by
+// Runner then pass. It lives beside splitScope rather than on Runner
+// because the listing it dedupes runs with no lock held: a per-pass
+// entry is created by the leader before it lists and removed when the
+// cut lands, so the registry holds at most one entry per concurrently
+// listing pass and nothing between passes. A Runner is never copied
+// after New (its mutexes forbid it), so the pointer is a stable key;
+// test Runners built as literals key the same way.
+var splitInflight = struct {
+	sync.Mutex
+	byRunner map[*Runner]map[splitKey]*splitCut
+}{byRunner: map[*Runner]map[splitKey]*splitCut{}}
+
+func claimCut(r *Runner, key splitKey) (*splitCut, bool) {
+	splitInflight.Lock()
+	defer splitInflight.Unlock()
+	if m := splitInflight.byRunner[r]; m != nil {
+		if cut, ok := m[key]; ok {
+			return cut, false
+		}
+	}
+	cut := &splitCut{done: make(chan struct{})}
+	m := splitInflight.byRunner[r]
+	if m == nil {
+		m = map[splitKey]*splitCut{}
+		splitInflight.byRunner[r] = m
+	}
+	m[key] = cut
+	return cut, true
+}
+
+func endCut(r *Runner, key splitKey, cut *splitCut) {
+	splitInflight.Lock()
+	defer splitInflight.Unlock()
+	if m := splitInflight.byRunner[r]; m != nil {
+		if m[key] == cut {
+			delete(m, key)
+		}
+		if len(m) == 0 {
+			delete(splitInflight.byRunner, r)
+		}
+	}
+}
+
 // splitScope is the scope copy q of a split pass runs under. The first copy
 // of a pass to ask lists the tree its lane checkout holds and cuts it; the
 // rest reuse that cut, so the copies never overlap. A part outside the cut
@@ -226,40 +282,83 @@ func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) 
 		return nil, nil
 	}
 	key := splitKey{q.review, q.loop}
-	// The listing and the cut run without mu: `git ls-files` over a large
-	// tree is the slow part, and holding the runner's lock across it stalls
-	// every other lane's scope and session reads behind one subprocess.
-	// Copies of the same pass that arrive together may each cut the same
-	// listing; the result depends on the listing alone, so the cuts agree
-	// and the loser's is simply discarded.
+	// Copy on the way out: shards is shared by every copy of the pass,
+	// and a caller holding the slice past the lock must not alias it (a
+	// later pass reusing laneScope, or a test mutating a returned
+	// scope, would rewrite another copy's scope).
+	clone := func(shards [][]string) ([]string, error) {
+		if q.part-1 >= len(shards) {
+			return nil, nil
+		}
+		return slices.Clone(shards[q.part-1]), nil
+	}
+	// One copy leads the listing and the cut (claimCut); copies of the
+	// same pass that arrive while it runs wait on its cut instead of
+	// each listing the tree and cutting the same shards to discard all
+	// but one: up to --jobs redundant `git ls-files` runs (capped at
+	// splitMaxFiles paths each) plus splitShards cuts per pass. The
+	// leader lists without mu and waiters wait without mu, so other
+	// lanes' scope and session reads are not stalled behind one
+	// subprocess the way holding mu across the listing would stall
+	// them; only copies of this one pass wait, and only for the listing
+	// they would otherwise have paid for themselves. A waiter whose
+	// context is cancelled stops waiting; the leader finishes (or
+	// fails) with its own context, and its listing error is shared
+	// through the cut, the same failure each waiting copy would have
+	// reported for its own cancelled listing.
 	r.mu.Lock()
-	shards, ok := r.splits[key]
+	shards, cached := r.splits[key]
 	r.mu.Unlock()
-	if !ok {
-		files, err := gitx.Open(wt.Dir).ListFilesAtMost(ctx, splitMaxFiles)
-		if err != nil {
-			return nil, err
+	if cached {
+		return clone(shards)
+	}
+	cut, leader := claimCut(r, key)
+	if !leader {
+		select {
+		case <-cut.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		shards = splitShards(files, q.parts)
-		r.mu.Lock()
-		if existing, raced := r.splits[key]; raced && existing != nil {
-			shards = existing
-		} else {
-			if r.splits == nil {
-				r.splits = map[splitKey][][]string{}
-			}
-			r.splits[key] = shards
+		if cut.err != nil {
+			return nil, cut.err
 		}
+		return clone(cut.shards)
+	}
+	// A previous leader may have published between the cache check
+	// above and this claim (it removes its registry entry only after
+	// storing the cut), so check once more before listing: the
+	// published cut is this pass's cut, and any waiter that found this
+	// claim waits on done, so publish it through cut before closing.
+	r.mu.Lock()
+	if shards, cached := r.splits[key]; cached {
 		r.mu.Unlock()
+		cut.shards = shards
+		endCut(r, key, cut)
+		close(cut.done)
+		return clone(cut.shards)
 	}
-	if q.part-1 >= len(shards) {
-		return nil, nil
+	r.mu.Unlock()
+	files, err := gitx.Open(wt.Dir).ListFilesAtMost(ctx, splitMaxFiles)
+	if err != nil {
+		cut.err = err
+	} else {
+		cut.shards = splitShards(files, q.parts)
 	}
-	// Copy: shards is shared by every copy of the pass, and a caller
-	// holding the slice past the lock must not alias it (a later pass
-	// reusing laneScope, or a test mutating a returned scope, would
-	// rewrite another copy's scope).
-	return slices.Clone(shards[q.part-1]), nil
+	err = cut.err
+	r.mu.Lock()
+	if err == nil {
+		if r.splits == nil {
+			r.splits = map[splitKey][][]string{}
+		}
+		r.splits[key] = cut.shards
+	}
+	r.mu.Unlock()
+	endCut(r, key, cut)
+	close(cut.done)
+	if err != nil {
+		return nil, err
+	}
+	return clone(cut.shards)
 }
 
 // scopeFor is the scope a review in lane runs under: its split part when it
