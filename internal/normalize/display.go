@@ -290,7 +290,18 @@ func Clip(s string, max int) string {
 // the rune count settles the common within-limit case (a long ASCII line
 // under a 2000-column cap) in one linear scan, where the grapheme walk
 // segmented the whole string only to return it whole.
+//
+// A printable-ASCII prefix needs no segmentation at all: no combining
+// marks, joiners, or regional indicators exist below 0x80 outside the
+// controls, so each such byte is its own grapheme cluster and its own
+// code point. When the first max+1 bytes are printable the cut is
+// already known — the count is past max and the prefix to keep is max
+// bytes — whatever follows, at a byte scan's price instead of one
+// segmentation step per character on the lines a stream repeats most.
 func clipRunes(s string, max int) string {
+	if len(s) > max && printableASCIIPrefix(s, max+1) {
+		return s[:max]
+	}
 	if utf8.RuneCountInString(s) <= max {
 		return s
 	}
@@ -304,4 +315,18 @@ func clipRunes(s string, max int) string {
 		}
 	}
 	return s
+}
+
+// printableASCIIPrefix reports whether the first n bytes of s (all of s
+// when it is shorter) are printable ASCII, 0x20 through 0x7e.
+func printableASCIIPrefix(s string, n int) bool {
+	if n > len(s) {
+		n = len(s)
+	}
+	for i := 0; i < n; i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }

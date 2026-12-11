@@ -305,7 +305,10 @@ func RedactSecrets(s string) string {
 // output that becomes an error string passes through it.
 func FirstLine(s string) string {
 	line, _, _ := strings.Cut(s, "\n")
-	return RedactSecrets(RedactUserinfo(line))
+	// RedactSecrets runs the userinfo pass itself before its other
+	// patterns, so the separate RedactUserinfo call here would repeat
+	// a regex over a line it already cleaned.
+	return RedactSecrets(line)
 }
 
 // CleanPATH filters a PATH string to absolute directories only, dropping empty
