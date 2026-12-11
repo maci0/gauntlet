@@ -77,11 +77,7 @@ var (
 
 	progressRe = regexp.MustCompile(`(?i)^[\s\p{Z}]*(reading|searching|scanning|thinking|indexing|analyzing|analysing|processing|loading|writing|compiling|running|checking|fetching|downloading|uploading|applying|saving|generating|querying|watching|waiting)\b`)
 
-	toolRe = regexp.MustCompile(`(?i)^[\s\p{Z}]*(?:[✓✔✗✘⏺⎿·•>]+[\s\p{Z}]*)?(bash|read|edit|write|grep|glob|list|search|patch|apply_patch|str_replace|multiedit|todowrite|todoread|webfetch|websearch|task|shell|exec)\b[\s\p{Z}(:]`)
-
 	errorRe = regexp.MustCompile(`(?i)\b(error|failed|failure|exception|traceback|panic|fatal|refused|denied|timed out)\b`)
-
-	resultRe = regexp.MustCompile(`^[\s\p{Z}]*(RESULT|PATH|RELEVANT|COMMIT|SUBJECT):`)
 
 	// Diff recognition. Agents paste unified diffs constantly, and a diff read
 	// as prose is unreadable: the sign at the start of the line is the whole
@@ -343,9 +339,9 @@ func (n *Normalizer) classify(s string) (Kind, string) {
 	return Plain, ""
 }
 
-// progressWords and toolWords mirror the alternations in progressRe and
-// toolRe. A prefilter list that drifts from its regex silently downgrades
-// lines to Plain, so the two stay beside each other and
+// progressWords mirrors progressRe's alternation; toolWords is the
+// anchored tool list classify matches directly. A prefilter list that
+// drifts silently downgrades lines to Plain, so
 // TestClassifyPrefiltersCoverPatterns pins one line per shape.
 var (
 	progressWords = []string{"reading", "searching", "scanning", "thinking", "indexing", "analyzing", "analysing", "processing", "loading", "writing", "compiling", "running", "checking", "fetching", "downloading", "uploading", "applying", "saving", "generating", "querying", "watching", "waiting"}
@@ -379,7 +375,7 @@ func anchoredStart(s, symbols string) string {
 
 // hasAnchoredWord reports whether s starts with a word from words
 // (case-insensitively) at a word boundary, as the \b after each anchored
-// alternation in progressRe and toolRe requires.
+// alternation in progressRe requires.
 func hasAnchoredWord(s string, words []string) bool {
 	for _, w := range words {
 		if len(s) < len(w) || !asciiFoldEqual(s[:len(w)], w) {
@@ -413,8 +409,7 @@ func asciiLower(c byte) byte {
 	return c
 }
 
-// maybeResult gates resultRe: it anchors on the exact uppercase protocol
-// words, colon included.
+// maybeResult anchors on the exact uppercase protocol words, colon included.
 func maybeResult(s string) bool {
 	t := anchoredStart(s, "")
 	switch {
@@ -431,8 +426,8 @@ func maybeProgress(s string) bool {
 	return hasAnchoredWord(anchoredStart(s, ""), progressWords)
 }
 
-// maybeTool gates toolRe: an anchored tool word, optionally behind the
-// decoration symbols the regex allows before it.
+// maybeTool: an anchored tool word, optionally behind the decoration
+// symbols allowed before it.
 func maybeTool(s string) bool {
 	return hasAnchoredWord(anchoredStart(s, "✓✔✗✘⏺⎿·•>"), toolWords)
 }
