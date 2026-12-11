@@ -91,7 +91,13 @@ func mNow() time.Time {
 // dropped either rebuild would then fail here instead of being timed as a
 // faster frame for the occupied size. The feed carries only Plain lines and
 // the filter is feedSignal, so the narrowed view is empty by construction;
-// rebuilding it is the work, and serving a cached view is not.
+// rebuilding it is the work, and serving a cached view is not. The cell
+// widths are the same kind of gated work: names arrive once, so later
+// frames legitimately hit the cache and a busy frame pays only the map
+// reads in renderGrid. Resetting cellMeasured each iteration charges the
+// re-measurement a new names batch pays, so a regression there fails
+// here instead of passing on cache hits; the per-frame check that the
+// cache is refilled catches a frame that stopped measuring.
 //
 // The result is kept in a sink read after the loop: an emptiness check
 // alone would let the compiler delete a frame whose string nothing reads,
@@ -123,6 +129,7 @@ func BenchmarkView(b *testing.B) {
 	for b.Loop() {
 		m.orderDirty = true
 		m.feedDirty = true
+		m.cellMeasured = 0
 		viewSink = m.View()
 		if viewSink == "" {
 			b.Fatal("empty frame")
@@ -135,6 +142,9 @@ func BenchmarkView(b *testing.B) {
 		}
 		if len(m.feedView) != 0 {
 			b.Fatalf("filtered feed grew %d lines: the Plain seed must stay filtered out", len(m.feedView))
+		}
+		if m.cellMeasured != len(m.order) {
+			b.Fatalf("frame left cell widths unmeasured: measured=%d order=%d", m.cellMeasured, len(m.order))
 		}
 	}
 	if len(viewSink) == 0 {
@@ -161,6 +171,10 @@ func BenchmarkView(b *testing.B) {
 // a chart whose string nothing reads.
 var chartSink string
 
+// The timed series rotates by one sample per iteration: a chart that
+// memoized its last drawing and served it without looking at the values
+// would time cache hits on the identical series, so the input changes
+// each round and the probe below checks the rotation changes the drawing.
 func BenchmarkChart(b *testing.B) {
 	const w, h = laneSamples, 8
 	vals := make([]float64, w)
@@ -180,9 +194,16 @@ func BenchmarkChart(b *testing.B) {
 	if probe == chart(vals, w, h) {
 		b.Fatal("chart ignored a changed column: it served a cached drawing, not the series")
 	}
+	rotated := append(append([]float64(nil), vals[1:]...), vals[0])
+	if chart(rotated, w, h) == chart(vals, w, h) {
+		b.Fatal("chart ignored a rotated series: the probe rotation never changes the drawing")
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
+	step := 0
 	for b.Loop() {
+		step++
+		vals[len(vals)-1] = math.Sin(float64(step)/5)*20 + 20
 		chartSink = chart(vals, w, h)
 		if chartSink == "" {
 			b.Fatal("empty chart")

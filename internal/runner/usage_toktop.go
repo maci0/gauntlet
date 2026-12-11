@@ -19,6 +19,11 @@ import (
 func newTranscriptReader(tool, dir string, since time.Time) transcriptReader {
 	w := agentusage.Watch(tool, dir, since)
 	if w == nil {
+		// Deliberate, but it decides nothing about token use: the review-cap
+		// provider readings and the token budget then rest on stdout alone,
+		// and a launch this reported no transcript may run past a token
+		// budget only its wall-clock timeout bounds. The no-transcript
+		// build in usage_off.go says the same of itself.
 		return nopReader{} // this agent keeps nothing readable
 	}
 	return watcher{w}

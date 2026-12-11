@@ -23,6 +23,9 @@ func TestWriteShots(t *testing.T) {
 	if dir == "" {
 		t.Skip("not a shot run")
 	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		t.Fatalf("SHOT_DIR %q is not a directory: a shot run that writes neither frame still passes and the script rasterizes stale frames", dir)
+	}
 	// The picture should carry the palette the theme actually specifies, not
 	// the 16 colors a pipe negotiates down to.
 	lipgloss.SetColorProfile(termenv.TrueColor)
