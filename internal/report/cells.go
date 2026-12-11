@@ -31,8 +31,10 @@ func Cells(s string) int {
 // PadCells right-pads s to w terminal columns. fmt's %-*s pads to a rune
 // count, which is the same number only for text that happens to be narrow.
 func PadCells(s string, w int) string {
-	if gap := w - Cells(s); gap > 0 {
-		return s + strings.Repeat(" ", gap)
+	// Compare before subtracting: w-Cells(s) wraps positive for a w near
+	// MinInt and a non-empty s, and strings.Repeat would then panic.
+	if n := Cells(s); w > n {
+		return s + strings.Repeat(" ", w-n)
 	}
 	return s
 }
@@ -40,8 +42,8 @@ func PadCells(s string, w int) string {
 // PadCellsLeft left-pads s to w terminal columns, the %*s side. fmt's
 // right-aligning verb has the same rune-count limit PadCells exists to avoid.
 func PadCellsLeft(s string, w int) string {
-	if gap := w - Cells(s); gap > 0 {
-		return strings.Repeat(" ", gap) + s
+	if n := Cells(s); w > n {
+		return strings.Repeat(" ", w-n) + s
 	}
 	return s
 }
@@ -56,6 +58,12 @@ func ReviewNameColumn(names []string) int {
 	w := 0
 	for _, n := range names {
 		w = max(w, Cells(n))
+	}
+	// Saturate: Cells is bounded by len(s), so w+1 cannot wrap for a
+	// real string; the ceiling keeps a hand-built maximum from wrapping
+	// to a negative column.
+	if w == int(^uint(0)>>1) {
+		return w
 	}
 	return w + 1
 }
