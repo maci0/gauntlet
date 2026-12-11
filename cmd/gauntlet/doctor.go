@@ -117,20 +117,26 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 	// git's floor is a documented requirement, and an older one fails every
 	// review with "unknown option: --end-of-options" rather than anything that
 	// names the cause. Report the version beside the tool that has one, only
-	// when git resolved: a missing git is already the line above.
+	// when git resolved: a missing git is already the line above. A resolved
+	// git whose --version probe prints nothing (it hangs past its deadline,
+	// exits without a line, or cannot start) is named unreadable rather than
+	// omitted: no line at all reads as a floor check that passed, and the
+	// first run then fails on the option error the floor exists to pre-empt.
 	if have("git") {
-		if line := gitx.Version(context.Background()); line != "" {
-			below, known := gitx.BelowFloor(line)
-			switch {
-			case known && below:
-				w.Printf("  %s %-24s %s\n", pal.Red("✗"), "git version",
-					pal.Red(line+" is older than "+gitx.MinVersion+", which every review needs"))
-			case known:
-				w.Printf("  %s %-24s %s\n", pal.Green("✓"), "git version", pal.Dim(line))
-			default:
-				w.Printf("  %s %-24s %s\n", pal.Yellow("✗"), "git version",
-					pal.Yellow("no version in "+strconv.Quote(line)))
-			}
+		line := gitx.Version(context.Background())
+		below, known := gitx.BelowFloor(line)
+		switch {
+		case line == "":
+			w.Printf("  %s %-24s %s\n", pal.Yellow("✗"), "git version",
+				pal.Yellow("no version read from git --version; floor "+gitx.MinVersion+" not checked"))
+		case known && below:
+			w.Printf("  %s %-24s %s\n", pal.Red("✗"), "git version",
+				pal.Red(line+" is older than "+gitx.MinVersion+", which every review needs"))
+		case known:
+			w.Printf("  %s %-24s %s\n", pal.Green("✓"), "git version", pal.Dim(line))
+		default:
+			w.Printf("  %s %-24s %s\n", pal.Yellow("✗"), "git version",
+				pal.Yellow("no version in "+strconv.Quote(line)))
 		}
 	}
 
