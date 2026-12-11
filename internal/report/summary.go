@@ -95,6 +95,11 @@ func collectTotals(dirs []Dir) Totals {
 			cur.Thinking = addSaturating(cur.Thinking, a.Thinking)
 			cur.Elapsed = addSaturatingDuration(cur.Elapsed, a.Elapsed)
 			cur.TimedTokens = addSaturating(cur.TimedTokens, a.TimedTokens)
+			// HasTimed must survive the merge: a directory whose timed
+			// results reported no tokens has TimedTokens 0 but did time
+			// work, and dropping the flag lets TokensPerSec fall back to
+			// the untimed total over the timed seconds.
+			cur.HasTimed = cur.HasTimed || a.HasTimed
 			merged[a.Label] = cur
 		}
 		t.failures = append(t.failures, d.Stats.Failures()...)

@@ -55,6 +55,26 @@ func TestSummaryRunRateUsesTimedShare(t *testing.T) {
 	}
 }
 
+// A directory whose timed results reported no tokens has TimedTokens 0 but
+// HasTimed set. Merging it with untimed tokens and no timed result must
+// keep the flag: without it the merged row has TimedTokens 0 and
+// TokensPerSec falls back to the untimed total (900 over 20s = 45), the
+// inflated figure TestSummaryRunRateUsesTimedShare refuses at run level.
+func TestSummaryMergedRateKeepsHasTimed(t *testing.T) {
+	claude, codex := agent.Spec{Tool: "claude"}, agent.Spec{Tool: "codex"}
+	d := Dir{Loops: 1, Stats: &runner.Stats{}}
+	d.Stats.Add(runner.Result{Review: "a-review", Agent: claude, Status: runner.StatusOK, Elapsed: 20 * time.Second})
+	d.Stats.Add(runner.Result{Review: "b-review", Agent: claude, Status: runner.StatusOK, Tokens: 900})
+	d.Stats.Add(runner.Result{Review: "c-review", Agent: codex, Status: runner.StatusOK, Tokens: 40, Elapsed: 20 * time.Second})
+
+	var out bytes.Buffer
+	Summary(&out, Palette{}, []Dir{d}, time.Second)
+	got := out.String()
+	if strings.Contains(got, "~45 tok/s") {
+		t.Errorf("merged per-agent rate fell back to untimed tokens:\n%s", got)
+	}
+}
+
 // The per-agent row names every status the run summary names. ok, fail, and
 // timeout are always there; skipped, interrupted, conflict, and unrecognized
 // outcomes appear only for the agent that has them, the way the summary's own

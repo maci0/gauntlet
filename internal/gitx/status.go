@@ -120,16 +120,14 @@ func (c ownArtifactChecker) isOwn(p string) bool {
 	// A symlinked final component can point anywhere, including an
 	// artifact's directory from an unrelated one: resolve it whole. The
 	// lstat that tells the cases apart is the one stat the memoized path
-	// still pays per file; a directory memoized earlier in this scan needs
-	// none, because a regular file there resolves through its directory.
-	dir := filepath.Dir(p)
-	_, dirKnown := c.dirs[dir]
-	if !dirKnown {
-		if fi, err := os.Lstat(p); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
-			real, err := filepath.EvalSymlinks(p)
-			return err == nil && c.set[real]
-		}
+	// still pays per file, and it is owed for every file: a directory
+	// memoized by an earlier regular file says nothing about this file's
+	// final component, which may itself be a symlink into the set.
+	if fi, err := os.Lstat(p); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+		real, err := filepath.EvalSymlinks(p)
+		return err == nil && c.set[real]
 	}
+	dir := filepath.Dir(p)
 	realDir, ok := c.dirs[dir]
 	if !ok {
 		if real, err := filepath.EvalSymlinks(dir); err == nil {
