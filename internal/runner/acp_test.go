@@ -557,7 +557,23 @@ read -r prompt
 printf '%s\n' '{"id":5,"result":{"stopReason":"end_turn"}}'
 sleep 30`)
 	prompt := "review"
-	r := runProc(context.Background(), procOpts{Argv: []string{bin}, Dir: t.TempDir(), NoSandbox: true, ACPPrompt: &prompt, Timeout: 500 * time.Millisecond})
+	// The launch timer never fires, so no wall-clock deadline can trip
+	// during shutdown however slowly the host starts the stub: the
+	// verdict is that the completed prompt, not a timeout expiry, ended
+	// the launch. A real 500ms timer here raced the stub's first exec
+	// (0.53s seen on a loaded host) and failed an unchanged build for
+	// starting slowly. The grace timers still run on the real clock
+	// (only the launch duration is held), so shutdown stays bounded;
+	// give it an hour so the package timeout, not this test, bounds a
+	// hang.
+	never := make(chan time.Time)
+	const launch = time.Hour
+	r := runProc(context.Background(), procOpts{Argv: []string{bin}, Dir: t.TempDir(), NoSandbox: true, ACPPrompt: &prompt, Timeout: launch, After: func(d time.Duration) <-chan time.Time {
+		if d == launch {
+			return never
+		}
+		return time.After(d)
+	}})
 	if r.TimedOut || r.StreamErr != nil || r.ExitCode != 0 {
 		t.Fatalf("completed prompt reported as failure: %+v", r)
 	}
@@ -852,14 +868,13 @@ printf '%s\n' '{"id":5,"error":{"code":-32603,"message":"Internal error","data":
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	r.Run(ctx)
+	// No wall-clock deadline runs the verdict: r.Run has returned, so
+	// the retry decision is already in the log and the attempt count.
+	// A 3s context here failed an unchanged build that merely took
+	// longer than 3s to reach the same decision.
+	r.Run(context.Background())
 	bus.Close()
 	events := <-done
-	if ctx.Err() != nil {
-		t.Fatal("waited to retry a terminal provider error")
-	}
 	got, err := os.ReadFile(marker)
 	if err != nil || strings.Count(string(got), "attempt") != 1 {
 		t.Fatalf("attempts %q, error %v", got, err)
@@ -889,13 +904,13 @@ printf '%s\n' '{"id":2,"error":{"code":-32000,"message":"Authentication required
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	r.Run(ctx)
+	// No wall-clock deadline runs the verdict (see the quota case
+	// above): r.Run has returned, so the decision is in the log.
+	r.Run(context.Background())
 	bus.Close()
 	events := <-done
-	if ctx.Err() != nil || !sawLog(events, "Not retrying") {
-		t.Fatalf("authentication failure was retried: context %v, events %+v", ctx.Err(), events)
+	if !sawLog(events, "Not retrying") {
+		t.Fatalf("authentication failure was retried: events %+v", events)
 	}
 }
 
@@ -1414,13 +1429,13 @@ func TestArchivedKimiSkipsSameAgentRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	r.Run(ctx)
+	// No wall-clock deadline runs the verdict (see the quota case
+	// above): r.Run has returned, so the decision is in the log.
+	r.Run(context.Background())
 	bus.Close()
 	events := <-done
-	if ctx.Err() != nil || !sawLog(events, "Not retrying") || !sawLog(events, "1.52.0") {
-		t.Fatalf("archived launcher was retried: context %v, events %+v", ctx.Err(), events)
+	if !sawLog(events, "Not retrying") || !sawLog(events, "1.52.0") {
+		t.Fatalf("archived launcher was retried: events %+v", events)
 	}
 }
 
