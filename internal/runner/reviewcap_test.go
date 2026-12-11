@@ -363,15 +363,15 @@ func TestUsageWatchReportPublishesInOrderUnderConcurrency(t *testing.T) {
 // A non-positive retry bound would make the wait negative -- retrying at
 // once and logging a negative duration -- instead of clamped to no wait.
 func TestBackoffNonPositiveBoundWaitsNothing(t *testing.T) {
-	oldDelay, oldMax := retryBaseDelay, retryMaxDelay
-	t.Cleanup(func() { retryBaseDelay, retryMaxDelay = oldDelay, oldMax })
+	oldDelay, oldMax := retryDelays()
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 	r := &Runner{}
 	for _, tc := range []struct{ base, max time.Duration }{
 		{-time.Second, 2 * time.Minute},
 		{time.Second, -time.Minute},
 		{0, 0},
 	} {
-		retryBaseDelay, retryMaxDelay = tc.base, tc.max
+		setRetryDelays(tc.base, tc.max)
 		for _, attempt := range []int{-1, 0, 1, 5} {
 			if d := r.backoff("sec-review", attempt); d != 0 {
 				t.Errorf("backoff(base=%s, max=%s, attempt=%d) = %s, want 0", tc.base, tc.max, attempt, d)
@@ -396,19 +396,19 @@ func sawLog(events []Event, sub string) bool {
 // today. The second base is worked so base shifted by 2 wraps to exactly
 // 1s, which a sign-and-size guard on a shifted value alone would accept.
 func TestBackoffHugeBaseStaysAtCapInsteadOfWrapping(t *testing.T) {
-	oldDelay, oldMax := retryBaseDelay, retryMaxDelay
-	t.Cleanup(func() { retryBaseDelay, retryMaxDelay = oldDelay, oldMax })
-	retryMaxDelay = 2 * time.Minute
+	oldDelay, oldMax := retryDelays()
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
+	const cap2m = 2 * time.Minute
 	r := &Runner{cfg: Config{Seed: 1}}
 	for _, base := range []time.Duration{
 		time.Duration(1) << 62,
 		1281023*time.Hour + 53*time.Minute + 38*time.Second + 677387904*time.Nanosecond,
 	} {
-		retryBaseDelay = base
+		setRetryDelays(base, cap2m)
 		for attempt := 1; attempt < maxBackoffDoublings; attempt++ {
-			if d := r.backoff("sec-review", attempt); d < retryMaxDelay/2 || d > retryMaxDelay {
+			if d := r.backoff("sec-review", attempt); d < cap2m/2 || d > cap2m {
 				t.Errorf("backoff(base=%s, attempt=%d) = %s, want within [%s, %s] (the cap, jittered)",
-					base, attempt, d, retryMaxDelay/2, retryMaxDelay)
+					base, attempt, d, cap2m/2, cap2m)
 			}
 		}
 	}
@@ -420,23 +420,45 @@ func TestBackoffHugeBaseStaysAtCapInsteadOfWrapping(t *testing.T) {
 // 2^32ns, not the cap: 32 doublings fit a Duration, so the only honest
 // bound is the type's width.
 func TestBackoffLargeCapAndBoundAttemptsStayHonest(t *testing.T) {
-	oldDelay, oldMax := retryBaseDelay, retryMaxDelay
-	t.Cleanup(func() { retryBaseDelay, retryMaxDelay = oldDelay, oldMax })
+	oldDelay, oldMax := retryDelays()
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 	r := &Runner{cfg: Config{Seed: 1}}
 
-	retryBaseDelay = time.Duration(4657131523995266014)
-	retryMaxDelay = time.Duration(9010575328357783639)
-	if d := r.backoff("sec-review", 31); d < retryMaxDelay/2 || d > retryMaxDelay {
+	hugeCap := time.Duration(9010575328357783639)
+	setRetryDelays(time.Duration(4657131523995266014), hugeCap)
+	if d := r.backoff("sec-review", 31); d < hugeCap/2 || d > hugeCap {
 		t.Errorf("backoff(huge base, huge cap, attempt=31) = %s, want within [%s, %s] (the cap, jittered)",
-			d, retryMaxDelay/2, retryMaxDelay)
+			d, hugeCap/2, hugeCap)
 	}
 
-	retryBaseDelay = time.Nanosecond
-	retryMaxDelay = time.Duration(1) << 62
+	setRetryDelays(time.Nanosecond, time.Duration(1)<<62)
 	want := time.Duration(1) << 32
 	if d := r.backoff("sec-review", 32); d < want/2 || d > want {
 		t.Errorf("backoff(1ns, attempt=32) = %s, want within [%s, %s]", d, want/2, want)
 	}
+}
+
+// Concurrent lanes read the retry delays through backoff while another
+// goroutine replaces them: the pair is read and written as one unit, or
+// the race detector reports the unsynchronized access.
+func TestBackoffConcurrentWithDelayReplacement(t *testing.T) {
+	oldBase, oldMax := retryDelays()
+	t.Cleanup(func() { setRetryDelays(oldBase, oldMax) })
+	r := &Runner{cfg: Config{Seed: 1}}
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Go(func() {
+			for j := 0; j < 2000; j++ {
+				_ = r.backoff("x-review", 1)
+			}
+		})
+	}
+	wg.Go(func() {
+		for j := 0; j < 2000; j++ {
+			setRetryDelays(time.Millisecond, 2*time.Minute)
+		}
+	})
+	wg.Wait()
 }
 
 // A saturated line count must not read as an untouched tree: Ins and Del

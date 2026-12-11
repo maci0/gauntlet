@@ -315,9 +315,9 @@ exit 1`)
 	cfg.Retries = 2
 	cfg.UsageCmd = probeScript(t, "10", "80")
 	cfg.UsageLimit = 80
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 	r := runQuiet(t, cfg)
 
 	body, err := os.ReadFile(marker)
@@ -352,9 +352,9 @@ echo "RESULT: no-changes"`)
 	cfg.Retries = 2
 	cfg.UsageCmd = probeScript(t, "10")
 	cfg.UsageLimit = 80
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 	r := runQuiet(t, cfg)
 
 	body, err := os.ReadFile(marker)

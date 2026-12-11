@@ -316,24 +316,25 @@ func TestFoldRefusesImplausibleFigures(t *testing.T) {
 
 // The first-attempt wait is capped like every later one: a base raised past
 // the cap (as tests do to prove the bus clock drives the wait) must not make
-// attempt 0 wait longer than retryMaxDelay while attempt 1 waits at most it.
+// attempt 0 wait longer than the cap while attempt 1 waits at most it.
 func TestBackoffFirstAttemptRespectsCap(t *testing.T) {
-	oldDelay, oldMax := retryBaseDelay, retryMaxDelay
-	retryBaseDelay, retryMaxDelay = time.Hour, 2*time.Minute
-	t.Cleanup(func() { retryBaseDelay, retryMaxDelay = oldDelay, oldMax })
+	oldDelay, oldMax := retryDelays()
+	const cap2m = 2 * time.Minute
+	setRetryDelays(time.Hour, cap2m)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 
 	r := &Runner{}
 	for _, attempt := range []int{-1, 0, 1, 2} {
-		if d := r.backoff("sec-review", attempt); d < 0 || d > retryMaxDelay {
-			t.Errorf("backoff(attempt=%d) = %s, want within [0, %s]", attempt, d, retryMaxDelay)
+		if d := r.backoff("sec-review", attempt); d < 0 || d > cap2m {
+			t.Errorf("backoff(attempt=%d) = %s, want within [0, %s]", attempt, d, cap2m)
 		}
 	}
 	// Production proportions are unchanged: the first wait draws from the
 	// base, not from the cap.
-	retryBaseDelay, retryMaxDelay = 5*time.Second, 2*time.Minute
-	if d := r.backoff("sec-review", 0); d < retryBaseDelay/2 || d > retryBaseDelay {
+	setRetryDelays(5*time.Second, cap2m)
+	if d := r.backoff("sec-review", 0); d < 5*time.Second/2 || d > 5*time.Second {
 		t.Errorf("backoff(attempt=0) = %s with the production base, want within [%s, %s]",
-			d, retryBaseDelay/2, retryBaseDelay)
+			d, 5*time.Second/2, 5*time.Second)
 	}
 }
 

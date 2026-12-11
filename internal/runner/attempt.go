@@ -620,12 +620,32 @@ func (r *Runner) publishReviewEnd(res Result, loopNo int, promptSHA, lane string
 }
 
 // Retry delays. A rate limit or a dropped connection clears in seconds, so the
-// wait starts long enough to matter and doubles from there. retryBaseDelay is
-// a var so tests can shrink it; production always sees 5s.
+// wait starts long enough to matter and doubles from there. The delays are
+// vars so tests can shrink them; production always sees 5s. Lanes retry
+// concurrently, so backoff reads the pair under retryDelayMu and tests write
+// it through setRetryDelays: a plain write racing a lane's read is a data
+// race, and reading the two values separately could pair a new base with a
+// stale cap.
 var (
 	retryBaseDelay = 5 * time.Second
 	retryMaxDelay  = 2 * time.Minute
+	retryDelayMu   sync.RWMutex
 )
+
+// retryDelays returns the current base and cap as one consistent pair.
+func retryDelays() (base, max time.Duration) {
+	retryDelayMu.RLock()
+	defer retryDelayMu.RUnlock()
+	return retryBaseDelay, retryMaxDelay
+}
+
+// setRetryDelays replaces both delays as one pair. Tests use it instead of
+// assigning the vars directly, so a write never races a concurrent backoff.
+func setRetryDelays(base, max time.Duration) {
+	retryDelayMu.Lock()
+	retryBaseDelay, retryMaxDelay = base, max
+	retryDelayMu.Unlock()
+}
 
 // maxBackoffDoublings bounds the doubling loop in backoff: a Duration has
 // 63 bits, so past 32 doublings even a 1ns base is owed the cap, and stopping
@@ -741,13 +761,13 @@ func (r *Runner) forgetSession(spec agent.Spec) {
 // keyed by review and attempt, so a seeded run replays it exactly no matter
 // how many lanes are retrying at once.
 func (r *Runner) backoff(review string, attempt int) time.Duration {
-	base := retryBaseDelay
-	d := retryMaxDelay
+	base, maxDelay := retryDelays()
+	d := maxDelay
 	if attempt <= 0 {
-		// The cap bounds every attempt, first included: retryBaseDelay is a
-		// var tests may raise past retryMaxDelay, and an uncapped first wait
+		// The cap bounds every attempt, first included: the base is a
+		// var tests may raise past the cap, and an uncapped first wait
 		// would exceed the stated maximum.
-		d = min(base, retryMaxDelay)
+		d = min(base, maxDelay)
 	} else {
 		// Doubled by repeated addition under the cap rather than one shift:
 		// base<<attempt wraps a large base (a var tests raise) past the
@@ -762,17 +782,17 @@ func (r *Runner) backoff(review string, attempt int) time.Duration {
 		// caller passing MaxInt loops no longer than any Duration needs.
 		grown := base
 		for i := 0; i < attempt && i < maxBackoffDoublings; i++ {
-			if grown >= retryMaxDelay {
+			if grown >= maxDelay {
 				break
 			}
-			if grown > retryMaxDelay-grown {
+			if grown > maxDelay-grown {
 				// The next doubling reaches or passes the cap.
-				grown = retryMaxDelay
+				grown = maxDelay
 				break
 			}
 			grown += grown
 		}
-		if grown > 0 && grown < retryMaxDelay {
+		if grown > 0 && grown < maxDelay {
 			d = grown
 		}
 	}
