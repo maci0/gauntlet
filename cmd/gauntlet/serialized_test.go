@@ -67,6 +67,9 @@ func TestSerializedKeepsLinesWholeUnderAMultiWriter(t *testing.T) {
 	wg.Wait()
 
 	got := dst.whole()
+	if len(dst.part) == 0 {
+		t.Fatal("no writes reached the destination: the whole-line check below would pass on nothing")
+	}
 	for _, part := range dst.part {
 		if !strings.HasSuffix(part, "\n") {
 			t.Fatalf("a write ended mid-line, so a line was split across two writers:\n%q", part)

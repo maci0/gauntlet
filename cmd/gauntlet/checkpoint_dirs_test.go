@@ -34,9 +34,12 @@ func TestListCheckpointsOrdersDirsByCollation(t *testing.T) {
 	for _, name := range order {
 		d := filepath.Join(root, name)
 		if err := os.Mkdir(d, 0o755); err != nil {
-			t.Skipf("this filesystem rejects %q: %v", name, err)
+			t.Fatalf("fixture %q could not be created (%v); a short order would pass the collation checks below on fewer names than the test names", name, err)
 		}
 		dirs = append(dirs, d)
+	}
+	if len(dirs) != len(order) {
+		t.Fatalf("fixture holds %d directories, want %d", len(dirs), len(order))
 	}
 
 	cp := checkpoint{
