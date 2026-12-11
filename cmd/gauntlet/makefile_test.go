@@ -1337,13 +1337,26 @@ func TestDistVerifiesTheBuildSettingsInEveryAsset(t *testing.T) {
 	}
 	for _, want := range []string{
 		"$(GO) version -m",
-		`kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode"`,
+		`kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode CGO_ENABLED=0 -trimpath=true"`,
 		"GOAMD64=$(GOAMD64)",
 		"GOARM64=$(GOARM64)",
 		`[ "$$got" = "$$want" ]`,
 	} {
 		if !strings.Contains(recipe, want) {
 			t.Errorf("make dist missing %q: the built settings are read out of the binary, not trusted from the asset name", want)
+		}
+	}
+	// CGO_ENABLED and -trimpath are recorded per asset too: a cgo build
+	// (dynamic link, cgo net resolver) or an untrimmed build (absolute build
+	// paths embedded, not reproducible from another directory) must not ship
+	// under the release name. The tag set is compared separately because an
+	// empty TAGS= records no -tags line at all.
+	for _, want := range []string{
+		"CGO_ENABLED=0 -trimpath=true",
+		`[ "$$gottags" = "$(TAGS)" ]`,
+	} {
+		if !strings.Contains(recipe, want) {
+			t.Errorf("make dist missing %q: the recorded CGO_ENABLED, -trimpath, and tag set are part of what the asset name claims", want)
 		}
 	}
 	for _, want := range []string{"export GOAMD64 := v1", "export GOARM64 := v8.0"} {
@@ -1381,7 +1394,7 @@ func TestDistBuildsPieAndVerifiesIt(t *testing.T) {
 		t.Fatal("Makefile must define BUILD_MODE, so the host link mode cannot drift from the per-GOOS rule dist applies")
 	}
 	recipe := makefileRecipe(text, "dist")
-	if !strings.Contains(recipe, `kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode"`) {
+	if !strings.Contains(recipe, `kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode CGO_ENABLED=0 -trimpath=true"`) {
 		t.Fatal("make dist must verify the recorded build mode of every asset, not only its platform")
 	}
 	if !strings.Contains(text, "SOURCE_DATE_EPOCH ?= 0") {
@@ -1581,7 +1594,7 @@ func TestMakefileReproComparesTheWholeAssetSet(t *testing.T) {
 	recipe := reproRecipe(t, "repro")
 	for _, want := range []string{
 		`asset="$(BINARY)_$(VERSION)_$$goos_$$goarch"`,
-		`sha256sum $(BINARY)_* > checksums.txt`,
+		`LC_ALL=C sha256sum $(BINARY)_* > checksums.txt`,
 		`$(GO) run ./cmd/sbom -o dist/sbom.json -version $(VERSION) dist/$(BINARY)_$(VERSION)_*`,
 		`for f in checksums.txt sbom.json; do`,
 	} {
@@ -1631,6 +1644,25 @@ func TestMakefileReproPreflight(t *testing.T) {
 // An exported TMPDIR points at the tmpfs the test rules exist to avoid, and
 // `?=` would keep it: make treats an environment variable as already defined.
 // The assignments must be `:=`, which a command-line override still beats.
+// Side b is the hostile copy: ambient locale and zone, an unset
+// SOURCE_DATE_EPOCH (the Makefile exports a default of 0, so inheriting it
+// would pin both sides to one stamp), and every file's mtime reset, since
+// tar preserves mtimes and identical stamps on both sides would let a build
+// that embedded file times compare equal to itself. checksums.txt is
+// written under LC_ALL=C on both sides so glob order cannot differ.
+func TestMakefileReproVariesEpochAndMtimesOnTheHostileSide(t *testing.T) {
+	recipe := reproRecipe(t, "repro")
+	for _, want := range []string{
+		"env -u LC_ALL -u TZ -u SOURCE_DATE_EPOCH",
+		`find "$(REPRO_DIR)/b" -exec touch -t 200102030405.06 {} +`,
+		"LC_ALL=C sha256sum $(BINARY)_* > checksums.txt",
+	} {
+		if !strings.Contains(recipe, want) {
+			t.Errorf("make repro missing %q: the hostile copy must differ in locale, zone, epoch, and file mtimes, or the comparison cannot see those leaks", want)
+		}
+	}
+}
+
 func TestAmbientTMPDIRDoesNotReachARecipe(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {

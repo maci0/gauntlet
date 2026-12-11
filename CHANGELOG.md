@@ -28,6 +28,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   the runner and `gitx`'s environment instead of two verbatim copies, and
   `gauntlethome.MkdirAllPrivate` is unexported (`mkdirAllPrivateOnly`):
   no production caller used the exported form.
+- `make dist` now verifies each asset's recorded `CGO_ENABLED=0`,
+  `-trimpath=true`, and build-tag set alongside its platform and build
+  mode, `make repro`'s second copy now builds with no ambient
+  `SOURCE_DATE_EPOCH` and reset file mtimes (and `checksums.txt` is
+  written under `LC_ALL=C` in both `artifacts` and `repro`), the Python
+  pin is a full patch version in `.python-version` and CI, and the CI
+  scripts job fails when the runner image's Node drifts from its pin
+  instead of floating silently.
 - `ty check` now runs every rule at error in `make check-scripts` and CI,
   instead of the default mix where 53 rules only warned or never fired, and
   `make check-scripts` and the CI scripts job dry-run the site config with

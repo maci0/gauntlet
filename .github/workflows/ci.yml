@@ -109,12 +109,15 @@ jobs:
           # Pin uv itself, not just the tools it runs: this job's verdict must
           # depend on the commit, not on what uv released this week.
           version: "0.12.6"
-          # The interpreter is pinned too: .python-version declares 3.11 and
-          # ty checks against 3.11, but without this uvx discovery falls to
-          # the runner image's system Python or to a managed download uv
-          # resolves at run time, so a runner rollout could turn a green tree
-          # red with no code change. Keep in step with .python-version.
-          python-version: "3.11"
+          # The interpreter is pinned to the patch too: .python-version
+          # declares a full version and ty checks against it, but without
+          # this uvx discovery falls to the runner image's system Python or
+          # to a managed download uv resolves at run time, so a runner
+          # rollout could turn a green tree red with no code change. A
+          # major.minor pin is not enough: uv would resolve the newest patch
+          # at or above it, linting the same commit under a different
+          # interpreter after a patch release. Keep in step.
+          python-version: "3.11.16"
           enable-cache: true
       # ruff, ty, rich, and yamllint are pinned for the same reason every
       # other toolchain in the repository is: a new upstream release must not
@@ -175,6 +178,19 @@ jobs:
           shellcheck --enable=all --exclude=SC2250,SC2292 examples/zcode/macos/zcode
           # shellcheck disable=SC2312
           echo "node $(node --version) (pin ${NODE_VERSION})"
+          # Node is the one runner-image tool no action installs here (see
+          # TestScriptsToolPins): the pin records the version the image is
+          # expected to carry, and this compares the two the way
+          # `make toolchain` enforces the Go pin. Without the gate a runner
+          # rollout floats `node --check` and the wrangler dry run onto a
+          # new Node under a green check; with it, drift fails here and the
+          # pin moves deliberately. Shellcheck stays record-and-warn
+          # (make check-scripts) because its pin is a floor for lint rules,
+          # not a runtime the outputs execute under.
+          if [ "$(node --version)" != "${NODE_VERSION}" ]; then
+            echo "check-scripts: node is $(node --version), pin is ${NODE_VERSION} (update NODE_VERSION in the Makefile, .node-version, and this env together)" >&2
+            exit 1
+          fi
           node --check examples/zcode/macos/zcode-keyring.cjs
       # The site config is validated by the pinned wrangler's dry run, the
       # same target `make check-scripts` depends on, so a config the

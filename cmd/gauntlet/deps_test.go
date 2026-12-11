@@ -747,6 +747,15 @@ func analysisCommand(line string) (string, bool) {
 		if strings.HasPrefix(trimmed[:i], "echo ") {
 			continue
 		}
+		// A version guard (`if [ "$(node --version)" != ... ]`) invokes the
+		// tool only to compare it against its pin. It is not an analysis
+		// command: locally the same drift is a note in check-scripts (the
+		// developer's node is their choice), while in CI it fails the job
+		// (the runner image is a fixed input), so the two spellings differ
+		// on purpose and neither reproduces the other.
+		if strings.HasPrefix(trimmed, "if [") && strings.Contains(trimmed, "--version") {
+			continue
+		}
 		return cmd, true
 	}
 	return "", false

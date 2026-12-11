@@ -1000,6 +1000,16 @@ clean: ## remove build artifacts
 # musl and glibc alike) and Darwin assets record `pie`. A dropped or swapped
 # flag (or a hand-built replacement at the wrong mode) fails here instead
 # of shipping bytes its name does not describe.
+#
+# `CGO_ENABLED=0` and `-trimpath=true` are in the list for the same reason:
+# the compiler records both (`build CGO_ENABLED=0`, `build -trimpath=true`),
+# and each changes bytes the asset name cannot describe. A cgo build links
+# dynamically and takes the cgo path of net/os/user; an untrimmed build
+# embeds absolute build paths, so it is not reproducible from another
+# directory. The tag set is compared separately below, because an empty
+# `TAGS=` records no `-tags` line at all: whatever line is recorded must
+# equal `$(TAGS)`, so a build under the wrong tags (the no-database or
+# no-transcript program under the release name) fails here.
 .PHONY: dist
 dist: | toolchain
 dist: ## build every release platform into dist/
@@ -1023,12 +1033,14 @@ dist: ## build every release platform into dist/
 		case "$$goos" in linux) mode=exe ;; *) mode=pie ;; esac; \
 		f="$(DIST)/$(BINARY)_$(VERSION)_$${goos}_$${goarch}"; \
 		info=$$($(GO) version -m "$$f" 2>/dev/null) || { echo "dist: $$f is missing or not a Go binary" >&2; exit 1; }; \
-		kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode"; \
+		kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode CGO_ENABLED=0 -trimpath=true"; \
 		case "$$goarch" in \
 			amd64) kv="$$kv GOAMD64=$(GOAMD64)" ;; \
 			arm64) kv="$$kv GOARM64=$(GOARM64)" ;; \
 		esac; \
 		if [ -n "$$experiments" ]; then kv="$$kv GOEXPERIMENT=$$experiments"; fi; \
+		gottags=$$(printf '%s\n' "$$info" | awk '$$1 == "build" && $$2 ~ /^-tags=/ { sub(/^-tags=/, "", $$2); print $$2; exit }'); \
+		[ "$$gottags" = "$(TAGS)" ] || { echo "dist: $$f records -tags=$$gottags, want -tags=$(TAGS)" >&2; exit 1; }; \
 		for kv in $$kv; do \
 			key=$${kv%%=*}; want=$${kv#*=}; \
 			got=$$(printf '%s\n' "$$info" | awk -v k="$$key" -v v="$$want" '$$1 == "build" && $$2 == k "=" v { print v }'); \
@@ -1136,9 +1148,9 @@ release: | clean-tree release-version check test dist artifacts ## build every p
 artifacts: dist ## write dist/checksums.txt, dist/sbom.json and dist/LICENSE from the built binaries
 	@install -m 0644 LICENSE "$(DIST)/LICENSE"
 	@set -e; if command -v sha256sum >/dev/null 2>&1; then \
-		cd "$(DIST)" && sha256sum $(BINARY)_* > checksums.txt; \
+		cd "$(DIST)" && LC_ALL=C sha256sum $(BINARY)_* > checksums.txt; \
 	else \
-		cd "$(DIST)" && shasum -a 256 $(BINARY)_* > checksums.txt; \
+		cd "$(DIST)" && LC_ALL=C shasum -a 256 $(BINARY)_* > checksums.txt; \
 	fi
 	$(GO) run ./cmd/sbom -o "$(DIST)/sbom.json" -version $(VERSION) "$(DIST)"/$(BINARY)_*
 	@cd "$(DIST)" || exit 1; \
@@ -1159,7 +1171,14 @@ artifacts: dist ## write dist/checksums.txt, dist/sbom.json and dist/LICENSE fro
 # target proves it instead of asserting it: two full copies of the tree, one
 # built pinned to C/UTC, one under the ambient environment, then cmp. Side b
 # strips LC_ALL and TZ rather than inheriting the C and UTC this Makefile
-# exports, so the second build really does see the host's locale and zone. The
+# exports, so the second build really does see the host's locale and zone.
+# Side b also strips SOURCE_DATE_EPOCH (the Makefile exports a default of 0,
+# so inheriting it would pin both sides to the same stamp and a recipe that
+# dated itself from the wall clock would pass) and has every file's mtime
+# reset to a fixed distant date: tar preserves mtimes, so without the reset
+# both copies carry identical timestamps and a build that embedded file
+# mtimes would compare equal to itself. `touch -t` is POSIX, so the reset
+# reads the same under GNU and BSD userland. The
 # tree is archived to a file then extracted twice: a tar pipe would hide a
 # failing create behind a successful extract (POSIX sh has no pipefail). The archive is the whole working tree minus what .gitignore
 # covers, so anything a build or a run leaves behind would otherwise be copied
@@ -1225,15 +1244,16 @@ repro: ## verify reproducibility: build twice from different paths/locale/TZ, co
 		for side in a b; do \
 			tar -C "$(REPRO_DIR)/$$side" -xf "$(REPRO_DIR)/src.tar" || exit 1; \
 		done; \
+		find "$(REPRO_DIR)/b" -exec touch -t 200102030405.06 {} + || exit 1; \
 		for target in $(PLATFORMS); do \
 			goos=$${target%/*}; goarch=$${target#*/}; \
 			case "$$goos" in linux) mode=exe ;; *) mode=pie ;; esac; \
 			asset="$(BINARY)_$(VERSION)_$$goos_$$goarch"; \
-			echo "repro: $$target (copy a: LC_ALL=C TZ=UTC, copy b: ambient locale and TZ)"; \
+			echo "repro: $$target (copy a: LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH pinned, copy b: ambient locale/TZ/SOURCE_DATE_EPOCH and reset mtimes)"; \
 			(cd "$(REPRO_DIR)/a" && GOCACHE="$(REPRO_DIR)/a.gocache" CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch TZ=UTC LC_ALL=C \
 				$(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=$$mode -ldflags "$(LDFLAGS)" -o dist/$$asset $(CMD)) & \
 			pa=$$!; \
-			(cd "$(REPRO_DIR)/b" && GOCACHE="$(REPRO_DIR)/b.gocache" CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch env -u LC_ALL -u TZ \
+			(cd "$(REPRO_DIR)/b" && GOCACHE="$(REPRO_DIR)/b.gocache" CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch env -u LC_ALL -u TZ -u SOURCE_DATE_EPOCH \
 				$(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=$$mode -ldflags "$(LDFLAGS)" -o dist/$$asset $(CMD)) & \
 			pb=$$!; \
 			wait $$pa || exit 1; wait $$pb || exit 1; \
@@ -1241,9 +1261,9 @@ repro: ## verify reproducibility: build twice from different paths/locale/TZ, co
 		done; \
 		for side in a b; do \
 			(cd "$(REPRO_DIR)/$$side/dist" && if command -v sha256sum >/dev/null 2>&1; then \
-				sha256sum $(BINARY)_* > checksums.txt; \
+				LC_ALL=C sha256sum $(BINARY)_* > checksums.txt; \
 			else \
-				shasum -a 256 $(BINARY)_* > checksums.txt; \
+				LC_ALL=C shasum -a 256 $(BINARY)_* > checksums.txt; \
 			fi) || exit 1; \
 			(cd "$(REPRO_DIR)/$$side" && $(GO) run ./cmd/sbom -o dist/sbom.json -version $(VERSION) dist/$(BINARY)_$(VERSION)_*) \
 				|| exit 1; \
@@ -1251,7 +1271,7 @@ repro: ## verify reproducibility: build twice from different paths/locale/TZ, co
 		for f in checksums.txt sbom.json; do \
 			cmp "$(REPRO_DIR)/a/dist/$$f" "$(REPRO_DIR)/b/dist/$$f" || exit 1; \
 		done; \
-		echo "repro: identical bytes from different paths, locales, and timezones"
+		echo "repro: identical bytes from different paths, locales, timezones, file mtimes, and SOURCE_DATE_EPOCH"
 
 # A release is cut from a tag, and the tag is the one thing that names the
 # version: the workflow derives it from GITHUB_REF_NAME and hands it to both
