@@ -81,3 +81,55 @@ func TestConcurrentSchemaBuildsMatchSequential(t *testing.T) {
 		}
 	}
 }
+
+// Schema arg types follow the flag value kind, not DefValue spelling:
+// durations keep unit spelling as strings, counts stay integers, and
+// flags with no default (--seed, --usage-limit) stay bare strings.
+func TestSchemaArgTypesMatchFlagKinds(t *testing.T) {
+	doc := buildSchema()
+	want := map[string]struct {
+		typ string
+		def any
+	}{
+		"--timeout":         {"string", "30m00s"},
+		"--runtime":         {"string", "0s"},
+		"--suggest-timeout": {"string", "30m00s"},
+		"--usage-limit":     {"string", nil},
+		"--seed":            {"string", nil},
+		"--jobs":            {"integer", 1},
+		"--token-budget":    {"integer", 0},
+	}
+	seen := map[string]bool{}
+	check := func(args []schemaArg) {
+		for _, a := range args {
+			w, ok := want[a.Name]
+			if !ok {
+				continue
+			}
+			seen[a.Name] = true
+			if a.Type != w.typ {
+				t.Errorf("%s type = %q, want %q", a.Name, a.Type, w.typ)
+			}
+			if !a.Default.set && w.def != nil {
+				t.Errorf("%s default unset, want %#v", a.Name, w.def)
+			} else if w.def == nil && a.Default.set {
+				t.Errorf("%s default = %#v, want none", a.Name, a.Default.v)
+			} else if w.def != nil {
+				wantJSON, _ := json.Marshal(w.def)
+				gotJSON, _ := json.Marshal(a.Default.v)
+				if !bytes.Equal(gotJSON, wantJSON) {
+					t.Errorf("%s default = %#v, want %#v", a.Name, a.Default.v, w.def)
+				}
+			}
+		}
+	}
+	check(doc.GlobalArgs)
+	for _, c := range doc.Commands {
+		check(c.Args)
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("schema is missing %s", name)
+		}
+	}
+}
