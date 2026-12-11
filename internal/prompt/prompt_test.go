@@ -946,6 +946,12 @@ func TestSkipProjectRelMatchesWalkDirectoryRules(t *testing.T) {
 	if !skipProjectRel("vendor/vendored-review.md") {
 		t.Fatal("vendor/ is a skipDir")
 	}
+	if !skipProjectRel("Pods/buried-review.md") {
+		t.Fatal("Pods/ folds to a skipDir on a case-insensitive spelling")
+	}
+	if !skipProjectRel("a/vendor/nested-review.md") {
+		t.Fatal("a skipDir below a normal directory is skipped")
+	}
 	if !skipProjectRel(".hidden/buried-review.md") {
 		t.Fatal("a hidden directory is skipped")
 	}
