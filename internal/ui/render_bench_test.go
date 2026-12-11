@@ -92,6 +92,15 @@ func mNow() time.Time {
 // faster frame for the occupied size. The feed carries only Plain lines and
 // the filter is feedSignal, so the narrowed view is empty by construction;
 // rebuilding it is the work, and serving a cached view is not.
+//
+// The result is kept in a sink read after the loop: an emptiness check
+// alone would let the compiler delete a frame whose string nothing reads,
+// and the benchmark would time the rebuild setup for a frame it never
+// drew. The sink is package-level, as in runx's per-line benchmark, so
+// nothing after the loop reads it back into an allocation the timer
+// would charge; the post-loop length check reads only its size.
+var viewSink string
+
 func BenchmarkView(b *testing.B) {
 	m := renderModel(b)
 	if m.View() == "" {
@@ -103,6 +112,9 @@ func BenchmarkView(b *testing.B) {
 	if m.feedDirty || len(m.feedView) != 0 {
 		b.Fatalf("first frame left the filtered feed unbuilt: dirty=%v view=%d feed=%d", m.feedDirty, len(m.feedView), len(m.feed))
 	}
+	if len(m.feed) == 0 {
+		b.Fatal("seeded feed is empty: the filter scan the frame pays for never runs")
+	}
 	if len(m.cellWidths) == 0 {
 		b.Fatal("first frame measured no review cell: the grid width path never ran")
 	}
@@ -111,9 +123,13 @@ func BenchmarkView(b *testing.B) {
 	for b.Loop() {
 		m.orderDirty = true
 		m.feedDirty = true
-		if got := m.View(); got == "" {
+		viewSink = m.View()
+		if viewSink == "" {
 			b.Fatal("empty frame")
 		}
+	}
+	if len(viewSink) == 0 {
+		b.Fatal("empty frame")
 	}
 }
 
@@ -130,6 +146,12 @@ func BenchmarkView(b *testing.B) {
 // asks of the same call. The series is drawn once before the timer starts, so
 // the glyph table -- built on the first chart of a process, and not what a
 // per-frame draw pays -- is not measured either.
+//
+// The result is kept in a sink read after the loop for the same reason as
+// BenchmarkView's: an emptiness check does not stop the compiler deleting
+// a chart whose string nothing reads.
+var chartSink string
+
 func BenchmarkChart(b *testing.B) {
 	const w, h = laneSamples, 8
 	vals := make([]float64, w)
@@ -142,8 +164,12 @@ func BenchmarkChart(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if chart(vals, w, h) == "" {
+		chartSink = chart(vals, w, h)
+		if chartSink == "" {
 			b.Fatal("empty chart")
 		}
+	}
+	if len(chartSink) == 0 {
+		b.Fatal("empty chart")
 	}
 }
