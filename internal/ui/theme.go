@@ -511,14 +511,14 @@ func paletteStyleOf(i paletteStyle) lipgloss.Style {
 func paletteFormat(i paletteStyle) plainFormat {
 	key := profileKey{prof: lipgloss.DefaultRenderer().ColorProfile(),
 		dark: lipgloss.DefaultRenderer().HasDarkBackground()}
-	// The table is immutable once stored (entries are filled before the
-	// Store that publishes them, and a rebuild replaces the whole map),
-	// so a hit reads it lock-free: renderPalette is the frame's hottest
-	// call, and an RWMutex read-lock per styled segment was contention
-	// the cache existed to avoid. A miss takes the write lock and
-	// re-checks, as before.
+	// A hit reads under the read lock, as plainFormats and styledStyles do:
+	// the map is published empty and then mutated in place under the write
+	// lock, so a lock-free read races the insert that follows a miss.
 	if t := paletteFormats.Load(); t != nil {
-		if fs, ok := (*t)[key]; ok {
+		paletteFormatsMu.RLock()
+		fs, ok := (*t)[key]
+		paletteFormatsMu.RUnlock()
+		if ok {
 			return fs[i]
 		}
 	}
