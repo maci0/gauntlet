@@ -5,6 +5,7 @@ package journal
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -78,6 +79,26 @@ func TestSeedErrorRefusesANegativeDroppedCount(t *testing.T) {
 	if closeErr := j.Close(Summary{Version: "test", Start: now, End: now}); closeErr == nil ||
 		!strings.Contains(closeErr.Error(), "3 further events were not recorded") {
 		t.Fatalf("the negative seed hid dropped events, got %v", closeErr)
+	}
+}
+
+// A handoff near math.MaxInt plus a further seed must saturate, not wrap
+// negative: Close reads a non-positive dropped as no loss, so the wrapped
+// total would report a complete journal beside the events it lost. The
+// Write increments after the seed saturate the same way.
+func TestSeedErrorSaturatesDroppedCount(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	now := time.Now()
+	j, err := Open("seed-saturate-run", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.SeedError(errors.New("predecessor lost"), math.MaxInt-1)
+	j.SeedError(errors.New("more lost"), 5)
+	j.Write(map[string]string{"ev": "log"})
+	if closeErr := j.Close(Summary{Version: "test", Start: now, End: now}); closeErr == nil ||
+		!strings.Contains(closeErr.Error(), "further events were not recorded") {
+		t.Fatalf("saturated dropped count vanished from Close, got %v", closeErr)
 	}
 }
 

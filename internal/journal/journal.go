@@ -685,6 +685,16 @@ func openNoFollow(path string, flag int) (*os.File, error) {
 	return f, nil
 }
 
+// countDroppedOneLocked counts one turned-away event, saturating at MaxInt:
+// SeedError can park the total at the ceiling from a handoff file, and one
+// more dropped event must not wrap it negative, where Close reads it as no
+// loss at all. The caller holds j.mu.
+func (j *Journal) countDroppedOneLocked() {
+	if j.dropped < math.MaxInt {
+		j.dropped++
+	}
+}
+
 // Write appends one event. A nil Journal is a no-op, so callers never branch.
 //
 // Once an event has failed to write, later events are turned away rather than
@@ -701,11 +711,11 @@ func (j *Journal) Write(v any) {
 		if j.err == nil {
 			j.err = fs.ErrClosed
 		}
-		j.dropped++
+		j.countDroppedOneLocked()
 		return
 	}
 	if j.err != nil {
-		j.dropped++
+		j.countDroppedOneLocked()
 		return
 	}
 	if err := j.enc.Encode(v); err != nil {

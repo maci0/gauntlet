@@ -297,10 +297,11 @@ func History(dir string) (map[string]ReviewHistory, error) {
 			if e.Review == "" || e.Dir == "" || !same.is(e.Dir) {
 				return
 			}
-			// count before the sum: ins+del is an int add over two numbers
-			// a journal chose, and one that carried past its end reads as a
-			// review that deleted a negative number of lines, which is a
-			// review that changed nothing.
+			// count before the comparison: both figures are journal-chosen,
+			// and "changed anything" is asked as ins>0 || del>0 below rather
+			// than ins+del>0, so no sum of two untrusted counts is ever
+			// formed: on a 32-bit int, two counts near MaxInt wrap the sum
+			// negative and read as a review that changed nothing.
 			ins, del := count(e.Ins), count(e.Del)
 			switch e.Ev {
 			case "review_end":
@@ -316,7 +317,7 @@ func History(dir string) (map[string]ReviewHistory, error) {
 				ended[key] = claim{proc: proc, at: e.TS}
 				h := out[e.Review]
 				h.Runs++
-				if ins+del > 0 {
+				if ins > 0 || del > 0 {
 					h.Changed++
 				}
 				out[e.Review] = h
@@ -329,7 +330,7 @@ func History(dir string) (map[string]ReviewHistory, error) {
 				if e.Status != "ok" {
 					return
 				}
-				if ins+del > 0 {
+				if ins > 0 || del > 0 {
 					h := out[e.Review]
 					if h.Changed < h.Runs {
 						h.Changed++

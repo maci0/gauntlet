@@ -731,9 +731,16 @@ func (j *Journal) SeedError(err error, dropped int) {
 	}
 	// A negative count is no count: the handoff that carries it is a file
 	// this tool reads, and adding one would hide events this process
-	// dropped behind a smaller total, or vanish the count entirely.
+	// dropped behind a smaller total, or vanish the count entirely. The
+	// addition saturates for the same reason: a handoff near math.MaxInt
+	// plus a further seed would wrap the total negative, and Close reads
+	// a non-positive dropped as no loss at all.
 	if dropped > 0 {
-		j.dropped += dropped
+		if j.dropped > math.MaxInt-dropped {
+			j.dropped = math.MaxInt
+		} else {
+			j.dropped += dropped
+		}
 	}
 }
 
