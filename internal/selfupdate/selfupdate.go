@@ -444,7 +444,18 @@ const PreviousDigestSuffix = ".previous.sha256"
 // installs the binary the update replaced and not whatever a writer of
 // the install directory left at that name since. A copy with no recorded
 // digest, or whose bytes no longer match it, is refused.
+//
+// The check runs under the install lock: an Apply in flight swaps the copy
+// and its digest as two renames inside that lock, so reading them unlocked
+// can pair the new copy with the old digest (a false refusal) or the old
+// copy with a digest written for a different copy (a false pass once a
+// writer plants bytes hashing to the recorded digest). Holding the same
+// lock keepPrevious renames under makes the pair one consistent snapshot.
 func VerifyPrevious(self string) error {
+	return withInstallLock(self, func() error { return verifyPreviousLocked(self) })
+}
+
+func verifyPreviousLocked(self string) error {
 	prev := self + PreviousSuffix
 	want, err := os.ReadFile(self + PreviousDigestSuffix)
 	if err != nil {
