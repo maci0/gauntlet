@@ -33,10 +33,22 @@ type Totals struct {
 	// seconds behind them, and counting them against timed seconds
 	// alone inflates the rate past any regression the timed work made.
 	// It mirrors Stats.TimedTokens and AgentSummary.TimedTokens.
+	//
+	// agentTime is not kept beside it from Stats.Totals: Stats folds an
+	// empty-status publication result by its Elapsed but skips it
+	// before any per-agent row, so a run-level rate over those figures
+	// would divide timed tokens by seconds no review ran and print a
+	// tok/s for a run of length zero. Both are summed from the
+	// per-agent rows below, the only figures that share one unit.
 	timedTokens int
 	thinking    int
 	agentTime   time.Duration
-	timed       int
+	// timed is the count of timed results from Stats.Totals, minus
+	// the empty-status ones Totals folds but no per-agent row carries:
+	// it and agentTime are the two figures the Agent time line
+	// divides, so they must count the same results.
+	timed int
+
 	haveLines   bool
 	pullRequest []runner.Result
 	byAgent     []runner.AgentSummary
@@ -66,15 +78,17 @@ func collectTotals(dirs []Dir) Totals {
 			continue
 		}
 		t.counts.Add(d.Stats.Counts())
-		i, dl, tok, at, tm, hl := d.Stats.Totals()
+		i, dl, tok, _, tm, hl := d.Stats.Totals()
 		// Each directory's figures already saturate where they were folded
 		// (see runner's bounded totals), so a plain sum here is the one
 		// place a run-wide figure could still wrap: saturate likewise.
+		// agentTime and the timed-token share are not taken from
+		// Stats.Totals here: those fold an empty-status publication
+		// result, which no per-agent row carries, so they are summed
+		// below from the rows that share one unit.
 		t.ins = addSaturating(t.ins, i)
 		t.del = addSaturating(t.del, dl)
 		t.tokens = addSaturating(t.tokens, tok)
-		t.agentTime = addSaturatingDuration(t.agentTime, at)
-		t.timedTokens = addSaturating(t.timedTokens, d.Stats.TimedTokens())
 		t.timed = addSaturating(t.timed, tm)
 		t.haveLines = t.haveLines || hl
 		t.loops = addSaturating(t.loops, d.Loops)
@@ -100,6 +114,15 @@ func collectTotals(dirs []Dir) Totals {
 			// work, and dropping the flag lets TokensPerSec fall back to
 			// the untimed total over the timed seconds.
 			cur.HasTimed = cur.HasTimed || a.HasTimed
+			// The run totals are the sum of the merged rows, not of
+			// Stats.Totals: fold counts an empty-status publication
+			// result's elapsed and tokens in Totals but skips it
+			// before ByAgent, so summing Totals here printed a rate
+			// (and an Agent time average) for work no review ran —
+			// units the per-agent rows, summed over the same
+			// directory set, never carry. Saturate like the merge.
+			t.agentTime = addSaturatingDuration(t.agentTime, a.Elapsed)
+			t.timedTokens = addSaturating(t.timedTokens, a.TimedTokens)
 			merged[a.Label] = cur
 		}
 		t.failures = append(t.failures, d.Stats.Failures()...)
@@ -202,11 +225,16 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 			runner.MaxDetailResults, t.dropped)))
 	}
 	fmt.Fprintf(out, "%s %s\n", pal.Blue("Total time (wall):"), humanize.Duration(wall))
-	if t.timed > 0 {
+	if t.timed > 0 && t.agentTime > 0 {
 		// Agent time is summed wall time per review, not CPU time: under
 		// --jobs lanes overlap, so the sum can exceed Total time and must
 		// not be read as the run's duration. Label both as wall time, the
 		// one measure that stays comparable only within its own column.
+		// The guard is on the summed seconds, not the counts: the count
+		// comes from Stats.Totals over every timed result, agentTime
+		// only over the per-agent rows, so a run whose timed seconds
+		// all sit on empty-status results has a count with nothing to
+		// average and must print no Agent time line at all.
 		fmt.Fprintf(out, "%s %s across %d reviews (avg %s, summed wall)\n", pal.Blue("Agent time:"),
 			humanize.Duration(t.agentTime), t.timed,
 			humanize.Duration(t.agentTime/time.Duration(t.timed)))
