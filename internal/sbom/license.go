@@ -191,7 +191,7 @@ func moduleDirs(root string, paths []string) (map[string]string, error) {
 		}
 		return nil, fmt.Errorf("go list -m: %w", err)
 	}
-	if out.Hit {
+	if out.Capped() {
 		return nil, fmt.Errorf("go list -m: output exceeded %d bytes", goListMaxBytes)
 	}
 	dirs := make(map[string]string, len(paths))
