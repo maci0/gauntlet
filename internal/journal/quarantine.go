@@ -50,14 +50,15 @@ func journalPath(runID string) string {
 
 // quarantine moves one pruned journal out of the listing and into pruned/.
 //
-// A rename, not a copy: it is the same filesystem, the listing loses the run
-// at once, and a crash leaves the journal in one directory or the other
-// rather than half of it. Both directories are synced, since neither the
-// removal nor the arrival is recorded anywhere else.
+// A link plus an unlink of the source, not a copy: it is the same
+// filesystem, the listing loses the run at once the second step lands, and
+// a crash leaves the journal under one name or both rather than half of
+// it. Both directories are synced, since neither the removal nor the
+// arrival is recorded anywhere else.
 //
-// The rename is refused when the destination already holds this run's
-// journal: os.Rename would replace it, and the run the quarantine kept would
-// be the copy that just arrived -- possibly the shorter one, possibly a
+// The move is refused when the destination already holds this run's
+// journal: replacing it would make the copy that just arrived the one the
+// quarantine kept -- possibly the shorter one, possibly a
 // stray filed where the id does not name, while a live journal is appended
 // to under the stated id. Prune already moves the run's listed copy first
 // (allJournals dedupes by id); a second copy that arrives at this path is
@@ -69,6 +70,15 @@ func journalPath(runID string) string {
 // the planted node stays: the quarantine would hold a link to somewhere
 // else and the listing would have lost its only real copy. Anything but a
 // regular file is refused and the source stays.
+//
+// The check and the move are one atomic step, not Lstat then Rename: a
+// copy planted at dst between the two would be silently replaced by
+// Rename, which does not refuse an existing destination. Link refuses
+// EEXIST instead, so the loser falls through to the duplicate handling
+// (or the non-regular refusal) with the held copy intact. Link + unlink
+// of the source is the same one-inode move Rename made, synced the same
+// way; the unlink follows the link, so a crash leaves the journal under
+// both names or only the destination, never nowhere.
 func quarantine(runID, path string) error {
 	dst := quarantinePath(runID)
 	if err := gauntlethome.MkdirAllPrivateDurable(filepath.Dir(dst)); err != nil {
@@ -82,7 +92,22 @@ func quarantine(runID, path string) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err := os.Rename(path, dst); err != nil {
+	if err := os.Link(path, dst); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			// Planted between the check and the link: judge it by the
+			// same rule the check above applied.
+			fi, lerr := os.Lstat(dst)
+			if lerr != nil {
+				return err
+			}
+			if !fi.Mode().IsRegular() {
+				return fmt.Errorf("quarantine destination %s is not a regular file", dst)
+			}
+			return removeQuarantineDuplicate(path)
+		}
+		return err
+	}
+	if err := os.Remove(path); err != nil {
 		return err
 	}
 	if err := gauntlethome.SyncDir(filepath.Dir(dst)); err != nil {
