@@ -42,12 +42,24 @@ func TestFromEnv(t *testing.T) {
 		off    bool
 		errHas string // substring the error must carry
 		errNot string // substring the error must not carry
+		does   string // "serve", "metrics", "traces" active, comma-joined
 	}{
 		{name: "no endpoint, metrics none is off", env: map[string]string{envHeaders: "a=b", envMetricsExport: "none"}, off: true},
-		{name: "no endpoint serves metrics", env: map[string]string{}},
-		{name: "metrics prometheus", env: map[string]string{envMetricsExport: "prometheus", envPromPort: "1"}},
-		{name: "metrics none with an endpoint", env: map[string]string{envMetricsExport: "none", envEndpoint: "http://127.0.0.1:1"}},
-		{name: "metrics otlp refused", env: map[string]string{envMetricsExport: "otlp"}, errHas: envMetricsExport},
+		{name: "no endpoint serves metrics", env: map[string]string{}, does: "serve"},
+		{name: "endpoint serves and pushes", env: map[string]string{envEndpoint: "http://127.0.0.1:1"}, does: "serve,metrics,traces"},
+		{name: "metrics otlp only", env: map[string]string{envMetricsExport: "otlp", envEndpoint: "http://127.0.0.1:1"}, does: "metrics,traces"},
+		{name: "metrics otlp without endpoint is off", env: map[string]string{envMetricsExport: "otlp"}, off: true},
+		{name: "metrics list", env: map[string]string{envMetricsExport: " otlp , prometheus", envEndpoint: "http://127.0.0.1:1"}, does: "serve,metrics,traces"},
+		{name: "metrics none beside otlp refused", env: map[string]string{envMetricsExport: "none,otlp"}, errHas: envMetricsExport},
+		{name: "metrics unknown refused", env: map[string]string{envMetricsExport: "console"}, errHas: envMetricsExport},
+		{name: "traces none", env: map[string]string{envTracesExport: "none", envEndpoint: "http://127.0.0.1:1"}, does: "serve,metrics"},
+		{name: "traces otlp", env: map[string]string{envTracesExport: "otlp", envEndpoint: "http://127.0.0.1:1"}, does: "serve,metrics,traces"},
+		{name: "traces prometheus refused", env: map[string]string{envTracesExport: "prometheus"}, errHas: envTracesExport},
+		{name: "logs settings left to agents", env: map[string]string{"OTEL_LOGS_EXPORTER": "otlp", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "http://x", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc"}, does: "serve"},
+		{name: "signal metrics header refused", env: map[string]string{"OTEL_EXPORTER_OTLP_METRICS_HEADERS": "a=b"}, errHas: "OTEL_EXPORTER_OTLP_METRICS_HEADERS"},
+		{name: "otlp timeout refused", env: map[string]string{"OTEL_EXPORTER_OTLP_TIMEOUT": "5000"}, errHas: "OTEL_EXPORTER_OTLP_TIMEOUT"},
+		{name: "metrics prometheus", env: map[string]string{envMetricsExport: "prometheus", envPromPort: "1", envEndpoint: "http://127.0.0.1:1"}, does: "serve,traces"},
+		{name: "metrics none with an endpoint", env: map[string]string{envMetricsExport: "none", envEndpoint: "http://127.0.0.1:1"}, does: "traces"},
 		{name: "prometheus host refused", env: map[string]string{envPromHost: "0.0.0.0"}, errHas: envPromHost},
 		{name: "port zero refused", env: map[string]string{envPromPort: "0"}, errHas: envPromPort},
 		{name: "port too large refused", env: map[string]string{envPromPort: "65536"}, errHas: envPromPort},
@@ -58,8 +70,6 @@ func TestFromEnv(t *testing.T) {
 			errHas: envProtocol},
 		{name: "signal endpoint refused", env: map[string]string{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:1"},
 			errHas: "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"},
-		{name: "traces exporter selector refused", env: map[string]string{"OTEL_TRACES_EXPORTER": "none"},
-			errHas: "OTEL_TRACES_EXPORTER"},
 		{name: "malformed header hides its value", env: map[string]string{envEndpoint: "http://127.0.0.1:1", envHeaders: "ok=1,secret-token"},
 			errHas: envHeaders, errNot: "secret-token"},
 		{name: "bad percent escape hides its value", env: map[string]string{envHeaders: "auth=Bearer%zzsecret"},
@@ -94,6 +104,19 @@ func TestFromEnv(t *testing.T) {
 				t.Fatal(err)
 			case (tel == nil) != c.off:
 				t.Fatalf("telemetry = %v, want off %v", tel, c.off)
+			case c.does != "":
+				var does []string
+				for _, d := range []struct {
+					on   bool
+					name string
+				}{{tel.promAddr != "", "serve"}, {tel.metricsURL != "", "metrics"}, {tel.Tracing(), "traces"}} {
+					if d.on {
+						does = append(does, d.name)
+					}
+				}
+				if got := strings.Join(does, ","); got != c.does {
+					t.Fatalf("active = %q, want %q", got, c.does)
+				}
 			}
 		})
 	}

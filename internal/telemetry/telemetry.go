@@ -40,6 +40,7 @@ const (
 	envDisabled       = "OTEL_SDK_DISABLED"
 	envMetricInterval = "OTEL_METRIC_EXPORT_INTERVAL"
 	envMetricsExport  = "OTEL_METRICS_EXPORTER"
+	envTracesExport   = "OTEL_TRACES_EXPORTER"
 	envPromPort       = "OTEL_EXPORTER_PROMETHEUS_PORT"
 	envPromHost       = "OTEL_EXPORTER_PROMETHEUS_HOST"
 	envTraceparent    = "TRACEPARENT"
@@ -127,28 +128,36 @@ type histogram struct {
 }
 
 // FromEnv reads the OTel environment once. It returns nil when everything is
-// off: OTEL_SDK_DISABLED=true, or OTEL_METRICS_EXPORTER=none with no
-// OTEL_EXPORTER_OTLP_ENDPOINT. Misconfiguration is an error naming the
+// off: OTEL_SDK_DISABLED=true, or no loopback endpoint and nothing to push. Misconfiguration is an error naming the
 // variable, never a header value.
 func FromEnv(version string) (*Telemetry, error) {
 	if strings.EqualFold(strings.TrimSpace(os.Getenv(envDisabled)), "true") {
 		return nil, nil
 	}
+	// Only settings that would change this export are refused. The logs
+	// variables are for the agents, which inherit every OTEL_* variable.
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		supported := name == envEndpoint || name == envHeaders || name == envProtocol || name == envMetricsExport
-		if !supported && (strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_") ||
-			strings.HasPrefix(name, "OTEL_") && strings.HasSuffix(name, "_EXPORTER")) {
-			return nil, fmt.Errorf("%s is not supported; gauntlet reads %s, %s, %s, and %s", name, envEndpoint, envHeaders, envProtocol, envMetricsExport)
+		if strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_") && !strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_LOGS_") &&
+			name != envEndpoint && name != envHeaders && name != envProtocol {
+			return nil, fmt.Errorf("%s is not supported; gauntlet reads %s, %s, and %s", name, envEndpoint, envHeaders, envProtocol)
 		}
 	}
 	if _, set := os.LookupEnv(envPromHost); set {
 		return nil, fmt.Errorf("%s is not supported: the metrics endpoint listens on 127.0.0.1 only", envPromHost)
 	}
-	metrics := strings.TrimSpace(os.Getenv(envMetricsExport))
-	if metrics != "" && metrics != "prometheus" && metrics != "none" {
-		return nil, fmt.Errorf("%s=%q: want prometheus or none", envMetricsExport, metrics)
+	metrics, err := exporters(envMetricsExport, "otlp", "prometheus", "none")
+	if err != nil {
+		return nil, err
 	}
+	traces, err := exporters(envTracesExport, "otlp", "none")
+	if err != nil {
+		return nil, err
+	}
+	// Unset is the default: metrics on loopback, and both pushed when an
+	// endpoint is set.
+	serve := metrics == nil || metrics["prometheus"]
+	pushMetrics, pushTraces := metrics == nil || metrics["otlp"], traces == nil || traces["otlp"]
 	port := defaultPromPort
 	if s := strings.TrimSpace(os.Getenv(envPromPort)); s != "" {
 		n, err := strconv.Atoi(s)
@@ -177,11 +186,11 @@ func FromEnv(version string) (*Telemetry, error) {
 		interval = time.Duration(ms) * time.Millisecond
 	}
 	base := strings.TrimSpace(os.Getenv(envEndpoint))
-	if base == "" && metrics == "none" {
+	if !serve && (base == "" || !pushMetrics && !pushTraces) {
 		return nil, nil
 	}
 	var tracesURL, metricsURL, promAddr string
-	if metrics != "none" {
+	if serve {
 		promAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	}
 	if base != "" {
@@ -194,8 +203,10 @@ func FromEnv(version string) (*Telemetry, error) {
 			return nil, fmt.Errorf("%s is set, so %s must be https or a loopback host", envHeaders, envEndpoint)
 		}
 		base = strings.TrimSuffix(base, "/")
-		tracesURL = base + "/v1/traces"
-		if metrics != "none" {
+		if pushTraces {
+			tracesURL = base + "/v1/traces"
+		}
+		if pushMetrics {
 			metricsURL = base + "/v1/metrics"
 		}
 	}
@@ -218,6 +229,28 @@ func FromEnv(version string) (*Telemetry, error) {
 		t.traceID, t.parentID, t.traceState = trace, parent, strings.TrimSpace(os.Getenv(envTracestate))
 	}
 	return t, nil
+}
+
+// exporters reads a comma-separated OTEL_*_EXPORTER list. It returns nil when
+// the variable is unset, and refuses a value outside allowed or none beside
+// another exporter.
+func exporters(name string, allowed ...string) (map[string]bool, error) {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return nil, nil
+	}
+	set := map[string]bool{}
+	for e := range strings.SplitSeq(v, ",") {
+		e = strings.TrimSpace(e)
+		if !slices.Contains(allowed, e) {
+			return nil, fmt.Errorf("%s=%q: want a comma-separated list of %s", name, v, strings.Join(allowed, ", "))
+		}
+		set[e] = true
+	}
+	if set["none"] && len(set) > 1 {
+		return nil, fmt.Errorf("%s=%q: none cannot be combined with an exporter", name, v)
+	}
+	return set, nil
 }
 
 // loopback reports whether host is localhost, 127.0.0.0/8, or ::1.
