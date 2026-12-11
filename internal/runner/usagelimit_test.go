@@ -506,3 +506,26 @@ func TestSafeTagFastPath(t *testing.T) {
 		}
 	}
 }
+
+// TestUnreadableTranscriptIsNotTheOptedOutReader pins the distinction the
+// review cap relies on: a supported build with no readable transcript for
+// an agent returns unreadableReader, not the nopReader of a `-tags
+// notoktop` build. Both read nothing, so a zero from either is "not read",
+// but only the first is a per-agent fallback that decides nothing about
+// token use; conflating them let the silent zero pass as a measurement.
+func TestUnreadableTranscriptIsNotTheOptedOutReader(t *testing.T) {
+	if transcriptSource == "" {
+		t.Skip("notoktop build: every reader is the opted-out nopReader")
+	}
+	r := newTranscriptReader("no-such-tool", t.TempDir(), time.Now())
+	if _, ok := r.(unreadableReader); !ok {
+		t.Fatalf("newTranscriptReader(no transcript) = %T, want unreadableReader", r)
+	}
+	if _, ok := r.(nopReader); ok {
+		t.Fatal("unreadable fallback must not be the opted-out nopReader")
+	}
+	if out, think := r.Final(); out != 0 || think != 0 {
+		t.Fatalf("Final() = %d, %d, want 0, 0 (not read, never spent nothing)", out, think)
+	}
+	r.Run(context.Background(), func(int, int) { t.Fatal("unreadable reader must not report") })
+}

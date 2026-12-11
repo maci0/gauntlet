@@ -24,7 +24,7 @@ func newTranscriptReader(tool, dir string, since time.Time) transcriptReader {
 		// and a launch this reported no transcript may run past a token
 		// budget only its wall-clock timeout bounds. The no-transcript
 		// build in usage_off.go says the same of itself.
-		return nopReader{} // this agent keeps nothing readable
+		return unreadableReader{} // this agent keeps nothing readable
 	}
 	return watcher{w}
 }
