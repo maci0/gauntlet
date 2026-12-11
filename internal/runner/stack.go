@@ -286,7 +286,12 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 	// chain sends its reader looking for branches that do not exist. They
 	// continue across --max-loops passes so a later round's first PR does not
 	// read as the first layer of a new stack.
-	published := r.StackPublished()
+	published := max(
+		// A resumed count a handoff can carry past the ceiling (or below zero)
+		// must not wrap the next layer number negative: saturate like the
+		// attempt numbers in attempt.go, so the PR body names the ceiling
+		// rather than a wrapped layer.
+		r.StackPublished(), 0)
 	// pushed is a layer this pass put on the remote. dropWorktree is set
 	// only when the pass finishes with every such layer's pull request
 	// confirmed. Anything else — nothing pushed, a commit that never left,
@@ -336,9 +341,9 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			// handled carries nothing here: a completed-prefix layer is
 			// recovered or collapsed, never left for an agent to run.
 			parent, parentTip, _, err = r.recoverStackLayer(
-				ctx, loopNo, i, queued{review: r.cfg.Reviews[i], seq: -1}, parent, parentTip, stackRecoverPrefix, published+1, probe)
+				ctx, loopNo, i, queued{review: r.cfg.Reviews[i], seq: -1}, parent, parentTip, stackRecoverPrefix, saturatingAdd(published, 1), probe)
 			if parent != previous {
-				published++
+				published = saturatingAdd(published, 1)
 				pushed = true
 				r.rememberStackHead(parent, parentTip, published)
 			}
@@ -381,9 +386,9 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 		var handled bool
 		previous := parent
 		parent, parentTip, handled, err = r.recoverStackLayer(
-			ctx, loopNo, i, q, parent, parentTip, stackRecoverCurrent, published+1, probe)
+			ctx, loopNo, i, q, parent, parentTip, stackRecoverCurrent, saturatingAdd(published, 1), probe)
 		if parent != previous {
-			published++
+			published = saturatingAdd(published, 1)
 			pushed = true
 			r.rememberStackHead(parent, parentTip, published)
 		}
@@ -438,14 +443,14 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 		}
 
 		next, nextTip, done := r.publishStackLayer(ctx, loopNo, i, q, branch, wt, &res,
-			parent, parentTip, published+1, launchBefore, probe)
+			parent, parentTip, saturatingAdd(published, 1), launchBefore, probe)
 		if !done {
 			return false
 		}
 		if next == "" {
 			continue // a layer that changed nothing leaves the parent where it is
 		}
-		parent, parentTip, published = next, nextTip, published+1
+		parent, parentTip, published = next, nextTip, saturatingAdd(published, 1)
 		pushed = true
 		r.rememberStackHead(parent, parentTip, published)
 	}

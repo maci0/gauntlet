@@ -234,8 +234,14 @@ def claimed_count(line: str) -> int | None:
     for i, word in enumerate(parts[:-1]):
         if word != "suggests":
             continue
+        # int() alone accepts spellings the %d header never prints (1_0,
+        # +5): read as a count of 10, 1_0 refuses a listing that printed
+        # every pick, scoring nothing either way.
+        token = parts[i + 1]
+        if not token.isascii() or not token.isdigit():
+            return None
         try:
-            claimed = int(parts[i + 1])
+            claimed = int(token)
         except ValueError:
             return None
         # A negative count is a format move, not a claim: len(listed) <

@@ -83,7 +83,10 @@ def main() -> None:
         # (the int string-conversion limit), not InvalidOperation: a
         # viewBox that long is not a terminal size, so name it the same
         # way as an unreadable one instead of a traceback.
-        if size[0] > MAX_VIEWBOX or size[1] > MAX_VIEWBOX:
+        # Zero is no size either: an empty frame defaults its width to 0
+        # above, and a 0-pixel window crops or fails in the browser instead
+        # of naming the unreadable frame here.
+        if size[0] <= 0 or size[1] <= 0 or size[0] > MAX_VIEWBOX or size[1] > MAX_VIEWBOX:
             msg = f"{args.dest}: rich wrote no readable viewBox to size the shot by"
             raise SystemExit(msg)
         pixels = (
