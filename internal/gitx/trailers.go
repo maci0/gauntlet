@@ -51,8 +51,12 @@ func containsFold(s, sub string) bool {
 	if len(sub) > len(s) {
 		return false
 	}
+	first := foldByte(sub[0])
 	for i := 0; i+len(sub) <= len(s); i++ {
-		j := 0
+		if foldByte(s[i]) != first {
+			continue
+		}
+		j := 1
 		for j < len(sub) && foldByte(s[i+j]) == foldByte(sub[j]) {
 			j++
 		}
