@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -244,10 +243,11 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 	// generation-naming guard that skips non-positive generations would
 	// then name the resumed run as generation 0, indistinguishable from
 	// a fresh run. No run reloads that many times; the ceiling is a
-	// corrupt-file guard, not a reachable count.
-	if h.Reloads < math.MaxInt {
-		h.Reloads++
-	}
+	// corrupt-file guard, not a reachable count. A negative count is not
+	// a count either: nextReloads reads it as zero prior reloads, so the
+	// successor is generation 1, not a still-negative generation the
+	// laneTag guard would drop to 0.
+	h.Reloads = nextReloads(h.Reloads)
 	statePath, err := saveHandoff(runID, h)
 	if err != nil {
 		return failExit("failed", fmt.Sprintf("run %s cannot resume: cannot save the handoff: %v", runID, err))
