@@ -87,6 +87,10 @@ const worktreeRoot = ".gauntlet/worktrees"
 // the branch name, so the marker alone is what a search looks for.
 const conflictMarker = "<<<<<<<"
 
+// conflictMarkerBytes is conflictMarker as bytes, built once so the marker
+// scan does not allocate it per file. bytes.Contains does not retain it.
+var conflictMarkerBytes = []byte(conflictMarker)
+
 // ExcludeOwnArtifacts adds what a run writes into the reviewed tree, the
 // per-review checkouts and the run lock, to .git/info/exclude, so neither ever
 // shows up as an untracked file in the repository being reviewed. It is
@@ -873,7 +877,7 @@ func (w *Worktree) Unresolved(ctx context.Context, paths []string) ([]string, er
 			}
 			return left, fmt.Errorf("cannot read %s for conflict markers: %w", p, err)
 		}
-		if bytes.Contains(body, []byte(conflictMarker)) {
+		if bytes.Contains(body, conflictMarkerBytes) {
 			left = append(left, p)
 		}
 	}
