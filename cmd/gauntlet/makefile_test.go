@@ -3216,6 +3216,16 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		{"cgo quoted on beside bench", `CGO_ENABLED="1" $(GO) test -bench=. ./...`, true},
 		{"goexperiment empty quoted beside bench", `GOEXPERIMENT="" $(GO) test -bench=. ./...`, false},
 		{"amd64 second assignment wins beside bench", `GOAMD64=v1 GOAMD64="v3" $(GO) test -bench=. ./...`, true},
+		// GOARM64 carries comma-suffixed extensions (v8.0,lse and
+		// v8.0,crypto are valid, non-shipped levels: lse atomics and
+		// crypto instructions the shipped v8.0 binary cannot assume),
+		// so the comma is part of the value here, never a terminator:
+		// a scan ending the value at the comma reads v8.0 and times
+		// the wider level as shipped.
+		{"arm64 lse extension beside bench", "GOARM64=v8.0,lse $(GO) test -bench=. ./...", true},
+		{"arm64 crypto extension beside bench", "GOARM64=v8.0,crypto $(GO) test -bench=. ./...", true},
+		{"arm64 lse and crypto beside bench", "GOARM64=v8.0,lse,crypto $(GO) test -bench=. ./...", true},
+		{"arm64 crypto quoted beside bench", `GOARM64="v8.0,crypto" $(GO) test -bench=. ./...`, true},
 		// -cpu is the one figure-changing spelling both scans above
 		// left clean: a bench line pinning -cpu=1 times a parallelism
 		// the shipped reader, with benchstat's -N suffix taken at the
