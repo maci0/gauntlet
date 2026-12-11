@@ -66,9 +66,7 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 	results := make([]result, len(runs))
 	var wg sync.WaitGroup
 	for i, d := range runs {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			ictx, cancel := context.WithTimeout(ctx, semcodeIndexTimeout)
 			code := runIndexer(ictx, idx, []string{"-s", "."}, d.dir)
 			// The deadline is latched by the context that fired it, so reading it
@@ -78,7 +76,7 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 			timedOut := errors.Is(ictx.Err(), context.DeadlineExceeded)
 			cancel()
 			results[i] = result{code: code, timedOut: timedOut}
-		}()
+		})
 	}
 	wg.Wait()
 	if ctx.Err() != nil {

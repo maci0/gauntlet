@@ -57,7 +57,7 @@ var moduleVersion = regexp.MustCompile(`(?m)^(?:__version__\s*=|export\s+const\s
 // whose '=' bytes never reach a quote skips the scan. One pass over
 // b, stopping at the first candidate `=`+quote.
 func hasModuleVersionDelim(b []byte) bool {
-	for i := 0; i < len(b); i++ {
+	for i := range b {
 		if b[i] != '=' {
 			continue
 		}

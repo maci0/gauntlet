@@ -538,11 +538,9 @@ func TestSandboxRootsCachedConcurrentLanesShareAnswerNotSlice(t *testing.T) {
 	results := make([][]string, 8)
 	errs := make([]error, 8)
 	for i := range results {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			results[i], errs[i] = sandboxRootsCached(o)
-		}()
+		})
 	}
 	wg.Wait()
 	for i := range results {

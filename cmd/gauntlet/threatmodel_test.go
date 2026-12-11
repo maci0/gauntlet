@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -388,10 +389,8 @@ func resolvePointer(t *testing.T, name string, qualified map[string]string, targ
 		// elsewhere: the qualified spelling settles which one is meant.
 		if spelled, ok := qualified[name]; ok {
 			for _, path := range targets.matches(spelled) {
-				for _, f := range found {
-					if f == path {
-						return path
-					}
+				if slices.Contains(found, path) {
+					return path
 				}
 			}
 		}

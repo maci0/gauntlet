@@ -1023,8 +1023,8 @@ func readIndexWindow(f *os.File, start, size int64, n int) (out []Summary, enoug
 		// Carry the head fragment older: everything before the first
 		// newline in data, which the next piece's tail completes. When
 		// data holds no newline the whole piece is that fragment.
-		if i := bytes.IndexByte(data, '\n'); i >= 0 {
-			tail = append(tail[:0], data[:i]...)
+		if before, _, ok := bytes.Cut(data, []byte{'\n'}); ok {
+			tail = append(tail[:0], before...)
 		} else {
 			tail = append(tail[:0], data...)
 		}
@@ -2021,11 +2021,11 @@ func lines(p *int) int {
 // `"ev":"` field, and whether it has one at all. A line with no anchor is
 // left to the full decode below, as historyGate leaves it.
 func anchoredKind(line []byte) (string, bool) {
-	i := bytes.Index(line, evJSON)
-	if i < 0 {
+	_, after, ok := bytes.Cut(line, evJSON)
+	if !ok {
 		return "", false
 	}
-	rest := line[i+len(evJSON):]
+	rest := after
 	for _, k := range []struct {
 		j  []byte
 		ev string
@@ -2040,8 +2040,8 @@ func anchoredKind(line []byte) (string, bool) {
 			return k.ev, true
 		}
 	}
-	if j := bytes.IndexByte(rest, '"'); j >= 0 {
-		return string(rest[:j]), true
+	if before, _, ok := bytes.Cut(rest, []byte{'"'}); ok {
+		return string(before), true
 	}
 	return "", true
 }
@@ -2063,23 +2063,23 @@ var dirJSON = []byte(`"dir":"`)
 func tsAndDir(line []byte) (time.Time, string, bool) {
 	var ts time.Time
 	dir := ""
-	if i := bytes.Index(line, summarizeTSJSON); i >= 0 {
-		rest := line[i+len(summarizeTSJSON):]
-		j := bytes.IndexByte(rest, '"')
-		if j < 0 {
+	if _, after, ok := bytes.Cut(line, summarizeTSJSON); ok {
+		rest := after
+		before, _, ok := bytes.Cut(rest, []byte{'"'})
+		if !ok {
 			return time.Time{}, "", false
 		}
-		t, err := time.Parse(time.RFC3339Nano, string(rest[:j]))
+		t, err := time.Parse(time.RFC3339Nano, string(before))
 		if err != nil {
 			return time.Time{}, "", false
 		}
 		ts = t
 	}
-	if i := bytes.Index(line, dirJSON); i >= 0 {
-		rest := line[i+len(dirJSON):]
-		if j := bytes.IndexByte(rest, '"'); j >= 0 {
-			if !bytes.ContainsRune(rest[:j], '\\') {
-				dir = string(rest[:j])
+	if _, after, ok := bytes.Cut(line, dirJSON); ok {
+		rest := after
+		if before, _, ok := bytes.Cut(rest, []byte{'"'}); ok {
+			if !bytes.ContainsRune(before, '\\') {
+				dir = string(before)
 			} else {
 				var e indexEvent
 				if err := json.Unmarshal(line, &e); err != nil {
@@ -2128,8 +2128,8 @@ func summarizeFile(runID, path string) (Summary, error) {
 	// and last timestamps on any line, so a line carrying one still passes
 	// to a ts-only read below instead of the full decode.
 	gate := func(line []byte) bool {
-		if i := bytes.Index(line, evJSON); i >= 0 {
-			rest := line[i+len(evJSON):]
+		if _, after, ok := bytes.Cut(line, evJSON); ok {
+			rest := after
 			return bytes.HasPrefix(rest, reviewEndJSON[1:]) ||
 				bytes.HasPrefix(rest, mergeJSON[1:]) ||
 				bytes.HasPrefix(rest, pullRequestJSON[1:]) ||

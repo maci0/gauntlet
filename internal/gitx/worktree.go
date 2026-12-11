@@ -261,11 +261,8 @@ func excludedEntries(text string, wanted ...string) map[string]bool {
 			entries[entry] = true
 			continue
 		}
-		for _, w := range wanted {
-			if entry == w {
-				entries[entry] = true
-				break
-			}
+		if slices.Contains(wanted, entry) {
+			entries[entry] = true
 		}
 	}
 	return entries

@@ -112,8 +112,8 @@ func effectiveLevelPins(text string) levelPins {
 		if rest == "" {
 			continue
 		}
-		if strings.HasPrefix(rest, "unexport ") {
-			name := strings.TrimSpace(strings.TrimPrefix(rest, "unexport "))
+		if after, ok := strings.CutPrefix(rest, "unexport "); ok {
+			name := strings.TrimSpace(after)
 			for _, n := range levelNames {
 				if name == n {
 					p.exported[n] = false

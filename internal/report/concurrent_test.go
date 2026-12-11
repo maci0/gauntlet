@@ -142,7 +142,7 @@ func TestReporterMemoEvictionRecomputesByteExact(t *testing.T) {
 		letter := string(rune('a' + i))
 		return "[d" + letter + "] rev-" + letter + " │ x\n"
 	}
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		send(i)
 	}
 	if len(r.tags) != memoMaxEntries || len(r.prefixes) != memoMaxEntries {
@@ -164,7 +164,7 @@ func TestReporterMemoEvictionRecomputesByteExact(t *testing.T) {
 		t.Fatal("evicted key da was not recomputed and re-memoized")
 	}
 	want := map[string]int{}
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		want[expected(i)]++
 	}
 	want[expected(4)]++
