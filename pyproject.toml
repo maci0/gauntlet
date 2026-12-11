@@ -114,14 +114,6 @@ select = [
 ignore = [
     "D203",
     "D213",
-    # Preview rules preview=true enables that this tree does not meet,
-    # each scoped to the one file whose shape raises it: PLR0914 on
-    # suggest-calibrate.py's main, a linear scoring driver whose locals
-    # are the pooled totals and per-directory means it prints; S404 on
-    # the same file, which shells out to `make build` and the binary it
-    # just built (S603 is already ignored there for the same argv reason).
-    "PLR0914",
-    "S404",
 ]
 
 [tool.ruff.lint.flake8-copyright]
@@ -131,8 +123,10 @@ ignore = [
 notice-rgx = 'Copyright \(C\) \d{4} Marcel W\. Wysocki'
 
 [tool.ruff.lint.per-file-ignores]
-# argv-form subprocess of `go` and the binary this script just built.
-"scripts/suggest-calibrate.py" = ["S603"]
+# main's locals are the pooled totals and per-directory means it prints;
+# the subprocess is `make build` and the binary this script just built, run
+# argv-form.
+"scripts/suggest-calibrate.py" = ["PLR0914", "S404", "S603"]
 
 [tool.ty.environment]
 python-version = "3.11"
