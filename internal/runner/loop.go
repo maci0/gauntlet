@@ -143,11 +143,17 @@ func (r *Runner) schedule(loopNo int) []string {
 }
 
 // order is schedule without the queue: the reviews of loopNo in run order.
+// It consumes (and clears) the resume queue, so callers hold pendingMu:
+// lane goroutines open loops under it, and the in-place loop path reaches
+// order only from schedule on its own goroutine, but the field itself has
+// no other guard.
 func (r *Runner) order(loopNo int) []string {
-	if len(r.resume) > 0 {
-		order := r.resume
-		r.resume = nil
-		return order
+	r.pendingMu.Lock()
+	resume := r.resume
+	r.resume = nil
+	r.pendingMu.Unlock()
+	if len(resume) > 0 {
+		return resume
 	}
 	order := append([]string(nil), r.cfg.Reviews...)
 	for i := len(order) - 1; i > 0; i-- {

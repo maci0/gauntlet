@@ -37,7 +37,10 @@ type flaggedError struct {
 func (e flaggedError) Unwrap() error { return e.error }
 
 // exitRecord is what the process-exit envelope is built from. run resets it
-// on entry so one test's failure cannot leak into the next call.
+// on entry so one test's failure cannot leak into the next call. exitMu
+// guards it: the checkpoint writer and the deferred envelope read it while
+// a run's goroutines may still call failExit or noteExit, and resetExit on
+// entry would otherwise race their writes.
 type exitRecord struct {
 	json bool
 	kind string
@@ -48,11 +51,20 @@ type exitRecord struct {
 	lastWrite string
 }
 
-var exitState exitRecord
+var (
+	exitMu    sync.Mutex
+	exitState exitRecord
+)
 
-func resetExit() { exitState = exitRecord{} }
+func resetExit() {
+	exitMu.Lock()
+	exitState = exitRecord{}
+	exitMu.Unlock()
+}
 
 func noteExit(kind, msg, hint string) {
+	exitMu.Lock()
+	defer exitMu.Unlock()
 	if exitState.kind != "" {
 		return
 	}
@@ -66,13 +78,19 @@ func noteExit(kind, msg, hint string) {
 // stderr line, so it has to name the failure that made the exit nonzero
 // last, not the first warning on the way to it.
 func replaceExit(kind, msg, hint string) {
+	exitMu.Lock()
+	defer exitMu.Unlock()
 	exitState.kind = kind
 	exitState.msg = msg
 	exitState.hint = hint
 }
 
 // lastFailExit returns the most recent failExit sentence.
-func lastFailExit() string { return exitState.lastWrite }
+func lastFailExit() string {
+	exitMu.Lock()
+	defer exitMu.Unlock()
+	return exitState.lastWrite
+}
 
 // failExit prints msg to stderr and records it as the JSON error of kind.
 // Text mode still ends in the prose; JSON appends the same sentence as the
@@ -80,7 +98,9 @@ func lastFailExit() string { return exitState.lastWrite }
 // different failure than the line above it.
 func failExit(kind, msg string) int {
 	fmt.Fprintln(os.Stderr, msg)
+	exitMu.Lock()
 	exitState.lastWrite = msg
+	exitMu.Unlock()
 	noteExit(kind, msg, "")
 	switch kind {
 	case "usage", "tty_required", "confirmation_required", "not_found", "conflict":
@@ -199,20 +219,23 @@ func defaultExitMessage(kind string, code int) string {
 // before the envelope, which stays last. Text mode keeps the prose already
 // written. Exit 0 writes nothing.
 func writeExitEnvelope(code int) {
-	if code == 0 || !exitState.json {
+	exitMu.Lock()
+	snap := exitState
+	exitMu.Unlock()
+	if code == 0 || !snap.json {
 		return
 	}
-	kind := exitState.kind
+	kind := snap.kind
 	if kind == "" {
 		kind = kindForCode(code)
 	}
-	msg := exitState.msg
+	msg := snap.msg
 	if msg == "" {
 		msg = defaultExitMessage(kind, code)
 	}
 	msg = normalize.Sanitize(strings.ReplaceAll(msg, "\n", "; "))
 	errObj := map[string]any{"kind": kind, "message": msg}
-	if hint := normalize.Sanitize(exitState.hint); hint != "" {
+	if hint := normalize.Sanitize(snap.hint); hint != "" {
 		errObj["hint"] = hint
 	}
 	enc := json.NewEncoder(os.Stderr)
