@@ -371,16 +371,28 @@ func appendIndexLocked(s Summary) (err error) {
 	}
 	line = append(line, '\n')
 	if cachedIndexKnown(s.RunID) {
-		return rewriteIndexDropping(s.RunID, line)
+		if err := rewriteIndexDropping(s.RunID, line); err != nil {
+			return err
+		}
+		cacheIndexID(s.RunID)
+		return nil
 	}
 	drop, err := indexNamesRun(s.RunID)
 	if err != nil {
 		return err
 	}
 	if drop {
-		return rewriteIndexDropping(s.RunID, line)
+		if err := rewriteIndexDropping(s.RunID, line); err != nil {
+			return err
+		}
+		cacheIndexID(s.RunID)
+		return nil
 	}
-	return appendLinesLocked(line)
+	if err := appendLinesLocked(line); err != nil {
+		return err
+	}
+	cacheIndexID(s.RunID)
+	return nil
 }
 
 // appendLinesLocked writes already-marshalled, newline-terminated index

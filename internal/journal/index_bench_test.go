@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -75,6 +76,7 @@ func BenchmarkAppendIndexLocked(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
+			beforeDev, beforeIno := indexIno(b, path)
 			if err := appendIndexLocked(row); err != nil {
 				b.Fatal(err)
 			}
@@ -85,7 +87,16 @@ func BenchmarkAppendIndexLocked(b *testing.B) {
 			if len(grown) <= len(snapshot) {
 				b.Fatalf("appendIndexLocked left the index at %d bytes, was %d: the row never landed", len(grown), len(snapshot))
 			}
+			// The fresh id must take the append, not a rewrite: the timed
+			// loop restores these bytes with WriteFile (same inode), so a
+			// rewrite here would time commitIndex against a snapshot its
+			// own restore undoes, and a later rewrite would read a file
+			// this probe never rewrote.
+			if dev, ino := indexIno(b, path); dev != beforeDev || ino != beforeIno {
+				b.Fatalf("fresh append replaced the index (dev %d ino %d, was %d %d): the rewrite ran, not the append this benchmark names", dev, ino, beforeDev, beforeIno)
+			}
 			restore()
+			clearIndexCache()
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
@@ -94,10 +105,45 @@ func BenchmarkAppendIndexLocked(b *testing.B) {
 				}
 				b.StopTimer()
 				restore()
+				// The append parked the timed id; the restore put the
+				// file back without it, so the next iteration must start
+				// cold or it takes the cached-known rewrite instead of
+				// the scan and append this benchmark names.
+				clearIndexCache()
 				b.StartTimer()
 			}
 		})
 	}
+}
+
+// indexIno is the file identity a rewrite changes and an append keeps:
+// WriteStreamAtomic renames a fresh temp over index.jsonl, so inode (and
+// device) differ after commitIndex while appendLinesLocked keeps both. The
+// append benchmarks pin their branch on it because row counts alone cannot:
+// a rewrite that dropped and re-added the timed row leaves one row, as an
+// append of a fresh id does.
+func indexIno(b *testing.B, path string) (uint64, uint64) {
+	b.Helper()
+	st, err := os.Stat(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		b.Fatalf("stat %s: no syscall.Stat_t", path)
+	}
+	return uint64(sys.Dev), sys.Ino
+}
+
+// clearIndexCache drops every parked id, as commitIndex does on a rewrite,
+// so a benchmark iteration starts from the cold cache its snapshot implies:
+// no prior iteration's append may park the timed id and reroute the next
+// iteration through cachedIndexKnown instead of the scan it names.
+func clearIndexCache() {
+	cachedIndexState.Lock()
+	cachedIndexState.ids = nil
+	cachedIndexState.genKnown = false
+	cachedIndexState.Unlock()
 }
 
 // BenchmarkAppendIndexLockedDuplicate measures the other ending: a row
@@ -152,6 +198,7 @@ func BenchmarkAppendIndexLockedDuplicate(b *testing.B) {
 			// Probe: the rewrite must leave the timed id present exactly
 			// once, carrying the new row. A plain append would leave it
 			// twice; a no-op would leave the old row in place.
+			beforeDev, beforeIno := indexIno(b, path)
 			if err := appendIndexLocked(row); err != nil {
 				b.Fatal(err)
 			}
@@ -166,10 +213,23 @@ func BenchmarkAppendIndexLockedDuplicate(b *testing.B) {
 			if !strings.Contains(string(after), `"path":"/home/u/.gauntlet/runs/2026-08-25/new.jsonl"`) {
 				b.Fatalf("duplicate append did not write the new row")
 			}
+			// Row counts cannot tell a rewrite from a drop-and-append that
+			// also leaves one row; the rename can. Without this a rewrite
+			// replaced by an in-place edit passes as the rewrite path.
+			if dev, ino := indexIno(b, path); dev == beforeDev && ino == beforeIno {
+				b.Fatalf("duplicate append kept inode %d: no rewrite ran, the append path took a duplicate this benchmark names", ino)
+			}
 			if len(after) == 0 || after[len(after)-1] != '\n' {
 				b.Fatalf("duplicate append left an unterminated index")
 			}
 			restore()
+			// The probe's rewrite bumped the generation and cleared the
+			// cache; the restore undoes the bytes but not the counter.
+			// Clearing here keeps the timed loop on the scan branch:
+			// a parked id from the probe would otherwise reroute it
+			// through cachedIndexKnown, timing the cache hit for the
+			// rewrite this benchmark names.
+			clearIndexCache()
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
@@ -178,6 +238,7 @@ func BenchmarkAppendIndexLockedDuplicate(b *testing.B) {
 				}
 				b.StopTimer()
 				restore()
+				clearIndexCache()
 				b.StartTimer()
 			}
 		})

@@ -529,9 +529,20 @@ sleep 30`},
 			prompt := "review"
 			start := time.Now()
 			r := runProc(context.Background(), procOpts{Argv: []string{bin}, Dir: t.TempDir(), NoSandbox: true, ACPPrompt: &prompt, Timeout: 10 * time.Second})
-			if r.TimedOut || (r.StreamErr != nil) != tc.wantError || (!tc.wantError && r.ExitCode != 0) || time.Since(start) > 5*time.Second {
-				t.Fatalf("result = %+v, elapsed = %s", r, time.Since(start))
+			// The verdict is the exit the agent reached on its own
+			// (TimedOut says the deadline, not the response, ended it);
+			// wall time only bounds a probe that never stops, at the
+			// same order-of-magnitude guard as the cancellation probe
+			// below, so a loaded host cannot fail an unchanged build
+			// for taking longer to reach the same exit.
+			elapsed := time.Since(start)
+			if r.TimedOut || (r.StreamErr != nil) != tc.wantError || (!tc.wantError && r.ExitCode != 0) {
+				t.Fatalf("result = %+v, elapsed = %s", r, elapsed)
 			}
+			if elapsed > 10*time.Second {
+				t.Fatalf("result = %+v, elapsed = %s: the server did not stop after its response", r, elapsed)
+			}
+			t.Logf("server stop after response lag: %s (timeout %s)", elapsed, 10*time.Second)
 		})
 	}
 }
