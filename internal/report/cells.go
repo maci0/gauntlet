@@ -88,9 +88,10 @@ func WrapIndent(s string, width, indent int) string {
 	}
 	var b strings.Builder
 	col := indent
-	for i, word := range strings.Split(s, " ") {
+	first := true
+	for word := range strings.SplitSeq(s, " ") {
 		n := Cells(word)
-		if i > 0 {
+		if !first {
 			if col+n+1 > width {
 				b.WriteString("\n" + strings.Repeat(" ", indent))
 				col = indent
@@ -101,6 +102,7 @@ func WrapIndent(s string, width, indent int) string {
 		}
 		b.WriteString(word)
 		col += n
+		first = false
 	}
 	return b.String()
 }

@@ -106,8 +106,11 @@ func Closest(want string, candidates []string) string {
 // name short enough that the shared limit would be noise: three edits turn
 // "limt" into "log", which reads as a guess rather than a correction.
 func ClosestWithin(want string, candidates []string, max int) string {
+	if want == "" || max < 0 {
+		return ""
+	}
 	wantNorm := NFC(want)
-	if wantNorm == "" || max < 0 {
+	if wantNorm == "" {
 		return ""
 	}
 	var wantArr [32]rune
@@ -123,12 +126,16 @@ func ClosestWithin(want string, candidates []string, max int) string {
 	var candArr [32]rune
 	candBuf := candArr[:0]
 	for _, c := range candidates {
-		candNorm := NFC(c)
-		if candNorm == "" {
+		if c == "" {
 			continue
 		}
+		candNorm := c
 		candLen := len(c)
 		if !IsASCII(c) {
+			candNorm = NFC(c)
+			if candNorm == "" {
+				continue
+			}
 			candLen = utf8.RuneCountInString(candNorm)
 		}
 		// A candidate farther off in length than the distance to beat

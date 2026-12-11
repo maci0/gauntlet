@@ -652,11 +652,25 @@ func (r *Repo) RenameBranch(ctx context.Context, from, to string) error {
 // renamedAlready reports whether from is gone and to exists, which is what a
 // rename of from to to leaves behind. The caller holds wtMu.
 func (r *Repo) renamedAlready(ctx context.Context, from, to string) bool {
-	if _, err := r.Tip(ctx, "refs/heads/"+from); err == nil {
-		return false // from still exists: the rename has not run
+	// One for-each-ref for both names: two rev-parse processes for a check
+	// whose answer is two booleans. The tab separates the fields because a
+	// refname may hold any other space (see RemoteBranchesWithPrefix).
+	out, err := r.run(ctx, gitQuick, "for-each-ref", "--format=%(refname)%09%(objectname)",
+		"--", "refs/heads/"+from, "refs/heads/"+to)
+	if err != nil {
+		return false // let the rename below report the failure
 	}
-	_, err := r.Tip(ctx, "refs/heads/"+to)
-	return err == nil
+	var fromSeen, toSeen bool
+	for _, line := range refNames(out) {
+		ref, _, _ := strings.Cut(line, "\t")
+		switch ref {
+		case "refs/heads/" + from:
+			fromSeen = true
+		case "refs/heads/" + to:
+			toSeen = true
+		}
+	}
+	return !fromSeen && toSeen
 }
 
 // FetchRemoteBranchTip downloads the selected remote branch and returns the

@@ -106,8 +106,7 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 // categories: the named sets first, then whatever no set claims, so every
 // review is reachable from the tree.
 func pickGroups(set prompt.Set) []ui.PickGroup {
-	describe := func(name string) ui.PickReview {
-		rev, _ := set.Get(name)
+	describe := func(name string, rev prompt.Review) ui.PickReview {
 		return ui.PickReview{Name: name, Desc: rev.Summary(), Project: rev.IsProject()}
 	}
 	claimed := map[string]bool{}
@@ -118,8 +117,8 @@ func pickGroups(set prompt.Set) []ui.PickGroup {
 		}
 		var members []ui.PickReview
 		for _, r := range prompt.Sets[name] {
-			if _, ok := set.Get(r); ok {
-				members = append(members, describe(r))
+			if rev, ok := set.Get(r); ok {
+				members = append(members, describe(r, rev))
 				claimed[r] = true
 			}
 		}
@@ -130,7 +129,8 @@ func pickGroups(set prompt.Set) []ui.PickGroup {
 	var rest []ui.PickReview
 	for _, name := range set.Names() {
 		if !claimed[name] {
-			rest = append(rest, describe(name))
+			rev, _ := set.Get(name)
+			rest = append(rest, describe(name, rev))
 		}
 	}
 	if len(rest) > 0 {

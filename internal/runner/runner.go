@@ -510,7 +510,12 @@ func (r *Runner) RequestFinish() { r.finish.Store(true); r.wakeLanes() }
 // the later loops' progress in the handoff if that repeat work shows up.
 func (ro *rolling) oldestLocked() (running, queued []string) {
 	oldest := 0
-	for _, q := range slices.Concat(ro.running, ro.queue) {
+	for _, q := range ro.running {
+		if oldest == 0 || q.loop < oldest {
+			oldest = q.loop
+		}
+	}
+	for _, q := range ro.queue {
 		if oldest == 0 || q.loop < oldest {
 			oldest = q.loop
 		}
