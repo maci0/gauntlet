@@ -202,11 +202,32 @@ def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
         said = proc.stderr.strip() or proc.stdout.strip() or "no output"
         msg = f"--suggest-agent gauntlet failed in {directory} (exit {proc.returncode}): {said}"
         raise SystemExit(msg)
-    return {
-        line.strip().split()[0]
-        for line in proc.stdout.splitlines()
-        if line.startswith("  ") and "-review" in line
-    }
+    # The header states how many reviews were picked; fewer listed lines
+    # than that count means the output was truncated or the format moved,
+    # and scoring the prefix that survived reads a partial run as a
+    # complete miss (or a complete agreement). Refuse the run whole,
+    # the way a failed run is refused above, naming the tree.
+    claimed: int | None = None
+    listed: set[str] = set()
+    for line in proc.stdout.splitlines():
+        if " suggests " in line and " of " in line:
+            parts = line.split()
+            for i, word in enumerate(parts[:-1]):
+                if word == "suggests":
+                    try:
+                        claimed = int(parts[i + 1])
+                    except ValueError:
+                        claimed = None
+                    break
+        if line.startswith("  ") and "-review" in line:
+            listed.add(line.strip().split()[0])
+    if claimed is not None and len(listed) < claimed:
+        msg = (
+            f"--suggest-agent gauntlet listed {len(listed)} of {claimed} "
+            f"claimed reviews in {directory}: nothing was compared"
+        )
+        raise SystemExit(msg)
+    return listed
 
 
 def main() -> None:
