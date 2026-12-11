@@ -1203,8 +1203,9 @@ symlinks, must exist, and must be directories. Standard agent state directories
 are created before confinement. Custom agents and build tools needing external
 cache directories need explicit grants. Nonstandard Git metadata directories
 need a grant too. Reads and network operations remain allowed. Like microagent,
-Linux handles filesystem rights introduced in ABIs 1, 2, 3 and 5 only when
-the kernel supports them; older kernels do not enforce newer rights such as
-truncation or device ioctls. Device exceptions allow stdio (`/dev/null` on
-Linux; `/dev/null`, `/dev/tty`, `/dev/dtracehelper` on macOS); the separate
+Linux handles filesystem rights introduced in ABIs 1, 2, 3, 5 and 9 only when
+the kernel supports them (`landlockAccess`, `internal/runner/sandbox_linux.go`);
+older kernels do not enforce newer rights such as truncation or device ioctls.
+Device exceptions allow stdio (`/dev/null` on Linux; `/dev/null`, `/dev/tty`,
+`/dev/dtracehelper` on macOS); the separate
 session still detaches the agent from the operator's terminal.

@@ -112,6 +112,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   registers custom agents' transcript roots with `RegisterSpec` rather than
   loading `agents.json` through `agentusage`, and the journal omits the
   high-volume `output` and `usage` events.
+- The design doc now names Landlock ABI 9 (`LANDLOCK_ACCESS_FS_RESOLVE_UNIX`)
+  beside ABIs 1, 2, 3 and 5, and the CLI reference now places the effective
+  seed after the run banner rather than as the first line.
 
 ### Added
 
