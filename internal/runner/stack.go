@@ -652,6 +652,13 @@ func stackLayerIndex(name string) (int, bool) {
 		}
 		n := 0
 		for _, c := range rest[:i] {
+			// Refuse before the multiply, not after it: the post-check
+			// below only sees a value already wrapped on a 32-bit int,
+			// where "4294967297" folds to 1 and groups under layer 1.
+			// (1<<30)/10 keeps the next step under 2^31 on every int width.
+			if n > (1<<30)/10 {
+				return 0, false
+			}
 			n = n*10 + int(c-'0')
 			if n > 1<<30 {
 				return 0, false

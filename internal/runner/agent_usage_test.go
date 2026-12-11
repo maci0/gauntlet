@@ -491,10 +491,34 @@ func TestByAgentRateUsesTimedShareAlone(t *testing.T) {
 	}
 }
 
-// TestPublishDropsNonFiniteElapsed pins the journal contract at the bus:
-// JSON encodes neither NaN nor infinities, so Publish must hand subscribers
-// a finite Elapsed or the journal consumer's encode fails and the
-// review_end record is lost.
+// TestStackLayerIndexRefusesWrappedPositions pins the pre-multiply guard:
+// a field past 1<<30 must refuse whatever width int is, never wrap through
+// the post-multiply check into a small layer another stack's branch owns
+// (on a 32-bit int, "4294967297" used to parse as layer 1).
+func TestStackLayerIndexRefusesWrappedPositions(t *testing.T) {
+	for _, name := range []string{
+		"review/4294967297-x-review",
+		"review/8589934593-x-review",
+		"review/999999999999-x-review",
+		"review/99999999999999999999-x-review",
+		"review/02-4294967297-x-review",
+	} {
+		if got, ok := stackLayerIndex(name); ok {
+			t.Errorf("stackLayerIndex(%q) = %d, true; want refused", name, got)
+		}
+	}
+	// The boundary itself still parses: 1<<30 is in, 1<<30+1 is out.
+	if got, ok := stackLayerIndex("review/1073741824-x-review"); got != 1<<30 || !ok {
+		t.Errorf("stackLayerIndex at ceiling = %d, %v; want %d, true", got, ok, 1<<30)
+	}
+	if _, ok := stackLayerIndex("review/1073741825-x-review"); ok {
+		t.Error("stackLayerIndex past ceiling parsed as a layer")
+	}
+}
+
+// TestPublishDropsNonFiniteElapsed pins the journal contract at the bus: JSON
+// encodes neither NaN nor infinities, so Publish must hand subscribers a finite
+// Elapsed or the journal consumer's encode fails and the review_end record is lost.
 func TestPublishDropsNonFiniteElapsed(t *testing.T) {
 	for _, elapsed := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 		bus := NewBus()
