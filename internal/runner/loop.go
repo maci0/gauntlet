@@ -273,6 +273,13 @@ func (r *Runner) stackPass(loopNo int) int {
 // name, so lanes running concurrently cannot change each other's draws and a
 // seeded run replays regardless of scheduling.
 func (r *Runner) pickAgent(review string, exclude map[agent.Spec]bool) agent.Spec {
+	// Pick in place over the pool without materializing it: the draw
+	// index is over the eligible list, so nth eligible is the pick.
+	// Exclusions are rare (a retry), so the common no-exclude case is
+	// one index into the configured slice and no allocation.
+	if len(exclude) == 0 {
+		return r.cfg.Agents[drawIndex(r.seed, "agent\x00"+review, len(r.cfg.Agents))]
+	}
 	pool := make([]agent.Spec, 0, len(r.cfg.Agents))
 	for _, a := range r.cfg.Agents {
 		if !exclude[a] {

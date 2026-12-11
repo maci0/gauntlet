@@ -85,11 +85,52 @@ func Document(s string) string {
 	if !strings.Contains(s, "\n") {
 		return Display(s)
 	}
+	// Fast path: '\n' is printable ASCII for Sanitize except it is a
+	// control rune (isControl), so Sanitize whole-string would drop it.
+	// Judge the whole document with the same whole-string helpers Display
+	// uses, minus the line break: a document with no ESC and no byte
+	// needing a rewrite (tab->space, control/format dropped, invalid
+	// UTF-8 repaired) except '\n' itself is returned unchanged, with no
+	// Split/Join copies. Prompt bodies (show-prompt, every launch) are
+	// clean multiline text, so this is the common case.
+	if strings.IndexByte(s, 0x1b) < 0 && documentClean(s) {
+		return s
+	}
 	lines := strings.Split(s, "\n")
 	for i, line := range lines {
 		lines[i] = Display(line)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// documentClean reports whether every rune of s other than '\n' would
+// pass Sanitize unchanged: no tab, control, formatting, or invalid byte.
+// It mirrors Sanitize's scan exactly, with '\n' exempted; the printable
+// ASCII sweep first (Sanitize's own fast path, '\n' allowed) keeps the
+// common all-ASCII prompt to one byte scan with no rune decode.
+func documentClean(s string) bool {
+	ascii := true
+	for i := 0; i < len(s); i++ {
+		if (s[i] < 0x20 && s[i] != '\n') || s[i] > 0x7e {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		return true
+	}
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == '\n' {
+			i += size
+			continue
+		}
+		if (r == utf8.RuneError && size <= 1) || needsStripControl(r) {
+			return false
+		}
+		i += size
+	}
+	return true
 }
 
 // Repair turns every byte that is not valid UTF-8 into U+FFFD, one per byte,

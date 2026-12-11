@@ -109,6 +109,13 @@ func textKey(k string) bool {
 	return false
 }
 
+// containsThinkingWord reports whether s names a reasoning stream:
+// 'thinking' or 'reasoning', already lower-cased by lowerKey. One scan
+// when 'thinking' hits (the common name); two only on a miss.
+func containsThinkingWord(s string) bool {
+	return strings.Contains(s, "thinking") || strings.Contains(s, "reasoning")
+}
+
 // thinkingTextKey reports whether a string value under k is reasoning output.
 func thinkingTextKey(k string) bool {
 	switch k {
@@ -282,8 +289,10 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 
 	// typeStr and kindStr arrive already lowered by lowerKey, so the
 	// scans below are plain substring and prefix tests, not folds.
-	thinkingHere := inThinking || strings.Contains(typeStr, "thinking") || strings.Contains(typeStr, "reasoning") ||
-		strings.Contains(kindStr, "thinking") || strings.Contains(kindStr, "reasoning")
+	// Short-circuit on inThinking (already true for nested reasoning
+	// payloads) and check each string once: 'thinking' before
+	// 'reasoning', so a short-circuit miss still costs one scan sweep.
+	thinkingHere := inThinking || containsThinkingWord(typeStr) || containsThinkingWord(kindStr)
 	kindDelta := strings.HasSuffix(kindStr, "_delta")
 	for _, f := range fields {
 		switch {
