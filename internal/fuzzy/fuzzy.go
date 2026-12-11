@@ -179,10 +179,15 @@ func ClosestWithin(want string, candidates []string, max int) string {
 	if wantNorm == "" {
 		return ""
 	}
-	wantN := utf8.RuneCountInString(wantNorm)
+	// ASCII-ness decides the fold path, so one IsASCII scan answers
+	// both: RuneCount first would re-scan the same bytes, and for an
+	// ASCII string rune count equals byte length, the bound that
+	// actually gates the stack array. Non-ASCII keeps the folded path,
+	// which appends (growing past the array when needed) unchanged.
+	wantASCII := IsASCII(wantNorm)
 	var wantArr [32]rune
 	wantRunes := wantArr[:0]
-	if wantN <= len(wantArr) && IsASCII(wantNorm) {
+	if wantASCII && len(wantNorm) <= len(wantArr) {
 		wantRunes = foldRunesIntoASCII(wantNorm, wantRunes)
 	} else {
 		wantRunes = foldRunesInto(wantNorm, wantRunes)
