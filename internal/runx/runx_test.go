@@ -23,8 +23,8 @@ func TestWriterKeepsThenDiscards(t *testing.T) {
 	if err != nil || n != 11 {
 		t.Fatalf("Write = %d, %v", n, err)
 	}
-	if !w.Hit || w.String() != "hello wo" {
-		t.Fatalf("got %q hit=%v", w.String(), w.Hit)
+	if !w.Capped() || w.String() != "hello wo" {
+		t.Fatalf("got %q hit=%v", w.String(), w.Capped())
 	}
 	n, err = w.Write([]byte("more"))
 	if err != nil || n != 4 || w.String() != "hello wo" {
@@ -242,8 +242,8 @@ func TestWriterUnlimited(t *testing.T) {
 	if err != nil || n != 11 {
 		t.Fatalf("Write = %d, %v", n, err)
 	}
-	if w.Hit || w.String() != "hello world" {
-		t.Fatalf("unlimited write: hit=%v, got=%q", w.Hit, w.String())
+	if w.Capped() || w.String() != "hello world" {
+		t.Fatalf("unlimited write: hit=%v, got=%q", w.Capped(), w.String())
 	}
 	n, err = w.Write([]byte(" more"))
 	if err != nil || n != 5 || w.String() != "hello world more" {
@@ -311,11 +311,11 @@ func TestBound(t *testing.T) {
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
-	if !out.Hit || out.String() != "1234567890" {
-		t.Fatalf("out: hit=%v got=%q", out.Hit, out.String())
+	if !out.Capped() || out.String() != "1234567890" {
+		t.Fatalf("out: hit=%v got=%q", out.Capped(), out.String())
 	}
-	if !errOut.Hit || errOut.String() != "abcdefghij" {
-		t.Fatalf("errOut: hit=%v got=%q", errOut.Hit, errOut.String())
+	if !errOut.Capped() || errOut.String() != "abcdefghij" {
+		t.Fatalf("errOut: hit=%v got=%q", errOut.Capped(), errOut.String())
 	}
 }
 

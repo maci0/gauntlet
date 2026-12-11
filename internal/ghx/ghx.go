@@ -295,7 +295,7 @@ func (c Client) run(ctx context.Context, args ...string) ([]byte, error) {
 		}
 		return out.Bytes(), err
 	}
-	if out.Hit || errOut.Hit {
+	if out.Capped() || errOut.Capped() {
 		return out.Bytes(), fmt.Errorf("gh output exceeded %d bytes", ghOutputMax)
 	}
 	return out.Bytes(), nil

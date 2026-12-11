@@ -49,19 +49,27 @@ const WaitGrace = 10 * time.Second
 // not back-pressure the child into a hang. Hit is set once the cap is
 // exceeded, so the caller can refuse a truncated listing.
 //
-// Write and Bytes/String are safe for concurrent use after construction
-// (Limit fixed): exec's copying goroutine writes while a caller may still
-// read, and the mutex makes that interleaving a defined snapshot instead
-// of interleaved buffer surgery. Bytes returns a copy, since the buffer's
-// own slice would alias the next Write. Hit is the one field a caller
-// reads directly, so its read is ordered only after the copy goroutines
-// have been joined (cmd.Run returning) — the way every caller here uses
-// it; a read concurrent with Write still races on it.
+// Write and Bytes/String/Capped are safe for concurrent use after
+// construction (Limit fixed): Write runs on exec's copy goroutine, which
+// writes while a caller may still read, and the mutex makes that
+// interleaving a defined snapshot instead of interleaved buffer surgery.
+// When WaitDelay expires, Cmd.Run returns while that goroutine may still
+// be writing: the grandchild holding the output pipe is exactly the case
+// WaitDelay exists for, and its bytes are still landing in the buffer after
+// Run returns. Reads through String, Bytes and Capped therefore go through
+// mu, and Bytes returns a copy, since handing the buffer's own slice to a
+// caller racing a late Write would still race whatever copy the caller
+// then reads from it, and the buffer's own slice would alias the next
+// Write. Hit is the one field a caller reads directly, so its read is
+// ordered only after the copy goroutines have been joined (cmd.Run
+// returning) with no grandchild holding the pipe — the way every caller
+// here uses it; a read concurrent with Write still races on it, and new
+// code reads Capped instead.
 type Writer struct {
 	mu    sync.Mutex
 	buf   bytes.Buffer
 	Limit int
-	Hit   bool
+	Hit   bool // guarded by mu; read it through Capped()
 }
 
 func (w *Writer) Write(p []byte) (int, error) {
@@ -84,10 +92,19 @@ func (w *Writer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// Capped reports whether the cap was exceeded. It is the read-side half of
+// Hit: a direct read of the field races a late Write still running after
+// WaitDelay.
+func (w *Writer) Capped() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.Hit
+}
+
 func (w *Writer) Bytes() []byte {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return append([]byte(nil), w.buf.Bytes()...)
+	return bytes.Clone(w.buf.Bytes())
 }
 
 func (w *Writer) String() string {
