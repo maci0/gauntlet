@@ -162,8 +162,9 @@ back, so no cell is transcribed by hand.
   output: `internal/ui/shots_test.go` writes the `.ansi` frames and nothing
   else does, and the script exports and rasterizes them. Refresh them when
   the screen changes shape; the script needs uv, chromium, ImageMagick,
-  fontconfig (`fc-match`), and the DejaVu Sans Mono and MesloLGS Nerd Font
-  Mono faces `render.py` names, and nothing else in the build reads them.
+  ffmpeg (for the site's lossless WebP screenshot twins), fontconfig
+  (`fc-match`), and the DejaVu Sans Mono and MesloLGS Nerd Font Mono faces
+  `render.py` names, and nothing else in the build reads them.
 - `docs/THREAT_MODEL.md` carries a `Last reviewed: <date> against commit
   <sha>` stamp. Its `Makefile:<line>` pointers are checked against the named
   target by `TestDocsPointAtTheMakefileLineTheyName`

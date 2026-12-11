@@ -17,15 +17,19 @@ import (
 // 2x16px padding), so the 2574px original is 2.8x the pixels a visitor
 // displays and, at 83919 bytes against 32488 at 928px, most of what the
 // page costs to fetch. The page therefore serves resized variants through
-// srcset and keeps the original only as the largest candidate. This holds
-// the three together: each variant exists and is a complete PNG, its IHDR
-// is the source scaled to its name, its bytes are smaller than the
-// source's, and the img tag declares the srcset, a sizes matching the
-// column, and lazy loading, since the screenshot sits below the tagline
-// and the calls to action that are the first paint. A variant regenerated
-// at another size, a truncated one, or a srcset that stops matching the
-// files, fails here instead of silently returning the original bytes to
-// the column.
+// srcset and keeps the original only as the largest candidate. A
+// lossless WebP twin of each candidate (a picture source ahead of the
+// PNG img) is pixel-identical (RGBA-equal) and smaller at every width,
+// so a browser that decodes WebP downloads the smaller file and one
+// that does not keeps the PNG. This holds the three together: each
+// variant exists in both formats and is a complete PNG, its IHDR is
+// the source scaled to its name, its bytes are smaller than the
+// source's (and the WebP's than the PNG's), and the img tag declares
+// the srcset, a sizes matching the column, and lazy loading, since the
+// screenshot sits below the tagline and the calls to action that are
+// the first paint. A variant regenerated at another size, a truncated
+// one, or a srcset that stops matching the files, fails here instead
+// of silently returning the original bytes to the column.
 func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 	pngSize := func(name string) (uint32, uint32, int64) {
 		t.Helper()
@@ -91,5 +95,46 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 	}
 	if strings.Contains(logo, `loading="lazy"`) {
 		t.Error("the wordmark above the fold is lazy-loaded, so the heading paints without its name")
+	}
+	// The WebP twins a WebP-capable browser downloads instead of the PNG.
+	// Each is RIFF/WEBP with a lossless VP8L chunk at the source's canvas
+	// size, smaller than the PNG at the same width, and the picture must
+	// offer them in the same srcset/sizes shape as the PNG candidates, so
+	// the smaller encoding is the one a modern browser picks per width.
+	for _, name := range []string{"dashboard-928.webp", "dashboard-1856.webp", "dashboard.webp"} {
+		b, err := os.ReadFile(filepath.Join(siteRoot(t), name))
+		if err != nil {
+			t.Fatalf("reading site/public/%s: %v", name, err)
+		}
+		if len(b) < 30 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" || string(b[12:16]) != "VP8L" {
+			t.Fatalf("site/public/%s is not a lossless WebP", name)
+		}
+		pngName := strings.TrimSuffix(name, ".webp") + ".png"
+		if _, _, pngBytes := pngSize(pngName); int64(len(b)) >= pngBytes {
+			t.Errorf("%s is %d bytes, no smaller than the %d-byte %s it is a twin of", name, len(b), pngBytes, pngName)
+		}
+	}
+	pic := ""
+	for _, cand := range regexp.MustCompile(`(?s)<picture>.*?</picture>`).FindAllString(readSiteFile(t, "index.html"), -1) {
+		if strings.Contains(cand, "dashboard-928.webp") {
+			pic = cand
+			break
+		}
+	}
+	if pic == "" {
+		t.Fatal("the screenshot has no picture element, so WebP-capable browsers download the PNG")
+	}
+	for _, want := range []string{
+		`<source type="image/webp" srcset="dashboard-928.webp 928w, dashboard-1856.webp 1856w, dashboard.webp 2574w">`,
+		`sizes="(max-width: 960px) calc(100vw - 32px), 928px"`,
+	} {
+		if !strings.Contains(siteShotImgRe.FindString(pic)+pic, want) && !strings.Contains(pic, want) {
+			t.Errorf("the screenshot picture does not declare %s: %s", want, pic[:min(len(pic), 200)])
+		}
+	}
+	// A picture source without sizes inherits the img's; the source here
+	// must not claim a different candidate set than the img fallback.
+	if strings.Contains(pic, `sizes=`) && !strings.Contains(pic, `sizes="(max-width: 960px) calc(100vw - 32px), 928px"`) {
+		t.Error("the WebP source demotes the column's sizes, so the browser picks the wrong candidate width")
 	}
 }

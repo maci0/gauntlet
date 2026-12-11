@@ -1969,6 +1969,7 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 		"command -v bash",       // as scripts/shots.sh's shebang names it
 		"command -v magick",     // as scripts/shots.sh reads it
 		"command -v convert",    // as scripts/shots.sh reads it
+		"command -v ffmpeg",     // as scripts/shots.sh reads it for the WebP twins
 		"google-chrome-stable",  // as scripts/shots.sh reads it
 		`mkdir -p "$(TMPDIR)"`,  // the test scratch directory test-tmpdir creates
 		"command -v tar",        // the archive repro cuts twice

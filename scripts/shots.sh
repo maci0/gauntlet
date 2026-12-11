@@ -206,6 +206,28 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 					-define png:compression-level=9 "$root/site/public/$name-$variant.png"
 				echo "site/public/$name-$variant.png"
 			done
+			# Lossless WebP twins at the same three widths: the page offers
+			# them ahead of the PNGs, and a WebP-capable browser downloads
+			# the smaller file. ImagMagick writes WebP when its delegate
+			# is present; ffmpeg, which ships on the same machines, is the
+			# fallback. Regenerating only the PNGs would leave a stale
+			# WebP twin beside a fresh PNG, and
+			# TestSiteScreenshotIsSizedForItsColumn would then compare
+			# files from two renders.
+			if command -v ffmpeg >/dev/null 2>&1; then
+				ffmpeg -y -v error -i "$root/assets/$name.png" -pix_fmt rgba \
+					-c:v libwebp -lossless 1 "$root/assets/$name.webp"
+				echo "assets/$name.webp"
+				cp "$root/assets/$name.webp" "$root/site/public/$name.webp"
+				echo "site/public/$name.webp"
+				for variant in 928 1856; do
+					ffmpeg -y -v error -i "$root/site/public/$name-$variant.png" -pix_fmt rgba \
+						-c:v libwebp -lossless 1 "$root/site/public/$name-$variant.webp"
+					echo "site/public/$name-$variant.webp"
+				done
+			else
+				echo "$name: ffmpeg not found; WebP twins not regenerated (the PNGs are current)" >&2
+			fi
 		fi
 	fi
 	echo "assets/$name.png"

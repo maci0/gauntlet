@@ -29,6 +29,15 @@
 /dashboard-1856.png
   Cache-Control: public, max-age=3600
 
+/dashboard.webp
+  Cache-Control: public, max-age=3600
+
+/dashboard-928.webp
+  Cache-Control: public, max-age=3600
+
+/dashboard-1856.webp
+  Cache-Control: public, max-age=3600
+
 /logo-dark.svg
   Cache-Control: public, max-age=3600
 

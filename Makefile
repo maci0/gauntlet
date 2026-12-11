@@ -1392,6 +1392,11 @@ doctor: ## report every missing prerequisite in one run, with what to install
 	else \
 		bad "ImageMagick (magick or convert)" "install ImageMagick; scripts/shots.sh writes and strips the screenshot PNGs with it" "shots"; \
 	fi; \
+	if command -v ffmpeg >/dev/null 2>&1; then \
+		ok "ffmpeg (scripts/shots.sh writes the site's lossless WebP screenshot twins with it)"; \
+	else \
+		bad "ffmpeg" "install ffmpeg; scripts/shots.sh writes the lossless WebP twins with it" "shots"; \
+	fi; \
 	if command -v bash >/dev/null 2>&1; then \
 		ok "bash (scripts/shots.sh runs under it)"; \
 	else \

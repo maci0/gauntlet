@@ -37,8 +37,8 @@ func TestSiteServesCopiesOfTheShippedAssets(t *testing.T) {
 		name := ent.Name()
 		// The page and its header file are written here rather than copied.
 		// The resized screenshot variants are derived from dashboard.png by
-		// scripts/shots.sh (see TestSiteScreenshotIsSizedForItsColumn), so
-		// they have no assets/ copy to compare against.
+		// scripts/shots.sh (see TestSiteScreenshotIsSizedForItsColumn) in both
+		// formats, so they have no assets/ copy to compare against.
 		if ent.IsDir() || name == "_headers" || name == "index.html" || strings.HasPrefix(name, "dashboard-") {
 			continue
 		}

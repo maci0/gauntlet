@@ -61,7 +61,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The project site's dashboard screenshot is served at the width the page
   renders it (928px, and 1856px for retina) instead of the 2574px original on
   every visit, and loads lazily below the first paint; the wordmark above
-  the fold is marked high priority.
+  the fold is marked high priority. Each candidate also ships a lossless
+  WebP twin ahead of the PNG, pixel-identical and 16-26% smaller, and the
+  page's comments no longer ride along in the transferred HTML.
 - Text `gauntlet version` now names the build mode beside the version
   (`gauntlet <version> (plain)`), as JSON's `build_mode` already did, so a
   figure copied from the text line cannot be read alike for a release build

@@ -9,157 +9,90 @@
 <meta property="og:type" content="website">
 <meta property="og:title" content="gauntlet">
 <meta property="og:description" content="70 specialized review prompts, dispatched to the AI coding agents you already have installed, applying fixes to the working tree.">
-<!-- The preview is the dashboard the binary actually draws, not a generated
-     card: a link preview showing this product's own screen is the identity
-     asset a stock template never has. -->
 <meta property="og:image" content="https://gauntlet.rocks/dashboard.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#f6f9fa" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#11191e" media="(prefers-color-scheme: dark)">
-<!-- One hue, and it is the mark's. --accent is the arrow teal of
-     assets/mark.svg (#0e96a8) pulled one step per surface until it clears the
-     4.5:1 text floor on the page, on the panel, and inverted as the primary
-     button's fill. The neutrals are the chevron slate of the same mark. The
-     dashboard's own terminal tokens are cMark in internal/ui/theme.go, and
-     site_test.go pins all three together, so a page that stops being this
-     product fails the suite. -->
 <style>
 :root {
-  --bg: #f6f9fa;
-  --fg: #1b2830;
-  --muted: #556a7b;
-  --accent: #0b7684;
-  --panel: #e8eff2;
-  --line: #d3dee3;
-  --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
-  /* The proportional stack the README body is set in, named once: a second
-     spelling beside --mono is unmanaged drift, and a page whose only face is
-     the platform default is the interchangeable default. */
-  --sans: "Avenir Next", Avenir, "Segoe UI", system-ui, -apple-system, sans-serif;
-  /* One radius token, read by the buttons and the code panel alike. The
-     terminal frames those panels with square instrument corners, so the
-     page's corners stay small: a large radius on every box is the generated
-     look, and a radius per element is three looks. */
-  --radius: 2px;
-  --measure: 62ch;
-  color-scheme: light dark;
+--bg: #f6f9fa;
+--fg: #1b2830;
+--muted: #556a7b;
+--accent: #0b7684;
+--panel: #e8eff2;
+--line: #d3dee3;
+--mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+--sans: "Avenir Next", Avenir, "Segoe UI", system-ui, -apple-system, sans-serif;
+--radius: 2px;
+--measure: 62ch;
+color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #11191e;
-    --fg: #dce7ec;
-    --muted: #9aadba;
-    --accent: #0f9bad;
-    --panel: #1a252c;
-    --line: #2a3a44;
-  }
+:root {
+--bg: #11191e;
+--fg: #dce7ec;
+--muted: #9aadba;
+--accent: #0f9bad;
+--panel: #1a252c;
+--line: #2a3a44;
+}
 }
 * { box-sizing: border-box; }
 body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--fg);
-  /* rem, not px: a size set in px ignores a root font-size preference, so a
-     reader who enlarged the browser's default text saw a page still at its
-     own 17px. rem follows that preference and scales with zoom. */
-  font: 1.0625rem/1.6 var(--sans);
+margin: 0;
+background: var(--bg);
+color: var(--fg);
+font: 1.0625rem/1.6 var(--sans);
 }
-/* One column, three landmarks: header (banner), main, and footer
-   (contentinfo) share the measure so a screen-reader landmark jump lands on
-   the same left edge the eye reads (SC 1.3.1). A header nested in main is
-   no banner at all, and a footer inside main is no contentinfo, so the
-   landmarks are siblings each carrying the column rule. */
 .col { max-width: 960px; margin: 0 auto; padding: 0 16px; }
 header.col { padding-top: 56px; }
 main.col { padding-top: 0; }
 footer.col { padding-bottom: 72px; }
-/* The h1 wraps the wordmark and nothing else: it carries no text of its own,
-   so its default size only sets a line box the mark then sits on. Zeroing the
-   margins is the whole fix; the font size stays, because the alt text of an
-   image that fails to load is the one thing this heading would render. */
 h1 { margin: 0 0 24px; }
 header img { width: min(420px, 100%); height: auto; display: block; }
-/* The wordmark is monospace in the mark itself, and the running text hangs
-   from its left edge: a centered column of even sections is the shape any
-   generated page has, and this one reads as a left edge the eye returns to.
-   --measure caps the line length the way the terminal caps its panel width. */
 .tagline {
-  font-size: 1.15rem; line-height: 1.5; color: var(--muted);
-  max-width: var(--measure); margin: 20px 0 28px;
+font-size: 1.15rem; line-height: 1.5; color: var(--muted);
+max-width: var(--measure); margin: 20px 0 28px;
 }
 .cta { display: flex; gap: 10px; flex-wrap: wrap; }
 .cta a {
-  padding: 10px 20px; border-radius: var(--radius); text-decoration: none; font-weight: 600;
-  border: 1px solid var(--accent); color: var(--accent);
+padding: 10px 20px; border-radius: var(--radius); text-decoration: none; font-weight: 600;
+border: 1px solid var(--accent); color: var(--accent);
 }
 .cta a.primary { background: var(--accent); color: var(--bg); }
 .shot { display: block; width: 100%; height: auto; margin: 48px 0; border: 1px solid var(--line); }
-/* Section heads are the lane panel titles in the terminal: small, dimmed, and
-   the vocabulary beside them is the command vocabulary the CLI is read in, so
-   it is set in the same mono the wordmark is. The scale has three steps, not
-   one: the wordmark, the section head, and the body it introduces. */
 h2 {
-  font-family: var(--mono); font-size: 0.95rem; font-weight: 700;
-  letter-spacing: 0.02em; text-transform: uppercase;
-  color: var(--muted); margin: 56px 0 16px;
+font-family: var(--mono); font-size: 0.95rem; font-weight: 700;
+letter-spacing: 0.02em; text-transform: uppercase;
+color: var(--muted); margin: 56px 0 16px;
 }
-/* Generated content is part of a heading's accessible name: the slashes
-   drawn before every section head were announced as part of its name.
-   They now sit in the heading text as aria-hidden decoration, so the
-   name is the words alone (SC 4.1.2) while the visual prompt stays. The
-   accent color the pseudo-element carried moves to that span. */
 p { max-width: var(--measure); }
 ul { padding-inline-start: 1.2em; max-width: var(--measure); }
 h2 span[aria-hidden="true"] { color: var(--accent); }
-/* The feature list is the lane rows in the terminal, not three identical
-   cards: each item hangs from one left rule, so the list reads as instruments,
-   one per line, and the lead word takes the mark's hue as the dashboard's
-   lane names do. */
 li { margin: 10px 0; border-inline-start: 2px solid var(--line); padding-inline-start: 12px; }
 li strong { color: var(--accent); }
-/* WCAG 2.4.7 Focus Visible: the ring is drawn here rather than left to the
-   user agent, so it is this page's own token against this page's own
-   backgrounds on both color schemes, and it is never removed. :focus-visible
-   keeps it off a mouse press, which the default outline does not. */
 a:focus-visible {
-  outline: 3px solid var(--fg);
-  outline-offset: 2px;
-  border-radius: var(--radius);
+outline: 3px solid var(--fg);
+outline-offset: 2px;
+border-radius: var(--radius);
 }
 .cta a:focus-visible { outline-offset: 3px; }
 a { color: var(--accent); text-decoration: underline; text-underline-offset: 0.15em; }
-/* .cta a above sets text-decoration: none at higher specificity, so the
-   button-styled pair keeps its border-and-fill distinction without an
-   underline through the label. */
 code { font: 0.9em var(--mono); }
 pre {
-  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
-  padding: 14px 16px; line-height: 1.5;
-  /* WCAG 1.4.10 Reflow: a scroll container inside the page is a horizontal
-     scrollbar for the whole document at 320px, so the block wraps instead of
-     scrolling sideways. pre-wrap keeps the indentation the commands are read
-     by and lets a long token break. */
-  white-space: pre-wrap;
-  overflow-wrap: break-word;
+background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+padding: 14px 16px; line-height: 1.5;
+white-space: pre-wrap;
+overflow-wrap: break-word;
 }
-/* WCAG 1.4.1 Use of Color, and its forced-colors case: a system in
-   high-contrast mode replaces every author color with its own palette, which
-   drops the fill the primary button is read by and the ring the focus rule
-   draws, because both are among the colors it discards. The button keeps a
-   border the system resolves, so the two links stay tellable apart, and the
-   focus rule is restated in the system highlight rather than left to whatever
-   the outline resolves to against a background the page no longer sets. */
 @media (forced-colors: active) {
-  .cta a.primary { border-color: ButtonText; }
-  a:focus-visible { outline-color: Highlight; }
+.cta a.primary { border-color: ButtonText; }
+a:focus-visible { outline-color: Highlight; }
 }
 footer {
-  margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
-  color: var(--muted); font-family: var(--mono); font-size: 0.85rem;
+margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
+color: var(--muted); font-family: var(--mono); font-size: 0.85rem;
 }
-/* WCAG 2.2 SC 2.5.8 (target size, minimum): the footer link's line box at
-   this size is under 24px tall, so padding the link itself reaches the
-   floor without enlarging the text. */
 footer a { display: inline-block; padding-block: 0.2rem; }
 </style>
 </head>
@@ -179,7 +112,10 @@ footer a { display: inline-block; padding-block: 0.2rem; }
 </header>
 
 <main class="col">
+<picture>
+<source type="image/webp" srcset="dashboard-928.webp 928w, dashboard-1856.webp 1856w, dashboard.webp 2574w">
 <img class="shot" src="dashboard-928.png" srcset="dashboard-928.png 928w, dashboard-1856.png 1856w, dashboard.png 2574w" sizes="(max-width: 960px) calc(100vw - 32px), 928px" alt="Screenshot of the gauntlet terminal dashboard: an activity chart across the top, one row per agent lane with its live token rate, a grid of the scheduled reviews each with a status glyph, and a normalized output feed" width="2574" height="1564" loading="lazy" decoding="async">
+</picture>
 
 <h2><span aria-hidden="true">// </span>What it does</h2>
 <p>One binary loops 70 review prompts over your repository, hands each one to an agent CLI you already have installed, and applies what it finds.</p>
