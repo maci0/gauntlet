@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -326,5 +327,118 @@ func TestNextForDoesNotSelfDeadlock(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("nextFor self-deadlocked opening its first loop")
+	}
+}
+
+// TestRollingLanesHandSplitPartsOnceAcrossLoops pins the --split queue
+// contract across overlapping loops: every expanded copy of every loop is
+// handed exactly once, whole (loop, lane, idx, part, parts) against the
+// seeded schedule per loop. The one-loop split drain cannot catch a loop
+// boundary fault (loop 2 dealt from loop 1's schedule, idx restarted on
+// the wrong loop, a copy repeated across the overlap), and the multi-loop
+// banded proof carries no split, so its per-(loop, review) check passes
+// with part/parts/idx wrong. The band must be forced: a one-lane fallback
+// hands the right names to lane 0 and fails here.
+func TestRollingLanesHandSplitPartsOnceAcrossLoops(t *testing.T) {
+	const jobs = 3
+	reviews := []string{"aa-review", "ab-review", "ac-review", "ad-review"}
+	split := map[string]int{"ab-review": 3, "ad-review": 2}
+	const loops = 3
+	twin := func() *Runner {
+		r, err := New(context.Background(), seedConfig(t, reviews, []agent.Spec{{Tool: "claude"}}, 42), NewBus())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.cfg.Jobs, r.cfg.MaxLoops, r.cfg.Split = jobs, loops, split
+		return r
+	}
+	expand := func(sched []string, loop int) []laneItem {
+		out := []laneItem{}
+		i := 0
+		for _, name := range sched {
+			parts := split[name]
+			for part := range max(parts, 1) {
+				out = append(out, laneItem{review: name, loop: loop, lane: i % jobs, idx: i / jobs, part: part + 1, parts: parts})
+				i++
+			}
+		}
+		return out
+	}
+	want := map[laneItem]int{}
+	wantTotal := 0
+	probe := twin()
+	for loop := 1; loop <= loops; loop++ {
+		for _, q := range expand(probe.order(loop), loop) {
+			want[q]++
+			wantTotal++
+		}
+	}
+	if wantTotal != 3*(len(reviews)+3) {
+		t.Fatalf("expanded schedule = %d jobs over %d loops, want %d", wantTotal, loops, 3*(len(reviews)+3))
+	}
+	r := twin()
+	r.roll = newRolling()
+	got := make([][]laneItem, jobs)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for lane := range jobs {
+		wg.Go(func() {
+			for {
+				q, ok := r.nextFor(context.Background(), lane)
+				if !ok {
+					return
+				}
+				if q.lane != lane {
+					t.Errorf("lane %d was handed lane %d's %s part %d/%d loop %d", lane, q.lane, q.review, q.part, q.parts, q.loop)
+				}
+				mu.Lock()
+				got[lane] = append(got[lane], q)
+				mu.Unlock()
+				r.settle(q, Result{Review: q.review, Status: StatusOK})
+			}
+		})
+	}
+	wg.Wait()
+	seen := map[laneItem]int{}
+	total := 0
+	for lane := range jobs {
+		if len(got[lane]) == 0 {
+			t.Errorf("lane %d got no job; want the multi-loop split batch spread over %d lanes", lane, jobs)
+		}
+		perLoop := map[int][]laneItem{}
+		for _, q := range got[lane] {
+			seen[q]++
+			total++
+			perLoop[q.loop] = append(perLoop[q.loop], q)
+			if q.parts > 0 && (q.part < 1 || q.part > q.parts) {
+				t.Errorf("split job %+v part out of 1..%d", q, q.parts)
+			}
+		}
+		for loop, items := range perLoop {
+			for slot, q := range items {
+				if q.idx != slot {
+					t.Errorf("lane %d loop %d item %d idx = %d, want %d (%+v)", lane, loop, slot, q.idx, slot, q)
+				}
+			}
+		}
+	}
+	if total != wantTotal {
+		t.Fatalf("%d jobs handed out, want %d", total, wantTotal)
+	}
+	for q, n := range seen {
+		if n != 1 {
+			t.Fatalf("job %+v handed out %d times, want once", q, n)
+		}
+		if want[q] != 1 {
+			t.Errorf("job %+v not in the seeded expanded schedule", q)
+		}
+	}
+	for q := range want {
+		if seen[q] != 1 {
+			t.Fatalf("scheduled job %+v never handed out", q)
+		}
+	}
+	if p := r.Pending(); len(p) != 0 {
+		t.Fatalf("pending after drain: %v", p)
 	}
 }
