@@ -740,12 +740,15 @@ func boundedToken(total, add int) int {
 		total = 0
 	}
 	if int64(total) >= maxTokenFigure {
-		return int(maxTokenFigure)
+		return maxTokenFigureValue
 	}
 	if add <= 0 || int64(add) > maxTokenFigure {
 		return total
 	}
 	sum := min(int64(total)+int64(add), maxTokenFigure)
+	if sum > int64(math.MaxInt) {
+		return math.MaxInt
+	}
 	return int(sum)
 }
 
@@ -755,6 +758,19 @@ func boundedToken(total, add int) int {
 // drives as separate goroutines' work, so a mutable package variable here
 // would be shared mutable state with no synchronization.
 const maxTokenFigure int64 = 1 << 40
+
+// maxTokenFigureValue is the bound as an int value: int(constant) is a
+// constant conversion the compiler rejects on a 32-bit target even in a
+// dead branch, where converting the variable is a defined conversion.
+// Where int never reaches the bound the saturated total is MaxInt, the
+// same refusal: no dashboard total a 32-bit int could hold is past it.
+var maxTokenFigureValue = func() int {
+	bound := maxTokenFigure
+	if int64(math.MaxInt) >= bound {
+		return int(bound)
+	}
+	return math.MaxInt
+}()
 
 func appendRing(vals []float64, v float64, maxLen int) []float64 {
 	if maxLen <= 0 {

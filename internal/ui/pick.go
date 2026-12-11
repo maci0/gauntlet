@@ -16,6 +16,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"unicode"
@@ -328,7 +329,13 @@ func (p *picker) rows() []row {
 	if p.rowsValid && p.rowsKeyFilter == p.filter && rowsOpenEqual(p.rowsKeyOpen, p.open) && groupsEqual(p.rowsKeyGroups, p.cfg.Groups) {
 		return p.rowsCache
 	}
-	out := make([]row, 0, len(p.cfg.Groups)*4+1)
+	capHint := len(p.cfg.Groups)
+	if capHint <= (math.MaxInt-1)/4 {
+		capHint = capHint*4 + 1
+	} else {
+		capHint = math.MaxInt
+	}
+	out := make([]row, 0, capHint)
 	out = append(out, row{kind: rowSuggest})
 	for i, g := range p.cfg.Groups {
 		matches := p.matching(g)
