@@ -184,6 +184,10 @@ type procOpts struct {
 	// "Total tokens: 4000000" would otherwise be able to act on its own
 	// account.
 	Envelope func(agent.Usage)
+	// Env is appended to the inherited environment after ACPEnv and survives
+	// the ACP fallback. os/exec keeps the last value of a duplicated key, so an
+	// entry replaces an inherited one.
+	Env []string
 }
 
 // runProc launches one agent, streams its output, and enforces the timeout.
@@ -255,7 +259,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	}
 	cmd := exec.Command(o.Argv[0], o.Argv[1:]...)
 	cmd.Dir = o.Dir
-	cmd.Env = append(runx.EnvIn(o.Dir), o.ACPEnv...)
+	cmd.Env = append(append(runx.EnvIn(o.Dir), o.ACPEnv...), o.Env...)
 	cmd.Stdin = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if !o.NoSandbox {

@@ -43,6 +43,7 @@ var allowedInternalImports = map[string][]string{
 	"internal/selfupdate": {"internal/gauntlethome", "internal/runx", "internal/safefile"},
 	"internal/sbom":       {"internal/runx"},
 	"internal/streamjson": {},
+	"internal/telemetry":  {"internal/runner"},
 	"internal/ui":         {"internal/envx", "internal/fuzzy", "internal/humanize", "internal/normalize", "internal/runner"},
 }
 

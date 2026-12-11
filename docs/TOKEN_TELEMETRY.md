@@ -314,6 +314,50 @@ inference engines, with no cooperation required from the agent. An agent
 connected to an engine toktop is already watching is suppressed rather than
 added, since counting both would double the number.
 
+## Exporting over OTLP
+
+With `OTEL_EXPORTER_OTLP_ENDPOINT` set, a review run pushes what it measured to
+an OTLP/HTTP JSON collector, for machines a scraper cannot reach; a collector
+can expose it to Prometheus. `internal/telemetry` does it on the standard
+library: no OTel SDK, no new module. The variables are in
+[CLI.md](CLI.md#environment-variables).
+
+Spans, from the same `review_start`, `usage`, and `review_end` events the
+journal records:
+
+- `gauntlet run`, one per process, parented by a valid inbound `TRACEPARENT`.
+- `invoke_agent {agent}`, one per review attempt, child of the run span, with
+  `gen_ai.operation.name=invoke_agent`, `gen_ai.agent.name`, `gauntlet.review`,
+  `gauntlet.attempt`, `gauntlet.loop`, and `gauntlet.status`. Status is ERROR
+  when the review status fails the run (fail, timeout, conflict). The agent's
+  `TRACEPARENT` names this span, so an OTel-capable agent nests its own spans
+  under it.
+- `gen_ai.usage.output_tokens` and `gauntlet.usage.thinking_tokens` (the
+  reasoning part of the output) only when measured; a review that reported
+  nothing has neither, never a zero.
+
+Metrics, cumulative, each with `gen_ai.agent.name` and `gauntlet.review`:
+
+| Name | Kind | Unit | Also keyed by |
+|---|---|---|---|
+| `gauntlet.tokens` | monotonic sum | `{token}` | `gauntlet.token.type` (`output`, `thinking`) |
+| `gauntlet.reviews` | monotonic sum | `{review}` | `gauntlet.status` |
+| `gauntlet.review.duration` | histogram, OTel default bounds | `s` | `gauntlet.status` |
+
+`gauntlet.tokens` grows with each live `usage` reading, by what the review's
+cumulative count gained, and `review_end` adds any final remainder, so a
+backend sees tokens per second during a review. `thinking` is part of
+`output`: do not add the two. The `gauntlet.*` names keep these apart from an
+agent's own `gen_ai.client.*` metrics.
+
+No prompt text, file contents, agent output, or header value is exported.
+Spans queue up to 2048 and go out every 5 seconds, metrics every
+`OTEL_METRIC_EXPORT_INTERVAL`; a full queue drops spans. A failed export is
+one log line per failure streak, naming the URL and error but never a header,
+and never fails or slows the run. On exit the run span ends and everything
+pending is flushed, bounded by 10 seconds; a failure there is a `Warning:` on
+stderr.
+
 ## Where this code lives
 
 Source 1 (agent output) is gauntlet's own: `internal/streamjson` plus the

@@ -324,6 +324,22 @@ build you have. opencode's store holds every project on the machine, so it is
 read only with `--opencode-db`. Per-agent coverage and the public reading API
 are in [docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md).
 
+## OpenTelemetry
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` and a review run pushes OTLP/HTTP JSON to it:
+a `gauntlet run` span, an `invoke_agent {agent}` span per review attempt, and
+the `gauntlet.tokens`, `gauntlet.reviews`, and `gauntlet.review.duration`
+metrics. Each agent gets a `TRACEPARENT` naming its review span, and a valid
+inbound `TRACEPARENT` parents the run. Unset, nothing is exported.
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318 \
+OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20TOKEN' gauntlet
+```
+
+The other variables and what is exported:
+[docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md#exporting-over-otlp).
+
 ## Documentation
 
 | Page | What is in it |
@@ -331,7 +347,7 @@ are in [docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md).
 | [docs/CLI.md](docs/CLI.md) | every flag, environment variable, and exit code; defining your own agent |
 | [docs/RUNS.md](docs/RUNS.md) | worktree isolation and merging, the run journal, updating and hot reload |
 | [docs/DESIGN.md](docs/DESIGN.md) | architecture, concurrency model, and what each decision costs |
-| [docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md) | where token counts come from, per agent, and the public reading API |
+| [docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md) | where token counts come from, per agent, the public reading API, and OTLP export |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | trust boundaries, what is validated where, and what is out of scope |
 | [docs/IDEAS.md](docs/IDEAS.md) | things deliberately not built yet, and why |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, and the checks a pull request runs |

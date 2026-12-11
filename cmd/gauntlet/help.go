@@ -215,6 +215,15 @@ var helpEnvVars = []helpEnvVar{
 	{"GITHUB_TOKEN", "used for GitHub release lookups and downloads", true},
 	{"GH_TOKEN", "same as GITHUB_TOKEN; wins when both carry a token, an empty one is ignored", true},
 	{"GIT_SSH_COMMAND", "command git uses for SSH; defaults to ssh, so repository-local config cannot replace it", false},
+	{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTLP/HTTP base URL; set, the run exports spans and metrics to its /v1/traces and /v1/metrics (unset: no export, no connection). Other OTEL_EXPORTER_OTLP_* and OTEL_*_EXPORTER variables are refused at startup", false},
+	{"OTEL_EXPORTER_OTLP_HEADERS", "comma-separated key=value request headers, values percent-decoded; never printed", true},
+	{"OTEL_EXPORTER_OTLP_PROTOCOL", "only http/json is accepted; any other value is refused at startup", false},
+	{"OTEL_SERVICE_NAME", "resource service.name (default gauntlet)", false},
+	{"OTEL_RESOURCE_ATTRIBUTES", "comma-separated key=value resource attributes, values percent-decoded", false},
+	{"OTEL_SDK_DISABLED", "true turns export off whatever else is set", false},
+	{"OTEL_METRIC_EXPORT_INTERVAL", "milliseconds between metric exports (default 60000)", false},
+	{"TRACEPARENT", "W3C trace context: a valid value parents the run span; invalid is ignored. Each review agent gets its own, naming its review span", false},
+	{"TRACESTATE", "W3C trace state, kept with a valid TRACEPARENT and passed to review agents", false},
 }
 
 // exitCodeIndent is where a wrapped exit-code meaning starts: the two leading

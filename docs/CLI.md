@@ -374,6 +374,14 @@ None is required; unset, everything lives under `~/.local/state/gauntlet`, the X
 | `CLICOLOR_FORCE` / `FORCE_COLOR` | Anything but empty, `0`, `false`, `no`, or `off`: force color on, so piping through `less -R` keeps its palette. |
 | `TERM=dumb` | Disables color; even `CLICOLOR_FORCE` does not override it. Read like the two above, so any case and surrounding space are ignored. |
 | `GIT_SSH_COMMAND` | Optional. The command git uses for SSH. Empty or whitespace-only defaults to `ssh`, which outranks a repository-local `core.sshCommand`; set it to use a different binary or options. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP base URL. Set, a review run exports spans to `/v1/traces` and metrics to `/v1/metrics` under it; unset, nothing is exported and no connection is made (the OTel default of `localhost` is deliberately not used). Any other `OTEL_EXPORTER_OTLP_*` or `OTEL_*_EXPORTER` variable is a startup error naming it, so nothing set is silently ignored. What is exported: [TOKEN_TELEMETRY.md](TOKEN_TELEMETRY.md#exporting-over-otlp). |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Comma-separated `key=value` request headers, values percent-decoded. A malformed entry is a startup error naming its position, never its value; `doctor` reports `(set)`. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | Only `http/json`; any other value is a startup error. |
+| `OTEL_SERVICE_NAME` | Resource `service.name`; default `gauntlet`. Outranks a `service.name` in `OTEL_RESOURCE_ATTRIBUTES`. |
+| `OTEL_RESOURCE_ATTRIBUTES` | Comma-separated `key=value` resource attributes, values percent-decoded. `service.version` is always the binary's version. |
+| `OTEL_SDK_DISABLED` | `true` (any case) turns export off whatever else is set, and skips the checks above. |
+| `OTEL_METRIC_EXPORT_INTERVAL` | Milliseconds between metric exports, a positive integer; default 60000. |
+| `TRACEPARENT` / `TRACESTATE` | W3C trace context. A valid `TRACEPARENT` parents the `gauntlet run` span and keeps `TRACESTATE`; an invalid one is ignored and the run starts a new trace. While exporting, each review agent gets `TRACEPARENT` naming its review span, replacing any inherited value, and `TRACESTATE` (empty when none was kept). Other agent launches and every `OTEL_*` variable reach agents unchanged. |
 
 (`GAUNTLET_STATE` exists too, but only within one hot reload or `gauntlet
 resume`: it names the handoff file passed across the exec.)

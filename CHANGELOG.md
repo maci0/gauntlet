@@ -22,6 +22,20 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Added
+
+- OpenTelemetry export: with `OTEL_EXPORTER_OTLP_ENDPOINT` set, a review run
+  pushes OTLP/HTTP JSON spans (`gauntlet run`, and `invoke_agent {agent}` per
+  review attempt) and the `gauntlet.tokens`, `gauntlet.reviews`, and
+  `gauntlet.review.duration` metrics. `OTEL_EXPORTER_OTLP_HEADERS`,
+  `OTEL_EXPORTER_OTLP_PROTOCOL` (`http/json` only), `OTEL_SERVICE_NAME`,
+  `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SDK_DISABLED`, and
+  `OTEL_METRIC_EXPORT_INTERVAL` are read; any other `OTEL_EXPORTER_OTLP_*` or
+  `OTEL_*_EXPORTER` variable is a startup error. A valid `TRACEPARENT` (with
+  `TRACESTATE`) parents the run, and each review agent gets a `TRACEPARENT`
+  naming its review span. Unset, nothing is exported and no connection is
+  made.
+
 ### Fixed
 
 - Ctrl-C during `gauntlet update`, `doctor`, `runs`, `show`, and the other
