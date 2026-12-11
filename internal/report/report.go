@@ -165,8 +165,9 @@ func (r *Reporter) handle(ev runner.Event) {
 		r.Logf(ev.Time, "%s%s", tag, ev.Text)
 	case runner.EvOutput:
 		line := r.paint(ev.LineKind, ev.Text)
+		suffix := ""
 		if ev.Repeat > 1 {
-			line = fmt.Sprintf("%s %s", line, r.Pal.Dim(fmt.Sprintf("(x%d)", ev.Repeat)))
+			suffix = " " + r.Pal.Dim(fmt.Sprintf("(x%d)", ev.Repeat))
 		}
 		// The review name is a project prompt's file stem, so it is untrusted
 		// the same way the directory is, and this line bypasses Logf's
@@ -181,7 +182,9 @@ func (r *Reporter) handle(ev runner.Event) {
 			r.lastReview, r.lastTag, r.lastPrefix, r.prefixOK = ev.Review, tag, prefix, true
 		}
 		r.memoMu.Unlock()
-		r.write(fmt.Sprintf("%s%s\n", prefix, line))
+		// Concatenation, not Sprintf: EvOutput is the high-volume kind and
+		// a format parse per streamed line bought nothing.
+		r.write(prefix + line + suffix + "\n")
 	case runner.EvMerge:
 		if ev.Status == runner.StatusConflict {
 			r.Logf(ev.Time, "%sMERGE CONFLICT: %s kept on %s", tag, ev.Review, ev.Branch)

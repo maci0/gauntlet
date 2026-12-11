@@ -229,7 +229,9 @@ var acpProbes = struct {
 func probeKey(binary, dir string, argv ...string) acpProbeKey {
 	resolved := binary
 	if !filepath.IsAbs(binary) && !strings.ContainsRune(binary, filepath.Separator) {
-		if p := runx.LookPath(binary); p != "" {
+		// agent.Resolve is the memoized PATH walk; runx.LookPath re-stats
+		// every PATH entry on every launch, cache hit or not.
+		if p := agent.Resolve(binary); p != "" {
 			resolved = p
 		}
 	}
