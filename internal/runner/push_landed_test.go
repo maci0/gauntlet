@@ -5,8 +5,10 @@ package runner
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/maci0/gauntlet/internal/gitx"
@@ -96,5 +98,28 @@ func TestOldestLockedTreatsLoopZeroAsAValue(t *testing.T) {
 				t.Fatalf("%s: queued[%d] = %q, want %q (all: %v)", c.name, i, queued[i], c.wantQueued[i], queued)
 			}
 		}
+	}
+}
+
+// nextLoopNo holds the next loop number at math.MaxInt rather than wrapping
+// negative, the same saturation queueSeq and stackPass apply: a wrapped
+// number would publish a negative Loop, collide lane tags across loops,
+// and defeat Run's loops >= MaxLoops stop. Ordinary counts advance by one.
+func TestNextLoopNoSaturatesAtMaxInt(t *testing.T) {
+	if got := nextLoopNo(0); got != 1 {
+		t.Errorf("nextLoopNo(0) = %d, want 1", got)
+	}
+	if got := nextLoopNo(41); got != 42 {
+		t.Errorf("nextLoopNo(41) = %d, want 42", got)
+	}
+	if got := nextLoopNo(math.MaxInt - 1); got != math.MaxInt {
+		t.Errorf("nextLoopNo(MaxInt-1) = %d, want %d", got, math.MaxInt)
+	}
+	if got := nextLoopNo(math.MaxInt); got != math.MaxInt {
+		t.Errorf("nextLoopNo(MaxInt) = %d, want %d (no wrap to MinInt)", got, math.MaxInt)
+	}
+	r := &Runner{cfg: Config{RunID: "run7"}}
+	if tag := r.laneTag(nextLoopNo(math.MaxInt)); !strings.Contains(tag, "-l9223372036854775807") {
+		t.Errorf("laneTag at the ceiling = %q, want the MaxInt loop suffix, not a wrapped negative", tag)
 	}
 }

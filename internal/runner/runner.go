@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -445,7 +446,7 @@ func (r *Runner) Run(ctx context.Context) {
 			r.log("%s budget exhausted, finishing up", why)
 			return
 		}
-		loopNo := r.Loops() + 1
+		loopNo := nextLoopNo(r.Loops())
 		r.bus.Publish(Event{Kind: EvLoopStart, Dir: r.cfg.Dir, Loop: loopNo, Total: r.perLoop()})
 
 		start := r.now()
@@ -472,7 +473,7 @@ func (r *Runner) Run(ctx context.Context) {
 		}
 
 		r.loopMu.Lock()
-		r.loopCount++
+		r.loopCount = nextLoopNo(r.loopCount)
 		loops := r.loopCount
 		r.loopMu.Unlock()
 
@@ -654,4 +655,19 @@ func (r *Runner) Loops() int {
 	r.loopMu.Lock()
 	defer r.loopMu.Unlock()
 	return r.loopCount
+}
+
+// nextLoopNo is the loop about to run, or the count after one completes:
+// completed+1, held at math.MaxInt rather than wrapping negative. loopCount
+// starts at zero and only this package increments it, so the ceiling needs
+// MaxInt completed loops no run reaches; the guard matches queueSeq in
+// loop.go and stackPass, whose inputs arrive from a handoff on disk. A
+// wrapped loop number would publish a negative Loop, collide lane tags
+// across loops, and wrap the MaxLoops comparison in Run, which reads
+// loops >= MaxLoops to stop.
+func nextLoopNo(completed int) int {
+	if completed < math.MaxInt {
+		return completed + 1
+	}
+	return math.MaxInt
 }
