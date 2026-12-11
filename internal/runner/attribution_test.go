@@ -23,6 +23,9 @@ import (
 // narration compares two --jobs runs with each other, so a fault present
 // in both lane runs passed it; this comparison is the one that fails when
 // the lane split changes which agent a review gets or drops a result.
+// The agent prints two PATH notes per review in a fixed order, so the
+// FileNotes comparison below pins note order on real bytes, not two
+// empty slices.
 // Elapsed, Branch and HaveLines are mode state the
 // sequential run sets differently by design (only a sole writer can
 // attribute line counts, and a landed or unchanged lane review records
@@ -34,7 +37,12 @@ func TestLanesMatchOneThreadResults(t *testing.T) {
 	reviews := []string{"aa-review", "ab-review", "ac-review", "ad-review", "ae-review"}
 	repo := testRepo(t)
 	set, _ := promptSet(t, reviews...)
-	bin := fakeAgent(t, t.TempDir(), "claude", `echo "RESULT: no-changes"`)
+	bin := fakeAgent(t, t.TempDir(), "claude", `
+name=$(echo "$*" | grep -o '[a-z]*-review' | head -1)
+echo "PATH: ${name}.go: first note"
+echo "PATH: ${name}-two.go: second note"
+echo "SUBJECT: fix(${name}): touch ${name}.go"
+echo "RESULT: changed=1"`)
 
 	run := func(jobs int) ([]Result, []Event) {
 		t.Helper()
@@ -68,6 +76,10 @@ func TestLanesMatchOneThreadResults(t *testing.T) {
 			got.Tokens != want.Tokens || got.Thinking != want.Thinking || got.Subject != want.Subject ||
 			!slices.Equal(got.FileNotes, want.FileNotes) {
 			t.Errorf("%s lane result %+v differs from the one-thread result %+v", name, got, want)
+		}
+		wantNotes := []agent.FileNote{{Path: name + ".go", Note: "first note"}, {Path: name + "-two.go", Note: "second note"}}
+		if !slices.Equal(got.FileNotes, wantNotes) || !slices.Equal(want.FileNotes, wantNotes) {
+			t.Errorf("%s file notes lanes %v / one-thread %v, want %v in printed order", name, got.FileNotes, want.FileNotes, wantNotes)
 		}
 	}
 	for _, ev := range laneEvents {
