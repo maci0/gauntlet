@@ -532,8 +532,14 @@ func fileSize(path string) (int64, bool) {
 // readBounded reads at most limit bytes of path. ok is false on an error, a
 // non-regular file (symlink, FIFO, device), or when the file holds limit
 // bytes or more, so a caller that stats size n and passes n+1 can tell a
-// full read from truncation.
+// full read from truncation. A non-positive limit reads nothing and
+// reports false: io.LimitReader with a negative n is an immediate EOF,
+// which a caller passing size+1 at MaxInt64 would otherwise read as a
+// successful empty read.
 func readBounded(path string, limit int64) ([]byte, bool) {
+	if limit <= 0 {
+		return nil, false
+	}
 	f, _, err := safefile.OpenRead(path)
 	if err != nil {
 		return nil, false

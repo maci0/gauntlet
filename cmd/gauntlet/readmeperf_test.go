@@ -53,6 +53,9 @@ func TestReadmeScreenshotsAreSizedForTheirWidth(t *testing.T) {
 		if len(b) < 12 || string(b[len(b)-8:len(b)-4]) != "IEND" {
 			t.Fatalf("assets/%s has no terminating IEND chunk: the file is truncated", name)
 		}
+		if binary.BigEndian.Uint32(b[16:20]) == 0 {
+			t.Fatalf("assets/%s declares a zero width in its IHDR, so the height scaling below divides by zero", name)
+		}
 		return binary.BigEndian.Uint32(b[16:20]), binary.BigEndian.Uint32(b[20:24]), int64(len(b))
 	}
 	readme := readRepoFile(t, filepath.Join(moduleRoot(t), "README.md"))
