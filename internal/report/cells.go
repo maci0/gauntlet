@@ -73,7 +73,7 @@ func TrimCells(s string, w int) string {
 		return ""
 	}
 	if w == 1 {
-		if len(s) <= 1 && Cells(s) <= 1 {
+		if Cells(s) <= 1 {
 			return s
 		}
 		return "…"

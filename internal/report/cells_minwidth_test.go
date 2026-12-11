@@ -25,4 +25,12 @@ func TestPadCellsExtremeWidthsLeaveTextWhole(t *testing.T) {
 	if got := PadCellsLeft("x", 3); got != "  x" {
 		t.Errorf("PadCellsLeft(%q, 3) = %q, want %q", "x", got, "  x")
 	}
+	// One column holds one wide-byte glyph whole: fitting is a cell
+	// count, not a byte count, or "é" at width 1 ellipsizes to "…"
+	// though it fits.
+	for _, s := range []string{"é", "é"} {
+		if got := TrimCells(s, 1); got != s {
+			t.Errorf("TrimCells(%q, 1) = %q, want the fitting text whole", s, got)
+		}
+	}
 }
