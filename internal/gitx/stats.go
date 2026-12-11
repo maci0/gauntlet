@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"sync"
 	"time"
 
@@ -45,8 +44,27 @@ const maxPlausibleCount uint64 = 1 << 40
 // that deleted nine quintillion lines. Zero is the miss: it is the value a
 // misparse and an absent count already read as.
 func parseCount(b []byte) int {
-	n, err := strconv.ParseUint(string(b), 10, 64)
-	if err != nil || n > maxPlausibleCount || n > uint64(math.MaxInt) {
+	// Digit loop over the regex capture directly: string(b) copied
+	// the capture for ParseUint on every shortstat, and the capture
+	// is digits by construction (`\d+`), so no copy is owed.
+	if len(b) == 0 {
+		return 0
+	}
+	var n uint64
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return 0
+		}
+		d := uint64(c - '0')
+		if n > (math.MaxUint64-d)/10 {
+			return 0
+		}
+		n = n*10 + d
+		if n > maxPlausibleCount {
+			return 0
+		}
+	}
+	if n > uint64(math.MaxInt) {
 		return 0
 	}
 	return int(n)

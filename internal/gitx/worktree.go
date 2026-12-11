@@ -890,8 +890,12 @@ func scanFileForMarker(name string, buf []byte) (found bool, err error) {
 	for {
 		n, rerr := f.Read(chunk)
 		if n > 0 {
-			joined := window[:len(window)+int(n)]
-			copy(joined[len(window):], chunk[:n])
+			// chunk aliases buf[len(overlap):], so chunk[:n] already
+			// sits directly after window in the same array: the joined
+			// window is buf[:len(window)+n] with no copy. On the first
+			// read window is the cleared overlap (zeros, no marker),
+			// so the same search covers it without a special case.
+			joined := buf[:len(window)+n]
 			if bytes.Contains(joined, conflictMarkerBytes) {
 				return true, nil
 			}
