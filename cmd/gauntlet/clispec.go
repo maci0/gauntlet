@@ -261,7 +261,12 @@ type ndjsonText struct {
 	mu  sync.Mutex
 	dst io.Writer
 	buf []byte
-	enc bytes.Buffer
+	// scanned is the offset in buf below which no '\n' waits: the tail of
+	// the previous Write held no newline there, so the next scan resumes
+	// instead of re-reading a partial line every Write already paid for.
+	// The emit loops below reset it whenever they drop bytes from buf.
+	scanned int
+	enc     bytes.Buffer
 	// jenc is set once, on first emit: a *json.Encoder over n.enc holds no
 	// per-line state beyond its writer and indent, so reusing it with the
 	// buffer's Reset per line beats a fresh encoder allocation per line on
@@ -280,17 +285,21 @@ func (n *ndjsonText) Write(p []byte) (int, error) {
 	defer n.mu.Unlock()
 	n.buf = append(n.buf, p...)
 	for {
-		i := bytes.IndexByte(n.buf, '\n')
+		i := bytes.IndexByte(n.buf[n.scanned:], '\n')
 		if i < 0 {
 			break
 		}
+		i += n.scanned
 		line := n.buf[:i]
 		if err := n.emit(line); err != nil {
 			n.buf = n.buf[i+1:]
+			n.scanned = 0
 			return len(p), err
 		}
 		n.buf = n.buf[i+1:]
+		n.scanned = 0
 	}
+	n.scanned = len(n.buf)
 	// No newline: emit oldest chunks past the cap rather than holding
 	// an ever-growing partial line. emit skips blank lines, so a long
 	// whitespace-only run still drains here. The chunks go first and the
@@ -307,12 +316,17 @@ func (n *ndjsonText) Write(p []byte) (int, error) {
 			}
 		}
 		n.buf = append(n.buf[:0], n.buf[drain:]...)
+		n.scanned = 0
 		if err != nil {
 			return len(p), err
 		}
+		// The kept tail was shifted to the front; it holds no newline
+		// (the emit loop above already settled that), so it is scanned.
+		n.scanned = len(n.buf)
 	}
 	if len(n.buf) == 0 {
 		n.buf = nil
+		n.scanned = 0
 	}
 	return len(p), nil
 }
@@ -322,10 +336,12 @@ func (n *ndjsonText) Flush() error {
 	defer n.mu.Unlock()
 	if len(bytes.TrimSpace(n.buf)) == 0 {
 		n.buf = nil
+		n.scanned = 0
 		return nil
 	}
 	err := n.emit(n.buf)
 	n.buf = nil
+	n.scanned = 0
 	return err
 }
 
