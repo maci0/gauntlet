@@ -168,7 +168,12 @@ func AllNames() []string {
 
 // takesModel reports whether the agent accepts a model on the command line.
 func takesModel(tool string) bool {
-	if d, ok := CustomDef(tool); ok {
+	d, custom := CustomDef(tool)
+	return takesModelDef(tool, d, custom)
+}
+
+func takesModelDef(tool string, d Custom, custom bool) bool {
+	if custom {
 		return len(d.Model) > 0 || containsPlaceholder(d.Argv, modelPlaceholder)
 	}
 	return !noModel[tool]
@@ -188,7 +193,12 @@ var effortFlags = map[string]string{
 // takesEffort reports whether the agent accepts a reasoning effort on the
 // command line.
 func takesEffort(tool string) bool {
-	if d, ok := CustomDef(tool); ok {
+	d, custom := CustomDef(tool)
+	return takesEffortDef(tool, d, custom)
+}
+
+func takesEffortDef(tool string, d Custom, custom bool) bool {
+	if custom {
 		return len(d.Effort) > 0 || containsPlaceholder(d.Argv, effortPlaceholder)
 	}
 	return effortFlags[tool] != ""
@@ -207,6 +217,33 @@ func IsOptIn(tool string) bool {
 		return d.OptIn
 	}
 	return false
+}
+
+// isOptInDef is IsOptIn over a definition already fetched, so a caller
+// walking every name fetches each definition once (see Installed). The
+// builtin optIn table still wins for a tool with no definition, exactly as
+// IsOptIn's does.
+func isOptInDef(tool string, d Custom, custom bool) bool {
+	if optIn[tool] {
+		return true
+	}
+	return custom && d.OptIn
+}
+
+// binaryOfDef is Binary over a definition already fetched. ok reports a
+// custom definition with a non-empty Argv, the only case Binary reads the
+// definition for.
+func binaryOfDef(tool string, d Custom, custom bool) (bin string, ok bool) {
+	if custom && len(d.Argv) > 0 {
+		bin = d.Argv[0]
+		if needsExpand(bin) {
+			if expanded, err := gauntlethome.ExpandPath(bin); err == nil && expanded != "" {
+				return expanded, true
+			}
+		}
+		return bin, true
+	}
+	return tool, false
 }
 
 // Empty PATH slots and "." mean cwd, and relative slots mean $CWD/<slot>:
@@ -302,16 +339,9 @@ func needsExpand(p string) bool {
 // For built-in agents, this is the tool name itself.
 // For custom agents, it is the first argument of the agent's Argv definition.
 func Binary(tool string) string {
-	if def, ok := CustomDef(tool); ok && len(def.Argv) > 0 {
-		bin := def.Argv[0]
-		if needsExpand(bin) {
-			if expanded, err := gauntlethome.ExpandPath(bin); err == nil && expanded != "" {
-				return expanded
-			}
-		}
-		return bin
-	}
-	return tool
+	def, custom := CustomDef(tool)
+	bin, _ := binaryOfDef(tool, def, custom)
+	return bin
 }
 
 // BinaryError reports why Binary's answer for a custom agent is not usable:
@@ -343,15 +373,20 @@ func BinaryError(tool string) error {
 // its own name must be named explicitly (see --bin).
 func Installed() []Spec {
 	all := AllNames()
+	// One definition fetch per name serves both questions (opt-in and
+	// executable): CustomDef clones a custom definition's slices, so
+	// IsOptIn+Binary per name paid that clone plus a locked registry scan
+	// and three foldName normalizations twice.
 	names := make([]string, 0, len(all))
+	bins := make([]string, 0, len(all))
 	for _, t := range all {
-		if !IsOptIn(t) {
-			names = append(names, t)
+		def, custom := CustomDef(t)
+		if isOptInDef(t, def, custom) {
+			continue
 		}
-	}
-	bins := make([]string, 0, len(names))
-	for _, t := range names {
-		bins = append(bins, Binary(t))
+		names = append(names, t)
+		bin, _ := binaryOfDef(t, def, custom)
+		bins = append(bins, bin)
 	}
 	found := ResolveMany(bins)
 	specs := make([]Spec, 0, len(names))
@@ -532,11 +567,15 @@ const maxPromptArg = 120 << 10
 // is one), and a builder that silently dropped an unsupported pin or spliced
 // a leading-dash model in as the next flag would run a different agent than
 // the label every log line names.
-func validateSpec(spec Spec) error {
-	if !isValid(spec.Tool) {
+//
+// validateSpecDef is validateSpec over a definition already fetched, so
+// BuildCmd's one fetch serves validation and the argv build instead of
+// re-fetching (and re-cloning) per check.
+func validateSpecDef(spec Spec, def Custom, custom bool) error {
+	if !isBuiltinTool(spec.Tool) && !custom {
 		return fmt.Errorf("unknown tool: %s", spec.Tool)
 	}
-	if spec.Model != "" && !takesModel(spec.Tool) {
+	if spec.Model != "" && !takesModelDef(spec.Tool, def, custom) {
 		return fmt.Errorf("%s does not support specifying a model: %q", spec.Tool, spec.Label())
 	}
 	if spec.Model != "" {
@@ -548,7 +587,7 @@ func validateSpec(spec Spec) error {
 		}
 	}
 	if spec.Effort != "" {
-		if !takesEffort(spec.Tool) {
+		if !takesEffortDef(spec.Tool, def, custom) {
 			return fmt.Errorf("%s does not support specifying a reasoning effort: %q", spec.Tool, spec.Label())
 		}
 		if !effortRe.MatchString(spec.Effort) {
@@ -558,16 +597,22 @@ func validateSpec(spec Spec) error {
 	return nil
 }
 
+func validateSpec(spec Spec) error {
+	def, custom := CustomDef(spec.Tool)
+	return validateSpecDef(spec, def, custom)
+}
+
 // BuildCmd returns the argv that runs one prompt headlessly through spec.
 func BuildCmd(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
-	if err := validateSpec(spec); err != nil {
+	def, custom := CustomDef(spec.Tool)
+	if err := validateSpecDef(spec, def, custom); err != nil {
 		return nil, err
 	}
 	var (
 		cmd []string
 		err error
 	)
-	if def, ok := CustomDef(spec.Tool); ok {
+	if custom {
 		cmd = buildCustom(def, spec, prompt, opts)
 	} else if cmd, err = buildBuiltin(spec, prompt, opts); err != nil {
 		return nil, err

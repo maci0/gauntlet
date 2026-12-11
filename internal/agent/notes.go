@@ -47,8 +47,12 @@ const (
 func ParseFileNotes(tail []byte) []FileNote {
 	var notes []FileNote
 	index := make(map[string]int)
-	for _, m := range fileNoteRe.FindAllSubmatch(tail, -1) {
-		path, note, ok := strings.Cut(string(m[1]), ": ")
+	// SubmatchIndex spans, not FindAllSubmatch: the latter copies every
+	// match's bytes into a fresh slice, and ParseFileNotes runs once per
+	// review over the whole retained tail. The spans are the same bytes,
+	// cut after the copy the winner needs anyway.
+	for _, m := range fileNoteRe.FindAllSubmatchIndex(tail, -1) {
+		path, note, ok := strings.Cut(string(tail[m[2]:m[3]]), ": ")
 		if !ok {
 			continue
 		}
