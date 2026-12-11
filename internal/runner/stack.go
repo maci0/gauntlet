@@ -309,6 +309,10 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 	// there was a no-change or failed review and correctly leaves the parent.
 	// When the predecessor persisted the head, that walk would start from the
 	// last published tip rather than this pass's base and find nothing.
+	// One recovery listing serves the whole pass: the prefix walk and the
+	// live loop each query every index once, and a branch a layer
+	// publishes carries that layer's index, so no later query matches it.
+	probe := &stackProbe{}
 	if r.cfg.ResumeStackHeadTip == "" {
 		for i := range start {
 			var err error
@@ -316,7 +320,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			// handled carries nothing here: a completed-prefix layer is
 			// recovered or collapsed, never left for an agent to run.
 			parent, parentTip, _, err = r.recoverStackLayer(
-				ctx, loopNo, i, queued{review: r.cfg.Reviews[i], seq: -1}, parent, parentTip, stackRecoverPrefix, published+1)
+				ctx, loopNo, i, queued{review: r.cfg.Reviews[i], seq: -1}, parent, parentTip, stackRecoverPrefix, published+1, probe)
 			if parent != previous {
 				published++
 				pushed = true
@@ -361,7 +365,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 		var handled bool
 		previous := parent
 		parent, parentTip, handled, err = r.recoverStackLayer(
-			ctx, loopNo, i, q, parent, parentTip, stackRecoverCurrent, published+1)
+			ctx, loopNo, i, q, parent, parentTip, stackRecoverCurrent, published+1, probe)
 		if parent != previous {
 			published++
 			pushed = true
@@ -586,6 +590,53 @@ const (
 	stackRecoverCurrent
 )
 
+// stackProbe is one pass's recovery listing, loaded once at the first
+// recoverStackLayer call: every review/ branch name locally and its remote
+// tip. Recovery used to ls-remote once per layer; a pass over N reviews
+// paid N network round trips to learn what one listing answers. The
+// snapshot never goes stale inside a pass: each schedule index is queried
+// once, in order, and a branch a layer publishes carries that layer's
+// index in its name, so no later query in the pass matches it.
+type stackProbe struct {
+	locals  []string
+	remotes map[string]string
+	loaded  bool
+	err     error
+}
+
+// stackPrefixOf reports whether name is prefix itself or extends it past
+// a hyphen: the shape every name under a StackLoopPrefix takes.
+func stackPrefixOf(name, prefix string) bool {
+	return name == prefix || strings.HasPrefix(name, prefix+"-")
+}
+
+// load takes the pass listing on first use. A listing failure is cached
+// and returned by every later call, as the per-layer listing returned it
+// at the first layer it failed on.
+func (p *stackProbe) load(ctx context.Context, r *Runner) error {
+	if p.loaded {
+		return p.err
+	}
+	p.loaded = true
+	// Locals: for-each-ref with the trailing slash matches every child.
+	p.locals, p.err = r.repo.LocalBranchesWithPrefix(ctx, gitx.StackBranchPrefix)
+	if p.err != nil {
+		return p.err
+	}
+	// Remotes: ls-remote patterns are globs, not prefixes — "review/"
+	// matches nothing there, while the old per-layer prefix worked only
+	// because its "-*" pattern caught the topic suffix. The "*" makes
+	// the interpolated pattern refs/heads/review/*, one round trip for
+	// the pass; recoverStackLayer filters to its layer's prefix after.
+	remotePrefix := gitx.StackBranchPrefix + "*"
+	if r.stackReadFromPush {
+		p.remotes, p.err = r.repo.RemotePushBranchesWithPrefix(ctx, r.cfg.PushRemote, remotePrefix)
+	} else {
+		p.remotes, p.err = r.repo.RemoteBranchesWithPrefix(ctx, r.cfg.PushRemote, remotePrefix)
+	}
+	return p.err
+}
+
 // recoverStackLayer finishes or reuses a layer left by an earlier process. It
 // returns handled=false only when the agent must run.
 //
@@ -598,27 +649,26 @@ const (
 // same-prefixed branch from an older stack hangs off some other parent and is
 // rejected by that ancestry check.
 func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex int, q queued, parent, parentTip string,
-	pass stackRecoverPass, layer int) (next, nextTip string, handled bool, recoverErr error) {
+	pass stackRecoverPass, layer int, probe *stackProbe) (next, nextTip string, handled bool, recoverErr error) {
 	review := q.review
 
 	prefix := gitx.StackLoopPrefix(r.stackPass(loopNo), scheduleIndex, review)
 	provisional := gitx.StackLoopProvisionalBranch(r.stackBaseTip, r.stackPass(loopNo), scheduleIndex, review)
-	locals, err := r.repo.LocalBranchesWithPrefix(ctx, prefix)
-	if err != nil {
+	if err := probe.load(ctx, r); err != nil {
 		return parent, parentTip, false, err
 	}
-	var remotes map[string]string
-	if r.stackReadFromPush {
-		remotes, err = r.repo.RemotePushBranchesWithPrefix(ctx, r.cfg.PushRemote, prefix)
-	} else {
-		remotes, err = r.repo.RemoteBranchesWithPrefix(ctx, r.cfg.PushRemote, prefix)
+	remotes := probe.remotes
+	seen := make(map[string]bool)
+	var names []string
+	for _, name := range probe.locals {
+		if stackPrefixOf(name, prefix) && !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
 	}
-	if err != nil {
-		return parent, parentTip, false, err
-	}
-	names := slices.Clone(locals)
 	for name := range remotes {
-		if !slices.Contains(names, name) {
+		if stackPrefixOf(name, prefix) && !seen[name] {
+			seen[name] = true
 			names = append(names, name)
 		}
 	}
