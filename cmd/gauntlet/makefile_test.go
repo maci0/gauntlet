@@ -618,19 +618,34 @@ func TestMakefileHasVerifyTarget(t *testing.T) {
 // A fresh clone had no single entry point: doctor, build, and a first
 // package run was three commands in CONTRIBUTING, in order, by hand. setup
 // runs them so the first failure names the missing prerequisite once.
+//
+// Setup gates on doctor-core, not the whole-machine doctor: a fresh clone
+// that lacks only a screenshot browser, ImageMagick, or the script-lint
+// tools setup never runs must still build and prove the loop, or the
+// documented first command fails on a machine that could have built.
 func TestMakefileHasSetupTarget(t *testing.T) {
 	text := makefileText(t)
 	if !strings.Contains(text, "\nsetup: ##") {
 		t.Fatal("make setup must be the documented fresh-clone entry point")
 	}
 	for _, want := range []string{
-		"\t$(MAKE) doctor\n",
+		"\t$(MAKE) doctor-core\n",
 		"\t$(MAKE) build\n",
 		"\t$(MAKE) test-pkg PKG=./internal/prompt\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("make setup missing recipe line %q", want)
 		}
+	}
+	if strings.Contains(text, "\t$(MAKE) doctor\n") {
+		t.Error("make setup must gate on doctor-core, not the whole-machine doctor: setup never runs the screenshot, release, or script-lint targets doctor also probes")
+	}
+	recipe := makefileRecipe(text, "doctor")
+	if !strings.Contains(recipe, "DOCTOR_CORE") {
+		t.Error("make doctor must honour DOCTOR_CORE so doctor-core can skip the prerequisites setup never uses")
+	}
+	if core := makefileRecipe(text, "doctor-core"); !strings.Contains(core, "DOCTOR_CORE=1") {
+		t.Error("make doctor-core must run doctor with DOCTOR_CORE=1")
 	}
 }
 

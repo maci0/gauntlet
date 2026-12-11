@@ -12,9 +12,15 @@ scripts lint, so a Python or shell change can be green there and red in the
 On a new machine, start here:
 
 ```sh
-make setup             # doctor, build, and one package's tests
+make setup             # core prerequisites, build, and one package's tests
 make doctor            # every prerequisite below, checked in one run
+make doctor-core       # only what build and test-pkg need (what setup gates on)
 ```
+
+`make setup` gates on `doctor-core`, not the whole-machine `doctor`: a
+machine missing only a screenshot browser, ImageMagick, or the script-lint
+tools still builds. `make doctor` names those too, with the targets that
+need them.
 
 It reports every missing tool at once, with what to install and which targets
 need it, and exits 0 when nothing is missing. It also probes the three

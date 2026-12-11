@@ -24,6 +24,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `make check-scripts` is green again: `fast_picks` in
+  `scripts/suggest-calibrate.py` had grown past ruff's complexity and
+  nesting limits, so the documented pre-push gate failed on a clean clone.
+  The header parse is now in `claimed_count` and `parse_suggest_output`.
+- `make setup` gates on `make doctor-core` (only what build and
+  `test-pkg` need) instead of the whole-machine `make doctor`, so a
+  machine missing only a screenshot browser, ImageMagick, or the
+  script-lint tools still gets a first build and a green package run.
 - The history prune now also drops index rows naming no journal under `runs/`
   (and id-less rows) on a within-bound prune that moves nothing, so `gauntlet
   runs` and doctor stop reporting a disagreement no listing can repair.
@@ -34,8 +42,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Added
 
-- `make setup`: one fresh-clone entry point running `make doctor`, `make
-  build`, and `make test-pkg PKG=./internal/prompt`, so a missing
+- `make setup`: one fresh-clone entry point running `make doctor-core`,
+  `make build`, and `make test-pkg PKG=./internal/prompt`, so a missing
   prerequisite is named before anything builds.
 - Every `ci.yml` test leg now keeps its per-package times: `make test` (and
   its `test-pkg`/`test-fast` forms) writes `dist/test.log` beside `make

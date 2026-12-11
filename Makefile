@@ -444,16 +444,14 @@ test-fast: ## run one package's tests without the race detector: make test-fast 
 	$(call NEEDS_PKG,test-fast)
 	$(call RUN_TESTS,$(PKG))
 
-# One documented entry point from a fresh clone: preflight every prerequisite
-# (`make doctor`), build `./gauntlet`, then prove the loop with one small
-# package under the race detector. `doctor` is first and its failure stops
-# the sequence before anything builds, so a missing tool is named once with
-# its install, not rediscovered by each target. The package is prompt:
-# discovered fixtures, no agents, seconds under -race. The full gate stays
-# `make verify`; setup proves the clone works, not that a change is green.
+# One documented entry point from a fresh clone: check what build and one
+# package's tests need (doctor-core), build, then prove the loop. The core
+# check is first and stops the sequence, so a missing tool is named once.
+# The package is prompt: fixtures, no agents, seconds under -race. The full
+# gate is `make verify`; setup proves the clone works, not a change green.
 .PHONY: setup
-setup: ## fresh-clone check: make doctor, build, and one package's tests
-	$(MAKE) doctor
+setup: ## fresh-clone check: core prerequisites, build, and one package's tests
+	$(MAKE) doctor-core
 	$(MAKE) build
 	$(MAKE) test-pkg PKG=./internal/prompt
 
@@ -1470,6 +1468,10 @@ release-version:
 # Bash belongs here too: the script's shebang names it, but `sh
 # scripts/shots.sh` reaches the bashisms without the shebang, and doctor
 # is where a fresh machine learns that before the first run.
+.PHONY: doctor-core
+doctor-core: ## check only what build and test-pkg need (what make setup gates on)
+	@DOCTOR_CORE=1 $(MAKE) --no-print-directory doctor DOCTOR_CORE=1
+
 .PHONY: doctor
 doctor: ## report every missing prerequisite in one run, with what to install
 	@missing=0; \
@@ -1528,6 +1530,7 @@ doctor: ## report every missing prerequisite in one run, with what to install
 			bad "/usr/bin/sandbox-exec" "restore the macOS system Seatbelt launcher" "run, test, test-pkg, cover, ci, verify"; \
 		fi; \
 	fi; \
+	if [ -z "$$DOCTOR_CORE" ]; then \
 	if command -v uvx >/dev/null 2>&1; then \
 		ok "uvx (uv $$(uv --version 2>/dev/null | awk '{print $$2}'), CI pins $(UV_VERSION))"; \
 	else \
@@ -1549,6 +1552,7 @@ doctor: ## report every missing prerequisite in one run, with what to install
 	else \
 		bad "node" "install node $(NODE_VERSION) from https://nodejs.org/" "check-scripts, verify"; \
 	fi; \
+	fi; \
 	probe="$(TMPDIR)/.doctor-writable.$$$$"; \
 	if mkdir -p "$(TMPDIR)" 2>/dev/null && (umask 077 && : >"$$probe") 2>/dev/null; then \
 		rm -f "$$probe"; ok "test scratch directory $(TMPDIR)"; \
@@ -1564,6 +1568,7 @@ doctor: ## report every missing prerequisite in one run, with what to install
 			bad "a writable Go module cache ($$modcache)" "point GOMODCACHE at a directory you own: GOMODCACHE=/path/to/modcache make check (or 'go env -w GOMODCACHE=...'); a read-only home or stale root-owned cache otherwise fails tidy with permission errors" "build, tidy, check, test, ci, verify"; \
 		fi; \
 	fi; \
+	if [ -z "$$DOCTOR_CORE" ]; then \
 	gopath=""; command -v "$(GO)" >/dev/null 2>&1 && gopath=$$($(GO) env GOPATH 2>/dev/null); \
 	if [ -n "$$gopath" ]; then \
 		gprobe="$$gopath/.doctor-writable-gopath.$$$$"; \
@@ -1572,6 +1577,7 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		else \
 			bad "a writable Go path ($$gopath)" "point GOPATH at a directory you own: GOPATH=/path/to/gopath make check (or 'go env -w GOPATH=...'); a read-only home or stale root-owned tree otherwise fails the pinned analyzer fetch with permission errors" "check, staticcheck, vuln, ci, verify"; \
 		fi; \
+	fi; \
 	fi; \
 	gocache=""; command -v "$(GO)" >/dev/null 2>&1 && gocache=$$($(GO) env GOCACHE 2>/dev/null); \
 	if [ -n "$$gocache" ]; then \
@@ -1582,6 +1588,7 @@ doctor: ## report every missing prerequisite in one run, with what to install
 			bad "a writable Go build cache ($$gocache)" "point GOCACHE at a directory you own: GOCACHE=/path/to/gocache make build (or 'go env -w GOCACHE=...'); a read-only home or stale root-owned cache otherwise fails the first build with 'failed to initialize build cache' and no fix" "build, run, install, tidy, check, test, ci, verify"; \
 		fi; \
 	fi; \
+	if [ -z "$$DOCTOR_CORE" ]; then \
 	if command -v tar >/dev/null 2>&1 && command -v cmp >/dev/null 2>&1; then \
 		ok "tar and cmp (repro archives the tree twice and compares the binaries)"; \
 	else \
@@ -1628,6 +1635,7 @@ doctor: ## report every missing prerequisite in one run, with what to install
 	else \
 		bad "ffmpeg" "install ffmpeg; scripts/shots.sh writes the lossless WebP twins with it" "shots"; \
 	fi; \
+	fi; \
 	if command -v flock >/dev/null 2>&1; then \
 		ok "flock (the runner's directory lock needs it)"; \
 	elif command -v python3 >/dev/null 2>&1; then \
@@ -1635,13 +1643,23 @@ doctor: ## report every missing prerequisite in one run, with what to install
 	else \
 		bad "flock or python3" "install util-linux (flock) or python3; the directory lock needs an flock, and a minimal container image drops both" "run, test, test-pkg, cover, ci, verify"; \
 	fi; \
-	if command -v bash >/dev/null 2>&1; then \
-		ok "bash (scripts/shots.sh runs under it)"; \
-	else \
-		bad "bash" "install bash; scripts/shots.sh needs it (its shebang names it, and sh cannot run it)" "shots"; \
+	if [ -z "$$DOCTOR_CORE" ]; then \
+		if command -v bash >/dev/null 2>&1; then \
+			ok "bash (scripts/shots.sh runs under it)"; \
+		else \
+			bad "bash" "install bash; scripts/shots.sh needs it (its shebang names it, and sh cannot run it)" "shots"; \
+		fi; \
 	fi; \
 	if [ "$$missing" -gt 0 ]; then \
-		echo "doctor: $$missing prerequisite(s) missing; the targets above still work without them" >&2; \
+		if [ -n "$$DOCTOR_CORE" ]; then \
+			echo "doctor-core: $$missing prerequisite(s) missing; run 'make doctor' for the full prerequisite list" >&2; \
+		else \
+			echo "doctor: $$missing prerequisite(s) missing; the targets above still work without them" >&2; \
+		fi; \
 		exit 1; \
 	fi; \
-	echo "doctor: every prerequisite is present. Start with 'make build', then 'make test-pkg PKG=./internal/<package>'."
+	if [ -n "$$DOCTOR_CORE" ]; then \
+		echo "doctor-core: every prerequisite build and test-pkg need is present. Start with 'make build', then 'make test-pkg PKG=./internal/<package>'."; \
+	else \
+		echo "doctor: every prerequisite is present. Start with 'make build', then 'make test-pkg PKG=./internal/<package>'."; \
+	fi
