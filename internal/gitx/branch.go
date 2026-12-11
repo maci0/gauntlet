@@ -784,11 +784,12 @@ func JobsTargetRef(branch string) string {
 // JobsTargetRef. refs/heads/<branch> moves only when this checkout is not on
 // it and the branch is still an ancestor of the landed tip.
 func (r *Repo) MergePinned(ctx context.Context, branch, reviewBranch, message string) (mr MergeResult) {
-	baseRef := "refs/heads/" + branch
-	if _, err := r.Tip(ctx, JobsTargetRef(branch)); err == nil {
-		baseRef = JobsTargetRef(branch)
+	base, err := r.Tip(ctx, JobsTargetRef(branch))
+	baseRef := JobsTargetRef(branch)
+	if err != nil {
+		baseRef = "refs/heads/" + branch
+		base, err = r.Tip(ctx, baseRef)
 	}
-	base, err := r.Tip(ctx, baseRef)
 	if err != nil {
 		return MergeResult{Detail: err.Error()}
 	}

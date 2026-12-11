@@ -440,7 +440,9 @@ func conflictPathOK(p string) bool {
 	if p != normalize.Sanitize(p) {
 		return false
 	}
-	if strings.Contains(strings.ToLower(p), conflictFilesEnd) {
+	// Fast path: the literal starts with `<`, so a path with no `<` can
+	// hold no case variant of it; skip the ToLower copy for those.
+	if strings.Contains(p, "<") && strings.Contains(strings.ToLower(p), conflictFilesEnd) {
 		return false
 	}
 	return !resolveTokenRe.MatchString(p)
