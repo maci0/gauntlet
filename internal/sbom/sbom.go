@@ -128,7 +128,10 @@ func FromBinary(path string) (mainPath string, mods []Module, err error) {
 // module that links into one but not the other is still part of what the
 // release ships. One path recorded at two versions means the binaries were
 // not built from one tree, and picking either would put a version in the
-// inventory that no binary carries.
+// inventory that no binary carries. The same rule holds for the go.sum hash
+// and the license: a path recorded with two different hashes (or two
+// licenses) was not built from one tree either, and first-wins would ship
+// whichever binary happened to be named first as the release's hash.
 func Merge(perBinary [][]Module) ([]Module, error) {
 	seen := make(map[string]Module)
 	for _, mods := range perBinary {
@@ -136,6 +139,12 @@ func Merge(perBinary [][]Module) ([]Module, error) {
 			if prev, ok := seen[m.Path]; ok {
 				if prev.Version != m.Version {
 					return nil, fmt.Errorf("%s is recorded at %s and %s; one release is one dependency graph", m.Path, prev.Version, m.Version)
+				}
+				if prev.Sum != m.Sum {
+					return nil, fmt.Errorf("%s is recorded with go.sum hashes %q and %q; one release is one dependency graph", m.Path, prev.Sum, m.Sum)
+				}
+				if prev.License != m.License {
+					return nil, fmt.Errorf("%s is recorded with licenses %q and %q; one release is one dependency graph", m.Path, prev.License, m.License)
 				}
 				continue
 			}

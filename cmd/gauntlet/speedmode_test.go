@@ -426,6 +426,7 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"bench glued to pipe", "$(GO) test -bench=.|tee log ./...", false},
 		{"race in subshell", "$(GO) test -bench=. (-race) ./...", true},
 		{"benchmem is not bench", "$(GO) test -benchmem ./...", false},
+		{"benchtime pinned is not a figure alone", "$(GO) test -benchtime=1x ./...", false},
 		{"race without a speed flag", "$(GO) test -race ./...", false},
 		{"echoed bench help", "\techo \"bench: list with: go test $(GOTAGS) -list 'Benchmark.*' $(PKG)\"", false},
 	} {

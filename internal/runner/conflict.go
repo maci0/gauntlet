@@ -85,7 +85,12 @@ func (r *Runner) resolveConflict(ctx context.Context, review, branch, tag, messa
 	if len(paths) > 0 && !r.runConflictAgent(ctx, review, paths, wt, note) {
 		return mr, notes
 	}
-	left, err := wt.Unresolved(ctx, commitScope(ctx, wt, paths))
+	scope, err := commitScope(ctx, wt, paths)
+	if err != nil {
+		note("Cannot verify the %s conflict resolution: %v", review, err)
+		return mr, notes
+	}
+	left, err := wt.Unresolved(ctx, scope)
 	if err != nil {
 		// The scan could not vouch for every path: neither markers nor a
 		// clean tree is proven here, so nothing is committed from this state.
@@ -178,7 +183,11 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 	if len(paths) > 0 && !r.runConflictAgent(ctx, "upstream", paths, wt, note) {
 		return errors.New("the upstream conflict was not resolved")
 	}
-	left, err := wt.Unresolved(ctx, commitScope(ctx, wt, paths))
+	scope, err := commitScope(ctx, wt, paths)
+	if err != nil {
+		return fmt.Errorf("cannot verify the upstream conflict resolution: %w", err)
+	}
+	left, err := wt.Unresolved(ctx, scope)
 	if err != nil {
 		return fmt.Errorf("cannot verify the upstream conflict resolution: %w", err)
 	}
@@ -209,12 +218,14 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 // marker left in any other file through into the merge, and the resolver
 // runs with the tree open rather than fenced to the conflict.
 //
-// A status that cannot be read falls back to the conflicted paths alone:
-// narrower, and still correct about the files git named.
-func commitScope(ctx context.Context, wt *gitx.Worktree, paths []string) []string {
+// A status that cannot be read fails closed: the conflicted paths alone do
+// not cover what CommitAll stages whole, so scanning only them would pass a
+// marker the resolver left in any other file. Refusing the resolution (the
+// branch stays for a human) is the narrower, safe outcome.
+func commitScope(ctx context.Context, wt *gitx.Worktree, paths []string) ([]string, error) {
 	scope, err := wt.CommitScope(ctx)
 	if err != nil {
-		return paths
+		return nil, fmt.Errorf("cannot list the resolution's commit scope: %w", err)
 	}
 	seen := make(map[string]bool, len(scope)+len(paths))
 	out := make([]string, 0, len(scope)+len(paths))
@@ -229,7 +240,7 @@ func commitScope(ctx context.Context, wt *gitx.Worktree, paths []string) []strin
 			out = append(out, p)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // runConflictAgent launches the agent that edits the conflicted files, and

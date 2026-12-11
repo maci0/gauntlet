@@ -266,8 +266,8 @@ func spdxID(body string) string {
 // A byte fold scan, not a regexp: the miss case (an MIT or BSD-2 grant) is
 // the common one and a regexp pays its full engine over the whole grant
 // text to say no, where this touches only positions whose first byte folds
-// to 'n'. Measured on a 22KB MIT body: ~500us for the regexp, ~26us here,
-// with no allocation either way.
+// to 'n'. No allocation either way; the scan's cost was never gated, so no
+// figure is claimed for it.
 func nonEndorsement(body string) bool {
 	const stem = "neither the name"
 	for i := 0; i+len(stem) <= len(body); i++ {
