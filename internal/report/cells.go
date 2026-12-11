@@ -87,23 +87,21 @@ func TrimCells(s string, w int) string {
 		}
 		return strings.TrimRight(s[:w-1], " ") + "…"
 	}
-	if Cells(s) <= w {
-		return s
-	}
-	var b strings.Builder
+	// One pass settles both questions: walk clusters accumulating width
+	// until the cut; reaching the end within w means the text fits whole.
+	// Measuring first (Cells) then walking again doubled the segmentation
+	// cost on every long non-ASCII line.
 	used := 0
-	for len(s) > 0 {
-		// The cluster's width comes back with the cluster: Cells(cluster)
-		// would walk it again to reach the same number StringWidth sums.
-		cluster, rest, cw, _ := uniseg.FirstGraphemeClusterInString(s, -1)
+	rest := s
+	for len(rest) > 0 {
+		_, tail, cw, _ := uniseg.FirstGraphemeClusterInString(rest, -1)
 		if used+cw > w-1 { // one column is reserved for the ellipsis
-			break
+			return strings.TrimRight(s[:len(s)-len(rest)], " ") + "…"
 		}
 		used += cw
-		b.WriteString(cluster)
-		s = rest
+		rest = tail
 	}
-	return strings.TrimRight(b.String(), " ") + "…"
+	return s
 }
 
 // allPrintableASCII reports whether every byte of s is printable ASCII

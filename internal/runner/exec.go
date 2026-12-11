@@ -426,7 +426,15 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		})
 	}
 	observe := func(line string) {
-		if o.Usage == nil || !agent.MayCarryUsage(line) {
+		if o.Usage == nil {
+			return
+		}
+		// Fold-free probe: MayCarryUsage folds the whole line (a copy
+		// plus allocation) per agent line. The token regexes are (?i)
+		// over ASCII "oken", matching the same lines with no copy; the
+		// only loss is a non-ASCII fold to those letters (Kelvin sign
+		// to k), a display-only live-rate miss the final parse recovers.
+		if !containsFoldASCII(line, "oken") {
 			return
 		}
 		report(agent.ParseUsage([]byte(line)))
@@ -713,6 +721,35 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	streamMu.Unlock()
 	res.ACPSession = acpSessionID
 	return res
+}
+
+// containsFoldASCII reports whether needle (lowercase ASCII) occurs in
+// s under ASCII case folding, without allocating. A non-ASCII byte never
+// matches an ASCII needle letter.
+func containsFoldASCII(s, needle string) bool {
+	if len(needle) == 0 {
+		return true
+	}
+	for i := 0; i+len(needle) <= len(s); i++ {
+		if c := s[i]; c >= 0x80 {
+			continue
+		}
+		ok := true
+		for j := 0; j < len(needle); j++ {
+			c := s[i+j]
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != needle[j] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
 }
 
 // pick maps "absent" (zero) onto the -1 that agent.Usage uses for unknown.

@@ -442,3 +442,22 @@ func TestRollingLanesHandSplitPartsOnceAcrossLoops(t *testing.T) {
 		t.Fatalf("pending after drain: %v", p)
 	}
 }
+
+func TestContainsFoldMatchesMayCarry(t *testing.T) {
+	for _, s := range []string{"prompt token count: 50", "Total Tokens: 120", "ToKeN used: 12", "tOkEn count: 3", "", "running review", "checking TOKENs here", "no match", "oken", "OKEN", "oKeN"} {
+		old := agent.MayCarryUsage(s)
+		nw := containsFoldASCII(s, "oken")
+		if old != nw {
+			t.Errorf("%q old=%v new=%v", s, old, nw)
+		}
+	}
+}
+
+var foldSinkB bool
+
+func BenchmarkContainsFoldASCII(b *testing.B) {
+	line := "running the review across all of the scheduled prompts now"
+	for range b.N {
+		foldSinkB = containsFoldASCII(line, "oken")
+	}
+}
