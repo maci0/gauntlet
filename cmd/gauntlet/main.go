@@ -165,17 +165,22 @@ func resolveStamped(stamped string, bi *debug.BuildInfo) string {
 // flag went unpassed. The recorded -buildmode travels as its value for
 // the same reason: the shipped build links `exe` on Linux and `pie`
 // elsewhere, and a figure from the other link read alike as plain while
-// timing a different link. -ldflags does not travel: the shipped build
-// stamps the version through it, so naming it would mark the release
-// binary itself as odd. A -toolexec wrapper is recorded nowhere in the
-// binary, so no name here can carry it; the Makefile refuses it beside a
-// timed figure instead.
+// timing a different link. The recorded GOEXPERIMENT travels for the
+// same reason: the toolchain stamps the experiment set that differs
+// from its baseline into every binary, so a GOEXPERIMENT=greenteagc
+// build read alike as plain while running an experiment the shipped
+// empty set never enables; an empty recording (the shipped default set,
+// or no line at all) names none. -ldflags does not travel: the shipped
+// build stamps the version through it, so naming it would mark the
+// release binary itself as odd. A -toolexec wrapper is recorded nowhere
+// in the binary, so no name here can carry it; the Makefile refuses it
+// beside a timed figure instead.
 func buildMode(bi *debug.BuildInfo) string {
 	if bi == nil {
 		return ""
 	}
 	var race, cover, asan, msan bool
-	var tags, cgo, level, gcflags, goos, goarch, linkmode string
+	var tags, cgo, level, gcflags, goos, goarch, linkmode, experiments string
 	for _, s := range bi.Settings {
 		switch s.Key {
 		case "-race":
@@ -202,6 +207,8 @@ func buildMode(bi *debug.BuildInfo) string {
 			level = "amd64=" + s.Value
 		case "GOARM64":
 			level = "arm64=" + s.Value
+		case "GOEXPERIMENT":
+			experiments = s.Value
 		}
 	}
 	platform := goos
@@ -245,6 +252,9 @@ func buildMode(bi *debug.BuildInfo) string {
 	}
 	if msan {
 		parts = append(parts, "msan")
+	}
+	if experiments != "" {
+		parts = append(parts, "experiments="+experiments)
 	}
 	return strings.Join(parts, "+")
 }

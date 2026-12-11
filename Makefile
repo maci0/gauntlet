@@ -352,9 +352,10 @@ TEST_TIMEOUT ?= 60m
 # lives in one package.
 #
 # A speed flag (-bench, a profile, or a trace) beside a flag that changes
-# the build (-race, -cover, -gcflags, -ldflags, -toolexec, -asan, -msan) is
-# refused before anything compiles: TESTFLAGS is the one place a caller can
-# pair them,
+# the build (-race, -cover, -gcflags, -ldflags, -toolexec, -asan, -msan)
+# or the program and runner the figure reads (-tags, -exec, -short,
+# -cpu, -fuzz) is refused before anything compiles: TESTFLAGS is the one
+# place a caller can pair them,
 # because the Makefile's own lines never do, and the figure would
 # otherwise be the instrumented or unoptimized build's cost read as the
 # program's (TestMakefileSpeedFiguresRunInShippedMode). The match is by
@@ -363,7 +364,7 @@ TEST_TIMEOUT ?= 60m
 # "bench" trips nothing. Every spelling `go test` accepts is matched:
 # one or two dashes, the `-test.` prefix, and `=value` or a following
 # word for non-bool flags. Only a bool flag can be written off: `-race=false`
-# or `-race=0` (any case) disables `-race`, `-cover`, `-asan`, or `-msan`,
+# or `-race=0` (any case) disables `-race`, `-cover`, `-asan`, `-msan`, or `-short`,
 # while the space form `-race false` does not bind a value and still enables
 # it. Every other flag here takes a value, so `=false` or `=0` on it is its
 # argument, never a switch: `-cpuprofile=false` names a profile file
@@ -396,13 +397,13 @@ define RUN_TESTS
 		n=$${w#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
 		case "$$n" in \
 			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) speed=1 ;; \
-			race|cover|asan|msan) \
+			race|cover|asan|msan|short) \
 				case "$$w" in *=false|*=False|*=FALSE|*=0) ;; *) other=1 ;; esac ;; \
-			coverprofile|covermode|coverpkg|gcflags|ldflags|toolexec) other=1 ;; \
+			coverprofile|covermode|coverpkg|gcflags|ldflags|toolexec|tags|exec|cpu|fuzz) other=1 ;; \
 		esac; \
 	done; \
 	if [ -n "$$speed" ] && [ -n "$$other" ]; then \
-		echo "test: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) beside -race/-cover/-coverprofile/-covermode/-coverpkg/-gcflags/-ldflags/-toolexec/-asan/-msan times a build that is not the shipped mode, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
+		echo "test: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) beside -race/-cover/-coverprofile/-covermode/-coverpkg/-gcflags/-ldflags/-toolexec/-asan/-msan/-tags/-exec/-short/-cpu/-fuzz times a build that is not the shipped mode, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
 		exit 1; \
 	fi; \
 	log="$(DIST)/test.log"; started=$$(date +%s); \
@@ -602,7 +603,8 @@ cover: ## test coverage summary, gated by COVER_MIN
 # speed flag's `=false` or `=0` carries a figure-shaped selection all the
 # same (RUN_TESTS: only a bool flag can be written off), so it is refused
 # here as there. A flag that changes the build without instrumenting it
-# (-gcflags, -ldflags, -toolexec, -asan, -msan) is refused likewise: this
+# (-gcflags, -ldflags, -toolexec, -asan, -msan) or the program the floor
+# reads (-tags, -exec, -short, -cpu, -fuzz) is refused likewise: this
 # recipe always passes -coverprofile, so such a flag covers a build that
 # is not the one the floor was set on.
 	@speed=""; other=""; \
@@ -611,9 +613,9 @@ cover: ## test coverage summary, gated by COVER_MIN
 		n=$${w#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
 		case "$$n" in \
 			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) speed=1 ;; \
-			asan|msan) \
+			asan|msan|short) \
 				case "$$w" in *=false|*=False|*=FALSE|*=0) ;; *) other=1 ;; esac ;; \
-			gcflags|ldflags|toolexec) other=1 ;; \
+			gcflags|ldflags|toolexec|tags|exec|cpu|fuzz) other=1 ;; \
 		esac; \
 	done; \
 	if [ -n "$$speed" ]; then \
@@ -621,7 +623,7 @@ cover: ## test coverage summary, gated by COVER_MIN
 		exit 1; \
 	fi; \
 	if [ -n "$$other" ]; then \
-		echo "cover: TESTFLAGS carries a flag that changes the covered build (-gcflags/-ldflags/-toolexec/-asan/-msan) beside -coverprofile, so the floor would read coverage of a build that is not the shipped one; run the figure under its own name or drop the flag" >&2; \
+		echo "cover: TESTFLAGS carries a flag that changes the covered build (-gcflags/-ldflags/-toolexec/-asan/-msan/-tags/-exec/-short/-cpu/-fuzz) beside -coverprofile, so the floor would read coverage of a build that is not the shipped one; run the figure under its own name or drop the flag" >&2; \
 		exit 1; \
 	fi; \
 	log="$(DIST)/coverage.log"; started=$$(date +%s); \
@@ -1263,7 +1265,7 @@ host-artifact: ## print the path dist/ uses for the binary built for this host
 # alone and carrying its instrumentation into a figure a reader takes
 # beside it. `dist` checks the same settings against the binary itself;
 # smoke repeats the comparison against what the binary reports, so a
-# gcflags, asan/msan, or wrong-link build fails here too.
+# gcflags, asan/msan, experiment-set, or wrong-link build fails here too.
 .PHONY: smoke
 smoke: ## run the host binary dist built and check the version it reports
 	@binary="$$($(MAKE) --no-print-directory host-artifact VERSION=$(VERSION))"; \
@@ -1273,7 +1275,8 @@ smoke: ## run the host binary dist built and check the version it reports
 	}; \
 	os="$$($(GO) env GOHOSTOS)"; arch="$$($(GO) env GOHOSTARCH)"; \
 	case "$$arch" in amd64) level="+amd64=$(GOAMD64)" ;; arm64) level="+arm64=$(GOARM64)" ;; *) level= ;; esac; \
-	want="$(BINARY) $(VERSION) (plain$(if $(TAGS),+tags=$(TAGS),)+$$os/$$arch+cgo=0$$level+buildmode=$(if $(filter $(shell $(GO) env GOHOSTOS),linux),exe,pie))"; \
+	exp=""; experiments="$$($(GO) env GOEXPERIMENT)"; if [ -n "$$experiments" ]; then exp="+experiments=$$experiments"; fi; \
+	want="$(BINARY) $(VERSION) (plain$(if $(TAGS),+tags=$(TAGS),)+$$os/$$arch+cgo=0$$level+buildmode=$(if $(filter $(shell $(GO) env GOHOSTOS),linux),exe,pie)$$exp)"; \
 	got="$$("$$binary" version)"; \
 	echo "$$binary: $$got"; \
 	[ "$$got" = "$$want" ] || { \

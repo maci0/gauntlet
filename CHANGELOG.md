@@ -37,6 +37,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `gauntlet version` now names a recorded experiment set (`experiments=…`)
+  beside the other build-mode settings, so a figure taken from a binary
+  built with a non-baseline `GOEXPERIMENT` no longer reads alike as a
+  plain release figure; `make smoke` compares the same segment.
 - The `vulnscan` workflow's path filter now also covers `.go-version`, which
   carries the same toolchain pin as the Makefile, so a bump there triggers
   the scan rather than waiting for the weekly run.

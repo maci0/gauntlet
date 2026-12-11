@@ -24,7 +24,11 @@ import (
 // or sanitizer build read alike as plain while timing different code.
 // The recorded -buildmode rides along as its value: the shipped build
 // links `exe` on Linux and `pie` elsewhere, and a figure from the other
-// link read alike as plain while timing a different link. -ldflags does
+// link read alike as plain while timing a different link. The recorded
+// GOEXPERIMENT rides along for the same reason: the toolchain stamps
+// the set differing from its baseline into every binary, so an
+// experiment build read alike as plain while running code the shipped
+// empty set never enables. -ldflags does
 // not ride along, because the shipped build stamps its
 // version through it. The recorded GOOS and GOARCH ride along too: a
 // linux/arm64 figure beside a darwin/amd64 one read alike as plain while
@@ -67,6 +71,9 @@ func TestBuildMode(t *testing.T) {
 		{"other link mode reads unlike shipped", with("-buildmode", "pie", "CGO_ENABLED", "0"), "plain+cgo=0+buildmode=pie"},
 		{"empty link mode names none", with("-buildmode", ""), "plain"},
 		{"compiler alone names no link mode", with("-compiler", "gc"), "plain"},
+		{"a recorded experiment set is named", with("-compiler", "gc", "GOEXPERIMENT", "greenteagc"), "plain+experiments=greenteagc"},
+		{"an empty experiment set names none", with("GOEXPERIMENT", ""), "plain"},
+		{"race under an experiment names both", with("-race", "true", "GOEXPERIMENT", "greenteagc"), "race+experiments=greenteagc"},
 		{"ldflags version stamp names no oddity", with("-ldflags", "-X main.version=1.2.3"), "plain"},
 		{"platform names beside the level", with("GOOS", "linux", "GOARCH", "amd64", "GOAMD64", "v1"), "plain+linux/amd64+amd64=v1"},
 		{"a figure from the other platform reads unlike this one", with("GOOS", "darwin", "GOARCH", "arm64", "GOARM64", "v8.0"), "plain+darwin/arm64+arm64=v8.0"},
@@ -133,5 +140,19 @@ func TestBuildMode(t *testing.T) {
 		if n := strings.Count(got, arch); n != 1 {
 			t.Fatalf("buildModeOf() = %q names the %s level %d times, want once", got, arch, n)
 		}
+	}
+	// The recorded experiment set rides along the same way, read back
+	// rather than assumed: a binary built at a non-baseline set that
+	// the mode dropped would read alike as the shipped empty set.
+	wantExp := ""
+	if bi, ok := debug.ReadBuildInfo(); ok && bi != nil {
+		for _, s := range bi.Settings {
+			if s.Key == "GOEXPERIMENT" {
+				wantExp = s.Value
+			}
+		}
+	}
+	if wantExp != "" && !strings.Contains(got, "+experiments="+wantExp) {
+		t.Fatalf("buildModeOf() = %q, want the recorded experiment set %q named", got, wantExp)
 	}
 }

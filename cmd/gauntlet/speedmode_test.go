@@ -752,6 +752,19 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 			"PKG=./internal/humanize", "TESTFLAGS=-ldflags=-s -bench=.", "RUN=TestDuration"}},
 		{"toolexec beside bench", []string{
 			"PKG=./internal/humanize", "TESTFLAGS=-toolexec=wrapper -bench=.", "RUN=TestDuration"}},
+		// Figure-changing flags the text model refused but the shell
+		// loop did not: each times a different program, runner,
+		// workload, or parallelism while reading as the shipped figure.
+		{"tags beside bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-tags=notoktop -bench=NoSuchBench", "RUN=TestDuration"}},
+		{"exec beside bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-exec=taskset -bench=NoSuchBench", "RUN=TestDuration"}},
+		{"short beside bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-short -bench=NoSuchBench", "RUN=TestDuration"}},
+		{"cpu beside bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-cpu=1 -bench=NoSuchBench", "RUN=TestDuration"}},
+		{"fuzz beside bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-fuzz=FuzzX -bench=NoSuchBench", "RUN=TestDuration"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
@@ -836,8 +849,23 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 			t.Fatalf("make cover must refuse -ldflags beside -coverprofile and name it, got:\n%s", out)
 		}
 	})
-	// A bool genuinely written off (`-race=false`, any case) keeps the
-	// loop working: only the pairing is refused, never the flag alone.
+	t.Run("tags under cover", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "cover",
+			"TESTFLAGS=-tags=notoktop")
+		cmd.Dir = moduleRoot(t)
+		cmd.Env = cleanMakeEnv()
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("make cover TESTFLAGS=-tags=notoktop reported success; the program change must be refused:\n%s", out)
+		}
+		if !strings.Contains(string(out), "cover:") || !strings.Contains(string(out), "-tags") {
+			t.Fatalf("make cover must refuse -tags beside -coverprofile and name it, got:\n%s", out)
+		}
+	})
+	// A bool genuinely written off keeps the loop working: only the
+	// pairing is refused, never the flag alone.
 	t.Run("race written off still runs", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
