@@ -231,6 +231,25 @@ func Apply(ctx context.Context, rel *Release) (string, error) {
 	return applyTo(ctx, rel, self)
 }
 
+// withInstallLock holds an exclusive flock on a sibling lock file for fn, so
+// two updaters -- goroutines of one process, or two processes sharing one
+// install directory -- cannot interleave the check-then-copy-then-rename
+// sequence in applyTo: without it, a second installer can copy the first's
+// freshly renamed binary into the rollback copy, leaving no way back.
+func withInstallLock(self string, fn func() error) (err error) {
+	lockPath := self + ".update.lock"
+	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		return fmt.Errorf("cannot lock install of %s: %w", self, err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("cannot lock install of %s: %w", self, err)
+	}
+	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
+	return fn()
+}
+
 // applyTo is Apply with an explicit target, so the install path can be tested
 // without replacing the test binary.
 func applyTo(ctx context.Context, rel *Release, self string) (string, error) {
@@ -261,9 +280,14 @@ func applyTo(ctx context.Context, rel *Release, self string) (string, error) {
 	}
 
 	dir := filepath.Dir(self)
-	// NewTempFile sweeps first: a kill, an OOM, or a power cut skips every
-	// defer, so without it each interrupted download leaves up to
-	// maxAssetBytes beside the binary.
+	// The download runs unlocked: the bytes are staged in a private temp
+	// file, so concurrent installers cannot corrupt each other's staging.
+	// Only the check against the installed binary, the rollback copy, and
+	// the two renames need the lock, because that read-modify-write is what
+	// two installers used to interleave into a rollback copy of the new
+	// binary. NewTempFile sweeps first: a kill, an OOM, or a power cut
+	// skips every defer, so without it each interrupted download leaves up
+	// to maxAssetBytes beside the binary.
 	tmp, err := gauntlethome.NewTempFile(dir, ".gauntlet-update-", nil)
 	if err != nil {
 		return "", fmt.Errorf("cannot write next to %s: %w", self, err)
@@ -287,31 +311,37 @@ func applyTo(ctx context.Context, rel *Release, self string) (string, error) {
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
-	installed, err := fileSum(self)
+	err = withInstallLock(self, func() error {
+		installed, err := fileSum(self)
+		if err != nil {
+			return err
+		}
+		if subtle.ConstantTimeCompare([]byte(installed), []byte(sum)) == 1 {
+			return nil
+		}
+		if err := os.Chmod(tmpName, 0o755); err != nil {
+			return err
+		}
+		if err := keepPrevious(self); err != nil {
+			return err
+		}
+		if err := os.Rename(tmpName, self); err != nil {
+			return fmt.Errorf("cannot replace %s: %w", self, err)
+		}
+		// The install is not finished until the directory records the rename.
+		// The new binary's bytes are synced and the rollback copy's name is
+		// recorded before this point, so a power cut between the rename and the
+		// record leaves the replaced binary in place, under a name an update has
+		// already reported replacing. The binary itself is in place either way,
+		// so the message names it rather than reading as an update that did not
+		// happen.
+		if err := gauntlethome.SyncDir(dir); err != nil {
+			return fmt.Errorf("%s is installed, but the rename cannot be recorded: %w", self, err)
+		}
+		return nil
+	})
 	if err != nil {
 		return "", err
-	}
-	if subtle.ConstantTimeCompare([]byte(installed), []byte(sum)) == 1 {
-		return self, nil
-	}
-	if err := os.Chmod(tmpName, 0o755); err != nil {
-		return "", err
-	}
-	if err := keepPrevious(self); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmpName, self); err != nil {
-		return "", fmt.Errorf("cannot replace %s: %w", self, err)
-	}
-	// The install is not finished until the directory records the rename.
-	// The new binary's bytes are synced and the rollback copy's name is
-	// recorded before this point, so a power cut between the rename and the
-	// record leaves the replaced binary in place, under a name an update has
-	// already reported replacing. The binary itself is in place either way,
-	// so the message names it rather than reading as an update that did not
-	// happen.
-	if err := gauntlethome.SyncDir(dir); err != nil {
-		return "", fmt.Errorf("%s is installed, but the rename cannot be recorded: %w", self, err)
 	}
 	return self, nil
 }

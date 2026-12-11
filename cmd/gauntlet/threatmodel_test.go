@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -182,14 +183,20 @@ func citedIdentifier(symbol string) string {
 // goDeclarationsCache memoizes goDeclarations by path, for the same reason as
 // fileLinesCache: a cited file is walked once per citation that names it, and
 // the walk cost a regexp match per line whether or not the line declared the
-// cited symbol.
-var goDeclarationsCache = map[string]map[string][]int{}
+// cited symbol. The mutexes keep concurrent callers from racing these maps.
+var (
+	goDeclarationsCacheMu sync.Mutex
+	goDeclarationsCache   = map[string]map[string][]int{}
+	fileLinesCacheMu      sync.Mutex
+)
 
 // goDeclarations indexes a Go file's top-level declarations by name, in line
 // order. The citation check looks up one symbol per pointer; scanning the
 // file for each pointer instead priced the test by citations times file
 // lines.
 func goDeclarations(path string, src []string) map[string][]int {
+	goDeclarationsCacheMu.Lock()
+	defer goDeclarationsCacheMu.Unlock()
 	if index, ok := goDeclarationsCache[path]; ok {
 		return index
 	}
@@ -447,6 +454,8 @@ var fileLinesCache = map[string][]string{}
 
 func fileLines(t *testing.T, path string) []string {
 	t.Helper()
+	fileLinesCacheMu.Lock()
+	defer fileLinesCacheMu.Unlock()
 	if lines, ok := fileLinesCache[path]; ok {
 		return lines
 	}

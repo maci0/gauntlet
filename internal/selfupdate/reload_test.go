@@ -463,8 +463,8 @@ func watchFile(t *testing.T, ctx context.Context, path string) <-chan string {
 		t.Fatal(err)
 	}
 	ch := make(chan string, 1)
-	w := &Watcher{path: path, every: 10 * time.Millisecond, base: base, Change: ch}
-	go w.run(ctx, ch)
+	w := &Watcher{path: path, every: 10 * time.Millisecond, Change: ch}
+	go w.run(ctx, ch, base)
 	return ch
 }
 

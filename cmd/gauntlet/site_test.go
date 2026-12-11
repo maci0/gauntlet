@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -45,6 +46,8 @@ func siteRoot(t *testing.T) string {
 
 func readSiteFile(t *testing.T, name string) string {
 	t.Helper()
+	siteFilesMu.Lock()
+	defer siteFilesMu.Unlock()
 	if s, ok := siteFiles[name]; ok {
 		return s
 	}
@@ -682,5 +685,8 @@ var siteHeadingRe = regexp.MustCompile(`<h([1-6])\b`)
 // siteFiles memoizes readSiteFile: the page is read once per test binary, not
 // once per helper that trusts it. It sits with the compiled patterns at the
 // end of the file so the helpers above keep the line numbers the threat
-// model cites for them.
-var siteFiles = map[string]string{}
+// model cites for them. The mutex guards the map against concurrent callers.
+var (
+	siteFilesMu sync.Mutex
+	siteFiles   = map[string]string{}
+)
