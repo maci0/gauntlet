@@ -48,6 +48,9 @@ func getDrainGrace() time.Duration {
 }
 
 func setDrainGrace(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
 	drainGraceMu.Lock()
 	defer drainGraceMu.Unlock()
 	drainGrace = d
@@ -73,6 +76,14 @@ func getMaxLineBytes() int {
 }
 
 func setMaxLineBytes(n int) {
+	// A non-positive cap disables the chunking bound scanLines chunks
+	// against: len(buf) >= limit holds from the first bufferful, so
+	// every line arrives pre-cut at the read-buffer size instead of
+	// whole. The production default is positive; a test shrinking the
+	// cap below it still passes a positive n.
+	if n <= 0 {
+		n = 1
+	}
 	maxLineBytesMu.Lock()
 	defer maxLineBytesMu.Unlock()
 	maxLineBytes = n
