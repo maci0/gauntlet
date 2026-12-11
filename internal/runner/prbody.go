@@ -102,10 +102,15 @@ func (b prBody) changes() string {
 		lines = append(lines, fmt.Sprintf("- and %s", humanize.Plural(rest, "more file", "more files")))
 	}
 	if b.HaveLines {
+		// A negative count is no count: DiffStat bounds its figures at zero,
+		// so one here is a hand-built or corrupt value, and printing it would
+		// publish "-5 insertions" in a pull request body. Clamp to zero, the
+		// reading a measured nothing already gives, rather than dropping the
+		// stat line a reader uses to size the change.
 		stat := fmt.Sprintf("%s changed, %s, %s.",
 			humanize.Plural(len(b.Files), "file", "files"),
-			humanize.Plural(b.Ins, "insertion", "insertions"),
-			humanize.Plural(b.Del, "deletion", "deletions"))
+			humanize.Plural(max(b.Ins, 0), "insertion", "insertions"),
+			humanize.Plural(max(b.Del, 0), "deletion", "deletions"))
 		if len(lines) > 0 {
 			stat = "\n" + stat
 		}
