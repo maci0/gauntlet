@@ -13,19 +13,28 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/gitx"
 )
 
+var makefileTextOnce = sync.OnceValues(func() (string, error) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+})
+
 func makefileText(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	text, err := makefileTextOnce()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(b)
+	return text
 }
 
 // The Makefile is the build: a go command that can rewrite go.mod/go.sum

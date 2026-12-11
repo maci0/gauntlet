@@ -620,7 +620,7 @@ func TestSiteLinksAreNotColorAlone(t *testing.T) {
 func TestSiteNamesEveryLinkAndHeading(t *testing.T) {
 	html := readSiteFile(t, "index.html")
 	for _, bad := range []string{"click here", "here", "read more", "learn more", "link"} {
-		if regexp.MustCompile(`(?i)>\s*` + regexp.QuoteMeta(bad) + `\s*<`).MatchString(html) {
+		if siteBadLinkRe(bad).MatchString(html) {
 			t.Errorf("a link reads %q, which says nothing about where it goes", bad)
 		}
 	}
@@ -681,6 +681,20 @@ var siteRemFontRe = regexp.MustCompile(`font:[^;]*\d+(\.\d+)?rem`)
 var siteBeforeContentRe = regexp.MustCompile(`::before\s*\{[^}]*content:`)
 var siteFooterPaddingRe = regexp.MustCompile(`footer a\s*\{[^}]*padding-block`)
 var siteHeadingRe = regexp.MustCompile(`<h([1-6])\b`)
+
+// siteBadLinkRes memoizes the per-phrase patterns TestSiteNamesEveryLinkAndHeading
+// builds for its fixed phrase list, for the same reason the patterns above are
+// package-level: a MustCompile in the test body recompiles per run.
+var siteBadLinkRes sync.Map
+
+func siteBadLinkRe(bad string) *regexp.Regexp {
+	if re, ok := siteBadLinkRes.Load(bad); ok {
+		return re.(*regexp.Regexp)
+	}
+	re := regexp.MustCompile(`(?i)>\s*` + regexp.QuoteMeta(bad) + `\s*<`)
+	actual, _ := siteBadLinkRes.LoadOrStore(bad, re)
+	return actual.(*regexp.Regexp)
+}
 
 // siteFiles memoizes readSiteFile: the page is read once per test binary, not
 // once per helper that trusts it. It sits with the compiled patterns at the

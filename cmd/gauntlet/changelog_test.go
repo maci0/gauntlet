@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/maci0/gauntlet/internal/prompt"
@@ -633,21 +634,36 @@ func TestChangelogMentionsEveryContractSet(t *testing.T) {
 
 func TestChangelogMentionsEveryContractExitCode(t *testing.T) {
 	text := readChangelog(t)
+	mentioned := map[string]bool{}
+	for _, m := range exitCodeMentionRe.FindAllStringSubmatch(text, -1) {
+		mentioned[m[1]] = true
+	}
 	for _, code := range goldenExitCodes {
-		re := regexp.MustCompile(`(?i)\bexit(?:s|ing)?(?:\s+code)?\s+` + regexp.QuoteMeta(code) + `\b`)
-		if !re.MatchString(text) {
+		if !mentioned[code] {
 			t.Errorf("CHANGELOG.md does not mention exit code %s; exit codes are API and land in Unreleased in the same change as the snapshot", code)
 		}
 	}
 }
 
+// exitCodeMentionRe is compiled once and captures the code each mention
+// names: compiling a pattern per code recompiled it on every run of the test.
+var exitCodeMentionRe = regexp.MustCompile(`(?i)\bexit(?:s|ing)?(?:\s+code)?\s+(\d+)\b`)
+
+var changelogOnce = sync.OnceValues(func() (string, error) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "CHANGELOG.md"))
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+})
+
 func readChangelog(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "..", "CHANGELOG.md"))
+	text, err := changelogOnce()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(b)
+	return text
 }
 
 func isChangelogGroup(name string) bool {
