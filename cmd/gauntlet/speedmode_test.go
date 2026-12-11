@@ -348,7 +348,12 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		if !hasSpeedFigure(flags) {
 			continue
 		}
-		instrumented := instrumentedSpeedFlags(flags) || figureChangingSpeedFlags(flags) ||
+		// A bench line naming a non-shipped level times vector code at
+		// another level than the one that ships, even with no
+		// instrumentation flag beside it; the whole-Makefile allowlist
+		// below covers pins, this covers the timed command itself.
+		_, isaBad := nonShippedISALevel(line)
+		instrumented := isaBad || instrumentedSpeedFlags(flags) || figureChangingSpeedFlags(flags) ||
 			speedLineBuildEnvInstrumented(line)
 		// A recipe that expands $(TESTFLAGS) runs with whatever the
 		// variable holds today, race included, even though the recipe's
@@ -394,7 +399,8 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 				continue // renders pictures, takes no figure; see above
 			}
 			flags := speedFlags(line)
-			if hasSpeedFigure(flags) && (instrumentedSpeedFlags(flags) || figureChangingSpeedFlags(flags) ||
+			_, isaBad := nonShippedISALevel(line)
+			if hasSpeedFigure(flags) && (isaBad || instrumentedSpeedFlags(flags) || figureChangingSpeedFlags(flags) ||
 				speedLineBuildEnvInstrumented(line)) {
 				t.Errorf("%s: speed figure taken under instrumentation outside make bench:\n%s", f, line)
 			}
@@ -543,6 +549,8 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"fuzz beside bench", "$(GO) test -bench=. -fuzz=FuzzX ./...", true},
 		{"cgo on beside bench", "CGO_ENABLED=1 $(GO) test -bench=. ./...", true},
 		{"goexperiment beside bench", "GOEXPERIMENT=simd $(GO) test -bench=. ./...", true},
+		{"non-shipped ISA beside bench", "GOAMD64=native $(GO) test -bench=. ./...", true},
+		{"non-shipped arm ISA beside bench", "GOARM64=v9.0 $(GO) test -bench=. ./...", true},
 		{"GOFLAGS carries race beside bench", "GOFLAGS=-race $(GO) test -bench=. ./...", true},
 		{"GOFLAGS carries tags beside bench", "GOFLAGS=-tags=notoktop $(GO) test -bench=. ./...", true},
 		{"GOFLAGS without a build change beside bench", "GOFLAGS=-mod=readonly $(GO) test -bench=. ./...", false},
@@ -986,10 +994,17 @@ func isaBadLine(text, level string) string {
 
 // refuses reports whether the guard refuses one logical command as an
 // instrumented speed figure, expanding $(TESTFLAGS) the way make does.
+// A non-shipped instruction-set level on the line refuses it too: a
+// benchmark compiled for GOAMD64=native times vector code the shipped
+// v1/v8.0 binary never runs, which is the same mismatched-level fault
+// the Makefile-wide allowlist below refuses for the shipped targets.
 func refuses(command string, testFlagsList []speedFlag) bool {
 	flags := speedFlags(command)
 	if !hasSpeedFigure(flags) {
 		return false
+	}
+	if _, bad := nonShippedISALevel(command); bad {
+		return true
 	}
 	if instrumentedSpeedFlags(flags) || figureChangingSpeedFlags(flags) ||
 		speedLineBuildEnvInstrumented(command) {

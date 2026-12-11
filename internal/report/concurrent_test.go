@@ -104,6 +104,18 @@ func TestReporterConcurrentConsumeAndLogf(t *testing.T) {
 	if n := strings.Count(got, "header"); n != 400 {
 		t.Fatalf("headers = %d, want 400\n%s", n, got)
 	}
+	// Every one of the 800 EvOutput events (400 per lane, alternating
+	// directories) must survive both Consume goroutines whole: a memo or
+	// lock fault that drops, duplicates, or merges lines reads clean
+	// against the prefix check below, which only inspects lines the test
+	// can still see. Count each lane's tagged line exactly, as the
+	// sequential interchange test does for its own form.
+	if n := strings.Count(got, "[a] rev-a │ x\n"); n != 400 {
+		t.Fatalf("rev-a lines = %d, want 400 (one per event per Consume goroutine):\n%s", n, got)
+	}
+	if n := strings.Count(got, "[b] rev-b │ x\n"); n != 400 {
+		t.Fatalf("rev-b lines = %d, want 400 (one per event per Consume goroutine):\n%s", n, got)
+	}
 	// Every output line carries its own review prefix whole: a torn memo
 	// would pair rev-a's line with rev-b's prefix or split a line.
 	for line := range strings.SplitSeq(got, "\n") {
