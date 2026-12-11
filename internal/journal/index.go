@@ -840,9 +840,14 @@ func Recent(n int) ([]Summary, error) {
 	// One walk serves both the recovery check and the listing below: on a
 	// long history each walk stats every journal, so asking twice priced a
 	// listing at twice the tree only to learn the newest id and the page.
-	all, walkErr := allJournals()
+	// The walk keeps only the newest n (newestFirstN), so the listing's
+	// selection cost is the page it shows, not the whole tree's sort; the
+	// recovery check refuses a partial walk, so the bounded walk is the
+	// newest entry plus the page, and the full walk is taken only when
+	// that check finds the index stale.
+	want, walkErr := newestFirstN(runsDir(), n)
 	note(walkErr)
-	note(recoverIndexFrom(all))
+	note(recoverIndexFrom(want, walkErr))
 	out, err := readIndex(n)
 	if err != nil {
 		note(err)
@@ -850,7 +855,6 @@ func Recent(n int) ([]Summary, error) {
 	}
 	out = dedupeRunIDs(out)
 	cacheIndexSummaries(out)
-	want := newestN(all, n)
 	if len(want) == 0 {
 		// No journals: the index is the listing, as tests and a
 		// hand-written index rely on.
@@ -933,8 +937,17 @@ func readIndex(n int) ([]Summary, error) {
 // that is still sitting on disk. The missing tail is reconstructed oldest
 // first so the listing stays chronological, without rewriting the rows Close
 // already wrote.
-func recoverIndexFrom(all []namedJournal) error {
-	id, indexed, err := indexStateFrom(all)
+func recoverIndexFrom(want []namedJournal, walkErr error) error {
+	// A bounded walk that could not read a shard cannot vouch for the
+	// newest journal: an unread shard may hold a newer one the index does
+	// not name, and answering from the page alone would skip the recovery
+	// the full walk's check exists to run. Those races belong to the
+	// locked recheck inside recoverIndexLocked, which re-walks under the
+	// lock, so take it whenever the walk was short.
+	if walkErr != nil {
+		return withIndexLock(recoverIndexLocked)
+	}
+	id, indexed, err := indexStateFrom(want)
 	if err != nil || id == "" {
 		return err
 	}
@@ -977,6 +990,141 @@ func newestN(all []namedJournal, n int) []namedJournal {
 		return all
 	}
 	return all[:n]
+}
+
+// newestFirstN walks root's journals once and returns the newest n, one entry
+// per run id, in the same order allJournals would. Keeping only n candidates
+// while walking bounds the selection work at O(tree log n) instead of the
+// whole tree sort a listing that shows a page of runs does not need, while
+// the walk itself still stats every entry it must skip. n <= 0 keeps every
+// journal, which is allJournals.
+//
+// A challenger displaces the weakest kept copy only when it ranks strictly
+// ahead of it: keys order first, then the shard preference for copies of one
+// id, then read order, the last of which the strict test preserves by never
+// displacing on a tie (see sortNewestFirst). A kept copy of a challenger's own
+// id that ranks behind it is dropped, so a duplicate still spends one slot.
+func newestFirstN(root string, n int) ([]namedJournal, error) {
+	out, err := walkShards(root, journalsInDir)
+	if n <= 0 || len(out) <= n {
+		return sortNewestFirst(out), err
+	}
+	type kept struct {
+		j    namedJournal
+		key  runIDKey
+		pref int // -1 until a key tie owes it; see prefOf
+		seq  int
+	}
+	heap := make([]kept, 0, n)
+	prefOf := func(h *kept) int {
+		if h.pref < 0 {
+			h.pref = journalPreference(h.j.id, h.j.path)
+		}
+		return h.pref
+	}
+	// ahead reports whether a ranks ahead of b (newest first). pref, when
+	// non-nil, is a's preference reader: it runs only on a key tie, the one
+	// comparison a preference decides, so a journal the key already
+	// separates pays no path walk for one (sortNewestFirst memoizes the
+	// same way). A heap-internal comparison passes b's own prefOf, so a
+	// kept copy's preference is computed once, not per sift step.
+	ahead := func(aK runIDKey, aPref func() int, aSeq int, b *kept) bool {
+		if c := aK.compare(b.key); c != 0 {
+			return c > 0
+		}
+		if ap, bp := aPref(), prefOf(b); ap != bp {
+			return ap < bp
+		}
+		return aSeq < b.seq
+	}
+	// siftUp and siftDown maintain heap as a weakest-first heap: heap[0] is
+	// the copy a challenger must beat to be kept.
+	var siftUp, siftDown func(i int)
+	weaker := func(a, b *kept) bool { // a ranks behind b
+		return ahead(b.key, func() int { return prefOf(b) }, b.seq, a)
+	}
+	siftUp = func(i int) {
+		for i > 0 {
+			p := (i - 1) / 2
+			if !weaker(&heap[i], &heap[p]) {
+				break
+			}
+			heap[i], heap[p] = heap[p], heap[i]
+			i = p
+		}
+	}
+	siftDown = func(i int) {
+		for {
+			l, r, m := 2*i+1, 2*i+2, i
+			if l < len(heap) && weaker(&heap[l], &heap[m]) {
+				m = l
+			}
+			if r < len(heap) && weaker(&heap[r], &heap[m]) {
+				m = r
+			}
+			if m == i {
+				return
+			}
+			heap[i], heap[m] = heap[m], heap[i]
+			i = m
+		}
+	}
+	for seq, j := range out {
+		k := keyOf(j.id)
+		// pref is the challenger's preference, computed only if a
+		// comparison ties on key, which for distinct ids cannot happen:
+		// copies of one id share one key, so they are the only ties.
+		var pref func() int
+		pv := -1
+		pref = func() int {
+			if pv < 0 {
+				pv = journalPreference(j.id, j.path)
+			}
+			return pv
+		}
+		sameIdx := -1
+		for i := range heap {
+			if heap[i].j.id == j.id {
+				sameIdx = i
+				break
+			}
+		}
+		if sameIdx >= 0 {
+			if ahead(k, pref, seq, &heap[sameIdx]) {
+				heap[sameIdx] = kept{j, k, pv, seq}
+				siftUp(sameIdx)
+				siftDown(sameIdx)
+			}
+			continue
+		}
+		if len(heap) < n {
+			heap = append(heap, kept{j, k, -1, seq})
+			siftUp(len(heap) - 1)
+			continue
+		}
+		if ahead(k, pref, seq, &heap[0]) {
+			// pv is the preference ahead just computed on the tie that
+			// let this copy in; a win by key alone leaves it at -1,
+			// which prefOf fills if a later tie ever owes it.
+			heap[0] = kept{j, k, pv, seq}
+			siftDown(0)
+		}
+	}
+	// Order the survivors newest first, ties in read order: the stable sort
+	// over a seq-ordered slice keeps read order for equal ranks (same id,
+	// same preference), as sortNewestFirst's index sort does.
+	slices.SortFunc(heap, func(a, b kept) int { return a.seq - b.seq })
+	slices.SortStableFunc(heap, func(a, b kept) int {
+		if c := b.key.compare(a.key); c != 0 {
+			return c
+		}
+		return prefOf(&a) - prefOf(&b)
+	})
+	result := make([]namedJournal, len(heap))
+	for i, h := range heap {
+		result[i] = h.j
+	}
+	return result, err
 }
 
 // indexState pairs the newest journal on disk with the run the index's newest
@@ -1478,10 +1626,9 @@ func listJournals() ([]namedJournal, error) {
 // listJournalsN returns the newest n journals, newest first. n <= 0 means
 // every journal, which is the walk the index rebuild uses.
 func listJournalsN(n int) ([]namedJournal, error) {
-	all, err := allJournals()
 	// Truncating the list does not make the entries the walk could not read
 	// readable, so the report of them rides along with the shorter list.
-	return newestN(all, n), err
+	return newestFirstN(runsDir(), n)
 }
 
 // rebuildIndex rewrites index.jsonl from every run journal, oldest first, so

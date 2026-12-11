@@ -440,3 +440,44 @@ func BenchmarkNewestJournal(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkNewestFirstN measures the bounded listing Recent(n) takes: the
+// newest page of a long history, otherwise answered by sorting every journal.
+func BenchmarkNewestFirstN(b *testing.B) {
+	home := b.TempDir()
+	b.Setenv("GAUNTLET_HOME", home)
+	base := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
+	for i := range 1000 {
+		id := NewRunID(base.Add(time.Duration(i) * time.Second))
+		dir := filepath.Join(home, "runs", shardFromRunID(id))
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte("{}\n"), 0o600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	root := filepath.Join(home, "runs")
+	want, err := newestFirstN(root, 10)
+	if err != nil || len(want) != 10 {
+		b.Fatalf("seeded 1000 journals, listed %d (%v)", len(want), err)
+	}
+	for i, j := range want {
+		if exp := NewRunID(base.Add(time.Duration(999-i) * time.Second)); j.id != exp {
+			b.Fatalf("newestFirstN[%d] = %q, want %q", i, j.id, exp)
+		}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		got, err := newestFirstN(root, 10)
+		if err != nil || len(got) != len(want) {
+			b.Fatalf("listed %d (%v)", len(got), err)
+		}
+		for i, j := range got {
+			if j.id != want[i].id || j.path != want[i].path {
+				b.Fatalf("listing changed at %d: %q %q, want %q %q", i, j.id, j.path, want[i].id, want[i].path)
+			}
+		}
+	}
+}

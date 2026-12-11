@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -621,12 +622,35 @@ const gitLocale = "LC_ALL=C"
 // pinned, and, unless the operator already exported a non-empty one,
 // GIT_SSH_COMMAND=ssh. Git's own helpers (ssh, credential helpers) inherit
 // this PATH, so a planted ./ssh cannot run.
+//
+// Every git launch pays it, and the rebuild (AbsPATHEnv plus an overlay scan
+// of the whole environment) is a pure function of the process environment,
+// so the answer is memoized on that environment: every entry compared, so
+// an exported value changing between calls retires the memo rather than
+// serving a stale PATH or locale pin, and no hash collision can pass a
+// changed environment off as the memoized one. Callers get a clone: the
+// memoized slice is never handed to exec, whose array a later append could
+// otherwise share.
+var gitEnvMemo struct {
+	mu  sync.Mutex
+	raw []string
+	env []string
+}
+
 func gitEnv() []string {
+	raw := os.Environ()
+	gitEnvMemo.mu.Lock()
+	defer gitEnvMemo.mu.Unlock()
+	if gitEnvMemo.env != nil && slices.Equal(gitEnvMemo.raw, raw) {
+		return slices.Clone(gitEnvMemo.env)
+	}
 	extra := []string{gitLocale}
 	if strings.TrimSpace(os.Getenv("GIT_SSH_COMMAND")) == "" {
 		extra = append(extra, "GIT_SSH_COMMAND=ssh")
 	}
-	return runx.OverlayOn(runx.AbsPATHEnv(), extra)
+	built := runx.OverlayOn(runx.AbsPATHEnv(), extra)
+	gitEnvMemo.raw, gitEnvMemo.env = raw, built
+	return slices.Clone(built)
 }
 
 // mergeGitEnv overlays extra KEY=value pairs on gitEnv, replacing any
