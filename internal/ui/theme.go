@@ -179,6 +179,33 @@ func (h *hueMap) get(label string) lipgloss.AdaptiveColor {
 	return c
 }
 
+// homeLabel is dirLabel's home-prefix shortening, with the home directory
+// resolved once per process: a frame draws dirLabel every frame, and
+// os.UserHomeDir plus the NFC normalization of a frame-constant home were
+// recomputed for every frame. The key is the raw home string, so an
+// environment change resolves again; the NFC form is the value the
+// comparison needs, stored beside it.
+var homeLabel atomic.Pointer[homeResolved]
+
+type homeResolved struct {
+	raw  string
+	norm string
+	ok   bool
+}
+
+func homeNormalized() homeResolved {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return homeResolved{}
+	}
+	if t := homeLabel.Load(); t != nil && t.raw == home {
+		return *t
+	}
+	r := homeResolved{raw: home, norm: fuzzy.NFC(home), ok: true}
+	homeLabel.Store(&r)
+	return r
+}
+
 // dirLabel is a directory as a person recognizes it: the home prefix as "~",
 // and long paths cut from the left, since the tail is what identifies a tree.
 //
@@ -193,17 +220,17 @@ func dirLabel(dir string, w int) string {
 		return ""
 	}
 	dir = normalize.Sanitize(dir)
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
+	if home := homeNormalized(); home.ok {
 		// Compare in NFC: the home path the OS reports and the directory a
 		// run was given can spell one name in different normalization forms
 		// (a macOS volume answers NFD, a config or shell NFC), and a byte
 		// prefix test would then leave the home expanded in full where the
 		// short "~" form belongs. Only the comparison is normalized; the
 		// remainder is cut from the normalized form, as before.
-		ndir, nhome := fuzzy.NFC(dir), fuzzy.NFC(home)
-		if ndir == nhome {
+		ndir := fuzzy.NFC(dir)
+		if ndir == home.norm {
 			dir = "~"
-		} else if rest, ok := strings.CutPrefix(ndir, nhome+string(os.PathSeparator)); ok {
+		} else if rest, ok := strings.CutPrefix(ndir, home.norm+string(os.PathSeparator)); ok {
 			dir = "~" + string(os.PathSeparator) + rest
 		}
 	}

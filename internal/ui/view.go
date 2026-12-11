@@ -64,7 +64,8 @@ func (m *model) View() string {
 	// lipgloss.JoinVertical measured all five blocks to find the width it had
 	// been handed and then every row of them again to pad to it, and a profile
 	// of a busy frame put a third of its CPU there.
-	rows := []string{m.renderHeader()}
+	b := make([]string, 0, max(m.h, 1))
+	b = append(b, m.renderHeader())
 	// One frame table and one edge for the whole frame: every block below
 	// is inner wide, so the table lookup and the edge run were rebuilt
 	// four times a frame for the same bytes.
@@ -87,20 +88,20 @@ func (m *model) View() string {
 		// The rows are built directly: splitting panel's joined string here
 		// allocated a slice per panel per frame only to re-join it below.
 		body := panelLines(f, block.content, block.innerW, block.innerH)
-		rows = append(rows, pad(panelTitleRow(block.title, block.innerW), m.w),
+		b = append(b, pad(panelTitleRow(block.title, block.innerW), m.w),
 			f.topStart+edge+f.topEnd)
-		rows = append(rows, body...)
-		rows = append(rows, f.bottomStart+edge+f.bottomEnd)
+		b = append(b, body...)
+		b = append(b, f.bottomStart+edge+f.bottomEnd)
 	}
 	content := max(m.h-1, 1)
 	// The frame is exactly h rows: the footer owns the last one, and content
 	// is padded or cut to fit above it. Letting the body decide the height is
 	// how a footer ends up wrapped onto the last content line.
-	for len(rows) < content {
-		rows = append(rows, "")
+	for len(b) < content {
+		b = append(b, "")
 	}
-	rows = append(rows[:content], m.renderFooter())
-	return strings.Join(rows, "\n")
+	b = append(b[:content], m.renderFooter())
+	return strings.Join(b, "\n")
 }
 
 // sectionHeights splits the frame into exact inner heights. Fixed chrome is
@@ -1809,7 +1810,11 @@ func trim(s string, w int) string {
 	var b strings.Builder
 	visible := 0
 	walkTokens(s, func(tok string) bool {
+		// opening byte printable ASCII: walkTokens' run, one byte per cell.
 		cw := uniseg.StringWidth(tok)
+		if tok[0] >= 0x20 && tok[0] <= 0x7e {
+			cw = len(tok)
+		}
 		if visible+cw > w-1 { // the cut reserves one cell for the ellipsis
 			// The fitting prefix of an over-long ASCII run is kept, the
 			// same bytes the per-byte walk kept before runs were tokens.
