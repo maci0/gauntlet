@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -448,6 +449,16 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 		return err
 	}
 	stage := 1
+	// stageKey is strconv.Itoa(stage), kept beside it: the per-message id
+	// check below builds it once per streamed line, and a session/prompt
+	// turn streams many (text chunks, tool calls), so fmt.Sprint here was
+	// an allocation per streamed event on the hot path. Every stage
+	// assignment updates both (see setStage).
+	stageKey := "1"
+	setStage := func(n int) {
+		stage = n
+		stageKey = strconv.Itoa(n)
+	}
 	session := ""
 	sessionMethod := "session/new"
 	sessionParams := map[string]any{"cwd": dir, "mcpServers": []any{}}
@@ -557,7 +568,7 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 			}
 			continue
 		}
-		if string(msg.ID) != fmt.Sprint(stage) {
+		if string(msg.ID) != stageKey {
 			continue
 		}
 		if msg.Error != nil {
@@ -566,7 +577,7 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 			}
 			if stage == 2 && msg.Error.Code == -32000 && authMethod != "" && !triedAuthentication {
 				triedAuthentication = true
-				stage = 7
+				setStage(7)
 				if err := request(stage, "authenticate", map[string]string{"methodId": authMethod}); err != nil {
 					return err
 				}
@@ -588,14 +599,14 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 				return fmt.Errorf("%w: %s", errACPAuthenticationRequired, acpErrorText(message))
 			}
 			if stage == 6 && msg.Error.Code == -32601 && legacyModeAdvertised {
-				stage = 8
+				setStage(8)
 				if err := request(stage, "session/set_mode", map[string]string{"sessionId": session, "modeId": mode}); err != nil {
 					return err
 				}
 				continue
 			}
 			if stage == 3 && msg.Error.Code == -32601 && legacyModelAdvertised {
-				stage = 9
+				setStage(9)
 				if err := request(stage, "session/set_model", map[string]string{"sessionId": session, "modelId": model}); err != nil {
 					return err
 				}
@@ -666,7 +677,7 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 			if requireResume && !canResume && !result.Capabilities.LoadSession {
 				return errACPResumeUnsupported
 			}
-			stage = 2
+			setStage(2)
 			if resume != "" {
 				if canResume {
 					sessionMethod = "session/resume"
@@ -681,7 +692,7 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 				return err
 			}
 		case 7:
-			stage = 2
+			setStage(2)
 			if err := request(stage, sessionMethod, sessionParams); err != nil {
 				return err
 			}
@@ -727,14 +738,14 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 			if sessionID != nil {
 				sessionID(session)
 			}
-			stage = 5
+			setStage(5)
 			if model != "" {
-				stage = 3
+				setStage(3)
 			} else if effort != "" {
-				stage = 4
+				setStage(4)
 			}
 			if mode != "" {
-				stage = 6
+				setStage(6)
 			}
 			if err := advance(); err != nil {
 				return err
@@ -750,11 +761,11 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 			} else {
 				confirmedModel = true
 			}
-			stage = 5
+			setStage(5)
 			if selectedMode && model != "" {
-				stage = 3
+				setStage(3)
 			} else if effort != "" {
-				stage = 4
+				setStage(4)
 			}
 			if err := advance(); err != nil {
 				return err
@@ -801,11 +812,11 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 				confirmedEffort = true
 			}
 			if stage == 6 && model != "" {
-				stage = 3
+				setStage(3)
 			} else if (stage == 3 || stage == 6) && effort != "" {
-				stage = 4
+				setStage(4)
 			} else {
-				stage = 5
+				setStage(5)
 			}
 			if err := advance(); err != nil {
 				return err

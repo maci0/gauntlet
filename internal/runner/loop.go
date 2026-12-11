@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
@@ -156,8 +157,20 @@ func (r *Runner) order(loopNo int) []string {
 		return resume
 	}
 	order := append([]string(nil), r.cfg.Reviews...)
+	// The draw key is "shuffle\x00<loop>\x00<i>": the prefix and loop number
+	// are fixed for the whole shuffle, so they are built once here and only
+	// the per-step index is formatted. fmt.Sprintf per element allocated a
+	// fresh string per Fisher-Yates step (and the append above is the one
+	// allocation the shuffle needs); the key bytes fed to drawIndex are
+	// identical, so a seeded run replays exactly.
+	keyPrefix := "shuffle\x00" + strconv.Itoa(r.cfg.ResumeLoops+loopNo) + "\x00"
+	// A reused scratch buffer sized for prefix plus the longest index:
+	// append reuses it across steps instead of allocating per step, and
+	// the string conversion is the one allocation drawIndex's string key
+	// needs (fmt.Sprintf also boxed both ints through its format engine).
+	keyBuf := make([]byte, 0, len(keyPrefix)+20)
 	for i := len(order) - 1; i > 0; i-- {
-		key := fmt.Sprintf("shuffle\x00%d\x00%d", r.cfg.ResumeLoops+loopNo, i)
+		key := string(strconv.AppendInt(append(keyBuf[:0], keyPrefix...), int64(i), 10))
 		j := drawIndex(r.seed, key, i+1)
 		order[i], order[j] = order[j], order[i]
 	}
@@ -197,6 +210,11 @@ func (r *Runner) takeNext() (queued, bool) {
 		return queued{}, false
 	}
 	next := r.pending[0]
+	// Clear the slot so the queue keeps no reference to a taken name, then
+	// slide: reslicing alone leaves every popped head retained in the
+	// backing array until setPending reuses it (the taken slice holds the
+	// same strings, so this is hygiene, not a leak fix).
+	r.pending[0] = queued{}
 	r.pending = r.pending[1:]
 	r.taken = append(r.taken, next)
 	return next, true

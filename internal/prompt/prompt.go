@@ -123,14 +123,51 @@ func descFromBody(body string) string {
 // left out: it comes from the reviewed repository.
 const unreadablePrompt = "cannot read this prompt file"
 
+// metadata is one review's derived display text: description, summary, and
+// declared signals, all pure functions of the body. A listing (pick, --list,
+// doctor, --dry-run) asks for the summary and description of every review,
+// and the suggester asks every review for its signals; each call re-scanned
+// the body and re-ran sanitize, NFC, and the signal regexes. For bundled
+// reviews the body is immutable for the process life, so the derived triple
+// is memoized beside it (see bundledBodyCache). Project and --prompt-dir
+// bodies are read fresh on every call and a file may change under the run —
+// the launch path fingerprints the re-read body — so their metadata is
+// derived fresh, never cached.
+type metadata struct {
+	desc    string
+	summary string
+	signals []string
+}
+
+var bundledMetadataCache sync.Map // string -> metadata; same invariant as bundledBodyCache
+
 // Desc is the prompt's first "Your goal" line, stripped to its predicate. It
 // is display text from a possibly untrusted file, so it is sanitized.
 func (r Review) Desc() string {
+	if m, ok := r.cachedMetadata(); ok {
+		return m.desc
+	}
 	body, err := r.Body()
 	if err != nil {
 		return unreadablePrompt
 	}
 	return descFromBody(body)
+}
+
+// cachedMetadata returns the memoized metadata for a bundled review ("" is
+// the zero answer for a miss), or ok=false for a non-bundled review or a
+// first derivation. The caller that derives also stores (see Summary), so
+// only Summary populates the cache; Desc and Signals of the same review
+// then hit it without rescanning the body.
+func (r Review) cachedMetadata() (metadata, bool) {
+	if r.Origin != Bundled {
+		return metadata{}, false
+	}
+	v, ok := bundledMetadataCache.Load(r.Name)
+	if !ok {
+		return metadata{}, false
+	}
+	return v.(metadata), true // invariant: only Summary stores here
 }
 
 // summaryPrefix introduces the short form of a review's subject, for the
@@ -157,11 +194,25 @@ const (
 // It is display text from a possibly untrusted file, so it is sanitized and
 // bounded like every other value read out of one.
 func (r Review) Summary() string {
+	if m, ok := r.cachedMetadata(); ok {
+		return m.summary
+	}
 	body, err := r.Body()
 	if err != nil {
 		return unreadablePrompt
 	}
-	return summaryFromBody(body)
+	summary := summaryFromBody(body)
+	if r.Origin == Bundled {
+		// Derive the sibling fields from the body already in hand and store
+		// all three: a listing that asks for Summary then Desc pays one
+		// scan, not two, and the suggester's Signals hits the same entry.
+		bundledMetadataCache.Store(r.Name, metadata{
+			desc:    descFromBody(body),
+			summary: summary,
+			signals: signalsFromBody(body),
+		})
+	}
+	return summary
 }
 
 // summaryFromBody reads the Summary: line out of a body, falling back to the
@@ -235,10 +286,19 @@ var signalValueRe = regexp.MustCompile(`^[\p{L}\p{M}\p{N}._/+-]+$`)
 // "kind:value" tokens. An undeclared or unparseable line yields none, which
 // leaves the review to the built-in rules.
 func (r Review) Signals() []string {
+	if m, ok := r.cachedMetadata(); ok {
+		return m.signals
+	}
 	body, err := r.Body()
 	if err != nil {
 		return nil
 	}
+	return signalsFromBody(body)
+}
+
+// signalsFromBody is Signals' parsing half, split out so Summary's bundled
+// memoization derives the tokens from the body it already holds.
+func signalsFromBody(body string) []string {
 	var out []string
 	for line := range strings.SplitSeq(body, "\n") {
 		line = strings.TrimSpace(line)

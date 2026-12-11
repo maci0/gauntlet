@@ -83,8 +83,18 @@ func saveCheckpoint(cp checkpoint) error {
 		return err
 	}
 	dir := filepath.Dir(path)
-	if err := gauntlethome.MkdirAllPrivateDurable(dir); err != nil {
-		return err
+	// The checkpoints dir is created once per run (the first save); after
+	// that it exists with private permissions and a durable ancestor chain,
+	// so re-creating and re-syncing it on every recorded result — the hot
+	// path of a long run — is a path walk plus component joins per save for
+	// nothing. Probe it with one stat and only pay the durable mkdir when
+	// it is missing or not a directory: MkdirAllPrivateDurable already
+	// syncs only the directories it created, so an existing dir needs
+	// nothing recorded.
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		if err := gauntlethome.MkdirAllPrivateDurable(dir); err != nil {
+			return err
+		}
 	}
 	data, err := json.Marshal(cp)
 	if err != nil {
