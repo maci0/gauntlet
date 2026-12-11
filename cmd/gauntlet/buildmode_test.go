@@ -19,7 +19,11 @@ import (
 // GOAMD64 or GOARM64 rides along for the same reason: the shipped level
 // is v1 or v8.0, and a v3 build timed beside it read alike as plain while
 // carrying different bytes. No build info at all names nothing rather
-// than guessing a mode nobody recorded.
+// than guessing a mode nobody recorded. The recorded -gcflags rides
+// along as its value, and -asan/-msan as their names: an unoptimized
+// or sanitizer build read alike as plain while timing different code.
+// -ldflags does not ride along, because the shipped build stamps its
+// version through it.
 func TestBuildMode(t *testing.T) {
 	with := func(pairs ...string) *debug.BuildInfo {
 		bi := &debug.BuildInfo{}
@@ -48,6 +52,13 @@ func TestBuildMode(t *testing.T) {
 		{"shipped arm64 level is named", with("GOARM64", "v8.0"), "plain+arm64=v8.0"},
 		{"a wider arm64 level reads unlike the shipped one", with("GOARM64", "v9.0"), "plain+arm64=v9.0"},
 		{"no level recorded names no level", with("-compiler", "gc"), "plain"},
+		{"unoptimized gcflags are named", with("-gcflags", "all=-N"), "plain+gcflags=all=-N"},
+		{"an empty gcflags names none", with("-gcflags", ""), "plain"},
+		{"asan build reads unlike plain", with("-asan", "true"), "plain+asan"},
+		{"asan recorded off reads plain", with("-asan", "false"), "plain"},
+		{"msan build reads unlike plain", with("-msan", "true"), "plain+msan"},
+		{"race under unoptimized gcflags names both", with("-race", "true", "-gcflags", "all=-N"), "race+gcflags=all=-N"},
+		{"ldflags version stamp names no oddity", with("-ldflags", "-X main.version=1.2.3"), "plain"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

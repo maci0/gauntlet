@@ -271,22 +271,30 @@ TEST_TIMEOUT ?= 60m
 # reporting `[no tests to run]` is the expected shape of a pattern that
 # lives in one package.
 #
-# A speed flag (-bench/-cpuprofile/-memprofile) beside -race or -cover is
-# refused before anything compiles: TESTFLAGS is the one place a caller
-# can pair them, because the Makefile's own lines never do, and the figure
-# would otherwise be the detector's cost read as the program's
-# (TestMakefileSpeedFiguresRunInShippedMode). The expansion is matched as
-# words so `-benchtime` alone (no -bench) and a test name containing
-# "bench" do not trip it; `make bench` is the shipped-mode runner.
+# A speed flag (-bench, a profile, or a trace) beside a flag that changes
+# the build (-race, -cover, -gcflags, -asan, -msan) is refused before
+# anything compiles: TESTFLAGS is the one place a caller can pair them,
+# because the Makefile's own lines never do, and the figure would
+# otherwise be the instrumented or unoptimized build's cost read as the
+# program's (TestMakefileSpeedFiguresRunInShippedMode). Flags are matched
+# by name, dashes and any `test.` prefix stripped, so every spelling
+# `go test` accepts is caught (`--bench=.`, `-test.trace=…`) while
+# `-benchtime` alone and a test name containing "bench" do not trip it;
+# `make bench` is the shipped-mode runner.
 define RUN_TESTS
-	@case " $(TESTFLAGS) " in \
-		*" -bench"*|*" -bench="*|*" -cpuprofile"*|*" -cpuprofile="*|*" -memprofile"*|*" -memprofile="*) \
-			case " $(TESTFLAGS) " in \
-				*" -race"*|*" -race="*|*" -cover"*|*" -cover="*|*" -coverprofile"*) \
-					echo "test: a speed figure (-bench/-cpuprofile/-memprofile) under -race/-cover times the instrumentation, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
-					exit 1 ;; \
-			esac ;; \
-	esac; \
+	@speed=""; other=""; \
+	for f in $(TESTFLAGS); do \
+		case "$$f" in -*) ;; *) continue ;; esac; \
+		n=$${f#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
+		case "$$n" in \
+			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) speed=1 ;; \
+			race|cover|coverprofile|gcflags|asan|msan) other=1 ;; \
+		esac; \
+	done; \
+	if [ -n "$$speed" ] && [ -n "$$other" ]; then \
+		echo "test: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) beside -race/-cover/-gcflags/-asan/-msan times a build that is not the shipped mode, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
+		exit 1; \
+	fi; \
 	log="$(TMPDIR)/test.$$$$.log"; \
 	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -v -timeout=$(TEST_TIMEOUT) -run '$(RUN)' $(1) 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
@@ -423,13 +431,21 @@ cover: ## test coverage summary, gated by COVER_MIN
 # coverprofile is named after TESTFLAGS so a caller-supplied one cannot
 # redirect the file the floor below reads. A speed flag in TESTFLAGS is
 # refused for the RUN_TESTS reason: this recipe always passes
-# -coverprofile, so any -bench/-cpuprofile/-memprofile here would time
-# covered code.
-	@case " $(TESTFLAGS) " in \
-		*" -bench"*|*" -bench="*|*" -cpuprofile"*|*" -cpuprofile="*|*" -memprofile"*|*" -memprofile="*) \
-			echo "cover: a speed figure (-bench/-cpuprofile/-memprofile) under -coverprofile times the instrumentation, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
-			exit 1 ;; \
-	esac; \
+# -coverprofile, so any -bench, profile, or trace here would time covered
+# code. Flags are matched by name as in RUN_TESTS, so `-test.bench` and
+# `--cpuprofile=` are caught too.
+	@speed=""; \
+	for f in $(TESTFLAGS); do \
+		case "$$f" in -*) ;; *) continue ;; esac; \
+		n=$${f#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
+		case "$$n" in \
+			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) speed=1 ;; \
+		esac; \
+	done; \
+	if [ -n "$$speed" ]; then \
+		echo "cover: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) under -coverprofile times the instrumentation, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
+		exit 1; \
+	fi; \
 	log="$(DIST)/coverage.log"; \
 	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -v -timeout=$(TEST_TIMEOUT) -coverprofile="$(DIST)/coverage.out" ./... 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \

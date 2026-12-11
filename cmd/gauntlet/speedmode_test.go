@@ -104,11 +104,13 @@ func hasEnabledSpeedFlag(flags []speedFlag, name string) bool {
 }
 
 // instrumentedSpeedFlags reports whether the list carries an enabled
-// instrumentation flag (-race, -cover, -coverprofile). -covermode and
+// instrumentation flag (-race, -cover, -coverprofile) or a build flag
+// that is not the shipped mode (-gcflags, -asan, -msan). -covermode and
 // -coverpkg already fold to cover in speedFlags.
 func instrumentedSpeedFlags(flags []speedFlag) bool {
 	return hasEnabledSpeedFlag(flags, "race") || hasEnabledSpeedFlag(flags, "cover") ||
-		hasEnabledSpeedFlag(flags, "coverprofile")
+		hasEnabledSpeedFlag(flags, "coverprofile") || hasEnabledSpeedFlag(flags, "gcflags") ||
+		hasEnabledSpeedFlag(flags, "asan") || hasEnabledSpeedFlag(flags, "msan")
 }
 
 // logicalLines joins a Makefile's backslash-continued physical lines into
@@ -186,7 +188,8 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 			continue
 		}
 		flags := speedFlags(line)
-		if !hasSpeedFlag(flags, "bench") && !hasSpeedFlag(flags, "cpuprofile") && !hasSpeedFlag(flags, "memprofile") {
+		if !hasSpeedFlag(flags, "bench") && !hasSpeedFlag(flags, "cpuprofile") && !hasSpeedFlag(flags, "memprofile") &&
+			!hasSpeedFlag(flags, "trace") && !hasSpeedFlag(flags, "blockprofile") && !hasSpeedFlag(flags, "mutexprofile") {
 			continue
 		}
 		instrumented := instrumentedSpeedFlags(flags)
@@ -407,9 +410,30 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race -bench=."}},
 		{"test-fast", []string{"PKG=./internal/journal", "TESTFLAGS=-cover -cpuprofile=cpu.out"}},
 		{"cover", []string{"TESTFLAGS=-race -bench=."}},
+		// Spellings and partners the old word match missed: each ran
+		// the pair above past the guard while timing instrumented or
+		// unoptimized work as a shipped figure.
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race --bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race -test.trace=trace.out"}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race -blockprofile=block.out"}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race -mutexprofile=mutex.out"}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-gcflags=all=-N -bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-asan -bench=."}},
+		{"cover", []string{"TESTFLAGS=-test.bench=."}},
+		{"cover", []string{"TESTFLAGS=--cpuprofile=cpu.out"}},
 	} {
 		got := dryRun(tc.target, tc.args...)
-		if !strings.Contains(got, "-bench") && !strings.Contains(got, "-cpuprofile") && !strings.Contains(got, "-memprofile") {
+		// The refusal text names every speed flag, so the expansion
+		// reading clean needs the invocation itself, not the echo, and
+		// the parsed flags, not substrings: `-test.trace` carries no
+		// `-trace` substring.
+		inv := got
+		if start := strings.Index(got, "{ TMPDIR="); start >= 0 {
+			inv = got[start:]
+		}
+		invFlags := speedFlags(inv)
+		if !hasSpeedFlag(invFlags, "bench") && !hasSpeedFlag(invFlags, "cpuprofile") && !hasSpeedFlag(invFlags, "memprofile") &&
+			!hasSpeedFlag(invFlags, "trace") && !hasSpeedFlag(invFlags, "blockprofile") && !hasSpeedFlag(invFlags, "mutexprofile") {
 			t.Fatalf("make %s TESTFLAGS=%v expansion carries no speed flag, so the guard below tested nothing:\n%s", tc.target, tc.args, got)
 		}
 		if !strings.Contains(got, "speed figure") {
@@ -517,7 +541,8 @@ func isaBadLine(text, level string) string {
 // instrumented speed figure, expanding $(TESTFLAGS) the way make does.
 func refuses(command string, testFlagsList []speedFlag) bool {
 	flags := speedFlags(command)
-	if !hasSpeedFlag(flags, "bench") && !hasSpeedFlag(flags, "cpuprofile") && !hasSpeedFlag(flags, "memprofile") {
+	if !hasSpeedFlag(flags, "bench") && !hasSpeedFlag(flags, "cpuprofile") && !hasSpeedFlag(flags, "memprofile") &&
+		!hasSpeedFlag(flags, "trace") && !hasSpeedFlag(flags, "blockprofile") && !hasSpeedFlag(flags, "mutexprofile") {
 		return false
 	}
 	if instrumentedSpeedFlags(flags) {

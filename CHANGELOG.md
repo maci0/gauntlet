@@ -34,6 +34,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 - `--jobs` is now capped at 64 lanes per directory and a larger value is
   refused rather than sizing an unbounded allocation before any review starts.
+- A speed figure paired through `TESTFLAGS` with a build flag that is not the
+  shipped mode (`-race`, `-cover`, `-gcflags`, `-asan`, `-msan`) is now refused
+  in every spelling `go test` accepts, including `--bench=.`,
+  `-test.trace=…`, `-blockprofile=…`, and `-mutexprofile=…`, which the old
+  word match let time instrumented or unoptimized code as a shipped figure.
+  `gauntlet version` also names a recorded `gcflags=…`, `asan`, or `msan` in
+  its build mode, so a figure taken beside such a binary cannot read as plain.
 - The Makefile now closes an inherited `GOOS`/`GOARCH`, so `make build` always
   produces the host binary it names instead of a foreign one, and `make clean`
   also removes `go test -c` binaries (`*.test`), which `.gitignore` now covers.

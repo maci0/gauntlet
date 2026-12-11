@@ -2453,7 +2453,7 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		if !isBench {
 			continue
 		}
-		for _, flag := range []string{"fuzz", "race", "cover", "coverprofile", "gcflags", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile"} {
+		for _, flag := range []string{"fuzz", "race", "cover", "coverprofile", "gcflags", "asan", "msan", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile"} {
 			if hasSpeedFlag(flags, flag) {
 				t.Errorf("make bench carries -%s, so its figure is not the shipped-mode workload it promises:\n%s", flag, line)
 			}
@@ -2482,7 +2482,7 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 	} {
 		flags := speedFlags(tc.command)
 		got := (hasSpeedFlag(flags, "race") || hasSpeedFlag(flags, "cover") || hasSpeedFlag(flags, "coverprofile") ||
-			hasSpeedFlag(flags, "gcflags") || hasSpeedFlag(flags, "fuzz") ||
+			hasSpeedFlag(flags, "gcflags") || hasSpeedFlag(flags, "asan") || hasSpeedFlag(flags, "msan") || hasSpeedFlag(flags, "fuzz") ||
 			hasSpeedFlag(flags, "cpuprofile") || hasSpeedFlag(flags, "memprofile") ||
 			hasSpeedFlag(flags, "trace") || hasSpeedFlag(flags, "blockprofile") ||
 			hasSpeedFlag(flags, "mutexprofile") || benchtimePinned(tc.command)) &&

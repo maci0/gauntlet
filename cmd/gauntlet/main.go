@@ -134,19 +134,33 @@ func resolveStamped(stamped string, bi *debug.BuildInfo) string {
 // figure timed on the v3 binary passed for a shipped-level figure. A
 // binary recorded at no level names none rather than guessing the host's.
 // No build info at all (a fixture carrying none) names nothing rather
-// than guessing.
+// than guessing. The recorded -gcflags travel too, as the value itself:
+// `-gcflags=all=-N` compiles unoptimized, so a figure from that binary
+// read alike as a plain shipped figure while times over (or under)
+// optimization it never ran. The recorded -asan and -msan travel as
+// `asan` and `msan` for the same reason: both instrument the code they
+// time the way -race does, and their absence is recorded only when the
+// flag went unpassed. -ldflags does not travel: the shipped build stamps
+// the version through it, so naming it would mark the release binary
+// itself as odd.
 func buildMode(bi *debug.BuildInfo) string {
 	if bi == nil {
 		return ""
 	}
-	var race, cover bool
-	var tags, cgo, level string
+	var race, cover, asan, msan bool
+	var tags, cgo, level, gcflags string
 	for _, s := range bi.Settings {
 		switch s.Key {
 		case "-race":
 			race = s.Value == "true"
 		case "-cover":
 			cover = s.Value == "true"
+		case "-asan":
+			asan = s.Value == "true"
+		case "-msan":
+			msan = s.Value == "true"
+		case "-gcflags":
+			gcflags = s.Value
 		case "-tags":
 			tags = s.Value
 		case "CGO_ENABLED":
@@ -177,6 +191,15 @@ func buildMode(bi *debug.BuildInfo) string {
 	}
 	if level != "" {
 		parts = append(parts, level)
+	}
+	if gcflags != "" {
+		parts = append(parts, "gcflags="+gcflags)
+	}
+	if asan {
+		parts = append(parts, "asan")
+	}
+	if msan {
+		parts = append(parts, "msan")
 	}
 	return strings.Join(parts, "+")
 }
