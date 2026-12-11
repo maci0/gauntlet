@@ -496,6 +496,17 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"quoted level without trailing space", `GOAMD64="v3"`, true},
 		{"quoted shipped level without trailing space", `GOAMD64="v1"`, false},
 		{"bad level in trailing comment", "GOAMD64 := v1 # GOAMD64=v3", false},
+		{"exported shell pin at wrong level", "export GOAMD64=v3 go test -bench=. ./...", true},
+		{"env prefix at wrong level", "env GOAMD64=v3 go test -bench=. ./...", true},
+		{"go env write at wrong level", "go env -w GOAMD64=v3", true},
+		{"no-space immediate pin", "GOAMD64:=v3", true},
+		{"append at wrong level", "GOAMD64 += v3", true},
+		{"conditional at wrong level", "GOAMD64 ?= v3", true},
+		{"single-quoted level", "GOAMD64='v3' go test -bench=. ./...", true},
+		{"backquoted level", "GOAMD64=`v3` go test -bench=. ./...", true},
+		{"global expansion through another variable", "GOAMD64 := $(LEVEL)", true},
+		{"shell expansion naming a level", "GOAMD64 := $(shell echo v3)", true},
+		{"shipped levels no-space", "GOAMD64:=v1 GOARM64:=v8.0", false},
 	} {
 		if _, got := nonShippedISALevel(tc.text); got != tc.want {
 			t.Errorf("%s: nonShippedISALevel refused %v, want %v:\n%s", tc.name, got, tc.want, tc.text)
