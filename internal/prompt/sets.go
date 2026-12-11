@@ -205,7 +205,11 @@ func (s Set) unknownError(unknown map[string]bool, flag string) error {
 	for _, n := range s.names {
 		candidates = append(candidates, strings.TrimSuffix(n, "-review"))
 	}
-	candidates = append(candidates, SetNames()...)
+	// SetNames is immutable for the process life (see setNamesOnce), so one
+	// copy serves both uses below verbatim: the second call rebuilt and
+	// copied the same 16 names only to join them.
+	setNames := SetNames()
+	candidates = append(candidates, setNames...)
 
 	names := make([]string, 0, len(unknown))
 	for n := range unknown {
@@ -223,5 +227,5 @@ func (s Set) unknownError(unknown map[string]bool, flag string) error {
 	}
 	return fmt.Errorf("unknown review(s) in %s: %s (Sets: %s; Reviews: %s)",
 		flag, strings.Join(described, ", "),
-		strings.Join(SetNames(), ", "), strings.Join(s.names, ", "))
+		strings.Join(setNames, ", "), strings.Join(s.names, ", "))
 }
