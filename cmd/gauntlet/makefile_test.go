@@ -2856,9 +2856,14 @@ func benchLineGOFLAGSInstrumented(line string) bool {
 // wins over the exported value, where GOENV=off and the pins cover
 // the env file and the command line). The bench line's own
 // CGO_ENABLED=0 pin, an empty GOEXPERIMENT=, and the shipped levels
-// stay accepted; a make expansion names no level here and stays
-// accepted, its effective value being the probe's job. The value is
-// read whole past any quote, not split on it: the shell binds
+// stay accepted; only a self-expansion ($(GOAMD64), ${GOAMD64})
+// stays accepted, its effective value being the probe's job: a
+// bare $-prefix ($v3, ${LVL}, $(LEVEL), $$(...)) names no make
+// variable this line knows, and in a recipe the shell expands it
+// (a shell variable, another variable's value, a command
+// substitution) to a level nobody here named, so it refuses like
+// the literal it would produce. The value is read whole past any
+// quote, not split on it: the shell binds
 // GOAMD64="v3" (or 'v3', `v3`) to v3, so a FieldsFunc split on the
 // quote read the value as empty and timed the wider level as shipped.
 func benchLineBuildEnv(line string) bool {
@@ -2874,7 +2879,18 @@ func benchLineBuildEnv(line string) bool {
 			}
 			rest = after
 			v := strings.TrimLeft(after, "\"'`")
-			if end := strings.IndexFunc(v, func(r rune) bool {
+			// A parenthesised expansion ($(LEVEL), $$(...)) carries
+			// its own closing paren: cut past it whole, or the value
+			// reads as "" at the "(" and every $... slips the check
+			// that judges it. Any other value ends at the first
+			// shell separator, "(" and ")" included.
+			if strings.HasPrefix(v, "$(") {
+				if depth := strings.Index(v, ")"); depth >= 0 {
+					v = v[:depth+1]
+				} else {
+					v = v[:strings.IndexFunc(v, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' })]
+				}
+			} else if end := strings.IndexFunc(v, func(r rune) bool {
 				switch r {
 				case ' ', '\t', '\n', ';', '&', '|', '(', ')', '\'', '"', '`':
 					return true
@@ -2894,13 +2910,25 @@ func benchLineBuildEnv(line string) bool {
 	if anyValue("GOEXPERIMENT=", func(v string) bool { return v != "" }) {
 		return true
 	}
-	for _, level := range []struct{ key, want string }{
-		{"GOAMD64=", "v1"},
-		{"GOARM64=", "v8.0"},
+	for _, level := range []struct{ key, name, want string }{
+		{"GOAMD64=", "GOAMD64", "v1"},
+		{"GOARM64=", "GOARM64", "v8.0"},
 	} {
-		want := level.want
+		want, name := level.want, level.name
 		if anyValue(level.key, func(v string) bool {
-			return v != "" && !strings.HasPrefix(v, "$") && v != want
+			if v == "" {
+				return false
+			}
+			// Only the self-expansion defers to the pin: $(GOAMD64)
+			// or ${GOAMD64} (the kv line the dist check reads back).
+			// Any other $-value is the shell expanding something
+			// this line does not name to a level, and refusing it
+			// here is the only door left: the probe reads the
+			// make pin, not the shell's expansion of the prefix.
+			if v == "$("+name+")" || v == "${"+name+"}" {
+				return false
+			}
+			return v != want
 		}) {
 			return true
 		}
@@ -3018,14 +3046,25 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		// level pins cannot close: a shell assignment beside the
 		// command wins over the exported value, so v3 times vector
 		// code the shipped v1 binary never runs while the pin and
-		// probe still read v1. The shipped levels and a make
-		// expansion stay accepted; anything else refuses.
+		// probe still read v1. The shipped levels and the level's
+		// own expansion stay accepted; anything else refuses,
+		// including a $-value the shell (not make) would expand:
+		// $v3, ${LVL}, $(LEVEL), and $$(...) each reached the go
+		// command at a level this line never named while the
+		// $-prefix read as a make expansion and passed clean.
 		{"amd64 v3 beside bench", "GOAMD64=v3 $(GO) test -bench=. ./...", true},
 		{"arm64 v9 beside bench", "GOARM64=v9.0 $(GO) test -bench=. ./...", true},
 		{"amd64 native beside bench", "GOAMD64=native $(GO) test -bench=. ./...", true},
 		{"amd64 shipped beside bench", "GOAMD64=v1 $(GO) test -bench=. ./...", false},
 		{"arm64 shipped beside bench", "GOARM64=v8.0 $(GO) test -bench=. ./...", false},
 		{"amd64 expansion beside bench", "GOAMD64=$(GOAMD64) $(GO) test -bench=. ./...", false},
+		{"arm64 expansion beside bench", "GOARM64=$(GOARM64) $(GO) test -bench=. ./...", false},
+		{"amd64 braced expansion beside bench", "GOAMD64=${GOAMD64} $(GO) test -bench=. ./...", false},
+		{"amd64 shell variable beside bench", "GOAMD64=$v3 $(GO) test -bench=. ./...", true},
+		{"amd64 shell braced variable beside bench", "GOAMD64=${LVL} $(GO) test -bench=. ./...", true},
+		{"amd64 other-variable expansion beside bench", "GOAMD64=$(LEVEL) $(GO) test -bench=. ./...", true},
+		{"amd64 escaped expansion beside bench", "GOAMD64=$$(echo v3) $(GO) test -bench=. ./...", true},
+		{"arm64 shell variable beside bench", "GOARM64=$v9 $(GO) test -bench=. ./...", true},
 		{"amd64 v3 quoted beside bench", `GOAMD64="v3" $(GO) test -bench=. ./...`, true},
 		{"amd64 v3 single-quoted beside bench", "GOAMD64='v3' $(GO) test -bench=. ./...", true},
 		{"amd64 v3 backquoted beside bench", "GOAMD64=`v3` $(GO) test -bench=. ./...", true},
