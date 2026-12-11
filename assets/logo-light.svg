@@ -15,21 +15,16 @@
   </defs>
   <g>
     <g id="row">
+      <g id="blade">
       <polygon points="6,16 22,16 38,50 22,50" fill="#536878"/>
       <polygon points="6,16 22,16 30,33 22,50" fill="#7b91a3" fill-opacity="0.72"/>
       <polygon points="22,16 38,50 30,50 18,26" fill="#364857" fill-opacity="0.55"/>
-      <polygon points="30,16 46,16 62,50 46,50" fill="#536878"/>
-      <polygon points="30,16 46,16 54,33 46,50" fill="#7b91a3" fill-opacity="0.72"/>
-      <polygon points="46,16 62,50 54,50 42,26" fill="#364857" fill-opacity="0.55"/>
-      <polygon points="54,16 70,16 86,50 70,50" fill="#536878"/>
-      <polygon points="54,16 70,16 78,33 70,50" fill="#7b91a3" fill-opacity="0.72"/>
-      <polygon points="70,16 86,50 78,50 66,26" fill="#364857" fill-opacity="0.55"/>
-      <polygon points="78,16 94,16 110,50 94,50" fill="#536878"/>
-      <polygon points="78,16 94,16 102,33 94,50" fill="#7b91a3" fill-opacity="0.72"/>
-      <polygon points="94,16 110,50 102,50 90,26" fill="#364857" fill-opacity="0.55"/>
+      </g>
+      <use href="#blade" x="24"/>
+      <use href="#blade" x="48"/>
+      <use href="#blade" x="72"/>
     </g>
     <use href="#row" transform="translate(0 128) scale(1 -1)"/>
-    <!-- Luminous teal gauntlet arrow -->
     <path d="M4 60 H100 L93 50 L124 64 L93 78 L100 68 H4 Z" fill="url(#beam)"/>
     <path d="M18 62.5 H106 L116 64 L106 65.5 H18 Z" fill="url(#beamCore)"/>
   </g>

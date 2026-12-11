@@ -22,19 +22,17 @@
   <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#tile)"/>
   <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#glow)"/>
   <rect x="15.5" y="15.5" width="225" height="225" rx="52.5" fill="none" stroke="url(#rim)" stroke-width="2.5"/>
-  <!-- 3 pairs of bold faceted steel blades -->
   <g>
     <g id="row">
-      <polygon points="56,56 84,56 112,108 84,108" fill="#64798a"/>
-      <polygon points="56,56 84,56 98,82 84,108" fill="#a8bccb" fill-opacity="0.72"/>
-      <polygon points="100,56 128,56 156,108 128,108" fill="#64798a"/>
-      <polygon points="100,56 128,56 142,82 128,108" fill="#a8bccb" fill-opacity="0.72"/>
-      <polygon points="144,56 172,56 200,108 172,108" fill="#64798a"/>
-      <polygon points="144,56 172,56 186,82 172,108" fill="#a8bccb" fill-opacity="0.72"/>
+      <g id="blade">
+        <polygon points="56,56 84,56 112,108 84,108" fill="#64798a"/>
+        <polygon points="56,56 84,56 98,82 84,108" fill="#a8bccb" fill-opacity="0.72"/>
+      </g>
+      <use href="#blade" x="44"/>
+      <use href="#blade" x="88"/>
     </g>
     <use href="#row" transform="translate(0 256) scale(1 -1)"/>
   </g>
-  <!-- Piercing teal arrow -->
   <path d="M40 121 H178 L167 104 L218 128 L167 152 L178 135 H40 Z" fill="url(#arrow)"/>
   <path d="M62 125.5 H188 L205 128 L188 130.5 H62 Z" fill="#c4fbff" fill-opacity="0.82"/>
 </svg>

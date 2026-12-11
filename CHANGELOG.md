@@ -28,7 +28,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `<use>` of the upper row, instead of spelling the mirrored facets twice:
   each logo drops from 2,975 to 2,257 bytes (871 to 785 gzipped) on a
   first paint that downloads the scheme's logo, with no change to the
-  rendered marks.
+  rendered marks. The same marks now draw one blade once and `<use>` it
+  across the row instead of spelling each blade's facets at its offset:
+  each logo drops to 1,640 bytes (691 gzipped), the mark to 1,455 (584),
+  and the icon likewise, with no change to the rendered marks, and the
+  site's first paint — document, wordmark and favicon mark, 3,890
+  gzipped bytes — is budgeted in `TestSiteCriticalPathStaysInOneCongestionWindow`.
 
 ### Fixed
 

@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/binary"
 	"image"
@@ -352,16 +353,27 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 // Re-spelling the lower row passes every other site check and silently
 // costs every first paint the duplicated bytes again, so the duplication
 // is the failure here, not a style preference.
+//
+// The same duplication ran across a row: four identical blades (three for
+// the icon), each spelled out as three facets (two for the icon) at a
+// +24px (+44px) offset, which gzip only partly absorbs — each logo drops
+// from 2,257 to 1,640 bytes (785 to 691 gzipped) and the mark from 2,072
+// to 1,455 (676 to 584) once one blade is drawn and the rest are <use>d
+// from it, verified pixel-identical against the spelled-out rows. This
+// holds that too: one #blade group, no polygon spelled twice at a blade
+// offset, and the blade uses cover the row's blades past the first.
 func TestSiteMarksDrawMirroredRowOnce(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		file string
-		h    int
+		name   string
+		file   string
+		h      int
+		step   int
+		blades int
 	}{
-		{"logo-light", "logo-light.svg", 128},
-		{"logo-dark", "logo-dark.svg", 128},
-		{"mark", "mark.svg", 128},
-		{"icon", "icon.svg", 256},
+		{"logo-light", "logo-light.svg", 128, 24, 4},
+		{"logo-dark", "logo-dark.svg", 128, 24, 4},
+		{"mark", "mark.svg", 128, 24, 4},
+		{"icon", "icon.svg", 256, 44, 3},
 	} {
 		// Read the shipped original in assets/, not readSiteFile's memoized
 		// site copy: the asset-sync test holds the two copies byte-equal,
@@ -393,6 +405,99 @@ func TestSiteMarksDrawMirroredRowOnce(t *testing.T) {
 		if !strings.Contains(svg, `<g id="row">`) {
 			t.Errorf("%s declares no #row group for the mirrored use to reference", tc.name)
 		}
+		if n := strings.Count(svg, `<g id="blade">`); n != 1 {
+			t.Errorf("%s declares %d #blade groups, want exactly one to <use> for the row's other blades", tc.name, n)
+		}
+		for i := 1; i < tc.blades; i++ {
+			want := `<use href="#blade" x="` + strconv.Itoa(tc.step*i) + `"/>`
+			if n := strings.Count(svg, want); n != 1 {
+				t.Errorf("%s carries %d blade uses at x=%d, want exactly one %q", tc.name, n, tc.step*i, want)
+			}
+		}
+		// A facet spelled again past the first blade is the duplication
+		// this guards, at the offsets the uses now cover.
+		seen := map[string]bool{}
+		for _, m := range sitePolygonRe.FindAllStringSubmatch(svg, -1) {
+			pts := sitePolygonPoints(m[1], tc.step, tc.h)
+			if pts == "" {
+				continue
+			}
+			if seen[pts] {
+				t.Errorf("%s spells facet %q again at a blade offset; draw the blade once and <use> it", tc.name, m[1])
+			}
+			seen[pts] = true
+		}
+	}
+}
+
+// sitePolygonPoints reports a facet with its blade offset removed: the
+// points translated back by one blade step, so a facet re-spelled for the
+// second blade reads as the first blade's facet and the duplicate shows.
+// A facet whose points do not translate by an exact step is not a copy
+// of one at an offset, and reads "".
+func sitePolygonPoints(points string, step int, h int) string {
+	fields := strings.Fields(points)
+	if len(fields) == 0 {
+		return ""
+	}
+	var out []string
+	allAbove := true
+	for _, p := range fields {
+		xy := strings.Split(p, ",")
+		if len(xy) != 2 {
+			return ""
+		}
+		x, err1 := strconv.Atoi(xy[0])
+		y, err2 := strconv.Atoi(xy[1])
+		if err1 != nil || err2 != nil {
+			return ""
+		}
+		if y > h/2 {
+			allAbove = false
+		}
+		out = append(out, strconv.Itoa(x%step)+","+strconv.Itoa(y))
+	}
+	if !allAbove {
+		return ""
+	}
+	return strings.Join(out, " ")
+}
+
+// The first paint the site asks a browser for is the document, the
+// scheme's wordmark and the favicon mark, all same-origin: at the last
+// measurement 2,615 + 691 + 584 = 3,890 gzipped bytes, inside one initial
+// congestion window, with the dashboard screenshot lazy and low priority
+// behind it. Nothing else on the page may join that set unmeasured, so
+// this budgets the three together with headroom for the copy and the
+// tokens the page legitimately gains, and fails when the critical path
+// grows past it rather than when a visitor's throttled phone notices.
+func TestSiteCriticalPathStaysInOneCongestionWindow(t *testing.T) {
+	gzipped := func(name string) int {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(siteRoot(t), name))
+		if err != nil {
+			t.Fatalf("reading site/public/%s: %v", name, err)
+		}
+		var buf bytes.Buffer
+		w, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+		if err != nil {
+			t.Fatalf("gzipping %s: %v", name, err)
+		}
+		if _, err := w.Write(b); err != nil {
+			t.Fatalf("gzipping %s: %v", name, err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatalf("gzipping %s: %v", name, err)
+		}
+		return buf.Len()
+	}
+	html := gzipped("index.html")
+	logo := gzipped("logo-light.svg")
+	mark := gzipped("mark.svg")
+	const budget = 4096
+	if total := html + logo + mark; total > budget {
+		t.Errorf("the critical path is %d gzipped bytes (index.html %d, logo-light.svg %d, mark.svg %d), over the %d-byte budget; the first paint should fit the initial congestion window",
+			total, html, logo, mark, budget)
 	}
 }
 
