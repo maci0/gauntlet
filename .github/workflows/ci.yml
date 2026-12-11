@@ -95,19 +95,29 @@ jobs:
       # rather than being noticed a release later.
       - run: make cover TAGS='${{ matrix.tags }}'
         if: matrix.tags == 'sqlite' && runner.os == 'Linux'
-      # The kept log is the only per-package timing record this gate saves;
-      # without an upload it dies with the runner, and a failed or cancelled
+      # The kept logs are the only per-package timing records this gate saves;
+      # without an upload they die with the runner, and a failed or cancelled
       # run keeps none. Uploaded always so failures keep theirs too. The
       # action is pinned by SHA like every other. if-no-files-found warns
-      # rather than fails: a run cancelled before cover writes its log has
+      # rather than fails: a run cancelled before its log is written has
       # no record to upload, and that absence is itself the signal, not a
-      # second failure.
+      # second failure. The artifact name carries the leg, because five legs
+      # upload in parallel under one run and a shared name would collide:
+      # linux/sqlite uploads its cover log, the other five their test log.
       - name: Upload gate timings (linux/sqlite)
         if: always() && matrix.tags == 'sqlite' && runner.os == 'Linux'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: gate-timings-${{ github.run_id }}-${{ github.run_attempt }}
+          name: gate-timings-${{ github.run_id }}-${{ github.run_attempt }}-linux-sqlite
           path: dist/coverage.log
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Upload gate timings (test legs)
+        if: always() && !(matrix.tags == 'sqlite' && runner.os == 'Linux')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gate-timings-${{ github.run_id }}-${{ github.run_attempt }}-${{ runner.os }}-${{ matrix.tags || 'bare' }}
+          path: dist/test.log
           if-no-files-found: warn
           retention-days: 30
       - name: make cover skipped here (floor enforced on linux/sqlite)

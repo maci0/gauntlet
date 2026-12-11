@@ -322,6 +322,14 @@ TEST_TIMEOUT ?= 60m
 # its status file under a scratch path nobody reads is the same discard under
 # a safer name. The unwritable-scratch refusal still removes its log, because
 # that log records a run that never happened.
+#
+# The log belongs under `$(DIST)/` with cover's, not `$(TMPDIR)/`: a gate leg
+# runs on a fresh runner whose scratch directory dies with the job, while
+# `dist/` is the path the workflow uploads, so a per-package time kept only
+# under `$(TMPDIR)` was a record no later run could read, and every leg but
+# linux/sqlite kept none at all. One log per leg: CI runs one test target per
+# runner, and a local `test-pkg` after a whole-tree `test` overwrites it
+# rather than appending a second record nobody can tell apart.
 define RUN_TESTS
 	@speed=""; other=""; \
 	for w in $(TESTFLAGS); do \
@@ -338,7 +346,7 @@ define RUN_TESTS
 		echo "test: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) beside -race/-cover/-coverprofile/-covermode/-coverpkg/-gcflags/-ldflags/-toolexec/-asan/-msan times a build that is not the shipped mode, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
 		exit 1; \
 	fi; \
-	log="$(TMPDIR)/test.$$$$.log"; started=$$(date +%s); \
+	log="$(DIST)/test.log"; started=$$(date +%s); \
 	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -v -timeout=$(TEST_TIMEOUT) -run '$(RUN)' $(1) 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
@@ -403,6 +411,7 @@ endef
 .PHONY: test
 test: | toolchain-min test-tmpdir test-cgo
 test: ## run all tests with the race detector, shuffled order
+	@mkdir -p "$(DIST)"
 	$(call NEEDS_NO_PKG,test)
 	$(call RUN_TESTS,./...)
 
@@ -411,6 +420,7 @@ test: ## run all tests with the race detector, shuffled order
 .PHONY: test-pkg
 test-pkg: | toolchain-min test-tmpdir test-cgo
 test-pkg: ## run one package's tests under the race detector: make test-pkg PKG=./internal/prompt [RUN=TestName]
+	@mkdir -p "$(DIST)"
 	$(call NEEDS_PKG,test-pkg)
 	$(call RUN_TESTS,$(PKG))
 
@@ -430,6 +440,7 @@ test-pkg: ## run one package's tests under the race detector: make test-pkg PKG=
 test-fast: TESTFLAGS := -shuffle=on
 test-fast: | toolchain-min test-tmpdir test-cgo
 test-fast: ## run one package's tests without the race detector: make test-fast PKG=./internal/runner [RUN=TestName]
+	@mkdir -p "$(DIST)"
 	$(call NEEDS_PKG,test-fast)
 	$(call RUN_TESTS,$(PKG))
 

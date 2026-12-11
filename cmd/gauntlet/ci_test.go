@@ -1413,6 +1413,12 @@ func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 // The upload runs on the one leg that runs cover, always, so failures keep
 // theirs; if-no-files-found warns because a run cancelled before cover
 // writes its log has no record, and that absence is the signal.
+//
+// The other five legs run `make test`, whose kept log is dist/test.log: an
+// upload covering only linux/sqlite left the macOS and bare/notoktop
+// configurations with no times at all, so a slow package there was invisible.
+// Both uploads run always and name their artifact by leg, because six legs
+// upload in parallel under one run and a shared name would collide.
 func TestCoverLogIsUploadedFromTheLegThatRunsCover(t *testing.T) {
 	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
 	if !strings.Contains(text, "uses: actions/upload-artifact@") {
@@ -1421,18 +1427,32 @@ func TestCoverLogIsUploadedFromTheLegThatRunsCover(t *testing.T) {
 	for _, want := range []string{
 		"if: always() && matrix.tags == 'sqlite' && runner.os == 'Linux'",
 		"path: dist/coverage.log",
+		"if: always() && !(matrix.tags == 'sqlite' && runner.os == 'Linux')",
+		"path: dist/test.log",
 		"if-no-files-found: warn",
 		"retention-days: 30",
-		"gate-timings-${{ github.run_id }}-${{ github.run_attempt }}",
+		"gate-timings-${{ github.run_id }}-${{ github.run_attempt }}-linux-sqlite",
+		"${{ runner.os }}-${{ matrix.tags || 'bare' }}",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("ci.yml gate-timings upload missing %q: the kept log must reach a record a later run can read, including on failure", want)
 		}
 	}
+	if n := strings.Count(text, "uses: actions/upload-artifact@"); n != 2 {
+		t.Errorf("ci.yml has %d upload-artifact steps, want 2 (cover leg and test legs)", n)
+	}
 	cover := strings.Index(text, "- run: make cover")
 	upload := strings.Index(text, "name: Upload gate timings")
 	if cover < 0 || upload < 0 || upload < cover {
 		t.Fatal("ci.yml must upload the coverage log after the cover step that writes it")
+	}
+	// The test-leg upload must sit after the step that writes dist/test.log:
+	// an upload placed before `make test` reads a file that does not exist
+	// yet and warns over the gap.
+	test := strings.Index(text, "- run: make test TAGS=")
+	testUpload := strings.Index(text, "name: Upload gate timings (test legs)")
+	if test < 0 || testUpload < 0 || testUpload < test {
+		t.Fatal("ci.yml must upload the test log after the make test step that writes it")
 	}
 }
 

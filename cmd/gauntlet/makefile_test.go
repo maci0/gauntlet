@@ -2618,6 +2618,13 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 		if !strings.Contains(string(dout), "[[:space:]]*--- SKIP:") {
 			t.Errorf("make %v skip tally does not match any subtest indent:\n%s", target, dout)
 		}
+		// The kept log lives under $(DIST)/, beside cover's, not under the
+		// test scratch directory: a CI leg runs on a fresh runner whose
+		// scratch dies with the job, so a log kept only there was a record
+		// no later run could read, and five of six legs kept none at all.
+		if target[0] != "cover" && !strings.Contains(string(dout), `log="dist/test.log"`) {
+			t.Errorf("make %v does not keep its log under $(DIST)/ for the gate-timings upload:\n%s", target, dout)
+		}
 		// The kept exits stamp elapsed and start onto the log before
 		// deciding, and remove only the status file; a log deleted on the
 		// failing exit is the record the gate most needs gone.

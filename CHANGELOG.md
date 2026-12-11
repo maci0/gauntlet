@@ -37,6 +37,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - `make setup`: one fresh-clone entry point running `make doctor`, `make
   build`, and `make test-pkg PKG=./internal/prompt`, so a missing
   prerequisite is named before anything builds.
+- Every `ci.yml` test leg now keeps its per-package times: `make test` (and
+  its `test-pkg`/`test-fast` forms) writes `dist/test.log` beside `make
+  cover`'s `dist/coverage.log`, and the workflow uploads each leg's log as a
+  `gate-timings` artifact named by leg, so the macOS and bare/notoktop legs
+  leave a record a later run can read instead of dying with their runners.
 
 ## 1.61.2
 
