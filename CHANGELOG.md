@@ -139,6 +139,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - A run summary whose thinking tokens exceed its total tokens now clamps
   thinking to the total on read and on write, so a corrupt row cannot report
   a reasoning share above 100%.
+- A run summary whose review total disagrees with its status buckets now
+  derives the total from the buckets on read and on write, so a corrupt or
+  hand-edited index row cannot print a total no column explains.
 - The token telemetry and run journal docs now match the code: gauntlet
   registers custom agents' transcript roots with `RegisterSpec` rather than
   loading `agents.json` through `agentusage`, and the journal omits the

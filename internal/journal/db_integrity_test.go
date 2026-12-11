@@ -47,10 +47,61 @@ func TestPruneDropsDuplicateRowsForPresentJournal(t *testing.T) {
 	}
 }
 
-// Thinking tokens are a subset of total tokens, so a persisted row with
-// thinking > tokens is corrupt for both numbers. The read clamp bounds
-// thinking to tokens, and the write side (sanitizedElapsed, which calls
-// clampCounts) never persists the violation either.
+// Reviews is the sum of its status buckets: every counted review lands in
+// exactly one (summarizeFile and the runner tally both hold that), so a row
+// whose total disagrees with its buckets is corrupt. The read and write
+// clamps derive Reviews from the buckets (saturating), so a hand-edited or
+// torn row cannot print a total no column explains, nor exceed the run
+// that produced it on the next prune rewrite.
+func TestReviewsReconciledToBuckets(t *testing.T) {
+	under, ok := decodeSummary([]byte(`{"run_id":"x","reviews":5,"ok":1,"failed":1,"timeouts":0}`))
+	if !ok || under.Reviews != 2 {
+		t.Fatalf("under-bucketed row = %+v, %v; want reviews derived as 2", under, ok)
+	}
+	over, ok := decodeSummary([]byte(`{"run_id":"x","reviews":1,"ok":3,"failed":2,"timeouts":0}`))
+	if !ok || over.Reviews != 5 {
+		t.Fatalf("over-bucketed row = %+v, %v; want reviews derived as 5", over, ok)
+	}
+	sat, ok := decodeSummary([]byte(`{"run_id":"x","reviews":0,"ok":9223372036854775807,"failed":9223372036854775807,"timeouts":0}`))
+	if !ok || sat.Reviews != 9223372036854775807 {
+		t.Fatalf("saturating row = %+v, %v; want reviews at the ceiling, not wrapped", sat, ok)
+	}
+	// A row this build wrote already reconciles and round-trips unchanged.
+	good, ok := decodeSummary([]byte(`{"run_id":"x","reviews":2,"ok":1,"failed":1,"timeouts":0}`))
+	if !ok || good.Reviews != 2 || good.OK != 1 || good.Failed != 1 {
+		t.Fatalf("reconciled row drifted: %+v, %v", good, ok)
+	}
+
+	// Write side: a Summary handed to Close with an unreconciled total
+	// persists the derived one, never the contradiction.
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	j, err := Open(NewRunID(time.Now()), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(Summary{Reviews: 9, OK: 1, Failed: 1}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := Recent(5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Reviews != 2 {
+		t.Fatalf("persisted row = %+v, want reviews derived as 2", rows)
+	}
+	raw, err := os.ReadFile(filepath.Join(Home(), "index.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"reviews":9`) {
+		t.Fatalf("persisted row carries unreconciled reviews:\n%s", raw)
+	}
+}
+
+// Thinking is a subset of total tokens; a row with thinking > tokens is
+// corrupt for both numbers. The read clamp bounds thinking to tokens, and
+// the write side (sanitizedElapsed, which calls clampCounts) never
+// persists the violation either.
 func TestThinkingClampedToTokens(t *testing.T) {
 	got, ok := decodeSummary([]byte(`{"run_id":"x","tokens":10,"thinking":99,"timeouts":0}`))
 	if !ok || got.Thinking != 10 || got.Tokens != 10 {

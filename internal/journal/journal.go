@@ -430,6 +430,25 @@ func (s *Summary) clampCounts() {
 		// negative must not clamp to it.
 		s.ExitCode = nil
 	}
+	// Reviews is the sum of its status buckets: every counted review lands
+	// in exactly one (summarizeFile and Counts.Total both hold that), so a
+	// row whose buckets do not add to Reviews is corrupt the same way a
+	// negative count is. Left standing, the listing prints a total no
+	// column explains (or buckets exceeding the run that produced them),
+	// and a prune rewrite copies the contradiction forward forever. The
+	// buckets are the measured outcomes and Reviews the derived total, so
+	// the total follows them — saturating, as the folds that wrote it do,
+	// so near-ceiling buckets cannot wrap the sum negative.
+	s.Reviews = 0
+	for _, n := range []int{s.OK, s.Failed, s.Timeouts, s.Skipped, s.Conflicts, s.Interrupted, s.Other} {
+		if n > 0 {
+			if s.Reviews > math.MaxInt-n {
+				s.Reviews = math.MaxInt
+			} else {
+				s.Reviews += n
+			}
+		}
+	}
 }
 
 // hasTopLevelKey reports whether a JSON object line carries key at its top
