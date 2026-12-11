@@ -232,12 +232,17 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 	// and compared RGBA-equal against its PNG, the exact claim above:
 	// lossless VP8L promises identity, so no tolerance is taken.
 	// ffmpeg is the decoder; a run that requires its verdict
-	// (GAUNTLET_REQUIRE_FFMPEG) fails without it rather than passing
-	// an unproven twin, the same rule workflowshell_test.go holds
-	// shellcheck to.
+	// (GAUNTLET_REQUIRE_FFMPEG, or a CI runner, which is where the gate
+	// decides merges) fails without it rather than passing an unproven
+	// twin, the same rule workflowshell_test.go holds shellcheck to.
+	// A local run without it still skips the pixel proof below, but says
+	// so: a silent pass here is a verdict over twins nobody decoded.
 	ffmpeg, ffmpegErr := exec.LookPath("ffmpeg")
-	if ffmpegErr != nil && os.Getenv("GAUNTLET_REQUIRE_FFMPEG") != "" {
+	if ffmpegErr != nil && (os.Getenv("GAUNTLET_REQUIRE_FFMPEG") != "" || os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("CI") == "true") {
 		t.Fatalf("ffmpeg not on PATH, but this run requires the WebP pixel proof: %v", ffmpegErr)
+	}
+	if ffmpegErr != nil {
+		t.Logf("ffmpeg not on PATH: the WebP pixel proof did not run and decides nothing: %v", ffmpegErr)
 	}
 	webpPixels := map[string][sha256.Size]byte{}
 	if ffmpegErr == nil {
