@@ -277,7 +277,7 @@ const (
 	// the same model, so past a handful the count is a spend multiplier.
 	// Timeout retries are barred already, and the agent fallback still
 	// runs after the retries.
-	maxRetries = 5
+	maxRetries, maxJobs = 5, 64 // --jobs ceiling: a lane sizes a slice entry, a goroutine, and an agent process
 	// minTerminalWidth is the narrowest terminal the help screen is laid out
 	// for; narrower than that, and the default below, is the assumed width.
 	minTerminalWidth = 60
@@ -931,9 +931,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		o.reviews = strings.Join(kept, ",")
 		o.reviewsSet = len(kept) > 0
 	}
-	// Naming who suggests also asks for a suggestion: the flag qualifies
-	// --suggest, so alone it did nothing, and a run silently kept the full
-	// schedule the operator meant to narrow.
+	// Naming who suggests also asks for a suggestion: alone it did nothing, and a run silently kept the full schedule.
 	if isFlagSet(fs, "suggest-agent") {
 		o.suggest = true
 	}
@@ -965,12 +963,14 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	if o.jobs < 1 {
 		return nil, errors.New("--jobs must be >= 1")
 	}
+	if o.jobs > maxJobs {
+		return nil, fmt.Errorf("--jobs %d exceeds the maximum of %d lanes", o.jobs, maxJobs)
+	}
 	if o.retries < 0 {
 		return nil, errors.New("--retries must be >= 0")
 	}
 	if o.retries > maxRetries {
-		// Clamped, not refused: a script that passed a larger count before the
-		// cap existed keeps running, at the bound.
+		// Clamped, not refused: a larger historic count keeps running, at the bound.
 		fmt.Fprintf(os.Stderr, "Warning: --retries %d is above the cap; using %d\n", o.retries, maxRetries)
 		o.retries = maxRetries
 	}

@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -179,6 +180,17 @@ func TestHelpNamesSchema(t *testing.T) {
 		t.Fatalf("help --json was not the help screen:\n%s", out)
 	}
 	noEnvelope(t, errOut)
+}
+
+// --jobs sizes the lane slice and one goroutine and agent process apiece,
+// so an unbounded value is a multi-gigabyte allocation before any review
+// starts. The ceiling stays a fixed lane count, not the CPU count:
+// lanes mostly wait on remote agents, so oversubscribing CPUs is fine.
+func TestJobsPastTheLaneCeilingIsRefused(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	if _, err := parseFlags([]string{"-j", fmt.Sprint(maxJobs + 1)}); err == nil {
+		t.Fatalf("--jobs %d parsed past the %d-lane ceiling", maxJobs+1, maxJobs)
+	}
 }
 
 // review is the named form of a bare gauntlet. It is not its own flag list:
