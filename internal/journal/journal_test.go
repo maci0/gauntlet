@@ -1977,6 +1977,43 @@ func TestOpenHoldsTheStreamUntilTheJournalIsClosed(t *testing.T) {
 	}
 }
 
+// Two handles on one stream are two writers of the same run, the case
+// lockWriter's shared lock exists for. Closing one must not release the
+// stream while the other is still appending: holdsStream would then read
+// idle and a prune in this process would quarantine a live journal.
+func TestOpenHoldsTheStreamWhileAnyHandleIsOpen(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+
+	now := time.Date(2026, 8, 25, 13, 30, 0, 0, time.UTC)
+	id := NewRunID(now)
+	first, err := Open(id, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Open(id, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "runs", shardFromRunID(id), id+".jsonl")
+	if !holdsStream(path) {
+		t.Fatal("an open journal must be held, or a prune renames a live stream aside")
+	}
+	if err := first.CloseQuiet(); err != nil {
+		t.Fatal(err)
+	}
+	if !holdsStream(path) {
+		t.Fatal("closing one handle released a stream another handle is still writing")
+	}
+	second.Write(map[string]string{"ev": "loop_end"})
+	if err := second.CloseQuiet(); err != nil {
+		t.Fatal(err)
+	}
+	if holdsStream(path) {
+		t.Fatal("closing the last handle must release the stream it held")
+	}
+}
+
 // Recovering an in-flight journal writes a reconstructed row; Close then
 // appends the real one. The listing is newest first, so the Close row wins.
 func TestRecentPrefersTheCloseRowOverAReconstructedOne(t *testing.T) {

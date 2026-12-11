@@ -121,27 +121,37 @@ func lockWriter(f *os.File) {
 // own shared lock to an exclusive one, succeeds, and reports a stream it is
 // still appending to as idle for a prune to move aside. Naming the streams
 // this process holds answers the question the same way on both.
+//
+// The count, not a bool: two handles on one stream are two writers of the
+// same run (lockWriter above), so closing one must not release the stream
+// while the other is still appending. A bool set deleted the entry on the
+// first close, and a prune in the same process then saw the still-live
+// stream as idle and quarantined it out from under its writer.
 var openStreams = struct {
 	sync.Mutex
-	byPath map[string]bool
-}{byPath: map[string]bool{}}
+	byPath map[string]int
+}{byPath: map[string]int{}}
 
 func holdStream(path string) {
 	openStreams.Lock()
 	defer openStreams.Unlock()
-	openStreams.byPath[path] = true
+	openStreams.byPath[path]++
 }
 
 func forgetStream(path string) {
 	openStreams.Lock()
 	defer openStreams.Unlock()
-	delete(openStreams.byPath, path)
+	if n := openStreams.byPath[path]; n > 1 {
+		openStreams.byPath[path] = n - 1
+	} else {
+		delete(openStreams.byPath, path)
+	}
 }
 
 func holdsStream(path string) bool {
 	openStreams.Lock()
 	defer openStreams.Unlock()
-	return openStreams.byPath[path]
+	return openStreams.byPath[path] > 0
 }
 
 // homeForWrite makes the state root exist before a file is written directly
