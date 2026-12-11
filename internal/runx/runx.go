@@ -325,7 +325,7 @@ func secretHintsOf(s string) secretHints {
 	// gated bit outright, as before, because (?i) folding can hide
 	// the trigram the gates key on.
 	pendAssign, pendFlag, pendAuth := false, false, false
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if s[i] >= 0x80 {
 			return secretHints{url: h.url, assign: true, flagAuth: true, prefix: true}
 		}

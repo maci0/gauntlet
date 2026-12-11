@@ -916,7 +916,9 @@ func TestMakefileToolchainMinNamesTheGoRequirement(t *testing.T) {
 		t.Helper()
 		dir := t.TempDir()
 		path := filepath.Join(dir, "go")
-		script := "#!/bin/sh\n[ \"$1 $2\" = \"env GOVERSION\" ] && echo " + version + " && exit 0\nexit 1\n"
+		// toolchain-min also asks for a writable build cache; a scratch one stands in.
+		script := "#!/bin/sh\n[ \"$1 $2\" = \"env GOVERSION\" ] && echo " + version + " && exit 0\n" +
+			"[ \"$1 $2\" = \"env GOCACHE\" ] && echo " + dir + " && exit 0\nexit 1\n"
 		if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}

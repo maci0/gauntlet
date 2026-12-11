@@ -994,29 +994,6 @@ func (m *model) renderFeed(w, h int) string {
 	return strings.Join(rows, "\n")
 }
 
-func lineStyle(k normalize.Kind) lipgloss.Style {
-	switch k {
-	case normalize.DiffAdd:
-		return styleOK
-	case normalize.DiffDel:
-		return styleBad
-	case normalize.DiffMeta:
-		return styleMagic
-	case normalize.Thinking:
-		return styleThink
-	case normalize.Error:
-		return styleBad
-	case normalize.Result:
-		return styleValue
-	case normalize.Tool:
-		return styleInfo
-	case normalize.Progress:
-		return styleFaint
-	default:
-		return styleDim
-	}
-}
-
 func renderKind(k normalize.Kind, s string) string {
 	switch k {
 	case normalize.DiffAdd:

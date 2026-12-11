@@ -165,7 +165,7 @@ func (r *Reporter) tagFor(dir string) string {
 	v := "[" + normalize.Sanitize(filepath.Base(dir)) + "] "
 	if len(r.tags) >= memoMaxEntries {
 		var oldK tagKey
-		var oldSeq uint64 = ^uint64(0)
+		oldSeq := ^uint64(0)
 		for kk, seq := range r.touched {
 			if seq < oldSeq {
 				oldSeq, oldK = seq, kk
@@ -196,7 +196,7 @@ func (r *Reporter) prefixFor(review, tag string) string {
 	v := r.Pal.Dim(fmt.Sprintf("%s%s │ ", tag, normalize.Sanitize(review)))
 	if len(r.prefixes) >= memoMaxEntries {
 		var oldK prefixKey
-		var oldSeq uint64 = ^uint64(0)
+		oldSeq := ^uint64(0)
 		for kk, seq := range r.touchedP {
 			if seq < oldSeq {
 				oldSeq, oldK = seq, kk

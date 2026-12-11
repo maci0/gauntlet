@@ -113,7 +113,7 @@ func TestFetchRefusesOverflowingLimit(t *testing.T) {
 // read as uint64 wraps near MaxUint64; the fold keeps pre- and post-epoch
 // apart and never returns 0 (unset).
 func TestJitterSeedForFoldsPreEpoch(t *testing.T) {
-	for _, tm := range []time.Time{time.Time{}, time.Unix(0, 0), time.Unix(-1, 0), time.Unix(1234567890, 987654321)} {
+	for _, tm := range []time.Time{{}, time.Unix(0, 0), time.Unix(-1, 0), time.Unix(1234567890, 987654321)} {
 		if got := jitterSeedFor(tm); got == 0 {
 			t.Errorf("jitterSeedFor(%v) = 0, want nonzero", tm)
 		}
