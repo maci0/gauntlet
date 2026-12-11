@@ -418,6 +418,13 @@ func (s *Summary) clampCounts() {
 	if s.Thinking < 0 {
 		s.Thinking = 0
 	}
+	if s.Thinking > s.Tokens {
+		// Thinking tokens are a subset of total tokens (the fold adds
+		// prompt+completion+thinking). A row with more thinking than
+		// total cannot be trusted for either number; total at least
+		// bounds thinking, so clamp thinking to it.
+		s.Thinking = s.Tokens
+	}
 	if s.ExitCode != nil && *s.ExitCode < 0 {
 		// Unknown, not success: zero is the success code, so a corrupt
 		// negative must not clamp to it.

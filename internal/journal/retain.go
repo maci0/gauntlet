@@ -265,7 +265,16 @@ func pruneLocked(keep int) (PruneResult, error) {
 	}
 	kept := rows[:0:0]
 	changed := false
-	for _, s := range rows {
+	// rows is oldest-first (readAllIndex), so the last row for an id is
+	// the Close row readers prefer; pre-mark every id's last position
+	// and drop each earlier twin as the walk reaches it.
+	lastPos := make(map[string]int, len(rows))
+	for i, s := range rows {
+		if s.RunID != "" {
+			lastPos[s.RunID] = i
+		}
+	}
+	for pos, s := range rows {
 		// A row with no run id cannot be matched to a journal and no
 		// listing shows it (Recent dedupes them past the exit, and
 		// summariesFor only emits rows for wanted journals), so a
@@ -280,6 +289,12 @@ func pruneLocked(keep int) (PruneResult, error) {
 			continue
 		}
 		if _, ok := present[s.RunID]; !ok {
+			changed = true
+			continue
+		}
+		// One run, one row: a duplicate left by a torn append or a
+		// hand edit must not be copied forward by every prune.
+		if lastPos[s.RunID] != pos {
 			changed = true
 			continue
 		}

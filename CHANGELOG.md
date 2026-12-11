@@ -72,7 +72,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   under the same command.
 - The history prune now also drops index rows naming no journal under `runs/`
   (and id-less rows) on a within-bound prune that moves nothing, so `gauntlet
-  runs` and doctor stop reporting a disagreement no listing can repair.
+  runs` and doctor stop reporting a disagreement no listing can repair. It
+  likewise drops a duplicate row for a run whose journal is present, keeping
+  the newest row, instead of copying the twin forward on every prune.
+- A run summary whose thinking tokens exceed its total tokens now clamps
+  thinking to the total on read and on write, so a corrupt row cannot report
+  a reasoning share above 100%.
 - The token telemetry and run journal docs now match the code: gauntlet
   registers custom agents' transcript roots with `RegisterSpec` rather than
   loading `agents.json` through `agentusage`, and the journal omits the
