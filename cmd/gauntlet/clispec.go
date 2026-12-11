@@ -227,6 +227,7 @@ type ndjsonText struct {
 	mu  sync.Mutex
 	dst io.Writer
 	buf []byte
+	enc bytes.Buffer
 }
 
 // ndjsonPendingMax bounds a partial line with no newline yet. Without it a
@@ -257,6 +258,7 @@ func (n *ndjsonText) Write(p []byte) (int, error) {
 	for len(n.buf) > ndjsonPendingMax {
 		line := n.buf[:ndjsonPendingMax]
 		if err := n.emit(line); err != nil {
+			n.buf = append(n.buf[:0], n.buf[ndjsonPendingMax:]...)
 			return len(p), err
 		}
 		n.buf = append(n.buf[:0], n.buf[ndjsonPendingMax:]...)
@@ -284,15 +286,15 @@ func (n *ndjsonText) emit(line []byte) error {
 	if strings.TrimSpace(s) == "" {
 		return nil
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
+	n.enc.Reset()
+	enc := json.NewEncoder(&n.enc)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(struct {
 		Text string `json:"text"`
 	}{normalize.Sanitize(s)}); err != nil {
 		return err
 	}
-	_, err := n.dst.Write(buf.Bytes())
+	_, err := n.dst.Write(n.enc.Bytes())
 	return err
 }
 

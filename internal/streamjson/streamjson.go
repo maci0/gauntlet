@@ -189,7 +189,7 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 		if !ok {
 			return errNotJSON
 		}
-		lower := strings.ToLower(key)
+		lower := lowerKey(key)
 		tok, err := dec.Token()
 		if err != nil {
 			return err
@@ -216,15 +216,15 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 		switch v := tok.(type) {
 		case string:
 			if lower == "type" {
-				typeStr = v
+				typeStr = lowerKey(v)
 			}
 			// A delta stream says what each delta is in a kind field, which
 			// is read the way a block's type is.
 			if lower == "kind" {
-				kindStr = v
+				kindStr = lowerKey(v)
 			}
 			if lower == "role" {
-				role = v
+				role = lowerKey(v)
 			}
 			if textKeys[lower] || thinkingTextKeys[lower] {
 				fields = append(fields, objField{key: lower, str: v, hasStr: true})
@@ -278,6 +278,32 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 		ev.Fragment = false
 	}
 	return nil
+}
+
+// lowerKey folds key to lowercase without allocating when it is already
+// lowercase, which almost every agent key is. strings.ToLower allocated a
+// fresh string per key (per line: ~62 allocs measured on BenchmarkParse),
+// and nearly every key only needed the comparison, so the hot path read
+// the lowercase spare the allocation bought and nothing else did.
+func lowerKey(key string) string {
+	for i := 0; i < len(key); i++ {
+		// Non-ASCII folds the Unicode way (Kelvin sign, dotted I), which
+		// only strings.ToLower knows; agent keys are ASCII, so this is
+		// the rare path.
+		if key[i] >= utf8.RuneSelf {
+			return strings.ToLower(key)
+		}
+		if c := key[i]; c >= 'A' && c <= 'Z' {
+			b := []byte(key)
+			for ; i < len(b); i++ {
+				if c = b[i]; c >= 'A' && c <= 'Z' {
+					b[i] = c + ('a' - 'A')
+				}
+			}
+			return string(b)
+		}
+	}
+	return key
 }
 
 func typeIsThinking(t string) bool {
