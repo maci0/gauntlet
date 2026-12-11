@@ -454,6 +454,19 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 // from it, verified pixel-identical against the spelled-out rows. This
 // holds that too: one #blade group, no polygon spelled twice at a blade
 // offset, and the blade uses cover the row's blades past the first.
+//
+// The structural counts above pass a mark whose <use> never renders: a
+// mistyped href, a duplicate id, or a <use> moved outside the canvas
+// still declares one #row, one #blade and every offset once, while a
+// browser draws half the mark. The render proof below closes it: the
+// asset is rasterised through ffmpeg (the decoder this file already
+// requires on a gating runner) and the blade ink is counted in the
+// mirrored halves, which must be equal under scale(1 -1) and non-empty
+// in each — a <use> that renders nothing leaves the lower half empty
+// and fails here rather than passing as proved. A run without ffmpeg
+// logs that the proof decides nothing, and a gating runner (CI, or
+// GAUNTLET_REQUIRE_FFMPEG) fails without it, the same rule the WebP
+// twin proof above holds.
 func TestSiteMarksDrawMirroredRowOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -520,6 +533,93 @@ func TestSiteMarksDrawMirroredRowOnce(t *testing.T) {
 			seen[pts] = true
 		}
 	}
+	siteMarkRendersOnce(t)
+}
+
+// siteMarkRendersOnce rasterises each mark through ffmpeg and counts
+// blade ink in the mirrored halves: under translate(0 H) scale(1 -1)
+// the lower row is the upper row reflected, so the opaque counts in
+// the leftmost quarter (blades only: no beam, text or gradient reaches
+// it at the rasterised size) must be equal and non-empty. A <use> that
+// renders nothing — a mistyped href the structural counts still pass —
+// leaves the lower half at zero and fails here.
+func siteMarkRendersOnce(t *testing.T) {
+	t.Helper()
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		if os.Getenv("GAUNTLET_REQUIRE_FFMPEG") != "" || os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("CI") == "true" {
+			t.Fatalf("ffmpeg not on PATH, but this run requires the mark render proof: %v", err)
+		}
+		t.Logf("ffmpeg not on PATH: the mark render proof did not run and decides nothing: %v", err)
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		file string
+	}{
+		{"logo-light", "logo-light.svg"},
+		{"logo-dark", "logo-dark.svg"},
+		{"mark", "mark.svg"},
+		{"icon", "icon.svg"},
+	} {
+		probe := exec.Command(ffmpeg, "-v", "error", "-i", filepath.Join(moduleRoot(t), "assets", tc.file), "-frames:v", "1", "-f", "null", "-")
+		var perrb bytes.Buffer
+		probe.Stderr = &perrb
+		if err := probe.Run(); err != nil {
+			t.Fatalf("rasterising assets/%s with ffmpeg: %v: %s", tc.file, err, strings.TrimSpace(perrb.String()))
+		}
+		// Dimensions come from the raster itself via ffprobe when present;
+		// ffmpeg's svg input defaults to 100x100 for a cropped viewBox, so
+		// read them from the decoded frame the same way the twin proof does:
+		// decode to rawvideo and size from the stream.
+		dims := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", filepath.Join(moduleRoot(t), "assets", tc.file))
+		dout, derr := dims.CombinedOutput()
+		if derr != nil {
+			t.Fatalf("probing assets/%s dimensions: %v: %s", tc.file, derr, strings.TrimSpace(string(dout)))
+		}
+		parts := strings.Split(strings.TrimSpace(string(dout)), ",")
+		if len(parts) != 2 {
+			t.Fatalf("assets/%s probed dimensions %q, want width,height", tc.file, strings.TrimSpace(string(dout)))
+		}
+		w, werr := strconv.Atoi(strings.TrimSpace(parts[0]))
+		h, herr := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if werr != nil || herr != nil || w <= 0 || h <= 0 {
+			t.Fatalf("assets/%s probed dimensions %q unusable", tc.file, strings.TrimSpace(string(dout)))
+		}
+		cmd := exec.Command(ffmpeg, "-v", "error", "-i", filepath.Join(moduleRoot(t), "assets", tc.file), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-")
+		var out, errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("decoding assets/%s with ffmpeg: %v: %s", tc.file, err, strings.TrimSpace(errb.String()))
+		}
+		px := out.Bytes()
+		if len(px) != w*h*4 {
+			t.Fatalf("assets/%s rasterised to %d RGBA bytes, want %d for its %dx%d canvas", tc.file, len(px), w*h*4, w, h)
+		}
+		x1 := w / 4
+		if x1 == 0 {
+			t.Fatalf("assets/%s canvas %dpx wide leaves no blade column to count", tc.file, w)
+		}
+		var top, bottom int
+		for y := 0; y < h; y++ {
+			row := y * w * 4
+			for x := 0; x < x1; x++ {
+				if px[row+x*4+3] <= 10 {
+					continue
+				}
+				if y < h/2 {
+					top++
+				} else {
+					bottom++
+				}
+			}
+		}
+		if top == 0 || bottom == 0 {
+			t.Errorf("%s rasterises %d blade pixels in its upper half and %d in its mirrored lower half, want ink in both: the mirrored <use> renders nothing", tc.name, top, bottom)
+		} else if top != bottom {
+			t.Errorf("%s rasterises %d blade pixels in its upper half against %d in its mirrored lower half, want equal under scale(1 -1): the <use> does not mirror the row", tc.name, top, bottom)
+		}
+	}
 }
 
 // sitePolygonPoints reports a facet with its blade offset removed: the
@@ -563,12 +663,19 @@ func sitePolygonPoints(points string, step int, h int) string {
 // this budgets the three together with headroom for the copy and the
 // tokens the page legitimately gains, and fails when the critical path
 // grows past it rather than when a visitor's throttled phone notices.
+// An empty member gzips to about twenty bytes and passes that budget
+// while the first paint has lost its document or its wordmark, so each
+// member must also be non-empty: a budget over a missing case decides
+// nothing.
 func TestSiteCriticalPathStaysInOneCongestionWindow(t *testing.T) {
 	gzipped := func(name string) int {
 		t.Helper()
 		b, err := os.ReadFile(filepath.Join(siteRoot(t), name))
 		if err != nil {
 			t.Fatalf("reading site/public/%s: %v", name, err)
+		}
+		if len(b) == 0 {
+			t.Fatalf("site/public/%s is empty, so the critical-path budget timed no work for it", name)
 		}
 		var buf bytes.Buffer
 		w, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
