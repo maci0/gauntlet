@@ -3122,7 +3122,7 @@ func TestMinimalHeaderKeepsTheRunState(t *testing.T) {
 		if !strings.Contains(row, "\u25cf RUNNING") {
 			t.Fatalf("w=%d: header %q lost the run state", w, row)
 		}
-		if lipgloss.Width(m.minimalHeader("● RUNNING", styleOK)) > w {
+		if lipgloss.Width(m.minimalHeader("● RUNNING", paletteOK)) > w {
 			t.Fatalf("w=%d: header row does not fit the pane", w)
 		}
 	}

@@ -238,6 +238,210 @@ func reviewShort(name string) string {
 	return strings.TrimSuffix(name, "-review")
 }
 
+// plainFormat is one style's escape open and close, for a style that only
+// sets foreground, bold, or italic: lipgloss.Render then emits exactly
+// open+text+reset for a single line (empty text included), so the frame
+// concatenates instead of re-resolving the color, splitting, and measuring
+// per call. ok is false for any other style, and callers fall back to
+// Render: the derivation renders one probe string and verifies the shape,
+// so a library change that wraps differently stays correct.
+type plainFormat struct {
+	open, reset string
+	ok          bool
+}
+
+func plainOf(st lipgloss.Style) plainFormat {
+	if st.GetBackground() != (lipgloss.NoColor{}) || st.GetWidth() != 0 || st.GetHeight() != 0 ||
+		st.GetUnderline() || st.GetStrikethrough() || st.GetReverse() || st.GetBlink() || st.GetFaint() ||
+		st.GetInline() || st.GetMaxWidth() != 0 || st.GetMaxHeight() != 0 || st.GetTransform() != nil {
+		return plainFormat{}
+	}
+	if t, r, b, l := st.GetPadding(); t != 0 || r != 0 || b != 0 || l != 0 {
+		return plainFormat{}
+	}
+	if t, r, b, l := st.GetMargin(); t != 0 || r != 0 || b != 0 || l != 0 {
+		return plainFormat{}
+	}
+	if _, top, right, bottom, left := st.GetBorder(); top || right || bottom || left {
+		return plainFormat{}
+	}
+	probe := st.Render("x")
+	if probe == "x" {
+		// Ascii profile: Render is the identity, so the format is empty
+		// on both ends and concatenation returns the text unchanged.
+		return plainFormat{ok: true}
+	}
+	reset := "\x1b[0m"
+	open, tail, found := strings.Cut(probe, reset)
+	if !found || tail != "" || !strings.HasSuffix(open, "x") {
+		return plainFormat{}
+	}
+	return plainFormat{open: strings.TrimSuffix(open, "x"), reset: reset, ok: true}
+}
+
+// renderPlain renders s in st's format when st is a plain style: text with
+// a tab, newline, or carriage return goes through Render, which rewrites
+// those (tab expansion, per-line wrapping) in ways concatenation must not
+// paper over. A plain style under Ascii has empty open and reset, so the
+// fast path is the identity Render itself returns.
+func renderPlain(st lipgloss.Style, s string) string {
+	// Only styles this package built from a color (and bold, for the
+	// activity marker) reach here; palette styles render through
+	// renderPalette, whose format is keyed by the style itself. The key
+	// carries the bold and italic bits plainOf allows, so a bold style
+	// never takes a plain foreground's format.
+	f := plainFormatOf(styleBits{st: st})
+	if f.ok && !strings.ContainsAny(s, "\t\n\r") {
+		return f.open + s + f.reset
+	}
+	return st.Render(s)
+}
+
+// plainFormats caches one plainFormat per color, keyed by color profile
+// and background with it: those two are what a format's escapes are
+// resolved against (an adaptive color picks its light or dark tone by
+// background), so a cache keyed on the color alone would serve TrueColor
+// escapes under Ascii, or a dark tone on a light terminal, after a change
+// the cache was not told about. SetMonochrome drops the table with the
+// other per-profile ones.
+var plainFormats atomic.Pointer[map[colorKey]plainFormat]
+var plainFormatsMu sync.RWMutex
+
+type colorKey struct {
+	c    lipgloss.TerminalColor
+	prof termenv.Profile
+	dark bool
+	bold bool
+	ital bool
+}
+
+type styleBits struct{ st lipgloss.Style }
+
+func plainFormatOf(b styleBits) plainFormat {
+	key := colorKey{c: b.st.GetForeground(), prof: lipgloss.DefaultRenderer().ColorProfile(),
+		dark: lipgloss.DefaultRenderer().HasDarkBackground(),
+		bold: b.st.GetBold(), ital: b.st.GetItalic()}
+	if t := plainFormats.Load(); t != nil {
+		plainFormatsMu.RLock()
+		f, ok := (*t)[key]
+		plainFormatsMu.RUnlock()
+		if ok {
+			return f
+		}
+	}
+	plainFormatsMu.Lock()
+	t := plainFormats.Load()
+	if t == nil {
+		m := map[colorKey]plainFormat{}
+		t = &m
+		plainFormats.Store(t)
+	}
+	f, ok := (*t)[key]
+	if !ok {
+		f = plainOf(b.st)
+		(*t)[key] = f
+	}
+	plainFormatsMu.Unlock()
+	return f
+}
+
+// paletteFormats is the plainFormat of each fixed style above, resolved
+// against the profile and background in force. Resolved lazily per pair
+// rather than at init: the profile is only settled when the renderer is,
+// and an init-time table would freeze the detection-time escapes for the
+// life of the process. A style whose format cannot be derived (ok false)
+// renders through lipgloss every time, as before.
+var paletteFormats atomic.Pointer[map[profileKey][paletteStyleCount]plainFormat]
+var paletteFormatsMu sync.RWMutex
+
+type profileKey struct {
+	prof termenv.Profile
+	dark bool
+}
+
+type paletteStyle int
+
+const (
+	paletteTitle paletteStyle = iota
+	paletteDim
+	paletteFaint
+	paletteTrack
+	paletteValue
+	paletteOK
+	paletteWarn
+	paletteBad
+	paletteInfo
+	paletteMagic
+	paletteThink
+	paletteConflict
+	paletteStyleCount
+)
+
+func paletteStyleOf(i paletteStyle) lipgloss.Style {
+	switch i {
+	case paletteTitle:
+		return styleTitle
+	case paletteDim:
+		return styleDim
+	case paletteFaint:
+		return styleFaint
+	case paletteTrack:
+		return styleTrack
+	case paletteValue:
+		return styleValue
+	case paletteOK:
+		return styleOK
+	case paletteWarn:
+		return styleWarn
+	case paletteBad:
+		return styleBad
+	case paletteInfo:
+		return styleInfo
+	case paletteMagic:
+		return styleMagic
+	case paletteThink:
+		return styleThink
+	default:
+		return styleConflict
+	}
+}
+
+func paletteFormat(i paletteStyle) plainFormat {
+	key := profileKey{prof: lipgloss.DefaultRenderer().ColorProfile(),
+		dark: lipgloss.DefaultRenderer().HasDarkBackground()}
+	if t := paletteFormats.Load(); t != nil {
+		paletteFormatsMu.RLock()
+		fs, ok := (*t)[key]
+		paletteFormatsMu.RUnlock()
+		if ok {
+			return fs[i]
+		}
+	}
+	paletteFormatsMu.Lock()
+	t := paletteFormats.Load()
+	if t == nil {
+		m := map[profileKey][paletteStyleCount]plainFormat{}
+		t = &m
+		paletteFormats.Store(t)
+	}
+	fs, ok := (*t)[key]
+	if !ok {
+		for j := range paletteStyleCount {
+			fs[j] = plainOf(paletteStyleOf(j))
+		}
+		(*t)[key] = fs
+	}
+	paletteFormatsMu.Unlock()
+	return fs[i]
+}
+
+func renderPalette(i paletteStyle, s string) string {
+	if f := paletteFormat(i); f.ok && !strings.ContainsAny(s, "\t\n\r") {
+		return f.open + s + f.reset
+	}
+	return paletteStyleOf(i).Render(s)
+}
+
 // styledStyles caches one Foreground style per color: the dashboard calls
 // styled per grid cell, lane prefix, and feed prefix on every frame, and
 // building a Style re-resolves the color against the profile each time. The
@@ -253,7 +457,7 @@ func styled(c lipgloss.TerminalColor, s string) string {
 		st, ok := (*t)[c]
 		styledStylesMu.RUnlock()
 		if ok {
-			return st.Render(s)
+			return renderPlain(st, s)
 		}
 	}
 	styledStylesMu.Lock()
@@ -269,7 +473,7 @@ func styled(c lipgloss.TerminalColor, s string) string {
 		(*t)[c] = st
 	}
 	styledStylesMu.Unlock()
-	return st.Render(s)
+	return renderPlain(st, s)
 }
 
 // The frame's own glyphs. They are constants -- a NormalBorder in the border
@@ -431,7 +635,7 @@ func panelLines(f *frameParts, content string, innerW, innerH int) []string {
 
 // panelTitleRow is panel's title row, built straight from the title.
 func panelTitleRow(title string, innerW int) string {
-	return clipEllipsis(styleTitle.Render(title), innerW+panelBorderColumns)
+	return clipEllipsis(renderPalette(paletteTitle, title), innerW+panelBorderColumns)
 }
 
 // tabCells is how wide a tab is once a row is drawn. lipgloss expands tabs to

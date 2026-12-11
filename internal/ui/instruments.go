@@ -169,12 +169,12 @@ func meter(frac float64, w int, on lipgloss.TerminalColor) string {
 	// cell, so the repeat-and-render per frame was rebuilding two strings
 	// whose bytes are fixed once the color is known.
 	if filled == 0 {
-		return styleTrack.Render(meterTrackRun(w))
+		return renderPalette(paletteTrack, meterTrackRun(w))
 	}
 	if filled == w {
 		return styled(on, meterFillRun(w))
 	}
-	return styled(on, meterFillRun(filled)) + styleTrack.Render(meterTrackRun(w-filled))
+	return styled(on, meterFillRun(filled)) + renderPalette(paletteTrack, meterTrackRun(w-filled))
 }
 
 // meterFillRun and meterTrackRun are the two segment runs a meter draws,

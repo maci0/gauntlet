@@ -51,6 +51,12 @@ func SetMonochrome() {
 	wordmarkGlyphsMu.Lock()
 	wordmarkGlyphs.Store(nil)
 	wordmarkGlyphsMu.Unlock()
+	plainFormatsMu.Lock()
+	plainFormats.Store(nil)
+	plainFormatsMu.Unlock()
+	paletteFormatsMu.Lock()
+	paletteFormats.Store(nil)
+	paletteFormatsMu.Unlock()
 }
 
 // Config describes the run the dashboard is watching.
