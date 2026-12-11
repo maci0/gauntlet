@@ -94,8 +94,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   toolchain pin triggers the scan instead of narrowing it by omission.
 - The site's entry document now carries its revalidation policy at `/` as
   well as `/index.html`, and the page preloads the wordmark its colour
-  scheme selects, so a first visit neither serves the document on the
-  platform default nor waits a round trip for the first paint's image.
+  scheme selects at high fetch priority, so a first visit neither serves
+  the document on the platform default nor waits a round trip, or a
+  default-priority queue behind the below-fold screenshot, for the first
+  paint's image.
 - The README screenshots now serve 900/1800px variants with lossless WebP
   twins ahead of the PNGs, lazy loading and low fetch priority, instead
   of the 2574px originals at a 900px width (83919 and 88506 bytes where

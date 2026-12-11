@@ -119,9 +119,13 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 	// requests the parser has already reached. A preload dropped for one
 	// scheme, or pointed at the other scheme's file, costs a round trip
 	// on that scheme's first paint while the img tag still looks eager.
+	// The preload itself carries the high priority too: a default-priority
+	// preload is discovered in the head but competes at default priority
+	// with the below-fold screenshot the scanner reaches moments later,
+	// so the round trip the preload saves can still be spent queuing.
 	for _, want := range []string{
-		`<link rel="preload" href="logo-light.svg" as="image" type="image/svg+xml" media="(prefers-color-scheme: light)">`,
-		`<link rel="preload" href="logo-dark.svg" as="image" type="image/svg+xml" media="(prefers-color-scheme: dark)">`,
+		`<link rel="preload" href="logo-light.svg" as="image" type="image/svg+xml" media="(prefers-color-scheme: light)" fetchpriority="high">`,
+		`<link rel="preload" href="logo-dark.svg" as="image" type="image/svg+xml" media="(prefers-color-scheme: dark)" fetchpriority="high">`,
 	} {
 		if !strings.Contains(indexHTML, want) {
 			t.Errorf("the page does not preload %s", want)
