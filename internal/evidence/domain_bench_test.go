@@ -131,7 +131,10 @@ var domainBenchSink int
 // only at its end, and one that settles them at its start and exits. The
 // head is probed once before the timer: a scan that marked nothing would
 // time its entry checks and report them as the cost of the walk, so the
-// probe fails unless the seeded code lands both marks. Fresh signals are
+// probe fails unless the seeded code lands both marks there and in the
+// timed sink (the sink check after the loop is the per-sub-benchmark
+// verdict: a scan that settled early would still pass a marks-only probe
+// while timing the early exit). Fresh signals are
 // built under StopTimer, so their maps are the harness's cost, not the
 // scan's; peek reuses one signals across files, and fresh state prices
 // the cold scan that sets the marks. The marks are reset ({0, 0}) under

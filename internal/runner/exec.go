@@ -226,8 +226,24 @@ func runProc(ctx context.Context, o procOpts) procResult {
 		// max(..., 0): a clock reading before started (a stepped wall
 		// clock under a nil Now, a test double) would otherwise grow the
 		// fallback's timeout past the review's own budget.
-		o.Timeout -= max(now().Sub(started), 0)
+		elapsed := max(now().Sub(started), 0)
+		o.Timeout -= elapsed
 		if o.Timeout <= 0 {
+			// The budget spent on the first attempt is spent: the
+			// fallback must not start, or it would pass its verdict
+			// (a fallback success) after the launch timeout already
+			// elapsed -- a pass on a timed-out launch. Refuse it
+			// here rather than in runProcOnce, where a zero Timeout
+			// means "no bound" and would run the fallback for free.
+			// The ACP result itself stands (not TimedOut): its own
+			// clock never fired its timer -- it ended on its own
+			// answer before the budget charged here was computed --
+			// and callers read its StreamErr/ExitCode as the launch's
+			// verdict. Stamping TimedOut would reclassify a fast ACP
+			// refusal on a slow host as a timeout; returning the
+			// result unchanged is the refusal, and the fallback
+			// simply never starts (see
+			// TestACPFallbackTimeoutChargesInjectedClock).
 			return result
 		}
 	}
