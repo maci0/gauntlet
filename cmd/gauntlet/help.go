@@ -330,7 +330,8 @@ func renderUsage(out io.Writer, pal report.Palette, width int) {
 	for _, g := range helpGroups {
 		head(g.Title)
 		for _, f := range g.Flags {
-			fmt.Fprintf(out, "  %-*s  %s\n", flagCol, f.left(),
+			left := f.left()
+			fmt.Fprintf(out, "  %-*s  %s\n", flagCol, left,
 				pal.Dim(report.WrapIndent(f.Help, width, indent)))
 		}
 	}
