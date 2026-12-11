@@ -119,7 +119,17 @@ func couldBeSuggestLine(line string) bool {
 // fights the auto-fix rules. The Important
 // block that follows them is kept, and the .md files stay intact for
 // standalone use.
+//
+// A body carrying neither marker literal can hold no report start line —
+// isReportStart needs one at a line start — so it returns as-is rather than
+// paying a line slice and a Join that reproduce it byte for byte. The
+// substring test is a superset gate: a marker mid-line passes it and the
+// scan below runs exactly as before.
 func stripReportSections(text string) string {
+	if !strings.Contains(text, "For each finding include:") &&
+		!strings.Contains(text, "Output format:") {
+		return text
+	}
 	var out []string
 	skipping := false
 	for line := range strings.SplitSeq(text, "\n") {

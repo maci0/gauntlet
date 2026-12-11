@@ -23,6 +23,7 @@ movement between runs of this script, not as a grade.
 """
 
 import argparse
+import concurrent.futures
 import json
 import os
 import pathlib
@@ -299,18 +300,40 @@ def main() -> None:
     )
     shutil.move(root / "gauntlet", binary)
 
-    scores: list[tuple[int, int, int, list[str]]] = []
-    skipped: list[str] = []
-    for directory, picked in sorted(agent_picks().items()):
-        if not pathlib.Path(directory).is_dir():
-            skipped.append(directory)
-            continue
+    # Each directory's replay is an independent subprocess run of the
+    # suggester against a different tree, so the directories score in
+    # parallel: the wall time is the slowest replay times the ceiling on
+    # concurrency, not the sum over every recorded directory. The pool
+    # yields in submission order, so scores and the --detail rows stay in
+    # the sorted-directory order the sequential loop printed, and a
+    # SystemExit fast_picks raises in a worker is re-raised here on the
+    # main thread when its result is read.
+    picks_by_dir = sorted(agent_picks().items())
+    skipped = [d for d, _ in picks_by_dir if not pathlib.Path(d).is_dir()]
+    live = [(d, p) for d, p in picks_by_dir if pathlib.Path(d).is_dir()]
+
+    def score_one(item: tuple[str, set[str]]) -> tuple[int, int, int, list[str]]:
+        directory, picked = item
         proposed = fast_picks(binary, directory)
-        scores.append(
-            (len(picked), len(proposed), len(picked & proposed), sorted(picked - proposed)),
+        return (
+            len(picked),
+            len(proposed),
+            len(picked & proposed),
+            sorted(picked - proposed),
         )
+
+    scores: list[tuple[int, int, int, list[str]]] = []
+    if live:
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=min(8, len(live)),
+        ) as pool:
+            scores = list(pool.map(score_one, live))
+    for (directory, _picked), (picked_n, proposed_n, shared, missed) in zip(
+        live,
+        scores,
+        strict=True,
+    ):
         if args.detail:
-            picked_n, proposed_n, shared, missed = scores[-1]
             # Precision is undefined in a directory the suggester proposed
             # nothing in, not zero: 0.00 there reads as "everything proposed
             # was wrong" when nothing was proposed at all. The pooled line
