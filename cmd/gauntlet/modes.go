@@ -311,10 +311,12 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 		fmt.Fprintf(out, "\n%s suggests %d of %d reviews%s:\n",
 			r.spec.Label(), len(r.picked), len(pools[i]), where)
 		col := 0
-		for _, p := range r.picked {
-			col = max(col, report.Cells(p.Name))
+		widths := make([]int, len(r.picked))
+		for i, p := range r.picked {
+			widths[i] = report.Cells(p.Name)
+			col = max(col, widths[i])
 		}
-		for _, p := range r.picked {
+		for i, p := range r.picked {
 			reason := p.Reason
 			if reason == "" {
 				reason = "(no reason given)"
@@ -322,7 +324,13 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 			if p.Weight > 1 {
 				reason = fmt.Sprintf("(x%d) %s", p.Weight, reason)
 			}
-			fmt.Fprintf(out, "  %s %s\n", report.PadCells(p.Name, col+1), pal.Dim(reason))
+			// Pad from the measured width instead of re-measuring in
+			// PadCells: same gap, one StringWidth per name.
+			padded := p.Name
+			if gap := col + 1 - widths[i]; gap > 0 {
+				padded = p.Name + strings.Repeat(" ", gap)
+			}
+			fmt.Fprintf(out, "  %s %s\n", padded, pal.Dim(reason))
 			total += max(1, p.Weight)
 		}
 		// The same exclusions the schedule below applies, and the error is
