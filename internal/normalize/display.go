@@ -246,12 +246,41 @@ func cutWindow(s string, w int, needRepair bool) (string, bool, bool) {
 // every separator would shorten nothing and mangle the text. An occurrence is
 // rewritten only where it is a whole path component, so "/home/alice" does not
 // shorten the unrelated "/home/alicia".
-func RedactHome(s string) string {
+//
+// The home trim is memoized per resolved home (homePrefix): journaled
+// text and error lines call this per line, so the slash check and
+// TrimRight are not redone per line. The key is the resolved home itself,
+// so a changed $HOME (t.Setenv in tests, a re-exec'd environment) never
+// answers stale: a different home misses and recomputes. An unresolved
+// home stays uncached, as an unset-now-but-set-later HOME must start
+// redacting when it appears.
+var (
+	homeMu      sync.Mutex
+	homeFor     string // $HOME (resolved) the cached trim was derived from
+	homeTrimmed string // homeFor with trailing separators cut; "" = nothing to redact
+	homeWarm    bool
+)
+
+func homePrefix() string {
 	home, err := os.UserHomeDir()
-	if err != nil || home == "" || home == string(os.PathSeparator) {
-		return s
+	if err != nil || home == "" {
+		return ""
 	}
-	home = strings.TrimRight(home, string(os.PathSeparator))
+	homeMu.Lock()
+	defer homeMu.Unlock()
+	if homeWarm && home == homeFor {
+		return homeTrimmed
+	}
+	trimmed := ""
+	if home != string(os.PathSeparator) {
+		trimmed = strings.TrimRight(home, string(os.PathSeparator))
+	}
+	homeFor, homeTrimmed, homeWarm = home, trimmed, true
+	return trimmed
+}
+
+func RedactHome(s string) string {
+	home := homePrefix()
 	if home == "" {
 		return s
 	}
