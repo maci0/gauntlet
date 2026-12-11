@@ -11,14 +11,19 @@ import (
 	"testing"
 )
 
-func TestAssertSurfaceUnchangedSortedInputsNotMutated(t *testing.T) {
-	in := []string{"b", "a", "c"}
-	got := slices.Sorted(slices.Values(in))
-	if !slices.Equal(got, []string{"a", "b", "c"}) {
-		t.Fatalf("sortedCopy = %v, want [a b c]", got)
-	}
-	if !slices.Equal(in, []string{"b", "a", "c"}) {
-		t.Fatalf("Sorted mutated its input: %v", in)
+// AssertSurfaceUnchanged promises sorted copies, so a caller's golden
+// snapshot in declared order must survive a call untouched: sorting the
+// caller's slices in place would reorder the golden before the diff,
+// hiding that the declared order itself moved. An equal surface (as a
+// set) must return quietly and leave both inputs byte-identical.
+func TestAssertSurfaceUnchangedDoesNotMutateInputs(t *testing.T) {
+	want := []string{"beta", "alpha"}
+	got := []string{"alpha", "beta"}
+	wantCopy := slices.Clone(want)
+	gotCopy := slices.Clone(got)
+	AssertSurfaceUnchanged(t, "flag name", want, got)
+	if !slices.Equal(want, wantCopy) || !slices.Equal(got, gotCopy) {
+		t.Fatalf("AssertSurfaceUnchanged mutated its inputs: want %v (was %v), got %v (was %v)", want, wantCopy, got, gotCopy)
 	}
 }
 

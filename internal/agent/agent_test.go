@@ -1224,6 +1224,26 @@ func TestTailWriteLineKeepsLinesWhole(t *testing.T) {
 			t.Fatalf("a retained line was split between writers: %q", line)
 		}
 	}
+	// A line at least the window long takes the branch that keeps only
+	// the line's tail plus its newline: an off-by-one there drops a
+	// character or the newline, and the short-line writes above never
+	// reach it. Size 1 keeps just the newline.
+	small := NewTail(8)
+	small.WriteLine("0123456789")
+	if got := string(small.Bytes()); got != "3456789\n" {
+		t.Fatalf("oversized WriteLine kept %q, want %q", got, "3456789\n")
+	}
+	one := NewTail(1)
+	one.WriteLine("hello")
+	if got := string(one.Bytes()); got != "\n" {
+		t.Fatalf("size-1 WriteLine kept %q, want just a newline", got)
+	}
+	// A zero-value Tail (size never set) writes nothing, like WriteString.
+	uninit := &Tail{}
+	uninit.WriteLine("dropped")
+	if got := uninit.Bytes(); len(got) != 0 {
+		t.Fatalf("zero-value Tail WriteLine kept %q, want nothing", got)
+	}
 }
 
 var tailLineRe = regexp.MustCompile(`^\[w[0-3]\] line \d+ padded$`)
@@ -2091,6 +2111,32 @@ func TestPiFamilyStreamAndTranscripts(t *testing.T) {
 	if !IsOptIn("omp") {
 		t.Error("an unverified invocation must not be auto-detected")
 	}
+	// A builtin-table name and an operator-defined name: the hard-coded
+	// clanker entry and a custom def's opt_in flag both gate
+	// auto-detection, and dropping either branch would let the tool run
+	// unnamed. A name with no definition at all is never opt-in.
+	if !IsOptIn("clanker") {
+		t.Error("the built-in opt-in table must keep clanker named explicitly")
+	}
+	if IsOptIn("no-such-agent-xyz") {
+		t.Error("an unknown tool must not read as opt-in")
+	}
+	func() {
+		t.Cleanup(resetCustom(t))
+		if err := Register("optinprobe", Custom{Argv: []string{"optinprobe", "-p", "{prompt}"}}); err != nil {
+			t.Fatal(err)
+		}
+		if IsOptIn("optinprobe") {
+			t.Error("a custom definition without opt_in became opt-in")
+		}
+		Unregister("optinprobe")
+		if err := Register("optinprobe", Custom{Argv: []string{"optinprobe", "-p", "{prompt}"}, OptIn: true}); err != nil {
+			t.Fatal(err)
+		}
+		if !IsOptIn("optinprobe") {
+			t.Error("a custom opt_in definition lost its opt-in gate")
+		}
+	}()
 
 	// The three with known session stores can report live tokens.
 	for _, name := range []string{"pi", "prime-agent", "feynman"} {
@@ -2098,6 +2144,47 @@ func TestPiFamilyStreamAndTranscripts(t *testing.T) {
 		if def.Usage == nil || len(def.Usage.Roots) == 0 {
 			t.Errorf("%s: no transcript location, so no live tokens", name)
 		}
+	}
+}
+
+// Shipped distinguishes the binary's own pi-family definitions from an
+// operator's: the notoktop build refuses only the operator's transcript
+// roots, so a false negative would refuse every plain --list and a false
+// positive would wave an operator root through unmeasured. Redefining a
+// shipped name through the registry (the agents.json path) must flip it.
+func TestShippedReportsOnlyUnchangedBuiltins(t *testing.T) {
+	t.Cleanup(resetCustom(t))
+	for _, name := range []string{"pi", "prime-agent", "feynman", "omp"} {
+		if !Shipped(name) {
+			t.Errorf("Shipped(%q) = false, want the shipped definition", name)
+		}
+	}
+	// copilot is an optional default, not a shipped definition.
+	if Shipped("copilot") {
+		t.Error("Shipped(copilot) = true, want false for an optional default")
+	}
+	if Shipped("no-such-agent-xyz") {
+		t.Error("Shipped(unknown) = true, want false")
+	}
+	// Replace pi with a different definition through the registry, the
+	// way agents.json does: no longer the shipped one.
+	def, _ := CustomDef("pi")
+	Unregister("pi")
+	changed := def
+	changed.Note = "operator override"
+	if err := Register("pi", changed); err != nil {
+		t.Fatal(err)
+	}
+	if Shipped("pi") {
+		t.Error("Shipped(pi) = true after an operator redefinition, want false")
+	}
+	// Restore: identical again.
+	Unregister("pi")
+	if err := Register("pi", def); err != nil {
+		t.Fatal(err)
+	}
+	if !Shipped("pi") {
+		t.Error("Shipped(pi) = false after restoring the shipped definition")
 	}
 }
 
