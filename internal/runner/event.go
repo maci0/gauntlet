@@ -254,8 +254,9 @@ func (b *Bus) Publish(e Event) {
 	b.inflight.Add(1)
 	b.mu.RUnlock()
 	defer b.inflight.Done()
+	droppable := Droppable(e.Kind)
 	for _, ch := range subs {
-		if Droppable(e.Kind) {
+		if droppable {
 			select {
 			case ch <- e:
 			default:

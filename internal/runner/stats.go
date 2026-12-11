@@ -147,13 +147,17 @@ func boundedCount(v int) int {
 }
 
 // plausibleTotal is maxPlausibleTotal as an int: MaxInt where int never
-// reaches the bound, which is the same refusal on that word size.
-func plausibleTotal() int {
+// reaches the bound, which is the same refusal on that word size. Computed
+// once, at init: maxInt64Value never changes, and addBounded folds it per
+// added figure.
+var plausibleTotalValue = func() int {
 	if maxInt64Value >= maxPlausibleTotal {
 		return int(maxPlausibleTotal)
 	}
 	return math.MaxInt
-}
+}()
+
+func plausibleTotal() int { return plausibleTotalValue }
 
 // addBounded folds add into *total, holding the sum at the bound rather than
 // letting it wrap into a negative a budget check would read as headroom.
