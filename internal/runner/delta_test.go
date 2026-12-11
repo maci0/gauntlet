@@ -266,6 +266,50 @@ func TestStackPassSaturates(t *testing.T) {
 // probe once. Counting execs fails on unmemoized code directly; a timing
 // check passes on a fast host while every launch re-execs. A cancelled
 // probe stores nothing, so the next caller probes fresh.
+
+// TestRollingShuffleMatchesSequential pins the one contract the lane queue
+// rests on: a --jobs run opens each loop by re-deriving the seeded shuffle
+// the sequential loop would have run (openNextLocked keys on stackPass, the
+// same key order builds), so the banded form deals exactly the one-thread
+// schedule to its lanes. The resume-ceiling test in rolling_wrap_test.go
+// holds only that corner; every ordinary seed and loop compared only the
+// saturated case, so a key drift in the rolling copy (a pass off by one, a
+// separator dropped) replayed a different schedule than a sequential run
+// of the same seed and no test caught it. Several seeds and loops, with a
+// truncated loop beside a full one (the cap cuts after the shuffle on both
+// paths, so the truncated prefixes must still agree).
+func TestRollingShuffleMatchesSequential(t *testing.T) {
+	reviews := []string{"aa-review", "ab-review", "ac-review", "ad-review", "ae-review"}
+	for _, seed := range []uint64{1, 7, 42, 4242} {
+		for _, maxReviews := range []int{0, 3} {
+			cfg := Config{Reviews: reviews, Jobs: 3, Seed: seed, MaxReviews: maxReviews, MaxLoops: 3}
+			seq := &Runner{cfg: cfg}
+			roll := &Runner{cfg: cfg}
+			roll.roll = newRolling()
+			for loopNo := 1; loopNo <= 3; loopNo++ {
+				want := seq.order(loopNo)
+				if _, opened := roll.openNextLocked(0); !opened {
+					t.Fatalf("seed %d cap %d loop %d: rolling loop did not open", seed, maxReviews, loopNo)
+				}
+				var got []string
+				for _, q := range roll.roll.queue {
+					if q.loop == loopNo {
+						got = append(got, q.review)
+					}
+				}
+				if len(got) != len(want) {
+					t.Fatalf("seed %d cap %d loop %d: rolling dealt %v, want sequential %v", seed, maxReviews, loopNo, got, want)
+				}
+				for i := range want {
+					if got[i] != want[i] {
+						t.Fatalf("seed %d cap %d loop %d: rolling order %v, want sequential %v", seed, maxReviews, loopNo, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestACPProbesRunOncePerKey(t *testing.T) {
 	dir := t.TempDir()
 	counter := filepath.Join(dir, "calls")
