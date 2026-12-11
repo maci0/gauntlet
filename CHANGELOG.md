@@ -24,6 +24,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- A pruned run kept as duplicate copies counts once when the quarantine
+  bound evicts it, and an index holding duplicate rows for one missing run
+  counts one disagreement, so the permanent-loss and repair reports name
+  runs, not copies.
 - The project site's dashboard screenshot is served at the width the page
   renders it (928px, and 1856px for retina) instead of the 2574px original on
   every visit, and loads lazily below the first paint; the wordmark above

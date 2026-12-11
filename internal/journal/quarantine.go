@@ -112,9 +112,11 @@ func quarantineCopies(runID string) ([]namedJournal, error) {
 
 // trimQuarantine deletes the quarantines a keep no longer covers, oldest
 // first, so the directory is bounded by the same number the listing is. The
-// caller holds the index lock. It returns how many it unlinked, which is the
-// only count of history the tree deleted outright: unlike a run moved into
-// the quarantine, an evicted one is gone from the machine.
+// caller holds the index lock. It returns how many runs it unlinked, which is
+// the only count of history the tree deleted outright: unlike a run moved
+// into the quarantine, an evicted one is gone from the machine. A run held
+// as several copies counts once, the one-entry-per-id rule the listing and
+// the keep window apply, so duplicate copies never inflate the loss.
 //
 // After the unlinks, each directory that lost a copy is synced once, so an
 // evicted run stays evicted: a removal the filesystem has not recorded comes
@@ -141,6 +143,7 @@ func trimQuarantine(keep int) (int, error) {
 		if len(copies) == 0 {
 			copies = []namedJournal{q}
 		}
+		removed := false
 		for _, copy := range copies {
 			// A file already gone was destroyed by something else, and the
 			// caller warns about permanent loss, so it does not enter the
@@ -152,8 +155,11 @@ func trimQuarantine(keep int) (int, error) {
 				}
 				return evicted, err
 			}
-			evicted++
+			removed = true
 			touched[filepath.Dir(copy.path)] = struct{}{}
+		}
+		if removed {
+			evicted++
 		}
 	}
 	// One sync per directory that lost a copy, after every unlink: syncing

@@ -66,6 +66,7 @@ func Inspect() (Status, error) {
 		present[j.id] = struct{}{}
 	}
 	var st Status
+	orphaned := make(map[string]struct{}, len(rows))
 	for _, r := range rows {
 		if r.RunID == "" {
 			// A row with no id cannot be matched to a journal either way;
@@ -73,9 +74,10 @@ func Inspect() (Status, error) {
 			continue
 		}
 		if _, ok := present[r.RunID]; !ok {
-			st.Disagreed++
+			orphaned[r.RunID] = struct{}{}
 		}
 	}
+	st.Disagreed += len(orphaned)
 	named := make(map[string]struct{}, len(rows))
 	for _, r := range rows {
 		if r.RunID != "" {
