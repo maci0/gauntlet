@@ -360,17 +360,25 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 			rest = rest[1:]
 		}
 		callable := len(rest) > 0 && (rest[0] == '(' || rest[0] == '=' && isDomainArrow(rest))
-		if callable {
+		// Every flag below only turns true, so once one stands its table
+		// walk buys nothing on later identifiers: guard each walk on the
+		// flag it can only set, leaving the checks verbatim. constructor
+		// is set only inside callable, so its walk keeps that condition.
+		if callable && !constructor {
 			for _, value := range domainValueNames {
 				if bytes.Equal(name, value) || bytes.HasSuffix(name, value) && bytes.HasPrefix(lower, domainNewPrefix) {
 					constructor = true
 				}
 			}
+		}
+		if callable && !operation {
 			for _, prefix := range domainOperationPrefixes {
 				if bytes.HasPrefix(lower, prefix) && (len(rawBytes) == len(prefix) || rawBytes[len(prefix)] == '_' || rawBytes[len(prefix)] >= 'A' && rawBytes[len(prefix)] <= 'Z') {
 					operation = true
 				}
 			}
+		}
+		if callable && !invariant {
 			for _, prefix := range domainGuardPrefixes {
 				if bytes.HasPrefix(name, prefix) {
 					guarded = true
@@ -378,18 +386,26 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 				}
 			}
 		}
-		for _, kw := range domainGuardKeywords {
-			if bytes.Equal(name, kw) {
-				guarded = true
+		if !guarded {
+			for _, kw := range domainGuardKeywords {
+				if bytes.Equal(name, kw) {
+					guarded = true
+				}
 			}
 		}
-		for _, kw := range domainModelKeywords {
-			if bytes.Equal(name, kw) {
-				model = true
+		if !model {
+			for _, kw := range domainModelKeywords {
+				if bytes.Equal(name, kw) {
+					model = true
+				}
 			}
 		}
-		state = state || bytes.Equal(name, domainStateName) || bytes.Equal(name, domainStatusName)
-		rejection = rejection || bytes.Equal(name, domainRaiseName) || bytes.Equal(name, domainThrowName) || bytes.Equal(name, domainAssertName) || bytes.HasPrefix(rawBytes, domainErrPrefix)
+		if !state && (bytes.Equal(name, domainStateName) || bytes.Equal(name, domainStatusName)) {
+			state = true
+		}
+		if !rejection && (bytes.Equal(name, domainRaiseName) || bytes.Equal(name, domainThrowName) || bytes.Equal(name, domainAssertName) || bytes.HasPrefix(rawBytes, domainErrPrefix)) {
+			rejection = true
+		}
 		// Every flag above only ever turns true, and both marks need only
 		// those flags plus the path verdicts hoisted above, so once both
 		// marks are already settled the rest of the head has nothing left

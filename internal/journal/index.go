@@ -1793,11 +1793,20 @@ func summarizeFile(runID, path string) (Summary, error) {
 		}
 		switch e.Ev {
 		case "loop_end":
-			s.Loops++
+			// Saturating, like addCount below: a journal is a file this tool
+			// reads, and a stream repeating loop_end past MaxInt would wrap
+			// the tally negative, where clampCounts on read would then zero
+			// a run that plainly looped. Holding at the ceiling keeps the
+			// figure a count either way.
+			if s.Loops < math.MaxInt {
+				s.Loops++
+			}
 		case "run_start":
 			// A run_start opens a process, and the counter is what tells an
 			// ending a successor re-wrote from one its predecessor wrote.
-			proc++
+			if proc < math.MaxInt {
+				proc++
+			}
 			if s.Version == "" {
 				s.Version = e.Version
 			}
@@ -1841,23 +1850,43 @@ func summarizeFile(runID, path string) (Summary, error) {
 				break
 			}
 			ended[key] = claim{proc: proc, at: e.TS}
-			s.Reviews++
+			// Saturating increments, for the same reason as Loops above and
+			// addCount: the buckets must always sum to Reviews, and a plain
+			// ++ past MaxInt wraps one negative while the others stay, so
+			// the row stops reconciling and reads as a corrupt tally on
+			// every later listing. At the ceiling the review is counted in
+			// neither, which is the smaller lie a saturated stream can tell.
+			if s.Reviews < math.MaxInt {
+				s.Reviews++
+			}
 			switch e.Status {
 			case "ok":
-				s.OK++
+				if s.OK < math.MaxInt {
+					s.OK++
+				}
 			case "fail":
-				s.Failed++
+				if s.Failed < math.MaxInt {
+					s.Failed++
+				}
 			case "timeout":
 				// A deadline is not an agent failure. The row this rebuild writes
 				// is what a later listing reads, so folding the two here would put
 				// the loss back into every index this build repairs.
-				s.Timeouts++
+				if s.Timeouts < math.MaxInt {
+					s.Timeouts++
+				}
 			case "skipped":
-				s.Skipped++
+				if s.Skipped < math.MaxInt {
+					s.Skipped++
+				}
 			case "conflict":
-				s.Conflicts++
+				if s.Conflicts < math.MaxInt {
+					s.Conflicts++
+				}
 			case "interrupted":
-				s.Interrupted++
+				if s.Interrupted < math.MaxInt {
+					s.Interrupted++
+				}
 			default:
 				// A status this build does not know, and a status that is
 				// not there at all: an ending cut short, or one an older
@@ -1869,7 +1898,9 @@ func summarizeFile(runID, path string) (Summary, error) {
 				// counts, or the FAILED column stops explaining the run's
 				// exit code, so an unreported one lands in `other` beside
 				// the unrecognized ones rather than in `ok`.
-				s.Other++
+				if s.Other < math.MaxInt {
+					s.Other++
+				}
 			}
 			addCount(&s.Ins, lines(e.Ins))
 			addCount(&s.Del, lines(e.Del))

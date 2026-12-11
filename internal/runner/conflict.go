@@ -218,12 +218,16 @@ func commitScope(ctx context.Context, wt *gitx.Worktree, paths []string) []strin
 	}
 	seen := make(map[string]bool, len(scope)+len(paths))
 	out := make([]string, 0, len(scope)+len(paths))
-	for _, p := range append(append([]string{}, paths...), scope...) {
-		if seen[p] {
-			continue
+	// Two walks keep the deduped order (paths, then scope extras) without
+	// copying either list into a combined slice first.
+	for _, group := range [...][]string{paths, scope} {
+		for _, p := range group {
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			out = append(out, p)
 		}
-		seen[p] = true
-		out = append(out, p)
 	}
 	return out
 }
