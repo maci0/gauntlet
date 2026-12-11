@@ -58,7 +58,10 @@ func commonDirFor(cwd string) (string, error) {
 // identical slice to JSON. Retries of one review and lanes of one run share
 // the answer; a changed input keys a fresh derivation. The re-exec'd child
 // re-derives its own policy from the argv it was handed, so the cache lives
-// only in the launching process, which is the only place it is read.
+// only in the launching process, which is the only place it is read. The
+// cached slice is never handed out: lanes run concurrently, and a caller
+// that appended to or sorted its slice would rewrite every other lane's
+// roots, so hits and stores both return a clone.
 var sandboxRootsCache = struct {
 	sync.Mutex
 	m map[string][]string
@@ -104,7 +107,7 @@ func sandboxRootsCached(o procOpts) ([]string, error) {
 	sandboxRootsCache.Lock()
 	if v, ok := sandboxRootsCache.m[key]; ok {
 		sandboxRootsCache.Unlock()
-		return v, nil
+		return slices.Clone(v), nil
 	}
 	sandboxRootsCache.Unlock()
 	roots, err := sandboxRoots(o)
@@ -112,7 +115,7 @@ func sandboxRootsCached(o procOpts) ([]string, error) {
 		return nil, err
 	}
 	sandboxRootsCache.Lock()
-	sandboxRootsCache.m[key] = roots
+	sandboxRootsCache.m[key] = slices.Clone(roots)
 	sandboxRootsCache.Unlock()
 	return roots, nil
 }

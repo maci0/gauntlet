@@ -14,10 +14,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/journal"
+	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/report"
 )
 
@@ -1157,6 +1160,77 @@ func TestBuildSemcodeIndexMultiDirRunsEveryJobOnceAndReportsFirstInRunOrder(t *t
 	if !strings.Contains(string(said), failDir) {
 		t.Fatalf("failure report %q does not name the first failing directory %s (run order)", said, failDir)
 	}
+}
+
+// TestLockedStreamSerializesWholeCalls is the lock's unit contract, and
+// the deterministic half of the concurrent-line guard: a DisplayWriter
+// emits one clean line as two dst writes (text, newline), so the lock
+// must cover the whole DisplayWriter Write call, not one dst Write. Two
+// streams sharing stdoutLock but with separate DisplayWriters — the
+// production shape, one run per stream — write through a dst whose first
+// Write parks until released: a second stream entering meanwhile is
+// overlap, observed on a rendezvous, not timed. (Two goroutines on one
+// stream would share one DisplayWriter and its own lock, proving
+// nothing; the fan-out scheduling race alone is only probabilistic.)
+func TestLockedStreamSerializesWholeCalls(t *testing.T) {
+	var mu sync.Mutex
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	overlapped := atomic.Bool{}
+	inWrite := atomic.Bool{}
+	dst := &overlapWriter{mu: &mu, entered: entered, release: release, overlapped: &overlapped, inWrite: &inWrite}
+	first := lockedStream{&stdoutLock, normalize.NewDisplayWriter(dst)}
+	secondStream := lockedStream{&stdoutLock, normalize.NewDisplayWriter(dst)}
+	done := make(chan error, 1)
+	go func() {
+		_, err := first.Write([]byte("line-one\n"))
+		done <- err
+	}()
+	<-entered
+	second := make(chan error, 1)
+	go func() {
+		_, err := secondStream.Write([]byte("line-two\n"))
+		second <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	if overlapped.Load() {
+		t.Fatal("two concurrent lockedStream writes overlapped at the destination: the lock does not cover a whole DisplayWriter call")
+	}
+}
+
+// overlapWriter parks its first Write until released, reporting whether
+// a second Write entered while the first was still in flight.
+type overlapWriter struct {
+	mu         *sync.Mutex
+	entered    chan struct{}
+	release    chan struct{}
+	overlapped *atomic.Bool
+	inWrite    *atomic.Bool
+	calls      atomic.Int32
+}
+
+func (o *overlapWriter) Write(p []byte) (int, error) {
+	if !o.inWrite.CompareAndSwap(false, true) {
+		o.overlapped.Store(true)
+	}
+	defer o.inWrite.Store(false)
+	if o.calls.Add(1) == 1 {
+		select {
+		case o.entered <- struct{}{}:
+		default:
+		}
+		<-o.release
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return len(p), nil
 }
 
 func stringList(v any) []string {

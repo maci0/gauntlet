@@ -116,13 +116,43 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 // whole group: semcode-index is an external binary that may have children of
 // its own, and killing only its pid would orphan them (see runProc for the
 // same rule applied to agents).
+//
+// Concurrent indexer runs share the terminal handles, and DisplayWriter
+// writes a clean line as two dst writes (text, then newline) under only its
+// own per-stream lock: without a lock shared across every writer on a
+// handle, two directories' lines interleave mid-line. stdoutLock and
+// stderrLock are held for one whole DisplayWriter Write or Flush call —
+// one line's worth of output from one copy goroutine — so lines from
+// different runs never split. (A lock per dst Write would not cover the
+// text/newline pair.)
+var stdoutLock, stderrLock sync.Mutex
+
+type lockedStream struct {
+	mu *sync.Mutex
+	w  *normalize.DisplayWriter
+}
+
+func (s lockedStream) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+func (s lockedStream) Flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Flush()
+}
+
 func runIndexer(ctx context.Context, bin string, args []string, dir string) int {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
 	cmd.Env = runx.AbsPATHEnv()
 	// One writer per stream: DisplayWriter is per-stream state, and the copy
-	// goroutines for stdout and stderr run concurrently.
-	stdout, stderr := normalize.NewDisplayWriter(os.Stdout), normalize.NewDisplayWriter(os.Stderr)
+	// goroutines for stdout and stderr run concurrently. The stream locks
+	// serialize each handle across every concurrent run.
+	stdout := lockedStream{&stdoutLock, normalize.NewDisplayWriter(os.Stdout)}
+	stderr := lockedStream{&stderrLock, normalize.NewDisplayWriter(os.Stderr)}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	runx.Guard(cmd, indexerWait)
 	defer runx.KillGroup(cmd, syscall.SIGKILL)

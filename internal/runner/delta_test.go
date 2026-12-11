@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -510,5 +511,54 @@ func TestProbeKeyDistinguishesOutOfRangeMtimes(t *testing.T) {
 	}
 	if bk == ak {
 		t.Fatalf("stamps %v and %v share a probe key (stamp %q)", b, a, bk.stamp)
+	}
+}
+
+// TestSandboxRootsCachedConcurrentLanesShareAnswerNotSlice pins the
+// cache sharing contract: concurrent lanes with one launch input get
+// equal roots, and mutating one lane's returned slice must not rewrite
+// another lane's -- the cache hands out clones, never its stored slice.
+// A unique tool name keys a fresh entry no other test derives.
+func TestSandboxRootsCachedConcurrentLanesShareAnswerNotSlice(t *testing.T) {
+	dir := t.TempDir()
+	o := procOpts{Dir: dir, Tool: "sandbox-cache-test-tool"}
+	var wg sync.WaitGroup
+	results := make([][]string, 8)
+	errs := make([]error, 8)
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i], errs[i] = sandboxRootsCached(o)
+		}()
+	}
+	wg.Wait()
+	for i := range results {
+		if errs[i] != nil {
+			t.Fatal(errs[i])
+		}
+		if !slices.Equal(results[i], results[0]) {
+			t.Fatalf("lane %d roots %v, want the shared answer %v", i, results[i], results[0])
+		}
+	}
+	if len(results[0]) == 0 {
+		t.Fatal("sandbox roots empty, want at least the checkout root")
+	}
+	results[0][0] = "mutated-root"
+	_ = append(results[0], "appended-root")
+	again, err := sandboxRootsCached(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < len(results); i++ {
+		if slices.Contains(results[i], "mutated-root") || slices.Contains(results[i], "appended-root") {
+			t.Fatalf("lane %d roots %v alias lane 0 slice", i, results[i])
+		}
+	}
+	if slices.Contains(again, "mutated-root") || slices.Contains(again, "appended-root") {
+		t.Fatalf("later cache hit %v aliases a mutated lane slice", again)
+	}
+	if !slices.Equal(again, results[1]) {
+		t.Fatalf("later hit %v, want the untouched shared answer %v", again, results[1])
 	}
 }
