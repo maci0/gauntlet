@@ -310,9 +310,120 @@ func TestSplitQueueMultiLoopEveryJobOnce(t *testing.T) {
 	}
 }
 
+// TestCappedSplitLoopsAfterResumeRunEveryJobOnce pins the one drain cell
+// the tests above leave open: a capped (--max-reviews) split schedule
+// after a resumed first loop, drained concurrently across loops. The
+// resume drain carries no split and no cap, the split drains carry no
+// resume, and the capped drains run one loop, so a loop-2 cap or split
+// expansion keyed on the resume remainder (or a copy dropped at the cap
+// boundary) passed all of them. The expected schedule is the contract,
+// expanded here: loop 1 is the resume queue verbatim (the cap never
+// recuts it), later loops are order(loop) cut at the cap, each review
+// expanded into consecutive split copies. Every (loop, lane, idx, part)
+// must be handed exactly once, to its seeded lane, with the band forced:
+// loop 3 alone spreads over more than one lane, so a one-lane fallback
+// fails here rather than comparing the schedule with itself.
+func TestCappedSplitLoopsAfterResumeRunEveryJobOnce(t *testing.T) {
+	const jobs = 4
+	reviews := []string{"review-00", "review-01", "review-02", "review-03", "review-04"}
+	split := map[string]int{"review-01": 3, "review-03": 2}
+	// The resume remainder names a split review twice: expanded, loop 1 is
+	// six items on lanes 0-3, so the gate question is whether loop 1 hands
+	// the copies whole and uncapped, not whether lanes stay alive.
+	resume := []string{"review-01", "review-01"}
+	r := &Runner{bus: NewBus(), st: &Stats{}, roll: newRolling()}
+	r.resume = append([]string(nil), resume...) // New copies cfg.ResumeQueue here.
+	r.cfg = Config{Jobs: jobs, Reviews: reviews, MaxLoops: 3, MaxReviews: 3, Split: split, ResumeQueue: resume}
+
+	// The contract schedule, built from order() (the one-thread schedule)
+	// and the resume rule, never from the queue under test.
+	type job struct{ loop, lane, idx, part, parts int }
+	expand := func(loopNo int, order []string) []job {
+		var want []job
+		i := 0
+		for _, name := range order {
+			parts := max(split[name], 0)
+			for part := range max(parts, 1) {
+				want = append(want, job{loopNo, i % jobs, i / jobs, part + 1, parts})
+				i++
+			}
+		}
+		return want
+	}
+	// Expectations come from a twin: order() consumes the resume queue, so
+	// asking the runner under test for loops 2-3 would answer with the
+	// two-item remainder instead of the capped shuffle.
+	twin := &Runner{cfg: r.cfg}
+	want := expand(1, resume)
+	loop3Lanes := map[int]bool{}
+	for loopNo := 2; loopNo <= 3; loopNo++ {
+		ord := twin.order(loopNo)
+		if len(ord) != 3 {
+			t.Fatalf("order(%d) = %d reviews, want the cap at 3", loopNo, len(ord))
+		}
+		expanded := expand(loopNo, ord)
+		if loopNo == 3 {
+			for _, j := range expanded {
+				loop3Lanes[j.lane] = true
+			}
+		}
+		want = append(want, expanded...)
+	}
+	if len(loop3Lanes) < 2 {
+		t.Fatalf("want schedule bands loop 3 over %v lanes, want the banded path over more than one lane", len(loop3Lanes))
+	}
+	wantSet := make(map[job]int, len(want))
+	for _, j := range want {
+		wantSet[j]++
+	}
+
+	var mu sync.Mutex
+	taken := make(map[job]int)
+	var wg sync.WaitGroup
+	for lane := range jobs {
+		wg.Go(func() {
+			for {
+				q, ok := r.nextFor(context.Background(), lane)
+				if !ok {
+					return
+				}
+				mu.Lock()
+				taken[job{q.loop, q.lane, q.idx, q.part, q.parts}]++
+				if q.lane != lane {
+					t.Errorf("lane %d was handed lane %d's %s part %d/%d (loop %d)", lane, q.lane, q.review, q.part, q.parts, q.loop)
+				}
+				mu.Unlock()
+				r.settle(q, Result{Review: q.review})
+			}
+		})
+	}
+	wg.Wait()
+	total := 0
+	for j, n := range taken {
+		total += n
+		if n != 1 {
+			t.Fatalf("job %+v handed out %d times, want once", j, n)
+		}
+		if wantSet[j] != 1 {
+			t.Fatalf("job %+v is not in the capped split schedule after the resume loop", j)
+		}
+	}
+	if len(taken) != len(want) || total != len(want) {
+		t.Fatalf("handed out %d distinct jobs (%d total), want %d (resume loop + capped loops 2-3)", len(taken), total, len(want))
+	}
+	for j, n := range wantSet {
+		if taken[j] != n {
+			t.Fatalf("job %+v handed out %d times, want %d", j, taken[j], n)
+		}
+	}
+	if left := r.Pending(); len(left) != 0 {
+		t.Fatalf("queue still holds %v after all loops, want it empty", left)
+	}
+}
+
 // TestShortResumeLoopDoesNotStarveLaterLanes pins the lane exit gate for a
 // short handed-over remainder as loop 1: lanes past that remainder must still
-// open the next loop, where the full schedule has slots for them.
+// open the next loop, where the full schedule has a slot for them.
 func TestShortResumeLoopDoesNotStarveLaterLanes(t *testing.T) {
 	const jobs = 4
 	scheduled := []string{"review-00", "review-01", "review-02", "review-03", "review-04"}
