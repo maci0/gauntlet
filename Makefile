@@ -272,8 +272,9 @@ TEST_TIMEOUT ?= 60m
 # lives in one package.
 #
 # A speed flag (-bench, a profile, or a trace) beside a flag that changes
-# the build (-race, -cover, -gcflags, -asan, -msan) is refused before
-# anything compiles: TESTFLAGS is the one place a caller can pair them,
+# the build (-race, -cover, -gcflags, -ldflags, -toolexec, -asan, -msan) is
+# refused before anything compiles: TESTFLAGS is the one place a caller can
+# pair them,
 # because the Makefile's own lines never do, and the figure would
 # otherwise be the instrumented or unoptimized build's cost read as the
 # program's (TestMakefileSpeedFiguresRunInShippedMode). The match is by
@@ -288,8 +289,9 @@ TEST_TIMEOUT ?= 60m
 # argument, never a switch: `-cpuprofile=false` names a profile file
 # "false", `-bench=0` still pairs a (empty) bench selection with the
 # detector, and `-gcflags=false` is a gcflags value. `-coverprofile`,
-# `-covermode`, and `-coverpkg` set `-cover`, and `-gcflags` changes the
-# build without instrumenting it. `make bench` is the shipped-mode runner.
+# `-covermode`, and `-coverpkg` set `-cover`, and `-gcflags`, `-ldflags`,
+# and `-toolexec` change the build without instrumenting it (stripping,
+# or a wrapper around the compiler). `make bench` is the shipped-mode runner.
 #
 # Kept run log: RUN_TESTS and cover keep the log holding per-package times on
 # every exit that wrote one, and stamp elapsed seconds and the start time onto
@@ -308,11 +310,11 @@ define RUN_TESTS
 			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) speed=1 ;; \
 			race|cover|asan|msan) \
 				case "$$w" in *=false|*=False|*=FALSE|*=0) ;; *) other=1 ;; esac ;; \
-			coverprofile|covermode|coverpkg|gcflags) other=1 ;; \
+			coverprofile|covermode|coverpkg|gcflags|ldflags|toolexec) other=1 ;; \
 		esac; \
 	done; \
 	if [ -n "$$speed" ] && [ -n "$$other" ]; then \
-		echo "test: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) beside -race/-cover/-coverprofile/-covermode/-coverpkg/-gcflags/-asan/-msan times a build that is not the shipped mode, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
+		echo "test: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) beside -race/-cover/-coverprofile/-covermode/-coverpkg/-gcflags/-ldflags/-toolexec/-asan/-msan times a build that is not the shipped mode, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
 		exit 1; \
 	fi; \
 	log="$(TMPDIR)/test.$$$$.log"; started=$$(date +%s); \
@@ -419,11 +421,48 @@ test-fast: ## run one package's tests without the race detector: make test-fast 
 # process-start noise as the program's speed. The guard test
 # (TestMakefileSpeedFiguresRunInShippedMode) is the only sanctioned
 # exception set: test, test-pkg, cover, and the shipped build.
+#
+# TESTFLAGS is refused here when it carries a flag that changes the timed
+# build (-race, -cover/-coverprofile/-covermode/-coverpkg, -gcflags,
+# -ldflags, -toolexec, -asan, -msan, in any spelling go test accepts,
+# -race=false aside) or a second speed flag (-fuzz, -cpuprofile,
+# -memprofile, -trace, -blockprofile, -mutexprofile): this recipe never
+# forwards TESTFLAGS, so an accepted value would silently time the plain
+# build while the caller reads the figure as the build he named, or a
+# profile he asked for never lands. The bench line itself is refused if
+# TESTFLAGS is non-empty rather than forwarded: forwarding -ldflags or a
+# tool wrapper would time a build that is not the shipped one, and
+# forwarding a profile flag would write the figure beside a name the
+# caller chose. The refusal names the shipped runner instead.
+# bench's TESTFLAGS default is therefore empty (the way test-fast's is
+# -shuffle=on): the global default carries -race, which the refusal above
+# would read as the caller's, and a bare `make bench PKG=...` must run.
+# A command-line TESTFLAGS still wins over the target-specific default
+# and is refused below.
 .PHONY: bench
+bench: TESTFLAGS :=
 bench: | toolchain-min test-tmpdir
 bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./internal/journal [RUN=BenchmarkNameRegex]
 	$(call NEEDS_PKG,bench)
-	@pat='$(if $(RUN),$(RUN),.)'; \
+	@bad=""; \
+	for w in $(TESTFLAGS); do \
+		case "$$w" in -*) ;; *) continue ;; esac; \
+		n=$${w#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
+		case "$$n" in \
+			fuzz|cpuprofile|memprofile|trace|blockprofile|mutexprofile|coverprofile|covermode|coverpkg|gcflags|ldflags|toolexec) bad=1 ;; \
+			race|cover|asan|msan) \
+				case "$$w" in *=false|*=False|*=FALSE|*=0) ;; *) bad=1 ;; esac ;; \
+		esac; \
+	done; \
+	if [ -n "$$bad" ]; then \
+		echo "bench: TESTFLAGS carries a flag that changes the timed build or takes a second speed figure (-race/-cover/-coverprofile/-covermode/-coverpkg/-gcflags/-ldflags/-toolexec/-asan/-msan/-fuzz/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile); make bench times the shipped build, so run the figure without it or time that build under its own name" >&2; \
+		exit 1; \
+	fi; \
+	if [ -n "$(TESTFLAGS)" ]; then \
+		echo "bench: TESTFLAGS='$(TESTFLAGS)' is not forwarded: make bench times the shipped build ($(GOTAGS), CGO_ENABLED=0, no caller flags); a figure taken with caller flags beside it reads as that build's" >&2; \
+		exit 1; \
+	fi; \
+	pat='$(if $(RUN),$(RUN),.)'; \
 	log="$(TMPDIR)/bench.$$$$.log"; started=$$(date +%s); \
 	{ CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench="$$pat" -count=1 $(PKG) 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
@@ -460,17 +499,27 @@ cover: ## test coverage summary, gated by COVER_MIN
 # in RUN_TESTS, so `-test.bench` and `--cpuprofile=` are caught too. A
 # speed flag's `=false` or `=0` carries a figure-shaped selection all the
 # same (RUN_TESTS: only a bool flag can be written off), so it is refused
-# here as there.
-	@speed=""; \
+# here as there. A flag that changes the build without instrumenting it
+# (-gcflags, -ldflags, -toolexec, -asan, -msan) is refused likewise: this
+# recipe always passes -coverprofile, so such a flag covers a build that
+# is not the one the floor was set on.
+	@speed=""; other=""; \
 	for w in $(TESTFLAGS); do \
 		case "$$w" in -*) ;; *) continue ;; esac; \
 		n=$${w#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
 		case "$$n" in \
 			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) speed=1 ;; \
+			asan|msan) \
+				case "$$w" in *=false|*=False|*=FALSE|*=0) ;; *) other=1 ;; esac ;; \
+			gcflags|ldflags|toolexec) other=1 ;; \
 		esac; \
 	done; \
 	if [ -n "$$speed" ]; then \
 		echo "cover: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) under -coverprofile times the instrumentation, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
+		exit 1; \
+	fi; \
+	if [ -n "$$other" ]; then \
+		echo "cover: TESTFLAGS carries a flag that changes the covered build (-gcflags/-ldflags/-toolexec/-asan/-msan) beside -coverprofile, so the floor would read coverage of a build that is not the shipped one; run the figure under its own name or drop the flag" >&2; \
 		exit 1; \
 	fi; \
 	log="$(DIST)/coverage.log"; started=$$(date +%s); \

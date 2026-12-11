@@ -134,11 +134,12 @@ func hasEnabledSpeedFlag(flags []speedFlag, name string) bool {
 
 // instrumentedSpeedFlags reports whether the list carries an enabled
 // instrumentation flag (-race, -cover, -coverprofile) or a build flag
-// that is not the shipped mode (-gcflags, -asan, -msan). -covermode and
-// -coverpkg already fold to cover in speedFlags.
+// that is not the shipped mode (-gcflags, -ldflags, -toolexec, -asan,
+// -msan). -covermode and -coverpkg already fold to cover in speedFlags.
 func instrumentedSpeedFlags(flags []speedFlag) bool {
 	return hasEnabledSpeedFlag(flags, "race") || hasEnabledSpeedFlag(flags, "cover") ||
 		hasEnabledSpeedFlag(flags, "coverprofile") || hasEnabledSpeedFlag(flags, "gcflags") ||
+		hasEnabledSpeedFlag(flags, "ldflags") || hasEnabledSpeedFlag(flags, "toolexec") ||
 		hasEnabledSpeedFlag(flags, "asan") || hasEnabledSpeedFlag(flags, "msan")
 }
 
@@ -227,7 +228,9 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		// refuses and expands $(GO) test on the same logical line; it is
 		// the refusal, not a timed command, so the scan must not read it
 		// as one (as the "echoed bench help" case below pins).
-		if strings.Contains(line, "a speed figure (-bench") {
+		if strings.Contains(line, "a speed figure (-bench") ||
+			strings.Contains(line, "TESTFLAGS carries a flag") ||
+			strings.Contains(line, "is not forwarded: make bench") {
 			continue
 		}
 		flags := speedFlags(line)
@@ -527,6 +530,8 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race -blockprofile=block.out"}},
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race -mutexprofile=mutex.out"}},
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-gcflags=all=-N -bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-ldflags=-s -bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-toolexec=wrapper -bench=."}},
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-asan -bench=."}},
 		{"test-fast", []string{"PKG=./internal/journal", "TESTFLAGS=-blockprofile=b.out -race"}},
 		{"cover", []string{"TESTFLAGS=-test.bench=."}},
@@ -590,6 +595,10 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 			"PKG=./internal/humanize", "TESTFLAGS=-race -bench=false", "RUN=TestDuration"}},
 		{"gcflags false beside bench", []string{
 			"PKG=./internal/humanize", "TESTFLAGS=-gcflags=false -bench=.", "RUN=TestDuration"}},
+		{"ldflags beside bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-ldflags=-s -bench=.", "RUN=TestDuration"}},
+		{"toolexec beside bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-toolexec=wrapper -bench=.", "RUN=TestDuration"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
@@ -607,8 +616,43 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 			}
 		})
 	}
-	// cover's guard is a second copy of the loop; same execution check,
-	// by the target that carries it.
+	// make bench never forwards TESTFLAGS (its target-specific default is
+	// empty, the global default's -race aside): a caller flag that changes
+	// the timed build, a second speed figure, or any other caller flag
+	// beside the shipped bench line must refuse its own name rather than
+	// pass as the shipped figure or vanish in silence.
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"ldflags under bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-ldflags=-s"}},
+		{"toolexec under bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-toolexec=wrapper"}},
+		{"fuzz under bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-fuzz=FuzzX"}},
+		{"cpuprofile under bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-cpuprofile=cpu.out"}},
+		{"plain flag under bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-v"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "make",
+				append([]string{"--no-print-directory", "bench"}, tc.args...)...)
+			cmd.Dir = moduleRoot(t)
+			cmd.Env = cleanMakeEnv()
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("make bench %v reported success; the caller build must be refused:\n%s", tc.args, out)
+			}
+			if !strings.Contains(string(out), "bench:") || !strings.Contains(string(out), "TESTFLAGS") {
+				t.Fatalf("make bench %v must refuse and name TESTFLAGS, got:\n%s", tc.args, out)
+			}
+		})
+	}
+	// cover carries a second copy of the guard loop; executed check below.
 	t.Run("bench equals zero under cover", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
@@ -622,6 +666,21 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 		}
 		if !strings.Contains(string(out), "speed figure") {
 			t.Fatalf("make cover must refuse a speed figure under -coverprofile, got:\n%s", out)
+		}
+	})
+	t.Run("ldflags under cover", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "cover",
+			"TESTFLAGS=-ldflags=-s")
+		cmd.Dir = moduleRoot(t)
+		cmd.Env = cleanMakeEnv()
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("make cover TESTFLAGS=-ldflags=-s reported success; the build change must be refused:\n%s", out)
+		}
+		if !strings.Contains(string(out), "cover:") || !strings.Contains(string(out), "-ldflags") {
+			t.Fatalf("make cover must refuse -ldflags beside -coverprofile and name it, got:\n%s", out)
 		}
 	})
 	// A bool genuinely written off (`-race=false`, any case) keeps the

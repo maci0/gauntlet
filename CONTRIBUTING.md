@@ -129,6 +129,10 @@ for the tools they `go run`, and `make tidy` runs `go mod tidy -diff` under
 `go mod tidy`. `gofmt` is the one in `$(go env GOROOT)`, not the first on
 `PATH`.
 
+`make bench` takes no `TESTFLAGS`: its default is empty and a command-line
+value is refused by name, since its line forwards none — a caller build
+flag would otherwise time the plain build under the caller's name.
+
 To pass test flags, set `TESTFLAGS`; it replaces the default `-race -shuffle=on`:
 
 ```sh
