@@ -124,6 +124,39 @@ func BenchmarkPaintPaintedColorOn(b *testing.B) {
 	}
 }
 
+// BenchmarkPaintBranchesColorOn times the paint branches the figures
+// above never reach: DiffDel, DiffMeta, Thinking, and Error colored.
+// Each costs the same wrap the DiffAdd figure times, but costed here so
+// a regression in one branch still fails its own figure instead of
+// passing unseen behind DiffAdd's.
+func BenchmarkPaintBranchesColorOn(b *testing.B) {
+	r := &Reporter{Pal: Palette{On: true}}
+	const text = "an ordinary agent output line"
+	cases := []struct {
+		kind normalize.Kind
+		want string
+	}{
+		{normalize.DiffDel, "\x1b[31m" + text + "\x1b[0m"},
+		{normalize.DiffMeta, "\x1b[1m" + text + "\x1b[0m"},
+		{normalize.Thinking, "\x1b[2;3m" + text + "\x1b[0m"},
+		{normalize.Error, "\x1b[31m!" + text + "\x1b[0m"},
+	}
+	for _, c := range cases {
+		if got := r.paint(c.kind, text); got != c.want {
+			b.Fatalf("paint branch probe = %q, want %q", got, c.want)
+		}
+	}
+	b.ReportAllocs()
+	for range b.N {
+		for _, c := range cases {
+			benchSink = r.paint(c.kind, text)
+			if benchSink != c.want {
+				b.Fatalf("paint branch = %q in the timed loop, want %q", benchSink, c.want)
+			}
+		}
+	}
+}
+
 // BenchmarkPaintErrorNoColor times the one branch color-off paint cannot
 // skip: Error gains its "!" mark, so a regression there (a format or a
 // second copy per error line) is invisible to the plain identity above.

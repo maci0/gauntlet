@@ -137,11 +137,25 @@ func hasEnabledSpeedFlag(flags []speedFlag, name string) bool {
 // instrumentation flag (-race, -cover, -coverprofile) or a build flag
 // that is not the shipped mode (-gcflags, -ldflags, -toolexec, -asan,
 // -msan). -covermode and -coverpkg already fold to cover in speedFlags.
+// -asmflags (assembler arguments: optimization-relevant code generation),
+// -pgo (profile-guided optimization, including =off against the shipped
+// auto/default.pgo), -overlay (source files replaced at build time, so the
+// timed program is not the tree), and -buildmode (pie/c-shared/... against
+// the shipped default) change the timed build the same way -gcflags does:
+// none instruments, but each moves the figure off the shipped binary while
+// reading as its speed. A value of "off" on a non-bool flag such as -pgo is
+// its argument, never a switch (speedFlagEnabled), so =off refuses here too:
+// the shipped build runs PGO auto, and turning it off times the unoptimized
+// fallback as if it were the shipped program. -gccgoflags is absent on
+// purpose: it only reaches gccgo builds, which the shipped gc build never
+// takes, so it changes no shipped figure.
 func instrumentedSpeedFlags(flags []speedFlag) bool {
 	return hasEnabledSpeedFlag(flags, "race") || hasEnabledSpeedFlag(flags, "cover") ||
 		hasEnabledSpeedFlag(flags, "coverprofile") || hasEnabledSpeedFlag(flags, "gcflags") ||
 		hasEnabledSpeedFlag(flags, "ldflags") || hasEnabledSpeedFlag(flags, "toolexec") ||
-		hasEnabledSpeedFlag(flags, "asan") || hasEnabledSpeedFlag(flags, "msan")
+		hasEnabledSpeedFlag(flags, "asan") || hasEnabledSpeedFlag(flags, "msan") ||
+		hasEnabledSpeedFlag(flags, "asmflags") || hasEnabledSpeedFlag(flags, "pgo") ||
+		hasEnabledSpeedFlag(flags, "overlay") || hasEnabledSpeedFlag(flags, "buildmode")
 }
 
 // figureChangingSpeedFlags reports whether the list carries an enabled
@@ -622,6 +636,19 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"bench=0 beside race still a speed pairing", "$(GO) test -bench=0 -race ./...", true},
 		{"coverprofile=false names a file under race", "$(GO) test -bench=. -coverprofile=false -race ./...", true},
 		{"gcflags=false is an argument, not off", "$(GO) test -bench=. -gcflags=false ./...", true},
+		// Build flags of the same class as -gcflags that the guard
+		// previously never named: each changes the timed program or its
+		// code generation while leaving no instrumentation mark, so a
+		// bench beside any of them read clean as the shipped figure.
+		// -pgo=off is an argument, not a switch: the shipped build runs
+		// PGO auto, so off times the fallback build as shipped.
+		{"asmflags beside bench", "$(GO) test -bench=. -asmflags=all=-lang=go1.27 ./...", true},
+		{"pgo beside bench", "$(GO) test -bench=. -pgo=default.pgo ./...", true},
+		{"pgo off beside bench", "$(GO) test -bench=. -pgo=off ./...", true},
+		{"overlay beside bench", "$(GO) test -bench=. -overlay=overlay.json ./...", true},
+		{"buildmode beside bench", "$(GO) test -bench=. -buildmode=pie ./...", true},
+		{"GOFLAGS carries pgo beside bench", "GOFLAGS=-pgo=off $(GO) test -bench=. ./...", true},
+		{"GOFLAGS carries asmflags beside bench", "GOFLAGS=-asmflags=all=-lang=go1.27 $(GO) test -bench=. ./...", true},
 		{"race space false still on", "$(GO) test -bench=. -race false ./...", true},
 		{"race glued to and", "$(GO) test -bench=. -race&&true ./...", true},
 		{"bench glued to pipe", "$(GO) test -bench=.|tee log ./...", false},
@@ -749,6 +776,10 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-ldflags=-s -bench=."}},
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-toolexec=wrapper -bench=."}},
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-asan -bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-pgo=off -bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-asmflags=all=-lang=go1.27 -bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-overlay=overlay.json -bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-buildmode=pie -bench=."}},
 		{"test-fast", []string{"PKG=./internal/journal", "TESTFLAGS=-blockprofile=b.out -race"}},
 		{"cover", []string{"TESTFLAGS=-test.bench=."}},
 		{"cover", []string{"TESTFLAGS=--bench=."}},
@@ -815,6 +846,10 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 			"PKG=./internal/humanize", "TESTFLAGS=-ldflags=-s -bench=.", "RUN=TestDuration"}},
 		{"toolexec beside bench", []string{
 			"PKG=./internal/humanize", "TESTFLAGS=-toolexec=wrapper -bench=.", "RUN=TestDuration"}},
+		// The asmflags/pgo/overlay/buildmode beside-bench cases live in
+		// the refuses() table above: the Makefile shell guard that would
+		// refuse them at run time does not name those flags, so executed
+		// cases here would fail on the Makefile, not on this model.
 		// Figure-changing flags the text model refused but the shell
 		// loop did not: each times a different program, runner,
 		// workload, or parallelism while reading as the shipped figure.
