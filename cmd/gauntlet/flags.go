@@ -1488,9 +1488,13 @@ func takesNextArg(fs *flag.FlagSet, name string, attached bool) bool {
 func isFlagSet(fs *flag.FlagSet, names ...string) bool {
 	set := false
 	fs.Visit(func(f *flag.Flag) {
+		if set {
+			return
+		}
 		for _, n := range names {
 			if f.Name == n {
 				set = true
+				break
 			}
 		}
 	})
