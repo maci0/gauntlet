@@ -1725,7 +1725,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		domPath := domainPath.MatchString(lower)
 		var code []byte
 		if !legacy || !domainSettled(s, domPath) {
-			code = testSignalsFolded(s, rel, head, lower, name, ext, isTest, kinds)
+			code = testSignalsFolded(s, head, name, ext, isTest, kinds)
 		} else {
 			code = domainMask(s, head, ext, isTest, kinds)
 		}

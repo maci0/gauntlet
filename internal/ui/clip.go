@@ -22,13 +22,22 @@ import (
 // and a combining mark is zero, and a cut never lands inside a grapheme
 // cluster.
 func clip(s string, w int) string {
-	if w <= 0 {
-		return ""
-	}
-	if cellWidthUpTo(s, w) <= w {
-		return s
+	if out, done := fitGuard(s, w); done {
+		return out
 	}
 	return clipNarrow(s, w)
+}
+
+// fitGuard is clip's opening guard, shared by its three forms: "" for a
+// non-positive budget, s itself when it already fits w.
+func fitGuard(s string, w int) (string, bool) {
+	if w <= 0 {
+		return "", true
+	}
+	if cellWidthUpTo(s, w) <= w {
+		return s, true
+	}
+	return "", false
 }
 
 // visibleASCII reports whether s is printable ASCII: one cell per byte, no
@@ -49,11 +58,8 @@ func visibleASCII(s string) bool {
 // word that happens to end there. trim does the same for unstyled names; a
 // panel title and a status line carry color, so this is the form they use.
 func clipEllipsis(s string, w int) string {
-	if w <= 0 {
-		return ""
-	}
-	if cellWidthUpTo(s, w) <= w {
-		return s
+	if out, done := fitGuard(s, w); done {
+		return out
 	}
 	if w == 1 {
 		return "…"
@@ -65,11 +71,8 @@ func clipEllipsis(s string, w int) string {
 // marker, never a word cut in half. A reason clipped mid-word names a state
 // that does not exist; a marker alone, when no word fits, invents none.
 func clipWords(s string, w int) string {
-	if w <= 0 {
-		return ""
-	}
-	if cellWidthUpTo(s, w) <= w {
-		return s
+	if out, done := fitGuard(s, w); done {
+		return out
 	}
 	if w == 1 {
 		return "…"

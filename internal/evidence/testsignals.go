@@ -165,15 +165,14 @@ func testSignals(s *signals, rel string, head []byte) []byte {
 	if i := strings.LastIndexByte(lower, '/'); i >= 0 {
 		name = lower[i+1:]
 	}
-	return testSignalsFolded(s, rel, head, lower, name, fileExt(name), isTestFile(filepath.Base(rel)), classifyPath(rel, lower))
+	return testSignalsFolded(s, head, name, fileExt(name), isTestFile(filepath.Base(rel)), classifyPath(rel, lower))
 }
 
 // testSignalsFolded is testSignals over the folds peek already made for
-// this head: lower is foldKey(filepath.ToSlash(rel)), name and ext the
-// folded base and extension, isTest isTestFile over the base. testFile
-// folds the path a third time over lower; testFileFolded reads it as
-// made. The config-file branches run on name alone and need no fold.
-func testSignalsFolded(s *signals, rel string, head []byte, lower, name, ext string, isTest bool, kinds pathKinds) []byte {
+// this head: name and ext the folded base and extension, isTest
+// isTestFile over the base. The config-file branches run on name alone
+// and need no fold; no branch reads the path itself.
+func testSignalsFolded(s *signals, head []byte, name, ext string, isTest bool, kinds pathKinds) []byte {
 	if kinds.fixture {
 		return nil
 	}

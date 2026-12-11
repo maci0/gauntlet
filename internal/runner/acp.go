@@ -343,10 +343,7 @@ func probeExecCount() int64 { return probeExecs.Load() }
 // short stores nothing (runProbe's rule), so the next caller probes
 // fresh instead of inheriting a timeout read as a verdict.
 func probeSettled(ctx, parent context.Context) bool {
-	if ctx.Err() != nil || parent.Err() != nil {
-		return false
-	}
-	return true
+	return ctx.Err() == nil && parent.Err() == nil
 }
 
 func archivedKimi(parent context.Context, binary, dir string) bool {
