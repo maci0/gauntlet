@@ -233,7 +233,11 @@ func addSaturatingDuration(a, b time.Duration) time.Duration {
 // below one token per second must not round to "~0 tok/s" — %.0f printed
 // 0 for 1 token over 3s — so sub-1 rates keep one decimal, and below
 // 0.05 they print "<0.1", the dashboard's fmtRate rule. Rates at or over
-// 1 keep integer form, as the summary always printed.
+// 1 keep integer form, as the summary always printed, except the
+// 999.5-and-over band: %.0f there rounds to a unitless "1000" beside
+// the dashboard's "1.0k" for the same figure, so that band keeps one
+// decimal in k. The threshold is 999.5, not 1000, for the dashboard's
+// reason: 999.5 is where %.0f first rounds up to 1000.
 func tokPerSec(v float64) string {
 	if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
 		return ""
@@ -243,8 +247,10 @@ func tokPerSec(v float64) string {
 		return "<0.1"
 	case v < 1:
 		return fmt.Sprintf("%.1f", v)
-	default:
+	case v < 999.5:
 		return fmt.Sprintf("%.0f", v)
+	default:
+		return fmt.Sprintf("%.1fk", v/1000)
 	}
 }
 
