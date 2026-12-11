@@ -194,6 +194,46 @@ func TestAggregateRateMatchesLaneOrderReferenceEveryLane(t *testing.T) {
 	}
 }
 
+// TestSampleRateSmoothsByBits pins the per-lane smoothing against its scalar
+// reference: tokenRate is the prev-weighted old rate plus the new-weighted
+// sample rate, compared as integer bits. TestUsageRateReplay pins that sum
+// only at 200/300, where fused and unfused forms coincide at exactly 240, and
+// TestLiveTokenRateIsMeasuredNotInvented checks only the 200..300 interval,
+// so a drifted weight or an FMA contraction on a level with FMA would pass
+// both while changing every replayed rate by an ulp. The reference writes
+// the contract weights literally below, not the constants it pins, so a
+// drift in either constant fails here; it writes the two products out
+// separately, the unfused form the shipped baseline (GOAMD64 v1, no FMA)
+// produces; each witness also separates that form from
+// a fused multiply-add on one side, so the pin fails on either fault. prev
+// is seeded directly and rate arrives as an integer token delta over one
+// second, a report a usage stream can carry.
+func TestSampleRateSmoothsByBits(t *testing.T) {
+	base := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		prev, rate float64
+	}{
+		{"demo replay", 200, 300},
+		{"fma witness 1498", 1498.201, 239},
+		{"fma witness 828", 828.038, 969},
+		{"fma witness 1135", 1135.073, 1473},
+		{"fma witness 1627", 1627.841, 1110},
+		{"fma witness 837", 837.075, 1938},
+		{"fma witness 1729", 1729.413, 504},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := &laneState{tokenRate: tc.prev, lastTokens: int(tc.prev), lastAt: base}
+			l.sampleRate(int(tc.prev)+int(tc.rate), base.Add(time.Second))
+			a, b := 0.6*tc.prev, 0.4*tc.rate
+			want := a + b
+			if got := l.tokenRate; math.Float64bits(got) != math.Float64bits(want) {
+				t.Fatalf("tokenRate bits = %#x (%v), want %#x (%v)", math.Float64bits(got), got, math.Float64bits(want), want)
+			}
+		})
+	}
+}
+
 // The live rate is a sum of per-lane rates, so the same event sequence used
 // to land on a different float depending on the order the lanes came back in.
 // Lane order fixes that, and the check is on the bits: an equal-looking rate
