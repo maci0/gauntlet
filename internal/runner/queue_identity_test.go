@@ -161,3 +161,124 @@ func TestRollingLanesHandEveryJobOnceAcrossBatchSizes(t *testing.T) {
 		t.Fatalf("pending after batch: %v", p)
 	}
 }
+
+// TestRollingLanesHandSplitPartsOnceAcrossBatchSizes pins the same queue
+// contract for --split: each copy of a split review is a distinct laneItem
+// (part/parts set, idx the lane-local slot), so handed whole against the
+// seeded schedule expanded part by part in position order. A queue that
+// collapsed copies onto one lane, dropped parts, or miscounted idx would
+// run a copy's scope twice or never, which the part-less batch above cannot
+// catch. Batch 1 is shorter than the lane count expanded (2 reviews, one
+// split by 3, over 4 lanes: lanes 0-2 take the copies in order, lane 3 the
+// second review), batch 2 longer (5 reviews, one split by 3, over 4 lanes).
+func TestRollingLanesHandSplitPartsOnceAcrossBatchSizes(t *testing.T) {
+	const jobs = 4
+	reviews := []string{"aa-review", "ab-review", "ac-review", "ad-review", "ae-review"}
+	split := map[string]int{"ab-review": 3}
+	twin := func(maxReviews int) *Runner {
+		r, err := New(context.Background(), seedConfig(t, reviews, []agent.Spec{{Tool: "claude"}}, 42), NewBus())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.cfg.Jobs, r.cfg.MaxLoops, r.cfg.MaxReviews, r.cfg.Split = jobs, 1, maxReviews, split
+		return r
+	}
+	expanded := func(sched []string) []laneItem {
+		out := []laneItem{}
+		i := 0
+		for _, name := range sched {
+			parts := split[name]
+			for part := range max(parts, 1) {
+				out = append(out, laneItem{review: name, loop: 1, lane: i % jobs, idx: i / jobs, part: part + 1, parts: parts})
+				i++
+			}
+		}
+		return out
+	}
+	drain := func(r *Runner) [][]laneItem {
+		t.Helper()
+		got := make([][]laneItem, jobs)
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for lane := range jobs {
+			wg.Go(func() {
+				for {
+					q, ok := r.nextFor(context.Background(), lane)
+					if !ok {
+						return
+					}
+					if q.lane != lane {
+						t.Errorf("lane %d was handed lane %d's %s part %d/%d", lane, q.lane, q.review, q.part, q.parts)
+					}
+					mu.Lock()
+					got[lane] = append(got[lane], q)
+					mu.Unlock()
+					r.settle(q, Result{Review: q.review, Status: StatusOK})
+				}
+			})
+		}
+		wg.Wait()
+		return got
+	}
+	checkBatch := func(got [][]laneItem, want []laneItem) {
+		t.Helper()
+		seen := map[laneItem]int{}
+		total := 0
+		for lane := range jobs {
+			for j, q := range got[lane] {
+				pos := lane + j*jobs
+				if pos >= len(want) {
+					t.Fatalf("lane %d item %d %+v has no schedule slot", lane, j, q)
+				}
+				if q != want[pos] {
+					t.Errorf("lane %d item %d = %+v, want %+v (expanded %v)", lane, j, q, want[pos], want)
+				}
+				seen[q]++
+				total++
+			}
+		}
+		if total != len(want) {
+			t.Fatalf("%d jobs handed out, want %d (expanded %v)", total, len(want), want)
+		}
+		for q, n := range seen {
+			if n != 1 {
+				t.Fatalf("job %+v handed out %d times, want once", q, n)
+			}
+		}
+	}
+	twin1 := func() *Runner {
+		for seed := uint64(1); ; seed++ {
+			r, err := New(context.Background(), seedConfig(t, reviews, []agent.Spec{{Tool: "claude"}}, seed), NewBus())
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.cfg.Jobs, r.cfg.MaxLoops, r.cfg.MaxReviews, r.cfg.Split = jobs, 1, 2, split
+			if slices.Contains(r.order(1), "ab-review") {
+				return r
+			}
+		}
+	}
+	exp1 := expanded(twin1().order(1))
+	if len(exp1) != jobs {
+		t.Fatalf("short batch expanded = %v, want %d items over %d lanes", exp1, jobs, jobs)
+	}
+	r1 := twin1()
+	r1.roll = newRolling()
+	checkBatch(drain(r1), exp1)
+	exp2 := expanded(twin(0).order(1))
+	if len(exp2) != len(reviews)+2 {
+		t.Fatalf("long batch expanded = %v, want %d items", exp2, len(reviews)+2)
+	}
+	r2 := twin(0)
+	r2.roll = newRolling()
+	got2 := drain(r2)
+	checkBatch(got2, exp2)
+	for lane, items := range got2 {
+		if len(items) == 0 {
+			t.Errorf("lane %d got no job; want the %d-item batch spread over %d lanes", lane, len(exp2), jobs)
+		}
+	}
+	if p := r2.Pending(); len(p) != 0 {
+		t.Fatalf("pending after batch: %v", p)
+	}
+}
