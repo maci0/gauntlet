@@ -93,6 +93,45 @@ func TestFoldHelpersMatchUnicodeFold(t *testing.T) {
 	}
 }
 
+// TestLoweredStatusMatchesStdlibGate pins loweredStatus, the shipped
+// status gate extractObject runs on lowerKey-folded role/type/kind, to
+// the EqualFold/HasPrefix form it replaced. The switch above pins the
+// fold helpers behind it on raw values; this gate itself was pinned
+// only through isStatusRecord, which the shipped gate calls only off
+// its ASCII arm. The non-ASCII shapes below (Kelvin sign, long s,
+// dotted I) are where plain == and EqualFold part, so a broken ASCII
+// arm would file tool/user traffic as assistant text, or drop a whole
+// record's usage, while every isStatusRecord pin still passed.
+func TestLoweredStatusMatchesStdlibGate(t *testing.T) {
+	ref := func(role, typ, kind string) bool {
+		lower := func(s string) string { return strings.ToLower(s) }
+		return strings.EqualFold(role, "tool") || strings.EqualFold(role, "user") ||
+			strings.EqualFold(typ, "user") || strings.EqualFold(typ, "tool_use") ||
+			strings.EqualFold(typ, "tool_result") ||
+			strings.HasPrefix(lower(kind), "tool_") ||
+			strings.EqualFold(typ, "tool.updated") || strings.EqualFold(typ, "session.updated")
+	}
+	for _, c := range []struct{ role, typ, kind string }{
+		{"", "", ""},
+		{"tool", "", ""}, {"TOOL", "", ""}, {"user", "", ""}, {"USER", "", ""},
+		{"", "user", ""}, {"", "USER", ""}, {"", "tool_use", ""}, {"", "TOOL_USE", ""},
+		{"", "tool_result", ""}, {"", "TOOL_RESULT", ""},
+		{"", "tool.updated", ""}, {"", "TOOL.UPDATED", ""},
+		{"", "session.updated", ""}, {"", "SESSION.UPDATED", ""},
+		{"", "", "tool_call"}, {"", "", "TOOL_CALL"}, {"", "", "tool_input_delta"},
+		{"", "assistant", ""}, {"assistant", "assistant", "text_delta"},
+		{"", "tool.updated", "anything"}, {"user", "assistant", "text_delta"},
+		{"", "tool_ſse", ""}, {"", "TOOL_UK", ""}, {"", "ſession.updated", ""},
+		{"tΩol", "", ""}, {"", "tool_Kesult", ""}, {"", "İser", ""},
+		{"", "", "tool_Kall"}, {"", "", "TOOL_KALL"},
+	} {
+		role, typ, kind := lowerKey(c.role), lowerKey(c.typ), lowerKey(c.kind)
+		if got, want := loweredStatus(role, typ, kind), ref(role, typ, kind); got != want {
+			t.Errorf("loweredStatus(%q,%q,%q) = %v, want %v", role, typ, kind, got, want)
+		}
+	}
+}
+
 func TestParseJSONCompatibility(t *testing.T) {
 	ev, ok := Parse([]byte("{\"text\":\"first\",\"text\":\"second\xff\"}"))
 	if !ok || ev.Text != "first\nsecond\ufffd" {
@@ -501,7 +540,14 @@ func TestSkipValueRejectsACloser(t *testing.T) {
 }
 
 // BenchmarkParse measures the per-line cost every stream-mode output line and
-// every transcript record pays. The result is kept in a sink rather than
+// every transcript record pays. The shipped stream path pays more than
+// this: runner feeds each line through Decoder.ParseString, which adds the
+// mutex, the held-line joins and the unsafe string view to Parse, so a
+// change that only moves Parse (or only moves those joins) reads green
+// here while the shipped cost moved the other way. BenchmarkDecoderParseString
+// times that shipped entry point on the same line, with the same sink and
+// checks, so a reader comparing base and candidate sees both units.
+// The result is kept in a sink rather than
 // discarded and checked every iteration: a call whose answer is thrown
 // away is one the compiler may delete outright, and a sink overwritten
 // each iteration proves only the last call (see BenchmarkClosest's
@@ -530,7 +576,38 @@ func BenchmarkParse(b *testing.B) {
 	}
 }
 
-// FuzzParse feeds the parser arbitrary agent output and pins the invariants
+// BenchmarkDecoderParseString times the entry point the shipped stream
+// pump uses (runner/exec.go feeds Decoder.ParseString), on the same seeded
+// line as BenchmarkParse. A fresh Decoder per iteration would time
+// construction instead of the steady per-line cost; one Decoder reused
+// across iterations is the shipped shape, and this seeded line is a whole
+// (non-fragment) record, so no held line accumulates between iterations
+// and every iteration does the same work. The sink and per-iteration
+// checks match BenchmarkParse's: a discarded result could be deleted.
+func BenchmarkDecoderParseString(b *testing.B) {
+	line := `{"type":"assistant","message":{"role":"assistant","content":[
+		{"type":"text","text":"Fixed the leak in pool.go by bounding the ring buffer."}],
+		"usage":{"input_tokens":900,"output_tokens":120,
+		"output_tokens_details":{"thinking_tokens":40}}}}`
+	var dec Decoder
+	if ev, ok := dec.ParseString(line); !ok || ev.Text == "" || ev.Usage.Output != 120 {
+		b.Fatalf("seeded line parsed to %+v, %v: the timed loop would discard the work it names", ev, ok)
+	}
+	b.SetBytes(int64(len(line)))
+	b.ReportAllocs()
+	for b.Loop() {
+		ev, ok := dec.ParseString(line)
+		if !ok {
+			b.Fatal("valid JSON was rejected")
+		}
+		parseSink = ev
+		if parseSink.Text != "Fixed the leak in pool.go by bounding the ring buffer." || parseSink.Usage.Output != 120 {
+			b.Fatalf("DecoderParseString sink = %+v, want the seeded event", parseSink)
+		}
+	}
+}
+
+// FuzzParse feeds the parser arbitrary agent output. It pins the invariants
 // every caller relies on: a rejected line contributes nothing, no counter is
 // ever negative, out of range, or platform-dependent, parsing is deterministic,
 // anything encoding/json accepts as an object is accepted as an event, and the
