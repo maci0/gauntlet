@@ -148,8 +148,19 @@ func ClosestWithin(want string, candidates []string, max int) string {
 			continue
 		}
 		candBuf = foldRunesInto(candNorm, candBuf[:0])
+		// The cutoff is the first distance the caller rejects: bestD once
+		// a best exists (only a strictly nearer candidate displaces it),
+		// one past the ceiling before that (a match at the ceiling is
+		// accepted), capped at the largest int so max+1 cannot wrap.
+		cutoff := bestD
+		if !found {
+			cutoff = maxInt
+			if max < maxInt {
+				cutoff = max + 1
+			}
+		}
 		var d int
-		d, prev, cur = editDistanceFolded(wantRunes, candBuf, prev, cur)
+		d, prev, cur = editDistanceFoldedWithin(wantRunes, candBuf, prev, cur, cutoff)
 		if !found && d <= max || found && d < bestD {
 			best, bestD, found = c, d, true
 			if bestD == 0 {
@@ -298,7 +309,21 @@ func foldRunesInto(s string, dst []rune) []rune {
 // ClosestWithin.
 const Limit = 3
 
+const maxInt = int(^uint(0) >> 1)
+
 func editDistanceFolded(ar, br []rune, prev, cur []int) (int, []int, []int) {
+	return editDistanceFoldedWithin(ar, br, prev, cur, maxInt)
+}
+
+// editDistanceFoldedWithin is editDistanceFolded with a caller bound: the
+// caller only needs to know whether the distance beats bound, so a row
+// whose minimum already reaches bound proves the answer cannot be
+// accepted and the rest of the rows are skipped. The returned distance
+// is exact whenever it is below bound, and otherwise a value at or past
+// bound, which callers compare only against bound. Levenshtein row minima
+// are non-decreasing from one row to the next, so once a row's minimum
+// reaches bound no later cell can drop below it.
+func editDistanceFoldedWithin(ar, br []rune, prev, cur []int, bound int) (int, []int, []int) {
 	if len(br) > len(ar) {
 		ar, br = br, ar
 	}
@@ -313,16 +338,25 @@ func editDistanceFolded(ar, br []rune, prev, cur []int) (int, []int, []int) {
 	for j := range prev {
 		prev[j] = j
 	}
+	// A row of 0..len(br) has minimum 0, so the first row never cuts.
 	for i := 1; i <= len(ar); i++ {
 		cur[0] = i
+		rowMin := i
 		for j := 1; j <= len(br); j++ {
 			cost := 1
 			if ar[i-1] == br[j-1] {
 				cost = 0
 			}
 			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+			rowMin = min(rowMin, cur[j])
 		}
 		prev, cur = cur, prev
+		if rowMin >= bound {
+			// The true distance is at least rowMin, so reporting rowMin
+			// keeps every comparison the caller makes against bound
+			// correct: it is rejected either way.
+			return rowMin, prev, cur
+		}
 	}
 	return prev[len(br)], prev, cur
 }
