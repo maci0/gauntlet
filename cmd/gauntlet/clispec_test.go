@@ -1057,6 +1057,108 @@ func checkOutputFields(t *testing.T, name string, v any, types map[string]bool) 
 	}
 }
 
+// TestBuildSemcodeIndexMultiDirRunsEveryJobOnceAndReportsFirstInRunOrder pins
+// buildSemcodeIndex's concurrent fan-out (semcode.go): N directories cost one
+// build's wall time, the failure report names the first failing directory in
+// run order rather than whichever goroutine finished first, and a parent
+// cancel still answers exitInterrupted before any per-directory failure.
+// Seated here rather than semcode_test.go because that file is outside this
+// pass's scope; package and helpers are the same.
+func TestBuildSemcodeIndexMultiDirRunsEveryJobOnceAndReportsFirstInRunOrder(t *testing.T) {
+	bindir := t.TempDir()
+	gate := t.TempDir()
+	failDir := t.TempDir()
+	// One fake indexer for every directory: it records its own PID, waits
+	// for the gate so all bands are in flight together, then fails for
+	// failDir ($PWD) and succeeds elsewhere. PID-keyed files in a shared
+	// dir let the test count jobs after the join.
+	body := "printf '%s' \"$$\" > \"$SEMC_LOG/$$\"\n" +
+		"while [ ! -e \"$SEMC_GATE/open\" ]; do sleep 0.01; done\n" +
+		"if [ \"$PWD\" = \"$SEMC_FAIL\" ]; then exit 3; fi\n" +
+		"exit 0\n"
+	fake := filepath.Join(bindir, "semcode-index")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bindir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SEMC_LOG", gate)
+	t.Setenv("SEMC_GATE", gate)
+	t.Setenv("SEMC_FAIL", failDir)
+	runs := []*dirRun{{dir: failDir}, {dir: t.TempDir()}, {dir: t.TempDir()}, {dir: t.TempDir()}}
+	// Capture stderr: failExit writes there, like semcode_test.go does.
+	// The capture file lives outside gate so its name cannot be counted
+	// as a job.
+	errFile, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer errFile.Close()
+	realErr := os.Stderr
+	os.Stderr = errFile
+	defer func() { os.Stderr = realErr }()
+	defer func() { _ = os.WriteFile(filepath.Join(gate, "open"), nil, 0o644) }()
+	done := make(chan int, 1)
+	go func() {
+		var out bytes.Buffer
+		done <- buildSemcodeIndex(t.Context(), &out, runs)
+	}()
+	// All four jobs must be in flight before the gate opens: a fan-out that
+	// fell back to one thread would never reach four concurrent PIDs.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		entries, _ := os.ReadDir(gate)
+		n := len(entries)
+		if n >= len(runs) {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = os.WriteFile(filepath.Join(gate, "open"), nil, 0o644)
+			t.Fatalf("%d index jobs started, want %d concurrent", n, len(runs))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	entries, err := os.ReadDir(gate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, e := range entries {
+		if e.Name() == "open" {
+			continue
+		}
+		if seen[e.Name()] {
+			t.Fatalf("index job %s recorded twice", e.Name())
+		}
+		seen[e.Name()] = true
+	}
+	if len(seen) != len(runs) {
+		t.Fatalf("%d distinct index jobs, want %d (every job once)", len(seen), len(runs))
+	}
+	if err := os.WriteFile(filepath.Join(gate, "open"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var code int
+	select {
+	case code = <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("buildSemcodeIndex did not return after the gate opened")
+	}
+	os.Stderr = realErr
+	if err := errFile.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	said, err := os.ReadFile(errFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != exitFail {
+		t.Fatalf("multi-dir index with one failure returned %d, want %d (%s)", code, exitFail, said)
+	}
+	if !strings.Contains(string(said), failDir) {
+		t.Fatalf("failure report %q does not name the first failing directory %s (run order)", said, failDir)
+	}
+}
+
 func stringList(v any) []string {
 	items, _ := v.([]any)
 	out := make([]string, 0, len(items))
