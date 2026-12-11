@@ -109,6 +109,7 @@ jobs:
       # release; govulncheck still reads the current advisory database.
       - run: |
           started=$(date +%s)
-          make vuln
+          rc=0; make vuln || rc=$?
           elapsed=$(( $(date +%s) - started ))
           echo "vuln: wall ${elapsed}s started ${started}"
+          exit "$rc"

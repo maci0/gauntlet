@@ -1192,7 +1192,10 @@ var (
 	matrixAxisList = regexp.MustCompile(`(?m)^\s+` + `(\w+):\s*\[([^\]]*)\]\s*$`)
 	stepRun        = regexp.MustCompile(`^\s+- run: make (\w+)`)
 	stepRunBlock   = regexp.MustCompile(`^\s+- run:\s*\|`)
-	blockMakeLine  = regexp.MustCompile(`^\s+make (\w+)`)
+	// A stamped block prefixes the make line with its status capture
+	// (`rc=0; make check || rc=$?`, so a failure still prints elapsed);
+	// the target is read after that prefix as well as bare.
+	blockMakeLine = regexp.MustCompile(`^\s+(?:rc=0;\s*)?make (\w+)`)
 )
 
 // matrixAxis reads one `key: [a, b]` list out of a job's matrix.
@@ -1522,11 +1525,20 @@ func TestCoverLogIsUploadedFromTheLegThatRunsCover(t *testing.T) {
 	// line) so each prints its wall time beside the make target's own
 	// elapsed stamp in the kept log: without one, `check` — the step with no
 	// kept log at all — leaves no start/elapsed a later run can compare.
+	// The make line must capture its status (`|| rc=$?`) and the body exit
+	// it after the echo: GitHub runs the body under `bash -e`, so a bare
+	// `make ...` line stops the body on failure and the elapsed lines
+	// below it never print — the failed run, whose time matters most,
+	// keeps no record. Pinned for every stamped step, ci.yml and
+	// vulnscan.yml alike (TestDistJobCrossCompilesEveryPlatformOnce counts
+	// the wall lines; this holds the failure path beside them).
 	for _, target := range []string{"make check", "make test TAGS=", "make cover TAGS="} {
 		if !strings.Contains(text, "started=$(date +%s)") || !strings.Contains(text, target) {
 			t.Errorf("ci.yml gate step %q is not wrapped in a started/elapsed stamp", target)
 		}
 	}
+	testStampedStepsFailClosed(t, "ci.yml", text)
+	testStampedStepsFailClosed(t, "vulnscan.yml", workflowText(t, "vulnscan.yml"))
 	// A leg whose kept log never got written (cancelled before the suite)
 	// must say so in its own output: the upload's `warn` is the only line
 	// otherwise, and a reader of the leg sees a green cell with no record.
@@ -1555,6 +1567,26 @@ func TestCoverLogIsUploadedFromTheLegThatRunsCover(t *testing.T) {
 	// them (where it would claim a log below that this leg never uploads).
 	if summary < cover || summary < testUpload {
 		t.Fatal("ci.yml gate timings summary must sit after the suite steps and both uploads")
+	}
+}
+
+// testStampedStepsFailClosed checks one workflow's stamped gate steps: each
+// `started=$(date +%s)` block must capture the make status, print elapsed
+// after it, and exit that status, so a failing step still prints its time
+// (under `bash -e` a bare make line would stop the body before the echo).
+// The counts are pinned together: a new stamped step in the old shape is
+// caught by the capture count disagreeing with the stamp count.
+func testStampedStepsFailClosed(t *testing.T, name, text string) {
+	t.Helper()
+	stamps := strings.Count(text, "started=$(date +%s)")
+	captures := strings.Count(text, "|| rc=$?")
+	exits := strings.Count(text, `exit "$rc"`)
+	if stamps == 0 {
+		t.Fatalf("%s has no stamped gate step, so its elapsed pin below covers nothing", name)
+	}
+	if captures != stamps || exits != stamps {
+		t.Errorf("%s: %d stamped steps but %d status captures and %d exits: every stamped step must do `make ... || rc=$?`, print elapsed, then exit that status, or a failure under bash -e prints no elapsed",
+			name, stamps, captures, exits)
 	}
 }
 

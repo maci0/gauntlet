@@ -47,6 +47,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- Every stamped CI gate step (`make check`, `test`, `cover`, `artifacts`,
+  `repro`, and the `vulnscan` scan) now prints its elapsed time on failure
+  as well as on success: the steps ran under `bash -e`, so a failing
+  `make` stopped the body before its elapsed echo, and the failed run —
+  the one whose time matters most — kept no start/wall record. Each step
+  captures the status, prints elapsed unconditionally, and exits with it;
+  `TestCoverLogIsUploadedFromTheLegThatRunsCover` pins the shape.
 - The scripts gate (`make check-scripts`, CI's scripts job) passes on its
   own terms again: the two ruff findings and the two over-length workflow
   lines it reported are fixed in the code rather than by raising a cap,

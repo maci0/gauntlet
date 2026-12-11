@@ -77,9 +77,10 @@ jobs:
       # on `make test`.
       - run: |
           started=$(date +%s)
-          make check
+          rc=0; make check || rc=$?
           elapsed=$(( $(date +%s) - started ))
           echo "check: elapsed ${elapsed}s started ${started} (${{ runner.os }}/${{ matrix.tags }})"
+          exit "$rc"
         if: matrix.tags == 'sqlite'
       - name: make check skipped here (runs on the sqlite leg)
         if: matrix.tags != 'sqlite'
@@ -90,10 +91,11 @@ jobs:
       # pay for the same tests a second time.
       - run: |
           started=$(date +%s)
-          make test TAGS='${{ matrix.tags }}'
+          rc=0; make test TAGS='${{ matrix.tags }}' || rc=$?
           elapsed=$(( $(date +%s) - started ))
           echo "test: wall ${elapsed}s started ${started}" \
             "(${{ runner.os }}/${{ matrix.tags || 'bare' }})"
+          exit "$rc"
         if: matrix.tags != 'sqlite' || runner.os != 'Linux'
       - name: make test skipped here (covered by make cover)
         if: matrix.tags == 'sqlite' && runner.os == 'Linux'
@@ -104,9 +106,10 @@ jobs:
       # rather than being noticed a release later.
       - run: |
           started=$(date +%s)
-          make cover TAGS='${{ matrix.tags }}'
+          rc=0; make cover TAGS='${{ matrix.tags }}' || rc=$?
           elapsed=$(( $(date +%s) - started ))
           echo "cover: wall ${elapsed}s started ${started} (${{ runner.os }}/${{ matrix.tags }})"
+          exit "$rc"
         if: matrix.tags == 'sqlite' && runner.os == 'Linux'
       # The kept logs are the only per-package timing records this gate saves;
       # without an upload they die with the runner, and a failed or cancelled
@@ -315,9 +318,10 @@ jobs:
       # and put a second cold build into every push.
       - run: |
           started=$(date +%s)
-          make artifacts VERSION=ci
+          rc=0; make artifacts VERSION=ci || rc=$?
           elapsed=$(( $(date +%s) - started ))
           echo "artifacts: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"
       # Linking is not running: a host binary that builds and then refuses to
       # start would pass dist and fail only when a tag runs the release smoke
       # test. The check is the Makefile's, so the job cannot drift from the one
@@ -330,9 +334,10 @@ jobs:
       # every platform dist ships.
       - run: |
           started=$(date +%s)
-          make repro
+          rc=0; make repro || rc=$?
           elapsed=$(( $(date +%s) - started ))
           echo "repro: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"
 
   # `repro` archives and extracts the tree twice before it builds, so it runs
   # the host's tar and cmp as well as the Go toolchain. dist proved that on
@@ -380,13 +385,15 @@ jobs:
       # repeated ahead of it.
       - run: |
           started=$(date +%s)
-          make artifacts VERSION=ci
+          rc=0; make artifacts VERSION=ci || rc=$?
           elapsed=$(( $(date +%s) - started ))
           echo "artifacts: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"
       - run: make smoke VERSION=ci
       - run: test -s dist/sbom.json
       - run: |
           started=$(date +%s)
-          make repro
+          rc=0; make repro || rc=$?
           elapsed=$(( $(date +%s) - started ))
           echo "repro: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"
