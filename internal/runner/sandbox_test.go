@@ -270,6 +270,72 @@ func TestPutBackHandsEveryJobOnce(t *testing.T) {
 	}
 }
 
+// TestSplitScopeOutOfRangePartIsEmptyNotAnotherCopysScope pins the guard
+// at splitScope's head: a part outside 1..parts has no scope of its own,
+// so it reads empty (the caller skips it unscoped) rather than indexing
+// another copy's shard and overlapping its work. The in-range parts are
+// pinned against the one-thread cut beside it. A wt that cannot be
+// listed proves the guard runs before any listing: an out-of-range part
+// must not even try to cut.
+func TestSplitScopeOutOfRangePartIsEmptyNotAnotherCopysScope(t *testing.T) {
+	repo := testRepo(t)
+	for _, d := range []string{"qalpha", "qbravo"} {
+		if err := os.MkdirAll(filepath.Join(repo, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"f0.go", "f1.go"} {
+			if err := os.WriteFile(filepath.Join(repo, d, name), []byte("package x\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	gitOut(t, repo, "add", "-A")
+	gitOut(t, repo, "commit", "-qm", "tree")
+	bad := &gitx.Worktree{Dir: filepath.Join(repo, "no-such-dir")}
+	for _, q := range []laneItem{
+		{review: "sec-review", loop: 1, part: 0, parts: 3},
+		{review: "sec-review", loop: 1, part: -1, parts: 3},
+		{review: "sec-review", loop: 1, part: 4, parts: 3},
+		{review: "sec-review", loop: 1, part: 1, parts: 0},
+		{review: "sec-review", loop: 1, part: 1, parts: -2},
+	} {
+		scope, err := (&Runner{bus: NewBus(), st: &Stats{}}).splitScope(t.Context(), bad, q)
+		if err != nil || scope != nil {
+			t.Errorf("part %d/%d: scope %v, err %v, want empty scope and no listing attempt", q.part, q.parts, scope, err)
+		}
+	}
+	// In range, each part's scope is exactly the one-thread cut's shard
+	// for that part, byte for byte: a band starting one part late would
+	// hand part 1 another copy's files and this comparison catches it.
+	var listing []string
+	for line := range strings.SplitSeq(gitOut(t, repo, "ls-files"), "\n") {
+		if line != "" {
+			listing = append(listing, line)
+		}
+	}
+	want := splitShards(listing, 2)
+	wt := &gitx.Worktree{Dir: repo}
+	r := &Runner{bus: NewBus(), st: &Stats{}}
+	for part := 1; part <= 2; part++ {
+		got, err := r.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: 1, part: part, parts: 2})
+		if err != nil {
+			t.Fatalf("part %d: %v", part, err)
+		}
+		if !slices.Equal(got, want[part-1]) {
+			t.Errorf("part %d scope %v, want one-thread shard %v", part, got, want[part-1])
+		}
+	}
+	// A part past a cut made for fewer copies (the tail-empty case) also
+	// reads empty, even though it is within its own 1..parts.
+	r2 := &Runner{bus: NewBus(), st: &Stats{}, splits: map[splitKey][][]string{
+		{"sec-review", 1}: {{"a.go"}, {"b.go"}},
+	}}
+	scope, err := r2.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: 1, part: 3, parts: 3})
+	if err != nil || scope != nil {
+		t.Errorf("part past the cut: scope %v, err %v, want empty", scope, err)
+	}
+}
+
 // A loop line total holds at the parser bound rather than wrapping negative:
 // gitx.parseCount admits up to 1<<40 lines per review, so two such reviews
 // in one loop saturate like Stats.fold totals instead of publishing a

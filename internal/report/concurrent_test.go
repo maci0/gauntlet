@@ -112,3 +112,64 @@ func TestReporterConcurrentConsumeAndLogf(t *testing.T) {
 		}
 	}
 }
+
+// TestReporterMemoEvictionRecomputesByteExact pins the bound past
+// memoMaxEntries keys: lanes naming more than sixteen directories and
+// reviews cycle keys through the LRU memo, and a miss after eviction must
+// recompute the same bytes the one-thread (unmemoized) form writes. A key
+// touched again becomes most-recently-used, so adding one new key evicts
+// the oldest untouched key, not the refreshed one.
+func TestReporterMemoEvictionRecomputesByteExact(t *testing.T) {
+	var out bytes.Buffer
+	r := &Reporter{Out: &out, MultiDir: true}
+	send := func(i int) {
+		letter := string(rune('a' + i))
+		r.handle(runner.Event{Kind: runner.EvOutput, Dir: "/repo/d" + letter, Review: "rev-" + letter, Text: "x"})
+	}
+	expected := func(i int) string {
+		letter := string(rune('a' + i))
+		return "[d" + letter + "] rev-" + letter + " │ x\n"
+	}
+	for i := 0; i < 20; i++ {
+		send(i)
+	}
+	if len(r.tags) != memoMaxEntries || len(r.prefixes) != memoMaxEntries {
+		t.Fatalf("memo holds %d tags, %d prefixes past the bound, want %d each", len(r.tags), len(r.prefixes), memoMaxEntries)
+	}
+	// Key e is the oldest survivor of the first twenty; touching it makes
+	// it most-recently-used, so the new key u evicts f, not e.
+	send(4)
+	send(20)
+	if _, ok := r.tags[tagKey{dir: "/repo/de"}]; !ok {
+		t.Fatal("recently touched key de was evicted, want LRU to keep it")
+	}
+	if _, ok := r.tags[tagKey{dir: "/repo/df"}]; ok {
+		t.Fatal("oldest untouched key df survived, want it evicted for u")
+	}
+	// Key a was evicted by the first fill; asking again recomputes it.
+	send(0)
+	if _, ok := r.tags[tagKey{dir: "/repo/da"}]; !ok {
+		t.Fatal("evicted key da was not recomputed and re-memoized")
+	}
+	want := map[string]int{}
+	for i := 0; i < 20; i++ {
+		want[expected(i)]++
+	}
+	want[expected(4)]++
+	want[expected(20)]++
+	want[expected(0)]++
+	for line := range strings.SplitSeq(out.String(), "\n") {
+		if line == "" {
+			continue
+		}
+		if want[line+"\n"] == 0 {
+			t.Fatalf("line %q is not the byte-exact recomputation for its key", line+"\n")
+		}
+		want[line+"\n"]--
+	}
+	for line, n := range want {
+		if n != 0 {
+			t.Fatalf("expected line %q still owed %d copies", line, n)
+		}
+	}
+}
