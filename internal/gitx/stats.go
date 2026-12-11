@@ -49,6 +49,23 @@ func parseCount(b []byte) int {
 	return int(n)
 }
 
+// addLinesSaturating folds one file's line count into a running total,
+// holding the sum at the largest int rather than wrapping negative. Each
+// per-file count is capped (untrackedLineCap for untracked files,
+// maxPlausibleCount for the diff), but Sample sums over every live file,
+// and a tree with enough of them would otherwise wrap the total into a
+// negative insertion count the journal then records as a review that
+// deleted lines. A negative addend is not a count and changes nothing.
+func addLinesSaturating(a, b int) int {
+	if b <= 0 {
+		return a
+	}
+	if a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	return a + b
+}
+
 // parseShortstat reads the counts out of a `git diff --shortstat` output.
 func parseShortstat(out []byte) Stats {
 	var st Stats
@@ -165,7 +182,7 @@ func (r *Repo) Sample(ctx context.Context, ownArtifacts map[string]bool) (Stats,
 			// does, and leave the last good cache untouched.
 			return Stats{}, false
 		}
-		st.Ins += n
+		st.Ins = addLinesSaturating(st.Ins, n)
 	}
 
 	r.lastVal, r.lastAt, r.haveLast = st, r.now(), true
