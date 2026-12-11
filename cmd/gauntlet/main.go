@@ -351,7 +351,8 @@ func run(argv []string) (code int) {
 	if stagesInterrupts(opts.command) {
 		watchSignals(ctx, stop, runCtl, graceful)
 	} else {
-		// No reviews to finish: Ctrl-C or SIGTERM stops the command.
+		// No reviews run in this process (`pick` composes one and calls run
+		// again; `resume` re-execs into one): Ctrl-C or SIGTERM stops it.
 		var stopSignals context.CancelFunc
 		ctx, stopSignals = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stopSignals()

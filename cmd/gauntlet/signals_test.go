@@ -217,18 +217,21 @@ func TestInterruptClosedChannelDoesNotForceKill(t *testing.T) {
 	})
 }
 
-// Only a command that runs reviews has a graceful finish to offer on the
-// first Ctrl-C. Every other command stops on it: `update` used to answer the
-// first press with the run's "Finishing" line and keep downloading.
+// Only a command that runs reviews in this process has a graceful finish to
+// offer on the first Ctrl-C. Every other command stops on it: `update` used
+// to answer the first press with the run's "Finishing" line and keep
+// downloading. `pick` composes a run and calls run again, and `resume`
+// re-execs into a review run, so the successor process stages its own
+// interrupts and neither command stages here.
 func TestOnlyReviewRunsStageInterrupts(t *testing.T) {
-	for _, c := range []string{"", "review", "pick", "resume"} {
+	for _, c := range []string{"", "review"} {
 		if !stagesInterrupts(c) {
 			t.Errorf("%q runs reviews and should stage Ctrl-C", c)
 		}
 	}
-	for _, c := range []string{"update", "doctor", "runs", "show", "schema", "version", "help"} {
+	for _, c := range []string{"pick", "resume", "update", "doctor", "runs", "show", "schema", "version", "help"} {
 		if stagesInterrupts(c) {
-			t.Errorf("%q runs no reviews and should stop on the first Ctrl-C", c)
+			t.Errorf("%q runs no reviews in this process and should stop on the first Ctrl-C", c)
 		}
 	}
 }

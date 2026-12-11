@@ -328,7 +328,9 @@ already draining (`s`, `SIGQUIT`, a tripped usage limit), the next `Ctrl-C`
 skips straight to terminating: the "finishing" message has been seen, and
 pressing again means stop now. `SIGTERM` is never staged, because a
 supervisor's `SIGTERM` means stop now and is usually followed by a `SIGKILL`
-on a schedule gauntlet does not control.
+on a schedule gauntlet does not control. A command that runs no reviews in
+its own process (`pick` before it launches one, `resume` before it re-execs,
+`update`, `doctor`, `runs`, `show`) stops on the first `Ctrl-C` instead.
 
 ### Stopping on a provider usage limit
 
