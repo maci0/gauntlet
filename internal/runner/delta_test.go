@@ -244,4 +244,18 @@ func TestACPProbesRunOncePerKey(t *testing.T) {
 	if probeExecCount() <= afterCancel {
 		t.Fatal("probe after a cancelled one did not re-exec: aborted answer was stored")
 	}
+	// Own-deadline timeout: the 5s probe deadline, not the caller's
+	// cancel, cuts a sleeper short. That timeout is not a settled
+	// false either: storing it would read "no ACP" for the process
+	// lifetime from a binary that never got to answer. The next
+	// caller must probe fresh (and time out again), never inherit
+	// the first timeout. A sleeper costs the full 5s per probe, so
+	// this runs the pair once.
+	afterTimeout := probeExecCount()
+	if subcommandACP(context.Background(), slow, dir) {
+		t.Fatal("sleeper probe should not detect ACP")
+	}
+	if probeExecCount() <= afterTimeout {
+		t.Fatal("probe after a timed-out one did not re-exec: timeout was stored as a settled false")
+	}
 }

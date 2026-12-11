@@ -300,6 +300,20 @@ var probeExecs atomic.Int64
 
 func probeExecCount() int64 { return probeExecs.Load() }
 
+// probeSettled reports whether a failed probe ran to a settled answer:
+// the probe's own deadline fired, or its parent ended first, and either
+// says the command did not finish rather than that it answered false.
+// Only a probe that ended on its own (exit error, parent alive, own
+// deadline unfired) settles false. A probe a cancelled context cut
+// short stores nothing (runProbe's rule), so the next caller probes
+// fresh instead of inheriting a timeout read as a verdict.
+func probeSettled(ctx, parent context.Context) bool {
+	if ctx.Err() != nil || parent.Err() != nil {
+		return false
+	}
+	return true
+}
+
 func archivedKimi(parent context.Context, binary, dir string) bool {
 	return probeBool(parent, probeKey(binary, dir, "--version"), func() (bool, bool) {
 		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
@@ -309,7 +323,7 @@ func archivedKimi(parent context.Context, binary, dir string) bool {
 		out, _ := runx.Bound(cmd, 64<<10, runx.WaitGrace)
 		defer runx.KillGroup(cmd, syscall.SIGKILL)
 		if cmd.Run() != nil {
-			return false, parent.Err() == nil
+			return false, probeSettled(ctx, parent)
 		}
 		line, _, _ := strings.Cut(out.String(), "\n")
 		return strings.TrimSpace(line) == "kimi, version 1.52.0", true
@@ -331,7 +345,7 @@ func dshACP(parent context.Context, binary, dir string) bool {
 		out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
 		defer runx.KillGroup(cmd, syscall.SIGKILL)
 		if cmd.Run() != nil {
-			return false, parent.Err() == nil
+			return false, probeSettled(ctx, parent)
 		}
 		return strings.Contains(out.String()+"\n"+errOut.String(), "Agent Client Protocol"), true
 	})
@@ -347,7 +361,7 @@ func grokACP(parent context.Context, binary, dir string) bool {
 		out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
 		defer runx.KillGroup(cmd, syscall.SIGKILL)
 		if cmd.Run() != nil {
-			return false, parent.Err() == nil
+			return false, probeSettled(ctx, parent)
 		}
 		help := out.String() + "\n" + errOut.String()
 		return strings.Contains(help, "stdio") && strings.Contains(help, "--no-leader") && strings.Contains(help, "--always-approve"), true
@@ -365,7 +379,7 @@ func subcommandACP(parent context.Context, binary, dir string) bool {
 		out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
 		defer runx.KillGroup(cmd, syscall.SIGKILL)
 		if cmd.Run() != nil {
-			return false, parent.Err() == nil
+			return false, probeSettled(ctx, parent)
 		}
 		return strings.Contains(out.String()+"\n"+errOut.String(), "Agent Client Protocol"), true
 	})
@@ -382,7 +396,7 @@ func acpFlag(parent context.Context, binary, dir string) string {
 		out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
 		defer runx.KillGroup(cmd, syscall.SIGKILL)
 		if cmd.Run() != nil {
-			return "", parent.Err() == nil
+			return "", probeSettled(ctx, parent)
 		}
 		help := out.String() + "\n" + errOut.String()
 		// One pass: --acp wins wherever it appears, so an earlier
