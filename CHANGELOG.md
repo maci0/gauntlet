@@ -28,6 +28,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 - The release build checks the full build mode the binary reports; 1.61.0
   and 1.61.1 failed that check and published no binaries.
+- An index rewrite now records its generation counter before replacing the
+  index, and a counter that cannot be read or written aborts the rewrite
+  with the old index untouched instead of landing new rows beside a stale
+  counter peers still trusted.
 
 ## 1.61.1
 

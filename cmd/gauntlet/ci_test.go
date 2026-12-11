@@ -24,6 +24,10 @@ var (
 	// there would run unreviewed code with the job's id-token.
 	workflowUses = regexp.MustCompile(`^\s+(?:- )?uses:\s+(\S+)`)
 	pinnedAction = regexp.MustCompile(`^[A-Za-z0-9._/-]+@[0-9a-f]{40}$`)
+	// sha256Guarded is compiled once at package level rather than per test
+	// invocation: the pattern below matches only the release step body, so
+	// hoisting changes no semantics, only avoids a compile per run.
+	sha256Guarded = regexp.MustCompile(`(?s)if command -v sha256sum[^\n]*\n[^\n]*sha256sum -c checksums\.txt[^\n]*\n\s*else`)
 )
 
 // The exported level (GOAMD64=v1, GOARM64=v8.0) is a pin only while no
@@ -1374,8 +1378,7 @@ func TestReleaseVerifiesChecksumsWithTheSamePairItWritesThem(t *testing.T) {
 	// `sha256sum -c checksums.txt` outside that branch is the defect: it runs
 	// whatever coreutils happens to be there, and a host without it stops the
 	// release over checksums that are fine.
-	guarded := regexp.MustCompile(`(?s)if command -v sha256sum[^\n]*\n[^\n]*sha256sum -c checksums\.txt[^\n]*\n\s*else`)
-	if !guarded.MatchString(body) {
+	if !sha256Guarded.MatchString(body) {
 		t.Error("release smoke test must call sha256sum -c checksums.txt inside the command -v branch, or a host without coreutils cannot run it")
 	}
 }

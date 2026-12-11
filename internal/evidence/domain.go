@@ -251,9 +251,12 @@ func domainSignals(s *signals, rel string, head []byte) { domainSignalsCode(s, r
 // hoisted so peek can skip building the mask for the head at all. A
 // domain path is the one case domainSignalsFolded keeps scanning past
 // settled marks, since it can still flip a mark the scan would otherwise
-// leave unset on a shorter path.
-func domainSettled(s *signals, lowerPath string) bool {
-	return s.mark["ddd_model"] > 0 && s.mark["ddd_behavior"] > 0 && !domainPath.MatchString(lowerPath)
+// leave unset on a shorter path. domPath is that domainPath verdict,
+// computed once by peek alongside lowerPath and passed in: peek evaluated
+// the regex here and domainSignalsFolded evaluated it again over the same
+// lowered path, two full regex scans per settled head for one boolean.
+func domainSettled(s *signals, domPath bool) bool {
+	return s.mark["ddd_model"] > 0 && s.mark["ddd_behavior"] > 0 && !domPath
 }
 
 // domainSignalsCode is domainSignals over an already-masked head: code is the

@@ -371,15 +371,20 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 	kept := make([]Result, 0, min(len(results), maxDetailResults))
 	// Oldest first, so the detail kept is the most recent work, the same end
 	// of the run the cap keeps when results arrive one at a time.
-	for _, r := range results {
+	for i, r := range results {
 		s.fold(r)
 		addBounded(&carried, r.Tokens)
-		r = cloneResult(r)
-		toKeep = append(toKeep, r)
+		// Clone only a row the cap can keep (see the trim below): cloning
+		// every carried row first allocates a FileNotes copy for each row
+		// the trim then discards unseen.
+		if i >= len(results)-maxDetailResults {
+			toKeep = append(toKeep, cloneResult(r))
+		}
 	}
-	if len(toKeep) > maxDetailResults {
-		addSaturating(&s.detailDropped, len(toKeep)-maxDetailResults)
-		toKeep = toKeep[len(toKeep)-maxDetailResults:]
+	// Rows the cap never held are dropped too, and counted here rather than
+	// at the trim: the count is what a short listing reports against.
+	if dropped := len(results) - len(toKeep); dropped > 0 {
+		addSaturating(&s.detailDropped, dropped)
 	}
 	kept = append(kept, toKeep...)
 	merged := append(kept, s.detail()...)

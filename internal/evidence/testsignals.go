@@ -153,7 +153,19 @@ func classifyPath(rel, lower string) pathKinds {
 // the domain scan instead of masking the same head a second time; nil means
 // no mask was built.
 func testSignals(s *signals, rel string, head []byte) []byte {
-	return testSignalsFolded(s, rel, head, foldKey(filepath.ToSlash(rel)), foldKey(filepath.Base(rel)), foldKey(fileExt(rel)), isTestFile(filepath.Base(rel)), classifyPath(rel, foldKey(filepath.ToSlash(rel))))
+	// One fold of the path serves lower, name and classifyPath: the
+	// previous form folded the full path twice (lower and again for
+	// classifyPath) and folded the base again for name, paying NFC/lower
+	// per head over the same string. name is the tail of lower after its
+	// last '/', exactly filepath.Base of the folded slash path; ext is
+	// its suffix from the last '.' in that tail, which is fileExt of the
+	// same tail (peek derives both from lower the same way).
+	lower := foldKey(filepath.ToSlash(rel))
+	name := lower
+	if i := strings.LastIndexByte(lower, '/'); i >= 0 {
+		name = lower[i+1:]
+	}
+	return testSignalsFolded(s, rel, head, lower, name, fileExt(name), isTestFile(filepath.Base(rel)), classifyPath(rel, lower))
 }
 
 // testSignalsFolded is testSignals over the folds peek already made for

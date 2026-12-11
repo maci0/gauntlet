@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
@@ -89,8 +90,17 @@ func Suggest(ctx context.Context, cfg SuggestConfig) ([]prompt.Suggestion, agent
 		// order is a pure function of seed and pool size, stable across builds
 		// (math/rand's Shuffle is not pinned by anything in-tree).
 		seed := SeedOrClock(cfg.Seed, cfg.Now)
+		// Same key construction as the schedule shuffle in loop.go: the
+		// prefix is fixed for the whole shuffle, so it is built once and
+		// only the per-step index is formatted, into a reused buffer.
+		// fmt.Sprintf per step boxed the int through the format engine
+		// per agent; the key bytes fed to drawIndex are identical, so a
+		// seeded suggest order replays exactly.
+		keyPrefix := "suggest-shuffle\x00"
+		keyBuf := make([]byte, 0, len(keyPrefix)+20)
 		for i := len(order) - 1; i > 0; i-- {
-			j := drawIndex(seed, fmt.Sprintf("suggest-shuffle\x00%d", i), i+1)
+			key := string(strconv.AppendInt(append(keyBuf[:0], keyPrefix...), int64(i), 10))
+			j := drawIndex(seed, key, i+1)
 			order[i], order[j] = order[j], order[i]
 		}
 	}

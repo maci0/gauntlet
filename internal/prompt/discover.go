@@ -49,7 +49,25 @@ func foldPath(s string) string {
 }
 
 // skipDir reports whether a directory name is one of skipDirs, folded.
-func skipDir(name string) bool { return skipDirs[foldPath(name)] }
+//
+// Exact hit first, then a lowercase-ASCII name needs no fold: its folded
+// form is itself, so the exact miss above is definitive. Only a name
+// carrying an uppercase or non-ASCII byte pays foldPath; that gate keeps
+// the tree walk (one call per directory) off a ToLower+NFC allocation per
+// name. Folding can only differ from the name itself when such a byte is
+// present, and every skipDirs key is lowercase ASCII, so a name without
+// one either hits above or folds to a non-key.
+func skipDir(name string) bool {
+	if skipDirs[name] {
+		return true
+	}
+	for i := 0; i < len(name); i++ {
+		if c := name[i]; c >= 0x80 || ('A' <= c && c <= 'Z') {
+			return skipDirs[foldPath(name)]
+		}
+	}
+	return false
+}
 
 // Discover maps review name to prompt for one target tree.
 //
@@ -440,16 +458,23 @@ func statOrNil(path string) fs.FileInfo {
 // The file's own name is not judged; walk skips hidden directories, not
 // hidden files.
 func skipProjectRel(rel string) bool {
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	if len(parts) < 2 {
-		return false
-	}
-	for _, part := range parts[:len(parts)-1] {
-		if skipDir(part) || strings.HasPrefix(part, ".") {
+	// Directory segments only, scanned in place without splitting: the
+	// file's own name (after the last '/') is not judged. '/' is the
+	// separator on the only platforms this tool runs (Linux/macOS) and
+	// the spelling git lists; the filepath.ToSlash this replaces was a
+	// no-op there.
+	rest := rel
+	for {
+		i := strings.IndexByte(rest, '/')
+		if i < 0 {
+			return false
+		}
+		seg := rest[:i]
+		if skipDir(seg) || strings.HasPrefix(seg, ".") {
 			return true
 		}
+		rest = rest[i+1:]
 	}
-	return false
 }
 
 // sameContent reports whether a project file matches the review it shadows.
