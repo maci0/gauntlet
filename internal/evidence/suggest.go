@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -1134,12 +1135,27 @@ func hasTestStem(base string) bool {
 // at 8).
 const scoreScale = 1000
 
-func scoreUnits(score float64) int64 { return int64(score*scoreScale + 0.5) }
+func scoreUnits(score float64) int64 {
+	units := math.Round(score * scoreScale)
+	switch {
+	case math.IsNaN(units):
+		// A NaN must neither reach a cutoff nor outrank a real score:
+		// int64(NaN) is implementation-defined (MinInt64 on amd64/arm64,
+		// but the wrap above would have hidden that).
+		return math.MinInt64
+	case units >= math.MaxInt64:
+		return math.MaxInt64
+	case units <= math.MinInt64:
+		return math.MinInt64
+	default:
+		return int64(units)
+	}
+}
 
 // scoreAtLeast reports whether score reaches cutoff, compared in the
 // integer thousandths scores are exact in.
 func scoreAtLeast(score, cutoff float64) bool {
-	return scoreUnits(score) >= int64(cutoff*scoreScale+0.5)
+	return scoreUnits(score) >= scoreUnits(cutoff)
 }
 
 // scored is one review with the evidence behind it.

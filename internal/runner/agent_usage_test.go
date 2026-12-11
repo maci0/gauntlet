@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
@@ -481,5 +482,25 @@ func TestByAgentRateUsesTimedShareAlone(t *testing.T) {
 		if got := a.TokensPerSec(); got != 0 {
 			t.Fatalf("TokensPerSec = %v, want 0: untimed tokens over timed seconds", got)
 		}
+	}
+}
+
+// TestPublishDropsNonFiniteElapsed pins the journal contract at the bus:
+// JSON encodes neither NaN nor infinities, so Publish must hand subscribers
+// a finite Elapsed or the journal consumer's encode fails and the
+// review_end record is lost.
+func TestPublishDropsNonFiniteElapsed(t *testing.T) {
+	for _, elapsed := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		bus := NewBus()
+		ch := bus.Subscribe(1)
+		bus.Publish(Event{Kind: EvReviewEnd, Review: "x-review", Elapsed: elapsed})
+		got := <-ch
+		if got.Elapsed != 0 || math.IsNaN(got.Elapsed) || math.IsInf(got.Elapsed, 0) {
+			t.Fatalf("published elapsed = %v, want 0 for input %v", got.Elapsed, elapsed)
+		}
+		if _, err := json.Marshal(got); err != nil {
+			t.Fatalf("published event does not marshal: %v", err)
+		}
+		bus.Close()
 	}
 }

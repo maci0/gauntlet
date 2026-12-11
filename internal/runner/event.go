@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"math"
 	"sync"
 	"time"
 
@@ -242,6 +243,13 @@ func Droppable(k Kind) bool { return k == EvOutput || k == EvUsage }
 // one subscriber. Close waits for the deliveries already under way before it
 // closes the channels, which is why the snapshot is safe.
 func (b *Bus) Publish(e Event) {
+	// Elapsed is journaled as JSON, which cannot represent NaN or
+	// infinities: one such value would fail that event's encode and lose
+	// the record. Clock arithmetic on durations cannot produce them in
+	// practice, the same guard journal.Summary carries.
+	if math.IsNaN(e.Elapsed) || math.IsInf(e.Elapsed, 0) {
+		e.Elapsed = 0
+	}
 	if e.Time.IsZero() {
 		e.Time = b.now()
 	}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2478,5 +2479,31 @@ func TestScoreAtLeastExactDecimalBoundaries(t *testing.T) {
 	}
 	if scoreAtLeast(2.999, 3) || scoreAtLeast(0.499, minScore) || scoreAtLeast(7.999, 8) {
 		t.Fatal("a score a thousandth below a cutoff reached it")
+	}
+}
+
+// TestScoreUnitsSaturate pins the cast at the edges int64(score*1000+0.5)
+// wrapped: a huge or infinite score converted to MinInt64 and sorted below
+// every real score, and a negative half rounded toward zero instead of
+// away. Scores in range are unchanged (see the boundary test above); NaN
+// must reach no cutoff.
+func TestScoreUnitsSaturate(t *testing.T) {
+	if got := scoreUnits(math.Inf(1)); got != math.MaxInt64 {
+		t.Fatalf("scoreUnits(+Inf) = %d, want MaxInt64", got)
+	}
+	if got := scoreUnits(math.Inf(-1)); got != math.MinInt64 {
+		t.Fatalf("scoreUnits(-Inf) = %d, want MinInt64", got)
+	}
+	if got := scoreUnits(1e18); got != math.MaxInt64 {
+		t.Fatalf("scoreUnits(1e18) = %d, want MaxInt64", got)
+	}
+	if got := scoreUnits(-0.0005); got != -1 {
+		t.Fatalf("scoreUnits(-0.0005) = %d, want -1 (round half away from zero)", got)
+	}
+	if scoreAtLeast(math.NaN(), minScore) {
+		t.Fatal("NaN score reached the minScore cutoff")
+	}
+	if !scoreAtLeast(math.Inf(1), 8) || scoreAtLeast(math.Inf(-1), minScore) {
+		t.Fatal("infinite scores do not saturate to the cutoff extremes")
 	}
 }
