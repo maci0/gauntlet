@@ -4,8 +4,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -48,4 +51,33 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
+}
+
+// buildSchema reads the process-wide schema FlagSet (sync.OnceValues) and
+// the cached summary field docs from every goroutine; each builder must
+// return the sequential document byte for byte. A shared slice sorted or
+// edited in place would show up here as one worker's copy differing.
+func TestConcurrentSchemaBuildsMatchSequential(t *testing.T) {
+	want, err := json.Marshal(buildSchema())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const workers = 8
+	got := make([][]byte, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() {
+			got[i], errs[i] = json.Marshal(buildSchema())
+		})
+	}
+	wg.Wait()
+	for i := range workers {
+		if errs[i] != nil {
+			t.Fatalf("worker %d: %v", i, errs[i])
+		}
+		if !bytes.Equal(got[i], want) {
+			t.Fatalf("worker %d schema differs from the sequential build", i)
+		}
+	}
 }
