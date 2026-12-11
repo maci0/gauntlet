@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/maci0/gauntlet/internal/runx"
 )
@@ -696,13 +697,18 @@ func (r *Repo) renamedAlready(ctx context.Context, from, to string) bool {
 }
 
 // FetchRemoteBranchTip downloads the selected remote branch and returns the
-// fetched commit without moving any local branch or checkout. FETCH_HEAD is a
-// process-local staging ref here: the repository lock prevents another
-// gauntlet in the same clone from racing this preparation step.
+// fetched commit without moving any local branch or checkout. FETCH_HEAD is
+// a repo-wide side file: a concurrent fetch parks its tip there, so two
+// fetch-then-read sequences can return each other's branch. wtMu serializes
+// the pair and the read, which is why this must stay a method on Repo. The
+// lock is held for one fetch round-trip; every other wtMu holder is
+// bookkeeping measured in milliseconds.
 func (r *Repo) FetchRemoteBranchTip(ctx context.Context, remote, branch string) (string, error) {
 	if !remoteNameUsable(remote) {
 		return "", errRemoteName(remote)
 	}
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
 	if _, err := r.run(ctx, gitPush, "fetch", "--quiet", "--no-tags", "--", remote,
 		"refs/heads/"+branch); err != nil {
 		return "", err
@@ -784,6 +790,15 @@ func JobsTargetRef(branch string) string {
 // JobsTargetRef. refs/heads/<branch> moves only when this checkout is not on
 // it and the branch is still an ancestor of the landed tip.
 func (r *Repo) MergePinned(ctx context.Context, branch, reviewBranch, message string) (mr MergeResult) {
+	// Two landings into one target cut the same fixed "landing" checkout and
+	// CAS the same side ref from the same base: the second prepareWorktreeDir
+	// destroys the first's checkout mid-merge, and the loser advances the ref
+	// onto a squash that never included the winner's commit. wtMu does not
+	// cover this: addDetachedWorktree takes and releases it in one call.
+	// Hold pinnedMu for the whole landing; the merge inside is the only
+	// slow step and landings were already serialized by the merge lock.
+	pinnedMu.Lock()
+	defer pinnedMu.Unlock()
 	base, err := r.Tip(ctx, JobsTargetRef(branch))
 	baseRef := JobsTargetRef(branch)
 	if err != nil {
@@ -948,3 +963,13 @@ func (r *Repo) PushRef(ctx context.Context, remote, source, target string) error
 	}
 	return nil
 }
+
+// pinnedMu serializes MergePinned landings. The wtMu guard in worktree.go
+// is taken and released inside addDetachedWorktree and Remove, so it cannot
+// span the fixed "landing" checkout, the squash, and the side-ref CAS as
+// one unit. A package mutex here spans it instead, at the cost of also
+// serializing landings into different targets on different Repo handles;
+// landings were already serialized by the caller's merge lock, and the
+// checkout is a single fixed path per repository, so narrower would buy
+// nothing observable.
+var pinnedMu sync.Mutex
