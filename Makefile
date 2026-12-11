@@ -239,8 +239,9 @@ help: ## show available targets
 # leaves undefined, and BSD grep and awk (macOS) reject the adjacent
 # duplication with "repetition-operator operand invalid". `## ` appears at
 # most once per documented target line, so greedy matches the same split.
-	@grep -E '^[a-zA-Z_-]+:.*## .*$$' $(MAKEFILE_LIST) | \
-		awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
+	@set -e; tmp=$$(mktemp) || exit 1; trap 'rm -f "$$tmp"' EXIT; \
+	grep -E '^[a-zA-Z_-]+:.*## .*$$' $(MAKEFILE_LIST) > "$$tmp" || { echo "help: no documented targets found in $(MAKEFILE_LIST)" >&2; exit 1; }; \
+	awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}' "$$tmp"
 
 # The tree has no cgo sources, and dist/repro pin CGO_ENABLED=0; building the
 # host binary without the pin would let an ambient C toolchain flip net and
@@ -698,7 +699,7 @@ toolchain-min:
 		exit 0 \
 	}' || { \
 		echo "toolchain-min: this tree needs Go $$min or newer (the go line in go.mod); $(GO) here is go$$have" >&2; \
-		echo "toolchain-min: install $$min or newer from https://go.dev/dl/ , or pass GOTOOLCHAIN=auto to let $(GO) fetch the toolchain go.mod asks for" >&2; \
+		echo "toolchain-min: install $$min or newer from https://go.dev/dl/ (make pins GOTOOLCHAIN=local, so it will not fetch one for you)" >&2; \
 		exit 1; \
 	}
 	@gocache="$$($(GO) env GOCACHE)"; \
@@ -1149,7 +1150,7 @@ install: build ## install into $(BINDIR) (BINDIR defaults to $(HOME)/.local/bin)
 	@# update` gives its copy, so a locally built install can be rolled back
 	@# the same way a released one is, unless it is the same binary: a second
 	@# `make install` of an unchanged build would leave nothing to roll back to.
-	@if [ -f "$(BINDIR)/$(BINARY)" ] && ! cmp -s "$(BINARY)" "$(BINDIR)/$(BINARY)"; then cp -p "$(BINDIR)/$(BINARY)" "$(BINDIR)/$(BINARY).previous"; if command -v sha256sum >/dev/null 2>&1; then sha256sum "$(BINDIR)/$(BINARY).previous" | cut -d' ' -f1 > "$(BINDIR)/$(BINARY).previous.sha256"; else shasum -a 256 "$(BINDIR)/$(BINARY).previous" | cut -d' ' -f1 > "$(BINDIR)/$(BINARY).previous.sha256"; fi; fi
+	@if [ -f "$(BINDIR)/$(BINARY)" ] && ! cmp -s "$(BINARY)" "$(BINDIR)/$(BINARY)"; then cp -p "$(BINDIR)/$(BINARY)" "$(BINDIR)/$(BINARY).previous" || exit 1; if command -v sha256sum >/dev/null 2>&1; then digest=$$(sha256sum "$(BINDIR)/$(BINARY).previous") || exit 1; else digest=$$(shasum -a 256 "$(BINDIR)/$(BINARY).previous") || exit 1; fi; [ -n "$${digest%% *}" ] || { echo "install: no digest recorded for $(BINARY).previous" >&2; exit 1; }; printf '%s\n' "$${digest%% *}" > "$(BINDIR)/$(BINARY).previous.sha256" || exit 1; fi
 	install -m 0755 "$(BINARY)" "$(BINDIR)/$(BINARY)"
 	@case ":$$PATH:" in *:"$(BINDIR)":*) ;; *) \
 		echo "note: $(BINDIR) is not on PATH; add it so $(BINARY) can be found" >&2 ;; esac
@@ -1558,7 +1559,7 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		}'; then \
 			ok "go $$have (go.mod asks for $$min or newer)"; \
 		else \
-			bad "Go $$min or newer" "install $$min or newer from https://go.dev/dl/ , or pass GOTOOLCHAIN=auto to let go fetch it" "build, run, install, and every check and test target"; \
+			bad "Go $$min or newer" "install $$min or newer from https://go.dev/dl/ (make pins GOTOOLCHAIN=local, so it will not fetch one for you)" "build, run, install, and every check and test target"; \
 		fi; \
 	fi; \
 	cc=cc; command -v "$(GO)" >/dev/null 2>&1 && cc=$$($(GO) env CC); \

@@ -120,6 +120,29 @@ func TestMakefileHonorsGoSum(t *testing.T) {
 	if !strings.Contains(text, `cp -p "$(BINDIR)/$(BINARY)" "$(BINDIR)/$(BINARY).previous"`) {
 		t.Fatal(`make install must keep the binary it replaces as $(BINARY).previous, the name gauntlet update keeps its copy under, so a locally built install can be rolled back the same way`)
 	}
+	// POSIX sh has no pipefail, so `sha256sum | cut` reports cut's exit: a
+	// failed hash wrote an empty .previous.sha256 and install continued
+	// over a rollback copy no digest could verify. The digest is captured
+	// and checked non-empty before it is written.
+	for _, want := range []string{
+		`digest=$$(sha256sum "$(BINDIR)/$(BINARY).previous") || exit 1`,
+		`digest=$$(shasum -a 256 "$(BINDIR)/$(BINARY).previous") || exit 1`,
+		`[ -n "$${digest%% *}" ]`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("make install must fail when the previous binary's digest cannot be read; missing %q", want)
+		}
+	}
+	if strings.Contains(text, `sha256sum "$(BINDIR)/$(BINARY).previous" | cut`) || strings.Contains(text, `shasum -a 256 "$(BINDIR)/$(BINARY).previous" | cut`) {
+		t.Error("make install must not pipe the digest through cut: POSIX sh reports only cut's exit, so a failed hash reads as success")
+	}
+	// `make help` piped grep into awk the same way: grep finding nothing
+	// (exit 1) still printed nothing and exited 0 through awk, so a help
+	// target over an unreadable Makefile list passed empty. Grep now
+	// writes a file whose failure is checked before awk reads it.
+	if !strings.Contains(text, `grep -E '^[a-zA-Z_-]+:.*## .*$$' $(MAKEFILE_LIST) > "$$tmp" ||`) {
+		t.Error("make help must check grep's exit before formatting its output, not pipe it into awk under POSIX sh")
+	}
 }
 
 // DIST and BINARY are `:=` but overridable on the command line, and the
@@ -1016,12 +1039,18 @@ func TestMakefileToolchainMinNamesTheGoRequirement(t *testing.T) {
 	}
 	for _, want := range []string{
 		"the go line in go.mod",
-		"GOTOOLCHAIN=auto",
 		"go.dev/dl/",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("Makefile toolchain-min missing %q", want)
 		}
+	}
+	// GOTOOLCHAIN is `override export`ed to local above, so advice to pass
+	// GOTOOLCHAIN=auto (command line or environment) cannot take effect:
+	// `make toolchain-min GOTOOLCHAIN=auto` still runs local. The refusal
+	// must not name a knob the Makefile overrules.
+	if strings.Contains(text, "pass GOTOOLCHAIN=auto") || strings.Contains(text, "let go fetch it") || strings.Contains(text, "let $(GO) fetch") {
+		t.Error("Makefile must not advise passing GOTOOLCHAIN=auto: the override pin to local defeats it")
 	}
 	// A stub go stands in for the toolchain the contributor has, so the
 	// comparison is exercised without installing one.

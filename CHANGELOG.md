@@ -37,6 +37,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `make install` now fails when it cannot digest the binary it replaces:
+  the hash was piped through `cut`, and POSIX sh without `pipefail`
+  reports only `cut`'s exit, so a failed `sha256sum` wrote an empty
+  `.previous.sha256` and the install continued over an unverifiable
+  rollback copy. `make help` checks `grep` the same way instead of
+  piping it into `awk`, and the toolchain refusal no longer advises
+  `GOTOOLCHAIN=auto`, which the Makefile's `override` pin to `local`
+  defeats on the command line and in the environment alike.
 - `gauntlet version` now names a recorded experiment set (`experiments=…`)
   beside the other build-mode settings, so a figure taken from a binary
   built with a non-baseline `GOEXPERIMENT` no longer reads alike as a
