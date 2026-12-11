@@ -28,7 +28,9 @@ import (
 // GOEXPERIMENT rides along for the same reason: the toolchain stamps
 // the set differing from its baseline into every binary, so an
 // experiment build read alike as plain while running code the shipped
-// empty set never enables. -ldflags does
+// empty set never enables — the simd experiment above all, since the
+// shipped build pins it off and a simd figure is not a shipped-level
+// figure. -ldflags does
 // not ride along, because the shipped build stamps its
 // version through it. The recorded GOOS and GOARCH ride along too: a
 // linux/arm64 figure beside a darwin/amd64 one read alike as plain while
@@ -75,6 +77,8 @@ func TestBuildMode(t *testing.T) {
 		{"empty link mode names none", with("-buildmode", ""), "plain"},
 		{"compiler alone names no link mode", with("-compiler", "gc"), "plain"},
 		{"a recorded experiment set is named", with("-compiler", "gc", "GOEXPERIMENT", "greenteagc"), "plain+experiments=greenteagc"},
+		{"the simd experiment is named, not read as plain", with("-compiler", "gc", "GOEXPERIMENT", "simd"), "plain+experiments=simd"},
+		{"simd beside the shipped level reads unlike shipped", with("CGO_ENABLED", "0", "GOAMD64", "v1", "GOEXPERIMENT", "simd"), "plain+cgo=0+amd64=v1+experiments=simd"},
 		{"an empty experiment set names none", with("GOEXPERIMENT", ""), "plain"},
 		{"race under an experiment names both", with("-race", "true", "GOEXPERIMENT", "greenteagc"), "race+experiments=greenteagc"},
 		{"a recorded FIPS selection is named", with("-compiler", "gc", "GOFIPS140", "v1.26.0"), "plain+fips140=v1.26.0"},
