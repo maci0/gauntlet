@@ -362,6 +362,17 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		if strings.Contains(line, "$(TESTFLAGS)") || strings.Contains(line, "${TESTFLAGS}") {
 			instrumented = instrumented || instrumentedSpeedFlags(testFlagsList) ||
 				figureChangingSpeedFlags(testFlagsList)
+			// A pinned benchtime in the variable is the same uncalibrated
+			// figure on this line as one spelled here: judge the pin the
+			// way the bench expansion below is judged.
+			for _, f := range testFlagsList {
+				if f.name == "benchtime" && benchtimePinned("-benchtime="+f.value) {
+					instrumented = true
+				}
+			}
+		}
+		if benchtimePinned(line) {
+			instrumented = true
 		}
 		if instrumented {
 			t.Errorf("speed figure taken under instrumentation in the Makefile; benchmarks run in the shipped mode (make bench), instrumented gates claim no speed:\n%s", line)
@@ -577,6 +588,9 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"race in subshell", "$(GO) test -bench=. (-race) ./...", true},
 		{"benchmem is not bench", "$(GO) test -benchmem ./...", false},
 		{"benchtime pinned is not a figure alone", "$(GO) test -benchtime=1x ./...", false},
+		{"benchtime pinned beside bench", "$(GO) test -bench=. -benchtime=1x ./...", true},
+		{"benchtime pinned space beside bench", "$(GO) test -bench=. -benchtime 100x ./...", true},
+		{"benchtime duration beside bench", "$(GO) test -bench=. -benchtime=1s ./...", false},
 		{"race without a speed flag", "$(GO) test -race ./...", false},
 		{"echoed bench help", "\techo \"bench: list with: go test $(GOTAGS) -list 'Benchmark.*' $(PKG)\"", false},
 	} {
@@ -999,6 +1013,11 @@ func isaBadLine(text, level string) string {
 // benchmark compiled for GOAMD64=native times vector code the shipped
 // v1/v8.0 binary never runs, which is the same mismatched-level fault
 // the Makefile-wide allowlist below refuses for the shipped targets.
+// A fixed -benchtime Nx beside a speed figure refuses it too, whether
+// it arrives on the line or through $(TESTFLAGS): -benchtime=1x on the
+// test targets ran one uncalibrated iteration through make test-pkg
+// (verified: 1 iter, rc=0) while this model read it clean, because only
+// the bench expansion and the script/workflow scan judged the pin.
 func refuses(command string, testFlagsList []speedFlag) bool {
 	flags := speedFlags(command)
 	if !hasSpeedFigure(flags) {
@@ -1007,12 +1026,24 @@ func refuses(command string, testFlagsList []speedFlag) bool {
 	if _, bad := nonShippedISALevel(command); bad {
 		return true
 	}
+	if benchtimePinned(command) {
+		return true
+	}
 	if instrumentedSpeedFlags(flags) || figureChangingSpeedFlags(flags) ||
 		speedLineBuildEnvInstrumented(command) {
 		return true
 	}
 	if strings.Contains(command, "$(TESTFLAGS)") || strings.Contains(command, "${TESTFLAGS}") {
-		return instrumentedSpeedFlags(testFlagsList) || figureChangingSpeedFlags(testFlagsList)
+		if instrumentedSpeedFlags(testFlagsList) || figureChangingSpeedFlags(testFlagsList) {
+			return true
+		}
+		// The pin can ride in TESTFLAGS alone: the line spells only
+		// $(TESTFLAGS), so judge the expansion's own text.
+		for _, f := range testFlagsList {
+			if f.name == "benchtime" && benchtimePinned("-benchtime="+f.value) {
+				return true
+			}
+		}
 	}
 	return false
 }
