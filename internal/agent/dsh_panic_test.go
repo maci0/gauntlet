@@ -39,15 +39,37 @@ func TestDshProbePanicReleasesWaiters(t *testing.T) {
 	}()
 	<-started
 	waiter := make(chan string, 1)
+	waiterStarted := make(chan struct{})
 	go func() {
+		close(waiterStarted)
 		p, _ := dshDefaultProvider(base, nil)
 		waiter <- p
 	}()
+	<-waiterStarted
 	// The waiter must be parked on the leader's in-flight entry before the
 	// leader is released to panic, or it would simply become a second
 	// leader and this test would prove nothing. Started proves the leader
-	// holds the entry; give the waiter a moment to find it.
-	time.Sleep(50 * time.Millisecond)
+	// holds the entry; waiterStarted proves the waiter goroutine has run,
+	// but neither proves it has taken the inflight lock and parked on the
+	// entry channel. Poll the entry itself (a work count, cheap and under
+	// the mutex) until it exists, instead of sleeping a guessed interval:
+	// a fixed sleep passes in silence when the waiter has not yet been
+	// scheduled (the test then proves only the fresh-probe path) and fails
+	// an unchanged build under load when it has not parked in time.
+	key := "dsh-panic-test"
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		dshProbes.Lock()
+		_, parked := dshProbes.inflight[key]
+		dshProbes.Unlock()
+		if parked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("waiter never parked on the leader's in-flight entry")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	close(release)
 	if got := <-leaderPanicked; got == nil {
 		t.Fatal("leader panic was swallowed, want it propagated")
