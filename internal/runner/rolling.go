@@ -113,7 +113,25 @@ func (r *Runner) openNextLocked(lane int) (loopNo int, opened, mine bool) {
 	if lane >= r.perLoop()*parts && lane >= len(r.resume) {
 		return 0, false, false
 	}
-	order := r.order(loopNo)
+	// order locks pendingMu to consume r.resume, so it self-deadlocks
+	// here where nextFor already holds it. Consume the resume queue
+	// inline instead, under the lock held; only the first loop has one.
+	resume := r.resume
+	r.resume = nil
+	var order []string
+	if len(resume) > 0 {
+		order = resume
+	} else {
+		order = append([]string(nil), r.cfg.Reviews...)
+		for i := len(order) - 1; i > 0; i-- {
+			key := fmt.Sprintf("shuffle\x00%d\x00%d", r.cfg.ResumeLoops+loopNo, i)
+			j := drawIndex(r.seed, key, i+1)
+			order[i], order[j] = order[j], order[i]
+		}
+		if n := r.cfg.MaxReviews; n > 0 && n < len(order) {
+			order = order[:n]
+		}
+	}
 	if len(order) == 0 {
 		return 0, false, false
 	}

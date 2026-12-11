@@ -266,6 +266,8 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		}
 	}
 	var acpIn *os.File
+	// acpSessionID is written by the ACP goroutine and read after the
+	// drain below joins it, so it needs no guard of its own.
 	acpSessionID := ""
 	if o.ACPPrompt != nil {
 		read, write, err := os.Pipe()
