@@ -102,13 +102,13 @@ func Truncate(s string, w int) string {
 	// The repair and the rune count run only over the window that decides
 	// the cut: every code point past w+1 can sit unchanged behind the mark,
 	// so a line megabytes long costs the same as one just past the cap.
-	win, more := cutWindow(s, w)
+	win, more, ascii := cutWindow(s, w)
 	if !more {
 		return Repair(s)
 	}
 	// The mark reports a cut, so it appears only when Clip took one: a string
 	// longer in bytes than w but within w code points comes back whole.
-	if cut := clipRunes(win, w); len(cut) < len(win) || more {
+	if cut := clipRunes(win, w, ascii); len(cut) < len(win) || more {
 		return cut + "…"
 	}
 	return Repair(s)
@@ -120,20 +120,22 @@ func Truncate(s string, w int) string {
 // is behind the ellipsis and never shown; the window's own tail keeps one
 // spare code point so an oversized cluster straddling the boundary is
 // decided by the grapheme walk over the window, as it was over the whole.
-func cutWindow(s string, w int) (string, bool) {
+// ascii reports the first w+1 bytes proved printable ASCII by the fast
+// path below, so clipRunes need not rescan a prefix cutWindow just proved.
+func cutWindow(s string, w int) (string, bool, bool) {
 	if len(s) > w && printableASCIIPrefix(s, w+1) {
-		return s[:w+1], true
+		return s[:w+1], true, true
 	}
 	n := 0
 	for i := 0; i < len(s); {
 		_, size := utf8.DecodeRuneInString(s[i:])
 		n++
 		if n > w {
-			return Repair(s[:i+size]), true
+			return Repair(s[:i+size]), true, false
 		}
 		i += size
 	}
-	return s, false
+	return s, false, false
 }
 
 // RedactHome rewrites the operator's home directory to "~" wherever it appears
@@ -348,8 +350,8 @@ func Clip(s string, max int) string {
 	if len(s) <= max {
 		return Repair(s)
 	}
-	win, _ := cutWindow(s, max)
-	return clipRunes(win, max)
+	win, _, ascii := cutWindow(s, max)
+	return clipRunes(win, max, ascii)
 }
 
 // clipRunes cuts repaired s to at most max code points on a grapheme
@@ -365,7 +367,10 @@ func Clip(s string, max int) string {
 // already known — the count is past max and the prefix to keep is max
 // bytes — whatever follows, at a byte scan's price instead of one
 // segmentation step per character on the lines a stream repeats most.
-func clipRunes(s string, max int) string {
+func clipRunes(s string, max int, asciiPrefix bool) string {
+	if asciiPrefix {
+		return s[:max]
+	}
 	if len(s) > max && printableASCIIPrefix(s, max+1) {
 		return s[:max]
 	}

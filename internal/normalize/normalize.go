@@ -327,17 +327,20 @@ func (n *Normalizer) classify(s string) (Kind, string) {
 	if k, ok := n.classifyDiff(s); ok {
 		return k, ""
 	}
+	// maybeResult and maybeProgress both anchor on anchoredStart(s, "");
+	// compute that leading-space strip once per line instead of twice.
+	start := anchoredStart(s, "")
 	switch {
 	case len(s) > 1 && s[0] == '>' && opencodeHeaderRe.MatchString(s):
 		// Which model an agent picked is worth knowing once; opencode reprints
 		// it, so it is treated as progress and collapsed by verb.
 		return Progress, ""
-	case maybeResult(s):
+	case maybeResult(s, start):
 		return Result, ""
 	case maybeTool(s):
 		return Tool, ""
 	}
-	if maybeProgress(s) {
+	if maybeProgress(s, start) {
 		if m := progressRe.FindStringSubmatchIndex(s); m != nil {
 			return Progress, strings.ToLower(s[m[2]:m[3]])
 		}
@@ -446,16 +449,17 @@ func asciiLower(c byte) byte {
 }
 
 // maybeResult anchors on the exact uppercase protocol words, colon included.
-func maybeResult(s string) bool {
-	t := anchoredStart(s, "")
-	return strings.HasPrefix(t, "RESULT:") || strings.HasPrefix(t, "PATH:") ||
-		strings.HasPrefix(t, "RELEVANT:") || strings.HasPrefix(t, "COMMIT:") ||
-		strings.HasPrefix(t, "SUBJECT:")
+// start is anchoredStart(s, ""), computed once by the caller.
+func maybeResult(s, start string) bool {
+	return strings.HasPrefix(start, "RESULT:") || strings.HasPrefix(start, "PATH:") ||
+		strings.HasPrefix(start, "RELEVANT:") || strings.HasPrefix(start, "COMMIT:") ||
+		strings.HasPrefix(start, "SUBJECT:")
 }
 
 // maybeProgress gates progressRe: an anchored verb at a word boundary.
-func maybeProgress(s string) bool {
-	return hasAnchoredWordIn(anchoredStart(s, ""), &progressByFirst)
+// start is anchoredStart(s, ""), computed once by the caller.
+func maybeProgress(s, start string) bool {
+	return hasAnchoredWordIn(start, &progressByFirst)
 }
 
 // maybeTool: an anchored tool word, optionally behind the decoration
