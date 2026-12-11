@@ -750,13 +750,15 @@ func analysisCommand(line string) (string, bool) {
 		if strings.HasPrefix(trimmed[:i], "echo ") {
 			continue
 		}
-		// A version guard (`if [ "$(node --version)" != ... ]`) invokes the
-		// tool only to compare it against its pin. It is not an analysis
-		// command: locally the same drift is a note in check-scripts (the
+		// A version probe invokes the tool only to compare or record its
+		// version (`nodever=$(node --version)`, `if [ "$(node --version)" != ... ]`):
+		// the tool sits inside a command substitution and the line carries
+		// `--version`, but no check runs. It is not an analysis command:
+		// locally the same drift is a note in check-scripts (the
 		// developer's node is their choice), while in CI it fails the job
 		// (the runner image is a fixed input), so the two spellings differ
 		// on purpose and neither reproduces the other.
-		if strings.HasPrefix(trimmed, "if [") && strings.Contains(trimmed, "--version") {
+		if strings.Contains(trimmed[:i], "$(") && strings.Contains(cmd, "--version") {
 			continue
 		}
 		return cmd, true
@@ -1052,7 +1054,7 @@ func readLicense(t *testing.T, dir, module string) string {
 func licenseKind(body string) string {
 	switch {
 	case strings.Contains(body, "Redistribution and use in source and binary forms") &&
-		nonEndorsement.MatchString(body):
+		nonEndorsement(body):
 		return "BSD-3-Clause"
 	case strings.Contains(body, "Redistribution and use in source and binary forms"):
 		return "BSD-2-Clause"
@@ -1063,7 +1065,7 @@ func licenseKind(body string) string {
 	case strings.Contains(body, "MIT License"):
 		return "MIT"
 	case strings.Contains(body, "Permission is hereby granted") &&
-		!nonEndorsement.MatchString(body):
+		!nonEndorsement(body):
 		return "MIT"
 	default:
 		return "unknown"
@@ -1075,8 +1077,36 @@ var pseudoVersion = regexp.MustCompile(`\d{14}-[0-9a-f]{12}$`)
 // nonEndorsement is the third BSD condition, the one that separates
 // BSD-3-Clause from BSD-2-Clause. Projects word it with a singular or a
 // plural name ("Neither the name of ...", "Neither the names of ..."), so
-// the marker is the endorsement clause, not the count of bullets.
-var nonEndorsement = regexp.MustCompile(`(?i)neither the names? of`)
+// the marker is the endorsement clause, not the count of bullets. The
+// release binary's scanner (internal/sbom) carries the same scan; it is
+// duplicated here because this test package may not import that helper's
+// logic ahead of licenseKind's own verdict.
+func nonEndorsement(body string) bool {
+	const stem = "neither the name"
+	for i := 0; i+len(stem) <= len(body); i++ {
+		if foldByte(body[i]) != 'n' {
+			continue
+		}
+		if !strings.EqualFold(body[i:i+len(stem)], stem) {
+			continue
+		}
+		rest := body[i+len(stem):]
+		if len(rest) > 0 && (rest[0] == 's' || rest[0] == 'S') {
+			rest = rest[1:]
+		}
+		if len(rest) >= 3 && strings.EqualFold(rest[:3], " of") {
+			return true
+		}
+	}
+	return false
+}
+
+func foldByte(b byte) byte {
+	if 'A' <= b && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
 
 var richPinned = regexp.MustCompile(`rich==([0-9][0-9A-Za-z._-]*)`)
 
