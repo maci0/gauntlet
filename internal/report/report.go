@@ -34,6 +34,7 @@ type Serialized struct {
 	W  io.Writer
 }
 
+// Write locks, writes p as one unit, and unlocks.
 func (s *Serialized) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -60,12 +61,14 @@ type ErrWriter struct {
 	Err error
 }
 
+// Printf writes one formatted line unless an earlier write already failed.
 func (e *ErrWriter) Printf(format string, args ...any) {
 	if e.Err == nil {
 		_, e.Err = fmt.Fprintf(e.Out, format, args...)
 	}
 }
 
+// Println writes one line unless an earlier write already failed.
 func (e *ErrWriter) Println(args ...any) {
 	if e.Err == nil {
 		_, e.Err = fmt.Fprintln(e.Out, args...)
@@ -113,6 +116,7 @@ type Reporter struct {
 // recomputes.
 type prefixKey struct{ review, tag string }
 
+// Logf writes one timestamped line through the Reporter lock.
 func (r *Reporter) Logf(at time.Time, format string, args ...any) {
 	r.write(r.timestamped(at, fmt.Sprintf(format, args...)))
 }

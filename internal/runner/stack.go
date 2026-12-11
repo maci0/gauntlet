@@ -34,6 +34,7 @@ type StackDirtyError struct {
 	Untracked []string
 }
 
+// Error reports how many uncommitted files a stacked run would exclude.
 func (e *StackDirtyError) Error() string {
 	if e == nil {
 		return "stacked PR confirmation required"

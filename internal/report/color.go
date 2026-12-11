@@ -24,16 +24,27 @@ func (p Palette) wrap(code, s string) string {
 	return "\x1b[" + code + "m" + s + "\x1b[0m"
 }
 
+// Bold wraps s in the bold code.
 func (p Palette) Bold(s string) string { return p.wrap("1", s) }
 
 // Think renders reasoning: dim and italic, so it stays legible but visibly
 // subordinate to what the agent actually wrote.
-func (p Palette) Think(s string) string  { return p.wrap("2;3", s) }
-func (p Palette) Dim(s string) string    { return p.wrap("2", s) }
-func (p Palette) Red(s string) string    { return p.wrap("31", s) }
-func (p Palette) Green(s string) string  { return p.wrap("32", s) }
+func (p Palette) Think(s string) string { return p.wrap("2;3", s) }
+
+// Dim wraps s in the dim code.
+func (p Palette) Dim(s string) string { return p.wrap("2", s) }
+
+// Red wraps s in the red code.
+func (p Palette) Red(s string) string { return p.wrap("31", s) }
+
+// Green wraps s in the green code.
+func (p Palette) Green(s string) string { return p.wrap("32", s) }
+
+// Yellow wraps s in the yellow code.
 func (p Palette) Yellow(s string) string { return p.wrap("33", s) }
-func (p Palette) Blue(s string) string   { return p.wrap("34", s) }
+
+// Blue wraps s in the blue code.
+func (p Palette) Blue(s string) string { return p.wrap("34", s) }
 
 // Consumer-facing environment variables this package reads. One definition,
 // so the help screen's environment section (helpEnvVars in help.go) cannot

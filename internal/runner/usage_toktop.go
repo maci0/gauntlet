@@ -33,10 +33,12 @@ const transcriptSource = "toktop"
 
 type watcher struct{ w *agentusage.Watcher }
 
+// Run forwards each transcript sample as output and thinking counts.
 func (t watcher) Run(ctx context.Context, onChange func(output, thinking int)) {
 	t.w.Run(ctx, 0, func(s agentusage.Sample) { onChange(s.Output, s.Thinking) })
 }
 
+// Final polls the transcript once for the last reading.
 func (t watcher) Final() (int, int) {
 	s := t.w.Poll()
 	return s.Output, s.Thinking
