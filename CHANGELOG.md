@@ -44,6 +44,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- The site's entry document now carries its revalidation policy at `/` as
+  well as `/index.html`, and the page preloads the wordmark its colour
+  scheme selects, so a first visit neither serves the document on the
+  platform default nor waits a round trip for the first paint's image.
 - A speed flag beside an instrumented build in `TESTFLAGS` is now refused
   in every spelling at run time, not only in the expanded command: the
   `make test*` and `make cover` guards read `=false`/`=0` on a value flag

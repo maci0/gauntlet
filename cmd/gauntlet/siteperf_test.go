@@ -96,6 +96,20 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 	if strings.Contains(logo, `loading="lazy"`) {
 		t.Error("the wordmark above the fold is lazy-loaded, so the heading paints without its name")
 	}
+	// The wordmark is the first paint, so the page preloads the one its
+	// colour scheme selects: `media` keeps the unmatched scheme's file
+	// off the wire, and `fetchpriority="high"` alone only reorders
+	// requests the parser has already reached. A preload dropped for one
+	// scheme, or pointed at the other scheme's file, costs a round trip
+	// on that scheme's first paint while the img tag still looks eager.
+	for _, want := range []string{
+		`<link rel="preload" href="logo-light.svg" as="image" type="image/svg+xml" media="(prefers-color-scheme: light)">`,
+		`<link rel="preload" href="logo-dark.svg" as="image" type="image/svg+xml" media="(prefers-color-scheme: dark)">`,
+	} {
+		if !strings.Contains(readSiteFile(t, "index.html"), want) {
+			t.Errorf("the page does not preload %s", want)
+		}
+	}
 	// The WebP twins a WebP-capable browser downloads instead of the PNG.
 	// Each is RIFF/WEBP with a lossless VP8L chunk at the source's canvas
 	// size, smaller than the PNG at the same width, and the picture must

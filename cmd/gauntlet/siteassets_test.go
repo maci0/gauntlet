@@ -146,4 +146,30 @@ func TestSiteHeadersGiveEveryPublishedAssetACachePolicy(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("site/public ships no published asset for _headers to cover; the walk is broken, not the site")
 	}
+	// Visitors request `/`, not `/index.html`, and header rules match the
+	// request path: a block naming only the file never fires for the
+	// entry document, which then serves with the platform default
+	// instead of the revalidation policy above. Both spellings need the
+	// same Cache-Control, so dropping either is a failure here rather
+	// than a deploy that quietly caches the page on a guess.
+	for _, path := range []string{"/", "/index.html"} {
+		at, ok := blocks[path]
+		if !ok {
+			t.Errorf("site/public/_headers names no block for %s, so the entry document serves there with no Cache-Control", path)
+			continue
+		}
+		policy := ""
+		for _, line := range lines[at+1:] {
+			if strings.TrimSpace(line) == "" {
+				break
+			}
+			if strings.Contains(line, "Cache-Control:") {
+				policy = line
+				break
+			}
+		}
+		if !strings.Contains(policy, "max-age=0") || !strings.Contains(policy, "must-revalidate") {
+			t.Errorf("site/public/_headers gives %s %q, want the revalidation policy the deploy relies on", path, policy)
+		}
+	}
 }
