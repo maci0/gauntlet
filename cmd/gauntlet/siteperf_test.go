@@ -117,12 +117,16 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 		prevBytes = size
 	}
 	// Pixel proof that each variant is the dashboard scaled, not another
-	// picture at the right size. Each sampled variant pixel is compared
-	// with the average of the source box it maps to (the resize footprint),
+	// picture at the right size. Each variant pixel is compared with
+	// the average of the source box it maps to (the resize footprint),
 	// summed over channels; a true variant scores about 5 here, a wrong
 	// screenshot about 27, so the ceiling leaves re-encode headroom while
-	// refusing a planted wrong image. A sample count is asserted so a
-	// degenerate comparison (every sample skipped) cannot pass vacuously.
+	// refusing a planted wrong image. Every pixel is examined:
+	// sampling every seventh pixel in both axes would let a fault
+	// confined between sampled rows or columns pass unseen, so the
+	// stride is 1 and the examined count is asserted against the
+	// full canvas so a degenerate comparison (every pixel skipped)
+	// cannot pass vacuously.
 	decodeSitePNG := func(name string) image.Image {
 		t.Helper()
 		f, err := os.Open(filepath.Join(siteRoot(t), name))
@@ -141,7 +145,7 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 	for _, name := range []string{"dashboard-928.png", "dashboard-1856.png"} {
 		vImg := decodeSitePNG(name)
 		vb := vImg.Bounds()
-		const stride = 7
+		const stride = 1
 		var sum float64
 		var samples int64
 		for y := vb.Min.Y; y < vb.Max.Y; y += stride {
@@ -171,8 +175,8 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 				samples++
 			}
 		}
-		if samples < 1000 {
-			t.Fatalf("%s pixel proof sampled only %d pixels; the comparison did not run", name, samples)
+		if want := int64(vb.Dx() * vb.Dy()); samples != want {
+			t.Fatalf("%s pixel proof examined %d pixels, want every one of its %d; the comparison did not run in full", name, samples, want)
 		}
 		if mean := sum / float64(samples); mean > 12 {
 			t.Errorf("%s differs from dashboard.png by %d per sampled pixel on average (channel sum), want at most 12: it is not the dashboard scaled to its name", name, int(mean))
@@ -370,7 +374,13 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 		// alone would pass a blurry re-encode: ffmpeg decodes it and
 		// the RGBA mean absolute difference against its PNG stays under
 		// the same sample ceiling the resized variants are held to,
-		// rather than the exact equality a lossless twin owes.
+		// rather than the exact equality a lossless twin owes. A local
+		// run without ffmpeg reaches here only after logging that the
+		// WebP proof decides nothing; this arm must say the same of
+		// itself, or an undecoded AVIF passes as proved.
+		if ffmpegErr != nil {
+			t.Logf("ffmpeg not on PATH: the AVIF pixel proof for %s did not run and decides nothing: %v", name, ffmpegErr)
+		}
 		if ffmpegErr == nil {
 			cmd := exec.Command(ffmpeg, "-v", "error", "-i", filepath.Join(siteRoot(t), name), "-f", "rawvideo", "-pix_fmt", "rgba", "-")
 			var out, errb bytes.Buffer
@@ -390,17 +400,21 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 			if len(avifPx) == 0 || len(avifPx) != len(pngPx) {
 				t.Fatalf("%s decodes to %d RGBA bytes, its PNG %s to %d: the canvases differ", name, len(avifPx), pngName, len(pngPx))
 			}
+			// Every channel is examined, not every 97th pixel:
+			// a stride over pixels lets a blur or erased band between
+			// sampled pixels pass while the sampled mean stays under
+			// the ceiling (the full mean runs about 3x the stride-97
+			// figure on the shipped twins), so the denominator is the
+			// true channel count and the loop visits each channel.
 			var sum float64
-			for i := 0; i+3 < len(avifPx) && i+3 < len(pngPx); i += 4 * 97 {
-				for c := 0; c < 4; c++ {
-					d := float64(avifPx[i+c]) - float64(pngPx[i+c])
-					if d < 0 {
-						d = -d
-					}
-					sum += d
+			for i := range avifPx {
+				d := float64(avifPx[i]) - float64(pngPx[i])
+				if d < 0 {
+					d = -d
 				}
+				sum += d
 			}
-			if mean := sum / float64(len(avifPx)/4/97*4); mean > 4 {
+			if mean := sum / float64(len(avifPx)); mean > 4 {
 				t.Errorf("%s differs from %s by %.1f per sampled channel on average, want at most 4: it is not the dashboard at a readable quality", name, pngName, mean)
 			}
 		}
