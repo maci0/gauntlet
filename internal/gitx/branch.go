@@ -32,6 +32,19 @@ func trimLineEnd(line string) string {
 // one way cannot be listed the other.
 func refNames(out []byte) []string {
 	var names []string
+	eachLine(out, func(line []byte) {
+		if name := trimLineEnd(string(line)); name != "" {
+			names = append(names, name)
+		}
+	})
+	return names
+}
+
+// eachLine calls fn once per newline-terminated line of out, with the
+// terminator stripped, without copying: callers that only inspect a line
+// (renamedAlready, BranchUpstream) avoid one allocation per ref plus the
+// slice the old refNames-then-split path built. fn must not retain line.
+func eachLine(out []byte, fn func(line []byte)) {
 	for len(out) > 0 {
 		var line []byte
 		if i := bytes.IndexByte(out, '\n'); i >= 0 {
@@ -39,11 +52,8 @@ func refNames(out []byte) []string {
 		} else {
 			line, out = out, nil
 		}
-		if name := trimLineEnd(string(line)); name != "" {
-			names = append(names, name)
-		}
+		fn(bytes.TrimSuffix(line, []byte("\r")))
 	}
-	return names
 }
 
 // CurrentBranch returns the checked-out branch name. A detached HEAD is
@@ -684,15 +694,16 @@ func (r *Repo) renamedAlready(ctx context.Context, from, to string) bool {
 		return false // let the rename below report the failure
 	}
 	var fromSeen, toSeen bool
-	for _, line := range refNames(out) {
-		ref, _, _ := strings.Cut(line, "\t")
-		switch ref {
-		case "refs/heads/" + from:
+	fromRef, toRef := "refs/heads/"+from, "refs/heads/"+to
+	eachLine(out, func(line []byte) {
+		ref, _, _ := bytes.Cut(line, []byte("\t"))
+		switch string(ref) {
+		case fromRef:
 			fromSeen = true
-		case "refs/heads/" + to:
+		case toRef:
 			toSeen = true
 		}
-	}
+	})
 	return !fromSeen && toSeen
 }
 
@@ -954,11 +965,29 @@ func (r *Repo) BranchUpstream(ctx context.Context, branch string) (remote, ref s
 	if err != nil {
 		return "", "", err
 	}
-	for _, line := range refNames(out) {
-		fields := strings.Split(line, "\t")
-		if len(fields) == 3 && fields[0] == target && fields[1] != "" && fields[1] != "." && strings.HasPrefix(fields[2], "refs/heads/") {
-			return fields[1], fields[2], nil
+	var remoteName, upstreamRef string
+	eachLine(out, func(line []byte) {
+		if remoteName != "" {
+			return
 		}
+		f0, rest, ok0 := bytes.Cut(line, []byte("\t"))
+		if !ok0 || string(f0) != target {
+			return
+		}
+		f1, f2, ok1 := bytes.Cut(rest, []byte("\t"))
+		if !ok1 || bytes.IndexByte(f2, '\t') >= 0 {
+			return
+		}
+		if len(f1) == 0 || string(f1) == "." {
+			return
+		}
+		if string(f2) == "" || !bytes.HasPrefix(f2, []byte("refs/heads/")) {
+			return
+		}
+		remoteName, upstreamRef = string(f1), string(f2)
+	})
+	if remoteName != "" {
+		return remoteName, upstreamRef, nil
 	}
 	return "", "", fmt.Errorf("branch %q needs an upstream branch on a remote", branch)
 }

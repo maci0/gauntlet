@@ -4,6 +4,7 @@
 package gitx
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -136,18 +137,25 @@ func (r *Repo) verifySnapshot(ctx context.Context, s Snapshot) error {
 	}
 	// One answer line per input, in order: the bare type for a hit, and
 	// "<sha> missing" for a miss (the format is ignored on a miss), so a
-	// miss is told by its suffix, not by counting fields.
-	var lines []string
-	if s := strings.TrimSpace(string(out)); s != "" {
-		lines = strings.Split(s, "\n")
-	}
-	if len(lines) != len(objects) {
-		return fmt.Errorf("cannot read snapshot objects: git cat-file answered %d of %d lookups", len(lines), len(objects))
-	}
-	for i, o := range objects {
-		if typ := strings.TrimSpace(lines[i]); typ != o.kind {
-			return fmt.Errorf("snapshot %s %s is no longer in the object store", o.kind, o.sha)
+	// miss is told by its suffix, not by counting fields. Walk the bytes
+	// directly: TrimSpace+Split built a string and a slice per Restore.
+	n, bad := 0, -1
+	eachLine(out, func(line []byte) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			return
 		}
+		if n < len(objects) && string(line) != objects[n].kind && bad < 0 {
+			bad = n
+		}
+		n++
+	})
+	if n != len(objects) {
+		return fmt.Errorf("cannot read snapshot objects: git cat-file answered %d of %d lookups", n, len(objects))
+	}
+	if bad >= 0 {
+		o := objects[bad]
+		return fmt.Errorf("snapshot %s %s is no longer in the object store", o.kind, o.sha)
 	}
 	return nil
 }
