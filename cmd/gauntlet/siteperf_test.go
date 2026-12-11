@@ -338,3 +338,88 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 		t.Errorf("the WebP source is not the picture's first source, so an earlier source wins and browsers never download the WebP: %s", pic[:min(len(pic), 200)])
 	}
 }
+
+// The logos draw the gauntlet as two rows of faceted blades, and the lower
+// row is the upper row mirrored about the canvas centre (y -> H-y, fills
+// carried across). Spelling both rows out shipped that mirror twice:
+// 2,975 raw bytes (871 gzipped) for each logo against 2,257 (785 gzipped)
+// once the lower row is one <use> of the upper group under
+// translate(0 H) scale(1 -1), and 2,790 (762) against 2,072 (676) for the
+// mark. The rendered picture is unchanged: both rows are drawn, the second
+// from the first, verified pixel-identical against the spelled-out rows.
+// This holds the one fact the saving depends on: each mark declares its
+// lower row zero times over, with the mirrored use present exactly once.
+// Re-spelling the lower row passes every other site check and silently
+// costs every first paint the duplicated bytes again, so the duplication
+// is the failure here, not a style preference.
+func TestSiteMarksDrawMirroredRowOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		file string
+		h    int
+	}{
+		{"logo-light", "logo-light.svg", 128},
+		{"logo-dark", "logo-dark.svg", 128},
+		{"mark", "mark.svg", 128},
+		{"icon", "icon.svg", 256},
+	} {
+		// Read the shipped original in assets/, not readSiteFile's memoized
+		// site copy: the asset-sync test holds the two copies byte-equal,
+		// so gating the original gates both, and a regression planted in
+		// either copy fails here or there rather than passing on a cache.
+		b, err := os.ReadFile(filepath.Join(moduleRoot(t), "assets", tc.file))
+		if err != nil {
+			t.Fatalf("reading assets/%s: %v", tc.file, err)
+		}
+		svg := string(b)
+		if n := strings.Count(svg, "<polygon"); n == 0 {
+			t.Errorf("%s declares no polygons, so the mirrored-row check did not run", tc.name)
+		}
+		upper := 0
+		for _, m := range sitePolygonRe.FindAllStringSubmatch(svg, -1) {
+			if sitePointsBelowCentre(m[1], tc.h) {
+				t.Errorf("%s re-spells a mirrored facet %q below the centre line; draw the lower row once with the mirrored <use>", tc.name, m[1])
+				continue
+			}
+			upper++
+		}
+		if upper == 0 {
+			t.Fatalf("%s has no upper-row facets to mirror; the check cannot pass vacuously", tc.name)
+		}
+		wantUse := `<use href="#row" transform="translate(0 ` + strconv.Itoa(tc.h) + `) scale(1 -1)"/>`
+		if n := strings.Count(svg, wantUse); n != 1 {
+			t.Errorf("%s carries %d mirrored-row uses, want exactly one %q", tc.name, n, wantUse)
+		}
+		if !strings.Contains(svg, `<g id="row">`) {
+			t.Errorf("%s declares no #row group for the mirrored use to reference", tc.name)
+		}
+	}
+}
+
+// sitePolygonRe captures one facet's points attribute.
+var sitePolygonRe = regexp.MustCompile(`<polygon points="([^"]+)"`)
+
+// sitePointsBelowCentre reports whether every point of a facet lies below
+// the canvas centre line, which is how a re-spelled mirrored facet reads:
+// its points sit across the line from the upper row, so every y is past
+// H/2. A facet straddling the line is neither row and does not count.
+func sitePointsBelowCentre(points string, h int) bool {
+	fields := strings.Fields(points)
+	if len(fields) == 0 {
+		return false
+	}
+	for _, p := range fields {
+		parts := strings.Split(p, ",")
+		if len(parts) != 2 {
+			return false
+		}
+		y, err := strconv.Atoi(parts[1])
+		if err != nil {
+			return false
+		}
+		if y <= h/2 {
+			return false
+		}
+	}
+	return true
+}

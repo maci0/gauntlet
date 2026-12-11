@@ -22,6 +22,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Changed
+
+- The site's logos and mark draw their lower blade row once, as a mirrored
+  `<use>` of the upper row, instead of spelling the mirrored facets twice:
+  each logo drops from 2,975 to 2,257 bytes (871 to 785 gzipped) on a
+  first paint that downloads the scheme's logo, with no change to the
+  rendered marks.
+
 ### Fixed
 
 - `make check-scripts` is green again: `fast_picks` in

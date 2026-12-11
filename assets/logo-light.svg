@@ -14,8 +14,21 @@
     </linearGradient>
   </defs>
   <g>
-    <polygon points="6,16 22,16 38,50 22,50" fill="#536878"/><polygon points="6,16 22,16 30,33 22,50" fill="#7b91a3" fill-opacity="0.72"/><polygon points="22,16 38,50 30,50 18,26" fill="#364857" fill-opacity="0.55"/><polygon points="30,16 46,16 62,50 46,50" fill="#536878"/><polygon points="30,16 46,16 54,33 46,50" fill="#7b91a3" fill-opacity="0.72"/><polygon points="46,16 62,50 54,50 42,26" fill="#364857" fill-opacity="0.55"/><polygon points="54,16 70,16 86,50 70,50" fill="#536878"/><polygon points="54,16 70,16 78,33 70,50" fill="#7b91a3" fill-opacity="0.72"/><polygon points="70,16 86,50 78,50 66,26" fill="#364857" fill-opacity="0.55"/><polygon points="78,16 94,16 110,50 94,50" fill="#536878"/><polygon points="78,16 94,16 102,33 94,50" fill="#7b91a3" fill-opacity="0.72"/><polygon points="94,16 110,50 102,50 90,26" fill="#364857" fill-opacity="0.55"/>
-    <polygon points="6,112 22,112 38,78 22,78" fill="#536878"/><polygon points="6,112 22,112 30,95 22,78" fill="#7b91a3" fill-opacity="0.72"/><polygon points="22,112 38,78 30,78 18,102" fill="#364857" fill-opacity="0.55"/><polygon points="30,112 46,112 62,78 46,78" fill="#536878"/><polygon points="30,112 46,112 54,95 46,78" fill="#7b91a3" fill-opacity="0.72"/><polygon points="46,112 62,78 54,78 42,102" fill="#364857" fill-opacity="0.55"/><polygon points="54,112 70,112 86,78 70,78" fill="#536878"/><polygon points="54,112 70,112 78,95 70,78" fill="#7b91a3" fill-opacity="0.72"/><polygon points="70,112 86,78 78,78 66,102" fill="#364857" fill-opacity="0.55"/><polygon points="78,112 94,112 110,78 94,78" fill="#536878"/><polygon points="78,112 94,112 102,95 94,78" fill="#7b91a3" fill-opacity="0.72"/><polygon points="94,112 110,78 102,78 90,102" fill="#364857" fill-opacity="0.55"/>
+    <g id="row">
+      <polygon points="6,16 22,16 38,50 22,50" fill="#536878"/>
+      <polygon points="6,16 22,16 30,33 22,50" fill="#7b91a3" fill-opacity="0.72"/>
+      <polygon points="22,16 38,50 30,50 18,26" fill="#364857" fill-opacity="0.55"/>
+      <polygon points="30,16 46,16 62,50 46,50" fill="#536878"/>
+      <polygon points="30,16 46,16 54,33 46,50" fill="#7b91a3" fill-opacity="0.72"/>
+      <polygon points="46,16 62,50 54,50 42,26" fill="#364857" fill-opacity="0.55"/>
+      <polygon points="54,16 70,16 86,50 70,50" fill="#536878"/>
+      <polygon points="54,16 70,16 78,33 70,50" fill="#7b91a3" fill-opacity="0.72"/>
+      <polygon points="70,16 86,50 78,50 66,26" fill="#364857" fill-opacity="0.55"/>
+      <polygon points="78,16 94,16 110,50 94,50" fill="#536878"/>
+      <polygon points="78,16 94,16 102,33 94,50" fill="#7b91a3" fill-opacity="0.72"/>
+      <polygon points="94,16 110,50 102,50 90,26" fill="#364857" fill-opacity="0.55"/>
+    </g>
+    <use href="#row" transform="translate(0 128) scale(1 -1)"/>
     <!-- Luminous teal gauntlet arrow -->
     <path d="M4 60 H100 L93 50 L124 64 L93 78 L100 68 H4 Z" fill="url(#beam)"/>
     <path d="M18 62.5 H106 L116 64 L106 65.5 H18 Z" fill="url(#beamCore)"/>
