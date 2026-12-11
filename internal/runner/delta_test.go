@@ -4,9 +4,13 @@
 package runner
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/maci0/gauntlet/internal/gitx"
 )
@@ -136,5 +140,70 @@ func TestDelta(t *testing.T) {
 					tc.before, tc.after, ins, del, tc.wantIns, tc.wantDel)
 			}
 		})
+	}
+}
+
+// TestACPProbesRunOncePerKey pins probe memoization by work count, not wall
+// time: concurrent lanes and later launches against one binary exec its
+// probe once. Counting execs fails on unmemoized code directly; a timing
+// check passes on a fast host while every launch re-execs. A cancelled
+// probe stores nothing, so the next caller probes fresh.
+func TestACPProbesRunOncePerKey(t *testing.T) {
+	dir := t.TempDir()
+	counter := filepath.Join(dir, "calls")
+	bin := fakeAgent(t, dir, "agent", `echo probe >> "`+counter+`"; echo 'Agent Client Protocol'`)
+	lines := func() int64 {
+		b, err := os.ReadFile(counter)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return 0
+			}
+			t.Fatal(err)
+		}
+		n := int64(0)
+		for _, c := range b {
+			if c == '\n' {
+				n++
+			}
+		}
+		return n
+	}
+	before := probeExecCount()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if !subcommandACP(t.Context(), bin, dir) {
+				t.Error("subcommandACP = false through a concurrent probe")
+			}
+		})
+	}
+	wg.Wait()
+	if n := lines(); n != 1 {
+		t.Fatalf("concurrent probes exec'd %d times, want 1 (singleflight)", n)
+	}
+	if got := probeExecCount() - before; got != 1 {
+		t.Fatalf("probe execs rose %d under concurrency, want 1", got)
+	}
+	for range 3 {
+		if !subcommandACP(t.Context(), bin, dir) {
+			t.Fatal("memoised probe read false")
+		}
+	}
+	if n := lines(); n != 1 {
+		t.Fatalf("memoised probes exec'd %d times, want still 1", n)
+	}
+	// Cancelled: nothing stored, next caller probes fresh.
+	slow := fakeAgent(t, dir, "slow", "sleep 30")
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if subcommandACP(ctx, slow, dir) {
+		t.Fatal("a cancelled probe reported success")
+	}
+	afterCancel := probeExecCount()
+	if subcommandACP(context.Background(), slow, dir) {
+		t.Fatal("sleeper probe should not detect ACP")
+	}
+	if probeExecCount() <= afterCancel {
+		t.Fatal("probe after a cancelled one did not re-exec: aborted answer was stored")
 	}
 }

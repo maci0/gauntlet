@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -188,8 +189,11 @@ var errArchivedKimi = errors.New("kimi-cli 1.52.0 no longer runs prompts; instal
 // would be served the cached answer for its predecessor, and the gate
 // would pass or fail a launch on a program that is no longer there.
 // Lanes probe concurrently, so one in-flight answer is shared
-// (singleflight) rather than exec'd once per lane. A probe a cancelled
-// context cut short stores nothing: cancellation is this caller's state,
+// (singleflight) rather than exec'd once per lane.
+// TestACPProbesRunOncePerKey counts execs so a memoization regression fails
+// as a test, not as slower launches a benchmark without a budget would
+// pass. A probe a cancelled context cut short stores nothing: cancellation
+// is this caller's state,
 // not the binary's, and caching its false would misreport every later
 // launch. The cache is process-lifetime and unbounded in entries, but its
 // keys are the handful of agent binaries a run addresses, so the bound is
@@ -253,6 +257,7 @@ func runProbe[T any](store map[acpProbeKey]T, key acpProbeKey, fn func() (T, boo
 		c := &acpProbeCall{done: make(chan struct{})}
 		acpProbes.calls[key] = c
 		acpProbes.Unlock()
+		probeExecs.Add(1)
 		v, done := fn()
 		acpProbes.Lock()
 		if done {
@@ -272,6 +277,14 @@ func probeBool(key acpProbeKey, fn func() (bool, bool)) bool {
 func probeStr(key acpProbeKey, fn func() (string, bool)) string {
 	return runProbe(acpProbes.strs, key, fn)
 }
+
+// probeExecs counts probe fn runs process-wide. Memoization is proved by
+// counting execs, not by wall time on a shared machine: a cache that stopped
+// memoizing would pass a timing check on a fast host while exec'ing once per
+// launch. TestACPProbesRunOncePerKey reads it; no verdict reads it.
+var probeExecs atomic.Int64
+
+func probeExecCount() int64 { return probeExecs.Load() }
 
 func archivedKimi(parent context.Context, binary, dir string) bool {
 	return probeBool(probeKey(binary, dir, "--version"), func() (bool, bool) {
