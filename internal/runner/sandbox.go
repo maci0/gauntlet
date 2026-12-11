@@ -49,6 +49,74 @@ func commonDirFor(cwd string) (string, error) {
 	return common, nil
 }
 
+// sandboxRootsCache memoizes sandboxRoots per launch inputs. The roots a
+// launch gets are a pure function of the checkout, the tool, the user's
+// --sandbox-write list, and the environment (HOME, TMPDIR, the opencode XDG
+// and config variables): none of those moves during a run, yet every agent
+// launch re-derives them, MkdirAll'ing each agent-state dir, EvalSymlinks'ing
+// every root, and sorting the list, before confinedCommand re-marshals the
+// identical slice to JSON. Retries of one review and lanes of one run share
+// the answer; a changed input keys a fresh derivation. The re-exec'd child
+// re-derives its own policy from the argv it was handed, so the cache lives
+// only in the launching process, which is the only place it is read.
+var sandboxRootsCache = struct {
+	sync.Mutex
+	m map[string][]string
+}{m: map[string][]string{}}
+
+func sandboxRootsKey(o procOpts) string {
+	var b strings.Builder
+	b.Grow(len(o.Dir) + len(o.Tool) + 64)
+	b.WriteString(o.Dir)
+	b.WriteByte(0)
+	b.WriteString(o.Tool)
+	b.WriteByte(0)
+	b.WriteString(os.Getenv("HOME"))
+	b.WriteByte(0)
+	b.WriteString(os.Getenv("TMPDIR"))
+	b.WriteByte(0)
+	b.WriteString(os.Getenv("XDG_DATA_HOME"))
+	b.WriteByte(0)
+	b.WriteString(os.Getenv("XDG_STATE_HOME"))
+	b.WriteByte(0)
+	b.WriteString(os.Getenv("XDG_CACHE_HOME"))
+	b.WriteByte(0)
+	b.WriteString(os.Getenv("XDG_CONFIG_HOME"))
+	b.WriteByte(0)
+	b.WriteString(os.Getenv("OPENCODE_CONFIG_DIR"))
+	for _, w := range o.SandboxWrite {
+		b.WriteByte(0)
+		b.WriteString(w)
+	}
+	return b.String()
+}
+
+func sandboxRootsCached(o procOpts) ([]string, error) {
+	// o.Dir reaches the derivation through filepath.Abs, so key on that
+	// form: a relative and an absolute spelling of one checkout share one
+	// entry instead of deriving twice.
+	absDir, err := filepath.Abs(o.Dir)
+	if err != nil {
+		return nil, err
+	}
+	o.Dir = absDir
+	key := sandboxRootsKey(o)
+	sandboxRootsCache.Lock()
+	if v, ok := sandboxRootsCache.m[key]; ok {
+		sandboxRootsCache.Unlock()
+		return v, nil
+	}
+	sandboxRootsCache.Unlock()
+	roots, err := sandboxRoots(o)
+	if err != nil {
+		return nil, err
+	}
+	sandboxRootsCache.Lock()
+	sandboxRootsCache.m[key] = roots
+	sandboxRootsCache.Unlock()
+	return roots, nil
+}
+
 // sandboxStateDirs is each tool's writable state under HOME. Package state,
 // not a per-launch map literal: sandboxRoots runs on every agent launch.
 var sandboxStateDirs = map[string][]string{
@@ -109,7 +177,7 @@ func sandboxCommand(cmd *exec.Cmd, o procOpts) (*exec.Cmd, error) {
 	if cmd.Err != nil {
 		return nil, cmd.Err
 	}
-	roots, err := sandboxRoots(o)
+	roots, err := sandboxRootsCached(o)
 	if err != nil {
 		return nil, err
 	}
