@@ -272,7 +272,23 @@ func runProbeCtx[T any](ctx context.Context, store map[acpProbeKey]T, key acpPro
 		acpProbes.calls[key] = c
 		acpProbes.Unlock()
 		probeExecs.Add(1)
-		v, done := fn()
+		// A panicking leader must still retire its in-flight entry and
+		// wake its waiters: without this, a waiter parks forever on a
+		// call nobody will finish, and Background-context callers have
+		// no cancellation to escape with. The panic re-raises after
+		// cleanup so it is not swallowed.
+		v, done := func() (v T, done bool) {
+			defer func() {
+				if p := recover(); p != nil {
+					acpProbes.Lock()
+					delete(acpProbes.calls, key)
+					close(c.done)
+					acpProbes.Unlock()
+					panic(p)
+				}
+			}()
+			return fn()
+		}()
 		acpProbes.Lock()
 		if done {
 			store[key] = v

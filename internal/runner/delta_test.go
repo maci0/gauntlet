@@ -100,6 +100,52 @@ func TestRunProbeWaiterReturnsOnContextCancel(t *testing.T) {
 	}
 }
 
+// A leader whose probe fn panics must retire its in-flight entry and wake
+// its waiters: without cleanup the entry stays forever and every later
+// caller parks on a call nobody will finish (Background-context callers
+// have no cancellation to escape with). The panic itself still propagates
+// to the leader's caller; the waiter retries as the next leader.
+func TestRunProbePanicReleasesWaiters(t *testing.T) {
+	key := acpProbeKey{binary: "runprobe-panic-test", dir: "panic", path: "panic", argv: "probe"}
+	store := map[acpProbeKey]bool{}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	var calls atomic.Int32
+	fn := func() (bool, bool) {
+		if calls.Add(1) == 1 {
+			once.Do(func() { close(started) })
+			<-release
+			panic("probe boom")
+		}
+		return true, true
+	}
+	leaderPanicked := make(chan any, 1)
+	go func() {
+		defer func() { leaderPanicked <- recover() }()
+		_ = runProbe(store, key, fn)
+	}()
+	<-started
+	waiter := make(chan bool, 1)
+	go func() { waiter <- runProbe(store, key, fn) }()
+	close(release)
+	if got := <-leaderPanicked; got == nil {
+		t.Fatal("leader panic was swallowed, want it propagated")
+	}
+	select {
+	case got := <-waiter:
+		if !got {
+			t.Fatal("waiter after panic = false, want retry answer true")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("waiter parked forever on the panicked leader's entry")
+	}
+	// The waiter's retry stored its answer: the memo serves now.
+	if got := runProbe(store, key, fn); !got {
+		t.Fatal("memo after waiter retry = false, want true")
+	}
+}
+
 func TestDelta(t *testing.T) {
 	tests := []struct {
 		name          string
