@@ -229,6 +229,19 @@ func TestZeroSeedUsesInjectedClock(t *testing.T) {
 	}
 }
 
+// TestStackPassKeepsOrdinaryValues pins that stackPass is the plain
+// ResumeLoops offset for ordinary values, the property the seeded
+// schedule keys its shuffles on.
+func TestStackPassKeepsOrdinaryValues(t *testing.T) {
+	r := &Runner{cfg: Config{ResumeLoops: 2}}
+	if got := r.stackPass(1); got != 3 {
+		t.Errorf("stackPass(1) = %d, want 3", got)
+	}
+	if got := r.stackPass(0); got != 2 {
+		t.Errorf("stackPass(0) = %d, want 2", got)
+	}
+}
+
 // TestElapsedUsesInjectedClock pins that review and loop elapsed, event
 // timestamps, and Stats.Start all read Bus.Now, so a frozen clock makes a
 // real agent launch report zero elapsed instead of wall time.

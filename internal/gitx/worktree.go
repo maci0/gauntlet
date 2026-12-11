@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1110,7 +1111,22 @@ func (r *Repo) DeleteMergedBranchesMatching(ctx context.Context, pattern string)
 	if err != nil {
 		return 0, fmt.Errorf("list branches matching %s: %w", pattern, err)
 	}
-	return len(names) - len(left), nil
+	// The re-list is not a subset of names: a branch matching the pattern
+	// created between the two listings (another process cutting its own
+	// lane branch) makes len(left) exceed len(names), and a bare
+	// subtraction would report a negative deletion count. Count only
+	// names this sweep actually removed.
+	stillThere := make(map[string]bool, len(left))
+	for _, name := range left {
+		stillThere[name] = true
+	}
+	deleted := 0
+	for _, name := range names {
+		if !stillThere[name] {
+			deleted++
+		}
+	}
+	return deleted, nil
 }
 
 // listBranchesMatching is `branch --list` over the pattern, one name per
@@ -1283,10 +1299,24 @@ func BranchSlug(s string) string {
 // passes insert the loop number (review/<loop>-<NN>-<review>) so they cannot
 // be mistaken for an earlier pass's layer.
 func StackLoopPrefix(loop, index int, review string) string {
-	if loop < 2 {
-		return fmt.Sprintf("review/%02d-%s", index+1, BranchSlug(review))
+	// The pass and schedule position are zero-based counters this run
+	// increments; index+1 is the 1-based form in the name. A counter at
+	// math.MaxInt wraps that addition to a negative, and %02d pads a
+	// negative with its sign ("review/-5-…") rather than with a zero, so
+	// clamp both to the non-negative range the names are built for. Loop
+	// values below 2 already take the one-pass form, which is also where a
+	// wrapped negative pass from a resumed run lands.
+	loopNo := max(loop, 0)
+	pos := index
+	if pos < 0 {
+		pos = 0
+	} else if pos == math.MaxInt {
+		pos = math.MaxInt - 1
 	}
-	return fmt.Sprintf("review/%02d-%02d-%s", loop, index+1, BranchSlug(review))
+	if loopNo < 2 {
+		return fmt.Sprintf("review/%02d-%s", pos+1, BranchSlug(review))
+	}
+	return fmt.Sprintf("review/%02d-%02d-%s", loopNo, pos+1, BranchSlug(review))
 }
 
 // StackLoopProvisionalBranch names a layer before its commit exists, when
