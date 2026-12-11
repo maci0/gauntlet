@@ -461,3 +461,21 @@ func BenchmarkContainsFoldASCII(b *testing.B) {
 		foldSinkB = containsFoldASCII(line, "oken")
 	}
 }
+
+// TestContainsFoldASCIIKelvinDivergence pins the documented divergence
+// between the allocation-free live probe and its reference: the Kelvin
+// sign (U+212A) folds to k for MayCarryUsage, and for ParseUsage's byte
+// scan so the final tail parse recovers the count, but containsFoldASCII
+// gates on the ASCII first byte and misses it. The loss is a display-only
+// live-rate miss (see the observe comment in exec.go); pinning both sides
+// fails if either copy drifts.
+func TestContainsFoldASCIIKelvinDivergence(t *testing.T) {
+	for _, s := range []string{"TO\u212aEN used: 12"} {
+		if !agent.MayCarryUsage(s) {
+			t.Errorf("%q: MayCarryUsage = false, want true", s)
+		}
+		if containsFoldASCII(s, "oken") {
+			t.Errorf("%q: containsFoldASCII = true, want false", s)
+		}
+	}
+}
