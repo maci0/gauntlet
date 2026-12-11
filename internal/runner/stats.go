@@ -105,6 +105,10 @@ type Stats struct {
 	// double it.
 	run *Tokens
 
+	// Start is read by the runtime-limit check on lane goroutines while the
+	// Stats itself is otherwise mutex-guarded, and tests hand-build Stats
+	// with it set. The field stays exported for those readers; construction
+	// writes it before the Stats is shared, and no code writes it after.
 	Start time.Time
 }
 
@@ -337,11 +341,22 @@ func (s *Stats) keepDetail(r Result) {
 	}
 }
 
+// cloneResult copies the one slice a Result carries, so a kept row never
+// aliases the caller's backing array. Exec fills FileNotes after Add returns
+// (a late parse of the agent's final block), so without the copy that fill
+// raced with every reader of the stored row.
+func cloneResult(r Result) Result {
+	if r.FileNotes != nil {
+		r.FileNotes = append([]agent.FileNote(nil), r.FileNotes...)
+	}
+	return r
+}
+
 // Add records one result.
 func (s *Stats) Add(r Result) {
 	s.mu.Lock()
 	s.fold(r)
-	s.keepDetail(r)
+	s.keepDetail(cloneResult(r))
 	s.mu.Unlock()
 	s.run.Add(r.Tokens)
 }
@@ -352,19 +367,21 @@ func (s *Stats) Add(r Result) {
 func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 	s.mu.Lock()
 	carried := 0
+	var toKeep []Result
 	kept := make([]Result, 0, min(len(results), maxDetailResults))
 	// Oldest first, so the detail kept is the most recent work, the same end
 	// of the run the cap keeps when results arrive one at a time.
 	for _, r := range results {
 		s.fold(r)
 		addBounded(&carried, r.Tokens)
+		r = cloneResult(r)
+		toKeep = append(toKeep, r)
 	}
-	if len(results) > maxDetailResults {
-		addSaturating(&s.detailDropped, len(results)-maxDetailResults)
-		kept = append(kept, results[len(results)-maxDetailResults:]...)
-	} else {
-		kept = append(kept, results...)
+	if len(toKeep) > maxDetailResults {
+		addSaturating(&s.detailDropped, len(toKeep)-maxDetailResults)
+		toKeep = toKeep[len(toKeep)-maxDetailResults:]
 	}
+	kept = append(kept, toKeep...)
 	merged := append(kept, s.detail()...)
 	if n := len(merged) - maxDetailResults; n > 0 {
 		merged = append([]Result(nil), merged[len(merged)-maxDetailResults:]...)
@@ -413,6 +430,11 @@ func (s *Stats) DetailDropped() int {
 func (s *Stats) Results() []Result {
 	s.mu.Lock()
 	out := append([]Result(nil), s.detail()...)
+	for i := range out {
+		if out[i].FileNotes != nil {
+			out[i].FileNotes = append([]agent.FileNote(nil), out[i].FileNotes...)
+		}
+	}
 	s.mu.Unlock()
 	slices.SortStableFunc(out, byReviewName())
 	return out
@@ -627,7 +649,7 @@ func (s *Stats) Failures() []Result {
 	var out []Result
 	for _, r := range s.detail() {
 		if r.Status.Failed() {
-			out = append(out, r)
+			out = append(out, cloneResult(r))
 		}
 	}
 	s.mu.Unlock()

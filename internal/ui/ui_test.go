@@ -1675,8 +1675,8 @@ func TestThinkGlyphFreezesUnderNoAnimation(t *testing.T) {
 	// The session override is process state the m key sets, and shuffled
 	// tests share it: clear it so a turning case below is not held still by
 	// an earlier test's press.
-	defer func() { motionStillOverride = false }()
-	motionStillOverride = false
+	defer func() { motionStillOverride.Store(false) }()
+	motionStillOverride.Store(false)
 
 	// The two standard names are read from the ambient environment, and the
 	// "the glyph does turn" cases below only hold when neither is exported.
@@ -1802,7 +1802,7 @@ func TestHelpOverlayNamesTheMotionAccommodation(t *testing.T) {
 	t.Setenv(envNoAnimation, "")
 	t.Setenv(envNoMotion, "")
 	t.Setenv(envReducedMotion, "")
-	defer func() { motionStillOverride = false }()
+	defer func() { motionStillOverride.Store(false) }()
 	help := strings.Join(m.helpLines(), "\n")
 	if !strings.Contains(help, "GAUNTLET_NO_ANIMATION") {
 		t.Error("the help overlay never names the motion accommodation, so a reader who needs a still screen has no route to it (SC 2.2.2)")
@@ -2810,8 +2810,8 @@ func TestMotionKeyStopsTheGlyphFromTheDashboard(t *testing.T) {
 	t.Setenv(envNoAnimation, "")
 	t.Setenv(envNoMotion, "")
 	t.Setenv(envReducedMotion, "")
-	defer func() { motionStillOverride = false }()
-	motionStillOverride = false
+	defer func() { motionStillOverride.Store(false) }()
+	motionStillOverride.Store(false)
 
 	now := time.Now()
 	last := now.Add(-time.Second)

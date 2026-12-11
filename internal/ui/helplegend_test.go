@@ -41,12 +41,12 @@ func TestHelpLegendNamesItsKeysOnANarrowRow(t *testing.T) {
 	}
 	// The m segment names what a press does now, the way the footer does: still
 	// while motion runs, motion once the session override holds the screen.
-	defer func() { motionStillOverride = false }()
-	motionStillOverride = false
+	defer func() { motionStillOverride.Store(false) }()
+	motionStillOverride.Store(false)
 	if got := stripANSI(helpLegend(80, "")); !strings.Contains(got, "m still") {
 		t.Errorf("a moving screen's key row does not name the still hold: %q", got)
 	}
-	motionStillOverride = true
+	motionStillOverride.Store(true)
 	if got := stripANSI(helpLegend(80, "")); !strings.Contains(got, "m motion") || strings.Contains(got, "m still") {
 		t.Errorf("a still screen's key row still promises the still hold a press cannot take: %q", got)
 	}

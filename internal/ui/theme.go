@@ -254,6 +254,7 @@ func styled(c lipgloss.TerminalColor, s string) string {
 // color and reused under --no-color would leave a border the flag asked to be
 // rid of.
 var frameGlyphs atomic.Pointer[frameParts]
+var frameGlyphsMu sync.Mutex
 
 // frameParts is one panel frame's worth of glyphs.
 type frameParts struct {
@@ -271,6 +272,14 @@ type frameParts struct {
 // Lipgloss detects the terminal's profile once and caches it, so for every run
 // but the one that changed it, this returns the same table.
 func frameTable() *frameParts {
+	if t := frameGlyphs.Load(); t != nil {
+		return t
+	}
+	// Serialize builders: an unsynchronized build-and-Store raced, with the
+	// last Store winning while an earlier builder returned its own table, so
+	// two tables for one profile lived at once.
+	frameGlyphsMu.Lock()
+	defer frameGlyphsMu.Unlock()
 	if t := frameGlyphs.Load(); t != nil {
 		return t
 	}
@@ -469,11 +478,19 @@ func heatColor(f float64) lipgloss.TerminalColor {
 // SetMonochrome does: a table rendered in color and reused after --no-color
 // would leave a dashboard with color the operator asked to be rid of.
 var chartGlyphs atomic.Pointer[[len(heatSteps) + 1]map[int]string]
+var chartGlyphsMu sync.Mutex
 
 // chartGlyphTable is the glyph table for the profile in force, built on first
 // use. Lipgloss detects the terminal's profile once and caches it, so for
 // every run but the one that changed it, this returns the same table.
 func chartGlyphTable() [len(heatSteps) + 1]map[int]string {
+	if t := chartGlyphs.Load(); t != nil {
+		return *t
+	}
+	// Serialize builders, as frameTable does: two concurrent builds Store
+	// over each other and hand out two tables for one profile.
+	chartGlyphsMu.Lock()
+	defer chartGlyphsMu.Unlock()
 	if t := chartGlyphs.Load(); t != nil {
 		return *t
 	}

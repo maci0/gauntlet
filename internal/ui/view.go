@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -618,15 +619,22 @@ func motionHelpLine() string {
 
 // motionStillOverride is the m key's session answer: it only ever holds
 // true, so the glyph reads motionOff() || override and a later environment
-// change is never masked by a stale session answer.
-var motionStillOverride bool
+// change is never masked by a stale session answer. Atomic: bubbletea runs
+// Update (the m key, which writes it) and View (which reads it) as separate
+// goroutines' work, and two dashboard models can share the process, so a
+// plain bool raced between the key handler and the renderer.
+var motionStillOverride atomic.Bool
 
 // motionStillNow is motionOff with the session override applied. The glyph
 // honors the override; redrawEvery reads motionOff alone, so m never speeds
 // a screen an environment variable already stilled.
 func motionStillNow() bool {
-	return motionOff() || motionStillOverride
+	return motionOff() || motionStillOverride.Load()
 }
+
+// motionStillHeld reports the session override alone, for the labels that
+// name what an m press does in this state.
+func motionStillHeld() bool { return motionStillOverride.Load() }
 
 // toggleMotionStill sets the session override and reports the new state.
 // It only ever turns motion off: turning it back on is the environment's
@@ -634,10 +642,10 @@ func motionStillNow() bool {
 // motion on a run whose shell asked for a still screen.
 func toggleMotionStill() bool {
 	if motionStillNow() {
-		motionStillOverride = false
+		motionStillOverride.Store(false)
 		return motionOff()
 	}
-	motionStillOverride = true
+	motionStillOverride.Store(true)
 	return true
 }
 
@@ -1453,7 +1461,7 @@ func (m *model) footerKeys(scrollable bool) []keyHint {
 	// that screen already had; at ordinary widths the stop is named on the
 	// screen that moves.
 	still := "still"
-	if motionStillOverride && !motionOff() {
+	if motionStillHeld() && !motionOff() {
 		still = "motion"
 	}
 	if scrollable {
@@ -1499,7 +1507,7 @@ func helpRows(lines []string, w int) []string {
 var helpLegendKeys = []string{"q/esc close", "j/k scroll", "pgup/pgdn, space/b", "home/end, g/G", "m still"}
 
 func helpMotionSeg() string {
-	if motionStillOverride && !motionOff() {
+	if motionStillHeld() && !motionOff() {
 		return "m motion"
 	}
 	return "m still"
