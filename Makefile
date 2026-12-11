@@ -119,6 +119,23 @@ WRANGLER_VERSION ?= 4.156.0
 # that target, so pinning them here is what makes the comparison meaningful.
 export LC_ALL := C
 export TZ := UTC
+# The pinned tool fetches (uvx in check-scripts/fmt-scripts, npx in
+# site-check/site-deploy) close the same ambient state the Go block above
+# closes: UV_INDEX_URL / UV_DEFAULT_INDEX / PIP_INDEX_URL in the
+# environment, or a mistyped index URL in $HOME/.config/uv/uv.toml, would
+# resolve the pinned ruff/ty/yamllint/rich from a different index than
+# PyPI, and an ambient npm_config_registry would do the same to the
+# pinned wrangler — same version numbers, different bytes, under the
+# pin's name. UV_CONFIG_FILE is placed below, after TMPDIR is
+# assigned, and names an empty file test-tmpdir creates: uv refuses a
+# config path that does not exist, so the file half has to exist for
+# the close to hold. The registry is named outright for npm, whose
+# config has no file to point away from. Both are exported, not
+# per-recipe, so a recipe added later inherits the close.
+export UV_INDEX_URL := https://pypi.org/simple
+export UV_DEFAULT_INDEX :=
+export PIP_INDEX_URL :=
+override export npm_config_registry := https://registry.npmjs.org/
 # SOURCE_DATE_EPOCH, the reproducible-builds.org stamp for anything a recipe
 # dates: `?=` rather than `:=`, so a caller still sets it, and a recipe that
 # formats a date reads it instead of the wall clock. Nothing in the Go
@@ -149,6 +166,10 @@ export SOURCE_DATE_EPOCH
 #
 TMPDIR := $(HOME)/.cache/gauntlet/test
 unexport TMPDIR
+# After TMPDIR, for the reason above: the path needs the scratch
+# directory's value, and the empty file it names is created by
+# test-tmpdir, whose prerequisite every uvx/npm recipe carries.
+export UV_CONFIG_FILE := $(TMPDIR)/uv-empty.toml
 # POSIX only, deliberately: killing an agent's whole process tree needs process
 # groups, the directory lock needs flock, prompt reads need O_NOFOLLOW, and hot
 # reload needs execve. Windows has no equivalent that keeps those guarantees.
@@ -637,6 +658,7 @@ test-tmpdir:
 		exit 1; \
 	fi; \
 	rm -f "$$probe"
+	@: > "$(UV_CONFIG_FILE)"
 
 .PHONY: test-cgo
 test-cgo:

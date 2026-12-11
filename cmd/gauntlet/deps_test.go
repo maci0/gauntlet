@@ -454,6 +454,34 @@ func TestScriptsJobPinsTheDeclaredPython(t *testing.T) {
 	if !strings.Contains(shots, "UV_PYTHON") || !strings.Contains(shots, ".python-version") {
 		t.Errorf("scripts/shots.sh does not pin UV_PYTHON from .python-version; uv would resolve the newest patch at or above it or the host system Python, so a patch release changes the checked-in picture")
 	}
+	// The PEP 723 headers are the same declaration for a direct
+	// `uv run scripts/...` outside shots.sh: a floor (`>=3.11`) resolves
+	// the newest patch the host offers, so the interpreter a maintainer
+	// calibrates or renders with drifts from the one CI pins. Both
+	// script headers must name the declared patch exactly.
+	for _, path := range []string{
+		filepath.Join(root, "scripts", "suggest-calibrate.py"),
+		filepath.Join(root, "scripts", "shots", "render.py"),
+	} {
+		script := readRepoFile(t, path)
+		if !strings.Contains(script, `requires-python = "==`+declared+`"`) {
+			t.Errorf("%s does not pin requires-python to the .python-version patch %s; uv would resolve a floor against the host interpreter instead of the tree", filepath.Base(path), declared)
+		}
+	}
+	// The pinned uvx/npx fetches name their index outright in the
+	// Makefile, so an ambient UV_INDEX_URL, PIP_INDEX_URL, uv.toml, or
+	// npm_config_registry cannot resolve a pinned version from a
+	// different index under the pin's name.
+	makefile := readRepoFile(t, filepath.Join(root, "Makefile"))
+	for _, want := range []string{
+		"UV_INDEX_URL := https://pypi.org/simple",
+		"export UV_CONFIG_FILE",
+		"npm_config_registry := https://registry.npmjs.org/",
+	} {
+		if !strings.Contains(makefile, want) {
+			t.Errorf("Makefile does not carry %q; a pinned fetch could resolve from ambient index state instead of the named registry", want)
+		}
+	}
 }
 
 // check-scripts must use the same ruff, ty, rich, yamllint, shellcheck,

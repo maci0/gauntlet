@@ -241,7 +241,7 @@ The file-signal suggester is scored against what agents picked in past runs,
 read from the journal:
 
 ```sh
-uv run scripts/suggest-calibrate.py --detail
+uv run --isolated scripts/suggest-calibrate.py --detail
 ```
 
 Run it before and after touching `internal/evidence/suggest.go`, and read the

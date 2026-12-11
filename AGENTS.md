@@ -148,7 +148,7 @@ back, so no cell is transcribed by hand.
   words for the same meaning, no redundancy or filler, with every
   constraint, path, command, reference, status, and decision kept and
   machine-readable directives unchanged.
-- `uv run scripts/suggest-calibrate.py` scores the file-signal suggester
+- `uv run --isolated scripts/suggest-calibrate.py` scores the file-signal suggester
   against what `--suggest-agent gauntlet` picked in past runs, read from the
   journal under `GAUNTLET_HOME`; a machine that has run none exits with
   `no --suggest runs recorded yet` rather than a number. Run it before and

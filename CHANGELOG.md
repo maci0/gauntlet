@@ -49,6 +49,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `uv run`, so the checked-in screenshots no longer follow the maintainer's
   Python or project. Every workflow's `setup-uv` step is held to one
   action commit by `TestUvStepsPinOneActionCommit`.
+- `make check-scripts` and `make site-check` now resolve their pinned
+  tools from the named PyPI and npm registries, ignoring ambient index
+  and config state, and both script headers pin the `.python-version`
+  interpreter patch instead of a floor, so a direct `uv run` of
+  `suggest-calibrate.py` or the screenshot renderer uses the declared
+  interpreter.
 
 ## 1.61.1
 

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 # /// script
-# requires-python = ">=3.11"
+# requires-python = "==3.11.16"
 # dependencies = ["rich==15.0.0"]
 # ///
 """Turn one captured terminal frame into an SVG, and report its pixel size.

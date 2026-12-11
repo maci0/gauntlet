@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 # /// script
-# requires-python = ">=3.11"
+# requires-python = "==3.11.16"
 # dependencies = []
 # ///
 """Score the file-signal suggester against what agents actually picked.
@@ -18,8 +18,8 @@ days, and some of this suggester's rules (missing documentation, a review that
 never changes anything here) are meant to diverge from it. Read the numbers as
 movement between runs of this script, not as a grade.
 
-    uv run scripts/suggest-calibrate.py            # build and score
-    uv run scripts/suggest-calibrate.py --detail   # per directory, with misses
+    uv run --isolated scripts/suggest-calibrate.py            # build and score
+    uv run --isolated scripts/suggest-calibrate.py --detail   # per directory, with misses
 """
 
 import argparse
