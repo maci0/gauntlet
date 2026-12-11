@@ -530,7 +530,9 @@ func doctorOutputFields() []schemaField {
 	}
 }
 
-func summaryFieldDocs() []schemaField {
+// summaryFieldDocs is a pure function of journal.Summary's fields, which
+// never change at run time, so the reflection runs once. Callers only read.
+var cachedSummaryFieldDocs = sync.OnceValues(func() ([]schemaField, error) {
 	var out []schemaField
 	typ := reflect.TypeFor[journal.Summary]()
 	for field := range typ.Fields() {
@@ -540,7 +542,12 @@ func summaryFieldDocs() []schemaField {
 		}
 		out = append(out, schemaFieldFor(name, field.Type))
 	}
-	return out
+	return out, nil
+})
+
+func summaryFieldDocs() []schemaField {
+	v, _ := cachedSummaryFieldDocs()
+	return v
 }
 
 func summaryFieldNames() map[string]bool {

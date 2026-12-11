@@ -216,15 +216,15 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 		switch v := tok.(type) {
 		case string:
 			if lower == "type" {
-				typeStr = strings.ToLower(v)
+				typeStr = v
 			}
 			// A delta stream says what each delta is in a kind field, which
 			// is read the way a block's type is.
 			if lower == "kind" {
-				kindStr = strings.ToLower(v)
+				kindStr = v
 			}
 			if lower == "role" {
-				role = strings.ToLower(v)
+				role = v
 			}
 			if textKeys[lower] || thinkingTextKeys[lower] {
 				fields = append(fields, objField{key: lower, str: v, hasStr: true})
@@ -239,8 +239,8 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 		return err
 	}
 
-	if role == "tool" || role == "user" || typeStr == "user" ||
-		typeStr == "tool_use" || typeStr == "tool_result" || isStatusRecord(typeStr, kindStr) {
+	if strings.EqualFold(role, "tool") || strings.EqualFold(role, "user") || strings.EqualFold(typeStr, "user") ||
+		strings.EqualFold(typeStr, "tool_use") || strings.EqualFold(typeStr, "tool_result") || isStatusRecord(typeStr, kindStr) {
 		return nil
 	}
 	ev.Usage.Output = max(ev.Usage.Output, local.Usage.Output)
@@ -248,6 +248,7 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 	ev.Usage.Total = max(ev.Usage.Total, local.Usage.Total)
 
 	thinkingHere := inThinking || typeIsThinking(typeStr) || typeIsThinking(kindStr)
+	kindDelta := hasSuffixFold(kindStr, "_delta")
 	for _, f := range fields {
 		switch {
 		case f.hasStr && thinkingTextKeys[f.key]:
@@ -257,10 +258,10 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 		case f.hasStr && textKeys[f.key]:
 			if thinkingHere {
 				appendText(thinking, f.str)
-				ev.FragmentThinking = ev.FragmentThinking || strings.HasSuffix(kindStr, "_delta")
+				ev.FragmentThinking = ev.FragmentThinking || kindDelta
 			} else {
 				appendText(text, f.str)
-				ev.Fragment = ev.Fragment || strings.HasSuffix(kindStr, "_delta")
+				ev.Fragment = ev.Fragment || kindDelta
 			}
 		case f.nested:
 			if thinkingHere && !inThinking {
@@ -280,8 +281,56 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 }
 
 func typeIsThinking(t string) bool {
-	t = strings.ToLower(t)
-	return strings.Contains(t, "thinking") || strings.Contains(t, "reasoning")
+	if !isASCII(t) {
+		t = strings.ToLower(t)
+		return strings.Contains(t, "thinking") || strings.Contains(t, "reasoning")
+	}
+	return containsFold(t, "thinking") || containsFold(t, "reasoning")
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// containsFold reports whether needle (already lower-case ASCII) occurs in s
+// under ASCII case folding, without allocating a lowered copy of s. Callers
+// only pass ASCII s (see typeIsThinking, hasSuffixFold via kindDelta, and
+// hasPrefixFold), so an ASCII fold matches strings.ToLower byte for byte.
+func containsFold(s, needle string) bool {
+	if len(needle) > len(s) {
+		return false
+	}
+	for i := 0; i+len(needle) <= len(s); i++ {
+		if matchFoldAt(s[i:], needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchFoldAt(s, needle string) bool {
+	for j := range needle {
+		c := s[j]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != needle[j] {
+			return false
+		}
+	}
+	return true
+}
+
+func hasSuffixFold(s, suffix string) bool {
+	if !isASCII(s) {
+		return strings.HasSuffix(strings.ToLower(s), suffix)
+	}
+	return len(s) >= len(suffix) && matchFoldAt(s[len(s)-len(suffix):], suffix)
 }
 
 // isStatusRecord names the records of a delta stream that report what
@@ -292,7 +341,14 @@ func typeIsThinking(t string) bool {
 // text the deltas already delivered. Like a tool or user block, none of them
 // contributes text or usage.
 func isStatusRecord(typeStr, kindStr string) bool {
-	return strings.HasPrefix(kindStr, "tool_") || typeStr == "tool.updated" || typeStr == "session.updated"
+	return hasPrefixFold(kindStr, "tool_") || strings.EqualFold(typeStr, "tool.updated") || strings.EqualFold(typeStr, "session.updated")
+}
+
+func hasPrefixFold(s, prefix string) bool {
+	if !isASCII(s) {
+		return strings.HasPrefix(strings.ToLower(s), prefix)
+	}
+	return len(s) >= len(prefix) && matchFoldAt(s[:len(prefix)], prefix)
 }
 
 // skipValue consumes one value without extracting, counting delimiters
