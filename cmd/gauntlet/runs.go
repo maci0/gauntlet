@@ -409,21 +409,16 @@ func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
 // projectSummaries keeps the named keys of each rendered row. presentSummaries
 // has already marshaled, which is what preserves omitempty: a requested field
 // the row left out stays absent, and the keys are the ones a consumer of the
-// unprojected document already reads. Re-marshaling the rows here would run the
-// marshal/unmarshal round trip a second time for a projection of a slice the
-// caller has already rendered.
-func projectSummaries(rendered []any, fields []string) ([]any, error) {
-	want := map[string]bool{}
+// unprojected document already reads. Filtering the raw keys here reuses the
+// bytes presentSummaries decoded, so a projection pays no second marshal.
+func projectSummaries(rendered []map[string]json.RawMessage, fields []string) ([]map[string]json.RawMessage, error) {
+	want := make(map[string]bool, len(fields))
 	for _, f := range fields {
 		want[f] = true
 	}
-	out := make([]any, 0, len(rendered))
-	for _, row := range rendered {
-		obj, ok := row.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("rendered row is %T, want an object", row)
-		}
-		kept := map[string]any{}
+	out := make([]map[string]json.RawMessage, 0, len(rendered))
+	for _, obj := range rendered {
+		kept := make(map[string]json.RawMessage, len(obj))
 		for k, v := range obj {
 			if want[k] {
 				kept[k] = v
@@ -443,21 +438,26 @@ func projectSummaries(rendered []any, fields []string) ([]any, error) {
 // The marker stays off this document because the index is what a later listing
 // re-reads, and writing the rendered row back would make every old row claim
 // the split.
-func presentSummaries(entries []journal.Summary) ([]any, error) {
-	out := make([]any, 0, len(entries))
+//
+// Rows decode to raw-message maps, not any-maps: the values are re-marshaled
+// verbatim by the document encoder below, and decoding every number and
+// string into an interface (the any form) boxed each one only to marshal it
+// back — the listing's whole cost at a long --limit.
+func presentSummaries(entries []journal.Summary) ([]map[string]json.RawMessage, error) {
+	out := make([]map[string]json.RawMessage, 0, len(entries))
 	for _, e := range entries {
 		raw, err := json.Marshal(e)
 		if err != nil {
 			return nil, err
 		}
-		var obj map[string]any
+		var obj map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &obj); err != nil {
 			return nil, err
 		}
 		if _, known := e.TimeoutsCounted(); known {
-			obj["timeouts_known"] = true
+			obj["timeouts_known"] = json.RawMessage("true")
 		} else {
-			obj["timeouts_known"] = false
+			obj["timeouts_known"] = json.RawMessage("false")
 			delete(obj, "timeouts")
 		}
 		delete(obj, "timeouts_folded")
