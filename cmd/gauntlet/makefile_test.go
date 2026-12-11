@@ -2857,24 +2857,52 @@ func benchLineGOFLAGSInstrumented(line string) bool {
 // the env file and the command line). The bench line's own
 // CGO_ENABLED=0 pin, an empty GOEXPERIMENT=, and the shipped levels
 // stay accepted; a make expansion names no level here and stays
-// accepted, its effective value being the probe's job.
+// accepted, its effective value being the probe's job. The value is
+// read whole past any quote, not split on it: the shell binds
+// GOAMD64="v3" (or 'v3', `v3`) to v3, so a FieldsFunc split on the
+// quote read the value as empty and timed the wider level as shipped.
 func benchLineBuildEnv(line string) bool {
-	for _, field := range strings.FieldsFunc(line, func(r rune) bool {
-		return r == ' ' || r == '\t' || r == '"' || r == '\'' || r == '`' || r == ';' || r == '&' || r == '|' || r == '(' || r == ')'
-	}) {
-		if v, ok := strings.CutPrefix(field, "CGO_ENABLED="); ok && v == "1" {
-			return true
-		}
-		if v, ok := strings.CutPrefix(field, "GOEXPERIMENT="); ok && v != "" {
-			return true
-		}
-		for _, level := range []struct{ key, want string }{
-			{"GOAMD64=", "v1"},
-			{"GOARM64=", "v8.0"},
-		} {
-			if v, ok := strings.CutPrefix(field, level.key); ok && v != "" && !strings.HasPrefix(v, "$") && v != level.want {
+	// anyValue reports whether any assignment of key satisfies bad.
+	// Every occurrence is judged: beside one command the shell's
+	// last assignment wins, so GOAMD64=v1 GOAMD64=v3 times v3.
+	anyValue := func(key string, bad func(string) bool) bool {
+		rest := line
+		for {
+			_, after, ok := strings.Cut(rest, key)
+			if !ok {
+				return false
+			}
+			rest = after
+			v := strings.TrimLeft(after, "\"'`")
+			if end := strings.IndexFunc(v, func(r rune) bool {
+				switch r {
+				case ' ', '\t', '\n', ';', '&', '|', '(', ')', '\'', '"', '`':
+					return true
+				}
+				return false
+			}); end >= 0 {
+				v = v[:end]
+			}
+			if bad(strings.Trim(v, "\"'`")) {
 				return true
 			}
+		}
+	}
+	if anyValue("CGO_ENABLED=", func(v string) bool { return v == "1" }) {
+		return true
+	}
+	if anyValue("GOEXPERIMENT=", func(v string) bool { return v != "" }) {
+		return true
+	}
+	for _, level := range []struct{ key, want string }{
+		{"GOAMD64=", "v1"},
+		{"GOARM64=", "v8.0"},
+	} {
+		want := level.want
+		if anyValue(level.key, func(v string) bool {
+			return v != "" && !strings.HasPrefix(v, "$") && v != want
+		}) {
+			return true
 		}
 	}
 	return false
@@ -2998,6 +3026,15 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		{"amd64 shipped beside bench", "GOAMD64=v1 $(GO) test -bench=. ./...", false},
 		{"arm64 shipped beside bench", "GOARM64=v8.0 $(GO) test -bench=. ./...", false},
 		{"amd64 expansion beside bench", "GOAMD64=$(GOAMD64) $(GO) test -bench=. ./...", false},
+		{"amd64 v3 quoted beside bench", `GOAMD64="v3" $(GO) test -bench=. ./...`, true},
+		{"amd64 v3 single-quoted beside bench", "GOAMD64='v3' $(GO) test -bench=. ./...", true},
+		{"amd64 v3 backquoted beside bench", "GOAMD64=`v3` $(GO) test -bench=. ./...", true},
+		{"arm64 v9 quoted beside bench", `GOARM64="v9.0" $(GO) test -bench=. ./...`, true},
+		{"amd64 shipped quoted beside bench", `GOAMD64="v1" $(GO) test -bench=. ./...`, false},
+		{"goexperiment quoted beside bench", `GOEXPERIMENT="simd" $(GO) test -bench=. ./...`, true},
+		{"cgo quoted on beside bench", `CGO_ENABLED="1" $(GO) test -bench=. ./...`, true},
+		{"goexperiment empty quoted beside bench", `GOEXPERIMENT="" $(GO) test -bench=. ./...`, false},
+		{"amd64 second assignment wins beside bench", `GOAMD64=v1 GOAMD64="v3" $(GO) test -bench=. ./...`, true},
 		// -cpu is the one figure-changing spelling both scans above
 		// left clean: a bench line pinning -cpu=1 times a parallelism
 		// the shipped reader, with benchstat's -N suffix taken at the
