@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -305,7 +306,7 @@ echo "RESULT: no-changes"`,
 				if span <= 0 {
 					t.Fatalf("readings carry no time span, so no rate is computable")
 				}
-				if rate := float64(last.Tokens-usage[0].Tokens) / span.Seconds(); rate <= 0 {
+				if rate := float64(last.Tokens-usage[0].Tokens) / span.Seconds(); !(rate > 0) {
 					t.Fatalf("computed rate is %.2f tok/s", rate)
 				}
 			}
@@ -432,5 +433,32 @@ echo "RESULT: no-changes"`)
 	}
 	if strings.TrimSpace(os.Getenv("HOME")) == "" {
 		t.Fatal("HOME was not isolated")
+	}
+}
+
+// TestElapsedSumsSaturate pins the duration fold: two results a near-maximum
+// apart must saturate at the ceiling, never wrap negative, or TokensPerSec
+// would report no rate for the run that took the longest.
+func TestElapsedSumsSaturate(t *testing.T) {
+	st := NewStats(time.Now(), nil)
+	st.Add(Result{Review: "a-review", Status: StatusOK, Tokens: 100, Elapsed: maxDuration})
+	st.Add(Result{Review: "b-review", Status: StatusOK, Tokens: 100, Elapsed: time.Hour})
+	_, _, _, agentTime, _, _ := st.Totals()
+	if agentTime != maxDuration {
+		t.Fatalf("agentTime = %v, want saturation at %v", agentTime, maxDuration)
+	}
+	for _, a := range st.ByAgent() {
+		if a.Elapsed != maxDuration {
+			t.Fatalf("by-agent elapsed = %v, want saturation at %v", a.Elapsed, maxDuration)
+		}
+		if rate := a.TokensPerSec(); !(rate > 0) || math.IsInf(rate, 0) {
+			t.Fatalf("TokensPerSec = %v, want a finite positive rate", rate)
+		}
+	}
+	if got := addElapsed(0, -time.Second); got != 0 {
+		t.Fatalf("addElapsed with negative = %v, want 0", got)
+	}
+	if got := addElapsed(time.Second, 2*time.Second); got != 3*time.Second {
+		t.Fatalf("addElapsed(1s,2s) = %v, want 3s", got)
 	}
 }

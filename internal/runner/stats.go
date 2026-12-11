@@ -159,6 +159,24 @@ var plausibleTotalValue = func() int {
 
 func plausibleTotal() int { return plausibleTotalValue }
 
+// maxDuration is the largest representable elapsed time. Summed elapsed times
+// saturate here rather than wrapping: an unwrapped sum goes negative past
+// ~292 years, and a negative total reads as no rate at all downstream
+// (TokensPerSec, the report's average) for a run that did the most work.
+const maxDuration = time.Duration(math.MaxInt64)
+
+// addElapsed saturates total+d at maxDuration. d is assumed positive; a
+// non-positive d leaves total unchanged.
+func addElapsed(total, d time.Duration) time.Duration {
+	if d <= 0 {
+		return total
+	}
+	if total > maxDuration-d {
+		return maxDuration
+	}
+	return total + d
+}
+
 // addBounded folds add into *total, holding the sum at the bound rather than
 // letting it wrap into a negative a budget check would read as headroom.
 func addBounded(total *int, add int) {
@@ -247,7 +265,7 @@ func (s *Stats) fold(r Result) {
 		s.haveLines = true
 	}
 	if r.Elapsed > 0 {
-		s.agentTime += r.Elapsed
+		s.agentTime = addElapsed(s.agentTime, r.Elapsed)
 		s.timed++
 	}
 	// An empty status is publication metadata recovered without launching an
@@ -270,7 +288,7 @@ func (s *Stats) fold(r Result) {
 	addBounded(&a.Tokens, r.Tokens)
 	addBounded(&a.Thinking, r.Thinking)
 	if r.Elapsed > 0 {
-		a.Elapsed += r.Elapsed
+		a.Elapsed = addElapsed(a.Elapsed, r.Elapsed)
 	}
 }
 

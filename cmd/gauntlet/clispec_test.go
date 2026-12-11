@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1051,7 +1052,16 @@ func asSlice(t *testing.T, v any, what string) []any {
 
 func asInt(v any) (int, bool) {
 	n, ok := v.(float64)
-	if !ok || float64(int(n)) != n {
+	if !ok || math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) {
+		return 0, false
+	}
+	// int(n) truncates silently when n is out of range, and a wrapped
+	// value only fails the round-trip check below when it cannot
+	// convert back to n, so the range is checked first.
+	if n < float64(math.MinInt) || n > float64(math.MaxInt) {
+		return 0, false
+	}
+	if float64(int(n)) != n {
 		return 0, false
 	}
 	return int(n), true
