@@ -55,6 +55,26 @@ func TestDecodeSummaryMarksARowThatFoldedTimeouts(t *testing.T) {
 		t.Fatal("a torn line decoded")
 	}
 
+	// Counts are tallies the writer floors at zero, so a negative in a
+	// persisted row is corruption, not a measurement: every count reads
+	// back at zero, and a negative exit code reads as unknown rather
+	// than clamped to the success code zero.
+	neg := []byte(`{"run_id":"20260101T000000Z-abcd","reviews":-2,"ok":-1,"failed":-3,"timeouts":-1,"ins":-5,"del":-6,"tokens":-7,"thinking":-8,"exit_code":-9}`)
+	got, ok = decodeSummary(neg)
+	if !ok {
+		t.Fatal("a row with negative counts did not decode")
+	}
+	if got.Reviews != 0 || got.OK != 0 || got.Failed != 0 || got.Timeouts != 0 ||
+		got.Ins != 0 || got.Del != 0 || got.Tokens != 0 || got.Thinking != 0 {
+		t.Fatalf("negative counts trusted: %+v", got)
+	}
+	if got.ExitCode != nil {
+		t.Fatalf("negative exit code read as %d, want unknown", *got.ExitCode)
+	}
+	if got.Folded {
+		t.Fatal("a row naming timeouts was marked folded")
+	}
+
 	// The presence scan walks values, so a nested object key and an
 	// escaped quote inside a string answer for nothing either: only a
 	// key at the top level of the row counts.

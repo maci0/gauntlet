@@ -18,8 +18,13 @@ type Status struct {
 	// Journals is how many event streams are under runs/. It is the
 	// irreplaceable count: the index is derived from these files.
 	Journals int
-	// Rows is how many summaries index.jsonl can answer with, whether or not
-	// they name a journal still on disk.
+	// Rows is how many distinct runs index.jsonl can answer with, whether
+	// or not they name a journal still on disk. A second row for one run
+	// (a Close retried after a crash, a backup restored over a live tree)
+	// is one run held twice, not two rows: Recent dedupes by run id, so a
+	// line count would report rows no listing can show and inflate the
+	// fallback total pageRuns sizes a page from. Id-less rows count:
+	// Recent can answer with them, they just cannot be matched.
 	Rows int
 	// Disagreed is how many runs the two copies tell apart: a journal the
 	// index does not name (a crash between the last Flush and Close, or a
@@ -68,10 +73,12 @@ func Inspect() (Status, error) {
 	var st Status
 	orphaned := make(map[string]struct{}, len(rows))
 	named := make(map[string]struct{}, len(rows))
+	idless := 0
 	for _, r := range rows {
 		if r.RunID == "" {
 			// A row with no id cannot be matched to a journal either way;
 			// it is a line the writer could not close, not a disagreement.
+			idless++
 			continue
 		}
 		named[r.RunID] = struct{}{}
@@ -85,7 +92,8 @@ func Inspect() (Status, error) {
 			st.Disagreed++
 		}
 	}
-	st.Journals, st.Rows, st.Pruned = len(journals), len(rows), len(held)
+	st.Journals, st.Pruned = len(journals), len(held)
+	st.Rows = len(named) + idless
 	for _, j := range journals {
 		if truncated(j.path) {
 			st.Truncated++

@@ -544,8 +544,8 @@ func TestInspectCountsBothDisagreements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Rows != 3 || st.Disagreed != 1 {
-		t.Fatalf("with a duplicate orphan row, Inspect reports %+v, want one disagreement", st)
+	if st.Rows != 2 || st.Disagreed != 1 {
+		t.Fatalf("with a duplicate orphan row, Inspect reports %+v, want the run held once and one disagreement", st)
 	}
 }
 

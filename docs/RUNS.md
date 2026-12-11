@@ -887,7 +887,7 @@ Compare `history` with the source tree:
 | Field | Check |
 |---|---|
 | `journals` | same number of event streams |
-| `rows` | persisted summaries; matches journals after rebuilding the absent index in a fresh restore |
+| `rows` | distinct persisted summaries (a second row for one run counts once, as a listing shows it once); matches journals after rebuilding the absent index in a fresh restore |
 | `disagreed` | zero after that fresh rebuild; an index row cannot replace a lost journal |
 | `pruned` | same number of quarantined runs |
 | `truncated` | zero; a journal ending mid-line may list and replay while missing events |

@@ -50,6 +50,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- The run-history counts now count a run once: a second `index.jsonl` row
+  for one run (a Close retried after a crash, a backup restored over a
+  live tree) no longer inflates `rows` past what a listing can show, and
+  negative counts in a persisted summary row read back as zero (a
+  negative exit code as unknown) instead of printing as negative
+  failures or tokens.
 - The CI `test` job now prints, in every matrix cell it skips, what was
   skipped and where it runs instead (`make check` on the sqlite leg, `make
   cover` on linux/sqlite, the coverage floor on linux/sqlite), and `make

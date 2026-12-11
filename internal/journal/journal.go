@@ -355,7 +355,63 @@ func decodeSummary(line []byte) (Summary, bool) {
 	if !hasTopLevelKey(line, "timeouts") {
 		s.Folded = true
 	}
+	s.clampCounts()
 	return s, true
+}
+
+// clampCounts holds every persisted count at zero from below. The writer
+// only ever writes tallies a saturating fold floored at zero, so a negative
+// here is a corrupt, hand-written, or newer-build row — the same status
+// Duration refuses for a negative elapsed. Trusted, it would print as a
+// negative FAILED or token count and, in the pairing that decides whether
+// a review changed anything, read as no change at all. Zero is the reading
+// the display already gives a missing count (n/a for tokens), so clamping
+// loses nothing a reader could trust.
+func (s *Summary) clampCounts() {
+	if s.Loops < 0 {
+		s.Loops = 0
+	}
+	if s.Reviews < 0 {
+		s.Reviews = 0
+	}
+	if s.OK < 0 {
+		s.OK = 0
+	}
+	if s.Failed < 0 {
+		s.Failed = 0
+	}
+	if s.Timeouts < 0 {
+		s.Timeouts = 0
+	}
+	if s.Skipped < 0 {
+		s.Skipped = 0
+	}
+	if s.Conflicts < 0 {
+		s.Conflicts = 0
+	}
+	if s.Interrupted < 0 {
+		s.Interrupted = 0
+	}
+	if s.Other < 0 {
+		s.Other = 0
+	}
+	if s.Ins < 0 {
+		s.Ins = 0
+	}
+	if s.Del < 0 {
+		s.Del = 0
+	}
+	if s.Tokens < 0 {
+		s.Tokens = 0
+	}
+	if s.Thinking < 0 {
+		s.Thinking = 0
+	}
+	if s.ExitCode != nil && *s.ExitCode < 0 {
+		// Unknown, not success: zero is the success code, so a corrupt
+		// negative must not clamp to it.
+		s.ExitCode = nil
+	}
 }
 
 // hasTopLevelKey reports whether a JSON object line carries key at its top
