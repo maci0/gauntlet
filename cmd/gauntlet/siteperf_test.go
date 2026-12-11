@@ -61,10 +61,16 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 		return binary.BigEndian.Uint32(b[16:20]), binary.BigEndian.Uint32(b[20:24]), int64(len(b))
 	}
 	srcW, srcH, srcBytes := pngSize("dashboard.png")
+	if srcW == 0 || srcH == 0 {
+		t.Fatalf("dashboard.png is %dx%d, want positive source dimensions to scale variants from", srcW, srcH)
+	}
 	prevBytes := int64(0)
 	for _, name := range []string{"dashboard-928.png", "dashboard-1856.png"} {
 		w, h, size := pngSize(name)
-		wantW, _ := strconv.ParseUint(strings.TrimPrefix(strings.TrimSuffix(name, ".png"), "dashboard-"), 10, 32)
+		wantW, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimSuffix(name, ".png"), "dashboard-"), 10, 32)
+		if err != nil {
+			t.Fatalf("variant name %s does not carry its width: %v", name, err)
+		}
 		if uint64(w) != wantW {
 			t.Errorf("%s is %dpx wide, want %d from its name", name, w, wantW)
 		}
