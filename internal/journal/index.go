@@ -1554,15 +1554,21 @@ func commitIndex(write func(io.Writer) error) error {
 	if err := homeForWrite(); err != nil {
 		return err
 	}
-	if err := gauntlethome.WriteStreamAtomic(Home(), ".index.jsonl-", indexPath(), 0o600, write); err != nil {
-		return err
+	// The generation bump comes before the index rename, and a failure to
+	// record it aborts the rewrite with the old index untouched. The other
+	// order left a window — a crash, or a failed generation write, between
+	// the rename and the bump — where the index already held the new rows
+	// but every peer's parked ids still read as current against the old
+	// counter: a dropped id trusted as present routes the next append to a
+	// rewrite, and a kept id trusted as absent routes it to a plain append
+	// beside its twin, two rows for one run. Bumping first makes the
+	// failure direction safe instead: a counter ahead of the file is only a
+	// cache miss every peer rescan recovers from, and a counter that
+	// cannot be bumped means no rewrite lands at all.
+	current, err := indexGeneration()
+	if err != nil {
+		return fmt.Errorf("cannot read index generation: %w", err)
 	}
-	// The rename is what invalidates every id this process parked from the
-	// old file: a row it dropped must not be trusted as present, and a row
-	// it kept must not be trusted as the new spelling. Bump the generation
-	// under the same lock, so the next append in any process re-derives
-	// trust from the counter before it consults its cache.
-	current, _ := indexGeneration()
 	// Saturate at MaxUint64 rather than wrap to 0, the value a missing or
 	// unparsable counter reads as: a wrap would collide with a cache seeded
 	// before any rewrite, and a stale id would survive it. At the ceiling
@@ -1571,34 +1577,51 @@ func commitIndex(write func(io.Writer) error) error {
 	if current == math.MaxUint64 {
 		next = current
 	}
+	if err := writeIndexGeneration(next); err != nil {
+		return fmt.Errorf("cannot record index generation: %w", err)
+	}
 	cachedIndexState.Lock()
 	cachedIndexState.gen = next
 	cachedIndexState.genKnown = true
 	cachedIndexState.ids = nil
 	cachedIndexState.home = Home()
 	cachedIndexState.Unlock()
+	return gauntlethome.WriteStreamAtomic(Home(), ".index.jsonl-", indexPath(), 0o600, write)
+}
+
+// writeIndexGeneration records next as the index rewrite generation: the
+// counter beside index.jsonl every process compares its parked ids
+// against before trusting them. The write is tmp-plus-rename with the file
+// and then the directory synced, the same shape commitIndex's index write
+// takes, so the value a peer reads is whole or the previous one, never
+// torn. The caller holds the index lock, which is what makes the fixed
+// tmp name safe.
+func writeIndexGeneration(next uint64) error {
 	body := strconv.FormatUint(next, 10)
 	tmp := indexGenPath() + ".tmp"
-	if gf, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600); err == nil {
-		if _, werr := gf.WriteString(body); werr == nil {
-			werr = gf.Sync()
-			if werr == nil {
-				werr = gf.Close()
-			} else {
-				_ = gf.Close()
-			}
-			if werr == nil {
-				_ = os.Rename(tmp, indexGenPath())
-				_ = gauntlethome.SyncDir(Home())
-			} else {
-				_ = os.Remove(tmp)
-			}
-		} else {
-			_ = gf.Close()
-			_ = os.Remove(tmp)
-		}
+	gf, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		return err
 	}
-	return nil
+	if _, werr := gf.WriteString(body); werr != nil {
+		_ = gf.Close()
+		_ = os.Remove(tmp)
+		return werr
+	}
+	if werr := gf.Sync(); werr != nil {
+		_ = gf.Close()
+		_ = os.Remove(tmp)
+		return werr
+	}
+	if werr := gf.Close(); werr != nil {
+		_ = os.Remove(tmp)
+		return werr
+	}
+	if err := os.Rename(tmp, indexGenPath()); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return gauntlethome.SyncDir(Home())
 }
 
 // indexEvent is the subset of a journal line summarizeFile reads. History
