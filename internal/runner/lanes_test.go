@@ -645,3 +645,93 @@ func TestShortResumeLoopDoesNotStarveLaterLanes(t *testing.T) {
 		t.Fatalf("queue still holds %v after all loops, want it empty", left)
 	}
 }
+
+// TestDuplicateScheduleDrainRunsEveryJobOnce pins the drain cell the
+// drains above leave open: a weighted schedule that names one review
+// several times in a loop. Those drains key jobs on distinct names or on
+// (loop, lane, idx) with unique reviews, so a queue that retired or
+// handed out by name alone -- collapsing the duplicates onto one slot,
+// or settling one occurrence against another -- passed them. Every
+// (loop, lane, idx) slot of the sequential schedule runs exactly once,
+// on its seeded lane, and each loop carries the duplicate count whole.
+func TestDuplicateScheduleDrainRunsEveryJobOnce(t *testing.T) {
+	const jobs, loops = 4, 2
+	reviews := []string{"dup-review", "solo-review", "dup-review", "mid-review", "dup-review"}
+	// The contract is the one-thread schedule: order(loop) expanded by
+	// position modulo Jobs, built here from a twin that never drains.
+	twin := &Runner{cfg: Config{Jobs: jobs, Reviews: reviews, MaxLoops: loops}}
+	type job struct{ loop, lane, idx int }
+	want := make(map[job]string)
+	perLoop := make(map[string]int)
+	for _, name := range reviews {
+		perLoop[name]++
+	}
+	for loop := 1; loop <= loops; loop++ {
+		for pos, name := range twin.order(loop) {
+			want[job{loop, pos % jobs, pos / jobs}] = name
+		}
+	}
+	if len(want) != loops*len(reviews) {
+		t.Fatalf("sequential schedule = %d slots, want %d", len(want), loops*len(reviews))
+	}
+
+	r := &Runner{bus: NewBus(), st: &Stats{}, roll: newRolling()}
+	r.cfg = Config{Jobs: jobs, Reviews: reviews, MaxLoops: loops}
+	var mu sync.Mutex
+	taken := make(map[job]int)
+	got := make(map[job]string)
+	var wg sync.WaitGroup
+	for lane := range jobs {
+		wg.Go(func() {
+			for {
+				q, ok := r.nextFor(context.Background(), lane)
+				if !ok {
+					return
+				}
+				mu.Lock()
+				taken[job{q.loop, q.lane, q.idx}]++
+				got[job{q.loop, q.lane, q.idx}] = q.review
+				if q.lane != lane {
+					t.Errorf("lane %d was handed lane %d's %s (loop %d)", lane, q.lane, q.review, q.loop)
+				}
+				mu.Unlock()
+				r.settle(q, Result{Review: q.review})
+			}
+		})
+	}
+	wg.Wait()
+
+	total := 0
+	for j, n := range taken {
+		total += n
+		if n != 1 {
+			t.Fatalf("job (loop %d, lane %d, slot %d) handed out %d times, want once", j.loop, j.lane, j.idx, n)
+		}
+		if w, ok := want[j]; !ok || got[j] != w {
+			t.Fatalf("job %+v handed out %q, want sequential schedule %q", j, got[j], w)
+		}
+	}
+	if len(taken) != len(want) || total != len(want) {
+		t.Fatalf("handed out %d distinct jobs (%d total), want %d", len(taken), total, len(want))
+	}
+	for loop := 1; loop <= loops; loop++ {
+		dups := 0
+		for j, name := range got {
+			if j.loop == loop && name == "dup-review" {
+				dups++
+			}
+		}
+		if dups != perLoop["dup-review"] {
+			t.Fatalf("loop %d handed out dup-review %d times, want %d", loop, dups, perLoop["dup-review"])
+		}
+	}
+	r.pendingMu.Lock()
+	running := len(r.roll.running)
+	r.pendingMu.Unlock()
+	if running != 0 {
+		t.Fatalf("%d jobs still counted running after the drain, want none", running)
+	}
+	if left := r.Pending(); len(left) != 0 {
+		t.Fatalf("queue still holds %v after all loops, want it empty", left)
+	}
+}
