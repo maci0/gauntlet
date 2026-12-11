@@ -216,6 +216,12 @@ def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
                 if word == "suggests":
                     try:
                         claimed = int(parts[i + 1])
+                        # A negative count is a format move, not a claim:
+                        # len(listed) < claimed can never hold for one, so
+                        # the truncation check below would silently pass
+                        # and score a partial listing as a complete miss.
+                        if claimed < 0:
+                            claimed = None
                     except ValueError:
                         claimed = None
                     break
@@ -287,10 +293,16 @@ def main() -> None:
             # pooled `precision` below, which is a ratio: this is the cell
             # this row prints.
             precision_txt = "n/a" if proposed_n == 0 else f"{shared / proposed_n:.2f}"
+            # Recall is undefined where the agent picked nothing, not
+            # zero, for the same reason precision is n/a above: 0.00
+            # claims a complete miss of picks that never existed.
+            # agent_picks filters such directories out today, but the
+            # division must not depend on that filter staying.
+            recall_txt = "n/a" if picked_n == 0 else f"{shared / picked_n:.2f}"
             print(
                 f"{pathlib.Path(directory).name:<16} "
                 f"agent={picked_n:>3} fast={proposed_n:>3} "
-                f"recall={shared / picked_n:.2f} "
+                f"recall={recall_txt} "
                 f"precision={precision_txt}",
             )
             print(f"   missed: {missed}")

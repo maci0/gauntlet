@@ -52,3 +52,50 @@ func TestTopReasonsComparesInThousandths(t *testing.T) {
 		t.Fatalf("topReasons(-1) = %q, want empty", got)
 	}
 }
+
+// TestTwentiethShareDoesNotWrap pins the twentieth-of-the-tree share at
+// the counts the n*20 form wrapped: past MaxInt/20 the product reads
+// negative, so a language present in a twentieth of an enormous tree
+// scored as absent. Reachable counts (the scan caps at scanMaxFiles)
+// keep the old verdicts; only the wrap is gone.
+func TestTwentiethShareDoesNotWrap(t *testing.T) {
+	for _, c := range []struct {
+		total, want int
+	}{
+		{0, 0},
+		{1, 1},
+		{19, 1},
+		{20, 1},
+		{21, 2},
+		{100, 5},
+		{math.MaxInt, math.MaxInt/20 + 1},
+	} {
+		if got := twentiethOf(c.total); got != c.want {
+			t.Errorf("twentiethOf(%d) = %d, want %d", c.total, got, c.want)
+		}
+	}
+	// n at the wrap point is present: it is a twentieth of MaxInt rounded
+	// up, so lang must not score it absent, and engineFiles must count it.
+	huge := twentiethOf(math.MaxInt)
+	s := signals{
+		files: math.MaxInt, ext: map[string]int{".zz": huge},
+		name: map[string]bool{}, path: map[string]bool{},
+		mark: map[string]int{"gameengine": huge}, hot: map[string]int{},
+		own: map[string]int{},
+	}
+	if got := lang(".zz")(s); got == 0 {
+		t.Error("lang(huge share) = 0, want present (liveness 1 without churn)")
+	}
+	if !engineFiles(s, "gameengine") {
+		t.Error("engineFiles(huge share) = false, want true")
+	}
+	// Below a twentieth and under langMinFiles stays absent.
+	below := signals{
+		files: 100, ext: map[string]int{".zz": 2},
+		name: map[string]bool{}, path: map[string]bool{},
+		mark: map[string]int{}, hot: map[string]int{}, own: map[string]int{},
+	}
+	if got := lang(".zz")(below); got != 0 {
+		t.Errorf("lang(share below a twentieth) = %v, want 0", got)
+	}
+}

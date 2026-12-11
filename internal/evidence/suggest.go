@@ -71,8 +71,20 @@ const (
 
 // A language is present when it has real presence, not one file: three files,
 // or a twentieth of the tree. Below that its reviews would be noise. The
-// share is compared as n*20 against the total, so no float constant is needed.
+// share is compared in integers (see twentiethOf), so no float constant is
+// needed.
 const langMinFiles = 3
+
+// twentiethOf is the ceiling of total/20: the smallest count that is at
+// least a twentieth of total. Division, not total's counterpart n*20:
+// the product wraps past MaxInt/20, the quotient cannot overflow.
+func twentiethOf(total int) int {
+	n := total / 20
+	if total%20 != 0 {
+		n++
+	}
+	return n
+}
 
 // How much recent churn moves a language's weight. A live area is worth more
 // attention than a dormant one, and a dormant one is usually worth none: it
@@ -624,7 +636,10 @@ func lang(exts ...string) func(signals) float64 {
 		// Compare in integers: n/files >= 1/20 exactly, with no float
 		// rounding at the boundary. Float happened to agree at reachable
 		// counts, but the integer form cannot land a hair below 0.05.
-		if n < langMinFiles && int64(n)*20 < int64(max(s.files, 1)) {
+		// The share is asked as a ceiling division, not n*20 against the
+		// total: the product wraps negative past MaxInt/20, where the
+		// division cannot overflow at any count.
+		if n < langMinFiles && n < twentiethOf(max(s.files, 1)) {
 			return 0
 		}
 		return s.liveness(exts...)
@@ -736,7 +751,7 @@ var (
 	// is not the repository's game.
 	engineFiles = func(s signals, kind string) bool {
 		n := s.mark[kind]
-		return n > 0 && (n >= langMinFiles || int64(n)*20 >= int64(max(s.source, 1)))
+		return n > 0 && (n >= langMinFiles || n >= twentiethOf(max(s.source, 1)))
 	}
 	// gameCode is game engine or framework code, Unity's type names beside C#
 	// sources, or a pygame window beside player input, sprites, images or

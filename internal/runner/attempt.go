@@ -677,7 +677,7 @@ func (r *Runner) retrySnapCall(ctx context.Context, review, note string, termina
 		if !r.resetForRetrySnap(ctx, review, loopNo, laneIdx, wt, snap) {
 			return Result{}, false
 		}
-		return r.runReviewSnap(ctx, review, loopNo, laneIdx, wt, exclude, firstAttempt, attempt+1, snap), true
+		return r.runReviewSnap(ctx, review, loopNo, laneIdx, wt, exclude, firstAttempt, saturatingAdd(attempt, 1), snap), true
 	}
 	next := map[agent.Spec]bool{failed: true}
 	for k := range exclude {
