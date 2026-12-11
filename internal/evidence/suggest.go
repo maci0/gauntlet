@@ -517,6 +517,25 @@ type signals struct {
 	// (examples, samples, demos, templates, external). When all of them do,
 	// what the repository carries is its program.
 	carriedSource int
+	// ruleCache memoizes the pure predicates the rule table asks several
+	// times over one scanned (immutable) signals value: shaderSources and
+	// everything built on it (drawsFrames, assetFiles), hasBenchmarks, whose
+	// fallback walks every file name, and the "-review.md" / "_ske.json" name
+	// scans. Keyed by the predicate, emptied only by starting a new scan, so a
+	// stale entry can never answer for a different tree. The pointers are
+	// shared by owned() copies, whose ext differs but whose name/path/mark
+	// memo inputs are the same.
+	rules *ruleCache
+}
+
+type ruleCache struct {
+	benchSet, bench        bool
+	skeSet, ske            bool
+	promptSet, promptFiles bool
+	cfgSet, cfg            bool
+	shaderSet              bool
+	shaderVal              float64
+	drawsSet, draws        bool
 }
 
 // owned is the tree as the shader, texture and art rules count it.
@@ -693,11 +712,75 @@ var (
 )
 
 func shaderSources(s signals) float64 {
-	s = s.owned()
-	if s.ext[".vert"] > 0 {
-		return lang(shaderPairExts...)(s)
+	if s.rules != nil && s.rules.shaderSet {
+		return s.rules.shaderVal
 	}
-	return lang(shaderExts...)(s)
+	o := s.owned()
+	var out float64
+	if o.ext[".vert"] > 0 {
+		out = lang(shaderPairExts...)(o)
+	} else {
+		out = lang(shaderExts...)(o)
+	}
+	if s.rules != nil {
+		s.rules.shaderSet = true
+		s.rules.shaderVal = out
+	}
+	return out
+}
+
+// The name scans below walk every file name; the rule table asks each at
+// most once per scan, so memoizing on the scan's cache turns a second ask
+// (or a repeat in one Reviews pass) into one lookup.
+func hasSkeJSON(s signals) bool {
+	if s.rules != nil && s.rules.skeSet {
+		return s.rules.ske
+	}
+	found := false
+	for name := range s.name {
+		if strings.HasSuffix(name, "_ske.json") {
+			found = true
+			break
+		}
+	}
+	if s.rules != nil {
+		s.rules.skeSet, s.rules.ske = true, found
+	}
+	return found
+}
+
+func hasReviewPromptName(s signals) bool {
+	if s.rules != nil && s.rules.promptSet {
+		return s.rules.promptFiles
+	}
+	found := false
+	for name := range s.name {
+		if strings.HasSuffix(name, "-review.md") {
+			found = true
+			break
+		}
+	}
+	if s.rules != nil {
+		s.rules.promptSet, s.rules.promptFiles = true, found
+	}
+	return found
+}
+
+func hasNonSetupCfg(s signals) bool {
+	if s.rules != nil && s.rules.cfgSet {
+		return s.rules.cfg
+	}
+	found := false
+	for name := range s.name {
+		if strings.HasSuffix(name, ".cfg") && name != "setup.cfg" {
+			found = true
+			break
+		}
+	}
+	if s.rules != nil {
+		s.rules.cfgSet, s.rules.cfg = true, found
+	}
+	return found
 }
 
 // nativeExts are the languages a window library's frame loop runs native code
@@ -727,21 +810,25 @@ var (
 	// hasBenchmarks is a benchmark suite: its directory, a benchmark source's
 	// own file name, or a benchmark harness in a file head.
 	hasBenchmarks = func(s signals) bool {
-		if s.anyPath("bench", "benches", "benchmark", "benchmarks") || s.anyName("asv.conf.json") || s.anyMark("benchmark") {
-			return true
+		if s.rules != nil && s.rules.benchSet {
+			return s.rules.bench
 		}
-		if s.anyName("locustfile.py") {
-			return true
-		}
-		for name := range s.name {
-			if name == "bench_test.go" || strings.HasSuffix(name, "_bench_test.go") || name == "benchmark_test.go" ||
-				name == "benchmarks_test.go" || strings.HasSuffix(name, "_benchmark_test.go") || strings.HasSuffix(name, "_bench.rs") ||
-				strings.HasSuffix(name, "_benchmark.py") || strings.HasSuffix(name, ".bench.ts") ||
-				strings.HasSuffix(name, ".bench.js") || strings.HasPrefix(name, "bench_") && strings.HasSuffix(name, ".py") {
-				return true
+		found := s.anyPath("bench", "benches", "benchmark", "benchmarks") || s.anyName("asv.conf.json", "locustfile.py") || s.anyMark("benchmark")
+		if !found {
+			for name := range s.name {
+				if name == "bench_test.go" || strings.HasSuffix(name, "_bench_test.go") || name == "benchmark_test.go" ||
+					name == "benchmarks_test.go" || strings.HasSuffix(name, "_benchmark_test.go") || strings.HasSuffix(name, "_bench.rs") ||
+					strings.HasSuffix(name, "_benchmark.py") || strings.HasSuffix(name, ".bench.ts") ||
+					strings.HasSuffix(name, ".bench.js") || strings.HasPrefix(name, "bench_") && strings.HasSuffix(name, ".py") {
+					found = true
+					break
+				}
 			}
 		}
-		return false
+		if s.rules != nil {
+			s.rules.benchSet, s.rules.bench = true, found
+		}
+		return found
 	}
 	// hasEngineProject is a Godot, Unity, Unreal, GameMaker or Defold
 	// project: the engine owns the loop and the frame, the project owns its
@@ -776,7 +863,14 @@ var (
 	// an asset loader a renderer's: drawing code, a drawing library, shader
 	// sources, an engine project, or game code.
 	drawsFrames = func(s signals) bool {
-		return drawCalls(s) || s.anyMark("drawlib") || shaderSources(s) > 0 || hasEngineProject(s) || gameCode(s)
+		if s.rules != nil && s.rules.drawsSet {
+			return s.rules.draws
+		}
+		found := drawCalls(s) || s.anyMark("drawlib") || shaderSources(s) > 0 || hasEngineProject(s) || gameCode(s)
+		if s.rules != nil {
+			s.rules.drawsSet, s.rules.draws = true, found
+		}
+		return found
 	}
 	// assetFiles holds files of these extensions in real numbers, or one
 	// beside a second piece of evidence: a single .blend or .aseprite is as
@@ -884,12 +978,7 @@ var fastRules = []rule{
 			s.count(".proto") > 0
 	}), []string{"api-review", "compat-review"}},
 	{"configuration files", weightWeak, present(func(s signals) bool {
-		for name := range s.name {
-			if strings.HasSuffix(name, ".cfg") && name != "setup.cfg" {
-				return true
-			}
-		}
-		return s.count(".ini", ".conf") > 0 || s.anyName(".env.example", "config.yaml", "config.yml", "config.toml") || s.anyMark("config")
+		return hasNonSetupCfg(s) || s.count(".ini", ".conf") > 0 || s.anyName(".env.example", "config.yaml", "config.yml", "config.toml") || s.anyMark("config")
 	}), []string{"config-review"}},
 	{"translation files", weightStrong, present(func(s signals) bool {
 		return s.count(".po", ".pot") > 0 || s.anyPath("locale", "locales", "i18n", "translations")
@@ -898,12 +987,7 @@ var fastRules = []rule{
 		return s.anyName("claude.md", "agents.md", ".cursorrules", ".windsurfrules", "copilot-instructions.md")
 	}), []string{"agentrules-review"}},
 	{"review prompts or prompt templates", weightStrong, present(func(s signals) bool {
-		for name := range s.name {
-			if strings.HasSuffix(name, "-review.md") {
-				return true
-			}
-		}
-		return s.anyPath("prompts")
+		return hasReviewPromptName(s) || s.anyPath("prompts")
 	}), []string{"prompt-review"}},
 	{"skill definitions", weightStrong, present(func(s signals) bool {
 		return s.anyName("skill.md") || s.anyPath(".claude/skills", ".agents/skills", ".claude/commands")
@@ -1062,15 +1146,7 @@ var fastRules = []rule{
 	{"skeletal animation or animation runtime code", weightStrong,
 		present(func(s signals) bool { return s.anyMark("skeletal") }), []string{"animation-review"}},
 	{"sprite or skeletal animation files", weightStrong, present(func(s signals) bool {
-		if assetFiles(s, false, ".aseprite", ".spine") {
-			return true
-		}
-		for name := range s.name {
-			if strings.HasSuffix(name, "_ske.json") {
-				return true
-			}
-		}
-		return false
+		return assetFiles(s, false, ".aseprite", ".spine") || hasSkeJSON(s)
 	}), []string{"animation-review"}},
 	// Art files with no code beside them are an art repository: nothing loads,
 	// exports or cooks them here.
@@ -1412,6 +1488,7 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 	s := signals{
 		ext: map[string]int{}, name: map[string]bool{},
 		path: map[string]bool{}, mark: map[string]int{}, hot: map[string]int{}, own: map[string]int{},
+		rules: &ruleCache{},
 	}
 	root := filepath.Clean(dir)
 	ctx, cancel := context.WithTimeout(context.Background(), churnTimeout)
