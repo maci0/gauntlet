@@ -6,6 +6,7 @@ package gitx
 import (
 	"bytes"
 	"context"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -70,8 +71,11 @@ func (r *Repo) listFiles(ctx context.Context, limit int, pathspec ...string) ([]
 // per-extension count, so keeping past the first hundred thousand records
 // buys a count no rule can tell from the capped one, while a decade of
 // commits on a busy tree otherwise stays alive as substrings of one 32 MiB
-// string (gitOutputMax) for the scan's duration. It returns nil, without
-// running git, when the receiver is nil or git is unavailable.
+// string (gitOutputMax) for the scan's duration. The commit count is capped
+// too (--max-count=changedSinceMax): without it git streams the entire
+// window into that bound and the read fails outright instead of returning
+// the prefix the caller would have kept. It returns nil, without running
+// git, when the receiver is nil or git is unavailable.
 const changedSinceMax = 100_000
 
 func (r *Repo) ChangedSince(ctx context.Context, cutoff time.Time) ([]string, error) {
@@ -79,7 +83,8 @@ func (r *Repo) ChangedSince(ctx context.Context, cutoff time.Time) ([]string, er
 		return nil, errGitUnavailable
 	}
 	since := cutoff.UTC().Format(time.RFC3339)
-	out, err := r.run(ctx, gitSlow, "log", "--since="+since, "--name-only",
+	out, err := r.run(ctx, gitSlow, "log", "--since="+since,
+		"--max-count="+strconv.Itoa(changedSinceMax), "--name-only",
 		"--no-renames", "--pretty=format:", "-z")
 	if err != nil {
 		return nil, err

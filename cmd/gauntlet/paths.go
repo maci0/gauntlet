@@ -9,10 +9,30 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/gitx"
 )
+
+// fileID is the (device, inode) identity os.SameFile compares, keyed so
+// dedup in resolveDirs is a map lookup instead of a scan over every
+// accepted dir per candidate.
+type fileID struct {
+	dev uint64
+	ino uint64
+}
+
+// fileIDOf extracts the identity from a Stat result. ok is false when the
+// platform carries no syscall.Stat_t, where the caller falls back to
+// os.SameFile.
+func fileIDOf(fi os.FileInfo) (fileID, bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fileID{}, false
+	}
+	return fileID{dev: uint64(st.Dev), ino: st.Ino}, true
+}
 
 // resolveDirs expands and validates the target directories.
 //
@@ -31,13 +51,19 @@ func resolveDirs(opts *options) ([]string, error) {
 		label = "--dirs"
 	}
 	out := make([]string, 0, len(list))
-	// seenReal and seenInfo parallel out: each accepted dir's RealPath and
-	// FileInfo, computed once when it is accepted. Recomputing them per
-	// candidate re-ran EvalSymlinks (a stat per path component) and a Stat
-	// for every preceding dir on every new dir, so a glob matching N trees
-	// cost O(N^2) symlink walks.
-	var seenReal []string
-	var seenInfo []os.FileInfo
+	// seenReal and seenIDs parallel out: each accepted dir's RealPath and
+	// (device, inode) identity, computed once when it is accepted.
+	// Recomputing them per candidate re-ran EvalSymlinks (a stat per path
+	// component) and a Stat for every preceding dir on every new dir, so a
+	// glob matching N trees cost O(N^2) symlink walks; scanning the
+	// accepted dirs per candidate for a SameFile match was O(N^2) besides.
+	seenReal := map[string]struct{}{}
+	seenIDs := map[fileID]struct{}{}
+	// fallback holds accepted FileInfos whose Sys() carried no Stat_t, for
+	// the os.SameFile scans those entries still need; seenInfo holds every
+	// accepted FileInfo for a candidate that itself carries no Stat_t.
+	// Both are empty on Linux/macOS, where Stat always yields one.
+	var fallback, seenInfo []os.FileInfo
 	for _, entry := range list {
 		expanded, err := gauntlethome.ExpandPath(entry)
 		if err != nil {
@@ -93,22 +119,40 @@ func resolveDirs(opts *options) ([]string, error) {
 			// differ only by normalization form apart.
 			dup := false
 			realAbs := gitx.RealPath(abs)
-			for j := range out {
-				if realAbs == seenReal[j] {
-					dup = true
-					break
+			id, hasID := fileIDOf(fi)
+			if _, ok := seenReal[realAbs]; ok {
+				dup = true
+			} else if hasID {
+				_, dup = seenIDs[id]
+			}
+			if !dup && !hasID {
+				for _, prev := range seenInfo {
+					if os.SameFile(fi, prev) {
+						dup = true
+						break
+					}
 				}
-				if os.SameFile(fi, seenInfo[j]) {
-					dup = true
-					break
+			}
+			if !dup && hasID {
+				for _, prev := range fallback {
+					if os.SameFile(fi, prev) {
+						dup = true
+						break
+					}
 				}
 			}
 			if dup {
 				continue // one tree twice would just block on its own lock
 			}
 			out = append(out, abs)
-			seenReal = append(seenReal, realAbs)
-			seenInfo = append(seenInfo, fi)
+			seenReal[realAbs] = struct{}{}
+			if hasID {
+				seenIDs[id] = struct{}{}
+				seenInfo = append(seenInfo, fi)
+			} else {
+				fallback = append(fallback, fi)
+				seenInfo = append(seenInfo, fi)
+			}
 		}
 		if globbed && added == 0 {
 			return nil, fmt.Errorf("%s: %q matched no directories", label, entry)
