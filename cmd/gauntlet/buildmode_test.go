@@ -23,7 +23,9 @@ import (
 // along as its value, and -asan/-msan as their names: an unoptimized
 // or sanitizer build read alike as plain while timing different code.
 // -ldflags does not ride along, because the shipped build stamps its
-// version through it.
+// version through it. The recorded GOOS and GOARCH ride along too: a
+// linux/arm64 figure beside a darwin/amd64 one read alike as plain while
+// timing a different binary.
 func TestBuildMode(t *testing.T) {
 	with := func(pairs ...string) *debug.BuildInfo {
 		bi := &debug.BuildInfo{}
@@ -59,6 +61,10 @@ func TestBuildMode(t *testing.T) {
 		{"msan build reads unlike plain", with("-msan", "true"), "plain+msan"},
 		{"race under unoptimized gcflags names both", with("-race", "true", "-gcflags", "all=-N"), "race+gcflags=all=-N"},
 		{"ldflags version stamp names no oddity", with("-ldflags", "-X main.version=1.2.3"), "plain"},
+		{"platform names beside the level", with("GOOS", "linux", "GOARCH", "amd64", "GOAMD64", "v1"), "plain+linux/amd64+amd64=v1"},
+		{"a figure from the other platform reads unlike this one", with("GOOS", "darwin", "GOARCH", "arm64", "GOARM64", "v8.0"), "plain+darwin/arm64+arm64=v8.0"},
+		{"architecture alone names the platform", with("GOARCH", "amd64"), "plain+amd64"},
+		{"an empty platform names none", with("GOOS", "", "GOARCH", ""), "plain"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -58,6 +58,41 @@ func TestSeconds(t *testing.T) {
 	}
 }
 
+// Every duration the writer can measure reads back as itself: a
+// Duration stored as float64 seconds (Event.Elapsed, Summary.Elapsed)
+// comes through Seconds unchanged. The writer's smallest nonzero report
+// is 1ns, and the largest value whose seconds still decode is the last
+// representable one below the quotient TestSeconds pins, so the round
+// trip is pinned at both ends and across the range a review actually
+// lasts; below the writer's floor (under half a nanosecond) stays
+// refused. MaxInt64 itself is not in the list: its seconds are the
+// refused quotient, which TestSeconds already pins.
+func TestSecondsRoundTripsWriterDurations(t *testing.T) {
+	for _, want := range []time.Duration{
+		time.Nanosecond,
+		2 * time.Nanosecond,
+		999 * time.Nanosecond,
+		time.Microsecond,
+		123456789 * time.Nanosecond,
+		1001 * time.Millisecond,
+		45 * time.Second,
+		90*time.Minute + 123456789*time.Nanosecond,
+		time.Duration(1) << 62,
+		time.Duration(int64(9223372036854774784)),
+	} {
+		if got, ok := Seconds(want.Seconds()); !ok || got != want {
+			t.Errorf("Seconds(%v.Seconds()) = (%v, %v), want (%v, true)", want, got, ok, want)
+		}
+	}
+	// Below half a nanosecond the rounded value is the refused zero band,
+	// not a measured nanosecond nobody reported.
+	for _, secs := range []float64{0.4e-9, 5e-324, math.Copysign(0, -1)} {
+		if got, ok := Seconds(secs); ok || got != 0 {
+			t.Errorf("Seconds(%v) = (%v, %v), want (0, false)", secs, got, ok)
+		}
+	}
+}
+
 func TestDuration(t *testing.T) {
 	cases := map[time.Duration]string{
 		0:                   "0s",

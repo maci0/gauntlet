@@ -212,6 +212,63 @@ func TestUsageWatchThreadedMatchesInlineReport(t *testing.T) {
 	}
 }
 
+// lingeringReader wraps a replayReader and lingers after cancellation the
+// way a transcript reader finishing a tail read does, so a settle that
+// skipped its join returns while this reader is still up.
+type lingeringReader struct {
+	base   replayReader
+	exited chan struct{}
+}
+
+func (r lingeringReader) Run(ctx context.Context, onChange func(int, int)) {
+	<-ctx.Done()
+	// Work that outlasts the stop: only a join waits it out.
+	time.Sleep(200 * time.Millisecond)
+	close(r.exited)
+}
+
+func (r lingeringReader) Final() (int, int) { return r.base.Final() }
+
+// settle joins the watcher goroutine it started: a review that returns
+// early still leaves nothing reading its transcript behind it, and a
+// second settle (or halt) is safe, because the launch path and the
+// deferred halt both reach the join. The watcher here blocks until its
+// context ends, so settle returning at all is the join doing its work; a
+// settle that skipped the wait would return with the goroutine still up.
+func TestUsageWatchSettleJoinsWatcherAndIsIdempotent(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	exited := make(chan struct{})
+	w := &usageWatch{
+		reader:  lingeringReader{base: replayReader{script: nil, final: [2]int{7, 3}}, exited: exited},
+		publish: func(int, int) {},
+	}
+	w.stop = cancel
+	started := make(chan struct{})
+	w.done.Go(func() {
+		close(started)
+		w.reader.Run(ctx, w.report)
+	})
+	<-started
+
+	if tokens, thinking := w.settle(); tokens != 7 || thinking != 3 {
+		t.Fatalf("settle = (%d,%d), want the final reading (7,3)", tokens, thinking)
+	}
+	// The join has happened: the watcher goroutine ran to its end before
+	// settle returned, so nothing can still publish a tick for this review
+	// onto whatever runs next.
+	select {
+	case <-exited:
+	default:
+		t.Fatal("settle returned before the watcher goroutine exited")
+	}
+	if tokens, thinking := w.settle(); tokens != 7 || thinking != 3 {
+		t.Fatalf("second settle = (%d,%d), want (7,3)", tokens, thinking)
+	}
+	// halt after settle is the deferred pair in the launch path: cancelling
+	// an already-cancelled context and waiting a finished group is a no-op.
+	w.halt()
+}
+
 // A non-positive retry bound would make the wait negative -- retrying at
 // once and logging a negative duration -- instead of clamped to no wait.
 func TestBackoffNonPositiveBoundWaitsNothing(t *testing.T) {
