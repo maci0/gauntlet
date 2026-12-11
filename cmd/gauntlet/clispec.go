@@ -752,8 +752,18 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 		}
 		return a
 	case durationFlag:
+		// DefValue is humanize.Duration's spelling ("30m00s", "1h05m",
+		// "45s"), which parseDuration refuses: it takes one unit, so a
+		// consumer passing the published default back gets a parse error.
+		// Publish the whole-seconds spelling the parser accepts ("30m",
+		// "1h", "45s", "0s"); humanize already drops sub-second parts,
+		// so the seconds are exact, not a truncation.
 		if rf.DefValue != "" {
-			a.Default = schemaValue{v: rf.DefValue, set: true}
+			if d, err := time.ParseDuration(rf.DefValue); err == nil && d >= 0 {
+				a.Default = schemaValue{v: durationSpelling(d), set: true}
+			} else {
+				a.Default = schemaValue{v: rf.DefValue, set: true}
+			}
 		}
 		return a
 	}
@@ -797,25 +807,30 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 		a.Default = schemaValue{v: f, set: true}
 		return a
 	}
-	// A duration's default is spelled "30m0s" by time.Duration.String,
-	// which Atoi refuses, so it fell through as a string default: a
-	// consumer reading the schema gets a string where the flag's own
-	// parser takes a duration. Parse it back (time.ParseDuration
-	// accepts the same spelling; a 2d input spelling never reaches
-	// DefValue, which is always the rendered duration) and publish the
-	// seconds as a number, the unit Elapsed already serializes in.
-	if _, ok := rf.Value.(durationFlag); ok {
-		// ParseDuration refuses a magnitude past MaxInt64 nanoseconds,
-		// so a successful parse is already in range; Seconds() then
-		// renders it as at most ~9.2e9, finite and JSON-safe.
-		if d, err := time.ParseDuration(rf.DefValue); err == nil && d >= 0 {
-			a.Type = "number"
-			a.Default = schemaValue{v: d.Seconds(), set: true}
-			return a
-		}
-	}
 	a.Default = schemaValue{v: rf.DefValue, set: true}
 	return a
+}
+
+// durationSpelling renders d in the one-unit syntax parseDuration
+// takes, in whole seconds: days when the hours divide evenly, else
+// hours, minutes, or seconds. d is a schema default parsed from
+// humanize.Duration, which already dropped sub-second parts, so
+// seconds are whole; the division is exact for every spelling
+// humanize produces (a nonzero minute or second remainder falls
+// through to the smaller unit rather than rounding).
+func durationSpelling(d time.Duration) string {
+	switch secs := int64(d / time.Second); {
+	case secs == 0:
+		return "0s"
+	case secs%86400 == 0:
+		return strconv.FormatInt(secs/86400, 10) + "d"
+	case secs%3600 == 0:
+		return strconv.FormatInt(secs/3600, 10) + "h"
+	case secs%60 == 0:
+		return strconv.FormatInt(secs/60, 10) + "m"
+	default:
+		return strconv.FormatInt(secs, 10) + "s"
+	}
 }
 
 func checkSummaryFields(fields []string) error {

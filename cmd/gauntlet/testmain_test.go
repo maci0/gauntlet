@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestMain points the state root at an empty directory for the whole package.
@@ -88,7 +90,9 @@ func TestConcurrentSchemaBuildsMatchSequential(t *testing.T) {
 }
 
 // Schema arg types follow the flag value kind, not DefValue spelling:
-// durations keep unit spelling as strings, counts stay integers, and
+// durations keep unit spelling as strings the flag's own parser
+// accepts (humanize spells a default "30m00s"; parseDuration takes one
+// unit, so the schema spells it "30m"), counts stay integers, and
 // flags with no default (--seed, --usage-limit) stay bare strings.
 func TestSchemaArgTypesMatchFlagKinds(t *testing.T) {
 	doc := buildSchema()
@@ -96,9 +100,9 @@ func TestSchemaArgTypesMatchFlagKinds(t *testing.T) {
 		typ string
 		def any
 	}{
-		"--timeout":         {"string", "30m00s"},
+		"--timeout":         {"string", "30m"},
 		"--runtime":         {"string", "0s"},
-		"--suggest-timeout": {"string", "30m00s"},
+		"--suggest-timeout": {"string", "30m"},
 		"--usage-limit":     {"string", nil},
 		"--seed":            {"string", nil},
 		"--jobs":            {"integer", 1},
@@ -136,5 +140,64 @@ func TestSchemaArgTypesMatchFlagKinds(t *testing.T) {
 		if !seen[name] {
 			t.Errorf("schema is missing %s", name)
 		}
+	}
+	// Every published duration default must parse back through the
+	// flag's own parser: "30m00s" and "1h05m" are humanize spellings
+	// parseDuration refuses (one unit only), so a consumer handing the
+	// schema default to the flag would get a parse error.
+	for _, name := range []string{"--timeout", "--runtime", "--suggest-timeout"} {
+		for _, c := range doc.Commands {
+			for _, a := range c.Args {
+				if a.Name == name {
+					if s, ok := a.Default.v.(string); !ok {
+						t.Errorf("%s default is %T %v, want a duration string", name, a.Default.v, a.Default.v)
+					} else if _, err := parseDuration(s); err != nil {
+						t.Errorf("%s published default %q does not parse: %v", name, s, err)
+					}
+				}
+			}
+		}
+	}
+}
+
+// durationSpelling must round-trip every spelling humanize.Duration
+// produces through parseDuration at whole-second precision, including
+// the compound spellings ("30m00s", "1h05m") the parser itself refuses.
+func TestDurationSpellingRoundTripsHumanize(t *testing.T) {
+	for _, c := range []struct {
+		d    time.Duration
+		want string
+	}{
+		{0, "0s"},
+		{45 * time.Second, "45s"},
+		{90 * time.Second, "90s"},
+		{30 * time.Minute, "30m"},
+		{65 * time.Minute, "65m"},
+		{time.Hour, "1h"},
+		{65*time.Minute + 30*time.Second, "3930s"},
+		{2 * time.Hour, "2h"},
+		{24 * time.Hour, "1d"},
+		{48 * time.Hour, "2d"},
+		{25 * time.Hour, "25h"},
+	} {
+		got := durationSpelling(c.d)
+		if got != c.want {
+			t.Errorf("durationSpelling(%s) = %q, want %q", c.d, got, c.want)
+		}
+		back, err := parseDuration(got)
+		if err != nil {
+			t.Errorf("parseDuration(%q) from %s: %v", got, c.d, err)
+			continue
+		}
+		if back != c.d {
+			t.Errorf("round trip %s -> %q -> %s, want %s", c.d, got, back, c.d)
+		}
+	}
+	// The humanize spelling that started this: compound, refused.
+	if _, err := parseDuration("30m00s"); err == nil {
+		t.Error("parseDuration accepted compound 30m00s; the schema spelling is no longer needed")
+	}
+	if !strings.HasSuffix(durationSpelling(30*time.Minute), "m") {
+		t.Error("30 minutes must spell as minutes, not seconds")
 	}
 }
