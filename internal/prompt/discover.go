@@ -536,13 +536,7 @@ func fileSize(path string) (int64, bool) {
 // the read behaves exactly as the limited ReadAll behaved, minus the
 // doubling copies io.ReadAll pays growing from 512B.
 func readCapped(r io.Reader, hint, limit int64) ([]byte, error) {
-	capHint := hint
-	if capHint < 0 {
-		capHint = 0
-	}
-	if capHint > limit {
-		capHint = limit
-	}
+	capHint := min(max(hint, 0), limit)
 	buf := make([]byte, 0, capHint)
 	for int64(len(buf)) < limit {
 		if int64(cap(buf)) == int64(len(buf)) {

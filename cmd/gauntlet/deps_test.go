@@ -354,13 +354,11 @@ func shippedModules(t *testing.T, root string) []string {
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
 	for i, q := range queries {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			perQuery[i] = linkedModules(t, root, q.tags, q.goos, q.goarch)
-		}()
+		})
 	}
 	wg.Wait()
 	seen := make(map[string]bool)

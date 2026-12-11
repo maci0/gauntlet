@@ -321,9 +321,9 @@ func TestOverlongLineDoesNotStallTheStream(t *testing.T) {
 // chunks go to display and JSON parsing downstream, where a split character
 // turns into replacement garbage.
 func TestOverlongLineChunksOnRuneBoundary(t *testing.T) {
-	old := maxLineBytes
-	maxLineBytes = 16
-	defer func() { maxLineBytes = old }()
+	old := getMaxLineBytes()
+	setMaxLineBytes(16)
+	defer func() { setMaxLineBytes(old) }()
 
 	// One ASCII byte shifts every following 2-byte rune by an odd offset, so
 	// the flush at the cap lands strictly inside a rune. The line must also
@@ -376,9 +376,9 @@ func TestRunProcPumpsEndWhenAGrandchildHoldsThePipe(t *testing.T) {
 	if _, err := exec.LookPath("setsid"); err != nil {
 		t.Fatal("setsid is required to simulate a detached grandchild: a skipped gate reads as a passed pump-leak check")
 	}
-	oldDrain := drainGrace
-	drainGrace = 250 * time.Millisecond
-	t.Cleanup(func() { drainGrace = oldDrain })
+	oldDrain := getDrainGrace()
+	setDrainGrace(250 * time.Millisecond)
+	t.Cleanup(func() { setDrainGrace(oldDrain) })
 
 	// setsid -f forks immediately, so the sleeping grandchild is in a session
 	// of its own while the direct child stays killable by the group SIGTERM.
@@ -410,9 +410,9 @@ func TestRunProcDoesNotSinkAfterReturn(t *testing.T) {
 	if _, err := exec.LookPath("setsid"); err != nil {
 		t.Fatal("setsid is required to simulate a detached grandchild: a skipped gate reads as a passed pump-leak check")
 	}
-	oldDrain := drainGrace
-	drainGrace = 100 * time.Millisecond
-	t.Cleanup(func() { drainGrace = oldDrain })
+	oldDrain := getDrainGrace()
+	setDrainGrace(100 * time.Millisecond)
+	t.Cleanup(func() { setDrainGrace(oldDrain) })
 
 	bin := fakeAgent(t, t.TempDir(), "agent",
 		"setsid -f sleep 20\n"+

@@ -63,6 +63,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   environment or the `go env` file can no longer choose the formatter
   `make check` and `make fmt` run. The shared test scratch directory is
   created owner-only (`0700`) instead of under the ambient umask.
+- `make check` passes on a clean tree again: the `go fix` rewrites it
+  reports (`max`/`min` in `readCapped`, `WaitGroup.Go` in the module-graph
+  test) are applied, and the exec tests now write the race-guarded
+  `setDrainGrace`/`setMaxLineBytes` setters the helpers were added for, so
+  the pinned staticcheck no longer flags them unused. `make help` also
+  drops its ANSI colour when stdout is not a terminal or `NO_COLOR` is
+  set, so a piped or captured listing carries no escape bytes.
 - The scripts gate (`make check-scripts`, CI's scripts job) passes on its
   own terms again: the two ruff findings and the two over-length workflow
   lines it reported are fixed in the code rather than by raising a cap,

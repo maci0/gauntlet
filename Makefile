@@ -250,7 +250,8 @@ help: ## show available targets
 # most once per documented target line, so greedy matches the same split.
 	@set -e; tmp=$$(mktemp) || exit 1; trap 'rm -f "$$tmp"' EXIT; \
 	grep -E '^[a-zA-Z_-]+:.*## .*$$' $(MAKEFILE_LIST) > "$$tmp" || { echo "help: no documented targets found in $(MAKEFILE_LIST)" >&2; exit 1; }; \
-	awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}' "$$tmp"
+	cyan=""; reset=""; if [ -t 1 ] && [ -z "$${NO_COLOR:-}" ]; then cyan=$$(printf '\033[36m'); reset=$$(printf '\033[0m'); fi; \
+	awk -v c="$$cyan" -v r="$$reset" 'BEGIN {FS = ":.*## "}; {printf "  %s%-22s%s %s\n", c, $$1, r, $$2}' "$$tmp"
 
 # The tree has no cgo sources, and dist/repro pin CGO_ENABLED=0; building the
 # host binary without the pin would let an ambient C toolchain flip net and

@@ -2616,6 +2616,11 @@ func TestMakefileHelpColumnFitsEveryDocumentedTarget(t *testing.T) {
 	if !strings.Contains(line, name+" ") {
 		t.Fatalf("make help runs the description of %s into its name:\n%s", name, line)
 	}
+	// Piped output (a log, a CI step, another command) is not a terminal,
+	// so the listing must carry no colour there either.
+	if strings.Contains(string(out), "\x1b[") {
+		t.Fatalf("make help piped must not emit ANSI colour:\n%s", out)
+	}
 }
 
 // The site deploy had no target and no pin: a maintainer ran whatever
