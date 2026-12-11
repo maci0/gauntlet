@@ -2337,7 +2337,7 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 	if cerr != nil {
 		t.Fatalf("make --dry-run cover: %v\n%s", cerr, cout)
 	}
-	if !strings.Contains(string(cout), "cover: a package selected no tests") || !strings.Contains(string(cout), "grep -q 'no tests to run'") {
+	if !strings.Contains(string(cout), "cover: a package selected no tests") || !strings.Contains(string(cout), "no tests to run|no test files") {
 		t.Errorf("make cover passes over an empty package in silence, where `go test` exits 0 on a pattern that selects nothing:\n%s", cout)
 	}
 	if !strings.Contains(string(cout), "NEEDS_NO_PKG") && !strings.Contains(string(cout), "make test-pkg") {

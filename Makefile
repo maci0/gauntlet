@@ -265,7 +265,7 @@ TEST_TIMEOUT ?= 60m
 # pins it. A package that reports `[no tests to run]` while every
 # other package ran is refused even with no RUN: a build-tagged suite whose
 # only files left the build reads green over nothing, which is the same
-# silent pass as the RUN case below in the whole-tree run. With RUN set on
+# silent pass as the RUN case below, as is `[no test files]`. With RUN set on
 # the whole tree (`make test RUN=TestName`, the documented one-test loop),
 # only a run where no package matched is refused: the other packages
 # reporting `[no tests to run]` is the expected shape of a pattern that
@@ -301,9 +301,9 @@ define RUN_TESTS
 	notests=$$(grep -c '^ok.*\[no tests to run\]' "$$log" 2>/dev/null || true); \
 	rantests=$$(grep -c '^ok' "$$log" 2>/dev/null || true); \
 	if [ -n "$(RUN)" ] && [ "$$notests" -lt "$$rantests" ]; then :; \
-	elif grep -q 'no tests to run' "$$log"; then \
+	elif grep -Eq 'no tests to run|no test files' "$$log"; then \
 		echo "test: a package selected no tests under this build, so it passed over nothing:" >&2; \
-		grep 'no tests to run' "$$log" >&2; \
+		grep -E 'no tests to run|no test files' "$$log" >&2; \
 		if [ -n "$(RUN)" ]; then \
 			echo "test: no test matches RUN='$(RUN)'; go test reports success when a -run pattern selects nothing" >&2; \
 			echo "test: list the candidates with: go test $(GOTAGS) -list '.*' $(1)" >&2; \
@@ -440,9 +440,9 @@ cover: ## test coverage summary, gated by COVER_MIN
 			rm -f "$$log" "$$log.status"; exit 1 ;; \
 	esac; \
 	if [ "$$rc" -ne 0 ]; then rm -f "$$log" "$$log.status"; exit "$$rc"; fi; \
-	if grep -q 'no tests to run' "$$log"; then \
+	if grep -Eq 'no tests to run|no test files' "$$log"; then \
 		echo "cover: a package selected no tests under this build, so it passed over nothing:" >&2; \
-		grep 'no tests to run' "$$log" >&2; \
+		grep -E 'no tests to run|no test files' "$$log" >&2; \
 		echo "cover: list the tests this build selects with: go test $(GOTAGS) -list '.*' ./..." >&2; \
 		rm -f "$$log" "$$log.status"; exit 1; \
 	fi; \

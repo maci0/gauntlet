@@ -37,10 +37,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The Makefile now closes an inherited `GOOS`/`GOARCH`, so `make build` always
   produces the host binary it names instead of a foreign one, and `make clean`
   also removes `go test -c` binaries (`*.test`), which `.gitignore` now covers.
-- `make cover` no longer passes over an empty package in silence: a package
-  whose tests all leave the build under the tags in use is refused by name,
-  as `make test` already refuses it, and a `PKG=` passed to cover is refused
-  rather than dropped. The `vulnscan` path filter now names the whole
+- `make test` and `make cover` no longer pass over a package with no test
+  files in silence: `[no test files]` is refused by name beside
+  `[no tests to run]`, so a package that loses its tests reads red. `make
+  cover` likewise no longer passes over an empty package in silence: a
+  package whose tests all leave the build under the tags in use is refused
+  by name, as `make test` already refuses it, and a `PKG=` passed to cover
+  is refused rather than dropped. The `vulnscan` path filter now names the whole
   embedded rules directory instead of its markdown files alone, so a change
   to `header.txt`, which the embed compiles in beside them, triggers the
   scan rather than waiting for the weekly run.
