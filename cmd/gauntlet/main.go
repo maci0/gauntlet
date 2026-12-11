@@ -121,33 +121,52 @@ func resolveStamped(stamped string, bi *debug.BuildInfo) string {
 // toolchain recorded in it. A figure read beside the version is only
 // comparable when the mode that produced the binary travels with it: a
 // race-detector test binary and a plain release build differ in
-// optimization and instrumentation, yet carried the same version line.
-// The go command records -race and -cover only when they were passed, so
-// absent means plain. No build info at all (a fixture carrying none) names
-// nothing rather than guessing.
+// optimization and instrumentation, yet carried the same version line. The
+// go command records -race and -cover only when they were passed, so absent
+// means neither was used. The recorded -tags and CGO_ENABLED travel too:
+// `make bench` and a shipped build differ in them (bench pins CGO off;
+// TAGS=notoktop or an empty TAGS drops a driver or transcript reading), and
+// a mode that named only instrumentation read those builds alike as
+// "plain", so a figure from one passed for a figure from the other. No
+// build info at all (a fixture carrying none) names nothing rather than
+// guessing.
 func buildMode(bi *debug.BuildInfo) string {
 	if bi == nil {
 		return ""
 	}
 	var race, cover bool
+	var tags, cgo string
 	for _, s := range bi.Settings {
 		switch s.Key {
 		case "-race":
 			race = s.Value == "true"
 		case "-cover":
 			cover = s.Value == "true"
+		case "-tags":
+			tags = s.Value
+		case "CGO_ENABLED":
+			cgo = s.Value
 		}
 	}
+	var parts []string
 	switch {
 	case race && cover:
-		return "race+cover"
+		parts = append(parts, "race+cover")
 	case race:
-		return "race"
+		parts = append(parts, "race")
 	case cover:
-		return "cover"
+		parts = append(parts, "cover")
 	default:
-		return "plain"
+		parts = append(parts, "plain")
 	}
+	if tags != "" {
+		parts = append(parts, "tags="+tags)
+	}
+	switch cgo {
+	case "0", "1":
+		parts = append(parts, "cgo="+cgo)
+	}
+	return strings.Join(parts, "+")
 }
 
 // Exit codes, matching the Python original so scripts keep working.
