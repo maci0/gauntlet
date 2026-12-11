@@ -251,6 +251,11 @@ type ndjsonText struct {
 	dst io.Writer
 	buf []byte
 	enc bytes.Buffer
+	// jenc is set once, on first emit: a *json.Encoder over n.enc holds no
+	// per-line state beyond its writer and indent, so reusing it with the
+	// buffer's Reset per line beats a fresh encoder allocation per line on
+	// the JSON feed, the one writer that runs per log line for a whole run.
+	jenc *json.Encoder
 }
 
 // ndjsonPendingMax bounds a partial line with no newline yet. Without it a
@@ -319,9 +324,11 @@ func (n *ndjsonText) emit(line []byte) error {
 		return nil
 	}
 	n.enc.Reset()
-	enc := json.NewEncoder(&n.enc)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(struct {
+	if n.jenc == nil {
+		n.jenc = json.NewEncoder(&n.enc)
+		n.jenc.SetEscapeHTML(false)
+	}
+	if err := n.jenc.Encode(struct {
 		Text string `json:"text"`
 	}{normalize.Sanitize(s)}); err != nil {
 		return err
@@ -624,8 +631,11 @@ func schemaFieldFor(name string, t reflect.Type) schemaField {
 
 // schemaFlagSet registers the real flag defaults. Duration flags report
 // whatever value they already hold as their default text, so this matches
-// the options parseFlags builds before it registers them.
-func schemaFlagSet() *flag.FlagSet {
+// the options parseFlags builds before it registers them. The defaults are
+// constants, so one set serves every schema build: buildSchema asks for
+// args repeatedly, and registering the full flag set per ask re-pays the
+// same registrations `gauntlet schema` does once per process.
+var cachedSchemaFlagSet = sync.OnceValues(func() (*flag.FlagSet, error) {
 	o := &options{
 		bin:            map[string]string{},
 		timeout:        defaultTimeout,
@@ -638,6 +648,11 @@ func schemaFlagSet() *flag.FlagSet {
 		keepRuns:       defaultKeepRuns,
 	}
 	fs, _ := buildFlagSet(o)
+	return fs, nil
+})
+
+func schemaFlagSet() *flag.FlagSet {
+	fs, _ := cachedSchemaFlagSet()
 	return fs
 }
 

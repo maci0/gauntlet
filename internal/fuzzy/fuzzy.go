@@ -108,13 +108,24 @@ func plainName(s string) bool {
 // comparison is a total order: a caller that sorts a list built from a map
 // gets the same arrangement on every run rather than one the map's iteration
 // order decided.
+//
+// Every comparator orders by the one root collator, whose construction is
+// pure in the language argument, so it is shared rather than built per
+// Comparator call: a sort pays the construction once per call today, and
+// callers that build a comparator per sort (stats, summary) would pay it
+// per report for the same table every time. The lock is the collator's,
+// held at package level: comparators sharing one collator state need one
+// exclusion, not one per closure.
+var (
+	rootCollator   = collate.New(language.Und)
+	rootCollatorMu sync.Mutex
+)
+
 func Comparator() func(a, b string) int {
-	c := collate.New(language.Und)
-	var mu sync.Mutex
 	return func(a, b string) int {
-		mu.Lock()
-		v := c.CompareString(a, b)
-		mu.Unlock()
+		rootCollatorMu.Lock()
+		v := rootCollator.CompareString(a, b)
+		rootCollatorMu.Unlock()
 		if v != 0 {
 			return v
 		}
