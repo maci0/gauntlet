@@ -229,6 +229,16 @@ var pullRequestJSON = []byte(`"pull_request"`)
 // successor's replayed ending from a review scheduled twice.
 var runStartJSON = []byte(`"run_start"`)
 
+// loopEndJSON gates for loop_end lines: summarizeFile counts them, and no
+// other reader does.
+var loopEndJSON = []byte(`"loop_end"`)
+
+// summarizeTSJSON gates the timestamp-only pass in summarizeFile: a summary's
+// Start and End come from the first and last timestamps in the journal,
+// whatever the kind, so those lines still pass a cheap ts-field check
+// instead of a full decode.
+var summarizeTSJSON = []byte(`"ts":"`)
+
 // evJSON anchors historyGate on the ev field every journal line carries
 // first (Event.Kind is the first field of the encoded struct). One search
 // for it replaces four whole-line scans on the lines this gate exists to

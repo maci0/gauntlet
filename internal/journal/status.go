@@ -57,9 +57,24 @@ func Inspect() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	rows, err := readAllIndex()
-	if err != nil {
+	// Inspect needs only run ids, so it streams them instead of parking
+	// every Summary this process built from the whole index.
+	var namedIDs []string
+	var idless int
+	if err := scanIndex(func(s Summary) bool {
+		if s.RunID == "" {
+			idless++
+		} else {
+			namedIDs = append(namedIDs, s.RunID)
+		}
+		return true
+	}); err != nil {
 		return Status{}, err
+	}
+	// A scan parks its ids in the same cache a full read would, so the
+	// listing after an Inspect does not rescan for the duplicate check.
+	if len(namedIDs) > 0 {
+		cacheIndexIDs(namedIDs)
 	}
 	held, err := listQuarantined()
 	if err != nil {
@@ -71,19 +86,12 @@ func Inspect() (Status, error) {
 		present[j.id] = struct{}{}
 	}
 	var st Status
-	orphaned := make(map[string]struct{}, len(rows))
-	named := make(map[string]struct{}, len(rows))
-	idless := 0
-	for _, r := range rows {
-		if r.RunID == "" {
-			// A row with no id cannot be matched to a journal either way;
-			// it is a line the writer could not close, not a disagreement.
-			idless++
-			continue
-		}
-		named[r.RunID] = struct{}{}
-		if _, ok := present[r.RunID]; !ok {
-			orphaned[r.RunID] = struct{}{}
+	orphaned := make(map[string]struct{})
+	named := make(map[string]struct{}, len(namedIDs))
+	for _, id := range namedIDs {
+		named[id] = struct{}{}
+		if _, ok := present[id]; !ok {
+			orphaned[id] = struct{}{}
 		}
 	}
 	st.Disagreed += len(orphaned)

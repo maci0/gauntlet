@@ -325,18 +325,34 @@ func pruneLocked(keep int) (PruneResult, error) {
 // this package is about to bound, and reading a bounded tail would drop the
 // rows in between.
 func readAllIndex() ([]Summary, error) {
+	var rows []Summary
+	err := scanIndex(func(s Summary) bool {
+		rows = append(rows, s)
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	cacheIndexSummaries(rows)
+	return rows, nil
+}
+
+// scanIndex streams the whole index through visit, oldest first. It stops
+// when visit returns false; the caller decides what to park, so an audit that
+// needs only run ids never materializes every Summary (Dirs, Agents, Args
+// slices included) the way readAllIndex does.
+func scanIndex(visit func(Summary) bool) error {
 	// safefile.OpenRead, not os.Open, for the reason indexNamesRun and summarizeFile
 	// use it: a planted FIFO at this path blocks every reader forever, and a
 	// planted symlink is followed.
 	f, _, err := safefile.OpenRead(indexPath())
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+			return nil
 		}
-		return nil, err
+		return err
 	}
 	defer f.Close()
-	var rows []Summary
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64<<10), indexLineMax)
 	for sc.Scan() {
@@ -347,13 +363,11 @@ func readAllIndex() ([]Summary, error) {
 		if !ok {
 			continue
 		}
-		rows = append(rows, s)
+		if !visit(s) {
+			return nil
+		}
 	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	cacheIndexSummaries(rows)
-	return rows, nil
+	return sc.Err()
 }
 
 // indexLineMax bounds one index line. A row carries the argv that produced the

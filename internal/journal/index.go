@@ -1237,19 +1237,26 @@ func indexLookup(want []namedJournal, listed []Summary) (map[string]Summary, err
 			}
 		}
 	}
-	need := 0
+	// wantSet counts the still-missing ids in O(1) per row instead of a
+	// rescan of want per widening read: the read is newest-first, so the
+	// first occurrence of each still-missing id is its row, and a widen
+	// only needs to know when that set empties.
+	wantSet := make(map[string]struct{}, len(want))
 	for _, j := range want {
-		if _, ok := lookup[j.id]; !ok {
-			need++
+		wantSet[j.id] = struct{}{}
+	}
+	for id := range wantSet {
+		if _, ok := lookup[id]; ok {
+			delete(wantSet, id)
 		}
 	}
-	if need == 0 {
+	if len(wantSet) == 0 {
 		return lookup, nil
 	}
 	// A hole sits behind a later Close, so it is older than the tail of
 	// n rows. Widen until every wanted id is present or the file ends;
 	// first occurrence still wins, because each wider read is newest-first.
-	for limit := max(len(listed)*2, 32); need > 0; {
+	for limit := max(len(listed)*2, 32); len(wantSet) > 0; {
 		rows, err := readIndex(limit)
 		if err != nil {
 			return nil, err
@@ -1261,19 +1268,18 @@ func indexLookup(want []namedJournal, listed []Summary) (map[string]Summary, err
 			if _, ok := lookup[s.RunID]; !ok {
 				lookup[s.RunID] = s
 			}
-		}
-		still := 0
-		for _, j := range want {
-			if _, ok := lookup[j.id]; !ok {
-				still++
+			if _, missing := wantSet[s.RunID]; missing {
+				delete(wantSet, s.RunID)
 			}
 		}
-		if still == 0 || len(rows) < limit {
+		if len(wantSet) == 0 || len(rows) < limit {
 			break
 		}
-		need = still
 		if limit > math.MaxInt/2 {
 			limit = math.MaxInt
+			if len(rows) == limit {
+				break
+			}
 		} else {
 			limit *= 2
 		}
@@ -1989,6 +1995,81 @@ func lines(p *int) int {
 	return *p
 }
 
+// anchoredKind names the ev kind line carries when it has an anchored
+// `"ev":"` field, and whether it has one at all. A line with no anchor is
+// left to the full decode below, as historyGate leaves it.
+func anchoredKind(line []byte) (string, bool) {
+	i := bytes.Index(line, evJSON)
+	if i < 0 {
+		return "", false
+	}
+	rest := line[i+len(evJSON):]
+	for _, k := range []struct {
+		j  []byte
+		ev string
+	}{
+		{reviewEndJSON, "review_end"},
+		{mergeJSON, "merge"},
+		{pullRequestJSON, "pull_request"},
+		{runStartJSON, "run_start"},
+		{loopEndJSON, "loop_end"},
+	} {
+		if bytes.HasPrefix(rest, k.j[1:]) {
+			return k.ev, true
+		}
+	}
+	if j := bytes.IndexByte(rest, '"'); j >= 0 {
+		return string(rest[:j]), true
+	}
+	return "", true
+}
+
+func summarizeFoldKind(kind string) bool {
+	switch kind {
+	case "review_end", "merge", "pull_request", "run_start", "loop_end":
+		return true
+	}
+	return false
+}
+
+var dirJSON = []byte(`"dir":"`)
+
+// tsAndDir reads only the ts and dir fields line carries, the two the fold
+// takes from a line of a kind it ignores. ok is false when ts is present but
+// does not parse, or dir needs a full decode that fails: both are the full
+// decode failing too, so the line contributes nothing either way.
+func tsAndDir(line []byte) (time.Time, string, bool) {
+	var ts time.Time
+	dir := ""
+	if i := bytes.Index(line, summarizeTSJSON); i >= 0 {
+		rest := line[i+len(summarizeTSJSON):]
+		j := bytes.IndexByte(rest, '"')
+		if j < 0 {
+			return time.Time{}, "", false
+		}
+		t, err := time.Parse(time.RFC3339Nano, string(rest[:j]))
+		if err != nil {
+			return time.Time{}, "", false
+		}
+		ts = t
+	}
+	if i := bytes.Index(line, dirJSON); i >= 0 {
+		rest := line[i+len(dirJSON):]
+		if j := bytes.IndexByte(rest, '"'); j >= 0 {
+			if !bytes.ContainsRune(rest[:j], '\\') {
+				dir = string(rest[:j])
+			} else {
+				var e indexEvent
+				if err := json.Unmarshal(line, &e); err != nil {
+					return time.Time{}, "", false
+				}
+				dir = e.Dir
+			}
+		}
+	}
+	return ts, dir, true
+}
+
 // summarizeFile rebuilds a Summary from one run's event stream. Args,
 // ExitCode, and Elapsed are not on the events, so they stay absent rather
 // than zero: only Close knows them.
@@ -2017,6 +2098,27 @@ func summarizeFile(runID, path string) (Summary, error) {
 	sc.Buffer(make([]byte, 0, 64<<10), journalLineMax)
 	seenDir := map[string]bool{}
 	counted := map[layerKey]bool{}
+	// The kinds below are the only ones this fold reads; every other line
+	// (output/log, the bulk of a journal) would decode only to be ignored.
+	// Anchored kinds decide by prefix; a line with no anchor falls back to
+	// whole-line scans, so a hand-written line a decode would have read
+	// still reaches the decode, as in historyGate. Start and End are the first
+	// and last timestamps on any line, so a line carrying one still passes
+	// to a ts-only read below instead of the full decode.
+	gate := func(line []byte) bool {
+		if i := bytes.Index(line, evJSON); i >= 0 {
+			rest := line[i+len(evJSON):]
+			return bytes.HasPrefix(rest, reviewEndJSON[1:]) ||
+				bytes.HasPrefix(rest, mergeJSON[1:]) ||
+				bytes.HasPrefix(rest, pullRequestJSON[1:]) ||
+				bytes.HasPrefix(rest, runStartJSON[1:]) ||
+				bytes.HasPrefix(rest, loopEndJSON[1:]) ||
+				bytes.Contains(rest, summarizeTSJSON)
+		}
+		return bytes.Contains(line, reviewEndJSON) || bytes.Contains(line, mergeJSON) ||
+			bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON) ||
+			bytes.Contains(line, loopEndJSON) || bytes.Contains(line, summarizeTSJSON)
+	}
 	// ended maps a key to the process and instant of the ending that claimed
 	// it, so a repeat can be read against the one it repeats.
 	ended := map[layerKey]claim{}
@@ -2027,8 +2129,32 @@ func summarizeFile(runID, path string) (Summary, error) {
 	proc := 0
 	var lastTS time.Time
 	for sc.Scan() {
+		line := sc.Bytes()
+		if !gate(line) {
+			continue
+		}
+		// A line whose kind the fold does not read contributes only its
+		// timestamp (Start/End) and dir, read here without a full decode;
+		// a line with no anchored kind falls back to the decode below.
+		if kind, anchored := anchoredKind(line); anchored && !summarizeFoldKind(kind) {
+			ts, dir, ok := tsAndDir(line)
+			if !ok {
+				continue // a bad timestamp made the decode fail too
+			}
+			if !ts.IsZero() {
+				if s.Start.IsZero() {
+					s.Start = ts
+				}
+				lastTS = ts
+			}
+			if dir != "" && !seenDir[dir] {
+				seenDir[dir] = true
+				s.Dirs = append(s.Dirs, dir)
+			}
+			continue
+		}
 		var e indexEvent
-		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
+		if err := json.Unmarshal(line, &e); err != nil {
 			continue
 		}
 		if !e.TS.IsZero() {
