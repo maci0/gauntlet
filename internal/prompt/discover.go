@@ -335,6 +335,16 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 	}
 	found := make([]string, 0, len(rels))
 	sep := string(os.PathSeparator)
+	// The prompt-dir's fold and FileInfo are properties of one directory,
+	// computed once here rather than per listed file: sameDir folds and stats
+	// both sides, and the listing can hold thousands of candidates that all
+	// ask about the same directory.
+	foldedPromptDir := ""
+	var promptDirInfo fs.FileInfo
+	if absPromptDir != "" {
+		foldedPromptDir = foldPath(absPromptDir)
+		promptDirInfo, _ = os.Stat(absPromptDir)
+	}
 	for _, rel := range rels {
 		if skipProjectRel(rel) {
 			continue
@@ -352,7 +362,7 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 			// case-insensitive volume (macOS by default) can spell one
 			// directory two ways, so ask the filesystem about the directory
 			// holding the file rather than about its text.
-			if sameDir(filepath.Dir(abs), absPromptDir) {
+			if sameDirFolded(filepath.Dir(abs), absPromptDir, foldedPromptDir, promptDirInfo) {
 				continue
 			}
 		}
@@ -376,6 +386,27 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 // lowercasing composes ("T" plus a combining diaeresis versus the composed
 // lowercase "ẗ"), so the stat would never run for that spelling of one
 // directory and the prompt-dir exclusion would miss.
+//
+// sameDirFolded is sameDir with one side's fold and FileInfo already
+// computed, for a caller asking about the same resolved directory once per
+// listed file.
+func sameDirFolded(path, resolved, foldedResolved string, resolvedInfo fs.FileInfo) bool {
+	if path == resolved {
+		return true
+	}
+	if foldPath(path) != foldedResolved {
+		return false
+	}
+	if resolvedInfo == nil {
+		return false
+	}
+	a, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(a, resolvedInfo)
+}
+
 func sameDir(path, resolved string) bool {
 	if path == resolved {
 		return true

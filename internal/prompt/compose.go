@@ -78,6 +78,19 @@ var (
 	importantRe   = regexp.MustCompile(`^Important:\s*$`)
 )
 
+// isReportStart and isImportantLine gate the anchored regexes above on
+// their literal prefixes: a line not carrying one can never match, and
+// most prompt lines carry neither, so the regex engine sees only the
+// handful of lines that could match.
+func isReportStart(line string) bool {
+	return (strings.HasPrefix(line, "For each finding include:") ||
+		strings.HasPrefix(line, "Output format:")) && reportStartRe.MatchString(line)
+}
+
+func isImportantLine(line string) bool {
+	return strings.HasPrefix(line, "Important:") && importantRe.MatchString(line)
+}
+
 // stripReportSections drops report-only prompt sections for auto-fix runs.
 //
 // Each prompt carries a finding template and an Output format section that the
@@ -90,11 +103,11 @@ func stripReportSections(text string) string {
 	var out []string
 	skipping := false
 	for line := range strings.SplitSeq(text, "\n") {
-		if reportStartRe.MatchString(line) {
+		if isReportStart(line) {
 			skipping = true
 			continue
 		}
-		if skipping && importantRe.MatchString(line) {
+		if skipping && isImportantLine(line) {
 			skipping = false
 		}
 		if !skipping {

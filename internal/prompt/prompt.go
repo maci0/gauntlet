@@ -110,9 +110,7 @@ func descFromBody(body string) string {
 		// part that reaches the display.
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, goalPrefix) {
-			line = strings.TrimPrefix(line, goalPrefix+" is to ")
-			line = strings.TrimPrefix(line, goalPrefix+" is ")
-			return strings.TrimSpace(fuzzy.NFC(normalize.Sanitize(line)))
+			return descFromTrimmedGoal(line)
 		}
 	}
 	return ""
@@ -170,23 +168,44 @@ func (r Review) Summary() string {
 // goal line. It is the body half of Summary, split out so a fuzz target can
 // drive a prompt file's text without putting the bytes on disk first.
 func summaryFromBody(body string) string {
+	// One pass over the body: remember the goal line's trimmed form while
+	// scanning for Summary:, so a review declaring none does not pay a
+	// second scan of the body for the fallback. The Summary: line still
+	// wins wherever it sits, and an empty one still breaks to the fallback,
+	// exactly as the two-pass form did.
+	var goal string
 	for line := range strings.SplitSeq(body, "\n") {
 		line = strings.TrimSpace(line)
+		if goal == "" && strings.HasPrefix(line, goalPrefix) {
+			goal = line
+		}
 		if !strings.HasPrefix(line, summaryPrefix) {
 			continue
 		}
 		s := strings.TrimSpace(normalize.Sanitize(strings.TrimPrefix(line, summaryPrefix)))
-		if s == "" {
-			break
+		if s != "" {
+			return normalize.Truncate(fuzzy.NFC(s), summaryRuneMax)
 		}
-		return normalize.Truncate(fuzzy.NFC(s), summaryRuneMax)
+		break
 	}
 	// The goal-line fallback is bounded like the declared one. Desc is the
 	// long form and runs to a full sentence or several, but the places that
 	// show one line per review are exactly the ones that reach for Summary,
 	// so a review declaring no Summary: line would otherwise be the one
 	// entry there that never fits.
-	return normalize.Truncate(descFromBody(body), summaryRuneMax)
+	if goal == "" {
+		return ""
+	}
+	return normalize.Truncate(descFromTrimmedGoal(goal), summaryRuneMax)
+}
+
+// descFromTrimmedGoal is descFromBody's goal handling for one already-trimmed
+// line, so summaryFromBody's fallback reuses the line it found on its scan
+// instead of scanning the body again.
+func descFromTrimmedGoal(line string) string {
+	line = strings.TrimPrefix(line, goalPrefix+" is to ")
+	line = strings.TrimPrefix(line, goalPrefix+" is ")
+	return strings.TrimSpace(fuzzy.NFC(normalize.Sanitize(line)))
 }
 
 // Signal tokens a review may declare, so the file-signal suggester can
