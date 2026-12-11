@@ -30,48 +30,200 @@ var (
 	sha256Guarded = regexp.MustCompile(`(?s)if command -v sha256sum[^\n]*\n[^\n]*sha256sum -c checksums\.txt[^\n]*\n\s*else`)
 )
 
+// levelNames are the Makefile variables that pin the shipped
+// instruction-set level and the flag value exported beside it.
+var levelNames = []string{"GOFLAGS", "GOAMD64", "GOARM64"}
+
+// levelTargetSpecific matches a target-specific assignment
+// (`bench: GOAMD64 := v3`): it moves the level for that target alone
+// while the global pins still read the shipped values.
+var levelTargetSpecific = regexp.MustCompile(`^(.+?)::?\s+(?:override\s+)?(?:export\s+)?(GOFLAGS|GOAMD64|GOARM64)\s*(::=|:=|\+=|\?=|=)\s*(.*)$`)
+
+// levelPins is the effective state of the level variables after the
+// Makefile's assignments resolve: make keeps the last winning
+// assignment, a plain assignment after an `override` one is ignored,
+// `?=` sets only an undefined variable, and a non-override `+=` after
+// an `override` assignment appends nothing.
+type levelPins struct {
+	values         map[string]string
+	defined        map[string]bool
+	override       map[string]bool
+	exported       map[string]bool
+	targetSpecific []string
+	evals          []string
+}
+
+func effectiveLevelPins(text string) levelPins {
+	p := levelPins{
+		values:   map[string]string{},
+		defined:  map[string]bool{},
+		override: map[string]bool{},
+		exported: map[string]bool{},
+	}
+	type state struct {
+		value    string
+		defined  bool
+		override bool
+	}
+	states := map[string]*state{}
+	apply := func(name string, override, exported bool, op, value string) {
+		if exported {
+			p.exported[name] = true
+		}
+		st := states[name]
+		if st == nil {
+			st = &state{}
+			states[name] = st
+		}
+		switch op {
+		case ":=", "::=", "=":
+			if st.override && !override {
+				return
+			}
+			st.value, st.defined, st.override = value, true, override
+		case "?=":
+			if st.defined {
+				return
+			}
+			st.value, st.defined, st.override = value, true, override
+		case "+=":
+			if st.override && !override {
+				return
+			}
+			if st.defined && value != "" {
+				st.value += " " + value
+			} else {
+				st.value, st.defined = value, true
+			}
+			if override {
+				st.override = true
+			}
+		}
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(line, "\t") {
+			continue
+		}
+		rest := trimmed
+		if i := strings.Index(rest, "#"); i >= 0 {
+			rest = strings.TrimSpace(rest[:i])
+		}
+		if rest == "" {
+			continue
+		}
+		if strings.HasPrefix(rest, "unexport ") {
+			name := strings.TrimSpace(strings.TrimPrefix(rest, "unexport "))
+			for _, n := range levelNames {
+				if name == n {
+					p.exported[n] = false
+				}
+			}
+			continue
+		}
+		if strings.Contains(rest, "eval") {
+			for _, n := range levelNames {
+				if strings.Contains(rest, n) {
+					p.evals = append(p.evals, trimmed)
+					break
+				}
+			}
+			continue
+		}
+		override, exported := false, false
+		r := rest
+		for {
+			if strings.HasPrefix(r, "override ") {
+				override = true
+				r = strings.TrimSpace(strings.TrimPrefix(r, "override "))
+				continue
+			}
+			if strings.HasPrefix(r, "export ") {
+				exported = true
+				r = strings.TrimSpace(strings.TrimPrefix(r, "export "))
+				continue
+			}
+			break
+		}
+		handled := false
+		for _, name := range levelNames {
+			if r == name {
+				if exported {
+					p.exported[name] = true
+				}
+				handled = true
+				break
+			}
+			if !strings.HasPrefix(r, name) {
+				continue
+			}
+			after := strings.TrimSpace(r[len(name):])
+			for _, op := range []string{"::=", ":=", "+=", "?=", "="} {
+				if strings.HasPrefix(after, op) {
+					apply(name, override, exported, op, strings.TrimSpace(after[len(op):]))
+					handled = true
+					break
+				}
+			}
+			if handled {
+				break
+			}
+		}
+		if handled {
+			continue
+		}
+		if m := levelTargetSpecific.FindStringSubmatch(rest); m != nil {
+			p.targetSpecific = append(p.targetSpecific,
+				fmt.Sprintf("%s: %s %s %s", m[1], m[2], m[3], strings.TrimSpace(m[4])))
+		}
+	}
+	for name, st := range states {
+		p.values[name], p.defined[name], p.override[name] = st.value, st.defined, st.override
+	}
+	return p
+}
+
 // The exported level (GOAMD64=v1, GOARM64=v8.0) is a pin only while no
 // ambient flag can move it. GOFLAGS is exported as -mod=readonly, but a
 // compiler flag rides in GOFLAGS in the wild (d=checkptr builds do), and
 // one naming a microarchitecture would build and test at a different
 // level than the release ships — or fault on older CPUs — with the env
 // pin still reading v1 to every recipe-env check below. So the exported
-// GOFLAGS line itself must name no level spelling, and the level pins
-// must stay exported beside it. The GOFLAGS assignment must also carry
-// `override` and a separate export: without override a command-line
-// GOFLAGS replaces it, and without the export the ambient value reaches
-// recipes instead — either way the value read here is not the value
-// every build carries.
+// GOFLAGS value itself must be exactly -mod=readonly, and the level pins
+// must stay exported beside it. Each effective assignment must also carry
+// `override`: without override a command-line assignment replaces it, and
+// without the export the ambient value reaches recipes instead — either
+// way the value read here is not the value every build carries. The
+// effective value is the last winning assignment, not the first pin line:
+// a later override assignment, a widened GOFLAGS value behind the same
+// -mod=readonly substring, or a target-specific assignment moves the
+// shipped level while the pin text still reads v1.
 func TestMakefileLevelPinCannotBeOverriddenByGOFLAGS(t *testing.T) {
-	text := makefileText(t)
-	recipe := ""
-	for line := range strings.SplitSeq(text, "\n") {
-		if strings.Contains(line, "GOFLAGS :=") {
-			recipe = line
-			break
+	pins := effectiveLevelPins(makefileText(t))
+	for _, tc := range []struct{ name, want string }{
+		{"GOFLAGS", "-mod=readonly"},
+		{"GOAMD64", "v1"},
+		{"GOARM64", "v8.0"},
+	} {
+		if !pins.defined[tc.name] {
+			t.Errorf("Makefile assigns no %s; the level pin needs its effective value named", tc.name)
+			continue
+		}
+		if got := pins.values[tc.name]; got != tc.want {
+			t.Errorf("effective %s = %q, want %q: the last winning assignment is the shipped value, wherever it sits beside the pin", tc.name, got, tc.want)
+		}
+		if !pins.override[tc.name] {
+			t.Errorf("effective %s assignment must carry override: a command-line %s would replace %q and move the shipped ISA beside the pin", tc.name, tc.name, tc.want)
+		}
+		if !pins.exported[tc.name] {
+			t.Errorf("%s must be exported with its pin: without the export the ambient value, not %q, reaches recipes beside the pin", tc.name, tc.want)
 		}
 	}
-	if recipe == "" {
-		t.Fatal("Makefile assigns no GOFLAGS; the level pin rides beside it and needs its value named")
+	for _, ts := range pins.targetSpecific {
+		t.Errorf("target-specific level assignment %q: it moves the shipped ISA for one target while the global pins read v1/v8.0", ts)
 	}
-	if !strings.HasPrefix(strings.TrimSpace(recipe), "override GOFLAGS :=") {
-		t.Errorf("GOFLAGS assignment %q must carry override: a command-line GOFLAGS would replace -mod=readonly and move the shipped ISA beside the pin", recipe)
-	}
-	if !strings.Contains(text, "\nexport GOFLAGS\n") {
-		t.Error("Makefile must export GOFLAGS on its own line: without the export the ambient value, not -mod=readonly, reaches recipes beside the pin")
-	}
-	if !strings.Contains(recipe, "-mod=readonly") {
-		t.Errorf("GOFLAGS assignment %q must keep -mod=readonly as its whole value beside the level pins", recipe)
-	}
-	for _, level := range []string{"GOAMD64", "GOARM64", "-march", "-mcpu", "-mavx", "-mfma", "target-cpu", "native"} {
-		if strings.Contains(recipe, level) {
-			t.Errorf("GOFLAGS export %q names %q: a level spelling in the GOFLAGS value moves the shipped ISA without moving the pin", recipe, level)
-		}
-	}
-	for _, pin := range []string{"export GOAMD64 := v1", "export GOARM64 := v8.0"} {
-		if !strings.Contains(text, pin) {
-			t.Errorf("Makefile missing %q: the shipped level pin itself moved", pin)
-		}
+	for _, ev := range pins.evals {
+		t.Errorf("eval level assignment %q: an evaluated assignment moves the shipped ISA without the pin text changing", ev)
 	}
 }
 
