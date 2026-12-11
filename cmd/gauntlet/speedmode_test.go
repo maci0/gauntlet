@@ -45,6 +45,7 @@ func speedFlags(logical string) []speedFlag {
 	})
 	var flags []speedFlag
 	for _, f := range fields {
+		f = speedToken(f)
 		name, ok := strings.CutPrefix(f, "-")
 		if !ok {
 			continue
@@ -52,8 +53,6 @@ func speedFlags(logical string) []speedFlag {
 		name, _ = strings.CutPrefix(name, "-")
 		namePart, value, hasEq := strings.Cut(name, "=")
 		name = namePart
-		name, _, _ = strings.Cut(name, ";")
-		value, _, _ = strings.Cut(value, ";")
 		if name == "" {
 			continue
 		}
@@ -74,6 +73,29 @@ func hasSpeedFlag(flags []speedFlag, name string) bool {
 		}
 	}
 	return false
+}
+
+// speedToken cuts trailing shell punctuation from a flag word, keeping
+// the word the shell hands go.
+//
+// Flags are words: the shell ends one at any operator, so a spelling
+// glued to an operator is still that flag beside the next command. The
+// whitespace-only split read "-race&&..." as a name no flag answers to
+// and passed a detector build timed as shipped. Cutting at the first
+// operator or quote is what the shell does; '=' stays off the list
+// because it carries the value.
+func speedToken(word string) string {
+	word = strings.TrimLeft(word, "(;")
+	if cut := strings.IndexFunc(word, func(r rune) bool {
+		switch r {
+		case ';', '&', '|', '(', ')', '<', '>', '\'', '"', '`':
+			return true
+		}
+		return false
+	}); cut >= 0 {
+		return word[:cut]
+	}
+	return word
 }
 
 // speedFlagEnabled reports whether one occurrence enables its flag.
@@ -358,6 +380,9 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"coverprofile=false names a file under race", "$(GO) test -bench=. -coverprofile=false -race ./...", true},
 		{"gcflags=false is an argument, not off", "$(GO) test -bench=. -gcflags=false ./...", true},
 		{"race space false still on", "$(GO) test -bench=. -race false ./...", true},
+		{"race glued to and", "$(GO) test -bench=. -race&&true ./...", true},
+		{"bench glued to pipe", "$(GO) test -bench=.|tee log ./...", false},
+		{"race in subshell", "$(GO) test -bench=. (-race) ./...", true},
 		{"benchmem is not bench", "$(GO) test -benchmem ./...", false},
 		{"race without a speed flag", "$(GO) test -race ./...", false},
 		{"echoed bench help", "\techo \"bench: list with: go test $(GOTAGS) -list 'Benchmark.*' $(PKG)\"", false},
@@ -702,6 +727,7 @@ func benchtimePinned(command string) bool {
 		return false
 	})
 	for i, f := range fields {
+		f = speedToken(f)
 		name, value, hasEq := strings.Cut(f, "=")
 		trimmed := strings.TrimPrefix(strings.TrimPrefix(name, "-"), "-")
 		if strings.TrimPrefix(trimmed, "test.") != "benchtime" {
