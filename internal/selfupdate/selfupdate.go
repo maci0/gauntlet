@@ -715,7 +715,10 @@ func fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("reading %s: %w", url, err)
 	}
 	if int64(len(data)) > limit {
-		drainBody(resp, maxAssetBytes)
+		// No drain before refusing: the limit already proved the asset
+		// oversize, and reading the rest (up to maxAssetBytes more) before
+		// closing would spend the refusal on the bytes it refuses. The
+		// deferred Close discards the remainder without reading it.
 		return nil, fmt.Errorf("%s exceeds %d bytes", url, limit)
 	}
 	drainBody(resp, limit)
@@ -742,7 +745,9 @@ func download(ctx context.Context, url string, w io.Writer) (string, error) {
 		return "", fmt.Errorf("downloading %s after %d bytes: %w", url, n, err)
 	}
 	if n > maxAssetBytes {
-		drainBody(resp, maxAssetBytes)
+		// Same refusal as fetch: n already proves the asset oversize, so
+		// draining the rest before erroring only spends time and bandwidth
+		// on bytes being rejected; the deferred Close discards them unread.
 		return "", fmt.Errorf("%s exceeds %d bytes", url, int64(maxAssetBytes))
 	}
 	drainBody(resp, maxAssetBytes+1)

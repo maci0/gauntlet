@@ -1829,11 +1829,15 @@ func enhanceFlagError(err error, o *options, fs *flag.FlagSet, argv []string) er
 	// dash for both `-qV` and `--limt`, and rewriting either to the other
 	// form invents a spelling the reader never wrote.
 	msg := flagSpelling.ReplaceAllStringFunc(err.Error(), func(m string) string {
-		g := flagSpelling.FindStringSubmatch(m)
-		if fs.Lookup(g[2]) != nil {
-			return g[1] + spellFlag(g[2])
+		// The match arrives whole; its two groups are its own split at the
+		// dash, so re-running the search on m only re-parses what
+		// ReplaceAllStringFunc already matched.
+		dash := strings.IndexByte(m, '-')
+		prefix, name := m[:dash], m[dash+1:]
+		if fs.Lookup(name) != nil {
+			return prefix + spellFlag(name)
 		}
-		return g[1] + typedFlagSpelling(g[2], argv)
+		return prefix + typedFlagSpelling(name, argv)
 	})
 	const prefix = "flag provided but not defined: -"
 	name, ok := strings.CutPrefix(err.Error(), prefix)
