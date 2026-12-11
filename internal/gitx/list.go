@@ -103,10 +103,17 @@ func splitNUL(out []byte) []string {
 	// is sized once; git -z usually terminates the last record, but a missing
 	// terminator still fits in +1.
 	paths := make([]string, 0, bytes.Count(out, nulByte)+1)
-	for field := range strings.SplitSeq(string(out), "\x00") {
-		if field != "" {
-			paths = append(paths, field)
+	text := string(out)
+	for len(text) > 0 {
+		i := strings.IndexByte(text, 0)
+		if i < 0 {
+			paths = append(paths, text)
+			break
 		}
+		if i > 0 {
+			paths = append(paths, text[:i])
+		}
+		text = text[i+1:]
 	}
 	return paths
 }

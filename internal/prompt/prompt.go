@@ -151,6 +151,9 @@ func (r Review) Desc() string {
 	if m, ok := r.cachedMetadata(); ok {
 		return m.desc
 	}
+	if r.deriveMetadata() {
+		return r.cachedMetadataValue().desc
+	}
 	body, err := r.Body()
 	if err != nil {
 		return unreadablePrompt
@@ -158,11 +161,42 @@ func (r Review) Desc() string {
 	return descFromBody(body)
 }
 
+// deriveMetadata derives and memoizes the triple for a bundled review, so a
+// first Desc, Summary, or Signals populates the cache for the accessors after
+// it. It reports false for a non-bundled review or an unreadable body, whose
+// callers derive from Body directly. Bundled bytes are immutable for the
+// process life, so a store here never serves a stale triple.
+func (r Review) deriveMetadata() bool {
+	if r.Origin != Bundled {
+		return false
+	}
+	body, err := r.Body()
+	if err != nil {
+		return false
+	}
+	bundledMetadataCache.Store(r.Name, metadataFromBody(body))
+	return true
+}
+
+func (r Review) cachedMetadataValue() metadata {
+	v, _ := bundledMetadataCache.Load(r.Name)
+	return v.(metadata)
+}
+
+// metadataFromBody derives desc, summary, and signals from one body. Desc and
+// Summary share the goal line, so this scans the body once for those two and
+// once for signals (which stops at its line), rather than Summary paying a
+// second scan for desc and a third for signals.
+func metadataFromBody(body string) metadata {
+	summary, desc := summaryAndDescFromBody(body)
+	return metadata{desc: desc, summary: summary, signals: signalsFromBody(body)}
+}
+
 // cachedMetadata returns the memoized metadata for a bundled review ("" is
 // the zero answer for a miss), or ok=false for a non-bundled review or a
-// first derivation. The caller that derives also stores (see Summary), so
-// only Summary populates the cache; Desc and Signals of the same review
-// then hit it without rescanning the body.
+// first derivation. Deriving is deriveMetadata's job, so every accessor
+// populates the cache the same way and Desc and Signals hit whatever Summary
+// derived first.
 func (r Review) cachedMetadata() (metadata, bool) {
 	if r.Origin != Bundled {
 		return metadata{}, false
@@ -201,47 +235,63 @@ func (r Review) Summary() string {
 	if m, ok := r.cachedMetadata(); ok {
 		return m.summary
 	}
+	if r.deriveMetadata() {
+		return r.cachedMetadataValue().summary
+	}
 	body, err := r.Body()
 	if err != nil {
 		return unreadablePrompt
 	}
-	summary := summaryFromBody(body)
-	if r.Origin == Bundled {
-		// Derive the sibling fields from the body already in hand and store
-		// all three: a listing that asks for Summary then Desc pays one
-		// scan, not two, and the suggester's Signals hits the same entry.
-		bundledMetadataCache.Store(r.Name, metadata{
-			desc:    descFromBody(body),
-			summary: summary,
-			signals: signalsFromBody(body),
-		})
-	}
-	return summary
+	return summaryFromBody(body)
 }
 
 // summaryFromBody reads the Summary: line out of a body, falling back to the
 // goal line. It is the body half of Summary, split out so a fuzz target can
 // drive a prompt file's text without putting the bytes on disk first.
 func summaryFromBody(body string) string {
-	// One pass over the body: remember the goal line's trimmed form while
-	// scanning for Summary:, so a review declaring none does not pay a
-	// second scan of the body for the fallback. The Summary: line still
-	// wins wherever it sits, and an empty one still breaks to the fallback,
-	// exactly as the two-pass form did.
+	summary, _ := summaryAndDescFromBody(body)
+	return summary
+}
+
+// summaryAndDescFromBody reads both the Summary: line and the goal line (Desc)
+// in one pass. The Summary: line still wins wherever it sits, and an empty
+// one still breaks to the fallback, exactly as summaryFromBody did. Desc is
+// the first goal line wherever it sits, so the pass runs to it even past a
+// Summary: line (bundled prompts put Summary: first); it stops only once
+// both are held. An empty Summary: line ends the summary half, as before,
+// while the goal half keeps scanning for its first line.
+func summaryAndDescFromBody(body string) (summary, desc string) {
 	var goal string
+	summarySeen := false
 	for line := range strings.SplitSeq(body, "\n") {
 		line = strings.TrimSpace(line)
 		if goal == "" && strings.HasPrefix(line, goalPrefix) {
 			goal = line
 		}
-		if !strings.HasPrefix(line, summaryPrefix) {
+		if summarySeen || !strings.HasPrefix(line, summaryPrefix) {
+			if summarySeen && goal != "" {
+				break
+			}
 			continue
 		}
 		s := strings.TrimSpace(normalize.Sanitize(strings.TrimPrefix(line, summaryPrefix)))
 		if s != "" {
-			return normalize.Truncate(fuzzy.NFC(s), summaryRuneMax)
+			summary = normalize.Truncate(fuzzy.NFC(s), summaryRuneMax)
+			if goal != "" {
+				break
+			}
+			summarySeen = true
+			continue
 		}
+		// An empty Summary: line ends the summary half, as summaryFromBody
+		// did: the fallback is the goal line seen by here, never one below.
 		break
+	}
+	if goal != "" {
+		desc = descFromTrimmedGoal(goal)
+	}
+	if summary != "" {
+		return summary, desc
 	}
 	// The goal-line fallback is bounded like the declared one. Desc is the
 	// long form and runs to a full sentence or several, but the places that
@@ -249,9 +299,9 @@ func summaryFromBody(body string) string {
 	// so a review declaring no Summary: line would otherwise be the one
 	// entry there that never fits.
 	if goal == "" {
-		return ""
+		return "", ""
 	}
-	return normalize.Truncate(descFromTrimmedGoal(goal), summaryRuneMax)
+	return normalize.Truncate(desc, summaryRuneMax), desc
 }
 
 // descFromTrimmedGoal is descFromBody's goal handling for one already-trimmed
@@ -295,6 +345,9 @@ func (r Review) Signals() []string {
 		// and handing out its backing array lets one caller rewrite
 		// another's view (see Names).
 		return append([]string(nil), m.signals...)
+	}
+	if r.deriveMetadata() {
+		return append([]string(nil), r.cachedMetadataValue().signals...)
 	}
 	body, err := r.Body()
 	if err != nil {

@@ -4,6 +4,7 @@
 package gitx
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -30,8 +31,14 @@ func trimLineEnd(line string) string {
 // one way cannot be listed the other.
 func refNames(out []byte) []string {
 	var names []string
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if name := trimLineEnd(line); name != "" {
+	for len(out) > 0 {
+		var line []byte
+		if i := bytes.IndexByte(out, '\n'); i >= 0 {
+			line, out = out[:i], out[i+1:]
+		} else {
+			line, out = out, nil
+		}
+		if name := trimLineEnd(string(line)); name != "" {
 			names = append(names, name)
 		}
 	}
@@ -614,8 +621,14 @@ func (r *Repo) remoteBranchesWithPrefix(ctx context.Context, remote, prefix stri
 		return nil, err
 	}
 	tips := make(map[string]string)
-	for line := range strings.SplitSeq(string(out), "\n") {
-		oid, ref, ok := strings.Cut(trimLineEnd(line), "\t")
+	for len(out) > 0 {
+		var line []byte
+		if i := bytes.IndexByte(out, '\n'); i >= 0 {
+			line, out = out[:i], out[i+1:]
+		} else {
+			line, out = out, nil
+		}
+		oid, ref, ok := strings.Cut(trimLineEnd(string(line)), "\t")
 		if !ok {
 			continue
 		}
