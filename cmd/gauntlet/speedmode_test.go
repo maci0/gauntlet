@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -247,6 +248,43 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
+	// The same rule outside the Makefile: a script or workflow that
+	// takes a speed figure (a benchmark, a profile, a trace) under
+	// -race or coverage times instrumented work as if it were the
+	// program's speed, and a figure a gate or record reads then carries
+	// the detector's cost under the program's name. Scripts and
+	// workflows are the only other places a go test command can live;
+	// scripts/shots.sh renders through make test-pkg (pinned in
+	// TestShotsPreflightTheFontsItNames), so its render line is a named
+	// unoptimized use: it writes pictures, not figures, and the race
+	// detector can only change its timing, never its output.
+	for _, f := range []string{
+		"scripts/shots.sh",
+		".github/workflows/ci.yml",
+		".github/workflows/release.yml",
+		".github/workflows/vulnscan.yml",
+	} {
+		body := readRepoFile(t, filepath.Join(moduleRoot(t), f))
+		for _, line := range logicalLines(body) {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if !strings.Contains(line, "go test") && !strings.Contains(line, "$(GO) test") && !strings.Contains(line, "`go test") {
+				continue
+			}
+			if strings.Contains(line, "test-pkg PKG=./internal/ui RUN=TestWriteShots") {
+				continue // renders pictures, takes no figure; see above
+			}
+			flags := speedFlags(line)
+			if hasSpeedFigure(flags) && instrumentedSpeedFlags(flags) {
+				t.Errorf("%s: speed figure taken under instrumentation outside make bench:\n%s", f, line)
+			}
+			if hasSpeedFigure(flags) && benchtimePinned(line) {
+				t.Errorf("%s: fixed benchtime outside make bench takes an uncalibrated figure:\n%s", f, line)
+			}
+		}
+	}
 	dryRun := func(target string, args ...string) string {
 		t.Helper()
 		argv := append([]string{"--no-print-directory", "--dry-run", target}, args...)

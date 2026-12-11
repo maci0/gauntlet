@@ -56,6 +56,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   negative counts in a persisted summary row read back as zero (a
   negative exit code as unknown) instead of printing as negative
   failures or tokens.
+- Every declared test is now checked to be collected by a gate-run test
+  binary (`TestEveryDeclaredTestIsCollected`), and the screenshot render
+  goes through `make test-pkg` so a skipped or deselected render fails
+  instead of rasterizing stale frames: a test behind a build tag no gate
+  runs, or a render `go test` selected nothing for, previously passed
+  green while running nowhere.
 - The CI `test` job now prints, in every matrix cell it skips, what was
   skipped and where it runs instead (`make check` on the sqlite leg, `make
   cover` on linux/sqlite, the coverage floor on linux/sqlite), and `make

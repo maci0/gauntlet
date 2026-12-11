@@ -142,8 +142,13 @@ done
 # The screenshots come from the build configuration `make build` ships, the
 # Makefile's default TAGS. The two agree today; the tag is here so a future
 # tag-gated code path cannot quietly change a picture out from under the
-# checked-in PNGs, which nothing else would notice.
-CLICOLOR_FORCE=1 SHOT_DIR="$work" go test -tags sqlite "$root/internal/ui" -run TestWriteShots -count=1 >/dev/null
+# checked-in PNGs, which nothing else would notice. The render goes through
+# `make test-pkg` rather than a bare `go test`: a bare run exits 0 when the
+# -run pattern selects nothing (or the test skips), so a renamed or
+# constrained-away TestWriteShots left the script rasterizing stale frames
+# from an earlier run; the Makefile's RUN_TESTS refuses a run that selected
+# nothing anywhere, and names what to run instead.
+CLICOLOR_FORCE=1 SHOT_DIR="$work" make -C "$root" --no-print-directory test-pkg PKG=./internal/ui RUN=TestWriteShots >/dev/null
 
 for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 	name="${shot%%:*}"

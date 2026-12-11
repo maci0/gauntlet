@@ -2417,6 +2417,19 @@ func TestShotsPreflightTheFontsItNames(t *testing.T) {
 	if guard < 0 || pipefail < 0 || guard > pipefail {
 		t.Error("scripts/shots.sh must check BASH_VERSION before set -o pipefail, the first bashism a POSIX sh rejects")
 	}
+	// The frame render goes through make test-pkg, whose RUN_TESTS refuses
+	// a run that selected nothing: a bare `go test -run` exits 0 over a
+	// renamed or constrained-away TestWriteShots and the script then
+	// rasterizes frames an earlier run left behind.
+	renderLine := ""
+	for line := range strings.SplitSeq(shots, "\n") {
+		if strings.Contains(line, "TestWriteShots") && !strings.HasPrefix(strings.TrimSpace(line), "#") {
+			renderLine = line
+		}
+	}
+	if !strings.Contains(renderLine, "test-pkg PKG=./internal/ui RUN=TestWriteShots") {
+		t.Errorf("scripts/shots.sh must render through make test-pkg (PKG=./internal/ui RUN=TestWriteShots); a bare go test passes over a test it never ran, got: %q", renderLine)
+	}
 }
 
 // go test's own 10m default is shorter than internal/runner takes under
