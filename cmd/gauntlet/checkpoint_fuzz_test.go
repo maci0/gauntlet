@@ -314,7 +314,7 @@ func FuzzLoadHandoff(f *testing.F) {
 		t.Setenv("GAUNTLET_STATE", statePath)
 
 		var viaState handoff
-		ok, err := loadHandoffState(&viaState)
+		ok, err := selfupdate.LoadState(&viaState)
 		if err != nil {
 			return // a refusal is the answer to anything malformed
 		}
@@ -355,12 +355,4 @@ func FuzzLoadHandoff(f *testing.F) {
 			}
 		}
 	})
-}
-
-// loadHandoffState is LoadState as the reload path calls it. The handoff lives
-// in this package and the reader in another, so the harness calls the
-// exported reader across the same boundary main does rather than reaching into
-// it.
-func loadHandoffState(v any) (bool, error) {
-	return selfupdate.LoadState(v)
 }

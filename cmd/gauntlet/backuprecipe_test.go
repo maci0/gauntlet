@@ -440,18 +440,6 @@ func without(env []string, prefix string) []string {
 	return out
 }
 
-// partialsBeside lists the temporaries the recipe left next to an archive,
-// which is the shape a glob for one temporary per job sees.
-func partialsBeside(t *testing.T, archive string) []string {
-	t.Helper()
-	pattern := archive + "." + "*" + ".partial"
-	matches, err := filepath.Glob(pattern)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return matches
-}
-
 // TestBackupRecipeGivesOverlappingJobsTheirOwnTemporary pins the process id in
 // the recipe's temporary name. Two jobs that overlap on one schedule - a timer
 // that fired late and the next one starting on time - would share a temporary

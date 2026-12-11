@@ -194,20 +194,16 @@ func TestEveryDeclaredTestIsCollected(t *testing.T) {
 	for _, d := range declared {
 		dir := filepath.ToSlash(filepath.Dir(d.file))
 		for _, name := range d.tests {
-			if !anyContext(gateCtxs, func(k string) bool { return has(k, dir, name) }) {
+			if !slices.ContainsFunc(gateCtxs, func(k string) bool { return has(k, dir, name) }) {
 				t.Errorf("%s: %s is declared but no gate-run test binary collects it (gate contexts checked: %s), so it runs nowhere", d.file, name, strings.Join(gateCtxs, ", "))
 			}
 		}
 		for _, name := range d.benchmark {
-			if !anyContext(benchCtxs, func(k string) bool { return has(k, dir, name) }) {
+			if !slices.ContainsFunc(benchCtxs, func(k string) bool { return has(k, dir, name) }) {
 				t.Errorf("%s: %s is declared but no bench binary collects it (bench contexts checked: %s), so make bench never runs it", d.file, name, strings.Join(benchCtxs, ", "))
 			}
 		}
 	}
-}
-
-func anyContext(keys []string, ok func(string) bool) bool {
-	return slices.ContainsFunc(keys, ok)
 }
 
 // contextKeys splits context keys by kind, deduplicated: the error
