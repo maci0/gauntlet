@@ -112,7 +112,9 @@ func StateDir() string {
 // symlink therefore decides where the journal's quarantine rename moves files
 // to, and the 0700 below applies only to components this call creates, so a
 // planted directory also keeps whatever mode it was given. Every existing
-// component is lstat-ed and must be a real directory.
+// component must be a real directory, checked on the directory the walk
+// already holds open (see walkChain), so a component swapped for a symlink
+// after the check is not created through either.
 func MkdirAllPrivate(dir string) error {
 	_, err := mkdirAllPrivate(dir)
 	return err
@@ -131,21 +133,120 @@ func MkdirAllPrivate(dir string) error {
 // that scrolls past mid-run, so the tree quietly stops recording.
 //
 // The first component that does not exist ends the walk: everything below it
-// is made by the caller, and an lstat below a missing directory cannot say
+// is made by the caller, and a stat below a missing directory cannot say
 // anything about what will be created there.
 func CheckChain(dir string) error {
-	for _, p := range chainComponents(dir) {
+	_, err := walkChain(dir, false)
+	return err
+}
+
+// walkChain walks dir's components from the filesystem root down, holding
+// each directory open before moving to the next. The held os.Root anchors
+// the walk: the next component is statted, created, and opened relative to
+// the directory already verified, never by its full path, so a concurrent
+// rename of a verified component cannot redirect the creation below it —
+// the path-based Lstat-then-Mkdir this replaces could be slipped between
+// the check and the create. A component that is not a real directory — a
+// symlink included, since Root.Lstat does not follow one — refuses the
+// walk. With create false the first missing component ends the walk;
+// with create true missing components are made at 0700 under the held
+// parent and reported outermost first.
+func walkChain(dir string, create bool) (made []string, err error) {
+	abs := absolute(filepath.Clean(dir))
+	vol := filepath.VolumeName(abs)
+	if vol != "" {
+		return nil, fmt.Errorf("%s is not a real directory", abs)
+	}
+	rel, rerr := filepath.Rel(string(filepath.Separator), abs)
+	if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("%s is not a real directory", abs)
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	root, err := os.OpenRoot(string(filepath.Separator))
+	if err != nil {
+		return walkChainByPath(abs, create)
+	}
+	defer root.Close()
+	prefix := string(filepath.Separator)
+	for _, name := range parts {
+		if name == "" || name == "." {
+			continue
+		}
+		prefix = filepath.Join(prefix, name)
+		fi, serr := root.Lstat(name)
+		switch {
+		case serr != nil && !errors.Is(serr, fs.ErrNotExist):
+			return made, fmt.Errorf("%s: %w", prefix, serr)
+		case serr == nil && !fi.IsDir():
+			return made, fmt.Errorf("%s is not a real directory", prefix)
+		case serr != nil:
+			// Missing under the held parent: checked callers stop
+			// here, creating callers make it under the same parent.
+			if !create {
+				return made, nil
+			}
+			if merr := root.Mkdir(name, 0o700); merr != nil {
+				if !errors.Is(merr, fs.ErrExist) {
+					return made, fmt.Errorf("%s: %w", prefix, merr)
+				}
+				// A concurrent creator won the mkdir: the name is
+				// re-statted below like any existing component,
+				// and creation by another gauntlet process is
+				// this call's parent chain, not an attack.
+			} else {
+				made = append(made, prefix)
+			}
+			// Re-stat under the held root: what the race above
+			// left may be a directory a peer made or a symlink an
+			// attacker planted after the Mkdir, and only the
+			// directory may be descended into.
+			fi, serr = root.Lstat(name)
+			if serr != nil {
+				return made, fmt.Errorf("%s: %w", prefix, serr)
+			}
+			if !fi.IsDir() {
+				return made, fmt.Errorf("%s is not a real directory", prefix)
+			}
+		}
+		next, oerr := root.OpenRoot(name)
+		if oerr != nil {
+			return made, fmt.Errorf("%s: %w", prefix, oerr)
+		}
+		root.Close()
+		root = next
+		defer root.Close()
+	}
+	return made, nil
+}
+
+// walkChainByPath is walkChain for a platform whose os.Root cannot be
+// opened at the filesystem root. It keeps the lstat-before-mkdir refusal
+// and gives up the held-directory anchor, so the check-then-create window
+// it leaves is the documented cost of a platform with no fd-relative
+// walk; Linux and macOS, the only platforms this tool runs on, take the
+// anchored walk.
+func walkChainByPath(abs string, create bool) ([]string, error) {
+	var made []string
+	for _, p := range chainComponents(abs) {
 		fi, err := os.Lstat(p)
 		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			return nil
-		case err != nil:
-			return err
-		case !fi.IsDir():
-			return fmt.Errorf("%s is not a real directory", p)
+		case err == nil:
+			if !fi.IsDir() {
+				return made, fmt.Errorf("%s is not a real directory", p)
+			}
+			continue
+		case !errors.Is(err, fs.ErrNotExist):
+			return made, err
 		}
+		if !create {
+			return made, nil
+		}
+		if err := os.Mkdir(p, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return made, err
+		}
+		made = append(made, p)
 	}
-	return nil
+	return made, nil
 }
 
 // chainComponents is the components of dir from the filesystem root down to
@@ -167,26 +268,7 @@ func chainComponents(dir string) []string {
 // mkdirAllPrivate is MkdirAllPrivate, reporting the components it created
 // outermost first, which is what MkdirAllPrivateDurable syncs.
 func mkdirAllPrivate(dir string) ([]string, error) {
-	var made []string
-	for _, p := range chainComponents(dir) {
-		fi, err := os.Lstat(p)
-		switch {
-		case err == nil:
-			// Lstat never reports a symlink as a directory, so a planted
-			// link lands here as the refusal it is.
-			if !fi.IsDir() {
-				return made, fmt.Errorf("%s is not a real directory", p)
-			}
-			continue
-		case !errors.Is(err, fs.ErrNotExist):
-			return made, err
-		}
-		if err := os.Mkdir(p, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return made, err
-		}
-		made = append(made, p)
-	}
-	return made, nil
+	return walkChain(dir, true)
 }
 
 // MkdirAllPrivateDurable is MkdirAllPrivate plus a sync of every directory this
