@@ -63,6 +63,11 @@ func TestClosestWithin(t *testing.T) {
 	if got := ClosestWithin("limt", candidates, -1); got != "" {
 		t.Errorf("a negative ceiling returned %q, want empty", got)
 	}
+	// The largest ceiling is no ceiling: one past it would wrap negative
+	// and reject every candidate, so the nearest still wins.
+	if got := ClosestWithin("limt", candidates, int(^uint(0)>>1)); got != "limit" {
+		t.Errorf("ClosestWithin at the largest ceiling = %q, want limit", got)
+	}
 }
 
 func TestClosestNonASCII(t *testing.T) {

@@ -6,6 +6,7 @@ package report
 import (
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -66,16 +67,21 @@ func collectTotals(dirs []Dir) Totals {
 		}
 		t.counts.Add(d.Stats.Counts())
 		i, dl, tok, at, tm, hl := d.Stats.Totals()
-		t.ins, t.del, t.tokens = t.ins+i, t.del+dl, t.tokens+tok
-		t.agentTime += at
-		t.timedTokens += d.Stats.TimedTokens()
-		t.timed += tm
+		// Each directory's figures already saturate where they were folded
+		// (see runner's bounded totals), so a plain sum here is the one
+		// place a run-wide figure could still wrap: saturate likewise.
+		t.ins = addSaturating(t.ins, i)
+		t.del = addSaturating(t.del, dl)
+		t.tokens = addSaturating(t.tokens, tok)
+		t.agentTime = addSaturatingDuration(t.agentTime, at)
+		t.timedTokens = addSaturating(t.timedTokens, d.Stats.TimedTokens())
+		t.timed = addSaturating(t.timed, tm)
 		t.haveLines = t.haveLines || hl
-		t.loops += d.Loops
-		t.commitRuns += d.Stats.CommitRuns()
-		t.commitFails += d.Stats.CommitFails()
-		t.dropped += d.Stats.DetailDropped()
-		t.thinking += d.Stats.Thinking()
+		t.loops = addSaturating(t.loops, d.Loops)
+		t.commitRuns = addSaturating(t.commitRuns, d.Stats.CommitRuns())
+		t.commitFails = addSaturating(t.commitFails, d.Stats.CommitFails())
+		t.dropped = addSaturating(t.dropped, d.Stats.DetailDropped())
+		t.thinking = addSaturating(t.thinking, d.Stats.Thinking())
 		for _, r := range d.Stats.Results() {
 			if r.URL != "" {
 				t.pullRequest = append(t.pullRequest, r)
@@ -85,10 +91,10 @@ func collectTotals(dirs []Dir) Totals {
 			cur := merged[a.Label]
 			cur.Label = a.Label
 			cur.Counts.Add(a.Counts)
-			cur.Tokens += a.Tokens
-			cur.Thinking += a.Thinking
-			cur.Elapsed += a.Elapsed
-			cur.TimedTokens += a.TimedTokens
+			cur.Tokens = addSaturating(cur.Tokens, a.Tokens)
+			cur.Thinking = addSaturating(cur.Thinking, a.Thinking)
+			cur.Elapsed = addSaturatingDuration(cur.Elapsed, a.Elapsed)
+			cur.TimedTokens = addSaturating(cur.TimedTokens, a.TimedTokens)
 			merged[a.Label] = cur
 		}
 		t.failures = append(t.failures, d.Stats.Failures()...)
@@ -109,6 +115,32 @@ func collectTotals(dirs []Dir) Totals {
 	})
 	slices.SortStableFunc(t.failures, func(a, b runner.Result) int { return byName(a.Review, b.Review) })
 	return t
+}
+
+// addSaturating folds b into a, holding the sum at the largest int rather
+// than letting it wrap into a negative a budget or a rate would read as
+// headroom. A negative addend is not a count and changes nothing, the
+// reading runner's bounded totals give a figure.
+func addSaturating(a, b int) int {
+	if b <= 0 {
+		return a
+	}
+	if a > int(^uint(0)>>1)-b {
+		return int(^uint(0) >> 1)
+	}
+	return a + b
+}
+
+// addSaturatingDuration is addSaturating for a summed wall time: agent
+// elapsed figures are durations, and their total is bounded the same way.
+func addSaturatingDuration(a, b time.Duration) time.Duration {
+	if b <= 0 {
+		return a
+	}
+	if a > time.Duration(math.MaxInt64)-b {
+		return time.Duration(math.MaxInt64)
+	}
+	return a + b
 }
 
 // Summary prints the end-of-run statistics block.

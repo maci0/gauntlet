@@ -82,3 +82,29 @@ func TestSummaryPerAgentCountsEveryStatus(t *testing.T) {
 		t.Errorf("an agent with nothing skipped, interrupted, conflicting, or unrecognized gained a suffix:\n%s", got)
 	}
 }
+
+// Two directories at the per-directory bound still sum to a bound, not a
+// wrapped negative a rate would divide past: each directory's figure
+// saturates where it was folded, and the run-wide sum saturates likewise.
+func TestCollectTotalsSaturates(t *testing.T) {
+	const bound = 1 << 40
+	mk := func() *runner.Stats {
+		s := &runner.Stats{}
+		s.Add(runner.Result{Review: "a-review", Agent: agent.Spec{Tool: "claude"},
+			Status: runner.StatusOK, Tokens: bound, Ins: bound, Del: bound,
+			HaveLines: true, Elapsed: time.Second})
+		return s
+	}
+	totals := collectTotals([]Dir{{Stats: mk(), Loops: 1}, {Stats: mk(), Loops: 1}})
+	if totals.tokens != 2*bound || totals.ins != 2*bound {
+		t.Errorf("tokens=%d ins=%d, want %d each", totals.tokens, totals.ins, 2*bound)
+	}
+	if len(totals.byAgent) != 1 || totals.byAgent[0].Tokens != 2*bound {
+		t.Errorf("per-agent tokens = %v, want %d", totals.byAgent, 2*bound)
+	}
+	// A Loops figure at the int ceiling must not wrap the total negative.
+	loopy := collectTotals([]Dir{{Stats: mk(), Loops: int(^uint(0) >> 1)}, {Stats: mk(), Loops: 1}})
+	if loopy.loops < 0 {
+		t.Errorf("loops wrapped to %d", loopy.loops)
+	}
+}

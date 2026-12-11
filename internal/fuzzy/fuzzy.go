@@ -112,7 +112,12 @@ func ClosestWithin(want string, candidates []string, max int) string {
 	}
 	var wantArr [32]rune
 	wantRunes := foldRunesInto(wantNorm, wantArr[:0])
-	best, bestD := "", max+1
+	// bestD is the distance to beat, seeded one past the ceiling so a
+	// match at exactly max is accepted. That seed cannot be max+1 at the
+	// largest int, where it wraps negative and rejects every candidate,
+	// so a found best carries its own acceptance until then.
+	best, bestD := "", max
+	found := false
 	var prevArr, curArr [32]int
 	prev, cur := prevArr[:], curArr[:]
 	var candArr [32]rune
@@ -126,14 +131,20 @@ func ClosestWithin(want string, candidates []string, max int) string {
 		if !IsASCII(c) {
 			candLen = utf8.RuneCountInString(candNorm)
 		}
-		if candLen-len(wantRunes) >= bestD || len(wantRunes)-candLen >= bestD {
+		// A candidate farther off in length than the distance to beat
+		// cannot beat it, the edit distance being at least the length
+		// difference. Before any best, the distance to beat is the
+		// ceiling: a difference at the ceiling can still land exactly
+		// on it, so it is kept.
+		if found && (candLen-len(wantRunes) >= bestD || len(wantRunes)-candLen >= bestD) ||
+			!found && (candLen-len(wantRunes) > max || len(wantRunes)-candLen > max) {
 			continue
 		}
 		candBuf = foldRunesInto(candNorm, candBuf[:0])
 		var d int
 		d, prev, cur = editDistanceFolded(wantRunes, candBuf, prev, cur)
-		if d < bestD {
-			best, bestD = c, d
+		if !found && d <= max || found && d < bestD {
+			best, bestD, found = c, d, true
 			if bestD == 0 {
 				return best
 			}

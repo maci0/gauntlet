@@ -308,9 +308,11 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 	if cfg.Jobs < 1 {
 		cfg.Jobs = 1
 	}
-	if cfg.Retries > maxRetriesReruns {
-		cfg.Retries = maxRetriesReruns
-	}
+	// A negative count is no retries, not a sentinel the retry path
+	// could read as a budget of attempts: attempt starts at 0, so
+	// attempt < Retries is already false, but the log line would name
+	// Retries+1 as its total.
+	cfg.Retries = min(max(cfg.Retries, 0), maxRetriesReruns)
 	if len(cfg.Split) > 0 && (cfg.Jobs < 2 || cfg.StackedPRs) {
 		return nil, errors.New("--split needs --jobs 2 or more and no --stacked-prs: its copies run side by side in lanes")
 	}
