@@ -1064,14 +1064,6 @@ func indexStateFrom(all []namedJournal) (journalID, indexedID string, err error)
 	return all[0].id, newest[0].RunID, nil
 }
 
-// newestN truncates a newest-first walk to its first n entries.
-func newestN(all []namedJournal, n int) []namedJournal {
-	if n <= 0 || len(all) <= n {
-		return all
-	}
-	return all[:n]
-}
-
 // newestFirstN walks root's journals once and returns the newest n, one entry
 // per run id, in the same order allJournals would. Keeping only n candidates
 // while walking bounds the selection work at O(tree log n) instead of the
@@ -1268,9 +1260,7 @@ func indexLookup(want []namedJournal, listed []Summary) (map[string]Summary, err
 			if _, ok := lookup[s.RunID]; !ok {
 				lookup[s.RunID] = s
 			}
-			if _, missing := wantSet[s.RunID]; missing {
-				delete(wantSet, s.RunID)
-			}
+			delete(wantSet, s.RunID)
 		}
 		if len(wantSet) == 0 || len(rows) < limit {
 			break

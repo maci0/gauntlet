@@ -202,29 +202,53 @@ def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
         said = proc.stderr.strip() or proc.stdout.strip() or "no output"
         msg = f"--suggest-agent gauntlet failed in {directory} (exit {proc.returncode}): {said}"
         raise SystemExit(msg)
-    # The header states how many reviews were picked; fewer listed lines
-    # than that count means the output was truncated or the format moved,
-    # and scoring the prefix that survived reads a partial run as a
-    # complete miss (or a complete agreement). Refuse the run whole,
-    # the way a failed run is refused above, naming the tree.
+    return parse_proposals(proc.stdout, directory)
+
+
+def _claimed_count(line: str) -> int | None:
+    """Read the claimed pick count from one header line, if it states one.
+
+    Returns:
+        The count after "suggests", or None when the line states none. A
+        negative count is a format move, not a claim: len(listed) < claimed
+        can never hold for one, so the truncation check in parse_proposals
+        would silently pass and score a partial listing as a complete miss.
+
+    """
+    parts = line.split()
+    for i, word in enumerate(parts[:-1]):
+        if word == "suggests":
+            try:
+                claimed = int(parts[i + 1])
+            except ValueError:
+                return None
+            return claimed if claimed >= 0 else None
+    return None
+
+
+def parse_proposals(text: str, directory: str) -> set[str]:
+    """List the review names one suggester run's output names.
+
+    Returns:
+        The review names on the listed lines.
+
+    Raises:
+        SystemExit: If fewer lines are listed than the header claims. The
+            header states how many reviews were picked; fewer listed lines
+            than that count means the output was truncated or the format
+            moved, and scoring the prefix that survived reads a partial run
+            as a complete miss (or a complete agreement). Refuse the run
+            whole, the way a failed run is refused in fast_picks, naming
+            the tree.
+
+    """
     claimed: int | None = None
     listed: set[str] = set()
-    for line in proc.stdout.splitlines():
+    for line in text.splitlines():
         if " suggests " in line and " of " in line:
-            parts = line.split()
-            for i, word in enumerate(parts[:-1]):
-                if word == "suggests":
-                    try:
-                        claimed = int(parts[i + 1])
-                        # A negative count is a format move, not a claim:
-                        # len(listed) < claimed can never hold for one, so
-                        # the truncation check below would silently pass
-                        # and score a partial listing as a complete miss.
-                        if claimed < 0:
-                            claimed = None
-                    except ValueError:
-                        claimed = None
-                    break
+            count = _claimed_count(line)
+            if count is not None:
+                claimed = count
         if line.startswith("  ") and "-review" in line:
             listed.add(line.strip().split()[0])
     if claimed is not None and len(listed) < claimed:
