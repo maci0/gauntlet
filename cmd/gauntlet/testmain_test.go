@@ -63,7 +63,10 @@ func TestMain(m *testing.M) {
 // buildSchema reads the process-wide schema FlagSet (sync.OnceValues) and
 // the cached summary field docs from every goroutine; each builder must
 // return the sequential document byte for byte. A shared slice sorted or
-// edited in place would show up here as one worker's copy differing.
+// edited in place would show up here as one worker's copy differing. The
+// Items deep copy is pinned the same way: an edit through one build's
+// Items must not reach the next build's, or concurrent builders race on
+// the cached element's fields.
 func TestConcurrentSchemaBuildsMatchSequential(t *testing.T) {
 	want, err := json.Marshal(buildSchema())
 	if err != nil {
@@ -85,6 +88,22 @@ func TestConcurrentSchemaBuildsMatchSequential(t *testing.T) {
 		}
 		if !bytes.Equal(got[i], want) {
 			t.Fatalf("worker %d schema differs from the sequential build", i)
+		}
+	}
+	// An edit through one copy's Items must not corrupt the cache a later
+	// build reads: the slice copy alone leaves Items aliasing the cached
+	// element. Concurrent writers to Items here would also race under
+	// -race if the copy stayed shallow.
+	fields := summaryFieldDocs()
+	for i := range fields {
+		if fields[i].Items != nil {
+			fields[i].Items.Type = "corrupted"
+			break
+		}
+	}
+	for _, f := range summaryFieldDocs() {
+		if f.Items != nil && f.Items.Type == "corrupted" {
+			t.Fatalf("cached %s Items corrupted through a copy", f.Name)
 		}
 	}
 }

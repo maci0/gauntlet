@@ -540,6 +540,15 @@ func TestOverlayEnvReplacesAmbientEntries(t *testing.T) {
 	if !slices.Equal(overlay, []string{"B=keep", "A=one", "A=two"}) {
 		t.Fatalf("OverlayOn with a repeated key = %q, want the ambient entry dropped and both pins appended", overlay)
 	}
+	// The empty-extra path must not hand env itself back: callers filter
+	// the result in place (EnvIn), so an alias would let one caller's
+	// rewrite corrupt a slice another lane still holds.
+	base := []string{"A=1", "B=2"}
+	clone := OverlayOn(base, nil)
+	clone[0] = "A=corrupted"
+	if base[0] != "A=1" {
+		t.Fatalf("OverlayOn(env, nil) aliases env: base = %v", base)
+	}
 }
 
 func TestEnvInNamesTheChildDirectory(t *testing.T) {

@@ -757,10 +757,13 @@ func OverlayEnv(extra []string) []string {
 }
 
 // OverlayOn returns env with every entry for a key in extra replaced by
-// extra's own value, appended where env carries none.
+// extra's own value, appended where env carries none. The result never
+// aliases env: callers filter or extend the returned slice in place
+// (EnvIn), so handing env itself back on the empty-extra path would let
+// one caller's rewrite corrupt the slice another still holds.
 func OverlayOn(env, extra []string) []string {
 	if len(extra) == 0 {
-		return env
+		return slices.Clone(env)
 	}
 	// A set, not a slice scan: this runs per git launch (gitEnv and
 	// mergeGitEnv overlay AbsPATHEnv on every gitx exec), so the per-entry
