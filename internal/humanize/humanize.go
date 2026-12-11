@@ -117,12 +117,20 @@ func Clock(t time.Time) string {
 	sign := byte('+')
 	if offset < 0 {
 		sign = '-'
-		offset = -offset
 	}
-	oh, om := offset/3600, (offset%3600)/60
+	// Magnitude in unsigned arithmetic: negating MinInt as a signed int
+	// overflows back onto itself, and the divisions below would then emit
+	// non-digit bytes. A zone offset is seconds east of UTC, bounded by
+	// tzdata in practice, but a FixedZone can carry any int.
+	mag := uint(offset)
+	if offset < 0 {
+		mag = uint(-(offset + 1)) + 1
+	}
+	oh, om := mag/3600, (mag%3600)/60
 	if oh > 99 {
 		return lt.Format("15:04:05-0700")
 	}
+	oh, om = uint(oh), uint(om)
 	var buf [13]byte
 	buf[0], buf[1] = byte('0'+h/10), byte('0'+h%10)
 	buf[2] = ':'

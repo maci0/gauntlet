@@ -188,10 +188,20 @@ const listedQuarantined = 5
 // read the same way a page that returns rows rebuilds it. total stays the
 // count from before that rebuild.
 func pageRuns(limit, offset int, st journal.Status) (entries []journal.Summary, total int, err error) {
+	// The flag contract (limit >= 1, offset >= 0, offset+limit fits) is
+	// enforced upstream, but this arithmetic does not trust it: a negative
+	// offset sends Recent(limit) and then reports len < total-offset with
+	// the inflated remainder, so a complete first page reads truncated; a
+	// negative limit panics on entries[:limit]; a negative total takes the
+	// past-the-end branch for every page. Clamp to the valid domain here so
+	// total-offset stays a real remainder in [0, total].
 	total = st.Journals
 	if total == 0 {
 		total = st.Rows
 	}
+	total = max(total, 0)
+	limit = max(limit, 0)
+	offset = max(offset, 0)
 	if offset > 0 && offset >= total {
 		_, err = journal.Recent(1)
 		return []journal.Summary{}, total, err
@@ -202,6 +212,8 @@ func pageRuns(limit, offset int, st journal.Status) (entries []journal.Summary, 
 		// validation (the offset guard lives in flags.go, out of scope
 		// here) with offset near MaxInt wraps the sum negative, and
 		// min(wrapped, total) then asks Recent for a negative count.
+		// total-offset cannot overflow: offset < total just held, so the
+		// difference is in (0, total].
 		n = total
 		if limit < total-offset {
 			n = offset + limit
@@ -214,9 +226,12 @@ func pageRuns(limit, offset int, st journal.Status) (entries []journal.Summary, 
 		} else {
 			entries = nil
 		}
-		if len(entries) > limit {
-			entries = entries[:limit]
-		}
+	}
+	// The limit trims at offset 0 too: Recent is asked for n, and a journal
+	// count read before an index rebuild can leave Recent returning more
+	// rows than the page holds.
+	if len(entries) > limit {
+		entries = entries[:limit]
 	}
 	return entries, total, err
 }
@@ -342,8 +357,10 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 		Offset: offset,
 		Limit:  limit,
 		// offset+len(entries) can wrap when offset is near MaxInt (see
-		// pageRuns), reading as a fresh page that is not truncated.
-		Truncated: len(entries) < total-offset,
+		// pageRuns), reading as a fresh page that is not truncated. The
+		// remainder is clamped the same way pageRuns clamps its inputs, so
+		// a negative offset cannot inflate it past the rows that exist.
+		Truncated: len(entries) < max(total-max(offset, 0), 0),
 	}
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")

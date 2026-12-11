@@ -113,6 +113,28 @@ func TestClockSeparatesRepeatedWallClock(t *testing.T) {
 	}
 }
 
+// A FixedZone can carry any int offset. Negating MinInt overflows back
+// onto itself, so the magnitude is taken unsigned: a MinInt offset must
+// fall back to Format (more than 99 hours) instead of emitting non-digit
+// bytes from negative divisions. tzdata never produces such an offset;
+// this pins the arithmetic, not a real zone.
+func TestClockHugeNegativeOffsetFallsBack(t *testing.T) {
+	prev := time.Local
+	time.Local = time.FixedZone("min", math.MinInt)
+	t.Cleanup(func() { time.Local = prev })
+	stamp := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
+	got := Clock(stamp)
+	want := stamp.Local().Format("15:04:05-0700")
+	if got != want {
+		t.Errorf("Clock(MinInt offset) = %q, want Format fallback %q", got, want)
+	}
+	// A large negative ordinary offset still takes the 13-byte path.
+	time.Local = time.FixedZone("neg", -(5*3600 + 30*60))
+	if got := Clock(stamp); got != "09:34:05-0530" {
+		t.Errorf("Clock(-0530 offset) = %q, want %q", got, "09:34:05-0530")
+	}
+}
+
 // Plural is how a listing counts a thing, and the callers pass an irregular
 // plural rather than appending "s". One is the singular spelling with the
 // digit ungrouped; everything else, including zero and a negative, is the
