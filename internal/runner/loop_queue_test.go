@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"slices"
 	"sync"
 	"testing"
 )
@@ -68,6 +69,36 @@ func TestTakeNextHandsEveryOccurrenceOnceUnderContention(t *testing.T) {
 	for _, q := range taken {
 		if !seen[q.seq] {
 			t.Fatalf("taken log holds seq %d, which was never handed out", q.seq)
+		}
+	}
+}
+
+// A listing in any order cuts the same split shards: splitScope lists
+// through git, whose output is sorted today, but a cut that changed with
+// input order would deal one file to two copies (or none) the day
+// ls-files ordering changed, and that order is no part of the contract
+// the copies replay from. Reversed and interleaved listings exercise
+// the map grouping behind the sorted run fast path in splitShards.
+func TestSplitShardsIndependentOfListingOrder(t *testing.T) {
+	sorted := []string{
+		"a/w.go", "a/x.go", "a/y.go", "a/z.go",
+		"b/p/q.go", "b/p/r.go", "b/s.go", "b/t.go",
+		"c/zz.go", "main.go",
+	}
+	reversed := slices.Clone(sorted)
+	slices.Reverse(reversed)
+	interleaved := []string{
+		"b/s.go", "a/z.go", "main.go", "b/p/q.go", "a/w.go",
+		"c/zz.go", "b/t.go", "a/y.go", "b/p/r.go", "a/x.go",
+	}
+	for _, n := range []int{2, 3, 4} {
+		want := splitShards(sorted, n)
+		for name, listing := range map[string][]string{
+			"reversed": reversed, "interleaved": interleaved,
+		} {
+			if got := splitShards(listing, n); !slices.EqualFunc(want, got, slices.Equal[[]string]) {
+				t.Fatalf("n=%d %s listing cut %v, sorted listing cut %v", n, name, got, want)
+			}
 		}
 	}
 }

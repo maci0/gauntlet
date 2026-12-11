@@ -145,3 +145,43 @@ func TestShortScheduleHandsEveryReviewOnceToItsLane(t *testing.T) {
 		t.Fatalf("pending after drain: %v", p)
 	}
 }
+
+// Two Stats sharing one run tally count the run once between them: the
+// multi-directory ceiling reads the shared total, so each directory's
+// results add their tokens once there, a direct add and a seeded reload
+// alike, and neither Stats reads the other's rows as its own total.
+func TestSharedRunTallyCountsEveryDirectoryOnce(t *testing.T) {
+	run := &Tokens{}
+	a := NewStats(time.Time{}, run)
+	b := NewStats(time.Time{}, run)
+
+	a.Add(Result{Review: "a-review", Status: StatusOK, Tokens: 100})
+	b.Add(Result{Review: "b-review", Status: StatusOK, Tokens: 250})
+	a.addTokens(50, 0)
+	// Seed carries a predecessor's spend onto the same shared tally.
+	b.Seed([]Result{{Review: "c-review", Status: StatusOK, Tokens: 400}}, 0, 0)
+
+	const want = 100 + 250 + 50 + 400
+	if got := run.Total(); got != want {
+		t.Fatalf("shared tally = %d, want %d", got, want)
+	}
+	if got := a.Tokens(); got != want {
+		t.Fatalf("a.Tokens() = %d, want shared %d", got, want)
+	}
+	if got := b.Tokens(); got != want {
+		t.Fatalf("b.Tokens() = %d, want shared %d", got, want)
+	}
+	// The local folds stay per-directory: a reads back only its own rows.
+	if _, _, got, _, _, _ := a.Totals(); got != 150 {
+		t.Fatalf("a local tokens = %d, want 150", got)
+	}
+	if _, _, got, _, _, _ := b.Totals(); got != 650 {
+		t.Fatalf("b local tokens = %d, want 650", got)
+	}
+	// A single-directory Stats (nil tally) still reads its local total.
+	solo := NewStats(time.Time{}, nil)
+	solo.Add(Result{Review: "s-review", Status: StatusOK, Tokens: 7})
+	if got := solo.Tokens(); got != 7 {
+		t.Fatalf("solo.Tokens() = %d, want 7", got)
+	}
+}
