@@ -36,12 +36,27 @@ const goCmdTimeout = 5 * time.Minute
 
 // goCmd starts one `go` command in dir under a deadline, so a toolchain that
 // stops answering fails the test that asked for it instead of stalling every
-// test queued behind it.
+// test queued behind it. The instruction-set level is pinned to the shipped
+// one (GOAMD64=v1, GOARM64=v8.0, as the Makefile pins): an ambient
+// `go env -w GOAMD64=v3` or inherited GOEXPERIMENT=simd must not compile
+// these probes for a level the shipped binary never runs, or a figure read
+// beside them compares across levels. GOENV=off (as in restorerecipe_test.go)
+// closes the file half the same way; it is set here, at the one helper every
+// goCmd call goes through, rather than per call site, so a later call cannot
+// quietly drop it. linkedModules appends its GOOS/GOARCH onto cmd.Env
+// rather than replacing it, so the pin survives that call too.
 func goCmd(t *testing.T, dir string, args ...string) *exec.Cmd {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), goCmdTimeout)
 	t.Cleanup(cancel)
-	return exec.CommandContext(ctx, "go", args...)
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Env = append(os.Environ(),
+		"GOENV=off",
+		"GOAMD64=v1",
+		"GOARM64=v8.0",
+		"GOEXPERIMENT=",
+	)
+	return cmd
 }
 
 // Direct modules in go.mod are the supply-chain surface this repository
@@ -374,7 +389,7 @@ func linkedModules(t *testing.T, root, tags, goos, goarch string) []string {
 	cmd.Dir = root
 	// GOOS/GOARCH are the target, not the host: the release is cross-compiled
 	// with CGO_ENABLED=0, and `go list` resolves the imports that build sees.
-	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
+	cmd.Env = append(cmd.Env, "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("go list -tags=%s -deps for %s/%s: %v", tags, goos, goarch, err)
