@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/journal"
@@ -767,6 +768,23 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 		a.Type = "integer"
 		a.Default = schemaValue{v: n, set: true}
 		return a
+	}
+	// A duration's default is spelled "30m0s" by time.Duration.String,
+	// which Atoi refuses, so it fell through as a string default: a
+	// consumer reading the schema gets a string where the flag's own
+	// parser takes a duration. Parse it back (time.ParseDuration
+	// accepts the same spelling; a 2d input spelling never reaches
+	// DefValue, which is always the rendered duration) and publish the
+	// seconds as a number, the unit Elapsed already serializes in.
+	if _, ok := rf.Value.(durationFlag); ok {
+		// ParseDuration refuses a magnitude past MaxInt64 nanoseconds,
+		// so a successful parse is already in range; Seconds() then
+		// renders it as at most ~9.2e9, finite and JSON-safe.
+		if d, err := time.ParseDuration(rf.DefValue); err == nil && d >= 0 {
+			a.Type = "number"
+			a.Default = schemaValue{v: d.Seconds(), set: true}
+			return a
+		}
 	}
 	a.Default = schemaValue{v: rf.DefValue, set: true}
 	return a
