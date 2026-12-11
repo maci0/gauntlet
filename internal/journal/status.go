@@ -81,20 +81,27 @@ func Inspect() (Status, error) {
 		return Status{}, err
 	}
 
+	// One map serves both sides of the disagreement check: a journal id is
+	// present, an index id is named. Building both and a third for the
+	// orphans paid two allocations and a second walk over the ids the first
+	// walk had just inserted, on a report doctor and runs share.
 	present := make(map[string]struct{}, len(journals))
 	for _, j := range journals {
 		present[j.id] = struct{}{}
 	}
 	var st Status
-	orphaned := make(map[string]struct{})
+	orphanCount := 0
 	named := make(map[string]struct{}, len(namedIDs))
 	for _, id := range namedIDs {
+		if _, dup := named[id]; dup {
+			continue
+		}
 		named[id] = struct{}{}
 		if _, ok := present[id]; !ok {
-			orphaned[id] = struct{}{}
+			orphanCount++
 		}
 	}
-	st.Disagreed += len(orphaned)
+	st.Disagreed += orphanCount
 	for _, j := range journals {
 		if _, ok := named[j.id]; !ok {
 			st.Disagreed++

@@ -500,7 +500,10 @@ func scanJSONBytes(line []byte, i int) ([]byte, int) {
 }
 
 func equalStringBytes(b []byte, s string) bool {
-	return bytes.Equal(b, []byte(s))
+	// string(b) == s compares without copying: the compiler elides the
+	// conversion for a comparison against a string, where bytes.Equal's
+	// []byte(s) allocation is what the scan paid per key skipped.
+	return string(b) == s
 }
 
 func skipJSONValue(line []byte, i int) int {
@@ -548,10 +551,17 @@ type Journal struct {
 	runID string
 	path  string
 
-	mu  sync.Mutex
-	f   *os.File
-	w   *lineBuffer
-	err error
+	mu sync.Mutex
+	f  *os.File
+	w  *lineBuffer
+	// scratch holds one event's encoded line between Encode and the
+	// buffered write under mu. Write runs per review event, so a fresh
+	// buffer per event allocated a growable array on that path; reusing
+	// the Journal's buffer amortizes it to the largest event kept. An
+	// oversized event drops the buffer instead of retaining past-bound
+	// bytes for the run's life.
+	scratch bytes.Buffer
+	err     error
 	// dropped counts the events Write turned away after err was set. The
 	// error itself names the failure once; the count is what says how much
 	// of the run the journal never recorded, so a summary that reads as
@@ -817,12 +827,13 @@ func (j *Journal) Write(v any) {
 		j.countDroppedOneLocked()
 		return
 	}
-	var scratch bytes.Buffer
-	if err := json.NewEncoder(&scratch).Encode(v); err != nil {
+	j.scratch.Reset()
+	if err := json.NewEncoder(&j.scratch).Encode(v); err != nil {
 		j.err = err
 		return
 	}
-	if scratch.Len() > journalLineMax {
+	if j.scratch.Len() > journalLineMax {
+		j.scratch = bytes.Buffer{}
 		if !j.oversized {
 			j.oversized = true
 			if j.err == nil {
@@ -832,7 +843,7 @@ func (j *Journal) Write(v any) {
 		j.countDroppedOneLocked()
 		return
 	}
-	if _, err := j.w.Write(scratch.Bytes()); err != nil {
+	if _, err := j.w.Write(j.scratch.Bytes()); err != nil {
 		j.err = err
 	}
 }
