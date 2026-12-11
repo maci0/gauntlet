@@ -399,7 +399,9 @@ func (r *Runner) isolated() bool { return r.cfg.StackedPRs || r.cfg.Jobs > 1 }
 // laneGateWidth is the loop width the lane exit gate tests against: the
 // widest loop left to open. While a resume remainder is pending the next
 // loop is that short remainder, but later loops are full-size, so every
-// lane below the normal width must stay alive past it.
+// lane below the normal width must stay alive past it. It reads r.resume,
+// which openNextLocked replaces under pendingMu, so it takes that lock:
+// r.mu would leave the read unsynchronized with the write.
 func (r *Runner) laneGateWidth() int {
 	width := r.perLoop()
 	for _, n := range r.cfg.Split {
@@ -408,9 +410,11 @@ func (r *Runner) laneGateWidth() int {
 			break
 		}
 	}
+	r.pendingMu.Lock()
 	if len(r.resume) > width {
 		width = len(r.resume)
 	}
+	r.pendingMu.Unlock()
 	return width
 }
 
