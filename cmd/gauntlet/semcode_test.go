@@ -13,8 +13,13 @@ import (
 )
 
 const (
-	// semcodeExpiringBudget is the deadline a stub that never exits runs out.
-	semcodeExpiringBudget = 200 * time.Millisecond
+	// semcodeExpiringBudget is already expired when buildSemcodeIndex creates
+	// the per-directory context, so the deadline verdict needs no wall-clock
+	// race against the stub reaching `sleep`: a 200ms budget flipped on a
+	// loaded host whose first exec alone took 0.53s (see semcodeExitingBudget),
+	// failing an unchanged build for starting slowly rather than for
+	// misreporting a timeout.
+	semcodeExpiringBudget = time.Nanosecond
 	// semcodeExitingBudget is the deadline for a stub that exits at once. A
 	// freshly written script's first exec took 0.53s on a macOS host whose
 	// endpoint scanner inspects new executables, so a short deadline expires
