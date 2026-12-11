@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
@@ -210,13 +211,16 @@ const maxPendingBytes = 1 << 20
 
 // DisplayWriter filters untrusted bytes on their way to a terminal, for a
 // child process whose output is streamed rather than parsed line by line. Give
-// each of the child's streams its own: it is not safe for concurrent use.
+// each of the child's streams its own: mu serializes Write and Flush so two
+// goroutines copying one stream into one writer cannot interleave held
+// appends and lose or duplicate bytes.
 //
 // Every visible character survives, so this changes no output a normal program
 // produces. What it removes is the part of the child's output the producer does
 // not control: a file name read out of a hostile tree carries escape sequences
 // and bidi overrides into the operator's terminal.
 type DisplayWriter struct {
+	mu   sync.Mutex
 	dst  io.Writer
 	held []byte
 }
@@ -238,6 +242,8 @@ func NewDisplayWriter(dst io.Writer) *DisplayWriter {
 // it. Only a line split across writes, or one still growing past the
 // pending cap, goes through held.
 func (w *DisplayWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	n := len(p)
 	for {
 		i := bytes.IndexByte(p, '\n')
@@ -266,6 +272,8 @@ func (w *DisplayWriter) Write(p []byte) (int, error) {
 // Flush writes back a partial line the child left unterminated, which is the
 // last thing a killed or newline-less process owes the reader.
 func (w *DisplayWriter) Flush() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	return w.drain("", true)
 }
 

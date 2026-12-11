@@ -23,6 +23,7 @@ import (
 	"io"
 	"math"
 	"strings"
+	"sync"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -559,8 +560,10 @@ func asInt(v any) (int, bool) {
 // its kind ends: the next record that is not a fragment of it, or Flush. The
 // two kinds are held apart, since reasoning and text alternate within a turn.
 // Records that are not fragments pass through unchanged. The zero value is
-// ready to use, and one Decoder belongs to one stream.
+// ready to use, and one Decoder belongs to one stream. mu serializes Parse
+// and Flush so two goroutines feeding one stream cannot tear a held line.
 type Decoder struct {
+	mu             sync.Mutex
 	text, thinking held
 }
 
@@ -634,6 +637,8 @@ func (d *Decoder) ParseString(line string) (Event, bool) {
 // Parse reads one record. ok is false when the line is not JSON at all, which
 // is how a caller knows to treat it as plain text.
 func (d *Decoder) Parse(line []byte) (Event, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	ev, ok := Parse(line)
 	if !ok {
 		return Event{}, false
@@ -657,5 +662,7 @@ func (d *Decoder) Parse(line []byte) (Event, bool) {
 // Flush hands over the lines a stream left unfinished at its end. A second
 // Flush hands over nothing.
 func (d *Decoder) Flush() Event {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	return Event{Text: d.text.rest(), Thinking: d.thinking.rest()}
 }
