@@ -35,6 +35,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `TRACESTATE`) parents the run, and each review agent gets a `TRACEPARENT`
   naming its review span. Unset, nothing is exported and no connection is
   made.
+
 ### Changed
 
 - `make shots` now refuses to run without ffmpeg instead of warning and
