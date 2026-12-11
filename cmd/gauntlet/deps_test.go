@@ -522,6 +522,34 @@ func TestScriptsJobChecksAreReproducedLocally(t *testing.T) {
 	}
 }
 
+// The site dry run is a make target, not an analysis command line, so the
+// comparisons above cannot see it: drop the dependency from either side
+// and the config the pinned wrangler rejects is discovered at publish.
+func TestSiteCheckRunsInCIScriptsJobAndCheckScripts(t *testing.T) {
+	makefile := makefileText(t)
+	rule := checkScriptsRule(t, makefile)
+	if !strings.Contains(rule, "site-check") {
+		t.Error("make check-scripts must depend on site-check, so the site config is dry-run validated locally")
+	}
+	ci := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
+	if !strings.Contains(ci, "run: make site-check") {
+		t.Error("ci.yml's scripts job must run make site-check, so a rejected site config fails the pull request")
+	}
+}
+
+// checkScriptsRule returns the `check-scripts:` rule line itself, whose
+// prerequisites are the part the recipe reader does not return.
+func checkScriptsRule(t *testing.T, makefile string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(makefile, "\n") {
+		if strings.HasPrefix(line, "check-scripts:") {
+			return line
+		}
+	}
+	t.Fatal("Makefile declares no check-scripts rule")
+	return ""
+}
+
 // lintOwner names the tool that has an opinion about a file extension, and so
 // the path a file of that extension must sit under to be analyzed at all.
 var lintOwner = map[string][]string{

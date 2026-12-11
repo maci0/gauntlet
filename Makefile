@@ -685,7 +685,10 @@ verify: check check-scripts ## the pull request's static checks and all three ta
 # rather than at the first launch it breaks. It is a parse check, not a
 # lint: the file is 22 lines around one `registerHooks` call, no linter
 # rule would find more than the parser does, and adding a tool for it would
-# add a second JavaScript toolchain to maintain for one file.
+# add a second JavaScript toolchain to maintain for one file. The site
+# config gets the same treatment: `site-check` dry-runs the pinned wrangler
+# against site/wrangler.jsonc, so a config it rejects fails here rather
+# than at the deploy that publishes it.
 #
 # shellcheck runs with `--enable=all`, not the default set, so a check a
 # later shellcheck adds fails here rather than reading as a clean tree; that
@@ -701,7 +704,7 @@ verify: check check-scripts ## the pull request's static checks and all three ta
 # 0.0.0, so the drift note below compared that against UV_VERSION and fired
 # on every run, on every machine, whatever uv was installed.
 .PHONY: check-scripts
-check-scripts: check-workflow-shell ## ruff, ty check, and yamllint --strict, plus shellcheck and node --check (CI parity)
+check-scripts: check-workflow-shell site-check ## ruff, ty check, and yamllint --strict, plus shellcheck, node --check, and the site dry run (CI parity)
 	@command -v uvx >/dev/null 2>&1 || { \
 		echo "check-scripts: uvx not found on PATH (install uv $(UV_VERSION): https://docs.astral.sh/uv/getting-started/installation/)" >&2; \
 		echo "CI runs: uvx ruff@$(RUFF_VERSION) check scripts" >&2; \
@@ -710,6 +713,7 @@ check-scripts: check-workflow-shell ## ruff, ty check, and yamllint --strict, pl
 		echo "         uvx yamllint@$(YAMLLINT_VERSION) --strict .github" >&2; \
 		echo "         shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode" >&2; \
 		echo "         node --check examples/zcode/macos/zcode-keyring.cjs" >&2; \
+		echo "         make site-check" >&2; \
 		exit 1; \
 	}
 	@command -v shellcheck >/dev/null 2>&1 || { \

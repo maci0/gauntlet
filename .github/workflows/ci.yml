@@ -174,6 +174,11 @@ jobs:
           shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode
           echo "node $(node --version) (pin ${NODE_VERSION})"
           node --check examples/zcode/macos/zcode-keyring.cjs
+      # The site config is validated by the pinned wrangler's dry run, the
+      # same target `make check-scripts` depends on, so a config the
+      # deployed wrangler rejects fails on the pull request rather than at
+      # the deploy that publishes it. npx comes with the runner's node.
+      - run: make site-check
 
   dist:
     runs-on: ubuntu-24.04

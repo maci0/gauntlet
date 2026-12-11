@@ -22,6 +22,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Changed
+
+- `ty check` now runs every rule at error in `make check-scripts` and CI,
+  instead of the default mix where 53 rules only warned or never fired, and
+  `make check-scripts` and the CI scripts job dry-run the site config with
+  the pinned wrangler, so a config it rejects fails the pull request rather
+  than the deploy.
+
 ### Fixed
 
 - A pruned run kept as duplicate copies counts once when the quarantine

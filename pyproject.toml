@@ -121,3 +121,13 @@ python-version = "3.11"
 
 [tool.ty.src]
 include = ["scripts"]
+
+[tool.ty.rules]
+# Every ty rule at error, not the default mix (110 error, 33 warn, 20
+# ignore): a warn scrolls by in CI and an ignore never fires, so a defect
+# class like division-by-zero or an unsound JSON assignment merged silently.
+# The tree passes all of them; a rule ty adds later starts at error too,
+# rather than sitting off until somebody reports it. The JSON boundaries
+# in suggest-calibrate.py narrow with isinstance before assignment, which
+# is what unsound-assignment and unsound-return ask for.
+all = "error"

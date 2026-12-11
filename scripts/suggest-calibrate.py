@@ -56,7 +56,7 @@ def gauntlet_home() -> pathlib.Path:
     from ~/.gauntlet is read where it is.
     """
     raw = os.environ.get("GAUNTLET_HOME")
-    if raw and raw.strip():
+    if raw is not None and raw.strip():
         path = pathlib.Path(os.path.expandvars(raw.strip())).expanduser()
         if path.exists() and not path.is_dir():
             msg = f"GAUNTLET_HOME {path}: not a directory"
@@ -74,7 +74,8 @@ def gauntlet_home() -> pathlib.Path:
 def run_picks(run: pathlib.Path) -> tuple[str, set[str]]:
     """Read one recorded run: its directory and the reviews it started in loop 1."""
     directory: str = ""
-    loop, reviews = 0, set()
+    loop = 0
+    reviews: set[str] = set()
     # Streamed line by line: a long run's journal is the largest file this
     # script reads, and holding it whole (plus its splitlines copy) to walk
     # it once buys nothing.
@@ -86,11 +87,17 @@ def run_picks(run: pathlib.Path) -> tuple[str, set[str]]:
                 continue
             match event.get("ev"):
                 case "run_start":
-                    directory = event.get("dir")
+                    # A journal is read, not trusted: a non-string `dir` is
+                    # skipped rather than carried into the typed result.
+                    picked_dir = event.get("dir")
+                    if isinstance(picked_dir, str):
+                        directory = picked_dir
                 case "loop_start":
                     loop = event.get("loop", 0)
                 case "review_start" if loop == 1:
-                    reviews.add(event.get("review"))
+                    review = event.get("review")
+                    if isinstance(review, str):
+                        reviews.add(review)
     return directory, reviews
 
 

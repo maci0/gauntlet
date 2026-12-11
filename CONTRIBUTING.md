@@ -166,8 +166,9 @@ The `scripts` job lints `scripts/` with ruff (rules in
 [.github/](.github) with yamllint `--strict` (rules in [.yamllint](.yamllint)),
 runs shellcheck on `scripts/shots.sh`, on the
 `examples/zcode/macos/zcode` launcher, and on every workflow `run:` body
-(`make check-workflow-shell`), and parses the one JavaScript file,
-`examples/zcode/macos/zcode-keyring.cjs`, with `node --check`.
+(`make check-workflow-shell`), parses the one JavaScript file,
+`examples/zcode/macos/zcode-keyring.cjs`, with `node --check`, and dry-runs
+the site config with the pinned wrangler (`make site-check`).
 `make check-scripts` runs the same steps at the versions CI pins. shellcheck
 and node come from the runner image rather than `uvx`, so a local version
 that differs from `SHELLCHECK_VERSION` or `NODE_VERSION` gets a note, not a
