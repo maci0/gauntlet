@@ -218,14 +218,18 @@ func TestUsageWatchThreadedMatchesInlineReport(t *testing.T) {
 // way a transcript reader finishing a tail read does, so a settle that
 // skipped its join returns while this reader is still up.
 type lingeringReader struct {
-	base   replayReader
-	exited chan struct{}
+	base    replayReader
+	exited  chan struct{}
+	release chan struct{}
 }
 
 func (r lingeringReader) Run(ctx context.Context, onChange func(int, int)) {
 	<-ctx.Done()
-	// Work that outlasts the stop: only a join waits it out.
-	time.Sleep(200 * time.Millisecond)
+	// Work that outlasts the stop: only a join waits it out. Signalled on
+	// a channel the test owns rather than slept over, so the test cannot
+	// pass on a fast machine while the reader was merely slow to start
+	// its linger, nor need a fixed 200ms tax on every run.
+	<-r.release
 	close(r.exited)
 }
 
@@ -240,8 +244,9 @@ func (r lingeringReader) Final() (int, int) { return r.base.Final() }
 func TestUsageWatchSettleJoinsWatcherAndIsIdempotent(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	exited := make(chan struct{})
+	release := make(chan struct{})
 	w := &usageWatch{
-		reader:  lingeringReader{base: replayReader{script: nil, final: [2]int{7, 3}}, exited: exited},
+		reader:  lingeringReader{base: replayReader{script: nil, final: [2]int{7, 3}}, exited: exited, release: release},
 		publish: func(int, int) {},
 	}
 	w.stop = cancel
@@ -252,8 +257,39 @@ func TestUsageWatchSettleJoinsWatcherAndIsIdempotent(t *testing.T) {
 	})
 	<-started
 
-	if tokens, thinking := w.settle(); tokens != 7 || thinking != 3 {
-		t.Fatalf("settle = (%d,%d), want the final reading (7,3)", tokens, thinking)
+	// Settle runs in its own goroutine while the reader lingers on
+	// release: a settle that skipped the join returns at once, one that
+	// joins stays parked until the reader finishes. The park is proven
+	// by polling a short window (a joining settle cannot return at all
+	// before release, so the window cannot false-fail), then the reader
+	// is released and settle must return with the final reading and
+	// only after the watcher goroutine exited.
+	type settledResult struct{ tokens, thinking int }
+	settled := make(chan settledResult, 1)
+	settleStarted := make(chan struct{})
+	go func() {
+		close(settleStarted)
+		tokens, thinking := w.settle()
+		settled <- settledResult{tokens, thinking}
+	}()
+	<-settleStarted
+	deadline := time.Now().Add(100 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		select {
+		case r := <-settled:
+			t.Fatalf("settle returned (%d,%d) while the watcher was still lingering; the join was skipped", r.tokens, r.thinking)
+		default:
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	select {
+	case r := <-settled:
+		if r.tokens != 7 || r.thinking != 3 {
+			t.Fatalf("settle = (%d,%d), want the final reading (7,3)", r.tokens, r.thinking)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("settle never returned after the watcher was released")
 	}
 	// The join has happened: the watcher goroutine ran to its end before
 	// settle returned, so nothing can still publish a tick for this review

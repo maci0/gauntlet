@@ -441,8 +441,27 @@ func TestAvailable(t *testing.T) {
 	planted := filepath.Join(plantedDir, "gh")
 	for _, path := range []string{"", ":/nonexistent", ".", dir + string(os.PathListSeparator) + "."} {
 		t.Setenv("PATH", path)
-		if got := runx.LookPath("gh"); got == planted {
+		got := runx.LookPath("gh")
+		if got == planted {
 			t.Fatalf("PATH %q resolved the planted gh in cwd", path)
+		}
+		// Empty/relative PATH falls back to the absolute system prefixes,
+		// so whatever resolves must be absolute and outside the planted
+		// cwd. A relative result here would let cwd shadow the real gh on
+		// a launchd/systemd box the same way the runx git test guards.
+		if path == "" && got != "" {
+			if !filepath.IsAbs(got) || filepath.Base(got) != "gh" {
+				t.Fatalf("PATH %q resolved %q, want an absolute .../gh in a system prefix", path, got)
+			}
+			if strings.HasPrefix(got, plantedDir+string(os.PathSeparator)) {
+				t.Fatalf("PATH %q resolved inside the planted cwd %q: %q", path, plantedDir, got)
+			}
+		}
+		// Any resolution from a relative/empty PATH must be absolute: a
+		// relative "gh" would pass the planted equality above yet still
+		// resolve through cwd at exec time.
+		if got != "" && !filepath.IsAbs(got) {
+			t.Fatalf("PATH %q resolved relative %q, want absolute or empty", path, got)
 		}
 	}
 }
