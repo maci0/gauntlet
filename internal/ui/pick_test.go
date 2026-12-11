@@ -1095,7 +1095,7 @@ func rightColumnWidth(w int) int {
 	if w-36 >= 34 {
 		capW = w - 36
 	}
-	return w - clampi(w*3/5, min(34, capW), capW) - 1
+	return w - clampi(threeFifths(w), min(34, capW), capW) - 1
 }
 
 // A filter holds every set open, so the arrows the hint otherwise names have

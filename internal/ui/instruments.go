@@ -242,14 +242,20 @@ func meter(frac float64, w int, on lipgloss.TerminalColor) string {
 // tiers (3..12) and the budget meter (10), and a request past the table
 // falls back to the repeat it replaces.
 func meterFillRun(n int) string {
-	if n >= 0 && n < len(meterFillRuns) {
+	if n <= 0 {
+		return ""
+	}
+	if n < len(meterFillRuns) {
 		return meterFillRuns[n]
 	}
 	return strings.Repeat("▰", n)
 }
 
 func meterTrackRun(n int) string {
-	if n >= 0 && n < len(meterTrackRuns) {
+	if n <= 0 {
+		return ""
+	}
+	if n < len(meterTrackRuns) {
 		return meterTrackRuns[n]
 	}
 	return strings.Repeat("▱", n)

@@ -10,6 +10,7 @@ package ui
 import (
 	"math"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -1200,13 +1201,18 @@ func (m *model) footerReadings() []string {
 		// Round to nearest (+0.5 before the truncating cast), as meter does
 		// and as fmtRate does for the figures beside it: truncating reads
 		// 99.97% as "99%" beside a full bar and 159.98% as "159% over".
-		pctNum := int(clamp01(frac)*100 + 0.5)
+		// The figure is held in int64, not int: int(min(frac, 1e15)*100+0.5)
+		// is 1e17, past the int32 range a 32-bit build would convert to its
+		// MinInt sentinel, so the over-budget figure is formatted from the
+		// int64 saturation the comment above promises on every word size.
+		pctNum := int64(clamp01(frac)*100 + 0.5)
 		if frac >= 1 {
-			pctNum = int(min(frac, 1e15)*100 + 0.5)
+			pctNum = int64(min(frac, 1e15)*100 + 0.5)
 		}
-		pct := renderPalette(paletteValue, itoa(pctNum)+"%")
+		pctText := strconv.FormatInt(pctNum, 10)
+		pct := renderPalette(paletteValue, pctText+"%")
 		if frac >= 1 {
-			pct = renderPalette(paletteWarn, itoa(pctNum)+"% over")
+			pct = renderPalette(paletteWarn, pctText+"% over")
 		}
 		segs = append(segs, meter(frac, 10, heatColor(frac))+renderPalette(paletteDim, " budget ")+pct)
 	}

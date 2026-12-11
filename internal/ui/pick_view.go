@@ -64,7 +64,11 @@ func (p *picker) View() string {
 	if p.w-36 >= 34 {
 		capW = p.w - 36
 	}
-	leftW := clampi(p.w*3/5, min(34, capW), capW)
+	// Three fifths of the width, computed as w/5*3 + (w%5)*3/5: p.w*3
+	// overflows int for a width past MaxInt/3, which a WindowSizeMsg can
+	// carry, and the wrapped negative then clamped the tree to the run
+	// pane's floor with the right column taking the rest of the screen.
+	leftW := clampi(threeFifths(p.w), min(34, capW), capW)
 	rightW := p.w - leftW - 1
 	runH := p.paneHeight(paneOptions)
 	agentH := p.paneHeight(paneAgents)
@@ -1187,4 +1191,13 @@ func pickLine(cursor bool, w int, left, right string) string {
 		return renderPalette(paletteInfo, "❯ ") + body
 	}
 	return "  " + body
+}
+
+// threeFifths is w*3/5 without the intermediate product: splitting
+// w into quotient and remainder keeps every step inside int for any
+// w, where w*3 wraps for w past MaxInt/3. Exact for w >= 0, which every
+// terminal width is.
+func threeFifths(w int) int {
+	q, r := w/5, w%5
+	return q*3 + r*3/5
 }
