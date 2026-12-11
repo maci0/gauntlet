@@ -134,7 +134,13 @@ var domainBenchSink int
 // probe fails unless the seeded code lands both marks there and in the
 // timed sink (the sink check after the loop is the per-sub-benchmark
 // verdict: a scan that settled early would still pass a marks-only probe
-// while timing the early exit). Fresh signals are
+// while timing the early exit). Each disjunct that can land a mark gets
+// an isolated probe below on a path where no other disjunct can: on the
+// seed's domain path either mark has a second route (behavior through
+// model+state+rejection, model through aggregate+business), so a walk
+// deleted there -- the operation prefixes, say -- leaves both marks set
+// on a domain path while the timed loop drops its cost and reports the
+// drop as a speed-up. Fresh signals are
 // built under StopTimer, so their maps are the harness's cost, not the
 // scan's; peek reuses one signals across files, and fresh state prices
 // the cold scan that sets the marks. The marks are reset ({0, 0}) under
@@ -154,6 +160,7 @@ func BenchmarkDomainSignals(b *testing.B) {
 			if len(head) != peekBytes {
 				b.Fatalf("bench head is %d bytes, want one peek head of %d bytes", len(head), peekBytes)
 			}
+			probeDomainDisjuncts(b, head)
 			probe := freshSignals()
 			domainSignals(&probe, "domain/order.go", head)
 			for _, key := range []string{"ddd_model", "ddd_behavior"} {
@@ -169,6 +176,17 @@ func BenchmarkDomainSignals(b *testing.B) {
 			// a scan that stopped marking between probe and loop would
 			// otherwise be timed as the empty path it leaves.
 			s := freshSignals()
+			// Time peek's folded entry, not the domainSignals wrapper no
+			// production path calls: peek folds the path and reads
+			// domPath once per file, then calls domainSignalsFolded with
+			// both, so the wrapper's per-iteration fold and domainPath
+			// scan priced a path handling peek already hoisted out --
+			// and a regression that re-folded or re-scanned per file in
+			// peek would pass this figure unseen. Both values are
+			// precomputed here under StopTimer, as peek computes them
+			// once per file outside this call.
+			lowerPath := foldKey("domain/order.go")
+			domPath := domainPath.MatchString(lowerPath)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
@@ -176,7 +194,7 @@ func BenchmarkDomainSignals(b *testing.B) {
 				s.mark["ddd_model"] = 0
 				s.mark["ddd_behavior"] = 0
 				b.StartTimer()
-				domainSignals(&s, "domain/order.go", head)
+				domainSignalsFolded(&s, "domain/order.go", head, nil, lowerPath, domPath, true)
 				if s.mark["ddd_model"] == 0 || s.mark["ddd_behavior"] == 0 {
 					b.Fatalf("iteration %d set no ddd mark: timed scan never reaches its walk", i)
 				}
@@ -186,5 +204,44 @@ func BenchmarkDomainSignals(b *testing.B) {
 				b.Fatalf("domainBenchSink = %d, want both marks set (2)", domainBenchSink)
 			}
 		})
+	}
+}
+
+// probeDomainDisjuncts pins each route to a domain mark with a head only
+// that route can land, run before the timer. The timed seed sits on a
+// domain path, where behavior also lands through model with
+// state+rejection and model also lands through aggregate with business:
+// deleting the operation walk, the constructor walk, one of those suffix
+// walks, or the mask build itself drops its cost from the timed loop
+// while both marks still stand. Every case below closes the other
+// routes -- off a domain path the state+rejection route cannot land,
+// without a business suffix the aggregate route cannot, and a head whose
+// only seed sits in a comment or a literal lands nothing only while the
+// mask still blanks it -- and asserts the mark that route alone earns,
+// unset where its sibling route is absent.
+func probeDomainDisjuncts(b *testing.B, seedHead []byte) {
+	b.Helper()
+	for _, tc := range []struct {
+		name                 string
+		rel, head            string
+		wantModel, wantBehav int
+	}{
+		{name: "operation off domain path", rel: "src/order.go", head: string(seedHead), wantModel: 1, wantBehav: 1},
+		{name: "constructor only", rel: "src/order.go", head: "package x\nfunc NewMoney() Money { if true { return } }\ntype Order struct{}\n", wantModel: 0, wantBehav: 1},
+		{name: "invariant only", rel: "domain/order.go", head: "package x\nfunc ValidateOrder(x int) int { return x }\n", wantModel: 0, wantBehav: 1},
+		{name: "state and rejection", rel: "domain/order.go", head: "package x\ntype T struct { Status int }\nfunc f() { if x { return ErrBad } }\n", wantModel: 0, wantBehav: 1},
+		{name: "tactical only", rel: "src/x.go", head: "package x\ntype orderAggregateRoot struct{}\n", wantModel: 1, wantBehav: 0},
+		{name: "aggregate with business", rel: "src/x.go", head: "package x\ntype OrderAggregate struct{}\ntype Order struct{}\n", wantModel: 1, wantBehav: 0},
+		{name: "seed in comment", rel: "domain/order.go", head: "// func type OrderAggregateRoot ApprovePayment ErrInvalid if Status\npackage x\n", wantModel: 0, wantBehav: 0},
+		{name: "seed in literal", rel: "domain/order.go", head: "package x\nvar s = \"func type OrderAggregateRoot ApprovePayment ErrInvalid if Status\"\n", wantModel: 0, wantBehav: 0},
+	} {
+		s := freshSignals()
+		domainSignals(&s, tc.rel, []byte(tc.head))
+		if got := s.mark["ddd_model"]; got != tc.wantModel {
+			b.Fatalf("%s probe: ddd_model = %d, want %d (the route it pins stopped landing its mark, so the timed loop would drop its walk and report the drop as a speed-up)", tc.name, got, tc.wantModel)
+		}
+		if got := s.mark["ddd_behavior"]; got != tc.wantBehav {
+			b.Fatalf("%s probe: ddd_behavior = %d, want %d (the route it pins stopped landing its mark, so the timed loop would drop its walk and report the drop as a speed-up)", tc.name, got, tc.wantBehav)
+		}
 	}
 }
