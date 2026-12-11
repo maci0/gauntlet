@@ -733,6 +733,14 @@ func (r *Runner) backoff(review string, attempt int) time.Duration {
 			d = grown
 		}
 	}
+	// A non-positive bound makes the wait negative or meaningless: a
+	// negative base or cap (both vars are settable) gives d <= 0 on attempt
+	// 0, and a negative base on a later attempt still falls back to the cap
+	// above, waiting minutes where no wait was configured. Clamp every
+	// non-positive bound to no wait.
+	if d <= 0 || (attempt > 0 && base <= 0) {
+		return 0
+	}
 	jitter := drawIndex64(r.seed, fmt.Sprintf("backoff\x00%s\x00%d", review, attempt),
 		int64(d/2)+1)
 	return d/2 + time.Duration(jitter)

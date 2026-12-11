@@ -116,6 +116,26 @@ done`)
 	}
 }
 
+// A non-positive retry bound would make the wait negative -- retrying at
+// once and logging a negative duration -- instead of clamped to no wait.
+func TestBackoffNonPositiveBoundWaitsNothing(t *testing.T) {
+	oldDelay, oldMax := retryBaseDelay, retryMaxDelay
+	t.Cleanup(func() { retryBaseDelay, retryMaxDelay = oldDelay, oldMax })
+	r := &Runner{}
+	for _, tc := range []struct{ base, max time.Duration }{
+		{-time.Second, 2 * time.Minute},
+		{time.Second, -time.Minute},
+		{0, 0},
+	} {
+		retryBaseDelay, retryMaxDelay = tc.base, tc.max
+		for _, attempt := range []int{-1, 0, 1, 5} {
+			if d := r.backoff("sec-review", attempt); d != 0 {
+				t.Errorf("backoff(base=%s, max=%s, attempt=%d) = %s, want 0", tc.base, tc.max, attempt, d)
+			}
+		}
+	}
+}
+
 // sawLog reports whether a log line matching sub was published.
 func sawLog(events []Event, sub string) bool {
 	for _, ev := range events {

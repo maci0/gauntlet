@@ -68,13 +68,21 @@ def main() -> None:
 
     try:
         size = (Decimal(box.group(1)), Decimal(box.group(2)))
+        # int() of a Decimal with thousands of digits raises ValueError
+        # (the int string-conversion limit), not InvalidOperation: a
+        # viewBox that long is not a terminal size, so name it the same
+        # way as an unreadable one instead of a traceback.
+        if size[0] > 1_000_000 or size[1] > 1_000_000:
+            msg = f"{args.dest}: rich wrote no readable viewBox to size the shot by"
+            raise SystemExit(msg)
+        pixels = (
+            int(size[0].to_integral_value(rounding=ROUND_CEILING)),
+            int(size[1].to_integral_value(rounding=ROUND_CEILING)),
+        )
     except InvalidOperation:
         msg = f"{args.dest}: rich wrote no readable viewBox to size the shot by"
         raise SystemExit(msg) from None
-    print(
-        int(size[0].to_integral_value(rounding=ROUND_CEILING)),
-        int(size[1].to_integral_value(rounding=ROUND_CEILING)),
-    )
+    print(pixels[0], pixels[1])
 
 
 if __name__ == "__main__":

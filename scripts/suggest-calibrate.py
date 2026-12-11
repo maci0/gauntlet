@@ -235,7 +235,11 @@ def main() -> None:
     picked_total = sum(p for p, _, _, _ in scores)
     shared_total = sum(s for _, _, s, _ in scores)
     proposed_total = sum(f for _, f, _, _ in scores)
-    recall = shared_total / picked_total
+    # agent_picks keeps only directories with PICK_MIN..PICK_MAX picks, so a
+    # non-empty scores list has picked_total > 0 today; guard the division
+    # anyway, the way precision below is guarded, so a future loosening of
+    # that filter cannot turn this into a ZeroDivisionError.
+    recall = shared_total / picked_total if picked_total else 0.0
     per_dir = [(s / p, s / f) for p, f, s, _ in scores if f > 0]
     if proposed_total:
         precision = shared_total / proposed_total
