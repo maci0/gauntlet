@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -297,4 +298,48 @@ func sawLog(events []Event, sub string) bool {
 		}
 	}
 	return false
+}
+
+// A base large enough that doubling it wraps the Duration ceiling must
+// read as the cap, not as the wrapped remainder: the guard must hold at
+// every attempt the type admits, not only the small ones the flags allow
+// today. The second base is worked so base shifted by 2 wraps to exactly
+// 1s, which a sign-and-size guard on a shifted value alone would accept.
+func TestBackoffHugeBaseStaysAtCapInsteadOfWrapping(t *testing.T) {
+	oldDelay, oldMax := retryBaseDelay, retryMaxDelay
+	t.Cleanup(func() { retryBaseDelay, retryMaxDelay = oldDelay, oldMax })
+	retryMaxDelay = 2 * time.Minute
+	r := &Runner{cfg: Config{Seed: 1}}
+	for _, base := range []time.Duration{
+		time.Duration(1) << 62,
+		1281023*time.Hour + 53*time.Minute + 38*time.Second + 677387904*time.Nanosecond,
+	} {
+		retryBaseDelay = base
+		for attempt := 1; attempt < maxBackoffDoublings; attempt++ {
+			if d := r.backoff("sec-review", attempt); d < retryMaxDelay/2 || d > retryMaxDelay {
+				t.Errorf("backoff(base=%s, attempt=%d) = %s, want within [%s, %s] (the cap, jittered)",
+					base, attempt, d, retryMaxDelay/2, retryMaxDelay)
+			}
+		}
+	}
+}
+
+// A saturated line count must not read as an untouched tree: Ins and Del
+// each clamp at MaxInt on a sample that hit the line bound, and their sum
+// wraps past zero. The in-place skip check tests each side, so saturated
+// counts read as the change they are.
+func TestLeftTreeAloneRefusesSaturatedCounts(t *testing.T) {
+	r := &Runner{cfg: Config{Jobs: 1}}
+	for _, res := range []Result{
+		{HaveLines: true, Ins: math.MaxInt, Del: 1},
+		{HaveLines: true, Ins: 1, Del: math.MaxInt},
+		{HaveLines: true, Ins: math.MaxInt, Del: math.MaxInt},
+	} {
+		if r.leftTreeAlone(context.Background(), nil, res) {
+			t.Errorf("leftTreeAlone(%+v) = true, want false: saturated counts are a change", res)
+		}
+	}
+	if !r.leftTreeAlone(context.Background(), nil, Result{HaveLines: true}) {
+		t.Error("leftTreeAlone(0 lines) = false, want true")
+	}
 }

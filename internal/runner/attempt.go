@@ -475,7 +475,11 @@ func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneI
 // decide, and a run that measured none takes the agent's word.
 func (r *Runner) leftTreeAlone(ctx context.Context, wt *gitx.Worktree, res Result) bool {
 	if wt == nil {
-		return !res.HaveLines || res.Ins+res.Del == 0
+		// Each side tested on its own: Ins and Del arrive saturated at
+		// MaxInt from a sample that hit the line bound, and their sum
+		// wraps past zero, which would read a tree the review rewrote
+		// as one it left alone.
+		return !res.HaveLines || (res.Ins == 0 && res.Del == 0)
 	}
 	ch, err := treeChanges(context.WithoutCancel(ctx), wt.Dir)
 	return err == nil && len(ch.Tracked)+len(ch.Untracked) == 0
@@ -732,7 +736,20 @@ func (r *Runner) backoff(review string, attempt int) time.Duration {
 		// would exceed the stated maximum.
 		d = min(base, retryMaxDelay)
 	} else if attempt < maxBackoffDoublings {
-		if grown := base << attempt; grown > 0 && grown < retryMaxDelay {
+		// Doubled by repeated addition under the cap rather than one shift:
+		// base<<attempt wraps a large base (a var tests raise) past the
+		// Duration ceiling, and a wrap landing small and positive would
+		// pass both guards and wait a wrapped sliver where the cap is
+		// owed. The loop stops at the cap, so it runs at most
+		// log-doublings past it before the bound is honest again.
+		grown := base
+		for range attempt {
+			if grown >= retryMaxDelay {
+				break
+			}
+			grown += grown
+		}
+		if grown > 0 && grown < retryMaxDelay {
 			d = grown
 		}
 	}
