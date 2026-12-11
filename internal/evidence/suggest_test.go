@@ -2472,6 +2472,83 @@ func bytesRepeat(n int) []byte {
 	return b
 }
 
+// record's ancestor walk fills path from a backward LastIndexByte scan:
+// the full lowered path, every ancestor prefix, every ancestor base, and
+// "/" for an absolute path; name holds only the file's base. The forward
+// reference below builds the same sets one ancestor at a time. A walk that
+// stops a level early, skips the root, or records a suffix instead of the
+// prefix drops an ancestor a rule can ask for (bench/, tests/, charts/) —
+// so every key is compared here, not only the two the shipped summary
+// asks, with the destination pre-filled with noise record must keep.
+func TestRecordAncestorsMatchForwardWalk(t *testing.T) {
+	cases := []string{
+		"main.go",
+		"bench/x.go",
+		"a/b/c/d.go",
+		"TestData/Tests/x.go",
+		"/abs/path/x.go",
+	}
+	for _, rel := range cases {
+		lower := foldKey(rel)
+		wantPath := map[string]bool{lower: true, "stale": true}
+		wantName := map[string]bool{pathBaseOf(lower): true, "stale.go": true}
+		for dir := pathDir(lower); dir != "."; dir = pathDir(dir) {
+			wantPath[dir] = true
+			wantPath[pathBaseOf(dir)] = true
+			if dir == "/" {
+				break
+			}
+		}
+		s := signals{
+			ext:  map[string]int{},
+			name: map[string]bool{"stale.go": true},
+			path: map[string]bool{"stale": true},
+			mark: map[string]int{},
+			own:  map[string]int{},
+		}
+		record(&s, rel)
+		if !mapsEqualBool(s.path, wantPath) {
+			t.Errorf("record(%q): path = %v, want %v", rel, sortedBoolKeys(s.path), sortedBoolKeys(wantPath))
+		}
+		if !mapsEqualBool(s.name, wantName) {
+			t.Errorf("record(%q): name = %v, want %v", rel, sortedBoolKeys(s.name), sortedBoolKeys(wantName))
+		}
+	}
+}
+
+func mapsEqualBool(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
+}
+
+func sortedBoolKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func pathDir(p string) string {
+	i := strings.LastIndexByte(p, '/')
+	switch {
+	case i < 0:
+		return "."
+	case i == 0:
+		return "/"
+	default:
+		return p[:i]
+	}
+}
+
 // A tree that cannot be listed is a failure the operator has to hear about.
 // Reporting it as an empty tree is worse than reporting nothing: the file
 // rules then find nothing, the caller's "no review matched anything in this
