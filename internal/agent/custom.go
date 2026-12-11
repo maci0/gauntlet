@@ -417,6 +417,28 @@ var (
 	}()
 )
 
+// cloneCustom deep-copies the slice fields a Custom carries. The registry
+// hands structs out by value (CustomDef) and stores them by value (Register),
+// but the slices inside still alias one backing array across the boundary:
+// without the copy, a caller mutating a returned Argv element writes the
+// registry's own copy, so two lanes building argv for one tool corrupt each
+// other's definition. The copy is the ownership boundary the lock alone
+// cannot give.
+func cloneCustom(c Custom) Custom {
+	c.Argv = slices.Clone(c.Argv)
+	c.Model = slices.Clone(c.Model)
+	c.Effort = slices.Clone(c.Effort)
+	c.Stream = slices.Clone(c.Stream)
+	c.Continue = slices.Clone(c.Continue)
+	c.ACP = slices.Clone(c.ACP)
+	if c.Usage != nil {
+		u := *c.Usage
+		u.Roots = slices.Clone(u.Roots)
+		c.Usage = &u
+	}
+	return c
+}
+
 // Register adds a custom agent definition. It refuses a name that is already
 // defined, by any spelling, so a redefinition is a visible error rather than a
 // silent last-one-wins; Unregister first if replacing one is the intent.
@@ -433,7 +455,7 @@ func Register(name string, def Custom) error {
 	if prev, clash := lookupCustom(name); clash {
 		return fmt.Errorf("%q is already defined as %q; agent names differ by case alone, so only one spelling is selectable", name, prev)
 	}
-	custom[name] = def
+	custom[name] = cloneCustom(def)
 	return nil
 }
 
@@ -456,9 +478,12 @@ func CustomDef(name string) (Custom, bool) {
 	key, ok := lookupCustom(fuzzy.NFC(name))
 	if !ok {
 		def, exists := optionalCustom[foldName(name)]
-		return def, exists
+		if !exists {
+			return Custom{}, false
+		}
+		return cloneCustom(def), true
 	}
-	return custom[key], true
+	return cloneCustom(custom[key]), true
 }
 
 // lookupCustom finds the stored key for a name, matching it through foldName
