@@ -519,21 +519,32 @@ func TestContainsFoldMatchesMayCarry(t *testing.T) {
 
 var foldSinkB bool
 
-// BenchmarkContainsFoldASCII times the live usage probe's two cost
+// BenchmarkContainsFoldASCII times the live usage probe's cost
 // classes as sub-benchmarks, never pooled. A line with no "oken" walks
 // the whole string gating on the needle's first byte; a line carrying
 // it — the handful per run that proceed to ParseUsage — stops at the
-// hit and takes the inner compare, whose first byte is uppercase here
-// so the gate's upper-case arm runs too. Timing only the miss let the
-// hit class regress unseen, and a gate that stopped searching (or a
-// first-byte gate narrowed to 'o' alone) still returns the miss
-// benchmark's false, so its sink alone proved nothing. Each class is
-// therefore pinned to its expected result before the timer and the
-// sink is read back and checked every iteration, matching
-// BenchmarkClosest in internal/fuzzy: the compiler cannot prove the
-// value dead, and a gate that stops finding the hit fails inside the
-// loop rather than reporting the dropped work as a speed-up. The
-// compare is charged to the loop, so no per-iteration Fatalf formats.
+// hit and takes the inner compare. Timing only the miss let the hit
+// class regress unseen, and a gate that stopped searching still
+// returns the miss benchmark's false, so its sink alone proved
+// nothing. Each class is therefore pinned to its expected result
+// before the timer and the sink is read back and checked every
+// iteration, matching BenchmarkClosest in internal/fuzzy: the
+// compiler cannot prove the value dead, and a gate that stops finding
+// the hit fails inside the loop rather than reporting the dropped
+// work as a speed-up. The compare is charged to the loop, so no
+// per-iteration Fatalf formats.
+//
+// Three classes, one per arm a narrowed gate could lose unseen: the
+// miss (lowercase 'o' gates that fail the inner compare, then the
+// walk), the lowercase hit (the gate's lowercase arm plus the inner
+// compare), and the uppercase hit (the gate's upper-case arm plus the
+// inner compare's fold of 'K', 'E', 'N'). "Total Tokens: 120" reaches
+// its hit through lowercase 'o' in "Tokens", so as the only hit
+// class it never exercised the upper-case arm: deleting that arm
+// still passed hit and miss while every "TOKEN" line went unseen by
+// the live probe. The uppercase class is the packed form "OKENS"
+// would need a longer needle to time, so "OKEN used: 12" — the whole
+// needle uppercase, hit at the first position — times that arm.
 func BenchmarkContainsFoldASCII(b *testing.B) {
 	for _, tc := range []struct {
 		name string
@@ -542,6 +553,7 @@ func BenchmarkContainsFoldASCII(b *testing.B) {
 	}{
 		{name: "miss", line: "running the review across all of the scheduled prompts now", want: false},
 		{name: "hit", line: "Total Tokens: 120", want: true},
+		{name: "hit_upper", line: "OKEN used: 12", want: true},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			if got := containsFoldASCII(tc.line, "oken"); got != tc.want {

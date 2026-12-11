@@ -3098,7 +3098,13 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		if !isBench {
 			continue
 		}
-		for _, flag := range []string{"fuzz", "race", "cover", "coverprofile", "gcflags", "ldflags", "toolexec", "asan", "msan", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile", "tags", "exec", "short", "cpu"} {
+		// asmflags/pgo/overlay/buildmode stand beside gcflags: each
+		// changes code generation or the linked program without
+		// instrumenting it (instrumentedSpeedFlags in
+		// speedmode_test.go names the same four), so a bench line
+		// carrying one timed a build nothing ships while this scan
+		// read it clean.
+		for _, flag := range []string{"fuzz", "race", "cover", "coverprofile", "gcflags", "ldflags", "toolexec", "asan", "msan", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile", "tags", "exec", "short", "cpu", "asmflags", "pgo", "overlay", "buildmode"} {
 			if hasEnabledSpeedFlag(flags, flag) {
 				t.Errorf("make bench carries -%s, so its figure is not the shipped-mode workload it promises:\n%s", flag, line)
 			}
@@ -3232,10 +3238,30 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		// default pool, never reads, so the verdict beside a default
 		// run compares different workloads.
 		{"cpu beside bench", "$(GO) test -bench=. -cpu=1 ./...", true},
+		// Code-generation flags beside bench: -asmflags (assembler
+		// arguments), -pgo (including =off, an argument not a switch:
+		// the shipped build runs PGO auto), -overlay (source files
+		// replaced at build time), and -buildmode (pie/c-shared
+		// against the shipped default) each move the timed build off
+		// the shipped binary while reading as its speed. They were
+		// absent from this guard's list and from its planted table,
+		// so its own census passed a bench line carrying any of them;
+		// speedmode_test.go's instrumentedSpeedFlags already refused
+		// them, and this list now names them too rather than leaving
+		// the refusal to one scan.
+		{"asmflags beside bench", "$(GO) test -bench=. -asmflags=all=-lang=go1.27 ./...", true},
+		{"pgo beside bench", "$(GO) test -bench=. -pgo=default.pgo ./...", true},
+		{"pgo off beside bench", "$(GO) test -bench=. -pgo=off ./...", true},
+		{"overlay beside bench", "$(GO) test -bench=. -overlay=overlay.json ./...", true},
+		{"buildmode beside bench", "$(GO) test -bench=. -buildmode=pie ./...", true},
+		{"GOFLAGS carries pgo beside bench", "GOFLAGS=-pgo=off $(GO) test -bench=. ./...", true},
+		{"GOFLAGS carries asmflags beside bench", "GOFLAGS=-asmflags=all=-lang=go1.27 $(GO) test -bench=. ./...", true},
 	} {
 		flags := speedFlags(tc.command)
 		got := (hasEnabledSpeedFlag(flags, "race") || hasEnabledSpeedFlag(flags, "cover") || hasEnabledSpeedFlag(flags, "coverprofile") ||
 			hasEnabledSpeedFlag(flags, "gcflags") || hasEnabledSpeedFlag(flags, "ldflags") || hasEnabledSpeedFlag(flags, "toolexec") || hasEnabledSpeedFlag(flags, "asan") || hasEnabledSpeedFlag(flags, "msan") || hasEnabledSpeedFlag(flags, "fuzz") ||
+			hasEnabledSpeedFlag(flags, "asmflags") || hasEnabledSpeedFlag(flags, "pgo") ||
+			hasEnabledSpeedFlag(flags, "overlay") || hasEnabledSpeedFlag(flags, "buildmode") ||
 			hasEnabledSpeedFlag(flags, "cpuprofile") || hasEnabledSpeedFlag(flags, "memprofile") ||
 			hasEnabledSpeedFlag(flags, "trace") || hasEnabledSpeedFlag(flags, "blockprofile") ||
 			hasEnabledSpeedFlag(flags, "mutexprofile") || hasEnabledSpeedFlag(flags, "tags") ||
