@@ -363,7 +363,8 @@ TEST_TIMEOUT ?= 60m
 # lives in one package.
 #
 # A speed flag (-bench, a profile, or a trace) beside a flag that changes
-# the build (-race, -cover, -gcflags, -ldflags, -toolexec, -asan, -msan)
+# the build (-race, -cover, -gcflags, -asmflags, -ldflags, -toolexec,
+# -asan, -msan, -pgo, -overlay, -buildmode)
 # or the program and runner the figure reads (-tags, -exec, -short,
 # -cpu, -fuzz) is refused before anything compiles: TESTFLAGS is the one
 # place a caller can pair them,
@@ -381,9 +382,11 @@ TEST_TIMEOUT ?= 60m
 # argument, never a switch: `-cpuprofile=false` names a profile file
 # "false", `-bench=0` still pairs a (empty) bench selection with the
 # detector, and `-gcflags=false` is a gcflags value. `-coverprofile`,
-# `-covermode`, and `-coverpkg` set `-cover`, and `-gcflags`, `-ldflags`,
-# and `-toolexec` change the build without instrumenting it (stripping,
-# or a wrapper around the compiler). `make bench` is the shipped-mode runner.
+# `-covermode`, and `-coverpkg` set `-cover`, and `-gcflags`, `-asmflags`,
+# `-ldflags`, `-toolexec`, `-pgo` (including `=off`, an argument against
+# the shipped auto profile), `-overlay` (source replaced at build time),
+# and `-buildmode` change the build without instrumenting it (stripping,
+# assembler arguments, or a wrapper around the compiler). `make bench` is the shipped-mode runner.
 #
 # Kept run log: RUN_TESTS and cover keep the log holding per-package times on
 # every exit that wrote one, and stamp elapsed seconds and the start time onto
@@ -410,11 +413,11 @@ define RUN_TESTS
 			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) speed=1 ;; \
 			race|cover|asan|msan|short) \
 				case "$$w" in *=false|*=False|*=FALSE|*=0) ;; *) other=1 ;; esac ;; \
-			coverprofile|covermode|coverpkg|gcflags|ldflags|toolexec|tags|exec|cpu|fuzz) other=1 ;; \
+			coverprofile|covermode|coverpkg|gcflags|asmflags|ldflags|toolexec|pgo|overlay|buildmode|tags|exec|cpu|fuzz) other=1 ;; \
 		esac; \
 	done; \
 	if [ -n "$$speed" ] && [ -n "$$other" ]; then \
-		echo "test: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) beside -race/-cover/-coverprofile/-covermode/-coverpkg/-gcflags/-ldflags/-toolexec/-asan/-msan/-tags/-exec/-short/-cpu/-fuzz times a build that is not the shipped mode, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
+		echo "test: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) beside -race/-cover/-coverprofile/-covermode/-coverpkg/-gcflags/-asmflags/-ldflags/-toolexec/-asan/-msan/-pgo/-overlay/-buildmode/-tags/-exec/-short/-cpu/-fuzz times a build that is not the shipped mode, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
 		exit 1; \
 	fi; \
 	log="$(DIST)/test.log"; started=$$(date +%s); \
@@ -538,7 +541,8 @@ setup: ## fresh-clone check: core prerequisites, build, and one package's tests
 #
 # TESTFLAGS is refused here when it carries a flag that changes the timed
 # build (-race, -cover/-coverprofile/-covermode/-coverpkg, -gcflags,
-# -ldflags, -toolexec, -asan, -msan, in any spelling go test accepts,
+# -asmflags, -ldflags, -toolexec, -asan, -msan, -pgo, -overlay,
+# -buildmode, in any spelling go test accepts,
 # -race=false aside) or a second speed flag (-fuzz, -cpuprofile,
 # -memprofile, -trace, -blockprofile, -mutexprofile): this recipe never
 # forwards TESTFLAGS, so an accepted value would silently time the plain
@@ -563,13 +567,13 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 		case "$$w" in -*) ;; *) continue ;; esac; \
 		n=$${w#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
 		case "$$n" in \
-			fuzz|cpuprofile|memprofile|trace|blockprofile|mutexprofile|coverprofile|covermode|coverpkg|gcflags|ldflags|toolexec) bad=1 ;; \
+			fuzz|cpuprofile|memprofile|trace|blockprofile|mutexprofile|coverprofile|covermode|coverpkg|gcflags|asmflags|ldflags|toolexec|pgo|overlay|buildmode) bad=1 ;; \
 			race|cover|asan|msan) \
 				case "$$w" in *=false|*=False|*=FALSE|*=0) ;; *) bad=1 ;; esac ;; \
 		esac; \
 	done; \
 	if [ -n "$$bad" ]; then \
-		echo "bench: TESTFLAGS carries a flag that changes the timed build or takes a second speed figure (-race/-cover/-coverprofile/-covermode/-coverpkg/-gcflags/-ldflags/-toolexec/-asan/-msan/-fuzz/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile); make bench times the shipped build, so run the figure without it or time that build under its own name" >&2; \
+		echo "bench: TESTFLAGS carries a flag that changes the timed build or takes a second speed figure (-race/-cover/-coverprofile/-covermode/-coverpkg/-gcflags/-asmflags/-ldflags/-toolexec/-asan/-msan/-pgo/-overlay/-buildmode/-fuzz/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile); make bench times the shipped build, so run the figure without it or time that build under its own name" >&2; \
 		exit 1; \
 	fi; \
 	if [ -n "$(TESTFLAGS)" ]; then \
@@ -614,7 +618,8 @@ cover: ## test coverage summary, gated by COVER_MIN
 # speed flag's `=false` or `=0` carries a figure-shaped selection all the
 # same (RUN_TESTS: only a bool flag can be written off), so it is refused
 # here as there. A flag that changes the build without instrumenting it
-# (-gcflags, -ldflags, -toolexec, -asan, -msan) or the program the floor
+# (-gcflags, -asmflags, -ldflags, -toolexec, -asan, -msan, -pgo,
+# -overlay, -buildmode) or the program the floor
 # reads (-tags, -exec, -short, -cpu, -fuzz) is refused likewise: this
 # recipe always passes -coverprofile, so such a flag covers a build that
 # is not the one the floor was set on.
@@ -626,7 +631,7 @@ cover: ## test coverage summary, gated by COVER_MIN
 			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) speed=1 ;; \
 			asan|msan|short) \
 				case "$$w" in *=false|*=False|*=FALSE|*=0) ;; *) other=1 ;; esac ;; \
-			gcflags|ldflags|toolexec|tags|exec|cpu|fuzz) other=1 ;; \
+			gcflags|asmflags|ldflags|toolexec|pgo|overlay|buildmode|tags|exec|cpu|fuzz) other=1 ;; \
 		esac; \
 	done; \
 	if [ -n "$$speed" ]; then \
@@ -634,7 +639,7 @@ cover: ## test coverage summary, gated by COVER_MIN
 		exit 1; \
 	fi; \
 	if [ -n "$$other" ]; then \
-		echo "cover: TESTFLAGS carries a flag that changes the covered build (-gcflags/-ldflags/-toolexec/-asan/-msan/-tags/-exec/-short/-cpu/-fuzz) beside -coverprofile, so the floor would read coverage of a build that is not the shipped one; run the figure under its own name or drop the flag" >&2; \
+		echo "cover: TESTFLAGS carries a flag that changes the covered build (-gcflags/-asmflags/-ldflags/-toolexec/-asan/-msan/-pgo/-overlay/-buildmode/-tags/-exec/-short/-cpu/-fuzz) beside -coverprofile, so the floor would read coverage of a build that is not the shipped one; run the figure under its own name or drop the flag" >&2; \
 		exit 1; \
 	fi; \
 	log="$(DIST)/coverage.log"; started=$$(date +%s); \

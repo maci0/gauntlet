@@ -47,6 +47,16 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `make test`/`test-pkg`/`test-fast`, `make bench`, and `make cover` now
+  refuse `-asmflags`, `-pgo`, `-overlay`, and `-buildmode` beside a speed
+  figure (or as a covered/timed build change) at run time, not only in
+  the text model: the shell guards in `RUN_TESTS`, `bench`, and `cover`
+  matched `-gcflags`/`-ldflags`/`-toolexec` but never those four, so
+  `make test-pkg TESTFLAGS='-pgo=off -bench=.'` timed the unoptimized
+  fallback as the shipped program. `gauntlet version` also names a
+  recorded `asmflags=…` and scoped-coverage flags (`coverpkg`,
+  `covermode`, `coverbindir`, `coverprofile`) beside the figure; `-pgo`
+  and `-overlay` stamp no setting, so the guards refuse them instead.
 - Every stamped CI gate step (`make check`, `test`, `cover`, `artifacts`,
   `repro`, and the `vulnscan` scan) now prints its elapsed time on failure
   as well as on success: the steps ran under `bash -e`, so a failing

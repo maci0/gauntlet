@@ -844,25 +844,10 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 	root := moduleRoot(t)
 	// Shell-guard census: which figure-changing flags the Makefile
 	// shell loops actually name (a case alternative, not echo text).
-	// The Go model refuses asmflags/pgo/overlay/buildmode beside a
-	// speed figure; until the shell loops name them those pairings
-	// run and pass (verified `-pgo=off -bench=.` rc=0), so a shipped
-	// verdict can be taken on a non-shipped build. Pin the gap: teach
-	// a shell loop a flag and this fails until its executed case and
-	// census entry move together.
+	// Each held flag has an executed beside-bench case below; dropping
+	// it from a shell loop fails both checks.
 	shellText := makefileText(t)
-	for _, gap := range []string{"asmflags", "pgo", "overlay", "buildmode"} {
-		named := false
-		for line := range strings.SplitSeq(shellText, "\n") {
-			if strings.Contains(line, "|") && strings.Contains(line, gap) && !strings.Contains(line, "echo") {
-				named = true
-			}
-		}
-		if named {
-			t.Errorf("Makefile shell loops now name -%s; add its executed beside-bench case and remove it from this known-gap census", gap)
-		}
-	}
-	for _, held := range []string{"gcflags", "ldflags", "toolexec"} {
+	for _, held := range []string{"gcflags", "ldflags", "toolexec", "asmflags", "pgo", "overlay", "buildmode"} {
 		found := false
 		for line := range strings.SplitSeq(shellText, "\n") {
 			if strings.Contains(line, "|") && strings.Contains(line, held) && !strings.Contains(line, "echo") {
@@ -889,13 +874,14 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 			"PKG=./internal/humanize", "TESTFLAGS=-ldflags=-s -bench=.", "RUN=TestDuration"}},
 		{"toolexec beside bench", []string{
 			"PKG=./internal/humanize", "TESTFLAGS=-toolexec=wrapper -bench=.", "RUN=TestDuration"}},
-		// The asmflags/pgo/overlay/buildmode beside-bench cases live in
-		// the refuses() table above and in the shell-guard census below:
-		// the Makefile shell loops do not name those flags yet, so an
-		// executed case here would fail on the Makefile, not on this
-		// model. The census pins the divergence so closing it in the
-		// Makefile (and adding the executed cases) is the fix, not a
-		// silent widening of the model alone.
+		{"asmflags beside bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-asmflags=all=-lang=go1.27 -bench=NoSuchBench", "RUN=TestDuration"}},
+		{"pgo off beside bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-pgo=off -bench=NoSuchBench", "RUN=TestDuration"}},
+		{"overlay beside bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-overlay=overlay.json -bench=NoSuchBench", "RUN=TestDuration"}},
+		{"buildmode beside bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-buildmode=pie -bench=NoSuchBench", "RUN=TestDuration"}},
 		// Figure-changing flags the text model refused but the shell
 		// loop did not: each times a different program, runner,
 		// workload, or parallelism while reading as the shipped figure.
@@ -941,6 +927,10 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 			"PKG=./internal/humanize", "TESTFLAGS=-toolexec=wrapper"}},
 		{"fuzz under bench", []string{
 			"PKG=./internal/humanize", "TESTFLAGS=-fuzz=FuzzX"}},
+		{"pgo off under bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-pgo=off"}},
+		{"asmflags under bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-asmflags=all=-lang=go1.27"}},
 		{"cpuprofile under bench", []string{
 			"PKG=./internal/humanize", "TESTFLAGS=-cpuprofile=cpu.out"}},
 		{"plain flag under bench", []string{

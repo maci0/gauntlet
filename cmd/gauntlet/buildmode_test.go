@@ -20,8 +20,13 @@ import (
 // is v1 or v8.0, and a v3 build timed beside it read alike as plain while
 // carrying different bytes. No build info at all names nothing rather
 // than guessing a mode nobody recorded. The recorded -gcflags rides
-// along as its value, and -asan/-msan as their names: an unoptimized
-// or sanitizer build read alike as plain while timing different code.
+// along as its value, the recorded -asmflags as its value too, and
+// scoped-coverage flags (-coverpkg/-covermode/-coverbindir/
+// -coverprofile) by name: an unoptimized, assembler-repinned, or
+// differently scoped-coverage build read alike as plain while timing
+// different code. -pgo and -overlay stamp no setting, so no name here
+// can carry them; the Makefile refuses them beside a timed figure.
+// -asan/-msan ride along as their names for the same reason.
 // The recorded -buildmode rides along as its value: the shipped build
 // links `exe` on Linux and `pie` elsewhere, and a figure from the other
 // link read alike as plain while timing a different link. The recorded
@@ -68,6 +73,13 @@ func TestBuildMode(t *testing.T) {
 		{"no level recorded names no level", with("-compiler", "gc"), "plain"},
 		{"unoptimized gcflags are named", with("-gcflags", "all=-N"), "plain+gcflags=all=-N"},
 		{"an empty gcflags names none", with("-gcflags", ""), "plain"},
+		{"assembler flags are named", with("-asmflags", "all=-lang=go1.27"), "plain+asmflags=all=-lang=go1.27"},
+		{"an empty asmflags names none", with("-asmflags", ""), "plain"},
+		{"scoped coverage names its scope", with("-coverpkg", "./pkg"), "cover+coverpkg"},
+		{"coverage mode names its mode", with("-covermode", "atomic"), "cover+covermode"},
+		{"coverage bindir names its binding", with("-coverbindir", "/tmp"), "plain+coverbindir"},
+		{"coverage profile names its build", with("-coverprofile", "c.out"), "plain+coverprofile"},
+		{"empty coverage scope names none", with("-coverpkg", "", "-covermode", ""), "plain"},
 		{"asan build reads unlike plain", with("-asan", "true"), "plain+asan"},
 		{"asan recorded off reads plain", with("-asan", "false"), "plain"},
 		{"msan build reads unlike plain", with("-msan", "true"), "plain+msan"},
@@ -185,5 +197,19 @@ func TestBuildMode(t *testing.T) {
 	}
 	if wantFIPS != "" && !strings.Contains(got, "+fips140="+wantFIPS) {
 		t.Fatalf("buildModeOf() = %q, want the recorded FIPS selection %q named", got, wantFIPS)
+	}
+	// The recorded assembler flags ride along by value, read back from
+	// this binary rather than assumed: a binary built with assembler
+	// arguments that the mode dropped would read alike as plain.
+	wantAsm := ""
+	if hasBI && bi != nil {
+		for _, s := range bi.Settings {
+			if s.Key == "-asmflags" {
+				wantAsm = s.Value
+			}
+		}
+	}
+	if wantAsm != "" && !strings.Contains(got, "+asmflags="+wantAsm) {
+		t.Fatalf("buildModeOf() = %q, want the recorded asmflags %q named", got, wantAsm)
 	}
 }

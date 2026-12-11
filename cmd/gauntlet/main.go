@@ -159,7 +159,21 @@ func resolveStamped(stamped string, bi *debug.BuildInfo) string {
 // than guessing. The recorded -gcflags travel too, as the value itself:
 // `-gcflags=all=-N` compiles unoptimized, so a figure from that binary
 // read alike as a plain shipped figure while times over (or under)
-// optimization it never ran. The recorded -asan and -msan travel as
+// optimization it never ran. The recorded -asmflags travel the same
+// way, as the value itself: assembler arguments change code generation
+// (a language-level or trimpath pin beside a figure), yet the toolchain
+// records it and a mode dropping it read that binary as plain shipped.
+// The recorded coverage build flags travel by name: the toolchain
+// stamps `-coverpkg`/`-covermode` (which set `-cover` the same way, so
+// the lead already reads `cover`), `-coverbindir`, and a
+// `-coverprofile` path; a binary whose coverage was scoped to a
+// different package set or mode read alike as full-package coverage.
+// The recorded -pgo is unrecoverable after the fact: the toolchain
+// stamps no `-pgo` setting (its `=off` read alike as the shipped auto
+// profile), and `-overlay` likewise stores no setting, its replaced
+// sources unrecoverable from the binary. Both are refused beside a
+// timed figure by the Makefile guards instead, as `-toolexec` is below.
+// The recorded -asan and -msan travel as
 // `asan` and `msan` for the same reason: both instrument the code they
 // time the way -race does, and their absence is recorded only when the
 // flag went unpassed. The recorded -buildmode travels as its value for
@@ -188,8 +202,9 @@ func buildMode(bi *debug.BuildInfo) string {
 	if bi == nil {
 		return ""
 	}
-	var race, cover, asan, msan bool
-	var tags, cgo, level, gcflags, goos, goarch, linkmode, experiments, fips string
+	var race, cover, asan, msan, coverPkg, coverMode, coverBindir bool
+	var coverProfile string
+	var tags, cgo, level, gcflags, asmflags, goos, goarch, linkmode, experiments, fips string
 	for _, s := range bi.Settings {
 		switch s.Key {
 		case "-race":
@@ -202,6 +217,18 @@ func buildMode(bi *debug.BuildInfo) string {
 			msan = s.Value == "true"
 		case "-gcflags":
 			gcflags = s.Value
+		case "-asmflags":
+			asmflags = s.Value
+		case "-coverpkg":
+			coverPkg = s.Value != ""
+			cover = cover || s.Value != ""
+		case "-covermode":
+			coverMode = s.Value != ""
+			cover = cover || s.Value != ""
+		case "-coverbindir":
+			coverBindir = s.Value != ""
+		case "-coverprofile":
+			coverProfile = s.Value
 		case "-buildmode":
 			linkmode = s.Value
 		case "-tags":
@@ -254,6 +281,21 @@ func buildMode(bi *debug.BuildInfo) string {
 	}
 	if gcflags != "" {
 		parts = append(parts, "gcflags="+gcflags)
+	}
+	if asmflags != "" {
+		parts = append(parts, "asmflags="+asmflags)
+	}
+	if coverPkg {
+		parts = append(parts, "coverpkg")
+	}
+	if coverMode {
+		parts = append(parts, "covermode")
+	}
+	if coverBindir {
+		parts = append(parts, "coverbindir")
+	}
+	if coverProfile != "" {
+		parts = append(parts, "coverprofile")
 	}
 	if linkmode != "" {
 		parts = append(parts, "buildmode="+linkmode)
