@@ -1096,8 +1096,11 @@ func asInt(v any) (int, bool) {
 	}
 	// int(n) truncates silently when n is out of range, and a wrapped
 	// value only fails the round-trip check below when it cannot
-	// convert back to n, so the range is checked first.
-	if n < float64(math.MinInt) || n > float64(math.MaxInt) {
+	// convert back to n, so the range is checked first. float64(math.MaxInt)
+	// rounds up to 2^63 on 64-bit, so >= rejects that boundary value
+	// (which int() cannot hold) rather than letting it through to the
+	// conversion; float64(math.MinInt) is exact (-2^63), so < is right there.
+	if n < float64(math.MinInt) || n >= float64(math.MaxInt) {
 		return 0, false
 	}
 	if float64(int(n)) != n {

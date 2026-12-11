@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // TestAssetJitterIsReproducibleFromTheSeed is the property the retry wait
@@ -105,5 +106,23 @@ func TestFetchRefusesOverflowingLimit(t *testing.T) {
 		if err == nil {
 			t.Errorf("fetch(limit=%d) = %q, nil; want a refused bound", limit, data)
 		}
+	}
+}
+
+// TestJitterSeedForFoldsPreEpoch pins the sign fold: a pre-epoch UnixNano
+// read as uint64 wraps near MaxUint64; the fold keeps pre- and post-epoch
+// apart and never returns 0 (unset).
+func TestJitterSeedForFoldsPreEpoch(t *testing.T) {
+	for _, tm := range []time.Time{time.Time{}, time.Unix(0, 0), time.Unix(-1, 0), time.Unix(1234567890, 987654321)} {
+		if got := jitterSeedFor(tm); got == 0 {
+			t.Errorf("jitterSeedFor(%v) = 0, want nonzero", tm)
+		}
+	}
+	pre := jitterSeedFor(time.Unix(-1, 0))
+	if pre < 1<<63 {
+		t.Errorf("jitterSeedFor(epoch-1s) = %d, want folded high range", pre)
+	}
+	if jitterSeedFor(time.Unix(-1, 0)) == jitterSeedFor(time.Unix(1, 0)) {
+		t.Errorf("pre- and post-epoch seeds collide")
 	}
 }

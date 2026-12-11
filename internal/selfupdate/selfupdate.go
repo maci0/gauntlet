@@ -572,7 +572,27 @@ func transient(err error) bool {
 // package-wide math/rand generator could not be: that generator is seeded
 // from OS entropy when it loads, so nothing about the sequence it produced
 // survives the process. A var so a test can pin it.
-var jitterSeed = uint64(time.Now().UnixNano())
+//
+// jitterSeedFor folds a UnixNano reading into a seed without the wrap a
+// pre-epoch (stepped-back or test-double) clock would take as uint64 near
+// MaxUint64: the sign is folded away as runner.SeedOrClock does, so the
+// mapping stays injective across the epoch instead of colliding with a
+// post-epoch seed near the top of the range.
+func jitterSeedFor(now time.Time) uint64 {
+	if now.IsZero() {
+		return 1
+	}
+	n := now.UnixNano()
+	if n < 0 {
+		return uint64(-(n + 1)) + 1<<63
+	}
+	if n == 0 {
+		return 1
+	}
+	return uint64(n)
+}
+
+var jitterSeed = jitterSeedFor(time.Now())
 
 // assetJitter returns a value in [0, n) drawn from jitterSeed and attempt.
 // Words at or above the largest multiple of n are rejected rather than
