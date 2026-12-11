@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -113,6 +114,101 @@ done`)
 	r, _ := runRecorded(t, cfg)
 	if got := r.Stats().Tokens(); got < 1000 {
 		t.Fatalf("run tally = %d tokens, want the stopped review's spend counted", got)
+	}
+}
+
+// replayReader is a transcriptReader whose Run plays a fixed script of
+// readings to onChange, then waits for cancellation: the threaded watcher
+// without a transcript file behind it. Final is the inline reading settle
+// takes after the launch ends, so the two halves name the same script a
+// caller reports inline (usage.report in the launch path) and a caller
+// follows on the watcher goroutine.
+type replayReader struct {
+	script [][2]int
+	final  [2]int
+}
+
+func (r replayReader) Run(ctx context.Context, onChange func(int, int)) {
+	for _, s := range r.script {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		onChange(s[0], s[1])
+	}
+	<-ctx.Done()
+}
+
+func (r replayReader) Final() (int, int) { return r.final[0], r.final[1] }
+
+// The watcher goroutine and the inline report settle the same usage: the
+// threaded path must produce exactly the inline path's published ticks and
+// final counts for the same readings. A report rule changed in one path
+// would otherwise stay invisible until a live run under-reports tokens; this
+// pins the two against each other, tick for tick.
+func TestUsageWatchThreadedMatchesInlineReport(t *testing.T) {
+	script := [][2]int{{10, 2}, {5, 9}, {30, 4}, {25, 20}, {0, 0}, {40, 1}}
+	final := [2]int{35, 12}
+
+	run := func(threaded bool) ([][2]int, int, int) {
+		var published [][2]int
+		w := &usageWatch{
+			reader:  replayReader{script: script, final: final},
+			stop:    func() {},
+			publish: func(tokens, thinking int) { published = append(published, [2]int{tokens, thinking}) },
+		}
+		if threaded {
+			ctx, cancel := context.WithCancel(context.Background())
+			w.stop = cancel
+			w.done.Go(func() { w.reader.Run(ctx, w.report) })
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				w.mu.Lock()
+				best, bestThink := w.best, w.bestThink
+				w.mu.Unlock()
+				if best == 40 && bestThink == 20 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("threaded watcher never reported the script: best=(%d,%d)", best, bestThink)
+				}
+				time.Sleep(time.Millisecond)
+			}
+		} else {
+			for _, s := range script {
+				w.report(s[0], s[1])
+			}
+		}
+		tokens, thinking := w.settle()
+		return published, tokens, thinking
+	}
+
+	inlinePub, inlineTok, inlineThink := run(false)
+	threadedPub, threadedTok, threadedThink := run(true)
+
+	wantPub := [][2]int{{10, 2}, {10, 9}, {30, 9}, {30, 20}, {40, 20}}
+	if len(inlinePub) != len(wantPub) {
+		t.Fatalf("inline published = %v, want %v", inlinePub, wantPub)
+	}
+	for i := range wantPub {
+		if inlinePub[i] != wantPub[i] {
+			t.Fatalf("inline published[%d] = %v, want %v (all: %v)", i, inlinePub[i], wantPub[i], inlinePub)
+		}
+	}
+	if inlineTok != 40 || inlineThink != 20 {
+		t.Fatalf("inline settle = (%d,%d), want (40,20)", inlineTok, inlineThink)
+	}
+	if len(threadedPub) != len(inlinePub) {
+		t.Fatalf("threaded published = %v, want inline %v", threadedPub, inlinePub)
+	}
+	for i := range inlinePub {
+		if threadedPub[i] != inlinePub[i] {
+			t.Errorf("threaded published[%d] = %v, want inline %v", i, threadedPub[i], inlinePub[i])
+		}
+	}
+	if threadedTok != inlineTok || threadedThink != inlineThink {
+		t.Errorf("threaded settle = (%d,%d), want inline (%d,%d)", threadedTok, threadedThink, inlineTok, inlineThink)
 	}
 }
 
