@@ -1492,6 +1492,14 @@ func TestMetersCarryTheirFigureInText(t *testing.T) {
 	if footer := stripANSI(lastLine(m.View())); !strings.Contains(footer, "budget 150% over") {
 		t.Errorf("a run past its budget does not say so:\n%s", footer)
 	}
+	// A figure past int range converts to MinInt64 in Go, not to a ceiling:
+	// a nanosecond budget against a long elapsed span must saturate with
+	// the bar instead of printing that sentinel as a percent.
+	m.cfg.Budget = time.Nanosecond
+	m.now = m.cfg.Started.Add(time.Duration(math.MaxInt64 / 2))
+	if footer := stripANSI(strings.Join(m.footerReadings(), "|")); !strings.Contains(footer, "budget 100000000000000000% over") {
+		t.Errorf("a run past int range does not saturate its figure:\n%s", footer)
+	}
 }
 
 // The lane's sparkline is its output rate as a shape. The counters carry the

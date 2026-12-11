@@ -1005,9 +1005,17 @@ func (m *model) footerReadings() []string {
 		// past the ceiling the bar has nothing left to say: the run says so
 		// in words instead. The figure is clamped with the bar, so a clock
 		// that stepped back does not print a negative the bar does not show.
-		pct := styleValue.Render(fmt.Sprintf("%d%%", int(max(frac, 0)*100)))
+		// The figure saturates with the bar: a float past int range converts
+		// to MinInt64 in Go, not to a ceiling, so an over-budget figure
+		// computed from a tiny budget and a long elapsed span would print
+		// that sentinel as a percent.
+		pctNum := int(min(max(frac, 0), 1) * 100)
 		if frac >= 1 {
-			pct = styleWarn.Render(fmt.Sprintf("%d%% over", int(frac*100)))
+			pctNum = int(min(frac, 1e15) * 100)
+		}
+		pct := styleValue.Render(fmt.Sprintf("%d%%", pctNum))
+		if frac >= 1 {
+			pct = styleWarn.Render(fmt.Sprintf("%d%% over", pctNum))
 		}
 		segs = append(segs, meter(frac, 10, heatColor(frac))+styleDim.Render(" budget ")+pct)
 	}

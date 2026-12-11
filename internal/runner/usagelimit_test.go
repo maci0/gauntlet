@@ -141,6 +141,13 @@ func TestParseUsagePercent(t *testing.T) {
 		{in: "Inf", bad: true},
 		{in: "+Inf", bad: true},
 		{in: "-Inf", bad: true},
+		// ParseFloat also takes Go literal forms: a hex float is a half
+		// percent and a grouped underscore a ten, neither of which a
+		// probe prints as a percentage.
+		{in: "0x1p-1", bad: true},
+		{in: "0x1.8p1", bad: true},
+		{in: "1_0", bad: true},
+		{in: "85_5", bad: true},
 	} {
 		got, err := parseUsagePercent(tc.in)
 		if tc.bad {

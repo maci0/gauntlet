@@ -180,7 +180,14 @@ func parseUsagePercent(s string) (float64, error) {
 func parseLocaleFloat(field string) (float64, error) {
 	body, sign, exponent, ok := localeNumberParts(field)
 	if !ok {
-		return strconv.ParseFloat(field, 64)
+		// Every plain decimal shape already passed localeNumberParts, so
+		// what lands here holds a letter ParseFloat would otherwise read
+		// as a Go literal form a probe never prints as a percentage: hex
+		// floats ("0x1p-1" is 0.5) and digit-grouping underscores ("1_0"
+		// is 10). NaN and the infinities land here too, and the caller
+		// rejects them by name either way; a syntax error is the same
+		// refusal, without handing ParseFloat the field at all.
+		return 0, strconv.ErrSyntax
 	}
 	body = asciiDigits(body)
 	// Whichever of the marks comes last is the decimal one: "1.234,5" is one
