@@ -635,3 +635,32 @@ func TestDrawIndexMatchesReferenceDrawMultiDigitTry(t *testing.T) {
 		}
 	}
 }
+
+// TestParseUsagePercentRefusesLooseGrouping pins grouped's contract at the
+// percent parser: every mark outside the fraction sits between a one-to-three
+// digit first group and three-digit groups after it, so a field whose marks
+// sit at an edge or beside a longer group is refused rather than stripped
+// into a figure no locale wrote. "0,0000,5" stripped to 0.5 and "0000,001.5"
+// and ",001.5" to 1.5 while grouped checked only the first three digits after
+// a mark; each is a probe error the limit must ignore, not a percent it acts
+// on. The legit groupings beside them keep their values.
+func TestParseUsagePercentRefusesLooseGrouping(t *testing.T) {
+	for _, in := range []string{"0,0000,5", "0000,001.5", ",001.5", "001,.5"} {
+		if got, err := parseUsagePercent(in); err == nil {
+			t.Errorf("parseUsagePercent(%q) = %v, want a refusal: the marks do not sit between three-digit groups", in, got)
+		}
+	}
+	for _, tc := range []struct {
+		in   string
+		want float64
+	}{
+		{"85,5", 85.5},
+		{"0,001.5", 1.5},
+		{"1,234", 1.234},
+	} {
+		got, err := parseUsagePercent(tc.in)
+		if err != nil || got != tc.want {
+			t.Errorf("parseUsagePercent(%q) = %v, %v, want %v", tc.in, got, err, tc.want)
+		}
+	}
+}

@@ -286,21 +286,35 @@ func isDecimalMark(r rune) bool {
 
 // grouped reports whether every mark in s sits between three-digit groups,
 // which is how a locale writes them: "1,234,567" and "1 234 567" are numbers,
-// "1,23" is text that happens to contain a comma. Digits may be in any
-// locale's Nd set here in principle; parseLocaleFloat rewrites body to ASCII
-// first (see asciiDigits), so the check itself stays byte-simple.
+// "1,23" is text that happens to contain a comma. The group before the first
+// mark is one to three digits and every group after a mark is exactly three,
+// so a mark at the edges of s ("001,.5", ",001.5") and a long group
+// ("1,2345,6" read whole-part-first, "1234,567.8") refuse the field rather
+// than grouping digits a locale never groups that way: "0,0000,5" read as
+// 0.5% before this check looked past the first three digits after a mark.
+// Digits may be in any locale's Nd set here in principle; parseLocaleFloat
+// rewrites body to ASCII first (see asciiDigits), so the check itself stays
+// byte-simple: a group's byte length is its digit count.
 func grouped(s string) bool {
+	first := true
 	for {
 		i := strings.IndexFunc(s, isGroupMark)
 		if i < 0 {
-			return true
+			// No mark left: the trailing group after a mark is exactly
+			// three digits, and a markless s is a plain digit run of any
+			// length ("00085" whole part included).
+			return first || len(s) == 3
+		}
+		if first {
+			if i < 1 || i > 3 {
+				return false
+			}
+			first = false
+		} else if i != 3 {
+			return false
 		}
 		_, w := utf8.DecodeRuneInString(s[i:])
 		s = s[i+w:]
-		if len(s) < 3 || strings.IndexFunc(s[:3], func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
-			return false
-		}
-		s = s[3:]
 	}
 }
 
