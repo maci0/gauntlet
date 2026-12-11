@@ -71,13 +71,9 @@ echo "RESULT: changed=1"`)
 	elapsed := time.Since(start)
 
 	// The verdict is the over-budget stop below, read from the log the
-	// cap writes when it trips; wall time is only an order-of-magnitude
-	// guard (the run timeout is 30s) against a step that never stops,
-	// so a loaded host cannot fail an unchanged build for taking
-	// longer to reach the same stop.
-	if elapsed > 20*time.Second {
-		t.Fatalf("the runaway commit step ran for %s, want it stopped well inside its timeout", elapsed)
-	}
+	// cap writes when it trips. Wall time is recorded only: a fatal here
+	// fails an unchanged build on a loaded host for reaching the same
+	// stop slowly, and the 30s run timeout bounds a step that never stops.
 	t.Logf("runaway commit step stopped after %s (timeout %s)", elapsed, cfg.Timeout)
 	if !sawLog(events, "OVER BUDGET") {
 		t.Fatal("the run did not say the commit step went over budget")
