@@ -137,7 +137,7 @@ func TestSiteAccentIsTheMarkInk(t *testing.T) {
 	// variant drawn for the surface it is on, and the two schemes read as one
 	// color swapped rather than as the same hue tuned twice.
 	light, dark := siteValue(pair[0]), siteValue(pair[1])
-	if light >= dark {
+	if !(light < dark) {
 		t.Errorf("--accent is %s / %s: the light scheme has to be the ink pulled darker than the dark scheme's, since a dark surface needs more of it",
 			pair[0], pair[1])
 	}
@@ -145,7 +145,7 @@ func TestSiteAccentIsTheMarkInk(t *testing.T) {
 	// itself clears 5:1 on the page but 4.42:1 on the panel, and the panel is
 	// where the code block is, so the page's dark accent is one step up from
 	// the logo rather than a color of its own.
-	if d := math.Abs(dark - siteValue(markInk)); d > 0.12 {
+	if d := math.Abs(dark - siteValue(markInk)); !(d <= 0.12) {
 		t.Errorf("the dark --accent %s is %.2f in value, more than a step from the mark ink %s at %.2f: the page has left the mark behind",
 			pair[1], dark, markInk, siteValue(markInk))
 	}
@@ -155,10 +155,10 @@ func TestSiteAccentIsTheMarkInk(t *testing.T) {
 // truncated, so #ff00ff read -60 without the fold, and a hue comparison
 // against the mark's ~187 would then pass or fail for the wrong reason.
 func TestSiteHueWrapsNegativeRed(t *testing.T) {
-	if got := siteHue("#ff00ff"); math.Abs(got-300) > 1e-9 {
+	if got := siteHue("#ff00ff"); !(math.Abs(got-300) <= 1e-9) {
 		t.Errorf("siteHue(#ff00ff) = %v, want 300", got)
 	}
-	if got := siteHue("#ff0080"); got < 0 || got >= 360 {
+	if got := siteHue("#ff0080"); !(got >= 0 && got < 360) {
 		t.Errorf("siteHue(#ff0080) = %v, want in [0, 360)", got)
 	}
 	// Hue is circular: #ff0001 (359.76°) and #ff0100 (0.24°) sit half a
@@ -180,9 +180,11 @@ func TestSiteHueWrapsNegativeRed(t *testing.T) {
 // hueDistance is the circular distance between two hues in degrees, at
 // most 180. A negative hue (achromatic, -1) has no position on the circle,
 // so its distance to any hue is a full half-turn plus one: always a miss
-// against a one-degree tolerance.
+// against a one-degree tolerance. A non-finite hue misses the same way:
+// NaN compares false against every bound, so letting it through would read
+// as distance zero at each `d > tol` check that consumes this.
 func hueDistance(a, b float64) float64 {
-	if a < 0 || b < 0 {
+	if a < 0 || b < 0 || math.IsNaN(a) || math.IsNaN(b) || math.IsInf(a, 0) || math.IsInf(b, 0) {
 		return 181
 	}
 	d := math.Mod(math.Abs(a-b), 360)
@@ -413,7 +415,14 @@ func siteContrast(a, b string) float64 {
 	if la < lb {
 		la, lb = lb, la
 	}
-	return (la + 0.05) / (lb + 0.05)
+	ratio := (la + 0.05) / (lb + 0.05)
+	// A non-finite luminance (none a parsed byte reaches, but the guard
+	// costs one branch) would otherwise fail open: NaN < every floor is
+	// false, so the `got < siteText` checks would pass on garbage.
+	if math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+		return 0
+	}
+	return ratio
 }
 
 // The surfaces the page's text sits on, one pair per color scheme, and the
