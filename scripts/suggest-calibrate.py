@@ -208,8 +208,10 @@ def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
     # than that count means the output was truncated or the format moved,
     # and scoring the prefix that survived reads a partial run as a
     # complete miss (or a complete agreement). Refuse the run whole,
-    # the way a failed run is refused above, naming the tree.
-    if claimed is not None and len(listed) < claimed:
+    # the way a failed run is refused above, naming the tree. A missing
+    # header is the format move itself: None must refuse too, because
+    # len(listed) < None cannot hold and a partial listing would score.
+    if claimed is None or len(listed) < claimed:
         msg = (
             f"--suggest-agent gauntlet listed {len(listed)} of {claimed} "
             f"claimed reviews in {directory}: nothing was compared"
@@ -254,9 +256,14 @@ def parse_suggest_output(stdout: str) -> tuple[int | None, set[str]]:
     claimed: int | None = None
     listed: set[str] = set()
     for line in stdout.splitlines():
-        count = claimed_count(line)
-        if count is not None:
-            claimed = count
+        # Only the first header counts: the writer prints one unindented
+        # header (modes.go prints "%s suggests %d of %d reviews") and every
+        # later line is a pick whose reason is free text, so a reason
+        # carrying " suggests <n> of " must not overwrite the count and
+        # let a truncated listing pass len(listed) < claimed. Indented
+        # lines are picks, never headers.
+        if claimed is None and not line.startswith("  "):
+            claimed = claimed_count(line)
         if line.startswith("  ") and "-review" in line:
             listed.add(line.strip().split()[0])
     return claimed, listed
