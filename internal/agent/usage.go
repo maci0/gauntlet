@@ -120,7 +120,13 @@ func maxMatch(pats []*regexp.Regexp, text []byte) int {
 			end := m[3]
 			if end < len(text) {
 				next := text[end]
-				if next == 'e' || next == 'E' ||
+				// A digit run glued to a letter or a fraction is not the
+				// decimal count the pattern read: "1e12" and "1.9" are
+				// already refused, and "0x10" is a hex 16 whose leading
+				// "0" would otherwise be billed as zero tokens. Letters
+				// already in the match (a trailing separator) stay
+				// parseCount's to refuse.
+				if next == 'e' || next == 'E' || next == 'x' || next == 'X' ||
 					(next == '.' && end+1 < len(text) && text[end+1] >= '0' && text[end+1] <= '9') {
 					continue
 				}
@@ -139,21 +145,41 @@ func maxMatch(pats []*regexp.Regexp, text []byte) int {
 // separator allocates nothing, where the replacer this replaced built a
 // replacement trie per match. -1 stands for a span that is not a number, so a
 // miss leaves the caller's best where it was.
+//
+// A separator separates: it may not lead (the patterns start on a digit, so
+// only a direct caller could hand one in) or double up, and one grouping
+// style may not mix with the other. Ignoring those spans anyway would read
+// "1_2,345" and "1,,2" as 12345 and 12, billing counts no agent printed, and
+// a malformed span is as likely a misparse of something else as a count with
+// untidy grouping. A trailing separator is trimmed before the walk: in JSON
+// it is the field separator the greedy pattern swallowed, in prose it is
+// sentence punctuation, and either way the digits before it are the count.
 func parseCount(s []byte) int {
+	for len(s) > 0 && (s[len(s)-1] == ',' || s[len(s)-1] == '_') {
+		s = s[:len(s)-1]
+	}
 	// The accumulator is an int64 for the same reason maxPlausible is: on a
 	// 32-bit target an int stops at 2^31-1, so a ten-digit claim the bound
 	// exists to refuse would wrap the int before the comparison. int64 holds
 	// every figure either bound admits and the first figure past it.
 	var n int64
 	digits := 0
+	var sep byte    // the one separator style seen so far, 0 for none yet
+	prevSep := true // a leading separator has no digit before it either
 	for i := range s {
 		c := s[i]
 		if c == ',' || c == '_' {
+			if prevSep || (sep != 0 && sep != c) {
+				return -1
+			}
+			sep = c
+			prevSep = true
 			continue
 		}
 		if c < '0' || c > '9' {
 			return -1
 		}
+		prevSep = false
 		// maxPlausible is checked on every step, not at the end, so a long run
 		// of digits cannot overflow the accumulator before it is compared.
 		// The digit that crosses the bound is the last one read: n here is at

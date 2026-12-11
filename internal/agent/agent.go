@@ -855,7 +855,7 @@ var opencodeV2Memo = struct {
 type opencodeV2Key struct {
 	path  string
 	size  int64
-	mtime int64 // UnixNano of the executable's ModTime
+	mtime time.Time // the executable's ModTime, compared as a time
 }
 
 // openCodeV2Key names the executable binary as it stands now, resolved the
@@ -873,7 +873,11 @@ func openCodeV2Key(binary string) (opencodeV2Key, bool) {
 	if err != nil || fi.IsDir() {
 		return opencodeV2Key{}, false
 	}
-	return opencodeV2Key{path: path, size: fi.Size(), mtime: fi.ModTime().UnixNano()}, true
+	// ModTime as a time, not UnixNano: UnixNano overflows outside
+	// 1678-2262, so a binary stamped before 1678 (or past 2262, where the
+	// filesystem may hand back a clamped pre-epoch time) keyed on a
+	// wrapped value another file's stamp can share.
+	return opencodeV2Key{path: path, size: fi.Size(), mtime: fi.ModTime()}, true
 }
 
 // openCodeV2 detects the run command's model selector without assuming a

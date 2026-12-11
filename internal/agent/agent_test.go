@@ -1139,6 +1139,15 @@ func TestParseUsage(t *testing.T) {
 		{"absurd counter does not hide a real one", `"output_tokens":123456789012345 "output_tokens":900`, 900, -1},
 		{"fractional output ignored", `{"output_tokens":1.9}`, -1, -1},
 		{"exponential output ignored", `{"output_tokens":1e12}`, -1, -1},
+		{"hex output ignored", `{"output_tokens":0x10}`, -1, -1},
+		{"hex total ignored", "tokens used: 0x10", -1, -1},
+		// A separator separates: leading, trailing, doubled, or mixed
+		// groupings are not a count some agent printed.
+		{"mixed separators refused", `"output_tokens":1_2,345`, -1, -1},
+		{"trailing separator trimmed", `"output_tokens":12,345,"`, 12345, -1},
+		{"doubled comma refused", `"output_tokens":1,,2`, -1, -1},
+		{"doubled underscore refused", `"output_tokens":1__2`, -1, -1},
+		{"malformed count hides no real one", `"output_tokens":1,,2 "output_tokens":90`, 90, -1},
 		{"fractional total ignored", "Total tokens: 12.5", -1, -1},
 		{"exponential total ignored", "tokens used: 2E+12", -1, -1},
 		{"invalid count does not hide a real one", `"output_tokens":90 "output_tokens":123.5`, 90, -1},

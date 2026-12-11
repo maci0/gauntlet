@@ -246,7 +246,10 @@ func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneI
 	spec := r.pickAgent(review, exclude)
 	res := Result{Review: review, Agent: spec, ExitCode: -1}
 	// The attempt this launch publishes as, and the one its outcome closes.
-	number := firstAttempt + attempt
+	// Saturating, so a firstAttempt/attempt pair a caller carries past the
+	// int ceiling (a hot-reload handoff, a test double) publishes the
+	// ceiling rather than a wrapped negative attempt.
+	number := saturatingAdd(firstAttempt, attempt)
 
 	dir := r.cfg.Dir
 	lane := ""
@@ -652,7 +655,7 @@ func (r *Runner) retrySnapCall(ctx context.Context, review, note string, termina
 	if attempt < r.cfg.Retries {
 		delay := r.backoff(review, attempt)
 		r.logReview(loopNo, laneIdx, review, "Retrying %s with %s in %s (attempt %d of %d)", review, failed.Label(),
-			humanize.Duration(delay), attempt+2, r.cfg.Retries+1)
+			humanize.Duration(delay), saturatingAdd(attempt, 2), saturatingAdd(r.cfg.Retries, 1))
 		if !r.sleep(ctx, delay) || r.windowSpent(ctx) {
 			return Result{}, false
 		}
@@ -678,7 +681,7 @@ func (r *Runner) retrySnapCall(ctx context.Context, review, note string, termina
 	// The failed agent is set aside, not the attempt sequence: the fallback is
 	// the next try, so a reader sees one continuous run of attempts instead of
 	// a second sequence starting over at one.
-	return r.runReviewSnap(ctx, review, loopNo, laneIdx, wt, next, firstAttempt+attempt+1, 0, snap), true
+	return r.runReviewSnap(ctx, review, loopNo, laneIdx, wt, next, saturatingAdd(saturatingAdd(firstAttempt, attempt), 1), 0, snap), true
 }
 
 func (r *Runner) retryWithDifferentAgentSnap(ctx context.Context, review string, loopNo, laneIdx int,

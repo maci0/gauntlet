@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestOpenCodeV2MemoizedPerBinary pins the help-probe memo: one subprocess
@@ -62,5 +63,44 @@ func TestOpenCodeV2MemoizedPerBinary(t *testing.T) {
 	}
 	if n := probes(); n != 4 {
 		t.Fatalf("failed probes = %d total, want 4 (failures never cached)", n)
+	}
+}
+
+// A same-size replacement stamped outside UnixNano's range must not key on
+// the wrapped int64 another stamp shares: the memo keys on the time itself.
+func TestOpenCodeV2KeyDistinguishesOutOfRangeMtimes(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "opencode")
+	body := "#!/bin/sh\necho 'provider/model#variant'\n"
+	stamp := func(when time.Time) {
+		t.Helper()
+		if err := os.WriteFile(bin, []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(bin, when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stamped := func(when time.Time) time.Time {
+		stamp(when)
+		fi, err := os.Stat(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.ModTime()
+	}
+	before := stamped(time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC))
+	after := stamped(time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC))
+	if before.Equal(after) {
+		t.Skipf("filesystem clamped both stamps to %v", before)
+	}
+	keyBefore := opencodeV2Key{path: bin, size: int64(len(body)), mtime: before}
+	keyAfter := opencodeV2Key{path: bin, size: int64(len(body)), mtime: after}
+	if keyBefore == keyAfter {
+		t.Fatalf("out-of-range mtimes %v and %v share a memo key", before, after)
+	}
+	gotKey, ok := openCodeV2Key(bin)
+	if !ok || gotKey != keyAfter {
+		t.Fatalf("openCodeV2Key = %+v, %v; want the %v stamp", gotKey, ok, after)
 	}
 }
