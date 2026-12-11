@@ -179,8 +179,14 @@ func ClosestWithin(want string, candidates []string, max int) string {
 	if wantNorm == "" {
 		return ""
 	}
+	wantN := utf8.RuneCountInString(wantNorm)
 	var wantArr [32]rune
-	wantRunes := foldRunesInto(wantNorm, wantArr[:0])
+	wantRunes := wantArr[:0]
+	if wantN <= len(wantArr) && IsASCII(wantNorm) {
+		wantRunes = foldRunesIntoASCII(wantNorm, wantRunes)
+	} else {
+		wantRunes = foldRunesInto(wantNorm, wantRunes)
+	}
 	// bestD is the distance to beat, seeded one past the ceiling so a
 	// match at exactly max is accepted. That seed cannot be max+1 at the
 	// largest int, where it wraps negative and rejects every candidate,
@@ -197,7 +203,8 @@ func ClosestWithin(want string, candidates []string, max int) string {
 		}
 		candNorm := c
 		candLen := len(c)
-		if !IsASCII(c) {
+		candASCII := IsASCII(c)
+		if !candASCII {
 			// IsASCII already paid this candidate's scan, and NFC would
 			// repay it before normalizing: call norm directly.
 			candNorm = norm.NFC.String(c)
@@ -215,7 +222,11 @@ func ClosestWithin(want string, candidates []string, max int) string {
 			!found && (candLen-len(wantRunes) > max || len(wantRunes)-candLen > max) {
 			continue
 		}
-		candBuf = foldRunesInto(candNorm, candBuf[:0])
+		if candASCII && candLen <= len(candArr) {
+			candBuf = foldRunesIntoASCII(candNorm, candBuf[:0])
+		} else {
+			candBuf = foldRunesInto(candNorm, candBuf[:0])
+		}
 		// The cutoff is the first distance the caller rejects: bestD once
 		// a best exists (only a strictly nearer candidate displaces it),
 		// one past the ceiling before that (a match at the ceiling is
@@ -368,6 +379,21 @@ func foldRune(r rune) rune {
 func foldRunesInto(s string, dst []rune) []rune {
 	for _, r := range s {
 		dst = append(dst, foldRune(r))
+	}
+	return dst
+}
+
+// foldRunesIntoASCII is foldRunesInto for a string known to be all-ASCII
+// with room in dst's backing array: one rune per byte, folded inline, so
+// the decoder and foldRune's SimpleFold orbit walk per candidate never run.
+// Exact: ASCII fold is 'a'-'z' to 'A'-'Z', the same foldRune returns below 128.
+func foldRunesIntoASCII(s string, dst []rune) []rune {
+	for i := 0; i < len(s); i++ {
+		c := rune(s[i])
+		if 'a' <= c && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		dst = append(dst, c)
 	}
 	return dst
 }
