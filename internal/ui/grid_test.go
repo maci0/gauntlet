@@ -120,3 +120,14 @@ func TestGridCountDoesNotCutNames(t *testing.T) {
 		t.Fatalf("the longest name lost characters to its count:\n%s", grid)
 	}
 }
+
+// A panel with no rows draws nothing rather than slicing names at
+// capacity-1 = -1.
+func TestGridZeroHeightDrawsNothing(t *testing.T) {
+	m := newModel(demoConfig())
+	for _, h := range []int{0, -1} {
+		if got := m.renderGrid(100, h); got != "" {
+			t.Fatalf("renderGrid(100, %d) = %q, want empty", h, got)
+		}
+	}
+}

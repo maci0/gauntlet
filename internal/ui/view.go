@@ -763,6 +763,9 @@ func (m *model) renderGrid(w, h int) string {
 	cols := max(w/cellW, 1)
 	names := m.sortedOrder()
 
+	if h <= 0 {
+		return ""
+	}
 	capacity, hidden := cols*h, 0
 	if extra := len(names) - capacity; extra > 0 {
 		// One slot goes to the marker itself, so what stays hidden is
