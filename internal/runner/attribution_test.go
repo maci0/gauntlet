@@ -6,6 +6,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -77,6 +78,112 @@ func TestLanesMatchOneThreadResults(t *testing.T) {
 	}
 	if len(branches) < 2 {
 		t.Fatalf("lane reviews ran on %v: want the banded path over more than one lane", branches)
+	}
+}
+
+// TestLanesMatchOneThreadAcrossLoopsAndShortBatch extends the one-loop
+// banded proof above to a rolling run: two loops over fewer reviews than
+// lanes, where a lane opens its next loop before the slowest lane finishes
+// the current one. The one-loop proof cannot catch a fault only the
+// overlap carries (a loop-2 item dealt from loop 1's schedule, a review
+// repeated across the overlap, a lane past the short batch exiting before
+// loop 2). Results are compared as multisets because Result carries no
+// loop number and lane completion order is the scheduler's; the
+// (loop, review) pairing is pinned on the review_end events, which carry
+// both. The lane side must use more than one branch per loop, or the test
+// compares the one-thread code with itself.
+func TestLanesMatchOneThreadAcrossLoopsAndShortBatch(t *testing.T) {
+	reviews := []string{"aa-review", "ab-review"}
+	const loops = 2
+	repo := testRepo(t)
+	set, _ := promptSet(t, reviews...)
+	bin := fakeAgent(t, t.TempDir(), "claude", `echo "RESULT: no-changes"`)
+
+	run := func(jobs int) ([]Result, []Event) {
+		t.Helper()
+		cfg := baseConfig(t, repo, set, reviews, bin)
+		cfg.Jobs, cfg.Seed, cfg.MaxLoops = jobs, 4242, loops
+		r, events := runRecorded(t, cfg)
+		if r.Loops() != loops {
+			t.Fatalf("jobs=%d loops = %d, want %d", jobs, r.Loops(), loops)
+		}
+		return r.Stats().Results(), events
+	}
+	strip := func(rs []Result) map[string]int {
+		out := map[string]int{}
+		for _, r := range rs {
+			r.Elapsed, r.Branch, r.HaveLines, r.Ins, r.Del = 0, "", false, 0, 0
+			key := strings.Join([]string{r.Review, r.Agent.Tool, string(r.Status), r.Subject}, "\x00")
+			out[key]++
+		}
+		return out
+	}
+	seqResults, _ := run(1)
+	want := strip(seqResults)
+	laneResults, laneEvents := run(3)
+	got := strip(laneResults)
+	if len(got) != len(want) {
+		t.Fatalf("lane outcomes %v, want one-thread outcomes %v", got, want)
+	}
+	for k, n := range want {
+		if got[k] != n {
+			t.Fatalf("outcome %q recorded %d times in lanes, want %d (one-thread %v)", k, got[k], n, want)
+		}
+	}
+	type loopReview struct {
+		loop   int
+		review string
+	}
+	// The seeded schedule each loop deals, from a probe runner with the
+	// same seed: lane = position%jobs+1 (Event.Lane is 1-based). A band
+	// starting one position late deals the right reviews to the wrong
+	// lanes and passes the multiset above, so the assignment itself is
+	// pinned per (loop, review).
+	probe, err := New(context.Background(), Config{
+		Dir: repo, Set: set, Reviews: reviews,
+		Agents: []agent.Spec{{Tool: "claude"}}, Seed: 4242, Jobs: 3, MaxLoops: loops,
+	}, NewBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLane := map[loopReview]int{}
+	for loop := 1; loop <= loops; loop++ {
+		for pos, name := range probe.order(loop) {
+			wantLane[loopReview{loop, name}] = pos%3 + 1
+		}
+	}
+	ends := map[loopReview]int{}
+	branchesPerLoop := map[int]map[string]bool{}
+	for _, ev := range laneEvents {
+		if ev.Kind != EvReviewEnd || ev.Review == "" {
+			continue
+		}
+		if ev.Branch == "" {
+			t.Fatalf("loop %d %s ended with no branch: the lanes did not run", ev.Loop, ev.Review)
+		}
+		ends[loopReview{ev.Loop, ev.Review}]++
+		if want, ok := wantLane[loopReview{ev.Loop, ev.Review}]; ok {
+			// EvReviewEnd carries no lane; the branch names it
+			// (`<tag>-lane<idx>-<slot>`), which is the lane's own record.
+			marker := fmt.Sprintf("-lane%d-", want-1)
+			if !strings.Contains(ev.Branch, marker) {
+				t.Fatalf("loop %d %s ran on branch %q, want lane %d (seeded position %% jobs)", ev.Loop, ev.Review, ev.Branch, want)
+			}
+		}
+		if branchesPerLoop[ev.Loop] == nil {
+			branchesPerLoop[ev.Loop] = map[string]bool{}
+		}
+		branchesPerLoop[ev.Loop][ev.Branch] = true
+	}
+	for loop := 1; loop <= loops; loop++ {
+		for _, name := range reviews {
+			if n := ends[loopReview{loop, name}]; n != 1 {
+				t.Fatalf("loop %d %s review_end x%d, want once", loop, name, n)
+			}
+		}
+		if len(branchesPerLoop[loop]) < 2 {
+			t.Fatalf("loop %d ran on %d lane branch(es), want the banded path over more than one lane with fewer reviews than lanes", loop, len(branchesPerLoop[loop]))
+		}
 	}
 }
 
