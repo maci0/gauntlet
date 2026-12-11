@@ -2558,6 +2558,43 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 // the same logical line as a `go test` mention (see the echoed
 // bench help case in speedmode_test.go) and are not timed
 // commands, so they are skipped by that marker.
+//
+// Bool flags are judged enabled, as speedmode_test.go judges them:
+// `-race=false` beside `-bench=.` times the shipped build (the
+// "race explicitly off" case there), so the name-only scan here
+// refused it and failed an unchanged bench for a switch that is
+// off. A non-bool flag's =value is its argument, never a switch
+// (-cpuprofile=false names a file), so hasEnabledSpeedFlag's
+// always-on rule for those keeps them refused. Two spellings carry
+// their flags where speedFlags never looks: a bench line expanding
+// $(TESTFLAGS) inherits the default `-race` the variable holds
+// today (TESTFLAGS ?= -race -shuffle=on), and a `GOFLAGS=-race`
+// assignment prefixing the command sets flags through the
+// environment the exported override otherwise pins. Both read clean
+// under the name scan while timing instrumented work as shipped.
+//
+// benchLineGOFLAGSInstrumented reports whether one logical line sets
+// GOFLAGS=<value> with an instrumentation flag in the value: the
+// assignment prefix a recipe puts before the test command reaches the go
+// command through the environment, where speedFlags (which reads only
+// dash-led words) never sees it. The exported Makefile pin (override
+// GOFLAGS := -mod=readonly) covers the ambient value; a per-command
+// prefix is the same flags arriving by the other door.
+func benchLineGOFLAGSInstrumented(line string) bool {
+	for _, field := range strings.FieldsFunc(line, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '"' || r == '\'' || r == '`' || r == ';' || r == '&' || r == '|' || r == '(' || r == ')'
+	}) {
+		value, ok := strings.CutPrefix(field, "GOFLAGS=")
+		if !ok {
+			continue
+		}
+		if instrumentedSpeedFlags(speedFlags("-x " + value)) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 	text := makefileText(t)
 	for _, line := range logicalLines(text) {
@@ -2580,9 +2617,15 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 			continue
 		}
 		for _, flag := range []string{"fuzz", "race", "cover", "coverprofile", "gcflags", "ldflags", "toolexec", "asan", "msan", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile"} {
-			if hasSpeedFlag(flags, flag) {
+			if hasEnabledSpeedFlag(flags, flag) {
 				t.Errorf("make bench carries -%s, so its figure is not the shipped-mode workload it promises:\n%s", flag, line)
 			}
+		}
+		if strings.Contains(line, "$(TESTFLAGS)") || strings.Contains(line, "${TESTFLAGS}") {
+			t.Errorf("make bench expands TESTFLAGS, whose default carries -race, so its figure times instrumented work:\n%s", line)
+		}
+		if benchLineGOFLAGSInstrumented(line) {
+			t.Errorf("make bench sets GOFLAGS carrying instrumentation the shipped figure never takes:\n%s", line)
 		}
 		if benchtimePinned(line) {
 			t.Errorf("make bench pins -benchtime to a fixed iteration count, so its figure is not the calibrated workload it promises:\n%s", line)
@@ -2610,13 +2653,21 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		{"blockprofile under cover", "$(GO) test -blockprofile=b.out -cover ./...", true},
 		{"mutexprofile under race", "$(GO) test -mutexprofile=m.out -race ./...", true},
 		{"duration benchtime calibrates", "$(GO) test -bench=. -benchtime=1s ./...", false},
+		{"race explicitly off", "$(GO) test -bench=. -race=false ./...", false},
+		{"cover explicitly off", "$(GO) test -bench=. -cover=false ./...", false},
+		{"race off, cover on", "$(GO) test -bench=. -race=false -cover ./...", true},
+		{"TESTFLAGS expansion carries default race", "$(GO) test $(TESTFLAGS) -bench=. ./...", true},
+		{"GOFLAGS prefix carries race", "GOFLAGS=-race $(GO) test -bench=. ./...", true},
+		{"GOFLAGS prefix without instrumentation", "GOFLAGS=-mod=readonly $(GO) test -bench=. ./...", false},
 	} {
 		flags := speedFlags(tc.command)
-		got := (hasSpeedFlag(flags, "race") || hasSpeedFlag(flags, "cover") || hasSpeedFlag(flags, "coverprofile") ||
-			hasSpeedFlag(flags, "gcflags") || hasSpeedFlag(flags, "ldflags") || hasSpeedFlag(flags, "toolexec") || hasSpeedFlag(flags, "asan") || hasSpeedFlag(flags, "msan") || hasSpeedFlag(flags, "fuzz") ||
-			hasSpeedFlag(flags, "cpuprofile") || hasSpeedFlag(flags, "memprofile") ||
-			hasSpeedFlag(flags, "trace") || hasSpeedFlag(flags, "blockprofile") ||
-			hasSpeedFlag(flags, "mutexprofile") || benchtimePinned(tc.command)) &&
+		got := (hasEnabledSpeedFlag(flags, "race") || hasEnabledSpeedFlag(flags, "cover") || hasEnabledSpeedFlag(flags, "coverprofile") ||
+			hasEnabledSpeedFlag(flags, "gcflags") || hasEnabledSpeedFlag(flags, "ldflags") || hasEnabledSpeedFlag(flags, "toolexec") || hasEnabledSpeedFlag(flags, "asan") || hasEnabledSpeedFlag(flags, "msan") || hasEnabledSpeedFlag(flags, "fuzz") ||
+			hasEnabledSpeedFlag(flags, "cpuprofile") || hasEnabledSpeedFlag(flags, "memprofile") ||
+			hasEnabledSpeedFlag(flags, "trace") || hasEnabledSpeedFlag(flags, "blockprofile") ||
+			hasEnabledSpeedFlag(flags, "mutexprofile") || benchtimePinned(tc.command) ||
+			strings.Contains(tc.command, "$(TESTFLAGS)") || strings.Contains(tc.command, "${TESTFLAGS}") ||
+			benchLineGOFLAGSInstrumented(tc.command)) &&
 			(hasSpeedFigure(flags) || benchtimePinned(tc.command))
 		if got != tc.want {
 			t.Errorf("%s: bench guard refused %v, want %v:\n%s", tc.name, got, tc.want, tc.command)

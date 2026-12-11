@@ -132,26 +132,34 @@ def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
     # The binary writes UTF-8; text=True alone would decode with the locale
     # encoding, which under a C/POSIX locale is ASCII and raises on the first
     # non-ASCII review name instead of scoring it.
-    proc = subprocess.run(
-        [
-            str(binary),
-            "-C",
-            directory,
-            "--suggest",
-            "--suggest-agent",
-            "gauntlet",
-            "--dry-run",
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
     # A run that failed proposed nothing, and an empty proposal set reads as a
     # complete miss: the directory keeps its place in the recall denominator
     # while nothing was actually compared. Refuse it instead of scoring it,
-    # naming the tree and what the binary said.
+    # naming the tree and what the binary said. A timed-out run refuses the
+    # same way: subprocess.TimeoutExpired carries no returncode, so without
+    # this branch the kill propagates as an uncaught traceback naming the
+    # harness instead of the tree, and no score is printed either way.
+    try:
+        proc = subprocess.run(
+            [
+                str(binary),
+                "-C",
+                directory,
+                "--suggest",
+                "--suggest-agent",
+                "gauntlet",
+                "--dry-run",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        msg = f"--suggest-agent gauntlet timed out in {directory} after 120s: nothing was compared"
+        raise SystemExit(msg) from None
     if proc.returncode != 0:
         said = proc.stderr.strip() or proc.stdout.strip() or "no output"
         msg = f"--suggest-agent gauntlet failed in {directory} (exit {proc.returncode}): {said}"

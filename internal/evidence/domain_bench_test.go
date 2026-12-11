@@ -76,6 +76,13 @@ func domainBenchHead(seedLast bool) []byte {
 	return []byte(seed + fillerText)
 }
 
+// domainBenchSink is package-level so the compiler cannot delete a timed
+// domainSignals call as dead work. A result read only inside the loop
+// (the marks check below) lets the compiler keep the flag writes and drop
+// the mask and walk that price them: map writes are the visible effect,
+// the walk behind them is not proven live by the check that reads it.
+var domainBenchSink int
+
 // BenchmarkDomainSignals times the domain scan over one peekBytes head in
 // the two cost classes production holds: a head that settles both marks
 // only at its end, and one that settles them at its start and exits. The
@@ -84,7 +91,10 @@ func domainBenchHead(seedLast bool) []byte {
 // probe fails unless the seeded code lands both marks. Fresh signals are
 // built under StopTimer, so their maps are the harness's cost, not the
 // scan's; peek reuses one signals across files, and fresh state prices
-// the cold scan that sets the marks.
+// the cold scan that sets the marks. The marks are reset ({0, 0}) under
+// StopTimer each iteration and the sum lands in domainBenchSink: reusing
+// settled marks would time the early exit, and a sink the compiler cannot
+// prove dead forces the mask and walk to materialize every iteration.
 func BenchmarkDomainSignals(b *testing.B) {
 	for _, tc := range []struct {
 		name     string
@@ -105,20 +115,29 @@ func BenchmarkDomainSignals(b *testing.B) {
 					b.Fatalf("seeded head set no %s mark: the timed scan never reaches its walk", key)
 				}
 			}
+			// One signals value reused across iterations, its marks reset under
+			// StopTimer: freshSignals per iteration paid six map allocations
+			// the scan never pays (peek reuses one signals across files), so
+			// the figure priced the harness beside the cold scan it names.
+			// Each iteration's marks are still checked, not just the probe's:
+			// a scan that stopped marking between probe and loop would
+			// otherwise be timed as the empty path it leaves.
+			s := freshSignals()
 			b.ReportAllocs()
 			b.ResetTimer()
-			// Each iteration's marks are checked, not just the probe's: a scan that
-			// stopped marking between probe and loop would otherwise be timed as
-			// the empty path it leaves, and a result read only here keeps the
-			// compiler from deleting the timed call as dead work.
 			for i := 0; i < b.N; i++ {
 				b.StopTimer()
-				s := freshSignals()
+				s.mark["ddd_model"] = 0
+				s.mark["ddd_behavior"] = 0
 				b.StartTimer()
 				domainSignals(&s, "domain/order.go", head)
 				if s.mark["ddd_model"] == 0 || s.mark["ddd_behavior"] == 0 {
 					b.Fatalf("iteration %d set no ddd mark: timed scan never reaches its walk", i)
 				}
+				domainBenchSink = s.mark["ddd_model"] + s.mark["ddd_behavior"]
+			}
+			if domainBenchSink != 2 {
+				b.Fatalf("domainBenchSink = %d, want both marks set (2)", domainBenchSink)
 			}
 		})
 	}
