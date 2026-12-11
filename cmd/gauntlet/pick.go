@@ -177,25 +177,51 @@ func pickGroups(set prompt.Set) []ui.PickGroup {
 // HEAD likewise reaches the caller as ("", nil): branchless, not an error.
 func treeState(ctx context.Context, dir string) (branch string, targets []string, dirty bool, err error) {
 	repo := gitx.Open(dir)
+	// The three probes are independent reads of one tree and pay three
+	// git startups; run them together instead of in sequence. Repo
+	// reads are safe concurrently (status_concurrent_test pins Status
+	// against a shared own-artifact set), and each probe
+	// keeps its own error so the distinctions above survive: a
+	// not-a-repository answer still reads as no branch to offer, and a
+	// broken store still fails rather than rendering a clean tree.
+	var (
+		branches     []string
+		branchesErr  error
+		ch           gitx.Changes
+		statusErr    error
+		branchesDone = make(chan struct{})
+		statusDone   = make(chan struct{})
+	)
+	go func() {
+		defer close(branchesDone)
+		branches, branchesErr = repo.Branches(ctx)
+	}()
+	go func() {
+		defer close(statusDone)
+		ch, statusErr = repo.Status(ctx, nil)
+	}()
 	branch, err = repo.CurrentBranch(ctx)
+	<-branchesDone
+	<-statusDone
 	if err != nil {
 		if gitx.IsNotRepository(err) {
 			return "", nil, false, nil
 		}
 		return "", nil, false, err
 	}
-	branches, err := repo.Branches(ctx)
-	if err != nil {
-		return "", nil, false, err
+	// Branches and Status read the same tree CurrentBranch just proved
+	// is a repository; their errors are genuine failures, not the
+	// not-a-repository case handled above.
+	if branchesErr != nil {
+		return "", nil, false, branchesErr
+	}
+	if statusErr != nil {
+		return "", nil, false, statusErr
 	}
 	for _, b := range branches {
 		if b != branch {
 			targets = append(targets, b)
 		}
-	}
-	ch, err := repo.Status(ctx, nil)
-	if err != nil {
-		return "", nil, false, err
 	}
 	return branch, targets, len(ch.Tracked) > 0, nil
 }

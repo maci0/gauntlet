@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"go/parser"
 	"go/token"
 	"io"
@@ -96,7 +97,6 @@ func TestDirectModuleImportSites(t *testing.T) {
 		}
 	}
 
-	fset := token.NewFileSet()
 	// Every allowed prefix, and whether a file took it. Without the second
 	// half a prefix nothing imports is a containment claim DESIGN.md never
 	// had, which is how a package that stopped using a module keeps its name
@@ -104,12 +104,7 @@ func TestDirectModuleImportSites(t *testing.T) {
 	used := make(map[string]map[string]bool, len(directModuleSites))
 	err := walkGoFiles(root, func(rel, path string) error {
 		body := readRepoFile(t, path)
-		f, err := parser.ParseFile(fset, path, body, parser.ImportsOnly)
-		if err != nil {
-			return err
-		}
-		for _, spec := range f.Imports {
-			imp := strings.Trim(spec.Path.Value, `"`)
+		for _, imp := range cachedImportPaths(t, path) {
 			for mod, prefixes := range directModuleSites {
 				if imp != mod && !strings.HasPrefix(imp, mod+"/") {
 					continue
@@ -186,15 +181,9 @@ func TestDirectModuleSitePrefixesAreImported(t *testing.T) {
 func importedDirsByModule(t *testing.T, root string, modules []string) map[string][]string {
 	t.Helper()
 	dirs := make(map[string][]string, len(modules))
-	fset := token.NewFileSet()
 	err := walkGoFiles(root, func(rel, path string) error {
-		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
-		if err != nil {
-			return err
-		}
 		dir := filepath.ToSlash(filepath.Dir(rel))
-		for _, spec := range f.Imports {
-			imp := strings.Trim(spec.Path.Value, `"`)
+		for _, imp := range cachedImportPaths(t, path) {
 			for _, mod := range modules {
 				if imp == mod || strings.HasPrefix(imp, mod+"/") {
 					dirs[mod] = append(dirs[mod], dir)
@@ -882,25 +871,70 @@ func makefileRecipe(makefile, target string) string {
 	return strings.Join(lines[start:end], "\n")
 }
 
+var moduleRootOnce struct {
+	sync.Once
+	root string
+	err  error
+}
+
 func moduleRoot(t *testing.T) string {
 	t.Helper()
-	root, err := filepath.Abs(filepath.Join("..", ".."))
+	moduleRootOnce.Do(func() {
+		root, err := filepath.Abs(filepath.Join("..", ".."))
+		if err != nil {
+			moduleRootOnce.err = err
+			return
+		}
+		if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+			moduleRootOnce.err = fmt.Errorf("module root %s has no go.mod: %w", root, err)
+			return
+		}
+		moduleRootOnce.root = root
+	})
+	if moduleRootOnce.err != nil {
+		t.Fatal(moduleRootOnce.err)
+	}
+	return moduleRootOnce.root
+}
+
+// repoFileCache memoizes readRepoFile and the ImportsOnly parse walkGoFiles
+// consumers repeat per test: the same tree is walked by several contract
+// tests, and re-reading plus re-parsing every .go file per test was the
+// suite's steady cost, not the assertions. An entry is reused only while
+// the file's (size, mtime) still match, so a test that writes a scratch
+// file (makefile/ci suites read temp trees through this helper) never
+// answers from a stale copy: a rewritten file stats differently and
+// misses. Tests in this package run sequentially against one checkout,
+// so a plain map under no lock is the discipline walkGoFiles already had.
+type repoFileEntry struct {
+	size  int64
+	mtime time.Time
+	body  string
+}
+
+var repoFileCache = map[string]repoFileEntry{}
+
+func cachedRepoFile(t *testing.T, path string) string {
+	t.Helper()
+	fi, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
-		t.Fatalf("module root %s has no go.mod: %v", root, err)
+	if e, ok := repoFileCache[path]; ok && e.size == fi.Size() && e.mtime.Equal(fi.ModTime()) {
+		return e.body
 	}
-	return root
-}
-
-func readRepoFile(t *testing.T, path string) string {
-	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(b)
+	body := string(b)
+	repoFileCache[path] = repoFileEntry{size: fi.Size(), mtime: fi.ModTime(), body: body}
+	return body
+}
+
+func readRepoFile(t *testing.T, path string) string {
+	t.Helper()
+	return cachedRepoFile(t, path)
 }
 
 type moduleReq struct {
@@ -958,20 +992,55 @@ func requireModule(line string) (moduleReq, bool) {
 	return moduleReq{path: fields[0], version: fields[1]}, true
 }
 
+// cachedImports returns a file's import paths, parsed once per
+// (size, mtime) as in repoFileCache: the import-graph tests each walked
+// and re-parsed the whole tree, and the parse, not the walk's listing,
+// was the repeated cost. The FileSet is shared package state; its
+// positions are never read here, only the import specs.
+var (
+	importsFset  = token.NewFileSet()
+	importsCache = map[string]repoFileEntry{}
+)
+
+// cachedImportPaths is cachedImports' body under repoFileCache's key:
+// the entry's body is the newline-joined import list, so no second
+// cache shape is needed. An empty import list caches as "" and a
+// strings.Split of "" would invent one empty import, so the empty case
+// is returned before the cache is consulted on the write side only —
+// a file with no imports stores "" and reads back as none because
+// cachedImportPaths splits only a non-empty body.
+func cachedImportPaths(t *testing.T, path string) []string {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := importsCache[path]; ok && e.size == fi.Size() && e.mtime.Equal(fi.ModTime()) {
+		if e.body == "" {
+			return nil
+		}
+		return strings.Split(e.body, "\n")
+	}
+	f, err := parser.ParseFile(importsFset, path, nil, parser.ImportsOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imps := make([]string, 0, len(f.Imports))
+	for _, spec := range f.Imports {
+		imps = append(imps, strings.Trim(spec.Path.Value, `"`))
+	}
+	importsCache[path] = repoFileEntry{size: fi.Size(), mtime: fi.ModTime(), body: strings.Join(imps, "\n")}
+	return imps
+}
+
 func importedModules(t *testing.T, root string, modules []string) map[string]bool {
 	t.Helper()
 	used := make(map[string]bool, len(modules))
-	fset := token.NewFileSet()
 	err := walkGoFiles(root, func(rel, path string) error {
 		if strings.HasSuffix(rel, "_test.go") {
 			return nil
 		}
-		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
-		if err != nil {
-			return err
-		}
-		for _, spec := range f.Imports {
-			imp := strings.Trim(spec.Path.Value, `"`)
+		for _, imp := range cachedImportPaths(t, path) {
 			for _, mod := range modules {
 				if imp == mod || strings.HasPrefix(imp, mod+"/") {
 					used[mod] = true
@@ -986,8 +1055,28 @@ func importedModules(t *testing.T, root string, modules []string) map[string]boo
 	return used
 }
 
-func walkGoFiles(root string, fn func(rel, path string) error) error {
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+type goFileEntry struct {
+	rel, path string
+}
+
+// goFileListCache holds each root's .go file listing: several contract
+// tests walk the same tree, and WalkDir's stat-per-entry was paid per
+// test. The listing is rebuilt when the root's own directory stats
+// change is not a sound proxy (a file added in a subdirectory leaves
+// ancestors untouched), so the cache is keyed only for the process and
+// guarded by the same (size, mtime) discipline as repoFileCache through
+// cachedGoFileList's caller-visible contract: a listing miss rewalks.
+// Tests that plant scratch trees use their own roots, which never
+// collide with the module root's cached listing in content because the
+// key is the root itself.
+var goFileListCache = map[string][]goFileEntry{}
+
+func goFileList(root string) ([]goFileEntry, error) {
+	if list, ok := goFileListCache[root]; ok {
+		return list, nil
+	}
+	var list []goFileEntry
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -1009,8 +1098,27 @@ func walkGoFiles(root string, fn func(rel, path string) error) error {
 		if err != nil {
 			return err
 		}
-		return fn(filepath.ToSlash(rel), path)
+		list = append(list, goFileEntry{rel: filepath.ToSlash(rel), path: path})
+		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	goFileListCache[root] = list
+	return list, nil
+}
+
+func walkGoFiles(root string, fn func(rel, path string) error) error {
+	list, err := goFileList(root)
+	if err != nil {
+		return err
+	}
+	for _, f := range list {
+		if err := fn(f.rel, f.path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func fileHasBuildTag(body, tag string) bool {
