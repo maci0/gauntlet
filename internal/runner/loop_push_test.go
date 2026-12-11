@@ -576,3 +576,57 @@ func TestDrawIndexMatchesReferenceDraw(t *testing.T) {
 		}
 	}
 }
+
+// TestDrawIndexMatchesReferenceDrawMultiDigitTry pins the two-digit try
+// counter the grid above never reaches (its deepest rejection is try
+// 1): digits past the first are written most-significant first into a
+// 20-byte buffer, so a digit-order fault there reads as a different
+// try's draw while every one-digit case still matches. The pairs are
+// the first found where n = MaxUint64/3 + 1 rejects past try 9; the premise check
+// fails loudly if the reference ever stops reaching a multi-digit try.
+func TestDrawIndexMatchesReferenceDrawMultiDigitTry(t *testing.T) {
+	mix := func(x uint64) uint64 {
+		x += 0x9e3779b97f4a7c15
+		x = (x ^ x>>30) * 0xbf58476d1ce4e5b9
+		x = (x ^ x>>27) * 0x94d049bb133111eb
+		return x ^ x>>31
+	}
+	ref := func(seed uint64, key string, n int64) (int64, uint64) {
+		ceil := (^uint64(0) / uint64(n)) * uint64(n)
+		for try := uint64(0); ; try++ {
+			h := uint64(14695981039346656037)
+			for i := 0; i < len(key); i++ {
+				h ^= uint64(key[i])
+				h *= 1099511628211
+			}
+			h *= 1099511628211
+			for _, c := range []byte(strconv.FormatUint(try, 10)) {
+				h ^= uint64(c)
+				h *= 1099511628211
+			}
+			if v := mix(seed ^ h); v < ceil {
+				return int64(v % uint64(n)), try
+			}
+		}
+	}
+	// n = MaxUint64/3 + 1: two thirds of all words are rejected on each
+	// try, so a seed that rejects ten times in a row is found quickly
+	// in a linear scan and is stable.
+	const n = int64(^uint64(0)/3 + 1)
+	for _, tc := range []struct {
+		seed uint64
+		key  string
+	}{
+		{41658, "a1"},
+		{26293, "a"},
+		{67016, "a1"},
+	} {
+		want, try := ref(tc.seed, tc.key, n)
+		if try < 10 {
+			t.Fatalf("premise broken: drawIndex64(%d, %q, %d) accepted at try %d, want a multi-digit try", tc.seed, tc.key, n, try)
+		}
+		if got := drawIndex64(tc.seed, tc.key, n); got != want {
+			t.Errorf("drawIndex64(seed=%d, key=%q, n=%d) = %d, reference %d (try %d)", tc.seed, tc.key, n, got, want, try)
+		}
+	}
+}
