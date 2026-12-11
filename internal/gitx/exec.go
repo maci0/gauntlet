@@ -533,13 +533,9 @@ func lowerASCII(s string) string {
 // are written by this tool, not by the operator, so a repository that asks for
 // them to be signed does not get them.
 func isSignToggle(key string) bool {
-	switch {
-	case strings.EqualFold(key, "commit.gpgsign"),
-		strings.EqualFold(key, "tag.gpgsign"),
-		strings.EqualFold(key, "push.gpgsign"):
-		return true
-	}
-	return false
+	return strings.EqualFold(key, "commit.gpgsign") ||
+		strings.EqualFold(key, "tag.gpgsign") ||
+		strings.EqualFold(key, "push.gpgsign")
 }
 
 func (r *Repo) execGit(ctx context.Context, stdin io.Reader, timeout time.Duration, args ...string) ([]byte, error) {

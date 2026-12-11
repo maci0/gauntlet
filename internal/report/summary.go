@@ -79,7 +79,7 @@ func collectTotals(dirs []Dir) Totals {
 			continue
 		}
 		t.counts.Add(d.Stats.Counts())
-		i, dl, tok, _, tm, hl := d.Stats.Totals()
+		i, dl, tok, _, _, hl := d.Stats.Totals()
 		// Each directory's figures already saturate where they were folded
 		// (see runner's bounded totals), so a plain sum here is the one
 		// place a run-wide figure could still wrap: saturate likewise.
@@ -90,7 +90,6 @@ func collectTotals(dirs []Dir) Totals {
 		t.ins = addSaturating(t.ins, i)
 		t.del = addSaturating(t.del, dl)
 		t.tokens = addSaturating(t.tokens, tok)
-		_ = tm // timed is folded below over the per-agent rows, the set agentTime sums
 		t.haveLines = t.haveLines || hl
 		t.loops = addSaturating(t.loops, d.Loops)
 		t.commitRuns = addSaturating(t.commitRuns, d.Stats.CommitRuns())
@@ -170,26 +169,10 @@ func addSaturating(a, b int) int {
 	return a + b
 }
 
-// failedCount sums the two buckets the Failed line names. The plain sum
-// wraps past the ceiling: a Counts merged from two directories each at the
-// ceiling reads as a negative tally, so fold saturating like every other
-// figure collectTotals merges.
+// failedCount sums the two buckets the Failed line names, saturating
+// like every other figure collectTotals merges.
 func failedCount(c runner.Counts) int {
 	return addSaturating(c.Fail, c.Timeout)
-}
-
-// totalCount is Counts.Total() folded saturating, for the same reason
-// failedCount exists: Total() is a plain sum, and buckets merged from
-// handoffs at the ceiling wrap it negative, printing a negative review
-// count for the largest run. Folding in field order with addSaturating
-// holds the sum at the ceiling; a negative bucket contributes nothing,
-// as addSaturating already reads a negative addend.
-func totalCount(c runner.Counts) int {
-	total := 0
-	for _, n := range []int{c.OK, c.Fail, c.Timeout, c.Skipped, c.Interrupted, c.Conflict, c.Other} {
-		total = addSaturating(total, n)
-	}
-	return total
 }
 
 // addSaturatingDuration is addSaturating for a summed wall time: agent
@@ -228,7 +211,7 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 			fmt.Fprintf(out, "    url     %s\n", pr.URL)
 		}
 	}
-	fmt.Fprintf(out, "%s %d\n", pal.Blue("Total reviews run:"), totalCount(t.counts))
+	fmt.Fprintf(out, "%s %d\n", pal.Blue("Total reviews run:"), t.counts.Total())
 	fmt.Fprintf(out, "  Passed: %s\n", pal.Green(fmt.Sprint(t.counts.OK)))
 	fmt.Fprintf(out, "  Failed: %s\n", pal.Red(fmt.Sprint(failedCount(t.counts))))
 	for _, row := range []struct {

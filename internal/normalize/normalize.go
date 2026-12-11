@@ -448,13 +448,9 @@ func asciiLower(c byte) byte {
 // maybeResult anchors on the exact uppercase protocol words, colon included.
 func maybeResult(s string) bool {
 	t := anchoredStart(s, "")
-	switch {
-	case strings.HasPrefix(t, "RESULT:"), strings.HasPrefix(t, "PATH:"),
-		strings.HasPrefix(t, "RELEVANT:"), strings.HasPrefix(t, "COMMIT:"),
-		strings.HasPrefix(t, "SUBJECT:"):
-		return true
-	}
-	return false
+	return strings.HasPrefix(t, "RESULT:") || strings.HasPrefix(t, "PATH:") ||
+		strings.HasPrefix(t, "RELEVANT:") || strings.HasPrefix(t, "COMMIT:") ||
+		strings.HasPrefix(t, "SUBJECT:")
 }
 
 // maybeProgress gates progressRe: an anchored verb at a word boundary.

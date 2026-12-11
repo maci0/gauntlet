@@ -9,13 +9,10 @@ import (
 	"github.com/rivo/uniseg"
 )
 
-// Cells is how many terminal columns s occupies.
-//
-// Neither bytes nor runes answer that. A CJK glyph is two columns wide and a
-// combining mark is none, so a column budget counted either way lets a review
-// name from the reviewed tree push everything after it out of line. The
-// dashboard already measures this way; these listings are the same text on
-// the same terminal, and were the last place still counting something else.
+// Cells is how many terminal columns s occupies: neither bytes nor runes
+// answer that (a CJK glyph is two columns, a combining mark none), so a
+// column budget counted either way lets a wide review name push the rest
+// of its line out of line.
 func Cells(s string) int { return uniseg.StringWidth(s) }
 
 // PadCells right-pads s to w terminal columns. fmt's %-*s pads to a rune

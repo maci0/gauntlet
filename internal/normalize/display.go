@@ -348,8 +348,7 @@ func Clip(s string, max int) string {
 	if len(s) <= max {
 		return Repair(s)
 	}
-	win, more := cutWindow(s, max)
-	_ = more
+	win, _ := cutWindow(s, max)
 	return clipRunes(win, max)
 }
 

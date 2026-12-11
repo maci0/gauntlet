@@ -10,17 +10,14 @@ import (
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
-// A Counts merged from handoffs at the ceiling in two buckets wraps
-// Counts.Total() (a plain sum) negative; the printed total folds
-// saturating, so the largest run reads at the ceiling, not below zero.
 // A negative accumulator likewise contributes only its addend.
 func TestTotalCountSaturates(t *testing.T) {
 	max := int(^uint(0) >> 1)
-	if got := totalCount(runner.Counts{OK: max, Fail: max}); got != max {
-		t.Errorf("totalCount at ceiling = %d, want %d", got, max)
+	if got := (runner.Counts{OK: max, Fail: max}).Total(); got != max {
+		t.Errorf("Counts.Total at ceiling = %d, want %d", got, max)
 	}
-	if got := totalCount(runner.Counts{OK: 2, Fail: 3}); got != 5 {
-		t.Errorf("totalCount(2,3) = %d, want 5", got)
+	if got := (runner.Counts{OK: 2, Fail: 3}).Total(); got != 5 {
+		t.Errorf("Counts.Total(2,3) = %d, want 5", got)
 	}
 	if got := addSaturating(-4, 3); got != 3 {
 		t.Errorf("addSaturating(-4,3) = %d, want 3", got)
