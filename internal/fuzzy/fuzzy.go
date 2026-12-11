@@ -63,7 +63,36 @@ func Sort(names []string) {
 	if len(names) < 2 {
 		return
 	}
+	if plainNames(names) {
+		slices.Sort(names)
+		return
+	}
 	slices.SortFunc(names, Comparator())
+}
+
+// plainNames reports whether every name is lowercase ASCII letters, digits,
+// and hyphens only. Such names collate exactly as their bytes order —
+// hyphen below digits below letters in both orders — so a byte sort gives
+// the collation order without building a collator or locking one per
+// comparison. Every built-in review and agent name is in this class.
+func plainNames(names []string) bool {
+	for _, n := range names {
+		if !plainName(n) {
+			return false
+		}
+	}
+	return true
+}
+
+func plainName(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '-' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // Comparator returns the three-way comparison Sort orders by, for a caller

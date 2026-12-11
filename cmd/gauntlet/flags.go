@@ -1650,8 +1650,13 @@ func spellFlags(names []string) string {
 		inNames[n] = true
 	}
 	paired := map[string]bool{}
+	longForms := map[string]string{}
 	for _, g := range helpGroups {
 		for _, f := range g.Flags {
+			if f.Short == "" {
+				continue
+			}
+			longForms[f.Short] = "/--" + f.Long
 			if inNames[f.Short] && inNames[f.Long] {
 				paired[f.Long] = true
 			}
@@ -1662,27 +1667,20 @@ func spellFlags(names []string) string {
 		if paired[n] {
 			continue
 		}
-		spelled = append(spelled, spellFlag(n)+longForm(n))
+		spelled = append(spelled, spellFlag(n)+longFormOf(longForms, n))
 	}
 	return strings.Join(spelled, ", ")
 }
 
-// longForm is the "/--dir" beside a shorthand, empty for a flag registered
+// longFormOf is the "/--dir" beside a shorthand, empty for a flag registered
 // under its long name only. The pairs are the help table's, which a test holds
 // against the registered flags, so neither this nor the screen can fall behind
 // the parser.
-func longForm(short string) string {
+func longFormOf(longForms map[string]string, short string) string {
 	if utf8.RuneCountInString(short) != 1 {
 		return ""
 	}
-	for _, g := range helpGroups {
-		for _, f := range g.Flags {
-			if f.Short == short {
-				return "/--" + f.Long
-			}
-		}
-	}
-	return ""
+	return longForms[short]
 }
 
 // enhanceFlagError rewrites the flag package's own failure messages. The

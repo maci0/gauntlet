@@ -357,6 +357,19 @@ func FuzzClosest(f *testing.F) {
 
 var foldSink string
 
+var sortSink []string
+
+func BenchmarkSortASCII(b *testing.B) {
+	base := []string{"sec-review", "a11y-review", "code-review", "error-review", "lint-review", "mobile-review", "privacy-review", "api-review", "arch-review", "authz-review", "build-review", "cli-review", "compat-review", "concurrency-review", "config-review", "container-review", "db-review", "deps-review", "doc-review", "fuzz-review", "gitops-review", "helm-review", "i18n-review", "quick", "standard", "zeta-review", "alpha-review", "beta-review", "gamma-review", "delta-review", "omega-review", "kappa-review", "lambda-review", "sigma-review", "theta-review", "vector-review", "query-review", "cache-review", "perf-review", "hotpath-review", "webperf-review", "sec2-review", "x-review", "y-review", "z-review", "w-review", "v-review", "u-review", "t-review"}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		got := slices.Clone(base)
+		Sort(got)
+		sortSink = got
+	}
+}
+
 func BenchmarkFold(b *testing.B) {
 	inputs := []string{"cafe-review", "CAFE-REVIEW", "plain", "already"}
 	b.ReportAllocs()

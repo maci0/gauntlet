@@ -21,6 +21,10 @@ import (
 	"github.com/maci0/gauntlet/internal/report"
 )
 
+// commandNamePattern matches a flat command path: one or more words.
+// Package-level so the pattern compiles once per test binary, not per run.
+var commandNamePattern = regexp.MustCompile(`^[^\s]+( [^\s]+)*$`)
+
 // The schema is checked by hand. Fetching the document at test time, or
 // pulling in a JSON Schema library, would make the suite depend on a network
 // and on a parser this module does not otherwise have. The rules below are
@@ -780,7 +784,7 @@ func checkClispec(t *testing.T, raw []byte) {
 		t.Errorf("missing error kind %s", kind)
 	}
 
-	namePattern := regexp.MustCompile(`^[^\s]+( [^\s]+)*$`)
+	namePattern := commandNamePattern
 	fieldTypes := map[string]bool{
 		"string": true, "integer": true, "number": true,
 		"boolean": true, "object": true, "array": true,
