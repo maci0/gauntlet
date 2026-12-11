@@ -469,15 +469,17 @@ func hasASCIILetter(s string) bool {
 // judged byte-wise at all — and the regex pass runs on the rare
 // non-ASCII line. Overmatching only costs that pass.
 func maybeError(s string) bool {
-	if !utf8.ValidString(s) {
-		return true
-	}
+	// One pass: a non-ASCII byte trips outright, no validity answer
+	// needed — an invalid sequence holds a byte >= 0x80 by definition,
+	// so this trips on invalid text exactly where ValidString did, and
+	// on a valid non-ASCII rune at its lead byte as the old scan did.
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
 			return true
 		}
-	}
-	for i := 0; i+3 <= len(s); i++ {
+		if i+3 > len(s) {
+			break
+		}
 		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32
 		switch [3]byte{a, b, c} {
 		case [3]byte{'e', 'r', 'r'}, [3]byte{'f', 'a', 'i'}, [3]byte{'p', 'a', 'n'},

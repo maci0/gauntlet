@@ -24,7 +24,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf8"
 )
 
 // SleepCtx waits for d, reporting false if ctx ends first.
@@ -291,18 +290,24 @@ type secretHints struct {
 
 func secretHintsOf(s string) secretHints {
 	var h secretHints
-	if strings.Contains(s, "://") {
-		h.url = true
-	}
-	if !utf8.ValidString(s) {
-		return secretHints{url: h.url, assign: true, flagAuth: true, prefix: true}
-	}
+	// One pass does the work the "://" search, the validity scan, the
+	// non-ASCII scan, and the trigram scan each did separately. The
+	// trigram switch sets url on "://" exactly as Contains did, and a
+	// non-ASCII byte trips every other bit outright: that shortcut
+	// needs no validity answer, because an invalid sequence holds a
+	// byte >= 0x80 by definition (a lone continuation or a lead), so
+	// the byte test that replaces ValidString trips on invalid text
+	// exactly where ValidString did, and a valid non-ASCII rune trips
+	// it at its lead byte just as the old scan tripped at its first
+	// byte. The early return on all bits set keeps a line that hits
+	// everything at one scan; a no-secret line pays the one pass.
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
 			return secretHints{url: h.url, assign: true, flagAuth: true, prefix: true}
 		}
-	}
-	for i := 0; i+3 <= len(s); i++ {
+		if i+3 > len(s) {
+			break
+		}
 		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32
 		switch [3]byte{a, b, c} {
 		case [3]byte{':', '/', '/'}:
