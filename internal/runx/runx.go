@@ -61,15 +61,13 @@ const WaitGrace = 10 * time.Second
 // mu, and Bytes returns a copy, since handing the buffer's own slice to a
 // caller racing a late Write would still race whatever copy the caller
 // then reads from it, and the buffer's own slice would alias the next
-// Write. Hit's direct read is ordered only after the copy goroutines
-// have been joined (Cmd.Run returning) with no grandchild holding the
-// pipe; a read concurrent with Write races on it, so callers read
-// Capped instead.
+// Write. A direct read of Hit races that late Write, so callers read
+// Capped instead; Hit stays exported only as the flag Capped reports.
 type Writer struct {
 	mu    sync.Mutex
 	buf   bytes.Buffer
 	Limit int
-	Hit   bool // guarded by mu; read it through Capped()
+	Hit   bool // written under mu in Write; read it through Capped()
 }
 
 func (w *Writer) Write(p []byte) (int, error) {
@@ -94,7 +92,8 @@ func (w *Writer) Write(p []byte) (int, error) {
 
 // Capped reports whether the cap was exceeded. It is the read-side half of
 // Hit: a direct read of the field races a late Write still running after
-// WaitDelay.
+// WaitDelay, including the read after a Run that returned on WaitDelay
+// while a grandchild still held the pipe.
 func (w *Writer) Capped() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()

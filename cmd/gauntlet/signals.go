@@ -57,8 +57,9 @@ func watchSignals(ctx context.Context, stop context.CancelFunc, out io.Writer, g
 // watchInterrupts is watchSignals' Interrupt/SIGTERM stage machine, split out
 // so a test can drive it through an ordinary channel: signal.Notify fans every
 // delivery out to all registered channels, so a test that signals the process
-// would leave handlers behind for the next one. watchSignals itself unregisters
-// on ctx.Done.
+// would leave handlers behind for the next one. watchSignals unregisters on
+// ctx.Done via its goroutines' deferred signal.Stop; a force-kill exits the
+// process first, so that unregister never runs on that path (and need not).
 //
 // kill runs before exit because os.Exit runs no deferred function: the group
 // kill every agent launch defers on its own return is the one release the
