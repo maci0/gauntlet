@@ -382,7 +382,14 @@ func BenchmarkSortASCII(b *testing.B) {
 	// clone and the GC it feeds (~2-3x the sort at this size, varying run
 	// to run) as Sort's cost, hiding a Sort regression under clone
 	// variance. The reset keeps the timed region to Sort alone, the way
-	// the journal benchmarks rebuild their seeded index there.
+	// the journal benchmarks rebuild their seeded index there. The
+	// result is checked every iteration, for the same reason as
+	// BenchmarkClosest: a sink read only after the loop proves only the
+	// last call, so a Sort that stopped sorting on some iterations
+	// while the last still sorted would pass and report the skipped
+	// work as a speed-up. The compare is charged to the loop, as there;
+	// b.Loop requires a running timer at the iteration head, so it
+	// cannot stop before the check.
 	sortSink = slices.Clone(base)
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -391,6 +398,9 @@ func BenchmarkSortASCII(b *testing.B) {
 		copy(sortSink, base)
 		b.StartTimer()
 		Sort(sortSink)
+		if !slices.Equal(sortSink, want) {
+			b.Fatalf("Sort(%q) = %q, want byte-sorted %q", base, sortSink, want)
+		}
 	}
 	b.StopTimer()
 	if !slices.Equal(sortSink, want) {
@@ -433,6 +443,9 @@ func BenchmarkSortCollation(b *testing.B) {
 		copy(sortSink, base)
 		b.StartTimer()
 		Sort(sortSink)
+		if !slices.Equal(sortSink, want) {
+			b.Fatalf("Sort(%q) = %q, want collated %q", base, sortSink, want)
+		}
 	}
 	b.StopTimer()
 	if !slices.Equal(sortSink, want) {

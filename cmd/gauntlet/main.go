@@ -169,12 +169,16 @@ func resolveStamped(stamped string, bi *debug.BuildInfo) string {
 // same reason: the toolchain stamps the experiment set that differs
 // from its baseline into every binary, so a GOEXPERIMENT=greenteagc
 // build read alike as plain while running an experiment the shipped
-// empty set never enables; an empty recording (the shipped default set,
-// or no line at all) names none. -ldflags does not travel: the shipped
-// build stamps the version through it, so naming it would mark the
-// release binary itself as odd. A -toolexec wrapper is recorded nowhere
-// in the binary, so no name here can carry it; the Makefile refuses it
-// beside a timed figure instead.
+// empty set never enables; an experiment beside the shipped build's
+// pinned empty set (and GOFIPS140=off) — GOEXPERIMENT=simd, the stem
+// the Makefile's bench guard refuses by name — or an ambient
+// `go env GOEXPERIMENT` turns on code generation this figure never
+// ran, yet read alike as plain. An empty recording (the shipped
+// default set, or no line at all) names none. -ldflags does not
+// travel: the shipped build stamps the version through it, so naming
+// it would mark the release binary itself as odd. A -toolexec wrapper
+// is recorded nowhere in the binary, so no name here can carry it; the
+// Makefile refuses it beside a timed figure instead.
 func buildMode(bi *debug.BuildInfo) string {
 	if bi == nil {
 		return ""
