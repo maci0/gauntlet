@@ -126,7 +126,7 @@ func TestSiteAccentIsTheMarkInk(t *testing.T) {
 	for i, scheme := range []string{"light", "dark"} {
 		accent := pair[i]
 		hue := siteHue(accent)
-		if d := math.Abs(hue - siteHue(markInk)); d > 1.0 {
+		if d := hueDistance(hue, siteHue(markInk)); d > 1.0 {
 			t.Errorf("--accent %s-scheme %s is hue %.1f, want the mark's hue %.1f (the page has a second palette)",
 				scheme, accent, hue, siteHue(markInk))
 		}
@@ -161,6 +161,35 @@ func TestSiteHueWrapsNegativeRed(t *testing.T) {
 	if got := siteHue("#ff0080"); got < 0 || got >= 360 {
 		t.Errorf("siteHue(#ff0080) = %v, want in [0, 360)", got)
 	}
+	// Hue is circular: #ff0001 (359.76°) and #ff0100 (0.24°) sit half a
+	// degree apart across the 0/360 seam, so a plain absolute difference
+	// (359.5) would fail a same-hue accent that merely crosses the seam.
+	if d := hueDistance(siteHue("#ff0001"), siteHue("#ff0100")); d > 1.0 {
+		t.Errorf("hueDistance across the 0/360 seam = %.3f, want at most 1.0", d)
+	}
+	// An achromatic color has no hue (-1): it must not read as near any hue.
+	a := siteHue("#808080")
+	if a != -1 {
+		t.Errorf("siteHue(#808080) = %v, want -1 (no hue)", a)
+	}
+	if d := hueDistance(a, siteHue(markInk)); d <= 1.0 {
+		t.Errorf("an achromatic accent read within %.3f degrees of the mark hue, want a miss", d)
+	}
+}
+
+// hueDistance is the circular distance between two hues in degrees, at
+// most 180. A negative hue (achromatic, -1) has no position on the circle,
+// so its distance to any hue is a full half-turn plus one: always a miss
+// against a one-degree tolerance.
+func hueDistance(a, b float64) float64 {
+	if a < 0 || b < 0 {
+		return 181
+	}
+	d := math.Mod(math.Abs(a-b), 360)
+	if d > 180 {
+		d = 360 - d
+	}
+	return d
 }
 
 // TestTheTerminalWordmarkIsTheMarkInk holds the dashboard wordmark to the
@@ -285,8 +314,8 @@ func TestTheSiteDeclaresOneTypeAndOneRadius(t *testing.T) {
 	if m == nil {
 		t.Fatal("--radius is not a pixel length to check")
 	}
-	if px, _ := strconv.Atoi(m[1]); px > 2 {
-		t.Errorf("--radius is %dpx; the page's corners stay at 2px, the near-square frame the terminal draws, not a rounded-card radius", px)
+	if px, err := strconv.ParseUint(m[1], 10, 64); err != nil || px > 2 {
+		t.Errorf("--radius is %spx; the page's corners stay at 2px, the near-square frame the terminal draws, not a rounded-card radius", m[1])
 	}
 }
 
@@ -548,8 +577,11 @@ func TestSiteReflowsWithoutHorizontalScroll(t *testing.T) {
 	// 320 CSS pixels is the narrower of the two reflow widths; a page may not
 	// demand more of either axis than the viewport has.
 	if hit := siteMinWidthRe.FindStringSubmatch(block); hit != nil {
-		if w, _ := strconv.Atoi(hit[1]); w > 320 {
-			t.Errorf("the style sheet demands %dpx of horizontal room, over the 320px reflow width", w)
+		// ParseUint, not Atoi: a digit string past int range must read as
+		// over the floor, not saturate to MaxInt and compare by luck (and
+		// a future narrowing would wrap it under). Compare in uint64.
+		if w, err := strconv.ParseUint(hit[1], 10, 64); err != nil || w > 320 {
+			t.Errorf("the style sheet demands %s px of horizontal room, over the 320px reflow width", hit[1])
 		}
 	}
 }

@@ -1073,8 +1073,18 @@ func TestRunsJSONOmitsTheTimeoutCountOnAFoldedRow(t *testing.T) {
 	if _, present := obj["timeouts_folded"]; present {
 		t.Fatalf("a folded row carries the index marker: %s", raw)
 	}
-	if obj["failed"] != float64(1) {
-		t.Fatalf("failed = %v, want 1: %s", obj["failed"], raw)
+	// Decode with UseNumber: a plain decode reads every JSON number as
+	// float64, where a count past 2^53 rounds to a neighbour and this
+	// equality would pass for the wrong value (the same trap
+	// TestShowPreservesExactNumbers pins on the replay path).
+	var numObj map[string]any
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	if err := dec.Decode(&numObj); err != nil {
+		t.Fatal(err)
+	}
+	if numObj["failed"] != json.Number("1") {
+		t.Fatalf("failed = %v, want 1: %s", numObj["failed"], raw)
 	}
 }
 
