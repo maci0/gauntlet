@@ -287,7 +287,10 @@ var signalValueRe = regexp.MustCompile(`^[\p{L}\p{M}\p{N}._/+-]+$`)
 // leaves the review to the built-in rules.
 func (r Review) Signals() []string {
 	if m, ok := r.cachedMetadata(); ok {
-		return m.signals
+		// A copy: the cached slice is shared by every concurrent caller,
+		// and handing out its backing array lets one caller rewrite
+		// another's view (see Names).
+		return append([]string(nil), m.signals...)
 	}
 	body, err := r.Body()
 	if err != nil {

@@ -485,12 +485,27 @@ func scheduleFor(d *dirRun, opts *options, excluded map[string]bool) ([]string, 
 // bufio.Reader over the same file reads ahead and drops what it buffered, so
 // a later prompt in the run would answer from EOF. Piped answers hit this
 // first: bufio takes every line the pipe holds in its first read.
-var stdin = bufio.NewReader(os.Stdin)
+//
+// stdinMu serializes the two callers that share the reader (confirm and
+// confirmCommit, both reached from the command line): bufio.Reader is not
+// safe for concurrent use, and its read-ahead makes an unsynchronized pair
+// of reads lose or garble an answer rather than merely race a counter.
+var (
+	stdin   = bufio.NewReader(os.Stdin)
+	stdinMu sync.Mutex
+)
 
 // answeredYes reads one line from in and reports whether it accepts the
 // prompt. defaultYes is what an empty answer means, and is set by the
-// [Y/n] or [y/N] the prompt prints.
+// [Y/n] or [y/N] the prompt prints. The shared stdin reader is taken under
+// stdinMu here, at the one read site, so no caller can forget it; a caller's
+// own reader (a test's, stack_preflight's) is a different reader, never the
+// shared one, so it needs no lock.
 func answeredYes(in *bufio.Reader, defaultYes bool) (bool, bool) {
+	if in == stdin {
+		stdinMu.Lock()
+		defer stdinMu.Unlock()
+	}
 	line, err := in.ReadString('\n')
 	if err != nil && line == "" {
 		return false, false
