@@ -6,6 +6,8 @@ package journal
 import (
 	"errors"
 	"math"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +117,27 @@ func TestSeedErrorSaturatesDroppedCount(t *testing.T) {
 // A Write racing CloseQuiet must not vanish silently: the first
 // post-close event is counted dropped and named, and a Flush after
 // close neither reopens the error nor appends to the closed file.
+// A generation counter planted at MaxUint64 must saturate, not wrap to 0:
+// 0 is the value a missing index.gen reads as, so wrapping would collide
+// with a cache seeded before any rewrite and let a stale id survive it.
+func TestIndexGenerationSaturatesAtMaxUint64(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	if err := os.WriteFile(indexGenPath(), []byte(strconv.FormatUint(math.MaxUint64, 10)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeIndex([]Summary{{RunID: "gen-max-run"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := indexGeneration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != math.MaxUint64 {
+		t.Fatalf("generation after rewrite at ceiling = %d, want %d (wrapped to missing)", got, uint64(math.MaxUint64))
+	}
+}
+
 func TestWriteAfterCloseQuietIsCountedAndNamed(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	now := time.Now()

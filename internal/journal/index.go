@@ -1551,7 +1551,14 @@ func commitIndex(write func(io.Writer) error) error {
 	// under the same lock, so the next append in any process re-derives
 	// trust from the counter before it consults its cache.
 	current, _ := indexGeneration()
+	// Saturate at MaxUint64 rather than wrap to 0, the value a missing or
+	// unparsable counter reads as: a wrap would collide with a cache seeded
+	// before any rewrite, and a stale id would survive it. At the ceiling
+	// invalidation stops naming rewrites; it takes 2^64 rewrites to get there.
 	next := current + 1
+	if current == math.MaxUint64 {
+		next = current
+	}
 	cachedIndexState.Lock()
 	cachedIndexState.gen = next
 	cachedIndexState.genKnown = true

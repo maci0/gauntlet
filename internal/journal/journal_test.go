@@ -53,6 +53,15 @@ func TestRunIDKeepsTheWholeProcessID(t *testing.T) {
 	if a, b := runIDFor(now, 0x2340), runIDFor(now, 0x12340); a == b {
 		t.Fatalf("pids differing above bit 16 produced the same run id %q", a)
 	}
+	// A negative stated pid has no hex form: %x of -1 is "-1", so the id
+	// would read "<stamp>--1" and hexPID would refuse its tail. The clamp
+	// reads as pid 0, which orders as the number it is.
+	if got := runIDFor(now, -1); got != stamp+"-0" {
+		t.Errorf("run id for pid -1 = %q, want %q", got, stamp+"-0")
+	}
+	if got := runIDFor(now, math.MinInt); got != stamp+"-0" {
+		t.Errorf("run id for pid MinInt = %q, want %q", got, stamp+"-0")
+	}
 }
 
 // The listing, the prune window, and the quarantine window are all ordered by

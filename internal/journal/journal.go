@@ -98,7 +98,11 @@ var ErrInvalidRunID = errors.New("invalid run id")
 // runIDFor is NewRunID for a stated pid, so the one thing the id has to
 // guarantee can be tested against pids no live pair could be.
 func runIDFor(now time.Time, pid int) string {
-	return fmt.Sprintf("%s-%x", now.UTC().Format("20060102T150405Z"), pid)
+	// A negative pid has no hex id: %x of -1 is "-1", so the id reads
+	// "<stamp>--1", ValidRunID accepts it, and hexPID refuses the "-1" tail,
+	// dropping same-second numeric order. Clamp to 0, which hexPID reads as
+	// pid 0. os.Getpid never goes negative; only a stated pid reaches this.
+	return fmt.Sprintf("%s-%x", now.UTC().Format("20060102T150405Z"), max(pid, 0))
 }
 
 // runIDStampLen is the length of the stamp field runIDFor writes.
