@@ -77,14 +77,20 @@ func hasSpeedFlag(flags []speedFlag, name string) bool {
 }
 
 // speedFlagEnabled reports whether one occurrence enables its flag.
-// A bool flag written -flag=false (or 0) disables it and a bare or
-// -flag=true enables it; the space form (-race false) does not bind a
-// value, so it enables. Only the attached = spelling can disable, and
-// only an explicit false/0 does: any other value is what go test
-// refuses or enables, never a shipped figure's pass, so judging it
-// enabled refuses rather than passes an instrumented figure.
+// Only a bool flag can be written off: -race=false (or 0) disables it,
+// a bare or -flag=true enables it, and the space form (-race false)
+// does not bind a value, so it enables. A non-bool flag's =value is its
+// argument, never a switch: -cpuprofile=false names the profile file
+// "false" and -bench=0 selects no benchmark, so judging those values
+// off passed a profile taken under -race and a figure over zero units
+// as a clean shipped run. Any =value on a non-bool flag enables it.
 func speedFlagEnabled(f speedFlag) bool {
 	if !f.hasEq {
+		return true
+	}
+	switch f.name {
+	case "race", "cover", "asan", "msan":
+	default:
 		return true
 	}
 	switch strings.ToLower(strings.Trim(f.value, `"'`+"`")) {
@@ -346,6 +352,11 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"covermode sets cover", "$(GO) test -bench=. -covermode=count ./...", true},
 		{"coverpkg sets cover", "$(GO) test -bench=. -coverpkg=./pkg ./...", true},
 		{"race explicitly off", "$(GO) test -bench=. -race=false ./...", false},
+		{"cover explicitly off", "$(GO) test -bench=. -cover=false ./...", false},
+		{"cpuprofile=false names a file, not off", "$(GO) test -cpuprofile=false -race ./...", true},
+		{"bench=0 beside race still a speed pairing", "$(GO) test -bench=0 -race ./...", true},
+		{"coverprofile=false names a file under race", "$(GO) test -bench=. -coverprofile=false -race ./...", true},
+		{"gcflags=false is an argument, not off", "$(GO) test -bench=. -gcflags=false ./...", true},
 		{"race space false still on", "$(GO) test -bench=. -race false ./...", true},
 		{"benchmem is not bench", "$(GO) test -benchmem ./...", false},
 		{"race without a speed flag", "$(GO) test -race ./...", false},
