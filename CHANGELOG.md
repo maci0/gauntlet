@@ -22,6 +22,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Fixed
+
+- The history prune now also drops index rows naming no journal under `runs/`
+  (and id-less rows) on a within-bound prune that moves nothing, so `gauntlet
+  runs` and doctor stop reporting a disagreement no listing can repair.
+
 ### Added
 
 - `make setup`: one fresh-clone entry point running `make doctor`, `make

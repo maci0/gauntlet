@@ -1072,8 +1072,12 @@ against process death; durable writes are needed for power loss.
 Retention moves runs beyond `--keep-runs` (default 200) into `pruned/`, with
 an equally bounded quarantine. `0` keeps everything. `gauntlet runs --restore`
 moves a quarantined run back; eviction from quarantine unlinks it and is
-reported. The index is compacted before journals move. Ordering uses start
-time, so a long run can fall outside the newest N when it closes.
+reported. The index rows are read before journals move and the index is
+compacted after the moves, so a journal whose rename failed keeps its row
+(its Close-only fields survive); the same compaction drops rows naming no
+journal under runs/ and id-less rows, even when the bound moves nothing.
+Ordering uses start time, so a long run can fall outside the newest N when
+it closes.
 
 Open journals are protected regardless of age: writers hold shared `flock`s,
 and pruning requires an exclusive lock. A process-local registry also protects

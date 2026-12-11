@@ -91,8 +91,10 @@ func TestPruneDropsBothCopies(t *testing.T) {
 }
 
 // A row naming no run cannot be shown or matched, so the prune index
-// rewrite drops it instead of copying it forward unboundedly; the bound
-// being a no-op (nothing to move) leaves the index untouched.
+// rewrite drops it instead of copying it forward unboundedly, and it does
+// so even when the bound moves no journal: the rewrite is also what retires
+// a row whose journal is gone, which no listing can show and nothing else
+// drops.
 func TestPruneRewriteDropsIdlessRows(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GAUNTLET_HOME", home)
@@ -111,10 +113,10 @@ func TestPruneRewriteDropsIdlessRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	if res, err := Prune(100); err != nil || res.Moved != 0 {
-		t.Fatalf("Prune(100) = %+v, %v; want a no-op", res, err)
+		t.Fatalf("Prune(100) = %+v, %v; want no journal moved", res, err)
 	}
-	if rows := readIndexFile(t); len(rows) != 3 {
-		t.Fatalf("a no-op prune holds %d index rows, want the id-less row left in place", len(rows))
+	if rows := readIndexFile(t); len(rows) != 2 {
+		t.Fatalf("a within-bound prune holds %d index rows, want the id-less row dropped", len(rows))
 	}
 	if res, err := Prune(1); err != nil || res.Moved != 1 {
 		t.Fatalf("Prune(1) = %+v, %v; want one run moved", res, err)
@@ -122,6 +124,37 @@ func TestPruneRewriteDropsIdlessRows(t *testing.T) {
 	rows := readIndexFile(t)
 	if len(rows) != 1 || !rows["20260825T100000Z-0002"] {
 		t.Fatalf("after the rewrite the index holds %v, want only the retained run", rows)
+	}
+}
+
+// A row naming a run whose journal is gone is an orphan: no listing can
+// show it (summariesFor emits rows only for wanted journals), and Inspect
+// counts it as a disagreement forever. The prune rewrite retires it —
+// including on a within-bound prune that moves no journal — because nothing
+// else drops it: recoverIndexFrom appends reconstructed rows at the tail,
+// and a journal deleted by hand leaves its row behind with no other owner.
+func TestPruneDropsRowsNamingNoJournal(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	record(t, "20260825T090000Z-0001", time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC))
+	f, err := os.OpenFile(indexPath(), os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("{\"run_id\":\"20260825T080000Z-9999\",\"exit_code\":0}\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := Inspect(); err != nil || st.Disagreed != 1 {
+		t.Fatalf("before the prune Inspect = %+v, %v; want one orphan disagreement", st, err)
+	}
+	if res, err := Prune(100); err != nil || res.Moved != 0 {
+		t.Fatalf("Prune(100) = %+v, %v; want no journal moved", res, err)
+	}
+	if st, err := Inspect(); err != nil || st.Disagreed != 0 || st.Rows != 1 {
+		t.Fatalf("after the prune Inspect = %+v, %v; want the orphan row gone", st, err)
 	}
 }
 

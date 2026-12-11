@@ -113,11 +113,18 @@ func pruneLocked(keep int) (PruneResult, error) {
 	if err != nil {
 		return PruneResult{}, err
 	}
-	if len(all) <= keep {
-		return PruneResult{}, nil
-	}
 	// listJournals is newest first, so everything past the window is the tail.
-	stale := all[keep:]
+	// A history already inside the bound moves no journal, but it still
+	// compacts the index below: recoverIndexFrom appends a reconstructed row
+	// for a run that died before Close, and nothing else drops a row whose
+	// journal is gone. Without the rewrite such a row outlives its journal
+	// forever (Inspect counts it, no listing can show it, and Recent never
+	// drops it), and a hand-written id-less row is copied forward by every
+	// later rewrite that happens to occur.
+	var stale []namedJournal
+	if keep < len(all) {
+		stale = all[keep:]
+	}
 	// A run another gauntlet still has open is not stale, whatever the keep
 	// window says: it is not movable, so it moves nothing and keeps its row
 	// with its journal below.
@@ -243,25 +250,44 @@ func pruneLocked(keep int) (PruneResult, error) {
 	// journals have left runs/: a row that outlived the file it points at
 	// would be an orphan, counted as a disagreement. A run whose rename
 	// failed above keeps its row, so its Close-only fields survive.
-	if len(movedIDs) > 0 {
-		kept := rows[:0:0]
-		for _, s := range rows {
-			// A row with no run id cannot be matched to a journal and no
-			// listing shows it (Recent dedupes them past the exit, and
-			// summariesFor only emits rows for wanted journals), so a
-			// rewrite that kept it would copy garbage forward forever:
-			// a bound that rewrites the index is the one place it can go.
-			if s.RunID == "" {
-				continue
-			}
-			if _, moved := movedIDs[s.RunID]; !moved {
-				kept = append(kept, s)
-			}
+	//
+	// The same rewrite drops every row naming no journal still under runs/:
+	// a journal deleted by hand, or reconstructed into the index by a
+	// listing and then pruned, leaves its row behind, and nothing else
+	// retires it. The check is against `all`, the walk taken under this
+	// lock before anything moved, so a run that failed to move still counts
+	// as present by its file. A retained run the walk could not read still
+	// appears in `all` (the walk reports the failure beside the list), so
+	// its row survives with it.
+	present := make(map[string]struct{}, len(all))
+	for _, j := range all {
+		present[j.id] = struct{}{}
+	}
+	kept := rows[:0:0]
+	changed := false
+	for _, s := range rows {
+		// A row with no run id cannot be matched to a journal and no
+		// listing shows it (Recent dedupes them past the exit, and
+		// summariesFor only emits rows for wanted journals), so a
+		// rewrite that kept it would copy garbage forward forever:
+		// every prune that rewrites is a place it can go.
+		if s.RunID == "" {
+			changed = true
+			continue
 		}
-		if len(kept) != len(rows) {
-			if err := writeIndex(kept); err != nil {
-				note(err)
-			}
+		if _, moved := movedIDs[s.RunID]; moved {
+			changed = true
+			continue
+		}
+		if _, ok := present[s.RunID]; !ok {
+			changed = true
+			continue
+		}
+		kept = append(kept, s)
+	}
+	if changed {
+		if err := writeIndex(kept); err != nil {
+			note(err)
 		}
 	}
 	// Moving the journals is what empties a shard, and os.Remove on a
