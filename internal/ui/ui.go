@@ -653,15 +653,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "j", "down":
 			m.scroll = max(0, m.scroll-1)
 		case "k", "up":
-			m.scroll = min(m.scroll+1, max(0, len(m.visibleFeed())-1))
+			m.scroll = min(m.scroll+1, max(0, m.feedViewLen()-1))
 		case "pgdown", "pagedown":
 			_, _, _, feedH := m.sectionHeights()
 			m.scroll = max(0, m.scroll-max(feedH-1, 1))
 		case "pgup", "pageup":
 			_, _, _, feedH := m.sectionHeights()
-			m.scroll = min(m.scroll+max(feedH-1, 1), max(0, len(m.visibleFeed())-1))
+			m.scroll = min(m.scroll+max(feedH-1, 1), max(0, m.feedViewLen()-1))
 		case "g", "home":
-			m.scroll = max(0, len(m.visibleFeed())-1)
+			m.scroll = max(0, m.feedViewLen()-1)
 		case "G", "end":
 			m.scroll = 0
 		case "f":
@@ -987,10 +987,11 @@ func (m *model) pushFeed(l feedLine) {
 	if m.paused || m.scroll > 0 {
 		if m.filter.keep(l) {
 			m.scroll++
-			maxBack := len(m.feed) - 1
-			if m.filter != feedAll {
-				maxBack = len(m.visibleFeed()) - 1
-			}
+			// A length, not the view: feedViewLen is feedTitle's own
+			// count (len(feed) under feedAll, the cached filtered view
+			// otherwise), so this and the scroll keys read only the
+			// number they need instead of materializing the slice.
+			maxBack := m.feedViewLen() - 1
 			if m.scroll > maxBack {
 				m.scroll = max(maxBack, 0)
 			}

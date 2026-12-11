@@ -1794,7 +1794,13 @@ func trim(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
-	if uniseg.StringWidth(s) <= w {
+	// cellWidthUpTo counts printable ASCII and braille cells in a byte
+	// scan and stops past w, where uniseg.StringWidth walked the grapheme
+	// state machine for every byte of a name that fits — the common case
+	// per lane, feed prefix, and grid cell per frame. Past its fast path
+	// it falls back to lipgloss.Width unchanged, so the answer and the
+	// cut below are the cellWidthUpTo contract's, not a second measure.
+	if cellWidthUpTo(s, w) <= w {
 		return s
 	}
 	if w == 1 {

@@ -55,7 +55,7 @@ func chart(vals []float64, w, h int) string {
 	if w <= 0 || h <= 0 {
 		return ""
 	}
-	cols, peak := tailCols(vals, w)
+	colAt, peak := tailWindow(vals, w)
 	dotH := h * 4
 	// One lookup of the glyph table for the whole chart, not one per cell.
 	glyphs := chartGlyphTable()
@@ -72,7 +72,7 @@ func chart(vals []float64, w, h int) string {
 	// The activity strip is the frame's widest chart, and asking for them per
 	// cell asked h times for the same division and the same ramp step.
 	for cx := range w {
-		frac := clamp01(cols[cx] / peak)
+		frac := clamp01(colAt(cx) / peak)
 		level := frac * float64(dotH)
 		// step is the index of the color a data cell of this column is drawn
 		// in: the heat ramp's for data, the track for the unlit baseline.
@@ -118,6 +118,15 @@ func chart(vals []float64, w, h int) string {
 	return strings.Join(out, "\n")
 }
 
+// cleanSample folds one series value to its drawn form: non-finite and
+// negative samples carry as zero (see tailCols); anything else is itself.
+func cleanSample(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0
+	}
+	return v
+}
+
 // tailCols returns exactly w columns carrying the last w values, zero padded on
 // the left, plus their peak (floored at 1 so an all-zero series still renders).
 // A non-finite sample is carried as zero: it raises no peak, and left in the
@@ -127,31 +136,55 @@ func chart(vals []float64, w, h int) string {
 // for the same reason at the other end: a rate cannot be negative, and a
 // column below the baseline would draw as an empty the chart's own baseline
 // already states.
+//
+// tailCols is the materialized form tests pin (window, peak, cleaning);
+// chart reads the same window allocation-free through tailWindow: a lane
+// draws a sparkline per frame, and a fresh w-float slice plus its zeroing
+// per lane per frame is an allocation the ring's own storage covers.
+// One pass finds the peak over the window; colAt maps a column index back
+// into vals, zero padding left and cleaning per sample.
 func tailCols(vals []float64, w int) ([]float64, float64) {
+	colAt, peak := tailWindow(vals, w)
 	if w <= 0 {
 		return nil, 1
+	}
+	cols := make([]float64, w)
+	for cx := range w {
+		cols[cx] = colAt(cx)
+	}
+	return cols, peak
+}
+
+// tailWindow is tailCols without the slice: the last w values of vals as a
+// column accessor (left zero-padded, samples cleaned) plus their peak,
+// floored at 1 so an all-zero series still renders.
+func tailWindow(vals []float64, w int) (colAt func(int) float64, peak float64) {
+	if w <= 0 {
+		return func(int) float64 { return 0 }, 1
 	}
 	vs := vals
 	if len(vs) > w {
 		vs = vs[len(vs)-w:]
 	}
-	peak := 0.0
+	peak = 0.0
 	for _, v := range vs {
-		if !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 {
-			peak = max(peak, v)
+		// v > peak is false for NaN; +Inf must raise no peak either, so
+		// the specials fold out here as cleanSample folds them from a
+		// column.
+		if v > peak && !math.IsInf(v, 0) {
+			peak = v
 		}
 	}
 	if peak <= 0 {
 		peak = 1
 	}
-	cols := make([]float64, w)
-	for i, v := range vs {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-			continue
+	off := w - len(vs)
+	return func(cx int) float64 {
+		if cx < off {
+			return 0
 		}
-		cols[w-len(vs)+i] = v
-	}
-	return cols, peak
+		return cleanSample(vs[cx-off])
+	}, peak
 }
 
 // meter renders a quantized segment bar with its unlit remainder visible. The
