@@ -80,7 +80,7 @@ GOTAGS  := $(if $(TAGS),-tags $(TAGS),)
 # without this pin the release is built by whichever 1.27.x the runner happened
 # to have that week. Every workflow installs exactly this release, and the
 # artifact targets refuse any other (TestGoVersionPinMatchesCI).
-GO_VERSION ?= 1.27.4
+GO_VERSION ?= 1.27.5
 
 # Scripts job pins, matching .github/workflows/ci.yml (TestScriptsToolPinsMatchCI).
 RUFF_VERSION ?= 0.16.4

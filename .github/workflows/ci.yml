@@ -56,7 +56,7 @@ jobs:
         with:
           # The `go` line in go.mod is a minimum; a release is built with one exact
           # compiler, so the pin lives in the Makefile (TestGoVersionPinMatchesCI).
-          go-version: 1.27.4
+          go-version: 1.27.5
           # The module cache, keyed on go.sum, the way the scripts job caches
           # uv's tools. Every Go job here compiles this tree, and the first
           # `go` command otherwise re-downloads the whole graph from the
@@ -251,7 +251,7 @@ jobs:
         with:
           # The `go` line in go.mod is a minimum; a release is built with one exact
           # compiler, so the pin lives in the Makefile (TestGoVersionPinMatchesCI).
-          go-version: 1.27.4
+          go-version: 1.27.5
           # The module cache, keyed on go.sum; see the test job's step.
           cache: true
           # The go.sum key is explicit: the action's default moved to go.mod
@@ -315,7 +315,7 @@ jobs:
         with:
           # The `go` line in go.mod is a minimum; a release is built with one exact
           # compiler, so the pin lives in the Makefile (TestGoVersionPinMatchesCI).
-          go-version: 1.27.4
+          go-version: 1.27.5
           # The module cache, keyed on go.sum; see the test job's step.
           cache: true
           # The go.sum key is explicit: the action's default moved to go.mod
