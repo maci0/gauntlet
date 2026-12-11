@@ -129,6 +129,26 @@ func TestSeatbeltProfileEscapesPaths(t *testing.T) {
 	}
 }
 
+// TestOpenCodeACPThoughtOnlyWithTotalKeepsTotal pins the unit choice in the
+// ACP final-usage accounting: with no outputTokens but a totalTokens,
+// reasoning tokens must not be synthesized into Output, where Reported()
+// would prefer them over the provider's own total and bill 7 instead of 147.
+func TestOpenCodeACPThoughtOnlyWithTotalKeepsTotal(t *testing.T) {
+	bin := fakeAgent(t, t.TempDir(), "opencode", `
+read -r init
+printf '%s\n' '{"id":1,"result":{"protocolVersion":1}}'
+read -r session
+printf '%s\n' '{"id":2,"result":{"sessionId":"s"}}'
+read -r prompt
+printf '%s\n' '{"id":5,"result":{"stopReason":"end_turn","usage":{"thoughtTokens":7,"totalTokens":147}}}'
+`)
+	prompt := "review"
+	r := runProc(context.Background(), procOpts{Tool: "opencode", Argv: []string{bin}, Dir: t.TempDir(), NoSandbox: true, ACPPrompt: &prompt, Timeout: 5 * time.Second})
+	if r.StreamErr != nil || r.Usage.Output != -1 || r.Usage.Total != 147 || r.Usage.Reported() != 147 {
+		t.Fatalf("thought-only usage with total = %+v (reported %d), stream error %v; want the provider total", r.Usage, r.Usage.Reported(), r.StreamErr)
+	}
+}
+
 func TestSandboxCommitInLinkedWorktree(t *testing.T) {
 	dir := testRepo(t)
 	repo := &gitx.Repo{Dir: dir}

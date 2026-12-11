@@ -1238,12 +1238,7 @@ func Reviews(dir string, pool []string, set prompt.Set, now func() time.Time) ([
 			out = append(out, *got)
 		}
 	}
-	slices.SortFunc(out, func(a, b scored) int {
-		if c := cmp.Compare(b.score, a.score); c != 0 {
-			return c
-		}
-		return cmp.Compare(rank[a.name], rank[b.name])
-	})
+	sortScored(out, rank)
 
 	picked := make([]prompt.Suggestion, 0, len(out))
 	for _, got := range out {
@@ -1254,6 +1249,19 @@ func Reviews(dir string, pool []string, set prompt.Set, now func() time.Time) ([
 		})
 	}
 	return picked, errors.Join(scanErr, historyErr)
+}
+
+// sortScored orders suggestions by score, then pool rank. Scores compare in
+// the integer thousandths they are exact in: an exact 3.0 accumulated as
+// 2.9999999999999996 must tie with a clean 3.0, not sort below it and skip
+// the rank tie-break that orders equals.
+func sortScored(out []scored, rank map[string]int) {
+	slices.SortFunc(out, func(a, b scored) int {
+		if c := cmp.Compare(scoreUnits(b.score), scoreUnits(a.score)); c != 0 {
+			return c
+		}
+		return cmp.Compare(rank[a.name], rank[b.name])
+	})
 }
 
 // matchDeclared reports whether the tree carries any signal a review declared,

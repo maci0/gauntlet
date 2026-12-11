@@ -2444,6 +2444,20 @@ func TestScoreAtLeastExactDecimalBoundaries(t *testing.T) {
 		}
 		return s
 	}
+	// The sort reads the same thousandths: a clean 3.0 must tie with the
+	// dirty exact 3.0 below (2.9999999999999996), not outrank it, or the
+	// pool-rank tie-break never orders two equal scores.
+	dirtyThree := sum(weightWeak, weightWeak, weightWeak,
+		weightWeak*churnDormant, weightWeak*churnDormant, weightWeak*churnDormant,
+		weightWeak*churnDormant, weightWeak*churnDormant)
+	out := []scored{
+		{name: "later-review", score: 3.0},
+		{name: "earlier-review", score: dirtyThree},
+	}
+	sortScored(out, map[string]int{"earlier-review": 0, "later-review": 1})
+	if out[0].name != "earlier-review" || out[1].name != "later-review" {
+		t.Fatalf("sorted order = %v, %v; want the earlier-ranked exact 3.0 first", out[0].name, out[1].name)
+	}
 	three := sum(weightWeak, weightWeak, weightWeak,
 		weightWeak*churnDormant, weightWeak*churnDormant, weightWeak*churnDormant,
 		weightWeak*churnDormant, weightWeak*churnDormant)

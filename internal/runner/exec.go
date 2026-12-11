@@ -434,9 +434,15 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	// the run budget, but the prompt has already completed and cannot be
 	// stopped as an in-flight over-budget review.
 	reportACPFinal := func(u agent.Usage) {
-		// OpenCode 2 reports visible output and reasoning separately.
-		if o.Tool == "opencode" && u.Thinking >= 0 {
-			u.Output = max(0, u.Output)
+		// OpenCode 2 reports visible output and reasoning separately, so the
+		// billed figure is their sum. Only synthesize an output when the
+		// provider reported neither output nor a total: with a Total present,
+		// an absent Output made from Thinking alone would shadow that Total
+		// in Reported() (which prefers Output), billing reasoning tokens
+		// instead of the session total the provider stated.
+		if o.Tool == "opencode" && u.Thinking >= 0 && u.Output < 0 && u.Total < 0 {
+			u.Output = u.Thinking
+		} else if o.Tool == "opencode" && u.Thinking > 0 && u.Output >= 0 {
 			if u.Output > int(^uint(0)>>1)-u.Thinking {
 				u.Output = int(^uint(0) >> 1)
 			} else {
