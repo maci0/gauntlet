@@ -529,6 +529,52 @@ func fileSize(path string) (int64, bool) {
 	return fi.Size(), true
 }
 
+// readCapped reads r to EOF, at most limit bytes, into an allocation sized
+// from hint (the open-time stat) clamped to the limit. hint never decides
+// the result: growth past it is still read (up to limit) and the caller
+// still refuses a full limit bytes, so a file swapped between the stat and
+// the read behaves exactly as the limited ReadAll behaved, minus the
+// doubling copies io.ReadAll pays growing from 512B.
+func readCapped(r io.Reader, hint, limit int64) ([]byte, error) {
+	capHint := hint
+	if capHint < 0 {
+		capHint = 0
+	}
+	if capHint > limit {
+		capHint = limit
+	}
+	buf := make([]byte, 0, capHint)
+	for int64(len(buf)) < limit {
+		if int64(cap(buf)) == int64(len(buf)) {
+			// Growth past the hint (file grew after the stat): double like
+			// io.ReadAll, still capped at limit so a hostile file cannot
+			// force an allocation past what the caller allowed.
+			grow := int64(len(buf)) * 2
+			if grow < 512 {
+				grow = 512
+			}
+			if grow > limit {
+				grow = limit
+			}
+			bigger := make([]byte, len(buf), grow)
+			copy(bigger, buf)
+			buf = bigger
+		}
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err != nil {
+			if err == io.EOF {
+				return buf, nil
+			}
+			return nil, err
+		}
+		if n == 0 {
+			return buf, nil
+		}
+	}
+	return buf, nil
+}
+
 // readBounded reads at most limit bytes of path. ok is false on an error, a
 // non-regular file (symlink, FIFO, device), or when the file holds limit
 // bytes or more, so a caller that stats size n and passes n+1 can tell a
@@ -540,12 +586,12 @@ func readBounded(path string, limit int64) ([]byte, bool) {
 	if limit <= 0 {
 		return nil, false
 	}
-	f, _, err := safefile.OpenRead(path)
+	f, fi, err := safefile.OpenRead(path)
 	if err != nil {
 		return nil, false
 	}
 	defer f.Close()
-	got, err := io.ReadAll(io.LimitReader(f, limit))
+	got, err := readCapped(f, fi.Size(), limit)
 	if err != nil || int64(len(got)) >= limit {
 		return nil, false
 	}

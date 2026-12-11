@@ -11,13 +11,13 @@ import (
 	"embed"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"io/fs"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -88,7 +88,11 @@ func (r Review) Body() (string, error) {
 // than this. Journaling it per launch ties an agent's output to the exact
 // words that produced it even after the file has moved on.
 func Fingerprint(body string) string {
-	sum := sha256.Sum256([]byte(body))
+	// Hash the string in place: []byte(body) copies the whole prompt on
+	// every launch only to hash the copy. The slice is borrowed read-only
+	// for the call and never retained, the same idiom streamjson.ParseString
+	// uses for a streamed line.
+	sum := sha256.Sum256(unsafe.Slice(unsafe.StringData(body), len(body)))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -486,12 +490,17 @@ func computeBundledNames() ([]string, error) {
 // Hardlinks are not refused: a package manager legitimately hardlinks prompts
 // from its cache, so a link count above one is normal.
 func readNoFollow(path string) (string, error) {
-	f, _, err := safefile.OpenRead(path)
+	f, fi, err := safefile.OpenRead(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	// Read into the exact allocation the open-time size names (capped at
+	// maxBytes+1): io.ReadAll alone starts at 512B and doubles its way to
+	// a prompt's size, so every launch's re-read paid ~log2(size) copies.
+	// The cap still comes from the bytes read, not this hint: a file that
+	// grew since the stat reads to maxBytes+1 and is refused below.
+	data, err := readCapped(f, fi.Size(), maxBytes+1)
 	if err != nil {
 		return "", err
 	}
