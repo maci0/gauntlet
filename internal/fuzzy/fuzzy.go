@@ -344,13 +344,55 @@ func foldString(s string) string {
 // failure mode beside NFC, where they are different letters, not accented
 // spellings of one. ASCII passes through untouched, so the cost is paid
 // only where a non-ASCII rune is present.
+//
+// The non-ASCII path defers the NFD expansion until a rune needs it:
+// only a combining mark or a rune with a canonical decomposition can
+// change under NFD-then-strip, so a name whose non-ASCII letters never
+// decompose (ø, ł, CJK) folds exactly as Fold does and never pays for
+// the NFD string. One PropertiesString lookup per rune -- a trie walk
+// in norm's tables, no reorder buffer -- is that test; IsNormalString
+// per rune prices the buffer setup above one whole-string expansion.
+// Runes before the first such rune fold rune by rune, which agrees
+// with folding their decomposition because every one decomposes to
+// itself; from that rune on, NFD(s[start:]) runs once and strips as
+// before, and its expansion never reaches back over the prefix: no
+// rune there is a mark that could reorder across the boundary.
 func SearchFold(s string) string {
 	if IsASCII(s) {
 		return Fold(s)
 	}
-	decomposed := norm.NFD.String(s)
+	start := -1
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			// Invalid byte, like Fold: must be rewritten as the
+			// replacement rune. NFD leaves it as-is and the fold
+			// below rewrites it, so take the tail from here.
+			start = i
+			break
+		}
+		if unicode.Is(unicode.Mn, r) || decomposes(s[i:]) {
+			start = i
+			break
+		}
+		i += size
+	}
+	if start < 0 {
+		// No rune decomposes and none is a mark: SearchFold is Fold.
+		return Fold(s)
+	}
+	return searchFoldTail(s, start)
+}
+
+// searchFoldTail folds s[:start] rune by rune (every rune there
+// decomposes to itself, so this agrees with the whole-string NFD path)
+// and NFD-decomposes s[start:], stripping marks as SearchFold always
+// has.
+func searchFoldTail(s string, start int) string {
+	decomposed := norm.NFD.String(s[start:])
 	var b strings.Builder
-	b.Grow(len(decomposed))
+	b.Grow(len(s) + len(decomposed) + 8)
+	writeFolded(&b, s[:start])
 	for _, r := range decomposed {
 		if unicode.Is(unicode.Mn, r) {
 			continue
@@ -358,6 +400,36 @@ func SearchFold(s string) string {
 		b.WriteRune(foldRune(r))
 	}
 	return b.String()
+}
+
+// decomposes reports whether the first rune of s has a canonical
+// decomposition: norm's Properties lookup for the rune, one trie walk,
+// rather than a normalizer run. Hangul syllables decompose
+// algorithmically and report no table decomposition, so they take the
+// tail path too -- detected by their block range, the one algorithmic
+// decomposition NFD has.
+func decomposes(s string) bool {
+	if p := norm.NFD.PropertiesString(s); len(p.Decomposition()) > 0 {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(s)
+	return 0xAC00 <= r && r <= 0xD7A3
+}
+
+// writeFolded writes s folded rune by rune, rewriting invalid bytes as
+// the replacement rune: Fold's non-ASCII tail, shared so SearchFold's
+// prefix matches Fold byte for byte.
+func writeFolded(b *strings.Builder, s string) {
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			b.WriteRune(utf8.RuneError)
+			i++
+			continue
+		}
+		b.WriteRune(foldRune(r))
+		i += size
+	}
 }
 
 func foldRune(r rune) rune {
