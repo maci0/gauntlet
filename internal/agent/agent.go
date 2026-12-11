@@ -835,8 +835,12 @@ func flagInsertAt(tool string) int {
 }
 
 // splice inserts flags after the first at elements of cmd, returning a fresh
-// slice so the caller's argv is never aliased or overwritten in place.
+// slice so the caller's argv is never aliased or overwritten in place. An at
+// past the end (a subcommand tool whose argv somehow lacks the subcommand)
+// clamps to the end instead of panicking the launch: the flags still land,
+// after everything the builder produced.
 func splice(cmd []string, at int, flags []string) []string {
+	at = min(max(at, 0), len(cmd))
 	out := make([]string, 0, len(cmd)+len(flags))
 	out = append(out, cmd[:at]...)
 	out = append(out, flags...)

@@ -245,6 +245,14 @@ func countLinesFrom(f *os.File) int {
 	truncated := false
 	for {
 		if read >= untrackedLineCap {
+			// A file exactly at the cap is not truncated: peek one byte
+			// to tell EOF there from more data past it. Without the peek
+			// an exact-cap file ending without a newline lost its final
+			// line, while one byte less counted it.
+			var probe [1]byte
+			if c, err := f.Read(probe[:]); c == 0 && err != nil {
+				break
+			}
 			truncated = true
 			break
 		}

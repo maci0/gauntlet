@@ -1200,6 +1200,17 @@ func TestTailKeepsLastBytes(t *testing.T) {
 	}
 }
 
+// splice clamps an insertion point past the end (a subcommand tool whose
+// argv lacks the subcommand) instead of panicking the launch.
+func TestSpliceClampsInsertPoint(t *testing.T) {
+	if got := splice([]string{"x"}, 2, []string{"-f"}); len(got) != 2 || got[0] != "x" || got[1] != "-f" {
+		t.Fatalf("splice past end = %v, want [x -f]", got)
+	}
+	if got := splice([]string{"x", "y"}, -1, []string{"-f"}); len(got) != 3 || got[0] != "-f" {
+		t.Fatalf("splice before start = %v, want [-f x y]", got)
+	}
+}
+
 // TestTailRingManyWrites drives the tail through hundreds of small writes
 // with every chunking a pump might produce, checking it against the same
 // reference model as FuzzUsageTail: exactly the last size bytes written.

@@ -96,9 +96,16 @@ func SeedOrClock(seed uint64, now func() time.Time) uint64 {
 	if t.IsZero() {
 		return 1
 	}
-	n := uint64(t.UnixNano())
-	if n == 0 {
-		n = 1
+	// A pre-epoch clock (a stepped wall clock, a test double) has a
+	// negative UnixNano; as uint64 it wraps to near MaxUint64, a seed no
+	// post-epoch replay of the same instant reproduces. Fold the sign
+	// away so the mapping stays injective across the epoch instead.
+	n := t.UnixNano()
+	if n < 0 {
+		return uint64(-(n + 1)) + 1<<63
 	}
-	return n
+	if n == 0 {
+		return 1
+	}
+	return uint64(n)
 }
