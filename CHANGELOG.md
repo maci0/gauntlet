@@ -39,6 +39,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   embedded rules directory instead of its markdown files alone, so a change
   to `header.txt`, which the embed compiles in beside them, triggers the
   scan rather than waiting for the weekly run.
+- A prune that cannot move a journal into the quarantine keeps its index
+  row, so the run still lists with its recorded exit code, elapsed time,
+  and arguments instead of losing them to a move that never happened.
 - A pruned run kept as duplicate copies counts once when the quarantine
   bound evicts it, and an index holding duplicate rows for one missing run
   counts one disagreement, so the permanent-loss and repair reports name

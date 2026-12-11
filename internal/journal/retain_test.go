@@ -192,6 +192,73 @@ func TestPruneLeavesAnOlderRunInProgress(t *testing.T) {
 	}
 }
 
+// A journal whose rename into the quarantine fails is still listed, so its
+// index row has to survive the prune with it: the row carries the Close-only
+// fields (Args, ExitCode, Elapsed) a rebuild from the journal cannot
+// restore, and dropping it early would spend them on a move that never
+// happened.
+func TestPruneKeepsRowOfAJournalItCouldNotMove(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
+	stale := "20260825T090000Z-0001"
+	fresh := "20260825T100000Z-0002"
+	for _, tc := range []struct {
+		id    string
+		start time.Time
+	}{
+		{stale, base},
+		{fresh, base.Add(time.Hour)},
+	} {
+		j, err := Open(tc.id, tc.start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code := 3
+		if err := j.Close(Summary{
+			Version: "test", Args: []string{"review"}, Start: tc.start, End: tc.start.Add(time.Minute),
+			Elapsed: 12.5, ExitCode: &code,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The quarantine shard as a regular file makes every rename fail at
+	// creating its destination directory.
+	if err := os.MkdirAll(filepath.Join(home, "pruned"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "pruned", "2026-08-25"), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Prune(1)
+	if err == nil {
+		t.Fatal("a prune whose only move fails reports nothing")
+	}
+	if res.Moved != 0 {
+		t.Fatalf("moved %d runs, want none", res.Moved)
+	}
+	if _, err := os.Stat(journalPath(stale)); err != nil {
+		t.Errorf("the unmoved journal is gone: %v", err)
+	}
+	rows, err := readAllIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept *Summary
+	for i := range rows {
+		if rows[i].RunID == stale {
+			kept = &rows[i]
+		}
+	}
+	if kept == nil {
+		t.Fatal("the index row of the unmoved run was dropped")
+	}
+	if kept.ExitCode == nil || *kept.ExitCode != 3 || kept.Elapsed != 12.5 || len(kept.Args) != 1 {
+		t.Errorf("the kept row lost its Close-only fields: %+v", kept)
+	}
+}
+
 func readIndexFile(t *testing.T) map[string]bool {
 	t.Helper()
 	rows, err := readAllIndex()
