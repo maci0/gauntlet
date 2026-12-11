@@ -27,24 +27,65 @@ var benchSink string
 // The prefix pass is pinned by a bare token with no assignment, flag, or
 // header naming it, and the userinfo pass the same way: only it rewrites
 // a URL's userinfo, and no other pass touches the line.
+//
+// The two cost classes are timed as sub-benchmarks, never pooled into one
+// ns/op. They differ by an order of magnitude (the miss pays the trigram
+// scan alone; a hit pays five regex passes), so a pooled figure is the
+// blend at this set's mix, not the price of either class: a slower
+// prefilter hidden among six hit lines, or a slower regex pass hidden
+// among three misses, moves the pooled number by a fraction of its own
+// regression and reads as noise. benchstat on the pooled figure would
+// credit or blame the blend. The whole probe above runs before either
+// sub-benchmark's timer, so a pass that stops running fails both classes
+// before the timer rather than reporting speed for work it no longer does.
 func BenchmarkRedactPerLine(b *testing.B) {
-	lines := []string{
+	miss := []string{
 		"reading internal/foo/bar.go:123: func handleRequest(ctx context.Context) error {",
-		`API_KEY=sk-live-0123456789abcdefghij`,
 		"edited internal/runner/exec.go (+42/-3)",
-		"thinking: the cache key should include the tenant id so shards stay separate",
-		// One line per remaining pass, each shaped so only that pass
-		// rewrites it: an assignment value with no token prefix, a
-		// credential after a flag, an Authorization value no prefix
-		// recognizes, a URL userinfo, and a bare prefixed token no
-		// other pass names.
+		"thinking: the shard routing should stay separate by tenant",
+	}
+	hit := []string{
+		`API_KEY=sk-live-0123456789abcdefghij`,
 		`{"client_secret": "abcd1234efgh5678"}`,
 		"myagent --api-key A1b2C3d4E5f6G7h8 -p x",
 		"Authorization: Bearer 8f3a9c1d7e5b2a4f6c8d0e1b",
 		"https://alice:hunter2secret@example.com/repo.git",
 		"ghp_0123456789abcdefABCDEF",
 	}
-	if line := lines[1]; !mayCarrySecret(line) {
+	probeBenchmark(b, miss, hit)
+	for _, tc := range []struct {
+		name  string
+		lines []string
+	}{
+		{"miss", miss},
+		{"hit", hit},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				benchSink = RedactSecrets(tc.lines[i%len(tc.lines)])
+			}
+		})
+	}
+}
+
+// probeBenchmark proves each seeded hit reaches the pass that names it, for
+// both cost classes: a miss line tripping the prefilter (or a hit line the
+// prefilter rejects) misclassifies the class the timed loop costs.
+func probeBenchmark(b *testing.B, miss, hit []string) {
+	b.Helper()
+	// Miss lines must not trip the prefilter, or the "miss" sub-benchmark
+	// stops timing the prefilter-alone path its name promises.
+	for _, line := range miss {
+		if mayCarrySecret(line) {
+			b.Fatalf("seeded miss line trips the prefilter, so the miss case times the regex passes: %q", line)
+		}
+		if got := RedactSecrets(line); got != line {
+			b.Fatalf("seeded miss line was rewritten: %q became %q", line, got)
+		}
+	}
+	if line := hit[0]; !mayCarrySecret(line) {
 		b.Fatalf("seeded secret line never reaches the regex passes: %q", line)
 	} else if got := RedactSecrets(line); got == line {
 		b.Fatalf("seeded secret line was not redacted: %q", line)
@@ -66,10 +107,5 @@ func BenchmarkRedactPerLine(b *testing.B) {
 		if got := RedactSecrets(p.in); got != p.want {
 			b.Fatalf("probe line was not rewritten by its pass: RedactSecrets(%q) = %q, want %q", p.in, got, p.want)
 		}
-	}
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		benchSink = RedactSecrets(lines[i%len(lines)])
 	}
 }
