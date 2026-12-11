@@ -275,16 +275,25 @@ func (n *ndjsonText) Write(p []byte) (int, error) {
 		}
 		n.buf = n.buf[i+1:]
 	}
-	// No newline: emit oldest chunk once past the cap rather than holding
+	// No newline: emit oldest chunks past the cap rather than holding
 	// an ever-growing partial line. emit skips blank lines, so a long
-	// whitespace-only run still drains here.
-	for len(n.buf) > ndjsonPendingMax {
-		line := n.buf[:ndjsonPendingMax]
-		if err := n.emit(line); err != nil {
-			n.buf = append(n.buf[:0], n.buf[ndjsonPendingMax:]...)
+	// whitespace-only run still drains here. The chunks go first and the
+	// tail compacts once afterwards: compacting per chunk copied the
+	// remainder (up to len(p)) after every max-sized emit, quadratic in
+	// one oversized write.
+	if excess := len(n.buf) - ndjsonPendingMax; excess > 0 {
+		drain := (excess + ndjsonPendingMax - 1) / ndjsonPendingMax * ndjsonPendingMax
+		var err error
+		for off := 0; off < drain; off += ndjsonPendingMax {
+			if err = n.emit(n.buf[off : off+ndjsonPendingMax]); err != nil {
+				drain = off + ndjsonPendingMax
+				break
+			}
+		}
+		n.buf = append(n.buf[:0], n.buf[drain:]...)
+		if err != nil {
 			return len(p), err
 		}
-		n.buf = append(n.buf[:0], n.buf[ndjsonPendingMax:]...)
 	}
 	if len(n.buf) == 0 {
 		n.buf = nil
