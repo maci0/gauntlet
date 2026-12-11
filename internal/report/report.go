@@ -81,11 +81,23 @@ func (e *ErrWriter) Println(args ...any) {
 // required to be goroutine-safe, and without the lock the two writers can
 // interleave one line's bytes with another's.
 type Reporter struct {
-	mu       sync.Mutex
-	Out      io.Writer
-	Pal      Palette
-	MultiDir bool
-	Quiet    bool
+	mu sync.Mutex
+	// tagDir/tag and lastReview/lastPrefix memoize the two sanitized
+	// strings handle rebuilds per output line. handle runs only on the
+	// Consume goroutine (Logf, the other caller, writes under mu and does
+	// not touch these), and a miss recomputes verbatim, so output bytes
+	// are unchanged; the Dir/Review key must match exactly or they fall
+	// through to the recompute.
+	tagDir, tag string
+	tagOK       bool
+	lastReview  string
+	lastTag     string
+	lastPrefix  string
+	prefixOK    bool
+	Out         io.Writer
+	Pal         Palette
+	MultiDir    bool
+	Quiet       bool
 	// now stamps a line whose event carried no timestamp of its own. Nil
 	// means time.Now; the run's own clock is passed in so a line written
 	// outside the event stream reads the same clock the events do.
@@ -131,7 +143,12 @@ func (r *Reporter) handle(ev runner.Event) {
 	// path is where an escape sequence would otherwise reach a terminal.
 	tag := ""
 	if r.MultiDir && ev.Dir != "" {
-		tag = "[" + normalize.Sanitize(filepath.Base(ev.Dir)) + "] "
+		if r.tagOK && ev.Dir == r.tagDir {
+			tag = r.tag
+		} else {
+			tag = "[" + normalize.Sanitize(filepath.Base(ev.Dir)) + "] "
+			r.tagDir, r.tag, r.tagOK = ev.Dir, tag, true
+		}
 	}
 	switch ev.Kind {
 	case runner.EvRunStart:
@@ -150,7 +167,13 @@ func (r *Reporter) handle(ev runner.Event) {
 		// the same way the directory is, and this line bypasses Logf's
 		// sanitize: sanitize it here or a stem holding an escape sequence
 		// draws whatever it names in the reader's terminal.
-		prefix := r.Pal.Dim(fmt.Sprintf("%s%s │ ", tag, normalize.Sanitize(ev.Review)))
+		var prefix string
+		if r.prefixOK && ev.Review == r.lastReview && tag == r.lastTag {
+			prefix = r.lastPrefix
+		} else {
+			prefix = r.Pal.Dim(fmt.Sprintf("%s%s │ ", tag, normalize.Sanitize(ev.Review)))
+			r.lastReview, r.lastTag, r.lastPrefix, r.prefixOK = ev.Review, tag, prefix, true
+		}
 		r.write(fmt.Sprintf("%s%s\n", prefix, line))
 	case runner.EvMerge:
 		if ev.Status == runner.StatusConflict {
