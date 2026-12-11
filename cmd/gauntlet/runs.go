@@ -610,6 +610,7 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 	for i := range cols {
 		cols[i].cells = make([]string, 0, len(entries))
 	}
+	loc := time.Local
 	for _, e := range entries {
 		dur := "n/a"
 		if d, ok := e.Duration(); ok {
@@ -651,7 +652,7 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 		}
 		started := "n/a"
 		if !e.Start.IsZero() {
-			started = startCell(e.Start, time.Local)
+			started = startCell(e.Start, loc)
 		}
 		cols[0].cells = append(cols[0].cells, e.RunID)
 		cols[1].cells = append(cols[1].cells, started)
@@ -713,7 +714,55 @@ func (cs runsColumns) row(i int, pal report.Palette) string {
 // could not say which ran first. A run start is an instant, and the id beside
 // it names the zone the offset came from.
 func startCell(t time.Time, loc *time.Location) string {
-	return t.In(loc).Format("2006-01-02 15:04:05-0700")
+	// Written straight into a stack buffer like humanize.Clock: the
+	// listing renders this once per row, and Format re-parses its layout
+	// on every call. The fields are the layout's, verbatim: the date,
+	// local wall clock, a sign, and the zone offset in hhmm. An offset
+	// with a seconds component keeps the layout's truncation (seconds
+	// dropped); one of 100 hours or more falls back to Format, which
+	// prints more digits than the stamps either way.
+	lt := t.In(loc)
+	y, mo, d := lt.Date()
+	h, mi, s := lt.Clock()
+	_, offset := lt.Zone()
+	sign := byte('+')
+	if offset < 0 {
+		sign = '-'
+	}
+	// Magnitude in unsigned arithmetic, as humanize.Clock: negating
+	// MinInt as a signed int overflows back onto itself.
+	mag := uint(offset)
+	if offset < 0 {
+		mag = uint(-(offset + 1)) + 1
+	}
+	oh, om := mag/3600, (mag%3600)/60
+	if oh > 99 {
+		return lt.Format("2006-01-02 15:04:05-0700")
+	}
+	// Fixed width: the year takes four digits in the layout, so a year
+	// outside [0,10000) would print more (or a sign); fall back to Format
+	// so those spellings stay byte for byte.
+	if y < 0 || y >= 10000 {
+		return lt.Format("2006-01-02 15:04:05-0700")
+	}
+	moi := int(mo)
+	var buf [24]byte
+	buf[0], buf[1], buf[2], buf[3] = byte('0'+y/1000), byte('0'+(y/100)%10), byte('0'+(y/10)%10), byte('0'+y%10)
+	buf[4] = '-'
+	buf[5], buf[6] = byte('0'+moi/10), byte('0'+moi%10)
+	buf[7] = '-'
+	buf[8], buf[9] = byte('0'+d/10), byte('0'+d%10)
+	buf[10] = ' '
+	buf[11], buf[12] = byte('0'+h/10), byte('0'+h%10)
+	buf[13] = ':'
+	buf[14], buf[15] = byte('0'+mi/10), byte('0'+mi%10)
+	buf[16] = ':'
+	buf[17], buf[18] = byte('0'+s/10), byte('0'+s%10)
+	buf[19] = sign
+	ohi, omi := int(oh), int(om)
+	buf[20], buf[21] = byte('0'+ohi/10), byte('0'+ohi%10)
+	buf[22], buf[23] = byte('0'+omi/10), byte('0'+omi%10)
+	return string(buf[:])
 }
 
 // showTime renders a journal timestamp as local wall clock and its offset.

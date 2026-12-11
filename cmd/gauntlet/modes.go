@@ -249,13 +249,23 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 		err   error
 	}
 	results := make([]suggestion, len(runs))
+	// The sanitized directory tag is one string per directory, reused by
+	// every suggest log line that directory's goroutine prints and by the
+	// confirmation header below: sanitizing the base name per log line
+	// recomputed a value that never changes for the run.
+	tags := make([]string, len(runs))
+	for i, d := range runs {
+		if len(runs) > 1 {
+			tags[i] = normalize.Sanitize(filepath.Base(d.dir))
+		}
+	}
 	var logMu sync.Mutex
-	logf := func(dir, format string, a ...any) {
+	logf := func(tag, format string, a ...any) {
 		logMu.Lock()
 		defer logMu.Unlock()
 		where := ""
-		if len(runs) > 1 {
-			where = " [" + normalize.Sanitize(filepath.Base(dir)) + "]"
+		if tag != "" {
+			where = " [" + tag + "]"
 		}
 		// The directory tag and the message share one sanitize: both name the
 		// reviewed tree or an agent that read it, and both go straight to a
@@ -277,7 +287,7 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 				// caller with no run seed derives the shuffle from the
 				// clock it is already printing.
 				Now: now,
-				Log: func(f string, a ...any) { logf(d.dir, f, a...) },
+				Log: func(f string, a ...any) { logf(tags[i], f, a...) },
 			})
 			results[i] = suggestion{picked: picked, spec: spec, err: err}
 		})
@@ -313,8 +323,8 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 			return fmt.Errorf("%w: %s: %w", errAgentFailed, d.dir, r.err)
 		}
 		where := ""
-		if len(runs) > 1 {
-			where = " in " + normalize.Sanitize(filepath.Base(d.dir))
+		if tags[i] != "" {
+			where = " in " + tags[i]
 		}
 		fmt.Fprintf(out, "\n%s suggests %d of %d reviews%s:\n",
 			r.spec.Label(), len(r.picked), len(pools[i]), where)

@@ -176,10 +176,11 @@ func holdsStream(path string) bool {
 // missing root is still created through the chain, and a root that is a link
 // is still refused.
 func homeForWrite() error {
-	if fi, err := os.Lstat(Home()); err == nil && fi.IsDir() {
+	home := Home()
+	if fi, err := os.Lstat(home); err == nil && fi.IsDir() {
 		return nil
 	}
-	return gauntlethome.MkdirAllPrivateDurable(Home())
+	return gauntlethome.MkdirAllPrivateDurable(home)
 }
 
 // withIndexLock serializes index mutations across processes. writeIndex
@@ -189,7 +190,8 @@ func withIndexLock(fn func() error) error {
 	if err := homeForWrite(); err != nil {
 		return err
 	}
-	fd, err := syscall.Open(indexLockPath(),
+	lockPath := indexLockPath()
+	fd, err := syscall.Open(lockPath,
 		syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
 		return err
@@ -200,7 +202,7 @@ func withIndexLock(fn func() error) error {
 		return err
 	}
 	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
-		return fmt.Errorf("index lock path is not a regular file: %s", indexLockPath())
+		return fmt.Errorf("index lock path is not a regular file: %s", lockPath)
 	}
 	if err := lockIndex(fd, indexLockWait, nil, nil); err != nil {
 		return err
@@ -481,7 +483,8 @@ func appendLinesLocked(lines ...[]byte) (err error) {
 // for. An existing file takes the plain append path, which is the one this
 // replaces.
 func openIndexForAppend() (*os.File, bool, error) {
-	f, err := os.OpenFile(indexPath(), os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600)
+	path := indexPath()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600)
 	if err == nil {
 		return f, true, nil
 	}
@@ -490,7 +493,7 @@ func openIndexForAppend() (*os.File, bool, error) {
 	}
 	// RDWR, not WRONLY: appendIndexLocked reads the last byte back to spot
 	// a fragment a killed append left unterminated, before it writes.
-	f, err = openNoFollow(indexPath(), os.O_RDWR|os.O_APPEND)
+	f, err = openNoFollow(path, os.O_RDWR|os.O_APPEND)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1963,7 +1966,11 @@ func commitIndex(write func(io.Writer) error) error {
 	cachedIndexState.ids = nil
 	cachedIndexState.home = Home()
 	cachedIndexState.Unlock()
-	return gauntlethome.WriteStreamAtomic(Home(), ".index.jsonl-", indexPath(), 0o600, write)
+	// One Home() for the target directory and the index path it holds:
+	// WriteStreamAtomic joins dir with the index name, so resolving the
+	// root once keeps the two spellings the same value.
+	home := Home()
+	return gauntlethome.WriteStreamAtomic(home, ".index.jsonl-", filepath.Join(home, "index.jsonl"), 0o600, write)
 }
 
 // writeIndexGeneration records next as the index rewrite generation: the
@@ -1975,7 +1982,8 @@ func commitIndex(write func(io.Writer) error) error {
 // tmp name safe.
 func writeIndexGeneration(next uint64) error {
 	body := strconv.FormatUint(next, 10)
-	tmp := indexGenPath() + ".tmp"
+	genPath := indexGenPath()
+	tmp := genPath + ".tmp"
 	gf, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
 		return err
@@ -1994,7 +2002,7 @@ func writeIndexGeneration(next uint64) error {
 		_ = os.Remove(tmp)
 		return werr
 	}
-	if err := os.Rename(tmp, indexGenPath()); err != nil {
+	if err := os.Rename(tmp, genPath); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
