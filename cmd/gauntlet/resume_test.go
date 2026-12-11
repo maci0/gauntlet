@@ -203,12 +203,20 @@ func indexRows(t *testing.T, path string) []map[string]any {
 	defer fh.Close()
 	var rows []map[string]any
 	sc := bufio.NewScanner(fh)
+	// A Summary row carries Args and Dirs, so one line can pass the
+	// Scanner's 64 KiB token cap; grow it and check Err, or a long row
+	// reads back as zero rows and the count assertions below fail on a
+	// missing row instead of on the overflow that hid it.
+	sc.Buffer(nil, 16<<20)
 	for sc.Scan() {
 		var row map[string]any
 		if err := json.Unmarshal(sc.Bytes(), &row); err != nil {
 			t.Fatalf("index row %q: %v", sc.Text(), err)
 		}
 		rows = append(rows, row)
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("reading index rows: %v", err)
 	}
 	return rows
 }
