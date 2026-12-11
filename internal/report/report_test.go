@@ -699,24 +699,38 @@ func TestErrWriterKeepsFirstErrorAndStopsWriting(t *testing.T) {
 	boom := errors.New("boom")
 	out := &ErrWriter{Out: errWriterFail{w: io.Discard, err: boom, failAfter: 0}}
 	out.Println("first")
-	if !errors.Is(out.Err, boom) {
-		t.Fatalf("Err = %v, want the first write failure %v", out.Err, boom)
+	if !errors.Is(out.FirstErr(), boom) {
+		t.Fatalf("Err = %v, want the first write failure %v", out.FirstErr(), boom)
 	}
 	other := errors.New("other")
 	out.Out = errWriterFail{w: &bytes.Buffer{}, err: other, failAfter: 0}
 	out.Printf("second %s", "line")
 	out.Println("third")
-	if !errors.Is(out.Err, boom) {
-		t.Fatalf("Err after later writes = %v, want still %v", out.Err, boom)
+	if !errors.Is(out.FirstErr(), boom) {
+		t.Fatalf("Err after later writes = %v, want still %v", out.FirstErr(), boom)
 	}
 	// Success path: text lands and Err stays nil.
 	var buf bytes.Buffer
 	ok := &ErrWriter{Out: &buf}
 	ok.Printf("hello %s\n", "world")
 	ok.Println("again")
-	if ok.Err != nil || buf.String() != "hello world\nagain\n" {
-		t.Fatalf("ErrWriter success = %q err=%v", buf.String(), ok.Err)
+	if ok.FirstErr() != nil || buf.String() != "hello world\nagain\n" {
+		t.Fatalf("ErrWriter success = %q err=%v", buf.String(), ok.FirstErr())
 	}
+	// FirstErr is the synchronized read: racing it against concurrent
+	// writes must not race the field Printf and Println write under mu.
+	var raceBuf bytes.Buffer
+	racer := &ErrWriter{Out: &raceBuf}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 100 {
+				racer.Println("x")
+				_ = racer.FirstErr()
+			}
+		})
+	}
+	wg.Wait()
 }
 
 type errWriterFail struct {

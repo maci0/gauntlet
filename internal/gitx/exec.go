@@ -714,7 +714,11 @@ func (r *Repo) extraSafeConfigLocked() []string {
 			r.safeStamp = stamp
 		}
 	}
-	return r.extraSafe
+	// Clone so no caller aliases the cached overlay: a rebuild on another
+	// goroutine replaces r.extraSafe while a caller still holds the old
+	// slice, and an append into its spare capacity would corrupt the cache
+	// (or the other caller's argv) before that.
+	return slices.Clone(r.extraSafe)
 }
 
 // safeWatchedStale reports whether a config outside the repository that the

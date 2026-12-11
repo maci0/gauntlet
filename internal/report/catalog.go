@@ -109,7 +109,7 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 		}
 		w.Printf("  %s %s\n", padCellsWidth(name, setCol, setCells[i]), WrapIndent(body, width, setCol+3))
 	}
-	return w.Err
+	return w.FirstErr()
 }
 
 // padCellsWidth is PadCells with the cell's Cells(s) already taken: the

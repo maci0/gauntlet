@@ -59,11 +59,21 @@ func LogWriters(console, f io.Writer) (log, out io.Writer) {
 // instead of checking after each line. mu serializes Printf/Println: parallel
 // lanes may build a listing concurrently over one writer, and an unsynchronized
 // check-then-write on Err races and can interleave two lines' bytes in an
-// underlying writer that is not goroutine-safe.
+// underlying writer that is not goroutine-safe. Err is written under mu, so a
+// concurrent reader must use FirstErr; a direct read is only safe once every
+// writer has finished, as the sequential listings do.
 type ErrWriter struct {
 	mu  sync.Mutex
 	Out io.Writer
 	Err error
+}
+
+// FirstErr returns the first write error, if any, synchronized with
+// concurrent Printf and Println calls.
+func (e *ErrWriter) FirstErr() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.Err
 }
 
 // Printf writes one formatted line unless an earlier write already failed.
