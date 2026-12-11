@@ -389,7 +389,8 @@ func TestExportFailureWarnsOnceWithoutHeaders(t *testing.T) {
 }
 
 // A run that measured no tokens sends no gauntlet.tokens metric, not an
-// empty one.
+// empty one. The same review carries no measured elapsed, so it sends no
+// duration histogram either: a zero sample would read as a 0s review.
 func TestUnmeasuredTokensAreAbsent(t *testing.T) {
 	c := startCollector(t, http.StatusOK)
 	tel, err := FromEnv("1.2.3")
@@ -410,7 +411,51 @@ func TestUnmeasuredTokensAreAbsent(t *testing.T) {
 	for _, m := range path(c.bodies["/v1/metrics"][0], "resourceMetrics", 0, "scopeMetrics", 0, "metrics").([]any) {
 		names = append(names, m.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, " ") != "gauntlet.reviews.in_flight gauntlet.reviews gauntlet.review.duration" {
+	if strings.Join(names, " ") != "gauntlet.reviews.in_flight gauntlet.reviews" {
 		t.Fatalf("metrics = %v", names)
+	}
+}
+
+// An attempt with no measured elapsed (0) is counted as a review but
+// records no duration sample: a 0s sample would land in the le="0"
+// bucket and drag every percentile toward zero, passing a regression
+// in real durations as unchanged. One timed and one untimed attempt
+// must therefore give a duration count of one holding only the timed
+// sample, in both export shapes.
+func TestUntimedReviewRecordsNoDurationSample(t *testing.T) {
+	c := startCollector(t, http.StatusOK)
+	tel, err := FromEnv("1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tel.Start(time.Now, func(s string) { t.Errorf("warned: %s", s) })
+	events := make(chan runner.Event, 2)
+	events <- runner.Event{Kind: runner.EvReviewEnd, Time: time.Now(), Review: "r", Agent: "a", Status: runner.StatusOK, Elapsed: 7}
+	events <- runner.Event{Kind: runner.EvReviewEnd, Time: time.Now(), Review: "r", Agent: "a", Status: runner.StatusOK}
+	close(events)
+	tel.Consume(events)
+	if err := tel.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	var hist map[string]any
+	for _, m := range path(c.bodies["/v1/metrics"][0], "resourceMetrics", 0, "scopeMetrics", 0, "metrics").([]any) {
+		if m.(map[string]any)["name"] == "gauntlet.review.duration" {
+			hist = path(m.(map[string]any), "histogram", "dataPoints", 0).(map[string]any)
+		}
+	}
+	if hist == nil {
+		t.Fatal("no duration histogram for the timed review")
+	}
+	if hist["count"] != "1" || hist["sum"] != float64(7) || path(hist, "bucketCounts", 0) != "0" || path(hist, "bucketCounts", 2) != "1" {
+		t.Errorf("duration = %v, want one 7s sample and no 0s sample", hist)
+	}
+	c.mu.Unlock()
+	expo := tel.exposition()
+	if !strings.Contains(expo, `gauntlet_review_duration_seconds_count{gen_ai_agent_name="a",gauntlet_review="r"} 1`+"\n") {
+		t.Errorf("scrape carries no single-sample duration count:\n%s", expo)
+	}
+	if strings.Contains(expo, `le="0"`+"} 1") {
+		t.Errorf("scrape records a 0s sample for the untimed review:\n%s", expo)
 	}
 }

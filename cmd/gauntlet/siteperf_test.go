@@ -5,6 +5,9 @@ package main
 
 import (
 	"encoding/binary"
+	"image"
+	_ "image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -38,7 +41,13 @@ var (
 // screenshot sits below the tagline and the calls to action that are
 // the first paint. A variant regenerated at another size, a truncated
 // one, or a srcset that stops matching the files, fails here instead
-// of silently returning the original bytes to the column.
+// of silently returning the original bytes to the column. The bytes
+// checks alone pass a variant of the wrong picture (a launcher
+// screenshot resized to 928px is complete, smaller, and rightly
+// shaped, and a visitor downloads it for the dashboard), so each
+// PNG variant is also compared pixel-wise against the source it
+// claims to scale: a sampled box-average difference, stated here
+// rather than exact equality because a resize is not identity.
 func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 	// Each PNG is read once: the WebP-twin loop asks for the canvas of
 	// names the variant loop already measured, and re-reading three
@@ -99,6 +108,68 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 			t.Errorf("%s is %d bytes, no larger than the smaller variant's %d; candidates must grow with their width", name, size, prevBytes)
 		}
 		prevBytes = size
+	}
+	// Pixel proof that each variant is the dashboard scaled, not another
+	// picture at the right size. Each sampled variant pixel is compared
+	// with the average of the source box it maps to (the resize footprint),
+	// summed over channels; a true variant scores about 5 here, a wrong
+	// screenshot about 27, so the ceiling leaves re-encode headroom while
+	// refusing a planted wrong image. A sample count is asserted so a
+	// degenerate comparison (every sample skipped) cannot pass vacuously.
+	decodeSitePNG := func(name string) image.Image {
+		t.Helper()
+		f, err := os.Open(filepath.Join(siteRoot(t), name))
+		if err != nil {
+			t.Fatalf("reading site/public/%s: %v", name, err)
+		}
+		defer f.Close()
+		img, _, err := image.Decode(f)
+		if err != nil {
+			t.Fatalf("decoding site/public/%s: %v", name, err)
+		}
+		return img
+	}
+	srcImg := decodeSitePNG("dashboard.png")
+	sb := srcImg.Bounds()
+	for _, name := range []string{"dashboard-928.png", "dashboard-1856.png"} {
+		vImg := decodeSitePNG(name)
+		vb := vImg.Bounds()
+		const stride = 7
+		var sum float64
+		var samples int64
+		for y := vb.Min.Y; y < vb.Max.Y; y += stride {
+			y0 := sb.Min.Y + (y-vb.Min.Y)*sb.Dy()/vb.Dy()
+			y1 := sb.Min.Y + (y-vb.Min.Y+1)*sb.Dy()/vb.Dy()
+			if y1 <= y0 {
+				y1 = y0 + 1
+			}
+			for x := vb.Min.X; x < vb.Max.X; x += stride {
+				x0 := sb.Min.X + (x-vb.Min.X)*sb.Dx()/vb.Dx()
+				x1 := sb.Min.X + (x-vb.Min.X+1)*sb.Dx()/vb.Dx()
+				if x1 <= x0 {
+					x1 = x0 + 1
+				}
+				var ar, ag, ab, n float64
+				for yy := y0; yy < y1; yy++ {
+					for xx := x0; xx < x1; xx++ {
+						r, g, b, _ := srcImg.At(xx, yy).RGBA()
+						ar += float64(r >> 8)
+						ag += float64(g >> 8)
+						ab += float64(b >> 8)
+						n++
+					}
+				}
+				r2, g2, b2, _ := vImg.At(x, y).RGBA()
+				sum += math.Abs(ar/n-float64(r2>>8)) + math.Abs(ag/n-float64(g2>>8)) + math.Abs(ab/n-float64(b2>>8))
+				samples++
+			}
+		}
+		if samples < 1000 {
+			t.Fatalf("%s pixel proof sampled only %d pixels; the comparison did not run", name, samples)
+		}
+		if mean := sum / float64(samples); mean > 12 {
+			t.Errorf("%s differs from dashboard.png by %d per sampled pixel on average (channel sum), want at most 12: it is not the dashboard scaled to its name", name, int(mean))
+		}
 	}
 	indexHTML := readSiteFile(t, "index.html")
 	shot := siteShotImgRe.FindString(indexHTML)

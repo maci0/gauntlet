@@ -71,7 +71,13 @@ func (t *Telemetry) exposition() string {
 		for _, p := range sortedPoints(t.reviews) {
 			fmt.Fprintf(&b, "gauntlet_reviews_total{%s} %d\n", series(p, "gauntlet_status"), t.reviews[p])
 		}
-		family("gauntlet_review_duration_seconds", "histogram", "Review attempt wall time.")
+		// An attempt with no measured elapsed (0) creates no duration
+		// series: a le="0" sample would drag percentiles toward zero and
+		// read as a fast review that never ran. With no timed sample at
+		// all the family is omitted, as the tokens family is when absent.
+		if len(t.durations) > 0 {
+			family("gauntlet_review_duration_seconds", "histogram", "Review attempt wall time.")
+		}
 		for _, p := range sortedPoints(t.durations) {
 			h, s := t.durations[p], series(p, "")
 			var cum int64

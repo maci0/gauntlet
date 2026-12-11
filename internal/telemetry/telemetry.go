@@ -416,6 +416,15 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	defer t.mu.Unlock()
 	t.queue(s)
 	t.reviews[p]++
+	// Zero is no measurement (an unlaunched review, a folded summary with
+	// no timed sample): recording it would land a false 0s sample in the
+	// le="0" bucket and drag every percentile this series feeds toward
+	// zero, so a regression in real durations reads as unchanged. The
+	// attempt still counts in t.reviews above; only the duration series
+	// skips it, so its count stays the timed-review count.
+	if ev.Elapsed <= 0 {
+		return
+	}
 	p.label = ""
 	h := t.durations[p]
 	if h == nil {
@@ -537,6 +546,9 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 	}
 	// A metric with no series yet is left out rather than sent empty; the
 	// in-flight gauge always has its one series.
+	// The duration histogram may legitimately be empty (every attempt
+	// unmeasured) while reviews were counted: sending it with no data
+	// points would read as a series of zero samples.
 	t.mu.Lock()
 	metrics := []any{map[string]any{"name": "gauntlet.reviews.in_flight", "unit": "{review}", "sum": map[string]any{
 		"aggregationTemporality": temporalityCum, "isMonotonic": false, "dataPoints": []any{map[string]any{
@@ -545,20 +557,22 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 		metrics = append(metrics, sum("gauntlet.tokens", "{token}", "gauntlet.token.type", t.tokens))
 	}
 	if len(t.reviews) > 0 {
-		var hist []any
-		for _, p := range sortedPoints(t.durations) {
-			h := t.durations[p]
-			buckets := make([]string, len(h.buckets))
-			for i, n := range h.buckets {
-				buckets[i] = strconv.FormatInt(n, 10)
+		metrics = append(metrics, sum("gauntlet.reviews", "{review}", "gauntlet.status", t.reviews))
+		if len(t.durations) > 0 {
+			var hist []any
+			for _, p := range sortedPoints(t.durations) {
+				h := t.durations[p]
+				buckets := make([]string, len(h.buckets))
+				for i, n := range h.buckets {
+					buckets[i] = strconv.FormatInt(n, 10)
+				}
+				hist = append(hist, map[string]any{"attributes": attrs(p, ""),
+					"startTimeUnixNano": start, "timeUnixNano": now, "count": strconv.FormatInt(h.count, 10),
+					"sum": h.sum, "bucketCounts": buckets, "explicitBounds": durationBounds})
 			}
-			hist = append(hist, map[string]any{"attributes": attrs(p, ""),
-				"startTimeUnixNano": start, "timeUnixNano": now, "count": strconv.FormatInt(h.count, 10),
-				"sum": h.sum, "bucketCounts": buckets, "explicitBounds": durationBounds})
-		}
-		metrics = append(metrics, sum("gauntlet.reviews", "{review}", "gauntlet.status", t.reviews),
-			map[string]any{"name": "gauntlet.review.duration", "unit": "s", "histogram": map[string]any{
+			metrics = append(metrics, map[string]any{"name": "gauntlet.review.duration", "unit": "s", "histogram": map[string]any{
 				"aggregationTemporality": temporalityCum, "dataPoints": hist}})
+		}
 	}
 	t.mu.Unlock()
 	return t.post(ctx, t.metricsURL, map[string]any{"resourceMetrics": []any{map[string]any{
