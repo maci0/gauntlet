@@ -149,14 +149,18 @@ func isPackProgramKey(kv string) bool {
 
 // extraSafeConfig returns the per-repo -c flags, recomputing them whenever the
 // config they were derived from has changed: the repository's own, or one of
-// the system and global files it was layered over.
+// the system and global files it was layered over. The result is the cached
+// slice itself, not a clone: callers only read it into a fresh argv (argv),
+// and adoptSafeConfig clones what it stores, so a per-launch clone was pure
+// garbage.
 func (r *Repo) extraSafeConfig() []string {
 	if r == nil {
 		return nil
 	}
 	r.safeMu.Lock()
 	defer r.safeMu.Unlock()
-	return r.extraSafeConfigLocked()
+	r.extraSafeConfigLocked()
+	return r.extraSafe
 }
 
 // buildExtraSafe must run with safeMu held and must not call extraSafeConfig:
@@ -714,11 +718,12 @@ func (r *Repo) extraSafeConfigLocked() []string {
 			r.safeStamp = stamp
 		}
 	}
-	// Clone so no caller aliases the cached overlay: a rebuild on another
-	// goroutine replaces r.extraSafe while a caller still holds the old
-	// slice, and an append into its spare capacity would corrupt the cache
-	// (or the other caller's argv) before that.
-	return slices.Clone(r.extraSafe)
+	// No clone: callers only read the overlay into a fresh argv
+	// (extraSafeConfig/argv), and adoptSafeConfig clones what it stores.
+	// A rebuild replaces r.extraSafe wholesale (buildExtraSafe builds a
+	// fresh slice), so a slice handed out here stays valid and unchanged
+	// after the lock drops; nothing appends to r.extraSafe in place.
+	return r.extraSafe
 }
 
 // safeWatchedStale reports whether a config outside the repository that the
