@@ -4,6 +4,7 @@
 package journal
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -57,5 +58,107 @@ func TestRestoredTreeBehindALinkedAncestorRebuildsItsIndex(t *testing.T) {
 	}
 	if st.Journals != 1 || st.Rows != 1 || st.Disagreed != 0 {
 		t.Fatalf("restored tree reports %+v, want the rebuilt index to agree with the journal", st)
+	}
+}
+
+// TestIndexHasNeedleFindsEveryNeedle pins the chunked prefilter to the
+// scalar reference it stands in for: indexHasNeedle streams indexBufBytes
+// chunks with a len(needle)-1 overlap, and a caller treats a miss as
+// settled (indexNamesRun returns false without the line walk), so a
+// needle lost at a chunk boundary, or an offset off by one, must not
+// pass. Every case compares against bytes.Index over the whole content,
+// and lineStartBefore must land on the line holding the hit.
+func TestIndexHasNeedleFindsEveryNeedle(t *testing.T) {
+	needle := runIDNeedle("20260825T120000Z-0001")
+	if needle == nil {
+		t.Fatal("a valid run id has no needle")
+	}
+	line := func(pad int) []byte {
+		return append(append([]byte{}, bytes.Repeat([]byte("x"), pad)...), needle...)
+	}
+	cases := [][]byte{
+		{},
+		[]byte("no needle here\n"),
+		needle,
+		append(line(0), '\n'),
+		// Needle ending exactly at the buffer end, starting after it,
+		// and straddling it: the three alignments the carry exists for.
+		line(indexBufBytes - len(needle)),
+		append(line(indexBufBytes-len(needle)-1), '\n'),
+		append(line(indexBufBytes), '\n'),
+		append(line(indexBufBytes-1), '\n'),
+		append(append(line(indexBufBytes-3), '\n'), []byte("tail\n")...),
+		append(bytes.Repeat([]byte("a\n"), indexBufBytes), line(0)...),
+		append(bytes.Repeat([]byte("b"), indexBufBytes+100), '\n'),
+		// Needle starting one byte before the boundary: its first
+		// byte fills chunk 1's last slot, so only a full carry of
+		// len(needle)-1 keeps needle[1:] contiguous with it.
+		append(append([]byte("row\n"), line(indexBufBytes-5)...), '\n'),
+		// No prefix: needle starts at indexBufBytes-1, so chunk 1 ends
+		// with needle[:1] and chunk 2 must carry it to find the rest.
+		line(indexBufBytes - 1),
+		line(2 * indexBufBytes),
+	}
+	for ci, content := range cases {
+		want := bytes.Index(content, needle)
+		path := filepath.Join(t.TempDir(), "index.jsonl")
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hit, at, err := indexHasNeedle(f, needle)
+		if err != nil {
+			t.Fatalf("case %d: %v", ci, err)
+		}
+		f.Close()
+		if want < 0 {
+			if hit {
+				t.Errorf("case %d: hit at %d, want miss", ci, at)
+			}
+			continue
+		}
+		if !hit || at != int64(want) {
+			t.Errorf("case %d: indexHasNeedle = hit %v at %d, want hit at %d", ci, hit, at, want)
+			continue
+		}
+		// lineStartBefore must land on the start of the line holding the
+		// hit: the caller seeks there and confirms with indexLines.
+		f2, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start, err := lineStartBefore(f2, at)
+		f2.Close()
+		if err != nil {
+			t.Fatalf("case %d: lineStartBefore: %v", ci, err)
+		}
+		wantStart := int64(bytes.LastIndexByte(content[:want], '\n') + 1)
+		if start != wantStart {
+			t.Errorf("case %d: lineStartBefore = %d, want %d", ci, start, wantStart)
+		}
+	}
+	// A needle longer than the buffer is still found whole: the buffer
+	// grows to hold it, per indexHasNeedle's doc.
+	long := bytes.Repeat([]byte("y"), indexBufBytes+10)
+	content := append(append([]byte{}, long...), needle...)
+	if want := bytes.Index(content, needle); want < 0 {
+		t.Fatal("fixture has no needle")
+	} else {
+		path := filepath.Join(t.TempDir(), "index.jsonl")
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hit, at, err := indexHasNeedle(f, needle)
+		f.Close()
+		if err != nil || !hit || at != int64(want) {
+			t.Errorf("long needle: hit %v at %d err %v, want hit at %d", hit, at, err, want)
+		}
 	}
 }

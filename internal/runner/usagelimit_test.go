@@ -475,6 +475,24 @@ func TestStackLayerIndex(t *testing.T) {
 
 // TestSafeTagFastPath pins safeTag's no-copy path and its filtering path
 // to the same answers the builder version gave.
+// TestLowerPathMatchesToLower pins subject.go's fast path to its reference:
+// lowerPath returns strings.ToLower(s) verbatim whenever a byte can fold,
+// and the input untouched only when none can. The classification tables
+// subjectType and subjectScope consult are lowercase, so a fast path that
+// skipped a foldable byte would retype a subject (a TEST path read as
+// chore) while cases carrying a later uppercase byte still passed.
+func TestLowerPathMatchesToLower(t *testing.T) {
+	for _, s := range []string{
+		"", "parse.go", "ABC.GO", "A", "aBc", "FOO_TEST.GO",
+		"Docs/CLI.MD", "É.go", "é.go", "İ", "ΣΣ.go", "ÄÖÜ",
+		"123-_.", "a/b/c.go", "\xff.go",
+	} {
+		if got, want := lowerPath(s), strings.ToLower(s); got != want {
+			t.Errorf("lowerPath(%q) = %q, want strings.ToLower %q", s, got, want)
+		}
+	}
+}
+
 func TestSafeTagFastPath(t *testing.T) {
 	cases := map[string]string{
 		"20260825T130000Z-abcd": "20260825T130000Z-abcd",
