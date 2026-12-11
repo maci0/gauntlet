@@ -590,9 +590,23 @@ vet: ## run go vet
 # somebody reports it. Style is the group that keeps a doc comment naming the
 # symbol it documents, the one defect class in Go that compiles and reads
 # fine but sends a reader to the wrong declaration.
+#
+# The analyzer is fetched with `go run`, so it writes under GOPATH (the
+# module cache's parent), not the GOMODCACHE tidy probes: an unwritable
+# GOPATH otherwise reaches this line as a sumdb or download permission
+# error naming neither path nor fix. Probe it the way tidy probes its
+# cache and name the override.
 .PHONY: staticcheck
 staticcheck: | test-tmpdir
 staticcheck: ## run every staticcheck check under $(TAGS)
+	@gopath="$$($(GO) env GOPATH)"; \
+		probe="$$gopath/.doctor-writable-gopath.$$"; \
+		if ! (mkdir -p "$$gopath" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
+			echo "staticcheck: GOPATH $$gopath is not writable, so the pinned analyzer cannot be fetched" >&2; \
+			echo "staticcheck: point GOPATH at a directory you own and retry: GOPATH=/path/to/gopath make staticcheck (or set it with 'go env -w GOPATH=...')" >&2; \
+			exit 1; \
+		fi; \
+		rm -f "$$probe"
 	GOFLAGS= $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -checks=all $(GOTAGS) ./...
 
 # go.mod carries the supply chain and go.sum the hashes, and nothing else
@@ -901,6 +915,14 @@ shots: ## regenerate the README screenshots with scripts/shots.sh
 .PHONY: vuln
 vuln: | test-tmpdir
 vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs)
+	@gopath="$$($(GO) env GOPATH)"; \
+		probe="$$gopath/.doctor-writable-gopath.$$"; \
+		if ! (mkdir -p "$$gopath" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
+			echo "vuln: GOPATH $$gopath is not writable, so the pinned govulncheck cannot be fetched" >&2; \
+			echo "vuln: point GOPATH at a directory you own and retry: GOPATH=/path/to/gopath make vuln (or set it with 'go env -w GOPATH=...')" >&2; \
+			exit 1; \
+		fi; \
+		rm -f "$$probe"
 	GOFLAGS= $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(GOTAGS) ./...
 
 # The published site is the one deploy this tree ships, and it had no
@@ -1381,6 +1403,15 @@ doctor: ## report every missing prerequisite in one run, with what to install
 			rm -f "$$mprobe"; ok "Go module cache $$modcache (the first build or tidy downloads there)"; \
 		else \
 			bad "a writable Go module cache ($$modcache)" "point GOMODCACHE at a directory you own: GOMODCACHE=/path/to/modcache make check (or 'go env -w GOMODCACHE=...'); a read-only home or stale root-owned cache otherwise fails tidy with permission errors" "build, tidy, check, test, ci, verify"; \
+		fi; \
+	fi; \
+	gopath=""; command -v "$(GO)" >/dev/null 2>&1 && gopath=$$($(GO) env GOPATH 2>/dev/null); \
+	if [ -n "$$gopath" ]; then \
+		gprobe="$$gopath/.doctor-writable-gopath.$$$$"; \
+		if mkdir -p "$$gopath" 2>/dev/null && (umask 077 && : >"$$gprobe") 2>/dev/null; then \
+			rm -f "$$gprobe"; ok "Go path $$gopath (go run fetches the pinned analyzers there)"; \
+		else \
+			bad "a writable Go path ($$gopath)" "point GOPATH at a directory you own: GOPATH=/path/to/gopath make check (or 'go env -w GOPATH=...'); a read-only home or stale root-owned tree otherwise fails the pinned analyzer fetch with permission errors" "check, staticcheck, vuln, ci, verify"; \
 		fi; \
 	fi; \
 	if command -v tar >/dev/null 2>&1 && command -v cmp >/dev/null 2>&1; then \

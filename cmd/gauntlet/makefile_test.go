@@ -2148,6 +2148,12 @@ func TestWritableTestScratchDirectoryStillPasses(t *testing.T) {
 // read-only home or a stale root-owned cache made `make check` fail in tidy
 // with a wall of permission errors while `make doctor` reported every
 // prerequisite present. Both must name the cache and the GOMODCACHE override.
+//
+// GOPATH is the same gap one level up: `go run` fetches the pinned
+// staticcheck and govulncheck under GOPATH, not under GOMODCACHE, so an
+// unwritable GOPATH passed the cache probe and failed mid-fetch with a
+// sumdb permission error. doctor, staticcheck, and vuln must probe it and
+// name the GOPATH override.
 func TestMakefileDoctorAndTidyProbeTheModuleCache(t *testing.T) {
 	text := makefileText(t)
 	for _, want := range []string{
@@ -2155,6 +2161,11 @@ func TestMakefileDoctorAndTidyProbeTheModuleCache(t *testing.T) {
 		"a writable Go module cache",
 		"GOMODCACHE=/path/to/modcache",
 		"tidy: the Go module cache",
+		"$(GO) env GOPATH",
+		"a writable Go path",
+		"GOPATH=/path/to/gopath",
+		"staticcheck: GOPATH",
+		"vuln: GOPATH",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("Makefile must probe the module cache and name the override (%q)", want)

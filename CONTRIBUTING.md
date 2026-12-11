@@ -16,13 +16,15 @@ make doctor            # every prerequisite below, checked in one run
 ```
 
 It reports every missing tool at once, with what to install and which targets
-need it, and exits 0 when nothing is missing. It also probes the two
+need it, and exits 0 when nothing is missing. It also probes the three
 directories a fresh clone writes before it compiles anything: the test
-scratch directory and the Go module cache (`GOMODCACHE`). An unwritable
-module cache (a read-only home, a stale root-owned cache) otherwise passes
-`make doctor` and fails `make check` in `tidy` with permission errors naming
-neither path nor fix; `make doctor` and `make tidy` now name it and the
-`GOMODCACHE=/path/to/modcache` override. The targets also preflight their
+scratch directory, the Go module cache (`GOMODCACHE`), and `GOPATH`, under
+which `go run` fetches the pinned analyzers. An unwritable module cache (a
+read-only home, a stale root-owned cache) otherwise passes `make doctor`
+and fails `make check` in `tidy` with permission errors naming neither path
+nor fix; `make doctor` and `make tidy` now name it and the
+`GOMODCACHE=/path/to/modcache` override, and the same probe on `GOPATH`
+names its override for the analyzer fetch. The targets also preflight their
 own tools, so an older Go fails `make build` directly and `make check-scripts`
 names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
 `make install`, and a checksum tool for `artifacts` are checked by

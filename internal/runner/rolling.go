@@ -73,9 +73,7 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 				return laneItem{}, false
 			}
 			r.bus.Publish(Event{Kind: EvLoopStart, Dir: r.cfg.Dir, Loop: loopNo, Total: r.perLoop()})
-			if !mine {
-				continue // no slot in this loop (a short resume remainder); a later loop may have one
-			}
+			_ = mine // no slot in this loop (a short resume remainder) still loops: a later loop may have one
 			continue
 		}
 		q := ro.queue[i]
