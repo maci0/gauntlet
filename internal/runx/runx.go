@@ -309,11 +309,12 @@ func secretHintsOf(s string) secretHints {
 	// folds digits and punctuation onto letters ('0' -> 'p'); the
 	// table is indexed by the lowered byte and the full trigram is
 	// still checked, so the fold costs nothing and proves nothing.
-	for i := 0; i < len(s); i++ {
+	n := len(s)
+	for i := 0; i < n; i++ {
 		if s[i] >= 0x80 {
 			return secretHints{url: h.url, assign: true, flagAuth: true, prefix: true}
 		}
-		if i+3 > len(s) || !secretTrigRound[s[i]|32] {
+		if i+3 > n || !secretTrigRound[s[i]|32] {
 			continue
 		}
 		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32
@@ -496,6 +497,20 @@ func FirstLine(s string) string {
 // and relative segments so subprocesses never resolve binaries from the
 // working directory.
 func CleanPATH(raw string) string {
+	// A raw PATH already made only of absolute entries (the common
+	// launch case, and every memo fill after the first) cleans to
+	// itself: SplitList+Join would rebuild the same string through a
+	// slice. Any empty or relative entry falls through to the filter.
+	clean := raw != ""
+	for _, dir := range filepath.SplitList(raw) {
+		if dir == "" || !filepath.IsAbs(dir) {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return raw
+	}
 	keep := make([]string, 0, 16)
 	for _, dir := range filepath.SplitList(raw) {
 		if dir != "" && filepath.IsAbs(dir) {
@@ -716,6 +731,9 @@ func LookPathIn(path, name string) string {
 func ShQuote(s string) string {
 	if s == "" {
 		return "''"
+	}
+	if !strings.Contains(s, "'") {
+		return "'" + s + "'"
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
