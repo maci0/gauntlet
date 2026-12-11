@@ -47,8 +47,25 @@ func TestNameDiffReportsDuplicates(t *testing.T) {
 }
 
 func TestQuoteAll(t *testing.T) {
-	if got := quoteAll([]string{"a", "b"}); got != `"a", "b"` {
-		t.Fatalf("quoteAll = %q, want %q", got, `"a", "b"`)
+	for _, c := range []struct {
+		in   []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{}, ""},
+		{[]string{"a"}, `"a"`},
+		{[]string{"a", "b"}, `"a", "b"`},
+		// A name carrying a quote, backslash, or newline must stay one
+		// quoted token: the failure message prints these names raw, so an
+		// unescaped quote would let a renamed flag read as two names.
+		{[]string{`a"b`}, `"a\"b"`},
+		{[]string{`a\b`}, `"a\\b"`},
+		{[]string{"a\nb"}, `"a\nb"`},
+		{[]string{"tab\tname"}, `"tab\tname"`},
+	} {
+		if got := quoteAll(c.in); got != c.want {
+			t.Fatalf("quoteAll(%q) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }
 

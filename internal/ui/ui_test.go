@@ -1828,7 +1828,13 @@ func TestThinkGlyphPreEpochDoesNotPanic(t *testing.T) {
 	// the frame index used to be -1 and the slice lookup panicked.
 	// NO_MOTION and REDUCED_MOTION are cleared too: either one makes
 	// motionOff() hold, thinkGlyph answers with the still frame, and this
-	// switch accepts it without ever reaching the index.
+	// switch accepts it without ever reaching the index. The session
+	// override is the third route to that same still frame: shuffled tests
+	// share it, so clear it here and restore the prior value on exit, or a
+	// preceding m-key test leaves the index unreachable and the switch
+	// passes on the held frame alone.
+	defer func() { motionStillOverride = false }()
+	motionStillOverride = false
 	t.Setenv("GAUNTLET_NO_ANIMATION", "")
 	t.Setenv("NO_MOTION", "")
 	t.Setenv("REDUCED_MOTION", "")

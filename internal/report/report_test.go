@@ -391,22 +391,13 @@ func TestColorEnabledPrecedence(t *testing.T) {
 	defer f.Close()
 
 	// The ambient environment must not vote: a CI exporting FORCE_COLOR would
-	// otherwise flip these cases. Save, clear, and restore the four variables.
-	const keys = "NO_COLOR\x00TERM\x00CLICOLOR_FORCE\x00FORCE_COLOR"
-	saved := map[string]string{}
-	for k := range strings.SplitSeq(keys, "\x00") {
-		if v, ok := os.LookupEnv(k); ok {
-			saved[k] = v
-		}
+	// otherwise flip these cases. t.Setenv restores the ambient values when
+	// the test ends, and cannot be used from a parallel test or subtest, so
+	// a future t.Parallel here reads as a misuse instead of silently
+	// polluting every other test in the process.
+	for _, k := range []string{EnvNoColor, EnvTerm, EnvCLIColorForce, EnvForceColor} {
+		t.Setenv(k, "")
 	}
-	t.Cleanup(func() {
-		for k := range strings.SplitSeq(keys, "\x00") {
-			os.Unsetenv(k)
-		}
-		for k, v := range saved {
-			os.Setenv(k, v)
-		}
-	})
 
 	cases := []struct {
 		name string
@@ -431,14 +422,13 @@ func TestColorEnabledPrecedence(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			for k := range strings.SplitSeq(keys, "\x00") {
-				os.Unsetenv(k)
-			}
+			// A subtest inherits the cleared ambient values above; setting
+			// a case's variables here restores on subtest exit, so no case
+			// leaks into the next. The parent regains the cleared set for
+			// each subsequent subtest.
 			for _, kv := range c.env {
 				k, v, _ := strings.Cut(kv, "=")
-				if err := os.Setenv(k, v); err != nil {
-					t.Fatal(err)
-				}
+				t.Setenv(k, v)
 			}
 			if got := ColorEnabled(f); got != c.want {
 				t.Errorf("ColorEnabled with %v = %v, want %v", c.env, got, c.want)
