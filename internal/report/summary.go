@@ -153,6 +153,13 @@ func addSaturating(a, b int) int {
 	if b <= 0 {
 		return a
 	}
+	// A negative accumulator (a Counts bucket merged from a handoff, say)
+	// is no count either: return the addend, or a+b wraps past the
+	// ceiling below and the saturated return hands back MaxInt for a
+	// total no input held.
+	if a <= 0 {
+		return b
+	}
 	if a > int(^uint(0)>>1)-b {
 		return int(^uint(0) >> 1)
 	}
@@ -167,11 +174,28 @@ func failedCount(c runner.Counts) int {
 	return addSaturating(c.Fail, c.Timeout)
 }
 
+// totalCount is Counts.Total() folded saturating, for the same reason
+// failedCount exists: Total() is a plain sum, and buckets merged from
+// handoffs at the ceiling wrap it negative, printing a negative review
+// count for the largest run. Folding in field order with addSaturating
+// holds the sum at the ceiling; a negative bucket contributes nothing,
+// as addSaturating already reads a negative addend.
+func totalCount(c runner.Counts) int {
+	total := 0
+	for _, n := range []int{c.OK, c.Fail, c.Timeout, c.Skipped, c.Interrupted, c.Conflict, c.Other} {
+		total = addSaturating(total, n)
+	}
+	return total
+}
+
 // addSaturatingDuration is addSaturating for a summed wall time: agent
 // elapsed figures are durations, and their total is bounded the same way.
 func addSaturatingDuration(a, b time.Duration) time.Duration {
 	if b <= 0 {
 		return a
+	}
+	if a <= 0 {
+		return b
 	}
 	if a > time.Duration(math.MaxInt64)-b {
 		return time.Duration(math.MaxInt64)
@@ -200,7 +224,7 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 			fmt.Fprintf(out, "    url     %s\n", pr.URL)
 		}
 	}
-	fmt.Fprintf(out, "%s %d\n", pal.Blue("Total reviews run:"), t.counts.Total())
+	fmt.Fprintf(out, "%s %d\n", pal.Blue("Total reviews run:"), totalCount(t.counts))
 	fmt.Fprintf(out, "  Passed: %s\n", pal.Green(fmt.Sprint(t.counts.OK)))
 	fmt.Fprintf(out, "  Failed: %s\n", pal.Red(fmt.Sprint(failedCount(t.counts))))
 	for _, row := range []struct {

@@ -117,7 +117,10 @@ func (r *Runner) openNextLocked(lane int) (loopNo int, opened bool) {
 	} else {
 		order = append([]string(nil), r.cfg.Reviews...)
 		for i := len(order) - 1; i > 0; i-- {
-			key := fmt.Sprintf("shuffle\x00%d\x00%d", r.cfg.ResumeLoops+loopNo, i)
+			// stackPass, not ResumeLoops+loopNo: the handoff count comes
+			// from disk, and the plain sum wraps at MaxInt to a negative
+			// pass whose shuffle disagrees with the sequential schedule.
+			key := fmt.Sprintf("shuffle\x00%d\x00%d", r.stackPass(loopNo), i)
 			j := drawIndex(r.seed, key, i+1)
 			order[i], order[j] = order[j], order[i]
 		}
@@ -145,6 +148,35 @@ func (r *Runner) openNextLocked(lane int) (loopNo int, opened bool) {
 	return loopNo, true
 }
 
+// saturatingMul is a*b held at the largest int, for the lane gate widths
+// below: a split count from a Config built outside parseSplit (a handoff,
+// a test) can be past the point where the product wraps negative, and a
+// negative width reads as no lane alive at all. The flag path bounds both
+// factors (reviews in memory, splits at the --jobs ceiling), so this only
+// turns a wrapped gate into a saturated one. saturatingAdd is its sum form.
+func saturatingMul(a, b int) int {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	if a > int(^uint(0)>>1)/b {
+		return int(^uint(0) >> 1)
+	}
+	return a * b
+}
+
+func saturatingAdd(a, b int) int {
+	if b <= 0 {
+		return a
+	}
+	if a <= 0 {
+		return b
+	}
+	if a > int(^uint(0)>>1)-b {
+		return int(^uint(0) >> 1)
+	}
+	return a + b
+}
+
 // laneExitWidth is the widest loop left to open, in expanded (split) items:
 // the count of lanes that must stay alive because a later loop may give
 // them a slot. laneGateWidth multiplies perLoop by one split value, so with
@@ -157,13 +189,15 @@ func (r *Runner) laneExitWidth() int {
 	width := r.laneGateWidth()
 	perLoop := r.perLoop()
 	for _, n := range r.cfg.Split {
-		if n > 1 && perLoop*n > width {
-			width = perLoop * n
+		if n > 1 {
+			if w := saturatingMul(perLoop, n); w > width {
+				width = w
+			}
 		}
 	}
 	resumeWidth := 0
 	for _, name := range r.resume {
-		resumeWidth += max(r.cfg.Split[name], 1)
+		resumeWidth = saturatingAdd(resumeWidth, max(r.cfg.Split[name], 1))
 	}
 	if resumeWidth > width {
 		width = resumeWidth
