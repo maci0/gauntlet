@@ -401,8 +401,16 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 // own and the main tree's line counts are not attributable to a review.
 func (r *Runner) isolated() bool { return r.cfg.StackedPRs || r.cfg.Jobs > 1 }
 
-// JobsTarget returns the resolved landing branch for a run handoff.
-func (r *Runner) JobsTarget() string { return r.cfg.JobsTarget }
+// JobsTarget returns the resolved landing branch for a run handoff. Taken
+// under r.mu, which guards every cfg mutation a live run makes (the stacked
+// pass, the lane scope, a handoff): a checkpoint goroutine reads the handoff
+// while lanes run, and the string's two words must not tear against a
+// concurrent assignment.
+func (r *Runner) JobsTarget() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cfg.JobsTarget
+}
 
 // Run executes loops until the context is canceled or a limit is reached.
 func (r *Runner) Run(ctx context.Context) {
