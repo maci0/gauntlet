@@ -118,12 +118,18 @@ func resolveDirs(opts *options) ([]string, error) {
 			// the filesystem does and keeps two Linux directories that
 			// differ only by normalization form apart.
 			dup := false
-			realAbs := gitx.RealPath(abs)
 			id, hasID := fileIDOf(fi)
-			if _, ok := seenReal[realAbs]; ok {
-				dup = true
-			} else if hasID {
+			if hasID {
 				_, dup = seenIDs[id]
+			}
+			// The inode check first: it answers most duplicates (the same
+			// tree named twice, or through a symlink) from the stat above,
+			// so the EvalSymlinks walk RealPath pays is owed only for a
+			// candidate no accepted dir already matches by identity.
+			var realAbs string
+			if !dup {
+				realAbs = gitx.RealPath(abs)
+				_, dup = seenReal[realAbs]
 			}
 			if !dup && !hasID {
 				for _, prev := range seenInfo {
