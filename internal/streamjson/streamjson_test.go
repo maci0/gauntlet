@@ -403,7 +403,9 @@ func TestFloatCountersAreIntegersInRange(t *testing.T) {
 	}{
 		{120, 120, true},
 		{1e6, 1_000_000, true},
-		{1 << 40, 1 << 40, true},
+		// 1<<40 itself only fits where int reaches it; on a 32-bit target
+		// the cap is MaxInt and the figure is refused as out of range.
+		{float64(maxPlausible), plausibleMax(), maxInt64 >= maxPlausible},
 		{0, 0, false},
 		{-5, 0, false},
 		{1.5, 0, false},
@@ -561,8 +563,8 @@ func FuzzParse(f *testing.F) {
 		// added, and 100*thinking cannot wrap a percentage negative. Nothing
 		// above the walk can add to the per-line counters, so a counter past
 		// the cap means the guard stopped applying somewhere.
-		if ev.Usage.Output > maxPlausible || ev.Usage.Thinking > maxPlausible ||
-			ev.Usage.Total > maxPlausible {
+		if ev.Usage.Output > plausibleMax() || ev.Usage.Thinking > plausibleMax() ||
+			ev.Usage.Total > plausibleMax() {
 			t.Fatalf("counter past maxPlausible: %q -> %+v", line, ev.Usage)
 		}
 		if ev2, ok2 := Parse(line); ok2 != ok || ev2 != ev {

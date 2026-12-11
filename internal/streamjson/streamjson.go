@@ -490,8 +490,30 @@ func appendText(into *strings.Builder, s string) {
 // maxPlausible is the largest token counter accepted, the same trillion-token
 // cap agent.ParseUsage uses. A 2^62 counter fits in int and then overflows
 // the run total when two of them are added, or wraps 100*thinking/tokens to
-// a negative percentage. No review generates that many tokens.
-const maxPlausible = 1 << 40
+// a negative percentage. No review generates that many tokens. It is an
+// int64 so the constant fits every word size: as a plain 1<<40 in a float
+// comparison it still compiles on 32-bit, but maxPlausibleValue below is
+// the bound as a value, because int(constant) is rejected there even in a
+// dead branch. The cap callers can hold is maxInt64 where int is narrower.
+const maxPlausible int64 = 1 << 40
+
+// maxInt64 is math.MaxInt widened once, so bound comparisons stay value
+// comparisons on every word size.
+var maxInt64 int64 = math.MaxInt
+
+// maxPlausibleValue is the bound as a value: int(constant) is a constant
+// conversion the compiler rejects on a 32-bit target even in a dead branch,
+// where converting the variable is a defined value conversion. Where int
+// never reaches the bound the accepted cap is MaxInt, which is the same
+// refusal: nothing past it is a counter a 32-bit int could hold anyway.
+var maxPlausibleValue int64 = maxPlausible
+
+func plausibleMax() int {
+	if maxInt64 >= maxPlausible {
+		return int(maxPlausibleValue)
+	}
+	return math.MaxInt
+}
 
 // asInt converts a decoded JSON number to a token count, or reports that it
 // is not one. The decoder runs without UseNumber, so a float64 is the only
@@ -505,7 +527,7 @@ const maxPlausible = 1 << 40
 // (1.9 -> 1). !(n >= 1) is what rejects NaN: n < 1 does not.
 func asInt(v any) (int, bool) {
 	n, ok := v.(float64)
-	if !ok || !(n >= 1) || n != math.Trunc(n) || n > maxPlausible || n > float64(math.MaxInt) {
+	if !ok || !(n >= 1) || n != math.Trunc(n) || n > float64(maxPlausible) || n > float64(math.MaxInt) {
 		return 0, false
 	}
 	return int(n), true

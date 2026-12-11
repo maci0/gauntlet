@@ -32,8 +32,11 @@ var (
 
 // maxPlausibleCount bounds a line count read out of git output. A diff of
 // this many lines does not exist; the bound is what keeps a misparse a
-// misparse. See parseCount.
-const maxPlausibleCount = 1 << 40
+// misparse. See parseCount. It is a uint64 so the constant fits every word
+// size: as a plain 1<<40 compared against a uint64 n it compiles on 32-bit,
+// and the MaxInt check beside it is what refuses figures a 32-bit int
+// cannot hold.
+const maxPlausibleCount uint64 = 1 << 40
 
 // parseCount reads one line count out of git's output. A count that does not
 // fit, or that clears maxPlausibleCount, is no count at all: the caller adds

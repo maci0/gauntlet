@@ -200,6 +200,23 @@ func TestJobsPastTheLaneCeilingIsRefused(t *testing.T) {
 // review is the named form of a bare gauntlet. It is not its own flag list:
 // a flag the default run accepts has to parse here too, and the word is not
 // an unknown command the way `run` is.
+// A --token-budget above the tally saturation bound can never trip, so
+// it is clamped with a warning like --retries, rather than read as a
+// ceiling that silently never fires.
+func TestTokenBudgetPastTheTallyCapIsClamped(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	opts, err := parseFlags([]string{"--token-budget", fmt.Sprint(maxTokenBudget() + 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.tokenBudget != maxTokenBudget() {
+		t.Fatalf("--token-budget past the cap kept %d, want %d", opts.tokenBudget, maxTokenBudget())
+	}
+	if _, err := parseFlags([]string{"--token-budget", fmt.Sprint(maxTokenBudget())}); err != nil {
+		t.Fatalf("budget at the cap refused: %v", err)
+	}
+}
+
 func TestReviewParsesAsTheNamedRun(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	opts, err := parseFlags([]string{"review", "--list"})

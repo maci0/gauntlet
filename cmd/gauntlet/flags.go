@@ -322,6 +322,27 @@ const (
 var errUsageCmdBlank = errors.New("--usage-cmd is blank: it is split on whitespace " +
 	"and executed directly, so it needs a command to run")
 
+// maxTokenBudgetValue is the tally's saturation bound as a value
+// (internal/runner maxPlausibleTotal, 1<<40): the run tally folds saturating
+// there, so a budget above it can never trip and reads as unlimited while
+// the operator believes a ceiling is in force. Compared as an int64 value,
+// never an int constant, so it compiles on every word size; where int never
+// reaches it the cap is MaxInt instead, which is the same refusal.
+var maxTokenBudgetValue int64 = 1 << 40
+
+// maxInt64Value is math.MaxInt widened once, for the budget comparison
+// above on a 32-bit target.
+var maxInt64Value int64 = math.MaxInt
+
+// maxTokenBudget is the largest --token-budget that can still trip: the
+// saturation bound where int reaches it, MaxInt where it does not.
+func maxTokenBudget() int {
+	if maxInt64Value >= maxTokenBudgetValue {
+		return int(maxTokenBudgetValue)
+	}
+	return math.MaxInt
+}
+
 func parseFlags(argv []string) (*options, error) {
 	o := &options{
 		bin: map[string]string{}, timeout: defaultTimeout,
@@ -998,6 +1019,10 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	}
 	if o.tokenBudget < 0 {
 		return nil, errors.New("--token-budget must be >= 0")
+	}
+	if cap := maxTokenBudget(); o.tokenBudget > cap {
+		fmt.Fprintf(os.Stderr, "Warning: --token-budget %d is above the cap; using %d\n", o.tokenBudget, cap)
+		o.tokenBudget = cap
 	}
 	if o.push {
 		o.commit = true
