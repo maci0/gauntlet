@@ -239,6 +239,12 @@ func sandboxRoots(o procOpts) ([]string, error) {
 	return slices.Compact(kept), nil
 }
 
+// sandboxEscaper escapes the two characters a Seatbelt quoted subpath cannot
+// carry raw. It is package state, not a per-call construction: seatbeltProfile
+// runs on every agent launch on darwin, and NewReplacer builds a trie it never
+// needs to rebuild.
+var sandboxEscaper = strings.NewReplacer("\\", "\\\\", "\"", "\\\"")
+
 func seatbeltProfile(roots []string) (string, error) {
 	var b strings.Builder
 	b.WriteString("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n  (literal \"/dev/null\")\n  (literal \"/dev/tty\")\n  (literal \"/dev/dtracehelper\")\n")
@@ -248,7 +254,7 @@ func seatbeltProfile(roots []string) (string, error) {
 				return "", fmt.Errorf("sandbox root %q contains a control character", root)
 			}
 		}
-		escaped := strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(root)
+		escaped := sandboxEscaper.Replace(root)
 		fmt.Fprintf(&b, "  (subpath \"%s\")\n", escaped)
 	}
 	b.WriteString(")\n")

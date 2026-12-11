@@ -179,6 +179,30 @@ func citedIdentifier(symbol string) string {
 	return symbol[strings.LastIndexByte(symbol, '.')+1:]
 }
 
+// goDeclarationsCache memoizes goDeclarations by path, for the same reason as
+// fileLinesCache: a cited file is walked once per citation that names it, and
+// the walk cost a regexp match per line whether or not the line declared the
+// cited symbol.
+var goDeclarationsCache = map[string]map[string][]int{}
+
+// goDeclarations indexes a Go file's top-level declarations by name, in line
+// order. The citation check looks up one symbol per pointer; scanning the
+// file for each pointer instead priced the test by citations times file
+// lines.
+func goDeclarations(path string, src []string) map[string][]int {
+	if index, ok := goDeclarationsCache[path]; ok {
+		return index
+	}
+	index := map[string][]int{}
+	for n, line := range src {
+		if d := goDeclaration.FindStringSubmatch(line); d != nil {
+			index[d[1]] = append(index[d[1]], n+1)
+		}
+	}
+	goDeclarationsCache[path] = index
+	return index
+}
+
 // A pointer that fits the file is a range, not the right one. Adding a
 // function above the one a citation names leaves every number in bounds, so
 // the citation silently starts naming different code and the control it
@@ -200,12 +224,7 @@ func TestThreatModelGoPointersNameTheSymbol(t *testing.T) {
 			path := resolvePointer(t, root, m[2], qualified, targets)
 			full := path[len(root)+1:]
 			src := fileLines(t, path)
-			var declared []int
-			for n, line := range src {
-				if d := goDeclaration.FindStringSubmatch(line); d != nil && d[1] == symbol {
-					declared = append(declared, n+1)
-				}
-			}
+			declared := goDeclarations(path, src)[symbol]
 			if len(declared) == 0 {
 				continue // not a symbol of that file: the walk is best effort
 			}
@@ -419,8 +438,18 @@ func pointerTargets(t *testing.T, root string) []string {
 	return paths
 }
 
+// fileLinesCache memoizes fileLines by path: the citation tests below resolve
+// the same target files (the Makefile, each workflow, each cited Go source)
+// once per pointer, and re-opening and re-scanning them per citation priced
+// the checks by citation count rather than by distinct file. The tree does
+// not change under a running test binary, so the cache lives for the process.
+var fileLinesCache = map[string][]string{}
+
 func fileLines(t *testing.T, path string) []string {
 	t.Helper()
+	if lines, ok := fileLinesCache[path]; ok {
+		return lines
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -435,5 +464,6 @@ func fileLines(t *testing.T, path string) []string {
 	if err := sc.Err(); err != nil {
 		t.Fatal(err)
 	}
+	fileLinesCache[path] = lines
 	return lines
 }

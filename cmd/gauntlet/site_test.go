@@ -45,10 +45,14 @@ func siteRoot(t *testing.T) string {
 
 func readSiteFile(t *testing.T, name string) string {
 	t.Helper()
+	if s, ok := siteFiles[name]; ok {
+		return s
+	}
 	b, err := os.ReadFile(filepath.Join(siteRoot(t), name))
 	if err != nil {
 		t.Fatalf("reading %s: %v", name, err)
 	}
+	siteFiles[name] = string(b)
 	return string(b)
 }
 
@@ -183,7 +187,7 @@ func TestTheSiteCarriesTheMonospaceWordmark(t *testing.T) {
 	}
 	// A page with a type scale has more than one size in it, and the body
 	// carries one of them rather than the browser default.
-	sizes := regexp.MustCompile(`font-size:\s*([0-9.]+)rem`).FindAllStringSubmatch(block, -1)
+	sizes := siteFontSizeRe.FindAllStringSubmatch(block, -1)
 	if len(sizes) < 2 {
 		t.Errorf("the page has %d rem type sizes; a scale needs at least the body and one step above it", len(sizes))
 	}
@@ -202,7 +206,7 @@ func TestSiteKeepsALeftEdge(t *testing.T) {
 		t.Error("the page declares no --measure token, so its line length is whatever the column happens to be")
 	}
 	// Centered running text is the other half of the same default.
-	if hit := regexp.MustCompile(`(?s)\.(?:tagline|p)\s*\{[^}]*text-align:\s*center`).FindString(block); hit != "" {
+	if hit := siteCenteredTextRe.FindString(block); hit != "" {
 		t.Errorf("running text is centered: %q", hit)
 	}
 	if strings.Contains(block, "margin: 0 auto") && !strings.Contains(block, ".col { max-width") {
@@ -248,13 +252,13 @@ func TestTheSiteDeclaresOneTypeAndOneRadius(t *testing.T) {
 	}
 	// The sans stack leads with Avenir Next, the face the README body is set
 	// in, rather than the system-ui default every generated page ships.
-	if !regexp.MustCompile(`--sans:\s*"Avenir Next"`).MatchString(block) {
+	if !siteSansStackRe.MatchString(block) {
 		t.Error("the --sans stack does not lead with Avenir Next, so the body falls back to the system-ui default every generated page ships")
 	}
 	if n := strings.Count(block, "system-ui"); n != 1 {
 		t.Errorf("the style sheet spells out a proportional stack %d times; declare it once as --sans and use the token", n)
 	}
-	for _, hit := range regexp.MustCompile(`border-radius:\s*[^;]+`).FindAllString(block, -1) {
+	for _, hit := range siteBorderRadiusRe.FindAllString(block, -1) {
 		if !strings.Contains(hit, "var(--radius)") {
 			t.Errorf("a corner does not read --radius: %q; one radius token, so the page has one corner decision", hit)
 		}
@@ -262,7 +266,7 @@ func TestTheSiteDeclaresOneTypeAndOneRadius(t *testing.T) {
 	// The token itself stays small: the terminal frames its panels with
 	// square instrument corners, so the page's corner is that near-square
 	// decision in CSS, not a rounded card look.
-	m := regexp.MustCompile(`--radius:\s*(\d+)px`).FindStringSubmatch(block)
+	m := siteRadiusRe.FindStringSubmatch(block)
 	if m == nil {
 		t.Fatal("--radius is not a pixel length to check")
 	}
@@ -463,12 +467,12 @@ func TestSiteKeepsAKeyboardFocusIndicator(t *testing.T) {
 	}
 	// A rule that takes the outline away without drawing another one is the
 	// failure this test exists for, so both halves are pinned.
-	if regexp.MustCompile(`outline:\s*(none|0)\b`).MatchString(block) {
+	if siteOutlineRemovalRe.MatchString(block) {
 		t.Error("the page removes an outline without replacing it")
 	}
 	// The rule has to reach every link, not one kind of link, so it is
 	// attached to a bare a and not to a class.
-	if !regexp.MustCompile(`(^|[^-\w.])a:focus-visible`).MatchString(block) {
+	if !siteFocusVisibleRe.MatchString(block) {
 		t.Error("the focus rule is not attached to a bare a selector, so some links have no ring")
 	}
 }
@@ -488,13 +492,13 @@ func TestSiteSurvivesForcedColors(t *testing.T) {
 	// The primary button's border is what tells the two links apart once the
 	// fill is gone, so it has to be re-asserted, not left to a color the
 	// system drops.
-	if !regexp.MustCompile(`\.cta a\.primary\s*\{[^}]*border-color`).MatchString(block) {
+	if !siteCtaPrimaryBorderRe.MatchString(block) {
 		t.Error("the primary button has no border under forced colors, so it is no longer distinguishable from the secondary link")
 	}
 	// The focus ring is drawn in a color, and that color is one of the ones
 	// forced mode replaces, so the ring is restated in a system color rather
 	// than left to resolve against a background the page no longer sets.
-	if !regexp.MustCompile(`a:focus-visible\s*\{[^}]*outline-color`).MatchString(block) {
+	if !siteFocusOutlineRe.MatchString(block) {
 		t.Error("the focus ring is not restated in a system color under forced colors, so a high-contrast user has no focus indicator (SC 2.4.7)")
 	}
 }
@@ -516,12 +520,12 @@ func TestSiteReflowsWithoutHorizontalScroll(t *testing.T) {
 	// is checked against the 320px width below. The style sheet is one
 	// declaration per line, so the property name and its value are on the
 	// same line and can be matched together.
-	if hit := regexp.MustCompile(`(?m)^[^;{}]*[;{ ]\s*width:\s*(\d+)px`).FindStringSubmatch(block); hit != nil {
+	if hit := siteFixedWidthRe.FindStringSubmatch(block); hit != nil {
 		t.Errorf("a fixed %spx width in the style sheet blocks reflow (SC 1.4.10)", hit[1])
 	}
 	// 320 CSS pixels is the narrower of the two reflow widths; a page may not
 	// demand more of either axis than the viewport has.
-	if hit := regexp.MustCompile(`\bmin-width:\s*(\d+)px`).FindStringSubmatch(block); hit != nil {
+	if hit := siteMinWidthRe.FindStringSubmatch(block); hit != nil {
 		if w, _ := strconv.Atoi(hit[1]); w > 320 {
 			t.Errorf("the style sheet demands %dpx of horizontal room, over the 320px reflow width", w)
 		}
@@ -540,11 +544,11 @@ func TestSiteNamesEveryImageAndTheLanguage(t *testing.T) {
 	}
 	// List markers hang from the inline-start edge: padding-left keeps them
 	// on the left in an RTL writing direction, where the text starts at right.
-	if hit := regexp.MustCompile(`(?:padding|margin)-(?:left|right)\s*:`).FindString(siteStyle(t)); hit != "" {
+	if hit := siteDirectionalPropRe.FindString(siteStyle(t)); hit != "" {
 		t.Errorf("directional %q instead of a logical property: list indentation does not follow the writing direction", hit)
 	}
-	for _, tag := range regexp.MustCompile(`<img\b[^>]*>`).FindAllString(html, -1) {
-		alt := regexp.MustCompile(`\balt="([^"]*)"`).FindStringSubmatch(tag)
+	for _, tag := range siteImgTagRe.FindAllString(html, -1) {
+		alt := siteAltAttrRe.FindStringSubmatch(tag)
 		if alt == nil {
 			t.Errorf("an image carries no alt attribute at all: %s", tag)
 			continue
@@ -555,11 +559,11 @@ func TestSiteNamesEveryImageAndTheLanguage(t *testing.T) {
 	}
 	// The dashboard screenshot is the page's only picture of the product, so
 	// its alt has to say what is in it rather than name the file.
-	shot := regexp.MustCompile(`<img[^>]*class="shot"[^>]*>`).FindString(html)
+	shot := siteShotImgRe.FindString(html)
 	if shot == "" {
 		t.Fatal("the dashboard screenshot is gone from the page")
 	}
-	alt := regexp.MustCompile(`\balt="([^"]*)"`).FindStringSubmatch(shot)
+	alt := siteAltAttrRe.FindStringSubmatch(shot)
 	if alt == nil || len(strings.Fields(alt[1])) < 8 {
 		t.Errorf("the screenshot's alt describes nothing a reader can picture: %v", alt)
 	}
@@ -574,16 +578,16 @@ func TestSiteNamesEveryImageAndTheLanguage(t *testing.T) {
 // the decoration.
 func TestSiteLinksAreNotColorAlone(t *testing.T) {
 	block := siteStyle(t)
-	if !regexp.MustCompile(`(^|[^-\w.])a\s*\{[^}]*text-decoration:\s*underline`).MatchString(block) {
+	if !siteBareLinkUnderlineRe.MatchString(block) {
 		t.Error("a bare link rule carries no underline, so links are told from prose by color alone (SC 1.4.1)")
 	}
-	if !regexp.MustCompile(`\.cta\s+a\s*\{[^}]*text-decoration:\s*none`).MatchString(block) {
+	if !siteCtaLinkNoneRe.MatchString(block) {
 		t.Error("the button-styled links lost the rule that exempts them from the underline, so a line is drawn through the button label")
 	}
-	if regexp.MustCompile(`font:[^;]*\b\d+px`).MatchString(block) {
+	if sitePxFontRe.MatchString(block) {
 		t.Error("the body font is sized in px, so a larger default text size never reaches the page (SC 1.4.4)")
 	}
-	if !regexp.MustCompile(`font:[^;]*\d+(\.\d+)?rem`).MatchString(block) {
+	if !siteRemFontRe.MatchString(block) {
 		t.Error("the body font is not sized in rem, so text scaling does not reach it (SC 1.4.4)")
 	}
 }
@@ -606,7 +610,7 @@ func TestSiteNamesEveryLinkAndHeading(t *testing.T) {
 	// pseudo-element they were announced at the head of every heading.
 	// They sit in the text behind aria-hidden, so the name is the words
 	// alone, and no pseudo-element carries content into a name again.
-	if hit := regexp.MustCompile(`::before\s*\{[^}]*content:`).FindString(siteStyle(t)); hit != "" {
+	if hit := siteBeforeContentRe.FindString(siteStyle(t)); hit != "" {
 		t.Errorf("a pseudo-element carries text into an accessible name: %q", hit)
 	}
 	if n := strings.Count(html, `<h2><span aria-hidden="true">// </span>`); n != 2 {
@@ -614,11 +618,11 @@ func TestSiteNamesEveryLinkAndHeading(t *testing.T) {
 	}
 	// WCAG 2.2 SC 2.5.8: the footer link's line box alone is under the
 	// 24px target floor, so the link itself carries the padding.
-	if !regexp.MustCompile(`footer a\s*\{[^}]*padding-block`).MatchString(siteStyle(t)) {
+	if !siteFooterPaddingRe.MatchString(siteStyle(t)) {
 		t.Error("the footer link is under the 24px target floor (SC 2.5.8)")
 	}
 	prev := 0
-	for _, m := range regexp.MustCompile(`<h([1-6])\b`).FindAllStringSubmatch(html, -1) {
+	for _, m := range siteHeadingRe.FindAllStringSubmatch(html, -1) {
 		lvl, err := strconv.Atoi(m[1])
 		if err != nil {
 			t.Fatalf("bad heading level %q", m[1])
@@ -629,3 +633,35 @@ func TestSiteNamesEveryLinkAndHeading(t *testing.T) {
 		prev = lvl
 	}
 }
+
+// The remaining patterns are compiled once for the same reason: a MustCompile in a
+// test body recompiles on every run of that test, and about twenty of them across
+// this file priced the suite by pattern count, not by anything the page changed.
+var siteFontSizeRe = regexp.MustCompile(`font-size:\s*([0-9.]+)rem`)
+var siteCenteredTextRe = regexp.MustCompile(`(?s)\.(?:tagline|p)\s*\{[^}]*text-align:\s*center`)
+var siteSansStackRe = regexp.MustCompile(`--sans:\s*"Avenir Next"`)
+var siteBorderRadiusRe = regexp.MustCompile(`border-radius:\s*[^;]+`)
+var siteRadiusRe = regexp.MustCompile(`--radius:\s*(\d+)px`)
+var siteOutlineRemovalRe = regexp.MustCompile(`outline:\s*(none|0)\b`)
+var siteCtaPrimaryBorderRe = regexp.MustCompile(`\.cta a\.primary\s*\{[^}]*border-color`)
+var siteFocusVisibleRe = regexp.MustCompile(`(^|[^-\w.])a:focus-visible`)
+var siteFocusOutlineRe = regexp.MustCompile(`a:focus-visible\s*\{[^}]*outline-color`)
+var siteFixedWidthRe = regexp.MustCompile(`(?m)^[^;{}]*[;{ ]\s*width:\s*(\d+)px`)
+var siteMinWidthRe = regexp.MustCompile(`\bmin-width:\s*(\d+)px`)
+var siteDirectionalPropRe = regexp.MustCompile(`(?:padding|margin)-(?:left|right)\s*:`)
+var siteImgTagRe = regexp.MustCompile(`<img\b[^>]*>`)
+var siteAltAttrRe = regexp.MustCompile(`\balt="([^"]*)"`)
+var siteShotImgRe = regexp.MustCompile(`<img[^>]*class="shot"[^>]*>`)
+var siteCtaLinkNoneRe = regexp.MustCompile(`\.cta\s+a\s*\{[^}]*text-decoration:\s*none`)
+var siteBareLinkUnderlineRe = regexp.MustCompile(`(^|[^-\w.])a\s*\{[^}]*text-decoration:\s*underline`)
+var sitePxFontRe = regexp.MustCompile(`font:[^;]*\b\d+px`)
+var siteRemFontRe = regexp.MustCompile(`font:[^;]*\d+(\.\d+)?rem`)
+var siteBeforeContentRe = regexp.MustCompile(`::before\s*\{[^}]*content:`)
+var siteFooterPaddingRe = regexp.MustCompile(`footer a\s*\{[^}]*padding-block`)
+var siteHeadingRe = regexp.MustCompile(`<h([1-6])\b`)
+
+// siteFiles memoizes readSiteFile: the page is read once per test binary, not
+// once per helper that trusts it. It sits with the compiled patterns at the
+// end of the file so the helpers above keep the line numbers the threat
+// model cites for them.
+var siteFiles = map[string]string{}

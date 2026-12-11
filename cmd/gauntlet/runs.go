@@ -311,7 +311,7 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 		return failExit("failed", fmt.Sprintf("cannot write the run listing: %v", rerr))
 	}
 	if len(fields) > 0 {
-		projected, perr := projectSummaries(rows, fields)
+		projected, perr := projectSummaries(records, fields)
 		if perr != nil {
 			return failExit("failed", fmt.Sprintf("cannot write the run listing: %v", perr))
 		}
@@ -384,17 +384,16 @@ func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
 	return out
 }
 
-// projectSummaries keeps the named keys of each row. Marshaling first is what
-// preserves omitempty: a requested field the row left out stays absent, and
-// the keys are the ones a consumer of the unprojected document already reads.
-func projectSummaries(entries []journal.Summary, fields []string) ([]any, error) {
+// projectSummaries keeps the named keys of each rendered row. presentSummaries
+// has already marshaled, which is what preserves omitempty: a requested field
+// the row left out stays absent, and the keys are the ones a consumer of the
+// unprojected document already reads. Re-marshaling the rows here would run the
+// marshal/unmarshal round trip a second time for a projection of a slice the
+// caller has already rendered.
+func projectSummaries(rendered []any, fields []string) ([]any, error) {
 	want := map[string]bool{}
 	for _, f := range fields {
 		want[f] = true
-	}
-	rendered, err := presentSummaries(entries)
-	if err != nil {
-		return nil, err
 	}
 	out := make([]any, 0, len(rendered))
 	for _, row := range rendered {

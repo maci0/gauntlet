@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -1831,14 +1830,23 @@ func TestSuggestCalibratorRefusesAFailedRun(t *testing.T) {
 
 // makefileDefault reads the default value of a Makefile variable, so a
 // reference to it names the tree's setting rather than a value typed again
-// where it is checked.
+// where it is checked. Line scan, not a compiled pattern: the pattern's only
+// variable part was `name`, so each call paid a regexp compile to match one
+// of a handful of lines in a file the suite reads whole anyway.
 func makefileDefault(makefile, name string) string {
-	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + `\s+\?=\s*(\S+)$`)
-	m := re.FindStringSubmatch(makefile)
-	if m == nil {
-		return ""
+	for line := range strings.SplitSeq(makefile, "\n") {
+		rest, ok := strings.CutPrefix(line, name)
+		if !ok {
+			continue
+		}
+		rest = strings.TrimLeft(rest, " \t")
+		if v, ok := strings.CutPrefix(rest, "?="); ok {
+			if v = strings.TrimLeft(v, " \t"); v != "" && !strings.ContainsAny(v, " \t\r") {
+				return v
+			}
+		}
 	}
-	return m[1]
+	return ""
 }
 
 // makefileExportedPin reads one `export NAME := value` line, which is how the
@@ -1847,14 +1855,30 @@ func makefileDefault(makefile, name string) string {
 // these are build inputs rather than defaults, and the reason GOEXPERIMENT is
 // empty is that an empty value means the toolchain's own default set rather
 // than no experiments, so the empty string is a value to hold something to and
-// not a missing assignment.
+// not a missing assignment. Same line scan as makefileDefault, for the same
+// reason: compiling a pattern per exported pin (five per run of the shots
+// test) bought nothing the lines do not say.
 func makefileExportedPin(makefile, name string) (string, bool) {
-	re := regexp.MustCompile(`(?m)^export\s+` + regexp.QuoteMeta(name) + `\s*:=\s*(\S*)$`)
-	m := re.FindStringSubmatch(makefile)
-	if m == nil {
-		return "", false
+	prefix := "export "
+	for line := range strings.SplitSeq(makefile, "\n") {
+		rest, ok := strings.CutPrefix(line, prefix)
+		if !ok {
+			continue
+		}
+		rest = strings.TrimLeft(rest, " \t")
+		rest, ok = strings.CutPrefix(rest, name)
+		if !ok {
+			continue
+		}
+		rest = strings.TrimLeft(rest, " \t")
+		if v, ok := strings.CutPrefix(rest, ":="); ok {
+			v = strings.TrimLeft(v, " \t")
+			if !strings.ContainsAny(v, " \t\r") {
+				return v, true
+			}
+		}
 	}
-	return m[1], true
+	return "", false
 }
 
 // A new machine finds out what it is missing one target at a time otherwise:
