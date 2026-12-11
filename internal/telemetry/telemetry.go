@@ -549,19 +549,32 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 	// The duration histogram may legitimately be empty (every attempt
 	// unmeasured) while reviews were counted: sending it with no data
 	// points would read as a series of zero samples.
+	//
+	// The series are cloned under the lock and built, sorted, and formatted
+	// after it drops: Consume's endReview takes the same lock per finished
+	// review, and holding it across the sorts and allocations below charged
+	// every export interval's build to the event path. Histogram buckets
+	// are cloned with their copies, since endReview mutates them in place.
 	t.mu.Lock()
+	tokens, reviews := maps.Clone(t.tokens), maps.Clone(t.reviews)
+	durations := make(map[point]histogram, len(t.durations))
+	for p, h := range t.durations {
+		durations[p] = histogram{count: h.count, sum: h.sum, buckets: slices.Clone(h.buckets)}
+	}
+	inFlight := t.inFlight
+	t.mu.Unlock()
 	metrics := []any{map[string]any{"name": "gauntlet.reviews.in_flight", "unit": "{review}", "sum": map[string]any{
 		"aggregationTemporality": temporalityCum, "isMonotonic": false, "dataPoints": []any{map[string]any{
-			"startTimeUnixNano": start, "timeUnixNano": now, "asInt": strconv.FormatInt(t.inFlight, 10)}}}}}
-	if len(t.tokens) > 0 {
-		metrics = append(metrics, sum("gauntlet.tokens", "{token}", "gauntlet.token.type", t.tokens))
+			"startTimeUnixNano": start, "timeUnixNano": now, "asInt": strconv.FormatInt(inFlight, 10)}}}}}
+	if len(tokens) > 0 {
+		metrics = append(metrics, sum("gauntlet.tokens", "{token}", "gauntlet.token.type", tokens))
 	}
-	if len(t.reviews) > 0 {
-		metrics = append(metrics, sum("gauntlet.reviews", "{review}", "gauntlet.status", t.reviews))
-		if len(t.durations) > 0 {
+	if len(reviews) > 0 {
+		metrics = append(metrics, sum("gauntlet.reviews", "{review}", "gauntlet.status", reviews))
+		if len(durations) > 0 {
 			var hist []any
-			for _, p := range sortedPoints(t.durations) {
-				h := t.durations[p]
+			for _, p := range sortedPoints(durations) {
+				h := durations[p]
 				buckets := make([]string, len(h.buckets))
 				for i, n := range h.buckets {
 					buckets[i] = strconv.FormatInt(n, 10)
@@ -574,7 +587,6 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 				"aggregationTemporality": temporalityCum, "dataPoints": hist}})
 		}
 	}
-	t.mu.Unlock()
 	return t.post(ctx, t.metricsURL, map[string]any{"resourceMetrics": []any{map[string]any{
 		"resource":     map[string]any{"attributes": t.resource},
 		"scopeMetrics": []any{map[string]any{"scope": t.scope, "metrics": metrics}},

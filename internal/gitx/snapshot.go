@@ -254,18 +254,46 @@ func (r *Repo) snapshotTree(ctx context.Context, dropScratch bool) (string, erro
 	return tree, nil
 }
 
+// gitDirMemo caches each checkout's git directory by its absolute Dir: a
+// snapshot pays one rev-parse per review (LaunchTree twice per stacked
+// review), and the answer cannot move while Dir stands — a replaced .git
+// still resolves through the same joined path, which snapshotTree's realDir
+// check re-proves on every call. Failures are not cached, so a checkout
+// whose gitdir appears mid-run is seen by the next call. The map holds one
+// entry per repository a process snapshots, keyed like sweepStaleDone.
+var (
+	gitDirMu   sync.Mutex
+	gitDirMemo map[string]string
+)
+
 func (r *Repo) gitDir(ctx context.Context) (string, error) {
+	key := r.Dir
+	if abs, err := filepath.Abs(key); err == nil {
+		key = abs
+	}
+	gitDirMu.Lock()
+	dir, ok := gitDirMemo[key]
+	gitDirMu.Unlock()
+	if ok {
+		return dir, nil
+	}
 	out, err := r.run(ctx, gitQuick, "rev-parse", "--git-dir")
 	if err != nil {
 		return "", err
 	}
-	dir := strings.TrimSpace(string(out))
+	dir = strings.TrimSpace(string(out))
 	if dir == "" {
 		return "", errors.New("git rev-parse --git-dir returned nothing")
 	}
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(r.Dir, dir)
 	}
+	gitDirMu.Lock()
+	if gitDirMemo == nil {
+		gitDirMemo = map[string]string{}
+	}
+	gitDirMemo[key] = dir
+	gitDirMu.Unlock()
 	return dir, nil
 }
 

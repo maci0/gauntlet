@@ -6,7 +6,9 @@ package telemetry
 import (
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -58,28 +60,37 @@ func (t *Telemetry) exposition() string {
 	}
 	fmt.Fprintf(&b, "target_info{%s} 1\n", strings.Join(info, ","))
 
+	// Clone the series under the lock and format after it drops, as
+	// exportMetrics does: a scrape otherwise holds the lock Consume takes
+	// per review for the whole exposition build.
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	if len(t.tokens) > 0 {
+	tokens, reviews := maps.Clone(t.tokens), maps.Clone(t.reviews)
+	durations := make(map[point]histogram, len(t.durations))
+	for p, h := range t.durations {
+		durations[p] = histogram{count: h.count, sum: h.sum, buckets: slices.Clone(h.buckets)}
+	}
+	inFlight := t.inFlight
+	t.mu.Unlock()
+	if len(tokens) > 0 {
 		family("gauntlet_tokens_total", "counter", "Tokens agents reported; thinking is part of output.")
-		for _, p := range sortedPoints(t.tokens) {
-			fmt.Fprintf(&b, "gauntlet_tokens_total{%s} %d\n", series(p, "gauntlet_token_type"), t.tokens[p])
+		for _, p := range sortedPoints(tokens) {
+			fmt.Fprintf(&b, "gauntlet_tokens_total{%s} %d\n", series(p, "gauntlet_token_type"), tokens[p])
 		}
 	}
-	if len(t.reviews) > 0 {
+	if len(reviews) > 0 {
 		family("gauntlet_reviews_total", "counter", "Review attempts finished, by status.")
-		for _, p := range sortedPoints(t.reviews) {
-			fmt.Fprintf(&b, "gauntlet_reviews_total{%s} %d\n", series(p, "gauntlet_status"), t.reviews[p])
+		for _, p := range sortedPoints(reviews) {
+			fmt.Fprintf(&b, "gauntlet_reviews_total{%s} %d\n", series(p, "gauntlet_status"), reviews[p])
 		}
 		// An attempt with no measured elapsed (0) creates no duration
 		// series: a le="0" sample would drag percentiles toward zero and
 		// read as a fast review that never ran. With no timed sample at
 		// all the family is omitted, as the tokens family is when absent.
-		if len(t.durations) > 0 {
+		if len(durations) > 0 {
 			family("gauntlet_review_duration_seconds", "histogram", "Review attempt wall time.")
 		}
-		for _, p := range sortedPoints(t.durations) {
-			h, s := t.durations[p], series(p, "")
+		for _, p := range sortedPoints(durations) {
+			h, s := durations[p], series(p, "")
 			var cum int64
 			for i := range durationBounds {
 				cum += h.buckets[i]
@@ -91,7 +102,7 @@ func (t *Telemetry) exposition() string {
 		}
 	}
 	family("gauntlet_reviews_in_flight", "gauge", "Review attempts running now.")
-	fmt.Fprintf(&b, "gauntlet_reviews_in_flight %d\n", t.inFlight)
+	fmt.Fprintf(&b, "gauntlet_reviews_in_flight %d\n", inFlight)
 	return b.String()
 }
 
