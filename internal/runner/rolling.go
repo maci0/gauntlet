@@ -225,23 +225,27 @@ func (r *Runner) laneExitWidth() int {
 	return width
 }
 
-// putBack returns a taken item to the head of its lane's queued share and
-// wakes the lanes, so no taken item is lost from every loop count. The item
-// leaves running in the same locked section: left in both, Unfinished would
-// count it twice while the queue hands it out once. Head of its lane's
-// share, not the tail: queue order is loop then schedule position, the
-// order a same-lane successor reads it in, so any item still queued behind
-// it stays behind it. Only this lane takes its items, so no other lane's
-// items move.
+// putBack returns a taken item to its scheduled slot and wakes the lanes,
+// so no taken item is lost from every loop count. The item leaves running
+// in the same locked section: left in both, Unfinished would count it twice
+// while the queue hands it out once. Its slot is its loop, then schedule
+// position lane+idx*Jobs -- the order queue holds and Unfinished promises
+// ("the ones not started, in scheduled order"), and a successor handed
+// Pending reads. Head of its lane's share alone would restore this lane's
+// order while scrambling the global one whenever another lane's queued
+// items sit between its neighbours. Only this lane takes its items, so no
+// other lane's items move.
 func (r *Runner) putBack(q laneItem) {
 	r.pendingMu.Lock()
 	ro := r.roll
 	if i := slices.Index(ro.running, q); i >= 0 {
 		ro.running = slices.Delete(ro.running, i, i+1)
 	}
+	jobs := max(r.cfg.Jobs, 1)
+	pos := q.lane + q.idx*jobs
 	at := len(ro.queue)
 	for i, queued := range ro.queue {
-		if queued.lane == q.lane {
+		if queued.loop > q.loop || (queued.loop == q.loop && queued.lane+queued.idx*jobs > pos) {
 			at = i
 			break
 		}

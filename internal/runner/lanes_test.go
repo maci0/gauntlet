@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -737,9 +738,96 @@ func TestDuplicateScheduleDrainRunsEveryJobOnce(t *testing.T) {
 	}
 }
 
-// closeLoop saturates through nextLoopNo at the ceiling, like the
-// sequential loop: a plain ++ at math.MaxInt wraps the completed count
-// negative, and endLoops' Loops()+1 lookup would then open loop MinInt
+// TestRollingUnfinishedMatchesSequentialSchedule pins the handoff bytes
+// the drains above never compare: they take and settle every job and only
+// then read Pending, so an Unfinished that dropped a running duplicate,
+// read a later loop as the oldest, or left a settled job in the list
+// passed them all. Open loop 1 through the banded queue, settle one
+// occurrence, and hold jobs in running across lanes: Unfinished and
+// Pending must equal the one-thread schedule's loop-1 remainder --
+// running occurrences first, then queued in schedule order, duplicates
+// whole. With no loop-1 work left they must hand loop 2's remainder whole
+// instead, never mixing loops. A lane starting its band one slot late
+// (or retiring by name, collapsing the duplicate) fails here.
+func TestRollingUnfinishedMatchesSequentialSchedule(t *testing.T) {
+	const jobs = 3
+	reviews := []string{"dup-review", "solo-review", "dup-review", "mid-review", "tail-review", "last-review"}
+	twin := &Runner{cfg: Config{Jobs: jobs, Reviews: reviews, MaxLoops: 2}}
+	sched1, sched2 := twin.order(1), twin.order(2)
+	if len(sched1) != len(reviews) {
+		t.Fatalf("sequential loop-1 schedule %v, want %d reviews", sched1, len(reviews))
+	}
+	dups := 0
+	for _, name := range sched1 {
+		if name == "dup-review" {
+			dups++
+		}
+	}
+	if dups != 2 {
+		t.Fatalf("loop-1 schedule %v, want the duplicate twice", sched1)
+	}
+	r := &Runner{bus: NewBus(), st: &Stats{}, roll: newRolling()}
+	r.cfg = Config{Jobs: jobs, Reviews: reviews, MaxLoops: 2}
+	held := make([]laneItem, jobs)
+	for lane := range jobs {
+		q, ok := r.nextFor(context.Background(), lane)
+		if !ok {
+			t.Fatalf("lane %d took nothing from loop 1", lane)
+		}
+		if q.review != sched1[lane] {
+			t.Fatalf("lane %d band head = %+v, want sequential schedule slot %d (%q) in %v", lane, q, lane, sched1[lane], sched1)
+		}
+		held[lane] = q
+	}
+	r.settle(held[0], Result{Review: held[0].review, Status: StatusOK})
+	wantPending := append([]string(nil), sched1[jobs:]...)
+	wantUnfinished := append([]string{held[1].review, held[2].review}, wantPending...)
+	if got := r.Unfinished(); !slices.Equal(got, wantUnfinished) {
+		t.Fatalf("Unfinished with loop-1 bands held = %v, want running-then-queued sequential remainder %v (schedule %v, held %v)", got, wantUnfinished, sched1, held)
+	}
+	if got := r.Pending(); !slices.Equal(got, wantPending) {
+		t.Fatalf("Pending with loop-1 bands held = %v, want queued-only %v", got, wantPending)
+	}
+	for _, q := range held[1:] {
+		r.settle(q, Result{Review: q.review, Status: StatusOK})
+	}
+	for lane := range jobs {
+		for {
+			q, ok := r.nextFor(context.Background(), lane)
+			if !ok {
+				break
+			}
+			if q.loop != 1 {
+				// This lane exhausted loop 1 and opened loop 2: hand its
+				// head back (at its scheduled slot) and stop draining.
+				r.putBack(q)
+				break
+			}
+			r.settle(q, Result{Review: q.review, Status: StatusOK})
+		}
+	}
+	if got := r.Unfinished(); !slices.Equal(got, sched2) {
+		t.Fatalf("Unfinished after loop 1 settled = %v, want loop 2 schedule %v whole (put-back heads at their scheduled slots)", got, sched2)
+	}
+	head, ok := r.nextFor(context.Background(), 0)
+	if !ok || head.review != sched2[0] || head.loop != 2 {
+		t.Fatalf("loop-2 head = %+v, %v, want %q from %v", head, ok, sched2[0], sched2)
+	}
+	want2 := append([]string{head.review}, sched2[1:]...)
+	if got := r.Unfinished(); !slices.Equal(got, want2) {
+		t.Fatalf("Unfinished in loop 2 = %v, want sequential schedule %v", got, want2)
+	}
+	if got := r.Pending(); !slices.Equal(got, sched2[1:]) {
+		t.Fatalf("Pending in loop 2 = %v, want queued %v", got, sched2[1:])
+	}
+	for lane := 1; lane < jobs; lane++ {
+		q, ok := r.nextFor(context.Background(), lane)
+		if !ok || q.review != sched2[lane] || q.loop != 2 {
+			t.Fatalf("lane %d loop-2 head = %+v, %v, want %q; want every lane banded, not a fallback", lane, q, ok, sched2[lane])
+		}
+	}
+}
+
 // rather than the saturated loop it closed.
 func TestRollingLoopCountSaturatesAtMaxInt(t *testing.T) {
 	r := &Runner{bus: NewBus(), st: &Stats{}, cfg: Config{Dir: "/repo", Jobs: 2}, roll: newRolling(), loopCount: math.MaxInt}
