@@ -242,8 +242,8 @@ func historyGate(line []byte) bool {
 	// conservative prefilter this gate promises: a stray occurrence of a
 	// kind's bytes anywhere in the line still passes to the decode, and a
 	// genuine counted line is never dropped.
-	if i := bytes.Index(line, evJSON); i >= 0 {
-		rest := line[i+len(evJSON):]
+	if _, after, ok := bytes.Cut(line, evJSON); ok {
+		rest := after
 		switch {
 		case bytes.HasPrefix(rest, reviewEndJSON[1:]), bytes.HasPrefix(rest, mergeJSON[1:]),
 			bytes.HasPrefix(rest, pullRequestJSON[1:]), bytes.HasPrefix(rest, runStartJSON[1:]):

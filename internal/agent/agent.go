@@ -608,11 +608,6 @@ func validateSpecDef(spec Spec, def Custom, custom bool) error {
 	return nil
 }
 
-func validateSpec(spec Spec) error {
-	def, custom := CustomDef(spec.Tool)
-	return validateSpecDef(spec, def, custom)
-}
-
 // BuildCmd returns the argv that runs one prompt headlessly through spec.
 func BuildCmd(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
 	def, custom := CustomDef(spec.Tool)

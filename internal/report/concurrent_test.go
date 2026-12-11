@@ -81,13 +81,11 @@ func TestReporterConcurrentConsumeAndLogf(t *testing.T) {
 	go func() { defer wg.Done(); r.Consume(ch1) }()
 	go func() { defer wg.Done(); r.Consume(ch2) }()
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 100 {
 				r.Logf(time.Time{}, "header")
 			}
-		}()
+		})
 	}
 	for i := range 400 {
 		dir := "/repo/a"

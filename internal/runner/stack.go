@@ -640,7 +640,7 @@ func stackLayerIndex(name string) (int, bool) {
 	}
 	// One or two numeric fields, then '-': the position is the last field
 	// before the review stem.
-	for fields := 0; fields < 2; fields++ {
+	for fields := range 2 {
 		i := 0
 		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
 			i++

@@ -826,10 +826,11 @@ check-scripts: check-workflow-shell site-check ## ruff, ty check, and yamllint -
 		if [ -n "$$got_node" ] && [ "$$got_node" != "$(NODE_VERSION)" ]; then \
 			echo "note: node $$got_node; the pin is $(NODE_VERSION). A newer node parses more syntax, so a mismatch here can read as a clean tree the pin would reject." >&2; \
 		fi
-	uvx ruff@$(RUFF_VERSION) check scripts
-	uvx ruff@$(RUFF_VERSION) format --check scripts
-	uvx --with rich==$(RICH_VERSION) ty@$(TY_VERSION) check scripts
-	uvx yamllint@$(YAMLLINT_VERSION) --strict .github
+	mkdir -p "$(TMPDIR)/uv-cache" "$(TMPDIR)/uv-tools"
+	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" uvx ruff@$(RUFF_VERSION) check scripts
+	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" uvx ruff@$(RUFF_VERSION) format --check scripts
+	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" uvx --with rich==$(RICH_VERSION) ty@$(TY_VERSION) check scripts
+	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" uvx yamllint@$(YAMLLINT_VERSION) --strict .github
 	shellcheck --enable=all --exclude=SC2250,SC2292 scripts/*.sh
 	shellcheck --enable=all --exclude=SC2250,SC2292 examples/zcode/macos/zcode
 	node --check examples/zcode/macos/zcode-keyring.cjs
@@ -911,12 +912,14 @@ check-workflow-shell: ## shellcheck the shell the workflow `run:` steps execute
 	shellcheck --enable=all --exclude=SC2250,SC2292 "$$dir"/*.sh
 
 .PHONY: fmt-scripts
+fmt-scripts: | test-tmpdir
 fmt-scripts: ## rewrite scripts with ruff format
 	@command -v uvx >/dev/null 2>&1 || { \
 		echo "fmt-scripts: uvx not found on PATH (install uv $(UV_VERSION): https://docs.astral.sh/uv/getting-started/installation/)" >&2; \
 		exit 1; \
 	}
-	uvx ruff@$(RUFF_VERSION) format scripts
+	mkdir -p "$(TMPDIR)/uv-cache" "$(TMPDIR)/uv-tools"
+	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" uvx ruff@$(RUFF_VERSION) format scripts
 
 # Maintainer screenshot regeneration. The script stays the owner of its
 # preflights (bash, browser, ImageMagick, fc-match fonts); this target only
@@ -954,12 +957,14 @@ vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs
 # a different site/public. The pin is fetched with npx so no global install
 # WRANGLER_VERSION above. `site-deploy` depends on the dry run first.
 .PHONY: site-check
+site-check: | test-tmpdir
 site-check: ## validate the site config with a dry-run deploy (no upload)
 	@command -v npx >/dev/null 2>&1 || { \
 		echo "site-check: npx not found on PATH; install Node.js so the pinned wrangler ($(WRANGLER_VERSION)) can be fetched" >&2; \
 		exit 1; \
 	}
-	npx --yes wrangler@$(WRANGLER_VERSION) deploy --dry-run --config "$(CURDIR)/site/wrangler.jsonc"
+	mkdir -p "$(TMPDIR)/npm-cache" "$(TMPDIR)/xdg-config"
+	XDG_CONFIG_HOME="$(TMPDIR)/xdg-config" npm_config_cache="$(TMPDIR)/npm-cache" npx --yes wrangler@$(WRANGLER_VERSION) deploy --dry-run --config "$(CURDIR)/site/wrangler.jsonc"
 
 .PHONY: site-deploy
 site-deploy: site-check ## publish the project site with the pinned wrangler
@@ -967,7 +972,8 @@ site-deploy: site-check ## publish the project site with the pinned wrangler
 		echo "site-deploy: npx not found on PATH; install Node.js so the pinned wrangler ($(WRANGLER_VERSION)) can be fetched" >&2; \
 		exit 1; \
 	}
-	npx --yes wrangler@$(WRANGLER_VERSION) deploy --config "$(CURDIR)/site/wrangler.jsonc"
+	mkdir -p "$(TMPDIR)/npm-cache" "$(TMPDIR)/xdg-config"
+	XDG_CONFIG_HOME="$(TMPDIR)/xdg-config" npm_config_cache="$(TMPDIR)/npm-cache" npx --yes wrangler@$(WRANGLER_VERSION) deploy --config "$(CURDIR)/site/wrangler.jsonc"
 
 .PHONY: install
 install: build ## install into $(BINDIR) (BINDIR defaults to $(HOME)/.local/bin)
@@ -1497,6 +1503,13 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		ok "ffmpeg (scripts/shots.sh writes the site's lossless WebP screenshot twins with it)"; \
 	else \
 		bad "ffmpeg" "install ffmpeg; scripts/shots.sh writes the lossless WebP twins with it" "shots"; \
+	fi; \
+	if command -v flock >/dev/null 2>&1; then \
+		ok "flock (the runner's directory lock needs it)"; \
+	elif command -v python3 >/dev/null 2>&1; then \
+		ok "python3 (no flock binary; the lock falls back to a Python flock)"; \
+	else \
+		bad "flock or python3" "install util-linux (flock) or python3; the directory lock needs an flock, and a minimal container image drops both" "run, test, test-pkg, cover, ci, verify"; \
 	fi; \
 	if command -v bash >/dev/null 2>&1; then \
 		ok "bash (scripts/shots.sh runs under it)"; \
