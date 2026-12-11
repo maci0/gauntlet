@@ -2137,7 +2137,7 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 	// before, and the failure arrived later as a raw unknown-option error.
 	stubDir := t.TempDir()
 	// The Go test jobs and release builds need none of these tools.
-	for _, name := range []string{"uv", "uvx", "shellcheck", "npx", "fc-match", "chromium", "magick"} {
+	for _, name := range []string{"uv", "uvx", "shellcheck", "npx", "fc-match", "chromium", "magick", "ffmpeg"} {
 		if err := os.WriteFile(filepath.Join(stubDir, name), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
