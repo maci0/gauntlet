@@ -83,7 +83,7 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 		Branch:      branch,
 		Merge:       targets,
 		Dirty:       dirty,
-		CPUs:        runtime.NumCPU(),
+		CPUs:        availableCPUs(),
 		Version:     version,
 	})
 	if err != nil {
@@ -100,6 +100,22 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 	}
 	fmt.Fprintln(out, "gauntlet "+strings.Join(argv, " "))
 	return run(argv)
+}
+
+// availableCPUs is the picker's concurrency ceiling: what a run started
+// from here can actually run on. GOMAXPROCS (read without changing it)
+// reflects the process affinity mask and a cgroup CPU quota, where
+// NumCPU counts every logical CPU on the machine, usable or not. A
+// pinned process handed NumCPU lanes runs more bands than cores it may
+// use; its picker would offer --jobs its own mask cannot serve. The
+// runtime keeps the default up to date as the mask moves, so reading
+// it is the cap that follows the process, and it is also the ceiling
+// for the runtime's own goroutines.
+func availableCPUs() int {
+	if n := runtime.GOMAXPROCS(0); n > 0 {
+		return n
+	}
+	return max(runtime.NumCPU(), 1)
 }
 
 // pickGroups turns the discovered reviews into the launcher's collapsible
