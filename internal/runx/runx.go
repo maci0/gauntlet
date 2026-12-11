@@ -267,37 +267,82 @@ func RedactSecrets(s string) string {
 	// userinfo runs to the closing "@", so the scheme, the host, and the path
 	// around it are kept and only the part that authenticates is not.
 	s = userinfoRe.ReplaceAllString(s, "$1")
-	s = secretFlagRe.ReplaceAllStringFunc(s, func(m string) string {
-		g := secretFlagRe.FindStringSubmatchIndex(m)
-		// g[4]:g[5] is the value, the second group; the flag name and the
-		// whitespace between them are kept, so the line reads as the command
-		// it was rather than losing the option that carried the key.
-		if g == nil || g[5]-g[4] < secretValueMin {
-			return m
-		}
-		return m[:g[4]] + Redacted
-	})
-	s = secretAssignRe.ReplaceAllStringFunc(s, func(m string) string {
-		g := secretAssignRe.FindStringSubmatchIndex(m)
-		if g == nil || g[5]-g[4] < secretValueMin {
-			return m
-		}
-		// Everything but the value is kept (the colon, the equals, the
-		// quotes): this rewrites a credential out of the line, not the line's
-		// shape.
-		return m[:g[4]] + Redacted + m[g[6]:g[7]]
-	})
-	s = secretAuthRe.ReplaceAllStringFunc(s, func(m string) string {
-		g := secretAuthRe.FindStringSubmatchIndex(m)
-		// g[4]:g[5] is the credential, the second group; the header name and
-		// the scheme in front of it are kept, so the line still reads as the
-		// request that was rejected rather than as a bare "[redacted]".
-		if g == nil || g[5]-g[4] < secretValueMin {
-			return m
-		}
-		return m[:g[4]] + Redacted
-	})
+	// Each pass walks the matches once with FindAllStringSubmatchIndex and
+	// rebuilds from the indices it already has, so a credential is not
+	// matched twice: ReplaceAllStringFunc hands the closure only the matched
+	// substring, and re-running FindStringSubmatchIndex inside it executed
+	// the same regex a second time per credential on the per-line sink.
+	// Indices are into s; the value is group 1 (g[4]:g[5]) in each pattern.
+	// The flag name, the colon/equals, and any quotes are kept, so the line
+	// reads as the command or header it was rather than losing its shape.
+	s = replaceSubmatch(s, secretFlagRe)
+	s = replaceAssign(s)
+	s = replaceSubmatch(s, secretAuthRe)
 	return secretPrefixRe.ReplaceAllString(s, Redacted)
+}
+
+// replaceSubmatch replaces group 1 (g[4]:g[5]) of every match of re in s
+// with Redacted, keeping everything before it and dropping the rest of the
+// match, as the flag and Authorization passes do. A value shorter than
+// secretValueMin is left whole. No match returns s unchanged, so a line that
+// trips the prefilter on one pattern but matches none of the others (the
+// common case: five passes, usually one hit) pays no copy for the misses.
+func replaceSubmatch(s string, re *regexp.Regexp) string {
+	locs := re.FindAllStringSubmatchIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	redacted := false
+	for _, g := range locs {
+		if g[5]-g[4] < secretValueMin {
+			continue
+		}
+		b.WriteString(s[last:g[4]])
+		b.WriteString(Redacted)
+		last = g[5]
+		redacted = true
+	}
+	if !redacted {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// replaceAssign is replaceSubmatch for secretAssignRe, whose group 2 is the
+// optional closing quote after the value: everything but the value is kept,
+// so the quote survives the redaction.
+func replaceAssign(s string) string {
+	locs := secretAssignRe.FindAllStringSubmatchIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	redacted := false
+	for _, g := range locs {
+		if g[5]-g[4] < secretValueMin {
+			continue
+		}
+		b.WriteString(s[last:g[4]])
+		b.WriteString(Redacted)
+		if g[6] >= 0 {
+			b.WriteString(s[g[6]:g[7]])
+			last = g[7]
+		} else {
+			last = g[5]
+		}
+		redacted = true
+	}
+	if !redacted {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 // FirstLine is the first line of s with credentials stripped, for error text

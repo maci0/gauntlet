@@ -123,6 +123,12 @@ func RedactHome(s string) string {
 	if home == "" {
 		return s
 	}
+	// Most values carry no home at all (a relative dir, a path on another
+	// mount): hand them back without copying. The scan below still starts
+	// from the first whole-component hit, which a plain Contains cannot see.
+	if !strings.Contains(s, home) {
+		return s
+	}
 	var b strings.Builder
 	b.Grow(len(s))
 	for {
