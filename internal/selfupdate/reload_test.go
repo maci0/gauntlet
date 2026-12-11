@@ -341,7 +341,7 @@ func TestLoadStateRefusesFIFOWithoutBlocking(t *testing.T) {
 	dir := t.TempDir()
 	fifo := filepath.Join(dir, "run-1.json")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Skipf("cannot create a FIFO here: %v", err)
+		t.Fatalf("cannot create a FIFO here: %v (a skipped gate reads as a passed planted-node refusal)", err)
 	}
 	t.Setenv(stateEnv, fifo)
 

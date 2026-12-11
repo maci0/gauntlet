@@ -374,7 +374,7 @@ func TestRunProcPumpsEndWhenAGrandchildHoldsThePipe(t *testing.T) {
 	// that, both pump goroutines outlive runProc by as long as the escapee
 	// lives, one pair per such review.
 	if _, err := exec.LookPath("setsid"); err != nil {
-		t.Skip("setsid is required to simulate a detached grandchild")
+		t.Fatal("setsid is required to simulate a detached grandchild: a skipped gate reads as a passed pump-leak check")
 	}
 	oldDrain := drainGrace
 	drainGrace = 250 * time.Millisecond
@@ -408,7 +408,7 @@ func TestRunProcPumpsEndWhenAGrandchildHoldsThePipe(t *testing.T) {
 // runProc returns is attributed to whatever that agent starts next.
 func TestRunProcDoesNotSinkAfterReturn(t *testing.T) {
 	if _, err := exec.LookPath("setsid"); err != nil {
-		t.Skip("setsid is required to simulate a detached grandchild")
+		t.Fatal("setsid is required to simulate a detached grandchild: a skipped gate reads as a passed pump-leak check")
 	}
 	oldDrain := drainGrace
 	drainGrace = 100 * time.Millisecond
@@ -472,7 +472,7 @@ func TestRunProcDoesNotSinkAfterReturn(t *testing.T) {
 func TestAgentsRunInTheirOwnSession(t *testing.T) {
 	py, err := exec.LookPath("python3")
 	if err != nil {
-		t.Skip("python3 is required to read session ids")
+		t.Fatal("python3 is required to read session ids: a skipped gate reads as a passed session-isolation check")
 	}
 
 	// This test's own session, read via a plain child, which inherits it.

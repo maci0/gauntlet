@@ -85,7 +85,7 @@ func TestTreeStateUntrackedDoesNotCountAsDirty(t *testing.T) {
 
 func TestTreeStateTargetsAndNonRepo(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is required")
+		t.Fatal("git is required: a skipped gate reads as a passed launcher state check")
 	}
 	ctx := context.Background()
 
