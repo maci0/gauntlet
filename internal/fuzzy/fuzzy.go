@@ -10,6 +10,7 @@ package fuzzy
 import (
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -71,9 +72,8 @@ func Sort(names []string) {
 // Ordering such a list by byte value is the same defect Sort exists to fix,
 // one package away from it.
 //
-// The collator carries per-comparison state, so the returned function is not
-// safe to share across goroutines and builds one collator per call. Build it
-// once per sort and reuse it for every comparison the sort makes.
+// The returned function is safe to share across goroutines: it guards the
+// collator, which carries per-comparison state, with a mutex.
 //
 // A name the collator calls equal falls back to byte order, so the
 // comparison is a total order: a caller that sorts a list built from a map
@@ -81,8 +81,12 @@ func Sort(names []string) {
 // order decided.
 func Comparator() func(a, b string) int {
 	c := collate.New(language.Und)
+	var mu sync.Mutex
 	return func(a, b string) int {
-		if v := c.CompareString(a, b); v != 0 {
+		mu.Lock()
+		v := c.CompareString(a, b)
+		mu.Unlock()
+		if v != 0 {
 			return v
 		}
 		return strings.Compare(a, b)

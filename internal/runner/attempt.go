@@ -563,13 +563,15 @@ func (r *Runner) watchUsage(ctx context.Context, spec agent.Spec, dir, review st
 // tick does not republish the same counts.
 func (w *usageWatch) report(tokens, thinking int) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if tokens <= w.best && thinking <= w.bestThink {
+		w.mu.Unlock()
 		return
 	}
 	w.best = max(w.best, tokens)
 	w.bestThink = max(w.bestThink, thinking)
-	w.publish(w.best, w.bestThink)
+	best, bestThink := w.best, w.bestThink
+	w.mu.Unlock()
+	w.publish(best, bestThink)
 }
 
 // settle ends the watcher and returns the highest counts either source saw.

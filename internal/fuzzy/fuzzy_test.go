@@ -6,6 +6,7 @@ package fuzzy
 import (
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -518,6 +519,24 @@ func TestComparator(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Errorf("sorted by Comparator = %q, want %q", names, want)
 	}
+}
+
+// The collator carries per-comparison state, so one Comparator shared
+// across goroutines raced under -race before it guarded the collator.
+func TestComparatorSharedAcrossGoroutines(t *testing.T) {
+	less := Comparator()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 200 {
+				if less("Ätna-review", "Zebra-review") >= 0 {
+					t.Error("shared Comparator misordered tied names")
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // TestSortIsPermutation drives Sort over arbitrary names: it must reorder
