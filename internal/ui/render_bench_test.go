@@ -184,7 +184,14 @@ var chartSink string
 // each round and the probe below checks the rotation changes the drawing.
 // The rotation runs under StopTimer, so the harness's own shift is not
 // charged to the chart it feeds; a timed math.Sin per iteration would
-// price the measuring tool into every figure.
+// price the measuring tool into every figure. The head must be saved
+// before the shift: reading vals[0] after the copy duplicates the new
+// head and silently discards the rotated-out sample, so the series
+// converges on a repeated value instead of rotating — the timed input
+// would no longer be the rotation the probe checked. The loop then
+// checks the drawing changed from the previous iteration, so a chart
+// that stopped looking at the values fails here rather than timing
+// cache hits for its remaining iterations.
 func BenchmarkChart(b *testing.B) {
 	const w, h = laneSamples, 8
 	vals := make([]float64, w)
@@ -208,17 +215,23 @@ func BenchmarkChart(b *testing.B) {
 	if chart(rotated, w, h) == chart(vals, w, h) {
 		b.Fatal("chart ignored a rotated series: the probe rotation never changes the drawing")
 	}
+	prev := chart(vals, w, h)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
 		b.StopTimer()
+		head := vals[0]
 		copy(vals, vals[1:])
-		vals[len(vals)-1] = vals[0]
+		vals[len(vals)-1] = head
 		b.StartTimer()
 		chartSink = chart(vals, w, h)
 		if chartSink == "" {
 			b.Fatal("empty chart")
 		}
+		if chartSink == prev {
+			b.Fatal("chart ignored the rotated series: it served the previous drawing")
+		}
+		prev = chartSink
 	}
 	if len(chartSink) == 0 {
 		b.Fatal("empty chart")
