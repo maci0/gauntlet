@@ -691,6 +691,49 @@ func TestStatsParallelLanesMatchSequentialTally(t *testing.T) {
 		}
 	}
 	if !slices.Equal(gotBranches, wantBranches) {
-		t.Fatalf("aa-review rows by branch = %v, want lane order %v", gotBranches, wantBranches)
+		t.Fatalf("aa-review rows by branch = %v, want lane order %v",
+			gotBranches, wantBranches)
+	}
+}
+
+// TestSeedClonesOnlyKeptRows pins the clone-skip optimization to the
+// clone-everything form it replaced: rows the detail cap discards are never
+// cloned, rows it keeps are cloned exactly as before. Mutating a carried row's
+// FileNotes after the Seed must not reach the kept copy (sentinel), and
+// the dropped count must name every discarded row.
+func TestSeedClonesOnlyKeptRows(t *testing.T) {
+	const sentinel = "sentinel-note"
+	total := maxDetailResults + 3
+	rows := make([]Result, total)
+	for i := range rows {
+		rows[i] = Result{
+			Review: fmt.Sprintf("r%04d-review", i), Status: StatusOK, Tokens: 1,
+			FileNotes: []agent.FileNote{{Path: "a.go", Note: fmt.Sprintf("orig-%d", i)}},
+		}
+	}
+	st := &Stats{}
+	st.Seed(rows, 0, 0)
+	if got := st.DetailDropped(); got != 3 {
+		t.Fatalf("DetailDropped = %d, want 3", got)
+	}
+	kept := st.Results()
+	if len(kept) != maxDetailResults {
+		t.Fatalf("kept %d rows, want %d", len(kept), maxDetailResults)
+	}
+	for i := range rows {
+		rows[i].FileNotes[0].Note = sentinel
+	}
+	for _, r := range kept {
+		if len(r.FileNotes) != 1 || r.FileNotes[0].Note == sentinel {
+			t.Fatalf("kept row %q aliases caller notes: %+v", r.Review, r.FileNotes)
+		}
+	}
+	if kept[0].Review != rows[3].Review || kept[len(kept)-1].Review != rows[total-1].Review {
+		t.Fatalf("kept window = %q..%q, want %q..%q", kept[0].Review, kept[len(kept)-1].Review,
+			rows[3].Review, rows[total-1].Review)
+	}
+	// Counts fold every carried row, cloned or not.
+	if st.Counts().Total() != total {
+		t.Fatalf("Counts total = %d, want %d", st.Counts().Total(), total)
 	}
 }

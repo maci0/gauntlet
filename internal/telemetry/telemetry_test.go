@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -219,8 +220,11 @@ func TestExportsSpansAndMetrics(t *testing.T) {
 		t.Fatalf("FromEnv = %v, %v", tel, err)
 	}
 	t0 := time.Unix(1000, 0)
-	clock := t0
-	tel.Start(func() time.Time { return clock }, func(s string) { t.Errorf("warned: %s", s) })
+	// Atomic: the export loop reads the clock from its own goroutine, so a
+	// plain variable written below races that read under -race.
+	var clock atomic.Value // time.Time
+	clock.Store(t0)
+	tel.Start(func() time.Time { return clock.Load().(time.Time) }, func(s string) { t.Errorf("warned: %s", s) })
 
 	id, env := tel.ChildTrace()
 	if want := []string{"TRACEPARENT=00-" + inboundTrace + "-" + id + "-01", "TRACESTATE=vendor=1"}; strings.Join(env, " ") != strings.Join(want, " ") {
@@ -246,7 +250,7 @@ func TestExportsSpansAndMetrics(t *testing.T) {
 	events <- runner.Event{Kind: runner.EvReviewEnd, Time: t0, Review: "doc-review", Agent: "codex", Status: runner.StatusOK, Attempt: 1}
 	close(events)
 	tel.Consume(events)
-	clock = t0.Add(time.Minute)
+	clock.Store(t0.Add(time.Minute))
 	if err := tel.Close(); err != nil {
 		t.Fatal(err)
 	}

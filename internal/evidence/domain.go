@@ -264,14 +264,18 @@ func domainSettled(s *signals, domPath bool) bool {
 // nil when it did not. Sharing the mask pays for one ReplaceAll per head
 // instead of two over the same 4 KiB.
 func domainSignalsCode(s *signals, rel string, head, code []byte) {
-	domainSignalsFolded(s, rel, head, code, foldKey(filepath.ToSlash(rel)))
+	domainSignalsFolded(s, rel, head, code, foldKey(filepath.ToSlash(rel)), false, false)
 }
 
 // domainSignalsFolded is domainSignalsCode over an already-folded path:
 // lowerPath is foldKey(filepath.ToSlash(rel)), which peek made once for
 // the head. The extension and base come off that one fold, so the scan
 // folds the path zero times rather than twice; a wrapper folds it here.
-func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath string) {
+// hasDom marks domPath as peek's domainPath verdict over the same
+// lowerPath: re-running domainPath here paid a third regex scan per
+// settled head for the same boolean (peek's domainSettled check is the
+// second).
+func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath string, domPath, hasDom bool) {
 	// One scan finds both the base and its extension: Base and Ext each
 	// walked back from the end of the same path.
 	fileBase := pathBaseOf(rel)
@@ -295,7 +299,9 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 	// the mask and the identifier walk buy nothing. Path verdicts hoisted
 	// above the walk for the same reason.
 	tactPath := tacticalPath.MatchString(lowerPath)
-	domPath := domainPath.MatchString(lowerPath)
+	if !hasDom {
+		domPath = domainPath.MatchString(lowerPath)
+	}
 	if s.mark["ddd_model"] > 0 && s.mark["ddd_behavior"] > 0 && !domPath {
 		return
 	}
@@ -370,11 +376,14 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 		// Every flag below only turns true, so once one stands its table
 		// walk buys nothing on later identifiers: guard each walk on the
 		// flag it can only set, leaving the checks verbatim. constructor
-		// is set only inside callable, so its walk keeps that condition.
+		// is set only inside callable, so its walk keeps that condition,
+		// and its walk stops at its first hit for the same reason the
+		// bucket walks do: it can only set the flag.
 		if callable && !constructor {
 			for _, value := range domainValueNames {
 				if bytes.Equal(name, value) || bytes.HasSuffix(name, value) && bytes.HasPrefix(lower, domainNewPrefix) {
 					constructor = true
+					break
 				}
 			}
 		}
@@ -382,6 +391,7 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 			for _, prefix := range domainOperationPrefixes {
 				if bytes.HasPrefix(lower, prefix) && (len(rawBytes) == len(prefix) || rawBytes[len(prefix)] == '_' || rawBytes[len(prefix)] >= 'A' && rawBytes[len(prefix)] <= 'Z') {
 					operation = true
+					break
 				}
 			}
 		}
@@ -390,6 +400,7 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 				if bytes.HasPrefix(name, prefix) {
 					guarded = true
 					invariant = true
+					break
 				}
 			}
 		}
@@ -397,6 +408,7 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 			for _, kw := range domainGuardKeywords {
 				if bytes.Equal(name, kw) {
 					guarded = true
+					break
 				}
 			}
 		}
@@ -404,6 +416,7 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 			for _, kw := range domainModelKeywords {
 				if bytes.Equal(name, kw) {
 					model = true
+					break
 				}
 			}
 		}
