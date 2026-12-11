@@ -21,6 +21,14 @@ func TestSeconds(t *testing.T) {
 	}{
 		{0, 0, false},
 		{-1, 0, false},
+		// Below one nanosecond the multiply truncates to a zero duration,
+		// which a caller reads as a measured zero: journal.Summary.Duration
+		// would return (0, true) instead of falling back, and the
+		// reporter/dashboard would clear a row's elapsed as if measured.
+		// The writer measures in Duration, so its smallest nonzero is 1ns.
+		{1e-12, 0, false},
+		{4.9e-10, 0, false},
+		{1e-9, time.Nanosecond, true},
 		{0.5, 500 * time.Millisecond, true},
 		{1, time.Second, true},
 		{1800.25, 30*time.Minute + 250*time.Millisecond, true},

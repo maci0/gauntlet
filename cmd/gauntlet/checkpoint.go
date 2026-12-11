@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -223,7 +224,16 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 		return failExit("failed", fmt.Sprintf("run %s cannot resume: %v", runID, err))
 	}
 	h := cp.Handoff
-	h.Reloads++
+	// Saturate rather than wrap: a checkpoint is readable from a planted
+	// file (see readCheckpoint), and Reloads is the successor's
+	// Generation. At math.MaxInt h.Reloads++ wraps to a negative, and the
+	// generation-naming guard that skips non-positive generations would
+	// then name the resumed run as generation 0, indistinguishable from
+	// a fresh run. No run reloads that many times; the ceiling is a
+	// corrupt-file guard, not a reachable count.
+	if h.Reloads < math.MaxInt {
+		h.Reloads++
+	}
 	statePath, err := saveHandoff(runID, h)
 	if err != nil {
 		return failExit("failed", fmt.Sprintf("run %s cannot resume: cannot save the handoff: %v", runID, err))

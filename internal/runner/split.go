@@ -33,7 +33,15 @@ const splitEntriesMax = 20
 // entries (hundreds of root files) cannot be named within the cap, so the
 // units past it go to no copy. Group root files under a glob entry if that
 // shows up.
+//
+// n is a copy count: the flag path only ever passes >= 2 (parseSplit), and
+// a non-split review passes 0 parts only on copies that never reach here.
+// Anything below 1 is that no-copy case made total rather than a panic:
+// an empty result, so a part index into it needs the caller's own guard.
 func splitShards(files []string, n int) [][]string {
+	if n < 1 {
+		return nil
+	}
 	type unit struct {
 		name  string // "dir/" or a file path
 		files []string
@@ -82,11 +90,20 @@ func splitShards(files []string, n int) [][]string {
 				i = j
 			}
 		}
-		if i < 0 || len(units[i].files)*2*n <= len(files) {
+		// The two comparisons against n are divided forms, not products:
+		// len(files) and len(units) are bounded by the listing in memory,
+		// but n is a flag value, and splitEntriesMax*n wrapping negative
+		// at a huge n would read the entry cap as already exceeded (or
+		// never exceeded) the wrong way. Dividing first is exact here
+		// because the left operands are integers: f*2*n <= L iff
+		// f*2 <= L/n, and count > 20*n iff count/20 > n, or count/20 == n
+		// with a remainder.
+		if i < 0 || len(units[i].files)*2 <= len(files)/n {
 			break
 		}
 		children := group(units[i].name, units[i].files)
-		if len(units)-1+len(children) > splitEntriesMax*n {
+		count := len(units) - 1 + len(children)
+		if count/splitEntriesMax > n || count/splitEntriesMax == n && count%splitEntriesMax != 0 {
 			// Kept whole, and the next largest is tried: one flat directory
 			// must not stop a deep one from being split.
 			whole[units[i].name] = true
@@ -126,8 +143,14 @@ type splitKey struct {
 
 // splitScope is the scope copy q of a split pass runs under. The first copy
 // of a pass to ask lists the tree its lane checkout holds and cuts it; the
-// rest reuse that cut, so the copies never overlap.
+// rest reuse that cut, so the copies never overlap. A part outside the cut
+// (a non-split copy, parts 0, or a part past the copies the cut was made
+// for) is an empty scope rather than an index into another copy's shard:
+// indexing would hand one copy another's files, overlapping their work.
 func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) ([]string, error) {
+	if q.part < 1 || q.part > q.parts {
+		return nil, nil
+	}
 	key := splitKey{q.review, q.loop}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -142,6 +165,9 @@ func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) 
 			r.splits = map[splitKey][][]string{}
 		}
 		r.splits[key] = shards
+	}
+	if q.part-1 >= len(shards) {
+		return nil, nil
 	}
 	return shards[q.part-1], nil
 }

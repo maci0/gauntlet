@@ -26,6 +26,16 @@ import (
 // whatever the bytes held, and a corrupt or hostile journal is a file
 // this tool reads. A negative duration renders as a run that never
 // ended, and a past-the-range value wraps to a negative int64 likewise.
+//
+// A positive value below one nanosecond is refused for the same reason:
+// it multiplies to a fraction of a nanosecond, which truncates to a zero
+// duration that a caller reads back as a measured zero rather than as
+// missing (see the callers: a zero elapsed falls back to wall-clock
+// timestamps in journal.Summary.Duration, and clears a cleared row
+// without a measurement in the reporter and dashboard). The writer side
+// measures with time.Duration already, so its smallest nonzero report
+// is one nanosecond, never this band; only a corrupt or hostile journal
+// reaches it.
 func Seconds(secs float64) (time.Duration, bool) {
 	if secs <= 0 || math.IsNaN(secs) || math.IsInf(secs, 0) {
 		return 0, false
@@ -38,7 +48,11 @@ func Seconds(secs float64) (time.Duration, bool) {
 	if secs >= float64(math.MaxInt64)/float64(time.Second) {
 		return 0, false
 	}
-	return time.Duration(secs * float64(time.Second)), true
+	ns := secs * float64(time.Second)
+	if ns < 1 {
+		return 0, false
+	}
+	return time.Duration(ns), true
 }
 
 // Duration renders a wall-clock span compactly: 45s, 3m07s, 2h05m.
