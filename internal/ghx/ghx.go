@@ -175,9 +175,15 @@ func (c Client) matchPull(out []byte, head, base string) (string, error) {
 	if err := json.Unmarshal(out, &prs); err != nil {
 		return "", fmt.Errorf("decode gh PR list: %w", err)
 	}
+	// The owner check is per candidate, but its answer depends only on
+	// this client, so resolve it once before the listing walk.
+	owner := c.HeadOwner
+	if owner == "" {
+		owner, _, _ = strings.Cut(c.Repo, "/")
+	}
 	for _, pr := range prs {
 		if pr.HeadRefName == head && pr.BaseRefName == base && pr.URL != "" &&
-			c.ownsHead(pr) {
+			ownsHead(pr, owner) {
 			return c.validateURL(pr.URL)
 		}
 	}
@@ -192,11 +198,7 @@ func (c Client) matchPull(out []byte, head, base string) (string, error) {
 // own fork under a name a run is about to use and have it taken for that run's
 // own layer. A candidate whose head repository is gone reports no owner and
 // stays eligible: the branch checks that follow are what reject it.
-func (c Client) ownsHead(p pull) bool {
-	owner := c.HeadOwner
-	if owner == "" {
-		owner, _, _ = strings.Cut(c.Repo, "/")
-	}
+func ownsHead(p pull, owner string) bool {
 	if owner == "" || p.HeadOwner.Login == "" {
 		return true
 	}

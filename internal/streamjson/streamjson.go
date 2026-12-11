@@ -279,8 +279,11 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 	ev.Usage.Thinking = max(ev.Usage.Thinking, local.Usage.Thinking)
 	ev.Usage.Total = max(ev.Usage.Total, local.Usage.Total)
 
-	thinkingHere := inThinking || typeIsThinking(typeStr) || typeIsThinking(kindStr)
-	kindDelta := hasSuffixFold(kindStr, "_delta")
+	// typeStr and kindStr arrive already lowered by lowerKey, so the
+	// scans below are plain substring and prefix tests, not folds.
+	thinkingHere := inThinking || strings.Contains(typeStr, "thinking") || strings.Contains(typeStr, "reasoning") ||
+		strings.Contains(kindStr, "thinking") || strings.Contains(kindStr, "reasoning")
+	kindDelta := strings.HasSuffix(kindStr, "_delta")
 	for _, f := range fields {
 		switch {
 		case f.hasStr && thinkingTextKey(f.key):
@@ -364,8 +367,8 @@ func isASCII(s string) bool {
 
 // containsFold reports whether needle (already lower-case ASCII) occurs in s
 // under ASCII case folding, without allocating a lowered copy of s. Callers
-// only pass ASCII s (see typeIsThinking, hasSuffixFold via kindDelta, and
-// hasPrefixFold), so an ASCII fold matches strings.ToLower byte for byte.
+// only pass ASCII s (see typeIsThinking), so an ASCII fold matches
+// strings.ToLower byte for byte.
 func containsFold(s, needle string) bool {
 	if len(needle) > len(s) {
 		return false
@@ -406,7 +409,9 @@ func hasSuffixFold(s, suffix string) bool {
 // text the deltas already delivered. Like a tool or user block, none of them
 // contributes text or usage.
 func isStatusRecord(typeStr, kindStr string) bool {
-	return hasPrefixFold(kindStr, "tool_") || strings.EqualFold(typeStr, "tool.updated") || strings.EqualFold(typeStr, "session.updated")
+	// Callers pass lowerKey results, so the prefix test needs no fold;
+	// EqualFold stays for the two dotted names either way.
+	return strings.HasPrefix(kindStr, "tool_") || strings.EqualFold(typeStr, "tool.updated") || strings.EqualFold(typeStr, "session.updated")
 }
 
 func hasPrefixFold(s, prefix string) bool {

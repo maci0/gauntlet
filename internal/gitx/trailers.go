@@ -51,6 +51,8 @@ func containsFold(s, sub string) bool {
 	if len(sub) > len(s) {
 		return false
 	}
+	// Cheap test first: only positions whose first byte folds to sub's
+	// first byte can start a match, so the inner fold runs only there.
 	first := foldByte(sub[0])
 	for i := 0; i+len(sub) <= len(s); i++ {
 		if foldByte(s[i]) != first {
