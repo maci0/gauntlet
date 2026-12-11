@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -508,6 +509,12 @@ func run(argv []string) (code int) {
 	if prior.Dirs == nil {
 		prior.Dirs = map[string]dirHandoff{}
 	}
+	// A negative Reloads is not a count (LoadState reads unvalidated JSON):
+	// it would read as generation 0 in laneTag, colliding with a fresh run's
+	// branch names, and nextReloads would hand it back to the successor.
+	if prior.Reloads < 0 {
+		prior.Reloads = 0
+	}
 
 	// Agents: explicit list, or everything installed. --list and --show-prompt
 	// only read prompts, so they must work on a machine that has not installed
@@ -916,7 +923,14 @@ func run(argv []string) (code int) {
 		carried := prior.Dir(d.dir)
 		maxLoops := opts.maxLoops
 		if maxLoops > 0 {
-			maxLoops -= carried.Loops
+			// Compare, do not subtract: carried.Loops is read back from a
+			// handoff file, so a corrupt MinInt would wrap the subtraction
+			// back positive and restart a directory that already finished.
+			if carried.Loops >= maxLoops {
+				maxLoops = 0
+			} else if carried.Loops > 0 {
+				maxLoops -= carried.Loops
+			}
 			if maxLoops <= 0 {
 				// This directory already ran its loops; keep its results for
 				// the summary and do not start it again.
@@ -1019,7 +1033,10 @@ func run(argv []string) (code int) {
 		}
 		workers.Go(func() {
 			d.r.Run(ctx)
-			d.loops = d.carriedLoops + d.r.Loops()
+			// Saturating, as buildHandoff's read of the same sum: carriedLoops
+			// comes from a handoff file, and a plain sum at MaxInt wraps
+			// negative into the journal's Loops count.
+			d.loops = addLoopsSaturating(d.carriedLoops, d.r.Loops())
 		})
 	}
 
@@ -1496,21 +1513,25 @@ func writeSummary(j *journal.Journal, start, end time.Time, elapsed time.Duratio
 			continue
 		}
 		c := d.stats.Counts()
-		s.Loops += d.loops
-		s.Reviews += c.Total()
-		s.OK += c.OK
-		s.Failed += c.Fail
-		s.Timeouts += c.Timeout
-		s.Skipped += c.Skipped
-		s.Conflicts += c.Conflict
-		s.Interrupted += c.Interrupted
-		s.Other += c.Other
+		// Saturating adds, as Counts.Add and Stats.Seed already hold: the
+		// per-directory tallies fold a handoff's seeded figures, so a plain
+		// sum across directories could wrap a saturated bucket negative in
+		// the persisted row and report fewer failures than either held.
+		addSummarySaturating(&s.Loops, d.loops)
+		addSummarySaturating(&s.Reviews, c.Total())
+		addSummarySaturating(&s.OK, c.OK)
+		addSummarySaturating(&s.Failed, c.Fail)
+		addSummarySaturating(&s.Timeouts, c.Timeout)
+		addSummarySaturating(&s.Skipped, c.Skipped)
+		addSummarySaturating(&s.Conflicts, c.Conflict)
+		addSummarySaturating(&s.Interrupted, c.Interrupted)
+		addSummarySaturating(&s.Other, c.Other)
 		ins, del, tokens, _, _, haveLines := d.stats.Totals()
-		s.Ins += ins
-		s.Del += del
+		addSummarySaturating(&s.Ins, ins)
+		addSummarySaturating(&s.Del, del)
 		s.LinesMeasured = s.LinesMeasured || haveLines
-		s.Tokens += tokens
-		s.Thinking += d.stats.Thinking()
+		addSummarySaturating(&s.Tokens, tokens)
+		addSummarySaturating(&s.Thinking, d.stats.Thinking())
 	}
 	if err := j.Close(s); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: run journal incomplete: %v\n", err)
@@ -1533,6 +1554,21 @@ func writeSummary(j *journal.Journal, start, end time.Time, elapsed time.Duratio
 		fmt.Fprintf(os.Stderr, "Warning: the --keep-runs %d bound unlinked %s from the quarantine, and nothing else holds them\n",
 			keepRuns, humanize.Plural(res.Evicted, "run", "runs"))
 	}
+}
+
+// addSummarySaturating folds add into *total, ignoring a negative add and
+// holding the sum at MaxInt rather than wrapping negative: writeSummary sums
+// tallies a handoff seeded, and a wrapped-negative bucket in the persisted
+// row would read as fewer failures than the run had.
+func addSummarySaturating(total *int, add int) {
+	if add <= 0 {
+		return
+	}
+	if *total > math.MaxInt-add {
+		*total = math.MaxInt
+		return
+	}
+	*total += add
 }
 
 // needPlanning returns the directories whose reviews still have to be chosen,
