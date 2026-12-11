@@ -331,16 +331,9 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 		return failExit("failed", fmt.Sprintf("cannot read the agent definitions: %v", defErr))
 	}
 	rows := redactSummaryPaths(entries)
-	records, rerr := presentSummaries(rows)
+	records, rerr := presentSummaries(rows, fields)
 	if rerr != nil {
 		return failExit("failed", fmt.Sprintf("cannot write the run listing: %v", rerr))
-	}
-	if len(fields) > 0 {
-		projected, perr := projectSummaries(records, fields)
-		if perr != nil {
-			return failExit("failed", fmt.Sprintf("cannot write the run listing: %v", perr))
-		}
-		records = projected
 	}
 	doc := runsJSON{
 		Home:     normalize.RedactHome(home),
@@ -413,27 +406,23 @@ func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
 	return out
 }
 
-// projectSummaries keeps the named keys of each rendered row. presentSummaries
+// projectSummaries keeps the named keys of each rendered row, in place of a
+// second pass: presentSummaries applies it while it still holds each row, so
+// a projection builds no kept-map copy and pays no second marshal. presentSummaries
 // has already marshaled, which is what preserves omitempty: a requested field
 // the row left out stays absent, and the keys are the ones a consumer of the
 // unprojected document already reads. Filtering the raw keys here reuses the
 // bytes presentSummaries decoded, so a projection pays no second marshal.
-func projectSummaries(rendered []map[string]json.RawMessage, fields []string) ([]map[string]json.RawMessage, error) {
-	want := make(map[string]bool, len(fields))
-	for _, f := range fields {
-		want[f] = true
+func projectSummaries(obj map[string]json.RawMessage, want map[string]bool) map[string]json.RawMessage {
+	if len(want) == 0 {
+		return obj
 	}
-	out := make([]map[string]json.RawMessage, 0, len(rendered))
-	for _, obj := range rendered {
-		kept := make(map[string]json.RawMessage, len(obj))
-		for k, v := range obj {
-			if want[k] {
-				kept[k] = v
-			}
+	for k := range obj {
+		if !want[k] {
+			delete(obj, k)
 		}
-		out = append(out, kept)
 	}
-	return out, nil
+	return obj
 }
 
 // presentSummaries renders index rows for a consumer. The row's own encoding
@@ -450,7 +439,17 @@ func projectSummaries(rendered []map[string]json.RawMessage, fields []string) ([
 // verbatim by the document encoder below, and decoding every number and
 // string into an interface (the any form) boxed each one only to marshal it
 // back — the listing's whole cost at a long --limit.
-func presentSummaries(entries []journal.Summary) ([]map[string]json.RawMessage, error) {
+func presentSummaries(entries []journal.Summary, fields ...[]string) ([]map[string]json.RawMessage, error) {
+	// A projection's want-set is built once for the page, not per row: each
+	// row then deletes its unrequested keys in place instead of copying the
+	// whole rendered map into a second allocation that is thrown away.
+	var want map[string]bool
+	if len(fields) > 0 && len(fields[0]) > 0 {
+		want = make(map[string]bool, len(fields[0]))
+		for _, f := range fields[0] {
+			want[f] = true
+		}
+	}
 	out := make([]map[string]json.RawMessage, 0, len(entries))
 	for _, e := range entries {
 		raw, err := json.Marshal(e)
@@ -468,7 +467,7 @@ func presentSummaries(entries []journal.Summary) ([]map[string]json.RawMessage, 
 			delete(obj, "timeouts")
 		}
 		delete(obj, "timeouts_folded")
-		out = append(out, obj)
+		out = append(out, projectSummaries(obj, want))
 	}
 	return out, nil
 }
@@ -686,7 +685,26 @@ func (cs runsColumns) row(i int, pal report.Palette) string {
 // trimRunsGap drops the padding the last column carries, so a line is not
 // padded out to the width of the column below it.
 func trimRunsGap(cells []string) string {
-	return strings.TrimRight(strings.Join(cells, runsGap), " ")
+	if len(cells) == 0 {
+		return ""
+	}
+	// The last column's padding is the only trailing space a joined line can
+	// carry: inner columns are padded to a width their content fills at
+	// least one cell of in the widest row, and a separator follows. Trimming
+	// that one cell first lets the common case (its content reaches the
+	// column width, or the column is the widest itself) join straight to the
+	// result with no TrimRight scan of the whole line.
+	last := strings.TrimRight(cells[len(cells)-1], " ")
+	if last == cells[len(cells)-1] {
+		return strings.Join(cells, runsGap)
+	}
+	if len(cells) == 1 {
+		return last
+	}
+	out := make([]string, len(cells))
+	copy(out, cells)
+	out[len(out)-1] = last
+	return strings.Join(out, runsGap)
 }
 
 // startCell renders a run's start for the listing: local wall clock with the

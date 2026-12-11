@@ -386,6 +386,14 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 // cumulative map points saturate too: a monotonic counter must never
 // read negative or go backwards.
 func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
+	// Unchanged readings are the repeated-tick case: usageWatch only
+	// republishes on growth, but a review-end replays the last reading, and
+	// EvUsage can repeat. Nothing moved, so skip the lock entirely instead
+	// of taking it to compare two ints; both fields are read here without
+	// it, which is safe because Consume owns o (single goroutine).
+	if ev.Tokens <= o.tokens && ev.Thinking <= o.thinking {
+		return
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if ev.Tokens > o.tokens {
