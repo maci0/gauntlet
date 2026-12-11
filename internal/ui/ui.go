@@ -36,10 +36,21 @@ func SetMonochrome() {
 	// The chart's glyphs and the frame's border are rendered once against the
 	// profile they were drawn under, so a table built in color would outlive
 	// this call and leave color on the screen the flag asked to be plain.
+	// Hold each builder's lock across the drop: a Store(nil) racing a builder
+	// that already passed its nil check re-stores a colored table after
+	// this call returns, so the drop has to wait the builders out.
+	chartGlyphsMu.Lock()
 	chartGlyphs.Store(nil)
+	chartGlyphsMu.Unlock()
+	frameGlyphsMu.Lock()
 	frameGlyphs.Store(nil)
+	frameGlyphsMu.Unlock()
+	styledStylesMu.Lock()
 	styledStyles.Store(nil)
+	styledStylesMu.Unlock()
+	wordmarkGlyphsMu.Lock()
 	wordmarkGlyphs.Store(nil)
+	wordmarkGlyphsMu.Unlock()
 }
 
 // Config describes the run the dashboard is watching.
