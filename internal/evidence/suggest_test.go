@@ -81,6 +81,26 @@ func reasonOf(got []prompt.Suggestion, name string) string {
 	return ""
 }
 
+// TestReviewsRefusesANilClock pins the refusal beside the frozen-clock rule:
+// a nil clock once read wall time, so a caller that forgot the run's clock
+// got churn judged against the calendar -- a verdict that changed with the
+// date on the same tree. Refusing it keeps that verdict from passing as a
+// suggestion at all.
+func TestReviewsRefusesANilClock(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	got, err := Reviews(dir, []string{"sec-review"}, prompt.Set{}, nil)
+	if err == nil {
+		t.Fatalf("Reviews with a nil clock = %v, nil error; want a refusal (a wall-clock verdict decides nothing about the tree)", got)
+	}
+	if got != nil {
+		t.Fatalf("Reviews with a nil clock picked %v beside the error; want no picks", got)
+	}
+	if !strings.Contains(err.Error(), "needs the run's clock") {
+		t.Fatalf("error %q does not name the missing clock", err)
+	}
+}
+
 // tree writes a set of files, creating the directories they need. A file may
 // carry content as "path\x00body"; without one it gets a byte.
 func tree(t *testing.T, files ...string) string {

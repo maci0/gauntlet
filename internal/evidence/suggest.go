@@ -1352,13 +1352,17 @@ func (s scored) topReasons(n int) string {
 // over. The file evidence stands on its own, so the picks are still worth
 // having; the caller says why the weighting is missing.
 //
-// now is the clock the churn window is measured back from. Nil means wall
-// time. The caller passes the run's bus clock, so a seeded run replayed later
-// reads the same churn over the same tree and proposes the same reviews
-// instead of a different set because the calendar moved.
+// now is the clock the churn window is measured back from. It is required:
+// a nil clock read wall time here, so a replay that forgot to pass the run's
+// clock judged churn against the calendar instead of the run's seed, and
+// proposed a different set for the same tree on a later date -- a verdict
+// that decided nothing about the tree. The caller passes the run's bus clock,
+// so a seeded run replayed later reads the same churn over the same tree and
+// proposes the same reviews instead of a different set because the calendar
+// moved.
 func Reviews(dir string, pool []string, set prompt.Set, now func() time.Time) ([]prompt.Suggestion, error) {
 	if now == nil {
-		now = time.Now
+		return nil, errors.New("evidence: Reviews needs the run's clock, not wall time")
 	}
 	marks, declaredBy := declared(pool, set)
 	s, scanErr := scan(dir, marks, now)

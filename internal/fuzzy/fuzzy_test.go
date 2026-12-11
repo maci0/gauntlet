@@ -370,12 +370,20 @@ var sortSink []string
 
 func BenchmarkSortASCII(b *testing.B) {
 	base := []string{"sec-review", "a11y-review", "code-review", "error-review", "lint-review", "mobile-review", "privacy-review", "api-review", "arch-review", "authz-review", "build-review", "cli-review", "compat-review", "concurrency-review", "config-review", "container-review", "db-review", "deps-review", "doc-review", "fuzz-review", "gitops-review", "helm-review", "i18n-review", "quick", "standard", "zeta-review", "alpha-review", "beta-review", "gamma-review", "delta-review", "omega-review", "kappa-review", "lambda-review", "sigma-review", "theta-review", "vector-review", "query-review", "cache-review", "perf-review", "hotpath-review", "webperf-review", "sec2-review", "x-review", "y-review", "z-review", "w-review", "v-review", "u-review", "t-review"}
-	want := slices.Clone(base)
-	slices.Sort(want)
+	// want is pinned, as in BenchmarkSortCollation: deriving it by sorting
+	// (even byte-sorting) here let a Sort that stopped emitting byte order
+	// define want itself, so the check passed a benchmark timing a broken
+	// Sort as a speed-up. The list is lowercase ASCII letters, digits and
+	// hyphens, whose plain-name order is byte order, so the pinned form is
+	// independent of Sort and of the standard sort alike.
+	want := []string{"a11y-review", "alpha-review", "api-review", "arch-review", "authz-review", "beta-review", "build-review", "cache-review", "cli-review", "code-review", "compat-review", "concurrency-review", "config-review", "container-review", "db-review", "delta-review", "deps-review", "doc-review", "error-review", "fuzz-review", "gamma-review", "gitops-review", "helm-review", "hotpath-review", "i18n-review", "kappa-review", "lambda-review", "lint-review", "mobile-review", "omega-review", "perf-review", "privacy-review", "query-review", "quick", "sec-review", "sec2-review", "sigma-review", "standard", "t-review", "theta-review", "u-review", "v-review", "vector-review", "w-review", "webperf-review", "x-review", "y-review", "z-review", "zeta-review"}
 	got := slices.Clone(base)
 	Sort(got)
 	if !slices.Equal(got, want) {
 		b.Fatalf("Sort(%q) = %q, want byte-sorted %q", base, got, want)
+	}
+	if !plainNames(base) {
+		b.Fatal("ASCII fixture is not all plain names; it times the wrong class")
 	}
 	// sink holds one buffer reused every iteration, restored to base's
 	// order under StopTimer: cloning inside the timer would price the
