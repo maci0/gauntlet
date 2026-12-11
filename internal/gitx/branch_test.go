@@ -423,3 +423,134 @@ func TestSampleSkipsANestedRepository(t *testing.T) {
 		t.Fatalf("Sample = %+v, %v; want the two untracked lines and the nested repo skipped", st, ok)
 	}
 }
+
+// The push variants read the push URL, not the fetch URL: a fork workflow
+// pushes stack branches to the fork while the base comes from upstream, so
+// reading the fetch side would miss the published layer, fetch a branch
+// that is not there, or report a tip upstream never held. Both bares are
+// local, so ls-remote and fetch need no network.
+func TestPushURLReadsAndFetchBranch(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	baseTip, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "branch", "review/01-sec", baseTip)
+	forkDir := t.TempDir()
+	gitOut(t, t.TempDir(), "init", "--bare", "-q", forkDir)
+	gitIn(t, r.Dir, "push", "-q", forkDir, "review/01-sec")
+	gitIn(t, r.Dir, "config", "remote.origin.url", filepath.Join(t.TempDir(), "upstream.git"))
+	gitIn(t, r.Dir, "config", "remote.origin.pushurl", forkDir)
+	got, found, err := r.RemotePushBranchTip(ctx, "origin", "review/01-sec")
+	if err != nil || !found || got != baseTip {
+		t.Fatalf("RemotePushBranchTip = %q, %v, %v; want %q, true, nil", got, found, err, baseTip)
+	}
+	if _, found, err := r.RemotePushBranchTip(ctx, "origin", "review/99-missing"); err != nil || found {
+		t.Fatalf("RemotePushBranchTip(missing) found=%v err=%v, want false, nil", found, err)
+	}
+	if _, _, err := r.RemotePushBranchTip(ctx, "evil/x", "review/01-sec"); err == nil {
+		t.Fatal("RemotePushBranchTip accepted a remote shaped like a path")
+	}
+	// ls-remote patterns are globs: "review/01" selects review/01-sec the
+	// way the stack's own prefix does, and "review/" alone matches nothing.
+	tips, err := r.RemotePushBranchesWithPrefix(ctx, "origin", "review/01")
+	if err != nil {
+		t.Fatalf("RemotePushBranchesWithPrefix: %v", err)
+	}
+	if len(tips) != 1 || tips["review/01-sec"] != baseTip {
+		t.Fatalf("RemotePushBranchesWithPrefix = %v, want review/01-sec at %q", tips, baseTip)
+	}
+	if _, err := r.RemotePushBranchesWithPrefix(ctx, "evil/x", "review/01"); err == nil {
+		t.Fatal("RemotePushBranchesWithPrefix accepted a remote shaped like a path")
+	}
+	cloneDir := t.TempDir()
+	gitOut(t, cloneDir, "clone", "-q", "--no-local", forkDir, ".")
+	r2 := Open(cloneDir)
+	// The clone holds the branch only as a remote-tracking ref; drop it so
+	// FetchPushBranch is what restores the local branch.
+	gitIn(t, cloneDir, "update-ref", "-d", "refs/remotes/origin/review/01-sec")
+	if err := r2.FetchPushBranch(ctx, "origin", "review/01-sec"); err != nil {
+		t.Fatalf("FetchPushBranch failed: %v", err)
+	}
+	if got, err := r2.Tip(ctx, "refs/heads/review/01-sec"); err != nil || got != baseTip {
+		t.Fatalf("Tip after FetchPushBranch = %q, %v; want %q", got, err, baseTip)
+	}
+	if err := r2.FetchPushBranch(ctx, "evil/x", "review/01-sec"); err == nil {
+		t.Fatal("FetchPushBranch accepted a remote shaped like a path")
+	}
+}
+
+// FastForward moves the checked-out branch only forward: a divergent tip
+// must refuse rather than drop a local commit, and a descendant must land
+// exactly.
+func TestFastForwardMovesOnlyForward(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	base, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "checkout", "-q", "-b", "ahead")
+	if err := os.WriteFile(filepath.Join(r.Dir, "ahead.txt"), []byte("ahead\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "add", "-A")
+	gitIn(t, r.Dir, "commit", "-qm", "ahead")
+	ahead, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "checkout", "-q", "main")
+	if err := r.FastForward(ctx, ahead); err != nil {
+		t.Fatalf("FastForward to a descendant: %v", err)
+	}
+	if got, err := r.Tip(ctx, "HEAD"); err != nil || got != ahead {
+		t.Fatalf("HEAD after FastForward = %q, %v; want %q", got, err, ahead)
+	}
+	// A divergent tip (the base commit's sibling would need a second root;
+	// use an ancestor rewritten by a local-only commit) must refuse.
+	gitIn(t, r.Dir, "checkout", "-q", "-b", "divergent", base)
+	if err := os.WriteFile(filepath.Join(r.Dir, "div.txt"), []byte("div\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "add", "-A")
+	gitIn(t, r.Dir, "commit", "-qm", "divergent")
+	divTip, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "checkout", "-q", "main")
+	before, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.FastForward(ctx, divTip); err == nil {
+		t.Fatal("FastForward accepted a divergent tip")
+	}
+	if got, err := r.Tip(ctx, "HEAD"); err != nil || got != before {
+		t.Fatalf("a refused FastForward moved HEAD: %q != %q (%v)", got, before, err)
+	}
+}
+
+// BranchUpstream names the configured upstream remote and destination ref,
+// and refuses a branch with none rather than inventing one push would use.
+func TestBranchUpstreamNamesTheConfiguredRemote(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	gitOut(t, t.TempDir(), "init", "--bare", "-q", bare)
+	gitIn(t, r.Dir, "remote", "add", "origin", bare)
+	gitIn(t, r.Dir, "push", "-q", "-u", "origin", "main")
+	remote, ref, err := r.BranchUpstream(ctx, "main")
+	if err != nil {
+		t.Fatalf("BranchUpstream(main): %v", err)
+	}
+	if remote != "origin" || ref != "refs/heads/main" {
+		t.Fatalf("BranchUpstream(main) = %q, %q; want origin, refs/heads/main", remote, ref)
+	}
+	gitIn(t, r.Dir, "checkout", "-q", "-b", "local-only")
+	if _, _, err := r.BranchUpstream(ctx, "local-only"); err == nil {
+		t.Fatal("BranchUpstream(local-only) succeeded without an upstream")
+	}
+}

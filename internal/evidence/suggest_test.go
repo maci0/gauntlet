@@ -47,6 +47,18 @@ func suggestHome(t *testing.T) {
 // 90-day window, and one made long ago is outside any.
 var frozenClock = time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 
+// pickedNames is the exact names a suggestion list holds, in order. A
+// bool-only check passes a rule that fires for the wrong subject, fires
+// twice, or asks for the wrong number of passes, so cases that name one
+// review assert this instead.
+func pickedNames(got []prompt.Suggestion) []string {
+	names := make([]string, len(got))
+	for i, s := range got {
+		names[i] = s.Name
+	}
+	return names
+}
+
 // reviews is Reviews for the cases that are not about its error: the
 // history read is expected to succeed, so an error fails the test rather than
 // passing unnoticed.
@@ -205,8 +217,12 @@ func TestFastSuggestDDDNeedsDomainImplementation(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			picked := reviews(t, tree(t, c.file+"\x00"+c.body), []string{"ddd-review"}, prompt.Set{})
-			if (len(picked) > 0) != c.want {
-				t.Fatalf("DDD applicability = %v, want %v; picks: %+v", len(picked) > 0, c.want, picked)
+			wantNames := []string{}
+			if c.want {
+				wantNames = []string{"ddd-review"}
+			}
+			if got := pickedNames(picked); !slices.Equal(got, wantNames) {
+				t.Fatalf("DDD picks = %v, want %v; picks: %+v", got, wantNames, picked)
 			}
 			if c.want && (picked[0].Weight != 1 || !strings.Contains(picked[0].Reason, "source")) {
 				t.Fatalf("one domain signal should justify one pass with source evidence: %+v", picked)
@@ -1706,8 +1722,12 @@ func TestFastSuggestTDDNeedsRunnableProduction(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got := reviews(t, tree(t, c.files...), []string{"tdd-review"}, prompt.Set{})
-			if (len(got) > 0) != c.want {
-				t.Fatalf("TDD applicability = %v, want %v; picks: %v", len(got) > 0, c.want, got)
+			wantNames := []string{}
+			if c.want {
+				wantNames = []string{"tdd-review"}
+			}
+			if got := pickedNames(got); !slices.Equal(got, wantNames) {
+				t.Fatalf("TDD picks = %v, want %v; picks: %v", got, wantNames, got)
 			}
 		})
 	}
@@ -1858,8 +1878,12 @@ func TestFastSuggestDistinguishesArtifactVersionsFromLocalVariables(t *testing.T
 		{"version.ts\x00export const VERSION = '1.2.3';\n", true},
 	} {
 		got := reviews(t, tree(t, c.file), []string{"release-review"}, prompt.Set{})
-		if (len(got) > 0) != c.want {
-			t.Errorf("%q: release selection %v, want %v", c.file, got, c.want)
+		wantNames := []string{}
+		if c.want {
+			wantNames = []string{"release-review"}
+		}
+		if got := pickedNames(got); !slices.Equal(got, wantNames) {
+			t.Errorf("%q: release picks = %v, want %v", c.file, got, wantNames)
 		}
 	}
 }
@@ -1876,8 +1900,12 @@ func TestFastSuggestRecognizesImportableGoLibraryInterfaces(t *testing.T) {
 		{"client.go\x00package client\n// func NewClient() {}\nfunc local() {}\n", false},
 	} {
 		got := reviews(t, tree(t, c.file), []string{"sdk-review"}, prompt.Set{})
-		if (len(got) > 0) != c.want {
-			t.Errorf("%q: SDK selection %v, want %v", c.file, got, c.want)
+		wantNames := []string{}
+		if c.want {
+			wantNames = []string{"sdk-review"}
+		}
+		if got := pickedNames(got); !slices.Equal(got, wantNames) {
+			t.Errorf("%q: SDK picks = %v, want %v", c.file, got, wantNames)
 		}
 	}
 	// A library-shaped path and a library-shaped entry point are two
@@ -1893,8 +1921,12 @@ func TestFastSuggestRecognizesImportableGoLibraryInterfaces(t *testing.T) {
 		{[]string{"src/setup.py\x00import os\n"}, false},
 	} {
 		got := reviews(t, tree(t, c.files...), []string{"sdk-review"}, prompt.Set{})
-		if (len(got) > 0) != c.want {
-			t.Errorf("%v: SDK selection %v, want %v", c.files, got, c.want)
+		wantNames := []string{}
+		if c.want {
+			wantNames = []string{"sdk-review"}
+		}
+		if got := pickedNames(got); !slices.Equal(got, wantNames) {
+			t.Errorf("%v: SDK picks = %v, want %v", c.files, got, wantNames)
 		}
 	}
 }

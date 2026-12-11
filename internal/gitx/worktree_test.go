@@ -1140,3 +1140,42 @@ func TestDeleteMergedBranchesMatchingSelectsPastASlash(t *testing.T) {
 		t.Errorf("the sweep deleted a branch another run owns: %s", branches)
 	}
 }
+
+// CommonDir from a linked worktree names the main repository's metadata
+// directory, not the worktree's own .git file: sandbox roots grant agents
+// that directory writable, so returning the per-worktree dir (or a relative
+// path) would grant the wrong tree and withhold the right one.
+func TestCommonDirFromLinkedWorktree(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	base, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(filepath.Join(r.Dir, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.CommonDir(ctx); err != nil || got != want {
+		t.Fatalf("CommonDir(main) = %q, %v; want %q", got, err, want)
+	}
+	wt, err := r.AddWorktree(ctx, "sec-review", "run-l1-00", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wt.Remove(context.WithoutCancel(ctx)) }()
+	sub := Open(wt.Dir)
+	got, err := sub.CommonDir(ctx)
+	if err != nil {
+		t.Fatalf("CommonDir(worktree): %v", err)
+	}
+	if got != want {
+		t.Fatalf("CommonDir(worktree) = %q, want shared %q", got, want)
+	}
+	if !filepath.IsAbs(got) {
+		t.Fatalf("CommonDir(worktree) = %q, want absolute", got)
+	}
+	if _, err := (&Repo{Dir: t.TempDir()}).CommonDir(ctx); err == nil {
+		t.Fatal("CommonDir outside a repository succeeded")
+	}
+}

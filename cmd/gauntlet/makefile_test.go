@@ -788,7 +788,11 @@ func TestMakefileTestPrintsAListCommandThatRuns(t *testing.T) {
 }
 
 // A package whose tests really do match must still pass, so the guard above
-// cannot be satisfied by refusing everything.
+// cannot be satisfied by refusing everything. Exit zero alone would also
+// pass a recipe that drops RUN (go test then passes with every test run and
+// no === RUN line for the named one would still be missing) and one that
+// runs nothing at all, so the named test must appear in the output and no
+// other test in the package may run under it.
 func TestMakefileTestPkgRunsAMatchingTest(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
@@ -796,8 +800,15 @@ func TestMakefileTestPkgRunsAMatchingTest(t *testing.T) {
 		"PKG=./internal/humanize", "RUN=TestDuration")
 	cmd.Dir = moduleRoot(t)
 	cmd.Env = cleanMakeEnv()
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("make test-pkg PKG=./internal/humanize RUN=TestDuration: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "=== RUN   TestDuration\n") {
+		t.Fatalf("make test-pkg RUN=TestDuration never ran TestDuration:\n%s", out)
+	}
+	if strings.Contains(string(out), "=== RUN   TestPlural\n") {
+		t.Fatalf("make test-pkg RUN=TestDuration ran tests outside the pattern:\n%s", out)
 	}
 }
 
@@ -882,7 +893,9 @@ func TestMakefileTestFastDropsOnlyTheRaceDetector(t *testing.T) {
 }
 
 // A fast target that quietly stopped running, or that grew a divergence from
-// the recipe it shares, would read as a passing loop.
+// the recipe it shares, would read as a passing loop. As with test-pkg,
+// exit zero alone proves neither: the named test must appear in the output
+// and no other test in the package may run under the pattern.
 func TestMakefileTestFastRunsAMatchingTest(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
@@ -890,8 +903,15 @@ func TestMakefileTestFastRunsAMatchingTest(t *testing.T) {
 		"PKG=./internal/humanize", "RUN=TestDuration")
 	cmd.Dir = moduleRoot(t)
 	cmd.Env = cleanMakeEnv()
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("make test-fast PKG=./internal/humanize RUN=TestDuration: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "=== RUN   TestDuration\n") {
+		t.Fatalf("make test-fast RUN=TestDuration never ran TestDuration:\n%s", out)
+	}
+	if strings.Contains(string(out), "=== RUN   TestPlural\n") {
+		t.Fatalf("make test-fast RUN=TestDuration ran tests outside the pattern:\n%s", out)
 	}
 }
 

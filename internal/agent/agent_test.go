@@ -3994,12 +3994,24 @@ func TestCustomFilePathRefusesWorkingDirFallback(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", "")
 	t.Setenv("XDG_STATE_HOME", "relative/state")
 	t.Chdir(t.TempDir())
+	// os.UserHomeDir may still answer from a passwd entry despite an
+	// empty HOME on some platforms, so an absolute answer under a real
+	// home is legitimate; a relative .gauntlet path is the planted-tree
+	// fallback this test exists to forbid, and an empty answer is the
+	// documented refusal. Anything else (an absolute path built from the
+	// working directory, which is what a fallback degraded to an absolute
+	// cwd would produce) is also a failure: it would read agents.json the
+	// reviewed tree planted.
+	workDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := CustomFilePath(); got != "" {
-		// os.UserHomeDir may still answer from a passwd entry despite an
-		// empty HOME on some platforms; only fail if the answer is the
-		// planted-tree path, which is the bug being pinned.
 		if strings.HasSuffix(got, filepath.Join(".gauntlet", "agents.json")) && !filepath.IsAbs(got) {
 			t.Fatalf("CustomFilePath fell back to a working-directory path: %q", got)
+		}
+		if filepath.IsAbs(got) && strings.HasPrefix(got, workDir+string(os.PathSeparator)) {
+			t.Fatalf("CustomFilePath answered inside the working directory %q: %q", workDir, got)
 		}
 		t.Logf("CustomFilePath without HOME answered %q (passwd home consulted); relative-fallback bug absent", got)
 	}
