@@ -613,7 +613,12 @@ func EnvIn(dir string) []string {
 // pin nothing: the ambient entry has to be dropped for the pin to be the
 // one the child reads.
 func OverlayEnv(extra []string) []string {
-	env := AbsPATHEnv()
+	return OverlayOn(AbsPATHEnv(), extra)
+}
+
+// OverlayOn returns env with every entry for a key in extra replaced by
+// extra's own value, appended where env carries none.
+func OverlayOn(env, extra []string) []string {
 	if len(extra) == 0 {
 		return env
 	}

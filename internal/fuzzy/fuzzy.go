@@ -344,11 +344,7 @@ const Limit = 3
 
 const maxInt = int(^uint(0) >> 1)
 
-func editDistanceFolded(ar, br []rune, prev, cur []int) (int, []int, []int) {
-	return editDistanceFoldedWithin(ar, br, prev, cur, maxInt)
-}
-
-// editDistanceFoldedWithin is editDistanceFolded with a caller bound: the
+// editDistanceFoldedWithin compares ar and br with a caller bound: the
 // caller only needs to know whether the distance beats bound, so a row
 // whose minimum already reaches bound proves the answer cannot be
 // accepted and the rest of the rows are skipped. The returned distance

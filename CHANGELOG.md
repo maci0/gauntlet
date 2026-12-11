@@ -24,6 +24,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Changed
 
+- The environment overlay now lives once in `runx.OverlayOn`, shared by
+  the runner and `gitx`'s environment instead of two verbatim copies, and
+  `gauntlethome.MkdirAllPrivate` is unexported (`mkdirAllPrivateOnly`):
+  no production caller used the exported form.
 - `ty check` now runs every rule at error in `make check-scripts` and CI,
   instead of the default mix where 53 rules only warned or never fired, and
   `make check-scripts` and the CI scripts job dry-run the site config with

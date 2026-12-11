@@ -576,7 +576,7 @@ func gitEnv() []string {
 	if strings.TrimSpace(os.Getenv("GIT_SSH_COMMAND")) == "" {
 		extra = append(extra, "GIT_SSH_COMMAND=ssh")
 	}
-	return overlayEnv(runx.AbsPATHEnv(), extra)
+	return runx.OverlayOn(runx.AbsPATHEnv(), extra)
 }
 
 // mergeGitEnv overlays extra KEY=value pairs on gitEnv, replacing any
@@ -587,29 +587,7 @@ func mergeGitEnv(extra []string) []string {
 	if len(extra) == 0 {
 		return gitEnv()
 	}
-	return overlayEnv(gitEnv(), extra)
-}
-
-// overlayEnv returns env with every entry for a key in extra replaced by
-// extra's own value, appended where env carries none.
-func overlayEnv(env, extra []string) []string {
-	if len(extra) == 0 {
-		return env
-	}
-	drop := make(map[string]struct{}, len(extra))
-	for _, kv := range extra {
-		key, _, _ := strings.Cut(kv, "=")
-		drop[key] = struct{}{}
-	}
-	out := make([]string, 0, len(env)+len(extra))
-	for _, kv := range env {
-		key, _, _ := strings.Cut(kv, "=")
-		if _, ok := drop[key]; ok {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return append(out, extra...)
+	return runx.OverlayOn(gitEnv(), extra)
 }
 
 // extraSafeConfigLocked is extraSafeConfig for a caller already holding

@@ -1667,39 +1667,7 @@ func cellWidth(s string) int {
 	for i := 0; i < len(s); {
 		switch c := s[i]; {
 		case c == 0x1b:
-			// Skip the escape sequence the same way walkTokens does:
-			// CSI runs to its final byte, OSC to BEL or ESC, a lone
-			// escape plus one rune otherwise.
-			j := i + 1
-			if j < len(s) {
-				switch s[j] {
-				case '[':
-					j++
-					for j < len(s) {
-						r, size := utf8.DecodeRuneInString(s[j:])
-						j += size
-						if r >= '@' && r <= '~' {
-							break
-						}
-					}
-				case ']':
-					j++
-					for j < len(s) {
-						r, size := utf8.DecodeRuneInString(s[j:])
-						if r == 0x07 || r == 0x1b {
-							if r == 0x07 {
-								j += size
-							}
-							break
-						}
-						j += size
-					}
-				default:
-					_, size := utf8.DecodeRuneInString(s[j:])
-					j += size
-				}
-			}
-			i = j
+			i = escapeEnd(s, i)
 		case c >= 0x20 && c <= 0x7e:
 			w++
 			i++

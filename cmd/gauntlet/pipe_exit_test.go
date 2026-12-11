@@ -35,7 +35,7 @@ func TestRunsJSONEnvelopeNamesTheWriteFailureNotTheShortfall(t *testing.T) {
 	resetExit()
 	exitState.json = true
 	code, diagnostic := captureStderrFor(t, func() int {
-		return cmdRunsAt(&failWriter{remaining: 0}, report.Palette{}, 10, 0, nil, "", true)
+		return cmdRuns(&failWriter{remaining: 0}, report.Palette{}, 10, 0, nil, "", true)
 	})
 	if code != exitFail {
 		t.Fatalf("exit %d, want %d", code, exitFail)

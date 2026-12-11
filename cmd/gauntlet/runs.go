@@ -23,15 +23,10 @@ import (
 	"github.com/maci0/gauntlet/internal/runx"
 )
 
-// cmdRuns lists recent runs from the state root's index.jsonl. A run id restores a
-// pruned run, which is a different job from listing and happens instead of it.
-func cmdRuns(out io.Writer, pal report.Palette, limit int, restore string, asJSON bool) (code int) {
-	return cmdRunsAt(out, pal, limit, 0, nil, restore, asJSON)
-}
-
-// cmdRunsAt is cmdRuns with a page offset and a field projection. Offset 0
-// and no fields is the listing cmdRuns has always printed.
-func cmdRunsAt(out io.Writer, pal report.Palette, limit, offset int, fields []string, restore string, asJSON bool) (code int) {
+// cmdRuns lists recent runs from the state root's index.jsonl, with a page
+// offset and a field projection. A run id restores a pruned run instead of
+// listing.
+func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []string, restore string, asJSON bool) (code int) {
 	if restore != "" {
 		return restoreRun(out, pal, restore, asJSON)
 	}
@@ -674,16 +669,12 @@ func showTime(s string) string {
 	return humanize.Clock(t)
 }
 
-// cmdShow replays one run's journal as readable lines.
-func cmdShow(out io.Writer, runID string) int {
-	return cmdShowAt(out, runID, false)
-}
-
-// cmdShowAt replays one run. Text mode is a timestamp, the event kind, and
-// the remaining fields. JSON mode is one object per event, including ts and
-// ev. The encoder keeps HTML escaping on: a journaled directory name reaches
-// a terminal through this line, and the encoder is what quotes it.
-func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
+// cmdShow replays one run's journal. Text mode is a timestamp, the event
+// kind, and the remaining fields. JSON mode is one object per event,
+// including ts and ev. The encoder keeps HTML escaping on: a journaled
+// directory name reaches a terminal through this line, and the encoder is
+// what quotes it.
+func cmdShow(out io.Writer, runID string, asJSON bool) int {
 	// One event in memory at a time: a long run's journal can be far larger
 	// than the screen it is being replayed onto.
 	bw := bufio.NewWriter(out)

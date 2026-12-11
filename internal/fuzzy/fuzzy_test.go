@@ -221,7 +221,7 @@ func foldRunes(s string) []rune {
 
 func editDistance(a, b string) int {
 	var prevArr, curArr [32]int
-	d, _, _ := editDistanceFolded(foldRunes(a), foldRunes(b), prevArr[:], curArr[:])
+	d, _, _ := editDistanceFoldedWithin(foldRunes(a), foldRunes(b), prevArr[:], curArr[:], maxInt)
 	return d
 }
 

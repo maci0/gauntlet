@@ -441,23 +441,20 @@ func TestAbsPATHEnv(t *testing.T) {
 func TestOverlayEnvReplacesAmbientEntries(t *testing.T) {
 	t.Setenv("GAUNTLET_OVERLAY_PROBE", "ambient")
 	env := OverlayEnv([]string{"GAUNTLET_OVERLAY_PROBE=pinned", "GAUNTLET_OVERLAY_NEW=only"})
-	var got []string
-	for _, kv := range env {
-		if after, ok := strings.CutPrefix(kv, "GAUNTLET_OVERLAY_PROBE="); ok {
-			got = append(got, after)
+	values := func(key string) []string {
+		var out []string
+		for _, kv := range env {
+			if after, ok := strings.CutPrefix(kv, key+"="); ok {
+				out = append(out, after)
+			}
 		}
+		return out
 	}
-	if !slices.Equal(got, []string{"pinned"}) {
+	if got := values("GAUNTLET_OVERLAY_PROBE"); !slices.Equal(got, []string{"pinned"}) {
 		t.Fatalf("GAUNTLET_OVERLAY_PROBE entries = %q, want exactly [%s]", got, "pinned")
 	}
-	var added []string
-	for _, kv := range env {
-		if after, ok := strings.CutPrefix(kv, "GAUNTLET_OVERLAY_NEW="); ok {
-			added = append(added, after)
-		}
-	}
-	if !slices.Equal(added, []string{"only"}) {
-		t.Fatalf("GAUNTLET_OVERLAY_NEW entries = %q, want exactly [%s]", added, "only")
+	if got := values("GAUNTLET_OVERLAY_NEW"); !slices.Equal(got, []string{"only"}) {
+		t.Fatalf("GAUNTLET_OVERLAY_NEW entries = %q, want exactly [%s]", got, "only")
 	}
 	if env := OverlayEnv(nil); len(env) == 0 {
 		t.Fatal("OverlayEnv(nil) returned an empty environment")

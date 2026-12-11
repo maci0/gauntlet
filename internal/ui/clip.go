@@ -137,6 +137,43 @@ func clipNarrow(s string, w int) string {
 	return b.String()
 }
 
+// escapeEnd returns the end of the ANSI escape sequence starting at i:
+// CSI runs to its final byte, OSC to BEL or ESC, a lone escape plus one
+// rune otherwise.
+func escapeEnd(s string, i int) int {
+	j := i + 1
+	if j >= len(s) {
+		return j
+	}
+	switch s[j] {
+	case '[': // CSI sequence
+		j++
+		for j < len(s) {
+			r, size := utf8.DecodeRuneInString(s[j:])
+			j += size
+			if r >= '@' && r <= '~' {
+				break
+			}
+		}
+	case ']': // OSC sequence
+		j++
+		for j < len(s) {
+			r, size := utf8.DecodeRuneInString(s[j:])
+			if r == 0x07 || r == 0x1b {
+				if r == 0x07 {
+					j += size
+				}
+				break
+			}
+			j += size
+		}
+	default:
+		_, size := utf8.DecodeRuneInString(s[j:])
+		j += size
+	}
+	return j
+}
+
 // walkTokens calls fn on each atomic unit of column math in s: each ANSI
 // escape sequence is one zero-width unit, and everything between them is
 // split into grapheme clusters, so a wide glyph or an emoji sequence moves
@@ -146,35 +183,7 @@ func clipNarrow(s string, w int) string {
 func walkTokens(s string, fn func(string) bool) {
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b {
-			j := i + 1
-			if j < len(s) {
-				switch s[j] {
-				case '[': // CSI sequence
-					j++
-					for j < len(s) {
-						r, size := utf8.DecodeRuneInString(s[j:])
-						j += size
-						if r >= '@' && r <= '~' {
-							break
-						}
-					}
-				case ']': // OSC sequence
-					j++
-					for j < len(s) {
-						r, size := utf8.DecodeRuneInString(s[j:])
-						if r == 0x07 || r == 0x1b {
-							if r == 0x07 {
-								j += size
-							}
-							break
-						}
-						j += size
-					}
-				default:
-					_, size := utf8.DecodeRuneInString(s[j:])
-					j += size
-				}
-			}
+			j := escapeEnd(s, i)
 			if !fn(s[i:j]) {
 				return
 			}

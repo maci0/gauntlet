@@ -526,7 +526,7 @@ func TestShowSaysWhenARunRecordedNoEvents(t *testing.T) {
 	var out string
 	_, errs := captureStderrFor(t, func() int {
 		out = captureStdout(t, func() {
-			if code := cmdShow(io.Discard, id); code != exitFail {
+			if code := cmdShow(io.Discard, id, false); code != exitFail {
 				t.Errorf("an empty journal should fail, exit = %d, want %d", code, exitFail)
 			}
 		})
@@ -540,7 +540,7 @@ func TestShowSaysWhenARunRecordedNoEvents(t *testing.T) {
 	}
 	resetExit()
 	_, errs = captureStderrFor(t, func() int {
-		if code := cmdShowAt(io.Discard, id, true); code != exitFail {
+		if code := cmdShow(io.Discard, id, true); code != exitFail {
 			t.Errorf("an empty journal in JSON should fail, exit = %d, want %d", code, exitFail)
 		}
 		return 0
@@ -555,7 +555,7 @@ func TestShowSaysWhenARunRecordedNoEvents(t *testing.T) {
 // the difference to tell "I typed the wrong id" from "gauntlet broke".
 func TestShowExitCodes(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
-	got := captureStderr(t, func() int { return cmdShow(io.Discard, "no-such-run") })
+	got := captureStderr(t, func() int { return cmdShow(io.Discard, "no-such-run", false) })
 	if !strings.Contains(got, "see: gauntlet runs") {
 		t.Errorf("unknown run id should point at gauntlet runs:\n%s", got)
 	}
@@ -568,7 +568,7 @@ func TestShowExitCodes(t *testing.T) {
 	}
 	// A directory where the journal belongs passes findRun's stat but cannot
 	// be read as JSONL, whatever user the suite runs as.
-	if code := cmdShow(io.Discard, "unreadable"); code != exitFail {
+	if code := cmdShow(io.Discard, "unreadable", false); code != exitFail {
 		t.Errorf("unreadable journal should exit %d, got %d", exitFail, code)
 	}
 }
@@ -598,7 +598,7 @@ func TestShowNamesTheRestoreCommandForAPrunedRun(t *testing.T) {
 		t.Fatalf("Prune(1) = %+v, %v; want 1 moved, nil", res, err)
 	}
 
-	got := captureStderr(t, func() int { return cmdShow(io.Discard, pruned) })
+	got := captureStderr(t, func() int { return cmdShow(io.Discard, pruned, false) })
 	if !strings.Contains(got, "gauntlet runs --restore "+pruned) {
 		t.Errorf("a pruned run should name the restore command:\n%s", got)
 	}

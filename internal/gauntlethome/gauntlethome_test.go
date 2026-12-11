@@ -833,7 +833,7 @@ func TestNewTempFileSweepsItsOwnPrefixThenCreates(t *testing.T) {
 // it inside the reviewed tree. A repository that ships one of these as a
 // symlink would otherwise decide where the journal's renames land, so every
 // existing component has to be a real directory and the mode is 0700.
-func TestMkdirAllPrivateRefusesASymlinkedComponent(t *testing.T) {
+func TestMkdirAllPrivateOnlyRefusesASymlinkedComponent(t *testing.T) {
 	root := t.TempDir()
 	outside := filepath.Join(root, "outside")
 	if err := os.Mkdir(outside, 0o700); err != nil {
@@ -843,8 +843,8 @@ func TestMkdirAllPrivateRefusesASymlinkedComponent(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := MkdirAllPrivate(filepath.Join(link, "runs", "2026-08-25")); err == nil {
-		t.Fatal("MkdirAllPrivate created through a symlinked component")
+	if err := mkdirAllPrivateOnly(filepath.Join(link, "runs", "2026-08-25")); err == nil {
+		t.Fatal("mkdirAllPrivateOnly created through a symlinked component")
 	}
 	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
 		t.Fatalf("directory was created outside the state root: %v entries, %v", entries, err)
@@ -852,7 +852,7 @@ func TestMkdirAllPrivateRefusesASymlinkedComponent(t *testing.T) {
 
 	// The real path still works, and the components it makes are private.
 	made := filepath.Join(root, "ok", "runs")
-	if err := MkdirAllPrivate(made); err != nil {
+	if err := mkdirAllPrivateOnly(made); err != nil {
 		t.Fatal(err)
 	}
 	fi, err := os.Stat(made)
@@ -867,8 +867,8 @@ func TestMkdirAllPrivateRefusesASymlinkedComponent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "file"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := MkdirAllPrivate(filepath.Join(root, "file", "under")); err == nil {
-		t.Fatal("MkdirAllPrivate created under a regular file")
+	if err := mkdirAllPrivateOnly(filepath.Join(root, "file", "under")); err == nil {
+		t.Fatal("mkdirAllPrivateOnly created under a regular file")
 	}
 }
 
@@ -904,7 +904,7 @@ func TestMkdirAllPrivateDurableBuildsTheChainAndKeepsTheRefusal(t *testing.T) {
 		t.Fatalf("SyncDir on a directory this process created: %v", err)
 	}
 
-	// The refusal MkdirAllPrivate makes is still made, and nothing outside
+	// The refusal mkdirAllPrivateOnly makes is still made, and nothing outside
 	// the tree is touched by the attempt.
 	outside := filepath.Join(root, "outside")
 	if err := os.Mkdir(outside, 0o700); err != nil {
@@ -923,7 +923,7 @@ func TestMkdirAllPrivateDurableBuildsTheChainAndKeepsTheRefusal(t *testing.T) {
 
 	// A tree that already exists is the steady state of every run after the
 	// first: nothing is made, so nothing is synced, and the call is the plain
-	// creation MkdirAllPrivate already was.
+	// creation mkdirAllPrivateOnly already was.
 	made, err := mkdirAllPrivate(chain)
 	if err != nil {
 		t.Fatal(err)

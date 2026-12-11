@@ -108,19 +108,18 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+// buildInfo is this binary's recorded build info, read once: both the
+// version stamp and the build mode come from it.
+var buildInfo, _ = debug.ReadBuildInfo()
+
 // resolveVersion returns the stamped version unless nothing was stamped, in
 // which case it falls back to the module version the build recorded.
 func resolveVersion(stamped string) string {
-	bi, _ := debug.ReadBuildInfo()
-	return resolveStamped(stamped, bi)
+	return resolveStamped(stamped, buildInfo)
 }
 
-// buildModeOf reads this binary's recorded settings. It is a separate read
-// from resolveVersion's because each names one fact; the cost is one
-// in-process parse at startup, and version output is not a hot path.
 func buildModeOf() string {
-	bi, _ := debug.ReadBuildInfo()
-	return buildMode(bi)
+	return buildMode(buildInfo)
 }
 
 // resolveStamped keeps an explicit -ldflags stamp untouched. A toolchain build
@@ -467,9 +466,9 @@ func run(argv []string) (code int) {
 	case "update":
 		return cmdUpdate(ctx, stdout, pal, opts)
 	case "runs":
-		return cmdRunsAt(stdout, pal, opts.runsLimit, opts.runsOffset, opts.fields, opts.restoreRun, opts.wantsJSON())
+		return cmdRuns(stdout, pal, opts.runsLimit, opts.runsOffset, opts.fields, opts.restoreRun, opts.wantsJSON())
 	case "show":
-		return cmdShowAt(stdout, opts.showRun, opts.wantsJSON())
+		return cmdShow(stdout, opts.showRun, opts.wantsJSON())
 	case "resume":
 		return cmdResumeAt(stdout, pal, opts.resumeRun, opts.wantsJSON())
 	case "schema":

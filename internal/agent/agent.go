@@ -209,17 +209,11 @@ func IsOptIn(tool string) bool {
 	return false
 }
 
-// pathNoCWD returns PATH entries that cannot change meaning after a chdir.
-// Empty slots and "." mean cwd, and relative slots mean $CWD/<slot>: after a
-// cd into the review target, either one would pick up a planted executable
-// with the same name as an agent.
-//
-// runx.AbsPATH is the one implementation of that rule, including what an empty
-// PATH falls back to, so an agent and the git it drives are resolved the same
-// way. It is also what keys the memo below, so a PATH change is seen by both.
-func pathNoCWD() string {
-	return runx.AbsPATH()
-}
+// Empty PATH slots and "." mean cwd, and relative slots mean $CWD/<slot>:
+// after a cd into the review target, either one would pick up a planted
+// executable with the same name as an agent. runx.AbsPATH drops them (and
+// supplies the empty-PATH fallback), so an agent and the git it drives are
+// resolved the same way; it also keys the memo below.
 
 // The cache is keyed by the PATH it was filled from, and every entry is looked
 // up on that same PATH: a memo that outlives its input answers for a machine
@@ -261,7 +255,7 @@ func resolveStore(name, path, found string) {
 // what runs on it, is runx's, so an agent and the git it drives cannot be
 // resolved by two walkers that answer differently.
 func Resolve(name string) string {
-	path := pathNoCWD()
+	path := runx.AbsPATH()
 	if got, ok := resolveLookup(name, path); ok {
 		return got
 	}

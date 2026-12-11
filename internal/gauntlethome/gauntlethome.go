@@ -116,11 +116,16 @@ func StateDir() string {
 // already holds open (see walkChain), so a component swapped for a symlink
 // after the check is not created through either.
 func MkdirAllPrivate(dir string) error {
+	return mkdirAllPrivateOnly(dir)
+}
+
+// mkdirAllPrivateOnly is the unexported form of MkdirAllPrivate.
+func mkdirAllPrivateOnly(dir string) error {
 	_, err := mkdirAllPrivate(dir)
 	return err
 }
 
-// CheckChain reports why MkdirAllPrivate could not create dir, without
+// CheckChain reports why mkdirAllPrivateOnly could not create dir, without
 // creating any part of it.
 //
 // The state root being writable says nothing about the chain below it, and
@@ -265,18 +270,18 @@ func chainComponents(dir string) []string {
 	return stack
 }
 
-// mkdirAllPrivate is MkdirAllPrivate, reporting the components it created
+// mkdirAllPrivate creates dir's chain, reporting the components it made
 // outermost first, which is what MkdirAllPrivateDurable syncs.
 func mkdirAllPrivate(dir string) ([]string, error) {
 	return walkChain(dir, true)
 }
 
-// MkdirAllPrivateDurable is MkdirAllPrivate plus a sync of every directory this
+// MkdirAllPrivateDurable is mkdirAllPrivateOnly plus a sync of every directory this
 // call created.
 //
 // A synced file is only half of a durable write: the entries naming it live in
 // the parent directory, and a power cut between the two loses what the caller
-// was told is on disk. MkdirAllPrivate returns having created the components
+// was told is on disk. mkdirAllPrivateOnly returns having created the components
 // without recording any of them, so a caller that syncs the leaf alone has
 // synced a directory its parent does not yet name: runs/<shard>/ holds a
 // journal whose ancestors a reboot may not know about. The components are

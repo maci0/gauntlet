@@ -808,7 +808,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		if o.command == "runs" && raw.restore.n > 1 {
 			return nil, errors.New("--restore given more than once: want one run id")
 		}
-		// An empty --restore is a named restore of nothing: cmdRunsAt dispatches
+		// An empty --restore is a named restore of nothing: cmdRuns dispatches
 		// on restoreRun != "", so --restore= would silently list instead of
 		// restoring, the opposite of what was asked for.
 		if o.command == "runs" && isFlagSet(fs, "restore") && o.restoreRun == "" {

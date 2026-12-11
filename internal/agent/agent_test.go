@@ -520,8 +520,8 @@ func TestResolveFindsAgentWithNoPathSet(t *testing.T) {
 		t.Fatalf("Resolve = %q with an empty PATH and a stub in %s, want %q", got, bin, stub)
 	}
 	// The fallback must stay cwd-independent: a relative or empty segment is
-	// exactly what pathNoCWD exists to keep out.
-	for _, dir := range filepath.SplitList(pathNoCWD()) {
+	// exactly what AbsPATH exists to keep out.
+	for _, dir := range filepath.SplitList(runx.AbsPATH()) {
 		if dir == "" || !filepath.IsAbs(dir) {
 			t.Fatalf("empty-PATH fallback carries the non-absolute segment %q", dir)
 		}

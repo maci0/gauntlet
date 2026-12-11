@@ -269,7 +269,7 @@ func TestRunsListsStartAsISOLocal(t *testing.T) {
 		Dirs: []string{"/tmp/proj"},
 	})
 	var buf bytes.Buffer
-	if code := cmdRuns(&buf, report.Palette{}, 10, "", false); code != exitOK {
+	if code := cmdRuns(&buf, report.Palette{}, 10, 0, nil, "", false); code != exitOK {
 		t.Fatalf("listing runs should exit %d, got %d", exitOK, code)
 	}
 	// Spelled out rather than rendered by startCell, so the assertion pins
@@ -292,7 +292,7 @@ func TestRunsSanitizesTheDirectoryColumn(t *testing.T) {
 		Dirs: []string{"/tmp/proj\x1b[31mred\x07", "/tmp/other"},
 	})
 	var buf bytes.Buffer
-	if code := cmdRuns(&buf, report.Palette{}, 10, "", false); code != exitOK {
+	if code := cmdRuns(&buf, report.Palette{}, 10, 0, nil, "", false); code != exitOK {
 		t.Fatalf("listing runs should exit %d, got %d", exitOK, code)
 	}
 	got := buf.String()
@@ -344,7 +344,7 @@ func TestRunsPrintsJournalLocationOnStderr(t *testing.T) {
 	start := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
 	seedClosedRun(t, journal.Summary{Start: start, End: start.Add(time.Second)})
 	var table bytes.Buffer
-	code, note := captureStderrFor(t, func() int { return cmdRuns(&table, report.Palette{}, 10, "", false) })
+	code, note := captureStderrFor(t, func() int { return cmdRuns(&table, report.Palette{}, 10, 0, nil, "", false) })
 	if code != exitOK {
 		t.Fatalf("listing exited %d", code)
 	}
@@ -366,13 +366,13 @@ func TestRunsFailsWhenOutputCannotBeWritten(t *testing.T) {
 				seedClosedRun(t, journal.Summary{Start: start, End: start.Add(time.Second)})
 			}
 			var rendered bytes.Buffer
-			if code := cmdRuns(&rendered, report.Palette{}, 10, "", false); code != exitOK {
+			if code := cmdRuns(&rendered, report.Palette{}, 10, 0, nil, "", false); code != exitOK {
 				t.Fatalf("listing exited %d", code)
 			}
 			for _, limit := range []int{0, rendered.Len() / 2, rendered.Len() - 1} {
 				sink := &failWriter{remaining: limit}
 				code, diagnostic := captureStderrFor(t, func() int {
-					return cmdRuns(sink, report.Palette{}, 10, "", false)
+					return cmdRuns(sink, report.Palette{}, 10, 0, nil, "", false)
 				})
 				if code != exitFail || !strings.Contains(diagnostic, "cannot write the run listing: "+io.ErrClosedPipe.Error()) {
 					t.Fatalf("limit %d: exit %d, stderr %q", limit, code, diagnostic)
@@ -414,7 +414,7 @@ func TestRunsListsMeasuredElapsedWhenTheWallClockJumped(t *testing.T) {
 		Dirs:    []string{"/tmp/proj"},
 	})
 	var buf bytes.Buffer
-	if code := cmdRuns(&buf, report.Palette{}, 10, "", false); code != exitOK {
+	if code := cmdRuns(&buf, report.Palette{}, 10, 0, nil, "", false); code != exitOK {
 		t.Fatalf("listing runs should exit %d, got %d", exitOK, code)
 	}
 	out := buf.String()
@@ -436,7 +436,7 @@ func TestRunsListsNAWhenEndPrecedesStart(t *testing.T) {
 		Dirs: []string{"/tmp/proj"},
 	})
 	var buf bytes.Buffer
-	if code := cmdRuns(&buf, report.Palette{}, 10, "", false); code != exitOK {
+	if code := cmdRuns(&buf, report.Palette{}, 10, 0, nil, "", false); code != exitOK {
 		t.Fatalf("listing runs should exit %d, got %d", exitOK, code)
 	}
 	if !strings.Contains(buf.String(), "n/a") {
@@ -458,7 +458,7 @@ func TestRunsListsAfterDeletedIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	if code := cmdRuns(&buf, report.Palette{}, 10, "", false); code != exitOK {
+	if code := cmdRuns(&buf, report.Palette{}, 10, 0, nil, "", false); code != exitOK {
 		t.Fatalf("listing after a deleted index should exit %d, got %d", exitOK, code)
 	}
 	if !strings.Contains(buf.String(), id) {
@@ -484,7 +484,7 @@ func TestShowPreservesExactNumbers(t *testing.T) {
 	}
 	j.Flush()
 	var buf bytes.Buffer
-	if code := cmdShow(&buf, runID); code != exitOK {
+	if code := cmdShow(&buf, runID, false); code != exitOK {
 		t.Fatalf("show exited %d", code)
 	}
 	for _, want := range []string{
@@ -520,7 +520,7 @@ func TestShowShortensTheAccountNameInTheReplayedDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	if code := cmdShow(&buf, runID); code != exitOK {
+	if code := cmdShow(&buf, runID, false); code != exitOK {
 		t.Fatalf("replaying a recorded run should exit %d, got %d", exitOK, code)
 	}
 	if strings.Contains(buf.String(), home) {
@@ -553,7 +553,7 @@ func TestShowSanitizesReplayedEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	if code := cmdShow(&buf, runID); code != exitOK {
+	if code := cmdShow(&buf, runID, false); code != exitOK {
 		t.Fatalf("replaying a recorded run should exit %d, got %d", exitOK, code)
 	}
 	out := buf.String()
@@ -580,7 +580,7 @@ func TestShowReportsOutputFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	var rendered bytes.Buffer
-	if code := cmdShow(&rendered, id); code != exitOK {
+	if code := cmdShow(&rendered, id, false); code != exitOK {
 		t.Fatalf("replay exited %d, want %d", code, exitOK)
 	}
 	if want := "  log           {\"text\":\"replay output\"}\n"; rendered.String() != want {
@@ -591,7 +591,7 @@ func TestShowReportsOutputFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer out.Close()
-	if code := cmdShow(out, id); code != exitFail {
+	if code := cmdShow(out, id, false); code != exitFail {
 		t.Fatalf("failed replay output exited %d, want %d", code, exitFail)
 	}
 }
@@ -619,7 +619,7 @@ func TestShowRendersEventTimeFromOffsetStamp(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	if code := cmdShow(&buf, runID); code != exitOK {
+	if code := cmdShow(&buf, runID, false); code != exitOK {
 		t.Fatalf("replaying a recorded run should exit %d, got %d", exitOK, code)
 	}
 	want := humanize.Clock(stamp)
@@ -641,7 +641,7 @@ func TestRunsRendersMissingStartTimeAsNA(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	if code := cmdRuns(&buf, report.Palette{}, 10, "", false); code != exitOK {
+	if code := cmdRuns(&buf, report.Palette{}, 10, 0, nil, "", false); code != exitOK {
 		t.Fatalf("listing runs should exit %d, got %d", exitOK, code)
 	}
 	if strings.Contains(buf.String(), "0001-01-01") {
@@ -695,7 +695,7 @@ func TestRunsRestoresAPrunedRun(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if code := cmdRuns(&buf, report.Palette{}, 10, "", false); code != exitOK {
+	if code := cmdRuns(&buf, report.Palette{}, 10, 0, nil, "", false); code != exitOK {
 		t.Fatalf("listing runs should exit %d, got %d", exitOK, code)
 	}
 	if !strings.Contains(buf.String(), ids[0]) {
@@ -706,14 +706,14 @@ func TestRunsRestoresAPrunedRun(t *testing.T) {
 	}
 
 	var restored bytes.Buffer
-	if code := cmdRuns(&restored, report.Palette{}, 10, ids[0], false); code != exitOK {
+	if code := cmdRuns(&restored, report.Palette{}, 10, 0, nil, ids[0], false); code != exitOK {
 		t.Fatalf("restoring %s should exit %d, got %d", ids[0], exitOK, code)
 	}
 	if !strings.Contains(restored.String(), ids[0]) {
 		t.Fatalf("the restore did not name the run: %q", restored.String())
 	}
 	var after bytes.Buffer
-	if code := cmdRuns(&after, report.Palette{}, 10, "", false); code != exitOK {
+	if code := cmdRuns(&after, report.Palette{}, 10, 0, nil, "", false); code != exitOK {
 		t.Fatal("listing after the restore failed")
 	}
 	if !strings.Contains(after.String(), ids[0]) {
@@ -724,14 +724,14 @@ func TestRunsRestoresAPrunedRun(t *testing.T) {
 	// run. Only a run sitting in both trees is a conflict (see journal's
 	// TestRestoreRejectsARunFiledUnderAnotherShard).
 	var again bytes.Buffer
-	if code := cmdRuns(&again, report.Palette{}, 10, ids[0], false); code != exitOK {
+	if code := cmdRuns(&again, report.Palette{}, 10, 0, nil, ids[0], false); code != exitOK {
 		t.Fatalf("restoring twice: exit %d, want %d", code, exitOK)
 	}
 	if !strings.Contains(again.String(), ids[0]) {
 		t.Fatalf("the second restore did not name the run: %q", again.String())
 	}
 	code, diagnostic := captureStderrFor(t, func() int {
-		return cmdRuns(io.Discard, report.Palette{}, 10, journal.NewRunID(base.Add(9*time.Hour)), false)
+		return cmdRuns(io.Discard, report.Palette{}, 10, 0, nil, journal.NewRunID(base.Add(9*time.Hour)), false)
 	})
 	if code != exitUsage || !strings.Contains(diagnostic, "not in the quarantine") {
 		t.Fatalf("restoring an unpruned run: exit %d, stderr %q", code, diagnostic)
@@ -773,7 +773,7 @@ func TestRunsNamesRecoverableRunsWithAnEmptyListing(t *testing.T) {
 
 	var buf bytes.Buffer
 	code, diagnostic := captureStderrFor(t, func() int {
-		return cmdRuns(&buf, report.Palette{}, 10, "", false)
+		return cmdRuns(&buf, report.Palette{}, 10, 0, nil, "", false)
 	})
 	if code != exitOK {
 		t.Fatalf("an empty listing should still exit %d, got %d", exitOK, code)
@@ -805,7 +805,7 @@ func TestRunsTableKeepsTheAccountNameOut(t *testing.T) {
 
 	var buf bytes.Buffer
 	_, diagnostic := captureStderrFor(t, func() int {
-		return cmdRuns(&buf, report.Palette{}, 10, "", false)
+		return cmdRuns(&buf, report.Palette{}, 10, 0, nil, "", false)
 	})
 	for name, out := range map[string]string{
 		"stdout": buf.String(),
@@ -1210,7 +1210,7 @@ func TestRunsTableReportsAJournalCutMidLine(t *testing.T) {
 
 	var buf bytes.Buffer
 	code, _ := captureStderrFor(t, func() int {
-		return cmdRuns(&buf, report.Palette{}, 10, "", false)
+		return cmdRuns(&buf, report.Palette{}, 10, 0, nil, "", false)
 	})
 	// The row is still printed: a listing that names what it missed beats no
 	// listing, the same rule the unreadable journal follows.

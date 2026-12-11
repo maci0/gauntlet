@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// CheckChain is the no-create twin of MkdirAllPrivate: it answers whether the
+// CheckChain is the no-create twin of mkdirAllPrivateOnly: it answers whether the
 // call would succeed, which is what a diagnostic needs. Creating the
 // directories to find out would make doctor a writer of the state tree it is
 // reporting on.
@@ -32,7 +32,7 @@ func TestCheckChainAnswersWithoutCreating(t *testing.T) {
 		}
 	}
 
-	// What MkdirAllPrivate refuses, it refuses: the two have to agree, or a
+	// What mkdirAllPrivateOnly refuses, it refuses: the two have to agree, or a
 	// diagnostic blesses a root every journal write is turned away from.
 	outside := filepath.Join(root, "outside")
 	if err := os.Mkdir(outside, 0o700); err != nil {
@@ -47,8 +47,8 @@ func TestCheckChainAnswersWithoutCreating(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "is not a real directory") {
 		t.Fatalf("a symlinked component reported %v, want the refusal", err)
 	}
-	if err := MkdirAllPrivate(chain); err == nil {
-		t.Fatal("MkdirAllPrivate created through a component CheckChain refused")
+	if err := mkdirAllPrivateOnly(chain); err == nil {
+		t.Fatal("mkdirAllPrivateOnly created through a component CheckChain refused")
 	}
 
 	// A component that is a file rather than a link is refused the same way.

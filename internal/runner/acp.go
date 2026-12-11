@@ -309,6 +309,22 @@ func probeStr(ctx context.Context, key acpProbeKey, fn func() (string, bool)) st
 	return runProbeCtx(ctx, acpProbes.strs, key, fn)
 }
 
+// probeHelp runs argv in dir under a five-second timeout and returns its
+// combined stdout and stderr. ok is false, with the settled verdict for a
+// failed run, when the command does not run to completion.
+func probeHelp(parent context.Context, binary, dir string, argv ...string) (help string, ok, settled bool) {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, argv...)
+	cmd.Dir, cmd.Env = dir, runx.EnvIn(dir)
+	out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
+	defer runx.KillGroup(cmd, syscall.SIGKILL)
+	if cmd.Run() != nil {
+		return "", false, probeSettled(ctx, parent)
+	}
+	return out.String() + "\n" + errOut.String(), true, true
+}
+
 // probeExecs counts probe fn runs process-wide. Memoization is proved by
 // counting execs, not by wall time on a shared machine: a cache that stopped
 // memoizing would pass a timing check on a fast host while exec'ing once per
@@ -333,16 +349,11 @@ func probeSettled(ctx, parent context.Context) bool {
 
 func archivedKimi(parent context.Context, binary, dir string) bool {
 	return probeBool(parent, probeKey(binary, dir, "--version"), func() (bool, bool) {
-		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, binary, "--version")
-		cmd.Dir, cmd.Env = dir, runx.EnvIn(dir)
-		out, _ := runx.Bound(cmd, 64<<10, runx.WaitGrace)
-		defer runx.KillGroup(cmd, syscall.SIGKILL)
-		if cmd.Run() != nil {
-			return false, probeSettled(ctx, parent)
+		help, ok, settled := probeHelp(parent, binary, dir, "--version")
+		if !ok {
+			return false, settled
 		}
-		line, _, _ := strings.Cut(out.String(), "\n")
+		line, _, _ := strings.Cut(help, "\n")
 		return strings.TrimSpace(line) == "kimi, version 1.52.0", true
 	})
 }
@@ -355,32 +366,21 @@ func acpErrorText(s string) string {
 // dshACP detects the automation profile without invoking bunx or a wrapper.
 func dshACP(parent context.Context, binary, dir string) bool {
 	return probeBool(parent, probeKey(binary, dir, "--profile", "acp", "--help"), func() (bool, bool) {
-		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, binary, "--profile", "acp", "--help")
-		cmd.Dir, cmd.Env = dir, runx.EnvIn(dir)
-		out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
-		defer runx.KillGroup(cmd, syscall.SIGKILL)
-		if cmd.Run() != nil {
-			return false, probeSettled(ctx, parent)
+		help, ok, settled := probeHelp(parent, binary, dir, "--profile", "acp", "--help")
+		if !ok {
+			return false, settled
 		}
-		return strings.Contains(out.String()+"\n"+errOut.String(), "Agent Client Protocol"), true
+		return strings.Contains(help, "Agent Client Protocol"), true
 	})
 }
 
 // grokACP requires the local-only and approval flags as well as stdio support.
 func grokACP(parent context.Context, binary, dir string) bool {
 	return probeBool(parent, probeKey(binary, dir, "agent", "--help"), func() (bool, bool) {
-		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, binary, "agent", "--help")
-		cmd.Dir, cmd.Env = dir, runx.EnvIn(dir)
-		out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
-		defer runx.KillGroup(cmd, syscall.SIGKILL)
-		if cmd.Run() != nil {
-			return false, probeSettled(ctx, parent)
+		help, ok, settled := probeHelp(parent, binary, dir, "agent", "--help")
+		if !ok {
+			return false, settled
 		}
-		help := out.String() + "\n" + errOut.String()
 		return strings.Contains(help, "stdio") && strings.Contains(help, "--no-leader") && strings.Contains(help, "--always-approve"), true
 	})
 }
@@ -388,34 +388,21 @@ func grokACP(parent context.Context, binary, dir string) bool {
 // subcommandACP detects the native subcommand without assuming all versions have it.
 func subcommandACP(parent context.Context, binary, dir string) bool {
 	return probeBool(parent, probeKey(binary, dir, "acp", "--help"), func() (bool, bool) {
-		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, binary, "acp", "--help")
-		cmd.Dir = dir
-		cmd.Env = runx.EnvIn(dir)
-		out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
-		defer runx.KillGroup(cmd, syscall.SIGKILL)
-		if cmd.Run() != nil {
-			return false, probeSettled(ctx, parent)
+		help, ok, settled := probeHelp(parent, binary, dir, "acp", "--help")
+		if !ok {
+			return false, settled
 		}
-		return strings.Contains(out.String()+"\n"+errOut.String(), "Agent Client Protocol"), true
+		return strings.Contains(help, "Agent Client Protocol"), true
 	})
 }
 
 // acpFlag selects a documented ACP flag only when the installed CLI lists it.
 func acpFlag(parent context.Context, binary, dir string) string {
 	return probeStr(parent, probeKey(binary, dir, "--help"), func() (string, bool) {
-		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, binary, "--help")
-		cmd.Dir = dir
-		cmd.Env = runx.EnvIn(dir)
-		out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
-		defer runx.KillGroup(cmd, syscall.SIGKILL)
-		if cmd.Run() != nil {
-			return "", probeSettled(ctx, parent)
+		help, ok, settled := probeHelp(parent, binary, dir, "--help")
+		if !ok {
+			return "", settled
 		}
-		help := out.String() + "\n" + errOut.String()
 		// One pass: --acp wins wherever it appears, so an earlier
 		// --experimental-acp is only remembered, never returned ahead of a
 		// later --acp; the second scan this replaces re-tokenized the whole
