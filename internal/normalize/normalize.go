@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -114,9 +115,13 @@ type Config struct {
 	Now func() time.Time
 }
 
-// Normalizer filters one agent's output stream. It is not safe for concurrent
-// use: give each stream its own.
+// Normalizer filters one agent's output stream. Push and Flush are safe for
+// concurrent use: mu serializes the diff/collapse/rate state below, so two
+// pumps sharing one Normalizer interleave as whole lines rather than as torn
+// pendCount/suppressed updates. One stream still gets its own in the runner;
+// the lock makes a shared one defined, not wrong.
 type Normalizer struct {
+	mu  sync.Mutex // guards every field below cfg; cfg is fixed at New
 	cfg Config
 
 	// inDiff tracks whether the stream is inside a unified diff, so a bare
@@ -144,6 +149,8 @@ func New(cfg Config) *Normalizer {
 // the lines to emit. Duplicate collapsing means a line can be held back until
 // the next non-matching line arrives, so callers must also call Flush at EOF.
 func (n *Normalizer) Push(raw string) []Line {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	text, ok := clean(raw)
 	if !ok {
 		return nil
@@ -183,6 +190,8 @@ func (n *Normalizer) Push(raw string) []Line {
 // Flush emits any line held back for duplicate collapsing, plus a note about
 // rate-limited lines. Call it when the stream ends.
 func (n *Normalizer) Flush() []Line {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	out := n.flushPending()
 	if n.suppressed > 0 {
 		out = append(out, Line{

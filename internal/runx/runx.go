@@ -562,6 +562,7 @@ func defaultPath() string {
 // unguarded memo races read-against-write there.
 var absPATHMemo struct {
 	mu   sync.Mutex
+	warm bool // distinguishes a cold memo from one keyed on ("", "")
 	raw  string
 	home string
 	abs  string
@@ -572,7 +573,7 @@ func AbsPATH() string {
 	home, _ := os.UserHomeDir()
 	absPATHMemo.mu.Lock()
 	defer absPATHMemo.mu.Unlock()
-	if raw == absPATHMemo.raw && home == absPATHMemo.home {
+	if absPATHMemo.warm && raw == absPATHMemo.raw && home == absPATHMemo.home {
 		return absPATHMemo.abs
 	}
 	abs := CleanPATH(raw)
@@ -582,6 +583,7 @@ func AbsPATH() string {
 		// that produced it.
 		abs = CleanPATH(defaultPath())
 	}
+	absPATHMemo.warm = true
 	absPATHMemo.raw, absPATHMemo.home, absPATHMemo.abs = raw, home, abs
 	return absPATHMemo.abs
 }
