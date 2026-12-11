@@ -4,11 +4,14 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"image"
 	_ "image/png"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -116,30 +119,66 @@ func TestReadmeScreenshotsAreSizedForTheirWidth(t *testing.T) {
 			}
 			prevBytes = size
 		}
+		// The WebP pixel proof, as siteperf_test.go holds the site twins:
+		// header and byte checks alone pass a twin encoding the wrong
+		// picture or a corrupted payload at the right canvas, so each is
+		// decoded and compared RGBA-equal to its PNG — lossless VP8L
+		// promises identity, so no tolerance is taken. ffmpeg is the
+		// decoder; a run that requires its verdict (GAUNTLET_REQUIRE_FFMPEG,
+		// or a CI runner, which is where the gate decides merges) fails
+		// without it rather than passing an unproven twin. A local run
+		// without it still skips the pixel proof below, but says so.
+		ffmpeg, ffmpegErr := exec.LookPath("ffmpeg")
+		if ffmpegErr != nil && (os.Getenv("GAUNTLET_REQUIRE_FFMPEG") != "" || os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("CI") == "true") {
+			t.Fatalf("ffmpeg not on PATH, but this run requires the WebP pixel proof: %v", ffmpegErr)
+		}
+		if ffmpegErr != nil {
+			t.Logf("ffmpeg not on PATH: the WebP pixel proof did not run and decides nothing: %v", ffmpegErr)
+		}
+		proved := map[string][sha256.Size]byte{}
+		if ffmpegErr == nil {
+			decodeRGBA := func(name string) []byte {
+				t.Helper()
+				cmd := exec.Command(ffmpeg, "-v", "error", "-i", filepath.Join(assets, name), "-f", "rawvideo", "-pix_fmt", "rgba", "-")
+				var out, errb bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &out, &errb
+				if err := cmd.Run(); err != nil {
+					t.Fatalf("decoding assets/%s with ffmpeg: %v: %s", name, err, strings.TrimSpace(errb.String()))
+				}
+				return out.Bytes()
+			}
+			for _, name := range []string{shot + "-900.webp", shot + "-1800.webp", shot + ".webp"} {
+				pngName := strings.TrimSuffix(name, ".webp") + ".png"
+				webpPx, pngPx := decodeRGBA(name), decodeRGBA(pngName)
+				if len(webpPx) == 0 || len(webpPx) != len(pngPx) {
+					t.Fatalf("assets/%s decodes to %d RGBA bytes, its PNG twin %s to %d: the canvases differ", name, len(webpPx), pngName, len(pngPx))
+				}
+				proved[name] = sha256.Sum256(webpPx)
+				if proved[name] != sha256.Sum256(pngPx) {
+					t.Errorf("assets/%s is not pixel-identical to %s: a lossless twin must decode RGBA-equal to the PNG it replaces", name, pngName)
+				}
+			}
+			for _, name := range []string{shot + "-900.webp", shot + "-1800.webp", shot + ".webp"} {
+				if _, ok := proved[name]; !ok {
+					t.Fatalf("assets/%s was not decoded: the WebP pixel proof did not run for every twin", name)
+				}
+			}
+		}
 		for _, name := range []string{shot + "-900.webp", shot + "-1800.webp", shot + ".webp"} {
-			// Header + size only, as for the PNGs above: the check reads
-			// bytes 0..25 and the file size, never the payload.
-			f, err := os.Open(filepath.Join(assets, name))
+			// The whole file is read: the header alone passes a truncated
+			// or padded twin, as siteperf_test.go holds.
+			b, err := os.ReadFile(filepath.Join(assets, name))
 			if err != nil {
 				t.Fatalf("reading assets/%s: %v", name, err)
 			}
-			fi, err := f.Stat()
-			if err != nil {
-				f.Close()
-				t.Fatalf("reading assets/%s: %v", name, err)
-			}
-			b := make([]byte, 30)
-			if fi.Size() < 30 {
-				f.Close()
+			if len(b) < 30 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" || string(b[12:16]) != "VP8L" || b[20] != 0x2f {
 				t.Fatalf("assets/%s is not a lossless WebP", name)
 			}
-			if _, err := f.ReadAt(b, 0); err != nil {
-				f.Close()
-				t.Fatalf("reading assets/%s: %v", name, err)
+			if riff := int64(binary.LittleEndian.Uint32(b[4:8])) + 8; riff != int64(len(b)) {
+				t.Fatalf("assets/%s declares %d RIFF bytes, want its %d-byte file size: the file is truncated or padded", name, riff, len(b))
 			}
-			f.Close()
-			if string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" || string(b[12:16]) != "VP8L" || b[20] != 0x2f {
-				t.Fatalf("assets/%s is not a lossless WebP", name)
+			if chunkEnd := int64(20) + int64(binary.LittleEndian.Uint32(b[16:20])); chunkEnd != int64(len(b)) && chunkEnd+1 != int64(len(b)) {
+				t.Fatalf("assets/%s declares a VP8L chunk ending at byte %d, want its %d-byte file size: the file is truncated or padded", name, chunkEnd, len(b))
 			}
 			packed := binary.LittleEndian.Uint32(b[21:25])
 			webpW, webpH := packed&0x3fff+1, packed>>14&0x3fff+1
@@ -148,8 +187,8 @@ func TestReadmeScreenshotsAreSizedForTheirWidth(t *testing.T) {
 			if webpW != pngW || webpH != pngH {
 				t.Errorf("%s is %dx%d, want its PNG twin's %dx%d canvas", name, webpW, webpH, pngW, pngH)
 			}
-			if fi.Size() >= pngBytes {
-				t.Errorf("%s is %d bytes, no smaller than the %d-byte %s it is a twin of", name, fi.Size(), pngBytes, pngName)
+			if int64(len(b)) >= pngBytes {
+				t.Errorf("%s is %d bytes, no smaller than the %d-byte %s it is a twin of", name, len(b), pngBytes, pngName)
 			}
 		}
 		img := readmeShotImg(shot).FindString(readme)
