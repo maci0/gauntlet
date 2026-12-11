@@ -272,6 +272,17 @@ func BenchmarkIndexScan(b *testing.B) {
 			if found, err := scanIndexFor("/home/u/.gauntlet/runs/2026-08-25/r0.jsonl"); err != nil || found {
 				b.Fatalf("seeded index named a path needle: found=%v err=%v, want false, true only of a run id", found, err)
 			}
+			// The probe also names bytes every seeded path carries but no
+			// row holds as its id: a scan that searched the raw bytes for
+			// the id alone (not the quoted needle) and answered from the
+			// memmem hit would pass the probes above — the path spelling
+			// above is refused a needle and takes the line walk either
+			// way — while timing a memmem-only pass as the hit path,
+			// confirmation walk dropped. Naming the date fails it: the
+			// bytes are in every row, the id in none.
+			if found, err := scanIndexFor("2026-08-25"); err != nil || found {
+				b.Fatalf("seeded index named a path substring as a run id: found=%v err=%v, want false", found, err)
+			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
@@ -320,6 +331,16 @@ func TestIndexScanProbesReachTheWork(t *testing.T) {
 	}
 	if found, err := scanIndexFor("r300"); err != nil || found {
 		t.Fatalf("absent needle: found=%v err=%v, want false", found, err)
+	}
+	// A needle whose bytes sit in another field (here the paths) but in
+	// no run_id must not answer as a hit from the raw bytes alone: the
+	// confirmation walk is what rejects it, and a memmem-only scan
+	// would pass the probes above while dropping that walk. "/w299" is
+	// refused a needle (the slash) and takes the line walk, so the
+	// valid-charset form below is the one that reaches the memmem pass:
+	// "w299" is in a path, in no run_id.
+	if found, err := scanIndexFor("w299"); err != nil || found {
+		t.Fatalf("path substring needle: found=%v err=%v, want false", found, err)
 	}
 	if found, err := scanIndexFor("straddle"); err != nil || !found {
 		t.Fatalf("straddling needle: found=%v err=%v, want true", found, err)
@@ -404,6 +425,11 @@ func BenchmarkAllJournals(b *testing.B) {
 			b.ResetTimer()
 			for b.Loop() {
 				got, err := allJournals()
+				// The full check runs every iteration but untimed: charged
+				// to the listing, an O(n) comparison beside the O(n) walk
+				// would dilute a listing regression by the comparison's
+				// share and read a harness change as a listing verdict.
+				b.StopTimer()
 				if err != nil || len(got) != rows {
 					b.Fatalf("listed %d (%v)", len(got), err)
 				}
@@ -416,6 +442,7 @@ func BenchmarkAllJournals(b *testing.B) {
 						b.Fatalf("listing changed at %d: %q %q, want %q %q", i, j.id, j.path, want[i].id, want[i].path)
 					}
 				}
+				b.StartTimer()
 			}
 		})
 	}
@@ -423,6 +450,13 @@ func BenchmarkAllJournals(b *testing.B) {
 
 // BenchmarkNewestJournal measures the recovery check's one-journal question:
 // the newest id in the tree, otherwise answered by sorting every journal.
+// The probe pins the path as well as the id, against the allJournals
+// reference (the sort this scan replaces): an id-only check passes a scan
+// that names the newest id from the wrong shard copy — a duplicate in a
+// stray shard named instead of the copy in the id's own shard — and times
+// that wrong answer as the recovery check's cost. The seeded tree holds
+// one copy per id, so the reference agrees on the id; the probe's path
+// equality is what fails the wrong-copy scan.
 func BenchmarkNewestJournal(b *testing.B) {
 	home := b.TempDir()
 	b.Setenv("GAUNTLET_HOME", home)
@@ -437,16 +471,27 @@ func BenchmarkNewestJournal(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-	id, _, ok, err := newestJournal()
+	id, path, ok, err := newestJournal()
 	if !ok || err != nil || id == "" || id != NewRunID(base.Add(999*time.Second)) {
 		b.Fatalf("newest = %q, %v, %v, want the last seeded run", id, ok, err)
+	}
+	if wantPath := filepath.Join(home, "runs", shardFromRunID(id), id+".jsonl"); path != wantPath {
+		b.Fatalf("newest path = %q, want %q: the copy in the id's own shard", path, wantPath)
+	}
+	// The reference is the whole-tree sort this scan replaces: naming
+	// the newest id from a stray-shard copy still names the id, so only
+	// the sort's path tells the two copies apart.
+	if all, err := allJournals(); err != nil || len(all) == 0 {
+		b.Fatalf("allJournals reference listed %d (%v)", len(all), err)
+	} else if all[0].id != id || all[0].path != path {
+		b.Fatalf("newestJournal = %+v, allJournals names %+v: the scan kept a different copy than the sort it replaces", namedJournal{id: id, path: path}, all[0])
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		gotID, _, ok, err := newestJournal()
-		if !ok || err != nil || gotID != id {
-			b.Fatalf("newest = %q, %v, %v, want %q", gotID, ok, err, id)
+		gotID, gotPath, ok, err := newestJournal()
+		if !ok || err != nil || gotID != id || gotPath != path {
+			b.Fatalf("newest = %q %q, %v, %v, want %q %q", gotID, gotPath, ok, err, id, path)
 		}
 	}
 }
@@ -577,6 +622,9 @@ func BenchmarkNewestFirstN(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		got, err := newestFirstN(root, 10)
+		// Untimed, as in BenchmarkAllJournals: the per-iteration check
+		// is the harness's, not the listing's.
+		b.StopTimer()
 		if err != nil || len(got) != len(want) {
 			b.Fatalf("listed %d (%v)", len(got), err)
 		}
@@ -585,5 +633,6 @@ func BenchmarkNewestFirstN(b *testing.B) {
 				b.Fatalf("listing changed at %d: %q %q, want %q %q", i, j.id, j.path, want[i].id, want[i].path)
 			}
 		}
+		b.StartTimer()
 	}
 }

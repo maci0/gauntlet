@@ -120,6 +120,16 @@ func mNow() time.Time {
 // drew. The sink is package-level, as in runx's per-line benchmark, so
 // nothing after the loop reads it back into an allocation the timer
 // would charge; the post-loop length check reads only its size.
+//
+// Only the frame is timed. The per-iteration setup (dirty flags, cell
+// widths) and the per-iteration verification (frame comparison, cache
+// checks) run under StopTimer: charged to the frame, the setup would
+// read as frame cost the program never pays (a busy frame arrives with
+// its flags already set), and the verification — a whole-frame string
+// comparison — would be priced into every figure beside the work it
+// checks, so a change to the comparison, not the frame, moved the
+// verdict. The checks still run every iteration; only their time is
+// excluded, as BenchmarkChart's rotation already is.
 var viewSink string
 
 func BenchmarkView(b *testing.B) {
@@ -151,13 +161,16 @@ func BenchmarkView(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
+		b.StopTimer()
 		m.orderDirty = true
 		m.feedDirty = true
 		for name := range m.cellWidths {
 			delete(m.cellWidths, name)
 		}
 		m.cellMeasured, m.cellMax = 0, 0
+		b.StartTimer()
 		viewSink = m.View()
+		b.StopTimer()
 		if viewSink == "" {
 			b.Fatal("empty frame")
 		}
@@ -176,6 +189,7 @@ func BenchmarkView(b *testing.B) {
 		if m.cellMeasured != len(m.order) {
 			b.Fatalf("frame left cell widths unmeasured: measured=%d order=%d", m.cellMeasured, len(m.order))
 		}
+		b.StartTimer()
 	}
 	if len(viewSink) == 0 {
 		b.Fatal("empty frame")
@@ -205,16 +219,23 @@ var chartSink string
 // memoized its last drawing and served it without looking at the values
 // would time cache hits on the identical series, so the input changes
 // each round and the probe below checks the rotation changes the drawing.
-// The rotation runs under StopTimer, so the harness's own shift is not
-// charged to the chart it feeds; a timed math.Sin per iteration would
-// price the measuring tool into every figure. The head must be saved
-// before the shift: reading vals[0] after the copy duplicates the new
-// head and silently discards the rotated-out sample, so the series
-// converges on a repeated value instead of rotating — the timed input
-// would no longer be the rotation the probe checked. The loop then
-// checks the drawing changed from the previous iteration, so a chart
-// that stopped looking at the values fails here rather than timing
-// cache hits for its remaining iterations.
+// Rotation alone repeats every w iterations (the series returns to its
+// start), so a drawing keyed on the whole series would hit its cache
+// again from rotation w on and time hits for every later round while
+// still differing from the previous round. Each full cycle therefore
+// regenerates the series at a new phase, bounded in the same range, so
+// no timed input repeats within a run a calibration can pick: the probe
+// checks the next phase draws differently from the first. The rotation runs
+// under StopTimer, so the harness's own shift is not charged to the
+// chart it feeds; a timed math.Sin per iteration would price the
+// measuring tool into every figure. The head must be saved before the
+// shift: reading vals[0] after the copy duplicates the new head and
+// silently discards the rotated-out sample, so the series converges on
+// a repeated value instead of rotating — the timed input would no
+// longer be the rotation the probe checked. The loop then checks the
+// drawing changed from the previous iteration, so a chart that stopped
+// looking at the values fails here rather than timing cache hits for
+// its remaining iterations.
 func BenchmarkChart(b *testing.B) {
 	const w, h = laneSamples, 8
 	vals := make([]float64, w)
@@ -238,16 +259,36 @@ func BenchmarkChart(b *testing.B) {
 	if chart(rotated, w, h) == chart(vals, w, h) {
 		b.Fatal("chart ignored a rotated series: the probe rotation never changes the drawing")
 	}
+	// A full cycle of rotations returns vals to its start (see the
+	// comment above): the next phase must draw differently, or the
+	// regeneration below is not changing the timed input.
+	phase := func(cycle int) []float64 {
+		out := make([]float64, w)
+		for i := range out {
+			out[i] = math.Sin(float64(i)/5+float64(cycle))*20 + 20
+		}
+		return out
+	}
+	if chart(phase(1), w, h) == chart(vals, w, h) {
+		b.Fatal("chart ignored a regenerated series: the probe phase never changes the drawing past one cycle")
+	}
 	prev := chart(vals, w, h)
+	iter := 0
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
 		b.StopTimer()
-		head := vals[0]
-		copy(vals, vals[1:])
-		vals[len(vals)-1] = head
+		if iter > 0 && iter%w == 0 {
+			vals = phase(iter / w)
+		} else {
+			head := vals[0]
+			copy(vals, vals[1:])
+			vals[len(vals)-1] = head
+		}
+		iter++
 		b.StartTimer()
 		chartSink = chart(vals, w, h)
+		b.StopTimer()
 		if chartSink == "" {
 			b.Fatal("empty chart")
 		}
@@ -255,6 +296,7 @@ func BenchmarkChart(b *testing.B) {
 			b.Fatal("chart ignored the rotated series: it served the previous drawing")
 		}
 		prev = chartSink
+		b.StartTimer()
 	}
 	if len(chartSink) == 0 {
 		b.Fatal("empty chart")
