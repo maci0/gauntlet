@@ -266,7 +266,7 @@ def main() -> None:
         f1 = 2 * recall * precision / (recall + precision) if recall + precision else 0.0
         macro = (
             sum(recall_dirs) / len(recall_dirs) if recall_dirs else 0.0,
-            sum(precision_dirs) / len(precision_dirs),
+            sum(precision_dirs) / len(precision_dirs) if precision_dirs else 0.0,
         )
         print(
             f"{len(scores)} directories: recall={recall:.2f} "

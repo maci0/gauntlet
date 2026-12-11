@@ -599,7 +599,11 @@ func delta(before, after gitx.Stats) (ins, del int) {
 	dIns := subSat(after.Ins, before.Ins)
 	dDel := subSat(after.Del, before.Del)
 	ins = addSat(max(dIns, 0), max(negSat(dDel), 0))
-	del = addSat(max(dDel, 0), max(negSat(dIns)-max(dDel, 0), 0))
+	// Saturating subtraction for the same reason subSat exists: a plain
+	// negSat(dIns)-paired wraps if negSat returns MaxInt at MinInt and
+	// the paired part is negative in some future Stats shape, which
+	// would read as no unpaired deletion instead of a saturated one.
+	del = addSat(max(dDel, 0), max(subSat(negSat(dIns), max(dDel, 0)), 0))
 	return ins, del
 }
 

@@ -1201,13 +1201,17 @@ type reason struct {
 
 // topReasons returns the reasons worth printing, strongest first, dropping the
 // rest. Ties keep rule order, so an equal-weight list reads in table order.
+// Weights compare in integer thousandths, as sortScored compares scores: a
+// weight accumulated as 2.9999999999999996 ties a clean 3.0 here rather than
+// sorting below it, and a NaN weight (scoreUnits maps it to MinInt64) sorts
+// last instead of tying every weight cmp.Compare sees it against.
 func (s scored) topReasons(n int) string {
 	ordered := slices.Clone(s.reasons)
 	slices.SortStableFunc(ordered, func(a, b reason) int {
-		return cmp.Compare(b.weight, a.weight)
+		return cmp.Compare(scoreUnits(b.weight), scoreUnits(a.weight))
 	})
-	texts := make([]string, 0, min(len(ordered), n))
-	for _, r := range ordered[:min(len(ordered), n)] {
+	texts := make([]string, 0, min(len(ordered), max(n, 0)))
+	for _, r := range ordered[:min(len(ordered), max(n, 0))] {
 		texts = append(texts, r.text)
 	}
 	return strings.Join(texts, ", ")
@@ -1341,7 +1345,7 @@ func historyWeight(h journal.ReviewHistory) float64 {
 	switch {
 	case h.Runs >= historyMinRuns && h.Changed == 0:
 		return historyPenalty
-	case h.Runs > 0 && int64(h.Changed)*2 >= int64(h.Runs): // Changed/Runs >= 1/2, exactly
+	case h.Runs > 0 && h.Changed >= 0 && h.Changed >= h.Runs-h.Changed: // Changed/Runs >= 1/2, exactly
 		return historyBoost
 	default:
 		return 1
