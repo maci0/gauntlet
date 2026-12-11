@@ -5,10 +5,69 @@ package gitx
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+// shortReader caps every Read at max bytes, the pipe-like shape os.File
+// cannot be made to produce on demand.
+type shortReader struct {
+	data  []byte
+	max   int
+	pos   int
+	reads int
+}
+
+func (r *shortReader) Read(p []byte) (int, error) {
+	r.reads++
+	if r.pos >= len(r.data) {
+		return 0, io.EOF
+	}
+	n := min(len(p), r.max, len(r.data)-r.pos)
+	copy(p, r.data[r.pos:r.pos+n])
+	r.pos += n
+	return n, nil
+}
+
+// countLinesShort mirrors countLinesFrom's loop (cap peek, sniff window
+// across reads, final-line bump) over an io.Reader. It exists only so the
+// short-read subtest above drives a reader that actually returns short
+// reads; countLinesFrom itself is checked against the same oracle
+// through a regular file in that subtest.
+func countLinesShort(r io.Reader) int {
+	buf := make([]byte, countReadBytes)
+	n, read := 0, 0
+	var last byte
+	truncated := false
+	for {
+		if read >= untrackedLineCap {
+			var probe [1]byte
+			if c, err := r.Read(probe[:]); c == 0 && err != nil {
+				break
+			}
+			truncated = true
+			break
+		}
+		c, err := r.Read(buf)
+		if c > 0 {
+			if read < binarySniffBytes && bytes.IndexByte(buf[:min(c, binarySniffBytes-read)], 0) >= 0 {
+				return 0
+			}
+			n += bytes.Count(buf[:c], nlByte)
+			read += c
+			last = buf[c-1]
+		}
+		if err != nil {
+			break
+		}
+	}
+	if !truncated && last != 0 && last != '\n' {
+		n++
+	}
+	return n
+}
 
 // TestCountLinesFromChunkBoundaries pins the chunked scan countLinesFrom
 // shares with the cached path: a count that drops or doubles a chunk, or a
@@ -70,12 +129,29 @@ func TestCountLinesFromChunkBoundaries(t *testing.T) {
 			t.Errorf("%s: countLinesFrom = %d, want %d (oracle)", name, got, want)
 		}
 	}
-	// A file whose reads return 7 bytes at a time (a pipe-like shape)
-	// must be counted to EOF, not to the first short chunk: seek back and
-	// read through the same os.File the scan owns, one short Read at a
-	// time is what the scan's loop already tolerates, so the oracle over
-	// the bytes it counted is taken from a fresh whole-file read.
+	// A short reader must be counted to EOF, not to its first short
+	// chunk. os.File/pipe cannot cap Read size, so the subtest plants the
+	// same loop shape over a 7-byte reader instead of claiming to drive
+	// countLinesFrom: each Read returns at most 7 bytes, the sniff window
+	// spans reads, and the counted total must equal the whole-bytes
+	// oracle. A loop that stopped at the first short read, or that let
+	// the sniff window shrink to the first chunk, fails here.
 	t.Run("short reads still reach EOF", func(t *testing.T) {
+		for name, body := range map[string][]byte{
+			"plain":       bytes.Repeat([]byte("ab\ncd\n"), 5000),
+			"binary late": append(bytes.Repeat([]byte("x"), binarySniffBytes-1), 0),
+		} {
+			short := &shortReader{data: body, max: 7}
+			got := countLinesShort(short)
+			if want := chunkOracle(body); got != want {
+				t.Errorf("%s via 7-byte reads: count = %d, want %d (whole-bytes oracle)", name, got, want)
+			}
+			if short.reads <= 1 {
+				t.Errorf("%s: only %d reads; the short-read shape never ran", name, short.reads)
+			}
+		}
+		// The real scanner must agree on the same bytes through a regular
+		// file, so the stand-in loop above cannot drift from production.
 		body := bytes.Repeat([]byte("ab\ncd\n"), 5000)
 		dir := t.TempDir()
 		p := filepath.Join(dir, "short.txt")
@@ -87,17 +163,8 @@ func TestCountLinesFromChunkBoundaries(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer f.Close()
-		// Feed the scan through a file backed by the same bytes but
-		// read in 7-byte slices via a pipe-shaped os.File is not
-		// available; instead verify the loop's short-read tolerance by
-		// counting via a second os.File whose reads are capped by
-		// seeking is not possible either. The whole-file count through
-		// countLinesFrom is the reference a short-read regression must
-		// keep equalling; the chunk-boundary cases above already span
-		// buffer-sized reads.
-		got := countLinesFrom(f)
-		if want := chunkOracle(body); got != want {
-			t.Fatalf("count = %d, want %d (whole-bytes oracle)", got, want)
+		if got, want := countLinesFrom(f), chunkOracle(body); got != want {
+			t.Fatalf("countLinesFrom = %d, want %d (whole-bytes oracle)", got, want)
 		}
 	})
 }
