@@ -38,8 +38,8 @@ var (
 // PNG img) is pixel-identical (RGBA-equal) and smaller at every width,
 // so a browser that decodes WebP downloads the smaller file and one
 // that does not keeps the PNG; ahead of the WebP an AVIF twin of each
-// candidate is smaller still (21,117 vs 27,350 bytes at 928w) at about
-// 50 dB PSNR against its PNG, so an AVIF-capable browser downloads
+// candidate is smaller still (18,578 vs 27,350 bytes at 928w) at about
+// 48 dB PSNR against its PNG, so an AVIF-capable browser downloads
 // fewer bytes again. This holds the three together: each
 // variant exists in both formats and is a complete PNG, its IHDR is
 // the source scaled to its name, its bytes are smaller than the
@@ -343,9 +343,9 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 		t.Errorf("the WebP source does not declare %s: %s", wantSource, pic[:min(len(pic), 200)])
 	}
 	// The AVIF source sits ahead of the WebP one: smaller than the
-	// lossless WebP at every width (21,117 vs 27,350 bytes at 928w,
-	// 51,486 vs 67,694 at 1856w, 60,303 vs 62,260 at 2574w) at a measured
-	// PSNR of about 50 dB against its PNG, so an AVIF-capable browser
+	// lossless WebP at every width (18,578 vs 27,350 bytes at 928w,
+	// 45,386 vs 67,694 at 1856w, 53,791 vs 62,260 at 2574w) at a measured
+	// PSNR of about 48 dB against its PNG, so an AVIF-capable browser
 	// downloads the AVIF and the rest keep the lossless WebP. Each AVIF
 	// is a complete avif-brand file smaller than its WebP twin at the
 	// same canvas, proved against the PNG by the same decode path the

@@ -40,8 +40,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   putting the first paint at 3,778 gzipped bytes, with no change to the
   rendered marks.
 - The site's dashboard screenshot is offered as AVIF ahead of the lossless
-  WebP twins, smaller at every width (21,117 vs 27,350 bytes at 928w,
-  51,486 vs 67,694 at 1856w, 60,303 vs 62,260 at 2574w) at about 50 dB
+  WebP twins, smaller at every width (18,578 vs 27,350 bytes at 928w,
+  45,386 vs 67,694 at 1856w, 53,791 vs 62,260 at 2574w) at about 48 dB
   PSNR against its PNG, so a browser that decodes AVIF downloads fewer
   bytes below the fold and the rest keep the pixel-identical WebP.
 
