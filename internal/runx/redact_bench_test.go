@@ -33,6 +33,16 @@ var benchSink string
 // any seeded line fails the probe rather than dropping its cost from
 // the figure.
 //
+// The exact-form pins alone still leave a hole: a hint trigram no seeded
+// line carries uniquely can stop setting its bit, and the timed loop —
+// whose lines reach their passes through other trigrams — never notices,
+// so a regression in that trigram's pass reads green. Each trigram in
+// secretHintsOf gets an isolated-token probe below (one line whose only
+// hint is that trigram), and the non-ASCII trip gets one, so dropping
+// any one fails the probe before the timer. The changed-rearm gets
+// none: no input distinguishes it (proof at the probe), so claiming
+// coverage for it would be a verdict that passes a deletion.
+//
 // The two cost classes are timed as sub-benchmarks, never pooled into one
 // ns/op. They differ by an order of magnitude (the miss pays the trigram
 // scan alone; a hit pays five regex passes), so a pooled figure is the
@@ -96,30 +106,125 @@ func probeBenchmark(b *testing.B, miss, hit []string) {
 	// prefix pass rewrites anyway) still changes that line, so a
 	// changed-only check leaves the probe green while the timed loop
 	// drops the pass and reports the drop as a speed-up.
-	for _, line := range hit {
-		if !mayCarrySecret(line) {
-			b.Fatalf("seeded secret line never reaches the regex passes: %q", line)
-		}
+	pinned := []struct{ in, want string }{
+		{hit[0], "API_KEY=" + Redacted},
+		{hit[1], `{"client_secret": "` + Redacted + `"}`},
+		{hit[2], "myagent --api-key " + Redacted + " -p x"},
+		{hit[3], "Authorization: Bearer " + Redacted},
+		{hit[4], "https://example.com/repo.git"},
+		{hit[5], Redacted},
 	}
-	if got, want := RedactSecrets(hit[0]), "API_KEY="+Redacted; got != want {
-		b.Fatalf("seeded secret line was not rewritten by its pass: RedactSecrets(%q) = %q, want %q", hit[0], got, want)
-	}
-	// Each probe line must trip the prefilter and be rewritten, or the
-	// pass it names is never reached by the timed loop. The rewritten
-	// form is pinned so a pass that redacts the wrong span still fails.
-	probes := []struct{ in, want string }{
-		{`{"client_secret": "abcd1234efgh5678"}`, `{"client_secret": "` + Redacted + `"}`},
-		{"myagent --api-key A1b2C3d4E5f6G7h8 -p x", "myagent --api-key " + Redacted + " -p x"},
-		{"Authorization: Bearer 8f3a9c1d7e5b2a4f6c8d0e1b", "Authorization: Bearer " + Redacted},
-		{"https://alice:hunter2secret@example.com/repo.git", "https://example.com/repo.git"},
-		{"ghp_0123456789abcdefABCDEF", Redacted},
-	}
-	for _, p := range probes {
+	for _, p := range pinned {
 		if !mayCarrySecret(p.in) {
-			b.Fatalf("probe line never reaches the regex passes: %q", p.in)
+			b.Fatalf("seeded secret line never reaches the regex passes: %q", p.in)
 		}
 		if got := RedactSecrets(p.in); got != p.want {
-			b.Fatalf("probe line was not rewritten by its pass: RedactSecrets(%q) = %q, want %q", p.in, got, p.want)
+			b.Fatalf("seeded secret line was not rewritten by its pass: RedactSecrets(%q) = %q, want %q", p.in, got, p.want)
 		}
 	}
+	// Isolated hint probes: one line per trigram in secretHintsOf, the
+	// token chosen so that trigram is the line's only hint. The check is
+	// on the hint bit itself, not the rewritten form: most tokens here
+	// match no regex (they exist only to prove the bit sets), so pinning
+	// the form would pass even with the trigram dead. A trigram that
+	// stops setting its bit fails here while the timed loop — which
+	// reaches its passes through other trigrams on its seeded lines —
+	// would otherwise report the drop as a speed-up.
+	hints := []struct {
+		name string
+		in   string
+		want secretHints
+	}{
+		{"url", "a://b", secretHints{url: true}},
+		{"key", "xkeyx", secretHints{assign: true, flagAuth: true}},
+		{"sec", "xsecx", secretHints{assign: true, flagAuth: true}},
+		{"tok", "xtokx", secretHints{assign: true, flagAuth: true}},
+		{"pas", "xpasx", secretHints{assign: true, flagAuth: true}},
+		{"cre", "xcrex", secretHints{assign: true, flagAuth: true}},
+		{"api", "xapix", secretHints{assign: true, flagAuth: true}},
+		{"aut", "xautx", secretHints{flagAuth: true}},
+		{"bea", "xbeax", secretHints{flagAuth: true}},
+		{"bot", "xbotx", secretHints{flagAuth: true}},
+		{"sk-", "xsk-x", secretHints{prefix: true}},
+		{"xox", "xxoxx", secretHints{prefix: true}},
+		{"aki", "xakix", secretHints{prefix: true}},
+		{"git", "xgitx", secretHints{prefix: true}},
+		{"glp", "xglpx", secretHints{prefix: true}},
+	}
+	for _, h := range hints {
+		if got := secretHintsOf(h.in); got != h.want {
+			b.Fatalf("isolated %s probe %q: secretHintsOf = %+v, want %+v (a dead trigram times a prefilter path that never reaches the work it names)", h.name, h.in, got, h.want)
+		}
+	}
+	// Prefix heads gh[pousr]_: each variant is its own hint case, so a
+	// variant dropped from the switch escapes a probe that names only ghp_.
+	for _, head := range []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_"} {
+		in := "zz" + head + "zz"
+		if got, want := secretHintsOf(in), (secretHints{prefix: true}); got != want {
+			b.Fatalf("isolated %s probe %q: secretHintsOf = %+v, want %+v", head, in, got, want)
+		}
+	}
+	// First-byte table: a trigram whose first byte leaves secretTrigRound
+	// never reaches the switch at all, including trigrams the seeded
+	// lines reach only through a second occurrence. 's' and 'x' start
+	// sec/sk- and xox, already pinned above; pin the remaining starts
+	// with isolated lines that carry no other hint.
+	for name, in := range map[string]string{
+		"table-g": "xgitx", "table-k": "xkeyx", "table-p": "xpasx",
+		"table-t": "xtokx", "table-c": "xcrex", "table-b": "xbotx",
+		"table-a": "xautx", "table-colon": "a://b",
+	} {
+		if secretHintsOf(in) == (secretHints{}) {
+			b.Fatalf("isolated %s probe %q sets no hint: its first byte left the trigram table, so the switch never sees it", name, in)
+		}
+	}
+	// Non-ASCII trip: K (U+212A) folds to k under Go's (?i), so
+	// "TOKEN=…" matches secretAssignRe while carrying no ASCII trigram.
+	// The byte >= 0x80 shortcut must set every non-url bit outright;
+	// without it the credential stands and the timed loop never prices
+	// the passes the line needs.
+	if got := secretHintsOf("TO\u212aEN=abcd1234efgh"); !got.assign || !got.flagAuth || !got.prefix {
+		b.Fatalf("non-ASCII probe: secretHintsOf = %+v, want assign, flagAuth and prefix set", got)
+	}
+	// Each fixed-prefix alternative gets a bare token no other pass
+	// touches, pinned to Redacted: narrowing sk- from {16,} to {40,}
+	// otherwise leaves every seeded form green (the API_KEY line still
+	// redacts through the assignment pass) while the timed hit loop
+	// drops the prefix pass's work on sk- tokens.
+	for _, tok := range []string{
+		"sk-" + "a1b2c3d4e5f6g7h8", // {16,} minimum length
+		"ghp_0123456789abcdefABCDEF",
+		"github_pat_" + "0123456789abcdefghij", // {20,} minimum length
+		"glpat-" + "a1b2c3d4e5f6g7h8",
+		"xoxb-" + "a1b2c3d4e5f6g7h8",
+		"xoxp-" + "a1b2c3d4e5f6g7h8",
+		"AKIA0123456789ABCDEF",
+	} {
+		if !mayCarrySecret(tok) {
+			b.Fatalf("prefix probe %q never reaches the regex passes", tok)
+		}
+		if got := RedactSecrets(tok); got != Redacted {
+			b.Fatalf("prefix probe: RedactSecrets(%q) = %q, want %q (a narrowed prefix alternative drops its pass from the timed loop)", tok, got, Redacted)
+		}
+	}
+	// Changed-rearm cannot be pinned by an output probe, and this
+	// comment is the proof: a rewrite joins the bytes around the
+	// replaced span, which can form a trigram the prefilter never saw.
+	// For the userinfo pass (the only deletion) the joined bytes are
+	// the scheme head ("https://") and the host tail; a hint trigram
+	// formed across it needs a first byte in secretTrigRound at the
+	// join, and every such tail starts with a host byte that — with
+	// the scheme's "://" still present — was already scanned in the
+	// original string. For the [redacted] substitutions the inserted
+	// text carries no hint trigram, and a trigram spanning the
+	// boundary needs two bytes from one side plus one from the other:
+	// "[redacted]" contributes 'd', 'a', 'c', 't', 'e', 'd' sequences
+	// ('act', 'cte', 'ted') none of which is a hint trigram, and the
+	// single foreign byte on either side cannot complete one without
+	// itself having been a hint trigram in the original scan. So no
+	// input distinguishes `|| changed` from the bare hint bit, and a
+	// probe claiming to pin it (the usual SECRET-after-URL line, whose
+	// assign bit the prefilter already set) would pass with the rearm
+	// deleted. The rearm stays in RedactSecrets as the conservative
+	// guard; the benchmark does not pretend to test it.
 }
