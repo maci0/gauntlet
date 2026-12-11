@@ -88,6 +88,7 @@ type options struct {
 	usageCmd         string
 	usageArgv        []string
 	usageLimit       float64
+	usageLimitSet    bool
 	jobs             int
 	retries          int
 	mergeInto        string
@@ -251,6 +252,36 @@ func parseSeed(v string) (uint64, error) {
 		digits = strings.ReplaceAll(digits, "_", "")
 	}
 	return strconv.ParseUint(digits, base, 64)
+}
+
+// parseUsageLimit reads a --usage-limit value as a decimal percentage. The
+// flag package's float parser would take a hex float ("0x1p5" as 32) and
+// underscores ("1_0" as 10), neither of which the help documents and both of
+// which read as a different percentage than typed; a value that underflows
+// to 0 ("2e-324") would then trip the pairing check in resolveUsage as
+// "alone" rather than as a limit. ParseFloat on a value with both refused
+// keeps the documented decimal and exponent forms, and resolveUsage then
+// judges presence by whether the flag was set, not by whether the parsed
+// float is 0, so an explicit 0 stays paired and means unlimited at the
+// runner, exactly as the help states.
+func parseUsageLimit(v string) (float64, error) {
+	if strings.Contains(v, "_") {
+		return 0, fmt.Errorf("--usage-limit %q: want a percentage between 0 and %d", v, maxUsageLimit)
+	}
+	trimmed := strings.TrimSpace(v)
+	lowered := strings.ToLower(trimmed)
+	if strings.HasPrefix(lowered, "0x") || strings.HasPrefix(lowered, "+0x") || strings.HasPrefix(lowered, "-0x") {
+		return 0, fmt.Errorf("--usage-limit %q: want a percentage between 0 and %d", v, maxUsageLimit)
+	}
+	n, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil {
+		// A range error still yields a value (0 or ±Inf); the range check
+		// in resolveUsage judges it, so only a syntax error is refused here.
+		if !errors.Is(err, strconv.ErrRange) {
+			return 0, fmt.Errorf("--usage-limit %q: want a percentage between 0 and %d", v, maxUsageLimit)
+		}
+	}
+	return n, nil
 }
 
 // Flag defaults the documentation quotes. They live here so docs/CLI.md, the
@@ -434,8 +465,15 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 		"stop starting reviews once the run's agents have reported this many tokens in total (0 = unlimited)")
 	fs.StringVar(&o.usageCmd, "usage-cmd", "",
 		"command printing the percentage of the provider's usage window already spent, for --usage-limit")
-	fs.Float64Var(&o.usageLimit, "usage-limit", 0,
-		"stop starting reviews at this percentage of the provider's usage window, per --usage-cmd (0 = unlimited)")
+	fs.Func("usage-limit", "stop starting reviews at this percentage of the provider's usage window, per --usage-cmd (0 = unlimited)", func(v string) error {
+		n, err := parseUsageLimit(v)
+		if err != nil {
+			return err
+		}
+		o.usageLimit = n
+		o.usageLimitSet = true
+		return nil
+	})
 	alias("j", "jobs", func(n string) {
 		fs.IntVar(&o.jobs, n, 1, "reviews to run at once per directory; >1 gives each its own git worktree and merges back")
 	})
@@ -596,8 +634,12 @@ func resolveUsage(o *options, fs *flag.FlagSet) error {
 	}
 	// Either flag alone is a misconfiguration worth refusing rather than
 	// silently ignoring: a limit with no probe never trips, and a probe with
-	// no limit spawns a process per review to no effect.
-	if (o.usageCmd == "") != (o.usageLimit == 0) {
+	// no limit spawns a process per review to no effect. Presence is whether
+	// the flag was set, not whether the parsed float is 0: an explicit
+	// --usage-limit 0 is paired and unlimited at the runner, as the help
+	// states, and a value that underflows to 0 in float64 (2e-324) is still
+	// the limit the operator wrote.
+	if (o.usageCmd == "") != !o.usageLimitSet {
 		return errors.New("--usage-cmd and --usage-limit are used together, or not at all")
 	}
 	// ParseFloat accepts "NaN" and the infinities as valid floats. Every
