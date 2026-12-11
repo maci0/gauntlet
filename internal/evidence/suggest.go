@@ -1103,6 +1103,19 @@ func fileExt(path string) string {
 	return ""
 }
 
+// dirFolded is path.Dir on an already-folded slash path: "." for a bare
+// name, "/" for a root child, else the prefix before the last slash.
+func dirFolded(p string) string {
+	i := strings.LastIndexByte(p, '/')
+	if i < 0 {
+		return "."
+	}
+	if i == 0 {
+		return "/"
+	}
+	return p[:i]
+}
+
 // hasTestStem reports whether a file name without its extension follows a
 // test naming convention.
 func hasTestStem(base string) bool {
@@ -1343,7 +1356,9 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 	case len(changed) > 0:
 		s.churn = true
 		for _, rel := range changed {
-			s.hot[foldKey(fileExt(nfcPath(rel)))]++
+			// rel is folded once below; nfcPath+foldKey per file would
+			// re-NFC and re-scan the same string.
+			s.hot[fileExt(foldKey(nfcPath(rel)))]++
 		}
 	}
 	return s, errors.Join(err, peekErr, churnErr)
@@ -1370,6 +1385,29 @@ func nfcPath(p string) string {
 // the same name folds to, and one directory becomes two. Composing after the
 // fold closes it: both spellings land on the same bytes.
 func foldKey(s string) string {
+	if fuzzy.IsASCII(s) {
+		// ASCII: NFC is identity and ToLower is ASCII-only. One scan
+		// finds whether any byte needs lowering; an all-lower path (the
+		// norm) returns itself, else one copy. The general path below
+		// keeps NFC+lower+NFC, whose second composition the İ case needs.
+		upper := false
+		for i := 0; i < len(s); i++ {
+			if 'A' <= s[i] && s[i] <= 'Z' {
+				upper = true
+				break
+			}
+		}
+		if !upper {
+			return s
+		}
+		b := []byte(s)
+		for i, c := range b {
+			if 'A' <= c && c <= 'Z' {
+				b[i] = c + ('a' - 'A')
+			}
+		}
+		return string(b)
+	}
 	return fuzzy.NFC(strings.ToLower(fuzzy.NFC(s)))
 }
 
@@ -1395,11 +1433,26 @@ func record(s *signals, rel string) {
 	}
 	s.name[base] = true
 	s.path[lower] = true
-	for dir := path.Dir(lower); dir != "." && dir != "/"; dir = path.Dir(dir) {
+	// Walking the segments backwards records every ancestor path and
+	// its base in one scan; path.Dir+path.Base per level rescanned the
+	// tail and rebuilt each prefix string.
+	for rest := lower; ; {
+		i := strings.LastIndexByte(rest, '/')
+		if i < 0 {
+			break
+		}
+		dir := rest[:i]
+		if dir == "" {
+			dir = "/"
+		}
 		s.path[dir] = true
-		s.path[path.Base(dir)] = true
+		s.path[pathBaseOf(dir)] = true
+		if dir == "/" {
+			break
+		}
+		rest = dir
 	}
-	ext := foldKey(fileExt(base))
+	ext := fileExt(base)
 	// One sample test serves both the own count and the engine-root
 	// gate below: each scanned every path segment again. It is only
 	// asked when one of the two consumers needs it.
@@ -1423,7 +1476,7 @@ func record(s *signals, rel string) {
 		}
 	}
 	root := base == "project.godot" || base == "game.project" || ext == ".uproject" || ext == ".uplugin" || ext == ".yyp" ||
-		base == "projectversion.txt" && path.Base(path.Dir(lower)) == "projectsettings"
+		base == "projectversion.txt" && pathBaseOf(dirFolded(lower)) == "projectsettings"
 	content := ext == ".tscn" || ext == ".uasset" || ext == ".umap" || ext == ".unity"
 	if (root || content) && !isSample() {
 		s.engineRoot = s.engineRoot || root
@@ -1458,9 +1511,20 @@ func listTree(ctx context.Context, root string) ([]string, *gitx.Repo, error) {
 	// listing is an answer (a tree with no files in it), not a failure to
 	// answer, and the walk below cannot tell the two apart.
 	if paths, err := repo.ListFilesAtMost(ctx, scanMaxFiles); err == nil {
+		// Segment scan in place of Split: the split allocated a slice
+		// and a copy of every path per file to test its directories.
 		paths = slices.DeleteFunc(paths, func(rel string) bool {
-			parts := strings.Split(filepath.ToSlash(rel), "/")
-			return slices.ContainsFunc(parts[:len(parts)-1], skipDir)
+			slash := filepath.ToSlash(rel)
+			for rest := slash; ; {
+				i := strings.IndexByte(rest, '/')
+				if i < 0 {
+					return false
+				}
+				if skipDir(rest[:i]) {
+					return true
+				}
+				rest = rest[i+1:]
+			}
 		})
 		return paths, repo, nil
 	}
@@ -1526,9 +1590,9 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		if read >= peekMaxFiles {
 			return nil
 		}
-		name := foldKey(filepath.Base(rel))
+		name := pathBaseOf(foldKey(filepath.ToSlash(rel)))
 		config := testConfig(name)
-		legacy := sourceExts[foldKey(fileExt(rel))] || manifestNames[name]
+		legacy := sourceExts[fileExt(name)] || manifestNames[name]
 		if !legacy && !config {
 			continue
 		}
@@ -1559,8 +1623,8 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		// carriedTree), so a head paid up to six NFC+lower+NFC passes over
 		// the same string.
 		lower := foldKey(filepath.ToSlash(rel))
-		ext := foldKey(fileExt(lower))
-		isTest := isTestFile(pathBaseFolded(lower))
+		ext := fileExt(lower)
+		isTest := isTestFile(pathBaseOf(lower))
 		// A settled domain scan reads nothing more from this head, so the
 		// mask testSignals builds for it is dead work: pass a flag instead
 		// of a mask the domain scan will not use.

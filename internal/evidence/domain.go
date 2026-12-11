@@ -14,7 +14,93 @@ import (
 // manifest descriptions, test fixtures, comments, or strings. This bounded
 // lexical pass masks comments and quoted text before recognizing identifiers;
 // it is a hint of domain behavior, not a parser or proof of an invariant.
-var domainNonCode = regexp.MustCompile("(?s)/\\*.*?(?:\\*/|$)|//[^\\n]*|#[^\\n]*|\"\"\".*?(?:\"\"\"|$)|'''.*?(?:'''|$)|\"(?:\\\\.|[^\"\\\\])*(?:\"|$)|'(?:\\\\.|[^'\\\\])*(?:'|$)|`[^`]*(?:`|$)")
+//
+// maskNonCode replaces every comment and quoted literal with one space,
+// exactly as the former domainNonCode regex did: /*...*/ (or to EOF), //...
+// and #... to end of line, triple-quoted strings (or to EOF), "..." with
+// backslash escapes, '...' with backslash escapes, and `...` to the next
+// backtick (or EOF). Hand-scanned: the regex was ~72% of the domain scan's
+// CPU (pprof on BenchmarkDomainSignals), and no other consumer needs the
+// match spans. Triple-quote openers win over their single-quote forms, as
+// the regex alternation ordered them.
+func maskNonCode(head []byte) []byte {
+	var out []byte
+	for i := 0; i < len(head); {
+		c := head[i]
+		// Line comments: // and # run to the newline, which is kept (it is
+		// not part of either branch in the regex).
+		if c == '#' || c == '/' && i+1 < len(head) && head[i+1] == '/' {
+			out = append(out, ' ')
+			for i < len(head) && head[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		// Block comment: to */ or EOF.
+		if c == '/' && i+1 < len(head) && head[i+1] == '*' {
+			out = append(out, ' ')
+			i += 2
+			for i < len(head) {
+				if head[i] == '*' && i+1 < len(head) && head[i+1] == '/' {
+					i += 2
+					break
+				}
+				i++
+			}
+			continue
+		}
+		// Triple-quoted strings: to the closing triple or EOF.
+		if c == '"' && i+2 < len(head) && head[i+1] == '"' && head[i+2] == '"' ||
+			c == '\'' && i+2 < len(head) && head[i+1] == '\'' && head[i+2] == '\'' {
+			out = append(out, ' ')
+			q := head[i]
+			i += 3
+			for i < len(head) {
+				if head[i] == q && i+2 < len(head) && head[i+1] == q && head[i+2] == q {
+					i += 3
+					break
+				}
+				i++
+			}
+			continue
+		}
+		// Double/single quoted: backslash escapes the next byte; an
+		// unterminated literal runs to EOF.
+		if c == '"' || c == '\'' {
+			out = append(out, ' ')
+			q := c
+			i++
+			for i < len(head) {
+				if head[i] == '\\' {
+					i += 2
+					continue
+				}
+				if head[i] == q {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		// Backtick raw string: no escapes, to the next backtick or EOF.
+		if c == '`' {
+			out = append(out, ' ')
+			i++
+			for i < len(head) && head[i] != '`' {
+				i++
+			}
+			if i < len(head) {
+				i++
+			}
+			continue
+		}
+		out = append(out, c)
+		i++
+	}
+	return out
+}
+
 var domainPath = regexp.MustCompile(`(?:^|/)(?:domain|domains|aggregates?|value[_-]?objects?|bounded[_-]?contexts?)(?:/|$)`)
 var tacticalPath = regexp.MustCompile(`(?:^|[/._-])(?:aggregates?|value[_-]?objects?|domain[_-]?events?|bounded[_-]?contexts?)(?:[/._-]|$)`)
 var aggregateAnnotation = regexp.MustCompile(`@(?:[A-Za-z_][A-Za-z_0-9]*\.)*[Aa]ggregate\b`)
@@ -78,7 +164,7 @@ func domainSettled(s *signals, lowerPath string) bool {
 }
 
 // domainSignalsCode is domainSignals over an already-masked head: code is the
-// domainNonCode mask of head when the caller built one (testSignals does),
+// maskNonCode mask of head when the caller built one (testSignals does),
 // nil when it did not. Sharing the mask pays for one ReplaceAll per head
 // instead of two over the same 4 KiB.
 func domainSignalsCode(s *signals, rel string, head, code []byte) {
@@ -118,7 +204,7 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 		return
 	}
 	if code == nil {
-		code = domainNonCode.ReplaceAll(head, []byte(" "))
+		code = maskNonCode(head)
 	}
 	tactical := aggregateAnnotation.Match(code)
 	var aggregate, business, operation, constructor, guarded, invariant, state, rejection, model bool
@@ -165,7 +251,14 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 				business = true
 			}
 		}
-		rest := bytes.TrimSpace(code[id[1]:])
+		// Left-trim only: the original TrimSpace scanned to the end of
+		// the head per identifier (the whole remainder after the last
+		// identifier, and a copy-free view but O(n) per id). Only the
+		// first non-space byte is ever read.
+		rest := code[id[1]:]
+		for len(rest) > 0 && (rest[0] == ' ' || rest[0] == '\t' || rest[0] == '\n' || rest[0] == '\r' || rest[0] == '\v' || rest[0] == '\f') {
+			rest = rest[1:]
+		}
 		callable := len(rest) > 0 && (rest[0] == '(' || rest[0] == '=' && domainArrow.Match(rest))
 		for _, value := range domainValueNames {
 			if callable && (bytes.Equal(name, value) || bytes.HasSuffix(name, value) && bytes.HasPrefix(lower, domainNewPrefix)) {

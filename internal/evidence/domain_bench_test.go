@@ -8,6 +8,39 @@ import (
 	"testing"
 )
 
+// TestMaskNonCodePinsRegexSemantics pins maskNonCode to the former
+// domainNonCode regex: each non-code span becomes one space, code bytes
+// pass through, line comments keep their newline, unterminated spans run
+// to EOF, and backslash escapes hold inside quoted literals.
+func TestMaskNonCodePinsRegexSemantics(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"a/*x*/b", "a b"},
+		{"a/*x", "a "},
+		{"a//x\nb", "a \nb"},
+		{"a#x\nb", "a \nb"},
+		{"a/*x\n*/b", "a b"},
+		{`a"x\"y"b`, "a b"},
+		{`a'x\'y'b`, "a b"},
+		{"a`x`b", "a b"},
+		{"a`x", "a "},
+		{`a"""x"""b`, "a b"},
+		{"a'''x'''b", "a b"},
+		{`a"""x`, "a "},
+		{"a\"x", "a "},
+		{"OrderAggregateRoot", "OrderAggregateRoot"},
+		{"s := \"hi\" // c\nt := 1", "s :=    \nt := 1"},
+	} {
+		if got := string(maskNonCode([]byte(tc.in))); got != tc.want {
+			t.Errorf("maskNonCode(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	for _, s := range []string{"", "a", "ABC", "A/B/C.GO", "already/lower.go", "Mix_ED--x"} {
+		if got, want := foldKey(s), strings.ToLower(s); got != want {
+			t.Errorf("foldKey(%q) = %q, want %q", s, got, want)
+		}
+	}
+}
+
 // domainBenchHead builds one production-sized head: peekBytes bytes, the
 // bound peek reads in suggest.go, holding one copy of the seeded domain
 // code. seedLast puts that code at the end, so the scan's early exit (it

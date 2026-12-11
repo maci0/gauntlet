@@ -110,21 +110,6 @@ func pathBaseFolded(lower string) string {
 	return lower
 }
 
-// dirFolded is the directory part of an already-folded slash path, the
-// folded Dir(rel) its callers used to recompute with a second ToSlash and
-// foldKey pass over the same path. Clean only collapses runs of slashes
-// and drops a trailing slash; the segment scan over its result reads the
-// same test directories either way, so no new value is needed here.
-func dirFolded(lower string) string {
-	if i := strings.LastIndexByte(lower, '/'); i >= 0 {
-		if i == 0 {
-			return "/"
-		}
-		return lower[:i]
-	}
-	return "."
-}
-
 // testPathFolded is a test, or a fixture tree a test reads.
 func testPathFolded(rel, lower string) bool {
 	return testFixtureFolded(lower) || testFileFolded(rel, lower)
@@ -211,14 +196,14 @@ func testSignalsFolded(s *signals, rel string, head []byte, lower, name, ext str
 // domainMask is testSignalsFolded's source-file tail without the mask:
 // the test marks it sets depend only on whether the masked code is
 // non-empty, and checking the head directly answers that without a
-// ReplaceAll. peek calls it when the domain scan is settled and no
+// full mask build. peek calls it when the domain scan is settled and no
 // consumer needs the mask. The empty check mirrors the masked tail:
 // it asks whether anything survives masking, which only the mask
-// answers, so this branch still pays one ReplaceAll when the head is
+// answers, so this branch still pays one mask build when the head is
 // non-empty after trimming. What it saves is the domain walk and the
 // second mask domainSignalsFolded would build from a nil code.
 func domainMask(s *signals, rel string, head []byte, lower, ext string, isTest bool) []byte {
-	code := domainNonCode.ReplaceAll(head, []byte(" "))
+	code := maskNonCode(head)
 	if len(bytes.TrimSpace(code)) == 0 {
 		return nil
 	}
@@ -237,7 +222,7 @@ func domainMask(s *signals, rel string, head []byte, lower, ext string, isTest b
 // testSignalsMasked is the masked tail of testSignalsFolded: it builds
 // the mask once and folds the test marks into it.
 func testSignalsMasked(s *signals, rel string, head []byte, lower, ext string, isTest bool) []byte {
-	code := domainNonCode.ReplaceAll(head, []byte(" "))
+	code := maskNonCode(head)
 	if len(bytes.TrimSpace(code)) == 0 {
 		return code
 	}
