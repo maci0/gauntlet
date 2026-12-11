@@ -258,10 +258,11 @@ func summaryFromBody(body string) string {
 // one still breaks to the fallback, exactly as summaryFromBody did. Desc is
 // the first goal line wherever it sits, so the pass runs to it even past a
 // Summary: line (bundled prompts put Summary: first); it stops only once
-// both are held. An empty Summary: line ends the summary half, as before,
-// while the goal half keeps scanning for its first line.
+// both are held. An empty Summary: line ends the summary half, as before:
+// the fallback is the goal line seen by here, never one below. Desc keeps
+// scanning past it, because descFromBody has no such stop.
 func summaryAndDescFromBody(body string) (summary, desc string) {
-	var goal string
+	var goal, fallbackGoal string
 	summarySeen := false
 	for line := range strings.SplitSeq(body, "\n") {
 		line = strings.TrimSpace(line)
@@ -285,7 +286,13 @@ func summaryAndDescFromBody(body string) (summary, desc string) {
 		}
 		// An empty Summary: line ends the summary half, as summaryFromBody
 		// did: the fallback is the goal line seen by here, never one below.
-		break
+		// Desc is a separate half with no stop here; keep scanning for it,
+		// but do not let a goal below the empty line become the fallback.
+		fallbackGoal = goal
+		summarySeen = true
+		if goal != "" {
+			break
+		}
 	}
 	if goal != "" {
 		desc = descFromTrimmedGoal(goal)
@@ -298,6 +305,15 @@ func summaryAndDescFromBody(body string) (summary, desc string) {
 	// show one line per review are exactly the ones that reach for Summary,
 	// so a review declaring no Summary: line would otherwise be the one
 	// entry there that never fits.
+	// fallbackGoal is set only by the empty-Summary stop. Without it, the
+	// fallback is the goal the scan already holds; with it, a later goal
+	// fills Desc but never the fallback.
+	if fallbackGoal != "" {
+		return normalize.Truncate(descFromTrimmedGoal(fallbackGoal), summaryRuneMax), desc
+	}
+	if summarySeen {
+		return "", desc
+	}
 	if goal == "" {
 		return "", ""
 	}
