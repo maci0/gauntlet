@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -587,7 +588,14 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 		// Timeouts number is unrecoverable, so adding it would
 		// count those reviews twice in FAILED.
 		timeouts, _ := e.TimeoutsCounted()
-		bad := e.Failed + timeouts + e.Conflicts + e.Other
+		// Saturate like the stats folds that wrote these counts: a row
+		// read from a journal/index a hand-written or newer build left
+		// can carry near-MaxInt buckets, and a plain sum wraps negative,
+		// printing a failed run as a negative FAILED count beside its
+		// own OK column.
+		bad := saturatingAdd(e.Failed, timeouts)
+		bad = saturatingAdd(bad, e.Conflicts)
+		bad = saturatingAdd(bad, e.Other)
 		// A run that reported no tokens says so, rather than showing zero.
 		tokens := "n/a"
 		if e.Tokens > 0 {
@@ -776,4 +784,17 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 		return failExit("failed", msg)
 	}
 	return exitOK
+}
+
+// saturatingAdd is a+b clamped to [MinInt, MaxInt]: a journal row's
+// buckets are counts, but nothing in the file guarantees they are small,
+// and a wrapped sum would print a negative FAILED beside a positive OK.
+func saturatingAdd(a, b int) int {
+	if b > 0 && a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	if b < 0 && a < math.MinInt-b {
+		return math.MinInt
+	}
+	return a + b
 }
