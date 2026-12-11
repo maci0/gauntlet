@@ -131,8 +131,12 @@ func splitShards(files []string, n int) [][]string {
 	for {
 		i := -1
 		for j, u := range units {
+			// Largest first; on a tie the smaller name wins, so the
+			// choice does not depend on the order the listing named
+			// the directories (the unsorted grouping's order).
 			if strings.HasSuffix(u.name, "/") && len(u.files) > 1 && !whole[u.name] &&
-				(i < 0 || len(u.files) > len(units[i].files)) {
+				(i < 0 || len(u.files) > len(units[i].files) ||
+					(len(u.files) == len(units[i].files) && u.name < units[i].name)) {
 				i = j
 			}
 		}

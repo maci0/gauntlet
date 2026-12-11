@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -79,6 +80,13 @@ func TestTakeNextHandsEveryOccurrenceOnceUnderContention(t *testing.T) {
 // ls-files ordering changed, and that order is no part of the contract
 // the copies replay from. Reversed and interleaved listings exercise
 // the map grouping behind the sorted run fast path in splitShards.
+// Two directories with the same file count tie for the subdivision the
+// entry cap allows only one of: with n=2 the cap admits splitting one of
+// alpha/beta (30 children each) but not both, so which one is split
+// decides the cut. The tie must break on the name, not on which directory
+// the listing named first, or the same tree cut from a reversed listing
+// hands the copies different scopes — the listing-alone contract above,
+// at the cap the small listing never reaches.
 func TestSplitShardsIndependentOfListingOrder(t *testing.T) {
 	sorted := []string{
 		"a/w.go", "a/x.go", "a/y.go", "a/z.go",
@@ -100,5 +108,39 @@ func TestSplitShardsIndependentOfListingOrder(t *testing.T) {
 				t.Fatalf("n=%d %s listing cut %v, sorted listing cut %v", n, name, got, want)
 			}
 		}
+	}
+}
+
+func TestSplitShardsTieBreakIndependentOfListingOrder(t *testing.T) {
+	var sorted []string
+	for _, d := range []string{"alpha", "beta"} {
+		for c := range 30 {
+			for f := range 2 {
+				sorted = append(sorted, fmt.Sprintf("%s/c%02d/f%d.go", d, c, f))
+			}
+		}
+	}
+	for f := range 30 {
+		sorted = append(sorted, fmt.Sprintf("gamma/f%02d.go", f))
+	}
+	reversed := slices.Clone(sorted)
+	slices.Reverse(reversed)
+	want := splitShards(sorted, 2)
+	if got := splitShards(reversed, 2); !slices.EqualFunc(want, got, slices.Equal[[]string]) {
+		t.Fatalf("reversed listing cut %v, sorted listing cut %v", got, want)
+	}
+	whole := map[string]int{}
+	for _, s := range want {
+		for _, e := range s {
+			if e == "alpha/" {
+				whole["alpha"]++
+			}
+			if e == "beta/" {
+				whole["beta"]++
+			}
+		}
+	}
+	if whole["alpha"]+whole["beta"] != 1 {
+		t.Fatalf("tied directories named whole: %v, want exactly one of %v", whole, want)
 	}
 }
