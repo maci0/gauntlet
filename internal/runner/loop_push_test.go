@@ -4,6 +4,8 @@
 package runner
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -11,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/gitx"
 )
 
@@ -368,5 +371,145 @@ echo "RESULT: changed=1"`)
 				t.Fatalf("the remote lacks the upstream commit or the review:\n%s", remoteLog)
 			}
 		})
+	}
+}
+
+// First concurrent callers of one split pass must each get their own part of
+// one shared cut: parts disjoint, covering every dealt file once, and byte
+// equal to the single-threaded cut of the same listing.
+func TestSplitScopeConcurrentFirstArriversShareOneCut(t *testing.T) {
+	repo := testRepo(t)
+	for _, d := range []string{"qalpha", "qbravo", "qcharlie", "qdelta"} {
+		if err := os.MkdirAll(filepath.Join(repo, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for f := range 5 {
+			if err := os.WriteFile(filepath.Join(repo, d, fmt.Sprintf("f%d.go", f)), []byte("package x\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	gitOut(t, repo, "add", "-A")
+	gitOut(t, repo, "commit", "-qm", "tree")
+	set, _ := promptSet(t, "sec-review")
+	cfg := baseConfig(t, repo, set, []string{"sec-review"}, "claude")
+	cfg.Jobs = 4
+	r, err := New(context.Background(), cfg, NewBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := &gitx.Worktree{Dir: repo}
+	const parts = 4
+	for round := range 3 {
+		r.splits = nil
+		scopes := make([][]string, parts)
+		errs := make([]error, parts)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for part := 1; part <= parts; part++ {
+			wg.Go(func() {
+				<-start
+				q := laneItem{review: "sec-review", loop: 1, part: part, parts: parts}
+				scopes[part-1], errs[part-1] = r.splitScope(context.Background(), wt, q)
+			})
+		}
+		close(start)
+		wg.Wait()
+		var listing []string
+		for line := range strings.SplitSeq(gitOut(t, repo, "ls-files"), "\n") {
+			if line != "" {
+				listing = append(listing, line)
+			}
+		}
+		want := splitShards(listing, parts)
+		for part := 1; part <= parts; part++ {
+			if errs[part-1] != nil {
+				t.Fatalf("round %d part %d: %v", round, part, errs[part-1])
+			}
+			got, w := scopes[part-1], want[part-1]
+			if len(got) != len(w) {
+				t.Fatalf("round %d part %d = %v, want %v", round, part, got, w)
+			}
+			for i := range w {
+				if got[i] != w[i] {
+					t.Errorf("round %d part %d = %v, want %v", round, part, got, w)
+					break
+				}
+			}
+		}
+		for _, f := range listing {
+			hits := 0
+			for _, s := range scopes {
+				if covers(s, f) {
+					hits++
+				}
+			}
+			if hits != 1 {
+				t.Fatalf("round %d: %s in %d scopes, want 1: %v", round, f, hits, scopes)
+			}
+		}
+	}
+}
+
+// Keyed draws and agent picks must be the same values when many lanes draw
+// at once as when one goroutine draws sequentially: the seeded replay
+// contract.
+func TestConcurrentKeyedDrawsMatchSequential(t *testing.T) {
+	reviews := []string{"aa-review", "ab-review", "ac-review", "ad-review"}
+	agents := []agent.Spec{{Tool: "claude"}, {Tool: "codex"}, {Tool: "gemini"}}
+	build := func() *Runner {
+		t.Helper()
+		r, err := New(context.Background(), seedConfig(t, reviews, agents, 99), NewBus())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	seq := build()
+	wantPicks := make([]agent.Spec, len(reviews))
+	wantDraws := make([]int, len(reviews))
+	for i, name := range reviews {
+		wantPicks[i] = seq.pickAgent(name, nil)
+		wantDraws[i] = drawIndex(seq.seed, "agent\x00"+name, len(agents))
+	}
+	distinct := map[agent.Spec]bool{}
+	for _, p := range wantPicks {
+		distinct[p] = true
+	}
+	if len(distinct) < 2 {
+		t.Fatal("premise broken: sequential picks never leave one agent")
+	}
+	const lanes = 8
+	for round := range 4 {
+		r := build()
+		gotPicks := make([][]agent.Spec, lanes)
+		gotDraws := make([][]int, lanes)
+		for lane := range lanes {
+			gotPicks[lane] = make([]agent.Spec, len(reviews))
+			gotDraws[lane] = make([]int, len(reviews))
+		}
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for lane := range lanes {
+			wg.Go(func() {
+				<-start
+				for i, name := range reviews {
+					gotPicks[lane][i] = r.pickAgent(name, nil)
+					gotDraws[lane][i] = drawIndex(r.seed, "agent\x00"+name, len(agents))
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+		for lane := range lanes {
+			for i := range reviews {
+				if gotPicks[lane][i] != wantPicks[i] {
+					t.Errorf("round %d lane %d review %s pick = %v, want %v", round, lane, reviews[i], gotPicks[lane][i], wantPicks[i])
+				}
+				if gotDraws[lane][i] != wantDraws[i] {
+					t.Errorf("round %d lane %d review %s draw = %d, want %d", round, lane, reviews[i], gotDraws[lane][i], wantDraws[i])
+				}
+			}
+		}
 	}
 }

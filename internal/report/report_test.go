@@ -201,6 +201,43 @@ func TestReporterIsSafeForConcurrentLogf(t *testing.T) {
 	}
 }
 
+// Concurrent Logf lines must be whole lines, byte-equal to the sequential
+// form: the lock's contract is no interleaving inside a line, not only no
+// data race. Counting lines alone passes a writer that wedges half of one
+// line inside another while keeping the newline count.
+func TestReporterConcurrentLogfLinesAreWhole(t *testing.T) {
+	stamp := time.Date(2026, 8, 25, 12, 0, 0, 0, time.UTC)
+	render := func(n int) string {
+		var buf bytes.Buffer
+		r := &Reporter{Out: &buf, Now: func() time.Time { return stamp }}
+		for range n {
+			r.Logf(time.Time{}, "header line with enough bytes to split")
+		}
+		return buf.String()
+	}
+	want := render(400)
+	var out bytes.Buffer
+	r := &Reporter{Out: &out, Now: func() time.Time { return stamp }}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 8 {
+		wg.Go(func() {
+			<-start
+			for range 50 {
+				r.Logf(time.Time{}, "header line with enough bytes to split")
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if got := out.String(); got != want {
+		t.Fatalf("concurrent lines differ from sequential form:\ngot:\n%q\nwant:\n%q", got, want)
+	}
+	if got := strings.Count(out.String(), "header line with enough bytes to split\n"); got != 400 {
+		t.Fatalf("whole lines = %d, want 400:\n%s", got, out.String())
+	}
+}
+
 // The prefix is the event's instant, not when the line was printed: a
 // buffered log would otherwise shift every timestamp, and a replay would
 // disagree with the live run.
