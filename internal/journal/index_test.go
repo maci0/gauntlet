@@ -6,6 +6,7 @@ package journal
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -221,5 +222,85 @@ func TestIndexHasNeedleFindsEveryNeedle(t *testing.T) {
 		if err != nil || !hit || at != int64(want) {
 			t.Errorf("long needle: hit %v at %d err %v, want hit at %d", hit, at, err, want)
 		}
+	}
+}
+
+// dripReader returns at most max bytes per Read, forcing the short-read
+// shape a regular file almost never takes.
+type dripReader struct {
+	data []byte
+	pos  int
+	max  int
+}
+
+func (d *dripReader) Read(p []byte) (int, error) {
+	if d.pos >= len(d.data) {
+		return 0, io.EOF
+	}
+	n := min(d.max, len(p), len(d.data)-d.pos)
+	copy(p, d.data[d.pos:d.pos+n])
+	d.pos += n
+	return n, nil
+}
+
+// TestIndexHasNeedleShortReads pins the chunked prefilter under short
+// reads: a miss is settled without the line walk (indexNamesRun), so a
+// needle split across short reads, a stale pooled tail, or an offset
+// counted from buffer slots rather than bytes read must not report a
+// miss, a hit at the wrong offset, or a hit assembled from a previous
+// scan's recycled buffer. The scalar reference is bytes.Index over the
+// whole content, and every case also runs against a pooled buffer
+// pre-filled with a stale needle so a search past buf[:overlap+n]
+// shows as a phantom hit.
+func TestIndexHasNeedleShortReads(t *testing.T) {
+	needle := runIDNeedle("20260825T120000Z-0001")
+	if needle == nil {
+		t.Fatal("a valid run id has no needle")
+	}
+	stale := make([]byte, indexBufBytes)
+	for i := range stale {
+		stale[i] = 'z'
+	}
+	copy(stale, needle)
+	bp := indexScanBufs.New().(*[]byte)
+	copy(*bp, stale)
+	indexScanBufs.Put(bp)
+
+	cases := []struct {
+		name    string
+		content []byte
+		step    int
+	}{
+		{"empty", nil, 1},
+		{"no needle", []byte("no needle here\n"), 3},
+		{"whole needle one byte at a time", append([]byte{}, needle...), 1},
+		{"needle split across drips", append(append([]byte("row\n"), needle...), '\n'), 2},
+		{"needle after short prefix", append(bytes.Repeat([]byte("ab"), 40), needle...), 7},
+		{"needle at end", append(bytes.Repeat([]byte("x"), 100), needle...), 13},
+		{"two needles first wins", append(append([]byte{}, needle...), needle...), 5},
+		{"partial then real", append(append([]byte{}, needle[:len(needle)-1]...), needle...), 4},
+	}
+	for _, tc := range cases {
+		want := bytes.Index(tc.content, needle)
+		hit, at, err := indexHasNeedle(&dripReader{data: tc.content, max: tc.step}, needle)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if want < 0 {
+			if hit {
+				t.Errorf("%s: hit at %d from a stale pooled tail, want miss", tc.name, at)
+			}
+			continue
+		}
+		if !hit || at != int64(want) {
+			t.Errorf("%s: indexHasNeedle = hit %v at %d, want hit at %d (step %d)", tc.name, hit, at, want, tc.step)
+		}
+	}
+	longNeedle := append(bytes.Repeat([]byte("y"), indexBufBytes+10), needle...)
+	content := append(append([]byte("pre\n"), longNeedle...), '\n')
+	want := bytes.Index(content, longNeedle)
+	hit, at, err := indexHasNeedle(&dripReader{data: content, max: 4096}, longNeedle)
+	if err != nil || !hit || at != int64(want) {
+		t.Errorf("long needle over drips: hit %v at %d err %v, want hit at %d", hit, at, err, want)
 	}
 }

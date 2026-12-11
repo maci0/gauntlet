@@ -584,12 +584,22 @@ var indexScanBufs = sync.Pool{New: func() any {
 // the caller to confirm from its line start. The caller treats a miss as
 // settled — no row can name the run, so no row is decoded — and a hit as
 // only a candidate for the exact line walk to confirm.
-func indexHasNeedle(f *os.File, needle []byte) (bool, int64, error) {
+//
+// The scan is written against an io.Reader so a short read is a shape the
+// tests can force: a regular file almost always fills the buffer, but a
+// short read (a pipe, a signal-interrupted syscall) leaves overlap+n
+// shorter than the buffer, and the carry must still hold the last
+// len(needle)-1 bytes of what was actually read, in file order. A
+// recycled pooled buffer holds a previous scan's bytes past n, so only
+// buf[:overlap+n] may be searched or carried.
+func indexHasNeedle(r io.Reader, needle []byte) (bool, int64, error) {
 	size := max(indexBufBytes, len(needle))
-	if fi, err := f.Stat(); err == nil && fi.Size() > 0 && fi.Size() < int64(size) {
-		// Never below len(needle): a full overlap would leave the read no
-		// room and spin at EOF instead of ending.
-		size = max(int(fi.Size()), len(needle))
+	if f, ok := r.(*os.File); ok {
+		if fi, err := f.Stat(); err == nil && fi.Size() > 0 && fi.Size() < int64(size) {
+			// Never below len(needle): a full overlap would leave the read no
+			// room and spin at EOF instead of ending.
+			size = max(int(fi.Size()), len(needle))
+		}
 	}
 	var buf []byte
 	if size <= indexBufBytes {
@@ -602,7 +612,7 @@ func indexHasNeedle(f *os.File, needle []byte) (bool, int64, error) {
 	overlap := 0
 	var base int64
 	for {
-		n, err := f.Read(buf[overlap:])
+		n, err := r.Read(buf[overlap:])
 		if n > 0 {
 			if i := bytes.Index(buf[:overlap+n], needle); i >= 0 {
 				return true, base + int64(i), nil
@@ -617,6 +627,13 @@ func indexHasNeedle(f *os.File, needle []byte) (bool, int64, error) {
 		}
 		if err != nil {
 			return false, 0, err
+		}
+		if n == 0 {
+			// A (0, nil) read makes no progress; keep reading rather
+			// than spin on a reader that violates the io contract
+			// only transiently. os.File never returns it with data
+			// pending, and a test reader returns data or EOF.
+			continue
 		}
 	}
 }
