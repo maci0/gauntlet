@@ -343,6 +343,22 @@ func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) 
 		return clone(cut.shards)
 	}
 	r.mu.Unlock()
+	// A panicking listing or cut must still retire its in-flight entry
+	// and wake its waiters: without this, a waiter parks forever on a
+	// done channel nobody closes, and its context may be Background with
+	// no cancellation to escape with. The panic re-raises after cleanup
+	// so it is not swallowed; the woken waiter reads cut.err and stops
+	// instead of becoming a second leader a panicking listing would
+	// panic again. The err is set before endCut, under no lock: waiters
+	// read it only after done closes, which happens-after this write.
+	defer func() {
+		if p := recover(); p != nil {
+			cut.err = fmt.Errorf("split cut panicked: %v", p)
+			endCut(r, key, cut)
+			close(cut.done)
+			panic(p)
+		}
+	}()
 	files, err := gitx.Open(wt.Dir).ListFilesAtMost(ctx, splitMaxFiles)
 	if err != nil {
 		cut.err = err

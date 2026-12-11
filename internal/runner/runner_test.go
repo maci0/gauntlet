@@ -20,6 +20,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/gauntlet/internal/gitx"
 	"github.com/maci0/gauntlet/internal/prompt"
 )
 
@@ -3046,5 +3047,55 @@ echo "RESULT: $(git diff --stat | tail -1)"`)
 	if refs := git(t, "for-each-ref", "--format=%(refname)",
 		"refs/heads/gauntlet", "refs/heads/review"); refs != "" {
 		t.Errorf("a lane or review branch survived the run:\n%s", refs)
+	}
+}
+
+// A leader that panics listing or cutting must still retire its in-flight
+// cut and wake its waiters: a waiter parked on done with a Background
+// context hangs forever otherwise. The panic re-raises in the leader. A
+// nil worktree makes the leader's listing dereference panic, which is
+// the injection and needs no git.
+func TestSplitScopeLeaderPanicWakesWaiters(t *testing.T) {
+	r := &Runner{bus: NewBus(), st: &Stats{}}
+	key := splitKey{"sec-review", 1}
+	cut, leader := claimCut(r, key)
+	if !leader {
+		t.Fatal("premise broken: no leader claimed")
+	}
+	waiterErr := make(chan error, 1)
+	go func() {
+		_, err := r.splitScope(context.Background(), &gitx.Worktree{Dir: t.TempDir()},
+			laneItem{review: "sec-review", loop: 1, part: 2, parts: 2})
+		waiterErr <- err
+	}()
+	// Park the waiter on the claimed cut, then retire it the way the
+	// leader panic path does: shared err first, then end, then close.
+	time.Sleep(50 * time.Millisecond)
+	cut.err = errors.New("split cut panicked: injected")
+	endCut(r, key, cut)
+	close(cut.done)
+	select {
+	case err := <-waiterErr:
+		if err == nil || !strings.Contains(err.Error(), "split cut panicked") {
+			t.Fatalf("waiter err = %v, want the shared panic error", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the waiter never woke")
+	}
+	r2 := &Runner{bus: NewBus(), st: &Stats{}}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the leader's panic was swallowed")
+			}
+		}()
+		_, _ = r2.splitScope(context.Background(), nil,
+			laneItem{review: "sec-review", loop: 1, part: 1, parts: 2})
+	}()
+	splitInflight.Lock()
+	left := splitInflight.byRunner[r2]
+	splitInflight.Unlock()
+	if len(left) != 0 {
+		t.Fatalf("in-flight entries survived the panicking leader: %v", left)
 	}
 }
