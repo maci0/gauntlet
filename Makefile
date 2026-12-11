@@ -872,7 +872,12 @@ fmt: ## rewrite all Go files with gofmt
 check: tidy
 check: | toolchain-min
 check: ## verify the module manifests, formatting, toolchain fixes, and vet (CI parity)
-	@test -x "$(GOFMT)" || { echo "gofmt not found at $(GOFMT); install Go or set GOFMT to this toolchain's gofmt" >&2; exit 1; }
+# The first line writes the start time to a stamp file; each later leg-reads
+# it back to print its elapsed time on failure, and the last line on success,
+# so a slow `check` leaves a start and elapsed beside the test legs' kept
+# logs. Per-line shells lose shell variables, hence the file; tidy and
+# toolchain-min run before it as prerequisites and keep their own words.
+	@started=$$(date +%s); echo $$started > "$${TMPDIR:-/tmp}/check-started"; test -x "$(GOFMT)" || { echo "gofmt not found at $(GOFMT); install Go or set GOFMT to this toolchain's gofmt" >&2; exit 1; }
 	@test -n "$(GOFILES)" || { echo "go list returned no packages" >&2; exit 1; }; \
 		unformatted=$$("$(GOFMT)" -s -l $(GOFILES)) || exit 1; \
 		if [ -n "$$unformatted" ]; then \
@@ -887,28 +892,40 @@ check: ## verify the module manifests, formatting, toolchain fixes, and vet (CI 
 # `go fix -diff` prints a unified diff and exits nonzero, which reaches the
 # contributor as a red step carrying no command: applying it is the same
 # invocation without -diff, under the tag set the diff came from. Each leg says
-# so rather than leaving the fix to be guessed at.
+# so rather than leaving the fix to be guessed at. A leg's failure also stamps
+# its elapsed time from the stamp file the first line wrote: `check` keeps no
+# log of its own, so without it a slow leg leaves no start/elapsed beside the
+# test legs' kept logs. The recipe stays one shell per line, as before: a
+# single joined shell would make `make -n` execute the `$(MAKE)` staticcheck
+# legs (make runs sub-makes under -n) and recurse into a dry run that fails.
 	@$(GO) fix -diff -tags sqlite ./... || { \
 		echo "check: '$(GO) fix -diff -tags sqlite ./...' reports rewrites; apply them with:" >&2; \
 		echo "check:   $(GO) fix -tags sqlite ./..." >&2; \
-		echo "check: then run this again" >&2; exit 1; \
+		echo "check: then run this again" >&2; \
+		started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during fix (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
+		exit 1; \
 	}
 	@$(GO) fix -diff ./... || { \
 		echo "check: '$(GO) fix -diff ./...' reports rewrites; apply them with:" >&2; \
 		echo "check:   $(GO) fix ./..." >&2; \
-		echo "check: then run this again" >&2; exit 1; \
+		echo "check: then run this again" >&2; \
+		started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during fix (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
+		exit 1; \
 	}
 	@$(GO) fix -diff -tags notoktop ./... || { \
 		echo "check: '$(GO) fix -diff -tags notoktop ./...' reports rewrites; apply them with:" >&2; \
 		echo "check:   $(GO) fix -tags notoktop ./..." >&2; \
-		echo "check: then run this again" >&2; exit 1; \
+		echo "check: then run this again" >&2; \
+		started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during fix (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
+		exit 1; \
 	}
-	$(GO) vet -tags sqlite ./...
-	$(GO) vet ./...
-	$(GO) vet -tags notoktop ./...
-	$(MAKE) --no-print-directory staticcheck TAGS=sqlite
-	$(MAKE) --no-print-directory staticcheck TAGS=
-	$(MAKE) --no-print-directory staticcheck TAGS=notoktop
+	@$(GO) vet -tags sqlite ./... || { started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during vet (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	@$(GO) vet ./... || { started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during vet (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	@$(GO) vet -tags notoktop ./... || { started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during vet (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	$(MAKE) --no-print-directory staticcheck TAGS=sqlite || { started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during staticcheck (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	$(MAKE) --no-print-directory staticcheck TAGS= || { started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during staticcheck (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	$(MAKE) --no-print-directory staticcheck TAGS=notoktop || { started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during staticcheck (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	@started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: elapsed $$(( $$(date +%s) - started ))s started $${started}"
 
 # The Go half of a pull request: analysis across all three tag sets, then
 # the race suite. The scripts job is separate (check-scripts) because it

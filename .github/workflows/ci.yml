@@ -75,7 +75,10 @@ jobs:
       # (sandbox_linux.go, sandbox_darwin.go) it compiles per OS: run it
       # once per OS and let the other four legs spend their runner minutes
       # on `make test`.
-      - run: make check
+      - run: |
+          started=$(date +%s)
+          make check
+          echo "check: elapsed $(($(date +%s) - started))s started ${started} (${{ runner.os }}/${{ matrix.tags }})"
         if: matrix.tags == 'sqlite'
       - name: make check skipped here (runs on the sqlite leg)
         if: matrix.tags != 'sqlite'
@@ -84,7 +87,10 @@ jobs:
           echo "it runs on the sqlite leg of this runner OS, where it compiles all three tag sets"
       # cover already runs the race suite, so the linux/sqlite cell does not
       # pay for the same tests a second time.
-      - run: make test TAGS='${{ matrix.tags }}'
+      - run: |
+          started=$(date +%s)
+          make test TAGS='${{ matrix.tags }}'
+          echo "test: wall $(($(date +%s) - started))s started ${started} (${{ runner.os }}/${{ matrix.tags || 'bare' }})"
         if: matrix.tags != 'sqlite' || runner.os != 'Linux'
       - name: make test skipped here (covered by make cover)
         if: matrix.tags == 'sqlite' && runner.os == 'Linux'
@@ -93,7 +99,10 @@ jobs:
           echo "make cover below runs the same race suite"
       # The floor ratchets: a change that drops a tested path fails here
       # rather than being noticed a release later.
-      - run: make cover TAGS='${{ matrix.tags }}'
+      - run: |
+          started=$(date +%s)
+          make cover TAGS='${{ matrix.tags }}'
+          echo "cover: wall $(($(date +%s) - started))s started ${started} (${{ runner.os }}/${{ matrix.tags }})"
         if: matrix.tags == 'sqlite' && runner.os == 'Linux'
       # The kept logs are the only per-package timing records this gate saves;
       # without an upload they die with the runner, and a failed or cancelled
@@ -121,6 +130,21 @@ jobs:
           path: dist/test.log
           if-no-files-found: warn
           retention-days: 30
+      - name: gate timings summary
+        if: always()
+        run: |
+          # The kept log's last line is its elapsed stamp; print it beside
+          # whether a log exists at all, so a leg with no record says so in
+          # its own output instead of leaving only the uploads' warn.
+          if [ -s dist/coverage.log ]; then
+            echo "gate-timings: dist/coverage.log kept:"
+            tail -n 1 dist/coverage.log
+          elif [ -s dist/test.log ]; then
+            echo "gate-timings: dist/test.log kept:"
+            tail -n 1 dist/test.log
+          else
+            echo "gate-timings: no kept log on this leg (dist/coverage.log and dist/test.log both missing); no per-package times survive this run" >&2
+          fi
       - name: make cover skipped here (floor enforced on linux/sqlite)
         if: matrix.tags != 'sqlite' || runner.os != 'Linux'
         run: |

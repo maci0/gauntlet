@@ -112,6 +112,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   cover`'s `dist/coverage.log`, and the workflow uploads each leg's log as a
   `gate-timings` artifact named by leg, so the macOS and bare/notoktop legs
   leave a record a later run can read instead of dying with their runners.
+  Every gate step also prints its start and elapsed time in its own output
+  (`make check` per failing leg and on success, the workflow's
+  `check`/`test`/`cover` steps), and each leg ends with a gate-timings
+  summary naming the kept log or stating that none was written, so a slow
+  `check` and a missing record show in the leg that produced them.
 
 ## 1.61.2
 

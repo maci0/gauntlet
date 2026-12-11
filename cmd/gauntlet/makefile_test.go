@@ -601,14 +601,19 @@ func TestMakefileCheckAlwaysAnalyzesShippedTags(t *testing.T) {
 			for line := range strings.SplitSeq(string(out), "\n") {
 				// The go fix legs carry the shell guard that names the command
 				// to apply the rewrites, so the recorded command is the line up
-				// to it, with the recipe's silencing @ stripped.
-				cmd, _, _ := strings.Cut(strings.TrimPrefix(line, "@"), " ||")
-				cmd = strings.TrimSpace(cmd)
-				switch {
-				case strings.HasPrefix(cmd, "go fix "), strings.HasPrefix(cmd, "go vet "):
-					analysis = append(analysis, cmd)
-				case strings.HasPrefix(cmd, "make --no-print-directory staticcheck"):
-					analysis = append(analysis, cmd)
+				// to it, with the recipe's silencing @ stripped. `check` is one
+				// shell, so a leg can follow a `; \` chain on its own line; a
+				// bare `go vet`/`make staticcheck` can join it the same way, so
+				// each `;`-separated chunk is read on its own.
+				for chunk := range strings.SplitSeq(line, ";") {
+					cmd, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(chunk), "@"), " ||")
+					cmd = strings.TrimSpace(cmd)
+					switch {
+					case strings.HasPrefix(cmd, "go fix "), strings.HasPrefix(cmd, "go vet "):
+						analysis = append(analysis, cmd)
+					case strings.HasPrefix(cmd, "make --no-print-directory staticcheck"):
+						analysis = append(analysis, cmd)
+					}
 				}
 			}
 			want := strings.Join([]string{

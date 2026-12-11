@@ -1174,6 +1174,8 @@ func TestTestJobRunsTheSuiteOnEveryMatrixCell(t *testing.T) {
 var (
 	matrixAxisList = regexp.MustCompile(`(?m)^\s+` + `(\w+):\s*\[([^\]]*)\]\s*$`)
 	stepRun        = regexp.MustCompile(`^\s+- run: make (\w+)`)
+	stepRunBlock   = regexp.MustCompile(`^\s+- run:\s*\|`)
+	blockMakeLine  = regexp.MustCompile(`^\s+make (\w+)`)
 )
 
 // matrixAxis reads one `key: [a, b]` list out of a job's matrix.
@@ -1202,16 +1204,36 @@ type makeStep struct{ target, ifExpr string }
 
 // conditionalMakeSteps pairs each `- run: make <target>` with the `if:` on the
 // line below it. A step with no condition runs in every cell and carries the
-// empty expression, which evaluates to true.
+// empty expression, which evaluates to true. A block `- run: |` body is read
+// the same way: the first `make <target>` line inside it is the step's
+// target, and its `if:` follows the body. A block with no make line (the
+// skip echoes, the gate-timings summary) matches nothing here, so it cannot
+// pose as a suite step.
 func conditionalMakeSteps(job string) []makeStep {
 	var steps []makeStep
 	lines := strings.Split(job, "\n")
 	for i, raw := range lines {
-		m := stepRun.FindStringSubmatch(raw)
-		if m == nil {
+		target := ""
+		if m := stepRun.FindStringSubmatch(raw); m != nil {
+			target = m[1]
+		} else if stepRunBlock.MatchString(raw) {
+			for _, body := range lines[i+1:] {
+				if strings.HasPrefix(body, "        if:") {
+					break
+				}
+				if strings.HasPrefix(body, "      - ") {
+					break
+				}
+				if m := blockMakeLine.FindStringSubmatch(body); m != nil {
+					target = m[1]
+					break
+				}
+			}
+		}
+		if target == "" {
 			continue
 		}
-		step := makeStep{target: m[1], ifExpr: "true"}
+		step := makeStep{target: target, ifExpr: "true"}
 		for _, next := range lines[i+1:] {
 			trimmed := strings.TrimSpace(next)
 			if after, ok := strings.CutPrefix(trimmed, "if:"); ok {
@@ -1479,18 +1501,43 @@ func TestCoverLogIsUploadedFromTheLegThatRunsCover(t *testing.T) {
 	if n := strings.Count(text, "uses: actions/upload-artifact@"); n != 2 {
 		t.Errorf("ci.yml has %d upload-artifact steps, want 2 (cover leg and test legs)", n)
 	}
-	cover := strings.Index(text, "- run: make cover")
-	upload := strings.Index(text, "name: Upload gate timings")
+	// The gate steps are block bodies (`started=$(date +%s)` around the make
+	// line) so each prints its wall time beside the make target's own
+	// elapsed stamp in the kept log: without one, `check` — the step with no
+	// kept log at all — leaves no start/elapsed a later run can compare.
+	for _, target := range []string{"make check", "make test TAGS=", "make cover TAGS="} {
+		if !strings.Contains(text, "started=$(date +%s)") || !strings.Contains(text, target) {
+			t.Errorf("ci.yml gate step %q is not wrapped in a started/elapsed stamp", target)
+		}
+	}
+	// A leg whose kept log never got written (cancelled before the suite)
+	// must say so in its own output: the upload's `warn` is the only line
+	// otherwise, and a reader of the leg sees a green cell with no record.
+	summary := strings.Index(text, "name: gate timings summary")
+	if summary < 0 {
+		t.Fatal("ci.yml has no gate timings summary step; a leg with no kept log prints nothing about the missing record")
+	}
+	if !strings.Contains(text, "no kept log on this leg") {
+		t.Error("ci.yml gate timings summary does not name the missing-log case in the leg's own output")
+	}
+	cover := strings.Index(text, "make cover TAGS=")
+	upload := strings.Index(text, "name: Upload gate timings (linux/sqlite)")
 	if cover < 0 || upload < 0 || upload < cover {
 		t.Fatal("ci.yml must upload the coverage log after the cover step that writes it")
 	}
 	// The test-leg upload must sit after the step that writes dist/test.log:
 	// an upload placed before `make test` reads a file that does not exist
 	// yet and warns over the gap.
-	test := strings.Index(text, "- run: make test TAGS=")
+	test := strings.Index(text, "make test TAGS=")
 	testUpload := strings.Index(text, "name: Upload gate timings (test legs)")
 	if test < 0 || testUpload < 0 || testUpload < test {
 		t.Fatal("ci.yml must upload the test log after the make test step that writes it")
+	}
+	// The summary sits after both uploads, so its kept/missing line reads
+	// over the uploads that already ran; pin that it does not drift above
+	// them (where it would claim a log below that this leg never uploads).
+	if summary < cover || summary < testUpload {
+		t.Fatal("ci.yml gate timings summary must sit after the suite steps and both uploads")
 	}
 }
 
