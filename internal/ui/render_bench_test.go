@@ -94,10 +94,14 @@ func mNow() time.Time {
 // rebuilding it is the work, and serving a cached view is not. The cell
 // widths are the same kind of gated work: names arrive once, so later
 // frames legitimately hit the cache and a busy frame pays only the map
-// reads in renderGrid. Resetting cellMeasured each iteration charges the
-// re-measurement a new names batch pays, so a regression there fails
-// here instead of passing on cache hits; the per-frame check that the
-// cache is refilled catches a frame that stopped measuring.
+// reads in renderGrid. Forcing re-measurement each iteration therefore has
+// to drop the entries themselves, not just rewind cellMeasured: with the
+// entries kept, reviewCellWidth skips every cached name before it reaches
+// StringWidth, so the reset charged only map lookups and a slower width
+// measurement passed unseen. Deleting the entries charges the
+// re-measurement a new names batch pays, so a regression there fails here
+// instead of passing on cache hits; the per-frame check that the cache is
+// refilled catches a frame that stopped measuring.
 //
 // The result is kept in a sink read after the loop: an emptiness check
 // alone would let the compiler delete a frame whose string nothing reads,
@@ -129,7 +133,10 @@ func BenchmarkView(b *testing.B) {
 	for b.Loop() {
 		m.orderDirty = true
 		m.feedDirty = true
-		m.cellMeasured = 0
+		for name := range m.cellWidths {
+			delete(m.cellWidths, name)
+		}
+		m.cellMeasured, m.cellMax = 0, 0
 		viewSink = m.View()
 		if viewSink == "" {
 			b.Fatal("empty frame")
@@ -175,6 +182,9 @@ var chartSink string
 // memoized its last drawing and served it without looking at the values
 // would time cache hits on the identical series, so the input changes
 // each round and the probe below checks the rotation changes the drawing.
+// The rotation runs under StopTimer, so the harness's own shift is not
+// charged to the chart it feeds; a timed math.Sin per iteration would
+// price the measuring tool into every figure.
 func BenchmarkChart(b *testing.B) {
 	const w, h = laneSamples, 8
 	vals := make([]float64, w)
@@ -200,15 +210,15 @@ func BenchmarkChart(b *testing.B) {
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
-	step := 0
 	for b.Loop() {
-		step++
-		vals[len(vals)-1] = math.Sin(float64(step)/5)*20 + 20
+		b.StopTimer()
+		copy(vals, vals[1:])
+		vals[len(vals)-1] = vals[0]
+		b.StartTimer()
 		chartSink = chart(vals, w, h)
 		if chartSink == "" {
 			b.Fatal("empty chart")
 		}
-		chartSink = probe
 	}
 	if len(chartSink) == 0 {
 		b.Fatal("empty chart")
