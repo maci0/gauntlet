@@ -29,7 +29,11 @@ import (
 // through verbatim. Reproducing that failure would leave a truncated
 // escape's tail readable as code, so the scan masks to EOF instead.
 func maskNonCode(head []byte) []byte {
-	var out []byte
+	// Every branch emits at most one byte per input byte consumed (a
+	// comment or literal span collapses to a single space), so the mask
+	// never outgrows the head: reserve it whole instead of paying a
+	// doubling reallocation per growth step on every peeked file.
+	out := make([]byte, 0, len(head))
 	for i := 0; i < len(head); {
 		c := head[i]
 		// Line comments: // and # run to the newline, which is kept (it is
