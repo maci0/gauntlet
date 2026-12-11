@@ -1223,6 +1223,7 @@ func writeCheckpoints(progress <-chan struct{}, journalDrained chan struct{}, jo
 	seed uint64, reloads int, argv []string, bus *runner.Bus, now func() time.Time) {
 
 	cwd, err := os.Getwd()
+	pid := os.Getpid()
 	warned := false
 	warn := func(err error) {
 		if !warned {
@@ -1252,7 +1253,7 @@ func writeCheckpoints(progress <-chan struct{}, journalDrained chan struct{}, jo
 		at := now()
 		cp := checkpoint{
 			Handoff: buildHandoff(runID, origin, max(at.Sub(startedAt), 0), seed, reloads, runs, unfinished),
-			Argv:    argv, Cwd: cwd, PID: os.Getpid(), Version: version, Updated: at,
+			Argv:    argv, Cwd: cwd, PID: pid, Version: version, Updated: at,
 		}
 		if journalDrained != nil {
 			select {
@@ -1400,10 +1401,13 @@ type inFlight struct {
 func noteLocks(runs []*dirRun, runID string, events <-chan runner.Event) {
 	locks := make(map[string]*runner.Lock, len(runs))
 	running := make(map[string]map[inFlight]string, len(runs))
+	// pid and runID are fixed for this process and run, so the note prefix
+	// is built once instead of per directory and per review event.
+	prefix := fmt.Sprintf("gauntlet %s (pid %d, run %s): ", version, os.Getpid(), runID)
 	for _, d := range runs {
 		locks[d.dir] = d.lock
 		running[d.dir] = map[inFlight]string{}
-		d.lock.Note(fmt.Sprintf("gauntlet %s (pid %d, run %s): starting", version, os.Getpid(), runID))
+		d.lock.Note(prefix + "starting")
 	}
 	write := func(dir string) {
 		lock, ok := locks[dir]
@@ -1423,8 +1427,7 @@ func noteLocks(runs []*dirRun, runID string, events <-chan runner.Event) {
 			parts = slices.Compact(parts)
 			what = strings.Join(parts, ", ")
 		}
-		lock.Note(fmt.Sprintf("gauntlet %s (pid %d, run %s): %s",
-			version, os.Getpid(), runID, what))
+		lock.Note(prefix + what)
 	}
 	for ev := range events {
 		active, ours := running[ev.Dir]

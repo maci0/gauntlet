@@ -17,6 +17,18 @@ const promContentType = "text/plain; version=0.0.4; charset=utf-8"
 // labelValue escapes a label value as the exposition format requires.
 var labelValue = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
+// durationBoundLabels is the exposition spelling of each duration bound, in
+// durationBounds order. The bounds are constants, so a scrape formats each
+// once here instead of once per series; the spellings are the same float
+// formatting exposition used, moved verbatim.
+var durationBoundLabels = func() []string {
+	labels := make([]string, len(durationBounds))
+	for i, bound := range durationBounds {
+		labels[i] = strconv.FormatFloat(bound, 'g', -1, 64)
+	}
+	return labels
+}()
+
 // serveMetrics writes the instruments in the text exposition format, under
 // the names a collector derives from the OTLP push: dots become underscores,
 // counters gain _total, and the duration gains its unit.
@@ -63,9 +75,9 @@ func (t *Telemetry) exposition() string {
 		for _, p := range sortedPoints(t.durations) {
 			h, s := t.durations[p], series(p, "")
 			var cum int64
-			for i, bound := range durationBounds {
+			for i := range durationBounds {
 				cum += h.buckets[i]
-				fmt.Fprintf(&b, "gauntlet_review_duration_seconds_bucket{%s,le=\"%s\"} %d\n", s, float(bound), cum)
+				fmt.Fprintf(&b, "gauntlet_review_duration_seconds_bucket{%s,le=\"%s\"} %d\n", s, durationBoundLabels[i], cum)
 			}
 			fmt.Fprintf(&b, "gauntlet_review_duration_seconds_bucket{%s,le=\"+Inf\"} %d\n", s, h.count)
 			fmt.Fprintf(&b, "gauntlet_review_duration_seconds_sum{%s} %s\n", s, float(h.sum))
