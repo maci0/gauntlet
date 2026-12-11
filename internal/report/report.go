@@ -119,6 +119,12 @@ func (r *Reporter) Consume(events <-chan runner.Event) {
 }
 
 func (r *Reporter) handle(ev runner.Event) {
+	// Quiet EvOutput is the high-volume kind: drop it before building the
+	// tag or sanitizing anything, so a quiet run pays one comparison per
+	// line instead of a filepath.Base and two Sanitize scans.
+	if ev.Kind == runner.EvOutput && r.Quiet {
+		return
+	}
 	// The tag carries a directory name the reviewed repository chose, so it is
 	// sanitized where it is built rather than at each write: EvOutput below
 	// prints it next to a review name without going through Logf, and that
@@ -136,9 +142,6 @@ func (r *Reporter) handle(ev runner.Event) {
 	case runner.EvLog:
 		r.Logf(ev.Time, "%s%s", tag, ev.Text)
 	case runner.EvOutput:
-		if r.Quiet {
-			return
-		}
 		line := r.paint(ev.LineKind, ev.Text)
 		if ev.Repeat > 1 {
 			line = fmt.Sprintf("%s %s", line, r.Pal.Dim(fmt.Sprintf("(x%d)", ev.Repeat)))

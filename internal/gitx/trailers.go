@@ -21,23 +21,54 @@ func aiTrailer(line string) bool {
 	if t == "" {
 		return false
 	}
-	low := strings.ToLower(t)
-	if strings.Contains(low, "cursoragent") {
+	// Case-insensitive scans without a lowercased copy: a commit message is
+	// short, but ToLower allocated one copy per line per call.
+	if containsFold(t, "cursoragent") {
 		return true
 	}
-	key, value, ok := strings.Cut(low, ":")
+	key, value, ok := strings.Cut(t, ":")
 	if !ok {
 		return false
 	}
-	switch strings.TrimSpace(key) {
-	case "co-authored-by":
+	switch {
+	case equalFoldTrim(key, "co-authored-by"):
 		// A human co-author carries the same key: only a value naming
 		// Cursor is attribution this sweep may strip.
-		return strings.Contains(value, "cursor")
-	case "generated-by", "made-with":
+		return containsFold(value, "cursor")
+	case equalFoldTrim(key, "generated-by"), equalFoldTrim(key, "made-with"):
 		return true
 	}
 	return false
+}
+
+// containsFold reports whether s holds sub under ASCII case folding. The
+// trailers this matches are ASCII words; a non-ASCII rune simply never
+// matches those bytes, which is the answer ToLower gave for them too.
+func containsFold(s, sub string) bool {
+	if len(sub) > len(s) {
+		return false
+	}
+	for i := 0; i+len(sub) <= len(s); i++ {
+		j := 0
+		for j < len(sub) && foldByte(s[i+j]) == foldByte(sub[j]) {
+			j++
+		}
+		if j == len(sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func equalFoldTrim(s, want string) bool {
+	return strings.EqualFold(strings.TrimSpace(s), want)
+}
+
+func foldByte(b byte) byte {
+	if 'A' <= b && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
 }
 
 // stripAITrailers drops AI attribution lines, preserving everything else
