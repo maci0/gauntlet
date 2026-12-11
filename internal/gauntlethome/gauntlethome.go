@@ -171,7 +171,10 @@ func walkChain(dir string, create bool) (made []string, err error) {
 	if err != nil {
 		return walkChainByPath(abs, create)
 	}
-	defer root.Close()
+	// The loop below closes each superseded root itself and defers only
+	// the final one, so an explicit close per descent, not a defer per
+	// iteration, keeps one handle held however deep the chain runs.
+	defer func() { root.Close() }()
 	prefix := string(filepath.Separator)
 	for _, name := range parts {
 		if name == "" || name == "." {
@@ -219,7 +222,6 @@ func walkChain(dir string, create bool) (made []string, err error) {
 		}
 		root.Close()
 		root = next
-		defer root.Close()
 	}
 	return made, nil
 }
@@ -472,10 +474,6 @@ func NewTempFile(dir, prefix string, now func() time.Time) (*os.File, error) {
 // caller that owns a clock passes it and the sweep boundary is reproducible
 // from that clock alone rather than from when it happened to run.
 func SweepStaleTemps(dir, prefix string, age time.Duration, now func() time.Time) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
 	if now == nil {
 		now = time.Now
 	}
@@ -489,25 +487,40 @@ func SweepStaleTemps(dir, prefix string, age time.Duration, now func() time.Time
 		return
 	}
 	cutoff := now().Add(-age)
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasPrefix(name, prefix) {
-			continue
+	// Streamed, not ReadDir: this runs on every journal index commit, and a
+	// state root holding a year of runs pays one entry slice per write for a
+	// scan that needs one entry at a time. A missing directory ends the
+	// stream with its error, which is the no-op ReadDir's error gave.
+	f, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	for {
+		entries, err := f.ReadDir(128)
+		for _, e := range entries {
+			name := e.Name()
+			if !strings.HasPrefix(name, prefix) {
+				continue
+			}
+			// The mode comes from the stat, not from the directory entry type. A
+			// readdir that reports no type (some network and FUSE mounts, and
+			// XFS without ftype) makes Go hand back ModeIrregular, which reads as
+			// "not a regular file", and the sweep would then never remove
+			// anything on a tree whose state root is exactly such a mount: the
+			// leftovers accumulate beside the binary forever. Info is the lstat
+			// Go already performed for the entry's other fields, so it costs
+			// nothing extra where the type is known, and it keeps a symlink out
+			// of the way because the link itself is what is stat-ed.
+			fi, err := e.Info()
+			if err != nil || !fi.Mode().IsRegular() || fi.ModTime().After(cutoff) {
+				continue
+			}
+			_ = os.Remove(filepath.Join(dir, name))
 		}
-		// The mode comes from the stat, not from the directory entry type. A
-		// readdir that reports no type (some network and FUSE mounts, and
-		// XFS without ftype) makes Go hand back ModeIrregular, which reads as
-		// "not a regular file", and the sweep would then never remove
-		// anything on a tree whose state root is exactly such a mount: the
-		// leftovers accumulate beside the binary forever. Info is the lstat
-		// Go already performed for the entry's other fields, so it costs
-		// nothing extra where the type is known, and it keeps a symlink out
-		// of the way because the link itself is what is stat-ed.
-		fi, err := e.Info()
-		if err != nil || !fi.Mode().IsRegular() || fi.ModTime().After(cutoff) {
-			continue
+		if err != nil {
+			return
 		}
-		_ = os.Remove(filepath.Join(dir, name))
 	}
 }
 
