@@ -16,6 +16,7 @@ import (
 
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/gitx"
+	"github.com/maci0/gauntlet/internal/prompt"
 )
 
 // What --push does after a review merges: publish it, say so on the bus, and
@@ -662,5 +663,23 @@ func TestParseUsagePercentRefusesLooseGrouping(t *testing.T) {
 		if err != nil || got != tc.want {
 			t.Errorf("parseUsagePercent(%q) = %v, %v, want %v", tc.in, got, err, tc.want)
 		}
+	}
+}
+
+// A split band scope reaches its copy through prompt.PathsNamed, which
+// names at most pathsNoteMax entries. splitEntriesMax is the banded-size
+// copy of that cap: a band naming more entries than the block carries
+// loses its tail silently, and a band naming fewer wastes a copy. The
+// two constants are separate literals in separate packages, so either
+// can drift alone; pin them equal by counting what PathsNamed actually
+// returns for a long legal list, rather than by naming the unexported
+// cap.
+func TestSplitEntriesCapMatchesPromptScopeCap(t *testing.T) {
+	many := make([]string, 0, splitEntriesMax*2)
+	for i := range splitEntriesMax * 2 {
+		many = append(many, fmt.Sprintf("dir%02d/file.go", i))
+	}
+	if got := len(prompt.PathsNamed(many)); got != splitEntriesMax {
+		t.Fatalf("prompt scope names %d entries, split band cap is %d: the constants have drifted", got, splitEntriesMax)
 	}
 }
