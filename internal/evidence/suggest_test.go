@@ -19,6 +19,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/maci0/gauntlet/internal/gitx"
+	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/prompt"
 )
 
@@ -2428,4 +2429,40 @@ func TestFastSuggestPassWeights(t *testing.T) {
 			t.Fatalf("failed churn read returned %+v, %v; want one pass plus the read error", got, err)
 		}
 	})
+}
+
+// TestScoreAtLeastExactDecimalBoundaries pins the float64 sums that land a
+// hair below a cutoff their exact decimal value reaches: 0.5 x3 + 0.3 x5 is
+// 2.9999999999999996 in float64, and 0.5 x3 + 0.3 + 2.5 + 0.6 x2 + 2.5 is
+// 7.999999999999999. Both must count as reaching 3 and 8, and a score a
+// thousandth below a cutoff must not.
+func TestScoreAtLeastExactDecimalBoundaries(t *testing.T) {
+	sum := func(points ...float64) float64 {
+		s := 0.0
+		for _, v := range points {
+			s += v
+		}
+		return s
+	}
+	three := sum(weightWeak, weightWeak, weightWeak,
+		weightWeak*churnDormant, weightWeak*churnDormant, weightWeak*churnDormant,
+		weightWeak*churnDormant, weightWeak*churnDormant)
+	if !scoreAtLeast(three, 3) {
+		t.Fatalf("exact 3.0 accumulated as %v does not reach 3", three)
+	}
+	if got := (scored{score: three}).passWeight(journal.ReviewHistory{}, true); got != 2 {
+		t.Fatalf("exact 3.0 got %d passes, want 2", got)
+	}
+	eight := sum(weightWeak, weightWeak, weightWeak, weightWeak*churnDormant,
+		weightStrong*churnBonus, weightNormal*churnDormant, weightNormal*churnDormant,
+		weightStrong*churnBonus)
+	if !scoreAtLeast(eight, 8) {
+		t.Fatalf("exact 8.0 accumulated as %v does not reach 8", eight)
+	}
+	if got := (scored{score: eight}).passWeight(journal.ReviewHistory{}, true); got != 3 {
+		t.Fatalf("exact 8.0 got %d passes, want 3", got)
+	}
+	if scoreAtLeast(2.999, 3) || scoreAtLeast(0.499, minScore) || scoreAtLeast(7.999, 8) {
+		t.Fatal("a score a thousandth below a cutoff reached it")
+	}
 }

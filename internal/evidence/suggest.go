@@ -1069,6 +1069,24 @@ func isTestFile(name string) bool {
 		strings.HasPrefix(base, "test_")
 }
 
+// scoreScale is the integer unit evidence scores accumulate in: every
+// weight and strength the rules use (0.5, 1, 2, 1.25, 0.6) and every history
+// multiplier (1, 1.3, 0.5) is exact in thousandths, so thresholding in
+// integer thousandths cannot land a hair below a cutoff an exact decimal
+// score reaches. As float64 the sum 0.5 x3 + 0.3 x5 is 2.9999999999999996,
+// missing the passWeight cutoff at 3 that the exact 3.0 reaches (and the
+// sum 0.5 x3 + 0.3 + 2.5 + 0.6 x2 + 2.5 is 7.999999999999999 at the cutoff
+// at 8).
+const scoreScale = 1000
+
+func scoreUnits(score float64) int64 { return int64(score*scoreScale + 0.5) }
+
+// scoreAtLeast reports whether score reaches cutoff, compared in the
+// integer thousandths scores are exact in.
+func scoreAtLeast(score, cutoff float64) bool {
+	return scoreUnits(score) >= int64(cutoff*scoreScale+0.5)
+}
+
 // scored is one review with the evidence behind it.
 type scored struct {
 	name    string
@@ -1161,7 +1179,7 @@ func Reviews(dir string, pool []string, set prompt.Set, now func() time.Time) ([
 	out := make([]scored, 0, len(by))
 	for _, got := range by {
 		got.score *= historyWeight(history[got.name])
-		if got.score >= minScore {
+		if scoreAtLeast(got.score, minScore) {
 			out = append(out, *got)
 		}
 	}
@@ -1612,9 +1630,9 @@ func (s scored) passWeight(h journal.ReviewHistory, complete bool) int {
 	switch {
 	case !complete || historyWeight(h) == historyPenalty:
 		return 1
-	case s.score >= 8:
+	case scoreAtLeast(s.score, 8):
 		return 3
-	case s.score >= 3:
+	case scoreAtLeast(s.score, 3):
 		return 2
 	default:
 		return 1
