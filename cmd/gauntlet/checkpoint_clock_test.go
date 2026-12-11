@@ -6,6 +6,7 @@ package main
 import (
 	"math"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -147,5 +148,44 @@ func TestNextReloadsTreatsNegativeAsNoPriorReload(t *testing.T) {
 	}
 	if got := nextReloads(math.MinInt); got != 1 {
 		t.Fatalf("nextReloads(MinInt) = %d, want 1", got)
+	}
+}
+
+// The plain integer flags read decimal, like --seed and --timeout:
+// the flag package's base-0 parser made --jobs 010 run 8 lanes and
+// --limit 0x10 list 16, and refused --limit 08 as a parse error. A
+// leading-zero count must mean what it says, and a base-0 spelling with
+// no decimal reading (hex, underscore) must be refused rather than
+// taken at its octal or hex value.
+func TestIntFlagsReadDecimal(t *testing.T) {
+	for _, c := range []struct {
+		args string
+		want int
+		get  func(*options) int
+	}{
+		{"--jobs=010", 10, func(o *options) int { return o.jobs }},
+		{"--jobs=08", 8, func(o *options) int { return o.jobs }},
+		{"--retries=010", 5, func(o *options) int { return o.retries }},
+		{"--token-budget=010", 10, func(o *options) int { return o.tokenBudget }},
+		{"--max-loops=010", 10, func(o *options) int { return o.maxLoops }},
+		{"-n=010", 10, func(o *options) int { return o.maxLoops }},
+		{"--max-reviews=010", 10, func(o *options) int { return o.maxReviews }},
+		{"--keep-runs=010", 10, func(o *options) int { return o.keepRuns }},
+		{"runs --limit=010", 10, func(o *options) int { return o.runsLimit }},
+		{"runs --offset=010", 10, func(o *options) int { return o.runsOffset }},
+	} {
+		o, err := parseFlags(strings.Fields(c.args))
+		if err != nil {
+			t.Errorf("%s: %v", c.args, err)
+			continue
+		}
+		if got := c.get(o); got != c.want {
+			t.Errorf("%s = %d, want decimal %d", c.args, got, c.want)
+		}
+	}
+	for _, args := range []string{"--jobs=0x10", "--jobs=1_0", "--limit=0x10", "--limit=99999999999999999999999"} {
+		if _, err := parseFlags([]string{args}); err == nil {
+			t.Errorf("%s accepted, want a parse error", args)
+		}
 	}
 }

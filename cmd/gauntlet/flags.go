@@ -205,6 +205,46 @@ func (f durationFlag) Set(v string) error {
 	return nil
 }
 
+// intFlag is a decimal integer flag. The flag package's own int value
+// parses with base 0, so a leading zero reads as octal (--jobs 010 is 8,
+// and --jobs 08 is refused outright) and a 0x prefix reads as hex: a
+// different count than typed, with no error to show for it. parseDuration
+// and parseSeed already refuse base 0 for the same reason; this is that
+// refusal for the plain integer flags, which feed counts, budgets, and
+// pagination the rest of the run is judged against.
+type intFlag struct{ dst *int }
+
+func (f intFlag) String() string {
+	if f.dst == nil {
+		return ""
+	}
+	return strconv.Itoa(*f.dst)
+}
+
+func (f intFlag) Set(v string) error {
+	n, err := strconv.ParseInt(v, 10, strconv.IntSize)
+	if err != nil {
+		return errParseInt
+	}
+	*f.dst = int(n)
+	return nil
+}
+
+// errParseInt keeps the flag package's error text for a bad integer: it
+// reports every parse failure as "parse error" beside the value and flag
+// name it already prints, which is the shape the usage errors above are
+// pinned to. The value that failed is the user's to read back there.
+var errParseInt = errors.New("parse error")
+
+// intVar registers an intFlag under name, writing def through first the
+// way flag.IntVar does: Var never calls Set at registration, so without
+// the write a bare options value reads 0 where the flag's default says
+// otherwise, and DefValue (taken from String below) would spell 0.
+func intVar(fs *flag.FlagSet, dst *int, name string, def int, usage string) {
+	*dst = def
+	fs.Var(intFlag{dst: dst}, name, usage)
+}
+
 func parseDuration(s string) (time.Duration, error) {
 	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
@@ -483,7 +523,7 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 			fmt.Sprintf("per-review timeout (default %dm)", int(defaultTimeout/time.Minute)))
 	})
 	fs.Var(durationFlag{d: &o.runtime, allowZero: true}, "runtime", "elapsed-time budget for the whole run (0 = unlimited)")
-	fs.IntVar(&o.tokenBudget, "token-budget", 0,
+	intVar(fs, &o.tokenBudget, "token-budget", 0,
 		"stop starting reviews once the run's agents have reported this many tokens in total (0 = unlimited)")
 	fs.StringVar(&o.usageCmd, "usage-cmd", "",
 		"command printing the percentage of the provider's usage window already spent, for --usage-limit")
@@ -497,11 +537,11 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 		return nil
 	})
 	alias("j", "jobs", func(n string) {
-		fs.IntVar(&o.jobs, n, 1, "reviews to run at once per directory; >1 gives each its own git worktree and merges back")
+		intVar(fs, &o.jobs, n, 1, "reviews to run at once per directory; >1 gives each its own git worktree and merges back")
 	})
-	fs.IntVar(&o.retries, "retries", defaultRetries, "reruns of a failed review on the same agent from the same tree, waiting longer each time (0 = none)")
-	alias("n", "max-loops", func(n string) { fs.IntVar(&o.maxLoops, n, 0, "stop after N loops (0 = unlimited)") })
-	fs.IntVar(&o.maxReviews, "max-reviews", 0, "cap reviews per loop, cut after the seeded shuffle; "+
+	intVar(fs, &o.retries, "retries", defaultRetries, "reruns of a failed review on the same agent from the same tree, waiting longer each time (0 = none)")
+	alias("n", "max-loops", func(n string) { intVar(fs, &o.maxLoops, n, 0, "stop after N loops (0 = unlimited)") })
+	intVar(fs, &o.maxReviews, "max-reviews", 0, "cap reviews per loop, cut after the seeded shuffle; "+
 		"a repeated review fills one slot per listing (0 = unlimited)")
 	fs.Func("seed", "RNG seed for review order and agent picks; recorded in the journal (0 = random)", func(v string) error {
 		n, err := parseSeed(v)
@@ -542,7 +582,7 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 	alias("y", "yes", func(n string) { fs.BoolVar(&o.yes, n, false, "answer yes to confirmation prompts") })
 	fs.BoolVar(&o.semcode, "semcode", false, "build a semcode index before the loop")
 	fs.BoolVar(&o.continueSessions, "continue-sessions", false, "resume each agent's session between reviews")
-	fs.IntVar(&o.keepRuns, "keep-runs", defaultKeepRuns,
+	intVar(fs, &o.keepRuns, "keep-runs", defaultKeepRuns,
 		"how many run journals to keep in the state root; older ones move to pruned/ at the end of a run (0 = keep all)")
 
 	alias("l", "list", func(n string) { fs.BoolVar(&o.list, n, false, "list available reviews and sets, then exit") })
@@ -567,8 +607,8 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 			"output format: auto, text, or json (auto stays text, including when piped)")
 	})
 	fs.BoolVar(&o.json, "json", false, "alias of --output json")
-	fs.IntVar(&o.runsLimit, "limit", defaultRunsLimit, "runs: how many entries to list")
-	fs.IntVar(&o.runsOffset, "offset", 0, "runs: skip this many newest entries before the page")
+	intVar(fs, &o.runsLimit, "limit", defaultRunsLimit, "runs: how many entries to list")
+	intVar(fs, &o.runsOffset, "offset", 0, "runs: skip this many newest entries before the page")
 	raw.restore.dst = &o.restoreRun
 	fs.Var(&raw.restore, "restore", "runs: put a pruned run back in the listing by run id")
 	fs.Var(&raw.fields, "fields", "runs: keep these fields of each run when the output is JSON")
