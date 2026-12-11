@@ -22,7 +22,9 @@ import (
 // spec naming no roots measures nothing either way and stays accepted; a
 // nil spec is the caller's skip, but is harmless here.
 func registerTranscript(name string, u *agent.UsageSpec) error {
-	if u == nil || len(u.Roots) == 0 {
+	// A shipped definition goes unmeasured, which is what this build opted
+	// into; only an operator's own definition naming roots is refused.
+	if u == nil || len(u.Roots) == 0 || agent.Shipped(name) {
 		return nil
 	}
 	return fmt.Errorf("custom agent %q names transcript roots, but this build (-tags notoktop) cannot read session transcripts: its live token counts would decide nothing; rebuild without notoktop or drop the usage roots", name)

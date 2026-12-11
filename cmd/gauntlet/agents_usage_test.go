@@ -1,6 +1,11 @@
 // Copyright (C) 2026 Marcel W. Wysocki
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+// Transcript roots are read only by a build with transcript reading; under
+// notoktop an operator definition naming roots is refused outright.
+
+//go:build !notoktop
+
 package main
 
 import (

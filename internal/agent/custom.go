@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -893,4 +894,15 @@ func buildCustom(def Custom, spec Spec, prompt string, opts BuildOpts) []string 
 	argv = append(argv, head[promptAt:]...)
 
 	return expand(argv)
+}
+
+// Shipped reports whether name's definition is the one this binary ships,
+// unchanged by agents.json or --agent-cmd.
+func Shipped(name string) bool {
+	def, ok := CustomDef(name)
+	if !ok {
+		return false
+	}
+	shipped, ok := builtinCustom[name]
+	return ok && reflect.DeepEqual(def, shipped)
 }
