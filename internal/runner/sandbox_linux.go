@@ -69,8 +69,8 @@ func landlockAccess(abi uintptr) uint64 {
 	if abi >= 5 {
 		rights |= unix.LANDLOCK_ACCESS_FS_IOCTL_DEV
 	}
-	if abi >= 6 {
-		rights |= unix.LANDLOCK_ACCESS_FS_RESOLVE_UNIX
+	if abi >= 9 {
+		rights |= unix.LANDLOCK_ACCESS_FS_RESOLVE_UNIX // ABI 9 (linux/landlock.h); an older kernel refuses the bit
 	}
 	return rights
 }
