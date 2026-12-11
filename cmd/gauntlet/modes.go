@@ -78,6 +78,25 @@ func toolsFor(review string) prompt.Tools {
 	return prompt.Tools{Have: have, Missing: missing}
 }
 
+// paddedNames right-pads each name to one column past the widest, measuring
+// each name once rather than again inside PadCells.
+func paddedNames(names []string) []string {
+	widths := make([]int, len(names))
+	col := 0
+	for i, n := range names {
+		widths[i] = report.Cells(n)
+		col = max(col, widths[i])
+	}
+	padded := make([]string, len(names))
+	for i, n := range names {
+		padded[i] = n
+		if gap := col + 1 - widths[i]; gap > 0 {
+			padded[i] = n + strings.Repeat(" ", gap)
+		}
+	}
+	return padded
+}
+
 // dryRun prints the planned schedule. It starts no review, but --suggest has
 // already run by the time the mode is reached, so a dry run can still cost
 // tokens.
@@ -99,25 +118,14 @@ func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Sp
 		} else {
 			fuzzy.Sort(names)
 		}
-		col := 0
-		widths := make([]int, len(names))
-		for i, n := range names {
-			widths[i] = report.Cells(n)
-			col = max(col, widths[i])
-		}
+		padded := paddedNames(names)
 		for i, n := range names {
 			rev, _ := d.set.Get(n)
 			origin := ""
 			if rev.IsProject() {
 				origin = " [project]"
 			}
-			// Pad from the measured width instead of re-measuring in
-			// PadCells: same gap, one StringWidth per name.
-			padded := n
-			if gap := col + 1 - widths[i]; gap > 0 {
-				padded = n + strings.Repeat(" ", gap)
-			}
-			w.Printf("  %s%s\n", padded, origin)
+			w.Printf("  %s%s\n", padded[i], origin)
 		}
 		w.Println()
 		// Repeat count inline: uniq builds a deduped copy just to count
@@ -310,12 +318,11 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 		}
 		fmt.Fprintf(out, "\n%s suggests %d of %d reviews%s:\n",
 			r.spec.Label(), len(r.picked), len(pools[i]), where)
-		col := 0
-		widths := make([]int, len(r.picked))
+		names := make([]string, len(r.picked))
 		for i, p := range r.picked {
-			widths[i] = report.Cells(p.Name)
-			col = max(col, widths[i])
+			names[i] = p.Name
 		}
+		padded := paddedNames(names)
 		for i, p := range r.picked {
 			reason := p.Reason
 			if reason == "" {
@@ -324,13 +331,7 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 			if p.Weight > 1 {
 				reason = fmt.Sprintf("(x%d) %s", p.Weight, reason)
 			}
-			// Pad from the measured width instead of re-measuring in
-			// PadCells: same gap, one StringWidth per name.
-			padded := p.Name
-			if gap := col + 1 - widths[i]; gap > 0 {
-				padded = p.Name + strings.Repeat(" ", gap)
-			}
-			fmt.Fprintf(out, "  %s %s\n", padded, pal.Dim(reason))
+			fmt.Fprintf(out, "  %s %s\n", padded[i], pal.Dim(reason))
 			addSummarySaturating(&total, max(1, p.Weight))
 		}
 		// The same exclusions the schedule below applies, and the error is

@@ -20,12 +20,10 @@ func Cells(s string) int {
 	// Printable ASCII is one column per byte under uniseg's table, so it
 	// skips the grapheme walk; a control byte (width 0 there) or any
 	// non-ASCII byte falls back to the full measurement.
-	for i := 0; i < len(s); i++ {
-		if c := s[i]; c < 0x20 || c >= 0x7f {
-			return uniseg.StringWidth(s)
-		}
+	if allPrintableASCII(s) {
+		return len(s)
 	}
-	return len(s)
+	return uniseg.StringWidth(s)
 }
 
 // PadCells right-pads s to w terminal columns. fmt's %-*s pads to a rune
