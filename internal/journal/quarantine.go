@@ -161,19 +161,27 @@ func trimQuarantine(keep int) (int, error) {
 	if keep < 0 {
 		keep = 0 // a negative keep covers nothing: evict all, never slice held[keep:]
 	}
-	held, err := listQuarantined()
+	// One walk serves the listing and the duplicate grouping alike:
+	// listQuarantined then copiesByID re-read the whole pruned/ tree
+	// (every shard's ReadDir plus a stat per entry) a second time to
+	// recover copies the listing had already dropped. sortNewestFirst
+	// dedupes in place over its own backing, so all still holds every
+	// copy for the grouping below.
+	all, err := walkShards(prunedDir(), journalsInDir)
 	if err != nil {
 		return 0, err
 	}
+	held := sortNewestFirst(all)
 	if len(held) <= keep {
 		return 0, nil
 	}
-	// Every copy of an evicted run goes: listQuarantined dedupes by id, so
+	// Every copy of an evicted run goes: held dedupes by id, so
 	// unlinking only the listed copy would leave its duplicates behind,
 	// past every keep, and the next trim would count the run as held again.
-	// One grouped walk serves every id: asking per run re-read the whole
-	// pruned/ tree per eviction.
-	byID := copiesByID(prunedDir())
+	byID := make(map[string][]namedJournal, len(all))
+	for _, j := range all {
+		byID[j.id] = append(byID[j.id], j)
+	}
 	touched := make(map[string]struct{}, 4)
 	evicted := 0
 	for _, q := range slices.Backward(held[keep:]) {

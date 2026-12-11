@@ -368,20 +368,20 @@ func (n *Normalizer) classify(s string) (Kind, string) {
 		return Tool, ""
 	}
 	if maybeProgress(s, start) {
-		if m := progressRe.FindStringSubmatchIndex(s); m != nil {
-			// maybeProgress already proved an ASCII progress word sits at
-			// start, and progressRe's verb is that word (case-insensitive,
-			// \b-bounded): the bucket word that matched has the same length
-			// and folds to itself, so the verb is that word verbatim, not a
-			// second regex scan + ToLower alloc per progress line. The
-			// equal-fold/length checks keep the fallback for any shape the
-			// prefilter admitted but the bucket list did not name.
-			for _, w := range progressByFirst[asciiLower(start[0])] {
-				if len(start) >= len(w) && asciiFoldEqual(start[:len(w)], w) &&
-					(len(start) == len(w) || !isWordByte(start[len(w)])) {
-					return Progress, w
-				}
+		// maybeProgress already proved an ASCII progress word sits at
+		// start, and progressRe's verb is that word (case-insensitive,
+		// \b-bounded): the bucket word that matched has the same length
+		// and folds to itself, so the verb is that word verbatim, not a
+		// second regex scan + ToLower alloc per progress line. Only a
+		// prefilter shape no bucket word names (a folded ſ/K spelling)
+		// reaches the regex, and only there is its match consulted.
+		for _, w := range progressByFirst[asciiLower(start[0])] {
+			if len(start) >= len(w) && asciiFoldEqual(start[:len(w)], w) &&
+				(len(start) == len(w) || !isWordByte(start[len(w)])) {
+				return Progress, w
 			}
+		}
+		if m := progressRe.FindStringSubmatchIndex(s); m != nil {
 			return Progress, strings.ToLower(s[m[2]:m[3]])
 		}
 	}

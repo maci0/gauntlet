@@ -404,10 +404,10 @@ func (w *DisplayWriter) Write(p []byte) (int, error) {
 			// concatenation: it is the caller's bytes plus its newline.
 			line := p[:i]
 			if displayClean(line) {
-				if _, err := w.dst.Write(line); err != nil {
-					return n, err
-				}
-				if _, err := io.WriteString(w.dst, "\n"); err != nil {
+				// One write for the caller's bytes plus newline: two
+				// writes per clean line doubled the dst syscall (and
+				// any locking inside it) on the common path.
+				if _, err := w.dst.Write(p[:i+1]); err != nil {
 					return n, err
 				}
 			} else if _, err := io.WriteString(w.dst, Display(string(line))+"\n"); err != nil {
