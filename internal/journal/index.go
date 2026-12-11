@@ -1284,6 +1284,13 @@ func plausibleCount() int {
 	return math.MaxInt
 }
 
+// plausibleCountCached is plausibleCount() evaluated once: maxInt64 and
+// maxPlausibleCountValue are set at init and never written, so the branch
+// and conversion are the same on every call and recomputing them per
+// counted figure — summarizeFile calls addCount per event line — is
+// invariant work.
+var plausibleCountCached = plausibleCount()
+
 // count reads one counted figure as a measurement or as zero. A figure past
 // the bound, and a negative one, are not counts: a git diff has no such line
 // count, and reading one as a number is what makes the sum that follows wrap.
@@ -1306,7 +1313,7 @@ func addCount(total *int, add int) {
 	if add == 0 {
 		return
 	}
-	cap := plausibleCount()
+	cap := plausibleCountCached
 	if *total > cap-add {
 		*total = cap
 		return

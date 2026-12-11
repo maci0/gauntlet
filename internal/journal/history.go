@@ -266,7 +266,8 @@ func History(dir string) (map[string]ReviewHistory, error) {
 	// The directory is asked about once per journal line, and resolving a
 	// spelling costs a syscall per path component, so both sides are resolved
 	// once here instead of per line.
-	same := &dirMatcher{want: dir, real: realPath(dir), seen: map[string]string{}}
+	sameReal := realPath(dir)
+	same := &dirMatcher{want: dir, real: sameReal, realNFC: norm.NFC.String(sameReal), seen: map[string]string{}}
 	matched := 0
 	for _, run := range runs {
 		if !slices.ContainsFunc(run.Dirs, same.is) {
@@ -381,9 +382,10 @@ func History(dir string) (map[string]ReviewHistory, error) {
 // journal written on another machine) compares as its own text, so a missing
 // directory never matches a present one.
 type dirMatcher struct {
-	want string
-	real string
-	seen map[string]string
+	want    string
+	real    string
+	realNFC string
+	seen    map[string]string
 }
 
 // is reports whether s names the wanted directory.
@@ -405,7 +407,9 @@ func (m *dirMatcher) is(s string) bool {
 	// are two directories; composing the unresolved fallback (a tree
 	// since removed) can then match a same-named tree in the other form.
 	// History only weighs suggestions, so that is the acceptable side.
-	if norm.NFC.String(resolved) == norm.NFC.String(m.real) {
+	// m.realNFC is norm.NFC.String(m.real), computed once at construction:
+	// m.real never changes, and History asks this per journal line.
+	if norm.NFC.String(resolved) == m.realNFC {
 		return true
 	}
 	return resolved == m.real
