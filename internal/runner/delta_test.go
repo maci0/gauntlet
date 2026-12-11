@@ -62,6 +62,44 @@ func TestRunProbeRunsFnOnceUnderContention(t *testing.T) {
 	}
 }
 
+// A waiter whose context cancels while the leader's probe is in flight
+// returns the zero answer at once instead of parking until the leader
+// finishes; the leader still stores its answer for the next caller.
+func TestRunProbeWaiterReturnsOnContextCancel(t *testing.T) {
+	key := acpProbeKey{binary: "runprobe-cancel-test", dir: "cancel", path: "cancel", argv: "probe"}
+	store := map[acpProbeKey]bool{}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	fn := func() (bool, bool) {
+		once.Do(func() { close(started) })
+		<-release
+		return true, true
+	}
+	leader := make(chan bool, 1)
+	go func() { leader <- runProbe(store, key, fn) }()
+	<-started
+	ctx, cancel := context.WithCancel(context.Background())
+	waiter := make(chan bool, 1)
+	go func() { waiter <- runProbeCtx(ctx, store, key, fn) }()
+	cancel()
+	select {
+	case got := <-waiter:
+		if got {
+			t.Fatal("cancelled waiter got the leader answer, want zero")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancelled waiter parked past its context")
+	}
+	close(release)
+	if got := <-leader; !got {
+		t.Fatal("leader answer = false, want true")
+	}
+	if got := runProbe(store, key, fn); !got {
+		t.Fatal("memo answer after leader = false, want true")
+	}
+}
+
 func TestDelta(t *testing.T) {
 	tests := []struct {
 		name          string

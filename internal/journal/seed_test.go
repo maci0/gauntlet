@@ -80,3 +80,28 @@ func TestSeedErrorRefusesANegativeDroppedCount(t *testing.T) {
 		t.Fatalf("the negative seed hid dropped events, got %v", closeErr)
 	}
 }
+
+// A Write racing CloseQuiet must not vanish silently: the first
+// post-close event is counted dropped and named, and a Flush after
+// close neither reopens the error nor appends to the closed file.
+func TestWriteAfterCloseQuietIsCountedAndNamed(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	now := time.Now()
+	j, err := Open("write-after-close-run", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Write(map[string]string{"ev": "run_start"})
+	if err := j.CloseQuiet(); err != nil {
+		t.Fatal(err)
+	}
+	j.Write(map[string]string{"ev": "review_end"})
+	j.Flush()
+	lost := j.CloseQuiet()
+	if lost == nil {
+		t.Fatal("a write after close reported no error")
+	}
+	if !strings.Contains(lost.Error(), "1 further events were not recorded") {
+		t.Fatalf("post-close write should be counted dropped, got %v", lost)
+	}
+}

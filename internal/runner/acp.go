@@ -243,6 +243,15 @@ func probeKey(binary, dir string, argv ...string) acpProbeKey {
 // store, concurrent callers wait for the in-flight probe, and a probe fn
 // reports as aborted (a cancelled context) stores nothing.
 func runProbe[T any](store map[acpProbeKey]T, key acpProbeKey, fn func() (T, bool)) T {
+	return runProbeCtx(context.Background(), store, key, fn)
+}
+
+// runProbeCtx is runProbe for a caller whose context may cancel while a
+// lane-mate's probe is in flight: the waiter stops waiting with the zero
+// answer its own cancelled launch would get from fn, instead of parking
+// until the leader finishes (up to its probe timeout past this caller's
+// cancellation). The leader is unaffected: it still stores its answer.
+func runProbeCtx[T any](ctx context.Context, store map[acpProbeKey]T, key acpProbeKey, fn func() (T, bool)) T {
 	for {
 		acpProbes.Lock()
 		if v, ok := store[key]; ok {
@@ -251,7 +260,12 @@ func runProbe[T any](store map[acpProbeKey]T, key acpProbeKey, fn func() (T, boo
 		}
 		if c, ok := acpProbes.calls[key]; ok {
 			acpProbes.Unlock()
-			<-c.done
+			select {
+			case <-c.done:
+			case <-ctx.Done():
+				var zero T
+				return zero
+			}
 			continue
 		}
 		c := &acpProbeCall{done: make(chan struct{})}
@@ -270,12 +284,12 @@ func runProbe[T any](store map[acpProbeKey]T, key acpProbeKey, fn func() (T, boo
 	}
 }
 
-func probeBool(key acpProbeKey, fn func() (bool, bool)) bool {
-	return runProbe(acpProbes.ans, key, fn)
+func probeBool(ctx context.Context, key acpProbeKey, fn func() (bool, bool)) bool {
+	return runProbeCtx(ctx, acpProbes.ans, key, fn)
 }
 
-func probeStr(key acpProbeKey, fn func() (string, bool)) string {
-	return runProbe(acpProbes.strs, key, fn)
+func probeStr(ctx context.Context, key acpProbeKey, fn func() (string, bool)) string {
+	return runProbeCtx(ctx, acpProbes.strs, key, fn)
 }
 
 // probeExecs counts probe fn runs process-wide. Memoization is proved by
@@ -287,7 +301,7 @@ var probeExecs atomic.Int64
 func probeExecCount() int64 { return probeExecs.Load() }
 
 func archivedKimi(parent context.Context, binary, dir string) bool {
-	return probeBool(probeKey(binary, dir, "--version"), func() (bool, bool) {
+	return probeBool(parent, probeKey(binary, dir, "--version"), func() (bool, bool) {
 		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, binary, "--version")
@@ -309,7 +323,7 @@ func acpErrorText(s string) string {
 
 // dshACP detects the automation profile without invoking bunx or a wrapper.
 func dshACP(parent context.Context, binary, dir string) bool {
-	return probeBool(probeKey(binary, dir, "--profile", "acp", "--help"), func() (bool, bool) {
+	return probeBool(parent, probeKey(binary, dir, "--profile", "acp", "--help"), func() (bool, bool) {
 		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, binary, "--profile", "acp", "--help")
@@ -325,7 +339,7 @@ func dshACP(parent context.Context, binary, dir string) bool {
 
 // grokACP requires the local-only and approval flags as well as stdio support.
 func grokACP(parent context.Context, binary, dir string) bool {
-	return probeBool(probeKey(binary, dir, "agent", "--help"), func() (bool, bool) {
+	return probeBool(parent, probeKey(binary, dir, "agent", "--help"), func() (bool, bool) {
 		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, binary, "agent", "--help")
@@ -342,7 +356,7 @@ func grokACP(parent context.Context, binary, dir string) bool {
 
 // subcommandACP detects the native subcommand without assuming all versions have it.
 func subcommandACP(parent context.Context, binary, dir string) bool {
-	return probeBool(probeKey(binary, dir, "acp", "--help"), func() (bool, bool) {
+	return probeBool(parent, probeKey(binary, dir, "acp", "--help"), func() (bool, bool) {
 		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, binary, "acp", "--help")
@@ -359,7 +373,7 @@ func subcommandACP(parent context.Context, binary, dir string) bool {
 
 // acpFlag selects a documented ACP flag only when the installed CLI lists it.
 func acpFlag(parent context.Context, binary, dir string) string {
-	return probeStr(probeKey(binary, dir, "--help"), func() (string, bool) {
+	return probeStr(parent, probeKey(binary, dir, "--help"), func() (string, bool) {
 		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, binary, "--help")

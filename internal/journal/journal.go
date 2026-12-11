@@ -665,6 +665,13 @@ func (j *Journal) Write(v any) {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.closed {
+		if j.err == nil {
+			j.err = fs.ErrClosed
+		}
+		j.dropped++
+		return
+	}
 	if j.err != nil {
 		j.dropped++
 		return
@@ -692,6 +699,9 @@ func (j *Journal) Flush() {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.closed {
+		return
+	}
 	// A full disk fails here, halfway through a run, and Close is what
 	// reports it: keep the first error rather than letting the journal go
 	// quiet and still look complete. The sync follows the same rule, so a

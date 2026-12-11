@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -99,7 +100,8 @@ func probeUsage(ctx context.Context, argv []string) (float64, error) {
 	cmd.Stdin = nil
 	// Own process group and an explicit group kill, like every other
 	// subprocess here: a probe that forks must not outlive its own timeout.
-	out, errOut := runx.Bound(cmd, usageProbeMaxBytes, usageProbeWait)
+	limit := usageProbeLimit()
+	out, errOut := runx.Bound(cmd, int(limit), usageProbeWait)
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	if err := runx.Outcome(ctx, cmd.Run()); err != nil {
 		if detail := strings.TrimSpace(errOut.String()); detail != "" {
@@ -108,14 +110,23 @@ func probeUsage(ctx context.Context, argv []string) (float64, error) {
 		return 0, err
 	}
 	if out.Hit || errOut.Hit {
-		return 0, fmt.Errorf("probe printed more than %d bytes", usageProbeMaxBytes)
+		return 0, fmt.Errorf("probe printed more than %d bytes", limit)
 	}
 	return parseUsagePercent(out.String())
 }
 
 // usageProbeMaxBytes is plenty for a percentage and a line or two of
-// narration. A var so tests can shrink it; production always sees this.
-var usageProbeMaxBytes = 4 << 10
+// narration. Atomic so a test can shrink it while lanes probe
+// concurrently without racing the read in probeUsage; production
+// always sees 4 KiB.
+var usageProbeMaxBytes atomic.Int64
+
+func usageProbeLimit() int64 {
+	if n := usageProbeMaxBytes.Load(); n > 0 {
+		return n
+	}
+	return 4 << 10
+}
 
 // parseUsagePercent reads the probe's answer. Anything that is not a single
 // number in range is an error rather than a guess: a probe whose output drifts
