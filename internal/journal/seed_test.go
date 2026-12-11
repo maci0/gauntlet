@@ -100,6 +100,16 @@ func TestSeedErrorSaturatesDroppedCount(t *testing.T) {
 		!strings.Contains(closeErr.Error(), "further events were not recorded") {
 		t.Fatalf("saturated dropped count vanished from Close, got %v", closeErr)
 	}
+	// Saturation, not merely non-vanishing: MaxInt-1 + 5 + one Write holds
+	// at MaxInt. A wrapping fold lands negative and Close drops the count
+	// (caught above); a smaller clamp would print a smaller total and
+	// still pass the substring check.
+	j.mu.Lock()
+	dropped := j.dropped
+	j.mu.Unlock()
+	if dropped != math.MaxInt {
+		t.Fatalf("saturated dropped count = %d, want %d", dropped, math.MaxInt)
+	}
 }
 
 // A Write racing CloseQuiet must not vanish silently: the first

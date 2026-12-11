@@ -51,3 +51,27 @@ func TestSummaryRateIgnoresEmptyStatusResults(t *testing.T) {
 		t.Errorf("agent time average pairs mismatched units:\n%s", got2)
 	}
 }
+
+// Past the detail cap the retained rows are only the most recent ones, so
+// the retained timed count would divide agentTime (still summed over every
+// row) by too few reviews and overstate the average. Summary must print no
+// Agent time line at all there, but still say the detail list is short.
+func TestSummaryOmitsAgentTimeWhenDetailDropped(t *testing.T) {
+	claude := agent.Spec{Tool: "claude"}
+	d := Dir{Loops: 1, Stats: &runner.Stats{}}
+	for range runner.MaxDetailResults + 1 {
+		d.Stats.Add(runner.Result{Review: "a-review", Agent: claude, Status: runner.StatusOK, Tokens: 100, Elapsed: 20 * time.Second})
+	}
+	if dropped := d.Stats.DetailDropped(); dropped != 1 {
+		t.Fatalf("DetailDropped() = %d, want 1 (test setup must pass the cap)", dropped)
+	}
+	var out bytes.Buffer
+	Summary(&out, Palette{}, []Dir{d}, time.Second)
+	got := out.String()
+	if strings.Contains(got, "Agent time:") {
+		t.Errorf("agent time average printed from a truncated detail list:\n%s", got)
+	}
+	if !strings.Contains(got, "earlier ones are counted above but not listed") {
+		t.Errorf("dropped-detail note missing:\n%s", got)
+	}
+}
