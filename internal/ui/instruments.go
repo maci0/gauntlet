@@ -120,6 +120,13 @@ func chart(vals []float64, w, h int) string {
 
 // tailCols returns exactly w columns carrying the last w values, zero padded on
 // the left, plus their peak (floored at 1 so an all-zero series still renders).
+// A non-finite sample is carried as zero: it raises no peak, and left in the
+// column it scaled to a full-height bar through clamp01 (+Inf/peak is +Inf,
+// which clamps to full), putting an unmeasurable spike at the live edge where
+// the eye reads it as the run's peak. A negative sample is carried as zero
+// for the same reason at the other end: a rate cannot be negative, and a
+// column below the baseline would draw as an empty the chart's own baseline
+// already states.
 func tailCols(vals []float64, w int) ([]float64, float64) {
 	if w <= 0 {
 		return nil, 1
@@ -130,7 +137,7 @@ func tailCols(vals []float64, w int) ([]float64, float64) {
 	}
 	peak := 0.0
 	for _, v := range vs {
-		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+		if !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 {
 			peak = max(peak, v)
 		}
 	}
@@ -138,7 +145,12 @@ func tailCols(vals []float64, w int) ([]float64, float64) {
 		peak = 1
 	}
 	cols := make([]float64, w)
-	copy(cols[w-len(vs):], vs)
+	for i, v := range vs {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			continue
+		}
+		cols[w-len(vs)+i] = v
+	}
 	return cols, peak
 }
 
@@ -187,15 +199,23 @@ func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {
 	}
 }
 
-// fmtRate formats a tokens-per-second figure compactly.
+// fmtRate formats a tokens-per-second figure compactly. The .0f branch is
+// bounded below 999.5 -- not 1000 -- so a figure that rounds to 1000 there
+// prints as "1.0k" instead of a unitless "1000" beside the "1.5k" figures
+// past the threshold; and a positive figure under 0.05 prints "<0.1"
+// rather than "0.0", which reads as a measured zero. The activity marker
+// reads itself the same way: zero is a measurement, and a rate too small
+// to print at one decimal is not one.
 func fmtRate(v float64) string {
 	switch {
 	case math.IsNaN(v) || math.IsInf(v, 0) || v <= 0:
 		return "n/a"
-	case v >= 1000:
+	case v >= 999.5:
 		return fmt.Sprintf("%.1fk", v/1000)
 	case v >= 100:
 		return fmt.Sprintf("%.0f", v)
+	case v < 0.05:
+		return "<0.1"
 	default:
 		return fmt.Sprintf("%.1f", v)
 	}

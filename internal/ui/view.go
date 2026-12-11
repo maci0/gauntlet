@@ -502,7 +502,7 @@ func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (strin
 	// reported nothing until then, and a zero read mid-run is taken for a
 	// measurement of nothing.
 	if l.tokens > 0 || l.liveReported {
-		segs = append(segs, styleDim.Render(humanize.Count(l.tokens+l.liveTokens))+styleDim.Render(" tok"))
+		segs = append(segs, styleDim.Render(humanize.Count(boundedToken(l.tokens, l.liveTokens)))+styleDim.Render(" tok"))
 	}
 	if l.tokenRate > 0 {
 		segs = append(segs, styled(hue, fmtRate(l.tokenRate)+"/s"))
@@ -518,7 +518,7 @@ func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (strin
 	// Reasoning: the share of output the model spent before writing anything,
 	// and a marker while it is still spending it. It is drawn subordinate to
 	// the counters, so it is the first one a narrow pane gives up.
-	if t := l.thinkTokens + l.liveThinking; t > 0 {
+	if t := boundedToken(l.thinkTokens, l.liveThinking); t > 0 {
 		segs = append(segs, styleThink.Render(thinkGlyph(m.now, l.lastThinkAt)+" "+humanize.Count(t)))
 	}
 	out := segs[0]

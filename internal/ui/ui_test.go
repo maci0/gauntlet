@@ -1047,6 +1047,15 @@ func TestBoundedTokenRefusesImplausibleFigures(t *testing.T) {
 	if total != 1<<40 {
 		t.Fatalf("saturated total = %d, want %d", total, 1<<40)
 	}
+	// A hostile total past the bound saturates to it rather than folding
+	// through int64 to a negative: at int64's edge the sum wrapped, and
+	// min kept the wrap.
+	if got := boundedToken(math.MaxInt, 1); got != 1<<40 {
+		t.Fatalf("boundedToken(MaxInt, 1) = %d, want saturated %d", got, 1<<40)
+	}
+	if got := boundedToken(-5, 10); got != 10 {
+		t.Fatalf("boundedToken(-5, 10) = %d, want 10", got)
+	}
 }
 
 func TestClamp01HandlesNaNAndBounds(t *testing.T) {
@@ -1079,6 +1088,23 @@ func TestFmtRateSpecialValues(t *testing.T) {
 	if got := fmtRate(1500); got != "1.5k" {
 		t.Fatalf("fmtRate(1500) = %q, want 1.5k", got)
 	}
+	// 999.9 rounds to 1000 at %.0f: the unitless "1000" beside the "1.5k"
+	// branch reads as two magnitudes for one scale. The k branch opens
+	// where %0f would round up to it.
+	if got := fmtRate(999.9); got != "1.0k" {
+		t.Fatalf("fmtRate(999.9) = %q, want 1.0k", got)
+	}
+	if got := fmtRate(999.4); got != "999" {
+		t.Fatalf("fmtRate(999.4) = %q, want 999", got)
+	}
+	// A positive rate under 0.05 is not a measured zero: "0.0" at %.1f
+	// read as the run idling when it was merely slow.
+	if got := fmtRate(0.04); got != "<0.1" {
+		t.Fatalf("fmtRate(0.04) = %q, want <0.1", got)
+	}
+	if got := fmtRate(0.06); got != "0.1" {
+		t.Fatalf("fmtRate(0.06) = %q, want 0.1", got)
+	}
 }
 
 func TestTailColsIgnoresNaN(t *testing.T) {
@@ -1088,6 +1114,40 @@ func TestTailColsIgnoresNaN(t *testing.T) {
 	}
 	if len(cols) != 3 {
 		t.Fatalf("tailCols len = %d, want 3", len(cols))
+	}
+	if cols[1] != 0 {
+		t.Fatalf("tailCols NaN column = %v, want 0 drawn for an unmeasurable sample", cols[1])
+	}
+}
+
+// An infinite sample raised no peak but stayed in its column, where
+// clamp01(+Inf/peak) is full height: the chart drew an unmeasurable spike
+// at the live edge as the run's peak. A negative sample, which no rate
+// can be, drew the same empty its zero baseline already states.
+func TestTailColsCarriesNonFiniteAndNegativeAsZero(t *testing.T) {
+	cols, peak := tailCols([]float64{1, math.Inf(1), -5}, 3)
+	if peak != 1 {
+		t.Fatalf("tailCols peak with Inf = %v, want 1", peak)
+	}
+	if cols[1] != 0 {
+		t.Fatalf("tailCols Inf column = %v, want 0", cols[1])
+	}
+	if cols[2] != 0 {
+		t.Fatalf("tailCols negative column = %v, want 0", cols[2])
+	}
+	// The finite column is the peak and draws full; the infinite one's
+	// column draws the baseline. Before the fix both drew full.
+	if got := stripANSI(chart([]float64{1, math.Inf(1)}, 2, 1)); got != "⣿⣀" {
+		t.Fatalf("chart for [1, Inf] = %q, want %q", got, "⣿⣀")
+	}
+}
+
+func TestAppendRingEmptyCap(t *testing.T) {
+	if got := appendRing(nil, 1, 0); len(got) != 0 {
+		t.Fatalf("appendRing(nil, 1, 0) = %v, want empty", got)
+	}
+	if got := appendRing([]float64{1, 2}, 3, -1); len(got) != 0 {
+		t.Fatalf("appendRing(..., -1) = %v, want empty", got)
 	}
 }
 

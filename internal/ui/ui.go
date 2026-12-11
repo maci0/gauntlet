@@ -701,8 +701,17 @@ func (m *model) sampleActivity() {
 // past the parsers' 1<<40 bound is no measurement (an agent's prose, a
 // replayed journal row), and the sum saturates at the bound rather than
 // wrapping negative: the journal index refuses the same figures, so the
-// dashboard and the index must not disagree about one row.
+// dashboard and the index must not disagree about one row. A hostile total
+// past the bound saturates to it rather than folding through int64: total
+// is only ever a prior boundedToken result, but a total at int64's edge
+// would overflow the sum to a negative that min then kept.
 func boundedToken(total, add int) int {
+	if total < 0 {
+		total = 0
+	}
+	if int64(total) >= maxTokenFigure {
+		return int(maxTokenFigure)
+	}
 	if add <= 0 || int64(add) > maxTokenFigure {
 		return total
 	}
@@ -715,6 +724,9 @@ func boundedToken(total, add int) int {
 var maxTokenFigure int64 = 1 << 40
 
 func appendRing(vals []float64, v float64, maxLen int) []float64 {
+	if maxLen <= 0 {
+		return vals[:0]
+	}
 	if len(vals) >= maxLen {
 		// Shift in place: appending past the cap and reslicing left the
 		// backing array drifting forward and regrowing, where the retained
