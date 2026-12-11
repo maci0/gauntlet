@@ -58,8 +58,17 @@ func TestZeroTimeoutMeansUnlimited(t *testing.T) {
 // real timeout reports TimedOut at once, the same outcome on a fast host
 // and a loaded one. This is the seam a seeded replay drives: the timeout
 // is a function of the run's clock, not of wall time spent in the child.
+//
+// The verdict reads TimedOut alone, never wall time: a loaded host can
+// stall process start past any fixed bound while the injected timer
+// still fired first, so a time.Since limit fails an unchanged build for
+// host load rather than for firing on the real clock -- the opposite of
+// the same-outcome-on-a-loaded-host claim above. A child whose sleep
+// ends before its own expiry cannot pass here (its timeout is an hour
+// and the fake sleeps thirty seconds), so TimedOut already proves the
+// injected channel, not the child's clock, ended the launch; the test
+// binary's own timeout bounds a hang.
 func TestLaunchTimeoutFiresOnInjectedTimer(t *testing.T) {
-	started := time.Now()
 	_, res := runFakeProc(t, "sleep 30", func(o *procOpts) {
 		o.Timeout = time.Hour
 		o.After = func(time.Duration) <-chan time.Time {
@@ -70,9 +79,6 @@ func TestLaunchTimeoutFiresOnInjectedTimer(t *testing.T) {
 	})
 	if !res.TimedOut {
 		t.Fatalf("pinned timer did not time the launch out: %+v", res)
-	}
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
-		t.Fatalf("pinned timer took %v of wall time; timeout must fire on the injected clock", elapsed)
 	}
 }
 
