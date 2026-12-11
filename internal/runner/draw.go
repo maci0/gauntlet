@@ -111,6 +111,22 @@ func SeedOrClock(seed uint64, now func() time.Time) uint64 {
 	if t.IsZero() {
 		return 1
 	}
+	// UnixNano is undefined outside 1678-2262: it wraps onto an
+	// in-range instant's count, so a clock there (a stepped wall
+	// clock, a test double) would replay the wrapped instant's seed.
+	// Mix seconds and nanoseconds instead for those, keeping the
+	// in-range mapping below untouched. The bound is the exact
+	// MaxInt64-nanosecond edge: second 9223372036 is in range only
+	// up to 854775807ns past it; -9223372036 is in range throughout,
+	// as its span sits inside [MinInt64, MaxInt64].
+	if sec := t.Unix(); sec < -9223372036 || sec > 9223372036 ||
+		(sec == 9223372036 && t.Nanosecond() > 854775807) {
+		u := mix64(uint64(sec) ^ uint64(uint32(t.Nanosecond()))*0x9e3779b97f4a7c15)
+		if u == 0 {
+			return 1
+		}
+		return u
+	}
 	// A pre-epoch clock (a stepped wall clock, a test double) has a
 	// negative UnixNano; as uint64 it wraps to near MaxUint64, a seed no
 	// post-epoch replay of the same instant reproduces. Fold the sign
