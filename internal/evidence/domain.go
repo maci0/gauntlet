@@ -40,8 +40,12 @@ func maskNonCode(head []byte) []byte {
 		// not part of either branch in the regex).
 		if c == '#' || c == '/' && i+1 < len(head) && head[i+1] == '/' {
 			out = append(out, ' ')
-			for i < len(head) && head[i] != '\n' {
-				i++
+			// To the newline (kept, as before) or EOF, found by the
+			// assembly IndexByte instead of a per-byte walk.
+			if idx := bytes.IndexByte(head[i:], '\n'); idx >= 0 {
+				i += idx
+			} else {
+				i = len(head)
 			}
 			continue
 		}
@@ -97,16 +101,33 @@ func maskNonCode(head []byte) []byte {
 		if c == '`' {
 			out = append(out, ' ')
 			i++
-			for i < len(head) && head[i] != '`' {
-				i++
-			}
-			if i < len(head) {
-				i++
+			if idx := bytes.IndexByte(head[i:], '`'); idx >= 0 {
+				i += idx + 1
+			} else {
+				i = len(head)
 			}
 			continue
 		}
-		out = append(out, c)
-		i++
+		// Ordinary run: copy the stretch up to the next byte that can
+		// open a masked span ('"', '\'', '`', '#') or a comment ('/').
+		// The per-byte append above paid a bounds check and a copy per
+		// byte over the overwhelmingly-code head; one IndexAny-free
+		// scan (bytes.IndexByte on the rarest of the openers is not
+		// enough -- any of the five ends the run) still walks bytes
+		// once, but the copy is a single memmove. The run always
+		// advances at least one byte (c itself is none of the
+		// openers: every opener was handled above), so no spin.
+		j := i + 1
+		for j < len(head) {
+			switch head[j] {
+			case '"', '\'', '`', '#', '/':
+				goto run
+			}
+			j++
+		}
+	run:
+		out = append(out, head[i:j]...)
+		i = j
 	}
 	return out
 }
@@ -362,19 +383,31 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 		id := [2]int{start, end}
 		start = end
 		rawBytes := code[id[0]:id[1]]
-		lowerBuf = append(lowerBuf[:0], rawBytes...)
-		for i, c := range lowerBuf {
-			if 'A' <= c && c <= 'Z' {
-				lowerBuf[i] = c + ('a' - 'A')
-			}
-		}
+		// One fused pass builds nameBuf (lowercased, '_' dropped) -- the
+		// buffer every unconditional check reads -- instead of first
+		// lowercasing into lowerBuf and then re-walking it to filter:
+		// two passes and two writes per byte over every identifier in
+		// every 4 KiB head. lowerBuf is built lazily below, only for
+		// the callable branch that reads lower (operation/constructor
+		// prefixes); most identifiers are not callable and never pay
+		// for a second copy. The fold is inline ASCII, exactly the
+		// strings.ToLower this already relied on for [A-Za-z_$] ids.
 		nameBuf = nameBuf[:0]
-		for _, c := range lowerBuf {
-			if c != '_' {
-				nameBuf = append(nameBuf, c)
+		for _, c := range rawBytes {
+			if c == '_' {
+				continue
 			}
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			nameBuf = append(nameBuf, c)
 		}
-		name, lower := nameBuf, lowerBuf
+		name := nameBuf
+		// lower aliases nameBuf until the callable branch materializes
+		// it; nothing reads lower before that branch (the suffix,
+		// aggregate, state, rejection, and keyword checks all read
+		// name or rawBytes). Declared here so the branch reuses it.
+		lower := nameBuf
 		// Bucket by last byte: most identifiers end in a byte no suffix
 		// ends in, and HasSuffix still memeq-compared every suffix of that
 		// length. Grouping by the byte both sides already read turns the
@@ -416,6 +449,16 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 		// first hit for the same reason the bucket walks do: it can only
 		// set the flag.
 		if callable {
+			// Materialize lower (lowercased, '_' kept) only here: it is
+			// the one consumer that prefixes against the underscored
+			// spelling. Reuse the scratch the old eager pass filled.
+			lowerBuf = append(lowerBuf[:0], rawBytes...)
+			for i, c := range lowerBuf {
+				if 'A' <= c && c <= 'Z' {
+					lowerBuf[i] = c + ('a' - 'A')
+				}
+			}
+			lower = lowerBuf
 			if !constructor {
 				for _, value := range domainValueNames {
 					if bytes.Equal(name, value) || bytes.HasSuffix(name, value) && bytes.HasPrefix(lower, domainNewPrefix) {
