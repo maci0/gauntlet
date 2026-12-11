@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/maci0/gauntlet/internal/evidence"
 	"github.com/maci0/gauntlet/internal/gitx"
 )
 
@@ -19,10 +20,12 @@ import (
 const splitEntriesMax = 20
 
 // splitShards divides a file listing into n disjoint scopes for the copies of
-// one --split review. A scope entry is a directory ("dir/") or a file. The
-// tree is cut at the top level, then the largest directory is split into its
-// children until none holds more than half a shard or the units would not fit
-// the shards' entry caps; units are dealt largest first to the lightest shard.
+// one --split review. Only source files are dealt (non-code files are in no
+// scope) unless the tree has none. A scope entry is a directory ("dir/") or a
+// file. The tree is cut at the top level, then the largest directory is split
+// into its children until none holds more than half a shard; a directory
+// whose children would overflow the shards' entry caps stays whole. Units are
+// dealt largest first to the lightest shard.
 // The result depends on the listing alone. A shard is empty when there are
 // fewer units than copies.
 //
@@ -55,11 +58,18 @@ func splitShards(files []string, n int) [][]string {
 		}
 		return out
 	}
+	// Only code is dealt: a copy handed LICENSE and a lockfile spends a whole
+	// agent run on nothing. A tree with no code splits what it has.
+	if code := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return !evidence.IsSource(f) }); len(code) > 0 {
+		files = code
+	}
 	units := group("", files)
+	whole := map[string]bool{} // directories too wide to name child by child
 	for {
 		i := -1
 		for j, u := range units {
-			if strings.HasSuffix(u.name, "/") && len(u.files) > 1 && (i < 0 || len(u.files) > len(units[i].files)) {
+			if strings.HasSuffix(u.name, "/") && len(u.files) > 1 && !whole[u.name] &&
+				(i < 0 || len(u.files) > len(units[i].files)) {
 				i = j
 			}
 		}
@@ -68,7 +78,10 @@ func splitShards(files []string, n int) [][]string {
 		}
 		children := group(units[i].name, units[i].files)
 		if len(units)-1+len(children) > splitEntriesMax*n {
-			break // the units would no longer fit the shards' scope blocks
+			// Kept whole, and the next largest is tried: one flat directory
+			// must not stop a deep one from being split.
+			whole[units[i].name] = true
+			continue
 		}
 		units = slices.Concat(units[:i], children, units[i+1:])
 	}

@@ -24,6 +24,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Changed
 
+- `--split` divides only source files, so no copy is handed just config or
+  docs. A directory too wide to name file by file no longer stops the other
+  directories from being split: a flat `tests/` used to leave `src/` whole in
+  one copy. A set name now splits each review in the set
+  (`--split cpu-performance=3`).
 - `doc-review` also uses `proselint` and `write-good` when they are installed,
   for the wording tells its prose rules name.
 - `doc-review` also applies the US Federal Plain Language Guidelines: "must"

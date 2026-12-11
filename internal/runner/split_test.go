@@ -58,8 +58,13 @@ func TestSplitShardsCoverEveryFileOnce(t *testing.T) {
 					hits++
 				}
 			}
-			if hits != 1 {
-				t.Fatalf("n=%d: %s is in %d shards, want 1", n, f, hits)
+			// Source is in exactly one shard; non-code files are in none.
+			want := 0
+			if strings.HasSuffix(f, ".go") {
+				want = 1
+			}
+			if hits != want {
+				t.Fatalf("n=%d: %s is in %d shards", n, f, hits)
 			}
 		}
 		if again := splitShards(files, n); !slices.EqualFunc(shards, again, slices.Equal[[]string]) {
@@ -157,5 +162,53 @@ func TestSplitNeedsLanes(t *testing.T) {
 	cfg.Split = map[string]int{"sec-review": 2}
 	if _, err := New(t.Context(), cfg, NewBus()); err == nil {
 		t.Fatal("--split with --jobs 1 accepted")
+	}
+}
+
+// A tree shaped like a real project: a flat test directory too wide to split
+// into named children, a deep source tree, and a root of config files. The
+// deep tree is still split, every copy gets source to review, and no copy is
+// handed only config files.
+func TestSplitShardsSpreadSourceNotConfig(t *testing.T) {
+	var files []string
+	for i := range 300 {
+		files = append(files, fmt.Sprintf("tests/test_%03d.py", i))
+	}
+	for d := range 12 {
+		for f := range 25 {
+			files = append(files, fmt.Sprintf("src/pkg/m%02d/f%02d.py", d, f))
+		}
+	}
+	files = append(files, ".gitignore", "LICENSE", "README.md", "uv.lock", "pyproject.toml",
+		".clang-format", "Makefile", "biome.json", "CHANGELOG.md", "NOTICE",
+		"docs/guide.md", ".github/workflows/ci.yml")
+	shards := splitShards(files, 10)
+	sourceIn := func(s []string) int {
+		n := 0
+		for _, f := range files {
+			if strings.HasSuffix(f, ".py") && covers(s, f) {
+				n++
+			}
+		}
+		return n
+	}
+	for k, s := range shards {
+		if len(s) > 0 && sourceIn(s) == 0 {
+			t.Errorf("shard %d holds no source, only %v", k, s)
+		}
+	}
+	if slices.ContainsFunc(shards, func(s []string) bool { return slices.Contains(s, "src/") }) {
+		t.Errorf("src/ went to one copy whole: %v", shards)
+	}
+	for _, f := range files {
+		hits := 0
+		for _, s := range shards {
+			if covers(s, f) {
+				hits++
+			}
+		}
+		if hits > 1 {
+			t.Fatalf("%s is in %d shards", f, hits)
+		}
 	}
 }

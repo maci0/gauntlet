@@ -13,6 +13,7 @@ import (
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/journal"
+	"github.com/maci0/gauntlet/internal/prompt"
 )
 
 func TestExpandPath(t *testing.T) {
@@ -311,5 +312,28 @@ func TestALegacyStateTreeMovesOnFirstUse(t *testing.T) {
 	}
 	if _, _, errOut := runBoth(t, []string{"runs", "--json"}); strings.Contains(errOut, "Warning") {
 		t.Errorf("the move was announced a second time:\n%s", errOut)
+	}
+}
+
+// A set name splits each of its reviews; naming a review twice keeps the
+// larger count.
+func TestSplitInExpandsSets(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"sec-review", "deps-review", "doc-review"} {
+		if err := os.WriteFile(filepath.Join(dir, n+".md"), []byte("Your goal is to test "+n+".\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set, _, err := prompt.Discover(t.Context(), dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &dirRun{set: set}
+	got, err := splitIn(d, &options{split: map[string]int{"security": 2, "sec": 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["sec-review"] != 3 || got["deps-review"] != 2 || got["doc-review"] != 0 {
+		t.Fatalf("split = %v", got)
 	}
 }

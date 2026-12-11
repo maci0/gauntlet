@@ -1722,3 +1722,9 @@ func asciiFold(dst, b []byte) []byte {
 	}
 	return dst
 }
+
+// IsSource reports whether path is code by its extension, the test the
+// suggester applies.
+func IsSource(path string) bool {
+	return sourceExts[foldKey(filepath.Ext(path))]
+}

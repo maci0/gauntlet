@@ -489,9 +489,9 @@ func confirm(out io.Writer, opts *options, n int) bool {
 	return yes
 }
 
-// splitIn resolves each --split name to the one review it names here, the
-// "-review" suffix optional as in --reviews. A set name is refused: a split
-// divides one review's pass.
+// splitIn resolves each --split name to the reviews it names here, the
+// "-review" suffix optional as in --reviews; a set splits each of its
+// reviews. A review two entries name keeps the larger count.
 func splitIn(d *dirRun, opts *options) (map[string]int, error) {
 	if len(opts.split) == 0 {
 		return nil, nil
@@ -502,10 +502,9 @@ func splitIn(d *dirRun, opts *options) (map[string]int, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(names) != 1 {
-			return nil, fmt.Errorf("--split %s names a set of %d reviews; name one review", name, len(names))
+		for _, r := range names {
+			out[r] = max(out[r], n)
 		}
-		out[names[0]] = n
 	}
 	return out, nil
 }
