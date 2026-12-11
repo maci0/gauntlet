@@ -263,8 +263,24 @@ TEST_TIMEOUT ?= 60m
 # only a run where no package matched is refused: the other packages
 # reporting `[no tests to run]` is the expected shape of a pattern that
 # lives in one package.
+#
+# A speed flag (-bench/-cpuprofile/-memprofile) beside -race or -cover is
+# refused before anything compiles: TESTFLAGS is the one place a caller
+# can pair them, because the Makefile's own lines never do, and the figure
+# would otherwise be the detector's cost read as the program's
+# (TestMakefileSpeedFiguresRunInShippedMode). The expansion is matched as
+# words so `-benchtime` alone (no -bench) and a test name containing
+# "bench" do not trip it; `make bench` is the shipped-mode runner.
 define RUN_TESTS
-	@log="$(TMPDIR)/test.$$$$.log"; \
+	@case " $(TESTFLAGS) " in \
+		*" -bench"*|*" -bench="*|*" -cpuprofile"*|*" -cpuprofile="*|*" -memprofile"*|*" -memprofile="*) \
+			case " $(TESTFLAGS) " in \
+				*" -race"*|*" -race="*|*" -cover"*|*" -cover="*|*" -coverprofile"*) \
+					echo "test: a speed figure (-bench/-cpuprofile/-memprofile) under -race/-cover times the instrumentation, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
+					exit 1 ;; \
+			esac ;; \
+	esac; \
+	log="$(TMPDIR)/test.$$$$.log"; \
 	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -v -timeout=$(TEST_TIMEOUT) -run '$(RUN)' $(1) 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
@@ -397,8 +413,16 @@ cover: ## test coverage summary, gated by COVER_MIN
 # unshuffled suite is a different gate than the one that set COVER_MIN, and
 # without -v a skipped test reports nothing for the tally below to count. The
 # coverprofile is named after TESTFLAGS so a caller-supplied one cannot
-# redirect the file the floor below reads.
-	@log="$(DIST)/coverage.log"; \
+# redirect the file the floor below reads. A speed flag in TESTFLAGS is
+# refused for the RUN_TESTS reason: this recipe always passes
+# -coverprofile, so any -bench/-cpuprofile/-memprofile here would time
+# covered code.
+	@case " $(TESTFLAGS) " in \
+		*" -bench"*|*" -bench="*|*" -cpuprofile"*|*" -cpuprofile="*|*" -memprofile"*|*" -memprofile="*) \
+			echo "cover: a speed figure (-bench/-cpuprofile/-memprofile) under -coverprofile times the instrumentation, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
+			exit 1 ;; \
+	esac; \
+	log="$(DIST)/coverage.log"; \
 	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -v -timeout=$(TEST_TIMEOUT) -coverprofile="$(DIST)/coverage.out" ./... 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
@@ -943,6 +967,10 @@ host-artifact: ## print the path dist/ uses for the binary built for this host
 # passes dist and fails only where it is used. Both workflows that build one
 # run this target instead of the same block of shell twice, so the check a
 # release is gated on is the one a contributor can run by hand before tagging.
+# The version line also names the build mode (`(plain)`): a release binary
+# must report the plain mode, so a race or covered build staged as the asset
+# fails here rather than passing on version alone and carrying its
+# instrumentation into a figure a reader takes beside it.
 .PHONY: smoke
 smoke: ## run the host binary dist built and check the version it reports
 	@binary="$$($(MAKE) --no-print-directory host-artifact VERSION=$(VERSION))"; \
@@ -952,8 +980,8 @@ smoke: ## run the host binary dist built and check the version it reports
 	}; \
 	got="$$("$$binary" version)"; \
 	echo "$$binary: $$got"; \
-	[ "$$got" = "$(BINARY) $(VERSION)" ] || { \
-		echo "smoke: $$binary reports \"$$got\", want \"$(BINARY) $(VERSION)\"" >&2; \
+	[ "$$got" = "$(BINARY) $(VERSION) (plain)" ] || { \
+		echo "smoke: $$binary reports \"$$got\", want \"$(BINARY) $(VERSION) (plain)\"" >&2; \
 		exit 1; \
 	}
 

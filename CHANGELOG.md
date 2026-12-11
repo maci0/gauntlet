@@ -28,6 +28,16 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   renders it (928px, and 1856px for retina) instead of the 2574px original on
   every visit, and loads lazily below the first paint; the wordmark above
   the fold is marked high priority.
+- Text `gauntlet version` now names the build mode beside the version
+  (`gauntlet <version> (plain)`), as JSON's `build_mode` already did, so a
+  figure copied from the text line cannot be read alike for a release build
+  and a race-detector build. `make smoke` requires the `(plain)` suffix: a
+  release asset reporting `race` or `cover` fails the check rather than
+  passing on version alone. Putting a speed flag (`-bench`,
+  `-cpuprofile`, `-memprofile`) in `TESTFLAGS` beside `-race` or `-cover`
+  on `make test`, `test-pkg`, `test-fast`, or `cover` is refused before
+  anything compiles and points at `make bench`, instead of timing the
+  instrumentation as the program's speed.
 - Ctrl-C during `gauntlet update`, `doctor`, `runs`, `show`, and the other
   commands that run no reviews stops them on the first press. It used to print
   the review run's "Finishing" line and carry on. `gauntlet update` also

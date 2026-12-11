@@ -231,21 +231,27 @@ func TestOutputSelectionAndEnvelopes(t *testing.T) {
 	}
 	noEnvelope(t, errOut)
 
+	// Text names the build mode beside the version as JSON does: a figure
+	// copied from this line must not read alike for a plain release build
+	// and a race-detector build. This test binary records a mode, so the
+	// line carries it; the bare `gauntlet <version>` form is only the
+	// no-build-info fallback.
+	wantText := "gauntlet " + version + " (" + buildModeOf() + ")\n"
 	code, out, errOut = runBoth(t, []string{"version", "-o", "text"})
-	if code != exitOK || out != "gauntlet "+version+"\n" {
-		t.Fatalf("version -o text: exit %d stdout %q stderr %q", code, out, errOut)
+	if code != exitOK || out != wantText {
+		t.Fatalf("version -o text: exit %d stdout %q stderr %q, want %q", code, out, errOut, wantText)
 	}
 	noEnvelope(t, errOut)
 
 	code, out, _ = runBoth(t, []string{"version"})
-	if code != exitOK || out != "gauntlet "+version+"\n" {
-		t.Fatalf("version auto: exit %d stdout %q", code, out)
+	if code != exitOK || out != wantText {
+		t.Fatalf("version auto: exit %d stdout %q, want %q", code, out, wantText)
 	}
 
 	// --json=false is a boolean value, not a request for the envelope.
 	code, out, errOut = runBoth(t, []string{"--json=false", "version"})
-	if code != exitOK || out != "gauntlet "+version+"\n" {
-		t.Fatalf("--json=false version: exit %d stdout %q stderr %q", code, out, errOut)
+	if code != exitOK || out != wantText {
+		t.Fatalf("--json=false version: exit %d stdout %q stderr %q, want %q", code, out, errOut, wantText)
 	}
 	noEnvelope(t, errOut)
 

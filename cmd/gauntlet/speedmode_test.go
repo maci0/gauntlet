@@ -94,10 +94,14 @@ func logicalLines(text string) []string {
 // a figure taken under either cannot stand beside a release number. The
 // guard below fails any `go test` command in the Makefile that carries
 // -bench, -cpuprofile, or -memprofile together with -race or -cover (or a
-// coverprofile, which is coverage), naming the command. Naming the
-// sanctioned targets is the Makefile's bench comment, not this test's job:
-// this test enforces the instrumentation rule and the bench target's plain
-// shape.
+// coverprofile, which is coverage), naming the command, and the dry runs
+// below fail the same pairing when it arrives through TESTFLAGS, which no
+// Makefile line spells out: `make test TESTFLAGS='-race -bench=.'` once
+// expanded to a benchmark timed under the detector while this text scan
+// read clean, because the -race sat in a variable, not on the line. Naming
+// the sanctioned targets is the Makefile's bench comment, not this test's
+// job: this test enforces the instrumentation rule and the bench target's
+// plain shape.
 func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	text := makefileText(t)
 	// $(TESTFLAGS) carries the instrumentation a recipe never spells out:
@@ -121,6 +125,13 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 			continue
 		}
 		if !strings.Contains(line, "go test") && !strings.Contains(line, "$(GO) test") && !strings.Contains(line, "`go test") {
+			continue
+		}
+		// The Makefile's own TESTFLAGS guard echoes the flag names it
+		// refuses and expands $(GO) test on the same logical line; it is
+		// the refusal, not a timed command, so the scan must not read it
+		// as one (as the "echoed bench help" case below pins).
+		if strings.Contains(line, "a speed figure (-bench") {
 			continue
 		}
 		flags := speedFlags(line)
@@ -251,6 +262,45 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		if benchtimePinned(cmd) {
 			t.Errorf("a calibrated bench (no iteration count, or a duration) must not be refused:\n%s", cmd)
 		}
+	}
+	// A speed flag smuggled in through TESTFLAGS lands on the same
+	// expanded `go test` line the text scan above reads in the Makefile,
+	// so the dry run must refuse the pairing there too. This is the
+	// expansion a contributor reaches for to time one package from the
+	// test target they already know; `make bench` is the shipped-mode
+	// runner it must be sent to instead.
+	for _, tc := range []struct {
+		target string
+		args   []string
+	}{
+		{"test", []string{"TESTFLAGS=-race -bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-race -bench=."}},
+		{"test-fast", []string{"PKG=./internal/journal", "TESTFLAGS=-cover -cpuprofile=cpu.out"}},
+		{"cover", []string{"TESTFLAGS=-race -bench=."}},
+	} {
+		got := dryRun(tc.target, tc.args...)
+		if !strings.Contains(got, "-bench") && !strings.Contains(got, "-cpuprofile") && !strings.Contains(got, "-memprofile") {
+			t.Fatalf("make %s TESTFLAGS=%v expansion carries no speed flag, so the guard below tested nothing:\n%s", tc.target, tc.args, got)
+		}
+		if !strings.Contains(got, "speed figure") {
+			t.Fatalf("make %s with a speed figure under -race/-cover via TESTFLAGS must refuse it and name make bench, got:\n%s", tc.target, got)
+		}
+	}
+	// A plain test run through TESTFLAGS keeps working: only the pairing
+	// is refused, not the flag variable itself. The dry run prints the
+	// guard's own echo text, so compare the expanded `go test` line: it
+	// must carry no speed flag for the plain case to pass this check.
+	plain := dryRun("test-pkg", "PKG=./internal/journal", "TESTFLAGS=-shuffle=on -v")
+	start := strings.Index(plain, "{ TMPDIR=")
+	if start < 0 {
+		t.Fatalf("plain dry run carries no go test invocation:\n%s", plain)
+	}
+	invocation := plain[start:]
+	if end := strings.Index(invocation, "; echo"); end >= 0 {
+		invocation = invocation[:end]
+	}
+	if strings.Contains(invocation, "-bench") || strings.Contains(invocation, "-cpuprofile") || strings.Contains(invocation, "-memprofile") {
+		t.Fatalf("a plain TESTFLAGS expansion carries a speed flag:\n%s", invocation)
 	}
 }
 

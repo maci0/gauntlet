@@ -66,7 +66,7 @@ func TestLogFilePermissions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := prefix + "gauntlet " + version + "\n"; string(data) != want || prefix+got != want {
+			if want := prefix + "gauntlet " + version + " (" + buildModeOf() + ")\n"; string(data) != want || prefix+got != want {
 				t.Errorf("log = %q, stdout = %q, want %q", data, got, want)
 			}
 		})

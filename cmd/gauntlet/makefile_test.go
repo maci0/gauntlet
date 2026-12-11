@@ -735,7 +735,27 @@ func TestMakefileTestFastDropsOnlyTheRaceDetector(t *testing.T) {
 		return string(out)
 	}
 
-	fast := flags("test-fast")
+	// Only the expanded `go test` line counts: the shared recipe now
+	// carries a guard whose echo text names -race, and a dry run prints
+	// that text whether or not the flag reaches the compiler.
+	goTestLine := func(dry string) string {
+		t.Helper()
+		// The recipe is one physical line holding both the guard and the
+		// invocation; the `{ TMPDIR=... go test ...;` segment is the part
+		// that reaches the compiler.
+		start := strings.Index(dry, "{ TMPDIR=")
+		if start < 0 {
+			t.Fatalf("dry run carries no go test invocation:\n%s", dry)
+		}
+		rest := dry[start:]
+		end := strings.Index(rest, "; echo")
+		if end < 0 {
+			t.Fatalf("dry run carries no go test invocation:\n%s", dry)
+		}
+		return rest[:end]
+	}
+
+	fast := goTestLine(flags("test-fast"))
 	if strings.Contains(fast, "-race") {
 		t.Fatalf("make test-fast still passes -race, so it is the slow loop under a new name:\n%s", fast)
 	}
@@ -745,7 +765,7 @@ func TestMakefileTestFastDropsOnlyTheRaceDetector(t *testing.T) {
 	if !strings.Contains(fast, "-shuffle=on") {
 		t.Fatalf("make test-fast dropped -shuffle=on, so it is not the run test-pkg does:\n%s", fast)
 	}
-	if !strings.Contains(flags("test-pkg"), "-race") {
+	if !strings.Contains(goTestLine(flags("test-pkg")), "-race") {
 		t.Fatal("make test-pkg no longer passes -race, so the gate a contributor runs before pushing stopped checking for races")
 	}
 }
@@ -923,7 +943,7 @@ func TestSmokeTargetRunsTheHostArtifact(t *testing.T) {
 	for _, want := range []string{
 		"host-artifact VERSION=$(VERSION)",
 		`"$$binary" version`,
-		`[ "$$got" = "$(BINARY) $(VERSION)" ]`,
+		`[ "$$got" = "$(BINARY) $(VERSION) (plain)" ]`,
 	} {
 		if !strings.Contains(recipe, want) {
 			t.Errorf("make smoke missing %q", want)
@@ -942,8 +962,13 @@ func TestSmokePassesAndFailsOnWhatTheBinaryReports(t *testing.T) {
 		reports string
 		wantErr bool
 	}{
-		{name: "stamped", reports: "gauntlet " + version},
-		{name: "wrong version", reports: "gauntlet 0.0.1", wantErr: true},
+		{name: "stamped plain", reports: "gauntlet " + version + " (plain)"},
+		// A release asset reporting an instrumented mode is not the plain
+		// build its name claims, even at the right version: smoke refuses
+		// it so a race/cover binary never stands in for a shipped figure.
+		{name: "stamped but race", reports: "gauntlet " + version + " (race)", wantErr: true},
+		{name: "stamped with no mode", reports: "gauntlet " + version, wantErr: true},
+		{name: "wrong version", reports: "gauntlet 0.0.1 (plain)", wantErr: true},
 		{name: "not the binary", reports: "segfault", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

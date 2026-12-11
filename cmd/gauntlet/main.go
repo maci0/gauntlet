@@ -377,7 +377,17 @@ func run(argv []string) (code int) {
 		if opts.wantsJSON() {
 			return writeVersionJSON(stdout)
 		}
-		if _, err := fmt.Fprintf(stdout, "gauntlet %s\n", version); err != nil {
+		// The mode rides beside the version in text too, not only in JSON:
+		// a figure copied from this line (a benchmark transcript, a
+		// `make smoke` log) otherwise reads alike for a plain release build
+		// and a race-detector build, which differ in instrumentation and
+		// in what a timing taken beside them means. No build info recorded
+		// means mode "" and the bare line, as writeVersionJSON's omitempty.
+		line := "gauntlet " + version
+		if mode := buildModeOf(); mode != "" {
+			line += " (" + mode + ")"
+		}
+		if _, err := fmt.Fprintf(stdout, "%s\n", line); err != nil {
 			return failExit("failed", fmt.Sprintf("cannot write the version: %v", err))
 		}
 		return exitOK
