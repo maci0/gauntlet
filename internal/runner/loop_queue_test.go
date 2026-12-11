@@ -6,6 +6,7 @@ package runner
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -193,5 +194,72 @@ func TestScopeForHandsEachLaneItsOwnBand(t *testing.T) {
 	}
 	if got := r.scopeFor(1, wt); !slices.Equal(got, band1) {
 		t.Errorf("lane 1 scope after lane 0 cleared = %v, want its band %v", got, band1)
+	}
+}
+
+// TestSplitShardsPartitionEveryFileOnceAtOddSizes pins the banded-vs-
+// one-thread partition contract at sizes the balanced fixtures skip:
+// odd file counts, fewer files than bands, and one file. The one-thread
+// cut is splitShards itself; the banded form is its shards read back
+// through covers, so the assertion is that the bands partition the
+// listing: every source file in exactly one band, no band naming a
+// file twice, and every band non-empty exactly when there are at
+// least as many files as bands (an empty band is the caller's skip
+// signal, never an unscoped fallback). A dealing fault that dropped
+// the last short batch, dealt a unit twice, or started a band one
+// unit late at an odd size passes the balanced cover test and is
+// caught here. Non-source files stay in no band, as in
+// TestSplitShardsCoverEveryFileOnce.
+func TestSplitShardsPartitionEveryFileOnceAtOddSizes(t *testing.T) {
+	listing := func(n int) []string {
+		files := make([]string, 0, n+1)
+		for i := range n {
+			files = append(files, fmt.Sprintf("pkg%02d/f%d.go", i%3, i))
+		}
+		return append(files, "README.md")
+	}
+	for _, tc := range []struct{ files, bands int }{
+		{1, 4}, {2, 4}, {5, 4}, {7, 3}, {11, 5}, {3, 2},
+	} {
+		files := listing(tc.files)
+		shards := splitShards(files, tc.bands)
+		if len(shards) != tc.bands {
+			t.Fatalf("files=%d bands=%d: %d shards, want %d", tc.files, tc.bands, len(shards), tc.bands)
+		}
+		for _, f := range files {
+			hits := 0
+			for _, s := range shards {
+				if covers(s, f) {
+					hits++
+				}
+			}
+			want := 0
+			if strings.HasSuffix(f, ".go") {
+				want = 1
+			}
+			if hits != want {
+				t.Fatalf("files=%d bands=%d: %s in %d shards, want %d: %v", tc.files, tc.bands, f, hits, want, shards)
+			}
+		}
+		for k, s := range shards {
+			if len(s) > splitEntriesMax {
+				t.Errorf("files=%d bands=%d: shard %d has %d entries, over cap %d", tc.files, tc.bands, k, len(s), splitEntriesMax)
+			}
+			seen := map[string]bool{}
+			for _, e := range s {
+				if seen[e] {
+					t.Errorf("files=%d bands=%d: shard %d names %q twice: %v", tc.files, tc.bands, k, e, s)
+				}
+				seen[e] = true
+			}
+			if tc.files >= tc.bands && len(s) == 0 {
+				t.Errorf("files=%d bands=%d: shard %d empty, want work while files outnumber bands: %v", tc.files, tc.bands, k, shards)
+			}
+		}
+		reversed := slices.Clone(files)
+		slices.Reverse(reversed)
+		if got := splitShards(reversed, tc.bands); !slices.EqualFunc(shards, got, slices.Equal[[]string]) {
+			t.Fatalf("files=%d bands=%d: reversed listing cut %v, want %v", tc.files, tc.bands, got, shards)
+		}
 	}
 }
