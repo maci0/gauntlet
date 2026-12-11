@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -590,7 +591,95 @@ func TestWatchContextCancel(t *testing.T) {
 // Dropping a handoff is the half of read-once that a power cut can undo, so
 // the removal is synced and a second drop of the same file is the outcome the
 // unlink wanted rather than a failure: the successor is the only reader, and
-// it is the reader that just read.
+// it is the reader that just read. (That test follows the Reexec tests below.)
+
+// Reexec with no target is the reload that must refuse before it execs: an
+// empty path reaching syscall.Exec would fail obscurely (or, if the guard
+// were dropped, exec "" with the filtered env), and the caller in
+// cmd/gauntlet/reload.go would report a generic exec error for a
+// configuration mistake. The guard names it directly.
+func TestReexecRefusesEmptyPath(t *testing.T) {
+	if err := Reexec("", "/tmp/state.json", []string{"run"}); err == nil ||
+		!strings.Contains(err.Error(), "no executable") {
+		t.Fatalf("Reexec with empty path = %v, want the no-executable refusal", err)
+	}
+}
+
+// A successor binary that does not exist (or is not executable) must come
+// back as a wrapped exec error naming the path, not a silent success: the
+// caller reports the reload as failed and the run continues on the old
+// binary. Dropping the wrap (returning the raw syscall error, or nil) would
+// either lose the path the operator needs or claim a reload that never
+// happened while the state handoff sits orphaned.
+func TestReexecReportsMissingSuccessor(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-such-binary")
+	err := Reexec(missing, filepath.Join(t.TempDir(), "state.json"), []string{"run"})
+	if err == nil {
+		t.Fatal("Reexec to a missing binary succeeded; the run would believe it reloaded")
+	}
+	if !strings.Contains(err.Error(), missing) {
+		t.Fatalf("Reexec error %q does not name the missing successor %q", err, missing)
+	}
+}
+
+// Reexec is also exercised end-to-end via a child that re-execs a helper
+// script and records its argv/env, pinning that stale GAUNTLET_STATE entries
+// are stripped and the new statePath appended (a duplicate would leave the
+// successor reading the predecessor's handoff). The child branch runs only
+// under the marker env var, mirroring TestAssertSurfaceUnchangedFailsOnMismatch
+// in contracttest.
+func TestReexecStripsStaleStateEnv(t *testing.T) {
+	if os.Getenv("GAUNTLET_REEXEC_CHILD") != "" {
+		// Child: replace ourselves with /bin/sh echoing argv+env markers.
+		// If Reexec ever execs the wrong binary or keeps the stale var,
+		// the marker file names it.
+		marker := os.Getenv("GAUNTLET_REEXEC_MARKER")
+		script := "#!/bin/sh\n" +
+			"printf 'argv:%s\\n' \"$*\" > \"" + marker + "\"\n" +
+			"printf 'state:%s\\n' \"$GAUNTLET_STATE\" >> \"" + marker + "\"\n" +
+			"env | grep -c '^GAUNTLET_STATE=' >> \"" + marker + "\"\n"
+		bin := filepath.Join(filepath.Dir(marker), "successor.sh")
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := Reexec(bin, filepath.Join(filepath.Dir(marker), "new-state.json"), []string{"run", "--reviews", "x"}); err != nil {
+			t.Fatalf("child Reexec: %v", err)
+		}
+		t.Fatal("child Reexec returned without execing")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "marker")
+	cmd := exec.Command(os.Args[0], "-test.run", "^TestReexecStripsStaleStateEnv$", "-test.v")
+	cmd.Env = append(os.Environ(),
+		"GAUNTLET_REEXEC_CHILD=1",
+		"GAUNTLET_REEXEC_MARKER="+marker,
+		"GAUNTLET_STATE=/stale/old-state.json",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("reexec child failed: %v\n%s", err, out)
+	}
+	body, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("successor never ran (no marker): %v\n%s", err, out)
+	}
+	got := string(body)
+	if !strings.Contains(got, "argv:run --reviews x") {
+		t.Fatalf("successor argv wrong:\n%s", got)
+	}
+	if !strings.Contains(got, "state:"+filepath.Join(dir, "new-state.json")) {
+		t.Fatalf("successor did not get the new state path:\n%s", got)
+	}
+	if strings.Contains(got, "/stale/old-state.json") {
+		t.Fatalf("stale GAUNTLET_STATE survived the reexec:\n%s", got)
+	}
+	// Exactly one GAUNTLET_STATE line: the count line is the last line.
+	lines := strings.Fields(strings.TrimSpace(got))
+	if len(lines) == 0 || lines[len(lines)-1] != "1" {
+		t.Fatalf("expected exactly one GAUNTLET_STATE in successor env:\n%s", got)
+	}
+}
+
 func TestDropHandoffRemovesAndToleratesAMissingFile(t *testing.T) {
 	dir := t.TempDir()
 	path, err := SaveState(dir, "run-1", handoffBlob{Loops: 3})

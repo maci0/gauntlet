@@ -393,6 +393,47 @@ exit 2
 	}
 }
 
+// A gh that exits 0 without printing a URL (or prints a non-URL line) must
+// not be read as success: createdURL accepts only a valid PR URL, Find finds
+// nothing, and the tail must error rather than return the junk or an empty
+// string as a URL. A regression there publishes an empty/invalid URL as the
+// layer's PR and the run reports success with nothing opened.
+func TestCreateRejectsExitZeroNonURLAndEmptyOutput(t *testing.T) {
+	cases := []struct{ name, createOut string }{
+		{"non-URL line", "created something\n"},
+		{"foreign URL", "https://evil.example/owner/repo/pull/9\n"},
+		{"empty stdout", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			body := "created something"
+			if tc.name == "foreign URL" {
+				body = "https://evil.example/owner/repo/pull/9"
+			}
+			script := "#!/bin/sh\ncase \"$1 $2\" in\n"
+			if tc.createOut != "" {
+				script += "  \"pr create\") echo '" + body + "'; exit 0 ;;\n"
+			} else {
+				script += "  \"pr create\") exit 0 ;;\n"
+			}
+			script += "  \"pr list\") echo '[]'; exit 0 ;;\nesac\nexit 2\n"
+			if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir)
+			c := Client{Dir: dir, Repo: "owner/repo", Host: "github.com"}
+			url, err := c.Create(context.Background(), "child", "base", "t", "b")
+			if err == nil {
+				t.Fatalf("Create(%s) = %q, nil; want error: a non-URL/empty stdout is not a created PR", tc.name, url)
+			}
+			if url != "" {
+				t.Fatalf("Create(%s) returned URL %q alongside error %v", tc.name, url, err)
+			}
+		})
+	}
+}
+
 func TestValidateURLRejectsUserinfo(t *testing.T) {
 	c := Client{Repo: "owner/repo", Host: "github.com"}
 	for _, bad := range []string{
@@ -407,6 +448,54 @@ func TestValidateURLRejectsUserinfo(t *testing.T) {
 	}
 	if _, err := c.validateURL("https://github.com/owner/repo/pull/1"); err != nil {
 		t.Errorf("validateURL valid PR URL failed: %v", err)
+	}
+}
+
+// Create's tail errors twice over when Find itself fails: with an exit-0
+// empty create the message must name the recovery-find failure, so an
+// operator can tell a gh outage from a gh that simply printed nothing.
+func TestCreateNamesRecoveryFindFailureOnEmptyOutput(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\ncase \"$1 $2\" in\n  \"pr create\") exit 0 ;;\n  \"pr list\") echo 'list blew up' >&2; exit 1 ;;\nesac\nexit 2\n"
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	c := Client{Dir: dir, Repo: "owner/repo", Host: "github.com"}
+	_, err := c.Create(context.Background(), "child", "base", "t", "b")
+	if err == nil || !strings.Contains(err.Error(), "recovery find") {
+		t.Fatalf("Create err = %v, want it to name the recovery-find failure", err)
+	}
+}
+
+// The selector for a GHES host is host-qualified so gh addresses the right
+// forge; dropping the host prefix would make gh resolve against github.com.
+// Every other test uses github.com, where the two forms coincide.
+func TestSelectorQualifiesEnterpriseHost(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "args")
+	script := "#!/bin/sh\nprintf '<%s>\\n' \"$@\" >> \"$GH_TEST_LOG\"\ncase \"$1 $2\" in\n  \"pr list\") echo '[{\"url\":\"https://git.example.com/owner/repo/pull/5\",\"headRefName\":\"child\",\"baseRefName\":\"base\",\"headRepositoryOwner\":{\"login\":\"owner\"}}]'; exit 0 ;;\n  \"pr create\") echo 'https://git.example.com/owner/repo/pull/6'; exit 0 ;;\nesac\nexit 2\n"
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("GH_TEST_LOG", logPath)
+	c := Client{Dir: dir, Repo: "owner/repo", Host: "git.example.com"}
+	if got, err := c.Find(context.Background(), "child", "base"); err != nil || got != "https://git.example.com/owner/repo/pull/5" {
+		t.Fatalf("enterprise Find = %q, %v", got, err)
+	}
+	if got, err := c.Create(context.Background(), "child", "base", "t", "b"); err != nil || got != "https://git.example.com/owner/repo/pull/6" {
+		t.Fatalf("enterprise Create = %q, %v", got, err)
+	}
+	logBody, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logBody), "<--repo>\n<git.example.com/owner/repo>") {
+		t.Fatalf("enterprise selector not host-qualified:\n%s", logBody)
+	}
+	if strings.Contains(string(logBody), "<--repo>\n<owner/repo>") {
+		t.Fatalf("enterprise run used the bare repo selector:\n%s", logBody)
 	}
 }
 
