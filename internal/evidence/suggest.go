@@ -1378,7 +1378,11 @@ func Reviews(dir string, pool []string, set prompt.Set, now func() time.Time) ([
 	}
 	by := map[string]*scored{}
 	add := func(name, why string, points float64) {
-		if _, ok := rank[name]; !ok || points <= 0 {
+		// !(points > 0), not points <= 0: NaN fails every ordering comparison,
+		// so a NaN strength or weight (a future rule) would otherwise pass
+		// this guard and poison got.score for every other rule naming the
+		// review, silently dropping it below minScore at scoreAtLeast.
+		if _, ok := rank[name]; !ok || !(points > 0) {
 			return
 		}
 		got := by[name]
@@ -1394,7 +1398,7 @@ func Reviews(dir string, pool []string, set prompt.Set, now func() time.Time) ([
 
 	for _, r := range fastRules {
 		strength := r.when(s)
-		if strength <= 0 {
+		if !(strength > 0) {
 			continue
 		}
 		for _, review := range r.reviews {

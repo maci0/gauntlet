@@ -5,9 +5,13 @@ package evidence
 
 import (
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/maci0/gauntlet/internal/journal"
+	"github.com/maci0/gauntlet/internal/prompt"
 )
 
 // TestHistoryWeightAtTheHalfBoundary pins the exact-half comparison at the
@@ -112,5 +116,37 @@ func TestCountSums(t *testing.T) {
 	}
 	if !hasDocs(s) {
 		t.Error("hasDocs false, want true")
+	}
+}
+
+// TestNaNStrengthDoesNotPoisonReviews pins the Reviews guards against NaN:
+// !(x > 0) skips a NaN strength, where x <= 0 would let it through, and
+// one NaN weight must not turn a review's whole score NaN (dropping every
+// real rule naming it below minScore). No shipped rule returns NaN today;
+// the guard is what keeps a future one from failing silently.
+func TestNaNStrengthDoesNotPoisonReviews(t *testing.T) {
+	if math.NaN() > 0 {
+		t.Fatal("NaN > 0, want false")
+	}
+	if scoreAtLeast(math.NaN(), minScore) {
+		t.Error("NaN score reaches minScore")
+	}
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Reviews(dir, []string{"perf-review"}, prompt.Set{}, func() time.Time { return frozenClock })
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, g := range got {
+		if g.Name == "perf-review" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("Reviews = %+v, want perf-review proposed on finite evidence", got)
 	}
 }
