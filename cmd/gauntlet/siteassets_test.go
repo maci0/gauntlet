@@ -15,6 +15,10 @@ import (
 	"testing"
 )
 
+// shotImgRe is the dashboard screenshot's <img> tag, compiled once for the
+// size check below rather than per test invocation.
+var shotImgRe = regexp.MustCompile(`<img[^>]*class="shot"[^>]*>`)
+
 // The published copy of an asset is the one a visitor downloads, and the site
 // deploys site/public alone: the README reads assets/, the browser does not.
 // Regenerating assets/dashboard.png with ./scripts/shots.sh rewrites both
@@ -86,7 +90,7 @@ func TestSiteScreenshotDeclaresItsRealSize(t *testing.T) {
 	}
 	width := binary.BigEndian.Uint32(png[16:20])
 	height := binary.BigEndian.Uint32(png[20:24])
-	shot := regexp.MustCompile(`<img[^>]*class="shot"[^>]*>`).FindString(readSiteFile(t, "index.html"))
+	shot := shotImgRe.FindString(readSiteFile(t, "index.html"))
 	if shot == "" {
 		t.Fatal("the dashboard screenshot is gone from the page")
 	}

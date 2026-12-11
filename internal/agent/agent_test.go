@@ -2520,6 +2520,7 @@ func resetCustom(t *testing.T) func() {
 	return func() {
 		customMu.Lock()
 		custom = saved
+		rebuildCustomFold()
 		customMu.Unlock()
 	}
 }
