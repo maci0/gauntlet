@@ -187,20 +187,26 @@ func listTests(ctx context.Context, t *testing.T, root string, tags []string) []
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = root
 	cmd.Env = collectListEnv(runtime.GOOS)
-	out, err := cmd.Output()
+	// Stream the JSON events instead of buffering the whole listing: Output
+	// held every package's events at once only to walk them line by line.
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("go test -list %v: %v", tags, err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("go test -list %v: %v", tags, err)
+	}
 	var failed []string
 	var tests []listedTest
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if line == "" {
-			continue
-		}
+	dec := json.NewDecoder(stdout)
+	for dec.More() {
 		var ev struct {
 			Package string
 			Action  string
 			Output  string
 		}
-		if json.Unmarshal([]byte(line), &ev) != nil {
-			continue
+		if err := dec.Decode(&ev); err != nil {
+			break
 		}
 		if ev.Action == "fail" {
 			failed = append(failed, ev.Package)
@@ -214,7 +220,7 @@ func listTests(ctx context.Context, t *testing.T, root string, tags []string) []
 			tests = append(tests, listedTest{dir, name})
 		}
 	}
-	if err != nil {
+	if err := cmd.Wait(); err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			t.Fatalf("go test -list %v: %v (failed packages %s)\n%s", tags, err, strings.Join(failed, ", "), ee.Stderr)
 		}
