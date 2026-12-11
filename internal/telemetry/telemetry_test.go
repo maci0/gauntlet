@@ -461,6 +461,23 @@ func TestUntimedReviewRecordsNoDurationSample(t *testing.T) {
 	}
 }
 
+// Close before Start has no loop to stop, no run span, and no clock: it
+// must return nil rather than panic closing a nil stop channel.
+func TestCloseWithoutStartIsANoOp(t *testing.T) {
+	clearEnv(t)
+	t.Setenv(envEndpoint, "http://127.0.0.1:1")
+	tel, err := FromEnv("1.2.3")
+	if err != nil || tel == nil {
+		t.Fatalf("FromEnv = %v, %v", tel, err)
+	}
+	if err := tel.Close(); err != nil {
+		t.Fatalf("Close without Start = %v, want nil", err)
+	}
+	if err := tel.Close(); err != nil {
+		t.Fatalf("second Close = %v, want nil", err)
+	}
+}
+
 // TestNonFiniteElapsedRecordsNoDurationSample: a non-finite elapsed is
 // no measurement either. ev.Elapsed <= 0 is false for NaN, so without the
 // guard the bus applies, one NaN sample poisons the histogram sum for

@@ -487,9 +487,13 @@ func (t *Telemetry) report(err error) {
 
 // Close ends the run span and flushes what is pending, bounded by
 // exportTimeout. Call it after Consume has returned; later calls return the
-// first result.
+// first result. Closing before Start is a no-op flush of nothing: there is
+// no loop to stop and no run span was opened.
 func (t *Telemetry) Close() error {
 	t.closed.Do(func() {
+		if t.stop == nil {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), exportTimeout)
 		defer cancel()
 		stopLoop := context.AfterFunc(ctx, t.cancel)
