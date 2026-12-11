@@ -29,7 +29,12 @@ MAX_VIEWBOX = Decimal(1_000_000)
 
 
 def main() -> None:
-    """Render one captured frame to SVG and print its pixel size."""
+    """Render one captured frame to SVG and print its pixel size.
+
+    Raises:
+        SystemExit: If rich writes no readable viewBox to size the shot by.
+
+    """
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("source", type=pathlib.Path, help="captured ANSI frame")
     ap.add_argument("dest", type=pathlib.Path, help="SVG to write")

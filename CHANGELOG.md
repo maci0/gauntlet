@@ -51,6 +51,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   the trailing comma that layout implies, leaving the omission's premise
   false and the drift invisible. The scripts now carry the commas and
   pass the formatter with them.
+- Ruff's preview rules now run for `scripts/` (`preview = true`, with the
+  `DOC` category selected) in `make check-scripts` and CI: `DOC` was
+  deliberately left out because it exists only under preview, and
+  preview was never enabled, so undocumented returns and raised
+  `SystemExit`s in the maintainer scripts merged silently. The scripts
+  now document their returns and raises, and pass the full preview set
+  except `PLR0914` and `S404`, each ignored by code for the one file
+  whose shape raises it.
 
 ### Fixed
 

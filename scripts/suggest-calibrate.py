@@ -36,7 +36,15 @@ PICK_MAX = 30
 
 
 def module_root() -> pathlib.Path:
-    """Find the repository root by walking up for go.mod."""
+    """Find the repository root by walking up for go.mod.
+
+    Returns:
+        The first parent directory containing a `go.mod` file.
+
+    Raises:
+        SystemExit: If no `go.mod` is found from this file's directory.
+
+    """
     here = pathlib.Path(__file__).resolve()
     for d in here.parents:
         if (d / "go.mod").is_file():
@@ -54,6 +62,13 @@ def gauntlet_home() -> pathlib.Path:
     the CLI, so it is refused here too rather than read. Without the variable
     the root is the XDG state directory, and a tree the CLI has not yet moved
     from ~/.gauntlet is read where it is.
+
+    Returns:
+        The directory holding the run journal.
+
+    Raises:
+        SystemExit: If `GAUNTLET_HOME` names a path that is not a directory.
+
     """
     raw = os.environ.get("GAUNTLET_HOME")
     if raw is not None and raw.strip():
@@ -72,7 +87,13 @@ def gauntlet_home() -> pathlib.Path:
 
 
 def run_picks(run: pathlib.Path) -> tuple[str, set[str]]:
-    """Read one recorded run: its directory and the reviews it started in loop 1."""
+    """Read one recorded run: its directory and the reviews it started in loop 1.
+
+    Returns:
+        The run's directory (empty when the journal names none) and the
+        review names started in loop 1.
+
+    """
     directory: str = ""
     loop = 0
     reviews: set[str] = set()
@@ -102,7 +123,16 @@ def run_picks(run: pathlib.Path) -> tuple[str, set[str]]:
 
 
 def agent_picks() -> dict[str, set[str]]:
-    """Collect what the triage step scheduled, per directory, across recorded runs."""
+    """Collect what the triage step scheduled, per directory, across recorded runs.
+
+    Returns:
+        A mapping from each directory to the reviews its triage step
+        scheduled across recorded runs.
+
+    Raises:
+        SystemExit: If the run index is missing.
+
+    """
     index = gauntlet_home() / "index.jsonl"
     if not index.is_file():
         msg = f"no runs to calibrate against: {index} is missing"
@@ -116,7 +146,7 @@ def agent_picks() -> dict[str, set[str]]:
                 summary = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if not any(a in ("--suggest", "-s") for a in summary.get("args") or []):
+            if not any(a in {"--suggest", "-s"} for a in summary.get("args") or []):
                 continue
             run = pathlib.Path(summary.get("path", ""))
             if not run.is_file():
@@ -128,7 +158,15 @@ def agent_picks() -> dict[str, set[str]]:
 
 
 def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
-    """List what --suggest-agent gauntlet proposes for one directory today."""
+    """List what --suggest-agent gauntlet proposes for one directory today.
+
+    Returns:
+        The review names the suggester proposes for the directory.
+
+    Raises:
+        SystemExit: If the suggester run times out or exits nonzero.
+
+    """
     # The binary writes UTF-8; text=True alone would decode with the locale
     # encoding, which under a C/POSIX locale is ASCII and raises on the first
     # non-ASCII review name instead of scoring it.
@@ -172,7 +210,13 @@ def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
 
 
 def main() -> None:
-    """Build the binary, replay the suggester, and print recall and precision."""
+    """Build the binary, replay the suggester, and print recall and precision.
+
+    Raises:
+        SystemExit: If `make` is not on PATH, the build or scoring run
+            fails, or no `--suggest` runs are recorded.
+
+    """
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
         "--detail",
