@@ -114,6 +114,14 @@ type Reporter struct {
 type prefixKey struct{ review, tag string }
 
 func (r *Reporter) Logf(at time.Time, format string, args ...any) {
+	r.write(r.timestamped(at, fmt.Sprintf(format, args...)))
+}
+
+// timestamped is Logf's line, built without writing it, so a caller that
+// writes around the line (EvLoopEnd's blank lines) can hold the lock once
+// for the whole block instead of letting a concurrent Logf land between
+// the blanks.
+func (r *Reporter) timestamped(at time.Time, msg string) string {
 	if at.IsZero() {
 		now := r.Now
 		if now == nil {
@@ -121,9 +129,7 @@ func (r *Reporter) Logf(at time.Time, format string, args ...any) {
 		}
 		at = now()
 	}
-	line := fmt.Sprintf("[%s] %s\n", humanize.Clock(at),
-		normalize.Sanitize(fmt.Sprintf(format, args...)))
-	r.write(line)
+	return fmt.Sprintf("[%s] %s\n", humanize.Clock(at), normalize.Sanitize(msg))
 }
 
 func (r *Reporter) write(s string) {
@@ -264,10 +270,11 @@ func (r *Reporter) handle(ev runner.Event) {
 		if d, ok := humanize.Seconds(ev.Elapsed); ok {
 			loopElapsed = humanize.Duration(d)
 		}
-		r.write("\n")
-		r.Logf(ev.Time, "%s=== Loop %d complete in %s%s ===", tag, ev.Loop,
-			loopElapsed, lines)
-		r.write("\n")
+		// One write for the blank-line-wrapped block: three locked writes
+		// let a concurrent Logf (the documented sharing) land between the
+		// blanks and detach the banner from them.
+		r.write("\n" + r.timestamped(ev.Time, fmt.Sprintf("%s=== Loop %d complete in %s%s ===",
+			tag, ev.Loop, loopElapsed, lines)) + "\n")
 	}
 }
 
