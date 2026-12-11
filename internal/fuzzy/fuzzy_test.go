@@ -399,8 +399,18 @@ func BenchmarkSortASCII(b *testing.B) {
 // does the ordering work Sort's callers depend on.
 func BenchmarkSortCollation(b *testing.B) {
 	base := []string{"Sec-review", "A11y-review", "Code-review", "Error-review", "Lint-review", "Mobile-review", "Privacy-review", "Api-review", "Arch-review", "Authz-review", "Build-review", "Cli-review", "Compat-review", "Concurrency-review", "Config-review", "Container-review", "Db-review", "Deps-review", "Doc-review", "Fuzz-review", "Gitops-review", "Helm-review", "I18n-review", "Quick", "Standard", "Zeta-review", "Alpha-review", "Beta-review", "Gamma-review", "Delta-review", "Omega-review", "Kappa-review", "Lambda-review", "Sigma-review", "Theta-review", "Vector-review", "Query-review", "Cache-review", "Perf-review", "Hotpath-review", "Webperf-review", "Sec2-review", "X-review", "Y-review", "Z-review", "W-review", "V-review", "U-review", "T-review"}
-	want := slices.Clone(base)
-	Sort(want)
+	// want is pinned, not derived by sorting with Sort: a Sort that
+	// stopped sorting (or stopped collating) would produce want itself,
+	// and the post-loop check below would pass a benchmark timing an
+	// empty path as a speed-up. The pinned order is collation order
+	// with the byte tie-break, the same independent form TestSort
+	// asserts for string lists.
+	want := []string{"A11y-review", "Alpha-review", "Api-review", "Arch-review", "Authz-review", "Beta-review", "Build-review", "Cache-review", "Cli-review", "Code-review", "Compat-review", "Concurrency-review", "Config-review", "Container-review", "Db-review", "Delta-review", "Deps-review", "Doc-review", "Error-review", "Fuzz-review", "Gamma-review", "Gitops-review", "Helm-review", "Hotpath-review", "I18n-review", "Kappa-review", "Lambda-review", "Lint-review", "Mobile-review", "Omega-review", "Perf-review", "Privacy-review", "Query-review", "Quick", "Sec-review", "Sec2-review", "Sigma-review", "Standard", "T-review", "Theta-review", "U-review", "V-review", "Vector-review", "W-review", "Webperf-review", "X-review", "Y-review", "Z-review", "Zeta-review"}
+	got := slices.Clone(base)
+	Sort(got)
+	if !slices.Equal(got, want) {
+		b.Fatalf("Sort(%q) = %q, want collated %q", base, got, want)
+	}
 	if plainNames(base) {
 		b.Fatal("collation fixture is all plain names; it times the wrong class")
 	}
