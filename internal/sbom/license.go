@@ -263,34 +263,28 @@ func spdxID(body string) string {
 // plural name, so the marker is the endorsement clause, not the count of
 // bullets: "neither the name(s) of", case-insensitively.
 //
-// A byte fold scan, not a regexp: the miss case (an MIT or BSD-2 grant) is
-// the common one and a regexp pays its full engine over the whole grant
-// text to say no, where this touches only positions whose first byte folds
-// to 'n'. No allocation either way; the scan's cost was never gated, so no
-// figure is claimed for it.
+// A byte scan, not a regexp: the miss case (an MIT or BSD-2 grant) is the
+// common one and a regexp pays its full engine over the whole grant text to
+// say no, where this jumps between the only positions a match can start at
+// ('n' or 'N') and compares case-insensitively only there. The positions
+// and per-position checks are the fold scan's, so the answer is unchanged.
 func nonEndorsement(body string) bool {
 	const stem = "neither the name"
-	for i := 0; i+len(stem) <= len(body); i++ {
-		if foldByte(body[i]) != 'n' {
-			continue
+	for len(body) >= len(stem) {
+		i := strings.IndexAny(body, "nN")
+		if i < 0 || i+len(stem) > len(body) {
+			return false
 		}
-		if !strings.EqualFold(body[i:i+len(stem)], stem) {
-			continue
+		if strings.EqualFold(body[i:i+len(stem)], stem) {
+			rest := body[i+len(stem):]
+			if len(rest) > 0 && (rest[0] == 's' || rest[0] == 'S') {
+				rest = rest[1:]
+			}
+			if len(rest) >= 3 && strings.EqualFold(rest[:3], " of") {
+				return true
+			}
 		}
-		rest := body[i+len(stem):]
-		if len(rest) > 0 && (rest[0] == 's' || rest[0] == 'S') {
-			rest = rest[1:]
-		}
-		if len(rest) >= 3 && strings.EqualFold(rest[:3], " of") {
-			return true
-		}
+		body = body[i+1:]
 	}
 	return false
-}
-
-func foldByte(b byte) byte {
-	if 'A' <= b && b <= 'Z' {
-		return b + ('a' - 'A')
-	}
-	return b
 }

@@ -85,7 +85,16 @@ func Dir() (string, bool) {
 	}
 	xdg := os.Getenv("XDG_STATE_HOME")
 	home, _ := os.UserHomeDir()
-	cwd, _ := os.Getwd()
+	// Getwd is a syscall on every memoized read, and it only feeds the key
+	// when a relative GAUNTLET_HOME resolves against it: an absolute one,
+	// a ~ one (expanded from HOME), and no GAUNTLET_HOME at all (XDG/HOME)
+	// resolve cwd-independently, so "" stands in for the key there and a
+	// chdir between such reads still hits. A key stored under "" never
+	// matches a needed cwd, and vice versa, so the miss re-resolves.
+	cwd := ""
+	if t := strings.TrimSpace(gauntletHome); t != "" && !filepath.IsAbs(t) && !strings.HasPrefix(t, "~") {
+		cwd, _ = os.Getwd()
+	}
 	dirMemo.mu.Lock()
 	if dirMemo.warm && gauntletHome == dirMemo.gauntlet && xdg == dirMemo.xdg &&
 		home == dirMemo.home && cwd == dirMemo.cwd {

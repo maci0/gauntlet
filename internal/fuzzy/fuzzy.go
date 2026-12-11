@@ -198,7 +198,9 @@ func ClosestWithin(want string, candidates []string, max int) string {
 		candNorm := c
 		candLen := len(c)
 		if !IsASCII(c) {
-			candNorm = NFC(c)
+			// IsASCII already paid this candidate's scan, and NFC would
+			// repay it before normalizing: call norm directly.
+			candNorm = norm.NFC.String(c)
 			if candNorm == "" {
 				continue
 			}
