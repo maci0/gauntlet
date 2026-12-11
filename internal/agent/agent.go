@@ -292,7 +292,16 @@ func resolveStore(name, path, found string) {
 // what runs on it, is runx's, so an agent and the git it drives cannot be
 // resolved by two walkers that answer differently.
 func Resolve(name string) string {
-	path := runx.AbsPATH()
+	return resolveIn(name, runx.AbsPATH())
+}
+
+// resolveIn is Resolve against one AbsPATH snapshot. ResolveMany takes the
+// snapshot once for the whole fan-out: calling AbsPATH per name re-read the
+// environment and re-compared the memo key per probe, and -- the point the
+// snapshot matters for -- a PATH change mid-fan-out would file answers for
+// two different PATHs in one result map. One snapshot makes the fan-out one
+// PATH's answers, and each probe still memoizes under that PATH.
+func resolveIn(name, path string) string {
 	if got, ok := resolveLookup(name, path); ok {
 		return got
 	}
@@ -322,6 +331,7 @@ func ResolveMany(names []string) map[string]string {
 		}
 	}
 	out := make(map[string]string, len(uniq))
+	path := runx.AbsPATH()
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, resolveProbeLimit)
@@ -329,7 +339,7 @@ func ResolveMany(names []string) map[string]string {
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			if p := Resolve(n); p != "" {
+			if p := resolveIn(n, path); p != "" {
 				mu.Lock()
 				out[n] = p
 				mu.Unlock()

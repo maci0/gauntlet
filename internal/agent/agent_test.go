@@ -3486,6 +3486,26 @@ func TestMayCarryUsage(t *testing.T) {
 	}
 }
 
+// MayCarryUsage is a scan, not a fold of the line: its answer must match
+// the fold-and-search it replaced on every spelling the fold equates,
+// the Kelvin sign in the K orbit included, and on lines with no hit.
+func TestMayCarryUsageMatchesFold(t *testing.T) {
+	for _, in := range []string{
+		"", "x", "oken", "OKEN", "ToKeN used: 12", "tOkEn count: 3",
+		"running review", "checking providers", "completed review step",
+		"fixed leak in pool.go", "prompt token count: 50",
+		"Total Tokens: 120", "output_tokens: 30", "THINKING_TOKENS: 10",
+		"token", "TO\u212aEN", "t\u212aen used", "\u212aoken",
+		"o\u0308ken", "\u00f6ken", "tok", "oke", "okenx", "xoken",
+		"TOKE", "okEN",
+	} {
+		want := strings.Contains(fuzzy.Fold(in), "OKEN")
+		if got := MayCarryUsage(in); got != want {
+			t.Errorf("MayCarryUsage(%q) = %v, want %v (folded %q)", in, got, want, fuzzy.Fold(in))
+		}
+	}
+}
+
 func TestAllProbeNames(t *testing.T) {
 	names := AllProbeNames()
 	if len(names) == 0 {

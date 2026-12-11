@@ -6,11 +6,9 @@ package agent
 import (
 	"math"
 	"regexp"
-	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
-
-	"github.com/maci0/gauntlet/internal/fuzzy"
 )
 
 // TailBytes is how much of an agent's output is kept for usage parsing. Usage
@@ -89,12 +87,65 @@ func ParseUsage(tail []byte) Usage {
 // case-insensitive patterns spell the word in any casing, so the gate folds
 // case too: the two-case substring test passed a mixed-case "ToKeN used"
 // line the (?i) patterns would have read, and the live rate then reported
-// no tokens for a run that printed them. fuzzy.Fold uppercases, so the
-// folded needle is uppercase; its fast path copies only past the first
-// lowercase letter, and a mixed-case token word always has one.
+// no tokens for a run that printed them.
+//
+// The fold is fuzzy.Fold's: smallest rune of each simple-fold orbit, ASCII
+// fast path included. The scan below applies that fold to four consecutive
+// runes of the line and compares them to OKEN, instead of folding the whole
+// line into a fresh string first. fuzzy.Fold's orbit has no other members
+// for O, K, E, N: O folds only from O/o, E only from E/e, N only from N/n,
+// and K additionally from U+212A KELVIN SIGN, whose orbit is {k, K, U+212A}.
+// So a folded "OKEN" occurs exactly where the scan finds those four runes
+// in a row -- the Kelvin sign counts, as it did through the fold -- and no
+// line without it folds to one. The scan returns at the first hit, so a
+// line that carries the word pays for the prefix up to it, and a line that
+// does not pays one pass with no allocation.
 func MayCarryUsage(line string) bool {
-	return strings.Contains(line, "oken") || strings.Contains(line, "OKEN") ||
-		strings.Contains(fuzzy.Fold(line), "OKEN")
+	for i := 0; i < len(line); {
+		r, size := utf8.DecodeRuneInString(line[i:])
+		if foldedRune(r) == 'O' {
+			// Try the four runes starting here.
+			j := i
+			matched := true
+			for _, want := range "OKEN" {
+				if j >= len(line) {
+					matched = false
+					break
+				}
+				wr, ws := utf8.DecodeRuneInString(line[j:])
+				if foldedRune(wr) != want {
+					matched = false
+					break
+				}
+				j += ws
+			}
+			if matched {
+				return true
+			}
+		}
+		i += size
+	}
+	return false
+}
+
+// foldedRune is fuzzy.Fold's foldRune: the smallest rune of r's simple-fold
+// orbit, with ASCII lower case uppercased. It is spelled out here rather
+// than calling fuzzy.Fold because the scan needs the fold of one rune at a
+// time, without materializing the folded line.
+func foldedRune(r rune) rune {
+	if r < utf8.RuneSelf {
+		if 'a' <= r && r <= 'z' {
+			return r - ('a' - 'A')
+		}
+		return r
+	}
+	lo := r
+	for t := unicode.SimpleFold(r); t != r; t = unicode.SimpleFold(t) {
+		if t < lo {
+			lo = t
+		}
+	}
+	return lo
 }
 
 // maxPlausible bounds what a counter may claim. Agents print their own
