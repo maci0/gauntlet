@@ -2440,6 +2440,12 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 	if !strings.Contains(string(cout), "NEEDS_NO_PKG") && !strings.Contains(string(cout), "make test-pkg") {
 		t.Errorf("make cover drops a PKG= in silence instead of naming the whole-tree refusal test names:\n%s", cout)
 	}
+	if !strings.Contains(string(cout), "cover: kept per-package times") || !strings.Contains(string(cout), "coverage.log") {
+		t.Errorf("make cover discards its per-package times, so a slow package has no kept record to read:\n%s", cout)
+	}
+	if strings.Contains(string(cout), "kept per-package times") && strings.Contains(string(cout), `rm -f`) && strings.Contains(string(cout), `"$$log"`) {
+		t.Errorf("make cover deletes the log holding the run's times instead of keeping it:\n%s", cout)
+	}
 	pkgCmd := exec.CommandContext(ctx, "make", "--no-print-directory", "cover", "PKG=./internal/prompt")
 	pkgCmd.Dir = moduleRoot(t)
 	pkgCmd.Env = cleanMakeEnv()

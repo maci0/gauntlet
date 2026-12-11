@@ -481,7 +481,8 @@ cover: ## test coverage summary, gated by COVER_MIN
 		echo "cover: $$skipped test(s) skipped in this run (--- SKIP:): a gate that passed over them is not evidence they pass" >&2; \
 		grep -E '^[[:space:]]*--- SKIP:' "$$log" >&2 || true; \
 	fi; \
-	rm -f "$$log" "$$log.status"
+	echo "cover: kept per-package times in $(DIST)/coverage.log ($(DIST)/coverage.out holds the profile)"; \
+	rm -f "$$log.status"
 	@total=$$($(GO) tool cover -func="$(DIST)/coverage.out" | awk '/^total:/ {print $$3}'); \
 		echo "total coverage: $$total (floor $(COVER_MIN)%)"; \
 		awk -v got="$${total%\%}" -v min="$(COVER_MIN)" 'BEGIN { \

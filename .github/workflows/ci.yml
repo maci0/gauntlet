@@ -77,14 +77,26 @@ jobs:
       # on `make test`.
       - run: make check
         if: matrix.tags == 'sqlite'
+      - name: make check skipped here (runs on the sqlite leg)
+        if: matrix.tags != 'sqlite'
+        run: |
+          echo "skipped: make check (matrix.tags='${{ matrix.tags }}'); it runs on the sqlite leg of this runner OS, where it compiles all three tag sets"
       # cover already runs the race suite, so the linux/sqlite cell does not
       # pay for the same tests a second time.
       - run: make test TAGS='${{ matrix.tags }}'
         if: matrix.tags != 'sqlite' || runner.os != 'Linux'
+      - name: make test skipped here (covered by make cover)
+        if: matrix.tags == 'sqlite' && runner.os == 'Linux'
+        run: |
+          echo "skipped: make test (matrix.tags='${{ matrix.tags }}' on ${{ runner.os }}); make cover below runs the same race suite"
       # The floor ratchets: a change that drops a tested path fails here
       # rather than being noticed a release later.
       - run: make cover TAGS='${{ matrix.tags }}'
         if: matrix.tags == 'sqlite' && runner.os == 'Linux'
+      - name: make cover skipped here (floor enforced on linux/sqlite)
+        if: matrix.tags != 'sqlite' || runner.os != 'Linux'
+        run: |
+          echo "skipped: make cover (matrix.tags='${{ matrix.tags }}' on ${{ runner.os }}); the coverage floor is enforced on the linux/sqlite leg"
 
   # Maintainer scripts (the screenshot renderer, the suggester calibrator,
   # and shots.sh) gate the same way every other language in this repository

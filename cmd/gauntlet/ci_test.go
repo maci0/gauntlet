@@ -917,6 +917,27 @@ func TestTestJobRunsTheSuiteOnEveryMatrixCell(t *testing.T) {
 			t.Errorf("%s: no cell runs make check", os)
 		}
 	}
+	// Every conditional make step must name its skip in the log of the cells
+	// it does not run in: GitHub prints no line for an `if:`-skipped step, so a
+	// dropped leg reads as an ordinary green cell unless a paired echo says
+	// what was skipped and where it runs instead. Pairing is by target name in
+	// both the echo's step name and its body.
+	for _, step := range steps {
+		if step.ifExpr == "true" {
+			continue
+		}
+		name := "make " + step.target + " skipped here"
+		found := false
+		for line := range strings.SplitSeq(job, "\n") {
+			if strings.Contains(line, name) || strings.Contains(line, "skipped: make "+step.target) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("test job step %q (if: %s) has no skip-naming echo; a cell skipping it prints nothing", step.target, step.ifExpr)
+		}
+	}
 }
 
 var (

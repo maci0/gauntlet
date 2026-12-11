@@ -51,6 +51,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- The CI `test` job now prints, in every matrix cell it skips, what was
+  skipped and where it runs instead (`make check` on the sqlite leg, `make
+  cover` on linux/sqlite, the coverage floor on linux/sqlite), and `make
+  cover` keeps its run log with the per-package times instead of deleting
+  it, so a skipped leg and a slow package both leave a record.
 - The site's entry document now carries its revalidation policy at `/` as
   well as `/index.html`, and the page preloads the wordmark its colour
   scheme selects, so a first visit neither serves the document on the
