@@ -60,11 +60,10 @@ const WaitGrace = 10 * time.Second
 // mu, and Bytes returns a copy, since handing the buffer's own slice to a
 // caller racing a late Write would still race whatever copy the caller
 // then reads from it, and the buffer's own slice would alias the next
-// Write. Hit is the one field a caller reads directly, so its read is
-// ordered only after the copy goroutines have been joined (cmd.Run
-// returning) with no grandchild holding the pipe — the way every caller
-// here uses it; a read concurrent with Write still races on it, and new
-// code reads Capped instead.
+// Write. Hit's direct read is ordered only after the copy goroutines
+// have been joined (Cmd.Run returning) with no grandchild holding the
+// pipe; a read concurrent with Write races on it, so callers read
+// Capped instead.
 type Writer struct {
 	mu    sync.Mutex
 	buf   bytes.Buffer

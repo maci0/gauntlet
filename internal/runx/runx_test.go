@@ -46,11 +46,12 @@ func TestWriterConcurrentWriteAndRead(t *testing.T) {
 				}
 				_ = w.String()
 				_ = w.Bytes()
+				_ = w.Capped()
 			}
 		})
 	}
 	wg.Wait()
-	if w.Hit {
+	if w.Capped() {
 		t.Fatal("Hit set under the limit")
 	}
 	if got := len(w.Bytes()); got != 4*500*len("hello\n") {
