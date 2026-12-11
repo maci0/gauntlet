@@ -436,9 +436,18 @@ func (s *Stats) Results() []Result {
 		}
 	}
 	s.mu.Unlock()
-	slices.SortStableFunc(out, byReviewName())
+	slices.SortStableFunc(out, reviewNameComparator)
 	return out
 }
+
+// reviewNameComparator is the one collation every result sort shares, built
+// once: fuzzy.Comparator is pure in the language argument (see
+// internal/fuzzy), so a Results or Failures call need not rebuild the
+// closure. The collator's own mutex, held in fuzzy, keeps it safe.
+var reviewNameComparator = byReviewName()
+
+// labelComparator is fuzzy.Comparator hoisted the same way for ByAgent.
+var labelComparator = fuzzy.Comparator()
 
 // byReviewName orders results by review name, then by the branch the review
 // ran on. The branch is a function of the seed rather than of the run: a lane's
@@ -638,8 +647,7 @@ func (s *Stats) ByAgent() []AgentSummary {
 		out = append(out, *a)
 	}
 	s.mu.Unlock()
-	byLabel := fuzzy.Comparator()
-	slices.SortFunc(out, func(a, b AgentSummary) int { return byLabel(a.Label, b.Label) })
+	slices.SortFunc(out, func(a, b AgentSummary) int { return labelComparator(a.Label, b.Label) })
 	return out
 }
 
@@ -669,6 +677,6 @@ func (s *Stats) Failures() []Result {
 		}
 	}
 	s.mu.Unlock()
-	slices.SortStableFunc(out, byReviewName())
+	slices.SortStableFunc(out, reviewNameComparator)
 	return out
 }
