@@ -1721,7 +1721,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		if !legacy || !domainSettled(s, domPath) {
 			code = testSignalsFolded(s, rel, head, lower, name, ext, isTest, kinds)
 		} else {
-			code = domainMask(s, rel, head, lower, ext, isTest, kinds)
+			code = domainMask(s, head, ext, isTest, kinds)
 		}
 		if buildFile && !legacy {
 			// A Make or Meson head is build configuration, not code: record the

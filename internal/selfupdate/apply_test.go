@@ -19,6 +19,20 @@ import (
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 )
 
+// releaseTarget is the install fixture the apply tests share: a release
+// carrying payload with its correct checksum, and a target holding old.
+func releaseTarget(t *testing.T, payload []byte) (rel *Release, target string, old []byte) {
+	t.Helper()
+	h := sha256.Sum256(payload)
+	_, rel = releaseServer(t, payload, hex.EncodeToString(h[:]))
+	target = filepath.Join(t.TempDir(), "gauntlet")
+	old = []byte("#!/bin/sh\necho old\n")
+	if err := os.WriteFile(target, old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return rel, target, old
+}
+
 // releaseServer serves one asset and a checksums.txt, optionally lying about
 // the hash.
 func releaseServer(t *testing.T, payload []byte, sum string) (*httptest.Server, *Release) {
@@ -170,15 +184,7 @@ func TestApplyReplacesTargetOnMatch(t *testing.T) {
 // one.
 func TestApplyKeepsTheReplacedBinaryForRollback(t *testing.T) {
 	payload := []byte("#!/bin/sh\necho new\n")
-	h := sha256.Sum256(payload)
-	_, rel := releaseServer(t, payload, hex.EncodeToString(h[:]))
-
-	dir := t.TempDir()
-	target := filepath.Join(dir, "gauntlet")
-	old := []byte("#!/bin/sh\necho old\n")
-	if err := os.WriteFile(target, old, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	rel, target, old := releaseTarget(t, payload)
 
 	if _, err := applyTo(context.Background(), rel, target); err != nil {
 		t.Fatal(err)
@@ -219,15 +225,7 @@ func TestApplyKeepsTheReplacedBinaryForRollback(t *testing.T) {
 // documented way back is gone.
 func TestApplyTwiceLeavesTheRollbackCopyAlone(t *testing.T) {
 	payload := []byte("#!/bin/sh\necho new\n")
-	h := sha256.Sum256(payload)
-	_, rel := releaseServer(t, payload, hex.EncodeToString(h[:]))
-
-	dir := t.TempDir()
-	target := filepath.Join(dir, "gauntlet")
-	old := []byte("#!/bin/sh\necho old\n")
-	if err := os.WriteFile(target, old, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	rel, target, old := releaseTarget(t, payload)
 
 	if _, err := applyTo(context.Background(), rel, target); err != nil {
 		t.Fatal(err)
@@ -253,7 +251,7 @@ func TestApplyTwiceLeavesTheRollbackCopyAlone(t *testing.T) {
 	if string(kept) != string(old) {
 		t.Fatalf("rollback copy is now %q, want the binary the first install replaced", kept)
 	}
-	matches, _ := filepath.Glob(filepath.Join(dir, ".gauntlet-update-*"))
+	matches, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".gauntlet-update-*"))
 	if len(matches) != 0 {
 		t.Fatalf("temp files left behind: %v", matches)
 	}
@@ -266,15 +264,7 @@ func TestApplyTwiceLeavesTheRollbackCopyAlone(t *testing.T) {
 // install replaced, not a second copy of itself.
 func TestApplyConvergesAfterAKillBetweenTheCopyAndTheRename(t *testing.T) {
 	payload := []byte("#!/bin/sh\necho new\n")
-	h := sha256.Sum256(payload)
-	_, rel := releaseServer(t, payload, hex.EncodeToString(h[:]))
-
-	dir := t.TempDir()
-	target := filepath.Join(dir, "gauntlet")
-	old := []byte("#!/bin/sh\necho old\n")
-	if err := os.WriteFile(target, old, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	rel, target, old := releaseTarget(t, payload)
 	// The state a run killed between keepPrevious and os.Rename leaves.
 	if err := os.WriteFile(target+PreviousSuffix, old, 0o755); err != nil {
 		t.Fatal(err)
@@ -301,7 +291,7 @@ func TestApplyConvergesAfterAKillBetweenTheCopyAndTheRename(t *testing.T) {
 	if string(kept) != string(old) {
 		t.Fatalf("rollback copy is %q, want the binary the install replaced", kept)
 	}
-	matches, _ := filepath.Glob(filepath.Join(dir, ".gauntlet-update-*"))
+	matches, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".gauntlet-update-*"))
 	if len(matches) != 0 {
 		t.Fatalf("temp files left behind: %v", matches)
 	}

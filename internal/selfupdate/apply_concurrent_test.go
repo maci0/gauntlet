@@ -5,10 +5,7 @@ package selfupdate
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 )
@@ -20,15 +17,7 @@ import (
 // binary with a rollback to itself.
 func TestApplyConcurrentLeavesRollbackCopyAlone(t *testing.T) {
 	payload := []byte("#!/bin/sh\necho new\n")
-	h := sha256.Sum256(payload)
-	_, rel := releaseServer(t, payload, hex.EncodeToString(h[:]))
-
-	dir := t.TempDir()
-	target := filepath.Join(dir, "gauntlet")
-	old := []byte("#!/bin/sh\necho old\n")
-	if err := os.WriteFile(target, old, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	rel, target, old := releaseTarget(t, payload)
 
 	const installers = 8
 	var wg sync.WaitGroup

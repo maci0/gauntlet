@@ -197,7 +197,33 @@ func testSignalsFolded(s *signals, rel string, head []byte, lower, name, ext str
 	if !sourceExts[ext] || ext == ".sql" || ext == ".h" || ext == ".hpp" || strings.HasSuffix(name, ".d.ts") {
 		return nil
 	}
-	return testSignalsMasked(s, rel, head, lower, ext, isTest, kinds)
+	return testSignalsMasked(s, head, ext, isTest, kinds)
+}
+
+// markTestCode sets the test marks a masked source-file head earns and
+// returns the mask when keepMask holds (the domain scan reuses it);
+// peek's settled-domain branch needs only whether any code survived
+// masking, so it passes false and gets nil.
+func markTestCode(s *signals, head []byte, ext string, isTest bool, kinds pathKinds, keepMask bool) []byte {
+	code := maskNonCode(head)
+	ret := func() []byte {
+		if keepMask {
+			return code
+		}
+		return nil
+	}
+	if len(bytes.TrimSpace(code)) == 0 {
+		return ret()
+	}
+	if isTest || kinds.testFile {
+		s.mark["test_contract"] = 1
+		return ret()
+	}
+	s.mark["test_production"] = 1
+	if ext == ".go" && s.goTests || ext == ".rs" && s.rustTests {
+		s.mark["test_runner"] = 1
+	}
+	return ret()
 }
 
 // domainMask is testSignalsFolded's source-file tail without the mask:
@@ -210,36 +236,12 @@ func testSignalsFolded(s *signals, rel string, head []byte, lower, name, ext str
 // one mask build. peek calls it when the domain scan is settled and
 // no consumer needs the mask, saving the domain walk and the second
 // mask domainSignalsFolded would build from a nil code.
-func domainMask(s *signals, rel string, head []byte, lower, ext string, isTest bool, kinds pathKinds) []byte {
-	code := maskNonCode(head)
-	if len(bytes.TrimSpace(code)) == 0 {
-		return nil
-	}
-	if isTest || kinds.testFile {
-		s.mark["test_contract"] = 1
-		return nil
-	}
-	s.mark["test_production"] = 1
-	if ext == ".go" && s.goTests || ext == ".rs" && s.rustTests {
-		s.mark["test_runner"] = 1
-	}
-	return nil
+func domainMask(s *signals, head []byte, ext string, isTest bool, kinds pathKinds) []byte {
+	return markTestCode(s, head, ext, isTest, kinds, false)
 }
 
 // testSignalsMasked is the masked tail of testSignalsFolded: it builds
 // the mask once and folds the test marks into it.
-func testSignalsMasked(s *signals, rel string, head []byte, lower, ext string, isTest bool, kinds pathKinds) []byte {
-	code := maskNonCode(head)
-	if len(bytes.TrimSpace(code)) == 0 {
-		return code
-	}
-	if isTest || kinds.testFile {
-		s.mark["test_contract"] = 1
-		return code
-	}
-	s.mark["test_production"] = 1
-	if ext == ".go" && s.goTests || ext == ".rs" && s.rustTests {
-		s.mark["test_runner"] = 1
-	}
-	return code
+func testSignalsMasked(s *signals, head []byte, ext string, isTest bool, kinds pathKinds) []byte {
+	return markTestCode(s, head, ext, isTest, kinds, true)
 }
