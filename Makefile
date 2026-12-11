@@ -548,6 +548,14 @@ toolchain-min:
 		echo "toolchain-min: install $$min or newer from https://go.dev/dl/ , or pass GOTOOLCHAIN=auto to let $(GO) fetch the toolchain go.mod asks for" >&2; \
 		exit 1; \
 	}
+	@gocache="$$($(GO) env GOCACHE)"; \
+	probe="$$gocache/.writable-buildcache.$$"; \
+	if ! (mkdir -p "$$gocache" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
+		echo "toolchain-min: the Go build cache $$gocache is not writable, so this build cannot compile" >&2; \
+		echo "toolchain-min: point GOCACHE at a directory you own and retry: GOCACHE=/path/to/gocache make build (or set it with 'go env -w GOCACHE=...')" >&2; \
+		exit 1; \
+	fi; \
+	rm -f "$$probe"
 
 .PHONY: test-tmpdir
 test-tmpdir:
@@ -1456,6 +1464,15 @@ doctor: ## report every missing prerequisite in one run, with what to install
 			rm -f "$$gprobe"; ok "Go path $$gopath (go run fetches the pinned analyzers there)"; \
 		else \
 			bad "a writable Go path ($$gopath)" "point GOPATH at a directory you own: GOPATH=/path/to/gopath make check (or 'go env -w GOPATH=...'); a read-only home or stale root-owned tree otherwise fails the pinned analyzer fetch with permission errors" "check, staticcheck, vuln, ci, verify"; \
+		fi; \
+	fi; \
+	gocache=""; command -v "$(GO)" >/dev/null 2>&1 && gocache=$$($(GO) env GOCACHE 2>/dev/null); \
+	if [ -n "$$gocache" ]; then \
+		cprobe="$$gocache/.doctor-writable-gocache.$$$$"; \
+		if mkdir -p "$$gocache" 2>/dev/null && (umask 077 && : >"$$cprobe") 2>/dev/null; then \
+			rm -f "$$cprobe"; ok "Go build cache $$gocache (every build and test compiles there)"; \
+		else \
+			bad "a writable Go build cache ($$gocache)" "point GOCACHE at a directory you own: GOCACHE=/path/to/gocache make build (or 'go env -w GOCACHE=...'); a read-only home or stale root-owned cache otherwise fails the first build with 'failed to initialize build cache' and no fix" "build, run, install, tidy, check, test, ci, verify"; \
 		fi; \
 	fi; \
 	if command -v tar >/dev/null 2>&1 && command -v cmp >/dev/null 2>&1; then \

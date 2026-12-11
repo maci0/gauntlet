@@ -2263,6 +2263,12 @@ func TestWritableTestScratchDirectoryStillPasses(t *testing.T) {
 // unwritable GOPATH passed the cache probe and failed mid-fetch with a
 // sumdb permission error. doctor, staticcheck, and vuln must probe it and
 // name the GOPATH override.
+
+// GOCACHE is the same gap one level further: every build and test compiles
+// there, so an unwritable build cache passed doctor and failed the first
+// `make build` with 'failed to initialize build cache' and no fix named.
+// doctor must probe it, and toolchain-min (the gate build, tidy, check,
+// test, and ci all run first) must refuse before any compile starts.
 func TestMakefileDoctorAndTidyProbeTheModuleCache(t *testing.T) {
 	text := makefileText(t)
 	for _, want := range []string{
@@ -2275,6 +2281,10 @@ func TestMakefileDoctorAndTidyProbeTheModuleCache(t *testing.T) {
 		"GOPATH=/path/to/gopath",
 		"staticcheck: GOPATH",
 		"vuln: GOPATH",
+		"$(GO) env GOCACHE",
+		"a writable Go build cache",
+		"GOCACHE=/path/to/gocache",
+		"toolchain-min: the Go build cache",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("Makefile must probe the module cache and name the override (%q)", want)
@@ -2311,6 +2321,32 @@ func TestMakefileDoctorAndTidyProbeTheModuleCache(t *testing.T) {
 			}
 			if !strings.Contains(string(out), "GOMODCACHE") {
 				t.Errorf("make %s must name the GOMODCACHE override:\n%s", tc.target, out)
+			}
+		})
+	}
+	gocache := filepath.Join(t.TempDir(), "gocache")
+	if err := os.MkdirAll(gocache, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(gocache, 0o755) })
+	for _, tc := range []struct{ target, want string }{
+		{target: "doctor", want: "MISSING a writable Go build cache (" + gocache + ")"},
+		{target: "toolchain-min", want: "toolchain-min: the Go build cache " + gocache + " is not writable"},
+	} {
+		t.Run(tc.target+"_gocache", func(t *testing.T) {
+			cmd := exec.CommandContext(ctx, "make", "--no-print-directory", tc.target)
+			cmd.Dir = moduleRoot(t)
+			env := without(cleanMakeEnv(), "GOCACHE=")
+			cmd.Env = append(env, "GOCACHE="+gocache)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("make %s with an unwritable GOCACHE reported success:\n%s", tc.target, out)
+			}
+			if !strings.Contains(string(out), tc.want) {
+				t.Errorf("make %s must name the unwritable build cache:\n%s", tc.target, out)
+			}
+			if !strings.Contains(string(out), "GOCACHE") {
+				t.Errorf("make %s must name the GOCACHE override:\n%s", tc.target, out)
 			}
 		})
 	}

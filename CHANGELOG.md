@@ -54,6 +54,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `make doctor` and `make build` now probe the Go build cache: an unwritable
+  `GOCACHE` passed doctor and failed the first build with 'failed to
+  initialize build cache' and no named fix; both now report the path and the
+  `GOCACHE` override.
 - The run-history counts now count a run once: a second `index.jsonl` row
   for one run (a Close retried after a crash, a backup restored over a
   live tree) no longer inflates `rows` past what a listing can show, and
