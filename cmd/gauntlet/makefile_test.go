@@ -263,6 +263,61 @@ func TestMakefileExportsBuildEnvironment(t *testing.T) {
 // AGENTS.md is loaded into every agent session. The three shipped tag
 // sets must be named the way make and CI invoke them: a wrong command
 // here is re-run by something that trusts it.
+// TestMakefileLevelPinsBeatCommandLine pins the shipped instruction-set
+// level against the command line itself. GOFLAGS carries override, so a
+// command-line GOFLAGS cannot replace it; the level exports above carry
+// none, and a command-line assignment outranks an ordinary := in make, so
+// `make GOAMD64=v3` (or a sub-make spelling it beside a target, which
+// MAKEOVERRIDES forwards) builds and tests at v3 while every recipe-env
+// check still reads the pin. dist would then verify against the moved
+// level rather than refuse it, and a local build could fault on a CPU the
+// shipped v1 binary runs on. Each pin needs its own override and export,
+// the way GOFLAGS has both.
+func TestMakefileLevelPinsBeatCommandLine(t *testing.T) {
+	text := makefileText(t)
+	for _, pin := range []string{"GOAMD64", "GOARM64"} {
+		line := ""
+		for l := range strings.SplitSeq(text, "\n") {
+			trimmed := strings.TrimSpace(l)
+			if strings.HasPrefix(trimmed, "export "+pin+" :=") || strings.HasPrefix(trimmed, "override "+pin+" :=") ||
+				strings.HasPrefix(trimmed, "override export "+pin+" :=") {
+				line = trimmed
+				break
+			}
+		}
+		if line == "" {
+			t.Fatalf("Makefile assigns no %s pin", pin)
+		}
+		if !strings.HasPrefix(line, "override ") {
+			t.Errorf("the %s assignment %q must carry override beside export: a command-line %s outranks the pin and moves the shipped ISA", pin, line, pin)
+		}
+	}
+	const (
+		stub    = "include Makefile\nprint-level:\n\t@printf 'GOAMD64=%s GOARM64=%s\\n' \"$$GOAMD64\" \"$$GOARM64\"\n"
+		wantAll = "GOAMD64=v1 GOARM64=v8.0"
+	)
+	for _, args := range [][]string{
+		{"GOAMD64=v3"},
+		{"GOARM64=v9.0"},
+		{"GOAMD64=v3", "GOARM64=v9.0"},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "-f", "-", "print-level")
+		cmd.Args = append(cmd.Args, args...)
+		cmd.Dir = moduleRoot(t)
+		cmd.Env = os.Environ()
+		cmd.Stdin = strings.NewReader(stub)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Fatalf("make %v print-level: %v\n%s", args, err, out)
+		}
+		if got := strings.TrimSpace(string(out)); got != wantAll {
+			t.Errorf("make %v print-level = %q, want the pins %q: the command line moved the shipped ISA level", args, got, wantAll)
+		}
+	}
+}
+
 func TestAgentsMdDocumentsTheThreeTagSets(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "..", "AGENTS.md"))
 	if err != nil {
