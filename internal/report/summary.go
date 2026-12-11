@@ -146,11 +146,29 @@ func collectTotals(dirs []Dir) Totals {
 	// failed in two loops is two rows, and the loops have to stay in run
 	// order. Both keys are ordered by the same collation the lists they merged
 	// were, so the totals are printed in the order the per-directory rows were.
+	// The failure list also breaks a same-name tie on the branch it ran on,
+	// as Stats.Failures does: two lanes weighted the same review twice
+	// finish in scheduler order, so a name-only stable sort kept whichever
+	// lane collected first and swapped their rows between replays. Where a
+	// run records no branch the tie falls through to the stable order, which
+	// is the order the rows were added in. The pull-request list needs the
+	// same tie-break: it is printed in Results order (reviewNameComparator,
+	// branch-aware), so re-sorting it branch-blind by name alone here would
+	// let the stable sort keep the collection order, which for equal-name
+	// rows arriving from different directories is directory order rather
+	// than the runner's branch order. Both lists sort with one key.
 	byName := fuzzy.Comparator()
 	slices.SortFunc(t.byAgent, func(a, b runner.AgentSummary) int {
 		return byName(a.Label, b.Label)
 	})
-	slices.SortStableFunc(t.failures, func(a, b runner.Result) int { return byName(a.Review, b.Review) })
+	byReview := func(a, b runner.Result) int {
+		if c := byName(a.Review, b.Review); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Branch, b.Branch)
+	}
+	slices.SortStableFunc(t.failures, byReview)
+	slices.SortStableFunc(t.pullRequest, byReview)
 	return t
 }
 

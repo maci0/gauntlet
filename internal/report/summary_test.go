@@ -131,6 +131,38 @@ func TestCollectTotalsSaturates(t *testing.T) {
 
 // The Failed line sums Fail and Timeout. At the ceiling in both buckets the
 // plain sum wraps negative, so the fold saturates like the merges above.
+//
+// Two rows with one name (a review weighted twice, so two lanes run it)
+// must order by branch in the merged lists, not by collection order: lanes
+// from different directories finish in scheduler order, so a name-only
+// stable sort swaps their rows between replays and the summary a seeded
+// run prints is not the run a replay prints. Rows are seeded in reverse
+// branch order and the directories are listed in that same reverse order,
+// so a name-only stable sort keeps the wrong order and only the branch
+// tie-break fixes it. The pull-request list is printed, so it gets the
+// same check.
+func TestCollectTotalsOrdersSameNameRowsByBranch(t *testing.T) {
+	claude := agent.Spec{Tool: "claude"}
+	mk := func(branch string) *runner.Stats {
+		s := &runner.Stats{}
+		s.Add(runner.Result{Review: "a-review", Agent: claude, Status: runner.StatusFail,
+			Branch: branch, URL: "https://example.invalid/pr/" + branch})
+		return s
+	}
+	for range 5 {
+		totals := collectTotals([]Dir{{Stats: mk("zzz-lane1"), Loops: 1}, {Stats: mk("aaa-lane0"), Loops: 1}})
+		if len(totals.failures) != 2 || len(totals.pullRequest) != 2 {
+			t.Fatalf("failures=%d pullRequests=%d, want 2 each", len(totals.failures), len(totals.pullRequest))
+		}
+		if totals.failures[0].Branch != "aaa-lane0" || totals.failures[1].Branch != "zzz-lane1" {
+			t.Errorf("failures order = %q, %q, want branch order aaa-lane0, zzz-lane1", totals.failures[0].Branch, totals.failures[1].Branch)
+		}
+		if totals.pullRequest[0].Branch != "aaa-lane0" || totals.pullRequest[1].Branch != "zzz-lane1" {
+			t.Errorf("pull-request order = %q, %q, want branch order aaa-lane0, zzz-lane1", totals.pullRequest[0].Branch, totals.pullRequest[1].Branch)
+		}
+	}
+}
+
 func TestFailedCountSaturates(t *testing.T) {
 	max := int(^uint(0) >> 1)
 	if got := failedCount(runner.Counts{Fail: max, Timeout: max}); got != max {
