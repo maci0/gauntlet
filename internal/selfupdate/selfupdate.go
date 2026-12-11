@@ -35,6 +35,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/runx"
@@ -773,16 +775,54 @@ func fileSum(path string) (string, error) {
 // expectation the downloaded bytes can never meet.
 func checksumFor(listing, name string) (string, bool) {
 	for line := range strings.SplitSeq(listing, "\n") {
-		fields := strings.Fields(strings.TrimSpace(line))
-		if len(fields) != 2 {
+		sum, file, ok := twoFields(line)
+		if !ok {
 			continue
 		}
-		sum, file := fields[0], strings.TrimPrefix(fields[1], "*")
-		if filepath.Base(file) == name && isHexDigest(sum) {
+		if filepath.Base(strings.TrimPrefix(file, "*")) == name && isHexDigest(sum) {
 			return strings.ToLower(sum), true
 		}
 	}
 	return "", false
+}
+
+// twoFields returns the line's two whitespace-separated fields, the shape
+// strings.Fields(line) == 2 without its per-line slice allocation. Fields
+// treats any run of unicode.IsSpace as a separator, so the scan keys on the
+// same predicate; a third field (or fewer than two) reads as no entry, as
+// Fields would report it.
+func twoFields(line string) (first, second string, ok bool) {
+	skip := func(i int) int {
+		for i < len(line) {
+			r, w := utf8.DecodeRuneInString(line[i:])
+			if !unicode.IsSpace(r) {
+				break
+			}
+			i += w
+		}
+		return i
+	}
+	next := func(i int) (string, int) {
+		j := strings.IndexFunc(line[i:], unicode.IsSpace)
+		if j < 0 {
+			return line[i:], len(line)
+		}
+		return line[i : i+j], i + j
+	}
+	i := skip(0)
+	if i >= len(line) {
+		return "", "", false
+	}
+	first, i = next(i)
+	i = skip(i)
+	if i >= len(line) {
+		return "", "", false
+	}
+	second, i = next(i)
+	if skip(i) < len(line) {
+		return "", "", false
+	}
+	return first, second, true
 }
 
 // isHexDigest reports whether s is a SHA-256 digest exactly as sha256sum
@@ -793,6 +833,11 @@ func isHexDigest(s string) bool {
 	if len(s) != sha256.Size*2 {
 		return false
 	}
-	_, err := hex.DecodeString(s)
-	return err == nil
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
 }

@@ -1013,7 +1013,7 @@ func TestMakefileTestFastRefusesToRunEveryPackage(t *testing.T) {
 // `make test-pkg` with PKG set, the guard never fired, and the package ran
 // itself until the test binary's timeout killed it. TAGS and MAKEOVERRIDES
 // also go: each nested check must use its own requested build configuration.
-func cleanMakeEnv() []string {
+var cleanMakeEnvOnce = sync.OnceValue(func() []string {
 	var env []string
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
@@ -1024,6 +1024,10 @@ func cleanMakeEnv() []string {
 		env = append(env, entry)
 	}
 	return env
+})
+
+func cleanMakeEnv() []string {
+	return slices.Clone(cleanMakeEnvOnce())
 }
 
 // GOTOOLCHAIN is pinned to local, so a Go older than the `go` line in go.mod
