@@ -32,6 +32,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- The `vulnscan` workflow's path filter now also covers `.go-version`, which
+  carries the same toolchain pin as the Makefile, so a bump there triggers
+  the scan rather than waiting for the weekly run.
 - `make check-scripts` is green again: `fast_picks` in
   `scripts/suggest-calibrate.py` had grown past ruff's complexity and
   nesting limits, so the documented pre-push gate failed on a clean clone.

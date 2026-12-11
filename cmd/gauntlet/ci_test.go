@@ -1371,8 +1371,11 @@ func TestVulnscanUsesLocalTargetAndRunsOnMainGoModPush(t *testing.T) {
 // go-version pin the Makefile holds to one literal, so it is an input too,
 // and the filter names the whole workflow directory: a new workflow carrying
 // a pin moves the scan's toolchain the same way, and a list naming only the
-// files that exist today narrows the scan by omission. Narrowing any of them
-// back out fails here.
+// files that exist today narrows the scan by omission. `.go-version` carries
+// the same pin for local switchers (TestGoVersionPinMatchesCI holds it to
+// the Makefile's), so a bump there is a toolchain change the scan models
+// with no workflow or Makefile file touched. Narrowing any of them back out
+// fails here.
 func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "vulnscan.yml"))
 	_, after, ok := strings.Cut(text, "\non:")
@@ -1398,7 +1401,7 @@ func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 		if len(paths[want]) == 0 {
 			t.Fatalf("vulnscan.yml has no %s path filter, so what it scans is unread", want)
 		}
-		for _, path := range []string{"go.mod", "go.sum", "**/*.go", "**/*.s", "internal/prompt/prompts/*.md", "internal/prompt/rules/*", "Makefile", ".github/workflows/*"} {
+		for _, path := range []string{"go.mod", "go.sum", "**/*.go", "**/*.s", "internal/prompt/prompts/*.md", "internal/prompt/rules/*", "Makefile", ".go-version", ".github/workflows/*"} {
 			if !slices.Contains(paths[want], path) {
 				t.Errorf("vulnscan.yml %s paths are %v, which do not include %q: the scan reports vulnerabilities reachable from this code, so its inputs are the source as well as the manifests, and a filter over the manifests alone skips the change that starts calling a vulnerable symbol",
 					want, paths[want], path)

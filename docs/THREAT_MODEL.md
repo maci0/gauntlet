@@ -198,21 +198,21 @@ deliberately not ranked among these rows.
   pin the scan runs under (a bump in either is a toolchain change the
   scan models),
   and `make vuln` resolves the scanner version and build tags from the
-  Makefile (`.github/workflows/vulnscan.yml:36-59`). Actions are commit-pinned,
+  Makefile (`.github/workflows/vulnscan.yml:36-61`). Actions are commit-pinned,
   every runner image is named rather than `-latest` (`ubuntu-24.04` and
   `macos-15`, the release job on the former alone), and checkout disables
   persisted credentials.
   The scanner is version-pinned through `GOVULNCHECK_VERSION` in `Makefile:98`,
-  invoked by `make vuln` (`.github/workflows/vulnscan.yml:108`).
+  invoked by `make vuln` (`.github/workflows/vulnscan.yml:110`).
   The module cache those jobs restore is keyed on `go.sum`
   (`cache-dependency-path`, `.github/workflows/ci.yml:69-72`, the same pin in
   `.github/workflows/release.yml:64-66` and
-  `.github/workflows/vulnscan.yml:105`). The cache still carries only
+  `.github/workflows/vulnscan.yml:107`). The cache still carries only
   downloads a previous run verified against `go.sum`, and `-mod=readonly`
   still refuses a graph the manifests do not describe.
   Every job in every workflow clears `GITHUB_TOKEN` and `GH_TOKEN`
   (`.github/workflows/ci.yml:49-51` for the pull-request `test` job, and
-  `.github/workflows/vulnscan.yml:89` for the scanner). The release job
+  `.github/workflows/vulnscan.yml:91` for the scanner). The release job
   uses the same pattern and puts the write token back only in Publish.
   The CHANGELOG extraction sets `set -eu -o pipefail`
   (`.github/workflows/release.yml:77-79`), so a failed extraction fails the

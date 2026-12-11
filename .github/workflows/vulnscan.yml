@@ -52,6 +52,7 @@ on:
       - "internal/prompt/prompts/*.md"
       - "internal/prompt/rules/*"
       - "Makefile"
+      - ".go-version"
       - ".github/workflows/*"
   push:
     branches: [main]
@@ -63,6 +64,7 @@ on:
       - "internal/prompt/prompts/*.md"
       - "internal/prompt/rules/*"
       - "Makefile"
+      - ".go-version"
       - ".github/workflows/*"
 
 permissions:
