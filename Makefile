@@ -25,13 +25,54 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 # even on the command line; use TESTFLAGS to customize test invocations.
 override GOFLAGS := -mod=readonly
 export GOFLAGS
-export GOWORK := off
-export GOTOOLCHAIN := local
+override export GOWORK := off
+override export GOTOOLCHAIN := local
+# GOROOT is resolved before the pin below, from the go binary itself, so the
+# pin exports that root rather than an assumption about it; see there. The
+# probe runs with GOROOT, GO111MODULE, GOEXPERIMENT, and GOFIPS140 already
+# cleared in its own shell environment (and GOENV=off), because an inherited
+# GOROOT=... is exactly the value being distrusted: `go env GOROOT` echoes a
+# set GOROOT verbatim, so an unguarded probe would resolve the caller's root
+# and pin it as if it were the toolchain's, an inherited GO111MODULE=off
+# would make the probe run in GOPATH mode and fail outright, and an inherited
+# GOFIPS140 makes `go env` itself fetch a FIPS module before answering.
+GO111MODULE_PINNED_GOROOT := $(shell env -u GOROOT -u GO111MODULE -u GOEXPERIMENT -u GOFIPS140 GOENV=off $(GO) env GOROOT 2>/dev/null)
+# `GO111MODULE` and `GOROOT` are build inputs like GOFLAGS: GO111MODULE=off
+# drops go.mod from the build entirely (GOPATH mode, every import missing),
+# and GOROOT relocates the standard library the compiler reads packages from,
+# so a stale or hostile value builds a different program or no program at all
+# under the same command. Unlike GOEXPERIMENT below, neither can be left
+# merely exported: `go env` composes them from GOENV file, environment, and
+# command line, and an empty environment value is the documented "derive it
+# from the binary" spelling for GOROOT but GOPATH-mode for GO111MODULE, so
+# the close has to name a value — `on` and the resolved root. GOROOT is
+# derived from the go binary itself (`go env GOROOT` before the pins apply),
+# so a caller naming a different toolchain with `GO=` still gets that
+# toolchain's root; unexporting instead would let a `go env -w GOROOT=...`
+# file value win, which is the state the GOENV=off pin below already refuses.
+#
+# Every pin in this file is `override export` for the same reason GOFLAGS
+# is: a command-line assignment (`make build GOEXPERIMENT=loopvar`,
+# `make build GOTOOLCHAIN=auto`) beats a plain exported assignment and
+# reaches the recipes unchanged, so the pin held for the environment but not
+# for the command line the pin exists to distrust. `override` makes the
+# Makefile's value win over both.
+override export GO111MODULE := on
+# One step, not through an intermediate `GOROOT :=`: a plain assignment to
+# GOROOT loses to a command-line one, and the exported value would then be
+# the caller's root, which is the value being distrusted. The `override`
+# assignment to GOROOT itself is what wins.
+override export GOROOT := $(GO111MODULE_PINNED_GOROOT)
 # `make build` names the host binary `gauntlet` and links a per-GOOS mode, so
 # an inherited GOOS/GOARCH would silently produce a foreign binary under the
 # host name (and, on Linux, an `exe` mode rather than the `pie` `dist` ships
 # for that GOOS). Close both here, the way GOAMD64 is closed below: cross
 # builds set them per target in `dist`/`repro`, where the asset name says so.
+# A plain `unexport` closes the environment but not a command-line
+# assignment, and GNU make has no `override unexport` spelling for the
+# latter, so the recipes also clear both in their own command lines (see
+# `make build` below); the per-target assignments in `dist` are shell
+# variables in the recipe, not make variables, so they are unaffected.
 unexport GOOS
 unexport GOARCH
 # GOENV=off closes the whole ambient `go env` file, not only the settings
@@ -42,13 +83,13 @@ unexport GOARCH
 # paths fall back to their defaults under $HOME and the fetches pin the proxy
 # and the checksum database the `go run` recipes verify against, so an
 # ambient GOPRIVATE=* cannot turn sumdb verification off for them.
-export GOENV := off
-export GOPROXY := https://proxy.golang.org,direct
-export GOSUMDB := sum.golang.org
-export GOPRIVATE :=
-export GONOPROXY :=
-export GONOSUMDB :=
-export GOINSECURE :=
+override export GOENV := off
+override export GOPROXY := https://proxy.golang.org,direct
+override export GOSUMDB := sum.golang.org
+override export GOPRIVATE :=
+override export GONOPROXY :=
+override export GONOSUMDB :=
+override export GOINSECURE :=
 override export GOAMD64 := v1
 override export GOARM64 := v8.0
 # The rest of the toolchain state that changes the bytes rather than the build's
@@ -60,8 +101,8 @@ override export GOARM64 := v8.0
 # closed here rather than checked. Empty GOEXPERIMENT is the toolchain's own
 # default set, not "no experiments": a Go release that turns one on by default
 # still gets it.
-export GOEXPERIMENT :=
-export GOFIPS140 := off
+override export GOEXPERIMENT :=
+override export GOFIPS140 := off
 # Reading an agent's own session transcript is on by default: it lives in
 # toktop, costs one pure-Go dependency, and is the only source of counts for
 # agents that print none. `sqlite` is on for the same reason: crush and
@@ -117,8 +158,8 @@ WRANGLER_VERSION ?= 4.156.0
 # recipe that formats a date would read the host's zone. `make repro` is the
 # exception: it strips both from its second tree copy, which is the point of
 # that target, so pinning them here is what makes the comparison meaningful.
-export LC_ALL := C
-export TZ := UTC
+override export LC_ALL := C
+override export TZ := UTC
 # The pinned tool fetches (uvx in check-scripts/fmt-scripts, npx in
 # site-check/site-deploy) close the same ambient state the Go block above
 # closes: UV_INDEX_URL / UV_DEFAULT_INDEX / PIP_INDEX_URL in the
@@ -132,10 +173,23 @@ export TZ := UTC
 # the close to hold. The registry is named outright for npm, whose
 # config has no file to point away from. Both are exported, not
 # per-recipe, so a recipe added later inherits the close.
-export UV_INDEX_URL := https://pypi.org/simple
-export UV_DEFAULT_INDEX :=
-export PIP_INDEX_URL :=
+override export UV_INDEX_URL := https://pypi.org/simple
+override export UV_DEFAULT_INDEX :=
+override export PIP_INDEX_URL :=
 override export npm_config_registry := https://registry.npmjs.org/
+# `UV_PYTHON` and `NODE_OPTIONS` reach the pinned fetches the same way an
+# ambient index above would: UV_PYTHON names the interpreter uvx resolves
+# the pinned ruff/ty/yamllint against (an empty value is uv's own error,
+# not "no pin", and a set value silently runs the tools on a different
+# interpreter), and NODE_OPTIONS injects flags into the pinned wrangler's
+# node process (`--require` loads code before it starts, under the pin's
+# version number). Both are exported empty: uv reads an empty UV_PYTHON as
+# no interpreter pin, and npx's node reads an empty NODE_OPTIONS as no
+# flags, so the tools fall back to the interpreter the pins themselves
+# resolve. The exports are `override` like the index pins above, so a
+# command-line assignment loses for the same reason.
+override export UV_PYTHON :=
+override export NODE_OPTIONS :=
 # SOURCE_DATE_EPOCH, the reproducible-builds.org stamp for anything a recipe
 # dates: `?=` rather than `:=`, so a caller still sets it, and a recipe that
 # formats a date reads it instead of the wall clock. Nothing in the Go
@@ -169,7 +223,7 @@ unexport TMPDIR
 # After TMPDIR, for the reason above: the path needs the scratch
 # directory's value, and the empty file it names is created by
 # test-tmpdir, whose prerequisite every uvx/npm recipe carries.
-export UV_CONFIG_FILE := $(TMPDIR)/uv-empty.toml
+override export UV_CONFIG_FILE := $(TMPDIR)/uv-empty.toml
 # POSIX only, deliberately: killing an agent's whole process tree needs process
 # groups, the directory lock needs flock, prompt reads need O_NOFOLLOW, and hot
 # reload needs execve. Windows has no equivalent that keeps those guarantees.
@@ -217,13 +271,18 @@ help: ## show available targets
 # link already records PIE (the Mach-O `MH_PIE` flag), so
 # `-buildmode=pie` only makes that recorded mode explicit and checkable;
 # it names no loader.
-# `dist` reads the mode back out of every asset (see there), per GOOS.
-BUILD_MODE ?= $(if $(filter $(shell $(GO) env GOHOSTOS),linux),exe,pie)
+# `dist` reads the mode back out of every asset (see there), per GOOS. The
+# probe clears GOOS/GOARCH (and the two byte-changing settings) in its own
+# environment: an inherited GOOS would otherwise be echoed by `go env
+# GOHOSTOS` only insofar as the toolchain composes it, and the host mode a
+# `make build GOOS=darwin` must still produce is the host's, not the
+# command line's.
+BUILD_MODE ?= $(if $(filter $(shell env -u GOOS -u GOARCH -u GOEXPERIMENT -u GOFIPS140 GOENV=off $(GO) env GOHOSTOS),linux),exe,pie)
 
 .PHONY: build
 build: | toolchain-min
 build: ## build the gauntlet binary for this host
-	CGO_ENABLED=0 $(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=$(BUILD_MODE) -ldflags "$(LDFLAGS)" -o $(BINARY) $(CMD)
+	CGO_ENABLED=0 GOOS= GOARCH= $(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=$(BUILD_MODE) -ldflags "$(LDFLAGS)" -o $(BINARY) $(CMD)
 
 .PHONY: run
 run: build ## build, then run one loop here with the dashboard
@@ -727,7 +786,7 @@ staticcheck: ## run every staticcheck check under $(TAGS)
 			exit 1; \
 		fi; \
 		rm -f "$$probe"
-	GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -checks=all $(GOTAGS) ./...
+	GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= GO111MODULE=on GOROOT= $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -checks=all $(GOTAGS) ./...
 
 # go.mod carries the supply chain and go.sum the hashes, and nothing else
 # reads either: -mod=readonly stops a build from rewriting them, and the
@@ -931,10 +990,10 @@ check-scripts: check-workflow-shell site-check ## ruff, ty check, and yamllint -
 			echo "note: node $$got_node; the pin is $(NODE_VERSION). A newer node parses more syntax, so a mismatch here can read as a clean tree the pin would reject." >&2; \
 		fi
 	mkdir -p "$(TMPDIR)/uv-cache" "$(TMPDIR)/uv-tools"
-	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" uvx ruff@$(RUFF_VERSION) check scripts
-	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" uvx ruff@$(RUFF_VERSION) format --check scripts
-	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" uvx --with rich==$(RICH_VERSION) ty@$(TY_VERSION) check scripts
-	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" uvx yamllint@$(YAMLLINT_VERSION) --strict .github
+	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" UV_PYTHON= uvx ruff@$(RUFF_VERSION) check scripts
+	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" UV_PYTHON= uvx ruff@$(RUFF_VERSION) format --check scripts
+	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" UV_PYTHON= uvx --with rich==$(RICH_VERSION) ty@$(TY_VERSION) check scripts
+	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" UV_PYTHON= uvx yamllint@$(YAMLLINT_VERSION) --strict .github
 	shellcheck --enable=all --exclude=SC2250,SC2292 scripts/*.sh
 	shellcheck --enable=all --exclude=SC2250,SC2292 examples/zcode/macos/zcode
 	node --check examples/zcode/macos/zcode-keyring.cjs
@@ -1023,7 +1082,7 @@ fmt-scripts: ## rewrite scripts with ruff format
 		exit 1; \
 	}
 	mkdir -p "$(TMPDIR)/uv-cache" "$(TMPDIR)/uv-tools"
-	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" uvx ruff@$(RUFF_VERSION) format scripts
+	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" UV_PYTHON= uvx ruff@$(RUFF_VERSION) format scripts
 
 # Maintainer screenshot regeneration. The script stays the owner of its
 # preflights (bash, browser, ImageMagick, fc-match fonts); this target only
@@ -1050,7 +1109,7 @@ vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs
 			exit 1; \
 		fi; \
 		rm -f "$$probe"
-	GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(GOTAGS) ./...
+	GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= GO111MODULE=on GOROOT= $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(GOTAGS) ./...
 
 # The published site is the one deploy this tree ships, and it had no
 # make target at all: a maintainer ran an unpinned wrangler from PATH with
@@ -1070,7 +1129,7 @@ site-check: ## validate the site config with a dry-run deploy (no upload)
 		exit 1; \
 	}
 	mkdir -p "$(TMPDIR)/npm-cache" "$(TMPDIR)/xdg-config"
-	XDG_CONFIG_HOME="$(TMPDIR)/xdg-config" npm_config_cache="$(TMPDIR)/npm-cache" npx --yes wrangler@$(WRANGLER_VERSION) deploy --dry-run --config "$(CURDIR)/site/wrangler.jsonc"
+	XDG_CONFIG_HOME="$(TMPDIR)/xdg-config" npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes wrangler@$(WRANGLER_VERSION) deploy --dry-run --config "$(CURDIR)/site/wrangler.jsonc"
 
 .PHONY: site-deploy
 site-deploy: site-check ## publish the project site with the pinned wrangler
@@ -1079,7 +1138,7 @@ site-deploy: site-check ## publish the project site with the pinned wrangler
 		exit 1; \
 	}
 	mkdir -p "$(TMPDIR)/npm-cache" "$(TMPDIR)/xdg-config"
-	XDG_CONFIG_HOME="$(TMPDIR)/xdg-config" npm_config_cache="$(TMPDIR)/npm-cache" npx --yes wrangler@$(WRANGLER_VERSION) deploy --config "$(CURDIR)/site/wrangler.jsonc"
+	XDG_CONFIG_HOME="$(TMPDIR)/xdg-config" npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes wrangler@$(WRANGLER_VERSION) deploy --config "$(CURDIR)/site/wrangler.jsonc"
 
 .PHONY: install
 install: build ## install into $(BINDIR) (BINDIR defaults to $(HOME)/.local/bin)

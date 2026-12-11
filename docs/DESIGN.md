@@ -598,7 +598,15 @@ Make also exports `GOAMD64=v1` and `GOARM64=v8.0`, so ambient CPU settings
 cannot raise the minimum processor requirements of release binaries, and it
 overrides `GOFLAGS` rather than appending to it, so an ambient one carrying
 `-tags` or `-ldflags` cannot compile a different program under the same name.
-`GOEXPERIMENT` is exported empty and `GOFIPS140=off`, closing the two
+Every pin is an `override export`, so a command-line assignment
+(`make build GOEXPERIMENT=loopvar`) loses the same way an ambient one does;
+`GOOS`/`GOARCH` are unexported and cleared in `make build`'s own command
+line, since no `override unexport` spelling exists, so neither can stamp a
+foreign binary under the host name. `GO111MODULE=on` and the toolchain's
+own `GOROOT` (resolved from the go binary with both cleared) close the two
+settings that relocate the build itself. The pinned fetches close the same
+ambient state: `UV_PYTHON` empty for `uvx`, `NODE_OPTIONS` empty for the
+pinned wrangler. `GOEXPERIMENT` is exported empty and `GOFIPS140=off`, closing the two
 toolchain settings that change the bytes; the experiment set is recorded in
 every binary and `make dist` checks it against what the build was told to
 use, beside `GOOS`, `GOARCH`, and the microarchitecture level. The builds

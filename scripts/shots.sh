@@ -20,6 +20,17 @@ set -euo pipefail
 export GOFLAGS="-mod=readonly"
 export GOWORK=off
 export GOTOOLCHAIN=local
+# The two the Makefile resolves the same way: GO111MODULE=on keeps an
+# ambient GO111MODULE=off from dropping go.mod into GOPATH mode, and a
+# GOROOT derived from the go binary itself closes an ambient GOROOT that
+# would relocate the standard library. The probe clears both in its own
+# environment first, because `go env GOROOT` echoes a set GOROOT verbatim.
+export GO111MODULE=on
+GOROOT="$(env -u GOROOT -u GO111MODULE -u GOEXPERIMENT -u GOFIPS140 GOENV=off go env GOROOT 2>/dev/null)"; export GOROOT
+if [ -z "$GOROOT" ]; then
+	echo "scripts/shots.sh cannot resolve GOROOT from the go binary on PATH" >&2
+	exit 1
+fi
 # GOENV=off closes the ambient `go env` file for the same reason the
 # Makefile sets it: the file outranks an exported variable, so the exports
 # below would still lose to a GOEXPERIMENT=loopvar or GOAMD64=v3 written

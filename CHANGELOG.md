@@ -43,6 +43,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `test-pkg` need) instead of the whole-machine `make doctor`, so a
   machine missing only a screenshot browser, ImageMagick, or the
   script-lint tools still gets a first build and a green package run.
+- The build pins now hold on the command line as well as in the environment:
+  every Makefile pin is `override export`, `GOOS`/`GOARCH` are unexported
+  and cleared in `make build`, and `GO111MODULE=on` plus the toolchain's own
+  `GOROOT`, `UV_PYTHON`, and `NODE_OPTIONS` are closed, so
+  `make build GOEXPERIMENT=loopvar`, an ambient `GOROOT`, or
+  `GO111MODULE=off` can no longer change the binary or break the build
+  under the same command.
 - The history prune now also drops index rows naming no journal under `runs/`
   (and id-less rows) on a within-bound prune that moves nothing, so `gauntlet
   runs` and doctor stop reporting a disagreement no listing can repair.

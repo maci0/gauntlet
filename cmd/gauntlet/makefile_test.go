@@ -60,16 +60,49 @@ func TestMakefileHonorsGoSum(t *testing.T) {
 	if !strings.Contains(text, "-mod=readonly") {
 		t.Fatal("Makefile must pass -mod=readonly so a build cannot rewrite go.mod or go.sum")
 	}
-	if !strings.Contains(text, "export GOWORK := off") {
+	if !strings.Contains(text, "override export GOWORK := off") {
 		t.Fatal("Makefile must export GOWORK=off so an ambient go.work cannot join the build")
 	}
-	if !strings.Contains(text, "export GOTOOLCHAIN := local") {
+	if !strings.Contains(text, "override export GOTOOLCHAIN := local") {
 		t.Fatal("Makefile must export GOTOOLCHAIN=local so builds use the local toolchain rather than downloading over the network")
 	}
-	if !strings.Contains(text, "GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)") {
+	if !strings.Contains(text, "override export GO111MODULE := on") {
+		t.Fatal("Makefile must export GO111MODULE=on so an ambient GO111MODULE=off cannot drop go.mod from the build into GOPATH mode")
+	}
+	if !strings.Contains(text, "override export GOROOT :=") {
+		t.Fatal("Makefile must export the toolchain's own GOROOT so an ambient or command-line GOROOT cannot relocate the standard library the build compiles against")
+	}
+	if !strings.Contains(text, "override export GOEXPERIMENT :=") {
+		t.Fatal("Makefile must export GOEXPERIMENT empty so an ambient or command-line experiment set cannot change the binary's bytes")
+	}
+	if !strings.Contains(text, "override export GOFIPS140 := off") {
+		t.Fatal("Makefile must export GOFIPS140=off so an ambient FIPS module choice cannot change the binary's bytes")
+	}
+	if !strings.Contains(text, "override export LC_ALL := C") {
+		t.Fatal("Makefile must export LC_ALL=C so the host locale cannot order checksums.txt or format dates differently")
+	}
+	if !strings.Contains(text, "override export TZ := UTC") {
+		t.Fatal("Makefile must export TZ=UTC so the host timezone cannot format dates into a recipe's output")
+	}
+	if !strings.Contains(text, "override export UV_PYTHON :=") {
+		t.Fatal("Makefile must export UV_PYTHON empty so an ambient interpreter pin cannot run the pinned uvx tools on a different interpreter")
+	}
+	if !strings.Contains(text, "override export NODE_OPTIONS :=") {
+		t.Fatal("Makefile must export NODE_OPTIONS empty so an ambient --require cannot inject code into the pinned wrangler's node process")
+	}
+	if !strings.Contains(text, "unexport GOOS") {
+		t.Fatal("Makefile must unexport GOOS so an ambient GOOS cannot stamp a foreign binary under the host name gauntlet")
+	}
+	if !strings.Contains(text, "unexport GOARCH") {
+		t.Fatal("Makefile must unexport GOARCH so an ambient GOARCH cannot stamp a foreign binary under the host name gauntlet")
+	}
+	if !strings.Contains(text, "CGO_ENABLED=0 GOOS= GOARCH= $(GO) build") {
+		t.Fatal("make build must clear GOOS and GOARCH in its own command line, because a command-line GOOS=... beats the unexport above and would stamp a foreign binary under the host name")
+	}
+	if !strings.Contains(text, "GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= GO111MODULE=on GOROOT= $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)") {
 		t.Fatal("make vuln must clear GOFLAGS, name the pinned toolchain, and use the pinned govulncheck version")
 	}
-	if !strings.Contains(text, "GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)") {
+	if !strings.Contains(text, "GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= GO111MODULE=on GOROOT= $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)") {
 		t.Fatal("make staticcheck must clear GOFLAGS, name the pinned toolchain, and use the pinned staticcheck version")
 	}
 	if !strings.Contains(text, `mkdir -p "$(TMPDIR)"`) {
@@ -244,18 +277,18 @@ func TestMakefileExportsBuildEnvironment(t *testing.T) {
 	for _, env := range os.Environ() {
 		key, _, _ := strings.Cut(env, "=")
 		switch key {
-		case "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "GOFLAGS", "GOWORK", "GOAMD64", "GOARM64", "GOTOOLCHAIN", "GOOS", "GOARCH", "GOEXPERIMENT", "GOFIPS140", "TMPDIR", "GOENV", "GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE":
+		case "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "GOFLAGS", "GOWORK", "GOAMD64", "GOARM64", "GOTOOLCHAIN", "GOOS", "GOARCH", "GOEXPERIMENT", "GOFIPS140", "TMPDIR", "GOENV", "GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE", "GO111MODULE", "GOROOT", "UV_PYTHON", "NODE_OPTIONS", "LC_ALL", "TZ":
 			continue
 		}
 		cmd.Env = append(cmd.Env, env)
 	}
 	cmd.Env = append(cmd.Env, "GOWORK=/nonexistent/go.work", "GOFLAGS=-buildvcs=false", "GOAMD64=v3", "GOARM64=v9.0", "GOTOOLCHAIN=auto", "GOOS=darwin", "GOARCH=arm64",
-		"GOEXPERIMENT=loopvar", "GOFIPS140=inprocess", "TMPDIR="+t.TempDir(), "GOENV=/nonexistent/go/env", "GOPROXY=https://example.invalid", "GOSUMDB=off", "GOPRIVATE=*", "GONOPROXY=*", "GONOSUMDB=*", "GOINSECURE=*")
+		"GOEXPERIMENT=loopvar", "GOFIPS140=inprocess", "GO111MODULE=off", "GOROOT=/nonexistent/goroot", "UV_PYTHON=/nonexistent/python", "NODE_OPTIONS=--require /nonexistent/evil.js", "LC_ALL=xx_YY.UTF-8", "TZ=Pacific/Kiritimati", "TMPDIR="+t.TempDir(), "GOENV=/nonexistent/go/env", "GOPROXY=https://example.invalid", "GOSUMDB=off", "GOPRIVATE=*", "GONOPROXY=*", "GONOSUMDB=*", "GOINSECURE=*")
 	cmd.Stdin = strings.NewReader(strings.Join([]string{
 		"include Makefile",
 		"print-env:",
 		"\t@printf 'TMPDIR=%s\\n' \"$$TMPDIR\"",
-		"\t@printf 'GOFLAGS=%s\\nGOWORK=%s\\nGOAMD64=%s\\nGOARM64=%s\\nGOTOOLCHAIN=%s\\nGOOS=%s\\nGOARCH=%s\\nGOEXPERIMENT=%s\\nGOFIPS140=%s\\nGOENV=%s\\nGOPROXY=%s\\nGOSUMDB=%s\\nGOPRIVATE=%s\\nGONOPROXY=%s\\nGONOSUMDB=%s\\nGOINSECURE=%s\\n' \"$$GOFLAGS\" \"$$GOWORK\" \"$$GOAMD64\" \"$$GOARM64\" \"$$GOTOOLCHAIN\" \"$$GOOS\" \"$$GOARCH\" \"$$GOEXPERIMENT\" \"$$GOFIPS140\" \"$$GOENV\" \"$$GOPROXY\" \"$$GOSUMDB\" \"$$GOPRIVATE\" \"$$GONOPROXY\" \"$$GONOSUMDB\" \"$$GOINSECURE\"",
+		"\t@printf 'GOFLAGS=%s\\nGOWORK=%s\\nGOAMD64=%s\\nGOARM64=%s\\nGOTOOLCHAIN=%s\\nGOOS=%s\\nGOARCH=%s\\nGOEXPERIMENT=%s\\nGOFIPS140=%s\\nGOENV=%s\\nGOPROXY=%s\\nGOSUMDB=%s\\nGOPRIVATE=%s\\nGONOPROXY=%s\\nGONOSUMDB=%s\\nGOINSECURE=%s\\nGO111MODULE=%s\\nGOROOT=%s\\nUV_PYTHON=%s\\nNODE_OPTIONS=%s\\nLC_ALL=%s\\nTZ=%s\\n' \"$$GOFLAGS\" \"$$GOWORK\" \"$$GOAMD64\" \"$$GOARM64\" \"$$GOTOOLCHAIN\" \"$$GOOS\" \"$$GOARCH\" \"$$GOEXPERIMENT\" \"$$GOFIPS140\" \"$$GOENV\" \"$$GOPROXY\" \"$$GOSUMDB\" \"$$GOPRIVATE\" \"$$GONOPROXY\" \"$$GONOSUMDB\" \"$$GOINSECURE\" \"$$GO111MODULE\" \"$$GOROOT\" \"$$UV_PYTHON\" \"$$NODE_OPTIONS\" \"$$LC_ALL\" \"$$TZ\"",
 		"",
 	}, "\n"))
 	out, err := cmd.CombinedOutput()
@@ -278,10 +311,13 @@ func TestMakefileExportsBuildEnvironment(t *testing.T) {
 	if env := got["GOTOOLCHAIN"]; env != "local" {
 		t.Fatalf("GOTOOLCHAIN in a recipe environment: %q, want \"local\"", env)
 	}
-	for key, want := range map[string]string{"GOAMD64": "v1", "GOARM64": "v8.0", "GOOS": "", "GOARCH": "", "GOEXPERIMENT": "", "GOFIPS140": "off", "TMPDIR": "", "GOENV": "off", "GOPROXY": "https://proxy.golang.org,direct", "GOSUMDB": "sum.golang.org", "GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": "", "GOINSECURE": ""} {
+	for key, want := range map[string]string{"GOAMD64": "v1", "GOARM64": "v8.0", "GOOS": "", "GOARCH": "", "GOEXPERIMENT": "", "GOFIPS140": "off", "TMPDIR": "", "GOENV": "off", "GO111MODULE": "on", "UV_PYTHON": "", "NODE_OPTIONS": "", "LC_ALL": "C", "TZ": "UTC", "GOPROXY": "https://proxy.golang.org,direct", "GOSUMDB": "sum.golang.org", "GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": "", "GOINSECURE": ""} {
 		if env := got[key]; env != want {
 			t.Errorf("%s in a recipe environment: %q, want %q", key, env, want)
 		}
+	}
+	if env := got["GOROOT"]; env == "" || env == "/nonexistent/goroot" {
+		t.Fatalf("GOROOT in a recipe environment: %q, want the toolchain's own root (resolved from the go binary, never the caller's)", env)
 	}
 }
 
@@ -418,7 +454,7 @@ func TestMakefileVulnScansSelectedTags(t *testing.T) {
 			// refuses to start without) are not part of this contract.
 			printed := strings.Split(strings.TrimSpace(string(out)), "\n")
 			got := strings.Join(strings.Fields(printed[len(printed)-1]), " ")
-			want := "GOTOOLCHAIN=go" + goPin + " GOFLAGS= go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 " + tc.want
+			want := "GOTOOLCHAIN=go" + goPin + " GOFLAGS= GO111MODULE=on GOROOT= go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 " + tc.want
 			if got != want {
 				t.Fatalf("scan command:\n%s\nwant:\n%s", got, want)
 			}
@@ -466,7 +502,7 @@ func TestMakefileStaticcheckIsPinnedAndScansSelectedTags(t *testing.T) {
 			// refuses to start without) is not part of this contract.
 			printed := strings.Split(strings.TrimSpace(string(out)), "\n")
 			got := strings.Join(strings.Fields(printed[len(printed)-1]), " ")
-			want := "GOTOOLCHAIN=go" + goPinFromMakefile(makefileText(t)) + " GOFLAGS= go run honnef.co/go/tools/cmd/staticcheck@" + pin + " " + tc.want
+			want := "GOTOOLCHAIN=go" + goPinFromMakefile(makefileText(t)) + " GOFLAGS= GO111MODULE=on GOROOT= go run honnef.co/go/tools/cmd/staticcheck@" + pin + " " + tc.want
 			if got != want {
 				t.Fatalf("analysis command:\n%s\nwant:\n%s", got, want)
 			}
