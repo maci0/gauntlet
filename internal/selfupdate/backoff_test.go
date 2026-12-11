@@ -3,7 +3,13 @@
 
 package selfupdate
 
-import "testing"
+import (
+	"context"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
 
 // TestAssetJitterIsReproducibleFromTheSeed is the property the retry wait
 // lost when it was drawn from the process-wide random generator: the same
@@ -28,7 +34,7 @@ func TestAssetJitterIsReproducibleFromTheSeed(t *testing.T) {
 // make the wait overshoot its cap, and n <= 1 has exactly one answer.
 func TestAssetJitterStaysInRange(t *testing.T) {
 	for attempt := range 64 {
-		for _, n := range []int{1, 2, 3, 7, 1000, 1 << 20} {
+		for _, n := range []int64{1, 2, 3, 7, 1000, 1 << 20, int64(assetRetryMax/2) + 1} {
 			got := assetJitter(attempt, n)
 			if n <= 1 {
 				if got != 0 {
@@ -36,7 +42,7 @@ func TestAssetJitterStaysInRange(t *testing.T) {
 				}
 				continue
 			}
-			if got < 0 || got >= int64(n) {
+			if got < 0 || got >= n {
 				t.Errorf("assetJitter(%d, %d) = %d, outside [0, %d)", attempt, n, got, n)
 			}
 		}
@@ -60,5 +66,44 @@ func TestAssetBackoffIsCappedAndVaries(t *testing.T) {
 	}
 	if len(seen) < 2 {
 		t.Errorf("every attempt waited the same length (%v); the jitter is not reaching the wait", seen)
+	}
+}
+
+// TestAssetBackoffKeepsJitterPastInt32 pins the bound's width: the cap's
+// half in nanoseconds (4s) does not fit an int on a 32-bit platform, where
+// converting it narrowed was read as a degenerate bound and every wait
+// collapsed to exactly half the doubling. The draw must still move off
+// that half at the cap attempt, seed pinned so the case is not a coin flip.
+func TestAssetBackoffKeepsJitterPastInt32(t *testing.T) {
+	defer func(s uint64) { jitterSeed = s }(jitterSeed)
+	jitterSeed = 0x0123456789abcdef
+	if d := assetBackoff(3); d == assetRetryMax/2 {
+		t.Errorf("assetBackoff(3) = %v, exactly half the cap; the jitter bound truncated away", d)
+	}
+	if d := assetBackoff(3); d < assetRetryMax/2 || d > assetRetryMax {
+		t.Errorf("assetBackoff(3) = %v, outside [%v, %v]", d, assetRetryMax/2, assetRetryMax)
+	}
+	for attempt := range 8 {
+		n := int64(assetRetryMax/2) + 1
+		if got := assetJitter(attempt, n); got < 0 || got >= n {
+			t.Errorf("assetJitter(%d, %d) = %d, outside range", attempt, n, got)
+		}
+	}
+}
+
+// TestFetchRefusesOverflowingLimit pins the probe arithmetic: limit+1 at
+// the int64 ceiling wraps negative, the limited reader then yields no
+// bytes at all, and the length check passes on the empty body. A bound
+// that cannot be probed must be refused, not read as an empty asset.
+func TestFetchRefusesOverflowingLimit(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("asset"))
+	}))
+	defer ts.Close()
+	for _, limit := range []int64{-1, math.MaxInt64} {
+		data, err := fetch(context.Background(), ts.URL, limit)
+		if err == nil {
+			t.Errorf("fetch(limit=%d) = %q, nil; want a refused bound", limit, data)
+		}
 	}
 }

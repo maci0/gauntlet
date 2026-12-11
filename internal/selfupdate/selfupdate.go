@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -577,8 +578,10 @@ var jitterSeed = uint64(time.Now().UnixNano())
 // Words at or above the largest multiple of n are rejected rather than
 // wrapped, so the draw is uniform instead of biased toward the low residues,
 // and each rejection mixes a fresh counter so the loop terminates. n <= 1 is
-// 0.
-func assetJitter(attempt, n int) int64 {
+// 0. The bound is an int64 so a caller passing a duration's half in
+// nanoseconds never truncates it on a 32-bit platform, where an int stops
+// below the 8s cap's half and the draw would collapse to 0.
+func assetJitter(attempt int, n int64) int64 {
 	if n <= 1 {
 		return 0
 	}
@@ -619,7 +622,7 @@ func assetBackoff(attempt int) time.Duration {
 			d = v
 		}
 	}
-	return d/2 + time.Duration(assetJitter(attempt, int(d/2)+1))
+	return d/2 + time.Duration(assetJitter(attempt, int64(d/2)+1))
 }
 
 func responseError(resp *http.Response, url string) error {
@@ -640,6 +643,13 @@ func drainBody(resp *http.Response, limit int64) {
 }
 
 func fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
+	// limit+1 below is the oversize probe; a bound at the int64 ceiling
+	// would wrap it negative, read nothing, and report the empty body as
+	// the asset. No caller passes one today (the checksums listing asks
+	// for 1 MiB); refuse the shape rather than trust the next caller.
+	if limit < 0 || limit == math.MaxInt64 {
+		return nil, fmt.Errorf("%s: invalid byte limit %d", url, limit)
+	}
 	resp, err := getAsset(ctx, url)
 	if err != nil {
 		return nil, err
