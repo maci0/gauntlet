@@ -46,6 +46,20 @@ var importSubjects = map[string]string{
 var moduleImport = regexp.MustCompile(`(?m)^\s*(?:import\s+(?:[\w{},*\s$]+\s+from\s+)?["']([^"']+)["']|(?:const|let|var)\s+[^=\n]+\s*=\s*(?:await\s+)?(?:require|@?import)\(\s*["']([^"']+)["']\s*\)|(?:use|extern\s+crate)\s+([a-zA-Z_]\w*))`)
 var moduleVersion = regexp.MustCompile(`(?m)^(?:__version__\s*=|export\s+const\s+(?:VERSION|version)\s*=)\s*["'][^"'\r\n]+["']`)
 
+// Line-scan needles for sourceImportsFolded, built once: []byte("/*") per
+// line would allocate per line over up to 2000 heads.
+var (
+	impBlockOpen   = []byte("/*")
+	impBlockClose  = []byte("*/")
+	impLineComment = []byte("//")
+	impHash        = []byte("#")
+	impDocQuotes   = [][]byte{[]byte(`"""`), []byte(`'''`), []byte("`")}
+	impNewline     = []byte{'\n'}
+	impComma       = []byte(",")
+	impFrom        = []byte("from")
+	impImport      = []byte("import")
+)
+
 // importedFolded marks subject for module: inFixture is
 // testFixtureFolded(lower), which peek computed once for the head.
 func importedFolded(s *signals, rel, module string, inFixture bool) {
@@ -127,47 +141,47 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 	// Skip standalone block comments and docstrings before considering imports.
 	// Filtered lines keep their bytes in a head-sized buffer: grow-on-append
 	// paid a reallocation copy per file, and the kept code never exceeds the
-	// head. The []byte forms of both patterns below take the buffer as-is,
-	// with no string copy per file (the Python branch keeps nothing).
+	// head. The whole pass runs on bytes: string(head) copied the 4 KiB head
+	// per file only to split it back into lines.
 	code := make([]byte, 0, len(head))
-	quoted := ""
-	for line := range strings.SplitSeq(string(head), "\n") {
-		trim := strings.TrimSpace(line)
-		if quoted != "" {
-			if strings.Contains(trim, quoted) {
-				quoted = ""
+	var quoted []byte
+	for line := range bytes.SplitSeq(head, impNewline) {
+		trim := bytes.TrimSpace(line)
+		if quoted != nil {
+			if bytes.Contains(trim, quoted) {
+				quoted = nil
 			}
 			continue
 		}
-		if strings.HasPrefix(trim, "/*") {
-			if !strings.Contains(trim, "*/") {
-				quoted = "*/"
+		if bytes.HasPrefix(trim, impBlockOpen) {
+			if !bytes.Contains(trim, impBlockClose) {
+				quoted = impBlockClose
 			}
 			continue
 		}
-		if strings.HasPrefix(trim, "//") || strings.HasPrefix(trim, "#") {
+		if bytes.HasPrefix(trim, impLineComment) || bytes.HasPrefix(trim, impHash) {
 			continue
 		}
-		for _, q := range []string{`"""`, `'''`, "`"} {
-			if strings.Count(trim, q)%2 == 1 {
+		for _, q := range impDocQuotes {
+			if bytes.Count(trim, q)%2 == 1 {
 				quoted = q
 				break
 			}
 		}
-		if quoted != "" {
+		if quoted != nil {
 			continue
 		}
 		if ext == ".py" {
-			if !isTest && moduleVersion.MatchString(line) {
+			if !isTest && moduleVersion.Match(line) {
 				s.mark["release"] = 1
 			}
-			fields := strings.Fields(trim)
-			if len(fields) >= 3 && fields[0] == "from" && fields[2] == "import" {
-				importedFolded(s, rel, fields[1], inFixture)
-			} else if len(fields) >= 2 && fields[0] == "import" {
-				for module := range strings.SplitSeq(strings.TrimPrefix(trim, "import"), ",") {
-					if parts := strings.Fields(module); len(parts) > 0 {
-						importedFolded(s, rel, parts[0], inFixture)
+			fields := bytes.Fields(trim)
+			if len(fields) >= 3 && bytes.Equal(fields[0], impFrom) && bytes.Equal(fields[2], impImport) {
+				importedFolded(s, rel, string(fields[1]), inFixture)
+			} else if len(fields) >= 2 && bytes.Equal(fields[0], impImport) {
+				for module := range bytes.SplitSeq(bytes.TrimPrefix(trim, impImport), impComma) {
+					if parts := bytes.Fields(module); len(parts) > 0 {
+						importedFolded(s, rel, string(parts[0]), inFixture)
 					}
 				}
 			}

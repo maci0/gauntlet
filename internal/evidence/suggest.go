@@ -1690,7 +1690,9 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		head := headText(buf[:n])
 		lower := pathLower
 		ext := fileExt(lower)
-		isTest := isTestFile(pathBaseOf(lower))
+		// name is the base already taken above; isTestFile over it is the
+		// same call peek made over pathBaseOf(lower).
+		isTest := isTestFile(name)
 		// One classifyPath walk serves the fixture gate, the test
 		// marks and every program-data verdict below.
 		kinds := classifyPath(rel, lower)
@@ -1736,7 +1738,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		} else {
 			sourceImportsFolded(s, rel, head, ext, isTest, kinds.fixture)
 			if !domainSettled(s, domPath) {
-				domainSignalsFolded(s, rel, head, code, lower)
+				domainSignalsFolded(s, rel, head, code, lower, domPath, true)
 			}
 			search := wanted
 			if !s.countsProgramKinded(kinds) {
