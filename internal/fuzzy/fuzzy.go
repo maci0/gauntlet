@@ -143,8 +143,20 @@ var (
 // report for the same table every time. The lock is the collator's, held at
 // package level: comparators sharing one collator state need one exclusion,
 // not one per closure.
+//
+// Two plain names (lowercase ASCII letters, digits, hyphens only) compare
+// by bytes without the collator or its lock, exactly as Sort's shortcut
+// does: their collation order is their byte order, the fact that shortcut
+// already relies on (TestSortPlainNamesMatchesCollation). Every built-in
+// review and agent label is plain, so the per-report sorts in stats and
+// summary — the callers that build a comparator per sort — take no lock
+// and run no collation per comparison. One plain and one non-plain name
+// still collate, so cross-class order is unchanged.
 func Comparator() func(a, b string) int {
 	return func(a, b string) int {
+		if plainName(a) && plainName(b) {
+			return strings.Compare(a, b)
+		}
 		rootCollatorMu.Lock()
 		v := rootCollator.CompareString(a, b)
 		rootCollatorMu.Unlock()

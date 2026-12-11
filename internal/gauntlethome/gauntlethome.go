@@ -267,19 +267,20 @@ func walkChain(dir string, create bool) (made []string, err error) {
 				// re-statted below like any existing component,
 				// and creation by another gauntlet process is
 				// this call's parent chain, not an attack.
+				fi, serr = root.Lstat(name)
+				if serr != nil {
+					return made, fmt.Errorf("%s: %w", prefix, serr)
+				}
+				if !fi.IsDir() {
+					return made, fmt.Errorf("%s is not a real directory", prefix)
+				}
 			} else {
+				// Mkdir succeeding under the held parent proves the
+				// new component is a directory this call made: no
+				// second stat can say more, and the common case
+				// (a fresh state tree, or Open's per-run shard)
+				// pays one syscall per created component, not two.
 				made = append(made, prefix)
-			}
-			// Re-stat under the held root: what the race above
-			// left may be a directory a peer made or a symlink an
-			// attacker planted after the Mkdir, and only the
-			// directory may be descended into.
-			fi, serr = root.Lstat(name)
-			if serr != nil {
-				return made, fmt.Errorf("%s: %w", prefix, serr)
-			}
-			if !fi.IsDir() {
-				return made, fmt.Errorf("%s is not a real directory", prefix)
 			}
 		}
 		next, oerr := root.OpenRoot(name)

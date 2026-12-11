@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -347,6 +348,31 @@ func (n *ndjsonText) Flush() error {
 }
 
 func (n *ndjsonText) emit(line []byte) error {
+	// A clean line — printable ASCII once trailing '\r' is off, the shape
+	// of every log line a run's own reporter prints — needs no string
+	// copy and no Sanitize scan: json escaping over the bytes is the
+	// whole job, and unsafe.String aliases line without copying it.
+	// Blank detection reuses bytes.TrimSpace on the same bytes. Anything
+	// else keeps the string path, whose Sanitize contract is unchanged
+	// (tab becomes one space, controls drop, invalid bytes repair).
+	trimmed := bytes.TrimRight(line, "\r")
+	if isPlainNDJSONLine(trimmed) {
+		if len(bytes.TrimSpace(trimmed)) == 0 {
+			return nil
+		}
+		n.enc.Reset()
+		if n.jenc == nil {
+			n.jenc = json.NewEncoder(&n.enc)
+			n.jenc.SetEscapeHTML(false)
+		}
+		if err := n.jenc.Encode(struct {
+			Text string `json:"text"`
+		}{unsafe.String(unsafe.SliceData(trimmed), len(trimmed))}); err != nil {
+			return err
+		}
+		_, err := n.dst.Write(n.enc.Bytes())
+		return err
+	}
 	s := strings.TrimRight(string(line), "\r")
 	if strings.TrimSpace(s) == "" {
 		return nil
@@ -363,6 +389,19 @@ func (n *ndjsonText) emit(line []byte) error {
 	}
 	_, err := n.dst.Write(n.enc.Bytes())
 	return err
+}
+
+// isPlainNDJSONLine reports whether line, already stripped of trailing
+// '\r', would survive normalize.Sanitize unchanged and needs no repair:
+// every byte printable ASCII (0x20-0x7e) except tab, which Sanitize
+// rewrites to one space. Empty is plain (the blank check then drops it).
+func isPlainNDJSONLine(line []byte) bool {
+	for _, c := range line {
+		if c < 0x20 || c > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // schemaValue is a default that stays in the document when the value is

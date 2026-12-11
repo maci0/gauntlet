@@ -662,7 +662,10 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 		return out
 	}
 	sum := func(name, unit, label string, values map[point]int64) map[string]any {
-		var pts []any
+		// Pre-sized to the series count: the growth copies amortized
+		// nothing at export scale and reallocated log2(n) times per
+		// interval for a count known before the loop.
+		pts := make([]any, 0, len(values))
 		for _, p := range sortedPoints(values) {
 			pts = append(pts, map[string]any{"attributes": attrs(p, label),
 				"startTimeUnixNano": start, "timeUnixNano": now, "asInt": strconv.FormatInt(max(values[p], 0), 10)})
@@ -698,7 +701,7 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 	if len(reviews) > 0 {
 		metrics = append(metrics, sum("gauntlet.reviews", "{review}", "gauntlet.status", reviews))
 		if len(durations) > 0 {
-			var hist []any
+			hist := make([]any, 0, len(durations))
 			for _, p := range sortedPoints(durations) {
 				h := durations[p]
 				buckets := make([]string, len(h.buckets))
