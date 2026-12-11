@@ -1347,10 +1347,19 @@ func TestReadmeInstallNamesEveryReleasedPlatform(t *testing.T) {
 	if asset < 0 {
 		t.Fatal("README install script does not build the asset name")
 	}
-	expr := block[asset:]
-	if end := strings.IndexByte(expr, '\n'); end >= 0 {
-		expr = expr[:end]
+	// The uname reads sit on the lines above the asset name, each in its
+	// own assignment so a failing uname is not masked inside the asset
+	// substitution (SC2312, held by make check-readme-shell): the mapping
+	// under test is those lines plus the asset line, read as one span.
+	start := strings.LastIndex(block[:asset], "os=$(uname")
+	if start < 0 {
+		start = asset
 	}
+	assetEnd := len(block)
+	if end := strings.IndexByte(block[asset:], '\n'); end >= 0 {
+		assetEnd = asset + end
+	}
+	expr := block[start:assetEnd]
 
 	platforms := releasePlatforms(makefileText(t))
 	if len(platforms) == 0 {

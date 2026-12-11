@@ -78,7 +78,9 @@ Install the latest release binary:
 ```sh
 mkdir -p ~/.local/bin
 ver=$(curl -fsSL https://api.github.com/repos/maci0/gauntlet/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
-asset="gauntlet_${ver}_$(uname -s | tr A-Z a-z)_$(uname -m | sed -e s/x86_64/amd64/ -e s/aarch64/arm64/)"
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+arch=$(uname -m | sed -e s/x86_64/amd64/ -e s/aarch64/arm64/)
+asset="gauntlet_${ver}_${os}_${arch}"
 base="https://github.com/maci0/gauntlet/releases/download/v${ver}"
 # Download under the name checksums.txt lists, verify that file, and only then
 # install it as gauntlet. The subshell aborts on the first failure, so a

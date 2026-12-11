@@ -990,7 +990,7 @@ verify: check check-scripts ## the pull request's static checks and all three ta
 # 0.0.0, so the drift note below compared that against UV_VERSION and fired
 # on every run, on every machine, whatever uv was installed.
 .PHONY: check-scripts
-check-scripts: check-workflow-shell site-check ## ruff, ty check, and yamllint --strict, plus shellcheck, node --check, and the site dry run (CI parity)
+check-scripts: check-workflow-shell check-readme-shell site-check ## ruff, ty check, and yamllint --strict, plus shellcheck, node --check, and the site dry run (CI parity)
 	@command -v uvx >/dev/null 2>&1 || { \
 		echo "check-scripts: uvx not found on PATH (install uv $(UV_VERSION): https://docs.astral.sh/uv/getting-started/installation/)" >&2; \
 		echo "CI runs: uvx ruff@$(RUFF_VERSION) check scripts" >&2; \
@@ -1106,6 +1106,31 @@ check-workflow-shell: ## shellcheck the shell the workflow `run:` steps execute
 	[ -f "$$1" ] || { echo "check-workflow-shell: no \`run:\` body was extracted from .github/workflows; the lint below would cover nothing" >&2; exit 1; }; \
 	echo "check-workflow-shell: linting $$# shell bodies"; \
 	shellcheck --enable=all --exclude=SC2250,SC2292 "$$dir"/*.sh
+
+# A fenced ```sh block in the README is shell a user pastes into a terminal,
+# and the install block is the highest-stakes shell in the tree: it downloads
+# a release binary and verifies it before making it executable. Nothing read
+# it: shellcheck was given the scripts and the workflow bodies, and a quoting
+# or masked-return defect in the install snippet would ship in the landing
+# page until a user's paste failed. Each ```sh block is written out as its
+# own file and linted with the flags scripts get, under -s sh because a paste
+# runs under the user's shell, not the bash the workflow preamble declares.
+# An extraction that finds nothing fails rather than linting an empty glob,
+# as check-workflow-shell refuses a missed body.
+.PHONY: check-readme-shell
+check-readme-shell: | test-tmpdir
+check-readme-shell: ## shellcheck the README's fenced sh blocks
+	@command -v shellcheck >/dev/null 2>&1 || { \
+		echo "check-readme-shell: shellcheck not found on PATH; macOS ships none (brew install shellcheck), Linux packages it as shellcheck" >&2; \
+		exit 1; \
+	}
+	@dir="$(TMPDIR)/readme-shell"; \
+	rm -rf "$$dir"; mkdir -p "$$dir"; \
+	awk -v dir="$$dir" '/^```sh$$/{n++; f=dir "/readme-" n ".sh"; next} /^```$$/{f=""} f!=""{print > f}' README.md || exit 1; \
+	set -- "$$dir"/*.sh; \
+	[ -f "$$1" ] || { echo "check-readme-shell: no sh block was extracted from README.md; the lint below would cover nothing" >&2; exit 1; }; \
+	echo "check-readme-shell: linting $$# sh blocks"; \
+	shellcheck --enable=all --exclude=SC2250,SC2292 -s sh "$$dir"/*.sh
 
 .PHONY: fmt-scripts
 fmt-scripts: | test-tmpdir

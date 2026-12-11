@@ -77,6 +77,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the release workflow.
   workflow `run:` step under `TMPDIR` and shellchecks it: a `|` block and a
   one-line command both, while a folded `>` body is refused by name. Finding
   no body fails, and a new workflow step needs no Makefile change.
+- `make check-readme-shell`, also part of `check-scripts`, extracts every
+  fenced `sh` block in `README.md` under `TMPDIR` and shellchecks it under
+  `-s sh`; finding no block fails.
 - `make vuln` scans dependencies for reachable vulnerabilities with the
   pinned `GOVULNCHECK_VERSION`; run it when a change touches `go.mod`,
   `go.sum`, or a Go source file (the `vulnscan` workflow does the same).

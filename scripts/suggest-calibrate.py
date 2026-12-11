@@ -147,7 +147,7 @@ def agent_picks() -> dict[str, set[str]]:
                 summary = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if not any(a in ("--suggest", "-s") for a in summary.get("args") or []):
+            if not any(a in {"--suggest", "-s"} for a in summary.get("args") or []):
                 continue
             run = pathlib.Path(summary.get("path", ""))
             if not run.is_file():
@@ -375,7 +375,7 @@ def main() -> None:
     if skipped:
         print(
             f"skipped {len(skipped)} recorded directories no longer on disk: "
-            f"{[d for d, _ in skipped]}"
+            f"{[d for d, _ in skipped]}",
         )
     if not scores:
         msg = "no --suggest runs recorded yet: nothing to calibrate against"

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -206,12 +207,7 @@ func TestEveryDeclaredTestIsCollected(t *testing.T) {
 }
 
 func anyContext(keys []string, ok func(string) bool) bool {
-	for _, k := range keys {
-		if ok(k) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(keys, ok)
 }
 
 // contextKeys splits context keys by kind, deduplicated: the error

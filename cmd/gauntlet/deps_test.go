@@ -590,6 +590,21 @@ func TestSiteCheckRunsInCIScriptsJobAndCheckScripts(t *testing.T) {
 	}
 }
 
+// The README shell lint is a make target like site-check, so the command
+// comparisons above cannot see it: drop the dependency from either side and
+// the install snippet a user pastes is linted in neither place.
+func TestReadmeShellRunsInCIScriptsJobAndCheckScripts(t *testing.T) {
+	makefile := makefileText(t)
+	rule := checkScriptsRule(t, makefile)
+	if !strings.Contains(rule, "check-readme-shell") {
+		t.Error("make check-scripts must depend on check-readme-shell, so the README sh blocks are linted locally")
+	}
+	ci := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
+	if !strings.Contains(ci, "run: make check-readme-shell") {
+		t.Error("ci.yml's scripts job must run make check-readme-shell, so a rejected README block fails the pull request")
+	}
+}
+
 // checkScriptsRule returns the `check-scripts:` rule line itself, whose
 // prerequisites are the part the recipe reader does not return.
 func checkScriptsRule(t *testing.T, makefile string) string {

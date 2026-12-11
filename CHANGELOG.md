@@ -47,6 +47,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- The scripts gate (`make check-scripts`, CI's scripts job) passes on its
+  own terms again: the two ruff findings and the two over-length workflow
+  lines it reported are fixed in the code rather than by raising a cap,
+  and the README's fenced `sh` blocks — install snippet included — are
+  now shellchecked by a new `check-readme-shell` target both gates run,
+  where no lint read them before.
 - The unwritable-cache refusals in `make doctor`, `toolchain-min`, `tidy`,
   `staticcheck`, and `vuln` no longer advise `go env -w`: the Makefile
   exports `GOENV=off`, so that write never reached the next probe and the

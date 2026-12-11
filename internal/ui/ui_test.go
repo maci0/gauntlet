@@ -1084,10 +1084,7 @@ func TestHeatIndexPinsEveryBand(t *testing.T) {
 		if atWant > len(heatSteps)-1 {
 			atWant = len(heatSteps) - 1
 		}
-		aboveWant := i + 1
-		if aboveWant > len(heatSteps)-1 {
-			aboveWant = len(heatSteps) - 1
-		}
+		aboveWant := min(i+1, len(heatSteps)-1)
 		if got := heatIndex(below); got != i {
 			t.Errorf("heatIndex(one ulp below %v) = %d, want %d", cut, got, i)
 		}
