@@ -872,17 +872,28 @@ fmt: ## rewrite all Go files with gofmt
 check: tidy
 check: | toolchain-min
 check: ## verify the module manifests, formatting, toolchain fixes, and vet (CI parity)
-# The first line writes the start time to a stamp file; each later leg-reads
-# it back to print its elapsed time on failure, and the last line on success,
-# so a slow `check` leaves a start and elapsed beside the test legs' kept
-# logs. Per-line shells lose shell variables, hence the file; tidy and
-# toolchain-min run before it as prerequisites and keep their own words.
-	@started=$$(date +%s); echo $$started > "$${TMPDIR:-/tmp}/check-started"; test -x "$(GOFMT)" || { echo "gofmt not found at $(GOFMT); install Go or set GOFMT to this toolchain's gofmt" >&2; exit 1; }
-	@test -n "$(GOFILES)" || { echo "go list returned no packages" >&2; exit 1; }; \
+# The first line writes the start time to a stamp file under the same
+# disk-backed scratch every test target uses (`test-tmpdir` creates it);
+# each later leg reads it back to print its elapsed time on failure, and
+# the last line on success, so a slow `check` leaves a start and elapsed
+# beside the test legs' kept logs. Per-line shells lose shell variables,
+# hence the file. The stamp is keyed by this checkout's path (`cksum` of
+# CURDIR, stable across the recipe's per-line shells): the shared
+# `/tmp/check-started` one this replaced was readable by any local run, so
+# parallel `make check`s in two trees on one machine stamped each other's
+# elapsed times. Two checks in the same checkout still share the stamp;
+# that ceiling is the per-checkout key, not a per-run one. A leg that fails
+# before the first line (tidy, toolchain-min) runs before the stamp is
+# written and keeps its own words.
+CHECK_STAMP := $(TMPDIR)/check-started-$(shell printf %s '$(CURDIR)' | cksum | awk '{print $$1}')
+check: | test-tmpdir
+	@started=$$(date +%s); echo $$started > "$(CHECK_STAMP)"; test -x "$(GOFMT)" || { echo "gofmt not found at $(GOFMT); install Go or set GOFMT to this toolchain's gofmt" >&2; started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during toolchain (gofmt) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	@test -n "$(GOFILES)" || { echo "go list returned no packages" >&2; started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during formatting (no packages) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }; \
 		unformatted=$$("$(GOFMT)" -s -l $(GOFILES)) || exit 1; \
 		if [ -n "$$unformatted" ]; then \
 			echo "needs gofmt:"; echo "$$unformatted"; \
 			echo "check: rewrite them with 'make fmt', then run this again" >&2; \
+			started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during formatting after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
 			exit 1; \
 		fi
 # The three documented build modes are checked: sqlite+toktop, notoktop, and
@@ -902,30 +913,30 @@ check: ## verify the module manifests, formatting, toolchain fixes, and vet (CI 
 		echo "check: '$(GO) fix -diff -tags sqlite ./...' reports rewrites; apply them with:" >&2; \
 		echo "check:   $(GO) fix -tags sqlite ./..." >&2; \
 		echo "check: then run this again" >&2; \
-		started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during fix (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
+		started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during fix (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
 		exit 1; \
 	}
 	@$(GO) fix -diff ./... || { \
 		echo "check: '$(GO) fix -diff ./...' reports rewrites; apply them with:" >&2; \
 		echo "check:   $(GO) fix ./..." >&2; \
 		echo "check: then run this again" >&2; \
-		started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during fix (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
+		started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during fix (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
 		exit 1; \
 	}
 	@$(GO) fix -diff -tags notoktop ./... || { \
 		echo "check: '$(GO) fix -diff -tags notoktop ./...' reports rewrites; apply them with:" >&2; \
 		echo "check:   $(GO) fix -tags notoktop ./..." >&2; \
 		echo "check: then run this again" >&2; \
-		started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during fix (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
+		started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during fix (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
 		exit 1; \
 	}
-	@$(GO) vet -tags sqlite ./... || { started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during vet (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	@$(GO) vet ./... || { started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during vet (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	@$(GO) vet -tags notoktop ./... || { started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during vet (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	$(MAKE) --no-print-directory staticcheck TAGS=sqlite || { started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during staticcheck (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	$(MAKE) --no-print-directory staticcheck TAGS= || { started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during staticcheck (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	$(MAKE) --no-print-directory staticcheck TAGS=notoktop || { started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: failed during staticcheck (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	@started=$$(cat "$${TMPDIR:-/tmp}/check-started" 2>/dev/null || echo 0); echo "check: elapsed $$(( $$(date +%s) - started ))s started $${started}"
+	@$(GO) vet -tags sqlite ./... || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during vet (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	@$(GO) vet ./... || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during vet (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	@$(GO) vet -tags notoktop ./... || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during vet (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	$(MAKE) --no-print-directory staticcheck TAGS=sqlite || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during staticcheck (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	$(MAKE) --no-print-directory staticcheck TAGS= || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during staticcheck (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	$(MAKE) --no-print-directory staticcheck TAGS=notoktop || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during staticcheck (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	@started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: elapsed $$(( $$(date +%s) - started ))s started $${started}"
 
 # The Go half of a pull request: analysis across all three tag sets, then
 # the race suite. The scripts job is separate (check-scripts) because it

@@ -996,14 +996,31 @@ func TestReleaseRejectsEmptyNotes(t *testing.T) {
 // `artifacts` depends on `dist` and both targets are phony, so a `make dist`
 // step of its own ahead of `make artifacts` cross-compiles every platform a
 // second time, cold, on every push. One build per job is the difference
-// between the job fitting its timeout and not.
+// between the job fitting its timeout and not. The long gate steps
+// (`artifacts`, `repro`, and vulnscan's `make vuln`) are block bodies
+// stamped like the test job's, so a slow cross-compile or cold repro
+// leaves a start/wall beside the test legs' kept logs; an unstamped
+// one-line `run: make <target>` passes `make check-workflow-shell` but
+// prints no elapsed, so the chain that ends last has no recorded time.
 func TestDistJobCrossCompilesEveryPlatformOnce(t *testing.T) {
 	text := workflowText(t, "ci.yml")
-	if !strings.Contains(text, "run: make artifacts VERSION=ci") {
-		t.Fatal("dist job must build the platform binaries through `make artifacts`, which depends on dist")
+	if !strings.Contains(text, "make artifacts VERSION=ci") || strings.Count(text, "make artifacts VERSION=ci") != 2 {
+		t.Fatal("dist and repro-macos jobs must build the platform binaries through `make artifacts`, which depends on dist, once each")
+	}
+	if strings.Contains(text, "run: make artifacts") || strings.Contains(text, "run: make repro") {
+		t.Error("dist/repro steps must be stamped block bodies like the test job's; a one-line `run: make` prints no start/elapsed")
+	}
+	for _, want := range []string{"artifacts: wall", "repro: wall"} {
+		if n := strings.Count(text, want); n != 2 {
+			t.Errorf("ci.yml has %d %q lines, want 2 (dist and repro-macos, one stamped wall each)", n, want)
+		}
 	}
 	if strings.Contains(text, "run: make dist VERSION=ci") {
 		t.Fatal("dist job must not run `make dist` before `make artifacts`; both are phony, so that cross-compiles every platform twice")
+	}
+	vuln := workflowText(t, "vulnscan.yml")
+	if !strings.Contains(vuln, "make vuln") || strings.Contains(vuln, "run: make vuln") || !strings.Contains(vuln, "vuln: wall") {
+		t.Error("vulnscan's `make vuln` must be a stamped block body like the test job's; unstamped it leaves no start/elapsed in the scan leg")
 	}
 }
 
@@ -1022,9 +1039,9 @@ func TestReproMacosJobRunsTheBSDArtifactBranches(t *testing.T) {
 	if !strings.Contains(job, "runs-on: macos-15") {
 		t.Error("repro-macos must run on macos-15; it is the runner that has no sha256sum")
 	}
-	for _, want := range []string{"run: make artifacts VERSION=ci", "run: make smoke VERSION=ci"} {
+	for _, want := range []string{"make artifacts VERSION=ci", "make smoke VERSION=ci", "artifacts: wall", "repro: wall"} {
 		if !strings.Contains(job, want) {
-			t.Errorf("repro-macos must run %q; the BSD half of it is otherwise never executed", want)
+			t.Errorf("repro-macos must run %q; the BSD half of it is otherwise never executed (or, for the wall lines, leaves no recorded time)", want)
 		}
 	}
 }
@@ -1403,8 +1420,8 @@ func TestWorkflowConditionReader(t *testing.T) {
 
 func TestVulnscanUsesLocalTargetAndRunsOnMainGoModPush(t *testing.T) {
 	text := workflowText(t, "vulnscan.yml")
-	if !strings.Contains(text, "run: make vuln") {
-		t.Fatal("vulnscan must use make vuln so its local and CI invocations stay identical")
+	if !strings.Contains(text, "make vuln") || strings.Contains(text, "run: make vuln") {
+		t.Fatal("vulnscan must use make vuln (in its stamped block body) so its local and CI invocations stay identical")
 	}
 	if !strings.Contains(text, "push:") || !strings.Contains(text, "branches: [main]") {
 		t.Fatal("vulnscan must run on push to main, not only on pull requests and the weekly schedule")

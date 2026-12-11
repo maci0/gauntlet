@@ -303,7 +303,11 @@ jobs:
       # it. `artifacts` depends on `dist` and both are phony, so a `make dist`
       # of its own ahead of it would cross-compile all four platforms twice
       # and put a second cold build into every push.
-      - run: make artifacts VERSION=ci
+      - run: |
+          started=$(date +%s)
+          make artifacts VERSION=ci
+          elapsed=$(( $(date +%s) - started ))
+          echo "artifacts: wall ${elapsed}s started ${started} (${{ runner.os }})"
       # Linking is not running: a host binary that builds and then refuses to
       # start would pass dist and fail only when a tag runs the release smoke
       # test. The check is the Makefile's, so the job cannot drift from the one
@@ -314,7 +318,11 @@ jobs:
       # A reproducibility claim nobody tests is decoration: same source, two
       # paths, different locale and TZ, must give byte-identical binaries, for
       # every platform dist ships.
-      - run: make repro
+      - run: |
+          started=$(date +%s)
+          make repro
+          elapsed=$(( $(date +%s) - started ))
+          echo "repro: wall ${elapsed}s started ${started} (${{ runner.os }})"
 
   # `repro` archives and extracts the tree twice before it builds, so it runs
   # the host's tar and cmp as well as the Go toolchain. dist proved that on
@@ -360,7 +368,15 @@ jobs:
       # takes them. `artifacts` depends on `dist` and both are phony, so this
       # is the one build the job does and the four cross-compiles are not
       # repeated ahead of it.
-      - run: make artifacts VERSION=ci
+      - run: |
+          started=$(date +%s)
+          make artifacts VERSION=ci
+          elapsed=$(( $(date +%s) - started ))
+          echo "artifacts: wall ${elapsed}s started ${started} (${{ runner.os }})"
       - run: make smoke VERSION=ci
       - run: test -s dist/sbom.json
-      - run: make repro
+      - run: |
+          started=$(date +%s)
+          make repro
+          elapsed=$(( $(date +%s) - started ))
+          echo "repro: wall ${elapsed}s started ${started} (${{ runner.os }})"

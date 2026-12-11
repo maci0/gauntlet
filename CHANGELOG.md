@@ -116,7 +116,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   (`make check` per failing leg and on success, the workflow's
   `check`/`test`/`cover` steps), and each leg ends with a gate-timings
   summary naming the kept log or stating that none was written, so a slow
-  `check` and a missing record show in the leg that produced them.
+  `check` and a missing record show in the leg that produced them. The
+  remaining long steps (`artifacts` and `repro` on both dist jobs, the
+  advisory scan) stamp the same way, and `make check` stamps its gofmt
+  and empty-package exits too; its stamp now lives in the test scratch
+  directory keyed by checkout (`check-started-<cksum>`), not a shared
+  `/tmp` file two parallel checks in different trees could stamp over.
 
 ## 1.61.2
 

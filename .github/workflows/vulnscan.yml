@@ -107,4 +107,8 @@ jobs:
           cache-dependency-path: go.sum
       # The tool is pinned against upstream replacement or an incompatible
       # release; govulncheck still reads the current advisory database.
-      - run: make vuln
+      - run: |
+          started=$(date +%s)
+          make vuln
+          elapsed=$(( $(date +%s) - started ))
+          echo "vuln: wall ${elapsed}s started ${started}"
