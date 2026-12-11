@@ -180,13 +180,14 @@ func New(name, modulePath, version string, mods []Module) *Document {
 		if !found {
 			group, module = "", path
 		}
+		purl := purlOf(m.Path, m.Version)
 		c := Component{
 			Type:    "library",
-			BOMRef:  purlOf(m.Path, m.Version),
+			BOMRef:  purl,
 			Name:    module,
 			Group:   group,
 			Version: m.Version,
-			PURL:    purlOf(m.Path, m.Version),
+			PURL:    purl,
 		}
 		if m.Sum != "" {
 			c.Properties = []Property{{Name: sumProperty, Value: m.Sum}}

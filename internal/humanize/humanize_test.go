@@ -46,13 +46,16 @@ func TestSeconds(t *testing.T) {
 
 func TestDuration(t *testing.T) {
 	cases := map[time.Duration]string{
-		0:                  "0s",
-		45 * time.Second:   "45s",
-		60 * time.Second:   "1m00s",
-		90 * time.Second:   "1m30s",
-		3600 * time.Second: "1h00m",
-		7500 * time.Second: "2h05m",
-		-5 * time.Second:   "0s",
+		0:                   "0s",
+		45 * time.Second:    "45s",
+		60 * time.Second:    "1m00s",
+		90 * time.Second:    "1m30s",
+		3600 * time.Second:  "1h00m",
+		7500 * time.Second:  "2h05m",
+		-5 * time.Second:    "0s",
+		3599 * time.Second:  "59m59s",
+		36000 * time.Second: "10h00m",
+		90061 * time.Second: "25h01m",
 	}
 	for in, want := range cases {
 		if got := Duration(in); got != want {
@@ -120,7 +123,8 @@ func TestPlural(t *testing.T) {
 }
 
 func TestCount(t *testing.T) {
-	cases := map[int]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567", -4321: "-4,321"}
+	cases := map[int]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567", -4321: "-4,321",
+		-9223372036854775808: "-9,223,372,036,854,775,808", 9223372036854775807: "9,223,372,036,854,775,807"}
 	for in, want := range cases {
 		if got := Count(in); got != want {
 			t.Errorf("Count(%d) = %q, want %q", in, got, want)

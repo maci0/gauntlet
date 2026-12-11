@@ -42,10 +42,13 @@ func splitShards(files []string, n int) [][]string {
 		byName := map[string][]string{}
 		var order []string
 		for _, f := range fs {
-			rest := strings.TrimPrefix(f, prefix)
+			// Every f carries prefix ("" at the top, the unit's name for its
+			// children), so the child's name is f up to its next slash: a
+			// slice of f, where prefix+rest built a fresh string per file
+			// just to hash it.
 			name := f
-			if i := strings.IndexByte(rest, '/'); i >= 0 {
-				name = prefix + rest[:i+1]
+			if i := strings.IndexByte(f[len(prefix):], '/'); i >= 0 {
+				name = f[:len(prefix)+i+1]
 			}
 			if _, seen := byName[name]; !seen {
 				order = append(order, name)
@@ -60,7 +63,13 @@ func splitShards(files []string, n int) [][]string {
 	}
 	// Only code is dealt: a copy handed LICENSE and a lockfile spends a whole
 	// agent run on nothing. A tree with no code splits what it has.
-	if code := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return !evidence.IsSource(f) }); len(code) > 0 {
+	var code []string
+	for _, f := range files {
+		if evidence.IsSource(f) {
+			code = append(code, f)
+		}
+	}
+	if len(code) > 0 {
 		files = code
 	}
 	units := group("", files)

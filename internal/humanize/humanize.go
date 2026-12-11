@@ -47,14 +47,28 @@ func Duration(d time.Duration) string {
 		d = 0
 	}
 	secs := int64(d / time.Second)
+	// The dashboard formats this per lane every frame, so the three shapes
+	// are written straight into a stack buffer instead of re-parsing a
+	// format string per call. The fields are the Sprintf ones verbatim:
+	// unpadded leading number, two-digit remainder.
+	var buf [24]byte
+	b := buf[:0]
 	switch {
 	case secs >= 3600:
-		return fmt.Sprintf("%dh%02dm", secs/3600, (secs%3600)/60)
+		b = strconv.AppendInt(b, secs/3600, 10)
+		b = append(b, 'h')
+		m := (secs % 3600) / 60
+		b = append(b, byte('0'+m/10), byte('0'+m%10), 'm')
 	case secs >= 60:
-		return fmt.Sprintf("%dm%02ds", secs/60, secs%60)
+		b = strconv.AppendInt(b, secs/60, 10)
+		b = append(b, 'm')
+		s := secs % 60
+		b = append(b, byte('0'+s/10), byte('0'+s%10), 's')
 	default:
-		return fmt.Sprintf("%ds", secs)
+		b = strconv.AppendInt(b, secs, 10)
+		b = append(b, 's')
 	}
+	return string(b)
 }
 
 // Clock renders an instant as local wall clock with its zone offset: the
@@ -73,22 +87,34 @@ func Clock(t time.Time) string {
 
 // Count renders an integer with thousands separators.
 func Count(n int) string {
-	s := strconv.Itoa(n)
-	neg := strings.HasPrefix(s, "-")
-	if neg {
-		s = s[1:]
+	if n == 0 {
+		return "0"
 	}
-	var b strings.Builder
-	for i, r := range s {
-		if i > 0 && (len(s)-i)%3 == 0 {
-			b.WriteByte(',')
+	// The loop runs every dashboard frame on magnitudes that fit one word,
+	// so digits are bytes: '-' and '0'..'9' are the only bytes Itoa emits.
+	var buf [26]byte // sign + 19 digits of a 64-bit int + 6 separators
+	pos := len(buf)
+	neg := n < 0
+	// Unsigned magnitude: -MinInt negates back onto itself as a signed int.
+	u := uint64(n)
+	if neg {
+		u = uint64(-(n + 1)) + 1
+	}
+	for i := 0; u > 0; i++ {
+		if i > 0 && i%3 == 0 {
+			pos--
+			buf[pos] = ','
 		}
-		b.WriteRune(r)
+		d := byte('0' + u%10)
+		u /= 10
+		pos--
+		buf[pos] = d
 	}
 	if neg {
-		return "-" + b.String()
+		pos--
+		buf[pos] = '-'
 	}
-	return b.String()
+	return string(buf[pos:])
 }
 
 // Plural renders n with the noun spelling for that count (one for 1,
