@@ -134,7 +134,13 @@ func (r *Runner) openNextLocked(lane int) (loopNo int, opened bool) {
 	jobs := max(r.cfg.Jobs, 1)
 	i := 0
 	for _, name := range order {
-		parts := r.cfg.Split[name]
+		// A negative count queues one copy like the absent 0 (the loop
+		// below runs max(parts, 1) times), so the item carries 0, not
+		// the raw negative: part/parts log lines would read "1/-3", and
+		// q.parts > 0 is the split discriminator runLane branches on.
+		// parseSplit bounds the flag path to >= 2; a Config built outside
+		// it can still carry the negative.
+		parts := max(r.cfg.Split[name], 0)
 		for part := range max(parts, 1) {
 			// Consecutive positions, so the copies of one pass land in
 			// different lanes and run side by side.

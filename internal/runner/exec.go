@@ -219,7 +219,10 @@ func runProc(ctx context.Context, o procOpts) procResult {
 		return result
 	}
 	if o.Timeout > 0 {
-		o.Timeout -= now().Sub(started)
+		// max(..., 0): a clock reading before started (a stepped wall
+		// clock under a nil Now, a test double) would otherwise grow the
+		// fallback's timeout past the review's own budget.
+		o.Timeout -= max(now().Sub(started), 0)
 		if o.Timeout <= 0 {
 			return result
 		}

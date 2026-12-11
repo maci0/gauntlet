@@ -41,6 +41,22 @@ func probeTools() (map[string]string, func(string) bool) {
 	return found, have
 }
 
+// ratioLabel reports n of total installed, green only when every one is
+// present. An empty total (no agent defined, no helper in either class)
+// reads red, not green: 0 == 0 would claim a complete inventory of nothing,
+// and the red cell is the one asking why the class is empty.
+func ratioLabel(pal report.Palette, n, total int) string {
+	s := fmt.Sprintf("%d/%d", n, total)
+	switch {
+	case total > 0 && n == total:
+		return pal.Green(s)
+	case n > 0:
+		return pal.Yellow(s)
+	default:
+		return pal.Red(s)
+	}
+}
+
 // doctor reports which agent CLIs and helper tools are installed. It returns
 // exitFail when no agent can be launched at all, when the state root cannot be
 // written to, or when the report cannot be written.
@@ -66,15 +82,7 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 		return pal.Dim("✗")
 	}
 	ratio := func(n, total int) string {
-		s := fmt.Sprintf("%d/%d", n, total)
-		switch {
-		case n == total:
-			return pal.Green(s)
-		case n > 0:
-			return pal.Yellow(s)
-		default:
-			return pal.Red(s)
-		}
+		return ratioLabel(pal, n, total)
 	}
 
 	// Defined agents (the pi family, and anything in the state root's agents.json)
