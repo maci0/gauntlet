@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/rivo/uniseg"
@@ -195,7 +194,9 @@ func (m *model) reviewCellWidth() int {
 	// columns stay aligned and no name is cut to make room for it.
 	most := m.maxRuns
 	if most > 0 {
-		longest += len(fmt.Sprint(most)) + 2 // " ×" then the digits
+		// itoa's digits are fmt.Sprint's for a non-negative count, and
+		// most > 0 here: len without the formatter per frame.
+		longest += len(itoa(most)) + 2 // " ×" then the digits
 	}
 	return min(longest+4, 26)
 }
@@ -244,12 +245,19 @@ func (m *model) renderHeader() string {
 	if len(m.cfg.Dirs) == 1 {
 		room := m.w - leftW - rightW - 4
 		if room >= 4 {
-			left = append(left, renderPalette(paletteDim, dirLabel(m.cfg.Dirs[0], room)))
+			// dirLabel holds its result to room by construction (width
+			// <= room, on its own measurement), so the rendered piece's
+			// width is that measured width, not a second cellWidth walk
+			// in spread.
+			piece := dirLabel(m.cfg.Dirs[0], room)
+			left = append(left, renderPalette(paletteDim, piece))
+			leftW += 2 + cellWidthUpTo(piece, room)
 		}
 	} else if text := fmt.Sprintf("%d dirs", len(m.cfg.Dirs)); headerPieceFits(m.w, leftW, cellWidth(text), rightW) {
 		left = append(left, renderPalette(paletteDim, text))
+		leftW += 2 + len(text) // ASCII: one cell per byte, as cellWidth counted it
 	}
-	return spread(strings.Join(left, "  "), right, m.w)
+	return spreadW(strings.Join(left, "  "), leftW, right, rightW, m.w)
 }
 
 // stateLabel names the run's phase for the header and the small-terminal
@@ -811,8 +819,16 @@ func (m *model) renderGrid(w, h int) string {
 		r := m.reviews[name]
 		glyph, col := statusGlyph(r.status)
 		count := ""
+		countW := 0
 		if r.runs > 0 {
-			count = fmt.Sprintf(" ×%d", r.runs)
+			// " ×" + itoa(runs) is fmt.Sprintf(" ×%d", runs) for a
+			// positive count, and its cell width is its rune count
+			// ("×" is one cell beside another one-cell run): both
+			// counts are arithmetic, with no formatter and no
+			// RuneCount walk per cell per frame.
+			digits := itoa(r.runs)
+			count = " ×" + digits
+			countW = 2 + len(digits)
 		}
 		// reviewCellWidth already measured this name into cellWidths:
 		// when that width fits the budget, trim would only re-measure
@@ -822,7 +838,6 @@ func (m *model) renderGrid(w, h int) string {
 		// the difference between its own count and that one.
 		shortName := reviewShort(name)
 		short := shortName
-		countW := utf8.RuneCountInString(count)
 		nameW, cached := m.cellWidths[name]
 		if !cached || nameW > cellW-3-countW {
 			short = trim(shortName, cellW-3-countW)
@@ -1057,7 +1072,8 @@ func (m *model) renderFooter() string {
 	if legendW > 0 {
 		room -= 2
 	}
-	return spread(legend, fitRight(m.footerReadings(), room), m.w)
+	readings, readingsW := fitRightW(m.footerReadings(), room)
+	return spreadW(legend, legendW, readings, readingsW, m.w)
 }
 
 // footerLegend is the key legend as whole segments fitted to avail columns. The
@@ -1089,13 +1105,22 @@ func (m *model) footerLegend(avail int) (string, int) {
 // right end. Whatever did not fit is marked, so a figure that fell off the
 // line is visibly absent rather than reading as a run that measured nothing.
 func fitRight(segs []string, room int) string {
+	s, _ := fitRightW(segs, room)
+	return s
+}
+
+// fitRightW is fitRight beside its laid width (the "…" marker's cell
+// included), so renderFooter's spread spends no second walk on the same
+// number.
+func fitRightW(segs []string, room int) (string, int) {
 	if len(segs) == 0 || room <= 0 {
-		return ""
+		return "", 0
 	}
 	out := segs[0]
 	w := cellWidth(out)
 	if w > room {
-		return renderPalette(paletteFaint, "…")
+		s := renderPalette(paletteFaint, "…")
+		return s, cellWidth(s)
 	}
 	dropped := false
 	for _, s := range segs[1:] {
@@ -1112,8 +1137,9 @@ func fitRight(segs []string, room int) string {
 	// the last thing it had to report.
 	if dropped && w+3 <= room {
 		out += "  " + renderPalette(paletteFaint, "…")
+		w += 3
 	}
-	return out
+	return out, w
 }
 
 // footerReadings is the run's own tally, most important first: the diff, the
@@ -1796,7 +1822,13 @@ func cellWidthUpTo(s string, w int) int {
 
 // spread lays left and right on one row, w columns wide.
 func spread(left, right string, w int) string {
-	gap := w - cellWidth(left) - cellWidth(right)
+	return spreadW(left, cellWidth(left), right, cellWidth(right), w)
+}
+
+// spreadW is spread for callers that already hold both widths: the gap is
+// arithmetic either way, and re-measuring paid a walk per side.
+func spreadW(left string, leftW int, right string, rightW int, w int) string {
+	gap := w - leftW - rightW
 	if gap < 1 {
 		return clip(left, w)
 	}

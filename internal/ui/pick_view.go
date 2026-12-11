@@ -140,9 +140,11 @@ func (p *picker) renderHeader() string {
 	// when there is none to take.
 	room := p.w - leftW - rightW - 4
 	if room >= 4 {
-		left = append(left, renderPalette(paletteDim, dirLabel(p.cfg.Dir, room)))
+		piece := dirLabel(p.cfg.Dir, room)
+		left = append(left, renderPalette(paletteDim, piece))
+		leftW += 2 + cellWidthUpTo(piece, room)
 	}
-	return spread(strings.Join(left, "  "), right, p.w)
+	return spreadW(strings.Join(left, "  "), leftW, right, rightW, p.w)
 }
 
 // renderCommand is the command this screen composes, at rest. It is cut on a
