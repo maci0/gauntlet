@@ -600,10 +600,13 @@ func maybeDiffStart(s string) bool {
 func (n *Normalizer) classifyDiff(s string) (Kind, bool) {
 	if maybeDiffStart(s) && diffStartRe.MatchString(s) {
 		n.inDiff = true
-		switch {
-		case strings.HasPrefix(s, "+++"):
+		// maybeDiffStart already proved the "+" and "-" arms carry
+		// "+++ " and "--- " (space included), so the first byte alone
+		// decides here; the regex match above settles the rest.
+		switch s[0] {
+		case '+':
 			return DiffAdd, true
-		case strings.HasPrefix(s, "---"):
+		case '-':
 			return DiffDel, true
 		default:
 			return DiffMeta, true
