@@ -256,3 +256,40 @@ func TestSplitBandsCoverOneThreadListingExactlyOnce(t *testing.T) {
 		}
 	}
 }
+
+// splitShards with a band count past the listing: the dealing width is
+// capped by the unit count, so the result still names n shards (the tail
+// empty, read by splitScope as an empty part) without zeroing a load
+// slice of n entries. Every file still lands in exactly one shard.
+func TestSplitShardsHugeBandCountStillCoversEveryFileOnce(t *testing.T) {
+	files := []string{"a/x.go", "a/y.go", "b/z.go", "main.go"}
+	for _, n := range []int{100, 100000} {
+		shards := splitShards(files, n)
+		if len(shards) != n {
+			t.Fatalf("n=%d: %d shards, want %d (the tail stays empty, not dropped)", n, len(shards), n)
+		}
+		for _, f := range files {
+			hits := 0
+			for _, s := range shards {
+				if slices.Contains(s, f) || slices.ContainsFunc(s, func(e string) bool { return strings.HasSuffix(e, "/") && strings.HasPrefix(f, e) }) {
+					hits++
+				}
+			}
+			if hits != 1 {
+				t.Fatalf("n=%d: %s in %d shards, want exactly one", n, f, hits)
+			}
+		}
+		nonEmpty := 0
+		for _, s := range shards {
+			if len(s) > 0 {
+				nonEmpty++
+			}
+		}
+		if nonEmpty == 0 || nonEmpty > len(files) {
+			t.Fatalf("n=%d: %d non-empty shards over %d files, want 1..%d", n, nonEmpty, len(files), len(files))
+		}
+	}
+	if shards := splitShards(nil, 5); len(shards) != 5 {
+		t.Fatalf("empty listing: %d shards, want 5 empty", len(shards))
+	}
+}

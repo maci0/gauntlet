@@ -45,6 +45,14 @@ const splitMaxFiles = 100_000
 // a non-split review passes 0 parts only on copies that never reach here.
 // Anything below 1 is that no-copy case made total rather than a panic:
 // an empty result, so a part index into it needs the caller's own guard.
+//
+// The dealing below works over a width capped by the unit count: a
+// count past the listing can give at most one shard per unit, and every
+// shard past the units is empty anyway (--split REVIEW=N is the
+// operator's count, bounded only by --jobs). Dealing over the full
+// count would zero a load slice of that size to learn the same thing.
+// The result still has n shards, the tail empty, so a part past the
+// units reads as an empty scope and does not run.
 func splitShards(files []string, n int) [][]string {
 	if n < 1 {
 		return nil
@@ -152,11 +160,16 @@ func splitShards(files []string, n int) [][]string {
 	slices.SortFunc(units, func(a, b unit) int {
 		return cmp.Or(cmp.Compare(len(b.files), len(a.files)), strings.Compare(a.name, b.name))
 	})
+	// Dealing width: no shard past the first len(units) can win a unit
+	// (the lightest empty shard is the first empty one, and a unit is
+	// dealt only while an under-cap shard remains), so the search and
+	// the load slice stop there. The shards past the width stay empty.
+	width := min(n, max(1, len(units)))
 	shards := make([][]string, n)
-	load := make([]int, n)
+	load := make([]int, width)
 	for _, u := range units {
 		best := -1
-		for k := range n {
+		for k := range width {
 			if len(shards[k]) < splitEntriesMax && (best < 0 || load[k] < load[best]) {
 				best = k
 			}

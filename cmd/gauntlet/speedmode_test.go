@@ -181,6 +181,32 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	if !strings.Contains(bench, "internal/journal") {
 		t.Fatalf("make bench ignored PKG:\n%s", bench)
 	}
+	// Shipped mode is also a shipped instruction-set level. The Makefile
+	// exports GOAMD64=v1 and GOARM64=v8.0 (closed against an ambient
+	// `go env -w` by GOENV=off), so the bench above compiles at the
+	// baseline releases ship. Pin the effective values here: a bench
+	// whose recipe or environment carried GOAMD64=native would time
+	// vector code the shipped binary never runs while reading as the
+	// shipped figure, the same mismatch -race causes by changing the
+	// target rather than the code. A command-line override
+	// (`make bench GOAMD64=native`) still wins over the := pin by make
+	// semantics; that spelling names its own level, so it is the
+	// operator's measurement to label, not this target's default.
+	for _, want := range []string{"export GOAMD64 := v1", "export GOARM64 := v8.0"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("Makefile missing %q: without the pin a speed figure is taken at whatever level the build machine defaults to:\n%s", want, text)
+		}
+	}
+	probe := exec.CommandContext(ctx, "make", "--no-print-directory", "-s", "--eval",
+		`p:; @printf 'GOAMD64=%s GOARM64=%s\n' "$(GOAMD64)" "$(GOARM64)"`, "p")
+	probe.Dir = moduleRoot(t)
+	probe.Env = cleanMakeEnv()
+	if got, err := probe.CombinedOutput(); err != nil || !strings.Contains(string(got), "GOAMD64=v1 GOARM64=v8.0") {
+		t.Fatalf("make bench does not run at the shipped level (GOAMD64=v1 GOARM64=v8.0): %v\n%s", err, got)
+	}
+	if strings.Contains(bench, "GOAMD64=native") || strings.Contains(bench, "GOAMD64=v2") || strings.Contains(bench, "GOAMD64=v3") || strings.Contains(bench, "GOARM64=native") {
+		t.Fatalf("make bench names a non-shipped instruction-set level, so its figure times a build nothing ships:\n%s", bench)
+	}
 	// A one-iteration bench reports one noisy sample of process-start
 	// overhead as ns/op: no warm-up, no calibration, nothing a slower
 	// build can be told apart by. The testing package's calibrated count
