@@ -1744,6 +1744,72 @@ func brailleAt(s string, i int) (int, bool) {
 	return 3, true
 }
 
+// narrowAt reports whether s[i:] opens one of the narrow three-byte
+// glyphs the frame draws (box edges, blocks, arrows, status marks), and
+// its byte length. Each is one cell wide under lipgloss.Width, so a
+// panel line is one cell per rune with no grapheme walk. The pairs are
+// exact second/third bytes: neighbouring code points include
+// zero-width glyphs (U+200B, U+200D) that must fall back unchanged.
+func narrowAt(s string, i int) (int, bool) {
+	if n, ok := brailleAt(s, i); ok {
+		return n, true
+	}
+	if i+2 >= len(s) || s[i] != 0xe2 {
+		return 0, false
+	}
+	switch s[i+1] {
+	case 0x80:
+		if s[i+2] == 0x93 || s[i+2] == 0x94 || s[i+2] == 0x96 || s[i+2] == 0xa6 {
+			return 3, true
+		}
+	case 0x86:
+		if s[i+2] >= 0x90 && s[i+2] <= 0x93 {
+			return 3, true
+		}
+	case 0x8f:
+		if s[i+2] == 0x8e {
+			return 3, true
+		}
+	case 0x90:
+		if s[i+2] == 0x98 {
+			return 3, true
+		}
+	case 0x91:
+		if s[i+2] == 0x82 {
+			return 3, true
+		}
+	case 0x94:
+		if s[i+2] >= 0x80 && s[i+2] <= 0xbf {
+			return 3, true
+		}
+	case 0x96:
+		if s[i+2] == 0xb0 || s[i+2] == 0xb1 || s[i+2] == 0xb8 || s[i+2] == 0xbe {
+			return 3, true
+		}
+	case 0x97:
+		if s[i+2] == 0x86 || s[i+2] == 0x8c || s[i+2] == 0x8f || (s[i+2] >= 0x90 && s[i+2] <= 0x93) {
+			return 3, true
+		}
+	case 0x9a:
+		if s[i+2] == 0xa0 {
+			return 3, true
+		}
+	case 0x9c:
+		if s[i+2] == 0x93 {
+			return 3, true
+		}
+	case 0x9d:
+		if s[i+2] == 0xaf {
+			return 3, true
+		}
+	case 0xa7:
+		if s[i+2] == 0x96 {
+			return 3, true
+		}
+	}
+	return 0, false
+}
+
 // cellWidth is lipgloss.Width with a byte-wise fast path: a string whose
 // only non-printable bytes open ANSI escapes and whose remaining bytes
 // are printable ASCII is one cell per byte outside the escapes, so the
@@ -1754,6 +1820,7 @@ func brailleAt(s string, i int) (int, bool) {
 // widths. The frame measures styled ASCII rows (headers, titles,
 // counters) and chart rows several times per frame; the walk
 // lipgloss.Width pays there is pure overhead.
+
 func cellWidth(s string) int {
 	w := 0
 	for i := 0; i < len(s); {
@@ -1764,7 +1831,7 @@ func cellWidth(s string) int {
 			w++
 			i++
 		case c == 0xe2:
-			if n, ok := brailleAt(s, i); ok {
+			if n, ok := narrowAt(s, i); ok {
 				w++
 				i += n
 				continue
@@ -1802,7 +1869,7 @@ func cellWidthUpTo(s string, w int) int {
 				return w + 1
 			}
 		case c == 0xe2 && n <= w:
-			if nb, ok := brailleAt(s, i); ok {
+			if nb, ok := narrowAt(s, i); ok {
 				n++
 				i += nb
 				if n > w {
