@@ -228,6 +228,26 @@ func addSaturatingDuration(a, b time.Duration) time.Duration {
 	return a + b
 }
 
+// tokPerSec formats a rate for the summary lines. Empty for no rate (zero,
+// negative, NaN, infinite): callers print no rate then. A positive rate
+// below one token per second must not round to "~0 tok/s" — %.0f printed
+// 0 for 1 token over 3s — so sub-1 rates keep one decimal, and below
+// 0.05 they print "<0.1", the dashboard's fmtRate rule. Rates at or over
+// 1 keep integer form, as the summary always printed.
+func tokPerSec(v float64) string {
+	if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return ""
+	}
+	switch {
+	case v < 0.05:
+		return "<0.1"
+	case v < 1:
+		return fmt.Sprintf("%.1f", v)
+	default:
+		return fmt.Sprintf("%.0f", v)
+	}
+}
+
 // Summary prints the end-of-run statistics block.
 func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 	t := collectTotals(dirs)
@@ -293,7 +313,9 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 	if t.tokens > 0 {
 		rate := ""
 		if t.timedTokens > 0 && t.agentTime >= time.Second {
-			rate = fmt.Sprintf(", ~%.0f tok/s", float64(t.timedTokens)/t.agentTime.Seconds())
+			if txt := tokPerSec(float64(t.timedTokens) / t.agentTime.Seconds()); txt != "" {
+				rate = ", ~" + txt + " tok/s"
+			}
 		}
 		note := ""
 		if t.reviewThinking > 0 {
@@ -324,8 +346,8 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 		fmt.Fprintln(out, pal.Bold("Per-agent stats"))
 		for _, a := range t.byAgent {
 			rate := ""
-			if tps := a.TokensPerSec(); tps > 0 {
-				rate = fmt.Sprintf(", ~%.0f tok/s", tps)
+			if txt := tokPerSec(a.TokensPerSec()); txt != "" {
+				rate = ", ~" + txt + " tok/s"
 			}
 			var counts strings.Builder
 			for _, part := range []struct {

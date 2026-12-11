@@ -5,6 +5,7 @@ package report
 
 import (
 	"bytes"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -95,5 +96,36 @@ func TestSummaryOmitsAgentTimeWhenDetailDropped(t *testing.T) {
 	}
 	if !strings.Contains(got, "earlier ones are counted above but not listed") {
 		t.Errorf("dropped-detail note missing:\n%s", got)
+	}
+}
+
+// A positive rate under 0.5 tok/s rounded to "~0 tok/s" under %.0f: one
+// token over three seconds is a measured rate, not zero. Sub-1 rates keep
+// one decimal; below 0.05 they print "<0.1", as the dashboard's fmtRate
+// does. No rate at all: zero, negative, NaN, infinite prints nothing.
+func TestTokPerSecFormatsSubOneRates(t *testing.T) {
+	cases := []struct {
+		v    float64
+		want string
+	}{
+		{0, ""}, {-1, ""}, {math.NaN(), ""}, {math.Inf(1), ""},
+		{0.01, "<0.1"}, {0.04, "<0.1"}, {0.1, "0.1"}, {1.0 / 3, "0.3"},
+		{0.5, "0.5"}, {1, "1"}, {5, "5"}, {999.6, "1000"},
+	}
+	for _, c := range cases {
+		if got := tokPerSec(c.v); got != c.want {
+			t.Errorf("tokPerSec(%v) = %q, want %q", c.v, got, c.want)
+		}
+	}
+	d := Dir{Loops: 1, Stats: &runner.Stats{}}
+	claude := agent.Spec{Tool: "claude"}
+	codex := agent.Spec{Tool: "codex"}
+	d.Stats.Add(runner.Result{Review: "a-review", Agent: claude, Status: runner.StatusOK, Tokens: 1, Elapsed: 3 * time.Second})
+	d.Stats.Add(runner.Result{Review: "b-review", Agent: codex, Status: runner.StatusOK, Tokens: 1, Elapsed: 3 * time.Second})
+	var out bytes.Buffer
+	Summary(&out, Palette{}, []Dir{d}, time.Second)
+	got := out.String()
+	if strings.Contains(got, "~0 tok/s") || !strings.Contains(got, "~0.3 tok/s") {
+		t.Errorf("a 1-token/3s rate printed as zero or missing:\n%s", got)
 	}
 }

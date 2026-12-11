@@ -307,14 +307,14 @@ echo "RESULT: no-changes"`,
 				if span <= 0 {
 					t.Fatalf("readings carry no time span, so no rate is computable")
 				}
-				// Subtract in float64, not int: a corrupt reading near
-				// MaxInt/MinInt would wrap the int subtraction negative
-				// and mask a grown rate as a failure (or the reverse).
-				// Tokens are cumulative readings here, so the delta is
-				// nonnegative in int form above-checked; the float form
-				// keeps the division's operand in the type it divides in.
-				if delta := float64(last.Tokens) - float64(usage[0].Tokens); !(delta > 0) || !(delta/span.Seconds() > 0) {
-					t.Fatalf("computed rate is %.2f tok/s", delta/span.Seconds())
+				// Tokens are cumulative readings, already checked
+				// non-decreasing above, so the int delta cannot wrap
+				// negative. Dividing in float64 would collapse a
+				// 1-token growth past 2^53 to a 0 or 2 delta; the
+				// exact int delta, converted once for the division,
+				// does not.
+				if delta := last.Tokens - usage[0].Tokens; delta <= 0 || !(float64(delta)/span.Seconds() > 0) {
+					t.Fatalf("computed rate is %.2f tok/s", float64(delta)/span.Seconds())
 				}
 			}
 
