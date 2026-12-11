@@ -133,6 +133,9 @@ func quarantineCopies(runID string) ([]namedJournal, error) {
 // back after a power cut, and a run the bound was supposed to drop reappearing
 // in the quarantine is a bound that does not hold.
 func trimQuarantine(keep int) (int, error) {
+	if keep < 0 {
+		keep = 0 // a negative keep covers nothing: evict all, never slice held[keep:]
+	}
 	held, err := listQuarantined()
 	if err != nil {
 		return 0, err

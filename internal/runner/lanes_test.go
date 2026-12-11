@@ -6,6 +6,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 )
@@ -733,5 +734,21 @@ func TestDuplicateScheduleDrainRunsEveryJobOnce(t *testing.T) {
 	}
 	if left := r.Pending(); len(left) != 0 {
 		t.Fatalf("queue still holds %v after all loops, want it empty", left)
+	}
+}
+
+// closeLoop saturates through nextLoopNo at the ceiling, like the
+// sequential loop: a plain ++ at math.MaxInt wraps the completed count
+// negative, and endLoops' Loops()+1 lookup would then open loop MinInt
+// rather than the saturated loop it closed.
+func TestRollingLoopCountSaturatesAtMaxInt(t *testing.T) {
+	r := &Runner{bus: NewBus(), st: &Stats{}, cfg: Config{Dir: "/repo", Jobs: 2}, roll: newRolling(), loopCount: math.MaxInt}
+	r.closeLoop(context.Background(), &openLoop{left: 0})
+	if got := r.Loops(); got != math.MaxInt {
+		t.Errorf("Loops after closeLoop at MaxInt = %d, want saturated %d (no wrap)", got, math.MaxInt)
+	}
+	r.endLoops(context.Background())
+	if got := r.Loops(); got != math.MaxInt {
+		t.Errorf("Loops after endLoops at MaxInt = %d, want %d", got, math.MaxInt)
 	}
 }

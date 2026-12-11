@@ -3,7 +3,10 @@
 
 package journal
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // A row written before timeouts was its own field counted deadlines inside
 // failed and carries no key to say so. decodeSummary is the one place that
@@ -88,5 +91,27 @@ func TestDecodeSummaryMarksARowThatFoldedTimeouts(t *testing.T) {
 	got, ok = decodeSummary(spaced)
 	if !ok || got.Folded || got.Timeouts != 2 {
 		t.Fatalf("a spaced row with a real timeouts key was read as folded: %+v", got)
+	}
+}
+
+// A negative keep covers nothing, like zero: Prune refuses it at its own
+// boundary, but trimQuarantine must not slice held[negative:] and panic on
+// the way to evicting every quarantined run.
+func TestTrimQuarantineNegativeKeepEvictsAll(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	record(t, "20260825T090000Z-0001", time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC))
+	record(t, "20260825T100000Z-0002", time.Date(2026, 8, 25, 10, 0, 0, 0, time.UTC))
+	if _, err := Prune(1); err != nil {
+		t.Fatal(err)
+	}
+	evicted, err := trimQuarantine(-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evicted != 1 {
+		t.Errorf("trimQuarantine(-1) evicted %d, want the one quarantined run", evicted)
+	}
+	if held, err := Quarantined(); err != nil || len(held) != 0 {
+		t.Errorf("quarantine after trimQuarantine(-1) = %v, %v; want empty", held, err)
 	}
 }

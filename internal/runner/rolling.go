@@ -282,7 +282,7 @@ func (r *Runner) endLoops(ctx context.Context) {
 	r.endMu.Lock()
 	defer r.endMu.Unlock()
 	for {
-		loopNo := r.Loops() + 1
+		loopNo := nextLoopNo(r.Loops())
 		r.pendingMu.Lock()
 		ol := r.roll.open[loopNo]
 		done := ol != nil && ol.left == 0
@@ -307,11 +307,11 @@ func (r *Runner) closeLoop(ctx context.Context, ol *openLoop) {
 		if r.cfg.Commit || r.cfg.Push {
 			r.runCommitStep(ctx)
 		}
-		r.mergeStep(ctx, r.Loops()+1)
+		r.mergeStep(ctx, nextLoopNo(r.Loops()))
 		r.mergeMu.Unlock()
 	}
 	r.loopMu.Lock()
-	r.loopCount++
+	r.loopCount = nextLoopNo(r.loopCount)
 	loops := r.loopCount
 	r.loopMu.Unlock()
 	ev := Event{Kind: EvLoopEnd, Dir: r.cfg.Dir, Loop: loops, Elapsed: max(r.now().Sub(ol.start), 0).Seconds()}
@@ -461,7 +461,7 @@ func (r *Runner) runLanes(ctx context.Context) bool {
 	}
 	// A run that is ending on purpose counts its oldest unfinished loop as
 	// its last, the way a single loop cut short always was.
-	last := r.Loops() + 1
+	last := nextLoopNo(r.Loops())
 	r.pendingMu.Lock()
 	ol := r.roll.open[last]
 	delete(r.roll.open, last)
