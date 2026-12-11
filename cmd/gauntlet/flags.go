@@ -1515,7 +1515,10 @@ func (c *countedString) String() string {
 }
 
 func (c *countedString) Set(v string) error {
-	c.n++
+	// Saturate: a wrapped count would read as "given once" again.
+	if c.n < math.MaxInt {
+		c.n++
+	}
 	*c.dst = v
 	return nil
 }

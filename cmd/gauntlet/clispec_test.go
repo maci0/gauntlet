@@ -220,6 +220,17 @@ func TestTokenBudgetPastTheTallyCapIsClamped(t *testing.T) {
 	}
 }
 
+func TestCountedStringSaturatesAtMaxInt(t *testing.T) {
+	dst := ""
+	c := countedString{dst: &dst, n: math.MaxInt}
+	if err := c.Set("x"); err != nil {
+		t.Fatal(err)
+	}
+	if c.n != math.MaxInt {
+		t.Fatalf("count = %d, want saturated MaxInt", c.n)
+	}
+}
+
 func TestReviewParsesAsTheNamedRun(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	opts, err := parseFlags([]string{"review", "--list"})

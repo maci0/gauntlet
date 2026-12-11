@@ -393,6 +393,18 @@ func TestRollingShuffleMatchesSequentialWithSplit(t *testing.T) {
 	}
 }
 
+func TestQueueSeqSaturatesAtMaxInt(t *testing.T) {
+	r := &Runner{}
+	r.queueSeq = math.MaxInt
+	r.setPending([]string{"a-review", "b-review"})
+	if r.queueSeq != math.MaxInt {
+		t.Fatalf("queueSeq = %d, want saturated MaxInt", r.queueSeq)
+	}
+	if r.pending[0].seq != math.MaxInt || r.pending[1].seq != math.MaxInt {
+		t.Fatalf("seqs = %d, %d, want both saturated at MaxInt", r.pending[0].seq, r.pending[1].seq)
+	}
+}
+
 func TestACPProbesRunOncePerKey(t *testing.T) {
 	dir := t.TempDir()
 	counter := filepath.Join(dir, "calls")

@@ -229,7 +229,11 @@ func (r *Runner) setPending(names []string) {
 	r.pending = slices.Grow(r.pending[:0], len(names))[:0]
 	for _, name := range names {
 		r.pending = append(r.pending, queued{review: name, seq: r.queueSeq})
-		r.queueSeq++
+		// Saturate instead of wrapping: a wrapped seq reissues an identity
+		// a stale taken entry still carries.
+		if r.queueSeq < math.MaxInt {
+			r.queueSeq++
+		}
 	}
 	r.pendingMu.Unlock()
 }
