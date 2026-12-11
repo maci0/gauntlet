@@ -554,3 +554,86 @@ func TestBranchUpstreamNamesTheConfiguredRemote(t *testing.T) {
 		t.Fatal("BranchUpstream(local-only) succeeded without an upstream")
 	}
 }
+
+func TestAttachJobsTargetRefusesToLoseTheParkedTip(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	base, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parkedRef := JobsTargetRef("main")
+	hasParked := func() bool {
+		_, err := r.Tip(ctx, parkedRef)
+		return err == nil
+	}
+	parkedTip := func() string {
+		tip, err := r.Tip(ctx, parkedRef)
+		if err != nil {
+			t.Fatalf("side ref %s: %v", parkedRef, err)
+		}
+		return tip
+	}
+	branchTip := func() string {
+		tip, err := r.Tip(ctx, "refs/heads/main")
+		if err != nil {
+			t.Fatalf("main: %v", err)
+		}
+		return tip
+	}
+	gitIn(t, r.Dir, "checkout", "-q", "-b", "side")
+	if err := os.WriteFile(filepath.Join(r.Dir, "side.txt"), []byte("side\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "add", "-A")
+	gitIn(t, r.Dir, "commit", "-qm", "side work")
+	sideTip := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	gitIn(t, r.Dir, "checkout", "-q", "main")
+	gitIn(t, r.Dir, "checkout", "-q", "-b", "landing")
+	if err := os.WriteFile(filepath.Join(r.Dir, "landed.txt"), []byte("landed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "add", "-A")
+	gitIn(t, r.Dir, "commit", "-qm", "landed work")
+	landedTip := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	gitIn(t, r.Dir, "checkout", "-q", "main")
+	gitIn(t, r.Dir, "update-ref", parkedRef, landedTip)
+	gitIn(t, r.Dir, "update-ref", "-d", parkedRef)
+	if err := r.AttachJobsTarget(ctx, "main"); err != nil {
+		t.Fatalf("AttachJobsTarget with no parked tip: %v", err)
+	}
+	if branchTip() != base {
+		t.Fatalf("a no-op attach moved main to %s, want base %s", branchTip(), base)
+	}
+	gitIn(t, r.Dir, "update-ref", parkedRef, landedTip)
+	if err := r.AttachJobsTarget(ctx, "main"); err != nil {
+		t.Fatalf("AttachJobsTarget while on main: %v", err)
+	}
+	if branchTip() != base {
+		t.Fatalf("attach while checked out on main moved it to %s, want base %s", branchTip(), base)
+	}
+	if !hasParked() || parkedTip() != landedTip {
+		t.Fatalf("attach while on main lost the parked tip: %s", parkedRef)
+	}
+	gitIn(t, r.Dir, "update-ref", "refs/heads/main", sideTip)
+	gitIn(t, r.Dir, "checkout", "-q", "side")
+	if err := r.AttachJobsTarget(ctx, "main"); err == nil {
+		t.Fatal("AttachJobsTarget fast-forwarded over a divergent main")
+	}
+	if branchTip() != sideTip {
+		t.Fatalf("a refused attach moved main to %s, want %s", branchTip(), sideTip)
+	}
+	if !hasParked() || parkedTip() != landedTip {
+		t.Fatalf("a refused attach dropped the parked tip %s; its commits are now unreachable", parkedRef)
+	}
+	gitIn(t, r.Dir, "update-ref", "refs/heads/main", base)
+	if err := r.AttachJobsTarget(ctx, "main"); err != nil {
+		t.Fatalf("AttachJobsTarget after switching away: %v", err)
+	}
+	if branchTip() != landedTip {
+		t.Fatalf("attach moved main to %s, want the parked tip %s", branchTip(), landedTip)
+	}
+	if hasParked() {
+		t.Fatal("a successful attach left the side ref behind")
+	}
+}

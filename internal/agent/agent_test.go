@@ -8,11 +8,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1178,6 +1180,49 @@ func TestUsageReported(t *testing.T) {
 	}
 }
 
+// WriteLine is the one locked write the per-line pumps use: a line arriving
+// from stdout and stderr at once must not interleave with the newline of
+// another line landing between its text and its end. WriteString's ring
+// tests cannot pin this: a WriteLine that wrote its two halves under
+// separate locks would still pass every WriteString check while handing a
+// reader lines joined or split mid-line, which is what Detail then shows.
+func TestTailWriteLineKeepsLinesWhole(t *testing.T) {
+	var nilTail *Tail
+	nilTail.WriteLine("ignored")
+	if got := nilTail.Bytes(); got != nil {
+		t.Fatalf("nil Tail after WriteLine: got %q, want nil", got)
+	}
+	tl := NewTail(64)
+	tl.WriteLine("one")
+	tl.WriteLine("")
+	if got := string(tl.Bytes()); got != "one\n\n" {
+		t.Fatalf("WriteLine kept %q, want %q", got, "one\n\n")
+	}
+	ring := NewTail(4096)
+	var wg sync.WaitGroup
+	const writers, lines = 4, 250
+	for w := range writers {
+		wg.Go(func() {
+			for i := range lines {
+				ring.WriteLine(fmt.Sprintf("[w%d] line %d padded", w, i))
+			}
+		})
+	}
+	wg.Wait()
+	body := string(ring.Bytes())
+	if !strings.HasSuffix(body, "\n") {
+		t.Fatalf("retained tail does not end with a newline: %q", body)
+	}
+	parts := strings.Split(body, "\n")
+	for _, line := range parts[1 : len(parts)-1] {
+		if !tailLineRe.MatchString(line) {
+			t.Fatalf("a retained line was split between writers: %q", line)
+		}
+	}
+}
+
+var tailLineRe = regexp.MustCompile(`^\[w[0-3]\] line \d+ padded$`)
+
 func TestTailKeepsLastBytes(t *testing.T) {
 	tl := NewTail(8)
 	tl.WriteString("abcdef")
@@ -1318,6 +1363,13 @@ func TestTailBytesDoesNotAliasRing(t *testing.T) {
 		got := string(concurrent.Bytes())
 		if len(got) > 64 {
 			t.Fatalf("snapshot longer than the ring: %d", len(got))
+		}
+		// Length alone passes on a torn snapshot: every byte ever
+		// written here is 'y', so a snapshot holding anything else
+		// (a zero, a stale byte from a racing copy) is corrupt however
+		// long it is.
+		if strings.Trim(got, "y") != "" {
+			t.Fatalf("concurrent snapshot holds bytes no write produced: %q", got)
 		}
 	}
 	wg.Wait()
