@@ -120,6 +120,38 @@ func TestCompletedDashboardFreezesClock(t *testing.T) {
 	}
 }
 
+// TestAggregateRateSumsInLaneOrder pins the sum itself, not only its bits on
+// one event replay: every lane's rate enters exactly once, in laneOrd order,
+// starting from +0. The witness is two half-ulp lanes after 1.0: 1.0 + 2^-53
+// rounds back to 1.0 twice over, so the lane-order sum is 1.0, while a map
+// iteration that meets the halves first sums them to one ulp and lands on
+// 1+2^-52. Go randomizes map order, so that fault fails in a run of runs;
+// the lane-order assertion itself is deterministic. The replay test below
+// checks the same order through events; this one names it directly, so a
+// failure says which contract broke.
+func TestAggregateRateSumsInLaneOrder(t *testing.T) {
+	halfUlp := math.Ldexp(1, -53)
+	m := &model{
+		lanes: map[string]*laneState{
+			"a": {tokenRate: 1.0},
+			"b": {tokenRate: halfUlp},
+			"c": {tokenRate: halfUlp},
+		},
+		laneOrd: []string{"a", "b", "c"},
+	}
+	want := (0.0 + 1.0) + halfUlp + halfUlp
+	if got := m.aggregateRate(); math.Float64bits(got) != math.Float64bits(want) {
+		t.Fatalf("aggregateRate bits = %#x, want %#x (1.0 in lane order, halves absorbed)", math.Float64bits(got), math.Float64bits(want))
+	}
+	// A lane added after the existing lanes lands last: laneOrd is the order,
+	// not map order, so appending d continues the same sum (still 1.0 here).
+	m.lanes["d"] = &laneState{tokenRate: halfUlp}
+	m.laneOrd = append(m.laneOrd, "d")
+	if got, want2 := m.aggregateRate(), want+halfUlp; math.Float64bits(got) != math.Float64bits(want2) {
+		t.Fatalf("aggregateRate after append bits = %#x, want %#x", math.Float64bits(got), math.Float64bits(want2))
+	}
+}
+
 // The live rate is a sum of per-lane rates, so the same event sequence used
 // to land on a different float depending on the order the lanes came back in.
 // Lane order fixes that, and the check is on the bits: an equal-looking rate

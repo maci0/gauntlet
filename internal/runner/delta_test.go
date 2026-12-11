@@ -4,10 +4,59 @@
 package runner
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/maci0/gauntlet/internal/gitx"
 )
+
+// TestRunProbeRunsFnOnceUnderContention pins the singleflight contract in
+// acp.go: concurrent lanes asking one probe key spawn the probe exactly
+// once, every caller gets that answer, and a second wave is served from
+// the memo without re-running. A fault that drops the in-flight wait (or
+// the memo store) re-runs fn per lane: the count passes 1 and this fails.
+// Uses a key no other test probes, so the process-lifetime memo cannot
+// hand it a stale answer from an earlier test.
+func TestRunProbeRunsFnOnceUnderContention(t *testing.T) {
+	key := acpProbeKey{binary: "runprobe-once-test", dir: "once", path: "once", argv: "probe"}
+	store := map[acpProbeKey]bool{}
+	var runs atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	fn := func() (bool, bool) {
+		runs.Add(1)
+		once.Do(func() { close(started) })
+		<-release
+		return true, true
+	}
+	const callers = 8
+	results := make(chan bool, callers)
+	var wg sync.WaitGroup
+	for range callers {
+		wg.Go(func() { results <- runProbe(store, key, fn) })
+	}
+	<-started
+	close(release)
+	wg.Wait()
+	close(results)
+	for got := range results {
+		if !got {
+			t.Fatal("probe answer = false, want the single run true")
+		}
+	}
+	if n := runs.Load(); n != 1 {
+		t.Fatalf("probe ran %d times under contention, want exactly once", n)
+	}
+	// Second wave: memo serves, fn never runs again.
+	if got := runProbe(store, key, fn); !got {
+		t.Fatal("memo answer = false, want true")
+	}
+	if n := runs.Load(); n != 1 {
+		t.Fatalf("probe ran %d times after memo, want exactly once", n)
+	}
+}
 
 func TestDelta(t *testing.T) {
 	tests := []struct {
