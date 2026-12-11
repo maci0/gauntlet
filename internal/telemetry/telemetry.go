@@ -359,6 +359,15 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 		key := reviewKey{ev.Dir, ev.Review, ev.Agent, ev.Loop}
 		switch ev.Kind {
 		case runner.EvReviewStart:
+			if _, dup := t.open[key]; dup {
+				// A second start for a key already open is a replayed or
+				// resumed attempt sharing the first's identity: overwriting
+				// the entry would strand the first span (its end decrements
+				// once for two increments) and leak inFlight forever, so
+				// the gauge reads 1 with nothing running. Keep the first
+				// entry, whose start and token baseline the end pairs with.
+				continue
+			}
 			t.open[key] = &openReview{start: ev.Time, spanID: ev.SpanID}
 			t.mu.Lock()
 			t.inFlight = saturatingAdd64(t.inFlight, 1)
@@ -497,7 +506,17 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 		t.durations[p] = h
 	}
 	h.count = saturatingAdd64(h.count, 1)
-	h.sum += ev.Elapsed
+	// Saturate the sum at MaxFloat64: each sample may pass
+	// measurableElapsed (just under the MaxInt64-ns ceiling, ~9.2e9s)
+	// yet ~2e299 of them sum past MaxFloat64 to +Inf, which the
+	// journal JSON cannot marshal and a percentile reader reads as
+	// infinite. Count and buckets keep counting; the sum holds at the
+	// largest finite float instead of going non-finite.
+	if h.sum <= math.MaxFloat64-ev.Elapsed {
+		h.sum += ev.Elapsed
+	} else {
+		h.sum = math.MaxFloat64
+	}
 	i, _ := slices.BinarySearch(durationBounds, ev.Elapsed)
 	h.buckets[i] = saturatingAdd64(h.buckets[i], 1)
 }
