@@ -46,6 +46,32 @@ var importSubjects = map[string]string{
 var moduleImport = regexp.MustCompile(`(?m)^\s*(?:import\s+(?:[\w{},*\s$]+\s+from\s+)?["']([^"']+)["']|(?:const|let|var)\s+[^=\n]+\s*=\s*(?:await\s+)?(?:require|@?import)\(\s*["']([^"']+)["']\s*\)|(?:use|extern\s+crate)\s+([a-zA-Z_]\w*))`)
 var moduleVersion = regexp.MustCompile(`(?m)^(?:__version__\s*=|export\s+const\s+(?:VERSION|version)\s*=)\s*["'][^"'\r\n]+["']`)
 
+// hasModuleVersionDelim reports whether b can match moduleVersion at
+// all, the cheap pre-test for its regex scan: every alternative ends
+// `=\s*["']`, so a match needs an '=' whose following bytes are spaces
+// and then a quote. The scan below skips those bytes (plus \v, which
+// only admits an extra candidate for the regex to refuse) after each
+// '=' and asks only whether a quote follows, so a version assignment
+// with any amount of spacing — the tab and multi-space forms a fixed
+// literal list would miss — still gates the regex in, while a head
+// whose '=' bytes never reach a quote skips the scan. One pass over
+// b, stopping at the first candidate `=`+quote.
+func hasModuleVersionDelim(b []byte) bool {
+	for i := 0; i < len(b); i++ {
+		if b[i] != '=' {
+			continue
+		}
+		j := i + 1
+		for j < len(b) && (b[j] == ' ' || b[j] == '\t' || b[j] == '\n' || b[j] == '\f' || b[j] == '\r' || b[j] == '\v') {
+			j++
+		}
+		if j < len(b) && (b[j] == '"' || b[j] == '\'') {
+			return true
+		}
+	}
+	return false
+}
+
 // Line-scan needles for sourceImportsFolded, built once: []byte("/*") per
 // line would allocate per line over up to 2000 heads.
 var (
@@ -172,7 +198,7 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 			continue
 		}
 		if ext == ".py" {
-			if !isTest && moduleVersion.Match(line) {
+			if !isTest && s.mark["release"] == 0 && hasModuleVersionDelim(line) && moduleVersion.Match(line) {
 				s.mark["release"] = 1
 			}
 			fields := bytes.Fields(trim)
@@ -190,7 +216,7 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 			code = append(code, '\n')
 		}
 	}
-	if !isTest && moduleVersion.Match(code) {
+	if !isTest && s.mark["release"] == 0 && hasModuleVersionDelim(code) && moduleVersion.Match(code) {
 		s.mark["release"] = 1
 	}
 	for _, match := range moduleImport.FindAllSubmatch(code, -1) {

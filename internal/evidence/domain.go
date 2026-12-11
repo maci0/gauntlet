@@ -355,7 +355,9 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 				}
 			}
 		}
-		aggregate = aggregate || bytes.HasSuffix(name, domainAggregateSuffix) && rawBytes[0] >= 'A' && rawBytes[0] <= 'Z'
+		if !aggregate {
+			aggregate = bytes.HasSuffix(name, domainAggregateSuffix) && rawBytes[0] >= 'A' && rawBytes[0] <= 'Z'
+		}
 		if !business && len(name) > 0 {
 			for _, suffix := range domainBusinessSuffixesByLast[name[len(name)-1]] {
 				if bytes.HasSuffix(name, suffix) {
@@ -375,32 +377,36 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 		callable := len(rest) > 0 && (rest[0] == '(' || rest[0] == '=' && isDomainArrow(rest))
 		// Every flag below only turns true, so once one stands its table
 		// walk buys nothing on later identifiers: guard each walk on the
-		// flag it can only set, leaving the checks verbatim. constructor
-		// is set only inside callable, so its walk keeps that condition,
-		// and its walk stops at its first hit for the same reason the
-		// bucket walks do: it can only set the flag.
-		if callable && !constructor {
-			for _, value := range domainValueNames {
-				if bytes.Equal(name, value) || bytes.HasSuffix(name, value) && bytes.HasPrefix(lower, domainNewPrefix) {
-					constructor = true
-					break
+		// flag it can only set, leaving the checks verbatim. constructor,
+		// operation and invariant are set only inside callable, so one
+		// callable test covers their three walks, and a non-callable
+		// identifier skips all three at once. Each walk stops at its
+		// first hit for the same reason the bucket walks do: it can only
+		// set the flag.
+		if callable {
+			if !constructor {
+				for _, value := range domainValueNames {
+					if bytes.Equal(name, value) || bytes.HasSuffix(name, value) && bytes.HasPrefix(lower, domainNewPrefix) {
+						constructor = true
+						break
+					}
 				}
 			}
-		}
-		if callable && !operation {
-			for _, prefix := range domainOperationPrefixes {
-				if bytes.HasPrefix(lower, prefix) && (len(rawBytes) == len(prefix) || rawBytes[len(prefix)] == '_' || rawBytes[len(prefix)] >= 'A' && rawBytes[len(prefix)] <= 'Z') {
-					operation = true
-					break
+			if !operation {
+				for _, prefix := range domainOperationPrefixes {
+					if bytes.HasPrefix(lower, prefix) && (len(rawBytes) == len(prefix) || rawBytes[len(prefix)] == '_' || rawBytes[len(prefix)] >= 'A' && rawBytes[len(prefix)] <= 'Z') {
+						operation = true
+						break
+					}
 				}
 			}
-		}
-		if callable && !invariant {
-			for _, prefix := range domainGuardPrefixes {
-				if bytes.HasPrefix(name, prefix) {
-					guarded = true
-					invariant = true
-					break
+			if !invariant {
+				for _, prefix := range domainGuardPrefixes {
+					if bytes.HasPrefix(name, prefix) {
+						guarded = true
+						invariant = true
+						break
+					}
 				}
 			}
 		}
