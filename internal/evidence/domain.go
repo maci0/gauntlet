@@ -325,9 +325,12 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 	}
 	// Both marks are presence flags (set to 1, never counted past it). Once
 	// both stand, only a domain path could change either reading, so off one
-	// the mask and the identifier walk buy nothing. Path verdicts hoisted
-	// above the walk for the same reason.
-	tactPath := tacticalPath.MatchString(lowerPath)
+	// the mask and the identifier walk buy nothing. The tactical-path
+	// verdict is read only beside model below, so it stays unevaluated
+	// (passed false, as a path with no tactical segment would give) until
+	// a model keyword lands; the settled recheck after the walk or's it
+	// back in verbatim.
+	tactPath := false
 	if !hasDom {
 		domPath = domainPath.MatchString(lowerPath)
 	}
@@ -444,6 +447,9 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 		}
 		if !model {
 			model = isDomainKeyword(name, domainModelKeywordsByFirst)
+			if model && !tactPath {
+				tactPath = tacticalPath.MatchString(lowerPath)
+			}
 		}
 		if !state && (bytes.Equal(name, domainStateName) || bytes.Equal(name, domainStatusName)) {
 			state = true
@@ -460,6 +466,9 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 			guarded && (business && (operation || constructor) || model && (invariant || state && rejection) && domPath) {
 			break
 		}
+	}
+	if model && !tactPath {
+		tactPath = tacticalPath.MatchString(lowerPath)
 	}
 	if model && (tactical || tactPath || aggregate && (business || domPath)) {
 		s.mark["ddd_model"] = 1

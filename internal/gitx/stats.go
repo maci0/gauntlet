@@ -21,9 +21,14 @@ type Stats struct {
 	Ins, Del int
 }
 
+// insertionWord/deletionWord are parseShortstat's keyword needles,
+// built once: the []byte conversion per digit run copied the literal
+// on every shortstat Sample parses.
 var (
-	nulByte = []byte{0}
-	nlByte  = []byte{'\n'}
+	nulByte       = []byte{0}
+	nlByte        = []byte{'\n'}
+	insertionWord = []byte(" insertion")
+	deletionWord  = []byte(" deletion")
 )
 
 // maxPlausibleCount bounds a line count read out of git output. A diff of
@@ -103,9 +108,9 @@ func parseShortstat(out []byte) Stats {
 			j++
 		}
 		switch {
-		case !seenIns && bytes.HasPrefix(out[j:], []byte(" insertion")):
+		case !seenIns && bytes.HasPrefix(out[j:], insertionWord):
 			st.Ins, seenIns = parseCount(out[i:j]), true
-		case !seenDel && bytes.HasPrefix(out[j:], []byte(" deletion")):
+		case !seenDel && bytes.HasPrefix(out[j:], deletionWord):
 			st.Del, seenDel = parseCount(out[i:j]), true
 		}
 		i = j - 1
