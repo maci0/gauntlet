@@ -1965,6 +1965,55 @@ func TestRealPath(t *testing.T) {
 	}
 }
 
+// TestParseCountAndAddLinesSaturatingBoundaries pins the two counts in
+// stats.go the shortstat tests reach only through a whole line: parseCount
+// at its plausible bound, where the reference test cannot help because its
+// oracle calls parseCount itself, and addLinesSaturating, which Sample
+// folds over every untracked file. A bound off by one admits a figure the
+// journal would then record, a plain sum wraps negative, and a negative
+// addend that folded rather than no-opping would subtract lines that were
+// never deleted.
+func TestParseCountAndAddLinesSaturatingBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want int
+	}{
+		{"", 0},
+		{"0", 0},
+		{"00012", 12},
+		{strconv.FormatUint(maxPlausibleCount, 10), int(maxPlausibleCount)},
+		{strconv.FormatUint(maxPlausibleCount-1, 10), int(maxPlausibleCount) - 1},
+		{strconv.FormatUint(maxPlausibleCount+1, 10), 0},
+		{"18446744073709551615", 0}, // MaxUint64: past the bound, refused on the way up
+		{"18446744073709551616", 0}, // past MaxUint64: the digit loop refuses without wrapping
+		{"99999999999999999999999999", 0},
+		{"12x", 0},
+		{"x12", 0},
+	} {
+		if got := parseCount([]byte(tc.in)); got != tc.want {
+			t.Errorf("parseCount(%q) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		a, b, want int
+	}{
+		{0, 0, 0},
+		{5, 3, 8},
+		{5, -1, 5},
+		{5, 0, 5},
+		{-5, 3, -2},
+		{maxIntForTest(), 1, maxIntForTest()},
+		{maxIntForTest() - 3, 3, maxIntForTest()},
+		{maxIntForTest() - 3, 4, maxIntForTest()},
+	} {
+		if got := addLinesSaturating(tc.a, tc.b); got != tc.want {
+			t.Errorf("addLinesSaturating(%d, %d) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func maxIntForTest() int { return int(^uint(0) >> 1) }
+
 func TestParseShortstatRefusesAnImpossibleCount(t *testing.T) {
 	cases := []struct {
 		name    string

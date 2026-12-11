@@ -258,6 +258,67 @@ func TestDelta(t *testing.T) {
 	}
 }
 
+// TestDeltaMatchesPairingOracle pins delta's pairing arithmetic against
+// the reading its comment states, over every small movement and the
+// saturated corners the hand cases in TestDelta cannot cover: a drop in
+// one sample pairs with at most an equal rise in the other, and the
+// unpaired excess is a fresh insertion or deletion. The oracle is the
+// plain clamped arithmetic (no saturating helpers), so a drift in
+// subSat, negSat, or addSat -- a pairing that double-counts a revert, or
+// an excess that vanishes at MaxInt -- fails here instead of passing as
+// the plausible ordinary case.
+func TestDeltaMatchesPairingOracle(t *testing.T) {
+	oracle := func(before, after gitx.Stats) (int, int) {
+		clamp := func(v int) int64 {
+			if v < 0 {
+				return 0
+			}
+			return int64(v)
+		}
+		dIns := clamp(after.Ins) - clamp(before.Ins)
+		dDel := clamp(after.Del) - clamp(before.Del)
+		// SatAdd64 mirrors addSat's rule in int64 without calling addSat:
+		// the two movements can each be near MaxInt, and their plain
+		// int64 sum overflows before any clamp could see it.
+		satAdd64 := func(a, b int64) int {
+			if a > int64(math.MaxInt)-b {
+				return math.MaxInt
+			}
+			return int(a + b)
+		}
+		ins := satAdd64(max(dIns, 0), max(-dDel, 0))
+		paired := min(max(-dIns, 0), max(dDel, 0))
+		del := satAdd64(max(dDel, 0), max(-dIns, 0)-paired)
+		return ins, del
+	}
+	vals := []int{0, 1, 2, 5, 10, math.MaxInt - 1, math.MaxInt}
+	for _, bi := range vals {
+		for _, bd := range vals {
+			for _, ai := range vals {
+				for _, ad := range vals {
+					before, after := gitx.Stats{Ins: bi, Del: bd}, gitx.Stats{Ins: ai, Del: ad}
+					gi, gd := delta(before, after)
+					wi, wd := oracle(before, after)
+					if gi != wi || gd != wd {
+						t.Errorf("delta(%+v, %+v) = +%d/-%d, want oracle +%d/-%d", before, after, gi, gd, wi, wd)
+					}
+				}
+			}
+		}
+	}
+	// Negative fields clamp at entry (the hand cases cover the single
+	// corners; the oracle clamps the same way, so pair them too).
+	for _, before := range []gitx.Stats{{Ins: -5}, {Del: -3}, {Ins: -5, Del: -3}} {
+		for _, after := range []gitx.Stats{{Ins: 4}, {Del: 2}, {Ins: -7, Del: -2}, {}} {
+			gi, gd := delta(before, after)
+			wi, wd := oracle(before, after)
+			if gi != wi || gd != wd {
+				t.Errorf("delta(%+v, %+v) = +%d/-%d, want oracle +%d/-%d", before, after, gi, gd, wi, wd)
+			}
+		}
+	}
+}
+
 // TestStackPassSaturates pins the corrupt-handoff guard: a planted
 // ResumeLoops at MaxInt must saturate, not wrap loop 1 to a negative pass
 // whose shuffle keys and branch names collide with a fresh run's.
