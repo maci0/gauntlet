@@ -110,14 +110,26 @@ var maxPlausibleValue int64 = maxPlausible
 func maxMatch(pats []*regexp.Regexp, text []byte) int {
 	best := -1
 	for _, p := range pats {
-		for _, m := range p.FindAllSubmatchIndex(text, -1) {
+		// Scan match by match instead of FindAllSubmatchIndex over the
+		// whole tail: a chatty tail can carry many usage-shaped lines,
+		// and materialising every span cost an allocation per match
+		// before the max was even computed. Every pattern here consumes
+		// at least one byte (it ends in digits), so advancing past the
+		// whole match cannot stall.
+		for off := 0; off < len(text); {
+			m := p.FindSubmatchIndex(text[off:])
+			if m == nil {
+				break
+			}
+			wholeEnd := off + m[1]
+			start, end := off+m[2], off+m[3]
+			off = wholeEnd
 			// A sign is not part of the digits the pattern starts on, so
 			// "-1" would otherwise be read as one token counted. A negative
 			// count is not a measurement, whatever the agent meant by it.
-			if m[2] > 0 && (text[m[2]-1] == '-' || text[m[2]-1] == '+') {
+			if start > 0 && (text[start-1] == '-' || text[start-1] == '+') {
 				continue
 			}
-			end := m[3]
 			if end < len(text) {
 				next := text[end]
 				// A digit run glued to a letter or a fraction is not the
@@ -131,9 +143,12 @@ func maxMatch(pats []*regexp.Regexp, text []byte) int {
 					continue
 				}
 			}
-			n := parseCount(text[m[2]:end])
+			n := parseCount(text[start:end])
 			if n > best && int64(n) <= maxPlausibleValue {
 				best = n
+				if int64(best) >= maxPlausible {
+					return best
+				}
 			}
 		}
 	}

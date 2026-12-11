@@ -850,22 +850,31 @@ func buildCustom(def Custom, spec Spec, prompt string, opts BuildOpts) []string 
 	// packs a setting into that same argument keeps its unexpanded shape
 	// rather than losing the review; settings that vary independently belong
 	// in arguments of their own.
-	unset := func(a string) bool {
+	// expandArg applies the unset-drop rule to one definition argument and
+	// expands it. An argument carrying no placeholder is kept as is:
+	// Replacer.Replace would copy it into a fresh string for no change.
+	expandArg := func(a string) (string, bool) {
+		if !strings.Contains(a, "{") {
+			return a, true
+		}
 		if strings.Contains(a, promptPlaceholder) {
-			return false
+			return rep.Replace(a), true
 		}
-		return (spec.Model == "" && strings.Contains(a, modelPlaceholder)) ||
-			(spec.Effort == "" && strings.Contains(a, effortPlaceholder))
+		if spec.Model == "" && strings.Contains(a, modelPlaceholder) {
+			return "", false
+		}
+		if spec.Effort == "" && strings.Contains(a, effortPlaceholder) {
+			return "", false
+		}
+		return rep.Replace(a), true
 	}
-	expand := func(in []string) []string {
-		out := make([]string, 0, len(in))
+	expandInto := func(dst []string, in []string) []string {
 		for _, a := range in {
-			if unset(a) {
-				continue
+			if v, keep := expandArg(a); keep {
+				dst = append(dst, v)
 			}
-			out = append(out, rep.Replace(a))
 		}
-		return out
+		return dst
 	}
 
 	// Flags go before the prompt, which agents expect to come last.
@@ -877,23 +886,22 @@ func buildCustom(def Custom, spec Spec, prompt string, opts BuildOpts) []string 
 			break
 		}
 	}
-	var argv []string
-	argv = append(argv, head[:promptAt]...)
+	argv := make([]string, 0, len(head)+len(def.Stream)+len(def.Continue)+len(def.Model)+len(def.Effort))
+	argv = expandInto(argv, head[:promptAt])
 	if opts.Stream {
-		argv = append(argv, def.Stream...)
+		argv = expandInto(argv, def.Stream)
 	}
 	if opts.Continue {
-		argv = append(argv, def.Continue...)
+		argv = expandInto(argv, def.Continue)
 	}
 	if spec.Model != "" && len(def.Model) > 0 {
-		argv = append(argv, def.Model...)
+		argv = expandInto(argv, def.Model)
 	}
 	if spec.Effort != "" && len(def.Effort) > 0 {
-		argv = append(argv, def.Effort...)
+		argv = expandInto(argv, def.Effort)
 	}
-	argv = append(argv, head[promptAt:]...)
-
-	return expand(argv)
+	argv = expandInto(argv, head[promptAt:])
+	return argv
 }
 
 // Shipped reports whether name's definition is the one this binary ships,
