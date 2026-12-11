@@ -755,7 +755,13 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 		// Parse at the destination width: ParseInt(..., 64) followed by
 		// int(n) wraps a default past int's range on a 32-bit build
 		// (2147483648 publishes as -2147483648) instead of refusing it.
-		if n, err := strconv.ParseInt(rf.DefValue, 10, strconv.IntSize); err == nil {
+		// Past 2^53 in magnitude (9007199254740993) the default cannot
+		// round-trip through a JSON consumer reading numbers as
+		// float64: it reads back 9007199254740992. Omit it, as the
+		// uint case below does, rather than publish a number that
+		// silently changes value at the boundary. 2^53 itself is
+		// exact in float64 and stays.
+		if n, err := strconv.ParseInt(rf.DefValue, 10, strconv.IntSize); err == nil && n >= -(1<<53) && n <= 1<<53 {
 			a.Default = schemaValue{v: int(n), set: true}
 		}
 		return a
@@ -807,7 +813,13 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 	// or out-of-range float default the parser would refuse.
 	if n, err := strconv.Atoi(rf.DefValue); err == nil {
 		a.Type = "integer"
-		a.Default = schemaValue{v: n, set: true}
+		// Same 2^53 round-trip bound as the typed cases above: a
+		// negative default below -2^53 reaches here (ParseUint below
+		// misses negatives), and either sign past the bound reads
+		// back one off through a float64 JSON consumer.
+		if int64(n) >= -(1<<53) && int64(n) <= 1<<53 {
+			a.Default = schemaValue{v: n, set: true}
+		}
 		return a
 	}
 	if n, err := strconv.ParseUint(rf.DefValue, 10, 64); err == nil {

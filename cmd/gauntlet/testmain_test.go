@@ -6,8 +6,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -220,11 +223,69 @@ func TestDurationSpellingRoundTripsHumanize(t *testing.T) {
 		t.Error("30 minutes must spell as minutes, not seconds")
 	}
 	// A negative duration spells "0s" like humanize.Duration clamps it:
-	// parseDuration refuses negatives, so "-90s"/"-1d" (Go modulo of a
-	// negative) would publish a default no consumer can pass back.
+	// parseDuration refuses negatives, so a negative modulo spelling
+	// would publish a default no consumer can pass back.
 	for _, d := range []time.Duration{-90 * time.Second, -24 * time.Hour, -1500 * time.Millisecond} {
 		if got := durationSpelling(d); got != "0s" {
 			t.Errorf("durationSpelling(%s) = %q, want %q", d, got, "0s")
+		}
+	}
+}
+
+// An integer flag default past 2^53 cannot round-trip through a JSON
+// consumer reading numbers as float64: 9007199254740993 reads back
+// 9007199254740992. The uint case already omits such a default; the
+// signed intFlag and the Func-flag fallthrough must do the same in
+// both directions. Exactly -2^53 and 2^53-1 are exact in float64.
+func TestFlagArgOmitsIntegerDefaultsPastFloat53(t *testing.T) {
+	cases := []struct {
+		def  string
+		set  bool
+		past bool
+	}{
+		{def: "9007199254740992", set: true},
+		{def: "9007199254740991", set: true},
+		{def: "-9007199254740992", set: true},
+		{def: "9007199254740993", past: true},
+		{def: "-9007199254740993", past: true},
+		{def: strconv.FormatInt(math.MaxInt64, 10), past: true},
+		{def: strconv.FormatInt(math.MinInt64, 10), past: true},
+		{def: "42", set: true},
+		{def: "-42", set: true},
+	}
+	for _, c := range cases {
+		fs := flag.NewFlagSet("t", flag.ContinueOnError)
+		v, _ := strconv.Atoi(c.def)
+		fs.Var(intFlag{dst: &v}, "n", "")
+		got := flagArg(fs, flagDoc{Long: "n"})
+		if got.Type != "integer" {
+			t.Errorf("intFlag def %s: type = %q, want integer", c.def, got.Type)
+		}
+		if c.past && got.Default.set {
+			t.Errorf("intFlag def %s: default published as %#v, want omitted (past 2^53)", c.def, got.Default.v)
+		}
+		if c.set && !got.Default.set {
+			t.Errorf("intFlag def %s: default omitted, want published", c.def)
+		}
+		if c.set && got.Default.set {
+			b, _ := json.Marshal(got.Default.v)
+			var f float64
+			if err := json.Unmarshal(b, &f); err != nil {
+				t.Fatal(err)
+			}
+			if strconv.FormatFloat(f, 'f', 0, 64) != c.def {
+				t.Errorf("intFlag def %s: float64 consumer reads %v", c.def, f)
+			}
+		}
+		fs3 := flag.NewFlagSet("t", flag.ContinueOnError)
+		fs3.Func("n", "", func(string) error { return nil })
+		fs3.Lookup("n").DefValue = c.def
+		got3 := flagArg(fs3, flagDoc{Long: "n"})
+		if c.past && got3.Default.set {
+			t.Errorf("func def %s: default published as %#v, want omitted (past 2^53)", c.def, got3.Default.v)
+		}
+		if c.def == "42" && c.set && !got3.Default.set {
+			t.Errorf("func def %s: default omitted, want published", c.def)
 		}
 	}
 }
