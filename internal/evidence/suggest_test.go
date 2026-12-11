@@ -1175,6 +1175,25 @@ var gamePerfLines = []struct{ kind, line string }{
 	{"simd", "export GOAMD64 := v3"},
 	{"simd", "GOARM64=v8.2"},
 	{"simd", "export GOARM64 := v8.2"},
+	{"simd", "GOAMD64:=v3\n"},
+	{"simd", "GOAMD64 = v3\n"},
+	{"simd", "GOAMD64 ?= v3\n"},
+	{"simd", "GOAMD64 += v3\n"},
+	{"simd", "GOARM64:=v8.2\n"},
+	{"simd", "GOAMD64: v3\n"},
+	{"simd", "#pragma GCC target(\"avx2,fma\")\n"},
+	{"simd", "__attribute__((target(\"avx2\"))) float f(float *p){return p[0];}\n"},
+	{"simd", "#[target_feature(enable = \"avx2\")]\nunsafe fn f() {}\n"},
+	{"simd", "@setFloatMode(.Optimized);\n"},
+	{"simd", "import simde/simde-common.h\n"},
+	{"simd", "float16x8_t v;\n"},
+	{"simd", "float64x2_t v;\n"},
+	{"simd", "int8x16_t v;\n"},
+	{"simd", "uint32x4_t v;\n"},
+	{"simd", "GOARM64 = v8.2\n"},
+	{"simd", "GOARM64 ?= v8.2\n"},
+	{"simd", "GOARM64 += v8.2\n"},
+	{"simd", "GOARM64: v8.2\n"},
 	{"window", "#include <GLFW/glfw3.h>"},
 	{"window", "#include <SDL3/SDL.h>"},
 	{"window", "#include \"SDL.h\""},
@@ -1443,6 +1462,26 @@ func TestSimdLevelFlagsOnlyAtShippingPaths(t *testing.T) {
 		}
 		if s.mark["simd"] > 0 {
 			t.Errorf("level flag under %s/ recorded simd", dir)
+		}
+	}
+	// A CI workflow env carries the level too (YAML `GOAMD64: v3`), so it
+	// records simd at its shipping path and not under a test tree.
+	{
+		root := tree(t, ".github/workflows/ci.yml\x00jobs:\n  build:\n    env:\n      GOAMD64: v3\n", "main.go\x00package main\nfunc main(){}\n")
+		s, err := scan(root, nil, func() time.Time { return frozenClock })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.mark["simd"] == 0 {
+			t.Error("level flag in a CI workflow recorded no simd")
+		}
+		root = tree(t, "testdata/.github/workflows/ci.yml\x00env:\n  GOAMD64: v3\n", "main.go\x00package main\nfunc main(){}\n")
+		s, err = scan(root, nil, func() time.Time { return frozenClock })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.mark["simd"] > 0 {
+			t.Error("level flag under testdata/ CI workflow recorded simd")
 		}
 	}
 	for _, f := range []string{

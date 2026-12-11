@@ -136,6 +136,11 @@ var manifestNames = map[string]bool{
 	// peek reads their heads for markFound alone, no import or domain scan. A Makefile
 	// with no level flag marks nothing (the needles above require the flag).
 	"makefile": true, "gnumakefile": true, "justfile": true, "config.toml": true,
+	// CI workflows carry the shipped level too (`GOAMD64: v3` under env:), so
+	// their heads are peeked for that flag alone; the `.yml` name keeps them
+	// out of the source scan, and a workflow under .github/workflows ships a
+	// tree even when examples/ would not.
+	"ci.yml": true, "ci.yaml": true,
 }
 
 // buildFileNames are the build scripts peek reads a head of beside the sources
@@ -353,17 +358,32 @@ var marks = []markEntry{
 	mark("system.runtime.intrinsics", "simd"), mark("vector128<", "simd"), mark("vector256<", "simd"),
 	mark("__builtin_cpu_supports", "simd"), mark("is_x86_feature_detected!", "simd"),
 	mark("#pragma omp simd", "simd"),
+	// Per-function vector targets and float modes the scalar spelling never
+	// names: a GCC pragma or attribute, a Rust target_feature, a Zig float
+	// mode. Each compiles one function at a wider level or under fast math
+	// while the rest of the tree stays scalar, which is simd-review's
+	// float-bit question in its smallest form.
+	mark("#pragma gcc target", "simd"), mark("__attribute__((target(", "simd"),
+	mark("target_feature(", "simd"), mark("@setfloatmode(", "simd"),
+	mark("simde/simde-", "simd"), mark("float16x8_t", "simd"), mark("float64x2_t", "simd"),
+	mark("int8x16_t", "simd"), mark("uint32x4_t", "simd"),
 	// Release flags that pick an instruction set. A tree that spells one in its
 	// build file and no intrinsic anywhere still ships a level: the binary
 	// faults or fuses differently off that level, which is the shipped-level
 	// question simd-review owns. Spelled lowercase as build files spell them;
 	// the head is folded before the search. A Makefile assignment
 	// (`GOAMD64 := v3`) spells the level without `=` adjoining the name, so
-	// the `:= v` forms are listed beside the `=` forms.
+	// the spaced `:=`, `=`, `?=`, and `+=` forms and the tight `:=` form are
+	// listed beside the `=` form; a YAML workflow spells `GOAMD64: v3`.
 	mark("-march=", "simd"), mark("-mcpu=", "simd"), prefixMark("-mavx", "simd"),
 	prefixMark("-msse", "simd"), mark("-mfma", "simd"), mark("target-cpu=", "simd"),
 	mark("goamd64=", "simd"), mark("goarm64=", "simd"),
 	prefixMark("goamd64 := v", "simd"), prefixMark("goarm64 := v", "simd"),
+	prefixMark("goamd64:=v", "simd"), prefixMark("goarm64:=v", "simd"),
+	prefixMark("goamd64 = v", "simd"), prefixMark("goarm64 = v", "simd"),
+	prefixMark("goamd64 ?= v", "simd"), prefixMark("goarm64 ?= v", "simd"),
+	prefixMark("goamd64 += v", "simd"), prefixMark("goarm64 += v", "simd"),
+	prefixMark("goamd64: v", "simd"), prefixMark("goarm64: v", "simd"),
 	// A window library and its event pump are no evidence of a frame budget by
 	// themselves (an image viewer has both); the rule pairs them with a second
 	// piece of evidence. An audio callback has a deadline by construction.
