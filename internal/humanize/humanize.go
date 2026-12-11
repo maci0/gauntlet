@@ -244,29 +244,37 @@ func ListOf(items []string, limit, total int) string {
 	if len(items) > limit {
 		shown = items[:limit]
 	}
-	out := strings.Join(shown, ", ")
 	// total is a caller's count, not always len(items): guard the
 	// subtraction so a total below len(shown) (or MinInt) cannot wrap to a
 	// huge positive "and N more". len(shown) is a slice length, never
 	// negative, so total > len(shown) is the wrap-free form of rest > 0.
+	// When a suffix follows, one buffer holds the join and the suffix
+	// together, sized exactly: joined length + separators + suffix, so it
+	// is built once instead of joined, copied and rejoined.
 	if total > len(shown) {
-		// Bytes, like Count above: this appends a counted suffix to a joined
-		// list, and parsing a format string would cost more than the suffix.
-		// Sizing is exact: len(out) + len(" and ") + digits + len(" more"),
-		// so the appends below never grow the buffer a second time. The
-		// digit count is taken from the value itself (verbatim Count
-		// digits for the common small case, no separator path).
 		rest := total - len(shown)
 		digits := 1
 		for v := rest; v >= 10; v /= 10 {
 			digits++
 		}
-		buf := make([]byte, 0, len(out)+5+digits+5)
-		buf = append(buf, out...)
+		joined := 0
+		for _, s := range shown {
+			joined += len(s)
+		}
+		if len(shown) > 1 {
+			joined += 2 * (len(shown) - 1)
+		}
+		buf := make([]byte, 0, joined+5+digits+5)
+		for i, s := range shown {
+			if i > 0 {
+				buf = append(buf, ", "...)
+			}
+			buf = append(buf, s...)
+		}
 		buf = append(buf, " and "...)
 		buf = strconv.AppendInt(buf, int64(rest), 10)
 		buf = append(buf, " more"...)
-		out = string(buf)
+		return string(buf)
 	}
-	return out
+	return strings.Join(shown, ", ")
 }
