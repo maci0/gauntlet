@@ -1148,7 +1148,8 @@ host-artifact: ## print the path dist/ uses for the binary built for this host
 # passes dist and fails only where it is used. Both workflows that build one
 # run this target instead of the same block of shell twice, so the check a
 # release is gated on is the one a contributor can run by hand before tagging.
-# The version line also names the build mode (`(plain)`): a release binary
+# The version line also names the build mode (`plain`, then the tags,
+# platform, cgo, and instruction level dist builds with): a release binary
 # must report the plain mode, so a race or covered build staged as the asset
 # fails here rather than passing on version alone and carrying its
 # instrumentation into a figure a reader takes beside it.
@@ -1159,10 +1160,13 @@ smoke: ## run the host binary dist built and check the version it reports
 		echo "smoke: $$binary is missing or not executable; build it with 'make dist VERSION=$(VERSION)'" >&2; \
 		exit 1; \
 	}; \
+	os="$$($(GO) env GOHOSTOS)"; arch="$$($(GO) env GOHOSTARCH)"; \
+	case "$$arch" in amd64) level="+amd64=$(GOAMD64)" ;; arm64) level="+arm64=$(GOARM64)" ;; *) level= ;; esac; \
+	want="$(BINARY) $(VERSION) (plain$(if $(TAGS),+tags=$(TAGS),)+$$os/$$arch+cgo=0$$level)"; \
 	got="$$("$$binary" version)"; \
 	echo "$$binary: $$got"; \
-	[ "$$got" = "$(BINARY) $(VERSION) (plain)" ] || { \
-		echo "smoke: $$binary reports \"$$got\", want \"$(BINARY) $(VERSION) (plain)\"" >&2; \
+	[ "$$got" = "$$want" ] || { \
+		echo "smoke: $$binary reports \"$$got\", want \"$$want\"" >&2; \
 		exit 1; \
 	}
 

@@ -18,7 +18,7 @@ installed.
 | `gauntlet show <run-id>` | replay one run's journal |
 | `gauntlet resume [<run-id>]` | with no id, list the runs a crash cut off (an OOM kill, a crashed session, a power cut) and whether each can continue; with one, continue that run where it stopped. See [Resuming after a crash](RUNS.md#resuming-after-a-crash). |
 | `gauntlet schema [command]` | print the clispec description of this command. No network, no config, and no state root. A command path keeps that command and the top-level fields. The description follows [the CLI Spec](https://clispec.dev) v0.3, which is a candidate and not a conformance badge. |
-| `gauntlet version` / `help` | print the version and, in text, the build mode beside it (`gauntlet <version> (plain)`; `race`, `cover`, or `race+cover` otherwise, with `gcflags=…`, `asan`, or `msan` named beside them when recorded) / this help. In JSON the version document carries the same mode as `build_mode`, naming how this binary was compiled |
+| `gauntlet version` / `help` | print the version and, in text, the build mode beside it (`gauntlet <version> (plain+tags=sqlite+linux/amd64+cgo=0+amd64=v1)` for a release binary; `race`, `cover`, or `race+cover` in place of `plain` otherwise, with `gcflags=…`, `asan`, or `msan` named when recorded) / this help. In JSON the version document carries the same mode as `build_mode`, naming how this binary was compiled |
 
 Each subcommand reads only the flags that mean something to it: `pick` takes
 `-C/--dir`, `--dirs` (and its `--target-dirs` alias), and `--prompt-dir`;

@@ -1015,7 +1015,7 @@ func TestSmokeTargetRunsTheHostArtifact(t *testing.T) {
 	for _, want := range []string{
 		"host-artifact VERSION=$(VERSION)",
 		`"$$binary" version`,
-		`[ "$$got" = "$(BINARY) $(VERSION) (plain)" ]`,
+		`[ "$$got" = "$$want" ]`,
 	} {
 		if !strings.Contains(recipe, want) {
 			t.Errorf("make smoke missing %q", want)
@@ -1029,12 +1029,25 @@ func TestSmokeTargetRunsTheHostArtifact(t *testing.T) {
 // needed to drive the real target.
 func TestSmokePassesAndFailsOnWhatTheBinaryReports(t *testing.T) {
 	const version = "1.2.3"
+	// What a shipped binary built on this host reports: the default tags,
+	// the platform, cgo off, and the pinned instruction-set level.
+	mode := "plain+tags=sqlite+" + runtime.GOOS + "/" + runtime.GOARCH + "+cgo=0"
+	switch runtime.GOARCH {
+	case "amd64":
+		mode += "+amd64=v1"
+	case "arm64":
+		mode += "+arm64=v8.0"
+	}
 	for _, tc := range []struct {
 		name    string
 		reports string
 		wantErr bool
 	}{
-		{name: "stamped plain", reports: "gauntlet " + version + " (plain)"},
+		{name: "stamped plain", reports: "gauntlet " + version + " (" + mode + ")"},
+		// A bare "(plain)" names none of the build inputs a shipped binary
+		// records, so it is not the asset dist built.
+		{name: "stamped plain without inputs", reports: "gauntlet " + version + " (plain)", wantErr: true},
+		{name: "stamped plain at another level", reports: "gauntlet " + version + " (" + mode + "+gcflags=all=-N)", wantErr: true},
 		// A release asset reporting an instrumented mode is not the plain
 		// build its name claims, even at the right version: smoke refuses
 		// it so a race/cover binary never stands in for a shipped figure.
