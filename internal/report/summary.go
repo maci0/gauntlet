@@ -251,6 +251,16 @@ func tokPerSec(v float64) string {
 // Summary prints the end-of-run statistics block.
 func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 	t := collectTotals(dirs)
+	// Every line below is one Fprintf; a run with many pull requests,
+	// agents, or failures pays one Write call (and, on a terminal or
+	// pipe, one syscall and formatting pass) per line. Buffer the block
+	// and hand the caller one write: bytes are unchanged, and the
+	// per-line formatting stays.
+	var buf strings.Builder
+	buf.Grow(1024)
+	dst := out
+	out = &buf
+	defer func() { _, _ = io.WriteString(dst, buf.String()) }()
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, pal.Bold("=== Review loop stopped ==="))
 

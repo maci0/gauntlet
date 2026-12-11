@@ -322,12 +322,36 @@ func shippedModules(t *testing.T, root string) []string {
 		return mods
 	}
 	shippedModulesCache.Unlock()
-	seen := make(map[string]bool)
+	// One `go list` per tag set and target (twelve); run them with bounded
+	// parallelism: the probes are independent reads and the toolchain pays
+	// the same module-graph resolution in each, so sequential runs wait
+	// on twelve startups where four lanes wait on three. Each worker
+	// writes one slot, so the merge needs no lock, and the per-call
+	// contexts (goCmd) already bound each subprocess.
+	type query struct{ tags, goos, goarch string }
+	var queries []query
 	for _, tags := range shipTagSets {
 		for _, target := range shipTargets {
-			for _, mod := range linkedModules(t, root, tags, target.goos, target.goarch) {
-				seen[mod] = true
-			}
+			queries = append(queries, query{tags, target.goos, target.goarch})
+		}
+	}
+	perQuery := make([][]string, len(queries))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for i, q := range queries {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			perQuery[i] = linkedModules(t, root, q.tags, q.goos, q.goarch)
+		}()
+	}
+	wg.Wait()
+	seen := make(map[string]bool)
+	for _, mods := range perQuery {
+		for _, mod := range mods {
+			seen[mod] = true
 		}
 	}
 	mods := slices.Sorted(maps.Keys(seen))

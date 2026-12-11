@@ -130,8 +130,12 @@ func TestBuildMode(t *testing.T) {
 	// toolchain recorded. Either way the named value must equal the
 	// recorded one, or a figure taken beside the version silently
 	// compares across instruction-set levels.
+	// One read of the binary's own build info serves all three probes
+	// below (level, experiments, FIPS); each reread re-parses the build
+	// info for the same recorded settings.
+	bi, hasBI := debug.ReadBuildInfo()
 	wantLevel := ""
-	if bi, ok := debug.ReadBuildInfo(); ok && bi != nil {
+	if hasBI && bi != nil {
 		for _, s := range bi.Settings {
 			if (runtime.GOARCH == "amd64" && s.Key == "GOAMD64") ||
 				(runtime.GOARCH == "arm64" && s.Key == "GOARM64") {
@@ -152,7 +156,7 @@ func TestBuildMode(t *testing.T) {
 	// rather than assumed: a binary built at a non-baseline set that
 	// the mode dropped would read alike as the shipped empty set.
 	wantExp := ""
-	if bi, ok := debug.ReadBuildInfo(); ok && bi != nil {
+	if hasBI && bi != nil {
 		for _, s := range bi.Settings {
 			if s.Key == "GOEXPERIMENT" {
 				wantExp = s.Value
@@ -168,7 +172,7 @@ func TestBuildMode(t *testing.T) {
 	// is stamped and a mode that dropped it would read that binary
 	// alike as the shipped off build.
 	wantFIPS := ""
-	if bi, ok := debug.ReadBuildInfo(); ok && bi != nil {
+	if hasBI && bi != nil {
 		for _, s := range bi.Settings {
 			if s.Key == "GOFIPS140" {
 				wantFIPS = s.Value
