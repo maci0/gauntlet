@@ -266,7 +266,90 @@ func TestSplitShardsPartitionEveryFileOnceAtOddSizes(t *testing.T) {
 	}
 }
 
-// Concurrent copies of one split pass share one cut and one listing:
+// A second loop of the same split pass must re-cut, not replay batch 1's
+// bands. splitScope caches by (review, loop); a key that dropped the loop
+// would hand batch 2 batch 1's shards, so a tree that gained a file
+// between loops would be split as if it had not. Drain loop 1
+// concurrently (every copy once, its own shard byte-for-byte against the
+// one-thread cut), add a file, then drain loop 2 the same way and compare
+// every part against the fresh one-thread cut of the new listing. The
+// bands are forced (>1 part, every part non-empty) so a one-thread
+// fallback cannot pass by comparing the cut with itself.
+func TestSplitScopeSecondLoopRecutsBandVsOneThread(t *testing.T) {
+	repo := testRepo(t)
+	for _, d := range []string{"nalpha", "nbravo", "ncharlie", "ndelta"} {
+		if err := os.MkdirAll(filepath.Join(repo, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for f := range 3 {
+			if err := os.WriteFile(filepath.Join(repo, d, fmt.Sprintf("f%d.go", f)), []byte("package x\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	gitOut(t, repo, "add", "-A")
+	gitOut(t, repo, "commit", "-qm", "tree")
+	wt := &gitx.Worktree{Dir: repo}
+	r := &Runner{bus: NewBus(), st: &Stats{}}
+	const parts = 4
+	drain := func(loop int) [][]string {
+		got := make([][]string, parts)
+		errs := make([]error, parts)
+		var wg sync.WaitGroup
+		for part := range parts {
+			wg.Add(1)
+			go func(part int) {
+				defer wg.Done()
+				got[part], errs[part] = r.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: loop, part: part + 1, parts: parts})
+			}(part)
+		}
+		wg.Wait()
+		for part := range parts {
+			if errs[part] != nil {
+				t.Fatalf("loop %d part %d: %v", loop, part+1, errs[part])
+			}
+			if len(got[part]) == 0 {
+				t.Fatalf("loop %d part %d: empty band, want forced multi-band work in %v", loop, part+1, got)
+			}
+		}
+		return got
+	}
+	listing := func() []string {
+		return strings.Split(strings.TrimSpace(gitOut(t, repo, "ls-files")), "\n")
+	}
+	covered := func(bands [][]string, f string) bool {
+		for _, b := range bands {
+			if covers(b, f) {
+				return true
+			}
+		}
+		return false
+	}
+	for loop := 1; loop <= 2; loop++ {
+		if loop == 2 {
+			if err := os.MkdirAll(filepath.Join(repo, "necho"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(repo, "necho", "new.go"), []byte("package x\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			gitOut(t, repo, "add", "-A")
+			gitOut(t, repo, "commit", "-qm", "grow")
+		}
+		got := drain(loop)
+		want := splitShards(listing(), parts)
+		for part := range parts {
+			if !slices.Equal(got[part], want[part]) {
+				t.Errorf("loop %d part %d scope = %v, want one-thread shard %v", loop, part+1, got[part], want[part])
+			}
+		}
+		if loop == 2 && !covered(got, "necho/new.go") {
+			t.Errorf("loop 2 bands %v miss the file added after loop 1: stale batch-1 cut replayed", got)
+		}
+	}
+}
+
+// Concurrent copies of one split pass still share one cut and one listing:
 // every part reads back its own shard, the shards are the deterministic
 // splitShards cut, and no copy aliases another's returned slice.
 func TestSplitScopeConcurrentCopiesShareOneCut(t *testing.T) {
