@@ -2464,7 +2464,7 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		if !isBench {
 			continue
 		}
-		for _, flag := range []string{"fuzz", "race", "cover", "coverprofile", "gcflags", "asan", "msan", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile"} {
+		for _, flag := range []string{"fuzz", "race", "cover", "coverprofile", "gcflags", "ldflags", "toolexec", "asan", "msan", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile"} {
 			if hasSpeedFlag(flags, flag) {
 				t.Errorf("make bench carries -%s, so its figure is not the shipped-mode workload it promises:\n%s", flag, line)
 			}
@@ -2485,6 +2485,8 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		{"race beside bench", "$(GO) test -bench=. -race ./...", true},
 		{"coverprofile beside bench", "$(GO) test -bench=. -coverprofile=c.out ./...", true},
 		{"unoptimized gcflags", "$(GO) test -bench=. -gcflags=all=-N ./...", true},
+		{"stripped ldflags", "$(GO) test -bench=. -ldflags='-s -w' ./...", true},
+		{"toolexec wrapper", "$(GO) test -bench=. -toolexec=wrapper ./...", true},
 		{"test. bench spelling with pinned benchtime", "$(GO) test -test.bench=. -test.benchtime=1x ./...", true},
 		{"bare go test with pinned benchtime", "go test -bench=. -benchtime=1x ./...", true},
 		{"fuzz beside bench", "$(GO) test -bench=. -fuzz=FuzzX ./...", true},
@@ -2496,7 +2498,7 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 	} {
 		flags := speedFlags(tc.command)
 		got := (hasSpeedFlag(flags, "race") || hasSpeedFlag(flags, "cover") || hasSpeedFlag(flags, "coverprofile") ||
-			hasSpeedFlag(flags, "gcflags") || hasSpeedFlag(flags, "asan") || hasSpeedFlag(flags, "msan") || hasSpeedFlag(flags, "fuzz") ||
+			hasSpeedFlag(flags, "gcflags") || hasSpeedFlag(flags, "ldflags") || hasSpeedFlag(flags, "toolexec") || hasSpeedFlag(flags, "asan") || hasSpeedFlag(flags, "msan") || hasSpeedFlag(flags, "fuzz") ||
 			hasSpeedFlag(flags, "cpuprofile") || hasSpeedFlag(flags, "memprofile") ||
 			hasSpeedFlag(flags, "trace") || hasSpeedFlag(flags, "blockprofile") ||
 			hasSpeedFlag(flags, "mutexprofile") || benchtimePinned(tc.command)) &&
