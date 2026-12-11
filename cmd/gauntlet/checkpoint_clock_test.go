@@ -80,7 +80,13 @@ func TestCheckpointWaitsForTheJournalDrain(t *testing.T) {
 	runs := []*dirRun{{dir: t.TempDir()}}
 
 	bus := runner.NewBus()
-	progress := make(chan struct{}, 1)
+	// progress is unbuffered, so the send below completes only once the
+	// writer has taken the tick and is parked on the drain wait. A
+	// buffered channel would let the send return while the send itself
+	// is the only thing the drain check ever observed: a writer still
+	// in flight, or never started, would pass the withheld window and
+	// only the second wait would tell them apart.
+	progress := make(chan struct{})
 	journalDrained := make(chan struct{}, 1)
 	journalDone := make(chan struct{})
 	done := make(chan struct{})

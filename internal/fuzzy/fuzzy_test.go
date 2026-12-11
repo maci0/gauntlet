@@ -363,17 +363,25 @@ func BenchmarkSortASCII(b *testing.B) {
 	base := []string{"sec-review", "a11y-review", "code-review", "error-review", "lint-review", "mobile-review", "privacy-review", "api-review", "arch-review", "authz-review", "build-review", "cli-review", "compat-review", "concurrency-review", "config-review", "container-review", "db-review", "deps-review", "doc-review", "fuzz-review", "gitops-review", "helm-review", "i18n-review", "quick", "standard", "zeta-review", "alpha-review", "beta-review", "gamma-review", "delta-review", "omega-review", "kappa-review", "lambda-review", "sigma-review", "theta-review", "vector-review", "query-review", "cache-review", "perf-review", "hotpath-review", "webperf-review", "sec2-review", "x-review", "y-review", "z-review", "w-review", "v-review", "u-review", "t-review"}
 	want := slices.Clone(base)
 	slices.Sort(want)
-	probe := slices.Clone(base)
-	Sort(probe)
-	if !slices.Equal(probe, want) {
-		b.Fatalf("Sort(%q) = %q, want byte-sorted %q", base, probe, want)
+	got := slices.Clone(base)
+	Sort(got)
+	if !slices.Equal(got, want) {
+		b.Fatalf("Sort(%q) = %q, want byte-sorted %q", base, got, want)
 	}
+	// sink holds one buffer reused every iteration, restored to base's
+	// order under StopTimer: cloning inside the timer would price the
+	// clone and the GC it feeds (~2-3x the sort at this size, varying run
+	// to run) as Sort's cost, hiding a Sort regression under clone
+	// variance. The reset keeps the timed region to Sort alone, the way
+	// the journal benchmarks rebuild their seeded index there.
+	sortSink = slices.Clone(base)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		got := slices.Clone(base)
-		Sort(got)
-		sortSink = got
+		b.StopTimer()
+		copy(sortSink, base)
+		b.StartTimer()
+		Sort(sortSink)
 		if !slices.Equal(sortSink, want) {
 			b.Fatalf("Sort(%q) = %q, want byte-sorted %q", base, sortSink, want)
 		}
@@ -384,25 +392,36 @@ func BenchmarkSortASCII(b *testing.B) {
 }
 
 func BenchmarkFold(b *testing.B) {
-	inputs := []string{"cafe-review", "CAFE-REVIEW", "plain", "already"}
-	want := []string{"CAFE-REVIEW", "CAFE-REVIEW", "PLAIN", "ALREADY"}
-	for i, s := range inputs {
-		if got := Fold(s); got != want[i] {
-			b.Fatalf("Fold(%q) = %q, want %q", s, got, want[i])
-		}
-	}
-	b.ReportAllocs()
-	b.ResetTimer()
-	for b.Loop() {
-		for i, s := range inputs {
-			foldSink = Fold(s)
-			if foldSink != want[i] {
-				b.Fatalf("Fold(%q) = %q, want %q", s, foldSink, want[i])
+	// Two cost classes, timed as sub-benchmarks, never pooled: a string
+	// carrying a lowercase letter pays the copy, an already folded one
+	// returns itself without allocating. Pooling them into one 4-call
+	// ns/op prices the blend at this mix: a regression in the unchanged
+	// fast path (a builder allocated on every call) moves the pooled
+	// figure by a quarter of its own cost and reads as noise, and a
+	// gain there is credited to the copy path that dominates the blend.
+	// Each class is checked before the timer and on every call, so a
+	// Fold that stopped folding -- or stopped returning the input
+	// unchanged -- fails here instead of being timed as the other class.
+	for _, tc := range []struct{ name, in, want string }{
+		{name: "changed", in: "cafe-review", want: "CAFE-REVIEW"},
+		{name: "unchanged", in: "CAFE-REVIEW", want: "CAFE-REVIEW"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			if got := Fold(tc.in); got != tc.want {
+				b.Fatalf("Fold(%q) = %q, want %q", tc.in, got, tc.want)
 			}
-		}
-	}
-	if foldSink != want[len(want)-1] {
-		b.Fatalf("Fold(%q) = %q, want %q", inputs[len(inputs)-1], foldSink, want[len(want)-1])
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				foldSink = Fold(tc.in)
+				if foldSink != tc.want {
+					b.Fatalf("Fold(%q) = %q, want %q", tc.in, foldSink, tc.want)
+				}
+			}
+			if foldSink != tc.want {
+				b.Fatalf("Fold(%q) = %q, want %q", tc.in, foldSink, tc.want)
+			}
+		})
 	}
 }
 
