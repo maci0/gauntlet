@@ -339,9 +339,19 @@ func secretHintsOf(s string) secretHints {
 			if pendAuth {
 				h.flagAuth = true
 			}
+			// A separator can arm the last open bit; the tail can then
+			// change nothing (later separators re-arm true bits, and a
+			// non-ASCII byte returns this same all-set value), so stop
+			// here rather than at the next trigram-start byte.
+			if h.url && h.assign && h.flagAuth && h.prefix {
+				return h
+			}
 		case ' ', '\t', '\n', '\r', '\v', '\f':
 			if pendFlag {
 				h.flagAuth = true
+				if h.url && h.assign && h.flagAuth && h.prefix {
+					return h
+				}
 			}
 		}
 		// Skip the trigram when nothing it could set is still open:
