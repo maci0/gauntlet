@@ -103,6 +103,22 @@ func TestWorkflowsPinSupplyChain(t *testing.T) {
 	}
 }
 
+// workflowLevelSetting reads every spelling of a level setting: shell
+// `GOAMD64=v3`, YAML `GOAMD64: v3`, either with spaces, and `GOAMD64:` at
+// end of line (empty is GitHub's unset). A reader taking only `=` misses
+// the YAML map a workflow's env block most naturally uses.
+var workflowLevelSetting = regexp.MustCompile(`\bGO(AMD64|ARM64)\s*[:=]`)
+
+// workflowLevelName reports the variable name a workflow line sets, for the
+// error above.
+func workflowLevelName(line string) string {
+	m := workflowLevelSetting.FindStringSubmatch(line)
+	if m == nil {
+		return ""
+	}
+	return "GO" + m[1]
+}
+
 // The shipped microarchitecture level (GOAMD64=v1, GOARM64=v8.0) is pinned
 // once, in the Makefile, and every workflow build reaches it through a make
 // target. A workflow that set GOAMD64 or GOARM64 itself would build or test
@@ -129,10 +145,8 @@ func TestWorkflowsDoNotOverrideTheShippedMicroarchitectureLevel(t *testing.T) {
 			if strings.HasPrefix(trimmed, "#") {
 				continue
 			}
-			for _, level := range []string{"GOAMD64=", "GOARM64="} {
-				if strings.Contains(line, level) {
-					t.Errorf("%s:%d: workflow sets %s; the shipped level is the Makefile's pin (GOAMD64=v1, GOARM64=v8.0), reached through make, not set here", name, i+1, strings.TrimSuffix(level, "="))
-				}
+			if level := workflowLevelName(line); level != "" {
+				t.Errorf("%s:%d: workflow sets %s; the shipped level is the Makefile's pin (GOAMD64=v1, GOARM64=v8.0), reached through make, not set here", name, i+1, level)
 			}
 		}
 	}
