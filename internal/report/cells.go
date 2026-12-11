@@ -83,7 +83,12 @@ func TrimCells(s string, w int) string {
 // here, so a name from the reviewed tree that is not narrow does not push the
 // rest of its line out of place.
 func WrapIndent(s string, width, indent int) string {
-	if width-indent < 20 {
+	// indent is untrusted width arithmetic: a negative indent makes
+	// width-indent exceed width (and a sufficiently negative one wraps the
+	// subtraction itself), so the room test must refuse it before it
+	// subtracts, or a caller passing a derived indent wraps text it meant
+	// to leave whole.
+	if indent < 0 || width-indent < 20 {
 		return s
 	}
 	var b strings.Builder

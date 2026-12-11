@@ -105,6 +105,18 @@ func TestCollectTotalsSaturates(t *testing.T) {
 	// A Loops figure at the int ceiling must not wrap the total negative.
 	loopy := collectTotals([]Dir{{Stats: mk(), Loops: int(^uint(0) >> 1)}, {Stats: mk(), Loops: 1}})
 	if loopy.loops < 0 {
-		t.Errorf("loops wrapped to %d", loopy.loops)
+		t.Errorf("loops wrapped to %d", loopy.loops) // never negative
+	}
+}
+
+// The Failed line sums Fail and Timeout. At the ceiling in both buckets the
+// plain sum wraps negative, so the fold saturates like the merges above.
+func TestFailedCountSaturates(t *testing.T) {
+	max := int(^uint(0) >> 1)
+	if got := failedCount(runner.Counts{Fail: max, Timeout: max}); got != max {
+		t.Errorf("failedCount at the ceiling both sides = %d, want %d", got, max)
+	}
+	if got := failedCount(runner.Counts{Fail: 2, Timeout: 3}); got != 5 {
+		t.Errorf("failedCount(2, 3) = %d, want 5", got)
 	}
 }

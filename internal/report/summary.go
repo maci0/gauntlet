@@ -131,6 +131,14 @@ func addSaturating(a, b int) int {
 	return a + b
 }
 
+// failedCount sums the two buckets the Failed line names. The plain sum
+// wraps past the ceiling: a Counts merged from two directories each at the
+// ceiling reads as a negative tally, so fold saturating like every other
+// figure collectTotals merges.
+func failedCount(c runner.Counts) int {
+	return addSaturating(c.Fail, c.Timeout)
+}
+
 // addSaturatingDuration is addSaturating for a summed wall time: agent
 // elapsed figures are durations, and their total is bounded the same way.
 func addSaturatingDuration(a, b time.Duration) time.Duration {
@@ -166,7 +174,7 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 	}
 	fmt.Fprintf(out, "%s %d\n", pal.Blue("Total reviews run:"), t.counts.Total())
 	fmt.Fprintf(out, "  Passed: %s\n", pal.Green(fmt.Sprint(t.counts.OK)))
-	fmt.Fprintf(out, "  Failed: %s\n", pal.Red(fmt.Sprint(t.counts.Fail+t.counts.Timeout)))
+	fmt.Fprintf(out, "  Failed: %s\n", pal.Red(fmt.Sprint(failedCount(t.counts))))
 	for _, row := range []struct {
 		label string
 		n     int
