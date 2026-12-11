@@ -81,31 +81,34 @@ func (e *ErrWriter) Println(args ...any) {
 // required to be goroutine-safe, and without the lock the two writers can
 // interleave one line's bytes with another's. Two Consume goroutines
 // sharing one Reporter (two subscriptions) race the same way, so the
-// handle memo below carries its own lock: memoMu guards tagDir/tag and
-// lastReview/lastPrefix, never held across a write.
+// handle memo below carries its own lock: memoMu guards tags/prefixes,
+// never held across a write.
 type Reporter struct {
 	mu sync.Mutex
-	// tagDir/tag and lastReview/lastPrefix memoize the two sanitized
-	// strings handle rebuilds per output line. Logf, the other caller,
-	// writes under mu and does not touch these. A miss recomputes verbatim,
-	// so output bytes are unchanged; the Dir/Review key must match
-	// exactly or they fall through to the recompute.
-	memoMu      sync.Mutex
-	tagDir, tag string
-	tagOK       bool
-	lastReview  string
-	lastTag     string
-	lastPrefix  string
-	prefixOK    bool
-	Out         io.Writer
-	Pal         Palette
-	MultiDir    bool
-	Quiet       bool
+	// tags and prefixes memoize the two sanitized strings handle rebuilds
+	// per output line, keyed by their exact inputs (directory; review and
+	// tag). The key sets are the run's directories and reviews, bounded by
+	// the schedule --jobs lanes them over -- so a lane interleaving hits
+	// instead of thrashing one slot. Logf, the other caller, writes under
+	// mu and does not touch these. A miss recomputes verbatim, so output
+	// bytes are unchanged.
+	memoMu   sync.Mutex
+	tags     map[string]string
+	prefixes map[prefixKey]string
+	Out      io.Writer
+	Pal      Palette
+	MultiDir bool
+	Quiet    bool
 	// now stamps a line whose event carried no timestamp of its own. Nil
 	// means time.Now; the run's own clock is passed in so a line written
 	// outside the event stream reads the same clock the events do.
 	Now func() time.Time
 }
+
+// prefixKey is the EvOutput prefix memo's exact key: the review name and
+// the directory tag it is printed under. Both must match, or the line
+// recomputes.
+type prefixKey struct{ review, tag string }
 
 func (r *Reporter) Logf(at time.Time, format string, args ...any) {
 	if at.IsZero() {
@@ -144,14 +147,23 @@ func (r *Reporter) handle(ev runner.Event) {
 	// sanitized where it is built rather than at each write: EvOutput below
 	// prints it next to a review name without going through Logf, and that
 	// path is where an escape sequence would otherwise reach a terminal.
+	//
+	// The memo is keyed by directory, not a single last slot: --jobs lanes
+	// interleave their output lines, so two directories alternate on this
+	// stream and a one-slot memo misses on every line, re-sanitizing each
+	// one. A miss recomputes verbatim, so output bytes are unchanged
+	// whichever slot serves a line.
 	tag := ""
 	if r.MultiDir && ev.Dir != "" {
 		r.memoMu.Lock()
-		if r.tagOK && ev.Dir == r.tagDir {
-			tag = r.tag
+		if r.tags == nil {
+			r.tags = map[string]string{}
+		}
+		if cached, ok := r.tags[ev.Dir]; ok {
+			tag = cached
 		} else {
 			tag = "[" + normalize.Sanitize(filepath.Base(ev.Dir)) + "] "
-			r.tagDir, r.tag, r.tagOK = ev.Dir, tag, true
+			r.tags[ev.Dir] = tag
 		}
 		r.memoMu.Unlock()
 	}
@@ -175,11 +187,15 @@ func (r *Reporter) handle(ev runner.Event) {
 		// draws whatever it names in the reader's terminal.
 		var prefix string
 		r.memoMu.Lock()
-		if r.prefixOK && ev.Review == r.lastReview && tag == r.lastTag {
-			prefix = r.lastPrefix
+		key := prefixKey{review: ev.Review, tag: tag}
+		if r.prefixes == nil {
+			r.prefixes = map[prefixKey]string{}
+		}
+		if cached, ok := r.prefixes[key]; ok {
+			prefix = cached
 		} else {
 			prefix = r.Pal.Dim(fmt.Sprintf("%s%s │ ", tag, normalize.Sanitize(ev.Review)))
-			r.lastReview, r.lastTag, r.lastPrefix, r.prefixOK = ev.Review, tag, prefix, true
+			r.prefixes[key] = prefix
 		}
 		r.memoMu.Unlock()
 		// Concatenation, not Sprintf: EvOutput is the high-volume kind and
