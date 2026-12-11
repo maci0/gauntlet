@@ -26,6 +26,17 @@ export GOTOOLCHAIN=local
 # there by an earlier `go env -w`, and the frames would be drawn from a
 # build no release ships.
 export GOENV=off
+# The proxy and checksum pins follow the same rule: with GOENV=off they fall
+# back to the defaults, but naming them here closes an ambient GOPRIVATE=*
+# (or GOPROXY=off) in this process's environment, which GOENV does not
+# reach. The frames must be built from the same verified graph `make dist`
+# builds from, not from whatever proxy or privacy setting the shell carries.
+export GOPROXY=https://proxy.golang.org,direct
+export GOSUMDB=sum.golang.org
+export GOPRIVATE=
+export GONOPROXY=
+export GONOSUMDB=
+export GOINSECURE=
 export CGO_ENABLED=0
 # The baseline the shots are built from, named here as the Makefile names it:
 # both are the go defaults, so pinning them only closes the ambient `go env`

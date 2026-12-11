@@ -47,6 +47,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   the review run's "Finishing" line and carry on. `gauntlet update` also
   prints `Downloading and verifying <tag>...` before the download, so it no
   longer sits silent.
+- The screenshot script and the SBOM inventory test now close the same
+  proxy, checksum-database, and private-module settings the Makefile closes,
+  so a build they run cannot resolve modules through an ambient
+  `GOPRIVATE=*` or read nothing through `GOPROXY=off`. The zcode launcher
+  runs under `set -eu`, so a failed path computation stops it instead of
+  exec'ing with a wrong preload.
 
 ## 1.59.0
 

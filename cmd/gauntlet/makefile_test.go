@@ -1821,7 +1821,7 @@ func TestMaintainerScriptsBuildThroughTheMakefile(t *testing.T) {
 	// checking it. The values are read from the Makefile, so a pin moved
 	// there is held to the script as well.
 	makefile := makefileText(t)
-	for _, name := range []string{"GOENV", "GOEXPERIMENT", "GOFIPS140", "GOAMD64", "GOARM64"} {
+	for _, name := range []string{"GOENV", "GOEXPERIMENT", "GOFIPS140", "GOAMD64", "GOARM64", "GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE"} {
 		pin, ok := makefileExportedPin(makefile, name)
 		if !ok {
 			t.Errorf("Makefile does not export %s with := , so there is no pin to hold shots.sh to", name)
@@ -1830,6 +1830,28 @@ func TestMaintainerScriptsBuildThroughTheMakefile(t *testing.T) {
 		if want := "export " + name + "=" + pin; !strings.Contains(shots, want) {
 			t.Errorf("scripts/shots.sh must set %q, the pin the Makefile closes the ambient `go env` file with", want)
 		}
+	}
+	// The sbom inventory test's nested build is a second copy of the same
+	// recipe: it inherits the test binary's environment, which carries none
+	// of the Makefile's exports when the test is run outside `make test`, so
+	// an ambient `go env` file or `GOPRIVATE=*` there compiles a program no
+	// release contains and the component set it proves is the wrong set.
+	sbomTest := readRepoFile(t, filepath.Join(root, "cmd", "sbom", "main_test.go"))
+	for _, name := range []string{"GOENV", "GOEXPERIMENT", "GOFIPS140", "GOAMD64", "GOARM64", "GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE"} {
+		pin, ok := makefileExportedPin(makefile, name)
+		if !ok {
+			continue
+		}
+		if want := `"` + name + "=" + pin + `"`; !strings.Contains(sbomTest, want) {
+			t.Errorf("cmd/sbom/main_test.go must set %q in its nested build, the pin the Makefile closes the ambient `go env` file with", want)
+		}
+	}
+	// The zcode launcher execs the bundled CLI: a failed `cd` computing HERE
+	// left it empty, and without `set -eu` the exec ran with a wrong preload
+	// path rather than stopping.
+	zcode := readRepoFile(t, filepath.Join(root, "examples", "zcode", "macos", "zcode"))
+	if !strings.Contains(zcode, "set -eu") {
+		t.Error("examples/zcode/macos/zcode must run under `set -eu`, so a failed path computation stops it instead of exec'ing with a wrong preload")
 	}
 }
 

@@ -1,4 +1,5 @@
 #!/bin/sh
+set -eu
 # zcode: the CLI bundled with the ZCode desktop app, launched the way the app
 # launches it. From a plain terminal the bundle cannot find its provider
 # catalog, and it cannot load the Keychain addon that decrypts saved
