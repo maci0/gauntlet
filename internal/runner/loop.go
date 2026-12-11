@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"time"
@@ -163,7 +164,7 @@ func (r *Runner) order(loopNo int) []string {
 	// fresh string per Fisher-Yates step (and the append above is the one
 	// allocation the shuffle needs); the key bytes fed to drawIndex are
 	// identical, so a seeded run replays exactly.
-	keyPrefix := "shuffle\x00" + strconv.Itoa(r.cfg.ResumeLoops+loopNo) + "\x00"
+	keyPrefix := "shuffle\x00" + strconv.Itoa(r.stackPass(loopNo)) + "\x00"
 	// A reused scratch buffer sized for prefix plus the longest index:
 	// append reuses it across steps instead of allocating per step, and
 	// the string conversion is the one allocation drawIndex's string key
@@ -251,8 +252,21 @@ func (r *Runner) rememberStackHead(branch, tip string, published int) {
 
 // stackPass is the 1-based stacked pass a loop number belongs to, counting
 // loops a predecessor already finished so branch names stay stable across a
-// hot reload.
-func (r *Runner) stackPass(loopNo int) int { return r.cfg.ResumeLoops + loopNo }
+// hot reload. It saturates at math.MaxInt rather than wrapping negative:
+// ResumeLoops comes from a handoff read back from disk, so a corrupt or
+// planted MaxInt would otherwise wrap loop 1 to MinInt, colliding with a
+// fresh run's keys and naming stacked branches for a negative pass no run
+// reached. Ordinary values are the plain sum, which the seeded schedule
+// keys its shuffles on.
+func (r *Runner) stackPass(loopNo int) int {
+	if loopNo > 0 && r.cfg.ResumeLoops > math.MaxInt-loopNo {
+		return math.MaxInt
+	}
+	if loopNo < 0 && r.cfg.ResumeLoops < math.MinInt-loopNo {
+		return math.MinInt
+	}
+	return r.cfg.ResumeLoops + loopNo
+}
 
 // pickAgent samples an agent from the pool, skipping any the caller excluded
 // (a previous attempt at the same review). The sample is keyed by review
@@ -576,9 +590,41 @@ func (r *Runner) sample(ctx context.Context) (gitx.Stats, bool) {
 // movement and the unpaired excess on the other, so a review that reverts
 // prior additions and deletes baseline lines reports both.
 func delta(before, after gitx.Stats) (ins, del int) {
-	dIns := after.Ins - before.Ins
-	dDel := after.Del - before.Del
-	ins = max(dIns, 0) + max(-dDel, 0)
-	del = max(dDel, 0) + max(-dIns-max(dDel, 0), 0)
+	dIns := subSat(after.Ins, before.Ins)
+	dDel := subSat(after.Del, before.Del)
+	ins = addSat(max(dIns, 0), max(negSat(dDel), 0))
+	del = addSat(max(dDel, 0), max(negSat(dIns)-max(dDel, 0), 0))
 	return ins, del
+}
+
+// subSat is a-b saturated at the int bounds. Samples saturate at MaxInt
+// (gitx addLinesSaturating), so a plain subtraction of two saturated
+// samples is exact; saturating here keeps a corrupt or future Stats
+// value from wrapping the difference into a sign worth of phantom lines.
+func subSat(a, b int) int {
+	if b < 0 && a > math.MaxInt+b {
+		return math.MaxInt
+	}
+	if b > 0 && a < math.MinInt+b {
+		return math.MinInt
+	}
+	return a - b
+}
+
+func negSat(a int) int {
+	if a == math.MinInt {
+		return math.MaxInt
+	}
+	return -a
+}
+
+// addSat is a+b for non-negative addends, saturated at MaxInt. delta adds
+// two movements that can each be MaxInt on saturated samples (Ins 0 to
+// MaxInt while Del falls MaxInt to 0); a plain sum wraps negative and the
+// journal would record a review that added lines as deleting them.
+func addSat(a, b int) int {
+	if a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	return a + b
 }

@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -215,6 +216,22 @@ func TestDelta(t *testing.T) {
 			before: gitx.Stats{Ins: 4, Del: 2},
 			after:  gitx.Stats{Ins: 4, Del: 2},
 		},
+		{
+			// Samples saturate at MaxInt (gitx addLinesSaturating). Both
+			// movements at once are MaxInt each; their plain sum wrapped
+			// to -2, recording a review that added lines as deleting
+			// them. The fix saturates the sum.
+			name:    "both sides saturated",
+			before:  gitx.Stats{Ins: 0, Del: math.MaxInt},
+			after:   gitx.Stats{Ins: math.MaxInt, Del: 0},
+			wantIns: math.MaxInt,
+		},
+		{
+			name:    "both sides saturated reversed",
+			before:  gitx.Stats{Ins: math.MaxInt, Del: 0},
+			after:   gitx.Stats{Ins: 0, Del: math.MaxInt},
+			wantDel: math.MaxInt,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -224,6 +241,23 @@ func TestDelta(t *testing.T) {
 					tc.before, tc.after, ins, del, tc.wantIns, tc.wantDel)
 			}
 		})
+	}
+}
+
+// TestStackPassSaturates pins the corrupt-handoff guard: a planted
+// ResumeLoops at MaxInt must saturate, not wrap loop 1 to a negative pass
+// whose shuffle keys and branch names collide with a fresh run's.
+func TestStackPassSaturates(t *testing.T) {
+	r := &Runner{cfg: Config{ResumeLoops: math.MaxInt}}
+	if got := r.stackPass(1); got != math.MaxInt {
+		t.Errorf("stackPass(1) at MaxInt = %d, want saturated %d", got, math.MaxInt)
+	}
+	if got := r.stackPass(0); got != math.MaxInt {
+		t.Errorf("stackPass(0) at MaxInt = %d, want %d", got, math.MaxInt)
+	}
+	neg := &Runner{cfg: Config{ResumeLoops: math.MinInt}}
+	if got := neg.stackPass(-1); got != math.MinInt {
+		t.Errorf("stackPass(-1) at MinInt = %d, want saturated %d", got, math.MinInt)
 	}
 }
 
