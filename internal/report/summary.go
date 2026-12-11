@@ -26,6 +26,13 @@ type Totals struct {
 	commitFails int
 	ins, del    int
 	tokens      int
+	// timedTokens is the share of tokens from results with positive
+	// Elapsed, the same results agentTime sums. The tok/s rate divides
+	// this by agentTime, never the run total: untimed tokens have no
+	// seconds behind them, and counting them against timed seconds
+	// alone inflates the rate past any regression the timed work made.
+	// It mirrors Stats.TimedTokens and AgentSummary.TimedTokens.
+	timedTokens int
 	thinking    int
 	agentTime   time.Duration
 	timed       int
@@ -61,6 +68,7 @@ func collectTotals(dirs []Dir) Totals {
 		i, dl, tok, at, tm, hl := d.Stats.Totals()
 		t.ins, t.del, t.tokens = t.ins+i, t.del+dl, t.tokens+tok
 		t.agentTime += at
+		t.timedTokens += d.Stats.TimedTokens()
 		t.timed += tm
 		t.haveLines = t.haveLines || hl
 		t.loops += d.Loops
@@ -80,6 +88,7 @@ func collectTotals(dirs []Dir) Totals {
 			cur.Tokens += a.Tokens
 			cur.Thinking += a.Thinking
 			cur.Elapsed += a.Elapsed
+			cur.TimedTokens += a.TimedTokens
 			merged[a.Label] = cur
 		}
 		t.failures = append(t.failures, d.Stats.Failures()...)
@@ -155,8 +164,8 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 	}
 	if t.tokens > 0 {
 		rate := ""
-		if t.agentTime >= time.Second {
-			rate = fmt.Sprintf(", ~%.0f tok/s", float64(t.tokens)/t.agentTime.Seconds())
+		if t.timedTokens > 0 && t.agentTime >= time.Second {
+			rate = fmt.Sprintf(", ~%.0f tok/s", float64(t.timedTokens)/t.agentTime.Seconds())
 		}
 		note := ""
 		if t.thinking > 0 {

@@ -13,6 +13,48 @@ import (
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
+// The run-level tok/s divides the timed token share by timed seconds, never
+// the run total: a result with tokens but no Elapsed has no seconds behind it,
+// so counting it against agentTime alone inflates the rate past any slowdown
+// the timed work actually made. Per-agent TimedTokens must survive the merge
+// across directories for the same reason. Both rows must refuse the inflated
+// figure 1000/20 = 50 and show the timed 100/20 = 5.
+func TestSummaryRunRateUsesTimedShare(t *testing.T) {
+	claude := agent.Spec{Tool: "claude"}
+	d := Dir{Loops: 1, Stats: &runner.Stats{}}
+	d.Stats.Add(runner.Result{Review: "a-review", Agent: claude, Status: runner.StatusOK, Tokens: 100, Elapsed: 20 * time.Second})
+	d.Stats.Add(runner.Result{Review: "b-review", Agent: claude, Status: runner.StatusOK, Tokens: 900})
+
+	var out bytes.Buffer
+	Summary(&out, Palette{}, []Dir{d}, time.Second)
+	got := out.String()
+	if !strings.Contains(got, "~5 tok/s") {
+		t.Errorf("run rate is not the timed share over timed seconds:\n%s", got)
+	}
+	if strings.Contains(got, "~50 tok/s") {
+		t.Errorf("run rate counts untimed tokens against timed seconds:\n%s", got)
+	}
+
+	// Two directories, one agent, plus a second agent so the per-agent block
+	// prints: the merged claude row keeps both timed shares (200 over 40s),
+	// so its rate stays the timed one rather than falling back to the
+	// merged total (2000 over 40s = 50).
+	codex := agent.Spec{Tool: "codex"}
+	e := Dir{Loops: 1, Stats: &runner.Stats{}}
+	e.Stats.Add(runner.Result{Review: "c-review", Agent: claude, Status: runner.StatusOK, Tokens: 100, Elapsed: 20 * time.Second})
+	e.Stats.Add(runner.Result{Review: "d-review", Agent: claude, Status: runner.StatusOK, Tokens: 900})
+	e.Stats.Add(runner.Result{Review: "e-review", Agent: codex, Status: runner.StatusOK, Tokens: 40, Elapsed: 20 * time.Second})
+	var out2 bytes.Buffer
+	Summary(&out2, Palette{}, []Dir{d, e}, time.Second)
+	got2 := out2.String()
+	if !strings.Contains(got2, "claude") || !strings.Contains(got2, "~5 tok/s") {
+		t.Errorf("merged per-agent rate lost the timed share:\n%s", got2)
+	}
+	if strings.Contains(got2, "~50 tok/s") {
+		t.Errorf("merged per-agent rate counts untimed tokens:\n%s", got2)
+	}
+}
+
 // The per-agent row names every status the run summary names. ok, fail, and
 // timeout are always there; skipped, interrupted, conflict, and unrecognized
 // outcomes appear only for the agent that has them, the way the summary's own
