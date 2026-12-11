@@ -223,15 +223,20 @@ func NewTail(size int) *Tail {
 	return &Tail{size: size}
 }
 
-// WriteString appends s and keeps only the last size bytes. Cost is
-// O(len(s)): the oldest bytes are abandoned behind a moving offset, never
-// shifted, so a chatty stream pays per byte written rather than per byte kept.
-func (t *Tail) WriteString(s string) (int, error) {
+// WriteLine appends s and a newline, as one locked write, so two pumps
+// feeding one Tail cannot interleave a newline between a line and its end.
+func (t *Tail) WriteLine(s string) {
 	if t == nil {
-		return 0, nil
+		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.writeLocked(s)
+	t.writeLocked("\n")
+}
+
+// writeLocked is WriteString without the lock; the caller holds t.mu.
+func (t *Tail) writeLocked(s string) (int, error) {
 	if t.size <= 0 {
 		return 0, nil
 	}
@@ -259,6 +264,18 @@ func (t *Tail) WriteString(s string) (int, error) {
 	copy(t.buf[pos:], s[:first])
 	copy(t.buf, s[first:])
 	return n, nil
+}
+
+// WriteString appends s and keeps only the last size bytes. Cost is
+// O(len(s)): the oldest bytes are abandoned behind a moving offset, never
+// shifted, so a chatty stream pays per byte written rather than per byte kept.
+func (t *Tail) WriteString(s string) (int, error) {
+	if t == nil {
+		return 0, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.writeLocked(s)
 }
 
 // Bytes returns a copy of the retained tail, so a caller holding the result

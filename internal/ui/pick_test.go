@@ -2140,13 +2140,11 @@ func TestPickSuggestAgentHint(t *testing.T) {
 		t.Fatalf("default suggest hint must describe built-in suggestions, got %q", got)
 	}
 
-	// FastSuggest agent
 	p.opts[optSuggestAgent].idx = 1
 	if got := p.hint(); !strings.Contains(got, "reads the files for signals") {
 		t.Fatalf("fast suggest hint should explain file signals, got %q", got)
 	}
 
-	// Model agent
 	p.opts[optSuggestAgent].idx = 2 // claude
 	if got := p.hint(); !strings.Contains(got, "use claude to read the repo") {
 		t.Fatalf("agent suggest hint should name the agent, got %q", got)

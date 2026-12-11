@@ -224,7 +224,6 @@ func FuzzParseUsagePercent(f *testing.F) {
 		if pct < 0 || pct > 100 {
 			t.Fatalf("parseUsagePercent(%q) = %v, outside valid percentage range [0, 100]", s, pct)
 		}
-		// Deterministic parsing
 		pct2, err2 := parseUsagePercent(s)
 		if err2 != nil || pct2 != pct {
 			t.Fatalf("parseUsagePercent(%q) non-deterministic: (%v, %v) vs (%v, %v)", s, pct, err, pct2, err2)

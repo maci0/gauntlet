@@ -474,7 +474,6 @@ func FuzzExpandPath(f *testing.F) {
 				t.Fatalf("ExpandPath(%q) = %q, want %q", p, got, p)
 			}
 		}
-		// Deterministic check
 		got2, err2 := ExpandPath(p)
 		if (err == nil) != (err2 == nil) || got != got2 {
 			t.Fatalf("ExpandPath(%q) is non-deterministic: (%q, %v) vs (%q, %v)", p, got, err, got2, err2)

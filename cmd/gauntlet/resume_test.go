@@ -85,22 +85,25 @@ func waitForCheckpoint(t *testing.T) checkpoint {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
+	var cp checkpoint
+	waitFor(t, "a checkpoint with one result and two unfinished reviews", func() bool {
 		paths, _ := filepath.Glob(filepath.Join(dir, "*.json"))
-		if len(paths) == 1 {
-			if cp, err := readCheckpoint(paths[0]); err == nil {
-				for _, dh := range cp.Handoff.Dirs {
-					if len(dh.Results) == 1 && len(dh.Pending) == 2 {
-						return cp
-					}
-				}
+		if len(paths) != 1 {
+			return false
+		}
+		got, err := readCheckpoint(paths[0])
+		if err != nil {
+			return false
+		}
+		for _, dh := range got.Handoff.Dirs {
+			if len(dh.Results) == 1 && len(dh.Pending) == 2 {
+				cp = got
+				return true
 			}
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatal("no checkpoint with one result and two unfinished reviews appeared")
-	return checkpoint{}
+		return false
+	})
+	return cp
 }
 
 // A run killed while its second review runs leaves a checkpoint; `gauntlet
@@ -118,16 +121,10 @@ func TestResumeContinuesARunCutOffMidReview(t *testing.T) {
 
 	firstDone := make(chan int, 1)
 	go func() { firstDone <- run(f.argv()) }()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if _, err := os.Stat(f.started); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the second review never started")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitFor(t, "the second review to start", func() bool {
+		_, err := os.Stat(f.started)
+		return err == nil
+	})
 	cp := waitForCheckpoint(t)
 	cpPath, err := checkpointPath(cp.Handoff.RunID)
 	if err != nil {

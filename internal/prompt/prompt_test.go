@@ -1691,7 +1691,6 @@ func FuzzCompose(f *testing.F) {
 			t.Fatalf("prompt suffix missing containment rules after reviewEnd")
 		}
 
-		// Deterministic composition.
 		if again := Compose(body, timeout, review, yolo, tools, paths, ""); again != got {
 			t.Fatalf("Compose is not deterministic")
 		}

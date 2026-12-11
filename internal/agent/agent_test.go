@@ -1295,8 +1295,7 @@ func TestTailDropsAPartialRuneAtItsHead(t *testing.T) {
 
 // Bytes must not alias the ring: a snapshot taken while another goroutine
 // writes has to stay whole, and must not race the write through the shared
-// backing array. Callers in runner hold tailMu, but Tail is also the
-// exported io.Writer shape, so the copy is the ownership boundary.
+// backing array. Tail owns its lock, so the copy is the ownership boundary.
 func TestTailBytesDoesNotAliasRing(t *testing.T) {
 	tl := NewTail(64)
 	tl.WriteString("0123456789abcdef")

@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
@@ -24,12 +23,6 @@ import (
 // commitTimeout caps the commit and push step; a review's own --timeout may be
 // much longer, but writing a commit message is not a long job.
 const commitTimeout = 5 * time.Minute
-
-// commitTailBytes bounds what the commit step keeps of the agent's output to
-// quote in a failure. A commit step is short and its last line is the reason
-// it stopped, so a small tail is enough and memory stays flat however much
-// the agent prints.
-const commitTailBytes = 64 << 10
 
 // CommitOpts describes a commit step run on its own, outside a loop: the
 // offer gauntlet makes when --jobs needs a clean tree and the only thing in
@@ -79,13 +72,11 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 	// stopped where it did, and a caller that redirects o.Out (or the TUI,
 	// which routes through the bus) never sees the streamed text. Keep a
 	// tail of it so the returned error and the exit status carry the cause.
-	tail := agent.NewTail(commitTailBytes)
-	var mu sync.Mutex
+	// agent.TailBytes bounds what the commit step keeps to quote in a failure:
+	// a commit step is short, so memory stays flat however much it prints.
+	tail := agent.NewTail(agent.TailBytes)
 	sink := func(l normalize.Line) {
-		mu.Lock()
-		_, _ = tail.WriteString(l.Text)
-		_, _ = tail.WriteString("\n")
-		mu.Unlock()
+		tail.WriteLine(l.Text)
 		if o.Out != nil {
 			o.Out(l.Text)
 		}
@@ -95,9 +86,7 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 		Argv: argv, Dir: o.Dir, Timeout: timeout,
 		MaxLinesPerSec: outputRateLimit, Sink: sink, Now: o.Now,
 	}, o.Agent, commitPrompt, false, ""))
-	mu.Lock()
 	tailText := string(tail.Bytes())
-	mu.Unlock()
 	switch {
 	case pr.Err != nil:
 		return fmt.Errorf("commit step could not launch %s: %w", o.Agent.Label(), pr.Err)

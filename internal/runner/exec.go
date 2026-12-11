@@ -325,7 +325,6 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	}()
 
 	tail := agent.NewTail(agent.TailBytes)
-	var tailMu sync.Mutex
 	var wg sync.WaitGroup
 	// A pipe that breaks mid-stream truncates the tail, and the subject, note,
 	// and file notes parsed from it look exactly like ones the agent really
@@ -486,14 +485,6 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			sinkMu.Unlock()
 			callbacks.Done()
 		}
-		// Tail is a fixed ring in memory: it drops the oldest bytes rather than
-		// failing, and returns error only to satisfy io.Writer.
-		keep := func(s string) {
-			tailMu.Lock()
-			_, _ = tail.WriteString(s)
-			_, _ = tail.WriteString("\n")
-			tailMu.Unlock()
-		}
 		// A stream may deliver its text as fragments, so each pump keeps the
 		// decoder that joins them into lines for its own stream.
 		var dec streamjson.Decoder
@@ -512,7 +503,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 					// The envelope's usage is reported live right here, so
 					// dropping it from the tail loses nothing.
 					if ev.Text != "" {
-						keep(ev.Text)
+						tail.WriteLine(ev.Text)
 					}
 					reportEnvelope(agent.Usage{
 						Output:   pick(ev.Usage.Output),
@@ -523,7 +514,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 					return
 				}
 			}
-			keep(line)
+			tail.WriteLine(line)
 
 			observe(line)
 			if o.Sink == nil {
@@ -552,7 +543,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		// A fragmented stream can end on a piece with no line break after it.
 		if ev := dec.Flush(); ev.Text != "" || ev.Thinking != "" {
 			if ev.Text != "" {
-				keep(ev.Text)
+				tail.WriteLine(ev.Text)
 			}
 			emitStream(ev, norm, emit)
 		}
@@ -679,14 +670,12 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	usageMu.Unlock()
 	callbacks.Wait()
 
-	tailMu.Lock()
 	final := tail.Bytes()
 	res.Subject = agent.ParseSubject(final)
 	res.FileNotes = agent.ParseFileNotes(final)
 	res.SkipReason, res.Skipped = agent.ParseSkip(final)
 	res.Note = lastNote(final)
 	tailUsage := agent.ParseUsage(final)
-	tailMu.Unlock()
 	usageMu.Lock()
 	// An agent that reported its counters reports them here, and the two text
 	// scrapings are only what an agent without that mode leaves behind. A run
@@ -870,32 +859,19 @@ func exitCode(cmd *exec.Cmd, err error) int {
 	return -1
 }
 
-// suggestTailBytes bounds what the triage step keeps of an agent's output.
-// The RELEVANT lines are pinned to the very end by the prompt, and the
-// parser bounds what it keeps (one pick per discovered review, at most ~160
-// bytes each, suggestionUnknownMax names at most 200 bytes each), so a few
-// dozen lines sit far below this while memory stays flat no matter how much
-// the agent prints.
-const suggestTailBytes = 64 << 10
-
 // captureProc runs a command to completion and returns the tail of its
 // output, both streams interleaved in the order they arrived.
 // Used for the short helper steps whose output is parsed rather than streamed:
 // today that is the suggest triage. The bound is what makes an output loop in
 // the child a bounded annoyance instead of unbounded memory growth.
 func captureProc(ctx context.Context, o procOpts) (string, procResult) {
-	tail := agent.NewTail(suggestTailBytes)
-	var mu sync.Mutex
+	// agent.TailBytes bounds what the triage step keeps. The RELEVANT lines sit
+	// at the very end by the prompt, far below it, and memory stays flat no
+	// matter how much the agent prints.
+	tail := agent.NewTail(agent.TailBytes)
 	o.Raw = true
-	o.Sink = func(l normalize.Line) {
-		mu.Lock()
-		_, _ = tail.WriteString(l.Text)
-		_, _ = tail.WriteString("\n")
-		mu.Unlock()
-	}
+	o.Sink = func(l normalize.Line) { tail.WriteLine(l.Text) }
 	res := runProc(ctx, o)
-	mu.Lock()
-	defer mu.Unlock()
 	return string(tail.Bytes()), res
 }
 

@@ -222,8 +222,6 @@ func (n *Normalizer) allow() bool {
 	now := n.cfg.Now()
 	if n.inWindow == 0 || now.Sub(n.windowFrom) >= time.Second || now.Sub(n.windowFrom) < 0 {
 		n.windowFrom, n.inWindow = now, 0
-		// Drops are not reported here: they accumulate in suppressed until
-		// Flush emits one summary line.
 	}
 	if n.inWindow >= n.cfg.MaxLinesPerSec {
 		return false
