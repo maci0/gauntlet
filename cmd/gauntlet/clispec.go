@@ -116,6 +116,16 @@ func failExit(kind, msg string) int {
 
 func (o *options) wantsJSON() bool { return o != nil && o.output == "json" }
 
+// flagProbeSet is the one flagset jsonRequested consults. Building it
+// registers ~70 flags; jsonRequested runs on the error path of every
+// invocation before any parse, so rebuilding it per call only to ask
+// "is this name boolean" is pure startup waste. The flagset is never
+// parsed and never mutated after construction, so sharing it is safe.
+var flagProbeSet = sync.OnceValue(func() *flag.FlagSet {
+	fs, _ := buildFlagSet(&options{})
+	return fs
+})
+
 // jsonRequested reports whether argv asked for JSON even when parsing did
 // not finish. The envelope is owed whenever that request is visible. One
 // dash and two are the same flag, the last --json and the last --output
@@ -123,7 +133,7 @@ func (o *options) wantsJSON() bool { return o != nil && o.output == "json" }
 // --output json still asks for JSON when a later --json=false only clears
 // the alias, which is how the parsed flags resolve.
 func jsonRequested(argv []string) bool {
-	fs, _ := buildFlagSet(&options{})
+	fs := flagProbeSet()
 	var jsonSet, jsonOn, outputSet bool
 	var output string
 	for i := 0; i < len(argv); i++ {

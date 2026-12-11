@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -124,11 +125,27 @@ func (c Client) Preflight(ctx context.Context) error {
 	if !Available() {
 		return errors.New("stacked PRs need the gh CLI")
 	}
-	if _, err := c.run(ctx, "auth", "status", "--hostname", c.host()); err != nil {
-		return fmt.Errorf("gh is not authenticated for %s: %w", c.host(), err)
+	// Independent reads, one round trip wide: auth status and repo view
+	// touch different API surfaces and neither feeds the other, so running
+	// them back to back only doubles stacked-PR startup latency. Error
+	// precedence is unchanged: auth is reported first.
+	var authErr, repoErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, authErr = c.run(ctx, "auth", "status", "--hostname", c.host())
+	}()
+	go func() {
+		defer wg.Done()
+		_, repoErr = c.run(ctx, "repo", "view", c.selector(), "--json", "nameWithOwner")
+	}()
+	wg.Wait()
+	if authErr != nil {
+		return fmt.Errorf("gh is not authenticated for %s: %w", c.host(), authErr)
 	}
-	if _, err := c.run(ctx, "repo", "view", c.selector(), "--json", "nameWithOwner"); err != nil {
-		return fmt.Errorf("cannot access GitHub repository %s: %w", c.Repo, err)
+	if repoErr != nil {
+		return fmt.Errorf("cannot access GitHub repository %s: %w", c.Repo, repoErr)
 	}
 	return nil
 }

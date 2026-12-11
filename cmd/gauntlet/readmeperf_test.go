@@ -10,8 +10,27 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
+
+// Compiled once at package level, not per shot inside the test loop:
+// MustCompile re-parses the pattern on every call, and the picture
+// pattern never varies while the img patterns are the two fixed shots.
+var (
+	readmePictureRe         = regexp.MustCompile(`(?s)<picture>.*?</picture>`)
+	readmeShotImgRe         = map[string]*regexp.Regexp{}
+	readmeShotImgReInitOnce = sync.Once{}
+)
+
+func readmeShotImg(shot string) *regexp.Regexp {
+	readmeShotImgReInitOnce.Do(func() {
+		for _, s := range []string{"dashboard", "launcher"} {
+			readmeShotImgRe[s] = regexp.MustCompile(`<img[^>]*src="assets/` + s + `-900\.png"[^>]*>`)
+		}
+	})
+	return readmeShotImgRe[shot]
+}
 
 // The README renders both screenshots at 900 CSS px wide, so the 2574px
 // originals were oversized for the slot: 83919 bytes for the dashboard and
@@ -78,7 +97,7 @@ func TestReadmeScreenshotsAreSizedForTheirWidth(t *testing.T) {
 				t.Errorf("%s is %d bytes, no smaller than the %d-byte %s it is a twin of", name, len(b), pngBytes, pngName)
 			}
 		}
-		img := regexp.MustCompile(`<img[^>]*src="assets/` + shot + `-900\.png"[^>]*>`).FindString(readme)
+		img := readmeShotImg(shot).FindString(readme)
 		if img == "" {
 			t.Fatalf("the README %s screenshot img does not start from the 900px variant", shot)
 		}
@@ -98,7 +117,7 @@ func TestReadmeScreenshotsAreSizedForTheirWidth(t *testing.T) {
 		}
 		wantSource := `<source type="image/webp" srcset="assets/` + shot + `-900.webp 900w, assets/` + shot + `-1800.webp 1800w, assets/` + shot + `.webp 2574w" sizes="(max-width: 900px) 100vw, 900px">`
 		pic := ""
-		for _, cand := range regexp.MustCompile(`(?s)<picture>.*?</picture>`).FindAllString(readme, -1) {
+		for _, cand := range readmePictureRe.FindAllString(readme, -1) {
 			if strings.Contains(cand, "assets/"+shot+"-900.webp") {
 				pic = cand
 				break

@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
@@ -21,6 +22,32 @@ import (
 )
 
 const sandboxExecArg = "--internal-sandbox-exec"
+
+// commonDirCache memoizes Repo.CommonDir per checkout directory:
+// sandboxRoots runs on every agent launch and otherwise forked
+// `git rev-parse --git-common-dir` for the same linked worktree on every
+// attempt. The common dir of a checkout does not move during a run.
+var commonDirCache = struct {
+	sync.Mutex
+	m map[string]string
+}{m: map[string]string{}}
+
+func commonDirFor(cwd string) (string, error) {
+	commonDirCache.Lock()
+	if v, ok := commonDirCache.m[cwd]; ok {
+		commonDirCache.Unlock()
+		return v, nil
+	}
+	commonDirCache.Unlock()
+	common, err := (&gitx.Repo{Dir: cwd}).CommonDir(context.Background())
+	if err != nil {
+		return "", err
+	}
+	commonDirCache.Lock()
+	commonDirCache.m[cwd] = common
+	commonDirCache.Unlock()
+	return common, nil
+}
 
 // sandboxStateDirs is each tool's writable state under HOME. Package state,
 // not a per-launch map literal: sandboxRoots runs on every agent launch.
@@ -128,7 +155,7 @@ func sandboxRoots(o procOpts) ([]string, error) {
 	// Only conventional .git metadata is granted automatically, never an
 	// arbitrary directory named by a repository-controlled gitdir file.
 	if _, err := os.Lstat(filepath.Join(cwd, ".git")); err == nil {
-		common, err := (&gitx.Repo{Dir: cwd}).CommonDir(context.Background())
+		common, err := commonDirFor(cwd)
 		if err != nil {
 			return nil, fmt.Errorf("sandbox git metadata: %w", err)
 		}
