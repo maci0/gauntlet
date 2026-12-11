@@ -435,6 +435,9 @@ func TestAbsurdCountersReportNothing(t *testing.T) {
 
 func TestFloatCountersAreIntegersInRange(t *testing.T) {
 	// Parse's path: encoding/json yields float64.
+	// pow31 is 2^31 as a value, so converting it to int on a 32-bit target
+	// is a value conversion the compiler accepts (see plausibleMax).
+	var pow31 int64 = int64(1) << 31
 	for _, c := range []struct {
 		in   float64
 		want int
@@ -444,7 +447,20 @@ func TestFloatCountersAreIntegersInRange(t *testing.T) {
 		{1e6, 1_000_000, true},
 		// 1<<40 itself only fits where int reaches it; on a 32-bit target
 		// the cap is MaxInt and the figure is refused as out of range.
-		{float64(maxPlausible), plausibleMax(), maxInt64 >= maxPlausible},
+		{float64(maxPlausible), func() int {
+			if maxInt64 >= maxPlausible {
+				return plausibleMax()
+			}
+			return 0
+		}(), maxInt64 >= maxPlausible},
+		// 2^31 fits int only where int is wider than 32 bits; where it is
+		// 32 bits the value is past MaxInt and refused, so want is 0 there.
+		{float64(pow31), func() int {
+			if maxInt64 >= pow31 {
+				return int(pow31)
+			}
+			return 0
+		}(), maxInt64 >= pow31},
 		{0, 0, false},
 		{-5, 0, false},
 		{1.5, 0, false},
