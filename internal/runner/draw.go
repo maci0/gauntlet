@@ -48,12 +48,22 @@ func drawIndex64(seed uint64, key string, n int64) int64 {
 	// fnv.Hash64a.Write only mixes the bytes (hash/fnv), so feeding the key,
 	// NUL, and the counter's byte digits by hand yields the same sum with no
 	// []byte(key) copy and no FormatUint allocation per draw.
-	base := fnv.New64a()
-	_, _ = base.Write([]byte(key))
 	const prime = 1099511628211
-	for i := uint64(0); ; i++ {
-		h := base.Sum64()
-		h *= prime
+	// The key and its NUL are invariant across rejection tries, so their
+	// FNV state is folded once and each try starts from h0: a try's h is
+	// h0 with the counter's digits mixed in, exactly what Write over key,
+	// NUL, then digits produced. The common case rejects nothing, so the
+	// digits for try 0 (the single byte '0') are folded inline rather
+	// than through the digit buffer the rejection path keeps.
+	h0 := fnv.New64a()
+	_, _ = h0.Write([]byte(key))
+	h0.Write([]byte{0})
+	base := h0.Sum64()
+	if v := mix64(seed ^ (base^uint64('0'))*prime); v < ceil {
+		return int64(v % uint64(n))
+	}
+	for i := uint64(1); ; i++ {
+		h := base
 		// The try counter's decimal digits, most significant first, as
 		// Write would see them.
 		var digits [20]byte

@@ -361,8 +361,10 @@ func Installed() []Spec {
 	}
 	found := ResolveMany(bins)
 	specs := make([]Spec, 0, len(names))
-	for _, t := range names {
-		if found[Binary(t)] != "" {
+	for i, t := range names {
+		// bins[i] already holds Binary(t) from the pass above, so the
+		// lookup does not expand a custom agent's executable a second time.
+		if found[bins[i]] != "" {
 			specs = append(specs, Spec{Tool: t})
 		}
 	}

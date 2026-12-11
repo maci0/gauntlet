@@ -112,13 +112,21 @@ func (r *Repo) argv(args []string) []string {
 // Pull forwards the flag to its fetch; the other transport verbs
 // (ls-remote, fetch) take it directly.
 func packFlags(args, extra []string) []string {
-	if len(args) == 0 || !hasPackKey(extra) {
+	if len(args) == 0 {
 		return nil
 	}
+	// The verb test first: most git calls are not transports, and this is
+	// one string compare against the hasPackKey scan over the overlay.
 	switch args[0] {
 	case "ls-remote", "fetch", "pull":
+		if !hasPackKey(extra) {
+			return nil
+		}
 		return []string{"--upload-pack=git-upload-pack"}
 	case "push":
+		if !hasPackKey(extra) {
+			return nil
+		}
 		return []string{"--receive-pack=git-receive-pack"}
 	}
 	return nil

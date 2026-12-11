@@ -233,18 +233,23 @@ func subjectWhat(files []string, allNew bool) string {
 }
 
 func displayNames(files []string) []string {
+	// One pass computes each file's base token; the paths that share a
+	// token, and whether the full path needs its own token, are settled
+	// from the tallies the pass left behind. The second pass allocs no
+	// map entry and re-derives no base token: it reuses both arrays.
 	bases := make(map[string]int, len(files))
-	out := make([]string, len(files))
-	for _, f := range files {
-		bases[commitToken(path.Base(filepath.ToSlash(f)))]++
-	}
+	toks := make([]string, len(files))
 	for i, f := range files {
-		slash := filepath.ToSlash(f)
-		base := path.Base(slash)
-		tok := commitToken(base)
+		tok := commitToken(path.Base(filepath.ToSlash(f)))
+		toks[i] = tok
+		bases[tok]++
+	}
+	out := make([]string, len(files))
+	for i, f := range files {
+		tok := toks[i]
 		name := tok
 		if bases[tok] > 1 {
-			name = commitToken(slash)
+			name = commitToken(filepath.ToSlash(f))
 		}
 		if name == "" {
 			name = "file"
