@@ -488,8 +488,8 @@ func (r *Runner) leftTreeAlone(ctx context.Context, wt *gitx.Worktree, res Resul
 		// as one it left alone.
 		return !res.HaveLines || (res.Ins == 0 && res.Del == 0)
 	}
-	ch, err := treeChanges(context.WithoutCancel(ctx), wt.Dir)
-	return err == nil && len(ch.Tracked)+len(ch.Untracked) == 0
+	scope, err := wt.CommitScope(context.WithoutCancel(ctx))
+	return err == nil && len(scope) == 0
 }
 
 // neverLaunched reports a review that could not start: a name the set does
