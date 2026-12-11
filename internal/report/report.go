@@ -79,15 +79,18 @@ func (e *ErrWriter) Println(args ...any) {
 // writes the run header lines through Logf before the run starts (main.go),
 // so the writes to Out go through mu: a caller-supplied writer is not
 // required to be goroutine-safe, and without the lock the two writers can
-// interleave one line's bytes with another's.
+// interleave one line's bytes with another's. Two Consume goroutines
+// sharing one Reporter (two subscriptions) race the same way, so the
+// handle memo below carries its own lock: memoMu guards tagDir/tag and
+// lastReview/lastPrefix, never held across a write.
 type Reporter struct {
 	mu sync.Mutex
 	// tagDir/tag and lastReview/lastPrefix memoize the two sanitized
-	// strings handle rebuilds per output line. handle runs only on the
-	// Consume goroutine (Logf, the other caller, writes under mu and does
-	// not touch these), and a miss recomputes verbatim, so output bytes
-	// are unchanged; the Dir/Review key must match exactly or they fall
-	// through to the recompute.
+	// strings handle rebuilds per output line. Logf, the other caller,
+	// writes under mu and does not touch these. A miss recomputes verbatim,
+	// so output bytes are unchanged; the Dir/Review key must match
+	// exactly or they fall through to the recompute.
+	memoMu      sync.Mutex
 	tagDir, tag string
 	tagOK       bool
 	lastReview  string
@@ -143,12 +146,14 @@ func (r *Reporter) handle(ev runner.Event) {
 	// path is where an escape sequence would otherwise reach a terminal.
 	tag := ""
 	if r.MultiDir && ev.Dir != "" {
+		r.memoMu.Lock()
 		if r.tagOK && ev.Dir == r.tagDir {
 			tag = r.tag
 		} else {
 			tag = "[" + normalize.Sanitize(filepath.Base(ev.Dir)) + "] "
 			r.tagDir, r.tag, r.tagOK = ev.Dir, tag, true
 		}
+		r.memoMu.Unlock()
 	}
 	switch ev.Kind {
 	case runner.EvRunStart:
@@ -168,12 +173,14 @@ func (r *Reporter) handle(ev runner.Event) {
 		// sanitize: sanitize it here or a stem holding an escape sequence
 		// draws whatever it names in the reader's terminal.
 		var prefix string
+		r.memoMu.Lock()
 		if r.prefixOK && ev.Review == r.lastReview && tag == r.lastTag {
 			prefix = r.lastPrefix
 		} else {
 			prefix = r.Pal.Dim(fmt.Sprintf("%s%s │ ", tag, normalize.Sanitize(ev.Review)))
 			r.lastReview, r.lastTag, r.lastPrefix, r.prefixOK = ev.Review, tag, prefix, true
 		}
+		r.memoMu.Unlock()
 		r.write(fmt.Sprintf("%s%s\n", prefix, line))
 	case runner.EvMerge:
 		if ev.Status == runner.StatusConflict {
