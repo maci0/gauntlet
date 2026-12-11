@@ -27,7 +27,11 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 			"[project] discovered in the reviewed tree", width, 4)))
 	nameCol := 0
 	markCol := 2
-	for _, n := range set.Names() {
+	room := -1
+	// One copy for both passes: Names() copies the slice, so calling it
+	// twice per listing copied the list twice to read the same names.
+	reviewNames := set.Names()
+	for _, n := range reviewNames {
 		nameCol = max(nameCol, Cells(n))
 		// "x10" is three columns where every other mark is two, and PadCells
 		// only pads, so a mark wider than its column would push the rest of
@@ -35,7 +39,7 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 		markCol = max(markCol, Cells(ReviewMark(weight[n])))
 	}
 	nameCol++
-	for _, name := range set.Names() {
+	for _, name := range reviewNames {
 		rev, _ := set.Get(name)
 		mark := ReviewMark(weight[name])
 		origin := ""
@@ -47,7 +51,14 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 		if desc == "" {
 			desc = "(no description)"
 		}
-		room := max(width-Cells(prefix), 20)
+		// room is the same for every row: each padded field fills its
+		// column (markCol and nameCol are the maxima over the lists;
+		// "[project]" is nine cells in its ten), so the prefix measures
+		// the same width whichever review or origin a row carries.
+		// Measured once, from the first row, rather than per row.
+		if room < 0 {
+			room = max(width-Cells(prefix), 20)
+		}
 		w.Println(prefix + pal.Dim(TrimCells(desc, room)))
 	}
 

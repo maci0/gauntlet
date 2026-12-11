@@ -65,8 +65,9 @@ func TrimCells(s string, w int) string {
 	var b strings.Builder
 	used := 0
 	for len(s) > 0 {
-		cluster, rest, _, _ := uniseg.FirstGraphemeClusterInString(s, -1)
-		cw := Cells(cluster)
+		// The cluster's width comes back with the cluster: Cells(cluster)
+		// would walk it again to reach the same number StringWidth sums.
+		cluster, rest, cw, _ := uniseg.FirstGraphemeClusterInString(s, -1)
 		if used+cw > w-1 { // one column is reserved for the ellipsis
 			break
 		}
