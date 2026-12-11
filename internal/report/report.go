@@ -56,14 +56,20 @@ func LogWriters(console, f io.Writer) (log, out io.Writer) {
 
 // ErrWriter remembers the first write error and ignores every write after it,
 // so a command built line by line can report the failure once, at the end,
-// instead of checking after each line.
+// instead of checking after each line. mu serializes Printf/Println: parallel
+// lanes may build a listing concurrently over one writer, and an unsynchronized
+// check-then-write on Err races and can interleave two lines' bytes in an
+// underlying writer that is not goroutine-safe.
 type ErrWriter struct {
+	mu  sync.Mutex
 	Out io.Writer
 	Err error
 }
 
 // Printf writes one formatted line unless an earlier write already failed.
 func (e *ErrWriter) Printf(format string, args ...any) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.Err == nil {
 		_, e.Err = fmt.Fprintf(e.Out, format, args...)
 	}
@@ -71,6 +77,8 @@ func (e *ErrWriter) Printf(format string, args ...any) {
 
 // Println writes one line unless an earlier write already failed.
 func (e *ErrWriter) Println(args ...any) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.Err == nil {
 		_, e.Err = fmt.Fprintln(e.Out, args...)
 	}
