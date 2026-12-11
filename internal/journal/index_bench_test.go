@@ -71,46 +71,62 @@ func BenchmarkAppendIndexLocked(b *testing.B) {
 			// the loop would then time the refusal b.N times against a file
 			// this case never touched. The snapshot goes back afterwards so
 			// the timed iterations start from the state the probe found.
+			// Every timed iteration re-proves it untimed (below): a probe
+			// alone passes a branch taken only on the first pass, e.g. a
+			// parked id rerouting later passes to the rewrite, timed as
+			// the append this benchmark names.
 			restore := func() {
 				if err := os.WriteFile(path, snapshot, 0o600); err != nil {
 					b.Fatal(err)
+				}
+			}
+			// checkAppend is the probe's verdict, rerun after every timed
+			// append: the row landed exactly once, by append, not rewrite.
+			needle := `"run_id":"bench-row"`
+			checkAppend := func(beforeDev, beforeIno uint64) {
+				grown, err := os.ReadFile(path)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if len(grown) <= len(snapshot) {
+					b.Fatalf("appendIndexLocked left the index at %d bytes, was %d: the row never landed", len(grown), len(snapshot))
+				}
+				if n := strings.Count(string(grown), needle); n != 1 {
+					b.Fatalf("append left %d rows naming bench-row, want 1: the append did not land as one row", n)
+				}
+				// The fresh id must take the append, not a rewrite: the timed
+				// loop restores these bytes with WriteFile (same inode), so a
+				// rewrite here would time commitIndex against a snapshot its
+				// own restore undoes, and a later rewrite would read a file
+				// this probe never rewrote.
+				if dev, ino := indexIno(b, path); dev != beforeDev || ino != beforeIno {
+					b.Fatalf("fresh append replaced the index (dev %d ino %d, was %d %d): the rewrite ran, not the append this benchmark names", dev, ino, beforeDev, beforeIno)
 				}
 			}
 			beforeDev, beforeIno := indexIno(b, path)
 			if err := appendIndexLocked(row); err != nil {
 				b.Fatal(err)
 			}
-			grown, err := os.ReadFile(path)
-			if err != nil {
-				b.Fatal(err)
-			}
-			if len(grown) <= len(snapshot) {
-				b.Fatalf("appendIndexLocked left the index at %d bytes, was %d: the row never landed", len(grown), len(snapshot))
-			}
-			// The fresh id must take the append, not a rewrite: the timed
-			// loop restores these bytes with WriteFile (same inode), so a
-			// rewrite here would time commitIndex against a snapshot its
-			// own restore undoes, and a later rewrite would read a file
-			// this probe never rewrote.
-			if dev, ino := indexIno(b, path); dev != beforeDev || ino != beforeIno {
-				b.Fatalf("fresh append replaced the index (dev %d ino %d, was %d %d): the rewrite ran, not the append this benchmark names", dev, ino, beforeDev, beforeIno)
-			}
+			checkAppend(beforeDev, beforeIno)
 			restore()
 			clearIndexCache()
 			b.ReportAllocs()
 			b.ResetTimer()
+			b.StopTimer()
 			for i := 0; i < b.N; i++ {
+				beforeDev, beforeIno := indexIno(b, path)
+				b.StartTimer()
 				if err := appendIndexLocked(row); err != nil {
 					b.Fatal(err)
 				}
 				b.StopTimer()
+				checkAppend(beforeDev, beforeIno)
 				restore()
 				// The append parked the timed id; the restore put the
 				// file back without it, so the next iteration must start
 				// cold or it takes the cached-known rewrite instead of
 				// the scan and append this benchmark names.
 				clearIndexCache()
-				b.StartTimer()
 			}
 		})
 	}
@@ -195,33 +211,38 @@ func BenchmarkAppendIndexLockedDuplicate(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
-			// Probe: the rewrite must leave the timed id present exactly
+			// The probe: the rewrite must leave the timed id present exactly
 			// once, carrying the new row. A plain append would leave it
-			// twice; a no-op would leave the old row in place.
+			// twice; a no-op would leave the old row in place. Every timed
+			// iteration reruns it untimed (checkRewrite below): the probe
+			// alone passes a loop whose later passes stop rewriting.
+			needle := `"run_id":"` + last + `"`
+			checkRewrite := func(beforeDev, beforeIno uint64) {
+				after, err := os.ReadFile(path)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if n := strings.Count(string(after), needle); n != 1 {
+					b.Fatalf("duplicate append left %d rows naming %s, want 1: the rewrite did not run", n, last)
+				}
+				if !strings.Contains(string(after), `"path":"/home/u/.gauntlet/runs/2026-08-25/new.jsonl"`) {
+					b.Fatalf("duplicate append did not write the new row")
+				}
+				// Row counts cannot tell a rewrite from a drop-and-append that
+				// also leaves one row; the rename can. Without this a rewrite
+				// replaced by an in-place edit passes as the rewrite path.
+				if dev, ino := indexIno(b, path); dev == beforeDev && ino == beforeIno {
+					b.Fatalf("duplicate append kept inode %d: no rewrite ran, the append path took a duplicate this benchmark names", ino)
+				}
+				if len(after) == 0 || after[len(after)-1] != '\n' {
+					b.Fatalf("duplicate append left an unterminated index")
+				}
+			}
 			beforeDev, beforeIno := indexIno(b, path)
 			if err := appendIndexLocked(row); err != nil {
 				b.Fatal(err)
 			}
-			after, err := os.ReadFile(path)
-			if err != nil {
-				b.Fatal(err)
-			}
-			needle := `"run_id":"` + last + `"`
-			if n := strings.Count(string(after), needle); n != 1 {
-				b.Fatalf("duplicate append left %d rows naming %s, want 1: the rewrite did not run", n, last)
-			}
-			if !strings.Contains(string(after), `"path":"/home/u/.gauntlet/runs/2026-08-25/new.jsonl"`) {
-				b.Fatalf("duplicate append did not write the new row")
-			}
-			// Row counts cannot tell a rewrite from a drop-and-append that
-			// also leaves one row; the rename can. Without this a rewrite
-			// replaced by an in-place edit passes as the rewrite path.
-			if dev, ino := indexIno(b, path); dev == beforeDev && ino == beforeIno {
-				b.Fatalf("duplicate append kept inode %d: no rewrite ran, the append path took a duplicate this benchmark names", ino)
-			}
-			if len(after) == 0 || after[len(after)-1] != '\n' {
-				b.Fatalf("duplicate append left an unterminated index")
-			}
+			checkRewrite(beforeDev, beforeIno)
 			restore()
 			// The probe's rewrite bumped the generation and cleared the
 			// cache; the restore undoes the bytes but not the counter.
@@ -232,14 +253,17 @@ func BenchmarkAppendIndexLockedDuplicate(b *testing.B) {
 			clearIndexCache()
 			b.ReportAllocs()
 			b.ResetTimer()
+			b.StopTimer()
 			for i := 0; i < b.N; i++ {
+				beforeDev, beforeIno := indexIno(b, path)
+				b.StartTimer()
 				if err := appendIndexLocked(row); err != nil {
 					b.Fatal(err)
 				}
 				b.StopTimer()
+				checkRewrite(beforeDev, beforeIno)
 				restore()
 				clearIndexCache()
-				b.StartTimer()
 			}
 		})
 	}
@@ -285,15 +309,26 @@ func BenchmarkIndexScan(b *testing.B) {
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
+			// The needle rotates over the last few rows per iteration: a
+			// fixed last-row needle passes a scan that stops at the
+			// first hit whenever that stop still reaches the last row
+			// of that call — and memoizes the probe's answer — so the
+			// probe alone would time a prefix as a whole scan. Each
+			// iteration's found check proves that iteration's walk
+			// reached its needle; a prefix scan fails past its stop.
+			needles := []string{last, "r" + strconv.Itoa(rows-2), "r" + strconv.Itoa(rows-3)}
+			iter := 0
 			for b.Loop() {
-				// The answer is kept rather than dropped, and the last row
-				// has to stay found: a walk that stopped looking would report
-				// the not-found path as the cost of a whole scan.
-				switch found, err := scanIndexFor(last); {
+				needle := needles[iter%len(needles)]
+				iter++
+				// The answer is kept rather than dropped, and the row
+				// has to stay found: a walk that stopped looking would
+				// report the not-found path as the cost of a whole scan.
+				switch found, err := scanIndexFor(needle); {
 				case err != nil:
 					b.Fatal(err)
 				case !found:
-					b.Fatalf("the index lost its last row %s", last)
+					b.Fatalf("the index lost its row %s", needle)
 				}
 			}
 		})
