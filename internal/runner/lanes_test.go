@@ -163,6 +163,70 @@ func TestPendingQueueIsDrainedOncePerLane(t *testing.T) {
 		}
 	}
 	if left := r.Pending(); len(left) != 0 {
+		// The drain above took every scheduled review.
 		t.Fatalf("queue still holds %d entries, want it empty", len(left))
+	}
+}
+
+// TestPendingQueueMultiLoopOddSizesEveryJobOnce extends the single-loop drain
+// above: several loops, review counts below, equal to, and not divisible by
+// the lane count, drained concurrently. Every (loop, lane, slot) job must be
+// handed out exactly once, to its seeded lane.
+func TestPendingQueueMultiLoopOddSizesEveryJobOnce(t *testing.T) {
+	for _, tc := range []struct{ jobs, reviews, loops int }{
+		{jobs: 4, reviews: 2, loops: 3},
+		{jobs: 4, reviews: 4, loops: 2},
+		{jobs: 4, reviews: 7, loops: 3},
+		{jobs: 3, reviews: 5, loops: 2},
+		{jobs: 2, reviews: 1, loops: 3},
+		{jobs: 5, reviews: 11, loops: 2},
+	} {
+		t.Run(fmt.Sprintf("jobs=%d/reviews=%d/loops=%d", tc.jobs, tc.reviews, tc.loops), func(t *testing.T) {
+			scheduled := make([]string, 0, tc.reviews)
+			for i := range tc.reviews {
+				scheduled = append(scheduled, fmt.Sprintf("review-%02d", i))
+			}
+			r := &Runner{bus: NewBus(), st: &Stats{}, roll: newRolling()}
+			r.cfg = Config{Jobs: tc.jobs, Reviews: scheduled, MaxLoops: tc.loops}
+			type job struct{ loop, lane, idx int }
+			var mu sync.Mutex
+			taken := make(map[job]int)
+			var wg sync.WaitGroup
+			for lane := range tc.jobs {
+				wg.Go(func() {
+					for {
+						q, ok := r.nextFor(context.Background(), lane)
+						if !ok {
+							return
+						}
+						mu.Lock()
+						taken[job{q.loop, q.lane, q.idx}]++
+						if q.lane != lane {
+							t.Errorf("lane %d was handed lane %d's %s (loop %d)", lane, q.lane, q.review, q.loop)
+						}
+						mu.Unlock()
+						r.settle(q, Result{Review: q.review})
+					}
+				})
+			}
+			wg.Wait()
+			want := tc.loops * tc.reviews
+			total := 0
+			for j, n := range taken {
+				total += n
+				if n != 1 {
+					t.Fatalf("job (loop %d, lane %d, slot %d) handed out %d times, want once", j.loop, j.lane, j.idx, n)
+				}
+				if j.lane < 0 || j.lane >= tc.jobs || j.loop < 1 || j.loop > tc.loops {
+					t.Fatalf("job %+v is outside the scheduled loops/lanes", j)
+				}
+			}
+			if len(taken) != want || total != want {
+				t.Fatalf("handed out %d distinct jobs (%d total), want %d", len(taken), total, want)
+			}
+			if left := r.Pending(); len(left) != 0 {
+				t.Fatalf("queue still holds %v after all loops, want it empty", left)
+			}
+		})
 	}
 }
