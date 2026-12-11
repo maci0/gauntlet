@@ -245,16 +245,24 @@ func locateRun(runID string) (string, bool, error) {
 //
 // The shard is stamped out of the digits splitRunID already validated, so a
 // listing pays one hand check per journal here instead of a time.Parse and a
-// Format per journal. journalPreference still calls this per entry on every
-// walk; the key precompute in sortNewestFirst does not cover it.
+// Format per journal.
 func shardFromRunID(id string) string {
-	if _, _, ok := splitRunID(id); !ok {
+	stamp, _, ok := splitRunID(id)
+	if !ok {
 		return ""
 	}
-	// YYYY-MM-DD is stamped out of the digits splitRunID already validated,
-	// so a listing pays one hand check per journal here instead of a
-	// time.Parse and a Format per journal.
-	return id[0:4] + "-" + id[4:6] + "-" + id[6:8]
+	return shardFromStamp(stamp)
+}
+
+// shardFromStamp stamps YYYY-MM-DD out of a validated run id stamp
+// (YYYYMMDDTHHMMSSZ), or "" for the zero key's empty stamp: a caller that
+// already holds the key (sortNewestFirst, newestFirstN, newestJournal)
+// reuses its validation instead of paying splitRunID again per tie.
+func shardFromStamp(stamp string) string {
+	if stamp == "" {
+		return ""
+	}
+	return stamp[0:4] + "-" + stamp[4:6] + "-" + stamp[6:8]
 }
 
 // ReviewHistory is what past runs did with one review in one directory.

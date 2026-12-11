@@ -1142,7 +1142,7 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 	heap := make([]kept, 0, n)
 	prefOf := func(h *kept) int {
 		if h.pref < 0 {
-			h.pref = journalPreference(h.j.id, h.j.path)
+			h.pref = journalPreferenceKey(h.key, h.j.path)
 		}
 		return h.pref
 	}
@@ -1220,7 +1220,7 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 		pv := -1
 		pref = func() int {
 			if pv < 0 {
-				pv = journalPreference(j.id, j.path)
+				pv = journalPreferenceKey(k, j.path)
 			}
 			return pv
 		}
@@ -1578,7 +1578,7 @@ func sortNewestFirst(out []namedJournal) []namedJournal {
 	}
 	pref := func(i int) int {
 		if prefs[i] < 0 {
-			prefs[i] = journalPreference(out[i].id, out[i].path)
+			prefs[i] = journalPreferenceKey(keys[i], out[i].path)
 		}
 		return prefs[i]
 	}
@@ -1676,7 +1676,14 @@ func walkShards(root string, readDir func(string) ([]namedJournal, error)) ([]na
 // id names, which is where Open, Restore, and the prune file a run, ahead of a
 // stray filed beside it.
 func journalPreference(id, path string) int {
-	if shard := shardFromRunID(id); shard != "" &&
+	return journalPreferenceKey(keyOf(id), path)
+}
+
+// journalPreferenceKey is journalPreference over a key computed once for
+// the entry: the stamp it carries is already validated, so a listing's
+// tie path stamps the shard from it instead of revalidating per copy.
+func journalPreferenceKey(k runIDKey, path string) int {
+	if shard := shardFromStamp(k.stamp); shard != "" &&
 		filepath.Base(filepath.Dir(path)) == shard {
 		return 0
 	}
@@ -1780,14 +1787,14 @@ func newestJournal() (id, path string, ok bool, err error) {
 				// Equal keys: only the shard preference can displace the
 				// incumbent. The incumbent's read-order position wins ties
 				// the preference cannot separate, as in allJournals.
-				pref = journalPreference(j.id, j.path)
+				pref = journalPreferenceKey(k, j.path)
 				if pref >= bestPref {
 					return
 				}
 			}
 		}
 		if pref < 0 {
-			pref = journalPreference(j.id, j.path)
+			pref = journalPreferenceKey(k, j.path)
 		}
 		best, bestKey, bestPref, ok = j, k, pref, true
 	}
