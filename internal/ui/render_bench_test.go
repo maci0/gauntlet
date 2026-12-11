@@ -91,9 +91,15 @@ func mNow() time.Time {
 // stops being filtered, would still draw a non-empty frame, so the probe
 // checks the caches the first frame fills and leaves set. A change that
 // dropped either rebuild would then fail here instead of being timed as a
-// faster frame for the occupied size. The feed carries only Plain lines and
-// the filter is feedSignal, so the narrowed view is empty by construction;
-// rebuilding it is the work, and serving a cached view is not. The cell
+// faster frame for the occupied size. The probe alone cannot tell a
+// skipped rebuild from a correct one after the first frame: both caches
+// it fills name the values a later rebuild recomputes, so serving them
+// stale still draws the probe frame. The timed setup therefore overwrites
+// both caches with values no correct rebuild leaves, untimed and as with
+// the cell widths below: only a rebuild that recomputes them restores the
+// probe frame. The feed carries only Plain lines and the filter is
+// feedSignal, so the narrowed view is empty by construction; rebuilding
+// it is the work, and serving a cached view is not. The cell
 // widths are the same kind of gated work: names arrive once, so later
 // frames legitimately hit the cache and a busy frame pays only the map
 // reads in renderGrid. Forcing re-measurement each iteration therefore has
@@ -168,6 +174,11 @@ func BenchmarkView(b *testing.B) {
 			delete(m.cellWidths, name)
 		}
 		m.cellMeasured, m.cellMax = 0, 0
+		// Poison both dirty caches, as the cell widths above are dropped:
+		// a rebuild skipped after the first frame would serve these
+		// values, and only a frame that recomputes them matches the probe.
+		m.sorted[0], m.sorted[1] = m.sorted[1], m.sorted[0]
+		m.feedView = append(m.feedView[:0], feedLine{text: "stale cached line\n", kind: normalize.Error})
 		b.StartTimer()
 		viewSink = m.View()
 		b.StopTimer()
