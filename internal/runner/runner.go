@@ -206,8 +206,8 @@ const maxRetriesReruns = 5
 // mutex suffices: openNextLocked consumes the resume queue inline under the
 // lock nextFor holds, and order (the other resume consumer) is only reached
 // unlocked, so no path re-enters. The reentrant wrapper this replaced parsed
-// its goroutine id from runtime.Stack on every Lock (~3µs and an allocation
-// per acquire, on every nextFor/settle/putBack in the lanes loop) for a
+// its goroutine id from runtime.Stack on every Lock -- an allocation per
+// acquire, on every nextFor/settle/putBack in the lanes loop -- for a
 // nested acquire no caller makes.
 type pendingMu = sync.Mutex
 

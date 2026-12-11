@@ -266,10 +266,8 @@ func BenchmarkClosest(b *testing.B) {
 			b.ResetTimer()
 			for b.Loop() {
 				closestSink = Closest(tc.query, candidates)
-				if closestSink != tc.want {
-					b.Fatalf("Closest(%q) = %q, want %q", tc.query, closestSink, tc.want)
-				}
 			}
+			b.StopTimer()
 			if closestSink != tc.want {
 				b.Fatalf("Closest(%q) = %q, want %q", tc.query, closestSink, tc.want)
 			}
@@ -382,12 +380,42 @@ func BenchmarkSortASCII(b *testing.B) {
 		copy(sortSink, base)
 		b.StartTimer()
 		Sort(sortSink)
-		if !slices.Equal(sortSink, want) {
-			b.Fatalf("Sort(%q) = %q, want byte-sorted %q", base, sortSink, want)
-		}
 	}
+	b.StopTimer()
 	if !slices.Equal(sortSink, want) {
 		b.Fatalf("Sort(%q) = %q, want byte-sorted %q", base, sortSink, want)
+	}
+}
+
+// BenchmarkSortCollation times Sort's second cost class, which
+// BenchmarkSortASCII never reaches: any name outside lowercase ASCII
+// letters, digits, and hyphens sends the whole list through the collator
+// under a mutex, so the class pays Comparator's per-comparison lock and
+// collation state on top of the sort. Gating only the ASCII class lets a
+// regression in Comparator -- or in the plainNames dispatch that routes
+// lists to it -- pass unseen behind the fast path's verdict. The names
+// stay real review names with one uppercase each: enough to leave the
+// plain class, close enough to production lists that the collator still
+// does the ordering work Sort's callers depend on.
+func BenchmarkSortCollation(b *testing.B) {
+	base := []string{"Sec-review", "A11y-review", "Code-review", "Error-review", "Lint-review", "Mobile-review", "Privacy-review", "Api-review", "Arch-review", "Authz-review", "Build-review", "Cli-review", "Compat-review", "Concurrency-review", "Config-review", "Container-review", "Db-review", "Deps-review", "Doc-review", "Fuzz-review", "Gitops-review", "Helm-review", "I18n-review", "Quick", "Standard", "Zeta-review", "Alpha-review", "Beta-review", "Gamma-review", "Delta-review", "Omega-review", "Kappa-review", "Lambda-review", "Sigma-review", "Theta-review", "Vector-review", "Query-review", "Cache-review", "Perf-review", "Hotpath-review", "Webperf-review", "Sec2-review", "X-review", "Y-review", "Z-review", "W-review", "V-review", "U-review", "T-review"}
+	want := slices.Clone(base)
+	Sort(want)
+	if plainNames(base) {
+		b.Fatal("collation fixture is all plain names; it times the wrong class")
+	}
+	sortSink = slices.Clone(base)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		b.StopTimer()
+		copy(sortSink, base)
+		b.StartTimer()
+		Sort(sortSink)
+	}
+	b.StopTimer()
+	if !slices.Equal(sortSink, want) {
+		b.Fatalf("Sort(%q) = %q, want collated %q", base, sortSink, want)
 	}
 }
 
@@ -399,9 +427,11 @@ func BenchmarkFold(b *testing.B) {
 	// fast path (a builder allocated on every call) moves the pooled
 	// figure by a quarter of its own cost and reads as noise, and a
 	// gain there is credited to the copy path that dominates the blend.
-	// Each class is checked before the timer and on every call, so a
-	// Fold that stopped folding -- or stopped returning the input
-	// unchanged -- fails here instead of being timed as the other class.
+	// Each class is checked before the timer and once after the loop,
+	// untimed: charging the per-call comparison to the loop prices the
+	// harness's own check as Fold's cost, and a Fold that stopped
+	// folding -- or stopped returning the input unchanged -- still
+	// fails here instead of being timed as the other class.
 	for _, tc := range []struct{ name, in, want string }{
 		{name: "changed", in: "cafe-review", want: "CAFE-REVIEW"},
 		{name: "unchanged", in: "CAFE-REVIEW", want: "CAFE-REVIEW"},
@@ -414,10 +444,8 @@ func BenchmarkFold(b *testing.B) {
 			b.ResetTimer()
 			for b.Loop() {
 				foldSink = Fold(tc.in)
-				if foldSink != tc.want {
-					b.Fatalf("Fold(%q) = %q, want %q", tc.in, foldSink, tc.want)
-				}
 			}
+			b.StopTimer()
 			if foldSink != tc.want {
 				b.Fatalf("Fold(%q) = %q, want %q", tc.in, foldSink, tc.want)
 			}
