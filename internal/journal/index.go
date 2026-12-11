@@ -1379,7 +1379,7 @@ func journalsInDir(dir string) ([]namedJournal, error) {
 		// When the directory entry already carries a type, that settles the
 		// directory question without a stat: one syscall per journal was the
 		// listing's dominant cost on a large tree. Only an irregular entry
-		// (no type from readdir, e.g. some network/FUSE mounts) falls back
+		// (no type from readdir, for example on some network/FUSE mounts) falls back
 		// to the stat. A known regular file needs no stat either; a known
 		// directory is skipped outright.
 		typ := f.Type()

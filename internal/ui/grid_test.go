@@ -56,7 +56,7 @@ func TestGridKeepsItsLastReviewForTheMoreCell(t *testing.T) {
 	}
 	full := stripANSI(m.renderGrid(inner, rows))
 	// The "+N more" cell's shape, not a bare "+": the panel legitimately
-	// carries "+" in tallies (e.g. "+12 lines"), so a one-character check
+	// carries "+" in tallies (for example "+12 lines"), so a one-character check
 	// both false-fails on a tally and, inverted, would pass a mangled count.
 	if strings.Contains(full, " more") {
 		t.Fatalf("a panel with room for every review announced a count it has none of:\n%s", full)

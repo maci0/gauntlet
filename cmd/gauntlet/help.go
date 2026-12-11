@@ -35,7 +35,7 @@ type flagDoc struct {
 	Help  string
 }
 
-// left renders the flag column, e.g. "-r, --reviews LIST".
+// left renders the flag column, for example "-r, --reviews LIST".
 func (f flagDoc) left() string {
 	var b strings.Builder
 	if f.Short != "" {
@@ -71,7 +71,7 @@ var helpGroups = []flagGroup{
 	{"Agents", []flagDoc{
 		{"a", "agents", "LIST", "agent CLIs, optionally agent:model@effort; 'mixed' (also 'all' or 'random') means installed agents eligible for auto-detection (repeatable, default: auto-detect)"},
 		{"", "bin", "TOOL=PATH", "run an agent from a specific executable (repeatable)"},
-		{"", "agent-cmd", "NAME=ARGV", "define an agent gauntlet does not know, e.g. pi='pi -p {prompt}' (repeatable)"},
+		{"", "agent-cmd", "NAME=ARGV", "define an agent gauntlet does not know, for example pi='pi -p {prompt}' (repeatable)"},
 		{"", "continue-sessions", "", "resume each agent's session between reviews (conflicts with --jobs > 1 and --stacked-prs)"},
 	}},
 	{"Execution", []flagDoc{

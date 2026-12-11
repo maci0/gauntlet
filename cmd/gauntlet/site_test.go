@@ -344,7 +344,7 @@ func siteHue(hexv string) float64 {
 	switch maxc {
 	case r:
 		// math.Mod keeps the sign of its argument, so a red-max color
-		// with g < b (magenta family, e.g. #ff00ff) would read hue -60
+		// with g < b (magenta family, for example #ff00ff) would read hue -60
 		// rather than 300. Fold the negative residue back into 0..360.
 		h := math.Mod(60*math.Mod((g-b)/d, 6), 360)
 		if h < 0 {

@@ -44,7 +44,7 @@ const (
 
 // Review is one review prompt.
 type Review struct {
-	Name   string // file stem, e.g. "sec-review"
+	Name   string // file stem, for example "sec-review"
 	Path   string // on-disk path; empty for Bundled
 	Origin Origin
 }
