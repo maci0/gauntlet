@@ -179,15 +179,20 @@ func saturatingAdd(a, b int) int {
 
 // laneExitWidth is the widest loop left to open, in expanded (split) items:
 // the count of lanes that must stay alive because a later loop may give
-// them a slot. laneGateWidth multiplies perLoop by one split value, so with
-// several split reviews --max-reviews can leave a loop holding any one of
-// them, and a lane past the gate on the first value map order offered would
-// exit before a loop whose widest review reaches it. The resume remainder
-// expands by the same parts, for the same reason. Gate only: the queue
-// itself assigns by position%Jobs, so a wider gate starts no extra work.
+// them a slot. With several split reviews --max-reviews can leave a loop
+// holding any one of them, so the gate needs the widest split value, not
+// the first map order offered: a lane past that gate would exit before a
+// loop whose widest review reaches it. The resume remainder expands by
+// the same parts, for the same reason. Gate only: the queue itself assigns
+// by position%Jobs, so a wider gate starts no extra work.
+//
+// Caller holds pendingMu (nextFor does). The former laneGateWidth helper
+// re-acquired pendingMu itself and saturated perLoop*n by plain wrap,
+// which self-deadlocked here and could still wrap negative; its resume
+// term folded len(r.resume) unexpanded, which laneExitWidth supersedes.
 func (r *Runner) laneExitWidth() int {
-	width := r.laneGateWidth()
 	perLoop := r.perLoop()
+	width := perLoop
 	for _, n := range r.cfg.Split {
 		if n > 1 {
 			if w := saturatingMul(perLoop, n); w > width {

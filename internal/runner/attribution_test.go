@@ -198,3 +198,26 @@ func TestLaneExitWidthCoversEverySplitLoop(t *testing.T) {
 		t.Fatalf("laneExitWidth with split resume = %d, want 22", got)
 	}
 }
+
+// TestNextForDoesNotSelfDeadlock pins the lock contract nextFor and
+// openNextLocked share: nextFor holds pendingMu while opening a loop, so
+// the exit gate it consults must not re-acquire that mutex. A re-acquiring
+// gate parked every lane on its first loop open; the timeout turns that
+// park into a failure instead of a hung suite.
+func TestNextForDoesNotSelfDeadlock(t *testing.T) {
+	r := &Runner{bus: NewBus(), st: &Stats{}, roll: newRolling()}
+	r.cfg = Config{Jobs: 2, Reviews: []string{"a-review", "b-review"}, MaxLoops: 1}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		q, ok := r.nextFor(context.Background(), 0)
+		if !ok || q.review == "" {
+			t.Errorf("nextFor = %+v, %v, want lane 0's first job", q, ok)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("nextFor self-deadlocked opening its first loop")
+	}
+}
