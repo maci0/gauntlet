@@ -382,9 +382,17 @@ type checkpointSummary struct {
 
 func summarizeCheckpoint(cp checkpoint) checkpointSummary {
 	pending := 0
-	dirs := make([]string, 0, len(cp.Handoff.Dirs))
+	// One sorted key list serves both the printed names and the lock
+	// probe: busyDir would range the map and sort the same directories
+	// again, heap-allocating a second list per checkpoint in a listing.
+	raw := make([]string, 0, len(cp.Handoff.Dirs))
 	for d, dh := range cp.Handoff.Dirs {
 		pending += len(dh.Pending)
+		raw = append(raw, d)
+	}
+	fuzzy.Sort(raw)
+	dirs := make([]string, 0, len(raw))
+	for _, d := range raw {
 		dirs = append(dirs, normalize.RedactHome(d))
 	}
 	// Collation, not byte order: this list is printed, and the directory
@@ -393,9 +401,8 @@ func summarizeCheckpoint(cp checkpoint) checkpointSummary {
 	// the end of the list after every capital. This is the one ordering
 	// every other printed list of names in the tool uses; see
 	// internal/fuzzy for why.
-	fuzzy.Sort(dirs)
 	state := "ready"
-	switch dir, lerr := busyDir(cp); {
+	switch dir, lerr := lockState(raw); {
 	case lerr != nil:
 		state = "unknown: cannot read the lock in " +
 			normalize.Sanitize(normalize.RedactHome(dir))
@@ -403,6 +410,24 @@ func summarizeCheckpoint(cp checkpoint) checkpointSummary {
 		state = "busy: a gauntlet holds its directory"
 	}
 	return checkpointSummary{pending: pending, dirs: dirs, state: state}
+}
+
+// lockState runs busyDir's lock probe over directories already in the
+// order busyDir would try them, so a caller holding that order need not
+// sort twice. busyDir itself keeps its sorted traversal for the resume
+// path, which names a busy directory directly.
+func lockState(dirs []string) (string, error) {
+	for _, dir := range dirs {
+		lock, err := runner.Acquire(runner.LockPath(dir))
+		if errors.Is(err, runner.ErrLocked) {
+			return dir, nil
+		}
+		if err != nil {
+			return dir, err
+		}
+		lock.Release()
+	}
+	return "", nil
 }
 
 func resumeItemFrom(cp checkpoint) resumeItem {

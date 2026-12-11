@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/safefile"
@@ -283,6 +284,15 @@ const staleSnapshotAge = time.Hour
 // the sweep runs only where a snapshot is taken, which is the in-place path,
 // so a run under a pinned clock leaves the same git directory a live run does.
 func sweepStaleSnapshots(gitDir string, now time.Time) {
+	// The sweep is cheap insurance against a killed process, not work a
+	// snapshot needs: a full listing of the git directory on every
+	// per-review snapshot charged each review for the last crash's cleanup.
+	// A process-wide instant bounds it to once per process; a crash leaves
+	// no process behind, so the next process sweeps again. The clock is the
+	// repo's, so a run under a pinned clock still sweeps once per process.
+	if !sweepStaleSnapshotsOnce(gitDir, now) {
+		return
+	}
 	entries, err := os.ReadDir(gitDir)
 	if err != nil {
 		return
@@ -305,4 +315,32 @@ func sweepStaleSnapshots(gitDir string, now time.Time) {
 		}
 		_ = os.Remove(filepath.Join(gitDir, name))
 	}
+}
+
+// sweepStaleDone records, per git directory, the instant its stale
+// snapshot indexes were last swept, process-wide. Keyed by directory
+// so a second repository in the same process still gets its first
+// sweep; the map holds one entry per repository a process snapshots,
+// which for this CLI is a handful.
+var (
+	sweepStaleDoneMu sync.Mutex
+	sweepStaleDone   map[string]time.Time
+)
+
+// sweepStaleInterval spaces sweeps a process performs per repository:
+// often enough that a leftover never outlives a run by much, rare
+// enough that a snapshot does not pay a directory listing for it.
+const sweepStaleInterval = staleSnapshotAge
+
+func sweepStaleSnapshotsOnce(gitDir string, now time.Time) bool {
+	sweepStaleDoneMu.Lock()
+	defer sweepStaleDoneMu.Unlock()
+	if sweepStaleDone == nil {
+		sweepStaleDone = map[string]time.Time{}
+	}
+	if last, ok := sweepStaleDone[gitDir]; ok && now.Before(last.Add(sweepStaleInterval)) {
+		return false
+	}
+	sweepStaleDone[gitDir] = now
+	return true
 }

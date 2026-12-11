@@ -66,11 +66,23 @@ func TrimCells(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
+	if w == 1 {
+		if len(s) <= 1 && Cells(s) <= 1 {
+			return s
+		}
+		return "…"
+	}
+	// Printable ASCII is one column per byte (see Cells), so the cut is a
+	// byte slice: the grapheme walk below would segment every byte only
+	// to keep w-1 of them.
+	if allPrintableASCII(s) {
+		if len(s) <= w {
+			return s
+		}
+		return strings.TrimRight(s[:w-1], " ") + "…"
+	}
 	if Cells(s) <= w {
 		return s
-	}
-	if w == 1 {
-		return "…"
 	}
 	var b strings.Builder
 	used := 0
@@ -88,6 +100,18 @@ func TrimCells(s string, w int) string {
 	return strings.TrimRight(b.String(), " ") + "…"
 }
 
+// allPrintableASCII reports whether every byte of s is printable ASCII
+// (0x20 through 0x7e), the class Cells measures without the grapheme walk
+// and in which each byte is its own cluster of width one.
+func allPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 || c >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // WrapIndent wraps a comma-separated list under a hanging indent. Columns
 // count terminal Cells, the same measurement Cells gives every other column
 // here, so a name from the reviewed tree that is not narrow does not push the
@@ -103,6 +127,9 @@ func WrapIndent(s string, width, indent int) string {
 	if indent < 0 || width < 20 || indent > width-20 {
 		return s
 	}
+	// The hanging indent is built on the first wrap, not per wrapped
+	// line and not when nothing wraps.
+	indentStr := ""
 	var b strings.Builder
 	col := indent
 	first := true
@@ -110,7 +137,10 @@ func WrapIndent(s string, width, indent int) string {
 		n := Cells(word)
 		if !first {
 			if col+n+1 > width {
-				b.WriteString("\n" + strings.Repeat(" ", indent))
+				if indentStr == "" {
+					indentStr = strings.Repeat(" ", indent)
+				}
+				b.WriteString("\n" + indentStr)
 				col = indent
 			} else {
 				b.WriteString(" ")

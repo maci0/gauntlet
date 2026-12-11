@@ -96,12 +96,19 @@ func collectTotals(dirs []Dir) Totals {
 		t.commitFails = addSaturating(t.commitFails, d.Stats.CommitFails())
 		t.dropped = addSaturating(t.dropped, d.Stats.DetailDropped())
 		t.thinking = addSaturating(t.thinking, d.Stats.Thinking())
+		// One copy serves both row lists: Results() sorts and deep-copies
+		// FileNotes, and Failures() would sort and copy the same rows a
+		// second time. The failure predicate is Status.Failed, the one
+		// Failures uses, so filtering the retained copy keeps its rows.
 		for _, r := range d.Stats.Results() {
 			if r.URL != "" {
 				t.pullRequest = append(t.pullRequest, r)
 			}
 			if r.Status != "" && r.Elapsed > 0 {
 				t.timed = addSaturating(t.timed, 1)
+			}
+			if r.Status.Failed() {
+				t.failures = append(t.failures, r)
 			}
 		}
 		for _, a := range d.Stats.ByAgent() {
@@ -128,7 +135,6 @@ func collectTotals(dirs []Dir) Totals {
 			t.timedTokens = addSaturating(t.timedTokens, a.TimedTokens)
 			merged[a.Label] = cur
 		}
-		t.failures = append(t.failures, d.Stats.Failures()...)
 	}
 	t.byAgent = make([]runner.AgentSummary, 0, len(merged))
 	for _, a := range merged {
