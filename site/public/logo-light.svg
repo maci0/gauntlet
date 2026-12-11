@@ -1,20 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 128" role="img" aria-label="gauntlet">
   <title>gauntlet</title>
-  <desc>Running the gauntlet: two facing rows of chevrons, the code's path arrowing through.</desc>
-  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <g stroke="#64798a" stroke-width="10">
-      <polyline points="16,28 28,44 40,28"/>
-      <polyline points="52,28 64,44 76,28"/>
-      <polyline points="88,28 100,44 112,28"/>
-      <polyline points="16,100 28,84 40,100"/>
-      <polyline points="52,100 64,84 76,100"/>
-      <polyline points="88,100 100,84 112,100"/>
-    </g>
-    <g stroke="#0e96a8" stroke-width="11">
-      <line x1="12" y1="64" x2="98" y2="64"/>
-      <polyline points="84,48 102,64 84,80"/>
-    </g>
+  <desc>Running the gauntlet: two facing rows of faceted steel blades, the code's path arrowing through.</desc>
+  <defs>
+    <linearGradient id="beam" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0e96a8" stop-opacity="0.25"/>
+      <stop offset="30%" stop-color="#0e96a8"/>
+      <stop offset="100%" stop-color="#0b7684"/>
+    </linearGradient>
+    <linearGradient id="beamCore" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#88eef6" stop-opacity="0"/>
+      <stop offset="40%" stop-color="#88eef6" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#88eef6" stop-opacity="0.95"/>
+    </linearGradient>
+  </defs>
+  <g>
+    <polygon points="6,16 22,16 38,50 22,50" fill="#536878"/><polygon points="6,16 22,16 30,33 22,50" fill="#7b91a3" fill-opacity="0.72"/><polygon points="22,16 38,50 30,50 18,26" fill="#364857" fill-opacity="0.55"/><polygon points="30,16 46,16 62,50 46,50" fill="#536878"/><polygon points="30,16 46,16 54,33 46,50" fill="#7b91a3" fill-opacity="0.72"/><polygon points="46,16 62,50 54,50 42,26" fill="#364857" fill-opacity="0.55"/><polygon points="54,16 70,16 86,50 70,50" fill="#536878"/><polygon points="54,16 70,16 78,33 70,50" fill="#7b91a3" fill-opacity="0.72"/><polygon points="70,16 86,50 78,50 66,26" fill="#364857" fill-opacity="0.55"/><polygon points="78,16 94,16 110,50 94,50" fill="#536878"/><polygon points="78,16 94,16 102,33 94,50" fill="#7b91a3" fill-opacity="0.72"/><polygon points="94,16 110,50 102,50 90,26" fill="#364857" fill-opacity="0.55"/>
+    <polygon points="6,112 22,112 38,78 22,78" fill="#536878"/><polygon points="6,112 22,112 30,95 22,78" fill="#7b91a3" fill-opacity="0.72"/><polygon points="22,112 38,78 30,78 18,102" fill="#364857" fill-opacity="0.55"/><polygon points="30,112 46,112 62,78 46,78" fill="#536878"/><polygon points="30,112 46,112 54,95 46,78" fill="#7b91a3" fill-opacity="0.72"/><polygon points="46,112 62,78 54,78 42,102" fill="#364857" fill-opacity="0.55"/><polygon points="54,112 70,112 86,78 70,78" fill="#536878"/><polygon points="54,112 70,112 78,95 70,78" fill="#7b91a3" fill-opacity="0.72"/><polygon points="70,112 86,78 78,78 66,102" fill="#364857" fill-opacity="0.55"/><polygon points="78,112 94,112 110,78 94,78" fill="#536878"/><polygon points="78,112 94,112 102,95 94,78" fill="#7b91a3" fill-opacity="0.72"/><polygon points="94,112 110,78 102,78 90,102" fill="#364857" fill-opacity="0.55"/>
+    <!-- Luminous teal gauntlet arrow -->
+    <path d="M4 60 H100 L93 50 L124 64 L93 78 L100 68 H4 Z" fill="url(#beam)"/>
+    <path d="M18 62.5 H106 L116 64 L106 65.5 H18 Z" fill="url(#beamCore)"/>
   </g>
-  <text x="140" y="80" font-family="ui-monospace, 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace"
-        font-size="52" font-weight="700" letter-spacing="1" fill="#1b2830">gauntlet</text>
+  <text x="142" y="82" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace"
+        font-size="54" font-weight="700" letter-spacing="1" fill="#1b2830">gauntlet</text>
 </svg>

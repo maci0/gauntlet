@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="gauntlet icon">
+  <title>gauntlet</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#22323d"/>
+      <stop offset="100%" stop-color="#11191e"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.35"/>
+    </linearGradient>
+    <linearGradient id="arrow" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0e96a8" stop-opacity="0.25"/>
+      <stop offset="30%" stop-color="#0e96a8"/>
+      <stop offset="100%" stop-color="#38e4f0"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="62%" cy="50%" r="42%">
+      <stop offset="0%" stop-color="#0e96a8" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#0e96a8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#tile)"/>
+  <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#glow)"/>
+  <rect x="15.5" y="15.5" width="225" height="225" rx="52.5" fill="none" stroke="url(#rim)" stroke-width="2.5"/>
+  <!-- 3 pairs of bold faceted steel blades -->
+  <g>
+    <polygon points="56,56 84,56 112,108 84,108" fill="#64798a"/>
+    <polygon points="56,56 84,56 98,82 84,108" fill="#a8bccb" fill-opacity="0.72"/>
+    <polygon points="100,56 128,56 156,108 128,108" fill="#64798a"/>
+    <polygon points="100,56 128,56 142,82 128,108" fill="#a8bccb" fill-opacity="0.72"/>
+    <polygon points="144,56 172,56 200,108 172,108" fill="#64798a"/>
+    <polygon points="144,56 172,56 186,82 172,108" fill="#a8bccb" fill-opacity="0.72"/>
+
+    <polygon points="56,200 84,200 112,148 84,148" fill="#64798a"/>
+    <polygon points="56,200 84,200 98,174 84,148" fill="#a8bccb" fill-opacity="0.72"/>
+    <polygon points="100,200 128,200 156,148 128,148" fill="#64798a"/>
+    <polygon points="100,200 128,200 142,174 128,148" fill="#a8bccb" fill-opacity="0.72"/>
+    <polygon points="144,200 172,200 200,148 172,148" fill="#64798a"/>
+    <polygon points="144,200 172,200 186,174 172,148" fill="#a8bccb" fill-opacity="0.72"/>
+  </g>
+  <!-- Piercing teal arrow -->
+  <path d="M40 121 H178 L167 104 L218 128 L167 152 L178 135 H40 Z" fill="url(#arrow)"/>
+  <path d="M62 125.5 H188 L205 128 L188 130.5 H62 Z" fill="#c4fbff" fill-opacity="0.82"/>
+</svg>

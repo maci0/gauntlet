@@ -7,8 +7,8 @@
      text below already says. -->
 <p>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
-    <img src="assets/logo-light.png" alt="gauntlet" width="420">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo-light.svg" alt="gauntlet" width="420">
   </picture>
 </p>
 
