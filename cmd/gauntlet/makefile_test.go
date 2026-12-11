@@ -37,6 +37,22 @@ func makefileText(t *testing.T) string {
 	return text
 }
 
+// makefileDryRunText expands one target the way make would run it, so a
+// guard can census the commands an expansion actually names.
+func makefileDryRunText(t *testing.T, args ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "make", append([]string{"--no-print-directory", "--dry-run"}, args...)...)
+	cmd.Dir = moduleRoot(t)
+	cmd.Env = cleanMakeEnv()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make --dry-run %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
 // The Makefile is the build: a go command that can rewrite go.mod/go.sum
 // would let the lockfile drift from the source that produced a binary.
 func TestMakefileHonorsGoSum(t *testing.T) {
@@ -2821,6 +2837,30 @@ func benchLineBuildEnv(line string) bool {
 
 func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 	text := makefileText(t)
+	// Census first, over the dry-run expansion the way
+	// TestMakefileSpeedFiguresRunInShippedMode reads it: the Makefile
+	// text scan below skips any logical line carrying a refusal echo,
+	// and bench's own timed command rides the same logical line as
+	// those echoes (one @-recipe, continuations joined), so the text
+	// census reads zero while the guard itself examines the line the
+	// echo markers skip. Counting the expansion's timed commands
+	// keeps a renamed or buffered bench line from passing unguarded:
+	// the expansion names exactly bench's one `go test` figure.
+	benchCommands := 0
+	for line := range strings.SplitSeq(makefileDryRunText(t, "bench", "PKG=./internal/report"), "\n") {
+		// The expansion's refusal echoes and its no-benchmark hint
+		// also name `go test` with a -bench word; a timed command is
+		// the one that runs it: `go test ... -bench`.
+		if !strings.Contains(line, "go test") || !strings.Contains(line, "-bench") {
+			continue
+		}
+		if hasSpeedFigure(speedFlags(line)) && !strings.Contains(line, "reports success") && !strings.Contains(line, "candidates with") {
+			benchCommands++
+		}
+	}
+	if benchCommands != 1 {
+		t.Errorf("bench guard expansion names %d timed command(s), want exactly bench's own; a renamed or buffered bench line would pass unguarded", benchCommands)
+	}
 	for _, line := range logicalLines(text) {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
@@ -2842,7 +2882,7 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		if !isBench {
 			continue
 		}
-		for _, flag := range []string{"fuzz", "race", "cover", "coverprofile", "gcflags", "ldflags", "toolexec", "asan", "msan", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile", "tags", "exec", "short"} {
+		for _, flag := range []string{"fuzz", "race", "cover", "coverprofile", "gcflags", "ldflags", "toolexec", "asan", "msan", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile", "tags", "exec", "short", "cpu"} {
 			if hasEnabledSpeedFlag(flags, flag) {
 				t.Errorf("make bench carries -%s, so its figure is not the shipped-mode workload it promises:\n%s", flag, line)
 			}
@@ -2911,6 +2951,12 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		{"amd64 shipped beside bench", "GOAMD64=v1 $(GO) test -bench=. ./...", false},
 		{"arm64 shipped beside bench", "GOARM64=v8.0 $(GO) test -bench=. ./...", false},
 		{"amd64 expansion beside bench", "GOAMD64=$(GOAMD64) $(GO) test -bench=. ./...", false},
+		// -cpu is the one figure-changing spelling both scans above
+		// left clean: a bench line pinning -cpu=1 times a parallelism
+		// the shipped reader, with benchstat's -N suffix taken at the
+		// default pool, never reads, so the verdict beside a default
+		// run compares different workloads.
+		{"cpu beside bench", "$(GO) test -bench=. -cpu=1 ./...", true},
 	} {
 		flags := speedFlags(tc.command)
 		got := (hasEnabledSpeedFlag(flags, "race") || hasEnabledSpeedFlag(flags, "cover") || hasEnabledSpeedFlag(flags, "coverprofile") ||
@@ -2919,6 +2965,7 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 			hasEnabledSpeedFlag(flags, "trace") || hasEnabledSpeedFlag(flags, "blockprofile") ||
 			hasEnabledSpeedFlag(flags, "mutexprofile") || hasEnabledSpeedFlag(flags, "tags") ||
 			hasEnabledSpeedFlag(flags, "exec") || hasEnabledSpeedFlag(flags, "short") ||
+			hasEnabledSpeedFlag(flags, "cpu") ||
 			benchtimePinned(tc.command) ||
 			strings.Contains(tc.command, "$(TESTFLAGS)") || strings.Contains(tc.command, "${TESTFLAGS}") ||
 			benchLineGOFLAGSInstrumented(tc.command) || benchLineBuildEnv(tc.command)) &&
