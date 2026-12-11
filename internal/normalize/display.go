@@ -174,25 +174,39 @@ func Repair(s string) string {
 // holding the half of a character the terminal and every width measurement
 // downstream have to guess at.
 func Truncate(s string, w int) string {
+	return truncate(s, w, true)
+}
+
+// truncate is Truncate with the repair step made conditional. A caller
+// whose input is already valid UTF-8 (Push, whose clean/stripControl
+// returned it) passes needRepair=false: Repair is then identity, and
+// skipping it is exact.
+func truncate(s string, w int, needRepair bool) string {
+	rep := func(x string) string {
+		if needRepair {
+			return Repair(x)
+		}
+		return x
+	}
 	if w <= 1 {
-		return Repair(s)
+		return rep(s)
 	}
 	if len(s) <= w {
-		return Repair(s)
+		return rep(s)
 	}
 	// The repair and the rune count run only over the window that decides
 	// the cut: every code point past w+1 can sit unchanged behind the mark,
 	// so a line megabytes long costs the same as one just past the cap.
-	win, more, ascii := cutWindow(s, w)
+	win, more, ascii := cutWindow(s, w, needRepair)
 	if !more {
-		return Repair(s)
+		return rep(s)
 	}
 	// The mark reports a cut, so it appears only when Clip took one: a string
 	// longer in bytes than w but within w code points comes back whole.
 	if cut := clipRunes(win, w, ascii); len(cut) < len(win) || more {
 		return cut + "…"
 	}
-	return Repair(s)
+	return rep(s)
 }
 
 // cutWindow returns a prefix of s holding w+1 code points (after repair in
@@ -203,7 +217,7 @@ func Truncate(s string, w int) string {
 // decided by the grapheme walk over the window, as it was over the whole.
 // ascii reports the first w+1 bytes proved printable ASCII by the fast
 // path below, so clipRunes need not rescan a prefix cutWindow just proved.
-func cutWindow(s string, w int) (string, bool, bool) {
+func cutWindow(s string, w int, needRepair bool) (string, bool, bool) {
 	if len(s) > w && printableASCIIPrefix(s, w+1) {
 		return s[:w+1], true, true
 	}
@@ -212,7 +226,11 @@ func cutWindow(s string, w int) (string, bool, bool) {
 		_, size := utf8.DecodeRuneInString(s[i:])
 		n++
 		if n > w {
-			return Repair(s[:i+size]), true, false
+			win := s[:i+size]
+			if needRepair {
+				win = Repair(win)
+			}
+			return win, true, false
 		}
 		i += size
 	}
@@ -466,7 +484,7 @@ func Clip(s string, max int) string {
 	if len(s) <= max {
 		return Repair(s)
 	}
-	win, _, ascii := cutWindow(s, max)
+	win, _, ascii := cutWindow(s, max, true)
 	return clipRunes(win, max, ascii)
 }
 

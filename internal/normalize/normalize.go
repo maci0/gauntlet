@@ -157,7 +157,9 @@ func (n *Normalizer) Push(raw string) []Line {
 		return nil
 	}
 	if n.cfg.MaxWidth > 0 {
-		text = Truncate(text, n.cfg.MaxWidth)
+		// clean/stripControl already returned valid UTF-8, so
+		// Truncate's repair scan is identity here; skip it.
+		text = truncate(text, n.cfg.MaxWidth, false)
 	}
 
 	kind, verb := n.classify(text)
