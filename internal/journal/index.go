@@ -311,19 +311,40 @@ func cachedIndexKnown(runID string) bool {
 }
 
 func cacheIndexID(runID string) {
-	if runID == "" {
+	cacheIndexIDs([]string{runID})
+}
+
+// cacheIndexIDs parks every id in one cache update. Home() resolves the
+// state root with a stat and an env expansion on every call, so a caller
+// parking a whole listing (readAllIndex over every row ever written) paid
+// that resolution, and one lock round-trip, per row for ids that all
+// share one home.
+func cacheIndexIDs(runIDs []string) {
+	// Drop empty ids before resolving Home(): a batch of them (rows with
+	// no run id) must stay as cheap as the single-id form was.
+	n := 0
+	for _, id := range runIDs {
+		if id != "" {
+			n++
+		}
+	}
+	if n == 0 {
 		return
 	}
 	home := Home()
 	cachedIndexState.Lock()
 	if cachedIndexState.ids != nil && cachedIndexState.home == home {
-		cachedIndexState.ids[runID] = struct{}{}
+		for _, id := range runIDs {
+			if id != "" {
+				cachedIndexState.ids[id] = struct{}{}
+			}
+		}
 		cachedIndexState.Unlock()
 		return
 	}
 	cachedIndexState.Unlock()
 	// Seed a fresh cache outside mu (see cachedIndexKnown); a concurrent
-	// seeder that landed first wins, and this id joins its map.
+	// seeder that landed first wins, and these ids join its map.
 	gen, err := indexGeneration()
 	cachedIndexState.Lock()
 	defer cachedIndexState.Unlock()
@@ -333,7 +354,11 @@ func cacheIndexID(runID string) {
 		cachedIndexState.genKnown = err == nil
 		cachedIndexState.gen = gen
 	}
-	cachedIndexState.ids[runID] = struct{}{}
+	for _, id := range runIDs {
+		if id != "" {
+			cachedIndexState.ids[id] = struct{}{}
+		}
+	}
 }
 
 func appendIndexLocked(s Summary) (err error) {
@@ -812,9 +837,7 @@ func Recent(n int) ([]Summary, error) {
 		return nil, errors.Join(problems...)
 	}
 	out = dedupeRunIDs(out)
-	for _, row := range out {
-		cacheIndexID(row.RunID)
-	}
+	cacheIndexSummaries(out)
 	want := newestN(all, n)
 	if len(want) == 0 {
 		// No journals: the index is the listing, as tests and a
@@ -1110,10 +1133,48 @@ func recoverIndexTail(anchorID string) error {
 		// back on failure), so the next listing retries the whole batch.
 		return fmt.Errorf("cannot append reconstructed run %s to the index: %w", ids[0], err)
 	}
-	for _, id := range ids {
-		cacheIndexID(id)
-	}
+	cacheIndexIDs(ids)
 	return nil
+}
+
+// cacheIndexSummaries parks the run ids of rows in one cache update,
+// without materializing the id slice the []string form would need.
+func cacheIndexSummaries(rows []Summary) {
+	n := 0
+	for _, row := range rows {
+		if row.RunID != "" {
+			n++
+		}
+	}
+	if n == 0 {
+		return
+	}
+	home := Home()
+	cachedIndexState.Lock()
+	if cachedIndexState.ids != nil && cachedIndexState.home == home {
+		for _, row := range rows {
+			if row.RunID != "" {
+				cachedIndexState.ids[row.RunID] = struct{}{}
+			}
+		}
+		cachedIndexState.Unlock()
+		return
+	}
+	cachedIndexState.Unlock()
+	gen, err := indexGeneration()
+	cachedIndexState.Lock()
+	defer cachedIndexState.Unlock()
+	if cachedIndexState.ids == nil || cachedIndexState.home != home {
+		cachedIndexState.ids = map[string]struct{}{}
+		cachedIndexState.home = home
+		cachedIndexState.genKnown = err == nil
+		cachedIndexState.gen = gen
+	}
+	for _, row := range rows {
+		if row.RunID != "" {
+			cachedIndexState.ids[row.RunID] = struct{}{}
+		}
+	}
 }
 
 // dedupeRunIDs keeps the first occurrence of each run id. Recent is newest

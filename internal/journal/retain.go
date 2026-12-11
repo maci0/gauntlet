@@ -326,9 +326,7 @@ func readAllIndex() ([]Summary, error) {
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
-	for _, row := range rows {
-		cacheIndexID(row.RunID)
-	}
+	cacheIndexSummaries(rows)
 	return rows, nil
 }
 
