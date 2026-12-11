@@ -10,6 +10,18 @@ import (
 	"testing"
 )
 
+func TestShortSHAIsBounded(t *testing.T) {
+	if got := ShortSHA("abc"); got != "abc" {
+		t.Fatalf("ShortSHA(abc) = %q, want abc", got)
+	}
+	if got := ShortSHA(""); got != "" {
+		t.Fatalf("ShortSHA empty = %q, want empty", got)
+	}
+	if got := ShortSHA("1234567890123456"); got != "123456789012" {
+		t.Fatalf("ShortSHA long = %q, want 12-char prefix", got)
+	}
+}
+
 // TestCommitMergeTwiceIsIdempotent: MergeIn + CommitMerge, then CommitMerge
 // again (a retry of mergeUpstream after the first commit landed but the
 // response was lost). The second call must be a no-op success, not a

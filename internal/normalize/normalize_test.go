@@ -361,6 +361,14 @@ func TestUnifiedDiffIsClassifiedBySign(t *testing.T) {
 	}
 }
 
+func TestClassifyDiffEmptyLineInDiffMode(t *testing.T) {
+	n := New(Config{})
+	n.Push("diff --git a/main.go b/main.go")
+	if k, ok := n.classifyDiff(""); ok || k != Plain {
+		t.Fatalf("classifyDiff empty in diff mode = (%v, %v), want (Plain, false)", k, ok)
+	}
+}
+
 func TestProseIsNotMistakenForADiff(t *testing.T) {
 	// Bullet lists and CLI flags start with a dash but are not deletions.
 	// Push holds a line back until the next one arrives (duplicate

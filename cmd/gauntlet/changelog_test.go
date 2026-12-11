@@ -686,6 +686,7 @@ func TestParseChangelogVersion(t *testing.T) {
 		pat  int
 	}{
 		{"1.2.3", 1, 2, 3},
+		{"9999999999999999999999.0.0", int(^uint(0) >> 1), 0, 0},
 		{"0.10.0", 0, 10, 0},
 		{"1.22.1", 1, 22, 1},
 		{"2.0.0-rc.1+build.4", 2, 0, 0},
@@ -742,10 +743,21 @@ func (v changelogVersion) numbers() (major, minor, patch int) {
 	if len(m) < 4 {
 		return 0, 0, 0
 	}
-	maj, _ := strconv.Atoi(m[1])
-	min, _ := strconv.Atoi(m[2])
-	pat, _ := strconv.Atoi(m[3])
-	return maj, min, pat
+	// Atoi saturates at MaxInt on range error and reports it; discarding
+	// the error read an out-of-range component ("9999999999999999999999")
+	// as MaxInt, so patch/minor/major rules compared a clamped value
+	// instead of the version written. A component past int range is a
+	// huge number the string-length comparison in less already orders
+	// correctly; numbers() saturates deliberately only after the error
+	// is checked, keeping the callers' int comparisons total.
+	atoiSaturate := func(s string) int {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return int(^uint(0) >> 1)
+		}
+		return n
+	}
+	return atoiSaturate(m[1]), atoiSaturate(m[2]), atoiSaturate(m[3])
 }
 
 func (v changelogVersion) less(o changelogVersion) bool {

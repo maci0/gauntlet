@@ -154,7 +154,7 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 	if err != nil {
 		return fmt.Errorf("cannot read HEAD: %w", err)
 	}
-	wt, err := r.repo.AddWorktree(ctx, "upstream", r.cfg.RunID+"-push-"+tip[:12], tip)
+	wt, err := r.repo.AddWorktree(ctx, "upstream", r.cfg.RunID+"-push-"+gitx.ShortSHA(tip), tip)
 	if err != nil {
 		return err
 	}
@@ -199,7 +199,7 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 		return err
 	}
 	keepBranch = false
-	note("Merged the upstream as %s", merged[:12])
+	note("Merged the upstream as %s", gitx.ShortSHA(merged))
 	return nil
 }
 

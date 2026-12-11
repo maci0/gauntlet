@@ -363,7 +363,7 @@ func (n *Normalizer) classifyDiff(s string) (Kind, bool) {
 			return DiffMeta, true
 		}
 	}
-	if !n.inDiff {
+	if !n.inDiff || s == "" {
 		return Plain, false
 	}
 	switch s[0] {

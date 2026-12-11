@@ -568,6 +568,11 @@ func (r *Repo) reclaimEmptyBranch(ctx context.Context, branch, base string) erro
 // name a commit in `git log` without letting a full hash crowd out the message.
 const shortSHALen = 12
 
+// ShortSHA is shortSHA exported for callers outside this package that need
+// the same bounded prefix; slicing without the length cap panics on a
+// short id ("abc"[:12]).
+func ShortSHA(s string) string { return shortSHA(s) }
+
 func shortSHA(s string) string {
 	return s[:min(shortSHALen, len(s))]
 }
