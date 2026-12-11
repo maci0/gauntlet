@@ -143,15 +143,21 @@ func (h *hueMap) get(label string) lipgloss.AdaptiveColor {
 	// the common case — every built-in agent name — skips the normalize
 	// call and takes the read lock first: hues are assigned once per agent
 	// and read every frame after that.
-	if fuzzy.IsASCII(label) {
-		h.mu.RLock()
-		c, ok := h.byName[label]
-		h.mu.RUnlock()
-		if ok {
-			return c
-		}
+	// The read lock first, before the ASCII scan it gates: a hit is the
+	// frame-constant case, and it needs no scan at all. A miss falls
+	// through to the NFC form below, which is itself the label for an
+	// ASCII name, so the stored key is the same either way.
+	h.mu.RLock()
+	c, ok := h.byName[label]
+	h.mu.RUnlock()
+	if ok {
+		return c
 	}
-	label = fuzzy.NFC(label)
+	if fuzzy.IsASCII(label) {
+		// Already NFC: the write-lock path keys on the label as given.
+	} else {
+		label = fuzzy.NFC(label)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if c, ok := h.byName[label]; ok {
@@ -160,7 +166,7 @@ func (h *hueMap) get(label string) lipgloss.AdaptiveColor {
 	// The vendor color goes to the first agent of that vendor. A second one
 	// (two models of the same CLI) takes the rotation instead: telling two
 	// lanes apart matters more than showing the brand twice.
-	c, ok := brandHue(label)
+	c, ok = brandHue(label)
 	if !ok || h.taken[c] {
 		c = agentHues[len(h.order)%len(agentHues)]
 	}

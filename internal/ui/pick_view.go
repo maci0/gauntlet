@@ -124,17 +124,20 @@ func (p *picker) renderHeader() string {
 	// toggle and is the header's reason to exist. Dim chrome yields to it
 	// piece by piece, so a narrow terminal loses the version or the title
 	// before it loses what the run would cover.
+	leftW := cellWidth(left[0])
 	for _, piece := range []string{
 		renderPalette(paletteDim, "v"+p.cfg.Version),
 		renderPalette(paletteInfo, "compose a run"),
 	} {
-		if headerFits(p.w, left, right, piece, rightW) {
+		pieceW := cellWidth(piece)
+		if headerPieceFits(p.w, leftW, pieceW, rightW) {
 			left = append(left, piece)
+			leftW += 2 + pieceW
 		}
 	}
 	// The directory takes what the rest of the header leaves, and none of it
 	// when there is none to take.
-	room := p.w - cellWidth(strings.Join(left, "  ")) - rightW - 4
+	room := p.w - leftW - rightW - 4
 	if room >= 4 {
 		left = append(left, renderPalette(paletteDim, dirLabel(p.cfg.Dir, room)))
 	}

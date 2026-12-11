@@ -219,13 +219,18 @@ func (m *model) renderHeader() string {
 	// state. Dim chrome yields to it piece by piece, so a narrow terminal
 	// loses the version or the run id before it loses where the run stands.
 	left := []string{wordmark()}
+	// leftW is the joined left side's width, carried across pieces: joining
+	// and measuring the prefix again for every candidate re-walked it.
+	leftW := cellWidth(left[0])
 	for _, piece := range []string{
 		renderPalette(paletteDim, "v"+m.cfg.Version),
 		renderPalette(paletteDim, m.cfg.RunID),
 		renderPalette(paletteInfo, mode),
 	} {
-		if headerFits(m.w, left, right, piece, rightW) {
+		pieceW := cellWidth(piece)
+		if headerPieceFits(m.w, leftW, pieceW, rightW) {
 			left = append(left, piece)
+			leftW += 2 + pieceW
 		}
 	}
 
@@ -235,12 +240,12 @@ func (m *model) renderHeader() string {
 	// more: when there is none, it goes rather than pushing the state off the
 	// line.
 	if len(m.cfg.Dirs) == 1 {
-		room := m.w - cellWidth(strings.Join(left, "  ")) - rightW - 4
+		room := m.w - leftW - rightW - 4
 		if room >= 4 {
 			left = append(left, renderPalette(paletteDim, dirLabel(m.cfg.Dirs[0], room)))
 		}
-	} else if headerFits(m.w, left, right, fmt.Sprintf("%d dirs", len(m.cfg.Dirs)), rightW) {
-		left = append(left, renderPalette(paletteDim, fmt.Sprintf("%d dirs", len(m.cfg.Dirs))))
+	} else if text := fmt.Sprintf("%d dirs", len(m.cfg.Dirs)); headerPieceFits(m.w, leftW, cellWidth(text), rightW) {
+		left = append(left, renderPalette(paletteDim, text))
 	}
 	return spread(strings.Join(left, "  "), right, m.w)
 }
@@ -1680,13 +1685,12 @@ func scrollHelp(scroll int, key string, lines []string, w, h int) int {
 	return clampi(scroll, 0, bound)
 }
 
-// headerFits reports whether one more piece of dim header chrome still fits on
-// a line of w cells beside right, given the left pieces already there.
-// rightW is cellWidth(right), carried by the caller: re-measuring the
-// right side for every candidate piece re-walked the same graphemes per frame.
-func headerFits(w int, left []string, right, piece string, rightW int) bool {
-	joined := strings.Join(left, "  ") + "  " + piece
-	return cellWidth(joined)+rightW+2 <= w
+// headerPieceFits reports whether one more piece of dim header chrome
+// still fits on a line of w cells: leftW is the joined left side's width
+// and pieceW the candidate's, both carried by the caller, so checking a
+// piece joins and measures nothing but the piece.
+func headerPieceFits(w, leftW, pieceW, rightW int) bool {
+	return leftW+2+pieceW+rightW+2 <= w
 }
 
 // cellWidth is lipgloss.Width with a byte-wise fast path: a string whose

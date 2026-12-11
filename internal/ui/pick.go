@@ -1134,7 +1134,11 @@ func (p *picker) optionInert(o *option) bool {
 	if o.kind == optCount {
 		return true
 	}
-	return slices.Contains([]string{"--commit", "--push", "--merge-into"}, o.flag)
+	switch o.flag {
+	case "--commit", "--push", "--merge-into":
+		return true
+	}
+	return false
 }
 
 // optionDisabled reports an option that is currently inactive: stacked-mode
