@@ -278,7 +278,135 @@ func TestRollingLanesHandSplitPartsOnceAcrossBatchSizes(t *testing.T) {
 			t.Errorf("lane %d got no job; want the %d-item batch spread over %d lanes", lane, len(exp2), jobs)
 		}
 	}
+	// The split put-back pin below reuses this drain shape.
 	if p := r2.Pending(); len(p) != 0 {
+		t.Fatalf("pending after batch: %v", p)
+	}
+}
+
+// TestPutBackSplitDrainHandsEveryCopyOnceAcrossLoops pins the handed-over
+// cell that carries split copies: runLane can put back a taken split item
+// (its second finish check) and the lane later drains again. The plain
+// put-back drain carries no split, and the split drains never put back, so
+// a put-back that duplicated a copy, dropped one, moved it behind its
+// lane successor, or left it counted in running passed both. Take a split
+// copy that heads its lane's loop-1 share, put it back, then drain every
+// lane concurrently over two loops: every expanded copy runs exactly
+// once, whole, and the put-back copy stays ahead of its lane successor.
+func TestPutBackSplitDrainHandsEveryCopyOnceAcrossLoops(t *testing.T) {
+	const jobs, loops = 4, 2
+	reviews := []string{"aa-review", "ab-review", "ac-review", "ad-review"}
+	split := map[string]int{"ab-review": 3, "ac-review": 2}
+	twin := func() *Runner {
+		r, err := New(context.Background(), seedConfig(t, reviews, []agent.Spec{{Tool: "claude"}}, 42), NewBus())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.cfg.Jobs, r.cfg.MaxLoops, r.cfg.Split = jobs, loops, split
+		return r
+	}
+	expanded := func(sched []string, loop int) []laneItem {
+		out := []laneItem{}
+		i := 0
+		for _, name := range sched {
+			parts := max(split[name], 0)
+			for part := range max(parts, 1) {
+				out = append(out, laneItem{review: name, loop: loop, lane: i % jobs, idx: i / jobs, part: part + 1, parts: parts})
+				i++
+			}
+		}
+		return out
+	}
+	probe := twin()
+	var want []laneItem
+	for loop := 1; loop <= loops; loop++ {
+		want = append(want, expanded(probe.order(loop), loop)...)
+	}
+	// A loop-1 lane head that is a split copy: lanes 0-2 head positions
+	// 0-2, and only the two unsplit reviews can fill them without one.
+	putBack := laneItem{}
+	found := false
+	for _, q := range want {
+		if q.loop == 1 && q.idx == 0 && q.parts > 0 {
+			putBack, found = q, true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("schedule %v has no split copy heading a lane's loop 1", want)
+	}
+
+	r := twin()
+	r.roll = newRolling()
+	first, ok := r.nextFor(context.Background(), putBack.lane)
+	if !ok || first != putBack {
+		t.Fatalf("lane %d first take = %+v, %v, want %+v", putBack.lane, first, ok, putBack)
+	}
+	r.putBack(first)
+	r.pendingMu.Lock()
+	if len(r.roll.running) != 0 {
+		r.pendingMu.Unlock()
+		t.Fatalf("put-back split copy still in running: %v", r.roll.running)
+	}
+	r.pendingMu.Unlock()
+
+	got := make([][]laneItem, jobs)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for lane := range jobs {
+		wg.Go(func() {
+			for {
+				q, ok := r.nextFor(context.Background(), lane)
+				if !ok {
+					return
+				}
+				if q.lane != lane {
+					t.Errorf("lane %d was handed lane %d's %s part %d/%d loop %d", lane, q.lane, q.review, q.part, q.parts, q.loop)
+				}
+				mu.Lock()
+				got[lane] = append(got[lane], q)
+				mu.Unlock()
+				r.settle(q, Result{Review: q.review, Status: StatusOK})
+			}
+		})
+	}
+	wg.Wait()
+
+	seen := map[laneItem]int{}
+	total := 0
+	for _, items := range got {
+		for _, q := range items {
+			seen[q]++
+			total++
+		}
+	}
+	if total != len(want) {
+		t.Fatalf("handed out %d copies, want %d (expanded %v)", total, len(want), want)
+	}
+	for q, n := range seen {
+		if n != 1 {
+			t.Fatalf("copy %+v handed out %d times, want once", q, n)
+		}
+	}
+	for _, q := range want {
+		if seen[q] != 1 {
+			t.Fatalf("copy %+v handed out %d times, want once", q, seen[q])
+		}
+	}
+	for lane := range jobs {
+		if len(got[lane]) == 0 {
+			t.Errorf("lane %d got no copy; want the split batch spread over %d lanes", lane, jobs)
+		}
+	}
+	for _, q := range got[putBack.lane] {
+		if q.loop == 1 {
+			if q != putBack {
+				t.Fatalf("lane %d loop 1 starts %+v after put-back, want %+v first", putBack.lane, q, putBack)
+			}
+			break
+		}
+	}
+	if p := r.Pending(); len(p) != 0 {
 		t.Fatalf("pending after batch: %v", p)
 	}
 }
