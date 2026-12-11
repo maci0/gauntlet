@@ -1664,6 +1664,12 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 	defer dir.Close()
 	wanted := markSearch(declared)
 	inTests := withoutProgramKinds(wanted)
+	// Bucketed once per scan: markFoundBucketed gates each needle on its
+	// first byte appearing in the head, so a 4 KiB head pays one present[]
+	// pass instead of a whole-head bytes.Index per table entry (~580).
+	wantedBuckets := bucketMarks(wanted)
+	inTestsBuckets := bucketMarks(inTests)
+	declaredOnlyBuckets := bucketMarks(wanted[len(marks):])
 	buf := make([]byte, peekBytes)
 	scratch := make([]byte, peekBytes)
 	read := 0
@@ -1728,11 +1734,11 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 			// markers it spells (an instruction-set flag above all) without
 			// letting it establish a production test contract. testSignals
 			// above already read a Makefile test target into test_runner.
-			search := wanted
+			search := wantedBuckets
 			if kinds.fixture || kinds.named {
-				search = inTests
+				search = inTestsBuckets
 			}
-			markFound(s, search, asciiFold(scratch[:0], head))
+			markFoundBucketed(s, search, asciiFold(scratch[:0], head))
 			continue
 		}
 		if !legacy {
@@ -1740,26 +1746,26 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		}
 		if name == "package.json" || name == "plugin.json" || name == "pyproject.toml" || name == "cargo.toml" || name == "setup.cfg" {
 			packageMetadata(s, rel, head)
-			markFound(s, wanted[len(marks):], asciiFold(scratch[:0], head))
+			markFoundBucketed(s, declaredOnlyBuckets, asciiFold(scratch[:0], head))
 		} else if !sourceExts[ext] {
 			// A build file (Makefile, .cargo/config.toml) carries no imports or
 			// domain: only its level flag, searched for here, and only at a path
 			// that ships it (a testdata Makefile is data the tree reads).
-			search := wanted
+			search := wantedBuckets
 			if !s.countsProgramKinded(kinds) {
-				search = inTests
+				search = inTestsBuckets
 			}
-			markFound(s, search, asciiFold(scratch[:0], head))
+			markFoundBucketed(s, search, asciiFold(scratch[:0], head))
 		} else {
 			sourceImportsFolded(s, rel, head, ext, isTest, kinds.fixture)
 			if !domainSettled(s, domPath) {
 				domainSignalsFolded(s, rel, head, code, lower, domPath, true)
 			}
-			search := wanted
+			search := wantedBuckets
 			if !s.countsProgramKinded(kinds) {
-				search = inTests
+				search = inTestsBuckets
 			}
-			markFound(s, search, asciiFold(scratch[:0], head))
+			markFoundBucketed(s, search, asciiFold(scratch[:0], head))
 		}
 	}
 	return nil
@@ -1782,26 +1788,127 @@ func withoutProgramKinds(wanted []markEntry) []markEntry {
 	return slices.DeleteFunc(slices.Clone(wanted), func(m markEntry) bool { return programKinds[m.says] })
 }
 
+func identifierByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '$' || b >= 0x80
+}
+
+// containsMark skips identifier fragments such as gin. in plugin. and redis
+// in rediscover, but keeps searching for a later standalone occurrence.
+// markFoundBucketed gates each needle on its first two bytes before calling
+// this; the function itself keeps the full boundary walk for its standalone
+// callers and tests.
+func containsMark(head []byte, m markEntry) bool {
+	for offset := 0; offset < len(head); {
+		i := bytes.Index(head[offset:], m.needle)
+		if i < 0 {
+			return false
+		}
+		i += offset
+		end := i + len(m.needle)
+		if markBoundaryOK(head, m, i, end) {
+			return true
+		}
+		offset = i + 1
+	}
+	return false
+}
+
+// markBoundaryOK is containsMark's boundary rule at one occurrence.
+func markBoundaryOK(head []byte, m markEntry, i, end int) bool {
+	return (!m.left || i == 0 || !identifierByte(head[i-1])) &&
+		(!m.right || end == len(head) || !identifierByte(head[end]))
+}
+
+// markBuckets groups a markSearch table by its needle's first byte, so
+// markFound can skip every needle whose first byte the head never spells.
+// ASCII needles are already lowercased (the head is asciiFolded in peek, and
+// mark() stores fuzzy.IsASCII(text) needles verbatim — its callers spell
+// them lowercase). Non-ASCII needles have no needle and take the folded
+// strings.Contains path unchanged. A bucket is searched in table order, so
+// the recorded marks and their counts are identical to the flat scan.
+//
+// The gate is the needle's first two bytes: markFoundBucketed builds the
+// adjacent-pair set of the head and searches only needles whose pair
+// occurs. One-byte needles are gated on their single byte instead. The
+// pair is derived at search time, never stored on markEntry, so the
+// package table is untouched.
+type markBuckets struct {
+	byFirst [256][]markEntry
+	other   []markEntry // non-ASCII needles (nil needle), searched via folded string
+}
+
+func bucketMarks(wanted []markEntry) markBuckets {
+	var b markBuckets
+	for _, m := range wanted {
+		if m.needle != nil {
+			b.byFirst[m.needle[0]] = append(b.byFirst[m.needle[0]], m)
+		} else {
+			b.other = append(b.other, m)
+		}
+	}
+	return b
+}
+
 // markFound records which of the given searches a file head satisfies. A kind
 // already recorded is left alone, since its consumers treat it as seen or
 // unseen; a counted kind is recorded once per file until it reaches
 // langMinFiles files.
+//
+// The scan is bucketed by needle first byte (markBuckets): present[] is built
+// in one pass over the head, and only needles in buckets the head contains
+// pay a bytes.Index. That replaces ~580 whole-head scans per file with one
+// scan plus the present buckets. Order within a bucket is table order, so
+// recorded counts match the flat scan exactly. Callers on the peek hot path
+// pass pre-bucketed tables (markFoundBucketed) so the bucketing cost is paid
+// once per scan, not once per file; this wrapper keeps the signature tests
+// and fuzz seeds use.
 func markFound(s *signals, wanted []markEntry, head []byte) {
+	markFoundBucketed(s, bucketMarks(wanted), head)
+}
+
+func markFoundBucketed(s *signals, buckets markBuckets, head []byte) {
+	// One pass builds both gates: which single bytes occur and which
+	// adjacent pairs occur. A needle is searched only when its first two
+	// bytes occur adjacently (or, for one-byte needles, its byte occurs).
+	// The head is at most peekBytes, so pair[] (65,536 bools, 64 KiB stack)
+	// is the larger gate; a bitmap keeps it cache-resident in two words per
+	// first byte instead. pairSeen[c] is a 256-bit set of second bytes that
+	// follow c somewhere in the head.
+	var pairSeen [256][4]uint64
+	var present [256]bool
+	for i, c := range head {
+		present[c] = true
+		if i+1 < len(head) {
+			n := head[i+1]
+			pairSeen[c][n>>6] |= 1 << (n & 63)
+		}
+	}
+	pairHit := func(m markEntry) bool {
+		if len(m.needle) < 2 {
+			return present[m.needle[0]]
+		}
+		n := m.needle[1]
+		return pairSeen[m.needle[0]][n>>6]&(1<<(n&63)) != 0
+	}
 	var folded string
 	hasFolded := false
 	var doneBuf [2]string
-	done := doneBuf[:0] // counted kinds this file has already recorded
-	for _, m := range wanted {
+	done := doneBuf[:0]
+	try := func(m markEntry) {
 		if m.counted {
 			if s.mark[m.says] >= langMinFiles || slices.Contains(done, m.says) {
-				continue
+				return
 			}
 		} else if s.mark[m.says] > 0 {
-			continue
+			return
 		}
 		hit := false
 		if m.needle != nil {
-			hit = containsMark(head, m)
+			// Pair gate already proved the needle's first two bytes
+			// occur adjacently; the full scan runs only past it.
+			if pairHit(m) {
+				hit = containsMark(head, m)
+			}
 		} else {
 			// Non-ASCII needles are stored by Signals the way foldKey stores a
 			// path: NFC, then lowercased, then NFC again. A macOS file may
@@ -1820,29 +1927,17 @@ func markFound(s *signals, wanted []markEntry, head []byte) {
 			}
 		}
 	}
-}
-
-func identifierByte(b byte) bool {
-	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '$' || b >= 0x80
-}
-
-// containsMark skips identifier fragments such as gin. in plugin. and redis
-// in rediscover, but keeps searching for a later standalone occurrence.
-func containsMark(head []byte, m markEntry) bool {
-	for offset := 0; offset < len(head); {
-		i := bytes.Index(head[offset:], m.needle)
-		if i < 0 {
-			return false
+	for c, bucket := range buckets.byFirst {
+		if !present[c] {
+			continue
 		}
-		i += offset
-		end := i + len(m.needle)
-		if (!m.left || i == 0 || !identifierByte(head[i-1])) &&
-			(!m.right || end == len(head) || !identifierByte(head[end])) {
-			return true
+		for _, m := range bucket {
+			try(m)
 		}
-		offset = i + 1
 	}
-	return false
+	for _, m := range buckets.other {
+		try(m)
+	}
 }
 
 // openPeek opens rel under root for a bounded head read. The root is the

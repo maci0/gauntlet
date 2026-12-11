@@ -1763,6 +1763,22 @@ func spellFlag(name string) string {
 	return "--" + name
 }
 
+// flagLongForms maps each shorthand in the help table to its "/--long"
+// suffix, built once at package init. spellFlags used to rebuild it (plus
+// two membership maps) on every call — once per subcommand row on the help
+// screen and once per stray-flag refusal — for a table that never changes.
+var flagLongForms = func() map[string]string {
+	longForms := map[string]string{}
+	for _, g := range helpGroups {
+		for _, f := range g.Flags {
+			if f.Short != "" {
+				longForms[f.Short] = "/--" + f.Long
+			}
+		}
+	}
+	return longForms
+}()
+
 // spellFlags names a set of flags the same way, each under its own long form
 // where it has one, so a reader is never handed `-C` and left guessing that
 // `--dir` is the other spelling. It is the list the help screen's subcommand
@@ -1770,20 +1786,12 @@ func spellFlag(name string) string {
 func spellFlags(names []string) string {
 	// A shorthand and the long name it is registered beside are one flag, so
 	// the pair is written as `-C/--dir` and the long name is not repeated.
-	// One pass over the help table, with membership in names as a set.
-	inNames := make(map[string]bool, len(names))
-	for _, n := range names {
-		inNames[n] = true
-	}
+	// Membership scans names directly: it holds a handful of flags, so a
+	// linear slices.Contains beats building a set map per call.
 	paired := map[string]bool{}
-	longForms := map[string]string{}
 	for _, g := range helpGroups {
 		for _, f := range g.Flags {
-			if f.Short == "" {
-				continue
-			}
-			longForms[f.Short] = "/--" + f.Long
-			if inNames[f.Short] && inNames[f.Long] {
+			if f.Short != "" && slices.Contains(names, f.Short) && slices.Contains(names, f.Long) {
 				paired[f.Long] = true
 			}
 		}
@@ -1793,7 +1801,7 @@ func spellFlags(names []string) string {
 		if paired[n] {
 			continue
 		}
-		spelled = append(spelled, spellFlag(n)+longFormOf(longForms, n))
+		spelled = append(spelled, spellFlag(n)+longFormOf(flagLongForms, n))
 	}
 	return strings.Join(spelled, ", ")
 }

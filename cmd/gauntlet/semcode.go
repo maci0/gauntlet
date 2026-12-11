@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sync"
 	"syscall"
 	"time"
 
@@ -40,6 +41,16 @@ const semcodeIndexer = "semcode-index"
 
 // buildSemcodeIndex runs the indexer once per directory before the loop, so
 // reviews can answer call-graph and type queries from an index.
+//
+// The builds are independent (one tree each) and the indexer is CPU/disk
+// bound, so they run concurrently: N directories cost one build's wall time
+// instead of N. Output still goes to the terminal through runIndexer's
+// DisplayWriters, so concurrent streams interleave line-wise as parallel
+// reviews' output already does; the failure report names the first failing
+// directory in run order, not whichever goroutine finished first. The
+// per-directory timeout and the parent-context interrupt keep the sequential
+// verdicts: a parent cancel still answers exitInterrupted before any
+// per-directory failure is reported.
 func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 	idx := agent.Resolve(semcodeIndexer)
 	if idx == "" {
@@ -47,28 +58,45 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 	}
 	for _, d := range runs {
 		fmt.Fprintf(out, "Building semcode index in %s\n", d.dir)
-		ictx, cancel := context.WithTimeout(ctx, semcodeIndexTimeout)
-		code := runIndexer(ictx, idx, []string{"-s", "."}, d.dir)
-		// The deadline is latched by the context that fired it, so reading it
-		// after the cancel below still answers DeadlineExceeded for a build
-		// that ran out of budget; a deadline that had not fired yet is not a
-		// timeout to report.
-		timedOut := errors.Is(ictx.Err(), context.DeadlineExceeded)
-		cancel()
-		if code == 0 {
+	}
+	type result struct {
+		code     int
+		timedOut bool
+	}
+	results := make([]result, len(runs))
+	var wg sync.WaitGroup
+	for i, d := range runs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ictx, cancel := context.WithTimeout(ctx, semcodeIndexTimeout)
+			code := runIndexer(ictx, idx, []string{"-s", "."}, d.dir)
+			// The deadline is latched by the context that fired it, so reading it
+			// after the cancel below still answers DeadlineExceeded for a build
+			// that ran out of budget; a deadline that had not fired yet is not a
+			// timeout to report.
+			timedOut := errors.Is(ictx.Err(), context.DeadlineExceeded)
+			cancel()
+			results[i] = result{code: code, timedOut: timedOut}
+		}()
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return exitInterrupted
+	}
+	for i, d := range runs {
+		r := results[i]
+		if r.code == 0 {
 			continue
-		}
-		if ctx.Err() != nil {
-			return exitInterrupted
 		}
 		var msg string
 		switch {
-		case timedOut:
+		case r.timedOut:
 			msg = fmt.Sprintf("semcode-index timed out after %v in %s", semcodeIndexTimeout, d.dir)
-		case code < 0:
+		case r.code < 0:
 			msg = fmt.Sprintf("semcode-index failed in %s (interrupted or killed)", d.dir)
 		default:
-			msg = fmt.Sprintf("semcode-index failed in %s with exit code %d", d.dir, code)
+			msg = fmt.Sprintf("semcode-index failed in %s with exit code %d", d.dir, r.code)
 		}
 		return failExit("failed", msg)
 	}

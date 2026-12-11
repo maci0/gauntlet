@@ -119,7 +119,12 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 	if ext == ".go" {
 		// A partial AST preserves complete imports and top-level declarations
 		// before a cut-off body. Comments and strings never become declarations.
-		file, _ := parser.ParseFile(token.NewFileSet(), "", head, parser.AllErrors)
+		// SkipObjectResolution drops the deprecated resolver pass: this scan
+		// reads only file.Imports, decl names and value literals (all built
+		// before resolution), so the resolver's per-file AST walk and its
+		// scope/object allocations bought nothing. AllErrors keeps the
+		// partial-AST behaviour on a head cut mid-declaration.
+		file, _ := parser.ParseFile(token.NewFileSet(), "", head, parser.AllErrors|parser.SkipObjectResolution)
 		if file != nil {
 			for _, spec := range file.Imports {
 				if module, err := strconv.Unquote(spec.Path.Value); err == nil {
