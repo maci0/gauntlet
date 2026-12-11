@@ -164,9 +164,50 @@ func meter(frac float64, w int, on lipgloss.TerminalColor) string {
 	frac = clamp01(frac)
 	filled := int(frac*float64(w) + 0.5)
 	filled = max(0, min(filled, w))
-	return styled(on, strings.Repeat("▰", filled)) +
-		styleTrack.Render(strings.Repeat("▱", w-filled))
+	// The runs are pre-rendered per width below: a lane draws this ten times
+	// a second and the filled count changes only as the fraction crosses a
+	// cell, so the repeat-and-render per frame was rebuilding two strings
+	// whose bytes are fixed once the color is known.
+	if filled == 0 {
+		return styleTrack.Render(meterTrackRun(w))
+	}
+	if filled == w {
+		return styled(on, meterFillRun(w))
+	}
+	return styled(on, meterFillRun(filled)) + styleTrack.Render(meterTrackRun(w-filled))
 }
+
+// meterFillRun and meterTrackRun are the two segment runs a meter draws,
+// rendered once per run length the meters use. Widths are fixed by the lane
+// tiers (3..12) and the budget meter (10), and a request past the table
+// falls back to the repeat it replaces.
+func meterFillRun(n int) string {
+	if n >= 0 && n < len(meterFillRuns) {
+		return meterFillRuns[n]
+	}
+	return strings.Repeat("▰", n)
+}
+
+func meterTrackRun(n int) string {
+	if n >= 0 && n < len(meterTrackRuns) {
+		return meterTrackRuns[n]
+	}
+	return strings.Repeat("▱", n)
+}
+
+var meterFillRuns = func() (t [13]string) {
+	for i := range t {
+		t[i] = strings.Repeat("▰", i)
+	}
+	return t
+}()
+
+var meterTrackRuns = func() (t [13]string) {
+	for i := range t {
+		t[i] = strings.Repeat("▱", i)
+	}
+	return t
+}()
 
 // statusGlyph is the review grid's cell: one column, one meaning.
 func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {

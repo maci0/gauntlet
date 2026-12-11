@@ -108,6 +108,7 @@ func clipWords(s string, w int) string {
 // spent on nothing.
 func clipNarrow(s string, w int) string {
 	var b strings.Builder
+	b.Grow(len(s))
 	visible := 0
 	styled := false
 	var out string
@@ -120,6 +121,17 @@ func clipNarrow(s string, w int) string {
 		}
 		cw := uniseg.StringWidth(tok)
 		if visible+cw > w {
+			// A token past the budget is one cluster (or one ASCII run)
+			// that does not fit whole: keep the fitting part of it,
+			// byte-cut at the cell budget for ASCII, the path rows
+			// actually take, rather than dropping the run's fitting
+			// prefix with the run.
+			if strings.IndexByte(tok, 0x1b) < 0 && visibleASCII(tok) {
+				if keep := w - visible; keep > 0 {
+					b.WriteString(tok[:keep])
+					visible += keep
+				}
+			}
 			out = b.String()
 			if styled {
 				out += "\x1b[0m"
@@ -180,10 +192,29 @@ func escapeEnd(s string, i int) int {
 // as one piece. Stopping when fn returns false is the point: clipNarrow and
 // trim consume tokens one at a time until their budget runs out, and
 // collecting the whole list first allocated it for text the cut threw away.
+//
+// A run of printable ASCII between escapes is one token of one cell per
+// byte, so it is handed over whole: a styled ASCII row is hundreds of
+// clusters when it is one run, and segmenting each byte re-walked the
+// grapheme state machine per byte per frame. Callers that measure a token
+// with uniseg.StringWidth treat the run the same either way, one cell per
+// byte, and treat a cut at its end the same: a token past the budget is
+// dropped whole, exactly as its last byte would have been.
 func walkTokens(s string, fn func(string) bool) {
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b {
 			j := escapeEnd(s, i)
+			if !fn(s[i:j]) {
+				return
+			}
+			i = j
+			continue
+		}
+		if s[i] >= 0x20 && s[i] <= 0x7e {
+			j := i + 1
+			for j < len(s) && s[j] >= 0x20 && s[j] <= 0x7e {
+				j++
+			}
 			if !fn(s[i:j]) {
 				return
 			}

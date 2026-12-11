@@ -420,7 +420,7 @@ func (m *model) renderLanes(w, h int) string {
 				pad(styleDim.Render(trim(humanize.Duration(m.now.Sub(l.start)), elapsedW)), elapsedW)
 		} else {
 			work = pad(styleDim.Render("idle"), revW) + " " +
-				styleTrack.Render(strings.Repeat("▱", meterW)) + " " +
+				styleTrack.Render(meterTrackRun(meterW)) + " " +
 				strings.Repeat(" ", elapsedW)
 		}
 
@@ -853,6 +853,20 @@ func (m *model) visibleFeed() []feedLine {
 	return feed
 }
 
+// feedViewLen is the filtered feed's length without rebuilding the view:
+// the count feedTitle reports. Under feedAll the view is the feed itself;
+// otherwise the cached feedView, rebuilt only when feedDirty says the
+// filter or the feed changed under it.
+func (m *model) feedViewLen() int {
+	if m.filter == feedAll {
+		return len(m.feed)
+	}
+	if m.feedDirty {
+		_ = m.visibleFeed()
+	}
+	return len(m.feedView)
+}
+
 // feedTitle keeps the reader oriented while scrolled back or narrowed:
 // nothing else on screen distinguishes reading history from pausing at the
 // live edge, or a quiet feed from a filtered one. w is the row the title has to
@@ -866,8 +880,10 @@ func (m *model) feedTitle(w int) string {
 		// The label names what is shown and not how much was taken away, so a
 		// feed that looks short reads as a quiet run. The count is the lines
 		// the filter is holding back, which is the reading the empty state
-		// below can only give once nothing at all survived.
-		if hidden := len(m.feed) - len(m.visibleFeed()); hidden > 0 {
+		// below can only give once nothing at all survived. It is a length
+		// subtraction off the cached view, not a rebuild: visibleFeed
+		// already holds the filtered lines while feedDirty is clear.
+		if hidden := len(m.feed) - m.feedViewLen(); hidden > 0 {
 			l = fmt.Sprintf("%s, %d hidden", l, hidden)
 		}
 		segs = append(segs, styleInfo.Render(l))
@@ -1698,6 +1714,13 @@ func trim(s string, w int) string {
 	walkTokens(s, func(tok string) bool {
 		cw := uniseg.StringWidth(tok)
 		if visible+cw > w-1 { // the cut reserves one cell for the ellipsis
+			// The fitting prefix of an over-long ASCII run is kept, the
+			// same bytes the per-byte walk kept before runs were tokens.
+			if visibleASCII(tok) {
+				if keep := w - 1 - visible; keep > 0 {
+					b.WriteString(tok[:keep])
+				}
+			}
 			return false
 		}
 		visible += cw

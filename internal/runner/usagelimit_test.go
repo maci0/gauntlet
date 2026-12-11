@@ -445,3 +445,47 @@ func TestProbeUsageIsolatedFromRepo(t *testing.T) {
 		t.Fatalf("probeUsage ran inside caller working directory %s", cwd)
 	}
 }
+
+// TestStackLayerIndex pins the position parse the recovery probe groups
+// by: pass-1 and multi-pass names, and the names with no position that
+// must never group.
+func TestStackLayerIndex(t *testing.T) {
+	cases := []struct {
+		name string
+		want int
+		ok   bool
+	}{
+		{"review/01-alpha-review", 1, true},
+		{"review/07-alpha-review-topic", 7, true},
+		{"review/02-07-alpha-review", 7, true},
+		{"review/12-34-x-review", 34, true},
+		{"review/alpha", 0, false},
+		{"review/-1-x", 0, false},
+		{"review/0-x", 0, false},
+		{"other/01-x", 0, false},
+		{"review/999999999999-x", 0, false},
+	}
+	for _, c := range cases {
+		got, ok := stackLayerIndex(c.name)
+		if got != c.want || ok != c.ok {
+			t.Errorf("stackLayerIndex(%q) = %d, %v; want %d, %v", c.name, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+// TestSafeTagFastPath pins safeTag's no-copy path and its filtering path
+// to the same answers the builder version gave.
+func TestSafeTagFastPath(t *testing.T) {
+	cases := map[string]string{
+		"20260825T130000Z-abcd": "20260825T130000Z-abcd",
+		"":                      "run",
+		"!!!":                   "run",
+		"a/b c":                 "abc",
+		"café":                  "caf",
+	}
+	for in, want := range cases {
+		if got := safeTag(in); got != want {
+			t.Errorf("safeTag(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -124,7 +124,7 @@ func brandHue(label string) (lipgloss.AdaptiveColor, bool) {
 
 // hueMap assigns one stable color per agent label, in first-seen order.
 type hueMap struct {
-	mu     sync.Mutex
+	mu     sync.RWMutex
 	order  []string
 	byName map[string]lipgloss.AdaptiveColor
 	taken  map[lipgloss.AdaptiveColor]bool
@@ -139,7 +139,18 @@ func (h *hueMap) get(label string) lipgloss.AdaptiveColor {
 	// One agent, one hue: labels arrive from agent output and the command
 	// line in whatever normalization form typed them, so the composed and
 	// decomposed spellings of one name key the same entry instead of
-	// taking two hues for one agent.
+	// taking two hues for one agent. An ASCII label is already in NFC, so
+	// the common case — every built-in agent name — skips the normalize
+	// call and takes the read lock first: hues are assigned once per agent
+	// and read every frame after that.
+	if fuzzy.IsASCII(label) {
+		h.mu.RLock()
+		c, ok := h.byName[label]
+		h.mu.RUnlock()
+		if ok {
+			return c
+		}
+	}
 	label = fuzzy.NFC(label)
 	h.mu.Lock()
 	defer h.mu.Unlock()
