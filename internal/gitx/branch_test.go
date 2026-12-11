@@ -405,3 +405,21 @@ func TestPush(t *testing.T) {
 		t.Fatal("Push on branch without upstream should return error")
 	}
 }
+
+// A nested repository is listed by git as one "dir/" entry. It is skipped,
+// not read as a file: reading it failed every sample of a tree holding one.
+func TestSampleSkipsANestedRepository(t *testing.T) {
+	r := newRepo(t)
+	nested := filepath.Join(r.Dir, "vendor", "lib")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, nested, "init", "-q")
+	if err := os.WriteFile(filepath.Join(r.Dir, "new.txt"), []byte("a\nb\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, ok := r.Sample(context.Background(), nil)
+	if !ok || st.Ins != 2 {
+		t.Fatalf("Sample = %+v, %v; want the two untracked lines and the nested repo skipped", st, ok)
+	}
+}

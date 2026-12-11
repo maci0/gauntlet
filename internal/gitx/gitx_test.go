@@ -269,10 +269,12 @@ func newRepo(t *testing.T) *Repo {
 		t.Fatal(err)
 	}
 	run("add", "-A")
-	// Identity as -c flags on the commit itself: two `git config` spawns
-	// per newRepo (35 callers) bought a config the commit was the only
-	// reader of.
-	run("-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit", "-qm", "init")
+	// Repo-local identity, not -c on the first commit: tests commit again
+	// later, and those commits must not fall back to the machine's global
+	// identity, or fail where there is none.
+	run("config", "user.email", "test@example.invalid")
+	run("config", "user.name", "test")
+	run("commit", "-qm", "init")
 
 	r := Open(dir)
 	if !r.HasBaseline() {

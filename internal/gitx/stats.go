@@ -169,7 +169,10 @@ func (r *Repo) Sample(ctx context.Context, ownArtifacts map[string]bool) (Stats,
 	// is byte-identical to the per-file form.
 	checker := newOwnArtifactChecker(ownArtifacts)
 	for name := range bytes.SplitSeq(untracked, nulByte) {
-		if len(name) == 0 {
+		// A trailing slash is a nested repository (a vendored clone, a lane
+		// checkout): its lines are its own, and reading it as a file would
+		// fail the whole sample.
+		if len(name) == 0 || name[len(name)-1] == '/' {
 			continue
 		}
 		p := filepath.Join(r.Dir, string(name))
