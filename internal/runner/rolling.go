@@ -67,13 +67,14 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 		ro := r.roll
 		i := slices.IndexFunc(ro.queue, func(q laneItem) bool { return q.lane == lane })
 		if i < 0 {
-			loopNo, opened, mine := r.openNextLocked(lane)
+			loopNo, opened := r.openNextLocked(lane)
 			r.pendingMu.Unlock()
 			if !opened {
 				return laneItem{}, false
 			}
 			r.bus.Publish(Event{Kind: EvLoopStart, Dir: r.cfg.Dir, Loop: loopNo, Total: r.perLoop()})
-			_ = mine // no slot in this loop (a short resume remainder) still loops: a later loop may have one
+			// No slot of this lane's in the opened loop (a short resume
+			// remainder) still loops: a later loop may have one.
 			continue
 		}
 		q := ro.queue[i]
@@ -95,17 +96,15 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 
 // openNextLocked queues the next loop's schedule, split across the lanes by
 // position. It refuses past --max-loops, and for a lane the schedule is too
-// short to ever reach, which would otherwise open loops forever. mine reports
-// whether the opened loop gave the lane a slot: --split copies make a loop
-// longer than its review count, so the count alone cannot tell.
-func (r *Runner) openNextLocked(lane int) (loopNo int, opened, mine bool) {
+// short to ever reach, which would otherwise open loops forever.
+func (r *Runner) openNextLocked(lane int) (loopNo int, opened bool) {
 	ro := r.roll
 	loopNo = ro.next
 	if r.cfg.MaxLoops > 0 && loopNo > r.cfg.MaxLoops {
-		return 0, false, false
+		return 0, false
 	}
 	if lane >= r.laneExitWidth() {
-		return 0, false, false
+		return 0, false
 	}
 	// order locks pendingMu to consume r.resume, so it self-deadlocks
 	// here where nextFor already holds it. Consume the resume queue
@@ -127,7 +126,7 @@ func (r *Runner) openNextLocked(lane int) (loopNo int, opened, mine bool) {
 		}
 	}
 	if len(order) == 0 {
-		return 0, false, false
+		return 0, false
 	}
 	jobs := max(r.cfg.Jobs, 1)
 	i := 0
@@ -143,7 +142,7 @@ func (r *Runner) openNextLocked(lane int) (loopNo int, opened, mine bool) {
 	}
 	ro.open[loopNo] = &openLoop{left: i, start: r.now()}
 	ro.next++
-	return loopNo, true, slices.ContainsFunc(ro.queue, func(q laneItem) bool { return q.lane == lane })
+	return loopNo, true
 }
 
 // laneExitWidth is the widest loop left to open, in expanded (split) items:

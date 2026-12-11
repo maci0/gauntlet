@@ -55,6 +55,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   link or FIFO) is refused instead of dropping the listed journal as a
   duplicate, and opening an existing journal or index path that is a FIFO
   is refused instead of blocking.
+- `make check` passes again on the current tree: staticcheck flagged a
+  value in the lane scheduler that nothing read, and `go fix` rewrites a
+  counted loop to a range loop that was never applied. The workflow-shell
+  preamble also no longer disables `SC2154` file-wide, so a typo'd variable
+  in a workflow `run:` body fails `make check-workflow-shell` instead of
+  passing silently.
 - `make check` and `make check-scripts` pass again on the current tree: a
   dashboard test still assigned a plain `bool` to the motion override after
   it became an `atomic.Bool`, so `internal/ui` tests no longer compiled, a

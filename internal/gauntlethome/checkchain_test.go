@@ -89,9 +89,7 @@ func TestMkdirAllPrivateCannotBeSlippedThroughASwappedComponent(t *testing.T) {
 
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for {
 			select {
 			case <-stop:
@@ -104,7 +102,7 @@ func TestMkdirAllPrivateCannotBeSlippedThroughASwappedComponent(t *testing.T) {
 			_ = os.Remove(link)
 			_ = os.Mkdir(real, 0o700)
 		}
-	}()
+	})
 
 	for range 200 {
 		_ = MkdirAllPrivate(filepath.Join(real, "state", "runs"))

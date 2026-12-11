@@ -827,9 +827,11 @@ check-scripts: check-workflow-shell site-check ## ruff, ty check, and yamllint -
 #
 # Each body is written out as its own file and linted with the flags
 # shots.sh gets, under the same TMPDIR every other test scratch path uses.
-# The generated preamble disables SC2154 for one reason: GITHUB_REF_NAME and
-# SHELLCHECK_VERSION are set by the runner, and a fragment of a workflow
-# cannot assign them. A GitHub `${{ ... }}` expression is not shell either, so
+# The generated preamble assigns the three variables the runner sets
+# (GITHUB_REF_NAME, SHELLCHECK_VERSION, NODE_VERSION), because a fragment of
+# a workflow cannot assign them and a file-wide SC2154 disable would also
+# silence a genuinely unassigned variable in the body. A GitHub `${{ ... }}`
+# expression is not shell either, so
 # it is written out as a bare word before the lint reads the file: an
 # expression inside single quotes is SC2016 to shellcheck, which is a finding
 # about the template rather than about the shell that runs it.
@@ -872,7 +874,7 @@ check-workflow-shell: ## shellcheck the shell the workflow `run:` steps execute
 	for wf in .github/workflows/*.yml .github/workflows/*.yaml; do \
 		[ -f "$$wf" ] || continue; \
 		stem="$${wf##*/}"; stem="$${stem%.*}"; \
-		awk -v dir="$$dir" -v stem="$$stem" 'function head(f) { print "#!/bin/bash" > f; print "# Generated from a `run:` body in " stem ".yml by `make check-workflow-shell`." > f; print "# The variables it reads (GITHUB_REF_NAME, SHELLCHECK_VERSION) are set by the runner, and a GitHub expression is written __GH_EXPR__." > f; print "# shellcheck disable=SC2154" > f } function neutralize(s) { gsub(/\$$\{[^}]*\}\}/, "__GH_EXPR__", s); return s } function flush() { if (out != "") { body = neutralize(body); head(out); print body > out; close(out); if (body !~ /[^[:space:]]/) print "EMPTY " stem ".yml body " n > "/dev/stderr"; out = ""; body = ""; cut = 0 } } /^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*\|[[:space:]]*$$/ { flush(); n++; out = dir "/" stem "-" n ".sh"; next } out != "" { if ($$0 ~ /^[[:space:]]*$$/) { if (cut > 0) body = body "\n"; next } match($$0, /^[[:space:]]*/); if (cut == 0) { cut = RLENGTH; body = body substr($$0, cut + 1) "\n"; next } if (RLENGTH >= cut) { body = body substr($$0, cut + 1) "\n"; next } flush() } /^[[:space:]]*(-[[:space:]]*)?run:/ { v = $$0; sub(/^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*/, "", v); sub(/[[:space:]]+$$/, "", v); if (v == "|") next; if (v ~ /^[|>]/) { print "UNSUPPORTED " stem ".yml line " NR ": run: " v > "/dev/stderr"; next } if (v != "") { v = neutralize(v); f = dir "/" stem "-inline-" NR ".sh"; head(f); print v > f; close(f) } } END { flush() }' "$$wf" 1>/dev/null 2>"$$dir/.empty" || true; \
+		awk -v dir="$$dir" -v stem="$$stem" 'function head(f) { print "#!/bin/bash" > f; print "# Generated from a `run:` body in " stem ".yml by `make check-workflow-shell`." > f; print "# The variables it reads (GITHUB_REF_NAME, SHELLCHECK_VERSION, NODE_VERSION) are set by the runner, and a GitHub expression is written __GH_EXPR__." > f; print "export GITHUB_REF_NAME=\"${GITHUB_REF_NAME:-}\"" > f; print "export SHELLCHECK_VERSION=\"${SHELLCHECK_VERSION:-}\"" > f; print "export NODE_VERSION=\"${NODE_VERSION:-}\"" > f } function neutralize(s) { gsub(/\$$\{[^}]*\}\}/, "__GH_EXPR__", s); return s } function flush() { if (out != "") { body = neutralize(body); head(out); print body > out; close(out); if (body !~ /[^[:space:]]/) print "EMPTY " stem ".yml body " n > "/dev/stderr"; out = ""; body = ""; cut = 0 } } /^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*\|[[:space:]]*$$/ { flush(); n++; out = dir "/" stem "-" n ".sh"; next } out != "" { if ($$0 ~ /^[[:space:]]*$$/) { if (cut > 0) body = body "\n"; next } match($$0, /^[[:space:]]*/); if (cut == 0) { cut = RLENGTH; body = body substr($$0, cut + 1) "\n"; next } if (RLENGTH >= cut) { body = body substr($$0, cut + 1) "\n"; next } flush() } /^[[:space:]]*(-[[:space:]]*)?run:/ { v = $$0; sub(/^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*/, "", v); sub(/[[:space:]]+$$/, "", v); if (v == "|") next; if (v ~ /^[|>]/) { print "UNSUPPORTED " stem ".yml line " NR ": run: " v > "/dev/stderr"; next } if (v != "") { v = neutralize(v); f = dir "/" stem "-inline-" NR ".sh"; head(f); print v > f; close(f) } } END { flush() }' "$$wf" 1>/dev/null 2>"$$dir/.empty" || true; \
 		if [ -s "$$dir/.empty" ]; then \
 			if grep -q '^UNSUPPORTED ' "$$dir/.empty"; then \
 				echo "check-workflow-shell: $$wf has a \`run:\` block scalar the extractor does not read, so its shell was never linted:" >&2; \
