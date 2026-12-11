@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -709,13 +710,7 @@ func OverlayOn(env, extra []string) []string {
 	out := make([]string, 0, len(env)+len(extra))
 	for _, kv := range env {
 		key, _, _ := strings.Cut(kv, "=")
-		drop := false
-		for _, ekey := range keys {
-			if key == ekey {
-				drop = true
-				break
-			}
-		}
+		drop := slices.Contains(keys, key)
 		if !drop {
 			out = append(out, kv)
 		}

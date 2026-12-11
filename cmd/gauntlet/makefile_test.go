@@ -398,7 +398,7 @@ func TestMakefileVulnScansSelectedTags(t *testing.T) {
 			// refuses to start without) are not part of this contract.
 			printed := strings.Split(strings.TrimSpace(string(out)), "\n")
 			got := strings.Join(strings.Fields(printed[len(printed)-1]), " ")
-			want := "GOFLAGS= go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 " + tc.want
+			want := "GOTOOLCHAIN=go" + goPinFromMakefile(makefileText(t)) + " GOFLAGS= go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 " + tc.want
 			if got != want {
 				t.Fatalf("scan command:\n%s\nwant:\n%s", got, want)
 			}
@@ -446,7 +446,7 @@ func TestMakefileStaticcheckIsPinnedAndScansSelectedTags(t *testing.T) {
 			// refuses to start without) is not part of this contract.
 			printed := strings.Split(strings.TrimSpace(string(out)), "\n")
 			got := strings.Join(strings.Fields(printed[len(printed)-1]), " ")
-			want := "GOFLAGS= go run honnef.co/go/tools/cmd/staticcheck@" + pin + " " + tc.want
+			want := "GOTOOLCHAIN=go" + goPinFromMakefile(makefileText(t)) + " GOFLAGS= go run honnef.co/go/tools/cmd/staticcheck@" + pin + " " + tc.want
 			if got != want {
 				t.Fatalf("analysis command:\n%s\nwant:\n%s", got, want)
 			}
