@@ -199,7 +199,7 @@ func truncate(s string, w int, needRepair bool) string {
 	// so a line megabytes long costs the same as one just past the cap.
 	win, more, ascii := cutWindow(s, w, needRepair)
 	if !more {
-		return rep(s)
+		return win
 	}
 	// The mark reports a cut, so it appears only when Clip took one: a string
 	// longer in bytes than w but within w code points comes back whole.
@@ -215,15 +215,22 @@ func truncate(s string, w int, needRepair bool) string {
 // is behind the ellipsis and never shown; the window's own tail keeps one
 // spare code point so an oversized cluster straddling the boundary is
 // decided by the grapheme walk over the window, as it was over the whole.
-// ascii reports the first w+1 bytes proved printable ASCII by the fast
-// path below, so clipRunes need not rescan a prefix cutWindow just proved.
+// The third return reports the first w+1 bytes proved printable ASCII by
+// the fast path below, so clipRunes need not rescan a prefix cutWindow
+// just proved; it is false on every other path. A not-more result is
+// already repaired when repair was asked for, so a caller taking it
+// whole shows valid text.
 func cutWindow(s string, w int, needRepair bool) (string, bool, bool) {
 	if len(s) > w && printableASCIIPrefix(s, w+1) {
 		return s[:w+1], true, true
 	}
 	n := 0
+	valid := true
 	for i := 0; i < len(s); {
-		_, size := utf8.DecodeRuneInString(s[i:])
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size <= 1 {
+			valid = false
+		}
 		n++
 		if n > w {
 			win := s[:i+size]
@@ -233,6 +240,9 @@ func cutWindow(s string, w int, needRepair bool) (string, bool, bool) {
 			return win, true, false
 		}
 		i += size
+	}
+	if needRepair && !valid {
+		return Repair(s), false, false
 	}
 	return s, false, false
 }
@@ -513,7 +523,10 @@ func Clip(s string, max int) string {
 	if len(s) <= max {
 		return Repair(s)
 	}
-	win, _, ascii := cutWindow(s, max, true)
+	win, more, ascii := cutWindow(s, max, true)
+	if !more {
+		return win
+	}
 	return clipRunes(win, max, ascii)
 }
 

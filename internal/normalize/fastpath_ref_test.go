@@ -89,6 +89,11 @@ func TestClipFastPathMatchesGraphemeReference(t *testing.T) {
 		"e\u0301\u0302x",
 		"a\xffb\xffcdefghij",
 		"\xff\xfe ok fine here",
+		// Byte-long but rune-short: the cut must repair on the
+		// not-more path, never return the raw invalid bytes whole.
+		"é\xffé",
+		"ééé",
+		"éé\xff",
 		"日本語テキストですこれは長い行です",
 		strings.Repeat("x", 64),
 		strings.Repeat("ab", 40),
