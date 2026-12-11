@@ -148,7 +148,7 @@ before changing code.
 |---|---|---|
 | `-a, --agents LIST` | auto-detect | `tool`, `tool:model`, `tool@effort`, or `tool:model@effort` entries (`claude:opus-5@xhigh`, `codex@medium`); `mixed` (also `all` or `random`) means every installed agent eligible for auto-detection; opt-in agents must be named explicitly. The model id and effort level are passed to the agent verbatim: gauntlet cannot know which pairs a third-party agent serves, so an unserved value fails at launch. The part after the **last** `@` is the effort, since `:` and `/` occur inside model ids; a model id that itself ends in `@something` therefore cannot be written without an effort. Only `claude`, `codex`, `opencode`, `microagent`, and defined agents with an `effort` list (or an `{effort}` placeholder) accept an effort; the rest refuse at startup. OpenCode 2 requires a model when an effort is specified. Repeatable. |
 | `--bin TOOL=PATH` | none | Run an agent from a specific executable. Repeatable. |
-| `--agent-cmd NAME=ARGV` | none | Define an agent gauntlet does not ship, e.g. `pi='pi -p {prompt}'`. Repeatable; `~/.local/state/gauntlet/agents.json` makes it permanent. |
+| `--agent-cmd NAME=ARGV` | none | Define an agent gauntlet does not ship, for example `pi='pi -p {prompt}'`. Repeatable; `~/.local/state/gauntlet/agents.json` makes it permanent. |
 | `--continue-sessions` | off | Resume each agent's session between reviews (reuses context, bleeds context). Conflicts with `--jobs > 1` and `--stacked-prs`, which require fresh agent sessions for isolated reviews. |
 
 #### Selecting the model for `zcode`
@@ -476,9 +476,9 @@ root may mix it with a variable (`$AGENT_HOME/{dir}/sessions`). `usage.cumulativ
 switches the reader to subtracting a per-session baseline, for a format whose
 counters only ever grow across the whole file rather than resetting per record;
 `usage.header_cwd` says the working directory appears once at the top of a
-session file rather than on every record. `model` (e.g.
+session file rather than on every record. `model` (for example
 `["--model", "{model}"]`) is appended when a spec pins a model, and `effort`
-(e.g. `["--effort", "{effort}"]`) likewise when a spec pins a reasoning
+(for example `["--effort", "{effort}"]`) likewise when a spec pins a reasoning
 effort; without an `effort` list (or an `{effort}` placeholder in `argv`),
 `name:model@effort` is refused at startup. When specified, `model` must contain
 the `{model}` placeholder, and `effort` must contain `{effort}`; neither `model`,

@@ -111,7 +111,7 @@ original directory never moves and no stack branch is merged automatically.
 
 ### How a branch is named
 
-A published layer is named `review/<NN>-<review>-<topic>`, e.g.
+A published layer is named `review/<NN>-<review>-<topic>`, for example
 `review/03-sec-bolide-input-validation`: `NN` is the layer's 1-based schedule
 position, which keeps merge order visible and sortable, and the topic is a
 short slug cut from the commit subject. Later `--max-loops` passes insert the
@@ -533,7 +533,7 @@ rewritten.
 `tokens` and `thinking` are sums over `review_end` events, `thinking` the
 reasoning share of `tokens` where an agent reported a split; a row rebuilt
 from its journal carries both, and a row written before `thinking` existed
-simply omits it. Run summaries and per-agent rows show the share the same
+omits it. Run summaries and per-agent rows show the share the same
 way.
 
 `ins` and `del` carry the same rule through `lines_measured`. Line counts are
