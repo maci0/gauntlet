@@ -173,32 +173,82 @@ func figureChangingSpeedFlags(flags []speedFlag) bool {
 // the timed build: CGO_ENABLED=1 (cgo on where the shipped bench pins
 // it off), a non-empty GOEXPERIMENT (an experiment the shipped build
 // does not carry; recorded in the binary, so a figure beside its
-// version would name it), or GOFLAGS carrying an instrumentation,
-// figure-changing, or build flag. GOFLAGS arrives through the
+// version would name it), GOFIPS140 other than off (the Makefile
+// closes it off; recorded nowhere, so a figure cannot name it), or
+// GOFLAGS carrying an instrumentation, figure-changing, or build
+// flag, or a pinned -benchtime. GOFLAGS arrives through the
 // environment, where speedFlags (dash-led words only) never sees it,
 // the same door makefile_test.go's bench scan covers; a script or
 // workflow line is judged here because no Makefile pin
 // (override GOFLAGS := -mod=readonly) covers it. An empty
 // GOEXPERIMENT= and CGO_ENABLED=0 stay accepted, as there.
+//
+// The value is read off the raw line, not a quote-split field: the
+// shell binds CGO_ENABLED="1" to 1, so a FieldsFunc split on the
+// quote read the value as `"1"` and passed a detector build timed
+// as shipped. GOFLAGS' value is likewise read to the end of its
+// word (or the closing quote), so a quoted "-benchtime 1x" reaches
+// the pin check whole instead of arriving as two fragments.
 func speedLineBuildEnvInstrumented(line string) bool {
-	for _, field := range strings.FieldsFunc(line, func(r rune) bool {
-		switch r {
-		case ' ', '\t', '"', '\'', '`', ';', '&', '|', '(', ')':
-			return true
-		}
-		return false
-	}) {
-		if v, ok := strings.CutPrefix(field, "CGO_ENABLED="); ok && v == "1" {
-			return true
-		}
-		if v, ok := strings.CutPrefix(field, "GOEXPERIMENT="); ok && v != "" {
-			return true
-		}
-		if value, ok := strings.CutPrefix(field, "GOFLAGS="); ok {
-			flags := speedFlags("-x " + value)
-			if instrumentedSpeedFlags(flags) || figureChangingSpeedFlags(flags) {
+	for _, kv := range []struct{ key, bad string }{
+		{"CGO_ENABLED=", "1"},
+		{"GOEXPERIMENT=", ""}, // any non-empty value is bad; "" is the accept
+		{"GOFIPS140=", "!=off"},
+	} {
+		rest := line
+		for {
+			_, after, ok := strings.Cut(rest, kv.key)
+			if !ok {
+				break
+			}
+			rest = after
+			v := strings.TrimLeft(after, "\"'`")
+			if end := strings.IndexFunc(v, func(r rune) bool {
+				switch r {
+				case ' ', '\t', ';', '&', '|', '(', ')', '\'', '"', '`':
+					return true
+				}
+				return false
+			}); end >= 0 {
+				v = v[:end]
+			}
+			v = strings.Trim(v, "\"'`")
+			bad := v != kv.bad
+			if kv.bad == "1" {
+				bad = v == "1"
+			}
+			if kv.bad == "!=off" {
+				bad = v != "" && v != "off"
+			}
+			if bad {
 				return true
 			}
+		}
+	}
+	for rest := line; ; {
+		_, after, ok := strings.Cut(rest, "GOFLAGS=")
+		if !ok {
+			break
+		}
+		rest = after
+		quoted := strings.HasPrefix(after, "\"") || strings.HasPrefix(after, "'")
+		value := strings.TrimLeft(after, "\"'`")
+		if quoted {
+			if end := strings.IndexAny(value, "\"'"); end >= 0 {
+				value = value[:end]
+			}
+		} else {
+			for i := range len(value) {
+				if value[i] == ' ' || value[i] == '\t' {
+					value = value[:i]
+					break
+				}
+			}
+		}
+		value = strings.Trim(value, "\"'`")
+		flags := speedFlags("-x " + value)
+		if instrumentedSpeedFlags(flags) || figureChangingSpeedFlags(flags) || benchtimePinned(value) {
+			return true
 		}
 	}
 	return false
@@ -498,6 +548,15 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"GOFLAGS without a build change beside bench", "GOFLAGS=-mod=readonly $(GO) test -bench=. ./...", false},
 		{"cgo off beside bench", "CGO_ENABLED=0 $(GO) test -bench=. ./...", false},
 		{"empty goexperiment beside bench", "GOEXPERIMENT= $(GO) test -bench=. ./...", false},
+		{"cgo quoted on beside bench", "CGO_ENABLED=\"1\" $(GO) test -bench=. ./...", true},
+		{"cgo single-quoted on beside bench", "CGO_ENABLED='1' $(GO) test -bench=. ./...", true},
+		{"goexperiment quoted beside bench", "GOEXPERIMENT=\"simd\" $(GO) test -bench=. ./...", true},
+		{"gofips beside bench", "GOFIPS140=inprocess $(GO) test -bench=. ./...", true},
+		{"gofips off beside bench", "GOFIPS140=off $(GO) test -bench=. ./...", false},
+		{"GOFLAGS benchtime pinned beside bench", "GOFLAGS=-benchtime=1x $(GO) test -bench=. ./...", true},
+		{"GOFLAGS benchtime space quoted beside bench", "GOFLAGS=\"-benchtime 1x\" $(GO) test -bench=. ./...", true},
+		{"GOFLAGS race quoted beside bench", "GOFLAGS=\"-race\" $(GO) test -bench=. ./...", true},
+		{"GOFLAGS calibrated benchtime beside bench", "GOFLAGS=-benchtime=1s $(GO) test -bench=. ./...", false},
 		{"count repeats beside bench", "$(GO) test -bench=. -count=3 ./...", false},
 		{"cpuprofile=false names a file, not off", "$(GO) test -cpuprofile=false -race ./...", true},
 		{"bench=0 beside race still a speed pairing", "$(GO) test -bench=0 -race ./...", true},

@@ -209,10 +209,41 @@ func probeBenchmark(b *testing.B, miss, hit []string) {
 	}
 	// Prefix heads gh[pousr]_: each variant is its own hint case, so a
 	// variant dropped from the switch escapes a probe that names only ghp_.
+	// The hint alone is not enough: a variant narrowed in the regex
+	// (gho_ dropped from gh[pousr]_) still sets its hint bit here while
+	// the timed loop's bare-token work silently vanishes, so each
+	// variant at minimum token length is pinned to its exact redacted
+	// form, as the {16,} prefix probes below pin the others.
 	for _, head := range []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_"} {
 		in := "zz" + head + "zz"
 		if got, want := secretHintsOf(in), (secretHints{prefix: true}); got != want {
 			b.Fatalf("isolated %s probe %q: secretHintsOf = %+v, want %+v", head, in, got, want)
+		}
+		tok := head + "0123456789abcdef"
+		if got := RedactSecrets(tok); got != Redacted {
+			b.Fatalf("prefix probe: RedactSecrets(%q) = %q, want %q (a dropped gh variant drops its pass from the timed loop)", tok, got, Redacted)
+		}
+	}
+	// Value-length boundary: secretValueMin (8) is each pass's gate, so
+	// an 8-byte value must redact and a 7-byte one must stand, per pass
+	// family. A boundary drift in one pass (assign exempted, say) would
+	// otherwise read as that pass's speed moving while the seeded
+	// hit lines — all comfortably over the minimum — stay green.
+	for _, tc := range []struct{ in, want string }{
+		{"API_KEY=12345678", "API_KEY=" + Redacted},
+		{"API_KEY=1234567", "API_KEY=1234567"},
+		{"myagent --api-key 12345678", "myagent --api-key " + Redacted},
+		{"myagent --api-key 1234567", "myagent --api-key 1234567"},
+		{"Authorization: Bearer 12345678", "Authorization: Bearer " + Redacted},
+		{"Authorization: Bearer 1234567", "Authorization: Bearer 1234567"},
+		// The assignment pattern's value class excludes the single
+		// quote, so a single-quoted value never matches and stands;
+		// pinning it keeps a widened class (which would redact more
+		// and cost more per line) from passing as a speed change.
+		{"API_KEY='abcd1234efgh'", "API_KEY='abcd1234efgh'"},
+	} {
+		if got := RedactSecrets(tc.in); got != tc.want {
+			b.Fatalf("value-length probe: RedactSecrets(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 	// First-byte table: a trigram whose first byte leaves secretTrigRound
