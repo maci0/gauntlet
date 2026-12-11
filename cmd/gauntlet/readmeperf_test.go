@@ -44,8 +44,20 @@ func readmeShotImg(shot string) *regexp.Regexp {
 // the box is reserved before the picture loads.
 func TestReadmeScreenshotsAreSizedForTheirWidth(t *testing.T) {
 	assets := filepath.Join(moduleRoot(t), "assets")
+	// Memoized per name: the variant loop, the WebP twin loop, and the
+	// height lookup below each ask for the same PNGs, and re-reading the
+	// largest them on every ask re-paid the disk read for a cached answer
+	// the second time.
+	type pngInfo struct {
+		w, h  uint32
+		bytes int64
+	}
+	pngCache := map[string]pngInfo{}
 	pngSize := func(name string) (uint32, uint32, int64) {
 		t.Helper()
+		if info, ok := pngCache[name]; ok {
+			return info.w, info.h, info.bytes
+		}
 		b, err := os.ReadFile(filepath.Join(assets, name))
 		if err != nil {
 			t.Fatalf("reading assets/%s: %v", name, err)
@@ -59,7 +71,9 @@ func TestReadmeScreenshotsAreSizedForTheirWidth(t *testing.T) {
 		if binary.BigEndian.Uint32(b[16:20]) == 0 {
 			t.Fatalf("assets/%s declares a zero width in its IHDR, so the height scaling below divides by zero", name)
 		}
-		return binary.BigEndian.Uint32(b[16:20]), binary.BigEndian.Uint32(b[20:24]), int64(len(b))
+		info := pngInfo{binary.BigEndian.Uint32(b[16:20]), binary.BigEndian.Uint32(b[20:24]), int64(len(b))}
+		pngCache[name] = info
+		return info.w, info.h, info.bytes
 	}
 	readme := readRepoFile(t, filepath.Join(moduleRoot(t), "README.md"))
 	for _, shot := range []string{"dashboard", "launcher"} {

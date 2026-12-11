@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -116,11 +117,19 @@ func (r *Runner) openNextLocked(lane int) (loopNo int, opened bool) {
 		order = resume
 	} else {
 		order = append([]string(nil), r.cfg.Reviews...)
+		// Same key construction as the sequential shuffle in loop.go: the
+		// prefix is fixed for the whole shuffle, so it is built once and
+		// only the per-step index is formatted, into a reused buffer.
+		// fmt.Sprintf per step boxed both ints through the format engine
+		// per review; the key bytes fed to drawIndex are identical, so a
+		// seeded run replays exactly. stackPass, not ResumeLoops+loopNo:
+		// the handoff count comes from disk, and the plain sum wraps at
+		// MaxInt to a negative pass whose shuffle disagrees with the
+		// sequential schedule.
+		keyPrefix := "shuffle\x00" + strconv.Itoa(r.stackPass(loopNo)) + "\x00"
+		keyBuf := make([]byte, 0, len(keyPrefix)+20)
 		for i := len(order) - 1; i > 0; i-- {
-			// stackPass, not ResumeLoops+loopNo: the handoff count comes
-			// from disk, and the plain sum wraps at MaxInt to a negative
-			// pass whose shuffle disagrees with the sequential schedule.
-			key := fmt.Sprintf("shuffle\x00%d\x00%d", r.stackPass(loopNo), i)
+			key := string(strconv.AppendInt(append(keyBuf[:0], keyPrefix...), int64(i), 10))
 			j := drawIndex(r.seed, key, i+1)
 			order[i], order[j] = order[j], order[i]
 		}

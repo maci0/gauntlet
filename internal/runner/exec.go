@@ -725,17 +725,24 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 
 // containsFoldASCII reports whether needle (lowercase ASCII) occurs in
 // s under ASCII case folding, without allocating. A non-ASCII byte never
-// matches an ASCII needle letter.
+// matches an ASCII needle letter. The scan gates on needle's first byte
+// (either case) before comparing the rest, so a line with no 'o' costs one
+// comparison per byte instead of a folded compare per position; the
+// benchmark in attribution_test.go pins the saving.
 func containsFoldASCII(s, needle string) bool {
 	if len(needle) == 0 {
 		return true
 	}
+	first, upperFirst := needle[0], needle[0]
+	if 'a' <= upperFirst && upperFirst <= 'z' {
+		upperFirst -= 'a' - 'A'
+	}
 	for i := 0; i+len(needle) <= len(s); i++ {
-		if c := s[i]; c >= 0x80 {
+		if c := s[i]; c != first && c != upperFirst {
 			continue
 		}
 		ok := true
-		for j := 0; j < len(needle); j++ {
+		for j := 1; j < len(needle); j++ {
 			c := s[i+j]
 			if 'A' <= c && c <= 'Z' {
 				c += 'a' - 'A'
