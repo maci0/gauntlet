@@ -57,6 +57,15 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   recorded `asmflags=…` and scoped-coverage flags (`coverpkg`,
   `covermode`, `coverbindir`, `coverprofile`) beside the figure; `-pgo`
   and `-overlay` stamp no setting, so the guards refuse them instead.
+- The scripts job and the dist jobs' short steps (`make smoke`, the sbom
+  presence check) now print a start/wall line per step, on failure as well
+  as on success, like the Go gate's stamped steps: they ran as one-line
+  `run:` steps with no recorded time, so a slow or failing scripts leg left
+  no per-step time to read. Each captures its status, prints elapsed
+  unconditionally, and exits with it; the shell script lint folds its
+  shellcheck, node drift, and `node --check` statuses into the same shape
+  instead of exiting early on drift.
+  `TestScriptsStepsAreStampedLikeTheGoGate` pins it.
 - Every stamped CI gate step (`make check`, `test`, `cover`, `artifacts`,
   `repro`, and the `vulnscan` scan) now prints its elapsed time on failure
   as well as on success: the steps ran under `bash -e`, so a failing

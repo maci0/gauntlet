@@ -1575,7 +1575,11 @@ func TestCoverLogIsUploadedFromTheLegThatRunsCover(t *testing.T) {
 // after it, and exit that status, so a failing step still prints its time
 // (under `bash -e` a bare make line would stop the body before the echo).
 // The counts are pinned together: a new stamped step in the old shape is
-// caught by the capture count disagreeing with the stamp count.
+// caught by the capture count disagreeing with the stamp count. The shell
+// script lint step is the one stamp whose capture is not `|| rc=$?` on the
+// make line: it runs several commands and folds their statuses into `rc`
+// by hand, so it is counted separately and its single `rc=0` seed plus its
+// `exit "$rc"` are what pair with its stamp.
 func testStampedStepsFailClosed(t *testing.T, name, text string) {
 	t.Helper()
 	stamps := strings.Count(text, "started=$(date +%s)")
@@ -1584,9 +1588,104 @@ func testStampedStepsFailClosed(t *testing.T, name, text string) {
 	if stamps == 0 {
 		t.Fatalf("%s has no stamped gate step, so its elapsed pin below covers nothing", name)
 	}
-	if captures != stamps || exits != stamps {
-		t.Errorf("%s: %d stamped steps but %d status captures and %d exits: every stamped step must do `make ... || rc=$?`, print elapsed, then exit that status, or a failure under bash -e prints no elapsed",
+	if name == "ci.yml" {
+		// One multi-command step seeds `rc=0` on its own line instead of
+		// capturing on the command line, and captures with `|| rc=$?` on
+		// its shellcheck and node lines: two captures for one stamp, so
+		// the step contributes one more capture than stamp and the totals
+		// balance only with that seed counted. A bare `rc=0; cmd || rc=$?`
+		// line also carries the seed, so the seed is counted by the lone
+		// `rc=0` line, not by the capture prefix.
+		scr, ok := workflowJob(text, "scripts")
+		if !ok {
+			t.Fatal("ci.yml has no scripts job")
+		}
+		if !strings.Contains(scr, "scripts shell lint: wall") {
+			t.Error("ci.yml scripts job shell lint step has no stamped wall line")
+		}
+		seeds := strings.Count(text, "\n          rc=0\n")
+		// 19 stamps, 21 captures, 1 lone seed: the hand-folded step holds
+		// two of the captures (both `|| rc=$?` lines), so captures exceed
+		// stamps by exactly the seed count plus one.
+		if seeds != 1 || captures != stamps+seeds+1 {
+			t.Errorf("%s: %d stamped steps, %d status captures and %d lone `rc=0` seeds: every stamped step must capture its status (the hand-folded shell lint seeds once and captures per command), print elapsed, then exit that status, or a failure under bash -e prints no elapsed",
+				name, stamps, captures, seeds)
+		}
+	} else if captures != stamps || exits != stamps {
+		t.Errorf("%s: %d stamped steps but %d status captures and %d exits: every stamped step must do `... || rc=$?`, print elapsed, then exit that status, or a failure under bash -e prints no elapsed",
 			name, stamps, captures, exits)
+	}
+	if exits != stamps {
+		t.Errorf("%s: %d stamped steps but %d exits: every stamped step must exit its captured status after printing elapsed, or a failure prints its time and still reads green",
+			name, stamps, exits)
+	}
+}
+
+// The scripts job and the dist jobs' short steps are stamped like the Go
+// gate's long ones. Before this, the scripts job ran ruff, ty, yamllint,
+// both shell lints, the shell script lint, and site-check as one-line
+// `run:` steps with no start or elapsed anywhere, and `make smoke` plus
+// the sbom presence check in both dist jobs were one-liners too: a slow
+// or failing scripts leg kept no per-step time to read, and a smoke
+// failure printed no elapsed beside the artifacts/repro stamps around it.
+// Every gate step in ci.yml now leaves a start/wall line, on failure as
+// well as on success, and a one-line `run: make` or `run: uvx` left behind
+// is the shape that regresses it.
+func TestScriptsStepsAreStampedLikeTheGoGate(t *testing.T) {
+	text := workflowText(t, "ci.yml")
+	for _, want := range []string{
+		"scripts ruff check: wall",
+		"scripts ruff format: wall",
+		"scripts ty: wall",
+		"scripts yamllint: wall",
+		"scripts check-workflow-shell: wall",
+		"scripts check-readme-shell: wall",
+		"scripts shell lint: wall",
+		"scripts site-check: wall",
+		"smoke: wall",
+		"sbom check: wall",
+	} {
+		if n := strings.Count(text, want); want == "smoke: wall" || want == "sbom check: wall" {
+			if n != 2 {
+				t.Errorf("ci.yml has %d %q lines, want 2 (dist and repro-macos)", n, want)
+			}
+		} else if n != 1 {
+			t.Errorf("ci.yml has %d %q lines, want 1 (scripts job)", n, want)
+		}
+	}
+	for _, bare := range []string{
+		"run: make smoke",
+		"run: make site-check",
+		"run: make check-workflow-shell",
+		"run: make check-readme-shell",
+		"run: uvx ruff",
+		"run: uvx yamllint",
+		"run: test -s dist/sbom.json",
+	} {
+		if strings.Contains(text, bare) {
+			t.Errorf("ci.yml still runs %q unstamped: a one-line gate step prints no start/elapsed on failure", bare)
+		}
+	}
+	// The shell script lint folds its commands into `rc` by hand: a bare
+	// `exit 1` on the node drift would stop before the elapsed echo, and a
+	// later `node --check` under a failed shellcheck would mask the first
+	// failure. Pin the fold: drift sets `rc=1`, each check runs only while
+	// `rc` is still 0, and the one exit is the captured status.
+	scr, ok := workflowJob(text, "scripts")
+	if !ok {
+		t.Fatal("ci.yml has no scripts job")
+	}
+	for _, want := range []string{
+		"rc=1\n",
+		`node --check examples/zcode/macos/zcode-keyring.cjs || rc=$?`,
+		"scripts shell lint: wall",
+	} {
+		if !strings.Contains(scr, want) {
+			t.Errorf("ci.yml scripts shell lint step missing %q: its failure must still print elapsed and exit the captured status", want)
+		}
+	}
+	if strings.Contains(scr, "exit 1\n") {
+		t.Error("ci.yml scripts shell lint step still exits early on node drift, before its elapsed line")
 	}
 }
 

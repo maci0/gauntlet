@@ -622,8 +622,8 @@ func TestSiteCheckRunsInCIScriptsJobAndCheckScripts(t *testing.T) {
 		t.Error("make check-scripts must depend on site-check, so the site config is dry-run validated locally")
 	}
 	ci := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
-	if !strings.Contains(ci, "run: make site-check") {
-		t.Error("ci.yml's scripts job must run make site-check, so a rejected site config fails the pull request")
+	if !strings.Contains(ci, "make site-check") || strings.Contains(ci, "run: make site-check") {
+		t.Error("ci.yml's scripts job must run make site-check as a stamped gate step, so a rejected site config fails the pull request and leaves its wall time")
 	}
 }
 
@@ -637,8 +637,8 @@ func TestReadmeShellRunsInCIScriptsJobAndCheckScripts(t *testing.T) {
 		t.Error("make check-scripts must depend on check-readme-shell, so the README sh blocks are linted locally")
 	}
 	ci := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
-	if !strings.Contains(ci, "run: make check-readme-shell") {
-		t.Error("ci.yml's scripts job must run make check-readme-shell, so a rejected README block fails the pull request")
+	if !strings.Contains(ci, "make check-readme-shell") || strings.Contains(ci, "run: make check-readme-shell") {
+		t.Error("ci.yml's scripts job must run make check-readme-shell as a stamped gate step, so a rejected README block fails the pull request and leaves its wall time")
 	}
 }
 
@@ -847,6 +847,10 @@ func analysisCommand(line string) (string, bool) {
 		if strings.Contains(trimmed[:i], "$(") && strings.Contains(cmd, "--version") {
 			continue
 		}
+		// A stamped step folds the status into `rc` (`cmd || rc=$?`): the
+		// suffix is the stamp's, not the check's, so it is trimmed before
+		// the command is compared against check-scripts.
+		cmd = strings.TrimSuffix(cmd, " || rc=$?")
 		return cmd, true
 	}
 	return "", false

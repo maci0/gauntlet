@@ -203,28 +203,64 @@ jobs:
       # track versions inside `run:` steps. Rule selection lives in
       # pyproject.toml, which both uvx ruff and a local ruff read, and in
       # .yamllint for the workflow step.
-      - run: uvx ruff@0.16.4 check scripts
-      - run: uvx ruff@0.16.4 format --check scripts
+      # Every scripts step is stamped like the Go gate's: a step that prints
+      # no start/elapsed leaves the job that ends last with no recorded time
+      # to compare against, and a failure under `bash -e` before any stamp
+      # would hide which step consumed the job. Each step captures its
+      # status, prints elapsed unconditionally, and exits with it
+      # (TestScriptsStepsAreStampedLikeTheGoGate).
+      - run: |
+          started=$(date +%s)
+          rc=0; uvx ruff@0.16.4 check scripts || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts ruff check: wall ${elapsed}s started ${started}"
+          exit "$rc"
+      - run: |
+          started=$(date +%s)
+          rc=0; uvx ruff@0.16.4 format --check scripts || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts ruff format: wall ${elapsed}s started ${started}"
+          exit "$rc"
       # rich has type information, so ty needs it installed to see it.
-      - run: uvx --with rich==15.0.0 ty@1.3.0 check scripts
+      - run: |
+          started=$(date +%s)
+          rc=0; uvx --with rich==15.0.0 ty@1.3.0 check scripts || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts ty: wall ${elapsed}s started ${started}"
+          exit "$rc"
       # A malformed workflow is a syntax error nothing else in this repository
       # can see: the Go build never reads it, and the job it breaks is the one
       # already running. .github rather than .github/workflows, so
       # dependabot.yml is covered by the same command. --strict makes a
       # warning fail, so the config carries no output nobody reads. Rule
       # selection lives in .yamllint.
-      - run: uvx yamllint@1.38.0 --strict .github
+      - run: |
+          started=$(date +%s)
+          rc=0; uvx yamllint@1.38.0 --strict .github || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts yamllint: wall ${elapsed}s started ${started}"
+          exit "$rc"
       # A `run:` body is shell too, and four of the five in this repository
       # decide what a tagged release publishes: the release notes, the tag
       # guard, the smoke test, and the publish step. yamllint reads the YAML
       # around a body and nothing read the shell inside it, so the same
       # shellcheck that covers shots.sh covers each of them, through the
       # Makefile that `make check-scripts` runs the same way.
-      - run: make check-workflow-shell
+      - run: |
+          started=$(date +%s)
+          rc=0; make check-workflow-shell || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts check-workflow-shell: wall ${elapsed}s started ${started}"
+          exit "$rc"
       # The README's fenced sh blocks are shell a user pastes, install block
       # included; the same target check-scripts depends on lints each block
       # under -s sh, so a defect there fails the pull request that wrote it.
-      - run: make check-readme-shell
+      - run: |
+          started=$(date +%s)
+          rc=0; make check-readme-shell || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts check-readme-shell: wall ${elapsed}s started ${started}"
+          exit "$rc"
       # Preinstalled on the Ubuntu runner image; shots.sh and the zcode
       # launcher are the shell scripts in the tree. `--enable=all` turns on
       # every optional check
@@ -246,14 +282,18 @@ jobs:
           SHELLCHECK_VERSION: "0.11.0"
           NODE_VERSION: "v22.23.4"
         run: |
+          started=$(date +%s)
+          rc=0
           # The lines below print which shellcheck and node the runner image
           # carries. They mask a status on purpose, because there is nothing
           # to fail on in a version print, so SC2312 is silenced here rather
           # than reshaped into a second copy of the command CI runs.
           # shellcheck disable=SC2312
           echo "shellcheck $(shellcheck --version | awk '/^version:/ {print $2}') (pin ${SHELLCHECK_VERSION})"
-          shellcheck --enable=all --exclude=SC2250,SC2292 scripts/*.sh
-          shellcheck --enable=all --exclude=SC2250,SC2292 examples/zcode/macos/zcode
+          shellcheck --enable=all --exclude=SC2250,SC2292 scripts/*.sh || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            shellcheck --enable=all --exclude=SC2250,SC2292 examples/zcode/macos/zcode || rc=$?
+          fi
           # shellcheck disable=SC2312
           echo "node $(node --version) (pin ${NODE_VERSION})"
           # Node is the one runner-image tool no action installs here (see
@@ -269,14 +309,23 @@ jobs:
           if [ "$nodever" != "${NODE_VERSION}" ]; then
             echo "check-scripts: node is $nodever, pin is ${NODE_VERSION}" >&2
             echo "update NODE_VERSION in the Makefile, .node-version, and this env together" >&2
-            exit 1
+            rc=1
+          elif [ "$rc" -eq 0 ]; then
+            node --check examples/zcode/macos/zcode-keyring.cjs || rc=$?
           fi
-          node --check examples/zcode/macos/zcode-keyring.cjs
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts shell lint: wall ${elapsed}s started ${started}"
+          exit "$rc"
       # The site config is validated by the pinned wrangler's dry run, the
       # same target `make check-scripts` depends on, so a config the
       # deployed wrangler rejects fails on the pull request rather than at
       # the deploy that publishes it. npx comes with the runner's node.
-      - run: make site-check
+      - run: |
+          started=$(date +%s)
+          rc=0; make site-check || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts site-check: wall ${elapsed}s started ${started}"
+          exit "$rc"
 
   dist:
     runs-on: ubuntu-24.04
@@ -327,8 +376,18 @@ jobs:
       # test. The check is the Makefile's, so the job cannot drift from the one
       # a contributor runs before tagging, and the asset name stays owned by
       # host-artifact. Stamp is VERSION=ci, the same value dist just used.
-      - run: make smoke VERSION=ci
-      - run: test -s dist/sbom.json
+      - run: |
+          started=$(date +%s)
+          rc=0; make smoke VERSION=ci || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "smoke: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"
+      - run: |
+          started=$(date +%s)
+          rc=0; test -s dist/sbom.json || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "sbom check: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"
       # A reproducibility claim nobody tests is decoration: same source, two
       # paths, different locale and TZ, must give byte-identical binaries, for
       # every platform dist ships.
@@ -389,8 +448,18 @@ jobs:
           elapsed=$(( $(date +%s) - started ))
           echo "artifacts: wall ${elapsed}s started ${started} (${{ runner.os }})"
           exit "$rc"
-      - run: make smoke VERSION=ci
-      - run: test -s dist/sbom.json
+      - run: |
+          started=$(date +%s)
+          rc=0; make smoke VERSION=ci || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "smoke: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"
+      - run: |
+          started=$(date +%s)
+          rc=0; test -s dist/sbom.json || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "sbom check: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"
       - run: |
           started=$(date +%s)
           rc=0; make repro || rc=$?
