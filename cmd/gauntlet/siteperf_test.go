@@ -124,17 +124,16 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 	if pic == "" {
 		t.Fatal("the screenshot has no picture element, so WebP-capable browsers download the PNG")
 	}
-	for _, want := range []string{
-		`<source type="image/webp" srcset="dashboard-928.webp 928w, dashboard-1856.webp 1856w, dashboard.webp 2574w">`,
-		`sizes="(max-width: 960px) calc(100vw - 32px), 928px"`,
-	} {
-		if !strings.Contains(siteShotImgRe.FindString(pic)+pic, want) && !strings.Contains(pic, want) {
-			t.Errorf("the screenshot picture does not declare %s: %s", want, pic[:min(len(pic), 200)])
-		}
-	}
-	// A picture source without sizes inherits the img's; the source here
-	// must not claim a different candidate set than the img fallback.
-	if strings.Contains(pic, `sizes=`) && !strings.Contains(pic, `sizes="(max-width: 960px) calc(100vw - 32px), 928px"`) {
-		t.Error("the WebP source demotes the column's sizes, so the browser picks the wrong candidate width")
+	// The source carries its own sizes, identical to the img's. Omitting it
+	// is not inheritance in Chromium/Firefox, which default a source with no
+	// sizes to 100vw, so a 1440px DPR-1 viewport downloads the 1856w WebP
+	// (67694 bytes) for a 928px slot instead of the 928w one (27350 bytes).
+	// Safari inherits the img's sizes and the HTML spec now does too, but
+	// the explicit attribute is the only spelling every engine reads alike.
+	// The img check above already holds the img's sizes; this holds the
+	// source's, so dropping either is a failure rather than a silent demotion.
+	wantSource := `<source type="image/webp" srcset="dashboard-928.webp 928w, dashboard-1856.webp 1856w, dashboard.webp 2574w" sizes="(max-width: 960px) calc(100vw - 32px), 928px">`
+	if !strings.Contains(pic, wantSource) {
+		t.Errorf("the WebP source does not declare %s: %s", wantSource, pic[:min(len(pic), 200)])
 	}
 }
