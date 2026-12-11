@@ -204,6 +204,11 @@ func packageTarget(raw json.RawMessage) bool {
 // section declarations. A truncated JSON manifest supplies no invented fields.
 func packageMetadata(s *signals, rel string, head []byte) {
 	name := foldKey(filepath.Base(rel))
+	// Hoisted out of the section loop below and the JSON branch: testFixture
+	// folds the full path (NFC+lower+NFC) and the TOML loop called it once per
+	// section heading, so a manifest with many sections paid the fold per
+	// heading for a value that cannot change within one file.
+	inFixture := testFixture(rel)
 	switch name {
 	case "package.json", "plugin.json":
 		var pkg struct {
@@ -223,7 +228,7 @@ func packageMetadata(s *signals, rel string, head []byte) {
 		if json.Unmarshal(head, &pkg) != nil {
 			return
 		}
-		if !testFixture(rel) && testCommand(pkg.Scripts["test"]) {
+		if !inFixture && testCommand(pkg.Scripts["test"]) {
 			s.mark["test_runner"] = 1
 		}
 		if pkg.Version != "" {
@@ -247,7 +252,7 @@ func packageMetadata(s *signals, rel string, head []byte) {
 			line = strings.TrimSpace(line)
 			if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 				section = line
-				if !testFixture(rel) && (section == "[tool.pytest.ini_options]" || section == "[tool:pytest]") {
+				if !inFixture && (section == "[tool.pytest.ini_options]" || section == "[tool:pytest]") {
 					s.mark["test_runner"] = 1
 				}
 				if section == "[build-system]" || section == "[metadata]" {

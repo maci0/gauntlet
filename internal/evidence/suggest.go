@@ -1696,9 +1696,12 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		kinds := classifyPath(rel, lower)
 		// A settled domain scan reads nothing more from this head, so the
 		// mask testSignals builds for it is dead work: pass a flag instead
-		// of a mask the domain scan will not use.
+		// of a mask the domain scan will not use. domPath is the one
+		// domainPath verdict peek shares with both domainSettled checks
+		// below; it was re-evaluated per check over the same lowered path.
+		domPath := domainPath.MatchString(lower)
 		var code []byte
-		if !legacy || !domainSettled(s, lower) {
+		if !legacy || !domainSettled(s, domPath) {
 			code = testSignalsFolded(s, rel, head, lower, name, ext, isTest, kinds)
 		} else {
 			code = domainMask(s, rel, head, lower, ext, isTest, kinds)
@@ -1732,7 +1735,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 			markFound(s, search, asciiFold(scratch[:0], head))
 		} else {
 			sourceImportsFolded(s, rel, head, ext, isTest, kinds.fixture)
-			if !domainSettled(s, lower) {
+			if !domainSettled(s, domPath) {
 				domainSignalsFolded(s, rel, head, code, lower)
 			}
 			search := wanted
