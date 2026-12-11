@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -243,69 +244,63 @@ func (r lingeringReader) Final() (int, int) { return r.base.Final() }
 // context ends, so settle returning at all is the join doing its work; a
 // settle that skipped the wait would return with the goroutine still up.
 func TestUsageWatchSettleJoinsWatcherAndIsIdempotent(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	exited := make(chan struct{})
-	release := make(chan struct{})
-	w := &usageWatch{
-		reader:  lingeringReader{base: replayReader{script: nil, final: [2]int{7, 3}}, exited: exited, release: release},
-		publish: func(int, int) {},
-	}
-	w.stop = cancel
-	started := make(chan struct{})
-	w.done.Go(func() {
-		close(started)
-		w.reader.Run(ctx, w.report)
-	})
-	<-started
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		exited := make(chan struct{})
+		release := make(chan struct{})
+		w := &usageWatch{
+			reader:  lingeringReader{base: replayReader{script: nil, final: [2]int{7, 3}}, exited: exited, release: release},
+			publish: func(int, int) {},
+		}
+		w.stop = cancel
+		w.done.Go(func() { w.reader.Run(ctx, w.report) })
 
-	// Settle runs in its own goroutine while the reader lingers on
-	// release: a settle that skipped the join returns at once, one that
-	// joins stays parked until the reader finishes. The park is proven
-	// by polling a short window (a joining settle cannot return at all
-	// before release, so the window cannot false-fail), then the reader
-	// is released and settle must return with the final reading and
-	// only after the watcher goroutine exited.
-	type settledResult struct{ tokens, thinking int }
-	settled := make(chan settledResult, 1)
-	settleStarted := make(chan struct{})
-	go func() {
-		close(settleStarted)
-		tokens, thinking := w.settle()
-		settled <- settledResult{tokens, thinking}
-	}()
-	<-settleStarted
-	deadline := time.Now().Add(100 * time.Millisecond)
-	for time.Now().Before(deadline) {
+		// Settle runs in its own goroutine while the reader lingers on
+		// release: a settle that skipped the join returns at once, one
+		// that joins stays parked until the reader finishes. Parked is
+		// decided by quiescence, not by a wall-clock window: under load
+		// the settle goroutine may not be scheduled within a fixed
+		// window, and the old poll passed a settle that simply had not
+		// run yet. synctest's bubble schedules every goroutine until
+		// each is durably blocked, so once Wait returns, a join-
+		// skipping settle has already returned and a joining settle
+		// is parked inside halt.
+		type settledResult struct{ tokens, thinking int }
+		settled := make(chan settledResult, 1)
+		go func() {
+			tokens, thinking := w.settle()
+			settled <- settledResult{tokens, thinking}
+		}()
+		synctest.Wait()
 		select {
 		case r := <-settled:
 			t.Fatalf("settle returned (%d,%d) while the watcher was still lingering; the join was skipped", r.tokens, r.thinking)
 		default:
 		}
-		time.Sleep(time.Millisecond)
-	}
-	close(release)
-	select {
-	case r := <-settled:
-		if r.tokens != 7 || r.thinking != 3 {
-			t.Fatalf("settle = (%d,%d), want the final reading (7,3)", r.tokens, r.thinking)
+		close(release)
+		select {
+		case r := <-settled:
+			if r.tokens != 7 || r.thinking != 3 {
+				t.Fatalf("settle = (%d,%d), want the final reading (7,3)", r.tokens, r.thinking)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("settle never returned after the watcher was released")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("settle never returned after the watcher was released")
-	}
-	// The join has happened: the watcher goroutine ran to its end before
-	// settle returned, so nothing can still publish a tick for this review
-	// onto whatever runs next.
-	select {
-	case <-exited:
-	default:
-		t.Fatal("settle returned before the watcher goroutine exited")
-	}
-	if tokens, thinking := w.settle(); tokens != 7 || thinking != 3 {
-		t.Fatalf("second settle = (%d,%d), want (7,3)", tokens, thinking)
-	}
-	// halt after settle is the deferred pair in the launch path: cancelling
-	// an already-cancelled context and waiting a finished group is a no-op.
-	w.halt()
+		// The join has happened: the watcher goroutine ran to its end before
+		// settle returned, so nothing can still publish a tick for this review
+		// onto whatever runs next.
+		select {
+		case <-exited:
+		default:
+			t.Fatal("settle returned before the watcher goroutine exited")
+		}
+		if tokens, thinking := w.settle(); tokens != 7 || thinking != 3 {
+			t.Fatalf("second settle = (%d,%d), want (7,3)", tokens, thinking)
+		}
+		// halt after settle is the deferred pair in the launch path: cancelling
+		// an already-cancelled context and waiting a finished group is a no-op.
+		w.halt()
+	})
 }
 
 // Concurrent reports must publish in the order they raised best: the inline
