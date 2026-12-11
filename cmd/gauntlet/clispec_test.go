@@ -1222,6 +1222,80 @@ func TestLockedStreamSerializesWholeCalls(t *testing.T) {
 	}
 }
 
+// TestBuildSemcodeIndexHonorsTheLaneCap pins the fan-out cap beside the
+// every-job-once test above: with the lane count set below the directory
+// count, only that many indexers run at once (the surplus waits rather than
+// oversubscribing the CPUs the process may run on), and every directory
+// still gets exactly one build once a lane frees. The gated fake holds its
+// lane until released, so a third starter appears in the log while the gate
+// is shut exactly when the cap is missing.
+func TestBuildSemcodeIndexHonorsTheLaneCap(t *testing.T) {
+	const lanes, dirs = 2, 6
+	prev := semcodeIndexLanes
+	semcodeIndexLanes = func() int { return lanes }
+	t.Cleanup(func() { semcodeIndexLanes = prev })
+
+	bindir := t.TempDir()
+	gate := t.TempDir()
+	body := "printf '%s' \"$$\" > \"$SEMC_LOG/$$\"\n" +
+		"while [ ! -e \"$SEMC_GATE/open\" ]; do sleep 0.01; done\n" +
+		"exit 0\n"
+	fake := filepath.Join(bindir, "semcode-index")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bindir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SEMC_LOG", gate)
+	t.Setenv("SEMC_GATE", gate)
+
+	runs := make([]*dirRun, dirs)
+	for i := range runs {
+		runs[i] = &dirRun{dir: t.TempDir()}
+	}
+	openGate := func() { _ = os.WriteFile(filepath.Join(gate, "open"), nil, 0o644) }
+	defer openGate()
+	done := make(chan int, 1)
+	go func() {
+		var out bytes.Buffer
+		done <- buildSemcodeIndex(t.Context(), &out, runs)
+	}()
+	count := func() int {
+		entries, _ := os.ReadDir(gate)
+		n := 0
+		for _, e := range entries {
+			if e.Name() != "open" {
+				n++
+			}
+		}
+		return n
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for count() < lanes {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d index jobs started, want the %d capped lanes in flight", count(), lanes)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Hold the lanes shut a beat: an uncapped fan-out starts every directory
+	// at once, so the count climbs past the cap while the gate is shut.
+	time.Sleep(300 * time.Millisecond)
+	if n := count(); n != lanes {
+		t.Fatalf("%d index jobs started under a %d-lane cap, want exactly %d in flight", n, lanes, lanes)
+	}
+	openGate()
+	select {
+	case code := <-done:
+		if code != exitOK {
+			t.Fatalf("capped multi-dir index returned %d, want %d", code, exitOK)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("buildSemcodeIndex did not return after the gate opened")
+	}
+	if n := count(); n != dirs {
+		t.Fatalf("%d distinct index jobs ran under the cap, want every directory once (%d)", n, dirs)
+	}
+}
+
 // overlapWriter parks its first Write until released, reporting whether
 // a second Write entered while the first was still in flight.
 type overlapWriter struct {

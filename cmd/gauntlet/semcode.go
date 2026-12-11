@@ -33,6 +33,13 @@ var semcodeIndexTimeout = 30 * time.Minute
 // closed. It is runx.WaitGrace; a var only so tests can shrink it.
 var indexerWait = runx.WaitGrace
 
+// semcodeIndexLanes caps how many indexer processes run at once. It defaults
+// to availableCPUs (pick.go): the live GOMAXPROCS reading capped by the
+// affinity-mask NumCPU, so a process pinned to few CPUs spawns few indexers
+// rather than one per --dirs entry. A var so tests can set it past, or
+// below, the machine's CPU count.
+var semcodeIndexLanes = func() int { return availableCPUs() }
+
 // semcodeIndexer is the helper --semcode builds the index with. Named once so
 // the check run() makes before taking the locks, the one buildSemcodeIndex
 // makes when it gets there, and the dry-run warning in dryRun cannot each go
@@ -43,14 +50,18 @@ const semcodeIndexer = "semcode-index"
 // reviews can answer call-graph and type queries from an index.
 //
 // The builds are independent (one tree each) and the indexer is CPU/disk
-// bound, so they run concurrently: N directories cost one build's wall time
-// instead of N. Output still goes to the terminal through runIndexer's
-// DisplayWriters, so concurrent streams interleave line-wise as parallel
-// reviews' output already does; the failure report names the first failing
-// directory in run order, not whichever goroutine finished first. The
-// per-directory timeout and the parent-context interrupt keep the sequential
-// verdicts: a parent cancel still answers exitInterrupted before any
-// per-directory failure is reported.
+// bound, so they run concurrently through a semaphore capped at
+// semcodeIndexLanes: on a machine with more CPUs than directories every
+// build starts at once, and on one with fewer the surplus waits instead of
+// oversubscribing the CPUs the process may run on. Every directory still
+// gets exactly one build; the cap changes only how many run at once. Output
+// still goes to the terminal through runIndexer's DisplayWriters, so
+// concurrent streams interleave line-wise as parallel reviews' output
+// already does; the failure report names the first failing directory in run
+// order, not whichever goroutine finished first. The per-directory timeout
+// and the parent-context interrupt keep the sequential verdicts: a parent
+// cancel still answers exitInterrupted before any per-directory failure is
+// reported.
 func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 	idx := agent.Resolve(semcodeIndexer)
 	if idx == "" {
@@ -64,9 +75,24 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 		timedOut bool
 	}
 	results := make([]result, len(runs))
+	lanes := semcodeIndexLanes()
+	if lanes < 1 {
+		lanes = 1
+	}
+	if lanes > len(runs) {
+		lanes = len(runs)
+	}
+	sem := make(chan struct{}, lanes)
 	var wg sync.WaitGroup
 	for i, d := range runs {
 		wg.Go(func() {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				results[i] = result{code: 1}
+				return
+			}
 			ictx, cancel := context.WithTimeout(ctx, semcodeIndexTimeout)
 			code := runIndexer(ictx, idx, []string{"-s", "."}, d.dir)
 			// The deadline is latched by the context that fired it, so reading it
