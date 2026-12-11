@@ -103,10 +103,48 @@ func TestWorkflowsPinSupplyChain(t *testing.T) {
 	}
 }
 
+// The shipped microarchitecture level (GOAMD64=v1, GOARM64=v8.0) is pinned
+// once, in the Makefile, and every workflow build reaches it through a make
+// target. A workflow that set GOAMD64 or GOARM64 itself would build or test
+// at a different level than the release ships — or fault on older CPUs —
+// with nothing red: make dist verifies the level in the assets it builds,
+// not in a benchmark or test binary a workflow compiled beside it. Read
+// over every workflow, so the next one added is covered; a mention in a
+// comment is not a setting.
+func TestWorkflowsDoNotOverrideTheShippedMicroarchitectureLevel(t *testing.T) {
+	dir := filepath.Join(moduleRoot(t), ".github", "workflows")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files int
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".yml") {
+			continue
+		}
+		files++
+		name := ent.Name()
+		for i, line := range strings.Split(readRepoFile(t, filepath.Join(dir, name)), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			for _, level := range []string{"GOAMD64=", "GOARM64="} {
+				if strings.Contains(line, level) {
+					t.Errorf("%s:%d: workflow sets %s; the shipped level is the Makefile's pin (GOAMD64=v1, GOARM64=v8.0), reached through make, not set here", name, i+1, strings.TrimSuffix(level, "="))
+				}
+			}
+		}
+	}
+	if files == 0 {
+		t.Fatal("no workflow files under .github/workflows")
+	}
+}
+
 // An action step is spelled two ways: `- uses:` on its own line, or a bare
 // `uses:` under a `- name:` step. The pin check must read both, or the bare
 // spelling — the release job's attestation step, running with id-token —
-// sits outside the SHA pin and a tag there passes unnoticed.
+// escapes the SHA pin and a tag there passes unnoticed.
 func TestWorkflowUsesReaderCoversEveryUsesLine(t *testing.T) {
 	readRef := func(line string) string {
 		m := workflowUses.FindStringSubmatch(line)
