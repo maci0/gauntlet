@@ -1377,9 +1377,13 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 	case len(changed) > 0:
 		s.churn = true
 		for _, rel := range changed {
-			// rel is folded once below; nfcPath+foldKey per file would
-			// re-NFC and re-scan the same string.
-			s.hot[fileExt(foldKey(nfcPath(rel)))]++
+			// Only the extension's bytes are read, off the tail: foldKey
+			// over the whole path (NFC+lower+NFC, or a copy when it holds
+			// an uppercase byte) per changed file bought nothing the tail
+			// fold does not. The extension is ASCII-safe to fold alone:
+			// NFC composes within it, lowercasing cannot cross the '.',
+			// and a non-ASCII suffix folds exactly as the whole path did.
+			s.hot[foldKey(fileExt(nfcPath(rel)))]++
 		}
 	}
 	return s, errors.Join(err, peekErr, churnErr)
