@@ -47,7 +47,7 @@ func TestCumulativeBucketSaturates(t *testing.T) {
 	tel.reviews[point{"a", "r", "ok"}] = 2
 	want := `gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="a",gauntlet_review="r",le="5"} 9223372036854775807`
 	found := false
-	for _, l := range strings.Split(tel.exposition(), "\n") {
+	for l := range strings.SplitSeq(tel.exposition(), "\n") {
 		if l == want {
 			found = true
 		}

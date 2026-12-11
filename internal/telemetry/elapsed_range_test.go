@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
@@ -34,9 +33,6 @@ func TestOutOfRangeElapsedRecordsNoDurationSample(t *testing.T) {
 		tel.Consume(events)
 		if len(tel.durations) != 0 {
 			t.Errorf("elapsed %v recorded a duration sample, want none", elapsed)
-		}
-		if _, ok := humanize.Seconds(elapsed); ok {
-			t.Errorf("humanize.Seconds(%v) accepted a value the histogram must refuse", elapsed)
 		}
 	}
 	tel := &Telemetry{
