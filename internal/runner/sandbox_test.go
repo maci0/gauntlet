@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -141,5 +142,110 @@ func TestSandboxCommitInLinkedWorktree(t *testing.T) {
 	res := runProc(ctx, procOpts{Argv: []string{"sh", "-c", "printf changed > main.go && git add main.go && git -c commit.gpgsign=false commit -qm changed"}, Dir: wt.Dir, Timeout: 30 * time.Second})
 	if res.Err != nil || res.ExitCode != 0 {
 		t.Fatalf("linked worktree commit: %+v", res)
+	}
+}
+
+// TestPutBackHandsEveryJobOnce pins the runLane put-back: an item taken,
+// then returned when the finish flag tripped between the take and the
+// run, must be in the queue exactly once (at the head of its lane's
+// share), in running not at all, and still takeable in its scheduled
+// slot. The concurrent drains take and settle directly and never reach
+// this path, so a put-back that left the item in running as well, or
+// queued it behind its lane's later items, passed them while Unfinished
+// counted the job twice or handed a successor a reordered batch.
+func TestPutBackHandsEveryJobOnce(t *testing.T) {
+	reviews := []string{"aa-review", "ab-review", "ac-review", "ad-review", "ae-review", "af-review", "ag-review"}
+	r := &Runner{bus: NewBus(), st: &Stats{}, roll: newRolling()}
+	r.cfg = Config{Jobs: 2, Reviews: reviews, MaxLoops: 1}
+
+	// Open loop 1 through a real take, as runLane does.
+	first, ok := r.nextFor(context.Background(), 0)
+	if !ok {
+		t.Fatal("lane 0 took nothing from an opened loop")
+	}
+	r.pendingMu.Lock()
+	queuedBefore := append([]laneItem(nil), r.roll.queue...)
+	r.pendingMu.Unlock()
+	lane0Before := make([]laneItem, 0)
+	for _, q := range queuedBefore {
+		if q.lane == 0 {
+			lane0Before = append(lane0Before, q)
+		}
+	}
+	if len(lane0Before) == 0 {
+		t.Fatal("no lane-0 item queued behind the taken one; the head-of-share order is untestable")
+	}
+
+	r.putBack(first)
+
+	r.pendingMu.Lock()
+	queued := append([]laneItem(nil), r.roll.queue...)
+	running := append([]laneItem(nil), r.roll.running...)
+	r.pendingMu.Unlock()
+	if slices.Contains(running, first) {
+		t.Fatalf("put-back job %+v is still in running", first)
+	}
+	if n := 0; func() int {
+		for _, q := range queued {
+			if q == first {
+				n++
+			}
+		}
+		return n
+	}() != 1 {
+		t.Fatalf("put-back job %+v is not in the queue exactly once: %v", first, queued)
+	}
+	lane0After := make([]laneItem, 0)
+	for _, q := range queued {
+		if q.lane == 0 {
+			lane0After = append(lane0After, q)
+		}
+	}
+	wantLane0 := append([]laneItem{first}, lane0Before...)
+	if !slices.Equal(lane0After, wantLane0) {
+		t.Fatalf("lane 0 queued after put-back = %v, want taken item first then %v", lane0After, lane0Before)
+	}
+	// Cross-lane order untouched: lane 1's items keep queue order.
+	var lane1Before, lane1After []laneItem
+	for _, q := range queuedBefore {
+		if q.lane == 1 {
+			lane1Before = append(lane1Before, q)
+		}
+	}
+	for _, q := range queued {
+		if q.lane == 1 {
+			lane1After = append(lane1After, q)
+		}
+	}
+	if !slices.Equal(lane1After, lane1Before) {
+		t.Fatalf("lane 1 order moved: %v, want %v", lane1After, lane1Before)
+	}
+
+	// Takeable where scheduled: lane 0's next take is the put-back item.
+	again, ok := r.nextFor(context.Background(), 0)
+	if !ok {
+		t.Fatal("lane 0 took nothing after the put-back")
+	}
+	if again != first {
+		t.Fatalf("lane 0 retook %+v, want the put-back %+v", again, first)
+	}
+	// Settle it, then drain lane 0 fully: every lane-0 job once.
+	r.settle(again, Result{Review: again.review, Status: StatusOK})
+	settled := map[laneItem]int{again: 1}
+	for {
+		q, ok := r.nextFor(context.Background(), 0)
+		if !ok {
+			break
+		}
+		settled[q]++
+		r.settle(q, Result{Review: q.review, Status: StatusOK})
+	}
+	for _, want := range wantLane0 {
+		if n := settled[want]; n != 1 {
+			t.Fatalf("job %+v handed out %d times after put-back, want once", want, n)
+		}
+	}
+	if len(r.Unfinished()) != len(lane1Before) {
+		t.Fatalf("Unfinished = %v, want lane 1's %d queued jobs only", r.Unfinished(), len(lane1Before))
 	}
 }

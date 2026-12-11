@@ -26,6 +26,41 @@ var (
 	pinnedAction = regexp.MustCompile(`^[A-Za-z0-9._/-]+@[0-9a-f]{40}$`)
 )
 
+// The exported level (GOAMD64=v1, GOARM64=v8.0) is a pin only while no
+// ambient flag can move it. GOFLAGS is exported as -mod=readonly, but a
+// compiler flag rides in GOFLAGS in the wild (d=checkptr builds do), and
+// one naming a microarchitecture would build and test at a different
+// level than the release ships — or fault on older CPUs — with the env
+// pin still reading v1 to every recipe-env check below. So the exported
+// GOFLAGS line itself must name no level spelling, and the level pins
+// must stay exported beside it.
+func TestMakefileLevelPinCannotBeOverriddenByGOFLAGS(t *testing.T) {
+	text := makefileText(t)
+	recipe := ""
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "GOFLAGS :=") {
+			recipe = line
+			break
+		}
+	}
+	if recipe == "" {
+		t.Fatal("Makefile assigns no GOFLAGS; the level pin rides beside it and needs its value named")
+	}
+	if !strings.Contains(recipe, "-mod=readonly") {
+		t.Errorf("GOFLAGS assignment %q must keep -mod=readonly as its whole value beside the level pins", recipe)
+	}
+	for _, level := range []string{"GOAMD64", "GOARM64", "-march", "-mcpu", "-mavx", "-mfma", "target-cpu", "native"} {
+		if strings.Contains(recipe, level) {
+			t.Errorf("GOFLAGS export %q names %q: a level spelling in the GOFLAGS value moves the shipped ISA without moving the pin", recipe, level)
+		}
+	}
+	for _, pin := range []string{"export GOAMD64 := v1", "export GOARM64 := v8.0"} {
+		if !strings.Contains(text, pin) {
+			t.Errorf("Makefile missing %q: the shipped level pin itself moved", pin)
+		}
+	}
+}
+
 // Every Go job compiles this tree, so the first `go` command in it downloads
 // the whole module graph from the proxy. actions/setup-go caches that graph,
 // keyed on go.sum, the way the scripts job already caches uv's tools: a

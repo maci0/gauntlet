@@ -134,6 +134,33 @@ func (r *Runner) openNextLocked(lane int) (loopNo int, opened, mine bool) {
 	return loopNo, true, slices.ContainsFunc(ro.queue, func(q laneItem) bool { return q.lane == lane })
 }
 
+// putBack returns a taken item to the head of its lane's queued share and
+// wakes the lanes, so no taken item is lost from every loop count. The item
+// leaves running in the same locked section: left in both, Unfinished would
+// count it twice while the queue hands it out once. Head of its lane's
+// share, not the tail: queue order is loop then schedule position, the
+// order a same-lane successor reads it in, so any item still queued behind
+// it stays behind it. Only this lane takes its items, so no other lane's
+// items move.
+func (r *Runner) putBack(q laneItem) {
+	r.pendingMu.Lock()
+	ro := r.roll
+	if i := slices.Index(ro.running, q); i >= 0 {
+		ro.running = slices.Delete(ro.running, i, i+1)
+	}
+	at := len(ro.queue)
+	for i, queued := range ro.queue {
+		if queued.lane == q.lane {
+			at = i
+			break
+		}
+	}
+	ro.queue = slices.Insert(ro.queue, at, q)
+	close(ro.wake)
+	ro.wake = make(chan struct{})
+	r.pendingMu.Unlock()
+}
+
 // settle files one lane review's result against its loop and wakes the lanes
 // waiting on it.
 func (r *Runner) settle(q laneItem, res Result) {
@@ -223,18 +250,8 @@ func (r *Runner) runLane(ctx context.Context, wt *gitx.Worktree, lane int) {
 			return
 		}
 		if r.finish.Load() {
-			// Another lane's probe tripped while this lane was taking: put
-			// the item back and wake the lanes, so no taken item is lost
-			// from every loop count.
-			r.pendingMu.Lock()
-			ro := r.roll
-			if i := slices.Index(ro.running, q); i >= 0 {
-				ro.running = slices.Delete(ro.running, i, i+1)
-			}
-			ro.queue = append(ro.queue, q)
-			close(ro.wake)
-			ro.wake = make(chan struct{})
-			r.pendingMu.Unlock()
+			// Another lane's probe tripped while this lane was taking.
+			r.putBack(q)
 			return
 		}
 		if q.parts > 0 {
