@@ -2810,6 +2810,27 @@ func TestSummaryDurationRejectsUnrepresentableElapsed(t *testing.T) {
 	}
 }
 
+// TestSummaryDurationRoundTripsMeasuredElapsed pins the writer/reader pair:
+// a Duration the process measured, stored as float64 seconds, reads back as
+// that Duration. 1ns is the smallest nonzero report a writer can make (see
+// humanize.Seconds), and 1.001s is the value whose float64 product lands
+// just below the measured nanoseconds and truncates a nanosecond short
+// unless Seconds rounds.
+func TestSummaryDurationRoundTripsMeasuredElapsed(t *testing.T) {
+	for _, want := range []time.Duration{
+		time.Nanosecond,
+		1001 * time.Millisecond,
+		123456789 * time.Nanosecond,
+		time.Hour + time.Nanosecond,
+		90 * time.Minute,
+	} {
+		s := Summary{Elapsed: want.Seconds()}
+		if got, ok := s.Duration(); !ok || got != want {
+			t.Fatalf("Duration() from %v seconds = %v, %v; want %v, true", s.Elapsed, got, ok, want)
+		}
+	}
+}
+
 func TestSummaryDurationFallsBackToInstants(t *testing.T) {
 	est := time.FixedZone("EST", -5*3600)
 	edt := time.FixedZone("EDT", -4*3600)
