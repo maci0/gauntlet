@@ -1133,9 +1133,12 @@ func (m *model) footerReadings() []string {
 		// MinInt, so a NaN fraction (a zero Started against a zero now is
 		// 0/0 in seconds) would print that sentinel beside a meter that
 		// correctly read empty. clamp01 maps NaN to 0 with the bar.
-		pctNum := int(clamp01(frac) * 100)
+		// Round to nearest (+0.5 before the truncating cast), as meter does
+		// and as fmtRate does for the figures beside it: truncating reads
+		// 99.97% as "99%" beside a full bar and 159.98% as "159% over".
+		pctNum := int(clamp01(frac)*100 + 0.5)
 		if frac >= 1 {
-			pctNum = int(min(frac, 1e15) * 100)
+			pctNum = int(min(frac, 1e15)*100 + 0.5)
 		}
 		pct := renderPalette(paletteValue, fmt.Sprintf("%d%%", pctNum))
 		if frac >= 1 {

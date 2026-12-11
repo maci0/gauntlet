@@ -910,7 +910,12 @@ func (l *laneState) sampleRate(tokens int, at time.Time) {
 		// real change. The weights say how much of the new reading the
 		// number carries.
 		rate := float64(d) / dt
-		if l.tokenRate == 0 {
+		// Reseed rather than smooth on any reading no measurement yields:
+		// a non-finite or negative seed would otherwise carry through
+		// every later blend, since none of the weights is zero, and the
+		// aggregate would report it as a live rate. rate itself is finite
+		// here: dt >= rateWindow and d is a bounded token delta.
+		if l.tokenRate <= 0 || math.IsNaN(l.tokenRate) || math.IsInf(l.tokenRate, 0) {
 			l.tokenRate = rate
 		} else {
 			l.tokenRate = rateWeightPrev*l.tokenRate + rateWeightNew*rate
