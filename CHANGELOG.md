@@ -22,6 +22,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.61.1
+
+### Security
+
+- Release binaries are built with Go 1.27.5, which fixes GO-2026-7052 in
+  `net/http` reached through the update check.
+
 ## 1.61.0
 
 ### Added
