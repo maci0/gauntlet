@@ -43,6 +43,9 @@ names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
   `make verify`. The Go half of the tree needs none of them. macOS ships no
   shellcheck: `brew install shellcheck`. Node's pin is in `.node-version`
   (read by nvm/fnm/volta) and must match `NODE_VERSION` in the Makefile.
+  Python is pinned in `.python-version`; with uv installed, the declared
+  interpreter is fetched on demand, and `make doctor` reports when neither a
+  local Python nor uv can provide it.
 
 ## Build and test
 

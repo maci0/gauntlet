@@ -1604,7 +1604,7 @@ func TestToolchainPreflightsDoNotRequireTheTestScratchDirectory(t *testing.T) {
 			t.Errorf("make %s must not depend on test-tmpdir (%s): it runs no test and needs no scratch directory", target, line)
 		}
 	}
-	for _, target := range []string{"test", "test-pkg", "cover", "tidy", "vet"} {
+	for _, target := range []string{"test", "test-pkg", "bench", "cover", "tidy", "vet"} {
 		if line := dependencies(target); !strings.Contains(line, "test-tmpdir") {
 			t.Errorf("make %s must create the test scratch directory it hands to go (%s)", target, line)
 		}
@@ -1952,6 +1952,7 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 		"command -v git",        //
 		`gitwant="2.24"`,        // the floor gauntlet doctor enforces (gitx.MinVersion)
 		"command -v uvx",        // as check-scripts reads it
+		"uv python find",        // the .python-version interpreter uv resolves for check-scripts
 		"command -v shellcheck", // as check-scripts reads it
 		"command -v node",       // as check-scripts reads it
 		"command -v npx",        // as site-check and site-deploy read it

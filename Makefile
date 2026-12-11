@@ -382,7 +382,7 @@ test-fast: ## run one package's tests without the race detector: make test-fast 
 # test (TestMakefileSpeedFiguresRunInShippedMode) is the only sanctioned
 # exception set: test, test-pkg, cover, bench-local, and the shipped build.
 .PHONY: bench
-bench: | toolchain-min
+bench: | toolchain-min test-tmpdir
 bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./internal/journal [RUN=BenchmarkNameRegex]
 	$(call NEEDS_PKG,bench)
 	@pat='$(if $(RUN),$(RUN),.)'; \
@@ -1289,6 +1289,12 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		ok "uvx (uv $$(uv --version 2>/dev/null | awk '{print $$2}'), CI pins $(UV_VERSION))"; \
 	else \
 		bad "uvx" "install uv $(UV_VERSION): https://docs.astral.sh/uv/getting-started/installation/" "check-scripts, fmt-scripts, verify"; \
+	fi; \
+	pywant=$$(awk '{print; exit}' .python-version 2>/dev/null); \
+	if [ -n "$$pywant" ] && command -v uv >/dev/null 2>&1 && uv python find --no-project "$$pywant" >/dev/null 2>&1; then \
+		ok "Python $$pywant (.python-version; uv resolves it for check-scripts)"; \
+	else \
+		bad "Python $$pywant (.python-version)" "install Python $$pywant, or install uv so 'uv python install $$pywant' fetches it" "check-scripts, fmt-scripts, verify"; \
 	fi; \
 	if command -v shellcheck >/dev/null 2>&1; then \
 		ok "shellcheck $$(shellcheck --version 2>/dev/null | awk '/^version:/ {print $$2}') (pin $(SHELLCHECK_VERSION))"; \
