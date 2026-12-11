@@ -50,20 +50,33 @@ var version = "dev"
 
 // writeRecorder wraps a writer and remembers its first failure, so a
 // stream of unchecked line writes can report a dead destination once, at
-// the end, instead of every caller checking after its own line. It sits
-// under report.Serialized's lock, so concurrent writers reach it one at a
-// time and no lock of its own is needed.
+// the end, instead of every caller checking after its own line. Writers
+// reach it under report.Serialized's lock, but the run's tail reads the
+// failure without that lock and signal handlers are not joined before it
+// runs, so Err is guarded by mu and read through firstErr.
 type writeRecorder struct {
 	W   io.Writer
+	mu  sync.Mutex
 	Err error
 }
 
 func (w *writeRecorder) Write(p []byte) (int, error) {
 	n, err := w.W.Write(p)
-	if err != nil && w.Err == nil {
-		w.Err = err
+	if err != nil {
+		w.mu.Lock()
+		if w.Err == nil {
+			w.Err = err
+		}
+		w.mu.Unlock()
 	}
 	return n, err
+}
+
+// firstErr returns the first write failure recorded, synchronised with Write.
+func (w *writeRecorder) firstErr() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.Err
 }
 
 func main() {
@@ -1017,11 +1030,11 @@ func run(argv []string) (code int) {
 	if reloadFailed {
 		code = exitFail
 	}
-	if console.Err != nil && lastFailExit() == "" {
+	if err := console.firstErr(); err != nil && lastFailExit() == "" {
 		// The reporter and the summary above wrote unchecked, so this is
 		// the first signal that stdout died: name it once and fail on it
 		// rather than exiting on the reviews as though the report landed.
-		msg := fmt.Sprintf("cannot write the run report: %v", console.Err)
+		msg := fmt.Sprintf("cannot write the run report: %v", err)
 		fmt.Fprintln(os.Stderr, msg)
 		replaceExit("failed", msg, "")
 		exitState.lastWrite = msg
