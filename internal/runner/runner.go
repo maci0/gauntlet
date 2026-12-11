@@ -8,7 +8,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -202,6 +205,53 @@ var ErrDirtyTree = errors.New("--jobs > 1 needs a clean working tree")
 // it, so no caller can multiply the launches one review gets past it.
 const maxRetriesReruns = 5
 
+// pendingMutex guards the queue state (pending, taken, roll, resume).
+// It is reentrant because nextFor holds it across openNextLocked, which
+// calls order, which locks it again to take the resume queue; a plain
+// sync.Mutex deadlocks there and parks every lane behind it. Only the
+// owning goroutine may re-enter: an Unlock that drops the count to zero
+// releases the inner lock, and a nested Lock by the same goroutine bumps
+// the count instead. The goroutine id is read from its own stack, the
+// only identity sync exposes for this. Ceiling: the id parse runs on
+// every Lock call, so prefer it only where a nested acquire is proven.
+type pendingMutex struct {
+	inner sync.Mutex
+	owner atomic.Uint64
+	depth atomic.Int32
+}
+
+func goroutineID() uint64 {
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	fields := strings.Fields(string(buf[:n]))
+	if len(fields) < 2 {
+		return 0
+	}
+	id, err := strconv.ParseUint(fields[1], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return id
+}
+
+func (m *pendingMutex) Lock() {
+	id := goroutineID()
+	if id != 0 && m.owner.Load() == id && m.depth.Load() > 0 {
+		m.depth.Add(1)
+		return
+	}
+	m.inner.Lock()
+	m.owner.Store(id)
+	m.depth.Store(1)
+}
+
+func (m *pendingMutex) Unlock() {
+	if m.depth.Add(-1) == 0 {
+		m.owner.Store(0)
+		m.inner.Unlock()
+	}
+}
+
 // Runner executes Config until it is stopped, the loop limit is reached, or
 // the runtime budget runs out.
 type Runner struct {
@@ -263,7 +313,7 @@ type Runner struct {
 	// can appear twice (a weighted review) and only one occurrence retires
 	// when its result is recorded.
 	taken     []queued
-	pendingMu sync.Mutex
+	pendingMu pendingMutex
 	pending   []queued
 	// queueSeq mints queued identities. It never resets: setPending arms a
 	// new loop over the same taken list, and an identity reused across
