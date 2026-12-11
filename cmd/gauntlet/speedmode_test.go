@@ -716,7 +716,7 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"target-specific pin", "bench: GOAMD64 := v3", true},
 		{"quoted level", `GOAMD64="v3" go test -bench=. ./...`, true},
 		{"make expansion names no level", "GOAMD64=$(GOAMD64) go test -bench=. ./...", false},
-		{"expansion of another variable names no level here", "GOAMD64=$(LEVEL) go test -bench=. ./...", false},
+		{"expansion of another variable names a level here", "GOAMD64=$(LEVEL) go test -bench=. ./...", true},
 		{"target-specific expansion of another variable", "bench: GOAMD64 := $(LEVEL)", true},
 		{"comment naming a level", "# a GOAMD64=v3 left behind once would differ", false},
 		{"immediate assignment", "GOAMD64 ::= v3", true},
@@ -726,6 +726,18 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"target-specific shell", "bench: GOAMD64 != v3", true},
 		{"quoted level without trailing space", `GOAMD64="v3"`, true},
 		{"quoted shipped level without trailing space", `GOAMD64="v1"`, false},
+		// A $-value other than the self-expansion names no level on
+		// its line, but only the self-expansion defers to the pin the
+		// probe reads: a shell prefix expands in the recipe shell to
+		// a level no probe sees, so it refuses like the literal it
+		// would produce. Without this, GOAMD64=$(shell echo v3)
+		// beside a bench timed v3 while reading as shipped.
+		{"shell command substitution level", "GOAMD64=$(shell echo v3) go test -bench=. ./...", true},
+		{"shell variable level", "GOAMD64=$v3 go test -bench=. ./...", true},
+		{"shell braced variable level", "GOAMD64=${LVL} go test -bench=. ./...", true},
+		{"plain assignment expansion level", "GOAMD64=$(LEVEL)", true},
+		{"plain assignment shell expansion level", "GOAMD64 = $(shell echo v3)", true},
+		{"arm shell variable level", "GOARM64=$v9 go test -bench=. ./...", true},
 		{"bad level in trailing comment", "GOAMD64 := v1 # GOAMD64=v3", false},
 		{"exported shell pin at wrong level", "export GOAMD64=v3 go test -bench=. ./...", true},
 		{"env prefix at wrong level", "env GOAMD64=v3 go test -bench=. ./...", true},
@@ -996,9 +1008,13 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 // names no level here; its effective value is the probe's job. A
 // target-specific expansion names one it wherever the expansion's
 // variable is defined ("bench: GOAMD64 := $(LEVEL)" with LEVEL := v3
-// times v3), so it counts here even though the probe never sees it;
-// a global expansion of another variable still names no level on its
-// own line and is left to the probe, which reads its effective value.
+// times v3), so it counts here even though the probe never sees it.
+// Every other $-value counts beside it: a global expansion of
+// another variable, a shell "$v3", and a command substitution each
+// expand to a level no probe reads on the line that carries them
+// (a recipe or script prefix is never the probe's effective value),
+// so deferring them read a non-shipped level as shipped; only the
+// self-expansion defers, to the pin the probe reads.
 // Comment lines name no assignment either: the Makefile explains
 // GOAMD64=v3 in one, and a scan that judged prose would fail the tree
 // it guards. The scan skips a comment's tail of a live line too: a
@@ -1047,16 +1063,28 @@ func nonShippedISALevel(text string) (string, bool) {
 				}
 				value = strings.Trim(value, "\"'`")
 				if strings.HasPrefix(value, "$") {
-					// A make expansion names no level on this line,
-					// except target-specific: "bench: GOAMD64 :=
-					// $(LEVEL)" times whatever LEVEL holds, and the
-					// probe never sees it. A self-expansion
-					// ("GOAMD64=$(GOAMD64)", the Makefile's kv line)
-					// defers to the pin the probe reads.
-					if strings.Contains(line, ":") && !strings.HasPrefix(value, "$"+kv.key) && !strings.HasPrefix(value, "${"+kv.key) {
-						return kv.key + "=" + value, true
+					// A $-value names no level this line can read,
+					// except the self-expansion ("GOAMD64=$(GOAMD64)",
+					// the Makefile's kv line), whose effective value
+					// is the pin the probe reads. Every other $-value
+					// refuses: a target-specific make value ("bench:
+					// GOAMD64 := $(LEVEL)" times whatever LEVEL
+					// holds) never reaches the probe, and a shell
+					// prefix ("GOAMD64=$(shell echo v3) ...",
+					// "GOAMD64=$v3 ...") expands in the recipe shell
+					// to a level no probe reads either, so deferring
+					// them read a non-shipped level as shipped. The
+					// self-expansion is the only deferral a line in
+					// this tree needs.
+					// The value cut above stops at ')', so the
+					// self-expansion arrives as "$(GOAMD64" with
+					// its close paren gone; match that truncated
+					// form exactly, or $(GOAMD64X) would pass on
+					// the prefix alike.
+					if value == "$("+kv.key || value == "$"+kv.key || value == "${"+kv.key+"}" {
+						continue
 					}
-					continue
+					return kv.key + "=" + value, true
 				}
 				if value != kv.want {
 					return kv.key + "=" + value, true
