@@ -62,6 +62,7 @@ func TestBackoffReplaysFromTheSeed(t *testing.T) {
 	}
 
 	r1, r2 := build(11), build(11)
+	baseDelay, maxDelay := retryDelays()
 	for _, review := range []string{"aa-review", "zz-review"} {
 		for attempt := range 3 {
 			d1 := r1.backoff(review, attempt)
@@ -69,24 +70,26 @@ func TestBackoffReplaysFromTheSeed(t *testing.T) {
 				t.Fatalf("backoff(%s, %d) differs between seeded runners: %s",
 					review, attempt, d1)
 			}
-			// The ceiling is min(base<<attempt, retryMaxDelay) computed by
+			// The ceiling is min(base<<attempt, maxDelay) computed by
 			// doubling under the cap: a bare shift wraps negative at
 			// attempt 31 for the 5s base (5s<<31 < 0), which would read a
 			// correct capped wait as out of range. Doubling here mirrors
-			// backoff's own growth without the wrap.
-			ceiling := retryBaseDelay
+			// backoff's own growth without the wrap. Reads go through
+			// retryDelays: a plain read of retryBaseDelay would race a
+			// concurrent setRetryDelays under retryDelayMu.
+			ceiling := baseDelay
 			for range attempt {
-				if ceiling >= retryMaxDelay {
+				if ceiling >= maxDelay {
 					break
 				}
 				ceiling += ceiling
 			}
-			if ceiling > retryMaxDelay {
-				ceiling = retryMaxDelay
+			if ceiling > maxDelay {
+				ceiling = maxDelay
 			}
-			if d1 < retryBaseDelay/2 || d1 > ceiling {
+			if d1 < baseDelay/2 || d1 > ceiling {
 				t.Fatalf("backoff(%s, %d) = %s outside [%s, %s]",
-					review, attempt, d1, retryBaseDelay/2, ceiling)
+					review, attempt, d1, baseDelay/2, ceiling)
 			}
 		}
 	}
@@ -94,9 +97,9 @@ func TestBackoffReplaysFromTheSeed(t *testing.T) {
 		r1.backoff("zz-review", 0) == r1.backoff("qq-review", 0) {
 		t.Fatal("distinct reviews all drew identical jitter; keys are not mixing")
 	}
-	if d := r1.backoff("aa-review", -1); d < retryBaseDelay/2 || d > retryBaseDelay {
+	if d := r1.backoff("aa-review", -1); d < baseDelay/2 || d > baseDelay {
 		t.Fatalf("backoff with negative attempt = %s, want within [%s, %s]",
-			d, retryBaseDelay/2, retryBaseDelay)
+			d, baseDelay/2, baseDelay)
 	}
 }
 

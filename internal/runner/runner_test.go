@@ -1151,9 +1151,9 @@ echo "RESULT: no-changes"`)
 
 	cfg := baseConfig(t, repo, set, []string{"sec-review"}, bin)
 	cfg.Retries = 2
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 	r, got := runRecorded(t, cfg)
 
 	if c := r.Stats().Counts(); c.OK != 1 || c.Failures() != 0 {
@@ -1239,9 +1239,9 @@ func TestReviewEventsCarryThePromptFingerprint(t *testing.T) {
 }
 
 func TestRetryStopsAtRuntimeBudget(t *testing.T) {
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 
 	for _, tc := range []struct {
 		name          string
@@ -1305,9 +1305,9 @@ func TestRetryStopsAtRuntimeBudget(t *testing.T) {
 }
 
 func TestRetryWithoutSnapshotDoesNotRepeatWrites(t *testing.T) {
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 
 	for _, fallback := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fallback=%t", fallback), func(t *testing.T) {
@@ -1347,9 +1347,9 @@ exit 1`)
 // hang rather than report: finishing at all is the assertion, and the waits
 // it asked for are the seeded ones.
 func TestRetryBackoffWaitsOnTheBusClock(t *testing.T) {
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Hour
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Hour, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 
 	repo := testRepo(t)
 	set, _ := promptSet(t, "sec-review")
@@ -1388,9 +1388,9 @@ func TestRetryBackoffWaitsOnTheBusClock(t *testing.T) {
 // cancel is what ended the review, so recording the attempt's own failure
 // would count an operator quit as a review the repository did not pass.
 func TestReviewCanceledDuringRetryBackoffIsInterrupted(t *testing.T) {
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Hour
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Hour, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 
 	repo := testRepo(t)
 	set, _ := promptSet(t, "sec-review")
@@ -1515,9 +1515,9 @@ exit 1`)
 	cfg := baseConfig(t, repo, set, []string{"sec-review"}, bin)
 	cfg.Jobs = 2
 	cfg.Retries = 2
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 	r := runQuiet(t, cfg)
 
 	if c := r.Stats().Counts(); c.OK != 1 || c.Failures() != 0 {
@@ -1581,9 +1581,9 @@ exit 1`)
 
 	cfg := baseConfig(t, repo, set, []string{"sec-review"}, bin)
 	cfg.Retries = 2
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 	r := runQuiet(t, cfg)
 
 	if c := r.Stats().Counts(); c.OK != 1 || c.Failures() != 0 {
@@ -1645,9 +1645,9 @@ echo "RESULT: no-changes"`)
 	cfg := baseConfig(t, repo, set, []string{"a-review", "b-review"}, bin)
 	cfg.ContinueSessions = true
 	cfg.Retries = 2
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 	// ResumeQueue pins the order: schedule() shuffles otherwise, and the
 	// assertion is that b-review's first try resumes a-review's session.
 	cfg.ResumeQueue = []string{"a-review", "b-review"}
@@ -2754,9 +2754,9 @@ echo "RESULT: changed=1"`)
 // journal has to be able to pair every review_end with the review_start it
 // closes, which it cannot when the count restarts at one.
 func TestFallbackContinuesTheAttemptSequence(t *testing.T) {
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 
 	dir := testRepo(t)
 	set, _ := promptSet(t, "sec-review")
@@ -2799,9 +2799,9 @@ exit 1`)
 // retry on the same agent is that shape, and the fallback above is the other
 // one, so the documented rule is pinned here for the same-agent case.
 func TestRetriedAttemptPublishesASupersededStart(t *testing.T) {
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 
 	dir := testRepo(t)
 	set, _ := promptSet(t, "sec-review")
