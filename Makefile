@@ -27,6 +27,13 @@ override GOFLAGS := -mod=readonly
 export GOFLAGS
 export GOWORK := off
 export GOTOOLCHAIN := local
+# `make build` names the host binary `gauntlet` and links a per-GOOS mode, so
+# an inherited GOOS/GOARCH would silently produce a foreign binary under the
+# host name (and, on Linux, an `exe` mode rather than the `pie` `dist` ships
+# for that GOOS). Close both here, the way GOAMD64 is closed below: cross
+# builds set them per target in `dist`/`repro`, where the asset name says so.
+unexport GOOS
+unexport GOARCH
 # GOENV=off closes the whole ambient `go env` file, not only the settings
 # named below: the file outranks an exported variable (an empty
 # GOEXPERIMENT exported here still loses to a GOEXPERIMENT=loopvar the file
@@ -888,7 +895,7 @@ install: build ## install into $(BINDIR) (BINDIR defaults to $(HOME)/.local/bin)
 
 .PHONY: clean
 clean: ## remove build artifacts
-	rm -rf "$(DIST)" "$(BINARY)" "$(BINARY)"_* .scratch
+	rm -rf "$(DIST)" "$(BINARY)" "$(BINARY)"_* *.test .scratch
 
 # A previous dist with a different VERSION or PLATFORMS must not leak into
 # this one: release globs dist/gauntlet_* both into checksums.txt and the

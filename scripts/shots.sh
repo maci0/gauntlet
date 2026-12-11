@@ -54,6 +54,9 @@ export GOARM64=v8.0
 # "no experiments".
 export GOEXPERIMENT=
 export GOFIPS140=off
+# The test binary must run on this host, so an inherited cross target would
+# either fail to exec or draw frames from a foreign build.
+unset GOOS GOARCH
 # The PNGs are checked in, so they must not follow the host the maintainer
 # happens to be on. LC_ALL fixes collation, TZ fixes any date the renderer
 # prints. The Makefile pins the same two for everything it runs.

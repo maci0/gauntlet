@@ -32,6 +32,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- The Makefile now closes an inherited `GOOS`/`GOARCH`, so `make build` always
+  produces the host binary it names instead of a foreign one, and `make clean`
+  also removes `go test -c` binaries (`*.test`), which `.gitignore` now covers.
 - `make cover` no longer passes over an empty package in silence: a package
   whose tests all leave the build under the tags in use is refused by name,
   as `make test` already refuses it, and a `PKG=` passed to cover is refused
