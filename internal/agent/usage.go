@@ -68,12 +68,16 @@ var (
 // Heuristic by design: headless CLIs print usage in a dozen shapes or not at
 // all. A miss leaves the fields at -1; a hit that misreads a label only skews
 // a display-only stat, never the loop itself.
+//
+// The patterns scan the bytes in place: string(tail) copied the whole tail on
+// every qualifying line, and ParseUsage runs per such line in the live path.
+// FindAllSubmatchIndex on []byte keeps the match spans and the arithmetic in
+// maxMatch identical, so the parsed counts are byte-for-byte the same.
 func ParseUsage(tail []byte) Usage {
-	text := string(tail)
 	return Usage{
-		Output:   maxMatch(outputTokenRes, text),
-		Thinking: maxMatch(thinkingTokenRes, text),
-		Total:    maxMatch(totalTokenRes, text),
+		Output:   maxMatch(outputTokenRes, tail),
+		Thinking: maxMatch(thinkingTokenRes, tail),
+		Total:    maxMatch(totalTokenRes, tail),
 	}
 }
 
@@ -102,10 +106,10 @@ var maxInt64 int64 = math.MaxInt
 // where converting the variable is a defined value conversion.
 var maxPlausibleValue int64 = maxPlausible
 
-func maxMatch(pats []*regexp.Regexp, text string) int {
+func maxMatch(pats []*regexp.Regexp, text []byte) int {
 	best := -1
 	for _, p := range pats {
-		for _, m := range p.FindAllStringSubmatchIndex(text, -1) {
+		for _, m := range p.FindAllSubmatchIndex(text, -1) {
 			// A sign is not part of the digits the pattern starts on, so
 			// "-1" would otherwise be read as one token counted. A negative
 			// count is not a measurement, whatever the agent meant by it.
@@ -134,7 +138,7 @@ func maxMatch(pats []*regexp.Regexp, text string) int {
 // separator allocates nothing, where the replacer this replaced built a
 // replacement trie per match. -1 stands for a span that is not a number, so a
 // miss leaves the caller's best where it was.
-func parseCount(s string) int {
+func parseCount(s []byte) int {
 	// The accumulator is an int64 for the same reason maxPlausible is: on a
 	// 32-bit target an int stops at 2^31-1, so a ten-digit claim the bound
 	// exists to refuse would wrap the int before the comparison. int64 holds

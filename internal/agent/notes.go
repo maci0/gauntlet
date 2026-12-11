@@ -91,9 +91,13 @@ const subjectMax = 100
 // printed none. The last one wins: an agent that revises itself means the
 // later line.
 func ParseSubject(tail []byte) string {
-	matches := subjectRe.FindAllSubmatch(tail, -1)
-	for _, m := range slices.Backward(matches) {
-		if s := cleanReportedLine(string(m[1]), subjectMax); s != "" {
+	// The last non-empty subject wins, so walk matches backwards and stop at
+	// the first that cleans non-empty instead of materializing every match's
+	// []byte (and its string copy) ahead of the winner. The winner is the
+	// same one the forward scan picked: both take the last match whose
+	// cleaned line is non-empty.
+	for _, m := range slices.Backward(subjectRe.FindAllSubmatchIndex(tail, -1)) {
+		if s := cleanReportedLine(string(tail[m[2]:m[3]]), subjectMax); s != "" {
 			return s
 		}
 	}
@@ -111,11 +115,14 @@ const skipWord = "skipped"
 // The last RESULT line decides, so a review that printed the skip line and
 // then did the work and reported it is not a skip. The reason may be empty.
 func ParseSkip(tail []byte) (reason string, ok bool) {
-	matches := resultRe.FindAllSubmatch(tail, -1)
+	// Only the last RESULT line decides, so take its span directly rather
+	// than copying every match's bytes into a fresh slice to keep the last.
+	matches := resultRe.FindAllSubmatchIndex(tail, -1)
 	if len(matches) == 0 {
 		return "", false
 	}
-	value := string(matches[len(matches)-1][1])
+	last := matches[len(matches)-1]
+	value := string(tail[last[2]:last[3]])
 	// Compare runes, not bytes: "skipped" is one spelling of seven ASCII
 	// bytes, but a case-folded match can span a different byte count (a
 	// multibyte rune whose fold is ASCII, or one that folds longer), and

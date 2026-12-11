@@ -50,8 +50,17 @@ func (e *StackDirtyError) DisplayPaths() []string {
 	if e == nil {
 		return nil
 	}
-	paths := slices.Concat(e.Tracked, e.Untracked)
-	return safePaths(paths)
+	// Sanitize tracked then untracked into one slice: concatenating first
+	// copied every path into a slice safePaths then replaced element by
+	// element, two full-size allocations for one display list.
+	out := make([]string, 0, len(e.Tracked)+len(e.Untracked))
+	for _, p := range e.Tracked {
+		out = append(out, normalize.Sanitize(p))
+	}
+	for _, p := range e.Untracked {
+		out = append(out, normalize.Sanitize(p))
+	}
+	return out
 }
 
 // PathList is DisplayPaths rendered for a one-line message, which names a few
