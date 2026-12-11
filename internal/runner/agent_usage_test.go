@@ -519,8 +519,14 @@ func TestStackLayerIndexRefusesWrappedPositions(t *testing.T) {
 // TestPublishDropsNonFiniteElapsed pins the journal contract at the bus: JSON
 // encodes neither NaN nor infinities, so Publish must hand subscribers a finite
 // Elapsed or the journal consumer's encode fails and the review_end record is lost.
+// The same drop covers finite values every elapsed_s reader refuses
+// (humanize.Seconds): at or past the nanosecond ceiling, and below one
+// nanosecond, which would round-trip to a zero duration readers take for
+// missing. A measured one-nanosecond span (the smallest Duration.Seconds()
+// a producer can emit) still passes, as do ordinary spans.
 func TestPublishDropsNonFiniteElapsed(t *testing.T) {
-	for _, elapsed := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+	ceiling := float64(math.MaxInt64) / float64(time.Second)
+	for _, elapsed := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), ceiling, 1e12, 1e300, math.MaxFloat64, 1e-300, 5e-10, -1} {
 		bus := NewBus()
 		ch := bus.Subscribe(1)
 		bus.Publish(Event{Kind: EvReviewEnd, Review: "x-review", Elapsed: elapsed})
@@ -530,6 +536,16 @@ func TestPublishDropsNonFiniteElapsed(t *testing.T) {
 		}
 		if _, err := json.Marshal(got); err != nil {
 			t.Fatalf("published event does not marshal: %v", err)
+		}
+		bus.Close()
+	}
+	// Ordinary and minimum measurable spans survive untouched.
+	for _, elapsed := range []float64{1e-9, 1.5, 3600} {
+		bus := NewBus()
+		ch := bus.Subscribe(1)
+		bus.Publish(Event{Kind: EvReviewEnd, Review: "x-review", Elapsed: elapsed})
+		if got := <-ch; got.Elapsed != elapsed {
+			t.Fatalf("published elapsed = %v, want %v kept", got.Elapsed, elapsed)
 		}
 		bus.Close()
 	}

@@ -315,7 +315,20 @@ func (b *Bus) Publish(e Event) {
 	// (a clock stepped backwards between start and stamp) is likewise
 	// dropped to zero, which readers treat as no measurement rather
 	// than as a review that ended before it began.
-	if math.IsNaN(e.Elapsed) || math.IsInf(e.Elapsed, 0) || e.Elapsed < 0 {
+	//
+	// The range guard matches the readers (humanize.Seconds, which every
+	// consumer of elapsed_s goes through): a finite value at or past the
+	// nanosecond ceiling (~292 years of seconds), or one below a
+	// nanosecond, marshals fine here but reads back as missing
+	// downstream, so the journal would hold a span no reader can use
+	// beside a record that claims one. Dropping it to zero at the bus
+	// keeps the written value and the read value in agreement. Legitimate
+	// producers emit Duration.Seconds(), whose smallest nonzero output
+	// is 1e-9 (one nanosecond, admitted) and whose maximum the readers
+	// already refuse, so no measurable span is lost.
+	if math.IsNaN(e.Elapsed) || math.IsInf(e.Elapsed, 0) || e.Elapsed < 0 ||
+		e.Elapsed >= float64(math.MaxInt64)/float64(time.Second) ||
+		e.Elapsed*float64(time.Second)+0.5 < 1.5 {
 		e.Elapsed = 0
 	}
 	if e.Time.IsZero() {
