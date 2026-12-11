@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -443,7 +444,15 @@ func summarizeCheckpoint(cp checkpoint) checkpointSummary {
 	// again, heap-allocating a second list per checkpoint in a listing.
 	raw := make([]string, 0, len(cp.Handoff.Dirs))
 	for d, dh := range cp.Handoff.Dirs {
-		pending += len(dh.Pending)
+		// Saturate like Loops: a planted checkpoint sums len over every
+		// directory, and a plain sum wraps negative once the total passes
+		// MaxInt, printing a negative unfinished count. The 16MiB read
+		// cap keeps a real file far below it; the ceiling is the guard.
+		if n := len(dh.Pending); pending > math.MaxInt-n {
+			pending = math.MaxInt
+		} else {
+			pending += n
+		}
 		raw = append(raw, d)
 	}
 	fuzzy.Sort(raw)

@@ -69,6 +69,10 @@ func TestTwentiethShareDoesNotWrap(t *testing.T) {
 		{21, 2},
 		{100, 5},
 		{math.MaxInt, math.MaxInt/20 + 1},
+		{-1, 0},
+		{-20, 0},
+		{-21, 0},
+		{math.MinInt, 0},
 	} {
 		if got := twentiethOf(c.total); got != c.want {
 			t.Errorf("twentiethOf(%d) = %d, want %d", c.total, got, c.want)

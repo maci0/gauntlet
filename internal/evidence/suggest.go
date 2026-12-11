@@ -77,8 +77,14 @@ const langMinFiles = 3
 
 // twentiethOf is the ceiling of total/20: the smallest count that is at
 // least a twentieth of total. Division, not total's counterpart n*20:
-// the product wraps past MaxInt/20, the quotient cannot overflow.
+// the product wraps past MaxInt/20, the quotient cannot overflow. A
+// non-positive total is not a count and reads as zero: the truncating
+// division and remainder would otherwise read -1 as a twentieth of one
+// and -21 as, by turns, a positive threshold and none.
 func twentiethOf(total int) int {
+	if total <= 0 {
+		return 0
+	}
 	n := total / 20
 	if total%20 != 0 {
 		n++
