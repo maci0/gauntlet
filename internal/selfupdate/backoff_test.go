@@ -68,6 +68,18 @@ func TestAssetBackoffIsCappedAndVaries(t *testing.T) {
 	if len(seen) < 2 {
 		t.Errorf("every attempt waited the same length (%v); the jitter is not reaching the wait", seen)
 	}
+	// Attempts past the shift width must saturate at the cap, not wrap
+	// the shift to zero or negative and sleep nothing. A negative
+	// attempt clamps to the first doubling step.
+	for _, attempt := range []int{62, 63, 64, 100, math.MaxInt} {
+		d := assetBackoff(attempt)
+		if d < assetRetryMax/2 || d > assetRetryMax {
+			t.Errorf("assetBackoff(%d) = %v, outside [%v, %v]", attempt, d, assetRetryMax/2, assetRetryMax)
+		}
+	}
+	if d := assetBackoff(-1); d != assetBackoff(0) {
+		t.Errorf("assetBackoff(-1) = %v, want the attempt-0 wait %v", d, assetBackoff(0))
+	}
 }
 
 // TestAssetBackoffKeepsJitterPastInt32 pins the bound's width: the cap's

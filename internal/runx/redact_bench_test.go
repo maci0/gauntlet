@@ -79,7 +79,34 @@ func BenchmarkRedactPerLine(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				benchSink = RedactSecrets(tc.lines[i%len(tc.lines)])
+				line := tc.lines[i%len(tc.lines)]
+				benchSink = RedactSecrets(line)
+				// Package-level sink alone proved only the last call:
+				// nothing read benchSink back, so the compiler could
+				// keep that call and delete every earlier one as a
+				// dead store, timing a fraction of the unit. Reading
+				// it back here matches BenchmarkParse's sink: the
+				// compiler cannot prove the value dead, and a pass
+				// that stops rewriting fails inside the loop, not as
+				// a speed-up. The check is a plain compare, charged
+				// to the loop, so no per-iteration Fatalf formats.
+				if tc.name == "miss" {
+					if benchSink != line {
+						b.Fatal("miss line was rewritten in the timed loop")
+					}
+				} else if benchSink == line {
+					b.Fatal("hit line left unredacted in the timed loop")
+				}
+			}
+			b.StopTimer()
+			// The sink value after N iterations is a known line's
+			// output: for miss it is the last line unchanged, for hit
+			// it is redacted (never equal to its input). A compiler
+			// that collapsed the loop to one call would still pass
+			// this, so the per-iteration read above is the guard;
+			// this only keeps the sink live past the loop.
+			if benchSink == "" {
+				b.Fatal("RedactSecrets sink is empty: the timed loop ran no work")
 			}
 		})
 	}

@@ -365,6 +365,7 @@ func (s Set) Get(name string) (Review, bool) {
 	return r, ok
 }
 
+// Len returns how many reviews the set holds.
 func (s Set) Len() int { return len(s.names) }
 
 // ProjectNames lists only the reviews that came from the reviewed tree.

@@ -231,9 +231,88 @@ func TestPendingQueueMultiLoopOddSizesEveryJobOnce(t *testing.T) {
 	}
 }
 
-// TestShortResumeLoopDoesNotStarveLaterLanes pins the lane exit gate when the
-// first loop is a short handed-over remainder: lanes past that remainder must
-// still open the next loop, where the full schedule has slots for them.
+// TestSplitQueueMultiLoopEveryJobOnce fills the matrix cell the drains above
+// leave open: split copies over several loops. The non-split multi-loop drain
+// keys jobs without a part, and the split drains run one loop, so a loop-2
+// copy handed with loop 1's part (or dropped, or on loop 1's lane) passed
+// both. Every (loop, lane, idx, part) runs exactly once, on its lane.
+func TestSplitQueueMultiLoopEveryJobOnce(t *testing.T) {
+	for _, tc := range []struct {
+		jobs, loops int
+		reviews     []string
+		split       map[string]int
+	}{
+		{jobs: 4, loops: 3, reviews: []string{"review-00", "review-01"}, split: map[string]int{"review-00": 3}},
+		{jobs: 3, loops: 2, reviews: []string{"review-00", "review-01", "review-02"}, split: map[string]int{"review-01": 2, "review-02": 4}},
+		{jobs: 5, loops: 2, reviews: []string{"review-00"}, split: map[string]int{"review-00": 5}},
+	} {
+		t.Run(fmt.Sprintf("jobs=%d/loops=%d/reviews=%d", tc.jobs, tc.loops, len(tc.reviews)), func(t *testing.T) {
+			r := &Runner{bus: NewBus(), st: &Stats{}, roll: newRolling()}
+			r.cfg = Config{Jobs: tc.jobs, Reviews: tc.reviews, MaxLoops: tc.loops, Split: tc.split}
+			type job struct{ loop, lane, idx, part, parts int }
+			var mu sync.Mutex
+			taken := make(map[job]int)
+			var wg sync.WaitGroup
+			for lane := range tc.jobs {
+				wg.Go(func() {
+					for {
+						q, ok := r.nextFor(context.Background(), lane)
+						if !ok {
+							return
+						}
+						mu.Lock()
+						taken[job{q.loop, q.lane, q.idx, q.part, q.parts}]++
+						if q.lane != lane {
+							t.Errorf("lane %d was handed lane %d's %s part %d/%d (loop %d)", lane, q.lane, q.review, q.part, q.parts, q.loop)
+						}
+						mu.Unlock()
+						r.settle(q, Result{Review: q.review})
+					}
+				})
+			}
+			wg.Wait()
+			want := 0
+			for _, name := range tc.reviews {
+				want += max(tc.split[name], 1)
+			}
+			want *= tc.loops
+			total := 0
+			for j, n := range taken {
+				total += n
+				if n != 1 {
+					t.Fatalf("job %+v handed out %d times, want once", j, n)
+				}
+				if j.lane < 0 || j.lane >= tc.jobs || j.loop < 1 || j.loop > tc.loops || j.part < 1 || j.part > max(j.parts, 1) {
+					t.Fatalf("job %+v is outside the scheduled loops/lanes/parts", j)
+				}
+			}
+			if len(taken) != want || total != want {
+				t.Fatalf("handed out %d distinct jobs (%d total), want %d", len(taken), total, want)
+			}
+			for loop := 1; loop <= tc.loops; loop++ {
+				for lane := range tc.jobs {
+					found := false
+					for j := range taken {
+						if j.loop == loop && j.lane == lane {
+							found = true
+							break
+						}
+					}
+					if !found {
+						t.Fatalf("loop %d lane %d took no job; want the seeded band, not a one-lane fallback", loop, lane)
+					}
+				}
+			}
+			if left := r.Pending(); len(left) != 0 {
+				t.Fatalf("queue still holds %v after all loops, want it empty", left)
+			}
+		})
+	}
+}
+
+// TestShortResumeLoopDoesNotStarveLaterLanes pins the lane exit gate for a
+// short handed-over remainder as loop 1: lanes past that remainder must still
+// open the next loop, where the full schedule has slots for them.
 func TestShortResumeLoopDoesNotStarveLaterLanes(t *testing.T) {
 	const jobs = 4
 	scheduled := []string{"review-00", "review-01", "review-02", "review-03", "review-04"}

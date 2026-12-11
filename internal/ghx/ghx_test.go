@@ -441,8 +441,27 @@ func TestAvailable(t *testing.T) {
 	planted := filepath.Join(plantedDir, "gh")
 	for _, path := range []string{"", ":/nonexistent", ".", dir + string(os.PathListSeparator) + "."} {
 		t.Setenv("PATH", path)
-		if got := runx.LookPath("gh"); got == planted {
+		got := runx.LookPath("gh")
+		if got == planted {
 			t.Fatalf("PATH %q resolved the planted gh in cwd", path)
+		}
+		// Empty/relative PATH falls back to the absolute system prefixes,
+		// so whatever resolves must be absolute and outside the planted
+		// cwd. A relative result here would let cwd shadow the real gh on
+		// a launchd/systemd box the same way the runx git test guards.
+		if path == "" && got != "" {
+			if !filepath.IsAbs(got) || filepath.Base(got) != "gh" {
+				t.Fatalf("PATH %q resolved %q, want an absolute .../gh in a system prefix", path, got)
+			}
+			if strings.HasPrefix(got, plantedDir+string(os.PathSeparator)) {
+				t.Fatalf("PATH %q resolved inside the planted cwd %q: %q", path, plantedDir, got)
+			}
+		}
+		// Any resolution from a relative/empty PATH must be absolute: a
+		// relative "gh" would pass the planted equality above yet still
+		// resolve through cwd at exec time.
+		if got != "" && !filepath.IsAbs(got) {
+			t.Fatalf("PATH %q resolved relative %q, want absolute or empty", path, got)
 		}
 	}
 }
@@ -539,4 +558,45 @@ func jsonField(row map[string]any, key string) any {
 func jsonString(row map[string]any, key string) string {
 	s, _ := jsonField(row, key).(string)
 	return s
+}
+
+// Preflight forks a helper goroutine per leg (auth status, repo view) and
+// joins both before reporting. Both legs must run and their errors must
+// reach the caller: auth failing, repo view failing, and both
+// succeeding. The fake gh takes its verdicts from the environment, so each
+// leg fails on its own subcommand.
+func TestClientPreflightRunsBothLegs(t *testing.T) {
+	script := "#!/bin/sh\n" +
+		"case \"$1 $2\" in\n" +
+		"  \"auth status\") exit ${FAKE_AUTH:-0} ;;\n" +
+		"  \"repo view\") exit ${FAKE_VIEW:-0} ;;\n" +
+		"esac\nexit 2\n"
+	cases := []struct {
+		name       string
+		auth, view string
+		wantErr    bool
+	}{
+		{"both succeed", "0", "0", false},
+		{"auth fails", "1", "0", true},
+		{"repo view fails", "0", "1", true},
+		{"both fail", "1", "1", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir)
+			t.Setenv("FAKE_AUTH", tc.auth)
+			t.Setenv("FAKE_VIEW", tc.view)
+			err := (Client{Dir: dir, Repo: "owner/repo", Host: "github.com"}).Preflight(context.Background())
+			if tc.wantErr && err == nil {
+				t.Fatalf("Preflight passed with auth=%s view=%s, want an error", tc.auth, tc.view)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("Preflight with both legs passing: %v", err)
+			}
+		})
+	}
 }

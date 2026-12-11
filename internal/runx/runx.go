@@ -101,12 +101,14 @@ func (w *Writer) Capped() bool {
 	return w.Hit
 }
 
+// Bytes returns a copy of what was written, under the same lock as Write.
 func (w *Writer) Bytes() []byte {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return bytes.Clone(w.buf.Bytes())
 }
 
+// String returns what was written as a string, under the same lock as Write.
 func (w *Writer) String() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -595,23 +597,9 @@ func defaultPath() string {
 	return strings.Join(dirs, string(os.PathListSeparator))
 }
 
-// AbsPATH returns the environment's PATH filtered to absolute directories
-// only, or the system prefixes when nothing usable remains in it. The result
-// is memoized on the raw PATH and home directory inputs.
-//
-// The fallback lives here rather than in one caller because PATH is resolved
-// for every executable this process launches, and the rule has to be the same
-// for all of them: with PATH empty and the fallback applied to agents alone,
-// a box that launchd started finds the agent CLI and then fails every run with
-// "git is not available", which reads as a broken install rather than a
-// missing variable.
-//
-// The answer is memoized on the raw PATH and $HOME inputs (absPATHMemo
-// below), like the agent resolve memo keyed on the same PATH: recomputing
-// it splits and rejoins the whole PATH for every git and agent launch and,
-// when PATH is empty, stats every fallback directory under $HOME. Either
-// input changing is a different key, so a changed environment is never
-// answered from a stale memo. The mutex is load-bearing: ResolveMany
+// absPATHMemo caches AbsPATH on its raw PATH and home directory inputs.
+// Either input changing is a different key, so a changed environment is
+// never answered from a stale memo. The mutex is load-bearing: ResolveMany
 // probes PATH concurrently from many goroutines on first use, and an
 // unguarded memo races read-against-write there.
 var absPATHMemo struct {
@@ -622,6 +610,20 @@ var absPATHMemo struct {
 	abs  string
 }
 
+// AbsPATH returns the environment's PATH filtered to absolute directories
+// only, or the system prefixes when nothing usable remains in it. The result
+// is memoized on the raw PATH and home directory inputs (absPATHMemo).
+//
+// The fallback lives here rather than in one caller because PATH is resolved
+// for every executable this process launches, and the rule has to be the same
+// for all of them: with PATH empty and the fallback applied to agents alone,
+// a box that launchd started finds the agent CLI and then fails every run with
+// "git is not available", which reads as a broken install rather than a
+// missing variable.
+//
+// The answer is memoized like the agent resolve memo keyed on the same PATH:
+// recomputing it splits and rejoins the whole PATH for every git and agent
+// launch and, when PATH is empty, stats every fallback directory under $HOME.
 func AbsPATH() string {
 	raw := os.Getenv("PATH")
 	home, _ := os.UserHomeDir()

@@ -4,8 +4,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -53,4 +56,85 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
+}
+
+// buildSchema reads the process-wide schema FlagSet (sync.OnceValues) and
+// the cached summary field docs from every goroutine; each builder must
+// return the sequential document byte for byte. A shared slice sorted or
+// edited in place would show up here as one worker's copy differing.
+func TestConcurrentSchemaBuildsMatchSequential(t *testing.T) {
+	want, err := json.Marshal(buildSchema())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const workers = 8
+	got := make([][]byte, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() {
+			got[i], errs[i] = json.Marshal(buildSchema())
+		})
+	}
+	wg.Wait()
+	for i := range workers {
+		if errs[i] != nil {
+			t.Fatalf("worker %d: %v", i, errs[i])
+		}
+		if !bytes.Equal(got[i], want) {
+			t.Fatalf("worker %d schema differs from the sequential build", i)
+		}
+	}
+}
+
+// Schema arg types follow the flag value kind, not DefValue spelling:
+// durations keep unit spelling as strings, counts stay integers, and
+// flags with no default (--seed, --usage-limit) stay bare strings.
+func TestSchemaArgTypesMatchFlagKinds(t *testing.T) {
+	doc := buildSchema()
+	want := map[string]struct {
+		typ string
+		def any
+	}{
+		"--timeout":         {"string", "30m00s"},
+		"--runtime":         {"string", "0s"},
+		"--suggest-timeout": {"string", "30m00s"},
+		"--usage-limit":     {"string", nil},
+		"--seed":            {"string", nil},
+		"--jobs":            {"integer", 1},
+		"--token-budget":    {"integer", 0},
+	}
+	seen := map[string]bool{}
+	check := func(args []schemaArg) {
+		for _, a := range args {
+			w, ok := want[a.Name]
+			if !ok {
+				continue
+			}
+			seen[a.Name] = true
+			if a.Type != w.typ {
+				t.Errorf("%s type = %q, want %q", a.Name, a.Type, w.typ)
+			}
+			if !a.Default.set && w.def != nil {
+				t.Errorf("%s default unset, want %#v", a.Name, w.def)
+			} else if w.def == nil && a.Default.set {
+				t.Errorf("%s default = %#v, want none", a.Name, a.Default.v)
+			} else if w.def != nil {
+				wantJSON, _ := json.Marshal(w.def)
+				gotJSON, _ := json.Marshal(a.Default.v)
+				if !bytes.Equal(gotJSON, wantJSON) {
+					t.Errorf("%s default = %#v, want %#v", a.Name, a.Default.v, w.def)
+				}
+			}
+		}
+	}
+	check(doc.GlobalArgs)
+	for _, c := range doc.Commands {
+		check(c.Args)
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("schema is missing %s", name)
+		}
+	}
 }

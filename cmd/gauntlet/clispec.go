@@ -717,10 +717,53 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 		a.Type = "string[]"
 		return a
 	}
+	// Type by the flag's own value kind, not by whether DefValue happens
+	// to spell an integer: a duration flag whose default ever spelled
+	// "0" (runtime already spells "0s"; a bare count default would spell
+	// "30") would otherwise be published as integer with a numeric
+	// default, inviting a consumer to pass 30 where the parser wants
+	// "30s", and a float/uint flag would stay "string" forever.
+	switch rf.Value.(type) {
+	case intFlag:
+		a.Type = "integer"
+		if n, err := strconv.ParseInt(rf.DefValue, 10, 64); err == nil {
+			a.Default = schemaValue{v: int(n), set: true}
+		}
+		return a
+	case durationFlag:
+		if rf.DefValue != "" {
+			a.Default = schemaValue{v: rf.DefValue, set: true}
+		}
+		return a
+	}
+	if getter, ok := rf.Value.(interface{ Get() any }); ok {
+		switch getter.Get().(type) {
+		case float64, *float64:
+			a.Type = "number"
+			if n, err := strconv.ParseFloat(rf.DefValue, 64); err == nil {
+				a.Default = schemaValue{v: n, set: true}
+			}
+			return a
+		case uint64, *uint64, uint, *uint:
+			a.Type = "integer"
+			if n, err := strconv.ParseUint(rf.DefValue, 10, 64); err == nil {
+				a.Default = schemaValue{v: n, set: true}
+			}
+			return a
+		}
+	}
 	if rf.DefValue == "" {
 		return a
 	}
+	// A Func flag has no typed Get (usage-limit, seed, sandbox-write):
+	// infer from the default's shape only, never publish a non-finite
+	// or out-of-range float default the parser would refuse.
 	if n, err := strconv.Atoi(rf.DefValue); err == nil {
+		a.Type = "integer"
+		a.Default = schemaValue{v: n, set: true}
+		return a
+	}
+	if n, err := strconv.ParseUint(rf.DefValue, 10, 64); err == nil {
 		a.Type = "integer"
 		a.Default = schemaValue{v: n, set: true}
 		return a

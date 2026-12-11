@@ -31,6 +31,8 @@ func TestOn(t *testing.T) {
 		{"NO", false},
 		{"off", false},
 		{"OFF", false},
+		{"falſe", false},
+		{"ofſ", true},
 		{" off\t", false},
 	}
 	for _, c := range cases {

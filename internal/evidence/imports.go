@@ -4,6 +4,7 @@
 package evidence
 
 import (
+	"bytes"
 	"encoding/json"
 	"go/ast"
 	"go/parser"
@@ -124,7 +125,11 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 	}
 	// These languages use bounded declaration recognition, not full parsers.
 	// Skip standalone block comments and docstrings before considering imports.
-	var code strings.Builder
+	// Filtered lines keep their bytes in a head-sized buffer: grow-on-append
+	// paid a reallocation copy per file, and the kept code never exceeds the
+	// head. The []byte forms of both patterns below take the buffer as-is,
+	// with no string copy per file (the Python branch keeps nothing).
+	code := make([]byte, 0, len(head))
 	quoted := ""
 	for line := range strings.SplitSeq(string(head), "\n") {
 		trim := strings.TrimSpace(line)
@@ -167,21 +172,20 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 				}
 			}
 		} else {
-			code.WriteString(line)
-			code.WriteByte('\n')
+			code = append(code, line...)
+			code = append(code, '\n')
 		}
 	}
-	codeText := code.String()
-	if !isTest && moduleVersion.MatchString(codeText) {
+	if !isTest && moduleVersion.Match(code) {
 		s.mark["release"] = 1
 	}
-	for _, match := range moduleImport.FindAllStringSubmatch(codeText, -1) {
-		if strings.HasPrefix(strings.TrimSpace(match[0]), "import type ") {
+	for _, match := range moduleImport.FindAllSubmatch(code, -1) {
+		if bytes.HasPrefix(bytes.TrimSpace(match[0]), []byte("import type ")) {
 			continue
 		}
 		for _, module := range match[1:] {
-			if module != "" {
-				importedFolded(s, rel, module, inFixture)
+			if module != nil {
+				importedFolded(s, rel, string(module), inFixture)
 			}
 		}
 	}

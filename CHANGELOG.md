@@ -109,6 +109,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `GOCACHE` passed doctor and failed the first build with 'failed to
   initialize build cache' and no named fix; both now report the path and the
   `GOCACHE` override.
+- A speed flag beside `-ldflags` or `-toolexec` in `TESTFLAGS` is now
+  refused at run time like `-gcflags`: `make test*` and `make cover` guards
+  passed a stripped or tool-wrapped build beside `-bench` while the
+  shipped-mode guard already refused it, `make cover` now refuses such a
+  build changer beside `-coverprofile`, and `make bench` refuses any
+  command-line `TESTFLAGS` by name (its forwarded line never carried them,
+  so a figure read as the named build while timing the plain one).
 - The run-history counts now count a run once: a second `index.jsonl` row
   for one run (a Close retried after a crash, a backup restored over a
   live tree) no longer inflates `rows` past what a listing can show, and

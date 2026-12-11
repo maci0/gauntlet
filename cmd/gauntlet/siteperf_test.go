@@ -40,8 +40,19 @@ var (
 // one, or a srcset that stops matching the files, fails here instead
 // of silently returning the original bytes to the column.
 func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
+	// Each PNG is read once: the WebP-twin loop asks for the canvas of
+	// names the variant loop already measured, and re-reading three
+	// screenshots to learn their headers again buys nothing.
+	type pngInfo struct {
+		w, h  uint32
+		bytes int64
+	}
+	seen := map[string]pngInfo{}
 	pngSize := func(name string) (uint32, uint32, int64) {
 		t.Helper()
+		if info, ok := seen[name]; ok {
+			return info.w, info.h, info.bytes
+		}
 		b, err := os.ReadFile(filepath.Join(siteRoot(t), name))
 		if err != nil {
 			t.Fatalf("reading site/public/%s: %v", name, err)
@@ -58,7 +69,10 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 		if len(b) < 12 || string(b[len(b)-8:len(b)-4]) != "IEND" {
 			t.Fatalf("site/public/%s has no terminating IEND chunk: the file is truncated", name)
 		}
-		return binary.BigEndian.Uint32(b[16:20]), binary.BigEndian.Uint32(b[20:24]), int64(len(b))
+		w := binary.BigEndian.Uint32(b[16:20])
+		h := binary.BigEndian.Uint32(b[20:24])
+		seen[name] = pngInfo{w: w, h: h, bytes: int64(len(b))}
+		return w, h, int64(len(b))
 	}
 	srcW, srcH, srcBytes := pngSize("dashboard.png")
 	if srcW == 0 || srcH == 0 {

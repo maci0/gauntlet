@@ -629,7 +629,12 @@ func assetJitter(attempt int, n int64) int64 {
 	// and may not import it; a second copy of a hash is cheaper than an edge
 	// that would put the updater above the thing it updates.
 	keyHash := uint64(14695981039346656037)
-	for _, b := range strconv.AppendInt(nil, int64(attempt), 10) {
+	// The attempt's decimal digits on the stack, negative sign included:
+	// hashing them in place folds the same bytes AppendInt would spell
+	// without the allocation a per-retry helper need not pay.
+	var digits [20]byte
+	nd := len(strconv.AppendInt(digits[:0], int64(attempt), 10))
+	for _, b := range digits[:nd] {
 		keyHash = (keyHash ^ uint64(b)) * 1099511628211
 	}
 	for i := uint64(0); ; i++ {

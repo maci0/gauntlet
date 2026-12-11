@@ -51,9 +51,11 @@ func OpenRead(path string) (*os.File, os.FileInfo, error) {
 // same reason: the append must not be able to see EAGAIN once the descriptor
 // is known to be regular.
 func Append(path string, perm os.FileMode) (*os.File, os.FileInfo, error) {
+	// perm.Perm() drops FileMode type bits (setuid/setgid/sticky and the
+	// non-Unix high bits) the syscall would otherwise read as mode bits.
 	fd, err := syscall.Open(path,
 		syscall.O_WRONLY|syscall.O_CREAT|syscall.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC,
-		uint32(perm))
+		uint32(perm.Perm()))
 	if err != nil {
 		return nil, nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}

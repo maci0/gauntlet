@@ -34,8 +34,11 @@ type transcriptReader interface {
 // never "the agent spent nothing".
 type nopReader struct{}
 
+// Run does nothing: there is no transcript to follow.
 func (nopReader) Run(context.Context, func(int, int)) {}
-func (nopReader) Final() (int, int)                   { return 0, 0 }
+
+// Final returns zeros, which mean "not read", never "the agent spent nothing".
+func (nopReader) Final() (int, int) { return 0, 0 }
 
 // openTranscript builds the reader that tails an agent's session log. A var
 // so a test can substitute a reader that outlives the agent process; the

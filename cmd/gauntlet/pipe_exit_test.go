@@ -33,7 +33,7 @@ func TestRunsJSONEnvelopeNamesTheWriteFailureNotTheShortfall(t *testing.T) {
 	cutJournalTail(t, id)
 
 	resetExit()
-	exitState.json = true
+	setExitJSON()
 	code, diagnostic := captureStderrFor(t, func() int {
 		return cmdRuns(&failWriter{remaining: 0}, report.Palette{}, 10, 0, nil, "", true)
 	})

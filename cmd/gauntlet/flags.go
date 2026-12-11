@@ -248,7 +248,7 @@ func intVar(fs *flag.FlagSet, dst *int, name string, def int, usage string) {
 func parseDuration(s string) (time.Duration, error) {
 	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
-		return 0, fmt.Errorf("invalid duration: %q (e.g. 90s, 30m, 1h, 2d)", s)
+		return 0, fmt.Errorf("invalid duration: %q (for example 90s, 30m, 1h, 2d)", s)
 	}
 	unit := time.Second
 	digits := trimmed
@@ -267,7 +267,7 @@ func parseDuration(s string) (time.Duration, error) {
 		return 0, fmt.Errorf("duration is too large: %q", s)
 	}
 	if err != nil || n < 0 {
-		return 0, fmt.Errorf("invalid duration: %q (e.g. 90s, 30m, 1h, 2d)", s)
+		return 0, fmt.Errorf("invalid duration: %q (for example 90s, 30m, 1h, 2d)", s)
 	}
 	return time.Duration(n) * unit, nil
 }
@@ -1488,9 +1488,13 @@ func takesNextArg(fs *flag.FlagSet, name string, attached bool) bool {
 func isFlagSet(fs *flag.FlagSet, names ...string) bool {
 	set := false
 	fs.Visit(func(f *flag.Flag) {
+		if set {
+			return
+		}
 		for _, n := range names {
 			if f.Name == n {
 				set = true
+				break
 			}
 		}
 	})

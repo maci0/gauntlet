@@ -2675,7 +2675,9 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if strings.Contains(line, "a speed figure (-bench") {
+		if strings.Contains(line, "a speed figure (-bench") ||
+			strings.Contains(line, "TESTFLAGS carries a flag") ||
+			strings.Contains(line, "is not forwarded: make bench") {
 			continue
 		}
 		if !strings.Contains(line, "go test") && !strings.Contains(line, "$(GO) test") && !strings.Contains(line, "`go test") {

@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -579,5 +580,117 @@ func TestSeededRunReplaysItsRetriesAndLaterLoops(t *testing.T) {
 		if !strings.Contains(first, want) {
 			t.Fatalf("the recorded run never published %s, so that path went uncompared:\n%s", want, first)
 		}
+	}
+}
+
+// TestStatsParallelLanesMatchSequentialTally is the banded-vs-one-thread
+// counterpart of the race pin: lanes Add results concurrently in scheduler
+// order, and every reported figure must equal the one-thread run over the
+// same results — Counts, Tokens, Totals, ByAgent, Results and Failures
+// whole. The integer sums are order-insensitive, so the compare still
+// catches a lost or doubled fold under contention, and the ordered lists
+// carry the replay contract: the same name on two lanes keys on its
+// seed-assigned branch, so insertion order must not leak. The destination
+// is pre-filled with noise (cleared by Seed) so a missed fold shows instead
+// of reading as zero.
+func TestStatsParallelLanesMatchSequentialTally(t *testing.T) {
+	agents := []agent.Spec{
+		{Tool: "claude"},
+		{Tool: "codex", Model: "gpt-5"},
+		{Tool: "gemini", Model: "m1", Effort: "high"},
+	}
+	statuses := []Status{StatusOK, StatusOK, StatusFail, StatusTimeout, StatusSkipped, Status("deferred")}
+	laneRows := func(lane int) []Result {
+		branch := fmt.Sprintf("gauntlet/run-l1/lane-%d", lane)
+		rows := []Result{
+			{Review: "aa-review", Agent: agents[lane%len(agents)], Status: StatusOK,
+				Tokens: 100 + lane, Thinking: lane, Elapsed: time.Second, Branch: branch,
+				Ins: lane, Del: 1, HaveLines: true},
+			{Review: "aa-review", Agent: agents[lane%len(agents)], Status: StatusFail,
+				Tokens: 7 * lane, Elapsed: 2 * time.Second, Branch: branch, Detail: fmt.Sprintf("lane-%d failed", lane)},
+		}
+		for i, st := range statuses {
+			rows = append(rows, Result{
+				Review:   fmt.Sprintf("%s%c-review", string(rune('a'+lane)), rune('a'+i)),
+				Agent:    agents[(lane+i)%len(agents)],
+				Status:   st,
+				Tokens:   10*lane + i,
+				Thinking: i,
+				Elapsed:  time.Duration(lane+i+1) * time.Second,
+			})
+		}
+		return rows
+	}
+	const lanes = 4
+	want := &Stats{Start: time.Now()}
+	for lane := range lanes {
+		for _, r := range laneRows(lane) {
+			want.Add(r)
+		}
+	}
+	got := &Stats{Start: time.Now()}
+	// Noise already dropped from the ring (resultsStart past it), so Seed
+	// clearing the detail leaves only what the lanes Add below.
+	got.results = []Result{{Review: "noise-review", Status: StatusFail, Tokens: 99999, Agent: agent.Spec{Tool: "noise"}}}
+	got.resultsStart = 1
+	got.Seed(nil, 0, 0)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for lane := range lanes {
+		wg.Go(func() {
+			<-start
+			for _, r := range laneRows(lane) {
+				got.Add(r)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	if got.Counts() != want.Counts() {
+		t.Errorf("Counts: parallel %+v, sequential %+v", got.Counts(), want.Counts())
+	}
+	if got.Tokens() != want.Tokens() {
+		t.Errorf("Tokens: parallel %d, sequential %d", got.Tokens(), want.Tokens())
+	}
+	gIns, gDel, gTok, gTime, gTimed, gLines := got.Totals()
+	wIns, wDel, wTok, wTime, wTimed, wLines := want.Totals()
+	if gIns != wIns || gDel != wDel || gTok != wTok || gTime != wTime || gTimed != wTimed || gLines != wLines {
+		t.Errorf("Totals: parallel (%d,%d,%d,%v,%d,%v), sequential (%d,%d,%d,%v,%d,%v)",
+			gIns, gDel, gTok, gTime, gTimed, gLines, wIns, wDel, wTok, wTime, wTimed, wLines)
+	}
+	if !slices.Equal(got.ByAgent(), want.ByAgent()) {
+		t.Errorf("ByAgent differs:\nparallel   %+v\nsequential %+v", got.ByAgent(), want.ByAgent())
+	}
+	rowsEqual := func(a, b Result) bool {
+		return a.Review == b.Review && a.Agent == b.Agent && a.Status == b.Status &&
+			a.Branch == b.Branch && a.Tokens == b.Tokens && a.Thinking == b.Thinking &&
+			a.Elapsed == b.Elapsed && a.Detail == b.Detail && a.Ins == b.Ins && a.Del == b.Del &&
+			a.HaveLines == b.HaveLines
+	}
+	if !slices.EqualFunc(got.Results(), want.Results(), rowsEqual) {
+		t.Errorf("Results differ:\nparallel   %+v\nsequential %+v", got.Results(), want.Results())
+	}
+	if !slices.EqualFunc(got.Failures(), want.Failures(), rowsEqual) {
+		t.Errorf("Failures differ:\nparallel   %+v\nsequential %+v", got.Failures(), want.Failures())
+	}
+	// Parallel == sequential alone also passes when both sort the same wrong
+	// way, so pin the absolute order the contract states: the same-name
+	// pairs read in lane order, lane 0 first.
+	var wantBranches []string
+	for lane := range lanes {
+		wantBranches = append(wantBranches, fmt.Sprintf("gauntlet/run-l1/lane-%d", lane),
+			fmt.Sprintf("gauntlet/run-l1/lane-%d", lane))
+	}
+	var gotBranches []string
+	for _, r := range got.Results() {
+		// The pair rows carry a branch; the empty-branch aa-review from
+		// lane 0's status loop sorts ahead of both, as the contract states.
+		if r.Branch != "" {
+			gotBranches = append(gotBranches, r.Branch)
+		}
+	}
+	if !slices.Equal(gotBranches, wantBranches) {
+		t.Fatalf("aa-review rows by branch = %v, want lane order %v", gotBranches, wantBranches)
 	}
 }
