@@ -673,10 +673,6 @@ func motionStillNow() bool {
 	return motionOff() || motionStillOverride.Load()
 }
 
-// motionStillHeld reports the session override alone, for the labels that
-// name what an m press does in this state.
-func motionStillHeld() bool { return motionStillOverride.Load() }
-
 // toggleMotionStill sets the session override and reports the new state.
 // It only ever turns motion off: turning it back on is the environment's
 // answer again, and a second press clears the override rather than forcing
@@ -1538,7 +1534,7 @@ func (m *model) footerKeys(scrollable bool) []keyHint {
 	// motionOff is three env reads; the label only matters when the m
 	// segment is actually appended below (!done && scrollable && w>=120),
 	// and only against a held override. Both gates verbatim.
-	if !m.done && scrollable && m.w >= 120 && motionStillHeld() && !motionOff() {
+	if !m.done && scrollable && m.w >= 120 && motionStillOverride.Load() && !motionOff() {
 		still = "motion"
 	}
 	if scrollable {
@@ -1584,7 +1580,7 @@ func helpRows(lines []string, w int) []string {
 var helpLegendKeys = []string{"q/esc close", "j/k scroll", "pgup/pgdn, space/b", "home/end, g/G", "m still"}
 
 func helpMotionSeg() string {
-	return helpMotionSegStill(motionStillHeld(), motionOff())
+	return helpMotionSegStill(motionStillOverride.Load(), motionOff())
 }
 
 // helpMotionSegStill is helpMotionSeg with both frame/episode-constant
@@ -1628,7 +1624,7 @@ func helpLegendMotion(w int, pos string, motion bool) string {
 	if motion {
 		// Held and off are read once here (motionOff is three env reads);
 		// helpMotionSegStill is the same answer helpMotionSeg gives.
-		segs = append(segs, helpMotionSegStill(motionStillHeld(), motionOff()))
+		segs = append(segs, helpMotionSegStill(motionStillOverride.Load(), motionOff()))
 	}
 	if pos != "" {
 		segs = append(segs, renderPalette(paletteFaint, pos))

@@ -1145,16 +1145,9 @@ func (p *picker) optionInert(o *option) bool {
 // optionDisabled reports an option that is currently inactive: stacked-mode
 // overrides, suggest agent when suggest is off, or merge targets when commits are off.
 func (p *picker) optionDisabled(o *option) bool {
-	if p.optionInert(o) {
-		return true
-	}
-	if o.flag == "--suggest-agent" && !p.suggest {
-		return true
-	}
-	if o.flag == "--merge-into" && !p.committing() {
-		return true
-	}
-	return false
+	return p.optionInert(o) ||
+		o.flag == "--suggest-agent" && !p.suggest ||
+		o.flag == "--merge-into" && !p.committing()
 }
 
 // inertNote is why a run-pane row is drawn dim, in the words the row carries.
