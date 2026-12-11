@@ -4,8 +4,13 @@
 package runner
 
 import (
+	"context"
+	"slices"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/maci0/gauntlet/internal/agent"
 )
 
 // The commit step is an agent launch like any other, so its tokens count
@@ -72,5 +77,71 @@ echo "RESULT: changed=1"`)
 	}
 	if r.Stats().CommitFails() != 1 {
 		t.Fatalf("CommitFails = %d, want 1: an over-budget commit attempt is a failed attempt", r.Stats().CommitFails())
+	}
+}
+
+// TestShortScheduleHandsEveryReviewOnceToItsLane pins the short-batch case
+// of the lane split: fewer reviews than lanes, drained concurrently. Each
+// review must be handed out exactly once, to its scheduled lane, and every
+// other lane must report done without opening a second loop. The lane a
+// review lands in is its schedule position modulo Jobs (openNextLocked), so
+// the expectation is derived from the schedule itself, not from which
+// goroutine asked first; a drain that fell back to one thread would still
+// hand out the right names but put them all on lane 0.
+func TestShortScheduleHandsEveryReviewOnceToItsLane(t *testing.T) {
+	reviews := []string{"aa-review", "ab-review"}
+	const jobs = 4
+	dir := testRepo(t)
+
+	cfg := seedConfig(t, reviews, []agent.Spec{{Tool: "claude"}}, 42)
+	cfg.Dir, cfg.Jobs = dir, jobs
+	r, err := New(context.Background(), cfg, NewBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched := r.order(1)
+	r.roll, r.cfg.MaxLoops = newRolling(), 1
+
+	got := make([][]string, jobs)
+	var wg sync.WaitGroup
+	for lane := range jobs {
+		wg.Go(func() {
+			for {
+				q, ok := r.nextFor(context.Background(), lane)
+				if !ok {
+					return
+				}
+				if q.lane != lane {
+					t.Errorf("lane %d was handed lane %d's %s", lane, q.lane, q.review)
+				}
+				got[lane] = append(got[lane], q.review)
+			}
+		})
+	}
+	wg.Wait()
+
+	if len(sched) != len(reviews) {
+		t.Fatalf("schedule = %v, want %d reviews", sched, len(reviews))
+	}
+	for i, name := range sched {
+		wantLane := i % jobs
+		if !slices.Contains(got[wantLane], name) {
+			t.Errorf("lane %d = %v, want %s at slot %d (schedule %v)", wantLane, got[wantLane], name, i, sched)
+		}
+	}
+	for lane := range jobs {
+		if lane >= len(sched) && len(got[lane]) != 0 {
+			t.Errorf("lane %d beyond the schedule ran %v, want no work", lane, got[lane])
+		}
+	}
+	total := 0
+	for _, lane := range got {
+		total += len(lane)
+	}
+	if total != len(reviews) {
+		t.Fatalf("%d reviews handed out, want %d: %v", total, len(reviews), got)
+	}
+	if p := r.Pending(); len(p) != 0 {
+		t.Fatalf("pending after drain: %v", p)
 	}
 }
