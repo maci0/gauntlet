@@ -1097,3 +1097,48 @@ func TestRedactEmails(t *testing.T) {
 		}
 	}
 }
+
+// TestClassifyPrefiltersSweepEveryWord pins every progress word the
+// anchored regexes can match both ways, against a literal list kept
+// independent of progressWords/toolWords: each word must still classify
+// through classify, so a word dropped from (or mis-bucketed in) a
+// prefilter list fails here rather than silently downgrading its lines
+// to Plain, and each word glued to a word character must not fire, so
+// the boundary rule cannot widen into a wrong kind either. Looping the
+// prefilter lists themselves would be tautological here. Tool words
+// have no regex to mirror, so their literal copy pins the list the same
+// way in the other direction: an added word must classify, a removed
+// one must stop the loop from expecting it.
+func TestClassifyPrefiltersSweepEveryWord(t *testing.T) {
+	// Pinned against progressRe's alternation. A word added to the regex
+	// without its prefilter entry fails the equality below the same way
+	// a dropped entry does.
+	wantProgress := []string{"reading", "searching", "scanning", "thinking", "indexing", "analyzing", "analysing", "processing", "loading", "writing", "compiling", "running", "checking", "fetching", "downloading", "uploading", "applying", "saving", "generating", "querying", "watching", "waiting"}
+	if !slices.Equal(progressWords, wantProgress) {
+		t.Fatalf("progressWords = %v, want the progressRe alternation %v", progressWords, wantProgress)
+	}
+	wantTool := []string{"bash", "read", "edit", "write", "grep", "glob", "list", "search", "patch", "apply_patch", "str_replace", "multiedit", "todowrite", "todoread", "webfetch", "websearch", "task", "shell", "exec"}
+	if !slices.Equal(toolWords, wantTool) {
+		t.Fatalf("toolWords = %v, want %v", toolWords, wantTool)
+	}
+	for _, w := range wantProgress {
+		for _, in := range []string{w + " files", "  " + w + " files", strings.ToUpper(w) + " files"} {
+			if kind, verb := New(Config{}).classify(in); kind != Progress || verb != w {
+				t.Errorf("classify(%q) = (%v, %q), want (Progress, %q)", in, kind, verb, w)
+			}
+		}
+		if kind, _ := New(Config{}).classify(w + "x files"); kind == Progress {
+			t.Errorf("classify(%q) = Progress, want no progress fire without a word boundary", w+"x files")
+		}
+	}
+	for _, w := range wantTool {
+		for _, in := range []string{w + "(x)", "  " + w + " something", strings.ToUpper(w) + "(x)"} {
+			if kind, verb := New(Config{}).classify(in); kind != Tool || verb != "" {
+				t.Errorf("classify(%q) = (%v, %q), want (Tool, empty verb)", in, kind, verb)
+			}
+		}
+		if kind, _ := New(Config{}).classify(w + "x something"); kind == Tool {
+			t.Errorf("classify(%q) = Tool, want no tool fire without a word boundary", w+"x something")
+		}
+	}
+}

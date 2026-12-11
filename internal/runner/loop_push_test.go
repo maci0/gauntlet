@@ -6,6 +6,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -510,6 +511,68 @@ func TestConcurrentKeyedDrawsMatchSequential(t *testing.T) {
 					t.Errorf("round %d lane %d review %s draw = %d, want %d", round, lane, reviews[i], gotDraws[lane][i], wantDraws[i])
 				}
 			}
+		}
+	}
+}
+
+// TestDrawIndexMatchesReferenceDraw pins drawIndex64 folded fast path
+// (NUL state folded once, try 0 folded inline) to an independent
+// reference that streams key, NUL, then try digits through FNV-1a exactly
+// as the spec states it. Concurrent-vs-sequential equality cannot catch a
+// fold that computes a different value on both paths: a seeded replay
+// would then reproduce the wrong schedule faithfully. The huge bound
+// makes rejection common, so the digit-streaming tries past 0 run here
+// too.
+func TestDrawIndexMatchesReferenceDraw(t *testing.T) {
+	mix := func(x uint64) uint64 {
+		x += 0x9e3779b97f4a7c15
+		x = (x ^ x>>30) * 0xbf58476d1ce4e5b9
+		x = (x ^ x>>27) * 0x94d049bb133111eb
+		return x ^ x>>31
+	}
+	ref := func(seed uint64, key string, n int64) (int64, uint64) {
+		if n <= 1 {
+			return 0, 0
+		}
+		ceil := (^uint64(0) / uint64(n)) * uint64(n)
+		for try := uint64(0); ; try++ {
+			h := uint64(14695981039346656037)
+			for i := 0; i < len(key); i++ {
+				h ^= uint64(key[i])
+				h *= 1099511628211
+			}
+			h *= 1099511628211
+			for _, c := range []byte(strconv.FormatUint(try, 10)) {
+				h ^= uint64(c)
+				h *= 1099511628211
+			}
+			if v := mix(seed ^ h); v < ceil {
+				return int64(v % uint64(n)), try
+			}
+		}
+	}
+	keys := []string{"agent\x00aa-review", "agent\x00ab-review", "a1", "a", "", "backoff\x00retry"}
+	ns := []int64{2, 3, 7, 17, 100, 1 << 62, math.MaxInt64 - 25}
+	sawRetry := false
+	for _, seed := range []uint64{0, 1, 42, 99, ^uint64(0) >> 1} {
+		for _, key := range keys {
+			for _, n := range ns {
+				want, try := ref(seed, key, n)
+				if try > 0 {
+					sawRetry = true
+				}
+				if got := drawIndex64(seed, key, n); got != want {
+					t.Errorf("drawIndex64(seed=%d, key=%q, n=%d) = %d, reference %d (try %d)", seed, key, n, got, want, try)
+				}
+			}
+		}
+	}
+	if !sawRetry {
+		t.Fatal("premise broken: no case rejected try 0, so the retry digit path never ran")
+	}
+	for _, key := range keys {
+		if got, want := drawIndex(99, key, 7), int(drawIndex64(99, key, 7)); got != want {
+			t.Errorf("drawIndex(99, %q, 7) = %d, drawIndex64 = %d", key, got, want)
 		}
 	}
 }
