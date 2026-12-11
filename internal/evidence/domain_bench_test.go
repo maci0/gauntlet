@@ -215,10 +215,11 @@ func BenchmarkDomainSignals(b *testing.B) {
 // walks, or the mask build itself drops its cost from the timed loop
 // while both marks still stand. Every case below closes the other
 // routes -- off a domain path the state+rejection route cannot land,
-// without a business suffix the aggregate route cannot, and a head whose
+// without a business suffix the aggregate route cannot, a head whose
 // only seed sits in a comment or a literal lands nothing only while the
-// mask still blanks it -- and asserts the mark that route alone earns,
-// unset where its sibling route is absent.
+// mask still blanks it, and the tactical-path, annotation and arrow
+// rows each close every sibling route -- and asserts the mark that
+// route alone earns, unset where its sibling route is absent.
 func probeDomainDisjuncts(b *testing.B, seedHead []byte) {
 	b.Helper()
 	for _, tc := range []struct {
@@ -230,6 +231,23 @@ func probeDomainDisjuncts(b *testing.B, seedHead []byte) {
 		{name: "constructor only", rel: "src/order.go", head: "package x\nfunc NewMoney() Money { if true { return } }\ntype Order struct{}\n", wantModel: 0, wantBehav: 1},
 		{name: "invariant only", rel: "domain/order.go", head: "package x\nfunc ValidateOrder(x int) int { return x }\n", wantModel: 0, wantBehav: 1},
 		{name: "state and rejection", rel: "domain/order.go", head: "package x\ntype T struct { Status int }\nfunc f() { if x { return ErrBad } }\n", wantModel: 0, wantBehav: 1},
+		// The three rows below are routes the seed's marks cannot pin: on
+		// a domain path model also lands through aggregate+business, and
+		// behavior through business+operation/constructor, so dropping
+		// any one of these routes costs the timed loop its walk while
+		// both marks still stand. Each row closes every sibling route.
+		// tacticalPath alone: a model keyword on a tactical segment, no
+		// suffix, business word, @ or aggregate.
+		{name: "tactical path only", rel: "aggregates/x.go", head: "package x\ntype T struct{}\n", wantModel: 1, wantBehav: 0},
+		// aggregateAnnotation alone: @Aggregate with a model keyword, no
+		// suffix, business word, tactical segment or aggregate identifier.
+		{name: "aggregate annotation only", rel: "src/patron.java", head: "package x\n@Aggregate\nclass Patron {}\n", wantModel: 1, wantBehav: 0},
+		// isDomainArrow alone, on its two paths: model+state+rejection
+		// with a callable identifier only through the arrow (no '('),
+		// no business suffix for the operation route to land behavior.
+		// Deleting the arrow check drops both marks here.
+		{name: "arrow paren only", rel: "domain/order.go", head: "package x\ntype T struct { Status int }\nfunc f() { return ErrBad }\nvar validateThing = (a) => b\n", wantModel: 0, wantBehav: 1},
+		{name: "arrow plain only", rel: "domain/order.go", head: "package x\ntype T struct { Status int }\nfunc f() { return ErrBad }\nvar validateThing = a => b\n", wantModel: 0, wantBehav: 1},
 		{name: "tactical only", rel: "src/x.go", head: "package x\ntype orderAggregateRoot struct{}\n", wantModel: 1, wantBehav: 0},
 		{name: "aggregate with business", rel: "src/x.go", head: "package x\ntype OrderAggregate struct{}\ntype Order struct{}\n", wantModel: 1, wantBehav: 0},
 		{name: "seed in comment", rel: "domain/order.go", head: "// func type OrderAggregateRoot ApprovePayment ErrInvalid if Status\npackage x\n", wantModel: 0, wantBehav: 0},
