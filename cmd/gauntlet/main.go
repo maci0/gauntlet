@@ -170,8 +170,8 @@ func resolveStamped(stamped string, bi *debug.BuildInfo) string {
 // from its baseline into every binary, so a GOEXPERIMENT=greenteagc
 // build read alike as plain while running an experiment the shipped
 // empty set never enables; an experiment beside the shipped build's
-// pinned empty set (and GOFIPS140=off) — GOEXPERIMENT=simd, the stem
-// the Makefile's bench guard refuses by name — or an ambient
+// pinned empty set (and GOFIPS140=off) — GOEXPERIMENT=simd, which the
+// Makefile's bench guard refuses by name — or an ambient
 // `go env GOEXPERIMENT` turns on code generation this figure never
 // ran, yet read alike as plain. An empty recording (the shipped
 // default set, or no line at all) names none. The recorded GOFIPS140
