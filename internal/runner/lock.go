@@ -215,8 +215,12 @@ func (l *Lock) Release() {
 	}
 	fd := l.fd
 	l.fd = -1
-	unhold(l.path)
+	// Clear the note and drop the flock before freeing the registry slot:
+	// a successor registers the instant the slot frees, and on macOS,
+	// where flock is per-process, this process's unlock would otherwise
+	// drop the successor's just-acquired lock on the same file.
 	_ = syscall.Ftruncate(fd, 0)
 	_ = syscall.Flock(fd, syscall.LOCK_UN)
+	unhold(l.path)
 	_ = syscall.Close(fd)
 }
