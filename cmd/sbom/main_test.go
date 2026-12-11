@@ -345,10 +345,9 @@ func TestRunRejectsMixedBinaries(t *testing.T) {
 // the destination is replaced, not followed, and a pre-existing file's
 // looser mode does not survive.
 func TestRunOutputSymlinkIsNotFollowed(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The test binary links no third-party modules, so inventorying it
+	// fails checkInventory before any write; inventory the CLI instead.
+	self := inventoryBinary(t, "./cmd/gauntlet", "gauntlet")
 	dir := t.TempDir()
 	outside := filepath.Join(dir, "outside.txt")
 	if err := os.WriteFile(outside, []byte("keep"), 0o644); err != nil {

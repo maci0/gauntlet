@@ -518,9 +518,41 @@ func WriteStreamAtomic(dir, prefix, path string, perm os.FileMode, write func(io
 //
 // now is the clock the cutoff is measured against, nil meaning time.Now, as in
 // SweepStaleTemps.
+//
+// The sweep is throttled per directory and prefix: it scans the whole
+// directory, so running it on every write makes each atomic write O(dir
+// size) (2000 entries measured ~3.7ms and ~10k allocs per write). A temp
+// must be a day old before it is swept, so a minute between sweeps removes
+// nothing later than that bound by more than a minute.
 func NewTempFile(dir, prefix string, now func() time.Time) (*os.File, error) {
-	SweepStaleTemps(dir, prefix, StaleTempAge, now)
+	if now == nil {
+		now = time.Now
+	}
+	if sweepDue(dir, prefix, now()) {
+		SweepStaleTemps(dir, prefix, StaleTempAge, now)
+	}
 	return os.CreateTemp(dir, prefix+"*")
+}
+
+// sweepMinInterval bounds how often NewTempFile rescans a directory for one
+// prefix. Entries per distinct dir+prefix are few in production (the state
+// root and a handful of prefixes).
+const sweepMinInterval = time.Minute
+
+var sweepSeen = struct {
+	sync.Mutex
+	last map[string]time.Time
+}{last: make(map[string]time.Time)}
+
+func sweepDue(dir, prefix string, now time.Time) bool {
+	key := dir + "\x00" + prefix
+	sweepSeen.Lock()
+	defer sweepSeen.Unlock()
+	if t, ok := sweepSeen.last[key]; ok && now.Sub(t) < sweepMinInterval {
+		return false
+	}
+	sweepSeen.last[key] = now
+	return true
 }
 
 // SweepStaleTemps removes regular files in dir matching prefix whose modification

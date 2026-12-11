@@ -58,20 +58,38 @@ func TestReadmeScreenshotsAreSizedForTheirWidth(t *testing.T) {
 		if info, ok := pngCache[name]; ok {
 			return info.w, info.h, info.bytes
 		}
-		b, err := os.ReadFile(filepath.Join(assets, name))
+		// Header + size only: offsets 0..24 plus the last 8 bytes carry
+		// everything this test reads, so the full file (up to ~90KB per
+		// shot) need not be read to learn width, height and byte count.
+		f, err := os.Open(filepath.Join(assets, name))
 		if err != nil {
 			t.Fatalf("reading assets/%s: %v", name, err)
 		}
-		if len(b) < 24 || string(b[0:8]) != "\x89PNG\r\n\x1a\n" || string(b[12:16]) != "IHDR" {
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			t.Fatalf("reading assets/%s: %v", name, err)
+		}
+		head := make([]byte, 24)
+		if _, err := f.ReadAt(head, 0); err != nil {
+			t.Fatalf("reading assets/%s: %v", name, err)
+		}
+		tail := make([]byte, 8)
+		if _, err := f.ReadAt(tail, fi.Size()-8); err != nil {
+			t.Fatalf("reading assets/%s: %v", name, err)
+		}
+		if string(head[0:8]) != "\x89PNG\r\n\x1a\n" || string(head[12:16]) != "IHDR" {
 			t.Fatalf("assets/%s is not a PNG with an IHDR chunk", name)
 		}
-		if len(b) < 12 || string(b[len(b)-8:len(b)-4]) != "IEND" {
+		// Last 8 bytes are the IEND type then its CRC; the 4-byte length
+		// before them falls outside this window.
+		if string(tail[0:4]) != "IEND" {
 			t.Fatalf("assets/%s has no terminating IEND chunk: the file is truncated", name)
 		}
-		if binary.BigEndian.Uint32(b[16:20]) == 0 {
+		if binary.BigEndian.Uint32(head[16:20]) == 0 {
 			t.Fatalf("assets/%s declares a zero width in its IHDR, so the height scaling below divides by zero", name)
 		}
-		info := pngInfo{binary.BigEndian.Uint32(b[16:20]), binary.BigEndian.Uint32(b[20:24]), int64(len(b))}
+		info := pngInfo{binary.BigEndian.Uint32(head[16:20]), binary.BigEndian.Uint32(head[20:24]), fi.Size()}
 		pngCache[name] = info
 		return info.w, info.h, info.bytes
 	}
@@ -99,11 +117,28 @@ func TestReadmeScreenshotsAreSizedForTheirWidth(t *testing.T) {
 			prevBytes = size
 		}
 		for _, name := range []string{shot + "-900.webp", shot + "-1800.webp", shot + ".webp"} {
-			b, err := os.ReadFile(filepath.Join(assets, name))
+			// Header + size only, as for the PNGs above: the check reads
+			// bytes 0..25 and the file size, never the payload.
+			f, err := os.Open(filepath.Join(assets, name))
 			if err != nil {
 				t.Fatalf("reading assets/%s: %v", name, err)
 			}
-			if len(b) < 30 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" || string(b[12:16]) != "VP8L" || b[20] != 0x2f {
+			fi, err := f.Stat()
+			if err != nil {
+				f.Close()
+				t.Fatalf("reading assets/%s: %v", name, err)
+			}
+			b := make([]byte, 30)
+			if fi.Size() < 30 {
+				f.Close()
+				t.Fatalf("assets/%s is not a lossless WebP", name)
+			}
+			if _, err := f.ReadAt(b, 0); err != nil {
+				f.Close()
+				t.Fatalf("reading assets/%s: %v", name, err)
+			}
+			f.Close()
+			if string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" || string(b[12:16]) != "VP8L" || b[20] != 0x2f {
 				t.Fatalf("assets/%s is not a lossless WebP", name)
 			}
 			packed := binary.LittleEndian.Uint32(b[21:25])
@@ -113,8 +148,8 @@ func TestReadmeScreenshotsAreSizedForTheirWidth(t *testing.T) {
 			if webpW != pngW || webpH != pngH {
 				t.Errorf("%s is %dx%d, want its PNG twin's %dx%d canvas", name, webpW, webpH, pngW, pngH)
 			}
-			if int64(len(b)) >= pngBytes {
-				t.Errorf("%s is %d bytes, no smaller than the %d-byte %s it is a twin of", name, len(b), pngBytes, pngName)
+			if fi.Size() >= pngBytes {
+				t.Errorf("%s is %d bytes, no smaller than the %d-byte %s it is a twin of", name, fi.Size(), pngBytes, pngName)
 			}
 		}
 		img := readmeShotImg(shot).FindString(readme)
