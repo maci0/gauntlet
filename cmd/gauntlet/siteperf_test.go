@@ -92,6 +92,7 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 		t.Fatal("the dashboard screenshot is gone from the page")
 	}
 	for _, want := range []string{
+		`fetchpriority="low"`,
 		`src="dashboard-928.png"`,
 		`srcset="dashboard-928.png 928w, dashboard-1856.png 1856w, dashboard.png 2574w"`,
 		`sizes="(max-width: 960px) calc(100vw - 32px), 928px"`,

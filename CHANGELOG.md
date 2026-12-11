@@ -60,6 +60,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   well as `/index.html`, and the page preloads the wordmark its colour
   scheme selects, so a first visit neither serves the document on the
   platform default nor waits a round trip for the first paint's image.
+- The README screenshots now serve 900/1800px variants with lossless WebP
+  twins ahead of the PNGs, lazy loading and low fetch priority, instead
+  of the 2574px originals at a 900px width (83919 and 88506 bytes where
+  the 900px PNGs are 33085 and 33831), and the wordmark and the site
+  screenshot declare their box and priority, so a reader downloads the
+  pixels displayed and the page reserves the right box before they load.
+  `scripts/shots.sh` derives the variants with the screenshots.
 - A speed flag beside an instrumented build in `TESTFLAGS` is now refused
   in every spelling at run time, not only in the expanded command: the
   `make test*` and `make cover` guards read `=false`/`=0` on a value flag

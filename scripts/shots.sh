@@ -184,6 +184,31 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 
 	"$im" "$work/$name.raw.png" -strip -colors 128 \
 		-define png:compression-level=9 "$root/assets/$name.png"
+	# The README renders each screenshot at 900 CSS px wide, so the 2574px
+	# original is never the right first candidate there either: it serves
+	# 900/1800 variants through srcset with lossless WebP twins ahead of the
+	# PNGs, keeping the original only as the largest candidate, exactly as
+	# the site does at 928/1856. Deriving them here, with the same strip and
+	# colour reduction as the source, keeps a regenerated README from
+	# silently returning the original bytes; TestReadmeScreenshotsAreSizedForTheirWidth
+	# holds the sizes.
+	for variant in 900 1800; do
+		"$im" "$root/assets/$name.png" -resize "${variant}x" -strip -colors 128 \
+			-define png:compression-level=9 "$root/assets/$name-$variant.png"
+		echo "assets/$name-$variant.png"
+	done
+	if command -v ffmpeg >/dev/null 2>&1; then
+		ffmpeg -y -v error -i "$root/assets/$name.png" -pix_fmt rgba \
+			-c:v libwebp -lossless 1 "$root/assets/$name.webp"
+		echo "assets/$name.webp"
+		for variant in 900 1800; do
+			ffmpeg -y -v error -i "$root/assets/$name-$variant.png" -pix_fmt rgba \
+				-c:v libwebp -lossless 1 "$root/assets/$name-$variant.webp"
+			echo "assets/$name-$variant.webp"
+		done
+	else
+		echo "$name: ffmpeg not found; README WebP twins not regenerated (the PNGs are current)" >&2
+	fi
 	# The site deploys site/public alone, so the copy of this picture under it is
 	# the one a visitor downloads: regenerating only the asset leaves the site
 	# serving the previous dashboard until somebody copies it over by hand. Any
@@ -215,9 +240,6 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 			# TestSiteScreenshotIsSizedForItsColumn would then compare
 			# files from two renders.
 			if command -v ffmpeg >/dev/null 2>&1; then
-				ffmpeg -y -v error -i "$root/assets/$name.png" -pix_fmt rgba \
-					-c:v libwebp -lossless 1 "$root/assets/$name.webp"
-				echo "assets/$name.webp"
 				cp "$root/assets/$name.webp" "$root/site/public/$name.webp"
 				echo "site/public/$name.webp"
 				for variant in 928 1856; do
