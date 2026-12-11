@@ -38,7 +38,10 @@ def main() -> None:
 
     body = args.source.read_text(encoding="utf-8")
     text = Text.from_ansi(body)
-    width = max(len(line) for line in text.plain.splitlines())
+    # An empty frame has no lines ("" splits to []), so max() raises
+    # ValueError with no size to report. Default to 0, which the viewBox
+    # check below then refuses by name instead of as a traceback.
+    width = max((len(line) for line in text.plain.splitlines()), default=0)
 
     with pathlib.Path(os.devnull).open("w", encoding="utf-8") as sink:
         console = Console(

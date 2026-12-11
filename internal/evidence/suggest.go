@@ -70,11 +70,9 @@ const (
 )
 
 // A language is present when it has real presence, not one file: three files,
-// or a twentieth of the tree. Below that its reviews would be noise.
-const (
-	langMinFiles = 3
-	langMinShare = 0.05
-)
+// or a twentieth of the tree. Below that its reviews would be noise. The
+// share is compared as n*20 against the total, so no float constant is needed.
+const langMinFiles = 3
 
 // How much recent churn moves a language's weight. A live area is worth more
 // attention than a dormant one, and a dormant one is usually worth none: it
@@ -87,9 +85,6 @@ const (
 	// historyMinRuns is how many finished runs it takes before "this review
 	// never changes anything here" is a fact rather than a coincidence.
 	historyMinRuns = 3
-	// historyGoodRate is the share of past runs that must have landed changes
-	// for a review to count as productive in this directory.
-	historyGoodRate = 0.5
 )
 
 // reasonsShown bounds the evidence printed beside a suggestion: the strongest
@@ -577,8 +572,10 @@ func lang(exts ...string) func(signals) float64 {
 		if n == 0 {
 			return 0
 		}
-		share := float64(n) / float64(max(s.files, 1))
-		if n < langMinFiles && share < langMinShare {
+		// Compare in integers: n/files >= 1/20 exactly, with no float
+		// rounding at the boundary. Float happened to agree at reachable
+		// counts, but the integer form cannot land a hair below 0.05.
+		if n < langMinFiles && int64(n)*20 < int64(max(s.files, 1)) {
 			return 0
 		}
 		return s.liveness(exts...)
@@ -690,7 +687,7 @@ var (
 	// is not the repository's game.
 	engineFiles = func(s signals, kind string) bool {
 		n := s.mark[kind]
-		return n > 0 && (n >= langMinFiles || float64(n)/float64(max(s.source, 1)) >= langMinShare)
+		return n > 0 && (n >= langMinFiles || int64(n)*20 >= int64(max(s.source, 1)))
 	}
 	// gameCode is game engine or framework code, Unity's type names beside C#
 	// sources, or a pygame window beside player input, sprites, images or
@@ -1315,7 +1312,7 @@ func historyWeight(h journal.ReviewHistory) float64 {
 	switch {
 	case h.Runs >= historyMinRuns && h.Changed == 0:
 		return historyPenalty
-	case h.Runs > 0 && float64(h.Changed)/float64(h.Runs) >= historyGoodRate:
+	case h.Runs > 0 && int64(h.Changed)*2 >= int64(h.Runs): // Changed/Runs >= 1/2, exactly
 		return historyBoost
 	default:
 		return 1

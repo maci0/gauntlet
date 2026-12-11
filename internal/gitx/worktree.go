@@ -1341,7 +1341,15 @@ func StackLoopProvisionalBranch(baseTip string, loop, index int, review string) 
 	const tipFragment = 6
 	tip := BranchSlug(baseTip)
 	if len(tip) > tipFragment {
-		tip = tip[:tipFragment]
+		// Cut on a rune boundary: BranchSlug keeps non-ASCII letters, so a
+		// byte cut at 6 can split one ("a漢字…" would end mid-rune) and
+		// hand git an invalid UTF-8 ref fragment. A full hash is ASCII and
+		// unaffected; this only shortens a non-ASCII tip by one rune.
+		cut := tipFragment
+		for cut > 0 && !utf8.RuneStart(tip[cut]) {
+			cut--
+		}
+		tip = tip[:cut]
 	}
 	return StackLoopPrefix(loop, index, review) + "-wip-" + tip
 }
