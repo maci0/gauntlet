@@ -40,6 +40,7 @@ func countLinesShort(r io.Reader) int {
 	buf := make([]byte, countReadBytes)
 	n, read := 0, 0
 	var last byte
+	seen := false
 	truncated := false
 	for {
 		if read >= untrackedLineCap {
@@ -57,13 +58,13 @@ func countLinesShort(r io.Reader) int {
 			}
 			n += bytes.Count(buf[:c], nlByte)
 			read += c
-			last = buf[c-1]
+			last, seen = buf[c-1], true
 		}
 		if err != nil {
 			break
 		}
 	}
-	if !truncated && last != 0 && last != '\n' {
+	if !truncated && seen && last != '\n' {
 		n++
 	}
 	return n
@@ -100,16 +101,17 @@ func TestCountLinesFromChunkBoundaries(t *testing.T) {
 	// 32 KiB is the scan buffer; bodies span 0, 1, and 2 chunks, the
 	// cap boundary, and the sniff window boundary.
 	bodies := map[string][]byte{
-		"empty":             {},
-		"one chunk":         bytes.Repeat([]byte("x\n"), 100),
-		"two chunks":        bytes.Repeat([]byte("x\n"), 20000),
-		"no trailing nl":    append(bytes.Repeat([]byte("x\n"), 20000), []byte("tail")...),
-		"binary in head":    append(bytes.Repeat([]byte("x\n"), 100), 0),
-		"binary at sniff":   append(bytes.Repeat([]byte("x"), binarySniffBytes-1), 0),
-		"binary past sniff": append(append(bytes.Repeat([]byte("x\n"), binarySniffBytes/2), 0), bytes.Repeat([]byte("y\n"), 10)...),
-		"at cap":            bytes.Repeat([]byte("x\n"), untrackedLineCap/2),
-		"at cap no nl":      append(bytes.Repeat([]byte("x"), untrackedLineCap-1), []byte("y")...),
-		"over cap":          append(bytes.Repeat([]byte("x\n"), untrackedLineCap/2), []byte("z\n")...),
+		"empty":                     {},
+		"one chunk":                 bytes.Repeat([]byte("x\n"), 100),
+		"two chunks":                bytes.Repeat([]byte("x\n"), 20000),
+		"no trailing nl":            append(bytes.Repeat([]byte("x\n"), 20000), []byte("tail")...),
+		"binary in head":            append(bytes.Repeat([]byte("x\n"), 100), 0),
+		"binary at sniff":           append(bytes.Repeat([]byte("x"), binarySniffBytes-1), 0),
+		"binary past sniff":         append(append(bytes.Repeat([]byte("x\n"), binarySniffBytes/2), 0), bytes.Repeat([]byte("y\n"), 10)...),
+		"nul final line past sniff": append(append(bytes.Repeat([]byte("x\n"), binarySniffBytes/2), 'y'), 0),
+		"at cap":                    bytes.Repeat([]byte("x\n"), untrackedLineCap/2),
+		"at cap no nl":              append(bytes.Repeat([]byte("x"), untrackedLineCap-1), []byte("y")...),
+		"over cap":                  append(bytes.Repeat([]byte("x\n"), untrackedLineCap/2), []byte("z\n")...),
 	}
 	for name, body := range bodies {
 		dir := t.TempDir()

@@ -344,6 +344,7 @@ func countLinesFrom(f *os.File) int {
 	buf := *bp
 	n, read := 0, 0
 	var last byte
+	seen := false // a last byte of 0 is a real final byte past the sniff window, not an empty file
 	truncated := false
 	for {
 		if read >= untrackedLineCap {
@@ -367,14 +368,14 @@ func countLinesFrom(f *os.File) int {
 			}
 			n += bytes.Count(buf[:c], nlByte)
 			read += c
-			last = buf[c-1]
+			last, seen = buf[c-1], true
 		}
 		if err != nil {
 			break
 		}
 	}
 	// Count like git: a final line with no trailing newline still counts.
-	if !truncated && last != 0 && last != '\n' {
+	if !truncated && seen && last != '\n' {
 		n++
 	}
 	return n
