@@ -168,7 +168,11 @@ func (m *model) reviewCellWidth() int {
 	// via gridCols and renderGrid). Names never change, so a cached entry
 	// may only widen it; a name added between calls is measured below.
 	longest := max(m.cellMax, 8)
-	for _, n := range m.order {
+	// Names only append to order, so everything below cellMeasured is
+	// already in cellWidths and only the tail can be new. Resuming there
+	// gives the same widths as re-checking each cached name, without a
+	// map lookup per name per frame.
+	for _, n := range m.order[min(m.cellMeasured, len(m.order)):] {
 		if _, ok := m.cellWidths[n]; ok {
 			continue
 		}
@@ -179,6 +183,7 @@ func (m *model) reviewCellWidth() int {
 		m.cellWidths[n] = w
 		longest = max(longest, w)
 	}
+	m.cellMeasured = len(m.order)
 	m.cellMax = longest
 	// The finish count after the name, " ×N", widens every cell alike so the
 	// columns stay aligned and no name is cut to make room for it.

@@ -245,8 +245,13 @@ type model struct {
 	orderDirty bool           // order grew and sorted must be rebuilt
 	cellWidths map[string]int // review name -> terminal cells, names never change
 	cellMax    int            // widest entry in cellWidths (0 = unmeasured); kept in reviewCellWidth so a frame does not re-scan every review for it
-	feedView   []feedLine     // feed through the current filter, while feedDirty is false
-	feedDirty  bool           // the feed or the filter changed; feedView must be rebuilt
+	// cellMeasured is how many leading entries of order cellWidths already
+	// holds, so reviewCellWidth resumes at the first unmeasured name
+	// instead of re-checking every cached name on every frame. Names only
+	// append to order, so the measured prefix never shrinks.
+	cellMeasured int
+	feedView     []feedLine // feed through the current filter, while feedDirty is false
+	feedDirty    bool       // the feed or the filter changed; feedView must be rebuilt
 
 	feed       []feedLine
 	scroll     int
