@@ -60,7 +60,21 @@ def main() -> None:
     if box is None:
         msg = f"{args.dest}: rich wrote no viewBox to size the shot by"
         raise SystemExit(msg)
-    print(int(float(box.group(1))), int(float(box.group(2))))
+    # Ceiling, not truncation: a fractional viewBox (2574.9) truncated to
+    # 2574 sizes the browser window a pixel short and crops the shot's
+    # edge. Parse as Decimal so a long digit string is not rounded through
+    # binary float first.
+    from decimal import Decimal, InvalidOperation, ROUND_CEILING
+
+    try:
+        size = (Decimal(box.group(1)), Decimal(box.group(2)))
+    except InvalidOperation:
+        msg = f"{args.dest}: rich wrote no readable viewBox to size the shot by"
+        raise SystemExit(msg) from None
+    print(
+        int(size[0].to_integral_value(rounding=ROUND_CEILING)),
+        int(size[1].to_integral_value(rounding=ROUND_CEILING)),
+    )
 
 
 if __name__ == "__main__":

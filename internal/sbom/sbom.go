@@ -251,19 +251,29 @@ func purlOf(path, version string) string {
 	return "pkg:golang/" + path + "@" + version
 }
 
-// stripMajorVersion drops a /vN segment (N of at least 2), which CycloneDX
-// carries as the component version rather than the name. The suffix is
-// checked byte by byte — 'v', a digit 2-9, then digits only — rather than
-// by a regexp compiled for the one call New makes per module.
+// stripMajorVersion drops a trailing /vN segment (N of at least 2), which
+// CycloneDX carries as the component version rather than the name. The
+// suffix is the whole last segment: 'v' then decimal digits with no leading
+// zero, and the numeric value at least 2, so /v10 and /v100 strip like /v2
+// while /v0, /v1, /v02, and /v2x stay. The value is compared by length
+// first, so a major version past int range (/v followed by a thousand
+// digits) still strips without overflowing an atoi. Checked byte by byte
+// rather than by a regexp compiled for the one call New makes per module.
 func stripMajorVersion(path string) string {
 	base, suffix, found := strings.CutLast(path, "/")
-	if !found || len(suffix) < 2 || suffix[0] != 'v' || suffix[1] < '2' || suffix[1] > '9' {
+	if !found || len(suffix) < 2 || suffix[0] != 'v' {
 		return path
 	}
-	for i := 2; i < len(suffix); i++ {
-		if suffix[i] < '0' || suffix[i] > '9' {
+	digits := suffix[1:]
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
 			return path
 		}
+	}
+	// No leading zero (the Go module rule), and at least 2: a single digit
+	// is 2-9, a longer digit string is at least 10.
+	if digits[0] == '0' || (len(digits) == 1 && digits[0] < '2') {
+		return path
 	}
 	return base
 }

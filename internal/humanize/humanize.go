@@ -48,8 +48,17 @@ func Seconds(secs float64) (time.Duration, bool) {
 	if secs >= float64(math.MaxInt64)/float64(time.Second) {
 		return 0, false
 	}
-	ns := secs * float64(time.Second)
-	if ns < 1 {
+	// Round, do not truncate: secs is a float64 that a nanosecond-exact
+	// Duration produced via Seconds() (see Event.Elapsed), and the float
+	// multiply can land just below the integer the writer measured —
+	// 1.001s * 1e9 is 1000999999.9999999, which truncates to 999999999ns,
+	// a nanosecond short of the 1001ms the writer held. Adding 0.5 before
+	// the conversion restores it; at the top of the range the bound above
+	// already refused secs whose product reaches 2^63, and the largest
+	// admitted value's product is at most 2^63-1024 (float spacing there),
+	// so the +0.5 cannot push it over.
+	ns := secs*float64(time.Second) + 0.5
+	if ns < 1.5 {
 		return 0, false
 	}
 	return time.Duration(ns), true
@@ -212,8 +221,12 @@ func ListOf(items []string, limit, total int) string {
 		shown = items[:limit]
 	}
 	out := strings.Join(shown, ", ")
-	if rest := total - len(shown); rest > 0 {
-		out += fmt.Sprintf(" and %d more", rest)
+	// total is a caller's count, not always len(items): guard the
+	// subtraction so a total below len(shown) (or MinInt) cannot wrap to a
+	// huge positive "and N more". len(shown) is a slice length, never
+	// negative, so total > len(shown) is the wrap-free form of rest > 0.
+	if total > len(shown) {
+		out += fmt.Sprintf(" and %d more", total-len(shown))
 	}
 	return out
 }

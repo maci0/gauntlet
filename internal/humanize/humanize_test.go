@@ -31,6 +31,12 @@ func TestSeconds(t *testing.T) {
 		{1e-9, time.Nanosecond, true},
 		{0.5, 500 * time.Millisecond, true},
 		{1, time.Second, true},
+		// Round-trip at nanosecond scale: a Duration of 1001ms reaches the
+		// journal as 1.001 float seconds, whose product with 1e9 is
+		// 1000999999.9999999. Truncating read that back a nanosecond short
+		// of what the writer measured; decoding rounds to nearest.
+		{1.001, 1001 * time.Millisecond, true},
+		{1.5e-9, 2 * time.Nanosecond, true},
 		{1800.25, 30*time.Minute + 250*time.Millisecond, true},
 		{math.NaN(), 0, false},
 		{math.Inf(1), 0, false},
@@ -204,6 +210,9 @@ func TestListOfCountsTheRestFromTheStatedTotal(t *testing.T) {
 		{[]string{"a"}, 0, 1, "a"},
 		{[]string{"a", "b"}, 5, 1, "a, b"},
 		{nil, 3, 7, ""},
+		// A total at MinInt wrapped total-len(shown) positive and printed
+		// an invented "and 9223372036854775807 more".
+		{[]string{"a"}, 3, math.MinInt, "a"},
 	}
 	for _, c := range cases {
 		if got := ListOf(c.items, c.limit, c.total); got != c.want {
