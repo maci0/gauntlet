@@ -300,6 +300,7 @@ func TestMinimalViewCountsSkips(t *testing.T) {
 var (
 	moreReviewsRe = regexp.MustCompile(`\+(\d+) more`)
 	moreAgentsRe  = regexp.MustCompile(`\+(\d+) more agents`)
+	helpKeyRe     = regexp.MustCompile(`(?m)^\s*m\s`)
 )
 
 // titleRoom is the row width a panel title is asserted against when the test
@@ -1509,12 +1510,12 @@ func TestLaneCountersNameTheOutputRate(t *testing.T) {
 	m := newModel(demoConfig())
 	l := m.lane("claude")
 	l.lineRate = 3.5
-	stats, _ := laneStats(m, l, cBlue, 52)
+	stats, _, _ := laneStats(m, l, cBlue, 52)
 	if !strings.Contains(stripANSI(stats), "3.5 lines/s") {
 		t.Errorf("the lane counters do not name the output rate:\n%s", stripANSI(stats))
 	}
 	l.lineRate = 0
-	stats, _ = laneStats(m, l, cBlue, 52)
+	stats, _, _ = laneStats(m, l, cBlue, 52)
 	if strings.Contains(stripANSI(stats), "lines/s") {
 		t.Errorf("an idle lane reports an output rate it did not measure:\n%s", stripANSI(stats))
 	}
@@ -1694,7 +1695,7 @@ func TestHelpOverlayNamesTheMotionAccommodation(t *testing.T) {
 	if !strings.Contains(help, "motion:") {
 		t.Error("the help overlay has no motion line at all, so the accommodation is not discoverable from the screen that needs it")
 	}
-	if !regexp.MustCompile(`(?m)^\s*m\s`).MatchString(help) {
+	if !helpKeyRe.MatchString(help) {
 		t.Error("the help names no key that stops the motion, so a reader who meets the moving screen cannot stop it from that screen (SC 2.2.2)")
 	}
 

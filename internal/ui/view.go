@@ -77,9 +77,15 @@ func (m *model) View() string {
 		// panes read it as such, so panel leaves a short one short. Here every
 		// other row is the pane's width, and the join was what filled a title
 		// out to it, so the four titles are filled where the width is known.
-		framed := strings.Split(panel(block.title, block.content, block.innerW, block.innerH), "\n")
-		rows = append(rows, pad(framed[0], m.w))
-		rows = append(rows, framed[1:]...)
+		// The rows are built directly: splitting panel's joined string here
+		// allocated a slice per panel per frame only to re-join it below.
+		f := frameTable()
+		edge := frameEdge(f, max(block.innerW+2, 1))
+		body := panelLines(f, block.content, block.innerW, block.innerH)
+		rows = append(rows, pad(panelTitleRow(block.title, block.innerW), m.w),
+			f.topStart+edge+f.topEnd)
+		rows = append(rows, body...)
+		rows = append(rows, f.bottomStart+edge+f.bottomEnd)
 	}
 	content := max(m.h-1, 1)
 	// The frame is exactly h rows: the footer owns the last one, and content
@@ -417,7 +423,7 @@ func (m *model) renderLanes(w, h int) string {
 		// cutting its token count to "◌ 11": a number that reads as a
 		// measurement and is not one is worse than no number.
 		statW := w - lipgloss.Width(prefix) - 2
-		statLine, dropped := laneStats(m, l, hue, statW)
+		statLine, statLineW, dropped := laneStats(m, l, hue, statW)
 		// The counters keep a fixed column wherever there is room for it, so
 		// the eye learns where each number lives and the sparkline starts at
 		// the same place on every lane. statsW is the column budget, statW
@@ -430,8 +436,8 @@ func (m *model) renderLanes(w, h int) string {
 		// done" into a bare count that reads as a measurement. Drop the
 		// counters instead of showing a partial one.
 		row := prefix
-		if lipgloss.Width(statLine) <= statW {
-			row += pad(statLine, statCol)
+		if statLineW <= statW {
+			row += padW(statLine, statCol, statLineW)
 			if !dropped {
 				if sparkW := statW - statCol; sparkW > 4 {
 					row += "  " + chart(l.lines, sparkW, 1)
@@ -450,7 +456,7 @@ func (m *model) renderLanes(w, h int) string {
 // broke, what it cost, then the measured rate, then the reasoning share. A
 // segment that does not fit is left out whole, and dropped says so, because a
 // count cut to a few digits is a false reading rather than a missing one.
-func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (string, bool) {
+func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (string, int, bool) {
 	failStyle := styleDim
 	if l.failed > 0 {
 		failStyle = styleBad
@@ -488,12 +494,12 @@ func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (strin
 	for _, s := range segs[1:] {
 		sw := lipgloss.Width(s)
 		if outW+2+sw > w {
-			return out, true
+			return out, outW, true
 		}
 		out += "  " + s
 		outW += 2 + sw
 	}
-	return out, false
+	return out, outW, false
 }
 
 // thinkingStill is how long after the last growth in reasoning the glyph stops
@@ -1527,7 +1533,10 @@ func renderHelpPageMotion(lines []string, scroll, w, h int, motion bool) string 
 	rows := helpRows(lines, w)
 	viewport := max(h-1, 1)
 	start := clampi(scroll, 0, max(len(rows)-viewport, 0))
-	out := append([]string{}, rows[start:min(len(rows), start+viewport)]...)
+	// One allocation for the page plus its legend row: appending the fills
+	// and the legend to a copy of the slice regrew it row by row.
+	out := make([]string, 0, viewport+1)
+	out = append(out, rows[start:min(len(rows), start+viewport)]...)
 	for len(out) < viewport {
 		out = append(out, "")
 	}
@@ -1584,6 +1593,16 @@ func pad(s string, w int) string {
 	return s
 }
 
+// padW is pad for a string whose visible width is already known: the caller
+// measured it building the string, and re-measuring in pad walked every
+// grapheme again for the same number.
+func padW(s string, w, width int) string {
+	if gap := w - width; gap > 0 {
+		return s + strings.Repeat(" ", gap)
+	}
+	return s
+}
+
 // trim cuts s to at most w terminal cells, ellipsis included, cutting
 // between grapheme clusters: names come from the reviewed repository and
 // are neither always ASCII nor single-width. It is clip without the styling.
@@ -1599,14 +1618,15 @@ func trim(s string, w int) string {
 	}
 	var b strings.Builder
 	visible := 0
-	for _, tok := range widthTokens(s) {
+	walkTokens(s, func(tok string) bool {
 		cw := uniseg.StringWidth(tok)
 		if visible+cw > w-1 { // the cut reserves one cell for the ellipsis
-			break
+			return false
 		}
 		visible += cw
 		b.WriteString(tok)
-	}
+		return true
+	})
 	return b.String() + "…"
 }
 

@@ -98,21 +98,29 @@ func clipNarrow(s string, w int) string {
 	var b strings.Builder
 	visible := 0
 	styled := false
-	for _, tok := range widthTokens(s) {
+	var out string
+	done := false
+	walkTokens(s, func(tok string) bool {
 		if tok[0] == 0x1b {
 			b.WriteString(tok)
 			styled = true
-			continue
+			return true
 		}
 		cw := uniseg.StringWidth(tok)
 		if visible+cw > w {
+			out = b.String()
 			if styled {
-				return b.String() + "\x1b[0m"
+				out += "\x1b[0m"
 			}
-			return b.String()
+			done = true
+			return false
 		}
 		visible += cw
 		b.WriteString(tok)
+		return true
+	})
+	if done {
+		return out
 	}
 	return b.String()
 }
@@ -122,7 +130,19 @@ func clipNarrow(s string, w int) string {
 // split into grapheme clusters, so a wide glyph or an emoji sequence moves
 // as one piece.
 func widthTokens(s string) []string {
-	toks := make([]string, 0, 16)
+	var toks []string
+	walkTokens(s, func(tok string) bool {
+		toks = append(toks, tok)
+		return true
+	})
+	return toks
+}
+
+// walkTokens calls fn on each token widthTokens would return, stopping when
+// fn returns false. clipNarrow and trim consume tokens one at a time until
+// their budget runs out; collecting the whole list first allocated it for
+// text the cut then threw away.
+func walkTokens(s string, fn func(string) bool) {
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b {
 			j := i + 1
@@ -154,13 +174,16 @@ func widthTokens(s string) []string {
 					j += size
 				}
 			}
-			toks = append(toks, s[i:j])
+			if !fn(s[i:j]) {
+				return
+			}
 			i = j
 			continue
 		}
 		cluster, rest, _, _ := uniseg.FirstGraphemeClusterInString(s[i:], -1)
-		toks = append(toks, cluster)
+		if !fn(cluster) {
+			return
+		}
 		i = len(s) - len(rest)
 	}
-	return toks
 }

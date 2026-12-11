@@ -15,7 +15,6 @@ package runner
 
 import (
 	"hash/fnv"
-	"strconv"
 	"time"
 )
 
@@ -46,12 +45,32 @@ func drawIndex64(seed uint64, key string, n int64) int64 {
 	ceil := (^uint64(0) / uint64(n)) * uint64(n)
 	// The NUL separator keeps a trailing digit of the key from merging with
 	// the try counter's digits (key "a1" try 2 vs key "a" try 12).
+	// fnv.Hash64a.Write only mixes the bytes (hash/fnv), so feeding the key,
+	// NUL, and the counter's byte digits by hand yields the same sum with no
+	// []byte(key) copy and no FormatUint allocation per draw.
+	base := fnv.New64a()
+	_, _ = base.Write([]byte(key))
+	const prime = 1099511628211
 	for i := uint64(0); ; i++ {
-		h := fnv.New64a()
-		_, _ = h.Write([]byte(key))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(strconv.FormatUint(i, 10)))
-		if v := mix64(seed ^ h.Sum64()); v < ceil {
+		h := base.Sum64()
+		h *= prime
+		// The try counter's decimal digits, most significant first, as
+		// Write would see them.
+		var digits [20]byte
+		d := i
+		j := len(digits)
+		for {
+			j--
+			digits[j] = byte('0' + d%10)
+			if d /= 10; d == 0 {
+				break
+			}
+		}
+		for _, b := range digits[j:] {
+			h ^= uint64(b)
+			h *= prime
+		}
+		if v := mix64(seed ^ h); v < ceil {
 			return int64(v % uint64(n))
 		}
 	}

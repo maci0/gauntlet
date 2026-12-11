@@ -708,11 +708,15 @@ func boundedToken(total, add int) int {
 var maxTokenFigure int64 = 1 << 40
 
 func appendRing(vals []float64, v float64, maxLen int) []float64 {
-	vals = append(vals, v)
-	if len(vals) > maxLen {
-		vals = vals[len(vals)-maxLen:]
+	if len(vals) >= maxLen {
+		// Shift in place: appending past the cap and reslicing left the
+		// backing array drifting forward and regrowing, where the retained
+		// samples are the ring's whole content.
+		copy(vals, vals[1:])
+		vals[len(vals)-1] = v
+		return vals
 	}
-	return vals
+	return append(vals, v)
 }
 
 func (m *model) apply(ev runner.Event) {

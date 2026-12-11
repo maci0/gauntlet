@@ -339,10 +339,7 @@ func frameRow(t *frameParts, row string) string {
 // glyph table and edge separately.
 func panel(title, content string, innerW, innerH int) string {
 	f := frameTable()
-	rows := strings.Split(padBlock(content, innerW, innerH), "\n")
-	for i, row := range rows {
-		rows[i] = frameRow(f, row)
-	}
+	rows := panelLines(f, content, innerW, innerH)
 	// The edge spans the two padding spaces inside the verticals and the
 	// content, which is innerW+2 cells wide with a corner at each end.
 	edge := frameEdge(f, max(innerW+2, 1))
@@ -350,10 +347,26 @@ func panel(title, content string, innerW, innerH int) string {
 	// it is: a panel's title is the text and nothing else, and the two
 	// pickers' panes read it as such. The dashboard, where a short title has to
 	// come out the width of the rows under it, fills it out on the way past.
-	return clipEllipsis(styleTitle.Render(title), innerW+panelBorderColumns) +
+	return panelTitleRow(title, innerW) +
 		"\n" + f.topStart + edge + f.topEnd + "\n" +
 		strings.Join(rows, "\n") + "\n" +
 		f.bottomStart + edge + f.bottomEnd
+}
+
+// panelLines is panel's body rows below the title edge: padBlock's rows,
+// framed. View builds the same rows to widen the title to the pane, so the
+// body is never split out of a joined panel string only to be re-joined.
+func panelLines(f *frameParts, content string, innerW, innerH int) []string {
+	rows := paddedLines(content, innerW, innerH)
+	for i, row := range rows {
+		rows[i] = frameRow(f, row)
+	}
+	return rows
+}
+
+// panelTitleRow is panel's title row, built straight from the title.
+func panelTitleRow(title string, innerW int) string {
+	return clipEllipsis(styleTitle.Render(title), innerW+panelBorderColumns)
 }
 
 // tabCells is how wide a tab is once a row is drawn. lipgloss expands tabs to
@@ -367,6 +380,13 @@ const tabCells = 4
 // cell early, and a tab is one byte that would be counted as one cell where
 // the renderer draws four.
 func padBlock(content string, innerW, innerH int) string {
+	return strings.Join(paddedLines(content, innerW, innerH), "\n")
+}
+
+// paddedLines is padBlock's rows before the join, split the same way: by
+// hand rather than by strings.Split on the joined copy, so a panel pays the
+// split-and-join round trip once instead of twice.
+func paddedLines(content string, innerW, innerH int) []string {
 	content = strings.ReplaceAll(content, "\r\n", "\n")
 	content = strings.ReplaceAll(content, "\t", strings.Repeat(" ", tabCells))
 	lines := strings.Split(content, "\n")
@@ -397,7 +417,7 @@ func padBlock(content string, innerW, innerH int) string {
 	for len(lines) < innerH {
 		lines = append(lines, strings.Repeat(" ", innerW))
 	}
-	return strings.Join(lines, "\n")
+	return lines
 }
 
 // heatSteps is the ramp as an indexed table, cold to hot, so a hot loop can
