@@ -1841,12 +1841,12 @@ func TestLaneCountersNameTheOutputRate(t *testing.T) {
 	m := newModel(demoConfig())
 	l := m.lane("claude")
 	l.lineRate = 3.5
-	stats, _, _ := laneStats(m, l, cBlue, 52)
+	stats, _, _ := laneStats(m, l, cBlue, 52, false)
 	if !strings.Contains(stripANSI(stats), "3.5 lines/s") {
 		t.Errorf("the lane counters do not name the output rate:\n%s", stripANSI(stats))
 	}
 	l.lineRate = 0
-	stats, _, _ = laneStats(m, l, cBlue, 52)
+	stats, _, _ = laneStats(m, l, cBlue, 52, false)
 	if strings.Contains(stripANSI(stats), "lines/s") {
 		t.Errorf("an idle lane reports an output rate it did not measure:\n%s", stripANSI(stats))
 	}

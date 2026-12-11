@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -283,6 +284,29 @@ type plainFormat struct {
 	ok          bool
 }
 
+// itoa renders a small non-negative count without fmt's reflection: the
+// lane and tally counters format a handful of counts every frame, and
+// fmt.Sprint on an int allocates and walks the formatter for digits a
+// strconv call produces directly. Byte-identical to fmt.Sprint for n >= 0
+// (every counter here is a count); a negative falls back to fmt so the
+// sign rendering stays the formatter's.
+func itoa(n int) string {
+	if n < 0 {
+		return fmt.Sprint(n)
+	}
+	var buf [20]byte // enough for any int64
+	i := len(buf)
+	if n == 0 {
+		return "0"
+	}
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}
+
 func plainOf(st lipgloss.Style) plainFormat {
 	if st.GetBackground() != (lipgloss.NoColor{}) || st.GetWidth() != 0 || st.GetHeight() != 0 ||
 		st.GetUnderline() || st.GetStrikethrough() || st.GetReverse() || st.GetBlink() || st.GetFaint() ||
@@ -310,6 +334,51 @@ func plainOf(st lipgloss.Style) plainFormat {
 		return plainFormat{}
 	}
 	return plainFormat{open: strings.TrimSuffix(open, "x"), reset: reset, ok: true}
+}
+
+// renderPlainBold is renderPlain for a bold style created per call from fg:
+// the dashboard's activity marker builds one every frame, and building a
+// Style re-resolves the color against the profile each time. The plainFormat
+// cache is keyed by (fg, profile, dark, bold=true) directly, so no Style is
+// built on a hit; a miss derives the format from a Style built once there and
+// caches it. Byte-identical to
+// renderPlain(lipgloss.NewStyle().Bold(true).Foreground(fg), s): plainOf
+// resolves the same probe, and the fast path is open+s+reset when f.ok.
+// Dropped by SetMonochrome with the other per-profile tables.
+func renderPlainBold(fg lipgloss.TerminalColor, s string) string {
+	key := colorKey{c: fg, prof: lipgloss.DefaultRenderer().ColorProfile(),
+		dark: lipgloss.DefaultRenderer().HasDarkBackground(), bold: true}
+	if t := plainFormats.Load(); t != nil {
+		plainFormatsMu.RLock()
+		f, ok := (*t)[key]
+		plainFormatsMu.RUnlock()
+		if ok && f.ok && !strings.ContainsAny(s, "\t\n\r") {
+			return f.open + s + f.reset
+		}
+		if ok {
+			// Non-plain format (f.ok false) or control text: Render, as
+			// renderPlain would, building the style only on this cold path.
+			return lipgloss.NewStyle().Bold(true).Foreground(fg).Render(s)
+		}
+	}
+	plainFormatsMu.Lock()
+	t := plainFormats.Load()
+	if t == nil {
+		m := map[colorKey]plainFormat{}
+		t = &m
+		plainFormats.Store(t)
+	}
+	f, ok := (*t)[key]
+	st := lipgloss.NewStyle().Bold(true).Foreground(fg)
+	if !ok {
+		f = plainOf(st)
+		(*t)[key] = f
+	}
+	plainFormatsMu.Unlock()
+	if f.ok && !strings.ContainsAny(s, "\t\n\r") {
+		return f.open + s + f.reset
+	}
+	return st.Render(s)
 }
 
 // renderPlain renders s in st's format when st is a plain style: text with

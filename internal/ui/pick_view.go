@@ -456,14 +456,27 @@ func (p *picker) renderKeys() string {
 	// apart will not fit on a hundred columns. The gap tightens first, then
 	// the arrow keys say "fold" rather than "open/close"; a terminal narrower
 	// than that drops from the right end.
+	//
+	// The segments are rendered once: tight only swaps the one action word
+	// "open/close" for "fold", so re-rendering every segment per (tight, gap)
+	// attempt re-resolved every style escape up to five times for the same
+	// bytes. joinSegs takes the pre-rendered pairs.
+	openSegs := make([][2]string, len(keys))
+	for i, k := range keys {
+		openSegs[i] = [2]string{renderPalette(paletteValue, k.k) + renderPalette(paletteDim, ":"+k.v),
+			""}
+		if k.v == "open/close" {
+			openSegs[i][1] = renderPalette(paletteValue, k.k) + renderPalette(paletteDim, ":"+arrowFold)
+		}
+	}
 	for _, tight := range []bool{false, true} {
 		for _, gap := range []string{"  ", " "} {
-			if line, fits := joinKeys(keys, gap, arrowFold, p.w, tight); fits {
+			if line, fits := joinSegs(openSegs, gap, p.w, tight); fits {
 				return line
 			}
 		}
 	}
-	line, _ := joinKeys(keys, " ", arrowFold, p.w, true)
+	line, _ := joinSegs(openSegs, " ", p.w, true)
 	return line
 }
 
@@ -471,18 +484,22 @@ func (p *picker) renderKeys() string {
 // covers both halves of open/close, which is what the keys do to a set.
 const arrowFold = "fold"
 
-// joinKeys renders the segments separated by gap, stopping before the one
-// that would pass w. tight swaps the arrow keys' long action for arrowFold.
-// It reports whether every segment fitted; the first is always written, since
-// a lone segment that overflows is clipped rather than leaving the line blank.
-func joinKeys(keys []keyHint, gap, fold string, w int, tight bool) (string, bool) {
-	segs := make([]string, 0, len(keys))
-	for _, k := range keys {
-		action := k.v
-		if tight && k.v == "open/close" {
-			action = fold
+// joinSegs lays pre-rendered segment pairs separated by gap, stopping
+// before the one that would pass w. Each pair is [open, tight]: the segment
+// as rendered, and its form with the arrow keys' long action swapped for
+// arrowFold ("" when the segment has no such swap, so tight renders it
+// verbatim). Rendering once per frame instead of once per (tight, gap)
+// attempt is the cut; the bytes are the old joinKeys' either way, since the swap
+// only ever replaced that one action word. It reports whether every segment
+// fitted; the first is always written, since a lone segment that overflows
+// is clipped rather than leaving the line blank.
+func joinSegs(pairs [][2]string, gap string, w int, tight bool) (string, bool) {
+	segs := make([]string, len(pairs))
+	for i, pr := range pairs {
+		segs[i] = pr[0]
+		if tight && pr[1] != "" {
+			segs[i] = pr[1]
 		}
-		segs = append(segs, renderPalette(paletteValue, k.k)+renderPalette(paletteDim, ":"+action))
 	}
 	full := strings.Join(segs, gap)
 	if cellWidth(full) <= w {
@@ -528,7 +545,7 @@ const panelBorderColumns = 4
 // fitSegments lays already-formatted segments on one row, dropping whole ones
 // from the right rather than cutting the last one: a key line ending in
 // "/ fi" names a key that does not exist. It is the small-terminal fallback's
-// version of joinKeys, which does the same over the styled legend.
+// version of joinSegs, which does the same over the styled legend.
 func fitSegments(segs []string, gap string, w int) string {
 	// Running width, measured once per segment: re-measuring the accumulated
 	// string per step re-walked every prefix (footerLegend's trap).

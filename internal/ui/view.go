@@ -346,7 +346,7 @@ func (m *model) activityTitle() string {
 		}
 	}
 	return "ACTIVITY " + renderPalette(paletteDim, "agent lines/s") + "  " +
-		renderPlain(lipgloss.NewStyle().Bold(true).Foreground(fg), "◆ "+value)
+		renderPlainBold(fg, "◆ "+value)
 }
 
 // lanesTitle names the limit the lane meters are drawn against.
@@ -412,6 +412,10 @@ func (m *model) renderLanes(w, h int) string {
 	// The timeout seconds are frame-constant (cfg never mutates): hoisted
 	// verbatim so each busy lane pays one division, not one per lane.
 	timeoutSecs := m.cfg.Timeout.Seconds()
+	// The still answer is frame-constant too (environment plus session
+	// override, read once per frame): thinkGlyph would re-read three env
+	// vars per lane that carries a reasoning share.
+	still := motionStillNow()
 	for _, label := range m.laneOrd {
 		if len(rows) >= maxRows {
 			break
@@ -466,7 +470,7 @@ func (m *model) renderLanes(w, h int) string {
 		// cutting its token count to "◌ 11": a number that reads as a
 		// measurement and is not one is worse than no number.
 		statW := w - prefixW - 2
-		statLine, statLineW, dropped := laneStats(m, l, hue, statW)
+		statLine, statLineW, dropped := laneStats(m, l, hue, statW, still)
 		// The counters keep a fixed column wherever there is room for it, so
 		// the eye learns where each number lives and the sparkline starts at
 		// the same place on every lane. statsW is the column budget, statW
@@ -510,7 +514,7 @@ func (m *model) renderLanes(w, h int) string {
 // broke, what it cost, then the measured rate, then the reasoning share. A
 // segment that does not fit is left out whole, and dropped says so, because a
 // count cut to a few digits is a false reading rather than a missing one.
-func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (string, int, bool) {
+func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int, still bool) (string, int, bool) {
 	failStyle := paletteDim
 	if l.failed > 0 {
 		failStyle = paletteBad
@@ -519,8 +523,8 @@ func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (strin
 	// slice past two reallocated it on every frame.
 	segs := make([]string, 0, 7)
 	segs = append(segs,
-		renderPalette(paletteValue, fmt.Sprint(l.done))+renderPalette(paletteDim, " done"),
-		renderPalette(failStyle, fmt.Sprint(l.failed))+renderPalette(paletteDim, " fail"),
+		renderPalette(paletteValue, itoa(l.done))+renderPalette(paletteDim, " done"),
+		renderPalette(failStyle, itoa(l.failed))+renderPalette(paletteDim, " fail"),
 	)
 	// A count is shown once one was reported, by the finished reviews or by
 	// the running one. An agent that reports only at the end of a turn has
@@ -544,7 +548,7 @@ func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int) (strin
 	// and a marker while it is still spending it. It is drawn subordinate to
 	// the counters, so it is the first one a narrow pane gives up.
 	if t := boundedToken(l.thinkTokens, l.liveThinking); t > 0 {
-		segs = append(segs, renderPalette(paletteThink, thinkGlyph(m.now, l.lastThinkAt)+" "+humanize.Count(t)))
+		segs = append(segs, renderPalette(paletteThink, thinkGlyphStill(m.now, l.lastThinkAt, still)+" "+humanize.Count(t)))
 	}
 	// Join in one builder sized from the visible segments: the += form
 	// copied the whole prefix again per segment, every frame.
@@ -691,10 +695,18 @@ func toggleMotionStill() bool {
 // Under any of the variables motionOff reads, the turning glyph holds one
 // frame instead, so the state it carries survives the freeze.
 func thinkGlyph(now, last time.Time) string {
+	return thinkGlyphStill(now, last, motionStillNow())
+}
+
+// thinkGlyphStill is thinkGlyph with the frame-constant still answer as a
+// parameter, so a frame drawing one glyph per lane reads the environment
+// (three LookupEnv calls) once, not once per lane. The answer is m.now's
+// frame's, which renderLanes holds verbatim.
+func thinkGlyphStill(now, last time.Time, still bool) string {
 	if last.IsZero() || now.IsZero() || now.Before(last) || now.Sub(last) > thinkingStill {
 		return "◌"
 	}
-	if motionStillNow() {
+	if still {
 		return motionStill
 	}
 	// UnixNano is negative before 1970, and Go's remainder keeps the
@@ -731,21 +743,21 @@ func (m *model) otherCount() int {
 func (m *model) gridTitle(w int) string {
 	c := m.counts
 	segs := []string{"REVIEWS",
-		renderPalette(paletteOK, "pass") + " " + renderPalette(paletteValue, fmt.Sprint(c["ok"])),
-		renderPalette(paletteBad, "fail") + " " + renderPalette(paletteValue, fmt.Sprint(c["fail"])),
-		renderPalette(paletteWarn, "timeout") + " " + renderPalette(paletteValue, fmt.Sprint(c["timeout"])),
-		renderPalette(paletteConflict, "conflict") + " " + renderPalette(paletteValue, fmt.Sprint(c["conflict"])),
-		renderPalette(paletteDim, "skip") + " " + renderPalette(paletteValue, fmt.Sprint(c["skipped"])),
+		renderPalette(paletteOK, "pass") + " " + renderPalette(paletteValue, itoa(c["ok"])),
+		renderPalette(paletteBad, "fail") + " " + renderPalette(paletteValue, itoa(c["fail"])),
+		renderPalette(paletteWarn, "timeout") + " " + renderPalette(paletteValue, itoa(c["timeout"])),
+		renderPalette(paletteConflict, "conflict") + " " + renderPalette(paletteValue, itoa(c["conflict"])),
+		renderPalette(paletteDim, "skip") + " " + renderPalette(paletteValue, itoa(c["skipped"])),
 	}
 	// Interrupted cells carry the ␘ glyph; once any exist, the tally says how
 	// many, the way the summary's own conditional rows do.
 	if n := c["interrupted"]; n > 0 {
-		segs = append(segs, renderPalette(paletteWarn, "interrupted")+" "+renderPalette(paletteValue, fmt.Sprint(n)))
+		segs = append(segs, renderPalette(paletteWarn, "interrupted")+" "+renderPalette(paletteValue, itoa(n)))
 	}
 	// Likewise an outcome the tally cannot name: a row that hid a review
 	// would report a run shorter than the one that happened.
 	if n := m.otherCount(); n > 0 {
-		segs = append(segs, renderPalette(paletteDim, "other")+" "+renderPalette(paletteValue, fmt.Sprint(n)))
+		segs = append(segs, renderPalette(paletteDim, "other")+" "+renderPalette(paletteValue, itoa(n)))
 	}
 	return fitTitle(segs, w)
 }
@@ -1120,7 +1132,7 @@ func (m *model) footerReadings() []string {
 		segs = append(segs, renderPalette(paletteValue, humanize.Count(m.tokens))+renderPalette(paletteDim, " tok"))
 		if m.thinking > 0 && m.tokens > 0 {
 			pct := humanize.Share(m.thinking, m.tokens)
-			segs = append(segs, renderPalette(paletteThink, "◌ "+fmt.Sprint(pct)+"% think"))
+			segs = append(segs, renderPalette(paletteThink, "◌ "+itoa(pct)+"% think"))
 		}
 		switch {
 		case m.liveRate > 0:
@@ -1523,7 +1535,10 @@ func (m *model) footerKeys(scrollable bool) []keyHint {
 	// that screen already had; at ordinary widths the stop is named on the
 	// screen that moves.
 	still := "still"
-	if motionStillHeld() && !motionOff() {
+	// motionOff is three env reads; the label only matters when the m
+	// segment is actually appended below (!done && scrollable && w>=120),
+	// and only against a held override. Both gates verbatim.
+	if !m.done && scrollable && m.w >= 120 && motionStillHeld() && !motionOff() {
 		still = "motion"
 	}
 	if scrollable {
@@ -1569,7 +1584,14 @@ func helpRows(lines []string, w int) []string {
 var helpLegendKeys = []string{"q/esc close", "j/k scroll", "pgup/pgdn, space/b", "home/end, g/G", "m still"}
 
 func helpMotionSeg() string {
-	if motionStillHeld() && !motionOff() {
+	return helpMotionSegStill(motionStillHeld(), motionOff())
+}
+
+// helpMotionSegStill is helpMotionSeg with both frame/episode-constant
+// answers as parameters, so a caller that already resolved them (the
+// legend builders below) pays no second env read for the same answer.
+func helpMotionSegStill(held, off bool) string {
+	if held && !off {
 		return "m motion"
 	}
 	return "m still"
@@ -1604,7 +1626,9 @@ func helpLegend(w int, pos string) string {
 func helpLegendMotion(w int, pos string, motion bool) string {
 	segs := append([]string{}, helpLegendKeys[:len(helpLegendKeys)-1]...)
 	if motion {
-		segs = append(segs, helpMotionSeg())
+		// Held and off are read once here (motionOff is three env reads);
+		// helpMotionSegStill is the same answer helpMotionSeg gives.
+		segs = append(segs, helpMotionSegStill(motionStillHeld(), motionOff()))
 	}
 	if pos != "" {
 		segs = append(segs, renderPalette(paletteFaint, pos))
