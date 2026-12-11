@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 	"github.com/rivo/uniseg"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
@@ -181,10 +182,11 @@ func dirLabel(dir string, w int) string {
 		// (a macOS volume answers NFD, a config or shell NFC), and a byte
 		// prefix test would then leave the home expanded in full where the
 		// short "~" form belongs. Only the comparison is normalized; the
-		// remainder keeps the spelling it arrived in.
-		if fuzzy.NFC(dir) == fuzzy.NFC(home) {
+		// remainder is cut from the normalized form, as before.
+		ndir, nhome := fuzzy.NFC(dir), fuzzy.NFC(home)
+		if ndir == nhome {
 			dir = "~"
-		} else if rest, ok := strings.CutPrefix(fuzzy.NFC(dir), fuzzy.NFC(home)+string(os.PathSeparator)); ok {
+		} else if rest, ok := strings.CutPrefix(ndir, nhome+string(os.PathSeparator)); ok {
 			dir = "~" + string(os.PathSeparator) + rest
 		}
 	}
@@ -468,7 +470,41 @@ func chartGlyphTable() [len(heatSteps) + 1]map[int]string {
 	return t
 }
 
-// wordmark is the name in the path-arrow teal of assets/mark.svg, one hue.
-func wordmark() string {
-	return lipgloss.NewStyle().Bold(true).Foreground(cMark).Render("GAUNTLET")
+// wordmarkGlyphs caches the rendered wordmark per color profile: it is drawn
+// once per frame on each screen, and building a Style re-resolves the color
+// against the profile each time. Keyed by profile because the profile is
+// read from the renderer at render time and a test (or SetMonochrome) can
+// change it under a cached glyph: the key is what keeps a TrueColor glyph
+// from being served under Ascii, and SetMonochrome drops the whole table for
+// the same reason it drops the other per-profile tables.
+var wordmarkGlyphs atomic.Pointer[map[termenv.Profile]string]
+var wordmarkGlyphsMu sync.RWMutex
+
+func wordmarkCached() string {
+	prof := lipgloss.DefaultRenderer().ColorProfile()
+	if t := wordmarkGlyphs.Load(); t != nil {
+		wordmarkGlyphsMu.RLock()
+		g, ok := (*t)[prof]
+		wordmarkGlyphsMu.RUnlock()
+		if ok {
+			return g
+		}
+	}
+	wordmarkGlyphsMu.Lock()
+	t := wordmarkGlyphs.Load()
+	if t == nil {
+		m := map[termenv.Profile]string{}
+		t = &m
+		wordmarkGlyphs.Store(t)
+	}
+	g, ok := (*t)[prof]
+	if !ok {
+		g = lipgloss.NewStyle().Bold(true).Foreground(cMark).Render("GAUNTLET")
+		(*t)[prof] = g
+	}
+	wordmarkGlyphsMu.Unlock()
+	return g
 }
+
+// wordmark is the name in the path-arrow teal of assets/mark.svg, one hue.
+func wordmark() string { return wordmarkCached() }

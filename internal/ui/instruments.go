@@ -77,11 +77,17 @@ func chart(vals []float64, w, h int) string {
 		// step is the index of the color a data cell of this column is drawn
 		// in: the heat ramp's for data, the track for the unlit baseline.
 		step := heatIndex(frac)
+		// rowBase is dotH-cy*4, stepped down by four per row as the row
+		// descends, so the inner loop carries it instead of recomputing the
+		// descent. Set beside lit, before any continue, so an unlit cell
+		// cannot strand it.
+		rowBase := dotH
 		for cy := range h {
 			// Sub-row sr lights when dotH-(cy*4+sr) <= level, that is when
 			// sr >= dotH-cy*4-level, so the lit run is the sub-rows from
 			// that bound to the cell's last.
-			lit := 4 - clampi(int(math.Ceil(float64(dotH-cy*4)-level)), 0, 4)
+			lit := 4 - clampi(int(math.Ceil(float64(rowBase)-level)), 0, 4)
+			rowBase -= 4
 			pattern := brailleSuffix[lit]
 			cellStep := step
 			if pattern == 0 {

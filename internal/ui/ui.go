@@ -38,6 +38,7 @@ func SetMonochrome() {
 	chartGlyphs.Store(nil)
 	frameGlyphs.Store(nil)
 	styledStyles.Store(nil)
+	wordmarkGlyphs.Store(nil)
 }
 
 // Config describes the run the dashboard is watching.
@@ -227,7 +228,11 @@ type model struct {
 	w, h  int
 	ready bool
 
-	order   []string
+	order []string
+	// maxRuns is the largest finish count any review carries, maintained in
+	// EvReviewEnd beside r.runs. reviewCellWidth reads it each frame
+	// instead of re-scanning every review for the same figure.
+	maxRuns int
 	reviews map[string]*reviewState
 	lanes   map[string]*laneState
 	laneOrd []string
@@ -767,6 +772,7 @@ func (m *model) apply(ev runner.Event) {
 		r := m.review(ev.Review)
 		r.status = ev.Status
 		r.runs++
+		m.maxRuns = max(m.maxRuns, r.runs)
 		r.agentLbl = ev.Agent
 		// Cleared first, so a run that reports no usable duration (zero, a
 		// NaN, a value past the nanosecond range) does not leave the previous

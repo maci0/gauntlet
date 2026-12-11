@@ -150,7 +150,11 @@ func (m *model) gridCols() int {
 // finish count once any review has one. The longest name is measured in
 // terminal cells, not bytes or runes, so a non-ASCII name budgets the space it
 // will actually occupy. Names are fixed for the life of a run, so each is
-// segmented once.
+// segmented once. The finish count widens every cell alike: the largest count
+// is tracked on the model as reviews finish, so the scan below reads the
+// longest name once and never re-reads every review to find it each frame.
+// m.maxRuns changes only in EvReviewEnd (ui.go increments r.runs there), which
+// keeps it fresh wherever reviewCellWidth is read.
 func (m *model) reviewCellWidth() int {
 	longest := 8
 	for _, n := range m.order {
@@ -167,10 +171,7 @@ func (m *model) reviewCellWidth() int {
 	}
 	// The finish count after the name, " ×N", widens every cell alike so the
 	// columns stay aligned and no name is cut to make room for it.
-	most := 0
-	for _, r := range m.reviews {
-		most = max(most, r.runs)
-	}
+	most := m.maxRuns
 	if most > 0 {
 		longest += len(fmt.Sprint(most)) + 2 // " ×" then the digits
 	}
@@ -724,8 +725,9 @@ func (m *model) renderGrid(w, h int) string {
 		// the difference between its own count and that one.
 		shortName := reviewShort(name)
 		short := shortName
-		if wCells, ok := m.cellWidths[name]; !ok || wCells > cellW-3-len([]rune(count)) {
-			short = trim(shortName, cellW-3-len([]rune(count)))
+		countW := len([]rune(count))
+		if wCells, ok := m.cellWidths[name]; !ok || wCells > cellW-3-countW {
+			short = trim(shortName, cellW-3-countW)
 		}
 		cell := styled(col, glyph) + " "
 		switch r.status {
