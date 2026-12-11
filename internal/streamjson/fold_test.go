@@ -8,15 +8,14 @@ import (
 	"testing"
 )
 
-// TestFoldHelpersMatchStdlib pins the allocation-free fold and switch
-// helpers against the stdlib forms they replaced, on the shapes that
-// fold differently. These helpers decide text classification, usage
-// assignment and fragment/status handling, so a disagreement changes
-// which keys Parse recognizes; the golden cases exercise only some
-// aliases and casings. The helpers are also called on values already
-// lowered by lowerKey (typeStr, kindStr, role), where the fold must
-// stay exact, and on raw values in typeIsThinking's caller, so both
-// casings are checked here.
+// TestFoldHelpersMatchStdlib pins the key-classification switches and
+// the shipped lowered-string tests against the stdlib forms, on the
+// shapes that fold differently. extractObject classifies on lowerKey
+// output (containsThinkingWord, the "_delta" suffix, the "tool_"
+// prefix, loweredStatus), so a disagreement changes which keys Parse
+// recognizes; the golden cases exercise only some aliases and casings.
+// Both the raw and the already-lowered forms are checked, since the
+// shipped path runs on lowerKey results.
 func TestFoldHelpersMatchStdlib(t *testing.T) {
 	lower := func(s string) string { return strings.ToLower(s) }
 	cases := []string{
@@ -36,27 +35,15 @@ func TestFoldHelpersMatchStdlib(t *testing.T) {
 		"unrelated", "tool", "toolx_", "_tool_", "x_delta", "_delta", "delta_",
 	}
 	for _, s := range cases {
-		if got, want := containsFold(s, "thinking"), strings.Contains(lower(s), "thinking"); got != want {
-			t.Errorf("containsFold(%q, thinking) = %v, want strings.Contains(ToLower) %v", s, got, want)
-		}
-		if got, want := containsFold(s, "reasoning"), strings.Contains(lower(s), "reasoning"); got != want {
-			t.Errorf("containsFold(%q, reasoning) = %v, want strings.Contains(ToLower) %v", s, got, want)
-		}
-		if got, want := hasPrefixFold(s, "tool_"), strings.HasPrefix(lower(s), "tool_"); got != want {
-			t.Errorf("hasPrefixFold(%q, tool_) = %v, want strings.HasPrefix(ToLower) %v", s, got, want)
-		}
-		if got, want := hasSuffixFold(s, "_delta"), strings.HasSuffix(lower(s), "_delta"); got != want {
-			t.Errorf("hasSuffixFold(%q, _delta) = %v, want strings.HasSuffix(ToLower) %v", s, got, want)
-		}
-		if got, want := typeIsThinking(s), strings.Contains(lower(s), "thinking") || strings.Contains(lower(s), "reasoning"); got != want {
-			t.Errorf("typeIsThinking(%q) = %v, want %v", s, got, want)
-		}
 		ls := lowerKey(s)
-		if got, want := hasPrefixFold(ls, "tool_"), strings.HasPrefix(lower(ls), "tool_"); got != want {
-			t.Errorf("hasPrefixFold(lowerKey(%q), tool_) = %v, want %v", s, got, want)
+		if got, want := containsThinkingWord(ls), strings.Contains(lower(s), "thinking") || strings.Contains(lower(s), "reasoning"); got != want {
+			t.Errorf("containsThinkingWord(lowerKey(%q)=%q) = %v, want %v", s, ls, got, want)
 		}
-		if got, want := hasSuffixFold(ls, "_delta"), strings.HasSuffix(lower(ls), "_delta"); got != want {
-			t.Errorf("hasSuffixFold(lowerKey(%q), _delta) = %v, want %v", s, got, want)
+		if got, want := strings.HasPrefix(ls, "tool_"), strings.HasPrefix(lower(s), "tool_"); got != want {
+			t.Errorf("HasPrefix(lowerKey(%q)=%q, tool_) = %v, want %v", s, ls, got, want)
+		}
+		if got, want := strings.HasSuffix(ls, "_delta"), strings.HasSuffix(lower(s), "_delta"); got != want {
+			t.Errorf("HasSuffix(lowerKey(%q)=%q, _delta) = %v, want %v", s, ls, got, want)
 		}
 		for _, check := range []struct {
 			name string

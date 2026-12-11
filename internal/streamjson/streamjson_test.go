@@ -34,11 +34,11 @@ func TestLowerKeyMatchesToLower(t *testing.T) {
 	}
 }
 
-// The fold helpers behind typeIsThinking, kindDelta and isStatusRecord claim
-// an ASCII fold matches strings.ToLower byte for byte on ASCII input, and
-// take the Unicode path off-ASCII. A broken suffix/prefix fold would read a
-// non-ASCII "_delta" kind or a "tool_..." record wrong, and a broken
-// containsFold would misfile reasoning deltas as visible output.
+// extractObject classifies type/kind/role on lowerKey output:
+// containsThinkingWord for reasoning streams, the "_delta" suffix for
+// fragments, the "tool_" prefix for status records. A broken fold or
+// test would read a non-ASCII "_delta" kind wrong, file a "tool_..."
+// record as text, or misfile reasoning deltas as visible output.
 func TestFoldHelpersMatchUnicodeFold(t *testing.T) {
 	for _, c := range []struct {
 		in   string
@@ -46,13 +46,12 @@ func TestFoldHelpersMatchUnicodeFold(t *testing.T) {
 	}{
 		{"thinking", true}, {"THINKING", true}, {"xThinkingy", true},
 		{"reasoning_delta", true}, {"REASONING", true}, {"think", false}, {"", false},
-		// İ lowercases to i under strings.ToLower, so the Unicode path
-		// still counts these as thinking; asking the ASCII fold to match
-		// here would prove the opposite of the code's contract.
+		// İ lowercases to i under strings.ToLower, so the shipped
+		// composition still counts these as thinking.
 		{"THİNKİNG", true}, {"thİnkİng", true}, {"reasonİng", true},
 	} {
-		if got := typeIsThinking(c.in); got != c.want {
-			t.Errorf("typeIsThinking(%q) = %v, want %v", c.in, got, c.want)
+		if got := containsThinkingWord(lowerKey(c.in)); got != c.want {
+			t.Errorf("containsThinkingWord(lowerKey(%q)) = %v, want %v", c.in, got, c.want)
 		}
 	}
 	for _, c := range []struct {
@@ -63,8 +62,8 @@ func TestFoldHelpersMatchUnicodeFold(t *testing.T) {
 		{"delta", "_delta", false}, {"", "_delta", false},
 		{"text_deltÄ", "_delta", false}, {"TEXT_ΔELTA", "_delta", false},
 	} {
-		if got := hasSuffixFold(c.s, c.suffix); got != c.want {
-			t.Errorf("hasSuffixFold(%q, %q) = %v, want %v", c.s, c.suffix, got, c.want)
+		if got := strings.HasSuffix(lowerKey(c.s), c.suffix); got != c.want {
+			t.Errorf("HasSuffix(lowerKey(%q), %q) = %v, want %v", c.s, c.suffix, got, c.want)
 		}
 	}
 	for _, c := range []struct {
@@ -75,28 +74,16 @@ func TestFoldHelpersMatchUnicodeFold(t *testing.T) {
 		{"tool", "tool_", false}, {"", "tool_", false},
 		{"tool_K", "tool_", true}, {"tΩol_x", "tool_", false},
 	} {
-		if got := hasPrefixFold(c.s, c.prefix); got != c.want {
-			t.Errorf("hasPrefixFold(%q, %q) = %v, want %v", c.s, c.prefix, got, c.want)
-		}
-	}
-	// containsFold's contract, including a match at the very end of s.
-	for _, c := range []struct {
-		s, needle string
-		want      bool
-	}{
-		{"thinking", "thinking", true}, {"xthinking", "thinking", true},
-		{"thinkin", "thinking", false}, {"", "thinking", false}, {"", "", true},
-	} {
-		if got := containsFold(c.s, c.needle); got != c.want {
-			t.Errorf("containsFold(%q, %q) = %v, want %v", c.s, c.needle, got, c.want)
+		if got := strings.HasPrefix(lowerKey(c.s), c.prefix); got != c.want {
+			t.Errorf("HasPrefix(lowerKey(%q), %q) = %v, want %v", c.s, c.prefix, got, c.want)
 		}
 	}
 }
 
 // TestLoweredStatusMatchesStdlibGate pins loweredStatus, the shipped
 // status gate extractObject runs on lowerKey-folded role/type/kind, to
-// the EqualFold/HasPrefix form it replaced. The switch above pins the
-// fold helpers behind it on raw values; this gate itself was pinned
+// the EqualFold/HasPrefix form it replaced. The test above pins the
+// reasoning/fragment classification on raw values; this gate itself was pinned
 // only through isStatusRecord, which the shipped gate calls only off
 // its ASCII arm. The non-ASCII shapes below (Kelvin sign, long s,
 // dotted I) are where plain == and EqualFold part, so a broken ASCII

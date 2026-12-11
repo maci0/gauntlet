@@ -359,14 +359,6 @@ func lowerKey(key string) string {
 	return key
 }
 
-func typeIsThinking(t string) bool {
-	if !isASCII(t) {
-		t = strings.ToLower(t)
-		return strings.Contains(t, "thinking") || strings.Contains(t, "reasoning")
-	}
-	return containsFold(t, "thinking") || containsFold(t, "reasoning")
-}
-
 func isASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
@@ -374,42 +366,6 @@ func isASCII(s string) bool {
 		}
 	}
 	return true
-}
-
-// containsFold reports whether needle (already lower-case ASCII) occurs in s
-// under ASCII case folding, without allocating a lowered copy of s. Callers
-// only pass ASCII s (see typeIsThinking), so an ASCII fold matches
-// strings.ToLower byte for byte.
-func containsFold(s, needle string) bool {
-	if len(needle) > len(s) {
-		return false
-	}
-	for i := 0; i+len(needle) <= len(s); i++ {
-		if matchFoldAt(s[i:], needle) {
-			return true
-		}
-	}
-	return false
-}
-
-func matchFoldAt(s, needle string) bool {
-	for j := range needle {
-		c := s[j]
-		if 'A' <= c && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if c != needle[j] {
-			return false
-		}
-	}
-	return true
-}
-
-func hasSuffixFold(s, suffix string) bool {
-	if !isASCII(s) {
-		return strings.HasSuffix(strings.ToLower(s), suffix)
-	}
-	return len(s) >= len(suffix) && matchFoldAt(s[len(s)-len(suffix):], suffix)
 }
 
 // isStatusRecord names the records of a delta stream that report what
@@ -440,13 +396,6 @@ func loweredStatus(role, typeStr, kindStr string) bool {
 	}
 	return strings.EqualFold(role, "tool") || strings.EqualFold(role, "user") || strings.EqualFold(typeStr, "user") ||
 		strings.EqualFold(typeStr, "tool_use") || strings.EqualFold(typeStr, "tool_result") || isStatusRecord(typeStr, kindStr)
-}
-
-func hasPrefixFold(s, prefix string) bool {
-	if !isASCII(s) {
-		return strings.HasPrefix(strings.ToLower(s), prefix)
-	}
-	return len(s) >= len(prefix) && matchFoldAt(s[:len(prefix)], prefix)
 }
 
 // skipValue consumes one value without extracting, counting delimiters
