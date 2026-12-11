@@ -331,7 +331,7 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 				padded = p.Name + strings.Repeat(" ", gap)
 			}
 			fmt.Fprintf(out, "  %s %s\n", padded, pal.Dim(reason))
-			total += max(1, p.Weight)
+			addSummarySaturating(&total, max(1, p.Weight))
 		}
 		// The same exclusions the schedule below applies, and the error is
 		// raised rather than swallowed: a bad --reviews is worth reporting
@@ -345,7 +345,7 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 		if len(r.named) > 0 {
 			fmt.Fprintf(out, "  %s\n", pal.Dim(fmt.Sprintf(
 				"and %s, named on the command line", weighted(r.named))))
-			total += len(r.named)
+			addSummarySaturating(&total, len(r.named))
 		}
 	}
 	if !opts.list && !opts.dryRun {
