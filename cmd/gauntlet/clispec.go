@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"reflect"
 	"strconv"
@@ -743,7 +744,10 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 	switch rf.Value.(type) {
 	case intFlag:
 		a.Type = "integer"
-		if n, err := strconv.ParseInt(rf.DefValue, 10, 64); err == nil {
+		// Parse at the destination width: ParseInt(..., 64) followed by
+		// int(n) wraps a default past int's range on a 32-bit build
+		// (2147483648 publishes as -2147483648) instead of refusing it.
+		if n, err := strconv.ParseInt(rf.DefValue, 10, strconv.IntSize); err == nil {
 			a.Default = schemaValue{v: int(n), set: true}
 		}
 		return a
@@ -757,7 +761,10 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 		switch getter.Get().(type) {
 		case float64, *float64:
 			a.Type = "number"
-			if n, err := strconv.ParseFloat(rf.DefValue, 64); err == nil {
+			// ParseFloat accepts NaN/+Inf/-Inf, which encoding/json
+			// refuses: a non-finite default would fail the whole
+			// schema write instead of publishing the flag.
+			if n, err := strconv.ParseFloat(rf.DefValue, 64); err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) {
 				a.Default = schemaValue{v: n, set: true}
 			}
 			return a
@@ -783,6 +790,11 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 	if n, err := strconv.ParseUint(rf.DefValue, 10, 64); err == nil {
 		a.Type = "integer"
 		a.Default = schemaValue{v: n, set: true}
+		return a
+	}
+	if f, err := strconv.ParseFloat(rf.DefValue, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		a.Type = "number"
+		a.Default = schemaValue{v: f, set: true}
 		return a
 	}
 	// A duration's default is spelled "30m0s" by time.Duration.String,
