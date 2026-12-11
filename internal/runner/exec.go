@@ -500,7 +500,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			// (a warning, a crash) still goes through text normalization, so
 			// nothing is swallowed.
 			if o.Stream && !o.Raw {
-				if ev, ok := dec.Parse([]byte(line)); ok {
+				if ev, ok := dec.ParseString(line); ok {
 					// The tail feeds the report-line parsers (SUBJECT:, PATH:),
 					// which anchor on line starts. What the tail keeps is the
 					// event's decoded visible text: inside the JSON envelope

@@ -24,6 +24,7 @@ import (
 	"math"
 	"strings"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // Event is what one JSON line contributed.
@@ -578,6 +579,18 @@ func joinLines(head, tail string) string {
 		return head
 	}
 	return head + "\n" + tail
+}
+
+// ParseString is Parse for a line the caller already holds as a string, as
+// the output pump does: converting it to []byte copied every streamed line
+// once before the decoder read it. The string view is borrowed only for the
+// call, which copies what it keeps into the returned Event's strings, so the
+// caller may reuse or drop its line immediately.
+func (d *Decoder) ParseString(line string) (Event, bool) {
+	if len(line) == 0 {
+		return Event{}, false
+	}
+	return d.Parse(unsafe.Slice(unsafe.StringData(line), len(line)))
 }
 
 // Parse reads one record. ok is false when the line is not JSON at all, which
