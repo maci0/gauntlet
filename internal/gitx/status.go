@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,9 +58,15 @@ type Changes struct {
 // statusPorcelain runs `git status --porcelain` and hands every nonempty
 // entry to visit as (raw line, path), skipping entries this run owns. Both
 // readers of git status share it so their parse cannot drift apart.
+//
+// The caller's set is snapshotted before the scan: the run shares one map
+// across runners, and a concurrent add during the checker reads below would
+// be a fatal concurrent map access (the same hazard Sample clones against).
+// One snapshot makes the whole scan read one set.
 func (r *Repo) statusPorcelain(ctx context.Context, ownArtifacts map[string]bool,
 	visit func(line, path string)) error {
 
+	ownArtifacts = maps.Clone(ownArtifacts)
 	out, err := r.run(ctx, gitQuick,
 		"-c", "core.quotePath=false",
 		"status", "--porcelain")
