@@ -109,7 +109,7 @@ func probeUsage(ctx context.Context, argv []string) (float64, error) {
 		}
 		return 0, err
 	}
-	if out.Hit || errOut.Hit {
+	if out.Capped() || errOut.Capped() {
 		return 0, fmt.Errorf("probe printed more than %d bytes", limit)
 	}
 	return parseUsagePercent(out.String())

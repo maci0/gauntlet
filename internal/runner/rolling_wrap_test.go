@@ -20,7 +20,14 @@ func TestRollingShuffleSaturatesAtResumeCeiling(t *testing.T) {
 
 	r := &Runner{cfg: cfg}
 	r.roll = newRolling()
-	if _, opened := r.openNextLocked(0); !opened {
+	// openNextLocked runs under pendingMu, as nextFor holds it; the sequential
+	// order() in the want above consumes no resume queue here (ResumeLoops is
+	// the ceiling, not a queue), so holding the same lock keeps the two
+	// schedules comparable without either side racing the queue field.
+	r.pendingMu.Lock()
+	_, opened := r.openNextLocked(0)
+	r.pendingMu.Unlock()
+	if !opened {
 		t.Fatal("loop 1 did not open")
 	}
 	var got []string
