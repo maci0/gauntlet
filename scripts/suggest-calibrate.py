@@ -204,14 +204,15 @@ def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
         msg = f"--suggest-agent gauntlet failed in {directory} (exit {proc.returncode}): {said}"
         raise SystemExit(msg)
     claimed, listed = parse_suggest_output(proc.stdout)
-    # The header states how many reviews were picked; fewer listed lines
-    # than that count means the output was truncated or the format moved,
-    # and scoring the prefix that survived reads a partial run as a
-    # complete miss (or a complete agreement). Refuse the run whole,
-    # the way a failed run is refused above, naming the tree. A missing
-    # header is the format move itself: None must refuse too, because
-    # len(listed) < None cannot hold and a partial listing would score.
-    if claimed is None or len(listed) < claimed:
+    # The header states how many reviews were picked; any other count
+    # listed means the output was truncated or the format moved, and
+    # scoring what survived reads a partial run as a complete miss (or a
+    # complete agreement), while extra listed names score picks the
+    # header never claimed. Refuse the run whole, the way a failed run
+    # is refused above, naming the tree. A missing header is the format
+    # move itself: None must refuse too, because len(listed) < None
+    # cannot hold and a partial listing would score.
+    if claimed is None or len(listed) != claimed:
         msg = (
             f"--suggest-agent gauntlet listed {len(listed)} of {claimed} "
             f"claimed reviews in {directory}: nothing was compared"

@@ -2915,7 +2915,9 @@ func benchLineGOFLAGSInstrumented(line string) bool {
 // per-command prefix is the one door the Makefile's exported level
 // pins do not close, because a shell assignment beside the command
 // wins over the exported value, where GOENV=off and the pins cover
-// the env file and the command line). The bench line's own
+// the env file and the command line), a non-empty GODEBUG or
+// GOMAXPROCS (runtime settings the test binary reads, so the figure
+// times a workload the shipped binary never runs). The bench line's own
 // CGO_ENABLED=0 pin, an empty GOEXPERIMENT=, and the shipped levels
 // stay accepted; only a self-expansion ($(GOAMD64), ${GOAMD64})
 // stays accepted, its effective value being the probe's job: a
@@ -2972,6 +2974,23 @@ func benchLineBuildEnv(line string) bool {
 		return true
 	}
 	if anyValue("GOFIPS140=", func(v string) bool { return v != "" && v != "off" }) {
+		return true
+	}
+	// GODEBUG and GOMAXPROCS name no flag and no build input: both are
+	// read by the test binary's runtime, so a prefix beside the bench
+	// command retimes the shipped workload under settings the shipped
+	// binary never carries. GODEBUG=allocfreetrace=1 charges a trace to
+	// every allocation the bench makes; GOMAXPROCS=1 pins the pool the
+	// same way -cpu=1 does, beside a -N suffix benchstat reads at the
+	// default pool. No Makefile pin closes either door (the exports
+	// above pin GOFLAGS, the levels, GOEXPERIMENT, and GOFIPS140), so
+	// refusing a non-empty prefix here is the only door left, the way
+	// a GOEXPERIMENT prefix is refused. An empty value sets nothing
+	// and stays accepted.
+	if anyValue("GODEBUG=", func(v string) bool { return v != "" }) {
+		return true
+	}
+	if anyValue("GOMAXPROCS=", func(v string) bool { return v != "" }) {
 		return true
 	}
 	for _, level := range []struct{ key, name, want string }{
@@ -3108,6 +3127,18 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		{"GOFLAGS quoted mod beside bench", `GOFLAGS="-mod=readonly" $(GO) test -bench=. ./...`, false},
 		{"gofips140 beside bench", "GOFIPS140=inprocess $(GO) test -bench=. ./...", true},
 		{"gofips140 off beside bench", "GOFIPS140=off $(GO) test -bench=. ./...", false},
+		// GODEBUG/GOMAXPROCS are read by the test binary's runtime, so a
+		// prefix beside the bench retimes the shipped workload under
+		// settings the shipped binary never carries, with no flag for
+		// the name scan to refuse: an allocation trace charged to
+		// every allocation, a pool pinned beside a -N suffix read at
+		// the default pool.
+		{"godebug alloc trace beside bench", "GODEBUG=allocfreetrace=1 $(GO) test -bench=. ./...", true},
+		{"godebug quoted beside bench", `GODEBUG="http2client=0" $(GO) test -bench=. ./...`, true},
+		{"godebug empty beside bench", "GODEBUG= $(GO) test -bench=. ./...", false},
+		{"gomaxprocs one beside bench", "GOMAXPROCS=1 $(GO) test -bench=. ./...", true},
+		{"gomaxprocs quoted beside bench", `GOMAXPROCS="2" $(GO) test -bench=. ./...`, true},
+		{"gomaxprocs empty beside bench", "GOMAXPROCS= $(GO) test -bench=. ./...", false},
 		// -tags, -exec, and -short change the program, its runner, or
 		// its workload without instrumenting it, so the name scan
 		// passed them as shipped-mode figures; the environment

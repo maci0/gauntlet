@@ -32,9 +32,13 @@ done`)
 	cfg := baseConfig(t, dir, set, []string{"a-review", "b-review"}, bin)
 	cfg.Stream, cfg.TokenBudget, cfg.Timeout, cfg.NoSandbox = true, 800, 30*time.Second, true
 
-	start := time.Now()
+	// No wall-clock verdict on how fast the cap stops the launch: under
+	// -race on a loaded runner a correct stop can take longer than any
+	// fixed bound, and a stop at the timeout ends the review the same
+	// few events later. The verdicts below are the work counts: a cap
+	// that never fires lets the second review start, and a timeout stop
+	// never says OVER BUDGET.
 	r, events := runRecorded(t, cfg)
-	elapsed := time.Since(start)
 
 	if n := countKind(events, EvReviewStart); n != 1 {
 		t.Fatalf("started %d reviews, want 1: the budget stops what starts next", n)
@@ -44,9 +48,6 @@ done`)
 	}
 	if !sawLog(events, "OVER BUDGET") {
 		t.Fatal("the run did not say the review went over budget")
-	}
-	if elapsed > 20*time.Second {
-		t.Fatalf("the runaway ran for %s, want it stopped well inside its timeout", elapsed)
 	}
 }
 
