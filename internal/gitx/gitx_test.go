@@ -339,6 +339,61 @@ func TestStripAITrailersKeepsAHumanCoAuthor(t *testing.T) {
 	}
 }
 
+// TestConcurrentSampleMatchesSequentialSample pins the fork-join in Sample:
+// its two git queries run on two goroutines under one WaitGroup while the
+// caller holds the repo lock. Sequential samples on this fixed tree are the
+// reference; every concurrent result must equal one of them byte for byte,
+// so a dropped or doubled query, or a race that hands one caller another
+// caller's set, fails instead of passing as a plausible count. Invalidate
+// before each batch forces the measured path: the debounce would otherwise
+// serve the cached value and the goroutines would never run.
+func TestConcurrentSampleMatchesSequentialSample(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	for name, body := range map[string]string{
+		"a.go": "a\nb\nc\n",
+		"b.go": "x\ny\n",
+		"c.go": "one\ntwo\nthree\nfour\nfive\n",
+	} {
+		if err := os.WriteFile(filepath.Join(r.Dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, ok := r.Sample(ctx, nil)
+	if !ok || want.Ins != 10 || want.Del != 0 {
+		t.Fatalf("sequential sample = %+v ok=%v, want 10 insertions", want, ok)
+	}
+
+	const callers = 8
+	for batch := range 3 {
+		r.Invalidate()
+		results := make(chan Stats, callers)
+		var wg sync.WaitGroup
+		for range callers {
+			wg.Go(func() {
+				st, ok := r.Sample(ctx, nil)
+				if !ok {
+					results <- Stats{Ins: -1, Del: -1}
+					return
+				}
+				results <- st
+			})
+		}
+		wg.Wait()
+		close(results)
+		sum := 0
+		for st := range results {
+			sum++
+			if st != want {
+				t.Errorf("batch %d concurrent sample = %+v, want the sequential %+v", batch, st, want)
+			}
+		}
+		if sum != callers {
+			t.Fatalf("batch %d collected %d samples, want %d", batch, sum, callers)
+		}
+	}
+}
+
 func TestSampleNegativeElapsedBypassesCache(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()
