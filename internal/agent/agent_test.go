@@ -3466,6 +3466,8 @@ func TestMayCarryUsage(t *testing.T) {
 		"THINKING_TOKENS: 10",
 		"token",
 		"OKEN",
+		"ToKeN used: 12",
+		"tOkEn count: 3",
 	} {
 		if !MayCarryUsage(in) {
 			t.Errorf("MayCarryUsage(%q) = false, want true", in)
