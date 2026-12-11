@@ -483,6 +483,14 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"expansion of another variable names no level here", "GOAMD64=$(LEVEL) go test -bench=. ./...", false},
 		{"target-specific expansion of another variable", "bench: GOAMD64 := $(LEVEL)", true},
 		{"comment naming a level", "# a GOAMD64=v3 left behind once would differ", false},
+		{"immediate assignment", "GOAMD64 ::= v3", true},
+		{"immediate assignment shipped", "GOAMD64 ::= v1", false},
+		{"shell assignment", "GOAMD64 != v3", true},
+		{"target-specific immediate", "bench: GOAMD64 ::= v3", true},
+		{"target-specific shell", "bench: GOAMD64 != v3", true},
+		{"quoted level without trailing space", `GOAMD64="v3"`, true},
+		{"quoted shipped level without trailing space", `GOAMD64="v1"`, false},
+		{"bad level in trailing comment", "GOAMD64 := v1 # GOAMD64=v3", false},
 	} {
 		if _, got := nonShippedISALevel(tc.text); got != tc.want {
 			t.Errorf("%s: nonShippedISALevel refused %v, want %v:\n%s", tc.name, got, tc.want, tc.text)
@@ -642,9 +650,9 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 // Every assignment on a line is read, not the first per key: the shell
 // takes the last word, so GOAMD64=v1 GOAMD64=v3 times v3 while a
 // first-only scan reads the shipped v1 and passes. The make forms
-// (:=, ?=, target-specific "bench: GOAMD64 := v3") count beside the
-// shell form (GOAMD64=v3 prefix), because each names the level a timed
-// target compiles at. A value that is a make expansion ($(GOAMD64))
+// (:=, ?=, ::=, !=, target-specific "bench: GOAMD64 := v3") count beside
+// the shell form (GOAMD64=v3 prefix), because each names the level a
+// timed target compiles at. A value that is a make expansion ($(GOAMD64))
 // names no level here; its effective value is the probe's job. A
 // target-specific expansion names one it wherever the expansion's
 // variable is defined ("bench: GOAMD64 := $(LEVEL)" with LEVEL := v3
@@ -653,12 +661,16 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 // own line and is left to the probe, which reads its effective value.
 // Comment lines name no assignment either: the Makefile explains
 // GOAMD64=v3 in one, and a scan that judged prose would fail the tree
-// it guards.
+// it guards. The scan skips a comment's tail of a live line too: a
+// comment marker behind the first assignment is where a planted bad
+// level would hide while the prose that names the shipped level reads
+// clean.
 func nonShippedISALevel(text string) (string, bool) {
 	for line := range strings.SplitSeq(text, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "#") {
 			continue
 		}
+		line, _, _ = strings.Cut(line, "#")
 		for _, kv := range []struct{ key, want string }{
 			{"GOAMD64", "v1"},
 			{"GOARM64", "v8.0"},
@@ -672,7 +684,9 @@ func nonShippedISALevel(text string) (string, bool) {
 				after = strings.TrimLeft(after, " \t\"'`")
 				var value string
 				switch {
-				case strings.HasPrefix(after, ":="):
+				case strings.HasPrefix(after, "::="):
+					value = strings.TrimLeft(after[3:], " \t\"'`")
+				case strings.HasPrefix(after, ":="), strings.HasPrefix(after, "!="):
 					value = strings.TrimLeft(after[2:], " \t\"'`")
 				case strings.HasPrefix(after, "?="), strings.HasPrefix(after, "+="):
 					value = strings.TrimLeft(after[2:], " \t\"'`")
@@ -683,7 +697,7 @@ func nonShippedISALevel(text string) (string, bool) {
 				}
 				end := strings.IndexFunc(value, func(r rune) bool {
 					switch r {
-					case ' ', '\t', '\'', '"', '`', ';', '&', '|', ')', ',':
+					case ' ', '\t', '\'', '"', '`', ';', '&', '|', ')', ',', '#':
 						return true
 					}
 					return false
@@ -691,6 +705,7 @@ func nonShippedISALevel(text string) (string, bool) {
 				if end >= 0 {
 					value = value[:end]
 				}
+				value = strings.Trim(value, "\"'`")
 				if strings.HasPrefix(value, "$") {
 					// A make expansion names no level on this line,
 					// except target-specific: "bench: GOAMD64 :=
