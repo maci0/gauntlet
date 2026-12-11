@@ -19,11 +19,13 @@ import argparse
 import os
 import pathlib
 import re
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
 
 from rich.console import Console
 from rich.text import Text
 
 FONTS = "DejaVu Sans Mono, MesloLGS Nerd Font Mono, monospace"
+MAX_VIEWBOX = Decimal(1_000_000)
 
 
 def main() -> None:
@@ -64,15 +66,13 @@ def main() -> None:
     # 2574 sizes the browser window a pixel short and crops the shot's
     # edge. Parse as Decimal so a long digit string is not rounded through
     # binary float first.
-    from decimal import Decimal, InvalidOperation, ROUND_CEILING
-
     try:
         size = (Decimal(box.group(1)), Decimal(box.group(2)))
         # int() of a Decimal with thousands of digits raises ValueError
         # (the int string-conversion limit), not InvalidOperation: a
         # viewBox that long is not a terminal size, so name it the same
         # way as an unreadable one instead of a traceback.
-        if size[0] > 1_000_000 or size[1] > 1_000_000:
+        if size[0] > MAX_VIEWBOX or size[1] > MAX_VIEWBOX:
             msg = f"{args.dest}: rich wrote no readable viewBox to size the shot by"
             raise SystemExit(msg)
         pixels = (

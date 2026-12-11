@@ -145,7 +145,7 @@ func parseCount(s []byte) int {
 	// every figure either bound admits and the first figure past it.
 	var n int64
 	digits := 0
-	for i := 0; i < len(s); i++ {
+	for i := range s {
 		c := s[i]
 		if c == ',' || c == '_' {
 			continue

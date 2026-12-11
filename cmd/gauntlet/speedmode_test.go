@@ -620,7 +620,7 @@ func benchtimePinned(command string) bool {
 				continue
 			}
 		}
-		trimmedValue := strings.Trim(value, `"'`+"`;"+"`")
+		trimmedValue := strings.Trim(value, "\"'`;")
 		// The testing package accepts either case for the count
 		// suffix; a capital X read as a duration passed a pinned
 		// count while the package ran exactly that many iterations.

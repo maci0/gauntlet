@@ -32,6 +32,15 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `make check` and `make check-scripts` pass again on the current tree: a
+  dashboard test still assigned a plain `bool` to the motion override after
+  it became an `atomic.Bool`, so `internal/ui` tests no longer compiled, a
+  speed-mode test cutset carried a duplicate backtick that staticcheck
+  rejects, `go fix` rewrites a counted loop to a range loop that was never
+  applied, and the screenshot renderer imported inside a function, sorted
+  its imports out of order, and compared against a bare `1_000_000`, all
+  of which ruff already enforced. The analysis gates were already blocking
+  in CI; the tree had drifted red under them.
 - `--jobs` is now capped at 64 lanes per directory and a larger value is
   refused rather than sizing an unbounded allocation before any review starts.
 - A speed figure paired through `TESTFLAGS` with a build flag that is not the
