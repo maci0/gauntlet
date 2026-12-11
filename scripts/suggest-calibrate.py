@@ -32,6 +32,12 @@ import subprocess
 
 # A suggest run that scheduled nearly the whole catalog is a fallback, not a
 # pick: the triage step failed and the run went ahead with everything.
+# PICK_MAX is not a count the suggester or the agent is held to (the catalog
+# holds more reviews than it, and the triage prompt says to include a review
+# when unsure), so a directory over it must not vanish from the score
+# silently: it is excluded from the headline numbers but named with its
+# count, so a suggester regression on large-pick directories cannot pass by
+# leaving the denominator.
 PICK_MIN = 3
 PICK_MAX = 30
 
@@ -172,9 +178,39 @@ def agent_picks() -> dict[str, set[str]]:
             if not run.is_file():
                 continue
             directory, reviews = run_picks(run)
-            if directory and PICK_MIN <= len(reviews) <= PICK_MAX:
-                picks.setdefault(directory, set()).update(reviews)
+            add_pick(picks, directory, reviews)
+    # The union over runs can itself pass the cap: a directory whose runs
+    # each picked within it but whose merged picks exceed it is excluded
+    # here, by the same report, rather than scoring over a denominator the
+    # filter was meant to bound.
+    for directory in [d for d, r in picks.items() if len(r) > PICK_MAX]:
+        print(
+            f"excluded {directory}: {len(picks[directory])} merged agent "
+            f"picks, over PICK_MAX={PICK_MAX} (fallback-sized runs)",
+        )
+        del picks[directory]
     return picks
+
+
+def add_pick(
+    picks: dict[str, set[str]],
+    directory: str,
+    reviews: set[str],
+) -> None:
+    """Merge one run's picks into the per-directory union, reporting over-cap runs.
+
+    A run over PICK_MAX is reported and not merged: it would otherwise
+    drop out of every figure the caller prints with no line saying so,
+    letting a suggester regression on large-pick directories pass by
+    leaving the denominator.
+    """
+    if directory and PICK_MIN <= len(reviews) <= PICK_MAX:
+        picks.setdefault(directory, set()).update(reviews)
+    elif directory and len(reviews) > PICK_MAX:
+        print(
+            f"excluded {directory}: {len(reviews)} agent picks, "
+            f"over PICK_MAX={PICK_MAX} (fallback-sized run)",
+        )
 
 
 def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:

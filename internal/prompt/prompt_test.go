@@ -1287,11 +1287,15 @@ func write(t *testing.T, path, body string) {
 
 // gitRepo is a temporary directory with one initialized repository in it, for a
 // test that needs the real plumbing rather than a planted directory.
+//
+// git missing is fatal, not a skip: this package's gates run where git
+// exists (the whole tool is git plumbing), and a skip here would pass the
+// gate while never reaching the compared work.
 func gitRepo(t *testing.T) string {
 	t.Helper()
 	git, err := exec.LookPath("git")
 	if err != nil {
-		t.Skip("git is required for this test")
+		t.Fatalf("git is required for this test: %v", err)
 	}
 	dir := t.TempDir()
 	cmd := exec.Command(git, "init", "-q")
