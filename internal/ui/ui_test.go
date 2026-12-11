@@ -1047,6 +1047,8 @@ func TestChartMatchesTheCellByCellForm(t *testing.T) {
 // way. A step that drifted would draw a magnitude in a color that means
 // something else.
 func TestHeatIndexNamesTheRampStep(t *testing.T) {
+	// TestHeatIndexPinsEveryBand below pins the cuts themselves; this
+	// agreement check alone passed a drifted cut that moved a band.
 	for _, f := range []float64{
 		math.NaN(), 0, 0.02, 0.021, 0.1, 0.249, 0.25, 0.4, 0.5,
 		0.6, 0.72, 0.8, 0.88, 0.9, 1,
@@ -1063,6 +1065,52 @@ func TestHeatIndexNamesTheRampStep(t *testing.T) {
 	// end, so the table's extra row has to be that same step.
 	if track := chartGlyphTable()[len(heatSteps)]; track[brailleSuffix[1]] != chartGlyphTable()[0][brailleSuffix[1]] {
 		t.Fatal("the unlit baseline is not drawn in the ramp's cold end")
+	}
+}
+
+// TestHeatIndexPinsEveryBand pins each heatBands cut as integer bits, at
+// the cut and one ulp either side. The cold end is f <= first cut; each
+// later cut opens its step when f is not < the cut. Reference cuts are
+// literal here, not read from heatBands, so a drift fails on bits alone.
+func TestHeatIndexPinsEveryBand(t *testing.T) {
+	cuts := []float64{0.02, 0.25, 0.5, 0.72, 0.88}
+	for i, cut := range cuts {
+		below := math.Float64frombits(math.Float64bits(cut) - 1)
+		above := math.Float64frombits(math.Float64bits(cut) + 1)
+		atWant := i
+		if i > 0 {
+			atWant = i + 1
+		}
+		if atWant > len(heatSteps)-1 {
+			atWant = len(heatSteps) - 1
+		}
+		aboveWant := i + 1
+		if aboveWant > len(heatSteps)-1 {
+			aboveWant = len(heatSteps) - 1
+		}
+		if got := heatIndex(below); got != i {
+			t.Errorf("heatIndex(one ulp below %v) = %d, want %d", cut, got, i)
+		}
+		if got := heatIndex(cut); got != atWant {
+			t.Errorf("heatIndex(%v) = %d, want %d", cut, got, atWant)
+		}
+		if got := heatIndex(above); got != aboveWant {
+			t.Errorf("heatIndex(one ulp above %v) = %d, want %d", cut, got, aboveWant)
+		}
+		for _, f := range []float64{below, cut, above} {
+			if got, want := heatColor(f), heatSteps[heatIndex(f)]; got != lipgloss.TerminalColor(want) {
+				t.Errorf("heatColor(%v) diverged from heatIndex step", f)
+			}
+		}
+	}
+	if got := heatIndex(math.NaN()); got != 0 {
+		t.Errorf("heatIndex(NaN) = %d, want 0", got)
+	}
+	if got := heatIndex(math.Inf(-1)); got != 0 {
+		t.Errorf("heatIndex(-Inf) = %d, want 0", got)
+	}
+	if got := heatIndex(math.Inf(1)); got != len(heatSteps)-1 {
+		t.Errorf("heatIndex(+Inf) = %d, want %d", got, len(heatSteps)-1)
 	}
 }
 
