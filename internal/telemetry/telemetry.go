@@ -181,7 +181,10 @@ func FromEnv(version string) (*Telemetry, error) {
 	interval := defaultMetricInterval
 	if s := strings.TrimSpace(os.Getenv(envMetricInterval)); s != "" {
 		ms, err := strconv.Atoi(s)
-		if err != nil || ms <= 0 {
+		// Reject a value whose millisecond-to-nanosecond scaling would
+		// overflow time.Duration: the wrap turns a huge positive interval
+		// into a non-positive one, and NewTicker panics on it in Start.
+		if err != nil || ms <= 0 || ms > int(math.MaxInt64/int64(time.Millisecond)) {
 			return nil, fmt.Errorf("%s=%q: want a positive number of milliseconds", envMetricInterval, s)
 		}
 		interval = time.Duration(ms) * time.Millisecond
@@ -374,15 +377,19 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 }
 
 // addTokens adds what a cumulative usage reading grew by since the last one.
+// The subtraction is widened to int64 first: ev.Tokens comes from the bus
+// and, on replay, from a journal a corrupt or planted file can carry, so
+// it can hold any int. Subtracting in int would wrap (2e9 - MinInt) before
+// the widening cast ever saw it.
 func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if ev.Tokens > o.tokens {
-		t.tokens[point{ev.Agent, ev.Review, "output"}] += int64(ev.Tokens - o.tokens)
+		t.tokens[point{ev.Agent, ev.Review, "output"}] += int64(ev.Tokens) - int64(o.tokens)
 		o.tokens = ev.Tokens
 	}
 	if ev.Thinking > o.thinking {
-		t.tokens[point{ev.Agent, ev.Review, "thinking"}] += int64(ev.Thinking - o.thinking)
+		t.tokens[point{ev.Agent, ev.Review, "thinking"}] += int64(ev.Thinking) - int64(o.thinking)
 		o.thinking = ev.Thinking
 	}
 }

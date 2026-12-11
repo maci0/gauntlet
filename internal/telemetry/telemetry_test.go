@@ -85,6 +85,7 @@ func TestFromEnv(t *testing.T) {
 		{name: "remote http without headers", env: map[string]string{envEndpoint: "http://collector.example:4318"}},
 		{name: "remote https with headers", env: map[string]string{envEndpoint: "https://collector.example:4318", envHeaders: "authorization=x"}},
 		{name: "zero interval", env: map[string]string{envMetricInterval: "0"}, errHas: envMetricInterval},
+		{name: "interval overflowing a duration", env: map[string]string{envMetricInterval: "9223372036854775807"}, errHas: envMetricInterval},
 		{name: "malformed resource", env: map[string]string{envResource: "nokey"}, errHas: envResource},
 	}
 	for _, c := range cases {
@@ -499,5 +500,27 @@ func TestNonFiniteElapsedRecordsNoDurationSample(t *testing.T) {
 		if len(tel.durations) != 0 {
 			t.Errorf("elapsed %v recorded a duration sample, want none", elapsed)
 		}
+	}
+}
+
+// TestTokenDeltaWidenedBeforeSubtract pins int64 widening before the delta
+// subtraction: Tokens and Thinking are ints, so a corrupt large value must
+// not wrap the delta before it widens.
+func TestTokenDeltaWidenedBeforeSubtract(t *testing.T) {
+	tel := &Telemetry{
+		open:      map[reviewKey]*openReview{},
+		tokens:    map[point]int64{},
+		reviews:   map[point]int64{},
+		durations: map[point]*histogram{},
+	}
+	key := reviewKey{"", "r", "a", 1}
+	tel.open[key] = &openReview{tokens: math.MinInt / 4, thinking: math.MinInt / 4}
+	tel.addTokens(tel.open[key], runner.Event{Agent: "a", Review: "r", Tokens: 2000000000, Thinking: 2000000000})
+	want := int64(2000000000) - int64(math.MinInt/4)
+	if got := tel.tokens[point{"a", "r", "output"}]; got != want {
+		t.Fatalf("output delta = %d, want %d", got, want)
+	}
+	if got := tel.tokens[point{"a", "r", "thinking"}]; got != want {
+		t.Fatalf("thinking delta = %d, want %d", got, want)
 	}
 }
