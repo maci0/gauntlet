@@ -243,6 +243,7 @@ type model struct {
 	sorted     []string       // order, sorted; stale while orderDirty
 	orderDirty bool           // order grew and sorted must be rebuilt
 	cellWidths map[string]int // review name -> terminal cells, names never change
+	cellMax    int            // widest entry in cellWidths (0 = unmeasured); kept in reviewCellWidth so a frame does not re-scan every review for it
 	feedView   []feedLine     // feed through the current filter, while feedDirty is false
 	feedDirty  bool           // the feed or the filter changed; feedView must be rebuilt
 

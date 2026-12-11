@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/rivo/uniseg"
@@ -162,10 +163,13 @@ func (m *model) gridCols() int {
 // m.maxRuns changes only in EvReviewEnd (ui.go increments r.runs there), which
 // keeps it fresh wherever reviewCellWidth is read.
 func (m *model) reviewCellWidth() int {
-	longest := 8
+	// cellMax holds the widest measured name, so a frame after the first
+	// pays no scan over m.order (called twice per frame: sectionHeights
+	// via gridCols and renderGrid). Names never change, so a cached entry
+	// may only widen it; a name added between calls is measured below.
+	longest := max(m.cellMax, 8)
 	for _, n := range m.order {
-		if w, ok := m.cellWidths[n]; ok {
-			longest = max(longest, w)
+		if _, ok := m.cellWidths[n]; ok {
 			continue
 		}
 		w := uniseg.StringWidth(reviewShort(n))
@@ -175,6 +179,7 @@ func (m *model) reviewCellWidth() int {
 		m.cellWidths[n] = w
 		longest = max(longest, w)
 	}
+	m.cellMax = longest
 	// The finish count after the name, " ×N", widens every cell alike so the
 	// columns stay aligned and no name is cut to make room for it.
 	most := m.maxRuns
@@ -731,7 +736,7 @@ func (m *model) renderGrid(w, h int) string {
 		// the difference between its own count and that one.
 		shortName := reviewShort(name)
 		short := shortName
-		countW := len([]rune(count))
+		countW := utf8.RuneCountInString(count)
 		if wCells, ok := m.cellWidths[name]; !ok || wCells > cellW-3-countW {
 			short = trim(shortName, cellW-3-countW)
 		}

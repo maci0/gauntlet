@@ -109,7 +109,10 @@ func subjectType(files []string) string {
 		// case-insensitive volume (macOS by default) that is the same
 		// directory git and the reviewer are looking at. Only the classification
 		// folds: the name printed in the subject is the real spelling.
-		slash := strings.ToLower(filepath.ToSlash(f))
+		// lowerPath short-circuits an already-lowercase path (the common
+		// case) without allocating, so a changed-file list pays one
+		// allocation per mixed-case path rather than one per path.
+		slash := lowerPath(filepath.ToSlash(f))
 		base := path.Base(slash)
 		switch {
 		case isTestPath(slash, base):
@@ -133,11 +136,24 @@ func subjectType(files []string) string {
 	}
 }
 
+// lowerPath is strings.ToLower with the already-lowercase fast path left
+// allocation-free; a changed path is folded once per classification pass.
+func lowerPath(s string) string {
+	for i := 0; i < len(s); i++ {
+		if (s[i] >= 'A' && s[i] <= 'Z') || s[i] >= 0x80 {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
+var testSuffixes = []string{"_test.go", "_test.py", "_test.rb", "_test.ts", "_test.js", ".test.ts", ".test.js", ".spec.ts", ".spec.js"}
+
 func isTestPath(slash, base string) bool {
 	if strings.Contains(slash, "/testdata/") || strings.HasPrefix(slash, "testdata/") {
 		return true
 	}
-	for _, suf := range []string{"_test.go", "_test.py", "_test.rb", "_test.ts", "_test.js", ".test.ts", ".test.js", ".spec.ts", ".spec.js"} {
+	for _, suf := range testSuffixes {
 		if strings.HasSuffix(base, suf) {
 			return true
 		}
@@ -182,7 +198,7 @@ func subjectScope(files []string) string {
 	for _, f := range files {
 		dir := path.Base(path.Dir(filepath.ToSlash(f)))
 		if dir == "." || dir == "" || dir == "/" || strings.HasPrefix(dir, ".") ||
-			boringScopes[strings.ToLower(dir)] {
+			boringScopes[lowerPath(dir)] {
 			return ""
 		}
 		dir = commitToken(dir)

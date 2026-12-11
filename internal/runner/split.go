@@ -54,23 +54,54 @@ func splitShards(files []string, n int) [][]string {
 		files []string
 	}
 	group := func(prefix string, fs []string) []unit {
+		// Every f carries prefix ("" at the top, the unit's name for its
+		// children), so the child's name is f up to its next slash: a
+		// slice of f, where prefix+rest built a fresh string per file
+		// just to hash it.
+		childName := func(f string) string {
+			if i := strings.IndexByte(f[len(prefix):], '/'); i >= 0 {
+				return f[:len(prefix)+i+1]
+			}
+			return f
+		}
+		// git ls-files output is sorted, so same-child files arrive
+		// contiguously and one pass of runs needs no map: run names
+		// increase strictly, and a name out of order means the listing
+		// was not sorted, so fall back to the map below, which groups
+		// regardless. The check is one comparison per run, not a scan
+		// of the runs so far.
+		var out []unit
+		sorted := true
+		for i := 0; i < len(fs); {
+			name := childName(fs[i])
+			j := i + 1
+			for j < len(fs) && childName(fs[j]) == name {
+				j++
+			}
+			if len(out) > 0 && name <= out[len(out)-1].name {
+				sorted = false
+				break
+			}
+			// Copy the run: fs[i:j] aliases the caller's listing, and
+			// a later Concat in the caller would share it.
+			run := make([]string, j-i)
+			copy(run, fs[i:j])
+			out = append(out, unit{name, run})
+			i = j
+		}
+		if sorted {
+			return out
+		}
 		byName := map[string][]string{}
 		var order []string
 		for _, f := range fs {
-			// Every f carries prefix ("" at the top, the unit's name for its
-			// children), so the child's name is f up to its next slash: a
-			// slice of f, where prefix+rest built a fresh string per file
-			// just to hash it.
-			name := f
-			if i := strings.IndexByte(f[len(prefix):], '/'); i >= 0 {
-				name = f[:len(prefix)+i+1]
-			}
+			name := childName(f)
 			if _, seen := byName[name]; !seen {
 				order = append(order, name)
 			}
 			byName[name] = append(byName[name], f)
 		}
-		out := make([]unit, 0, len(order))
+		out = make([]unit, 0, len(order))
 		for _, name := range order {
 			out = append(out, unit{name, byName[name]})
 		}
