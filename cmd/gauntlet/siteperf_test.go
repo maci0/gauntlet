@@ -4,11 +4,14 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"image"
 	_ "image/png"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -218,9 +221,55 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 	}
 	// The WebP twins a WebP-capable browser downloads instead of the PNG.
 	// Each is RIFF/WEBP with a lossless VP8L chunk at the source's canvas
-	// size, smaller than the PNG at the same width, and the picture must
-	// offer them in the same srcset/sizes shape as the PNG candidates, so
-	// the smaller encoding is the one a modern browser picks per width.
+	// size, smaller than the PNG at the same width, pixel-identical to
+	// that PNG, and the picture must offer them in the same
+	// srcset/sizes shape as the PNG candidates, so the smaller encoding
+	// is the one a modern browser picks per width. Header and byte
+	// checks alone pass a twin encoding the wrong picture at the right
+	// canvas (a solid-colour or launcher image regenerated as WebP is
+	// complete, smaller, and rightly shaped), so each twin is decoded
+	// and compared RGBA-equal against its PNG, the exact claim above:
+	// lossless VP8L promises identity, so no tolerance is taken.
+	// ffmpeg is the decoder; a run that requires its verdict
+	// (GAUNTLET_REQUIRE_FFMPEG) fails without it rather than passing
+	// an unproven twin, the same rule workflowshell_test.go holds
+	// shellcheck to.
+	ffmpeg, ffmpegErr := exec.LookPath("ffmpeg")
+	if ffmpegErr != nil && os.Getenv("GAUNTLET_REQUIRE_FFMPEG") != "" {
+		t.Fatalf("ffmpeg not on PATH, but this run requires the WebP pixel proof: %v", ffmpegErr)
+	}
+	webpPixels := map[string][sha256.Size]byte{}
+	if ffmpegErr == nil {
+		decodeRGBA := func(name string) []byte {
+			t.Helper()
+			cmd := exec.Command(ffmpeg, "-v", "error", "-i", filepath.Join(siteRoot(t), name), "-f", "rawvideo", "-pix_fmt", "rgba", "-")
+			var out, errb bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &errb
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("decoding %s with ffmpeg: %v: %s", name, err, strings.TrimSpace(errb.String()))
+			}
+			return out.Bytes()
+		}
+		for _, name := range []string{"dashboard-928.webp", "dashboard-1856.webp", "dashboard.webp"} {
+			pngName := strings.TrimSuffix(name, ".webp") + ".png"
+			webpPx, pngPx := decodeRGBA(name), decodeRGBA(pngName)
+			if len(webpPx) == 0 || len(webpPx) != len(pngPx) {
+				t.Fatalf("%s decodes to %d RGBA bytes, its PNG twin %s to %d: the canvases differ", name, len(webpPx), pngName, len(pngPx))
+			}
+			webpPixels[name] = sha256.Sum256(webpPx)
+			if webpPixels[name] != sha256.Sum256(pngPx) {
+				t.Errorf("%s is not pixel-identical to %s: a lossless twin must decode RGBA-equal to the PNG it replaces", name, pngName)
+			}
+		}
+		// A cached twin was never compared with a fresh one above; the
+		// map is the record that every twin was decoded this run, so a
+		// future early exit cannot silently skip one and still pass.
+		for _, name := range []string{"dashboard-928.webp", "dashboard-1856.webp", "dashboard.webp"} {
+			if _, ok := webpPixels[name]; !ok {
+				t.Fatalf("%s was not decoded: the WebP pixel proof did not run for every twin", name)
+			}
+		}
+	}
 	for _, name := range []string{"dashboard-928.webp", "dashboard-1856.webp", "dashboard.webp"} {
 		b, err := os.ReadFile(filepath.Join(siteRoot(t), name))
 		if err != nil {
