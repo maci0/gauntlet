@@ -43,10 +43,11 @@ type Totals struct {
 	timedTokens int
 	thinking    int
 	agentTime   time.Duration
-	// timed is the count of timed results from Stats.Totals, minus
-	// the empty-status ones Totals folds but no per-agent row carries:
-	// it and agentTime are the two figures the Agent time line
-	// divides, so they must count the same results.
+	// timed is the count of timed results over the per-agent rows, the
+	// same results agentTime sums. It is not taken from Stats.Totals:
+	// Totals folds an empty-status publication result there, which no
+	// per-agent row carries, so dividing agentTime by that count
+	// paired seconds from one set of units with a count from another.
 	timed int
 
 	haveLines   bool
@@ -89,7 +90,7 @@ func collectTotals(dirs []Dir) Totals {
 		t.ins = addSaturating(t.ins, i)
 		t.del = addSaturating(t.del, dl)
 		t.tokens = addSaturating(t.tokens, tok)
-		t.timed = addSaturating(t.timed, tm)
+		_ = tm // timed is folded below over the per-agent rows, the set agentTime sums
 		t.haveLines = t.haveLines || hl
 		t.loops = addSaturating(t.loops, d.Loops)
 		t.commitRuns = addSaturating(t.commitRuns, d.Stats.CommitRuns())
@@ -99,6 +100,9 @@ func collectTotals(dirs []Dir) Totals {
 		for _, r := range d.Stats.Results() {
 			if r.URL != "" {
 				t.pullRequest = append(t.pullRequest, r)
+			}
+			if r.Status != "" && r.Elapsed > 0 {
+				t.timed = addSaturating(t.timed, 1)
 			}
 		}
 		for _, a := range d.Stats.ByAgent() {
@@ -249,16 +253,18 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 			runner.MaxDetailResults, t.dropped)))
 	}
 	fmt.Fprintf(out, "%s %s\n", pal.Blue("Total time (wall):"), humanize.Duration(wall))
-	if t.timed > 0 && t.agentTime > 0 {
+	if t.timed > 0 && t.agentTime > 0 && t.dropped == 0 {
 		// Agent time is summed wall time per review, not CPU time: under
 		// --jobs lanes overlap, so the sum can exceed Total time and must
 		// not be read as the run's duration. Label both as wall time, the
 		// one measure that stays comparable only within its own column.
-		// The guard is on the summed seconds, not the counts: the count
-		// comes from Stats.Totals over every timed result, agentTime
-		// only over the per-agent rows, so a run whose timed seconds
-		// all sit on empty-status results has a count with nothing to
-		// average and must print no Agent time line at all.
+		// The guard is on the summed seconds, not the counts: both
+		// figures below exclude empty-status publication results, so a
+		// run whose timed seconds all sit on those has no count to
+		// average and must print no Agent time line at all. A run past
+		// the detail cap drops its oldest results: the count then
+		// covers only the retained rows, while agentTime still sums
+		// every row — so no average is printed there either.
 		fmt.Fprintf(out, "%s %s across %d reviews (avg %s, summed wall)\n", pal.Blue("Agent time:"),
 			humanize.Duration(t.agentTime), t.timed,
 			humanize.Duration(t.agentTime/time.Duration(t.timed)))

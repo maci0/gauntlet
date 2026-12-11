@@ -43,4 +43,11 @@ func TestSummaryRateIgnoresEmptyStatusResults(t *testing.T) {
 	if strings.Contains(got2, "~25 tok/s") {
 		t.Errorf("run rate counts the empty-status result's tokens:\n%s", got2)
 	}
+	// The Agent time average divides the same set: agentTime excludes
+	// the empty-status result, so its count must too. Pairing the
+	// excluded seconds with a count that includes it printed
+	// "20s across 2 reviews (avg 10s)" for one timed review.
+	if !strings.Contains(got2, "Agent time: 20s across 1 reviews (avg 20s, summed wall)") {
+		t.Errorf("agent time average pairs mismatched units:\n%s", got2)
+	}
 }
