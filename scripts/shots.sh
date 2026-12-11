@@ -116,6 +116,14 @@ else
 	exit 1
 fi
 
+# ffmpeg writes the lossless WebP twins beside every PNG. Optional here it
+# was a warning and an exit 0: a fresh PNG beside a stale WebP, green until
+# the next `make test` compares the pair. Refuse up front instead.
+if ! command -v ffmpeg >/dev/null 2>&1; then
+	echo "ffmpeg is required (it writes the lossless WebP twins)" >&2
+	exit 1
+fi
+
 # The faces render.py names have to be the ones the browser drew with.
 # Chromium substitutes a fallback at another advance width when a family
 # is missing (macOS ships neither), and the result is a valid PNG that is
@@ -202,18 +210,14 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 			-define png:compression-level=9 "$root/assets/$name-$variant.png"
 		echo "assets/$name-$variant.png"
 	done
-	if command -v ffmpeg >/dev/null 2>&1; then
-		ffmpeg -y -v error -i "$root/assets/$name.png" -pix_fmt rgba \
-			-c:v libwebp -lossless 1 "$root/assets/$name.webp"
-		echo "assets/$name.webp"
-		for variant in 900 1800; do
-			ffmpeg -y -v error -i "$root/assets/$name-$variant.png" -pix_fmt rgba \
-				-c:v libwebp -lossless 1 "$root/assets/$name-$variant.webp"
-			echo "assets/$name-$variant.webp"
-		done
-	else
-		echo "$name: ffmpeg not found; README WebP twins not regenerated (the PNGs are current)" >&2
-	fi
+	ffmpeg -y -v error -i "$root/assets/$name.png" -pix_fmt rgba \
+		-c:v libwebp -lossless 1 "$root/assets/$name.webp"
+	echo "assets/$name.webp"
+	for variant in 900 1800; do
+		ffmpeg -y -v error -i "$root/assets/$name-$variant.png" -pix_fmt rgba \
+			-c:v libwebp -lossless 1 "$root/assets/$name-$variant.webp"
+		echo "assets/$name-$variant.webp"
+	done
 	# The site deploys site/public alone, so the copy of this picture under it is
 	# the one a visitor downloads: regenerating only the asset leaves the site
 	# serving the previous dashboard until somebody copies it over by hand. Any
@@ -244,17 +248,13 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 			# WebP twin beside a fresh PNG, and
 			# TestSiteScreenshotIsSizedForItsColumn would then compare
 			# files from two renders.
-			if command -v ffmpeg >/dev/null 2>&1; then
-				cp "$root/assets/$name.webp" "$root/site/public/$name.webp"
-				echo "site/public/$name.webp"
-				for variant in 928 1856; do
-					ffmpeg -y -v error -i "$root/site/public/$name-$variant.png" -pix_fmt rgba \
-						-c:v libwebp -lossless 1 "$root/site/public/$name-$variant.webp"
-					echo "site/public/$name-$variant.webp"
-				done
-			else
-				echo "$name: ffmpeg not found; WebP twins not regenerated (the PNGs are current)" >&2
-			fi
+			cp "$root/assets/$name.webp" "$root/site/public/$name.webp"
+			echo "site/public/$name.webp"
+			for variant in 928 1856; do
+				ffmpeg -y -v error -i "$root/site/public/$name-$variant.png" -pix_fmt rgba \
+					-c:v libwebp -lossless 1 "$root/site/public/$name-$variant.webp"
+				echo "site/public/$name-$variant.webp"
+			done
 		fi
 	fi
 	echo "assets/$name.png"

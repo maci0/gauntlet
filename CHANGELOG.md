@@ -24,6 +24,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Changed
 
+- `make shots` now refuses to run without ffmpeg instead of warning and
+  exiting zero beside stale WebP twins, `.go-version` is held to
+  `GO_VERSION` by `TestGoVersionPinMatchesCI`, and the restore drill's
+  nested build pins the toolchain environment the Makefile closes.
 - The environment overlay now lives once in `runx.OverlayOn`, which
   `gitx`'s environment uses to replace ambient entries instead of
   appending pins behind them.

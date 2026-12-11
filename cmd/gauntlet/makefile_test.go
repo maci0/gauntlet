@@ -179,6 +179,12 @@ func TestGoVersionPinMatchesCI(t *testing.T) {
 	if steps == 0 {
 		t.Fatal("no workflow installs Go")
 	}
+	// .go-version is the same declaration for gimme/goenv switchers, and
+	// nothing else held it to the pin: bump GO_VERSION and every workflow
+	// follows while a local switcher keeps installing the old release.
+	if got := strings.TrimSpace(readRepoFile(t, filepath.Join(root, ".go-version"))); got != pin {
+		t.Errorf(".go-version is %q, Makefile GO_VERSION is %q; bump them together so local switchers install the pinned release", got, pin)
+	}
 }
 
 // goPinFromMakefile returns the Makefile's GO_VERSION, without the variable's
