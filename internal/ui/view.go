@@ -1514,22 +1514,6 @@ func helpMotionSeg() string {
 	return "m still"
 }
 
-// helpLegendKeyRow is helpLegendKeys as one string, for a key row too narrow
-// to lay out as segments. It names every key the segments list, so a reader
-// on a phone-width terminal is left with fewer of them and not with keys that
-// work and are unmentioned: the segments exist to drop whole names, and on a
-// row too narrow for one of them there is nothing left to drop. motion
-// names whether the screen behind the overlay has the still key: the
-// launcher's overlay shares this page and its m press does nothing there,
-// so its row leaves the segment out rather than advertising a dead key.
-func helpLegendKeyRow(motion bool) string {
-	row := "q/esc close  j/k scroll  pgup/pgdn  space/b  home/end  g/G"
-	if motion {
-		row += "  " + helpMotionSeg()
-	}
-	return row
-}
-
 // helpLegend is the overlay's own key row, as whole segments a narrow pane
 // drops from the right. The first survives always: a reader with no way to
 // close the overlay is stuck in it.
@@ -1564,15 +1548,7 @@ func helpLegendMotion(w int, pos string, motion bool) string {
 	if pos != "" {
 		segs = append(segs, styleFaint.Render(pos))
 	}
-	row := fitSegments(segs, "  ", w)
-	if w > 0 && cellWidth(row) == 0 {
-		// Too narrow for a single segment, so fitting dropped every one of
-		// them and left the reader with nothing but the fit marker. The keys
-		// still work, so they are laid out as one row: a clipped list of them
-		// beats none.
-		row = helpLegendKeyRow(motion)
-	}
-	return styleDim.Render(clipEllipsis(row, w))
+	return styleDim.Render(clipEllipsis(fitSegments(segs, "  ", w), w))
 }
 
 // helpPosition names the reader's place in a help page taller than the pane.

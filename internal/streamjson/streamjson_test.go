@@ -27,9 +27,68 @@ func usageFound(u Usage) bool { return u.Output > 0 || u.Total > 0 || u.Thinking
 // Kelvin sign "AK" must become "ak"). A fold that disagrees changes
 // which keys and block types Parse recognizes.
 func TestLowerKeyMatchesToLower(t *testing.T) {
-	for _, in := range []string{"", "text", "TEXT", "Output_Tokens", "AÄ", "AK", "ÄA", "outputÄ", "İ", "K", "already-lower_123"} {
+	for _, in := range []string{"", "text", "TEXT", "Output_Tokens", "AÄ", "AK", "ÄA", "outputÄ", "İ", "K", "already-lower_123", "Text", "aB_cD", "ABC123", "_x", "\x00A", "caf\xc3\xa9", "K", "ı", "ΣΣ", "Ǆ", "ǅ", "ﬀ", "AﬀB", "\xffA", "A\xff", "\xc3A"} {
 		if got, want := lowerKey(in), strings.ToLower(in); got != want {
 			t.Errorf("lowerKey(%q) = %q, want %q (strings.ToLower)", in, got, want)
+		}
+	}
+}
+
+// The fold helpers behind typeIsThinking, kindDelta and isStatusRecord claim
+// an ASCII fold matches strings.ToLower byte for byte on ASCII input, and
+// take the Unicode path off-ASCII. A broken suffix/prefix fold would read a
+// non-ASCII "_delta" kind or a "tool_..." record wrong, and a broken
+// containsFold would misfile reasoning deltas as visible output.
+func TestFoldHelpersMatchUnicodeFold(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want bool
+	}{
+		{"thinking", true}, {"THINKING", true}, {"xThinkingy", true},
+		{"reasoning_delta", true}, {"REASONING", true}, {"think", false}, {"", false},
+		// İ lowercases to i under strings.ToLower, so the Unicode path
+		// still counts these as thinking; asking the ASCII fold to match
+		// here would prove the opposite of the code's contract.
+		{"THİNKİNG", true}, {"thİnkİng", true}, {"reasonİng", true},
+	} {
+		if got := typeIsThinking(c.in); got != c.want {
+			t.Errorf("typeIsThinking(%q) = %v, want %v", c.in, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		s, suffix string
+		want      bool
+	}{
+		{"text_delta", "_delta", true}, {"TEXT_DELTA", "_delta", true},
+		{"delta", "_delta", false}, {"", "_delta", false},
+		{"text_deltÄ", "_delta", false}, {"TEXT_ΔELTA", "_delta", false},
+	} {
+		if got := hasSuffixFold(c.s, c.suffix); got != c.want {
+			t.Errorf("hasSuffixFold(%q, %q) = %v, want %v", c.s, c.suffix, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		s, prefix string
+		want      bool
+	}{
+		{"tool_call", "tool_", true}, {"TOOL_CALL", "tool_", true},
+		{"tool", "tool_", false}, {"", "tool_", false},
+		{"tool_K", "tool_", true}, {"tΩol_x", "tool_", false},
+	} {
+		if got := hasPrefixFold(c.s, c.prefix); got != c.want {
+			t.Errorf("hasPrefixFold(%q, %q) = %v, want %v", c.s, c.prefix, got, c.want)
+		}
+	}
+	// containsFold's contract, including a match at the very end of s.
+	for _, c := range []struct {
+		s, needle string
+		want      bool
+	}{
+		{"thinking", "thinking", true}, {"xthinking", "thinking", true},
+		{"thinkin", "thinking", false}, {"", "thinking", false}, {"", "", true},
+	} {
+		if got := containsFold(c.s, c.needle); got != c.want {
+			t.Errorf("containsFold(%q, %q) = %v, want %v", c.s, c.needle, got, c.want)
 		}
 	}
 }
@@ -186,10 +245,10 @@ func TestMetadataDoesNotAffectTextClassification(t *testing.T) {
 	}
 }
 
-// parseSink is package-level, as in runx's per-line benchmark, so the
-// timed loop's result is read after the loop and cannot be deleted as
-// dead work; a local sink the compiler can see only this check reads
-// proves nothing about the calls inside the timer.
+// parseSink holds the timed loop's last result, in the shape runx's per-line
+// benchmark uses: the loop overwrites the same sink every iteration rather
+// than accumulating, so a reused package-level sink cannot hide a Parse that
+// quietly stops returning the seeded event.
 var parseSink Event
 
 func BenchmarkParseMetadata(b *testing.B) {

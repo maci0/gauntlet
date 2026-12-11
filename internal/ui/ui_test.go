@@ -1172,6 +1172,83 @@ func TestAppendRingEmptyCap(t *testing.T) {
 	if got := appendRing([]float64{1, 2}, 3, -1); len(got) != 0 {
 		t.Fatalf("appendRing(..., -1) = %v, want empty", got)
 	}
+	// At capacity the oldest sample is dropped, never appended past the cap:
+	// the ring feeds a chart one column per sample, so a longer slice would
+	// draw a stale window while the newest reading never reaches the edge.
+	vals := []float64{1, 2}
+	if got := appendRing(vals, 3, 2); !slices.Equal(got, []float64{2, 3}) {
+		t.Fatalf("appendRing at cap = %v, want [2 3]", got)
+	}
+	if got := appendRing([]float64{1}, 2, 2); !slices.Equal(got, []float64{1, 2}) {
+		t.Fatalf("appendRing below cap = %v, want [1 2]", got)
+	}
+}
+
+// sampleActivity turns the lines seen since the last tick into per-second
+// rates on the model and each lane, then clears the pending counts so the
+// next tick measures only its own interval. A skipped clear would double
+// every later rate; a skipped sample would leave the sparkline flat.
+func TestSampleActivityFoldsPendingRatesOnce(t *testing.T) {
+	m := newModel(demoConfig())
+	start := demoConfig().Started
+	m.now, m.lastSample = start.Add(2*time.Second), start
+	m.pendingRate = 10
+	l := m.lane("claude")
+	l.pending = 6
+	m.sampleActivity()
+	if want := float64(5); m.activity[len(m.activity)-1] != want {
+		t.Fatalf("activity sample = %v, want %v (10 lines over 2s)", m.activity, want)
+	}
+	if m.pendingRate != 0 || l.pending != 0 {
+		t.Fatalf("pending not cleared: model %v lane %v", m.pendingRate, l.pending)
+	}
+	if l.lineRate != 3 {
+		t.Fatalf("lane rate = %v, want 3 (6 lines over 2s)", l.lineRate)
+	}
+	if !slices.Equal(l.lines, []float64{3}) {
+		t.Fatalf("lane samples = %v, want [3]", l.lines)
+	}
+	// A tick inside the 0.2s floor holds its count for the next sample
+	// rather than dividing by a near-zero interval.
+	m.now = m.lastSample.Add(100 * time.Millisecond)
+	m.pendingRate = 4
+	m.sampleActivity()
+	if m.pendingRate != 4 {
+		t.Fatalf("a too-soon tick consumed the pending count: %v", m.pendingRate)
+	}
+	// A backwards clock re-anchors instead of folding a negative rate.
+	m.now = m.lastSample.Add(-time.Second)
+	m.sampleActivity()
+	if m.lastSample != m.now || m.pendingRate != 4 {
+		t.Fatalf("backwards tick: lastSample %v pending %v, want re-anchored with count kept", m.lastSample, m.pendingRate)
+	}
+}
+
+// The tick path is what keeps the dashboard's clocks and rates moving: a
+// tick after done must not reschedule or re-sample, and Init must arm the
+// first tick, so a dead Init branch would freeze every dashboard at its
+// opening frame while each View test still passed.
+func TestTickAndInitArmTheRedrawLoop(t *testing.T) {
+	if tick() == nil {
+		t.Fatal("tick() returned no command: the dashboard would never redraw")
+	}
+	m := newModel(demoConfig())
+	if m.Init() == nil {
+		t.Fatal("Init returned no command: no first tick is ever armed")
+	}
+	now := demoConfig().Started.Add(90 * time.Second)
+	updated, cmd := m.Update(tickMsg(now))
+	if cmd == nil {
+		t.Fatal("a live tick returned no follow-up command: the redraw loop stops")
+	}
+	if updated.(*model).now != now {
+		t.Fatalf("a live tick did not stamp the frame time: %v", updated.(*model).now)
+	}
+	doneM := newModel(demoConfig())
+	doneM.done = true
+	if _, cmd := doneM.Update(tickMsg(now)); cmd != nil {
+		t.Fatalf("a tick after done rescheduled: %v", cmd)
+	}
 }
 
 // A lane that has been sampling longer than the chart is wide keeps the
@@ -1255,6 +1332,39 @@ func TestClipKeepsVisibleWidth(t *testing.T) {
 	}
 	if got := clip("abcdefghij", 4); strings.Contains(got, "\x1b") {
 		t.Errorf("clip appended an escape to plain text: %q", got)
+	}
+}
+
+// escapeEnd decides where a zero-width token ends, so a wrong end either
+// counts escape bytes as visible columns (cellWidth overstates, the frame
+// clips a title it had room for) or swallows the first visible byte after
+// the sequence. Pinned directly, plus the visible-byte check at clip.
+func TestEscapeEndAndClipKeepVisibleBytesAfterEscapes(t *testing.T) {
+	for _, c := range []struct {
+		s    string
+		want int
+	}{
+		{"\x1b", 1},
+		{"\x1b[31m", 5},
+		{"\x1b[31", 4},
+		{"\x1b]8;;http://x\x07link", 14},
+		{"\x1b]8;;x\x1b\\link", 6},
+		{"\x1b]unterminated", 14},
+		{"\x1bMabc", 2},
+	} {
+		if got := escapeEnd(c.s, 0); got != c.want {
+			t.Errorf("escapeEnd(%q, 0) = %d, want %d", c.s, got, c.want)
+		}
+	}
+	if got := cellWidth("\x1b]8;;http://x\x07ab\x1b]8;;\x07"); got != 2 {
+		t.Errorf("cellWidth(OSC link) = %d, want 2", got)
+	}
+	if got := cellWidth("\x1b[31mab\x1b[0m"); got != 2 {
+		t.Errorf("cellWidth(CSI) = %d, want 2", got)
+	}
+	// clip closes a styled run it cut, so the reset follows the visible bytes.
+	if got := clip("\x1bMabcdef", 3); got != "\x1bMabc\x1b[0m" {
+		t.Errorf("clip(ESC M abcdef, 3) = %q, want the escape plus three visible bytes plus reset", got)
 	}
 }
 
