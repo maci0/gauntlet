@@ -496,16 +496,24 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 }
 
 // measurableElapsed reports whether a float64-seconds elapsed is a
-// measurement the duration histogram may record: positive, finite, and
-// at least one nanosecond after the +0.5 round humanize.Seconds applies
-// before converting. A value under that floor rounds to a zero duration
-// every other reader treats as missing, so recording it would put a
-// sample in the le="0" bucket for work no reader can distinguish from
-// an unmeasured attempt. The import graph forbids this package reaching
-// humanize for the one predicate, so the floor is spelled here and
-// pinned against humanize.Seconds in the tests.
+// measurement the duration histogram may record: positive, finite, at
+// least one nanosecond after the +0.5 round humanize.Seconds applies
+// before converting, and below the same ceiling that reader refuses
+// (float64(MaxInt64)/1e9 seconds). A value under the floor rounds to a
+// zero duration every other reader treats as missing, so recording it
+// would put a sample in the le="0" bucket for work no reader can
+// distinguish from an unmeasured attempt. A value at or past the
+// ceiling is corrupt (a journaled or replayed event no time.Duration
+// producer emits): every reader refuses it as missing, while recording
+// it here would land it in the +Inf bucket and poison the histogram
+// sum (two near-MaxFloat64 samples sum to +Inf for every later scrape),
+// so a percentile verdict over this series would read corruption as an
+// infinitely slow review. The import graph forbids this package reaching
+// humanize for the one predicate, so the floor and ceiling are spelled
+// here and pinned against humanize.Seconds in the tests.
 func measurableElapsed(s float64) bool {
-	return s > 0 && !math.IsNaN(s) && !math.IsInf(s, 0) && s*float64(time.Second)+0.5 >= 1.5
+	return s > 0 && !math.IsNaN(s) && !math.IsInf(s, 0) && s < float64(math.MaxInt64)/float64(time.Second) &&
+		s*float64(time.Second)+0.5 >= 1.5
 }
 
 // queue adds a finished span when spans are exported, dropping it when the
