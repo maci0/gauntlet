@@ -65,7 +65,13 @@ func chart(vals []float64, w, h int) string {
 	// runs once per lane plus once for the activity strip on every frame, and
 	// a map keyed by the formatted color would allocate and hash a string for
 	// each of its cells.
-	var cache [len(brailleSuffix)]dot
+	// A data cell's step repeats below the first lit cell of its column, and
+	// the baseline is drawn only in the last row, so one slot per lit count
+	// is shared state: a cold column (step 0) serving the baseline slot
+	// (step len(heatSteps)) overwrites a glyph the previous column may
+	// still need. One slot per step instead, keyed by the same pair the
+	// glyph table is indexed by, so a hit needs no step check at all.
+	var cache [len(heatSteps) + 1][len(brailleSuffix)]dot
 	rows := make([]strings.Builder, h)
 	// The column's fraction, level, and drawn step are the same for every row
 	// of that column, so the walk is column by column and derives them once.
@@ -100,12 +106,11 @@ func chart(vals []float64, w, h int) string {
 				pattern, lit = brailleSuffix[1], 1
 				cellStep = len(heatSteps)
 			}
-			d := &cache[lit]
-			if d.step != cellStep {
-				// One pattern can be drawn in two colors: data at the heat
-				// ramp, or the unlit baseline stroke. The step is stored beside
-				// the glyph so a second one replaces it rather than serving the
-				// first.
+			d := &cache[cellStep][lit]
+			if d.glyph == "" {
+				// Keyed by step and lit count, so an empty glyph is the
+				// only miss: every pattern the table holds renders to a
+				// non-empty string.
 				*d = dot{step: cellStep, glyph: glyphs[cellStep][pattern]}
 			}
 			rows[cy].WriteString(d.glyph)
