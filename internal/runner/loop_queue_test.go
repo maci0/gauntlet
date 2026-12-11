@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sync"
 	"testing"
+
+	"github.com/maci0/gauntlet/internal/gitx"
 )
 
 // Every queued occurrence is taken exactly once when takers compete, and
@@ -142,5 +144,54 @@ func TestSplitShardsTieBreakIndependentOfListingOrder(t *testing.T) {
 	}
 	if whole["alpha"]+whole["beta"] != 1 {
 		t.Fatalf("tied directories named whole: %v, want exactly one of %v", whole, want)
+	}
+}
+
+// TestScopeForHandsEachLaneItsOwnBand pins the per-band state the banded
+// split relies on: laneScope is keyed by lane, and scopeFor must return
+// exactly the registering lane's scope, never another lane's and never
+// the operator's --paths while a band is registered. The disjoint-scope
+// run tests read this seam only through logged scopes and prompt
+// bodies, so a scopeFor that ignored the lane key (every lane reading
+// lane 0's band, or all lanes falling back to --paths) would overlap
+// every copy's work while those logs still look right. Two bands are
+// forced, and a lane with no registration reads --paths, so the
+// fallback is asserted too rather than assumed.
+func TestScopeForHandsEachLaneItsOwnBand(t *testing.T) {
+	r := &Runner{bus: NewBus(), st: &Stats{}}
+	r.cfg.Paths = []string{"operator/"}
+	wt := &gitx.Worktree{Dir: t.TempDir()}
+	band0 := []string{"band-zero/"}
+	band1 := []string{"band-one/", "only-one.go"}
+	r.mu.Lock()
+	r.laneScope = map[int][]string{0: band0, 1: band1}
+	r.mu.Unlock()
+
+	if got := r.scopeFor(0, wt); !slices.Equal(got, band0) {
+		t.Errorf("lane 0 scope = %v, want its own band %v", got, band0)
+	}
+	if got := r.scopeFor(1, wt); !slices.Equal(got, band1) {
+		t.Errorf("lane 1 scope = %v, want its own band %v", got, band1)
+	}
+	// An unregistered lane (a non-split review on a lane beside split
+	// copies) reads the operator's --paths, not a neighbour's band.
+	if got := r.scopeFor(2, wt); !slices.Equal(got, r.cfg.Paths) {
+		t.Errorf("unregistered lane 2 scope = %v, want --paths %v", got, r.cfg.Paths)
+	}
+	// A nil worktree never carries a band, split or not.
+	if got := r.scopeFor(0, nil); !slices.Equal(got, r.cfg.Paths) {
+		t.Errorf("nil-worktree lane 0 scope = %v, want --paths %v", got, r.cfg.Paths)
+	}
+	// The registration clears with the part (runSplitPart's deferred
+	// delete): the lane then reads --paths again, not the finished
+	// band's scope a later non-split review would wrongly inherit.
+	r.mu.Lock()
+	delete(r.laneScope, 0)
+	r.mu.Unlock()
+	if got := r.scopeFor(0, wt); !slices.Equal(got, r.cfg.Paths) {
+		t.Errorf("cleared lane 0 scope = %v, want --paths %v", got, r.cfg.Paths)
+	}
+	if got := r.scopeFor(1, wt); !slices.Equal(got, band1) {
+		t.Errorf("lane 1 scope after lane 0 cleared = %v, want its band %v", got, band1)
 	}
 }
