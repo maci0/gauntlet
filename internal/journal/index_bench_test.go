@@ -283,6 +283,39 @@ func scanIndexFor(runID string) (bool, error) {
 	return indexNamesRun(runID)
 }
 
+// TestIndexScanProbesReachTheWork pins the scan probes to the branches
+// they claim to time: the hit probe's needle is the last row, so a scan
+// that stopped early fails it; the absent probe's needle is past the
+// last row, so a scan that invented a hit fails it; and a hit whose
+// needle straddles the memmem chunk boundary is still found, which the
+// seeded rows (short, needle early in its line) never exercise.
+func TestIndexScanProbesReachTheWork(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	var buf strings.Builder
+	for i := range 300 {
+		buf.WriteString(`{"run_id":"r` + strconv.Itoa(i) + `","path":"/w` + strconv.Itoa(i) + `"}` + "\n")
+	}
+	// Pad so the last row's needle straddles the 64KiB chunk boundary.
+	for buf.Len() < indexBufBytes-10 {
+		buf.WriteString(`{"run_id":"pad","path":"/w"}` + "\n")
+	}
+	buf.WriteString(`{"run_id":"straddle","path":"/w"}` + "\n")
+	path := filepath.Join(home, "index.jsonl")
+	if err := os.WriteFile(path, []byte(buf.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := scanIndexFor("r299"); err != nil || !found {
+		t.Fatalf("last-row needle: found=%v err=%v, want true", found, err)
+	}
+	if found, err := scanIndexFor("r300"); err != nil || found {
+		t.Fatalf("absent needle: found=%v err=%v, want false", found, err)
+	}
+	if found, err := scanIndexFor("straddle"); err != nil || !found {
+		t.Fatalf("straddling needle: found=%v err=%v, want true", found, err)
+	}
+}
+
 // BenchmarkIndexScanAbsent measures the other duplicate-check ending: a
 // needle the index does not hold. indexNamesRun settles a miss in the
 // streaming memmem pass alone, with no per-line decode walk, so this case
