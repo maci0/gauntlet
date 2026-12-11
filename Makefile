@@ -11,7 +11,6 @@ VERSION ?= dev
 BINDIR ?= $(HOME)/.local/bin
 
 GO      ?= go
-GOFMT   ?= $(shell $(GO) env GOROOT)/bin/gofmt
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 # Honor go.sum: a missing or extra module must fail the command rather than
@@ -37,6 +36,14 @@ override export GOTOOLCHAIN := local
 # would make the probe run in GOPATH mode and fail outright, and an inherited
 # GOFIPS140 makes `go env` itself fetch a FIPS module before answering.
 GO111MODULE_PINNED_GOROOT := $(shell env -u GOROOT -u GO111MODULE -u GOEXPERIMENT -u GOFIPS140 GOENV=off $(GO) env GOROOT 2>/dev/null)
+# gofmt is the pinned toolchain's own, resolved from that same guarded root:
+# resolving it with a plain `$(GO) env GOROOT` before the pins echoed a
+# hostile GOROOT (environment or `go env` file) verbatim, so `make check`/
+# `make fmt` ran a formatter from the caller's root while every other tool
+# in the build read the pinned one. `?=` keeps the documented override
+# (`set GOFMT to this toolchain's gofmt`) for a toolchain whose gofmt is
+# not beside its go binary; ambient state alone no longer chooses.
+GOFMT ?= $(GO111MODULE_PINNED_GOROOT)/bin/gofmt
 # `GO111MODULE` and `GOROOT` are build inputs like GOFLAGS: GO111MODULE=off
 # drops go.mod from the build entirely (GOPATH mode, every import missing),
 # and GOROOT relocates the standard library the compiler reads packages from,
@@ -716,7 +723,10 @@ toolchain-min:
 .PHONY: test-tmpdir
 test-tmpdir:
 	@test "$(TMPDIR)" != "/.cache/gauntlet/test" || { echo "HOME is unset; set HOME or TMPDIR to a disk-backed directory. Tests must not use tmpfs or a gitignored path inside this repo" >&2; exit 1; }
-	@mkdir -p "$(TMPDIR)"
+# Created under umask 077 like the probes below; a pre-existing directory
+# is tightened after the writability probe (below), so the chmod cannot
+# repair a read-only directory the probe exists to refuse.
+	@(umask 077 && mkdir -p "$(TMPDIR)") || { echo "test-tmpdir: cannot create $(TMPDIR)" >&2; exit 1; }
 # `mkdir -p` reports success on a directory that already exists and cannot be
 # written to, which is how a read-only home, a stale root-owned cache from a
 # previous user, or a sandbox policy reaches the loop: every `go test` then
@@ -731,7 +741,13 @@ test-tmpdir:
 		exit 1; \
 	fi; \
 	rm -f "$$probe"
-	@: > "$(UV_CONFIG_FILE)"
+# Owner-only: the scratch directory is shared by every test recipe and
+# stages predictable names (the `check-started-*` stamp, `uv-empty.toml`),
+# so the ambient umask must not leave another local user able to write
+# into it or list it. Tightened only after the probe above has refused a
+# directory this user cannot write to, never as a repair for one.
+	@chmod 0700 "$(TMPDIR)" || { echo "test-tmpdir: cannot make $(TMPDIR) owner-only" >&2; exit 1; }
+	@(umask 077 && : > "$(UV_CONFIG_FILE)") || { echo "test-tmpdir: cannot create $(UV_CONFIG_FILE)" >&2; exit 1; }
 
 .PHONY: test-cgo
 test-cgo:
@@ -1255,6 +1271,20 @@ clean: ## remove build artifacts
 # `TAGS=` records no `-tags` line at all: whatever line is recorded must
 # equal `$(TAGS)`, so a build under the wrong tags (the no-database or
 # no-transcript program under the release name) fails here.
+#
+# The link's hardening is read back the same way, from the asset's own
+# headers, because no build setting records it: `go version -m` says the
+# mode was asked for, not what the linker emitted. A Linux asset must carry
+# a `GNU_STACK` segment that is RW and never RWE (an executable stack), and
+# no `PT_INTERP` at all, which is the static `exe` link the musl claim above
+# rests on — a PIE link satisfies the recorded `-buildmode` check only by
+# also naming a glibc loader, so the header is what separates them. A
+# Darwin asset must record `MH_PIE` (0x200000) in its Mach-O flags, the
+# random-base load the `pie` mode names. The check is dependency-free
+# `od`/`awk` over the header bytes (ELF64 and Mach-O 64-bit, either endianness),
+# so it runs on the macOS leg of CI where BSD `readelf`/`otool` spellings
+# differ; `doctor` already requires `od` beside every other build tool. A
+# truncated or foreign header fails here rather than passing unchecked.
 .PHONY: dist
 dist: | toolchain
 dist: ## build every release platform into dist/
@@ -1291,6 +1321,38 @@ dist: ## build every release platform into dist/
 			got=$$(printf '%s\n' "$$info" | awk -v k="$$key" -v v="$$want" '$$1 == "build" && $$2 == k "=" v { print v }'); \
 			[ "$$got" = "$$want" ] || { echo "dist: $$f does not record $$kv, so it is not the binary its name claims" >&2; exit 1; }; \
 		done; \
+		case "$$goos" in \
+			linux) \
+				hdr=$$(od -An -tu1 -N 64 "$$f") || { echo "dist: $$f header unreadable" >&2; exit 1; }; \
+				set -- $$hdr; \
+				[ "$$1" = "127" ] && [ "$$2" = "69" ] && [ "$$3" = "76" ] && [ "$$4" = "70" ] && [ "$$5" = "2" ] || { echo "dist: $$f is not ELF64, so its stack hardening cannot be read" >&2; exit 1; }; \
+				case "$$6" in 1) en=little ;; 2) en=big ;; *) echo "dist: $$f has unknown ELF data encoding $$6" >&2; exit 1 ;; esac; \
+				phoff=$$(od -An -tu1 -v -j 32 -N 8 "$$f" | awk -v en="$$en" '{ if (en == "little") print $$1 + $$2*256 + $$3*65536 + $$4*16777216 + $$5*4294967296; else print $$8 + $$7*256 + $$6*65536 + $$5*16777216 + $$4*4294967296 }'); \
+				phentsize=$$(od -An -tu1 -v -j 54 -N 2 "$$f" | awk -v en="$$en" '{ if (en == "little") print $$1 + $$2*256; else print $$2 + $$1*256 }'); \
+				phnum=$$(od -An -tu1 -v -j 56 -N 2 "$$f" | awk -v en="$$en" '{ if (en == "little") print $$1 + $$2*256; else print $$2 + $$1*256 }'); \
+				case "$$phoff" in ''|*[!0-9]*) echo "dist: $$f has an unreadable program-header offset" >&2; exit 1 ;; esac; \
+				case "$$phentsize" in ''|*[!0-9]*) echo "dist: $$f has an unreadable program-header size" >&2; exit 1 ;; esac; \
+				case "$$phnum" in ''|*[!0-9]*) echo "dist: $$f has an unreadable program-header count" >&2; exit 1 ;; esac; \
+				[ "$$phentsize" -ge 56 ] || { echo "dist: $$f program-header size $$phentsize is under an ELF64 header" >&2; exit 1; }; \
+				[ "$$phnum" -le 64 ] || { echo "dist: $$f claims $$phnum program headers, past the bound this check reads" >&2; exit 1; }; \
+				off=$$phoff; i=0; stack=""; interp=0; \
+				while [ "$$i" -lt "$$phnum" ]; do \
+					pt=$$(od -An -tu1 -v -j "$$off" -N 4 "$$f" | awk -v en="$$en" '{ if (en == "little") print $$1 + $$2*256 + $$3*65536 + $$4*16777216; else print $$4 + $$3*256 + $$2*65536 + $$1*16777216 }'); \
+					case "$$pt" in 3) interp=1 ;; 1685382481) stack=$$(od -An -tu1 -v -j $$((off + 4)) -N 4 "$$f" | awk -v en="$$en" '{ if (en == "little") print $$1 + $$2*256 + $$3*65536 + $$4*16777216; else print $$4 + $$3*256 + $$2*65536 + $$1*16777216 }') ;; esac; \
+					off=$$((off + phentsize)); i=$$((i + 1)); \
+				done; \
+				[ -n "$$stack" ] || { echo "dist: $$f has no GNU_STACK segment, so its stack executability is unrecorded" >&2; exit 1; }; \
+				[ $$((stack & 1)) -eq 0 ] || { echo "dist: $$f GNU_STACK is executable (flags $$stack), want RW without X" >&2; exit 1; }; \
+				[ "$$interp" -eq 0 ] || { echo "dist: $$f names a PT_INTERP loader, so it is not the static exe link the linux asset claims" >&2; exit 1; }; \
+				;; \
+			darwin) \
+				magic=$$(od -An -tx1 -N 4 "$$f" | tr -d ' \n'); \
+				case "$$magic" in cffaedfe) en=little ;; feedfacf) en=big ;; *) echo "dist: $$f is not Mach-O 64-bit (magic $$magic), so its PIE flag cannot be read" >&2; exit 1 ;; esac; \
+				flags=$$(od -An -tu1 -v -j 24 -N 4 "$$f" | awk -v en="$$en" '{ if (en == "little") print $$1 + $$2*256 + $$3*65536 + $$4*16777216; else print $$4 + $$3*256 + $$2*65536 + $$1*16777216 }'); \
+				case "$$flags" in ''|*[!0-9]*) echo "dist: $$f Mach-O flags unreadable" >&2; exit 1 ;; esac; \
+				[ $$((flags & 2097152)) -ne 0 ] || { echo "dist: $$f does not record MH_PIE (flags $$flags), so it is not the pie link the darwin asset claims" >&2; exit 1; }; \
+				;; \
+		esac; \
 		echo "verified $$f ($$goos/$$goarch)"; \
 	done
 

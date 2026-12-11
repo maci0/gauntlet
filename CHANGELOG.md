@@ -54,6 +54,15 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   the one whose time matters most — kept no start/wall record. Each step
   captures the status, prints elapsed unconditionally, and exits with it;
   `TestCoverLogIsUploadedFromTheLegThatRunsCover` pins the shape.
+- `make dist` now reads each asset's link hardening back out of its own
+  headers — a non-executable `GNU_STACK` and no `PT_INTERP` on Linux (the
+  static link the musl claim rests on), `MH_PIE` on Darwin — instead of
+  trusting the recorded `-buildmode`, which a Linux PIE satisfies while
+  still naming a glibc loader; and `gofmt` resolves from the pinned
+  toolchain root the guarded probe exports, so a hostile `GOROOT` in the
+  environment or the `go env` file can no longer choose the formatter
+  `make check` and `make fmt` run. The shared test scratch directory is
+  created owner-only (`0700`) instead of under the ambient umask.
 - The scripts gate (`make check-scripts`, CI's scripts job) passes on its
   own terms again: the two ruff findings and the two over-length workflow
   lines it reported are fixed in the code rather than by raising a cap,

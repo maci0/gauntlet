@@ -78,6 +78,17 @@ func TestMakefileHonorsGoSum(t *testing.T) {
 	if !strings.Contains(text, "override export GOFIPS140 := off") {
 		t.Fatal("Makefile must export GOFIPS140=off so an ambient FIPS module choice cannot change the binary's bytes")
 	}
+	// GOFMT formerly resolved through a bare `go env GOROOT`, which echoes
+	// a hostile GOROOT verbatim, so ambient state chose the formatter
+	// `make check`/`make fmt` executed while every other tool read the
+	// pinned root. It must resolve from the guarded probe root; the
+	// explicit `?=` override for an odd toolchain stays.
+	if strings.Contains(text, "env GOROOT)/bin/gofmt") {
+		t.Fatal("Makefile must not resolve gofmt through an unguarded `go env GOROOT`: a hostile GOROOT chooses the formatter make check runs")
+	}
+	if !strings.Contains(text, "GOFMT ?= $(GO111MODULE_PINNED_GOROOT)/bin/gofmt") {
+		t.Fatal("Makefile must resolve gofmt from the pinned toolchain root, so ambient GOROOT cannot choose it")
+	}
 	if !strings.Contains(text, "override export LC_ALL := C") {
 		t.Fatal("Makefile must export LC_ALL=C so the host locale cannot order checksums.txt or format dates differently")
 	}
@@ -107,6 +118,12 @@ func TestMakefileHonorsGoSum(t *testing.T) {
 	}
 	if !strings.Contains(text, `mkdir -p "$(TMPDIR)"`) {
 		t.Fatal(`mkdir TMPDIR must quote the path: HOME can contain spaces`)
+	}
+	// The scratch dir is shared staging under the ambient umask by default:
+	// world-readable and listable, and a predictable stamp name inside it.
+	// test-tmpdir must create it owner-only and tighten a pre-existing one.
+	if !strings.Contains(text, `chmod 0700 "$(TMPDIR)"`) {
+		t.Fatal("test-tmpdir must make the scratch directory owner-only: it stages predictable names every test recipe reads")
 	}
 	if !strings.Contains(text, "BINDIR ?= $(HOME)/.local/bin") {
 		t.Fatal("BINDIR must default to the per-user directory the README install uses, so the documented install is unchanged")
@@ -1640,6 +1657,17 @@ func TestDistBuildsPieAndVerifiesIt(t *testing.T) {
 	recipe := makefileRecipe(text, "dist")
 	if !strings.Contains(recipe, `kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode CGO_ENABLED=0 -trimpath=true"`) {
 		t.Fatal("make dist must verify the recorded build mode of every asset, not only its platform")
+	}
+	// The recorded mode is what was asked for; the headers are what the
+	// linker emitted. A Linux PIE satisfies the mode check and still names
+	// a glibc loader, and an RWE stack satisfies every check until the
+	// header is read, so dist reads GNU_STACK (non-exec) and the absence
+	// of PT_INTERP back out of each Linux asset, and MH_PIE out of each
+	// Darwin asset.
+	for _, want := range []string{"GNU_STACK", "PT_INTERP", "MH_PIE", "-j 32", "-j $$off"} {
+		if !strings.Contains(recipe, want) {
+			t.Errorf("make dist must read hardening back from the asset headers (%q), not only the recorded build mode: a PIE linux link or an executable stack would otherwise ship under the mode check", want)
+		}
 	}
 	if !strings.Contains(text, "SOURCE_DATE_EPOCH ?= 0") {
 		t.Fatal("Makefile must export a default SOURCE_DATE_EPOCH, so a recipe that formats a date never reads the wall clock")
