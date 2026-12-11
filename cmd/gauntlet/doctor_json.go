@@ -50,6 +50,13 @@ type doctorCore struct {
 type doctorGit struct {
 	Version    string `json:"version"`
 	BelowFloor bool   `json:"below_floor"`
+	// VersionKnown is false exactly when the version could not be read
+	// against the floor: below_floor then decides nothing, and a consumer
+	// must not read it as "meets the floor" (the text doctor prints "no
+	// version in ..." beside the same line). Pointer so "unknown" is a
+	// value distinct from a known false; omitempty would drop that
+	// distinction into the same byte shape as a pass.
+	VersionKnown *bool `json:"version_known,omitempty"`
 }
 
 type doctorSandbox struct {
@@ -132,7 +139,8 @@ func doctorDocument(overrides map[string]string) (doctorDoc, int) {
 	if have("git") {
 		if line := gitx.Version(context.Background()); line != "" {
 			below, known := gitx.BelowFloor(line)
-			doc.Git = &doctorGit{Version: line, BelowFloor: known && below}
+			knownPtr := &known
+			doc.Git = &doctorGit{Version: line, BelowFloor: known && below, VersionKnown: knownPtr}
 		}
 	}
 	if detail, ok, err := runner.SandboxSupport(); err != nil {

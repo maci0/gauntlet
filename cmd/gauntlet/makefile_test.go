@@ -2313,6 +2313,30 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 	}
 }
 
+// The bench line carries no flags that change which work is timed
+// or how it is measured. A `-fuzz`, `-benchtime`, profile or trace
+// flag turns the figure into a different workload than the shipped
+// mode the target promises; a pattern selecting nothing is already
+// refused by the target's own no-benchmark check (see
+// TestMakefileSpeedFiguresRunInShippedMode in speedmode_test.go).
+// The flags checked here (-fuzz, -benchtime overrides that fix one
+// noisy iteration, -cpuprofile/-memprofile/-trace and the other
+// profile flags) each make the figure a different workload than
+// the shipped mode.
+func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
+	text := makefileText(t)
+	for line := range strings.SplitSeq(text, "\n") {
+		if !strings.Contains(line, "$(GO) test") || !strings.Contains(line, "-bench") {
+			continue
+		}
+		for _, flag := range []string{"-fuzz", "-benchtime", "-cpuprofile", "-memprofile", "-trace", "-blockprofile", "-mutexprofile"} {
+			if strings.Contains(line, flag) {
+				t.Errorf("make bench carries %s, so its figure is not the shipped-mode workload it promises:\n%s", flag, line)
+			}
+		}
+	}
+}
+
 func TestMakefileTestRecipesNameTheirDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()

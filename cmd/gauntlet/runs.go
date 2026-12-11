@@ -570,7 +570,12 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 		for _, d := range e.Dirs {
 			dirs = append(dirs, normalize.Sanitize(filepath.Base(d)))
 		}
-		bad := e.Failed + e.Timeouts + e.Conflicts + e.Other
+		// TimeoutsCounted, not e.Timeouts: a folded (pre-field) row
+		// already counted its deadlines inside Failed and its
+		// Timeouts number is unrecoverable, so adding it would
+		// count those reviews twice in FAILED.
+		timeouts, _ := e.TimeoutsCounted()
+		bad := e.Failed + timeouts + e.Conflicts + e.Other
 		// A run that reported no tokens says so, rather than showing zero.
 		tokens := "n/a"
 		if e.Tokens > 0 {

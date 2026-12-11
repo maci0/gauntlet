@@ -29,6 +29,23 @@ func TestNameDiffSplitsMissingAndExtra(t *testing.T) {
 	}
 }
 
+// A set-equal surface with different multiplicities is a change: a
+// duplicated flag/command/env name, or a golden that lost a duplicate,
+// passed the set diff unchanged while the surface's count moved.
+func TestNameDiffReportsDuplicates(t *testing.T) {
+	missing, extra := nameDiff([]string{"a", "b"}, []string{"a", "a", "b"})
+	if len(missing) != 0 || !slices.Equal(extra, []string{"a"}) {
+		t.Fatalf("nameDiff duplicate got = (%v, %v), want ([], [a])", missing, extra)
+	}
+	missing, extra = nameDiff([]string{"a", "a", "b"}, []string{"a", "b"})
+	if !slices.Equal(missing, []string{"a"}) || len(extra) != 0 {
+		t.Fatalf("nameDiff dropped duplicate = (%v, %v), want ([a], [])", missing, extra)
+	}
+	if missing, extra := nameDiff([]string{"a", "b"}, []string{"a", "b"}); len(missing) != 0 || len(extra) != 0 {
+		t.Fatalf("nameDiff equal = (%v, %v), want both empty", missing, extra)
+	}
+}
+
 func TestQuoteAll(t *testing.T) {
 	if got := quoteAll([]string{"a", "b"}); got != `"a", "b"` {
 		t.Fatalf("quoteAll = %q, want %q", got, `"a", "b"`)
