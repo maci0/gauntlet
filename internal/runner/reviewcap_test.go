@@ -27,7 +27,7 @@ while [ $i -lt 300 ]; do
 done`)
 
 	cfg := baseConfig(t, dir, set, []string{"a-review", "b-review"}, bin)
-	cfg.Stream, cfg.TokenBudget, cfg.Timeout = true, 800, 30*time.Second
+	cfg.Stream, cfg.TokenBudget, cfg.Timeout, cfg.NoSandbox = true, 800, 30*time.Second, true
 
 	start := time.Now()
 	r, events := runRecorded(t, cfg)
@@ -60,7 +60,7 @@ echo "Total tokens: 900000"
 echo "RESULT: changed=0"`)
 
 	cfg := baseConfig(t, dir, set, []string{"a-review", "b-review"}, bin)
-	cfg.Stream, cfg.TokenBudget = true, 1000
+	cfg.Stream, cfg.TokenBudget, cfg.NoSandbox = true, 1000, true
 
 	r, events := runRecorded(t, cfg)
 	if sawLog(events, "OVER BUDGET") {
@@ -82,7 +82,7 @@ func TestReviewCapIsOffWithoutABudget(t *testing.T) {
 	bin := fakeAgent(t, t.TempDir(), "claude", `echo '{"usage":{"output_tokens":900}}'`)
 
 	cfg := baseConfig(t, dir, set, []string{"a-review"}, bin)
-	cfg.Stream, cfg.TokenBudget = true, 0
+	cfg.Stream, cfg.TokenBudget, cfg.NoSandbox = true, 0, true
 
 	r, events := runRecorded(t, cfg)
 	if sawLog(events, "OVER BUDGET") {
@@ -108,7 +108,7 @@ while [ $i -lt 300 ]; do
 done`)
 
 	cfg := baseConfig(t, dir, set, []string{"a-review"}, bin)
-	cfg.Stream, cfg.TokenBudget = true, 1000
+	cfg.Stream, cfg.TokenBudget, cfg.NoSandbox = true, 1000, true
 
 	r, _ := runRecorded(t, cfg)
 	if got := r.Stats().Tokens(); got < 1000 {
