@@ -224,6 +224,10 @@ func editDistance(a, b string) int {
 	return d
 }
 
+// closestSink is package-level so the compiler cannot delete a timed
+// Closest call as a dead store; see BenchmarkClosest.
+var closestSink string
+
 func BenchmarkClosest(b *testing.B) {
 	candidates := []string{
 		"code-review", "sec-review", "quick", "standard", "a11y-review",
@@ -233,40 +237,42 @@ func BenchmarkClosest(b *testing.B) {
 		"container-review", "db-review", "deps-review", "doc-review",
 		"fuzz-review", "gitops-review", "helm-review", "i18n-review",
 	}
-	// The three queries are the shapes a caller types: a name missing its
-	// separator, a one-edit typo, and one with nothing near it. Each is
-	// checked once before the timer, so a change that stopped searching --
-	// a ceiling that accepts nothing returns "" at the top of ClosestWithin
-	// -- fails here instead of being timed as an empty path and read as a
-	// speed-up. The loop keeps each answer in its own variable rather than
-	// discarding it, so no measured call is one whose result is thrown away;
-	// one sink per call is also what SA4006 asks for, since a value assigned
-	// and then overwritten before it is read is a dead store. Each answer is
-	// checked again after the loop.
-	for _, q := range []string{"secreview", "quck"} {
-		if got := Closest(q, candidates); got == "" {
-			b.Fatalf("Closest(%q) resolved to no candidate", q)
-		}
-	}
-	if got := Closest("zzzzzz", candidates); got != "" {
-		b.Fatalf("Closest(%q) = %q, want no candidate within the limit", "zzzzzz", got)
-	}
-	b.ReportAllocs()
-	b.ResetTimer()
-	var nosep, typo, miss string
-	for b.Loop() {
-		nosep = Closest("secreview", candidates)
-		typo = Closest("quck", candidates)
-		miss = Closest("zzzzzz", candidates)
-	}
-	if nosep == "" {
-		b.Fatalf("Closest(%q) resolved to no candidate", "secreview")
-	}
-	if typo == "" {
-		b.Fatalf("Closest(%q) resolved to no candidate", "quck")
-	}
-	if miss != "" {
-		b.Fatalf("Closest(%q) = %q, want no candidate within the limit", "zzzzzz", miss)
+	// Three unit classes, timed as sub-benchmarks, never pooled: a hit
+	// stops at its match, a miss walks every candidate, and pooling them
+	// into one ns/op would let a regression in either hide inside the
+	// blend at this mix. Each class is checked once before the timer, so
+	// a change that stopped searching -- a ceiling that accepts nothing
+	// returns "" at the top of ClosestWithin -- fails here instead of
+	// being timed as an empty path and read as a speed-up. The queries
+	// stay the cases production types: a name missing its separator, a
+	// one-edit typo, and one with nothing near it.
+	//
+	// Results go to a package-level sink, read after the loop: local
+	// variables checked once after the loop let the compiler keep only
+	// the last call's work and delete the rest as dead stores, timing a
+	// fraction of the claimed unit. A package-level sink the compiler
+	// cannot prove dead forces every call to materialize its answer.
+	for _, tc := range []struct{ name, query, want string }{
+		{name: "hit", query: "secreview", want: "sec-review"},
+		{name: "typo", query: "quck", want: "quick"},
+		{name: "miss", query: "zzzzzz", want: ""},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			if got := Closest(tc.query, candidates); got != tc.want {
+				b.Fatalf("Closest(%q) = %q, want %q", tc.query, got, tc.want)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				closestSink = Closest(tc.query, candidates)
+				if closestSink != tc.want {
+					b.Fatalf("Closest(%q) = %q, want %q", tc.query, closestSink, tc.want)
+				}
+			}
+			if closestSink != tc.want {
+				b.Fatalf("Closest(%q) = %q, want %q", tc.query, closestSink, tc.want)
+			}
+		})
 	}
 }
 

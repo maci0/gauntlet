@@ -196,9 +196,13 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 			"note: the per-review detail list holds the most recent %d results; %d earlier ones are counted above but not listed",
 			runner.MaxDetailResults, t.dropped)))
 	}
-	fmt.Fprintf(out, "%s %s\n", pal.Blue("Total time:"), humanize.Duration(wall))
+	fmt.Fprintf(out, "%s %s\n", pal.Blue("Total time (wall):"), humanize.Duration(wall))
 	if t.timed > 0 {
-		fmt.Fprintf(out, "%s %s across %d reviews (avg %s)\n", pal.Blue("Agent time:"),
+		// Agent time is summed wall time per review, not CPU time: under
+		// --jobs lanes overlap, so the sum can exceed Total time and must
+		// not be read as the run's duration. Label both as wall time, the
+		// one measure that stays comparable only within its own column.
+		fmt.Fprintf(out, "%s %s across %d reviews (avg %s, summed wall)\n", pal.Blue("Agent time:"),
 			humanize.Duration(t.agentTime), t.timed,
 			humanize.Duration(t.agentTime/time.Duration(t.timed)))
 	}
