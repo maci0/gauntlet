@@ -265,13 +265,16 @@ type model struct {
 	quitArmed  bool // q/esc was pressed once; a second press stops the run
 	rerunArmed bool // r was pressed; y starts the same command again, n declines
 
-	loop      int
-	counts    map[string]int
-	tokens    int
-	thinking  int
-	agentTime time.Duration
-	ins, del  int
-	haveLines bool
+	loop   int
+	counts map[string]int
+	tokens int
+	// timedTokens is tokens's share from review ends that carried a usable
+	// elapsed: the only tokens agentTime's seconds can faithfully rate.
+	timedTokens int
+	thinking    int
+	agentTime   time.Duration
+	ins, del    int
+	haveLines   bool
 	// outputSeen says an agent has printed something this run. The activity
 	// marker draws n/a until the first line, which stands for a rate nothing
 	// has been measured against: right for a run that has not started, and a
@@ -818,6 +821,7 @@ func (m *model) apply(ev runner.Event) {
 			} else {
 				m.agentTime += r.elapsed
 			}
+			m.timedTokens = boundedToken(m.timedTokens, ev.Tokens)
 		}
 		if l := m.lane(m.laneKey(ev)); l != nil {
 			l.review = ""

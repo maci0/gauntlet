@@ -127,6 +127,15 @@ func BenchmarkView(b *testing.B) {
 		if viewSink == "" {
 			b.Fatal("empty frame")
 		}
+		// The dirty flags are the work: a frame that stopped rebuilding
+		// either cache would leave its flag set and time a cache hit as a
+		// faster rebuild. The probe above only covers the first frame.
+		if m.orderDirty || m.feedDirty {
+			b.Fatalf("frame left a rebuild dirty: order=%v feed=%v", m.orderDirty, m.feedDirty)
+		}
+		if len(m.feedView) != 0 {
+			b.Fatalf("filtered feed grew %d lines: the Plain seed must stay filtered out", len(m.feedView))
+		}
 	}
 	if len(viewSink) == 0 {
 		b.Fatal("empty frame")
@@ -158,8 +167,18 @@ func BenchmarkChart(b *testing.B) {
 	for i := range vals {
 		vals[i] = math.Sin(float64(i)/5)*20 + 20
 	}
-	if chart(vals, w, h) == "" {
+	// One pre-filled sentinel column: chart writes every cell from vals,
+	// so a column changed here must show in the drawn result. A chart
+	// that served a cached string would pass the emptiness check below
+	// while timing no drawing at all.
+	warm := append([]float64(nil), vals...)
+	warm[len(warm)-1] = vals[0] + 500
+	probe := chart(warm, w, h)
+	if probe == "" {
 		b.Fatal("empty chart")
+	}
+	if probe == chart(vals, w, h) {
+		b.Fatal("chart ignored a changed column: it served a cached drawing, not the series")
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -168,6 +187,7 @@ func BenchmarkChart(b *testing.B) {
 		if chartSink == "" {
 			b.Fatal("empty chart")
 		}
+		chartSink = probe
 	}
 	if len(chartSink) == 0 {
 		b.Fatal("empty chart")

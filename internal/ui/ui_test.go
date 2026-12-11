@@ -539,6 +539,29 @@ func TestReviewEndWithoutDurationDoesNotKeepTheLast(t *testing.T) {
 	}
 }
 
+// The footer's average rate divides the tokens from ends that carried a
+// usable elapsed by the seconds those ends recorded. Tokens from an end
+// with no usable duration have no seconds behind them, so they must not
+// ride the timed denominator and inflate the average.
+func TestFooterAvgRateUsesTimedTokensOnly(t *testing.T) {
+	base := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
+	m := newModel(demoConfig())
+	m.apply(runner.Event{Kind: runner.EvReviewEnd, Review: "sec-review",
+		Agent: "claude", Status: runner.StatusOK, Elapsed: 20, Tokens: 100, Time: base})
+	m.apply(runner.Event{Kind: runner.EvReviewEnd, Review: "doc-review",
+		Agent: "claude", Status: runner.StatusOK, Tokens: 900, Time: base})
+	if m.timedTokens != 100 {
+		t.Fatalf("timedTokens = %d, want 100", m.timedTokens)
+	}
+	footer := stripANSI(strings.Join(m.footerReadings(), "|"))
+	if !strings.Contains(footer, "~5.0 tok/s avg") {
+		t.Fatalf("footer avg rate = %q, want timed share only (~5.0 tok/s avg)", footer)
+	}
+	if strings.Contains(footer, "~50 tok/s avg") || strings.Contains(footer, "~50.0 tok/s avg") {
+		t.Fatalf("footer avg rate counted untimed tokens: %q", footer)
+	}
+}
+
 // Interrupted reviews keep their ␘ cells, so the tally must account for them
 // once any exist, and stay out of the way while there are none.
 func TestInterruptedReviewsReachTheTally(t *testing.T) {

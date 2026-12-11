@@ -1059,8 +1059,12 @@ func (m *model) footerReadings() []string {
 		case m.liveRate > 0:
 			// Measured from what the agents report as they stream.
 			segs = append(segs, styleValue.Render(fmtRate(m.liveRate))+styleDim.Render(" tok/s live"))
-		case m.agentTime >= time.Second && m.tokens > 0:
-			segs = append(segs, styleDim.Render("~"+fmtRate(float64(m.tokens)/m.agentTime.Seconds())+" tok/s avg"))
+		case m.agentTime >= time.Second && m.timedTokens > 0:
+			// The numerator is the timed share alone, as in runner's
+			// rates: tokens from ends with no usable elapsed never
+			// contributed to these seconds, so counting them would
+			// inflate the average with work no time was measured for.
+			segs = append(segs, styleDim.Render("~"+fmtRate(float64(m.timedTokens)/m.agentTime.Seconds())+" tok/s avg"))
 		}
 	}
 	if m.cfg.Budget > 0 {
