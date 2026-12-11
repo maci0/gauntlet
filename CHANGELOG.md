@@ -24,6 +24,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- The project site's dashboard screenshot is served at the width the page
+  renders it (928px, and 1856px for retina) instead of the 2574px original on
+  every visit, and loads lazily below the first paint; the wordmark above
+  the fold is marked high priority.
 - Ctrl-C during `gauntlet update`, `doctor`, `runs`, `show`, and the other
   commands that run no reviews stops them on the first press. It used to print
   the review run's "Finishing" line and carry on. `gauntlet update` also

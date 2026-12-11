@@ -179,6 +179,20 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 	if [ -f "$root/site/public/$name.png" ]; then
 		cp "$root/assets/$name.png" "$root/site/public/$name.png"
 		echo "site/public/$name.png"
+		# The site's screenshot renders at most 928 CSS px wide, so the
+		# 2574px original is never the right first candidate there: the
+		# page serves these resized variants through srcset and keeps the
+		# original only as the largest. Deriving them here, with the same
+		# strip and colour reduction as the source, is what keeps a
+		# regenerated page from silently returning the original bytes;
+		# TestSiteScreenshotIsSizedForItsColumn holds the sizes.
+		if [ "$name" = dashboard ]; then
+			for variant in 928 1856; do
+				"$im" "$root/assets/$name.png" -resize "${variant}x" -strip -colors 128 \
+					-define png:compression-level=9 "$root/site/public/$name-$variant.png"
+				echo "site/public/$name-$variant.png"
+			done
+		fi
 	fi
 	echo "assets/$name.png"
 done

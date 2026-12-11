@@ -20,7 +20,10 @@ import (
 // copies, but a copy made any other way (a hand-copied file, a partial deploy)
 // can still leave the site serving the previous picture. This compares the
 // two byte for byte, which is the difference a re-encoded or half-copied
-// file would show.
+// file would show. The resized screenshot variants are derived at that
+// regeneration, so they are checked against their source's size below
+// rather than against a copy: the invariant is that a visitor at the
+// column's width never downloads the 2574px original.
 func TestSiteServesCopiesOfTheShippedAssets(t *testing.T) {
 	dir := siteRoot(t)
 	entries, err := os.ReadDir(dir)
@@ -32,7 +35,10 @@ func TestSiteServesCopiesOfTheShippedAssets(t *testing.T) {
 	for _, ent := range entries {
 		name := ent.Name()
 		// The page and its header file are written here rather than copied.
-		if ent.IsDir() || name == "_headers" || name == "index.html" {
+		// The resized screenshot variants are derived from dashboard.png by
+		// scripts/shots.sh (see TestSiteScreenshotIsSizedForItsColumn), so
+		// they have no assets/ copy to compare against.
+		if ent.IsDir() || name == "_headers" || name == "index.html" || strings.HasPrefix(name, "dashboard-") {
 			continue
 		}
 		deployed, err := os.ReadFile(filepath.Join(dir, name))

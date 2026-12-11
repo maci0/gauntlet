@@ -168,7 +168,7 @@ footer a { display: inline-block; padding-block: 0.2rem; }
   <h1>
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="logo-dark.svg">
-      <img src="logo-light.svg" alt="gauntlet" width="420" height="122">
+      <img fetchpriority="high" src="logo-light.svg" alt="gauntlet" width="420" height="122">
     </picture>
   </h1>
   <p class="tagline">Run your codebase through the gauntlet: 70 specialized review prompts, dispatched to whichever AI coding agents you have installed, applying fixes directly to the working tree.</p>
@@ -179,7 +179,7 @@ footer a { display: inline-block; padding-block: 0.2rem; }
 </header>
 
 <main class="col">
-<img class="shot" src="dashboard.png" alt="Screenshot of the gauntlet terminal dashboard: an activity chart across the top, one row per agent lane with its live token rate, a grid of the scheduled reviews each with a status glyph, and a normalized output feed" width="2574" height="1564">
+<img class="shot" src="dashboard-928.png" srcset="dashboard-928.png 928w, dashboard-1856.png 1856w, dashboard.png 2574w" sizes="(max-width: 960px) calc(100vw - 32px), 928px" alt="Screenshot of the gauntlet terminal dashboard: an activity chart across the top, one row per agent lane with its live token rate, a grid of the scheduled reviews each with a status glyph, and a normalized output feed" width="2574" height="1564" loading="lazy" decoding="async">
 
 <h2><span aria-hidden="true">// </span>What it does</h2>
 <p>One binary loops 70 review prompts over your repository, hands each one to an agent CLI you already have installed, and applies what it finds.</p>

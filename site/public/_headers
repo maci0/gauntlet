@@ -23,6 +23,12 @@
 /dashboard.png
   Cache-Control: public, max-age=3600
 
+/dashboard-928.png
+  Cache-Control: public, max-age=3600
+
+/dashboard-1856.png
+  Cache-Control: public, max-age=3600
+
 /logo-dark.svg
   Cache-Control: public, max-age=3600
 
