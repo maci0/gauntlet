@@ -895,31 +895,52 @@ const (
 
 // sampleRate folds one usage report into the lane's measured throughput. The
 // first report, and any report whose clock runs backwards, only moves the
-// baseline: there is nothing to measure a rate against.
+// baseline: there is nothing to measure a rate against. A poisoned seed is
+// also cleared on that baseline move, not only on the next positive delta:
+// view and aggregateRate read tokenRate between reports, so a NaN or +Inf
+// left standing renders "n/a tok/s live" (or suppresses every other lane's
+// live rate) for a lane with nothing to measure.
 func (l *laneState) sampleRate(tokens int, at time.Time) {
+	poisoned := l.tokenRate <= 0 || math.IsNaN(l.tokenRate) || math.IsInf(l.tokenRate, 0)
 	if l.lastAt.IsZero() || at.Before(l.lastAt) {
 		l.lastTokens, l.lastAt = tokens, at
+		if poisoned {
+			l.tokenRate = 0
+		}
 		return
 	}
 	dt := at.Sub(l.lastAt).Seconds()
 	if dt < rateWindow.Seconds() {
+		// A report inside the window is still a report: clear a poisoned
+		// seed the view would otherwise read, without moving the baseline
+		// the next rate is measured from.
+		if poisoned {
+			l.tokenRate = 0
+		}
 		return
 	}
-	if d := tokens - l.lastTokens; d > 0 {
-		// Smooth just enough that the number is readable without hiding a
-		// real change. The weights say how much of the new reading the
-		// number carries.
-		rate := float64(d) / dt
-		// Reseed rather than smooth on any reading no measurement yields:
-		// a non-finite or negative seed would otherwise carry through
-		// every later blend, since none of the weights is zero, and the
-		// aggregate would report it as a live rate. rate itself is finite
-		// here: dt >= rateWindow and d is a bounded token delta.
-		if l.tokenRate <= 0 || math.IsNaN(l.tokenRate) || math.IsInf(l.tokenRate, 0) {
-			l.tokenRate = rate
-		} else {
-			l.tokenRate = rateWeightPrev*l.tokenRate + rateWeightNew*rate
+	if d := tokens - l.lastTokens; d <= 0 {
+		// No growth is no measurement, not a zero: keep the last measured
+		// rate standing. A poisoned seed must not stand in its place.
+		if poisoned {
+			l.tokenRate = 0
 		}
+		l.lastTokens, l.lastAt = tokens, at
+		return
+	}
+	// Smooth just enough that the number is readable without hiding a
+	// real change. The weights say how much of the new reading the
+	// number carries.
+	rate := float64(tokens-l.lastTokens) / dt
+	// Reseed rather than smooth on any reading no measurement yields:
+	// a non-finite or negative seed would otherwise carry through
+	// every later blend, since none of the weights is zero, and the
+	// aggregate would report it as a live rate. rate itself is finite
+	// here: dt >= rateWindow and d is a bounded token delta.
+	if poisoned {
+		l.tokenRate = rate
+	} else {
+		l.tokenRate = rateWeightPrev*l.tokenRate + rateWeightNew*rate
 	}
 	l.lastTokens, l.lastAt = tokens, at
 }

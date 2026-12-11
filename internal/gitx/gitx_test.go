@@ -935,8 +935,14 @@ func TestRunDeadlineKillsTheProcessGroup(t *testing.T) {
 		// From the cancel, the run must come back promptly: a grandchild
 		// holding the output pipes is bounded by WaitDelay, not by its own
 		// sleep. This is what the old start-to-finish bound really checked.
-		if elapsed := time.Since(canceled); elapsed > 5*time.Second {
-			t.Fatalf("the kill took %s to land on the whole group", elapsed)
+		// The ceiling tracks the shrunk grace, not a fixed wall budget: a
+		// loaded CI machine can stretch a fixed 5s past the bound on an
+		// unchanged build, while a grace grown to the ceiling would pass
+		// a regression here and be caught only by the production pin in
+		// exec.go's default. The group-kill itself is counted below by
+		// the grandchild's death, which no scheduler stretch can fake.
+		if elapsed := time.Since(canceled); elapsed > 25*waitGrace {
+			t.Fatalf("the kill took %s to land on the whole group (grace %s)", elapsed, waitGrace)
 		}
 		if err == nil {
 			t.Fatal("a killed commit must report failure")
@@ -976,8 +982,13 @@ func TestRunBoundedWhenGrandchildHoldsOutput(t *testing.T) {
 	_, err := r.run(ctx, 30*time.Second,
 		"-c", "core.hooksPath="+hooks,
 		"commit", "--allow-empty", "-m", "hooked")
-	if elapsed := time.Since(start); elapsed > 8*time.Second {
-		t.Fatalf("run took %s; a grandchild holding the pipes must not set the bound", elapsed)
+	// The ceiling tracks the shrunk grace: the hook exits at once, so the
+	// only wait left is the grace itself. A fixed wall budget (8s) fails
+	// an unchanged build on a loaded machine and would pass a grace
+	// grown toward it; ErrWaitDelay below is the counting signal that
+	// the pipe bound, not the sleeper, ended the run.
+	if elapsed := time.Since(start); elapsed > 40*waitGrace {
+		t.Fatalf("run took %s (grace %s); a grandchild holding the pipes must not set the bound", elapsed, waitGrace)
 	}
 	if !errors.Is(err, exec.ErrWaitDelay) {
 		t.Fatalf("want exec.ErrWaitDelay, got %v", err)
