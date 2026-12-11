@@ -1277,7 +1277,7 @@ func recoverIndexTail(anchorID string) error {
 			}
 			continue
 		}
-		line, err := json.Marshal(s)
+		line, err := json.Marshal(sanitizedElapsed(s))
 		if err != nil {
 			return fmt.Errorf("cannot append reconstructed run %s to the index: %w", journal.id, err)
 		}

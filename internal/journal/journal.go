@@ -291,10 +291,17 @@ type Summary struct {
 // instead of losing only the span it cannot represent. Negative and
 // past-the-range finite values are kept: they marshal, and Duration already
 // reads them as missing, so the row still names it as absent on read.
+//
+// The counts clamp from below here too, so the bytes this build writes
+// satisfy the check decodeSummary applies on the way back: a Summary built
+// from a handoff or a caller-held tally never persists a negative count
+// for a reader to clean up, and a rewrite (writeIndex over rows read back)
+// stays idempotent instead of copying a corrupt row forward forever.
 func sanitizedElapsed(s Summary) Summary {
 	if math.IsNaN(s.Elapsed) || math.IsInf(s.Elapsed, 0) {
 		s.Elapsed = 0
 	}
+	s.clampCounts()
 	return s
 }
 

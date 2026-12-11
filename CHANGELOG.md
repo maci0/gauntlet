@@ -55,6 +55,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   interpreter patch instead of a floor, so a direct `uv run` of
   `suggest-calibrate.py` or the screenshot renderer uses the declared
   interpreter.
+- A run summary now writes its counts clamped at zero, as readers already
+  expected, instead of persisting a negative tally a handoff supplied.
 
 ## 1.61.1
 
