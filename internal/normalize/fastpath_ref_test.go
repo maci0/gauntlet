@@ -12,14 +12,15 @@ import (
 )
 
 // TestClipFastPathMatchesGraphemeReference pins the printable-ASCII fast
-// paths in clipRunes/cutWindow and stripControl to the scalar walks they
-// shortcut: Clip and Sanitize output is exact text, so a fast-path miss
-// that cuts, keeps, or strips a byte the scalar segmentation/rebuild
-// would not must fail here rather than only in a spot case. The Clip
-// reference segments the repaired whole string and keeps whole clusters
-// whose code-point count fits max; the stripControl reference is the
-// rune-by-rune rebuild the fast path returns unchanged for printable
-// ASCII.
+// paths in clipRunes/cutWindow, stripControl, and Sanitize to the scalar
+// walks they shortcut: Clip and Sanitize output is exact text, so a
+// fast-path miss that cuts, keeps, or strips a byte the scalar
+// segmentation/rebuild would not must fail here rather than only in a
+// spot case. The Clip reference segments the repaired whole string and
+// keeps whole clusters whose code-point count fits max; the stripControl
+// reference is the rune-by-rune rebuild the fast path returns unchanged
+// for printable ASCII; the Sanitize reference is the same rebuild with
+// a tab collapsed to one space, its pinned contract.
 func TestClipFastPathMatchesGraphemeReference(t *testing.T) {
 	refClip := func(s string, max int) string {
 		if max <= 0 {
@@ -54,6 +55,22 @@ func TestClipFastPathMatchesGraphemeReference(t *testing.T) {
 		}
 		return b.String()
 	}
+	// Sanitize's scalar rebuild: stripControl's walk with a tab as one
+	// space. Ranging repairs each invalid byte to U+FFFD, as Sanitize does.
+	scalarSanitize := func(s string) string {
+		var b strings.Builder
+		b.Grow(len(s))
+		for _, r := range s {
+			switch {
+			case r == '\t':
+				b.WriteByte(' ')
+			case isControl(r):
+			default:
+				b.WriteRune(r)
+			}
+		}
+		return b.String()
+	}
 	inputs := []string{
 		"",
 		"a",
@@ -75,6 +92,17 @@ func TestClipFastPathMatchesGraphemeReference(t *testing.T) {
 		"日本語テキストですこれは長い行です",
 		strings.Repeat("x", 64),
 		strings.Repeat("ab", 40),
+		// Short batches and hostile bytes at the first/last position:
+		// the fast path must not keep a tab, control, or invalid byte
+		// the scalar rebuild would rewrite, wherever it sits.
+		"\t",
+		"\tx",
+		"x\t",
+		"\x01x",
+		"x\x7f",
+		"\xffx",
+		"x\xff",
+		"safe\u202ecodename\ttab",
 	}
 	for _, in := range inputs {
 		for _, max := range []int{0, 1, 2, 3, 4, 5, 7, 8, 16, 63, 64, 100} {
@@ -99,6 +127,9 @@ func TestClipFastPathMatchesGraphemeReference(t *testing.T) {
 	for _, in := range inputs {
 		if got, want := stripControl(in), scalarStrip(in); got != want {
 			t.Errorf("stripControl(%q) = %q, scalar reference %q", in, got, want)
+		}
+		if got, want := Sanitize(in), scalarSanitize(in); got != want {
+			t.Errorf("Sanitize(%q) = %q, scalar reference %q", in, got, want)
 		}
 	}
 }
