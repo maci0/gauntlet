@@ -263,7 +263,8 @@ const Redacted = "[redacted]"
 // userinfo. A line with none cannot match any pattern, so the five regexes
 // (measured ~9us and 15 allocs per line on the per-line output sink) are
 // skipped for most agent output. Overmatching only costs the regex pass;
-// the switch mirrors normalize.maybeError.
+// the switch mirrors normalize.maybeError. BenchmarkRedactPerLine times
+// this sink; its miss/hit split is the cost-class figure, not this comment.
 // secretHints is the per-pass form of the prefilter: one scan of s
 // records which pattern families can match, so RedactSecrets runs only
 // those passes instead of rescanning for "://" and then running every

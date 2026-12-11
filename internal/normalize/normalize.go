@@ -331,9 +331,10 @@ func (n *Normalizer) classify(s string) (Kind, string) {
 	return Plain, ""
 }
 
-// maybeError is a case-insensitive trigram prefilter for errorRe: the regex
-// costs ~1.7µs per plain line, the Contains scan ~60ns. Every errorRe word
-// carries one of these trigrams; a line without any cannot match.
+// maybeError is a case-insensitive trigram prefilter for errorRe. Every
+// errorRe word carries one of these trigrams; a line without any cannot
+// match. No benchmark backs a figure here: the prefilter is a work-count
+// gate (TestMaybeErrorCoversErrorWords), not a timed verdict.
 func maybeError(s string) bool {
 	for i := 0; i+3 <= len(s); i++ {
 		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32

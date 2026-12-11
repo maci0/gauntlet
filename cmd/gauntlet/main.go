@@ -131,7 +131,10 @@ func resolveStamped(stamped string, bi *debug.BuildInfo) string {
 // recorded GOAMD64 or GOARM64 travels for the same reason: the shipped
 // level is v1 or v8.0, and a GOAMD64=v3 build beside it read alike as
 // "plain" while carrying different, wider instruction encodings, so a
-// figure timed on the v3 binary passed for a shipped-level figure. A
+// figure timed on the v3 binary passed for a shipped-level figure. The
+// recorded GOOS and GOARCH travel the same way: a linux/arm64 figure beside
+// a darwin/amd64 one read alike as "plain" while timing a different
+// binary, so the platform is named whenever the toolchain recorded it. A
 // binary recorded at no level names none rather than guessing the host's.
 // No build info at all (a fixture carrying none) names nothing rather
 // than guessing. The recorded -gcflags travel too, as the value itself:
@@ -148,7 +151,7 @@ func buildMode(bi *debug.BuildInfo) string {
 		return ""
 	}
 	var race, cover, asan, msan bool
-	var tags, cgo, level, gcflags string
+	var tags, cgo, level, gcflags, goos, goarch string
 	for _, s := range bi.Settings {
 		switch s.Key {
 		case "-race":
@@ -165,11 +168,21 @@ func buildMode(bi *debug.BuildInfo) string {
 			tags = s.Value
 		case "CGO_ENABLED":
 			cgo = s.Value
+		case "GOOS":
+			goos = s.Value
+		case "GOARCH":
+			goarch = s.Value
 		case "GOAMD64":
 			level = "amd64=" + s.Value
 		case "GOARM64":
 			level = "arm64=" + s.Value
 		}
+	}
+	platform := goos
+	if goos != "" && goarch != "" {
+		platform = goos + "/" + goarch
+	} else if goarch != "" {
+		platform = goarch
 	}
 	var parts []string
 	switch {
@@ -184,6 +197,9 @@ func buildMode(bi *debug.BuildInfo) string {
 	}
 	if tags != "" {
 		parts = append(parts, "tags="+tags)
+	}
+	if platform != "" {
+		parts = append(parts, platform)
 	}
 	switch cgo {
 	case "0", "1":

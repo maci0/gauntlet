@@ -19,8 +19,8 @@ var benchSink string
 // secret-carrying line alone cannot do it: the API_KEY line is redacted by
 // secretAssignRe and by secretPrefixRe alike, so disabling the assignment
 // pass still leaves the probe green while the timed loop silently drops
-// a whole regex (measured: 61µs/op falls to 45µs/op), and no line in the
-// set exercises the flag pass at all. An assignment whose value carries
+// a whole regex, and no line in the set exercises the flag pass at all. An
+// assignment whose value carries
 // no token prefix, a --flag credential, and an Authorization header each
 // reach exactly one pass, so a pass that stops running fails here before
 // the timer rather than reporting a speed-up for work it no longer does.
