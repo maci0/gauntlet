@@ -1032,6 +1032,7 @@ runs/YYYY-MM-DD/<run-id>.jsonl   the event stream, one JSON object per line
 index.jsonl                      one summary line per finished run
 pruned/YYYY-MM-DD/<run-id>.jsonl journals the --keep-runs bound moved out
 .index.lock                      serializes index rebuilds and Close
+index.gen                        rewrite generation the cached index ids check
 state/<run-id>.json              hot-reload handoff, removed after pickup
 state/checkpoints/<run-id>.json  crash checkpoint, removed when the run ends on its own
 ```

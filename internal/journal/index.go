@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -214,6 +215,41 @@ func appendIndex(s Summary) error {
 	})
 }
 
+// indexGeneration reads the generation counter beside the index: the number
+// of times the file has been rewritten since this process last parked its
+// ids. The counter is a plain decimal with no terminator, written by
+// rewriteIndex under the index lock before it renames the new file over the
+// old, so a reader holding the lock sees a value at least as new as the
+// file it is about to append to, and a stale cache can never outlive a
+// rewrite: the append that resumes after the bump re-checks every id
+// against the file on disk before trusting the cache again.
+func indexGeneration() (uint64, error) {
+	f, _, err := safefile.OpenRead(indexGenPath())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	defer f.Close()
+	var buf [32]byte
+	n, err := f.Read(buf[:])
+	if err != nil && err != io.EOF {
+		return 0, err
+	}
+	text := strings.TrimSpace(string(buf[:n]))
+	if text == "" {
+		return 0, nil
+	}
+	v, perr := strconv.ParseUint(text, 10, 64)
+	if perr != nil {
+		return 0, nil
+	}
+	return v, nil
+}
+
+func indexGenPath() string { return filepath.Join(Home(), "index.gen") }
+
 // The run id is the key, and a run can reach an ending twice: the process
 // that owns it Closes, while another process reading the history meanwhile
 // reconstructs the row from the journal on disk, because a run that has not
@@ -222,6 +258,61 @@ func appendIndex(s Summary) error {
 // newest. A row already naming this run is therefore dropped and the new one
 // written in its place, so the index holds one row per run and the file grows
 // by exactly one line per run however often the ending is reached.
+// cachedIndexKnown reports whether a row naming runID is known to the
+// slice this process already read: Recent and readAllIndex park every id
+// they decode, and appendIndexLocked adds each row it writes, so a batch
+// of appends after one read pays one read rather than a rescan per row.
+// A known id still takes the rewrite path below (its row must be replaced
+// in place, not appended to); an unknown id falls through to indexNamesRun,
+// because another process may have appended it after the slice was taken.
+var cachedIndexState = struct {
+	sync.Mutex
+	ids      map[string]struct{}
+	gen      uint64
+	genKnown bool
+	home     string
+}{}
+
+func cachedIndexKnown(runID string) bool {
+	if runID == "" {
+		return false
+	}
+	cachedIndexState.Lock()
+	defer cachedIndexState.Unlock()
+	if cachedIndexState.ids == nil || cachedIndexState.home != Home() {
+		return false
+	}
+	if cachedIndexState.genKnown {
+		gen, err := indexGeneration()
+		if err != nil || gen != cachedIndexState.gen {
+			cachedIndexState.ids = nil
+			cachedIndexState.genKnown = false
+			return false
+		}
+	}
+	_, ok := cachedIndexState.ids[runID]
+	return ok
+}
+
+func cacheIndexID(runID string) {
+	if runID == "" {
+		return
+	}
+	cachedIndexState.Lock()
+	defer cachedIndexState.Unlock()
+	if cachedIndexState.ids == nil || cachedIndexState.home != Home() {
+		cachedIndexState.ids = map[string]struct{}{}
+		cachedIndexState.home = Home()
+		if gen, err := indexGeneration(); err == nil {
+			cachedIndexState.gen = gen
+			cachedIndexState.genKnown = true
+		} else {
+			cachedIndexState.genKnown = false
+		}
+	}
+	cachedIndexState.ids[runID] = struct{}{}
+}
+
 func appendIndexLocked(s Summary) (err error) {
 	if err := homeForWrite(); err != nil {
 		return err
@@ -231,6 +322,9 @@ func appendIndexLocked(s Summary) (err error) {
 		return err
 	}
 	line = append(line, '\n')
+	if cachedIndexKnown(s.RunID) {
+		return rewriteIndexDropping(s.RunID, line)
+	}
 	drop, err := indexNamesRun(s.RunID)
 	if err != nil {
 		return err
@@ -688,6 +782,9 @@ func Recent(n int) ([]Summary, error) {
 		return nil, errors.Join(problems...)
 	}
 	out = dedupeRunIDs(out)
+	for _, row := range out {
+		cacheIndexID(row.RunID)
+	}
 	want := newestN(all, n)
 	if len(want) == 0 {
 		// No journals: the index is the listing, as tests and a
@@ -982,6 +1079,9 @@ func recoverIndexTail(anchorID string) error {
 		// recovery as a unit, and no row of it landed (the append truncates
 		// back on failure), so the next listing retries the whole batch.
 		return fmt.Errorf("cannot append reconstructed run %s to the index: %w", ids[0], err)
+	}
+	for _, id := range ids {
+		cacheIndexID(id)
 	}
 	return nil
 }
@@ -1351,7 +1451,44 @@ func commitIndex(write func(io.Writer) error) error {
 	if err := homeForWrite(); err != nil {
 		return err
 	}
-	return gauntlethome.WriteStreamAtomic(Home(), ".index.jsonl-", indexPath(), 0o600, write)
+	if err := gauntlethome.WriteStreamAtomic(Home(), ".index.jsonl-", indexPath(), 0o600, write); err != nil {
+		return err
+	}
+	// The rename is what invalidates every id this process parked from the
+	// old file: a row it dropped must not be trusted as present, and a row
+	// it kept must not be trusted as the new spelling. Bump the generation
+	// under the same lock, so the next append in any process re-derives
+	// trust from the counter before it consults its cache.
+	current, _ := indexGeneration()
+	next := current + 1
+	cachedIndexState.Lock()
+	cachedIndexState.gen = next
+	cachedIndexState.genKnown = true
+	cachedIndexState.ids = nil
+	cachedIndexState.home = Home()
+	cachedIndexState.Unlock()
+	body := strconv.FormatUint(next, 10)
+	tmp := indexGenPath() + ".tmp"
+	if gf, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600); err == nil {
+		if _, werr := gf.WriteString(body); werr == nil {
+			werr = gf.Sync()
+			if werr == nil {
+				werr = gf.Close()
+			} else {
+				_ = gf.Close()
+			}
+			if werr == nil {
+				_ = os.Rename(tmp, indexGenPath())
+				_ = gauntlethome.SyncDir(Home())
+			} else {
+				_ = os.Remove(tmp)
+			}
+		} else {
+			_ = gf.Close()
+			_ = os.Remove(tmp)
+		}
+	}
+	return nil
 }
 
 // indexEvent is the subset of a journal line summarizeFile reads. History

@@ -43,6 +43,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   or bench selection timed the race/covered build while the shipped-mode
   guard believed it clean. Only a bool flag (`-race`, `-cover`, `-asan`,
   `-msan`) can be written off.
+- The index rewrite at prune time no longer copies forward rows that name no
+  run, which no listing can show, and a process that appends many summary
+  rows after one read no longer rescans the whole index per row: ids the
+  process already parked are remembered, checked against a rewrite
+  generation counter the rewrite bumps under the index lock, and only a
+  duplicate still takes the whole-file rewrite.
 - The run history no longer loses data to a copy it did not check: a prune
   now keeps a run whole while any copy of it, listed or stray, is still open
   by a writer, a quarantine destination that is not a regular file (a planted

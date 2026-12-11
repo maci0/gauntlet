@@ -246,10 +246,12 @@ func pruneLocked(keep int) (PruneResult, error) {
 	if len(movedIDs) > 0 {
 		kept := rows[:0:0]
 		for _, s := range rows {
-			// A row with no run id cannot be matched to a journal, and the
-			// tail passes it through. Keep it: this is a bound, not a repair.
+			// A row with no run id cannot be matched to a journal and no
+			// listing shows it (Recent dedupes them past the exit, and
+			// summariesFor only emits rows for wanted journals), so a
+			// rewrite that kept it would copy garbage forward forever:
+			// a bound that rewrites the index is the one place it can go.
 			if s.RunID == "" {
-				kept = append(kept, s)
 				continue
 			}
 			if _, moved := movedIDs[s.RunID]; !moved {
@@ -323,6 +325,9 @@ func readAllIndex() ([]Summary, error) {
 	}
 	if err := sc.Err(); err != nil {
 		return nil, err
+	}
+	for _, row := range rows {
+		cacheIndexID(row.RunID)
 	}
 	return rows, nil
 }

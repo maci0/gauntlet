@@ -90,6 +90,41 @@ func TestPruneDropsBothCopies(t *testing.T) {
 	}
 }
 
+// A row naming no run cannot be shown or matched, so the prune index
+// rewrite drops it instead of copying it forward unboundedly; the bound
+// being a no-op (nothing to move) leaves the index untouched.
+func TestPruneRewriteDropsIdlessRows(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
+	for i, id := range []string{"20260825T090000Z-0001", "20260825T100000Z-0002"} {
+		record(t, id, base.Add(time.Duration(i)*time.Hour))
+	}
+	f, err := os.OpenFile(indexPath(), os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("{\"start\":\"2026-08-25T09:00:00Z\"}\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := Prune(100); err != nil || res.Moved != 0 {
+		t.Fatalf("Prune(100) = %+v, %v; want a no-op", res, err)
+	}
+	if rows := readIndexFile(t); len(rows) != 3 {
+		t.Fatalf("a no-op prune holds %d index rows, want the id-less row left in place", len(rows))
+	}
+	if res, err := Prune(1); err != nil || res.Moved != 1 {
+		t.Fatalf("Prune(1) = %+v, %v; want one run moved", res, err)
+	}
+	rows := readIndexFile(t)
+	if len(rows) != 1 || !rows["20260825T100000Z-0002"] {
+		t.Fatalf("after the rewrite the index holds %v, want only the retained run", rows)
+	}
+}
+
 // A keep the history already satisfies is a no-op, and a keep of zero keeps
 // everything: a caller with no configured bound must not delete history.
 func TestPruneKeepsWhatItIsToldTo(t *testing.T) {
