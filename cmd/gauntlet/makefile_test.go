@@ -2851,17 +2851,39 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 // prefix is the same flags arriving by the other door. A -tags, -exec,
 // or -short in the value changes the program, its runner, or its
 // workload the same way it does spelled beside the command, so it
-// refuses here too rather than only under the dash-led scan.
+// refuses here too rather than only under the dash-led scan. The
+// value is read off the raw line, not a quote-split field: the shell
+// binds GOFLAGS="-race" to -race, so a FieldsFunc split on the quote
+// read the value as empty and timed the detector build as shipped.
+// A quoted value runs to its closing quote, spaces included, so
+// GOFLAGS="-benchtime 1x" reaches the pin check whole; a pinned
+// -benchtime inside GOFLAGS refuses the same way it does beside
+// the command, since it fixes the iteration count the figure
+// divides by.
 func benchLineGOFLAGSInstrumented(line string) bool {
-	for _, field := range strings.FieldsFunc(line, func(r rune) bool {
-		return r == ' ' || r == '\t' || r == '"' || r == '\'' || r == '`' || r == ';' || r == '&' || r == '|' || r == '(' || r == ')'
-	}) {
-		value, ok := strings.CutPrefix(field, "GOFLAGS=")
+	for rest := line; ; {
+		_, after, ok := strings.Cut(rest, "GOFLAGS=")
 		if !ok {
-			continue
+			break
 		}
+		rest = after
+		quoted := strings.HasPrefix(after, "\"") || strings.HasPrefix(after, "'")
+		value := strings.TrimLeft(after, "\"'`")
+		if quoted {
+			if end := strings.IndexAny(value, "\"'"); end >= 0 {
+				value = value[:end]
+			}
+		} else {
+			for i := range len(value) {
+				if value[i] == ' ' || value[i] == '\t' || value[i] == ';' || value[i] == '&' || value[i] == '|' || value[i] == '(' || value[i] == ')' {
+					value = value[:i]
+					break
+				}
+			}
+		}
+		value = strings.Trim(value, "\"'`")
 		flags := speedFlags("-x " + value)
-		if instrumentedSpeedFlags(flags) || figureChangingSpeedFlags(flags) {
+		if instrumentedSpeedFlags(flags) || figureChangingSpeedFlags(flags) || benchtimePinned(value) {
 			return true
 		}
 		// -cpu in GOFLAGS pins the parallelism a figure is taken at
@@ -2882,7 +2904,8 @@ func benchLineGOFLAGSInstrumented(line string) bool {
 // command with an environment assignment that changes the timed build
 // without naming a flag at all: CGO_ENABLED=1 (cgo on where the bench
 // target pins it off), a non-empty GOEXPERIMENT (an experiment the
-// shipped build does not carry), or a GOAMD64/GOARM64 level other than
+// shipped build does not carry), a GOFIPS140 other than off (a FIPS
+// module the shipped off build does not link), or a GOAMD64/GOARM64 level other than
 // the shipped v1/v8.0 (vector code the shipped binary never runs; a
 // per-command prefix is the one door the Makefile's exported level
 // pins do not close, because a shell assignment beside the command
@@ -2941,6 +2964,9 @@ func benchLineBuildEnv(line string) bool {
 		return true
 	}
 	if anyValue("GOEXPERIMENT=", func(v string) bool { return v != "" }) {
+		return true
+	}
+	if anyValue("GOFIPS140=", func(v string) bool { return v != "" && v != "off" }) {
 		return true
 	}
 	for _, level := range []struct{ key, name, want string }{
@@ -3064,6 +3090,19 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		{"GOFLAGS prefix carries cpu", "GOFLAGS=-cpu=1 $(GO) test -bench=. ./...", true},
 		{"GOFLAGS prefix carries fuzz", "GOFLAGS=-fuzz=FuzzX $(GO) test -bench=. ./...", true},
 		{"GOFLAGS prefix without instrumentation", "GOFLAGS=-mod=readonly $(GO) test -bench=. ./...", false},
+		// A quoted GOFLAGS value is still the shell's value: splitting
+		// on the quote read GOFLAGS="-race" as an empty value and timed
+		// the detector build as shipped, and a pinned -benchtime
+		// inside GOFLAGS fixes the iteration count the same way it
+		// does beside the command.
+		{"GOFLAGS quoted race beside bench", `GOFLAGS="-race" $(GO) test -bench=. ./...`, true},
+		{"GOFLAGS single-quoted race beside bench", `GOFLAGS='-race' $(GO) test -bench=. ./...`, true},
+		{"GOFLAGS quoted benchtime pin beside bench", `GOFLAGS="-benchtime=1x" $(GO) test -bench=. ./...`, true},
+		{"GOFLAGS benchtime pin beside bench", "GOFLAGS=-benchtime=1x $(GO) test -bench=. ./...", true},
+		{"GOFLAGS quoted benchtime space pin beside bench", `GOFLAGS="-benchtime 1x" $(GO) test -bench=. ./...`, true},
+		{"GOFLAGS quoted mod beside bench", `GOFLAGS="-mod=readonly" $(GO) test -bench=. ./...`, false},
+		{"gofips140 beside bench", "GOFIPS140=inprocess $(GO) test -bench=. ./...", true},
+		{"gofips140 off beside bench", "GOFIPS140=off $(GO) test -bench=. ./...", false},
 		// -tags, -exec, and -short change the program, its runner, or
 		// its workload without instrumenting it, so the name scan
 		// passed them as shipped-mode figures; the environment

@@ -137,11 +137,15 @@ func doctorDocument(overrides map[string]string) (doctorDoc, int) {
 		doc.Core = append(doc.Core, doctorCore{Name: c.Name, Installed: have(c.Name), Purpose: c.Purpose})
 	}
 	if have("git") {
-		if line := gitx.Version(context.Background()); line != "" {
-			below, known := gitx.BelowFloor(line)
-			knownPtr := &known
-			doc.Git = &doctorGit{Version: line, BelowFloor: known && below, VersionKnown: knownPtr}
-		}
+		line := gitx.Version(context.Background())
+		below, known := gitx.BelowFloor(line)
+		knownPtr := &known
+		// An empty line is an unreadable probe, not an absent git: the
+		// text printer names it "no version read ... floor not
+		// checked", and omitting the object here read as a floor
+		// check that passed. Carry the unknown beside an empty
+		// version, as the unparseable line below carries it.
+		doc.Git = &doctorGit{Version: line, BelowFloor: known && below, VersionKnown: knownPtr}
 	}
 	if detail, ok, err := runner.SandboxSupport(); err != nil {
 		doc.Sandbox = doctorSandbox{OK: false, Detail: err.Error()}
