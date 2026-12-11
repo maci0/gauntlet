@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/maci0/gauntlet/internal/gitx"
@@ -209,6 +210,7 @@ echo "RESULT: changed=1"`)
 			t.Cleanup(bus.Close)
 			events := bus.Subscribe(256)
 			var r *Runner
+			var sideMu sync.Mutex
 			var sideTip, sideStatus string
 			dirtyLaunch := func() string {
 				writeIn(t, dir, "operator.txt", "staged\n")
@@ -220,6 +222,13 @@ echo "RESULT: changed=1"`)
 				sideStatus = dirtyLaunch()
 			}
 			cfg.OnProgress = func() {
+				// OnProgress runs on lane goroutines (settle) and on the loop
+				// closer (closeLoop under endMu), concurrently. Serialize the
+				// whole probe so its read-check-switch-write of sideTip and
+				// sideStatus is atomic, and so two lanes cannot both switch
+				// the launch branch after the first landing.
+				sideMu.Lock()
+				defer sideMu.Unlock()
 				if r.Loops() != 1 || sideTip != "" {
 					return
 				}
