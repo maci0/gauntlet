@@ -708,7 +708,7 @@ toolchain-min:
 	probe="$$gocache/.writable-buildcache.$$"; \
 	if ! (mkdir -p "$$gocache" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
 		echo "toolchain-min: the Go build cache $$gocache is not writable, so this build cannot compile" >&2; \
-		echo "toolchain-min: point GOCACHE at a directory you own and retry: GOCACHE=/path/to/gocache make build (or set it with 'go env -w GOCACHE=...')" >&2; \
+		echo "toolchain-min: point GOCACHE at a directory you own and retry: GOCACHE=/path/to/gocache make build" >&2; \
 		exit 1; \
 	fi; \
 	rm -f "$$probe"
@@ -787,7 +787,7 @@ staticcheck: ## run every staticcheck check under $(TAGS)
 		probe="$$gopath/.doctor-writable-gopath.$$"; \
 		if ! (mkdir -p "$$gopath" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
 			echo "staticcheck: GOPATH $$gopath is not writable, so the pinned analyzer cannot be fetched" >&2; \
-			echo "staticcheck: point GOPATH at a directory you own and retry: GOPATH=/path/to/gopath make staticcheck (or set it with 'go env -w GOPATH=...')" >&2; \
+			echo "staticcheck: point GOPATH at a directory you own and retry: GOPATH=/path/to/gopath make staticcheck" >&2; \
 			exit 1; \
 		fi; \
 		rm -f "$$probe"
@@ -822,7 +822,7 @@ tidy: ## fail unless go.mod and go.sum are exactly what go mod tidy writes
 		probe="$$modcache/.doctor-writable-modcache.$$"; \
 		if ! (mkdir -p "$$modcache" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
 			echo "tidy: the Go module cache $$modcache is not writable, so 'go mod tidy' cannot resolve the module graph" >&2; \
-			echo "tidy: point GOMODCACHE at a directory you own and retry: GOMODCACHE=/path/to/modcache make tidy (or set it with 'go env -w GOMODCACHE=...')" >&2; \
+			echo "tidy: point GOMODCACHE at a directory you own and retry: GOMODCACHE=/path/to/modcache make tidy" >&2; \
 			exit 1; \
 		fi; \
 		rm -f "$$probe"
@@ -1138,7 +1138,7 @@ vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs
 		probe="$$gopath/.doctor-writable-gopath.$$"; \
 		if ! (mkdir -p "$$gopath" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
 			echo "vuln: GOPATH $$gopath is not writable, so the pinned govulncheck cannot be fetched" >&2; \
-			echo "vuln: point GOPATH at a directory you own and retry: GOPATH=/path/to/gopath make vuln (or set it with 'go env -w GOPATH=...')" >&2; \
+			echo "vuln: point GOPATH at a directory you own and retry: GOPATH=/path/to/gopath make vuln" >&2; \
 			exit 1; \
 		fi; \
 		rm -f "$$probe"
@@ -1658,7 +1658,7 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		if mkdir -p "$$modcache" 2>/dev/null && (umask 077 && : >"$$mprobe") 2>/dev/null; then \
 			rm -f "$$mprobe"; ok "Go module cache $$modcache (the first build or tidy downloads there)"; \
 		else \
-			bad "a writable Go module cache ($$modcache)" "point GOMODCACHE at a directory you own: GOMODCACHE=/path/to/modcache make check (or 'go env -w GOMODCACHE=...'); a read-only home or stale root-owned cache otherwise fails tidy with permission errors" "build, tidy, check, test, ci, verify"; \
+			bad "a writable Go module cache ($$modcache)" "point GOMODCACHE at a directory you own: GOMODCACHE=/path/to/modcache make check; a read-only home or stale root-owned cache otherwise fails tidy with permission errors" "build, tidy, check, test, ci, verify"; \
 		fi; \
 	fi; \
 	if [ -z "$$DOCTOR_CORE" ]; then \
@@ -1668,7 +1668,7 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		if mkdir -p "$$gopath" 2>/dev/null && (umask 077 && : >"$$gprobe") 2>/dev/null; then \
 			rm -f "$$gprobe"; ok "Go path $$gopath (go run fetches the pinned analyzers there)"; \
 		else \
-			bad "a writable Go path ($$gopath)" "point GOPATH at a directory you own: GOPATH=/path/to/gopath make check (or 'go env -w GOPATH=...'); a read-only home or stale root-owned tree otherwise fails the pinned analyzer fetch with permission errors" "check, staticcheck, vuln, ci, verify"; \
+			bad "a writable Go path ($$gopath)" "point GOPATH at a directory you own: GOPATH=/path/to/gopath make check; a read-only home or stale root-owned tree otherwise fails the pinned analyzer fetch with permission errors" "check, staticcheck, vuln, ci, verify"; \
 		fi; \
 	fi; \
 	fi; \
@@ -1678,7 +1678,7 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		if mkdir -p "$$gocache" 2>/dev/null && (umask 077 && : >"$$cprobe") 2>/dev/null; then \
 			rm -f "$$cprobe"; ok "Go build cache $$gocache (every build and test compiles there)"; \
 		else \
-			bad "a writable Go build cache ($$gocache)" "point GOCACHE at a directory you own: GOCACHE=/path/to/gocache make build (or 'go env -w GOCACHE=...'); a read-only home or stale root-owned cache otherwise fails the first build with 'failed to initialize build cache' and no fix" "build, run, install, tidy, check, test, ci, verify"; \
+			bad "a writable Go build cache ($$gocache)" "point GOCACHE at a directory you own: GOCACHE=/path/to/gocache make build; a read-only home or stale root-owned cache otherwise fails the first build with 'failed to initialize build cache' and no fix" "build, run, install, tidy, check, test, ci, verify"; \
 		fi; \
 	fi; \
 	if [ -z "$$DOCTOR_CORE" ]; then \

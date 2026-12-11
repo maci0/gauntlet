@@ -31,7 +31,10 @@ read-only home, a stale root-owned cache) otherwise passes `make doctor`
 and fails `make check` in `tidy` with permission errors naming neither path
 nor fix; `make doctor` and `make tidy` now name it and the
 `GOMODCACHE=/path/to/modcache` override, and the same probe on `GOPATH`
-names its override for the analyzer fetch. The targets also preflight their
+names its override for the analyzer fetch. The override is the
+environment variable, not `go env -w`: the Makefile exports `GOENV=off`
+over every recipe, so a value in the go env file never reaches a probe
+and the retry as written must name the variable. The targets also preflight their
 own tools, so an older Go fails `make build` directly and `make check-scripts`
 names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
 `make install`, and a checksum tool for `artifacts` are checked by

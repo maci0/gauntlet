@@ -47,6 +47,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- The unwritable-cache refusals in `make doctor`, `toolchain-min`, `tidy`,
+  `staticcheck`, and `vuln` no longer advise `go env -w`: the Makefile
+  exports `GOENV=off`, so that write never reached the next probe and the
+  named remedy left the failure in place. Each message names only the
+  environment-variable override that takes effect.
 - `make check` passes again: two unreachable helpers (`prefixFor`,
   `helpMotionSeg`) and one `strings.Index` comparison the pinned
   staticcheck simplification flagged made `staticcheck -checks=all` red

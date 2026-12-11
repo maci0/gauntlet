@@ -2450,8 +2450,23 @@ func TestWritableTestScratchDirectoryStillPasses(t *testing.T) {
 // `make build` with 'failed to initialize build cache' and no fix named.
 // doctor must probe it, and toolchain-min (the gate build, tidy, check,
 // test, and ci all run first) must refuse before any compile starts.
+//
+// The override each probe names is the environment variable, never
+// `go env -w`: the Makefile exports GOENV=off over every recipe, so a
+// value written to the go env file never reaches `go env GOMODCACHE`
+// here and the retry fails the same way. A remedy that cannot work sends
+// the contributor round the loop once per cache.
 func TestMakefileDoctorAndTidyProbeTheModuleCache(t *testing.T) {
 	text := makefileText(t)
+	for _, bad := range []string{
+		"go env -w GOMODCACHE",
+		"go env -w GOPATH",
+		"go env -w GOCACHE",
+	} {
+		if strings.Contains(text, bad) {
+			t.Errorf("Makefile must not advise %q: GOENV=off closes the go env file over every recipe, so that write never takes effect here", bad)
+		}
+	}
 	for _, want := range []string{
 		"$(GO) env GOMODCACHE",
 		"a writable Go module cache",
