@@ -1161,6 +1161,131 @@ func TestSetMonochromeRebuildsChartGlyphs(t *testing.T) {
 	}
 }
 
+// TestMeterRoundsByBitsAtEveryBoundary pins the meter's filled count
+// against its scalar reference int(clamp01(frac)*w+0.5) at every rounding
+// boundary for every width the dashboard draws, one ulp either side.
+// 0.5 is the only case the existing meter test checks, where truncation
+// and rounding coincide; at a boundary the two differ by a whole cell,
+// and a reciprocal rewrite (frac*(1/w)*w) or a dropped +0.5 passes the
+// 0.5 case while shifting every boundary cell. The reference writes the
+// contract formula out literally, so a drift in the rounding fails here.
+func TestMeterRoundsByBitsAtEveryBoundary(t *testing.T) {
+	for _, w := range []int{3, 6, 8, 10, 12} {
+		for k := 1; k < w; k++ {
+			x := (float64(k) - 0.5) / float64(w)
+			for _, v := range []float64{
+				math.Nextafter(x, math.Inf(-1)), x, math.Nextafter(x, math.Inf(1)),
+			} {
+				want := int(v*float64(w) + 0.5)
+				if want < 0 {
+					want = 0
+				}
+				if want > w {
+					want = w
+				}
+				got := strings.Count(stripANSI(meter(v, w, cGreen)), "▰")
+				if got != want {
+					t.Errorf("w=%d k=%d frac bits=%#x: meter filled %d, want %d (int(frac*w+0.5))", w, k, math.Float64bits(v), got, want)
+				}
+			}
+		}
+	}
+	// Out-of-range and special fractions saturate through clamp01 before
+	// the rounding: -Inf, +Inf, and a subnormal all read as their clamped
+	// endpoints, NaN as empty.
+	for _, tc := range []struct {
+		frac float64
+		want int
+	}{
+		{math.Inf(1), 10}, {math.Inf(-1), 0}, {math.SmallestNonzeroFloat64, 0},
+		{math.Copysign(0, -1), 0}, {1 - math.Ldexp(1, -53), 10},
+	} {
+		if got := strings.Count(stripANSI(meter(tc.frac, 10, cGreen)), "▰"); got != tc.want {
+			t.Errorf("meter(%v, 10) filled %d, want %d", tc.frac, got, tc.want)
+		}
+	}
+}
+
+// TestTailColsByBitsPinsWindowPeakAndCleaning pins tailCols lane by lane
+// as integer bits over random-adjacent values and every special: the
+// window is the last w samples, zero-padded left, non-finite and negative
+// cleaned to 0 (a -0 sample passes through, and draws the same baseline
+// through clamp01), peak the largest finite positive in-window sample
+// floored at 1. Existing cases pin one column each; a drift that left a
+// cleaned sample at -0, kept +Inf as peak, or padded with the oldest
+// sample instead of 0 passes them while changing every replayed chart.
+func TestTailColsByBitsPinsWindowPeakAndCleaning(t *testing.T) {
+	negZero := math.Copysign(0, -1)
+	cases := []struct {
+		name string
+		vals []float64
+		w    int
+		want []float64
+		peak float64
+	}{
+		{"short batch padded left", []float64{2.5}, 4, []float64{0, 0, 0, 2.5}, 2.5},
+		{"signed zeros", []float64{negZero, 0.0, negZero}, 3, []float64{negZero, 0.0, negZero}, 1},
+		{"all specials", []float64{math.NaN(), math.Inf(1), math.Inf(-1), -5, 1.5}, 5, []float64{0, 0, 0, 0, 1.5}, 1.5},
+		{"subnormal peak", []float64{math.SmallestNonzeroFloat64, 3.5}, 2, []float64{math.SmallestNonzeroFloat64, 3.5}, 3.5},
+		{"peak outside window ignored", []float64{1e16, 1.0, -1e16, 2.5}, 3, []float64{1.0, 0, 2.5}, 2.5},
+		{"empty", nil, 3, []float64{0, 0, 0}, 1},
+		{"negative only floors peak at 1", []float64{-2, -1}, 2, []float64{0, 0}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cols, peak := tailCols(tc.vals, tc.w)
+			if len(cols) != len(tc.want) {
+				t.Fatalf("tailCols len = %d, want %d", len(cols), len(tc.want))
+			}
+			for i, want := range tc.want {
+				if math.Float64bits(cols[i]) != math.Float64bits(want) {
+					t.Fatalf("tailCols[%d] bits = %#x (%v), want %#x (%v)", i, math.Float64bits(cols[i]), cols[i], math.Float64bits(want), want)
+				}
+			}
+			if math.Float64bits(peak) != math.Float64bits(tc.peak) {
+				t.Fatalf("tailCols peak bits = %#x (%v), want %#x (%v)", math.Float64bits(peak), peak, math.Float64bits(tc.peak), tc.peak)
+			}
+		})
+	}
+}
+
+// TestChartLevelByBitsAtIntegerLevels pins the chart's per-column level
+// chain (frac = clamp01(sample/peak); level = frac*dotH; lit from
+// Ceil(rowBase-level)) at exact integer levels, where a reassociated
+// (1-frac)*dotH form or a reciprocal division differs by one sub-row:
+// the cell-by-cell chart test's sine series never lands a level exactly
+// on an integer with dotH=20. A sample/peak of 7/12 at dotH=12 is a verified witness: division
+// gives frac one ulp above the reciprocal-multiply form, and the lit
+// count differs by one sub-row. Compared byte-for-byte against chartCellByCell,
+// which writes the contract form per cell.
+func TestChartLevelByBitsAtIntegerLevels(t *testing.T) {
+	r := lipgloss.DefaultRenderer()
+	prev := r.ColorProfile()
+	t.Cleanup(func() {
+		r.SetColorProfile(prev)
+		chartGlyphs.Store(nil)
+	})
+	r.SetColorProfile(termenv.TrueColor)
+	chartGlyphs.Store(nil)
+
+	vals := []float64{20, 17, 19, 14, 0.02 * 20, 19}
+	for _, tc := range []struct {
+		name string
+		vals []float64
+		w, h int
+	}{
+		{"integer levels dotH 20", vals, 6, 5},
+		{"reciprocal witness 7/12", []float64{12, 7}, 2, 3},
+		{"reciprocal witness peak sample", []float64{7, 35}, 2, 5},
+		{"integer levels dotH 8", []float64{8, 7, 6, 5, 4, 3, 2, 1}, 8, 2},
+		{"integer levels dotH 12", []float64{12, 10.2, 10.199, 0.85 * 12}, 4, 3},
+	} {
+		if got, want := chart(tc.vals, tc.w, tc.h), chartCellByCell(tc.vals, tc.w, tc.h); got != want {
+			t.Errorf("%s: chart diverged from its cell-by-cell form:\ngot  %q\nwant %q", tc.name, got, want)
+		}
+	}
+}
+
 func TestMeterShowsUnlitRemainder(t *testing.T) {
 	got := stripANSI(meter(0.5, 10, cGreen))
 	if strings.Count(got, "▰") != 5 || strings.Count(got, "▱") != 5 {
