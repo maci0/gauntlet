@@ -19,6 +19,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -380,18 +381,42 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 // The subtraction is widened to int64 first: ev.Tokens comes from the bus
 // and, on replay, from a journal a corrupt or planted file can carry, so
 // it can hold any int. Subtracting in int would wrap (2e9 - MinInt) before
-// the widening cast ever saw it.
+// the widening cast ever saw it. A delta past int64 range (MinInt to
+// MaxInt on 64-bit) saturates instead of wrapping negative, and the
+// cumulative map points saturate too: a monotonic counter must never
+// read negative or go backwards.
 func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if ev.Tokens > o.tokens {
-		t.tokens[point{ev.Agent, ev.Review, "output"}] += int64(ev.Tokens) - int64(o.tokens)
+		p := point{ev.Agent, ev.Review, "output"}
+		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(ev.Tokens, o.tokens))
 		o.tokens = ev.Tokens
 	}
 	if ev.Thinking > o.thinking {
-		t.tokens[point{ev.Agent, ev.Review, "thinking"}] += int64(ev.Thinking) - int64(o.thinking)
+		p := point{ev.Agent, ev.Review, "thinking"}
+		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(ev.Thinking, o.thinking))
 		o.thinking = ev.Thinking
 	}
+}
+
+// saturatingDelta64 is hi-lo (hi>lo) as int64, held at MaxInt64 past range:
+// on 64-bit int, MaxInt-MinInt wraps int64 to -1.
+func saturatingDelta64(hi, lo int) int64 {
+	if int64(hi) > 0 && int64(lo) < 0 && int64(hi) > math.MaxInt64+int64(lo) {
+		return math.MaxInt64
+	}
+	return int64(hi) - int64(lo)
+}
+
+func saturatingAdd64(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return math.MinInt64
+	}
+	return a + b
 }
 
 func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
@@ -662,7 +687,16 @@ type spanStatus struct {
 	Code int `json:"code"`
 }
 
-func nanos(t time.Time) string { return strconv.FormatInt(t.UnixNano(), 10) }
+// nanos is t in Unix nanoseconds as OTLP/JSON spells it, without
+// UnixNano's 1678-2262 wrap: seconds*1e9+remainder overflows int64
+// there, so the product is built in big arithmetic from the Unix
+// seconds and the in-second remainder (both always in range).
+func nanos(t time.Time) string {
+	v := new(big.Int).SetInt64(t.Unix())
+	v.Mul(v, big.NewInt(1_000_000_000))
+	v.Add(v, big.NewInt(int64(t.Nanosecond())))
+	return v.String()
+}
 
 // sortedPoints orders series so an export is deterministic.
 func sortedPoints[V any](m map[point]V) []point {
