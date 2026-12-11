@@ -740,8 +740,11 @@ func boundedToken(total, add int) int {
 }
 
 // maxTokenFigure is the parsers' per-figure bound as a value, so the
-// comparison and the saturation stay int64 on every word size.
-var maxTokenFigure int64 = 1 << 40
+// comparison and the saturation stay int64 on every word size. A const,
+// not a var: boundedToken runs from Update and from View, which bubbletea
+// drives as separate goroutines' work, so a mutable package variable here
+// would be shared mutable state with no synchronization.
+const maxTokenFigure int64 = 1 << 40
 
 func appendRing(vals []float64, v float64, maxLen int) []float64 {
 	if maxLen <= 0 {
