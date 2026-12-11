@@ -2274,6 +2274,15 @@ func TestShotsPreflightTheFontsItNames(t *testing.T) {
 // is the one test that provably skips under every gate invocation. The
 // dry-run assertions pin cover's forced -v without paying for a second full
 // suite: cover's tally is the same awk the recipe here exercises.
+//
+// `go test` also exits 0 when a -run pattern selects nothing, or when a
+// package's tests all leave the build under the tags in use. RUN_TESTS
+// refuses both shapes; cover runs its own copy of the recipe rather than
+// RUN_TESTS, so it carries the same refusal, and a PKG= names its
+// whole-tree refusal the way it does for `test`. A full cover suite to
+// prove the refusal from the log would pay the gate it guards, so the
+// refusal is pinned on the recipe text and on the PKG= refusal, which
+// does run.
 func TestMakefileTestReportsSkippedTests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
@@ -2311,6 +2320,29 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 		if !strings.Contains(string(dout), "[[:space:]]*--- SKIP:") {
 			t.Errorf("make %v skip tally does not match any subtest indent:\n%s", target, dout)
 		}
+	}
+	coverDry := exec.CommandContext(ctx, "make", "--no-print-directory", "--dry-run", "cover")
+	coverDry.Dir = moduleRoot(t)
+	coverDry.Env = cleanMakeEnv()
+	cout, cerr := coverDry.CombinedOutput()
+	if cerr != nil {
+		t.Fatalf("make --dry-run cover: %v\n%s", cerr, cout)
+	}
+	if !strings.Contains(string(cout), "cover: a package selected no tests") || !strings.Contains(string(cout), "grep -q 'no tests to run'") {
+		t.Errorf("make cover passes over an empty package in silence, where `go test` exits 0 on a pattern that selects nothing:\n%s", cout)
+	}
+	if !strings.Contains(string(cout), "NEEDS_NO_PKG") && !strings.Contains(string(cout), "make test-pkg") {
+		t.Errorf("make cover drops a PKG= in silence instead of naming the whole-tree refusal test names:\n%s", cout)
+	}
+	pkgCmd := exec.CommandContext(ctx, "make", "--no-print-directory", "cover", "PKG=./internal/prompt")
+	pkgCmd.Dir = moduleRoot(t)
+	pkgCmd.Env = cleanMakeEnv()
+	pout, perr := pkgCmd.CombinedOutput()
+	if perr == nil {
+		t.Fatalf("make cover PKG=./internal/prompt succeeded, so the dropped package passed over nothing:\n%s", pout)
+	}
+	if !strings.Contains(string(pout), "cover runs the whole tree and takes no PKG") {
+		t.Errorf("make cover PKG= must refuse rather than ignore the package:\n%s", pout)
 	}
 }
 

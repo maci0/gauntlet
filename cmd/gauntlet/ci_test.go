@@ -1048,10 +1048,14 @@ func TestVulnscanUsesLocalTargetAndRunsOnMainGoModPush(t *testing.T) {
 // narrowed back to go.mod and go.sum fails here instead of leaving the weekly
 // run to read the change a week after it merged. Assembly is source the same
 // way, and the embedded prompt and rule texts are compiled in by go:embed
-// (`internal/prompt/prompt.go`, `compose.go`), so a prompt edit that starts
-// naming a call into a required module moves the verdict with no .go file
-// changed; ci.yml carries the go-version pin the Makefile holds to one
-// literal, so it is an input too. Narrowing any of them back out fails here.
+// (`internal/prompt/prompt.go` reads `prompts/*.md`, `compose.go` reads
+// `rules/*`), so a prompt edit that starts naming a call into a required
+// module moves the verdict with no .go file changed, and header.txt, the one
+// non-markdown rule file the `rules/*` embed compiles in, moves it the same
+// way: the filter names the directory rather than the markdown glob, so a
+// change to header.txt alone still triggers the scan. ci.yml carries the
+// go-version pin the Makefile holds to one literal, so it is an input too.
+// Narrowing any of them back out fails here.
 func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "vulnscan.yml"))
 	_, after, ok := strings.Cut(text, "\non:")
@@ -1077,7 +1081,7 @@ func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 		if len(paths[want]) == 0 {
 			t.Fatalf("vulnscan.yml has no %s path filter, so what it scans is unread", want)
 		}
-		for _, path := range []string{"go.mod", "go.sum", "**/*.go", "**/*.s", "internal/prompt/prompts/*.md", "internal/prompt/rules/*.md", "Makefile", ".github/workflows/vulnscan.yml", ".github/workflows/ci.yml", ".github/workflows/release.yml"} {
+		for _, path := range []string{"go.mod", "go.sum", "**/*.go", "**/*.s", "internal/prompt/prompts/*.md", "internal/prompt/rules/*", "Makefile", ".github/workflows/vulnscan.yml", ".github/workflows/ci.yml", ".github/workflows/release.yml"} {
 			if !slices.Contains(paths[want], path) {
 				t.Errorf("vulnscan.yml %s paths are %v, which do not include %q: the scan reports vulnerabilities reachable from this code, so its inputs are the source as well as the manifests, and a filter over the manifests alone skips the change that starts calling a vulnerable symbol",
 					want, paths[want], path)

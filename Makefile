@@ -203,10 +203,10 @@ run: build ## build, then run one loop here with the dashboard
 
 # RUN is a go test -run pattern (default: every test in the package).
 RUN ?=
-# test-pkg and test-fast only. `make test` always runs the whole tree, so a
-# PKG= passed there has nothing to select from, and NEEDS_NO_PKG below turns
-# that into a refusal rather than the six-minute run the contributor was
-# trying to avoid.
+# test-pkg and test-fast only. `make test` and `make cover` always run the
+# whole tree, so a PKG= passed there has nothing to select from, and
+# NEEDS_NO_PKG below turns that into a refusal rather than the six-minute
+# run the contributor was trying to avoid.
 PKG ?=
 
 # The race detector is what makes a package's suite worth the minutes it costs,
@@ -407,6 +407,7 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 .PHONY: cover
 cover: | toolchain-min test-tmpdir test-cgo
 cover: ## test coverage summary, gated by COVER_MIN
+	$(call NEEDS_NO_PKG,cover)
 	@mkdir -p "$(DIST)"
 # -count=1, -shuffle=on, and -v sit after TESTFLAGS for the same reason
 # RUN_TESTS forces them: a stored pass carries no coverage profile, an
@@ -432,6 +433,12 @@ cover: ## test coverage summary, gated by COVER_MIN
 			rm -f "$$log" "$$log.status"; exit 1 ;; \
 	esac; \
 	if [ "$$rc" -ne 0 ]; then rm -f "$$log" "$$log.status"; exit "$$rc"; fi; \
+	if grep -q 'no tests to run' "$$log"; then \
+		echo "cover: a package selected no tests under this build, so it passed over nothing:" >&2; \
+		grep 'no tests to run' "$$log" >&2; \
+		echo "cover: list the tests this build selects with: go test $(GOTAGS) -list '.*' ./..." >&2; \
+		rm -f "$$log" "$$log.status"; exit 1; \
+	fi; \
 	skipped=$$(awk '/^[[:space:]]*--- SKIP:/ { n++ } END { print n + 0 }' "$$log"); \
 	if [ "$$skipped" -ne 0 ]; then \
 		echo "cover: $$skipped test(s) skipped in this run (--- SKIP:): a gate that passed over them is not evidence they pass" >&2; \

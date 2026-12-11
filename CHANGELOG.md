@@ -32,6 +32,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `make cover` no longer passes over an empty package in silence: a package
+  whose tests all leave the build under the tags in use is refused by name,
+  as `make test` already refuses it, and a `PKG=` passed to cover is refused
+  rather than dropped. The `vulnscan` path filter now names the whole
+  embedded rules directory instead of its markdown files alone, so a change
+  to `header.txt`, which the embed compiles in beside them, triggers the
+  scan rather than waiting for the weekly run.
 - A pruned run kept as duplicate copies counts once when the quarantine
   bound evicts it, and an index holding duplicate rows for one missing run
   counts one disagreement, so the permanent-loss and repair reports name

@@ -25,6 +25,12 @@ name: vulnscan
 # in the graph is read even when nothing in the tree moved. Runs with the
 # default build tags, which pull in the widest graph including the sqlite
 # driver's tree.
+#
+# The rules filter is the whole directory (`internal/prompt/rules/*`), not
+# the markdown files alone: `rules/*` is the embed pattern in
+# internal/prompt/compose.go, and it compiles in header.txt beside the
+# markdown rules. A change to header.txt moves the binary the scan
+# models with no .go file and no markdown file changed.
 
 on:
   schedule:
@@ -37,7 +43,7 @@ on:
       - "**/*.go"
       - "**/*.s"
       - "internal/prompt/prompts/*.md"
-      - "internal/prompt/rules/*.md"
+      - "internal/prompt/rules/*"
       - "Makefile"
       - ".github/workflows/vulnscan.yml"
       - ".github/workflows/ci.yml"
@@ -50,7 +56,7 @@ on:
       - "**/*.go"
       - "**/*.s"
       - "internal/prompt/prompts/*.md"
-      - "internal/prompt/rules/*.md"
+      - "internal/prompt/rules/*"
       - "Makefile"
       - ".github/workflows/vulnscan.yml"
       - ".github/workflows/ci.yml"
