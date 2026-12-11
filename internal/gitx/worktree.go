@@ -166,8 +166,9 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 		return fmt.Errorf("cannot read git exclude file %s: %w", path, err)
 	}
 	var missing []string
-	present := excludedEntries(text)
-	for _, entry := range []string{"/" + worktreeRoot + "/", "/" + LockName} {
+	wanted := []string{"/" + worktreeRoot + "/", "/" + LockName}
+	present := excludedEntries(text, wanted...)
+	for _, entry := range wanted {
 		if !present[entry] {
 			missing = append(missing, entry)
 		}
@@ -234,7 +235,7 @@ func lockExclude(path string) (func(), error) {
 	}, nil
 }
 
-// excludedEntries is the set of patterns an exclude file actually applies.
+// excludedEntries reports which of wanted an exclude file already applies.
 //
 // git reads one pattern per line, so membership is a line that equals the
 // entry. A substring search over the whole file is not the same question: a
@@ -242,16 +243,29 @@ func lockExclude(path string) (func(), error) {
 // pattern that happens to contain the entry all read as "already there", and
 // the entry is then never written. Nothing appends it later either, since every
 // later run makes the same wrong answer, so the scratch directory stays
-// untracked for the life of the clone.
-func excludedEntries(text string) map[string]bool {
-	entries := map[string]bool{}
+// untracked for the life of the clone. Only wanted is collected: an exclude
+// file of up to maxExcludeBytes otherwise mints a map entry and a trimmed
+// copy per line on every run, to answer two questions.
+func excludedEntries(text string, wanted ...string) map[string]bool {
+	entries := make(map[string]bool, len(wanted))
 	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimRight(line, "\r")
 		if i := strings.IndexByte(line, '#'); i >= 0 {
 			line = line[:i]
 		}
-		if entry := strings.TrimSpace(line); entry != "" {
+		entry := strings.TrimSpace(line)
+		if entry == "" {
+			continue
+		}
+		if len(wanted) == 0 {
 			entries[entry] = true
+			continue
+		}
+		for _, w := range wanted {
+			if entry == w {
+				entries[entry] = true
+				break
+			}
 		}
 	}
 	return entries
@@ -398,7 +412,11 @@ func worktreeListed(porcelain, dir string) bool {
 		if !ok {
 			continue
 		}
-		if RealPath(unquoteC(rest)) == want {
+		candidate := unquoteC(rest)
+		// Git prints the resolved path, so the spelling a caller built
+		// usually matches byte for byte; only a miss pays EvalSymlinks
+		// per line, once per worktree in the list.
+		if candidate == want || RealPath(candidate) == want {
 			return true
 		}
 	}

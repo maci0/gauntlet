@@ -730,7 +730,10 @@ func download(ctx context.Context, url string, w io.Writer) (string, error) {
 	}
 	defer resp.Body.Close()
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(w, h), io.LimitReader(resp.Body, maxAssetBytes+1))
+	// Buffered, as fileSum and keepPrevious are: an unbuffered Copy to the
+	// MultiWriter reads in 32 KiB fragments and splits every write between
+	// the file and the hash; 128 KiB runs at page size.
+	n, err := io.CopyBuffer(io.MultiWriter(w, h), io.LimitReader(resp.Body, maxAssetBytes+1), make([]byte, 128<<10))
 	if err != nil {
 		// A body that ends early or a connection that drops mid-transfer
 		// leaves w holding a partial asset. The caller discards it, and the
