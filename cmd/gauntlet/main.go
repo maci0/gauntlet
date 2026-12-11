@@ -79,6 +79,24 @@ func (w *writeRecorder) firstErr() error {
 	return w.Err
 }
 
+func setExitJSON() {
+	exitMu.Lock()
+	exitState.json = true
+	exitMu.Unlock()
+}
+
+func exitKind() string {
+	exitMu.Lock()
+	defer exitMu.Unlock()
+	return exitState.kind
+}
+
+func setLastFailExit(msg string) {
+	exitMu.Lock()
+	exitState.lastWrite = msg
+	exitMu.Unlock()
+}
+
 func main() {
 	version = resolveVersion(version)
 	// Go's runtime exits with SIGPIPE (141) on a broken stdout/stderr pipe
@@ -302,7 +320,7 @@ func run(argv []string) (code int) {
 	if err != nil {
 		if hw, ok := errors.AsType[errHelpWrite](err); ok {
 			if jsonRequested(argv) {
-				exitState.json = true
+				setExitJSON()
 			}
 			return failExit("failed", hw.Error())
 		}
@@ -310,7 +328,7 @@ func run(argv []string) (code int) {
 			return exitOK
 		}
 		if jsonRequested(argv) {
-			exitState.json = true
+			setExitJSON()
 		}
 		if pe, ok := errors.AsType[parseError](err); ok {
 			kind := pe.kind
@@ -326,7 +344,7 @@ func run(argv []string) (code int) {
 	}
 	if opts.wantsJSON() {
 		opts.noColor = true
-		exitState.json = true
+		setExitJSON()
 	}
 
 	// A state tree from before the root moved to the XDG state directory is
@@ -956,7 +974,7 @@ func run(argv []string) (code int) {
 				code = exitInterrupted
 			} else {
 				fmt.Fprintln(os.Stderr, err)
-				if exitState.kind == "" {
+				if exitKind() == "" {
 					noteExit("usage", err.Error(), "")
 				}
 			}
@@ -1107,7 +1125,7 @@ func run(argv []string) (code int) {
 		msg := fmt.Sprintf("cannot write the run report: %v", err)
 		fmt.Fprintln(os.Stderr, msg)
 		replaceExit("failed", msg, "")
-		exitState.lastWrite = msg
+		setLastFailExit(msg)
 		code = exitFail
 	}
 	writeSummary(jrnl, origin, runClock(), wall, dirs, agents, runs, code, opts.keepRuns)
