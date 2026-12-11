@@ -240,13 +240,23 @@ def main() -> None:
     # anyway, the way precision below is guarded, so a future loosening of
     # that filter cannot turn this into a ZeroDivisionError.
     recall = shared_total / picked_total if picked_total else 0.0
-    per_dir = [(s / p, s / f) for p, f, s, _ in scores if f > 0]
+    # Per-directory means divide by the directories they average over, not
+    # by the subset that proposed something: a directory where the suggester
+    # proposed nothing has recall 0 (it shared nothing of what the agent
+    # picked), and dropping it from the recall mean lets that directory's
+    # emptiness raise the reported mean. Precision stays undefined there,
+    # so its mean averages only the directories that did propose, the way
+    # the per-directory line above prints n/a. A directory with no picks
+    # (impossible under agent_picks' filter today) has no recall either, so
+    # it is excluded from the recall mean on the same terms.
+    recall_dirs = [(s / p) for p, _, s, _ in scores if p > 0]
+    precision_dirs = [(s / f) for _, f, s, _ in scores if f > 0]
     if proposed_total:
         precision = shared_total / proposed_total
         f1 = 2 * recall * precision / (recall + precision) if recall + precision else 0.0
         macro = (
-            sum(r for r, _ in per_dir) / len(per_dir),
-            sum(p for _, p in per_dir) / len(per_dir),
+            sum(recall_dirs) / len(recall_dirs) if recall_dirs else 0.0,
+            sum(precision_dirs) / len(precision_dirs),
         )
         print(
             f"{len(scores)} directories: recall={recall:.2f} "
