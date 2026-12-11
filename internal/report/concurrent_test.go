@@ -46,8 +46,8 @@ func TestReporterMemoSurvivesLaneInterleave(t *testing.T) {
 	}
 	alt, r := render(true)
 	seq, _ := render(false)
-	if len(r.tags) != 2 || len(r.prefixes) != 2 {
-		t.Fatalf("memo holds %d tags, %d prefixes, want one slot per alternating key", len(r.tags), len(r.prefixes))
+	if len(r.prefixes) != 2 {
+		t.Fatalf("memo holds %d prefixes, want one slot per alternating key", len(r.prefixes))
 	}
 	if got := strings.Count(alt, "rev-a │ x\n"); got != 50 {
 		t.Fatalf("rev-a lines = %d, want 50:\n%s", got, alt)
@@ -127,10 +127,9 @@ func TestReporterConcurrentConsumeAndLogf(t *testing.T) {
 
 // TestReporterMemoEvictionRecomputesByteExact pins the bound past
 // memoMaxEntries keys: lanes naming more than sixteen directories and
-// reviews cycle keys through the LRU memo, and a miss after eviction must
-// recompute the same bytes the one-thread (unmemoized) form writes. A key
-// touched again becomes most-recently-used, so adding one new key evicts
-// the oldest untouched key, not the refreshed one.
+// reviews cycle keys through the bounded memo, and a miss after eviction must
+// recompute the same bytes the one-thread (unmemoized) form writes. Hits
+// skip the LRU write, so eviction follows insertion order.
 func TestReporterMemoEvictionRecomputesByteExact(t *testing.T) {
 	var out bytes.Buffer
 	r := &Reporter{Out: &out, MultiDir: true}
@@ -145,22 +144,26 @@ func TestReporterMemoEvictionRecomputesByteExact(t *testing.T) {
 	for i := range 20 {
 		send(i)
 	}
-	if len(r.tags) != memoMaxEntries || len(r.prefixes) != memoMaxEntries {
-		t.Fatalf("memo holds %d tags, %d prefixes past the bound, want %d each", len(r.tags), len(r.prefixes), memoMaxEntries)
+	if len(r.prefixes) != memoMaxEntries {
+		t.Fatalf("memo holds %d prefixes past the bound, want %d", len(r.prefixes), memoMaxEntries)
 	}
-	// Key e is the oldest survivor of the first twenty; touching it makes
-	// it most-recently-used, so the new key u evicts f, not e.
+	// Key e is the oldest survivor of the first twenty; hits do not
+	// refresh it, so the new key u evicts e.
+	key := func(i int) prefixKey {
+		letter := string(rune('a' + i))
+		return prefixKey{review: "rev-" + letter, tag: "[d" + letter + "] "}
+	}
 	send(4)
 	send(20)
-	if _, ok := r.tags[tagKey{dir: "/repo/de"}]; !ok {
-		t.Fatal("recently touched key de was evicted, want LRU to keep it")
+	if _, ok := r.prefixes[key(4)]; ok {
+		t.Fatal("oldest inserted key de survived, want it evicted for u")
 	}
-	if _, ok := r.tags[tagKey{dir: "/repo/df"}]; ok {
-		t.Fatal("oldest untouched key df survived, want it evicted for u")
+	if _, ok := r.prefixes[key(5)]; !ok {
+		t.Fatal("key df was evicted, want only the oldest inserted key evicted")
 	}
 	// Key a was evicted by the first fill; asking again recomputes it.
 	send(0)
-	if _, ok := r.tags[tagKey{dir: "/repo/da"}]; !ok {
+	if _, ok := r.prefixes[key(0)]; !ok {
 		t.Fatal("evicted key da was not recomputed and re-memoized")
 	}
 	want := map[string]int{}

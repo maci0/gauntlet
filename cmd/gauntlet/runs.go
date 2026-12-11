@@ -563,7 +563,9 @@ func (c runsColumn) field(row int, width int, pal report.Palette) string {
 	} else {
 		padded = report.PadCells(cell, width)
 	}
-	if c.failed && strings.TrimSpace(padded) != "0" {
+	// FAILED cells are decimal counts: padding adds only spaces, so the
+	// trimmed cell is "0" exactly when the count cell is.
+	if c.failed && cell != "0" {
 		return pal.Red(padded)
 	}
 	return padded
@@ -605,6 +607,9 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 		{head: "LINES", right: true},
 		{head: "DIRS"},
 	}
+	for i := range cols {
+		cols[i].cells = make([]string, 0, len(entries))
+	}
 	for _, e := range entries {
 		dur := "n/a"
 		if d, ok := e.Duration(); ok {
@@ -615,9 +620,9 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 		// sequence or a control character would otherwise repaint, beep, or
 		// hide part of the row. RUN needs no such care because ValidRunID
 		// admits only a safe charset.
-		dirs := make([]string, 0, len(e.Dirs))
-		for _, d := range e.Dirs {
-			dirs = append(dirs, normalize.Sanitize(filepath.Base(d)))
+		dirs := make([]string, len(e.Dirs))
+		for j, d := range e.Dirs {
+			dirs[j] = normalize.Sanitize(filepath.Base(d))
 		}
 		// TimeoutsCounted, not e.Timeouts: a folded (pre-field) row
 		// already counted its deadlines inside Failed and its
@@ -648,13 +653,15 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 		if !e.Start.IsZero() {
 			started = startCell(e.Start, time.Local)
 		}
-		for i, cell := range []string{
-			e.RunID, started, dur,
-			strconv.Itoa(e.Loops), strconv.Itoa(e.OK), strconv.Itoa(bad),
-			tokens, lines, strings.Join(dirs, ","),
-		} {
-			cols[i].cells = append(cols[i].cells, cell)
-		}
+		cols[0].cells = append(cols[0].cells, e.RunID)
+		cols[1].cells = append(cols[1].cells, started)
+		cols[2].cells = append(cols[2].cells, dur)
+		cols[3].cells = append(cols[3].cells, strconv.Itoa(e.Loops))
+		cols[4].cells = append(cols[4].cells, strconv.Itoa(e.OK))
+		cols[5].cells = append(cols[5].cells, strconv.Itoa(bad))
+		cols[6].cells = append(cols[6].cells, tokens)
+		cols[7].cells = append(cols[7].cells, lines)
+		cols[8].cells = append(cols[8].cells, strings.Join(dirs, ","))
 	}
 	for i := range cols {
 		cols[i].measure()
@@ -667,44 +674,33 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 const runsGap = "  "
 
 func (cs runsColumns) header() string {
-	out := make([]string, 0, len(cs))
+	var b strings.Builder
 	for i := range cs {
-		out = append(out, cs[i].headField(cs[i].w))
+		if i > 0 {
+			b.WriteString(runsGap)
+		}
+		if i == len(cs)-1 {
+			b.WriteString(strings.TrimRight(cs[i].headField(cs[i].w), " "))
+		} else {
+			b.WriteString(cs[i].headField(cs[i].w))
+		}
 	}
-	return trimRunsGap(out)
+	return b.String()
 }
 
 func (cs runsColumns) row(i int, pal report.Palette) string {
-	out := make([]string, 0, len(cs))
+	var b strings.Builder
 	for j := range cs {
-		out = append(out, cs[j].field(i, cs[j].w, pal))
+		if j > 0 {
+			b.WriteString(runsGap)
+		}
+		if j == len(cs)-1 {
+			b.WriteString(strings.TrimRight(cs[j].field(i, cs[j].w, pal), " "))
+		} else {
+			b.WriteString(cs[j].field(i, cs[j].w, pal))
+		}
 	}
-	return trimRunsGap(out)
-}
-
-// trimRunsGap drops the padding the last column carries, so a line is not
-// padded out to the width of the column below it.
-func trimRunsGap(cells []string) string {
-	if len(cells) == 0 {
-		return ""
-	}
-	// The last column's padding is the only trailing space a joined line can
-	// carry: inner columns are padded to a width their content fills at
-	// least one cell of in the widest row, and a separator follows. Trimming
-	// that one cell first lets the common case (its content reaches the
-	// column width, or the column is the widest itself) join straight to the
-	// result with no TrimRight scan of the whole line.
-	last := strings.TrimRight(cells[len(cells)-1], " ")
-	if last == cells[len(cells)-1] {
-		return strings.Join(cells, runsGap)
-	}
-	if len(cells) == 1 {
-		return last
-	}
-	out := make([]string, len(cells))
-	copy(out, cells)
-	out[len(out)-1] = last
-	return strings.Join(out, runsGap)
+	return b.String()
 }
 
 // startCell renders a run's start for the listing: local wall clock with the
@@ -732,6 +728,9 @@ func showTime(s string) string {
 	return humanize.Clock(t)
 }
 
+// showRedactKeys are the event fields cmdShow redacts per replayed event.
+var showRedactKeys = [...]string{"text", "agent", "url", "branch", "base"}
+
 // cmdShow replays one run's journal. Text mode is a timestamp, the event
 // kind, and the remaining fields. JSON mode is one object per event,
 // including ts and ev. The encoder keeps HTML escaping on: a journaled
@@ -756,7 +755,7 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 		if dir, ok := ev["dir"].(string); ok {
 			ev["dir"] = normalize.RedactHome(dir)
 		}
-		for _, k := range []string{"text", "agent", "url", "branch", "base"} {
+		for _, k := range showRedactKeys {
 			if s, ok := ev[k].(string); ok {
 				ev[k] = redactJournalText(runx.RedactSecrets(s))
 			}

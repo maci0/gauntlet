@@ -49,14 +49,17 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 		}
 	}
 	nameCol++
+	// Both origin paddings are row-invariant: built once, not per review.
+	const originPlain = "           "
+	const originProject = "[project]  "
 	for i, name := range reviewNames {
 		rev, _ := set.Get(name)
 		mark := ReviewMark(weight[name])
-		origin := ""
+		origin := originPlain
 		if rev.IsProject() {
-			origin = "[project]"
+			origin = originProject
 		}
-		prefix := "  " + PadCells(mark, markCol) + " " + padCellsWidth(name, nameCol, nameCells[i]) + PadCells(origin, 10) + " "
+		prefix := "  " + PadCells(mark, markCol) + " " + padCellsWidth(name, nameCol, nameCells[i]) + origin
 		desc := rev.Summary()
 		if desc == "" {
 			desc = "(no description)"

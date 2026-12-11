@@ -107,18 +107,21 @@ func (e *ErrWriter) Println(args ...any) {
 // maps, never held across a write.
 type Reporter struct {
 	mu sync.Mutex
-	// tags/prefixes memoize the two sanitized strings handle rebuilds per
-	// output line, keyed by Dir and by (Review, tag), bounded
-	// (memoMaxEntries, least recently used evicted) so alternating lanes
-	// keep hits a one-slot memo lost. Logf, the other caller, writes
-	// under mu and does not touch these. A miss recomputes verbatim, so
-	// output bytes are unchanged.
+	// prefixes memoizes the sanitized prefix handle rebuilds per output
+	// line, keyed by the resolved (tag, review), bounded
+	// (memoMaxEntries) so alternating lanes keep hits a one-slot memo
+	// lost; the last slot serves a burst from one lane before either map
+	// is read. Logf, the other caller, writes under mu and does not touch
+	// them. A miss recomputes verbatim, so output bytes are unchanged.
 	memoMu    sync.Mutex
+	lastKey   outputKey
+	lastVal   string
+	lastOK    bool
 	tags      map[tagKey]string
-	prefixes  map[prefixKey]string
 	tagSeq    uint64
-	prefixSeq uint64
 	touched   map[tagKey]uint64
+	prefixes  map[prefixKey]string
+	prefixSeq uint64
 	touchedP  map[prefixKey]uint64
 	Out       io.Writer
 	Pal       Palette
@@ -134,6 +137,11 @@ type Reporter struct {
 // the directory tag it is printed under. Both must match, or the line
 // recomputes.
 type prefixKey struct{ review, tag string }
+
+// outputKey is the last output prefix's exact key: the raw directory
+// (blanked where no tag prints) and review, so a burst from one lane hits
+// without a map lookup, a Base, or a Sanitize.
+type outputKey struct{ dir, review string }
 
 // Logf writes one timestamped line through the Reporter lock.
 func (r *Reporter) Logf(at time.Time, format string, args ...any) {
@@ -178,10 +186,7 @@ func (r *Reporter) tagFor(dir string) string {
 	return r.tagLocked(dir)
 }
 
-// tagLocked is tagFor with memoMu already held. An EvOutput line takes the
-// tag and then the prefix built from it, so it resolves both under one
-// lock instead of two: the map operations and the bytes, hit or miss, are
-// the two calls' own, only the lock pair collapses.
+// tagLocked builds or reads a directory tag; memoMu held.
 func (r *Reporter) tagLocked(dir string) string {
 	k := tagKey{dir}
 	if r.tags == nil {
@@ -189,8 +194,6 @@ func (r *Reporter) tagLocked(dir string) string {
 		r.touched = make(map[tagKey]uint64, 4)
 	}
 	if v, ok := r.tags[k]; ok {
-		r.tagSeq++
-		r.touched[k] = r.tagSeq
 		return v
 	}
 	v := "[" + normalize.Sanitize(filepath.Base(dir)) + "] "
@@ -211,7 +214,32 @@ func (r *Reporter) tagLocked(dir string) string {
 	return v
 }
 
-// prefixLocked resolves a review prefix; memoMu is already held.
+// outputPrefix resolves an EvOutput prefix under one lock. The last-key
+// slot serves a burst from one lane with no map lookup; an alternating
+// lane falls through to the bounded map, keeping the interleaved hits a
+// one-slot memo lost. Tag and review are the map key's inputs, so a hit
+// returns the prefix built from exactly them.
+func (r *Reporter) outputPrefix(ev runner.Event) string {
+	dir := ""
+	if r.MultiDir {
+		dir = ev.Dir
+	}
+	k := outputKey{dir: dir, review: ev.Review}
+	r.memoMu.Lock()
+	defer r.memoMu.Unlock()
+	if r.lastOK && r.lastKey == k {
+		return r.lastVal
+	}
+	tag := ""
+	if dir != "" {
+		tag = r.tagLocked(dir)
+	}
+	v := r.prefixLocked(ev.Review, tag)
+	r.lastKey, r.lastVal, r.lastOK = k, v, true
+	return v
+}
+
+// prefixLocked resolves a review prefix; memoMu held.
 func (r *Reporter) prefixLocked(review, tag string) string {
 	k := prefixKey{review, tag}
 	if r.prefixes == nil {
@@ -219,8 +247,6 @@ func (r *Reporter) prefixLocked(review, tag string) string {
 		r.touchedP = make(map[prefixKey]uint64, 4)
 	}
 	if v, ok := r.prefixes[k]; ok {
-		r.prefixSeq++
-		r.touchedP[k] = r.prefixSeq
 		return v
 	}
 	v := r.Pal.Dim(tag + normalize.Sanitize(review) + " │ ")
@@ -287,13 +313,7 @@ func (r *Reporter) handle(ev runner.Event) {
 		// the tag and the prefix it builds resolve together. dirTag's
 		// MultiDir and non-empty-Dir tests still decide whether a tag
 		// exists at all, and a miss on either memo recomputes verbatim.
-		r.memoMu.Lock()
-		tag := ""
-		if r.MultiDir && ev.Dir != "" {
-			tag = r.tagLocked(ev.Dir)
-		}
-		prefix := r.prefixLocked(ev.Review, tag)
-		r.memoMu.Unlock()
+		prefix := r.outputPrefix(ev)
 		// Concatenation, not Sprintf: EvOutput is the high-volume kind and
 		// a format parse per streamed line bought nothing.
 		r.write(prefix + line + suffix + "\n")
