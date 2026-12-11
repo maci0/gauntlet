@@ -64,6 +64,14 @@ func (r *Repo) listFiles(ctx context.Context, limit int, pathspec ...string) ([]
 // reading it here would silently give a wall-clock cutoff and lose the
 // replay the caller asked for. It is carried in UTC so the result does not
 // shift with the machine's zone.
+// changedSinceMax bounds the churn listing the same way ListFilesAtMost
+// bounds a tree listing: the suggester folds each returned path into a
+// per-extension count, so keeping past the first hundred thousand
+// records buys a count no rule can tell from the capped one, while a
+// decade of commits on a busy tree otherwise stays alive as substrings
+// of one 32 MiB string (gitOutputMax) for the scan's duration.
+const changedSinceMax = 100_000
+
 func (r *Repo) ChangedSince(ctx context.Context, cutoff time.Time) ([]string, error) {
 	if r == nil || !Available() {
 		return nil, errGitUnavailable
@@ -74,7 +82,7 @@ func (r *Repo) ChangedSince(ctx context.Context, cutoff time.Time) ([]string, er
 	if err != nil {
 		return nil, err
 	}
-	return splitNUL(out), nil
+	return splitNULAtMost(out, changedSinceMax), nil
 }
 
 // splitNUL splits git's -z output, dropping the empty records its formats

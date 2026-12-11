@@ -478,7 +478,13 @@ func (s signals) owned() signals {
 // carried trees, which makes them the program (a tutorial or game-jam
 // repository of games under examples/).
 func (s *signals) countsProgram(rel string) bool {
-	return !programData(rel) || carriedTree(rel) && s.source > 0 && s.carriedSource == s.source
+	return s.countsProgramFolded(rel, foldKey(filepath.ToSlash(rel)))
+}
+
+// countsProgramFolded is countsProgram over an already-folded path, so
+// peek folds the path once instead of once per helper.
+func (s *signals) countsProgramFolded(rel, lower string) bool {
+	return !programDataFolded(rel, lower) || carriedTreeFolded(lower) && s.source > 0 && s.carriedSource == s.source
 }
 
 func (s signals) count(exts ...string) int {
@@ -1394,9 +1400,19 @@ func record(s *signals, rel string) {
 		s.path[path.Base(dir)] = true
 	}
 	ext := foldKey(fileExt(base))
+	// One sample test serves both the own count and the engine-root
+	// gate below: each scanned every path segment again. It is only
+	// asked when one of the two consumers needs it.
+	sampleKnown, sample := false, false
+	isSample := func() bool {
+		if !sampleKnown {
+			sample, sampleKnown = engineSampleFolded(rel, lower), true
+		}
+		return sample
+	}
 	if ext != "" {
 		s.ext[ext]++
-		if !engineSampleFolded(rel, lower) {
+		if !isSample() {
 			s.own[ext]++
 		}
 		if sourceExts[ext] {
@@ -1409,7 +1425,7 @@ func record(s *signals, rel string) {
 	root := base == "project.godot" || base == "game.project" || ext == ".uproject" || ext == ".uplugin" || ext == ".yyp" ||
 		base == "projectversion.txt" && path.Base(path.Dir(lower)) == "projectsettings"
 	content := ext == ".tscn" || ext == ".uasset" || ext == ".umap" || ext == ".unity"
-	if (root || content) && !engineSampleFolded(rel, lower) {
+	if (root || content) && !isSample() {
 		s.engineRoot = s.engineRoot || root
 		if content {
 			s.engineContent++
@@ -1537,7 +1553,23 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		// parser sees a stray byte). Trim to the last complete rune so the
 		// head is one well-formed text value on every path.
 		head := headText(buf[:n])
-		code := testSignals(s, rel, head)
+		// One fold of this path serves every consumer below. Each used to
+		// fold it again (testSignals twice, sourceImports per import,
+		// domainSignalsCode, countsProgram twice via programData and
+		// carriedTree), so a head paid up to six NFC+lower+NFC passes over
+		// the same string.
+		lower := foldKey(filepath.ToSlash(rel))
+		ext := foldKey(fileExt(lower))
+		isTest := isTestFile(pathBaseFolded(lower))
+		// A settled domain scan reads nothing more from this head, so the
+		// mask testSignals builds for it is dead work: pass a flag instead
+		// of a mask the domain scan will not use.
+		var code []byte
+		if !legacy || !domainSettled(s, lower) {
+			code = testSignalsFolded(s, rel, head, lower, name, ext, isTest)
+		} else {
+			code = domainMask(s, rel, head, lower, ext, isTest)
+		}
 		if !legacy {
 			continue
 		}
@@ -1545,10 +1577,12 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 			packageMetadata(s, rel, head)
 			markFound(s, wanted[len(marks):], asciiFold(scratch[:0], head))
 		} else {
-			sourceImports(s, rel, head)
-			domainSignalsCode(s, rel, head, code)
+			sourceImportsFolded(s, rel, head, ext, isTest, testFixtureFolded(lower))
+			if !domainSettled(s, lower) {
+				domainSignalsFolded(s, rel, head, code, lower)
+			}
 			search := wanted
-			if !s.countsProgram(rel) {
+			if !s.countsProgramFolded(rel, lower) {
 				search = inTests
 			}
 			markFound(s, search, asciiFold(scratch[:0], head))

@@ -184,10 +184,18 @@ func carriedTreeFolded(lower string) bool {
 // the domain scan instead of masking the same head a second time; nil means
 // no mask was built.
 func testSignals(s *signals, rel string, head []byte) []byte {
-	if testFixture(rel) {
+	return testSignalsFolded(s, rel, head, foldKey(filepath.ToSlash(rel)), foldKey(filepath.Base(rel)), foldKey(fileExt(rel)), isTestFile(filepath.Base(rel)))
+}
+
+// testSignalsFolded is testSignals over the folds peek already made for
+// this head: lower is foldKey(filepath.ToSlash(rel)), name and ext the
+// folded base and extension, isTest isTestFile over the base. testFile
+// folds the path a third time over lower; testFileFolded reads it as
+// made. The config-file branches run on name alone and need no fold.
+func testSignalsFolded(s *signals, rel string, head []byte, lower, name, ext string, isTest bool) []byte {
+	if testFixtureFolded(lower) {
 		return nil
 	}
-	name := foldKey(filepath.Base(rel))
 	if name == "deno.json" {
 		var config struct{ Tasks map[string]string }
 		if json.Unmarshal(head, &config) == nil && testCommand(config.Tasks["test"]) {
@@ -205,15 +213,46 @@ func testSignals(s *signals, rel string, head []byte) []byte {
 		}
 		return nil
 	}
-	ext := foldKey(fileExt(rel))
 	if !sourceExts[ext] || ext == ".sql" || ext == ".h" || ext == ".hpp" || strings.HasSuffix(name, ".d.ts") {
 		return nil
 	}
+	return testSignalsMasked(s, rel, head, lower, ext, isTest)
+}
+
+// domainMask is testSignalsFolded's source-file tail without the mask:
+// the test marks it sets depend only on whether the masked code is
+// non-empty, and checking the head directly answers that without a
+// ReplaceAll. peek calls it when the domain scan is settled and no
+// consumer needs the mask. The empty check mirrors the masked tail:
+// it asks whether anything survives masking, which only the mask
+// answers, so this branch still pays one ReplaceAll when the head is
+// non-empty after trimming. What it saves is the domain walk and the
+// second mask domainSignalsFolded would build from a nil code.
+func domainMask(s *signals, rel string, head []byte, lower, ext string, isTest bool) []byte {
+	code := domainNonCode.ReplaceAll(head, []byte(" "))
+	if len(bytes.TrimSpace(code)) == 0 {
+		return nil
+	}
+	_ = code
+	if isTest || testFileFolded(rel, lower) {
+		s.mark["test_contract"] = 1
+		return nil
+	}
+	s.mark["test_production"] = 1
+	if ext == ".go" && s.goTests || ext == ".rs" && s.rustTests {
+		s.mark["test_runner"] = 1
+	}
+	return nil
+}
+
+// testSignalsMasked is the masked tail of testSignalsFolded: it builds
+// the mask once and folds the test marks into it.
+func testSignalsMasked(s *signals, rel string, head []byte, lower, ext string, isTest bool) []byte {
 	code := domainNonCode.ReplaceAll(head, []byte(" "))
 	if len(bytes.TrimSpace(code)) == 0 {
 		return code
 	}
-	if testFile(rel) {
+	if isTest || testFileFolded(rel, lower) {
 		s.mark["test_contract"] = 1
 		return code
 	}

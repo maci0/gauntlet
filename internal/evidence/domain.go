@@ -67,11 +67,29 @@ func isDomainIdentStart(c byte) bool {
 // on recognizable business concepts can establish a domain without DDD names.
 func domainSignals(s *signals, rel string, head []byte) { domainSignalsCode(s, rel, head, nil) }
 
+// domainSettled reports whether both domain marks already stand and this
+// path cannot change either reading: the domain scan's own early exit,
+// hoisted so peek can skip building the mask for the head at all. A
+// domain path is the one case domainSignalsFolded keeps scanning past
+// settled marks, since it can still flip a mark the scan would otherwise
+// leave unset on a shorter path.
+func domainSettled(s *signals, lowerPath string) bool {
+	return s.mark["ddd_model"] > 0 && s.mark["ddd_behavior"] > 0 && !domainPath.MatchString(lowerPath)
+}
+
 // domainSignalsCode is domainSignals over an already-masked head: code is the
 // domainNonCode mask of head when the caller built one (testSignals does),
 // nil when it did not. Sharing the mask pays for one ReplaceAll per head
 // instead of two over the same 4 KiB.
 func domainSignalsCode(s *signals, rel string, head, code []byte) {
+	domainSignalsFolded(s, rel, head, code, foldKey(filepath.ToSlash(rel)))
+}
+
+// domainSignalsFolded is domainSignalsCode over an already-folded path:
+// lowerPath is foldKey(filepath.ToSlash(rel)), which peek made once for
+// the head. The extension and base come off that one fold, so the scan
+// folds the path zero times rather than twice; a wrapper folds it here.
+func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath string) {
 	// One scan finds both the base and its extension: Base and Ext each
 	// walked back from the end of the same path.
 	fileBase := pathBaseOf(rel)
@@ -83,9 +101,7 @@ func domainSignalsCode(s *signals, rel string, head, code []byte) {
 		strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs") {
 		return
 	}
-	// One fold serves both the directory check and the path regexes:
-	// folding twice re-ran NFC+lower+NFC over the same path per file.
-	lowerPath := foldKey(filepath.ToSlash(rel))
+	// The directory check and the path regexes share the one fold above.
 	for part := range strings.SplitSeq(lowerPath, "/") {
 		switch part {
 		case "test", "tests", "spec", "__tests__", "testdata", "fixtures", "examples":
