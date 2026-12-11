@@ -73,9 +73,9 @@ Without `--jobs`, reviews run one at a time and edit the tree in place, dirty
 tree and all.
 
 `--jobs` counts per directory, not per run: every directory in `--dirs` gets
-its own loop, its own lock, and its own pool of `N`. `--dirs a,b,c -j 4` is up
-to 12 agents at once, so size it against your CPU count and your API limits,
-not against the review list.
+its own loop, its own lock, and its own pool of `N`, capped at 64 per
+directory. `--dirs a,b,c -j 4` is up to 12 agents at once, so size it against
+your CPU count and your API limits, not against the review list.
 
 ## Stacked pull requests
 

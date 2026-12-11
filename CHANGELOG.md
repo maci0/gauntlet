@@ -32,6 +32,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `--jobs` is now capped at 64 lanes per directory and a larger value is
+  refused rather than sizing an unbounded allocation before any review starts.
 - The Makefile now closes an inherited `GOOS`/`GOARCH`, so `make build` always
   produces the host binary it names instead of a foreign one, and `make clean`
   also removes `go test -c` binaries (`*.test`), which `.gitignore` now covers.
