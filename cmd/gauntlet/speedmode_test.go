@@ -19,6 +19,7 @@ import (
 // what keeps -benchmem from reading as -bench and -test.bench from slipping
 // past as neither.
 //
+// The bool flags judged here are -race, -cover, -asan, -msan, and -short.
 // Two spellings carry more than their name. -covermode and -coverpkg set
 // -cover (go help testflag), so each implies the instrumentation its bare
 // name omits; speedFlags folds both to "cover" rather than judge them
@@ -112,7 +113,7 @@ func speedFlagEnabled(f speedFlag) bool {
 		return true
 	}
 	switch f.name {
-	case "race", "cover", "asan", "msan":
+	case "race", "cover", "asan", "msan", "short":
 	default:
 		return true
 	}
@@ -141,6 +142,66 @@ func instrumentedSpeedFlags(flags []speedFlag) bool {
 		hasEnabledSpeedFlag(flags, "coverprofile") || hasEnabledSpeedFlag(flags, "gcflags") ||
 		hasEnabledSpeedFlag(flags, "ldflags") || hasEnabledSpeedFlag(flags, "toolexec") ||
 		hasEnabledSpeedFlag(flags, "asan") || hasEnabledSpeedFlag(flags, "msan")
+}
+
+// figureChangingSpeedFlags reports whether the list carries an enabled
+// flag that changes which program, runner, workload, or parallelism a
+// speed figure measures, without instrumenting it: -tags (a different
+// program: the sqlite/notoktop tag sets drop a driver or transcript
+// reading), -exec (a wrapper runs the test binary), -short (a benchmark
+// reading testing.Short() times shortened work), -cpu (a GOMAXPROCS list
+// changes the parallelism the figure's -N suffix and any RunParallel
+// scaling are taken at), and -fuzz (a fuzz run, not the shipped bench
+// workload). -count is absent on purpose: repeats only add samples of
+// the same unit, so a -count=N figure still measures the shipped work.
+// These stand beside instrumentedSpeedFlags rather than inside it
+// because the Makefile's own guard loop refuses only the pairing of a
+// figure with instrumentation on the test targets; this predicate is
+// the shipped-figure rule the text scans and refuses apply where a
+// figure is read as the shipped program's speed.
+func figureChangingSpeedFlags(flags []speedFlag) bool {
+	for _, name := range []string{"tags", "exec", "short", "cpu", "fuzz"} {
+		if hasEnabledSpeedFlag(flags, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// speedLineBuildEnvInstrumented reports whether one logical line
+// prefixes the command with an environment assignment that changes
+// the timed build: CGO_ENABLED=1 (cgo on where the shipped bench pins
+// it off), a non-empty GOEXPERIMENT (an experiment the shipped build
+// does not carry; recorded in the binary, so a figure beside its
+// version would name it), or GOFLAGS carrying an instrumentation,
+// figure-changing, or build flag. GOFLAGS arrives through the
+// environment, where speedFlags (dash-led words only) never sees it,
+// the same door makefile_test.go's bench scan covers; a script or
+// workflow line is judged here because no Makefile pin
+// (override GOFLAGS := -mod=readonly) covers it. An empty
+// GOEXPERIMENT= and CGO_ENABLED=0 stay accepted, as there.
+func speedLineBuildEnvInstrumented(line string) bool {
+	for _, field := range strings.FieldsFunc(line, func(r rune) bool {
+		switch r {
+		case ' ', '\t', '"', '\'', '`', ';', '&', '|', '(', ')':
+			return true
+		}
+		return false
+	}) {
+		if v, ok := strings.CutPrefix(field, "CGO_ENABLED="); ok && v == "1" {
+			return true
+		}
+		if v, ok := strings.CutPrefix(field, "GOEXPERIMENT="); ok && v != "" {
+			return true
+		}
+		if value, ok := strings.CutPrefix(field, "GOFLAGS="); ok {
+			flags := speedFlags("-x " + value)
+			if instrumentedSpeedFlags(flags) || figureChangingSpeedFlags(flags) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // hasSpeedFigure reports whether the list carries an enabled speed
@@ -237,12 +298,14 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		if !hasSpeedFigure(flags) {
 			continue
 		}
-		instrumented := instrumentedSpeedFlags(flags)
+		instrumented := instrumentedSpeedFlags(flags) || figureChangingSpeedFlags(flags) ||
+			speedLineBuildEnvInstrumented(line)
 		// A recipe that expands $(TESTFLAGS) runs with whatever the
 		// variable holds today, race included, even though the recipe's
 		// own text never spells it.
 		if strings.Contains(line, "$(TESTFLAGS)") || strings.Contains(line, "${TESTFLAGS}") {
-			instrumented = instrumented || instrumentedSpeedFlags(testFlagsList)
+			instrumented = instrumented || instrumentedSpeedFlags(testFlagsList) ||
+				figureChangingSpeedFlags(testFlagsList)
 		}
 		if instrumented {
 			t.Errorf("speed figure taken under instrumentation in the Makefile; benchmarks run in the shipped mode (make bench), instrumented gates claim no speed:\n%s", line)
@@ -281,7 +344,8 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 				continue // renders pictures, takes no figure; see above
 			}
 			flags := speedFlags(line)
-			if hasSpeedFigure(flags) && instrumentedSpeedFlags(flags) {
+			if hasSpeedFigure(flags) && (instrumentedSpeedFlags(flags) || figureChangingSpeedFlags(flags) ||
+				speedLineBuildEnvInstrumented(line)) {
 				t.Errorf("%s: speed figure taken under instrumentation outside make bench:\n%s", f, line)
 			}
 			if hasSpeedFigure(flags) && benchtimePinned(line) {
@@ -309,7 +373,11 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	if !hasSpeedFlag(benchFlags, "bench") {
 		t.Fatalf("make bench takes no benchmark:\n%s", bench)
 	}
-	if instrumentedSpeedFlags(benchFlags) {
+	// figureChangingSpeedFlags is not judged on this expansion: it
+	// always names the shipped -tags in GOTAGS, which is the shipped
+	// program, not a figure-changing one. The Makefile text scan above
+	// judges every -tags assignment the Makefile itself makes.
+	if instrumentedSpeedFlags(benchFlags) || speedLineBuildEnvInstrumented(bench) {
 		t.Fatalf("make bench instruments the code it times:\n%s", bench)
 	}
 	if !strings.Contains(bench, "-tags sqlite") {
@@ -417,6 +485,20 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"coverpkg sets cover", "$(GO) test -bench=. -coverpkg=./pkg ./...", true},
 		{"race explicitly off", "$(GO) test -bench=. -race=false ./...", false},
 		{"cover explicitly off", "$(GO) test -bench=. -cover=false ./...", false},
+		{"non-shipped tags beside bench", "$(GO) test -bench=. -tags=notoktop ./...", true},
+		{"exec wrapper beside bench", "$(GO) test -bench=. -exec=taskset ./...", true},
+		{"short beside bench", "$(GO) test -bench=. -short ./...", true},
+		{"short explicitly off beside bench", "$(GO) test -bench=. -short=false ./...", false},
+		{"cpu list beside bench", "$(GO) test -bench=. -cpu=1 ./...", true},
+		{"fuzz beside bench", "$(GO) test -bench=. -fuzz=FuzzX ./...", true},
+		{"cgo on beside bench", "CGO_ENABLED=1 $(GO) test -bench=. ./...", true},
+		{"goexperiment beside bench", "GOEXPERIMENT=simd $(GO) test -bench=. ./...", true},
+		{"GOFLAGS carries race beside bench", "GOFLAGS=-race $(GO) test -bench=. ./...", true},
+		{"GOFLAGS carries tags beside bench", "GOFLAGS=-tags=notoktop $(GO) test -bench=. ./...", true},
+		{"GOFLAGS without a build change beside bench", "GOFLAGS=-mod=readonly $(GO) test -bench=. ./...", false},
+		{"cgo off beside bench", "CGO_ENABLED=0 $(GO) test -bench=. ./...", false},
+		{"empty goexperiment beside bench", "GOEXPERIMENT= $(GO) test -bench=. ./...", false},
+		{"count repeats beside bench", "$(GO) test -bench=. -count=3 ./...", false},
 		{"cpuprofile=false names a file, not off", "$(GO) test -cpuprofile=false -race ./...", true},
 		{"bench=0 beside race still a speed pairing", "$(GO) test -bench=0 -race ./...", true},
 		{"coverprofile=false names a file under race", "$(GO) test -bench=. -coverprofile=false -race ./...", true},
@@ -822,11 +904,12 @@ func refuses(command string, testFlagsList []speedFlag) bool {
 	if !hasSpeedFigure(flags) {
 		return false
 	}
-	if instrumentedSpeedFlags(flags) {
+	if instrumentedSpeedFlags(flags) || figureChangingSpeedFlags(flags) ||
+		speedLineBuildEnvInstrumented(command) {
 		return true
 	}
 	if strings.Contains(command, "$(TESTFLAGS)") || strings.Contains(command, "${TESTFLAGS}") {
-		return instrumentedSpeedFlags(testFlagsList)
+		return instrumentedSpeedFlags(testFlagsList) || figureChangingSpeedFlags(testFlagsList)
 	}
 	return false
 }
