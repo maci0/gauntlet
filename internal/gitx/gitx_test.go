@@ -264,14 +264,15 @@ func newRepo(t *testing.T) *Repo {
 		}
 	}
 	run("init", "-q", "-b", "main")
-	run("config", "user.email", "test@example.invalid")
-	run("config", "user.name", "test")
 	if err := os.WriteFile(filepath.Join(dir, "main.go"),
 		[]byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	run("add", "-A")
-	run("commit", "-qm", "init")
+	// Identity as -c flags on the commit itself: two `git config` spawns
+	// per newRepo (35 callers) bought a config the commit was the only
+	// reader of.
+	run("-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit", "-qm", "init")
 
 	r := Open(dir)
 	if !r.HasBaseline() {
