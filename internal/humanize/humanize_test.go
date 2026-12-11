@@ -84,6 +84,23 @@ func TestSecondsRoundTripsWriterDurations(t *testing.T) {
 			t.Errorf("Seconds(%v.Seconds()) = (%v, %v), want (%v, true)", want, got, ok, want)
 		}
 	}
+	// The representable span sweeps the same way: every duration whose
+	// float64 seconds still land on the nanosecond it came from (the
+	// whole run a review can last, and the magnitudes beside it) reads
+	// back as itself. Only past the spacing at the top of the range do
+	// float64 seconds stop naming one nanosecond, and the swept points
+	// stay where the spacing is still one nanosecond.
+	for _, want := range []time.Duration{
+		999999999 * time.Nanosecond,
+		1000000001 * time.Nanosecond,
+		2000000001 * time.Nanosecond,
+		45*time.Second + 999999999*time.Nanosecond,
+		time.Duration(1) << 53,
+	} {
+		if got, ok := Seconds(want.Seconds()); !ok || got != want {
+			t.Errorf("Seconds(%v.Seconds()) = (%v, %v), want (%v, true)", want, got, ok, want)
+		}
+	}
 	// Below half a nanosecond the rounded value is the refused zero band,
 	// not a measured nanosecond nobody reported.
 	for _, secs := range []float64{0.4e-9, 5e-324, math.Copysign(0, -1)} {

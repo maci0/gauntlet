@@ -1555,7 +1555,106 @@ func TestProgramKindsStayOutOfTestTrees(t *testing.T) {
 	}
 }
 
-// Each game and performance rule's weight is pinned: weight orders the
+// TestProgramKindsAllCarriedReuse is TestProgramKindsStayOutOfTestTrees'
+// carried leg at the Review level for a SIMD tree: a tree whose every
+// source sits in examples/ is its own program (the game-engine case),
+// so simd counts there; beside a repository's own source the same
+// carried intrinsics stay out. The simd pair rules make this count
+// load-bearing: one carried _mm256_ file beside src/ must score the
+// same as no SIMD at all, and the carried-only tree must score it
+// (weights pinned by TestGamePerfRuleWeights, consumed by
+// TestGamePerfNeedlesMatchRealCode).
+func TestProgramKindsAllCarriedReuse(t *testing.T) {
+	source := "src/main.c\x00int main(void) { return 0; }\n"
+	intrin := "examples/demo/k.c\x00#include <immintrin.h>\nvoid f(void) { _mm256_setzero_ps(); }\n"
+	for _, c := range []struct {
+		name  string
+		files []string
+		want  bool
+	}{
+		{"carried SIMD beside own source", []string{source, intrin}, false},
+		{"carried SIMD alone", []string{intrin}, true},
+	} {
+		root := tree(t, c.files...)
+		s, err := scan(root, nil, func() time.Time { return frozenClock })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.mark["simd"] > 0; got != c.want {
+			t.Errorf("%s: simd = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// The bucketed marker scan must record exactly the flat containsMark
+// scan: lanes here are the first-byte buckets and the adjacent-pair
+// gate, and the shipped summary is a reduction (marks then weighted
+// pair gates) that could hide a lane missing one needle. The flat
+// reference runs containsMark over the whole table per needle, with
+// the counted kinds recorded once per head as markFoundBucketed
+// records them, so a bucket or pair-gate fault (a needle skipped on
+// its first two bytes appearing apart, a counted kind recorded
+// twice, a boundary read past the head) fails here before it
+// reaches a Review.
+func TestMarkFoundMatchesFlatScan(t *testing.T) {
+	flat := func(wanted []markEntry, head []byte) map[string]int {
+		s := signals{mark: map[string]int{}}
+		done := map[string]bool{}
+		for _, m := range wanted {
+			if m.counted {
+				if s.mark[m.says] >= langMinFiles || done[m.says] {
+					continue
+				}
+			} else if s.mark[m.says] > 0 {
+				continue
+			}
+			hit := false
+			if m.needle != nil {
+				hit = containsMark(head, m)
+			} else {
+				hit = strings.Contains(foldKey(string(head)), m.text)
+			}
+			if hit {
+				s.mark[m.says]++
+				if m.counted {
+					done[m.says] = true
+				}
+			}
+		}
+		return s.mark
+	}
+	heads := [][]byte{
+		[]byte(""),
+		[]byte("#include <immintrin.h>\n_mm256_add_ps(a, b)\n"),
+		[]byte("_mm_add_ps only\n"),
+		[]byte("x_mm256_add_ps glued left\n"),
+		[]byte("redis red herring _mm_\n"),
+		[]byte("\x00\xff_mm256_\x00\n"),
+		[]byte("caf\xc3\xa9 CAF\xc3\x89 cafe\xcc\x81\n"),
+	}
+	// Every game/perf line is a head of its own, so each needle's
+	// boundary rule is compared on the text written for it.
+	for _, l := range gamePerfLines {
+		heads = append(heads, []byte(l.line+"\n"))
+	}
+	for _, wanted := range [][]markEntry{marks, markSearch([]string{"redis", "caf\xc3\xa9", "a", "ab"})} {
+		for _, head := range heads {
+			got := signals{mark: map[string]int{}}
+			markFound(&got, wanted, asciiFold(nil, head))
+			want := flat(wanted, asciiFold(nil, head))
+			if len(got.mark) != len(want) {
+				t.Fatalf("head %q: kinds %v, want %v", head, got.mark, want)
+			}
+			for kind, n := range want {
+				if got.mark[kind] != n {
+					t.Errorf("head %q: kind %s = %d, want %d", head, kind, got.mark[kind], n)
+				}
+			}
+		}
+	}
+}
+
+// Game and performance rule weights are pinned: weight orders the
 // proposals, and a rule that moved from normal to strong would outrank the
 // evidence it is meant to sit beneath.
 func TestGamePerfRuleWeights(t *testing.T) {
@@ -2614,8 +2713,50 @@ func TestScoreAtLeastExactDecimalBoundaries(t *testing.T) {
 
 }
 
-// TestIsSourcePinsTheExtensionTableDirect is the direct test for the
-// exported IsSource the split dealers rely on (runner/split.go): a copy
+// TestCookedHistoriesLandOnExactThousandths pins the two cooked
+// histories through the shipped gates, in scoreUnits:
+// 0.5 x3 + 0.3 x5 is 2.9999999999999996 as float64 and must tie a clean
+// 3.0 (passWeight 2, not 1); 0.5 x3 + 0.3 + 2.5 + 0.6 + 0.6 + 2.5 is
+// 7.999999999999999 and must reach 8 (passWeight 3). The products are
+// written as the rule table writes them (weight x strength), so a
+// float reassociation on either side (a rewrite in Review, a
+// reorder in sortScored) moves a lane off its thousandths and fails
+// here where the exact-decimal sums are stated.
+func TestCookedHistoriesLandOnExactThousandths(t *testing.T) {
+	sum := func(terms ...float64) float64 {
+		s := 0.0
+		for _, v := range terms {
+			s += v
+		}
+		return s
+	}
+	cooking := []struct {
+		name  string
+		score float64
+		units int64
+	}{
+		{"exact three", sum(weightWeak, weightWeak, weightWeak,
+			weightWeak*churnDormant, weightWeak*churnDormant, weightWeak*churnDormant,
+			weightWeak*churnDormant, weightWeak*churnDormant), 3000},
+		{"exact eight", sum(weightWeak, weightWeak, weightWeak, weightWeak*churnDormant,
+			weightStrong*churnBonus, weightNormal*churnDormant, weightNormal*churnDormant,
+			weightStrong*churnBonus), 8000},
+	}
+	for _, c := range cooking {
+		if got := scoreUnits(c.score); got != c.units {
+			t.Errorf("%s: scoreUnits(%v) = %d, want %d", c.name, c.score, got, c.units)
+		}
+	}
+	if got := (scored{score: cooking[0].score}).passWeight(journal.ReviewHistory{}, true); got != 2 {
+		t.Errorf("exact three passWeight = %d, want 2", got)
+	}
+	if got := (scored{score: cooking[1].score}).passWeight(journal.ReviewHistory{}, true); got != 3 {
+		t.Errorf("exact eight passWeight = %d, want 3", got)
+	}
+}
+
+// Extension-table test for the exported IsSource the split dealers
+// rely on (runner/split.go): a copy
 // handed only LICENSE and a lockfile spends a whole run on nothing.
 func TestIsSourcePinsTheExtensionTableDirect(t *testing.T) {
 	cases := []struct {
