@@ -108,37 +108,47 @@ func (r *Repo) Restore(ctx context.Context, s Snapshot) error {
 // and the check is three quick lookups, which is the price of not finding out
 // halfway through a restore.
 func (r *Repo) verifySnapshot(ctx context.Context, s Snapshot) error {
-	for _, o := range []struct{ sha, kind string }{
+	// One batched lookup for all three objects, not one subprocess per
+	// object: Restore runs before every retry attempt, and each rev-parse
+	// pays full git startup. cat-file --batch-check answers one line per
+	// input line, in order, with the object's type or "missing", and the
+	// kind check below is the ^{kind} peel rev-parse used to do. A git
+	// failure of its own surfaces as a run error rather than a short
+	// answer, since a store that cannot be searched is not evidence an
+	// object is gone.
+	objects := []struct{ sha, kind string }{
 		{s.head, "commit"},
 		{s.indexTree, "tree"},
 		{s.fullTree, "tree"},
-	} {
-		ok, err := r.hasObject(ctx, o.sha, o.kind)
-		if err != nil {
-			return err
+	}
+	var stdin strings.Builder
+	for _, o := range objects {
+		if !isHex(o.sha) {
+			return fmt.Errorf("snapshot %s %s is no longer in the object store", o.kind, o.sha)
 		}
-		if !ok {
+		stdin.WriteString(o.sha)
+		stdin.WriteByte('\n')
+	}
+	out, err := r.runIn(ctx, strings.NewReader(stdin.String()), gitQuick, "cat-file", "--batch-check=%(objecttype)")
+	if err != nil {
+		return fmt.Errorf("cannot read snapshot objects: %w", err)
+	}
+	// One answer line per input, in order: the bare type for a hit, and
+	// "<sha> missing" for a miss (the format is ignored on a miss), so a
+	// miss is told by its suffix, not by counting fields.
+	var lines []string
+	if s := strings.TrimSpace(string(out)); s != "" {
+		lines = strings.Split(s, "\n")
+	}
+	if len(lines) != len(objects) {
+		return fmt.Errorf("cannot read snapshot objects: git cat-file answered %d of %d lookups", len(lines), len(objects))
+	}
+	for i, o := range objects {
+		if typ := strings.TrimSpace(lines[i]); typ != o.kind {
 			return fmt.Errorf("snapshot %s %s is no longer in the object store", o.kind, o.sha)
 		}
 	}
 	return nil
-}
-
-// hasObject reports whether the object store holds sha as a kind, with the
-// three-way answer HasCommit gives: exit 1 is missing, and a git failure of
-// its own is returned rather than read as a missing object, since a store
-// that cannot be searched is not evidence the object is gone.
-func (r *Repo) hasObject(ctx context.Context, sha, kind string) (bool, error) {
-	if !isHex(sha) {
-		return false, nil // never a revision expression or an option
-	}
-	if _, err := r.run(ctx, gitQuick, "rev-parse", "--verify", "--quiet", sha+"^{"+kind+"}"); err == nil {
-		return true, nil
-	} else if exitsWith(err, 1) {
-		return false, nil
-	} else {
-		return false, fmt.Errorf("cannot read snapshot %s %s: %w", kind, sha, err)
-	}
 }
 
 // worktreeTree is snapshotTree without scratch removal.

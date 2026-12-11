@@ -13,6 +13,15 @@ import (
 	"testing"
 )
 
+// Compiled once at package level, not per run of the one test that uses
+// them: MustCompile in a test body re-parses the pattern on every run. The
+// shot pattern reuses siteShotImgRe from site_test.go, the same pattern
+// compiled once there.
+var (
+	siteLogoImgRe = regexp.MustCompile(`<img[^>]*src="logo-light\.svg"[^>]*>`)
+	sitePictureRe = regexp.MustCompile(`(?s)<picture>.*?</picture>`)
+)
+
 // The screenshot renders at most 928 CSS px wide (the 960px column less
 // 2x16px padding), so the 2574px original is 2.8x the pixels a visitor
 // displays and, at 83919 bytes against 32488 at 928px, most of what the
@@ -71,7 +80,8 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 		}
 		prevBytes = size
 	}
-	shot := regexp.MustCompile(`<img[^>]*class="shot"[^>]*>`).FindString(readSiteFile(t, "index.html"))
+	indexHTML := readSiteFile(t, "index.html")
+	shot := siteShotImgRe.FindString(indexHTML)
 	if shot == "" {
 		t.Fatal("the dashboard screenshot is gone from the page")
 	}
@@ -89,7 +99,7 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 	if strings.Contains(shot, `fetchpriority="high"`) {
 		t.Error("the below-the-fold screenshot claims high fetch priority, competing with the logo the first paint needs")
 	}
-	logo := regexp.MustCompile(`<img[^>]*src="logo-light\.svg"[^>]*>`).FindString(readSiteFile(t, "index.html"))
+	logo := siteLogoImgRe.FindString(indexHTML)
 	if logo == "" || !strings.Contains(logo, `fetchpriority="high"`) {
 		t.Errorf("the wordmark the first paint needs does not claim high fetch priority: %s", logo)
 	}
@@ -106,7 +116,7 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 		`<link rel="preload" href="logo-light.svg" as="image" type="image/svg+xml" media="(prefers-color-scheme: light)">`,
 		`<link rel="preload" href="logo-dark.svg" as="image" type="image/svg+xml" media="(prefers-color-scheme: dark)">`,
 	} {
-		if !strings.Contains(readSiteFile(t, "index.html"), want) {
+		if !strings.Contains(indexHTML, want) {
 			t.Errorf("the page does not preload %s", want)
 		}
 	}
@@ -140,7 +150,7 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 		}
 	}
 	pic := ""
-	for _, cand := range regexp.MustCompile(`(?s)<picture>.*?</picture>`).FindAllString(readSiteFile(t, "index.html"), -1) {
+	for _, cand := range sitePictureRe.FindAllString(indexHTML, -1) {
 		if strings.Contains(cand, "dashboard-928.webp") {
 			pic = cand
 			break

@@ -295,6 +295,21 @@ func pathsNote(paths []string) string {
 		"or delete a file outside that list." + note
 }
 
+// suffixTemplate splits the embedded suffix at its two placeholders once,
+// at init. Compose runs per review attempt and built a fresh replacer (and
+// trie) for the same immutable template every time; splitting once lets
+// Compose just join prefix, timeout, middle, fixing, and tail. The split
+// strings are emitted in template order, so the join is byte-identical to
+// the Replace it replaces — including when the timeout or fixing text
+// itself carries a placeholder-shaped substring, which a Replace would
+// have re-scanned and the join never touches.
+var suffixTemplate = func() struct{ pre, mid, tail string } {
+	s := rule("suffix.md")
+	pre, rest, _ := strings.Cut(s, "{timeout}")
+	mid, tail, _ := strings.Cut(rest, "{fixing}")
+	return struct{ pre, mid, tail string }{pre, mid, tail}
+}()
+
 // Compose builds the exact text an agent receives: header, stripped review
 // body between markers, then the auto-fix suffix.
 //
@@ -308,10 +323,7 @@ func Compose(body string, timeout time.Duration, review string, yolo bool, tools
 	if yolo {
 		fixing = rule("fixing-yolo.md")
 	}
-	suffix := strings.NewReplacer(
-		"{timeout}", humanize.Duration(timeout),
-		"{fixing}", fixing,
-	).Replace(rule("suffix.md"))
+	suffix := suffixTemplate.pre + humanize.Duration(timeout) + suffixTemplate.mid + fixing + suffixTemplate.tail
 
 	if review == "prompt-review" {
 		// Its entire job is fixing prompt files; creation and deletion stay
@@ -368,7 +380,7 @@ func ConflictPrompt(files []string) string {
 	if len(named) > 0 {
 		list = conflictFilesBegin + "\n- " + strings.Join(named, "\n- ") + "\n" + conflictFilesEnd
 	}
-	return strings.NewReplacer("{files}", list).Replace(rule("conflict.md"))
+	return strings.Replace(rule("conflict.md"), "{files}", list, 1)
 }
 
 // ConflictNamed is the subset of files ConflictPrompt will name, in order,
