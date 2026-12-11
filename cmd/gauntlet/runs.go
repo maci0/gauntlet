@@ -563,7 +563,7 @@ func (c runsColumn) field(row int, width int, pal report.Palette) string {
 	} else {
 		padded = report.PadCells(cell, width)
 	}
-	if (c.failed || c.head == "FAILED") && strings.TrimSpace(padded) != "0" {
+	if c.failed && strings.TrimSpace(padded) != "0" {
 		return pal.Red(padded)
 	}
 	return padded
