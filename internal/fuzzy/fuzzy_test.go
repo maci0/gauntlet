@@ -361,23 +361,48 @@ var sortSink []string
 
 func BenchmarkSortASCII(b *testing.B) {
 	base := []string{"sec-review", "a11y-review", "code-review", "error-review", "lint-review", "mobile-review", "privacy-review", "api-review", "arch-review", "authz-review", "build-review", "cli-review", "compat-review", "concurrency-review", "config-review", "container-review", "db-review", "deps-review", "doc-review", "fuzz-review", "gitops-review", "helm-review", "i18n-review", "quick", "standard", "zeta-review", "alpha-review", "beta-review", "gamma-review", "delta-review", "omega-review", "kappa-review", "lambda-review", "sigma-review", "theta-review", "vector-review", "query-review", "cache-review", "perf-review", "hotpath-review", "webperf-review", "sec2-review", "x-review", "y-review", "z-review", "w-review", "v-review", "u-review", "t-review"}
+	want := slices.Clone(base)
+	slices.Sort(want)
+	probe := slices.Clone(base)
+	Sort(probe)
+	if !slices.Equal(probe, want) {
+		b.Fatalf("Sort(%q) = %q, want byte-sorted %q", base, probe, want)
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
 		got := slices.Clone(base)
 		Sort(got)
 		sortSink = got
+		if !slices.Equal(sortSink, want) {
+			b.Fatalf("Sort(%q) = %q, want byte-sorted %q", base, sortSink, want)
+		}
+	}
+	if !slices.Equal(sortSink, want) {
+		b.Fatalf("Sort(%q) = %q, want byte-sorted %q", base, sortSink, want)
 	}
 }
 
 func BenchmarkFold(b *testing.B) {
 	inputs := []string{"cafe-review", "CAFE-REVIEW", "plain", "already"}
+	want := []string{"CAFE-REVIEW", "CAFE-REVIEW", "PLAIN", "ALREADY"}
+	for i, s := range inputs {
+		if got := Fold(s); got != want[i] {
+			b.Fatalf("Fold(%q) = %q, want %q", s, got, want[i])
+		}
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		for _, s := range inputs {
+		for i, s := range inputs {
 			foldSink = Fold(s)
+			if foldSink != want[i] {
+				b.Fatalf("Fold(%q) = %q, want %q", s, foldSink, want[i])
+			}
 		}
+	}
+	if foldSink != want[len(want)-1] {
+		b.Fatalf("Fold(%q) = %q, want %q", inputs[len(inputs)-1], foldSink, want[len(want)-1])
 	}
 }
 
