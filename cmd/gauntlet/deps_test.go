@@ -713,8 +713,11 @@ func analysisScopes(makefile string) map[string][]string {
 // of it.
 func trackedFiles(t *testing.T, root string) []string {
 	t.Helper()
+	// Fatal, not a skip: a gate that needs git to list the tree must fail
+	// where git is missing rather than pass without comparing anything;
+	// `make doctor` names the same prerequisite.
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is required")
+		t.Fatalf("git is required: %v", err)
 	}
 	cmd := exec.Command("git", "ls-files")
 	cmd.Dir = root

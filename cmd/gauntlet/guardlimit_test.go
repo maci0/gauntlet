@@ -53,6 +53,9 @@ func TestReleaseTagGuardReadsTheWholePublishedSet(t *testing.T) {
 	// before that point.
 	changelog := readRepoFile(t, filepath.Join(moduleRoot(t), "CHANGELOG.md"))
 	published := len(releaseVersionRe.FindAllString(changelog, -1))
+	if published == 0 {
+		t.Fatal("CHANGELOG.md names no released version, so the --limit comparison below is over nothing and passes for any limit")
+	}
 	n, err := strconv.Atoi(limit[1])
 	if err != nil {
 		t.Fatalf("--limit %q is not a number: %v", limit[1], err)
