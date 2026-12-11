@@ -503,9 +503,17 @@ func (c *Counts) Add(o Counts) {
 	addSaturating(&c.Other, o.Other)
 }
 
-// Total is every recorded result.
+// Total is every recorded result. It folds saturating like Counts.Add
+// holds its buckets: a tally seeded from a handoff at the ceiling in two
+// buckets wraps a plain sum negative (MaxInt+MaxInt reads -2), and a
+// negative bucket subtracts from it, so the largest run would report
+// fewer reviews than it ran. A negative bucket contributes nothing.
 func (c Counts) Total() int {
-	return c.OK + c.Fail + c.Timeout + c.Skipped + c.Interrupted + c.Conflict + c.Other
+	total := 0
+	for _, n := range []int{c.OK, c.Fail, c.Timeout, c.Skipped, c.Interrupted, c.Conflict, c.Other} {
+		addSaturating(&total, n)
+	}
+	return total
 }
 
 // Failures counts results that make the run exit nonzero. The named
@@ -514,7 +522,11 @@ func (c Counts) Total() int {
 // name, and Other is where tally put those, so it fails the run exactly as
 // the journal index's FAILED column counts it.
 func (c Counts) Failures() int {
-	return c.Fail + c.Timeout + c.Conflict + c.Other
+	total := 0
+	for _, n := range []int{c.Fail, c.Timeout, c.Conflict, c.Other} {
+		addSaturating(&total, n)
+	}
+	return total
 }
 
 // Counts tallies the recorded results. The tally is exact for every result,

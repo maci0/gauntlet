@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"math"
 	"slices"
 	"sync"
 	"testing"
@@ -183,5 +184,28 @@ func TestSharedRunTallyCountsEveryDirectoryOnce(t *testing.T) {
 	solo.Add(Result{Review: "s-review", Status: StatusOK, Tokens: 7})
 	if got := solo.Tokens(); got != 7 {
 		t.Fatalf("solo.Tokens() = %d, want 7", got)
+	}
+}
+
+// A tally seeded from a handoff at the ceiling in two buckets must not
+// wrap negative: Total and Failures feed the persisted review count and
+// the exit code, so MaxInt+MaxInt reading -2 reports a run with no
+// failures and fewer reviews than it ran. A negative bucket, likewise
+// from a corrupt handoff, contributes nothing rather than subtracting.
+func TestCountsTotalsSaturateInsteadOfWrapping(t *testing.T) {
+	if got := (Counts{OK: math.MaxInt, Fail: math.MaxInt}).Total(); got != math.MaxInt {
+		t.Errorf("Total at ceiling = %d, want %d", got, math.MaxInt)
+	}
+	if got := (Counts{Fail: math.MaxInt, Timeout: math.MaxInt}).Failures(); got != math.MaxInt {
+		t.Errorf("Failures at ceiling = %d, want %d", got, math.MaxInt)
+	}
+	if got := (Counts{Fail: -4, Timeout: 3}).Failures(); got != 3 {
+		t.Errorf("Failures with negative bucket = %d, want 3", got)
+	}
+	if got := (Counts{OK: -5, Fail: 10}).Total(); got != 10 {
+		t.Errorf("Total with negative bucket = %d, want 10", got)
+	}
+	if got, want := (Counts{OK: 1, Fail: 2, Timeout: 3, Skipped: 4, Interrupted: 5, Conflict: 6, Other: 7}).Total(), 28; got != want {
+		t.Errorf("Total ordinary = %d, want %d", got, want)
 	}
 }
