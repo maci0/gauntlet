@@ -433,6 +433,11 @@ func TestFastSuggestKnowsEachFileItLooksFor(t *testing.T) {
 		rows = append(rows, row{"animation-review", numbered(3, "art/a%d"+ext, "")})
 	}
 	rows = append(rows, row{"simd-review", []string{"kernels/k.ispc", code}}, row{"simd-review", []string{"src/simd/k.py\x00import json\n"}})
+	for _, flag := range []string{"CFLAGS += -march=native\n", "CFLAGS += -mavx2\n", "GOAMD64=v3\n"} {
+		rows = append(rows, row{"simd-review", []string{"Makefile\x00" + flag}})
+	}
+	rows = append(rows, row{"simd-review", []string{"meson.build\x00project('x', 'c', default_options: ['c_args=-march=native'])\n"}})
+	rows = append(rows, row{"simd-review", []string{"CMakeLists.txt\x00set(CMAKE_CXX_FLAGS \"-mavx2\")\n"}})
 	c30 := numbered(30, "src/f%02d.c", "int f(void) { return 0; }\n")
 	for _, system := range [][]string{
 		{"Makefile"}, {"GNUmakefile"}, {"CMakeLists.txt"}, {"meson.build"}, {"build.ninja"}, {"build.zig"},
@@ -1116,6 +1121,18 @@ var gamePerfLines = []struct{ kind, line string }{
 	{"simd", "if (__builtin_cpu_supports(\"avx2\")) {"},
 	{"simd", "if is_x86_feature_detected!(\"avx2\") {"},
 	{"simd", "#pragma omp simd reduction(+:sum)"},
+	{"simd", "CFLAGS += -march=native\n"},
+	{"simd", "CFLAGS := -mcpu=native -O2\n"},
+	{"simd", "CFLAGS += -mavx2\n"},
+	{"simd", "CFLAGS += -mfma\n"},
+	{"simd", "CFLAGS += -msse4.2\n"},
+	{"simd", "RUSTFLAGS=-C target-cpu=native\n"},
+	{"simd", "GOAMD64=v3\n"},
+	{"simd", "GOARM64=v8.0\n"},
+	{"simd", "CFLAGS += -march=x86-64-v3\n"},
+	{"simd", "CFLAGS += -march=armv8-a\n"},
+	{"simd", "CPPFLAGS += -mavx512f\n"},
+	{"simd", "RUSTFLAGS=\"-C target-cpu=native\" make\n"},
 	{"simd", "#include <x86intrin.h>"},
 	{"simd", "#include <smmintrin.h>"},
 	{"simd", "#include <tmmintrin.h>"},

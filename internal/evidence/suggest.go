@@ -138,6 +138,16 @@ var manifestNames = map[string]bool{
 	"makefile": true, "gnumakefile": true, "justfile": true, "config.toml": true,
 }
 
+// buildFileNames are the build scripts peek reads a head of beside the sources
+// and manifests above, so an instruction-set flag spelled only there (`CFLAGS
+// += -march=native`, a Meson `buildtype` line) still records the marker it
+// carries. They stay out of manifestNames: their heads feed the marker scan
+// only, never the package-metadata scan that branch runs.
+var buildFileNames = map[string]bool{
+	"makefile": true, "gnumakefile": true, "meson.build": true, "build.ninja": true,
+	"justfile": true, "build.gradle": true, "build.gradle.kts": true,
+}
+
 // markEntry is a capability marker. Built-ins bound identifiers; a review's
 // own `mark:` signal searches literally in a separate mark: namespace.
 type markEntry struct {
@@ -343,14 +353,17 @@ var marks = []markEntry{
 	mark("system.runtime.intrinsics", "simd"), mark("vector128<", "simd"), mark("vector256<", "simd"),
 	mark("__builtin_cpu_supports", "simd"), mark("is_x86_feature_detected!", "simd"),
 	mark("#pragma omp simd", "simd"),
-	// A release flag that picks a level is this review's subject on its own
-	// (section 3): -march=native, target-cpu=native and a GOAMD64 above v1
-	// name a shipped level even with no lane in the tree. Match the level
-	// prefix, never bare native: a comment naming a native build at a
-	// shipped level is prose, not a flag.
-	mark("-march=native", "simd"), mark("-mcpu=native", "simd"), prefixMark("-march=x86-64-v", "simd"),
-	mark("target-cpu=native", "simd"), prefixMark("target-cpu=x86-64-v", "simd"), prefixMark("goamd64=v", "simd"),
-	prefixMark("goarm64=v", "simd"), prefixMark("goamd64 := v", "simd"), prefixMark("goarm64 := v", "simd"),
+	// Release flags that pick an instruction set. A tree that spells one in its
+	// build file and no intrinsic anywhere still ships a level: the binary
+	// faults or fuses differently off that level, which is the shipped-level
+	// question simd-review owns. Spelled lowercase as build files spell them;
+	// the head is folded before the search. A Makefile assignment
+	// (`GOAMD64 := v3`) spells the level without `=` adjoining the name, so
+	// the `:= v` forms are listed beside the `=` forms.
+	mark("-march=", "simd"), mark("-mcpu=", "simd"), prefixMark("-mavx", "simd"),
+	prefixMark("-msse", "simd"), mark("-mfma", "simd"), mark("target-cpu=", "simd"),
+	mark("goamd64=", "simd"), mark("goarm64=", "simd"),
+	prefixMark("goamd64 := v", "simd"), prefixMark("goarm64 := v", "simd"),
 	// A window library and its event pump are no evidence of a frame budget by
 	// themselves (an image viewer has both); the rule pairs them with a second
 	// piece of evidence. An audio callback has a deadline by construction.
@@ -1634,7 +1647,8 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		name := pathBaseOf(pathLower)
 		config := testConfig(name)
 		legacy := sourceExts[fileExt(name)] || manifestNames[name]
-		if !legacy && !config {
+		buildFile := buildFileNames[name]
+		if !legacy && !config && !buildFile {
 			continue
 		}
 		f, err := openPeek(dir, rel)
@@ -1669,6 +1683,18 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 			code = testSignalsFolded(s, rel, head, lower, name, ext, isTest)
 		} else {
 			code = domainMask(s, rel, head, lower, ext, isTest)
+		}
+		if buildFile && !legacy {
+			// A Make or Meson head is build configuration, not code: record the
+			// markers it spells (an instruction-set flag above all) without
+			// letting it establish a production test contract. testSignals
+			// above already read a Makefile test target into test_runner.
+			search := wanted
+			if testFixtureFolded(lower) || isTestFile(pathBaseOf(lower)) {
+				search = inTests
+			}
+			markFound(s, search, asciiFold(scratch[:0], head))
+			continue
 		}
 		if !legacy {
 			continue
