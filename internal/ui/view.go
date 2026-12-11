@@ -1673,14 +1673,27 @@ func headerPieceFits(w, leftW, pieceW, rightW int) bool {
 	return leftW+2+pieceW+rightW+2 <= w
 }
 
+// brailleAt reports whether s[i:] opens a braille patterns rune
+// (U+2800..U+28FF, bytes E2 A0..A3 80..BF), and its byte length. Every
+// such rune is one cell wide, so a chart row of them is one cell per
+// rune with no grapheme walk; any other E2 rune falls back.
+func brailleAt(s string, i int) (int, bool) {
+	if i+2 >= len(s) || s[i] != 0xe2 || s[i+1] < 0xa0 || s[i+1] > 0xa3 || s[i+2] < 0x80 || s[i+2] > 0xbf {
+		return 0, false
+	}
+	return 3, true
+}
+
 // cellWidth is lipgloss.Width with a byte-wise fast path: a string whose
 // only non-printable bytes open ANSI escapes and whose remaining bytes
 // are printable ASCII is one cell per byte outside the escapes, so the
-// width is a byte scan with no grapheme walk. Anything else (tab,
-// control, non-ASCII) falls back to lipgloss.Width unchanged, so wide
-// and combining clusters keep their measured widths. The frame measures
-// styled ASCII rows (headers, titles, counters) several times per
-// frame; the walk lipgloss.Width pays there is pure overhead.
+// width is a byte scan with no grapheme walk. Braille chart cells take
+// the same scan: one cell per rune, three bytes each. Anything else
+// (tab, control, other non-ASCII) falls back to lipgloss.Width
+// unchanged, so wide and combining clusters keep their measured
+// widths. The frame measures styled ASCII rows (headers, titles,
+// counters) and chart rows several times per frame; the walk
+// lipgloss.Width pays there is pure overhead.
 func cellWidth(s string) int {
 	w := 0
 	for i := 0; i < len(s); {
@@ -1690,6 +1703,13 @@ func cellWidth(s string) int {
 		case c >= 0x20 && c <= 0x7e:
 			w++
 			i++
+		case c == 0xe2:
+			if n, ok := brailleAt(s, i); ok {
+				w++
+				i += n
+				continue
+			}
+			return lipgloss.Width(s)
 		default:
 			return lipgloss.Width(s)
 		}
@@ -1706,7 +1726,9 @@ func cellWidth(s string) int {
 // counted past w by its plain ASCII bytes is over budget whatever its
 // wide glyphs measure, so it answers w+1 without the grapheme walk. A
 // non-ASCII string still within budget at its first non-ASCII byte falls
-// back to lipgloss.Width unchanged.
+// back to lipgloss.Width unchanged, braille chart cells excepted: they
+// are one cell per rune on cellWidth's own fast path, so they count
+// here too and an over-budget chart row answers w+1 with no walk.
 func cellWidthUpTo(s string, w int) int {
 	n := 0
 	for i := 0; i < len(s); {
@@ -1719,6 +1741,16 @@ func cellWidthUpTo(s string, w int) int {
 			if n > w {
 				return w + 1
 			}
+		case c == 0xe2 && n <= w:
+			if nb, ok := brailleAt(s, i); ok {
+				n++
+				i += nb
+				if n > w {
+					return w + 1
+				}
+				continue
+			}
+			return lipgloss.Width(s)
 		default:
 			if n > w {
 				return w + 1

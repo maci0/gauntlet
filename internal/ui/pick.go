@@ -1056,7 +1056,8 @@ func (p *picker) argv() []string {
 // leftovers by name with the -review suffix dropped, as the flag allows.
 func (p *picker) reviewArgs() string {
 	all := p.knownReviews
-	if p.chosen() == 0 || (!p.suggest && p.chosen() == len(all)) {
+	chosen := p.chosen()
+	if chosen == 0 || (!p.suggest && chosen == len(all)) {
 		return ""
 	}
 	var parts []string

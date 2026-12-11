@@ -99,13 +99,14 @@ func bottomAnchor(rows []string, h int) string {
 // and spread, saying what this run would be rather than what it is doing.
 func (p *picker) renderHeader() string {
 	left := []string{wordmark()}
-	scope := fmt.Sprintf("%d of %d reviews", p.chosen(), len(p.knownReviews))
+	chosen := p.chosen()
+	scope := fmt.Sprintf("%d of %d reviews", chosen, len(p.knownReviews))
 	switch {
-	case p.suggest && p.chosen() > 0:
-		scope = fmt.Sprintf("agent-picked, %d also scheduled", p.chosen())
+	case p.suggest && chosen > 0:
+		scope = fmt.Sprintf("agent-picked, %d also scheduled", chosen)
 	case p.suggest:
 		scope = "agent-picked reviews"
-	case p.chosen() == 0:
+	case chosen == 0:
 		// Nothing picked is not an empty run: it is every review, which is
 		// what the composed command says by saying nothing.
 		scope = fmt.Sprintf("all %d reviews", len(p.knownReviews))
