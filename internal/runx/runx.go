@@ -48,13 +48,25 @@ const WaitGrace = 10 * time.Second
 // Writer keeps at most Limit bytes, then discards the rest so a pipe does
 // not back-pressure the child into a hang. Hit is set once the cap is
 // exceeded, so the caller can refuse a truncated listing.
+//
+// Write and Bytes/String are safe for concurrent use after construction
+// (Limit fixed): exec's copying goroutine writes while a caller may still
+// read, and the mutex makes that interleaving a defined snapshot instead
+// of interleaved buffer surgery. Bytes returns a copy, since the buffer's
+// own slice would alias the next Write. Hit is the one field a caller
+// reads directly, so its read is ordered only after the copy goroutines
+// have been joined (cmd.Run returning) — the way every caller here uses
+// it; a read concurrent with Write still races on it.
 type Writer struct {
+	mu    sync.Mutex
 	buf   bytes.Buffer
 	Limit int
 	Hit   bool
 }
 
 func (w *Writer) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.Limit <= 0 {
 		return w.buf.Write(p)
 	}
@@ -72,8 +84,17 @@ func (w *Writer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (w *Writer) Bytes() []byte  { return w.buf.Bytes() }
-func (w *Writer) String() string { return w.buf.String() }
+func (w *Writer) Bytes() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]byte(nil), w.buf.Bytes()...)
+}
+
+func (w *Writer) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
 
 // KillGroup signals the whole process group, falling back to the process itself
 // when the group is already gone. It returns the last failure so a caller that

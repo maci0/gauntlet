@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -28,6 +29,34 @@ func TestWriterKeepsThenDiscards(t *testing.T) {
 	n, err = w.Write([]byte("more"))
 	if err != nil || n != 4 || w.String() != "hello wo" {
 		t.Fatalf("discarded write: %d %v %q", n, err, w.String())
+	}
+}
+
+// Concurrent Write with Bytes/String reads is the interleaving exec's
+// copying goroutine allows; before the mutex this raced on the buffer.
+func TestWriterConcurrentWriteAndRead(t *testing.T) {
+	w := &Writer{Limit: 1 << 20}
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 500; j++ {
+				if _, err := w.Write([]byte("hello\n")); err != nil {
+					t.Error(err)
+					return
+				}
+				_ = w.String()
+				_ = w.Bytes()
+			}
+		}()
+	}
+	wg.Wait()
+	if w.Hit {
+		t.Fatal("Hit set under the limit")
+	}
+	if got := len(w.Bytes()); got != 4*500*len("hello\n") {
+		t.Fatalf("len = %d, want %d", got, 4*500*len("hello\n"))
 	}
 }
 
