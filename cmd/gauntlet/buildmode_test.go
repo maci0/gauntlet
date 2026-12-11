@@ -4,6 +4,7 @@
 package main
 
 import (
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -14,8 +15,11 @@ import (
 // name that mode: -race and -cover appear only when passed, so their
 // absence is uninstrumented, and the recorded -tags and CGO_ENABLED ride
 // along because `make bench` (CGO off) and a shipped or TAGS-selected
-// build differ there while reading alike as plain otherwise. No build
-// info at all names nothing rather than guessing a mode nobody recorded.
+// build differ there while reading alike as plain otherwise. The recorded
+// GOAMD64 or GOARM64 rides along for the same reason: the shipped level
+// is v1 or v8.0, and a v3 build timed beside it read alike as plain while
+// carrying different bytes. No build info at all names nothing rather
+// than guessing a mode nobody recorded.
 func TestBuildMode(t *testing.T) {
 	with := func(pairs ...string) *debug.BuildInfo {
 		bi := &debug.BuildInfo{}
@@ -39,6 +43,11 @@ func TestBuildMode(t *testing.T) {
 		{"a different tag set reads unlike the shipped one", with("CGO_ENABLED", "0", "-tags", "notoktop"), "plain+tags=notoktop+cgo=0"},
 		{"no tags recorded names no tag set", with("CGO_ENABLED", "0"), "plain+cgo=0"},
 		{"an unrecorded cgo value names no cgo", with("CGO_ENABLED", ""), "plain"},
+		{"shipped amd64 level is named", with("CGO_ENABLED", "0", "GOAMD64", "v1"), "plain+cgo=0+amd64=v1"},
+		{"a wider amd64 level reads unlike the shipped one", with("CGO_ENABLED", "0", "GOAMD64", "v3"), "plain+cgo=0+amd64=v3"},
+		{"shipped arm64 level is named", with("GOARM64", "v8.0"), "plain+arm64=v8.0"},
+		{"a wider arm64 level reads unlike the shipped one", with("GOARM64", "v9.0"), "plain+arm64=v9.0"},
+		{"no level recorded names no level", with("-compiler", "gc"), "plain"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -53,11 +62,24 @@ func TestBuildMode(t *testing.T) {
 	// instrumentation word: an empty answer here would mean the version
 	// document dropped the field for a binary that does record how it was
 	// built, and a lead word outside the set would mean a mode nobody
-	// pinned. The tags and cgo it carries are the test invocation's own,
-	// so only their presence is checked, not their values.
+	// pinned. The tags, cgo, and level it carries are the test invocation's
+	// own, so only their presence is checked, not their values.
 	got := buildModeOf()
 	lead, _, _ := strings.Cut(got, "+")
 	if lead != "plain" && lead != "race" && lead != "cover" && lead != "race+cover" {
 		t.Fatalf("buildModeOf() = %q, want a recorded mode for this binary", got)
+	}
+	// The level this binary actually recorded must be named: a mode that
+	// dropped it would read a native or wider build alike as the shipped
+	// level, which is the gap the table above pins for synthetic settings.
+	arch := ""
+	switch runtime.GOARCH {
+	case "amd64":
+		arch = "amd64="
+	case "arm64":
+		arch = "arm64="
+	}
+	if arch != "" && !strings.Contains(got, "+"+arch) {
+		t.Fatalf("buildModeOf() = %q, want the recorded %s level named", got, arch)
 	}
 }

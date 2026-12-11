@@ -127,15 +127,20 @@ func resolveStamped(stamped string, bi *debug.BuildInfo) string {
 // `make bench` and a shipped build differ in them (bench pins CGO off;
 // TAGS=notoktop or an empty TAGS drops a driver or transcript reading), and
 // a mode that named only instrumentation read those builds alike as
-// "plain", so a figure from one passed for a figure from the other. No
-// build info at all (a fixture carrying none) names nothing rather than
-// guessing.
+// "plain", so a figure from one passed for a figure from the other. The
+// recorded GOAMD64 or GOARM64 travels for the same reason: the shipped
+// level is v1 or v8.0, and a GOAMD64=v3 build beside it read alike as
+// "plain" while carrying different, wider instruction encodings, so a
+// figure timed on the v3 binary passed for a shipped-level figure. A
+// binary recorded at no level names none rather than guessing the host's.
+// No build info at all (a fixture carrying none) names nothing rather
+// than guessing.
 func buildMode(bi *debug.BuildInfo) string {
 	if bi == nil {
 		return ""
 	}
 	var race, cover bool
-	var tags, cgo string
+	var tags, cgo, level string
 	for _, s := range bi.Settings {
 		switch s.Key {
 		case "-race":
@@ -146,6 +151,10 @@ func buildMode(bi *debug.BuildInfo) string {
 			tags = s.Value
 		case "CGO_ENABLED":
 			cgo = s.Value
+		case "GOAMD64":
+			level = "amd64=" + s.Value
+		case "GOARM64":
+			level = "arm64=" + s.Value
 		}
 	}
 	var parts []string
@@ -165,6 +174,9 @@ func buildMode(bi *debug.BuildInfo) string {
 	switch cgo {
 	case "0", "1":
 		parts = append(parts, "cgo="+cgo)
+	}
+	if level != "" {
+		parts = append(parts, level)
 	}
 	return strings.Join(parts, "+")
 }
