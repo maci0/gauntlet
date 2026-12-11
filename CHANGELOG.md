@@ -22,6 +22,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.61.2
+
+### Fixed
+
+- The release build checks the full build mode the binary reports; 1.61.0
+  and 1.61.1 failed that check and published no binaries.
+
 ## 1.61.1
 
 ### Security
