@@ -522,12 +522,16 @@ func maybeProgress(s, start string) bool {
 	if hasAnchoredWordIn(start, &progressByFirst) {
 		return true
 	}
-	for n, i := 0, 0; n < maxProgressRunes && i < len(start); n++ {
-		r, size := utf8.DecodeRuneInString(start[i:])
-		if r >= 0x80 {
+	// Byte scan, not rune decode: before the first non-ASCII byte every
+	// rune is one byte, so the first non-ASCII rune of the window starts
+	// within its first maxProgressRunes bytes, and any byte >= 0x80
+	// there is such a rune's lead. A non-ASCII byte past that window
+	// cannot be part of a verb. The equivalence is pinned by
+	// TestProgressPrefilterDeferToFoldedVerbs.
+	for i := 0; i < maxProgressRunes && i < len(start); i++ {
+		if start[i] >= 0x80 {
 			return true
 		}
-		i += size
 	}
 	return false
 }
