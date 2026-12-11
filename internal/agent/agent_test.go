@@ -108,7 +108,11 @@ func TestParseSpecsNormalizesBeforeFolding(t *testing.T) {
 	if err := Register(name, Custom{Argv: []string{"isik", "-p", "{prompt}"}}); err != nil {
 		t.Fatal(err)
 	}
-	defer Unregister(name)
+	// Unregister the same spelling the registry holds the name under (the
+	// folded want), not the composed input: unregistering by a different
+	// spelling would be exactly the fold-key bug this test pins, and a
+	// leaked registration would pollute every later test in the package.
+	defer Unregister(want)
 	for _, spelling := range []string{name, nfd} {
 		got, err := ParseSpecs(spelling)
 		if err != nil {
@@ -1121,48 +1125,49 @@ func TestBuildCmdRefusesAPromptOverTheArgvLimit(t *testing.T) {
 
 func TestParseUsage(t *testing.T) {
 	cases := []struct {
-		name      string
-		in        string
-		wantOut   int
-		wantTotal int
+		name         string
+		in           string
+		wantOut      int
+		wantThinking int
+		wantTotal    int
 	}{
-		{"json output", `{"usage":{"output_tokens":1234,"input_tokens":9}}`, 1234, -1},
-		{"camel case", `"outputTokens": 7_000`, 7000, -1},
-		{"codex summary", "tokens used: 12,345", -1, 12345},
-		{"session total json", `{"total_tokens":555}`, -1, 555},
+		{"json output", `{"usage":{"output_tokens":1234,"input_tokens":9}}`, 1234, -1, -1},
+		{"camel case", `"outputTokens": 7_000`, 7000, -1, -1},
+		{"codex summary", "tokens used: 12,345", -1, -1, 12345},
+		{"session total json", `{"total_tokens":555}`, -1, -1, 555},
 		// microagent's own contract: one cumulative usage line per response.
 		{"microagent usage line",
 			`{"type":"usage","usage":{"prompt_tokens":910,"completion_tokens":18,"reasoning_tokens":0,"total_tokens":928}}`,
-			18, 928},
-		{"line form output", "\nOutput tokens: 42\n", 42, -1},
-		{"line form total", "\nTotal tokens: 77\n", -1, 77},
-		{"sentence punctuation", "tokens used: 12,345.", -1, 12345},
-		{"cumulative max wins", `"output_tokens":10 ... "output_tokens":90`, 90, -1},
+			18, 0, 928},
+		{"line form output", "\nOutput tokens: 42\n", 42, -1, -1},
+		{"line form total", "\nTotal tokens: 77\n", -1, -1, 77},
+		{"sentence punctuation", "tokens used: 12,345.", -1, -1, 12345},
+		{"cumulative max wins", `"output_tokens":10 ... "output_tokens":90`, 90, -1, -1},
 		// A review reading source or transcripts prints other people's
 		// sentinels; taken as a count, one of those overflows the run total.
-		{"absurd counter ignored", `{"usage":{"total_tokens":9223372036854775807}}`, -1, -1},
-		{"absurd counter does not hide a real one", `"output_tokens":123456789012345 "output_tokens":900`, 900, -1},
-		{"fractional output ignored", `{"output_tokens":1.9}`, -1, -1},
-		{"exponential output ignored", `{"output_tokens":1e12}`, -1, -1},
-		{"hex output ignored", `{"output_tokens":0x10}`, -1, -1},
-		{"hex total ignored", "tokens used: 0x10", -1, -1},
+		{"absurd counter ignored", `{"usage":{"total_tokens":9223372036854775807}}`, -1, -1, -1},
+		{"absurd counter does not hide a real one", `"output_tokens":123456789012345 "output_tokens":900`, 900, -1, -1},
+		{"fractional output ignored", `{"output_tokens":1.9}`, -1, -1, -1},
+		{"exponential output ignored", `{"output_tokens":1e12}`, -1, -1, -1},
+		{"hex output ignored", `{"output_tokens":0x10}`, -1, -1, -1},
+		{"hex total ignored", "tokens used: 0x10", -1, -1, -1},
 		// A separator separates: leading, trailing, doubled, or mixed
 		// groupings are not a count some agent printed.
-		{"mixed separators refused", `"output_tokens":1_2,345`, -1, -1},
-		{"trailing separator trimmed", `"output_tokens":12,345,"`, 12345, -1},
-		{"doubled comma refused", `"output_tokens":1,,2`, -1, -1},
-		{"doubled underscore refused", `"output_tokens":1__2`, -1, -1},
-		{"malformed count hides no real one", `"output_tokens":1,,2 "output_tokens":90`, 90, -1},
-		{"fractional total ignored", "Total tokens: 12.5", -1, -1},
-		{"exponential total ignored", "tokens used: 2E+12", -1, -1},
-		{"invalid count does not hide a real one", `"output_tokens":90 "output_tokens":123.5`, 90, -1},
-		{"nothing", "no usage here", -1, -1},
+		{"mixed separators refused", `"output_tokens":1_2,345`, -1, -1, -1},
+		{"trailing separator trimmed", `"output_tokens":12,345,"`, 12345, -1, -1},
+		{"doubled comma refused", `"output_tokens":1,,2`, -1, -1, -1},
+		{"doubled underscore refused", `"output_tokens":1__2`, -1, -1, -1},
+		{"malformed count hides no real one", `"output_tokens":1,,2 "output_tokens":90`, 90, -1, -1},
+		{"fractional total ignored", "Total tokens: 12.5", -1, -1, -1},
+		{"exponential total ignored", "tokens used: 2E+12", -1, -1, -1},
+		{"invalid count does not hide a real one", `"output_tokens":90 "output_tokens":123.5`, 90, -1, -1},
+		{"nothing", "no usage here", -1, -1, -1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			u := ParseUsage([]byte(c.in))
-			if u.Output != c.wantOut || u.Total != c.wantTotal {
-				t.Fatalf("got %+v, want output=%d total=%d", u, c.wantOut, c.wantTotal)
+			if u.Output != c.wantOut || u.Thinking != c.wantThinking || u.Total != c.wantTotal {
+				t.Fatalf("got %+v, want output=%d thinking=%d total=%d", u, c.wantOut, c.wantThinking, c.wantTotal)
 			}
 		})
 	}
@@ -1603,10 +1608,18 @@ func TestParseUsagePicksUpThinkingTokens(t *testing.T) {
 	if u.Output != 900 || u.Thinking != 300 {
 		t.Fatalf("got %+v", u)
 	}
-	// An agent that reports no reasoning share leaves it at zero, which is not
-	// the same as claiming zero thinking happened.
-	if q := ParseUsage([]byte(`{"usage":{"output_tokens":5}}`)); q.Thinking > 0 {
-		t.Fatalf("invented a reasoning share: %+v", q)
+	// An agent that reports no reasoning share leaves Thinking at -1, the
+	// same "unreported" sentinel Output and Total use: a bare > 0 check
+	// would also pass the fabricated 0, and consumers taking
+	// max(Thinking, 0) then read "no reasoning reported" as "zero reasoning
+	// happened", which the summary prints as a measured 0%.
+	if q := ParseUsage([]byte(`{"usage":{"output_tokens":5}}`)); q.Thinking != -1 {
+		t.Fatalf("unreported reasoning share = %+v, want Thinking -1 (unreported)", q)
+	}
+	// A tail with no oken at all takes the gate's early return, which must
+	// carry the same sentinel rather than a fabricated 0.
+	if q := ParseUsage([]byte("no usage here")); q.Thinking != -1 {
+		t.Fatalf("gated-out tail = %+v, want Thinking -1 (unreported)", q)
 	}
 }
 
