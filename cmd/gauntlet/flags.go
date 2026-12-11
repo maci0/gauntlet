@@ -1491,11 +1491,8 @@ func isFlagSet(fs *flag.FlagSet, names ...string) bool {
 		if set {
 			return
 		}
-		for _, n := range names {
-			if f.Name == n {
-				set = true
-				break
-			}
+		if slices.Contains(names, f.Name) {
+			set = true
 		}
 	})
 	return set

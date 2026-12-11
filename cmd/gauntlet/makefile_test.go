@@ -1673,11 +1673,12 @@ func TestMakefileReproComparesTheWholeAssetSet(t *testing.T) {
 // HOME and told the caller the problem was tests.
 func TestToolchainPreflightsDoNotRequireTheTestScratchDirectory(t *testing.T) {
 	// The prerequisite line is the one that opens a target's rule, the line
-	// that carries its order-only dependencies.
+	// that carries its order-only dependencies; a target-specific variable
+	// line (`bench: TESTFLAGS :=`) comes before it and is skipped.
 	dependencies := func(target string) string {
 		text := makefileText(t)
 		for line := range strings.SplitSeq(text, "\n") {
-			if strings.HasPrefix(line, target+":") {
+			if strings.HasPrefix(line, target+":") && !strings.Contains(line, "=") {
 				return line
 			}
 		}
