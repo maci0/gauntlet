@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.60.0
+
 ### Added
 
 - OpenTelemetry export: with `OTEL_EXPORTER_OTLP_ENDPOINT` set, a review run
