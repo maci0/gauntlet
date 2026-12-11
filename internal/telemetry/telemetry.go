@@ -744,11 +744,20 @@ type spanStatus struct {
 }
 
 // nanos is t in Unix nanoseconds as OTLP/JSON spells it, without
-// UnixNano's 1678-2262 wrap: seconds*1e9+remainder overflows int64
-// there, so the product is built in big arithmetic from the Unix
-// seconds and the in-second remainder (both always in range).
+// UnixNano's 1678-2262 wrap: outside int64 range the product is
+// built in big arithmetic from the Unix seconds and the in-second
+// remainder (both always in range). Inside, FormatInt(UnixNano)
+// is exact (1 alloc vs the big path's several).
 func nanos(t time.Time) string {
-	v := new(big.Int).SetInt64(t.Unix())
+	sec := t.Unix()
+	// sec*1e9+nanosecond (nanosecond in [0,1e9)) fits int64 for
+	// sec in [-9223372036, 9223372035]; sec == 9223372036 only for
+	// remainders <= 854775807, so it takes the big path too. The
+	// bound covers every real run timestamp.
+	if sec >= -9223372036 && sec < 9223372036 {
+		return strconv.FormatInt(t.UnixNano(), 10)
+	}
+	v := new(big.Int).SetInt64(sec)
 	v.Mul(v, big.NewInt(1_000_000_000))
 	v.Add(v, big.NewInt(int64(t.Nanosecond())))
 	return v.String()
