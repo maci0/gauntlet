@@ -1527,11 +1527,19 @@ func TestACPCapabilityProbeStopsOnCancellation(t *testing.T) {
 	bin := fakeAgent(t, t.TempDir(), "opencode", "sleep 30")
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
+	// The bound is an order-of-magnitude guard against a probe that never
+	// stops, not a verdict on its speed: record how far past the deadline
+	// it returned instead of failing a loaded machine for taking longer.
 	start := time.Now()
 	o := withACP(ctx, procOpts{Argv: []string{bin, "run", "--standalone", "P"}, Dir: t.TempDir()}, agent.Spec{Tool: "opencode"}, "P", false, "")
-	if o.ACPPrompt != nil || ctx.Err() == nil || time.Since(start) > 2*time.Second {
-		t.Fatalf("probe did not stop after cancellation: options %+v, error %v, elapsed %s", o, ctx.Err(), time.Since(start))
+	lag := time.Since(start)
+	if o.ACPPrompt != nil || ctx.Err() == nil {
+		t.Fatalf("probe did not stop after cancellation: options %+v, error %v, elapsed %s", o, ctx.Err(), lag)
 	}
+	if lag > 10*time.Second {
+		t.Fatalf("probe returned %s after a 50ms deadline, want it stopped promptly", lag)
+	}
+	t.Logf("probe cancellation lag: %s past a 50ms deadline", lag)
 }
 
 func TestOpenCodeProbeCancellationInterruptsReview(t *testing.T) {

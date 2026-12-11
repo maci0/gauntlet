@@ -155,6 +155,10 @@ func TestSandboxRootsIgnoreRelativeOpenCodeConfig(t *testing.T) {
 }
 
 func TestSandboxRootsGrantThePlatformTempDir(t *testing.T) {
+	// Pin HOME: the claude state root is prepared under it, and this case
+	// judges the temp grant, not whether the host's HOME is writable. Every
+	// sibling case that needs a state root already pins its own.
+	t.Setenv("HOME", t.TempDir())
 	base := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	// A temp directory of its own, so the test discriminates on both claimed
@@ -201,6 +205,7 @@ func TestSandboxRootsGrantThePlatformTempDir(t *testing.T) {
 // down every sandboxed review on a host whose TMPDIR had been cleaned up, on
 // a rule the design states as skipped rather than fatal.
 func TestSandboxRootsSkipAMissingTempDir(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	base := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("TMPDIR", filepath.Join(base, "no-such-tmp"))

@@ -101,24 +101,28 @@ func BenchmarkIndexScan(b *testing.B) {
 	for _, rows := range []int{100, 1000, 10000} {
 		b.Run(label(rows), func(b *testing.B) {
 			seedIndex(b, rows)
-			// The rows are there to be walked: a scan that never opens the
-			// file still finds nothing, so without this the case would time
-			// an empty read and report a fast walk of an index it does not
-			// touch.
-			if found, err := scanIndexFor("r0"); err != nil || !found {
-				b.Fatalf("seeded index did not name r0: found=%v err=%v", found, err)
+			// The timed needle sits on the last row, so each iteration walks
+			// the whole file before it can answer. An absent needle would
+			// walk it too, but a scan that stopped at the first row would
+			// still answer absent correctly (not found) and time a prefix as
+			// a speed-up; the last-row needle fails that probe. A scan that
+			// never opens the file still finds nothing, so the probe also
+			// covers the empty read.
+			last := "r" + strconv.Itoa(rows-1)
+			if found, err := scanIndexFor(last); err != nil || !found {
+				b.Fatalf("seeded index did not name %s: found=%v err=%v", last, found, err)
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				// The answer is kept rather than dropped, and the absent run
-				// has to stay absent: a walk that stopped looking would report
+				// The answer is kept rather than dropped, and the last row
+				// has to stay found: a walk that stopped looking would report
 				// the not-found path as the cost of a whole scan.
-				switch found, err := scanIndexFor("absent"); {
+				switch found, err := scanIndexFor(last); {
 				case err != nil:
 					b.Fatal(err)
-				case found:
-					b.Fatal("the index named a run it does not carry")
+				case !found:
+					b.Fatalf("the index lost its last row %s", last)
 				}
 			}
 		})
@@ -156,16 +160,35 @@ func BenchmarkAllJournals(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
+			// Count, identity, and order are the work: a walk that returned
+			// rows-many empty entries, or this batch unsorted, would pass a
+			// count-only probe and time less than the listing it names.
 			got, err := allJournals()
 			if err != nil || len(got) != rows {
 				b.Fatalf("seeded %d journals, listed %d (%v)", rows, len(got), err)
 			}
+			for i, j := range got {
+				if j.id == "" || j.path == "" {
+					b.Fatalf("listed journal %d has an empty id or path: %+v", i, j)
+				}
+				// Seeded ids differ by second, so text order is newest-first
+				// order here; same-second pid ordering is pinned by its own
+				// tests, not by this probe.
+				if i > 0 && j.id >= got[i-1].id {
+					b.Fatalf("listed journals not newest-first at %d: %q then %q", i, got[i-1].id, j.id)
+				}
+			}
+			want := got
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
 				got, err := allJournals()
 				if err != nil || len(got) != rows {
 					b.Fatalf("listed %d (%v)", len(got), err)
+				}
+				if got[0].id != want[0].id || got[len(got)-1].id != want[len(want)-1].id {
+					b.Fatalf("listing changed: first %q, last %q, want %q..%q",
+						got[0].id, got[len(got)-1].id, want[0].id, want[len(want)-1].id)
 				}
 			}
 		})
@@ -189,8 +212,8 @@ func BenchmarkNewestJournal(b *testing.B) {
 		}
 	}
 	id, _, ok, err := newestJournal()
-	if !ok || err != nil || id == "" {
-		b.Fatalf("newest = %q, %v, %v", id, ok, err)
+	if !ok || err != nil || id == "" || id != NewRunID(base.Add(999*time.Second)) {
+		b.Fatalf("newest = %q, %v, %v, want the last seeded run", id, ok, err)
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
