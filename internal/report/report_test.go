@@ -46,10 +46,31 @@ func TestReporterStampsUntimedLinesFromItsClock(t *testing.T) {
 		t.Fatalf("timed line = %q, want %q", got, want)
 	}
 	out.Reset()
+	// Exact shape, not HasPrefix+Contains: "["+any garbage+"] wall" would
+	// pass the loose form, letting a broken Clock (wrong offset, zero
+	// instant 00:00:00+0000, dropped zone) through. The stamp must be a
+	// 13-char humanize.Clock value bracketed, then " wall\n", and it must
+	// read within a second of time.Now() — the fallback is wall time, so
+	// a zero-instant or epoch stamp is the bug this clause guards.
 	plain := &Reporter{Out: &out}
+	before := time.Now().Add(-time.Second)
 	plain.handle(runner.Event{Kind: runner.EvLog, Text: "wall"})
-	if got := out.String(); !strings.HasPrefix(got, "[") || !strings.Contains(got, "wall") {
-		t.Fatalf("an unconfigured Reporter printed %q", got)
+	after := time.Now().Add(time.Second)
+	got := out.String()
+	clockStr, ok := strings.CutSuffix(strings.TrimPrefix(got, "["), "] wall\n")
+	if !ok || len(got) != 21 || got[0] != '[' || got[14] != ']' || len(clockStr) != 13 {
+		t.Fatalf("an unconfigured Reporter printed %q, want \"[<13-char Clock>] wall\\n\"", got)
+	}
+	// The 13-char stamp must be Clock of an instant in [before, after]
+	// (Clock drops sub-second part, so enumerate the seconds that window
+	// spans): a zero-instant stamp (00:00:00…) or a fixed-offset bug
+	// lands outside it.
+	wantStamps := map[string]bool{}
+	for at := before.Truncate(time.Second); !at.After(after); at = at.Add(time.Second) {
+		wantStamps[humanize.Clock(at)] = true
+	}
+	if !wantStamps[clockStr] {
+		t.Fatalf("unconfigured Reporter stamp %q not a wall-clock Clock value in [%v, %v] (got %q)", clockStr, before, after, got)
 	}
 }
 

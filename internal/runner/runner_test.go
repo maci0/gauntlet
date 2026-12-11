@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1119,19 +1121,49 @@ func TestLockNoteAndReleaseDoNotRace(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
+	var notes atomic.Int64
+	// Release waits for a rendezvous, not a 1ms sleep: on a loaded host
+	// the sleep can fire before any Note runs, and the test then passes
+	// (race detector sees no overlap) having exercised nothing it
+	// claims. The overlap is real only once at least one Note is in
+	// flight when Release contends for mu.
+	noteInFlight := make(chan struct{})
+	var noteOnce sync.Once
 	for range 8 {
 		wg.Go(func() {
 			for range 50 {
+				noteOnce.Do(func() { close(noteInFlight) })
+				notes.Add(1)
 				lock.Note("running a-review")
 			}
 		})
 	}
 	wg.Go(func() {
-		time.Sleep(time.Millisecond)
+		<-noteInFlight
 		lock.Release()
 	})
 	wg.Wait()
 	lock.Release()
+	if notes.Load() == 0 {
+		t.Fatal("no Note ran: the release overlapped nothing")
+	}
+	if lock.fd != -1 {
+		t.Fatalf("lock fd = %d after Release, want -1 (released)", lock.fd)
+	}
+	data, err := os.ReadFile(LockPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("lock file = %q after Release, want empty (note cleared)", data)
+	}
+	// Re-acquire must succeed: Release dropped the flock and freed the
+	// registry slot, so a successor is not refused by a stale holder.
+	again, err := Acquire(LockPath(dir))
+	if err != nil {
+		t.Fatalf("re-acquire after Release failed: %v", err)
+	}
+	again.Release()
 }
 
 // A review whose agent dies once is rerun on the same agent after a wait, and
@@ -3070,7 +3102,41 @@ func TestSplitScopeLeaderPanicWakesWaiters(t *testing.T) {
 	}()
 	// Park the waiter on the claimed cut, then retire it the way the
 	// leader panic path does: shared err first, then end, then close.
-	time.Sleep(50 * time.Millisecond)
+	// splitInflight already holds the leader's entry, so polling it
+	// cannot tell a parked waiter from the claim itself, and a fixed
+	// 50ms sleep races the goroutine reaching <-done on a loaded host:
+	// if endCut+close run first, the waiter misses the claim, becomes a
+	// second leader, and lists instead of reading the shared error.
+	// Poll goroutine stacks for a splitScope frame blocked on a channel
+	// receive — the only state that proves it parked.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		parked := false
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		for n == len(buf) {
+			buf = make([]byte, 2*len(buf))
+			n = runtime.Stack(buf, true)
+		}
+		stacks := string(buf[:n])
+		for _, block := range strings.Split(stacks, "\n\n") {
+			if strings.Contains(block, "splitScope") && (strings.Contains(block, "chan receive") || strings.Contains(block, "[select]:")) {
+				parked = true
+				break
+			}
+		}
+		if parked {
+			break
+		}
+		select {
+		case err := <-waiterErr:
+			t.Fatalf("waiter left splitScope before parking on the claimed cut: %v", err)
+		case <-time.After(time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the waiter never parked on the claimed cut; stacks:\n%s", stacks[:min(len(stacks), 4096)])
+		}
+	}
 	cut.err = errors.New("split cut panicked: injected")
 	endCut(r, key, cut)
 	close(cut.done)
