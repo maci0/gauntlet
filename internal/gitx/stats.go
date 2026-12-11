@@ -10,7 +10,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sync"
 	"time"
 
@@ -23,8 +22,6 @@ type Stats struct {
 }
 
 var (
-	insRe   = regexp.MustCompile(`(\d+) insertion`)
-	delRe   = regexp.MustCompile(`(\d+) deletion`)
 	nulByte = []byte{0}
 	nlByte  = []byte{'\n'}
 )
@@ -44,9 +41,9 @@ const maxPlausibleCount uint64 = 1 << 40
 // that deleted nine quintillion lines. Zero is the miss: it is the value a
 // misparse and an absent count already read as.
 func parseCount(b []byte) int {
-	// Digit loop over the regex capture directly: string(b) copied
-	// the capture for ParseUint on every shortstat, and the capture
-	// is digits by construction (`\d+`), so no copy is owed.
+	// Digit loop over the capture directly: string(b) copied the
+	// capture for ParseUint on every shortstat, and the capture is
+	// digits by construction, so no copy is owed.
 	if len(b) == 0 {
 		return 0
 	}
@@ -89,12 +86,29 @@ func addLinesSaturating(a, b int) int {
 
 // parseShortstat reads the counts out of a `git diff --shortstat` output.
 func parseShortstat(out []byte) Stats {
+	// One scan for "<digits> insertion" and "<digits> deletion", first
+	// match each: Sample calls this on every (debounced) sample, and two
+	// regex scans over the same short line were the whole cost of the
+	// parse. The digit run is kept exactly as the regex capture was:
+	// parseCount applies the same bounds, and a digit cluster with no
+	// space+keyword after it is not a count, as the regex required.
 	var st Stats
-	if m := insRe.FindSubmatch(out); m != nil {
-		st.Ins = parseCount(m[1])
-	}
-	if m := delRe.FindSubmatch(out); m != nil {
-		st.Del = parseCount(m[1])
+	seenIns, seenDel := len(out) == 0, len(out) == 0
+	for i := 0; i < len(out) && !(seenIns && seenDel); i++ {
+		if out[i] < '0' || out[i] > '9' {
+			continue
+		}
+		j := i
+		for j < len(out) && out[j] >= '0' && out[j] <= '9' {
+			j++
+		}
+		switch {
+		case !seenIns && bytes.HasPrefix(out[j:], []byte(" insertion")):
+			st.Ins, seenIns = parseCount(out[i:j]), true
+		case !seenDel && bytes.HasPrefix(out[j:], []byte(" deletion")):
+			st.Del, seenDel = parseCount(out[i:j]), true
+		}
+		i = j - 1
 	}
 	return st
 }
