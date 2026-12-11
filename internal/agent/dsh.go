@@ -122,13 +122,17 @@ const dshDumpMaxBytes = 4 << 20
 // those (an explicit --bin alongside the fallback, an agent definition that
 // overrides the binary and one that does not), so the key is the whole argv.
 //
-// The probe runs under the lock: it costs a subprocess and a possible network
-// fetch, and two callers reaching it at once would pay it twice for one
-// answer.
+// The probe itself does not run under the lock: it costs a subprocess and a
+// possible network fetch (up to dshProbeTimeout), and holding the one lock
+// across it would serialize probes for unrelated launchers behind a hung
+// one. A per-key in-flight entry gives the dedup the lock used to: callers
+// for the same launcher wait for the one probe, callers for another probe
+// concurrently.
 var dshProbes = struct {
 	sync.Mutex
-	byBase map[string]dshProviderProbe
-}{byBase: map[string]dshProviderProbe{}}
+	byBase   map[string]dshProviderProbe
+	inflight map[string]chan struct{}
+}{byBase: map[string]dshProviderProbe{}, inflight: map[string]chan struct{}{}}
 
 // dshProviderProbe is one memoized probe: a result and its error, taken once
 // for one launcher argv, and the moment it was taken.
@@ -218,30 +222,47 @@ func dshDefaultProvider(base []string, now func() time.Time) (string, error) {
 		now = time.Now
 	}
 	key := strings.Join(base, "\x00")
-	dshProbes.Lock()
-	defer dshProbes.Unlock()
-	p, ok := dshProbes.byBase[key]
-	if ok {
-		if p.err == nil {
-			return p.provider, p.err
+	for {
+		dshProbes.Lock()
+		p, ok := dshProbes.byBase[key]
+		if ok {
+			if p.err == nil {
+				dshProbes.Unlock()
+				return p.provider, p.err
+			}
+			// The >= 0 half matters. A clock stepped backwards (an NTP correction, a
+			// manual set) leaves at in the future, and the age it produces is
+			// negative, which compares below the window for as long as the process
+			// lives: a failure is then kept forever and the launcher that a later
+			// probe would have resolved stays unresolvable for the rest of the run.
+			// gitx.Repo.Sample and normalize.Normalizer.allow guard the same way.
+			if age := now().Sub(p.at); age >= 0 && age < dshProbeRetry {
+				dshProbes.Unlock()
+				return p.provider, p.err
+			}
 		}
-		// The >= 0 half matters. A clock stepped backwards (an NTP correction, a
-		// manual set) leaves at in the future, and the age it produces is
-		// negative, which compares below the window for as long as the process
-		// lives: a failure is then kept forever and the launcher that a later
-		// probe would have resolved stays unresolvable for the rest of the run.
-		// gitx.Repo.Sample and normalize.Normalizer.allow guard the same way.
-		if age := now().Sub(p.at); age >= 0 && age < dshProbeRetry {
-			return p.provider, p.err
+		if done, flying := dshProbes.inflight[key]; flying {
+			dshProbes.Unlock()
+			<-done
+			continue
 		}
+		done := make(chan struct{})
+		dshProbes.inflight[key] = done
+		dshProbes.Unlock()
+
+		p = dshProviderProbe{at: now()}
+		p.provider, p.err = (*dumpDshConfig.Load())(base)
+
+		dshProbes.Lock()
+		if len(dshProbes.byBase) >= dshProbeMapMax {
+			clear(dshProbes.byBase)
+		}
+		dshProbes.byBase[key] = p
+		delete(dshProbes.inflight, key)
+		close(done)
+		dshProbes.Unlock()
+		return p.provider, p.err
 	}
-	p = dshProviderProbe{at: now()}
-	p.provider, p.err = (*dumpDshConfig.Load())(base)
-	if len(dshProbes.byBase) >= dshProbeMapMax {
-		clear(dshProbes.byBase)
-	}
-	dshProbes.byBase[key] = p
-	return p.provider, p.err
 }
 
 // DshDefaultProvider returns the headless profile's configured provider,
