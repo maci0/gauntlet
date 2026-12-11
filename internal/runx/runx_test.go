@@ -37,11 +37,9 @@ func TestWriterKeepsThenDiscards(t *testing.T) {
 func TestWriterConcurrentWriteAndRead(t *testing.T) {
 	w := &Writer{Limit: 1 << 20}
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for j := 0; j < 500; j++ {
+	for range 4 {
+		wg.Go(func() {
+			for range 500 {
 				if _, err := w.Write([]byte("hello\n")); err != nil {
 					t.Error(err)
 					return
@@ -49,7 +47,7 @@ func TestWriterConcurrentWriteAndRead(t *testing.T) {
 				_ = w.String()
 				_ = w.Bytes()
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if w.Hit {

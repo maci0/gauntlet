@@ -84,14 +84,10 @@ func (r *Repo) statusPorcelain(ctx context.Context, ownArtifacts map[string]bool
 	return nil
 }
 
-// isOwnArtifact reports whether p is one of the run's own artifacts. The real
-// path is consulted too, so a symlink pointing into the run's own tree is
-// recognized as well as a plain match. An empty set owns nothing.
-func isOwnArtifact(ownArtifacts map[string]bool, p string) bool {
-	return newOwnArtifactChecker(ownArtifacts).isOwn(p)
-}
-
-// ownArtifactChecker answers isOwnArtifact for many paths from one set.
+// ownArtifactChecker answers, for many paths from one set, whether a path
+// is one of the run's own artifacts. The real path is consulted too, so a
+// symlink pointing into the run's own tree is recognized as well as a plain
+// match. An empty set owns nothing.
 // EvalSymlinks stats every component of the path it resolves, so resolving
 // each status entry separately turned one git call into one symlink walk per
 // dirty file. The checker resolves each distinct parent directory once per

@@ -582,6 +582,22 @@ staticcheck: ## run every staticcheck check under $(TAGS)
 .PHONY: tidy
 tidy: | test-tmpdir
 tidy: ## fail unless go.mod and go.sum are exactly what go mod tidy writes
+# The module cache holds downloads a previous run verified, and on a fresh
+# machine tidy is often the first target to write a new entry there: an
+# unwritable GOMODCACHE (a read-only home, a stale root-owned cache, a
+# sandbox) otherwise arrives as a wall of 'permission denied' module errors
+# under a one-line 'never resolved' summary that names neither path nor fix.
+# Probe the directory itself (mkdir -p succeeds on an existing read-only
+# directory, so create and remove a file in it) and name the override;
+# a caller who sets GOMODCACHE in the environment is honoured by the probe.
+	@modcache="$$($(GO) env GOMODCACHE)"; \
+		probe="$$modcache/.doctor-writable-modcache.$$"; \
+		if ! (mkdir -p "$$modcache" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
+			echo "tidy: the Go module cache $$modcache is not writable, so 'go mod tidy' cannot resolve the module graph" >&2; \
+			echo "tidy: point GOMODCACHE at a directory you own and retry: GOMODCACHE=/path/to/modcache make tidy (or set it with 'go env -w GOMODCACHE=...')" >&2; \
+			exit 1; \
+		fi; \
+		rm -f "$$probe"
 	@out="$$(GOFLAGS=-mod=mod $(GO) mod tidy -diff)" || { \
 		echo "tidy: 'go mod tidy -diff' failed, so the module graph was never resolved" >&2; \
 		exit 1; \
@@ -1325,6 +1341,15 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		rm -f "$$probe"; ok "test scratch directory $(TMPDIR)"; \
 	else \
 		bad "a writable disk-backed test scratch directory ($(TMPDIR))" "set TMPDIR on the make command line; tests must not use a tmpfs or an ignored path inside this repository" "test, test-pkg, cover, ci, verify"; \
+	fi; \
+	modcache=""; command -v "$(GO)" >/dev/null 2>&1 && modcache=$$($(GO) env GOMODCACHE 2>/dev/null); \
+	if [ -n "$$modcache" ]; then \
+		mprobe="$$modcache/.doctor-writable-modcache.$$$$"; \
+		if mkdir -p "$$modcache" 2>/dev/null && (umask 077 && : >"$$mprobe") 2>/dev/null; then \
+			rm -f "$$mprobe"; ok "Go module cache $$modcache (the first build or tidy downloads there)"; \
+		else \
+			bad "a writable Go module cache ($$modcache)" "point GOMODCACHE at a directory you own: GOMODCACHE=/path/to/modcache make check (or 'go env -w GOMODCACHE=...'); a read-only home or stale root-owned cache otherwise fails tidy with permission errors" "build, tidy, check, test, ci, verify"; \
+		fi; \
 	fi; \
 	if command -v tar >/dev/null 2>&1 && command -v cmp >/dev/null 2>&1; then \
 		ok "tar and cmp (repro archives the tree twice and compares the binaries)"; \

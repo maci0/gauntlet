@@ -137,11 +137,10 @@ func (r *Repo) Sample(ctx context.Context, ownArtifacts map[string]bool) (Stats,
 
 	st := parseShortstat(diff)
 	var live []string
-	// One checker for the scan, not one per file: isOwnArtifact builds a
-	// fresh checker (and its parent-directory memo) on every call, so the
-	// EvalSymlinks walk per directory was paid for every untracked file
-	// instead of once per directory. The checker holds the set by
-	// reference and memoizes only within this scan, so the answer per file
+	// One checker for the scan, not one per file: a fresh checker (and its
+	// parent-directory memo) per call would pay the EvalSymlinks walk for
+	// every untracked file instead of once per directory. The checker holds
+	// the set by reference and memoizes only within this scan, so the answer
 	// is byte-identical to the per-file form.
 	checker := newOwnArtifactChecker(ownArtifacts)
 	for name := range bytes.SplitSeq(untracked, nulByte) {

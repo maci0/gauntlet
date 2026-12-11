@@ -315,10 +315,6 @@ type Runner struct {
 	tools   map[string]string
 	mergeMu sync.Mutex // serializes merges into the main tree
 
-	// retrySnap is the in-place tree as it was before the current review.
-	// Isolated reviews rewind a worktree to its base commit instead.
-	retrySnap gitx.Snapshot
-
 	loopMu    sync.Mutex
 	loopCount int
 

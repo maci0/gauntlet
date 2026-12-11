@@ -62,7 +62,7 @@ func TestFeedUnmeasuredTextStillClipsToThePane(t *testing.T) {
 	} {
 		m.feed = []feedLine{{text: text, kind: normalize.Plain}}
 		m.feedDirty = true
-		for _, line := range strings.Split(m.renderFeed(24, 2), "\n") {
+		for line := range strings.SplitSeq(m.renderFeed(24, 2), "\n") {
 			if w := lipgloss.Width(line); w > 24 {
 				t.Errorf("renderFeed(24) drew %d columns for %q:\n%s", w, text, line)
 			}

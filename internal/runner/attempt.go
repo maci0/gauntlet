@@ -240,16 +240,6 @@ func (r *Runner) shouldResume(spec agent.Spec, wt *gitx.Worktree) (bool, bool) {
 	return resume, sameTool == 1
 }
 
-// runReviewExcluding launches review, skipping the agents in exclude.
-// firstAttempt is the 1-based attempt number this call begins at, and attempt
-// counts the retries already made on this agent. They differ once a failed
-// agent is set aside: the next attempt is the next one in the run's sequence,
-// not a restart of it, and both the event stream and the log have to say so.
-func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, laneIdx int,
-	wt *gitx.Worktree, exclude map[agent.Spec]bool, firstAttempt, attempt int) Result {
-	return r.runReviewSnap(ctx, review, loopNo, laneIdx, wt, exclude, firstAttempt, attempt, gitx.Snapshot{})
-}
-
 func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneIdx int,
 	wt *gitx.Worktree, exclude map[agent.Spec]bool, firstAttempt, attempt int, snap gitx.Snapshot) Result {
 
@@ -691,29 +681,9 @@ func (r *Runner) retrySnapCall(ctx context.Context, review, note string, termina
 	return r.runReviewSnap(ctx, review, loopNo, laneIdx, wt, next, firstAttempt+attempt+1, 0, snap), true
 }
 
-// retryWithDifferentAgent hands the review straight to another agent, skipping
-// the same-agent attempts. It is for a command that would not build: the argv
-// is a pure function of the prompt and the spec, so a second build of the same
-// pair fails the same way, and only another CLI's flags can change the outcome
-// (a prompt over one CLI's argument limit is under another's).
-func (r *Runner) retryWithDifferentAgent(ctx context.Context, review string, loopNo, laneIdx int,
-	wt *gitx.Worktree, exclude map[agent.Spec]bool, failed agent.Spec, firstAttempt, attempt int) (Result, bool) {
-	return r.retryWithDifferentAgentSnap(ctx, review, loopNo, laneIdx, wt, gitx.Snapshot{}, exclude, failed, firstAttempt, attempt)
-}
-
 func (r *Runner) retryWithDifferentAgentSnap(ctx context.Context, review string, loopNo, laneIdx int,
 	wt *gitx.Worktree, snap gitx.Snapshot, exclude map[agent.Spec]bool, failed agent.Spec, firstAttempt, attempt int) (Result, bool) {
 	return r.retrySnapCall(ctx, review, "", false, loopNo, laneIdx, wt, snap, exclude, failed, firstAttempt, max(attempt, r.cfg.Retries))
-}
-
-// resetForRetry rewinds the checkout to what the first attempt saw before the
-// next one runs. Isolated reviews reset to the worktree's base commit; in-place
-// reviews restore the pre-review snapshot. It reports whether the retry may
-// proceed: a checkout that cannot be restored would make every later attempt
-// build on unknown state, so the review fails instead of committing something
-// no rerun could produce.
-func (r *Runner) resetForRetry(ctx context.Context, review string, loopNo, laneIdx int, wt *gitx.Worktree) bool {
-	return r.resetForRetrySnap(ctx, review, loopNo, laneIdx, wt, r.retrySnap)
 }
 
 func (r *Runner) resetForRetrySnap(ctx context.Context, review string, loopNo, laneIdx int, wt *gitx.Worktree, snap gitx.Snapshot) bool {

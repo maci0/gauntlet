@@ -466,7 +466,7 @@ func benchtimePinned(command string) bool {
 				continue
 			}
 		}
-		_, pinned := strings.CutSuffix(strings.Trim(value, `"'`+"`;"+"`"), "x")
+		_, pinned := strings.CutSuffix(strings.Trim(value, `"'`+"`"), "x")
 		if pinned {
 			return true
 		}

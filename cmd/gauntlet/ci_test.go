@@ -37,7 +37,7 @@ var (
 func TestMakefileLevelPinCannotBeOverriddenByGOFLAGS(t *testing.T) {
 	text := makefileText(t)
 	recipe := ""
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		if strings.Contains(line, "GOFLAGS :=") {
 			recipe = line
 			break

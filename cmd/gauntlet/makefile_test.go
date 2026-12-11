@@ -2142,6 +2142,59 @@ func TestWritableTestScratchDirectoryStillPasses(t *testing.T) {
 	}
 }
 
+// The module cache is where the first tidy or build downloads, and it is the
+// one writable directory the doctor and tidy preflights did not probe: a
+// read-only home or a stale root-owned cache made `make check` fail in tidy
+// with a wall of permission errors while `make doctor` reported every
+// prerequisite present. Both must name the cache and the GOMODCACHE override.
+func TestMakefileDoctorAndTidyProbeTheModuleCache(t *testing.T) {
+	text := makefileText(t)
+	for _, want := range []string{
+		"$(GO) env GOMODCACHE",
+		"a writable Go module cache",
+		"GOMODCACHE=/path/to/modcache",
+		"tidy: the Go module cache",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("Makefile must probe the module cache and name the override (%q)", want)
+		}
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root writes into a directory with mode 555")
+	}
+	modcache := filepath.Join(t.TempDir(), "modcache")
+	if err := os.MkdirAll(modcache, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(modcache, 0o755) })
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	for _, tc := range []struct {
+		target string
+		want   string
+	}{
+		{target: "doctor", want: "MISSING a writable Go module cache (" + modcache + ")"},
+		{target: "tidy", want: "tidy: the Go module cache " + modcache + " is not writable"},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			cmd := exec.CommandContext(ctx, "make", "--no-print-directory", tc.target)
+			cmd.Dir = moduleRoot(t)
+			env := without(cleanMakeEnv(), "GOMODCACHE=")
+			cmd.Env = append(env, "GOMODCACHE="+modcache)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("make %s with an unwritable GOMODCACHE reported success:\n%s", tc.target, out)
+			}
+			if !strings.Contains(string(out), tc.want) {
+				t.Errorf("make %s must name the unwritable module cache:\n%s", tc.target, out)
+			}
+			if !strings.Contains(string(out), "GOMODCACHE") {
+				t.Errorf("make %s must name the GOMODCACHE override:\n%s", tc.target, out)
+			}
+		})
+	}
+}
+
 // The help listing is the only index of the targets a contributor runs, and
 // its column was 14 wide: check-workflow-shell, the longest documented name,
 // overran it and ate the gap before its description, so the one target a

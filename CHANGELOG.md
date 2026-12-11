@@ -37,6 +37,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The Makefile now closes an inherited `GOOS`/`GOARCH`, so `make build` always
   produces the host binary it names instead of a foreign one, and `make clean`
   also removes `go test -c` binaries (`*.test`), which `.gitignore` now covers.
+- `make doctor` and `make tidy` now probe the Go module cache: an unwritable
+  `GOMODCACHE` (a read-only home or a stale root-owned cache) passed
+  `make doctor` and failed `make check` in `tidy` with permission errors that
+  named neither the path nor the `GOMODCACHE` override; both now name them.
 - `make test` and `make cover` no longer pass over a package with no test
   files in silence: `[no test files]` is refused by name beside
   `[no tests to run]`, so a package that loses its tests reads red. `make
