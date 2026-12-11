@@ -251,13 +251,13 @@ func (s *Stats) CommitFails() int {
 
 func (s *Stats) addCommitRun() {
 	s.mu.Lock()
-	s.commitRuns++
+	addSaturating(&s.commitRuns, 1)
 	s.mu.Unlock()
 }
 
 func (s *Stats) addCommitFail() {
 	s.mu.Lock()
-	s.commitFails++
+	addSaturating(&s.commitFails, 1)
 	s.mu.Unlock()
 }
 
@@ -289,7 +289,7 @@ func (s *Stats) fold(r Result) {
 	if r.Elapsed > 0 {
 		s.agentTime = addElapsed(s.agentTime, r.Elapsed)
 		addBounded(&s.timedTokens, r.Tokens)
-		s.timed++
+		addSaturating(&s.timed, 1)
 	}
 	// An empty status is publication metadata recovered without launching an
 	// agent. Counts and ByAgent have always skipped those, and skipping them
@@ -337,7 +337,7 @@ func (s *Stats) keepDetail(r Result) {
 	s.results = append(s.results, r)
 	if n := len(s.results) - s.resultsStart; n > maxDetailResults {
 		s.resultsStart += n - maxDetailResults
-		s.detailDropped += n - maxDetailResults
+		addSaturating(&s.detailDropped, n-maxDetailResults)
 	}
 }
 
@@ -479,21 +479,24 @@ type Counts struct {
 }
 
 func (c *Counts) tally(s Status) {
+	// Saturating, like Add: a bucket Seed or Add has already held at
+	// MaxInt from a handoff must not wrap negative on the next result,
+	// or the largest run would report fewer failures than it ran.
 	switch s {
 	case StatusOK:
-		c.OK++
+		addSaturating(&c.OK, 1)
 	case StatusFail:
-		c.Fail++
+		addSaturating(&c.Fail, 1)
 	case StatusTimeout:
-		c.Timeout++
+		addSaturating(&c.Timeout, 1)
 	case StatusSkipped:
-		c.Skipped++
+		addSaturating(&c.Skipped, 1)
 	case StatusInterrupted:
-		c.Interrupted++
+		addSaturating(&c.Interrupted, 1)
 	case StatusConflict:
-		c.Conflict++
+		addSaturating(&c.Conflict, 1)
 	default:
-		c.Other++
+		addSaturating(&c.Other, 1)
 	}
 }
 
