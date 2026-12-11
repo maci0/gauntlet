@@ -301,12 +301,20 @@ func secretHintsOf(s string) secretHints {
 	// it at its lead byte just as the old scan tripped at its first
 	// byte. The early return on all bits set keeps a line that hits
 	// everything at one scan; a no-secret line pays the one pass.
+	//
+	// The trigram switch keys on the first lowered byte in a small
+	// table instead of three lowered loads and a nine-arm array
+	// compare per byte: most bytes cannot start any hint trigram, so
+	// they leave after the range test. Lowering is s[i]|32, which also
+	// folds digits and punctuation onto letters ('0' -> 'p'); the
+	// table is indexed by the lowered byte and the full trigram is
+	// still checked, so the fold costs nothing and proves nothing.
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
 			return secretHints{url: h.url, assign: true, flagAuth: true, prefix: true}
 		}
-		if i+3 > len(s) {
-			break
+		if i+3 > len(s) || !secretTrigRound[s[i]|32] {
+			continue
 		}
 		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32
 		switch [3]byte{a, b, c} {
@@ -329,6 +337,15 @@ func secretHintsOf(s string) secretHints {
 		}
 	}
 	return h
+}
+
+// secretTrigRound marks lowered first bytes that can start a hint
+// trigram: ':' for "://", the assign/flagAuth starts, and the prefix
+// starts. Digits and punctuation fold onto letters under |32, so the
+// table is checked on the lowered byte and the switch still decides.
+var secretTrigRound = [256]bool{
+	':': true, 'a': true, 'b': true, 'c': true, 'g': true, 'k': true,
+	'p': true, 's': true, 't': true, 'x': true,
 }
 
 func mayCarrySecret(s string) bool {

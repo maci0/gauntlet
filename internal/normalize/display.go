@@ -229,13 +229,29 @@ func NewDisplayWriter(dst io.Writer) *DisplayWriter {
 // Write implements io.Writer, forwarding the line-structured form of whatever
 // p carries. It always reports len(p): a line the destination rejects comes
 // back as the error, which is where an io.Writer reports it.
+//
+// A complete line that arrives whole in p and needs no held prefix is
+// displayed in place, without copying p into held first: the copy bought
+// nothing for that line, since drain renders held[:cut] and then discards
+// it. Only a line split across writes, or one still growing past the
+// pending cap, goes through held.
 func (w *DisplayWriter) Write(p []byte) (int, error) {
 	n := len(p)
 	for {
 		i := bytes.IndexByte(p, '\n')
 		if i < 0 {
+			// Still growing: hold it, subject to the pending cap.
+			// Past the cap drain emits the oldest prefix now, so
+			// an endless line cannot grow without bound.
 			w.held = append(w.held, p...)
 			return n, w.drain("", false)
+		}
+		if len(w.held) == 0 {
+			if _, err := io.WriteString(w.dst, Display(string(p[:i]))+"\n"); err != nil {
+				return n, err
+			}
+			p = p[i+1:]
+			continue
 		}
 		w.held = append(w.held, p[:i]...)
 		if err := w.drain("\n", false); err != nil {

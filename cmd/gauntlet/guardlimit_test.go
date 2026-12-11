@@ -25,6 +25,10 @@ import (
 // limits rather than about any one of its steps.
 var releaseLimitRe = regexp.MustCompile(`--limit[= ]+(\d+)`)
 
+// releaseVersionRe counts published versions in CHANGELOG.md. Compiled
+// once at package level: an in-body MustCompile recompiles per run.
+var releaseVersionRe = regexp.MustCompile(`(?m)^## \d`)
+
 func TestReleaseTagGuardReadsTheWholePublishedSet(t *testing.T) {
 	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
 	i := strings.Index(text, "gh release list")
@@ -48,7 +52,7 @@ func TestReleaseTagGuardReadsTheWholePublishedSet(t *testing.T) {
 	// published set. The workflow limit itself must still be raised by hand
 	// before that point.
 	changelog := readRepoFile(t, filepath.Join(moduleRoot(t), "CHANGELOG.md"))
-	published := len(regexp.MustCompile(`(?m)^## \d`).FindAllString(changelog, -1))
+	published := len(releaseVersionRe.FindAllString(changelog, -1))
 	n, err := strconv.Atoi(limit[1])
 	if err != nil {
 		t.Fatalf("--limit %q is not a number: %v", limit[1], err)

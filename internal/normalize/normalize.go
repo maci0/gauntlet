@@ -373,11 +373,19 @@ func anchoredStart(s, symbols string) string {
 	return s
 }
 
-// hasAnchoredWord reports whether s starts with a word from words
-// (case-insensitively) at a word boundary, as the \b after each anchored
-// alternation in progressRe requires.
-func hasAnchoredWord(s string, words []string) bool {
-	for _, w := range words {
+// hasAnchoredWordIn reports whether s starts with a word from the
+// byFirst group (words bucketed by lowercased first byte) at a word
+// boundary, as the \b after each anchored alternation in progressRe
+// requires. Bucketing by first byte means a line whose head starts
+// with none of the listed words leaves after one lookup instead of a
+// fold-compare against every word: plain narration is the commonest
+// shape an agent emits, and classify asks this twice per line
+// (progress, then tool).
+func hasAnchoredWordIn(s string, byFirst *[256][]string) bool {
+	if s == "" {
+		return false
+	}
+	for _, w := range byFirst[asciiLower(s[0])] {
 		if len(s) < len(w) || !asciiFoldEqual(s[:len(w)], w) {
 			continue
 		}
@@ -392,6 +400,25 @@ func hasAnchoredWord(s string, words []string) bool {
 	}
 	return false
 }
+
+// groupByFirst buckets words by lowercased first byte, for
+// hasAnchoredWordIn. Built once at package init for each word list.
+func groupByFirst(words []string) [256][]string {
+	var byFirst [256][]string
+	for _, w := range words {
+		if w == "" {
+			continue
+		}
+		k := asciiLower(w[0])
+		byFirst[k] = append(byFirst[k], w)
+	}
+	return byFirst
+}
+
+var (
+	progressByFirst = groupByFirst(progressWords)
+	toolByFirst     = groupByFirst(toolWords)
+)
 
 func asciiFoldEqual(a, b string) bool {
 	for i := 0; i < len(a); i++ {
@@ -423,13 +450,13 @@ func maybeResult(s string) bool {
 
 // maybeProgress gates progressRe: an anchored verb at a word boundary.
 func maybeProgress(s string) bool {
-	return hasAnchoredWord(anchoredStart(s, ""), progressWords)
+	return hasAnchoredWordIn(anchoredStart(s, ""), &progressByFirst)
 }
 
 // maybeTool: an anchored tool word, optionally behind the decoration
 // symbols allowed before it.
 func maybeTool(s string) bool {
-	return hasAnchoredWord(anchoredStart(s, "✓✔✗✘⏺⎿·•>"), toolWords)
+	return hasAnchoredWordIn(anchoredStart(s, "✓✔✗✘⏺⎿·•>"), &toolByFirst)
 }
 
 // maybeGutter gates gutterRe: the first non-space rune must be one of the
@@ -463,17 +490,28 @@ func hasASCIILetter(s string) bool {
 // the prefilter outright — invalid bytes included, whose fold cannot be
 // judged byte-wise at all — and the regex pass runs on the rare
 // non-ASCII line. Overmatching only costs that pass.
+
+// errorTrigRound marks lowered first bytes that can start an errorRe
+// trigram. Digits and punctuation fold onto letters under |32, so the
+// table is checked on the lowered byte and the switch still decides.
+var errorTrigRound = [256]bool{
+	'd': true, 'e': true, 'f': true, 'p': true, 'r': true, 't': true,
+}
+
 func maybeError(s string) bool {
 	// One pass: a non-ASCII byte trips outright, no validity answer
 	// needed — an invalid sequence holds a byte >= 0x80 by definition,
 	// so this trips on invalid text exactly where ValidString did, and
 	// on a valid non-ASCII rune at its lead byte as the old scan did.
+	// Bytes that cannot start an error trigram leave after the range
+	// test (errorTrigRound), so plain narration pays one lookup per
+	// byte rather than three lowered loads and a nine-arm compare.
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
 			return true
 		}
-		if i+3 > len(s) {
-			break
+		if i+3 > len(s) || !errorTrigRound[s[i]|32] {
+			continue
 		}
 		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32
 		switch [3]byte{a, b, c} {
