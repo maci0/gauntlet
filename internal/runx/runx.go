@@ -263,11 +263,14 @@ const Redacted = "[redacted]"
 // for gh[pousr]_, github_pat_ and glpat- via git/glp, xox), or "://" for
 // userinfo — and, for the assign/flag/header patterns, the separator
 // after the name that pattern requires (see secretHintsOf). A line with
-// none cannot match any pattern, so the five regexes (measured ~9us and
-// 15 allocs per line on the per-line output sink) are skipped for most
-// agent output. Overmatching only costs the regex pass; the switch
-// mirrors normalize.maybeError. BenchmarkRedactPerLine times this sink;
-// its miss/hit split is the cost-class figure, not this comment.
+// none cannot match any pattern, so the five regexes are skipped for
+// most agent output. Overmatching only costs the regex pass; the switch
+// mirrors normalize.maybeError. BenchmarkRedactPerLine times this sink
+// in the shipped mode (make bench) as two cost classes; its miss/hit
+// split is the cost-class figure, not this comment. No figure lives
+// here: a packed ns/op or allocs count without its base, hardware and
+// noise floor lets a reader credit a wall-time difference inside A/A
+// spread to any change that touches this sink.
 //
 // The trigram scan is byte-wise, but the patterns are (?i): Go folds K
 // (U+212A) to k and ſ (U+017F) to s, so "TOKEN=…" and "PAſSWORD=…" match

@@ -53,6 +53,18 @@ var benchSink string
 // credit or blame the blend. The whole probe above runs before either
 // sub-benchmark's timer, so a pass that stops running fails both classes
 // before the timer rather than reporting speed for work it no longer does.
+//
+// No gate, budget or saved comparison reads this benchmark: make bench
+// runs it in the shipped mode for a human figure, and CI runs no
+// benchmark. A speed claim from it therefore owes its own record before
+// it is believed: an interleaved A/B run (base and candidate in the
+// same session, order swapped per round) naming the base revision,
+// hardware and the A/A spread it was judged against. A builder who
+// records only a pooled ns/op, or a wall-time delta inside the A/A
+// spread, has no verdict: on a shared host the hit class alone swings
+// several-fold run to run while the miss class repeats, so the spread
+// must come from an A/A run on the machine that produced the figure,
+// not from a constant carried here.
 func BenchmarkRedactPerLine(b *testing.B) {
 	miss := []string{
 		"reading internal/foo/bar.go:123: func handleRequest(ctx context.Context) error {",
