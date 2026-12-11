@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -305,14 +306,21 @@ func dshKeyPart(s string) string {
 // and the directory outlives any one build. A file that is the wrong length, or
 // is not a regular file at all, fails on the stat and is never read, so a
 // planted symlink or FIFO in the cache directory is rewritten over rather than
-// read through. The size check also bounds the read: body is the overlay this
-// package formats, under a hundred bytes.
+// read through. The size check bounds the read on the common path: body is
+// the overlay this package formats, under a hundred bytes. The LimitReader
+// covers a file swapped between the stat and the read, which os.ReadFile
+// would otherwise size the heap from.
 func dshPatchHolds(path, body string) bool {
 	fi, err := os.Lstat(path)
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() != int64(len(body)) {
 		return false
 	}
-	got, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	got, err := io.ReadAll(io.LimitReader(f, int64(len(body))+1))
 	return err == nil && string(got) == body
 }
 

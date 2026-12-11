@@ -428,10 +428,10 @@ var jobName = regexp.MustCompile(`^[a-z][a-z0-9_-]*:$`)
 // at exactly two spaces of indent and nothing else, which is what keeps a
 // shell keyword inside a `run: |` body from reading as one.
 func workflowJobs(text string) map[string]string {
-	lines := strings.Split(text, "\n")
 	jobs := map[string]string{}
+	blocks := map[string]*strings.Builder{}
 	inJobs, name := false, ""
-	for _, line := range lines {
+	for line := range strings.SplitSeq(text, "\n") {
 		switch {
 		case line == "jobs:":
 			inJobs = true
@@ -444,10 +444,14 @@ func workflowJobs(text string) map[string]string {
 			}
 		case jobName.MatchString(strings.TrimPrefix(line, "  ")) && !strings.HasPrefix(line, "   "):
 			name = strings.TrimSuffix(strings.TrimPrefix(line, "  "), ":")
-			jobs[name] = ""
+			blocks[name] = &strings.Builder{}
 		case name != "":
-			jobs[name] += line + "\n"
+			blocks[name].WriteString(line)
+			blocks[name].WriteString("\n")
 		}
+	}
+	for job, b := range blocks {
+		jobs[job] = b.String()
 	}
 	return jobs
 }
