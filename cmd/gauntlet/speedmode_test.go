@@ -258,13 +258,14 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	// TestShotsPreflightTheFontsItNames), so its render line is a named
 	// unoptimized use: it writes pictures, not figures, and the race
 	// detector can only change its timing, never its output.
+	root := moduleRoot(t)
 	for _, f := range []string{
 		"scripts/shots.sh",
 		".github/workflows/ci.yml",
 		".github/workflows/release.yml",
 		".github/workflows/vulnscan.yml",
 	} {
-		body := readRepoFile(t, filepath.Join(moduleRoot(t), f))
+		body := readRepoFile(t, filepath.Join(root, f))
 		for _, line := range logicalLines(body) {
 			trimmed := strings.TrimSpace(line)
 			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
@@ -289,7 +290,7 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		t.Helper()
 		argv := append([]string{"--no-print-directory", "--dry-run", target}, args...)
 		cmd := exec.CommandContext(ctx, "make", argv...)
-		cmd.Dir = moduleRoot(t)
+		cmd.Dir = root
 		cmd.Env = cleanMakeEnv()
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -332,7 +333,7 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	}
 	probe := exec.CommandContext(ctx, "make", "--no-print-directory", "-s", "--eval",
 		`p:; @printf 'GOAMD64=%s GOARM64=%s\n' "$(GOAMD64)" "$(GOARM64)"`, "p")
-	probe.Dir = moduleRoot(t)
+	probe.Dir = root
 	probe.Env = cleanMakeEnv()
 	if got, err := probe.CombinedOutput(); err != nil || !strings.Contains(string(got), "GOAMD64=v1 GOARM64=v8.0") {
 		t.Fatalf("make bench does not run at the shipped level (GOAMD64=v1 GOARM64=v8.0): %v\n%s", err, got)
@@ -576,6 +577,7 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 // must be refused before anything compiles; the benign control (a bool
 // actually written off) still runs its one test.
 func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
+	root := moduleRoot(t)
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -594,7 +596,7 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "make",
 				append([]string{"--no-print-directory", "test-pkg"}, tc.args...)...)
-			cmd.Dir = moduleRoot(t)
+			cmd.Dir = root
 			cmd.Env = cleanMakeEnv()
 			out, err := cmd.CombinedOutput()
 			if err == nil {
@@ -612,7 +614,7 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "cover",
 			"TESTFLAGS=-bench=0", "RUN=TestDuration")
-		cmd.Dir = moduleRoot(t)
+		cmd.Dir = root
 		cmd.Env = cleanMakeEnv()
 		out, err := cmd.CombinedOutput()
 		if err == nil {
@@ -629,7 +631,7 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "test-pkg",
 			"PKG=./internal/humanize", "TESTFLAGS=-race=FALSE -bench=0", "RUN=TestDuration")
-		cmd.Dir = moduleRoot(t)
+		cmd.Dir = root
 		cmd.Env = cleanMakeEnv()
 		out, err := cmd.CombinedOutput()
 		if err != nil {

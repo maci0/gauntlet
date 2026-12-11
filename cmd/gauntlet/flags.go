@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -1534,6 +1535,23 @@ func isBoolFlag(f *flag.Flag) bool {
 	return ok && b.IsBoolFlag()
 }
 
+// peelFlagSet is the read-only flag set peelSubcommand consults for which
+// flags take a value. Registration is the whole cost of building one, so it
+// is built once per process rather than once per pre-scan; the pre-scan only
+// Looks up, never Parses, so sharing it cannot carry a parsed value from one
+// invocation into the next. It is a separate instance from the one
+// parseFlags builds for the real parse, whose values the pre-scan must not
+// touch.
+var peelFlagSet = sync.OnceValues(func() (*flag.FlagSet, error) {
+	fs, _ := buildFlagSet(&options{})
+	return fs, nil
+})
+
+func sharedPeelFlagSet() *flag.FlagSet {
+	fs, _ := peelFlagSet()
+	return fs
+}
+
 // peelSubcommand pulls a subcommand word off argv. It may sit first, or after
 // only global flags, so `gauntlet --no-color doctor` is the same command as
 // `gauntlet doctor --no-color`. A non-global flag stops the scan: then this
@@ -1545,7 +1563,7 @@ func peelSubcommand(argv []string) (cmd string, rest []string) {
 	if argv[0] != "" && !strings.HasPrefix(argv[0], "-") {
 		return argv[0], argv[1:]
 	}
-	dummy, _ := buildFlagSet(&options{})
+	dummy := sharedPeelFlagSet()
 	argv = expandAttachedValues(dummy, argv)
 	i := 0
 	for i < len(argv) {
