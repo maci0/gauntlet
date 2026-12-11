@@ -399,6 +399,9 @@ func (m *model) renderLanes(w, h int) string {
 		maxRows = h - 1
 	}
 	hiddenLanes := max(len(m.laneOrd)-maxRows, 0)
+	// The timeout seconds are frame-constant (cfg never mutates): hoisted
+	// verbatim so each busy lane pays one division, not one per lane.
+	timeoutSecs := m.cfg.Timeout.Seconds()
 	for _, label := range m.laneOrd {
 		if len(rows) >= maxRows {
 			break
@@ -414,7 +417,7 @@ func (m *model) renderLanes(w, h int) string {
 			elapsed := m.now.Sub(l.start)
 			frac := 0.0
 			if m.cfg.Timeout > 0 {
-				frac = elapsed.Seconds() / m.cfg.Timeout.Seconds()
+				frac = elapsed.Seconds() / timeoutSecs
 			}
 			name := reviewShort(l.review)
 			if l.attempt > 1 {
