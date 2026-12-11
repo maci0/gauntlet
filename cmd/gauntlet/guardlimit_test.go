@@ -60,7 +60,11 @@ func TestReleaseTagGuardReadsTheWholePublishedSet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("--limit %q is not a number: %v", limit[1], err)
 	}
-	if n < published*2 {
+	// Divided, not published*2: the product form wraps negative if a
+	// future tree ever named past MaxInt/2 versions, reading every limit
+	// as failing. n < 2*published iff n/2 < published (integer division
+	// exact here: n/2 < p iff n < 2p for non-negative n, p).
+	if n/2 < published {
 		t.Errorf("gh release list reads %d releases; the guard compares the tag against the whole published set, and the tree names %d", n, published)
 	}
 }

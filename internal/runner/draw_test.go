@@ -69,9 +69,24 @@ func TestBackoffReplaysFromTheSeed(t *testing.T) {
 				t.Fatalf("backoff(%s, %d) differs between seeded runners: %s",
 					review, attempt, d1)
 			}
-			if d1 < retryBaseDelay/2 || d1 > retryBaseDelay<<attempt {
+			// The ceiling is min(base<<attempt, retryMaxDelay) computed by
+			// doubling under the cap: a bare shift wraps negative at
+			// attempt 31 for the 5s base (5s<<31 < 0), which would read a
+			// correct capped wait as out of range. Doubling here mirrors
+			// backoff's own growth without the wrap.
+			ceiling := retryBaseDelay
+			for range attempt {
+				if ceiling >= retryMaxDelay {
+					break
+				}
+				ceiling += ceiling
+			}
+			if ceiling > retryMaxDelay {
+				ceiling = retryMaxDelay
+			}
+			if d1 < retryBaseDelay/2 || d1 > ceiling {
 				t.Fatalf("backoff(%s, %d) = %s outside [%s, %s]",
-					review, attempt, d1, retryBaseDelay/2, retryBaseDelay<<attempt)
+					review, attempt, d1, retryBaseDelay/2, ceiling)
 			}
 		}
 	}
@@ -112,6 +127,24 @@ func TestSeedOrClock(t *testing.T) {
 	clock := func() time.Time { return fixed }
 	if got := SeedOrClock(0, clock); got != uint64(fixed.UnixNano()) {
 		t.Fatalf("SeedOrClock from clock = %d, want %d", got, fixed.UnixNano())
+	}
+
+	// A pre-epoch clock folds the sign away injectively: -1ns maps into
+	// the top half, and distinct pre-epoch instants stay distinct, so a
+	// stepped-back wall clock never collides with a post-epoch seed or
+	// with another pre-epoch instant. MinInt64 would overflow a naive
+	// -n negation; the -(n+1) form keeps it in range.
+	preEpoch := func(ns int64) func() time.Time {
+		return func() time.Time { return time.Unix(0, ns) }
+	}
+	if got, want := SeedOrClock(0, preEpoch(-1)), uint64(1)<<63; got != want {
+		t.Fatalf("SeedOrClock(pre-epoch -1ns) = %d, want %d", got, want)
+	}
+	if a, b := SeedOrClock(0, preEpoch(-1)), SeedOrClock(0, preEpoch(-2)); a == b {
+		t.Fatalf("SeedOrClock pre-epoch -1ns and -2ns collide at %d", a)
+	}
+	if got := SeedOrClock(0, preEpoch(math.MinInt64)); got == 0 {
+		t.Fatal("SeedOrClock at MinInt64ns returned 0, the unset sentinel")
 	}
 
 	// Zero UnixNano falls back to 1 (seed 0 means unset).
