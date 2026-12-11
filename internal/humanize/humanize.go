@@ -7,7 +7,6 @@
 package humanize
 
 import (
-	"fmt"
 	"math"
 	"math/bits"
 	"strconv"
@@ -226,7 +225,14 @@ func ListOf(items []string, limit, total int) string {
 	// huge positive "and N more". len(shown) is a slice length, never
 	// negative, so total > len(shown) is the wrap-free form of rest > 0.
 	if total > len(shown) {
-		out += fmt.Sprintf(" and %d more", total-len(shown))
+		// Bytes, like Count above: this appends a counted suffix to a joined
+		// list, and parsing a format string would cost more than the suffix.
+		buf := make([]byte, 0, len(out)+24)
+		buf = append(buf, out...)
+		buf = append(buf, " and "...)
+		buf = strconv.AppendInt(buf, int64(total-len(shown)), 10)
+		buf = append(buf, " more"...)
+		out = string(buf)
 	}
 	return out
 }

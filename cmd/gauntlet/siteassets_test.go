@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -67,13 +68,20 @@ func TestSiteServesCopiesOfTheShippedAssets(t *testing.T) {
 // and the page looks right to whoever added the picture. The PNG's own IHDR is
 // the authority here, not a second copy of the number.
 func TestSiteScreenshotDeclaresItsRealSize(t *testing.T) {
-	png, err := os.ReadFile(filepath.Join(siteRoot(t), "dashboard.png"))
+	// Only the IHDR header is read: the eight-byte signature, then the chunk's
+	// length and type, then the two dimensions. The rest of the screenshot is
+	// never inspected here, so reading it whole only costs the bytes.
+	f, err := os.Open(filepath.Join(siteRoot(t), "dashboard.png"))
 	if err != nil {
 		t.Fatalf("reading the dashboard screenshot: %v", err)
 	}
-	// The eight-byte signature, then the IHDR chunk's length and type, then the
-	// two dimensions: the first bytes of every PNG.
-	if len(png) < 24 || !bytes.HasPrefix(png, []byte("\x89PNG\r\n\x1a\n")) || string(png[12:16]) != "IHDR" {
+	png := make([]byte, 24)
+	_, herr := io.ReadFull(f, png)
+	f.Close()
+	if herr != nil {
+		t.Fatalf("reading the dashboard screenshot: %v", herr)
+	}
+	if !bytes.HasPrefix(png, []byte("\x89PNG\r\n\x1a\n")) || string(png[12:16]) != "IHDR" {
 		t.Fatal("site/public/dashboard.png is not a PNG with an IHDR chunk")
 	}
 	width := binary.BigEndian.Uint32(png[16:20])

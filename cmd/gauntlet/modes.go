@@ -34,8 +34,9 @@ func cmdShowPrompt(out io.Writer, set prompt.Set, opts *options) int {
 	rev, ok := set.Get(opts.showPrompt)
 	if !ok {
 		if rev, ok = set.Get(opts.showPrompt + "-review"); !ok {
-			candidates := append([]string{}, set.Names()...)
-			for _, n := range set.Names() {
+			names := set.Names()
+			candidates := append([]string{}, names...)
+			for _, n := range names {
 				if stem, ok := strings.CutSuffix(n, "-review"); ok {
 					candidates = append(candidates, stem)
 				}
@@ -45,7 +46,7 @@ func cmdShowPrompt(out io.Writer, set prompt.Set, opts *options) int {
 				hint = fmt.Sprintf(" (did you mean %q?)", c)
 			}
 			return failExit("usage", fmt.Sprintf("Unknown review: %s%s (Reviews: %s)",
-				opts.showPrompt, hint, strings.Join(set.Names(), ", ")))
+				opts.showPrompt, hint, strings.Join(names, ", ")))
 		}
 	}
 	name := rev.Name
