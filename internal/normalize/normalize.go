@@ -16,6 +16,7 @@
 package normalize
 
 import (
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -173,14 +174,20 @@ func (n *Normalizer) Push(raw string) []Line {
 	}
 
 	// Collapse exact consecutive duplicates into one line with a count.
+	// Saturate at MaxInt: an unbounded same-line flood must not wrap the
+	// count negative (flushPending treats <=0 as nothing held).
 	if n.pendCount > 0 && text == n.lastText {
-		n.pendCount++
+		if n.pendCount < math.MaxInt {
+			n.pendCount++
+		}
 		return nil
 	}
 
 	out := n.flushPending()
 	if !n.allow() {
-		n.suppressed++
+		if n.suppressed < math.MaxInt {
+			n.suppressed++
+		}
 		return out
 	}
 	n.lastText, n.pendKind, n.pendCount = text, kind, 1

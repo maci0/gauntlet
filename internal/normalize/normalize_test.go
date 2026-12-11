@@ -6,6 +6,7 @@ package normalize
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -97,6 +98,27 @@ func TestCollapsesConsecutiveDuplicates(t *testing.T) {
 	}
 	if got[1].Text != "different" || got[1].Repeat != 1 {
 		t.Fatalf("unexpected second line: %+v", got[1])
+	}
+}
+
+func TestDuplicateAndSuppressedCountsSaturate(t *testing.T) {
+	n := New(Config{})
+	n.Push("same")
+	n.pendCount = math.MaxInt
+	n.Push("same")
+	if n.pendCount != math.MaxInt {
+		t.Fatalf("pendCount wrapped to %d, want saturated MaxInt", n.pendCount)
+	}
+	if got := n.Flush(); len(got) != 1 || got[0].Repeat != math.MaxInt {
+		t.Fatalf("Flush after saturation = %+v, want one line with Repeat MaxInt", got)
+	}
+	now := time.Unix(0, 0)
+	m := New(Config{MaxLinesPerSec: 1, Now: func() time.Time { return now }})
+	m.Push("first")
+	m.suppressed = math.MaxInt
+	m.Push("second")
+	if m.suppressed != math.MaxInt {
+		t.Fatalf("suppressed wrapped to %d, want saturated MaxInt", m.suppressed)
 	}
 }
 
