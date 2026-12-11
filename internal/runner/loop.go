@@ -80,7 +80,12 @@ func (r *Runner) pinJobsTarget(ctx context.Context) error {
 	if err := r.repo.ValidateBranchName(ctx, branch); err != nil {
 		return fmt.Errorf("--jobs-target: %w", err)
 	}
+	// Under r.mu, which guards every cfg mutation a live run makes: a
+	// checkpoint goroutine reads cfg.JobsTarget through JobsTarget while
+	// lanes run, and this assignment must not tear against that read.
+	r.mu.Lock()
 	r.cfg.JobsTarget = branch
+	r.mu.Unlock()
 	if _, err := r.repo.Tip(ctx, "refs/heads/"+branch); err != nil {
 		return fmt.Errorf("--jobs-target: cannot read local branch %q: %w", branch, err)
 	}
