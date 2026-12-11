@@ -110,31 +110,50 @@ func ParseUsage(tail []byte) Usage {
 // line that carries the word pays for the prefix up to it, and a line that
 // does not pays one pass with no allocation.
 func MayCarryUsage(line string) bool {
+	// ASCII bytes fold by case alone and scan by byte, as in
+	// mayCarryUsageBytes; most lines this gates are ASCII, and decoding
+	// every rune of a line with no "oken" was the whole scan's cost.
+	// A byte at or above RuneSelf is decoded and folded, Kelvin included.
 	for i := 0; i < len(line); {
-		r, size := utf8.DecodeRuneInString(line[i:])
-		if foldedRune(r) == 'O' {
-			// Try the four runes starting here.
-			j := i
-			matched := true
-			for _, want := range "OKEN" {
-				if j >= len(line) {
-					matched = false
-					break
+		c := line[i]
+		if c >= utf8.RuneSelf {
+			r, size := utf8.DecodeRuneInString(line[i:])
+			if foldedRune(r) == 'O' {
+				if matchOkenAt(line, i) {
+					return true
 				}
-				wr, ws := utf8.DecodeRuneInString(line[j:])
-				if foldedRune(wr) != want {
-					matched = false
-					break
-				}
-				j += ws
 			}
-			if matched {
-				return true
-			}
+			i += size
+			continue
 		}
-		i += size
+		folded := c
+		if 'a' <= folded && folded <= 'z' {
+			folded -= 'a' - 'A'
+		}
+		if folded == 'O' && matchOkenAt(line, i) {
+			return true
+		}
+		i++
 	}
 	return false
+}
+
+// matchOkenAt reports whether the four runes starting at i in s fold to
+// "OKEN". Callers in MayCarryUsage have already established the first rune
+// folds to 'O'; rechecking it here keeps the attempt one loop over the word.
+func matchOkenAt(s string, i int) bool {
+	j := i
+	for _, want := range "OKEN" {
+		if j >= len(s) {
+			return false
+		}
+		wr, ws := utf8.DecodeRuneInString(s[j:])
+		if foldedRune(wr) != want {
+			return false
+		}
+		j += ws
+	}
+	return true
 }
 
 // mayCarryUsageBytes is MayCarryUsage over tail's bytes without copying
@@ -146,24 +165,8 @@ func mayCarryUsageBytes(tail []byte) bool {
 		c := tail[i]
 		if c >= utf8.RuneSelf {
 			r, size := utf8.DecodeRune(tail[i:])
-			if foldedRune(r) == 'O' {
-				j := i
-				matched := true
-				for _, want := range "OKEN" {
-					if j >= len(tail) {
-						matched = false
-						break
-					}
-					wr, ws := utf8.DecodeRune(tail[j:])
-					if foldedRune(wr) != want {
-						matched = false
-						break
-					}
-					j += ws
-				}
-				if matched {
-					return true
-				}
+			if foldedRune(r) == 'O' && matchOkenAtBytes(tail, i) {
+				return true
 			}
 			i += size
 			continue
@@ -172,28 +175,28 @@ func mayCarryUsageBytes(tail []byte) bool {
 		if 'a' <= folded && folded <= 'z' {
 			folded -= 'a' - 'A'
 		}
-		if folded == 'O' {
-			j := i
-			matched := true
-			for _, want := range "OKEN" {
-				if j >= len(tail) {
-					matched = false
-					break
-				}
-				wr, ws := utf8.DecodeRune(tail[j:])
-				if foldedRune(wr) != want {
-					matched = false
-					break
-				}
-				j += ws
-			}
-			if matched {
-				return true
-			}
+		if folded == 'O' && matchOkenAtBytes(tail, i) {
+			return true
 		}
 		i++
 	}
 	return false
+}
+
+// matchOkenAtBytes is matchOkenAt over tail bytes.
+func matchOkenAtBytes(tail []byte, i int) bool {
+	j := i
+	for _, want := range "OKEN" {
+		if j >= len(tail) {
+			return false
+		}
+		wr, ws := utf8.DecodeRune(tail[j:])
+		if foldedRune(wr) != want {
+			return false
+		}
+		j += ws
+	}
+	return true
 }
 
 // foldedRune is fuzzy.Fold's foldRune: the smallest rune of r's simple-fold
@@ -374,6 +377,23 @@ func (t *Tail) WriteLine(s string) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.size <= 0 {
+		return
+	}
+	if len(s) >= t.size {
+		// Writing s then "\n" through writeLocked keeps the last size
+		// bytes of s+"\n": s[len(s)-size+1:] followed by the newline.
+		// size is at least 1, so the kept window is s's tail shortened
+		// by one; at size 1 it is just the newline.
+		if t.buf == nil {
+			t.buf = make([]byte, t.size)
+		}
+		t.off = 0
+		t.valid = t.size
+		copy(t.buf, s[len(s)-t.size+1:])
+		t.buf[t.size-1] = '\n'
+		return
+	}
 	t.writeLocked(s)
 	t.writeLocked("\n")
 }

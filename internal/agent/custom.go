@@ -747,6 +747,16 @@ func rejectDuplicateKeys(dec *json.Decoder, foldCase bool) error {
 		return nil
 	}
 	keys := make(map[string]bool)
+	// folded holds foldName(normKey) for every key seen, computed once per
+	// key: the scan this replaces re-folded every previous key for each new
+	// one. The fold is foldName's, not EqualFold's: EqualFold's orbit misses
+	// the pair lowercasing composes ("T" plus a combining diaeresis versus
+	// the composed lowercase "ẗ"), and it equates the long s with the s,
+	// which foldName keeps apart.
+	var folded map[string]bool
+	if foldCase {
+		folded = make(map[string]bool)
+	}
 	for dec.More() {
 		if delim == '{' {
 			token, err := dec.Token()
@@ -762,16 +772,11 @@ func rejectDuplicateKeys(dec *json.Decoder, foldCase bool) error {
 				return fmt.Errorf("duplicate key %q", key)
 			}
 			if foldCase {
-				for previous := range keys {
-					// The case fold is foldName's, not EqualFold's:
-					// EqualFold's orbit misses the pair lowercasing
-					// composes ("T" plus a combining diaeresis versus
-					// the composed lowercase "ẗ"), and it equates the
-					// long s with the s, which foldName keeps apart.
-					if foldName(previous) == foldName(normKey) {
-						return fmt.Errorf("duplicate key %q", key)
-					}
+				f := foldName(normKey)
+				if folded[f] {
+					return fmt.Errorf("duplicate key %q", key)
 				}
+				folded[f] = true
 			}
 			keys[normKey] = true
 		}

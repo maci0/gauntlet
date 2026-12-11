@@ -171,7 +171,12 @@ func splitShards(files []string, n int) [][]string {
 			whole[units[i].name] = true
 			continue
 		}
-		units = slices.Concat(units[:i], children, units[i+1:])
+		// Splice in place rather than Concat: units is this function's
+		// own slice (group builds and copies every run), so no caller
+		// aliases it, and a Concat here copied and allocated the whole
+		// unit slice on every split iteration.
+		units = slices.Insert(units, i, children...)
+		units = slices.Delete(units, i+len(children), i+len(children)+1)
 	}
 	slices.SortFunc(units, func(a, b unit) int {
 		return cmp.Or(cmp.Compare(len(b.files), len(a.files)), strings.Compare(a.name, b.name))
