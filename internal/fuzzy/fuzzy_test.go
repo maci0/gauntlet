@@ -559,6 +559,62 @@ func TestComparator(t *testing.T) {
 	}
 }
 
+// TestSortPlainNamesMatchesCollation pins Sort's byte shortcut against the
+// collation it replaces: a list of lowercase ASCII letters, digits, and
+// hyphens only takes slices.Sort, so that form must order exactly as
+// Comparator orders it — hyphen below digits below letters, prefix first.
+// Every plain name up to length three over one representative of each class
+// plus its edges covers each adjacent-class pair in both orders, a trailing
+// hyphen/digit/letter switch, and the empty name; a shortcut that widened
+// plainName to a class collation orders differently (a capital, an
+// underscore) would move a name the shortcut's own lists never contain, so
+// the non-plain lists below pin the guard from the other side: with one
+// such name present the whole list must collate, not byte-sort.
+func TestSortPlainNamesMatchesCollation(t *testing.T) {
+	alpha := []byte{'-', '0', '9', 'a', 'z'}
+	var plain []string
+	plain = append(plain, "")
+	var gen func(string, int)
+	gen = func(prefix string, depth int) {
+		if prefix != "" {
+			plain = append(plain, prefix)
+		}
+		if depth == 0 {
+			return
+		}
+		for _, ch := range alpha {
+			gen(prefix+string(ch), depth-1)
+		}
+	}
+	gen("", 3)
+	less := Comparator()
+	for _, in := range [][]string{
+		plain,
+		{"z9", "z-", "za", "z"},
+		{"Beta", "alpha", "_under"},
+		{"aB", "aa", "a-"},
+		{"a_", "aa", "a1"},
+	} {
+		got := slices.Clone(in)
+		Sort(got)
+		want := slices.Clone(in)
+		slices.SortFunc(want, less)
+		if !slices.Equal(got, want) {
+			t.Fatalf("Sort(%q) = %q, want collation order %q", in, got, want)
+		}
+	}
+	if !plainNames(plain) {
+		t.Fatal("probe list is not all plain names")
+	}
+	byteSorted := slices.Clone(plain)
+	slices.Sort(byteSorted)
+	gotPlain := slices.Clone(plain)
+	Sort(gotPlain)
+	if !slices.Equal(gotPlain, byteSorted) {
+		t.Fatalf("Sort(plain names) = %q, want byte order %q", gotPlain, byteSorted)
+	}
+}
+
 // The collator carries per-comparison state, so one Comparator shared
 // across goroutines raced under -race before it guarded the collator.
 func TestComparatorSharedAcrossGoroutines(t *testing.T) {
