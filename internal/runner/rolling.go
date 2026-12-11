@@ -106,7 +106,7 @@ func (r *Runner) openNextLocked(lane int) (loopNo int, opened, mine bool) {
 	if r.cfg.MaxLoops > 0 && loopNo > r.cfg.MaxLoops {
 		return 0, false, false
 	}
-	if lane >= r.laneGateWidth() {
+	if lane >= r.laneExitWidth() {
 		return 0, false, false
 	}
 	// order locks pendingMu to consume r.resume, so it self-deadlocks
@@ -146,6 +146,32 @@ func (r *Runner) openNextLocked(lane int) (loopNo int, opened, mine bool) {
 	ro.open[loopNo] = &openLoop{left: i, start: r.now()}
 	ro.next++
 	return loopNo, true, slices.ContainsFunc(ro.queue, func(q laneItem) bool { return q.lane == lane })
+}
+
+// laneExitWidth is the widest loop left to open, in expanded (split) items:
+// the count of lanes that must stay alive because a later loop may give
+// them a slot. laneGateWidth multiplies perLoop by one split value, so with
+// several split reviews --max-reviews can leave a loop holding any one of
+// them, and a lane past the gate on the first value map order offered would
+// exit before a loop whose widest review reaches it. The resume remainder
+// expands by the same parts, for the same reason. Gate only: the queue
+// itself assigns by position%Jobs, so a wider gate starts no extra work.
+func (r *Runner) laneExitWidth() int {
+	width := r.laneGateWidth()
+	perLoop := r.perLoop()
+	for _, n := range r.cfg.Split {
+		if n > 1 && perLoop*n > width {
+			width = perLoop * n
+		}
+	}
+	resumeWidth := 0
+	for _, name := range r.resume {
+		resumeWidth += max(r.cfg.Split[name], 1)
+	}
+	if resumeWidth > width {
+		width = resumeWidth
+	}
+	return width
 }
 
 // putBack returns a taken item to the head of its lane's queued share and

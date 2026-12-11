@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -167,5 +168,33 @@ func TestLaneNarrationIsAttributable(t *testing.T) {
 	if decoded["ev"] != string(loggedEv.Kind) || decoded["review"] != loggedEv.Review || decoded["text"] != loggedEv.Text {
 		t.Fatalf("journal encoding changed attribution: %s, want ev=%q review=%q text=%q",
 			raw, loggedEv.Kind, loggedEv.Review, loggedEv.Text)
+	}
+}
+
+// TestLaneExitWidthCoversEverySplitLoop pins the lane exit gate as a
+// widest-loop bound: with --max-reviews 1 and two split reviews of unlike
+// widths, every loop holds exactly one of them, so lanes up to the widest
+// split (11 items) must stay alive, and the width must not depend on map
+// order. A gate taken from one split value strands the lanes a later loop
+// would have used, and the stranded lanes' copies never run.
+func TestLaneExitWidthCoversEverySplitLoop(t *testing.T) {
+	reviews := []string{"aa-review", "ab-review", "ac-review"}
+	split := map[string]int{"aa-review": 2, "ab-review": 11, "ac-review": 3}
+	r, err := New(context.Background(), seedConfig(t, reviews, []agent.Spec{{Tool: "claude"}}, 7), NewBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.cfg.MaxReviews, r.cfg.Split = 1, split
+	// The widest single-review loop the cap can leave is 11 items.
+	for range 50 {
+		if got := r.laneExitWidth(); got != 11 {
+			t.Fatalf("laneExitWidth = %d, want 11 (widest split loop)", got)
+		}
+	}
+	// The resume remainder expands by parts too: two copies of the 11-wide
+	// review are 22 items, as lane 21's slot in that loop is real.
+	r.resume = []string{"ab-review", "ab-review"}
+	if got := r.laneExitWidth(); got != 22 {
+		t.Fatalf("laneExitWidth with split resume = %d, want 22", got)
 	}
 }
