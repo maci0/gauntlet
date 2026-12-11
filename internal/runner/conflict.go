@@ -328,8 +328,8 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 
 func (r *Runner) landingHint(branch, message string) string {
 	hint := conflictHint(branch, message)
-	if r.cfg.JobsTarget != "" {
-		return fmt.Sprintf("from branch %q, run %s", r.cfg.JobsTarget, hint)
+	if target := r.JobsTarget(); target != "" {
+		return fmt.Sprintf("from branch %q, run %s", target, hint)
 	}
 	return hint
 }

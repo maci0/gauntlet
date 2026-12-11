@@ -353,6 +353,12 @@ func cacheIndexIDs(runIDs []string) {
 		cachedIndexState.home = home
 		cachedIndexState.genKnown = err == nil
 		cachedIndexState.gen = gen
+	} else if err == nil && cachedIndexState.genKnown && gen != cachedIndexState.gen {
+		// A rewrite landed while the generation was read: the ids parked
+		// so far name rows that rewrite may have dropped. Clear them and
+		// adopt the new generation rather than re-seeding stale ids under it.
+		cachedIndexState.ids = map[string]struct{}{}
+		cachedIndexState.gen = gen
 	}
 	for _, id := range runIDs {
 		if id != "" {
@@ -1427,6 +1433,9 @@ func cacheIndexSummaries(rows []Summary) {
 		cachedIndexState.ids = map[string]struct{}{}
 		cachedIndexState.home = home
 		cachedIndexState.genKnown = err == nil
+		cachedIndexState.gen = gen
+	} else if err == nil && cachedIndexState.genKnown && gen != cachedIndexState.gen {
+		cachedIndexState.ids = map[string]struct{}{}
 		cachedIndexState.gen = gen
 	}
 	for _, row := range rows {
