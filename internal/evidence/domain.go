@@ -203,11 +203,14 @@ var (
 	domainGuardPrefixes = [][]byte{[]byte("validate"), []byte("ensure"), []byte("checkinvariant")}
 )
 
-// Suffix buckets by last byte, built once from the tables above: the walk
-// pays one table lookup per identifier instead of a memeq per suffix.
+// Suffix buckets by last byte, and keyword buckets by length and first
+// byte, built once from the tables above: the walk pays one table lookup
+// per identifier instead of a memeq per entry.
 var (
 	domainTacticalSuffixesByLast = suffixesByLast(domainTacticalSuffixes)
 	domainBusinessSuffixesByLast = suffixesByLast(domainBusinessSuffixes)
+	domainGuardKeywordsByFirst   = keywordsByFirst(domainGuardKeywords)
+	domainModelKeywordsByFirst   = keywordsByFirst(domainModelKeywords)
 )
 
 func suffixesByLast(table [][]byte) [256][][]byte {
@@ -218,6 +221,31 @@ func suffixesByLast(table [][]byte) [256][][]byte {
 		}
 	}
 	return out
+}
+
+// keywordsByFirst buckets exact-match keywords by first byte. A name pays
+// one lookup and only memeq-compares keywords starting with its own byte;
+// most identifiers start with a byte no keyword does.
+func keywordsByFirst(table [][]byte) [256][][]byte {
+	var out [256][][]byte
+	for _, kw := range table {
+		if len(kw) > 0 {
+			out[kw[0]] = append(out[kw[0]], kw)
+		}
+	}
+	return out
+}
+
+func isDomainKeyword(name []byte, byFirst [256][][]byte) bool {
+	if len(name) == 0 {
+		return false
+	}
+	for _, kw := range byFirst[name[0]] {
+		if bytes.Equal(name, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 var (
@@ -411,20 +439,10 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 			}
 		}
 		if !guarded {
-			for _, kw := range domainGuardKeywords {
-				if bytes.Equal(name, kw) {
-					guarded = true
-					break
-				}
-			}
+			guarded = isDomainKeyword(name, domainGuardKeywordsByFirst)
 		}
 		if !model {
-			for _, kw := range domainModelKeywords {
-				if bytes.Equal(name, kw) {
-					model = true
-					break
-				}
-			}
+			model = isDomainKeyword(name, domainModelKeywordsByFirst)
 		}
 		if !state && (bytes.Equal(name, domainStateName) || bytes.Equal(name, domainStatusName)) {
 			state = true

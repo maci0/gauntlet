@@ -1656,20 +1656,13 @@ func peelShowRunExtra(fs *flag.FlagSet, argv []string) (id string, rest, extra [
 		if a == "--" {
 			if id == "" && i+1 < len(argv) && !strings.HasPrefix(argv[i+1], "-") {
 				id = argv[i+1]
-				rest = append(rest, argv[:i]...)
-				rest = append(rest, argv[i+2:]...)
-				// Words behind the id are positionals, not flags.
-				for _, w := range argv[i+2:] {
-					if !strings.HasPrefix(w, "-") {
-						extra = append(extra, w)
-					}
-				}
-				// Keep only the flag-shaped tail for Parse, as before.
-				rest = rest[:0]
-				rest = append(rest, argv[:i]...)
+				// Words behind the id are positionals, not flags; only
+				// flag-shaped tail words remain for Parse.
 				for _, w := range argv[i+2:] {
 					if strings.HasPrefix(w, "-") {
 						rest = append(rest, w)
+					} else {
+						extra = append(extra, w)
 					}
 				}
 				return id, rest, extra

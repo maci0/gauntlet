@@ -293,8 +293,8 @@ func packageMetadata(s *signals, rel string, head []byte) {
 		}
 	case "pyproject.toml", "cargo.toml", "setup.cfg":
 		section := ""
-		for line := range strings.SplitSeq(string(head), "\n") {
-			line = strings.TrimSpace(line)
+		for raw := range bytes.SplitSeq(head, impNewline) {
+			line := string(bytes.TrimSpace(raw))
 			if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 				section = line
 				if !inFixture && (section == "[tool.pytest.ini_options]" || section == "[tool:pytest]") {
