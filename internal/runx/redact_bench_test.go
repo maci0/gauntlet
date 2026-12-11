@@ -26,7 +26,12 @@ var benchSink string
 // the timer rather than reporting a speed-up for work it no longer does.
 // The prefix pass is pinned by a bare token with no assignment, flag, or
 // header naming it, and the userinfo pass the same way: only it rewrites
-// a URL's userinfo, and no other pass touches the line.
+// a URL's userinfo, and no other pass touches the line. Every hit line the
+// timed loop runs is likewise pinned to its exact rewritten form below,
+// the API_KEY line included: name kept, only the value replaced, which
+// the prefix pass alone cannot produce, so a pass that stops reaching
+// any seeded line fails the probe rather than dropping its cost from
+// the figure.
 //
 // The two cost classes are timed as sub-benchmarks, never pooled into one
 // ns/op. They differ by an order of magnitude (the miss pays the trigram
@@ -85,10 +90,19 @@ func probeBenchmark(b *testing.B, miss, hit []string) {
 			b.Fatalf("seeded miss line was rewritten: %q became %q", line, got)
 		}
 	}
-	if line := hit[0]; !mayCarrySecret(line) {
-		b.Fatalf("seeded secret line never reaches the regex passes: %q", line)
-	} else if got := RedactSecrets(line); got == line {
-		b.Fatalf("seeded secret line was not redacted: %q", line)
+	// Every hit line is pinned to its exact rewritten form, not merely
+	// required to change: a pass that stops reaching one seeded line
+	// (the assignment pass over the API_KEY line, whose sk- value the
+	// prefix pass rewrites anyway) still changes that line, so a
+	// changed-only check leaves the probe green while the timed loop
+	// drops the pass and reports the drop as a speed-up.
+	for _, line := range hit {
+		if !mayCarrySecret(line) {
+			b.Fatalf("seeded secret line never reaches the regex passes: %q", line)
+		}
+	}
+	if got, want := RedactSecrets(hit[0]), "API_KEY="+Redacted; got != want {
+		b.Fatalf("seeded secret line was not rewritten by its pass: RedactSecrets(%q) = %q, want %q", hit[0], got, want)
 	}
 	// Each probe line must trip the prefilter and be rewritten, or the
 	// pass it names is never reached by the timed loop. The rewritten

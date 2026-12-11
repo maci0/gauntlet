@@ -2478,6 +2478,9 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		{"bare go test with pinned benchtime", "go test -bench=. -benchtime=1x ./...", true},
 		{"fuzz beside bench", "$(GO) test -bench=. -fuzz=FuzzX ./...", true},
 		{"race as separate token", "$(GO) test -bench=.  -race ./...", true},
+		{"trace under race", "$(GO) test -trace=t.out -race ./...", true},
+		{"blockprofile under cover", "$(GO) test -blockprofile=b.out -cover ./...", true},
+		{"mutexprofile under race", "$(GO) test -mutexprofile=m.out -race ./...", true},
 		{"duration benchtime calibrates", "$(GO) test -bench=. -benchtime=1s ./...", false},
 	} {
 		flags := speedFlags(tc.command)
@@ -2486,7 +2489,7 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 			hasSpeedFlag(flags, "cpuprofile") || hasSpeedFlag(flags, "memprofile") ||
 			hasSpeedFlag(flags, "trace") || hasSpeedFlag(flags, "blockprofile") ||
 			hasSpeedFlag(flags, "mutexprofile") || benchtimePinned(tc.command)) &&
-			(hasSpeedFlag(flags, "bench") || hasSpeedFlag(flags, "cpuprofile") || hasSpeedFlag(flags, "memprofile"))
+			(hasSpeedFigure(flags) || benchtimePinned(tc.command))
 		if got != tc.want {
 			t.Errorf("%s: bench guard refused %v, want %v:\n%s", tc.name, got, tc.want, tc.command)
 		}

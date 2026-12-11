@@ -24,6 +24,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // SleepCtx waits for d, reporting false if ctx ends first.
@@ -265,6 +266,15 @@ const Redacted = "[redacted]"
 // skipped for most agent output. Overmatching only costs the regex pass;
 // the switch mirrors normalize.maybeError. BenchmarkRedactPerLine times
 // this sink; its miss/hit split is the cost-class figure, not this comment.
+//
+// The trigram scan is byte-wise, but the patterns are (?i): Go folds K
+// (U+212A) to k and ſ (U+017F) to s, so "TOKEN=…" and "PAſSWORD=…" match
+// secretAssignRe while carrying no ASCII trigram — a byte scan alone let
+// both through with the credential standing. A non-ASCII byte therefore
+// trips the prefilter outright: the regex passes run on the rare
+// non-ASCII line and the fast path stays on the ASCII majority it exists
+// for.
+//
 // secretHints is the per-pass form of the prefilter: one scan of s
 // records which pattern families can match, so RedactSecrets runs only
 // those passes instead of rescanning for "://" and then running every
@@ -281,6 +291,17 @@ type secretHints struct {
 
 func secretHintsOf(s string) secretHints {
 	var h secretHints
+	if strings.Contains(s, "://") {
+		h.url = true
+	}
+	if !utf8.ValidString(s) {
+		return secretHints{url: h.url, assign: true, flagAuth: true, prefix: true}
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return secretHints{url: h.url, assign: true, flagAuth: true, prefix: true}
+		}
+	}
 	for i := 0; i+3 <= len(s); i++ {
 		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32
 		switch [3]byte{a, b, c} {

@@ -201,6 +201,11 @@ func TestRedactSecrets(t *testing.T) {
 		// FirstLine has already cleaned.
 		{"https://alice:hunter2secret@example.com/repo.git", "https://example.com/repo.git"},
 		{"https://example.com/repo.git", "https://example.com/repo.git"},
+		// Go's (?i) folds K (U+212A) to k and ſ (U+017F) to s, so these match
+		// the ASCII patterns above. The prefilter must trip on them, or the
+		// line is returned with its credential standing.
+		{"TO\u212aEN=abcdefgh12345678", "TO\u212aEN=" + Redacted},
+		{"PA\u017fSWORD=abcdefgh12345678", "PA\u017fSWORD=" + Redacted},
 	}
 	for _, c := range cases {
 		if got := RedactSecrets(c.in); got != c.want {

@@ -335,7 +335,22 @@ func (n *Normalizer) classify(s string) (Kind, string) {
 // errorRe word carries one of these trigrams; a line without any cannot
 // match. No benchmark backs a figure here: the prefilter is a work-count
 // gate (TestMaybeErrorCoversErrorWords), not a timed verdict.
+//
+// The scan is byte-wise but errorRe is (?i): Go folds K (U+212A) to k and
+// ſ (U+017F) to s, so a spelling folded onto an error word can match
+// errorRe while no ASCII trigram trips. A non-ASCII byte therefore trips
+// the prefilter outright — invalid bytes included, whose fold cannot be
+// judged byte-wise at all — and the regex pass runs on the rare
+// non-ASCII line. Overmatching only costs that pass.
 func maybeError(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return true
+		}
+	}
 	for i := 0; i+3 <= len(s); i++ {
 		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32
 		switch [3]byte{a, b, c} {

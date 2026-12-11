@@ -208,6 +208,37 @@ func TestMaybeErrorCoversErrorWords(t *testing.T) {
 			}
 		}
 	}
+	// Go's (?i) folds ſ (U+017F) to s and K (U+212A) to k, so a word spelled
+	// with either can still match errorRe. Wherever errorRe matches, the
+	// prefilter must trip, or classify downgrades it to Plain: substitute
+	// each at every position, not just the spot that happens to trip. A
+	// substitution errorRe rejects (a trailing K breaks its \b) asks
+	// nothing of the prefilter.
+	for _, w := range words {
+		runes := []rune(w)
+		for i, r := range runes {
+			var alt rune
+			switch r {
+			case 's':
+				alt = '\u017f'
+			case 'k':
+				alt = '\u212a'
+			default:
+				continue
+			}
+			cp := append([]rune(nil), runes...)
+			cp[i] = alt
+			s := string(cp)
+			if errorRe.MatchString("msg " + s) {
+				if !maybeError(s) {
+					t.Errorf("maybeError(%q) = false, errorRe matches %q", s, w)
+				}
+				if got := push(New(Config{}), "msg "+s); len(got) != 1 || got[0].Kind != Error {
+					t.Errorf("classify(%q) = %+v, want Error", s, got)
+				}
+			}
+		}
+	}
 }
 
 func TestSanitizeStripsBidiAndControls(t *testing.T) {
