@@ -22,27 +22,92 @@ import (
 // test (make check, make verify, and the CI matrix each run all three).
 var testCollectTagSets = [][]string{{"sqlite"}, {}, {"notoktop"}}
 
-// declaredTests is one test file's declared top-level tests, keyed by the
-// file's slash-separated path from the module root.
+// collectContext is one build configuration a gate actually compiles
+// test binaries in. The gates do not run one configuration: make
+// test, test-pkg, and cover all build with -race and CGO_ENABLED=1
+// (cover adds coverage, which changes no admission), while make
+// bench builds the shipped configuration (CGO_ENABLED=0, no race)
+// and still collects benchmarks. Admission differs between them by
+// design: the race and cgo build tags are set in the gate contexts
+// and unset in the bench context, so a file gated on !race or !cgo
+// is admitted by the bench listing while no gate-run test binary
+// collects its tests, and a file gated on race or cgo is the mirror
+// image. Judging collection in one context therefore passes a file
+// the gates never run; each declared name is judged against the
+// contexts that execute its kind instead (tests and fuzz seeds in
+// the gate contexts, benchmarks in the bench context).
+type collectContext struct {
+	name  string // named in a failure so the missing context is visible
+	race  bool   // the race build tag is set (gate contexts); bench leaves it unset
+	cgo   bool   // CGO_ENABLED=1 (gate contexts); bench pins it off
+	bench bool   // this context collects benchmarks rather than tests
+	goos  string
+	arch  string
+	tags  []string
+}
+
+// collectContexts is every configuration whose collection is checked
+// for one tag set. The platforms are the (GOOS, GOARCH) pairs dist
+// ships, read from the Makefile's PLATFORMS the way the release test
+// reads them (releasePlatforms in makefile_test.go) by
+// collectPlatformPairs, so a platform added there is judged here
+// without a second list to keep in step. The pairs are: the gate
+// contexts (race, cgo) and the bench
+// context (plain) on the host platform, listed from the binaries
+// built there, plus the same contexts on every other release
+// platform, judged by the go tool's own file admission (`go list`
+// on that platform), whose TestGoFiles are exactly what testmain
+// generation collects from there. A foreign test binary cannot be
+// listed on this host, so the admission side is the proof for the
+// platforms the host is not.
+func collectContexts(platforms [][2]string, tags []string) []collectContext {
+	host := [2]string{runtime.GOOS, runtime.GOARCH}
+	var contexts []collectContext
+	for _, plain := range []collectContext{{name: "gate (race)", race: true, cgo: true}, {name: "bench", bench: true}} {
+		c := plain
+		c.goos, c.arch, c.tags = host[0], host[1], tags
+		contexts = append(contexts, c)
+	}
+	for _, p := range platforms {
+		if p == host {
+			continue
+		}
+		for _, plain := range []collectContext{{name: "gate (race)", race: true, cgo: true}, {name: "bench", bench: true}} {
+			c := plain
+			c.goos, c.arch, c.tags = p[0], p[1], tags
+			contexts = append(contexts, c)
+		}
+	}
+	return contexts
+}
+
+// declaredTests is one test file's declared top-level entry points,
+// keyed by the file's slash-separated path from the module root.
+// Tests and fuzz targets are split from benchmarks: they run in
+// different configurations (the race gate against the plain bench
+// build), so a name collected in one proves nothing about the other.
 type declaredTests struct {
-	file  string
-	names []string
+	file      string
+	tests     []string
+	benchmark []string
 }
 
 // A test file no gate collects is a suite that reads red nowhere: the
-// file compiles (or not), its tests never run, and the run that should
-// have caught the gap passes over it in silence. `go test ./...` collects
-// by package admission, so a file excluded by a build tag, a GOOS suffix,
-// or a nested module joins that set with no line anywhere naming the
-// loss, and RUN_TESTS refuses only a run where nothing matched at all.
-// Following imports or file names proves a file was reached, not that
-// its tests were collected, so the proof here is each runnable binary's
-// own list: under the host GOOS, `go test -list` in every tag set the
-// gates run; under the other release GOOS, admission by the go tool's
-// own `go list`, whose TestGoFiles are exactly what its testmain
-// generation collects tests from there (a foreign test binary cannot be
-// listed here, and on the macOS gate the darwin leg is the listed one
-// and linux takes the admission side instead).
+// file compiles (or not), its tests never run, and the run that
+// should have caught the gap passes over it in silence. `go test
+// ./...` collects by package admission, so a file excluded by a
+// build tag, a GOOS or GOARCH suffix, or a nested module joins that
+// set with no line anywhere naming the loss, and RUN_TESTS refuses
+// only a run where nothing matched at all. Following imports or file
+// names proves a file was reached, not that its tests were
+// collected, so the proof here is each runnable binary's own list in
+// the exact configuration the gates build it (race and cgo for the
+// test gates, plain for bench), plus the go tool's admission on the
+// release platforms this host cannot exec. The list is the gate's
+// own answer, with the detector's build tag set as the gates set
+// it: a file admitted only without it (or only without cgo) names
+// tests no executed binary lists, and that is the loss above, now
+// reported with the contexts that were checked.
 func TestEveryDeclaredTestIsCollected(t *testing.T) {
 	root := moduleRoot(t)
 	fset := token.NewFileSet()
@@ -55,18 +120,21 @@ func TestEveryDeclaredTestIsCollected(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		var names []string
-		for _, d := range f.Decls {
-			fn, ok := d.(*ast.FuncDecl)
+		d := declaredTests{file: rel}
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Recv != nil {
 				continue
 			}
-			if isTestName(fn.Name.Name) {
-				names = append(names, fn.Name.Name)
+			switch {
+			case isBenchmarkName(fn.Name.Name):
+				d.benchmark = append(d.benchmark, fn.Name.Name)
+			case isTestName(fn.Name.Name):
+				d.tests = append(d.tests, fn.Name.Name)
 			}
 		}
-		if len(names) > 0 {
-			declared = append(declared, declaredTests{rel, names})
+		if len(d.tests) > 0 || len(d.benchmark) > 0 {
+			declared = append(declared, d)
 		}
 		return nil
 	})
@@ -80,62 +148,134 @@ func TestEveryDeclaredTestIsCollected(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 
-	// collected[dir] holds every test name a gate-run binary lists for
-	// that package, across the tag sets and the release GOOS.
-	collected := map[string]map[string]bool{}
-	add := func(dir, name string) {
-		if collected[dir] == nil {
-			collected[dir] = map[string]bool{}
+	// collected[context] holds every entry-point name a binary (or,
+	// on a foreign platform, the admission) collects for a directory
+	// in that context, across the tag sets. A name must be collected
+	// in at least one context of its kind: a test in any gate
+	// context, a benchmark in a bench context.
+	collected := map[string]map[string]map[string]bool{} // ctx -> dir -> name
+	add := func(ctxName, dir, name string) {
+		if collected[ctxName] == nil {
+			collected[ctxName] = map[string]map[string]bool{}
 		}
-		collected[dir][name] = true
+		if collected[ctxName][dir] == nil {
+			collected[ctxName][dir] = map[string]bool{}
+		}
+		collected[ctxName][dir][name] = true
 	}
-	hostGOOS := runtime.GOOS
-	otherGOOS := otherReleaseGOOS(hostGOOS)
+	has := func(ctxName, dir, name string) bool {
+		return collected[ctxName][dir][name]
+	}
 
+	platforms := collectPlatformPairs(t, root)
+	var contexts []collectContext
 	for _, tags := range testCollectTagSets {
-		for _, name := range listTests(ctx, t, root, tags) {
-			add(name.dir, name.test)
+		contexts = append(contexts, collectContexts(platforms, tags)...)
+	}
+	for _, c := range contexts {
+		key := c.key()
+		data, err := collectInContext(ctx, t, root, c, declared)
+		if err != nil {
+			t.Fatalf("%s: %v", key, err)
 		}
-		// Admission on the other release GOOS: the go tool's own file
-		// list for that GOOS under these tags.
-		for _, f := range admittedFiles(ctx, t, root, otherGOOS, tags) {
-			for _, d := range declared {
-				if d.file == f {
-					for _, name := range d.names {
-						add(filepath.ToSlash(filepath.Dir(f)), name)
-					}
-				}
-			}
+		for _, n := range data {
+			add(key, n.dir, n.test)
 		}
 	}
 
-	// A declared test no collected list names runs nowhere. A
-	// sub-benchmark is listed by its parent alone and a fuzz seed run
-	// lists the fuzz target, so the parent name is the collected unit.
-	// Admission is judged per file as well: a file every context
-	// excludes names its tests nowhere, and the per-name report below
-	// already says so, file by file.
+	// A declared entry point no context of its kind collects runs
+	// nowhere. A sub-benchmark is listed by its parent alone and a
+	// fuzz seed run lists the fuzz target, so the parent name is the
+	// collected unit. The contexts checked are named, so the loss
+	// reads as the configuration that drops it rather than a bare
+	// file list.
+	gateCtxs, benchCtxs := contextKeys(contexts)
 	for _, d := range declared {
 		dir := filepath.ToSlash(filepath.Dir(d.file))
-		for _, name := range d.names {
-			if !collected[dir][name] {
-				t.Errorf("%s: %s is declared but no gate-run test binary collects it under the host build or the %s admission, so it runs nowhere", d.file, name, otherGOOS)
+		for _, name := range d.tests {
+			if !anyContext(gateCtxs, func(k string) bool { return has(k, dir, name) }) {
+				t.Errorf("%s: %s is declared but no gate-run test binary collects it (gate contexts checked: %s), so it runs nowhere", d.file, name, strings.Join(gateCtxs, ", "))
+			}
+		}
+		for _, name := range d.benchmark {
+			if !anyContext(benchCtxs, func(k string) bool { return has(k, dir, name) }) {
+				t.Errorf("%s: %s is declared but no bench binary collects it (bench contexts checked: %s), so make bench never runs it", d.file, name, strings.Join(benchCtxs, ", "))
 			}
 		}
 	}
 }
 
-// isTestName reports whether name is a test, fuzz, or benchmark entry
-// point the testing package collects: TestXxx (a following upper-case
-// rune, digit, or underscore, so a helper named Testdata stays out),
-// FuzzXxx, and BenchmarkXxx. TestMain is the harness itself: testmain
-// generation uses it but `-list` never prints it, so it is excluded here
-// and its reach is proved by the listed names it wrapped.
+func anyContext(keys []string, ok func(string) bool) bool {
+	for _, k := range keys {
+		if ok(k) {
+			return true
+		}
+	}
+	return false
+}
+
+// contextKeys splits context keys by kind, deduplicated: the error
+// reports name the contexts that were checked, so a missing name
+// explains which build drops it.
+func contextKeys(contexts []collectContext) (gate, bench []string) {
+	seen := map[string]bool{}
+	for _, c := range contexts {
+		k := c.key()
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		if c.bench {
+			bench = append(bench, k)
+		} else {
+			gate = append(gate, k)
+		}
+	}
+	return gate, bench
+}
+
+// key names one collection context: kind, platform, and tag set, so
+// a failure line carries the configuration that dropped the name.
+func (c collectContext) key() string {
+	kind := "gate"
+	if c.bench {
+		kind = "bench"
+	}
+	tags := "-tags="
+	if len(c.tags) > 0 {
+		tags = "-tags=" + strings.Join(c.tags, ",")
+	}
+	return kind + " " + c.goos + "/" + c.arch + " " + tags
+}
+
+// collectInContext returns the entry-point names collected in one
+// context, as listedTest values keyed by package directory. On the
+// host platform it lists the binaries the gates build (go test -list
+// under the context's race/cgo settings); on a foreign platform it
+// reads the go tool's admission, whose TestGoFiles and XTestGoFiles
+// are exactly what testmain generation collects from there.
+func collectInContext(ctx context.Context, t *testing.T, root string, c collectContext, declared []declaredTests) ([]listedTest, error) {
+	t.Helper()
+	if c.goos == runtime.GOOS && c.arch == runtime.GOARCH {
+		return listTests(ctx, t, root, c)
+	}
+	return admittedTests(ctx, t, root, c, declared)
+}
+
+// isTestName reports whether name is a test or fuzz entry point the
+// testing package collects: TestXxx (a following upper-case rune,
+// digit, or underscore, so a helper named Testdata stays out) and
+// FuzzXxx. TestMain is the harness itself: testmain generation uses
+// it but `-list` never prints it, so it is excluded here and its
+// reach is proved by the listed names it wrapped. Benchmarks are
+// judged in the bench context only (isBenchmarkName), because the
+// gates that collect them build differently from the gates that
+// collect tests.
 func isTestName(name string) bool {
 	if name == "TestMain" {
 		return false
 	}
-	for _, p := range []string{"Test", "Fuzz", "Benchmark"} {
+	for _, p := range []string{"Test", "Fuzz"} {
 		if strings.HasPrefix(name, p) && len(name) > len(p) {
 			c := name[len(p)]
 			if ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9') || c == '_' {
@@ -146,11 +286,37 @@ func isTestName(name string) bool {
 	return false
 }
 
-func otherReleaseGOOS(host string) string {
-	if host == "darwin" {
-		return "linux"
+// isBenchmarkName reports whether name is a benchmark entry point
+// (BenchmarkXxx, with the same following-rune rule as isTestName).
+func isBenchmarkName(name string) bool {
+	const p = "Benchmark"
+	if !strings.HasPrefix(name, p) || len(name) <= len(p) {
+		return false
 	}
-	return "darwin"
+	c := name[len(p)]
+	return ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9') || c == '_'
+}
+
+// collectPlatformPairs reads the Makefile's PLATFORMS release pairs
+// (releasePlatforms, makefile_test.go) into the (GOOS, GOARCH) form
+// the contexts carry. A pair that does not split is a Makefile the
+// release test already refuses; naming it here too keeps this check
+// from judging a platform list of one.
+func collectPlatformPairs(t *testing.T, root string) [][2]string {
+	t.Helper()
+	pairs := releasePlatforms(readRepoFile(t, filepath.Join(root, "Makefile")))
+	if len(pairs) == 0 {
+		t.Fatal("Makefile names no PLATFORMS, so no release platform is judged here")
+	}
+	out := make([][2]string, 0, len(pairs))
+	for _, pair := range pairs {
+		goos, arch, ok := strings.Cut(pair, "/")
+		if !ok || goos == "" || arch == "" {
+			t.Fatalf("Makefile PLATFORMS entry %q is not a GOOS/GOARCH pair", pair)
+		}
+		out = append(out, [2]string{goos, arch})
+	}
+	return out
 }
 
 func modulePath(t *testing.T, root string) string {
@@ -168,33 +334,44 @@ type listedTest struct {
 	dir, test string
 }
 
-// listTests runs `go test -json -list` over the whole tree under one tag
-// set and returns the test names each package binary collects. Listing
-// compiles the test binaries and runs none of their tests, so this stays
-// a fraction of the suite it guards; `-count=1` is not needed because a
-// listing is computed from the binary, never served from a stored pass.
-// The race detector and coverage flags a gate adds change no name in the
-// list, so they are left off: the list names what admission collected,
-// which is the property under test.
-func listTests(ctx context.Context, t *testing.T, root string, tags []string) []listedTest {
+// listTests runs `go test -json -list` in one context and returns the
+// entry-point names each package binary collects there. Listing
+// compiles the test binaries and runs none of their tests, so this
+// stays a fraction of the suite it guards; `-count=1` is not needed
+// because a listing is computed from the binary, never served from a
+// stored pass. The flags are the context's own: the gate contexts
+// build with -race and CGO_ENABLED=1 exactly as make test does (so a
+// file gated on !race or !cgo lists nowhere the gates run), and the
+// bench context builds plain exactly as make bench does. Every test
+// binary the gates run goes through one of the two shapes, so the
+// listing names what admission collected in the build that runs.
+func listTests(ctx context.Context, t *testing.T, root string, c collectContext) ([]listedTest, error) {
 	t.Helper()
 	module := modulePath(t, root)
 	args := []string{"test", "-json"}
-	if len(tags) > 0 {
-		args = append(args, "-tags", strings.Join(tags, ","))
+	if len(c.tags) > 0 {
+		args = append(args, "-tags", strings.Join(c.tags, ","))
 	}
-	args = append(args, "-list", "[A-Za-z]", "./...")
+	if c.race {
+		args = append(args, "-race")
+	}
+	pattern := "[A-Za-z]"
+	if c.bench {
+		pattern = "Benchmark[A-Za-z]"
+	}
+	args = append(args, "-list", pattern, "./...")
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = root
-	cmd.Env = collectListEnv(runtime.GOOS)
-	// Stream the JSON events instead of buffering the whole listing: Output
-	// held every package's events at once only to walk them line by line.
+	cmd.Env = collectListEnv(c)
+	// Stream the JSON events instead of buffering the whole listing:
+	// Output held every package's events at once only to walk them
+	// line by line.
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		t.Fatalf("go test -list %v: %v", tags, err)
+		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("go test -list %v: %v", tags, err)
+		return nil, err
 	}
 	var failed []string
 	var tests []listedTest
@@ -211,48 +388,75 @@ func listTests(ctx context.Context, t *testing.T, root string, tags []string) []
 		if ev.Action == "fail" {
 			failed = append(failed, ev.Package)
 		}
-		if name := strings.TrimSpace(ev.Output); isTestName(name) {
-			dir := strings.TrimPrefix(ev.Package, module)
-			dir = strings.TrimPrefix(dir, "/")
-			if dir == "" {
-				dir = "."
+		if name := strings.TrimSpace(ev.Output); isTestName(name) || isBenchmarkName(name) {
+			// Keep only the kind this context collects: a bench
+			// listing names benchmarks, a gate listing tests
+			// and fuzz targets. The other kind is judged in
+			// its own context.
+			if c.bench == isBenchmarkName(name) {
+				dir := strings.TrimPrefix(ev.Package, module)
+				dir = strings.TrimPrefix(dir, "/")
+				if dir == "" {
+					dir = "."
+				}
+				tests = append(tests, listedTest{dir, name})
 			}
-			tests = append(tests, listedTest{dir, name})
 		}
 	}
 	if err := cmd.Wait(); err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
-			t.Fatalf("go test -list %v: %v (failed packages %s)\n%s", tags, err, strings.Join(failed, ", "), ee.Stderr)
+			return nil, &collectError{msg: err.Error(), failed: failed, stderr: string(ee.Stderr)}
 		}
-		t.Fatalf("go test -list %v: %v", tags, err)
+		return nil, err
 	}
-	return tests
+	return tests, nil
 }
 
-// admittedFiles is the set of test files the go tool admits for one GOOS
-// under one tag set, from `go list`: TestGoFiles plus XTestGoFiles per
-// package are exactly the files testmain generation collects tests from
-// on that GOOS. Cross listing is impossible (the binary it builds does
-// not exec on this host), and no _test.go file name here carries an
-// architecture suffix, so admission is judged on GOOS alone.
-func admittedFiles(ctx context.Context, t *testing.T, root, goos string, tags []string) []string {
+type collectError struct {
+	msg    string
+	failed []string
+	stderr string
+}
+
+func (e *collectError) Error() string {
+	if len(e.failed) > 0 {
+		return e.msg + " (failed packages " + strings.Join(e.failed, ", ") + ")\n" + e.stderr
+	}
+	return e.msg + "\n" + e.stderr
+}
+
+// admittedTests is the set of entry points the go tool admits for one
+// foreign context, from `go list`: TestGoFiles plus XTestGoFiles per
+// package are exactly the files testmain generation collects tests
+// from on that platform under those tags and build settings. Cross
+// listing is impossible (the binary it builds does not exec on this
+// host), so admission on the exact (GOOS, GOARCH, tags, race, cgo)
+// the gates build for is the proof there. The race tag rides in
+// -tags: `go list -race` sets it too, but judging admission by the
+// tag the context carries keeps the file set the testmain generation
+// sees stated in the same spelling the gates pass.
+func admittedTests(ctx context.Context, t *testing.T, root string, c collectContext, declared []declaredTests) ([]listedTest, error) {
 	t.Helper()
 	args := []string{"list", "-json"}
+	tags := append([]string{}, c.tags...)
+	if c.race {
+		tags = append(tags, "race")
+	}
 	if len(tags) > 0 {
 		args = append(args, "-tags", strings.Join(tags, ","))
 	}
 	args = append(args, "./...")
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = root
-	cmd.Env = collectListEnv(goos)
+	cmd.Env = collectListEnv(c)
 	out, err := cmd.Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
-			t.Fatalf("go list (GOOS=%s tags=%v): %v\n%s", goos, tags, err, ee.Stderr)
+			return nil, &collectError{msg: err.Error(), stderr: string(ee.Stderr)}
 		}
-		t.Fatalf("go list (GOOS=%s tags=%v): %v", goos, tags, err)
+		return nil, err
 	}
-	var files []string
+	admitted := map[string]bool{}
 	dec := json.NewDecoder(strings.NewReader(string(out)))
 	for dec.More() {
 		var p struct {
@@ -261,29 +465,49 @@ func admittedFiles(ctx context.Context, t *testing.T, root, goos string, tags []
 			XTestGoFiles []string
 		}
 		if err := dec.Decode(&p); err != nil {
-			t.Fatalf("go list (GOOS=%s): %v", goos, err)
+			return nil, err
 		}
 		for _, name := range append(p.TestGoFiles, p.XTestGoFiles...) {
 			rel, err := filepath.Rel(root, filepath.Join(p.Dir, name))
 			if err != nil {
 				continue
 			}
-			files = append(files, filepath.ToSlash(rel))
+			admitted[filepath.ToSlash(rel)] = true
 		}
 	}
-	return files
+	var tests []listedTest
+	for _, d := range declared {
+		if !admitted[d.file] {
+			continue
+		}
+		dir := filepath.ToSlash(filepath.Dir(d.file))
+		if c.bench {
+			for _, name := range d.benchmark {
+				tests = append(tests, listedTest{dir, name})
+			}
+		} else {
+			for _, name := range d.tests {
+				tests = append(tests, listedTest{dir, name})
+			}
+		}
+	}
+	return tests, nil
 }
 
-// collectListEnv is the environment the listing and admission commands
-// run under: the configuration the Makefile pins for every other go
-// command (the module graph verified, no ambient workspace or toolchain
-// download, shipped instruction-set level), with GOOS set to the release
-// platform being judged and CGO off so no cross C toolchain is needed. A
-// build constraint naming cgo would change admission between this env
-// and a gate's; none in this tree's test files does, and the engine that
-// would notice is the host listing, which runs the same env the gates'
-// binaries are built to admit by.
-func collectListEnv(goos string) []string {
+// collectListEnv is the environment the listing and admission
+// commands run under: the configuration the Makefile pins for every
+// other go command (the module graph verified, no ambient workspace
+// or toolchain download, shipped instruction-set level), with the
+// context's own GOOS/GOARCH and CGO setting. GOOS and GOARCH are set
+// together, because a file named for one architecture is admitted
+// on the other platform's list when only GOOS is judged. CGO is the
+// context's: the gate contexts build with it on, as make test does,
+// and the bench context with it off, as make bench does, so
+// admission here names what the gates' own builds admit rather than
+// a third configuration no gate runs. A build constraint naming cgo
+// or race therefore changes admission between the contexts exactly
+// as it does between the gates.
+func collectListEnv(c collectContext) []string {
 	env := []string{}
 	for _, e := range os.Environ() {
 		key, _, _ := strings.Cut(e, "=")
@@ -295,10 +519,14 @@ func collectListEnv(goos string) []string {
 		}
 		env = append(env, e)
 	}
+	cgo := "0"
+	if c.cgo {
+		cgo = "1"
+	}
 	return append(env,
 		"GOFLAGS=-mod=readonly", "GOWORK=off", "GOTOOLCHAIN=local", "GOENV=off",
-		"GOOS="+goos, "GOAMD64=v1", "GOARM64=v8.0", "GOEXPERIMENT=", "GOFIPS140=off",
-		"CGO_ENABLED=0",
+		"GOOS="+c.goos, "GOARCH="+c.arch, "GOAMD64=v1", "GOARM64=v8.0", "GOEXPERIMENT=", "GOFIPS140=off",
+		"CGO_ENABLED="+cgo,
 		"GOPROXY=https://proxy.golang.org,direct", "GOSUMDB=sum.golang.org",
 		"GOPRIVATE=", "GONOPROXY=", "GONOSUMDB=", "GOINSECURE=",
 	)
