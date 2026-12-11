@@ -653,22 +653,28 @@ func jsonString(row map[string]any, key string) string {
 // joins both before reporting. Both legs must run and their errors must
 // reach the caller: auth failing, repo view failing, and both
 // succeeding. The fake gh takes its verdicts from the environment, so each
-// leg fails on its own subcommand.
+// leg fails on its own subcommand. Each leg also appends to a witness
+// file, and the both-fail case pins error precedence (auth is reported
+// first): a join that drops the slower leg, or swaps the reported leg
+// when the legs finish out of order, fails here rather than passing on
+// "some error". The legs are concurrent subprocesses, so only the
+// witness set and the reported error are pinned, never their order.
 func TestClientPreflightRunsBothLegs(t *testing.T) {
 	script := "#!/bin/sh\n" +
 		"case \"$1 $2\" in\n" +
-		"  \"auth status\") exit ${FAKE_AUTH:-0} ;;\n" +
-		"  \"repo view\") exit ${FAKE_VIEW:-0} ;;\n" +
+		"  \"auth status\") echo auth >> \"$WITNESS\"; exit ${FAKE_AUTH:-0} ;;\n" +
+		"  \"repo view\") echo view >> \"$WITNESS\"; exit ${FAKE_VIEW:-0} ;;\n" +
 		"esac\nexit 2\n"
 	cases := []struct {
 		name       string
 		auth, view string
 		wantErr    bool
+		wantPrefix string // reported leg when both fail: auth first
 	}{
-		{"both succeed", "0", "0", false},
-		{"auth fails", "1", "0", true},
-		{"repo view fails", "0", "1", true},
-		{"both fail", "1", "1", true},
+		{"both succeed", "0", "0", false, ""},
+		{"auth fails", "1", "0", true, "gh is not authenticated"},
+		{"repo view fails", "0", "1", true, "cannot access GitHub repository"},
+		{"both fail", "1", "1", true, "gh is not authenticated"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -676,15 +682,30 @@ func TestClientPreflightRunsBothLegs(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
+			witness := filepath.Join(dir, "witness")
 			t.Setenv("PATH", dir)
 			t.Setenv("FAKE_AUTH", tc.auth)
 			t.Setenv("FAKE_VIEW", tc.view)
+			t.Setenv("WITNESS", witness)
 			err := (Client{Dir: dir, Repo: "owner/repo", Host: "github.com"}).Preflight(context.Background())
 			if tc.wantErr && err == nil {
 				t.Fatalf("Preflight passed with auth=%s view=%s, want an error", tc.auth, tc.view)
 			}
 			if !tc.wantErr && err != nil {
 				t.Fatalf("Preflight with both legs passing: %v", err)
+			}
+			if tc.wantPrefix != "" && !strings.HasPrefix(err.Error(), tc.wantPrefix) {
+				t.Fatalf("Preflight error = %q, want prefix %q", err, tc.wantPrefix)
+			}
+			// Both legs ran exactly once, whatever order they finished
+			// in: a short-circuited join that reports the first failure
+			// without waiting for the second leg leaves one line short.
+			ran, _ := os.ReadFile(witness)
+			if got := strings.Count(string(ran), "auth\n"); got != 1 {
+				t.Fatalf("auth leg ran %d times, want 1 (witness %q)", got, ran)
+			}
+			if got := strings.Count(string(ran), "view\n"); got != 1 {
+				t.Fatalf("repo-view leg ran %d times, want 1 (witness %q)", got, ran)
 			}
 		})
 	}
