@@ -328,9 +328,19 @@ func (t *Tail) writeLocked(s string) (int, error) {
 		t.valid = t.size
 		return n, nil
 	}
-	pos := (t.off + t.valid) % t.size
+	// Both sums are below 2*t.size: off and valid are each at most size
+	// (off is kept in range by this branch, valid by the else below), and
+	// n < size here, so n-room < size. One conditional subtract is the
+	// modulo, without a division per write on the per-line pump path.
+	pos := t.off + t.valid
+	if pos >= t.size {
+		pos -= t.size
+	}
 	if room := t.size - t.valid; n > room {
-		t.off = (t.off + n - room) % t.size
+		t.off += n - room
+		if t.off >= t.size {
+			t.off -= t.size
+		}
 		t.valid = t.size
 	} else {
 		t.valid += n
