@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // A second copy of a stale run, opened by a still-running writer in
@@ -121,5 +123,45 @@ func TestOpenRefusesAPlantedJournalFIFO(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Error("Open blocked on a planted FIFO")
+	}
+}
+
+// The probe prune moves under must hold its exclusive lock until after
+// the move: a writer in another process taking its shared lock in the
+// window between probe and move would be quarantined out from under its
+// own appends. probeJournal returning a still-locked handle is that
+// guarantee: a second exclusive lock on the same path must fail while
+// the hold lives, and succeed once it is released.
+func TestProbeJournalHoldsItsLockUntilReleased(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
+	record(t, "20260825T090000Z-0001", base)
+	path := journalPath("20260825T090000Z-0001")
+
+	h, err := probeJournal(path)
+	if err != nil || !h.idle {
+		t.Fatalf("probeJournal = idle=%v err=%v, want an idle hold", h.idle, err)
+	}
+	other, _, err := safefile.OpenRead(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(other.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+		t.Error("a second exclusive lock succeeded while the probe holds its own")
+		_ = syscall.Flock(int(other.Fd()), syscall.LOCK_UN)
+	}
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.close(); err != nil {
+		t.Fatal(err)
+	}
+	again, _, err := safefile.OpenRead(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if err := syscall.Flock(int(again.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatalf("exclusive lock after release: %v", err)
 	}
 }

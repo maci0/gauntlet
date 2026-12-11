@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -561,4 +562,42 @@ func TestTokenDeltaWidenedBeforeSubtract(t *testing.T) {
 	if got := tel.tokens[point{"a", "r", "thinking"}]; got != want {
 		t.Fatalf("thinking delta = %d, want %d", got, want)
 	}
+}
+
+// Start spawns the export loop (and the scrape server, when a port is
+// set) before it returns, so its writes to the lifecycle fields race
+// every read those goroutines make unless Start publishes them under
+// the lock first. Consume running beside Start is the interleaving
+// that reported those writes under -race: the loop and the queue read
+// warn and now while Start was still publishing them.
+func TestStartConsumeCloseConcurrent(t *testing.T) {
+	clearEnv(t)
+	tel, err := FromEnv("test")
+	if err != nil || tel == nil {
+		t.Fatalf("FromEnv = %v, %v", tel, err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tel.promAddr = ln.Addr().String()
+	_ = ln.Close()
+	var clock atomic.Value
+	clock.Store(time.Now())
+	now := func() time.Time { return clock.Load().(time.Time) }
+	events := make(chan runner.Event, 8)
+	var wg sync.WaitGroup
+	wg.Go(func() { tel.Start(now, func(string) {}) })
+	wg.Go(func() { tel.Consume(events) })
+	for range 4 {
+		events <- runner.Event{Kind: runner.EvReviewStart, Dir: "d", Review: "r", Agent: "a"}
+		events <- runner.Event{Kind: runner.EvReviewEnd, Dir: "d", Review: "r", Agent: "a", Status: runner.StatusOK}
+	}
+	close(events)
+	wg.Wait()
+	var cwg sync.WaitGroup
+	for range 2 {
+		cwg.Go(func() { _ = tel.Close() })
+	}
+	cwg.Wait()
 }

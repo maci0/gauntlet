@@ -82,26 +82,64 @@ func Prune(keep int) (PruneResult, error) {
 // out from under that writer costs a run. Only a journal that is already gone
 // is idle, because then there is nothing left to disturb; every other open
 // failure keeps the journal and is reported.
-func journalIdle(path string) (bool, error) {
+// probeJournal is journalIdle's probe with the lock kept: it returns the
+// handle still holding the exclusive lock when the journal is idle, so
+// pruneLocked can move the file while holding it. Probing, closing, and
+// then moving is check-then-act across processes: a writer that opens the
+// journal in the window between the probe's close and quarantine's
+// link/unlink takes its shared lock on the inode prune is about to move,
+// and its appends land under pruned/ while the run reads as gone from the
+// listing. Holding the exclusive lock through the move closes that window
+// for the listed copy and every stray alike.
+type probeHeld struct {
+	f    *os.File
+	idle bool
+}
+
+func probeJournal(path string) (probeHeld, error) {
 	if holdsStream(path) {
-		return false, nil
+		return probeHeld{}, nil
 	}
 	f, _, err := safefile.OpenRead(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return true, nil
+			return probeHeld{idle: true}, nil
 		}
-		return false, err
+		return probeHeld{}, err
 	}
 	held := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil
-	// The close releases the lock this probe just took. A close that fails
+	if !held {
+		if cerr := f.Close(); cerr != nil {
+			return probeHeld{}, fmt.Errorf("cannot release %s after checking it: %w", path, cerr)
+		}
+		return probeHeld{}, nil
+	}
+	return probeHeld{f: f, idle: true}, nil
+}
+
+func (h probeHeld) close() error {
+	if h.f == nil {
+		return nil
+	}
+	// The close releases the lock this probe took. A close that fails
 	// leaves the answer untrustworthy: the probe cannot say the journal was
 	// idle and then fail to put it back, and treating that as idle is how a
 	// live run's journal gets moved out from under its writer.
-	if cerr := f.Close(); cerr != nil {
-		return false, fmt.Errorf("cannot release %s after checking it: %w", path, cerr)
+	if err := h.f.Close(); err != nil {
+		return fmt.Errorf("cannot release journal after checking it: %w", err)
 	}
-	return held, nil
+	return nil
+}
+
+func journalIdle(path string) (bool, error) {
+	h, err := probeJournal(path)
+	if err != nil {
+		return false, err
+	}
+	if cerr := h.close(); cerr != nil {
+		return false, cerr
+	}
+	return h.idle, nil
 }
 
 // pruneLocked does the work under the index lock, so a concurrent Close cannot
@@ -138,15 +176,38 @@ func pruneLocked(keep int) (PruneResult, error) {
 			errs = append(errs, err)
 		}
 	}
+	// holds keeps the probe's exclusive lock on every copy prune decides
+	// to move, released only after that copy's move below: releasing it
+	// at probe time is what let a writer opening the journal in between
+	// be moved out from under its own appends (see probeJournal). The
+	// deferred release covers the early returns between probing and
+	// moving; the move loop releases each copy as it goes.
+	holds := map[string]probeHeld{}
+	releaseHold := func(path string) {
+		if h, ok := holds[path]; ok {
+			delete(holds, path)
+			if err := h.close(); err != nil {
+				note(err)
+			}
+		}
+	}
+	defer func() {
+		for path := range holds {
+			releaseHold(path)
+		}
+	}()
 	movable := make([]namedJournal, 0, len(stale))
 	for _, j := range stale {
-		idle, err := journalIdle(j.path)
+		h, err := probeJournal(j.path)
 		if err != nil {
 			note(fmt.Errorf("cannot tell whether %s is in use: %w", j.id, err))
+			continue
 		}
-		if idle {
-			movable = append(movable, j)
+		if !h.idle {
+			continue
 		}
+		holds[j.path] = h
+		movable = append(movable, j)
 	}
 
 	// One walk grouped by run id serves every stray lookup below, and the
@@ -155,6 +216,12 @@ func pruneLocked(keep int) (PruneResult, error) {
 	// O(moved * tree) directory reads. The walk runs under the index lock,
 	// so no Close appends a copy mid-pass.
 	straysByID := copiesByID(runsDir())
+	releaseRun := func(j namedJournal) {
+		releaseHold(j.path)
+		for _, stray := range straysByID[j.id] {
+			releaseHold(stray.path)
+		}
+	}
 	// A run is movable only when every copy of it is idle: a still-open
 	// stray would be unlinked below while its writer appends to the
 	// unlinked inode, losing the tail of that run's stream with no error
@@ -169,18 +236,51 @@ func pruneLocked(keep int) (PruneResult, error) {
 				if stray.path == j.path {
 					continue
 				}
-				idle, err := journalIdle(stray.path)
+				h, err := probeJournal(stray.path)
 				if err != nil {
 					note(fmt.Errorf("cannot tell whether %s is in use: %w", j.id, err))
-					idle = false
-				}
-				if !idle {
 					busy = true
 					break
+				}
+				if !h.idle {
+					busy = true
+					break
+				}
+				// Held through the unlink below, like the listed copy:
+				// a stray probed idle and released here could be
+				// reopened by its writer before prune unlinks it.
+				holds[stray.path] = h
+			}
+			if !busy {
+				kept = append(kept, j)
+			} else {
+				releaseRun(j)
+			}
+		}
+		movable = kept
+	}
+	// Re-ask the in-process question at move time: flock cannot report
+	// this process's own writers on every platform (macOS converts the
+	// probe's lock over its own shared lock), so a stream this process
+	// opened after probing — or one whose probe raced its open — must
+	// still keep its whole run. The holds for a run this drops are
+	// released with the rest.
+	if len(movable) > 0 {
+		kept := movable[:0]
+		for _, j := range movable {
+			busy := holdsStream(j.path)
+			if !busy {
+				for _, stray := range straysByID[j.id] {
+					if holdsStream(stray.path) {
+						busy = true
+						break
+					}
 				}
 			}
 			if !busy {
 				kept = append(kept, j)
+			} else {
+				releaseRun(j)
 			}
 		}
 		movable = kept
@@ -203,6 +303,9 @@ func pruneLocked(keep int) (PruneResult, error) {
 	strayDirs := make(map[string]struct{}, 4)
 	res := PruneResult{}
 	for _, j := range movable {
+		// Held until this run's copies have moved: the exclusive lock
+		// is what keeps a writer opening the journal here from being
+		// moved out from under its own appends.
 		// The journal is renamed into pruned/ rather than unlinked, so a
 		// keep the user got wrong is a move and not a loss. A journal that
 		// is already gone is the outcome the rename wanted, so it is not
@@ -212,6 +315,7 @@ func pruneLocked(keep int) (PruneResult, error) {
 			if !errors.Is(err, fs.ErrNotExist) {
 				note(err)
 			}
+			releaseRun(j)
 			continue
 		}
 		res.Moved++
@@ -239,6 +343,7 @@ func pruneLocked(keep int) (PruneResult, error) {
 			touched[filepath.Dir(stray.path)] = struct{}{}
 			strayDirs[filepath.Dir(stray.path)] = struct{}{}
 		}
+		releaseRun(j)
 	}
 	for _, dir := range slices.Sorted(maps.Keys(strayDirs)) {
 		if err := gauntlethome.SyncDir(dir); err != nil {

@@ -70,7 +70,11 @@ const (
 var durationBounds = []float64{0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000}
 
 // Telemetry is one process's exporter. ChildTrace is safe for concurrent use;
-// Consume runs on one goroutine, and Close after it returns.
+// Consume runs on one goroutine, and Close after it returns. Start publishes
+// its lifecycle fields (now, warn, runStart, stop, stopCtx, cancel, server)
+// under mu before spawning the loop or the scrape server, so the loop, the
+// server handlers, and Close read them under the same lock rather than
+// racing the writes that spawn them.
 type Telemetry struct {
 	tracesURL, metricsURL string
 	headers               map[string]string
@@ -320,10 +324,13 @@ func newID(n int) string {
 // failures, never headers. A port already taken (another run on this machine)
 // is one warning, and the run goes on without the endpoint.
 func (t *Telemetry) Start(now func() time.Time, warn func(string)) {
+	stopCtx, cancel := context.WithCancel(context.Background())
+	stop := make(chan struct{})
+	t.mu.Lock()
 	t.now, t.warn, t.runStart = now, warn, now()
-	t.stop = make(chan struct{})
-	t.stopCtx, t.cancel = context.WithCancel(context.Background())
-	t.loopDone.Go(t.loop)
+	t.stop, t.stopCtx, t.cancel = stop, stopCtx, cancel
+	t.mu.Unlock()
+	t.loopDone.Go(func() { t.loop(stop, stopCtx) })
 	if t.promAddr == "" {
 		return
 	}
@@ -334,8 +341,11 @@ func (t *Telemetry) Start(now func() time.Time, warn func(string)) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /metrics", t.serveMetrics)
-	t.server = &http.Server{Handler: mux, ReadHeaderTimeout: exportTimeout}
-	t.loopDone.Go(func() { _ = t.server.Serve(ln) }) // ErrServerClosed after Close
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: exportTimeout}
+	t.mu.Lock()
+	t.server = server
+	t.mu.Unlock()
+	t.loopDone.Go(func() { _ = server.Serve(ln) }) // ErrServerClosed after Close
 }
 
 // Tracing reports whether spans are exported, so agents get a TRACEPARENT.
@@ -567,18 +577,18 @@ func (t *Telemetry) queue(s span) {
 	t.spans = append(t.spans, s)
 }
 
-func (t *Telemetry) loop() {
+func (t *Telemetry) loop(stop <-chan struct{}, stopCtx context.Context) {
 	spans, metrics := time.NewTicker(spanInterval), time.NewTicker(t.interval)
 	defer spans.Stop()
 	defer metrics.Stop()
 	for {
 		select {
-		case <-t.stop:
+		case <-stop:
 			return
 		case <-spans.C:
-			t.report(t.exportSpans(t.stopCtx))
+			t.report(t.exportSpans(stopCtx))
 		case <-metrics.C:
-			t.report(t.exportMetrics(t.stopCtx))
+			t.report(t.exportMetrics(stopCtx))
 		}
 	}
 }
@@ -605,22 +615,26 @@ func (t *Telemetry) report(err error) {
 // no loop to stop and no run span was opened.
 func (t *Telemetry) Close() error {
 	t.closed.Do(func() {
-		if t.stop == nil {
+		t.mu.Lock()
+		stop, cancel := t.stop, t.cancel
+		server, runStart, now := t.server, t.runStart, t.now
+		t.mu.Unlock()
+		if stop == nil {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), exportTimeout)
-		defer cancel()
-		stopLoop := context.AfterFunc(ctx, t.cancel)
+		ctx, cancelCtx := context.WithTimeout(context.Background(), exportTimeout)
+		defer cancelCtx()
+		stopLoop := context.AfterFunc(ctx, cancel)
 		defer stopLoop()
-		close(t.stop)
+		close(stop)
 		var serveErr error
-		if t.server != nil {
-			serveErr = t.server.Close()
+		if server != nil {
+			serveErr = server.Close()
 		}
 		t.loopDone.Wait()
 		run := span{
 			TraceID: t.traceID, SpanID: t.runSpanID, ParentSpanID: t.parentID, TraceState: t.traceState,
-			Name: "gauntlet run", Kind: spanKindInternal, Start: nanos(t.runStart), End: nanos(t.now()),
+			Name: "gauntlet run", Kind: spanKindInternal, Start: nanos(runStart), End: nanos(now()),
 		}
 		t.mu.Lock()
 		t.queue(run)
@@ -630,7 +644,7 @@ func (t *Telemetry) Close() error {
 		// no warn call may still be in flight.
 		t.warnDone.Wait()
 		t.closeErr = errors.Join(serveErr, t.exportSpans(ctx), t.exportMetrics(ctx))
-		t.cancel()
+		cancel()
 	})
 	return t.closeErr
 }
@@ -653,7 +667,13 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 	if t.metricsURL == "" {
 		return nil
 	}
-	start, now := nanos(t.runStart), nanos(t.now())
+	t.mu.Lock()
+	runStart, nowFn := t.runStart, t.now
+	t.mu.Unlock()
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	start, now := nanos(runStart), nanos(nowFn())
 	attrs := func(p point, label string) []kv {
 		out := []kv{str("gen_ai.agent.name", p.agent), str("gauntlet.review", p.review)}
 		if label != "" {
