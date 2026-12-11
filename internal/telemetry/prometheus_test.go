@@ -1,0 +1,179 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package telemetry
+
+import (
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/runner"
+)
+
+// freePort returns a loopback port nothing was listening on a moment ago.
+func freePort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+}
+
+func get(t *testing.T, url string) (*http.Response, string) {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, string(body)
+}
+
+const wantScrape = `# HELP target_info Target metadata
+# TYPE target_info gauge
+target_info{key_2x="y",deployment_environment="c\"i\\",service_name="gauntlet",service_version="1.2.3"} 1
+# HELP gauntlet_tokens_total Tokens agents reported; thinking is part of output.
+# TYPE gauntlet_tokens_total counter
+gauntlet_tokens_total{gen_ai_agent_name="claude",gauntlet_review="sec-review",gauntlet_token_type="output"} 30
+gauntlet_tokens_total{gen_ai_agent_name="claude",gauntlet_review="sec-review",gauntlet_token_type="thinking"} 5
+# HELP gauntlet_reviews_total Review attempts finished, by status.
+# TYPE gauntlet_reviews_total counter
+gauntlet_reviews_total{gen_ai_agent_name="claude",gauntlet_review="sec-review",gauntlet_status="ok"} 1
+gauntlet_reviews_total{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",gauntlet_status="fail"} 1
+# HELP gauntlet_review_duration_seconds Review attempt wall time.
+# TYPE gauntlet_review_duration_seconds histogram
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="0"} 0
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="5"} 0
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="10"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="25"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="50"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="75"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="100"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="250"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="500"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="750"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="1000"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="2500"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="5000"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="7500"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="10000"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="+Inf"} 1
+gauntlet_review_duration_seconds_sum{gen_ai_agent_name="claude",gauntlet_review="sec-review"} 7.5
+gauntlet_review_duration_seconds_count{gen_ai_agent_name="claude",gauntlet_review="sec-review"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="0"} 0
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="5"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="10"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="25"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="50"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="75"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="100"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="250"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="500"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="750"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="1000"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="2500"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="5000"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="7500"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="10000"} 1
+gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",le="+Inf"} 1
+gauntlet_review_duration_seconds_sum{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview"} 5
+gauntlet_review_duration_seconds_count{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview"} 1
+# HELP gauntlet_reviews_in_flight Review attempts running now.
+# TYPE gauntlet_reviews_in_flight gauge
+gauntlet_reviews_in_flight 1
+`
+
+func TestScrapeRendersTheInstruments(t *testing.T) {
+	clearEnv(t)
+	port := freePort(t)
+	t.Setenv(envPromPort, port)
+	t.Setenv(envResource, `deployment.environment=c%22i%5C,2x=y`)
+	tel, err := FromEnv("1.2.3")
+	if err != nil || tel == nil || tel.Tracing() {
+		t.Fatalf("FromEnv = %v, %v; want metrics only", tel, err)
+	}
+	tel.Start(time.Now, func(s string) { t.Errorf("warned: %s", s) })
+	defer tel.Close()
+	base := "http://127.0.0.1:" + port
+
+	// Before any review: only the target and the in-flight gauge, no invented series.
+	if _, body := get(t, base+"/metrics"); strings.Contains(body, "gauntlet_tokens_total") ||
+		strings.Contains(body, "gauntlet_reviews_total") || !strings.Contains(body, "gauntlet_reviews_in_flight 0\n") {
+		t.Fatalf("idle scrape:\n%s", body)
+	}
+
+	sec := runner.Event{Dir: "/r", Review: "sec-review", Agent: "claude", Loop: 1}
+	with := func(kind runner.Kind, e runner.Event, edit func(*runner.Event)) runner.Event {
+		e.Kind = kind
+		if edit != nil {
+			edit(&e)
+		}
+		return e
+	}
+	events := make(chan runner.Event, 8)
+	events <- with(runner.EvReviewStart, sec, nil)
+	events <- with(runner.EvUsage, sec, func(e *runner.Event) { e.Tokens, e.Thinking = 10, 2 })
+	events <- with(runner.EvUsage, sec, func(e *runner.Event) { e.Tokens, e.Thinking = 25, 5 })
+	events <- with(runner.EvReviewEnd, sec, func(e *runner.Event) {
+		e.Status, e.Tokens, e.Thinking, e.Elapsed = runner.StatusOK, 30, 5, 7.5
+	})
+	// A review that never launched, on a bucket bound, with names to escape.
+	events <- runner.Event{Kind: runner.EvReviewEnd, Review: "doc\nreview", Agent: `co"dex\x`, Status: runner.StatusFail, Elapsed: 5}
+	events <- with(runner.EvReviewStart, runner.Event{Dir: "/r", Review: "perf-review", Agent: "claude", Loop: 1}, nil)
+	close(events)
+	tel.Consume(events)
+
+	resp, body := get(t, base+"/metrics")
+	if ct := resp.Header.Get("Content-Type"); ct != promContentType {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	if body != wantScrape {
+		t.Errorf("scrape:\n%s\nwant:\n%s", body, wantScrape)
+	}
+	if resp, _ := get(t, base+"/"); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("GET / = %d, want 404", resp.StatusCode)
+	}
+	if resp, _ := get(t, base+"/metrics/x"); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("GET /metrics/x = %d, want 404", resp.StatusCode)
+	}
+}
+
+// A port another process holds is one warning; the run goes on without the
+// endpoint and closes cleanly.
+func TestTakenPortWarnsAndContinues(t *testing.T) {
+	clearEnv(t)
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	port := strconv.Itoa(held.Addr().(*net.TCPAddr).Port)
+	t.Setenv(envPromPort, port)
+	tel, err := FromEnv("1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var warned []string
+	tel.Start(time.Now, func(s string) { warned = append(warned, s) })
+	events := make(chan runner.Event, 1)
+	events <- runner.Event{Kind: runner.EvReviewEnd, Review: "r", Agent: "a", Status: runner.StatusOK}
+	close(events)
+	tel.Consume(events)
+	if err := tel.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(warned) != 1 || !strings.Contains(warned[0], port) {
+		t.Fatalf("warned = %q, want one line naming port %s", warned, port)
+	}
+}

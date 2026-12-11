@@ -1,9 +1,10 @@
 // Copyright (C) 2026 Marcel W. Wysocki
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package telemetry exports a run's spans and metrics as OTLP/HTTP JSON,
-// configured from the standard OTel environment variables. It reads the run's
-// events, so spans and metrics agree with the journal.
+// Package telemetry serves a run's metrics for Prometheus on loopback and
+// exports its spans and metrics as OTLP/HTTP JSON, configured from the
+// standard OTel environment variables. It reads the run's events, so spans
+// and metrics agree with the journal.
 package telemetry
 
 import (
@@ -38,6 +39,9 @@ const (
 	envResource       = "OTEL_RESOURCE_ATTRIBUTES"
 	envDisabled       = "OTEL_SDK_DISABLED"
 	envMetricInterval = "OTEL_METRIC_EXPORT_INTERVAL"
+	envMetricsExport  = "OTEL_METRICS_EXPORTER"
+	envPromPort       = "OTEL_EXPORTER_PROMETHEUS_PORT"
+	envPromHost       = "OTEL_EXPORTER_PROMETHEUS_HOST"
 	envTraceparent    = "TRACEPARENT"
 	envTracestate     = "TRACESTATE"
 )
@@ -47,6 +51,9 @@ const (
 	exportTimeout         = 10 * time.Second
 	defaultMetricInterval = 60 * time.Second
 	spanInterval          = 5 * time.Second
+	// defaultPromPort is the OTel Prometheus exporter default.
+	defaultPromPort = 9464
+	maxPort         = 65535
 	// maxPendingSpans bounds the span queue; spans past it are dropped.
 	maxPendingSpans = 2048
 	// maxResponseBytes is how much of a collector's reply is read and discarded.
@@ -68,6 +75,8 @@ type Telemetry struct {
 	resource              []kv
 	scope                 map[string]string
 	client                *http.Client
+	promAddr              string // loopback scrape address, empty when off
+	server                *http.Server
 
 	traceID    string
 	runSpanID  string
@@ -93,6 +102,7 @@ type Telemetry struct {
 	tokens    map[point]int64
 	reviews   map[point]int64
 	durations map[point]*histogram
+	inFlight  int64
 }
 
 type reviewKey struct {
@@ -106,7 +116,8 @@ type openReview struct {
 	tokens, thinking int
 }
 
-// point names one metric series: agent, review, and the token type or status.
+// point names one metric series: agent, review, and the token type or status,
+// empty for a duration.
 type point struct{ agent, review, label string }
 
 type histogram struct {
@@ -115,20 +126,36 @@ type histogram struct {
 	buckets []int64
 }
 
-// FromEnv reads the OTel environment once. It returns nil when export is off:
-// OTEL_SDK_DISABLED=true, or no OTEL_EXPORTER_OTLP_ENDPOINT. Misconfiguration
-// is an error naming the variable, never a header value.
+// FromEnv reads the OTel environment once. It returns nil when everything is
+// off: OTEL_SDK_DISABLED=true, or OTEL_METRICS_EXPORTER=none with no
+// OTEL_EXPORTER_OTLP_ENDPOINT. Misconfiguration is an error naming the
+// variable, never a header value.
 func FromEnv(version string) (*Telemetry, error) {
 	if strings.EqualFold(strings.TrimSpace(os.Getenv(envDisabled)), "true") {
 		return nil, nil
 	}
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		supported := name == envEndpoint || name == envHeaders || name == envProtocol
+		supported := name == envEndpoint || name == envHeaders || name == envProtocol || name == envMetricsExport
 		if !supported && (strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_") ||
 			strings.HasPrefix(name, "OTEL_") && strings.HasSuffix(name, "_EXPORTER")) {
-			return nil, fmt.Errorf("%s is not supported; gauntlet reads %s, %s, and %s", name, envEndpoint, envHeaders, envProtocol)
+			return nil, fmt.Errorf("%s is not supported; gauntlet reads %s, %s, %s, and %s", name, envEndpoint, envHeaders, envProtocol, envMetricsExport)
 		}
+	}
+	if _, set := os.LookupEnv(envPromHost); set {
+		return nil, fmt.Errorf("%s is not supported: the metrics endpoint listens on 127.0.0.1 only", envPromHost)
+	}
+	metrics := strings.TrimSpace(os.Getenv(envMetricsExport))
+	if metrics != "" && metrics != "prometheus" && metrics != "none" {
+		return nil, fmt.Errorf("%s=%q: want prometheus or none", envMetricsExport, metrics)
+	}
+	port := defaultPromPort
+	if s := strings.TrimSpace(os.Getenv(envPromPort)); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > maxPort {
+			return nil, fmt.Errorf("%s=%q: want a port from 1 to %d", envPromPort, s, maxPort)
+		}
+		port = n
 	}
 	if p := strings.TrimSpace(os.Getenv(envProtocol)); p != "" && p != "http/json" {
 		return nil, fmt.Errorf("%s=%q: only http/json is supported", envProtocol, p)
@@ -150,23 +177,33 @@ func FromEnv(version string) (*Telemetry, error) {
 		interval = time.Duration(ms) * time.Millisecond
 	}
 	base := strings.TrimSpace(os.Getenv(envEndpoint))
-	if base == "" {
+	if base == "" && metrics == "none" {
 		return nil, nil
 	}
-	u, err := url.Parse(base)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("%s: want an http or https URL", envEndpoint)
+	var tracesURL, metricsURL, promAddr string
+	if metrics != "none" {
+		promAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	}
-	// Headers usually carry a bearer token: plain http only to a local collector.
-	if len(headers) > 0 && u.Scheme == "http" && !loopback(u.Hostname()) {
-		return nil, fmt.Errorf("%s is set, so %s must be https or a loopback host", envHeaders, envEndpoint)
+	if base != "" {
+		u, err := url.Parse(base)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, fmt.Errorf("%s: want an http or https URL", envEndpoint)
+		}
+		// Headers usually carry a bearer token: plain http only to a local collector.
+		if len(headers) > 0 && u.Scheme == "http" && !loopback(u.Hostname()) {
+			return nil, fmt.Errorf("%s is set, so %s must be https or a loopback host", envHeaders, envEndpoint)
+		}
+		base = strings.TrimSuffix(base, "/")
+		tracesURL = base + "/v1/traces"
+		if metrics != "none" {
+			metricsURL = base + "/v1/metrics"
+		}
 	}
-	base = strings.TrimSuffix(base, "/")
 
 	attrs["service.name"] = cmp.Or(strings.TrimSpace(os.Getenv(envServiceName)), attrs["service.name"], "gauntlet")
 	attrs["service.version"] = version
 	t := &Telemetry{
-		tracesURL: base + "/v1/traces", metricsURL: base + "/v1/metrics",
+		tracesURL: tracesURL, metricsURL: metricsURL, promAddr: promAddr,
 		headers: headers, interval: interval,
 		scope:   map[string]string{"name": "gauntlet", "version": version},
 		client:  &http.Client{Timeout: exportTimeout},
@@ -235,14 +272,31 @@ func newID(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// Start opens the run span and starts the export loop. now is the run clock
-// events are stamped with; warn reports export failures, never headers.
+// Start opens the run span, starts the export loop, and serves the scrape
+// endpoint. now is the run clock events are stamped with; warn reports export
+// failures, never headers. A port already taken (another run on this machine)
+// is one warning, and the run goes on without the endpoint.
 func (t *Telemetry) Start(now func() time.Time, warn func(string)) {
 	t.now, t.warn, t.runStart = now, warn, now()
 	t.stop = make(chan struct{})
 	t.stopCtx, t.cancel = context.WithCancel(context.Background())
 	t.loopDone.Go(t.loop)
+	if t.promAddr == "" {
+		return
+	}
+	ln, err := net.Listen("tcp", t.promAddr)
+	if err != nil {
+		warn(fmt.Sprintf("telemetry: no metrics endpoint: %v", err))
+		return
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /metrics", t.serveMetrics)
+	t.server = &http.Server{Handler: mux, ReadHeaderTimeout: exportTimeout}
+	t.loopDone.Go(func() { _ = t.server.Serve(ln) }) // ErrServerClosed after Close
 }
+
+// Tracing reports whether spans are exported, so agents get a TRACEPARENT.
+func (t *Telemetry) Tracing() bool { return t.tracesURL != "" }
 
 // ChildTrace names a new span in the run's trace and returns its id and the
 // TRACEPARENT and TRACESTATE entries that make it an agent's parent. It is
@@ -263,6 +317,9 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 		switch ev.Kind {
 		case runner.EvReviewStart:
 			t.open[key] = &openReview{start: ev.Time, spanID: ev.SpanID}
+			t.mu.Lock()
+			t.inFlight++
+			t.mu.Unlock()
 		case runner.EvUsage:
 			if o := t.open[key]; o != nil {
 				t.addTokens(o, ev)
@@ -272,6 +329,10 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 			delete(t.open, key)
 			if o == nil {
 				o = &openReview{start: ev.Time, spanID: newID(8)}
+			} else {
+				t.mu.Lock()
+				t.inFlight--
+				t.mu.Unlock()
 			}
 			t.endReview(o, ev)
 		}
@@ -322,6 +383,7 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	defer t.mu.Unlock()
 	t.queue(s)
 	t.reviews[p]++
+	p.label = ""
 	h := t.durations[p]
 	if h == nil {
 		h = &histogram{buckets: make([]int64, len(durationBounds)+1)}
@@ -333,9 +395,12 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	h.buckets[i]++
 }
 
-// queue adds a finished span, dropping it when the queue is full. Callers
-// hold t.mu.
+// queue adds a finished span when spans are exported, dropping it when the
+// queue is full. Callers hold t.mu.
 func (t *Telemetry) queue(s span) {
+	if !t.Tracing() {
+		return
+	}
 	if len(t.spans) >= maxPendingSpans {
 		if !t.dropped {
 			t.dropped = true
@@ -384,6 +449,10 @@ func (t *Telemetry) Close() error {
 		stopLoop := context.AfterFunc(ctx, t.cancel)
 		defer stopLoop()
 		close(t.stop)
+		var serveErr error
+		if t.server != nil {
+			serveErr = t.server.Close()
+		}
 		t.loopDone.Wait()
 		run := span{
 			TraceID: t.traceID, SpanID: t.runSpanID, ParentSpanID: t.parentID, TraceState: t.traceState,
@@ -392,7 +461,7 @@ func (t *Telemetry) Close() error {
 		t.mu.Lock()
 		t.queue(run)
 		t.mu.Unlock()
-		t.closeErr = errors.Join(t.exportSpans(ctx), t.exportMetrics(ctx))
+		t.closeErr = errors.Join(serveErr, t.exportSpans(ctx), t.exportMetrics(ctx))
 		t.cancel()
 	})
 	return t.closeErr
@@ -413,9 +482,16 @@ func (t *Telemetry) exportSpans(ctx context.Context) error {
 }
 
 func (t *Telemetry) exportMetrics(ctx context.Context) error {
+	if t.metricsURL == "" {
+		return nil
+	}
 	start, now := nanos(t.runStart), nanos(t.now())
 	attrs := func(p point, label string) []kv {
-		return []kv{str("gen_ai.agent.name", p.agent), str("gauntlet.review", p.review), str(label, p.label)}
+		out := []kv{str("gen_ai.agent.name", p.agent), str("gauntlet.review", p.review)}
+		if label != "" {
+			out = append(out, str(label, p.label))
+		}
+		return out
 	}
 	sum := func(name, unit, label string, values map[point]int64) map[string]any {
 		var pts []any
@@ -426,9 +502,12 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 		return map[string]any{"name": name, "unit": unit, "sum": map[string]any{
 			"aggregationTemporality": temporalityCum, "isMonotonic": true, "dataPoints": pts}}
 	}
-	// A metric with no series yet is left out rather than sent empty.
-	var metrics []any
+	// A metric with no series yet is left out rather than sent empty; the
+	// in-flight gauge always has its one series.
 	t.mu.Lock()
+	metrics := []any{map[string]any{"name": "gauntlet.reviews.in_flight", "unit": "{review}", "sum": map[string]any{
+		"aggregationTemporality": temporalityCum, "isMonotonic": false, "dataPoints": []any{map[string]any{
+			"startTimeUnixNano": start, "timeUnixNano": now, "asInt": strconv.FormatInt(t.inFlight, 10)}}}}}
 	if len(t.tokens) > 0 {
 		metrics = append(metrics, sum("gauntlet.tokens", "{token}", "gauntlet.token.type", t.tokens))
 	}
@@ -440,7 +519,7 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 			for i, n := range h.buckets {
 				buckets[i] = strconv.FormatInt(n, 10)
 			}
-			hist = append(hist, map[string]any{"attributes": attrs(p, "gauntlet.status"),
+			hist = append(hist, map[string]any{"attributes": attrs(p, ""),
 				"startTimeUnixNano": start, "timeUnixNano": now, "count": strconv.FormatInt(h.count, 10),
 				"sum": h.sum, "bucketCounts": buckets, "explicitBounds": durationBounds})
 		}
@@ -449,9 +528,6 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 				"aggregationTemporality": temporalityCum, "dataPoints": hist}})
 	}
 	t.mu.Unlock()
-	if len(metrics) == 0 {
-		return nil
-	}
 	return t.post(ctx, t.metricsURL, map[string]any{"resourceMetrics": []any{map[string]any{
 		"resource":     map[string]any{"attributes": t.resource},
 		"scopeMetrics": []any{map[string]any{"scope": t.scope, "metrics": metrics}},
