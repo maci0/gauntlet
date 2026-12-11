@@ -225,8 +225,9 @@ func editDistance(a, b string) int {
 	return d
 }
 
-// closestSink is package-level so the compiler cannot delete a timed
-// Closest call as a dead store; see BenchmarkClosest.
+// closestSink is package-level and read back every iteration so the
+// compiler cannot delete a timed Closest call as a dead store; see
+// BenchmarkClosest.
 var closestSink string
 
 func BenchmarkClosest(b *testing.B) {
@@ -248,11 +249,18 @@ func BenchmarkClosest(b *testing.B) {
 	// stay the cases production types: a name missing its separator, a
 	// one-edit typo, and one with nothing near it.
 	//
-	// Results go to a package-level sink, read after the loop: local
-	// variables checked once after the loop let the compiler keep only
-	// the last call's work and delete the rest as dead stores, timing a
-	// fraction of the claimed unit. A package-level sink the compiler
-	// cannot prove dead forces every call to materialize its answer.
+	// Results go to a package-level sink, read back and checked every
+	// iteration: a local variable checked once after the loop lets the
+	// compiler keep only the last call's work and delete the rest as
+	// dead stores, timing a fraction of the claimed unit, and a
+	// package-level sink read only after the loop has the same hole --
+	// nothing but the final store is observable, so a pass that stops
+	// searching fails only if it also changes the last answer. Reading
+	// the sink back in the loop is the guard the sibling benchmarks in
+	// runx and streamjson use: the compiler cannot prove the value
+	// dead, and a Closest that stops searching fails inside the loop
+	// rather than reporting the deletion as a speed-up. The compare is
+	// charged to the loop, so no per-iteration Fatalf formats.
 	for _, tc := range []struct{ name, query, want string }{
 		{name: "hit", query: "secreview", want: "sec-review"},
 		{name: "typo", query: "quck", want: "quick"},
@@ -266,6 +274,9 @@ func BenchmarkClosest(b *testing.B) {
 			b.ResetTimer()
 			for b.Loop() {
 				closestSink = Closest(tc.query, candidates)
+				if closestSink != tc.want {
+					b.Fatalf("Closest(%q) = %q, want %q", tc.query, closestSink, tc.want)
+				}
 			}
 			b.StopTimer()
 			if closestSink != tc.want {
@@ -437,11 +448,13 @@ func BenchmarkFold(b *testing.B) {
 	// fast path (a builder allocated on every call) moves the pooled
 	// figure by a quarter of its own cost and reads as noise, and a
 	// gain there is credited to the copy path that dominates the blend.
-	// Each class is checked before the timer and once after the loop,
-	// untimed: charging the per-call comparison to the loop prices the
-	// harness's own check as Fold's cost, and a Fold that stopped
-	// folding -- or stopped returning the input unchanged -- still
-	// fails here instead of being timed as the other class.
+	// Each class is checked before the timer and the sink is read back
+	// and checked every iteration: the compare is charged to the loop,
+	// and a Fold that stopped folding -- or stopped returning the
+	// input unchanged -- fails inside the loop instead of being timed
+	// as the other class. A sink read only after the loop proves only
+	// the last call (see BenchmarkClosest), so the per-iteration read
+	// is the guard; the after-loop check keeps the sink live past it.
 	for _, tc := range []struct{ name, in, want string }{
 		{name: "changed", in: "cafe-review", want: "CAFE-REVIEW"},
 		{name: "unchanged", in: "CAFE-REVIEW", want: "CAFE-REVIEW"},
@@ -454,6 +467,9 @@ func BenchmarkFold(b *testing.B) {
 			b.ResetTimer()
 			for b.Loop() {
 				foldSink = Fold(tc.in)
+				if foldSink != tc.want {
+					b.Fatalf("Fold(%q) = %q, want %q", tc.in, foldSink, tc.want)
+				}
 			}
 			b.StopTimer()
 			if foldSink != tc.want {

@@ -2828,8 +2828,17 @@ func benchLineGOFLAGSInstrumented(line string) bool {
 			continue
 		}
 		flags := speedFlags("-x " + value)
-		if instrumentedSpeedFlags(flags) || hasEnabledSpeedFlag(flags, "tags") ||
-			hasEnabledSpeedFlag(flags, "exec") || hasEnabledSpeedFlag(flags, "short") {
+		if instrumentedSpeedFlags(flags) || figureChangingSpeedFlags(flags) {
+			return true
+		}
+		// -cpu in GOFLAGS pins the parallelism a figure is taken at
+		// the same way it does spelled beside the command: a GOFLAGS
+		// prefix carrying it read clean while the timed command ran
+		// at that GOMAXPROCS list, so its figure compared against a
+		// default-pool run at a different workload. figureChanging-
+		// SpeedFlags already names cpu; the explicit check keeps the
+		// refusal if that list ever narrows.
+		if hasEnabledSpeedFlag(flags, "cpu") {
 			return true
 		}
 	}
@@ -2963,6 +2972,8 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		{"race off, cover on", "$(GO) test -bench=. -race=false -cover ./...", true},
 		{"TESTFLAGS expansion carries default race", "$(GO) test $(TESTFLAGS) -bench=. ./...", true},
 		{"GOFLAGS prefix carries race", "GOFLAGS=-race $(GO) test -bench=. ./...", true},
+		{"GOFLAGS prefix carries cpu", "GOFLAGS=-cpu=1 $(GO) test -bench=. ./...", true},
+		{"GOFLAGS prefix carries fuzz", "GOFLAGS=-fuzz=FuzzX $(GO) test -bench=. ./...", true},
 		{"GOFLAGS prefix without instrumentation", "GOFLAGS=-mod=readonly $(GO) test -bench=. ./...", false},
 		// -tags, -exec, and -short change the program, its runner, or
 		// its workload without instrumenting it, so the name scan
