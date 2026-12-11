@@ -270,8 +270,12 @@ func TestDesignDocumentsLinkedModules(t *testing.T) {
 	for _, path := range directModules(t, root) {
 		direct[designModuleName(path)] = true
 	}
+	shippedNames := make(map[string]bool, len(shipped))
+	for _, mod := range shipped {
+		shippedNames[designModuleName(mod)] = true
+	}
 	for name := range documented {
-		if !direct[name] && !slices.ContainsFunc(shipped, func(mod string) bool { return designModuleName(mod) == name }) {
+		if !direct[name] && !shippedNames[name] {
 			t.Errorf("docs/DESIGN.md names %s, which no shipped build links; drop the stale row", name)
 		}
 	}
@@ -517,11 +521,13 @@ func TestScriptsToolPinsMatchCI(t *testing.T) {
 			t.Errorf("%s pin mismatch: Makefile has %s, ci.yml has %s; bump them together", c.name, c.makefile, c.ci)
 		}
 	}
-	if scriptVer := richPin(script); scriptVer != makefilePin(makefile, "RICH_VERSION") {
-		t.Errorf("rich pin mismatch: render.py has %s, Makefile has %s", scriptVer, makefilePin(makefile, "RICH_VERSION"))
+	richMakefile := makefilePin(makefile, "RICH_VERSION")
+	if scriptVer := richPin(script); scriptVer != richMakefile {
+		t.Errorf("rich pin mismatch: render.py has %s, Makefile has %s", scriptVer, richMakefile)
 	}
-	if nodeFile := strings.TrimSpace(readRepoFile(t, filepath.Join(root, ".node-version"))); nodeFile != strings.TrimPrefix(makefilePin(makefile, "NODE_VERSION"), "v") {
-		t.Errorf(".node-version is %q; Makefile NODE_VERSION is %q; bump them together so nvm/fnm install the pinned node", nodeFile, makefilePin(makefile, "NODE_VERSION"))
+	nodeMakefile := makefilePin(makefile, "NODE_VERSION")
+	if nodeFile := strings.TrimSpace(readRepoFile(t, filepath.Join(root, ".node-version"))); nodeFile != strings.TrimPrefix(nodeMakefile, "v") {
+		t.Errorf(".node-version is %q; Makefile NODE_VERSION is %q; bump them together so nvm/fnm install the pinned node", nodeFile, nodeMakefile)
 	}
 }
 
@@ -558,13 +564,14 @@ func TestScriptsJobChecksAreReproducedLocally(t *testing.T) {
 	recipe := makefileRecipe(makefile, "check-scripts")
 
 	steps := 0
+	pins := makefilePins(makefile)
 	for line := range strings.SplitSeq(ci, "\n") {
 		cmd, ok := analysisCommand(line)
 		if !ok {
 			continue
 		}
 		steps++
-		if local := unresolveMakeVars(cmd, makefile); !strings.Contains(recipe, local) {
+		if local := unresolveMakeVars(cmd, pins); !strings.Contains(recipe, local) {
 			t.Errorf("ci.yml runs %q, which make check-scripts does not: the local gate misses a check CI enforces", cmd)
 		}
 	}
@@ -798,14 +805,14 @@ func analysisCommand(line string) (string, bool) {
 	return "", false
 }
 
+var makefileVarNames = []string{"RUFF_VERSION", "TY_VERSION", "RICH_VERSION", "YAMLLINT_VERSION"}
+
 // unresolveMakeVars replaces a resolved pin in a CI command with the Makefile
 // reference the recipe is written with, so the two are compared as written
 // rather than as spelled by three different files.
-func unresolveMakeVars(cmd, makefile string) string {
-	for _, name := range []string{"RUFF_VERSION", "TY_VERSION", "RICH_VERSION", "YAMLLINT_VERSION"} {
-		if v := makefilePin(makefile, name); v != "" {
-			cmd = strings.ReplaceAll(cmd, v, "$("+name+")")
-		}
+func unresolveMakeVars(cmd string, pins [][2]string) string {
+	for _, nv := range pins {
+		cmd = strings.ReplaceAll(cmd, nv[1], "$("+nv[0]+")")
 	}
 	return cmd
 }
@@ -816,6 +823,7 @@ func unresolveMakeVars(cmd, makefile string) string {
 // print what CI would run) are skipped.
 func checkScriptsCommands(makefile string) []string {
 	recipe := makefileRecipe(makefile, "check-scripts")
+	pins := makefilePins(makefile)
 	cmds := make([]string, 0, 4)
 	for line := range strings.SplitSeq(recipe, "\n") {
 		cmd := strings.TrimSpace(line)
@@ -824,17 +832,15 @@ func checkScriptsCommands(makefile string) []string {
 		default:
 			continue
 		}
-		cmds = append(cmds, resolveMakeVars(cmd, makefile))
+		cmds = append(cmds, resolveMakeVars(cmd, pins))
 	}
 	return cmds
 }
 
 // resolveMakeVars replaces $(NAME_VERSION) with the Makefile's assignment.
-func resolveMakeVars(cmd, makefile string) string {
-	for _, name := range []string{"RUFF_VERSION", "TY_VERSION", "RICH_VERSION", "YAMLLINT_VERSION"} {
-		if v := makefilePin(makefile, name); v != "" {
-			cmd = strings.ReplaceAll(cmd, "$("+name+")", v)
-		}
+func resolveMakeVars(cmd string, pins [][2]string) string {
+	for _, nv := range pins {
+		cmd = strings.ReplaceAll(cmd, "$("+nv[0]+")", nv[1])
 	}
 	return cmd
 }
@@ -1187,6 +1193,19 @@ func makefilePin(text, name string) string {
 		return ""
 	}
 	return m[1]
+}
+
+// makefilePins resolves each makefileVarNames pin in text once. The resolve
+// and unresolve passes run per command, so resolving once per caller keeps
+// each Makefile scan to one pass per name instead of one per command.
+func makefilePins(text string) [][2]string {
+	vals := make([][2]string, 0, len(makefileVarNames))
+	for _, name := range makefileVarNames {
+		if v := makefilePin(text, name); v != "" {
+			vals = append(vals, [2]string{name, v})
+		}
+	}
+	return vals
 }
 
 func toolAtPin(text, tool string) string {
