@@ -412,6 +412,19 @@ test-fast: ## run one package's tests without the race detector: make test-fast 
 	$(call NEEDS_PKG,test-fast)
 	$(call RUN_TESTS,$(PKG))
 
+# One documented entry point from a fresh clone: preflight every prerequisite
+# (`make doctor`), build `./gauntlet`, then prove the loop with one small
+# package under the race detector. `doctor` is first and its failure stops
+# the sequence before anything builds, so a missing tool is named once with
+# its install, not rediscovered by each target. The package is prompt:
+# discovered fixtures, no agents, seconds under -race. The full gate stays
+# `make verify`; setup proves the clone works, not that a change is green.
+.PHONY: setup
+setup: ## fresh-clone check: make doctor, build, and one package's tests
+	$(MAKE) doctor
+	$(MAKE) build
+	$(MAKE) test-pkg PKG=./internal/prompt
+
 # Benchmarks measure speed, so they run in the shipped mode: no race
 # detector, no coverage, the Makefile's tags and environment, and the one
 # package named. `go test -bench` already compiles optimized; adding

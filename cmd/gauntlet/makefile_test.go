@@ -366,6 +366,10 @@ func TestClaudeMdLinksToAgentsMd(t *testing.T) {
 }
 
 func TestMakefileVulnScansSelectedTags(t *testing.T) {
+	goPin := goPinFromMakefile(makefileText(t))
+	if goPin == "" {
+		t.Fatal("Makefile must pin GO_VERSION for the fetched govulncheck")
+	}
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -378,7 +382,7 @@ func TestMakefileVulnScansSelectedTags(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			args := append([]string{"--no-print-directory", "-n", "vuln", "GO=go", "GOVULNCHECK_VERSION=v1.7.0"}, tc.args...)
+			args := append([]string{"--no-print-directory", "-n", "vuln", "GO=go", "GOVULNCHECK_VERSION=v1.7.0", "GO_VERSION=" + goPin}, tc.args...)
 			cmd := exec.CommandContext(ctx, "make", args...)
 			cmd.Dir = moduleRoot(t)
 			for _, env := range os.Environ() {
@@ -398,7 +402,7 @@ func TestMakefileVulnScansSelectedTags(t *testing.T) {
 			// refuses to start without) are not part of this contract.
 			printed := strings.Split(strings.TrimSpace(string(out)), "\n")
 			got := strings.Join(strings.Fields(printed[len(printed)-1]), " ")
-			want := "GOTOOLCHAIN=go" + goPinFromMakefile(makefileText(t)) + " GOFLAGS= go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 " + tc.want
+			want := "GOTOOLCHAIN=go" + goPin + " GOFLAGS= go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 " + tc.want
 			if got != want {
 				t.Fatalf("scan command:\n%s\nwant:\n%s", got, want)
 			}
@@ -433,7 +437,7 @@ func TestMakefileStaticcheckIsPinnedAndScansSelectedTags(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			args := append([]string{"--no-print-directory", "-n", "staticcheck", "GO=go", "STATICCHECK_VERSION=" + pin}, tc.args...)
+			args := append([]string{"--no-print-directory", "-n", "staticcheck", "GO=go", "STATICCHECK_VERSION=" + pin, "GO_VERSION=" + goPinFromMakefile(makefileText(t))}, tc.args...)
 			cmd := exec.CommandContext(ctx, "make", args...)
 			cmd.Dir = moduleRoot(t)
 			cmd.Env = cleanMakeEnv()
@@ -611,7 +615,26 @@ func TestMakefileHasVerifyTarget(t *testing.T) {
 	}
 }
 
-// Missing uvx, shellcheck, node, or gofmt used to be a bare "command not found".
+// A fresh clone had no single entry point: doctor, build, and a first
+// package run was three commands in CONTRIBUTING, in order, by hand. setup
+// runs them so the first failure names the missing prerequisite once.
+func TestMakefileHasSetupTarget(t *testing.T) {
+	text := makefileText(t)
+	if !strings.Contains(text, "\nsetup: ##") {
+		t.Fatal("make setup must be the documented fresh-clone entry point")
+	}
+	for _, want := range []string{
+		"\t$(MAKE) doctor\n",
+		"\t$(MAKE) build\n",
+		"\t$(MAKE) test-pkg PKG=./internal/prompt\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("make setup missing recipe line %q", want)
+		}
+	}
+}
+
+// Missing uvx, shellcheck, node, or gofmt used to surface as a bare "command not found".
 func TestMakefileCheckScriptsPreflight(t *testing.T) {
 	text := makefileText(t)
 	for _, want := range []string{
@@ -2195,7 +2218,13 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 				}
 				filtered = append(filtered, e)
 			}
-			cmd.Env = append(filtered, "PATH="+path)
+			// Doctor also probes writable GOPATH/GOMODCACHE; point them at
+			// scratch dirs so a read-only ambient home fails git here for
+			// the wrong reason instead of passing.
+			goScratch := t.TempDir()
+			cmd.Env = append(filtered, "PATH="+path,
+				"GOPATH="+goScratch,
+				"GOMODCACHE="+filepath.Join(goScratch, "pkg", "mod"))
 			out, err := cmd.CombinedOutput()
 			if tc.wantErr {
 				if err == nil {

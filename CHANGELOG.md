@@ -22,6 +22,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Added
+
+- `make setup`: one fresh-clone entry point running `make doctor`, `make
+  build`, and `make test-pkg PKG=./internal/prompt`, so a missing
+  prerequisite is named before anything builds.
+
 ## 1.61.2
 
 ### Fixed

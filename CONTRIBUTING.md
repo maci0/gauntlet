@@ -12,6 +12,7 @@ scripts lint, so a Python or shell change can be green there and red in the
 On a new machine, start here:
 
 ```sh
+make setup             # doctor, build, and one package's tests
 make doctor            # every prerequisite below, checked in one run
 ```
 
