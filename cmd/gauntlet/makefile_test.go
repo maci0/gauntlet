@@ -2481,6 +2481,15 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 		if !strings.Contains(string(dout), "[[:space:]]*--- SKIP:") {
 			t.Errorf("make %v skip tally does not match any subtest indent:\n%s", target, dout)
 		}
+		// The kept exits stamp elapsed and start onto the log before
+		// deciding, and remove only the status file; a log deleted on the
+		// failing exit is the record the gate most needs gone.
+		if !strings.Contains(string(dout), "elapsed ${elapsed}s started ${started}") {
+			t.Errorf("make %v does not stamp elapsed/start onto its kept log:\n%s", target, dout)
+		}
+		if !strings.Contains(string(dout), `kept per-package times in $log (elapsed ${elapsed}s)" >&2; rm -f "$log.status"; exit "$rc"`) {
+			t.Errorf("make %v deletes its kept log on a failing exit instead of naming it:\n%s", target, dout)
+		}
 	}
 	coverDry := exec.CommandContext(ctx, "make", "--no-print-directory", "--dry-run", "cover")
 	coverDry.Dir = moduleRoot(t)
@@ -2498,8 +2507,21 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 	if !strings.Contains(string(cout), "cover: kept per-package times") || !strings.Contains(string(cout), "coverage.log") {
 		t.Errorf("make cover discards its per-package times, so a slow package has no kept record to read:\n%s", cout)
 	}
-	if strings.Contains(string(cout), "kept per-package times") && strings.Contains(string(cout), `rm -f`) && strings.Contains(string(cout), `"$$log"`) {
-		t.Errorf("make cover deletes the log holding the run's times instead of keeping it:\n%s", cout)
+	// Every exit that kept the log names it; the only `rm -f` of the log
+	// itself is the unwritable-scratch refusal, whose log records a run that
+	// never happened. A dry run cannot tell those exits apart, so the
+	// kept exits are pinned by their own lines instead: each must remove
+	// only the status file.
+	for _, kept := range []string{
+		`kept per-package times in $log (elapsed ${elapsed}s)" >&2; rm -f "$log.status"; exit "$rc"`,
+		`kept per-package times in $log (elapsed ${elapsed}s)" >&2; rm -f "$log.status"; exit 1`,
+	} {
+		if !strings.Contains(string(cout), kept) {
+			t.Errorf("make cover discards its kept log on a failing exit; missing %q:\n%s", kept, cout)
+		}
+	}
+	if !strings.Contains(string(cout), "elapsed ${elapsed}s started ${started}") {
+		t.Errorf("make cover stamps no elapsed time and start onto its kept log, so its times cannot be compared across runs:\n%s", cout)
 	}
 	pkgCmd := exec.CommandContext(ctx, "make", "--no-print-directory", "cover", "PKG=./internal/prompt")
 	pkgCmd.Dir = moduleRoot(t)

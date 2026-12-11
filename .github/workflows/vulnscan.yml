@@ -31,6 +31,13 @@ name: vulnscan
 # internal/prompt/compose.go, and it compiles in header.txt beside the
 # markdown rules. A change to header.txt moves the binary the scan
 # models with no .go file and no markdown file changed.
+#
+# The gate's own configuration is an input too: `make vuln` is defined in the
+# Makefile, so a change to it moves the verdict with every path above
+# untouched, and the scan's own workflow file carries the runner image and
+# toolchain pin it runs under. Naming the workflow directory rather than one
+# file covers the next workflow's pin the same way, so a new workflow carrying
+# a go-version cannot narrow the scan by omission.
 
 on:
   schedule:
@@ -45,9 +52,7 @@ on:
       - "internal/prompt/prompts/*.md"
       - "internal/prompt/rules/*"
       - "Makefile"
-      - ".github/workflows/vulnscan.yml"
-      - ".github/workflows/ci.yml"
-      - ".github/workflows/release.yml"
+      - ".github/workflows/*"
   push:
     branches: [main]
     paths:
@@ -58,9 +63,7 @@ on:
       - "internal/prompt/prompts/*.md"
       - "internal/prompt/rules/*"
       - "Makefile"
-      - ".github/workflows/vulnscan.yml"
-      - ".github/workflows/ci.yml"
-      - ".github/workflows/release.yml"
+      - ".github/workflows/*"
 
 permissions:
   contents: read

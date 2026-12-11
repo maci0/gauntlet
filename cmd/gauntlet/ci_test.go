@@ -1172,8 +1172,11 @@ func TestVulnscanUsesLocalTargetAndRunsOnMainGoModPush(t *testing.T) {
 // non-markdown rule file the `rules/*` embed compiles in, moves it the same
 // way: the filter names the directory rather than the markdown glob, so a
 // change to header.txt alone still triggers the scan. ci.yml carries the
-// go-version pin the Makefile holds to one literal, so it is an input too.
-// Narrowing any of them back out fails here.
+// go-version pin the Makefile holds to one literal, so it is an input too,
+// and the filter names the whole workflow directory: a new workflow carrying
+// a pin moves the scan's toolchain the same way, and a list naming only the
+// files that exist today narrows the scan by omission. Narrowing any of them
+// back out fails here.
 func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "vulnscan.yml"))
 	_, after, ok := strings.Cut(text, "\non:")
@@ -1199,7 +1202,7 @@ func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 		if len(paths[want]) == 0 {
 			t.Fatalf("vulnscan.yml has no %s path filter, so what it scans is unread", want)
 		}
-		for _, path := range []string{"go.mod", "go.sum", "**/*.go", "**/*.s", "internal/prompt/prompts/*.md", "internal/prompt/rules/*", "Makefile", ".github/workflows/vulnscan.yml", ".github/workflows/ci.yml", ".github/workflows/release.yml"} {
+		for _, path := range []string{"go.mod", "go.sum", "**/*.go", "**/*.s", "internal/prompt/prompts/*.md", "internal/prompt/rules/*", "Makefile", ".github/workflows/*"} {
 			if !slices.Contains(paths[want], path) {
 				t.Errorf("vulnscan.yml %s paths are %v, which do not include %q: the scan reports vulnerabilities reachable from this code, so its inputs are the source as well as the manifests, and a filter over the manifests alone skips the change that starts calling a vulnerable symbol",
 					want, paths[want], path)
@@ -1208,8 +1211,37 @@ func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 	}
 }
 
-// The install script is the only path that puts a release binary on a user's
-// machine without going through `gauntlet update`, which verifies against
+// `make cover` keeps dist/coverage.log with the per-package times, but a file
+// written on a hosted runner dies with it: no step uploaded it, so no run's
+// times survived to read, and a failed or cancelled run kept none at all.
+// The upload runs on the one leg that runs cover, always, so failures keep
+// theirs; if-no-files-found warns because a run cancelled before cover
+// writes its log has no record, and that absence is the signal.
+func TestCoverLogIsUploadedFromTheLegThatRunsCover(t *testing.T) {
+	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
+	if !strings.Contains(text, "uses: actions/upload-artifact@") {
+		t.Fatal("ci.yml uploads no artifact, so the kept coverage log dies with its runner")
+	}
+	for _, want := range []string{
+		"if: always() && matrix.tags == 'sqlite' && runner.os == 'Linux'",
+		"path: dist/coverage.log",
+		"if-no-files-found: warn",
+		"retention-days: 30",
+		"gate-timings-${{ github.run_id }}-${{ github.run_attempt }}",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("ci.yml gate-timings upload missing %q: the kept log must reach a record a later run can read, including on failure", want)
+		}
+	}
+	cover := strings.Index(text, "- run: make cover")
+	upload := strings.Index(text, "name: Upload gate timings")
+	if cover < 0 || upload < 0 || upload < cover {
+		t.Fatal("ci.yml must upload the coverage log after the cover step that writes it")
+	}
+}
+
+// The install script is the only path that puts a release binary
+// on a user's machine without going through `gauntlet update`, which verifies against
 // checksums.txt. Every release ships that file, so the script must too, and
 // must verify before the binary is made executable.
 func TestReadmeInstallVerifiesReleaseChecksum(t *testing.T) {

@@ -49,8 +49,8 @@ export GOPRIVATE :=
 export GONOPROXY :=
 export GONOSUMDB :=
 export GOINSECURE :=
-export GOAMD64 := v1
-export GOARM64 := v8.0
+override export GOAMD64 := v1
+override export GOARM64 := v8.0
 # The rest of the toolchain state that changes the bytes rather than the build's
 # shape, closed for the same reason GOAMD64 is: an ambient setting left in the
 # go env file compiles the same source into a different binary, and the
@@ -290,6 +290,15 @@ TEST_TIMEOUT ?= 60m
 # detector, and `-gcflags=false` is a gcflags value. `-coverprofile`,
 # `-covermode`, and `-coverpkg` set `-cover`, and `-gcflags` changes the
 # build without instrumenting it. `make bench` is the shipped-mode runner.
+#
+# Kept run log: RUN_TESTS and cover keep the log holding per-package times on
+# every exit that wrote one, and stamp elapsed seconds and the start time onto
+# it (bench stamps its log on its success exit only, which has no kept
+# consumer). A failed or cancelled run is the run whose times matter most, so
+# deleting the log there discarded exactly that record, and a kept log beside
+# its status file under a scratch path nobody reads is the same discard under
+# a safer name. The unwritable-scratch refusal still removes its log, because
+# that log records a run that never happened.
 define RUN_TESTS
 	@speed=""; other=""; \
 	for w in $(TESTFLAGS); do \
@@ -306,17 +315,19 @@ define RUN_TESTS
 		echo "test: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) beside -race/-cover/-coverprofile/-covermode/-coverpkg/-gcflags/-asan/-msan times a build that is not the shipped mode, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
 		exit 1; \
 	fi; \
-	log="$(TMPDIR)/test.$$$$.log"; \
+	log="$(TMPDIR)/test.$$$$.log"; started=$$(date +%s); \
 	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -v -timeout=$(TEST_TIMEOUT) -run '$(RUN)' $(1) 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
+	elapsed=$$(( $$(date +%s) - started )); \
+	echo "test: elapsed $${elapsed}s started $${started} (package $(1) TAGS='$(TAGS)' RUN='$(RUN)')" >>"$$log" 2>/dev/null || true; \
 	case "$$rc" in \
 		''|*[!0-9]*) \
 			echo "test: the test scratch directory $(TMPDIR) is not writable, so this run reported nothing to check" >&2; \
 			echo "test: point TMPDIR at a disk-backed directory you own, on the make command line: make $(1) TMPDIR=/path/to/scratch" >&2; \
 			rm -f "$$log" "$$log.status"; exit 1 ;; \
 	esac; \
-	if [ "$$rc" -ne 0 ]; then rm -f "$$log" "$$log.status"; exit "$$rc"; fi; \
+	if [ "$$rc" -ne 0 ]; then echo "test: kept per-package times in $$log (elapsed $${elapsed}s)" >&2; rm -f "$$log.status"; exit "$$rc"; fi; \
 	notests=$$(grep -c '^ok.*\[no tests to run\]' "$$log" 2>/dev/null || true); \
 	rantests=$$(grep -c '^ok' "$$log" 2>/dev/null || true); \
 	if [ -n "$(RUN)" ] && [ "$$notests" -lt "$$rantests" ]; then :; \
@@ -329,14 +340,15 @@ define RUN_TESTS
 		else \
 			echo "test: list the tests this build selects with: go test $(GOTAGS) -list '.*' $(1)" >&2; \
 		fi; \
-		rm -f "$$log" "$$log.status"; exit 1; \
+		echo "test: kept per-package times in $$log (elapsed $${elapsed}s)" >&2; rm -f "$$log.status"; exit 1; \
 	fi; \
 	skipped=$$(awk '/^[[:space:]]*--- SKIP:/ { n++ } END { print n + 0 }' "$$log"); \
 	if [ "$$skipped" -ne 0 ]; then \
 		echo "test: $$skipped test(s) skipped in this run (--- SKIP:): a gate that passed over them is not evidence they pass" >&2; \
 		grep -E '^[[:space:]]*--- SKIP:' "$$log" >&2 || true; \
 	fi; \
-	rm -f "$$log" "$$log.status"
+	echo "test: kept per-package times in $$log (elapsed $${elapsed}s)"; \
+	rm -f "$$log.status"
 endef
 
 # A per-package target that silently ran the whole tree would be the slow loop
@@ -412,9 +424,10 @@ bench: | toolchain-min test-tmpdir
 bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./internal/journal [RUN=BenchmarkNameRegex]
 	$(call NEEDS_PKG,bench)
 	@pat='$(if $(RUN),$(RUN),.)'; \
-	log="$(TMPDIR)/bench.$$$$.log"; \
+	log="$(TMPDIR)/bench.$$$$.log"; started=$$(date +%s); \
 	{ CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench="$$pat" -count=1 $(PKG) 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
+	echo "bench: elapsed $$(( $$(date +%s) - started ))s started $${started} (package $(PKG) TAGS='$(TAGS)' RUN='$(RUN)')" >>"$$log" 2>/dev/null || true; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
 	case "$$rc" in \
 		''|*[!0-9]*) \
@@ -460,28 +473,30 @@ cover: ## test coverage summary, gated by COVER_MIN
 		echo "cover: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) under -coverprofile times the instrumentation, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
 		exit 1; \
 	fi; \
-	log="$(DIST)/coverage.log"; \
+	log="$(DIST)/coverage.log"; started=$$(date +%s); \
 	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -v -timeout=$(TEST_TIMEOUT) -coverprofile="$(DIST)/coverage.out" ./... 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
+	elapsed=$$(( $$(date +%s) - started )); \
+	echo "cover: elapsed $${elapsed}s started $${started} (package ./... TAGS='$(TAGS)' RUN='all')" >>"$$log" 2>/dev/null || true; \
 	case "$$rc" in \
 		''|*[!0-9]*) \
 			echo "cover: the test scratch directory $(TMPDIR) is not writable, so this run reported nothing to check" >&2; \
 			rm -f "$$log" "$$log.status"; exit 1 ;; \
 	esac; \
-	if [ "$$rc" -ne 0 ]; then rm -f "$$log" "$$log.status"; exit "$$rc"; fi; \
+	if [ "$$rc" -ne 0 ]; then echo "cover: kept per-package times in $$log (elapsed $${elapsed}s)" >&2; rm -f "$$log.status"; exit "$$rc"; fi; \
 	if grep -Eq 'no tests to run|no test files' "$$log"; then \
 		echo "cover: a package selected no tests under this build, so it passed over nothing:" >&2; \
 		grep -E 'no tests to run|no test files' "$$log" >&2; \
 		echo "cover: list the tests this build selects with: go test $(GOTAGS) -list '.*' ./..." >&2; \
-		rm -f "$$log" "$$log.status"; exit 1; \
+		echo "cover: kept per-package times in $$log (elapsed $${elapsed}s)" >&2; rm -f "$$log.status"; exit 1; \
 	fi; \
 	skipped=$$(awk '/^[[:space:]]*--- SKIP:/ { n++ } END { print n + 0 }' "$$log"); \
 	if [ "$$skipped" -ne 0 ]; then \
 		echo "cover: $$skipped test(s) skipped in this run (--- SKIP:): a gate that passed over them is not evidence they pass" >&2; \
 		grep -E '^[[:space:]]*--- SKIP:' "$$log" >&2 || true; \
 	fi; \
-	echo "cover: kept per-package times in $(DIST)/coverage.log ($(DIST)/coverage.out holds the profile)"; \
+	echo "cover: kept per-package times in $(DIST)/coverage.log (elapsed $${elapsed}s; $(DIST)/coverage.out holds the profile)"; \
 	rm -f "$$log.status"
 	@total=$$($(GO) tool cover -func="$(DIST)/coverage.out" | awk '/^total:/ {print $$3}'); \
 		echo "total coverage: $$total (floor $(COVER_MIN)%)"; \

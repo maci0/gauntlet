@@ -55,6 +55,15 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   cover` on linux/sqlite, the coverage floor on linux/sqlite), and `make
   cover` keeps its run log with the per-package times instead of deleting
   it, so a skipped leg and a slow package both leave a record.
+- `make test`, `make test-pkg`, `make test-fast`, and `make cover` now keep
+  the log holding per-package times on every exit (a failed or
+  empty-selection run kept none before), stamp elapsed seconds and the
+  start time onto it, and CI uploads the linux/sqlite coverage log as a
+  `gate-timings` artifact even on failure, so a slow or failing package
+  leaves a record a later run can read; `make bench` stamps its log's
+  elapsed time on its success exit. The `vulnscan` path filter now names
+  the whole `.github/workflows/` directory, so a new workflow carrying a
+  toolchain pin triggers the scan instead of narrowing it by omission.
 - The site's entry document now carries its revalidation policy at `/` as
   well as `/index.html`, and the page preloads the wordmark its colour
   scheme selects, so a first visit neither serves the document on the
