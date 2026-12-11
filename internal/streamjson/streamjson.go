@@ -272,8 +272,7 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 		return err
 	}
 
-	if strings.EqualFold(role, "tool") || strings.EqualFold(role, "user") || strings.EqualFold(typeStr, "user") ||
-		strings.EqualFold(typeStr, "tool_use") || strings.EqualFold(typeStr, "tool_result") || isStatusRecord(typeStr, kindStr) {
+	if loweredStatus(role, typeStr, kindStr) {
 		return nil
 	}
 	ev.Usage.Output = max(ev.Usage.Output, local.Usage.Output)
@@ -411,8 +410,25 @@ func hasSuffixFold(s, suffix string) bool {
 // contributes text or usage.
 func isStatusRecord(typeStr, kindStr string) bool {
 	// Callers pass lowerKey results, so the prefix test needs no fold;
-	// EqualFold stays for the two dotted names either way.
+	// EqualFold stays for the two dotted names either way. extractObject's
+	// gate is loweredStatus, which inlines these lowered tests.
 	return strings.HasPrefix(kindStr, "tool_") || strings.EqualFold(typeStr, "tool.updated") || strings.EqualFold(typeStr, "session.updated")
+}
+
+// loweredStatus is extractObject's status gate on values lowerKey already
+// folded. Plain == and HasPrefix are the EqualFold tests verbatim while
+// every value is ASCII; a non-ASCII value keeps the EqualFold form, since
+// Unicode folding (long s fold-equals s, which ToLower leaves alone) can
+// reach a match plain == cannot. TestFoldHelpersMatchStdlib pins
+// isStatusRecord on the lowered forms; the gate here adds role.
+func loweredStatus(role, typeStr, kindStr string) bool {
+	if isASCII(role) && isASCII(typeStr) && isASCII(kindStr) {
+		return role == "tool" || role == "user" || typeStr == "user" ||
+			typeStr == "tool_use" || typeStr == "tool_result" ||
+			strings.HasPrefix(kindStr, "tool_") || typeStr == "tool.updated" || typeStr == "session.updated"
+	}
+	return strings.EqualFold(role, "tool") || strings.EqualFold(role, "user") || strings.EqualFold(typeStr, "user") ||
+		strings.EqualFold(typeStr, "tool_use") || strings.EqualFold(typeStr, "tool_result") || isStatusRecord(typeStr, kindStr)
 }
 
 func hasPrefixFold(s, prefix string) bool {
