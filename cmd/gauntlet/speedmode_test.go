@@ -192,9 +192,9 @@ func figureChangingSpeedFlags(flags []speedFlag) bool {
 // the pin check whole instead of arriving as two fragments.
 func speedLineBuildEnvInstrumented(line string) bool {
 	for _, kv := range []struct{ key, bad string }{
-		{"CGO_ENABLED=", "1"},
-		{"GOEXPERIMENT=", ""}, // any non-empty value is bad; "" is the accept
-		{"GOFIPS140=", "!=off"},
+		{"CGO_ENABLED", "1"},
+		{"GOEXPERIMENT", ""}, // any non-empty value is bad; "" is the accept
+		{"GOFIPS140", "!=off"},
 	} {
 		rest := line
 		for {
@@ -203,10 +203,32 @@ func speedLineBuildEnvInstrumented(line string) bool {
 				break
 			}
 			rest = after
-			v := strings.TrimLeft(after, "\"'`")
+			after = strings.TrimLeft(after, " \t\"'`")
+			// The shell form (GOEXPERIMENT=simd prefix) and the make
+			// forms (:=, ::=, ?=, +=, !=, target-specific
+			// "bench: GOEXPERIMENT := simd") name the same level:
+			// a target-specific make value beats the Makefile's
+			// override-exported empty pin, so "bench: GOEXPERIMENT
+			// := simd" times the simd experiment as shipped while a
+			// scan keyed on "GOEXPERIMENT=" alone reads it clean.
+			// A key followed by neither operator is a use, not an
+			// assignment ($(GOEXPERIMENT), prose, a longer name's
+			// tail after its operator was already judged).
+			switch {
+			case strings.HasPrefix(after, "::="):
+				after = after[3:]
+			case strings.HasPrefix(after, ":="), strings.HasPrefix(after, "!="),
+				strings.HasPrefix(after, "?="), strings.HasPrefix(after, "+="):
+				after = after[2:]
+			case strings.HasPrefix(after, "="):
+				after = after[1:]
+			default:
+				continue
+			}
+			v := strings.TrimLeft(after, " \t\"'`")
 			if end := strings.IndexFunc(v, func(r rune) bool {
 				switch r {
-				case ' ', '\t', ';', '&', '|', '(', ')', '\'', '"', '`':
+				case ' ', '\t', ';', '&', '|', '(', ')', '\'', '"', '`', '#':
 					return true
 				}
 				return false
@@ -214,6 +236,18 @@ func speedLineBuildEnvInstrumented(line string) bool {
 				v = v[:end]
 			}
 			v = strings.Trim(v, "\"'`")
+			// A make expansion names no literal here, and judging
+			// "$(" bad would refuse the Makefile's own
+			// "override export GOEXPERIMENT :=" lines only where
+			// they expand another variable: "GOEXPERIMENT :=
+			// $(EXP)" with EXP:=simd times simd, but the probe
+			// reads the effective value for the global pin and a
+			// target-specific expansion is the ISA scan's door
+			// for GOAMD64; for GOEXPERIMENT the value "$(...)"
+			// never equals a bad literal, so it defers alike.
+			if strings.HasPrefix(v, "$") {
+				continue
+			}
 			bad := v != kv.bad
 			if kv.bad == "1" {
 				bad = v == "1"
@@ -573,6 +607,12 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"goexperiment quoted beside bench", "GOEXPERIMENT=\"simd\" $(GO) test -bench=. ./...", true},
 		{"gofips beside bench", "GOFIPS140=inprocess $(GO) test -bench=. ./...", true},
 		{"gofips off beside bench", "GOFIPS140=off $(GO) test -bench=. ./...", false},
+		{"goexperiment make assignment beside bench", "GOEXPERIMENT := simd $(GO) test -bench=. ./...", true},
+		{"goexperiment make append beside bench", "GOEXPERIMENT += simd $(GO) test -bench=. ./...", true},
+		{"cgo make assignment beside bench", "CGO_ENABLED := 1 $(GO) test -bench=. ./...", true},
+		{"gofips make assignment beside bench", "GOFIPS140 := inprocess $(GO) test -bench=. ./...", true},
+		{"goexperiment make expansion beside bench", "GOEXPERIMENT := $(GOEXPERIMENT) $(GO) test -bench=. ./...", false},
+		{"goexperiment make empty beside bench", "GOEXPERIMENT := $(GO) test -bench=. ./...", false},
 		{"GOFLAGS benchtime pinned beside bench", "GOFLAGS=-benchtime=1x $(GO) test -bench=. ./...", true},
 		{"GOFLAGS benchtime space quoted beside bench", "GOFLAGS=\"-benchtime 1x\" $(GO) test -bench=. ./...", true},
 		{"GOFLAGS race quoted beside bench", "GOFLAGS=\"-race\" $(GO) test -bench=. ./...", true},
