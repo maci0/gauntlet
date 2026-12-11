@@ -20,7 +20,7 @@ func TestRollingShuffleSaturatesAtResumeCeiling(t *testing.T) {
 
 	r := &Runner{cfg: cfg}
 	r.roll = newRolling()
-	if _, opened, _ := r.openNextLocked(0); !opened {
+	if _, opened := r.openNextLocked(0); !opened {
 		t.Fatal("loop 1 did not open")
 	}
 	var got []string

@@ -152,6 +152,48 @@ func TestAggregateRateSumsInLaneOrder(t *testing.T) {
 	}
 }
 
+// TestAggregateRateMatchesLaneOrderReferenceEveryLane pins the banded
+// reduction against its one-thread reference on every lane: the sum starts
+// at +0 and adds each lane's rate in laneOrd order, compared as integer
+// bits, sign of zero included. A pair of cases alone cannot tell a
+// reassociated sum from the sequential one when their witnesses coincide,
+// and a lane dropped or visited twice shifts the bits the same way a
+// regrouped sum does. The reference is the loop the contract names written
+// out here, so a change that sums lanes in another order, skips a lane, or
+// starts from a lane's value fails on at least one case.
+func TestAggregateRateMatchesLaneOrderReferenceEveryLane(t *testing.T) {
+	halfUlp := math.Ldexp(1, -53)
+	negZero := math.Copysign(0, -1)
+	cases := []struct {
+		name  string
+		rates []float64
+	}{
+		{"empty", nil},
+		{"one lane", []float64{1.5}},
+		{"short batch", []float64{halfUlp, 1.0}},
+		{"halves after one", []float64{1.0, halfUlp, halfUlp}},
+		{"halves before one", []float64{halfUlp, halfUlp, 1.0}},
+		{"signed zeros", []float64{negZero, 0.0, negZero}},
+		{"cancelling pair", []float64{1.0, -1.0, halfUlp}},
+		{"many lanes", []float64{1e16, 1.0, -1e16, halfUlp, 2.5, -2.5}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &model{lanes: map[string]*laneState{}, laneOrd: make([]string, len(tc.rates))}
+			want := 0.0
+			for i, rate := range tc.rates {
+				key := fmt.Sprintf("lane-%d", i)
+				m.lanes[key] = &laneState{tokenRate: rate}
+				m.laneOrd[i] = key
+				want += rate
+			}
+			if got := m.aggregateRate(); math.Float64bits(got) != math.Float64bits(want) {
+				t.Fatalf("aggregateRate bits = %#x, want %#x (sequential sum from +0 in lane order)", math.Float64bits(got), math.Float64bits(want))
+			}
+		})
+	}
+}
+
 // The live rate is a sum of per-lane rates, so the same event sequence used
 // to land on a different float depending on the order the lanes came back in.
 // Lane order fixes that, and the check is on the bits: an equal-looking rate
