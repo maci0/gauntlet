@@ -2850,6 +2850,16 @@ func TestMakefileSiteDeployTargetsPinWrangler(t *testing.T) {
 	if !strings.Contains(config, want) {
 		t.Errorf("site/wrangler.jsonc must pin its $schema to %q; an unversioned URL resolves the latest wrangler schema, not the pinned deploy tool", want)
 	}
+	// The config names one route, the custom domain, and wrangler's default
+	// publishes a second public origin beside it: the worker's
+	// gauntlet-site.<account>.workers.dev subdomain, serving the same static
+	// assets with none of the route, header, or cache governance this tree
+	// pins for the domain. `workers_dev: false` is the explicit refusal of
+	// that second origin; without the line the deploy's surface is whatever
+	// wrangler's default chose this release.
+	if !strings.Contains(config, `"workers_dev": false`) {
+		t.Error("site/wrangler.jsonc must set \"workers_dev\": false; the default also publishes the site on the account's workers.dev subdomain, a second public origin no test or header here governs")
+	}
 }
 
 // scripts/shots.sh names the two font families render.py draws with, and

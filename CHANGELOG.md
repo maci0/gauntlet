@@ -74,7 +74,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   test-scratch `XDG_CONFIG_HOME`: the documented `wrangler login` writes the
   session to the former, so the publish previously failed unauthenticated
   after the dry run passed, and pinning the config home keeps the login and
-  the deploy reading the same session.
+  the deploy reading the same session. The site config now also sets
+  `workers_dev: false`, so the deploy publishes only on its custom domain
+  instead of also on the account's `workers.dev` subdomain by wrangler's
+  default, and the release publish now creates its draft before uploading
+  assets (publishing only after every asset lands), so a failed upload
+  mid-publish leaves a draft rather than a public release missing the files
+  `gauntlet update` verifies against.
 - `gauntlet doctor` now reports the custom agent definitions and saved
   dashboard presets in the state tree (text line and `history` in
   `--json`), and names an unreadable `agents.json` instead of counting it

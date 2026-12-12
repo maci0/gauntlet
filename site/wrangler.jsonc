@@ -1,6 +1,11 @@
 {
   "$schema": "https://unpkg.com/wrangler@4.156.0/config-schema.json",
   "name": "gauntlet-site",
+  // No workers.dev subdomain: the only route this deploy owns is the
+  // custom domain below, and the default would also publish the site at
+  // gauntlet-site.<account>.workers.dev, a second public origin for the
+  // same static assets that no header, cache, or test in this tree governs.
+  "workers_dev": false,
   "compatibility_date": "2026-10-01",
   "assets": { "directory": "./public" },
   "routes": [{ "pattern": "gauntlet.rocks", "custom_domain": true }]

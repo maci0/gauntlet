@@ -364,8 +364,22 @@ jobs:
             gh release edit "$GITHUB_REF_NAME" --notes-file dist/notes.md \
               --prerelease="$prerelease" --draft=false
           else
+            # Draft first, assets second, publish last: `gh release create
+            # --draft` with the assets attached uploads and publishes in the
+            # same call, so a failure mid-upload (a dropped platform binary, a
+            # truncated sbom.json) leaves a public release `releases/latest`,
+            # the updater, and the README install all resolve, missing the
+            # very files they verify against -- and the immutability refusal
+            # above then forbids repairing it. The draft create makes the
+            # release exist without making it visible; the upload fills it
+            # (with --clobber, like the draft-repair branch, so a retried
+            # upload of the same attempt replaces a partial set instead of
+            # refusing the duplicate); the edit publishes only once every
+            # asset has landed. The notes ride the create, as before, so the
+            # draft already carries them when a retry repairs it.
             gh release create "$GITHUB_REF_NAME" --draft --notes-file dist/notes.md \
-              --prerelease="$prerelease" \
+              --prerelease="$prerelease" --title="$GITHUB_REF_NAME"
+            gh release upload "$GITHUB_REF_NAME" --clobber \
               dist/gauntlet_* dist/checksums.txt dist/sbom.json dist/LICENSE
             gh release edit "$GITHUB_REF_NAME" --prerelease="$prerelease" --draft=false
           fi
