@@ -39,14 +39,9 @@ var skipDirs = map[string]bool{
 	".gradle": true, "pods": true, ".terraform": true,
 }
 
-// foldPath is the case-insensitive path fold: NFC, lowercase, NFC again,
-// as evidence.foldKey does. Composition after the lowercase matters:
-// lowercasing "T" plus a combining diaeresis leaves "t" plus that mark,
-// while the composed lowercase "ẗ" stays one rune, and a folded lookup
-// must meet the folded key.
-func foldPath(s string) string {
-	return fuzzy.NFC(strings.ToLower(fuzzy.NFC(s)))
-}
+// foldPath is fuzzy.FoldKey; see its comment for why the second
+// composition matters.
+func foldPath(s string) string { return fuzzy.FoldKey(s) }
 
 // skipDir reports whether a directory name is one of skipDirs, folded.
 //

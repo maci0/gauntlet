@@ -718,13 +718,12 @@ func atCells(line string, at, w int) string {
 	var b strings.Builder
 	pos, used := 0, 0
 	for pos < len(line) {
-		cluster, rest, cw, _ := uniseg.FirstGraphemeClusterInString(line[pos:], -1)
+		cluster, _, cw, _ := uniseg.FirstGraphemeClusterInString(line[pos:], -1)
 		if used >= at && used < at+w {
 			b.WriteString(cluster)
 		}
 		used += cw
 		pos += len(cluster)
-		_ = rest
 	}
 	return strings.TrimRight(b.String(), " ")
 }

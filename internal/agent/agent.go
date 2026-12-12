@@ -114,29 +114,15 @@ var streamFlags = map[string][]string{
 }
 
 // foldName is the one spelling an agent name is keyed on, at every site that
-// stores one or looks one up. The order is the point: normalizing first and
-// folding second is what the peer key spaces in this tree do (a review's
-// Signals: line, a suggested path, the pick filter), and folding first is not
-// the same function. ToLower of the decomposed capital I a macOS filesystem
-// hands out is "i" plus a combining dot that no composition takes back, so a
-// name folded before it is normalized gets a key the composed spelling of the
-// same name never produces, and one agent becomes two. Simple case folding
-// (EqualFold) does not close the gap either: its orbit leaves U+0130 out, so
-// a definition registered "İşık" stayed unfindable under the "işık" every
-// lookup folded to.
-//
-// ToLower rather than fuzzy.Fold, which would also equate the long s with the
-// s and the final sigma with the ordinary one, because this is not only a key:
-// it is the name a run selects an agent by, prints in the journal, and shows
-// in the launcher. Folding to the smallest rune of each orbit turns "işık" into
-// "IŞIK", so the two would have to disagree about what the operator wrote.
-//
-// The trailing NFC is what evidence.foldKey does and this fold omitted:
-// lowercasing can leave a sequence another spelling composes. "T" plus a
-// combining diaeresis lowercases to "t" plus that mark, while the composed
-// lowercase "ẗ" stays one rune, so NFC first alone keyed one agent as two.
+// stores one or looks one up: fuzzy.FoldKey of the trimmed name. ToLower
+// rather than fuzzy.Fold, which would also equate the long s with the s
+// and the final sigma with the ordinary one, because this is not only a
+// key: it is the name a run selects an agent by, prints in the journal,
+// and shows in the launcher. Folding to the smallest rune of each orbit
+// turns "işık" into "IŞIK", so the two would have to disagree about what
+// the operator wrote.
 func foldName(s string) string {
-	return fuzzy.NFC(strings.ToLower(fuzzy.NFC(strings.TrimSpace(s))))
+	return fuzzy.FoldKey(strings.TrimSpace(s))
 }
 
 // isValid reports whether name is a supported agent CLI, built in or defined.

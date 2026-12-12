@@ -738,12 +738,12 @@ func TestWebGzippedReusesOneCompressionPerAsset(t *testing.T) {
 	for i := range random {
 		random[i] = byte(i*37 + i>>3)
 	}
-	if got := webGzipped("test-random.bin", random); got != nil {
-		// The pattern above may shrink; only an unshrunk body pins the
-		// miss, and the reuse check is the behaviour under test.
-		_ = got
-	} else if v, ok := webGzipCache.Load("test-random.bin"); !ok || len(v.([]byte)) != 0 {
-		t.Fatal("an unshrunk body left no cached miss, so every request would retry compressing it")
+	// The pattern above may shrink; only an unshrunk body pins the
+	// miss, and the reuse check is the behaviour under test.
+	if webGzipped("test-random.bin", random) == nil {
+		if v, ok := webGzipCache.Load("test-random.bin"); !ok || len(v.([]byte)) != 0 {
+			t.Fatal("an unshrunk body left no cached miss, so every request would retry compressing it")
+		}
 	}
 }
 

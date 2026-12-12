@@ -27,6 +27,38 @@ func NFC(s string) string {
 	return norm.NFC.String(s)
 }
 
+// FoldKey is the one spelling a case-insensitive key is stored and looked
+// up under: NFC, lowercase, NFC again. Composing after the lowercase is
+// the whole point: lowercasing the decomposed capital I a macOS
+// filesystem hands out ("I" plus a combining dot, the NFD of "İ") yields
+// a lowercase i plus a combining dot that no composition takes back, so
+// a key folded from that spelling never equals the "iş" the composed
+// spelling folds to, and one name becomes two. ASCII takes a
+// no-allocation path: NFC is identity there and a scan finds whether any
+// byte needs lowering.
+func FoldKey(s string) string {
+	if IsASCII(s) {
+		upper := false
+		for i := 0; i < len(s); i++ {
+			if 'A' <= s[i] && s[i] <= 'Z' {
+				upper = true
+				break
+			}
+		}
+		if !upper {
+			return s
+		}
+		b := []byte(s)
+		for i, c := range b {
+			if 'A' <= c && c <= 'Z' {
+				b[i] = c + ('a' - 'A')
+			}
+		}
+		return string(b)
+	}
+	return NFC(strings.ToLower(NFC(s)))
+}
+
 // Sort orders names the way a reader looks for them.
 //
 // sort.Strings compares code points, which puts "Zebra" before "apple" and

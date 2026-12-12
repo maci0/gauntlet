@@ -179,10 +179,10 @@ func (r *Runner) addPoolAgent(p *livePool, name string) error {
 func singleAgentSpec(value string) (agent.Spec, error) {
 	value = strings.TrimSpace(value)
 	// The keyword check folds the way agent.ParseSpecs folds the name
-	// (NFC, lowercase, NFC): a bare ToLower missed "M" + "I" + combining
-	// dot above + "XED", which ParseSpecs then accepted as the "mixed"
-	// set, handing a set name back as one unnamed agent.
-	switch fuzzy.NFC(strings.ToLower(fuzzy.NFC(value))) {
+	// (fuzzy.FoldKey): a bare ToLower missed "M" + "I" + combining dot
+	// above + "XED", which ParseSpecs then accepted as the "mixed" set,
+	// handing a set name back as one unnamed agent.
+	switch fuzzy.FoldKey(value) {
 	case "", "mixed", "random", "all":
 		return agent.Spec{}, fmt.Errorf("expected one named agent, got %q", value)
 	}

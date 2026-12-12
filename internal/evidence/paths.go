@@ -75,37 +75,7 @@ func nfcPath(p string) string {
 	return fuzzy.NFC(filepath.ToSlash(p))
 }
 
-// foldKey is the one spelling a case-insensitive key is stored and looked up
-// under: NFC, then lowercase, then NFC again. The second composition is the
-// whole of the function. Lowercasing the decomposed capital I a macOS
-// filesystem hands out ("I" plus a combining dot, the NFD of "İ") yields a
-// lowercase i plus a combining dot that no composition takes back, so a key
-// folded from that spelling never equals the "iş" the composed spelling of
-// the same name folds to, and one directory becomes two. Composing after the
-// fold closes it: both spellings land on the same bytes.
-func foldKey(s string) string {
-	if fuzzy.IsASCII(s) {
-		// ASCII: NFC is identity and ToLower is ASCII-only. One scan
-		// finds whether any byte needs lowering; an all-lower path (the
-		// norm) returns itself, else one copy. The general path below
-		// keeps NFC+lower+NFC, whose second composition the İ case needs.
-		upper := false
-		for i := 0; i < len(s); i++ {
-			if 'A' <= s[i] && s[i] <= 'Z' {
-				upper = true
-				break
-			}
-		}
-		if !upper {
-			return s
-		}
-		b := []byte(s)
-		for i, c := range b {
-			if 'A' <= c && c <= 'Z' {
-				b[i] = c + ('a' - 'A')
-			}
-		}
-		return string(b)
-	}
-	return fuzzy.NFC(strings.ToLower(fuzzy.NFC(s)))
-}
+// foldKey is fuzzy.FoldKey, kept under the name the call sites here
+// read with; see fuzzy.FoldKey for why the second composition is the
+// whole of the function.
+func foldKey(s string) string { return fuzzy.FoldKey(s) }

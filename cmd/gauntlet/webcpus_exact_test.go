@@ -30,15 +30,12 @@ func TestWebConfigCPUsMatchAvailableCPUs(t *testing.T) {
 	if bctx.CPUs != 1 {
 		t.Errorf("webBuildCtx.CPUs = %d, want 1 (availableCPUs under GOMAXPROCS=1)", bctx.CPUs)
 	}
-	// And the clamp itself: jobs above the ceiling collapses to it.
+	// The clamp itself: jobs above the ceiling collapses to it.
 	st := webBaseState()
 	st.Jobs = 8
-	argv, blocked := buildWebArgv(st, bctx)
-	if blocked != "" {
-		// Dirty/blocked states vary by fixture environment; the jobs
-		// clamp is what is pinned here, read from argv below.
-		_ = blocked
-	}
+	// blocked varies by fixture environment; the clamp is read from
+	// argv below either way.
+	argv, _ := buildWebArgv(st, bctx)
 	for _, a := range argv {
 		if a == "--jobs" || a == "-j" {
 			t.Errorf("argv carries an explicit jobs flag %v, want clamped to 1 (omitted)", argv)

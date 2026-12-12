@@ -285,11 +285,9 @@ func runWorkflowShellLint(t *testing.T, dir string) (string, error) {
 // back off disk so the test sees what shellcheck would.
 func extractWorkflowBodies(t *testing.T, dir, name string) []string {
 	t.Helper()
-	if _, err := runWorkflowShellLint(t, dir); err != nil {
-		// The lint is allowed to fail on a body it found; the extraction is
-		// what this test reads.
-		_ = err
-	}
+	// The lint is allowed to fail on a body it found; the extraction is
+	// what this test reads.
+	_, _ = runWorkflowShellLint(t, dir)
 	stem := strings.TrimSuffix(name, ".yml")
 	entries, err := filepath.Glob(filepath.Join(dir, "scratch", "workflow-shell", stem+"-*.sh"))
 	if err != nil {
