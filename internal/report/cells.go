@@ -78,13 +78,31 @@ func TrimCells(s string, w int) string {
 		}
 		return "…"
 	}
+	// Text within w columns is whole. Length is the cheapest exact
+	// measure here: Cells(s) is at most len(s), so len(s) <= w proves
+	// the fit without the byte scan or a grapheme walk. Only longer
+	// text takes the measurement below.
+	if len(s) <= w {
+		// Still must not exceed w in columns: Cells(s) <= len(s)
+		// can be strict (multi-byte), but never greater, so a
+		// byte-length fit is a column fit. Return s unchanged.
+		return s
+	}
 	// Printable ASCII is one column per byte (see Cells), so the cut is a
 	// byte slice: the grapheme walk below would segment every byte only
-	// to keep w-1 of them.
-	if allPrintableASCII(s) {
-		if len(s) <= w {
-			return s
+	// to keep w-1 of them. Only the first w+1 bytes decide it: printable
+	// there already puts w+1 columns on the walk, past w, with the cut
+	// at w-1, whatever follows. A non-printable byte inside them falls
+	// through to the walk, which can still keep the text whole (a
+	// zero-width tail past w columns of bytes).
+	printablePrefix := true
+	for i := 0; i < w+1 && i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			printablePrefix = false
+			break
 		}
+	}
+	if printablePrefix {
 		return strings.TrimRight(s[:w-1], " ") + "…"
 	}
 	// One pass settles both questions: walk clusters accumulating width

@@ -129,7 +129,7 @@ func TestReporterConcurrentConsumeAndLogf(t *testing.T) {
 // memoMaxEntries keys: lanes naming more than sixteen directories and
 // reviews cycle keys through the bounded memo, and a miss after eviction must
 // recompute the same bytes the one-thread (unmemoized) form writes. Hits
-// skip the LRU write, so eviction follows insertion order.
+// renew the entry, so eviction follows least recent use, not insertion.
 func TestReporterMemoEvictionRecomputesByteExact(t *testing.T) {
 	var out bytes.Buffer
 	r := &Reporter{Out: &out, MultiDir: true}
@@ -147,19 +147,19 @@ func TestReporterMemoEvictionRecomputesByteExact(t *testing.T) {
 	if len(r.prefixes) != memoMaxEntries {
 		t.Fatalf("memo holds %d prefixes past the bound, want %d", len(r.prefixes), memoMaxEntries)
 	}
-	// Key e is the oldest survivor of the first twenty; hits do not
-	// refresh it, so the new key u evicts e.
+	// The first twenty fill sixteen slots (e..t). A hit on e renews it,
+	// so the next new key u evicts f, the least recently used survivor.
 	key := func(i int) prefixKey {
 		letter := string(rune('a' + i))
 		return prefixKey{review: "rev-" + letter, tag: "[d" + letter + "] "}
 	}
 	send(4)
 	send(20)
-	if _, ok := r.prefixes[key(4)]; ok {
-		t.Fatal("oldest inserted key de survived, want it evicted for u")
+	if _, ok := r.prefixes[key(5)]; ok {
+		t.Fatal("least recently used key df survived, want it evicted for u")
 	}
-	if _, ok := r.prefixes[key(5)]; !ok {
-		t.Fatal("key df was evicted, want only the oldest inserted key evicted")
+	if _, ok := r.prefixes[key(4)]; !ok {
+		t.Fatal("renewed key de was evicted, want only the least recently used key evicted")
 	}
 	// Key a was evicted by the first fill; asking again recomputes it.
 	send(0)

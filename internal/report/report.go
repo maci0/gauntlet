@@ -113,6 +113,9 @@ type Reporter struct {
 	// lost; the last slot serves a burst from one lane before either map
 	// is read. Logf, the other caller, writes under mu and does not touch
 	// them. A miss recomputes verbatim, so output bytes are unchanged.
+	// A map hit renews touched, so eviction drops the least recently
+	// measured entry, not the oldest inserted; the counter is the
+	// existing touched seq, no extra per-hit state.
 	memoMu    sync.Mutex
 	lastKey   outputKey
 	lastVal   string
@@ -194,6 +197,10 @@ func (r *Reporter) tagLocked(dir string) string {
 		r.touched = make(map[tagKey]uint64, 4)
 	}
 	if v, ok := r.tags[k]; ok {
+		// Renew on hit: eviction below picks the smallest touched seq, so
+		// a hot directory must not be evicted as the oldest inserted.
+		r.tagSeq++
+		r.touched[k] = r.tagSeq
 		return v
 	}
 	v := "[" + normalize.Sanitize(filepath.Base(dir)) + "] "
@@ -247,6 +254,8 @@ func (r *Reporter) prefixLocked(review, tag string) string {
 		r.touchedP = make(map[prefixKey]uint64, 4)
 	}
 	if v, ok := r.prefixes[k]; ok {
+		r.prefixSeq++
+		r.touchedP[k] = r.prefixSeq
 		return v
 	}
 	v := r.Pal.Dim(tag + normalize.Sanitize(review) + " │ ")
