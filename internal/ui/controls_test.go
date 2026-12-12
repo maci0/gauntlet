@@ -21,6 +21,10 @@ import (
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
+func controlTestRead(read func() runner.ControlSnapshot) func(string) ControlState {
+	return func(string) ControlState { return ControlState{ControlSnapshot: read()} }
+}
+
 func controlPress(m *model, key string) tea.Cmd {
 	msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
 	for _, special := range []tea.KeyType{
@@ -77,15 +81,15 @@ func TestControlsActionKeys(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var got []runner.ControlCommand
 			m := newModel(Config{
-				Controls: func() runner.ControlSnapshot {
+				Controls: controlTestRead(func() runner.ControlSnapshot {
 					return runner.ControlSnapshot{
 						Reviews:  []runner.ControlRow{{ID: "review", Weight: 3, State: "enabled"}},
 						Agents:   []runner.ControlRow{{ID: "agent", State: "paused"}},
 						Workers:  []runner.ControlRow{{ID: "2", State: "busy"}},
 						Settings: []runner.ControlRow{{ID: "jobs", State: "4"}, {ID: "memory-pressure", State: "false"}},
 					}
-				},
-				Control: func(c runner.ControlCommand) error { got = append(got, c); return nil },
+				}),
+				Control: func(_ string, c runner.ControlCommand) error { got = append(got, c); return nil },
 			})
 			controlApply(t, m, controlPress(m, "c"))
 			controlPress(m, tc.tab)
@@ -107,15 +111,15 @@ func TestControlsActionKeys(t *testing.T) {
 func TestControlsContextAndFeedback(t *testing.T) {
 	var got []runner.ControlCommand
 	m := newModel(Config{
-		Controls: func() runner.ControlSnapshot {
+		Controls: controlTestRead(func() runner.ControlSnapshot {
 			return runner.ControlSnapshot{
 				Reviews:  []runner.ControlRow{{ID: "review"}},
 				Agents:   []runner.ControlRow{{ID: "agent"}},
 				Settings: []runner.ControlRow{{ID: "jobs-for", State: "0"}},
 				History:  []string{"prior change\x1b[31m"},
 			}
-		},
-		Control: func(c runner.ControlCommand) error {
+		}),
+		Control: func(_ string, c runner.ControlCommand) error {
 			got = append(got, c)
 			if c.Action == "reset" {
 				return errors.New("cannot reset\x1b[31m\u202e")
@@ -182,7 +186,7 @@ func TestControlsContextAndFeedback(t *testing.T) {
 }
 
 func TestControlsSearchNavigationAndNarrowLayout(t *testing.T) {
-	m := newModel(Config{Controls: func() runner.ControlSnapshot {
+	m := newModel(Config{Controls: controlTestRead(func() runner.ControlSnapshot {
 		var snap runner.ControlSnapshot
 		for i := range 20 {
 			snap.Reviews = append(snap.Reviews, runner.ControlRow{ID: fmt.Sprintf("review-%d", i)})
@@ -190,7 +194,7 @@ func TestControlsSearchNavigationAndNarrowLayout(t *testing.T) {
 		snap.Reviews[19].Label = "Café Review\x1b[31m\u202e"
 		snap.Reviews[19].Detail = "Detailed status\nAnother line"
 		return snap
-	}})
+	})})
 	m.Update(tea.WindowSizeMsg{Width: 24, Height: 5})
 	controlApply(t, m, controlPress(m, "c"))
 	controlPress(m, "shift+tab")
@@ -249,9 +253,9 @@ func TestControlsFeedLaneAndGlobalKeys(t *testing.T) {
 	finished := false
 	m := newModel(Config{
 		OnFinish: func() { finished = true },
-		Controls: func() runner.ControlSnapshot {
+		Controls: controlTestRead(func() runner.ControlSnapshot {
 			return runner.ControlSnapshot{Workers: []runner.ControlRow{{ID: "2", Label: "Worker 2"}}}
-		},
+		}),
 	})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 26})
 	m.Update(eventMsg(runner.Event{Kind: runner.EvOutput, Lane: 1, Agent: "same", Text: "lane one"}))
@@ -290,12 +294,12 @@ func TestControlsSnapshotCannotRevertAnAppliedChange(t *testing.T) {
 	jobs := 2
 	m := newModel(Config{
 		Jobs: jobs,
-		Controls: func() runner.ControlSnapshot {
+		Controls: controlTestRead(func() runner.ControlSnapshot {
 			return runner.ControlSnapshot{
 				Reviews: []runner.ControlRow{{ID: "review", Weight: jobs}},
 			}
-		},
-		Control: func(c runner.ControlCommand) error {
+		}),
+		Control: func(_ string, c runner.ControlCommand) error {
 			if c.Action != "jobs" {
 				return fmt.Errorf("unexpected command: %+v", c)
 			}
@@ -349,7 +353,7 @@ func controlTestRunner(t *testing.T) *runner.Runner {
 
 func TestControlsApplyReviewSetsToRunner(t *testing.T) {
 	r := controlTestRunner(t)
-	m := newModel(Config{Controls: r.Controls, Control: r.Control})
+	m := newModel(Config{Controls: controlTestRead(r.Controls), Control: func(_ string, cmd runner.ControlCommand) error { return r.Control(cmd) }})
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
 	controlApply(t, m, controlPress(m, "c"))
 	controlPress(m, "g")
@@ -418,7 +422,7 @@ func TestControlsApplyReviewSetsToRunner(t *testing.T) {
 
 func TestControlsUseRealAgentAndSettingsValues(t *testing.T) {
 	r := controlTestRunner(t)
-	m := newModel(Config{Controls: r.Controls, Control: r.Control})
+	m := newModel(Config{Controls: controlTestRead(r.Controls), Control: func(_ string, cmd runner.ControlCommand) error { return r.Control(cmd) }})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 16})
 	controlApply(t, m, controlPress(m, "c"))
 	controlPress(m, "2")
@@ -490,7 +494,7 @@ func TestControlsUseRealAgentAndSettingsValues(t *testing.T) {
 
 func TestDashboardRefreshesSchedulingWithControlsClosed(t *testing.T) {
 	r := controlTestRunner(t)
-	m := newModel(Config{Controls: r.Controls, Control: r.Control, Reviews: []string{"code-review"}, Jobs: 1})
+	m := newModel(Config{Controls: controlTestRead(r.Controls), Control: func(_ string, cmd runner.ControlCommand) error { return r.Control(cmd) }, Reviews: []string{"code-review"}, Jobs: 1})
 	m.Update(tea.WindowSizeMsg{Width: 110, Height: 28})
 	poll := func(at time.Time) {
 		t.Helper()
@@ -559,7 +563,7 @@ func TestControlRowDetailsFollowTheSelectedID(t *testing.T) {
 
 func TestControlsWorkersExplainResizingBeforeLanesStart(t *testing.T) {
 	r := controlTestRunner(t)
-	m := newModel(Config{Jobs: 1, Controls: r.Controls, Control: r.Control})
+	m := newModel(Config{Jobs: 1, Controls: controlTestRead(r.Controls), Control: func(_ string, cmd runner.ControlCommand) error { return r.Control(cmd) }})
 	m.Update(tea.WindowSizeMsg{Width: 75, Height: 12})
 	controlApply(t, m, controlPress(m, "c"))
 	controlPress(m, "3")
@@ -616,7 +620,7 @@ func TestControlsReviewPriorityPreservesRunnerOrderAndSelection(t *testing.T) {
 		return names
 	}
 	original := ids(reviews)
-	m := newModel(Config{Controls: func() runner.ControlSnapshot { return snapshot }})
+	m := newModel(Config{Controls: controlTestRead(func() runner.ControlSnapshot { return snapshot })})
 	m.Update(tea.WindowSizeMsg{Width: 75, Height: 12})
 	controlApply(t, m, controlPress(m, "c"))
 	want := []string{"scheduled-z", "scheduled-a", "busy-once", "catalog-first", "disabled-first", "catalog-last"}
@@ -638,5 +642,100 @@ func TestControlsReviewPriorityPreservesRunnerOrderAndSelection(t *testing.T) {
 	controlApply(t, m, m.refreshControls())
 	if row := m.controls.selected(); row.ID != "scheduled-a" || m.controls.cursor != 0 {
 		t.Fatalf("refresh lost the selected review after reordering: %+v", row)
+	}
+}
+
+func TestControlsSwitchDirectoriesWithPendingMessages(t *testing.T) {
+	dirs := []string{"/left/project", "/right/project"}
+	weights := map[string]int{dirs[0]: 1, dirs[1]: 4}
+	m := newModel(Config{
+		Dirs: dirs, Agents: []string{"same"},
+		Controls: func(dir string) ControlState {
+			return ControlState{ControlSnapshot: runner.ControlSnapshot{
+				Reviews: []runner.ControlRow{{ID: "shared-review", Weight: weights[dir], State: "enabled"}},
+			}}
+		},
+		Control: func(dir string, cmd runner.ControlCommand) error {
+			if cmd.Action != "review-weight" || cmd.Target != "shared-review" {
+				return fmt.Errorf("unexpected command %+v", cmd)
+			}
+			weights[dir]++
+			return nil
+		},
+	})
+	m.Update(tea.WindowSizeMsg{Width: 90, Height: 26})
+	controlApply(t, m, controlPress(m, "c"))
+	old := m.refreshControls()()
+	leftAction := controlPress(m, "+")
+	controlApply(t, m, controlPress(m, "]"))
+	if got := m.View(); !strings.Contains(got, "[2/2] Running") || !strings.Contains(got, "/right/project") {
+		t.Fatalf("ambiguous selected directory: %s", got)
+	}
+	rightAction := controlPress(m, "+")
+	controlApply(t, m, leftAction)
+	m.Update(old)
+	if !m.controls.pending || m.controls.snapshot.Reviews[0].Weight != 4 ||
+		weights[dirs[0]] != 2 || weights[dirs[1]] != 4 {
+		t.Fatalf("left messages changed the selected right directory: %v", weights)
+	}
+	controlApply(t, m, rightAction)
+	if m.controls.snapshot.Reviews[0].Weight != 5 || weights[dirs[1]] != 5 {
+		t.Fatalf("right action did not reach right directory: %v", weights)
+	}
+	staleLeft := m.refreshControlDir(dirs[0])()
+	m.Update(eventMsg(runner.Event{Kind: runner.EvRunEnd, Dir: dirs[0]}))
+	controlPress(m, "[")
+	m.Update(staleLeft)
+	if got := m.View(); !strings.Contains(got, "[1/2] Finished") || !strings.Contains(got, "/left/project") {
+		t.Fatalf("late snapshot cleared directory completion: %s", got)
+	}
+	if cmd := controlPress(m, "+"); cmd != nil || weights[dirs[0]] != 2 {
+		t.Fatal("finished directory accepted an edit")
+	}
+	controlApply(t, m, controlPress(m, "]"))
+	if cmd := controlPress(m, "+"); cmd == nil {
+		t.Fatal("other directory became read-only")
+	}
+}
+
+func TestControlsWorkerLaneFiltersByDirectory(t *testing.T) {
+	dirs := []string{"/left/project", "/right/project"}
+	m := newModel(Config{
+		Dirs: dirs, Agents: []string{"same"}, Jobs: 2,
+		Controls: controlTestRead(func() runner.ControlSnapshot {
+			return runner.ControlSnapshot{Workers: []runner.ControlRow{{ID: "1", Label: "Worker 1"}}}
+		}),
+	})
+	m.Update(tea.WindowSizeMsg{Width: 90, Height: 26})
+	for _, dir := range dirs {
+		m.Update(eventMsg(runner.Event{Kind: runner.EvOutput, Dir: dir, Agent: "same", Lane: 1, Text: dir}))
+		m.Update(eventMsg(runner.Event{Kind: runner.EvReviewEnd, Dir: dir, Agent: "same", Lane: 1, Review: "shared-review", Status: runner.StatusOK}))
+	}
+	if len(m.lanes) != 2 || m.counts[string(runner.StatusOK)] != 2 {
+		t.Fatal("global dashboard collapsed same-named checkouts")
+	}
+	m.Update(eventMsg(runner.Event{Kind: runner.EvLoopStart, Dir: dirs[0], Loop: 2}))
+	m.Update(eventMsg(runner.Event{Kind: runner.EvLoopStart, Dir: dirs[1], Loop: 1}))
+	if m.loop != 2 || m.reviews["shared-review"].status != runner.StatusOK {
+		t.Fatal("one directory's new loop reset global outcomes")
+	}
+	controlApply(t, m, controlPress(m, "c"))
+	controlPress(m, "3")
+	controlPress(m, "f")
+	if feed := m.visibleFeed(); len(feed) != 1 || feed[0].dir != dirs[0] {
+		t.Fatalf("left filter: %+v", feed)
+	}
+	controlApply(t, m, controlPress(m, "c"))
+	controlApply(t, m, controlPress(m, "]"))
+	if feed := m.visibleFeed(); len(feed) != 1 || feed[0].dir != dirs[0] {
+		t.Fatal("switching the panel retargeted an existing feed filter")
+	}
+	controlPress(m, "f")
+	if feed := m.visibleFeed(); len(feed) != 1 || feed[0].dir != dirs[1] {
+		t.Fatalf("right filter: %+v", feed)
+	}
+	controlPress(m, "esc")
+	if m.feedLane != 0 || m.feedViewLen() != 2 {
+		t.Fatal("clearing the lane filter did not restore both directories")
 	}
 }

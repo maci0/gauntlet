@@ -5,6 +5,7 @@ package ui
 
 import (
 	"math"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,9 +30,15 @@ const controlHistoryPage = "History"
 
 var controlTabs = [controlTabCount]string{"Reviews", "Agents", "Workers", "Settings"}
 
+// ControlState is the snapshot and lifecycle of one directory's runner.
+type ControlState struct {
+	runner.ControlSnapshot
+	Finished bool
+}
+
 type controlPanel struct {
 	open, refreshing, pending bool
-	haveSnapshot              bool
+	haveSnapshot, finished    bool
 	revision                  uint64
 	nextPoll                  time.Time
 	jobs                      int
@@ -58,32 +65,87 @@ type controlChoice struct {
 }
 
 type controlSnapshotMsg struct {
-	snapshot runner.ControlSnapshot
+	dir      string
+	state    ControlState
 	revision uint64
 }
 
 type controlResultMsg struct {
-	snapshot runner.ControlSnapshot
-	command  runner.ControlCommand
-	err      error
+	dir     string
+	state   ControlState
+	command runner.ControlCommand
+	err     error
+}
+
+func (m *model) initControlDirs() {
+	m.controlDirs = make(map[string]*controlPanel, max(len(m.cfg.Dirs), 1))
+	basenames := make(map[string]bool, len(m.cfg.Dirs))
+	duplicateBasenames := false
+	for _, dir := range m.cfg.Dirs {
+		m.controlDirs[dir] = &controlPanel{}
+		base := filepath.Base(dir)
+		duplicateBasenames = duplicateBasenames || basenames[base]
+		basenames[base] = true
+	}
+	if duplicateBasenames {
+		m.dirTags = make(map[string]string, len(m.cfg.Dirs))
+		for i, dir := range m.cfg.Dirs {
+			m.dirTags[dir] = "#" + itoa(i+1) + " " + filepath.Base(dir)
+		}
+	}
+	if len(m.cfg.Dirs) == 0 {
+		m.controlDirs[""] = &controlPanel{}
+	}
+	m.controls = m.controlDirs[m.controlDir()]
+}
+
+func (m *model) controlDir() string {
+	if len(m.cfg.Dirs) == 0 {
+		return ""
+	}
+	return m.cfg.Dirs[m.controlIndex]
+}
+
+func (m *model) switchControlDir(step int) tea.Cmd {
+	count := len(m.cfg.Dirs)
+	if count < 2 {
+		return nil
+	}
+	old := m.controls
+	old.open, old.searching, old.menu, old.input, old.page = false, false, nil, nil, ""
+	m.controlIndex = (m.controlIndex + step + count) % count
+	m.controls = m.controlDirs[m.controlDir()]
+	m.controls.switchTab(old.tab)
+	m.controls.open = true
+	return m.refreshControls()
 }
 
 func (m *model) refreshControls() tea.Cmd {
-	p := &m.controls
-	if m.cfg.Controls == nil || p.refreshing || p.pending {
+	return m.refreshControlDir(m.controlDir())
+}
+
+func (m *model) refreshControlDir(dir string) tea.Cmd {
+	p := m.controlDirs[dir]
+	if m.cfg.Controls == nil || p == nil || p.refreshing || p.pending {
 		return nil
 	}
 	p.refreshing = true
 	p.nextPoll = m.now.Add(time.Second)
 	read, revision := m.cfg.Controls, p.revision
-	return func() tea.Msg { return controlSnapshotMsg{read(), revision} }
+	return func() tea.Msg { return controlSnapshotMsg{dir, read(dir), revision} }
+}
+
+func (m *model) controlsReadOnly() bool {
+	return m.done || m.finishing || m.controls.finished || m.cfg.Control == nil
 }
 
 func (m *model) submitControl(cmd runner.ControlCommand) tea.Cmd {
-	p := &m.controls
+	p := m.controls
 	switch {
-	case m.done || m.finishing || m.cfg.Control == nil:
+	case m.controlsReadOnly():
 		p.feedback = "Controls are read-only"
+	case !p.haveSnapshot:
+		p.feedback = "Waiting for directory controls"
 	case p.pending:
 		p.feedback = "Waiting for the previous action"
 	default:
@@ -91,10 +153,10 @@ func (m *model) submitControl(cmd runner.ControlCommand) tea.Cmd {
 		p.revision++
 		p.pending = true
 		p.feedback = "Applying " + normalize.Display(cmd.Action) + "…"
-		apply, read := m.cfg.Control, m.cfg.Controls
+		dir, apply, read := m.controlDir(), m.cfg.Control, m.cfg.Controls
 		return func() tea.Msg {
-			err := apply(cmd)
-			return controlResultMsg{read(), cmd, err}
+			err := apply(dir, cmd)
+			return controlResultMsg{dir, read(dir), cmd, err}
 		}
 	}
 	return nil
@@ -160,12 +222,17 @@ func (p *controlPanel) setSnapshot(s runner.ControlSnapshot) {
 	p.cursor = min(p.cursor, max(len(rows)-1, 0))
 }
 
-func (m *model) applyControlSnapshot(snapshot runner.ControlSnapshot) {
-	m.controls.setSnapshot(snapshot)
-	for _, review := range m.reviews {
-		review.schedule = ""
+func (m *model) applyControlSnapshot(dir string, state ControlState) {
+	p := m.controlDirs[dir]
+	p.finished = p.finished || state.Finished
+	p.setSnapshot(state.ControlSnapshot)
+	multiDir := len(m.cfg.Dirs) > 1
+	if !multiDir {
+		for _, review := range m.reviews {
+			review.schedule = ""
+		}
 	}
-	for _, row := range snapshot.Reviews {
+	for _, row := range state.Reviews {
 		if row.ID == "" {
 			continue
 		}
@@ -173,7 +240,7 @@ func (m *model) applyControlSnapshot(snapshot runner.ControlSnapshot) {
 		if review == nil && (row.Busy > 0 || row.Weight > 0 && (row.State == "enabled" || row.State == "paused")) {
 			review = m.review(row.ID)
 		}
-		if review != nil {
+		if review != nil && !multiDir {
 			switch state := runner.Status(row.State); state {
 			case statusDisabled, statusPaused, statusUnscheduled:
 				review.schedule = state
@@ -226,7 +293,7 @@ func controlText(value string, msg tea.KeyMsg) string {
 }
 
 func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
-	p, key := &m.controls, msg.String()
+	p, key := m.controls, msg.String()
 	if key == "ctrl+c" {
 		p.open, p.searching, p.input, p.menu, p.page = false, false, nil, nil, ""
 		return false, nil
@@ -269,12 +336,18 @@ func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		}
 		return true, nil
 	}
+	switch key {
+	case "[":
+		return true, m.switchControlDir(-1)
+	case "]":
+		return true, m.switchControlDir(1)
+	}
 	if p.page != "" {
 		switch key {
 		case "esc", "q", "?":
 			p.page = ""
 		default:
-			p.pageScroll = scrollHelp(p.pageScroll, key, p.pageLines, m.w, m.h)
+			p.pageScroll = scrollHelp(p.pageScroll, key, p.pageLines, m.w, m.h-m.controlExtraRows())
 		}
 		return true, nil
 	}
@@ -490,6 +563,9 @@ func settingValue(row runner.ControlRow) string {
 }
 
 func (p *controlPanel) setting(id string) runner.ControlRow {
+	if p == nil {
+		return runner.ControlRow{}
+	}
 	for _, row := range p.snapshot.Settings {
 		if row.ID == id {
 			return row
@@ -516,7 +592,7 @@ func controlOption(action, target, prompt string) controlChoice {
 }
 
 func (m *model) controlShortcut(key string) tea.Cmd {
-	p := &m.controls
+	p := m.controls
 	if p.reviewSets {
 		if row := p.selected(); key == "p" && row.ID != "" {
 			return m.chooseControl(controlOption("group-pause", row.ID, "Duration (blank for indefinite)"))
@@ -587,7 +663,7 @@ func (m *model) controlShortcut(key string) tea.Cmd {
 }
 
 func (m *model) adjustControl(row runner.ControlRow, increase bool) tea.Cmd {
-	p := &m.controls
+	p := m.controls
 	value, minValue := row.Weight, 0
 	var cmd runner.ControlCommand
 	switch p.tab {
@@ -635,17 +711,19 @@ func (m *model) selectFeedLane(row runner.ControlRow) {
 		m.controls.feedback = "Select a numbered worker lane"
 		return
 	}
-	if lane == m.feedLane {
-		lane = 0
+	dir := m.controlDir()
+	if lane == m.feedLane && dir == m.feedDir {
+		m.filterFeedLane(0, "")
+	} else {
+		m.filterFeedLane(lane, dir)
 	}
-	m.filterFeedLane(lane)
 	m.controls.open = false
 }
 
-func (m *model) filterFeedLane(lane int) {
-	m.feedLane, m.feedDirty, m.scroll = lane, true, 0
+func (m *model) filterFeedLane(lane int, dir string) {
+	m.feedLane, m.feedDir, m.feedDirty, m.scroll = lane, dir, true, 0
 }
 
 func (m *model) keepFeedLine(line feedLine) bool {
-	return (m.feedLane == 0 || m.feedLane == line.lane) && m.filter.keep(line)
+	return (m.feedLane == 0 || m.feedLane == line.lane && (m.feedDir == "" || m.feedDir == line.dir)) && m.filter.keep(line)
 }

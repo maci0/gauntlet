@@ -22,6 +22,7 @@ import (
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/runner"
 	"github.com/maci0/gauntlet/internal/runx"
+	"github.com/maci0/gauntlet/internal/ui"
 )
 
 type dashboardControls struct {
@@ -31,28 +32,30 @@ type dashboardControls struct {
 	output io.Writer
 }
 
-func (c dashboardControls) target() (*dirRun, error) {
-	if len(c.runs) != 1 {
-		return nil, errors.New("live controls require a single directory")
+func (c dashboardControls) target(dir string) *dirRun {
+	if i := slices.IndexFunc(c.runs, func(d *dirRun) bool { return d.dir == dir }); i >= 0 {
+		return c.runs[i]
 	}
-	if c.runs[0].r == nil {
-		return nil, errors.New("this directory has already finished")
-	}
-	return c.runs[0], nil
+	return nil
 }
 
-func (c dashboardControls) snapshot() runner.ControlSnapshot {
-	d, err := c.target()
-	if err != nil {
-		return runner.ControlSnapshot{Settings: []runner.ControlRow{{Label: err.Error(), State: "unavailable"}}}
+func (c dashboardControls) snapshot(dir string) ui.ControlState {
+	d := c.target(dir)
+	if d == nil || d.r == nil {
+		return ui.ControlState{Finished: true}
 	}
-	return d.r.Controls()
+	return ui.ControlState{ControlSnapshot: d.r.Controls(), Finished: d.controlDone.Load()}
 }
 
-func (c dashboardControls) apply(cmd runner.ControlCommand) error {
-	d, err := c.target()
-	if err != nil {
-		return err
+func (c dashboardControls) apply(dir string, cmd runner.ControlCommand) error {
+	d := c.target(dir)
+	if d == nil {
+		return errors.New("unknown control directory")
+	}
+	d.controlMu.Lock()
+	defer d.controlMu.Unlock()
+	if d.r == nil || d.controlDone.Load() {
+		return errors.New("this directory has already finished")
 	}
 	switch cmd.Action {
 	case "copy-command", "save-preset":
@@ -63,6 +66,9 @@ func (c dashboardControls) apply(cmd runner.ControlCommand) error {
 		preset, err := effectiveDashboardPreset(d, c.argv, c.bin, live, cmd.Action == "save-preset")
 		if err != nil {
 			return err
+		}
+		if d.controlDone.Load() {
+			return errors.New("this directory has already finished")
 		}
 		if cmd.Action == "save-preset" {
 			return preset.save(cmd.Value)
@@ -81,6 +87,9 @@ func (c dashboardControls) apply(cmd runner.ControlCommand) error {
 				break
 			}
 		}
+	}
+	if d.controlDone.Load() {
+		return errors.New("this directory has already finished")
 	}
 	return d.r.Control(cmd)
 }

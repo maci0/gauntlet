@@ -45,7 +45,7 @@ func (m *model) View() string {
 	if m.help {
 		return m.renderHelp()
 	}
-	if m.controls.open {
+	if m.controls != nil && m.controls.open {
 		return m.renderControls()
 	}
 	// Four titled panels cost twelve rows of chrome around their content,
@@ -210,6 +210,8 @@ func (m *model) renderHeader() string {
 	mode := "sequential"
 	if m.cfg.StackedPRs {
 		mode = "stacked PRs"
+	} else if len(m.cfg.Dirs) > 1 {
+		mode = "per-directory workers"
 	} else if jobs, known := m.controls.workerCount(); known {
 		switch {
 		case jobs == 1:
@@ -298,7 +300,7 @@ func (m *model) stateLabel() (string, paletteStyle) {
 		return "● RELOADING", paletteInfo
 	case m.paused:
 		return "‖ FEED PAUSED", paletteWarn
-	case m.controls.globalPaused():
+	case len(m.cfg.Dirs) < 2 && m.controls.globalPaused():
 		return "‖ RUN PAUSED", paletteWarn
 	default:
 		return "● RUNNING", paletteOK
@@ -962,6 +964,14 @@ func (m *model) feedViewLen() int {
 	return len(m.feedView)
 }
 
+func (m *model) feedLaneLabel() string {
+	label := "lane " + itoa(m.feedLane)
+	if len(m.cfg.Dirs) > 1 && m.feedDir != "" {
+		label += " @" + normalize.Display(m.directoryTag(m.feedDir))
+	}
+	return label
+}
+
 // feedTitle keeps the reader oriented while scrolled back or narrowed:
 // nothing else on screen distinguishes reading history from pausing at the
 // live edge, or a quiet feed from a filtered one. w is the row the title has to
@@ -969,7 +979,7 @@ func (m *model) feedViewLen() int {
 func (m *model) feedTitle(w int) string {
 	segs := []string{"FEED"}
 	if m.feedLane != 0 {
-		segs = append(segs, renderPalette(paletteInfo, "lane "+itoa(m.feedLane)+" (esc clears)"))
+		segs = append(segs, renderPalette(paletteInfo, m.feedLaneLabel()+" (esc clears)"))
 	}
 	if m.paused {
 		segs = append(segs, renderPalette(paletteWarn, "paused"))
@@ -1008,7 +1018,7 @@ func (m *model) renderFeed(w, h int) string {
 	feed := m.visibleFeed()
 	if len(feed) == 0 {
 		if m.feedLane != 0 {
-			return renderPalette(paletteFaint, "no matching output for lane "+itoa(m.feedLane)+" (esc clears)")
+			return renderPalette(paletteFaint, "no matching output for "+m.feedLaneLabel()+" (esc clears)")
 		}
 		if len(m.feed) > 0 {
 			// A run that has ended will print nothing more, so "yet" would
