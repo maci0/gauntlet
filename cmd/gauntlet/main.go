@@ -810,7 +810,10 @@ func run(argv []string) (code int) {
 	opts.runTokens = &runTokens
 
 	if err := planReviews(ctx, needPlanning(runs, prior, resumed), opts, agents, stdout, pal,
-		runClock, func(d time.Duration) <-chan time.Time { return time.After(d) }); err != nil {
+		runClock, func(d time.Duration) (<-chan time.Time, func()) {
+			t := time.NewTimer(d)
+			return t.C, func() { t.Stop() }
+		}); err != nil {
 		if errors.Is(err, errAborted) {
 			return exitOK
 		}
@@ -1761,7 +1764,7 @@ func needPlanning(runs []*dirRun, prior handoff, resumed bool) []*dirRun {
 // terminal keeps the plain error rather than committing unattended.
 func commitFirst(ctx context.Context, dir string, agents []agent.Spec,
 	opts *options, out io.Writer, pal report.Palette, now func() time.Time,
-	after func(time.Duration) <-chan time.Time, runTokens ...*runner.Tokens) (committed, refused bool) {
+	after runner.TimerFn, runTokens ...*runner.Tokens) (committed, refused bool) {
 
 	// The run's own agent, never --suggest-agent: that one was asked which
 	// reviews apply, which says nothing about who should write commits, and a

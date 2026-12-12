@@ -215,12 +215,13 @@ type procOpts struct {
 	// machine speed.
 	Now func() time.Time
 	// After is the timer the launch timeout and kill graces fire on. Nil
-	// means time.After. Production wiring passes the run bus's timer, the
-	// same handle Now's clock drives, so whether a launch times out is a
-	// function of that clock's elapsed time: under a pinned replay clock
-	// the timeout fires on simulated time, not on how fast the host
-	// happened to run the child.
-	After func(time.Duration) <-chan time.Time
+	// means a real stoppable timer. Production wiring passes the run bus's
+	// timer, the same handle Now's clock drives, so whether a launch times
+	// out is a function of that clock's elapsed time: under a pinned replay
+	// clock the timeout fires on simulated time, not on how fast the host
+	// happened to run the child. The stop return is what releases the
+	// timer a finished launch leaves behind, so it is never dropped.
+	After TimerFn
 	// Usage is called whenever the agent reports a larger token count than
 	// before, so a dashboard can show throughput while the agent is still
 	// running. Agents that report usage only at exit call it once.
@@ -321,14 +322,16 @@ func runProc(ctx context.Context, o procOpts) procResult {
 // timer runProcOnce arms through here is stopped (or fired) before it
 // returns, so a review that finishes inside its 30m timeout does not leave
 // a live runtime timer and its channel behind for the rest of a
-// --max-loops 0 run. Injected clocks return a bare channel with nothing to
-// stop, so the stop is a no-op there.
+// --max-loops 0 run. Production reaches here through Bus.AfterFn with no
+// clock injected, which arms a real timer whose stop is the one below;
+// discarding it was the leak. An injected fake may return a nil stop, a
+// no-op here.
 func (o procOpts) after(d time.Duration) (<-chan time.Time, func()) {
 	if o.After != nil {
-		return o.After(d), func() {}
+		ch, stop := o.After(d)
+		return ch, timerStop(stop)
 	}
-	t := time.NewTimer(d)
-	return t.C, func() { t.Stop() }
+	return realTimer(d)
 }
 
 func runProcOnce(ctx context.Context, o procOpts) procResult {

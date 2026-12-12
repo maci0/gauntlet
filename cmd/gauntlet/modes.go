@@ -204,12 +204,12 @@ var (
 // and a frozen stamp would be a lie.
 func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []agent.Spec,
 	out io.Writer, pal report.Palette, now func() time.Time,
-	after ...func(time.Duration) <-chan time.Time) error {
+	after ...runner.TimerFn) error {
 	// after is the run bus's timer, paired with now: the suggest launch
 	// timeout fires on it, so a replay's timeout is simulated elapsed time,
 	// not host speed. Variadic so existing test callers that pass only a
 	// clock keep compiling and get a real timer, as before.
-	var suggestAfter func(time.Duration) <-chan time.Time
+	var suggestAfter runner.TimerFn
 	if len(after) > 0 {
 		suggestAfter = after[0]
 	}

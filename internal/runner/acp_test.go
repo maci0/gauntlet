@@ -568,11 +568,12 @@ sleep 30`)
 	// hang.
 	never := make(chan time.Time)
 	const launch = time.Hour
-	r := runProc(context.Background(), procOpts{Argv: []string{bin}, Dir: t.TempDir(), NoSandbox: true, ACPPrompt: &prompt, Timeout: launch, After: func(d time.Duration) <-chan time.Time {
+	r := runProc(context.Background(), procOpts{Argv: []string{bin}, Dir: t.TempDir(), NoSandbox: true, ACPPrompt: &prompt, Timeout: launch, After: func(d time.Duration) (<-chan time.Time, func()) {
 		if d == launch {
-			return never
+			return never, nil
 		}
-		return time.After(d)
+		tm := time.NewTimer(d)
+		return tm.C, func() { tm.Stop() }
 	}})
 	if r.TimedOut || r.StreamErr != nil || r.ExitCode != 0 {
 		t.Fatalf("completed prompt reported as failure: %+v", r)

@@ -53,7 +53,7 @@ type CommitOpts struct {
 	// real timer. Production passes the run bus's timer (Bus.AfterFn), the
 	// same handle Now's clock drives, so the timeout is a function of
 	// simulated elapsed time in a replay, not host speed.
-	After func(time.Duration) <-chan time.Time
+	After TimerFn
 }
 
 // CommitNow hands the working tree to one agent to commit, returning an

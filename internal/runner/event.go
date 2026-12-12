@@ -176,8 +176,11 @@ type Bus struct {
 	// after is the run's timer: it fires a channel after d on the same
 	// clock now reads, so a launch timeout is a function of simulated
 	// elapsed time in a replay rather than of host speed. Injectable for
-	// tests and simulation together with now; nil means time.After.
-	afterFn func(d time.Duration) <-chan time.Time
+	// tests and simulation together with now; nil means a real stoppable
+	// timer. The channel cannot outlive its stop: a launch that ends
+	// inside its timeout stops the timer here, so a long run does not
+	// accumulate one live runtime timer per review.
+	afterFn TimerFn
 }
 
 // NewBus returns an empty bus with the wall clock and real timers. Callers
@@ -202,9 +205,30 @@ func (b *Bus) SetSleep(sleep func(ctx context.Context, d time.Duration) bool) {
 	b.clockMu.Unlock()
 }
 
+// TimerFn arms a timer for d and returns its channel plus the stop that
+// releases it. Every production caller stops what it arms, on every exit
+// (see procOpts.after); an injected fake may return a nil stop, which
+// callers treat as a no-op.
+type TimerFn func(d time.Duration) (<-chan time.Time, func())
+
+// timerStop adapts a TimerFn stop so a nil one never panics a caller.
+func timerStop(stop func()) func() {
+	if stop == nil {
+		return func() {}
+	}
+	return stop
+}
+
+// realTimer is TimerFn over a runtime timer: the default when no clock
+// is injected, and the production path.
+func realTimer(d time.Duration) (<-chan time.Time, func()) {
+	t := time.NewTimer(d)
+	return t.C, func() { t.Stop() }
+}
+
 // SetAfter installs after as the bus timer, safe against concurrent
-// AfterFn calls. A nil after restores time.After.
-func (b *Bus) SetAfter(after func(d time.Duration) <-chan time.Time) {
+// AfterFn calls. A nil after restores a real stoppable timer.
+func (b *Bus) SetAfter(after TimerFn) {
 	b.clockMu.Lock()
 	b.afterFn = after
 	b.clockMu.Unlock()
@@ -241,18 +265,19 @@ func (b *Bus) Clock() func() time.Time {
 // the same clock the bus reads rather than on its own wall timer. Wall time
 // when none was injected. The handle re-reads the timer under clockMu on
 // every call, for the same reason Clock does.
-func (b *Bus) AfterFn() func(time.Duration) <-chan time.Time {
+func (b *Bus) AfterFn() TimerFn {
 	if b == nil {
-		return time.After
+		return realTimer
 	}
-	return func(d time.Duration) <-chan time.Time {
+	return func(d time.Duration) (<-chan time.Time, func()) {
 		b.clockMu.RLock()
 		after := b.afterFn
 		b.clockMu.RUnlock()
 		if after != nil {
-			return after(d)
+			ch, stop := after(d)
+			return ch, timerStop(stop)
 		}
-		return time.After(d)
+		return realTimer(d)
 	}
 }
 
@@ -263,11 +288,11 @@ func (b *Bus) timer(d time.Duration) (<-chan time.Time, func()) {
 		after := b.afterFn
 		b.clockMu.RUnlock()
 		if after != nil {
-			return after(d), func() {}
+			ch, stop := after(d)
+			return ch, timerStop(stop)
 		}
 	}
-	timer := time.NewTimer(d)
-	return timer.C, func() { timer.Stop() }
+	return realTimer(d)
 }
 
 // sleep waits for d and reports whether the context remained active.

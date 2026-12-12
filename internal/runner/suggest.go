@@ -61,7 +61,7 @@ type SuggestConfig struct {
 	// same handle Now's clock drives, so whether the suggest step times out
 	// is a function of simulated elapsed time in a replay, not host speed:
 	// the same pairing attempt/conflict/commit launches already use.
-	After func(time.Duration) <-chan time.Time
+	After TimerFn
 }
 
 // Suggest runs the triage step and returns the reviews it picked: the

@@ -70,14 +70,43 @@ func TestZeroTimeoutMeansUnlimited(t *testing.T) {
 func TestLaunchTimeoutFiresOnInjectedTimer(t *testing.T) {
 	_, res := runFakeProc(t, "sleep 30", func(o *procOpts) {
 		o.Timeout = time.Hour
-		o.After = func(time.Duration) <-chan time.Time {
+		o.After = func(time.Duration) (<-chan time.Time, func()) {
 			ch := make(chan time.Time, 1)
 			ch <- time.Now()
-			return ch
+			return ch, nil
 		}
 	})
 	if !res.TimedOut {
 		t.Fatalf("pinned timer did not time the launch out: %+v", res)
+	}
+}
+
+// Production reaches runProcOnce through Bus.AfterFn with no clock
+// injected. That handle must return a stop that releases the timer it
+// armed, or every launch in a long-lived run leaves its timeout armed in
+// the runtime until it fires. The launch timeout and the drain grace are
+// the two timers a launch that ends inside its timeout arms; both stops
+// must run.
+func TestLaunchTimersAreStoppedOnEveryExit(t *testing.T) {
+	prod := NewBus().AfterFn()
+	got := map[time.Duration]int{}
+	_, res := runFakeProc(t, "echo done", func(o *procOpts) {
+		o.Timeout = time.Hour
+		o.After = func(d time.Duration) (<-chan time.Time, func()) {
+			ch, stop := prod(d)
+			return ch, func() {
+				stop()
+				got[d]++
+			}
+		}
+	})
+	if res.ExitCode != 0 {
+		t.Fatalf("run failed: %+v", res)
+	}
+	for _, want := range []time.Duration{time.Hour, getDrainGrace()} {
+		if got[want] == 0 {
+			t.Fatalf("timer for %v was never stopped (stopped %v)", want, got)
+		}
 	}
 }
 

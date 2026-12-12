@@ -114,11 +114,11 @@ func TestLivePoolPauseCooldownAndFailureThreshold(t *testing.T) {
 	now := time.Unix(100, 0)
 	bus := NewBus()
 	bus.SetClock(func() time.Time { return now })
-	bus.SetAfter(func(d time.Duration) <-chan time.Time {
+	bus.SetAfter(func(d time.Duration) (<-chan time.Time, func()) {
 		now = now.Add(d)
 		timer := make(chan time.Time, 1)
 		timer <- now
-		return timer
+		return timer, nil
 	})
 	r := &Runner{cfg: Config{Agents: []agent.Spec{{Tool: "claude"}}}, bus: bus}
 	poolCommand(t, r, "agent-pause", "claude", "5s")
