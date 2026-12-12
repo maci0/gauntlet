@@ -536,21 +536,22 @@ func TestSiteMarksDrawMirroredRowOnce(t *testing.T) {
 	siteMarkRendersOnce(t)
 }
 
-// siteMarkRendersOnce rasterises each mark through ffmpeg and counts
-// blade ink in the mirrored halves: under translate(0 H) scale(1 -1)
-// the lower row is the upper row reflected, so the opaque counts in
-// the leftmost quarter (blades only: no beam, text or gradient reaches
-// it at the rasterised size) must be equal and non-empty. A <use> that
-// renders nothing — a mistyped href the structural counts still pass —
-// leaves the lower half at zero and fails here.
+// siteMarkRendersOnce rasterises each mark through librsvg's rsvg-convert
+// and counts blade ink in the mirrored halves: under translate(0 H)
+// scale(1 -1) the lower row is the upper row reflected, so the opaque
+// counts in the leftmost quarter (blades only: no beam, text or gradient
+// reaches it at the rasterised size) must be equal and non-empty. A <use>
+// that renders nothing — a mistyped href the structural counts still pass —
+// leaves the lower half at zero and fails here. rsvg-convert, not ffmpeg:
+// Homebrew's ffmpeg carries no SVG decoder, and both read through librsvg.
 func siteMarkRendersOnce(t *testing.T) {
 	t.Helper()
-	ffmpeg, err := exec.LookPath("ffmpeg")
+	rsvg, err := exec.LookPath("rsvg-convert")
 	if err != nil {
 		if os.Getenv("GAUNTLET_REQUIRE_FFMPEG") != "" || os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("CI") == "true" {
-			t.Fatalf("ffmpeg not on PATH, but this run requires the mark render proof: %v", err)
+			t.Fatalf("rsvg-convert not on PATH, but this run requires the mark render proof: %v", err)
 		}
-		t.Logf("ffmpeg not on PATH: the mark render proof did not run and decides nothing: %v", err)
+		t.Logf("rsvg-convert not on PATH: the mark render proof did not run and decides nothing: %v", err)
 		return
 	}
 	for _, tc := range []struct {
@@ -562,49 +563,27 @@ func siteMarkRendersOnce(t *testing.T) {
 		{"mark", "mark.svg"},
 		{"icon", "icon.svg"},
 	} {
-		probe := exec.Command(ffmpeg, "-v", "error", "-i", filepath.Join(moduleRoot(t), "assets", tc.file), "-frames:v", "1", "-f", "null", "-")
-		var perrb bytes.Buffer
-		probe.Stderr = &perrb
-		if err := probe.Run(); err != nil {
-			t.Fatalf("rasterising assets/%s with ffmpeg: %v: %s", tc.file, err, strings.TrimSpace(perrb.String()))
-		}
-		// Dimensions come from the raster itself via ffprobe when present;
-		// ffmpeg's svg input defaults to 100x100 for a cropped viewBox, so
-		// read them from the decoded frame the same way the twin proof does:
-		// decode to rawvideo and size from the stream.
-		dims := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", filepath.Join(moduleRoot(t), "assets", tc.file))
-		dout, derr := dims.CombinedOutput()
-		if derr != nil {
-			t.Fatalf("probing assets/%s dimensions: %v: %s", tc.file, derr, strings.TrimSpace(string(dout)))
-		}
-		parts := strings.Split(strings.TrimSpace(string(dout)), ",")
-		if len(parts) != 2 {
-			t.Fatalf("assets/%s probed dimensions %q, want width,height", tc.file, strings.TrimSpace(string(dout)))
-		}
-		w, werr := strconv.Atoi(strings.TrimSpace(parts[0]))
-		h, herr := strconv.Atoi(strings.TrimSpace(parts[1]))
-		if werr != nil || herr != nil || w <= 0 || h <= 0 {
-			t.Fatalf("assets/%s probed dimensions %q unusable", tc.file, strings.TrimSpace(string(dout)))
-		}
-		cmd := exec.Command(ffmpeg, "-v", "error", "-i", filepath.Join(moduleRoot(t), "assets", tc.file), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-")
+		cmd := exec.Command(rsvg, "--format", "png", filepath.Join(moduleRoot(t), "assets", tc.file))
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb
 		if err := cmd.Run(); err != nil {
-			t.Fatalf("decoding assets/%s with ffmpeg: %v: %s", tc.file, err, strings.TrimSpace(errb.String()))
+			t.Fatalf("rasterising assets/%s with rsvg-convert: %v: %s", tc.file, err, strings.TrimSpace(errb.String()))
 		}
-		px := out.Bytes()
-		if len(px) != w*h*4 {
-			t.Fatalf("assets/%s rasterised to %d RGBA bytes, want %d for its %dx%d canvas", tc.file, len(px), w*h*4, w, h)
+		img, _, err := image.Decode(&out)
+		if err != nil {
+			t.Fatalf("decoding the assets/%s raster: %v", tc.file, err)
 		}
+		b := img.Bounds()
+		w, h := b.Dx(), b.Dy()
 		x1 := w / 4
 		if x1 == 0 {
 			t.Fatalf("assets/%s canvas %dpx wide leaves no blade column to count", tc.file, w)
 		}
 		var top, bottom int
 		for y := range h {
-			row := y * w * 4
 			for x := range x1 {
-				if px[row+x*4+3] <= 10 {
+				// 16-bit alpha; 10 of 255 is the ink floor.
+				if _, _, _, a := img.At(b.Min.X+x, b.Min.Y+y).RGBA(); a <= 10*0x101 {
 					continue
 				}
 				if y < h/2 {

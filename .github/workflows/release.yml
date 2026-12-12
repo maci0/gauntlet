@@ -218,6 +218,13 @@ jobs:
             exit 1
           fi
 
+      # make release runs the suite, which fails the WebP and mark render
+      # proofs on a CI runner without ffmpeg and rsvg-convert (see ci.yml).
+      - name: install image tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg librsvg2-bin
+
       - name: Build every platform
         run: make release VERSION="${GITHUB_REF_NAME#v}"
 
