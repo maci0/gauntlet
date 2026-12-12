@@ -396,6 +396,15 @@ func TestValidateAssetURL(t *testing.T) {
 		{"https://release-assets.githubusercontent.com/github-production-release-asset/1", true},
 		{"http://127.0.0.1:8080/asset", true},
 		{"http://localhost:8080/asset", true},
+		// DNS names are case-insensitive and a trailing root dot names the
+		// same host; both spellings meet the allowlist in folded form. A
+		// double dot and a look-alike suffix do not.
+		{"https://GITHUB.COM/asset", true},
+		{"https://github.com./asset", true},
+		{"https://Api.GitHub.Com/asset", true},
+		{"http://LOCALHOST:8080/asset", true},
+		{"https://github.com../asset", false},
+		{"https://github.com.evil.example.com/asset", false},
 		{"https://evil.example.com/asset", false},
 		{"http://github.com/asset", false},
 		{"ftp://github.com/asset", false},

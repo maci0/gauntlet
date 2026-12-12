@@ -544,10 +544,10 @@ func TestFingerprintPinsThePromptText(t *testing.T) {
 func TestParseSuggestions(t *testing.T) {
 	out := strings.Join([]string{
 		"thinking...",
-		"RELEVANT: sec-review: handles auth",
+		"\u00a0RELEVANT: sec-review: handles auth",
 		"RELEVANT: sec: duplicate, first wins",
 		"RELEVANT: nope-review: not available",
-		"RELEVANT: doc-review",
+		"RELEVANT:\u3000doc-review",
 	}, "\n")
 	picked, unknown, dropped := ParseSuggestions(out, []string{"sec-review", "doc-review"})
 	if len(picked) != 2 {
@@ -646,7 +646,7 @@ func TestParseSuggestionsRequiresCompleteName(t *testing.T) {
 			}
 		})
 	}
-	for _, suffix := range []string{"", "   ", ": reason", " : reason", " reason", "\t: reason"} {
+	for _, suffix := range []string{"", "   ", ": reason", " : reason", " reason", "\t: reason", "\u00a0reason", "\u3000reason", "\u00a0: reason"} {
 		t.Run(fmt.Sprintf("valid %q", suffix), func(t *testing.T) {
 			picked, unknown, _ := ParseSuggestions("RELEVANT: sec"+suffix, []string{"sec-review"})
 			if len(picked) != 1 || picked[0].Name != "sec-review" || len(unknown) != 0 {

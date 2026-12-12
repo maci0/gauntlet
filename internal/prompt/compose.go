@@ -95,16 +95,32 @@ func isImportantLine(line string) bool {
 	return importantRe.MatchString(line)
 }
 
+// suggestSpaceRune reports whether r is whitespace the suggestion protocol
+// accepts around its tokens: every Unicode space, not only Go regexp's
+// ASCII \s. Agent output comes back from models that render a separating
+// space as U+00A0 or U+3000 as readily as U+0020; the ASCII-only \s made
+// "RELEVANT:\u00a0sec-review" and "\u00a0RELEVANT: sec-review" match nothing,
+// silently dropping the pick, while ParseSkip's separator (agent/notes.go)
+// already accepts every Unicode space for the same reason.
+func suggestSpaceRune(r rune) bool { return unicode.IsSpace(r) }
+
+// suggestLineRe's separators are suggestSpaceRune, spelled as a class:
+// ASCII \s, NBSP, ogham space, the U+2000 block, narrow NBSP, medium
+// mathematical space, ideographic space, and the two line/paragraph
+// separators. U+200B (zero-width space) is not IsSpace and stays out, so
+// "sec-review\u200b" still fails the complete-name test.
+const suggestSpaceClass = "[\t\n\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"
+
 // couldBeSuggestLine gates suggestLineRe the same way: the pattern is
 // anchored and case-insensitive, so after optional leading whitespace it
-// must carry "RELEVANT:" in some case. A line whose first non-space bytes
+// must carry "RELEVANT:" in some case. A line whose first non-space runes
 // are not a case variant of that prefix can never match, and most triage
 // output lines are not RELEVANT lines, so the regex sees only candidates.
-// Leading space here is the pattern's \s: ASCII whitespace only in Go's
-// regexp (\s is [\t\n\f\r ]), and SplitSeq has already taken out '\n', so
-// the bytes to skip are ' ', '\t', '\f', '\r'.
+// The whitespace skipped here is suggestSpaceRune's, the pattern's own
+// class: skipping only ASCII bytes rejected every NBSP/ideographic-space
+// leader the pattern (now) accepts. SplitSeq has already taken out '\n'.
 func couldBeSuggestLine(line string) bool {
-	line = strings.TrimLeft(line, " \t\f\r")
+	line = strings.TrimLeftFunc(line, suggestSpaceRune)
 	const prefix = "RELEVANT:"
 	if len(line) < len(prefix) {
 		return false
@@ -508,7 +524,7 @@ var (
 	// capture would stop mid-name. Punctuation, whitespace, and ':' stay out:
 	// the capture feeds a lookup against the discovered set and must not be
 	// able to carry protocol structure of its own.
-	suggestLineRe  = regexp.MustCompile(`(?i)^\s*RELEVANT:\s*([\p{L}\p{M}\p{N}_-]+)(?:\s*:\s*|\s+|$)(.*)$`)
+	suggestLineRe  = regexp.MustCompile(`(?i)^` + suggestSpaceClass + `*RELEVANT:` + suggestSpaceClass + `*([\p{L}\p{M}\p{N}_-]+)(?:` + suggestSpaceClass + `*:` + suggestSpaceClass + `*|` + suggestSpaceClass + `+|$)(.*)$`)
 	catalogCloseRe = regexp.MustCompile(`(?i)</catalog\s*>`)
 )
 

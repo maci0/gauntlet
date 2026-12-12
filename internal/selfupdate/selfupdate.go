@@ -565,8 +565,26 @@ func validateAssetURL(raw string) error {
 	return fmt.Errorf("untrusted asset URL %s: require https", raw)
 }
 
+// foldHost is the comparison form of an asset host: DNS names are
+// case-insensitive identities, and a trailing root dot names the same
+// host ("github.com." is "github.com"), so both spellings must meet the
+// allowlist in the same form the dialer resolves. Folding is ASCII-only
+// case folding plus the one trailing dot: a non-ASCII host is refused by
+// the exact-match allowlist either way (callers present the punycode
+// form), and folding it could equate names the resolver keeps apart.
+func foldHost(host string) string {
+	host = strings.TrimSuffix(host, ".")
+	b := []byte(host)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
 func isAllowedHost(host string) bool {
-	switch host {
+	switch foldHost(host) {
 	case "github.com", "api.github.com", "objects.githubusercontent.com",
 		"release-assets.githubusercontent.com":
 		return true
@@ -575,7 +593,7 @@ func isAllowedHost(host string) bool {
 }
 
 func isLoopback(host string) bool {
-	if host == "localhost" {
+	if foldHost(host) == "localhost" {
 		return true
 	}
 	ip := net.ParseIP(host)
