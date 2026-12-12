@@ -417,6 +417,32 @@
         </div>
         <p id="liveStatus" class="run-note" role="status"></p>
 
+        <details id="liveControls" class="suggest" hidden>
+          <summary>Live controls</summary>
+          <p id="controlDir" class="hint"></p>
+          <div class="row" id="controlTabs" role="group" aria-label="Live controls">
+            <button type="button" class="quiet" aria-pressed="true">Reviews</button>
+            <button type="button" class="quiet" aria-pressed="false">Agents</button>
+            <button type="button" class="quiet" aria-pressed="false">Workers</button>
+            <button type="button" class="quiet" aria-pressed="false">Settings</button>
+          </div>
+          <label id="controlSetsLabel"><input type="checkbox" id="controlSets"> Review sets</label>
+          <form id="controlForm">
+            <div class="control-grid">
+              <label>Selection<select id="controlRow"></select></label>
+              <label>Action<select id="controlAction"></select></label>
+              <label hidden><span id="targetLabel"></span><input type="text" id="controlTarget" autocomplete="off"></label>
+              <label hidden><span id="valueLabel"></span><input type="text" id="controlValue" autocomplete="off"></label>
+              <button class="primary" id="controlApply" disabled>Apply</button>
+              <button type="button" id="controlFeed" hidden>Show worker feed</button>
+            </div>
+          </form>
+          <p id="controlStatus" role="status"></p>
+          <textarea id="controlCommand" aria-label="Run command" readonly hidden></textarea>
+          <div id="controlDetails" class="hint"></div>
+          <details><summary>History</summary><div id="controlHistory"></div></details>
+        </details>
+
         <div id="liveMeter" class="meter" role="progressbar" aria-label="Reviews finished" aria-valuemin="0">
           <span id="meterOk"></span><span id="meterBad"></span>
         </div>
@@ -448,6 +474,7 @@
             <div class="list-head">
               <h3>Feed</h3>
               <div class="row">
+                <button id="clearWorker" type="button" hidden></button>
                 <button id="liveFeedAllBtn" type="button" class="quiet" aria-pressed="true">All</button>
                 <button id="liveFeedErrBtn" type="button" class="quiet" aria-pressed="false">Results and errors</button>
                 <button id="liveFeedPauseBtn" type="button" class="quiet">Pause feed</button>

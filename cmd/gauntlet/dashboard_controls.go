@@ -26,10 +26,11 @@ import (
 )
 
 type dashboardControls struct {
-	runs   []*dirRun
-	argv   []string
-	bin    map[string]string
-	output io.Writer
+	runs        []*dirRun
+	argv        []string
+	bin         map[string]string
+	output      io.Writer
+	copyCommand func(string)
 }
 
 func (c dashboardControls) target(dir string) *dirRun {
@@ -72,6 +73,10 @@ func (c dashboardControls) apply(dir string, cmd runner.ControlCommand) error {
 		}
 		if cmd.Action == "save-preset" {
 			return preset.save(cmd.Value)
+		}
+		if c.copyCommand != nil {
+			c.copyCommand(preset.command())
+			return nil
 		}
 		return preset.copyTo(c.output)
 	case "review-enable":
@@ -123,13 +128,17 @@ func (p dashboardPreset) save(name string) error {
 	return gauntlethome.WriteFileAtomic(dir, ".preset-", path, data)
 }
 
-func (p dashboardPreset) copyTo(w io.Writer) error {
+func (p dashboardPreset) command() string {
 	words := make([]string, 0, len(p.Argv)+1)
 	words = append(words, "gauntlet")
 	for _, arg := range p.Argv {
 		words = append(words, runx.ShQuote(arg))
 	}
-	command := "(cd " + runx.ShQuote(p.Cwd) + " && " + strings.Join(words, " ") + ")"
+	return "(cd " + runx.ShQuote(p.Cwd) + " && " + strings.Join(words, " ") + ")"
+}
+
+func (p dashboardPreset) copyTo(w io.Writer) error {
+	command := p.command()
 	// OSC 52 sends the command to the terminal clipboard without invoking a shell.
 	_, err := fmt.Fprintf(w, "\x1b]52;c;%s\x1b\\", base64.StdEncoding.EncodeToString([]byte(command)))
 	return err

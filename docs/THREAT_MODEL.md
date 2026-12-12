@@ -7,7 +7,7 @@ bypassed or auto-approved. This document is the systemic view; individual
 vulnerability findings belong to sec-review and are recorded here only as
 threats.
 
-Last reviewed: 2026-12-12 against commit 62afbcd
+Last reviewed: 2026-12-13 against commit 89355be
 
 ## Risk-ranked summary
 
@@ -323,12 +323,17 @@ bind, token, and host fence rather than the operator's OS account alone.
   (`cmd/gauntlet/main.go:820-850`).
   The dashboard's `copy command` uses OSC 52 to send shell-quoted arguments
   and the working directory to the terminal clipboard. It runs no shell.
+  The browser returns the same quoted command as JSON and copies it
+  locally. A token holder can also change scheduling, add installed agents
+  and save presets. Live edits must match the current run ID and directory
+  and pass the dashboard and runner checks (`handleWebControls`,
+  `cmd/gauntlet/web_run.go:268-310`).
   Export refuses known credential shapes and control characters.
   Both exports use the selected runner's configuration and a literal
   `--dir`. They reject live restrictions the CLI cannot reproduce, including
   route constraints, agent budgets, and paused workers
-  (`copyTo`, `cmd/gauntlet/dashboard_controls.go:126-136`,
-  `effectiveDashboardPreset`, `dashboard_controls.go:138-195`,
+  (`copyTo`, `cmd/gauntlet/dashboard_controls.go:140-145`,
+  `effectiveDashboardPreset`, `dashboard_controls.go:147-204`,
   `ExportControls`, `internal/runner/control_export.go:25-131`).
   `state/checkpoints/<run-id>.json` holds the run's raw argv and
   working directory, because `gauntlet resume` changes to that directory and
@@ -354,7 +359,7 @@ bind, token, and host fence rather than the operator's OS account alone.
   `restorePool`, `internal/runner/control_persist_pool.go:70-136`).
   Journaled control targets and values pass through display sanitization and
   credential and identity redaction (`journaledEvent`,
-  `cmd/gauntlet/main.go:1555-1563`, `redactControlText`, `main.go:1589-1591`).
+  `cmd/gauntlet/main.go:1555-1563`, `redactControlText`, `main.go:1592-1594`).
   Optional `--log` crosses into a separate operator-selected output path, not
   necessarily that state directory (`openLogFile`, `cmd/gauntlet/main.go:1390-1410`), validated to
   not name an existing directory (`validateLog`, `cmd/gauntlet/flags.go:1359-1396`).
@@ -1147,9 +1152,9 @@ and actions within writable roots still depend on those rules.
     (`buildWebConfig`, `web_config.go:77-237`). There is no cap on
     `/api/v1/runs/current/events` subscribers and no rate limit on API calls:
     each open stream holds a goroutine and a 4096-frame channel until it
-    disconnects (`handleWebCurrentEvents`, `web_run.go:130-170`). Stopping the
+    disconnects (`handleWebCurrentEvents`, `web_run.go:132-172`). Stopping the
     server waits 30s for a launched run, then exits with the run cut off and
-    its journal possibly incomplete (`waitForRunEnd`, `web.go:296-312`). Run-event text reaches the browser as
+    its journal possibly incomplete (`waitForRunEnd`, `web.go:310-325`). Run-event text reaches the browser as
     JSON without `Display`, and `textContent` is what keeps it from being
     markup; it does not strip bidi formatting characters from what it shows.
     These are v1 design decisions recorded rather than fixed; token

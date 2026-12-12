@@ -192,6 +192,26 @@ Every string — review names, branch names, agent output, dirs, argv — is
 sanitized and home-redacted before it leaves the process, as `show` and
 `runs --json` already do.
 
+### Live controls
+
+Open **Run > Live controls**. Choose a section, selection and action, then
+press **Apply**. The selection shows current state and details. **History**
+shows the last 64 changes. Refreshes preserve edits in progress.
+
+- **Reviews** manages scheduling, weights, splits and paths. Check **Review
+  sets** to act on a whole set.
+- **Agents** adds, removes, pauses and drains agents. Routing actions take a
+  review ID, `commit` or `conflict` and one or more agent IDs.
+- **Workers** changes concurrency with **jobs**. Select an isolated worker
+  to pause, resume, drain or filter its feed. Clear the filter in Feed.
+- **Settings** edits limits, cost rates and policies, saves presets and
+  copies a fresh-run command. If clipboard access fails, copy the text
+  from the command box.
+
+The browser launches one directory. The toolbar and Settings share its
+dispatch pause. **Pause feed** freezes display only. See [Runtime
+controls](CLI.md#runtime-controls) for timing, values and export limits.
+
 ### History
 
 In v1, because the journal APIs already exist:
@@ -219,7 +239,7 @@ Phase 3 routes stay unadvertised until they exist.
 
 | Route | Purpose |
 |---|---|
-| `GET /meta` | version, protocol version, start directory, capabilities (`configure`, `launch`, `dry_run`, `prompt_preview`, `suggest_preview`, `live_run`, `run_control`) |
+| `GET /meta` | version, protocol version, start directory, capabilities (`configure`, `launch`, `dry_run`, `prompt_preview`, `suggest_preview`, `live_run`, `run_control`, `live_controls`) |
 | `GET /config?dir=…` | one document for Configure: installed agents + labels, review groups with `Summary`/`Desc`/origin/membership/semantic vocabulary, sets, local branches, dirty flag, CPUs, defaults (timeout etc.) |
 | `GET /config/prompt?name=…` | exact composed prompt for one review (the Preview button) |
 | `POST /config/suggest-preview` | file-signal suggestions `{name, reason, weight}` for the current selection's pool |
@@ -228,7 +248,9 @@ Phase 3 routes stay unadvertised until they exist.
 | `POST /runs` `{state}` | build argv, validate with the flag parser (pure mode), launch via `run(argv)` in a goroutine; `202 {accepted, argv}`, `409` single-flight, `400` on any refusal |
 | `GET /runs/current` | live state: running, finishing, paused, argv, run id, last exit code |
 | `GET /runs/current/events` | SSE stream: raw `runner.Event` JSON, plus `web_meta` (run id/paused) and `web_done` (exit code) control frames |
-| `POST /runs/current/pause`, `/resume` | hold/release scheduling at the runner's `PauseGate` (in-flight reviews finish) |
+| `POST /runs/current/pause`, `/resume` | pause or resume dispatch, letting active reviews finish |
+| `GET /runs/current/controls?section=Reviews&row=memory-review` | runId, dir, finished, menu and history for the selected row |
+| `POST /runs/current/controls` | `{runId, dir, command: {action, target, value}}` applies a dashboard action. A stale run or directory returns 409. Copy returns the quoted command. |
 | `POST /runs/current/finish` | graceful drain (the dashboard's `s` key path) |
 | `POST /runs/current/stop` | cancel the run context (hard stop) |
 | `GET /runs` · `GET /runs/{id}` · resume · `/doctor` | *(Phase 3)* history list/detail, checkpoint resume, doctor probes |

@@ -727,3 +727,80 @@ func TestWebRunControls(t *testing.T) {
 		t.Fatalf("text/plain control POST = %d, want 415", resp.StatusCode)
 	}
 }
+
+func TestWebDashboardControls(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	catalog, _, err := prompt.Discover(t.Context(), "", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts, err := parseFlags([]string{"--dir=" + dir, "--agents=claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus := runner.NewBus()
+	defer bus.Close()
+	bin := map[string]string{"claude": os.Args[0], "codex": os.Args[0]}
+	reviews := []string{"doc-review", "memory-review"}
+	r, err := runner.New(t.Context(), runner.Config{Dir: dir, Set: catalog, Reviews: reviews, Agents: opts.agents, Bin: bin, Jobs: 1, Timeout: opts.timeout}, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := webRun
+	webRun = newWebRunState()
+	t.Cleanup(func() { webRun = before })
+	webRun.running, webRun.runID, webRun.gate = true, "current", runner.NewPauseGate()
+	base, token, _ := startWebTestServer(t, dir)
+	current := base + "/api/v1/runs/current"
+	request := func(method, path string, body []byte, want int) string {
+		t.Helper()
+		code, env, _ := webDo(t, method, current+path, token, body)
+		if code != want {
+			t.Fatalf("%s: got %d %s, want %d", path, code, env.Msg, want)
+		}
+		return string(env.Data)
+	}
+	request("POST", "/pause", []byte("{}"), 200)
+	webRun.attach(dashboardControls{runs: []*dirRun{{dir: dir, set: catalog, reviews: reviews, r: r}}, bin: bin})
+	if !r.DispatchPaused() || webRun.gate.Paused() {
+		t.Fatal("startup pause did not transfer")
+	}
+	send := func(id, d, action, target, value string, want int) string {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"runId": id, "dir": d, "command": runner.ControlCommand{Action: action, Target: target, Value: value}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return request("POST", "/controls", body, want)
+	}
+	send("previous", dir, "resume", "", "", 409)
+	send("current", dir+"-other", "resume", "", "", 409)
+	request("POST", "/controls", []byte(`{"unexpected":true}`), 400)
+	if !r.DispatchPaused() {
+		t.Fatal("stale request resumed scheduling")
+	}
+	send("current", dir, "resume", "", "", 200)
+	if r.DispatchPaused() || !strings.Contains(request("GET", "", nil, 200), `"paused":false`) {
+		t.Fatal("toolbar disagrees with scheduler")
+	}
+	if command := send("current", dir, "copy-command", "", "", 200); !strings.Contains(command, "--dir") || strings.Contains(command, `\u001b`) {
+		t.Fatalf("browser command %q", command)
+	}
+	for section, action := range map[string]string{"Reviews": "review-split", "Review+sets": "group-pause", "Agents": "agent-add", "Workers": "jobs", "Settings": "finish-loop"} {
+		if !strings.Contains(request("GET", "/controls?section="+section, nil, 200), `"Action":"`+action+`"`) {
+			t.Errorf("%s missing %s", section, action)
+		}
+	}
+	send("current", dir, "review-pause", "memory-review", "5m", 200)
+	if !strings.Contains(request("GET", "/controls?row=memory-review", nil, 200), "paused") {
+		t.Fatal("pause missing from live menu")
+	}
+	send("current", dir, "agent-add", "", "codex", 200)
+	send("current", dir, "agent-remove", "codex", "", 200)
+	send("current", dir, "jobs", "", "0", 400)
+	webRun.mu.Lock()
+	webRun.finishing = true
+	webRun.mu.Unlock()
+	send("current", dir, "reset", "", "", 409)
+}

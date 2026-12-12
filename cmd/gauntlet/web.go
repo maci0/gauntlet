@@ -210,6 +210,7 @@ func (s *webServer) routes() http.Handler {
 	mux.HandleFunc("/api/v1/runs/dry-run", s.api(s.handleWebDryRun))
 	mux.HandleFunc("/api/v1/runs", s.api(s.handleWebLaunch))
 	mux.HandleFunc("/api/v1/runs/current", s.api(s.handleWebCurrent))
+	mux.HandleFunc("/api/v1/runs/current/controls", s.api(s.handleWebControls))
 	mux.HandleFunc("/api/v1/runs/current/events", s.api(s.handleWebCurrentEvents))
 	mux.HandleFunc("/api/v1/runs/current/pause", s.api(s.handleWebRunControl("pause")))
 	mux.HandleFunc("/api/v1/runs/current/resume", s.api(s.handleWebRunControl("resume")))
@@ -445,6 +446,6 @@ func (s *webServer) handleWebMeta(w http.ResponseWriter, r *http.Request) {
 		"version":          version,
 		"protocol_version": webProtocolVersion,
 		"dir":              s.defaultDir,
-		"capabilities":     []string{"configure", "launch", "dry_run", "prompt_preview", "suggest_preview", "live_run", "run_control"},
+		"capabilities":     []string{"configure", "launch", "dry_run", "prompt_preview", "suggest_preview", "live_run", "run_control", "live_controls"},
 	})
 }

@@ -459,11 +459,11 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 		s.running = false
 		webTapSink = nil
 		webTapGate = nil
-		s.mu.Unlock()
 		webRun.mu.Lock()
 		webRun.running = false
 		webRun.finishing = false
 		webRun.paused = false
+		webRun.controls = dashboardControls{}
 		webRun.lastCode = &code
 		webRun.finishFn = nil
 		webRun.cancelFn = nil
@@ -471,6 +471,7 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 		webRun.mu.Unlock()
 		webRun.broadcast([]byte(fmt.Sprintf(`{"ev":"web_done","exit_code":%d,"run_id":%q}`, code, runID)))
 		webRun.broadcast(webRun.metaEvent())
+		s.mu.Unlock()
 		if s.out != nil {
 			fmt.Fprintf(s.out, "gauntlet web: run finished (exit %d)\n", code)
 		}

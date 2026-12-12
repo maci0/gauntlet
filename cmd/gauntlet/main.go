@@ -1122,8 +1122,11 @@ func run(argv []string) (code int) {
 
 	var dash *ui.Dashboard
 	var rerun atomic.Bool
+	controls := dashboardControls{runs: runs, argv: argv, bin: opts.bin, output: os.Stdout}
+	if webTapSink != nil {
+		webRun.attach(controls)
+	}
 	if opts.tui {
-		controls := dashboardControls{runs: runs, argv: argv, bin: opts.bin, output: os.Stdout}
 		dash = ui.New(ui.Config{
 			Version:    version,
 			RunID:      runID,

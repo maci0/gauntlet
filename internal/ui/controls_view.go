@@ -5,6 +5,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -276,4 +277,48 @@ func controlDetails(tab int, row runner.ControlRow) []string {
 		lines = append(lines, row.Detail)
 	}
 	return lines
+}
+
+// ControlMenu presents the same rows, actions and editors to browser clients.
+type ControlMenu struct {
+	Rows     []ControlItem
+	Selected string
+	Details  []string
+	Actions  []ControlAction
+}
+
+type ControlItem struct{ ID, Summary string }
+type ControlAction struct{ Action, Label, Target, Prompt, TargetPrompt, Value string }
+
+func (state ControlState) Menu(section, selected string) ControlMenu {
+	p := controlPanel{tab: slices.Index(controlTabs[:], section), reviewSets: section == "Review sets"}
+	if p.tab < 0 {
+		p.tab = controlReviews
+	}
+	p.setSnapshot(state.ControlSnapshot)
+	var menu ControlMenu
+	for i, row := range p.rows() {
+		if row.ID == selected {
+			p.cursor = i
+		}
+		label := controlSummary(p.tab, row)
+		if p.reviewSets {
+			label = controlRowLabel(row)
+		}
+		menu.Rows = append(menu.Rows, ControlItem{row.ID, label})
+	}
+	row := p.selected()
+	menu.Selected = row.ID
+	if row.ID != "" {
+		menu.Details = controlDetails(p.tab, row)
+		if p.reviewSets {
+			menu.Details = []string{row.Detail}
+		}
+	}
+	for _, c := range p.choices(row) {
+		menu.Actions = append(menu.Actions, ControlAction{
+			c.Action, controlActionLabel(c.Action), c.Target, c.prompt, c.targetPrompt, c.Value,
+		})
+	}
+	return menu
 }

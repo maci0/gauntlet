@@ -602,3 +602,10 @@ func (r *Runner) waitDispatchDeadline(ctx context.Context, wake <-chan struct{},
 	case <-ctx.Done():
 	}
 }
+
+// DispatchPaused reports the live scheduling state, including scheduled resumes.
+func (r *Runner) DispatchPaused() bool {
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	return r.live.paused
+}

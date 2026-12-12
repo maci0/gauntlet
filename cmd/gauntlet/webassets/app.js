@@ -1512,6 +1512,7 @@
     liveFeedEl.textContent = "";
     for (var i = 0; i < live.feed.length; i++) {
       var line = live.feed[i];
+      if (live.worker && line.lane !== live.worker) { continue; }
       if (live.feedFilter === "err" && line.kind !== "Error" && line.kind !== "Result") { continue; }
       var li = document.createElement("li");
       li.setAttribute("data-k", line.kind);
@@ -1622,14 +1623,14 @@
       }
       case "merge":
         if (ev.status === "conflict") {
-          pushLiveFeed({ text: (ev.review || "") + " (" + (ev.branch || "") + ") unmerged", kind: "Result", review: ev.review || "" });
+          pushLiveFeed({ lane: ev.lane, text: (ev.review || "") + " (" + (ev.branch || "") + ") unmerged", kind: "Result", review: ev.review || "" });
         }
         break;
       case "log":
-        pushLiveFeed({ text: ev.text || "", kind: "Result", review: "runner" });
+        pushLiveFeed({ lane: ev.lane, text: ev.text || "", kind: "Result", review: "runner" });
         break;
       case "output":
-        pushLiveFeed({ text: ev.text || "", kind: liveKindName(ev.line_kind), review: ev.review || "", repeat: ev.repeat || 0 });
+        pushLiveFeed({ lane: ev.lane, text: ev.text || "", kind: liveKindName(ev.line_kind), review: ev.review || "", repeat: ev.repeat || 0 });
         break;
       default:
         break;
@@ -1834,7 +1835,9 @@
     // Read before the controls are disabled: a disabled button can lose focus.
     var controlFocused = !L.running &&
       [livePauseBtnEl, liveFinishBtnEl, liveStopBtnEl].indexOf(document.activeElement) !== -1;
-    livePauseBtnEl.disabled = !L.running;
+    panel.hidden = !L.running || L.finishing;
+    if (panel.hidden && panel.open) { panel.open = false; }
+    livePauseBtnEl.disabled = !L.running || L.finishing;
     livePauseBtnEl.textContent = L.paused ? "Resume" : "Pause";
     liveFinishBtnEl.disabled = !L.running || L.finishing;
     liveStopBtnEl.disabled = !L.running;
@@ -1889,6 +1892,128 @@
     }
   }
 
+  var panel = $("liveControls"), row = $("controlRow"), action = $("controlAction");
+  var target = $("controlTarget"), value = $("controlValue"), apply = $("controlApply");
+  var controlStatus = $("controlStatus"), commandBox = $("controlCommand");
+  var controlPath = "/api/v1/runs/current/controls";
+  var section = "Reviews", menuState = null, revision = 0, sending = false;
+
+  function controlSection() {
+    return section === "Reviews" && $("controlSets").checked ? "Review sets" : section;
+  }
+
+  function editAction() {
+    var choice = menuState && (menuState.menu.Actions || [])[action.selectedIndex];
+    apply.disabled = !choice || sending || menuState.finished;
+    target.parentElement.hidden = !choice || !choice.TargetPrompt;
+    value.parentElement.hidden = !choice || !choice.Prompt;
+    $("targetLabel").textContent = choice ? choice.TargetPrompt : "";
+    $("valueLabel").textContent = choice ? choice.Prompt : "";
+    target.value = "";
+    value.value = choice ? choice.Value : "";
+    commandBox.hidden = true;
+  }
+
+  function refreshControls(reset) {
+    if (reset) {
+      menuState = null;
+      controlStatus.textContent = "";
+      action.replaceChildren();
+      editAction();
+      $("controlDetails").textContent = "";
+      $("controlFeed").hidden = true;
+    }
+    if (!panel.open || panel.hidden || sending || currentSection !== "live") { return; }
+    var request = ++revision, run = live;
+    var query = new URLSearchParams({ section: controlSection(), row: row.value });
+    apiGet(controlPath + "?" + query).then(function (data) {
+      if (request !== revision || live !== run || panel.hidden) { return; }
+      var menu = data.menu, rows = menu.Rows || [], actions = menu.Actions || [];
+      var changed = !menuState || data.runId !== menuState.runId || menu.Selected !== menuState.menu.Selected;
+      menuState = data;
+      $("controlDir").textContent = data.dir + (data.finished ? " (finished)" : "");
+      if (changed || rows.length !== row.options.length || rows.some(function (item, i) {
+        return item.ID !== row.options[i].value;
+      })) {
+        row.replaceChildren();
+        rows.forEach(function (item) { row.add(new Option(item.Summary, item.ID)); });
+        row.value = menu.Selected;
+      } else {
+        rows.forEach(function (item, i) { row.options[i].text = item.Summary; });
+      }
+      row.disabled = !rows.length;
+      $("controlFeed").hidden = section !== "Workers" || !menu.Selected;
+      $("controlDetails").textContent = (menu.Details || []).join("\n") ||
+        (section === "Workers" ? "No isolated workers. Choose jobs to change concurrency." : "");
+      $("controlHistory").textContent = (data.history || []).join("\n") || "No changes yet.";
+      if (changed) {
+        action.replaceChildren();
+        actions.forEach(function (item) { action.add(new Option(item.Label, item.Action)); });
+        editAction();
+      }
+      apply.disabled = data.finished || !actions.length;
+    }).catch(function (err) {
+      if (request === revision) { apply.disabled = true; controlStatus.textContent = err.message; }
+    });
+  }
+
+  panel.addEventListener("toggle", function () { refreshControls(true); });
+  $("controlTabs").querySelectorAll("button").forEach(function (button) {
+    button.addEventListener("click", function () {
+      $("controlTabs").querySelector('[aria-pressed="true"]').setAttribute("aria-pressed", "false");
+      button.setAttribute("aria-pressed", "true");
+      section = button.textContent;
+      $("controlSetsLabel").hidden = section !== "Reviews";
+      row.replaceChildren();
+      refreshControls(true);
+    });
+  });
+  $("controlSets").addEventListener("change", function () { row.replaceChildren(); refreshControls(true); });
+  row.addEventListener("change", function () { refreshControls(true); });
+  action.addEventListener("change", editAction);
+  $("controlForm").addEventListener("submit", function (event) {
+    event.preventDefault();
+    if (apply.disabled || !menuState || sending) { return; }
+    var state = menuState, choice = state.menu.Actions[action.selectedIndex];
+    var cmd = { action: choice.Action, target: choice.TargetPrompt ? target.value : choice.Target, value: value.value };
+    revision++;
+    sending = apply.disabled = true;
+    controlStatus.textContent = "Applying…";
+    commandBox.hidden = true;
+    apiPost(controlPath, { runId: state.runId, dir: state.dir, command: cmd }).then(function (result) {
+      if (menuState !== state) { return; }
+      controlStatus.textContent = choice.Label + " applied.";
+      if (result.command) {
+        commandBox.value = result.command;
+        commandBox.hidden = false;
+        copyText(result.command, function (ok) {
+          if (commandBox.value === result.command) {
+            controlStatus.textContent = ok ? "Command copied." : "Select and copy the command below.";
+          }
+        });
+      }
+    }).catch(function (err) {
+      if (menuState === state) { controlStatus.textContent = err.message; }
+    }).finally(function () {
+      sending = false;
+      syncLiveState();
+    });
+  });
+
+  $("controlFeed").addEventListener("click", function () {
+    live.worker = Number(row.value);
+    $("clearWorker").textContent = "Worker " + row.value + " ×";
+    $("clearWorker").hidden = false;
+    renderLiveFeed();
+    $("clearWorker").focus();
+  });
+  $("clearWorker").addEventListener("click", function () {
+    live.worker = 0;
+    $("clearWorker").hidden = true;
+    liveFeedAllBtnEl.focus();
+    renderLiveFeed();
+  });
+
   function applyLiveMeta(d) {
     var L = ensureLive();
     if (!d) { return; }
@@ -1906,6 +2031,7 @@
       if (!d) { return; }
       var L = ensureLive();
       applyLiveMeta(d);
+      refreshControls(false);
       if (d.running) {
         if (!L.startedAt) { L.startedAt = Date.now(); }
         connectLive();
@@ -1926,6 +2052,8 @@
       if (live.renderTimer) { clearTimeout(live.renderTimer); }
     }
     resetLiveUi();
+    $("clearWorker").hidden = true;
+    panel.open = false;
     live = newLiveState();
     live.argv = (argv || []).slice();
     live.running = true;
@@ -1943,6 +2071,7 @@
   function liveControl(action) {
     return apiPost("/api/v1/runs/current/" + action, {}).then(function (d) {
       applyLiveMeta(d);
+      refreshControls(false);
       renderLiveAgents();
       renderLiveReviews();
     }, function (err) {

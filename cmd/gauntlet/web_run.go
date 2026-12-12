@@ -19,8 +19,8 @@ import (
 // the launch handler, captured by run() at bus creation), which fans
 // them out to SSE subscribers. Control endpoints drive the same
 // mechanisms the TUI keys use: finish = the dashboard's graceful
-// request, stop = the run context cancel, pause/resume = the runner's
-// PauseGate. Single-flight launch means at most one run feeds this state.
+// request, stop = the run context cancel, pause/resume = live scheduling.
+// The gate holds a pause requested during startup. Single-flight launch means at most one run feeds this state.
 
 var (
 	webTapSink func(runner.Event)
@@ -41,6 +41,8 @@ func setWebRunControls(finish func(), cancel context.CancelFunc, runID string) {
 }
 
 type webRunState struct {
+	editor    sync.Mutex
+	controls  dashboardControls
 	mu        sync.Mutex
 	running   bool
 	finishing bool
@@ -78,7 +80,7 @@ func (s *webRunState) snapshot() map[string]any {
 	return map[string]any{
 		"running":   s.running,
 		"finishing": s.finishing,
-		"paused":    s.paused,
+		"paused":    s.isPaused(),
 		"argv":      argv,
 		"runId":     s.runID,
 		"lastCode":  lastCode,
@@ -105,7 +107,7 @@ func (s *webRunState) metaEvent() []byte {
 	b, _ := json.Marshal(map[string]any{
 		"ev":      "web_meta",
 		"run_id":  s.runID,
-		"paused":  s.paused,
+		"paused":  s.isPaused(),
 		"running": s.running,
 	})
 	return b
@@ -175,7 +177,10 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 			writeWebMethodNotAllowed(w, http.MethodPost)
 			return
 		}
+		webRun.editor.Lock()
+		defer webRun.editor.Unlock()
 		webRun.mu.Lock()
+		controls := webRun.controls
 		running := webRun.running
 		finishing := webRun.finishing
 		gate := webRun.gate
@@ -197,22 +202,25 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 			webRun.mu.Unlock()
 		}
 		switch action {
-		case "pause":
-			// Finish resumed the gate once (RequestFinish); pausing again
-			// would park the drain until a hard stop.
-			if finishing {
-				writeWebError(w, http.StatusConflict, "run is finishing; it cannot be paused")
+		case "pause", "resume":
+			pause := action == "pause"
+			if finishing && pause {
+				writeWebError(w, http.StatusConflict, "run is finishing")
 				return
 			}
-			if gate != nil {
-				gate.Pause()
+			if len(controls.runs) == 1 {
+				if err := controls.apply(controls.runs[0].dir, runner.ControlCommand{Action: action}); err != nil {
+					writeWebError(w, http.StatusConflict, err.Error())
+					return
+				}
+			} else if gate != nil {
+				if pause {
+					gate.Pause()
+				} else {
+					gate.Resume()
+				}
 			}
-			setIfSameRun(func() { webRun.paused = true })
-		case "resume":
-			if gate != nil {
-				gate.Resume()
-			}
-			setIfSameRun(func() { webRun.paused = false })
+			setIfSameRun(func() { webRun.paused = pause })
 		case "finish":
 			if finishFn == nil {
 				writeWebError(w, http.StatusConflict, "run is still starting; try again in a moment")
@@ -231,4 +239,77 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 		webRun.broadcast(webRun.metaEvent())
 		writeWebJSON(w, http.StatusOK, webRun.snapshot())
 	}
+}
+
+// Browser launches have one target. Transfer a startup pause before dispatch.
+func (s *webRunState) attach(c dashboardControls) {
+	s.editor.Lock()
+	defer s.editor.Unlock()
+	if len(c.runs) != 1 || c.runs[0].r == nil {
+		return
+	}
+	s.mu.Lock()
+	s.controls = c
+	paused, gate := s.paused, s.gate
+	s.mu.Unlock()
+	if paused {
+		_ = c.apply(c.runs[0].dir, runner.ControlCommand{Action: "pause"})
+		gate.Resume()
+	}
+}
+
+func (s *webRunState) isPaused() bool {
+	if len(s.controls.runs) == 1 {
+		return !s.finishing && s.controls.runs[0].r.DispatchPaused()
+	}
+	return s.paused
+}
+
+func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		writeWebMethodNotAllowed(w, "GET, POST")
+		return
+	}
+	var req struct {
+		RunID, Dir string
+		Command    runner.ControlCommand
+	}
+	if r.Method == http.MethodPost {
+		body, ok := readWebBody(w, r)
+		if !ok {
+			return
+		}
+		if err := decodeWebStrict(body, &req); err != nil {
+			writeWebError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		webRun.editor.Lock()
+		defer webRun.editor.Unlock()
+	}
+	webRun.mu.Lock()
+	c, id, active := webRun.controls, webRun.runID, webRun.running && !webRun.finishing
+	webRun.mu.Unlock()
+	if !active || len(c.runs) != 1 || id == "" {
+		writeWebError(w, http.StatusConflict, "Live controls are unavailable.")
+		return
+	}
+	dir := c.runs[0].dir
+	if r.Method == http.MethodPost {
+		if req.RunID != id || req.Dir != dir {
+			writeWebError(w, http.StatusConflict, "The selected run has changed.")
+			return
+		}
+		var command string
+		c.copyCommand = func(value string) { command = value }
+		if err := c.apply(dir, req.Command); err != nil {
+			writeWebError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeWebJSON(w, http.StatusOK, map[string]string{"command": command})
+		return
+	}
+	state := c.snapshot(dir)
+	q := r.URL.Query()
+	writeWebJSON(w, http.StatusOK, map[string]any{"runId": id, "dir": dir, "finished": state.Finished,
+		"menu": state.Menu(q.Get("section"), q.Get("row")), "history": state.History})
 }
