@@ -5,7 +5,9 @@ package runner
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,6 +24,26 @@ import (
 )
 
 const sandboxExecArg = "--internal-sandbox-exec"
+
+// sandboxLaunchArgv builds the re-exec argv; base64 keeps the roots JSON
+// out of any argv-shape coincidence with the agent's own arguments.
+func sandboxLaunchArgv(roots []string, path string, agentArgs []string) ([]string, error) {
+	encoded, err := json.Marshal(roots)
+	if err != nil {
+		return nil, err
+	}
+	roots64 := base64.RawStdEncoding.EncodeToString(encoded)
+	return append([]string{sandboxExecArg, roots64, path}, agentArgs...), nil
+}
+
+// sandboxLaunchExpected reports whether this process was launched by the
+// scheduler as a sandbox re-exec child: its parent executable is this same
+// binary. The kernel answers from the process table, so a caller that
+// invokes the binary directly with the public marker (shell, agent, or
+// reviewed-tree code) cannot forge it: its parent is that caller, not this
+// binary. A parent that has exited and been reparented answers no match
+// either, so only a live scheduler's child proceeds.
+func sandboxLaunchExpected() bool { return sandboxParentIsSelf() }
 
 // commonDirCache memoizes Repo.CommonDir per checkout directory:
 // sandboxRoots runs on every agent launch and otherwise forked
@@ -158,6 +180,15 @@ var sandboxStateDirs = map[string][]string{
 
 // Re-exec confines only the agent, never the scheduler. Lock the thread before
 // applying Landlock: its policy is per-thread and exec must inherit that thread.
+//
+// The argv marker alone authenticates nothing: it is a public string, and
+// any process that can exec this binary can supply it with attacker-chosen
+// roots and target. Only a child whose kernel-reported parent executable is
+// this same binary — the scheduler launching it — is treated as a sandbox
+// launch; every other invocation carrying the marker refuses to exec and
+// exits 125 without running the named program. The target must be absolute
+// with absolute roots, so a truncated or hand-built argv cannot widen the
+// grant.
 func init() {
 	if len(os.Args) < 2 || os.Args[1] != sandboxExecArg {
 		return
@@ -165,16 +196,36 @@ func init() {
 	runtime.LockOSThread()
 	var roots []string
 	var err error
-	if len(os.Args) < 5 {
+	if !sandboxLaunchExpected() {
+		err = errors.New("invalid sandbox launch")
+	} else if len(os.Args) < 5 {
 		err = fmt.Errorf("invalid sandbox launch")
 	} else {
-		err = json.Unmarshal([]byte(os.Args[2]), &roots)
+		var raw []byte
+		raw, err = base64.RawStdEncoding.DecodeString(os.Args[2])
+		if err == nil {
+			err = json.Unmarshal(raw, &roots)
+		}
+		if err == nil && !filepath.IsAbs(os.Args[3]) {
+			err = fmt.Errorf("invalid sandbox launch")
+		}
+		if err == nil {
+			for _, root := range roots {
+				if !filepath.IsAbs(root) {
+					err = fmt.Errorf("invalid sandbox launch")
+					break
+				}
+			}
+		}
 		if err == nil {
 			err = enforceSandbox(roots)
 		}
 		if err == nil {
 			err = syscall.Exec(os.Args[3], os.Args[4:], os.Environ())
 		}
+	}
+	if err == nil {
+		err = errors.New("invalid sandbox launch")
 	}
 	fmt.Fprintf(os.Stderr, "sandbox: agent not started: %s\n", runx.FirstLine(err.Error()))
 	os.Exit(125)

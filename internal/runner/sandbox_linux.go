@@ -4,7 +4,6 @@
 package runner
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -48,13 +47,16 @@ func confinedCommand(cmd *exec.Cmd, roots []string, path string) (*exec.Cmd, err
 	if err != nil {
 		return nil, err
 	}
-	encoded, err := json.Marshal(roots)
+	args, err := sandboxLaunchArgv(roots, path, cmd.Args)
 	if err != nil {
 		return nil, err
 	}
-	args := append([]string{sandboxExecArg, string(encoded), path}, cmd.Args...)
+	env := cmd.Env
+	if env == nil {
+		env = os.Environ()
+	}
 	child := exec.Command(self, args...)
-	child.Dir, child.Env, child.Stdin, child.SysProcAttr = cmd.Dir, cmd.Env, cmd.Stdin, cmd.SysProcAttr
+	child.Dir, child.Env, child.Stdin, child.SysProcAttr = cmd.Dir, env, cmd.Stdin, cmd.SysProcAttr
 	return child, nil
 }
 
