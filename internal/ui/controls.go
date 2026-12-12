@@ -628,7 +628,8 @@ func (m *model) controlShortcut(key string) tea.Cmd {
 		switch p.tab {
 		case controlReviews, controlAgents:
 			action := "disable"
-			if hasState("disabled") || hasState("off") || hasState("unscheduled") || hasState("draining") {
+			if hasState("disabled") || hasState("off") || hasState("unscheduled") || hasState("draining") ||
+				hasState("zero") || hasState("budget") || hasState("failure") {
 				action = "enable"
 			}
 			return m.submitControl(controlOption(prefix+action, row.ID, "").ControlCommand)

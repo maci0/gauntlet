@@ -290,6 +290,42 @@ func TestControlsFeedLaneAndGlobalKeys(t *testing.T) {
 	}
 }
 
+// TestControlsSpaceOnBlockedAgent enables, not disables: a poolAgent in
+// "zero weight", "budget exhausted", or "failure threshold" is already
+// unroutable, and agent-enable (which clears mode) is how the operator
+// recovers it, sending disable would leave it blocked with no keyboard
+// path back. Runnable states (enabled, paused, at capacity, cooldown)
+// keep sending disable.
+func TestControlsSpaceOnBlockedAgent(t *testing.T) {
+	for _, tc := range []struct{ state, want string }{
+		{"zero weight", "enable"},
+		{"budget exhausted", "enable"},
+		{"failure threshold", "enable"},
+		{"at capacity", "disable"},
+		{"cooldown", "disable"},
+		{"enabled", "disable"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			var got []runner.ControlCommand
+			m := newModel(Config{
+				Controls: controlTestRead(func() runner.ControlSnapshot {
+					return runner.ControlSnapshot{
+						Agents: []runner.ControlRow{{ID: "agent", State: tc.state, Weight: 1}},
+					}
+				}),
+				Control: func(_ string, c runner.ControlCommand) error { got = append(got, c); return nil },
+			})
+			controlApply(t, m, controlPress(m, "c"))
+			controlPress(m, "2")
+			controlApply(t, m, controlPress(m, " "))
+			want := runner.ControlCommand{Action: "agent-" + tc.want, Target: "agent"}
+			if !slices.Equal(got, []runner.ControlCommand{want}) {
+				t.Fatalf("space on %q dispatched %+v, want %+v", tc.state, got, want)
+			}
+		})
+	}
+}
+
 func TestControlsSnapshotCannotRevertAnAppliedChange(t *testing.T) {
 	jobs := 2
 	m := newModel(Config{
