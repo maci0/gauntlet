@@ -2220,11 +2220,16 @@
       }
     };
     if (!L.pollTimer) {
-      L.pollTimer = setInterval(syncLiveState, 2000);
+      L.pollTimer = setInterval(() => {
+        if (document.hidden) {
+          return;
+        }
+        syncLiveState();
+      }, 2000);
     }
     if (!L.tickTimer) {
       L.tickTimer = setInterval(() => {
-        if (!live) {
+        if (!live || document.hidden) {
           return;
         }
         renderLiveElapsed();

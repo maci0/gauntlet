@@ -30,6 +30,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `gauntlet web` now serves its embedded shell gzipped to clients that
+  accept it (`Vary: Accept-Encoding`, identity `ETag` preserved), defers
+  `logos.js` so it no longer blocks the module script, and skips its
+  live poll/tick timers in a hidden tab.
 - `pyproject.toml`'s `requires-python` is pinned to the exact `.python-version` patch (`==3.11.16`) like both script headers, instead of the `>=3.11` floor: `uv run scripts/...` in the workspace resolved the newest patch the host offered while CI checked against the pinned one, and `uv.lock` recorded the floor.
 - `make doctor` now reports `ffmpeg`, `rsvg-convert`, `perl`, and
   `python3` as prerequisites of the test targets, not only of `shots`: CI

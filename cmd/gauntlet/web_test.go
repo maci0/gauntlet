@@ -534,6 +534,83 @@ func TestWebStaticServesShell(t *testing.T) {
 	}
 }
 
+// The shell assets are embedded and change only with the binary, so they
+// are compressed at BestCompression rather than per-request cheap gzip:
+// app.js is 92,819 bytes raw against 23,790 gzipped, app.css 24,184
+// against 5,771, the shell 35,183 against 6,698, and logos.js 16,196
+// against 4,634. A client that does not accept gzip gets identity
+// bytes, and Vary keeps a cache from handing the gzipped body to one
+// that cannot decode it. The ETag is the hash of the identity bytes in
+// both branches, so a conditional request still revalidates to 304.
+// The logos script is deferred: it only fills window.LOGO_SVG for
+// agent marks drawn after the config fetch, so it must not
+// parser-block the module script behind it. The live poll and tick
+// timers skip a hidden tab: the SSE stream stays open, but a
+// background tab pays no 2s poll or 1s render wakeups.
+func TestWebShellCompressesAndDefersLogos(t *testing.T) {
+	base, _, _ := startWebTestServer(t, t.TempDir())
+	get := func(path, accept string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, base+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if accept != "" {
+			req.Header.Set("Accept-Encoding", accept)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+	raw := get("/app.js", "")
+	rawBody, _ := io.ReadAll(raw.Body)
+	if raw.StatusCode != http.StatusOK || raw.Header.Get("Content-Encoding") == "gzip" {
+		t.Fatalf("identity /app.js = %d content-encoding=%q, want 200 identity", raw.StatusCode, raw.Header.Get("Content-Encoding"))
+	}
+	if len(rawBody) == 0 {
+		t.Fatal("identity /app.js is empty")
+	}
+	if v := raw.Header.Get("Vary"); !strings.Contains(v, "Accept-Encoding") {
+		t.Fatalf("/app.js Vary = %q, want Accept-Encoding so caches key on the negotiated encoding", v)
+	}
+	gz := get("/app.js", "gzip")
+	gzBody, _ := io.ReadAll(gz.Body)
+	if gz.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("gzip /app.js content-encoding=%q, want gzip", gz.Header.Get("Content-Encoding"))
+	}
+	if len(gzBody) >= len(rawBody) {
+		t.Fatalf("gzip /app.js is %d bytes, no smaller than the %d-byte identity body", len(gzBody), len(rawBody))
+	}
+	if gz.Header.Get("ETag") != raw.Header.Get("ETag") {
+		t.Fatalf("gzip and identity /app.js ETags differ (%q vs %q); the validator is the identity hash in both branches", gz.Header.Get("ETag"), raw.Header.Get("ETag"))
+	}
+	no := get("/app.css", "gzip;q=0")
+	noBody, _ := io.ReadAll(no.Body)
+	if no.Header.Get("Content-Encoding") == "gzip" || len(noBody) == 0 {
+		t.Fatal("gzip;q=0 /app.css was served gzipped")
+	}
+	html, err := webAssets.ReadFile("webassets/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(html), `<script src="logos.js" defer></script>`) {
+		t.Error("logos.js is not deferred, so it parser-blocks the module script while only filling marks for a later config fetch")
+	}
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), "document.hidden") {
+		t.Error("app.js lost the document.hidden guard: the live timers must skip a hidden tab")
+	}
+	if strings.Contains(string(js), "setInterval(syncLiveState, 2000)") {
+		t.Error("app.js polls syncLiveState on a bare interval that fires in a hidden tab")
+	}
+}
+
 // The dashboard's lists and numbers are reader-facing formatting, so they
 // follow the browser's locale the way the CLI's lists follow root
 // collation: byte-order sorting puts "Zebra" before "apple" and every

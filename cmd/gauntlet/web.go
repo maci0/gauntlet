@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -414,6 +415,38 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// webGzipMinBytes is the floor below which gzip overhead and CPU buy
+// nothing: mark.svg (795 bytes) gains little and is requested once.
+const webGzipMinBytes = 1024
+
+// webAcceptsGzip reports whether Accept-Encoding lists gzip as a token
+// with q not zero. The shell is the only response this gates; the JSON
+// API and the SSE stream are left uncompressed (streaming responses must
+// not buffer for compression, and loopback JSON is costlier to compress
+// per poll than to send).
+func webAcceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		tok := strings.TrimSpace(part)
+		if tok == "gzip" || tok == "*" {
+			return true
+		}
+		if strings.HasPrefix(tok, "gzip;") {
+			q := strings.TrimSpace(strings.TrimPrefix(tok, "gzip;"))
+			if q == "q=0" || q == "q=0.0" || q == "q=0.00" || q == "q=0.000" {
+				continue
+			}
+			return true
+		}
+		if strings.HasPrefix(tok, "*;") {
+			q := strings.TrimSpace(strings.TrimPrefix(tok, "*;"))
+			if q != "q=0" && q != "q=0.0" && q != "q=0.00" && q != "q=0.000" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func serveWebFile(w http.ResponseWriter, r *http.Request, sub fs.FS, name, contentType string) {
 	b, err := fs.ReadFile(sub, name)
 	if err != nil {
@@ -428,6 +461,24 @@ func serveWebFile(w http.ResponseWriter, r *http.Request, sub fs.FS, name, conte
 	// previous build's bytes.
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:16])+`"`)
+	w.Header().Set("Vary", "Accept-Encoding")
+	if len(b) >= webGzipMinBytes && webAcceptsGzip(r) {
+		var buf bytes.Buffer
+		gz, gerr := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+		if gerr == nil {
+			if _, werr := gz.Write(b); werr == nil {
+				_ = gz.Close()
+				if buf.Len() < len(b) {
+					w.Header().Set("Content-Encoding", "gzip")
+					w.Header().Del("Content-Length")
+					http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(buf.Bytes()))
+					return
+				}
+			} else {
+				_ = gz.Close()
+			}
+		}
+	}
 	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
 }
 
