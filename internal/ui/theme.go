@@ -547,38 +547,58 @@ func renderPalette(i paletteStyle, s string) string {
 	return paletteStyleOf(i).Render(s)
 }
 
-// styledStyles caches one Foreground style per color: the dashboard calls
-// styled per grid cell, lane prefix, and feed prefix on every frame, and
-// building a Style re-resolves the color against the profile each time. The
-// palette is fixed (theme colors plus agent hues), so the cache stays small.
-// Dropped by SetMonochrome with the other per-profile tables: a style built
-// in color and reused under Ascii would leave color on a --no-color screen.
-var styledStyles atomic.Pointer[map[lipgloss.TerminalColor]lipgloss.Style]
+// styledStyles caches one entry per color: the Style built from it and the
+// plainFormat profile renders it under, resolved beside it. The dashboard
+// calls styled per grid cell, lane prefix, and feed prefix on every frame;
+// routing each through renderPlain re-resolved the color and profile and a
+// second locked map in plainFormats, when the format is a per-color,
+// per-profile constant. One locked read now serves both. The format is
+// stored with the profile it was resolved under and re-resolved when that
+// changes, so a format built under TrueColor is never served under Ascii.
+// Dropped by SetMonochrome with the other per-profile tables, as before.
+type styledEntry struct {
+	st     lipgloss.Style
+	format plainFormat
+	prof   termenv.Profile
+	dark   bool
+}
+
+var styledStyles atomic.Pointer[map[lipgloss.TerminalColor]styledEntry]
 var styledStylesMu sync.RWMutex
 
 func styled(c lipgloss.TerminalColor, s string) string {
+	r := lipgloss.DefaultRenderer()
+	key := profileKey{prof: r.ColorProfile(), dark: r.HasDarkBackground()}
 	if t := styledStyles.Load(); t != nil {
 		styledStylesMu.RLock()
-		st, ok := (*t)[c]
+		e, ok := (*t)[c]
 		styledStylesMu.RUnlock()
-		if ok {
-			return renderPlain(st, s)
+		if ok && e.prof == key.prof && e.dark == key.dark {
+			if e.format.ok && !strings.ContainsAny(s, "\t\n\r") {
+				return e.format.open + s + e.format.reset
+			}
+			return e.st.Render(s)
 		}
 	}
 	styledStylesMu.Lock()
 	t := styledStyles.Load()
 	if t == nil {
-		m := map[lipgloss.TerminalColor]lipgloss.Style{}
+		m := map[lipgloss.TerminalColor]styledEntry{}
 		t = &m
 		styledStyles.Store(t)
 	}
-	st, ok := (*t)[c]
+	e, ok := (*t)[c]
 	if !ok {
-		st = lipgloss.NewStyle().Foreground(c)
-		(*t)[c] = st
+		e.st = lipgloss.NewStyle().Foreground(c)
 	}
+	e.format = plainOf(e.st)
+	e.prof, e.dark = key.prof, key.dark
+	(*t)[c] = e
 	styledStylesMu.Unlock()
-	return renderPlain(st, s)
+	if e.format.ok && !strings.ContainsAny(s, "\t\n\r") {
+		return e.format.open + s + e.format.reset
+	}
+	return e.st.Render(s)
 }
 
 // The frame's own glyphs. They are constants -- a NormalBorder in the border
