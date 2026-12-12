@@ -3605,4 +3605,10 @@ func TestWebChecksUsePinnedBiome(t *testing.T) {
 	if !strings.Contains(workflowText(t, "ci.yml"), "make site-check check-web") {
 		t.Fatal("CI must run the web checks")
 	}
+	// The recommended preset is named, not left to Biome's implicit default:
+	// dropping it would silently re-decide which rules merely warn.
+	config := readRepoFile(t, filepath.Join(moduleRoot(t), "biome.jsonc"))
+	if !strings.Contains(config, `"preset": "recommended"`) {
+		t.Fatal("biome.jsonc must name the recommended preset explicitly")
+	}
 }

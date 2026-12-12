@@ -1,10 +1,13 @@
 {
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  // Recommended preset at error via --error-on-warnings (make check-web):
+  // named here rather than left to Biome's implicit default, so a future
+  // Biome flip of the default is a visible config change, not a silent one.
+  // `preset: "recommended"` is the non-deprecated spelling (the old
+  // `rules.recommended` field warns on every run).
+  "linter": { "enabled": true, "rules": { "preset": "recommended" } },
   "files": {
-    "includes": [
-      "**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,css,html,htm,json,jsonc,svg}",
-      "!!**/.impeccable"
-    ]
+    "includes": ["**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,css,html,htm,json,jsonc,svg}"]
   },
   "formatter": { "indentStyle": "space", "lineWidth": 100 },
   "html": { "formatter": { "enabled": true } },

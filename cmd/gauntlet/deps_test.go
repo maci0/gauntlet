@@ -691,14 +691,25 @@ func checkScriptsRule(t *testing.T, makefile string) string {
 
 // lintOwner names the tool that has an opinion about a file extension, and so
 // the path a file of that extension must sit under to be analyzed at all.
+// Biome owns the web extensions and is pointed repo-wide by check-web (its
+// includes in biome.jsonc, not a Makefile path), so `biome` here means every
+// tracked file of those extensions is in biome's `files.includes` and not
+// gitignored; a new web file outside that glob fails here instead of shipping
+// unlinted.
 var lintOwner = map[string][]string{
-	".py":   {"ruff", "ty"},
-	".sh":   {"shellcheck"},
-	".yml":  {"yamllint"},
-	".yaml": {"yamllint"},
-	".cjs":  {"node"},
-	".js":   {"node"},
-	".mjs":  {"node"},
+	".py":    {"ruff", "ty"},
+	".sh":    {"shellcheck"},
+	".yml":   {"yamllint"},
+	".yaml":  {"yamllint"},
+	".cjs":   {"node"},
+	".js":    {"node", "biome"},
+	".mjs":   {"node", "biome"},
+	".css":   {"biome"},
+	".html":  {"biome"},
+	".htm":   {"biome"},
+	".json":  {"biome"},
+	".jsonc": {"biome"},
+	".svg":   {"biome"},
 }
 
 // Agreement on the commands is not coverage of the tree. The shellcheck
@@ -709,8 +720,14 @@ var lintOwner = map[string][]string{
 func TestAnalysisScopesCoverEveryLintedFile(t *testing.T) {
 	root := moduleRoot(t)
 	scopes := analysisScopes(readRepoFile(t, filepath.Join(root, "Makefile")))
+	// Biome takes no path in the Makefile (`$(BIOME) check` with no files):
+	// its scope is the includes glob in biome.jsonc, honored against git
+	// ignores, so a tracked file is covered when the glob matches it. Reading
+	// the glob here holds the same invariant: narrow it and a shipped web
+	// file stops being analyzed with no red anywhere.
+	scopes["biome"] = biomeIncludes(readRepoFile(t, filepath.Join(root, "biome.jsonc")))
 
-	for _, tool := range []string{"ruff", "ty", "shellcheck", "yamllint", "node"} {
+	for _, tool := range []string{"ruff", "ty", "shellcheck", "yamllint", "node", "biome"} {
 		if len(scopes[tool]) == 0 {
 			t.Errorf("check-scripts never points %s at a path, so nothing of the language it owns is analyzed", tool)
 		}
@@ -772,9 +789,62 @@ func underScope(file string, paths []string) bool {
 					return true
 				}
 			}
+			// Biome's repo-wide glob `**/*.html` recurses: filepath.Match
+			// treats `/` as an ordinary character, so match the pattern
+			// against the file's basename as well as the full path.
+			if strings.HasPrefix(path, "**/") {
+				if ok, err := filepath.Match(path[3:], filepath.Base(file)); err == nil && ok {
+					return true
+				}
+			}
 		}
 	}
 	return false
+}
+
+// biomeIncludes reads the `files.includes` globs from biome.jsonc: the
+// strings in the first `includes` array, comments stripped. Biome's globs
+// brace-expand (`*.{js,css}`), which filepath.Match does not, so they are
+// expanded here per alternative. A negated glob (`!!...`) excludes what it
+// names, so it contributes no coverage on its own.
+func biomeIncludes(config string) []string {
+	var lines []string
+	for line := range strings.SplitSeq(config, "\n") {
+		if i := strings.Index(line, "//"); i >= 0 {
+			line = line[:i]
+		}
+		lines = append(lines, line)
+	}
+	joined := strings.Join(lines, "\n")
+	start := strings.Index(joined, "\"includes\"")
+	if start < 0 {
+		return nil
+	}
+	rest := joined[start:]
+	open, closeBracket := strings.Index(rest, "["), strings.Index(rest, "]")
+	if open < 0 || closeBracket < open {
+		return nil
+	}
+	var globs []string
+	for _, m := range regexp.MustCompile(`"([^"]+)"`).FindAllStringSubmatch(rest[open:closeBracket], -1) {
+		glob := m[1]
+		if strings.HasPrefix(glob, "!") {
+			continue
+		}
+		if brace := strings.Index(glob, "{"); brace >= 0 {
+			end := strings.Index(glob[brace:], "}")
+			if end < 0 {
+				continue
+			}
+			for alt := range strings.SplitSeq(glob[brace+1:brace+end], ",") {
+				globs = append(globs, glob[:brace]+alt+glob[brace+end+1:])
+			}
+			continue
+		}
+		globs = append(globs, glob)
+	}
+	slices.Sort(globs)
+	return globs
 }
 
 // analysisScopes maps each analysis tool in the check-scripts recipe to the
