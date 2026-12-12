@@ -175,10 +175,15 @@ type Repo struct {
 	safeWatched []watchedConfig
 
 	// Now is the clock Sample debounces its cache against and stamps it
-	// with. nil means time.Now. The debounce decides whether a sample is a
-	// fresh walk or a cached value, so a run whose only injected clock is
-	// wall time attributes lines to whichever review happened to cross the
-	// interval. One handle per run, set once by the owner.
+	// with, and the clock commit-creating verbs stamp their author and
+	// committer dates from (commitDateEnv). nil means time.Now for the
+	// debounce and no date pin for git, so an unclocked handle keeps the
+	// wall-clock dates git would have chosen. The debounce decides whether
+	// a sample is a fresh walk or a cached value, so a run whose only
+	// injected clock is wall time attributes lines to whichever review
+	// happened to cross the interval; the date pin is the same seam for
+	// commit SHAs, which hash both dates and so differ on every replay
+	// under the wall clock. One handle per run, set once by the owner.
 	Now func() time.Time
 }
 
@@ -312,6 +317,10 @@ func (r *Repo) baselineSHA() string {
 func (r *Repo) subRepo(dir string) *Repo {
 	sub := &Repo{Dir: dir}
 	if r != nil {
+		// The run clock travels with the handle: a commit landed from a
+		// scratch checkout must stamp the same instant the parent would,
+		// or a merge-back SHAs differently from the run that replayed it.
+		sub.Now = r.Now
 		// Adopt the parent's overlay rather than rebuilding it, and with it
 		// the config paths and stamps that make the adoption
 		// self-invalidating: a sub-repo of the same repository reads the same

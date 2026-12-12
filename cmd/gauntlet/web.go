@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/gauntlet/internal/runner"
 	"github.com/maci0/gauntlet/internal/runx"
 )
 
@@ -116,6 +117,35 @@ type webServer struct {
 	// logLine, when set, receives one structured line per completed
 	// request (see logWebRequest); nil discards. tests set it to capture.
 	logLine func(string)
+
+	// now and after are the server clock and timer for handler decisions
+	// that a seeded replay must reproduce (the suggest preview's churn
+	// window, its shuffle seed derivation, and its launch timeout). Nil
+	// means wall time and a real timer, as a web server with no run yet
+	// has no run clock to read. Tests pin both; production leaves them
+	// nil, which is the same fallback the bus clock uses.
+	now   func() time.Time
+	after runner.TimerFn
+}
+
+// clock is the server clock handle: the injected now, or wall time.
+// Nil-safe so a zero webServer (tests, a failed-startup path) reads wall
+// time exactly as the handlers did before the seam existed.
+func (s *webServer) clock() func() time.Time {
+	if s != nil && s.now != nil {
+		return s.now
+	}
+	return time.Now
+}
+
+// webTimer is the paired timer for clock: a caller with an injected clock
+// but no timer (a test that pinned only stamps) still gets a real timer
+// rather than a nil one the suggest launch would dereference.
+func (s *webServer) webTimer() runner.TimerFn {
+	if s != nil && s.after != nil {
+		return s.after
+	}
+	return nil
 }
 
 func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {

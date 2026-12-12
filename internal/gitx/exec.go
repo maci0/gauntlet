@@ -563,6 +563,49 @@ func (r *Repo) execGit(ctx context.Context, stdin io.Reader, timeout time.Durati
 	return r.execGitEnv(ctx, stdin, nil, timeout, args...)
 }
 
+// commitCreatingVerb reports whether verb mints a commit object whose hash
+// covers the author and committer dates git stamps from its own wall
+// clock: commit (CommitAll, CommitMerge, the squash land in Merge,
+// StripAITrailers' amend), merge (MergeInto, the lanes' MergeIn), and
+// pull --rebase, which replays local commits onto the fetched tip and
+// restamps each one. A plain ff-only merge mints nothing, but pinning its
+// dates changes no output, so the verbs are named rather than the outcomes.
+func commitCreatingVerb(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	// args carry the -c overlay before the verb; find it the way argv laid
+	// out: -c pairs first, then the verb. Safe config is all -c pairs.
+	i := 0
+	for i+1 < len(args) && args[i] == "-c" {
+		i += 2
+	}
+	if i >= len(args) {
+		return false
+	}
+	switch args[i] {
+	case "commit", "merge", "pull", "rebase", "cherry-pick":
+		return true
+	}
+	return false
+}
+
+// commitDateEnv pins GIT_AUTHOR_DATE and GIT_COMMITTER_DATE to the repo
+// clock for a commit-creating verb, so a run driven by an injected clock
+// (a test, a seeded replay) mints the same SHA for the same content on
+// every replay. A nil clock pins nothing: production keeps the dates git
+// would have stamped, and an operator-exported GIT_AUTHOR_DATE is never
+// overridden by a handle that has no clock of its own. r may be nil (a
+// zero handle): now() already falls back to wall time, which is exactly
+// the unpinned case, distinguished by checking Now itself.
+func (r *Repo) commitDateEnv(args []string) []string {
+	if r == nil || r.Now == nil || !commitCreatingVerb(args) {
+		return nil
+	}
+	stamp := r.Now().UTC().Format("2006-01-02T15:04:05Z")
+	return []string{"GIT_AUTHOR_DATE=" + stamp, "GIT_COMMITTER_DATE=" + stamp}
+}
+
 func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, extraEnv []string, timeout time.Duration, args ...string) ([]byte, error) {
 	g := gitPath()
 	if g == "" {
@@ -583,7 +626,7 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, extraEnv []strin
 	// PATH is the same absolute-only list runx.LookPath uses: GIT_SSH_COMMAND=ssh
 	// looks up ssh on PATH, and a relative entry (notably ".") would pick up
 	// a planted executable in the reviewed tree.
-	cmd.Env = mergeGitEnv(extraEnv)
+	cmd.Env = mergeGitEnv(append(extraEnv, r.commitDateEnv(args)...))
 	// The deadline kill takes the whole process group down, not just the git
 	// pid: git's own children (a hook, a merge driver) must not survive it as
 	// orphans. WaitDelay then bounds the wait on the output pipes such a

@@ -54,6 +54,7 @@ func newWorktree(r *Repo, dir, branch, base string) *Worktree {
 	}
 	w.sub = &Repo{Dir: dir}
 	if r != nil {
+		w.sub.Now = r.Now
 		// A linked worktree reads the same local config as the repository
 		// it was cut from, so it adopts the parent's overlay and the
 		// config identity that retires it, rather than resolving its own.

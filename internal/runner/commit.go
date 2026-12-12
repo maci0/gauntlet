@@ -74,6 +74,11 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 		return fmt.Errorf("cannot build the commit command for %s: %w", o.Agent.Label(), err)
 	}
 	repo := gitx.Open(o.Dir)
+	// The amend StripAITrailers may land carries the run clock in its
+	// dates, so a replay mints the same SHA the first pass did; o.Now is
+	// nil in production's standalone caller only when no run clock exists,
+	// which pins nothing, exactly as gitx documents for a clockless repo.
+	repo.Now = o.Now
 	// The base tip is what tells the trailer strip whether this step made a
 	// commit, so an unreadable HEAD has to stop the step rather than leave it
 	// to amend a commit this run did not write.

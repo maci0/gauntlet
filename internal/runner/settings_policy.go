@@ -52,6 +52,9 @@ func (r *Runner) policyReviewStart(ctx context.Context, review string, loop, lan
 	repo := r.repo
 	if wt != nil {
 		repo = gitx.Open(wt.Dir)
+		if r.repo != nil {
+			repo.Now = r.repo.Now
+		}
 	}
 	start := policyStart{repo: repo, key: key}
 	if repo == nil {

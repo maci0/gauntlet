@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/evidence"
@@ -279,7 +278,7 @@ func (s *webServer) handleWebSuggestPreview(w http.ResponseWriter, r *http.Reque
 	}
 	// The file-signal suggester, previewed for free: same call the runner
 	// makes at launch (internal/runner/suggest.go), pool minus excludes.
-	suggestions, serr := evidence.Reviews(doc.Dir, pool, set, time.Now)
+	suggestions, serr := evidence.Reviews(doc.Dir, pool, set, s.clock())
 	out := make([]webSuggestion, 0, len(suggestions))
 	for _, sug := range suggestions {
 		out = append(out, webSuggestion{Name: sug.Name, Reason: sug.Reason, Weight: sug.Weight})
@@ -388,7 +387,7 @@ func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
 		runs = append(runs, d)
 	}
 	var suggestLog bytes.Buffer
-	if err := planReviews(r.Context(), runs, opts, agents, &suggestLog, report.Palette{}, time.Now); err != nil {
+	if err := planReviews(r.Context(), runs, opts, agents, &suggestLog, report.Palette{}, s.clock(), s.webTimer()); err != nil {
 		writeWebError(w, http.StatusBadRequest, err.Error())
 		return
 	}
