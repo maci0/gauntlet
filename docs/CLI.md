@@ -172,7 +172,7 @@ Select a Settings row and press `enter` to open its actions.
 | Setting | When it applies |
 |---|---|
 | Attempt timeout, retries | Timeout applies when an attempt starts. The retry limit is checked before retries. Use a duration such as `30m` or `0` for no timeout, and a retry count from 0 to 5. |
-| Time, token, and cost budgets | Stop new reviews and retries when elapsed time, reported tokens, or reported USD reaches the limit. Set a budget to `0` to disable it. A launch reporting the full token ceiling on its own can be stopped. USD comes from Claude's streamed cost reports at launch end. Missing usage undercounts spend, and active work can exceed the remaining budget. |
+| Time, token, and cost budgets | Stop new work when elapsed time, reported tokens, or measured and estimated USD reaches the limit. Set a budget to `0` to disable it. A launch reporting the full token ceiling on its own can be stopped. The USD budget also blocks new work when any attempt remains unpriced. Active work can exceed the remaining budget. |
 | Max loops, max reviews, finish loop, extend | Limit future loops or cap reviews when a loop is built. Finish loop allows the open loops to complete. Extend adds to a finite loop limit. |
 | Scheduled resume | Resume dispatch at a future RFC 3339 timestamp such as `2027-01-15T09:00:00Z`. Enter `0` or `off` to clear it. |
 | Temporary jobs limit | Enter a count and duration such as `2@10m` to cap workers temporarily. Enter `0` or `off` to clear the cap. |
@@ -184,14 +184,34 @@ Select a Settings row and press `enter` to open its actions.
 With `--dirs`, each directory checks its own live limits. Elapsed time uses
 the shared run start, and the token limit reads the shared token total across
 all directories. Editing the token limit changes the selected directory's
-threshold against that total. Reported cost is tallied per directory.
+threshold against that total. Measured and estimated costs are tallied per
+directory.
 
-Hot reload and crash resume restore saved live controls along with the run's
-queue and results. A restored pause stays in effect until resumed or its timer
-expires. Agent routing restrictions survive even when a saved agent is
-unavailable. Adaptive review observations rebuild from new results.
-Reset restores launch settings, clears live routing and scheduling overrides,
-and preserves completed work, measured usage, and prior action history.
+For USD estimates, select a **Cost rate** row in Settings and press `enter`.
+Rates apply to the tool and model on that row. A tool-only row covers its
+default model, and effort variants share a rate. Enter one of these values.
+
+- `tokens:3,15` prices input at $3 and output at $15 per million tokens.
+  It requires reported input and output counts. Cached input counts once
+  at the input rate.
+- `flat:0.025` estimates $0.025 per launch or ACP prompt, even without
+  token counters.
+- `off` removes the rate. Earlier estimates stay recorded.
+
+A launch's reported USD charge takes precedence over a configured rate.
+Review, commit, and conflict launches count. Cost details show measured USD,
+estimated USD, and the number of unpriced attempts. Setting a rate can price
+earlier unpriced launches for that tool and model. A token rate uses available
+counters, while a flat rate also prices launches without counters. These totals
+rely on what agents report and the rates you enter.
+
+Hot reload and crash resume restore saved live controls and cost accounting
+along with the run's queue and results. A restored pause stays in effect until
+resumed or its timer expires. Agent routing restrictions survive even when a
+saved agent is unavailable. Adaptive review observations rebuild from new
+results. Reset restores launch limits, clears live routing and scheduling
+overrides, and preserves completed work, cost rates, usage totals, and prior
+action history. The live USD budget returns to off.
 Occurrences removed from the current queue stay removed.
 
 `copy command` sends a fresh-run command to a terminal that supports OSC 52
@@ -204,9 +224,10 @@ and live settings the CLI cannot reproduce, including:
   an already exhausted launch loop limit on a resumed run.
 - Per-review paths, live agent routing, per-agent limits, budgets, and failure
   thresholds, and non-default weights when multiple agents would be exported.
-- A live USD budget, adaptive policies, scheduled resume, or a temporary
-  worker limit. A lone isolated worker also cannot export as `--jobs=1`,
-  which starts in place.
+- A live USD budget, configured cost rates, cost accounting history,
+  adaptive policies, scheduled resume, or a temporary worker limit.
+  A lone isolated worker also cannot export as `--jobs=1`, which starts
+  in place.
 
 Export requires at least one selected review and one exportable agent spec
 with no duplicate effective specs. Timeout and runtime must use whole

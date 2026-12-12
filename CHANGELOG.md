@@ -32,6 +32,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `[` and `]` to select the directory to inspect, control, or export. See
   [Runtime controls](docs/CLI.md#runtime-controls).
 - Start from a saved dashboard configuration with `--preset NAME`.
+- Set per-agent or per-model cost rates in Settings. The USD budget uses
+  reported charges first, estimates from configured rates where possible,
+  and blocks new work when a launch remains unpriced.
 
 ### Fixed
 
