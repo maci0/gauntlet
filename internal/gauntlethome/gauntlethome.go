@@ -549,6 +549,12 @@ func NewTempFile(dir, prefix string, now func() time.Time) (*os.File, error) {
 // root and a handful of prefixes).
 const sweepMinInterval = time.Minute
 
+// sweepSeenMax bounds sweepSeen.last: dir+prefix pairs are few in
+// production, but a caller handing distinct dirs per write would grow the
+// throttle map without bound for the life of the process. Past the cap the
+// oldest marker is dropped; losing it only re-arms that pair's throttle.
+const sweepSeenMax = 64
+
 var sweepSeen = struct {
 	sync.Mutex
 	last map[string]time.Time
@@ -565,6 +571,16 @@ func sweepDue(dir, prefix string, now time.Time) bool {
 	// sweeping on every write until the clock passes the marker.
 	if t, ok := sweepSeen.last[key]; ok && now.Sub(t) < sweepMinInterval {
 		return false
+	}
+	if _, ok := sweepSeen.last[key]; !ok && len(sweepSeen.last) >= sweepSeenMax {
+		var oldest string
+		var oldestT time.Time
+		for k, t := range sweepSeen.last {
+			if oldest == "" || t.Before(oldestT) {
+				oldest, oldestT = k, t
+			}
+		}
+		delete(sweepSeen.last, oldest)
 	}
 	sweepSeen.last[key] = now
 	return true
