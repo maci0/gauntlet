@@ -42,9 +42,15 @@ func BenchmarkCellsNonASCII(b *testing.B) {
 
 func BenchmarkTrimCellsNonASCII(b *testing.B) {
 	s := "café-review décris le correctif 日本語のレビュー名ですこれは説明ですこれは長い説明です"
-	want := TrimCells(s, 30)
-	if want == s || !strings.HasSuffix(want, "…") || Cells(want) > 30 {
-		b.Fatalf("TrimCells(%q, 30) = %q, want an ellipsized cut within 30 columns, shorter than the input", s, want)
+	// The golden cut pins where the walk stops: the class checks below
+	// (suffix, width, shortened) also pass a walk that ellipsized after
+	// its first few clusters, while the per-iteration compare against
+	// this value passes for any stable wrong cut. Only the exact 30-column
+	// cut fails that early return, so a truncated walk reads as a
+	// failure here rather than as the speed-up it would otherwise be.
+	const want = "café-review décris le correct…"
+	if got := TrimCells(s, 30); got != want || got == s || !strings.HasSuffix(got, "…") || Cells(got) > 30 {
+		b.Fatalf("TrimCells(%q, 30) = %q, want the golden cut %q (an ellipsized cut within 30 columns, shorter than the input)", s, got, want)
 	}
 	b.ReportAllocs()
 	b.ResetTimer()

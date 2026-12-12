@@ -786,9 +786,9 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 		echo "bench: list the candidates with: go test $(GOTAGS) -list 'Benchmark.*' $(PKG)" >&2; \
 		rm -f "$$log" "$$log.status" "$$listed"; exit 1; \
 	fi; \
-	missing=$$(awk 'FNR == NR { if ($$0 ~ /^Benchmark/) listed[$$0] = 1; next } \
-		/^Benchmark/ { name = $$1; sub(/-[0-9]+$$/, "", name); sub(/\/.*$$/, "", name); ran[name] = 1 } \
-		END { for (r in listed) if (!(r in ran)) print r }' "$$listed" "$$log" 2>/dev/null); \
+	missing=$$(awk -v pat='$(pat)' 'FNR == NR { if ($$0 ~ /^Benchmark/) listed[$$0] = 1; next } \
+		/^Benchmark/ { name = $$1; sub(/-[0-9]+$$/, "", name); ranline[name] = 1; split(name, parts, "/"); ranroot[parts[1]] = 1 } \
+		END { hasSlash = (pat ~ /\//); for (r in listed) { if (hasSlash) { prefix = r "/"; ok = 0; for (k in ranline) if (index(k, prefix) == 1 && substr(k, length(prefix) + 1) !~ /\//) { ok = 1; break } if (!ok) print r } else if (!(r in ranroot)) print r } }' "$$listed" "$$log" 2>/dev/null); \
 	if [ -n "$$missing" ]; then \
 		echo "bench: benchmark(s) matched RUN='$(RUN)' produced no result line in $(PKG) (missing: $$missing); go test reports success when a selected benchmark registers no timed case" >&2; \
 		echo "bench: list the candidates with: go test $(GOTAGS) -list 'Benchmark.*' $(PKG)" >&2; \

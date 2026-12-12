@@ -3334,6 +3334,27 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 	if !strings.Contains(makefileDryRunText(t, "bench", "PKG=./internal/report"), "bench: $mode") {
 		t.Errorf("make bench prints no build-mode line beside its figures; a copied figure would carry no mode beside it")
 	}
+	// The missing-result check must not reduce both sides to roots: a
+	// pattern naming BenchmarkAppendIndexLocked/100 also matches its
+	// Duplicate sibling, and stripping every timed line to its root made
+	// that sibling's line satisfy the named parent, so a dropped /100
+	// sub-case passed beside the sibling's figure. A slash pattern must
+	// require a timed Root/sub line (the exact root plus the slash);
+	// a bare pattern keeps the root check.
+	recipe := makefileRecipe(text, "bench")
+	for _, want := range []string{
+		"pat ~ /\\//",
+		"ranline[name]",
+		"prefix = r \"/\"",
+		"index(k, prefix)",
+	} {
+		if !strings.Contains(recipe, want) {
+			t.Errorf("make bench missing-result check lacks %q: a sub-case pattern must require its own Root/sub line, not any line under its root prefix", want)
+		}
+	}
+	if strings.Contains(recipe, "sub(/\\/.*$$/") {
+		t.Errorf("make bench missing-result check strips timed lines to roots, so a sibling root sharing the pattern prefix satisfies a dropped sub-case")
+	}
 	// The census counts the bench line without judging it, and the
 	// text scan below skips it (it rides one logical line with the
 	// refusal echoes), so a bench line shipped carrying race, a

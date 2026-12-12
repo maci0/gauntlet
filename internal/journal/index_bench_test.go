@@ -496,6 +496,25 @@ func BenchmarkAllJournals(b *testing.B) {
 					b.Fatalf("listed journals not newest-first at %d: %q then %q", i, got[i-1].id, j.id)
 				}
 			}
+			// The 1000-row subcase must actually place journals in shards:
+			// its point over the 100-row subcase is the sharded tree, so a
+			// seeder that flattened every journal into runs/ would time
+			// the flat walk at the sharded size and report it as a gain,
+			// with the full-compare loop above unable to tell (want was
+			// itself listed flat). Require at least one listed path under
+			// runs/<shard>/ before timing.
+			if rows >= 1000 {
+				inShard := false
+				for _, j := range got {
+					if filepath.Dir(j.path) != filepath.Join(home, "runs") {
+						inShard = true
+						break
+					}
+				}
+				if !inShard {
+					b.Fatalf("seeded %d journals listed none in a shard (all directly under runs/); the sharded subcase timed the flat walk", rows)
+				}
+			}
 			want := got
 			b.ReportAllocs()
 			b.ResetTimer()
