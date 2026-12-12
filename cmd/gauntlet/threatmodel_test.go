@@ -91,6 +91,7 @@ func TestThreatModelWorkflowPointersNameTheStep(t *testing.T) {
 	}{
 		{"release.yml", "git merge-base --is-ancestor HEAD origin/main", 229},
 		{"release.yml", "actions/attest-build-provenance@", 324},
+		{"release.yml", "Every file named in checksums.txt is attested", 315},
 		{"release.yml", "dist/sbom.json", 363},
 		{"ci.yml", "UV_INDEX_URL", 239},
 		{"release.yml", "set +e", 82},
