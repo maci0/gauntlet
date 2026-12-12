@@ -1047,7 +1047,7 @@ var cleanMakeEnvOnce = sync.OnceValue(func() []string {
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		switch key {
-		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "TAGS", "PKG", "RUN":
+		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "TAGS", "PKG", "RUN", "SHOT_DIR":
 			continue
 		}
 		env = append(env, entry)
