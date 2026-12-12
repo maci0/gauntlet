@@ -60,6 +60,9 @@ func (r *Runner) workerControl(c ControlCommand) error {
 		if err != nil || n < 1 || n > maxLiveJobs {
 			return fmt.Errorf("jobs must be between 1 and %d", maxLiveJobs)
 		}
+		if n > 1 && r.cfg.ContinueSessions {
+			return fmt.Errorf("--continue-sessions cannot be used with more than one worker")
+		}
 		if !p.shared && n == r.workerJobsLocked() {
 			return nil
 		}
@@ -108,6 +111,31 @@ func (r *Runner) workerControl(c ControlCommand) error {
 	p.signal()
 	r.wakeLanesLocked()
 	return nil
+}
+
+// resetWorkers restores the launch slots and wakes any parked workers.
+func (r *Runner) resetWorkers() {
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	p := &r.workers
+	if p.closed || r.soft.Load() || r.finish.Load() || r.cfg.StackedPRs {
+		return
+	}
+
+	p.jobs = max(r.cfg.Jobs, 1)
+	if !p.shared {
+		return
+	}
+	for len(p.lanes) < p.jobs {
+		p.lanes = append(p.lanes, liveWorker{})
+	}
+	for i := range p.lanes {
+		w := &p.lanes[i]
+		w.enabled, w.paused = i < p.jobs, false
+		w.finished, w.err = false, ""
+	}
+	p.signal()
+	r.wakeLanesLocked()
 }
 
 // resize keeps enabled workers in ID order and reuses vacant slots on growth.

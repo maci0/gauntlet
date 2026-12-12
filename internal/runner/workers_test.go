@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -187,6 +188,14 @@ func TestLiveWorkersSwitchAtLoopBoundary(t *testing.T) {
 				}
 			}
 
+			var resetOnce sync.Once
+			cfg.TraceChild = func() (string, []string) {
+				if !dirty && r.Loops() == 1 {
+					resetOnce.Do(r.resetWorkers)
+				}
+				return "", nil
+			}
+
 			bus := NewBus()
 			events := bus.Subscribe(256)
 			all := make(chan []Event, 1)
@@ -202,8 +211,15 @@ func TestLiveWorkersSwitchAtLoopBoundary(t *testing.T) {
 			if !requested || controlErr != nil || r.Loops() != 2 {
 				t.Fatalf("scale request = %v, error = %v, loops = %d", requested, controlErr, r.Loops())
 			}
+			if jobs := r.workerJobs(); jobs != 1 {
+				t.Fatalf("jobs after reset or failed transition = %d, want 1", jobs)
+			}
 			starts := 0
+			rejected := false
 			for _, ev := range <-all {
+				if ev.Kind == EvLog && strings.Contains(ev.Text, ErrDirtyTree.Error()) {
+					rejected = true
+				}
 				if ev.Kind != EvReviewStart {
 					continue
 				}
@@ -212,6 +228,9 @@ func TestLiveWorkersSwitchAtLoopBoundary(t *testing.T) {
 				if (ev.Branch != "") != isolated {
 					t.Fatalf("loop %d review used branch %q, want isolated = %v", ev.Loop, ev.Branch, isolated)
 				}
+			}
+			if rejected != dirty {
+				t.Fatalf("dirty-tree rejection logged = %v, dirty = %v", rejected, dirty)
 			}
 			if starts != 4 {
 				t.Fatalf("started %d reviews, want 4", starts)
@@ -325,5 +344,92 @@ func TestAllDrainedCoordinatorWakesOnStopAndFinish(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestResetWorkersRestoresLaunchSlots(t *testing.T) {
+	r := &Runner{
+		cfg: Config{Jobs: 2}, roll: newRolling(),
+		workers: liveWorkers{
+			jobs: 2, shared: true, wake: make(chan struct{}),
+			lanes: []liveWorker{
+				{live: true, review: "a-review", ok: 1},
+				{enabled: true, paused: true, live: true},
+				{enabled: true, live: true},
+			},
+		},
+	}
+	wake, queueWake := r.workers.wake, r.roll.wake
+	r.resetWorkers()
+	rows := r.workerRows()
+	want := []ControlRow{
+		{ID: "1", State: "busy", Busy: 1, OK: 1},
+		{ID: "2", State: "ready"},
+		{ID: "3", State: "draining"},
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("workers after reset = %+v, want %d", rows, len(want))
+	}
+	for i, row := range rows {
+		expected := want[i]
+		if row.ID != expected.ID || row.State != expected.State || row.Busy != expected.Busy || row.OK != expected.OK {
+			t.Fatalf("worker %d after reset = %+v, want %+v", i+1, row, expected)
+		}
+	}
+	if got := r.workerJobs(); got != 2 || !r.workers.shared {
+		t.Fatalf("reset left jobs = %d and shared = %v", got, r.workers.shared)
+	}
+	for _, ch := range []<-chan struct{}{wake, queueWake} {
+		select {
+		case <-ch:
+		default:
+			t.Fatal("reset left a worker or coordinator parked")
+		}
+	}
+}
+
+func TestLiveWorkersRejectIncompatibleModes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"sessions", Config{Jobs: 1, ContinueSessions: true}, "--continue-sessions"},
+		{"stacked", Config{Jobs: 1, StackedPRs: true}, "non-stacked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Runner{cfg: tc.cfg}
+			err := r.workerControl(ControlCommand{Action: "jobs", Value: "2"})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("jobs request error = %v, want %q", err, tc.want)
+			}
+			if jobs := r.workerJobs(); jobs != 1 || r.roll != nil {
+				t.Fatalf("rejected request changed the run: jobs = %d, queue = %v", jobs, r.roll)
+			}
+		})
+	}
+}
+
+func TestResetWorkersClearsPendingTransition(t *testing.T) {
+	repo := testRepo(t)
+	reviews := []string{"a-review"}
+	set, _ := promptSet(t, reviews...)
+	r, err := New(t.Context(), baseConfig(t, repo, set, reviews, ""), NewBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.workerControl(ControlCommand{Action: "jobs", Value: "2"}); err != nil {
+		t.Fatal(err)
+	}
+	attempt := r.workerJobs()
+	r.resetWorkers()
+	if r.runLanes(t.Context(), attempt) {
+		t.Fatal("a transition already read by Run survived reset")
+	}
+	if jobs := r.workerJobs(); jobs != 1 || r.roll != nil {
+		t.Fatalf("reset left a pending transition: jobs = %d, queue = %v", jobs, r.roll)
+	}
+	if got := gitOut(t, repo, "worktree", "list"); strings.Contains(got, "\n") {
+		t.Fatalf("canceled transition left worktrees:\n%s", got)
 	}
 }
