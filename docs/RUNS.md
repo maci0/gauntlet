@@ -452,6 +452,7 @@ release is moved there by the first command that reads it; see
   state/                                         hot-reload handoff files
   state/checkpoints/                             crash checkpoints, one per run in progress
   agents.json                                    custom agent definitions, not written by the CLI
+  presets/                                       saved dashboard presets, one `<name>.json` per preset
 ```
 
 ```sh
@@ -600,6 +601,7 @@ What this tree holds, and what a lost `GAUNTLET_HOME` actually costs:
 | `.index.lock` | serializes index rebuilds and Close | ephemeral |
 | `index.gen` | index rewrite generation the in-process id cache checks | ephemeral; a missing counter reads as generation 0 |
 | `agents.json` | custom agent definitions | not written by gauntlet; copy it yourself if you need it after a disk loss |
+| `presets/<name>.json` | saved dashboard presets (`gauntlet --preset NAME`) | written by the dashboard's `save preset`; back the directory up beside the journals — a restore without it starts fresh runs only by rebuilding each preset by hand |
 | `state/<id>.json` | hot-reload handoff | ephemeral, deleted and the deletion synced after pickup, so a power cut cannot bring a handoff back and resume a run that already finished; a lost one aborts the successor (see [Updating and hot reload](#updating-and-hot-reload)) |
 | `state/checkpoints/<id>.json` | crash checkpoint | rewritten after every recorded result and finished loop, deleted when the run ends on its own; one still on disk is a run `gauntlet resume` can continue |
 | `<repo>/.gauntlet.lock` | directory lock | persistent inode; holder note cleared on release; do not remove while runs can start |
@@ -611,8 +613,9 @@ What this tree holds, and what a lost `GAUNTLET_HOME` actually costs:
 Review output lives in the reviewed repository's git history, not here. A
 run journals into a 32KiB buffer it writes after every review and at loop
 boundaries (`Flush` on `review_end` and `loop_end`), so a killed process
-loses only the events of the reviews it was still running. The file is fsync'd when the run closes, before the index row is
-written, and the state root is fsync'd after a rebuild renames the index or
+loses only the events of the reviews it was still running. That boundary
+flush fsyncs the journal bytes it wrote, and Close fsyncs again before the
+index row is written. The state root is fsync'd after a rebuild renames the index or
 after an append creates it, so a power cut cannot lose a row the run reported
 writing, nor leave a listing whose journal is gone. Nothing here is
 replicated off the machine: `GAUNTLET_HOME` is a directory, and backups of it
@@ -748,8 +751,9 @@ git -C /path/to/repo for-each-ref refs/heads/gauntlet refs/heads/review refs/gau
 
 Stop running CLI processes before taking the copy so the archive cannot catch
 a journal line halfway through a write. Back up `runs/`, `pruned/`,
-`index.jsonl` when it is there, and `agents.json` to a different failure
-domain. Locks, worktrees, and hot-reload state are intentionally excluded
+`index.jsonl` when it is there, `agents.json`, and `presets/` when it is
+there to a different failure domain. Locks, worktrees, and hot-reload state
+are intentionally excluded
 because they are ephemeral. `index.jsonl` is mostly derived — a listing
 rebuilds its counts from `runs/` — but three fields live on its rows alone:
 `args`, `exit_code`, and `elapsed_s`, which `summarizeFile` cannot recover
@@ -790,6 +794,7 @@ set --
 [ ! -d "$state/pruned" ] || set -- "$@" pruned
 [ ! -f "$state/index.jsonl" ] || set -- "$@" index.jsonl
 [ ! -f "$state/agents.json" ] || set -- "$@" agents.json
+[ ! -d "$state/presets" ] || set -- "$@" presets
 if [ "$#" -gt 0 ]; then
   partial=$archive.$$.partial
   trap 'rm -f "$partial"' EXIT HUP INT TERM
@@ -901,6 +906,7 @@ Compare `history` with the source tree:
 | `pruned` | same number of quarantined runs |
 | `truncated` | zero; a journal ending mid-line may list and replay while missing events |
 | `agents` | same number of custom definitions; losing `agents.json` need not affect journal counts |
+| `presets/<name>.json` | same count of files; the restore drill's counts cover journals, not presets, so list the restored `presets/` beside the source one |
 
 An existing index can retain older crash holes even when a listing reconstructs
 those rows for display. Use a fresh restore directory to check the rebuilt

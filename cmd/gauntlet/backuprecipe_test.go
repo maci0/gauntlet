@@ -125,7 +125,7 @@ func TestBackupRecipeArchivesEveryShapeOfStateTree(t *testing.T) {
 			want: []string{filepath.Join("pruned", "2026-07-01", "20260701T090000Z-b22e.jsonl")},
 		},
 		{
-			name: "history, quarantine, index, and custom agents",
+			name: "history, quarantine, index, custom agents, and a saved preset",
 			build: func(t *testing.T, state string) {
 				makeJournal(t, state, filepath.Join(shard, "20260825T131500Z-a91f.jsonl"))
 				makeJournal(t, state, filepath.Join("pruned", "2026-07-01",
@@ -140,12 +140,14 @@ func TestBackupRecipeArchivesEveryShapeOfStateTree(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(state, "agents.json"), []byte("{}\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
+				makeJournal(t, state, filepath.Join("presets", "nightly.json"))
 			},
 			want: []string{
 				filepath.Join("runs", "2026-08-25", "20260825T131500Z-a91f.jsonl"),
 				filepath.Join("pruned", "2026-07-01", "20260701T090000Z-b22e.jsonl"),
 				"index.jsonl",
 				"agents.json",
+				filepath.Join("presets", "nightly.json"),
 			},
 		},
 	} {
