@@ -305,6 +305,7 @@ input.switch:checked::after {
 .brand {
   font: 700 1.1rem var(--mono);
   letter-spacing: 0.01em;
+  color: var(--accent);
 }
 .modes {
   display: flex;

@@ -359,6 +359,19 @@ func TestSiteKeepsALeftEdge(t *testing.T) {
 // face, and a radius picked per element (buttons rounder, panel rounder
 // still) is the generated look at token level: nothing chose the corners,
 // each box just took the framework's.
+// The web wordmark is the one surface that drops the mark's teal: app.css
+// pins the palette to the site's, but .brand set no color, so the browser
+// wordmark read in --fg while the terminal wordmark (cMark) and the site
+// logo carry the mark hue. One hue per surface is pinned by
+// TestWebAccentIsTheSiteAccent; this pins its use.
+func TestWebBrandIsTheMarkInk(t *testing.T) {
+	css := readRepoFile(t, filepath.Join(moduleRoot(t), "cmd", "gauntlet", "webassets", "app.css"))
+	found := strings.Contains(css, ".brand {\n  font: 700 1.1rem var(--mono);\n  letter-spacing: 0.01em;\n  color: var(--accent);\n}")
+	if !found {
+		t.Error("the web wordmark does not read --accent, so the browser surface drops the mark teal")
+	}
+}
+
 func TestTheSiteDeclaresOneTypeAndOneRadius(t *testing.T) {
 	block := siteStyle(t)
 	for _, token := range []string{"--sans:", "--radius:"} {

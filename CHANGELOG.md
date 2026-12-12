@@ -32,6 +32,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Changed
 
+- The web wordmark now reads in the mark teal (`--accent`) rather than the default foreground, as the terminal and site wordmarks already do, and the site's header-to-screenshot gap and first section heading now carry their own margins instead of the screenshot's, so the first heading sits tight to what follows it.
 - The dashboard's filtered feed now extends its cached view by the one new line per push instead of rescanning every retained line on the next frame, and journal listing compares hex run-id tails in place instead of allocating a lowered copy of both tails per comparison: same drawn output and ordering, less per-line and per-sort work on long runs and large journal trees.
 - The mark, wordmark, and app icon now draw the path arrow in the flat mark
   teal (`#0e96a8`, `#0b7684` on the light wordmark) instead of a beam
