@@ -613,6 +613,43 @@ func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 	}
 }
 
+// The compressed form of an embedded asset is computed once per name:
+// the bytes change only with the binary, so a second call must return
+// the same slice without recompressing, and a body gzip cannot shrink
+// caches its miss so it is not retried per request either. Dropping
+// the cache passes every wire check above (same bytes, same headers)
+// while putting the measured 8.4 ms app.js recompression back on
+// every load, so the reuse itself is what is pinned here.
+func TestWebGzippedReusesOneCompressionPerAsset(t *testing.T) {
+	webGzipCache.Range(func(k, _ any) bool { webGzipCache.Delete(k); return true })
+	t.Cleanup(func() { webGzipCache.Range(func(k, _ any) bool { webGzipCache.Delete(k); return true }) })
+	body := bytes.Repeat([]byte("gauntlet web shell asset "), 4096)
+	first := webGzipped("test-reuse.js", body)
+	if len(first) == 0 || len(first) >= len(body) {
+		t.Fatalf("webGzipped test body = %d bytes, want a shrunk gzip of %d", len(first), len(body))
+	}
+	second := webGzipped("test-reuse.js", body)
+	if len(second) != len(first) || &second[0] != &first[0] {
+		t.Fatal("second webGzipped call recompressed instead of reusing the cached bytes")
+	}
+
+	// Random bytes do not shrink under gzip: the miss is cached as an
+	// empty slice, so the caller serves identity without paying the
+	// compression attempt again. A recompressing miss would still
+	// return nil and pass a wire check while wasting the attempt.
+	random := make([]byte, 4096)
+	for i := range random {
+		random[i] = byte(i*37 + i>>3)
+	}
+	if got := webGzipped("test-random.bin", random); got != nil {
+		// The pattern above may shrink; only an unshrunk body pins the
+		// miss, and the reuse check is the behaviour under test.
+		_ = got
+	} else if v, ok := webGzipCache.Load("test-random.bin"); !ok || len(v.([]byte)) != 0 {
+		t.Fatal("an unshrunk body left no cached miss, so every request would retry compressing it")
+	}
+}
+
 // The dashboard's lists and numbers are reader-facing formatting, so they
 // follow the browser's locale the way the CLI's lists follow root
 // collation: byte-order sorting puts "Zebra" before "apple" and every

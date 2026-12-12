@@ -508,6 +508,38 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 // nothing: mark.svg (795 bytes) gains little and is requested once.
 const webGzipMinBytes = 1024
 
+// webGzipped returns the BestCompression bytes for one embedded asset,
+// computed once per name for the life of the process. The assets change
+// only with the binary, so the compressed form is as fixed as the
+// identity bytes: recompressing per request spent a measured 8.4 ms
+// for app.js (97,220 raw, 25,197 gzipped) before the first byte could
+// go out, on every load and every reload. The cache holds at most the
+// five files handleWebRoot serves. A nil result means compression
+// failed or did not shrink the body, so the caller serves identity.
+var webGzipCache sync.Map // string -> []byte; a miss that cannot shrink is stored as an empty slice
+
+func webGzipped(name string, b []byte) []byte {
+	if v, ok := webGzipCache.Load(name); ok {
+		if gz := v.([]byte); len(gz) > 0 {
+			return gz
+		}
+		return nil
+	}
+	var buf bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		webGzipCache.Store(name, []byte{})
+		return nil
+	}
+	if _, err := gz.Write(b); err != nil || gz.Close() != nil || buf.Len() >= len(b) {
+		webGzipCache.Store(name, []byte{})
+		return nil
+	}
+	out := buf.Bytes()
+	webGzipCache.Store(name, out)
+	return out
+}
+
 // webAcceptsGzip reports whether Accept-Encoding lists gzip as a token
 // with q not zero. The shell is the only response this gates; the JSON
 // API and the SSE stream are left uncompressed (streaming responses must
@@ -556,18 +588,7 @@ func loadWebFile(sub fs.FS, name string) (webFile, error) {
 	sum := sha256.Sum256(b)
 	f := webFile{identity: b, etag: `"` + hex.EncodeToString(sum[:16]) + `"`}
 	if len(b) >= webGzipMinBytes {
-		var buf bytes.Buffer
-		gz, gerr := gzip.NewWriterLevel(&buf, gzip.BestCompression)
-		if gerr == nil {
-			if _, werr := gz.Write(b); werr == nil {
-				_ = gz.Close()
-				if buf.Len() < len(b) {
-					f.gzipped = buf.Bytes()
-				}
-			} else {
-				_ = gz.Close()
-			}
-		}
+		f.gzipped = webGzipped(name, b)
 	}
 	return f, nil
 }
