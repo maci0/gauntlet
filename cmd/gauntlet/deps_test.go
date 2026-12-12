@@ -652,18 +652,27 @@ func TestSiteCheckRunsInCIScriptsJobAndCheckScripts(t *testing.T) {
 	}
 }
 
-// The README shell lint is a make target like site-check, so the command
-// comparisons above cannot see it: drop the dependency from either side and
-// the install snippet a user pastes is linted in neither place.
+// The README and CONTRIBUTING shell lint is a make target like site-check,
+// so the command comparisons above cannot see it: drop the dependency from
+// either side and the install snippet a user pastes is linted in neither
+// place. The recipe must extract from both files and refuse an empty
+// extraction from either, or dropping CONTRIBUTING's extraction reads as a
+// clean tree.
 func TestReadmeShellRunsInCIScriptsJobAndCheckScripts(t *testing.T) {
 	makefile := makefileText(t)
 	rule := checkScriptsRule(t, makefile)
 	if !strings.Contains(rule, "check-readme-shell") {
-		t.Error("make check-scripts must depend on check-readme-shell, so the README sh blocks are linted locally")
+		t.Error("make check-scripts must depend on check-readme-shell, so the README and CONTRIBUTING sh blocks are linted locally")
+	}
+	recipe := makefileRecipe(makefile, "check-readme-shell")
+	for _, want := range []string{"README.md", "CONTRIBUTING.md", "contributing-", "no sh block was extracted from CONTRIBUTING.md"} {
+		if !strings.Contains(recipe, want) {
+			t.Errorf("check-readme-shell recipe missing %q: its extraction must cover CONTRIBUTING.md and fail on an empty one", want)
+		}
 	}
 	ci := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
 	if !strings.Contains(ci, "make check-readme-shell") || strings.Contains(ci, "run: make check-readme-shell") {
-		t.Error("ci.yml's scripts job must run make check-readme-shell as a stamped gate step, so a rejected README block fails the pull request and leaves its wall time")
+		t.Error("ci.yml's scripts job must run make check-readme-shell as a stamped gate step, so a rejected README or CONTRIBUTING block fails the pull request and leaves its wall time")
 	}
 }
 
@@ -872,6 +881,11 @@ func analysisCommand(line string) (string, bool) {
 		if strings.Contains(trimmed[:i], "$(") && strings.Contains(cmd, "--version") {
 			continue
 		}
+		// A stamped step folds the status into `rc` (`cmd || rc=$?`): the
+		// suffix is the stamp's, not the check's, so it is trimmed before
+		// the command is compared against check-scripts, and before the
+		// version-record check below reads the command's own shape.
+		cmd = strings.TrimSuffix(cmd, " || rc=$?")
 		// A bare version record (`shellcheck --version | grep '^version:'`
 		// on the macOS leg) likewise runs no check: it records which tool
 		// the runner image carries so a brew rollout floats unrecorded
@@ -880,10 +894,6 @@ func analysisCommand(line string) (string, bool) {
 		if cmd == "shellcheck --version | grep '^version:'" || strings.HasSuffix(cmd, "--version") && !strings.Contains(cmd, "check ") {
 			continue
 		}
-		// A stamped step folds the status into `rc` (`cmd || rc=$?`): the
-		// suffix is the stamp's, not the check's, so it is trimmed before
-		// the command is compared against check-scripts.
-		cmd = strings.TrimSuffix(cmd, " || rc=$?")
 		return cmd, true
 	}
 	return "", false

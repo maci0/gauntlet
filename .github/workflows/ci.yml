@@ -339,9 +339,10 @@ jobs:
           elapsed=$(( $(date +%s) - started ))
           echo "scripts check-workflow-shell: wall ${elapsed}s started ${started}"
           exit "$rc"
-      # The README's fenced sh blocks are shell a user pastes, install block
-      # included; the same target check-scripts depends on lints each block
-      # under -s sh, so a defect there fails the pull request that wrote it.
+      # The README and CONTRIBUTING fenced sh blocks are shell a user pastes,
+      # install block included; the same target check-scripts depends on lints
+      # each block under -s sh, so a defect there fails the pull request that
+      # wrote it.
       - run: |
           started=$(date +%s)
           rc=0; make check-readme-shell || rc=$?

@@ -1302,19 +1302,20 @@ check-workflow-shell: ## shellcheck the shell the workflow `run:` steps execute
 	echo "check-workflow-shell: linting $$# shell bodies"; \
 	shellcheck --enable=all --exclude=SC2250,SC2292 "$$dir"/*.sh
 
-# A fenced ```sh block in the README is shell a user pastes into a terminal,
-# and the install block is the highest-stakes shell in the tree: it downloads
-# a release binary and verifies it before making it executable. Nothing read
-# it: shellcheck was given the scripts and the workflow bodies, and a quoting
-# or masked-return defect in the install snippet would ship in the landing
-# page until a user's paste failed. Each ```sh block is written out as its
-# own file and linted with the flags scripts get, under -s sh because a paste
-# runs under the user's shell, not the bash the workflow preamble declares.
-# An extraction that finds nothing fails rather than linting an empty glob,
-# as check-workflow-shell refuses a missed body.
+# A fenced ```sh block in the README or CONTRIBUTING is shell a user pastes
+# into a terminal, and the install block is the highest-stakes shell in the
+# tree: it downloads a release binary and verifies it before making it
+# executable. Nothing read it: shellcheck was given the scripts and the
+# workflow bodies, and a quoting or masked-return defect in the install
+# snippet would ship in the landing page until a user's paste failed. Each
+# ```sh block is written out as its own file and linted with the flags
+# scripts get, under -s sh because a paste runs under the user's shell, not
+# the bash the workflow preamble declares. An extraction that finds nothing
+# in either file fails rather than linting an empty glob, as
+# check-workflow-shell refuses a missed body.
 .PHONY: check-readme-shell
 check-readme-shell: | test-tmpdir
-check-readme-shell: ## shellcheck the README's fenced sh blocks
+check-readme-shell: ## shellcheck the README and CONTRIBUTING fenced sh blocks
 	@command -v shellcheck >/dev/null 2>&1 || { \
 		echo "check-readme-shell: shellcheck not found on PATH; macOS ships none (brew install shellcheck), Linux packages it as shellcheck" >&2; \
 		exit 1; \
@@ -1322,8 +1323,12 @@ check-readme-shell: ## shellcheck the README's fenced sh blocks
 	@dir="$(TMPDIR)/readme-shell"; \
 	rm -rf "$$dir"; mkdir -p "$$dir"; \
 	awk -v dir="$$dir" '/^```sh$$/{n++; f=dir "/readme-" n ".sh"; next} /^```$$/{f=""} f!=""{print > f}' README.md || exit 1; \
-	set -- "$$dir"/*.sh; \
+	set -- "$$dir"/readme-*.sh; \
 	[ -f "$$1" ] || { echo "check-readme-shell: no sh block was extracted from README.md; the lint below would cover nothing" >&2; exit 1; }; \
+	awk -v dir="$$dir" '/^```sh$$/{n++; f=dir "/contributing-" n ".sh"; next} /^```$$/{f=""} f!=""{print > f}' CONTRIBUTING.md || exit 1; \
+	set -- "$$dir"/contributing-*.sh; \
+	[ -f "$$1" ] || { echo "check-readme-shell: no sh block was extracted from CONTRIBUTING.md; the lint below would cover nothing" >&2; exit 1; }; \
+	set -- "$$dir"/*.sh; \
 	echo "check-readme-shell: linting $$# sh blocks"; \
 	shellcheck --enable=all --exclude=SC2250,SC2292 -s sh "$$dir"/*.sh
 
