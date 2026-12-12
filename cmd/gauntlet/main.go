@@ -42,6 +42,17 @@ import (
 	"github.com/maci0/gauntlet/internal/ui"
 )
 
+func main() {
+	version = resolveVersion(version)
+	// Go's runtime exits with SIGPIPE (141) on a broken stdout/stderr pipe
+	// before any handler runs, so `gauntlet --help | head -n1` died 141 while
+	// `schema | head -n1` (one buffered write) and `runs --json | head -n1`
+	// (exit 1) disagreed. Ignoring it lets every write path report EPIPE the
+	// same way its other write failures already do: exit 1, named on stderr.
+	signal.Ignore(syscall.SIGPIPE)
+	os.Exit(run(os.Args[1:]))
+}
+
 // version is stamped at build time: go build -ldflags "-X main.version=1.2.3".
 // A build that stamps nothing keeps the source default, and then the version
 // the Go toolchain embedded is read instead, so `go install ...@v1.2.3`
@@ -97,17 +108,6 @@ func setLastFailExit(msg string) {
 	exitMu.Lock()
 	exitState.lastWrite = msg
 	exitMu.Unlock()
-}
-
-func main() {
-	version = resolveVersion(version)
-	// Go's runtime exits with SIGPIPE (141) on a broken stdout/stderr pipe
-	// before any handler runs, so `gauntlet --help | head -n1` died 141 while
-	// `schema | head -n1` (one buffered write) and `runs --json | head -n1`
-	// (exit 1) disagreed. Ignoring it lets every write path report EPIPE the
-	// same way its other write failures already do: exit 1, named on stderr.
-	signal.Ignore(syscall.SIGPIPE)
-	os.Exit(run(os.Args[1:]))
 }
 
 // buildInfo is this binary's recorded build info, read once: both the

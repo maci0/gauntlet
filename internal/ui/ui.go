@@ -104,6 +104,12 @@ func (c Config) now() func() time.Time {
 	return time.Now
 }
 
+// New builds a dashboard fed by one subscription to the run's event bus.
+func New(cfg Config, events <-chan runner.Event) *Dashboard {
+	return newDashboard(events,
+		tea.NewProgram(newModel(cfg), tea.WithAltScreen()))
+}
+
 // tickEvery drives the redraw. Ten frames a second is enough to feel alive
 // and cheap enough that the dashboard never competes with the agents for CPU.
 const tickEvery = 100 * time.Millisecond
@@ -412,12 +418,6 @@ func newModel(cfg Config) *model {
 	}
 	m.orderDirty = len(m.order) > 0 // pre-seeded rows are not in sorted yet
 	return m
-}
-
-// New builds a dashboard fed by one subscription to the run's event bus.
-func New(cfg Config, events <-chan runner.Event) *Dashboard {
-	return newDashboard(events,
-		tea.NewProgram(newModel(cfg), tea.WithAltScreen()))
 }
 
 // newDashboard is New with the program supplied, so the message ordering
