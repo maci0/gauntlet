@@ -5,12 +5,18 @@ package main
 
 import (
 	"encoding/json"
+	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/gauntlet/internal/gauntlethome"
+	"github.com/maci0/gauntlet/internal/prompt"
+	"github.com/maci0/gauntlet/internal/runx"
 )
 
 // webState is the Configure form's state, as posted by the web UI. Pointer
@@ -400,6 +406,98 @@ func webComboBlocked(st webState, jobs int) string {
 	if (st.UsageCmd == "") != (st.UsageLimit == 0) {
 		return "--usage-cmd and --usage-limit must be set together"
 	}
+	// The parser refuses negative counts and an out-of-range usage limit;
+	// name them here so Launch is blocked with the field to fix, not a
+	// parser error after the preview promised a run. Above-cap values the
+	// parser clamps (retries, token budget) stay unblocked, as there.
+	if st.TokenBudget < 0 {
+		return "--token-budget must be >= 0"
+	}
+	if st.MaxLoops < 0 {
+		return "--max-loops must be >= 0"
+	}
+	if st.MaxReviews < 0 {
+		return "--max-reviews must be >= 0"
+	}
+	if st.Retries != nil && *st.Retries < 0 {
+		return "--retries must be >= 0"
+	}
+	if st.KeepRuns != nil && *st.KeepRuns < 0 {
+		return "--keep-runs must be >= 0"
+	}
+	if math.IsNaN(st.UsageLimit) || math.IsInf(st.UsageLimit, 0) ||
+		st.UsageLimit < 0 || st.UsageLimit > maxUsageLimit {
+		return "--usage-limit: want a percentage between 0 and 100"
+	}
+	if st.UsageCmd != "" {
+		if fields := strings.Fields(st.UsageCmd); len(fields) == 0 {
+			return "--usage-cmd is blank"
+		} else if runx.LookPath(fields[0]) == "" {
+			return "--usage-cmd: not an executable: " + fields[0]
+		}
+	}
+	for _, b := range st.BinOverrides {
+		if b == "" {
+			continue
+		}
+		if _, _, err := agent.ParseBin(b); err != nil {
+			return "--bin " + b + ": " + err.Error()
+		}
+	}
+	for _, c := range st.AgentCmds {
+		if c == "" {
+			continue
+		}
+		name, _, err := agent.ParseAgentCmd(c)
+		if err != nil {
+			return "--agent-cmd " + c + ": " + err.Error()
+		}
+		if slices.Contains(agent.AllNames(), name) {
+			return "--agent-cmd " + c + ": " + name + " is a built-in agent and cannot be redefined"
+		}
+	}
+	for _, d := range st.SandboxWrite {
+		if d == "" {
+			return "--sandbox-write: directory must not be empty"
+		}
+		p, err := gauntlethome.ExpandPath(d)
+		if err != nil {
+			return "--sandbox-write " + d + ": " + err.Error()
+		}
+		if filepath.IsAbs(p) {
+			info, err := os.Stat(p)
+			if err != nil {
+				return "--sandbox-write " + p + ": " + err.Error()
+			}
+			if !info.IsDir() {
+				return "--sandbox-write: not a directory: " + p
+			}
+		}
+	}
+	if st.LogFile != "" {
+		if strings.TrimSpace(st.LogFile) == "" {
+			return "--log is empty"
+		}
+		expanded, err := gauntlethome.ExpandPath(strings.TrimSpace(st.LogFile))
+		if err != nil {
+			return "--log: " + err.Error()
+		}
+		if fi, err := os.Lstat(expanded); err == nil {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return "--log " + expanded + ": is a symlink"
+			}
+			if fi.IsDir() {
+				return "--log " + expanded + ": is a directory"
+			}
+			if !fi.Mode().IsRegular() {
+				return "--log " + expanded + ": not a regular file"
+			}
+		} else if !os.IsNotExist(err) {
+			return "--log " + expanded + ": " + err.Error()
+		} else if fi, err := os.Stat(filepath.Dir(expanded)); err != nil || !fi.IsDir() {
+			return "--log " + expanded + ": parent is not a directory"
+		}
+	}
 	// Comma-joined emission would smuggle a second agent/path past the
 	// form's intent (the parser re-splits on commas): refuse the entries
 	// that would split.
@@ -421,11 +519,20 @@ func webComboBlocked(st webState, jobs int) string {
 		if strings.Contains(e, ",") {
 			return "--exclude entries must not contain commas"
 		}
+		if e == "" {
+			return "--exclude entries must not be empty"
+		}
 	}
 	for _, p := range st.Paths {
 		if strings.Contains(p, ",") {
 			return "--paths entries must not contain commas"
 		}
+		if !prompt.PathEntrySafe(p) {
+			return "--paths entry is not a safe in-tree path: " + p
+		}
+	}
+	if len(st.Append) > prompt.AppendInstructionMax {
+		return "--append is over the cap: shorten it"
 	}
 	return ""
 }

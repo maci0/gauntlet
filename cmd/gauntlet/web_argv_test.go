@@ -283,6 +283,60 @@ func TestBuildWebArgvComboBlocked(t *testing.T) {
 		{"comma in paths entry", func(s *webState) {
 			s.Paths = []string{"a,b"}
 		}, "must not contain commas"},
+		{"negative token budget", func(s *webState) {
+			s.TokenBudget = -1
+		}, "--token-budget must be >= 0"},
+		{"negative max loops", func(s *webState) {
+			s.Once = false
+			s.MaxLoops = -1
+		}, "--max-loops must be >= 0"},
+		{"negative max reviews", func(s *webState) {
+			s.MaxReviews = -1
+		}, "--max-reviews must be >= 0"},
+		{"negative retries", func(s *webState) {
+			n := -1
+			s.Retries = &n
+		}, "--retries must be >= 0"},
+		{"negative keep runs", func(s *webState) {
+			n := -1
+			s.KeepRuns = &n
+		}, "--keep-runs must be >= 0"},
+		{"usage limit over 100", func(s *webState) {
+			s.UsageCmd = "/bin/true"
+			s.UsageLimit = 101
+		}, "percentage between 0 and 100"},
+		{"blank usage cmd", func(s *webState) {
+			s.UsageCmd = "   "
+			s.UsageLimit = 80
+		}, "--usage-cmd is blank"},
+		{"missing usage cmd", func(s *webState) {
+			s.UsageCmd = "/nonexistent-gauntlet-probe"
+			s.UsageLimit = 80
+		}, "not an executable"},
+		{"missing bin path", func(s *webState) {
+			s.BinOverrides = []string{"claude=/nonexistent-gauntlet-bin"}
+		}, "not an executable"},
+		{"unknown bin tool", func(s *webState) {
+			s.BinOverrides = []string{"bogus=/bin/true"}
+		}, "unknown agent"},
+		{"agent-cmd redefines builtin", func(s *webState) {
+			s.AgentCmds = []string{"claude=foo {prompt}"}
+		}, "cannot be redefined"},
+		{"agent-cmd without prompt", func(s *webState) {
+			s.AgentCmds = []string{"myagent=foo"}
+		}, "must contain {prompt}"},
+		{"missing sandbox-write dir", func(s *webState) {
+			s.SandboxWrite = []string{"/nonexistent-gauntlet-sandbox"}
+		}, "--sandbox-write"},
+		{"log parent missing", func(s *webState) {
+			s.LogFile = "/nonexistent-gauntlet-dir/x.log"
+		}, "--log"},
+		{"escaping paths entry", func(s *webState) {
+			s.Paths = []string{"../outside"}
+		}, "--paths entry is not a safe"},
+		{"append over cap", func(s *webState) {
+			s.Append = strings.Repeat("x", 4097)
+		}, "--append is over the cap"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

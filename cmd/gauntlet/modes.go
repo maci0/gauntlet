@@ -106,9 +106,16 @@ func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Sp
 		if len(runs) > 1 {
 			w.Printf("\n%s\n", pal.Bold(d.dir))
 		}
-		w.Println(pal.Bold("Dry run") + pal.Dim(": planned schedule for one loop"))
 		names := append([]string(nil), d.reviews...)
 		capped := opts.maxReviews > 0 && opts.maxReviews < len(d.reviews)
+		// Outside stack mode the capped pass is a seeded draw, so the
+		// list below is the full schedule pool, not the loop's pass.
+		// Say so instead of calling it the one-loop schedule.
+		heading := ": planned schedule for one loop"
+		if capped && !opts.stackedPRs {
+			heading = ": full schedule (one loop draws a capped subset)"
+		}
+		w.Println(pal.Bold("Dry run") + pal.Dim(heading))
 		if opts.stackedPRs {
 			// Stack mode never shuffles, so the capped pass is knowable here:
 			// the first N of the configured order.
