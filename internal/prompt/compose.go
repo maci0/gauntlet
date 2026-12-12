@@ -487,14 +487,18 @@ var (
 	// capture would stop mid-name. Punctuation, whitespace, and ':' stay out:
 	// the capture feeds a lookup against the discovered set and must not be
 	// able to carry protocol structure of its own.
-	suggestLineRe = regexp.MustCompile(`(?i)^\s*RELEVANT:\s*([\p{L}\p{M}\p{N}_-]+)(?:\s*:\s*|\s+|$)(.*)$`)
+	suggestLineRe  = regexp.MustCompile(`(?i)^\s*RELEVANT:\s*([\p{L}\p{M}\p{N}_-]+)(?:\s*:\s*|\s+|$)(.*)$`)
+	catalogCloseRe = regexp.MustCompile(`(?i)</catalog\s*>`)
 )
 
 // catalogSafe neutralizes the two strings a planted review can use to escape
 // the catalog fence or prime the output protocol. A name and a description get
 // the same treatment, so a caller cannot leave one of the two half escaped.
 func catalogSafe(s string) string {
-	s = strings.ReplaceAll(s, "</catalog>", "</ catalog>")
+	// Case-insensitive, like the RELEVANT token below: a model reads a
+	// case variant of the closing tag as the fence it is, whatever case
+	// a planted prompt used.
+	s = catalogCloseRe.ReplaceAllString(s, "</ catalog>")
 	return relevantTokenRe.ReplaceAllString(s, "relevant-")
 }
 

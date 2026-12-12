@@ -173,7 +173,7 @@ Select a Settings row and press `enter` to open its actions.
 
 | Setting | When it applies |
 |---|---|
-| Attempt timeout, retries | Timeout applies when an attempt starts. The retry limit is checked before retries. Use a duration such as `30m` or `0` for no timeout, and a retry count from 0 to 5. |
+| Attempt timeout, retries | Timeout applies when an attempt starts. The retry limit is checked before retries. Use a positive duration such as `30m` for the timeout (`0` is refused: an attempt always has a cap), and a retry count from 0 to 5. |
 | Time, token, and cost budgets | Stop new work when elapsed time, reported tokens, or measured and estimated USD reaches the limit. Set a budget to `0` to disable it. A launch reporting the full token ceiling on its own can be stopped. The USD budget also blocks new work when any attempt remains unpriced. Active work can exceed the remaining budget. |
 | Max loops, max reviews, finish loop, extend | Limit future loops or cap reviews when a loop is built. Finish loop allows the open loops to complete. Extend adds to a finite loop limit. |
 | Scheduled resume | Resume dispatch at a future RFC 3339 timestamp such as `2027-01-15T09:00:00Z`. Enter `0` or `off` to clear it. |

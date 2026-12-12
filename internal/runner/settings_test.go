@@ -44,6 +44,12 @@ func TestLiveSettingLimits(t *testing.T) {
 	if limits := r.liveLimits(); limits.timeout != 45*time.Second || limits.retries != 0 {
 		t.Fatalf("updated limits = %+v", limits)
 	}
+	if err := r.settingControl(ControlCommand{Action: "timeout", Value: "0"}); err == nil {
+		t.Error("timeout accepted 0, which would leave a wedged agent unbounded")
+	}
+	if got := r.liveLimits().timeout; got != 45*time.Second {
+		t.Errorf("refused timeout 0 changed the limit to %v", got)
+	}
 	for action, value := range map[string]string{
 		"timeout": "-1s", "retries": "6", "time-budget": "invalid",
 		"token-budget": "-1", "cost-budget": "NaN", "resume-at": "yesterday",

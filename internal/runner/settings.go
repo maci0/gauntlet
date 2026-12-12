@@ -73,6 +73,13 @@ func (r *Runner) settingControl(c ControlCommand) error {
 			return err
 		}
 		if c.Action == "timeout" {
+			// Zero means no per-attempt cap, which removes the bound a
+			// wedged agent is killed by. The flag parser refuses --timeout 0
+			// for the same reason; the live setting must not reopen it. The
+			// whole-run runtime budget still takes 0 to disable.
+			if d == 0 {
+				return fmt.Errorf("timeout requires a positive duration, such as 30m")
+			}
 			limits.timeout = d
 		} else {
 			limits.runtime = d
