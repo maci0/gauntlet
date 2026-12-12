@@ -648,6 +648,52 @@ func TestWebDryRunButtonSharesLaunchGating(t *testing.T) {
 	}
 }
 
+// A search (or set chip) that hides every review must name the narrowing
+// that did it and offer the way out on the same line: clearing the search
+// alone still hides rows the chip holds back, so an empty state that only
+// advises is a dead end the reader has to solve by guessing.
+func TestWebReviewsEmptyStateOffersRecovery(t *testing.T) {
+	html, err := webAssets.ReadFile("webassets/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`id="reviewsClearFilter"`,
+		`id="reviewsEmptyText"`,
+		`id="liveRerunBtn"`,
+	} {
+		if !strings.Contains(string(html), want) {
+			t.Errorf("index.html lost %q: the empty state and finished-run recovery live there", want)
+		}
+	}
+	for _, want := range []string{
+		"reviewsClearFilterEl.hidden",
+		`activeSet = ""`,
+		"summaryEl.title = summaryEl.textContent",
+		"argvPreviewEl.title = argvPreviewEl.textContent",
+		`reviewDetailEl.addEventListener("keydown"`,
+		"liveRerunBtnEl.hidden",
+		"askOrLaunch()",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("app.js lost %q: recovery, truncation titles, drawer Escape, and rerun must stay wired", want)
+		}
+	}
+	css, err := webAssets.ReadFile("webassets/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{".detail-close", "margin-block-end:"} {
+		if !strings.Contains(string(css), want) {
+			t.Errorf("app.css lost %q: the narrow detail drawer must keep its Close reachable", want)
+		}
+	}
+}
+
 func TestWebCSRFGuards(t *testing.T) {
 	dir := t.TempDir()
 	base, token, _ := startWebTestServer(t, dir)

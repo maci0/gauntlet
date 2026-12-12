@@ -161,7 +161,12 @@
           <p id="reviewsLoading" class="hint" role="status">Loading reviews…</p>
           <ul id="reviewGroups" class="review-list"></ul>
           <p id="reviewsEmpty" class="empty" hidden>
-            No review matches. Try a different word, clear the search, or show all reviews.
+            <span id="reviewsEmptyText">No review matches.</span>
+            <span class="empty-actions">
+              <button id="reviewsClearFilter" type="button" class="quiet">
+                Clear search and set
+              </button></span
+            >
           </p>
         </section>
 
@@ -652,6 +657,7 @@
                 <button id="liveFinishBtn" type="button">Finish current reviews, then stop</button>
                 <button id="liveStopBtn" type="button" class="warn">Stop now</button>
                 <button id="liveBackBtn" type="button" hidden>Back to Configure</button>
+                <button id="liveRerunBtn" type="button" class="primary" hidden>Run again</button>
               </div>
             </div>
             <p id="liveStatus" class="run-note" role="status"></p>
@@ -781,7 +787,7 @@
       </main>
 
       <aside id="reviewDetail" class="detail" aria-labelledby="detailName" hidden>
-        <div class="detail-head">
+        <div class="detail-head detail-close">
           <h3 id="detailName" class="detail-name" tabindex="-1">Review details</h3>
           <button id="detailClose" type="button" class="quiet" aria-label="Close review detail">
             Close

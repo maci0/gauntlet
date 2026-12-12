@@ -487,6 +487,9 @@ body.has-detail[data-mode="configure"] .stage {
   justify-items: start;
   margin-top: 40px;
 }
+.empty-actions {
+  white-space: nowrap;
+}
 
 .suggest {
   border: 1px solid var(--line);
@@ -1092,11 +1095,21 @@ button.primary:hover:not(:disabled) {
   .detail {
     position: fixed;
     inset-inline-end: 0;
-    top: 0;
-    bottom: 0;
+    inset-block-start: 0;
+    inset-block-end: 0;
     width: min(360px, 92vw);
     z-index: 5;
     border-inline-start: 1px solid var(--control-line);
+    /* Over the dimmed stage, not over the launch bar: at 92vw a full-height
+       drawer buries Start run, so leaving the detail would mean hunting
+       for Close first. */
+    margin-block-end: 84px;
+  }
+  .detail-close {
+    position: sticky;
+    inset-block-start: 0;
+    padding-block: 6px;
+    background: var(--panel);
   }
   .run-cols {
     grid-template-columns: minmax(0, 1fr);

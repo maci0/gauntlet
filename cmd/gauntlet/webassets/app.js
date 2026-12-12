@@ -44,6 +44,7 @@
   var liveFinishBtnEl = $("liveFinishBtn");
   var liveStopBtnEl = $("liveStopBtn");
   var liveBackBtnEl = $("liveBackBtn");
+  var liveRerunBtnEl = $("liveRerunBtn");
   var liveStatusEl = $("liveStatus");
   var liveAgentsBodyEl = $("liveAgentsBody");
   var liveReviewListEl = $("liveReviewList");
@@ -52,6 +53,8 @@
   var liveFeedErrBtnEl = $("liveFeedErrBtn");
   var liveFeedPauseBtnEl = $("liveFeedPauseBtn");
   var reviewsEmptyEl = $("reviewsEmpty");
+  var reviewsEmptyTextEl = $("reviewsEmptyText");
+  var reviewsClearFilterEl = $("reviewsClearFilter");
   var reviewCountEl = $("reviewCount");
 
   var detailNameEl = $("detailName");
@@ -302,8 +305,7 @@
     setText(blockedMsgEl, text);
     blockedMsgEl.hidden = !text;
     launchBtnEl.disabled = !!text || launchBusy;
-    dryRunBtnEl.disabled =
-      !!text || launchBusy || dryRunBusy || !configLoaded;
+    dryRunBtnEl.disabled = !!text || launchBusy || dryRunBusy || !configLoaded;
     renderSummary();
   }
 
@@ -428,6 +430,10 @@
         lastPreviewArgv = argv;
         renderBranchCommands();
         argvPreviewEl.textContent = `gauntlet ${argv.join(" ")}`;
+        // The preview truncates with an ellipsis; the full command is the
+        // one thing a reader copies to replay, so it stays reachable
+        // whole on hover and to the copy button beside it.
+        argvPreviewEl.title = argvPreviewEl.textContent;
         serverBlocked = data?.blocked || "";
         // The answer is about the directory in the field; the header is about
         // the one last loaded. Only when they are the same does it apply.
@@ -442,6 +448,7 @@
           return;
         }
         argvPreviewEl.textContent = "gauntlet ";
+        argvPreviewEl.title = argvPreviewEl.textContent;
         serverBlocked = err?.message ? err.message : "Command preview failed.";
         renderBlocked();
       },
@@ -1006,6 +1013,20 @@
       }
     }
     reviewsEmptyEl.hidden = !(reviewEntries.length > 0 && !anyVisible);
+    if (!reviewsEmptyEl.hidden && reviewsEmptyTextEl) {
+      // Name which narrowing hid every row, and give the way out on the
+      // same line: clearing the search alone still hides rows a set chip
+      // holds back, so the recovery clears both.
+      var emptWhy = [];
+      if (rawQuery) {
+        emptWhy.push(`search “${reviewFilterEl.value.trim()}”`);
+      }
+      if (activeSet) {
+        emptWhy.push(`set “${activeSet}”`);
+      }
+      reviewsEmptyTextEl.textContent = `No review matches${emptWhy.length ? ` (${emptWhy.join(" and ")})` : ""}.`;
+      reviewsClearFilterEl.hidden = !(rawQuery || activeSet);
+    }
     for (var c = 0; c < setChipButtons.length; c++) {
       setChipButtons[c].el.setAttribute(
         "aria-pressed",
@@ -1159,6 +1180,11 @@
       var summaryEl = document.createElement("span");
       summaryEl.className = "r-sum";
       summaryEl.textContent = review.summary ? String(review.summary) : "n/a";
+      // The one-line summary truncates on desktop; the name button already
+      // carries its full name as a title, so the summary owes the same:
+      // hover shows it whole, and clicking the row opens the detail where
+      // it is read in full.
+      summaryEl.title = summaryEl.textContent;
       rowEl.appendChild(summaryEl);
 
       var haystack = [
@@ -1932,7 +1958,7 @@
       var work = lane.review ? lane.review + (lane.attempt > 1 ? ` ↻${lane.attempt}` : "") : "—";
       setText(ui.label, laneDisplay(lane));
       setText(ui.cells[1], work);
-      ui.cells[1].title = lane.review || "";
+      ui.cells[1].title = work;
       setText(ui.cells[2], lane.review && lane.start ? fmtElapsed(Date.now() - lane.start) : "—");
       setText(ui.cells[3], String(lane.done));
       setText(ui.cells[4], String(lane.failed));
@@ -2027,6 +2053,7 @@
       var by = document.createElement("span");
       by.className = "by";
       by.textContent = (rev.agent || "") + (rev.runs > 1 ? ` ×${rev.runs}` : "");
+      by.title = by.textContent;
       li.appendChild(st);
       li.appendChild(nm);
       li.appendChild(by);
@@ -2141,6 +2168,17 @@
     // that replaces them.
     livePauseBtnEl.hidden = liveFinishBtnEl.hidden = liveStopBtnEl.hidden = !L.running;
     liveBackBtnEl.hidden = L.running;
+    // A finished run is the ordinary case for the same command again, the
+    // same ask the dashboard makes with r/y: Back to Configure edits the
+    // form, Run again relaunches it as-is. Navigating back first would
+    // leave the obvious next action a tab click away with nothing on
+    // screen saying so.
+    var rerunVisible = !L.running && L.startedAt > 0;
+    liveRerunBtnEl.hidden = !rerunVisible;
+    liveRerunBtnEl.disabled = launchBusy || !!effectiveBlockedText();
+    liveRerunBtnEl.title = liveRerunBtnEl.disabled
+      ? "Fix the blocked reason in Configure, then run again."
+      : "";
     if (controlFocused) {
       liveBackBtnEl.focus();
     }
@@ -2686,6 +2724,19 @@
       back.focus();
     }
   });
+  // The detail is a drawer on a narrow viewport: Escape closes it the way
+  // Close does, so the reader is never trapped behind a panel that covers
+  // the list they came from. Focus returns to the row that opened it.
+  reviewDetailEl.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape" || reviewDetailEl.hidden) {
+      return;
+    }
+    var back = selectedEntry ? selectedEntry.nameEl : null;
+    clearSelection();
+    if (back) {
+      back.focus();
+    }
+  });
   agentRowsEl.addEventListener("change", renderRail);
 
   targetBranchEl.addEventListener("change", () => {
@@ -2733,6 +2784,12 @@
     jobsEl.value = String(clampJobs(parseIntOr(jobsEl.value, 1) + 1));
     scheduleArgvPreview();
   });
+  reviewsClearFilterEl.addEventListener("click", () => {
+    reviewFilterEl.value = "";
+    activeSet = "";
+    applyFilter();
+    reviewFilterEl.focus();
+  });
 
   livePauseBtnEl.addEventListener("click", () => {
     if (!live?.running) {
@@ -2776,6 +2833,10 @@
   });
   liveBackBtnEl.addEventListener("click", () => {
     switchSection(lastConfigSection, true);
+  });
+  liveRerunBtnEl.addEventListener("click", () => {
+    // Same gates and confirmation as Start run: relaunching is launching.
+    askOrLaunch();
   });
   liveFeedAllBtnEl.addEventListener("click", () => {
     setLiveFeedFilter("all");
