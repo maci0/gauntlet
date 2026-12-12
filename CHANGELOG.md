@@ -27,6 +27,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - `memory-review` checks data layout, access patterns, allocation churn,
   retained buffers and peak memory in `standard`, `frontend`, `backend`,
   `cpu-performance`, `3d-graphics` and `game-development`.
+- Start from a saved dashboard configuration with `--preset NAME`.
 
 ### Fixed
 

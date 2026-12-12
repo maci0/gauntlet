@@ -419,6 +419,9 @@ func run(argv []string) (code int) {
 		noteExit("usage", err.Error(), "")
 		return exitUsage
 	}
+	if opts.presetArgv != nil {
+		argv = opts.presetArgv
+	}
 	if opts.wantsJSON() {
 		opts.noColor = true
 		setExitJSON()
@@ -821,6 +824,17 @@ func run(argv []string) (code int) {
 				"does not have: a real run would stop with exit 2 before its first review\n", semcodeIndexer)
 		}
 		return exitOK
+	}
+
+	if opts.presetArgv != nil && !opts.yes {
+		if !stdinIsTerminal() {
+			return failExit("confirmation_required", "starting a preset without a terminal requires --yes")
+		}
+		fmt.Fprintf(stdout, "Preset directory: %s\n", normalize.Display(dirs[0]))
+		if !confirm(stdout, opts, len(runs[0].reviews)) {
+			fmt.Fprintln(stdout, "Aborted.")
+			return exitOK
+		}
 	}
 
 	// From here the run is real: take the locks before doing anything an agent
