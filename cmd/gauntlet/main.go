@@ -142,7 +142,10 @@ func resolveStamped(stamped string, bi *debug.BuildInfo) string {
 // race-detector test binary and a plain release build differ in
 // optimization and instrumentation, yet carried the same version line. The
 // go command records -race and -cover only when they were passed, so absent
-// means neither was used. The recorded -tags and CGO_ENABLED travel too:
+// means neither was used. The recorded -compiler travel by value when it
+// is not gc: a gccgo build read alike as plain while timing code
+// generation the shipped gc build never ran. The recorded -tags and
+// CGO_ENABLED travel too:
 // `make bench` and a shipped build differ in them (bench pins CGO off;
 // TAGS=notoktop or an empty TAGS drops a driver or transcript reading), and
 // a mode that named only instrumentation read those builds alike as
@@ -204,7 +207,7 @@ func buildMode(bi *debug.BuildInfo) string {
 	}
 	var race, cover, asan, msan, coverPkg, coverMode, coverBindir bool
 	var coverProfile string
-	var tags, cgo, level, gcflags, asmflags, goos, goarch, linkmode, experiments, fips string
+	var tags, cgo, level, gcflags, asmflags, goos, goarch, linkmode, experiments, fips, compiler string
 	for _, s := range bi.Settings {
 		switch s.Key {
 		case "-race":
@@ -215,6 +218,8 @@ func buildMode(bi *debug.BuildInfo) string {
 			asan = s.Value == "true"
 		case "-msan":
 			msan = s.Value == "true"
+		case "-compiler":
+			compiler = s.Value
 		case "-gcflags":
 			gcflags = s.Value
 		case "-asmflags":
@@ -311,6 +316,9 @@ func buildMode(bi *debug.BuildInfo) string {
 	}
 	if fips != "" {
 		parts = append(parts, "fips140="+fips)
+	}
+	if compiler != "" && compiler != "gc" {
+		parts = append(parts, "compiler="+compiler)
 	}
 	return strings.Join(parts, "+")
 }

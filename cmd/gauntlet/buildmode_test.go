@@ -42,7 +42,9 @@ import (
 // timing a different binary. A FIPS selection rides along the same way:
 // GOFIPS140=off records no line, while inprocess (or a pinned module)
 // stamps the selected module, so a FIPS binary read alike as the shipped
-// off build otherwise.
+// off build otherwise. A recorded -compiler other than gc rides along by
+// value: a gccgo build read alike as plain while timing code generation
+// the shipped gc build never ran.
 func TestBuildMode(t *testing.T) {
 	with := func(pairs ...string) *debug.BuildInfo {
 		bi := &debug.BuildInfo{}
@@ -87,7 +89,9 @@ func TestBuildMode(t *testing.T) {
 		{"shipped linux link mode is named", with("-buildmode", "exe", "CGO_ENABLED", "0"), "plain+cgo=0+buildmode=exe"},
 		{"other link mode reads unlike shipped", with("-buildmode", "pie", "CGO_ENABLED", "0"), "plain+cgo=0+buildmode=pie"},
 		{"empty link mode names none", with("-buildmode", ""), "plain"},
-		{"compiler alone names no link mode", with("-compiler", "gc"), "plain"},
+		{"shipped gc compiler names no compiler mode", with("-compiler", "gc"), "plain"},
+		{"gccgo compiler is named", with("-compiler", "gccgo"), "plain+compiler=gccgo"},
+		{"empty compiler names none", with("-compiler", ""), "plain"},
 		{"a recorded experiment set is named", with("-compiler", "gc", "GOEXPERIMENT", "greenteagc"), "plain+experiments=greenteagc"},
 		{"the simd experiment is named, not read as plain", with("-compiler", "gc", "GOEXPERIMENT", "simd"), "plain+experiments=simd"},
 		{"simd beside the shipped level reads unlike shipped", with("CGO_ENABLED", "0", "GOAMD64", "v1", "GOEXPERIMENT", "simd"), "plain+cgo=0+amd64=v1+experiments=simd"},

@@ -3332,7 +3332,10 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		// instrumenting it (instrumentedSpeedFlags in
 		// speedmode_test.go names the same four), so a bench line
 		// carrying one timed a build nothing ships while this scan
-		// read it clean.
+		// read it clean. -compiler is judged by value instead:
+		// =gc is the shipped compiler, any other value is not, so
+		// the enabled-name check below would refuse the shipped
+		// spelling too.
 		for _, flag := range []string{"fuzz", "race", "cover", "coverprofile", "gcflags", "ldflags", "toolexec", "asan", "msan", "cpuprofile", "memprofile", "trace", "blockprofile", "mutexprofile", "tags", "exec", "short", "cpu", "asmflags", "pgo", "overlay", "buildmode"} {
 			if hasEnabledSpeedFlag(flags, flag) {
 				t.Errorf("make bench carries -%s, so its figure is not the shipped-mode workload it promises:\n%s", flag, line)
@@ -3340,6 +3343,9 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		}
 		if strings.Contains(line, "$(TESTFLAGS)") || strings.Contains(line, "${TESTFLAGS}") {
 			t.Errorf("make bench expands TESTFLAGS, whose default carries -race, so its figure times instrumented work:\n%s", line)
+		}
+		if hasNonShippedCompilerFlag(flags) {
+			t.Errorf("make bench carries a non-shipped -compiler, so its figure is not the shipped gc workload it promises:\n%s", line)
 		}
 		if benchLineGOFLAGSInstrumented(line) {
 			t.Errorf("make bench sets GOFLAGS carrying instrumentation the shipped figure never takes:\n%s", line)
@@ -3483,8 +3489,9 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		// Code-generation flags beside bench: -asmflags (assembler
 		// arguments), -pgo (including =off, an argument not a switch:
 		// the shipped build runs PGO auto), -overlay (source files
-		// replaced at build time), and -buildmode (pie/c-shared
-		// against the shipped default) each move the timed build off
+		// replaced at build time), -buildmode (pie/c-shared against
+		// the shipped default), and -compiler other than =gc (the
+		// other Go compiler) each move the timed build off
 		// the shipped binary while reading as its speed. They were
 		// absent from this guard's list and from its planted table,
 		// so its own census passed a bench line carrying any of them;
@@ -3498,12 +3505,16 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		{"buildmode beside bench", "$(GO) test -bench=. -buildmode=pie ./...", true},
 		{"GOFLAGS carries pgo beside bench", "GOFLAGS=-pgo=off $(GO) test -bench=. ./...", true},
 		{"GOFLAGS carries asmflags beside bench", "GOFLAGS=-asmflags=all=-lang=go1.27 $(GO) test -bench=. ./...", true},
+		{"gccgo compiler beside bench", "$(GO) test -bench=. -compiler=gccgo ./...", true},
+		{"shipped gc compiler beside bench", "$(GO) test -bench=. -compiler=gc ./...", false},
+		{"GOFLAGS carries gccgo beside bench", "GOFLAGS=-compiler=gccgo $(GO) test -bench=. ./...", true},
 	} {
 		flags := speedFlags(tc.command)
 		got := (hasEnabledSpeedFlag(flags, "race") || hasEnabledSpeedFlag(flags, "cover") || hasEnabledSpeedFlag(flags, "coverprofile") ||
 			hasEnabledSpeedFlag(flags, "gcflags") || hasEnabledSpeedFlag(flags, "ldflags") || hasEnabledSpeedFlag(flags, "toolexec") || hasEnabledSpeedFlag(flags, "asan") || hasEnabledSpeedFlag(flags, "msan") || hasEnabledSpeedFlag(flags, "fuzz") ||
 			hasEnabledSpeedFlag(flags, "asmflags") || hasEnabledSpeedFlag(flags, "pgo") ||
 			hasEnabledSpeedFlag(flags, "overlay") || hasEnabledSpeedFlag(flags, "buildmode") ||
+			hasNonShippedCompilerFlag(flags) ||
 			hasEnabledSpeedFlag(flags, "cpuprofile") || hasEnabledSpeedFlag(flags, "memprofile") ||
 			hasEnabledSpeedFlag(flags, "trace") || hasEnabledSpeedFlag(flags, "blockprofile") ||
 			hasEnabledSpeedFlag(flags, "mutexprofile") || hasEnabledSpeedFlag(flags, "tags") ||

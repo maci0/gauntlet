@@ -146,16 +146,37 @@ func hasEnabledSpeedFlag(flags []speedFlag, name string) bool {
 // reading as its speed. A value of "off" on a non-bool flag such as -pgo is
 // its argument, never a switch (speedFlagEnabled), so =off refuses here too:
 // the shipped build runs PGO auto, and turning it off times the unoptimized
-// fallback as if it were the shipped program. -gccgoflags is absent on
-// purpose: it only reaches gccgo builds, which the shipped gc build never
-// takes, so it changes no shipped figure.
+// fallback as if it were the shipped program. -gccgoflags stays absent:
+// with -compiler refused unless =gc (hasNonShippedCompilerFlag below),
+// it only reaches gccgo invocations a refused figure never takes, so it
+// changes no shipped figure beside the shipped compiler.
+// hasNonShippedCompilerFlag reports whether the list carries a
+// -compiler that is not the shipped =gc: =gccgo compiles with the other
+// Go compiler, whose code generation and optimization differ from the
+// shipped gc build while the version line read alike. The space form
+// (-compiler gccgo) carries no attached value this read can see, so it
+// refuses like the value it would bind; only the exact =gc spellings
+// pass, in one or two dashes and with the test. prefix.
+func hasNonShippedCompilerFlag(flags []speedFlag) bool {
+	for _, f := range flags {
+		if f.name != "compiler" {
+			continue
+		}
+		if !f.hasEq || strings.Trim(f.value, "\"'`") != "gc" {
+			return true
+		}
+	}
+	return false
+}
+
 func instrumentedSpeedFlags(flags []speedFlag) bool {
 	return hasEnabledSpeedFlag(flags, "race") || hasEnabledSpeedFlag(flags, "cover") ||
 		hasEnabledSpeedFlag(flags, "coverprofile") || hasEnabledSpeedFlag(flags, "gcflags") ||
 		hasEnabledSpeedFlag(flags, "ldflags") || hasEnabledSpeedFlag(flags, "toolexec") ||
 		hasEnabledSpeedFlag(flags, "asan") || hasEnabledSpeedFlag(flags, "msan") ||
 		hasEnabledSpeedFlag(flags, "asmflags") || hasEnabledSpeedFlag(flags, "pgo") ||
-		hasEnabledSpeedFlag(flags, "overlay") || hasEnabledSpeedFlag(flags, "buildmode")
+		hasEnabledSpeedFlag(flags, "overlay") || hasEnabledSpeedFlag(flags, "buildmode") ||
+		hasNonShippedCompilerFlag(flags)
 }
 
 // figureChangingSpeedFlags reports whether the list carries an enabled
@@ -719,6 +740,11 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"buildmode beside bench", "$(GO) test -bench=. -buildmode=pie ./...", true},
 		{"GOFLAGS carries pgo beside bench", "GOFLAGS=-pgo=off $(GO) test -bench=. ./...", true},
 		{"GOFLAGS carries asmflags beside bench", "GOFLAGS=-asmflags=all=-lang=go1.27 $(GO) test -bench=. ./...", true},
+		{"gccgo compiler beside bench", "$(GO) test -bench=. -compiler=gccgo ./...", true},
+		{"shipped gc compiler beside bench", "$(GO) test -bench=. -compiler=gc ./...", false},
+		{"compiler space form beside bench", "$(GO) test -bench=. -compiler gccgo ./...", true},
+		{"GOFLAGS carries gccgo beside bench", "GOFLAGS=-compiler=gccgo $(GO) test -bench=. ./...", true},
+		{"GOFLAGS carries shipped gc beside bench", "GOFLAGS=-compiler=gc $(GO) test -bench=. ./...", false},
 		{"race space false still on", "$(GO) test -bench=. -race false ./...", true},
 		{"race glued to and", "$(GO) test -bench=. -race&&true ./...", true},
 		{"bench glued to pipe", "$(GO) test -bench=.|tee log ./...", false},
@@ -861,6 +887,7 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-pgo=off -bench=."}},
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-asmflags=all=-lang=go1.27 -bench=."}},
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-overlay=overlay.json -bench=."}},
+		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-compiler=gccgo -bench=."}},
 		{"test-pkg", []string{"PKG=./internal/journal", "TESTFLAGS=-buildmode=pie -bench=."}},
 		{"test-fast", []string{"PKG=./internal/journal", "TESTFLAGS=-blockprofile=b.out -race"}},
 		{"cover", []string{"TESTFLAGS=-test.bench=."}},
@@ -917,7 +944,7 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 	// Each held flag has an executed beside-bench case below; dropping
 	// it from a shell loop fails both checks.
 	shellText := makefileText(t)
-	for _, held := range []string{"gcflags", "ldflags", "toolexec", "asmflags", "pgo", "overlay", "buildmode"} {
+	for _, held := range []string{"gcflags", "ldflags", "toolexec", "asmflags", "pgo", "overlay", "buildmode", "compiler"} {
 		found := false
 		for line := range strings.SplitSeq(shellText, "\n") {
 			if strings.Contains(line, "|") && strings.Contains(line, held) && !strings.Contains(line, "echo") {
@@ -952,6 +979,8 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 			"PKG=./internal/humanize", "TESTFLAGS=-overlay=overlay.json -bench=NoSuchBench", "RUN=TestDuration"}},
 		{"buildmode beside bench", []string{
 			"PKG=./internal/humanize", "TESTFLAGS=-buildmode=pie -bench=NoSuchBench", "RUN=TestDuration"}},
+		{"gccgo compiler beside bench", []string{
+			"PKG=./internal/humanize", "TESTFLAGS=-compiler=gccgo -bench=.", "RUN=TestDuration"}},
 		// Figure-changing flags the text model refused but the shell
 		// loop did not: each times a different program, runner,
 		// workload, or parallelism while reading as the shipped figure.
@@ -1036,6 +1065,21 @@ func TestMakefileGuardRefusesValueFlagOffSpellingsAtRunTime(t *testing.T) {
 		}
 		if !strings.Contains(string(out), "speed figure") {
 			t.Fatalf("make cover must refuse a speed figure under -coverprofile, got:\n%s", out)
+		}
+	})
+	t.Run("gccgo compiler under cover", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "cover",
+			"TESTFLAGS=-compiler=gccgo", "RUN=TestDuration")
+		cmd.Dir = moduleRoot(t)
+		cmd.Env = cleanMakeEnv()
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("make cover TESTFLAGS=-compiler=gccgo reported success; the compiler change must be refused:\n%s", out)
+		}
+		if !strings.Contains(string(out), "cover:") || !strings.Contains(string(out), "-compiler") {
+			t.Fatalf("make cover must refuse -compiler beside -coverprofile and name it, got:\n%s", out)
 		}
 	})
 	t.Run("ldflags under cover", func(t *testing.T) {
