@@ -195,10 +195,16 @@ var plausibleTotalValue = func() int {
 const maxDuration = time.Duration(math.MaxInt64)
 
 // addElapsed saturates total+d at maxDuration. d is assumed positive; a
-// non-positive d leaves total unchanged.
+// non-positive d leaves total unchanged. A negative total is no duration
+// either — it reads as zero and takes d, as report's
+// addSaturatingDuration reads the same pair — rather than staying
+// negative on the first timed result folded into a hand-seeded Stats.
 func addElapsed(total, d time.Duration) time.Duration {
 	if d <= 0 {
 		return total
+	}
+	if total <= 0 {
+		return d
 	}
 	if total > maxDuration-d {
 		return maxDuration

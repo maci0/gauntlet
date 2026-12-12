@@ -143,6 +143,9 @@ func addLoopsSaturating(a, b int) int {
 	if b <= 0 {
 		return a
 	}
+	if a <= 0 {
+		return b
+	}
 	if a > math.MaxInt-b {
 		return math.MaxInt
 	}

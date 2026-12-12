@@ -48,6 +48,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The README status badges load lazily, so their two third-party requests no longer compete with the header on first paint.
 
 ### Fixed
+- Negative elapsed, cost, loop, and summary accumulators folded from a handoff now read as zero and take the next positive addend, matching the count folds: a negative duration stayed negative beside a timed review, a negative cost ledger saturated to the largest spend, and a negative loop or summary bucket subtracted from the next count.
 - `gauntlet doctor` now reports the custom agent definitions and saved
   dashboard presets in the state tree (text line and `history` in
   `--json`), and names an unreadable `agents.json` instead of counting it

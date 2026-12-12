@@ -952,9 +952,13 @@ func (m *model) apply(ev runner.Event) {
 		m.thinking = boundedToken(m.thinking, ev.Thinking)
 		// Saturate like runner.addElapsed: two near-maximum durations from a
 		// replayed journal wrap a plain sum negative, and the footer then
-		// reads the longest run as no rate at all.
+		// reads the longest run as no rate at all. A negative accumulator
+		// is no duration either: it reads as zero and takes this run's
+		// duration, as addElapsed reads the pair.
 		if r.elapsed > 0 {
-			if m.agentTime > time.Duration(math.MaxInt64)-r.elapsed {
+			if m.agentTime <= 0 {
+				m.agentTime = r.elapsed
+			} else if m.agentTime > time.Duration(math.MaxInt64)-r.elapsed {
 				m.agentTime = time.Duration(math.MaxInt64)
 			} else {
 				m.agentTime += r.elapsed
