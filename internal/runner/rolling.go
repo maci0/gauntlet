@@ -60,6 +60,10 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 	for !r.dispatchStopped(ctx) {
 		r.pendingMu.Lock()
 		ro := r.roll
+		if ctx.Err() != nil || r.soft.Load() || r.finish.Load() {
+			r.pendingMu.Unlock()
+			break
+		}
 		wake := ro.wake
 		if r.live.lanes {
 			if oldest := ro.open[nextLoopNo(r.Loops())]; oldest != nil && oldest.left == 0 {
@@ -92,7 +96,7 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 				openLane = 0
 			}
 			loopNo, opened := r.openNextLocked(openLane)
-			wait := r.live.lanes && (len(ro.queue)+len(ro.running) > 0 ||
+			wait := r.live.lanes && (len(ro.open)+len(ro.queue)+len(ro.running) > 0 ||
 				r.canOpenLocked(ro.next) && r.perLoopLocked() == 0)
 			if !opened && !wait {
 				r.workerFinishedLocked(lane)
@@ -169,6 +173,8 @@ func (r *Runner) overlapLocked(i int) bool {
 		r.live.lanes && slices.ContainsFunc(ro.queue[:i], blocked)
 }
 
+const maxOpenRollingLoops = 2 // one loop of lookahead
+
 func (r *Runner) openNextLocked(lane int) (loopNo int, opened bool) {
 	ro := r.roll
 	loopNo = ro.next
@@ -176,6 +182,9 @@ func (r *Runner) openNextLocked(lane int) (loopNo int, opened bool) {
 		return 0, false
 	}
 	if r.live.lanes {
+		if len(ro.open) >= maxOpenRollingLoops {
+			return 0, false
+		}
 		if latest := ro.open[loopNo-1]; latest != nil && latest.left > 0 && lane >= latest.width {
 			return 0, false
 		}
@@ -313,6 +322,9 @@ func (r *Runner) settle(q laneItem, res Result) {
 	}
 	if ol := ro.open[q.loop]; ol != nil {
 		ol.left--
+		if q.parts > 0 {
+			r.releaseSplitGroupLocked(ol, q)
+		}
 		if res.HaveLines {
 			addBounded(&ol.ins, res.Ins)
 			addBounded(&ol.del, res.Del)
@@ -344,6 +356,7 @@ func (r *Runner) endLoops(ctx context.Context) {
 			return
 		}
 		r.closeLoop(ctx, ol)
+		r.wakeLanes()
 	}
 }
 
@@ -352,6 +365,14 @@ func (r *Runner) endLoops(ctx context.Context) {
 // commit step and the --merge-into merge see a launch checkout nothing else
 // is writing.
 func (r *Runner) closeLoop(ctx context.Context, ol *openLoop) {
+	loop := nextLoopNo(r.Loops())
+	r.mu.Lock()
+	for key := range r.splits {
+		if key.loop == loop {
+			delete(r.splits, key)
+		}
+	}
+	r.mu.Unlock()
 	if r.cfg.JobsTarget == "" {
 		r.mergeMu.Lock()
 		if r.cfg.Commit || r.cfg.Push {
@@ -482,6 +503,9 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 	}
 	r.coordinateLanes(ctx)
 
+	if ctx.Err() == nil {
+		r.endLoops(ctx)
+	}
 	r.pendingMu.Lock()
 	queued := r.roll.queue
 	if ctx.Err() != nil || r.finish.Load() {

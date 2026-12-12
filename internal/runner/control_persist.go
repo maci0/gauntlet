@@ -287,7 +287,7 @@ func (r *Runner) restoreControls(h ControlHandoff) {
 		if review.split != nil {
 			split = *review.split
 		}
-		if split == 0 && !slices.ContainsFunc(saved.Paths, func(path string) bool { return !prompt.PathEntrySafe(path) }) {
+		if split == 0 && r.pathsWithinLaunch(saved.Paths) && !slices.ContainsFunc(saved.Paths, func(path string) bool { return !prompt.PathEntrySafe(path) }) {
 			review.paths = slices.Clone(saved.Paths)
 		}
 		if r.live.reviews == nil {
@@ -306,12 +306,12 @@ func (r *Runner) restoreControls(h ControlHandoff) {
 			}
 		}
 	} else if !r.cfg.StackedPRs {
-		for _, name := range h.Next {
+		for _, name := range h.Next[:min(len(h.Next), maxPendingControlItems)] {
 			if r.allowedControlReview(name) && !r.live.reviews[name].disabled {
 				r.live.next = append(r.live.next, name)
 			}
 		}
-		for _, name := range h.Once {
+		for _, name := range h.Once[:min(len(h.Once), maxPendingControlItems-len(r.live.next))] {
 			if r.allowedControlReview(name) && !r.live.reviews[name].disabled {
 				r.live.once = append(r.live.once, name)
 			}

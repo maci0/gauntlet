@@ -293,7 +293,11 @@ func (r *Runner) queueItemLocked(name string) queued {
 func (r *Runner) hasPending() bool {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
-	return len(r.pending) != 0
+	if len(r.pending) == 0 {
+		r.live.seqOpen = false
+		return false
+	}
+	return true
 }
 
 // dropPending clears the unstarted queue, for a run that is ending on purpose
@@ -438,7 +442,6 @@ func (r *Runner) windowSpent(ctx context.Context) bool {
 // This is the original's behavior, and the only mode that can review
 // uncommitted work.
 func (r *Runner) runLoopSequential(ctx context.Context, loopNo int) bool {
-	r.schedule(loopNo)
 	for r.hasPending() {
 		if r.soft.Load() {
 			return false
@@ -477,10 +480,7 @@ func (r *Runner) runLoopSequential(ctx context.Context, loopNo int) bool {
 			if r.soft.Load() {
 				return false
 			}
-			if r.finish.Load() || r.budgetExhausted() != "" {
-				continue // run the usual finishing steps above
-			}
-			break
+			continue // recheck the queue and finish conditions under their guards
 		}
 		res := r.runReview(ctx, q.review, loopNo, 0, nil)
 		r.recordTaken(res, q)
