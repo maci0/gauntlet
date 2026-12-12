@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -160,5 +161,30 @@ func TestRunnerClampsRetries(t *testing.T) {
 	// First try plus the clamped reruns, no more.
 	if n := countKind(events, EvReviewStart); n != maxRetriesReruns+1 {
 		t.Fatalf("started %d attempts, want %d (first try plus the clamped reruns)", n, maxRetriesReruns+1)
+	}
+}
+
+// The runner defaults an unset Timeout however its Config was built
+// (see the Timeout field): at the launch layer zero means no bound, so
+// a programmatic caller that omits it would otherwise run a wedged
+// agent to completion. New substitutes the CLI's 30 minutes.
+func TestRunnerDefaultsUnsetTimeout(t *testing.T) {
+	repo := testRepo(t)
+	set, _ := promptSet(t, "sec-review")
+	bin := fakeAgent(t, t.TempDir(), "claude", "echo done")
+	for _, timeout := range []time.Duration{0, -time.Minute, time.Hour} {
+		cfg := baseConfig(t, repo, set, []string{"sec-review"}, bin)
+		cfg.Timeout = timeout
+		r, err := New(context.Background(), cfg, NewBus())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := defaultReviewTimeout
+		if timeout > 0 {
+			want = timeout
+		}
+		if got := r.liveLimits().timeout; got != want {
+			t.Errorf("Timeout %v: live limit %v, want %v", timeout, got, want)
+		}
 	}
 }

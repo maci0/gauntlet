@@ -32,6 +32,10 @@ type Config struct {
 
 	ExcludedReviews map[string]bool
 
+	// Timeout bounds one review attempt. Zero or negative means the
+	// default (30m, defaultReviewTimeout): New substitutes it, so a
+	// Config built in code cannot launch unbounded by omission. The
+	// CLI refuses --timeout 0 outright; there is no unlimited review.
 	Timeout  time.Duration
 	Jobs     int // 1: sequential, in place. >1: N persistent lane worktrees, then merge
 	MaxLoops int
@@ -219,6 +223,15 @@ var ErrDirtyTree = errors.New("--jobs > 1 needs a clean working tree")
 // it, so no caller can multiply the launches one review gets past it.
 const maxRetriesReruns = 5
 
+// defaultReviewTimeout bounds one review when a Config built in code
+// leaves Timeout unset. It is the CLI's --timeout default (30m): long
+// enough for a real review of a large tree, short enough that a wedged
+// agent does not hold a loop for an hour. The launch layer reads zero
+// as no bound, so without this an omitted Timeout is an unbounded
+// launch, which no token budget catches when the provider reports no
+// usage.
+const defaultReviewTimeout = 30 * time.Minute
+
 // pendingMu guards the queues, live schedule, and dispatch decisions.
 type pendingMu = sync.Mutex
 
@@ -340,6 +353,14 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 	// attempt < Retries is already false, but the log line would name
 	// Retries+1 as its total.
 	cfg.Retries = min(max(cfg.Retries, 0), maxRetriesReruns)
+	// A zero or negative Timeout is no bound at the launch layer, so a
+	// programmatic caller that omits it would run every review to
+	// completion however long a wedged agent thinks. The flag parser
+	// already refuses --timeout 0 for the same reason; New carries
+	// the refusal for a Config built in code: the CLI's 30 minutes.
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = defaultReviewTimeout
+	}
 	if len(cfg.Split) > 0 && (cfg.Jobs < 2 || cfg.StackedPRs) {
 		return nil, errors.New("--split needs --jobs 2 or more and no --stacked-prs: its copies run side by side in lanes")
 	}
