@@ -587,6 +587,48 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 	}
 }
 
+// The browser surface is one squared instrument: marks are still, counts
+// and the meter take the reported value at once, and the fallback mark for
+// an agent with no vendor logo is two squares at the page's 2px corner.
+// A WAAPI pop, shake, fade, roll, or spring, or a circle over a rounded
+// rect, is the stock dashboard look arriving one effect at a time, and
+// the roll/spring also showed readings the run never reported.
+func TestWebSurfaceStaysStillAndSquared(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css, err := webAssets.ReadFile("webassets/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		".animate(",
+		"requestAnimationFrame(step)",
+		"requestAnimationFrame(stepMeter)",
+		"scale(1.3)",
+		"cubic-bezier(0.34, 1.56, 0.64, 1)",
+		`svgEl("circle"`,
+		`rx: "2.5"`,
+		"flash(ui,",
+		"motionOK()",
+	} {
+		if strings.Contains(string(js), bad) {
+			t.Errorf("app.js still uses %q: the web surface stays still and squared", bad)
+		}
+	}
+	for _, bad := range []string{"filter 0.4s", "opacity 0.4s"} {
+		if strings.Contains(string(css), bad) {
+			t.Errorf("app.css still uses %q: agent marks carry no transition", bad)
+		}
+	}
+	for _, want := range []string{`x: "2", y: "2", width: "12", height: "12", rx: "2"`, `x: "10", y: "10", width: "12", height: "12", rx: "2"`} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("app.js lost the squared fallback mark %q", want)
+		}
+	}
+}
+
 // Dry run must not look clickable while the config is loading, the run is
 // blocked, or another dry run is in flight: a live button that silently
 // discards the click is a dead control beside the gated launch button.

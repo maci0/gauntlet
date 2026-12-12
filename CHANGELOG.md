@@ -74,6 +74,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   upstream scratch checkouts), the `refs/gauntlet/jobs-target/` landing ref,
   and bash among the screenshot script's prerequisites, and states that a
   quality gate is never lowered to pass it.
+- The browser surface no longer pops, shakes, or fades agent marks and lane rows, rolls counts, or springs the meter onto a reading: marks stay still, counts and the meter take the reported value at once, and the fallback mark for an agent with no vendor logo is two squares at the 2px corner instead of a circle over a rounded rect.
 - The site, README, and design doc now state the bundled review count (71) they ship, pinned by test to the prompt files.
 - The browser surface uses the site's dark accent token, keeps the 2px near-square corner on its switches, and no longer animates a glow or wobble behind working agent marks.
 

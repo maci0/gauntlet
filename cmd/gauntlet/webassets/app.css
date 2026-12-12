@@ -996,7 +996,8 @@ body.has-detail[data-mode="configure"] .stage {
 }
 
 /* Agent marks: a vendor logo or the drawn fallback. While an agent works
-   its lane row and rate already say so; the mark itself stays still. */
+   its lane row and rate already say so; the mark itself stays still, with
+   no transition on its idle dimming either. */
 .agent-ic {
   position: relative;
   display: inline-block;
@@ -1016,9 +1017,6 @@ body.has-detail[data-mode="configure"] .stage {
   width: 100%;
   height: 100%;
   overflow: visible;
-  transition:
-    filter 0.4s,
-    opacity 0.4s;
 }
 .agent-ic .f1 {
   fill: var(--muted);
@@ -1213,8 +1211,7 @@ button.primary:hover:not(:disabled) {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  input.switch::after,
-  .agent-ic svg {
+  input.switch::after {
     transition: none;
   }
 }

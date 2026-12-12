@@ -728,17 +728,13 @@
     }
   }
 
-  // Agent marks and motion. A mark is still: the lane row, its review name,
-  // and its token rate already show where an agent is working. Motion is
-  // kept to state changes (a review ending, a count settling), via the
-  // browser's own animation API, off under prefers-reduced-motion.
+  // Agent marks: still, at every size. A mark is identity, never a status
+  // light: the lane row, its review name, and its token rate already show
+  // where an agent is working, so a review ending does not pop, shake, or
+  // stagger the marks and rows that carry it. The one motion left is the
+  // switch thumb under .switch, whose travel is the state itself.
   var SVG_NS = "http://www.w3.org/2000/svg";
   var markSeq = 0;
-  var reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-
-  function motionOK() {
-    return !reducedMotion.matches && typeof Element.prototype.animate === "function";
-  }
 
   function svgEl(name, attrs) {
     var el = document.createElementNS(SVG_NS, name);
@@ -748,10 +744,13 @@
     return el;
   }
 
-  // The mark for one agent: its vendor logo from logos.js, or two
-  // overlapping shapes for a tool that has none. An agent label can carry a
-  // model and effort (tool:model@effort); the tool picks the logo. Gradient
-  // and mask ids are renamed per copy so two copies of a logo never share one.
+  // The mark for one agent: its vendor logo from logos.js, or a drawn
+  // fallback for a tool that has none: two overlapping squares at the page's
+  // own 2px corner, the blade's square and the arrowhead's field. A circle
+  // over a rounded rect would be the one stock icon glyph in an otherwise
+  // squared instrument. An agent label can carry a model and effort
+  // (tool:model@effort); the tool picks the logo. Gradient and mask ids are
+  // renamed per copy so two copies of a logo never share one.
   function agentMark(label) {
     var tool = String(label || "")
       .split(":")[0]
@@ -769,9 +768,11 @@
     }
     if (!svg) {
       svg = svgEl("svg", { viewBox: "0 0 24 24" });
-      svg.appendChild(svgEl("circle", { cx: "9.5", cy: "10", r: "6.5", class: "f1" }));
       svg.appendChild(
-        svgEl("rect", { x: "9", y: "9", width: "11", height: "11", rx: "2.5", class: "f2" }),
+        svgEl("rect", { x: "2", y: "2", width: "12", height: "12", rx: "2", class: "f1" }),
+      );
+      svg.appendChild(
+        svgEl("rect", { x: "10", y: "10", width: "12", height: "12", rx: "2", class: "f2" }),
       );
     }
     svg.setAttribute("aria-hidden", "true");
@@ -779,107 +780,17 @@
     return { el: wrap, svg: svg };
   }
 
-  // One review ended on this lane: a pop for a pass, a shake for a failure.
-  function flash(ui, bad) {
-    if (!motionOK()) {
-      return;
-    }
-    ui.mark.svg.animate(
-      bad
-        ? [
-            { transform: "translateX(-4px)" },
-            { transform: "translateX(4px)" },
-            { transform: "translateX(-3px)" },
-            { transform: "translateX(2px)" },
-            { transform: "translateX(0)" },
-          ]
-        : [{ transform: "scale(1.3)" }, { transform: "scale(1)" }],
-      { duration: bad ? 450 : 350, easing: bad ? "ease-out" : "cubic-bezier(0.34, 1.56, 0.64, 1)" },
-    );
-  }
-
-  // A number rolls to its new value instead of jumping. It always lands on
-  // the reported value, and with reduced motion it is set at once.
-  var counters = new Map();
+  // A count is reported, not performed: it takes the value the run
+  // reported, at once, so a polling tick never shows a number the run
+  // never had. The meter bar likewise takes its share directly; both were
+  // rolls and springs settling onto a reading that was already known.
   function countTo(el, target, fmt) {
-    var c = counters.get(el);
-    if (!c) {
-      c = { shown: 0, target: null, from: 0, t0: 0, raf: 0 };
-      counters.set(el, c);
-    }
-    if (c.target === target) {
-      return;
-    }
-    c.target = target;
-    c.from = c.shown;
-    c.t0 = performance.now();
-    if (!motionOK()) {
-      c.shown = target;
-      el.textContent = fmt(target);
-      return;
-    }
-    function step(now) {
-      var k = Math.min(1, (now - c.t0) / 700);
-      c.shown = c.from + (c.target - c.from) * (1 - (1 - k) ** 3);
-      el.textContent = fmt(Math.round(c.shown));
-      c.raf = k < 1 ? requestAnimationFrame(step) : 0;
-    }
-    if (!c.raf) {
-      c.raf = requestAnimationFrame(step);
-    }
+    el.textContent = fmt(target);
   }
 
-  // The progress bar is a damped spring toward the reported share. A target
-  // that moves while the bar is still travelling keeps its velocity, so the
-  // bar speeds up rather than restarting.
-  var SPRING = 90;
-  var DAMPING = 11;
-  var meter = {
-    parts: [
-      { el: meterOkEl, x: 0, v: 0, t: 0 },
-      { el: meterBadEl, x: 0, v: 0, t: 0 },
-    ],
-    raf: 0,
-    last: 0,
-  };
-
-  function stepMeter(now) {
-    var dt = meter.last ? Math.min(now - meter.last, 50) / 1000 : 0.016;
-    meter.last = now;
-    var moving = false;
-    for (var i = 0; i < meter.parts.length; i++) {
-      var m = meter.parts[i];
-      m.v += (SPRING * (m.t - m.x) - DAMPING * m.v) * dt;
-      m.x += m.v * dt;
-      if (Math.abs(m.t - m.x) < 0.02 && Math.abs(m.v) < 0.02) {
-        m.x = m.t;
-        m.v = 0;
-      } else {
-        moving = true;
-      }
-      m.el.style.width = `${Math.max(0, m.x)}%`;
-    }
-    meter.raf = moving ? requestAnimationFrame(stepMeter) : 0;
-    if (!moving) {
-      meter.last = 0;
-    }
-  }
-
-  function setMeter(ok, bad, snap) {
-    meter.parts[0].t = ok;
-    meter.parts[1].t = bad;
-    if (snap || !motionOK()) {
-      for (var i = 0; i < meter.parts.length; i++) {
-        var m = meter.parts[i];
-        m.x = m.t;
-        m.v = 0;
-        m.el.style.width = `${m.x}%`;
-      }
-      return;
-    }
-    if (!meter.raf) {
-      meter.raf = requestAnimationFrame(stepMeter);
-    }
+  function setMeter(ok, bad) {
+    meterOkEl.style.width = `${Math.max(0, Math.min(100, ok))}%`;
+    meterBadEl.style.width = `${Math.max(0, Math.min(100, bad))}%`;
   }
 
   function renderRail() {
@@ -1994,8 +1905,6 @@
       tr: tr,
       mark: agentMark(lane.agent),
       cells: [],
-      done: lane.done,
-      failed: lane.failed,
     };
     for (var c = 0; c < 7; c++) {
       var td = document.createElement("td");
@@ -2009,9 +1918,6 @@
     ui.label = document.createElement("span");
     ui.cells[0].appendChild(ui.label);
     liveAgentsBodyEl.appendChild(tr);
-    if (motionOK()) {
-      tr.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 350, easing: "ease-out" });
-    }
     lane.ui = ui;
     return ui;
   }
@@ -2034,12 +1940,6 @@
       setText(ui.cells[5], fmtTokens(lane.tokens + lane.liveTokens));
       setText(ui.cells[6], lane.rate > 0 ? String(lane.rate) : "n/a");
       ui.tr.classList.toggle("idle", !lane.review);
-
-      if (lane.done > ui.done) {
-        flash(ui, lane.failed > ui.failed);
-      }
-      ui.done = lane.done;
-      ui.failed = lane.failed;
     }
   }
 
@@ -2180,8 +2080,7 @@
     liveAgentsBodyEl.textContent = "";
     liveReviewListEl.textContent = "";
     liveFeedEl.textContent = "";
-    counters.clear();
-    setMeter(0, 0, true);
+    setMeter(0, 0);
   }
 
   function renderLive() {
