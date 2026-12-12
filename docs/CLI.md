@@ -224,7 +224,7 @@ and live settings the CLI cannot reproduce, including:
   an already exhausted launch loop limit on a resumed run.
 - Per-review paths, live agent routing, per-agent limits, budgets, and failure
   thresholds, and non-default weights when multiple agents would be exported.
-- A live USD budget, configured cost rates, cost accounting history,
+- A live USD budget, configured cost rates,
   adaptive policies, scheduled resume, or a temporary worker limit.
   A lone isolated worker also cannot export as `--jobs=1`, which starts
   in place.
