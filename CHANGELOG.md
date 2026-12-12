@@ -28,6 +28,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - Run > Live controls shares the terminal dashboard's review, agent,
   worker and settings menus, including history and preset export.
 
+### Fixed
+
+- Keep the Prometheus exporter in the parent process so microagent reviews can start with tracing enabled. Explicit OTLP metrics remain enabled.
+
 ## 1.63.0
 
 ### Added
