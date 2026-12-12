@@ -792,6 +792,7 @@ func TestWebTargetsFocusAndNames(t *testing.T) {
 		`aria-label="Commands to check out the branch and run there"`,
 		`id="branchCmdPre"`,
 		`id="liveFeedPauseBtn" type="button" class="quiet" aria-pressed="false"`,
+		`title="Commands to check out the branch and run there"`,
 	} {
 		if !strings.Contains(string(html), want) {
 			t.Errorf("index.html lost %q: skip link, jobs hint association, and branch-command name must stay", want)

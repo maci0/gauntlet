@@ -5,7 +5,6 @@ package runner
 
 import (
 	"encoding/json"
-	"math"
 	"strings"
 	"testing"
 )
@@ -53,8 +52,8 @@ func FuzzStreamBilling(f *testing.F) {
 		switch mode & 3 {
 		case 1:
 			got := measuredCost(json.RawMessage(input))
-			if got != nil && (*got < 0 || *got > math.MaxInt64) {
-				t.Fatalf("measuredCost(%q) = %d, outside [0, MaxInt64]", input, *got)
+			if got != nil && *got < 0 {
+				t.Fatalf("measuredCost(%q) = %d, negative", input, *got)
 			}
 			// A JSON number's cost is the exact value rounded up to
 			// nanodollars: re-deriving a small accepted charge from

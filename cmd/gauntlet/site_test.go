@@ -212,7 +212,7 @@ func TestShippedReviewCountsMatchBundled(t *testing.T) {
 	re := regexp.MustCompile(`(\d+)`)
 	for _, c := range claims {
 		text := readRepoFile(t, c.path)
-		for _, line := range strings.Split(text, "\n") {
+		for line := range strings.SplitSeq(text, "\n") {
 			if !strings.Contains(line, c.needle) {
 				continue
 			}

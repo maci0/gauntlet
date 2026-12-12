@@ -489,20 +489,20 @@ const webGzipMinBytes = 1024
 // not buffer for compression, and loopback JSON is costlier to compress
 // per poll than to send).
 func webAcceptsGzip(r *http.Request) bool {
-	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+	for part := range strings.SplitSeq(r.Header.Get("Accept-Encoding"), ",") {
 		tok := strings.TrimSpace(part)
 		if tok == "gzip" || tok == "*" {
 			return true
 		}
-		if strings.HasPrefix(tok, "gzip;") {
-			q := strings.TrimSpace(strings.TrimPrefix(tok, "gzip;"))
+		if after, ok := strings.CutPrefix(tok, "gzip;"); ok {
+			q := strings.TrimSpace(after)
 			if q == "q=0" || q == "q=0.0" || q == "q=0.00" || q == "q=0.000" {
 				continue
 			}
 			return true
 		}
-		if strings.HasPrefix(tok, "*;") {
-			q := strings.TrimSpace(strings.TrimPrefix(tok, "*;"))
+		if after, ok := strings.CutPrefix(tok, "*;"); ok {
+			q := strings.TrimSpace(after)
 			if q != "q=0" && q != "q=0.0" && q != "q=0.00" && q != "q=0.000" {
 				return true
 			}
