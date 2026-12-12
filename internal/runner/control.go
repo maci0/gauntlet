@@ -566,20 +566,6 @@ func (r *Runner) dispatchStopped(ctx context.Context) bool {
 	return ctx.Err() != nil || r.soft.Load() || r.finish.Load() || r.budgetStop.Load() || r.budgetExhausted() != ""
 }
 
-func (r *Runner) waitControl(ctx context.Context) bool {
-	for !r.dispatchStopped(ctx) {
-		r.pendingMu.Lock()
-		paused := r.live.paused
-		wake := r.controlWakeLocked()
-		r.pendingMu.Unlock()
-		if !paused {
-			return true
-		}
-		r.waitSchedule(ctx, wake, time.Time{})
-	}
-	return false
-}
-
 func (r *Runner) waitSchedule(ctx context.Context, wake <-chan struct{}, until time.Time) {
 	if r.dispatchStopped(ctx) {
 		return

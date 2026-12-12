@@ -12,6 +12,23 @@ import (
 	"github.com/maci0/gauntlet/internal/agent"
 )
 
+// waitControl waits out a pause: it reports whether dispatch may proceed
+// (not paused, not stopped). Test-only helper: production dispatch waits
+// inline in takeControlled and waitOpenSequential.
+func (r *Runner) waitControl(ctx context.Context) bool {
+	for !r.dispatchStopped(ctx) {
+		r.pendingMu.Lock()
+		paused := r.live.paused
+		wake := r.controlWakeLocked()
+		r.pendingMu.Unlock()
+		if !paused {
+			return true
+		}
+		r.waitSchedule(ctx, wake, time.Time{})
+	}
+	return false
+}
+
 func TestWaitControlUnblocksPausedDispatch(t *testing.T) {
 	for _, action := range []string{"resume", "cancel", "stop", "finish"} {
 		t.Run(action, func(t *testing.T) {
