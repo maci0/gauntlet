@@ -242,10 +242,29 @@ jobs:
 
       # make release runs the suite, which fails the WebP and mark render
       # proofs on a CI runner without ffmpeg and rsvg-convert (see ci.yml).
+      # Stamped and version-recorded like ci.yml's install steps: an apt
+      # failure under `bash -e` otherwise leaves no elapsed line and no
+      # record of which ffmpeg the release suite decoded with, so a tag
+      # that fails here names neither its cost nor its tool.
       - name: install image tools
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ffmpeg librsvg2-bin
+          set +e
+          started=$(date +%s)
+          rc=0
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+              --no-install-recommends ffmpeg librsvg2-bin || rc=$?
+          fi
+          if [ "$rc" -eq 0 ]; then
+            ffmpeg -hide_banner -version || rc=$?
+          fi
+          if [ "$rc" -eq 0 ]; then
+            rsvg-convert --version || rc=$?
+          fi
+          elapsed=$(( $(date +%s) - started ))
+          echo "release install image tools: wall ${elapsed}s started ${started}"
+          exit "$rc"
 
       - name: Build every platform
         run: |

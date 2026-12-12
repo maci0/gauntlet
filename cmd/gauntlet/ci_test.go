@@ -1728,6 +1728,7 @@ func TestReleaseStepsAreStampedLikeTheGoGate(t *testing.T) {
 		"tag guard: wall",
 		"release build: wall",
 		"release smoke: wall",
+		"release install image tools: wall",
 		"make release VERSION=",
 	} {
 		if n := strings.Count(text, want); n != 1 {
@@ -1738,6 +1739,59 @@ func TestReleaseStepsAreStampedLikeTheGoGate(t *testing.T) {
 		t.Error("release.yml still runs make release unstamped: a one-line gate step prints no start/elapsed on failure")
 	}
 	testStampedStepsFailClosed(t, "release.yml", text)
+}
+
+// The image-tool installs are the one unpinned fetch left in the workflows:
+// apt and brew resolve against the runner image's package state, unlike the
+// SHA-pinned actions and the version-pinned Go, uv, ruff, and wrangler pins
+// elsewhere. What keeps that honest is recording what landed and not
+// letting the package manager widen the fetch on its own: the macOS leg
+// sets HOMEBREW_NO_AUTO_UPDATE=1 so `brew install` does not first run
+// `brew update` and re-resolve the tap that week, and every apt leg runs
+// noninteractive so a debconf prompt cannot hang a runner until the job
+// timeout. The Linux and release legs print the ffmpeg and rsvg-convert
+// versions they installed, so a rollout that changes what the image
+// proofs decode with is visible in the log; the release leg is stamped
+// like the other gate steps for the same reason.
+func TestWorkflowImageToolInstallsRecordWhatLanded(t *testing.T) {
+	ci := workflowText(t, "ci.yml")
+	for _, want := range []string{
+		"HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg librsvg shellcheck",
+		"sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq",
+		"sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg librsvg2-bin",
+	} {
+		if n := strings.Count(ci, want); n != 1 {
+			t.Errorf("ci.yml has %d %q lines, want 1: the image-tool install must not widen its own fetch or prompt", n, want)
+		}
+	}
+	// No bare brew or sudo apt-get install may survive beside the closed
+	// spellings: a second, unclosed copy would be the one that runs.
+	for _, bare := range []string{
+		"\n          brew install ",
+		"\n          sudo apt-get ",
+	} {
+		if strings.Contains(ci, bare) {
+			t.Errorf("ci.yml still carries a bare %q install line; close it like its sibling", strings.TrimSpace(bare))
+		}
+	}
+	release := workflowText(t, "release.yml")
+	for _, want := range []string{
+		"sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq",
+		// Folded: the unfolded line with its `|| rc=$?` capture passes
+		// yamllint's 120-column cap (.yamllint), so the capture rides the
+		// continuation line the cap allows.
+		"sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \\\n              --no-install-recommends ffmpeg librsvg2-bin || rc=$?",
+		"ffmpeg -hide_banner -version",
+		"rsvg-convert --version",
+		"release install image tools: wall",
+	} {
+		if n := strings.Count(release, want); n != 1 {
+			t.Errorf("release.yml has %d %q lines, want 1: the release install must record the tools it decoded the tag's proofs with", n, want)
+		}
+	}
+	if strings.Contains(release, "\n          sudo apt-get ") {
+		t.Error("release.yml still carries a bare sudo apt-get install line; close it like ci.yml's")
+	}
 }
 
 // The install script is the only path that puts a release binary

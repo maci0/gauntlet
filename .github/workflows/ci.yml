@@ -78,14 +78,21 @@ jobs:
       - name: install image tools (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ffmpeg librsvg2-bin
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg librsvg2-bin
           ffmpeg -hide_banner -version
           rsvg-convert --version
       - name: install image and lint tools (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install ffmpeg librsvg shellcheck
+          # HOMEBREW_NO_AUTO_UPDATE: a plain `brew install` first runs
+          # `brew update`, which re-resolves the whole tap against whatever
+          # upstream published that week, so the versions recorded below
+          # would describe a tap this job fetched as a side effect rather
+          # than the runner image's pinned one, and the minutes it spends
+          # updating are spent on every matrix cell. The formulae this
+          # step installs are the image's; the update buys nothing here.
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg librsvg shellcheck
           ffmpeg -hide_banner -version
           rsvg-convert --version
           # Record the shellcheck this leg lints with, like the Linux leg
