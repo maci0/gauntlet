@@ -62,11 +62,11 @@ func TestJournalRedactsIdentityFromTextAndAgent(t *testing.T) {
 	ev := journaledEvent(runner.Event{
 		Kind:  runner.EvCommit,
 		Dir:   home + "/src/gauntlet",
-		Agent: home + "/bin/myagent",
+		Agent: "alice@myhost",
 		Text:  "fatal: unable to auto-detect email address (got 'alice@myhost.(none)'): sign as plain@example.test at https://alice:hunter2secret@example.com/repo.git",
 	})
-	if ev.Agent != "~/bin/myagent" {
-		t.Fatalf("agent = %q, want %q", ev.Agent, "~/bin/myagent")
+	if ev.Agent != "[redacted]" {
+		t.Fatalf("agent = %q, want %q", ev.Agent, "[redacted]")
 	}
 	if want := "fatal: unable to auto-detect email address (got '[redacted]'): sign as [redacted] at https://example.com/repo.git"; ev.Text != want {
 		t.Fatalf("event text = %q, want %q", ev.Text, want)

@@ -1629,7 +1629,10 @@ func journaledEvent(ev runner.Event) runner.Event {
 		ev.Text = redactJournalText(runx.RedactSecrets(ev.Text)) // secrets first: the email pass would eat a URL's host as a false address's domain
 	}
 	if ev.Agent != "" {
-		ev.Agent = normalize.RedactHome(ev.Agent)
+		// The scalar Agent is the same tool:model@effort label Agents
+		// carries, so it takes the same pass: a gateway-pinned model id
+		// can carry an address RedactHome alone would leave standing.
+		ev.Agent = redactJournalText(runx.RedactSecrets(ev.Agent))
 	}
 	// Agents is the run list (tool:model@effort), URL the PR link, and
 	// Branch/Base the stack names: a model id or a branch cut from a

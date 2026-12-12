@@ -566,6 +566,15 @@ func agentLabel(label string) string {
 	return normalize.RedactEmails(normalize.RedactHome(label))
 }
 
+// reviewName is the review stem this exporter may name, shortened the
+// same way as agentLabel: a stem is a file name in the reviewed tree,
+// and nothing in discovery keeps an address-shaped stem out, so one
+// named alice@myhost-review.md would otherwise carry the address into
+// every OTLP span and scrape series.
+func reviewName(name string) string {
+	return normalize.RedactEmails(normalize.RedactHome(name))
+}
+
 func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 	// Unchanged readings are the repeated-tick case: usageWatch only
 	// republishes on growth, but a review-end replays the last reading, and
@@ -578,12 +587,12 @@ func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if ev.Tokens > o.tokens {
-		p := point{agentLabel(ev.Agent), ev.Review, "output"}
+		p := point{agentLabel(ev.Agent), reviewName(ev.Review), "output"}
 		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(ev.Tokens, o.tokens))
 		o.tokens = ev.Tokens
 	}
 	if ev.Thinking > o.thinking {
-		p := point{agentLabel(ev.Agent), ev.Review, "thinking"}
+		p := point{agentLabel(ev.Agent), reviewName(ev.Review), "thinking"}
 		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(ev.Thinking, o.thinking))
 		o.thinking = ev.Thinking
 	}
@@ -615,7 +624,7 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	attrs := []kv{
 		str("gen_ai.operation.name", "invoke_agent"),
 		str("gen_ai.agent.name", agentLabel(ev.Agent)),
-		str("gauntlet.review", ev.Review),
+		str("gauntlet.review", reviewName(ev.Review)),
 		num("gauntlet.attempt", int64(ev.Attempt)),
 		num("gauntlet.loop", int64(ev.Loop)),
 		str("gauntlet.status", string(ev.Status)),
@@ -635,7 +644,7 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	if ev.Status.Failed() {
 		s.Status = &spanStatus{Code: statusCodeError}
 	}
-	p := point{agentLabel(ev.Agent), ev.Review, string(ev.Status)}
+	p := point{agentLabel(ev.Agent), reviewName(ev.Review), string(ev.Status)}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.queue(s)

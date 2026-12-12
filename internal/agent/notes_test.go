@@ -5,6 +5,7 @@ package agent
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode"
@@ -256,6 +257,20 @@ func TestParseSkip(t *testing.T) {
 	reason, ok := ParseSkip([]byte("RESULT: skipped (GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz012345)\n"))
 	if !ok || strings.Contains(reason, "ghp_") || !strings.Contains(reason, runx.Redacted) {
 		t.Errorf("ParseSkip kept a credential: %q, %v", reason, ok)
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	t.Setenv("HOME", home)
+	if reason, ok := ParseSkip([]byte("RESULT: skipped (alice@myhost saw " + home + "/x.go)\n")); ok && (strings.Contains(reason, "alice@myhost") || strings.Contains(reason, home)) {
+		t.Errorf("ParseSkip kept an identity: %q", reason)
+	}
+	subject := ParseSubject([]byte("SUBJECT: fix alice@myhost bug in " + home + "/x.go\n"))
+	if strings.Contains(subject, "alice@myhost") || strings.Contains(subject, home) {
+		t.Errorf("ParseSubject kept an identity: %q", subject)
+	}
+	for _, n := range ParseFileNotes([]byte("PATH: src/x.go: fixed by alice@myhost in " + home + "/x.go\n")) {
+		if strings.Contains(n.Note, "alice@myhost") || strings.Contains(n.Note, home) {
+			t.Errorf("ParseFileNotes kept an identity: %+v", n)
+		}
 	}
 }
 

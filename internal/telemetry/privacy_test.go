@@ -26,14 +26,18 @@ func TestAgentLabelStaysOutOfTelemetry(t *testing.T) {
 		t.Fatalf("FromEnv = %v, %v", tel, err)
 	}
 	label := "tool:" + home + "/model alice@myhost"
+	review := "alice@myhost-review"
 	now := time.Now()
 	ch := make(chan runner.Event, 2)
-	ch <- runner.Event{Kind: runner.EvReviewStart, Review: "sec-review", Agent: label, Time: now}
-	ch <- runner.Event{Kind: runner.EvReviewEnd, Review: "sec-review", Agent: label, Time: now.Add(time.Second), Status: runner.StatusOK, Tokens: 3, Elapsed: 1}
+	ch <- runner.Event{Kind: runner.EvReviewStart, Review: review, Agent: label, Time: now}
+	ch <- runner.Event{Kind: runner.EvReviewEnd, Review: review, Agent: label, Time: now.Add(time.Second), Status: runner.StatusOK, Tokens: 3, Elapsed: 1}
 	close(ch)
 	tel.Consume(ch)
 	if got := agentLabel(label); got != "tool:~/model [redacted]" {
 		t.Fatalf("agentLabel = %q", got)
+	}
+	if got := reviewName(review); got != "[redacted]" {
+		t.Fatalf("reviewName = %q", got)
 	}
 	body := tel.exposition()
 	if strings.Contains(body, home) || strings.Contains(body, "alice@myhost") {
@@ -44,10 +48,23 @@ func TestAgentLabelStaysOutOfTelemetry(t *testing.T) {
 		if p.agent == label {
 			t.Fatalf("token series keyed on the raw label: %v", p)
 		}
+		if p.review == review {
+			t.Fatalf("token series keyed on the raw review stem: %v", p)
+		}
 	}
 	for p := range tel.reviews {
 		if p.agent == label {
 			t.Fatalf("review series keyed on the raw label: %v", p)
+		}
+		if p.review == review {
+			t.Fatalf("review series keyed on the raw review stem: %v", p)
+		}
+	}
+	for _, s := range tel.spans {
+		for _, a := range s.Attributes {
+			if v, ok := a.Value["stringValue"]; ok && (strings.Contains(v, "alice@myhost") || strings.Contains(v, home)) {
+				t.Fatalf("span attribute %s names the operator: %s", a.Key, v)
+			}
 		}
 	}
 	tel.mu.Unlock()

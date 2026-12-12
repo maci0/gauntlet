@@ -208,6 +208,13 @@ func matchWord(s, word string) (string, string, bool) {
 // the UTF-8 encoding of anything past ASCII.
 func cleanReportedLine(s string, maxRunes int) string {
 	s = runx.RedactSecrets(s)
+	// Identity goes with the credentials: these lines persist as the
+	// commit subject and the PR title and body, the copies that leave
+	// the machine, so an address or the operator's home path an agent
+	// echoed from its prompt or its working tree is shortened here the
+	// way the journal shortens its own copy. Home before addresses, so
+	// a path is shortened whole rather than leaving an account fragment.
+	s = normalize.RedactEmails(normalize.RedactHome(s))
 	s = strings.Map(func(r rune) rune {
 		if r == ' ' {
 			return r
