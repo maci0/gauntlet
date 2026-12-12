@@ -339,6 +339,13 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	cmd := exec.Command(o.Argv[0], o.Argv[1:]...)
 	cmd.Dir = o.Dir
 	cmd.Env = append(append(runx.EnvIn(o.Dir), o.ACPEnv...), o.Env...)
+	if o.Tool == "microagent" {
+		for i, entry := range cmd.Env {
+			if value, ok := strings.CutPrefix(entry, "OTEL_METRICS_EXPORTER="); ok {
+				cmd.Env[i] = childMetrics(value)
+			}
+		}
+	}
 	cmd.Stdin = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if !o.NoSandbox {
@@ -1068,4 +1075,27 @@ func lastNote(out []byte) string {
 			return ""
 		}
 	}
+}
+
+// Only the parent serves Prometheus. Preserve OTLP when both exporters are enabled.
+func childMetrics(value string) string {
+	const key = "OTEL_METRICS_EXPORTER="
+	prom, otlp := false, false
+	for part := range strings.SplitSeq(value, ",") {
+		switch strings.TrimSpace(part) {
+		case "prometheus":
+			prom = true
+		case "otlp":
+			otlp = true
+		default:
+			return key + value
+		}
+	}
+	if otlp {
+		return key + "otlp"
+	}
+	if prom {
+		return key + "none"
+	}
+	return key + value
 }

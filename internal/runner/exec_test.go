@@ -824,3 +824,11 @@ func TestStreamFeedJoinsReasoningFragmentsIntoLines(t *testing.T) {
 // at once and the sleeper runs in a session of its own. macOS has no setsid
 // binary, and perl ships on both supported platforms.
 const detachSleep = `perl -MPOSIX -e 'fork and exit; POSIX::setsid(); exec @ARGV' sleep 20`
+
+func TestChildMetrics(t *testing.T) {
+	for input, want := range map[string]string{"prometheus": "none", "otlp, prometheus": "otlp", "prometheus,otlp": "otlp", "none": "none", "otlp": "otlp", "bad": "bad"} {
+		if got := childMetrics(input); got != "OTEL_METRICS_EXPORTER="+want {
+			t.Errorf("%q: %q", input, got)
+		}
+	}
+}
