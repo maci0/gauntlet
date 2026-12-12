@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -175,5 +176,62 @@ func TestTakenPortWarnsAndContinues(t *testing.T) {
 	}
 	if len(warned) != 1 || !strings.Contains(warned[0], port) {
 		t.Fatalf("warned = %q, want one line naming port %s", warned, port)
+	}
+}
+
+// An OTLP endpoint that redirects must not carry the configured
+// Authorization header to the redirect target: the target is chosen by
+// whoever answered the endpoint, not by the operator who set the header.
+func TestPostRefusesRedirectAndKeepsHeaders(t *testing.T) {
+	var leaked string
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer evil.Close()
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, evil.URL+"/v1/metrics", http.StatusTemporaryRedirect)
+	}))
+	defer first.Close()
+	tel := &Telemetry{
+		headers: map[string]string{"Authorization": "Bearer s3cret"},
+		client:  &http.Client{Timeout: 5 * time.Second, CheckRedirect: refuseRedirect},
+	}
+	err := tel.post(t.Context(), first.URL+"/v1/metrics", map[string]any{"k": "v"})
+	if err == nil || !strings.Contains(err.Error(), "redirect") {
+		t.Fatalf("post err = %v, want a refused redirect", err)
+	}
+	if leaked != "" {
+		t.Fatalf("redirect target received Authorization %q", leaked)
+	}
+}
+
+// A rebinding page reaches the loopback socket with its own name as Host;
+// the scrape endpoint refuses any Host that does not name the listener.
+func TestScrapeRejectsForeignHost(t *testing.T) {
+	clearEnv(t)
+	port := freePort(t)
+	t.Setenv(envPromPort, port)
+	tel, err := FromEnv("1.2.3")
+	if err != nil || tel == nil {
+		t.Fatalf("FromEnv = %v, %v", tel, err)
+	}
+	tel.Start(time.Now, func(s string) { t.Errorf("warned: %s", s) })
+	defer tel.Close()
+	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+port+"/metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "evil.example:" + port
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("foreign Host scrape = %d, want 403", resp.StatusCode)
+	}
+	if resp2, _ := get(t, "http://127.0.0.1:"+port+"/metrics"); resp2.StatusCode != http.StatusOK {
+		t.Fatalf("loopback scrape = %d, want 200", resp2.StatusCode)
 	}
 }

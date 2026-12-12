@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -30,6 +31,40 @@ var durationBoundLabels = func() []string {
 	}
 	return labels
 }()
+
+// serveMetricsHostFenced refuses a scrape whose Host does not name this
+// listener, the same DNS-rebinding fence the web UI applies: the bind is
+// loopback, so any browser page that rebinds its name to 127.0.0.1 reaches
+// the socket, and a Host naming the listener is what a same-machine
+// scraper sends. A missing port is accepted only on port 80.
+func (t *Telemetry) serveMetricsHostFenced(w http.ResponseWriter, r *http.Request) {
+	if !loopbackAuthority(r.Host, t.promAddr) {
+		http.Error(w, "host not allowed", http.StatusForbidden)
+		return
+	}
+	t.serveMetrics(w, r)
+}
+
+// loopbackAuthority reports whether authority names listenAddr (host:port):
+// the port must match and the host must be loopback (localhost or a
+// loopback IP), which is every spelling a loopback bind accepts.
+func loopbackAuthority(authority, listenAddr string) bool {
+	_, listenPort, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return false
+	}
+	host, port, err := net.SplitHostPort(authority)
+	if err != nil {
+		if listenPort != "80" {
+			return false
+		}
+		host, port = strings.Trim(authority, "[]"), "80"
+	}
+	if port != listenPort {
+		return false
+	}
+	return strings.EqualFold(host, "localhost") || loopback(host)
+}
 
 // serveMetrics writes the instruments in the text exposition format, under
 // the names a collector derives from the OTLP push: dots become underscores,

@@ -231,7 +231,7 @@ func FromEnv(version string) (*Telemetry, error) {
 		tracesURL: tracesURL, metricsURL: metricsURL, promAddr: promAddr,
 		headers: headers, interval: interval,
 		scope:   map[string]string{"name": "gauntlet", "version": version},
-		client:  &http.Client{Timeout: exportTimeout},
+		client:  &http.Client{Timeout: exportTimeout, CheckRedirect: refuseRedirect},
 		traceID: newID(16), runSpanID: newID(8),
 		open:   map[reviewKey]*openReview{},
 		tokens: map[point]int64{}, reviews: map[point]int64{}, durations: map[point]*histogram{},
@@ -340,7 +340,7 @@ func (t *Telemetry) Start(now func() time.Time, warn func(string)) {
 		return
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /metrics", t.serveMetrics)
+	mux.HandleFunc("GET /metrics", t.serveMetricsHostFenced)
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: exportTimeout}
 	t.mu.Lock()
 	t.server = server
@@ -767,6 +767,15 @@ func (t *Telemetry) post(ctx context.Context, url string, body any) error {
 		return fmt.Errorf("POST %s: %s", req.URL.Redacted(), resp.Status)
 	}
 	return err
+}
+
+// refuseRedirect stops an OTLP export from following a redirect: the
+// redirect target is chosen by whoever answered the configured endpoint,
+// and following it would carry the configured headers -- usually a bearer
+// token -- to a host the operator never named. A collector that wants a
+// redirect can name the final URL as the endpoint instead.
+func refuseRedirect(req *http.Request, via []*http.Request) error {
+	return fmt.Errorf("redirect to %s refused", req.URL.Redacted())
 }
 
 type kv struct {
