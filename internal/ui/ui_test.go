@@ -248,8 +248,13 @@ func TestUsageRateReplay(t *testing.T) {
 		cfg := demoConfig()
 		cfg.Agents = configured
 		m := newModel(cfg)
+		// The rate window runs on the model's arrival clock, so the replay
+		// advances m.now alongside the stamps: start at Started, usage 10s
+		// of model time later, whatever ev.Time carries.
 		for i, label := range []string{"first", "second", "third"} {
+			m.now = cfg.Started
 			m.Update(eventMsg{Kind: runner.EvReviewStart, Review: label, Agent: label, Time: cfg.Started})
+			m.now = cfg.Started.Add(10 * time.Second)
 			m.Update(eventMsg{Kind: runner.EvUsage, Agent: label, Tokens: i + 1, Time: cfg.Started.Add(10 * time.Second)})
 		}
 		if got, want := math.Float64bits(m.liveRate), uint64(0x3fe3333333333334); got != want {
@@ -487,7 +492,13 @@ func TestHiddenAgentsAreAnnouncedNotSilent(t *testing.T) {
 func TestLiveTokenRateIsMeasuredNotInvented(t *testing.T) {
 	m := newModel(demoConfig())
 	m.w, m.h, m.ready = 120, 40, true
+	// The rate window runs on the arrival (model) clock, so the replay
+	// drives m.now with each event's stamp: the same measured intervals
+	// the ev.Time stamps carried before sampleRate read them.
 	for _, ev := range demoEvents() {
+		if !ev.Time.IsZero() {
+			m.now = ev.Time
+		}
 		m.apply(ev)
 	}
 	lane := m.lanes["codex:gpt-5"]
@@ -2523,6 +2534,31 @@ func TestLaneElapsedRunsOnTheModelClock(t *testing.T) {
 	got := stripANSI(m.View())
 	if !strings.Contains(got, "1m30s") {
 		t.Fatalf("the lane does not show the 90 seconds since the model clock:\n%s", got)
+	}
+}
+
+// The lane rate window runs on the model's arrival clock, not on each
+// usage event's wall stamp: a stamp an hour off the model clock (a stepped
+// clock, a replayed journal) must not stretch the denominator the measured
+// delta divides by. The seed report at the model clock and a growing
+// report one model-second later measure 1000 tok/s whatever ev.Time says.
+func TestLaneRateRunsOnTheModelClock(t *testing.T) {
+	m := newModel(demoConfig())
+	m.w, m.h, m.ready = 120, 40, true
+	m.now = m.cfg.Started
+	m.apply(runner.Event{Kind: runner.EvReviewStart, Review: "sec-review",
+		Agent: "claude", Time: m.now.Add(-time.Hour)})
+	m.apply(runner.Event{Kind: runner.EvUsage, Review: "sec-review",
+		Agent: "claude", Tokens: 0, Time: m.now.Add(-time.Hour)})
+	m.now = m.cfg.Started.Add(time.Second)
+	m.apply(runner.Event{Kind: runner.EvUsage, Review: "sec-review",
+		Agent: "claude", Tokens: 1000, Time: m.now.Add(-time.Hour)})
+	l := m.lane("claude")
+	if l.tokenRate != 1000 {
+		t.Fatalf("lane rate = %v, want 1000 over the model second", l.tokenRate)
+	}
+	if !l.lastAt.Equal(m.now) {
+		t.Fatalf("lane baseline is %v, want the model clock %v", l.lastAt, m.now)
 	}
 }
 

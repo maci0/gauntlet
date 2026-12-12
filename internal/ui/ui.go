@@ -911,17 +911,32 @@ func (m *model) apply(ev runner.Event) {
 			l.review, l.start, l.attempt = ev.Review, m.now, ev.Attempt
 			l.liveTokens, l.liveThinking, l.lastTokens, l.tokenRate = 0, 0, 0, 0
 			l.liveReported = false
-			l.lastAt, l.lastThinkAt = ev.Time, time.Time{}
+			// lastAt seeds on the same clock sampleRate reads (m.now in
+			// EvUsage), not ev.Time, so the first window is not measured
+			// across two clocks. Zero when m.now is unset: sampleRate
+			// treats a zero baseline as no measurement, as before.
+			l.lastAt, l.lastThinkAt = m.now, time.Time{}
 			m.liveRate = m.aggregateRate()
 		}
 
 	case runner.EvUsage:
 		if l := m.lane(m.laneKey(ev)); l != nil {
+			// The rate window runs on the model's clock at arrival, for the
+			// same reason lane.start does: ev.Time is a wall stamp off the
+			// run clock, and a step in it (an NTP correction, a DST offset
+			// change, a stamp against m.now's zone) stretches or rewinds
+			// the denominator the rate divides by. m.now is refreshed by
+			// the tick at most one redraw stale, which bounds the window
+			// error the way it bounds lane.start's.
+			at := m.now
+			if at.IsZero() {
+				at = ev.Time
+			}
 			// A figure past the parser bound is no measurement: storing it
 			// would make the next delta overflow into a phantom rate.
 			if ev.Thinking > l.liveThinking && boundedToken(0, ev.Thinking) == ev.Thinking {
 				l.liveThinking = ev.Thinking
-				l.lastThinkAt = ev.Time
+				l.lastThinkAt = at
 			}
 			tokens := ev.Tokens
 			if boundedToken(0, tokens) != tokens {
@@ -929,7 +944,7 @@ func (m *model) apply(ev runner.Event) {
 			}
 			l.liveTokens = tokens
 			l.liveReported = true
-			l.sampleRate(tokens, ev.Time)
+			l.sampleRate(tokens, at)
 			m.liveRate = m.aggregateRate()
 		}
 	case runner.EvReviewEnd:

@@ -741,6 +741,10 @@ func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 		"fmtElapsed(Date.now() -",
 		"fmtElapsed(live.endedAt - live.startedAt)",
 		"ls.start = Date.now()",
+		// The token-rate window read the server's wall stamp (ev.ts): two
+		// hosts' clocks step independently, so the denominator jumped with
+		// either one's NTP/DST step instead of measuring arrival spans.
+		"ev.ts ? Date.parse(ev.ts) : 0",
 	} {
 		if strings.Contains(string(js), bad) {
 			t.Errorf("app.js still measures elapsed with the wall clock: %q", bad)
@@ -749,6 +753,11 @@ func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 	if !strings.Contains(string(js), "function monoNow()") ||
 		!strings.Contains(string(js), "performance.now()") {
 		t.Error("app.js lost the monotonic elapsed clock (performance.now)")
+	}
+	// The token-rate window is the same rule applied to a span measured
+	// from server stamps: it reads the arrival monotonic reading.
+	if !strings.Contains(string(js), "var t = monoNow();") {
+		t.Error("app.js lost the monotonic token-rate window (var t = monoNow())")
 	}
 	// Whole-string integer reads: parseInt("1e3") is 1, so a number field
 	// spelling 1000 in exponent form launched --token-budget=1, and

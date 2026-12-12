@@ -1763,8 +1763,9 @@
   // by the step, or freeze it backwards, while the run itself took the
   // monotonic span. performance.now() has no epoch and no zone, which is
   // all an elapsed reading needs. Date.now() stays only where a wall
-  // instant is the value itself (retry-after token-rate windows read the
-  // server's ts, the launch idempotency fallback wants uniqueness).
+  // instant is the value itself (the launch idempotency fallback wants
+  // uniqueness); every measured span, including the token-rate windows,
+  // runs on this clock at arrival.
   function monoNow() {
     return performance.now();
   }
@@ -2076,8 +2077,14 @@
       case "usage": {
         var lu = liveLane(ev);
         lu.liveTokens = ev.tokens || 0;
-        var t = ev.ts ? Date.parse(ev.ts) : 0;
-        if (t && lu.lastAt && t - lu.lastAt >= 500) {
+        // The rate window is measured on this page's monotonic clock at
+        // arrival, not on the server's wall stamp (ev.ts): the two clocks
+        // step independently, so an NTP correction or a DST offset shift
+        // on either host would stretch or rewind the denominator (and a
+        // replayed journal's stamps compress it to nothing). Arrival
+        // time is the span the tokens actually accrued over as seen here.
+        var t = monoNow();
+        if (lu.lastAt && t - lu.lastAt >= 500) {
           // Only growth over the window is a rate: a smaller cumulative
           // report (retry reset, replay) would round to a negative rate
           // the cell reads as unmeasured anyway (rate > 0), yet it would
@@ -2091,10 +2098,8 @@
             lu.rate = 0;
           }
         }
-        if (t) {
-          lu.lastTokens = lu.liveTokens;
-          lu.lastAt = t;
-        }
+        lu.lastTokens = lu.liveTokens;
+        lu.lastAt = t;
         break;
       }
       case "review_end": {

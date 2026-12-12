@@ -19,6 +19,11 @@ func staticFrame(cfg Config, events []runner.Event, w, h int) string {
 	mod := newModel(cfg)
 	mod.w, mod.h, mod.ready = w, h, true
 	for _, ev := range events {
+		// Drive the arrival clock with each stamp, as a live dashboard's
+		// ticks would: EvUsage windows are measured on m.now at apply.
+		if !ev.Time.IsZero() {
+			mod.now = ev.Time
+		}
 		mod.apply(ev)
 	}
 	mod.now = mod.cfg.Started.Add(90 * time.Second)
