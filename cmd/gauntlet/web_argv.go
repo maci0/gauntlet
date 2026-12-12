@@ -127,8 +127,10 @@ type webReviewGroup struct {
 // defaults.
 func buildWebArgv(st webState, ctx webBuildCtx) (argv []string, blocked string) {
 	// Server-side clamp, as pick clamps its stepper: the form's client-side
-	// limit is not a boundary a direct API caller respects.
-	jobs := max(st.Jobs, 1)
+	// limit is not a boundary a direct API caller respects. The parser's
+	// maxJobs ceiling bounds it too, so a CPU count above it (or none
+	// advertised) never emits a --jobs the parser refuses.
+	jobs := min(max(st.Jobs, 1), maxJobs)
 	if ctx.CPUs > 0 && jobs > ctx.CPUs {
 		jobs = ctx.CPUs
 	}

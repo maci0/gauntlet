@@ -54,6 +54,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   ran. Both are `:=` now, like every other byte-changing pin; a
   command-line `make build BUILD_MODE=...` or `make fmt GOFMT=...` still
   wins over the file.
+- The web launch builder now clamps `--jobs` to the parser's 64-lane ceiling as well as to the advertised CPU count, so a direct API post above the ceiling (or with no CPU count advertised) previews and launches the clamped run instead of emitting a `--jobs` the flag parser refuses.
 - The dashboard's rail, set-chip, review-count, suggestion-weight, live-tab,
   and paused-feed counts now group through the same browser-locale
   `Intl.NumberFormat` as its token and lane counts, instead of raw digits
