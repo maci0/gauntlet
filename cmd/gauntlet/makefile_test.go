@@ -475,6 +475,14 @@ func TestAgentsMdDocumentsTheThreeTagSets(t *testing.T) {
 	if strings.Contains(text, "drop both") {
 		t.Fatal("AGENTS.md must not treat TAGS=notoktop as dropping toktop and sqlite together; TAGS= is the sqlite-off build")
 	}
+	// `TAGS=notoktop` alone carries no `sqlite` tag either, so its build
+	// reports crush as reading nothing (see `crushNote`); only a build
+	// carrying both tags reads crush's database. Naming the bare
+	// notoktop build as keeping crush usage would send a contributor to
+	// a mode that has no driver in it.
+	if !strings.Contains(text, "carrying both tags") {
+		t.Fatal("AGENTS.md must say the sqlite driver reads crush only in a build carrying both tags")
+	}
 }
 
 // CLAUDE.md is the same rules file for a different host, and a copy of it

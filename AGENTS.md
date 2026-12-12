@@ -1,7 +1,7 @@
 # gauntlet: project conventions
 
 The Go implementation of gauntlet, dispatching bundled review prompts to installed AI
-coding agents, which apply fixes to the working tree. `TAGS` selects the tag set (`sqlite` by default): `TAGS=notoktop` drops transcript (toktop) reading but keeps the sqlite driver reporting crush usage; `TAGS=` keeps transcript reading but drops the sqlite driver (crush then reports nothing). See `cmd/gauntlet/help_sqlite.go`, `cmd/gauntlet/help.go` (`crushNote`).
+coding agents, which apply fixes to the working tree. `TAGS` selects the tag set (`sqlite` by default): `TAGS=notoktop` drops transcript (toktop) reading and, carrying no `sqlite` tag, the database driver too (crush then reports nothing); `TAGS=` keeps transcript reading but drops the sqlite driver (crush reports nothing likewise). The sqlite driver reports crush usage only in a build carrying both tags (for example `TAGS=sqlite,notoktop`). See `cmd/gauntlet/help_sqlite.go`, `cmd/gauntlet/help.go` (`crushNote`).
 
 ## Rules that are not style preferences
 
@@ -76,11 +76,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the release workflow.
   `sqlite`, bare, and `notoktop` tags. Use `make fmt` (`gofmt -s -w`) for
   formatting; apply Go fixes under the tag set that reported them. Staticcheck
   runs with `go run` at `STATICCHECK_VERSION`, pinned only in the Makefile.
-- `make ci` runs `make check` and `make test` for the selected `TAGS` (default
-  `sqlite`) — the Go half of a PR. CI also tests all three tag sets on Linux
-  and macOS, plus `make cover` (Linux/sqlite), the scripts lint
-  (`make check-scripts`), and the dist job (`make dist`, `make artifacts`,
-  `make smoke`, `make repro`); local `make ci` runs none of those.
+- `make ci` runs `make check` (all three tag sets) and `make test` for the
+  selected `TAGS` (default `sqlite`) — the Go half of a PR. CI also tests all
+  three tag sets on Linux and macOS, plus `make cover` (Linux/sqlite), the
+  scripts lint (`make check-scripts`), and the dist job (`make artifacts`,
+  `make smoke`, `make repro`, each of the first two also on macOS; `dist`
+  itself runs inside `artifacts`); local `make ci` runs none of those.
 - `make verify` must pass before you push: `make check`, `make check-scripts`,
   and tests under all three tag sets. It excludes coverage and the release
   checks. `make ci` alone does not run the scripts lint or the bare/notoktop
@@ -97,8 +98,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the release workflow.
   ruff formatting and `make fmt-web` (Biome).
 - `make vuln` scans dependencies for reachable vulnerabilities with the
   pinned `GOVULNCHECK_VERSION`; run it when a change touches `go.mod`,
-  `go.sum`, a Go or assembly source file, an embedded prompt/rule or web
-  asset, the Makefile, `.go-version`, or a workflow (the `vulnscan`
+  `go.sum`, a Go or assembly source file, `internal/prompt/prompts/*.md`,
+  `internal/prompt/rules/*`, `cmd/gauntlet/webassets/**`, the Makefile,
+  `.go-version`, or anything under `.github/workflows/` (the `vulnscan`
   workflow triggers on the same paths).
 - `make test RUN=TestName` runs the suite with race detection and shuffled order.
   `make test-pkg PKG=./internal/prompt [RUN=TestName]` selects one package;
@@ -179,8 +181,8 @@ back, so no cell is transcribed by hand.
   `make shots` (`scripts/shots.sh`) whenever the screen changes shape.
   `internal/ui/shots_test.go` writes the `.ansi` frames; nothing else in
   the build reads them. Prerequisites (bash, uv, Chromium, ImageMagick,
-  ffmpeg/libaom-av1, fontconfig, the fonts `scripts/shots/render.py`
-  names): see [CONTRIBUTING.md](CONTRIBUTING.md).
+  ffmpeg, fontconfig, the fonts `scripts/shots/render.py` names): see
+  [CONTRIBUTING.md](CONTRIBUTING.md).
 - `docs/THREAT_MODEL.md` carries a `Last reviewed: <date> against commit
   <sha>` stamp. Its `Makefile:<line>` pointers are checked against the named
   target by `TestDocsPointAtTheMakefileLineTheyName`
