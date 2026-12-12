@@ -263,7 +263,7 @@ func speedLineBuildEnvInstrumented(line string) bool {
 			v = strings.Trim(v, "\"'`")
 			// A make expansion names no literal here, and judging
 			// "$(" bad would refuse the Makefile's own
-			// "override export GOEXPERIMENT :=" lines only where
+			// "override GOEXPERIMENT :=" lines only where
 			// they expand another variable: "GOEXPERIMENT :=
 			// $(EXP)" with EXP:=simd times simd, but the probe
 			// reads the effective value for the global pin and a
@@ -538,7 +538,7 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	// (`make bench GOAMD64=native`) still wins over the := pin by make
 	// semantics; that spelling names its own level, so it is the
 	// operator's measurement to label, not this target's default.
-	for _, want := range []string{"export GOAMD64 := v1", "export GOARM64 := v8.0"} {
+	for _, want := range []string{"override GOAMD64 := v1\nexport GOAMD64", "override GOARM64 := v8.0\nexport GOARM64"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("Makefile missing %q: without the pin a speed figure is taken at whatever level the build machine defaults to:\n%s", want, text)
 		}

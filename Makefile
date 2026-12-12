@@ -24,8 +24,10 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 # even on the command line; use TESTFLAGS to customize test invocations.
 override GOFLAGS := -mod=readonly
 export GOFLAGS
-override export GOWORK := off
-override export GOTOOLCHAIN := local
+override GOWORK := off
+export GOWORK
+override GOTOOLCHAIN := local
+export GOTOOLCHAIN
 # GOROOT is resolved before the pin below, from the go binary itself, so the
 # pin exports that root rather than an assumption about it; see there. The
 # probe runs with GOROOT, GO111MODULE, GOEXPERIMENT, and GOFIPS140 already
@@ -58,18 +60,23 @@ GOFMT ?= $(GO111MODULE_PINNED_GOROOT)/bin/gofmt
 # toolchain's root; unexporting instead would let a `go env -w GOROOT=...`
 # file value win, which is the state the GOENV=off pin below already refuses.
 #
-# Every pin in this file is `override export` for the same reason GOFLAGS
+# Every pin in this file is `override` and `export` for the same reason GOFLAGS
 # is: a command-line assignment (`make build GOEXPERIMENT=loopvar`,
 # `make build GOTOOLCHAIN=auto`) beats a plain exported assignment and
 # reaches the recipes unchanged, so the pin held for the environment but not
 # for the command line the pin exists to distrust. `override` makes the
-# Makefile's value win over both.
-override export GO111MODULE := on
+# Makefile's value win over both. The override and the export are two
+# lines, as for GOFLAGS: GNU make 3.81 (macOS /usr/bin/make) reads
+# `override export X := v` as a variable named `export X`, so the pin never
+# reaches the recipes there.
+override GO111MODULE := on
+export GO111MODULE
 # One step, not through an intermediate `GOROOT :=`: a plain assignment to
 # GOROOT loses to a command-line one, and the exported value would then be
 # the caller's root, which is the value being distrusted. The `override`
 # assignment to GOROOT itself is what wins.
-override export GOROOT := $(GO111MODULE_PINNED_GOROOT)
+override GOROOT := $(GO111MODULE_PINNED_GOROOT)
+export GOROOT
 # `make build` names the host binary `gauntlet` and links a per-GOOS mode, so
 # an inherited GOOS/GOARCH would silently produce a foreign binary under the
 # host name (and, on Linux, an `exe` mode rather than the `pie` `dist` ships
@@ -90,15 +97,24 @@ unexport GOARCH
 # paths fall back to their defaults under $HOME and the fetches pin the proxy
 # and the checksum database the `go run` recipes verify against, so an
 # ambient GOPRIVATE=* cannot turn sumdb verification off for them.
-override export GOENV := off
-override export GOPROXY := https://proxy.golang.org,direct
-override export GOSUMDB := sum.golang.org
-override export GOPRIVATE :=
-override export GONOPROXY :=
-override export GONOSUMDB :=
-override export GOINSECURE :=
-override export GOAMD64 := v1
-override export GOARM64 := v8.0
+override GOENV := off
+export GOENV
+override GOPROXY := https://proxy.golang.org,direct
+export GOPROXY
+override GOSUMDB := sum.golang.org
+export GOSUMDB
+override GOPRIVATE :=
+export GOPRIVATE
+override GONOPROXY :=
+export GONOPROXY
+override GONOSUMDB :=
+export GONOSUMDB
+override GOINSECURE :=
+export GOINSECURE
+override GOAMD64 := v1
+export GOAMD64
+override GOARM64 := v8.0
+export GOARM64
 # The rest of the toolchain state that changes the bytes rather than the build's
 # shape, closed for the same reason GOAMD64 is: an ambient setting left in the
 # go env file compiles the same source into a different binary, and the
@@ -110,8 +126,10 @@ override export GOARM64 := v8.0
 # checked. Empty GOEXPERIMENT is the toolchain's own
 # default set, not "no experiments": a Go release that turns one on by default
 # still gets it.
-override export GOEXPERIMENT :=
-override export GOFIPS140 := off
+override GOEXPERIMENT :=
+export GOEXPERIMENT
+override GOFIPS140 := off
+export GOFIPS140
 # Reading an agent's own session transcript is on by default: it lives in
 # toktop, costs one pure-Go dependency, and is the only source of counts for
 # agents that print none. `sqlite` is on for the same reason: crush and
@@ -167,8 +185,10 @@ WRANGLER_VERSION ?= 4.156.0
 # recipe that formats a date would read the host's zone. `make repro` is the
 # exception: it strips both from its second tree copy, which is the point of
 # that target, so pinning them here is what makes the comparison meaningful.
-override export LC_ALL := C
-override export TZ := UTC
+override LC_ALL := C
+export LC_ALL
+override TZ := UTC
+export TZ
 # The pinned tool fetches (uvx in check-scripts/fmt-scripts, npx in
 # site-check/site-deploy) close the same ambient state the Go block above
 # closes: UV_INDEX_URL / UV_DEFAULT_INDEX / PIP_INDEX_URL in the
@@ -182,10 +202,14 @@ override export TZ := UTC
 # the close to hold. The registry is named outright for npm, whose
 # config has no file to point away from. Both are exported, not
 # per-recipe, so a recipe added later inherits the close.
-override export UV_INDEX_URL := https://pypi.org/simple
-override export UV_DEFAULT_INDEX :=
-override export PIP_INDEX_URL :=
-override export npm_config_registry := https://registry.npmjs.org/
+override UV_INDEX_URL := https://pypi.org/simple
+export UV_INDEX_URL
+override UV_DEFAULT_INDEX :=
+export UV_DEFAULT_INDEX
+override PIP_INDEX_URL :=
+export PIP_INDEX_URL
+override npm_config_registry := https://registry.npmjs.org/
+export npm_config_registry
 # `UV_PYTHON` and `NODE_OPTIONS` reach the pinned fetches the same way an
 # ambient index above would: UV_PYTHON names the interpreter uvx resolves
 # the pinned ruff/ty/yamllint against (an empty value is uv's own error,
@@ -197,8 +221,10 @@ override export npm_config_registry := https://registry.npmjs.org/
 # flags, so the tools fall back to the interpreter the pins themselves
 # resolve. The exports are `override` like the index pins above, so a
 # command-line assignment loses for the same reason.
-override export UV_PYTHON :=
-override export NODE_OPTIONS :=
+override UV_PYTHON :=
+export UV_PYTHON
+override NODE_OPTIONS :=
+export NODE_OPTIONS
 # SOURCE_DATE_EPOCH, the reproducible-builds.org stamp for anything a recipe
 # dates: `?=` rather than `:=`, so a caller still sets it, and a recipe that
 # formats a date reads it instead of the wall clock. Nothing in the Go
@@ -232,7 +258,8 @@ unexport TMPDIR
 # After TMPDIR, for the reason above: the path needs the scratch
 # directory's value, and the empty file it names is created by
 # test-tmpdir, whose prerequisite every uvx/npm recipe carries.
-override export UV_CONFIG_FILE := $(TMPDIR)/uv-empty.toml
+override UV_CONFIG_FILE := $(TMPDIR)/uv-empty.toml
+export UV_CONFIG_FILE
 # POSIX only, deliberately: killing an agent's whole process tree needs process
 # groups, the directory lock needs flock, prompt reads need O_NOFOLLOW, and hot
 # reload needs execve. Windows has no equivalent that keeps those guarantees.

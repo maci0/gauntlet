@@ -56,6 +56,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- The Makefile pins work under GNU make 3.81, the `/usr/bin/make` macOS
+  ships: it read `override export X := v` as a variable named `export X`,
+  so no pin reached a recipe and every test target stopped in
+  `test-tmpdir` on an empty `UV_CONFIG_FILE`.
 - `make test`/`test-pkg`/`test-fast`, `make bench`, and `make cover` now
   refuse `-asmflags`, `-pgo`, `-overlay`, and `-buildmode` beside a speed
   figure (or as a covered/timed build change) at run time, not only in
@@ -152,7 +156,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   machine missing only a screenshot browser, ImageMagick, or the
   script-lint tools still gets a first build and a green package run.
 - The build pins now hold on the command line as well as in the environment:
-  every Makefile pin is `override export`, `GOOS`/`GOARCH` are unexported
+  every Makefile pin is overridden and exported, `GOOS`/`GOARCH` are unexported
   and cleared in `make build`, and `GO111MODULE=on` plus the toolchain's own
   `GOROOT`, `UV_PYTHON`, and `NODE_OPTIONS` are closed, so
   `make build GOEXPERIMENT=loopvar`, an ambient `GOROOT`, or

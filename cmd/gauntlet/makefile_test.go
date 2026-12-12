@@ -60,22 +60,30 @@ func TestMakefileHonorsGoSum(t *testing.T) {
 	if !strings.Contains(text, "-mod=readonly") {
 		t.Fatal("Makefile must pass -mod=readonly so a build cannot rewrite go.mod or go.sum")
 	}
-	if !strings.Contains(text, "override export GOWORK := off") {
+	// GNU make 3.81, macOS's /usr/bin/make, reads `override export X := v`
+	// as a variable named "export X": no pin reaches a recipe and
+	// UV_CONFIG_FILE expands empty, failing test-tmpdir on every macOS leg.
+	for line := range strings.SplitSeq(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "override export ") {
+			t.Errorf("Makefile line %q: split it into `override X := v` and `export X`; make 3.81 misreads the combined form", line)
+		}
+	}
+	if !strings.Contains(text, "override GOWORK := off\nexport GOWORK") {
 		t.Fatal("Makefile must export GOWORK=off so an ambient go.work cannot join the build")
 	}
-	if !strings.Contains(text, "override export GOTOOLCHAIN := local") {
+	if !strings.Contains(text, "override GOTOOLCHAIN := local\nexport GOTOOLCHAIN") {
 		t.Fatal("Makefile must export GOTOOLCHAIN=local so builds use the local toolchain rather than downloading over the network")
 	}
-	if !strings.Contains(text, "override export GO111MODULE := on") {
+	if !strings.Contains(text, "override GO111MODULE := on\nexport GO111MODULE") {
 		t.Fatal("Makefile must export GO111MODULE=on so an ambient GO111MODULE=off cannot drop go.mod from the build into GOPATH mode")
 	}
-	if !strings.Contains(text, "override export GOROOT :=") {
+	if !strings.Contains(text, "override GOROOT := $(GO111MODULE_PINNED_GOROOT)\nexport GOROOT") {
 		t.Fatal("Makefile must export the toolchain's own GOROOT so an ambient or command-line GOROOT cannot relocate the standard library the build compiles against")
 	}
-	if !strings.Contains(text, "override export GOEXPERIMENT :=") {
+	if !strings.Contains(text, "override GOEXPERIMENT :=\nexport GOEXPERIMENT") {
 		t.Fatal("Makefile must export GOEXPERIMENT empty so an ambient or command-line experiment set cannot change the binary's bytes")
 	}
-	if !strings.Contains(text, "override export GOFIPS140 := off") {
+	if !strings.Contains(text, "override GOFIPS140 := off\nexport GOFIPS140") {
 		t.Fatal("Makefile must export GOFIPS140=off so an ambient FIPS module choice cannot change the binary's bytes")
 	}
 	// GOFMT formerly resolved through a bare `go env GOROOT`, which echoes
@@ -89,16 +97,16 @@ func TestMakefileHonorsGoSum(t *testing.T) {
 	if !strings.Contains(text, "GOFMT ?= $(GO111MODULE_PINNED_GOROOT)/bin/gofmt") {
 		t.Fatal("Makefile must resolve gofmt from the pinned toolchain root, so ambient GOROOT cannot choose it")
 	}
-	if !strings.Contains(text, "override export LC_ALL := C") {
+	if !strings.Contains(text, "override LC_ALL := C\nexport LC_ALL") {
 		t.Fatal("Makefile must export LC_ALL=C so the host locale cannot order checksums.txt or format dates differently")
 	}
-	if !strings.Contains(text, "override export TZ := UTC") {
+	if !strings.Contains(text, "override TZ := UTC\nexport TZ") {
 		t.Fatal("Makefile must export TZ=UTC so the host timezone cannot format dates into a recipe's output")
 	}
-	if !strings.Contains(text, "override export UV_PYTHON :=") {
+	if !strings.Contains(text, "override UV_PYTHON :=\nexport UV_PYTHON") {
 		t.Fatal("Makefile must export UV_PYTHON empty so an ambient interpreter pin cannot run the pinned uvx tools on a different interpreter")
 	}
-	if !strings.Contains(text, "override export NODE_OPTIONS :=") {
+	if !strings.Contains(text, "override NODE_OPTIONS :=\nexport NODE_OPTIONS") {
 		t.Fatal("Makefile must export NODE_OPTIONS empty so an ambient --require cannot inject code into the pinned wrangler's node process")
 	}
 	if !strings.Contains(text, "unexport GOOS") {
@@ -380,8 +388,7 @@ func TestMakefileLevelPinsBeatCommandLine(t *testing.T) {
 		line := ""
 		for l := range strings.SplitSeq(text, "\n") {
 			trimmed := strings.TrimSpace(l)
-			if strings.HasPrefix(trimmed, "export "+pin+" :=") || strings.HasPrefix(trimmed, "override "+pin+" :=") ||
-				strings.HasPrefix(trimmed, "override export "+pin+" :=") {
+			if strings.HasPrefix(trimmed, "export "+pin+" :=") || strings.HasPrefix(trimmed, "override "+pin+" :=") {
 				line = trimmed
 				break
 			}
@@ -1071,7 +1078,7 @@ func TestMakefileToolchainMinNamesTheGoRequirement(t *testing.T) {
 			t.Errorf("Makefile toolchain-min missing %q", want)
 		}
 	}
-	// GOTOOLCHAIN is `override export`ed to local above, so advice to pass
+	// GOTOOLCHAIN is overridden and exported as local above, so advice to pass
 	// GOTOOLCHAIN=auto (command line or environment) cannot take effect:
 	// `make toolchain-min GOTOOLCHAIN=auto` still runs local. The refusal
 	// must not name a knob the Makefile overrules.
@@ -1620,7 +1627,7 @@ func TestDistVerifiesTheBuildSettingsInEveryAsset(t *testing.T) {
 			t.Errorf("make dist missing %q: the recorded CGO_ENABLED, -trimpath, and tag set are part of what the asset name claims", want)
 		}
 	}
-	for _, want := range []string{"export GOAMD64 := v1", "export GOARM64 := v8.0"} {
+	for _, want := range []string{"override GOAMD64 := v1\nexport GOAMD64", "override GOARM64 := v8.0\nexport GOARM64"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("Makefile missing %q: without the export the level is whatever the host's go env file says", want)
 		}
@@ -2216,7 +2223,7 @@ func makefileDefault(makefile, name string) string {
 	return ""
 }
 
-// makefileExportedPin reads one `export NAME := value` line, which is how the
+// makefileExportedPin reads one exported `NAME := value` pin, which is how the
 // Makefile closes the toolchain settings that would otherwise follow whatever
 // a developer's `go env` file last wrote. `:=` rather than `?=` on purpose:
 // these are build inputs rather than defaults, and the reason GOEXPERIMENT is
@@ -2226,34 +2233,40 @@ func makefileDefault(makefile, name string) string {
 // reason: compiling a pattern per exported pin (five per run of the shots
 // test) bought nothing the lines do not say.
 //
-// The level pins carry `override` as well (`override export GOAMD64 := v1`),
-// so a command-line assignment cannot move the shipped ISA beside the pin;
-// the reader accepts that prefix or none, and either must still end in an
-// export so the pin reaches recipes. Reading only the plain spelling left
-// GOAMD64 and GOARM64 unread, so shots.sh and the sbom nested build were
-// held to no level at all.
+// A pin is `export NAME := value`, or `override NAME := value` followed by
+// `export NAME` (the level pins, so a command-line assignment cannot move the
+// shipped ISA). The export must be there so the pin reaches recipes. Reading
+// only the plain spelling left GOAMD64 and GOARM64 unread, so shots.sh and
+// the sbom nested build were held to no level at all.
 func makefileExportedPin(makefile, name string) (string, bool) {
-	for line := range strings.SplitSeq(makefile, "\n") {
+	lines := strings.Split(makefile, "\n")
+	for i, line := range lines {
 		rest := strings.TrimLeft(line, " \t")
-		rest = strings.TrimPrefix(rest, "override ")
-		rest = strings.TrimLeft(rest, " \t")
-		var ok bool
-		rest, ok = strings.CutPrefix(rest, "export ")
-		if !ok {
-			continue
-		}
-		rest = strings.TrimLeft(rest, " \t")
-		rest, ok = strings.CutPrefix(rest, name)
-		if !ok {
-			continue
-		}
-		rest = strings.TrimLeft(rest, " \t")
-		if v, ok := strings.CutPrefix(rest, ":="); ok {
-			v = strings.TrimLeft(v, " \t")
-			if !strings.ContainsAny(v, " \t\r") {
-				return v, true
+		rest, override := strings.CutPrefix(rest, "override ")
+		var exported bool
+		if !override {
+			if rest, exported = strings.CutPrefix(rest, "export "); !exported {
+				continue
 			}
 		}
+		rest = strings.TrimLeft(rest, " \t")
+		rest, ok := strings.CutPrefix(rest, name)
+		if !ok {
+			continue
+		}
+		rest = strings.TrimLeft(rest, " \t")
+		v, ok := strings.CutPrefix(rest, ":=")
+		if !ok {
+			continue
+		}
+		v = strings.TrimLeft(v, " \t")
+		if strings.ContainsAny(v, " \t\r") {
+			continue
+		}
+		if override && (i+1 >= len(lines) || strings.TrimSpace(lines[i+1]) != "export "+name) {
+			continue
+		}
+		return v, true
 	}
 	return "", false
 }

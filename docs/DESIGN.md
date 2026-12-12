@@ -598,7 +598,8 @@ Make also exports `GOAMD64=v1` and `GOARM64=v8.0`, so ambient CPU settings
 cannot raise the minimum processor requirements of release binaries, and it
 overrides `GOFLAGS` rather than appending to it, so an ambient one carrying
 `-tags` or `-ldflags` cannot compile a different program under the same name.
-Every pin is an `override export`, so a command-line assignment
+Every pin is an `override` plus an `export` line (make 3.81 misreads
+the one-line `override export` form), so a command-line assignment
 (`make build GOEXPERIMENT=loopvar`) loses the same way an ambient one does;
 `GOOS`/`GOARCH` are unexported and cleared in `make build`'s own command
 line, since no `override unexport` spelling exists, so neither can stamp a
