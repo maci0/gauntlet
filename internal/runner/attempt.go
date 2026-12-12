@@ -212,7 +212,21 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 }
 
 // runReview dispatches one review to one agent. wt is nil for in-place runs.
-func (r *Runner) runReview(ctx context.Context, review string, loopNo, laneIdx int, wt *gitx.Worktree) Result {
+func (r *Runner) runReview(ctx context.Context, review string, loopNo, laneIdx int, wt *gitx.Worktree) (res Result) {
+	start, reason := r.policyReviewStart(ctx, review, loopNo, laneIdx, wt)
+	if reason != "" {
+		lane := ""
+		if wt != nil {
+			lane = wt.Branch
+		}
+		res := Result{Review: review, ExitCode: -1, Status: StatusSkipped, Detail: reason}
+		r.logReview(loopNo, laneIdx, review, "Skipped: %s (%s)", review, reason)
+		r.publishReviewEnd(res, loopNo, start.state.prompt, lane, 1)
+		return res
+	}
+	if start.repo != nil {
+		defer func() { r.policyReviewDone(ctx, start, res, laneIdx, wt) }()
+	}
 	var snap gitx.Snapshot
 	if wt == nil && r.repo != nil && r.mayRetry() && gitx.Available() {
 		var err error
@@ -238,7 +252,7 @@ func (r *Runner) runReview(ctx context.Context, review string, loopNo, laneIdx i
 // mayRetry reports whether a failed launch or nonzero exit can run again:
 // either another attempt on the same agent, or a different agent in the pool.
 func (r *Runner) mayRetry() bool {
-	if r.cfg.Retries > 0 {
+	if r.liveLimits().retries > 0 {
 		return true
 	}
 	p := r.lockPool()
@@ -325,13 +339,14 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 	// review runs in a different directory anyway.
 	resume, mayResume := r.shouldResume(spec, wt)
 
-	text := prompt.Compose(body, r.cfg.Timeout, review, r.cfg.Yolo, r.toolsFor(review), r.reviewScope(review, laneIdx, wt), r.cfg.AppendInstruction)
+	timeout := r.liveLimits().timeout
+	text := prompt.Compose(body, timeout, review, r.cfg.Yolo, r.toolsFor(review), r.reviewScope(review, laneIdx, wt), r.cfg.AppendInstruction)
 	argv, err := agent.BuildCmd(spec, text, agent.BuildOpts{
 		Context:  ctx,
 		Continue: resume,
 		Binary:   lease.bin,
 		Stream:   r.cfg.Stream,
-		Timeout:  r.cfg.Timeout,
+		Timeout:  timeout,
 		Dir:      dir,
 		Now:      r.bus.Clock(),
 	})
@@ -354,7 +369,7 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 		origin = " [project]"
 	}
 	r.logReview(loopNo, laneIdx, review, "Running %s%s with %s (timeout %s)", review, origin, spec.Label(),
-		humanize.Duration(r.cfg.Timeout))
+		humanize.Duration(timeout))
 	var spanID string
 	var traceEnv []string
 	if r.cfg.TraceChild != nil {
@@ -382,7 +397,7 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 	// check has already been passed by the time the figure arrives.
 	reviewCtx, stopReview := context.WithCancel(ctx)
 	defer stopReview()
-	cap := newReviewCap(r.cfg.TokenBudget, stopReview)
+	cap := r.liveReviewCap(stopReview)
 	poolCap := newReviewCap(lease.remaining, stopReview)
 	providerReading := func(tokens int) {
 		cap.reading(tokens)
@@ -403,7 +418,7 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 		ACPRequireResume: mayResume,
 		Argv:             argv,
 		Dir:              dir,
-		Timeout:          r.cfg.Timeout,
+		Timeout:          timeout,
 		Raw:              r.cfg.Raw,
 		MaxLinesPerSec:   outputRateLimit,
 		Now:              r.now,
@@ -416,6 +431,7 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 		Stream:   r.cfg.Stream,
 		Env:      traceEnv,
 	}, spec, text, resume, acpResume))
+	r.recordCost(pr.CostUSD)
 	tokens, thinking := usage.settle()
 	res.Elapsed = max(r.now().Sub(start), 0)
 	res.ExitCode = pr.ExitCode
@@ -443,6 +459,7 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 	poolSpent, overPoolBudget := poolCap.spent()
 	res.Tokens = max(res.Tokens, spentTokens, poolSpent)
 	r.releaseAgent(&lease, pr, res.Tokens, overBudget || overPoolBudget)
+	r.wakeBudgetWaiters()
 	switch {
 	case overBudget:
 		// A runaway is not a failure of the review and not an interruption of
@@ -465,7 +482,7 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 		res.Status = StatusInterrupted
 		r.forgetSession(spec)
 	case pr.TimedOut:
-		r.logReview(loopNo, laneIdx, review, "TIMEOUT: %s (%s) after %s", review, label, humanize.Duration(r.cfg.Timeout))
+		r.logReview(loopNo, laneIdx, review, "TIMEOUT: %s (%s) after %s", review, label, humanize.Duration(timeout))
 		res.Status = StatusTimeout
 		r.forgetSession(spec)
 	case pr.Err != nil:
@@ -738,7 +755,7 @@ func (r *Runner) retry(ctx context.Context, review, note string, terminal bool, 
 	if ctx.Err() != nil || r.budgetExhausted() != "" {
 		return Result{}, false
 	}
-	retries := r.cfg.Retries
+	retries := r.liveLimits().retries
 	label := failed.spec.Label()
 	if attempt < retries && (terminal || terminalAgentFailure(note)) {
 		if note != "" {
@@ -752,14 +769,20 @@ func (r *Runner) retry(ctx context.Context, review, note string, terminal bool, 
 		if !r.sleep(ctx, delay) || r.windowSpent(ctx) {
 			return Result{}, false
 		}
-		if lease, err := r.acquireAgent(ctx, review, exclude, failed.id, true); err == nil {
-			if !r.resetForRetrySnap(ctx, review, loopNo, laneIdx, wt, snap) {
+		if attempt < r.liveLimits().retries {
+			lease, err := r.acquireAgent(ctx, review, exclude, failed.id, true)
+			if err == nil {
+				if attempt < r.liveLimits().retries {
+					if !r.resetForRetrySnap(ctx, review, loopNo, laneIdx, wt, snap) {
+						r.releaseAgent(&lease, procResult{Canceled: true}, 0, false)
+						return Result{}, false
+					}
+					return r.runReviewAttempt(ctx, review, loopNo, laneIdx, wt, exclude, lease, firstAttempt, saturatingAdd(attempt, 1), snap), true
+				}
 				r.releaseAgent(&lease, procResult{Canceled: true}, 0, false)
-				return Result{}, false
+			} else if !errors.Is(err, context.Canceled) && !errors.Is(err, errPoolStopped) {
+				r.logReview(loopNo, laneIdx, review, "Cannot retry %s with %s: %v", review, label, err)
 			}
-			return r.runReviewAttempt(ctx, review, loopNo, laneIdx, wt, exclude, lease, firstAttempt, saturatingAdd(attempt, 1), snap), true
-		} else if !errors.Is(err, context.Canceled) && !errors.Is(err, errPoolStopped) {
-			r.logReview(loopNo, laneIdx, review, "Cannot retry %s with %s: %v", review, label, err)
 		}
 	}
 	next := make(map[string]bool, len(exclude)+1)

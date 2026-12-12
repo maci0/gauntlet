@@ -85,8 +85,12 @@ func (r *Runner) Control(c ControlCommand) error {
 	}
 	r.controlJournal.applyMu.Unlock()
 	if err == nil {
-		r.progress()
+		switch c.Action {
+		case "runtime", "time-budget", "token-budget", "cost-budget", "reset":
+			r.wakeAgentPool()
+		}
 		r.wakeLanes()
+		r.progress()
 	}
 	return err
 }
@@ -448,7 +452,7 @@ func (r *Runner) controlWakeLocked() <-chan struct{} {
 }
 
 func (r *Runner) dispatchStopped(ctx context.Context) bool {
-	return ctx.Err() != nil || r.soft.Load() || r.finish.Load() || r.budgetExhausted() != ""
+	return ctx.Err() != nil || r.soft.Load() || r.finish.Load() || r.budgetStop.Load() || r.budgetExhausted() != ""
 }
 
 func (r *Runner) waitControl(ctx context.Context) bool {
@@ -469,25 +473,30 @@ func (r *Runner) waitSchedule(ctx context.Context, wake <-chan struct{}, until t
 	if r.dispatchStopped(ctx) {
 		return
 	}
-	now := r.now()
+	r.waitDispatchDeadline(ctx, wake, until)
+}
+
+// Read the live deadline after capturing wake so a change cannot strand a wait.
+func (r *Runner) waitDispatchDeadline(ctx context.Context, wake <-chan struct{}, until time.Time) {
 	if runtime := r.liveLimits().runtime; runtime > 0 && r.st != nil {
-		budget := r.st.Start.Add(runtime)
-		if until.IsZero() || budget.Before(until) {
-			until = budget
-		}
+		until = earlierDeadline(until, r.st.Start.Add(runtime))
 	}
-	var timer <-chan time.Time
 	if !until.IsZero() {
-		if !now.Before(until) {
+		delay := until.Sub(r.now())
+		if delay <= 0 {
 			return
 		}
-		t := time.NewTimer(until.Sub(now))
-		defer t.Stop()
-		timer = t.C
+		timer, stop := r.bus.timer(delay)
+		defer stop()
+		select {
+		case <-timer:
+		case <-wake:
+		case <-ctx.Done():
+		}
+		return
 	}
 	select {
 	case <-wake:
-	case <-timer:
 	case <-ctx.Done():
 	}
 }

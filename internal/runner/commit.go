@@ -249,7 +249,7 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 		r.log("Cannot read HEAD before the commit step, so its commit will keep "+
 			"whatever attribution the agent wrote: %v", err)
 	}
-	timeout := r.cfg.Timeout
+	timeout := r.liveLimits().timeout
 	if timeout <= 0 || timeout > commitTimeout {
 		timeout = commitTimeout
 	}

@@ -24,12 +24,13 @@ type laneItem struct {
 
 // openLoop is a loop some lane has started and not every lane has finished.
 type openLoop struct {
-	left     int          // reviews without a recorded result
-	width    int          // next unused lane position
-	started  map[int]bool // split groups with a dispatched part
-	start    time.Time
-	ins, del int
-	lines    bool
+	left         int          // reviews without a recorded result
+	width        int          // next unused lane position
+	started      map[int]bool // split groups with a dispatched part
+	start        time.Time
+	ins, del     int
+	lines        bool
+	policyBefore string
 }
 
 // rolling is the queue of a --jobs run. Loops overlap: a lane that has run its
@@ -57,7 +58,7 @@ func (r *Runner) wakeLanes() {
 
 // nextFor takes a lane's next item or opens another loop for it.
 func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
-	for !r.dispatchStopped(ctx) {
+	for ctx.Err() == nil && !r.soft.Load() && !r.finish.Load() && !r.stopForBudget() {
 		r.pendingMu.Lock()
 		ro := r.roll
 		wake := ro.wake
@@ -91,7 +92,16 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 			if shared {
 				openLane = 0
 			}
+			track := r.tracksUnchangedLoops()
+			if track && ro.next > nextLoopNo(r.Loops()) {
+				r.pendingMu.Unlock()
+				r.waitSchedule(ctx, wake, time.Time{})
+				continue
+			}
 			loopNo, opened := r.openNextLocked(openLane)
+			if opened && track {
+				ro.open[loopNo].policyBefore = r.policyLoopStart(ctx, loopNo)
+			}
 			wait := r.live.lanes && (len(ro.queue)+len(ro.running) > 0 ||
 				r.canOpenLocked(ro.next) && r.perLoopLocked() == 0)
 			if !opened && !wait {
@@ -360,6 +370,10 @@ func (r *Runner) closeLoop(ctx context.Context, ol *openLoop) {
 		r.mergeStep(ctx, nextLoopNo(r.Loops()))
 		r.mergeMu.Unlock()
 	}
+	if ol.left == 0 && r.policyLoopDone(ctx, ol.policyBefore) {
+		r.log("Stopping after consecutive unchanged loops")
+		r.RequestFinish()
+	}
 	r.loopMu.Lock()
 	r.loopCount = nextLoopNo(r.loopCount)
 	loops := r.loopCount
@@ -372,6 +386,7 @@ func (r *Runner) closeLoop(ctx context.Context, ol *openLoop) {
 	// checkpoint cites this loop count.
 	r.bus.Publish(ev)
 	r.progress()
+	r.wakeLanes()
 }
 
 // runLane runs one persistent lane until nextFor has nothing more for it.
@@ -392,11 +407,11 @@ func (r *Runner) runLane(ctx context.Context, wt *gitx.Worktree, lane int) {
 		if !ok {
 			return
 		}
-		if r.finish.Load() {
+		if r.finish.Load() || r.budgetStop.Load() {
 			r.pendingMu.Lock()
 			r.workerResultLocked(lane, "")
 			r.pendingMu.Unlock()
-			// Another lane's probe tripped while this lane was taking.
+			// Another lane stopped the run while this lane was taking.
 			r.putBack(q)
 			return
 		}
@@ -508,17 +523,12 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 		r.progress()
 		return true
 	}
-	why := r.budgetExhausted()
-	if why != "" {
-		// The lanes stopped because a budget ran out, not because they were
-		// interrupted: what they ran still commits and merges.
-		r.log("%s budget exhausted, finishing up", why)
-		r.budgetStop.Store(true)
+	if r.stopForBudget() {
 		r.pendingMu.Lock()
 		r.roll.queue = nil
 		r.pendingMu.Unlock()
 	}
-	if !r.finish.Load() && why == "" {
+	if !r.finish.Load() && !r.budgetStop.Load() {
 		return true // every loop ran, or a soft stop left the queue for a successor
 	}
 	// A run that is ending on purpose counts its oldest unfinished loop as

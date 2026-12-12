@@ -439,6 +439,8 @@ func (r *Runner) Run(ctx context.Context) {
 		r.pendingMu.Unlock()
 		r.bus.Publish(Event{Kind: EvRunEnd, Dir: r.cfg.Dir, Loop: r.Loops()})
 	}()
+	stopSettings := r.startSettingTicks(ctx)
+	defer stopSettings()
 	if r.cfg.StackedPRs {
 		defer r.repo.CleanWorktreeRoot()
 	}
@@ -474,6 +476,7 @@ func (r *Runner) Run(ctx context.Context) {
 		r.bus.Publish(Event{Kind: EvLoopStart, Dir: r.cfg.Dir, Loop: loopNo, Total: r.perLoop()})
 
 		start := r.now()
+		policyBefore := r.policyLoopStart(ctx, loopNo)
 		// An isolated loop's line counts come from the run's own totals, not
 		// from sampling the main tree: nothing in it is written in place, so a
 		// sample there would only be discarded.
@@ -524,7 +527,14 @@ func (r *Runner) Run(ctx context.Context) {
 		if r.finish.Load() {
 			return // the graceful quit's last loop is done
 		}
-		if r.budgetStop.Load() || loops == math.MaxInt {
+		if r.budgetStop.Load() {
+			return // the budget stopped the last loop, after its commit and merge
+		}
+		if r.policyLoopDone(ctx, policyBefore) {
+			r.log("Stopping after consecutive unchanged loops")
+			return
+		}
+		if loops == math.MaxInt {
 			return
 		}
 	}
@@ -658,9 +668,7 @@ func (r *Runner) recordTaken(res Result, q queued) {
 }
 
 func (r *Runner) progress() {
-	if r.cfg.TokenBudget > 0 && r.st.Tokens() >= r.cfg.TokenBudget {
-		r.wakeAgentPool()
-	}
+	r.wakeBudgetWaiters()
 	if r.cfg.OnProgress != nil {
 		r.cfg.OnProgress()
 	}

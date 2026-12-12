@@ -187,6 +187,7 @@ func (r *Runner) orderLocked(loopNo int) []string {
 	if n := r.reviewLimitLocked(); n > 0 && n < len(order) {
 		order = order[:n]
 	}
+	r.prioritizeReviews(order)
 	return r.applyScheduleEditsLocked(order)
 }
 
@@ -404,13 +405,45 @@ func (r *Runner) sleep(ctx context.Context, d time.Duration) bool { return r.bus
 // hot reload's predecessor included, so a ceiling survives the exec that
 // reloads the run. Both are checked before a loop and before a review is taken.
 func (r *Runner) budgetExhausted() string {
-	if r.cfg.Runtime > 0 && r.now().Sub(r.st.Start) >= r.cfg.Runtime {
+	limits := r.liveLimits()
+	if limits.runtime > 0 && r.st != nil && r.now().Sub(r.st.Start) >= limits.runtime {
 		return "Runtime"
 	}
-	if r.cfg.TokenBudget > 0 && r.st.Tokens() >= r.cfg.TokenBudget {
+	if limits.tokens > 0 && r.st != nil && r.st.Tokens() >= limits.tokens {
 		return "Token"
 	}
+	if limits.cost > 0 {
+		r.settings.mu.Lock()
+		spent := r.settings.cost
+		r.settings.mu.Unlock()
+		if spent >= limits.cost {
+			return "Cost"
+		}
+	}
 	return ""
+}
+
+// stopForBudget latches a dispatch stop before the queue drains.
+func (r *Runner) stopForBudget() bool {
+	if r.budgetStop.Load() {
+		return true
+	}
+	if why := r.budgetExhausted(); why != "" {
+		if r.budgetStop.CompareAndSwap(false, true) {
+			r.log("%s budget exhausted, finishing up", why)
+			r.wakeAgentPool()
+			r.wakeLanes()
+		}
+		return true
+	}
+	return false
+}
+
+func (r *Runner) wakeBudgetWaiters() {
+	if r.budgetExhausted() != "" {
+		r.wakeAgentPool()
+		r.wakeLanes()
+	}
 }
 
 // windowSpent reports whether no further attempt may start, asking the
@@ -426,7 +459,7 @@ func (r *Runner) budgetExhausted() string {
 // the chain is the part of the run that spends the most of it in the least
 // wall time.
 func (r *Runner) windowSpent(ctx context.Context) bool {
-	if ctx.Err() != nil || r.budgetExhausted() != "" {
+	if ctx.Err() != nil || r.budgetStop.Load() || r.budgetExhausted() != "" {
 		return true
 	}
 	r.checkUsageLimit(ctx)

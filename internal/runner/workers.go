@@ -283,16 +283,10 @@ func (r *Runner) startLane(ctx context.Context, lane int, wt *gitx.Worktree) {
 // It cannot replace a worker until that worker has finished cleanup.
 func (r *Runner) coordinateLanes(ctx context.Context) {
 	p := &r.workers
-	var expired <-chan time.Time
-	if r.cfg.Runtime > 0 {
-		timer := time.NewTimer(r.cfg.Runtime - r.now().Sub(r.st.Start))
-		defer timer.Stop()
-		expired = timer.C
-	}
-	done := ctx.Done()
 	for {
+		r.stopForBudget()
 		r.pendingMu.Lock()
-		stopping := ctx.Err() != nil || r.soft.Load() || r.finish.Load() || r.budgetExhausted() != ""
+		stopping := r.dispatchStopped(ctx)
 		live, failed := false, false
 		next := -1
 		for i, w := range p.lanes {
@@ -327,18 +321,15 @@ func (r *Runner) coordinateLanes(ctx context.Context) {
 			r.pendingMu.Unlock()
 			return
 		}
-		if stopping {
-			done, expired = nil, nil
-			r.wakeLanesLocked()
-		}
 		wake := p.wake
-		r.pendingMu.Unlock()
-		select {
-		case <-done:
-		case <-expired:
-			expired = nil
-		case <-wake:
+		if stopping {
+			r.wakeLanesLocked()
+			r.pendingMu.Unlock()
+			<-wake
+			continue
 		}
+		r.pendingMu.Unlock()
+		r.waitDispatchDeadline(ctx, wake, time.Time{})
 	}
 }
 

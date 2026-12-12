@@ -368,7 +368,7 @@ func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[str
 		}
 		now := r.now()
 		stopping := r.soft.Load() || r.finish.Load()
-		if (stopping && (waited || review)) || (waited && r.budgetExhausted() != "") {
+		if (stopping && (waited || review)) || ((waited || review) && (r.budgetStop.Load() || r.budgetExhausted() != "")) {
 			return agentLease{}, errPoolStopped
 		}
 		p := r.lockPool()
@@ -391,32 +391,17 @@ func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[str
 			reason = p.unavailable(now, route, exclude, only)
 		}
 		p.mu.Unlock()
-		if r.soft.Load() || r.finish.Load() || r.budgetExhausted() != "" {
+		if r.dispatchStopped(ctx) {
+			if err := ctx.Err(); err != nil {
+				return agentLease{}, err
+			}
 			return agentLease{}, errPoolStopped
-		}
-		if runtime := r.liveLimits().runtime; runtime > 0 {
-			deadline := r.st.Start.Add(runtime)
-			if !now.Before(deadline) {
-				return agentLease{}, errPoolStopped
-			}
-			if until.IsZero() || deadline.Before(until) {
-				until = deadline
-			}
-		}
-		var timer <-chan time.Time
-		if !until.IsZero() {
-			timer = r.bus.AfterFn()(until.Sub(now))
 		}
 		if reason != "" {
 			r.logReview(0, 0, route, "Waiting for an agent for %q: %s", route, reason)
 		}
 		waited = true
-		select {
-		case <-ctx.Done():
-			return agentLease{}, ctx.Err()
-		case <-changed:
-		case <-timer:
-		}
+		r.waitDispatchDeadline(ctx, changed, until)
 	}
 }
 
