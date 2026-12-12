@@ -14,7 +14,7 @@ import (
 
 // TestMeasurableElapsedMatchesHumanizeSeconds: measurableElapsed spells
 // humanize.Seconds' refusal in this package because the import graph
-// forbids reaching humanize from telemetry.go. The agreement is the
+// forbids reaching humanize from the non-test files. The agreement is the
 // verdict: a sample humanize refuses must record none here, and one it
 // accepts must record one, else the duration histogram admits a value
 // every other reader drops (or drops a timed review) and its percentiles

@@ -544,9 +544,9 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 // it here would land it in the +Inf bucket and poison the histogram
 // sum (two near-MaxFloat64 samples sum to +Inf for every later scrape),
 // so a percentile verdict over this series would read corruption as an
-// infinitely slow review. The import graph forbids this package reaching
-// humanize for the one predicate, so the floor and ceiling are spelled
-// here and pinned against humanize.Seconds in the tests.
+// infinitely slow review. The import graph forbids the non-test files
+// here reaching humanize for the one predicate, so the floor and ceiling
+// are spelled here and pinned against humanize.Seconds in the tests.
 func measurableElapsed(s float64) bool {
 	return s > 0 && !math.IsNaN(s) && !math.IsInf(s, 0) && s < float64(math.MaxInt64)/float64(time.Second) &&
 		s*float64(time.Second)+0.5 >= 1.5
