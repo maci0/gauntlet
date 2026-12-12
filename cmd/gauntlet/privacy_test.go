@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
@@ -99,5 +100,31 @@ func TestJournalRedactsIdentityFromAgentsAndURL(t *testing.T) {
 	}
 	if ev.Base != "main" {
 		t.Fatalf("base = %q, want main", ev.Base)
+	}
+}
+
+// An index row rebuilt from a journal, or written before Args redaction
+// covered the field, can carry the home path and a URL password raw, and
+// `runs --json` is the copy that leaves the machine: the export shortens
+// Args the way journaledArgs does on write, without touching the row.
+func TestRunsListingShortensArgsFromARawIndexRow(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	t.Setenv("HOME", home)
+	raw := []string{"review", "--dir", home + "/src/gauntlet", "alice@myhost", "https://alice:hunter2secret@example.com/o/r.git"}
+	rows := redactSummaryPaths([]journal.Summary{{Args: raw, Dirs: []string{home + "/src/gauntlet"}}})
+	if want := "~/src/gauntlet"; rows[0].Args[2] != want {
+		t.Fatalf("args[2] = %q, want %q", rows[0].Args[2], want)
+	}
+	if want := "[redacted]"; rows[0].Args[3] != want {
+		t.Fatalf("args[3] = %q, want %q", rows[0].Args[3], want)
+	}
+	if want := "https://example.com/o/r.git"; rows[0].Args[4] != want {
+		t.Fatalf("args[4] = %q, want %q", rows[0].Args[4], want)
+	}
+	if raw[2] != home+"/src/gauntlet" {
+		t.Fatalf("the index row was rewritten: %q", raw[2])
+	}
+	if want := "~/src/gauntlet"; rows[0].Dirs[0] != want {
+		t.Fatalf("dirs[0] = %q, want %q", rows[0].Dirs[0], want)
 	}
 }

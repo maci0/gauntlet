@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
@@ -537,6 +538,17 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 // MaxInt on 64-bit) saturates instead of wrapping negative, and the
 // cumulative map points saturate too: a monotonic counter must never
 // read negative or go backwards.
+
+// agentLabel is the agent string this exporter may name. The label is
+// tool:model@effort, and a model or tool name can carry a home path or an
+// address (a custom agent name, a model id pinned to a gateway): the
+// journal shortens those before disk, and the OTLP push and the scrape are
+// the copies that leave the machine, so the same shortening happens here,
+// once, before any series or span keys on the value.
+func agentLabel(label string) string {
+	return normalize.RedactEmails(normalize.RedactHome(label))
+}
+
 func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 	// Unchanged readings are the repeated-tick case: usageWatch only
 	// republishes on growth, but a review-end replays the last reading, and
@@ -549,12 +561,12 @@ func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if ev.Tokens > o.tokens {
-		p := point{ev.Agent, ev.Review, "output"}
+		p := point{agentLabel(ev.Agent), ev.Review, "output"}
 		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(ev.Tokens, o.tokens))
 		o.tokens = ev.Tokens
 	}
 	if ev.Thinking > o.thinking {
-		p := point{ev.Agent, ev.Review, "thinking"}
+		p := point{agentLabel(ev.Agent), ev.Review, "thinking"}
 		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(ev.Thinking, o.thinking))
 		o.thinking = ev.Thinking
 	}
@@ -585,7 +597,7 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	t.addTokens(o, ev)
 	attrs := []kv{
 		str("gen_ai.operation.name", "invoke_agent"),
-		str("gen_ai.agent.name", ev.Agent),
+		str("gen_ai.agent.name", agentLabel(ev.Agent)),
 		str("gauntlet.review", ev.Review),
 		num("gauntlet.attempt", int64(ev.Attempt)),
 		num("gauntlet.loop", int64(ev.Loop)),
@@ -600,13 +612,13 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	}
 	s := span{
 		TraceID: t.traceID, SpanID: o.spanID, ParentSpanID: t.runSpanID, TraceState: t.traceState,
-		Name: "invoke_agent " + ev.Agent, Kind: spanKindInternal,
+		Name: "invoke_agent " + agentLabel(ev.Agent), Kind: spanKindInternal,
 		Start: nanos(o.start), End: nanos(ev.Time), Attributes: attrs,
 	}
 	if ev.Status.Failed() {
 		s.Status = &spanStatus{Code: statusCodeError}
 	}
-	p := point{ev.Agent, ev.Review, string(ev.Status)}
+	p := point{agentLabel(ev.Agent), ev.Review, string(ev.Status)}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.queue(s)

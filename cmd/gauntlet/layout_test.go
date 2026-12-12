@@ -43,7 +43,7 @@ var allowedInternalImports = map[string][]string{
 	"internal/selfupdate": {"internal/gauntlethome", "internal/runx", "internal/safefile"},
 	"internal/sbom":       {"internal/runx"},
 	"internal/streamjson": {},
-	"internal/telemetry":  {"internal/humanize", "internal/runner"},
+	"internal/telemetry":  {"internal/humanize", "internal/normalize", "internal/runner"},
 	"internal/ui":         {"internal/agent", "internal/envx", "internal/fuzzy", "internal/humanize", "internal/normalize", "internal/prompt", "internal/runner"},
 }
 
@@ -52,6 +52,8 @@ var allowedInternalImports = map[string][]string{
 // a declared package is gone, or when the map permits an edge nothing takes.
 // telemetry importing humanize is test-only: its tests pin measurableElapsed
 // against humanize.Seconds; no non-test file in internal/telemetry imports it.
+// telemetry importing normalize is production: agentLabel shortens a home
+// path or an address out of the agent label before it names a series.
 // report importing agent is test-only: its tests build a result's agent spec.
 // No non-test file in internal/report imports agent (summary.go's agentTime
 // is an unrelated field), so the edge does not widen report's production

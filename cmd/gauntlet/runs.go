@@ -367,11 +367,14 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 }
 
 // redactSummaryPaths returns entries with the home directory shortened in the
-// two path fields a row carries: where its journal sits, and the directories
-// the run reviewed. Both are resolved paths under the operator's account in
-// every case where the tree lives in their home, and this document is the copy
-// that leaves the machine, so a resolved one puts the account name in every
-// archive and every dashboard payload that keeps it.
+// path fields a row carries: where its journal sits, where the run was
+// launched, and the directories the run reviewed. Both are resolved paths
+// under the operator's account in every case where the tree lives in their
+// home, and this document is the copy that leaves the machine, so a resolved
+// one puts the account name in every archive and every dashboard payload
+// that keeps it. The command line gets the same pass journaledArgs applies
+// on write: a row written before home redaction covered Args, or carrying a
+// URL userinfo argument, reads back raw until this export shortens it.
 //
 // The index rows themselves stay resolved, because the listing and the history
 // matcher resolve a path the person typed against them. Only the rendered copy
@@ -426,6 +429,22 @@ func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
 			}
 			if agents != nil {
 				e.Agents = agents
+			}
+		}
+		if e.Args != nil {
+			var args []string
+			for j, a := range e.Args {
+				ra := redactJournalText(runx.RedactSecrets(a))
+				if ra != a && args == nil {
+					args = make([]string, len(e.Args))
+					copy(args, e.Args[:j])
+				}
+				if args != nil {
+					args[j] = ra
+				}
+			}
+			if args != nil {
+				e.Args = args
 			}
 		}
 		out[i] = e

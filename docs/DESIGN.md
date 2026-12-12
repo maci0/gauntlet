@@ -85,7 +85,7 @@ package; no internal package imports `ui`. `TestInternalImportGraph` in
 | `runner` | `agent`, `evidence`, `fuzzy`, `gauntlethome`, `ghx`, `gitx`, `humanize`, `normalize`, `prompt`, `runx`, `streamjson` |
 | `selfupdate` | `gauntlethome`, `runx`, `safefile` |
 | `sbom` | `runx` |
-| `telemetry` | `humanize` (test only), `runner` |
+| `telemetry` | `humanize` (test only), `normalize`, `runner` |
 | `ui` | `agent` (test only), `envx`, `fuzzy`, `humanize`, `normalize`, `prompt` (test only), `runner` |
 
 The remaining packages have no internal dependencies. Shared process, display,
