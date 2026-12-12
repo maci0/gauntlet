@@ -123,7 +123,8 @@ func (r *Runner) resetWorkers() {
 	}
 
 	p.jobs = max(r.cfg.Jobs, 1)
-	if !p.shared {
+	r.resumeWorkers = nil
+	if !p.shared || p.lanes == nil {
 		return
 	}
 	for len(p.lanes) < p.jobs {

@@ -61,13 +61,18 @@ func (r *Runner) Control(c ControlCommand) error {
 	r.controlJournal.applyMu.Lock()
 	var err error
 	switch {
+	case c.Action == "reset":
+		r.resetSettings()
+		r.resetAgentPool()
+		r.resetWorkers()
+		err = r.scheduleControl(c)
 	case strings.HasPrefix(c.Action, "agent-"):
 		err = r.agentControl(c)
 	case strings.HasPrefix(c.Action, "worker-") || c.Action == "jobs":
 		err = r.workerControl(c)
 	case strings.HasPrefix(c.Action, "review-") || strings.HasPrefix(c.Action, "group-"),
 		c.Action == "pause", c.Action == "resume", c.Action == "finish-loop",
-		c.Action == "max-loops", c.Action == "max-reviews", c.Action == "extend", c.Action == "reset":
+		c.Action == "max-loops", c.Action == "max-reviews", c.Action == "extend":
 		err = r.scheduleControl(c)
 	default:
 		err = r.settingControl(c)
