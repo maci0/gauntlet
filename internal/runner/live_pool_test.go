@@ -383,3 +383,117 @@ func TestLivePoolRuntimeEndsCleanupWait(t *testing.T) {
 		}
 	})
 }
+
+func TestLivePoolProviderRetryAfter(t *testing.T) {
+	_, limit := retryDelays()
+	for _, tc := range []struct {
+		name string
+		pr   procResult
+		want time.Duration
+	}{
+		{"header seconds", procResult{Note: "HTTP 429, Retry-After: 20"}, 20 * time.Second},
+		{"text duration", procResult{Note: "429 Too Many Requests, retry after 1m30s"}, 90 * time.Second},
+		{"structured delay", procResult{StreamErr: errors.New(`429: {"retryDelay":"1.5s"}`)}, 1500 * time.Millisecond},
+		{"spaced unit", procResult{Err: errors.New("retry in 250 milliseconds")}, 250 * time.Millisecond},
+		{"spaced abbreviation", procResult{Note: "retry after 250 ms"}, 250 * time.Millisecond},
+		{"clamped", procResult{Note: "Retry-After: 999999999999999999999"}, limit},
+		{"immediate", procResult{Note: "HTTP 429, Retry-After: 0"}, 0},
+		{"missing", procResult{Note: "HTTP 429"}, -1},
+		{"malformed", procResult{Note: "HTTP 429, retry after 20unknown"}, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := &Runner{cfg: Config{Agents: []agent.Spec{{Tool: "claude"}}}}
+				ctx := t.Context()
+				lease, err := r.acquireAgent(ctx, "commit", nil, "", false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				now := time.Now()
+				tc.pr.ExitCode = 1
+				r.releaseAgent(&lease, tc.pr, 0, false)
+				want := tc.want
+				if want < 0 {
+					want = r.backoff("commit", 0)
+				}
+				next, err := r.acquireAgent(ctx, "commit", nil, "", false)
+				if err != nil || time.Since(now) != want {
+					t.Fatalf("acquire after %v, want %v: %v", time.Since(now), want, err)
+				}
+				r.releaseAgent(&next, procResult{}, 0, false)
+			})
+		})
+	}
+}
+
+func TestLivePoolDisabledReviewWaitsForOperator(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			set, _ := promptSet(t, "a-review")
+			bus := NewBus()
+			defer bus.Close()
+			events := bus.Subscribe(4)
+			r := &Runner{cfg: Config{Agents: []agent.Spec{{Tool: "claude"}}, Set: set}, bus: bus}
+			poolCommand(t, r, "agent-disable", "claude", "")
+			got := make(chan error, 1)
+			go func() {
+				lease, err := r.acquireAgent(t.Context(), "a-review", nil, "", true)
+				r.releaseAgent(&lease, procResult{}, 0, false)
+				got <- err
+			}()
+			synctest.Wait()
+			select {
+			case err := <-got:
+				t.Fatalf("disabled pool did not wait: %v", err)
+			default:
+			}
+			select {
+			case ev := <-events:
+				if ev.Kind != EvLog || ev.Review != "a-review" || !strings.Contains(ev.Text, "claude (disabled)") {
+					t.Fatalf("waiting event = %+v", ev)
+				}
+			default:
+				t.Fatal("missing waiting event")
+			}
+			if stop {
+				r.RequestFinish()
+			} else {
+				poolCommand(t, r, "agent-enable", "claude", "")
+			}
+			select {
+			case err := <-got:
+				if (stop && !errors.Is(err, errPoolStopped)) || (!stop && err != nil) {
+					t.Fatalf("acquire with stop=%v: %v", stop, err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("operator action did not wake the waiting review")
+			}
+		})
+	}
+}
+
+func TestLivePoolRetryAndRouteExhaustionFailWithoutWaiting(t *testing.T) {
+	set, _ := promptSet(t, "a-review")
+	r := &Runner{cfg: Config{Agents: []agent.Spec{{Tool: "claude"}, {Tool: "codex"}}, Set: set}}
+	poolCommand(t, r, "agent-disable", "claude", "")
+	poolCommand(t, r, "agent-disable", "codex", "")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	for _, tc := range []struct {
+		exclude map[string]bool
+		only    string
+	}{
+		{only: "claude"},
+		{exclude: map[string]bool{"claude": true}},
+	} {
+		if _, err := r.acquireAgent(ctx, "a-review", tc.exclude, tc.only, true); err == nil ||
+			!strings.Contains(err.Error(), "disabled") {
+			t.Fatalf("retry exhaustion returned %v", err)
+		}
+	}
+	poolCommand(t, r, "agent-exclude", "a-review", "claude,codex")
+	if _, err := r.acquireAgent(ctx, "a-review", nil, "", true); err == nil ||
+		!strings.Contains(err.Error(), "route has no remaining candidates") {
+		t.Fatalf("route exhaustion returned %v", err)
+	}
+}
