@@ -139,7 +139,18 @@ func withACP(ctx context.Context, o procOpts, spec agent.Spec, prompt string, co
 			model = provider
 			provider = ""
 			if model != "" {
-				provider, _ = agent.DshDefaultProvider(o.Argv[0], o.Now)
+				p, err := agent.DshDefaultProvider(o.Argv[0], o.Now)
+				if err == nil {
+					provider = p
+				} else if continuing && resume != "" {
+					// A continuation names a live session: falling back
+					// to the native CLI would silently run a fresh
+					// session instead of resuming, so the probe failure
+					// is the launch's failure. A fresh launch falls
+					// through to the native path with its own fallback.
+					o.ACPPreflightErr = fmt.Errorf("cannot resolve the dsh default provider to continue the ACP session: %w", err)
+					return o
+				}
 			}
 		}
 		if provider != "" && model != "" && dshACP(ctx, o.Argv[0], o.Dir) {

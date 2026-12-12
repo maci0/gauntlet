@@ -242,11 +242,11 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 }
 
 // Browser launches have one target. Transfer a startup pause before dispatch.
-func (s *webRunState) attach(c dashboardControls) {
+func (s *webRunState) attach(c dashboardControls) error {
 	s.editor.Lock()
 	defer s.editor.Unlock()
 	if len(c.runs) != 1 || c.runs[0].r == nil {
-		return
+		return nil
 	}
 	s.mu.Lock()
 	s.controls = c
@@ -258,10 +258,15 @@ func (s *webRunState) attach(c dashboardControls) {
 		// would then read the runner's unpaused state while the web
 		// UI still shows the pause it asked for. The pause stays
 		// recoverable through the resume endpoint, which re-applies.
-		if err := c.apply(c.runs[0].dir, runner.ControlCommand{Action: "pause"}); err == nil {
-			gate.Resume()
+		if err := c.apply(c.runs[0].dir, runner.ControlCommand{Action: "pause"}); err != nil {
+			return err
 		}
+		gate.Resume()
+		s.mu.Lock()
+		s.paused = false
+		s.mu.Unlock()
 	}
+	return nil
 }
 
 func (s *webRunState) isPaused() bool {

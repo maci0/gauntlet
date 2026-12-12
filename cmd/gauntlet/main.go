@@ -1130,7 +1130,9 @@ func run(argv []string) (code int) {
 	var rerun atomic.Bool
 	controls := dashboardControls{runs: runs, argv: argv, bin: opts.bin, output: os.Stdout}
 	if webTapSink != nil {
-		webRun.attach(controls)
+		if err := webRun.attach(controls); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: cannot transfer the startup pause to the run: %v\n", err)
+		}
 	}
 	if opts.tui {
 		dash = ui.New(ui.Config{

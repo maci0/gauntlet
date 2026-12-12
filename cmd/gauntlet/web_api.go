@@ -493,10 +493,16 @@ func (s *webServer) configureDryRunAgents(argv []string) (func(), error) {
 	var todo []pending
 	saved := map[string]agent.Custom{}
 	existed := map[string]bool{}
+	// restore puts back exactly the names configureDryRunAgents touched.
+	// A failed re-registration is named on s.out at the moment it happens:
+	// the restore func itself returns nothing, and its caller cannot tell a
+	// restored registry from one still holding the dry run's definition.
 	restore := func() {
 		for name, def := range saved {
 			if existed[name] {
-				_ = agent.ReplaceCustom(name, def)
+				if err := agent.ReplaceCustom(name, def); err != nil && s.out != nil {
+					fmt.Fprintf(s.out, "gauntlet web: cannot restore custom agent %s: %v\n", name, err)
+				}
 			} else {
 				agent.Unregister(name)
 			}

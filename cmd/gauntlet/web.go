@@ -172,22 +172,35 @@ func maybeOpenBrowser(out io.Writer, o *options, url string) {
 	}
 }
 
+// browserOpenTimeout bounds one xdg-open/open helper. It is the same 5s the
+// ACP capability probes allow a `--help` exec, which is the same kind of
+// fire-and-forget launcher; without it a helper that waits for a browser
+// handshake holds a child and the Wait goroutine below forever.
+const browserOpenTimeout = 5 * time.Second
+
 // openBrowser asks the desktop to open url with the default browser.
 // Argv exec only, no shell; best-effort — the caller reports failure and
 // the server keeps serving.
 func openBrowser(url string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), browserOpenTimeout)
+	defer cancel()
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.Command("open", url)
+		cmd = exec.CommandContext(ctx, "open", url)
 	case "linux":
-		cmd = exec.Command("xdg-open", url)
+		cmd = exec.CommandContext(ctx, "xdg-open", url)
 	default:
 		return fmt.Errorf("unsupported platform %s", runtime.GOOS)
 	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	// Wait reaps the helper; its exit status is the browser opener's own
+	// verdict and the caller already told the operator to open the URL
+	// by hand if Start failed, so a late failure here has no path back.
+	// The context deadline is what bounds the wait: the helper is killed
+	// when it fires rather than outliving the server.
 	go func() { _ = cmd.Wait() }()
 	return nil
 }
