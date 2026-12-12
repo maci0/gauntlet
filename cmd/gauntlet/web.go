@@ -51,6 +51,44 @@ var webAssets embed.FS
 
 const webCookieName = "gauntlet-web"
 
+// webAssetContents lists the shell assets handleWebRoot serves, by URL path.
+var webAssetContents = map[string]string{
+	"/app.js":     "app.js",
+	"/logos.js":   "logos.js",
+	"/app.css":    "app.css",
+	"/mark.svg":   "mark.svg",
+	"/":           "index.html",
+	"/index.html": "index.html",
+}
+
+// webContentTypes is webAssetContents' Content-Type per asset name.
+var webContentTypes = map[string]string{
+	"app.js":     "text/javascript; charset=utf-8",
+	"logos.js":   "text/javascript; charset=utf-8",
+	"app.css":    "text/css; charset=utf-8",
+	"mark.svg":   "image/svg+xml",
+	"index.html": "text/html; charset=utf-8",
+}
+
+// webFiles holds each shell asset prepared once at startup (see webFile).
+// A name absent here failed to load, and its route answers unavailable as
+// the per-request read did.
+var webFiles = loadWebFiles()
+
+func loadWebFiles() map[string]webFile {
+	sub, err := fs.Sub(webAssets, "webassets")
+	if err != nil {
+		return nil
+	}
+	files := make(map[string]webFile, len(webContentTypes))
+	for name := range webContentTypes {
+		if f, ferr := loadWebFile(sub, name); ferr == nil {
+			files[name] = f
+		}
+	}
+	return files
+}
+
 type webServer struct {
 	token      string
 	addr       string // listener authority, host:port as dialed
@@ -438,45 +476,32 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
-	sub, err := fs.Sub(webAssets, "webassets")
-	if err != nil {
+	name, known := webAssetContents[r.URL.Path]
+	if !known {
+		writeWebError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if tok := r.URL.Query().Get("token"); tok != "" && (r.URL.Path == "/" || r.URL.Path == "/index.html") {
+		if !webTokenEqual(tok, s.token) {
+			writeWebError(w, http.StatusForbidden, "invalid token")
+			return
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name:     webCookieName,
+			Value:    s.token,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+		})
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	f, ok := webFiles[name]
+	if !ok {
 		writeWebError(w, http.StatusInternalServerError, "web assets unavailable")
 		return
 	}
-	switch r.URL.Path {
-	case "/app.js":
-		serveWebFile(w, r, sub, "app.js", "text/javascript; charset=utf-8")
-		return
-	case "/logos.js":
-		serveWebFile(w, r, sub, "logos.js", "text/javascript; charset=utf-8")
-		return
-	case "/app.css":
-		serveWebFile(w, r, sub, "app.css", "text/css; charset=utf-8")
-		return
-	case "/mark.svg":
-		serveWebFile(w, r, sub, "mark.svg", "image/svg+xml")
-		return
-	case "/", "/index.html":
-		if tok := r.URL.Query().Get("token"); tok != "" {
-			if !webTokenEqual(tok, s.token) {
-				writeWebError(w, http.StatusForbidden, "invalid token")
-				return
-			}
-			http.SetCookie(w, &http.Cookie{
-				Name:     webCookieName,
-				Value:    s.token,
-				Path:     "/",
-				HttpOnly: true,
-				SameSite: http.SameSiteStrictMode,
-			})
-			http.Redirect(w, r, "/", http.StatusSeeOther)
-			return
-		}
-		serveWebFile(w, r, sub, "index.html", "text/html; charset=utf-8")
-		return
-	default:
-		writeWebError(w, http.StatusNotFound, "not found")
-	}
+	serveWebFile(w, r, f, name, webContentTypes[name])
 }
 
 // webGzipMinBytes is the floor below which gzip overhead and CPU buy
@@ -511,39 +536,58 @@ func webAcceptsGzip(r *http.Request) bool {
 	return false
 }
 
-func serveWebFile(w http.ResponseWriter, r *http.Request, sub fs.FS, name, contentType string) {
+// webFile is one embedded shell asset, prepared once: identity bytes, their
+// ETag, and the BestCompression gzip body. The assets change only with the
+// binary, so preparing them per request paid a SHA-256 and a gzip pass over
+// every byte on every load for a result that cannot differ; the gzip body is
+// kept only when it is smaller, as before, and nil otherwise.
+type webFile struct {
+	identity []byte
+	etag     string
+	gzipped  []byte // nil when gzip does not shrink the asset
+}
+
+// loadWebFile reads one asset and precomputes its ETag and gzip body.
+func loadWebFile(sub fs.FS, name string) (webFile, error) {
 	b, err := fs.ReadFile(sub, name)
 	if err != nil {
-		writeWebError(w, http.StatusInternalServerError, "web assets unavailable")
-		return
+		return webFile{}, err
 	}
 	sum := sha256.Sum256(b)
-	w.Header().Set("Content-Type", contentType)
-	// The shell and its assets change only with the binary, so a content
-	// hash is a validator that never goes stale: no-store would make every
-	// reload re-send and re-parse them, while a long max-age could serve a
-	// previous build's bytes.
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:16])+`"`)
-	w.Header().Set("Vary", "Accept-Encoding")
-	if len(b) >= webGzipMinBytes && webAcceptsGzip(r) {
+	f := webFile{identity: b, etag: `"` + hex.EncodeToString(sum[:16]) + `"`}
+	if len(b) >= webGzipMinBytes {
 		var buf bytes.Buffer
 		gz, gerr := gzip.NewWriterLevel(&buf, gzip.BestCompression)
 		if gerr == nil {
 			if _, werr := gz.Write(b); werr == nil {
 				_ = gz.Close()
 				if buf.Len() < len(b) {
-					w.Header().Set("Content-Encoding", "gzip")
-					w.Header().Del("Content-Length")
-					http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(buf.Bytes()))
-					return
+					f.gzipped = buf.Bytes()
 				}
 			} else {
 				_ = gz.Close()
 			}
 		}
 	}
-	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
+	return f, nil
+}
+
+func serveWebFile(w http.ResponseWriter, r *http.Request, f webFile, name, contentType string) {
+	w.Header().Set("Content-Type", contentType)
+	// The shell and its assets change only with the binary, so a content
+	// hash is a validator that never goes stale: no-store would make every
+	// reload re-send and re-parse them, while a long max-age could serve a
+	// previous build's bytes.
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", f.etag)
+	w.Header().Set("Vary", "Accept-Encoding")
+	if f.gzipped != nil && webAcceptsGzip(r) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Del("Content-Length")
+		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(f.gzipped))
+		return
+	}
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(f.identity))
 }
 
 type webEnvelope struct {

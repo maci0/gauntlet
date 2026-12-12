@@ -519,7 +519,14 @@ func VerifyPrevious(self string) error {
 
 func verifyPreviousLocked(self string) error {
 	prev := self + PreviousSuffix
-	want, err := os.ReadFile(self + PreviousDigestSuffix)
+	// Bounded like every other whole-file read: the digest is one hex line,
+	// so a planted oversized file cannot size the allocation here.
+	digestFile, err := os.Open(self + PreviousDigestSuffix)
+	if err != nil {
+		return fmt.Errorf("cannot verify rollback copy %s: %w", prev, err)
+	}
+	want, err := io.ReadAll(io.LimitReader(digestFile, 256))
+	_ = digestFile.Close()
 	if err != nil {
 		return fmt.Errorf("cannot verify rollback copy %s: %w", prev, err)
 	}

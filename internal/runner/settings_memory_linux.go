@@ -4,13 +4,22 @@
 package runner
 
 import (
+	"io"
 	"os"
 	"strconv"
 	"strings"
 )
 
 func hostMemoryPressure() (low, known bool) {
-	data, err := os.ReadFile("/proc/meminfo")
+	// Bounded like every other whole-file read: /proc/meminfo is kernel
+	// generated and small, but the bound keeps a substituted file from
+	// sizing the allocation, and the two fields read here sit at its head.
+	f, err := os.Open("/proc/meminfo")
+	if err != nil {
+		return false, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 64<<10))
 	if err != nil {
 		return false, false
 	}
