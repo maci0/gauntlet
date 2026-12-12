@@ -22,6 +22,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Fixed
+
+- `gauntlet update` and `--auto-update` no longer stop at the GitHub API's
+  unauthenticated rate limit (60 requests an hour per address): on a 403 or
+  429 they read the latest tag from the `github.com` `releases/latest`
+  redirect and fetch the asset and `checksums.txt` from that tag's download
+  URLs, verified the same way.
+
 ## 1.62.0
 
 ### Changed

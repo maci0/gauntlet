@@ -655,3 +655,90 @@ func TestReleaseNilReceiver(t *testing.T) {
 		t.Fatal("nil release should not report newer than current")
 	}
 }
+
+// rtFunc answers each request with whatever the test returns for it.
+type rtFunc func(*http.Request) *http.Response
+
+func (f rtFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req), nil }
+
+func stubResponse(req *http.Request, status int, header http.Header, body string) *http.Response {
+	if header == nil {
+		header = http.Header{}
+	}
+	return &http.Response{StatusCode: status, Status: http.StatusText(status), Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: req}
+}
+
+// rateLimitedAPI answers the REST endpoint with the rate-limit refusal GitHub
+// sends an unauthenticated client, and github.com/o/r/releases/latest with a
+// redirect to location.
+func rateLimitedAPI(t *testing.T, status int, location string) *[]string {
+	t.Helper()
+	var seen []string
+	old := client.Load()
+	client.Store(&http.Client{Transport: rtFunc(func(req *http.Request) *http.Response {
+		seen = append(seen, req.Method+" "+req.URL.String())
+		switch req.URL.String() {
+		case "https://api.github.com/repos/o/r/releases/latest":
+			return stubResponse(req, status, nil, `{"message":"API rate limit exceeded for 192.0.2.1."}`)
+		case "https://github.com/o/r/releases/latest":
+			return stubResponse(req, http.StatusFound, http.Header{"Location": {location}}, "")
+		}
+		return stubResponse(req, http.StatusOK, nil, "followed past the release redirect")
+	})})
+	t.Cleanup(func() { client.Store(old) })
+	return &seen
+}
+
+// An unauthenticated client shares 60 API requests an hour per address, so
+// a rate-limited API must not stop `gauntlet update`: the tag comes from the
+// github.com redirect, which that limit does not cover, and the two assets
+// Apply verifies are named by their release download URLs.
+func TestCheckFallsBackToTheReleaseRedirectWhenRateLimited(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
+		seen := rateLimitedAPI(t, status, "https://github.com/o/r/releases/tag/v1.2.3")
+		rel, err := Check(context.Background(), "o/r")
+		if err != nil {
+			t.Fatalf("status %d: Check: %v (requests %v)", status, err, *seen)
+		}
+		if rel.TagName != "v1.2.3" || rel.HTMLURL != "https://github.com/o/r/releases/tag/v1.2.3" {
+			t.Fatalf("status %d: release %+v, want tag v1.2.3 from the redirect", status, rel)
+		}
+		want := map[string]string{
+			assetName("1.2.3"): "https://github.com/o/r/releases/download/v1.2.3/" + assetName("1.2.3"),
+			"checksums.txt":    "https://github.com/o/r/releases/download/v1.2.3/checksums.txt",
+		}
+		if len(rel.Assets) != len(want) {
+			t.Fatalf("status %d: assets %+v, want %v", status, rel.Assets, want)
+		}
+		for _, a := range rel.Assets {
+			if want[a.Name] != a.URL {
+				t.Fatalf("status %d: asset %s at %q, want %q", status, a.Name, a.URL, want[a.Name])
+			}
+		}
+		if got := len(*seen); got != 2 {
+			t.Fatalf("status %d: requests %v, want the API call and one unfollowed redirect", status, *seen)
+		}
+	}
+}
+
+// The redirect target is read off the wire, so only a tag of the same
+// repository on github.com is taken; anything else fails with the API's own
+// refusal kept in the message.
+func TestCheckRefusesAReleaseRedirectItCannotRead(t *testing.T) {
+	for _, location := range []string{
+		"https://github.com/o/r/releases",
+		"https://github.com/other/r/releases/tag/v1.2.3",
+		"https://example.com/o/r/releases/tag/v1.2.3",
+		"http://github.com/o/r/releases/tag/v1.2.3",
+		"https://github.com/o/r/releases/tag/v1.2.3/../../x",
+		"https://github.com/o/r/releases/tag/..",
+		"https://github.com/o/r/releases/tag/",
+		"",
+	} {
+		rateLimitedAPI(t, http.StatusForbidden, location)
+		_, err := Check(context.Background(), "o/r")
+		if err == nil || !strings.Contains(err.Error(), "rate limit exceeded") {
+			t.Fatalf("redirect to %q: want a refusal naming the API error, got %v", location, err)
+		}
+	}
+}

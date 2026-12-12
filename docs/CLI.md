@@ -323,6 +323,12 @@ runs.
 
 Only the latest release is supported, and `gauntlet update` resolves
 `releases/latest`; see [Supported versions](../CONTRIBUTING.md#supported-versions).
+When the API refuses the request for its rate limit (403 or 429, 60 an hour
+per address without a token), the tag is read from the
+`github.com/OWNER/REPO/releases/latest` redirect instead, which that limit
+does not cover; the asset and `checksums.txt` then come from that tag's
+download URLs and are verified the same way. `GH_TOKEN` or `GITHUB_TOKEN`
+keeps the request on the API.
 
 An update keeps the binary it replaced beside the new one, as
 `<binary>.previous`, with its SHA-256 in `<binary>.previous.sha256`, so an

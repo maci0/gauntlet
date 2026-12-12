@@ -130,12 +130,15 @@ const maxAssetBytes = 256 << 20
 
 // Release is the subset of a GitHub release that matters here.
 type Release struct {
-	TagName string `json:"tag_name"`
-	HTMLURL string `json:"html_url"`
-	Assets  []struct {
-		Name string `json:"name"`
-		URL  string `json:"browser_download_url"`
-	} `json:"assets"`
+	TagName string  `json:"tag_name"`
+	HTMLURL string  `json:"html_url"`
+	Assets  []Asset `json:"assets"`
+}
+
+// Asset is one file attached to a release.
+type Asset struct {
+	Name string `json:"name"`
+	URL  string `json:"browser_download_url"`
 }
 
 // Version is the release version without a leading "v".
@@ -200,6 +203,14 @@ func Check(ctx context.Context, repo string) (*Release, error) {
 		return nil, fmt.Errorf("%s: %w", url, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+		apiErr := responseError(resp, url)
+		rel, err := checkViaRedirect(ctx, repo)
+		if err != nil {
+			return nil, fmt.Errorf("%w; github.com fallback: %w", apiErr, err)
+		}
+		return rel, nil
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, responseError(resp, url)
 	}
@@ -213,6 +224,55 @@ func Check(ctx context.Context, repo string) (*Release, error) {
 		return nil, errors.New("release has no tag")
 	}
 	return &rel, nil
+}
+
+// checkViaRedirect reads the latest tag from the github.com release redirect,
+// which the REST API's per-address rate limit (60 an hour unauthenticated)
+// does not cover, and names the two assets Apply fetches and verifies by
+// their release download URLs.
+func checkViaRedirect(ctx context.Context, repo string) (*Release, error) {
+	latest := "https://github.com/" + repo + "/releases/latest"
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, latest, nil)
+	if err != nil {
+		return nil, err
+	}
+	setGitHubAuth(req)
+	c := *httpClient()
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", latest, err)
+	}
+	drainBody(resp, 4<<10)
+	resp.Body.Close()
+	loc, err := resp.Location()
+	if err != nil || resp.StatusCode/100 != 3 {
+		return nil, fmt.Errorf("%s answered %s without a release redirect", latest, resp.Status)
+	}
+	tag, ok := strings.CutPrefix(loc.EscapedPath(), "/"+repo+"/releases/tag/")
+	if loc.Scheme != "https" || loc.Host != "github.com" || !ok || !validTag(tag) {
+		return nil, fmt.Errorf("%s redirected to %q, not a release tag of %s", latest, loc.Redacted(), repo)
+	}
+	base := "https://github.com/" + repo + "/releases/download/" + tag + "/"
+	rel := &Release{TagName: tag, HTMLURL: "https://github.com/" + repo + "/releases/tag/" + tag}
+	for _, name := range []string{assetName(rel.Version()), "checksums.txt"} {
+		rel.Assets = append(rel.Assets, Asset{Name: name, URL: base + name})
+	}
+	return rel, nil
+}
+
+// validTag accepts a tag made of the characters release tags here use, so
+// one read off a redirect cannot add path segments to the URLs built from it.
+func validTag(tag string) bool {
+	if tag == "" || tag == "." || tag == ".." {
+		return false
+	}
+	for _, r := range tag {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // NewerThan reports whether the release is a different version from current.
