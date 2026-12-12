@@ -56,7 +56,11 @@ func (c dashboardControls) apply(cmd runner.ControlCommand) error {
 	}
 	switch cmd.Action {
 	case "copy-command", "save-preset":
-		preset, err := effectiveDashboardPreset(d, c.argv, c.bin, d.r.Controls(), cmd.Action == "save-preset")
+		live, err := d.r.ExportControls()
+		if err != nil {
+			return err
+		}
+		preset, err := effectiveDashboardPreset(d, c.argv, c.bin, live, cmd.Action == "save-preset")
 		if err != nil {
 			return err
 		}
@@ -125,7 +129,7 @@ func (p dashboardPreset) copyTo(w io.Writer) error {
 	return err
 }
 
-func effectiveDashboardPreset(d *dirRun, argv []string, bin map[string]string, snapshot runner.ControlSnapshot, saving bool) (dashboardPreset, error) {
+func effectiveDashboardPreset(d *dirRun, argv []string, bin map[string]string, live runner.ControlExport, saving bool) (dashboardPreset, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return dashboardPreset{}, err
@@ -133,85 +137,42 @@ func effectiveDashboardPreset(d *dirRun, argv []string, bin map[string]string, s
 	if strings.Contains(d.dir, "$") || isGlob(d.dir) || strings.TrimSpace(d.dir) != d.dir {
 		return dashboardPreset{}, errors.New("the resolved directory cannot be expressed as a literal --dir")
 	}
-	settings := map[string]string{"dir": d.dir}
-	var reviewNames, splits, agents []string
-	weights := make(map[string]int)
-	for _, row := range snapshot.Reviews {
-		if row.Weight <= 0 || row.State != "enabled" {
-			continue
-		}
-		if _, ok := d.set.Get(row.ID); !ok {
-			return dashboardPreset{}, errors.New("a selected review is missing from the discovered catalog")
-		}
-		weights[row.ID] = row.Weight
-		if row.Split > 1 {
-			splits = append(splits, row.ID+"="+strconv.Itoa(row.Split))
-		}
+	settings := map[string]string{
+		"dir": d.dir, "seed": strconv.FormatUint(live.Seed, 10),
+		"jobs": strconv.Itoa(live.Jobs), "max-loops": strconv.Itoa(live.MaxLoops),
+		"max-reviews": strconv.Itoa(live.MaxReviews), "retries": strconv.Itoa(live.Retries),
+		"token-budget": strconv.Itoa(live.TokenBudget),
 	}
-	// Preserve the startup order for seeded shuffles, then add new weight.
-	for _, name := range d.reviews {
-		if weights[name] > 0 {
-			reviewNames = append(reviewNames, name)
-			weights[name]--
-		}
-	}
-	for _, row := range snapshot.Reviews {
-		for range weights[row.ID] {
-			reviewNames = append(reviewNames, row.ID)
-		}
-	}
-	if len(reviewNames) == 0 {
+	if len(live.Reviews) == 0 {
 		return dashboardPreset{}, errors.New("select at least one review before exporting the command")
 	}
-	settings["reviews"] = strings.Join(reviewNames, ",")
-	if expanded, err := d.set.Expand(settings["reviews"], "--reviews", false); err != nil || !slices.Equal(reviewNames, expanded) {
-		return dashboardPreset{}, errors.New("the selected reviews cannot be expressed as --reviews")
+	settings["reviews"] = strings.Join(live.Reviews, ",")
+	if expanded, err := d.set.Expand(settings["reviews"], "--reviews", false); err != nil || !slices.Equal(live.Reviews, expanded) {
+		return dashboardPreset{}, errors.New("the selected reviews cannot be expressed as --reviews in the discovered catalog")
+	}
+	var splits []string
+	for _, name := range slices.Sorted(maps.Keys(live.Split)) {
+		splits = append(splits, name+"="+strconv.Itoa(live.Split[name]))
 	}
 	settings["split"] = strings.Join(splits, ",")
-	var agentWeight int
-	for _, row := range snapshot.Agents {
-		if row.Weight == 0 {
-			continue
-		}
-		switch row.State {
-		case "removed", "disabled", "draining", "paused", "zero weight":
-			continue
-		}
-		// Agent IDs stay stable when a model or effort is edited.
-		if err := validateDashboardAgent(row.Label, bin); err != nil {
-			return dashboardPreset{}, err
-		}
-		if slices.Contains(agents, row.Label) {
-			return dashboardPreset{}, errors.New("multiple enabled agents have the same effective spec")
-		}
-		if row.Limit > 0 || agentWeight > 0 && row.Weight != agentWeight {
-			return dashboardPreset{}, errors.New("per-agent limits and unequal agent weights cannot be expressed as CLI flags")
-		}
-		agentWeight = row.Weight
-		agents = append(agents, row.Label)
-	}
-	if len(agents) == 0 {
+	if len(live.Agents) == 0 {
 		return dashboardPreset{}, errors.New("enable at least one agent before exporting the command")
 	}
-	settings["agents"] = strings.Join(agents, ",")
-
-	for _, row := range snapshot.Settings {
-		switch row.ID {
-		case "jobs", "max-loops", "max-reviews":
-			settings[row.ID] = strconv.Itoa(row.Limit)
-		case "retries", "token-budget":
-			settings[row.ID] = row.State
-		case "timeout", "time-budget":
-			name := row.ID
-			if name == "time-budget" {
-				name = "runtime"
-			}
-			duration, err := time.ParseDuration(row.State)
-			if err != nil || duration < 0 || duration%time.Second != 0 || name == "timeout" && duration == 0 {
-				return dashboardPreset{}, fmt.Errorf("the current %s cannot be expressed as --%s", row.Label, name)
-			}
-			settings[name] = strconv.FormatInt(int64(duration/time.Second), 10) + "s"
+	agents := agent.Labels(live.Agents)
+	for _, label := range agents {
+		if err := validateDashboardAgent(label, bin); err != nil {
+			return dashboardPreset{}, err
 		}
+	}
+	settings["agents"] = strings.Join(agents, ",")
+	for _, limit := range []struct {
+		name     string
+		duration time.Duration
+	}{{"timeout", live.Timeout}, {"runtime", live.Runtime}} {
+		if limit.duration < 0 || limit.duration%time.Second != 0 || limit.name == "timeout" && limit.duration == 0 {
+			return dashboardPreset{}, fmt.Errorf("the current %s cannot be expressed as --%s", limit.name, limit.name)
+		}
+		settings[limit.name] = strconv.FormatInt(int64(limit.duration/time.Second), 10) + "s"
 	}
 	args, err := dashboardArgs(argv, settings, saving)
 	if err != nil {
