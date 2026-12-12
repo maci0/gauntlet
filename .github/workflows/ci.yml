@@ -78,13 +78,36 @@ jobs:
       - name: install image tools (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg librsvg2-bin
-          ffmpeg -hide_banner -version
-          rsvg-convert --version
+          # Stamped like the gate steps below and like release.yml's twin:
+          # apt is the slowest fetch in this job's prefix, and unstamped it
+          # left a failed or slow install with no start/elapsed to read
+          # beside the check/test stamps that follow it.
+          set +e
+          started=$(date +%s)
+          rc=0
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+              --no-install-recommends ffmpeg librsvg2-bin || rc=$?
+          fi
+          if [ "$rc" -eq 0 ]; then
+            ffmpeg -hide_banner -version || rc=$?
+          fi
+          if [ "$rc" -eq 0 ]; then
+            rsvg-convert --version || rc=$?
+          fi
+          elapsed=$(( $(date +%s) - started ))
+          echo "install image tools (Linux): wall ${elapsed}s started ${started}"
+          exit "$rc"
       - name: install image and lint tools (macOS)
         if: runner.os == 'macOS'
         run: |
+          # Stamped like the Linux leg above: brew resolving the tap is
+          # this leg's slowest prefix fetch, and unstamped it left no
+          # start/elapsed beside the gate stamps that follow.
+          set +e
+          started=$(date +%s)
+          rc=0
           # HOMEBREW_NO_AUTO_UPDATE: a plain `brew install` first runs
           # `brew update`, which re-resolves the whole tap against whatever
           # upstream published that week, so the versions recorded below
@@ -92,16 +115,25 @@ jobs:
           # than the runner image's pinned one, and the minutes it spends
           # updating are spent on every matrix cell. The formulae this
           # step installs are the image's; the update buys nothing here.
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg librsvg shellcheck
-          ffmpeg -hide_banner -version
-          rsvg-convert --version
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg librsvg shellcheck || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            ffmpeg -hide_banner -version || rc=$?
+          fi
+          if [ "$rc" -eq 0 ]; then
+            rsvg-convert --version || rc=$?
+          fi
           # Record the shellcheck this leg lints with, like the Linux leg
           # records ffmpeg's: the pin is checked only by the scripts job
           # (Ubuntu), so without this line a brew rollout on macOS floats
           # the workflow-shell gate unrecorded. The pipeline masks the
           # version print's own status on purpose.
-          # shellcheck disable=SC2312
-          shellcheck --version | grep '^version:'
+          if [ "$rc" -eq 0 ]; then
+            # shellcheck disable=SC2312
+            shellcheck --version | grep '^version:' || rc=$?
+          fi
+          elapsed=$(( $(date +%s) - started ))
+          echo "install image and lint tools (macOS): wall ${elapsed}s started ${started}"
+          exit "$rc"
       # check compiles all three tag configurations itself, so its verdict
       # is identical in all six cells except for the GOOS-suffixed files
       # (sandbox_linux.go, sandbox_darwin.go) it compiles per OS: run it

@@ -690,6 +690,23 @@ func TestMakefileCheckAlwaysAnalyzesShippedTags(t *testing.T) {
 // the module graph, and -mod=readonly stops a build from noticing. `make
 // check` asks the module graph itself, with -diff so the check cannot become
 // the edit it is checking for.
+
+// A `make check` leg that fails prints its elapsed line from the stamp
+// the first recipe line wrote. When that stamp is missing or unreadable,
+// the legs used to fall back to `echo 0` and print `started 0` with an
+// elapsed of ~1.8e9s beside a real failure, so the kept record claimed
+// the leg ran since the epoch. Each leg now names an unreadable stamp
+// and resets the start to now (elapsed reads 0s), keeping the failure.
+func TestMakefileCheckStampFallbackNamesAnUnreadableStamp(t *testing.T) {
+	text := makefileText(t)
+	if n := strings.Count(text, "start stamp unreadable, so elapsed below reads 0s"); n != 13 {
+		t.Errorf("Makefile has %d unreadable-stamp guards, want 13 (12 failure legs and the success line)", n)
+	}
+	if strings.Contains(text, "|| echo 0); echo \"check:") {
+		t.Error("a check leg still falls back to `echo 0` for its start stamp, printing an epoch elapsed beside its verdict")
+	}
+}
+
 func TestMakefileCheckVerifiesModuleManifests(t *testing.T) {
 	text := makefileText(t)
 	if !strings.Contains(text, "check: tidy\n") {

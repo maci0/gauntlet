@@ -1668,6 +1668,8 @@ func TestScriptsStepsAreStampedLikeTheGoGate(t *testing.T) {
 		"scripts check-readme-shell: wall",
 		"scripts shell lint: wall",
 		"scripts site-check: wall",
+		"install image tools (Linux): wall",
+		"install image and lint tools (macOS): wall",
 		"smoke: wall",
 		"sbom check: wall",
 	} {
@@ -1679,6 +1681,12 @@ func TestScriptsStepsAreStampedLikeTheGoGate(t *testing.T) {
 			t.Errorf("ci.yml has %d %q lines, want 1 (scripts job)", n, want)
 		}
 	}
+	// The test job's image-tool installs are stamped like release.yml's
+	// twin: apt/brew is the slowest fetch in the job's prefix, and
+	// unstamped a failed or slow install kept no start/wall line beside
+	// the check/test stamps that follow it. Each leg folds its commands
+	// into rc and exits once, after its elapsed line (the macOS shellcheck
+	// version print masks its own status on purpose, pinned below).
 	for _, bare := range []string{
 		"run: make smoke",
 		"run: make site-check",
@@ -1758,7 +1766,10 @@ func TestWorkflowImageToolInstallsRecordWhatLanded(t *testing.T) {
 	for _, want := range []string{
 		"HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg librsvg shellcheck",
 		"sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq",
-		"sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg librsvg2-bin",
+		// Folded: the unfolded line with its `|| rc=$?` capture passes
+		// yamllint's 120-column cap (.yamllint), so the capture rides the
+		// continuation line the cap allows, as in release.yml.
+		"sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \\\n              --no-install-recommends ffmpeg librsvg2-bin || rc=$?",
 	} {
 		if n := strings.Count(ci, want); n != 1 {
 			t.Errorf("ci.yml has %d %q lines, want 1: the image-tool install must not widen its own fetch or prompt", n, want)

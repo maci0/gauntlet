@@ -1041,16 +1041,20 @@ check: ## verify the module manifests, formatting, toolchain fixes, and vet (CI 
 # elapsed times. Two checks in the same checkout still share the stamp;
 # that ceiling is the per-checkout key, not a per-run one. A leg that fails
 # before the first line (tidy, toolchain-min) runs before the stamp is
-# written and keeps its own words.
+# written and keeps its own words. A stamp missing or unreadable at a
+# later leg reads as unknown, never as 0: the old `|| echo 0` printed an
+# elapsed of ~1.8e9s (`started 0`) beside a real failure, so the kept
+# record claimed the leg ran since the epoch; each leg below resets the
+# start to now, says elapsed reads 0s, and keeps the failure's exit.
 CHECK_STAMP := $(TMPDIR)/check-started-$(shell printf %s '$(CURDIR)' | cksum | awk '{print $$1}')
 check: | test-tmpdir
-	@started=$$(date +%s); echo $$started > "$(CHECK_STAMP)"; test -x "$(GOFMT)" || { echo "gofmt not found at $(GOFMT); install Go or set GOFMT to this toolchain's gofmt" >&2; started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during toolchain (gofmt) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	@test -n "$(GOFILES)" || { echo "go list returned no packages" >&2; started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during formatting (no packages) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }; \
+	@started=$$(date +%s); echo $$started > "$(CHECK_STAMP)"; test -x "$(GOFMT)" || { echo "gofmt not found at $(GOFMT); install Go or set GOFMT to this toolchain's gofmt" >&2; started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during toolchain (gofmt) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	@test -n "$(GOFILES)" || { echo "go list returned no packages" >&2; started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during formatting (no packages) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }; \
 		unformatted=$$("$(GOFMT)" -s -l $(GOFILES)) || exit 1; \
 		if [ -n "$$unformatted" ]; then \
 			echo "needs gofmt:"; echo "$$unformatted"; \
 			echo "check: rewrite them with 'make fmt', then run this again" >&2; \
-			started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during formatting after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
+			started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during formatting after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
 			exit 1; \
 		fi
 # The three documented build modes are checked: sqlite+toktop, notoktop, and
@@ -1070,30 +1074,30 @@ check: | test-tmpdir
 		echo "check: '$(GO) fix -diff -tags sqlite ./...' reports rewrites; apply them with:" >&2; \
 		echo "check:   $(GO) fix -tags sqlite ./..." >&2; \
 		echo "check: then run this again" >&2; \
-		started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during fix (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
+		started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during fix (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
 		exit 1; \
 	}
 	@$(GO) fix -diff ./... || { \
 		echo "check: '$(GO) fix -diff ./...' reports rewrites; apply them with:" >&2; \
 		echo "check:   $(GO) fix ./..." >&2; \
 		echo "check: then run this again" >&2; \
-		started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during fix (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
+		started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during fix (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
 		exit 1; \
 	}
 	@$(GO) fix -diff -tags notoktop ./... || { \
 		echo "check: '$(GO) fix -diff -tags notoktop ./...' reports rewrites; apply them with:" >&2; \
 		echo "check:   $(GO) fix -tags notoktop ./..." >&2; \
 		echo "check: then run this again" >&2; \
-		started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during fix (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
+		started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during fix (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
 		exit 1; \
 	}
-	@$(GO) vet -tags sqlite ./... || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during vet (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	@$(GO) vet ./... || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during vet (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	@$(GO) vet -tags notoktop ./... || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during vet (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	$(MAKE) --no-print-directory staticcheck TAGS=sqlite || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during staticcheck (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	$(MAKE) --no-print-directory staticcheck TAGS= || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during staticcheck (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	$(MAKE) --no-print-directory staticcheck TAGS=notoktop || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during staticcheck (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	@started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: elapsed $$(( $$(date +%s) - started ))s started $${started}"
+	@$(GO) vet -tags sqlite ./... || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during vet (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	@$(GO) vet ./... || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during vet (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	@$(GO) vet -tags notoktop ./... || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during vet (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	$(MAKE) --no-print-directory staticcheck TAGS=sqlite || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during staticcheck (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	$(MAKE) --no-print-directory staticcheck TAGS= || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during staticcheck (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	$(MAKE) --no-print-directory staticcheck TAGS=notoktop || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during staticcheck (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	@started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: elapsed $$(( $$(date +%s) - started ))s started $${started}"
 
 # The Go half of a pull request: analysis across all three tag sets, then
 # the race suite. The scripts job is separate (check-scripts) because it
