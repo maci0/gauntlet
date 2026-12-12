@@ -68,13 +68,13 @@ func (r *Runner) poolHandoff() poolHandoff {
 	return h
 }
 
-func (r *Runner) restorePool(h poolHandoff) {
+func (r *Runner) restorePool(ch ControlHandoff) {
+	h := ch.Pool
 	if len(h.Agents) == 0 && len(h.Routes) == 0 {
 		return
 	}
 	p := r.lockPool()
 	defer p.mu.Unlock()
-	now := r.now()
 	seen := make(map[string]bool, len(h.Agents))
 	order := make([]string, 0, len(p.order))
 	for _, saved := range h.Agents {
@@ -105,15 +105,15 @@ func (r *Runner) restorePool(h poolHandoff) {
 		}
 		a.mode = saved.Mode
 		if a.mode == "paused" {
-			if !saved.PauseUntil.IsZero() && !now.Before(saved.PauseUntil) {
+			if until := r.restoreDeadline(ch, saved.PauseUntil); !until.IsZero() {
+				a.pauseUntil = until
+			} else if !saved.PauseUntil.IsZero() {
 				a.mode = ""
 			} else {
 				a.pauseUntil = saved.PauseUntil
 			}
 		}
-		if now.Before(saved.Cooldown) {
-			a.cooldown = saved.Cooldown
-		}
+		a.cooldown = r.restoreDeadline(ch, saved.Cooldown)
 		a.weight, a.limit, a.budget = max(saved.Weight, 0), max(saved.Limit, 0), max(saved.Budget, 0)
 		a.failureThreshold = max(saved.FailureThreshold, 0)
 		a.ok, a.failed, a.tokens = max(saved.OK, 0), max(saved.Failed, 0), max(saved.Tokens, 0)

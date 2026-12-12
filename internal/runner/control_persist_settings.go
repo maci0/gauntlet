@@ -56,7 +56,8 @@ func (r *Runner) settingsHandoff() settingsHandoff {
 	return h
 }
 
-func (r *Runner) restoreSettings(h settingsHandoff) {
+func (r *Runner) restoreSettings(ch ControlHandoff) {
+	h := ch.Settings
 	s := &r.settings
 	if l := h.Limits; l != nil {
 		limits := r.limitsLocked()
@@ -105,7 +106,9 @@ func (r *Runner) restoreSettings(h settingsHandoff) {
 	s.resumeAt = h.ResumeAt
 	workerControls := !r.cfg.StackedPRs && !r.cfg.ContinueSessions
 	if workerControls && h.JobsFor > 0 && h.JobsFor <= maxLiveJobs && !h.JobsEnd.IsZero() {
-		s.jobsFor, s.jobsEnd = h.JobsFor, h.JobsEnd
+		if jobsEnd := r.restoreDeadline(ch, h.JobsEnd); !jobsEnd.IsZero() {
+			s.jobsFor, s.jobsEnd = h.JobsFor, jobsEnd
+		}
 	}
 	if workerControls && h.LastJobs > 0 && h.LastJobs <= maxLiveJobs && h.BaseJobs > 0 && h.BaseJobs <= maxLiveJobs {
 		s.baseJobs, s.lastJobs = h.BaseJobs, h.LastJobs

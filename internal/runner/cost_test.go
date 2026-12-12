@@ -129,7 +129,7 @@ func TestCostHistoryRepricesAndSurvivesHandoffAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := &Runner{cfg: r.cfg}
-	next.restoreSettings(handoff)
+	next.restoreSettings(ControlHandoff{Settings: handoff})
 	applySetting(t, next, action, "tokens:2,5")
 	h := next.settingsHandoff()
 	if h.EstimatedCost != 1_500_000_000 || h.EstimatedReports != 1 || h.Unpriced[key].Missing != 1 {

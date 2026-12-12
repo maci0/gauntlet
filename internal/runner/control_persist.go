@@ -160,6 +160,16 @@ func (r *Runner) controlHistory() []string {
 
 // ControlHandoff stores scheduler state and recent history across processes.
 type ControlHandoff struct {
+	// Anchor is this process's run-clock anchor (Stats.Start) when the
+	// handoff was written, and Elapsed the run's elapsed at the same
+	// moment. Duration deadlines below (a review pause, an agent pause or
+	// cooldown, a jobs-for window) are wall instants on this process's
+	// clock; the successor re-anchors at exec, so it translates them by
+	// the anchor shift and judges expiry against its own elapsed. Zero
+	// in a handoff written before these fields existed: instants then
+	// restore against the successor's wall clock as written.
+	Anchor     time.Time                `json:"anchor,omitzero"`
+	Elapsed    time.Duration            `json:"elapsed_ns,omitempty"`
 	Paused     bool                     `json:"paused,omitempty"`
 	MaxLoops   *int                     `json:"max_loops,omitempty"`
 	MaxReviews *int                     `json:"max_reviews,omitempty"`
@@ -192,6 +202,10 @@ func (r *Runner) ControlHandoff(includeRunning bool) (int, []string, ControlHand
 	loops := r.Loops()
 	h := ControlHandoff{Paused: r.live.paused, MaxReviews: r.live.maxReviews,
 		Next: slices.Clone(r.live.next), Once: slices.Clone(r.live.once)}
+	if r.st != nil && !r.st.Start.IsZero() {
+		h.Anchor = r.st.Start.Round(0)
+		h.Elapsed = max(r.now().Sub(r.st.Start), 0)
+	}
 	if n := r.live.maxLoops; n != nil {
 		h.MaxLoops = new(*n)
 		if *n > 0 {
@@ -295,8 +309,8 @@ func (r *Runner) restoreControls(h ControlHandoff) {
 			continue
 		}
 		review := liveReview{disabled: saved.Disabled, paused: saved.Paused, skip: saved.Skip}
-		if r.now().Before(saved.Until) {
-			review.until = saved.Until
+		if until := r.restoreDeadline(h, saved.Until); !until.IsZero() {
+			review.until = until
 		}
 		if !r.cfg.StackedPRs && saved.Weight != nil && *saved.Weight >= 0 && *saved.Weight <= 1000 {
 			review.weight = new(*saved.Weight)
@@ -339,8 +353,8 @@ func (r *Runner) restoreControls(h ControlHandoff) {
 			}
 		}
 	}
-	r.restorePool(h.Pool)
-	r.restoreSettings(h.Settings)
+	r.restorePool(h)
+	r.restoreSettings(h)
 	for _, c := range h.History[max(0, len(h.History)-controlHistoryLimit):] {
 		change, ok := safeControlChange(ControlCommand{Action: c.Action, Target: c.Target, Value: c.Value})
 		if !ok {
@@ -356,7 +370,60 @@ func (r *Runner) restoreControls(h ControlHandoff) {
 	}
 }
 
-// restoreStackSkipsLocked marks carried queue positions after their suffix matches.
+// restoreInstant translates one persisted duration deadline into this
+// process's run clock. The predecessor wrote wall instants on its own run
+// clock, anchored at the Anchor its handoff recorded; this process anchors
+// at its own start, so the same instant is a different elapsed here. The
+// shift between the two anchors is the translation. A handoff with no
+// recorded anchor (written before the fields existed) restores instants
+// as written. resumeAt never passes through here: it is a wall-clock
+// schedule, not a duration from the run start, so a clock step during the
+// exec rightly moves it. All anchor arithmetic is wall-only: subtraction
+// mixing a monotonic-carrying anchor with a wall reading saturates.
+func (r *Runner) restoreInstant(h ControlHandoff, t time.Time) time.Time {
+	if t.IsZero() || h.Anchor.IsZero() {
+		return t
+	}
+	start := r.cfg.Started
+	if start.IsZero() && r.st != nil {
+		start = r.st.Start
+	}
+	if start.IsZero() {
+		return t
+	}
+	return t.Add(start.Round(0).Sub(h.Anchor.Round(0)))
+}
+
+// restoreDeadline is restoreInstant for a deadline that has already passed
+// on the translated clock: the zero time, so the caller drops it. Expiry
+// is judged on the run's elapsed, not the wall reading: a clock stepped
+// during the exec shifts every translated deadline with it, and comparing
+// to the stepped wall would expire or rearm them all. The judgment point
+// is this process's anchor plus the elapsed the predecessor recorded.
+func (r *Runner) restoreDeadline(h ControlHandoff, t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	translated := r.restoreInstant(h, t)
+	if h.Anchor.IsZero() {
+		if !r.now().Before(translated) {
+			return time.Time{}
+		}
+		return translated
+	}
+	start := r.cfg.Started
+	if start.IsZero() && r.st != nil {
+		start = r.st.Start
+	}
+	if start.IsZero() {
+		return translated
+	}
+	if !translated.Round(0).After(start.Add(h.Elapsed).Round(0)) {
+		return time.Time{}
+	}
+	return translated
+}
+
 func (r *Runner) restoreStackSkipsLocked() {
 	for _, i := range r.resumeStackSkips {
 		if i >= 0 && i < len(r.pending) {

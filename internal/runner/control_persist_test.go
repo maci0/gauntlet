@@ -69,7 +69,7 @@ func TestControlHandoffRoundTrip(t *testing.T) {
 		t.Fatalf("restored scheduler limits = %+v", next.live)
 	}
 	review := next.live.reviews["a"]
-	if *review.weight != 3 || !review.skip || !review.until.Equal(now.Add(40*time.Second)) ||
+	if *review.weight != 3 || !review.skip || !review.until.Equal(time.Date(2026, time.December, 12, 0, 1, 0, 0, time.UTC)) ||
 		!slices.Equal(next.live.next, []string{"a"}) {
 		t.Fatalf("restored review = %+v, next = %v", review, next.live.next)
 	}
@@ -77,7 +77,7 @@ func TestControlHandoffRoundTrip(t *testing.T) {
 		t.Fatal("restored a control for an excluded review")
 	}
 	a := next.pool.agents["claude"]
-	if !a.cooldown.Equal(now.Add(10*time.Second)) || a.busy != 0 || a.tokens != 90 ||
+	if !a.cooldown.Equal(time.Date(2026, time.December, 12, 0, 0, 30, 0, time.UTC)) || a.busy != 0 || a.tokens != 90 ||
 		!slices.Equal(next.pool.routes["a"].pin, []string{"claude"}) {
 		t.Fatalf("restored agent = %+v, route = %+v", a, next.pool.routes["a"])
 	}
@@ -105,6 +105,60 @@ func TestControlHandoffRoundTrip(t *testing.T) {
 	later.restoreControls(read)
 	if !later.pool.agents["claude"].cooldown.IsZero() || !later.live.reviews["a"].until.IsZero() {
 		t.Fatal("expired deadlines were rearmed")
+	}
+}
+
+func TestControlHandoffSkipsDurationOnClockStepNotResumeAt(t *testing.T) {
+	base := time.Date(2026, time.March, 8, 1, 30, 0, 0, time.UTC)
+	cur := base
+	bus := NewBus()
+	bus.SetClock(func() time.Time { return cur })
+	// The predecessor anchored at base and recorded one hour of elapsed;
+	// its duration deadlines sit one to three minutes past that hour.
+	// The wall clock steps forward two hours during the exec, so the
+	// successor anchors two hours later and its clock reads one hour
+	// behind the anchor. Every duration deadline keeps its remainder;
+	// resume-at, a wall schedule, is not translated at all.
+	cfg := Config{Dir: "/tree", Reviews: []string{"a"}, Agents: []agent.Spec{{Tool: "claude"}},
+		Started: base.Add(2 * time.Hour)}
+	h := ControlHandoff{Anchor: base, Elapsed: time.Hour,
+		Reviews: map[string]reviewHandoff{"a": {Paused: true, Until: base.Add(time.Hour + time.Minute)}},
+		Pool: poolHandoff{Agents: []agentHandoff{{ID: "claude", Mode: "paused",
+			PauseUntil: base.Add(time.Hour + 2*time.Minute), Cooldown: base.Add(time.Hour + 30*time.Second)}}},
+		Settings: settingsHandoff{JobsFor: 2, JobsEnd: base.Add(time.Hour + 3*time.Minute)},
+	}
+	cur = base.Add(2*time.Hour + time.Hour)
+	next := &Runner{bus: bus, cfg: cfg}
+	next.restoreControls(h)
+	if got := next.live.reviews["a"].until.Sub(cur); got != time.Minute {
+		t.Fatalf("review pause remainder = %v, want 1m", got)
+	}
+	a := next.pool.agents["claude"]
+	if a.mode != "paused" || a.pauseUntil.Sub(cur) != 2*time.Minute ||
+		a.cooldown.Sub(cur) != 30*time.Second {
+		t.Fatalf("restored agent pause/cooldown = %q %v %v", a.mode, a.pauseUntil, a.cooldown)
+	}
+	if next.settings.jobsFor != 2 || next.settings.jobsEnd.Sub(cur) != 3*time.Minute {
+		t.Fatalf("restored jobs window = %d %v", next.settings.jobsFor, next.settings.jobsEnd.Sub(cur))
+	}
+	// A deadline already elapsed at the predecessor's handoff drops:
+	// judged on elapsed, the one-minute pause is behind the run.
+	h.Elapsed = 2 * time.Hour
+	next = &Runner{bus: bus, cfg: cfg}
+	next.restoreControls(h)
+	if !next.live.reviews["a"].until.IsZero() || next.pool.agents["claude"].mode != "" ||
+		!next.pool.agents["claude"].cooldown.IsZero() || next.settings.jobsFor != 0 {
+		t.Fatal("elapsed duration deadlines were rearmed")
+	}
+	// resume-at is a wall-clock schedule: a step past it fires it, no
+	// translation.
+	cur = base.Add(2 * time.Hour)
+	eh := ControlHandoff{Anchor: base, Elapsed: time.Hour,
+		Settings: settingsHandoff{ResumeAt: base.Add(time.Minute)}}
+	next = &Runner{bus: bus, cfg: cfg}
+	next.restoreControls(eh)
+	if !next.settings.resumeAt.Equal(base.Add(time.Minute)) || next.settings.resumeAt.After(cur) {
+		t.Fatalf("resume-at = %v, want the wall instant", next.settings.resumeAt)
 	}
 }
 
@@ -157,7 +211,7 @@ func TestControlHandoffKeepsPoolRestrictionsAndUnavailableAgents(t *testing.T) {
 		}},
 	}
 	r := &Runner{cfg: cfg}
-	r.restorePool(saved)
+	r.restorePool(ControlHandoff{Pool: saved})
 	h := r.poolHandoff()
 	if route := h.Routes["commit"]; !slices.Equal(route.Prefer, saved.Routes["commit"].Prefer) ||
 		!slices.Equal(route.Pin, saved.Routes["commit"].Pin) || !slices.Equal(route.Exclude, []string{"gemini"}) {
@@ -165,7 +219,7 @@ func TestControlHandoffKeepsPoolRestrictionsAndUnavailableAgents(t *testing.T) {
 	}
 	cfg.Agents = append(cfg.Agents, agent.Spec{Tool: "codex"})
 	next := &Runner{cfg: cfg}
-	next.restorePool(h)
+	next.restorePool(ControlHandoff{Pool: h})
 	if next.pool.agents["claude"].mode != "disabled" || next.pool.agents["codex"].mode != "removed" {
 		t.Fatal("a disabled or removed agent rejoined the eligible pool")
 	}
