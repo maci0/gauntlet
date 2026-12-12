@@ -75,26 +75,37 @@ jobs:
       # root would stop the release it was extracted for.
       - name: Extract this version's CHANGELOG section
         run: |
-          set -eu -o pipefail
+          # Stamped like the ci.yml gate steps: a failed extraction under
+          # `set -e` stops the body before any elapsed line, and the release
+          # job then keeps no record of how long its first step took.
+          # `set +e` makes the capture manual below.
+          set +e
+          started=$(date +%s)
+          rc=0
           version="${GITHUB_REF_NAME#v}"
-          mkdir -p dist
-          awk -v ver="$version" '
-            $0 == "## " ver { found = 1; next }
-            /^## / && found { exit }
-            found { print }
-          ' CHANGELOG.md > dist/notes.md
+          mkdir -p dist || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            awk -v ver="$version" '
+              $0 == "## " ver { found = 1; next }
+              /^## / && found { exit }
+              found { print }
+            ' CHANGELOG.md > dist/notes.md || rc=$?
+          fi
           # Prose is content, which is how 1.45.0 published "No changes since
           # 1.44.0." A consumer's notes are the bullets under an impact group,
           # the same shape the changelog guard requires of a version section.
-          if ! awk '
+          if [ "$rc" -eq 0 ] && ! awk '
             /^### / { group = 1; next }
             group && /^[[:space:]]*- / { bullet = 1 }
             END { exit !(group && bullet) }
           ' dist/notes.md; then
             echo "CHANGELOG.md section for $version has no change under an impact group;" \
               "add release notes before tagging" >&2
-            exit 1
+            rc=1
           fi
+          elapsed=$(( $(date +%s) - started ))
+          echo "extract notes: wall ${elapsed}s started ${started}"
+          exit "$rc"
 
       # A tag is the entire release process, so two mistakes in one are worth
       # stopping before anything is built or uploaded. The first is a tag
@@ -124,7 +135,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu -o pipefail
+          # Stamped like the ci.yml gate steps (see the extraction step):
+          # `set +e` with a manual capture, because this body exits 1 by
+          # name on both refusals below and must still print elapsed.
+          set +e
+          started=$(date +%s)
+          rc=0
+          set -o pipefail
           version="${GITHUB_REF_NAME#v}"
           base="${version%%+*}"
           # Version order without `sort -V`: GNU sort -V orders a prerelease
@@ -203,11 +220,13 @@ jobs:
           newest="$(printf '%s\n%s\n' "$latest" "$base" | max_version)"
           if [ "$newest" != "$base" ]; then
             echo "tag $GITHUB_REF_NAME is older than the published v$latest; a release only ever moves forward" >&2
-            exit 1
+            rc=1
           fi
-          git rev-parse --verify --quiet origin/main >/dev/null ||
-            git fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main
-          if ! git merge-base --is-ancestor HEAD origin/main; then
+          if [ "$rc" -eq 0 ]; then
+            git rev-parse --verify --quiet origin/main >/dev/null ||
+              git fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main || rc=$?
+          fi
+          if [ "$rc" -eq 0 ] && ! git merge-base --is-ancestor HEAD origin/main; then
             # The sha is read once, before the message: a command substitution
             # inside the echo would report a failing git as an empty commit
             # and still exit 0, so the reader could not tell which side of
@@ -215,8 +234,11 @@ jobs:
             sha="$(git rev-parse --short HEAD)"
             echo "$GITHUB_REF_NAME points at $sha, which origin/main does not carry" >&2
             echo "cut the tag from a commit main already carries, or land the branch first" >&2
-            exit 1
+            rc=1
           fi
+          elapsed=$(( $(date +%s) - started ))
+          echo "tag guard: wall ${elapsed}s started ${started}"
+          exit "$rc"
 
       # make release runs the suite, which fails the WebP and mark render
       # proofs on a CI runner without ffmpeg and rsvg-convert (see ci.yml).
@@ -226,7 +248,12 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends ffmpeg librsvg2-bin
 
       - name: Build every platform
-        run: make release VERSION="${GITHUB_REF_NAME#v}"
+        run: |
+          started=$(date +%s)
+          rc=0; make release VERSION="${GITHUB_REF_NAME#v}" || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "release build: wall ${elapsed}s started ${started}"
+          exit "$rc"
 
       # Smoke test before anything is uploaded: the host binary must run and
       # report the tagged version (it is stamped from the tag), which is the
@@ -236,7 +263,8 @@ jobs:
       # platform alone.
       - name: Smoke-test what would be published
         run: |
-          make smoke VERSION="${GITHUB_REF_NAME#v}"
+          started=$(date +%s)
+          rc=0; make smoke VERSION="${GITHUB_REF_NAME#v}" || rc=$?
           # The pair `make artifacts` and the README install branch on:
           # sha256sum where coreutils provides it, shasum -a 256 where only
           # perl does. Naming GNU sha256sum alone verified nothing extra (make
@@ -245,15 +273,20 @@ jobs:
           # macOS, over checksums that are fine. The subshell is what carries
           # the verifier's exit status: a bare `(cd dist && verify) || true`
           # would attest binaries nothing had checked.
-          (
-            cd dist || exit 1
-            if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum -c checksums.txt || exit 1
-            else
-              shasum -a 256 -c checksums.txt || exit 1
-            fi
-          )
-          test -s dist/sbom.json
+          if [ "$rc" -eq 0 ]; then
+            (
+              cd dist || exit 1
+              if command -v sha256sum >/dev/null 2>&1; then
+                sha256sum -c checksums.txt || exit 1
+              else
+                shasum -a 256 -c checksums.txt || exit 1
+              fi
+            ) || rc=$?
+          fi
+          if [ "$rc" -eq 0 ] && ! test -s dist/sbom.json; then rc=1; fi
+          elapsed=$(( $(date +%s) - started ))
+          echo "release smoke: wall ${elapsed}s started ${started}"
+          exit "$rc"
 
       # A checksum says which bytes this release shipped; it says nothing
       # about who built them. The provenance attestation is the signed record

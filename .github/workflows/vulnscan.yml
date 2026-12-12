@@ -30,7 +30,10 @@ name: vulnscan
 # the markdown files alone: `rules/*` is the embed pattern in
 # internal/prompt/compose.go, and it compiles in header.txt beside the
 # markdown rules. A change to header.txt moves the binary the scan
-# models with no .go file and no markdown file changed.
+# models with no .go file and no markdown file changed. The dashboard
+# assets are the same shape: `//go:embed webassets` in cmd/gauntlet/web.go
+# compiles the whole cmd/gauntlet/webassets/ tree into the binary, so the
+# filter names that tree rather than the files it happens to hold today.
 #
 # The gate's own configuration is an input too: `make vuln` is defined in the
 # Makefile, so a change to it moves the verdict with every path above
@@ -51,6 +54,7 @@ on:
       - "**/*.s"
       - "internal/prompt/prompts/*.md"
       - "internal/prompt/rules/*"
+      - "cmd/gauntlet/webassets/**"
       - "Makefile"
       - ".go-version"
       - ".github/workflows/*"
@@ -63,6 +67,7 @@ on:
       - "**/*.s"
       - "internal/prompt/prompts/*.md"
       - "internal/prompt/rules/*"
+      - "cmd/gauntlet/webassets/**"
       - "Makefile"
       - ".go-version"
       - ".github/workflows/*"

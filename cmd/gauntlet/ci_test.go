@@ -1471,7 +1471,10 @@ func TestVulnscanUsesLocalTargetAndRunsOnMainGoModPush(t *testing.T) {
 // module moves the verdict with no .go file changed, and header.txt, the one
 // non-markdown rule file the `rules/*` embed compiles in, moves it the same
 // way: the filter names the directory rather than the markdown glob, so a
-// change to header.txt alone still triggers the scan. ci.yml carries the
+// change to header.txt alone still triggers the scan. The dashboard assets
+// compiled in by `//go:embed webassets` in `web.go` are the third embed:
+// the filter names the whole `cmd/gauntlet/webassets/` tree, so an edit
+// there that only renames or adds a file still triggers the scan. ci.yml carries the
 // go-version pin the Makefile holds to one literal, so it is an input too,
 // and the filter names the whole workflow directory: a new workflow carrying
 // a pin moves the scan's toolchain the same way, and a list naming only the
@@ -1505,7 +1508,7 @@ func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 		if len(paths[want]) == 0 {
 			t.Fatalf("vulnscan.yml has no %s path filter, so what it scans is unread", want)
 		}
-		for _, path := range []string{"go.mod", "go.sum", "**/*.go", "**/*.s", "internal/prompt/prompts/*.md", "internal/prompt/rules/*", "Makefile", ".go-version", ".github/workflows/*"} {
+		for _, path := range []string{"go.mod", "go.sum", "**/*.go", "**/*.s", "internal/prompt/prompts/*.md", "internal/prompt/rules/*", "cmd/gauntlet/webassets/**", "Makefile", ".go-version", ".github/workflows/*"} {
 			if !slices.Contains(paths[want], path) {
 				t.Errorf("vulnscan.yml %s paths are %v, which do not include %q: the scan reports vulnerabilities reachable from this code, so its inputs are the source as well as the manifests, and a filter over the manifests alone skips the change that starts calling a vulnerable symbol",
 					want, paths[want], path)
@@ -1702,6 +1705,31 @@ func TestScriptsStepsAreStampedLikeTheGoGate(t *testing.T) {
 	if strings.Contains(scr, "exit 1\n") {
 		t.Error("ci.yml scripts shell lint step still exits early on node drift, before its elapsed line")
 	}
+}
+
+// The release job is a gate too: its extraction, tag-guard, build, and
+// smoke steps ran unstamped (one-line `make release`, bare `exit 1` under
+// `set -e`), so a failed or slow tag kept no start/wall record for the
+// steps the ci.yml gate already stamps. Every gate step now leaves a
+// start/wall line on failure as well as on success, beside the
+// `make release` suite's own kept log.
+func TestReleaseStepsAreStampedLikeTheGoGate(t *testing.T) {
+	text := workflowText(t, "release.yml")
+	for _, want := range []string{
+		"extract notes: wall",
+		"tag guard: wall",
+		"release build: wall",
+		"release smoke: wall",
+		"make release VERSION=",
+	} {
+		if n := strings.Count(text, want); n != 1 {
+			t.Errorf("release.yml has %d %q lines, want 1", n, want)
+		}
+	}
+	if strings.Contains(text, "run: make release") {
+		t.Error("release.yml still runs make release unstamped: a one-line gate step prints no start/elapsed on failure")
+	}
+	testStampedStepsFailClosed(t, "release.yml", text)
 }
 
 // The install script is the only path that puts a release binary

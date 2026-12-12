@@ -647,7 +647,9 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 	pat='$(if $(RUN),$(RUN),.)'; \
 	log="$(TMPDIR)/bench.$$$$.log"; listed="$(TMPDIR)/bench.$$$$.list"; started=$$(date +%s); \
 	{ CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench="$$pat" -count=1 $(PKG) 2>&1; \
-	echo $$? >"$$log.status"; } | tee "$$log"; \
+	echo $$? >"$$log.status"; } | tee "$$log" || { \
+		echo "bench: failed to keep the run log at $$log; the figures above are the only record" >&2; \
+		rm -f "$$log.status" "$$listed"; exit 1; }; \
 	echo "bench: elapsed $$(( $$(date +%s) - started ))s started $${started} (package $(PKG) TAGS='$(TAGS)' RUN='$(RUN)')" >>"$$log" 2>/dev/null || true; \
 	CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -list "^$$pat$$" $(PKG) >"$$listed" 2>/dev/null || true; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
@@ -717,7 +719,9 @@ cover: ## test coverage summary, gated by COVER_MIN
 	fi; \
 	log="$(DIST)/coverage.log"; started=$$(date +%s); \
 	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -v -timeout=$(TEST_TIMEOUT) -coverprofile="$(DIST)/coverage.out" ./... 2>&1; \
-	echo $$? >"$$log.status"; } | tee "$$log"; \
+	echo $$? >"$$log.status"; } | tee "$$log" || { \
+		echo "cover: failed to keep the run log at $$log; the per-package times above are the only record" >&2; \
+		rm -f "$$log.status"; exit 1; }; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
 	elapsed=$$(( $$(date +%s) - started )); \
 	echo "cover: elapsed $${elapsed}s started $${started} (package ./... TAGS='$(TAGS)' RUN='all')" >>"$$log" 2>/dev/null || true; \

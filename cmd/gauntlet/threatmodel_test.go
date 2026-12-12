@@ -89,21 +89,21 @@ func TestThreatModelWorkflowPointersNameTheStep(t *testing.T) {
 		file, want string
 		at         int
 	}{
-		{"release.yml", "git merge-base --is-ancestor HEAD origin/main", 123},
-		{"release.yml", "actions/attest-build-provenance@", 269},
-		{"release.yml", "dist/sbom.json", 306},
-		{"release.yml", "set -eu -o pipefail", 77},
-		{"release.yml", "set -eu -o pipefail", 288},
-		{"release.yml", "make smoke VERSION=", 235},
+		{"release.yml", "git merge-base --is-ancestor HEAD origin/main", 229},
+		{"release.yml", "actions/attest-build-provenance@", 303},
+		{"release.yml", "dist/sbom.json", 340},
+		{"release.yml", "set +e", 82},
+		{"release.yml", "set -eu -o pipefail", 322},
+		{"release.yml", "make smoke VERSION=", 267},
 		{"ci.yml", "make smoke VERSION=ci", 414},
 		{"ci.yml", "make smoke VERSION=ci", 487},
 		{"ci.yml", "GITHUB_TOKEN", 49},
 		{"ci.yml", "cache-dependency-path: go.sum", 69},
 		{"release.yml", "cache-dependency-path: go.sum", 64},
-		{"vulnscan.yml", "cache-dependency-path: go.sum", 107},
-		{"vulnscan.yml", "schedule:", 36},
-		{"vulnscan.yml", "GITHUB_TOKEN", 91},
-		{"vulnscan.yml", "make vuln", 112},
+		{"vulnscan.yml", "cache-dependency-path: go.sum", 112},
+		{"vulnscan.yml", "schedule:", 46},
+		{"vulnscan.yml", "GITHUB_TOKEN", 96},
+		{"vulnscan.yml", "make vuln", 117},
 	}
 	dir := filepath.Join(root, ".github", "workflows")
 	covered := map[string]bool{}

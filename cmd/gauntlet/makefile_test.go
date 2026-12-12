@@ -2864,6 +2864,13 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 	if !strings.Contains(string(cout), "cover: kept per-package times") || !strings.Contains(string(cout), "coverage.log") {
 		t.Errorf("make cover discards its per-package times, so a slow package has no kept record to read:\n%s", cout)
 	}
+	// A `tee` that cannot write its log fails the pipeline while the suite
+	// itself may have passed: without the capture, cover carried on to
+	// read a status file beside a log that never landed and reported a
+	// green floor over no record. The failure must name the loss and exit.
+	if !strings.Contains(string(cout), `tee "$log" || {`) || !strings.Contains(string(cout), "cover: failed to keep the run log at $log") {
+		t.Errorf("make cover does not fail when keeping its log fails, so a lost log reads as a green run:\n%s", cout)
+	}
 	// Every exit that kept the log names it; the only `rm -f` of the log
 	// itself is the unwritable-scratch refusal, whose log records a run that
 	// never happened. A dry run cannot tell those exits apart, so the
