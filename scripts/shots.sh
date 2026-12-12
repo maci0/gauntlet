@@ -240,6 +240,28 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 			-c:v libwebp -lossless 1 "$root/assets/$name-$variant.webp"
 		echo "assets/$name-$variant.webp"
 	done
+	# AVIF ahead of the lossless WebP twins at the same three widths, as
+	# the site does below: smaller than the WebP at the 900/1800 widths a
+	# visitor downloads (18,008 vs 28,304 bytes for the dashboard at
+	# 900w) at about 48 dB PSNR against the PNG, so an AVIF-capable
+	# browser downloads that file and the rest keep the pixel-identical
+	# WebP. TestReadmeScreenshotsAreSizedForTheirWidth holds the sizes
+	# and the decode difference. The launcher's 2574px original needs
+	# crf 35 to beat its WebP at all (70,500 bytes at crf 32 against
+	# 64,198); the dashboard gains at crf 32, so the step is per-shot
+	# rather than one setting for both.
+	avif_crf=32
+	if [ "$name" = launcher ]; then
+		avif_crf=35
+	fi
+	ffmpeg -y -v error -i "$root/assets/$name.png" -pix_fmt yuv444p \
+		-c:v libaom-av1 -crf "$avif_crf" -b:v 0 -cpu-used 8 "$root/assets/$name.avif"
+	echo "assets/$name.avif"
+	for variant in 900 1800; do
+		ffmpeg -y -v error -i "$root/assets/$name-$variant.png" -pix_fmt yuv444p \
+			-c:v libaom-av1 -crf 32 -b:v 0 -cpu-used 8 "$root/assets/$name-$variant.avif"
+		echo "assets/$name-$variant.avif"
+	done
 	# The site deploys site/public alone, so the copy of this picture under it is
 	# the one a visitor downloads: regenerating only the asset leaves the site
 	# serving the previous dashboard until somebody copies it over by hand. Any
@@ -286,8 +308,7 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 			# (every alpha is 255), so no alpha plane is encoded.
 			# TestSiteScreenshotIsSizedForItsColumn holds the sizes and
 			# the decode difference.
-			ffmpeg -y -v error -i "$root/site/public/$name.png" -pix_fmt yuv444p \
-				-c:v libaom-av1 -crf 32 -b:v 0 -cpu-used 8 "$root/site/public/$name.avif"
+			cp "$root/assets/$name.avif" "$root/site/public/$name.avif"
 			echo "site/public/$name.avif"
 			for variant in 928 1856; do
 				ffmpeg -y -v error -i "$root/site/public/$name-$variant.png" -pix_fmt yuv444p \

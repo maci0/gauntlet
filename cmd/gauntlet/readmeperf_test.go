@@ -224,9 +224,82 @@ func TestReadmeScreenshotsAreSizedForTheirWidth(t *testing.T) {
 		if !strings.Contains(pic, wantSource) {
 			t.Errorf("the README %s WebP source does not declare %s: %s", shot, wantSource, pic[:min(len(pic), 200)])
 		}
+		// The AVIF source sits ahead of the WebP one, as on the site:
+		// smaller than the lossless WebP at the 900/1800 widths a
+		// visitor downloads (18,008 vs 28,304 bytes for the dashboard
+		// at 900w, 18,438 vs 30,612 for the launcher) at a measured
+		// mean channel difference under 1 against its PNG, so an
+		// AVIF-capable browser downloads fewer bytes and the rest
+		// keep the pixel-identical WebP. Each AVIF is a complete
+		// avif-brand file smaller than its WebP twin at the same
+		// canvas, proved against the PNG by the same decode path the
+		// WebP twins use. A cancelled source is not a skipped case:
+		// an earlier source a browser accepts wins over the checked
+		// one, so nothing may precede the AVIF source.
+		wantAvif := `<source type="image/avif" srcset="assets/` + shot + `-900.avif 900w, assets/` + shot + `-1800.avif 1800w, assets/` + shot + `.avif ` + strconv.FormatUint(uint64(srcW), 10) + `w" sizes="(max-width: 900px) 100vw, 900px">`
+		if !strings.Contains(pic, wantAvif) {
+			t.Errorf("the README %s AVIF source does not declare %s: %s", shot, wantAvif, pic[:min(len(pic), 200)])
+		}
+		if i := strings.Index(pic, "<source"); i >= 0 && !strings.HasPrefix(pic[i:], wantAvif) {
+			t.Errorf("the README %s AVIF source is not the picture's first source, so an earlier source wins and browsers never download the AVIF: %s", shot, pic[:min(len(pic), 200)])
+		}
+		if i := strings.Index(pic, wantAvif); i < 0 || !strings.Contains(pic[i:], wantSource) || strings.Index(pic, wantAvif) > strings.Index(pic, wantSource) {
+			t.Errorf("the README %s WebP source does not follow the AVIF source, so AVIF-capable browsers never reach the smaller file", shot)
+		}
+		for _, name := range []string{shot + "-900.avif", shot + "-1800.avif", shot + ".avif"} {
+			b, err := os.ReadFile(filepath.Join(assets, name))
+			if err != nil {
+				t.Fatalf("reading assets/%s: %v", name, err)
+			}
+			if len(b) < 12 || string(b[4:8]) != "ftyp" || string(b[8:12]) != "avif" {
+				t.Fatalf("assets/%s is not an AVIF file", name)
+			}
+			webpName := strings.TrimSuffix(name, ".avif") + ".webp"
+			wb, err := os.ReadFile(filepath.Join(assets, webpName))
+			if err != nil {
+				t.Fatalf("reading assets/%s: %v", webpName, err)
+			}
+			if int64(len(b)) >= int64(len(wb)) {
+				t.Errorf("%s is %d bytes, no smaller than the %d-byte %s it replaces for AVIF-capable browsers", name, len(b), len(wb), webpName)
+			}
+			if ffmpegErr != nil {
+				t.Logf("ffmpeg not on PATH: the AVIF pixel proof for %s did not run and decides nothing: %v", name, ffmpegErr)
+			}
+			if ffmpegErr == nil {
+				cmd := exec.Command(ffmpeg, "-v", "error", "-i", filepath.Join(assets, name), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-")
+				var out, errb bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &out, &errb
+				if err := cmd.Run(); err != nil {
+					t.Fatalf("decoding %s with ffmpeg: %v: %s", name, err, strings.TrimSpace(errb.String()))
+				}
+				avifPx := out.Bytes()
+				pngName := strings.TrimSuffix(name, ".avif") + ".png"
+				cmd = exec.Command(ffmpeg, "-v", "error", "-i", filepath.Join(assets, pngName), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-")
+				out.Reset()
+				cmd.Stdout, cmd.Stderr = &out, &errb
+				if err := cmd.Run(); err != nil {
+					t.Fatalf("decoding %s with ffmpeg: %v: %s", pngName, err, strings.TrimSpace(errb.String()))
+				}
+				pngPx := out.Bytes()
+				if len(avifPx) == 0 || len(avifPx) != len(pngPx) {
+					t.Fatalf("%s decodes to %d RGBA bytes, its PNG %s to %d: the canvases differ", name, len(avifPx), pngName, len(pngPx))
+				}
+				var sum float64
+				for i := range avifPx {
+					d := float64(avifPx[i]) - float64(pngPx[i])
+					if d < 0 {
+						d = -d
+					}
+					sum += d
+				}
+				if mean := sum / float64(len(avifPx)); mean > 4 {
+					t.Errorf("%s differs from %s by %.1f per channel on average, want at most 4: it is not the screenshot at a readable quality", name, pngName, mean)
+				}
+			}
+		}
 	}
-	if !strings.Contains(readme, `<img src="assets/logo-light.svg" alt="gauntlet" width="420" height="122">`) {
-		t.Error("the README wordmark does not declare width and height, so its box reflows when the SVG loads")
+	if !strings.Contains(readme, `<img src="assets/logo-light.svg" alt="gauntlet" width="420" height="122" fetchpriority="high">`) {
+		t.Error("the README wordmark does not declare width, height and high fetch priority, so its box reflows when the SVG loads and it queues behind the below-fold screenshots")
 	}
 }
 

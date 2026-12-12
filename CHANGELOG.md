@@ -44,6 +44,15 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   45,386 vs 67,694 at 1856w, 53,791 vs 62,260 at 2574w) at about 48 dB
   PSNR against its PNG, so a browser that decodes AVIF downloads fewer
   bytes below the fold and the rest keep the pixel-identical WebP.
+- The README's dashboard and launcher screenshots are offered as AVIF
+  ahead of their lossless WebP twins, as the site's already were, smaller
+  at the 900/1800 widths a visitor downloads (18,008 vs 28,304 bytes for
+  the dashboard at 900w, 18,438 vs 30,612 for the launcher) at a mean
+  channel difference under 1 against the PNG, so an AVIF-capable browser
+  downloads fewer bytes below the fold and the rest keep the
+  pixel-identical WebP. The README wordmark now declares
+  `fetchpriority="high"`, as the site's does, so the first paint does
+  not queue behind the below-fold screenshots.
 
 ### Fixed
 

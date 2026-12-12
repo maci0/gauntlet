@@ -43,10 +43,9 @@ func TestSiteServesCopiesOfTheShippedAssets(t *testing.T) {
 		// The resized screenshot variants are derived from dashboard.png by
 		// scripts/shots.sh (see TestSiteScreenshotIsSizedForItsColumn) in every
 		// format, so they have no assets/ copy to compare against. The
-		// full-width AVIF is site-only too: the README offers WebP ahead of
-		// PNG there, and the AVIF smaller at every width is derived at the
-		// same regeneration rather than shipped under assets/.
-		if ent.IsDir() || name == "_headers" || name == "index.html" || name == "dashboard.avif" || strings.HasPrefix(name, "dashboard-") {
+		// full-width files in every format are shared with assets/, where
+		// the README offers the same AVIF and WebP twins ahead of the PNG.
+		if ent.IsDir() || name == "_headers" || name == "index.html" || strings.HasPrefix(name, "dashboard-") {
 			continue
 		}
 		deployed, err := os.ReadFile(filepath.Join(dir, name))
