@@ -799,6 +799,18 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		"new Intl.NumberFormat()",
 		"String.fromCodePoint(s.codePointAt(0))",
 		".toLocaleUpperCase()",
+		".toLocaleLowerCase()",
+		// Every reader-facing count groups through fmtCount; the rail,
+		// chip, review-count, suggestion-weight, live-tab, and paused-feed
+		// tallies each named one below, so a partial conversion that left
+		// one ungrouped (1,234 elsewhere, 1234 there) cannot come back.
+		"n.textContent = fmtCount(count)",
+		"liveTabButtons[key].n.textContent = fmtCount(tally[key])",
+		"railReviewsEl.textContent = total ? `${fmtCount(on)}/${fmtCount(total)}`",
+		"railAgentsEl.textContent = agentRowsState.length",
+		"`Showing ${fmtCount(shown)} of ${fmtCount(total)}. `",
+		": fmtCount(suggestion.weight))",
+		"`Feed paused (${fmtCount(waiting)} shown lines) — Resume feed`",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lost %q: review names, counts, and sentence starts must use the browser locale", want)
@@ -808,6 +820,9 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		`toLocaleString("en-US")`,
 		".charAt(0).toUpperCase()",
 		"String(a.review.name) < String(b.review.name)",
+		"n.textContent = String(count)",
+		"liveTabButtons[key].n.textContent = String(tally[key])",
+		"tabName.toLowerCase()",
 	} {
 		if strings.Contains(string(js), bad) {
 			t.Errorf("app.js still uses %q: byte order, a hard-coded locale, or a split surrogate pair", bad)
@@ -1003,8 +1018,8 @@ func TestWebTargetsFocusAndNames(t *testing.T) {
 		"aria-valuetext",
 		"reviews finished, ",
 		"Show all workers (clearing worker ",
-		"of ${agentRowsState.length} included",
-		"of ${total} selected",
+		"of ${fmtCount(agentRowsState.length)} included",
+		"of ${fmtCount(total)} selected",
 		"reviews`",
 		"syncSwitches",
 		"confirmCancelEl.focus()",

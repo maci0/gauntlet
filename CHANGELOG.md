@@ -43,6 +43,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- The dashboard's rail, set-chip, review-count, suggestion-weight, live-tab,
+  and paused-feed counts now group through the same browser-locale
+  `Intl.NumberFormat` as its token and lane counts, instead of raw digits
+  beside them (`1234` there, `1.234` in a de-DE browser), and the live empty
+  state lowercases its tab name with `toLocaleLowerCase` like
+  `sentenceCase` uppercases with `toLocaleUpperCase`.
 - A `Signals:` value carrying the decomposed capital I (the NFD spelling of
   `İ`) now matches the file `evidence.foldKey` stores it under: the signal
   fold composed after lowercasing but not before, so `I` plus a combining

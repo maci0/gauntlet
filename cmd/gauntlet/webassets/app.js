@@ -169,6 +169,25 @@
   var pendingSuggestionChecks = [];
   var hasLoadedReviews = false;
 
+  // One browser-locale formatter for every count the page shows: tokens
+  // grouped while finished counts did not, and both under a hard-coded
+  // en-US that read 1,234,567 to a reader whose digits group as 1.234.567.
+  // A missing Intl (an ancient engine) falls back to the plain digits the
+  // counts showed before. Declared before the first render that can show
+  // a count, so rail, chip, review, and live counts share it too.
+  var countFormat = null;
+  try {
+    countFormat = new Intl.NumberFormat();
+  } catch {
+    countFormat = null;
+  }
+  function fmtCount(n) {
+    return countFormat ? countFormat.format(n) : String(n);
+  }
+  function fmtTokens(n) {
+    return fmtCount(n);
+  }
+
   // A role="switch" checkbox must carry aria-checked in step with its
   // checked state; the native state alone is not exposed on the switch
   // role in every browser, so a screen reader announces no on/off (4.1.2).
@@ -889,18 +908,22 @@
         included++;
       }
     }
-    railAgentsEl.textContent = agentRowsState.length ? `${included}/${agentRowsState.length}` : "";
+    railAgentsEl.textContent = agentRowsState.length
+      ? `${fmtCount(included)}/${fmtCount(agentRowsState.length)}`
+      : "";
     // Bare "12/48" has no unit for a screen reader (4.1.2); the titles
     // here are hover-only, so name the counts on the buttons instead.
     railAgentsEl.parentElement.setAttribute(
       "aria-label",
-      agentRowsState.length ? `Agents, ${included} of ${agentRowsState.length} included` : "Agents",
+      agentRowsState.length
+        ? `Agents, ${fmtCount(included)} of ${fmtCount(agentRowsState.length)} included`
+        : "Agents",
     );
     var off = (noSandboxEl.checked ? 1 : 0) + (yoloEl.checked ? 1 : 0) + (yesEl.checked ? 1 : 0);
-    railOptionsEl.textContent = off ? `${off} off` : "";
+    railOptionsEl.textContent = off ? `${fmtCount(off)} off` : "";
     railOptionsEl.parentElement.setAttribute(
       "aria-label",
-      off ? `Options, ${off} ${off === 1 ? "safeguard" : "safeguards"} off` : "Options",
+      off ? `Options, ${fmtCount(off)} ${off === 1 ? "safeguard" : "safeguards"} off` : "Options",
     );
     railOptionsEl.classList.toggle("warn", off > 0);
     railOptionsEl.title = off
@@ -1075,16 +1098,16 @@
       reviewCountEl,
       !total
         ? ""
-        : (shown === total ? "" : `Showing ${shown} of ${total}. `) +
-            on +
+        : (shown === total ? "" : `Showing ${fmtCount(shown)} of ${fmtCount(total)}. `) +
+            fmtCount(on) +
             " of " +
-            total +
+            fmtCount(total) +
             " selected.",
     );
-    railReviewsEl.textContent = total ? `${on}/${total}` : "";
+    railReviewsEl.textContent = total ? `${fmtCount(on)}/${fmtCount(total)}` : "";
     railReviewsEl.parentElement.setAttribute(
       "aria-label",
-      total ? `Reviews, ${on} of ${total} selected` : "Reviews",
+      total ? `Reviews, ${fmtCount(on)} of ${fmtCount(total)} selected` : "Reviews",
     );
     if (selectedEntry) {
       detailIncludeEl.checked = selectedEntry.toggleEl.checked;
@@ -1184,11 +1207,11 @@
     btn.textContent = label;
     // The visible count is visual context; name the total so a screen
     // reader hears "Acme, 12 reviews" through the pressed state (4.1.2).
-    btn.setAttribute("aria-label", `${label}, ${count} reviews`);
+    btn.setAttribute("aria-label", `${label}, ${fmtCount(count)} reviews`);
     var n = document.createElement("span");
     n.className = "n";
     n.setAttribute("aria-hidden", "true");
-    n.textContent = String(count);
+    n.textContent = fmtCount(count);
     btn.appendChild(n);
     btn.addEventListener("click", () => {
       activeSet = activeSet === name ? "" : name;
@@ -1598,7 +1621,7 @@
               "weight " +
               (suggestion.weight === null || suggestion.weight === undefined
                 ? "n/a"
-                : String(suggestion.weight));
+                : fmtCount(suggestion.weight));
             li.appendChild(weightEl);
             suggestListEl.appendChild(li);
           }
@@ -2126,24 +2149,6 @@
     }
   }
 
-  // One browser-locale formatter for every count the page shows: tokens
-  // grouped while finished counts did not, and both under a hard-coded
-  // en-US that read 1,234,567 to a reader whose digits group as 1.234.567.
-  // A missing Intl (an ancient engine) falls back to the plain digits the
-  // counts showed before.
-  var countFormat = null;
-  try {
-    countFormat = new Intl.NumberFormat();
-  } catch {
-    countFormat = null;
-  }
-  function fmtCount(n) {
-    return countFormat ? countFormat.format(n) : String(n);
-  }
-  function fmtTokens(n) {
-    return fmtCount(n);
-  }
-
   // A lane's row is built once and then only its text changes, so the
   // columns hold their place and the mark keeps its animation between ticks.
   function laneRow(lane) {
@@ -2292,7 +2297,7 @@
     if (tally.all > 0 && shown === 0) {
       var activeTab = liveTabButtons[live.tab];
       var tabName = activeTab ? activeTab.el.childNodes[0].textContent : live.tab;
-      liveReviewEmptyEl.textContent = `No ${tabName.toLowerCase()} reviews. Show All to see every review.`;
+      liveReviewEmptyEl.textContent = `No ${tabName.toLocaleLowerCase()} reviews. Show All to see every review.`;
       liveReviewEmptyEl.hidden = false;
     } else if (tally.all === 0 && live.running) {
       liveReviewEmptyEl.textContent = "No reviews have started yet.";
@@ -2301,12 +2306,12 @@
       liveReviewEmptyEl.hidden = true;
     }
     for (var key in liveTabButtons) {
-      liveTabButtons[key].n.textContent = String(tally[key]);
+      liveTabButtons[key].n.textContent = fmtCount(tally[key]);
       // Name the tally: the visible count alone reads as a bare number
       // after the label, with no unit (WCAG 4.1.2).
       liveTabButtons[key].el.setAttribute(
         "aria-label",
-        `${liveTabButtons[key].el.childNodes[0].textContent}, ${tally[key]} reviews`,
+        `${liveTabButtons[key].el.childNodes[0].textContent}, ${fmtCount(tally[key])} reviews`,
       );
       liveTabButtons[key].el.setAttribute("aria-pressed", live.tab === key ? "true" : "false");
       liveTabButtons[key].el.classList.toggle("bad", key === "failed" && tally.failed > 0);
@@ -3161,8 +3166,7 @@
           waiting++;
         }
       }
-      liveFeedPauseBtnEl.textContent =
-        "Feed paused (" + waiting + " shown lines) — Resume feed";
+      liveFeedPauseBtnEl.textContent = `Feed paused (${fmtCount(waiting)} shown lines) — Resume feed`;
     } else {
       liveFeedPauseBtnEl.textContent = "Pause feed";
     }
