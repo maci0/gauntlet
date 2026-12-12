@@ -1,0 +1,195 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/maci0/gauntlet/internal/normalize"
+	"github.com/maci0/gauntlet/internal/runner"
+)
+
+var controlHelp = []string{
+	"1 Reviews   2 Agents   3 Workers   4 Settings",
+	"Tab / Shift+Tab: next / previous tab",
+	"j/k or arrows: move   PgUp/PgDn: page   Home/End: first/last",
+	"/: fuzzy search   Enter: keep search or open actions   Esc: back",
+	"i: row details   H: action history",
+	"Space: toggle enabled, paused, or a boolean setting",
+	"p: pause/resume   Enter lists timed pauses where available",
+	"+/-: adjust weight or worker count   s: split a review",
+	"l: agent limit   d: drain an agent or worker   a: add an agent",
+	"f: show selected worker's feed   Dashboard Esc at live edge: all lanes",
+	"Settings actions include finish loop, save preset, copy command and reset.",
+	"Ctrl+C: dashboard stop   q/r from the list: dashboard quit/rerun",
+}
+
+func (m *model) controlPageSize() int {
+	return max(m.h-4, 1)
+}
+
+func (m *model) renderControls() string {
+	if m.w <= 0 || m.h <= 0 {
+		return ""
+	}
+	p := &m.controls
+	if p.page != "" {
+		rows := helpRows(p.pageLines, m.w)
+		size := max(m.h-1, 1)
+		start := clampi(p.pageScroll, 0, max(len(rows)-size, 0))
+		lines := append([]string{}, rows[start:min(start+size, len(rows))]...)
+		lines = append(lines, "Esc back  ↑/↓ scroll")
+		return clipBlock(lines, m.w, m.h)
+	}
+	status := p.feedback
+	if status == "" && (m.done || m.finishing || m.cfg.Control == nil) {
+		status = "Read-only"
+	}
+	if p.input != nil {
+		return m.renderControlInput(status)
+	}
+
+	title := fmt.Sprintf("%d %s | Controls", p.tab+1, controlTabs[p.tab])
+	footer := "? help  Esc back  Enter actions  / search"
+	var body []string
+	cursor := p.cursor
+	if p.menu != nil {
+		title = "Actions"
+		if p.menuLabel != "" {
+			title += " | " + p.menuLabel
+		}
+		cursor = p.menuCursor
+		for _, choice := range p.menu {
+			body = append(body, controlActionLabel(choice.Action))
+		}
+		footer = "Enter select  Esc back  ? help"
+	} else {
+		for _, row := range p.rows() {
+			body = append(body, controlSummary(p.tab, row))
+		}
+		if p.searching {
+			title = controlInputTail("/ ", p.query, m.w)
+			footer = "Enter keep search  Esc cancel"
+		} else if p.query != "" {
+			title += " / " + normalize.Display(p.query)
+		}
+		if len(body) == 0 {
+			switch {
+			case p.refreshing && p.revision == 0 && p.query == "":
+				body = []string{"Loading…"}
+			case p.query != "":
+				body = []string{"No matches"}
+			default:
+				body = []string{"No rows"}
+			}
+			cursor = -1
+		}
+	}
+	lines := []string{title}
+	if m.h == 2 && status != "" && !p.searching {
+		lines[0] = status
+		status = ""
+	}
+	cursor = min(cursor, len(body)-1)
+	size := m.controlPageSize()
+	start := max(0, cursor-size+1)
+	for i, line := range body[start:min(start+size, len(body))] {
+		switch {
+		case cursor < 0:
+			lines = append(lines, line)
+		case start+i == cursor:
+			lines = append(lines, "> "+line)
+		default:
+			lines = append(lines, "  "+line)
+		}
+	}
+	if m.h == 1 && !p.searching {
+		if status != "" {
+			return trim(status, m.w)
+		}
+		return trim(lines[1], m.w)
+	}
+	if status != "" {
+		lines = append(lines, status)
+	}
+	return clipBlock(append(lines, footer), m.w, m.h)
+}
+
+func (m *model) renderControlInput(status string) string {
+	p := &m.controls
+	prompt, enter := p.input.prompt, "apply"
+	if p.input.targetPrompt != "" {
+		prompt, enter = p.input.targetPrompt, "next"
+	}
+	value := controlInputTail("> ", p.value, m.w)
+	switch {
+	case m.h == 1:
+		return value
+	case m.h == 2 && status != "":
+		return clipBlock([]string{status, value}, m.w, m.h)
+	case m.h <= 3:
+		return clipBlock([]string{prompt, value, status}, m.w, m.h)
+	}
+	title := controlActionLabel(p.input.Action)
+	if target := normalize.Display(p.input.Target); target != "" {
+		title += " | " + target
+	}
+	lines := []string{title, prompt, value}
+	if status != "" {
+		lines = append(lines, status)
+	}
+	return clipBlock(append(lines, "Enter "+enter+"  Esc back"), m.w, m.h)
+}
+
+func controlInputTail(prefix, value string, width int) string {
+	rows := helpRows([]string{normalize.Display(value) + "▏"}, max(width-cellWidth(prefix), 1))
+	return clip(prefix+rows[len(rows)-1], width)
+}
+
+func controlActionLabel(action string) string {
+	for _, prefix := range []string{"review-", "agent-", "worker-"} {
+		action = strings.TrimPrefix(action, prefix)
+	}
+	return strings.ReplaceAll(normalize.Display(action), "-", " ")
+}
+
+func controlRowLabel(row runner.ControlRow) string {
+	if label := normalize.Display(row.Label); label != "" {
+		return label
+	}
+	return normalize.Display(row.ID)
+}
+
+func controlSummary(tab int, row runner.ControlRow) string {
+	label := controlRowLabel(row)
+	state := normalize.Display(row.State)
+	switch tab {
+	case controlSettings:
+		state = normalize.Display(settingValue(row))
+	case controlReviews, controlAgents:
+		state = strings.TrimSpace(state + "  weight " + itoa(row.Weight))
+	}
+	if state != "" {
+		return label + "  " + state
+	}
+	return label
+}
+
+func controlDetails(tab int, row runner.ControlRow) []string {
+	lines := []string{controlSummary(tab, row), "ID: " + row.ID}
+	switch tab {
+	case controlReviews:
+		lines = append(lines, fmt.Sprintf("Weight %d   Split %d", row.Weight, row.Split))
+	case controlAgents:
+		lines = append(lines, fmt.Sprintf("Weight %d   Limit %d", row.Weight, row.Limit))
+	}
+	if tab != controlSettings {
+		lines = append(lines, fmt.Sprintf("Busy %d   OK %d   Failed %d", row.Busy, row.OK, row.Failed))
+	}
+	if row.Detail != "" {
+		lines = append(lines, row.Detail)
+	}
+	return lines
+}

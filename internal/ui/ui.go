@@ -13,6 +13,7 @@ import (
 	"math"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -64,6 +65,8 @@ func SetMonochrome() {
 
 // Config describes the run the dashboard is watching.
 type Config struct {
+	Controls   func() runner.ControlSnapshot
+	Control    func(runner.ControlCommand) error
 	Version    string
 	RunID      string
 	Dirs       []string
@@ -248,6 +251,7 @@ type feedLine struct {
 	agent  string
 	review string
 	repeat int
+	lane   int
 }
 
 type model struct {
@@ -278,7 +282,8 @@ type model struct {
 	// append to order, so the measured prefix never shrinks.
 	cellMeasured int
 	feedView     []feedLine // feed through the current filter, while feedDirty is false
-	feedDirty    bool       // the feed or the filter changed; feedView must be rebuilt
+	feedLane     int
+	feedDirty    bool // the feed or the filter changed; feedView must be rebuilt
 
 	feed       []feedLine
 	scroll     int
@@ -287,6 +292,7 @@ type model struct {
 	finishing  bool // a graceful quit was asked for and is draining
 	help       bool
 	helpScroll int
+	controls   controlPanel
 	done       bool
 	reloading  bool
 	quitArmed  bool // q/esc was pressed once; a second press stops the run
@@ -524,13 +530,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.now = time.Time(msg)
 		m.sampleActivity()
-		return m, tick()
+		return m, tea.Batch(tick(), m.refreshControls())
 
 	case doneMsg:
 		if !m.done {
 			m.now = m.cfg.now()()
 			m.sampleActivity()
 			m.done = true
+			return m, m.refreshControls()
 		}
 		return m, nil
 
@@ -538,7 +545,32 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.apply(runner.Event(msg))
 		return m, nil
 
+	case controlSnapshotMsg:
+		m.controls.refreshing = false
+		if msg.revision == m.controls.revision {
+			m.controls.setSnapshot(msg.snapshot)
+		}
+		return m, nil
+
+	case controlResultMsg:
+		m.controls.pending = false
+		m.controls.setSnapshot(msg.snapshot)
+		if msg.err != nil {
+			m.controls.feedback = "Error: " + normalize.Display(msg.err.Error())
+		} else {
+			m.controls.feedback = normalize.Display(msg.command.Action) + " applied"
+			if msg.command.Action == "jobs" {
+				m.controls.jobs, _ = strconv.Atoi(msg.command.Value)
+			}
+		}
+		return m, nil
+
 	case tea.KeyMsg:
+		if m.controls.open {
+			if handled, cmd := m.controlKey(msg); handled {
+				return m, cmd
+			}
+		}
 		if m.help {
 			// The overlay owns the screen: a keypress acting on the hidden
 			// dashboard changes state nobody can see, so it answers only its
@@ -597,6 +629,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.scroll = 0
 				return m, nil
 			}
+			if m.feedLane != 0 {
+				m.filterFeedLane(0)
+				return m, nil
+			}
 			if m.done || m.finishing {
 				return m, tea.Quit
 			}
@@ -625,6 +661,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			return m, tea.Quit
+		}
+		if key == "c" && m.cfg.Controls != nil {
+			m.controls.open = true
+			return m, m.refreshControls()
 		}
 		// Below the full frame's size the fallback draws no feed, so the keys
 		// that act only on it (pause, scroll, filter, and the motion glyph it
@@ -896,7 +936,7 @@ func (m *model) apply(ev runner.Event) {
 		m.reloading = true
 		m.pushFeed(feedLine{text: ev.Text, kind: normalize.Result})
 	case runner.EvLog:
-		m.pushFeed(feedLine{text: ev.Text, kind: logKind(ev.Text), review: "runner"})
+		m.pushFeed(feedLine{text: ev.Text, kind: logKind(ev.Text), review: "runner", lane: ev.Lane})
 	case runner.EvOutput:
 		m.outputSeen = true
 		m.pendingRate++
@@ -905,7 +945,7 @@ func (m *model) apply(ev runner.Event) {
 		}
 		m.pushFeed(feedLine{
 			text: ev.Text, kind: ev.LineKind, agent: ev.Agent,
-			review: ev.Review, repeat: ev.Repeat,
+			review: ev.Review, repeat: ev.Repeat, lane: ev.Lane,
 		})
 	}
 }
@@ -1041,7 +1081,7 @@ func (m *model) pushFeed(l feedLine) {
 	// anchored to the lines it shows while history grows underneath, and
 	// nothing printed during a pause is discarded.
 	if m.paused || m.scroll > 0 {
-		if m.filter.keep(l) {
+		if m.keepFeedLine(l) {
 			m.scroll++
 			// A length, not the view: feedViewLen is feedTitle's own
 			// count (len(feed) under feedAll, the cached filtered view

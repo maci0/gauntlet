@@ -1,0 +1,312 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package ui
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/maci0/gauntlet/internal/normalize"
+	"github.com/maci0/gauntlet/internal/runner"
+)
+
+func controlPress(m *model, key string) tea.Cmd {
+	msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
+	for _, special := range []tea.KeyType{
+		tea.KeyEnter, tea.KeyEsc, tea.KeyTab, tea.KeyShiftTab, tea.KeyCtrlC, tea.KeyBackspace,
+		tea.KeyDown, tea.KeyUp, tea.KeyPgDown, tea.KeyPgUp, tea.KeyHome, tea.KeyEnd, tea.KeyCtrlU,
+	} {
+		if key == special.String() {
+			msg = tea.KeyMsg{Type: special}
+			break
+		}
+	}
+	_, cmd := m.Update(msg)
+	return cmd
+}
+
+func controlApply(t *testing.T, m *model, cmd tea.Cmd) {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("expected a dashboard command")
+	}
+	m.Update(cmd())
+}
+
+func controlMenu(t *testing.T, m *model, action string) tea.Cmd {
+	t.Helper()
+	controlPress(m, "enter")
+	for _, choice := range m.controls.menu {
+		if choice.Action == action {
+			return controlPress(m, "enter")
+		}
+		controlPress(m, "down")
+	}
+	t.Fatalf("missing %q in the action menu", action)
+	return nil
+}
+
+func TestControlsActionKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name, tab string
+		keys      []string
+		want      runner.ControlCommand
+	}{
+		{"disable", "1", []string{" "}, runner.ControlCommand{Action: "review-disable", Target: "review"}},
+		{"weight", "1", []string{"+"}, runner.ControlCommand{Action: "review-weight", Target: "review", Value: "4"}},
+		{"split", "1", []string{"s", "2", "enter"}, runner.ControlCommand{Action: "review-split", Target: "review", Value: "2"}},
+		{"resume", "2", []string{"p"}, runner.ControlCommand{Action: "agent-resume", Target: "agent"}},
+		{"limit", "2", []string{"l", "9", "enter"}, runner.ControlCommand{Action: "agent-limit", Target: "agent", Value: "9"}},
+		{"add", "2", []string{"a", "agent:model", "enter"}, runner.ControlCommand{Action: "agent-add", Value: "agent:model"}},
+		{"jobs", "3", []string{"-"}, runner.ControlCommand{Action: "jobs", Value: "3"}},
+		{"drain", "3", []string{"d"}, runner.ControlCommand{Action: "worker-drain", Target: "2"}},
+		{"global pause", "4", []string{"p"}, runner.ControlCommand{Action: "pause"}},
+		{"boolean", "4", []string{"end", " "}, runner.ControlCommand{Action: "memory-pressure", Target: "memory-pressure", Value: "true"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []runner.ControlCommand
+			m := newModel(Config{
+				Controls: func() runner.ControlSnapshot {
+					return runner.ControlSnapshot{
+						Reviews:  []runner.ControlRow{{ID: "review", Weight: 3, State: "enabled"}},
+						Agents:   []runner.ControlRow{{ID: "agent", State: "paused"}},
+						Workers:  []runner.ControlRow{{ID: "2", State: "busy"}},
+						Settings: []runner.ControlRow{{ID: "jobs", State: "4"}, {ID: "memory-pressure", State: "false"}},
+					}
+				},
+				Control: func(c runner.ControlCommand) error { got = append(got, c); return nil },
+			})
+			controlApply(t, m, controlPress(m, "c"))
+			controlPress(m, tc.tab)
+			var cmd tea.Cmd
+			for _, key := range tc.keys {
+				cmd = controlPress(m, key)
+			}
+			if len(got) != 0 {
+				t.Fatal("mutation ran synchronously in Update")
+			}
+			controlApply(t, m, cmd)
+			if !slices.Equal(got, []runner.ControlCommand{tc.want}) {
+				t.Fatalf("dispatched %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestControlsContextAndFeedback(t *testing.T) {
+	var got []runner.ControlCommand
+	m := newModel(Config{
+		Controls: func() runner.ControlSnapshot {
+			return runner.ControlSnapshot{
+				Reviews:  []runner.ControlRow{{ID: "review"}},
+				Agents:   []runner.ControlRow{{ID: "agent"}},
+				Settings: []runner.ControlRow{{ID: "jobs-for", State: "0"}},
+				History:  []string{"prior change\x1b[31m"},
+			}
+		},
+		Control: func(c runner.ControlCommand) error {
+			got = append(got, c)
+			if c.Action == "reset" {
+				return errors.New("cannot reset\x1b[31m\u202e")
+			}
+			return nil
+		},
+	})
+	m.Update(tea.WindowSizeMsg{Width: 42, Height: 10})
+	controlApply(t, m, controlPress(m, "c"))
+	controlMenu(t, m, "review-pause")
+	controlPress(m, "15m")
+	controlApply(t, m, controlPress(m, "enter"))
+
+	controlApply(t, m, controlMenu(t, m, "review-skip"))
+	controlPress(m, "2")
+	controlMenu(t, m, "agent-fallback")
+	controlPress(m, "review")
+	if cmd := controlPress(m, "enter"); cmd != nil {
+		t.Fatal("route submitted before editing the agent IDs")
+	}
+	controlPress(m, ", backup")
+	controlApply(t, m, controlPress(m, "enter"))
+
+	controlPress(m, "4")
+	controlMenu(t, m, "jobs-for")
+	controlPress(m, "ctrl+u")
+	controlPress(m, "3@15m")
+	controlApply(t, m, controlPress(m, "enter"))
+	controlMenu(t, m, "save-preset")
+	controlPress(m, "quiet-nights")
+	controlApply(t, m, controlPress(m, "enter"))
+	controlApply(t, m, controlMenu(t, m, "copy-command"))
+	pending := controlMenu(t, m, "reset")
+	m.Update(eventMsg(runner.Event{Kind: runner.EvOutput, Text: "still collecting"}))
+	if len(m.feed) != 1 || !m.controls.pending || len(got) != 6 {
+		t.Fatalf("pending command blocked output or ran synchronously: %+v", got)
+	}
+	controlApply(t, m, pending)
+	want := []runner.ControlCommand{
+		{Action: "review-pause", Target: "review", Value: "15m"},
+		{Action: "review-skip", Target: "review"},
+		{Action: "agent-fallback", Target: "review", Value: "agent, backup"},
+		{Action: "jobs-for", Target: "jobs-for", Value: "3@15m"},
+		{Action: "save-preset", Value: "quiet-nights"},
+		{Action: "copy-command"},
+		{Action: "reset"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("dispatched %+v, want %+v", got, want)
+	}
+	view := m.View()
+	if !strings.Contains(view, "Error: cannot reset") || strings.ContainsAny(view, "\x1b\u202e") {
+		t.Fatalf("missing sanitized error: %q", view)
+	}
+	controlPress(m, "H")
+	if view := m.View(); !strings.Contains(view, "prior change") || strings.Contains(view, "\x1b") {
+		t.Fatalf("missing sanitized history: %q", view)
+	}
+}
+
+func TestControlsSearchNavigationAndNarrowLayout(t *testing.T) {
+	m := newModel(Config{Controls: func() runner.ControlSnapshot {
+		var snap runner.ControlSnapshot
+		for i := range 20 {
+			snap.Reviews = append(snap.Reviews, runner.ControlRow{ID: fmt.Sprintf("review-%d", i)})
+		}
+		snap.Reviews[19].Label = "Café Review\x1b[31m\u202e"
+		snap.Reviews[19].Detail = "Detailed status\nAnother line"
+		return snap
+	}})
+	m.Update(tea.WindowSizeMsg{Width: 24, Height: 5})
+	controlApply(t, m, controlPress(m, "c"))
+	controlPress(m, "shift+tab")
+	if m.controls.tab != controlSettings {
+		t.Fatal("backtab did not wrap to settings")
+	}
+	controlPress(m, "tab")
+	controlPress(m, "pgdown")
+	if m.controls.cursor != 1 {
+		t.Fatalf("paging did not move one visible row: %d", m.controls.cursor)
+	}
+	controlPress(m, "end")
+	if m.controls.selected().ID != "review-19" {
+		t.Fatal("end did not select the last review")
+	}
+	controlPress(m, "/")
+	controlPress(m, "cfrv")
+	controlPress(m, "enter")
+	if rows := m.controls.rows(); len(rows) != 1 || rows[0].ID != "review-19" {
+		t.Fatalf("fuzzy search returned %+v", rows)
+	}
+	controlPress(m, "i")
+	if view := m.View(); strings.ContainsAny(view, "\x1b\u202e") || !strings.Contains(view, "Café Review") {
+		t.Fatalf("missing sanitized details: %q", view)
+	}
+	controlPress(m, "esc")
+	controlPress(m, "esc")
+	controlPress(m, "end")
+	controlMenu(t, m, "review-paths")
+	controlPress(m, "wide path 世界 with a visible tail")
+	for w := 1; w <= 24; w++ {
+		for h := 1; h <= 6; h++ {
+			m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+			lines := strings.Split(m.View(), "\n")
+			if len(lines) > h {
+				t.Fatalf("%dx%d drew %d rows", w, h, len(lines))
+			}
+			for _, line := range lines {
+				if cellWidth(line) > w {
+					t.Fatalf("%dx%d overflowed with %q", w, h, line)
+				}
+			}
+		}
+	}
+	controlPress(m, "esc")
+	controlPress(m, "esc")
+	controlPress(m, "?")
+	controlPress(m, "esc")
+	controlPress(m, "esc")
+	if m.controls.open || m.quitArmed || m.paused {
+		t.Fatal("Esc changed dashboard state while leaving controls")
+	}
+}
+
+func TestControlsFeedLaneAndGlobalKeys(t *testing.T) {
+	finished := false
+	m := newModel(Config{
+		OnFinish: func() { finished = true },
+		Controls: func() runner.ControlSnapshot {
+			return runner.ControlSnapshot{Workers: []runner.ControlRow{{ID: "2", Label: "Worker 2"}}}
+		},
+	})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 26})
+	m.Update(eventMsg(runner.Event{Kind: runner.EvOutput, Lane: 1, Agent: "same", Text: "lane one"}))
+	m.Update(eventMsg(runner.Event{Kind: runner.EvOutput, Lane: 2, Agent: "same", Text: "lane two signal", LineKind: normalize.Error}))
+	m.Update(eventMsg(runner.Event{Kind: runner.EvOutput, Lane: 2, Agent: "same", Text: "lane two plain"}))
+	controlApply(t, m, controlPress(m, "c"))
+	controlPress(m, "3")
+	controlPress(m, "f")
+	if m.controls.open || m.feedLane != 2 || m.feedViewLen() != 2 {
+		t.Fatalf("worker did not filter the feed: %s", m.View())
+	}
+	controlPress(m, "f")
+	if feed := m.visibleFeed(); len(feed) != 1 || feed[0].text != "lane two signal" {
+		t.Fatalf("lane filter lost signal filtering: %v", feed)
+	}
+	controlPress(m, "esc")
+	controlPress(m, "f")
+	if m.feedLane != 0 || m.feedViewLen() != 3 {
+		t.Fatal("clearing both filters did not restore feed history")
+	}
+	controlPress(m, " ")
+	controlApply(t, m, controlPress(m, "c"))
+	controlPress(m, "q")
+	if !m.quitArmed || m.controls.open || !m.paused {
+		t.Fatal("q lost the dashboard quit confirmation or changed the feed pause")
+	}
+	controlPress(m, "esc")
+	controlApply(t, m, controlPress(m, "c"))
+	controlPress(m, "ctrl+c")
+	if !finished || m.controls.open {
+		t.Fatal("Ctrl+C did not reach the dashboard finish handler")
+	}
+}
+
+func TestControlsSnapshotCannotRevertAnAppliedChange(t *testing.T) {
+	jobs := 2
+	m := newModel(Config{
+		Jobs: jobs,
+		Controls: func() runner.ControlSnapshot {
+			return runner.ControlSnapshot{
+				Reviews: []runner.ControlRow{{ID: "review", Weight: jobs}},
+			}
+		},
+		Control: func(c runner.ControlCommand) error {
+			if c.Action != "jobs" {
+				return fmt.Errorf("unexpected command: %+v", c)
+			}
+			// Before lane creation there are no worker rows to echo the count.
+			jobs++
+			if c.Value != fmt.Sprint(jobs) {
+				return fmt.Errorf("jobs = %s, expected %d", c.Value, jobs)
+			}
+			return nil
+		},
+	})
+	controlApply(t, m, controlPress(m, "c"))
+	stale := m.refreshControls()()
+	controlPress(m, "3")
+	controlApply(t, m, controlPress(m, "+"))
+	m.Update(stale)
+	if got := m.controls.snapshot.Reviews[0].Weight; got != 3 {
+		t.Fatalf("a late refresh reverted an applied change: %d", got)
+	}
+	controlApply(t, m, controlPress(m, "+"))
+	if got := m.controls.snapshot.Reviews[0].Weight; got != 4 || m.controls.feedback != "jobs applied" {
+		t.Fatalf("jobs could not be adjusted twice before lanes started: %d, %s", got, m.controls.feedback)
+	}
+}
