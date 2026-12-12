@@ -458,6 +458,48 @@ func TestDescAndSummaryNameAnUnreadablePrompt(t *testing.T) {
 	if got := r.Summary(); got != unreadablePrompt {
 		t.Fatalf("Summary() on a missing file = %q, want %q", got, unreadablePrompt)
 	}
+	desc, summary, signals := r.Metadata()
+	if desc != unreadablePrompt || summary != unreadablePrompt || signals != nil {
+		t.Fatalf("Metadata() on a missing file = (%q, %q, %v), want the unreadable triple", desc, summary, signals)
+	}
+}
+
+// Metadata derives the same triple the three accessors derive, from one
+// body: a caller asking for summary and desc together must not read a
+// project prompt twice to get both, and must not see a different answer
+// than the accessors would give for the same file.
+func TestMetadataMatchesAccessors(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "meta-review.md"),
+		"# Title\n\nSummary: short subject here\n\nYour goal is to keep the thing tested.\n\nSignals: ext:.go, name:main.go\n")
+	set, _, err := Discover(context.Background(), dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok := set.Get("meta-review")
+	if !ok {
+		t.Fatal("meta-review not discovered")
+	}
+	desc, summary, signals := r.Metadata()
+	if desc != r.Desc() || summary != r.Summary() {
+		t.Fatalf("Metadata() = (%q, %q), accessors give (%q, %q)", desc, summary, r.Desc(), r.Summary())
+	}
+	if len(signals) != len(r.Signals()) {
+		t.Fatalf("Metadata() signals = %v, Signals() gives %v", signals, r.Signals())
+	}
+	for i := range signals {
+		if signals[i] != r.Signals()[i] {
+			t.Fatalf("Metadata() signals = %v, Signals() gives %v", signals, r.Signals())
+		}
+	}
+	// The returned slice is the caller's: rewriting it must not reach a
+	// later derivation's view (the bundled cache shares its backing).
+	if len(signals) > 0 {
+		signals[0] = "ext:.rs"
+		if got := r.Signals(); len(got) > 0 && got[0] == "ext:.rs" {
+			t.Fatal("Metadata() handed out a slice a later Signals() reads back")
+		}
+	}
 }
 
 // An indented goal line and a CRLF file say the same thing as a flush LF one.

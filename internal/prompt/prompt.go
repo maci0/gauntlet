@@ -149,20 +149,36 @@ type metadata struct {
 
 var bundledMetadataCache sync.Map // string -> metadata; same invariant as bundledBodyCache
 
-// Desc is the prompt's first "Your goal" line, stripped to its predicate. It
-// is display text from a possibly untrusted file, so it is sanitized.
-func (r Review) Desc() string {
+// Metadata returns the review's derived display text — description,
+// summary, and declared signals — from one body read. Desc, Summary, and
+// Signals each call Body, so a caller that needs more than one of the
+// triple (the web config document asks for summary and desc of every
+// review) read a project or --prompt-dir file once per accessor; for a
+// file at the read cap that is the body paid for again per listing row.
+// Bundled reviews serve the memoized triple. Nothing is cached for a
+// non-bundled review: the read is fresh, exactly as each accessor's was,
+// so a file edited between listings still reads as edited. Signals keeps
+// the accessors' copy-out rule: the returned slice is the caller's.
+func (r Review) Metadata() (desc, summary string, signals []string) {
 	if m, ok := r.cachedMetadata(); ok {
-		return m.desc
+		return m.desc, m.summary, append([]string(nil), m.signals...)
 	}
 	if r.deriveMetadata() {
-		return r.cachedMetadataValue().desc
+		m := r.cachedMetadataValue()
+		return m.desc, m.summary, append([]string(nil), m.signals...)
 	}
 	body, err := r.Body()
 	if err != nil {
-		return unreadablePrompt
+		return unreadablePrompt, unreadablePrompt, nil
 	}
-	return descFromBody(body)
+	return descFromBody(body), summaryFromBody(body), signalsFromBody(body)
+}
+
+// Desc is the prompt's first "Your goal" line, stripped to its predicate. It
+// is display text from a possibly untrusted file, so it is sanitized.
+func (r Review) Desc() string {
+	desc, _, _ := r.Metadata()
+	return desc
 }
 
 // deriveMetadata derives and memoizes the triple for a bundled review, so a
@@ -236,17 +252,8 @@ const (
 // It is display text from a possibly untrusted file, so it is sanitized and
 // bounded like every other value read out of one.
 func (r Review) Summary() string {
-	if m, ok := r.cachedMetadata(); ok {
-		return m.summary
-	}
-	if r.deriveMetadata() {
-		return r.cachedMetadataValue().summary
-	}
-	body, err := r.Body()
-	if err != nil {
-		return unreadablePrompt
-	}
-	return summaryFromBody(body)
+	_, summary, _ := r.Metadata()
+	return summary
 }
 
 // summaryFromBody reads the Summary: line out of a body, falling back to the

@@ -167,10 +167,14 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 		if sets == nil {
 			sets = []string{}
 		}
+		// One Metadata call derives both fields from one body read: a
+		// project or prompt-dir review otherwise pays a read per
+		// accessor, per review, per config request.
+		desc, summary, _ := rev.Metadata()
 		return webReviewDoc{
 			Name:     name,
-			Summary:  rev.Summary(),
-			Desc:     rev.Desc(),
+			Summary:  summary,
+			Desc:     desc,
 			Origin:   webOriginString(rev.Origin),
 			Sets:     sets,
 			Keywords: rev.Keywords(),
