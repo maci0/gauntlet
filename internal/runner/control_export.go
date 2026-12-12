@@ -26,6 +26,9 @@ type ControlExport struct {
 func (r *Runner) ExportControls() (ControlExport, error) {
 	r.controlJournal.applyMu.Lock()
 	defer r.controlJournal.applyMu.Unlock()
+	if r.controlJournal.finished {
+		return ControlExport{}, errControlsFinished
+	}
 
 	s := &r.settings
 	s.mu.Lock()

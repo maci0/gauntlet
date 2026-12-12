@@ -338,13 +338,12 @@ type dirRun struct {
 	set     prompt.Set
 	reviews []string
 	// split is --split resolved against this directory's reviews.
-	split       map[string]int
-	lock        *runner.Lock
-	r           *runner.Runner
-	controlMu   sync.Mutex
-	controlDone atomic.Bool
-	stats       *runner.Stats
-	loops       int
+	split     map[string]int
+	lock      *runner.Lock
+	r         *runner.Runner
+	controlMu sync.Mutex
+	stats     *runner.Stats
+	loops     int
 	// carriedLoops are the loops this directory finished in an earlier
 	// process, before a hot reload handed the run over.
 	carriedLoops    int
@@ -360,7 +359,6 @@ type dirRun struct {
 
 func (d *dirRun) run(ctx context.Context) {
 	d.r.Run(ctx)
-	d.controlDone.Store(true)
 	d.loops = addLoopsSaturating(d.carriedLoops, d.r.Loops())
 }
 

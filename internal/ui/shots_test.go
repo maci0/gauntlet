@@ -115,7 +115,9 @@ func newDashboardShot(t *testing.T) *model {
 	if err := r.Control(runner.ControlCommand{Action: "jobs", Value: strconv.Itoa(cfg.Jobs)}); err != nil {
 		t.Fatal(err)
 	}
-	cfg.Now, cfg.Controls, cfg.Control = bus.Clock(), r.Controls, r.Control
+	cfg.Now = bus.Clock()
+	cfg.Controls = controlTestRead(r.Controls)
+	cfg.Control = func(_ string, cmd runner.ControlCommand) error { return r.Control(cmd) }
 	cfg.OnRerun = func() {}
 	m := newModel(cfg)
 	m.w, m.h, m.ready = 104, 30, true

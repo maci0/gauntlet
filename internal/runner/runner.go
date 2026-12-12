@@ -435,9 +435,13 @@ func (r *Runner) Run(ctx context.Context) {
 		Seed: r.seed,
 	})
 	defer func() {
+		r.controlJournal.applyMu.Lock()
+		r.controlJournal.finished = true
 		r.pendingMu.Lock()
 		r.workers.closed = true
 		r.pendingMu.Unlock()
+		r.controlJournal.applyMu.Unlock()
+		r.controlJournal.progress.Wait()
 		r.bus.Publish(Event{Kind: EvRunEnd, Dir: r.cfg.Dir, Loop: r.Loops()})
 	}()
 	if r.cfg.StackedPRs {
