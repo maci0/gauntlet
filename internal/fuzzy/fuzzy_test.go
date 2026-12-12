@@ -239,7 +239,7 @@ func BenchmarkClosest(b *testing.B) {
 		"container-review", "db-review", "deps-review", "doc-review",
 		"fuzz-review", "gitops-review", "helm-review", "i18n-review",
 	}
-	// Three unit classes, timed as sub-benchmarks, never pooled: a hit
+	// Six unit classes, timed as sub-benchmarks, never pooled: a hit
 	// stops at its match, a miss walks every candidate, and pooling them
 	// into one ns/op would let a regression in either hide inside the
 	// blend at this mix. Each class is checked once before the timer, so
@@ -261,19 +261,38 @@ func BenchmarkClosest(b *testing.B) {
 	// dead, and a Closest that stops searching fails inside the loop
 	// rather than reporting the deletion as a speed-up. The compare is
 	// charged to the loop, so no per-iteration Fatalf formats.
-	for _, tc := range []struct{ name, query, want string }{
+	for _, tc := range []struct {
+		name, query, want string
+		cands             []string
+	}{
 		{name: "hit", query: "secreview", want: "sec-review"},
 		{name: "typo", query: "quck", want: "quick"},
 		{name: "miss", query: "zzzzzz", want: ""},
+		// Non-ASCII classes, never pooled with the ASCII ones above:
+		// a non-ASCII candidate or query takes the generic fold path
+		// (foldRunesInto per candidate, NFC, SimpleFold orbits) that
+		// BenchmarkClosest's ASCII candidates never reach, so a
+		// regression there -- or a fast path that wrongly routed
+		// non-ASCII names into the ASCII fold -- passes the ASCII
+		// classes unseen and reads as unchanged. Each is pinned to
+		// its expected result before the timer and checked every
+		// iteration, as the ASCII classes are.
+		{name: "hit_nonascii", query: "securty-review", want: "sécurity-review", cands: []string{"sécurity-review", "code-review", "sec-review"}},
+		{name: "hit_folded", query: "ſec-review", want: "sec-review"},
+		{name: "hit_cjk", query: "日本-review", want: "日本語-review", cands: []string{"日本語-review", "code-review", "sec-review"}},
 	} {
+		cands := tc.cands
+		if cands == nil {
+			cands = candidates
+		}
 		b.Run(tc.name, func(b *testing.B) {
-			if got := Closest(tc.query, candidates); got != tc.want {
+			if got := Closest(tc.query, cands); got != tc.want {
 				b.Fatalf("Closest(%q) = %q, want %q", tc.query, got, tc.want)
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				closestSink = Closest(tc.query, candidates)
+				closestSink = Closest(tc.query, cands)
 				if closestSink != tc.want {
 					b.Fatalf("Closest(%q) = %q, want %q", tc.query, closestSink, tc.want)
 				}
@@ -460,10 +479,51 @@ func BenchmarkSortCollation(b *testing.B) {
 	}
 }
 
+// BenchmarkSearchFold times the typed-search fold's cost classes as
+// sub-benchmarks, never pooled. SearchFold is Fold plus diacritic
+// stripping through its own generic path (norm.NFD, then dropping
+// combining marks): BenchmarkFold never reaches it, and the ASCII
+// classes never reach its mark-stripping loop, so a regression in
+// either -- a builder allocated per call on an unchanged string, a
+// scan that walks combining marks it need not -- read as unchanged.
+// Each class is pinned to its expected result before the timer and
+// the sink is read back and checked every iteration, as in
+// BenchmarkFold: a guard that stopped folding fails inside the loop
+// rather than reporting the dropped work as a speed-up. Three
+// classes, one per arm a narrowed change could lose unseen: the
+// already-folded ASCII string (the no-allocation fast path), a
+// lowercase ASCII string that pays the copy, and a non-ASCII string
+// carrying a mark the strip must drop.
+func BenchmarkSearchFold(b *testing.B) {
+	for _, tc := range []struct{ name, in, want string }{
+		{name: "unchanged", in: "CAFE-REVIEW", want: "CAFE-REVIEW"},
+		{name: "changed", in: "cafe-review", want: "CAFE-REVIEW"},
+		{name: "nonascii", in: "café-review", want: "CAFE-REVIEW"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			if got := SearchFold(tc.in); got != tc.want {
+				b.Fatalf("SearchFold(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				foldSink = SearchFold(tc.in)
+				if foldSink != tc.want {
+					b.Fatalf("SearchFold(%q) = %q, want %q", tc.in, foldSink, tc.want)
+				}
+			}
+			b.StopTimer()
+			if foldSink != tc.want {
+				b.Fatalf("SearchFold(%q) = %q, want %q", tc.in, foldSink, tc.want)
+			}
+		})
+	}
+}
+
 func BenchmarkFold(b *testing.B) {
-	// Two cost classes, timed as sub-benchmarks, never pooled: a string
+	// Four cost classes, timed as sub-benchmarks, never pooled: a string
 	// carrying a lowercase letter pays the copy, an already folded one
-	// returns itself without allocating. Pooling them into one 4-call
+	// returns itself without allocating. Pooling them into one figure
 	// ns/op prices the blend at this mix: a regression in the unchanged
 	// fast path (a builder allocated on every call) moves the pooled
 	// figure by a quarter of its own cost and reads as noise, and a
@@ -478,6 +538,16 @@ func BenchmarkFold(b *testing.B) {
 	for _, tc := range []struct{ name, in, want string }{
 		{name: "changed", in: "cafe-review", want: "CAFE-REVIEW"},
 		{name: "unchanged", in: "CAFE-REVIEW", want: "CAFE-REVIEW"},
+		// Non-ASCII classes, never pooled with the ASCII ones above:
+		// any byte >= 0x80 sends Fold to foldString (DecodeRuneInString
+		// and foldRune's SimpleFold orbit walk per rune), a path the
+		// two ASCII classes never reach, so a regression there -- or
+		// an ASCII fast path that wrongly claimed a non-ASCII string
+		// unchanged -- passes unseen. The folded class pins that a
+		// non-ASCII string already at its fold returns itself; a
+		// builder allocated on that arm would move only this figure.
+		{name: "changed_nonascii", in: "café-review", want: "CAFÉ-REVIEW"},
+		{name: "unchanged_nonascii", in: "CAFÉ-REVIEW", want: "CAFÉ-REVIEW"},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			if got := Fold(tc.in); got != tc.want {
