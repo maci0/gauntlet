@@ -652,10 +652,11 @@ const webGzipMinBytes = 1024
 // computed once per name for the life of the process. The assets change
 // only with the binary, so the compressed form is as fixed as the
 // identity bytes: recompressing per request spent a measured 8.4 ms
-// for app.js (111,282 raw, 29,901 gzipped) before the first byte could
-// go out, on every load and every reload. The cache holds at most the
-// five files handleWebRoot serves. A nil result means compression
-// failed or did not shrink the body, so the caller serves identity.
+// for app.js (21,256 gzipped after the comment strip, 29,901 before it)
+// before the first byte could go out, on every load and every reload.
+// The cache holds at most the five files handleWebRoot serves. A nil
+// result means compression failed or did not shrink the body, so the
+// caller serves identity.
 var webGzipCache sync.Map // string -> []byte; a miss that cannot shrink is stored as an empty slice
 
 func webGzipped(name string, b []byte) []byte {
@@ -725,12 +726,289 @@ func loadWebFile(sub fs.FS, name string) (webFile, error) {
 	if err != nil {
 		return webFile{}, err
 	}
+	b = webStripComments(name, b)
 	sum := sha256.Sum256(b)
 	f := webFile{identity: b, etag: `"` + hex.EncodeToString(sum[:16]) + `"`}
 	if len(b) >= webGzipMinBytes {
 		f.gzipped = webGzipped(name, b)
 	}
 	return f, nil
+}
+
+// webStripComments drops comments from the text shell assets before they
+// are hashed, gzipped, and served: the embedded source stays readable and
+// lint-checked in the tree, but a comment is bytes on the wire that no
+// browser executes. Measured at BestCompression: app.js 29,901 -> 21,256
+// gzipped (111,282 -> 92,885 raw), logos.js 5,328 -> 4,392, app.css 6,406
+// -> 5,096, so every web session downloads roughly 10 KB less gzipped
+// shell. The stdlib-only constraint in docs/WEB.md rules out a bundler,
+// so this is a small scanner, not a minifier: it removes comments only,
+// never whitespace or identifiers, and strings, template literals, and
+// regex literals pass through byte-identical. A biome-ignore directive
+// stays (the shipped CSS is not linted, but keeping it costs nine bytes
+// and preserves the suppression if the file is ever linted as served).
+// HTML comments go too, biome-ignore ones included: the served document
+// is never linted, and the directives annotate source lines the browser
+// does not need. SVG and any other asset ship as embedded.
+func webStripComments(name string, b []byte) []byte {
+	switch name {
+	case "app.js", "logos.js":
+		out := stripJSComments(b)
+		if len(out) == 0 {
+			return b
+		}
+		return out
+	case "app.css":
+		out := stripCSSComments(b)
+		if len(out) == 0 {
+			return b
+		}
+		return out
+	case "index.html":
+		out := stripHTMLComments(b)
+		if len(out) == 0 {
+			return b
+		}
+		return out
+	default:
+		return b
+	}
+}
+
+// stripJSComments removes // and block comments from JavaScript source.
+// It tracks quoted strings, template literals (whose ${} expressions are
+// copied verbatim, comments inside them included: keeping a comment is
+// safe, dropping code is not), and regex literals, so a comment marker
+// inside any of them is never mistaken for a comment. A '/' opens a regex
+// when the previous significant byte cannot end an expression, the usual
+// heuristic; a misread there keeps bytes (a regex scanned as division
+// still copies its slashes) rather than deleting code, because comment
+// openers are only recognised outside those spans. Newlines inside a
+// removed block comment are kept, and one space replaces the comment, so
+// line structure and token separation survive.
+func stripJSComments(src []byte) []byte {
+	var out bytes.Buffer
+	out.Grow(len(src))
+	prev := byte(0)
+	i := 0
+	for i < len(src) {
+		c := src[i]
+		var next byte
+		if i+1 < len(src) {
+			next = src[i+1]
+		}
+		switch {
+		case c == '/' && next == '/':
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			continue
+		case c == '/' && next == '*':
+			j := i + 2
+			for j+1 < len(src) && (src[j] != '*' || src[j+1] != '/') {
+				j++
+			}
+			if j+1 >= len(src) {
+				// Unterminated: copy the rest verbatim rather than guess.
+				out.Write(src[i:])
+				return out.Bytes()
+			}
+			for k := i; k < j+2; k++ {
+				if src[k] == '\n' {
+					out.WriteByte('\n')
+				}
+			}
+			out.WriteByte(' ')
+			i = j + 2
+			continue
+		case c == '"' || c == '\'':
+			i = copyJSQuoted(&out, src, i, c)
+			prev = c
+			continue
+		case c == '`':
+			i = copyJSTemplate(&out, src, i)
+			prev = '`'
+			continue
+		case c == '/' && webRegexCanStart(prev):
+			i = copyJSRegex(&out, src, i)
+			prev = '/'
+			continue
+		}
+		out.WriteByte(c)
+		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			prev = c
+		}
+		i++
+	}
+	return out.Bytes()
+}
+
+func webRegexCanStart(prev byte) bool {
+	switch prev {
+	case 0, '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', ';', '+', '-', '*', '%', '<', '>', '^', '~':
+		return true
+	}
+	return false
+}
+
+func copyJSQuoted(out *bytes.Buffer, src []byte, i int, q byte) int {
+	out.WriteByte(src[i])
+	i++
+	for i < len(src) {
+		ch := src[i]
+		out.WriteByte(ch)
+		i++
+		if ch == '\\' && i < len(src) {
+			out.WriteByte(src[i])
+			i++
+			continue
+		}
+		if ch == q {
+			break
+		}
+	}
+	return i
+}
+
+func copyJSTemplate(out *bytes.Buffer, src []byte, i int) int {
+	out.WriteByte(src[i])
+	i++
+	depth := 0
+	for i < len(src) {
+		ch := src[i]
+		if depth == 0 && ch == '\\' {
+			out.WriteByte(ch)
+			i++
+			if i < len(src) {
+				out.WriteByte(src[i])
+				i++
+			}
+			continue
+		}
+		if depth == 0 && ch == '$' && i+1 < len(src) && src[i+1] == '{' {
+			depth++
+			out.WriteString("${")
+			i += 2
+			continue
+		}
+		if depth > 0 && ch == '{' {
+			depth++
+		}
+		if ch == '}' && depth > 0 {
+			depth--
+			out.WriteByte(ch)
+			i++
+			continue
+		}
+		out.WriteByte(ch)
+		i++
+		if depth == 0 && ch == '`' {
+			break
+		}
+	}
+	return i
+}
+
+func copyJSRegex(out *bytes.Buffer, src []byte, i int) int {
+	out.WriteByte(src[i])
+	i++
+	inClass := false
+	for i < len(src) {
+		ch := src[i]
+		out.WriteByte(ch)
+		i++
+		if ch == '\\' && i < len(src) {
+			out.WriteByte(src[i])
+			i++
+			continue
+		}
+		switch ch {
+		case '[':
+			inClass = true
+		case ']':
+			inClass = false
+		case '/':
+			if !inClass {
+				goto flags
+			}
+		case '\n':
+			return i
+		}
+	}
+flags:
+	for i < len(src) && src[i] >= 'a' && src[i] <= 'z' {
+		out.WriteByte(src[i])
+		i++
+	}
+	return i
+}
+
+// stripCSSComments removes block comments from CSS, keeping biome-ignore
+// directives (the one suppression the shipped file's lint would need).
+// Quoted strings pass through byte-identical, so a comment opener inside
+// one is never mistaken for a comment.
+func stripCSSComments(src []byte) []byte {
+	var out bytes.Buffer
+	out.Grow(len(src))
+	i := 0
+	for i < len(src) {
+		if src[i] == '/' && i+1 < len(src) && src[i+1] == '*' {
+			j := i + 2
+			for j+1 < len(src) && (src[j] != '*' || src[j+1] != '/') {
+				j++
+			}
+			if j+1 >= len(src) {
+				out.Write(src[i:])
+				return out.Bytes()
+			}
+			seg := src[i : j+2]
+			if bytes.Contains(seg, []byte("biome-ignore")) {
+				out.Write(seg)
+			} else {
+				for _, ch := range seg {
+					if ch == '\n' {
+						out.WriteByte('\n')
+					}
+				}
+				out.WriteByte(' ')
+			}
+			i = j + 2
+			continue
+		}
+		if src[i] == '"' || src[i] == '\'' {
+			i = copyJSQuoted(&out, src, i, src[i])
+			continue
+		}
+		out.WriteByte(src[i])
+		i++
+	}
+	return out.Bytes()
+}
+
+// stripHTMLComments removes HTML comments. The shell carries no script
+// text that could hold a comment opener, and its one attribute-shaped
+// false friend (a URL is not an HTML comment) cannot occur: the document
+// has no comment opener in attribute values. An unterminated comment
+// copies the rest verbatim.
+func stripHTMLComments(src []byte) []byte {
+	var out bytes.Buffer
+	out.Grow(len(src))
+	s := src
+	for {
+		i := bytes.Index(s, []byte("<!--"))
+		if i < 0 {
+			out.Write(s)
+			break
+		}
+		j := bytes.Index(s[i+4:], []byte("-->"))
+		if j < 0 {
+			out.Write(s)
+			break
+		}
+		out.Write(s[:i])
+		s = s[i+4+j+3:]
+	}
+	return out.Bytes()
 }
 
 func serveWebFile(w http.ResponseWriter, r *http.Request, f webFile, name, contentType string) {

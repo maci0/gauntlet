@@ -821,25 +821,103 @@ func TestWebGzippedReusesOneCompressionPerAsset(t *testing.T) {
 	}
 }
 
+// The shell ships comment-free (webStripComments): the embedded source
+// stays readable in the tree, but comments are bytes on the wire no
+// browser executes. These pins keep that promise honest in both
+// directions: the shipped bytes parse (node --check where node exists,
+// the same judgement the scripts lint makes), the shapes a naive
+// stripper would corrupt survive (a URL string, a regex literal, a
+// template expression, the vendor SVG strings), and the shipped shell
+// is actually smaller than the embedded source, so deleting the strip
+// fails here instead of silently returning ~10 KB gzipped to every
+// session. The CSS keeps its biome-ignore directive; the HTML keeps
+// neither kind of comment.
+func TestWebShellShipsCommentFree(t *testing.T) {
+	for _, name := range []string{"app.js", "logos.js", "app.css", "index.html"} {
+		f, ok := webFiles[name]
+		if !ok {
+			t.Fatalf("webassets/%s is not loaded, so the comment strip timed no work for it", name)
+		}
+		src, err := webAssets.ReadFile("webassets/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(f.identity) >= len(src) {
+			t.Errorf("%s ships %d bytes, no smaller than the %d-byte embedded source; the comment strip is not running", name, len(f.identity), len(src))
+		}
+	}
+	node, nodeErr := exec.LookPath("node")
+	if nodeErr != nil {
+		t.Logf("node not on PATH: the stripped-script parse check did not run: %v", nodeErr)
+	}
+	for _, name := range []string{"app.js", "logos.js"} {
+		if nodeErr == nil {
+			p := filepath.Join(t.TempDir(), name)
+			if err := os.WriteFile(p, webFiles[name].identity, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out, err := exec.Command(node, "--check", p).CombinedOutput()
+			if err != nil {
+				t.Errorf("stripped %s does not parse: %v: %s", name, err, out)
+			}
+		}
+	}
+	js := string(webFiles["app.js"].identity)
+	for _, keep := range []string{
+		`var SVG_NS = "http://www.w3.org/2000/svg";`,
+		".normalize(\"NFD\")",
+		"split(/\\s+/)",
+		"${",
+	} {
+		if !strings.Contains(js, keep) {
+			t.Errorf("stripped app.js lost %q", keep)
+		}
+	}
+	if strings.Contains(js, "Disabling the focused control drops focus") {
+		t.Error("stripped app.js still carries its source comments")
+	}
+	css := string(webFiles["app.css"].identity)
+	if !strings.Contains(css, "biome-ignore") {
+		t.Error("stripped app.css lost its biome-ignore directive")
+	}
+	if strings.Contains(css, "Palette: the site tokens") {
+		t.Error("stripped app.css still carries its source comments")
+	}
+	html := string(webFiles["index.html"].identity)
+	if strings.Contains(html, "<!--") {
+		t.Error("stripped index.html still carries HTML comments")
+	}
+	if !strings.Contains(html, `href="mark.svg"`) {
+		t.Error("stripped index.html lost its favicon link")
+	}
+	logos := string(webFiles["logos.js"].identity)
+	if strings.Contains(logos, "MIT License") || strings.Contains(logos, "Vendor logos from") {
+		t.Error("stripped logos.js still carries its license header comments")
+	}
+	if !strings.Contains(logos, "window.LOGO_SVG") {
+		t.Error("stripped logos.js lost its payload")
+	}
+}
+
 // The shell is what every web session downloads before it can paint or
 // run, so its gzipped sizes carry a budget like the site's critical
 // path: weight accretes silently in a 111 KB script nobody re-measures,
 // and only a failing test names the growth. The caps sit a step above
-// the last measurement (index.html 7,453, app.css 6,406, app.js 29,901,
-// logos.js 5,328 gzipped at BestCompression, the level serveWebFile
-// sends, and mark.svg 700 sent as identity below webGzipMinBytes), so
-// legitimate growth passes and accretion fails by file and byte. An
-// empty member ships about twenty bytes and passes its cap, so each
-// file must also be non-empty.
+// the last measurement of the shipped (comment-free) bytes (app.js
+// 21,256, app.css 5,096, logos.js 4,392 gzipped at BestCompression, the
+// level serveWebFile sends, and mark.svg 700 sent as identity below
+// webGzipMinBytes), so legitimate growth passes and accretion fails by
+// file and byte. An empty member ships about twenty bytes and passes
+// its cap, so each file must also be non-empty.
 func TestWebShellStaysWithinBudget(t *testing.T) {
 	caps := []struct {
 		name string
 		cap  int
 	}{
 		{"index.html", 8192},
-		{"app.css", 7168},
-		{"app.js", 32768},
-		{"logos.js", 6144},
+		{"app.css", 5632},
+		{"app.js", 23552},
+		{"logos.js", 4864},
 		{"mark.svg", 1024},
 	}
 	for _, tc := range caps {
