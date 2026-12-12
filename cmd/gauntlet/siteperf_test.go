@@ -601,9 +601,9 @@ func siteMarkRendersOnce(t *testing.T) {
 			t.Fatalf("assets/%s canvas %dpx wide leaves no blade column to count", tc.file, w)
 		}
 		var top, bottom int
-		for y := 0; y < h; y++ {
+		for y := range h {
 			row := y * w * 4
-			for x := 0; x < x1; x++ {
+			for x := range x1 {
 				if px[row+x*4+3] <= 10 {
 					continue
 				}

@@ -3119,7 +3119,7 @@ func TestSplitScopeLeaderPanicWakesWaiters(t *testing.T) {
 			n = runtime.Stack(buf, true)
 		}
 		stacks := string(buf[:n])
-		for _, block := range strings.Split(stacks, "\n\n") {
+		for block := range strings.SplitSeq(stacks, "\n\n") {
 			if strings.Contains(block, "splitScope") && (strings.Contains(block, "chan receive") || strings.Contains(block, "[select]:")) {
 				parked = true
 				break

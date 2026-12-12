@@ -75,13 +75,7 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 		timedOut bool
 	}
 	results := make([]result, len(runs))
-	lanes := semcodeIndexLanes()
-	if lanes < 1 {
-		lanes = 1
-	}
-	if lanes > len(runs) {
-		lanes = len(runs)
-	}
+	lanes := min(max(semcodeIndexLanes(), 1), len(runs))
 	sem := make(chan struct{}, lanes)
 	var wg sync.WaitGroup
 	for i, d := range runs {

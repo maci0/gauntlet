@@ -39,7 +39,7 @@ func TestPaletteFormatConcurrent(t *testing.T) {
 			}
 			paletteFormatsMu.Unlock()
 			var formats [paletteStyleCount]plainFormat
-			for i := paletteStyle(0); i < paletteStyleCount; i++ {
+			for i := range paletteStyleCount {
 				formats[i] = paletteFormat(i)
 			}
 			want[key] = formats
@@ -55,11 +55,9 @@ func TestPaletteFormatConcurrent(t *testing.T) {
 	key := profileKey{prof: prof, dark: dark}
 
 	var wg sync.WaitGroup
-	for g := 0; g < 8; g++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := 0; i < 2000; i++ {
+	for range 8 {
+		wg.Go(func() {
+			for i := range 2000 {
 				style := paletteStyle(i % int(paletteStyleCount))
 				if got := paletteFormat(style); got != want[key][style] {
 					t.Errorf("paletteFormat(%d) under %v/dark=%v = %+v, want %+v", style, prof, dark, got, want[key][style])
@@ -75,7 +73,7 @@ func TestPaletteFormatConcurrent(t *testing.T) {
 					return
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

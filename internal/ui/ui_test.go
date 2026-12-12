@@ -1176,13 +1176,7 @@ func TestMeterRoundsByBitsAtEveryBoundary(t *testing.T) {
 			for _, v := range []float64{
 				math.Nextafter(x, math.Inf(-1)), x, math.Nextafter(x, math.Inf(1)),
 			} {
-				want := int(v*float64(w) + 0.5)
-				if want < 0 {
-					want = 0
-				}
-				if want > w {
-					want = w
-				}
+				want := min(max(int(v*float64(w)+0.5), 0), w)
 				got := strings.Count(stripANSI(meter(v, w, cGreen)), "▰")
 				if got != want {
 					t.Errorf("w=%d k=%d frac bits=%#x: meter filled %d, want %d (int(frac*w+0.5))", w, k, math.Float64bits(v), got, want)
