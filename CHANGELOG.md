@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.62.0
+
 ### Changed
 
 - The site's logos and mark draw their lower blade row once, as a mirrored
