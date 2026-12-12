@@ -161,6 +161,12 @@ const maxPlausibleTotal int64 = 1 << 40
 // value comparison on a 32-bit target (see agent.maxInt64).
 var maxInt64Value int64 = math.MaxInt
 
+// maxPlausibleTotalValue is the bound as a value: int(constant) is a
+// constant conversion the compiler rejects on a 32-bit target even in a
+// dead branch, where converting the variable is a defined conversion
+// (see streamjson.maxPlausibleValue).
+var maxPlausibleTotalValue int64 = maxPlausibleTotal
+
 // boundedCount reads one figure as a measurement or as zero: negative, and
 // past the parser bound, are not counts. It mirrors journal.count so the
 // live totals and the journal index refuse the same numbers.
@@ -177,7 +183,7 @@ func boundedCount(v int) int {
 // added figure.
 var plausibleTotalValue = func() int {
 	if maxInt64Value >= maxPlausibleTotal {
-		return int(maxPlausibleTotal)
+		return int(maxPlausibleTotalValue)
 	}
 	return math.MaxInt
 }()

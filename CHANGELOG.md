@@ -24,6 +24,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- The token totals and the telemetry metric-interval bound now compile on 32-bit targets, restoring the earlier claim that the counters compile there: the runner converted `1<<40` and the telemetry bound as constants, which the compiler rejects where `int` is 32 bits even in a dead branch, so `linux/386` and `linux/arm` builds failed; both now convert variables, as the sibling packages already did.
 - A `--log` file this run creates now records its directory entry at open, so a power cut mid-run cannot leave the synced tail in a file no name points at; the close-time sync alone never reached a run the cut interrupted.
 - The test job's image-tool installs in `ci.yml` are stamped like `release.yml`'s twin and like the gate steps that follow them, so a failed or slow apt/brew install keeps its start and elapsed beside the `make check`/`make test` stamps; an unreadable `make check` start stamp now says so and reads elapsed as 0s instead of printing `started 0` with an epoch-sized elapsed beside the failure.
 - A duplicate row for one run in the run index no longer shortens a `runs` listing: the tail read now keeps walking until the page holds distinct runs, and an index rewrite drops id-less rows and later twins of a run id the way prune already did, so a torn append's second row is not copied forward by every later rewrite.

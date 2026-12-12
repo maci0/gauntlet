@@ -233,7 +233,7 @@ func FromEnv(version string) (*Telemetry, error) {
 		// Reject a value whose millisecond-to-nanosecond scaling would
 		// overflow time.Duration: the wrap turns a huge positive interval
 		// into a non-positive one, and NewTicker panics on it in Start.
-		if err != nil || ms <= 0 || ms > int(math.MaxInt64/int64(time.Millisecond)) {
+		if err != nil || ms <= 0 || int64(ms) > math.MaxInt64/int64(time.Millisecond) {
 			return nil, fmt.Errorf("%s=%q: want a positive number of milliseconds", envMetricInterval, s)
 		}
 		interval = time.Duration(ms) * time.Millisecond
