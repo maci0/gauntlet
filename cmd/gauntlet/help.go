@@ -243,7 +243,7 @@ var helpEnvVars = []helpEnvVar{
 	{"OTEL_EXPORTER_OTLP_PROTOCOL", "only http/json is accepted; any other value is refused at startup", false},
 	{"OTEL_SERVICE_NAME", "resource service.name (default gauntlet)", false},
 	{"OTEL_RESOURCE_ATTRIBUTES", "comma-separated key=value resource attributes, values percent-decoded", false},
-	{"OTEL_SDK_DISABLED", "true turns the metrics endpoint and the OTLP push off whatever else is set", false},
+	{"OTEL_SDK_DISABLED", "true turns the metrics endpoint and the OTLP push off; any other value but false/0/no/off is a startup error", false},
 	{"OTEL_METRICS_EXPORTER", "comma-separated: prometheus serves metrics on 127.0.0.1:9464/metrics, otlp pushes them to the endpoint, none alone turns both off (default: both). Anything else is refused", false},
 	{"OTEL_TRACES_EXPORTER", "otlp (default) pushes spans to the endpoint; none turns spans and the agents' TRACEPARENT off. Anything else is refused", false},
 	{"OTEL_EXPORTER_PROMETHEUS_PORT", "loopback port of the metrics endpoint, 1 to 65535 (default 9464); one already taken is a warning and the run goes on without it. Agents inherit it, so an agent serving Prometheus itself needs its own port", false},

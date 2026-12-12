@@ -25,6 +25,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 ### Fixed
 - The `bunx` fallback for `dsh` now resolves its pinned package from `https://registry.npmjs.org/` only: an ambient `BUN_CONFIG_REGISTRY` or npm registry setting can no longer substitute a different build of the pinned version, for the review launch or for the `--dump-config` probe. CI's scripts job pins its PyPI index the same way, so a runner image cannot choose where its pinned `uvx` tools resolve from.
 
+- `OTEL_EXPORTER_OTLP_ENDPOINT` with userinfo, a query, a fragment, or a
+  path already ending in `/v1/traces` or `/v1/metrics` is refused at
+  startup instead of exporting to the doubled or credential-bearing URL
+  it produced verbatim. `OTEL_SDK_DISABLED` values other than `true`,
+  `false`, `0`, `no`, and `off` (for example `1` or `yes`) are likewise
+  refused instead of being silently treated as enabled.
 - The state-tree backup recipe in `docs/RUNS.md` now archives `presets/`: a tree holding only saved dashboard presets previously exited 1 as empty, and a tree with journals archived without its presets, so a restore lost every `gauntlet --preset NAME` definition. The recipe also states that the boundary flush fsyncs journal bytes, not only Close.
 - `OTEL_EXPORTER_OTLP_HEADERS` entries with an invalid header name or a
   control character in a percent-decoded value are refused at startup

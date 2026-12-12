@@ -156,8 +156,18 @@ func (t *Telemetry) snapshotSeries() (tokens, reviews map[point]int64, durations
 // FromEnv reads the OTel environment once. It returns nil when everything is
 // off: OTEL_SDK_DISABLED=true, or no loopback endpoint and nothing to push. Misconfiguration is an error naming the
 // variable, never a header value.
+//
+// OTEL_SDK_DISABLED follows the OTel spec's boolean parsing: only "true"
+// (any case) disables. Any other non-empty value that is not a recognised
+// false (false/0/no/off) is a startup error rather than a silent no-op:
+// an operator who typed 1 or yes meant to turn telemetry off, and pushing
+// spans anyway — or serving /metrics on loopback — is the opposite of
+// what was asked. Empty and whitespace defer to the rest of the config,
+// as for every other variable here.
 func FromEnv(version string) (*Telemetry, error) {
-	if strings.EqualFold(strings.TrimSpace(os.Getenv(envDisabled)), "true") {
+	if disabled, err := sdkDisabled(); err != nil {
+		return nil, err
+	} else if disabled {
 		return nil, nil
 	}
 	// Only settings that would change this export are refused. The logs
@@ -230,6 +240,22 @@ func FromEnv(version string) (*Telemetry, error) {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return nil, fmt.Errorf("%s: want an http or https URL", envEndpoint)
 		}
+		// The endpoint is a base URL: gauntlet appends /v1/traces and
+		// /v1/metrics to it. A query, fragment, or userinfo would ride
+		// along verbatim ("…?x=1/v1/traces", a password in every URL an
+		// export failure names) and a path already ending in /v1/traces
+		// or /v1/metrics would double. Refuse all of it at startup; a
+		// collector behind a path prefix keeps that prefix, since only
+		// the two signal suffixes are refused.
+		if u.User != nil {
+			return nil, fmt.Errorf("%s: userinfo is not allowed; put credentials in %s", envEndpoint, envHeaders)
+		}
+		if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			return nil, fmt.Errorf("%s: query and fragment are not allowed in a base URL", envEndpoint)
+		}
+		if p := strings.TrimSuffix(u.Path, "/"); p == "/v1/traces" || p == "/v1/metrics" {
+			return nil, fmt.Errorf("%s: name the base URL, without the %s suffix; gauntlet appends it", envEndpoint, p)
+		}
 		// Headers usually carry a bearer token: plain http only to a local collector.
 		if len(headers) > 0 && u.Scheme == "http" && !loopback(u.Hostname()) {
 			return nil, fmt.Errorf("%s is set, so %s must be https or a loopback host", envHeaders, envEndpoint)
@@ -261,6 +287,24 @@ func FromEnv(version string) (*Telemetry, error) {
 		t.traceID, t.parentID, t.traceState = trace, parent, strings.TrimSpace(os.Getenv(envTracestate))
 	}
 	return t, nil
+}
+
+// sdkDisabled reads OTEL_SDK_DISABLED. Only "true" (any case, trimmed)
+// disables, per the OTel spec; "false"/"0"/"no"/"off" name the enabled
+// answer explicitly. Any other non-empty value is refused (see FromEnv).
+func sdkDisabled() (bool, error) {
+	v := strings.TrimSpace(os.Getenv(envDisabled))
+	if v == "" {
+		return false, nil
+	}
+	switch {
+	case strings.EqualFold(v, "true"):
+		return true, nil
+	case strings.EqualFold(v, "false"), v == "0",
+		strings.EqualFold(v, "no"), strings.EqualFold(v, "off"):
+		return false, nil
+	}
+	return false, fmt.Errorf("%s=%q: want true or false", envDisabled, v)
 }
 
 // exporters reads a comma-separated OTEL_*_EXPORTER list. It returns nil when
