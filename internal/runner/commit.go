@@ -224,7 +224,14 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 
 	// Commit launches follow each sequential review or wait for parallel lanes
 	// to drain. A stable pseudo-name separates their selection from review names.
-	spec := r.pickAgent("commit", nil)
+	lease, err := r.acquireAgent(ctx, "commit", nil, "", false)
+	if err != nil {
+		r.log("Cannot select an agent for the commit step: %v", err)
+		r.st.addCommitFail()
+		return
+	}
+	defer r.releaseAgent(&lease, procResult{Canceled: true}, 0, false)
+	spec := lease.spec
 	action := "commit"
 	if r.cfg.Push {
 		action = "commit+push"
@@ -248,9 +255,10 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 	}
 	commitPrompt := prompt.CommitPrompt()
 	argv, err := agent.BuildCmd(spec, commitPrompt,
-		agent.BuildOpts{Context: ctx, Binary: r.cfg.Bin[spec.Tool], Stream: r.cfg.Stream, Timeout: timeout, Dir: r.cfg.Dir,
+		agent.BuildOpts{Context: ctx, Binary: lease.bin, Stream: r.cfg.Stream, Timeout: timeout, Dir: r.cfg.Dir,
 			Now: r.bus.Clock()})
 	if err != nil {
+		r.releaseAgent(&lease, procResult{Err: err}, 0, false)
 		r.log("Cannot build %s command for %s: %v", action, spec.Label(), err)
 		r.st.addCommitFail()
 		return
@@ -259,11 +267,11 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 	// This launch becomes the CLI's most recent session in this directory,
 	// which is what the resume flags target. Resuming it from the next review
 	// would continue the commit conversation, so start that review fresh.
-	r.forgetSession(spec)
+	r.forgetToolSessions(spec.Tool)
 
 	r.log("Running %s step with %s", action, spec.Label())
 	r.st.addCommitRun()
-	pr, overBudget := r.boundedLaunch(ctx, fmt.Sprintf("%s step with %s", action, spec.Label()), withACP(ctx, procOpts{
+	pr, overBudget := r.boundedLaunch(ctx, &lease, fmt.Sprintf("%s step with %s", action, spec.Label()), withACP(ctx, procOpts{
 		Tool: spec.Tool, NoSandbox: r.cfg.NoSandbox, SandboxWrite: r.cfg.SandboxWrite,
 		Argv: argv, Dir: r.cfg.Dir, Timeout: timeout,
 		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit, Now: r.now, After: r.bus.AfterFn(),

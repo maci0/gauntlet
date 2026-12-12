@@ -358,10 +358,13 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 		}
 	}
 
-	r.setPending(r.cfg.Reviews[start:])
+	r.pendingMu.Lock()
+	r.setPendingLocked(r.cfg.Reviews[start:], start)
+	r.restoreStackSkipsLocked()
+	r.pendingMu.Unlock()
 	var err error
 
-	for i := start; i < len(r.cfg.Reviews); i++ {
+	for r.hasPending() {
 		if ctx.Err() != nil || r.soft.Load() {
 			return false
 		}
@@ -377,11 +380,14 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			r.log("%s budget exhausted, finishing up", why)
 			return false
 		}
-		q, ok := r.takeNext()
+		q, ok := r.takeControlled(ctx)
 		if !ok {
+			if r.dispatchStopped(ctx) {
+				continue // run the usual finishing steps above
+			}
 			break
 		}
-		review := q.review
+		i, review := q.idx, q.review
 
 		var handled bool
 		previous := parent
@@ -400,6 +406,12 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			}
 		}
 		if handled {
+			continue
+		}
+		if q.skip {
+			res := Result{Review: review, Status: StatusSkipped, Detail: "disabled or skipped by live control"}
+			r.publishReviewEnd(res, loopNo, "", "", 1)
+			r.recordTaken(res, q)
 			continue
 		}
 		// The layer starts under a deterministic provisional name and takes
@@ -588,6 +600,8 @@ func (r *Runner) failStackLayer(res *Result, loop int, q queued, branch, base st
 // stackResumeIndex maps the hot-reload queue back onto the stable configured
 // order. Stack mode never shuffles, so a legitimate queue is always a suffix.
 func (r *Runner) stackResumeIndex() int {
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
 	if len(r.resume) == 0 {
 		return 0
 	}

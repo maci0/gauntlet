@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -82,6 +83,7 @@ type Stats struct {
 	tokens   int
 	counts   Counts
 	byAgent  map[string]*AgentSummary
+	byReview map[string]reviewSummary
 	ins, del int
 	thinking int
 	// agentTime and timed are summed only over results with a positive
@@ -110,6 +112,11 @@ type Stats struct {
 	// with it set. The field stays exported for those readers; construction
 	// writes it before the Stats is shared, and no code writes it after.
 	Start time.Time
+}
+
+type reviewSummary struct {
+	ok, failed int
+	last       Status
 }
 
 // NewStats is a Stats for a run started at start, counting against the run-wide
@@ -296,6 +303,17 @@ func (s *Stats) fold(r Result) {
 		return
 	}
 	s.counts.tally(r.Status)
+	if s.byReview == nil {
+		s.byReview = make(map[string]reviewSummary)
+	}
+	review := s.byReview[r.Review]
+	review.last = r.Status
+	if r.Status == StatusOK {
+		addSaturating(&review.ok, 1)
+	} else if r.Status.Failed() {
+		addSaturating(&review.failed, 1)
+	}
+	s.byReview[r.Review] = review
 	if s.byAgent == nil {
 		s.byAgent = map[string]*AgentSummary{}
 	}
@@ -365,6 +383,7 @@ func (s *Stats) Add(r Result) {
 func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 	s.mu.Lock()
 	carried := 0
+	previous := maps.Clone(s.byReview)
 	var toKeep []Result
 	kept := make([]Result, 0, min(len(results), maxDetailResults))
 	// Oldest first, so the detail kept is the most recent work, the same end
@@ -378,6 +397,11 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 		if i >= len(results)-maxDetailResults {
 			toKeep = append(toKeep, cloneResult(r))
 		}
+	}
+	for name, review := range previous {
+		summary := s.byReview[name]
+		summary.last = review.last
+		s.byReview[name] = summary
 	}
 	// Rows the cap never held are dropped too, and counted here rather than
 	// at the trim: the count is what a short listing reports against.

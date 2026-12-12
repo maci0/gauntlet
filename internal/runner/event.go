@@ -121,6 +121,8 @@ type Event struct {
 	// Text carries narration (EvLog), agent output (EvOutput), or a detail
 	// string on other events.
 	Text string `json:"text,omitempty"`
+	// Control carries a live change on an EvLog event.
+	Control *ControlChange `json:"control,omitempty"`
 	// LineKind classifies EvOutput text.
 	LineKind normalize.Kind `json:"line_kind,omitempty"`
 	Repeat   int            `json:"repeat,omitempty"`
@@ -261,6 +263,19 @@ func (b *Bus) AfterFn() func(time.Duration) <-chan time.Time {
 
 // sleep waits for d on the bus clock and reports false if ctx ended first. A
 // real timer when none was injected, so a nil bus still waits.
+func (b *Bus) timer(d time.Duration) (<-chan time.Time, func()) {
+	if b != nil {
+		b.clockMu.RLock()
+		after := b.After
+		b.clockMu.RUnlock()
+		if after != nil {
+			return after(d), func() {}
+		}
+	}
+	timer := time.NewTimer(d)
+	return timer.C, func() { timer.Stop() }
+}
+
 func (b *Bus) sleep(ctx context.Context, d time.Duration) bool {
 	if b != nil {
 		b.clockMu.RLock()

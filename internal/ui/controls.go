@@ -1,0 +1,543 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package ui
+
+import (
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/maci0/gauntlet/internal/fuzzy"
+	"github.com/maci0/gauntlet/internal/normalize"
+	"github.com/maci0/gauntlet/internal/runner"
+)
+
+const (
+	controlReviews = iota
+	controlAgents
+	controlWorkers
+	controlSettings
+	controlTabCount
+)
+
+var controlTabs = [controlTabCount]string{"Reviews", "Agents", "Workers", "Settings"}
+
+type controlPanel struct {
+	open, refreshing, pending bool
+	revision                  uint64
+	jobs                      int
+	snapshot                  runner.ControlSnapshot
+	tab, cursor               int
+	query, originalQuery      string
+	searching                 bool
+	menu                      []controlChoice
+	menuCursor                int
+	menuLabel                 string
+	input                     *controlChoice
+	value                     string
+	page                      string
+	pageLines                 []string
+	pageScroll                int
+	feedback                  string
+}
+
+type controlChoice struct {
+	runner.ControlCommand
+	prompt, targetPrompt string
+}
+
+type controlSnapshotMsg struct {
+	snapshot runner.ControlSnapshot
+	revision uint64
+}
+
+type controlResultMsg struct {
+	snapshot runner.ControlSnapshot
+	command  runner.ControlCommand
+	err      error
+}
+
+func (m *model) refreshControls() tea.Cmd {
+	p := &m.controls
+	if !p.open || p.refreshing || p.pending {
+		return nil
+	}
+	p.refreshing = true
+	read, revision := m.cfg.Controls, p.revision
+	return func() tea.Msg { return controlSnapshotMsg{read(), revision} }
+}
+
+func (m *model) submitControl(cmd runner.ControlCommand) tea.Cmd {
+	p := &m.controls
+	switch {
+	case m.done || m.finishing || m.cfg.Control == nil:
+		p.feedback = "Controls are read-only"
+	case p.pending:
+		p.feedback = "Waiting for the previous action"
+	default:
+		p.input, p.menu = nil, nil
+		p.revision++
+		p.pending = true
+		p.feedback = "Applying " + normalize.Display(cmd.Action) + "…"
+		apply, read := m.cfg.Control, m.cfg.Controls
+		return func() tea.Msg {
+			err := apply(cmd)
+			return controlResultMsg{read(), cmd, err}
+		}
+	}
+	return nil
+}
+
+func (p *controlPanel) rows() []runner.ControlRow {
+	rows := [controlTabCount][]runner.ControlRow{
+		p.snapshot.Reviews, p.snapshot.Agents, p.snapshot.Workers, p.snapshot.Settings,
+	}[p.tab]
+	if p.query == "" {
+		return rows
+	}
+	needle := []rune(fuzzy.SearchFold(p.query))
+	var matches []runner.ControlRow
+	for _, row := range rows {
+		i := 0
+		for _, r := range fuzzy.SearchFold(normalize.Display(row.ID + " " + row.Label + " " + row.State + " " + row.Detail)) {
+			if i == len(needle) {
+				break
+			}
+			if r == needle[i] {
+				i++
+			}
+		}
+		if i == len(needle) {
+			matches = append(matches, row)
+		}
+	}
+	return matches
+}
+
+func (p *controlPanel) setSnapshot(s runner.ControlSnapshot) {
+	row := p.selected()
+	p.snapshot = s
+	rows := p.rows()
+	if row.ID != "" {
+		if i := slices.IndexFunc(rows, func(r runner.ControlRow) bool { return r.ID == row.ID }); i >= 0 {
+			p.cursor = i
+			return
+		}
+	}
+	p.cursor = min(p.cursor, max(len(rows)-1, 0))
+}
+
+func (p *controlPanel) selected() runner.ControlRow {
+	rows := p.rows()
+	if p.cursor < len(rows) {
+		return rows[p.cursor]
+	}
+	return runner.ControlRow{}
+}
+
+func controlMove(cursor, count, page int, key string) int {
+	switch key {
+	case "j", "down":
+		cursor++
+	case "k", "up":
+		cursor--
+	case "pgdown", "pagedown":
+		cursor += page
+	case "pgup", "pageup":
+		cursor -= page
+	case "home":
+		cursor = 0
+	case "end":
+		cursor = count - 1
+	}
+	return clampi(cursor, 0, max(count-1, 0))
+}
+
+func controlText(value string, msg tea.KeyMsg) string {
+	switch msg.String() {
+	case "ctrl+u":
+		return ""
+	case "ctrl+w":
+		return trimLastWord(value)
+	case "backspace", "delete", "ctrl+h":
+		return trimLastCluster(value)
+	case " ":
+		return value + " "
+	}
+	if msg.Type == tea.KeyRunes {
+		return value + string(msg.Runes)
+	}
+	return value
+}
+
+func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
+	p, key := &m.controls, msg.String()
+	if key == "ctrl+c" {
+		p.open, p.searching, p.input, p.menu, p.page = false, false, nil, nil, ""
+		return false, nil
+	}
+	if p.input != nil {
+		switch key {
+		case "esc":
+			p.input = nil
+		case "enter":
+			if p.input.targetPrompt != "" {
+				if strings.TrimSpace(p.value) == "" {
+					p.feedback = "Enter a review route"
+					return true, nil
+				}
+				p.input.Target = strings.TrimSpace(p.value)
+				p.input.targetPrompt = ""
+				p.value = p.input.Value
+				p.feedback = ""
+				return true, nil
+			}
+			cmd := p.input.ControlCommand
+			cmd.Value = p.value
+			return true, m.submitControl(cmd)
+		default:
+			p.value = controlText(p.value, msg)
+		}
+		return true, nil
+	}
+	if p.searching {
+		switch key {
+		case "esc":
+			p.query, p.searching, p.cursor = p.originalQuery, false, 0
+		case "enter":
+			p.searching = false
+		case "up", "down", "pgup", "pageup", "pgdown", "pagedown", "home", "end":
+			p.cursor = controlMove(p.cursor, len(p.rows()), m.controlPageSize(), key)
+		default:
+			p.query = controlText(p.query, msg)
+			p.cursor = 0
+		}
+		return true, nil
+	}
+	if p.page != "" {
+		switch key {
+		case "esc", "q", "?":
+			p.page = ""
+		default:
+			p.pageScroll = scrollHelp(p.pageScroll, key, p.pageLines, m.w, m.h)
+		}
+		return true, nil
+	}
+	if key == "?" {
+		p.showPage("Controls help", controlHelp)
+		return true, nil
+	}
+	if p.menu != nil {
+		switch key {
+		case "esc":
+			p.menu = nil
+		case "enter":
+			return true, m.chooseControl(p.menu[p.menuCursor])
+		default:
+			p.menuCursor = controlMove(p.menuCursor, len(p.menu), m.controlPageSize(), key)
+		}
+		return true, nil
+	}
+
+	switch key {
+	case "q", "r":
+		p.open = false
+		return false, nil
+	case "m":
+		toggleMotionStill()
+	case "esc", "c":
+		if key == "esc" && p.query != "" {
+			p.query, p.cursor = "", 0
+		} else {
+			p.open = false
+		}
+	case "tab", "right":
+		p.switchTab((p.tab + 1) % controlTabCount)
+	case "shift+tab", "backtab", "left":
+		p.switchTab((p.tab + controlTabCount - 1) % controlTabCount)
+	case "1", "2", "3", "4":
+		p.switchTab(int(key[0] - '1'))
+	case "/":
+		p.originalQuery, p.searching = p.query, true
+	case "i":
+		if row := p.selected(); row.ID != "" {
+			p.showPage("Row details", controlDetails(p.tab, row))
+		}
+	case "H":
+		p.showPage("History", p.snapshot.History)
+	case "enter":
+		row := p.selected()
+		if menu := p.choices(row); len(menu) > 0 {
+			p.menu, p.menuCursor, p.menuLabel = menu, 0, controlRowLabel(row)
+		}
+	case "f":
+		if p.tab == controlWorkers {
+			m.selectFeedLane(p.selected())
+		}
+	case " ", "p", "+", "=", "-", "s", "l", "d", "a":
+		return true, m.controlShortcut(key)
+	default:
+		p.cursor = controlMove(p.cursor, len(p.rows()), m.controlPageSize(), key)
+	}
+	return true, nil
+}
+
+func (p *controlPanel) switchTab(tab int) {
+	p.tab, p.cursor, p.query = tab, 0, ""
+}
+
+func (p *controlPanel) showPage(title string, lines []string) {
+	p.page, p.pageScroll = title, 0
+	p.pageLines = []string{title}
+	for _, line := range lines {
+		p.pageLines = append(p.pageLines, strings.Split(normalize.Document(line), "\n")...)
+	}
+	if len(lines) == 0 {
+		p.pageLines = append(p.pageLines, "No entries")
+	}
+}
+
+func (m *model) chooseControl(choice controlChoice) tea.Cmd {
+	if choice.prompt != "" {
+		m.controls.input = &choice
+		m.controls.value = choice.Value
+		if choice.targetPrompt != "" {
+			m.controls.value = ""
+		}
+		m.controls.feedback = ""
+		return nil
+	}
+	return m.submitControl(choice.ControlCommand)
+}
+
+func (p *controlPanel) choices(row runner.ControlRow) []controlChoice {
+	if p.tab == controlSettings {
+		global := []controlChoice{
+			controlOption("pause", "", ""), controlOption("resume", "", ""),
+			controlOption("finish-loop", "", ""), controlOption("save-preset", "", "Preset name"),
+			controlOption("copy-command", "", ""), controlOption("reset", "", ""),
+		}
+		if row.ID == "" {
+			return global
+		}
+		for i, choice := range global {
+			if choice.Action == row.ID {
+				return append([]controlChoice{choice}, slices.Delete(global, i, i+1)...)
+			}
+		}
+		choice := controlOption(row.ID, row.ID, "New value")
+		choice.Value = settingValue(row)
+		return append([]controlChoice{choice}, global...)
+	}
+	option := func(action, prompt string) controlChoice { return controlOption(action, row.ID, prompt) }
+	switch p.tab {
+	case controlReviews:
+		if row.ID == "" {
+			return nil
+		}
+		return []controlChoice{
+			option("review-enable", ""), option("review-disable", ""),
+			option("review-pause", "Duration (blank for indefinite)"),
+			option("review-resume", ""), option("review-weight", "Weight"), option("review-once", ""),
+			option("review-next", ""), option("review-skip", ""), option("review-retry", ""),
+			option("review-split", "Split count"), option("review-paths", "Paths (comma-separated)"),
+		}
+	case controlAgents:
+		choices := []controlChoice{controlOption("agent-add", "", "Agent spec")}
+		if row.ID != "" {
+			choices = append([]controlChoice{
+				option("agent-enable", ""), option("agent-disable", ""),
+				option("agent-pause", "Duration (blank for indefinite)"), option("agent-resume", ""),
+				option("agent-remove", ""), option("agent-drain", ""),
+				option("agent-weight", "Weight"), option("agent-limit", "Limit"), option("agent-model", "Model"),
+				option("agent-effort", "Effort"), option("agent-retry", "Retries"), option("agent-budget", "Token budget"),
+			}, choices...)
+		}
+		for _, action := range []string{"agent-prefer", "agent-pin", "agent-exclude", "agent-fallback"} {
+			prompt := "Agent ID (blank clears)"
+			if action == "agent-exclude" || action == "agent-fallback" {
+				prompt = "Agent IDs, comma-separated (blank clears)"
+			}
+			choice := controlOption(action, "", prompt)
+			choice.targetPrompt = "Review ID, commit or conflict"
+			choice.Value = row.ID
+			choices = append(choices, choice)
+		}
+		return choices
+	default:
+		jobs := controlOption("jobs", "", "Worker count")
+		if row.ID == "" {
+			return []controlChoice{jobs}
+		}
+		return []controlChoice{
+			option("worker-pause", ""), option("worker-resume", ""),
+			option("worker-drain", ""), jobs,
+		}
+	}
+}
+
+func settingValue(row runner.ControlRow) string {
+	switch row.ID {
+	case "max-loops", "max-reviews":
+		return strconv.Itoa(row.Limit)
+	default:
+		return row.State
+	}
+}
+
+func controlOption(action, target, prompt string) controlChoice {
+	return controlChoice{ControlCommand: runner.ControlCommand{Action: action, Target: target}, prompt: prompt}
+}
+
+func (m *model) controlShortcut(key string) tea.Cmd {
+	p := &m.controls
+	if key == "a" && p.tab == controlAgents {
+		return m.chooseControl(controlOption("agent-add", "", "Agent spec"))
+	}
+	row := p.selected()
+	if row.ID == "" && p.tab != controlWorkers && p.tab != controlSettings {
+		return nil
+	}
+	prefix := [controlTabCount]string{"review-", "agent-", "worker-", ""}[p.tab]
+	state := strings.Fields(strings.ToLower(row.State))
+	hasState := func(s string) bool { return slices.Contains(state, s) }
+	switch key {
+	case " ":
+		switch p.tab {
+		case controlReviews, controlAgents:
+			action := "disable"
+			if hasState("disabled") || hasState("off") || hasState("unscheduled") || hasState("draining") {
+				action = "enable"
+			}
+			return m.submitControl(controlOption(prefix+action, row.ID, "").ControlCommand)
+		case controlSettings:
+			switch row.State {
+			case "true", "false":
+				return m.submitControl(runner.ControlCommand{Action: row.ID, Target: row.ID, Value: strconv.FormatBool(row.State == "false")})
+			}
+			key = "p"
+		case controlWorkers:
+			key = "p"
+		}
+	}
+	switch key {
+	case "p":
+		if p.tab == controlWorkers && row.ID == "" {
+			return nil
+		}
+		target, action := row.ID, prefix+"pause"
+		paused := hasState("paused") || p.tab == controlWorkers &&
+			(hasState("drained") || hasState("draining") || hasState("failed"))
+		if p.tab == controlSettings {
+			target = ""
+			for _, setting := range p.snapshot.Settings {
+				if setting.ID == "pause" {
+					paused = setting.State == "paused"
+					break
+				}
+			}
+		}
+		if paused {
+			action = prefix + "resume"
+		}
+		return m.submitControl(runner.ControlCommand{Action: action, Target: target})
+	case "s":
+		if p.tab == controlReviews && row.ID != "" {
+			return m.chooseControl(controlOption("review-split", row.ID, "Split count"))
+		}
+	case "l":
+		if p.tab == controlAgents && row.ID != "" {
+			return m.chooseControl(controlOption("agent-limit", row.ID, "Limit"))
+		}
+	case "d":
+		if (p.tab == controlAgents || p.tab == controlWorkers) && row.ID != "" {
+			return m.submitControl(controlOption(prefix+"drain", row.ID, "").ControlCommand)
+		}
+	case "+", "=", "-":
+		return m.adjustControl(row, key != "-")
+	}
+	return nil
+}
+
+func (m *model) adjustControl(row runner.ControlRow, increase bool) tea.Cmd {
+	p := &m.controls
+	value, minValue := row.Weight, 0
+	var cmd runner.ControlCommand
+	switch p.tab {
+	case controlReviews:
+		cmd = controlOption("review-weight", row.ID, "").ControlCommand
+	case controlAgents:
+		cmd = controlOption("agent-weight", row.ID, "").ControlCommand
+	case controlWorkers, controlSettings:
+		if p.tab == controlSettings && row.ID != "jobs" {
+			return nil
+		}
+		// The jobs setting tracks the requested count while workers drain.
+		value = 0
+		for _, setting := range p.snapshot.Settings {
+			if setting.ID != "jobs" {
+				continue
+			}
+			for _, s := range []string{setting.State, setting.Detail} {
+				if n, err := strconv.Atoi(s); err == nil {
+					value = n
+					break
+				}
+			}
+			if value == 0 {
+				value = setting.Limit
+			}
+			break
+		}
+		if value < 1 {
+			for _, worker := range p.snapshot.Workers {
+				if worker.State != "drained" && worker.State != "draining" {
+					value++
+				}
+			}
+			if len(p.snapshot.Workers) == 0 {
+				value = p.jobs
+				if value == 0 {
+					value = max(m.cfg.Jobs, 1)
+				}
+			}
+		}
+		minValue = 1
+		cmd.Action = "jobs"
+	}
+	switch {
+	case increase && value < math.MaxInt:
+		value++
+	case !increase && value > minValue:
+		value--
+	default:
+		return nil
+	}
+	cmd.Value = strconv.Itoa(value)
+	return m.submitControl(cmd)
+}
+
+func (m *model) selectFeedLane(row runner.ControlRow) {
+	lane, err := strconv.Atoi(row.ID)
+	if err != nil || lane < 1 {
+		m.controls.feedback = "Select a numbered worker lane"
+		return
+	}
+	if lane == m.feedLane {
+		lane = 0
+	}
+	m.filterFeedLane(lane)
+	m.controls.open = false
+}
+
+func (m *model) filterFeedLane(lane int) {
+	m.feedLane, m.feedDirty, m.scroll = lane, true, 0
+}
+
+func (m *model) keepFeedLine(line feedLine) bool {
+	return (m.feedLane == 0 || m.feedLane == line.lane) && m.filter.keep(line)
+}

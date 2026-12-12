@@ -833,6 +833,13 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 				ev[k] = redactJournalText(runx.RedactSecrets(s))
 			}
 		}
+		if change, ok := ev["control"].(map[string]any); ok {
+			for _, key := range [...]string{"target", "value"} {
+				if value, ok := change[key].(string); ok {
+					change[key] = redactControlText(value)
+				}
+			}
+		}
 		// A journal written before the write-side pass covered the run
 		// list, or by hand, carries it unredacted: redact it here too,
 		// or a replay pastes the home path or address back in.

@@ -3,7 +3,11 @@
 
 package runner
 
-import "strconv"
+import (
+	"context"
+	"strconv"
+	"time"
+)
 
 // settingTick applies scheduled controls. Call from one scheduler goroutine,
 // including while paused, with the current jobs limit and no runner locks held.
@@ -34,5 +38,27 @@ func (r *Runner) settingTick(jobs int) {
 			s.lastJobs = 0
 		}
 		s.mu.Unlock()
+	}
+}
+
+func (r *Runner) startSettingTicks(ctx context.Context) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
+		for !r.dispatchStopped(ctx) {
+			r.settingTick(r.workerJobs())
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
 	}
 }

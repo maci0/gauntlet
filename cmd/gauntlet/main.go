@@ -345,7 +345,9 @@ type dirRun struct {
 	loops int
 	// carriedLoops are the loops this directory finished in an earlier
 	// process, before a hot reload handed the run over.
-	carriedLoops int
+	carriedLoops    int
+	carriedControls runner.ControlHandoff
+	excludedReviews map[string]bool
 	// prep and snapshot exist only in stacked mode: the preflight already run
 	// for this directory, and the checkout of its pinned base commit that
 	// prompt discovery and the suggest step read instead of the user's tree.
@@ -822,6 +824,17 @@ func run(argv []string) (code int) {
 		}
 		return exitOK
 	}
+	for _, d := range runs {
+		d.excludedReviews, err = excludedIn(d, opts)
+		if err != nil {
+			return failExit("usage", err.Error())
+		}
+		if len(d.excludedReviews) > 0 {
+			d.reviews = slices.DeleteFunc(slices.Clone(d.reviews), func(name string) bool {
+				return d.excludedReviews[name]
+			})
+		}
+	}
 
 	// From here the run is real: take the locks before doing anything an agent
 	// could observe. A stacked run already took them, before its preflight.
@@ -906,10 +919,8 @@ func run(argv []string) (code int) {
 				continue
 			}
 			jrnl.Write(journaledEvent(ev))
-			// Flushed per review, not only per loop: a run killed without a
-			// word keeps every review it finished, and `gauntlet resume`
-			// appends the rest of the run to this same file.
-			if ev.Kind == runner.EvLoopEnd || ev.Kind == runner.EvReviewEnd {
+			// Flush resume boundaries before a successor appends to this file.
+			if ev.Kind == runner.EvLoopEnd || ev.Kind == runner.EvReviewEnd || ev.Control != nil {
 				jrnl.Flush()
 			}
 			select {
@@ -920,37 +931,9 @@ func run(argv []string) (code int) {
 		close(journalDone)
 	})
 
-	var dash *ui.Dashboard
-	// rerun is set from the dashboard, on the program's goroutine, and read
-	// here after that program has returned. A confirmed rerun replaces this
-	// process with the same arguments once the run has stopped and its lock
-	// is gone.
-	var rerun atomic.Bool
+	var dashboardEvents <-chan runner.Event
 	if opts.tui {
-		dash = ui.New(ui.Config{
-			Version:    version,
-			RunID:      runID,
-			Dirs:       dirs,
-			Agents:     agent.Labels(agents),
-			Reviews:    allReviews(runs),
-			Jobs:       opts.jobs,
-			StackedPRs: opts.stackedPRs,
-			Timeout:    opts.timeout,
-			Budget:     opts.runtime,
-			Started:    startedAt,
-			// The run's clock, not a second wall clock: the dashboard's
-			// first reading and its end-of-run stamp measure elapsed against
-			// the same instant the runner does.
-			Now: bus.Clock(),
-			// `s` on the dashboard is the same request SIGQUIT makes.
-			OnFinish: func() { graceful.request(nil) },
-			OnRerun:  func() { rerun.Store(true) },
-		}, bus.Subscribe(4096))
-		// Every exit below, including the failures between here and Run that
-		// never reach it, has to leave the event forwarder. It parks on the
-		// program's unbuffered channel, which only Run serves, so a run that
-		// returns first would strand it with the bus subscription.
-		defer dash.Release()
+		dashboardEvents = bus.Subscribe(4096)
 	} else {
 		rep := &report.Reporter{Out: stdout, Pal: pal, MultiDir: len(runs) > 1, Quiet: opts.quiet, Now: bus.Clock()}
 		consumers.Go(func() {
@@ -1006,9 +989,8 @@ func run(argv []string) (code int) {
 	// below, which is what carries a reload's spending into its successor.
 	var runTokens runner.Tokens
 
-	// Every recorded result and finished loop asks for a fresh crash
-	// checkpoint. One slot: a request that finds one already waiting is
-	// covered by it, since the checkpoint is written from current state.
+	// Results, loop ends, and live controls request a crash checkpoint.
+	// A waiting request captures the latest state.
 	progress := make(chan struct{}, 1)
 	onProgress := func() {
 		select {
@@ -1021,32 +1003,22 @@ func run(argv []string) (code int) {
 		// A reloaded process inherits the same argv, so each directory's loop
 		// budget must be reduced by what it already finished before the swap.
 		carried := prior.Dir(d.dir)
-		maxLoops := opts.maxLoops
-		if maxLoops > 0 {
-			// Compare, do not subtract: carried.Loops is read back from a
-			// handoff file, so a corrupt MinInt would wrap the subtraction
-			// back positive and restart a directory that already finished.
-			if carried.Loops >= maxLoops {
-				maxLoops = 0
-			} else if carried.Loops > 0 {
-				maxLoops -= carried.Loops
-			}
-			if maxLoops <= 0 {
-				// This directory already ran its loops; keep its results for
-				// the summary and do not start it again.
-				d.stats = runner.NewStats(startedAt, &runTokens)
-				d.stats.Seed(carried.Results, carried.CommitRuns, carried.CommitFails)
-				d.loops = carried.Loops
-				continue
-			}
+		if _, done := carried.Controls.RemainingLoops(opts.maxLoops, carried.Loops); done {
+			d.stats = runner.NewStats(startedAt, &runTokens)
+			d.stats.Seed(carried.Results, carried.CommitRuns, carried.CommitFails)
+			d.loops, d.carriedControls = carried.Loops, carried.Controls
+			continue
 		}
+		maxLoops, baseDone := (runner.ControlHandoff{}).RemainingLoops(opts.maxLoops, carried.Loops)
 		cfg := runner.Config{
 			NoSandbox: opts.noSandbox, SandboxWrite: opts.sandboxWrite,
-			Dir: d.dir, Set: d.set, Reviews: d.reviews, Agents: agents, Bin: opts.bin,
+			Dir: d.dir, Set: d.set, Reviews: d.reviews, ExcludedReviews: d.excludedReviews, Agents: agents, Bin: opts.bin,
 			Timeout: opts.timeout, Jobs: opts.jobs, Retries: opts.retries, MaxLoops: maxLoops,
 			MaxReviews: opts.maxReviews,
 			Started:    startedAt, ResumeQueue: carried.Pending,
-			Runtime: opts.runtime, UsageCmd: opts.usageArgv, UsageLimit: opts.usageLimit,
+			ResumeControls:             carried.Controls,
+			ResumeBaseLoopLimitReached: baseDone,
+			Runtime:                    opts.runtime, UsageCmd: opts.usageArgv, UsageLimit: opts.usageLimit,
 			TokenBudget: opts.tokenBudget,
 			RunTokens:   &runTokens,
 			Commit:      opts.commit, Push: opts.push,
@@ -1110,6 +1082,34 @@ func run(argv []string) (code int) {
 		d.stats = r.Stats()
 		d.stats.Seed(carried.Results, carried.CommitRuns, carried.CommitFails)
 		d.carriedLoops = carried.Loops
+	}
+
+	var dash *ui.Dashboard
+	var rerun atomic.Bool
+	if opts.tui {
+		controls := dashboardControls{runs: runs, argv: argv, bin: opts.bin, output: os.Stdout}
+		dash = ui.New(ui.Config{
+			Version:    version,
+			RunID:      runID,
+			Dirs:       dirs,
+			Agents:     agent.Labels(agents),
+			Reviews:    allReviews(runs),
+			Jobs:       opts.jobs,
+			StackedPRs: opts.stackedPRs,
+			Timeout:    opts.timeout,
+			Budget:     opts.runtime,
+			Started:    startedAt,
+			// The run's clock, not a second wall clock: the dashboard's
+			// first reading and its end-of-run stamp measure elapsed against
+			// the same instant the runner does.
+			Now: bus.Clock(),
+			// `s` on the dashboard is the same request SIGQUIT makes.
+			OnFinish: func() { graceful.request(nil) },
+			OnRerun:  func() { rerun.Store(true) },
+			Controls: controls.snapshot,
+			Control:  controls.apply,
+		}, dashboardEvents)
+		defer dash.Release()
 	}
 
 	var checkpoints sync.WaitGroup
@@ -1298,12 +1298,6 @@ func writeCheckpoints(progress <-chan struct{}, journalDrained chan struct{}, jo
 				Text: fmt.Sprintf("Cannot write the crash checkpoint, so `gauntlet resume` cannot continue this run: %v", err)})
 		}
 	}
-	unfinished := func(d *dirRun) []string {
-		if d.r == nil {
-			return nil
-		}
-		return d.r.Unfinished()
-	}
 	for range progress {
 		if err != nil {
 			warn(err)
@@ -1318,7 +1312,7 @@ func writeCheckpoints(progress <-chan struct{}, journalDrained chan struct{}, jo
 		// the snapshot would race a review finishing in between.
 		at := now()
 		cp := checkpoint{
-			Handoff: buildHandoff(runID, origin, max(at.Sub(startedAt), 0), seed, reloads, runs, unfinished),
+			Handoff: buildHandoff(runID, origin, max(at.Sub(startedAt), 0), seed, reloads, runs, true),
 			Argv:    argv, Cwd: cwd, PID: pid, Version: version, Updated: at,
 		}
 		if journalDrained != nil {
@@ -1529,6 +1523,12 @@ func releaseAll(runs []*dirRun) {
 // stream, so it shows the reporter-sanitized text rather than the journal's
 // shortened copy.
 func journaledEvent(ev runner.Event) runner.Event {
+	if ev.Control != nil {
+		change := *ev.Control
+		change.Target = redactControlText(change.Target)
+		change.Value = redactControlText(change.Value)
+		ev.Control = &change
+	}
 	if ev.Text != "" {
 		ev.Text = redactJournalText(runx.RedactSecrets(ev.Text)) // secrets first: the email pass would eat a URL's host as a false address's domain
 	}
@@ -1554,6 +1554,10 @@ func journaledEvent(ev runner.Event) runner.Event {
 		ev.Base = redactJournalText(runx.RedactSecrets(ev.Base))
 	}
 	return ev
+}
+
+func redactControlText(target string) string {
+	return normalize.Display(redactJournalText(runx.RedactSecrets(target)))
 }
 
 // journaledArgs is the command line as the index keeps it, for the same
@@ -1763,15 +1767,6 @@ func confirmCommit(out io.Writer, opts *options, spec agent.Spec) bool {
 		fmt.Fprintln(out)
 	}
 	return yes
-}
-
-// carriedPending is the part of the current loop this directory had not
-// started. An empty result means the loop was complete (or never began).
-func carriedPending(d *dirRun) []string {
-	if d.r == nil {
-		return nil
-	}
-	return d.r.Pending()
 }
 
 // allReviews is the union of every directory's schedule, for the dashboard's

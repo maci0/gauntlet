@@ -30,6 +30,8 @@ type Config struct {
 	Agents       []agent.Spec
 	Bin          map[string]string // agent -> executable override
 
+	ExcludedReviews map[string]bool
+
 	Timeout  time.Duration
 	Jobs     int // 1: sequential, in place. >1: N persistent lane worktrees, then merge
 	MaxLoops int
@@ -166,6 +168,11 @@ type Config struct {
 	// ResumeQueue is the unfinished part of a loop interrupted by a hot
 	// reload or a crash. When set, it is the first loop's schedule.
 	ResumeQueue []string
+	// ResumeControls carries the preceding process's live settings and history.
+	ResumeControls ControlHandoff
+	// ResumeBaseLoopLimitReached records an argv cap already reached before
+	// the handoff. A live override can still authorize further loops.
+	ResumeBaseLoopLimitReached bool
 
 	// Generation counts the processes that ran this run before this one (hot
 	// reloads and `gauntlet resume`). It keeps lane and review branch names
@@ -174,8 +181,8 @@ type Config struct {
 	// there is refused rather than reused.
 	Generation int
 
-	// OnProgress is called after every recorded result and every finished
-	// loop, from the goroutine that recorded it. It must not block: the
+	// OnProgress is called after results, loop ends, and live changes,
+	// from the goroutine that recorded them. It must not block: the
 	// caller reads Unfinished, Loops, and the stats from another goroutine.
 	//
 	// The journal record for the result precedes the call that retires
@@ -208,13 +215,7 @@ var ErrDirtyTree = errors.New("--jobs > 1 needs a clean working tree")
 // it, so no caller can multiply the launches one review gets past it.
 const maxRetriesReruns = 5
 
-// pendingMu guards the queue state (pending, taken, roll, resume). A plain
-// mutex suffices: openNextLocked consumes the resume queue inline under the
-// lock nextFor holds, and order (the other resume consumer) is only reached
-// unlocked, so no path re-enters. The reentrant wrapper this replaced parsed
-// its goroutine id from runtime.Stack on every Lock -- an allocation per
-// acquire, on every nextFor/settle/putBack in the lanes loop -- for a
-// nested acquire no caller makes.
+// pendingMu guards the queues, live schedule, and dispatch decisions.
 type pendingMu = sync.Mutex
 
 // Runner executes Config until it is stopped, the loop limit is reached, or
@@ -223,6 +224,10 @@ type Runner struct {
 	cfg Config
 	bus *Bus
 	st  *Stats
+
+	live     liveControl // guarded by pendingMu
+	pool     livePool
+	settings liveSettings
 
 	jobsPushRemote string
 	jobsPushRef    string
@@ -285,8 +290,13 @@ type Runner struct {
 	resume []string
 	// roll is the queue of a --jobs run, nil in every other mode. It is
 	// guarded by pendingMu, and endMu serializes the loop-end steps.
-	roll  *rolling
-	endMu sync.Mutex
+	roll    *rolling
+	endMu   sync.Mutex
+	workers liveWorkers // guarded by pendingMu
+
+	controlJournal   controlJournal
+	resumeStackSkips []int
+	resumeWorkers    *workersHandoff
 
 	// soft is set when the run should end at the next quiescent point: a hot
 	// reload waiting for in-flight reviews, or a runtime budget that expired.
@@ -356,8 +366,8 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 		repo:           repo,
 		sessionStarted: map[agent.Spec]bool{},
 		acpSessions:    map[agent.Spec]string{},
-		resume:         append([]string(nil), cfg.ResumeQueue...),
-		tools:          resolveTools(cfg.Reviews),
+		tools:          resolveTools(slices.Concat(cfg.Reviews, cfg.Set.Names())),
+		resume:         slices.DeleteFunc(slices.Clone(cfg.ResumeQueue), func(name string) bool { return cfg.ExcludedReviews[name] }),
 	}
 	r.seed = seed
 	// Whatever this run does, it writes a lock in the reviewed tree and may
@@ -393,6 +403,8 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 			return nil, err
 		}
 	}
+	r.restoreControls(cfg.ResumeControls)
+	r.cfg.ResumeControls = ControlHandoff{}
 	return r, nil
 }
 
@@ -421,9 +433,14 @@ func (r *Runner) Run(ctx context.Context) {
 		Seed: r.seed,
 	})
 	defer func() {
+		r.pendingMu.Lock()
+		r.workers.closed = true
+		r.pendingMu.Unlock()
 		r.bus.Publish(Event{Kind: EvRunEnd, Dir: r.cfg.Dir, Loop: r.Loops()})
 	}()
-	if r.isolated() {
+	stopSettings := r.startSettingTicks(ctx)
+	defer stopSettings()
+	if r.cfg.StackedPRs {
 		defer r.repo.CleanWorktreeRoot()
 	}
 	if r.cfg.JobsTarget != "" {
@@ -435,9 +452,7 @@ func (r *Runner) Run(ctx context.Context) {
 		}()
 	}
 
-	if r.cfg.Jobs > 1 && !r.cfg.StackedPRs && r.runLanes(ctx) {
-		return
-	}
+	firstLoop := true
 	for {
 		if ctx.Err() != nil || r.soft.Load() {
 			return
@@ -446,7 +461,17 @@ func (r *Runner) Run(ctx context.Context) {
 			r.log("%s budget exhausted, finishing up", why)
 			return
 		}
+		if jobs := r.workerJobs(); !r.cfg.StackedPRs && (jobs > 1 || firstLoop && (r.cfg.Jobs > 1 || r.hasResumeWorkerSlots())) {
+			if r.runLanes(ctx, jobs) {
+				return
+			}
+			r.resetWorkerJobs(jobs)
+		}
+		firstLoop = false
 		loopNo := nextLoopNo(r.Loops())
+		if !r.waitOpenSequential(ctx, loopNo) {
+			return
+		}
 		r.bus.Publish(Event{Kind: EvLoopStart, Dir: r.cfg.Dir, Loop: loopNo, Total: r.perLoop()})
 
 		start := r.now()
@@ -508,7 +533,7 @@ func (r *Runner) Run(ctx context.Context) {
 			r.log("Stopping after consecutive unchanged loops")
 			return
 		}
-		if r.cfg.MaxLoops > 0 && loops >= r.cfg.MaxLoops {
+		if loops == math.MaxInt {
 			return
 		}
 	}
@@ -518,13 +543,21 @@ func (r *Runner) Run(ctx context.Context) {
 // return. Unlike canceling the context, it never kills a running agent: the
 // reviews now running finish normally, including their commit and publication
 // or merge work.
-func (r *Runner) RequestStop() { r.soft.Store(true); r.wakeLanes() }
+func (r *Runner) RequestStop() {
+	r.soft.Store(true)
+	r.wakeLanes()
+	r.wakeAgentPool()
+}
 
 // RequestFinish asks the runner to stop starting reviews and end the run once
 // the ones already running are done, their results committed, pushed, and
 // merged as the flags ask. Reviews not yet started are dropped, not deferred:
 // nothing follows this run.
-func (r *Runner) RequestFinish() { r.finish.Store(true); r.wakeLanes() }
+func (r *Runner) RequestFinish() {
+	r.finish.Store(true)
+	r.wakeLanes()
+	r.wakeAgentPool()
+}
 
 // oldestLocked splits a --jobs run's queue down to its oldest loop with work
 // left, which is the loop a successor continues.
@@ -551,16 +584,28 @@ func (ro *rolling) oldestLocked() (running, queued []string) {
 	if !found {
 		return nil, nil
 	}
-	for _, q := range ro.running {
-		if q.loop == oldest {
-			running = append(running, q.review)
+	type splitOccurrence struct {
+		review string
+		slot   int
+	}
+	seen := make(map[splitOccurrence]bool)
+	add := func(names *[]string, items []laneItem) {
+		for _, q := range items {
+			if q.loop != oldest {
+				continue
+			}
+			if q.parts > 0 {
+				group := splitOccurrence{q.review, q.groupStart(max(ro.jobs, 1))}
+				if seen[group] {
+					continue
+				}
+				seen[group] = true
+			}
+			*names = append(*names, q.review)
 		}
 	}
-	for _, q := range ro.queue {
-		if q.loop == oldest {
-			queued = append(queued, q.review)
-		}
-	}
+	add(&running, ro.running)
+	add(&queued, ro.queue)
 	return running, queued
 }
 
@@ -622,6 +667,7 @@ func (r *Runner) recordTaken(res Result, q queued) {
 }
 
 func (r *Runner) progress() {
+	r.wakeBudgetWaiters()
 	if r.cfg.OnProgress != nil {
 		r.cfg.OnProgress()
 	}
@@ -667,9 +713,7 @@ func (r *Runner) Loops() int {
 // starts at zero and only this package increments it, so the ceiling needs
 // MaxInt completed loops no run reaches; the guard matches queueSeq in
 // loop.go and stackPass, whose inputs arrive from a handoff on disk. A
-// wrapped loop number would publish a negative Loop, collide lane tags
-// across loops, and wrap the MaxLoops comparison in Run, which reads
-// loops >= MaxLoops to stop.
+// wrapped loop number would publish a negative Loop and collide lane tags.
 func nextLoopNo(completed int) int {
 	if completed < math.MaxInt {
 		return completed + 1
