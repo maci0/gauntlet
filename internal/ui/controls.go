@@ -75,6 +75,10 @@ type controlResultMsg struct {
 	state   ControlState
 	command runner.ControlCommand
 	err     error
+	// input is the editor a value-taking action was submitted from, kept
+	// so a refusal can reopen it with the typed value still on screen.
+	input *controlChoice
+	value string
 }
 
 func (m *model) initControlDirs() {
@@ -149,6 +153,16 @@ func (m *model) submitControl(cmd runner.ControlCommand) tea.Cmd {
 	case p.pending:
 		p.feedback = "Waiting for the previous action"
 	default:
+		// A value-taking action keeps its editor aside until the runner
+		// answers: on refusal the typed value reopens for correction
+		// instead of being lost. An action with no editor is the
+		// snapshot round-trip only.
+		var input *controlChoice
+		value := ""
+		if p.input != nil && p.input.Action == cmd.Action && p.input.Target == cmd.Target {
+			choice := *p.input
+			input, value = &choice, p.value
+		}
 		p.input, p.menu = nil, nil
 		p.revision++
 		p.pending = true
@@ -156,7 +170,7 @@ func (m *model) submitControl(cmd runner.ControlCommand) tea.Cmd {
 		dir, apply, read := m.controlDir(), m.cfg.Control, m.cfg.Controls
 		return func() tea.Msg {
 			err := apply(dir, cmd)
-			return controlResultMsg{dir, read(dir), cmd, err}
+			return controlResultMsg{dir, read(dir), cmd, err, input, value}
 		}
 	}
 	return nil
@@ -659,6 +673,18 @@ func (m *model) controlShortcut(key string) tea.Cmd {
 	case "+", "=", "-":
 		return m.adjustControl(row, key != "-")
 	}
+	// A shortcut aimed at another tab's row (l for an agent limit while on
+	// Reviews, s off it, d off Agents/Workers) used to answer nothing: the
+	// press looked dead. Name the tab the key belongs to, on the same
+	// status line every other refusal uses.
+	switch key {
+	case "s":
+		p.feedback = "s splits a review: use the Reviews tab"
+	case "l":
+		p.feedback = "l sets an agent limit: use the Agents tab"
+	case "d":
+		p.feedback = "d drains an agent or worker: use the Agents or Workers tab"
+	}
 	return nil
 }
 
@@ -699,6 +725,13 @@ func (m *model) adjustControl(row runner.ControlRow, increase bool) tea.Cmd {
 	case !increase && value > minValue:
 		value--
 	default:
+		// At the bound the key cannot move: say so instead of looking
+		// dead, the way every other refusal reaches this status line.
+		if increase {
+			p.feedback = "Already at the maximum"
+		} else {
+			p.feedback = "Already at the minimum (" + strconv.Itoa(minValue) + ")"
+		}
 		return nil
 	}
 	cmd.Value = strconv.Itoa(value)

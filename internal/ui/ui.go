@@ -600,6 +600,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyControlSnapshot(msg.dir, msg.state)
 		if msg.err != nil {
 			p.feedback = "Error: " + normalize.Display(msg.err.Error())
+			// A refused editor value reopens with what was typed still
+			// in it, so correcting it is an edit, not a retype. A panel
+			// the reader left (another directory, closed controls)
+			// keeps the refusal in its feedback only.
+			if msg.input != nil && p == m.controls && p.open && p.input == nil {
+				p.input, p.value = msg.input, msg.value
+			}
 		} else {
 			p.feedback = normalize.Display(msg.command.Action) + " applied"
 			if msg.command.Action == "jobs" {
