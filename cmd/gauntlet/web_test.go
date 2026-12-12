@@ -166,6 +166,55 @@ func TestWebTokenExchange(t *testing.T) {
 	}
 }
 
+// The shell assets used to load without the token (the SPA pattern kimi
+// ships), so any local process could fetch them, and an unknown /api/v1/
+// path answered 404 through the catch-all without the Host and auth
+// fence a registered API route gets. Both now sit behind the same fence:
+// no cookie or bearer, no asset, and no existence answer for a path the
+// caller has not authenticated to.
+func TestWebShellAndUnknownAPIRequireAuth(t *testing.T) {
+	base, token, _ := startWebTestServer(t, t.TempDir())
+	get := func(path, cookie string) int {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, base+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cookie != "" {
+			req.Header.Set("Cookie", webCookieName+"="+cookie)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
+	for _, path := range []string{"/", "/index.html", "/app.js", "/app.css", "/logos.js", "/mark.svg", "/api/v1/nope", "/api/v1", "/nope"} {
+		if got := get(path, ""); got != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated GET %s = %d, want 401", path, got)
+		}
+		if got := get(path, "wrong-token"); got != http.StatusUnauthorized {
+			t.Fatalf("GET %s with a wrong cookie = %d, want 401", path, got)
+		}
+	}
+	// The token exchange is the one unauthenticated door, and it stays: a
+	// valid ?token= on the document still mints the cookie (pinned by
+	// TestWebTokenExchange). With the cookie, known assets serve and
+	// unknown paths answer 404 behind the fence instead of through it.
+	for _, path := range []string{"/", "/app.js", "/app.css", "/logos.js", "/mark.svg"} {
+		if got := get(path, token); got != http.StatusOK {
+			t.Fatalf("authenticated GET %s = %d, want 200", path, got)
+		}
+	}
+	for _, path := range []string{"/api/v1/nope", "/api/v1", "/nope"} {
+		if got := get(path, token); got != http.StatusNotFound {
+			t.Fatalf("authenticated GET %s = %d, want 404", path, got)
+		}
+	}
+}
+
 func TestWebConfigDoc(t *testing.T) {
 	dir := t.TempDir()
 	base, token, _ := startWebTestServer(t, dir)
@@ -474,8 +523,19 @@ func TestWebRunSnapshotArgvIsAlwaysAList(t *testing.T) {
 }
 
 func TestWebStaticServesShell(t *testing.T) {
-	base, _, _ := startWebTestServer(t, t.TempDir())
-	resp, err := http.Get(base + "/")
+	base, token, _ := startWebTestServer(t, t.TempDir())
+	// The assets sit behind the token fence (a request with no cookie or
+	// bearer is refused before the switch); the exchange on the document
+	// is the door in, pinned by TestWebTokenExchange.
+	assetGet := func(path string) (*http.Response, error) {
+		req, err := http.NewRequest(http.MethodGet, base+path, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Cookie", webCookieName+"="+token)
+		return http.DefaultClient.Do(req)
+	}
+	resp, err := assetGet("/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +547,7 @@ func TestWebStaticServesShell(t *testing.T) {
 	if !strings.Contains(strings.ToLower(string(raw)), "<!doctype html>") {
 		t.Fatalf("root body does not look like the shell: %.100q", raw)
 	}
-	resp2, err := http.Get(base + "/app.js")
+	resp2, err := assetGet("/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,6 +565,7 @@ func TestWebStaticServesShell(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	req.Header.Set("Cookie", webCookieName+"="+token)
 	req.Header.Set("If-None-Match", etag)
 	resp3, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -519,7 +580,7 @@ func TestWebStaticServesShell(t *testing.T) {
 	}
 	// The tab icon is the mark the site and the dashboard wordmark draw, so
 	// the configure page is the same product in the browser's chrome.
-	resp4, err := http.Get(base + "/mark.svg")
+	resp4, err := assetGet("/mark.svg")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -532,7 +593,7 @@ func TestWebStaticServesShell(t *testing.T) {
 	}
 	// The shell loads the agent logos as a second script: a route the switch
 	// forgot would leave every agent on the fallback mark, with no error.
-	resp5, err := http.Get(base + "/logos.js")
+	resp5, err := assetGet("/logos.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,13 +620,14 @@ func TestWebStaticServesShell(t *testing.T) {
 // timers skip a hidden tab: the SSE stream stays open, but a
 // background tab pays no 2s poll or 1s render wakeups.
 func TestWebShellCompressesAndDefersLogos(t *testing.T) {
-	base, _, _ := startWebTestServer(t, t.TempDir())
+	base, token, _ := startWebTestServer(t, t.TempDir())
 	get := func(path, accept string) *http.Response {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodGet, base+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
+		req.Header.Set("Cookie", webCookieName+"="+token)
 		if accept != "" {
 			req.Header.Set("Accept-Encoding", accept)
 		}

@@ -53,8 +53,10 @@ execution by design if reachable, so the defaults are the product:
 - The printed `?token=` is exchanged once: 303 to the clean URL plus an
   HttpOnly, `SameSite=Strict` cookie scoped to the authority (dsh pattern).
   API routes require the cookie or bearer token; unauthenticated API calls
-  get a JSON 401. The SPA shell itself may load unauthenticated, as kimi's
-  does; data never does. The token is operator equivalence for the process
+  get a JSON 401. The shell assets sit behind the same fence: the only
+  unauthenticated door is the exchange itself, and an unknown `/api/`
+  path answers 401 ahead of the 404, so a caller without the token cannot
+  probe which routes exist. The token is operator equivalence for the process
   lifetime — anyone holding it (printed URL, `--json` line, terminal
   scrollback, a `--log` copy) can launch runs — so stop the server when
   done. State-changing routes additionally require a JSON content type and,

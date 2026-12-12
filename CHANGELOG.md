@@ -38,6 +38,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   honors an `Idempotency-Key` header, replaying the first `202` for the
   same key and argv and refusing the same key for a different argv with
   `409`. The page sends one key per Start click.
+- `gauntlet web` now fences the shell assets and unknown `/api/` paths
+  behind the token: before a token exchange, neither the assets nor a
+  "missing" answer for an unregistered route is served, so a local
+  caller without the token gets 401 instead of the shell or a 404 that
+  confirms which paths exist.
 - `gauntlet web` no longer reads a partial or non-finite usage-limit field
   (`80abc`, `1e400`) as a percent, and a live token rate no longer goes
   negative on a shrunken cumulative report.

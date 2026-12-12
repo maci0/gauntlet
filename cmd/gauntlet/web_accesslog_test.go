@@ -28,7 +28,10 @@ func TestWebAccessLineNamesPatternStatusAndNeverToken(t *testing.T) {
 		{name: "ok meta", method: http.MethodGet, path: "/api/v1/meta", token: "test-token-do-not-care", want: "GET /api/v1/meta 200 ", oneLine: true},
 		{name: "unauthorized", method: http.MethodGet, path: "/api/v1/meta", token: "", want: "GET /api/v1/meta 401 ", oneLine: true},
 		{name: "token query never logged", method: http.MethodGet, path: "/?token=test-token-do-not-care", token: "", want: "GET / 303 ", notWant: "test-token-do-not-care", oneLine: true},
-		{name: "unmatched", method: http.MethodGet, path: "/nope", token: "", want: "GET / 404 ", oneLine: true},
+		// An unmatched path is refused before the asset switch: without
+		// the token it is a 401 under the "/" pattern, never a 404 that
+		// would confirm the path does not exist.
+		{name: "unmatched", method: http.MethodGet, path: "/nope", token: "", want: "GET / 401 ", oneLine: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var lines []string

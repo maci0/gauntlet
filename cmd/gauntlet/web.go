@@ -303,6 +303,13 @@ func (s *webServer) routes() http.Handler {
 	mux.HandleFunc("/api/v1/runs/current/resume", s.api(s.handleWebRunControl("resume")))
 	mux.HandleFunc("/api/v1/runs/current/finish", s.api(s.handleWebRunControl("finish")))
 	mux.HandleFunc("/api/v1/runs/current/stop", s.api(s.handleWebRunControl("stop")))
+	// The catch-all is fenced like the API: an unregistered path must not
+	// answer 404 ahead of the host and auth checks, or an unauthenticated
+	// caller can probe which API paths exist. Only the token exchange
+	// (?token= on the document) and the assets it unlocks pass through
+	// handleWebRoot. The pattern is the API prefix's parent so /api/v1 and
+	// every /api/v1/<unknown> land here rather than on a bare mux 404.
+	mux.HandleFunc("/api/", s.api(s.handleWebNotFound))
 	mux.HandleFunc("/", s.handleWebRoot)
 	return s.logWebRequest(mux)
 }
@@ -476,6 +483,15 @@ func webTokenEqual(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
+// handleWebNotFound answers an unregistered /api/ path. routes() wraps
+// it in api(), so the host fence, auth, and cross-site checks run first:
+// a caller without the token gets 401 for a path that does not exist
+// exactly as for one that does, and only an authenticated caller learns
+// it is missing.
+func (s *webServer) handleWebNotFound(w http.ResponseWriter, r *http.Request) {
+	writeWebError(w, http.StatusNotFound, "not found")
+}
+
 func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 	if !s.hostOK(r) {
 		writeWebError(w, http.StatusForbidden, "host not allowed")
@@ -486,6 +502,23 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		writeWebMethodNotAllowed(w, http.MethodGet, http.MethodHead)
 		return
+	}
+	// Assets sit behind the same fence as the API: the exchange below
+	// (a valid ?token= on the document) and a cookie or bearer already
+	// in hand are the only doors. A page on another loopback port is
+	// same-site and its fetches carry the cookie, so refuse a labelled
+	// cross-site fetch here too, as api() does; a browser navigation to
+	// the printed URL is same-origin or none and passes.
+	if tok := r.URL.Query().Get("token"); tok == "" || r.URL.Path != "/" && r.URL.Path != "/index.html" {
+		if !s.authorized(r) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="gauntlet web"`)
+			writeWebError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
+			writeWebError(w, http.StatusForbidden, "cross-site request refused")
+			return
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
