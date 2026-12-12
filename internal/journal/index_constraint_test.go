@@ -39,6 +39,19 @@ func TestWriteIndexEnforcesRunIDKey(t *testing.T) {
 	}
 }
 
+// The append path holds the same key as the rewrite path: an empty-id
+// row is refused, never appended for every later reader to skip.
+func TestAppendIndexRejectsEmptyRunID(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	if err := appendIndex(Summary{OK: 1}); err == nil {
+		t.Fatal("appendIndex with no run id succeeded, want refusal")
+	}
+	if _, err := os.Stat(indexPath()); !os.IsNotExist(err) {
+		t.Fatalf("empty-id append created the index: stat err = %v", err)
+	}
+}
+
 // A duplicate id left in the file by a torn append must not shorten a
 // listing: readIndex stops its tail walk at n decodable rows, and the
 // duplicate spends a slot a distinct run behind it should have filled.

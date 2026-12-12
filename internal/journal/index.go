@@ -375,6 +375,13 @@ func cacheIndexIDs(runIDs []string) {
 }
 
 func appendIndexLocked(s Summary) (err error) {
+	// run_id is the index's primary key: a row naming no run can never be
+	// listed, deduplicated, or pruned by id, so refuse it here as
+	// writeIndex does on its rewrite path rather than appending a
+	// PK-less row every bounded walk must skip.
+	if s.RunID == "" {
+		return errors.New("index row has no run id")
+	}
 	if err := homeForWrite(); err != nil {
 		return err
 	}
