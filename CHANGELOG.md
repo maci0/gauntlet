@@ -24,6 +24,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Added
 
+- `gauntlet runs --json` now reports `history.presets`, the number of saved
+  dashboard presets in the state tree, beside `history.agents`: a restore
+  that archived the journals but dropped `presets/` previously compared
+  equal on every count the drill checked, so the loss read as a whole tree.
 - Review sets in the terminal dashboard can now skip one occurrence of
   their members, like individual reviews (`group-skip`); the action was
   rejected as unknown before.

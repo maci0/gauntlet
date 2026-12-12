@@ -56,6 +56,35 @@ func checkPresetDir(dir string) error {
 	return nil
 }
 
+// presetsOnDisk counts the preset files under dir, the number a restore
+// compares across two trees. It reads the archived tree the caller names
+// rather than this process's own state root, for the same reason
+// agent.DefinitionsOnDisk takes a path: the count is about the copy, not
+// what this process resolved at startup. A missing directory is zero, not
+// an error, mirroring a missing agents.json; a directory that cannot be
+// read is an error, because it is not a tree that held no presets. Only
+// regular files with the preset suffix count: a stale atomic-write temp
+// or a stray entry in the directory is not a definition a restore can
+// lose, and counting it would make a clean restore read as short. Whether
+// each file parses is loadDashboardPreset's question, not this count's,
+// exactly as DefinitionsOnDisk counts entries without expanding them.
+func presetsOnDisk(dir string) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	count := 0
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".json") {
+			count++
+		}
+	}
+	return count, nil
+}
+
 func loadDashboardPreset(name string) (dashboardPreset, error) {
 	var preset dashboardPreset
 	path, err := presetPath(name)

@@ -601,7 +601,7 @@ What this tree holds, and what a lost `GAUNTLET_HOME` actually costs:
 | `.index.lock` | serializes index rebuilds and Close | ephemeral |
 | `index.gen` | index rewrite generation the in-process id cache checks | ephemeral; a missing counter reads as generation 0 |
 | `agents.json` | custom agent definitions | not written by gauntlet; copy it yourself if you need it after a disk loss |
-| `presets/<name>.json` | saved dashboard presets (`gauntlet --preset NAME`) | written by the dashboard's `save preset`; back the directory up beside the journals — a restore without it starts fresh runs only by rebuilding each preset by hand |
+| `presets/<name>.json` | saved dashboard presets (`gauntlet --preset NAME`) | written by the dashboard's `save preset`; back the directory up beside the journals — a restore without it starts fresh runs only by rebuilding each preset by hand; `history.presets` counts them |
 | `state/<id>.json` | hot-reload handoff | ephemeral, deleted and the deletion synced after pickup, so a power cut cannot bring a handoff back and resume a run that already finished; a lost one aborts the successor (see [Updating and hot reload](#updating-and-hot-reload)) |
 | `state/checkpoints/<id>.json` | crash checkpoint | rewritten after every recorded result and finished loop, deleted when the run ends on its own; one still on disk is a run `gauntlet resume` can continue |
 | `<repo>/.gauntlet.lock` | directory lock | persistent inode; holder note cleared on release; do not remove while runs can start |
@@ -893,7 +893,7 @@ The three CLI commands rebuild the index, replay a journal, and report the
 restored tree's `history` counts:
 
 ```json
-"history": { "journals": 41, "rows": 41, "disagreed": 0, "pruned": 12, "truncated": 0, "agents": 2 }
+"history": { "journals": 41, "rows": 41, "disagreed": 0, "pruned": 12, "truncated": 0, "agents": 2, "presets": 3 }
 ```
 
 Compare `history` with the source tree:
@@ -906,7 +906,7 @@ Compare `history` with the source tree:
 | `pruned` | same number of quarantined runs |
 | `truncated` | zero; a journal ending mid-line may list and replay while missing events |
 | `agents` | same number of custom definitions; losing `agents.json` need not affect journal counts |
-| `presets/<name>.json` | same count of files; the restore drill's counts cover journals, not presets, so list the restored `presets/` beside the source one |
+| `presets` | same number of saved dashboard presets; losing `presets/` need not affect journal counts |
 
 An existing index can retain older crash holes even when a listing reconstructs
 those rows for display. Use a fresh restore directory to check the rebuilt

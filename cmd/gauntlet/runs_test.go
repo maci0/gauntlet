@@ -1135,6 +1135,7 @@ func TestRunsJSONCountsARestoredTreeWithoutItsIndex(t *testing.T) {
 			Pruned    int `json:"pruned"`
 			Truncated int `json:"truncated"`
 			Agents    int `json:"agents"`
+			Presets   int `json:"presets"`
 		} `json:"history"`
 	}
 	if err := json.Unmarshal([]byte(got), &doc); err != nil {
@@ -1164,6 +1165,12 @@ func TestRunsJSONCountsARestoredTreeWithoutItsIndex(t *testing.T) {
 	// reports.
 	if h.Agents != 0 {
 		t.Errorf("history reports %d agent definitions on a tree with no agents.json, want 0:\n%s", h.Agents, got)
+	}
+	// Same for presets: the member is present at zero on a tree with no
+	// presets directory, so a restore script comparing two trees never
+	// reads an absent field as a zero it cannot distinguish from loss.
+	if h.Presets != 0 {
+		t.Errorf("history reports %d presets on a tree with no presets directory, want 0:\n%s", h.Presets, got)
 	}
 
 	// A page past the end never lists a row, but the rebuild still runs:

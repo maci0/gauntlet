@@ -274,6 +274,13 @@ type runsJSON struct {
 // carries off the machine, and a resolved path under /home names the operator
 // in every copy. Zero is the ordinary answer and is what a fresh install
 // reports: nothing about the shape of this object is a finding on its own.
+//
+// Presets is the same argument for the archived presets directory: a tree
+// restored without it runs and lists whole, but every saved dashboard
+// preset is gone and its next use fails as an unknown name. Counting it
+// here lets the restore drill prove the directory arrived, the way Agents
+// proves agents.json did; without the count the drill compared every
+// member except the one whose loss reads as a whole tree.
 type historyJSON struct {
 	Journals  int `json:"journals"`
 	Rows      int `json:"rows"`
@@ -281,6 +288,7 @@ type historyJSON struct {
 	Pruned    int `json:"pruned"`
 	Truncated int `json:"truncated"`
 	Agents    int `json:"agents"`
+	Presets   int `json:"presets"`
 }
 
 // writeRunsJSON prints the index for a consumer, and prints nothing else: the
@@ -330,6 +338,15 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 	if defErr != nil {
 		return failExit("failed", fmt.Sprintf("cannot read the agent definitions: %v", defErr))
 	}
+	// Presets are counted from the same tree as the definitions above, for
+	// the same reason: a presets directory that cannot be read is not a
+	// tree that held no presets, and a restore that dropped the directory
+	// must not read as a clean zero. A tree with no presets directory is
+	// the ordinary fresh-install answer and counts as zero.
+	presets, presetErr := presetsOnDisk(filepath.Join(home, "presets"))
+	if presetErr != nil {
+		return failExit("failed", fmt.Sprintf("cannot read the dashboard presets: %v", presetErr))
+	}
 	rows := redactSummaryPaths(entries)
 	records, rerr := presentSummaries(rows, fields)
 	if rerr != nil {
@@ -347,6 +364,7 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 			Pruned:    st.Pruned,
 			Truncated: st.Truncated,
 			Agents:    definitions,
+			Presets:   presets,
 		},
 		Items:  records,
 		Total:  total,
