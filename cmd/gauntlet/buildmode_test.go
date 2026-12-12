@@ -212,4 +212,10 @@ func TestBuildMode(t *testing.T) {
 	if wantAsm != "" && !strings.Contains(got, "+asmflags="+wantAsm) {
 		t.Fatalf("buildModeOf() = %q, want the recorded asmflags %q named", got, wantAsm)
 	}
+	if n := strings.Count(got, "+experiments="); n > 1 {
+		t.Fatalf("buildModeOf() = %q names experiments %d times, want at most once", got, n)
+	}
+	if n := strings.Count(got, "+fips140="); n > 1 {
+		t.Fatalf("buildModeOf() = %q names fips140 %d times, want at most once", got, n)
+	}
 }

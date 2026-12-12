@@ -1565,7 +1565,7 @@ func FuzzSignals(f *testing.F) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "x-review.md")
 		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			t.Skip()
+			t.Fatalf("write fuzz fixture: %v", err)
 		}
 		got := Review{Name: "x-review", Path: path, Origin: Project}.Signals()
 		if len(got) > signalMax {

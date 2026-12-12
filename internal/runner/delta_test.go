@@ -580,6 +580,14 @@ func TestProbeKeyDistinguishesOutOfRangeMtimes(t *testing.T) {
 	bk, b := stamped(before)
 	ak, a := stamped(after)
 	if b.Equal(a) {
+		// The stamp-level assertions above pin the collision directly; the
+		// end-to-end probeKey half needs a filesystem that holds both
+		// stamps. On CI that clamp cannot pass unseen: fail rather than
+		// skip, so a runner gating merges proves the key separation there
+		// or says so loudly. Locally the skip stands with its stamp proof.
+		if os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("CI") == "true" {
+			t.Fatalf("filesystem clamped both stamps to %v on CI; probeKey end-to-end separation unproved", b)
+		}
 		t.Skipf("filesystem clamped both stamps to %v; stamp-level assertions above already ran", b)
 	}
 	if bk == ak {

@@ -282,7 +282,9 @@ func (r *Repo) pruneLineCounts(live []string) {
 // untracked file every sample, so the cache is what keeps repeated sampling
 // at stat cost. A file that cannot be opened counts 0 here; Sample does not
 // use this form, because a zero it cannot tell from a measured empty file
-// would pass as one.
+// would pass as one. The discarded verdict is the point of the split: a
+// caller that must tell unmeasured from empty uses countLinesMeasured and
+// refuses, rather than summing this zero as a measured one.
 func (r *Repo) countLinesCached(path string) int {
 	// Sample holds r.mu; this form is also reached without it (tests, and
 	// any future caller), so take the same lock rather than racing the map.
