@@ -76,7 +76,7 @@
   var jobsEl = $("jobs");
   var jobsDecEl = $("jobsDec");
   var jobsIncEl = $("jobsInc");
-  var jobsHintEl = $("jobsHint");
+  var jobsHintEl = $("jobsHintText");
   var jobsTargetEl = $("jobsTarget");
   var timeoutEl = $("timeout");
   var runtimeEl = $("runtime");
@@ -2406,6 +2406,7 @@
     }
     livePauseBtnEl.disabled = !L.running || L.finishing;
     livePauseBtnEl.textContent = L.paused ? "Resume" : "Pause";
+    livePauseBtnEl.setAttribute("aria-pressed", L.paused ? "true" : "false");
     liveFinishBtnEl.disabled = !L.running || L.finishing;
     liveStopBtnEl.disabled = !L.running;
     if (!L.stopArmed) {

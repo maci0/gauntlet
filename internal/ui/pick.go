@@ -451,6 +451,13 @@ func (p *picker) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		p.help = true
 		p.helpScroll = 0
 		return p, nil
+	case "m":
+		// The motion stop, reachable from the launcher the dashboard gives
+		// it from (SC 2.2.2): the launcher repaints on keys and ticks too,
+		// and a reader who needs a still screen before a run starts must
+		// not have to start one to earn it. Not while typing: there m is
+		// filter text, handled in filterKey above.
+		toggleMotionStill()
 	case "enter":
 		if p.blocked() != "" {
 			p.enterBlocked = true

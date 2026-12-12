@@ -977,6 +977,7 @@ func TestWebTargetsFocusAndNames(t *testing.T) {
 		"syncSwitches",
 		"confirmCancelEl.focus()",
 		"liveFeedPauseBtnEl.setAttribute",
+		`livePauseBtnEl.setAttribute("aria-pressed"`,
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lost %q: unit-bearing names for counts and controls must stay (SC 4.1.2)", want)
@@ -990,6 +991,38 @@ func TestWebTargetsFocusAndNames(t *testing.T) {
 // trip and invited a second press that resumed the run. A narrowed feed
 // that matches nothing must likewise name its narrowing and the way back
 // instead of sitting blank under the Feed heading.
+// Every Options description is a field accessible description, not
+// visual-only help beside it (SC 1.3.1, 3.3.2): the paragraph under each
+// label carries its own id and the control names it, so a screen reader
+// announces the label with its help rather than the label alone. The
+// header Repository field has no such paragraph and must not gain a
+// dangling reference, and the skip link target is focusable so
+// activating it moves focus there (SC 2.4.1).
+func TestWebOptionDescriptionsAreProgrammatic(t *testing.T) {
+	raw, err := webAssets.ReadFile("webassets/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(raw)
+	for _, id := range []string{"suggestOn", "suggestAgent", "timeout", "tokenBudget", "commit", "stacked", "quiet", "yolo", "noSandbox", "sandboxWrite"} {
+		if !strings.Contains(html, `id="`+id+`Hint"`) {
+			t.Errorf("index.html lost the %s description paragraph: the help beside the field must stay reachable by assistive tech", id)
+		}
+		if !strings.Contains(html, `aria-describedby="`+id+`Hint"`) {
+			t.Errorf("the %s control does not name its description: a visual-only paragraph is help a screen reader never hears", id)
+		}
+	}
+	if strings.Contains(html, "dirInputHint") {
+		t.Error("the Repository field gained a description reference with no paragraph behind it")
+	}
+	if !strings.Contains(html, `id="main" tabindex="-1"`) {
+		t.Error("the skip link target is not focusable: activating it must move keyboard focus into main (SC 2.4.1)")
+	}
+	if !strings.Contains(html, `id="livePauseBtn" type="button" aria-pressed="false"`) {
+		t.Error("the run Pause button carries no initial pressed state: a paused run must announce itself (SC 4.1.2)")
+	}
+}
+
 func TestWebPauseAndFeedEmptyStateGiveFeedback(t *testing.T) {
 	html, err := webAssets.ReadFile("webassets/index.html")
 	if err != nil {

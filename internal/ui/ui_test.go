@@ -3241,6 +3241,51 @@ func TestMotionKeyStopsTheGlyphFromTheDashboard(t *testing.T) {
 	}
 }
 
+// TestPickerCursorWordAndMotionStop holds the two launcher gaps the
+// dashboard already covered: the cursor bar names itself in words
+// beside its glyph, so no reader has to take a shape on faith
+// (SC 1.3.3, 1.4.1), and m holds the reasoning glyph still from the
+// launcher too, named in its help (SC 2.2.2). While filtering, m is
+// filter text and must not toggle.
+func TestPickerCursorWordAndMotionStop(t *testing.T) {
+	t.Setenv(envNoAnimation, "")
+	t.Setenv(envNoMotion, "")
+	t.Setenv(envReducedMotion, "")
+	defer func() { motionStillOverride.Store(false) }()
+	motionStillOverride.Store(false)
+
+	p := demoPicker()
+	p.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	got := stripANSI(p.View())
+	if !strings.Contains(got, "cursor:") {
+		t.Fatalf("the launcher cursor bar lost its word:\n%s", got)
+	}
+	// The help names the stop the main screen offers.
+	p.help = true
+	if !strings.Contains(stripANSI(p.View()), "hold the reasoning glyph still") {
+		t.Fatalf("the launcher help lost the motion stop:\n%s", stripANSI(p.View()))
+	}
+	p.help = false
+	// m on the launcher toggles the same session override the dashboard does.
+	press(p, "m")
+	if motionStillNow() != true {
+		t.Fatal("m on the launcher did not hold the glyph still")
+	}
+	press(p, "m")
+	if motionStillNow() != false {
+		t.Fatal("a second m on the launcher left the glyph held still")
+	}
+	// While filtering, m is text: it types into the filter and toggles nothing.
+	press(p, "/")
+	press(p, "m")
+	if motionStillNow() != false {
+		t.Fatal("m while filtering toggled motion instead of typing")
+	}
+	if p.filter != "m" {
+		t.Fatalf("m while filtering did not reach the filter: %q", p.filter)
+	}
+}
+
 // --no-color must reach the TUI: lipgloss applies NO_COLOR on its own, but it
 // cannot see a command-line flag, so run hands the request over through
 // SetMonochrome before the launcher or dashboard draws. Deterministic by

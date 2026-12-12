@@ -708,6 +708,7 @@ func (p *picker) helpLines() []string {
 		"",
 		"  tab / shift+tab reviews, agents, and run options",
 		"  ↑ / ↓, j / k move within a pane",
+		"  m            hold the reasoning glyph still",
 		"  pgup / pgdn  move by page",
 		"  home / end first / last row in this pane; g / G the same, not while filtering",
 		"  space        toggle a review, a set, an agent, or a switch",
@@ -727,8 +728,7 @@ func (p *picker) helpLines() []string {
 		escLeave,
 		"",
 		renderPalette(paletteDim, "  Picking no reviews runs all of them."),
-		renderPalette(paletteDim, "  suggest: an agent proposes the reviews; anything ticked is also scheduled."),
-		renderPalette(paletteDim, "  stacked PRs: each changed review opens a PR on the previous one."),
+		renderPalette(paletteDim, "  suggest: an agent proposes the reviews; anything ticked is also scheduled. stacked PRs: each changed review opens a PR on the previous one."),
 	)
 	// The key lines, like the legend, list what this screen can act on: a
 	// stack owns the job count, and one cpu leaves nothing to raise it to.
@@ -1213,13 +1213,35 @@ func checkbox(on bool) string {
 }
 
 // pickLine lays one row out: left text, right text, and the cursor bar that
-// says which row the keys will act on.
+// says which row the keys will act on. The bar is the word "cursor:" plus
+// "❯", not colour alone and not a shape a screen reader must guess at: a
+// reader that cannot rely on hue or on an unlabelled glyph still hears which
+// row the keys act on (SC 1.3.3, 1.4.1). The word costs 9 cells of the row
+// (7 for "cursor:" plus the ❯ and its space), so what fits a 2-cell indent
+// does not fit under it: the label gives way first, keeping the value
+// whole. The panel pads every row to the same width, so a row cut short
+// here shows as trailing space, never as a clipped value.
 func pickLine(cursor bool, w int, left, right string) string {
-	body := spread(left, right, max(w-2, 1))
-	if cursor {
-		return renderPalette(paletteInfo, "❯ ") + body
+	if !cursor {
+		body := spread(left, right, max(w-2, 1))
+		return "  " + body
 	}
-	return "  " + body
+	bodyW := max(w-9, 1)
+	lw, rw := cellWidth(left), cellWidth(right)
+	if lw+rw+1 > bodyW && right != "" {
+		if rw <= bodyW && lw > 1 {
+			left = clipEllipsis(left, max(bodyW-rw-1, 1))
+		} else {
+			right = clipEllipsis(right, max(bodyW-lw-1, 1))
+		}
+	} else if lw > bodyW {
+		left = clipEllipsis(left, bodyW)
+	}
+	body := spread(left, right, bodyW)
+	if right == "" {
+		body = spread(left, "", bodyW)
+	}
+	return renderPalette(paletteInfo, "cursor:❯ ") + body
 }
 
 // threeFifths is w*3/5 without the intermediate product: splitting

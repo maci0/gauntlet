@@ -398,11 +398,13 @@ func TestSuggestToggleTakesTheKeyboardToTheSuggesterRow(t *testing.T) {
 			p.focus, p.cursor[paneOptions], optSuggestAgent)
 	}
 	// A focus nothing on screen marks is not orientation, so the bar has to be
-	// drawn on the row it names.
+	// drawn on the row it names: the word "cursor:" with ❯, so the mark is
+	// not a shape alone (SC 1.3.3). At this width the label is cut, so the
+	// word is what ties the bar to its row.
 	pane := stripANSI(p.runPanel(40, len(p.opts)))
 	marked := false
 	for ln := range strings.SplitSeq(pane, "\n") {
-		if strings.Contains(ln, "suggest agent") {
+		if strings.Contains(ln, "cursor:") && strings.Contains(ln, "gauntlet") {
 			marked = strings.Contains(ln, "❯")
 		}
 	}

@@ -621,7 +621,10 @@ func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int, still 
 // thought does.
 const (
 	thinkingStill = 3 * time.Second
-	thinkingFrame = 200 * time.Millisecond
+	// 500ms (at most 2 glyph changes a second, one full turn every 2s)
+	// stays well under the 3-flashes-a-second seizure floor (SC 2.3.1)
+	// and reads as turning without strobing; 200ms turned at 5fps.
+	thinkingFrame = 500 * time.Millisecond
 )
 
 // motionStill is the frame a frozen reasoning glyph holds: mid-turn, from the
