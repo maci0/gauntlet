@@ -72,7 +72,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the release workflow.
   uvx, plus shellcheck and `node --check` from PATH and the pinned
   wrangler's site dry run. Rules live in `pyproject.toml` and `.yamllint`.
   Locally, shellcheck and node version drift warn rather than fail; CI fails on a node pin mismatch.
-  `make fmt-scripts` applies ruff formatting.
+  `make check-web` runs pinned Biome through npx as part of `make check-scripts`.
+  `make fmt-scripts` applies ruff formatting and `make fmt-web` (Biome).
 - `make check-workflow-shell`, also part of `check-scripts`, extracts every
   workflow `run:` step under `TMPDIR` and shellchecks it: a `|` block and a
   one-line command both, while a folded `>` body is refused by name. Finding

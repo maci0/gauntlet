@@ -91,6 +91,7 @@
         </div>
       </details>
 
+      <!-- biome-ignore lint/a11y/useSemanticElements: This group contains buttons, not form fields. -->
       <div id="setChips" class="chips" role="group" aria-label="Show one set"></div>
 
       <div class="list-head">
@@ -420,6 +421,7 @@
         <details id="liveControls" class="suggest" hidden>
           <summary>Live controls</summary>
           <p id="controlDir" class="hint"></p>
+          <!-- biome-ignore lint/a11y/useSemanticElements: This group contains buttons, not form fields. -->
           <div class="row" id="controlTabs" role="group" aria-label="Live controls">
             <button type="button" class="quiet" aria-pressed="true">Reviews</button>
             <button type="button" class="quiet" aria-pressed="false">Agents</button>
@@ -431,9 +433,9 @@
             <div class="control-grid">
               <label>Selection<select id="controlRow"></select></label>
               <label>Action<select id="controlAction"></select></label>
-              <label hidden><span id="targetLabel"></span><input type="text" id="controlTarget" autocomplete="off"></label>
-              <label hidden><span id="valueLabel"></span><input type="text" id="controlValue" autocomplete="off"></label>
-              <button class="primary" id="controlApply" disabled>Apply</button>
+              <label for="controlTarget" hidden><span id="targetLabel">Target</span><input type="text" id="controlTarget" autocomplete="off"></label>
+              <label for="controlValue" hidden><span id="valueLabel">Value</span><input type="text" id="controlValue" autocomplete="off"></label>
+              <button type="submit" class="primary" id="controlApply" disabled>Apply</button>
               <button type="button" id="controlFeed" hidden>Show worker feed</button>
             </div>
           </form>
@@ -465,6 +467,7 @@
 
             <div class="list-head">
               <h3>Reviews</h3>
+              <!-- biome-ignore lint/a11y/useSemanticElements: This group contains buttons, not form fields. -->
               <div id="liveTabs" class="chips" role="group" aria-label="Show reviews"></div>
             </div>
             <ul id="liveReviewList" class="run-reviews"></ul>
@@ -489,7 +492,7 @@
 
   <aside id="reviewDetail" class="detail" aria-labelledby="detailName" hidden>
     <div class="detail-head">
-      <h3 id="detailName" class="detail-name" tabindex="-1"></h3>
+      <h3 id="detailName" class="detail-name" tabindex="-1">Review details</h3>
       <button id="detailClose" type="button" class="quiet" aria-label="Close review detail">Close</button>
     </div>
     <p id="detailLayman" class="detail-lead"></p>
@@ -518,7 +521,7 @@
     <p id="blockedMsg" class="blocked" role="alert" hidden></p>
     <div class="cmd">
       <span id="argvLabel" class="visually-hidden">Command preview</span>
-      <code id="argvPreview" aria-labelledby="argvLabel" tabindex="0">gauntlet </code>
+      <code id="argvPreview" tabindex="0">gauntlet </code>
       <button id="argvCopy" type="button" class="quiet">Copy command</button>
     </div>
   </div>

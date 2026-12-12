@@ -2330,7 +2330,7 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 	}
 	// The pins it prints are the ones CI installs, read from this Makefile
 	// rather than typed again where they are reported.
-	for _, want := range []string{"$(UV_VERSION)", "$(SHELLCHECK_VERSION)", "$(NODE_VERSION)", "$(WRANGLER_VERSION)"} {
+	for _, want := range []string{"$(UV_VERSION)", "$(SHELLCHECK_VERSION)", "$(NODE_VERSION)", "$(WRANGLER_VERSION)", "$(BIOME_VERSION)"} {
 		if !strings.Contains(recipe, want) {
 			t.Errorf("make doctor must report the CI pin %q rather than a value of its own", want)
 		}
@@ -3403,5 +3403,20 @@ func TestMakefileTestRecipesNameTheirDeadline(t *testing.T) {
 	}
 	if out := dryRun("test", "TEST_TIMEOUT=45m"); !strings.Contains(out, "-timeout=45m") {
 		t.Errorf("make test ignored TEST_TIMEOUT=45m:\n%s", out)
+	}
+}
+
+func TestWebChecksUsePinnedBiome(t *testing.T) {
+	text := makefileText(t)
+	if makefilePin(text, "BIOME_VERSION") == "" || !strings.Contains(text, "npx --yes @biomejs/biome@$(BIOME_VERSION)") {
+		t.Fatal("pin Biome for local and CI web checks")
+	}
+	for target, command := range map[string]string{"check-web": "$(BIOME) check", "fmt-web": "$(BIOME) format --write"} {
+		if !strings.Contains(makefileRecipe(text, target), command) {
+			t.Errorf("%s must run %s", target, command)
+		}
+	}
+	if !strings.Contains(workflowText(t, "ci.yml"), "make site-check check-web") {
+		t.Fatal("CI must run the web checks")
 	}
 }

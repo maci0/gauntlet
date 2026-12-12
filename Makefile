@@ -178,6 +178,7 @@ STATICCHECK_VERSION ?= v0.8.2
 # `npx wrangler@...` so no global install is needed; the same pin guards
 # the dry-run check so a broken config fails before a deploy is attempted.
 WRANGLER_VERSION ?= 4.156.0
+BIOME_VERSION ?= 2.6.11
 
 # Release artifacts must not depend on the build host's locale or timezone:
 # the shell orders glob expansion with strcoll, so checksums.txt would list
@@ -1015,16 +1016,15 @@ verify: check check-scripts ## the pull request's static checks and all three ta
 # checked rather than installed and a mismatch is a note, not a failure. The
 # workflow definitions are linted with the same uvx pins as the Python
 # tools, since a malformed one is a syntax error the Go build never sees.
-# Three JavaScript files are checked with `node --check`, which parses them
-# without running them: a syntax error in the keyring preload or the web
-# UI's app.js or logos.js fails here rather than at the first launch it
-# breaks. It is a parse check, not a lint: no linter rule would find more
-# than the parser does for any of them, and adding a tool for them would
-# add a second JavaScript toolchain to maintain. The site
-# config gets the same treatment: `site-check` dry-runs the pinned wrangler
-# against site/wrangler.jsonc, so a config it rejects fails here rather
-# than at the deploy that publishes it.
-#
+# Keep Node's syntax checks for classic scripts alongside Biome.
+BIOME = npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes @biomejs/biome@$(BIOME_VERSION)
+.PHONY: check-web fmt-web
+check-web fmt-web: | test-tmpdir
+check-web: ## lint web assets and check formatting with Biome
+	$(BIOME) check --diagnostic-level=error
+fmt-web: ## format web assets with Biome
+	$(BIOME) format --write
+
 # shellcheck runs with `--enable=all`, not the default set, so a check a
 # later shellcheck adds fails here rather than reading as a clean tree; that
 # includes check-extra-masked-returns, where a pipeline, a test, or a process
@@ -1039,7 +1039,7 @@ verify: check check-scripts ## the pull request's static checks and all three ta
 # 0.0.0, so the drift note below compared that against UV_VERSION and fired
 # on every run, on every machine, whatever uv was installed.
 .PHONY: check-scripts
-check-scripts: check-workflow-shell check-readme-shell site-check ## ruff, ty check, and yamllint --strict, plus shellcheck, node --check, and the site dry run (CI parity)
+check-scripts: check-workflow-shell check-readme-shell site-check check-web ## ruff, ty check, and yamllint --strict, plus shellcheck, node --check, and the site dry run (CI parity)
 	@command -v uvx >/dev/null 2>&1 || { \
 		echo "check-scripts: uvx not found on PATH (install uv $(UV_VERSION): https://docs.astral.sh/uv/getting-started/installation/)" >&2; \
 		echo "CI runs: uvx ruff@$(RUFF_VERSION) check scripts" >&2; \
@@ -1186,8 +1186,8 @@ check-readme-shell: ## shellcheck the README's fenced sh blocks
 	shellcheck --enable=all --exclude=SC2250,SC2292 -s sh "$$dir"/*.sh
 
 .PHONY: fmt-scripts
-fmt-scripts: | test-tmpdir
-fmt-scripts: ## rewrite scripts with ruff format
+fmt-scripts: fmt-web | test-tmpdir
+fmt-scripts: ## rewrite scripts with ruff format and web assets with Biome
 	@command -v uvx >/dev/null 2>&1 || { \
 		echo "fmt-scripts: uvx not found on PATH (install uv $(UV_VERSION): https://docs.astral.sh/uv/getting-started/installation/)" >&2; \
 		exit 1; \
@@ -1835,9 +1835,9 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		bad "sha256sum or shasum" "coreutils on Linux, shasum from perl on macOS" "artifacts, release"; \
 	fi; \
 	if command -v npx >/dev/null 2>&1; then \
-		ok "npx (site-check and site-deploy fetch wrangler $(WRANGLER_VERSION) with it)"; \
+		ok "npx (wrangler $(WRANGLER_VERSION) and Biome $(BIOME_VERSION))"; \
 	else \
-		bad "npx" "install Node.js; it provides the npx that fetches the pinned wrangler" "site-check, site-deploy"; \
+		bad "npx" "install Node.js; it provides the npx that fetches the pinned wrangler" "site-check, site-deploy, check-web, fmt-web"; \
 	fi; \
 	if command -v fc-match >/dev/null 2>&1; then \
 		ok "fc-match (scripts/shots.sh preflights the fonts it names)"; \

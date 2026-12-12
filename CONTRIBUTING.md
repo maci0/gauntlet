@@ -199,6 +199,10 @@ runs shellcheck on `scripts/shots.sh`, on the
 `examples/zcode/macos/zcode-keyring.cjs` and the web UI's
 `cmd/gauntlet/webassets/app.js` and `logos.js`, with `node --check`, and dry-runs
 the site config with the pinned wrangler (`make site-check`).
+`make check-web` runs pinned Biome through npx on the embedded browser UI,
+site HTML and Wrangler config. `make fmt-web` formats JavaScript, CSS and
+JSONC. HTML stays lint-only to preserve whitespace and the site byte budget.
+Both targets are included in their corresponding scripts targets.
 `make check-scripts` runs the same steps at the versions CI pins. shellcheck
 and node come from the runner image rather than `uvx`, so a local version
 that differs from `SHELLCHECK_VERSION` or `NODE_VERSION` gets a note, not a

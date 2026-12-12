@@ -344,7 +344,7 @@ jobs:
       # the deploy that publishes it. npx comes with the runner's node.
       - run: |
           started=$(date +%s)
-          rc=0; make site-check || rc=$?
+          rc=0; make site-check check-web || rc=$?
           elapsed=$(( $(date +%s) - started ))
           echo "scripts site-check: wall ${elapsed}s started ${started}"
           exit "$rc"

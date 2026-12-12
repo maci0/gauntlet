@@ -1,0 +1,34 @@
+{
+  "files": {
+    "includes": ["cmd/gauntlet/webassets/**", "site/public/index.html", "site/wrangler.jsonc"]
+  },
+  "formatter": { "indentStyle": "space", "lineWidth": 100 },
+  "html": {
+    // Preserve whitespace in the shell and the site's byte-budgeted inline CSS.
+    "formatter": { "enabled": false }
+  },
+  "overrides": [
+    {
+      "includes": ["cmd/gauntlet/webassets/app.js"],
+      "linter": {
+        "rules": {
+          // The classic script uses function-scoped var throughout.
+          "correctness": { "noInnerDeclarations": "off" }
+        }
+      }
+    },
+    {
+      "includes": ["cmd/gauntlet/webassets/index.html"],
+      "linter": {
+        "rules": {
+          "a11y": {
+            // Native checkbox switches expose their checked state directly.
+            "useAriaPropsForRole": "off",
+            // Scrollable output must remain reachable from the keyboard.
+            "noNoninteractiveTabindex": "off"
+          }
+        }
+      }
+    }
+  ]
+}

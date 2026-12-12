@@ -22,6 +22,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Fixed
+
+- Browser validation tests now run on build hosts without an installed agent.
+- Local and CI web checks use the same pinned Biome version.
+
 ## 1.64.0
 
 ### Added
