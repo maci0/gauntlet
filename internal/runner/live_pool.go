@@ -26,6 +26,13 @@ const (
 	poolPaused     = "paused"
 	poolCooldown   = "cooldown"
 	poolAtCapacity = "at capacity"
+	poolZeroWeight = "zero weight"
+	// poolMode* are poolAgent.mode values set by live control. state()
+	// returns them verbatim as the display state, so one spelling serves
+	// both: a mode is its state string.
+	poolModeDisabled = "disabled"
+	poolModeDraining = "draining"
+	poolModeRemoved  = "removed"
 )
 
 type livePool struct {
@@ -71,18 +78,18 @@ func (r *Runner) lockPool() *livePool {
 func (p *livePool) restore(specs []agent.Spec, bins map[string]string) {
 	clear(p.routes)
 	for _, a := range p.agents {
-		*a = poolAgent{spec: a.spec, bin: a.bin, mode: "removed", weight: 1,
+		*a = poolAgent{spec: a.spec, bin: a.bin, mode: poolModeRemoved, weight: 1,
 			busy: a.busy, ok: a.ok, failed: a.failed, tokens: a.tokens, elapsed: a.elapsed}
 	}
 	for _, spec := range specs {
 		id := spec.Label()
 		a := p.agents[id]
 		if a == nil {
-			a = &poolAgent{mode: "removed"}
+			a = &poolAgent{mode: poolModeRemoved}
 			p.agents[id] = a
 			p.order = append(p.order, id)
 		}
-		if a.mode == "removed" {
+		if a.mode == poolModeRemoved {
 			a.spec, a.bin, a.mode, a.weight = spec, bins[spec.Tool], "", 0
 		}
 		a.weight++
@@ -141,7 +148,7 @@ func (r *Runner) addPoolAgent(p *livePool, name string) error {
 	}
 	id := spec.Label()
 	old := p.agents[id]
-	if old != nil && old.mode != "removed" {
+	if old != nil && old.mode != poolModeRemoved {
 		return fmt.Errorf("agent %q is already in the pool", id)
 	}
 	if agent.IsOptIn(spec.Tool) {
@@ -168,7 +175,7 @@ func (r *Runner) addPoolAgent(p *livePool, name string) error {
 		return fmt.Errorf("agent %q has no installed executable", id)
 	}
 	if old != nil {
-		old.spec, old.bin, old.mode = spec, bin, ""
+		old.spec, old.bin, old.mode = spec, bin, "" // "" is the enabled mode: no mode set
 		return nil
 	}
 	p.order = append(p.order, id)
@@ -209,7 +216,7 @@ func (r *Runner) setAgentRoute(p *livePool, c ControlCommand) error {
 	if strings.TrimSpace(c.Value) != "" {
 		for part := range strings.SplitSeq(c.Value, ",") {
 			id := strings.TrimSpace(part)
-			if a := p.agents[id]; a == nil || a.mode == "removed" {
+			if a := p.agents[id]; a == nil || a.mode == poolModeRemoved {
 				return fmt.Errorf("unknown agent row %q", id)
 			}
 			if !seen[id] {
@@ -238,7 +245,7 @@ func (a *poolAgent) control(c ControlCommand, now time.Time) error {
 	case "agent-enable":
 		a.mode, a.pauseUntil = "", time.Time{}
 	case "agent-disable", "agent-drain", "agent-remove":
-		a.mode = map[string]string{"agent-disable": "disabled", "agent-drain": "draining", "agent-remove": "removed"}[c.Action]
+		a.mode = map[string]string{"agent-disable": poolModeDisabled, "agent-drain": poolModeDraining, "agent-remove": poolModeRemoved}[c.Action]
 		a.pauseUntil = time.Time{}
 	case "agent-pause":
 		var until time.Time
@@ -300,8 +307,8 @@ func (a *poolAgent) control(c ControlCommand, now time.Time) error {
 
 func (a *poolAgent) state(now time.Time) (state string, until time.Time) {
 	switch a.mode {
-	case "removed", "disabled", "draining":
-		return a.mode, time.Time{}
+	case poolModeRemoved, poolModeDisabled, poolModeDraining:
+		return a.mode, time.Time{} // a mode is its state string
 	case "paused":
 		if a.pauseUntil.IsZero() || now.Before(a.pauseUntil) {
 			return poolPaused, a.pauseUntil
@@ -309,7 +316,7 @@ func (a *poolAgent) state(now time.Time) (state string, until time.Time) {
 	}
 	switch {
 	case a.weight == 0:
-		return "zero weight", time.Time{}
+		return poolZeroWeight, time.Time{}
 	case a.budget > 0 && a.tokens >= a.budget:
 		return "budget exhausted", time.Time{}
 	case a.failureThreshold > 0 && a.streak >= a.failureThreshold:
@@ -482,7 +489,7 @@ func (p *livePool) choose(seed uint64, now time.Time, name string, exclude map[s
 				until = readyAt
 			}
 			continue
-		case "disabled", "draining", "zero weight":
+		case poolModeDisabled, poolModeDraining, poolZeroWeight:
 			wait = wait || pendingReview
 			continue
 		case poolEnabled:

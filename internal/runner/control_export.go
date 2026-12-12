@@ -66,7 +66,7 @@ func (r *Runner) ExportControls() (ControlExport, error) {
 	for _, id := range p.order {
 		a := p.agents[id]
 		switch a.mode {
-		case "disabled", "draining", "removed":
+		case poolModeDisabled, poolModeDraining, poolModeRemoved:
 			continue
 		case "paused":
 			if a.pauseUntil.IsZero() || now.Before(a.pauseUntil) {
