@@ -163,15 +163,18 @@ func (p *picker) renderCommand() string {
 	// Width past the prompt, minus a column so the marker never fuses with the
 	// last argument kept.
 	room := p.w - cellWidth(prompt) - 1
-	used := len("gauntlet")
+	// Widths are cells, not bytes: a directory named with wide glyphs
+	// measures wider in bytes than in columns, and counting bytes
+	// dropped arguments the line had room for.
+	used := cellWidth("gauntlet")
 	for i, arg := range argv {
-		if used+1+len(arg) > room {
+		if used+1+cellWidth(arg) > room {
 			kept := renderPalette(paletteDim, prompt) + renderPalette(paletteValue, "gauntlet "+strings.Join(argv[:i], " "))
 			// The loop stopped a column short of the width, so the marker
 			// fits without the line having to cut the argument it kept.
 			return kept + renderPalette(paletteDim, "…")
 		}
-		used += 1 + len(arg)
+		used += 1 + cellWidth(arg)
 	}
 	return clipEllipsis(renderPalette(paletteDim, prompt)+renderPalette(paletteValue, "gauntlet "+strings.Join(argv, " ")), p.w)
 }

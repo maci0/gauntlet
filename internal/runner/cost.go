@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -93,8 +94,10 @@ func costKey(spec agent.Spec) string {
 // Settings handoffs can name tools that are unavailable in the successor.
 func validCostKey(key string) bool {
 	tool, model, pinned := strings.Cut(key, ":")
+	// The cap is in code points: a byte count refused a 206-rune key
+	// spelled with three-byte characters (606 bytes) that it admits.
 	return tool != "" && !strings.ContainsAny(tool, "=<>[]") && (!pinned || model != "") &&
-		len(key) <= 512 && !strings.ContainsAny(key, "@,") && !strings.ContainsFunc(key, func(c rune) bool { return c <= ' ' || c == 127 }) && normalize.Sanitize(key) == key
+		utf8.RuneCountInString(key) <= 512 && !strings.ContainsAny(key, "@,") && !strings.ContainsFunc(key, func(c rune) bool { return c <= ' ' || c == 127 }) && normalize.Sanitize(key) == key
 }
 
 func (r *Runner) settingCostRate(key, value string) error {

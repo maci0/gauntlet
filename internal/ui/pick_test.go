@@ -1894,6 +1894,21 @@ func TestPickCommandPreviewCutsOnAFlag(t *testing.T) {
 	}
 }
 
+// The preview budget is in terminal cells, not bytes: a directory named
+// with wide glyphs is three bytes a cell, and counting bytes dropped the
+// --prompt-dir argument from a line that had room for it.
+func TestPickCommandPreviewCountsCells(t *testing.T) {
+	p := newPicker(PickConfig{Dir: "/d", PromptDir: "/界界界界"})
+	p.w, p.h, p.ready = 40, 30, true
+	got := stripANSI(p.renderCommand())
+	if !strings.Contains(got, "--prompt-dir") {
+		t.Errorf("preview dropped a wide-named argument it had room for: %q", got)
+	}
+	if w := lipgloss.Width(got); w > 40 {
+		t.Errorf("preview is %d columns past the 40-cell pane: %q", w, got)
+	}
+}
+
 func TestPickFrameFitsTerminal(t *testing.T) {
 	for _, width := range []int{50, 80, 160} {
 		p := demoPicker()

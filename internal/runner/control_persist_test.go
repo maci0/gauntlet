@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -237,6 +238,29 @@ func TestControlHandoffRunKeepsAllWorkersDrainedUntilResumed(t *testing.T) {
 	rows := r.workerRows()
 	if len(rows) != 2 || rows[0].State != "drained" || rows[0].OK != 0 || rows[1].OK != 1 {
 		t.Fatalf("only worker 2 should have run a review, got %+v", rows)
+	}
+}
+
+// The journal cap is in code points: 600 CJK characters are 1800 bytes,
+// and a byte count dropped text the 1024-character limit admits.
+func TestControlTextCountsCodePoints(t *testing.T) {
+	if got := controlText(strings.Repeat("界", 600)); got == "" {
+		t.Error("600-rune text dropped by the byte-counted cap")
+	}
+	if got := controlText(strings.Repeat("界", 1100)); got != "" {
+		t.Error("1100-rune text admitted past the 1024 code-point cap")
+	}
+}
+
+// singleAgentSpec keyword check folds the way ParseSpecs folds a name
+// (NFC, lowercase, NFC). A bare ToLower missed the decomposed spelling
+// of the set keyword (I plus combining dot above), and ParseSpecs then
+// accepted that set name as the microagent tool, returning an unnamed spec.
+func TestSingleAgentSpecRejectsDecomposedMixed(t *testing.T) {
+	for _, in := range []string{"mixed", "MIXED", "MİXED"} {
+		if _, err := singleAgentSpec(in); err == nil {
+			t.Errorf("singleAgentSpec(%q) accepted the set keyword", in)
+		}
 	}
 }
 

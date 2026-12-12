@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/runx"
 )
@@ -177,7 +178,11 @@ func (r *Runner) addPoolAgent(p *livePool, name string) error {
 
 func singleAgentSpec(value string) (agent.Spec, error) {
 	value = strings.TrimSpace(value)
-	switch strings.ToLower(value) {
+	// The keyword check folds the way agent.ParseSpecs folds the name
+	// (NFC, lowercase, NFC): a bare ToLower missed "M" + "I" + combining
+	// dot above + "XED", which ParseSpecs then accepted as the "mixed"
+	// set, handing a set name back as one unnamed agent.
+	switch fuzzy.NFC(strings.ToLower(fuzzy.NFC(value))) {
 	case "", "mixed", "random", "all":
 		return agent.Spec{}, fmt.Errorf("expected one named agent, got %q", value)
 	}

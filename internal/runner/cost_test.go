@@ -48,6 +48,18 @@ func TestCostTerminalCounters(t *testing.T) {
 	}
 }
 
+// The key cap is in code points: a 206-rune key spelled with three-byte
+// characters is 606 bytes, and a byte count refused it though the limit
+// admits 512 characters.
+func TestValidCostKeyCountsCodePoints(t *testing.T) {
+	if key := strings.Repeat("界", 200) + ":model"; !validCostKey(key) {
+		t.Error("206-rune key refused")
+	}
+	if key := strings.Repeat("界", 600) + ":model"; validCostKey(key) {
+		t.Error("606-rune key admitted past the 512 code-point cap")
+	}
+}
+
 func TestCostQuoteValidationAndOverflow(t *testing.T) {
 	for _, value := range []string{"flat:-0.1", "flat:NaN", "flat:1e-3", "flat:9223372036.854775808", "tokens:1", "tokens:1,2,3", "tokens:,0", "tokens:0,0.0000000001"} {
 		if _, ok := parseCostRate(value); ok {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/prompt"
@@ -36,7 +37,10 @@ const controlHistoryLimit = 64
 
 func controlText(s string) string {
 	s = normalize.Display(normalize.RedactEmails(normalize.RedactHome(runx.RedactSecrets(s))))
-	if len(s) > 1024 {
+	// The cap is in code points, as every other text cap in this tree
+	// (conflictPathMax, subjectMax): a byte count dropped 600 CJK
+	// characters (1800 bytes) that this limit meant to admit.
+	if utf8.RuneCountInString(s) > 1024 {
 		return ""
 	}
 	return s
