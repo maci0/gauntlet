@@ -1313,10 +1313,11 @@ clean: ## remove build artifacts
 # rests on — a PIE link satisfies the recorded `-buildmode` check only by
 # also naming a glibc loader, so the header is what separates them. A
 # Darwin asset must record `MH_PIE` (0x200000) in its Mach-O flags, the
-# random-base load the `pie` mode names. The check is dependency-free
-# `od`/`awk` over the header bytes (ELF64 and Mach-O 64-bit, either endianness),
-# so it runs on the macOS leg of CI where BSD `readelf`/`otool` spellings
-# differ; `doctor` already requires `od` beside every other build tool. A
+# random-base load the `pie` mode names. The check is one `od` read from
+# offset 0 and shell arithmetic over the bytes (ELF64 and Mach-O 64-bit,
+# either endianness), so it runs on the macOS leg of CI where BSD
+# `readelf`/`otool` spellings differ; a skip-offset `od` piped to `awk` read
+# an empty offset on the macOS runner, so neither `-j` nor `awk` is used; `doctor` already requires `od` beside every other build tool. A
 # truncated or foreign header fails here rather than passing unchecked.
 .PHONY: dist
 dist: | toolchain
@@ -1356,23 +1357,33 @@ dist: ## build every release platform into dist/
 		done; \
 		case "$$goos" in \
 			linux) \
-				hdr=$$(od -An -tu1 -N 64 "$$f") || { echo "dist: $$f header unreadable" >&2; exit 1; }; \
+				hdr=$$(od -An -tu1 -v -N 64 "$$f") || { echo "dist: $$f header unreadable" >&2; exit 1; }; \
 				set -- $$hdr; \
+				[ $$# -eq 64 ] || { echo "dist: $$f is shorter than an ELF64 header" >&2; exit 1; }; \
 				[ "$$1" = "127" ] && [ "$$2" = "69" ] && [ "$$3" = "76" ] && [ "$$4" = "70" ] && [ "$$5" = "2" ] || { echo "dist: $$f is not ELF64, so its stack hardening cannot be read" >&2; exit 1; }; \
 				case "$$6" in 1) en=little ;; 2) en=big ;; *) echo "dist: $$f has unknown ELF data encoding $$6" >&2; exit 1 ;; esac; \
-				phoff=$$(od -An -tu1 -v -j 32 -N 8 "$$f" | awk -v en="$$en" '{ if (en == "little") print $$1 + $$2*256 + $$3*65536 + $$4*16777216 + $$5*4294967296; else print $$8 + $$7*256 + $$6*65536 + $$5*16777216 + $$4*4294967296 }'); \
-				phentsize=$$(od -An -tu1 -v -j 54 -N 2 "$$f" | awk -v en="$$en" '{ if (en == "little") print $$1 + $$2*256; else print $$2 + $$1*256 }'); \
-				phnum=$$(od -An -tu1 -v -j 56 -N 2 "$$f" | awk -v en="$$en" '{ if (en == "little") print $$1 + $$2*256; else print $$2 + $$1*256 }'); \
-				case "$$phoff" in ''|*[!0-9]*) echo "dist: $$f has an unreadable program-header offset" >&2; exit 1 ;; esac; \
-				case "$$phentsize" in ''|*[!0-9]*) echo "dist: $$f has an unreadable program-header size" >&2; exit 1 ;; esac; \
-				case "$$phnum" in ''|*[!0-9]*) echo "dist: $$f has an unreadable program-header count" >&2; exit 1 ;; esac; \
+				if [ "$$en" = little ]; then \
+					phoff=$$(( $${33} + ($${34} << 8) + ($${35} << 16) + ($${36} << 24) + ($${37} << 32) + ($${38} << 40) + ($${39} << 48) + ($${40} << 56) )); \
+					phentsize=$$(( $${55} + ($${56} << 8) )); phnum=$$(( $${57} + ($${58} << 8) )); \
+				else \
+					phoff=$$(( $${40} + ($${39} << 8) + ($${38} << 16) + ($${37} << 24) + ($${36} << 32) + ($${35} << 40) + ($${34} << 48) + ($${33} << 56) )); \
+					phentsize=$$(( $${56} + ($${55} << 8) )); phnum=$$(( $${58} + ($${57} << 8) )); \
+				fi; \
+				[ "$$phoff" -ge 64 ] && [ "$$phoff" -le 65536 ] || { echo "dist: $$f has an unreadable program-header offset ($$phoff)" >&2; exit 1; }; \
 				[ "$$phentsize" -ge 56 ] || { echo "dist: $$f program-header size $$phentsize is under an ELF64 header" >&2; exit 1; }; \
 				[ "$$phnum" -le 64 ] || { echo "dist: $$f claims $$phnum program headers, past the bound this check reads" >&2; exit 1; }; \
-				off=$$phoff; i=0; stack=""; interp=0; \
+				end=$$((phoff + phnum * phentsize)); \
+				set -- $$(od -An -tu1 -v -N "$$end" "$$f"); \
+				[ $$# -eq "$$end" ] || { echo "dist: $$f ends inside its program headers" >&2; exit 1; }; \
+				shift "$$phoff"; i=0; stack=""; interp=0; \
 				while [ "$$i" -lt "$$phnum" ]; do \
-					pt=$$(od -An -tu1 -v -j "$$off" -N 4 "$$f" | awk -v en="$$en" '{ if (en == "little") print $$1 + $$2*256 + $$3*65536 + $$4*16777216; else print $$4 + $$3*256 + $$2*65536 + $$1*16777216 }'); \
-					case "$$pt" in 3) interp=1 ;; 1685382481) stack=$$(od -An -tu1 -v -j $$((off + 4)) -N 4 "$$f" | awk -v en="$$en" '{ if (en == "little") print $$1 + $$2*256 + $$3*65536 + $$4*16777216; else print $$4 + $$3*256 + $$2*65536 + $$1*16777216 }') ;; esac; \
-					off=$$((off + phentsize)); i=$$((i + 1)); \
+					if [ "$$en" = little ]; then \
+						pt=$$(( $$1 + ($$2 << 8) + ($$3 << 16) + ($$4 << 24) )); pf=$$(( $$5 + ($$6 << 8) + ($$7 << 16) + ($$8 << 24) )); \
+					else \
+						pt=$$(( $$4 + ($$3 << 8) + ($$2 << 16) + ($$1 << 24) )); pf=$$(( $$8 + ($$7 << 8) + ($$6 << 16) + ($$5 << 24) )); \
+					fi; \
+					case "$$pt" in 3) interp=1 ;; 1685382481) stack=$$pf ;; esac; \
+					shift "$$phentsize"; i=$$((i + 1)); \
 				done; \
 				[ -n "$$stack" ] || { echo "dist: $$f has no GNU_STACK segment, so its stack executability is unrecorded" >&2; exit 1; }; \
 				[ $$((stack & 1)) -eq 0 ] || { echo "dist: $$f GNU_STACK is executable (flags $$stack), want RW without X" >&2; exit 1; }; \
@@ -1381,8 +1392,10 @@ dist: ## build every release platform into dist/
 			darwin) \
 				magic=$$(od -An -tx1 -N 4 "$$f" | tr -d ' \n'); \
 				case "$$magic" in cffaedfe) en=little ;; feedfacf) en=big ;; *) echo "dist: $$f is not Mach-O 64-bit (magic $$magic), so its PIE flag cannot be read" >&2; exit 1 ;; esac; \
-				flags=$$(od -An -tu1 -v -j 24 -N 4 "$$f" | awk -v en="$$en" '{ if (en == "little") print $$1 + $$2*256 + $$3*65536 + $$4*16777216; else print $$4 + $$3*256 + $$2*65536 + $$1*16777216 }'); \
-				case "$$flags" in ''|*[!0-9]*) echo "dist: $$f Mach-O flags unreadable" >&2; exit 1 ;; esac; \
+				set -- $$(od -An -tu1 -v -N 28 "$$f"); \
+				[ $$# -eq 28 ] || { echo "dist: $$f Mach-O flags unreadable" >&2; exit 1; }; \
+				if [ "$$en" = little ]; then flags=$$(( $${25} + ($${26} << 8) + ($${27} << 16) + ($${28} << 24) )); \
+				else flags=$$(( $${28} + ($${27} << 8) + ($${26} << 16) + ($${25} << 24) )); fi; \
 				[ $$((flags & 2097152)) -ne 0 ] || { echo "dist: $$f does not record MH_PIE (flags $$flags), so it is not the pie link the darwin asset claims" >&2; exit 1; }; \
 				;; \
 		esac; \

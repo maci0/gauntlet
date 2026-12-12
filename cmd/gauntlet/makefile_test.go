@@ -1671,7 +1671,7 @@ func TestDistBuildsPieAndVerifiesIt(t *testing.T) {
 	// header is read, so dist reads GNU_STACK (non-exec) and the absence
 	// of PT_INTERP back out of each Linux asset, and MH_PIE out of each
 	// Darwin asset.
-	for _, want := range []string{"GNU_STACK", "PT_INTERP", "MH_PIE", "-j 32", `-j "$$off"`} {
+	for _, want := range []string{"GNU_STACK", "PT_INTERP", "MH_PIE", `od -An -tu1 -v -N 64 "$$f"`, `od -An -tu1 -v -N "$$end" "$$f"`} {
 		if !strings.Contains(recipe, want) {
 			t.Errorf("make dist must read hardening back from the asset headers (%q), not only the recorded build mode: a PIE linux link or an executable stack would otherwise ship under the mode check", want)
 		}
