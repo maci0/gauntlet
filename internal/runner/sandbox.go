@@ -54,6 +54,13 @@ var commonDirCache = struct {
 	m map[string]string
 }{m: map[string]string{}}
 
+// sandboxMemoMax bounds commonDirCache and sandboxRootsCache: the web
+// server is one long-lived process addressing many trees, and each new
+// checkout or launch input would otherwise add an entry for its life.
+// Past the cap the memo drops whole, the acpProbes rule; losing an entry
+// only costs one re-derivation.
+const sandboxMemoMax = 256
+
 func commonDirFor(cwd string) (string, error) {
 	commonDirCache.Lock()
 	if v, ok := commonDirCache.m[cwd]; ok {
@@ -66,6 +73,9 @@ func commonDirFor(cwd string) (string, error) {
 		return "", err
 	}
 	commonDirCache.Lock()
+	if _, dup := commonDirCache.m[cwd]; !dup && len(commonDirCache.m) >= sandboxMemoMax {
+		clear(commonDirCache.m)
+	}
 	commonDirCache.m[cwd] = common
 	commonDirCache.Unlock()
 	return common, nil
@@ -156,6 +166,9 @@ func sandboxRootsCached(o procOpts) ([]string, error) {
 		return nil, err
 	}
 	sandboxRootsCache.Lock()
+	if _, dup := sandboxRootsCache.m[key]; !dup && len(sandboxRootsCache.m) >= sandboxMemoMax {
+		clear(sandboxRootsCache.m)
+	}
 	sandboxRootsCache.m[key] = slices.Clone(roots)
 	sandboxRootsCache.Unlock()
 	return roots, nil

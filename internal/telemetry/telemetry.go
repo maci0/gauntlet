@@ -105,6 +105,11 @@ type Telemetry struct {
 	warnDone sync.WaitGroup
 	closed   sync.Once
 	closeErr error
+	// started claims the one Start: a second Start would spawn a second
+	// loop goroutine and Prometheus listener while overwriting stop,
+	// so Close's close(stop) reaches only the newest loop and the
+	// first leaks for the life of the process.
+	started bool
 
 	open map[reviewKey]*openReview // touched by Consume only
 
@@ -475,9 +480,14 @@ func newID(n int) string {
 // failures, never headers. A port already taken (another run on this machine)
 // is one warning, and the run goes on without the endpoint.
 func (t *Telemetry) Start(now func() time.Time, warn func(string)) {
+	t.mu.Lock()
+	if t.started {
+		t.mu.Unlock()
+		return
+	}
+	t.started = true
 	stopCtx, cancel := context.WithCancel(context.Background())
 	stop := make(chan struct{})
-	t.mu.Lock()
 	t.now, t.warn, t.runStart = now, warn, now()
 	t.stop, t.stopCtx, t.cancel = stop, stopCtx, cancel
 	t.mu.Unlock()

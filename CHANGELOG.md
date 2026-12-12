@@ -60,6 +60,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   as zero, matching `gauntlet runs --json`: a restored tree that lost
   either member reads short in both halves of the drill.
 
+- Process-lifetime registries in the long-lived web server are now bounded: a second telemetry Start no longer leaks its export loop, and the per-checkout git-dir and sandbox memo maps drop whole past 256 entries instead of growing one per tree.
 - An ambient `BUILD_MODE` or `GOFMT` no longer reaches the host build: both
   were `?=` in the Makefile, so a shell exporting `BUILD_MODE=pie` linked
   `make install` on Linux as a glibc `PT_INTERP` PIE where `dist` ships the

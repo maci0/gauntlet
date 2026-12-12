@@ -274,6 +274,12 @@ var (
 	gitDirMemo map[string]string
 )
 
+// gitDirMemoMax bounds gitDirMemo and sweepStaleDone: a long-lived
+// process (the web server) addressing many trees would otherwise grow
+// both one entry per tree for its life. Past the cap the memo drops
+// whole, the acpProbes rule; losing a git-dir only costs one rev-parse.
+const gitDirMemoMax = 256
+
 func (r *Repo) gitDir(ctx context.Context) (string, error) {
 	key := r.Dir
 	if abs, err := filepath.Abs(key); err == nil {
@@ -299,6 +305,9 @@ func (r *Repo) gitDir(ctx context.Context) (string, error) {
 	gitDirMu.Lock()
 	if gitDirMemo == nil {
 		gitDirMemo = map[string]string{}
+	}
+	if _, dup := gitDirMemo[key]; !dup && len(gitDirMemo) >= gitDirMemoMax {
+		clear(gitDirMemo)
 	}
 	gitDirMemo[key] = dir
 	gitDirMu.Unlock()
@@ -377,6 +386,9 @@ func sweepStaleSnapshotsOnce(gitDir string, now time.Time) bool {
 	}
 	if last, ok := sweepStaleDone[gitDir]; ok && now.Before(last.Add(sweepStaleInterval)) {
 		return false
+	}
+	if _, dup := sweepStaleDone[gitDir]; !dup && len(sweepStaleDone) >= gitDirMemoMax {
+		clear(sweepStaleDone)
 	}
 	sweepStaleDone[gitDir] = now
 	return true
