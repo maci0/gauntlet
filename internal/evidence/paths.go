@@ -79,3 +79,23 @@ func nfcPath(p string) string {
 // read with; see fuzzy.FoldKey for why the second composition is the
 // whole of the function.
 func foldKey(s string) string { return fuzzy.FoldKey(s) }
+
+// sourceExts identify code. Their heads and selected package/build manifests
+// are read; other files contribute only their names and extensions.
+var sourceExts = map[string]bool{
+	".go": true, ".py": true, ".rs": true, ".c": true, ".cc": true, ".cpp": true,
+	".cxx": true, ".h": true, ".hpp": true, ".java": true, ".kt": true, ".swift": true,
+	".rb": true, ".php": true, ".cs": true, ".zig": true, ".ts": true, ".tsx": true,
+	".js": true, ".jsx": true, ".mjs": true, ".vue": true, ".svelte": true,
+	".sh": true, ".bash": true, ".sql": true, ".lua": true, ".dart": true, ".ex": true,
+	".ino": true, ".scad": true, ".asm": true, ".s": true, ".c3": true,
+	".ps1": true, ".bat": true, ".cmd": true, ".m": true, ".mm": true,
+	".scala": true, ".pl": true, ".exs": true, ".jl": true, ".r": true,
+	".zsh": true, ".gd": true,
+}
+
+// IsSource reports whether path is code by its extension, the test the
+// suggester applies.
+func IsSource(path string) bool {
+	return sourceExts[foldKey(fileExt(path))]
+}

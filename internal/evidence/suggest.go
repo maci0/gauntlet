@@ -140,20 +140,6 @@ func skipDir(name string) bool {
 	return true
 }
 
-// sourceExts identify code. Their heads and selected package/build manifests
-// are read; other files contribute only their names and extensions.
-var sourceExts = map[string]bool{
-	".go": true, ".py": true, ".rs": true, ".c": true, ".cc": true, ".cpp": true,
-	".cxx": true, ".h": true, ".hpp": true, ".java": true, ".kt": true, ".swift": true,
-	".rb": true, ".php": true, ".cs": true, ".zig": true, ".ts": true, ".tsx": true,
-	".js": true, ".jsx": true, ".mjs": true, ".vue": true, ".svelte": true,
-	".sh": true, ".bash": true, ".sql": true, ".lua": true, ".dart": true, ".ex": true,
-	".ino": true, ".scad": true, ".asm": true, ".s": true, ".c3": true,
-	".ps1": true, ".bat": true, ".cmd": true, ".m": true, ".mm": true,
-	".scala": true, ".pl": true, ".exs": true, ".jl": true, ".r": true,
-	".zsh": true, ".gd": true,
-}
-
 var manifestNames = map[string]bool{
 	"package.json": true, "pyproject.toml": true, "cargo.toml": true,
 	"plugin.json": true, "cmakelists.txt": true, "setup.cfg": true,
@@ -1658,10 +1644,43 @@ func listTree(ctx context.Context, root string) ([]string, *gitx.Repo, error) {
 	return out, nil, err
 }
 
+// headText trims a peek head to the last complete rune. Only a head that
+// filled its buffer can end mid-rune; a shorter read ended at EOF, so its
+// tail is the file's own bytes, invalid or not, and left alone.
+func headText(b []byte) []byte {
+	if len(b) != peekBytes {
+		return b
+	}
+	// Walk back over continuation bytes to the rune start, then drop that
+	// start byte too when the rune it opens is still incomplete. A lone
+	// invalid byte is its own one-byte RuneError, so it is kept whole.
+	for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(b[i]) {
+			if !utf8.FullRune(b[i:]) {
+				return b[:i]
+			}
+			return b
+		}
+	}
+	return b
+}
+
+// asciiFold appends b lowercased to dst, ASCII-only. Source heads are
+// overwhelmingly ASCII and bytes.ToLower would allocate a fresh buffer per
+// file; folding in place keeps the peek allocation-free after startup.
+func asciiFold(dst, b []byte) []byte {
+	for _, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dst = append(dst, c)
+	}
+	return dst
+}
+
 // peek reads source and package/build manifest heads for capability markers.
 // A bounded read keeps this a scan rather than an indexing pass. Opens are
 // rooted at the reviewed tree, so a FIFO or escaping path is skipped.
-//
 // Imports and package fields share the same file/head budget as literal marks.
 func peek(root string, paths []string, s *signals, declared []string) error {
 	dir, err := os.OpenRoot(root)
@@ -2065,44 +2084,4 @@ func declared(pool []string, set prompt.Set) ([]string, map[string][]string) {
 		}
 	}
 	return marks, byReview
-}
-
-// headText trims a peek head to the last complete rune. Only a head that
-// filled its buffer can end mid-rune; a shorter read ended at EOF, so its
-// tail is the file's own bytes, invalid or not, and left alone.
-func headText(b []byte) []byte {
-	if len(b) != peekBytes {
-		return b
-	}
-	// Walk back over continuation bytes to the rune start, then drop that
-	// start byte too when the rune it opens is still incomplete. A lone
-	// invalid byte is its own one-byte RuneError, so it is kept whole.
-	for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax; i-- {
-		if utf8.RuneStart(b[i]) {
-			if !utf8.FullRune(b[i:]) {
-				return b[:i]
-			}
-			return b
-		}
-	}
-	return b
-}
-
-// asciiFold appends b lowercased to dst, ASCII-only. Source heads are
-// overwhelmingly ASCII and bytes.ToLower would allocate a fresh buffer per
-// file; folding in place keeps the peek allocation-free after startup.
-func asciiFold(dst, b []byte) []byte {
-	for _, c := range b {
-		if 'A' <= c && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		dst = append(dst, c)
-	}
-	return dst
-}
-
-// IsSource reports whether path is code by its extension, the test the
-// suggester applies.
-func IsSource(path string) bool {
-	return sourceExts[foldKey(fileExt(path))]
 }
