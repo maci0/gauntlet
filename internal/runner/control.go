@@ -159,8 +159,8 @@ func (r *Runner) changeReviewsLocked(c ControlCommand) error {
 	}
 	names := []string{c.Target}
 	roster := r.reviewRosterLocked()
-	if strings.HasPrefix(c.Action, "group-") {
-		action = strings.TrimPrefix(c.Action, "group-")
+	if groupAction, ok := strings.CutPrefix(c.Action, "group-"); ok {
+		action = groupAction
 		switch action {
 		case "enable", "disable", "pause", "resume", "pause-for":
 		default:
@@ -176,15 +176,8 @@ func (r *Runner) changeReviewsLocked(c ControlCommand) error {
 			if !ok {
 				return fmt.Errorf("unknown review group %q", c.Target)
 			}
-			names = nil
-			for _, name := range members {
-				if slices.Contains(roster, name) {
-					names = append(names, name)
-				}
-			}
+			names = members
 		}
-	}
-	if strings.HasPrefix(c.Action, "group-") {
 		names = slices.DeleteFunc(slices.Clone(names), func(name string) bool {
 			return !r.allowedControlReview(name) ||
 				r.cfg.StackedPRs && !slices.Contains(r.cfg.Reviews, name)
