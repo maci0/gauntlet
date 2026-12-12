@@ -109,6 +109,29 @@ func TestMakefileHonorsGoSum(t *testing.T) {
 	if !strings.Contains(text, "override NODE_OPTIONS :=\nexport NODE_OPTIONS") {
 		t.Fatal("Makefile must export NODE_OPTIONS empty so an ambient --require cannot inject code into the pinned wrangler's node process")
 	}
+	// A `?=` version pin is no pin at all against the environment: make
+	// treats an inherited variable as already defined, so a shell profile
+	// or CI environment exporting RUFF_VERSION (or WRANGLER_VERSION, or
+	// GOVULNCHECK_VERSION) fetches that tool under the recorded pin's
+	// name. `:=` closes the environment half; the command-line half stays
+	// the deliberate, visible override (a toolchain bump's
+	// `make dist GO_VERSION=...`). Each fetched-tool version must
+	// therefore be a plain assignment, never conditional.
+	for _, pin := range []string{
+		"GO_VERSION", "RUFF_VERSION", "TY_VERSION", "RICH_VERSION",
+		"YAMLLINT_VERSION", "UV_VERSION", "SHELLCHECK_VERSION",
+		"NODE_VERSION", "GOVULNCHECK_VERSION", "STATICCHECK_VERSION",
+		"WRANGLER_VERSION", "BIOME_VERSION",
+	} {
+		for line := range strings.SplitSeq(text, "\n") {
+			if strings.HasPrefix(line, pin+" ?=") {
+				t.Errorf("Makefile line %q: a fetched-tool version pin must be `:=`, not `?=`: an ambient %s would replace the pinned tool under its recorded name", line, pin)
+			}
+		}
+		if makefilePin(text, pin) == "" {
+			t.Errorf("Makefile carries no plain %s := VERSION pin for the fetched-tool contract to read", pin)
+		}
+	}
 	if !strings.Contains(text, "unexport GOOS") {
 		t.Fatal("Makefile must unexport GOOS so an ambient GOOS cannot stamp a foreign binary under the host name gauntlet")
 	}
@@ -288,10 +311,10 @@ func TestGoVersionPinMatchesCI(t *testing.T) {
 }
 
 // goPinFromMakefile returns the Makefile's GO_VERSION, without the variable's
-// `?=` assignment.
+// `:=` assignment.
 func goPinFromMakefile(text string) string {
 	for line := range strings.SplitSeq(text, "\n") {
-		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "GO_VERSION ?= ")
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "GO_VERSION := ")
 		if !ok {
 			continue
 		}

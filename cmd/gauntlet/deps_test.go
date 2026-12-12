@@ -522,6 +522,27 @@ func TestScriptsJobPinsTheDeclaredPython(t *testing.T) {
 			t.Errorf("Makefile does not carry %q; a pinned fetch could resolve from ambient index state instead of the named registry", want)
 		}
 	}
+	// shots.sh renders with `uv run` outside make, so the Makefile's
+	// exports never reach it: it must close the same ambient index state
+	// itself, or a maintainer's UV_INDEX_URL serves a different build of
+	// the pinned rich under the header's pin and the checked-in PNGs
+	// carry bytes no other run reproduces.
+	for _, want := range []string{
+		`export UV_INDEX_URL="https://pypi.org/simple"`,
+		`export UV_DEFAULT_INDEX=""`,
+		`export PIP_INDEX_URL=""`,
+		"export UV_CONFIG_FILE=",
+	} {
+		if !strings.Contains(shots, want) {
+			t.Errorf("scripts/shots.sh does not carry %q; its `uv run` fetch could resolve the pinned rich from ambient index state instead of the named registry", want)
+		}
+	}
+	// The UV_CONFIG_FILE it names must exist: uv refuses a config path
+	// that does not exist, so the close has to create the empty file, the
+	// way test-tmpdir creates the Makefile's.
+	if !strings.Contains(shots, `: >"$work/uv-empty.toml"`) {
+		t.Error("scripts/shots.sh does not create the empty UV_CONFIG_FILE it exports; uv would refuse the nonexistent path and the render would fail instead of fetching")
+	}
 }
 
 // check-scripts must use the same ruff, ty, rich, yamllint, shellcheck,
@@ -1350,7 +1371,7 @@ func makefilePinRe(name string) *regexp.Regexp {
 	if re, ok := makefilePinRes[name]; ok {
 		return re
 	}
-	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + ` \?= (v?[0-9][0-9A-Za-z._-]*)$`)
+	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + ` := (v?[0-9][0-9A-Za-z._-]*)$`)
 	makefilePinRes[name] = re
 	return re
 }
@@ -1366,7 +1387,7 @@ func toolAtPinRe(tool string) *regexp.Regexp {
 	return re
 }
 
-// makefilePin reads a `NAME ?= VERSION` line. The leading v is optional: a
+// makefilePin reads a `NAME := VERSION` line. The leading v is optional: a
 // Go module version carries one and a Python or shell tool version does not,
 // and both spellings are a version the recipe pastes into a command.
 func makefilePin(text, name string) string {

@@ -168,22 +168,33 @@ GOTAGS  := $(if $(TAGS),-tags $(TAGS),)
 # without this pin the release is built by whichever 1.27.x the runner happened
 # to have that week. Every workflow installs exactly this release, and the
 # artifact targets refuse any other (TestGoVersionPinMatchesCI).
-GO_VERSION ?= 1.27.5
+#
+# Every version pin below is plain `:=`, never `?=`: the variable names are
+# the pins a gate record quotes, and `?=` lets the caller's environment or
+# command line replace the fetched tool under the pin's name (an inherited
+# `RUFF_VERSION=...` in a shell profile, a wrapper's `make RUFF_VERSION=...`,
+# the `GOVULNCHECK_VERSION` exported by `vulnscan.yml`'s environment). A bump
+# edits the line, like every other pin above; the one documented override,
+# `make dist GO_VERSION=<x.y.z>` for a deliberate toolchain bump, still works
+# because `toolchain` reads the value `dist` was invoked with either way --
+# with `:=` the command line wins over the file, so the override stays and
+# only the ambient environment stops moving it.
+GO_VERSION := 1.27.5
 
 # Scripts job pins, matching .github/workflows/ci.yml (TestScriptsToolPinsMatchCI).
-RUFF_VERSION ?= 0.16.4
-TY_VERSION ?= 1.3.0
-RICH_VERSION ?= 15.0.0
-YAMLLINT_VERSION ?= 1.38.0
-UV_VERSION ?= 0.12.6
+RUFF_VERSION := 0.16.4
+TY_VERSION := 1.3.0
+RICH_VERSION := 15.0.0
+YAMLLINT_VERSION := 1.38.0
+UV_VERSION := 0.12.6
 # The lint tools that are not installed by uvx: shellcheck and node are PATH
 # binaries, because those are the copies the Ubuntu runner already carries
 # and pinning them here is a record of what CI runs, not something the job
 # can install. The recipes below compare against them and warn on drift, and
 # TestScriptsToolPinsMatchCI keeps these lines and the workflow's in step.
-SHELLCHECK_VERSION ?= 0.11.0
-NODE_VERSION ?= v22.23.5
-GOVULNCHECK_VERSION ?= v1.7.0
+SHELLCHECK_VERSION := 0.11.0
+NODE_VERSION := v22.23.5
+GOVULNCHECK_VERSION := v1.7.0
 # staticcheck is the Go half's linter the way ruff is the scripts half's: it
 # is fetched through `go run` at a pinned version, exactly as govulncheck
 # below it, so `make check` needs nothing installed and CI and a contributor
@@ -191,14 +202,14 @@ GOVULNCHECK_VERSION ?= v1.7.0
 # also the Go release it was built against; bump it together with the
 # toolchain pin above, never alone, since an analyzer that cannot read this
 # compiler's export data fails every package rather than reporting findings.
-STATICCHECK_VERSION ?= v0.8.2
+STATICCHECK_VERSION := v0.8.2
 # The site deploy tool, pinned like every other: `wrangler deploy` with
 # whatever is on PATH made the published bytes depend on the maintainer's
 # wrangler release rather than on a version this tree chose. Fetched with
 # `npx wrangler@...` so no global install is needed; the same pin guards
 # the dry-run check so a broken config fails before a deploy is attempted.
-WRANGLER_VERSION ?= 4.156.0
-BIOME_VERSION ?= 2.6.11
+WRANGLER_VERSION := 4.156.0
+BIOME_VERSION := 2.6.11
 
 # Release artifacts must not depend on the build host's locale or timezone:
 # the shell orders glob expansion with strcoll, so checksums.txt would list
@@ -941,9 +952,11 @@ tidy: ## fail unless go.mod and go.sum are exactly what go mod tidy writes
 # release is a different question, since the compiler version is recorded in
 # every binary it ships and the next patch release of Go would change those
 # bytes. The suffix a vendor toolchain carries (`-X:nodwarf5`) is not part of
-# the release, so only the goX.Y.Z prefix is compared. `?=` means an explicit
-# `make dist GO_VERSION=x.y.z` still overrides, which is how a maintainer ships
-# a deliberate toolchain bump without editing this file first.
+# the release, so only the goX.Y.Z prefix is compared. The pin is `:=`, so an
+# ambient `GO_VERSION` cannot move it, while an explicit
+# `make dist GO_VERSION=x.y.z` on the command line still wins over the file
+# assignment -- which is how a maintainer ships a deliberate toolchain bump
+# without editing this file first.
 .PHONY: toolchain
 toolchain:
 toolchain: ## fail unless the local Go release is the one release artifacts are built with

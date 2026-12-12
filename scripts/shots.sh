@@ -85,6 +85,19 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UV_PYTHON="$(awk '{print; exit}' "$SCRIPT_DIR/.python-version" 2>/dev/null)"
 [ -n "$UV_PYTHON" ] || { echo "scripts/shots.sh cannot read .python-version at the repo root" >&2; exit 1; }
 export UV_PYTHON
+# The render's one fetch (`uv run` installing rich==15.0.0 from the PEP 723
+# header) resolves from the named index only, the way the Makefile pins
+# UV_INDEX_URL for its uvx fetches: an ambient UV_INDEX_URL, UV_DEFAULT_INDEX,
+# or PIP_INDEX_URL in the maintainer's shell would serve a different build of
+# the pinned rich under the pin's name, and the checked-in PNGs would carry
+# bytes no other run of this script reproduces. UV_CONFIG_FILE points at an
+# empty file this script creates in its work directory, so a uv.toml index
+# entry loses the same way; uv refuses a config path that does not exist, so
+# the file is created before the export is relied on (the work directory is
+# made below, so the export is spelled after it).
+export UV_INDEX_URL="https://pypi.org/simple"
+export UV_DEFAULT_INDEX=""
+export PIP_INDEX_URL=""
 
 # Walk up to the module root rather than assuming where this script sits.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -97,6 +110,12 @@ done
 work="$root/.scratch/shots"
 rm -rf "$work"
 mkdir -p "$work"
+# The empty uv config the UV_INDEX_URL block above points at: created here,
+# in the work directory this script already deletes and recreates, so no
+# maintainer path is named and a stale file from an earlier run cannot
+# survive into this one.
+: >"$work/uv-empty.toml"
+export UV_CONFIG_FILE="$work/uv-empty.toml"
 # `go test` needs a work directory of its own, and the system temp dir is a
 # tmpfs on the machines that run this. Same path the Makefile hands its tests,
 # and assigned rather than defaulted: an ambient TMPDIR is exported by most

@@ -29,6 +29,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   rejected as unknown before.
 
 ### Fixed
+
 - `pyproject.toml`'s `requires-python` is pinned to the exact `.python-version` patch (`==3.11.16`) like both script headers, instead of the `>=3.11` floor: `uv run scripts/...` in the workspace resolved the newest patch the host offered while CI checked against the pinned one, and `uv.lock` recorded the floor.
 - `make doctor` now reports `ffmpeg`, `rsvg-convert`, `perl`, and
   `python3` as prerequisites of the test targets, not only of `shots`: CI
@@ -36,6 +37,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   render proof, and the runner tests fail by name without `perl`/`python3`,
   so a machine missing one passed `doctor` and failed only the after-push
   run that required it.
+- Every fetched-tool version pin in the Makefile (`GO_VERSION`, `RUFF_VERSION`, `TY_VERSION`, `RICH_VERSION`, `YAMLLINT_VERSION`, `UV_VERSION`, `SHELLCHECK_VERSION`, `NODE_VERSION`, `GOVULNCHECK_VERSION`, `STATICCHECK_VERSION`, `WRANGLER_VERSION`, `BIOME_VERSION`) is now a plain `:=` assignment rather than `?=`, so an ambient environment variable of the same name can no longer replace the pinned `uvx`/`npx`/`go run` tool a gate fetches under the pin's recorded name. A deliberate bump still edits the line, and `make dist GO_VERSION=<x.y.z>` on the command line still overrides for a toolchain bump. `scripts/shots.sh` closes the same state for its `uv run` render fetch (named PyPI index, empty default index, empty uv config), which runs outside make and previously inherited whichever index the maintainer's shell named.
 
 - The release job's gate steps (CHANGELOG extraction, tag guard, `make release`, smoke with checksum and sbom checks) now print a start/wall line per step on failure as well as on success, like the `ci.yml` gate: they ran under `bash -e` or as a one-liner, so a failed or slow tag kept no per-step time to read. The vulnscan path filter now also covers `cmd/gauntlet/webassets/**`, compiled into the binary by `//go:embed webassets`, so an asset-only edit triggers the scan. `make cover` and `make bench` now fail by name when keeping their run log fails (`tee` cannot write it), instead of carrying on over a missing record.
 
