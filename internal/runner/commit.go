@@ -41,6 +41,11 @@ type CommitOpts struct {
 	Out func(string)
 	// Now is the clock the argv's own memos age against. Nil means time.Now.
 	Now func() time.Time
+	// After is the timer the commit launch timeout fires on. Nil means a
+	// real timer. Production passes the run bus's timer (Bus.AfterFn), the
+	// same handle Now's clock drives, so the timeout is a function of
+	// simulated elapsed time in a replay, not host speed.
+	After func(time.Duration) <-chan time.Time
 }
 
 // CommitNow hands the working tree to one agent to commit, returning an
@@ -84,7 +89,7 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 	pr := runProc(ctx, withACP(ctx, procOpts{
 		Tool: o.Agent.Tool, NoSandbox: o.NoSandbox, SandboxWrite: o.SandboxWrite,
 		Argv: argv, Dir: o.Dir, Timeout: timeout,
-		MaxLinesPerSec: outputRateLimit, Sink: sink, Now: o.Now,
+		MaxLinesPerSec: outputRateLimit, Sink: sink, Now: o.Now, After: o.After,
 	}, o.Agent, commitPrompt, false, ""))
 	tailText := string(tail.Bytes())
 	switch {

@@ -801,7 +801,7 @@ func run(argv []string) (code int) {
 		}
 	}
 	if err := planReviews(ctx, needPlanning(runs, prior, resumed), opts, agents, stdout, pal,
-		runClock); err != nil {
+		runClock, func(d time.Duration) <-chan time.Time { return time.After(d) }); err != nil {
 		if errors.Is(err, errAborted) {
 			return exitOK
 		}
@@ -1089,7 +1089,7 @@ func run(argv []string) (code int) {
 		}
 		r, err := runner.New(ctx, cfg, bus)
 		if errors.Is(err, runner.ErrDirtyTree) && !opts.stackedPRs {
-			committed, refused := commitFirst(ctx, d.dir, agents, opts, stdout, pal, bus.Clock())
+			committed, refused := commitFirst(ctx, d.dir, agents, opts, stdout, pal, bus.Clock(), bus.AfterFn())
 			if committed {
 				r, err = runner.New(ctx, cfg, bus)
 			} else if refused {
@@ -1758,7 +1758,8 @@ func needPlanning(runs []*dirRun, prior handoff, resumed bool) []*dirRun {
 // take on a guess. --yes and --yolo are that consent, and a run with no
 // terminal keeps the plain error rather than committing unattended.
 func commitFirst(ctx context.Context, dir string, agents []agent.Spec,
-	opts *options, out io.Writer, pal report.Palette, now func() time.Time) (committed, refused bool) {
+	opts *options, out io.Writer, pal report.Palette, now func() time.Time,
+	after func(time.Duration) <-chan time.Time) (committed, refused bool) {
 
 	// The run's own agent, never --suggest-agent: that one was asked which
 	// reviews apply, which says nothing about who should write commits, and a
@@ -1775,7 +1776,7 @@ func commitFirst(ctx context.Context, dir string, agents []agent.Spec,
 		Dir: dir, Agent: spec, Bin: opts.bin, Push: opts.push, Yolo: opts.yolo,
 		Timeout: opts.timeout,
 		Out:     func(line string) { fmt.Fprintln(out, pal.Dim("  "+line)) },
-		Now:     now,
+		Now:     now, After: after,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)

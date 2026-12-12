@@ -203,7 +203,16 @@ var (
 // same one the runner measures against, because these lines are live progress
 // and a frozen stamp would be a lie.
 func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []agent.Spec,
-	out io.Writer, pal report.Palette, now func() time.Time) error {
+	out io.Writer, pal report.Palette, now func() time.Time,
+	after ...func(time.Duration) <-chan time.Time) error {
+	// after is the run bus's timer, paired with now: the suggest launch
+	// timeout fires on it, so a replay's timeout is simulated elapsed time,
+	// not host speed. Variadic so existing test callers that pass only a
+	// clock keep compiling and get a real timer, as before.
+	var suggestAfter func(time.Duration) <-chan time.Time
+	if len(after) > 0 {
+		suggestAfter = after[0]
+	}
 
 	suggesting := opts.suggest
 	pools := make([][]string, len(runs))
@@ -286,7 +295,7 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 				// The same clock the log lines are stamped from, so a
 				// caller with no run seed derives the shuffle from the
 				// clock it is already printing.
-				Now: now,
+				Now: now, After: suggestAfter,
 				Log: func(f string, a ...any) { logf(tags[i], f, a...) },
 			})
 			results[i] = suggestion{picked: picked, spec: spec, err: err}

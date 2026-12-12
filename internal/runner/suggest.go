@@ -43,6 +43,12 @@ type SuggestConfig struct {
 	// Now is the clock a zero Seed derives from. Nil means time.Now. The run
 	// passes its bus clock, so the fallback reads the run's clock.
 	Now func() time.Time
+	// After is the timer the suggest launch timeout fires on. Nil means a
+	// real timer. Production passes the run bus's timer (Bus.AfterFn), the
+	// same handle Now's clock drives, so whether the suggest step times out
+	// is a function of simulated elapsed time in a replay, not host speed:
+	// the same pairing attempt/conflict/commit launches already use.
+	After func(time.Duration) <-chan time.Time
 }
 
 // Suggest runs the triage step and returns the reviews it picked: the
@@ -126,7 +132,7 @@ func Suggest(ctx context.Context, cfg SuggestConfig) ([]prompt.Suggestion, agent
 		logf("Asking %s which reviews apply here (timeout %s)", spec.Label(),
 			humanize.Duration(cfg.Timeout))
 
-		out, res := captureProc(ctx, withACP(ctx, procOpts{Argv: argv, Dir: cfg.Dir, Timeout: cfg.Timeout, Tool: spec.Tool, NoSandbox: cfg.NoSandbox, SandboxWrite: cfg.SandboxWrite, Now: cfg.Now}, spec, text, false, ""))
+		out, res := captureProc(ctx, withACP(ctx, procOpts{Argv: argv, Dir: cfg.Dir, Timeout: cfg.Timeout, Tool: spec.Tool, NoSandbox: cfg.NoSandbox, SandboxWrite: cfg.SandboxWrite, Now: cfg.Now, After: cfg.After}, spec, text, false, ""))
 		switch {
 		case res.Err != nil:
 			lastErr = fmt.Errorf("cannot launch %s to suggest reviews: %w", spec.Label(), res.Err)

@@ -48,17 +48,24 @@ func (r *Runner) startSettingTicks(ctx context.Context) func() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		tick := time.NewTicker(250 * time.Millisecond)
-		defer tick.Stop()
 		for ctx.Err() == nil && !r.soft.Load() && !r.finish.Load() && !r.budgetStop.Load() {
 			if r.budgetExhausted() == "" {
 				r.settingTick(r.workerJobs())
 			}
+			// Poll on the run bus's timer, not a real ticker: timedActions
+			// decides resume/jobs expiry from r.now() (the bus clock), so a
+			// real 250ms ticker would fire the decision on host speed while
+			// the clock it reads is frozen or stepped in a replay. Bus.timer
+			// is the same seam launch timeouts use; under a pinned clock the
+			// tick waits for simulated time, under wall time it is a timer.
+			tick, stop := r.bus.timer(250 * time.Millisecond)
 			select {
 			case <-ctx.Done():
+				stop()
 				return
-			case <-tick.C:
+			case <-tick:
 			}
+			stop()
 		}
 	}()
 	return func() {
