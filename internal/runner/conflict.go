@@ -278,7 +278,13 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 		note("No conflicted path is safe to name in a prompt; leaving the branch for a human")
 		return false
 	}
-	spec := r.pickAgent("conflict", nil)
+	lease, err := r.acquireAgent(ctx, "conflict", nil, "", false)
+	if err != nil {
+		note("Cannot select an agent for the conflict step: %v", err)
+		return false
+	}
+	defer r.releaseAgent(&lease, procResult{Canceled: true}, 0, false)
+	spec := lease.spec
 	timeout := conflictTimeout
 	if r.cfg.Timeout > 0 {
 		timeout = min(r.cfg.Timeout, conflictTimeout)
@@ -288,15 +294,16 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 	// needs the same string BuildCmd just embedded.
 	conflictPrompt := prompt.ConflictPrompt(named)
 	argv, err := agent.BuildCmd(spec, conflictPrompt,
-		agent.BuildOpts{Context: ctx, Binary: r.cfg.Bin[spec.Tool], Stream: r.cfg.Stream, Timeout: timeout, Dir: wt.Dir,
+		agent.BuildOpts{Context: ctx, Binary: lease.bin, Stream: r.cfg.Stream, Timeout: timeout, Dir: wt.Dir,
 			Now: r.bus.Clock()})
 	if err != nil {
+		r.releaseAgent(&lease, procResult{Err: err}, 0, false)
 		note("Cannot build the conflict command for %s: %v", spec.Label(), err)
 		return false
 	}
 	note("Resolving the %s conflict in %s with %s", review,
 		safePathList(paths, pathListLimit), spec.Label())
-	pr, overBudget := r.boundedLaunch(ctx, fmt.Sprintf("conflict step for %s with %s", review, spec.Label()), withACP(ctx, procOpts{
+	pr, overBudget := r.boundedLaunch(ctx, &lease, fmt.Sprintf("conflict step for %s with %s", review, spec.Label()), withACP(ctx, procOpts{
 		Tool: spec.Tool, NoSandbox: r.cfg.NoSandbox, SandboxWrite: r.cfg.SandboxWrite,
 		Argv: argv, Dir: wt.Dir, Timeout: timeout,
 		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit, Now: r.now, After: r.bus.AfterFn(),
