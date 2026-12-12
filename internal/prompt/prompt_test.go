@@ -1449,6 +1449,26 @@ func TestComposePathsNeutralizeHostileEntries(t *testing.T) {
 	}
 }
 
+func TestPathEntrySafeRefusesEscapingEntries(t *testing.T) {
+	for _, p := range []string{"/etc/hosts", "../outside", "..", ".", "~/x", "~", "a/../../b", "./../b"} {
+		if PathEntrySafe(p) {
+			t.Fatalf("%q escapes the reviewed directory and was accepted", p)
+		}
+		if got := PathsNamed([]string{p}); len(got) != 0 {
+			t.Fatalf("%q escapes the reviewed directory and was named: %q", p, got)
+		}
+	}
+	for _, p := range []string{"./src", "src/../other", "**/x.go", "src/*.go"} {
+		if !PathEntrySafe(p) {
+			t.Fatalf("%q stays inside the reviewed directory and was refused", p)
+		}
+	}
+	block := pathsNote([]string{"src"})
+	if !strings.Contains(block, "relative to the reviewed directory") {
+		t.Fatalf("scope block does not name the reviewed directory:\n%s", block)
+	}
+}
+
 // A macOS shell hands over the decomposed spelling of a name the filesystem
 // created that way, and tab completion produces it. pathEntry composes what
 // it renders, so the raw form never equalled its own rendering and the entry

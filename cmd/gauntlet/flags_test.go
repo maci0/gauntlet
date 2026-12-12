@@ -753,6 +753,12 @@ func TestParseFlagsPaths(t *testing.T) {
 		"a\u202eb",
 		"a\tb",
 		strings.Repeat("d", 201),
+		"/etc/hosts",
+		"../outside",
+		"..",
+		".",
+		"~/x",
+		"a/../../b",
 	} {
 		if _, err := parseFlags([]string{"--paths", bad}); err == nil {
 			t.Fatalf("hostile --paths entry accepted: %q", bad)

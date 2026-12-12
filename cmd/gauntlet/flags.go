@@ -1057,7 +1057,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	for _, p := range raw.paths {
 		if !prompt.PathEntrySafe(p) {
 			return nil, fmt.Errorf("invalid --paths entry %q: name a file, directory, or glob "+
-				"with no line break, no backtick, and at most %d characters",
+				"inside the reviewed directory, with no line break, no backtick, and at most %d characters",
 				p, prompt.PathEntryMax)
 		}
 	}

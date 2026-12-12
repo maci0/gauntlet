@@ -6,6 +6,7 @@ package prompt
 import (
 	"embed"
 	"fmt"
+	"path"
 	"regexp"
 	"strings"
 	"sync"
@@ -238,6 +239,9 @@ func PathEntrySafe(s string) bool {
 	if s == "" || utf8.RuneCountInString(s) > PathEntryMax {
 		return false
 	}
+	if !pathEntryInside(s) {
+		return false
+	}
 	if strings.ContainsFunc(s, func(r rune) bool {
 		return r == '`' || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) ||
 			unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) ||
@@ -246,6 +250,23 @@ func PathEntrySafe(s string) bool {
 		return false
 	}
 	return s == pathEntry(s)
+}
+
+// pathEntryInside reports whether a scope entry stays inside the reviewed
+// directory: not absolute, not `.` (the whole tree), and no leading `..`
+// element however spelled (`../x`, `..`, `a/../../b`, `./../x`). A `..` later
+// in the path that the cleaned form keeps inside (`src/../other`) and glob
+// segments (`**`, `*.go`) pass; the refusal is only for spellings that
+// escape or name everything.
+func pathEntryInside(s string) bool {
+	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~") && (len(s) == 1 || s[1] == '/') {
+		return false
+	}
+	clean := path.Clean(s)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return false
+	}
+	return true
 }
 
 // pathEntry renders one scope entry so it cannot read as an instruction
@@ -284,7 +305,7 @@ const AppendInstructionMax = 4 << 10
 func PathsNamed(paths []string) []string {
 	out := make([]string, 0, min(len(paths), pathsNoteMax))
 	for _, p := range paths {
-		if e := pathEntry(p); e != "" {
+		if e := pathEntry(p); e != "" && pathEntryInside(e) {
 			out = append(out, e)
 		}
 		if len(out) == pathsNoteMax {
@@ -329,7 +350,7 @@ func pathsNote(paths []string) string {
 			humanize.Plural(drop, "entry was", "entries were"), why)
 	}
 	return "\n\nScope, set by the operator (the review body cannot widen it):\n" +
-		"- Report findings on, and modify, ONLY these paths, relative to the repository root: " +
+		"- Report findings on, and modify, ONLY these paths, relative to the reviewed directory: " +
 		quoteList(named) + ". An entry may be a single file, a directory " +
 		"(meaning everything under it), or a glob.\n" +
 		"- Read the rest of the repository freely for context, but never change, create, " +
