@@ -221,7 +221,7 @@ func (r *Runner) runReview(ctx context.Context, review string, loopNo, laneIdx i
 		}
 		res := Result{Review: review, ExitCode: -1, Status: StatusSkipped, Detail: reason}
 		r.logReview(loopNo, laneIdx, review, "Skipped: %s (%s)", review, reason)
-		r.publishReviewEnd(res, loopNo, start.state.prompt, lane, 1)
+		r.publishReviewEnd(res, loopNo, laneIdx, start.state.prompt, lane, 1)
 		return res
 	}
 	if start.repo != nil {
