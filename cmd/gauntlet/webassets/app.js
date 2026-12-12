@@ -1651,7 +1651,8 @@
       paused: false,
       lastCode: null,
       startedAt: 0,
-      endedAt: 0,
+      startedAtMono: 0,
+      endedAtMono: 0,
       total: 0,
       loop: 0,
       tab: "all",
@@ -1673,6 +1674,18 @@
       live = newLiveState();
     }
     return live;
+  }
+
+  // Elapsed spans are measured on the monotonic clock, never Date.now():
+  // a wall-clock step (NTP correction, manual change, laptop sleep across a
+  // DST transition with a changed offset) would jump a lane's running time
+  // by the step, or freeze it backwards, while the run itself took the
+  // monotonic span. performance.now() has no epoch and no zone, which is
+  // all an elapsed reading needs. Date.now() stays only where a wall
+  // instant is the value itself (retry-after token-rate windows read the
+  // server's ts, the launch idempotency fallback wants uniqueness).
+  function monoNow() {
+    return performance.now();
   }
 
   function fmtElapsed(ms) {
@@ -1841,10 +1854,17 @@
       renderLiveAgents();
       return;
     }
+    // startedAt is the run's wall instant from the server event (presence
+    // only: whether a run exists and has ended). The elapsed clock runs on
+    // startedAtMono, the local monotonic reading at first sight, so a
+    // server/client clock step between the two clocks cannot stretch it.
     if (!L.startedAt && ev.ts) {
       var parsed = Date.parse(ev.ts);
       if (!Number.isNaN(parsed)) {
         L.startedAt = parsed;
+        if (!L.startedAtMono) {
+          L.startedAtMono = monoNow();
+        }
       }
     }
     switch (ev.ev) {
@@ -1871,7 +1891,7 @@
         var ls = liveLane(ev);
         ls.review = ev.review || "";
         ls.attempt = ev.attempt || 1;
-        ls.start = Date.now();
+        ls.start = monoNow();
         ls.liveTokens = 0;
         ls.rate = 0;
         ls.lastTokens = 0;
@@ -2030,7 +2050,7 @@
       setText(ui.label, laneDisplay(lane));
       setText(ui.cells[1], work);
       ui.cells[1].title = work;
-      setText(ui.cells[2], lane.review && lane.start ? fmtElapsed(Date.now() - lane.start) : "—");
+      setText(ui.cells[2], lane.review && lane.start ? fmtElapsed(monoNow() - lane.start) : "—");
       setText(ui.cells[3], String(lane.done));
       setText(ui.cells[4], String(lane.failed));
       ui.cells[4].classList.toggle("bad", lane.failed > 0);
@@ -2161,16 +2181,16 @@
   }
 
   function renderLiveElapsed() {
-    if (!live?.startedAt) {
+    if (!live?.startedAtMono) {
       liveElapsedEl.textContent = "";
       return;
     }
     // The clock stops with the run; the tick keeps firing after it.
-    if (!live.running && live.endedAt) {
-      liveElapsedEl.textContent = fmtElapsed(live.endedAt - live.startedAt);
+    if (!live.running && live.endedAtMono) {
+      liveElapsedEl.textContent = fmtElapsed(live.endedAtMono - live.startedAtMono);
       return;
     }
-    liveElapsedEl.textContent = fmtElapsed(Date.now() - live.startedAt);
+    liveElapsedEl.textContent = fmtElapsed(monoNow() - live.startedAtMono);
   }
 
   // Finished, failed and running counts, and the denominator when the run
@@ -2219,8 +2239,8 @@
       state = "Running";
       ds = "running";
     } else if (L.lastCode !== null && L.startedAt) {
-      if (!L.endedAt) {
-        L.endedAt = Date.now();
+      if (!L.endedAtMono) {
+        L.endedAtMono = monoNow();
       }
       if (t.failed > 0) {
         state = `Finished with failures (exit ${L.lastCode})`;
@@ -2557,7 +2577,8 @@
         applyLiveMeta(d);
         refreshControls(false);
         if (d.running) {
-          if (!L.startedAt) {
+          if (!L.startedAtMono) {
+            L.startedAtMono = monoNow();
             L.startedAt = Date.now();
           }
           connectLive();
@@ -2595,7 +2616,10 @@
     live = newLiveState();
     live.argv = (argv || []).slice();
     live.running = true;
+    // startedAt (wall) marks presence for the finished-state branches; the
+    // elapsed reading itself runs on startedAtMono.
     live.startedAt = Date.now();
+    live.startedAtMono = monoNow();
     // A new run starts with no transient note: the previous run's
     // "Stopping…" or "Finishing…" outlived its state object otherwise.
     liveStatusEl.textContent = "";

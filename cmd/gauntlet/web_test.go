@@ -682,6 +682,23 @@ func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 	if strings.Contains(string(js), "setInterval(syncLiveState, 2000)") {
 		t.Error("app.js polls syncLiveState on a bare interval that fires in a hidden tab")
 	}
+	// Elapsed spans run on the monotonic clock: a wall step (NTP, manual
+	// change, a DST offset change while the tab sleeps) must not jump a
+	// lane's running time. Date.now() may remain only where a wall
+	// instant is the value itself, never as an elapsed operand.
+	for _, bad := range []string{
+		"fmtElapsed(Date.now() -",
+		"fmtElapsed(live.endedAt - live.startedAt)",
+		"ls.start = Date.now()",
+	} {
+		if strings.Contains(string(js), bad) {
+			t.Errorf("app.js still measures elapsed with the wall clock: %q", bad)
+		}
+	}
+	if !strings.Contains(string(js), "function monoNow()") ||
+		!strings.Contains(string(js), "performance.now()") {
+		t.Error("app.js lost the monotonic elapsed clock (performance.now)")
+	}
 }
 
 // The compressed form of an embedded asset is computed once per name:
@@ -1211,6 +1228,22 @@ func TestWebWaitForRunEnd(t *testing.T) {
 	if !srv.waitForRunEnd(2 * time.Second) {
 		t.Fatal("run ending during the wait was not observed")
 	}
+	// The budget is an elapsed span, not a wall deadline: a run still in
+	// flight when the budget runs out reports unfinished, promptly, and
+	// the wait does not hang for a stepped-back clock to catch up.
+	srv.mu.Lock()
+	srv.running = true
+	srv.mu.Unlock()
+	start := time.Now()
+	if srv.waitForRunEnd(30 * time.Millisecond) {
+		t.Fatal("busy server reported finished at budget expiry")
+	}
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("waitForRunEnd overran its budget: %v", elapsed)
+	}
+	srv.mu.Lock()
+	srv.running = false
+	srv.mu.Unlock()
 }
 
 func TestWebRunControls(t *testing.T) {

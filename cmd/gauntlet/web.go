@@ -451,9 +451,12 @@ func (s *webServer) hostOK(r *http.Request) bool {
 }
 
 // waitForRunEnd reports whether no launch is in flight, waiting up to
-// timeout for one to finish.
+// timeout for one to finish. The budget is measured elapsed (the monotonic
+// reading time.Now carries), never a wall-clock deadline: a clock stepped
+// back during the shutdown wait would otherwise extend the 30s grace
+// without bound, and a step forward would cut a finishing run off at once.
 func (s *webServer) waitForRunEnd(timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
+	start := time.Now()
 	for {
 		s.mu.Lock()
 		running := s.running
@@ -461,7 +464,7 @@ func (s *webServer) waitForRunEnd(timeout time.Duration) bool {
 		if !running {
 			return true
 		}
-		if time.Now().After(deadline) {
+		if time.Since(start) >= timeout {
 			return false
 		}
 		time.Sleep(25 * time.Millisecond)
