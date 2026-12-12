@@ -253,8 +253,14 @@ func (s *webRunState) attach(c dashboardControls) {
 	paused, gate := s.paused, s.gate
 	s.mu.Unlock()
 	if paused {
-		_ = c.apply(c.runs[0].dir, runner.ControlCommand{Action: "pause"})
-		gate.Resume()
+		// Keep the gate paused when the transfer fails: releasing it
+		// here would start reviews the operator paused, and isPaused
+		// would then read the runner's unpaused state while the web
+		// UI still shows the pause it asked for. The pause stays
+		// recoverable through the resume endpoint, which re-applies.
+		if err := c.apply(c.runs[0].dir, runner.ControlCommand{Action: "pause"}); err == nil {
+			gate.Resume()
+		}
 	}
 }
 

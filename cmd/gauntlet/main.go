@@ -471,6 +471,7 @@ func run(argv []string) (code int) {
 	// --log tees every stream this process writes. Native multi-writer, not a
 	// tee subprocess: one less dependency and no broken-pipe failure mode.
 	var logWriter io.Writer
+	var logRec *writeRecorder
 	if opts.logFile != "" {
 		f, err := openLogFile(opts.logFile)
 		if err != nil {
@@ -510,7 +511,12 @@ func run(argv []string) (code int) {
 		// so the log holds whole lines whichever way they arrived.
 		// out may already be the NDJSON wrapper. The log keeps the
 		// human bytes; the wrapper turns them into records on the console.
-		logWriter, out = report.LogWriters(out, f)
+		// The recorder under the file's lock records a dead log the way
+		// the console recorder records a dead stdout: the reporter and
+		// the TUI summary write unchecked, and a full disk must fail the
+		// run's tail rather than truncate the log it kept the file for.
+		logRec = &writeRecorder{W: f}
+		logWriter, out = report.LogWriters(out, logRec)
 		pal.On = false // escape codes would land in the file too
 	}
 	// The review run's reporter and summary write unchecked line by line,
@@ -1271,6 +1277,15 @@ func run(argv []string) (code int) {
 	code = exitCode(interrupted, runs)
 	if reloadFailed {
 		code = exitFail
+	}
+	if logRec != nil {
+		if err := logRec.firstErr(); err != nil && lastFailExit() == "" {
+			msg := fmt.Sprintf("cannot write the run log %s: %v", opts.logFile, err)
+			fmt.Fprintln(os.Stderr, msg)
+			replaceExit("failed", msg, "")
+			setLastFailExit(msg)
+			code = exitFail
+		}
 	}
 	if err := console.firstErr(); err != nil && lastFailExit() == "" {
 		// The reporter and the summary above wrote unchecked, so this is

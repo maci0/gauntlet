@@ -2067,7 +2067,14 @@ func openPeek(root *os.Root, rel string) (*os.File, error) {
 		}
 		return nil, os.ErrInvalid
 	}
-	_ = syscall.SetNonblock(int(f.Fd()), false)
+	// Clearing O_NONBLOCK is load-bearing, not tidiness: if it fails, the
+	// caller's read returns EAGAIN at once and reads as an empty head, so
+	// the file is silently left unscanned. Journal's openNoFollow returns
+	// this failure for the same reason; mirror it.
+	if err := syscall.SetNonblock(int(f.Fd()), false); err != nil {
+		f.Close()
+		return nil, err
+	}
 	return f, nil
 }
 
