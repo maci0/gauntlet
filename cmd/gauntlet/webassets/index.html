@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="app.css">
   </head>
   <body data-mode="configure">
+    <a class="skip-link" href="#main">Skip to main content</a>
     <header class="top">
       <h1 class="brand">gauntlet</h1>
       <nav class="modes" aria-label="Mode">
@@ -222,7 +223,7 @@
             <div class="opt-ctl"><select id="targetBranch"></select></div>
           </div>
           <div id="branchCmds" hidden>
-            <pre id="branchCmdPre" class="block" tabindex="0"></pre>
+            <pre id="branchCmdPre" class="block" tabindex="0" aria-label="Commands to check out the branch and run there"></pre>
             <div class="row">
               <button id="branchCopyBtn" type="button">Copy commands</button>
               <span id="branchCmdStatus" class="hint" role="status"></span>
@@ -241,7 +242,7 @@
             <div class="opt-ctl">
               <div class="stepper">
                 <button id="jobsDec" type="button" aria-label="Decrease jobs">-</button>
-                <input id="jobs" type="number" min="1" step="1" value="1" inputmode="numeric">
+                <input id="jobs" type="number" min="1" step="1" value="1" inputmode="numeric" aria-describedby="jobsHint">
                 <button id="jobsInc" type="button" aria-label="Increase jobs">+</button>
               </div>
             </div>

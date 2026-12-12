@@ -36,6 +36,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   request before a run starts is visible without a run journal.
 
 ### Fixed
+- `gauntlet web` controls now meet WCAG 2.2 AA target and focus floors: checkboxes, switches, chips, and review-name buttons are at least 24px, programmatically focused headings keep a visible outline, a skip link bypasses the header, and the rail counts, review chips, live tabs, progress meter, and worker-clear button carry unit-bearing accessible names instead of bare numbers.
 
 - `gauntlet web` now serves its embedded shell gzipped to clients that
   accept it (`Vary: Accept-Encoding`, identity `ETag` preserved), defers

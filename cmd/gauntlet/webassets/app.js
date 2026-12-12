@@ -810,8 +810,18 @@
       }
     }
     railAgentsEl.textContent = agentRowsState.length ? `${included}/${agentRowsState.length}` : "";
+    // Bare "12/48" has no unit for a screen reader (4.1.2); the titles
+    // here are hover-only, so name the counts on the buttons instead.
+    railAgentsEl.parentElement.setAttribute(
+      "aria-label",
+      agentRowsState.length ? `Agents, ${included} of ${agentRowsState.length} included` : "Agents",
+    );
     var off = (noSandboxEl.checked ? 1 : 0) + (yoloEl.checked ? 1 : 0) + (yesEl.checked ? 1 : 0);
     railOptionsEl.textContent = off ? `${off} off` : "";
+    railOptionsEl.parentElement.setAttribute(
+      "aria-label",
+      off ? `Options, ${off} ${off === 1 ? "safeguard" : "safeguards"} off` : "Options",
+    );
     railOptionsEl.classList.toggle("warn", off > 0);
     railOptionsEl.title = off
       ? off + (off === 1 ? " safeguard is off" : " safeguards are off")
@@ -992,6 +1002,10 @@
             " selected.",
     );
     railReviewsEl.textContent = total ? `${on}/${total}` : "";
+    railReviewsEl.parentElement.setAttribute(
+      "aria-label",
+      total ? `Reviews, ${on} of ${total} selected` : "Reviews",
+    );
     if (selectedEntry) {
       detailIncludeEl.checked = selectedEntry.toggleEl.checked;
     }
@@ -1088,8 +1102,12 @@
     var btn = document.createElement("button");
     btn.type = "button";
     btn.textContent = label;
+    // The visible count is visual context; name the total so a screen
+    // reader hears "Acme, 12 reviews" through the pressed state (4.1.2).
+    btn.setAttribute("aria-label", `${label}, ${count} reviews`);
     var n = document.createElement("span");
     n.className = "n";
+    n.setAttribute("aria-hidden", "true");
     n.textContent = String(count);
     btn.appendChild(n);
     btn.addEventListener("click", () => {
@@ -2003,6 +2021,7 @@
       btn.textContent = LIVE_TABS[i][1];
       var n = document.createElement("span");
       n.className = "n";
+      n.setAttribute("aria-hidden", "true");
       btn.appendChild(n);
       btn.addEventListener(
         "click",
@@ -2061,6 +2080,12 @@
     }
     for (var key in liveTabButtons) {
       liveTabButtons[key].n.textContent = String(tally[key]);
+      // Name the tally: the visible count alone reads as a bare number
+      // after the label, with no unit (WCAG 4.1.2).
+      liveTabButtons[key].el.setAttribute(
+        "aria-label",
+        `${liveTabButtons[key].el.childNodes[0].textContent}, ${tally[key]} reviews`,
+      );
       liveTabButtons[key].el.setAttribute("aria-pressed", live.tab === key ? "true" : "false");
       liveTabButtons[key].el.classList.toggle("bad", key === "failed" && tally.failed > 0);
     }
@@ -2191,6 +2216,11 @@
     if (t.of) {
       liveMeterEl.setAttribute("aria-valuemax", String(t.of));
       liveMeterEl.setAttribute("aria-valuenow", String(t.done));
+      // Name/text value: bare numbers read as "5" with no unit (4.1.2).
+      liveMeterEl.setAttribute(
+        "aria-valuetext",
+        `${t.done} of ${t.of} reviews finished, ${t.failed} failed`,
+      );
       setMeter((100 * (t.done - t.failed)) / t.of, (100 * t.failed) / t.of);
     }
     countTo(statDoneEl, t.done, fmtCount);
@@ -2409,6 +2439,8 @@
   $("controlFeed").addEventListener("click", () => {
     live.worker = Number(row.value);
     $("clearWorker").textContent = `Worker ${row.value} ×`;
+    // "Worker 2 ×" has no verb for a screen reader; give it one (4.1.2).
+    $("clearWorker").setAttribute("aria-label", `Show all workers (clearing worker ${row.value})`);
     $("clearWorker").hidden = false;
     renderLiveFeed();
     $("clearWorker").focus();

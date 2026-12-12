@@ -100,6 +100,24 @@ pre {
   outline: 3px solid var(--fg);
   outline-offset: 2px;
 }
+/* Skip link: off-screen until focused, then first in tab order (WCAG 2.4.1). */
+.skip-link {
+  position: absolute;
+  inset-inline-start: 12px;
+  top: -48px;
+  z-index: 10;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  min-height: 34px;
+  text-decoration: none;
+  font-weight: 600;
+}
+.skip-link:focus-visible {
+  top: 12px;
+}
 /* Dialogs */
 dialog {
   border: 1px solid var(--control-line);
@@ -213,8 +231,10 @@ input:disabled {
 }
 input[type="checkbox"] {
   accent-color: var(--accent);
-  width: 16px;
-  height: 16px;
+  /* WCAG 2.5.8: the control alone is 24x24; its label row extends the
+     target further. */
+  width: 24px;
+  height: 24px;
   margin: 0;
   flex: none;
 }
@@ -224,8 +244,9 @@ input[type="checkbox"] {
 input.switch {
   appearance: none;
   -webkit-appearance: none;
-  width: 36px;
-  height: 20px;
+  /* WCAG 2.5.8: 24px minimum height; the label row extends the target. */
+  width: 44px;
+  height: 24px;
   border-radius: var(--radius);
   border: 1px solid var(--control-line);
   background: var(--bg);
@@ -250,11 +271,11 @@ input.switch:checked {
 input.switch:checked::after {
   /* The thumb travels toward the inline end: right in an LTR page, left
      in an RTL one, so the on state stays at the side read first. */
-  transform: translateX(16px);
+  transform: translateX(20px);
   background: var(--bg);
 }
 [dir="rtl"] input.switch:checked::after {
-  transform: translateX(-16px);
+  transform: translateX(-20px);
 }
 .danger input.switch:checked {
   background: var(--warn);
@@ -411,7 +432,8 @@ body.has-detail[data-mode="configure"] .stage {
 .chips button {
   font: 500 0.82rem var(--sans);
   padding: 3px 9px;
-  min-height: 26px;
+  /* WCAG 2.5.8: 24px minimum target height. */
+  min-height: 30px;
   border-color: var(--line);
   background: transparent;
 }
@@ -456,7 +478,8 @@ body.has-detail[data-mode="configure"] .stage {
   border: 0;
   background: none;
   padding: 0;
-  min-height: 0;
+  /* WCAG 2.5.8: the name is a target; 24px minimum height. */
+  min-height: 24px;
   text-align: start;
   color: var(--fg);
   overflow: hidden;
@@ -1035,9 +1058,12 @@ body.has-detail[data-mode="configure"] .stage {
   opacity: 0.4;
 }
 
+/* Programmatic focus (section switches, review detail) must stay visible
+   (WCAG 2.4.7): the outline follows the heading, not just :focus-visible. */
 h2:focus,
 .detail-name:focus {
-  outline: none;
+  outline: 3px solid var(--fg);
+  outline-offset: 2px;
 }
 
 body[data-mode="run"] .rail,

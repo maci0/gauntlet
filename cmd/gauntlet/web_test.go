@@ -771,6 +771,65 @@ func TestWebReviewsEmptyStateOffersRecovery(t *testing.T) {
 	}
 }
 
+// Keyboard and screen-reader users meet the same shell: targets at the
+// WCAG 2.5.8 floor, a visible outline on programmatically focused
+// headings (2.4.7), a skip link past the header (2.4.1), and unit-bearing
+// names for the counts, the progress bar, and the dynamic-clear button
+// (4.1.2). A bare "12/48" or "5" is a visual-only count, and a heading
+// focused for a section switch with no outline leaves no trace at all.
+func TestWebTargetsFocusAndNames(t *testing.T) {
+	html, err := webAssets.ReadFile("webassets/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`href="#main"`,
+		`class="skip-link"`,
+		`id="main"`,
+		`aria-describedby="jobsHint"`,
+		`aria-label="Commands to check out the branch and run there"`,
+	} {
+		if !strings.Contains(string(html), want) {
+			t.Errorf("index.html lost %q: skip link, jobs hint association, and branch-command name must stay", want)
+		}
+	}
+	css, err := webAssets.ReadFile("webassets/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		".skip-link",
+		"min-height: 30px",
+		"width: 24px",
+		"height: 24px",
+		"height: 24px;",
+		"min-height: 24px",
+	} {
+		if !strings.Contains(string(css), want) {
+			t.Errorf("app.css lost %q: 24px target floor and skip-link styling must stay (SC 2.5.8)", want)
+		}
+	}
+	if strings.Contains(string(css), "outline: none") {
+		t.Error("app.css removes every outline, so keyboard focus is invisible except where :focus-visible happens to apply (SC 2.4.7)")
+	}
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"aria-valuetext",
+		"reviews finished, ",
+		"Show all workers (clearing worker ",
+		"of ${agentRowsState.length} included",
+		"of ${total} selected",
+		"reviews`",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("app.js lost %q: unit-bearing names for counts and controls must stay (SC 4.1.2)", want)
+		}
+	}
+}
+
 func TestWebCSRFGuards(t *testing.T) {
 	dir := t.TempDir()
 	base, token, _ := startWebTestServer(t, dir)
