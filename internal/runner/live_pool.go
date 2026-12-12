@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -371,12 +372,28 @@ func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[str
 		if (stopping && (waited || review)) || ((waited || review) && (r.budgetStop.Load() || r.budgetExhausted() != "")) {
 			return agentLease{}, errPoolStopped
 		}
+		if review {
+			r.pendingMu.Lock()
+			if r.live.paused {
+				wake := r.controlWakeLocked()
+				r.pendingMu.Unlock()
+				waited = true
+				r.waitSchedule(ctx, wake, time.Time{})
+				continue
+			}
+		}
 		p := r.lockPool()
 		id, wait, until := p.choose(r.seed, now, route, exclude, only, review && only == "" && len(exclude) == 0)
+		var lease agentLease
 		if id != "" {
 			a := p.agents[id]
 			a.busy++
-			lease := agentLease{id: id, spec: a.spec, bin: a.bin, remaining: max(a.budget-a.tokens, 0), route: route, active: true}
+			lease = agentLease{id: id, spec: a.spec, bin: a.bin, remaining: max(a.budget-a.tokens, 0), route: route, active: true}
+		}
+		if review {
+			r.pendingMu.Unlock()
+		}
+		if id != "" {
 			p.mu.Unlock()
 			return lease, nil
 		}
@@ -490,36 +507,52 @@ func (p *livePool) choose(seed uint64, now time.Time, name string, exclude map[s
 // Rate-limit answers are read only from a failed launch's error or last line.
 var rateLimitAnswer = regexp.MustCompile(`(?i)\b(?:429\s+too many requests|(?:http|status(?: code)?)\s*[:=]?\s*429|rate[ _-]limit[ _-]exceeded|rate_limit_error|too many requests)\b`)
 
-// Provider delays may arrive as header seconds, text, or a structured duration.
-var retryAfterAnswer = regexp.MustCompile(`(?i)\bretry(?:[ _-]?after|[ _-]?delay| in)["']?(?:\s*[:=]\s*|\s+)["']?([0-9][0-9.]*(?:[a-zµμ]+[0-9.]*)*)(?:\s+(milliseconds?|seconds?|minutes?|hours?|ms|s|m|h))?\b`)
+// Bound delays from untrusted output independently of the retry backoff cap.
+const maxProviderCooldown = 24 * time.Hour
 
-func explicitRetryDelay(answer string, limit time.Duration) (time.Duration, bool) {
+const retryAfterPrefix = `(?i)\bretry(?:[ _-]?after|[ _-]?delay| in)["']?(?:\s*[:=]\s*|\s+)["']?`
+
+var (
+	retryAfterAnswer = regexp.MustCompile(retryAfterPrefix + `([0-9.]+(?:[a-zµμ]+[0-9.]*)*)(?:\s+(milliseconds?|seconds?|minutes?|hours?|ms|s|m|h))?\b`)
+	retryAfterDate   = regexp.MustCompile(retryAfterPrefix + `([a-z]+, [0-9]{2}(?: [a-z]{3} [0-9]{4}|-[a-z]{3}-[0-9]{2}) [0-9:]{8} GMT|[a-z]{3} [a-z]{3} [ 0-9][0-9] [0-9:]{8} [0-9]{4})\b`)
+	providerDuration = regexp.MustCompile(`^(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:ns|[uµμ]s|ms|s|m|h))+$`)
+)
+
+func explicitRetryDelay(answer string, now time.Time) (time.Duration, bool) {
+	if match := retryAfterDate.FindStringSubmatch(answer); match != nil {
+		if until, err := http.ParseTime(match[1]); err == nil {
+			return min(max(until.Sub(now), 0), maxProviderCooldown), true
+		}
+	}
 	match := retryAfterAnswer.FindStringSubmatch(answer)
 	if match == nil {
 		return 0, false
 	}
 	value := strings.ToLower(match[1])
-	unit := time.Second
-	switch strings.ToLower(match[2]) {
-	case "ms", "millisecond", "milliseconds":
-		unit = time.Millisecond
-	case "m", "minute", "minutes":
-		unit = time.Minute
-	case "h", "hour", "hours":
-		unit = time.Hour
-	}
-	if n, err := strconv.ParseFloat(value, 64); err == nil {
-		if n >= float64(limit)/float64(unit) {
-			return limit, true
+	if !strings.ContainsAny(value, "abcdefghijklmnopqrstuvwxyzµμ") {
+		switch strings.ToLower(match[2]) {
+		case "ms", "millisecond", "milliseconds":
+			value += "ms"
+		case "m", "minute", "minutes":
+			value += "m"
+		case "h", "hour", "hours":
+			value += "h"
+		default:
+			value += "s"
 		}
-		return time.Duration(n * float64(unit)), true
 	}
-	d, err := time.ParseDuration(value)
-	return min(d, limit), err == nil
+	if !providerDuration.MatchString(value) {
+		return 0, false
+	}
+	delay, err := time.ParseDuration(value)
+	if err != nil {
+		// A duration with valid syntax can fail to parse if it overflows.
+		return maxProviderCooldown, true
+	}
+	return min(delay, maxProviderCooldown), true
 }
 
-func (r *Runner) agentCooldown(pr procResult, route string) (time.Duration, bool) {
-	_, limit := retryDelays()
+func (r *Runner) agentCooldown(pr procResult, route string, now time.Time) (time.Duration, bool) {
 	answers := []string{pr.Note}
 	if pr.Err != nil {
 		answers = append(answers, pr.Err.Error())
@@ -530,7 +563,7 @@ func (r *Runner) agentCooldown(pr procResult, route string) (time.Duration, bool
 	var delay time.Duration
 	var explicit, rateLimited bool
 	for _, answer := range answers {
-		if d, ok := explicitRetryDelay(answer, limit); ok {
+		if d, ok := explicitRetryDelay(answer, now); ok {
 			delay, explicit = max(delay, d), true
 		}
 		rateLimited = rateLimited || rateLimitAnswer.MatchString(answer)
@@ -559,8 +592,9 @@ func (r *Runner) releaseAgent(lease *agentLease, pr procResult, tokens int, over
 	case overBudget || pr.TimedOut || pr.Err != nil || pr.StreamErr != nil || pr.ExitCode != 0:
 		a.failed = saturatingAdd(a.failed, 1)
 		a.streak = saturatingAdd(a.streak, 1)
-		if delay, ok := r.agentCooldown(pr, lease.route); ok {
-			until := r.now().Add(delay)
+		now := r.now()
+		if delay, ok := r.agentCooldown(pr, lease.route, now); ok {
+			until := now.Add(delay)
 			if until.After(a.cooldown) {
 				a.cooldown = until
 			}

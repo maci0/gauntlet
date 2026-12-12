@@ -113,10 +113,10 @@ the dashboard.
 | `4` | Settings | Control dispatch, run limits, and adaptive policies. Reset live overrides or export a command. |
 
 On the dashboard, `space` holds the feed in place while output collects and
-reviews keep running. In Settings, `p` pauses or resumes dispatch. Work already
-in flight can finish. For a shorter pause, select a review or agent, press
-`enter`, choose `pause`, and enter a duration such as `10m`. Leave the
-duration blank to hold it until you resume it.
+reviews keep running. In Settings, `p` pauses or resumes dispatch, including
+reviews waiting for an agent. Work already in flight can finish. For a shorter
+pause, select a review or agent, press `enter`, choose `pause`, and enter a
+duration such as `10m`. Leave it blank to pause until you resume.
 
 In Reviews, press `g` to switch between individual reviews and sets such as
 `all`, `project`, and bundled sets. Press `enter` on a set to enable, disable,
@@ -127,10 +127,12 @@ weight changes the next loop built. Use `next` to move a pending occurrence
 forward or queue one if none is pending. Agent eligibility and routing
 changes apply to future assignments. Adding an agent requires an installed
 executable. Agent types that require startup opt-in still require it.
-Failed launches can put an agent on cooldown based on a reported retry delay
-or rate-limit error. `clear cooldown` clears that timer. An agent that reaches
-its configured consecutive-failure threshold stays ineligible until its
-streak is cleared. `resume` clears both the timer and the streak.
+Agent cooldowns honor provider retry delays and HTTP `Retry-After` dates up
+to 24 hours. Rate-limit errors without a usable hint use the normal retry
+backoff, capped at two minutes.
+Use `clear cooldown` to clear the timer. At the configured consecutive-failure
+threshold, an agent stays ineligible until you clear its streak. `resume`
+clears both the timer and the streak.
 
 In Workers, use `+` / `-` to resize, or choose `jobs` and enter a count from
 1 to 64. A worker that is paused or draining can finish its current review.
