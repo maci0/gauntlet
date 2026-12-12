@@ -295,13 +295,43 @@
     return s.toLowerCase().replace(/ς/g, "σ");
   }
 
-  // Truncate by code point, not UTF-16 code unit: slice(0, n) can cut an
-  // astral character in half, leaving a lone surrogate that renders as
-  // U+FFFD (299 ASCII + one emoji at n=300). Spreading iterates code
-  // points, so both halves of a pair stay or go together.
+  // Truncate by grapheme cluster, not UTF-16 code unit or code point:
+  // slice(0, n) can cut an astral character in half, leaving a lone
+  // surrogate that renders as U+FFFD, and spreading by code point still
+  // cuts a flag (two regional indicators), a ZWJ emoji sequence, or a
+  // base letter from its combining mark, leaving a dangling half. Cut
+  // between clusters so every kept unit is whole.
   function truncateCodePoints(s, n) {
+    if ([...s].length <= n) {
+      return s;
+    }
+    var out = "";
+    var count = 0;
+    var segmenter =
+      typeof Intl !== "undefined" && Intl.Segmenter
+        ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+        : null;
+    if (segmenter) {
+      for (var seg of segmenter.segment(s)) {
+        if (count >= n) {
+          break;
+        }
+        // Multi-code-point clusters (flags, ZWJ sequences, combining
+        // sequences) count once: the Go Clip this mirrors counts code
+        // points of a kept cluster whole or not at all.
+        out += seg.segment;
+        count += [...seg.segment].length;
+        if (count > n) {
+          out = out.slice(0, out.length - seg.segment.length);
+          break;
+        }
+      }
+      return out;
+    }
+    // No Segmenter (older browser): code points, halves of a pair
+    // together, which is still better than a lone surrogate.
     var points = [...s];
-    return points.length <= n ? s : points.slice(0, n).join("");
+    return points.slice(0, n).join("");
   }
 
   function showError(message) {

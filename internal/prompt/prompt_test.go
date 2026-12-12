@@ -1308,6 +1308,50 @@ func TestNonASCIINameNormalizationRoundTrip(t *testing.T) {
 	}
 }
 
+// A --prompt-dir holding both spellings of one stem (NFC and NFD files
+// side by side, as a macOS volume can hand out) stores one identity. The
+// map key is the NFC stem, so the second file used to overwrite the first
+// silently; now the first in directory order wins and a divergent second
+// copy is named in a warning, matching addProjectPrompts.
+func TestPromptsFromDirNFCNFDDuplicateWarnsAndKeepsFirst(t *testing.T) {
+	dir := t.TempDir()
+	nfcStem := "café-review"
+	nfdStem := norm.NFD.String(nfcStem)
+	if nfdStem == nfcStem {
+		t.Fatal("test fixture is not decomposed")
+	}
+	write(t, filepath.Join(dir, nfcStem+".md"), "Your goal is the NFC copy.\n")
+	write(t, filepath.Join(dir, nfdStem+".md"), "Your goal is the NFD copy, different.\n")
+
+	set, warnings, err := DiscoverBundled(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set.Len() != 1 {
+		t.Fatalf("set holds %d reviews %v, want one identity", set.Len(), set.Names())
+	}
+	rev, ok := set.Get(nfcStem)
+	if !ok {
+		t.Fatal("NFC-stored review not found by its NFC name")
+	}
+	body, err := rev.Body()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != "Your goal is the NFC copy.\n" && body != "Your goal is the NFD copy, different.\n" {
+		t.Fatalf("surviving body %q is neither file whole", body)
+	}
+	found := false
+	for _, w := range warnings {
+		if strings.Contains(w, "conflicting duplicate prompt") && strings.Contains(w, nfcStem) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no conflicting-duplicate warning naming %q in %v", nfcStem, warnings)
+	}
+}
+
 func TestPromptSummaryAndDescNormalization(t *testing.T) {
 	nfcText := "café entrée façade"
 	nfdText := norm.NFD.String(nfcText)

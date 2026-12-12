@@ -166,6 +166,20 @@ func promptsFromDir(promptDir string) (map[string]Review, []string, error) {
 			warnings = append(warnings, "ignoring prompt whose name is not printable text: "+normalize.Sanitize(stripInvisible(full)))
 			continue
 		}
+		// NFC and NFD spellings of one stem are one identity on a
+		// case-insensitive or normalization-insensitive volume (macOS
+		// hands out NFD), and Linux dirs can hold both files at once.
+		// The map key is the NFC stem, so a second spelling would
+		// silently overwrite the first; keep the first and say so,
+		// as addProjectPrompts does for duplicates in the tree.
+		if prev, dup := byName[stem]; dup {
+			if !sameFile(prev.Path, full) {
+				warnings = append(warnings, fmt.Sprintf(
+					"conflicting duplicate prompt %q: using %s, ignoring %s",
+					stem, normalize.Sanitize(prev.Path), normalize.Sanitize(full)))
+			}
+			continue
+		}
 		byName[stem] = Review{Name: stem, Path: full, Origin: Dir}
 	}
 	if len(byName) == 0 {
