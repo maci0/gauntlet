@@ -13,15 +13,16 @@ but drops the sqlite driver (see `cmd/gauntlet/help_sqlite.go`).
   isolated worktree sequentially. Later `--max-loops` rounds continue from
   the last pushed tip, reusing a retained checkout or creating a new one.
   Those are the only modes, and each keeps the invariant: no flag lets two
-  agents share a tree. The per-review and lane checkouts live under
-  `.gauntlet/worktrees` in the reviewed repository, gitignored, and a run cuts
-  no other checkout. Three more checkouts share that root: the base snapshot
+  agents share a tree. Every checkout a run cuts lives under
+  `.gauntlet/worktrees` in the reviewed repository, gitignored, and no run
+  cuts one elsewhere: the per-review and lane checkouts, the base snapshot
   a stacked run reads prompts from (`AddSnapshotWorktree`, cut in
   `cmd/gauntlet/stack_preflight.go`), detached at the fetched base so an
   uncommitted or local-only `*-review.md` cannot steer a run that publishes
-  remote-based work; the detached landing checkout (`MergePinned`) a
-  `--jobs-target` land cuts; and the merge-into scratch checkout
-  (`MergeInto`). The other paths it writes are `.gauntlet.lock` at the
+  remote-based work, the detached landing checkout (`MergePinned`) a
+  `--jobs-target` land cuts, the merge-into scratch checkout (`MergeInto`),
+  and the one-shot scratch checkouts the conflict and upstream steps cut
+  (`AddWorktree`). The other paths it writes are `.gauntlet.lock` at the
   reviewed tree's root and the journal under `GAUNTLET_HOME`
   (`~/.local/state/gauntlet/runs` by default).
 - **Never fake data in the dashboard.** Missing is missing (`n/a`, `~`), an
@@ -41,14 +42,20 @@ but drops the sqlite driver (see `cmd/gauntlet/help_sqlite.go`).
   `internal/runner/subject_test.go` pins that, and it holds for commits
   written by hand here too. Two exceptions. A literal identifier the message is
   about: `GAUNTLET_HOME`, `gauntlet pick`, `.gauntlet.lock`. And the refs the
-  runner cuts for itself (`AddWorktree`, `AddStackWorktree`), namespaced
-  `gauntlet/...` and `review/...` so a reviewed repository can list and delete
-  them as a set. That is why a stacked PR body names its base branch: the
+  runner cuts for itself (`AddWorktree`, `AddStackWorktree`, and the
+  `--jobs-target` landing ref), namespaced `gauntlet/...` (`refs/gauntlet/
+  jobs-target/<branch>` parks a landing while its branch is checked out) and
+  `review/...` so a reviewed repository can list and delete them as a set.
+  That is why a stacked PR body names its base branch: the
   reader has to check it out, and GitHub prints it above the diff either way.
 - **A conflicting merge is resolved or keeps its branch.** The conflict step
   may hand it to an agent in a scratch checkout; what comes back unresolved
   stays on its branch. Losing a review's entire output silently is worse than
   a noisy failure.
+- **Never lower a gate to pass it.** `COVER_MIN`, a lint or vet rule, a test,
+  or a pinned tool version in the Makefile is not a knob for a change that
+  fails it: fix the code the gate rejects. The one sanctioned pin change is
+  raising `COVER_MIN` when CI supports it.
 
 ## Build and test
 
@@ -69,15 +76,15 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the release workflow.
   three tag sets. It excludes coverage and the release checks.
 - `make check-scripts` runs version-pinned ruff, `ty check` (with rich's
   type information, every rule at error), and yamllint `--strict` through
-  uvx, plus shellcheck and `node --check` from PATH and the pinned
-  wrangler's site dry run. Rules live in `pyproject.toml` and `.yamllint`.
-  Locally, shellcheck and node version drift warn rather than fail; CI fails on a node pin mismatch.
-  `make check-web` runs pinned Biome through npx as part of `make check-scripts`.
+  uvx, plus shellcheck and `node --check` from PATH, the pinned wrangler's
+  site dry run, and pinned Biome (`make check-web`, through npx). Rules
+  live in `pyproject.toml` and `.yamllint`. Locally, shellcheck and node
+  version drift warn rather than fail; CI fails on a node pin mismatch.
   `make fmt-scripts` applies ruff formatting and `make fmt-web` (Biome).
 - `make check-workflow-shell`, also part of `check-scripts`, extracts every
-  workflow `run:` step under `TMPDIR` and shellchecks it: a `|` block and a
-  one-line command both, while a folded `>` body is refused by name. Finding
-  no body fails, and a new workflow step needs no Makefile change.
+  workflow `run:` step under `TMPDIR` and shellchecks it (a `|` block and a
+  one-line command; a folded `>` body is refused by name, and finding no
+  body fails), so a new workflow step needs no Makefile change.
 - `make check-readme-shell`, also part of `check-scripts`, extracts every
   fenced `sh` block in `README.md` under `TMPDIR` and shellchecks it under
   `-s sh`; finding no block fails.
@@ -109,9 +116,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the release workflow.
 ## Layout
 
 `cmd/gauntlet` is flags and dispatch, and `cmd/sbom` is the release-time
-command behind the `sbom.json` every release ships. Implementation packages live in
-`internal/`.
-No package inside `internal/` imports `ui`, so headless runs do not depend on the dashboard.
+command behind the `sbom.json` every release ships. No package inside
+`internal/` imports `ui`, so headless runs do not depend on the dashboard.
 The layering is pinned in `allowedInternalImports`
 (`cmd/gauntlet/layout_test.go`): a new internal package or a new edge between
 two of them lands there and in `docs/DESIGN.md` in the same change, or
@@ -165,7 +171,7 @@ back, so no cell is transcribed by hand.
   screenshots, regenerated by `scripts/shots.sh` from the renderer's own
   output: `internal/ui/shots_test.go` writes the `.ansi` frames and nothing
   else does, and the script exports and rasterizes them. Refresh them when
-  the screen changes shape; the script needs uv, chromium, ImageMagick,
+  the screen changes shape; the script needs bash, uv, chromium, ImageMagick,
   ffmpeg (for the site's lossless WebP screenshot twins), fontconfig
   (`fc-match`), and the DejaVu Sans Mono and MesloLGS Nerd Font Mono faces
   `render.py` names, and nothing else in the build reads them.

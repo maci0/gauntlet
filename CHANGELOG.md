@@ -25,6 +25,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 ### Fixed
 
 - The dashboard (`gauntlet web`) formats its lists and numbers in the browser's locale instead of byte order and a hard-coded `en-US`: the review list collates by `localeCompare`, every count groups digits through one `Intl.NumberFormat`, sentence starts capitalise a whole code point in the browser's case mapping, and the stylesheet uses logical properties (`margin-inline-start`, `text-align: start`, `border-inline-start`, and the switch thumb travelling toward the inline end) so the layout mirrors under RTL. The strings stay English: the tool has no locale setting, as the CLI's root collation already records.
+- `AGENTS.md` names every checkout a run cuts (including the conflict and
+  upstream scratch checkouts), the `refs/gauntlet/jobs-target/` landing ref,
+  and bash among the screenshot script's prerequisites, and states that a
+  quality gate is never lowered to pass it.
 
 ## 1.65.0
 
