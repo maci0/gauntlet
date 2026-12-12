@@ -1874,10 +1874,11 @@ func listJournalsN(n int) ([]namedJournal, error) {
 }
 
 // rebuildIndex rewrites index.jsonl from every run journal, oldest first, so
-// a later Close still appends. A journal that cannot be read keeps the row the
-// index already has, because Args, ExitCode, and Elapsed are on the row alone:
-// dropping it would spend the only copy of what the journal does not carry, and
-// nothing reconstructs them afterwards. The caller holds the index lock.
+// a later Close still appends. Args, ExitCode, and Elapsed are on the index
+// row alone (only Close writes them), so every rebuilt row carries them
+// forward from the row the index already holds: the fold cannot reconstruct
+// them, and dropping them would spend the only copy. A journal that cannot
+// be read keeps its held row whole. The caller holds the index lock.
 func rebuildIndex() (int, error) {
 	journals, err := listJournals()
 	if err != nil {
@@ -1910,6 +1911,15 @@ func rebuildIndex() (int, error) {
 			// throw the rest of the history away.
 			unread = append(unread, fmt.Errorf("cannot read run %s: %w", journal.id, err))
 			continue
+		}
+		if prev, ok := byID[s.RunID]; ok {
+			// The journal fold rebuilds every counted field, but never
+			// the three only Close wrote. Carry them from the held row
+			// so a rebuild does not strip argv, exit code, and measured
+			// elapsed from every readable run it rewrites.
+			s.Args = prev.Args
+			s.ExitCode = prev.ExitCode
+			s.Elapsed = prev.Elapsed
 		}
 		rows = append(rows, s)
 	}
