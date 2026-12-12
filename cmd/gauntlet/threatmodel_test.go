@@ -105,6 +105,9 @@ func TestThreatModelWorkflowPointersNameTheStep(t *testing.T) {
 		{"vulnscan.yml", "schedule:", 46},
 		{"vulnscan.yml", "GITHUB_TOKEN", 96},
 		{"vulnscan.yml", "make vuln", 117},
+		{"ci.yml", "DEBIAN_FRONTEND=noninteractive apt-get update", 88},
+		{"ci.yml", "HOMEBREW_NO_AUTO_UPDATE=1 brew install", 118},
+		{"release.yml", "DEBIAN_FRONTEND=noninteractive apt-get update", 254},
 	}
 	dir := filepath.Join(root, ".github", "workflows")
 	covered := map[string]bool{}
