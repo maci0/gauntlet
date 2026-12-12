@@ -1249,7 +1249,12 @@
         byName[name].groups.push(groupName);
       }
     }
-    reviewEntries.sort((a, b) => (String(a.review.name) < String(b.review.name) ? -1 : 1));
+    // Locale-aware collation, as the CLI lists get from root collation:
+    // byte order puts "Zebra" before "apple" and every accented or
+    // non-Latin name after every ASCII one, and never returns 0, so two
+    // spellings of one name order arbitrarily. localeCompare has no
+    // locale argument here: the browser's own, next to the digits.
+    reviewEntries.sort((a, b) => String(a.review.name).localeCompare(String(b.review.name)));
 
     var groupStillThere = false;
     setChip("", "All", reviewEntries.length);
@@ -1387,9 +1392,21 @@
     };
   }
 
+  // Capitalise the first whole code point, with the browser's locale:
+  // charAt(0) takes half a surrogate pair (a Deseret or emoji-led name),
+  // and a bare toUpperCase takes the default locale's mapping (i stays i
+  // under tr, where the sentence wants İ).
+  function sentenceCase(s) {
+    if (!s) {
+      return s;
+    }
+    var first = String.fromCodePoint(s.codePointAt(0));
+    return first.toLocaleUpperCase() + s.slice(first.length);
+  }
+
   function renderSummary() {
     var s = summaryParts();
-    var lead = s.reviews.charAt(0).toUpperCase() + s.reviews.slice(1);
+    var lead = sentenceCase(s.reviews);
     var text = `${lead}, shared across ${s.agents}, ${s.pace}. ${s.changes}`;
     // aria-live: rebuild only when the sentence changes, or every live
     // event re-announces it.
@@ -1432,8 +1449,8 @@
       return;
     }
     confirmListEl.textContent = "";
-    confirmRow("Reviews", `${s.reviews.charAt(0).toUpperCase() + s.reviews.slice(1)}.`);
-    confirmRow("Agents", `${s.agents.charAt(0).toUpperCase() + s.agents.slice(1)}, ${s.pace}.`);
+    confirmRow("Reviews", `${sentenceCase(s.reviews)}.`);
+    confirmRow("Agents", `${sentenceCase(s.agents)}, ${s.pace}.`);
     confirmRow("Changes", s.changes);
     confirmRow("Command", argvPreviewEl.textContent || "");
     confirmWarnEl.textContent = "";
@@ -1994,11 +2011,22 @@
     }
   }
 
+  // One browser-locale formatter for every count the page shows: tokens
+  // grouped while finished counts did not, and both under a hard-coded
+  // en-US that read 1,234,567 to a reader whose digits group as 1.234.567.
+  // A missing Intl (an ancient engine) falls back to the plain digits the
+  // counts showed before.
+  var countFormat = null;
+  try {
+    countFormat = new Intl.NumberFormat();
+  } catch (e) {
+    countFormat = null;
+  }
   function fmtCount(n) {
-    return String(n);
+    return countFormat ? countFormat.format(n) : String(n);
   }
   function fmtTokens(n) {
-    return n.toLocaleString("en-US");
+    return fmtCount(n);
   }
 
   // A lane's row is built once and then only its text changes, so the

@@ -534,6 +534,59 @@ func TestWebStaticServesShell(t *testing.T) {
 	}
 }
 
+// The dashboard's lists and numbers are reader-facing formatting, so they
+// follow the browser's locale the way the CLI's lists follow root
+// collation: byte-order sorting puts "Zebra" before "apple" and every
+// non-Latin name last, a hard-coded en-US groups 1.234.567 as 1,234,567,
+// and charAt(0) splits a surrogate pair. Pin the replacements beside the
+// one locale-aware call the page already made.
+func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css, err := webAssets.ReadFile("webassets/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		".localeCompare(",
+		"new Intl.NumberFormat()",
+		"String.fromCodePoint(s.codePointAt(0))",
+		".toLocaleUpperCase()",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("app.js lost %q: review names, counts, and sentence starts must use the browser locale", want)
+		}
+	}
+	for _, bad := range []string{
+		`toLocaleString("en-US")`,
+		".charAt(0).toUpperCase()",
+		"String(a.review.name) < String(b.review.name)",
+	} {
+		if strings.Contains(string(js), bad) {
+			t.Errorf("app.js still uses %q: byte order, a hard-coded locale, or a split surrogate pair", bad)
+		}
+	}
+	// Direction follows the reading direction, not the left edge: every
+	// physical property left in the stylesheet stays on the left under RTL.
+	for _, bad := range []string{
+		"margin-left:", "margin-right:", "padding-left:", "padding-right:",
+		"text-align: left", "text-align: right",
+		"border-left:", "border-right:", "border-left-color:", "border-right-color:",
+		"left: 2px", "right: 0",
+	} {
+		if strings.Contains(string(css), bad) {
+			t.Errorf("app.css still uses %q: use the logical property so the layout mirrors under RTL", bad)
+		}
+	}
+	for _, want := range []string{"margin-inline-start:", "inset-inline-start:", "text-align: start", "text-align: end", "border-inline-start:"} {
+		if !strings.Contains(string(css), want) {
+			t.Errorf("app.css lost %q with the logical-property conversion", want)
+		}
+	}
+}
+
 func TestWebCSRFGuards(t *testing.T) {
 	dir := t.TempDir()
 	base, token, _ := startWebTestServer(t, dir)
