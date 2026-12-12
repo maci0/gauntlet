@@ -22,22 +22,24 @@ func (r *Runner) settingTick(jobs int) {
 		low, known = hostMemoryPressure()
 	}
 	resume, next := s.timedActions(r.now(), jobs, low, known)
+	if next != jobs {
+		if err := r.Control(ControlCommand{Action: "jobs", Value: strconv.Itoa(next)}); err != nil {
+			r.log("Temporary jobs limit: %v", err)
+		} else {
+			s.mu.Lock()
+			s.lastJobs = next
+			if next == s.baseJobs {
+				s.lastJobs = 0
+			}
+			s.mu.Unlock()
+			// Checkpoint the applied cap together with its restoration state.
+			r.progress()
+		}
+	}
 	if resume {
 		if err := r.Control(ControlCommand{Action: "resume"}); err != nil {
 			r.log("Scheduled resume: %v", err)
 		}
-	}
-	if next != jobs {
-		if err := r.Control(ControlCommand{Action: "jobs", Value: strconv.Itoa(next)}); err != nil {
-			r.log("Temporary jobs limit: %v", err)
-			return
-		}
-		s.mu.Lock()
-		s.lastJobs = next
-		if next == s.baseJobs {
-			s.lastJobs = 0
-		}
-		s.mu.Unlock()
 	}
 }
 
@@ -48,8 +50,10 @@ func (r *Runner) startSettingTicks(ctx context.Context) func() {
 		defer close(done)
 		tick := time.NewTicker(250 * time.Millisecond)
 		defer tick.Stop()
-		for !r.dispatchStopped(ctx) {
-			r.settingTick(r.workerJobs())
+		for ctx.Err() == nil && !r.soft.Load() && !r.finish.Load() && !r.budgetStop.Load() {
+			if r.budgetExhausted() == "" {
+				r.settingTick(r.workerJobs())
+			}
 			select {
 			case <-ctx.Done():
 				return

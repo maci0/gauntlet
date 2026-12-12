@@ -757,12 +757,13 @@ func (r *Runner) retry(ctx context.Context, review, note string, terminal bool, 
 	}
 	retries := r.liveLimits().retries
 	label := failed.spec.Label()
-	if attempt < retries && (terminal || terminalAgentFailure(note)) {
+	switch {
+	case attempt < retries && (terminal || terminalAgentFailure(note)):
 		if note != "" {
 			r.logReview(loopNo, laneIdx, review, "Not retrying %s with %s: it stopped for a reason another attempt cannot clear (%s)",
 				review, label, note)
 		}
-	} else if attempt < retries {
+	case attempt < retries:
 		delay := r.backoff(review, attempt)
 		r.logReview(loopNo, laneIdx, review, "Retrying %s with %s in %s (attempt %d of %d)", review, label,
 			humanize.Duration(delay), saturatingAdd(attempt, 2), saturatingAdd(retries, 1))
@@ -771,17 +772,18 @@ func (r *Runner) retry(ctx context.Context, review, note string, terminal bool, 
 		}
 		if attempt < r.liveLimits().retries {
 			lease, err := r.acquireAgent(ctx, review, exclude, failed.id, true)
-			if err == nil {
-				if attempt < r.liveLimits().retries {
-					if !r.resetForRetrySnap(ctx, review, loopNo, laneIdx, wt, snap) {
-						r.releaseAgent(&lease, procResult{Canceled: true}, 0, false)
-						return Result{}, false
-					}
-					return r.runReviewAttempt(ctx, review, loopNo, laneIdx, wt, exclude, lease, firstAttempt, saturatingAdd(attempt, 1), snap), true
+			switch {
+			case err != nil:
+				if !errors.Is(err, context.Canceled) && !errors.Is(err, errPoolStopped) {
+					r.logReview(loopNo, laneIdx, review, "Cannot retry %s with %s: %v", review, label, err)
 				}
+			case attempt >= r.liveLimits().retries:
 				r.releaseAgent(&lease, procResult{Canceled: true}, 0, false)
-			} else if !errors.Is(err, context.Canceled) && !errors.Is(err, errPoolStopped) {
-				r.logReview(loopNo, laneIdx, review, "Cannot retry %s with %s: %v", review, label, err)
+			case !r.resetForRetrySnap(ctx, review, loopNo, laneIdx, wt, snap):
+				r.releaseAgent(&lease, procResult{Canceled: true}, 0, false)
+				return Result{}, false
+			default:
+				return r.runReviewAttempt(ctx, review, loopNo, laneIdx, wt, exclude, lease, firstAttempt, saturatingAdd(attempt, 1), snap), true
 			}
 		}
 	}

@@ -500,21 +500,18 @@ func (r *Runner) waitDispatchDeadline(ctx context.Context, wake <-chan struct{},
 	if runtime := r.liveLimits().runtime; runtime > 0 && r.st != nil {
 		until = earlierDeadline(until, r.st.Start.Add(runtime))
 	}
+	var timer <-chan time.Time
 	if !until.IsZero() {
 		delay := until.Sub(r.now())
 		if delay <= 0 {
 			return
 		}
-		timer, stop := r.bus.timer(delay)
+		var stop func()
+		timer, stop = r.bus.timer(delay)
 		defer stop()
-		select {
-		case <-timer:
-		case <-wake:
-		case <-ctx.Done():
-		}
-		return
 	}
 	select {
+	case <-timer:
 	case <-wake:
 	case <-ctx.Done():
 	}
