@@ -949,9 +949,17 @@ func (m *model) apply(ev runner.Event) {
 		}
 	case runner.EvReviewEnd:
 		r := m.review(ev.Review)
-		r.status = ev.Status
-		r.runs++
-		m.maxRuns = max(m.maxRuns, r.runs)
+		// An empty status is publication metadata recovered without launching
+		// an agent, not an outcome: runner.Stats.fold and the journal index
+		// skip it in their tallies, so the dashboard must not count it, grow
+		// the review's run count, or overwrite its grid status (which would
+		// read as pending). Tokens and elapsed below still fold: fold adds
+		// those before its empty-status return.
+		if ev.Status != "" {
+			r.status = ev.Status
+			r.runs++
+			m.maxRuns = max(m.maxRuns, r.runs)
+		}
 		r.agentLbl = ev.Agent
 		// Cleared first, so a run that reports no usable duration (zero, a
 		// NaN, a value past the nanosecond range) does not leave the previous
@@ -962,7 +970,9 @@ func (m *model) apply(ev runner.Event) {
 		if d, ok := humanize.Seconds(ev.Elapsed); ok {
 			r.elapsed = d
 		}
-		m.counts[string(ev.Status)]++
+		if ev.Status != "" {
+			m.counts[string(ev.Status)]++
+		}
 		m.tokens = boundedToken(m.tokens, ev.Tokens)
 		m.thinking = boundedToken(m.thinking, ev.Thinking)
 		// Saturate like runner.addElapsed: two near-maximum durations from a
@@ -982,7 +992,9 @@ func (m *model) apply(ev runner.Event) {
 		}
 		if l := m.lane(m.laneKey(ev)); l != nil {
 			l.review = ""
-			l.done++
+			if ev.Status != "" {
+				l.done++
+			}
 			l.tokens = boundedToken(l.tokens, ev.Tokens)
 			l.thinkTokens = boundedToken(l.thinkTokens, ev.Thinking)
 			l.liveTokens, l.liveThinking, l.tokenRate = 0, 0, 0

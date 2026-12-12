@@ -767,13 +767,12 @@ func thinkGlyphStill(now, last time.Time, still bool) string {
 // otherCount is how many reviews ended in a status this build does not name.
 // The tally is keyed by the raw status string, so a status a newer binary
 // invented (a run continued across a hot reload) sits in a key nothing reads
-// and the row reads as a clean sweep of fewer reviews than ran. The empty
-// status is not one of them: a review_end with none is publication metadata
-// recovered without launching an agent, which is no outcome to count.
+// and the row reads as a clean sweep of fewer reviews than ran. An empty
+// status never reaches the tally (apply skips it), so it is not one here.
 func (m *model) otherCount() int {
 	n := 0
 	for status, c := range m.counts {
-		if c <= 0 || status == "" {
+		if c <= 0 {
 			continue
 		}
 		switch runner.Status(status) {

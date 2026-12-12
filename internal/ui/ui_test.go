@@ -690,11 +690,21 @@ func TestUnrecognizedStatusReachesTheTally(t *testing.T) {
 		t.Fatalf("minimal tally %q omits the unrecognized outcome", got)
 	}
 	// A review_end with no status is publication metadata recovered without
-	// an agent, not an outcome, so it stays out of the tally.
+	// an agent, not an outcome, so it stays out of the tally and does not
+	// grow the review's run count or overwrite its grid status.
 	m.apply(runner.Event{Kind: runner.EvReviewEnd, Review: "metadata-only",
 		Agent: "claude", Time: base})
 	if got := stripANSI(m.gridTitle(titleRoom)); !strings.Contains(got, "other 1") || strings.Contains(got, "other 2") {
 		t.Fatalf("tally %q counts an empty status as an outcome", got)
+	}
+	if _, bad := m.counts[""]; bad {
+		t.Fatalf("tally holds an empty-status bucket: %v", m.counts)
+	}
+	if r := m.reviews["metadata-only"]; r == nil || r.runs != 0 || r.gridStatus() != statusPending {
+		t.Fatalf("empty status left outcome state: %+v", r)
+	}
+	if got := m.lanes["claude"].done; got != 1 {
+		t.Fatalf("lane done = %d, want 1 (only the deferred outcome)", got)
 	}
 	if got := stripANSI(newModel(demoConfig()).gridTitle(titleRoom)); strings.Contains(got, "other") {
 		t.Fatalf("an empty tally still advertises other outcomes: %q", got)

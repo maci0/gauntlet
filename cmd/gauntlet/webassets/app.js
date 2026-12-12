@@ -2129,18 +2129,26 @@
       case "review_end": {
         var lr = liveLane(ev);
         lr.review = "";
-        lr.done++;
+        // An empty status is publication metadata, not an outcome: the Go
+        // tallies skip it, so it must not count, grow runs, or mark the review.
+        var statusKey = ev.status || "";
+        if (statusKey) {
+          lr.done++;
+        }
         lr.tokens += ev.tokens || 0;
         lr.liveTokens = 0;
         lr.rate = 0;
         if (liveFailed(ev.status)) {
           lr.failed++;
         }
-        var statusKey = ev.status || "";
-        L.counts[statusKey] = (L.counts[statusKey] || 0) + 1;
+        if (statusKey) {
+          L.counts[statusKey] = (L.counts[statusKey] || 0) + 1;
+        }
         L.tokens += ev.tokens || 0;
-        liveMarkReview(ev.review, statusKey, ev.agent);
-        if (live.reviews[ev.review]) {
+        if (statusKey) {
+          liveMarkReview(ev.review, statusKey, ev.agent);
+        }
+        if (statusKey && live.reviews[ev.review]) {
           live.reviews[ev.review].runs++;
         }
         break;
