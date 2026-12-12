@@ -35,7 +35,6 @@ package journal
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -99,8 +98,8 @@ var ErrInvalidRunID = errors.New("invalid run id")
 // guarantee can be tested against pids no live pair could be.
 func runIDFor(now time.Time, pid int) string {
 	// A negative pid has no hex id: %x of -1 is "-1", so the id reads
-	// "<stamp>--1", ValidRunID accepts it, and hexPID refuses the "-1" tail,
-	// dropping same-second numeric order. Clamp to 0, which hexPID reads as
+	// "<stamp>--1", ValidRunID accepts it, and the "-1" tail is not hex,
+	// dropping same-second numeric order. Clamp to 0, which reads as
 	// pid 0. os.Getpid never goes negative; only a stated pid reaches this.
 	return fmt.Sprintf("%s-%x", now.UTC().Format("20060102T150405Z"), max(pid, 0))
 }
@@ -129,17 +128,15 @@ func runIDOrder(a, b string) int {
 
 // runIDKey is one run id's ordering key, computed once per id instead of
 // once per comparison. A listing sort compares each id O(log n) times, and
-// splitRunID plus hexPID revalidate the stamp and reparse the pid on every
-// one of those: at 1k journals that is ~10k validations the key needs only
-// 1k of. The zero key (oka false) orders as plain text, exactly as
-// runIDOrder did before the key existed.
+// splitRunID revalidated the stamp on every one of those: at 1k journals
+// that is ~10k validations the key needs only 1k of. The zero key (gen
+// false) orders as plain text, exactly as runIDOrder did before the key
+// existed.
 type runIDKey struct {
 	id    string
 	stamp string
 	tail  string
-	pid   uint64
-	gen   bool // generated form: stamp/tail/pid below are meaningful
-	pidOK bool
+	gen   bool // generated form: stamp/tail below are meaningful
 }
 
 func keyOf(id string) runIDKey {
@@ -147,8 +144,7 @@ func keyOf(id string) runIDKey {
 	if !ok {
 		return runIDKey{id: id}
 	}
-	pid, pidOK := hexPID(tail)
-	return runIDKey{id: id, stamp: stamp, tail: tail, pid: pid, gen: true, pidOK: pidOK}
+	return runIDKey{id: id, stamp: stamp, tail: tail, gen: true}
 }
 
 func (k runIDKey) compare(o runIDKey) int {
@@ -158,10 +154,59 @@ func (k runIDKey) compare(o runIDKey) int {
 	if k.stamp != o.stamp {
 		return strings.Compare(k.stamp, o.stamp)
 	}
-	if k.pidOK && o.pidOK && k.pid != o.pid {
-		return cmp.Compare(k.pid, o.pid)
+	return compareHexTail(k.tail, o.tail)
+}
+
+// compareHexTail compares two id tails as the hex numbers they spell.
+// A tail wider than a uint64 (or not hex at all) must not fall back to
+// text: text puts "10" before "f" and "zz" after every hex tail, so a
+// same-second ordering read off text would file the wider pid as the
+// older run. Hex tails compare by value at any width (no fixed-width
+// overflow); a non-hex tail sorts after every hex tail of the same
+// stamp, and two of them by text, so the order stays total.
+func compareHexTail(a, b string) int {
+	aHex, bHex := isHexTail(a), isHexTail(b)
+	if aHex != bHex {
+		if aHex {
+			return -1
+		}
+		return 1
 	}
-	return strings.Compare(k.tail, o.tail)
+	if !aHex {
+		return strings.Compare(a, b)
+	}
+	a = strings.TrimLeft(a, "0")
+	b = strings.TrimLeft(b, "0")
+	if a == "" {
+		a = "0"
+	}
+	if b == "" {
+		b = "0"
+	}
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	// Same width, same case-folded digits would tie only when the
+	// spellings differ by case or leading zeros, which the trim above
+	// already removed except for case: fold before comparing.
+	return strings.Compare(strings.ToLower(a), strings.ToLower(b))
+}
+
+// isHexTail reports whether every byte of s is a hex digit.
+func isHexTail(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 // splitRunID returns the instant a generated id carries and the pid after it.
@@ -214,19 +259,6 @@ func stampField(id string, i int) (int, bool) {
 		return 0, false
 	}
 	return int(a-'0')*10 + int(b-'0'), true
-}
-
-// hexPID reads a run id's tail as the pid it is written from. false for a tail
-// that is not hex, which then orders as text.
-func hexPID(tail string) (uint64, bool) {
-	if tail == "" {
-		return 0, false
-	}
-	n, err := strconv.ParseUint(tail, 16, 64)
-	if err != nil {
-		return 0, false
-	}
-	return n, true
 }
 
 // Summary is the one-line record of a finished run, appended to index.jsonl.
