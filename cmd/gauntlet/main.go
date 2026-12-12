@@ -650,7 +650,7 @@ func run(argv []string) (code int) {
 	// rather than from a run that took its locks and then stopped. The check
 	// is the same one buildSemcodeIndex makes, kept beside the flag so the
 	// two cannot disagree about which binary is meant.
-	if opts.semcode && !opts.list && !opts.dryRun && !resumed && agent.Resolve(semcodeIndexer) == "" {
+	if opts.semcode && !opts.list && !opts.dryRun && opts.showPrompt == "" && !resumed && agent.Resolve(semcodeIndexer) == "" {
 		return failExit("usage", fmt.Sprintf("Required tool not found in PATH: %s "+
 			"(named by --semcode; `gauntlet doctor` reports it)", semcodeIndexer))
 	}

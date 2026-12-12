@@ -42,6 +42,36 @@ func TestSemcodeWithoutTheIndexerIsAUsageError(t *testing.T) {
 	}
 }
 
+// --show-prompt only reads prompts, like --list, so it must work on a machine
+// without the indexer too; needsAgents already exempts it, and the indexer
+// gate must exempt it the same way.
+func TestSemcodeShowPromptWithoutTheIndexer(t *testing.T) {
+	dir, _ := gitRepo(t, "package main\n")
+	bindir := t.TempDir()
+	claude := filepath.Join(bindir, "claude")
+	if err := os.WriteFile(claude, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bindir)
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+
+	stdout := captureStdout(t, func() {
+		code, said := captureStderrFor(t, func() int {
+			return run([]string{"--dir", dir, "--semcode", "--agents", "claude", "--show-prompt", "cli-review"})
+		})
+		if code != exitOK {
+			t.Fatalf("showing a prompt without %s exited %d, want %d:\n%s",
+				semcodeIndexer, code, exitOK, said)
+		}
+		if said != "" {
+			t.Errorf("showing a prompt reported the missing helper on stderr:\n%s", said)
+		}
+	})
+	if !strings.Contains(stdout, "clispec") {
+		t.Fatalf("the prompt is missing from stdout:\n%s", stdout[:min(len(stdout), 200)])
+	}
+}
+
 // A dry run launches nothing, so it cannot fail on the missing helper; it says
 // so on stderr instead, where the schedule it printed stays untouched on
 // stdout.
