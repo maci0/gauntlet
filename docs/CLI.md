@@ -101,14 +101,14 @@ every finish counts, whatever its outcome.
 Press `c` in a single-directory `--tui` run. Controls are read-only once the
 run begins finishing. Use `1` through `4` or `tab` and `shift+tab` to switch
 tabs. Move with `up` / `down` or `j` / `k`, filter with `/`, and press
-`enter` on a row to open its actions. `i` shows row details, `H` shows action
-history, and `?` lists shortcuts. Press `c` from the row list to return to
-the dashboard.
+`enter` on a row to open its actions. `i` shows row details, `H` shows the last
+64 recorded control changes, and `?` lists shortcuts. Press `c` from the row
+list to return to the dashboard.
 
 | Key | Tab | Scope |
 |---|---|---|
 | `1` | Reviews | Enable or disable a review, pause or resume it, change its weight, queue it once or next, skip one occurrence, retry its latest failure, or set split count or paths. |
-| `2` | Agents | Add, enable, disable, pause, resume, drain, or remove an agent. Set weights, concurrency limits, model, effort, token budget, or preferred, pinned, excluded, and fallback agents for a review, commit, or conflict resolution. |
+| `2` | Agents | Add, enable, disable, pause, resume, drain, or remove an agent. Set weight, concurrency limit, model, effort, token budget, or failure threshold. Set preferred, pinned, excluded, or fallback agents for a review, commit, or conflict resolution. |
 | `3` | Workers | Pause, resume, or drain an isolated worker, change the worker count, or press `f` to show only the selected lane's feed. On the dashboard, `esc` at the live edge restores all lanes. |
 | `4` | Settings | Control dispatch, run limits, and adaptive policies. Reset live overrides or export a command. |
 
@@ -127,12 +127,18 @@ weight changes the next loop built. Use `next` to move a pending occurrence
 forward or queue one if none is pending. Agent eligibility and routing
 changes apply to future assignments. Adding an agent requires an installed
 executable. Agent types that require startup opt-in still require it.
-Agent cooldowns honor provider retry delays and HTTP `Retry-After` dates up
-to 24 hours. Rate-limit errors without a usable hint use the normal retry
-backoff, capped at two minutes.
-Use `clear cooldown` to clear the timer. At the configured consecutive-failure
-threshold, an agent stays ineligible until you clear its streak. `resume`
-clears both the timer and the streak.
+A failed launch's provider retry delay, including an HTTP `Retry-After` date,
+can put the agent on cooldown for up to 24 hours.
+Rate-limit errors without a usable delay use the normal backoff, capped at two
+minutes. `clear cooldown` clears the timer. The failure threshold counts
+consecutive failures. Use `0` to disable it or `resume` to clear both the
+cooldown and the failure streak.
+
+Review details show queue positions and wait reasons, agent eligibility,
+pending or active merges, retained conflict branches, and up to the five
+latest retained results with status, elapsed time, and line counts when
+available. Queue, eligibility, and branch lists show up to five entries per
+list and count any omitted entries.
 
 In Workers, use `+` / `-` to resize, or choose `jobs` and enter a count from
 1 to 64. A worker that is paused or draining can finish its current review.
@@ -170,8 +176,22 @@ Reset restores launch settings, clears live routing and scheduling overrides,
 and preserves completed work, measured usage, and prior action history.
 Occurrences removed from the current queue stay removed.
 
-`copy command` sends the CLI-representable configuration to a terminal
-that supports OSC 52 clipboard writes. It rejects recognized credentials.
+`copy command` sends a fresh-run command to a terminal that supports OSC 52
+clipboard writes. Both it and `save preset` reject recognized credentials,
+invalid characters, and live settings the CLI cannot reproduce, including:
+
+- Active run, review, agent, or worker pauses, agent cooldowns, queued
+  one-time reviews, pending stacked skips or finish-loop requests, and
+  an already exhausted launch loop limit on a resumed run.
+- Per-review paths, live agent routing, per-agent limits, budgets, and failure
+  thresholds, and non-default weights when multiple agents would be exported.
+- A live USD budget, adaptive policies, scheduled resume, or a temporary
+  worker limit. A lone isolated worker also cannot export as `--jobs=1`,
+  which starts in place.
+
+Export requires at least one selected review and one exportable agent spec
+with no duplicate effective specs. Timeout and runtime must use whole
+seconds, and the attempt timeout must be positive.
 
 ### Saved dashboard presets
 
