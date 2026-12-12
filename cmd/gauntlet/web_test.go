@@ -282,10 +282,21 @@ func TestWebArgvEndpoint(t *testing.T) {
 	}
 }
 
+// Reach validation beyond agent discovery even on a bare build host.
+func webTestAgent(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // The page shows the tree state it read at config load. A file edited after
 // that made the header say "clean" beside a refusal saying the tree was not,
 // so the preview answer carries the probe its refusal was derived from.
 func TestWebArgvReportsTheTreeStateItsRefusalCameFrom(t *testing.T) {
+	webTestAgent(t)
 	dir := t.TempDir()
 	git := func(args ...string) {
 		t.Helper()
@@ -357,6 +368,7 @@ func TestWebArgvEndpointAcceptsWrappedState(t *testing.T) {
 }
 
 func TestWebDryRunEndpoint(t *testing.T) {
+	webTestAgent(t)
 	dir := t.TempDir()
 	base, token, _ := startWebTestServer(t, dir)
 	state := map[string]any{"dir": dir, "once": true, "jobs": 1, "selectedReviews": []string{"sec-review"}}
@@ -378,11 +390,11 @@ func TestWebDryRunEndpoint(t *testing.T) {
 }
 
 func TestWebLaunchGuards(t *testing.T) {
+	webTestAgent(t)
 	dir := t.TempDir()
 	base, token, srv := startWebTestServer(t, dir)
 
-	// Bad suggester is refused by the parser (or blocked earlier when no
-	// agent is installed): either way, refused before anything launches.
+	// Reject an invalid suggester before launch.
 	state := map[string]any{
 		"dir": dir, "once": true, "jobs": 1,
 		"suggestOn": true, "suggestAgent": "notatool",
