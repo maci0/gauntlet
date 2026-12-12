@@ -126,7 +126,7 @@ func Suggest(ctx context.Context, cfg SuggestConfig) ([]prompt.Suggestion, agent
 
 	// One shared ceiling for every try: five agents in a row must not each
 	// get the whole helper budget. With no budget the cap never trips.
-	helperStats, helperCap := helperTally(cfg.TokenBudget, cfg.RunTokens)
+	helperStats, helperCap := helperTally(cfg.TokenBudget, cfg.RunTokens, cfg.Now)
 
 	text := prompt.SuggestPrompt(cfg.Set, cfg.Pool)
 	var lastErr error

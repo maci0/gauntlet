@@ -94,7 +94,7 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 			o.Out(l.Text)
 		}
 	}
-	helperStats, helperCap := helperTally(o.TokenBudget, o.RunTokens)
+	helperStats, helperCap := helperTally(o.TokenBudget, o.RunTokens, o.Now)
 	pr, overBudget := cappedLaunch(ctx, withACP(ctx, procOpts{
 		Tool: o.Agent.Tool, NoSandbox: o.NoSandbox, SandboxWrite: o.SandboxWrite,
 		Argv: argv, Dir: o.Dir, Timeout: timeout,

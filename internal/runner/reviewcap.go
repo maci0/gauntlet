@@ -183,8 +183,15 @@ func cappedLaunch(ctx context.Context, o procOpts, cap *reviewCap, st *Stats) (p
 // its own, with the helper ceiling lowered over the caller's limit. A zero
 // limit means no budget was configured and the cap never trips, so a
 // caller with no --token-budget behaves exactly as before.
-func helperTally(limit int, run *Tokens) (*Stats, *reviewCap) {
-	st := NewStats(time.Now(), run)
+func helperTally(limit int, run *Tokens, now func() time.Time) (*Stats, *reviewCap) {
+	// Optional clock: callers on the run path pass theirs so a seeded
+	// replay stamps helper stats from the run clock, not wall time.
+	// A zero time leaves Start unset, as a test hand-built Stats does.
+	var start time.Time
+	if now != nil {
+		start = now()
+	}
+	st := NewStats(start, run)
 	st.helperStart = st.Tokens()
 	lim, _ := helperBudget(limit, run)
 	cap := newReviewCap(0, nil)

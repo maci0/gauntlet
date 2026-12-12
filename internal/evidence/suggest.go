@@ -1938,11 +1938,14 @@ func markFoundBucketed(s *signals, buckets markBuckets, head []byte) {
 			}
 		}
 	}
-	for c, bucket := range buckets.byFirst {
+	// Ascending byte order, not map order: a counted mark caps at
+	// langMinFiles, so which needle reaches the cap first must not
+	// depend on Go's randomized map iteration if this pass is replayed.
+	for c := range 256 {
 		if !present[c] {
 			continue
 		}
-		for _, m := range bucket {
+		for _, m := range buckets.byFirst[byte(c)] {
 			try(m)
 		}
 	}
