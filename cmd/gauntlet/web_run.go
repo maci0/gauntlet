@@ -64,6 +64,12 @@ func newWebRunState() *webRunState {
 // launch); its mutex guards every field.
 var webRun = newWebRunState()
 
+// maxWebEventSubscribers bounds live SSE subscribers: each holds a
+// buffered channel and a handler goroutine for the connection's life, and
+// an unauthenticated flood (or a reconnect storm) past it is refused
+// rather than growing the registry without bound.
+const maxWebEventSubscribers = 1024
+
 func (s *webRunState) snapshot() map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -145,6 +151,11 @@ func (s *webServer) handleWebCurrentEvents(w http.ResponseWriter, r *http.Reques
 
 	ch := make(chan []byte, 4096)
 	webRun.mu.Lock()
+	if len(webRun.subs) >= maxWebEventSubscribers {
+		webRun.mu.Unlock()
+		writeWebError(w, http.StatusTooManyRequests, "too many event subscribers")
+		return
+	}
 	webRun.subs[ch] = struct{}{}
 	webRun.mu.Unlock()
 	defer func() {

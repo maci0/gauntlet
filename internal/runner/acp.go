@@ -207,9 +207,8 @@ var errArchivedKimi = errors.New("kimi-cli 1.52.0 no longer runs prompts; instal
 // pass. A probe a cancelled context cut short stores nothing: cancellation
 // is this caller's state,
 // not the binary's, and caching its false would misreport every later
-// launch. The cache is process-lifetime and unbounded in entries, but its
-// keys are the handful of agent binaries a run addresses, so the bound is
-// the installed toolset, not input size.
+// launch. The cache is process-lifetime; runProbeCtx bounds each memo at
+// acpProbeMemoMax and drops it whole past the cap.
 type acpProbeKey struct {
 	binary string
 	// stamp is the resolved file's size and modification time, taken at
@@ -230,6 +229,12 @@ var acpProbes = struct {
 	ans   map[acpProbeKey]bool
 	strs  map[acpProbeKey]string
 }{calls: map[acpProbeKey]*acpProbeCall{}, ans: map[acpProbeKey]bool{}, strs: map[acpProbeKey]string{}}
+
+// acpProbeMemoMax bounds each answer memo. A key carries the reviewed
+// tree's dir and PATH, so a run addressing many trees grows the memos for
+// the life of the process; past the cap the memo is dropped whole, the way
+// the dsh and opencode memos are: an entry costs one probe to rebuild.
+const acpProbeMemoMax = 256
 
 // probeStamp fingerprints a binary by size and modification time.
 // Seconds plus nanosecond remainder, not UnixNano: UnixNano overflows
@@ -314,6 +319,9 @@ func runProbeCtx[T any](ctx context.Context, store map[acpProbeKey]T, key acpPro
 		}()
 		acpProbes.Lock()
 		if done {
+			if len(store) >= acpProbeMemoMax {
+				clear(store)
+			}
 			store[key] = v
 		}
 		delete(acpProbes.calls, key)
