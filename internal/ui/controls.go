@@ -425,7 +425,7 @@ func settingValue(row runner.ControlRow) string {
 }
 
 func controlOption(action, target, prompt string) controlChoice {
-	return controlChoice{ControlCommand: runner.ControlCommand{Action: action, Target: target}, prompt: prompt}
+	return controlChoice{Action: action, Target: target, prompt: prompt}
 }
 
 func (m *model) controlShortcut(key string) tea.Cmd {
