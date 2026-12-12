@@ -508,7 +508,11 @@ func hasTopLevelKey(line []byte, key string) bool {
 			return false
 		}
 		i = skipJSONSpace(line, i+1)
-		if equalStringBytes(name, key) {
+		// string(name) == key compares without copying: the compiler
+		// elides the conversion for a comparison against a string, where
+		// bytes.Equal's []byte(key) allocation is what the scan paid per
+		// key skipped.
+		if string(name) == key {
 			return true
 		}
 		i = skipJSONSpace(line, skipJSONValue(line, i))
@@ -548,13 +552,6 @@ func scanJSONBytes(line []byte, i int) ([]byte, int) {
 		}
 	}
 	return line[start:], len(line)
-}
-
-func equalStringBytes(b []byte, s string) bool {
-	// string(b) == s compares without copying: the compiler elides the
-	// conversion for a comparison against a string, where bytes.Equal's
-	// []byte(s) allocation is what the scan paid per key skipped.
-	return string(b) == s
 }
 
 func skipJSONValue(line []byte, i int) int {

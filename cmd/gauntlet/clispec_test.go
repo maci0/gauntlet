@@ -1045,7 +1045,7 @@ func argRefs(t *testing.T, name string, cmd map[string]any) []string {
 		return refs
 	}
 	page := asMap(t, cmd["pagination"], name+" pagination")
-	for _, key := range []string{"offset_arg", "limit_arg", "cursor_arg"} {
+	for _, key := range []string{"offset_arg", "limit_arg"} {
 		if ref, _ := page[key].(string); ref != "" {
 			refs = append(refs, ref)
 		}

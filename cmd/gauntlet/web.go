@@ -477,10 +477,6 @@ func (s *webServer) allowedHost(authority string) bool {
 	return bound != nil && ip.Equal(bound)
 }
 
-func (s *webServer) hostOK(r *http.Request) bool {
-	return s.allowedHost(r.Host)
-}
-
 // waitForRunEnd reports whether no launch is in flight, waiting up to
 // timeout for one to finish. The budget is measured elapsed (the monotonic
 // reading time.Now carries), never a wall-clock deadline: a clock stepped
@@ -527,7 +523,7 @@ func (s *webServer) handleWebNotFound(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
-	if !s.hostOK(r) {
+	if !s.allowedHost(r.Host) {
 		writeWebError(w, http.StatusForbidden, "host not allowed")
 		return
 	}

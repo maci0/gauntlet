@@ -440,11 +440,9 @@ type schemaItems struct {
 }
 
 type schemaPagination struct {
-	Style       string `json:"style"`
-	OffsetArg   string `json:"offset_arg,omitempty"`
-	LimitArg    string `json:"limit_arg,omitempty"`
-	CursorArg   string `json:"cursor_arg,omitempty"`
-	CursorField string `json:"cursor_field,omitempty"`
+	Style     string `json:"style"`
+	OffsetArg string `json:"offset_arg,omitempty"`
+	LimitArg  string `json:"limit_arg,omitempty"`
 }
 
 type schemaCommand struct {
