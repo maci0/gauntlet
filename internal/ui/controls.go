@@ -8,12 +8,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/normalize"
-	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
@@ -25,20 +25,14 @@ const (
 	controlTabCount
 )
 
-var controlTabs = [controlTabCount]string{"Reviews", "Agents", "Workers", "Settings"}
+const controlHistoryPage = "History"
 
-var controlReviewSets = func() []runner.ControlRow {
-	names := prompt.SetNames()
-	rows := make([]runner.ControlRow, 0, len(names))
-	for _, name := range names {
-		rows = append(rows, runner.ControlRow{ID: name, Label: name, Detail: prompt.DynamicSets[name]})
-	}
-	return rows
-}()
+var controlTabs = [controlTabCount]string{"Reviews", "Agents", "Workers", "Settings"}
 
 type controlPanel struct {
 	open, refreshing, pending bool
 	revision                  uint64
+	nextPoll                  time.Time
 	jobs                      int
 	snapshot                  runner.ControlSnapshot
 	tab, cursor               int
@@ -74,10 +68,11 @@ type controlResultMsg struct {
 
 func (m *model) refreshControls() tea.Cmd {
 	p := &m.controls
-	if !p.open || p.refreshing || p.pending {
+	if m.cfg.Controls == nil || p.refreshing || p.pending {
 		return nil
 	}
 	p.refreshing = true
+	p.nextPoll = m.now.Add(time.Second)
 	read, revision := m.cfg.Controls, p.revision
 	return func() tea.Msg { return controlSnapshotMsg{read(), revision} }
 }
@@ -108,7 +103,7 @@ func (p *controlPanel) rows() []runner.ControlRow {
 		p.snapshot.Reviews, p.snapshot.Agents, p.snapshot.Workers, p.snapshot.Settings,
 	}[p.tab]
 	if p.reviewSets {
-		rows = controlReviewSets
+		rows = p.snapshot.Groups
 	}
 	if p.query == "" {
 		return rows
@@ -134,6 +129,11 @@ func (p *controlPanel) rows() []runner.ControlRow {
 
 func (p *controlPanel) setSnapshot(s runner.ControlSnapshot) {
 	row := p.selected()
+	if p.page == controlHistoryPage && !slices.Equal(p.snapshot.History, s.History) {
+		scroll := p.pageScroll
+		p.showPage(controlHistoryPage, s.History)
+		p.pageScroll = scroll
+	}
 	p.snapshot = s
 	rows := p.rows()
 	if row.ID != "" {
@@ -143,6 +143,28 @@ func (p *controlPanel) setSnapshot(s runner.ControlSnapshot) {
 		}
 	}
 	p.cursor = min(p.cursor, max(len(rows)-1, 0))
+}
+
+func (m *model) applyControlSnapshot(snapshot runner.ControlSnapshot) {
+	m.controls.setSnapshot(snapshot)
+	for _, review := range m.reviews {
+		review.schedule = ""
+	}
+	for _, row := range snapshot.Reviews {
+		if row.ID == "" {
+			continue
+		}
+		review := m.reviews[row.ID]
+		if review == nil && (row.Busy > 0 || row.Weight > 0 && (row.State == "enabled" || row.State == "paused")) {
+			review = m.review(row.ID)
+		}
+		if review != nil {
+			switch state := runner.Status(row.State); state {
+			case statusDisabled, statusPaused, statusUnscheduled:
+				review.schedule = state
+			}
+		}
+	}
 }
 
 func (p *controlPanel) selected() runner.ControlRow {
@@ -293,7 +315,7 @@ func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 			}
 		}
 	case "H":
-		p.showPage("History", p.snapshot.History)
+		p.showPage(controlHistoryPage, p.snapshot.History)
 	case "enter":
 		row := p.selected()
 		if menu := p.choices(row); len(menu) > 0 {
@@ -364,7 +386,16 @@ func (p *controlPanel) choices(row runner.ControlRow) []controlChoice {
 				return append([]controlChoice{choice}, slices.Delete(global, i, i+1)...)
 			}
 		}
-		choice := controlOption(row.ID, row.ID, "New value")
+		prompt := "New value"
+		switch row.ID {
+		case "jobs-for":
+			prompt = "N@duration (e.g. 3@15m) or 0"
+		case "resume-at":
+			prompt = "RFC3339 timestamp or 0"
+		case "extend":
+			prompt = "Loops to add"
+		}
+		choice := controlOption(row.ID, row.ID, prompt)
 		choice.Value = settingValue(row)
 		return append([]controlChoice{choice}, global...)
 	}
@@ -390,6 +421,7 @@ func (p *controlPanel) choices(row runner.ControlRow) []controlChoice {
 				option("agent-remove", ""), option("agent-drain", ""),
 				option("agent-weight", "Weight"), option("agent-limit", "Limit"), option("agent-model", "Model"),
 				option("agent-effort", "Effort"), option("agent-retry", ""), option("agent-budget", "Token budget"),
+				option("agent-failure-threshold", "Consecutive failures (0 disables)"),
 			}, choices...)
 		}
 		for _, action := range []string{"agent-prefer", "agent-pin", "agent-exclude", "agent-fallback"} {
@@ -419,9 +451,34 @@ func settingValue(row runner.ControlRow) string {
 	switch row.ID {
 	case "max-loops", "max-reviews":
 		return strconv.Itoa(row.Limit)
-	default:
-		return row.State
+	case "jobs":
+		if row.State == "" {
+			return strconv.Itoa(row.Limit)
+		}
 	}
+	return row.State
+}
+
+func (p *controlPanel) setting(id string) runner.ControlRow {
+	for _, row := range p.snapshot.Settings {
+		if row.ID == id {
+			return row
+		}
+	}
+	return runner.ControlRow{}
+}
+
+func (p *controlPanel) globalPaused() bool {
+	return p.setting("pause").State == "paused"
+}
+
+func (p *controlPanel) workerCount() (int, bool) {
+	row := p.setting("jobs")
+	if row.ID == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(settingValue(row))
+	return n, err == nil && n >= 0
 }
 
 func controlOption(action, target, prompt string) controlChoice {
@@ -475,12 +532,7 @@ func (m *model) controlShortcut(key string) tea.Cmd {
 			(hasState("drained") || hasState("draining") || hasState("failed"))
 		if p.tab == controlSettings {
 			target = ""
-			for _, setting := range p.snapshot.Settings {
-				if setting.ID == "pause" {
-					paused = setting.State == "paused"
-					break
-				}
-			}
+			paused = p.globalPaused()
 		}
 		if paused {
 			action = prefix + "resume"
@@ -517,24 +569,9 @@ func (m *model) adjustControl(row runner.ControlRow, increase bool) tea.Cmd {
 		if p.tab == controlSettings && row.ID != "jobs" {
 			return nil
 		}
-		// The jobs setting tracks the requested count while workers drain.
-		value = 0
-		for _, setting := range p.snapshot.Settings {
-			if setting.ID != "jobs" {
-				continue
-			}
-			for _, s := range []string{setting.State, setting.Detail} {
-				if n, err := strconv.Atoi(s); err == nil {
-					value = n
-					break
-				}
-			}
-			if value == 0 {
-				value = setting.Limit
-			}
-			break
-		}
-		if value < 1 {
+		var known bool
+		value, known = p.workerCount()
+		if !known {
 			for _, worker := range p.snapshot.Workers {
 				if worker.State != "drained" && worker.State != "draining" {
 					value++

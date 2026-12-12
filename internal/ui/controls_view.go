@@ -181,6 +181,9 @@ func controlSummary(tab int, row runner.ControlRow) string {
 	switch tab {
 	case controlSettings:
 		state = normalize.Display(settingValue(row))
+		if row.ID == "finish-loop" && row.State == "pending" {
+			state += " · loop " + itoa(row.Limit)
+		}
 	case controlReviews, controlAgents:
 		state = strings.TrimSpace(state + "  weight " + itoa(row.Weight))
 	}

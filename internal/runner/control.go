@@ -29,8 +29,8 @@ type ControlRow struct {
 
 // ControlSnapshot contains the current live controls and their history.
 type ControlSnapshot struct {
-	Reviews, Agents, Workers, Settings []ControlRow
-	History                            []string
+	Reviews, Groups, Agents, Workers, Settings []ControlRow
+	History                                    []string
 }
 
 // liveControl is guarded by pendingMu, including reads of its limits.
@@ -98,8 +98,13 @@ func (r *Runner) Control(c ControlCommand) error {
 
 func (r *Runner) Controls() ControlSnapshot {
 	reviews, settings := r.scheduleRows()
+	names := prompt.SetNames()
+	groups := make([]ControlRow, 0, len(names))
+	for _, name := range names {
+		groups = append(groups, ControlRow{ID: name, Label: name, Detail: prompt.DynamicSets[name]})
+	}
 	return ControlSnapshot{
-		Reviews: reviews, Agents: r.agentRows(), Workers: r.workerRows(),
+		Reviews: reviews, Groups: groups, Agents: r.agentRows(), Workers: r.workerRows(),
 		Settings: append(settings, r.settingRows()...), History: r.controlHistory(),
 	}
 }

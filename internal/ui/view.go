@@ -210,6 +210,15 @@ func (m *model) renderHeader() string {
 	mode := "sequential"
 	if m.cfg.StackedPRs {
 		mode = "stacked PRs"
+	} else if jobs, known := m.controls.workerCount(); known {
+		switch {
+		case jobs == 1:
+			if len(m.controls.snapshot.Workers) != 0 || m.cfg.Jobs > 1 {
+				mode = "1 worker"
+			}
+		default:
+			mode = itoa(jobs) + " workers"
+		}
 	} else if m.cfg.Jobs > 1 {
 		mode = itoa(m.cfg.Jobs) + "×lane"
 	}
@@ -289,6 +298,8 @@ func (m *model) stateLabel() (string, paletteStyle) {
 		return "● RELOADING", paletteInfo
 	case m.paused:
 		return "‖ FEED PAUSED", paletteWarn
+	case m.controls.globalPaused():
+		return "‖ RUN PAUSED", paletteWarn
 	default:
 		return "● RUNNING", paletteOK
 	}
@@ -829,7 +840,8 @@ func (m *model) renderGrid(w, h int) string {
 	inRow := 0
 	for _, name := range names {
 		r := m.reviews[name]
-		glyph, col := statusGlyph(r.status)
+		status := r.gridStatus()
+		glyph, col := statusGlyph(status)
 		count := ""
 		countW := 0
 		if r.runs > 0 {
@@ -856,7 +868,7 @@ func (m *model) renderGrid(w, h int) string {
 			cached = false
 		}
 		cell := styled(col, glyph) + " "
-		switch r.status {
+		switch status {
 		case statusRunning:
 			cell += styled(m.hues.get(r.agentLbl), short)
 		case statusPending:
@@ -1474,6 +1486,9 @@ func (m *model) helpLines() []string {
 		"",
 		renderPalette(paletteDim, "  Review glyphs: · pending  ▸ running  ✓ ok  ✗ fail  ⧖ timeout  ⑂ merge conflict  – skipped  ␘ interrupted  ? other"),
 	)
+	if m.cfg.Controls != nil {
+		lines = append(lines, "  Scheduling glyphs: ⊘ disabled  ‖ paused  ○ unscheduled")
+	}
 	// The grid is the run's roster, and a cell is one column wide: a review
 	// whose name is longer than that is drawn with a cut, and the feed trims
 	// the same name to sixteen columns on every line. The overlay is the one
@@ -1511,9 +1526,16 @@ func (m *model) reviewLines() []string {
 	lines := []string{"", renderPalette(paletteTitle, "Reviews")}
 	for _, name := range names {
 		r := m.reviews[name]
-		glyph, col := statusGlyph(r.status)
+		glyph, col := statusGlyph(r.gridStatus())
+		state := string(r.status)
+		if r.schedule != "" {
+			state = string(r.schedule)
+			if r.status != statusPending {
+				state += " (" + string(r.status) + ")"
+			}
+		}
 		lines = append(lines, "  "+styled(col, glyph)+" "+reviewShort(name)+
-			"  "+renderPalette(paletteDim, string(r.status)))
+			"  "+renderPalette(paletteDim, state))
 	}
 	return lines
 }

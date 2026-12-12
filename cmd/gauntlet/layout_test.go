@@ -44,7 +44,7 @@ var allowedInternalImports = map[string][]string{
 	"internal/sbom":       {"internal/runx"},
 	"internal/streamjson": {},
 	"internal/telemetry":  {"internal/humanize", "internal/runner"},
-	"internal/ui":         {"internal/envx", "internal/fuzzy", "internal/humanize", "internal/normalize", "internal/runner"},
+	"internal/ui":         {"internal/agent", "internal/envx", "internal/fuzzy", "internal/humanize", "internal/normalize", "internal/prompt", "internal/runner"},
 }
 
 // TestInternalImportGraph fails when a package imports another against the

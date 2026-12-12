@@ -284,6 +284,12 @@ func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {
 		return "·", cFaint
 	case statusRunning:
 		return "▸", cCyan
+	case statusDisabled:
+		return "⊘", cDim
+	case statusPaused:
+		return "‖", cYellow
+	case statusUnscheduled:
+		return "○", cDim
 	case runner.StatusOK:
 		return "✓", cGreen
 	case runner.StatusFail:
