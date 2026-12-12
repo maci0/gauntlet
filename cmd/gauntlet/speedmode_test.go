@@ -191,10 +191,11 @@ func figureChangingSpeedFlags(flags []speedFlag) bool {
 // version would name it), GOFIPS140 other than off (the Makefile
 // closes it off; a non-off selection is recorded and named beside the
 // version, but the shipped off build records no line), a non-empty
-// GODEBUG or GOMAXPROCS (runtime settings the test binary reads, so
-// the figure times a workload the shipped binary never runs; no
-// Makefile pin closes either door, as in makefile_test.go's bench
-// scan), GOENV other than off (a go env file the shipped bench's
+// GODEBUG, GOMAXPROCS, GOGC, GOMEMLIMIT, GOTRACEBACK or GORACE
+// (runtime settings the test binary reads, so the figure times a
+// workload the shipped binary never runs; the Makefile pins each
+// empty, as in makefile_test.go's bench scan), GOENV other than off
+// (a go env file the shipped bench's
 // GOENV=off pin closes; any other value, empty included, reopens
 // GOAMD64/GOEXPERIMENT/CGO_ENABLED defaults from that file), or
 // GOFLAGS carrying an instrumentation, figure-changing, or
@@ -203,8 +204,9 @@ func figureChangingSpeedFlags(flags []speedFlag) bool {
 // the same door makefile_test.go's bench scan covers; a script or
 // workflow line is judged here because no Makefile pin
 // (override GOFLAGS := -mod=readonly) covers it. An empty
-// GOEXPERIMENT=, an empty GODEBUG=/GOMAXPROCS=, CGO_ENABLED=0, and
-// GOENV=off stay accepted, as there.
+// GOEXPERIMENT=, an empty GODEBUG=/GOMAXPROCS=/GOGC=/GOMEMLIMIT=/
+// GOTRACEBACK=/GORACE=, CGO_ENABLED=0, and GOENV=off stay accepted,
+// as there.
 //
 // The value is read off the raw line, not a quote-split field: the
 // shell binds CGO_ENABLED="1" to 1, so a FieldsFunc split on the
@@ -217,9 +219,13 @@ func speedLineBuildEnvInstrumented(line string) bool {
 		{"CGO_ENABLED", "!=0"}, // any value but "0" enables cgo, empty included
 		{"GOEXPERIMENT", ""},   // any non-empty value is bad; "" is the accept
 		{"GOFIPS140", "!=off"},
-		{"GODEBUG", ""},    // any non-empty value retimes the workload
-		{"GOMAXPROCS", ""}, // any non-empty value pins the pool
-		{"GOENV", "!=off"}, // any value but "off" reopens the env file
+		{"GODEBUG", ""},     // any non-empty value retimes the workload
+		{"GOMAXPROCS", ""},  // any non-empty value pins the pool
+		{"GOGC", ""},        // any non-empty value paces the collector the figure runs under
+		{"GOMEMLIMIT", ""},  // any non-empty value paces the collector the figure runs under
+		{"GOTRACEBACK", ""}, // any non-empty value changes the test binary's runtime reporting
+		{"GORACE", ""},      // any non-empty value sets the race detector's reporting
+		{"GOENV", "!=off"},  // any value but "off" reopens the env file
 	} {
 		rest := line
 		for {
@@ -657,6 +663,16 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"gomaxprocs quoted beside bench", `GOMAXPROCS="2" $(GO) test -bench=. ./...`, true},
 		{"gomaxprocs empty beside bench", "GOMAXPROCS= $(GO) test -bench=. ./...", false},
 		{"gomaxprocs make assignment beside bench", "GOMAXPROCS := 1 $(GO) test -bench=. ./...", true},
+		{"gogc off beside bench", "GOGC=off $(GO) test -bench=. ./...", true},
+		{"gogc quoted beside bench", `GOGC="off" $(GO) test -bench=. ./...`, true},
+		{"gogc empty beside bench", "GOGC= $(GO) test -bench=. ./...", false},
+		{"gogc make assignment beside bench", "GOGC := off $(GO) test -bench=. ./...", true},
+		{"gomemlimit beside bench", "GOMEMLIMIT=512MiB $(GO) test -bench=. ./...", true},
+		{"gomemlimit empty beside bench", "GOMEMLIMIT= $(GO) test -bench=. ./...", false},
+		{"gotraceback beside bench", "GOTRACEBACK=all $(GO) test -bench=. ./...", true},
+		{"gotraceback empty beside bench", "GOTRACEBACK= $(GO) test -bench=. ./...", false},
+		{"gorace beside bench", "GORACE=history_size=1 $(GO) test -bench=. ./...", true},
+		{"gorace empty beside bench", "GORACE= $(GO) test -bench=. ./...", false},
 		{"goenv file beside bench", "GOENV=/tmp/go/env $(GO) test -bench=. ./...", true},
 		{"goenv empty beside bench", "GOENV= $(GO) test -bench=. ./...", true},
 		{"goenv off beside bench", "GOENV=off $(GO) test -bench=. ./...", false},

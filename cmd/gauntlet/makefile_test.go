@@ -3005,11 +3005,12 @@ func benchLineGOFLAGSInstrumented(line string) bool {
 // pins do not close, because a shell assignment beside the command
 // wins over the exported value, where GOENV=off and the pins cover
 // the env file and the command line), a non-empty GODEBUG,
-// GOMAXPROCS, GOGC or GOMEMLIMIT (runtime settings the test binary
-// reads, so the figure times a workload the shipped binary never
-// runs; GOGC=off never collects, so allocation work the shipped
-// binary pays for vanishes from the figure, and a quiet GOGC or a
-// tight GOMEMLIMIT charges collection it never takes). The bench line's own
+// GOMAXPROCS, GOGC, GOMEMLIMIT, GOTRACEBACK or GORACE (runtime
+// settings the test binary reads, so the figure times a workload the
+// shipped binary never runs; GOGC=off never collects, so allocation
+// work the shipped binary pays for vanishes from the figure, and a
+// quiet GOGC or a tight GOMEMLIMIT charges collection it never
+// takes). The bench line's own
 // CGO_ENABLED=0 pin, an empty GOEXPERIMENT=, and the shipped levels
 // stay accepted; only a self-expansion ($(GOAMD64), ${GOAMD64})
 // stays accepted, its effective value being the probe's job: a
@@ -3101,6 +3102,17 @@ func benchLineBuildEnv(line string) bool {
 		return true
 	}
 	if anyValue("GOMEMLIMIT=", func(v string) bool { return v != "" }) {
+		return true
+	}
+	// GOTRACEBACK and GORACE are read by the test binary at startup the
+	// same way: GOTRACEBACK sets its crash reporting and GORACE the
+	// race detector's own, so a prefix beside the bench figure changes
+	// the runtime the figure runs under. An empty value sets nothing
+	// and stays accepted, as above.
+	if anyValue("GOTRACEBACK=", func(v string) bool { return v != "" }) {
+		return true
+	}
+	if anyValue("GORACE=", func(v string) bool { return v != "" }) {
 		return true
 	}
 	for _, level := range []struct{ key, name, want string }{
@@ -3294,6 +3306,10 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		{"gogc empty beside bench", "GOGC= $(GO) test -bench=. ./...", false},
 		{"gomemlimit beside bench", "GOMEMLIMIT=100MiB $(GO) test -bench=. ./...", true},
 		{"gomemlimit empty beside bench", "GOMEMLIMIT= $(GO) test -bench=. ./...", false},
+		{"gotraceback beside bench", "GOTRACEBACK=all $(GO) test -bench=. ./...", true},
+		{"gotraceback empty beside bench", "GOTRACEBACK= $(GO) test -bench=. ./...", false},
+		{"gorace beside bench", "GORACE=history_size=1 $(GO) test -bench=. ./...", true},
+		{"gorace empty beside bench", "GORACE= $(GO) test -bench=. ./...", false},
 		// -tags, -exec, and -short change the program, its runner, or
 		// its workload without instrumenting it, so the name scan
 		// passed them as shipped-mode figures; the environment

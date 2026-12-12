@@ -130,6 +130,26 @@ override GOEXPERIMENT :=
 export GOEXPERIMENT
 override GOFIPS140 := off
 export GOFIPS140
+# Runtime pacing the test binary reads at startup, closed for the bench
+# figure: GOGC/GOMEMLIMIT set the collector the timed workload runs under
+# (GOGC=off never collects), GODEBUG/GOMAXPROCS retime or pin the pool,
+# GOTRACEBACK sets its crash output, and GORACE sets the race detector's
+# own reporting. Empty is each setting's own default, so closing them
+# here changes no shipped build; `make bench` refuses a non-empty
+# TESTFLAGS beside its figure instead, and these pins keep an ambient
+# export from retiming it silently.
+override GOGC :=
+export GOGC
+override GOMEMLIMIT :=
+export GOMEMLIMIT
+override GODEBUG :=
+export GODEBUG
+override GOMAXPROCS :=
+export GOMAXPROCS
+override GOTRACEBACK :=
+export GOTRACEBACK
+override GORACE :=
+export GORACE
 # Reading an agent's own session transcript is on by default: it lives in
 # toktop, costs one pure-Go dependency, and is the only source of counts for
 # agents that print none. `sqlite` is on for the same reason: crush and
