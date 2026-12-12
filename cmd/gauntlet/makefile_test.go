@@ -3358,10 +3358,12 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 	// that sibling's line satisfy the named parent, so a dropped /100
 	// sub-case passed beside the sibling's figure. A slash pattern must
 	// require a timed Root/sub line (the exact root plus the slash);
-	// a bare pattern keeps the root check.
+	// a bare pattern keeps the root check. The slash is found in the
+	// shell pattern (`$$pat`): the make expansion `$(pat)` is empty, so
+	// a check keyed on it never sees the slash and accepts any child.
 	recipe := makefileRecipe(text, "bench")
 	for _, want := range []string{
-		"pat ~ /\\//",
+		"slash = index(pat, \"/\")",
 		"ranline[name]",
 		"prefix = r \"/\"",
 		"index(k, prefix)",

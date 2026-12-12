@@ -289,6 +289,7 @@ func BenchmarkParseMetadata(b *testing.B) {
 	}
 	b.SetBytes(int64(len(line)))
 	b.ReportAllocs()
+	b.ResetTimer()
 	for b.Loop() {
 		ev, ok := Parse(line)
 		if !ok {
@@ -588,6 +589,7 @@ func BenchmarkParse(b *testing.B) {
 			parseSink = tc.want
 			b.SetBytes(int64(len(tc.line)))
 			b.ReportAllocs()
+			b.ResetTimer()
 			for b.Loop() {
 				ev, ok := Parse(tc.line)
 				if !ok {
@@ -637,6 +639,7 @@ func BenchmarkDecoderParseString(b *testing.B) {
 			parseSink = tc.want
 			b.SetBytes(int64(len(tc.line)))
 			b.ReportAllocs()
+			b.ResetTimer()
 			for b.Loop() {
 				ev, ok := dec.ParseString(tc.line)
 				if !ok {

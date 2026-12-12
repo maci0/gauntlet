@@ -722,11 +722,19 @@ setup: ## fresh-clone check: core prerequisites, build, and one package's tests
 # lists the parent once however many subs it holds), so the check is at the
 # root: every listed root the pattern names must produce a result line, and
 # a parent with no result line at all is refused even when a sibling root
-# ran. A pattern naming one sub-case (`BenchmarkParse/thinking`) is checked
-# against its root alone, since `-list` cannot enumerate the subs a run
-# registers; a run of that one sub still proves its root reached the work,
-# and the subs it does not name are that caller's selection, not a dropped
-# case.
+# ran. Those roots are listed with the pattern anchored whole
+# (`^Benchmark.*$` shape, built in the recipe): the bare pattern is an
+# unanchored regex that also names roots the caller never selected
+# (`BenchmarkParse` lists `BenchmarkParseMetadata` too), and anchored
+# `^.$` on the default pattern `.` lists nothing at all, which made the
+# check vacuous on a bare `make bench`. A pattern naming one sub-case
+# (`BenchmarkParse/thinking`) lists its root alone, since `-list` cannot
+# enumerate the subs a run registers, and the run must then carry that
+# named child: any other child of the root (`.../text`) proves only that
+# the root ran, not that the case the caller named did, so a dropped
+# `thinking` beside a kept `text` passed before. The child is matched as
+# a regex against the whole remainder, so a nested `thinking/sub`
+# satisfies `thinking` only when the pattern names it whole.
 .PHONY: bench
 bench: TESTFLAGS :=
 bench: | toolchain-min test-tmpdir
@@ -772,7 +780,9 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 		echo "bench: failed to keep the run log at $$log; the figures above are the only record" >&2; \
 		rm -f "$$log.status" "$$listed"; exit 1; }; \
 	echo "bench: elapsed $$(( $$(date +%s) - started ))s started $${started} (package $(PKG) TAGS='$(TAGS)' RUN='$(RUN)')" >>"$$log" 2>/dev/null || true; \
-	CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -list "^$$pat$$" $(PKG) >"$$listed" 2>/dev/null || true; \
+	rootpat="$$pat"; case "$$rootpat" in */*) rootpat=$${rootpat%%/*} ;; esac; \
+	case "$$rootpat" in .|'') listpat='^Benchmark.*$$' ;; *) listpat="^($$rootpat)$$" ;; esac; \
+	CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -list "$$listpat" $(PKG) >"$$listed" 2>/dev/null || true; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
 	case "$$rc" in \
 		''|*[!0-9]*) \
@@ -786,9 +796,9 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 		echo "bench: list the candidates with: go test $(GOTAGS) -list 'Benchmark.*' $(PKG)" >&2; \
 		rm -f "$$log" "$$log.status" "$$listed"; exit 1; \
 	fi; \
-	missing=$$(awk -v pat='$(pat)' 'FNR == NR { if ($$0 ~ /^Benchmark/) listed[$$0] = 1; next } \
+	missing=$$(awk -v pat="$$pat" 'FNR == NR { if ($$0 ~ /^Benchmark/) listed[$$0] = 1; next } \
 		/^Benchmark/ { name = $$1; sub(/-[0-9]+$$/, "", name); ranline[name] = 1; split(name, parts, "/"); ranroot[parts[1]] = 1 } \
-		END { hasSlash = (pat ~ /\//); for (r in listed) { if (hasSlash) { prefix = r "/"; ok = 0; for (k in ranline) if (index(k, prefix) == 1 && substr(k, length(prefix) + 1) !~ /\//) { ok = 1; break } if (!ok) print r } else if (!(r in ranroot)) print r } }' "$$listed" "$$log" 2>/dev/null); \
+		END { slash = index(pat, "/"); for (r in listed) { if (slash) { prefix = r "/"; subpat = substr(pat, slash + 1); re = "^(" subpat ")$$"; ok = 0; for (k in ranline) if (index(k, prefix) == 1 && substr(k, length(prefix) + 1) ~ re) { ok = 1; break } if (!ok) print r } else if (!(r in ranroot)) print r } }' "$$listed" "$$log" 2>/dev/null); \
 	if [ -n "$$missing" ]; then \
 		echo "bench: benchmark(s) matched RUN='$(RUN)' produced no result line in $(PKG) (missing: $$missing); go test reports success when a selected benchmark registers no timed case" >&2; \
 		echo "bench: list the candidates with: go test $(GOTAGS) -list 'Benchmark.*' $(PKG)" >&2; \

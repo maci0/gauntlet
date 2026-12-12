@@ -626,14 +626,35 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	// whose sub-benchmark never registered whenever any other line ran,
 	// reading a dropped case as a green timed run. The check compares the
 	// `-list` roots for the same pattern against the roots in the log.
+	// The listing pattern is anchored whole around the root part only:
+	// the old `-list "^$pat$"` anchored a slash pattern (`^BenchmarkParse/
+	// thinking$`, which `-list` never enumerates) and the default `.`
+	// (`^.$`, one-character names), so the check listed nothing and
+	// passed vacuously; and the awk that read it took `$(pat)` (make,
+	// empty) instead of `$$pat` (the shell pattern), so a slash run
+	// accepted any child of the root, including a kept `text` beside a
+	// dropped `thinking`. Pin the shell-variable forms the expansion
+	// must carry: the anchored root listing (`listpat`, with the bare
+	// `^Benchmark.*$` default) and the awk pattern from `$$pat`. The
+	// golden-listing half (`-list 'Benchmark.*'`) stays the hint the
+	// refusal prints.
 	for _, pat := range []string{"BenchmarkParse", "BenchmarkParse/thinking", "BenchmarkParse|BenchmarkDecoderParseString"} {
 		got := dryRun("bench", "PKG=./internal/streamjson", "RUN="+pat)
-		if !strings.Contains(got, "-list \"^$pat$\"") {
-			t.Fatalf("make bench must enumerate the roots RUN=%q names before timing, so a root with no result line is refused:\n%s", pat, got)
+		if !strings.Contains(got, "listpat") || !strings.Contains(got, `-list "$$listpat"`) && !strings.Contains(got, `-list "$listpat"`) {
+			t.Fatalf("make bench must enumerate the roots RUN=%q names with the anchored listing, so a root with no result line is refused:\n%s", pat, got)
+		}
+		if strings.Contains(got, "-list \"^$pat$\"") {
+			t.Fatalf("make bench must not anchor the whole RUN pattern for -list: a slash pattern or the default '.' lists nothing there and the missing check passes vacuously (RUN=%q):\n%s", pat, got)
+		}
+		if !strings.Contains(got, `awk -v pat="$pat"`) {
+			t.Fatalf("make bench must pass the shell pattern to the missing awk as $$pat, not the empty make variable (RUN=%q):\n%s", pat, got)
 		}
 		if !strings.Contains(got, "produced no result line") || !strings.Contains(got, "listed") {
 			t.Fatalf("make bench must refuse a matched root that produced no result line (RUN=%q):\n%s", pat, got)
 		}
+	}
+	if got := dryRun("bench", "PKG=./internal/streamjson"); !strings.Contains(got, "listpat='^Benchmark.*$'") {
+		t.Fatalf("make bench with no RUN must list every Benchmark root for the missing check, not the one-character names '^.$' names:\n%s", got)
 	}
 
 	// The instrumented gates keep their instrumentation; the guard above
