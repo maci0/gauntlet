@@ -1,17 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="gauntlet mark">
   <title>gauntlet mark</title>
-  <defs>
-    <linearGradient id="beam" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#0e96a8" stop-opacity="0.25" />
-      <stop offset="30%" stop-color="#0e96a8" />
-      <stop offset="100%" stop-color="#38e4f0" />
-    </linearGradient>
-    <linearGradient id="beamCore" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#c4fbff" stop-opacity="0" />
-      <stop offset="40%" stop-color="#c4fbff" stop-opacity="0.75" />
-      <stop offset="100%" stop-color="#c4fbff" stop-opacity="0.95" />
-    </linearGradient>
-  </defs>
   <g>
     <g id="row">
       <g id="blade">
@@ -24,7 +12,6 @@
       <use href="#blade" x="72" />
     </g>
     <use href="#row" transform="translate(0 128) scale(1 -1)" />
-    <path d="M4 60 H100 L93 50 L124 64 L93 78 L100 68 H4 Z" fill="url(#beam)" />
-    <path d="M18 62.5 H106 L116 64 L106 65.5 H18 Z" fill="url(#beamCore)" />
+    <path d="M4 60 H100 L93 50 L124 64 L93 78 L100 68 H4 Z" fill="#0e96a8" />
   </g>
 </svg>

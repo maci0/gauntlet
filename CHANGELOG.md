@@ -30,6 +30,17 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Changed
+
+- The mark, wordmark, and app icon now draw the path arrow in the flat mark
+  teal (`#0e96a8`, `#0b7684` on the light wordmark) instead of a beam
+  gradient to a bright cyan with a pale core and, on the icon, a radial
+  glow and rim gradient: one hue, already pinned across the site, the
+  dashboard wordmark, and the page accent, in every surface that draws it.
+  The `gauntlet web` favicon is the same blade mark the site ships, not a
+  separate line drawing of it. The site's share card names its image and
+  carries the same title, description, and image on the Twitter card.
+
 ### Fixed
 
 - A `Signals:` value carrying the decomposed capital I (the NFD spelling of
