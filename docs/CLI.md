@@ -98,27 +98,50 @@ every finish counts, whatever its outcome.
 
 ### Runtime controls
 
-While a `--tui` run is active, press `c` and choose a tab.
+Press `c` in a single-directory `--tui` run. Controls are read-only once the
+run begins finishing. Use `1` through `4` or `tab` and `shift+tab` to switch
+tabs. Move with `up` / `down` or `j` / `k`, filter with `/`, and press
+`enter` on a row to open its actions. `i` shows row details, `H` shows action
+history, and `?` lists shortcuts. Press `c` from the row list to return to
+the dashboard.
 
 | Key | Tab | Scope |
 |---|---|---|
-| `1` | Reviews | Scheduling by review |
-| `2` | Agents | Eligibility by agent |
-| `3` | Workers | Parallel review workers |
-| `4` | Settings | Run settings |
+| `1` | Reviews | Enable or disable a review, pause or resume it, change its weight, queue it once or next, skip one occurrence, retry its latest failure, or set split count or paths. |
+| `2` | Agents | Add, enable, disable, pause, resume, drain, or remove an agent. Set weights, concurrency limits, model, effort, token budget, or preferred, pinned, excluded, and fallback agents for a review, commit, or conflict resolution. |
+| `3` | Workers | Pause, resume, or drain an isolated worker, change the worker count, or press `f` to show only the selected lane's feed. On the dashboard, `esc` at the live edge restores all lanes. |
+| `4` | Settings | Pause or resume dispatch for the whole run, finish at the loop boundary, adjust loop and review limits, or export the command. |
 
 On the dashboard, `space` holds the feed in place while output collects and
-reviews keep running. To hold future starts of one review, pause it in
-Reviews. A review already running finishes normally. To make an agent
-eligible for future assignments again, enable it in Agents.
+reviews keep running. In Settings, `p` pauses or resumes dispatch. Work already
+in flight can finish. For a shorter pause, select a review or agent, press
+`enter`, choose `pause`, and enter a duration such as `10m`. Leave the
+duration blank to hold it until you resume it.
 
-Parallel reviews in one repository require isolated worktrees. Stacked PRs
-advance one worktree sequentially. See [Parallel reviews](RUNS.md#parallel-reviews)
-and [Stacked pull requests](RUNS.md#stacked-pull-requests).
+Disabling a review removes its unstarted occurrences in a non-stacked run.
+Stacked runs skip disabled layers in place. Enabling a review or changing its
+weight changes the next loop built. Use `next` to move a pending occurrence
+forward or queue one if none is pending. Agent eligibility and routing
+changes apply to future assignments. Adding an agent requires an installed
+executable. Agent types that require startup opt-in still require it.
 
-To finish the whole run, return to the dashboard and press `s`. Running
-reviews finish and the configured commit, publication, and merge steps
-complete before the run exits.
+In Workers, use `+` / `-` to resize, or choose `jobs` and enter a count from
+1 to 64. A worker that is paused or draining can finish its current review.
+An in-place run can add workers at the next loop boundary if the checkout
+qualifies for isolated worktrees. `--continue-sessions` limits the run to one
+worker. Stacked PRs keep their original layer order and reject worker controls.
+See [Parallel reviews](RUNS.md#parallel-reviews) and
+[Stacked pull requests](RUNS.md#stacked-pull-requests).
+
+To stop starting reviews immediately and finish the run, return to the
+dashboard and press `s`. Running reviews finish and the configured commit,
+publication, and merge steps complete before the run exits.
+
+In Settings, `copy command` sends a shell command to a terminal that supports
+OSC 52 clipboard writes. `save preset` writes the working directory and
+arguments to `presets/<name>.json` under the state directory. Both export
+settings that can be expressed as CLI flags and reject recognized credentials
+in the command. Presets also reject `--append`, `--agent-cmd`, and `--usage-cmd`.
 
 ## Options
 
