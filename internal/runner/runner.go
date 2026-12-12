@@ -670,19 +670,35 @@ func (r *Runner) unfinished() []string {
 	return out
 }
 
-// recordTaken files one review's result. The stats come first and the
-// in-flight entry goes second, so a concurrent unfinished-then-results read
-// sees the review at least once. The taken entry drops by occurrence
-// identity, not by name, so recording the second of two same-named reviews
-// cannot retire the first still running.
-// A stack layer is recorded more than once on its way to publish; only the
-// first record retires the entry, the rest are no-ops here.
+// recordTaken files one review's result once. A stack layer is recorded
+// more than once on its way to publish, and a stale record can arrive after
+// its occurrence retired, so the taken entry is the dedup token: only the
+// record that retires it folds the result into the stats. A repeat finds
+// nothing to retire and is a no-op, so tokens, lines, and counts reach the
+// state of one recording, not two. Synthetic records (seq < 0, the stack
+// recovery failures that were never taken) have no entry to retire and
+// always fold: each such caller mints its own, so there is no duplicate to
+// suppress. The taken entry drops by occurrence identity, not by name, so
+// recording the second of two same-named reviews cannot retire the first
+// still running.
+//
+// The fold runs with pendingMu held, after the delete: a concurrent
+// unfinished-then-results read takes pendingMu in unfinished, so it either
+// ran before this record (and sees the review unfinished) or waits until
+// both the retire and the fold are done (and sees it in the stats). The
+// review is visible at least once, as before, and exactly once in the
+// totals.
 func (r *Runner) recordTaken(res Result, q queued) {
-	r.st.Add(res)
 	r.pendingMu.Lock()
-	if i := slices.Index(r.taken, q); i >= 0 {
+	i := slices.Index(r.taken, q)
+	if q.seq >= 0 && i < 0 {
+		r.pendingMu.Unlock()
+		return // already recorded: no second fold
+	}
+	if i >= 0 {
 		r.taken = slices.Delete(r.taken, i, i+1)
 	}
+	r.st.Add(res)
 	r.pendingMu.Unlock()
 	r.progress()
 }

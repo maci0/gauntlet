@@ -303,9 +303,15 @@ func (r *Runner) laneExitWidth() int {
 func (r *Runner) putBack(q laneItem) {
 	r.pendingMu.Lock()
 	ro := r.roll
-	if i := slices.Index(ro.running, q); i >= 0 {
-		ro.running = slices.Delete(ro.running, i, i+1)
+	i := slices.Index(ro.running, q)
+	if i < 0 {
+		// Not running: already put back (or settled). Requeueing again
+		// would hand this item out a second time and launch its agent
+		// twice, so a repeat put-back is a no-op.
+		r.pendingMu.Unlock()
+		return
 	}
+	ro.running = slices.Delete(ro.running, i, i+1)
 	jobs := max(r.cfg.Jobs, 1)
 	pos := q.lane + q.idx*jobs
 	at := len(ro.queue)
@@ -322,14 +328,21 @@ func (r *Runner) putBack(q laneItem) {
 }
 
 // settle files one lane review's result against its loop and wakes the lanes
-// waiting on it.
+// waiting on it. The running entry is the dedup token, as the taken entry
+// is for recordTaken: only the settle that retires it folds the result and
+// decrements the loop's remaining count. A repeat settle of an item no
+// longer running is a no-op, so a retried settle cannot double-count
+// tokens or end the loop before its other reviews settle.
 func (r *Runner) settle(q laneItem, res Result) {
-	r.st.Add(res)
 	r.pendingMu.Lock()
 	ro := r.roll
-	if i := slices.Index(ro.running, q); i >= 0 {
-		ro.running = slices.Delete(ro.running, i, i+1)
+	i := slices.Index(ro.running, q)
+	if i < 0 {
+		r.pendingMu.Unlock()
+		return // already settled: no second fold
 	}
+	ro.running = slices.Delete(ro.running, i, i+1)
+	r.st.Add(res)
 	if ol := ro.open[q.loop]; ol != nil {
 		ol.left--
 		if q.parts > 0 {

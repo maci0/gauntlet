@@ -342,11 +342,18 @@ func TestSplitScopeOutOfRangePartIsEmptyNotAnotherCopysScope(t *testing.T) {
 // negative count on the loop-end event.
 func TestSettleLineTotalsSaturate(t *testing.T) {
 	r := &Runner{bus: NewBus(), st: &Stats{}}
-	r.roll = &rolling{open: map[int]*openLoop{1: {left: 2}}, wake: make(chan struct{})}
 	q := laneItem{review: "a-review", loop: 1}
+	other := laneItem{review: "b-review", loop: 1, idx: 1}
+	// Both items are running, as nextFor leaves them: settle retires the
+	// running entry, so a repeat settle of one item folds nothing.
+	r.roll = &rolling{
+		running: []laneItem{q, other},
+		open:    map[int]*openLoop{1: {left: 2}},
+		wake:    make(chan struct{}),
+	}
 	res := Result{Review: "a-review", Status: StatusOK, HaveLines: true, Ins: 1 << 40, Del: 1 << 40}
 	r.settle(q, res)
-	r.settle(q, res)
+	r.settle(other, res)
 	ol := r.roll.open[1]
 	want := plausibleTotalValue
 	if ol.ins != want || ol.del != want {
