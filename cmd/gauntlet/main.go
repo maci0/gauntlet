@@ -1412,6 +1412,16 @@ func writeCheckpoints(progress <-chan struct{}, journalDrained chan struct{}, jo
 // open call applies only at creation, so a pre-existing file that a looser
 // umask or an older run left group- or world-readable gets its permissions
 // tightened here, before this run writes anything.
+//
+// A file this call creates has its directory entry synced before it returns,
+// the entry journal Open records for a new journal: the deferred close syncs
+// the bytes and then the directory, but a power cut mid-run never reaches
+// that close, and without the entry recorded at create the synced tail lands
+// in a file no name points at. An existing file's entry is already recorded,
+// so only the create pays the sync. O_EXCL is what proves the create rather
+// than a stat guessing at it, the same proof the journal and index appends
+// use; the append open that follows an ErrExist is the pre-existing path
+// above, re-checked under O_NOFOLLOW.
 func openLogFile(path string) (*os.File, error) {
 	if fi, err := os.Lstat(path); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
@@ -1421,9 +1431,9 @@ func openLogFile(path string) (*os.File, error) {
 			return nil, fmt.Errorf("cannot write log file %s: not a regular file", path)
 		}
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
+	f, created, err := openLogAppend(path)
 	if err != nil {
-		return nil, fmt.Errorf("cannot write log file %s: %w", path, err)
+		return nil, err
 	}
 	if info, err := f.Stat(); err == nil && info.Mode().IsRegular() {
 		if err := f.Chmod(0o600); err != nil {
@@ -1432,8 +1442,39 @@ func openLogFile(path string) (*os.File, error) {
 				f.Close())
 		}
 	}
+	if created {
+		if err := syncLogDir(filepath.Dir(path)); err != nil {
+			return nil, errors.Join(
+				fmt.Errorf("cannot record log file %s: %w", path, err),
+				f.Close())
+		}
+	}
 	return f, nil
 }
+
+// openLogAppend opens path for appending, reporting whether this call created
+// it. O_EXCL proves the create; an existing file falls through to the plain
+// append open, whose O_NOFOLLOW still refuses a last-component symlink
+// swapped in between the create attempt and the append open.
+func openLogAppend(path string) (*os.File, bool, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
+	if err == nil {
+		return f, true, nil
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return nil, false, fmt.Errorf("cannot write log file %s: %w", path, err)
+	}
+	f, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, false, fmt.Errorf("cannot write log file %s: %w", path, err)
+	}
+	return f, false, nil
+}
+
+// syncLogDir records a log file's creation in its directory. A variable so a
+// test can observe the ask and refuse it, the way a journal's syncFile does:
+// whether the kernel recorded the entry is not something a test can observe.
+var syncLogDir = gauntlethome.SyncDir
 
 // missingAgentTool returns the binary a run needs and this machine does not
 // have, or "" when every one of them is launchable. dsh is exempt when bunx

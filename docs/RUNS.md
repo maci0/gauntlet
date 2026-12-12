@@ -606,7 +606,7 @@ What this tree holds, and what a lost `GAUNTLET_HOME` actually costs:
 | `state/checkpoints/<id>.json` | crash checkpoint | rewritten after every recorded result and finished loop, deleted when the run ends on its own; one still on disk is a run `gauntlet resume` can continue |
 | `<repo>/.gauntlet.lock` | directory lock | persistent inode; holder note cleared on release; do not remove while runs can start |
 | `<repo>/.gauntlet/worktrees/` | isolated checkouts, `0700` | ephemeral; unmerged review branches stay in git |
-| `--log FILE` contents | every line the run wrote, tee'd beside the journal | synced on close, not replicated: back the file up beside `GAUNTLET_HOME` if its retention matters beyond the machine |
+| `--log FILE` contents | every line the run wrote, tee'd beside the journal | synced on close and, when this run creates the file, its directory entry synced at open, not replicated: back the file up beside `GAUNTLET_HOME` if its retention matters beyond the machine |
 | `$XDG_CACHE_HOME/gauntlet/dsh/` (`~/.cache/gauntlet/dsh` by default) | `dsh` overlay configs written per agent spec | regenerable cache: a loss rebuilds it on the next run; never back it up |
 | `<repo>` refs under `gauntlet/` and `review/` | reviews that did not land, the only output no copy of `GAUNTLET_HOME` holds | back up the repository's refs: the journal names the branch and none of its contents; `gauntlet doctor` lists the `gauntlet/` ones still on disk |
 

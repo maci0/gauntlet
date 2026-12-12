@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -161,6 +162,51 @@ func TestDirsFanOutRunsEveryDirectoryOnce(t *testing.T) {
 // With the dashboard up, report.LogWriters (see internal/report) gives the
 // log file its own lock: the file Reporter, both signal handlers, and the
 // console stream (which tees through that lock) each write whole lines.
+// Creating the --log file records its directory entry before the run writes,
+// so a power cut mid-run cannot leave the synced tail in a file no name
+// points at; opening a file an earlier run left does not pay that sync again.
+// Whether the kernel recorded the entry is not observable from a test, so
+// the ask is counted, and a refused record fails the open rather than
+// handing back a log whose name the next boot may not find.
+func TestOpenLogFileRecordsACreatedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run.log")
+	var synced []string
+	var fail bool
+	prev := syncLogDir
+	syncLogDir = func(dir string) error {
+		synced = append(synced, dir)
+		if fail {
+			return errors.New("cannot record the directory")
+		}
+		return nil
+	}
+	defer func() { syncLogDir = prev }()
+
+	f, err := openLogFile(path)
+	if err != nil {
+		t.Fatalf("open log: %v", err)
+	}
+	if len(synced) != 1 || synced[0] != filepath.Dir(path) {
+		t.Fatalf("creating the log synced %v, want its directory once", synced)
+	}
+	f.Close()
+
+	synced = nil
+	f, err = openLogFile(path)
+	if err != nil {
+		t.Fatalf("reopen log: %v", err)
+	}
+	if len(synced) != 0 {
+		t.Fatalf("opening an existing log synced %v, want no sync", synced)
+	}
+	f.Close()
+
+	fail = true
+	if _, err := openLogFile(filepath.Join(t.TempDir(), "other.log")); err == nil {
+		t.Fatal("a log whose creation could not be recorded reported success")
+	}
+}
+
 func TestLogWritersSerializeEveryWriterToTheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "run.log")
 	f, err := openLogFile(path)
