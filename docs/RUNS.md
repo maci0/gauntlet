@@ -778,7 +778,29 @@ machine it was written on.
 # in the old one. GAUNTLET_HOME is the operator's choice and is never
 # second-guessed, so the legacy fallback applies only when it is unset.
 # XDG_STATE_HOME counts only when absolute, as Dir ignores a relative one.
+# Dir expands a leading ~/ in GAUNTLET_HOME and makes a relative value
+# absolute against the working directory, then refuses a bare ~, a ~user,
+# or a value naming something that is not a directory, falling back to
+# ./.gauntlet beside that directory. A backup job runs from wherever its
+# scheduler starts it, so it resolves the value the way Dir does — and names
+# a value Dir would refuse rather than archiving some other tree and
+# calling it a backup. A value naming nothing yet is not refused: an
+# install that has recorded nothing is the empty-tree case below.
 state=${GAUNTLET_HOME:-}
+if [ -n "$state" ]; then
+  case $state in
+    '~'/*) state=$HOME/${state#\~/} ;;
+    '~'*) echo "gauntlet: GAUNTLET_HOME '$GAUNTLET_HOME' is refused by the CLI (it journals beside the working directory); set an absolute path" >&2; exit 1 ;;
+  esac
+  case $state in
+    /*) ;;
+    *) state=$PWD/$state ;;
+  esac
+  if [ -e "$state" ] && [ ! -d "$state" ]; then
+    echo "gauntlet: GAUNTLET_HOME '$GAUNTLET_HOME' is not a directory (Dir falls back to ./.gauntlet); set an absolute path" >&2
+    exit 1
+  fi
+fi
 if [ -z "$state" ]; then
   case ${XDG_STATE_HOME:-} in
     /*) state=$XDG_STATE_HOME/gauntlet ;;

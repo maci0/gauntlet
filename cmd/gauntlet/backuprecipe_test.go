@@ -576,7 +576,78 @@ func TestBackupRecipeFindsTheLegacyRoot(t *testing.T) {
 	}
 }
 
-// bsdSyncDir returns a directory holding a sync stub with BSD semantics:
+// TestBackupRecipeRefusesARootDirRefuses pins the resolution against
+// gauntlethome.Dir for the spellings Dir refuses: a bare ~ or a ~user falls
+// back to ./.gauntlet beside the working directory, so a recipe honouring
+// the literal value archives a tree the CLI never journalled to, or finds
+// nothing there and calls it an empty tree. A ~/... value Dir expands, so
+// the recipe expands it too and archives that tree.
+func TestBackupRecipeRefusesARootDirRefuses(t *testing.T) {
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	state := filepath.Join(home, "state")
+	makeJournal(t, state, filepath.Join("runs", "2026-08-25", "20260825T131500Z-a91f.jsonl"))
+	archive := filepath.Join(dir, "gauntlet-state.tgz")
+	recipe := backupRecipeFor(t, state, archive)
+
+	run := func(gauntletHome string) (string, error) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", recipe)
+		cmd.Env = append(without(os.Environ(), "GAUNTLET_HOME="),
+			"HOME="+home, "GAUNTLET_HOME="+gauntletHome)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	// ~/... is a value Dir expands to the home directory, so the recipe
+	// archives the tree it names rather than falling back.
+	out, err := run("~/state")
+	if err != nil {
+		t.Fatalf("the recipe refused a ~/ GAUNTLET_HOME Dir expands: %v\n%s", err, out)
+	}
+	if listed, lerr := exec.Command("tar", "-tzf", archive).Output(); lerr != nil {
+		t.Fatalf("the ~/ archive does not read back: %v\n%s", lerr, out)
+	} else if !strings.Contains(string(listed), "20260825T131500Z-a91f.jsonl") {
+		t.Errorf("the ~/ archive does not hold the journal:\n%s", listed)
+	}
+	if err := os.Remove(archive); err != nil {
+		t.Fatal(err)
+	}
+
+	// A bare ~ and a ~user are the spellings Dir refuses: the run journals
+	// beside the working directory instead, so the job must refuse too
+	// rather than archive $HOME itself or nothing at all. Plant a runs/ tree
+	// under HOME so expanding the bare ~ would archive it and succeed.
+	makeJournal(t, home, filepath.Join("runs", "2026-08-25", "20260825T131500Z-a91f.jsonl"))
+	for _, refused := range []string{"~", "~other/state"} {
+		out, err := run(refused)
+		if err == nil {
+			t.Errorf("the recipe accepted GAUNTLET_HOME=%q, which Dir refuses: %s", refused, out)
+		}
+		if _, serr := os.Stat(archive); !os.IsNotExist(serr) {
+			t.Errorf("GAUNTLET_HOME=%q wrote an archive, so a refused root read as backed up", refused)
+			os.Remove(archive)
+		}
+	}
+
+	// A relative value Dir makes absolute against the working directory, so
+	// a job started there archives that tree rather than a literal relative
+	// path resolved wherever the scheduler happened to start it.
+	out, err = run("home/state")
+	if err != nil {
+		t.Fatalf("the recipe refused a relative GAUNTLET_HOME Dir absolutises: %v\n%s", err, out)
+	}
+	listed, lerr := exec.Command("tar", "-tzf", archive).Output()
+	if lerr != nil {
+		t.Fatalf("the relative archive does not read back: %v\n%s", lerr, out)
+	}
+	if !strings.Contains(string(listed), "20260825T131500Z-a91f.jsonl") {
+		t.Errorf("the relative archive does not hold the journal:\n%s", listed)
+	}
+}
+
+// bsdSyncDir returns a directory holding a sync stub with BSD sync semantics:
 // every operand form is a usage error, a bare invocation succeeds.
 func bsdSyncDir(t *testing.T, bare string) string {
 	t.Helper()

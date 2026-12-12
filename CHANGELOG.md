@@ -25,6 +25,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 ### Fixed
 
 - An empty or whitespace-only `OTEL_EXPORTER_OTLP_*` variable no longer refuses a run at startup: it counts as unset, as every other documented variable already did, so a value left blank in a copied `.env.example` or wrapper script does not fail a run that would otherwise start. `OTEL_EXPORTER_PROMETHEUS_HOST=127.0.0.1` is likewise accepted, since it names the loopback bind the metrics endpoint already uses; any other non-empty value stays refused.
+- The state-tree backup recipe in the runs documentation now resolves
+  `GAUNTLET_HOME` the way the CLI does: a `~/...` value is expanded and a
+  relative value is made absolute against the job's working directory, and
+  a bare `~` or `~user` value, which the CLI refuses and journals beside
+  the working directory instead, is refused with a message naming it
+  rather than archiving some other tree and reporting a backup complete.
 - The launcher's narrow fallback names the armed quit keys (`esc discard`,
   `q keep`, or the reverse) in its key line instead of always saying
   `q cancel`, and the web run view names an empty review tab or a run whose
