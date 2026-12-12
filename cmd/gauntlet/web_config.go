@@ -22,14 +22,15 @@ import (
 // is pick's input (Discover + pickGroups + treeState + Installed) plus the
 // per-review display text pick compresses away: Summary, Desc, origin,
 // and set membership, so the Reviews screen can say what each review does.
+// A review named by several groups carries its full text only with its
+// first occurrence; later occurrences are name-only stubs, because the
+// Configure screen folds groups by name and reads the text from the first.
 type webConfigDoc struct {
-	Version      string        `json:"version"`
 	Dir          string        `json:"dir"`
 	PromptDir    string        `json:"promptDir"`
 	Warnings     []string      `json:"warnings"`
 	Agents       []webAgentDoc `json:"agents"`
 	ReviewGroups []webGroupDoc `json:"reviewGroups"`
-	SetNames     []string      `json:"setNames"`
 	Branch       string        `json:"branch"`
 	Branches     []string      `json:"branches"`
 	Dirty        bool          `json:"dirty"`
@@ -186,7 +187,11 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 		dg := webGroupDoc{Name: g.Name}
 		bg := webReviewGroup{Name: g.Name}
 		for _, r := range g.Reviews {
-			dg.Reviews = append(dg.Reviews, reviewDoc(r.Name))
+			if seen[r.Name] {
+				dg.Reviews = append(dg.Reviews, webReviewDoc{Name: r.Name})
+			} else {
+				dg.Reviews = append(dg.Reviews, reviewDoc(r.Name))
+			}
 			bg.Reviews = append(bg.Reviews, r.Name)
 			if !seen[r.Name] {
 				seen[r.Name] = true
@@ -210,13 +215,11 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 	}
 
 	doc := webConfigDoc{
-		Version:      version,
 		Dir:          dir,
 		PromptDir:    promptDir,
 		Warnings:     warnings,
 		Agents:       agentDocs,
 		ReviewGroups: docGroups,
-		SetNames:     prompt.SetNames(),
 		Branch:       branch,
 		Branches:     targets,
 		Dirty:        dirty,

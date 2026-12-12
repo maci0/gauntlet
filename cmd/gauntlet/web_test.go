@@ -237,15 +237,29 @@ func TestWebConfigDoc(t *testing.T) {
 		t.Fatalf("fileSignalName = %q", doc.Suggest.FileSignalName)
 	}
 	found := false
+	seen := map[string]bool{}
 	for _, g := range doc.ReviewGroups {
 		for _, r := range g.Reviews {
 			if r.Name == "sec-review" && r.Summary != "" {
 				found = true
 			}
+			if seen[r.Name] && r.Desc != "" {
+				t.Fatalf("review %q repeats its full text at a later group occurrence; only the first carries it", r.Name)
+			}
+			seen[r.Name] = true
 		}
 	}
 	if !found {
 		t.Fatal("sec-review with a summary not found in config groups")
+	}
+	var rawDoc map[string]json.RawMessage
+	if err := json.Unmarshal(env.Data, &rawDoc); err != nil {
+		t.Fatal(err)
+	}
+	for _, dead := range []string{"version", "setNames"} {
+		if _, ok := rawDoc[dead]; ok {
+			t.Fatalf("config document carries %q, which no screen reads (meta carries the version; groups carry set names)", dead)
+		}
 	}
 }
 
@@ -713,6 +727,12 @@ func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 	}
 	if strings.Contains(string(js), "setInterval(syncLiveState, 2000)") {
 		t.Error("app.js polls syncLiveState on a bare interval that fires in a hidden tab")
+	}
+	// Init fetches meta, config, and live state together: each is
+	// independent (config with no dir asks for the server start
+	// directory), so queueing them waits on the slowest three times.
+	if !strings.Contains(string(js), "Promise.all([loadMeta(), loadConfig(), syncLiveState()])") {
+		t.Error("app.js lost the parallel init fetches")
 	}
 	// Elapsed spans run on the monotonic clock: a wall step (NTP, manual
 	// change, a DST offset change while the tab sleeps) must not jump a

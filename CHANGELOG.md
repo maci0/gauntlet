@@ -40,6 +40,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   The `gauntlet web` favicon is the same blade mark the site ships, not a
   separate line drawing of it. The site's share card names its image and
   carries the same title, description, and image on the Twitter card.
+- The browser Configure document carries each review's full text only on its first group occurrence (name-only stubs after) and no longer repeats the version or the set names the screen never reads, and the Configure page fetches its meta, config, and live state together instead of in turn: the document drops from about 210 KB to 125 KB raw (63 KB to 41 KB gzipped) before the reviews render.
+- The README status badges load lazily, so their two third-party requests no longer compete with the header on first paint.
 
 ### Fixed
 

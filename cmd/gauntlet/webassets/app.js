@@ -3203,9 +3203,11 @@
 
   (async function init() {
     renderSection(sectionFromHash());
-    await loadMeta();
-    await loadConfig();
-    await syncLiveState();
+    // Meta, config, and live state are independent fetches (config with
+    // no dir asks the server for its start directory, the same value meta
+    // reports), so they run together instead of queueing behind the
+    // slowest. Each loader handles its own failure, so none rejects here.
+    await Promise.all([loadMeta(), loadConfig(), syncLiveState()]);
     connectLive();
     if (live?.running) {
       switchSection("live");
