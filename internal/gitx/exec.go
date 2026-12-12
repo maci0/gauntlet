@@ -43,8 +43,24 @@ var safeConfig = []string{
 // r.mu (Sample) and wtMu (the worktree calls), forever past the deadline. It
 // is runx.WaitGrace, the bound every git child gets, since one lingering
 // helper is the same failure whichever command spawned it; a var only so
-// tests can shrink it.
+// tests can shrink it. Lanes run concurrent git calls that read it, so tests
+// write it through setWaitGrace: a plain write racing a lane's read is a data
+// race. Same guard as retryDelays in internal/runner.
 var waitGrace = runx.WaitGrace
+
+var waitGraceMu sync.RWMutex
+
+func getWaitGrace() time.Duration {
+	waitGraceMu.RLock()
+	defer waitGraceMu.RUnlock()
+	return waitGrace
+}
+
+func setWaitGrace(d time.Duration) {
+	waitGraceMu.Lock()
+	defer waitGraceMu.Unlock()
+	waitGrace = d
+}
 
 // How long one git command may take, by what it has to do. A query answers
 // from the index or a ref; a normal command writes one; a slow one walks the
@@ -573,7 +589,7 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, extraEnv []strin
 	// orphans. WaitDelay then bounds the wait on the output pipes such a
 	// child would still hold open. The same rules runProc and runIndexer
 	// enforce on their own children.
-	out, errBuf := runx.Bound(cmd, gitOutputMax, waitGrace)
+	out, errBuf := runx.Bound(cmd, getGitOutputMax(), getWaitGrace())
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	err := runx.Outcome(ctx, cmd.Run())
 	// A capped read is a truncated read, never a complete prefix the caller
@@ -582,7 +598,7 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, extraEnv []strin
 	// was, and read the cap through Capped, not the racy Hit field.
 	if out.Capped() || errBuf.Capped() {
 		if err == nil {
-			err = fmt.Errorf("git output exceeded %d bytes", gitOutputMax)
+			err = fmt.Errorf("git output exceeded %d bytes", getGitOutputMax())
 		}
 		return nil, err
 	}
@@ -607,7 +623,23 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, extraEnv []strin
 // gitOutputMax bounds stdout and stderr of one git command. Listings and
 // short answers live far below this; a hostile tree or a runaway hook must
 // not fill RAM. A var so tests can shrink it; production always sees this.
+// Concurrent git calls read it, so tests write it through setGitOutputMax:
+// a plain write racing a lane's read is a data race.
 var gitOutputMax = 32 << 20
+
+var gitOutputMaxMu sync.RWMutex
+
+func getGitOutputMax() int {
+	gitOutputMaxMu.RLock()
+	defer gitOutputMaxMu.RUnlock()
+	return gitOutputMax
+}
+
+func setGitOutputMax(n int) {
+	gitOutputMaxMu.Lock()
+	defer gitOutputMaxMu.Unlock()
+	gitOutputMax = n
+}
 
 // gitLocale pins git's messages to the C locale. Git translates its own
 // output, and the runner puts that output in the journal, in an event's Text,

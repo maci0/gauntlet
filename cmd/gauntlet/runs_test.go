@@ -43,8 +43,8 @@ func TestRunIndexerKillsProcessGroup(t *testing.T) {
 	// host where the grandchild keeps the pipes the timer and WaitDelay tie
 	// and the timer wins. Shrink the grace. The bound stays the hang limit
 	// above that grace.
-	old := indexerWait
-	indexerWait = 200 * time.Millisecond
+	old := getIndexerWait()
+	setIndexerWait(200 * time.Millisecond)
 
 	dir := t.TempDir()
 
@@ -80,7 +80,7 @@ func TestRunIndexerKillsProcessGroup(t *testing.T) {
 			case <-time.After(10 * time.Second):
 			}
 		}
-		indexerWait = old
+		setIndexerWait(old)
 	})
 
 	pid := waitForPid(t, pidFile)
@@ -94,7 +94,7 @@ func TestRunIndexerKillsProcessGroup(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the indexer outlived its cancel")
 	}
-	indexerWait = old
+	setIndexerWait(old)
 
 	// kill(pid, 0) reports whether anything still answers at that pid, on
 	// every POSIX target this project ships for, so no /proc walk is needed.

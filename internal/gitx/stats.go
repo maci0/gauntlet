@@ -335,7 +335,7 @@ func (r *Repo) countLinesMeasured(path string) (int, bool) {
 	if r.lineCounts == nil {
 		r.lineCounts = make(map[string]lineCount)
 	}
-	if _, exists := r.lineCounts[path]; exists || len(r.lineCounts) < lineCountCacheMax {
+	if _, exists := r.lineCounts[path]; exists || len(r.lineCounts) < getLineCountCacheMax() {
 		r.lineCounts[path] = lineCount{size: size, modTime: mod, lines: n}
 	}
 	return n, true

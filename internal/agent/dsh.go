@@ -235,7 +235,7 @@ func defaultDumpDshConfig(base []string) (string, error) {
 		}
 		return "", fmt.Errorf("%s --dump-config failed: %w", argv[0], err)
 	}
-	if out.Hit || errOut.Hit {
+	if out.Capped() || errOut.Capped() {
 		return "", fmt.Errorf("--dump-config output exceeded %d bytes", dshDumpMaxBytes)
 	}
 	provider := parseDshProvider(out.String())

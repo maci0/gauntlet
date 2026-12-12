@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -26,19 +27,61 @@ import (
 // semcodeIndexTimeout bounds one directory's index build. The indexer walks
 // the whole tree before the first review starts; without a cap a wedged build
 // would hang the run indefinitely. It is a var so tests can shrink it;
-// production always sees 30 minutes.
+// production always sees 30 minutes. Concurrent builds read it, so tests
+// write it through setSemcodeIndexTimeout.
 var semcodeIndexTimeout = 30 * time.Minute
 
+var semcodeIndexTimeoutMu sync.RWMutex
+
+func getSemcodeIndexTimeout() time.Duration {
+	semcodeIndexTimeoutMu.RLock()
+	defer semcodeIndexTimeoutMu.RUnlock()
+	return semcodeIndexTimeout
+}
+
+func setSemcodeIndexTimeout(d time.Duration) {
+	semcodeIndexTimeoutMu.Lock()
+	defer semcodeIndexTimeoutMu.Unlock()
+	semcodeIndexTimeout = d
+}
+
 // indexerWait is how long Run may outlive the indexer before its pipes are
-// closed. It is runx.WaitGrace; a var only so tests can shrink it.
+// closed. It is runx.WaitGrace; a var only so tests can shrink it, through
+// setIndexerWait for the same reason.
 var indexerWait = runx.WaitGrace
+
+var indexerWaitMu sync.RWMutex
+
+func getIndexerWait() time.Duration {
+	indexerWaitMu.RLock()
+	defer indexerWaitMu.RUnlock()
+	return indexerWait
+}
+
+func setIndexerWait(d time.Duration) {
+	indexerWaitMu.Lock()
+	defer indexerWaitMu.Unlock()
+	indexerWait = d
+}
 
 // semcodeIndexLanes caps how many indexer processes run at once. It defaults
 // to availableCPUs (pick.go): the live GOMAXPROCS reading capped by the
 // affinity-mask NumCPU, so a process pinned to few CPUs spawns few indexers
-// rather than one per --dirs entry. A var so tests can set it past, or
-// below, the machine's CPU count.
-var semcodeIndexLanes = func() int { return availableCPUs() }
+// rather than one per --dirs entry. Atomic because buildSemcodeIndex calls
+// it on its launching goroutine while a test may swap it, the same swap
+// dumpDshConfig guards in internal/agent.
+type semcodeLanesFunc func() int
+
+var semcodeIndexLanes atomic.Pointer[semcodeLanesFunc]
+
+func init() {
+	f := semcodeLanesFunc(func() int { return availableCPUs() })
+	semcodeIndexLanes.Store(&f)
+}
+
+func getSemcodeIndexLanes() int { return (*semcodeIndexLanes.Load())() }
+
+func setSemcodeIndexLanes(f semcodeLanesFunc) { semcodeIndexLanes.Store(&f) }
 
 // semcodeIndexer is the helper --semcode builds the index with. Named once so
 // the check run() makes before taking the locks, the one buildSemcodeIndex
@@ -75,7 +118,7 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 		timedOut bool
 	}
 	results := make([]result, len(runs))
-	lanes := min(max(semcodeIndexLanes(), 1), len(runs))
+	lanes := min(max(getSemcodeIndexLanes(), 1), len(runs))
 	sem := make(chan struct{}, lanes)
 	var wg sync.WaitGroup
 	for i, d := range runs {
@@ -87,7 +130,7 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 				results[i] = result{code: 1}
 				return
 			}
-			ictx, cancel := context.WithTimeout(ctx, semcodeIndexTimeout)
+			ictx, cancel := context.WithTimeout(ctx, getSemcodeIndexTimeout())
 			code := runIndexer(ictx, idx, []string{"-s", "."}, d.dir)
 			// The deadline is latched by the context that fired it, so reading it
 			// after the cancel below still answers DeadlineExceeded for a build
@@ -110,7 +153,7 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 		var msg string
 		switch {
 		case r.timedOut:
-			msg = fmt.Sprintf("semcode-index timed out after %v in %s", semcodeIndexTimeout, d.dir)
+			msg = fmt.Sprintf("semcode-index timed out after %v in %s", getSemcodeIndexTimeout(), d.dir)
 		case r.code < 0:
 			msg = fmt.Sprintf("semcode-index failed in %s (interrupted or killed)", d.dir)
 		default:
@@ -172,7 +215,7 @@ func runIndexer(ctx context.Context, bin string, args []string, dir string) int 
 	stdout := lockedStream{&stdoutLock, normalize.NewDisplayWriter(os.Stdout)}
 	stderr := lockedStream{&stderrLock, normalize.NewDisplayWriter(os.Stderr)}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	runx.Guard(cmd, indexerWait)
+	runx.Guard(cmd, getIndexerWait())
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	err := cmd.Run()
 	// Run has joined both copy goroutines, so whatever each held is final.

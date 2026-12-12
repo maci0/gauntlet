@@ -5,6 +5,8 @@ package runner
 
 import (
 	"context"
+	"sync/atomic"
+	"time"
 )
 
 // transcriptReader follows an agent's own session transcript and reports the
@@ -46,8 +48,24 @@ func (zeroReader) Final() (int, int)                   { return 0, 0 }
 type nopReader struct{ zeroReader }
 type unreadableReader struct{ zeroReader }
 
-// openTranscript builds the reader that tails an agent's session log. A var
-// so a test can substitute a reader that outlives the agent process; the
-// `halt` path in usageWatch then joins its goroutine instead of attributing
-// its late ticks to the next review on the same lane.
-var openTranscript = newTranscriptReader
+// openTranscript builds the reader that tails an agent's session log. An
+// atomic so a test can substitute a reader that outlives the agent process
+// while lanes open theirs concurrently: a plain var would race that write
+// against a lane's read. The func type is named so tests get a typed value
+// to store. newTranscriptReader is the default.
+type openTranscriptFunc func(tool, dir string, since time.Time) transcriptReader
+
+var openTranscript atomic.Pointer[openTranscriptFunc]
+
+func init() {
+	f := openTranscriptFunc(newTranscriptReader)
+	openTranscript.Store(&f)
+}
+
+func getOpenTranscript(tool, dir string, since time.Time) transcriptReader {
+	return (*openTranscript.Load())(tool, dir, since)
+}
+
+func setOpenTranscript(f openTranscriptFunc) {
+	openTranscript.Store(&f)
+}

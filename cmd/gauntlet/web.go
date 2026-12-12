@@ -249,8 +249,25 @@ func maybeOpenBrowser(out io.Writer, o *options, url string) {
 // browserOpenTimeout bounds one xdg-open/open helper. It is the same 5s the
 // ACP capability probes allow a `--help` exec, which is the same kind of
 // fire-and-forget launcher; without it a helper that waits for a browser
-// handshake holds a child and the Wait goroutine below forever.
+// handshake holds a child and the Wait goroutine below forever. Tests write
+// it through setBrowserOpenTimeout: openBrowser runs on the launch goroutine
+// while a test may still be holding the old value, so a plain write races
+// that read.
 var browserOpenTimeout = 5 * time.Second
+
+var browserOpenTimeoutMu sync.RWMutex
+
+func getBrowserOpenTimeout() time.Duration {
+	browserOpenTimeoutMu.RLock()
+	defer browserOpenTimeoutMu.RUnlock()
+	return browserOpenTimeout
+}
+
+func setBrowserOpenTimeout(d time.Duration) {
+	browserOpenTimeoutMu.Lock()
+	defer browserOpenTimeoutMu.Unlock()
+	browserOpenTimeout = d
+}
 
 // openBrowser asks the desktop to open url with the default browser.
 // Argv exec only, no shell; best-effort — the caller reports failure and
@@ -261,7 +278,7 @@ func openBrowser(url string) error {
 	if bin == "" {
 		return fmt.Errorf("unsupported platform %s", runtime.GOOS)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), browserOpenTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), getBrowserOpenTimeout())
 	cmd := exec.CommandContext(ctx, bin, args...)
 	runx.Guard(cmd, runx.WaitGrace)
 	if err := cmd.Start(); err != nil {

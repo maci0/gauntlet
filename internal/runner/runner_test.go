@@ -2365,10 +2365,10 @@ func (holdAfterCancel) Final() (int, int) { return 0, 0 }
 func TestTranscriptWatcherJoinsBeforeReviewEnd(t *testing.T) {
 	cancelled := make(chan struct{})
 	release := make(chan struct{})
-	openTranscript = func(string, string, time.Time) transcriptReader {
+	setOpenTranscript(func(string, string, time.Time) transcriptReader {
 		return holdAfterCancel{cancelled: cancelled, release: release}
-	}
-	t.Cleanup(func() { openTranscript = newTranscriptReader })
+	})
+	t.Cleanup(func() { setOpenTranscript(newTranscriptReader) })
 
 	repo := testRepo(t)
 	set, _ := promptSet(t, "a-review")

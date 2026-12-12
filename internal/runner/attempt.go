@@ -645,7 +645,7 @@ func (r *Runner) watchUsage(ctx context.Context, spec agent.Spec, dir, review st
 				Agent: spec.Label(), Loop: loopNo, Lane: laneIdx + 1, Tokens: tokens, Thinking: thinking,
 			})
 		},
-		reader: openTranscript(spec.Tool, dir, since),
+		reader: getOpenTranscript(spec.Tool, dir, since),
 	}
 	watchCtx, cancel := context.WithCancel(ctx)
 	w.stop = cancel

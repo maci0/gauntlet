@@ -957,12 +957,13 @@ func run(argv []string) (code int) {
 	journalDrained := make(chan struct{}, 1)
 	journalDone := make(chan struct{})
 	var consumers sync.WaitGroup
-	// The web server's live tap: when a launch set webTapSink, forward a
+	tapSink, tapGate := loadWebTap()
+	// The web server's live tap: when a launch set a tap, forward a
 	// subscription to it and record this run's finish/cancel controls for
 	// the web endpoints. The CLI path leaves all three unset.
-	if webTapSink != nil {
+	if tapSink != nil {
 		tapEvents := bus.Subscribe(8192)
-		sink := webTapSink
+		sink := tapSink
 		consumers.Go(func() {
 			for ev := range tapEvents {
 				sink(ev)
@@ -1093,7 +1094,7 @@ func run(argv []string) (code int) {
 			// not suppress them; only --quiet does.
 			Yolo: opts.yolo, Paths: opts.paths, Split: d.split, AppendInstruction: opts.appendInstruction, Raw: opts.raw, Quiet: opts.quiet, Stream: opts.stream,
 			ContinueSessions: opts.continueSessions,
-			Gate:             webTapGate,
+			Gate:             tapGate,
 			RunID:            runID, Version: version, OwnArtifacts: ownArtifacts,
 			Generation: prior.Reloads, OnProgress: onProgress,
 		}
@@ -1142,7 +1143,7 @@ func run(argv []string) (code int) {
 	var dash *ui.Dashboard
 	var rerun atomic.Bool
 	controls := dashboardControls{runs: runs, argv: argv, bin: opts.bin, output: os.Stdout}
-	if webTapSink != nil {
+	if tapSink != nil {
 		if err := webRun.attach(controls); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: cannot transfer the startup pause to the run: %v\n", err)
 		}

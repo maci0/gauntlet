@@ -203,8 +203,24 @@ type lineCount struct {
 }
 
 // lineCountCacheMax bounds the table. A var so tests can shrink it;
-// production always sees 4096.
+// production always sees 4096. Sample reads it under r.mu from lanes, so
+// tests write it through setLineCountCacheMax: a plain write racing a
+// lane's read is a data race.
 var lineCountCacheMax = 4096
+
+var lineCountCacheMaxMu sync.RWMutex
+
+func getLineCountCacheMax() int {
+	lineCountCacheMaxMu.RLock()
+	defer lineCountCacheMaxMu.RUnlock()
+	return lineCountCacheMax
+}
+
+func setLineCountCacheMax(n int) {
+	lineCountCacheMaxMu.Lock()
+	defer lineCountCacheMaxMu.Unlock()
+	lineCountCacheMax = n
+}
 
 // configStamp identifies one reading of a config file, local or watched. Size
 // and mtime are the same pair countLinesCached trusts, and for the same reason: a

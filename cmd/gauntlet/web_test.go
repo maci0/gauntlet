@@ -1296,9 +1296,9 @@ exec sleep 300
 	dir := t.TempDir()
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("BROWSER_HELPER_DIR", dir)
-	saved := browserOpenTimeout
-	browserOpenTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { browserOpenTimeout = saved })
+	saved := getBrowserOpenTimeout()
+	setBrowserOpenTimeout(300 * time.Millisecond)
+	t.Cleanup(func() { setBrowserOpenTimeout(saved) })
 
 	if err := openBrowser("http://127.0.0.1/"); err != nil {
 		t.Fatal(err)

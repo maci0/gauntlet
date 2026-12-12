@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/runner"
@@ -21,17 +22,35 @@ import (
 var webControlSections = []string{"Reviews", "Review sets", "Agents", "Workers", "Settings"}
 
 // Phase 2 live run surface (docs/WEB.md): the launching process's run
-// publishes its bus events to the web server through webTapSink (set by
+// publishes its bus events to the web server through loadWebTap (set by
 // the launch handler, captured by run() at bus creation), which fans
 // them out to SSE subscribers. Control endpoints drive the same
 // mechanisms the TUI keys use: finish = the dashboard's graceful
 // request, stop = the run context cancel, pause/resume = live scheduling.
 // The gate holds a pause requested during startup. Single-flight launch means at most one run feeds this state.
 
-var (
-	webTapSink func(runner.Event)
-	webTapGate *runner.PauseGate
-)
+type webTap struct {
+	sink func(runner.Event)
+	gate *runner.PauseGate
+}
+
+var webTapState atomic.Pointer[webTap]
+
+func setWebTap(sink func(runner.Event), gate *runner.PauseGate) {
+	if sink == nil {
+		webTapState.Store(nil)
+		return
+	}
+	webTapState.Store(&webTap{sink: sink, gate: gate})
+}
+
+func loadWebTap() (func(runner.Event), *runner.PauseGate) {
+	tap := webTapState.Load()
+	if tap == nil {
+		return nil, nil
+	}
+	return tap.sink, tap.gate
+}
 
 // setWebRunControls records the live run's finish/cancel/run id in the
 // locked run state, called by run() at bus creation (run() holds the id
@@ -125,7 +144,7 @@ func (s *webRunState) metaEvent() []byte {
 	return b
 }
 
-// onRunEvent is the webTapSink run() captured: fan the event out to SSE
+// onRunEvent is the tap run() captured: fan the event out to SSE
 // subscribers. The run id arrives via setWebRunControls at bus creation.
 func (s *webServer) onRunEvent(ev runner.Event) {
 	if b, err := json.Marshal(ev); err == nil {

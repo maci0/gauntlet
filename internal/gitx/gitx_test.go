@@ -554,9 +554,9 @@ func TestCountLinesCachedRecountsChangedFiles(t *testing.T) {
 // every file that was already in the working set. New paths past the cap
 // are left uncached; entries already there stay.
 func TestCountLinesCachedKeepsWorkingSetAtCap(t *testing.T) {
-	old := lineCountCacheMax
-	lineCountCacheMax = 4
-	t.Cleanup(func() { lineCountCacheMax = old })
+	old := getLineCountCacheMax()
+	setLineCountCacheMax(4)
+	t.Cleanup(func() { setLineCountCacheMax(old) })
 
 	r := Open(t.TempDir())
 	write := func(name, body string) string {
@@ -581,8 +581,8 @@ func TestCountLinesCachedKeepsWorkingSetAtCap(t *testing.T) {
 	if _, ok := r.lineCounts[hot]; !ok {
 		t.Fatal("a file counted before the cap was dropped from the table")
 	}
-	if n := len(r.lineCounts); n > lineCountCacheMax {
-		t.Fatalf("cache grew to %d, cap is %d", n, lineCountCacheMax)
+	if n := len(r.lineCounts); n > getLineCountCacheMax() {
+		t.Fatalf("cache grew to %d, cap is %d", n, getLineCountCacheMax())
 	}
 
 	// An already-cached file that changes still updates in place, even
@@ -622,9 +622,9 @@ func TestCountLinesCachedDropsVanishedFiles(t *testing.T) {
 }
 
 func TestSamplePrunesLineCountsSoNewFilesFit(t *testing.T) {
-	old := lineCountCacheMax
-	lineCountCacheMax = 2
-	t.Cleanup(func() { lineCountCacheMax = old })
+	old := getLineCountCacheMax()
+	setLineCountCacheMax(2)
+	t.Cleanup(func() { setLineCountCacheMax(old) })
 
 	r := newRepo(t)
 	ctx := context.Background()
@@ -671,8 +671,8 @@ func TestSamplePrunesLineCountsSoNewFilesFit(t *testing.T) {
 	if _, ok := r.lineCounts[d]; !ok {
 		t.Fatal("d.txt should be cached after prune")
 	}
-	if n := len(r.lineCounts); n > lineCountCacheMax {
-		t.Fatalf("cache grew to %d, cap is %d", n, lineCountCacheMax)
+	if n := len(r.lineCounts); n > getLineCountCacheMax() {
+		t.Fatalf("cache grew to %d, cap is %d", n, getLineCountCacheMax())
 	}
 }
 
@@ -962,9 +962,9 @@ func TestRunDeadlineKillsTheProcessGroup(t *testing.T) {
 	// that kept the pipes would fail this test while WaitDelay was still
 	// doing its job. Shrink it, as TestRunBoundedWhenGrandchildHoldsOutput
 	// does. The bound stays well above the shortened grace.
-	oldGrace := waitGrace
-	waitGrace = 200 * time.Millisecond
-	defer func() { waitGrace = oldGrace }()
+	oldGrace := getWaitGrace()
+	setWaitGrace(200 * time.Millisecond)
+	defer func() { setWaitGrace(oldGrace) }()
 
 	// The hook blocks on its background sleeper, so git is alive when the
 	// cancel fires and the group kill has something to reach.
@@ -996,8 +996,8 @@ func TestRunDeadlineKillsTheProcessGroup(t *testing.T) {
 		// a regression here and be caught only by the production pin in
 		// exec.go's default. The group-kill itself is counted below by
 		// the grandchild's death, which no scheduler stretch can fake.
-		if elapsed := time.Since(canceled); elapsed > 25*waitGrace {
-			t.Fatalf("the kill took %s to land on the whole group (grace %s)", elapsed, waitGrace)
+		if elapsed := time.Since(canceled); elapsed > 25*getWaitGrace() {
+			t.Fatalf("the kill took %s to land on the whole group (grace %s)", elapsed, getWaitGrace())
 		}
 		if err == nil {
 			t.Fatal("a killed commit must report failure")
@@ -1029,9 +1029,9 @@ func TestRunBoundedWhenGrandchildHoldsOutput(t *testing.T) {
 		"sleep 30 &\necho $! > \"$GAUNTLET_HOOK_PIDFILE\"\nexit 0\n")
 	t.Setenv("GAUNTLET_HOOK_PIDFILE", filepath.Join(hooks, "child.pid"))
 
-	oldGrace := waitGrace
-	waitGrace = 200 * time.Millisecond
-	defer func() { waitGrace = oldGrace }()
+	oldGrace := getWaitGrace()
+	setWaitGrace(200 * time.Millisecond)
+	defer func() { setWaitGrace(oldGrace) }()
 
 	start := time.Now()
 	_, err := r.run(ctx, 30*time.Second,
@@ -1042,8 +1042,8 @@ func TestRunBoundedWhenGrandchildHoldsOutput(t *testing.T) {
 	// an unchanged build on a loaded machine and would pass a grace
 	// grown toward it; ErrWaitDelay below is the counting signal that
 	// the pipe bound, not the sleeper, ended the run.
-	if elapsed := time.Since(start); elapsed > 40*waitGrace {
-		t.Fatalf("run took %s (grace %s); a grandchild holding the pipes must not set the bound", elapsed, waitGrace)
+	if elapsed := time.Since(start); elapsed > 40*getWaitGrace() {
+		t.Fatalf("run took %s (grace %s); a grandchild holding the pipes must not set the bound", elapsed, getWaitGrace())
 	}
 	if !errors.Is(err, exec.ErrWaitDelay) {
 		t.Fatalf("want exec.ErrWaitDelay, got %v", err)
@@ -1529,9 +1529,9 @@ func commitTime(t *testing.T, r *Repo) time.Time {
 
 func TestExecGitCapsOutput(t *testing.T) {
 	r := newRepo(t)
-	old := gitOutputMax
-	gitOutputMax = 1
-	t.Cleanup(func() { gitOutputMax = old })
+	old := getGitOutputMax()
+	setGitOutputMax(1)
+	t.Cleanup(func() { setGitOutputMax(old) })
 	_, err := r.run(context.Background(), gitQuick, "rev-parse", "HEAD")
 	if err == nil {
 		t.Fatal("git output over the cap succeeded")

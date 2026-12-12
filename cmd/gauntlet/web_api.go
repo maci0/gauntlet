@@ -548,8 +548,7 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	gate := runner.NewPauseGate()
-	webTapSink = s.onRunEvent
-	webTapGate = gate
+	setWebTap(s.onRunEvent, gate)
 	webRun.mu.Lock()
 	webRun.running = true
 	webRun.finishing = false
@@ -579,8 +578,7 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 		code := run(argv)
 		s.mu.Lock()
 		s.running = false
-		webTapSink = nil
-		webTapGate = nil
+		setWebTap(nil, nil)
 		webRun.mu.Lock()
 		webRun.running = false
 		webRun.finishing = false
