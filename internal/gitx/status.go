@@ -329,3 +329,20 @@ func unquoteC(s string) string {
 	}
 	return b.String()
 }
+
+// TreeChanged compares two snapshot trees, restricted to paths when supplied.
+func (r *Repo) TreeChanged(ctx context.Context, before, after string, paths []string) (bool, error) {
+	if before == after {
+		return false, nil
+	}
+	if len(paths) == 0 {
+		return true, nil
+	}
+	args := []string{"diff", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+		"--end-of-options", before, after, "--"}
+	_, err := r.run(ctx, gitNormal, append(args, paths...)...)
+	if exitsWith(err, 1) {
+		return true, nil
+	}
+	return false, err
+}

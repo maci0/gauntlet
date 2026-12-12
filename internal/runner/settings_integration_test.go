@@ -1,0 +1,164 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package runner
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/agent"
+)
+
+func applySetting(t *testing.T, r *Runner, action, value string) {
+	t.Helper()
+	if err := r.Control(ControlCommand{Action: action, Value: value}); err != nil {
+		t.Fatalf("%s %q: %v", action, value, err)
+	}
+}
+
+func TestLiveTimedResumeWhileRunPaused(t *testing.T) {
+	dir := testRepo(t)
+	set, _ := promptSet(t, "a-review")
+	bin := fakeAgent(t, t.TempDir(), "claude", "true")
+	cfg := baseConfig(t, dir, set, []string{"a-review"}, bin)
+	cfg.NoSandbox = true
+	var r *Runner
+	cfg.OnProgress = func() { r.ControlHandoff(false) }
+	r = settingsRunner(t, cfg, NewBus())
+	applySetting(t, r, "pause", "")
+	resume := time.Now().Add(500 * time.Millisecond)
+	applySetting(t, r, "resume-at", resume.Format(time.RFC3339Nano))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	r.Run(ctx)
+	if got := r.Stats().Counts().OK; got != 1 {
+		t.Fatalf("paused run completed %d reviews after scheduled resume", got)
+	}
+}
+
+func TestLiveTemporaryJobsRestoreWhilePaused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &Runner{cfg: Config{Jobs: 4}, st: NewStats(time.Now(), nil)}
+		applySetting(t, r, "pause", "")
+		applySetting(t, r, "jobs-for", "2@1s")
+		stop := r.startSettingTicks(t.Context())
+		defer stop()
+		synctest.Wait()
+		if got := r.workerJobs(); got != 2 {
+			t.Fatalf("temporary jobs = %d, want 2", got)
+		}
+		_, _, handoff := r.ControlHandoff(false)
+		if h := handoff.Settings; h.LastJobs != 2 || h.BaseJobs != 4 {
+			t.Fatalf("handoff lost temporary jobs restoration: %+v", h)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := r.workerJobs(); got != 4 {
+			t.Fatalf("restored jobs = %d, want 4", got)
+		}
+	})
+}
+
+func TestLiveRuntimeReschedulesWaiters(t *testing.T) {
+	for _, name := range []string{"coordinator", "pool"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := &Runner{
+					cfg:     Config{Agents: []agent.Spec{{Tool: "claude"}}, Reviews: []string{"a"}, Runtime: time.Second},
+					st:      NewStats(time.Now(), nil),
+					bus:     NewBus(),
+					roll:    newRolling(),
+					workers: liveWorkers{wake: make(chan struct{})},
+				}
+				if err := r.Control(ControlCommand{Action: "agent-pause", Target: "claude"}); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() {
+					if name == "coordinator" {
+						r.coordinateLanes(ctx)
+						done <- ctx.Err()
+						return
+					}
+					_, err := r.acquireAgent(ctx, "commit", nil, "", false)
+					done <- err
+				}()
+				synctest.Wait()
+				applySetting(t, r, "time-budget", "4s")
+				time.Sleep(2 * time.Second)
+				select {
+				case err := <-done:
+					t.Fatalf("wait ended at the superseded runtime limit: %v", err)
+				default:
+				}
+				applySetting(t, r, "time-budget", "2500ms")
+				time.Sleep(600 * time.Millisecond)
+				select {
+				case err := <-done:
+					if name == "pool" && !errors.Is(err, errPoolStopped) || name == "coordinator" && err != nil {
+						t.Fatalf("wait ended with %v", err)
+					}
+				default:
+					t.Fatal("shortened runtime did not wake the waiter")
+				}
+			})
+		})
+	}
+}
+
+func TestLiveUsageWakesPoolWaiter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &Runner{
+			cfg: Config{Agents: []agent.Spec{{Tool: "claude"}}},
+			st:  NewStats(time.Now(), nil),
+		}
+		applySetting(t, r, "token-budget", "10")
+		if err := r.Control(ControlCommand{Action: "agent-pause", Target: "claude"}); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := r.acquireAgent(ctx, "commit", nil, "", false)
+			done <- err
+		}()
+		synctest.Wait()
+		r.st.addTokens(10, 0)
+		r.progress()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if !errors.Is(err, errPoolStopped) {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("token spend did not wake the agent pool")
+		}
+	})
+}
+
+func TestLiveAdaptiveOrderKeepsWeightsAndResume(t *testing.T) {
+	set, _ := promptSet(t, "a-review", "b-review")
+	r := &Runner{cfg: Config{Set: set, Reviews: []string{"a-review", "b-review"}}, seed: 9}
+	if err := r.Control(ControlCommand{Action: "review-weight", Target: "a-review", Value: "3"}); err != nil {
+		t.Fatal(err)
+	}
+	applySetting(t, r, "adaptive-priority", "on")
+	r.settings.reviews = map[policyKey]policyResult{{review: "b-review"}: {tree: "changed", changed: true}}
+	if got := r.order(1); !slices.Equal(got, []string{"b-review", "a-review", "a-review", "a-review"}) {
+		t.Fatalf("fresh weighted order = %v", got)
+	}
+	r.resume = []string{"a-review", "b-review", "a-review"}
+	if got := r.order(2); !slices.Equal(got, []string{"a-review", "b-review", "a-review"}) {
+		t.Fatalf("resume order = %v", got)
+	}
+}

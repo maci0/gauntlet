@@ -43,7 +43,7 @@ const conflictTimeout = 10 * time.Minute
 // step runs under the merge lock every lane is waiting on, and a log line is a
 // blocking publish on the event bus. The caller publishes them once the lock
 // is free, in the order they were produced.
-func (r *Runner) resolveConflict(ctx context.Context, review, branch, tag, message string) (mr gitx.MergeResult, notes []string) {
+func (r *Runner) resolveConflict(ctx context.Context, review, branch, tag, message string, loopNo, laneIdx int) (mr gitx.MergeResult, notes []string) {
 	note := func(format string, args ...any) {
 		notes = append(notes, fmt.Sprintf(format, args...))
 	}
@@ -82,7 +82,7 @@ func (r *Runner) resolveConflict(ctx context.Context, review, branch, tag, messa
 		note("Cannot resolve the %s conflict: %v", review, err)
 		return mr, notes
 	}
-	if len(paths) > 0 && !r.runConflictAgent(ctx, review, paths, wt, note) {
+	if len(paths) > 0 && !r.runConflictAgent(ctx, review, paths, wt, note, loopNo, laneIdx) {
 		return mr, notes
 	}
 	scope, err := commitScope(ctx, wt, paths)
@@ -180,7 +180,7 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 	if err != nil {
 		return err
 	}
-	if len(paths) > 0 && !r.runConflictAgent(ctx, "upstream", paths, wt, note) {
+	if len(paths) > 0 && !r.runConflictAgent(ctx, "upstream", paths, wt, note, 0, noLane) {
 		return errors.New("the upstream conflict was not resolved")
 	}
 	scope, err := commitScope(ctx, wt, paths)
@@ -257,7 +257,7 @@ func commitScope(ctx context.Context, wt *gitx.Worktree, paths []string) ([]stri
 // is left out of the list entirely: the marker scan still checks it, so it
 // holds the resolution open and the branch stays with a human, the same
 // outcome a file the agent could not resolve gets.
-func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []string, wt *gitx.Worktree, note func(string, ...any)) bool {
+func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []string, wt *gitx.Worktree, note func(string, ...any), loopNo, laneIdx int) bool {
 	if len(paths) > prompt.ConflictFileMax {
 		note("%s has %d conflicted files, over the %d a resolver prompt will name; leaving the branch for a human",
 			review, len(paths), prompt.ConflictFileMax)
@@ -278,30 +278,37 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 		note("No conflicted path is safe to name in a prompt; leaving the branch for a human")
 		return false
 	}
-	spec := r.pickAgent("conflict", nil)
+	lease, err := r.acquireAgent(ctx, "conflict", nil, "", false)
+	if err != nil {
+		note("Cannot select an agent for the conflict step: %v", err)
+		return false
+	}
+	defer r.releaseAgent(&lease, procResult{Canceled: true}, 0, false)
+	spec := lease.spec
 	timeout := conflictTimeout
-	if r.cfg.Timeout > 0 {
-		timeout = min(r.cfg.Timeout, conflictTimeout)
+	if live := r.liveLimits().timeout; live > 0 {
+		timeout = min(live, conflictTimeout)
 	}
 	// Build the prompt once: ConflictPrompt re-runs ConflictNamed (a
 	// Sanitize per path) and re-joins the rule text, and the launch below
 	// needs the same string BuildCmd just embedded.
 	conflictPrompt := prompt.ConflictPrompt(named)
 	argv, err := agent.BuildCmd(spec, conflictPrompt,
-		agent.BuildOpts{Context: ctx, Binary: r.cfg.Bin[spec.Tool], Stream: r.cfg.Stream, Timeout: timeout, Dir: wt.Dir,
+		agent.BuildOpts{Context: ctx, Binary: lease.bin, Stream: r.cfg.Stream, Timeout: timeout, Dir: wt.Dir,
 			Now: r.bus.Clock()})
 	if err != nil {
+		r.releaseAgent(&lease, procResult{Err: err}, 0, false)
 		note("Cannot build the conflict command for %s: %v", spec.Label(), err)
 		return false
 	}
 	note("Resolving the %s conflict in %s with %s", review,
 		safePathList(paths, pathListLimit), spec.Label())
-	pr, overBudget := r.boundedLaunch(ctx, fmt.Sprintf("conflict step for %s with %s", review, spec.Label()), withACP(ctx, procOpts{
+	pr, overBudget := r.boundedLaunch(ctx, &lease, fmt.Sprintf("conflict step for %s with %s", review, spec.Label()), withACP(ctx, procOpts{
 		Tool: spec.Tool, NoSandbox: r.cfg.NoSandbox, SandboxWrite: r.cfg.SandboxWrite,
 		Argv: argv, Dir: wt.Dir, Timeout: timeout,
 		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit, Now: r.now, After: r.bus.AfterFn(),
 		Stream: r.cfg.Stream,
-		Sink:   r.outputSink(review, spec.Label()),
+		Sink:   r.outputSink(review, spec.Label(), loopNo, laneIdx),
 	}, spec, conflictPrompt, false, ""))
 	switch {
 	case overBudget:

@@ -27,6 +27,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - `memory-review` checks data layout, access patterns, allocation churn,
   retained buffers and peak memory in `standard`, `frontend`, `backend`,
   `cpu-performance`, `3d-graphics` and `game-development`.
+- Press `c` in the dashboard to change review scheduling and sets, agent
+  routing, worker count, budgets, and adaptive policies. With `--dirs`, use
+  `[` and `]` to select the directory to inspect, control, or export. See
+  [Runtime controls](docs/CLI.md#runtime-controls).
+- Start from a saved dashboard configuration with `--preset NAME`.
+- Set per-agent or per-model cost rates in Settings. The USD budget uses
+  reported charges first, estimates from configured rates where possible,
+  and blocks new work when a launch remains unpriced.
 
 ### Fixed
 

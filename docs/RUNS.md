@@ -24,8 +24,10 @@ gauntlet -j 4 -a mixed --once
   With `--jobs-target`, the launch checkout may be dirty.
 - `--jobs N` creates **N persistent lane worktrees** under
   `.gauntlet/worktrees/`, excluded from git status via `.git/info/exclude`.
-  The schedule is split up front: review `i` goes to lane `i % N`. A lane
-  runs its assigned reviews in order and cannot take work from another lane.
+  Initially, review `i` goes to lane `i % N`, and each lane runs its assigned
+  reviews in order. Changing worker count or pausing, resuming, or draining a
+  worker in [runtime controls](CLI.md#runtime-controls) lets workers take
+  eligible reviews from a shared queue.
   Each review still gets its own branch; the lane directory stays put so later
   reviews in that lane can reuse the agent's prompt cache.
 - The runner (never the agent) commits each review, then lands the branches
@@ -69,13 +71,16 @@ gauntlet -j 4 -a mixed --once
 - Lane checkouts are removed at the end of the loop; merged review branches
   are deleted; unmerged ones survive.
 
-Without `--jobs`, reviews run one at a time and edit the tree in place, dirty
-tree and all.
+Runs launched with one job start in place, dirty tree and all. Raising the
+worker count from an in-place run takes effect at a loop boundary and requires
+the same Git checks as starting in parallel.
 
 `--jobs` counts per directory, not per run: every directory in `--dirs` gets
 its own loop, its own lock, and its own pool of `N`, capped at 64 per
 directory. `--dirs a,b,c -j 4` is up to 12 agents at once, so size it against
 your CPU count and your API limits, not against the review list.
+In the dashboard, worker changes apply to the
+[selected directory](CLI.md#runtime-controls).
 
 ## Stacked pull requests
 
@@ -395,18 +400,20 @@ Continue one with: gauntlet resume <run-id>
 ```
 
 - **What a checkpoint is.** The hot-reload handoff, written to
-  `state/checkpoints/<run-id>.json` after every recorded result and every
-  finished loop, plus the command line and the directory the run started in.
+  `state/checkpoints/<run-id>.json` after recorded results, finished loops,
+  and accepted runtime controls. It includes the command line and starting
+  directory.
   A run that ends on its own, finished, stopped, or interrupted, deletes it, so
   one still listed belongs to a process that never got to. It is the one copy
   of the command line that keeps its credentials, because `gauntlet resume`
   execs it; it is written through a 0600 temp file, and the listing
   prints it redacted.
 - **What a resume does.** It changes to the recorded directory and hands
-  over to this binary exactly as a hot reload would: same run id, schedule,
-  seed, start time, and carried results, the command line it was started
-  with, and the loop budget less the loops already finished. The journal and
-  the one index row continue the same run. The line it prints and the listing
+  over to this binary as a hot reload would. It keeps the run ID, queue,
+  seed, start time, command line, results, and saved
+  [runtime controls](CLI.md#live-settings). The loop budget accounts for
+  loops already finished. The journal and index row continue the same run.
+  The line it prints and the listing
   both redact a credential the run was started with, so a command shown as
   `gauntlet --agent-cmd 'agent=cli --api-key [redacted]'` is a display copy;
   the resumed command uses the original credential from the checkpoint.

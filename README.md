@@ -302,8 +302,8 @@ you do:
   </picture>
 </p>
 
-`?` on either screen lists its keys; both key tables and the review glyphs
-are in [docs/CLI.md](docs/CLI.md#dashboard-keys).
+`?` lists keys on either screen. See the [key tables and review glyphs](docs/CLI.md#dashboard-keys).
+During a dashboard run, press `c` to open [runtime controls](docs/CLI.md#runtime-controls).
 
 ## Trust model
 

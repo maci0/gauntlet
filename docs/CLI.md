@@ -82,6 +82,7 @@ The keys `--tui` reads while a run is on screen:
 | `s` | finish: no new reviews, then commit, publish or merge as configured, and exit |
 | `ctrl+c` | the first press finishes like `s`; the second closes the screen, which stops the run |
 | `space` | pause the feed; output keeps collecting and reviews keep running |
+| `c` | open [runtime controls](#runtime-controls) |
 | `j` / `k`, `down` / `up` | scroll the feed |
 | `pgup` / `pgdn` | page the feed and the help overlay (`space` also pages the overlay) |
 | `g` / `G`, `home` / `end` | jump to oldest / newest |
@@ -94,6 +95,159 @@ Review glyphs: `·` pending, `▸` running, `✓` ok, `✗` fail, `⧖` timeout,
 `⑂` merge conflict, `–` skipped, `␘` interrupted, `?` other. A review that has
 finished at least once carries its count after the name, as in `sec ×3`:
 every finish counts, whatever its outcome.
+
+### Runtime controls
+
+Press `c` in a `--tui` run. Use `1` through `4` or `tab` and `shift+tab` to
+switch tabs. Move with `up` / `down` or `j` / `k`, filter with `/`, and press
+`enter` on a row to open its actions. `i` shows row details, `H` shows the
+last 64 recorded control changes, and `?` lists shortcuts. Press `c` from
+the row list to return to the dashboard.
+
+In a multi-directory run, use `[` and `]` to cycle through directories. The
+panel header shows the selected path and position, with a status of Loading,
+Running, Paused, Finishing, or Finished. Each directory has its own review
+schedule, agent pool and routes, worker count, settings, and action history.
+A finished directory is read-only while others can keep running. A
+dashboard-wide finish makes all controls read-only. The main dashboard
+continues to show run-wide totals.
+
+| Key | Tab | Scope |
+|---|---|---|
+| `1` | Reviews | Enable or disable a review, pause or resume it, change its weight, queue it once or next, skip one occurrence, retry its latest failure, or set split count or paths. |
+| `2` | Agents | Add, enable, disable, pause, resume, drain, or remove an agent. Set weight, concurrency limit, model, effort, token budget, or failure threshold. Set preferred, pinned, excluded, or fallback agents for a review, commit, or conflict resolution. |
+| `3` | Workers | Pause, resume, or drain an isolated worker, change the worker count, or press `f` to show only the selected worker's feed. |
+| `4` | Settings | Control dispatch, run limits, and adaptive policies. Reset live overrides or export a command. |
+
+On the dashboard, `space` holds the feed in place while output collects and
+reviews keep running. In Settings, `p` pauses or resumes dispatch for the
+selected directory, including reviews waiting for an agent. Work already in
+flight can finish. To pause one review or agent, choose `pause` from its
+actions and enter a duration such as `10m`. Leave it blank to pause until
+you resume.
+
+In Reviews, press `g` to switch between individual reviews and sets such as
+`all`, `project`, and bundled sets. Press `enter` on a set to enable, disable,
+pause, or resume its eligible members. Startup exclusions still apply.
+Disabling a review removes its unstarted occurrences in a non-stacked run.
+Stacked runs skip disabled layers in place. Enabling a review or changing its
+weight changes the next loop built. Use `next` to move a pending occurrence
+forward or queue one if none is pending. Agent eligibility and routing
+changes apply to future assignments. Adding an agent requires an installed
+executable. Agent types that require startup opt-in still require it.
+A failed launch's provider retry delay, including an HTTP `Retry-After` date,
+can put the agent on cooldown for up to 24 hours.
+Rate-limit errors without a usable delay use the normal backoff, capped at two
+minutes. `clear cooldown` clears the timer. The failure threshold counts
+consecutive failures. Use `0` to disable it or `resume` to clear both the
+cooldown and the failure streak.
+
+Review details show queue positions and wait reasons, agent eligibility,
+pending or active merges, retained conflict branches, and up to the five
+latest retained results with status, elapsed time, and line counts when
+available. Queue, eligibility, and branch lists show up to five entries per
+list and count any omitted entries.
+
+In Workers, use `+` / `-` to resize, or choose `jobs` and enter a count from
+1 to 64. A worker that is paused or draining can finish its current review.
+An in-place run can add workers at the next loop boundary if the checkout
+qualifies for isolated worktrees. `--continue-sessions` limits the run to one
+worker. Stacked PRs keep their original layer order and reject worker controls.
+See [Parallel reviews](RUNS.md#parallel-reviews) and
+[Stacked pull requests](RUNS.md#stacked-pull-requests).
+
+Press `f` on a numbered worker to return to the dashboard with the feed
+filtered to that directory and lane. Changing the controls selection
+leaves the feed filter in place. Press `f` on the same worker again or
+`esc` at the dashboard's live edge to restore all lanes.
+
+To finish all directories, return to the dashboard and press `s`. New starts
+stop, running reviews finish, and the configured commit, publication, and
+merge steps complete before exit.
+
+#### Live settings
+
+Select a Settings row and press `enter` to open its actions.
+
+| Setting | When it applies |
+|---|---|
+| Attempt timeout, retries | Timeout applies when an attempt starts. The retry limit is checked before retries. Use a duration such as `30m` or `0` for no timeout, and a retry count from 0 to 5. |
+| Time, token, and cost budgets | Stop new work when elapsed time, reported tokens, or measured and estimated USD reaches the limit. Set a budget to `0` to disable it. A launch reporting the full token ceiling on its own can be stopped. The USD budget also blocks new work when any attempt remains unpriced. Active work can exceed the remaining budget. |
+| Max loops, max reviews, finish loop, extend | Limit future loops or cap reviews when a loop is built. Finish loop allows the open loops to complete. Extend adds to a finite loop limit. |
+| Scheduled resume | Resume dispatch at a future RFC 3339 timestamp such as `2027-01-15T09:00:00Z`. Enter `0` or `off` to clear it. |
+| Temporary jobs limit | Enter a count and duration such as `2@10m` to cap workers temporarily. Enter `0` or `off` to clear the cap. |
+| Adaptive priority | Build non-stacked loops with reviews that recently changed files earlier in the schedule. |
+| Reduce frequency on no changes, skip unchanged paths | Run every other loop after a no-change result on the same tree, or skip while relevant paths remain unchanged. Both compare the same prompt and path scope. |
+| Reduce jobs under memory pressure | Temporarily halve the worker limit, rounded down to at least one, when the host reports memory pressure. |
+| Stop after unchanged loops | Stop after the specified number of consecutive completed loops leave the tree unchanged. Enter `0` to disable it. |
+
+With `--dirs`, each directory checks its own live limits. Elapsed time uses
+the shared run start, and the token limit reads the shared token total across
+all directories. Editing the token limit changes the selected directory's
+threshold against that total. Measured and estimated costs are tallied per
+directory.
+
+For USD estimates, select a **Cost rate** row in Settings and press `enter`.
+Rates apply to the tool and model on that row. A tool-only row covers its
+default model, and effort variants share a rate. Enter one of these values.
+
+- `tokens:3,15` prices input at $3 and output at $15 per million tokens.
+  It requires reported input and output counts. Cached input counts once
+  at the input rate.
+- `flat:0.025` estimates $0.025 per launch or ACP prompt, even without
+  token counters.
+- `off` removes the rate. Earlier estimates stay recorded.
+
+A launch's reported USD charge takes precedence over a configured rate.
+Review, commit, and conflict launches count. Cost details show measured USD,
+estimated USD, and the number of unpriced attempts. Setting a rate can price
+earlier unpriced launches for that tool and model. A token rate uses available
+counters, while a flat rate also prices launches without counters. These totals
+rely on what agents report and the rates you enter.
+
+Hot reload and crash resume restore saved live controls and cost accounting
+along with the run's queue and results. A restored pause stays in effect until
+resumed or its timer expires. Agent routing restrictions survive even when a
+saved agent is unavailable. Adaptive review observations rebuild from new
+results. Reset restores launch limits, clears live routing and scheduling
+overrides, and preserves completed work, cost rates, usage totals, and prior
+action history. The live USD budget returns to off.
+Occurrences removed from the current queue stay removed.
+
+`copy command` sends a fresh-run command to a terminal that supports OSC 52
+clipboard writes. Both it and `save preset` export the selected directory as
+a single `--dir` run. They reject recognized credentials, invalid characters,
+and live settings the CLI cannot reproduce, including:
+
+- Active run, review, agent, or worker pauses, agent cooldowns, queued
+  one-time reviews, pending stacked skips or finish-loop requests, and
+  an already exhausted launch loop limit on a resumed run.
+- Per-review paths, live agent routing, per-agent limits, budgets, and failure
+  thresholds, and non-default weights when multiple agents would be exported.
+- A live USD budget, configured cost rates,
+  adaptive policies, scheduled resume, or a temporary worker limit.
+  A lone isolated worker also cannot export as `--jobs=1`, which starts
+  in place.
+
+Export requires at least one selected review and one exportable agent spec
+with no duplicate effective specs. Timeout and runtime must use whole
+seconds, and the attempt timeout must be positive.
+
+### Saved dashboard presets
+
+Use `save preset` in Settings, then run `gauntlet --preset NAME`. Presets
+live under `presets/NAME.json` in the state root. The directory and file must
+be private and owned by the current user. Names use 1 to 64 letters, digits,
+underscores, or hyphens and must start with a letter or digit.
+
+A preset stores the checkout, reviews, built-in agents, and supported CLI
+settings. Custom commands, executable overrides, prompt instructions,
+publishing, and sandbox overrides cannot be saved. Startup confirmation
+is required for each run. Pass `--yes` explicitly for unattended runs. Use
+`--dry-run` to preview the schedule or `--tui=false` to run without the
+dashboard. The only other startup overrides are `--no-color`, `--json`,
+and `--output`. Presets start a fresh run without live pauses, routing,
+cooldowns, queue edits, or usage totals.
 
 ## Options
 
@@ -266,11 +420,12 @@ runs.
 |---|---|---|
 | `-C, --dir DIR` | cwd | Directory to review. |
 | `--dirs LIST` | none | Review several directories in parallel; globs are expanded. Conflicts with `--dir`. Also accepted as `--target-dirs`, the name the Python tool used. |
+| `--preset NAME` | none | Start a fresh run from a [saved dashboard preset](#saved-dashboard-presets). |
 | `--retries N` | 2 | Reruns of a failed review on the same agent, waiting longer each time (5s, then doubling, jittered, capped at 2m). A value above 5 is clamped to 5 with a warning. Each retry starts from the same tree the first attempt saw. A run that exhausts them still falls back to another agent. Retries and fallback require a restorable starting tree; unavailable snapshots (including outside Git) or failed restoration stop them. Timeouts are never retried, and neither is a command that would not build: the same argv would fail the same way, so that goes straight to the fallback. Retries and fallback stop when a run budget is exhausted, including during backoff. |
 | `-j, --jobs N` | 1 | Parallel lanes **per directory**, capped at 64: a larger value is refused (each lane sizes a slice entry, a goroutine, and an agent process); >1 uses N persistent worktrees and merges back. A lane that has run its reviews of one loop starts its reviews of the next without waiting for the other lanes, so loops overlap; a review never runs twice at once, so a lane whose next review is still running in an earlier loop waits for it. With `--dirs`, the agents running at once are `jobs x directories`. Above 1, without `--jobs-target`, the run needs a repository with at least one commit and no uncommitted changes to tracked files, which it refuses to start without: commit or stash first. Untracked files are fine, and stay out of the review. |
 | `-t, --timeout DUR` | `30m` | Per-review timeout (`90s`, `30m`, `1h`, `2d`). |
 | `--runtime DUR` | unlimited | Elapsed-time budget for the whole run, measured on the monotonic clock so an NTP step or a manual clock change cannot exhaust or extend it. |
-| `--token-budget N` | unlimited | Stop starting reviews once reported tokens total N across all loops, lanes, agents, and directories. A review reaching N on its own is stopped as `OVER BUDGET` and not retried; other in-flight reviews finish. Final commit and merge steps still run. The live cap trusts machine-readable usage or transcript counters, not numbers in prose. `--stream=false` can still use transcript counts where available. Commit and conflict agent usage is excluded, and missing counters can undercount, so this is not a hard provider spend quota. |
+| `--token-budget N` | unlimited | Stop starting reviews once reported tokens total N across all loops, lanes, agents, and directories. A launch reaching N on its own is stopped as `OVER BUDGET` and not retried. Other in-flight reviews finish and final commit and merge steps still run. The live cap uses machine-readable usage or transcript counters, including transcripts when `--stream=false` and a reader is available. Commit and conflict launches add their reported tokens to the total. Missing counters can undercount, so this is not a hard provider spend quota. |
 | `--usage-cmd CMD` | none | Command whose stdout is the percentage of the provider's usage window already spent. Split on whitespace and executed directly, so no shell parses it; a value that splits into nothing is a usage error, and so is a first word that does not resolve to an executable on the absolute-only `PATH`. Used only with `--usage-limit`. A probe that fails once the run is under way is reported and ignored, since a ceiling that ends a run on a transient error is worse than none. The probe runs under the ambient locale, and its answer is read in the host's number format: a comma decimal point (`85,5`), grouped thousands (`1.234,5`), and a percent sign after a space all parse. |
 | `--usage-limit PCT` | unlimited | Stop starting reviews once `--usage-cmd` reports this percentage or more. The two are used together or not at all: either alone is a usage error. Running reviews finish, then the configured commit, push, publication, and merge steps complete before exit. |
 | `-1, --once` | off | One loop, then stop. Conflicts with `--max-loops`. |

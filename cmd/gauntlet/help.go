@@ -91,6 +91,7 @@ var helpGroups = []flagGroup{
 		{"", "continue-sessions", "", "resume each agent's session between reviews (conflicts with --jobs > 1 and --stacked-prs)"},
 	}},
 	{"Execution", []flagDoc{
+		{"", "preset", "NAME", "start from a saved dashboard preset"},
 		{"C", "dir", "DIR", "directory to review"},
 		{"", "dirs", "LIST", "review several directories in parallel, each with its own --jobs pool; globs are expanded (repeatable)"},
 		{"", "target-dirs", "LIST", "alias of --dirs, kept for scripts from the Python tool; takes a comma-separated list"},

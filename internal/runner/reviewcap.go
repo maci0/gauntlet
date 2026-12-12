@@ -29,8 +29,9 @@ import (
 // transcript are both written by the provider, so either can trip it; prose
 // cannot. Without either source, the timeout bounds the launch instead.
 type reviewCap struct {
-	limit int
-	stop  context.CancelFunc
+	limit    int
+	limitNow func() int
+	stop     context.CancelFunc
 
 	mu      sync.Mutex
 	tokens  int
@@ -43,11 +44,24 @@ func newReviewCap(limit int, stop context.CancelFunc) *reviewCap {
 	return &reviewCap{limit: limit, stop: stop}
 }
 
+func (r *Runner) liveReviewCap(stop context.CancelFunc) *reviewCap {
+	c := newReviewCap(0, stop)
+	c.limitNow = func() int { return r.liveLimits().tokens }
+	return c
+}
+
 // reading records what the provider has reported for the review so far and
 // stops the launch the first time it reaches the ceiling. Readings are
 // cumulative, so the first crossing is also the one that ends it.
 func (c *reviewCap) reading(tokens int) {
-	if c == nil || c.limit <= 0 || tokens < c.limit {
+	if c == nil {
+		return
+	}
+	limit := c.limit
+	if c.limitNow != nil {
+		limit = c.limitNow()
+	}
+	if limit <= 0 || tokens < limit {
 		return
 	}
 	c.mu.Lock()
@@ -90,21 +104,28 @@ func (c *reviewCap) spent() (tokens int, tripped bool) {
 // reads as its launch having failed: the work it did not land, and counting
 // it as landed would free a tree git still sees dirty or merge a resolution
 // nothing finished.
-func (r *Runner) boundedLaunch(ctx context.Context, start string, o procOpts) (procResult, bool) {
+func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, start string, o procOpts) (procResult, bool) {
 	launchCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	cap := newReviewCap(r.cfg.TokenBudget, stop)
-	o.Envelope = func(u agent.Usage) { cap.reading(u.Reported()) }
-	pr := runProc(launchCtx, o)
+	cap := r.liveReviewCap(stop)
+	poolCap := newReviewCap(lease.remaining, stop)
+	o.Envelope = func(u agent.Usage) {
+		cap.reading(u.Reported())
+		poolCap.reading(u.Reported())
+	}
+	started := r.now()
+	pr := r.runBilledProc(launchCtx, lease.spec, o)
+	lease.elapsed = max(r.now().Sub(started), 0)
 	spentTokens, overBudget := cap.spent()
-	tokens := max(pr.Usage.Reported(), 0)
-	if overBudget && spentTokens > tokens {
-		tokens = spentTokens
-	}
+	poolSpent, overPoolBudget := poolCap.spent()
+	tokens := max(pr.Usage.Reported(), spentTokens, poolSpent, 0)
 	r.st.addTokens(tokens, max(pr.Usage.Thinking, 0))
+	r.releaseAgent(lease, pr, tokens, overBudget || overPoolBudget)
+	r.wakeBudgetWaiters()
 	if overBudget {
-		r.log("OVER BUDGET: %s stopped after spending %d tokens, the run's whole budget (%d)",
-			start, spentTokens, r.cfg.TokenBudget)
+		r.log("OVER BUDGET: %s stopped after spending %d tokens, the run's whole budget", start, spentTokens)
+	} else if overPoolBudget {
+		r.log("OVER BUDGET: %s stopped after spending %d tokens, reaching its agent budget", start, poolSpent)
 	}
-	return pr, overBudget
+	return pr, overBudget || overPoolBudget
 }

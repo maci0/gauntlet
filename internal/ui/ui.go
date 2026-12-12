@@ -13,6 +13,7 @@ import (
 	"math"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -64,6 +65,8 @@ func SetMonochrome() {
 
 // Config describes the run the dashboard is watching.
 type Config struct {
+	Controls   func(dir string) ControlState
+	Control    func(dir string, cmd runner.ControlCommand) error
 	Version    string
 	RunID      string
 	Dirs       []string
@@ -154,19 +157,28 @@ const maxConflicts = 16
 // the activity marker, so the color means the same thing every frame.
 const activityRateFull = 50
 
-// statusPending and statusRunning are the dashboard's own states: a review
-// the runner has not started, and one currently in flight. Everything past
-// them is the runner's vocabulary (runner.Status), carried through typed.
+// These dashboard states describe scheduling independently of an outcome.
 const (
-	statusPending runner.Status = "pending"
-	statusRunning runner.Status = "running"
+	statusPending     runner.Status = "pending"
+	statusRunning     runner.Status = "running"
+	statusDisabled    runner.Status = "disabled"
+	statusPaused      runner.Status = "paused"
+	statusUnscheduled runner.Status = "unscheduled"
 )
 
 type reviewState struct {
 	status   runner.Status
+	schedule runner.Status // from controls; status and runs come from events
 	agentLbl string
 	elapsed  time.Duration
 	runs     int // finished runs of this review in this run, any status
+}
+
+func (r *reviewState) gridStatus() runner.Status {
+	if r.schedule != "" && r.status != statusRunning {
+		return r.schedule
+	}
+	return r.status
 }
 
 type laneState struct {
@@ -243,11 +255,11 @@ func (f feedFilter) label() string {
 }
 
 type feedLine struct {
-	text   string
-	kind   normalize.Kind
-	agent  string
-	review string
-	repeat int
+	text               string
+	kind               normalize.Kind
+	agent, review, dir string
+	repeat             int
+	lane               int
 }
 
 type model struct {
@@ -278,19 +290,25 @@ type model struct {
 	// append to order, so the measured prefix never shrinks.
 	cellMeasured int
 	feedView     []feedLine // feed through the current filter, while feedDirty is false
-	feedDirty    bool       // the feed or the filter changed; feedView must be rebuilt
+	feedLane     int
+	feedDir      string
+	feedDirty    bool // the feed or the filter changed; feedView must be rebuilt
 
-	feed       []feedLine
-	scroll     int
-	filter     feedFilter
-	paused     bool
-	finishing  bool // a graceful quit was asked for and is draining
-	help       bool
-	helpScroll int
-	done       bool
-	reloading  bool
-	quitArmed  bool // q/esc was pressed once; a second press stops the run
-	rerunArmed bool // r was pressed; y starts the same command again, n declines
+	feed         []feedLine
+	scroll       int
+	filter       feedFilter
+	paused       bool
+	finishing    bool // a graceful quit was asked for and is draining
+	help         bool
+	helpScroll   int
+	controls     *controlPanel
+	done         bool
+	controlIndex int
+	controlDirs  map[string]*controlPanel
+	dirTags      map[string]string
+	reloading    bool
+	quitArmed    bool // q/esc was pressed once; a second press stops the run
+	rerunArmed   bool // r was pressed; y starts the same command again, n declines
 
 	loop   int
 	counts map[string]int
@@ -366,6 +384,7 @@ func newModel(cfg Config) *model {
 		counts:  map[string]int{},
 		now:     now, lastSample: now,
 	}
+	m.initControlDirs()
 	if cfg.Started.IsZero() {
 		m.cfg.Started = now
 	}
@@ -384,7 +403,7 @@ func newModel(cfg Config) *model {
 		if len(cfg.Dirs) > 1 {
 			keys = keys[:0]
 			for _, d := range cfg.Dirs {
-				keys = append(keys, a+" @"+filepath.Base(d))
+				keys = append(keys, m.laneKey(runner.Event{Dir: d, Agent: a}))
 			}
 		}
 		for _, k := range keys {
@@ -510,7 +529,7 @@ func tick() tea.Cmd {
 	return tea.Tick(redrawEvery(), func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
-func (m *model) Init() tea.Cmd { return tick() }
+func (m *model) Init() tea.Cmd { return tea.Batch(tick(), m.refreshControls()) }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -524,6 +543,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.now = time.Time(msg)
 		m.sampleActivity()
+		if !m.now.Before(m.controls.nextPoll) {
+			return m, tea.Batch(tick(), m.refreshControls())
+		}
 		return m, tick()
 
 	case doneMsg:
@@ -531,14 +553,57 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.now = m.cfg.now()()
 			m.sampleActivity()
 			m.done = true
+			return m, m.refreshControls()
 		}
 		return m, nil
 
 	case eventMsg:
-		m.apply(runner.Event(msg))
+		ev := runner.Event(msg)
+		m.apply(ev)
+		if p := m.controlDirs[ev.Dir]; p != nil {
+			if ev.Kind == runner.EvRunEnd {
+				p.finished = true
+			}
+			if ev.Control != nil || ev.Kind == runner.EvRunEnd {
+				return m, m.refreshControlDir(ev.Dir)
+			}
+		}
+		return m, nil
+
+	case controlSnapshotMsg:
+		p := m.controlDirs[msg.dir]
+		if p == nil {
+			return m, nil
+		}
+		p.refreshing = false
+		if msg.revision == p.revision {
+			m.applyControlSnapshot(msg.dir, msg.state)
+		}
+		return m, nil
+
+	case controlResultMsg:
+		p := m.controlDirs[msg.dir]
+		if p == nil {
+			return m, nil
+		}
+		p.pending = false
+		m.applyControlSnapshot(msg.dir, msg.state)
+		if msg.err != nil {
+			p.feedback = "Error: " + normalize.Display(msg.err.Error())
+		} else {
+			p.feedback = normalize.Display(msg.command.Action) + " applied"
+			if msg.command.Action == "jobs" {
+				p.jobs, _ = strconv.Atoi(msg.command.Value)
+			}
+		}
 		return m, nil
 
 	case tea.KeyMsg:
+		if m.controls.open {
+			if handled, cmd := m.controlKey(msg); handled {
+				return m, cmd
+			}
+		}
 		if m.help {
 			// The overlay owns the screen: a keypress acting on the hidden
 			// dashboard changes state nobody can see, so it answers only its
@@ -597,6 +662,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.scroll = 0
 				return m, nil
 			}
+			if m.feedLane != 0 {
+				m.filterFeedLane(0, "")
+				return m, nil
+			}
 			if m.done || m.finishing {
 				return m, tea.Quit
 			}
@@ -625,6 +694,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			return m, tea.Quit
+		}
+		if key == "c" && m.cfg.Controls != nil {
+			m.controls.open = true
+			return m, m.refreshControls()
 		}
 		// Below the full frame's size the fallback draws no feed, so the keys
 		// that act only on it (pause, scroll, filter, and the motion glyph it
@@ -790,6 +863,10 @@ func appendRing(vals []float64, v float64, maxLen int) []float64 {
 func (m *model) apply(ev runner.Event) {
 	switch ev.Kind {
 	case runner.EvLoopStart:
+		if len(m.cfg.Dirs) > 1 {
+			m.loop = max(m.loop, ev.Loop)
+			break
+		}
 		m.loop = ev.Loop
 		// A new loop resets the grid: pending again, results kept in counters.
 		for _, r := range m.reviews {
@@ -896,7 +973,7 @@ func (m *model) apply(ev runner.Event) {
 		m.reloading = true
 		m.pushFeed(feedLine{text: ev.Text, kind: normalize.Result})
 	case runner.EvLog:
-		m.pushFeed(feedLine{text: ev.Text, kind: logKind(ev.Text), review: "runner"})
+		m.pushFeed(feedLine{text: ev.Text, kind: logKind(ev.Text), review: "runner", lane: ev.Lane, dir: ev.Dir})
 	case runner.EvOutput:
 		m.outputSeen = true
 		m.pendingRate++
@@ -905,7 +982,7 @@ func (m *model) apply(ev runner.Event) {
 		}
 		m.pushFeed(feedLine{
 			text: ev.Text, kind: ev.LineKind, agent: ev.Agent,
-			review: ev.Review, repeat: ev.Repeat,
+			review: ev.Review, repeat: ev.Repeat, lane: ev.Lane, dir: ev.Dir,
 		})
 	}
 }
@@ -1000,6 +1077,13 @@ func (m *model) review(name string) *reviewState {
 	return r
 }
 
+func (m *model) directoryTag(dir string) string {
+	if label := m.dirTags[dir]; label != "" {
+		return label
+	}
+	return filepath.Base(dir)
+}
+
 // laneKey identifies the row an event belongs to. One agent working two
 // directories is two lanes: sharing a row would make each overwrite the
 // other's current review.
@@ -1007,7 +1091,7 @@ func (m *model) laneKey(ev runner.Event) string {
 	if len(m.cfg.Dirs) < 2 || ev.Dir == "" {
 		return ev.Agent
 	}
-	return ev.Agent + " @" + filepath.Base(ev.Dir)
+	return ev.Agent + " @" + m.directoryTag(ev.Dir)
 }
 
 func (m *model) lane(label string) *laneState {
@@ -1041,7 +1125,7 @@ func (m *model) pushFeed(l feedLine) {
 	// anchored to the lines it shows while history grows underneath, and
 	// nothing printed during a pause is discarded.
 	if m.paused || m.scroll > 0 {
-		if m.filter.keep(l) {
+		if m.keepFeedLine(l) {
 			m.scroll++
 			// A length, not the view: feedViewLen is feedTitle's own
 			// count (len(feed) under feedAll, the cached filtered view

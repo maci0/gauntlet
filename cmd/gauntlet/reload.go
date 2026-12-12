@@ -97,8 +97,9 @@ func (h handoff) Dir(dir string) dirHandoff { return h.Dirs[handoffKey(dir)] }
 
 // dirHandoff is one directory's progress at the moment of the swap.
 type dirHandoff struct {
-	JobsTarget string `json:"jobs_target,omitempty"`
-	Loops      int    `json:"loops"`
+	JobsTarget string                `json:"jobs_target,omitempty"`
+	Loops      int                   `json:"loops"`
+	Controls   runner.ControlHandoff `json:"controls,omitzero"`
 	// Pending is what the interrupted loop had not started yet, so the
 	// successor finishes that loop instead of starting it over.
 	Pending []string `json:"pending,omitempty"`
@@ -268,13 +269,10 @@ func startReloadWatch(ctx context.Context, opts *options, runs []*dirRun, bus *r
 	return &pending
 }
 
-// buildHandoff captures every directory's progress. unfinished names what each
-// directory still has to run in its current loop: at a reload's quiescent
-// point that is the unstarted queue, while a crash checkpoint also counts the
-// reviews in flight. It is read before the results, which is the order
-// runner.Unfinished needs to never lose a review that finishes in between.
+// buildHandoff captures queue and live controls before results so a review
+// finishing between the reads cannot disappear from both.
 func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uint64, reloads int,
-	runs []*dirRun, unfinished func(*dirRun) []string) handoff {
+	runs []*dirRun, includeRunning bool) handoff {
 	h := handoff{
 		RunID: runID, StartedAt: start, Elapsed: elapsed, Seed: seed,
 		Reloads: reloads,
@@ -288,14 +286,17 @@ func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uin
 		// directory that has a runner is read through the runner: the
 		// checkpoint writer calls this while workers are still running.
 		var loops int
+		controls := d.carriedControls
+		var pending []string
 		if d.r != nil {
-			loops = addLoopsSaturating(d.carriedLoops, d.r.Loops())
+			loops, pending, controls = d.r.ControlHandoff(includeRunning)
+			loops = addLoopsSaturating(d.carriedLoops, loops)
 		} else {
 			loops = d.loops
 		}
-		pending := unfinished(d)
 		dh := dirHandoff{
 			Loops:       loops,
+			Controls:    controls,
 			Pending:     pending,
 			Reviews:     d.reviews,
 			CommitRuns:  d.stats.CommitRuns(),
@@ -325,7 +326,7 @@ func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uin
 // second reload in a row carries it forward unchanged.
 func doReload(path, runID string, start time.Time, elapsed time.Duration, runs []*dirRun, prior handoff,
 	seed uint64, argv []string, out io.Writer, journalErr error) int {
-	h := buildHandoff(runID, start, elapsed, seed, nextReloads(prior.Reloads), runs, carriedPending)
+	h := buildHandoff(runID, start, elapsed, seed, nextReloads(prior.Reloads), runs, false)
 	if journalErr != nil {
 		h.JournalError = journalErr.Error()
 	} else {

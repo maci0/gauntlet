@@ -77,11 +77,8 @@ type Event struct {
 	Review string `json:"review,omitempty"`
 	Agent  string `json:"agent,omitempty"`
 	Loop   int    `json:"loop,omitempty"`
-	// Lane is which persistent worktree published the event, 1-based, and
-	// zero on a sequential run. With --jobs N the lanes publish concurrently,
-	// so the order lines arrive in is the scheduler's; the lane and review
-	// identify which lane a journaled line came from, so a reader can group
-	// concurrent lines instead of trusting arrival order.
+	// Lane is the 1-based worker ID for work assigned to a persistent lane.
+	// Zero means no worker, including sequential runs and unassigned work.
 	Lane int `json:"lane,omitempty"`
 
 	// PromptSHA is the SHA-256, hex-encoded, of the review body this launch
@@ -121,6 +118,8 @@ type Event struct {
 	// Text carries narration (EvLog), agent output (EvOutput), or a detail
 	// string on other events.
 	Text string `json:"text,omitempty"`
+	// Control carries a live change on an EvLog event.
+	Control *ControlChange `json:"control,omitempty"`
 	// LineKind classifies EvOutput text.
 	LineKind normalize.Kind `json:"line_kind,omitempty"`
 	Repeat   int            `json:"repeat,omitempty"`
@@ -259,8 +258,21 @@ func (b *Bus) AfterFn() func(time.Duration) <-chan time.Time {
 	}
 }
 
-// sleep waits for d on the bus clock and reports false if ctx ended first. A
-// real timer when none was injected, so a nil bus still waits.
+// timer uses the injected clock or a stoppable wall timer.
+func (b *Bus) timer(d time.Duration) (<-chan time.Time, func()) {
+	if b != nil {
+		b.clockMu.RLock()
+		after := b.After
+		b.clockMu.RUnlock()
+		if after != nil {
+			return after(d), func() {}
+		}
+	}
+	timer := time.NewTimer(d)
+	return timer.C, func() { timer.Stop() }
+}
+
+// sleep waits for d and reports whether the context remained active.
 func (b *Bus) sleep(ctx context.Context, d time.Duration) bool {
 	if b != nil {
 		b.clockMu.RLock()
