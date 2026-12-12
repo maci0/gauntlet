@@ -16,6 +16,14 @@ There is no importable Go API: packages are either `internal/` or commands
 bump. Record those changes under Changed when they affect consumers vendoring
 the tree. `TestNoAccidentalPublicPackages` guards this boundary.
 
+A behavior narrowing that is not a removal (a value now refused, a default
+that changed, a channel or status a consumer reads) is marked `**Breaking:**`
+in its bullet and gated to a major like a removal; the semver check refuses
+the mark in a 1.x minor or patch and flags it while it sits in Unreleased,
+so a staged narrowing cannot rename into a minor unnoticed. Historical
+exceptions are named where they shipped (1.0.1, 1.0.2, 1.12.2, 1.45.0,
+1.52.1) rather than rewritten.
+
 Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 `internal/prompt/contract_test.go` (reviews and sets), and
 `internal/runner/contract_test.go` (journal `ev` values).
@@ -86,9 +94,39 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   "missing" answer for an unregistered route is served, so a local
   caller without the token gets 401 instead of the shell or a 404 that
   confirms which paths exist.
+- `gauntlet web`'s ready line is now a contract a script can rely on: an
+  unwritable stdout fails the command (`failed`) instead of serving
+  invisibly on a port nobody was told about, and in `--json` mode request
+  and run logs go to stderr so stdout carries only the ready line. A
+  state-changing API request declaring a non-UTF-8 `charset`
+  (`application/json; charset=iso-8859-1`) is refused `415` instead of
+  being misdecoded as UTF-8; the shipped page declares no charset and is
+  unaffected.
 - `gauntlet web` no longer reads a partial or non-finite usage-limit field
   (`80abc`, `1e400`) as a percent, and a live token rate no longer goes
-  negative on a shrunken cumulative report.
+  negative on a shrunken cumulative report. Number fields are likewise
+  read whole instead of by `parseInt` prefix, so `1e3` is 1000 rather
+  than the budget `1` it launched before, `12.9` is refused rather than
+  truncated to 12, and a hex spelling is no integer, matching the decimal
+  the Go flag parser reads.
+- The dashboard's live attempt-timeout setting now refuses `0` like the
+  `--timeout` flag does: `0` previously removed the per-attempt cap a
+  wedged agent is killed by, with no bound left. The whole-run runtime
+  budget still takes `0` to disable. Elapsed spans in the web run view
+  now run on a monotonic clock, so a wall-clock step no longer jumps a
+  lane's running time. A journal index rebuild now carries `Args`, exit
+  code, and elapsed forward from the held row, so a rebuild no longer
+  strips them from every readable run it rewrites.
+- A sandbox re-exec whose parent is not this binary now refuses to run
+  the named program (exit 125): the `--internal-sandbox-exec` argv marker
+  alone no longer authenticates a launch, so a caller invoking the binary
+  directly with the marker and attacker-chosen roots cannot widen the
+  grant. Scheduler-launched children are unaffected; the roots argument
+  is now base64-encoded JSON with absolute target and roots required.
+- A name or description in the suggest catalog carrying a case variant
+  of `</catalog>` (or whitespace before `>`) is now neutralized like the
+  closing tag as written, so a planted name can no longer close the
+  catalog fence in a case the model still reads as the fence.
 - Suggest and standalone commit launches now obey `--token-budget`: a
   runaway helper launch is stopped at a shared 250,000-token ceiling
   (lowered to the budget when smaller) instead of running to its timeout,

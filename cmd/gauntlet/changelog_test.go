@@ -220,10 +220,10 @@ func TestValidateChangelogSemVerCases(t *testing.T) {
 			wantErr: "Unreleased section contains ### Removed",
 		},
 		{
-			name: "unreleased may stage a breaking entry",
+			name: "unreleased breaking entry is flagged for a major",
 			content: "## Unreleased\n\n### Changed\n- **Breaking:** --retries now stops at 5.\n\n" +
 				"## 1.22.1\n\n### Fixed\n- Bug fix\n",
-			wantErr: "",
+			wantErr: "Unreleased section contains a **Breaking:** entry",
 		},
 		{
 			name: "minor release contains a breaking entry",
@@ -399,6 +399,14 @@ func validateChangelogSemVer(text string) []string {
 		if ver == nil {
 			if slices.Contains(groups, "Removed") {
 				errs = append(errs, fmt.Sprintf("line %d: Unreleased section contains ### Removed; removals are breaking and require a major release", line))
+			}
+			// A `**Breaking:**` bullet staged in Unreleased awaits its
+			// major number: flag it here, while renaming the section at
+			// release time can still land on the major bump, rather than
+			// only after a 1.x minor or patch tag carries the mark (the
+			// check below refuses that case, but by then the tag exists).
+			if breaking {
+				errs = append(errs, fmt.Sprintf("line %d: Unreleased section contains a **Breaking:** entry; breaking changes require a major release, so the section must be renamed to the next major at release time", line))
 			}
 			return
 		}

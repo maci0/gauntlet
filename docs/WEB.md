@@ -31,7 +31,11 @@ search), Mintlify/Plane (described option rows, danger zone), Snowflake
   does; a failed opener prints the URL again and serving continues).
   `--json` instead prints one ready line
   `{"origin":…,"url":…,"token":…,"protocol_version":…}` and keeps
-  serving (kimi).
+  serving (kimi). In `--json` mode stdout carries only that ready line:
+  request and run logs go to stderr, where a line-at-a-time consumer
+  never mistakes them for records. If the ready line itself cannot be
+  written (a closed pipe), the command fails (`failed`) instead of
+  serving invisibly on a port nobody was told about.
 - The server lives as long as the process. With no run active it serves
   Configure. Launch starts the run in-process through the same bus the
   TUI subscribes to; the Run screen follows that run. When the run ends
@@ -59,10 +63,13 @@ execution by design if reachable, so the defaults are the product:
   probe which routes exist. The token is operator equivalence for the process
   lifetime — anyone holding it (printed URL, `--json` line, terminal
   scrollback, a `--log` copy) can launch runs — so stop the server when
-  done. State-changing routes additionally require a JSON content type and,
-  when an `Origin` is sent, a same-authority one: any other loopback port
-  is same-site with this origin, and the cookie alone would ride along on
-  a forged simple request from a compromised local page.
+  done. State-changing routes additionally require a JSON content type
+  (`application/json`, with no `charset` parameter other than UTF-8: a
+  declared non-UTF-8 charset is refused `415` rather than misdecoded,
+  since JSON bodies decode as UTF-8) and, when an `Origin` is sent, a
+  same-authority one: any other loopback port is same-site with this
+  origin, and the cookie alone would ride along on a forged simple
+  request from a compromised local page.
 - Every `/api` route checks the `Host` header for the bound port and a
   loopback host (the bound address, `localhost`, or another loopback
   spelling) — the DNS-rebinding fence both examples ship. A forged Host gets
