@@ -137,6 +137,9 @@ For each finding include:
 
 Output format:
 
+## Applicability
+- What documentation this repo carries; if none, stop here.
+
 ## Executive Summary
 - Major documentation problems
 - Overall documentation quality assessment

@@ -129,6 +129,9 @@ For each finding include:
 
 Output format:
 
+## Applicability
+- What attack surface this repo carries; if none, stop here.
+
 ## Executive Summary
 - Critical and high severity findings count
 - Overall security posture assessment

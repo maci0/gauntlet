@@ -97,7 +97,7 @@ Instructions:
 
 For each finding include:
 - Title
-- Severity: low (slop is noise, never a defect; use medium only for dead code or duplication actively misleading readers)
+- Severity: critical / high / medium / low, weighted to this review's scale: low (slop is noise, never a defect); medium only for dead code or duplication actively misleading readers; high and critical are not used here (a defect of that weight belongs to code-review)
 - Category
 - Location: file(s), symbol(s)
 - Confidence: confirmed / likely / potential
@@ -107,6 +107,9 @@ For each finding include:
 - Estimated effort
 
 Output format:
+
+## Applicability
+- What source and prose this repo carries; if none, stop here.
 
 ## Executive Summary
 - 5 to 15 most concrete slop clusters

@@ -85,7 +85,7 @@ Instructions:
 
 For each finding include:
 - Title
-- Severity: low (sameness and identity absence) / medium (only for content that misleads: fabricated testimonials, placeholder data shipped as real)
+- Severity: critical / high / medium / low, weighted to this review's scale: low (sameness and identity absence); medium only for content that misleads (fabricated testimonials, placeholder data shipped as real); high and critical are not used here (misleading content that causes user harm belongs to ux-review)
 - Category
 - Location: view(s), component(s), file(s)
 - Confidence: confirmed / likely / potential

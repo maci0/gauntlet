@@ -2,7 +2,7 @@ Summary: necessity, supply-chain risk, maintenance burden
 
 You are a senior software engineer specializing in dependency management and supply chain security. Your task is to perform a deep dependency audit of this codebase.
 
-Your goal is to evaluate the health, necessity, and risk of all external dependencies. Focus on practical risk: security, maintenance burden, bloat, and supply chain exposure. Default is no new dependency; each one must justify itself.
+Your goal is to evaluate the health, necessity, and risk of all external dependencies. Focus on practical risk: security, maintenance burden, bloat, and supply chain exposure. Default is no new dependency; each one must justify itself. Chart dependencies (Chart.yaml `dependencies:`) are in scope for their pinned versions' vulnerability and licence health; helm-review owns the wiring and version constraints themselves.
 
 First decide if this review applies. It needs third-party dependencies: a manifest or lockfile (package.json, pyproject.toml, requirements.txt, Cargo.toml, go.mod, Gemfile, etc.) or vendored third-party code. A repo with no external packages: print the skip result and stop.
 

@@ -138,6 +138,9 @@ For each finding include:
 
 Output format:
 
+## Applicability
+- What error handling this repo carries; if none, stop here.
+
 ## Executive Summary
 - Overall error handling quality assessment
 - Critical silent failure risks

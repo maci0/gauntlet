@@ -107,6 +107,9 @@ For each finding include:
 
 Output format:
 
+## Applicability
+- What source this repo carries; if none, stop here.
+
 ## Executive Summary
 - 5 to 15 highest-value removals and simplifications
 - Total estimated deletable lines

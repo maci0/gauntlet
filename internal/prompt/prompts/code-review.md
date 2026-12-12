@@ -144,6 +144,9 @@ For each finding include:
 
 Output format:
 
+## Applicability
+- What source this repo runs; if none, stop here.
+
 ## Executive Summary
 - 5 to 15 most important issues
 - Overall themes in the codebase

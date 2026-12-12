@@ -127,6 +127,9 @@ For each finding include:
 
 Output format:
 
+## Applicability
+- What this repo runs and where it spends time; if nothing measurable, stop here.
+
 ## Executive Summary
 - Top performance concerns
 - Overall assessment of performance characteristics
