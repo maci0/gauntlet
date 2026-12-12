@@ -1165,7 +1165,7 @@ and actions within writable roots still depend on those rules.
     each open stream holds a goroutine and a 4096-frame channel (a slow subscriber's backlog is dropped in `broadcast`, `web_run.go:90-102`, so a stuck reader costs its own stream rather than the run) until it
     disconnects (`handleWebCurrentEvents`, `web_run.go:132-172`). Stopping the
     server waits 30s for a launched run, then exits with the run cut off and
-    its journal possibly incomplete (`waitForRunEnd`, `web.go:395-410`). Run-event text reaches the browser as
+    its journal possibly incomplete (`waitForRunEnd`, `web.go:400-416`). Run-event text reaches the browser as
     JSON without `Display`, and `textContent` is what keeps it from being
     markup; it does not strip bidi formatting characters from what it shows.
     These are v1 design decisions recorded rather than fixed; token
@@ -1281,7 +1281,7 @@ the reviewed repository's author:
   privilege split: a process that reads it from the printed URL, the `--json`
   line, terminal scrollback, or browser history can launch with
   `--yolo`, `--no-sandbox`, any `--sandbox-write`, or `--push`, and can pause,
-  resume, finish, or stop that run (`authorized`, `web.go:412-420`; launch at
+  resume, finish, or stop that run (`authorized`, `web.go:418-427`; launch at
   `web_api.go:402-483`; controls at `web_run.go:174-242`). The form state is
   not limited to installed agents: `agentCmds`, `binOverrides`, and
   `usageCmd` become `--agent-cmd`, `--bin`, and `--usage-cmd`, each an

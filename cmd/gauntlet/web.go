@@ -27,9 +27,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/gauntlet/internal/runx"
 )
 
 // The web UI (docs/WEB.md): a loopback HTTP server in the composition
@@ -184,7 +186,7 @@ func maybeOpenBrowser(out io.Writer, o *options, url string) {
 // ACP capability probes allow a `--help` exec, which is the same kind of
 // fire-and-forget launcher; without it a helper that waits for a browser
 // handshake holds a child and the Wait goroutine below forever.
-const browserOpenTimeout = 5 * time.Second
+var browserOpenTimeout = 5 * time.Second
 
 // openBrowser asks the desktop to open url with the default browser.
 // Argv exec only, no shell; best-effort — the caller reports failure and
@@ -197,6 +199,7 @@ func openBrowser(url string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), browserOpenTimeout)
 	cmd := exec.CommandContext(ctx, bin, args...)
+	runx.Guard(cmd, runx.WaitGrace)
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return err
@@ -204,10 +207,13 @@ func openBrowser(url string) error {
 	// Wait reaps the helper; its exit status is the browser opener's own
 	// verdict and the caller already told the operator to open the URL
 	// by hand if Start failed, so a late failure here has no path back.
-	// The context deadline is what bounds the wait: the helper is killed
-	// when it fires rather than outliving the server.
+	// The goroutine owns the cancel: the deadline kills the whole group
+	// (Guard's Cancel, not exec's process-only kill), and only then is the
+	// context released. A defer here fired on return, cancelling the
+	// context the helper still ran under.
 	go func() {
 		defer cancel()
+		defer runx.KillGroup(cmd, syscall.SIGKILL)
 		_ = cmd.Wait()
 	}()
 	return nil

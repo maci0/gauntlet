@@ -15,8 +15,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -962,6 +964,108 @@ func TestOpenBrowserArgvSeparatesTheURL(t *testing.T) {
 	}
 	if bin, args := browserArgv("windows", "http://127.0.0.1:1/"); bin != "" || args != nil {
 		t.Fatalf("unsupported platform: argv = %q %q, want none", bin, args)
+	}
+}
+
+// TestOpenBrowserDeadline asserts the browser helper's lifecycle: it
+// survives openBrowser's return (the context is owned by the reap
+// goroutine, not deferred in the spawner), and its whole process group —
+// a grandchild included — dies when the deadline kills it. The helper
+// records its pid and its child's in files under dir, so the test reads
+// both from disk rather than trusting the launcher's word.
+func TestOpenBrowserDeadline(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("the browser opener is linux/darwin only")
+	}
+	binDir := t.TempDir()
+	script := `#!/bin/sh
+printf '%s' "$$" > "$BROWSER_HELPER_DIR/helper.pid"
+sh -c 'printf %s "$$" > "$1/child.pid"; exec sleep 300' x "$BROWSER_HELPER_DIR" &
+printf '%s' "$!" > "$BROWSER_HELPER_DIR/helperchild.pid"
+exec sleep 300
+`
+	// Both platform names: openBrowser execs "open" on darwin and
+	// "xdg-open" on linux, and imports this tree's PATH first either way.
+	for _, name := range []string{"xdg-open", "open"} {
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("BROWSER_HELPER_DIR", dir)
+	saved := browserOpenTimeout
+	browserOpenTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { browserOpenTimeout = saved })
+
+	if err := openBrowser("http://127.0.0.1/"); err != nil {
+		t.Fatal(err)
+	}
+	readPID := func(name string) int {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			b, err := os.ReadFile(filepath.Join(dir, name))
+			if err == nil {
+				if pid, perr := strconv.Atoi(strings.TrimSpace(string(b))); perr == nil && pid > 0 {
+					return pid
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("helper never wrote %s", name)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	helper := readPID("helper.pid")
+	child := readPID("child.pid")
+	helperChild := readPID("helperchild.pid")
+	alive := func(pid int) bool {
+		// Signal 0 also answers for an unreaped zombie, so a dead helper
+		// whose Wait has not run yet reads alive; the zombie check is what
+		// distinguishes "killed, reap pending" from "still running". The
+		// grandchild has no reaper here at all after its parent dies, so
+		// init adopts it — on a container whose pid 1 does not reap, it
+		// stays a zombie child of init and the state check still reads Z.
+		if err := syscall.Kill(pid, 0); err != nil {
+			return false
+		}
+		if runtime.GOOS == "linux" {
+			if b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil {
+				// Field 3 is the state; comm (field 2) may carry spaces
+				// and parens, so read past the last ')'.
+				s := string(b)
+				if i := strings.LastIndexByte(s, ')'); i >= 0 && i+2 < len(s) && s[i+2] == 'Z' {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	t.Cleanup(func() {
+		for _, pid := range []int{helper, child, helperChild} {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	// Alive right after the return: a spawner-side cancel (the old defer)
+	// kills a process-only child at once, and the group kill would reach
+	// the grandchild too.
+	if !alive(helper) {
+		t.Fatal("browser helper died as soon as openBrowser returned; the deadline context must outlive the spawner")
+	}
+	if !alive(child) {
+		t.Fatal("browser helper's child died as soon as openBrowser returned")
+	}
+	// Dead once the deadline has passed: Guard's Cancel kills the group, so
+	// the grandchild goes with the helper, not orphaned holding the port.
+	deadline := time.Now().Add(5 * time.Second)
+	for alive(helper) || alive(child) {
+		if time.Now().After(deadline) {
+			t.Fatalf("browser helper group still alive after the deadline (helper %d alive=%v, child %d alive=%v)",
+				helper, alive(helper), child, alive(child))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
