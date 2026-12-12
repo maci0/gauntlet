@@ -53,9 +53,12 @@ func (q costRate) valid() bool {
 }
 
 // parseCostAmount accepts decimal USD with up to nine fractional digits.
+// The whole-part bound is on its significant digits: leading zeros spell
+// the same value, and the nanodollar ParseInt below already refuses a
+// value past the largest int64 however it is spelled.
 func parseCostAmount(s string) (int64, bool) {
 	whole, frac, dot := strings.Cut(strings.TrimSpace(s), ".")
-	if len(whole) > 10 || len(frac) > 9 || (whole == "" && frac == "") || (dot && frac == "") {
+	if len(strings.TrimLeft(whole, "0")) > 10 || len(frac) > 9 || (whole == "" && frac == "") || (dot && frac == "") {
 		return 0, false
 	}
 	digits := whole + frac + strings.Repeat("0", 9-len(frac))
