@@ -1582,7 +1582,7 @@ dist: ## build every release platform into dist/
 				[ "$$interp" -eq 0 ] || { echo "dist: $$f names a PT_INTERP loader, so it is not the static exe link the linux asset claims" >&2; exit 1; }; \
 				;; \
 			darwin) \
-				magic=$$(od -An -tx1 -N 4 "$$f" | tr -d ' \n'); \
+				magic=$$(od -An -tx1 -N 4 "$$f" | tr -d ' '); \
 				case "$$magic" in cffaedfe) en=little ;; feedfacf) en=big ;; *) echo "dist: $$f is not Mach-O 64-bit (magic $$magic), so its PIE flag cannot be read" >&2; exit 1 ;; esac; \
 				set -- $$(od -An -tu1 -v -N 28 "$$f"); \
 				[ $$# -eq 28 ] || { echo "dist: $$f Mach-O flags unreadable" >&2; exit 1; }; \

@@ -1819,7 +1819,7 @@ func TestReadmeInstallVerifiesReleaseChecksum(t *testing.T) {
 		t.Fatal("README.md has no Install section")
 	}
 	block, _, _ := strings.Cut(rest, "\n## ")
-	for _, want := range []string{"checksums.txt", "sha256sum", "shasum -a 256"} {
+	for _, want := range []string{"checksums.txt", "sha256sum", "shasum -a 256", "could not resolve the latest release", "linux|darwin", "unsupported platform"} {
 		if !strings.Contains(block, want) {
 			t.Errorf("README install script missing %q; it must verify the download", want)
 		}

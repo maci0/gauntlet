@@ -79,12 +79,17 @@ Install the latest release binary:
 ```sh
 mkdir -p ~/.local/bin
 ver=$(curl -fsSL https://api.github.com/repos/maci0/gauntlet/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
+if [ -z "$ver" ]; then echo "install failed: could not resolve the latest release" >&2; exit 1; fi
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
+case "$os" in
+linux|darwin) ;;
+*) echo "install failed: unsupported platform: $os (linux and darwin only)" >&2; exit 1 ;;
+esac
 arch=$(uname -m)
 case "$arch" in
 x86_64) arch=amd64 ;;
 aarch64|arm64) arch=arm64 ;;
-*) echo "install failed: unsupported machine architecture: $arch" >&2; arch= ;;
+*) echo "install failed: unsupported machine architecture: $arch" >&2; exit 1 ;;
 esac
 asset="gauntlet_${ver}_${os}_${arch}"
 base="https://github.com/maci0/gauntlet/releases/download/v${ver}"
