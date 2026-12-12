@@ -37,7 +37,7 @@ func TestLiveReviewEditsPreserveResumeOccurrences(t *testing.T) {
 	applyReviewControl(t, r, "review-skip-once", a, "")
 	applyReviewControl(t, r, "review-once", c, "")
 	applyReviewControl(t, r, "review-disable", b, "")
-	if got := r.Pending(); !slices.Equal(got, []string{a, c}) {
+	if got := r.pendingQueue(); !slices.Equal(got, []string{a, c}) {
 		t.Fatalf("pending = %v, want %v", got, []string{a, c})
 	}
 	if got := r.order(2); len(got) != 1 || got[0] == b {
@@ -65,7 +65,7 @@ func TestLiveSplitRetilesUntouchedGroups(t *testing.T) {
 		got[1].parts != 3 || got[2].parts != 3 || got[3].parts != 3 || r.roll.open[2].left != 3 {
 		t.Fatalf("retiled queue = %+v, second loop left = %d", got, r.roll.open[2].left)
 	}
-	if got := r.Unfinished(); !slices.Equal(got, []string{review}) {
+	if got := r.unfinished(); !slices.Equal(got, []string{review}) {
 		t.Fatalf("split handoff duplicated occurrence: %v", got)
 	}
 	applyReviewControl(t, r, "review-disable", review, "")
@@ -110,7 +110,7 @@ func TestRollingReviewPauseLeavesOtherLaneWorkReady(t *testing.T) {
 	if !ok || q.review != b {
 		t.Fatalf("lane picked %+v, ready = %t, want %q", q, ok, b)
 	}
-	if got := r.Pending(); !slices.Equal(got, []string{a, c}) {
+	if got := r.pendingQueue(); !slices.Equal(got, []string{a, c}) {
 		t.Fatalf("pending = %v, want %v", got, []string{a, c})
 	}
 }
@@ -223,7 +223,7 @@ func TestReviewNextRejectsDisabledAndExcludedReviews(t *testing.T) {
 			t.Fatalf("promoted unavailable review %q", name)
 		}
 	}
-	if got := r.Pending(); !slices.Equal(got, []string{active}) {
+	if got := r.pendingQueue(); !slices.Equal(got, []string{active}) {
 		t.Fatalf("pending = %v", got)
 	}
 }

@@ -265,8 +265,8 @@ func TestPutBackHandsEveryJobOnce(t *testing.T) {
 			t.Fatalf("job %+v handed out %d times after put-back, want once", want, n)
 		}
 	}
-	if len(r.Unfinished()) != len(lane1Before) {
-		t.Fatalf("Unfinished = %v, want lane 1's %d queued jobs only", r.Unfinished(), len(lane1Before))
+	if len(r.unfinished()) != len(lane1Before) {
+		t.Fatalf("Unfinished = %v, want lane 1's %d queued jobs only", r.unfinished(), len(lane1Before))
 	}
 }
 

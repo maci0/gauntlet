@@ -739,11 +739,11 @@ esac
 echo 'RESULT: changed=1'`)
 
 	r := runUntilFirstPR(t, cfg)
-	if got := r.Pending(); len(got) != 1 || got[0] != "second-review" {
+	if got := r.pendingQueue(); len(got) != 1 || got[0] != "second-review" {
 		t.Fatalf("handoff queue = %v", got)
 	}
 
-	cfg.ResumeQueue = r.Pending()
+	cfg.ResumeQueue = r.pendingQueue()
 	_, resumeEvents := runRecorded(t, cfg)
 	started, _ := os.ReadFile(marker)
 	if strings.Count(string(started), "x") != 2 {
@@ -879,7 +879,7 @@ echo 'RESULT: changed=1'`)
 	advanced := gitOut(t, repo, "commit-tree", "-p", "main", "-m", "advance", tree)
 	gitOut(t, repo, "push", "-q", "origin", advanced+":refs/heads/main")
 
-	cfg.ResumeQueue = r.Pending()
+	cfg.ResumeQueue = r.pendingQueue()
 	cfg.ResumeStackTip = pinned
 	runQuiet(t, cfg)
 
@@ -1151,7 +1151,7 @@ sleep 10`)
 		t.Fatalf("interrupted = %d, want the canceled review and both it stranded",
 			counts.Interrupted)
 	}
-	if got := r.Pending(); len(got) != 0 {
+	if got := r.pendingQueue(); len(got) != 0 {
 		t.Fatalf("queue left behind with no successor to take it: %v", got)
 	}
 }

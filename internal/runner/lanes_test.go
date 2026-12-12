@@ -40,7 +40,7 @@ echo "RESULT: changed=0"`)
 	if got := r.Loops(); got != 1 {
 		t.Fatalf("completed loops = %d, want 1", got)
 	}
-	if left := r.Pending(); len(left) != 0 {
+	if left := r.pendingQueue(); len(left) != 0 {
 		t.Fatalf("queue still holds %v after the loop, want it empty", left)
 	}
 
@@ -164,7 +164,7 @@ func TestPendingQueueIsDrainedOncePerLane(t *testing.T) {
 			t.Fatalf("%s handed out %d times, want once", name, n)
 		}
 	}
-	if left := r.Pending(); len(left) != 0 {
+	if left := r.pendingQueue(); len(left) != 0 {
 		// The drain above took every scheduled review.
 		t.Fatalf("queue still holds %d entries, want it empty", len(left))
 	}
@@ -226,7 +226,7 @@ func TestPendingQueueMultiLoopOddSizesEveryJobOnce(t *testing.T) {
 			if len(taken) != want || total != want {
 				t.Fatalf("handed out %d distinct jobs (%d total), want %d", len(taken), total, want)
 			}
-			if left := r.Pending(); len(left) != 0 {
+			if left := r.pendingQueue(); len(left) != 0 {
 				t.Fatalf("queue still holds %v after all loops, want it empty", left)
 			}
 		})
@@ -305,7 +305,7 @@ func TestSplitQueueMultiLoopEveryJobOnce(t *testing.T) {
 					}
 				}
 			}
-			if left := r.Pending(); len(left) != 0 {
+			if left := r.pendingQueue(); len(left) != 0 {
 				t.Fatalf("queue still holds %v after all loops, want it empty", left)
 			}
 		})
@@ -418,7 +418,7 @@ func TestCappedSplitLoopsAfterResumeRunEveryJobOnce(t *testing.T) {
 			t.Fatalf("job %+v handed out %d times, want %d", j, taken[j], n)
 		}
 	}
-	if left := r.Pending(); len(left) != 0 {
+	if left := r.pendingQueue(); len(left) != 0 {
 		t.Fatalf("queue still holds %v after all loops, want it empty", left)
 	}
 }
@@ -489,7 +489,7 @@ func TestNonpositiveSplitDrainRunsEveryJobOnce(t *testing.T) {
 			}
 		}
 	}
-	if left := r.Pending(); len(left) != 0 {
+	if left := r.pendingQueue(); len(left) != 0 {
 		t.Fatalf("queue still holds %v after all loops, want it empty", left)
 	}
 }
@@ -581,7 +581,7 @@ func TestPutBackDrainRunsEveryJobOnce(t *testing.T) {
 			t.Fatalf("lane %d took no loop-2 job after the put-back drain", lane)
 		}
 	}
-	if left := r.Pending(); len(left) != 0 {
+	if left := r.pendingQueue(); len(left) != 0 {
 		t.Fatalf("queue still holds %v after all loops, want it empty", left)
 	}
 }
@@ -643,7 +643,7 @@ func TestShortResumeLoopDoesNotStarveLaterLanes(t *testing.T) {
 			t.Fatalf("lane %d took no loop-2 job after the short resume loop", lane)
 		}
 	}
-	if left := r.Pending(); len(left) != 0 {
+	if left := r.pendingQueue(); len(left) != 0 {
 		t.Fatalf("queue still holds %v after all loops, want it empty", left)
 	}
 }
@@ -733,7 +733,7 @@ func TestDuplicateScheduleDrainRunsEveryJobOnce(t *testing.T) {
 	if running != 0 {
 		t.Fatalf("%d jobs still counted running after the drain, want none", running)
 	}
-	if left := r.Pending(); len(left) != 0 {
+	if left := r.pendingQueue(); len(left) != 0 {
 		t.Fatalf("queue still holds %v after all loops, want it empty", left)
 	}
 }
@@ -782,10 +782,10 @@ func TestRollingUnfinishedMatchesSequentialSchedule(t *testing.T) {
 	r.settle(held[0], Result{Review: held[0].review, Status: StatusOK})
 	wantPending := append([]string(nil), sched1[jobs:]...)
 	wantUnfinished := append([]string{held[1].review, held[2].review}, wantPending...)
-	if got := r.Unfinished(); !slices.Equal(got, wantUnfinished) {
+	if got := r.unfinished(); !slices.Equal(got, wantUnfinished) {
 		t.Fatalf("Unfinished with loop-1 bands held = %v, want running-then-queued sequential remainder %v (schedule %v, held %v)", got, wantUnfinished, sched1, held)
 	}
-	if got := r.Pending(); !slices.Equal(got, wantPending) {
+	if got := r.pendingQueue(); !slices.Equal(got, wantPending) {
 		t.Fatalf("Pending with loop-1 bands held = %v, want queued-only %v", got, wantPending)
 	}
 	for _, q := range held[1:] {
@@ -806,7 +806,7 @@ func TestRollingUnfinishedMatchesSequentialSchedule(t *testing.T) {
 			r.settle(q, Result{Review: q.review, Status: StatusOK})
 		}
 	}
-	if got := r.Unfinished(); !slices.Equal(got, sched2) {
+	if got := r.unfinished(); !slices.Equal(got, sched2) {
 		t.Fatalf("Unfinished after loop 1 settled = %v, want loop 2 schedule %v whole (put-back heads at their scheduled slots)", got, sched2)
 	}
 	head, ok := r.nextFor(context.Background(), 0)
@@ -814,10 +814,10 @@ func TestRollingUnfinishedMatchesSequentialSchedule(t *testing.T) {
 		t.Fatalf("loop-2 head = %+v, %v, want %q from %v", head, ok, sched2[0], sched2)
 	}
 	want2 := append([]string{head.review}, sched2[1:]...)
-	if got := r.Unfinished(); !slices.Equal(got, want2) {
+	if got := r.unfinished(); !slices.Equal(got, want2) {
 		t.Fatalf("Unfinished in loop 2 = %v, want sequential schedule %v", got, want2)
 	}
-	if got := r.Pending(); !slices.Equal(got, sched2[1:]) {
+	if got := r.pendingQueue(); !slices.Equal(got, sched2[1:]) {
 		t.Fatalf("Pending in loop 2 = %v, want queued %v", got, sched2[1:])
 	}
 	for lane := 1; lane < jobs; lane++ {

@@ -73,7 +73,7 @@ func TestBusInjectedClock(t *testing.T) {
 	stamp := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 
 	bus := NewBus()
-	bus.Now = func() time.Time { return stamp }
+	bus.SetClock(func() time.Time { return stamp })
 	ch := bus.Subscribe(1)
 	bus.Publish(Event{Kind: EvLog})
 	if got := <-ch; !got.Time.Equal(stamp) {

@@ -226,7 +226,7 @@ func TestLaneNarrationIsAttributable(t *testing.T) {
 		cfg := baseConfig(t, repo, set, reviews, bin["claude"])
 		cfg.Agents, cfg.Bin, cfg.Seed, cfg.Jobs = agents, bin, 4242, 2
 		bus := NewBus()
-		bus.Now = func() time.Time { return stamp }
+		bus.SetClock(func() time.Time { return stamp })
 		events := bus.Subscribe(1024)
 		done := make(chan []Event, 1)
 		go collect(events, done)
@@ -514,7 +514,7 @@ func TestRollingLanesHandSplitPartsOnceAcrossLoops(t *testing.T) {
 			t.Fatalf("scheduled job %+v never handed out", q)
 		}
 	}
-	if p := r.Pending(); len(p) != 0 {
+	if p := r.pendingQueue(); len(p) != 0 {
 		t.Fatalf("pending after drain: %v", p)
 	}
 }

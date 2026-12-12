@@ -35,7 +35,7 @@ func TestRecordTakenRetiresTheOccurrenceThatFinished(t *testing.T) {
 	// The second occurrence finishes first.
 	r.recordTaken(Result{Review: "dup-review", Status: StatusOK}, second)
 
-	if got := r.Unfinished(); !slices.Equal(got, []string{"dup-review"}) {
+	if got := r.unfinished(); !slices.Equal(got, []string{"dup-review"}) {
 		t.Fatalf("Unfinished after recording the second = %v, want one dup-review left", got)
 	}
 	// The survivor is the first occurrence, still running.
@@ -47,7 +47,7 @@ func TestRecordTakenRetiresTheOccurrenceThatFinished(t *testing.T) {
 	}
 
 	r.recordTaken(Result{Review: "dup-review", Status: StatusOK}, first)
-	if got := r.Unfinished(); len(got) != 0 {
+	if got := r.unfinished(); len(got) != 0 {
 		t.Fatalf("Unfinished after both recorded = %v, want empty", got)
 	}
 	// Re-recording an already-retired occurrence retires nothing further
@@ -59,7 +59,7 @@ func TestRecordTakenRetiresTheOccurrenceThatFinished(t *testing.T) {
 		t.Fatal("third takeNext failed")
 	}
 	r.recordTaken(Result{Review: "dup-review", Status: StatusOK}, first)
-	if got := r.Unfinished(); !slices.Equal(got, []string{"dup-review"}) {
+	if got := r.unfinished(); !slices.Equal(got, []string{"dup-review"}) {
 		t.Fatalf("a stale record retired the queued occurrence: %v.", got)
 	}
 }
@@ -157,7 +157,7 @@ func TestRollingLanesHandEveryJobOnceAcrossBatchSizes(t *testing.T) {
 			t.Errorf("lane %d got no job; want the 5-job batch spread over 4 lanes", lane)
 		}
 	}
-	if p := r2.Pending(); len(p) != 0 {
+	if p := r2.pendingQueue(); len(p) != 0 {
 		t.Fatalf("pending after batch: %v", p)
 	}
 }
@@ -279,7 +279,7 @@ func TestRollingLanesHandSplitPartsOnceAcrossBatchSizes(t *testing.T) {
 		}
 	}
 	// The split put-back pin below reuses this drain shape.
-	if p := r2.Pending(); len(p) != 0 {
+	if p := r2.pendingQueue(); len(p) != 0 {
 		t.Fatalf("pending after batch: %v", p)
 	}
 }
@@ -406,7 +406,7 @@ func TestPutBackSplitDrainHandsEveryCopyOnceAcrossLoops(t *testing.T) {
 			break
 		}
 	}
-	if p := r.Pending(); len(p) != 0 {
+	if p := r.pendingQueue(); len(p) != 0 {
 		t.Fatalf("pending after batch: %v", p)
 	}
 }

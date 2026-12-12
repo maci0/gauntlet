@@ -144,7 +144,7 @@ func TestShortScheduleHandsEveryReviewOnceToItsLane(t *testing.T) {
 	if total != len(reviews) {
 		t.Fatalf("%d reviews handed out, want %d: %v", total, len(reviews), got)
 	}
-	if p := r.Pending(); len(p) != 0 {
+	if p := r.pendingQueue(); len(p) != 0 {
 		t.Fatalf("pending after drain: %v", p)
 	}
 }

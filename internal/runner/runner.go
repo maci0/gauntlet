@@ -183,10 +183,10 @@ type Config struct {
 
 	// OnProgress is called after results, loop ends, and live changes,
 	// from the goroutine that recorded them. It must not block: the
-	// caller reads Unfinished, Loops, and the stats from another goroutine.
+	// caller reads the unfinished queue, Loops, and the stats from another goroutine.
 	//
 	// The journal record for the result precedes the call that retires
-	// the review from Unfinished: publishReviewEnd (or publishPullRequest
+	// the review from the unfinished queue: publishReviewEnd (or publishPullRequest
 	// for a stack layer) runs before the record at every site, so a
 	// consumer that waits for the journal to drain after this signal
 	// holds a checkpoint whose cited results are already journaled. The
@@ -630,10 +630,10 @@ func (ro *rolling) oldestLocked() (running, queued []string) {
 	return running, queued
 }
 
-// Pending is what the current loop had not started when the runner stopped.
+// pendingQueue is what the current loop had not started when the runner stopped.
 // Handing it to a successor lets a hot reload finish the loop rather than
 // starting it over.
-func (r *Runner) Pending() []string {
+func (r *Runner) pendingQueue() []string {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
 	if r.roll != nil {
@@ -647,13 +647,13 @@ func (r *Runner) Pending() []string {
 	return out
 }
 
-// Unfinished is what a crash at this moment would leave undone in the current
+// unfinished is what a crash at this moment would leave undone in the current
 // loop: the reviews running now, whose agents may survive a crash, then the
 // ones not started, in scheduled order. A review whose result is recorded is
 // never in it. Read it before the stats when the two must agree: a review
 // that finishes between the two reads then shows in both and runs again on
 // resume, rather than in neither and being lost.
-func (r *Runner) Unfinished() []string {
+func (r *Runner) unfinished() []string {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
 	if r.roll != nil {
@@ -671,7 +671,7 @@ func (r *Runner) Unfinished() []string {
 }
 
 // recordTaken files one review's result. The stats come first and the
-// in-flight entry goes second, so a concurrent Unfinished-then-Results read
+// in-flight entry goes second, so a concurrent unfinished-then-results read
 // sees the review at least once. The taken entry drops by occurrence
 // identity, not by name, so recording the second of two same-named reviews
 // cannot retire the first still running.

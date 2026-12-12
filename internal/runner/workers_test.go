@@ -113,7 +113,7 @@ echo "RESULT: changed=0"
 			t.Fatalf("workers did not drain: %+v", rows)
 		}
 	}
-	if got := r.Pending(); len(got) != len(reviews)-len(started) {
+	if got := r.pendingQueue(); len(got) != len(reviews)-len(started) {
 		t.Fatalf("unexpected queue after drain: %v", got)
 	}
 	if got := gitOut(t, repo, "worktree", "list"); strings.Count(got, "\n") != 1 {
@@ -163,7 +163,7 @@ echo "RESULT: changed=0"
 	if got := countByReview(results); !equalNames(got, reviews) {
 		t.Fatalf("results = %v, want all scheduled reviews exactly once", got)
 	}
-	if got := r.Pending(); len(got) != 0 || r.Loops() != 1 {
+	if got := r.pendingQueue(); len(got) != 0 || r.Loops() != 1 {
 		t.Fatalf("run did not finish the loop: pending %v, loops %d", got, r.Loops())
 	}
 	if got := gitOut(t, repo, "worktree", "list"); strings.Contains(got, "\n") {

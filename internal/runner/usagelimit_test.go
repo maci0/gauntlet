@@ -275,7 +275,7 @@ func TestUsageLimitFinishesTheReviewInFlight(t *testing.T) {
 	if got.OK != 1 {
 		t.Fatalf("ran %d reviews, want exactly the one that was already in flight: %+v", got.OK, got)
 	}
-	if pending := r.Pending(); len(pending) != 0 {
+	if pending := r.pendingQueue(); len(pending) != 0 {
 		t.Fatalf("a graceful stop must drop what it never started, still queued: %v", pending)
 	}
 }
@@ -327,7 +327,7 @@ exit 1`)
 	if n := strings.Count(string(body), "x"); n != 1 {
 		t.Fatalf("agent ran %d times, want 1: the retry started after the window was spent", n)
 	}
-	if pending := r.Pending(); len(pending) != 0 {
+	if pending := r.pendingQueue(); len(pending) != 0 {
 		t.Fatalf("the window stopping a retry must drop what never started: %v", pending)
 	}
 }

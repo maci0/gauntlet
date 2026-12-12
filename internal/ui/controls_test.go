@@ -338,7 +338,7 @@ func controlTestRunner(t *testing.T) *runner.Runner {
 		t.Fatal(err)
 	}
 	bus := runner.NewBus()
-	bus.Now = func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
+	bus.SetClock(func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) })
 	t.Cleanup(bus.Close)
 	r, err := runner.New(t.Context(), runner.Config{
 		Dir: dir, Set: set,

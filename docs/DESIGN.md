@@ -272,8 +272,8 @@ the unit of safe parallelism is **the directory**, not the agent.
   the journal, and the TUI. Output and live usage ticks may be dropped when a
   subscriber's buffer is full; all other events block until delivered, so
   subscribers must keep draining until the bus closes.
-- The event bus carries an injectable clock (`Bus.Now`) and backoff wait
-  (`Bus.Sleep`). Production derives elapsed time from a monotonic source, so
+- The event bus carries an injectable clock (`Bus.SetClock`) and backoff wait
+  (`Bus.SetSleep`). Production derives elapsed time from a monotonic source, so
   wall-clock corrections cannot extend or expire `--runtime`. Event stamps,
   scheduling, stats sampling, display, checkpoints, reload handoffs, agent
   probes, cache sweeps, and the suggester's absolute churn cutoff use that
@@ -694,7 +694,7 @@ which can take up to `--timeout`.
 word never reaches step 1, so every recorded result and every finished loop
 rewrites `state/checkpoints/<run-id>.json` (`writeCheckpoints` in
 `cmd/gauntlet/main.go`): the same handoff, with the reviews whose agents are
-running counted unfinished (`runner.Unfinished`), plus the argv and working
+running counted unfinished (through `ControlHandoff`), plus the argv and working
 directory. Results are recorded before a review leaves the in-flight list and
 the checkpoint reads that list before the results, so a review is never in
 neither. The checkpoint then waits for the journal consumer to drain and flush

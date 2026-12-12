@@ -97,7 +97,7 @@ func newDashboardShot(t *testing.T) *model {
 	}
 	bus := runner.NewBus()
 	frameTime := base.Add(90 * time.Second)
-	bus.Now = func() time.Time { return frameTime }
+	bus.SetClock(func() time.Time { return frameTime })
 	t.Cleanup(bus.Close)
 	dir := t.TempDir()
 	set, _, err := prompt.Discover(t.Context(), "", dir)

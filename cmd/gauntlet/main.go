@@ -900,7 +900,7 @@ func run(argv []string) (code int) {
 	// The run's one clock, set before anything reads it: the dashboard and
 	// the reporter take theirs from Clock below, and the runner, the sample
 	// debounce, and the event stamps all read the bus itself.
-	bus.Now = runClock
+	bus.SetClock(runClock)
 	reportEvents := bus.Subscribe(1024)
 	journalEvents := bus.Subscribe(1024)
 	lockEvents := bus.Subscribe(1024)

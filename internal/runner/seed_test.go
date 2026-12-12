@@ -155,7 +155,7 @@ func TestLaneSplitReplaysFromTheSeed(t *testing.T) {
 					i%jobs, got, i/jobs, sched[i], sched)
 			}
 		}
-		if p := r.Pending(); len(p) != 0 {
+		if p := r.pendingQueue(); len(p) != 0 {
 			t.Fatalf("pending after drain: %v", p)
 		}
 		return lanes
@@ -185,7 +185,7 @@ func TestLaneSplitReplaysFromTheSeed(t *testing.T) {
 func TestZeroSeedDerivesFromClock(t *testing.T) {
 	stamp := time.Date(2026, 3, 4, 5, 6, 7, 123, time.UTC)
 	bus := NewBus()
-	bus.Now = func() time.Time { return stamp }
+	bus.SetClock(func() time.Time { return stamp })
 	r, err := New(context.Background(), seedConfig(t,
 		[]string{"aa-review"}, []agent.Spec{{Tool: "claude"}}, 0), bus)
 	if err != nil {
@@ -202,7 +202,7 @@ func TestZeroSeedDerivesFromClock(t *testing.T) {
 func TestZeroSeedUsesInjectedClock(t *testing.T) {
 	stamp := time.Date(2026, 3, 4, 5, 6, 7, 123, time.UTC)
 	bus := NewBus()
-	bus.Now = func() time.Time { return stamp }
+	bus.SetClock(func() time.Time { return stamp })
 
 	build := func() *Runner {
 		t.Helper()
@@ -220,7 +220,7 @@ func TestZeroSeedUsesInjectedClock(t *testing.T) {
 	}
 
 	epoch := NewBus()
-	epoch.Now = func() time.Time { return time.Unix(0, 0).UTC() }
+	epoch.SetClock(func() time.Time { return time.Unix(0, 0).UTC() })
 	r, err := New(context.Background(), seedConfig(t,
 		[]string{"aa-review"}, []agent.Spec{{Tool: "claude"}}, 0), epoch)
 	if err != nil {
@@ -294,7 +294,7 @@ func TestElapsedUsesInjectedClock(t *testing.T) {
 	stamp := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 
 	bus := NewBus()
-	bus.Now = func() time.Time { return stamp }
+	bus.SetClock(func() time.Time { return stamp })
 	events := bus.Subscribe(256)
 	done := make(chan []Event, 1)
 	go collect(events, done)
@@ -336,7 +336,7 @@ func TestBudgetExhaustedUsesInjectedClock(t *testing.T) {
 	cfg.Runtime = time.Second
 
 	bus := NewBus()
-	bus.Now = func() time.Time { return stamp.Add(2 * time.Second) }
+	bus.SetClock(func() time.Time { return stamp.Add(2 * time.Second) })
 	events := bus.Subscribe(256)
 	done := make(chan []Event, 1)
 	go collect(events, done)
@@ -483,7 +483,7 @@ func TestSeededRunReplaysByteForByte(t *testing.T) {
 		cfg := baseConfig(t, repo, set, reviews, bin["claude"])
 		cfg.Agents, cfg.Bin, cfg.Seed = agents, bin, 4242
 		bus := NewBus()
-		bus.Now = func() time.Time { return stamp }
+		bus.SetClock(func() time.Time { return stamp })
 		return recordJSONL(t, cfg, bus)
 	}
 
@@ -564,8 +564,8 @@ func TestSeededRunReplaysItsRetriesAndLaterLoops(t *testing.T) {
 		cfg.Agents, cfg.Bin, cfg.Seed = agents, bin, 4242
 		cfg.MaxLoops, cfg.Retries = 2, 2
 		bus := NewBus()
-		bus.Now = func() time.Time { return stamp }
-		bus.Sleep = func(context.Context, time.Duration) bool { return true }
+		bus.SetClock(func() time.Time { return stamp })
+		bus.SetSleep(func(context.Context, time.Duration) bool { return true })
 		return recordJSONL(t, cfg, bus)
 	}
 

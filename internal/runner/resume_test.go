@@ -63,7 +63,7 @@ echo "RESULT: no-changes"`)
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	unfinished := r.Unfinished()
+	unfinished := r.unfinished()
 	var recorded []string
 	for _, res := range r.Stats().Results() {
 		recorded = append(recorded, res.Review)
@@ -86,7 +86,7 @@ echo "RESULT: no-changes"`)
 	<-done
 	bus.Close()
 
-	if left := r.Unfinished(); len(left) != 0 {
+	if left := r.unfinished(); len(left) != 0 {
 		t.Errorf("a finished loop left %v unfinished", left)
 	}
 	// One call per recorded result and one for the finished loop.

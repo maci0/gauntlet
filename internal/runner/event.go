@@ -154,45 +154,43 @@ type Bus struct {
 	// mutated under a reader.
 	inflight sync.WaitGroup
 
-	// clockMu guards Now, Sleep, and After: they are plain fields callers
-	// set on a freshly built bus, but Now in particular is read on every
+	// clockMu guards now, sleep, and after: they are read on every
 	// Publish, from the lane goroutines, the checkpoint writer, and the
 	// background watchers, so a set racing a publish is a torn read
-	// rather than a benign pre-start write. Every read goes through it,
-	// and Clock and AfterFn hand out a closure that re-reads under it
-	// instead of the bare field, whose caller would hold no lock.
+	// rather than a benign pre-start write. Every read and write goes
+	// through it, and Clock and AfterFn hand out a closure that re-reads
+	// under it instead of the bare field, whose caller would hold no lock.
 	clockMu sync.RWMutex
 
-	// Now is the run's clock. It stamps events that arrive without a
+	// now is the run's clock. It stamps events that arrive without a
 	// timestamp of their own, and the runner reads it for start time,
 	// elapsed, the runtime budget, and a clock-derived seed. Injectable
 	// for tests; nil means time.Now.
-	Now func() time.Time
-	// Sleep is the run's only wait on the review path, the pause between two
+	nowFn func() time.Time
+	// sleep is the run's only wait on the review path, the pause between two
 	// attempts of a failed review. Its length is already a pure function of
 	// the seed, so the wait is the last thing between a run and a replay that
 	// spends simulated time instead of seconds. Injectable for tests and
 	// simulation; nil means a real timer.
-	Sleep func(ctx context.Context, d time.Duration) bool
-	// After is the run's timer: it fires a channel after d on the same
-	// clock Now reads, so a launch timeout is a function of simulated
+	sleepFn func(ctx context.Context, d time.Duration) bool
+	// after is the run's timer: it fires a channel after d on the same
+	// clock now reads, so a launch timeout is a function of simulated
 	// elapsed time in a replay rather than of host speed. Injectable for
-	// tests and simulation together with Now; nil means time.After.
-	After func(d time.Duration) <-chan time.Time
+	// tests and simulation together with now; nil means time.After.
+	afterFn func(d time.Duration) <-chan time.Time
 }
 
 // NewBus returns an empty bus with the wall clock and real timers. Callers
-// that inject a test or simulated clock set Now, Sleep, and After on it
-// before anything publishes; a later change goes through SetClock,
-// SetSleep, or SetAfter, which take clockMu against the publishers
-// already running rather than racing their reads of the fields.
+// that inject a test or simulated clock set the clock, wait, and timer on
+// it through SetClock, SetSleep, and SetAfter, which take clockMu against
+// the publishers already running rather than racing their reads.
 func NewBus() *Bus { return &Bus{} }
 
 // SetClock installs now as the bus clock, safe against concurrent
 // Publish, Clock, and AfterFn calls. A nil now restores wall time.
 func (b *Bus) SetClock(now func() time.Time) {
 	b.clockMu.Lock()
-	b.Now = now
+	b.nowFn = now
 	b.clockMu.Unlock()
 }
 
@@ -200,7 +198,7 @@ func (b *Bus) SetClock(now func() time.Time) {
 // sleep calls. A nil sleep restores a real timer.
 func (b *Bus) SetSleep(sleep func(ctx context.Context, d time.Duration) bool) {
 	b.clockMu.Lock()
-	b.Sleep = sleep
+	b.sleepFn = sleep
 	b.clockMu.Unlock()
 }
 
@@ -208,7 +206,7 @@ func (b *Bus) SetSleep(sleep func(ctx context.Context, d time.Duration) bool) {
 // AfterFn calls. A nil after restores time.After.
 func (b *Bus) SetAfter(after func(d time.Duration) <-chan time.Time) {
 	b.clockMu.Lock()
-	b.After = after
+	b.afterFn = after
 	b.clockMu.Unlock()
 }
 
@@ -219,7 +217,7 @@ func (b *Bus) now() time.Time {
 		return time.Now()
 	}
 	b.clockMu.RLock()
-	now := b.Now
+	now := b.nowFn
 	b.clockMu.RUnlock()
 	if now != nil {
 		return now()
@@ -230,7 +228,7 @@ func (b *Bus) now() time.Time {
 // Clock returns the bus's clock as a handle, so a consumer outside this
 // package (the dashboard, the reporter) reads the same one the runner does
 // rather than its own wall clock. Wall time when none was injected. The
-// handle re-reads Now under clockMu on every call, so a caller holding it
+// handle re-reads the clock under clockMu on every call, so a caller holding it
 // across goroutines cannot race a later set.
 func (b *Bus) Clock() func() time.Time {
 	if b == nil {
@@ -240,8 +238,8 @@ func (b *Bus) Clock() func() time.Time {
 }
 
 // AfterFn returns the bus's timer as a handle, so a launch timeout fires on
-// the same clock Now reads rather than on its own wall timer. Wall time
-// when none was injected. The handle re-reads After under clockMu on
+// the same clock the bus reads rather than on its own wall timer. Wall time
+// when none was injected. The handle re-reads the timer under clockMu on
 // every call, for the same reason Clock does.
 func (b *Bus) AfterFn() func(time.Duration) <-chan time.Time {
 	if b == nil {
@@ -249,7 +247,7 @@ func (b *Bus) AfterFn() func(time.Duration) <-chan time.Time {
 	}
 	return func(d time.Duration) <-chan time.Time {
 		b.clockMu.RLock()
-		after := b.After
+		after := b.afterFn
 		b.clockMu.RUnlock()
 		if after != nil {
 			return after(d)
@@ -262,7 +260,7 @@ func (b *Bus) AfterFn() func(time.Duration) <-chan time.Time {
 func (b *Bus) timer(d time.Duration) (<-chan time.Time, func()) {
 	if b != nil {
 		b.clockMu.RLock()
-		after := b.After
+		after := b.afterFn
 		b.clockMu.RUnlock()
 		if after != nil {
 			return after(d), func() {}
@@ -276,7 +274,7 @@ func (b *Bus) timer(d time.Duration) (<-chan time.Time, func()) {
 func (b *Bus) sleep(ctx context.Context, d time.Duration) bool {
 	if b != nil {
 		b.clockMu.RLock()
-		sleep := b.Sleep
+		sleep := b.sleepFn
 		b.clockMu.RUnlock()
 		if sleep != nil {
 			return sleep(ctx, d)

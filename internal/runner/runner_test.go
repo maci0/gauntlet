@@ -953,7 +953,7 @@ func TestRequestStopFinishesInFlightWork(t *testing.T) {
 	if len(res) != 1 || res[0].Status != StatusOK {
 		t.Fatalf("in-flight work did not finish: %+v", res)
 	}
-	if pending := r.Pending(); len(pending) != 0 {
+	if pending := r.pendingQueue(); len(pending) != 0 {
 		t.Fatalf("finished loop still has pending work: %v", pending)
 	}
 	if loops := r.Loops(); loops != 1 {
@@ -1290,13 +1290,13 @@ func TestRetryStopsAtRuntimeBudget(t *testing.T) {
 			defer bus.Close()
 			events := bus.Subscribe(16)
 			calls := 0
-			bus.Now = func() time.Time {
+			bus.SetClock(func() time.Time {
 				calls++
 				if tc.duringBackoff && calls == 1 {
 					return start
 				}
 				return start.Add(time.Second)
-			}
+			})
 			r := &Runner{
 				cfg: Config{
 					Runtime: time.Second,
@@ -1393,13 +1393,13 @@ func TestRetryBackoffWaitsOnTheBusClock(t *testing.T) {
 	bus := NewBus()
 	drain(bus)
 	var waits []time.Duration
-	bus.Sleep = func(ctx context.Context, d time.Duration) bool {
+	bus.SetSleep(func(ctx context.Context, d time.Duration) bool {
 		if ctx.Err() != nil {
 			return false
 		}
 		waits = append(waits, d)
 		return true
-	}
+	})
 	r := runOn(t, cfg, bus)
 
 	if c := r.Stats().Counts(); c.Failures() != 1 {
@@ -1925,7 +1925,7 @@ sleep 0.2`)
 	if n := countKind(got, EvLoopEnd); n == 0 {
 		t.Fatal("the loop that was draining never reported its end")
 	}
-	if pending := r.Pending(); len(pending) != 0 {
+	if pending := r.pendingQueue(); len(pending) != 0 {
 		t.Fatalf("%v is still queued: a graceful quit has no successor to hand it to", pending)
 	}
 }
@@ -2251,7 +2251,7 @@ func softStopHandsOverTheLoop(t *testing.T, jobs int, agentScript string) {
 	bus.Close()
 
 	done := first.Stats().Counts().Total()
-	pending := first.Pending()
+	pending := first.pendingQueue()
 	if done == 0 || done == len(reviews) {
 		t.Fatalf("test needs a partial loop: %d done", done)
 	}
