@@ -30,6 +30,8 @@ type Config struct {
 	Agents       []agent.Spec
 	Bin          map[string]string // agent -> executable override
 
+	ExcludedReviews map[string]bool
+
 	Timeout  time.Duration
 	Jobs     int // 1: sequential, in place. >1: N persistent lane worktrees, then merge
 	MaxLoops int
@@ -166,6 +168,11 @@ type Config struct {
 	// ResumeQueue is the unfinished part of a loop interrupted by a hot
 	// reload or a crash. When set, it is the first loop's schedule.
 	ResumeQueue []string
+	// ResumeControls carries the preceding process's live settings and history.
+	ResumeControls ControlHandoff
+	// ResumeBaseLoopLimitReached records an argv cap already reached before
+	// the handoff. A live override can still authorize further loops.
+	ResumeBaseLoopLimitReached bool
 
 	// Generation counts the processes that ran this run before this one (hot
 	// reloads and `gauntlet resume`). It keeps lane and review branch names
@@ -174,8 +181,8 @@ type Config struct {
 	// there is refused rather than reused.
 	Generation int
 
-	// OnProgress is called after every recorded result and every finished
-	// loop, from the goroutine that recorded it. It must not block: the
+	// OnProgress is called after results, loop ends, and live changes,
+	// from the goroutine that recorded them. It must not block: the
 	// caller reads Unfinished, Loops, and the stats from another goroutine.
 	//
 	// The journal record for the result precedes the call that retires
@@ -288,6 +295,10 @@ type Runner struct {
 	roll  *rolling
 	endMu sync.Mutex
 
+	controlJournal   controlJournal
+	resumeStackSkips []int
+	resumeWorkers    *workersHandoff
+
 	// soft is set when the run should end at the next quiescent point: a hot
 	// reload waiting for in-flight reviews, or a runtime budget that expired.
 	soft atomic.Bool
@@ -356,7 +367,7 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 		repo:           repo,
 		sessionStarted: map[agent.Spec]bool{},
 		acpSessions:    map[agent.Spec]string{},
-		resume:         append([]string(nil), cfg.ResumeQueue...),
+		resume:         slices.DeleteFunc(slices.Clone(cfg.ResumeQueue), func(name string) bool { return cfg.ExcludedReviews[name] }),
 		tools:          resolveTools(cfg.Reviews),
 	}
 	r.seed = seed
@@ -393,6 +404,8 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 			return nil, err
 		}
 	}
+	r.restoreControls(cfg.ResumeControls)
+	r.cfg.ResumeControls = ControlHandoff{}
 	return r, nil
 }
 

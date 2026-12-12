@@ -121,6 +121,8 @@ type Event struct {
 	// Text carries narration (EvLog), agent output (EvOutput), or a detail
 	// string on other events.
 	Text string `json:"text,omitempty"`
+	// Control carries a live change on an EvLog event.
+	Control *ControlChange `json:"control,omitempty"`
 	// LineKind classifies EvOutput text.
 	LineKind normalize.Kind `json:"line_kind,omitempty"`
 	Repeat   int            `json:"repeat,omitempty"`
