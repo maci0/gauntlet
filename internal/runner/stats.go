@@ -209,9 +209,17 @@ func addElapsed(total, d time.Duration) time.Duration {
 // addSaturating folds add into *total, ignoring a negative add and holding
 // the sum at MaxInt rather than wrapping negative. For counters (commit
 // runs, dropped rows) whose plausible magnitude is a count of events, not
-// the 1<<40 token bound addBounded enforces.
+// the 1<<40 token bound addBounded enforces. A negative accumulator is no
+// count either — Counts has exported buckets a caller can seed negative —
+// so it reads as zero and takes the addend: the reading report's
+// addSaturating gives the same pair, and Counts.Total already ignores a
+// negative bucket rather than subtracting it.
 func addSaturating(total *int, add int) {
 	if add <= 0 {
+		return
+	}
+	if *total <= 0 {
+		*total = add
 		return
 	}
 	if *total > math.MaxInt-add {
@@ -222,10 +230,16 @@ func addSaturating(total *int, add int) {
 }
 
 // addBounded folds add into *total, holding the sum at the bound rather than
-// letting it wrap into a negative a budget check would read as headroom.
+// letting it wrap into a negative a budget check would read as headroom. A
+// negative accumulator reads as zero, as addSaturating reads it, or a
+// budget check would take the wrapped sum as headroom.
 func addBounded(total *int, add int) {
 	add = boundedCount(add)
 	if add == 0 {
+		return
+	}
+	if *total <= 0 {
+		*total = add
 		return
 	}
 	bound := plausibleTotalValue

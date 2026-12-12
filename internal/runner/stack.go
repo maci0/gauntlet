@@ -245,12 +245,18 @@ const (
 	shortDisambiguatorLen = 6
 )
 
+// safeTagByte reports whether c survives safeTag untouched: ASCII letter,
+// digit, or hyphen.
+func safeTagByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-'
+}
+
 func safeTag(tag string) string {
 	// One pass with no builder: a run id is already tag-safe, so the common
 	// case returns it untouched instead of copying it byte by byte.
 	for i := 0; i < len(tag); i++ {
 		c := tag[i]
-		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' {
+		if safeTagByte(c) {
 			continue
 		}
 		var b strings.Builder
@@ -258,7 +264,7 @@ func safeTag(tag string) string {
 		b.WriteString(tag[:i])
 		for ; i < len(tag); i++ {
 			c = tag[i]
-			if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' {
+			if safeTagByte(c) {
 				b.WriteByte(c)
 			}
 		}

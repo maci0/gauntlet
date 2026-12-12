@@ -96,4 +96,22 @@ func TestSeedSaturatesCommitCounters(t *testing.T) {
 	if total != maxInt {
 		t.Fatalf("addSaturating(MaxInt,-1) = %d, want MaxInt unchanged", total)
 	}
+	// A negative accumulator is no count: it takes the addend rather than
+	// staying negative, as report's addSaturating reads the pair and as
+	// Counts.Total already ignores a negative bucket.
+	neg := -4
+	addSaturating(&neg, 3)
+	if neg != 3 {
+		t.Fatalf("addSaturating(-4,3) = %d, want 3", neg)
+	}
+	c := Counts{OK: -5}
+	c.Add(Counts{OK: 3})
+	if c.OK != 3 {
+		t.Fatalf("Counts{OK:-5}.Add(Counts{OK:3}).OK = %d, want 3", c.OK)
+	}
+	bounded := -4
+	addBounded(&bounded, 3)
+	if bounded != 3 {
+		t.Fatalf("addBounded(-4,3) = %d, want 3", bounded)
+	}
 }
