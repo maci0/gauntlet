@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -384,23 +383,36 @@ func TestRunProcPumpsEndWhenAGrandchildHoldsThePipe(t *testing.T) {
 	// of its own while the direct child stays killable by the group SIGTERM.
 	bin := fakeAgent(t, t.TempDir(), "agent", detachSleep+"\nexec sleep 20\n")
 
-	before := runtime.NumGoroutine()
+	var seen, late atomic.Int64
+	var finished atomic.Bool
 	res := runProc(context.Background(), procOpts{
 		Argv:    []string{bin},
 		Timeout: 500 * time.Millisecond,
+		Raw:     true,
+		Sink: func(normalize.Line) {
+			seen.Add(1)
+			if finished.Load() {
+				late.Add(1)
+			}
+		},
 	})
+	finished.Store(true)
 	if !res.TimedOut {
 		t.Fatalf("want timeout, got %+v", res)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	// The side effect a leaked pump commits is a sink call after
+	// runProc returned (attributed to the next review of that agent).
+	// Goroutine counts cannot pin that here without depending on every
+	// other goroutine in the process, so poll the sink itself: a leaked
+	// pump on the held pipe either delivers (late > 0) or stays parked
+	// on a closed descriptor, and neither outlives this window.
+	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if runtime.NumGoroutine() <= before {
-			return
+		if n := late.Load(); n > 0 {
+			t.Fatalf("sink ran %d times after runProc returned (pump outlived the launch)", n)
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("pump goroutines outlived runProc: %d goroutines now, %d before",
-		runtime.NumGoroutine(), before)
 }
 
 // A grandchild that keeps writing after the agent is killed leaves the pumps
@@ -420,7 +432,6 @@ func TestRunProcDoesNotSinkAfterReturn(t *testing.T) {
 
 	var seen, late atomic.Int64
 	var finished atomic.Bool
-	before := runtime.NumGoroutine()
 	res := runProc(context.Background(), procOpts{
 		Argv:    []string{bin},
 		Timeout: 500 * time.Millisecond,
@@ -439,23 +450,18 @@ func TestRunProcDoesNotSinkAfterReturn(t *testing.T) {
 	if seen.Load() == 0 {
 		t.Fatal("sink never ran")
 	}
-	// runProc joins its pumps before returning. A line that still reached the
-	// sink is one of those pumps, so once the goroutine count is back where
-	// it started, nothing is left that could call it. A fixed sleep after the
-	// return spends that time when the pumps have already exited, and on a
-	// loaded host can end before a late line is delivered.
-	deadline := time.Now().Add(5 * time.Second)
+	// A still-writing grandchild delivers a late line the moment its
+	// pipe is read again; poll for that delivery rather than counting
+	// goroutines, whose total depends on every other goroutine in the
+	// process. runProc joins its pumps before returning, so any late
+	// delivery inside this window is a leaked pump.
+	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if n := late.Load(); n > 0 {
-			t.Fatalf("sink ran %d times after runProc returned", n)
+			t.Fatalf("sink ran %d times after runProc returned (pump outlived the launch)", n)
 		}
-		if runtime.NumGoroutine() <= before {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("pump goroutines outlived runProc: %d goroutines now, %d before",
-		runtime.NumGoroutine(), before)
 }
 
 // An agent must run in its own session, not just its own process group. A

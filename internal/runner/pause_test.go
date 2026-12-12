@@ -5,9 +5,82 @@ package runner
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 )
+
+// pauseTracker records starts/ends as they publish, so a test can poll
+// for the first review's end instead of sleeping a guessed duration:
+// on a loaded host a fixed sleep can expire before the first review
+// even started, and the held assertions below would then hold vacuously.
+type pauseTracker struct {
+	starts []string
+	ends   []string
+}
+
+// observe records one event and reports whether it was the first start,
+// mirroring onFirstEvent's fire-once contract for the pause tests.
+func (p *pauseTracker) observe(ev Event) (firstStart bool) {
+	switch ev.Kind {
+	case EvReviewStart:
+		firstStart = len(p.starts) == 0
+		p.starts = append(p.starts, ev.Review)
+	case EvReviewEnd:
+		p.ends = append(p.ends, ev.Review)
+	}
+	return firstStart
+}
+
+func (p *pauseTracker) snapshot() (starts, ends []string) {
+	return slices.Clone(p.starts), slices.Clone(p.ends)
+}
+
+// drainTracker forwards events to tracker, pausing on the first start,
+// and keeps draining so publishes never block.
+func drainTracker(bus *Bus, tracker *pauseTracker, onFirstStart func()) {
+	events := bus.Subscribe(512)
+	go func() {
+		for ev := range events {
+			if tracker.observe(ev) {
+				onFirstStart()
+			}
+		}
+	}()
+}
+
+// waitForEnd polls until the named review has ended.
+func (p *pauseTracker) waitForEnd(t *testing.T, review string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, ends := p.snapshot(); slices.Contains(ends, review) {
+			return
+		}
+		if time.Now().After(deadline) {
+			starts, ends := p.snapshot()
+			t.Fatalf("%s never ended (starts=%v ends=%v)", review, starts, ends)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// assertHeld proves the gate is holding scheduling: no second start
+// publishes while paused. A closed gate with no waiter yet is the
+// window this polls inside; the count must stay at one start and one
+// end (the in-flight review) for the whole window. Bug this catches:
+// gate.Wait skipped in runReviewAttempt, so b-review's EvReviewStart
+// publishes and the count climbs to two while paused.
+func (p *pauseTracker) assertHeld(t *testing.T, first string) {
+	t.Helper()
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if starts, ends := p.snapshot(); len(starts) != 1 || len(ends) != 1 || starts[0] != first {
+			t.Fatalf("paused gate let scheduling through: starts=%v ends=%v, want only %q started and ended", starts, ends, first)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
 
 // Pausing after the first review starts holds every later review at the
 // gate (before its EvReviewStart), in-flight work drains, and resuming
@@ -25,26 +98,45 @@ sleep 0.2`)
 	cfg.MaxLoops = 1
 	cfg.Gate = gate
 	bus := NewBus()
-	events := bus.Subscribe(512)
+	tracker := &pauseTracker{}
+	drainTracker(bus, tracker, gate.Pause)
 	done := make(chan []Event, 1)
+	events := bus.Subscribe(512)
 	go collect(events, done)
 
 	r, err := New(context.Background(), cfg, bus)
 	if err != nil {
 		t.Fatal(err)
 	}
-	onFirstEvent(bus, EvReviewStart, gate.Pause)
+	// Record the first review's name from its start so the held check
+	// names it without assuming the shuffle's order.
 	runDone := make(chan struct{})
 	go func() {
 		defer close(runDone)
 		r.Run(context.Background())
 	}()
 
-	// The first review finishes (~0.2s in); the second must be held at
-	// the gate: give it ample time to (wrongly) start.
-	time.Sleep(900 * time.Millisecond)
+	// Poll for the first review's end, then prove no second review
+	// started while the gate stayed paused. A fixed sleep races agent
+	// startup on a loaded host and can pass before anything ran.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if starts, _ := tracker.snapshot(); len(starts) > 0 {
+			tracker.waitForEnd(t, starts[0])
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no review ever started")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 	if !gate.Paused() {
 		t.Fatal("gate did not pause")
+	}
+	first, _ := tracker.snapshot()
+	tracker.assertHeld(t, first[0])
+	if !gate.Paused() {
+		t.Fatal("gate resumed itself while held")
 	}
 
 	gate.Resume()
@@ -71,23 +163,40 @@ sleep 0.2`)
 	cfg.MaxLoops = 1
 	cfg.Gate = gate
 	bus := NewBus()
-	events := bus.Subscribe(512)
+	tracker := &pauseTracker{}
+	drainTracker(bus, tracker, gate.Pause)
 	done := make(chan []Event, 1)
+	events := bus.Subscribe(512)
 	go collect(events, done)
 
 	r, err := New(context.Background(), cfg, bus)
 	if err != nil {
 		t.Fatal(err)
 	}
-	onFirstEvent(bus, EvReviewStart, gate.Pause)
 	runDone := make(chan struct{})
 	go func() {
 		defer close(runDone)
 		r.Run(context.Background())
 	}()
 
-	// Let the first review finish and the second reach the gate.
-	time.Sleep(700 * time.Millisecond)
+	// Poll for the first review's end, then prove the next review is
+	// held at the gate before asking finish to wake it.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if starts, _ := tracker.snapshot(); len(starts) > 0 {
+			tracker.waitForEnd(t, starts[0])
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no review ever started")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if !gate.Paused() {
+		t.Fatal("gate did not pause")
+	}
+	first, _ := tracker.snapshot()
+	tracker.assertHeld(t, first[0])
 	r.RequestFinish()
 	select {
 	case <-runDone:
@@ -102,6 +211,10 @@ sleep 0.2`)
 	}
 	if started != 1 {
 		t.Fatalf("started = %d, want only the review already in flight", started)
+	}
+	// Finish drops the queue, not defers it: nothing remains for a successor.
+	if pending := r.pendingQueue(); len(pending) != 0 {
+		t.Fatalf("%v is still queued: finish must drop what never started", pending)
 	}
 }
 

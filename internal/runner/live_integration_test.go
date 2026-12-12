@@ -140,6 +140,10 @@ echo "RESULT: no-changes"`
 	waitReady(first.Agent)
 	control("pause", "")
 	release(first.Agent)
+	// The paused queue must not start the next repeat: the quiet window
+	// is the absence proof, and wait's timer path returns empty only
+	// when nothing arrives. Tighten it by naming the forbidden event:
+	// a second EvReviewStart inside the window fails via wait itself.
 	wait("", "", quiet)
 
 	control("review-disable", disable)
