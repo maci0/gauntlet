@@ -51,10 +51,9 @@ func (m *model) renderControls() string {
 		return m.renderControlInput(status)
 	}
 
-	title := fmt.Sprintf("%d %s | Controls", p.tab+1, controlTabs[p.tab])
+	title := m.controlTabTitle()
 	footer := "? help  Esc back  Enter actions  / search"
 	if p.reviewSets {
-		title = "1 Review sets | Controls"
 		footer = "g reviews  " + footer
 	} else if p.tab == controlReviews {
 		footer = "g sets  " + footer
@@ -87,10 +86,23 @@ func (m *model) renderControls() string {
 		}
 		if len(body) == 0 {
 			switch {
-			case p.refreshing && p.revision == 0 && p.query == "":
+			case p.refreshing && !p.haveSnapshot && p.query == "":
 				body = []string{"Loading…"}
 			case p.query != "":
 				body = []string{"No matches"}
+			case p.tab == controlWorkers:
+				empty := "No worker rows"
+				if target, known := p.workerCount(); known && !m.cfg.StackedPRs {
+					if target == 1 && m.cfg.Jobs <= 1 {
+						empty = "Sequential · target 1"
+					} else {
+						empty = "Target " + itoa(target) + " · no worker rows"
+					}
+					if m.cfg.Control != nil && !m.done && !m.finishing && !p.searching {
+						footer = "Enter jobs menu  +/- resize  Esc back  ? help"
+					}
+				}
+				body = []string{empty}
 			default:
 				body = []string{"No rows"}
 			}
@@ -125,6 +137,27 @@ func (m *model) renderControls() string {
 		lines = append(lines, status)
 	}
 	return clipBlock(append(lines, footer), m.w, m.h)
+}
+
+func (m *model) controlTabTitle() string {
+	p := &m.controls
+	tabs := controlTabs
+	if p.reviewSets {
+		tabs[controlReviews] = "Review sets"
+	}
+	for i, name := range tabs {
+		tabs[i] = fmt.Sprintf("%d %s", i+1, name)
+	}
+	active := tabs[p.tab]
+	tabs[p.tab] = "[" + active + "]"
+	strip := strings.Join(tabs[:], "  ")
+	if cellWidth(strip+"  Tab switch") <= m.w {
+		return strip + "  Tab switch"
+	}
+	if cellWidth(strip) <= m.w {
+		return strip
+	}
+	return active + " | Controls"
 }
 
 func (m *model) renderControlInput(status string) string {
