@@ -1254,6 +1254,32 @@ button.primary:hover:not(:disabled) {
     transition: none;
   }
 }
+/* WCAG 2.5.8 / 1.4.10: a details summary is a keyboard target, so it owes
+   the 24px floor the buttons carry, and at 320 CSS px the suggester grid's
+   fixed columns would force horizontal scrolling instead of reflowing. */
+details > summary {
+  min-height: 24px;
+  padding-block: 4px;
+  align-content: center;
+}
+@media (max-width: 480px) {
+  .suggest-list li {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .suggest-reason,
+  .suggest-weight {
+    grid-column: 2;
+  }
+  .lanes,
+  .agents {
+    display: block;
+    overflow-x: auto;
+    max-width: 100%;
+  }
+  .cmd {
+    flex-wrap: wrap;
+  }
+}
 
 #liveControls {
   margin: 0 0 16px;

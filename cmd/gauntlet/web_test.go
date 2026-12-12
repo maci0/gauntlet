@@ -790,6 +790,8 @@ func TestWebTargetsFocusAndNames(t *testing.T) {
 		`id="main"`,
 		`aria-describedby="jobsHint"`,
 		`aria-label="Commands to check out the branch and run there"`,
+		`id="branchCmdPre"`,
+		`id="liveFeedPauseBtn" type="button" class="quiet" aria-pressed="false"`,
 	} {
 		if !strings.Contains(string(html), want) {
 			t.Errorf("index.html lost %q: skip link, jobs hint association, and branch-command name must stay", want)
@@ -806,6 +808,8 @@ func TestWebTargetsFocusAndNames(t *testing.T) {
 		"height: 24px",
 		"height: 24px;",
 		"min-height: 24px",
+		"details > summary",
+		"max-width: 480px",
 	} {
 		if !strings.Contains(string(css), want) {
 			t.Errorf("app.css lost %q: 24px target floor and skip-link styling must stay (SC 2.5.8)", want)
@@ -825,6 +829,9 @@ func TestWebTargetsFocusAndNames(t *testing.T) {
 		"of ${agentRowsState.length} included",
 		"of ${total} selected",
 		"reviews`",
+		"syncSwitches",
+		"confirmCancelEl.focus()",
+		"liveFeedPauseBtnEl.setAttribute",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lost %q: unit-bearing names for counts and controls must stay (SC 4.1.2)", want)

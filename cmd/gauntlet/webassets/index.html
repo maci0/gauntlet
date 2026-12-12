@@ -119,7 +119,13 @@
                 <p>The suggester picks from the reviews selected below when the run starts.</p>
               </div>
               <div class="opt-ctl">
-                <input id="suggestOn" class="switch" type="checkbox" role="switch">
+                <input
+                  id="suggestOn"
+                  class="switch"
+                  type="checkbox"
+                  role="switch"
+                  aria-checked="false"
+                >
               </div>
             </div>
             <div class="opt">
@@ -201,7 +207,13 @@
               </p>
             </div>
             <div class="opt-ctl">
-              <input id="continueSessions" class="switch" type="checkbox" role="switch">
+              <input
+                id="continueSessions"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                aria-checked="false"
+              >
             </div>
           </div>
         </section>
@@ -223,7 +235,14 @@
             <div class="opt-ctl"><select id="targetBranch"></select></div>
           </div>
           <div id="branchCmds" hidden>
-            <pre id="branchCmdPre" class="block" tabindex="0" aria-label="Commands to check out the branch and run there"></pre>
+            <!-- biome-ignore lint/a11y/useSemanticElements: focusable output, not a form group. -->
+            <pre
+              id="branchCmdPre"
+              class="block"
+              tabindex="0"
+              role="group"
+              aria-label="Commands to check out the branch and run there"
+            ></pre>
             <div class="row">
               <button id="branchCopyBtn" type="button">Copy commands</button>
               <span id="branchCmdStatus" class="hint" role="status"></span>
@@ -242,7 +261,15 @@
             <div class="opt-ctl">
               <div class="stepper">
                 <button id="jobsDec" type="button" aria-label="Decrease jobs">-</button>
-                <input id="jobs" type="number" min="1" step="1" value="1" inputmode="numeric" aria-describedby="jobsHint">
+                <input
+                  id="jobs"
+                  type="number"
+                  min="1"
+                  step="1"
+                  value="1"
+                  inputmode="numeric"
+                  aria-describedby="jobsHint"
+                >
                 <button id="jobsInc" type="button" aria-label="Increase jobs">+</button>
               </div>
             </div>
@@ -363,7 +390,14 @@
               <p>Run every selected review once, then stop.</p>
             </div>
             <div class="opt-ctl">
-              <input id="once" class="switch" type="checkbox" role="switch" checked>
+              <input
+                id="once"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                checked
+                aria-checked="true"
+              >
             </div>
           </div>
           <div class="opt">
@@ -419,7 +453,7 @@
               </p>
             </div>
             <div class="opt-ctl">
-              <input id="commit" class="switch" type="checkbox" role="switch">
+              <input id="commit" class="switch" type="checkbox" role="switch" aria-checked="false">
             </div>
           </div>
           <div class="opt">
@@ -428,7 +462,7 @@
               <p>Commits, and also pushes.</p>
             </div>
             <div class="opt-ctl">
-              <input id="push" class="switch" type="checkbox" role="switch">
+              <input id="push" class="switch" type="checkbox" role="switch" aria-checked="false">
             </div>
           </div>
           <div class="opt">
@@ -452,7 +486,7 @@
               </p>
             </div>
             <div class="opt-ctl">
-              <input id="stacked" class="switch" type="checkbox" role="switch">
+              <input id="stacked" class="switch" type="checkbox" role="switch" aria-checked="false">
             </div>
           </div>
           <div class="opt sub">
@@ -485,7 +519,14 @@
               </p>
             </div>
             <div class="opt-ctl">
-              <input id="resolveConflicts" class="switch" type="checkbox" role="switch" checked>
+              <input
+                id="resolveConflicts"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                checked
+                aria-checked="true"
+              >
             </div>
           </div>
 
@@ -535,7 +576,7 @@
               <p>The feed shows results and errors only.</p>
             </div>
             <div class="opt-ctl">
-              <input id="quiet" class="switch" type="checkbox" role="switch">
+              <input id="quiet" class="switch" type="checkbox" role="switch" aria-checked="false">
             </div>
           </div>
           <div class="opt">
@@ -543,7 +584,9 @@
               <label for="raw">Raw output</label> <code class="flag">--raw</code>
               <p>Show agent output without tidying. Secrets are still redacted.</p>
             </div>
-            <div class="opt-ctl"><input id="raw" class="switch" type="checkbox" role="switch"></div>
+            <div class="opt-ctl">
+              <input id="raw" class="switch" type="checkbox" role="switch" aria-checked="false">
+            </div>
           </div>
           <div class="opt">
             <div class="opt-text">
@@ -551,7 +594,14 @@
               <p>Ask agents for machine-readable output where they support it.</p>
             </div>
             <div class="opt-ctl">
-              <input id="stream" class="switch" type="checkbox" role="switch" checked>
+              <input
+                id="stream"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                checked
+                aria-checked="true"
+              >
             </div>
           </div>
           <div class="opt">
@@ -560,7 +610,7 @@
               <p>Build a semcode index before the run. Needs semcode-index on your PATH.</p>
             </div>
             <div class="opt-ctl">
-              <input id="semcode" class="switch" type="checkbox" role="switch">
+              <input id="semcode" class="switch" type="checkbox" role="switch" aria-checked="false">
             </div>
           </div>
           <div class="opt">
@@ -603,7 +653,13 @@
                 <p>Disables the kernel confinement that limits where agents can write.</p>
               </div>
               <div class="opt-ctl">
-                <input id="noSandbox" class="switch" type="checkbox" role="switch">
+                <input
+                  id="noSandbox"
+                  class="switch"
+                  type="checkbox"
+                  role="switch"
+                  aria-checked="false"
+                >
               </div>
             </div>
             <div class="opt">
@@ -612,7 +668,7 @@
                 <p>Agents are told to make bigger, more ambitious changes.</p>
               </div>
               <div class="opt-ctl">
-                <input id="yolo" class="switch" type="checkbox" role="switch">
+                <input id="yolo" class="switch" type="checkbox" role="switch" aria-checked="false">
               </div>
             </div>
             <div class="opt">
@@ -621,7 +677,7 @@
                 <p>Answers yes to every confirmation the run would ask for.</p>
               </div>
               <div class="opt-ctl">
-                <input id="yes" class="switch" type="checkbox" role="switch">
+                <input id="yes" class="switch" type="checkbox" role="switch" aria-checked="false">
               </div>
             </div>
             <div class="opt tall">
@@ -777,7 +833,9 @@
                     <button id="liveFeedErrBtn" type="button" class="quiet" aria-pressed="false">
                       Results and errors
                     </button>
-                    <button id="liveFeedPauseBtn" type="button" class="quiet">Pause feed</button>
+                    <button id="liveFeedPauseBtn" type="button" class="quiet" aria-pressed="false">
+                      Pause feed
+                    </button>
                   </div>
                 </div>
                 <ol id="liveFeed" class="feed" tabindex="0" aria-label="Run feed"></ol>

@@ -193,9 +193,25 @@
       font-family: var(--mono);
       font-size: 0.85rem;
     }
+    /* SC 2.4.1: the first tab stop already bypasses the header links. */
+    .skip-link {
+      position: absolute;
+      inset-inline-start: 16px;
+      inset-block-start: -3rem;
+      padding: 10px 20px;
+      background: var(--fg);
+      color: var(--bg);
+      border-radius: var(--radius);
+      font-weight: 600;
+    }
+    .skip-link:focus-visible {
+      inset-block-start: 12px;
+      outline-offset: 3px;
+    }
     </style>
   </head>
   <body>
+    <a class="skip-link" href="#main">Skip to main content</a>
     <header class="col">
       <h1>
         <picture>
@@ -213,7 +229,7 @@
       </div>
     </header>
 
-    <main class="col">
+    <main class="col" id="main" tabindex="-1">
       <picture>
         <source
           type="image/avif"

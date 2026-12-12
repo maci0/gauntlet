@@ -49,6 +49,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 - `gauntlet web` controls now meet WCAG 2.2 AA target and focus floors: checkboxes, switches, chips, and review-name buttons are at least 24px, programmatically focused headings keep a visible outline, a skip link bypasses the header, and the rail counts, review chips, live tabs, progress meter, and worker-clear button carry unit-bearing accessible names instead of bare numbers.
+- The web dashboard now exposes switch on/off state, pressed state for the feed pause toggle, and focus on Cancel in the start confirmation, so screen-reader and keyboard users land on the safe action; `details` summaries carry the 24px target floor and the suggester list and tables reflow at 320px instead of scrolling sideways. The project page gains a skip link past its header.
 
 - A cost rate, USD budget, or token budget amount spelled with leading zeros (for example `flat:00000000001`) is accepted at its value instead of refused on spelling length; amounts past the largest representable total stay refused however spelled.
 - `gauntlet web` now serves its embedded shell gzipped to clients that

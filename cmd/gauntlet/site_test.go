@@ -338,7 +338,7 @@ func TestSiteKeepsALeftEdge(t *testing.T) {
 	if !strings.Contains(html, `<header class="col">`) {
 		t.Error("the header is gone")
 	}
-	if !strings.Contains(html, `<main class="col">`) {
+	if !strings.Contains(html, `<main class="col" id="main" tabindex="-1">`) {
 		t.Error("the main landmark is gone")
 	}
 	if !strings.Contains(html, `<footer class="col">`) {
@@ -591,6 +591,9 @@ func TestSiteClearsWCAGContrastFloors(t *testing.T) {
 // with an outline removed and no replacement is invisible to a keyboard user,
 // and the removal is invisible to everyone else (SC 2.4.7).
 func TestSiteKeepsAKeyboardFocusIndicator(t *testing.T) {
+	if html := readSiteFile(t, "index.html"); !strings.Contains(html, `class="skip-link" href="#main"`) || !strings.Contains(html, `id="main"`) {
+		t.Error("the page has no skip link past the header links (SC 2.4.1)")
+	}
 	block := siteStyle(t)
 	if !strings.Contains(block, ":focus-visible") {
 		t.Error("the page draws no focus indicator: every link is tabbed past unannounced")

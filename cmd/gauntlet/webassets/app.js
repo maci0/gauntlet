@@ -167,6 +167,17 @@
   var pendingSuggestionChecks = [];
   var hasLoadedReviews = false;
 
+  // A role="switch" checkbox must carry aria-checked in step with its
+  // checked state; the native state alone is not exposed on the switch
+  // role in every browser, so a screen reader announces no on/off (4.1.2).
+  function syncSwitches(root) {
+    var scope = root || document;
+    var switches = scope.querySelectorAll('input[role="switch"]');
+    for (var i = 0; i < switches.length; i++) {
+      switches[i].setAttribute("aria-checked", switches[i].checked ? "true" : "false");
+    }
+  }
+
   function parseIntOr(value, fallback) {
     var n = parseInt(String(value), 10);
     return Number.isNaN(n) ? fallback : n;
@@ -1371,6 +1382,7 @@
     confirmGoEl.textContent = s.unsafe.length ? "Start with safeguards off" : "Start run";
     confirmGoEl.classList.toggle("unsafe", s.unsafe.length > 0);
     confirmDialogEl.showModal();
+    confirmCancelEl.focus();
   }
 
   function showResult(title, text) {
@@ -1378,6 +1390,7 @@
     resultOutputEl.textContent = text;
     if (!resultPanelEl.open) {
       resultPanelEl.showModal();
+      resultCloseEl.focus();
     }
   }
 
@@ -2532,6 +2545,7 @@
     liveStatusEl.textContent = "";
     // The new state shows every line, live: the feed buttons say so too.
     liveFeedPauseBtnEl.textContent = "Pause feed";
+    liveFeedPauseBtnEl.setAttribute("aria-pressed", "false");
     setLiveFeedFilter("all");
     renderLive();
     connectLive();
@@ -2714,6 +2728,7 @@
     if (ev.target === jobsEl) {
       jobsEl.value = String(clampJobs(parseIntOr(jobsEl.value, 1)));
     }
+    syncSwitches();
     scheduleArgvPreview();
   });
 
@@ -2752,6 +2767,7 @@
       return;
     }
     selectedEntry.toggleEl.checked = detailIncludeEl.checked;
+    syncSwitches(reviewDetailEl);
     refreshReviews();
   });
   detailCloseEl.addEventListener("click", () => {
@@ -2886,7 +2902,8 @@
       return;
     }
     live.feedPaused = !live.feedPaused;
-    liveFeedPauseBtnEl.textContent = live.feedPaused ? "Resume feed" : "Pause feed";
+    liveFeedPauseBtnEl.textContent = live.feedPaused ? "Resume feed" : "Let the feed run again";
+    liveFeedPauseBtnEl.setAttribute("aria-pressed", live.feedPaused ? "true" : "false");
     if (!live.feedPaused) {
       renderLiveFeed();
     }
@@ -2912,6 +2929,7 @@
     });
   });
   buildLiveTabs();
+  syncSwitches();
 
   updateSuggestPreviewState();
   renderBlocked();
