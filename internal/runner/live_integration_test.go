@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,15 +19,15 @@ func TestLiveControlsDuringDispatch(t *testing.T) {
 		repeat  = "repeat-review"
 		disable = "disable-review"
 		pending = "pending-review"
-		ready   = "live control gate ready"
 		quiet   = 250 * time.Millisecond
 	)
 	set, _ := promptSet(t, repeat, disable, pending)
 	binDir, gateDir := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("LIVE_CONTROL_TEST_GATE", gateDir)
-	script := `echo "` + ready + `"
-while [ ! -f "$LIVE_CONTROL_TEST_GATE/${0##*/}" ]; do sleep 0.05; done
+	script := `gate="$LIVE_CONTROL_TEST_GATE/${0##*/}"
+: > "$gate.ready" || exit 1
+while [ ! -f "$gate.release" ]; do sleep 0.05; done
 echo "RESULT: no-changes"`
 	claude := fakeAgent(t, binDir, "claude", script)
 	codex := fakeAgent(t, binDir, "codex", script)
@@ -71,7 +72,7 @@ echo "RESULT: no-changes"`
 				if !ok {
 					t.Fatalf("event stream closed while waiting for %q for %q", kind, review)
 				}
-				if ev.Kind == kind && ev.Review == review && (kind != EvOutput || ev.Text == ready) {
+				if ev.Kind == kind && ev.Review == review {
 					return ev
 				}
 				if ev.Kind == EvReviewStart || ev.Kind == EvRunEnd {
@@ -85,6 +86,28 @@ echo "RESULT: no-changes"`
 				t.Fatalf("timed out waiting for %q for %q", kind, review)
 			case <-ctx.Done():
 				t.Fatalf("run deadline while waiting for %q for %q: %v", kind, review, ctx.Err())
+			}
+		}
+	}
+	waitReady := func(tool string) {
+		t.Helper()
+		path := filepath.Join(gateDir, tool+".ready")
+		deadline, stop := context.WithTimeout(ctx, 5*time.Second)
+		defer stop()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			if _, err := os.Stat(path); err == nil {
+				return
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			select {
+			case <-tick.C:
+			case <-done:
+				t.Fatalf("run ended before %s reached its gate", tool)
+			case <-deadline.Done():
+				t.Fatalf("%s did not reach its gate: %v", tool, deadline.Err())
 			}
 		}
 	}
@@ -105,7 +128,7 @@ echo "RESULT: no-changes"`
 	}
 	release := func(tool string) {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(gateDir, tool), nil, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(gateDir, tool+".release"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if ev := wait(EvReviewEnd, repeat, 5*time.Second); ev.Status != StatusOK {
@@ -114,7 +137,7 @@ echo "RESULT: no-changes"`
 	}
 
 	first := wait(EvReviewStart, repeat, 5*time.Second)
-	wait(EvOutput, repeat, 5*time.Second)
+	waitReady(first.Agent)
 	control("pause", "")
 	release(first.Agent)
 	wait("", "", quiet)
@@ -127,7 +150,7 @@ echo "RESULT: no-changes"`
 	if second.Agent == first.Agent {
 		t.Fatalf("disabled agent %q started the next review", second.Agent)
 	}
-	wait(EvOutput, repeat, 5*time.Second)
+	waitReady(second.Agent)
 	control("pause", "")
 	release(second.Agent)
 	wait("", "", quiet)
