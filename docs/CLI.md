@@ -113,10 +113,10 @@ the dashboard.
 | `4` | Settings | Pause or resume dispatch for the whole run, finish at the loop boundary, adjust loop and review limits, or export the command. |
 
 On the dashboard, `space` holds the feed in place while output collects and
-reviews keep running. In Settings, `p` pauses or resumes dispatch. Work already
-in flight can finish. For a shorter pause, select a review or agent, press
-`enter`, choose `pause`, and enter a duration such as `10m`. Leave the
-duration blank to hold it until you resume it.
+reviews keep running. In Settings, `p` pauses or resumes dispatch, including
+reviews waiting for an agent. Work already in flight can finish. For a shorter
+pause, select a review or agent, press `enter`, choose `pause`, and enter a
+duration such as `10m`. Leave it blank to pause until you resume.
 
 Disabling a review removes its unstarted occurrences in a non-stacked run.
 Stacked runs skip disabled layers in place. Enabling a review or changing its
@@ -124,6 +124,9 @@ weight changes the next loop built. Use `next` to move a pending occurrence
 forward or queue one if none is pending. Agent eligibility and routing
 changes apply to future assignments. Adding an agent requires an installed
 executable. Agent types that require startup opt-in still require it.
+Agent cooldowns honor provider retry delays and HTTP `Retry-After` dates up
+to 24 hours. Rate-limit errors without a usable hint use the normal retry
+backoff, capped at two minutes.
 
 In Workers, use `+` / `-` to resize, or choose `jobs` and enter a count from
 1 to 64. A worker that is paused or draining can finish its current review.
