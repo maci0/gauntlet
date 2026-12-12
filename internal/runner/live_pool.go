@@ -1,0 +1,503 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/gauntlet/internal/normalize"
+	"github.com/maci0/gauntlet/internal/runx"
+)
+
+const (
+	poolEnabled    = "enabled"
+	poolPaused     = "paused"
+	poolCooldown   = "cooldown"
+	poolAtCapacity = "at capacity"
+)
+
+type livePool struct {
+	mu      sync.Mutex
+	agents  map[string]*poolAgent
+	order   []string
+	routes  map[string]agentRoute
+	changed chan struct{}
+}
+
+type poolAgent struct {
+	spec agent.Spec
+	bin  string
+
+	mode                     string
+	pauseUntil, cooldown     time.Time
+	weight, limit            int
+	budget, failureThreshold int
+
+	busy, ok, failed, streak int
+	tokens                   int
+}
+
+type agentRoute struct {
+	prefer, pin, exclude, fallback []string
+}
+
+// lockPool seeds the zero-value pool from the immutable startup config.
+func (r *Runner) lockPool() *livePool {
+	p := &r.pool
+	p.mu.Lock()
+	if p.agents == nil {
+		p.agents = make(map[string]*poolAgent)
+		p.routes = make(map[string]agentRoute)
+		p.changed = make(chan struct{})
+		for _, spec := range r.cfg.Agents {
+			id := spec.Label()
+			if p.agents[id] == nil {
+				p.order = append(p.order, id)
+				p.agents[id] = &poolAgent{spec: spec, bin: r.cfg.Bin[spec.Tool], weight: 1}
+			} else {
+				p.agents[id].weight++
+			}
+		}
+	}
+	return p
+}
+
+func (p *livePool) wake() {
+	close(p.changed)
+	p.changed = make(chan struct{})
+}
+
+// wakeAgentPool releases waits when a graceful stop changes runner state.
+func (r *Runner) wakeAgentPool() {
+	p := r.lockPool()
+	defer p.mu.Unlock()
+	p.wake()
+}
+
+func (r *Runner) agentControl(c ControlCommand) error {
+	p := r.lockPool()
+	defer p.mu.Unlock()
+	switch c.Action {
+	case "agent-prefer", "agent-pin", "agent-exclude", "agent-fallback":
+		if err := r.setAgentRoute(p, c); err != nil {
+			return err
+		}
+	case "agent-add":
+		if err := r.addPoolAgent(p, c.Value); err != nil {
+			return err
+		}
+	default:
+		a := p.agents[c.Target]
+		if a == nil || a.mode == "removed" {
+			return fmt.Errorf("unknown agent row %q", c.Target)
+		}
+		if err := a.control(c, r.now()); err != nil {
+			return err
+		}
+	}
+	p.wake()
+	return nil
+}
+
+func (r *Runner) addPoolAgent(p *livePool, name string) error {
+	spec, err := singleAgentSpec(name)
+	if err != nil {
+		return err
+	}
+	id := spec.Label()
+	old := p.agents[id]
+	if old != nil && old.mode != "removed" {
+		return fmt.Errorf("agent %q is already in the pool", id)
+	}
+	if agent.IsOptIn(spec.Tool) {
+		optedIn := false
+		for _, configured := range r.cfg.Agents {
+			if configured.Tool == spec.Tool {
+				optedIn = true
+				break
+			}
+		}
+		if !optedIn {
+			return fmt.Errorf("agent %q requires startup opt-in", spec.Tool)
+		}
+	}
+	bin := r.cfg.Bin[spec.Tool]
+	if bin == "" {
+		if err := agent.BinaryError(spec.Tool); err != nil {
+			return err
+		}
+		bin = agent.Binary(spec.Tool)
+	}
+	bin = runx.LookPathIn(runx.AbsPATH(), bin)
+	if bin == "" {
+		return fmt.Errorf("agent %q has no installed executable", id)
+	}
+	if old != nil {
+		old.spec, old.bin, old.mode = spec, bin, ""
+		return nil
+	}
+	p.order = append(p.order, id)
+	p.agents[id] = &poolAgent{spec: spec, bin: bin, weight: 1}
+	return nil
+}
+
+func singleAgentSpec(value string) (agent.Spec, error) {
+	value = strings.TrimSpace(value)
+	switch strings.ToLower(value) {
+	case "", "mixed", "random", "all":
+		return agent.Spec{}, fmt.Errorf("expected one named agent, got %q", value)
+	}
+	if strings.Contains(value, ",") {
+		return agent.Spec{}, fmt.Errorf("expected one named agent, got %q", value)
+	}
+	specs, err := agent.ParseSpecs(value)
+	if err != nil {
+		return agent.Spec{}, err
+	}
+	return specs[0], nil
+}
+
+func (r *Runner) setAgentRoute(p *livePool, c ControlCommand) error {
+	if c.Target != "commit" && c.Target != "conflict" {
+		review, ok := r.cfg.Set.Get(c.Target)
+		if !ok {
+			return fmt.Errorf("unknown review route %q", c.Target)
+		}
+		c.Target = review.Name
+	}
+	var ids []string
+	seen := make(map[string]bool)
+	if strings.TrimSpace(c.Value) != "" {
+		for part := range strings.SplitSeq(c.Value, ",") {
+			id := strings.TrimSpace(part)
+			if a := p.agents[id]; a == nil || a.mode == "removed" {
+				return fmt.Errorf("unknown agent row %q", id)
+			}
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	route := p.routes[c.Target]
+	switch c.Action {
+	case "agent-prefer":
+		route.prefer = ids
+	case "agent-pin":
+		route.pin = ids
+	case "agent-exclude":
+		route.exclude = ids
+	case "agent-fallback":
+		route.fallback = ids
+	}
+	p.routes[c.Target] = route
+	return nil
+}
+
+func (a *poolAgent) control(c ControlCommand, now time.Time) error {
+	switch c.Action {
+	case "agent-enable":
+		a.mode, a.pauseUntil = "", time.Time{}
+	case "agent-disable", "agent-drain", "agent-remove":
+		a.mode = map[string]string{"agent-disable": "disabled", "agent-drain": "draining", "agent-remove": "removed"}[c.Action]
+		a.pauseUntil = time.Time{}
+	case "agent-pause":
+		var until time.Time
+		if c.Value != "" {
+			d, err := time.ParseDuration(c.Value)
+			if err != nil || d <= 0 {
+				return errors.New("expected a positive pause duration")
+			}
+			until = now.Add(d)
+		}
+		a.mode, a.pauseUntil = "paused", until
+	case "agent-resume":
+		a.mode, a.pauseUntil, a.cooldown, a.streak = "", time.Time{}, time.Time{}, 0
+	case "agent-retry":
+		if c.Value != "" {
+			return errors.New("agent-retry takes no value")
+		}
+		a.cooldown = time.Time{}
+	case "agent-model", "agent-effort":
+		spec := a.spec
+		if c.Action == "agent-model" {
+			spec.Model = c.Value
+		} else {
+			spec.Effort = c.Value
+		}
+		// ParseSpecs validates the argv values without launching a probe.
+		parsed, err := singleAgentSpec(spec.Label())
+		if err != nil {
+			return err
+		}
+		if parsed != spec {
+			return errors.New("invalid model or effort")
+		}
+		a.spec = spec
+	case "agent-weight", "agent-limit", "agent-budget", "agent-failure-threshold":
+		n, err := strconv.Atoi(c.Value)
+		if err != nil || n < 0 {
+			return errors.New("expected a nonnegative integer")
+		}
+		switch c.Action {
+		case "agent-weight":
+			if n > 10000 {
+				return errors.New("weight must be at most 10000")
+			}
+			a.weight = n
+		case "agent-limit":
+			a.limit = n
+		case "agent-budget":
+			a.budget = n
+		case "agent-failure-threshold":
+			a.failureThreshold = n
+			a.streak = 0
+		}
+	default:
+		return fmt.Errorf("unknown agent action %q", c.Action)
+	}
+	return nil
+}
+
+func (a *poolAgent) state(now time.Time) (state string, until time.Time) {
+	switch a.mode {
+	case "removed", "disabled", "draining":
+		return a.mode, time.Time{}
+	case "paused":
+		if a.pauseUntil.IsZero() || now.Before(a.pauseUntil) {
+			return poolPaused, a.pauseUntil
+		}
+	}
+	switch {
+	case a.weight == 0:
+		return "zero weight", time.Time{}
+	case a.budget > 0 && a.tokens >= a.budget:
+		return "budget exhausted", time.Time{}
+	case a.failureThreshold > 0 && a.streak >= a.failureThreshold:
+		return "failure threshold", time.Time{}
+	case now.Before(a.cooldown):
+		return poolCooldown, a.cooldown
+	case a.limit > 0 && a.busy >= a.limit:
+		return poolAtCapacity, time.Time{}
+	default:
+		return poolEnabled, time.Time{}
+	}
+}
+
+func (r *Runner) agentRows() []ControlRow {
+	p := r.lockPool()
+	defer p.mu.Unlock()
+	now := r.now()
+	rows := make([]ControlRow, 0, len(p.order))
+	for _, id := range p.order {
+		a := p.agents[id]
+		state, until := a.state(now)
+		if state == "removed" && a.busy == 0 {
+			continue
+		}
+		usage := "n/a"
+		if a.tokens > 0 {
+			usage = strconv.Itoa(a.tokens)
+		}
+		if a.budget > 0 {
+			usage += "/" + strconv.Itoa(a.budget)
+		}
+		detail := usage + " tokens"
+		if a.failureThreshold > 0 {
+			detail += fmt.Sprintf(", %d/%d consecutive failures", a.streak, a.failureThreshold)
+		}
+		if !until.IsZero() {
+			detail += ", available at " + until.Format(time.RFC3339)
+		}
+		rows = append(rows, ControlRow{ID: id, Label: normalize.Display(a.spec.Label()), State: state,
+			Detail: detail, Weight: a.weight, Limit: a.limit, Busy: a.busy, OK: a.ok, Failed: a.failed})
+	}
+	return rows
+}
+
+type agentLease struct {
+	id        string
+	spec      agent.Spec
+	bin       string
+	remaining int
+	route     string
+	active    bool
+}
+
+var errPoolStopped = errors.New("stopped waiting for an agent")
+
+// acquireAgent reserves capacity against the same state it used for routing.
+// only restricts a same-agent retry to its original row.
+func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[string]bool, only string, review bool) (agentLease, error) {
+	waited := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return agentLease{}, err
+		}
+		now := r.now()
+		if waited && (r.soft.Load() || r.finish.Load() || (review && r.budgetExhausted() != "")) {
+			return agentLease{}, errPoolStopped
+		}
+		p := r.lockPool()
+		id, wait, until := p.choose(r.seed, now, route, exclude, only)
+		if id != "" {
+			a := p.agents[id]
+			a.busy++
+			lease := agentLease{id: id, spec: a.spec, bin: a.bin, remaining: max(a.budget-a.tokens, 0), route: route, active: true}
+			p.mu.Unlock()
+			return lease, nil
+		}
+		if !wait {
+			reason := p.unavailable(now, route, exclude, only)
+			p.mu.Unlock()
+			return agentLease{}, fmt.Errorf("no eligible agent for %q: %s", route, reason)
+		}
+		changed := p.changed
+		p.mu.Unlock()
+		if r.soft.Load() || r.finish.Load() {
+			return agentLease{}, errPoolStopped
+		}
+		if review && r.cfg.Runtime > 0 {
+			deadline := r.st.Start.Add(r.cfg.Runtime)
+			if !now.Before(deadline) {
+				return agentLease{}, errPoolStopped
+			}
+			if until.IsZero() || deadline.Before(until) {
+				until = deadline
+			}
+		}
+		var timer <-chan time.Time
+		if !until.IsZero() {
+			timer = r.bus.AfterFn()(until.Sub(now))
+		}
+		waited = true
+		select {
+		case <-ctx.Done():
+			return agentLease{}, ctx.Err()
+		case <-changed:
+		case <-timer:
+		}
+	}
+}
+
+func (route agentRoute) allows(id string) bool {
+	return !slices.Contains(route.exclude, id) &&
+		(len(route.pin) == 0 || slices.Contains(route.pin, id) || slices.Contains(route.fallback, id))
+}
+
+func (p *livePool) unavailable(now time.Time, name string, exclude map[string]bool, only string) string {
+	var reasons []string
+	for _, id := range p.order {
+		if exclude[id] || (only != "" && id != only) || !p.routes[name].allows(id) {
+			continue
+		}
+		state, _ := p.agents[id].state(now)
+		reasons = append(reasons, fmt.Sprintf("%s (%s)", normalize.Display(id), state))
+	}
+	if len(reasons) == 0 {
+		return "route has no remaining candidates"
+	}
+	return strings.Join(reasons, ", ")
+}
+
+func (p *livePool) choose(seed uint64, now time.Time, name string, exclude map[string]bool, only string) (id string, wait bool, until time.Time) {
+	route := p.routes[name]
+	priority := route.prefer
+	if len(route.pin) != 0 {
+		priority = route.pin
+	}
+	best, total := len(priority)+len(route.fallback)+2, 0
+	var candidates []string
+	for _, id := range p.order {
+		if exclude[id] || (only != "" && id != only) || !route.allows(id) {
+			continue
+		}
+		fallback := slices.Index(route.fallback, id)
+		a := p.agents[id]
+		state, readyAt := a.state(now)
+		switch state {
+		case poolPaused, poolCooldown, poolAtCapacity:
+			if only != "" && state == poolPaused && readyAt.IsZero() {
+				continue
+			}
+			wait = true
+			if !readyAt.IsZero() && (until.IsZero() || readyAt.Before(until)) {
+				until = readyAt
+			}
+			continue
+		case poolEnabled:
+		default:
+			continue
+		}
+		rank := len(priority)
+		if index := slices.Index(priority, id); index >= 0 {
+			rank = index
+		} else if fallback >= 0 {
+			rank += 1 + fallback
+		} else if len(exclude) != 0 {
+			rank += len(route.fallback) + 1
+		}
+		if rank > best {
+			continue
+		}
+		if rank < best {
+			best, total = rank, 0
+			candidates = candidates[:0]
+		}
+		total = saturatingAdd(total, a.weight)
+		candidates = append(candidates, id)
+	}
+	if total > 0 {
+		draw := drawIndex(seed, "agent\x00"+name, total)
+		for _, id := range candidates {
+			draw -= p.agents[id].weight
+			if draw < 0 {
+				return id, false, time.Time{}
+			}
+		}
+	}
+	return "", wait, until
+}
+
+// Rate-limit answers are read only from a failed launch's error or last line.
+var rateLimitAnswer = regexp.MustCompile(`(?i)\b(?:429\s+too many requests|(?:http|status(?: code)?)\s*[:=]?\s*429|rate.limit.exceeded|rate_limit_error|too many requests)\b`)
+
+func (r *Runner) releaseAgent(lease *agentLease, pr procResult, tokens int, overBudget bool) {
+	if !lease.active {
+		return
+	}
+	lease.active = false
+	p := r.lockPool()
+	defer p.mu.Unlock()
+	a := p.agents[lease.id]
+	a.busy--
+	a.tokens = saturatingAdd(a.tokens, max(tokens, 0))
+	switch {
+	case pr.Canceled && !overBudget:
+	case overBudget || pr.TimedOut || pr.Err != nil || pr.StreamErr != nil || pr.ExitCode != 0:
+		a.failed = saturatingAdd(a.failed, 1)
+		a.streak = saturatingAdd(a.streak, 1)
+		if rateLimitAnswer.MatchString(pr.Note) ||
+			(pr.StreamErr != nil && rateLimitAnswer.MatchString(pr.StreamErr.Error())) ||
+			(pr.Err != nil && rateLimitAnswer.MatchString(pr.Err.Error())) {
+			until := r.now().Add(r.backoff(lease.route, 0))
+			if until.After(a.cooldown) {
+				a.cooldown = until
+			}
+		}
+	default:
+		a.ok = saturatingAdd(a.ok, 1)
+		a.streak = 0
+	}
+	p.wake()
+}

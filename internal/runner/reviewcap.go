@@ -90,21 +90,26 @@ func (c *reviewCap) spent() (tokens int, tripped bool) {
 // reads as its launch having failed: the work it did not land, and counting
 // it as landed would free a tree git still sees dirty or merge a resolution
 // nothing finished.
-func (r *Runner) boundedLaunch(ctx context.Context, start string, o procOpts) (procResult, bool) {
+func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, start string, o procOpts) (procResult, bool) {
 	launchCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	cap := newReviewCap(r.cfg.TokenBudget, stop)
-	o.Envelope = func(u agent.Usage) { cap.reading(u.Reported()) }
+	poolCap := newReviewCap(lease.remaining, stop)
+	o.Envelope = func(u agent.Usage) {
+		cap.reading(u.Reported())
+		poolCap.reading(u.Reported())
+	}
 	pr := runProc(launchCtx, o)
 	spentTokens, overBudget := cap.spent()
-	tokens := max(pr.Usage.Reported(), 0)
-	if overBudget && spentTokens > tokens {
-		tokens = spentTokens
-	}
+	poolSpent, overPoolBudget := poolCap.spent()
+	tokens := max(pr.Usage.Reported(), spentTokens, poolSpent, 0)
+	r.releaseAgent(lease, pr, tokens, overBudget || overPoolBudget)
 	r.st.addTokens(tokens, max(pr.Usage.Thinking, 0))
 	if overBudget {
 		r.log("OVER BUDGET: %s stopped after spending %d tokens, the run's whole budget (%d)",
 			start, spentTokens, r.cfg.TokenBudget)
+	} else if overPoolBudget {
+		r.log("OVER BUDGET: %s stopped after spending %d tokens, reaching its agent budget", start, poolSpent)
 	}
-	return pr, overBudget
+	return pr, overBudget || overPoolBudget
 }
