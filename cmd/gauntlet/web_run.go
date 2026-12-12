@@ -134,16 +134,23 @@ func (s *webServer) onRunEvent(ev runner.Event) {
 }
 
 func (s *webServer) handleWebCurrent(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeWebMethodNotAllowed(w, http.MethodGet)
+	if !webGetOnly(w, r) {
 		return
 	}
 	writeWebJSON(w, http.StatusOK, webRun.snapshot())
 }
 
 func (s *webServer) handleWebCurrentEvents(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeWebMethodNotAllowed(w, http.MethodGet)
+	if !webGetOnly(w, r) {
+		return
+	}
+	if r.Method == http.MethodHead {
+		// A stream has no HEAD form: answer the probe with the stream's
+		// headers and close, rather than holding a subscriber slot for
+		// a caller that will never read a frame.
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
 		return
 	}
 	flusher, ok := w.(http.Flusher)
@@ -151,19 +158,24 @@ func (s *webServer) handleWebCurrentEvents(w http.ResponseWriter, r *http.Reques
 		writeWebError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Accel-Buffering", "no")
-
 	ch := make(chan []byte, 4096)
 	webRun.mu.Lock()
 	if len(webRun.subs) >= maxWebEventSubscribers {
 		webRun.mu.Unlock()
+		// RFC 9110: a 429 carries Retry-After. Admission runs before
+		// any stream header is set, so this refusal stays the JSON
+		// envelope every sibling error sends, not an event-stream
+		// begun and then abandoned.
+		w.Header().Set("Retry-After", "5")
 		writeWebError(w, http.StatusTooManyRequests, "too many event subscribers")
 		return
 	}
 	webRun.subs[ch] = struct{}{}
 	webRun.mu.Unlock()
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
 	defer func() {
 		webRun.mu.Lock()
 		delete(webRun.subs, ch)

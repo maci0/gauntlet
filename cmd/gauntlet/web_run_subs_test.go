@@ -41,6 +41,15 @@ func TestSSESubscribersAreBounded(t *testing.T) {
 	if !strings.Contains(rr.Body.String(), "too many event subscribers") {
 		t.Fatalf("over-cap body = %q, want the refusal named", rr.Body.String())
 	}
+	// The refusal is the JSON envelope, not an event-stream begun and
+	// abandoned: no stream content type, and a Retry-After a client can
+	// schedule its reconnect by (RFC 9110 §15.5.3).
+	if ct := rr.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("over-cap Content-Type = %q, want the JSON error envelope", ct)
+	}
+	if got := rr.Header().Get("Retry-After"); got == "" {
+		t.Fatal("over-cap 429 carries no Retry-After")
+	}
 	// Registry size is unchanged by the refusal: no channel was added.
 	webRun.mu.Lock()
 	n := len(webRun.subs)

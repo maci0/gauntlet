@@ -338,6 +338,7 @@ func (s *webServer) routes() http.Handler {
 type webStatusWriter struct {
 	http.ResponseWriter
 	status int
+	head   bool
 }
 
 func (w *webStatusWriter) WriteHeader(status int) {
@@ -346,6 +347,8 @@ func (w *webStatusWriter) WriteHeader(status int) {
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
+
+func (w *webStatusWriter) headRequest() bool { return w.head }
 
 // logWebRequest is the one observability hook on the web path: the run
 // path already journals every event and exports spans/metrics, but a
@@ -360,7 +363,7 @@ func (w *webStatusWriter) WriteHeader(status int) {
 func (s *webServer) logWebRequest(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		sw := &webStatusWriter{ResponseWriter: w}
+		sw := &webStatusWriter{ResponseWriter: w, head: r.Method == http.MethodHead}
 		next.ServeHTTP(sw, r)
 		if s.out == nil || s.logLine == nil {
 			return
@@ -699,16 +702,39 @@ func writeWebJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	body, _ := json.Marshal(webEnvelope{Code: 0, Msg: "success", Data: data})
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(webEnvelope{Code: 0, Msg: "success", Data: data})
+	// HEAD carries GET's headers and no body (RFC 9110 §9.3.2); the Go
+	// server drops a GET handler's body on HEAD itself, but writing it
+	// would spend the bytes the caller asked not to receive.
+	if !webIsHead(w) {
+		_, _ = w.Write(append(body, '\n'))
+	}
 }
 
 func writeWebError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	body, _ := json.Marshal(webEnvelope{Code: status, Msg: msg, Data: nil})
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(webEnvelope{Code: status, Msg: msg, Data: nil})
+	if !webIsHead(w) {
+		_, _ = w.Write(append(body, '\n'))
+	}
+}
+
+// webIsHead reports whether the request being answered is a HEAD, read
+// off the writer the access logger wrapped: the status writer carries
+// the request, so the JSON writers need no signature change. A writer
+// without one (a test recorder) answers as GET, body included.
+func webIsHead(w http.ResponseWriter) bool {
+	type headReporter interface{ headRequest() bool }
+	if h, ok := w.(headReporter); ok {
+		return h.headRequest()
+	}
+	return false
 }
 
 // writeWebMethodNotAllowed answers a route with the methods it serves.
@@ -719,9 +745,21 @@ func writeWebMethodNotAllowed(w http.ResponseWriter, allowed ...string) {
 	writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
 }
 
+// webGetOnly refuses every verb but GET and HEAD, the pair every read
+// route serves: HEAD is GET without a body (RFC 9110 §9.3.2), so a
+// health probe or a link checker naming it is answered by the same
+// handler instead of a 405 the shell's assets (which serve both) never
+// send. The Allow header names the pair, as handleWebRoot's does.
+func webGetOnly(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeWebMethodNotAllowed(w, http.MethodGet, http.MethodHead)
+		return false
+	}
+	return true
+}
+
 func (s *webServer) handleWebMeta(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeWebMethodNotAllowed(w, http.MethodGet)
+	if !webGetOnly(w, r) {
 		return
 	}
 	// Every implemented route family is advertised (docs/WEB.md, "API"):

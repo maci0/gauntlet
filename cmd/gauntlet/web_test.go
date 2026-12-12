@@ -78,7 +78,7 @@ func webDo(t *testing.T, method, url, token string, body []byte) (int, webTestEn
 		t.Fatal(err)
 	}
 	var env webTestEnvelope
-	if strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") && len(raw) > 0 {
 		if err := json.Unmarshal(raw, &env); err != nil {
 			t.Fatalf("invalid JSON response: %v\n%s", err, raw)
 		}
@@ -287,6 +287,20 @@ func TestWebPromptPreviewMatchesShowPrompt(t *testing.T) {
 	if status != http.StatusNotFound {
 		t.Fatalf("unknown review = %d msg %q, want 404", status, env.Msg)
 	}
+	// The caller's own bad parameters are 400 before the name lookup,
+	// as the sibling handlers refuse a missing field first: a bad
+	// timeout, an unsafe paths entry, or an over-cap append must not
+	// hide behind the 404 for an unknown review.
+	for _, tc := range []struct{ name, q string }{
+		{"bad timeout beats unknown review", "name=secc&timeout=later"},
+		{"unsafe paths entry beats unknown review", "name=secc&paths=../outside"},
+		{"over-cap append beats unknown review", "name=secc&append=" + strings.Repeat("x", prompt.AppendInstructionMax+1)},
+	} {
+		status, env, _ = webDo(t, http.MethodGet, base+"/api/v1/config/prompt?"+tc.q+"&dir="+url.QueryEscape(dir), token, nil)
+		if status != http.StatusBadRequest {
+			t.Fatalf("%s = %d msg %q, want 400", tc.name, status, env.Msg)
+		}
+	}
 }
 
 func TestWebSuggestPreview(t *testing.T) {
@@ -481,8 +495,26 @@ func TestWebErrorsCarryProtocolHeaders(t *testing.T) {
 	if status != http.StatusMethodNotAllowed {
 		t.Fatalf("POST meta = %d, want 405", status)
 	}
-	if got := header.Get("Allow"); got != http.MethodGet {
-		t.Fatalf("405 Allow = %q, want GET", got)
+	if got := header.Get("Allow"); got != "GET, HEAD" {
+		t.Fatalf("405 Allow = %q, want GET, HEAD", got)
+	}
+	// HEAD is GET without a body on every read route, as on the shell:
+	// same status and Content-Length, no bytes (webDo reads the body,
+	// which the client surfaces empty for HEAD).
+	headStatus, _, headHeader := webDo(t, http.MethodHead, base+"/api/v1/meta", token, nil)
+	if headStatus != http.StatusOK {
+		t.Fatalf("HEAD meta = %d, want 200", headStatus)
+	}
+	getStatus, _, getHeader := webDo(t, http.MethodGet, base+"/api/v1/meta", token, nil)
+	if getStatus != http.StatusOK {
+		t.Fatalf("GET meta = %d, want 200", getStatus)
+	}
+	if headHeader.Get("Content-Length") == "" || headHeader.Get("Content-Length") != getHeader.Get("Content-Length") {
+		t.Fatalf("HEAD Content-Length = %q, GET = %q, want HEAD to carry GET's length",
+			headHeader.Get("Content-Length"), getHeader.Get("Content-Length"))
+	}
+	if ct := headHeader.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("HEAD Content-Type = %q, want the JSON type", ct)
 	}
 	// The shell route is read-only too: a POST to an asset is a 405, not
 	// the asset served under the wrong verb.

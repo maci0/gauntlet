@@ -125,8 +125,7 @@ func (s *webServer) validateWebArgv(argv []string) error {
 }
 
 func (s *webServer) handleWebConfig(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeWebMethodNotAllowed(w, http.MethodGet)
+	if !webGetOnly(w, r) {
 		return
 	}
 	q := r.URL.Query()
@@ -143,8 +142,7 @@ func (s *webServer) handleWebConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *webServer) handleWebPromptPreview(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeWebMethodNotAllowed(w, http.MethodGet)
+	if !webGetOnly(w, r) {
 		return
 	}
 	q := r.URL.Query()
@@ -157,29 +155,11 @@ func (s *webServer) handleWebPromptPreview(w http.ResponseWriter, r *http.Reques
 	if promptDir == "" {
 		promptDir = q.Get("promptDir")
 	}
-	_, _, set, err := s.buildWebConfig(r.Context(), q.Get("dir"), promptDir)
-	if err != nil {
-		writeWebError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	rev, ok := set.Get(name)
-	if !ok {
-		rev, ok = set.Get(name + "-review")
-	}
-	if !ok {
-		candidates := append([]string{}, set.Names()...)
-		for _, n := range set.Names() {
-			if stem, cut := strings.CutSuffix(n, "-review"); cut {
-				candidates = append(candidates, stem)
-			}
-		}
-		hint := ""
-		if c := fuzzy.Closest(name, candidates); c != "" {
-			hint = fmt.Sprintf(" (did you mean %q?)", c)
-		}
-		writeWebError(w, http.StatusNotFound, fmt.Sprintf("unknown review: %s%s", name, hint))
-		return
-	}
+	// The caller's own parameters are validated before the review
+	// lookup, as the missing-name refusal above and the live-controls
+	// handler validate theirs: a malformed timeout, paths entry, or
+	// over-cap append is a 400 whoever the name resolves to, never
+	// masked by the 404 below.
 	timeout := defaultTimeout
 	if raw := q.Get("timeout"); raw != "" {
 		d, err := parseDuration(raw)
@@ -208,6 +188,29 @@ func (s *webServer) handleWebPromptPreview(w http.ResponseWriter, r *http.Reques
 	if n := len(q.Get("append")); n > prompt.AppendInstructionMax {
 		writeWebError(w, http.StatusBadRequest,
 			fmt.Sprintf("--append is %d bytes, over the %d-byte cap", n, prompt.AppendInstructionMax))
+		return
+	}
+	_, _, set, err := s.buildWebConfig(r.Context(), q.Get("dir"), promptDir)
+	if err != nil {
+		writeWebError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rev, ok := set.Get(name)
+	if !ok {
+		rev, ok = set.Get(name + "-review")
+	}
+	if !ok {
+		candidates := append([]string{}, set.Names()...)
+		for _, n := range set.Names() {
+			if stem, cut := strings.CutSuffix(n, "-review"); cut {
+				candidates = append(candidates, stem)
+			}
+		}
+		hint := ""
+		if c := fuzzy.Closest(name, candidates); c != "" {
+			hint = fmt.Sprintf(" (did you mean %q?)", c)
+		}
+		writeWebError(w, http.StatusNotFound, fmt.Sprintf("unknown review: %s%s", name, hint))
 		return
 	}
 	body, err := rev.Body()
