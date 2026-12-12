@@ -415,7 +415,7 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 		acpResume = r.acpSessions[spec]
 		r.mu.Unlock()
 	}
-	pr := runProc(reviewCtx, withACP(reviewCtx, procOpts{
+	pr := r.runBilledProc(reviewCtx, spec, withACP(reviewCtx, procOpts{
 		Tool: spec.Tool, NoSandbox: r.cfg.NoSandbox, SandboxWrite: r.cfg.SandboxWrite,
 		ACPRequireResume: mayResume,
 		Argv:             argv,
@@ -433,7 +433,6 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 		Stream:   r.cfg.Stream,
 		Env:      traceEnv,
 	}, spec, text, resume, acpResume))
-	r.recordCost(pr.CostUSD)
 	tokens, thinking := usage.settle()
 	res.Elapsed = max(r.now().Sub(start), 0)
 	lease.elapsed = res.Elapsed
@@ -481,7 +480,11 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 		r.logReview(loopNo, laneIdx, review, "OVER BUDGET: %s", res.Detail)
 		r.forgetSession(spec)
 	case pr.Canceled:
-		r.logReview(loopNo, laneIdx, review, "Interrupted: %s (%s) after %s", review, label, humanize.Duration(res.Elapsed))
+		if errors.Is(pr.Err, errCostAdmission) {
+			res.Detail = pr.Err.Error()
+		}
+		r.logReview(loopNo, laneIdx, review, "Interrupted: %s (%s) after %s%s", review, label,
+			humanize.Duration(res.Elapsed), withNote("", res.Detail))
 		res.Status = StatusInterrupted
 		r.forgetSession(spec)
 	case pr.TimedOut:

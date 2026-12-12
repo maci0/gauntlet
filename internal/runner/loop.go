@@ -416,15 +416,7 @@ func (r *Runner) budgetExhausted() string {
 	if limits.tokens > 0 && r.st != nil && r.st.Tokens() >= limits.tokens {
 		return "Token"
 	}
-	if limits.cost > 0 {
-		r.settings.mu.Lock()
-		spent := r.settings.cost
-		r.settings.mu.Unlock()
-		if spent >= limits.cost {
-			return "Cost"
-		}
-	}
-	return ""
+	return r.costBudgetStop()
 }
 
 // stopForBudget latches a dispatch stop before the queue drains.

@@ -5,7 +5,6 @@ package runner
 
 import (
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +22,9 @@ type liveSettings struct {
 	limits *runLimits
 
 	cost, costReports, missingCosts int64
+	estimatedCost, estimatedReports int64
+	costRates                       map[string]costRate
+	unpriced                        map[string]unpricedUsage
 
 	resumeAt time.Time
 	jobsFor  int
@@ -54,6 +56,9 @@ func (r *Runner) liveLimits() runLimits {
 }
 
 func (r *Runner) settingControl(c ControlCommand) error {
+	if key, ok := strings.CutPrefix(c.Action, costRatePrefix); ok {
+		return r.settingCostRate(key, c.Value)
+	}
 	s := &r.settings
 	now := r.now()
 	s.mu.Lock()
@@ -95,9 +100,8 @@ func (r *Runner) settingControl(c ControlCommand) error {
 			return nil
 		}
 	case "cost-budget":
-		n, err := strconv.ParseFloat(value, 64)
-		cost, ok := reportedCost(n)
-		if err != nil || !ok || (n > 0 && cost == 0) {
+		cost, ok := parseCostAmount(value)
+		if !ok {
 			return fmt.Errorf("cost budget requires a nonnegative USD amount in increments of at least 0.000000001")
 		}
 		limits.cost = cost
@@ -157,7 +161,7 @@ func (r *Runner) settingControl(c ControlCommand) error {
 	return nil
 }
 
-// resetSettings restores launch limits while keeping measured consumption.
+// resetSettings restores launch limits while keeping cost rates and consumption.
 func (r *Runner) resetSettings() {
 	s := &r.settings
 	s.mu.Lock()
@@ -183,45 +187,29 @@ func settingDuration(value string) (time.Duration, error) {
 
 const nanosPerDollar = 1_000_000_000
 
-func reportedCost(usd float64) (int64, bool) {
-	nanos := math.Round(usd * nanosPerDollar)
-	if !(nanos >= 0 && nanos < math.MaxInt64) || usd < 0 {
-		return 0, false
-	}
-	return int64(nanos), true
-}
-
 func costString(nanos int64) string {
-	return strconv.FormatFloat(float64(nanos)/nanosPerDollar, 'f', -1, 64)
-}
-
-func (r *Runner) recordCost(cost *float64) {
-	s := &r.settings
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if cost != nil {
-		if n, ok := reportedCost(*cost); ok {
-			s.cost += min(n, math.MaxInt64-s.cost)
-			s.costReports++
-			return
-		}
+	whole, fraction := nanos/nanosPerDollar, nanos%nanosPerDollar
+	if fraction == 0 {
+		return strconv.FormatInt(whole, 10)
 	}
-	s.missingCosts++
+	return strings.TrimRight(fmt.Sprintf("%d.%09d", whole, fraction), "0")
 }
 
 func (r *Runner) settingRows() []ControlRow {
 	now := r.now()
+	p := r.lockPool()
+	keys := make([]string, 0, len(p.order))
+	for _, id := range p.order {
+		if a := p.agents[id]; a.mode != "removed" {
+			keys = append(keys, costKey(a.spec))
+		}
+	}
+	p.mu.Unlock()
+
 	s := &r.settings
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	limits := r.limitsLocked()
-	costDetail := "Reported USD: n/a"
-	if s.costReports > 0 {
-		costDetail = "Reported USD: " + costString(s.cost)
-		if s.missingCosts > 0 {
-			costDetail += fmt.Sprintf(" (%d launches without cost data)", s.missingCosts)
-		}
-	}
 	resume, jobs := "0", "0"
 	if !s.resumeAt.IsZero() {
 		resume = s.resumeAt.Format(time.RFC3339Nano)
@@ -236,12 +224,12 @@ func (r *Runner) settingRows() []ControlRow {
 			memoryDetail = "Pressure signal: low available memory"
 		}
 	}
-	return []ControlRow{
+	rows := []ControlRow{
 		{ID: "timeout", Label: "Attempt timeout", State: limits.timeout.String()},
 		{ID: "retries", Label: "Retries", State: strconv.Itoa(limits.retries)},
 		{ID: "time-budget", Label: "Time budget", State: limits.runtime.String()},
 		{ID: "token-budget", Label: "Token budget", State: strconv.Itoa(limits.tokens)},
-		{ID: "cost-budget", Label: "Cost budget (USD)", State: costString(limits.cost), Detail: costDetail},
+		{ID: "cost-budget", Label: "Cost budget (USD)", State: costString(limits.cost), Detail: s.costDetail(limits.cost)},
 		{ID: "resume-at", Label: "Scheduled resume", State: resume},
 		{ID: "jobs-for", Label: "Temporary jobs limit", State: jobs, Detail: "N@duration"},
 		{ID: "adaptive-priority", Label: "Adaptive priority", State: strconv.FormatBool(s.adaptive)},
@@ -250,6 +238,7 @@ func (r *Runner) settingRows() []ControlRow {
 		{ID: "memory-pressure", Label: "Reduce jobs under memory pressure", State: strconv.FormatBool(s.memory), Detail: memoryDetail},
 		{ID: "stop-unchanged-loops", Label: "Stop after unchanged loops", State: strconv.Itoa(s.stopUnchanged), Detail: strconv.Itoa(s.unchanged) + " consecutive unchanged"},
 	}
+	return append(rows, s.costRows(keys)...)
 }
 
 // timedActions retains one baseline across overlapping limits. A jobs edit

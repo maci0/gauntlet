@@ -434,6 +434,11 @@ func acpFlag(parent context.Context, binary, dir string) string {
 // acpSession exchanges newline-delimited JSON-RPC with one agent process.
 // The caller owns the process, its deadline, and both streams.
 func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume, mode string, allow, requireResume bool, text, progress func(string), usage func(agent.Usage), sessionID func(string), rejectKimiCode ...bool) error {
+	return acpSessionWithBilling(in, out, dir, prompt, model, effort, resume, mode, allow, requireResume,
+		text, progress, usage, sessionID, nil, nil, rejectKimiCode...)
+}
+
+func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effort, resume, mode string, allow, requireResume bool, text, progress func(string), usage func(agent.Usage), sessionID func(string), billing *billingReport, admitCost func() error, rejectKimiCode ...bool) error {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
 	encoder := json.NewEncoder(out)
@@ -472,8 +477,19 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 			}
 			return request(stage, "session/set_config_option", params)
 		}
+		if admitCost != nil {
+			if err := admitCost(); err != nil {
+				return err
+			}
+		}
 		params["prompt"] = []any{map[string]string{"type": "text", "text": prompt}}
-		return request(stage, "session/prompt", params)
+		if err := request(stage, "session/prompt", params); err != nil {
+			return err
+		}
+		if billing != nil {
+			billing.Attempted = true
+		}
+		return nil
 	}
 	for scanner.Scan() {
 		var msg struct {
@@ -823,6 +839,11 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 			}
 			if json.Unmarshal(msg.Result, &result) != nil {
 				return errors.New("invalid ACP prompt response")
+			}
+			if billing != nil {
+				attempted := billing.Attempted
+				*billing = tokenBilling(result.Usage, false, true, false)
+				billing.Attempted = attempted
 			}
 			if usage != nil {
 				var raw struct {

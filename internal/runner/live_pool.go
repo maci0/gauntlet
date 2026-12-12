@@ -372,6 +372,9 @@ func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[str
 		if err := ctx.Err(); err != nil {
 			return agentLease{}, err
 		}
+		if why := r.costBudgetStop(); why != "" {
+			return agentLease{}, fmt.Errorf("%w: %s budget blocks new launches", errPoolStopped, why)
+		}
 		now := r.now()
 		stopping := r.soft.Load() || r.finish.Load()
 		if (stopping && (waited || review)) || ((waited || review) && (r.budgetStop.Load() || r.budgetExhausted() != "")) {

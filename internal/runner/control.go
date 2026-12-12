@@ -88,6 +88,10 @@ func (r *Runner) Control(c ControlCommand) error {
 		switch c.Action {
 		case "runtime", "time-budget", "token-budget", "cost-budget", "reset":
 			r.wakeAgentPool()
+		default:
+			if strings.HasPrefix(c.Action, costRatePrefix) {
+				r.wakeAgentPool()
+			}
 		}
 		r.wakeLanes()
 		r.progress()
