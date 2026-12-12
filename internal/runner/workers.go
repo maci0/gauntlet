@@ -284,7 +284,7 @@ func (r *Runner) coordinateLanes(ctx context.Context) {
 		}
 		// A full drain or a setup failure can leave work with no runnable lane.
 		// Wait for a worker to resume or a stop.
-		more := len(r.roll.queue) > 0 || r.cfg.MaxLoops <= 0 || r.roll.next <= r.cfg.MaxLoops
+		more := len(r.roll.queue) > 0 || r.canOpenLocked(r.roll.next)
 		parked := more && (failed || p.jobs == 0)
 		if !live && (stopping || !parked) {
 			p.closed = true

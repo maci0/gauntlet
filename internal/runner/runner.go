@@ -208,13 +208,7 @@ var ErrDirtyTree = errors.New("--jobs > 1 needs a clean working tree")
 // it, so no caller can multiply the launches one review gets past it.
 const maxRetriesReruns = 5
 
-// pendingMu guards the queue state (pending, taken, roll, resume). A plain
-// mutex suffices: openNextLocked consumes the resume queue inline under the
-// lock nextFor holds, and order (the other resume consumer) is only reached
-// unlocked, so no path re-enters. The reentrant wrapper this replaced parsed
-// its goroutine id from runtime.Stack on every Lock -- an allocation per
-// acquire, on every nextFor/settle/putBack in the lanes loop -- for a
-// nested acquire no caller makes.
+// pendingMu guards the queues, live schedule, and dispatch decisions.
 type pendingMu = sync.Mutex
 
 // Runner executes Config until it is stopped, the loop limit is reached, or
@@ -223,6 +217,11 @@ type Runner struct {
 	cfg Config
 	bus *Bus
 	st  *Stats
+
+	live     liveControl // guarded by pendingMu
+	pool     livePool
+	workers  liveWorkers
+	settings liveSettings
 
 	jobsPushRemote string
 	jobsPushRef    string
@@ -285,9 +284,8 @@ type Runner struct {
 	resume []string
 	// roll is the queue of a --jobs run, nil in every other mode. It is
 	// guarded by pendingMu, and endMu serializes the loop-end steps.
-	roll    *rolling
-	endMu   sync.Mutex
-	workers liveWorkers // guarded by pendingMu
+	roll  *rolling
+	endMu sync.Mutex
 
 	// soft is set when the run should end at the next quiescent point: a hot
 	// reload waiting for in-flight reviews, or a runtime budget that expired.
@@ -358,7 +356,7 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 		sessionStarted: map[agent.Spec]bool{},
 		acpSessions:    map[agent.Spec]string{},
 		resume:         append([]string(nil), cfg.ResumeQueue...),
-		tools:          resolveTools(cfg.Reviews),
+		tools:          resolveTools(slices.Concat(cfg.Reviews, cfg.Set.Names())),
 	}
 	r.seed = seed
 	// Whatever this run does, it writes a lock in the reviewed tree and may
@@ -456,6 +454,9 @@ func (r *Runner) Run(ctx context.Context) {
 		}
 		firstLoop = false
 		loopNo := nextLoopNo(r.Loops())
+		if !r.waitOpenSequential(ctx, loopNo) {
+			return
+		}
 		r.bus.Publish(Event{Kind: EvLoopStart, Dir: r.cfg.Dir, Loop: loopNo, Total: r.perLoop()})
 
 		start := r.now()
@@ -509,10 +510,7 @@ func (r *Runner) Run(ctx context.Context) {
 		if r.finish.Load() {
 			return // the graceful quit's last loop is done
 		}
-		if r.budgetStop.Load() {
-			return // the budget stopped the last loop, after its commit and merge
-		}
-		if r.cfg.MaxLoops > 0 && loops >= r.cfg.MaxLoops {
+		if r.budgetStop.Load() || loops == math.MaxInt {
 			return
 		}
 	}
@@ -555,16 +553,28 @@ func (ro *rolling) oldestLocked() (running, queued []string) {
 	if !found {
 		return nil, nil
 	}
-	for _, q := range ro.running {
-		if q.loop == oldest {
-			running = append(running, q.review)
+	type splitOccurrence struct {
+		review string
+		slot   int
+	}
+	seen := make(map[splitOccurrence]bool)
+	add := func(names *[]string, items []laneItem) {
+		for _, q := range items {
+			if q.loop != oldest {
+				continue
+			}
+			if q.parts > 0 {
+				group := splitOccurrence{q.review, q.groupStart(max(ro.jobs, 1))}
+				if seen[group] {
+					continue
+				}
+				seen[group] = true
+			}
+			*names = append(*names, q.review)
 		}
 	}
-	for _, q := range ro.queue {
-		if q.loop == oldest {
-			queued = append(queued, q.review)
-		}
-	}
+	add(&running, ro.running)
+	add(&queued, ro.queue)
 	return running, queued
 }
 
@@ -671,9 +681,7 @@ func (r *Runner) Loops() int {
 // starts at zero and only this package increments it, so the ceiling needs
 // MaxInt completed loops no run reaches; the guard matches queueSeq in
 // loop.go and stackPass, whose inputs arrive from a handoff on disk. A
-// wrapped loop number would publish a negative Loop, collide lane tags
-// across loops, and wrap the MaxLoops comparison in Run, which reads
-// loops >= MaxLoops to stop.
+// wrapped loop number would publish a negative Loop and collide lane tags.
 func nextLoopNo(completed int) int {
 	if completed < math.MaxInt {
 		return completed + 1
