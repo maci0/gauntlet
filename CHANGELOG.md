@@ -22,8 +22,15 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Added
+
+- Review sets in the terminal dashboard can now skip one occurrence of
+  their members, like individual reviews (`group-skip`); the action was
+  rejected as unknown before.
+
 ### Fixed
 - The release job's gate steps (CHANGELOG extraction, tag guard, `make release`, smoke with checksum and sbom checks) now print a start/wall line per step on failure as well as on success, like the `ci.yml` gate: they ran under `bash -e` or as a one-liner, so a failed or slow tag kept no per-step time to read. The vulnscan path filter now also covers `cmd/gauntlet/webassets/**`, compiled into the binary by `//go:embed webassets`, so an asset-only edit triggers the scan. `make cover` and `make bench` now fail by name when keeping their run log fails (`tee` cannot write it), instead of carrying on over a missing record.
+
 - The `bunx` fallback for `dsh` now resolves its pinned package from `https://registry.npmjs.org/` only: an ambient `BUN_CONFIG_REGISTRY` or npm registry setting can no longer substitute a different build of the pinned version, for the review launch or for the `--dump-config` probe. CI's scripts job pins its PyPI index the same way, so a runner image cannot choose where its pinned `uvx` tools resolve from.
 
 - `OTEL_EXPORTER_OTLP_ENDPOINT` with userinfo, a query, a fragment, or a
@@ -32,6 +39,30 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   it produced verbatim. `OTEL_SDK_DISABLED` values other than `true`,
   `false`, `0`, `no`, and `off` (for example `1` or `yes`) are likewise
   refused instead of being silently treated as enabled.
+- An OTLP export that answers with a redirect is now refused instead of
+  following it with the configured headers, so a bearer token in
+  `OTEL_EXPORTER_OTLP_HEADERS` no longer reaches a host the redirect
+  target names; name the final URL as the endpoint instead. The
+  Prometheus scrape endpoint likewise refuses a `Host` that does not
+  name its loopback listener, where it answered any name before.
+- `gauntlet runs --json` and the telemetry series no longer expose the
+  operator's home path or account name: a run row written before the
+  argv redaction covered `Args` (or carrying a URL password in an
+  argument) is shortened on export, and telemetry agent labels are
+  shortened before they key a series or leave on the OTLP push.
+- `gauntlet web` now caps its `--jobs` clamp by the same
+  affinity-aware ceiling the terminal picker offers (`availableCPUs`)
+  instead of the raw CPU count, so a process pinned to fewer CPUs no
+  longer advertises and accepts a worker count it cannot run.
+- A run whose `--log` file cannot be written (a full disk, above all)
+  now fails the run naming the log instead of exiting on the reviews
+  as though the log had landed, as a dead stdout already did. A failed
+  startup-pause transfer to a browser launch now warns and keeps the
+  gate paused instead of releasing reviews the operator paused, a
+  failed custom-agent restore after a dry run is named instead of
+  swallowed, and a `dsh` ACP continuation whose default-provider probe
+  fails now fails that launch instead of silently starting a fresh
+  session in place of the resumed one.
 - The state-tree backup recipe in `docs/RUNS.md` now archives `presets/`: a tree holding only saved dashboard presets previously exited 1 as empty, and a tree with journals archived without its presets, so a restore lost every `gauntlet --preset NAME` definition. The recipe also states that the boundary flush fsyncs journal bytes, not only Close.
 - `OTEL_EXPORTER_OTLP_HEADERS` entries with an invalid header name or a
   control character in a percent-decoded value are refused at startup
@@ -43,8 +74,6 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   upstream scratch checkouts), the `refs/gauntlet/jobs-target/` landing ref,
   and bash among the screenshot script's prerequisites, and states that a
   quality gate is never lowered to pass it.
-- Review sets in the dashboard can now skip one occurrence of their members,
-  like individual reviews; the action was rejected as unknown.
 - The site, README, and design doc now state the bundled review count (71) they ship, pinned by test to the prompt files.
 - The browser surface uses the site's dark accent token, keeps the 2px near-square corner on its switches, and no longer animates a glow or wobble behind working agent marks.
 
