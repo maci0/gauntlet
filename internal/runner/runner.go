@@ -220,7 +220,6 @@ type Runner struct {
 
 	live     liveControl // guarded by pendingMu
 	pool     livePool
-	workers  liveWorkers
 	settings liveSettings
 
 	jobsPushRemote string
@@ -284,8 +283,9 @@ type Runner struct {
 	resume []string
 	// roll is the queue of a --jobs run, nil in every other mode. It is
 	// guarded by pendingMu, and endMu serializes the loop-end steps.
-	roll  *rolling
-	endMu sync.Mutex
+	roll    *rolling
+	endMu   sync.Mutex
+	workers liveWorkers // guarded by pendingMu
 
 	// soft is set when the run should end at the next quiescent point: a hot
 	// reload waiting for in-flight reviews, or a runtime budget that expired.
