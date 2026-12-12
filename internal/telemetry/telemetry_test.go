@@ -88,6 +88,17 @@ func TestFromEnv(t *testing.T) {
 		{name: "zero interval", env: map[string]string{envMetricInterval: "0"}, errHas: envMetricInterval},
 		{name: "interval overflowing a duration", env: map[string]string{envMetricInterval: "9223372036854775807"}, errHas: envMetricInterval},
 		{name: "malformed resource", env: map[string]string{envResource: "nokey"}, errHas: envResource},
+		{name: "header name with a space refused", env: map[string]string{envHeaders: "Bad Name=s3cret"},
+			errHas: envHeaders, errNot: "s3cret"},
+		{name: "header name with colon refused", env: map[string]string{envHeaders: "X-Bad:=s3cret"},
+			errHas: envHeaders, errNot: "s3cret"},
+		{name: "header value with CRLF refused", env: map[string]string{envHeaders: "Authorization=Bearer%20x%0d%0aInjected:%20s3cret"},
+			errHas: envHeaders, errNot: "s3cret"},
+		{name: "header value with LF refused", env: map[string]string{envHeaders: "Authorization=Bearer%0as3cret"},
+			errHas: envHeaders, errNot: "s3cret"},
+		{name: "header value with NUL refused", env: map[string]string{envHeaders: "Authorization=Bearer%00s3cret"},
+			errHas: envHeaders, errNot: "s3cret"},
+		{name: "resource attributes are not headers", env: map[string]string{envResource: "weird key=va%0alue"}, does: "serve"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

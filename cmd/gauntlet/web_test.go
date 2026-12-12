@@ -721,6 +721,26 @@ func TestMaybeOpenBrowser(t *testing.T) {
 	}
 }
 
+// TestOpenBrowserArgvSeparatesTheURL pins that the URL reaches the
+// opener as an operand, never a flag: a value beginning with `-` (or
+// a future caller passing one) must not be read as an opener option.
+// The argv is built by browserArgv so the check needs no real opener.
+func TestOpenBrowserArgvSeparatesTheURL(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		bin, args := browserArgv(goos, "http://127.0.0.1:1/?token=x")
+		wantBin := "xdg-open"
+		if goos == "darwin" {
+			wantBin = "open"
+		}
+		if bin != wantBin || len(args) != 2 || args[0] != "--" || args[1] != "http://127.0.0.1:1/?token=x" {
+			t.Fatalf("%s: argv = %q %q, want %q with -- separator", goos, bin, args, wantBin)
+		}
+	}
+	if bin, args := browserArgv("windows", "http://127.0.0.1:1/"); bin != "" || args != nil {
+		t.Fatalf("unsupported platform: argv = %q %q, want none", bin, args)
+	}
+}
+
 func TestWebWaitForRunEnd(t *testing.T) {
 	srv := &webServer{}
 	if !srv.waitForRunEnd(10 * time.Millisecond) {

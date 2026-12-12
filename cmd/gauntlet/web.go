@@ -180,20 +180,17 @@ const browserOpenTimeout = 5 * time.Second
 
 // openBrowser asks the desktop to open url with the default browser.
 // Argv exec only, no shell; best-effort — the caller reports failure and
-// the server keeps serving.
+// the server keeps serving. The URL is separated with `--` so a value
+// beginning with `-` cannot be read as an opener flag by either tool.
 func openBrowser(url string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), browserOpenTimeout)
-	defer cancel()
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.CommandContext(ctx, "open", url)
-	case "linux":
-		cmd = exec.CommandContext(ctx, "xdg-open", url)
-	default:
+	bin, args := browserArgv(runtime.GOOS, url)
+	if bin == "" {
 		return fmt.Errorf("unsupported platform %s", runtime.GOOS)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), browserOpenTimeout)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	if err := cmd.Start(); err != nil {
+		cancel()
 		return err
 	}
 	// Wait reaps the helper; its exit status is the browser opener's own
@@ -201,8 +198,25 @@ func openBrowser(url string) error {
 	// by hand if Start failed, so a late failure here has no path back.
 	// The context deadline is what bounds the wait: the helper is killed
 	// when it fires rather than outliving the server.
-	go func() { _ = cmd.Wait() }()
+	go func() {
+		defer cancel()
+		_ = cmd.Wait()
+	}()
 	return nil
+}
+
+// browserArgv builds the opener argv for goos, or an empty bin on a
+// platform with no opener. Split from openBrowser so tests pin the
+// `--` separator without launching a real browser.
+func browserArgv(goos, url string) (string, []string) {
+	switch goos {
+	case "darwin":
+		return "open", []string{"--", url}
+	case "linux":
+		return "xdg-open", []string{"--", url}
+	default:
+		return "", nil
+	}
 }
 
 func webNewToken() (string, error) {

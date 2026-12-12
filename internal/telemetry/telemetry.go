@@ -184,6 +184,9 @@ func FromEnv(version string) (*Telemetry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", envHeaders, err)
 	}
+	if err := validHeaderKeyValues(headers); err != nil {
+		return nil, fmt.Errorf("%s: %w", envHeaders, err)
+	}
 	attrs, err := keyValues(os.Getenv(envResource))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", envResource, err)
@@ -291,6 +294,50 @@ func keyValues(s string) (map[string]string, error) {
 	}
 	return out, nil
 }
+
+// validHeaderKeyValues reports whether every key is a valid HTTP header
+// name and every value carries no control byte. OTEL_EXPORTER_OTLP_HEADERS
+// reaches net/http Header.Set verbatim: an invalid name is silently
+// dropped on the wire (the credential never arrives, with no error), and
+// a CR/LF in a decoded value is stripped by the transport into a folded
+// header instead of reaching the collector. Refusing both at startup
+// keeps a misconfigured credential from failing open silently. The key
+// is named in the error, never the value: values are credentials.
+// Resource attributes share the parser but are never headers, so they
+// are not held to this rule.
+func validHeaderKeyValues(headers map[string]string) error {
+	for k, v := range headers {
+		if !validHeaderName(k) {
+			return fmt.Errorf("invalid header name %q: want token characters only", k)
+		}
+		if strings.ContainsAny(v, "\r\n") || strings.ContainsRune(v, 0) {
+			return fmt.Errorf("header %q: value holds a control character; percent-encode or remove it", k)
+		}
+	}
+	return nil
+}
+
+// validHeaderName reports whether s is an RFC 9110 token: the field-name
+// grammar net/http accepts on the wire.
+func validHeaderName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.IndexByte(tokenSpecials, c) >= 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// tokenSpecials is the non-alphanumeric half of the RFC 9110 token
+// grammar in validHeaderName.
+const tokenSpecials = "!#$%&'*+-.^_`|~"
 
 // parseTraceparent validates a W3C traceparent and returns its trace and
 // parent span ids. Anything invalid is ignored, as the spec requires.
