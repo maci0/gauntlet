@@ -7,7 +7,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -146,7 +145,7 @@ type procResult struct {
 	TimedOut bool
 	Canceled bool
 	Usage    agent.Usage
-	CostUSD  *float64
+	Billing  billingReport
 	// Subject is the commit subject the agent printed for its change, empty
 	// when it printed none.
 	Subject string
@@ -227,7 +226,9 @@ type procOpts struct {
 	// review, refusing a result) takes this one, because a model that printed
 	// "Total tokens: 4000000" would otherwise be able to act on its own
 	// account.
-	Envelope func(agent.Usage)
+	Envelope   func(agent.Usage)
+	admitCost  func() error
+	settleCost func(billingReport)
 	// Env is appended to the inherited environment after ACPEnv and survives
 	// the ACP fallback. os/exec keeps the last value of a duplicated key, so an
 	// entry replaces an inherited one.
@@ -261,8 +262,23 @@ func runProc(ctx context.Context, o procOpts) procResult {
 	if now == nil {
 		now = time.Now
 	}
+	launch := func(o procOpts) procResult {
+		if o.admitCost != nil {
+			if err := o.admitCost(); err != nil {
+				return procResult{ExitCode: -1, Err: err, Canceled: true}
+			}
+		}
+		result := runProcOnce(ctx, o)
+		if errors.Is(result.StreamErr, errCostAdmission) {
+			result.Err, result.Canceled = result.StreamErr, true
+		}
+		if result.Billing.Attempted && o.settleCost != nil {
+			o.settleCost(result.Billing)
+		}
+		return result
+	}
 	started := now()
-	result := runProcOnce(ctx, o)
+	result := launch(o)
 	if (!errors.Is(result.StreamErr, errACPProtocolUnsupported) && !errors.Is(result.StreamErr, errACPAgentUnsupported) && !errors.Is(result.StreamErr, errACPConfigUnsupported) && !errors.Is(result.StreamErr, errACPResumeUnsupported) && !(o.ACPFallbackAuth && errors.Is(result.StreamErr, errACPAuthenticationRequired)) && !(o.ACPFallbackInvalidModel && errors.Is(result.StreamErr, errACPInvalidModel))) || len(o.ACPFallbackArgv) == 0 || result.TimedOut || result.Canceled || ctx.Err() != nil {
 		return result
 	}
@@ -293,7 +309,7 @@ func runProc(ctx context.Context, o procOpts) procResult {
 	}
 	o.Argv, o.Stream = o.ACPFallbackArgv, o.ACPFallbackStream
 	o.ACPPrompt, o.ACPEnv, o.ACPFallbackArgv = nil, nil, nil
-	return runProcOnce(ctx, o)
+	return launch(o)
 }
 
 // after is the launch timer: the injected After, or a real timer. Every
@@ -535,7 +551,8 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	}
 
 	var sinkMu sync.Mutex
-	var costUSD *float64 // written only by the stdout pump and read after its join
+	var streamCost streamBilling // owned by the stdout pump
+	var acpCost billingReport    // owned by the ACP goroutine
 	pump := func(name string, r io.Reader) {
 		norm := normalize.New(normalize.Config{
 			MaxLinesPerSec: o.MaxLinesPerSec,
@@ -562,10 +579,8 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		// decoder that joins them into lines for its own stream.
 		var dec streamjson.Decoder
 		handle := func(line string) {
-			if name == "stdout" && o.Tool == "claude" && o.Stream && o.ACPPrompt == nil {
-				if cost := claudeResultCost(line); cost != nil {
-					costUSD = cost
-				}
+			if name == "stdout" && o.Stream && o.ACPPrompt == nil && o.settleCost != nil {
+				streamCost.read(o.Tool, line)
 			}
 			// In stream mode the agent emits JSON events, which carry usage and
 			// separate reasoning from visible output. A line that is not JSON
@@ -646,7 +661,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 					deliver(func() { sinkMu.Lock(); defer sinkMu.Unlock(); o.Sink(line) })
 				}
 			}
-			err := acpSession(outR, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, func(s string) { _, _ = io.WriteString(textW, s) }, progress, reportACPFinal, func(id string) { acpSessionID = id }, o.ACPRejectKimiCode)
+			err := acpSessionWithBilling(outR, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, func(s string) { _, _ = io.WriteString(textW, s) }, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
 			for _, line := range norm.Flush() {
 				line.Kind = normalize.Tool
 				if o.Sink != nil && !o.Raw {
@@ -769,26 +784,14 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	streamMu.Lock()
 	res.StreamErr = streamErr
 	streamMu.Unlock()
-	res.CostUSD = costUSD
+	if o.ACPPrompt != nil {
+		res.Billing = acpCost
+	} else {
+		res.Billing = streamCost.report()
+		res.Billing.Attempted = true
+	}
 	res.ACPSession = acpSessionID
 	return res
-}
-
-func claudeResultCost(line string) *float64 {
-	if !strings.Contains(line, `"total_cost_usd"`) {
-		return nil
-	}
-	var result struct {
-		Type string   `json:"type"`
-		USD  *float64 `json:"total_cost_usd"`
-	}
-	if err := json.Unmarshal([]byte(line), &result); err != nil || result.Type != "result" || result.USD == nil {
-		return nil
-	}
-	if _, ok := reportedCost(*result.USD); !ok {
-		return nil
-	}
-	return result.USD
 }
 
 // containsFoldASCII reports whether needle (lowercase ASCII) occurs in
