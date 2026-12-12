@@ -101,6 +101,13 @@ type Stats struct {
 	commitRuns  int
 	commitFails int
 
+	// seeded marks a Seed this Stats already folded, so a second Seed of
+	// the same carried rows (a retried handoff read, a resumed process
+	// re-applying its checkpoint) converges instead of double-counting.
+	// It is a flag, not a ledger: only the first Seed of a Stats counts,
+	// and a Stats is seeded once per process by construction.
+	seeded bool
+
 	// run counts the same tokens as tokens does, for every directory of a
 	// multi-directory run. nil when the run is one directory, in which case
 	// the local running total is the whole run and the shared one would
@@ -379,9 +386,16 @@ func (s *Stats) Add(r Result) {
 
 // Seed pre-loads results carried over from an earlier process. A hot reload
 // continues the same run, so its successor must report the whole run, not just
-// what happened after the swap.
+// what happened after the swap. A second Seed of an already-seeded Stats is
+// a no-op: the callers seed once per process, and a repeat converges on the
+// first call's state rather than folding the carried rows again.
 func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 	s.mu.Lock()
+	if s.seeded {
+		s.mu.Unlock()
+		return
+	}
+	s.seeded = true
 	carried := 0
 	previous := maps.Clone(s.byReview)
 	var toKeep []Result

@@ -75,9 +75,16 @@ func TestSeedSaturatesCommitCounters(t *testing.T) {
 	if st.CommitRuns() != 0 || st.CommitFails() != 0 {
 		t.Fatalf("negative seed counters = %d/%d, want 0/0", st.CommitRuns(), st.CommitFails())
 	}
+	// A Stats seeds once: the second call above already claimed it, so this
+	// repeat converges on the first call's state instead of adding again.
 	st.Seed(nil, 3, 2)
-	if st.CommitRuns() != 3 || st.CommitFails() != 2 {
-		t.Fatalf("seeded counters = %d/%d, want 3/2", st.CommitRuns(), st.CommitFails())
+	if st.CommitRuns() != 0 || st.CommitFails() != 0 {
+		t.Fatalf("repeat-seeded counters = %d/%d, want 0/0", st.CommitRuns(), st.CommitFails())
+	}
+	fresh := NewStats(time.Time{}, nil)
+	fresh.Seed(nil, 3, 2)
+	if fresh.CommitRuns() != 3 || fresh.CommitFails() != 2 {
+		t.Fatalf("seeded counters = %d/%d, want 3/2", fresh.CommitRuns(), fresh.CommitFails())
 	}
 	maxInt := int(^uint(0) >> 1)
 	total := maxInt

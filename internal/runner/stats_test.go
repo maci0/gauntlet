@@ -525,7 +525,9 @@ func TestStatsSurvivesConcurrentUse(t *testing.T) {
 	if got := len(st.Results()); got != lanes*perLane {
 		t.Fatalf("results lost under concurrency: %d, want %d", got, lanes*perLane)
 	}
-	if runs, fails := st.CommitRuns(), st.CommitFails(); runs != 200 || fails != 100 {
+	// Seed converges on its first call (one commit run); the hundred
+	// addCommitRun calls add a hundred more.
+	if runs, fails := st.CommitRuns(), st.CommitFails(); runs != 101 || fails != 100 {
 		t.Fatalf("counters lost under concurrency: runs=%d fails=%d", runs, fails)
 	}
 }
