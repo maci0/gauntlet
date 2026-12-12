@@ -106,7 +106,7 @@ Eight direct modules, with import sites constrained by tests:
 | `maci0/toktop` | transcript token counts for agents that print none | `usage_toktop.go` in `internal/runner` and `transcript_toktop.go` in `cmd/gauntlet` only; build tag `-tags notoktop` drops both |
 | `rivo/uniseg` | grapheme-cluster width, truncation, and segmentation so CJK and emoji remain intact and aligned | display paths in `internal/ui`, the plain reporter in `internal/report`, text truncation in `internal/normalize`, and the cell widths the CLI tests measure in `cmd/gauntlet` |
 | `golang.org/x/text` | NFC normalization under fuzzy matching, the picker's filter, git ref and branch slugs, the reload handoff's directory key, and the journal's directory match across normalization forms. Prompt names and the file-signal suggester compose through `internal/fuzzy` rather than importing it themselves; their tests still import it to build the decomposed spellings they assert against | `cmd/gauntlet`, `internal/evidence`, `internal/fuzzy`, `internal/gitx`, `internal/journal`, `internal/prompt`, `internal/runner` |
-| `golang.org/x/sys` | Landlock syscalls and ABI constants for filesystem write confinement | `internal/runner` only |
+| `golang.org/x/sys` | Landlock syscalls and ABI constants for filesystem write confinement; the macOS memory-pressure sysctl for timed settings | `internal/runner` only |
 | `golang.org/x/term` | terminal detection and size before the TUI starts | `cmd/gauntlet` only |
 
 No direct module is imported outside the column above, and no module is

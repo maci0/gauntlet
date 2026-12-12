@@ -3,8 +3,8 @@
 Status: Phases 1–2 implemented (configure, launch, live run with
 pause/resume/finish/stop); History is Phase 3. The Run screen
 is not yet at full TUI parity: lines/s, think share, the sparkline and
-activity chart, the per-lane timeout bar, the footer budget meter, the
-conflicts list, and the Rerun control are still to come. Decisions locked:
+activity chart, the per-lane timeout bar, the footer budget meter, and the
+conflicts list are still to come. Decisions locked:
 subcommand entry, Option B (launcher + live run), loopback only in v1.
 
 The web UI is the browser surface for the two terminal surfaces that already
@@ -39,8 +39,8 @@ search), Mintlify/Plane (described option rows, danger zone), Snowflake
   launch against the same tree contends on `.gauntlet.lock` and loses with
   the same exit 75 shape as the CLI — never a second writer.
 - Finish and stop are the TUI operations under other names: graceful
-  finish (`s`), hard stop (cancel context). Rerun (same-argv re-exec) is
-  still to come.
+  finish (`s`), hard stop (cancel context). After a run ends, **Run again**
+  relaunches the same argv under the same launch gates as Start.
   Feed pause/filter/scroll are view-local, as in the TUI.
 
 ## Security stance
@@ -188,8 +188,7 @@ filter, pause button). The tab title carries progress and outcome.
 Controls: **Pause**/**Resume**, **Finish current reviews, then stop**
 (graceful), **Stop now** (two-step confirm, the `q`×2 rule); they leave
 when the run ends. Not yet at dashboard parity: timeout bar, lines/s,
-think share, sparkline, activity chart, budget meter, conflicts list,
-rerun.
+think share, sparkline, activity chart, budget meter, conflicts list.
 Every string — review names, branch names, agent output, dirs, argv — is
 sanitized and home-redacted before it leaves the process, as `show` and
 `runs --json` already do.
