@@ -543,8 +543,9 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 			t.Fatalf("Makefile missing %q: without the pin a speed figure is taken at whatever level the build machine defaults to:\n%s", want, text)
 		}
 	}
-	probe := exec.CommandContext(ctx, "make", "--no-print-directory", "-s", "--eval",
-		`p:; @printf 'GOAMD64=%s GOARM64=%s\n' "$(GOAMD64)" "$(GOARM64)"`, "p")
+	// A stub on stdin, not --eval: make 3.81 (macOS) has no --eval.
+	probe := exec.CommandContext(ctx, "make", "--no-print-directory", "-s", "-f", "-", "p")
+	probe.Stdin = strings.NewReader("include Makefile\np:\n\t@printf 'GOAMD64=%s GOARM64=%s\\n' \"$(GOAMD64)\" \"$(GOARM64)\"\n")
 	probe.Dir = root
 	probe.Env = cleanMakeEnv()
 	if got, err := probe.CombinedOutput(); err != nil || !strings.Contains(string(got), "GOAMD64=v1 GOARM64=v8.0") {
