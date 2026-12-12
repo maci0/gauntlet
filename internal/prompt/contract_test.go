@@ -36,7 +36,7 @@ var goldenReviewNames = []string{
 	"gamearch-review", "gameloop-review", "gfxassets-review", "gitops-review",
 	"gpubench-review", "gpuperf-review", "helm-review", "hotpath-review",
 	"i18n-review", "idempotency-review", "infra-review", "k8s-review",
-	"lint-review", "llm-review",
+	"lint-review", "llm-review", "memory-review",
 	"minimalism-review", "mobile-review", "netcode-review", "numerics-review",
 	"o11y-review", "perf-review", "perfectionism-review",
 	"pkg-review", "privacy-review",

@@ -28,7 +28,7 @@ var Sets = map[string][]string{
 		"arch-review", "design-review", "specs-review", "concurrency-review",
 		"minimalism-review", "slop-review", "perfectionism-review",
 		"lint-review", "compat-review",
-		"time-review", "numerics-review", "resource-review",
+		"time-review", "numerics-review", "memory-review", "resource-review",
 	},
 	"security": {
 		"sec-review", "deps-review", "privacy-review", "config-review",
@@ -36,11 +36,11 @@ var Sets = map[string][]string{
 	},
 	"frontend": {
 		"ux-review", "a11y-review", "uislop-review", "i18n-review",
-		"webperf-review", "mobile-review", "unicode-review",
+		"webperf-review", "mobile-review", "memory-review", "unicode-review",
 	},
 	"backend": {
 		"api-review", "db-review", "error-review", "concurrency-review",
-		"idempotency-review", "o11y-review", "perf-review", "dst-review",
+		"idempotency-review", "o11y-review", "perf-review", "memory-review", "dst-review",
 		"authz-review", "cache-review", "dr-review", "ddd-review",
 	},
 	// Kubernetes manifests, kustomize, Helm charts, and the Argo CD / Flux
@@ -62,7 +62,7 @@ var Sets = map[string][]string{
 	"3d-graphics": {
 		"render-review", "assetpipe-review", "animation-review",
 		"gfxassets-review", "gpuperf-review", "gpubench-review",
-		"numerics-review", "resource-review",
+		"numerics-review", "memory-review", "resource-review",
 	},
 	// GPU frame cost and how it is measured, with what the GPU draws and loads.
 	"gpu-performance": {
@@ -72,7 +72,7 @@ var Sets = map[string][]string{
 	// Processor time: hot loops, vector lanes, threads, numerics and benchmarks.
 	"cpu-performance": {
 		"hotpath-review", "simd-review", "bench-review", "perf-review",
-		"concurrency-review", "numerics-review",
+		"concurrency-review", "numerics-review", "memory-review",
 	},
 	// Games: rules, loop, netcode, drawing, assets, speed and seeded replay.
 	"game-development": {
@@ -80,7 +80,7 @@ var Sets = map[string][]string{
 		"render-review", "assetpipe-review", "animation-review",
 		"gfxassets-review", "gpuperf-review", "hotpath-review", "simd-review",
 		"bench-review", "dst-review", "concurrency-review", "numerics-review",
-		"resource-review",
+		"memory-review", "resource-review",
 	},
 	// The edit-to-result wait: compile and gate time, and the build they use.
 	"build-ci-speed": {

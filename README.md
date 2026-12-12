@@ -206,6 +206,7 @@ plus the discovered `all` and `project`), or any list you like.
 | `k8s-review` | manifests, kustomize structure, API deprecations |
 | `lint-review` | linters present, strict enough, and blocking CI |
 | `llm-review` | prompt injection, cost, and unvalidated model output |
+| `memory-review` | data layout, access patterns, retention, peak memory |
 | `minimalism-review` | prove every line is needed, or delete it |
 | `mobile-review` | lifecycle, offline, battery, permissions, store readiness |
 | `netcode-review` | authority, wire bytes, deltas, loss, lag and joins |
