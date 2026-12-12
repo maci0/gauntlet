@@ -1,18 +1,19 @@
 {
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
   "files": {
-    "includes": ["cmd/gauntlet/webassets/**", "site/public/index.html", "site/wrangler.jsonc"]
+    "includes": [
+      "**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,css,html,htm,json,jsonc,svg}",
+      "!!**/.impeccable"
+    ]
   },
   "formatter": { "indentStyle": "space", "lineWidth": 100 },
-  "html": {
-    // Preserve whitespace in the shell and the site's byte-budgeted inline CSS.
-    "formatter": { "enabled": false }
-  },
+  "html": { "formatter": { "enabled": true } },
   "overrides": [
     {
       "includes": ["cmd/gauntlet/webassets/app.js"],
       "linter": {
         "rules": {
-          // The classic script uses function-scoped var throughout.
+          // The browser UI uses function-scoped var throughout.
           "correctness": { "noInnerDeclarations": "off" }
         }
       }

@@ -22,6 +22,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Fixed
+
+- Nested and concurrent test runs now check separate logs, preventing false
+  failures when another run selects no tests.
+
 ## 1.64.1
 
 ### Fixed

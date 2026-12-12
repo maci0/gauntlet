@@ -92,7 +92,7 @@ func TestSiteScreenshotDeclaresItsRealSize(t *testing.T) {
 	}
 	width := binary.BigEndian.Uint32(png[16:20])
 	height := binary.BigEndian.Uint32(png[20:24])
-	shot := shotImgRe.FindString(readSiteFile(t, "index.html"))
+	shot := shotImgRe.FindString(siteMarkup(readSiteFile(t, "index.html")))
 	if shot == "" {
 		t.Fatal("the dashboard screenshot is gone from the page")
 	}

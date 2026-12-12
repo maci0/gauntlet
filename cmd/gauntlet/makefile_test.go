@@ -2779,13 +2779,27 @@ func TestShotsPreflightTheFontsItNames(t *testing.T) {
 func TestMakefileTestReportsSkippedTests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
+	// A nested run must replace the published log without truncating an open reader.
+	dist := t.TempDir()
+	log := filepath.Join(dist, "test.log")
+	if err := os.WriteFile(log, []byte("previous"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous, err := os.Stat(log)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "test-pkg",
-		"PKG=./internal/ui", "RUN=TestWriteShots")
+		"PKG=./internal/ui", "RUN=TestWriteShots", "DIST="+dist)
 	cmd.Dir = moduleRoot(t)
 	cmd.Env = cleanMakeEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("make test-pkg on a skipping test: %v\n%s", err, out)
+	}
+	current, err := os.Stat(log)
+	if err != nil || os.SameFile(previous, current) {
+		t.Fatalf("test-pkg did not publish a separate log: %v", err)
 	}
 	if !strings.Contains(string(out), "1 test(s) skipped in this run") {
 		t.Fatalf("a skipped test must be counted in the output of the gate that passed over it:\n%s", out)
@@ -2817,7 +2831,7 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 		// test scratch directory: a CI leg runs on a fresh runner whose
 		// scratch dies with the job, so a log kept only there was a record
 		// no later run could read, and five of six legs kept none at all.
-		if target[0] != "cover" && !strings.Contains(string(dout), `log="dist/test.log"`) {
+		if target[0] != "cover" && !strings.Contains(string(dout), `kept_log="dist/test.log"`) {
 			t.Errorf("make %v does not keep its log under $(DIST)/ for the gate-timings upload:\n%s", target, dout)
 		}
 		// The kept exits stamp elapsed and start onto the log before
@@ -2826,7 +2840,11 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 		if !strings.Contains(string(dout), "elapsed ${elapsed}s started ${started}") {
 			t.Errorf("make %v does not stamp elapsed/start onto its kept log:\n%s", target, dout)
 		}
-		if !strings.Contains(string(dout), `kept per-package times in $log (elapsed ${elapsed}s)" >&2; rm -f "$log.status"; exit "$rc"`) {
+		fail := `kept per-package times in $kept_log (elapsed ${elapsed}s)" >&2; exit "$rc"`
+		if target[0] == "cover" {
+			fail = `kept per-package times in $log (elapsed ${elapsed}s)" >&2; rm -f "$log.status"; exit "$rc"`
+		}
+		if !strings.Contains(string(dout), fail) {
 			t.Errorf("make %v deletes its kept log on a failing exit instead of naming it:\n%s", target, dout)
 		}
 	}
@@ -3411,7 +3429,7 @@ func TestWebChecksUsePinnedBiome(t *testing.T) {
 	if makefilePin(text, "BIOME_VERSION") == "" || !strings.Contains(text, "npx --yes @biomejs/biome@$(BIOME_VERSION)") {
 		t.Fatal("pin Biome for local and CI web checks")
 	}
-	for target, command := range map[string]string{"check-web": "$(BIOME) check", "fmt-web": "$(BIOME) format --write"} {
+	for target, command := range map[string]string{"check-web": "$(BIOME) check --error-on-warnings", "fmt-web": "$(BIOME) format --write"} {
 		if !strings.Contains(makefileRecipe(text, target), command) {
 			t.Errorf("%s must run %s", target, command)
 		}

@@ -59,6 +59,12 @@ func readSiteFile(t *testing.T, name string) string {
 	return string(b)
 }
 
+// Compare tags independently of attribute wrapping and self-closing whitespace.
+func siteMarkup(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	return strings.NewReplacer(" />", "/>", " >", ">").Replace(s)
+}
+
 // siteToken matches one custom property's declaration. The page declares every
 // property in the light :root block and overrides it in the dark one, so a
 // property seen twice is a light value followed by a dark value.
@@ -245,7 +251,7 @@ func TestTheSiteCarriesTheMonospaceWordmark(t *testing.T) {
 // every generated page has, and nothing in the build stops the page becoming
 // one.
 func TestSiteKeepsALeftEdge(t *testing.T) {
-	block := siteStyle(t)
+	block := strings.Join(strings.Fields(siteStyle(t)), " ")
 	// The running text is capped at a measure rather than left at the column's
 	// width, which at 960px is a line too long to read.
 	if !strings.Contains(block, "--measure:") {

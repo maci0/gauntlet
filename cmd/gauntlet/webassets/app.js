@@ -1,6 +1,4 @@
-(function () {
-  "use strict";
-
+(() => {
   function $(id) {
     return document.getElementById(id);
   }
@@ -167,7 +165,7 @@
 
   function parseIntOr(value, fallback) {
     var n = parseInt(String(value), 10);
-    return isNaN(n) ? fallback : n;
+    return Number.isNaN(n) ? fallback : n;
   }
 
   function splitTrimmed(value, sep) {
@@ -199,7 +197,7 @@
     var s = String(value == null ? "" : value);
     try {
       s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-    } catch (e) {
+    } catch {
       /* normalize unavailable: filter on the raw string */
     }
     return s.toLowerCase();
@@ -216,17 +214,17 @@
   }
 
   function apiFetch(path, options) {
-    return fetch(path, options).then(function (res) {
-      return res.json().then(
-        function (body) {
+    return fetch(path, options).then((res) =>
+      res.json().then(
+        (body) => {
           if (!body || typeof body.code !== "number") {
             if (!res.ok) {
-              throw new Error("Request failed (" + res.status + ")");
+              throw new Error(`Request failed (${res.status})`);
             }
             return body;
           }
           if (body.code !== 0) {
-            var err = new Error(body.msg || "Request failed (" + res.status + ")");
+            var err = new Error(body.msg || `Request failed (${res.status})`);
             err.code = body.code;
             err.status = res.status;
             err.data = body.data;
@@ -234,11 +232,11 @@
           }
           return body.data;
         },
-        function () {
-          throw new Error("Request failed (" + res.status + ")");
+        () => {
+          throw new Error(`Request failed (${res.status})`);
         },
-      );
-    });
+      ),
+    );
   }
 
   function apiGet(path) {
@@ -254,7 +252,7 @@
   }
 
   function clampJobs(n) {
-    var v = isNaN(n) ? 1 : n;
+    var v = Number.isNaN(n) ? 1 : n;
     if (v < 1) {
       v = 1;
     }
@@ -265,7 +263,7 @@
   }
 
   function clientBlockedText() {
-    if (live && live.running) {
+    if (live?.running) {
       return "A run is already in progress: open Run to watch, pause, or stop it.";
     }
     if (targetBranchEl.value) {
@@ -317,7 +315,7 @@
       // refuses is sent as typed, so the server's parse is what reports why.
       try {
         seedValue = BigInt(seedText).toString();
-      } catch (e) {
+      } catch {
         seedValue = seedText;
       }
     }
@@ -390,11 +388,11 @@
   function renderConfigInfo() {
     var parts = [];
     if (infoBranch) {
-      parts.push("branch " + infoBranch);
+      parts.push(`branch ${infoBranch}`);
     }
     parts.push(currentDirty ? "uncommitted changes in the working tree" : "working tree clean");
     if (currentCpus > 0) {
-      parts.push(currentCpus + " CPUs");
+      parts.push(`${currentCpus} CPUs`);
     }
     if (infoWarnings) {
       parts.push(infoWarnings + (infoWarnings === 1 ? " config warning" : " config warnings"));
@@ -415,19 +413,19 @@
     var state;
     try {
       state = collectState();
-    } catch (e) {
+    } catch {
       return;
     }
     apiPost("/api/v1/runs/argv", { state: state }).then(
-      function (data) {
+      (data) => {
         if (seq !== previewSeq) {
           return;
         }
-        var argv = (data && data.argv) || [];
+        var argv = data?.argv || [];
         lastPreviewArgv = argv;
         renderBranchCommands();
-        argvPreviewEl.textContent = "gauntlet " + argv.join(" ");
-        serverBlocked = (data && data.blocked) || "";
+        argvPreviewEl.textContent = `gauntlet ${argv.join(" ")}`;
+        serverBlocked = data?.blocked || "";
         // The answer is about the directory in the field; the header is about
         // the one last loaded. Only when they are the same does it apply.
         if (data && typeof data.dirty === "boolean" && state.dir === currentConfigDir) {
@@ -436,12 +434,12 @@
         }
         renderBlocked();
       },
-      function (err) {
+      (err) => {
         if (seq !== previewSeq) {
           return;
         }
         argvPreviewEl.textContent = "gauntlet ";
-        serverBlocked = err && err.message ? err.message : "Command preview failed.";
+        serverBlocked = err?.message ? err.message : "Command preview failed.";
         renderBlocked();
       },
     );
@@ -449,35 +447,33 @@
 
   function loadMeta() {
     return apiGet("/api/v1/meta").then(
-      function (data) {
-        if (data && data.version) {
+      (data) => {
+        if (data?.version) {
           metaVersionEl.textContent = String(data.version);
         } else {
           metaVersionEl.textContent = "n/a";
         }
-        if (data && data.protocol_version) {
-          protocolVersionEl.textContent = "protocol " + String(data.protocol_version);
+        if (data?.protocol_version) {
+          protocolVersionEl.textContent = `protocol ${String(data.protocol_version)}`;
           protocolVersionEl.hidden = false;
         } else {
           protocolVersionEl.textContent = "";
           protocolVersionEl.hidden = true;
         }
-        if (data && data.dir && !dirInputEl.value.trim()) {
+        if (data?.dir && !dirInputEl.value.trim()) {
           dirInputEl.value = String(data.dir);
         }
       },
-      function (err) {
+      (err) => {
         metaVersionEl.textContent = "n/a";
-        showError(
-          "Could not load server info: " + (err && err.message ? err.message : "request failed"),
-        );
+        showError(`Could not load server info: ${err?.message ? err.message : "request failed"}`);
       },
     );
   }
 
   function loadConfig() {
     var dir = dirInputEl.value.trim();
-    var qs = dir ? "?dir=" + encodeURIComponent(dir) : "";
+    var qs = dir ? `?dir=${encodeURIComponent(dir)}` : "";
     configFailed = false;
     renderBlocked();
     reloadConfigEl.disabled = true;
@@ -486,25 +482,22 @@
       reviewsLoadingEl.hidden = false;
       reviewsLoadingEl.textContent = "Loading reviews…";
     }
-    return apiGet("/api/v1/config" + qs)
+    return apiGet(`/api/v1/config${qs}`)
       .then(
-        function (data) {
+        (data) => {
           applyConfig(data || {});
           hideError();
         },
-        function (err) {
+        (err) => {
           configFailed = true;
           if (reviewsLoadingEl) {
             reviewsLoadingEl.textContent =
               "Could not load reviews. Fix the directory above and choose Reload config.";
           }
-          showError(
-            "Could not load configuration: " +
-              (err && err.message ? err.message : "request failed"),
-          );
+          showError(`Could not load configuration: ${err?.message || "request failed"}`);
         },
       )
-      .then(function () {
+      .then(() => {
         reloadConfigEl.disabled = false;
         reloadConfigEl.textContent = "Reload config";
         renderBlocked();
@@ -516,12 +509,12 @@
     if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s)) {
       return s;
     }
-    return "'" + s.replace(/'/g, "'\\''") + "'";
+    return `'${s.replace(/'/g, "'\\''")}'`;
   }
 
   function branchWorktreePath(dir, branch) {
     var slug = String(branch).replace(/[^A-Za-z0-9._-]+/g, "-");
-    return String(dir).replace(/\/+$/, "") + "-web-" + slug;
+    return `${String(dir).replace(/\/+$/, "")}-web-${slug}`;
   }
 
   // Target-branch helper: gauntlet has no review-a-branch-ref mode (it
@@ -571,7 +564,7 @@
     var cur = document.createElement("option");
     cur.value = "";
     cur.textContent = currentBranch
-      ? "Current checkout (" + currentBranch + ")"
+      ? `Current checkout (${currentBranch})`
       : "Current checkout (detached HEAD)";
     targetBranchEl.appendChild(cur);
     var branches = cfg.branches || [];
@@ -613,10 +606,10 @@
       currentConfigDir = String(cfg.dir);
     }
     promptDirEl.placeholder = cfg.promptDir ? String(cfg.promptDir) : "";
-    if (cfg.defaults && cfg.defaults.timeout) {
+    if (cfg.defaults?.timeout) {
       timeoutEl.placeholder = String(cfg.defaults.timeout);
     }
-    if (cfg.defaults && cfg.defaults.suggestTimeout) {
+    if (cfg.defaults?.suggestTimeout) {
       suggestTimeoutEl.placeholder = String(cfg.defaults.suggestTimeout);
     }
     if (cfg.defaults && cfg.defaults.retries != null) {
@@ -628,7 +621,7 @@
     currentCpus = cfg.cpus ? parseIntOr(cfg.cpus, 0) : 0;
     if (currentCpus > 0) {
       jobsEl.max = String(currentCpus);
-      jobsHintEl.textContent = "Maximum " + currentCpus + " (CPUs).";
+      jobsHintEl.textContent = `Maximum ${currentCpus} (CPUs).`;
     } else {
       jobsEl.removeAttribute("max");
       jobsHintEl.textContent = "";
@@ -680,10 +673,9 @@
       suggestAgentEl.appendChild(opt);
     }
     addOption("", "Default");
-    fileSignalName =
-      cfg.suggest && cfg.suggest.fileSignalName ? String(cfg.suggest.fileSignalName) : "gauntlet";
+    fileSignalName = cfg.suggest?.fileSignalName ? String(cfg.suggest.fileSignalName) : "gauntlet";
     addOption(fileSignalName, fileSignalName);
-    var labels = (cfg.suggest && cfg.suggest.agents) || [];
+    var labels = cfg.suggest?.agents || [];
     for (var k = 0; k < labels.length; k++) {
       var entry = labels[k];
       var labelText = "";
@@ -772,15 +764,12 @@
     wrap.className = "agent-ic";
     var glow = document.createElement("span");
     glow.className = "glow";
-    glow.style.background =
-      "radial-gradient(circle, " + (GLOW[tool] || "#9fb3c4") + " 0%, transparent 68%)";
+    glow.style.background = `radial-gradient(circle, ${GLOW[tool] || "#9fb3c4"} 0%, transparent 68%)`;
     wrap.appendChild(glow);
     var logos = window.LOGO_SVG || {};
     var svg = null;
-    if (Object.prototype.hasOwnProperty.call(logos, tool)) {
-      var text = String(logos[tool])
-        .split("lobe-icons-")
-        .join("m" + ++markSeq + "-");
+    if (Object.hasOwn(logos, tool)) {
+      var text = String(logos[tool]).split("lobe-icons-").join(`m${++markSeq}-`);
       var root = new DOMParser().parseFromString(text, "image/svg+xml").documentElement;
       if (root && root.nodeName === "svg") {
         svg = document.importNode(root, true);
@@ -877,7 +866,7 @@
     }
     function step(now) {
       var k = Math.min(1, (now - c.t0) / 700);
-      c.shown = c.from + (c.target - c.from) * (1 - Math.pow(1 - k, 3));
+      c.shown = c.from + (c.target - c.from) * (1 - (1 - k) ** 3);
       el.textContent = fmt(Math.round(c.shown));
       c.raf = k < 1 ? requestAnimationFrame(step) : 0;
     }
@@ -914,7 +903,7 @@
       } else {
         moving = true;
       }
-      m.el.style.width = Math.max(0, m.x) + "%";
+      m.el.style.width = `${Math.max(0, m.x)}%`;
     }
     meter.raf = moving ? requestAnimationFrame(stepMeter) : 0;
     if (!moving) {
@@ -930,7 +919,7 @@
         var m = meter.parts[i];
         m.x = m.t;
         m.v = 0;
-        m.el.style.width = m.x + "%";
+        m.el.style.width = `${m.x}%`;
       }
       return;
     }
@@ -948,9 +937,9 @@
         included++;
       }
     }
-    railAgentsEl.textContent = agentRowsState.length ? included + "/" + agentRowsState.length : "";
+    railAgentsEl.textContent = agentRowsState.length ? `${included}/${agentRowsState.length}` : "";
     var off = (noSandboxEl.checked ? 1 : 0) + (yoloEl.checked ? 1 : 0) + (yesEl.checked ? 1 : 0);
-    railOptionsEl.textContent = off ? off + " off" : "";
+    railOptionsEl.textContent = off ? `${off} off` : "";
     railOptionsEl.classList.toggle("warn", off > 0);
     railOptionsEl.title = off
       ? off + (off === 1 ? " safeguard is off" : " safeguards are off")
@@ -963,7 +952,7 @@
     el.autocomplete = "off";
     el.spellcheck = false;
     el.placeholder = "Default";
-    el.setAttribute("aria-label", kind + " for agent " + tool);
+    el.setAttribute("aria-label", `${kind} for agent ${tool}`);
     el.value = value;
     return el;
   }
@@ -993,7 +982,7 @@
       var includeEl = document.createElement("input");
       includeEl.type = "checkbox";
       includeEl.checked = prior ? prior.include : true;
-      includeEl.setAttribute("aria-label", "Include agent " + shown);
+      includeEl.setAttribute("aria-label", `Include agent ${shown}`);
       includeTd.appendChild(includeEl);
       tr.appendChild(includeTd);
 
@@ -1015,12 +1004,11 @@
         tagEl.textContent = "custom";
         nameTd.appendChild(tagEl);
       }
-      var hasTemplate = !!(agent.argvTemplate && agent.argvTemplate.length);
+      var hasTemplate = !!agent.argvTemplate?.length;
       if (hasTemplate || agent.custom) {
         var templateEl = document.createElement("code");
         templateEl.className = "a-template";
-        templateEl.textContent =
-          "Argv template: " + (hasTemplate ? agent.argvTemplate.join(" ") : "n/a");
+        templateEl.textContent = `Argv template: ${hasTemplate ? agent.argvTemplate.join(" ") : "n/a"}`;
         nameTd.appendChild(templateEl);
       }
       tr.appendChild(nameTd);
@@ -1125,13 +1113,13 @@
       reviewCountEl,
       !total
         ? ""
-        : (shown === total ? "" : "Showing " + shown + " of " + total + ". ") +
+        : (shown === total ? "" : `Showing ${shown} of ${total}. `) +
             on +
             " of " +
             total +
             " selected.",
     );
-    railReviewsEl.textContent = total ? on + "/" + total : "";
+    railReviewsEl.textContent = total ? `${on}/${total}` : "";
     if (selectedEntry) {
       detailIncludeEl.checked = selectedEntry.toggleEl.checked;
     }
@@ -1218,7 +1206,7 @@
     n.className = "n";
     n.textContent = String(count);
     btn.appendChild(n);
-    btn.addEventListener("click", function () {
+    btn.addEventListener("click", () => {
       activeSet = activeSet === name ? "" : name;
       applyFilter();
     });
@@ -1254,16 +1242,14 @@
         if (!name) {
           continue;
         }
-        if (!Object.prototype.hasOwnProperty.call(byName, name)) {
+        if (!Object.hasOwn(byName, name)) {
           byName[name] = { review: reviews[ri], groups: [] };
           reviewEntries.push(byName[name]);
         }
         byName[name].groups.push(groupName);
       }
     }
-    reviewEntries.sort(function (a, b) {
-      return String(a.review.name) < String(b.review.name) ? -1 : 1;
-    });
+    reviewEntries.sort((a, b) => (String(a.review.name) < String(b.review.name) ? -1 : 1));
 
     var groupStillThere = false;
     setChip("", "All", reviewEntries.length);
@@ -1285,9 +1271,9 @@
       var rowEl = document.createElement("li");
       var toggleEl = document.createElement("input");
       toggleEl.type = "checkbox";
-      toggleEl.setAttribute("aria-label", "Include review " + reviewName);
+      toggleEl.setAttribute("aria-label", `Include review ${reviewName}`);
       toggleEl.checked =
-        hasLoadedReviews && previousSelection.hasOwnProperty(reviewName)
+        hasLoadedReviews && Object.hasOwn(previousSelection, reviewName)
           ? previousSelection[reviewName]
           : true;
       rowEl.appendChild(toggleEl);
@@ -1319,24 +1305,20 @@
       entry.rowEl = rowEl;
       entry.nameEl = nameBtn;
       entry.searchFold = fold(haystack);
-      entry.phraseFolds = (review.phrases || []).map(function (ph) {
-        return fold(String(ph));
-      });
+      entry.phraseFolds = (review.phrases || []).map((ph) => fold(String(ph)));
 
       rowEl.addEventListener(
         "click",
-        (function (en) {
-          return function (ev) {
-            if (ev.target === en.toggleEl) {
-              return;
-            }
-            selectReview(en);
-            // The detail sits after the whole list in tab order; the name
-            // button takes the reader there, and Close brings them back.
-            if (ev.target === en.nameEl) {
-              detailNameEl.focus();
-            }
-          };
+        ((en) => (ev) => {
+          if (ev.target === en.toggleEl) {
+            return;
+          }
+          selectReview(en);
+          // The detail sits after the whole list in tab order; the name
+          // button takes the reader there, and Close brings them back.
+          if (ev.target === en.nameEl) {
+            detailNameEl.focus();
+          }
         })(entry),
       );
 
@@ -1344,7 +1326,7 @@
     }
 
     hasLoadedReviews = true;
-    if (rememberedName && Object.prototype.hasOwnProperty.call(byName, rememberedName)) {
+    if (rememberedName && Object.hasOwn(byName, rememberedName)) {
       selectReview(byName[rememberedName]);
     } else {
       clearSelection();
@@ -1371,17 +1353,17 @@
         on === 0
           ? "No review selected, so the run uses the command's default set"
           : (suggestOnEl.checked ? "The suggester picks from " : "") +
-            (on === total ? "all " + total : on + " of " + total) +
+            (on === total ? `all ${total}` : `${on} of ${total}`) +
             " reviews",
       agents: included
         ? included + (included === 1 ? " agent" : " agents")
         : "auto-detected agents",
       pace:
-        (jobs > 1 ? jobs + " at a time" : "one at a time") +
+        (jobs > 1 ? `${jobs} at a time` : "one at a time") +
         (onceEl.checked
           ? ""
           : loops > 0
-            ? ", " + loops + (loops === 1 ? " pass" : " passes")
+            ? `, ${loops}${loops === 1 ? " pass" : " passes"}`
             : ", repeating until stopped"),
       changes: stackedEl.checked
         ? "Each review that changes something opens a stacked pull request."
@@ -1408,18 +1390,10 @@
   function renderSummary() {
     var s = summaryParts();
     var lead = s.reviews.charAt(0).toUpperCase() + s.reviews.slice(1);
-    var text = lead + ", shared across " + s.agents + ", " + s.pace + ". " + s.changes;
+    var text = `${lead}, shared across ${s.agents}, ${s.pace}. ${s.changes}`;
     // aria-live: rebuild only when the sentence changes, or every live
     // event re-announces it.
-    if (
-      runSummaryEl.textContent ===
-      text +
-        s.unsafe
-          .map(function (u) {
-            return " " + u;
-          })
-          .join("")
-    ) {
+    if (runSummaryEl.textContent === text + s.unsafe.map((u) => ` ${u}`).join("")) {
       renderRail();
       return;
     }
@@ -1427,7 +1401,7 @@
     for (var i = 0; i < s.unsafe.length; i++) {
       var bad = document.createElement("span");
       bad.className = "bad";
-      bad.textContent = " " + s.unsafe[i];
+      bad.textContent = ` ${s.unsafe[i]}`;
       runSummaryEl.appendChild(bad);
     }
     renderRail();
@@ -1458,11 +1432,8 @@
       return;
     }
     confirmListEl.textContent = "";
-    confirmRow("Reviews", s.reviews.charAt(0).toUpperCase() + s.reviews.slice(1) + ".");
-    confirmRow(
-      "Agents",
-      s.agents.charAt(0).toUpperCase() + s.agents.slice(1) + ", " + s.pace + ".",
-    );
+    confirmRow("Reviews", `${s.reviews.charAt(0).toUpperCase() + s.reviews.slice(1)}.`);
+    confirmRow("Agents", `${s.agents.charAt(0).toUpperCase() + s.agents.slice(1)}, ${s.pace}.`);
     confirmRow("Changes", s.changes);
     confirmRow("Command", argvPreviewEl.textContent || "");
     confirmWarnEl.textContent = "";
@@ -1503,30 +1474,29 @@
     params.set("append", state.append || "");
     promptPreviewBtnEl.disabled = true;
     promptStatusEl.textContent = "Loading prompt...";
-    apiGet("/api/v1/config/prompt?" + params.toString())
+    apiGet(`/api/v1/config/prompt?${params.toString()}`)
       .then(
-        function (data) {
+        (data) => {
           if (selectedEntry !== entry) {
             return;
           }
-          var prompt = data && data.prompt ? String(data.prompt) : "";
+          var prompt = data?.prompt ? String(data.prompt) : "";
           promptOutputEl.textContent = prompt;
           promptOutputEl.hidden = !prompt;
           promptCopyBtnEl.disabled = !prompt;
           promptStatusEl.textContent = prompt ? "" : "No prompt returned.";
         },
-        function (err) {
+        (err) => {
           if (selectedEntry !== entry) {
             return;
           }
           promptOutputEl.textContent = "";
           promptOutputEl.hidden = true;
           promptCopyBtnEl.disabled = true;
-          promptStatusEl.textContent =
-            "Could not load prompt: " + (err && err.message ? err.message : "request failed");
+          promptStatusEl.textContent = `Could not load prompt: ${err?.message ? err.message : "request failed"}`;
         },
       )
-      .then(function () {
+      .then(() => {
         promptPreviewBtnEl.disabled = false;
       });
   }
@@ -1542,7 +1512,7 @@
     var ok = false;
     try {
       ok = document.execCommand("copy");
-    } catch (e) {
+    } catch {
       ok = false;
     }
     document.body.removeChild(ta);
@@ -1551,12 +1521,12 @@
 
   // Calls done(ok) once the clipboard write settles.
   function copyText(text, done) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
+    if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(text).then(
-        function () {
+        () => {
           done(true);
         },
-        function () {
+        () => {
           done(fallbackCopy(text));
         },
       );
@@ -1570,7 +1540,7 @@
     if (!text) {
       return;
     }
-    copyText(text, function (ok) {
+    copyText(text, (ok) => {
       promptStatusEl.textContent = ok
         ? "Prompt copied."
         : "Copy failed - select the prompt text and copy it manually.";
@@ -1587,8 +1557,8 @@
       exclude: state.exclude || [],
     })
       .then(
-        function (data) {
-          var suggestions = (data && data.suggestions) || [];
+        (data) => {
+          var suggestions = data?.suggestions || [];
           pendingSuggestions = [];
           pendingSuggestionChecks = [];
           suggestListEl.textContent = "";
@@ -1601,7 +1571,7 @@
             includeEl.type = "checkbox";
             includeEl.className = "suggestion-include";
             includeEl.checked = true;
-            includeEl.setAttribute("aria-label", "Include " + name);
+            includeEl.setAttribute("aria-label", `Include ${name}`);
             pendingSuggestionChecks.push({ name: name, el: includeEl });
             li.appendChild(includeEl);
             var nameEl = document.createElement("span");
@@ -1628,20 +1598,18 @@
           suggestApplyBtnEl.disabled = suggestions.length === 0;
           suggestStatusEl.textContent = suggestions.length
             ? ""
-            : data && data.error
-              ? "No suggestions returned: " + String(data.error).slice(0, 300)
+            : data?.error
+              ? `No suggestions returned: ${String(data.error).slice(0, 300)}`
               : "No suggestions for this directory. The file-signal suggester reads project files — point the directory at a repository, then Reload config.";
         },
-        function (err) {
+        (err) => {
           pendingSuggestions = [];
           suggestResultsEl.hidden = true;
           suggestApplyBtnEl.disabled = true;
-          suggestStatusEl.textContent =
-            "Could not preview suggestions: " +
-            (err && err.message ? err.message : "request failed");
+          suggestStatusEl.textContent = `Could not preview suggestions: ${err?.message || "request failed"}`;
         },
       )
-      .then(function () {
+      .then(() => {
         updateSuggestPreviewState();
       });
   }
@@ -1750,11 +1718,11 @@
     function p(n) {
       return (n < 10 ? "0" : "") + n;
     }
-    return h > 0 ? h + ":" + p(m) + ":" + p(sec) : p(m) + ":" + p(sec);
+    return h > 0 ? `${h}:${p(m)}:${p(sec)}` : `${p(m)}:${p(sec)}`;
   }
 
   function liveLaneKey(ev) {
-    return (ev.agent || "") + "|" + (ev.dir || "");
+    return `${ev.agent || ""}|${ev.dir || ""}`;
   }
 
   function liveLane(ev) {
@@ -1818,7 +1786,7 @@
     if (!live || live.feedPaused || feedRenderTimer) {
       return;
     }
-    feedRenderTimer = setTimeout(function () {
+    feedRenderTimer = setTimeout(() => {
       feedRenderTimer = null;
       renderLiveFeed();
     }, 120);
@@ -1848,7 +1816,7 @@
       txt.textContent =
         (line.kind === "Error" ? "! " : "") +
         line.text +
-        (line.repeat > 1 ? " (x" + line.repeat + ")" : "");
+        (line.repeat > 1 ? ` (x${line.repeat})` : "");
       li.appendChild(who);
       li.appendChild(txt);
       liveFeedEl.appendChild(li);
@@ -1860,7 +1828,7 @@
     if (!live || live.renderTimer) {
       return;
     }
-    live.renderTimer = setTimeout(function () {
+    live.renderTimer = setTimeout(() => {
       live.renderTimer = null;
       renderLiveAgents();
       renderLiveReviews();
@@ -1869,7 +1837,7 @@
   }
 
   function applyLiveEvent(ev) {
-    if (!ev || !ev.ev) {
+    if (!ev?.ev) {
       return;
     }
     var L = ensureLive();
@@ -1907,7 +1875,7 @@
     }
     if (!L.startedAt && ev.ts) {
       var parsed = Date.parse(ev.ts);
-      if (!isNaN(parsed)) {
+      if (!Number.isNaN(parsed)) {
         L.startedAt = parsed;
       }
     }
@@ -1979,7 +1947,7 @@
         if (ev.status === "conflict") {
           pushLiveFeed({
             lane: ev.lane,
-            text: (ev.review || "") + " (" + (ev.branch || "") + ") unmerged",
+            text: `${ev.review || ""} (${ev.branch || ""}) unmerged`,
             kind: "Result",
             review: ev.review || "",
           });
@@ -2014,7 +1982,7 @@
     if (same > 1 && lane.dir) {
       var base = lane.dir.split("/").filter(Boolean).pop();
       if (base) {
-        label += " @" + base;
+        label += ` @${base}`;
       }
     }
     return label;
@@ -2074,7 +2042,7 @@
     for (var i = 0; i < live.laneOrd.length; i++) {
       var lane = live.lanes[live.laneOrd[i]];
       var ui = laneRow(lane);
-      var work = lane.review ? lane.review + (lane.attempt > 1 ? " ↻" + lane.attempt : "") : "—";
+      var work = lane.review ? lane.review + (lane.attempt > 1 ? ` ↻${lane.attempt}` : "") : "—";
       setText(ui.label, laneDisplay(lane));
       setText(ui.cells[1], work);
       ui.cells[1].title = lane.review || "";
@@ -2136,14 +2104,12 @@
       btn.appendChild(n);
       btn.addEventListener(
         "click",
-        (function (key) {
-          return function () {
-            if (!live) {
-              return;
-            }
-            live.tab = key;
-            renderLiveReviews();
-          };
+        ((key) => () => {
+          if (!live) {
+            return;
+          }
+          live.tab = key;
+          renderLiveReviews();
         })(LIVE_TABS[i][0]),
       );
       liveTabsEl.appendChild(btn);
@@ -2162,7 +2128,7 @@
       var rev = live.reviews[name];
       var bucket = liveBucket(rev.status);
       tally.all++;
-      if (tally.hasOwnProperty(bucket)) {
+      if (Object.hasOwn(tally, bucket)) {
         tally[bucket]++;
       }
       if (live.tab !== "all" && live.tab !== bucket) {
@@ -2175,7 +2141,7 @@
       }
       var st = document.createElement("span");
       st.className = "st";
-      st.textContent = STATUS_TEXT.hasOwnProperty(rev.status)
+      st.textContent = Object.hasOwn(STATUS_TEXT, rev.status)
         ? STATUS_TEXT[rev.status]
         : rev.status || "n/a";
       var nm = document.createElement("span");
@@ -2184,7 +2150,7 @@
       nm.title = name;
       var by = document.createElement("span");
       by.className = "by";
-      by.textContent = (rev.agent || "") + (rev.runs > 1 ? " ×" + rev.runs : "");
+      by.textContent = (rev.agent || "") + (rev.runs > 1 ? ` ×${rev.runs}` : "");
       li.appendChild(st);
       li.appendChild(nm);
       li.appendChild(by);
@@ -2198,7 +2164,7 @@
   }
 
   function renderLiveElapsed() {
-    if (!live || !live.startedAt) {
+    if (!live?.startedAt) {
       liveElapsedEl.textContent = "";
       return;
     }
@@ -2261,10 +2227,10 @@
         L.endedAt = Date.now();
       }
       if (t.failed > 0) {
-        state = "Finished with failures (exit " + L.lastCode + ")";
+        state = `Finished with failures (exit ${L.lastCode})`;
         ds = "bad";
       } else if (L.lastCode !== 0) {
-        state = "Ended early (exit " + L.lastCode + ")";
+        state = `Ended early (exit ${L.lastCode})`;
         ds = "bad";
       } else {
         state = "Finished";
@@ -2273,8 +2239,8 @@
     }
     setText(liveStateEl, state);
     liveStateEl.setAttribute("data-state", ds);
-    liveRunIdEl.textContent = L.runId ? "run " + L.runId : "";
-    liveArgvEl.textContent = L.argv.length ? "gauntlet " + L.argv.join(" ") : "";
+    liveRunIdEl.textContent = L.runId ? `run ${L.runId}` : "";
+    liveArgvEl.textContent = L.argv.length ? `gauntlet ${L.argv.join(" ")}` : "";
     var hasRun = L.running || L.startedAt > 0;
     liveEmptyEl.hidden = hasRun;
     liveBodyEl.hidden = !hasRun;
@@ -2305,7 +2271,7 @@
     }
     runBadgeEl.hidden = !L.running;
 
-    var progress = t.of ? t.done + " of " + t.of : String(t.done);
+    var progress = t.of ? `${t.done} of ${t.of}` : String(t.done);
     liveTitleEl.textContent =
       progress + (t.done === 1 && !t.of ? " review finished" : " reviews finished");
     liveMeterEl.hidden = !t.of;
@@ -2320,10 +2286,9 @@
     countTo(statRunEl, t.running, fmtCount);
     countTo(statTokEl, t.tokens, fmtTokens);
     var left = t.of - t.done - t.running;
-    liveWaitingEl.textContent = L.running && left > 0 ? left + " not started yet." : "";
+    liveWaitingEl.textContent = L.running && left > 0 ? `${left} not started yet.` : "";
     // The tab says how the run is going while the reader is elsewhere.
-    document.title =
-      (hasRun ? (L.running ? "(" + progress + ") " : "") + state + " — " : "") + "gauntlet";
+    document.title = `${hasRun ? `${(L.running ? `(${progress}) ` : "") + state} — ` : ""}gauntlet`;
     renderLiveElapsed();
     renderBlocked();
   }
@@ -2334,10 +2299,10 @@
       return;
     }
     L.es = new EventSource("/api/v1/runs/current/events");
-    L.es.onmessage = function (msg) {
+    L.es.onmessage = (msg) => {
       try {
         applyLiveEvent(JSON.parse(msg.data));
-      } catch (e) {
+      } catch {
         /* ignore malformed frames */
       }
     };
@@ -2345,7 +2310,7 @@
       L.pollTimer = setInterval(syncLiveState, 2000);
     }
     if (!L.tickTimer) {
-      L.tickTimer = setInterval(function () {
+      L.tickTimer = setInterval(() => {
         if (!live) {
           return;
         }
@@ -2378,8 +2343,8 @@
   function editAction() {
     var choice = menuState && (menuState.menu.Actions || [])[action.selectedIndex];
     apply.disabled = !choice || sending || menuState.finished;
-    target.parentElement.hidden = !choice || !choice.TargetPrompt;
-    value.parentElement.hidden = !choice || !choice.Prompt;
+    target.parentElement.hidden = !choice?.TargetPrompt;
+    value.parentElement.hidden = !choice?.Prompt;
     $("targetLabel").textContent = choice ? choice.TargetPrompt : "";
     $("valueLabel").textContent = choice ? choice.Prompt : "";
     target.value = "";
@@ -2402,8 +2367,8 @@
     var request = ++revision,
       run = live;
     var query = new URLSearchParams({ section: controlSection(), row: row.value });
-    apiGet(controlPath + "?" + query)
-      .then(function (data) {
+    apiGet(`${controlPath}?${query}`)
+      .then((data) => {
         if (request !== revision || live !== run || panel.hidden) {
           return;
         }
@@ -2417,17 +2382,15 @@
         if (
           changed ||
           rows.length !== row.options.length ||
-          rows.some(function (item, i) {
-            return item.ID !== row.options[i].value;
-          })
+          rows.some((item, i) => item.ID !== row.options[i].value)
         ) {
           row.replaceChildren();
-          rows.forEach(function (item) {
+          rows.forEach((item) => {
             row.add(new Option(item.Summary, item.ID));
           });
           row.value = menu.Selected;
         } else {
-          rows.forEach(function (item, i) {
+          rows.forEach((item, i) => {
             row.options[i].text = item.Summary;
           });
         }
@@ -2439,14 +2402,14 @@
         $("controlHistory").textContent = (data.history || []).join("\n") || "No changes yet.";
         if (changed) {
           action.replaceChildren();
-          actions.forEach(function (item) {
+          actions.forEach((item) => {
             action.add(new Option(item.Label, item.Action));
           });
           editAction();
         }
         apply.disabled = data.finished || !actions.length;
       })
-      .catch(function (err) {
+      .catch((err) => {
         if (request === revision) {
           apply.disabled = true;
           controlStatus.textContent = err.message;
@@ -2454,13 +2417,13 @@
       });
   }
 
-  panel.addEventListener("toggle", function () {
+  panel.addEventListener("toggle", () => {
     refreshControls(true);
   });
   $("controlTabs")
     .querySelectorAll("button")
-    .forEach(function (button) {
-      button.addEventListener("click", function () {
+    .forEach((button) => {
+      button.addEventListener("click", () => {
         $("controlTabs")
           .querySelector('[aria-pressed="true"]')
           .setAttribute("aria-pressed", "false");
@@ -2471,15 +2434,15 @@
         refreshControls(true);
       });
     });
-  $("controlSets").addEventListener("change", function () {
+  $("controlSets").addEventListener("change", () => {
     row.replaceChildren();
     refreshControls(true);
   });
-  row.addEventListener("change", function () {
+  row.addEventListener("change", () => {
     refreshControls(true);
   });
   action.addEventListener("change", editAction);
-  $("controlForm").addEventListener("submit", function (event) {
+  $("controlForm").addEventListener("submit", (event) => {
     event.preventDefault();
     if (apply.disabled || !menuState || sending) {
       return;
@@ -2496,15 +2459,15 @@
     controlStatus.textContent = "Applying…";
     commandBox.hidden = true;
     apiPost(controlPath, { runId: state.runId, dir: state.dir, command: cmd })
-      .then(function (result) {
+      .then((result) => {
         if (menuState !== state) {
           return;
         }
-        controlStatus.textContent = choice.Label + " applied.";
+        controlStatus.textContent = `${choice.Label} applied.`;
         if (result.command) {
           commandBox.value = result.command;
           commandBox.hidden = false;
-          copyText(result.command, function (ok) {
+          copyText(result.command, (ok) => {
             if (commandBox.value === result.command) {
               controlStatus.textContent = ok
                 ? "Command copied."
@@ -2513,25 +2476,25 @@
           });
         }
       })
-      .catch(function (err) {
+      .catch((err) => {
         if (menuState === state) {
           controlStatus.textContent = err.message;
         }
       })
-      .finally(function () {
+      .finally(() => {
         sending = false;
         syncLiveState();
       });
   });
 
-  $("controlFeed").addEventListener("click", function () {
+  $("controlFeed").addEventListener("click", () => {
     live.worker = Number(row.value);
-    $("clearWorker").textContent = "Worker " + row.value + " ×";
+    $("clearWorker").textContent = `Worker ${row.value} ×`;
     $("clearWorker").hidden = false;
     renderLiveFeed();
     $("clearWorker").focus();
   });
-  $("clearWorker").addEventListener("click", function () {
+  $("clearWorker").addEventListener("click", () => {
     live.worker = 0;
     $("clearWorker").hidden = true;
     liveFeedAllBtnEl.focus();
@@ -2555,7 +2518,7 @@
     if (d.runId) {
       L.runId = d.runId;
     }
-    if (d.argv && d.argv.length) {
+    if (d.argv?.length) {
       L.argv = d.argv;
     }
     if (d.lastCode !== null && d.lastCode !== undefined) {
@@ -2566,7 +2529,7 @@
 
   function syncLiveState() {
     return apiGet("/api/v1/runs/current").then(
-      function (d) {
+      (d) => {
         if (!d) {
           return;
         }
@@ -2580,7 +2543,7 @@
           connectLive();
         }
       },
-      function () {
+      () => {
         /* next poll retries */
       },
     );
@@ -2624,15 +2587,15 @@
   }
 
   function liveControl(action) {
-    return apiPost("/api/v1/runs/current/" + action, {}).then(
-      function (d) {
+    return apiPost(`/api/v1/runs/current/${action}`, {}).then(
+      (d) => {
         applyLiveMeta(d);
         refreshControls(false);
         renderLiveAgents();
         renderLiveReviews();
       },
-      function (err) {
-        liveStatusEl.textContent = err && err.message ? err.message : "Control failed.";
+      (err) => {
+        liveStatusEl.textContent = err?.message ? err.message : "Control failed.";
       },
     );
   }
@@ -2656,20 +2619,20 @@
     footerStatusEl.textContent = "Starting…";
     apiPost("/api/v1/runs", { state: collectState() })
       .then(
-        function (data) {
-          resetLiveForLaunch((data && data.argv) || []);
+        (data) => {
+          resetLiveForLaunch(data?.argv || []);
           switchSection("live", true);
           footerStatusEl.textContent = "Run started.";
         },
-        function (err) {
+        (err) => {
           showResult(
             "The run did not start",
-            err && err.message ? err.message : "The server refused the run.",
+            err?.message ? err.message : "The server refused the run.",
           );
           footerStatusEl.textContent = "The run did not start.";
         },
       )
-      .then(function () {
+      .then(() => {
         launchBusy = false;
         renderBlocked();
       });
@@ -2684,18 +2647,18 @@
     dryRunBtnEl.disabled = true;
     apiPost("/api/v1/runs/dry-run", { state: collectState() })
       .then(
-        function (data) {
-          var output = data && data.output ? String(data.output) : "";
-          var argv = (data && data.argv) || [];
-          showResult("Dry run", output || "gauntlet " + argv.join(" "));
+        (data) => {
+          var output = data?.output ? String(data.output) : "";
+          var argv = data?.argv || [];
+          showResult("Dry run", output || `gauntlet ${argv.join(" ")}`);
           footerStatusEl.textContent = "Dry run complete.";
         },
-        function (err) {
-          showResult("Dry run failed", err && err.message ? err.message : "Dry run failed.");
+        (err) => {
+          showResult("Dry run failed", err?.message ? err.message : "Dry run failed.");
           footerStatusEl.textContent = "Dry run failed.";
         },
       )
-      .then(function () {
+      .then(() => {
         dryRunBtnEl.disabled = false;
       });
   }
@@ -2750,7 +2713,7 @@
     // screen reader otherwise has no word that the page changed. The h2s are
     // tabindex="-1" for exactly this.
     if (focusHeading) {
-      var heading = document.querySelector('[data-panel="' + name + '"] h2');
+      var heading = document.querySelector(`[data-panel="${name}"] h2`);
       if (heading) {
         heading.focus();
       }
@@ -2766,19 +2729,19 @@
 
   // Files change while the reader is in an editor or a terminal: coming
   // back to the tab re-reads the tree state and the refusal with it.
-  window.addEventListener("focus", function () {
+  window.addEventListener("focus", () => {
     if (configLoaded) {
       scheduleArgvPreview();
     }
   });
 
-  window.addEventListener("hashchange", function () {
+  window.addEventListener("hashchange", () => {
     renderSection(sectionFromHash());
   });
 
   // Any state change refreshes the argv preview, debounced. The filter box
   // is view-local and the directory applies on Reload, so neither schedules.
-  document.addEventListener("input", function (ev) {
+  document.addEventListener("input", (ev) => {
     if (ev.target === reviewFilterEl) {
       applyFilter();
       return;
@@ -2788,7 +2751,7 @@
     }
     scheduleArgvPreview();
   });
-  document.addEventListener("change", function (ev) {
+  document.addEventListener("change", (ev) => {
     if (ev.target === reviewFilterEl) {
       applyFilter();
       return;
@@ -2802,7 +2765,7 @@
     scheduleArgvPreview();
   });
 
-  dirFormEl.addEventListener("submit", function (ev) {
+  dirFormEl.addEventListener("submit", (ev) => {
     ev.preventDefault();
     loadConfig();
   });
@@ -2812,10 +2775,8 @@
   for (var nb = 0; nb < navButtons.length; nb++) {
     navButtons[nb].addEventListener(
       "click",
-      (function (btn) {
-        return function () {
-          switchSection(btn.getAttribute("data-section"), true);
-        };
+      ((btn) => () => {
+        switchSection(btn.getAttribute("data-section"), true);
       })(navButtons[nb]),
     );
   }
@@ -2823,27 +2784,25 @@
   for (var mb = 0; mb < modeButtons.length; mb++) {
     modeButtons[mb].addEventListener(
       "click",
-      (function (btn) {
-        return function () {
-          switchSection(
-            btn.getAttribute("data-mode-btn") === "run" ? "live" : lastConfigSection,
-            true,
-          );
-        };
+      ((btn) => () => {
+        switchSection(
+          btn.getAttribute("data-mode-btn") === "run" ? "live" : lastConfigSection,
+          true,
+        );
       })(modeButtons[mb]),
     );
   }
 
   // A row's own checkbox, and the copy of it in the detail column.
   reviewGroupsEl.addEventListener("change", refreshReviews);
-  detailIncludeEl.addEventListener("change", function () {
+  detailIncludeEl.addEventListener("change", () => {
     if (!selectedEntry) {
       return;
     }
     selectedEntry.toggleEl.checked = detailIncludeEl.checked;
     refreshReviews();
   });
-  detailCloseEl.addEventListener("click", function () {
+  detailCloseEl.addEventListener("click", () => {
     var back = selectedEntry ? selectedEntry.nameEl : null;
     clearSelection();
     if (back) {
@@ -2852,30 +2811,30 @@
   });
   agentRowsEl.addEventListener("change", renderRail);
 
-  targetBranchEl.addEventListener("change", function () {
+  targetBranchEl.addEventListener("change", () => {
     renderBranchCommands();
     scheduleArgvPreview();
   });
-  branchCopyBtnEl.addEventListener("click", function () {
+  branchCopyBtnEl.addEventListener("click", () => {
     var text = branchCmdPreEl.textContent || "";
     if (!text) {
       return;
     }
-    copyText(text, function (ok) {
+    copyText(text, (ok) => {
       branchCmdStatusEl.textContent = ok
         ? "Copied."
         : "Copy failed — select the commands and copy them manually.";
     });
   });
 
-  reviewsAllOnEl.addEventListener("click", function () {
+  reviewsAllOnEl.addEventListener("click", () => {
     setAllReviews(true);
   });
-  reviewsAllOffEl.addEventListener("click", function () {
+  reviewsAllOffEl.addEventListener("click", () => {
     setAllReviews(false);
   });
 
-  suggestAgentEl.addEventListener("change", function () {
+  suggestAgentEl.addEventListener("change", () => {
     updateSuggestPreviewState();
     if (suggestAgentEl.value !== fileSignalName) {
       pendingSuggestions = [];
@@ -2889,30 +2848,30 @@
   promptPreviewBtnEl.addEventListener("click", loadPromptPreview);
   promptCopyBtnEl.addEventListener("click", copyPrompt);
 
-  jobsDecEl.addEventListener("click", function () {
+  jobsDecEl.addEventListener("click", () => {
     jobsEl.value = String(clampJobs(parseIntOr(jobsEl.value, 1) - 1));
     scheduleArgvPreview();
   });
-  jobsIncEl.addEventListener("click", function () {
+  jobsIncEl.addEventListener("click", () => {
     jobsEl.value = String(clampJobs(parseIntOr(jobsEl.value, 1) + 1));
     scheduleArgvPreview();
   });
 
-  livePauseBtnEl.addEventListener("click", function () {
-    if (!live || !live.running) {
+  livePauseBtnEl.addEventListener("click", () => {
+    if (!live?.running) {
       return;
     }
     liveControl(live.paused ? "resume" : "pause");
   });
-  liveFinishBtnEl.addEventListener("click", function () {
-    if (!live || !live.running) {
+  liveFinishBtnEl.addEventListener("click", () => {
+    if (!live?.running) {
       return;
     }
     liveStatusEl.textContent = "Finishing after current reviews…";
     liveControl("finish");
   });
-  liveStopBtnEl.addEventListener("click", function () {
-    if (!live || !live.running) {
+  liveStopBtnEl.addEventListener("click", () => {
+    if (!live?.running) {
       return;
     }
     if (!live.stopArmed) {
@@ -2922,7 +2881,7 @@
       // The relabel alone is not reliably announced on a focused button.
       var armedNote = "Press Stop again within 3 seconds to stop the run.";
       liveStatusEl.textContent = armedNote;
-      setTimeout(function () {
+      setTimeout(() => {
         if (liveStatusEl.textContent === armedNote) {
           liveStatusEl.textContent = "";
         }
@@ -2938,16 +2897,16 @@
     renderLive();
     liveControl("stop");
   });
-  liveBackBtnEl.addEventListener("click", function () {
+  liveBackBtnEl.addEventListener("click", () => {
     switchSection(lastConfigSection, true);
   });
-  liveFeedAllBtnEl.addEventListener("click", function () {
+  liveFeedAllBtnEl.addEventListener("click", () => {
     setLiveFeedFilter("all");
   });
-  liveFeedErrBtnEl.addEventListener("click", function () {
+  liveFeedErrBtnEl.addEventListener("click", () => {
     setLiveFeedFilter("err");
   });
-  liveFeedPauseBtnEl.addEventListener("click", function () {
+  liveFeedPauseBtnEl.addEventListener("click", () => {
     if (!live) {
       return;
     }
@@ -2960,18 +2919,18 @@
 
   launchBtnEl.addEventListener("click", askOrLaunch);
   dryRunBtnEl.addEventListener("click", dryRun);
-  resultCloseEl.addEventListener("click", function () {
+  resultCloseEl.addEventListener("click", () => {
     resultPanelEl.close();
   });
-  confirmCancelEl.addEventListener("click", function () {
+  confirmCancelEl.addEventListener("click", () => {
     confirmDialogEl.close();
   });
-  confirmGoEl.addEventListener("click", function () {
+  confirmGoEl.addEventListener("click", () => {
     confirmDialogEl.close();
     launchRun();
   });
-  argvCopyEl.addEventListener("click", function () {
-    copyText(argvPreviewEl.textContent || "", function (ok) {
+  argvCopyEl.addEventListener("click", () => {
+    copyText(argvPreviewEl.textContent || "", (ok) => {
       footerStatusEl.textContent = ok
         ? "Command copied."
         : "Copy failed: select the command and copy it manually.";
@@ -2988,7 +2947,7 @@
     await loadConfig();
     await syncLiveState();
     connectLive();
-    if (live && live.running) {
+    if (live?.running) {
       switchSection("live");
     }
   })();

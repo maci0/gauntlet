@@ -425,13 +425,8 @@ TEST_TIMEOUT ?= 60m
 # a safer name. The unwritable-scratch refusal still removes its log, because
 # that log records a run that never happened.
 #
-# The log belongs under `$(DIST)/` with cover's, not `$(TMPDIR)/`: a gate leg
-# runs on a fresh runner whose scratch directory dies with the job, while
-# `dist/` is the path the workflow uploads, so a per-package time kept only
-# under `$(TMPDIR)` was a record no later run could read, and every leg but
-# linux/sqlite kept none at all. One log per leg: CI runs one test target per
-# runner, and a local `test-pkg` after a whole-tree `test` overwrites it
-# rather than appending a second record nobody can tell apart.
+# Nested test targets share DIST. Check each private log before atomically
+# replacing the CI upload path with the last completed run.
 define RUN_TESTS
 	@speed=""; other=""; \
 	for w in $(TESTFLAGS); do \
@@ -448,9 +443,15 @@ define RUN_TESTS
 		echo "test: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) beside -race/-cover/-coverprofile/-covermode/-coverpkg/-gcflags/-asmflags/-ldflags/-toolexec/-asan/-msan/-pgo/-overlay/-buildmode/-tags/-exec/-short/-cpu/-fuzz times a build that is not the shipped mode, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
 		exit 1; \
 	fi; \
-	log="$(DIST)/test.log"; started=$$(date +%s); \
+	kept_log="$(DIST)/test.log"; \
+	log=$$(mktemp "$$kept_log.XXXXXXXX") || exit 1; \
+	trap ' \
+		rm -f "$$log.status"; \
+		if [ -f "$$log" ]; then mv -f "$$log" "$$kept_log" || exit 1; fi; \
+	' 0; \
+	started=$$(date +%s); \
 	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -v -timeout=$(TEST_TIMEOUT) -run '$(RUN)' $(1) 2>&1; \
-	echo $$? >"$$log.status"; } | tee "$$log"; \
+	echo $$? >"$$log.status"; } | tee "$$log" || exit 1; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
 	elapsed=$$(( $$(date +%s) - started )); \
 	echo "test: elapsed $${elapsed}s started $${started} (package $(1) TAGS='$(TAGS)' RUN='$(RUN)')" >>"$$log" 2>/dev/null || true; \
@@ -458,9 +459,9 @@ define RUN_TESTS
 		''|*[!0-9]*) \
 			echo "test: the test scratch directory $(TMPDIR) is not writable, so this run reported nothing to check" >&2; \
 			echo "test: point TMPDIR at a disk-backed directory you own, on the make command line: make $(1) TMPDIR=/path/to/scratch" >&2; \
-			rm -f "$$log" "$$log.status"; exit 1 ;; \
+			rm -f "$$log"; exit 1 ;; \
 	esac; \
-	if [ "$$rc" -ne 0 ]; then echo "test: kept per-package times in $$log (elapsed $${elapsed}s)" >&2; rm -f "$$log.status"; exit "$$rc"; fi; \
+	if [ "$$rc" -ne 0 ]; then echo "test: kept per-package times in $$kept_log (elapsed $${elapsed}s)" >&2; exit "$$rc"; fi; \
 	notests=$$(grep -c '^ok.*\[no tests to run\]' "$$log" 2>/dev/null || true); \
 	rantests=$$(grep -c '^ok' "$$log" 2>/dev/null || true); \
 	if [ -n "$(RUN)" ] && [ "$$notests" -lt "$$rantests" ]; then :; \
@@ -473,15 +474,14 @@ define RUN_TESTS
 		else \
 			echo "test: list the tests this build selects with: go test $(GOTAGS) -list '.*' $(1)" >&2; \
 		fi; \
-		echo "test: kept per-package times in $$log (elapsed $${elapsed}s)" >&2; rm -f "$$log.status"; exit 1; \
+		echo "test: kept per-package times in $$kept_log (elapsed $${elapsed}s)" >&2; exit 1; \
 	fi; \
 	skipped=$$(awk '/^[[:space:]]*--- SKIP:/ { n++ } END { print n + 0 }' "$$log"); \
 	if [ "$$skipped" -ne 0 ]; then \
 		echo "test: $$skipped test(s) skipped in this run (--- SKIP:): a gate that passed over them is not evidence they pass" >&2; \
 		grep -E '^[[:space:]]*--- SKIP:' "$$log" >&2 || true; \
 	fi; \
-	echo "test: kept per-package times in $$log (elapsed $${elapsed}s)"; \
-	rm -f "$$log.status"
+	echo "test: kept per-package times in $$kept_log (elapsed $${elapsed}s)"
 endef
 
 # A per-package target that silently ran the whole tree would be the slow loop
@@ -1021,7 +1021,7 @@ BIOME = npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes @biomejs/
 .PHONY: check-web fmt-web
 check-web fmt-web: | test-tmpdir
 check-web: ## lint web assets and check formatting with Biome
-	$(BIOME) check --diagnostic-level=error
+	$(BIOME) check --error-on-warnings
 fmt-web: ## format web assets with Biome
 	$(BIOME) format --write
 

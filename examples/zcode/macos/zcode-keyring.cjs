@@ -12,7 +12,8 @@ const { registerHooks } = require("node:module");
 const { pathToFileURL } = require("node:url");
 
 if (typeof registerHooks === "function") {
-  const loader = "/Applications/ZCode.app/Contents/Resources/app.asar/node_modules/@napi-rs/keyring/index.js";
+  const loader =
+    "/Applications/ZCode.app/Contents/Resources/app.asar/node_modules/@napi-rs/keyring/index.js";
   registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === "@napi-rs/keyring") {

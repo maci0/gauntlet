@@ -182,7 +182,7 @@ func TestSiteScreenshotIsSizedForItsColumn(t *testing.T) {
 			t.Errorf("%s differs from dashboard.png by %d per sampled pixel on average (channel sum), want at most 12: it is not the dashboard scaled to its name", name, int(mean))
 		}
 	}
-	indexHTML := readSiteFile(t, "index.html")
+	indexHTML := siteMarkup(readSiteFile(t, "index.html"))
 	shot := siteShotImgRe.FindString(indexHTML)
 	if shot == "" {
 		t.Fatal("the dashboard screenshot is gone from the page")
@@ -488,7 +488,7 @@ func TestSiteMarksDrawMirroredRowOnce(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reading assets/%s: %v", tc.file, err)
 		}
-		svg := string(b)
+		svg := siteMarkup(string(b))
 		if n := strings.Count(svg, "<polygon"); n == 0 {
 			t.Errorf("%s declares no polygons, so the mirrored-row check did not run", tc.name)
 		}
