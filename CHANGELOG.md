@@ -29,6 +29,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   controls read without a known `section` is `400` instead of the Reviews
   menu, and a write to a shell asset is `405`, as the sibling routes
   already refused missing fields and wrong verbs.
+- A retried web launch no longer starts the run twice: `POST /api/v1/runs`
+  honors an `Idempotency-Key` header, replaying the first `202` for the
+  same key and argv and refusing the same key for a different argv with
+  `409`. The page sends one key per Start click.
 - `gauntlet web` no longer reads a partial or non-finite usage-limit field
   (`80abc`, `1e400`) as a percent, and a live token rate no longer goes
   negative on a shrunken cumulative report.

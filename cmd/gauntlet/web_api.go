@@ -6,10 +6,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -399,9 +401,97 @@ func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// webLaunchRecord is one accepted launch's idempotency ledger entry: the
+// fingerprint of the argv it launched and the response body it returned.
+// A repeat of the same Idempotency-Key with the same argv replays that
+// response without launching again; with a different argv it is refused,
+// because the key already names a different logical operation.
+type webLaunchRecord struct {
+	fingerprint [32]byte
+	status      int
+	body        []byte
+}
+
+const (
+	// webLaunchKeyMax bounds one Idempotency-Key; a longer value is
+	// refused rather than truncated into a collision.
+	webLaunchKeyMax = 128
+	// webLaunchLedgerMax bounds the dedup ledger. Entries expire in
+	// arrival order past it, so the state a retry can reach is bounded
+	// by construction: a key older than the last 128 launches is a new
+	// launch again, which is the documented retention window.
+	webLaunchLedgerMax = 128
+)
+
+func fingerprintArgv(argv []string) [32]byte {
+	h := sha256.New()
+	for _, a := range argv {
+		fmt.Fprintf(h, "%d:%s\x00", len(a), a)
+	}
+	var fp [32]byte
+	copy(fp[:], h.Sum(nil))
+	return fp
+}
+
+// launchReplay reports what a repeat of key must answer, under s.mu. It
+// returns handled=false when key is empty (no dedup requested) or names
+// no recorded launch. A matching fingerprint replays the recorded
+// response; a mismatched one is a 409, the same refusal a keyed retry of
+// a different operation gets everywhere.
+func (s *webServer) launchReplay(key string, fp [32]byte) (status int, body []byte, handled bool, conflict bool) {
+	if key == "" {
+		return 0, nil, false, false
+	}
+	rec, ok := s.launches[key]
+	if !ok {
+		return 0, nil, false, false
+	}
+	if rec.fingerprint != fp {
+		return http.StatusConflict, nil, true, true
+	}
+	return rec.status, rec.body, true, false
+}
+
+// recordLaunch stores one accepted launch under its key, evicting the
+// oldest entries past webLaunchLedgerMax. Caller holds s.mu and has
+// already claimed the single-flight slot.
+func (s *webServer) recordLaunch(key string, fp [32]byte, status int, body []byte) {
+	if key == "" {
+		return
+	}
+	if s.launches == nil {
+		s.launches = make(map[string]webLaunchRecord)
+	}
+	if _, dup := s.launches[key]; !dup {
+		s.launchSeq = append(s.launchSeq, key)
+	}
+	s.launches[key] = webLaunchRecord{fingerprint: fp, status: status, body: body}
+	for len(s.launchSeq) > webLaunchLedgerMax {
+		oldest := s.launchSeq[0]
+		s.launchSeq = slices.Delete(s.launchSeq, 0, 1)
+		delete(s.launches, oldest)
+	}
+}
+
+// writeWebLaunchResponse writes a recorded launch response verbatim: the
+// bytes are the exact envelope the first attempt returned, so a replay is
+// indistinguishable from the lost original.
+func writeWebLaunchResponse(w http.ResponseWriter, status int, body []byte) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
 func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeWebMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if len(key) > webLaunchKeyMax {
+		writeWebError(w, http.StatusBadRequest, "Idempotency-Key too long")
 		return
 	}
 	st, ok := decodeWebState(w, r)
@@ -428,7 +518,22 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 	// are not supported. Claim the slot and validate (purely) under the
 	// same lock acquisition; the goroutine's own full parse registers
 	// agents for the run itself.
+	fp := fingerprintArgv(argv)
 	s.mu.Lock()
+	// A retry of a launch that already landed replays its acceptance
+	// whether the run is still going or long finished: the 202 was the
+	// operation, and a second execution would start the reviews again.
+	// Checking before the single-flight refusal keeps an in-progress
+	// retry distinguishable from a genuinely new launch.
+	if status, body, handled, conflict := s.launchReplay(key, fp); handled {
+		s.mu.Unlock()
+		if conflict {
+			writeWebError(w, http.StatusConflict, "Idempotency-Key already used for a different launch")
+			return
+		}
+		writeWebLaunchResponse(w, status, body)
+		return
+	}
 	if s.running {
 		s.mu.Unlock()
 		writeWebError(w, http.StatusConflict, "a run is already in progress")
@@ -454,6 +559,17 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 	webRun.cancelFn = nil
 	webRun.mu.Unlock()
 	s.running = true
+	var acceptedBody []byte
+	if key != "" {
+		// Record under the same lock acquisition that claimed the slot,
+		// so a concurrent duplicate cannot slip between the claim and
+		// the ledger entry. The body is the exact envelope written
+		// below; a replay returns it verbatim.
+		data, _ := json.Marshal(map[string]any{"accepted": true, "argv": argv})
+		acceptedBody, _ = json.Marshal(webEnvelope{Code: 0, Msg: "success", Data: json.RawMessage(data)})
+		acceptedBody = append(acceptedBody, '\n')
+		s.recordLaunch(key, fp, http.StatusAccepted, acceptedBody)
+	}
 	s.mu.Unlock()
 
 	go func() {
@@ -479,6 +595,10 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintf(s.out, "gauntlet web: run finished (exit %d)\n", code)
 		}
 	}()
+	if acceptedBody != nil {
+		writeWebLaunchResponse(w, http.StatusAccepted, acceptedBody)
+		return
+	}
 	writeWebJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "argv": argv})
 }
 

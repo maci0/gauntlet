@@ -98,10 +98,18 @@ type webServer struct {
 
 	// mu guards running (the single-flight launch slot) and serializes
 	// the dry-run pipeline. Plain argv validation is pure (parseFlagsMode
-	// without agent configure) and needs no lock.
+	// without agent configure) and needs no lock. It also guards
+	// launches, the Idempotency-Key ledger for POST /api/v1/runs.
 	mu      sync.Mutex
 	running bool
 	out     io.Writer
+
+	// launches deduplicates launches by Idempotency-Key: a retry of a
+	// launch whose 202 was lost (proxy, browser retry, double-click)
+	// replays the original acceptance instead of starting a second run
+	// once the first has finished. Guarded by mu.
+	launches  map[string]webLaunchRecord
+	launchSeq []string
 
 	// logLine, when set, receives one structured line per completed
 	// request (see logWebRequest); nil discards. tests set it to capture.

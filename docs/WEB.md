@@ -245,7 +245,7 @@ Phase 3 routes stay unadvertised until they exist.
 | `POST /config/suggest-preview` | file-signal suggestions `{name, reason, weight}` for the current selection's pool |
 | `POST /runs/argv` `{state}` | the builder's argv + blocked reason for a form state, parser-validated, plus `dirty`, the tree probe that reason came from |
 | `POST /runs/dry-run` `{state}` | planned-schedule output for the built argv (buffer-replicated pipeline, never `run()`) |
-| `POST /runs` `{state}` | build argv, validate with the flag parser (pure mode), launch via `run(argv)` in a goroutine; `202 {accepted, argv}`, `409` single-flight, `400` on any refusal |
+| `POST /runs` `{state}` | build argv, validate with the flag parser (pure mode), launch via `run(argv)` in a goroutine; `202 {accepted, argv}`, `409` single-flight, `400` on any refusal. Optional `Idempotency-Key` header: a retry with the same key and argv replays the original `202` instead of launching twice (the ledger keeps the last 128 keys); the same key with a different argv is `409`. The page mints one key per Start click |
 | `GET /runs/current` | live state: running, finishing, paused, argv, run id, last exit code |
 | `GET /runs/current/events` | SSE stream: raw `runner.Event` JSON, plus `web_meta` (run id/paused) and `web_done` (exit code) control frames |
 | `POST /runs/current/pause`, `/resume` | pause or resume dispatch, letting active reviews finish |

@@ -2621,7 +2621,21 @@
     launchBusy = true;
     renderBlocked();
     footerStatusEl.textContent = "Starting…";
-    apiPost("/api/v1/runs", { state: collectState() })
+    // One key per Start click: a retry of this POST after a lost response
+    // replays the server's acceptance instead of starting the run twice.
+    // A fresh click (launchBusy cleared) mints a new key.
+    var launchKey =
+      window.crypto && crypto.randomUUID
+        ? crypto.randomUUID()
+        : "launch-" + Date.now() + "-" + Math.random().toString(36).slice(2);
+    apiFetch("/api/v1/runs", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": launchKey,
+      },
+      body: JSON.stringify({ state: collectState() }),
+    })
       .then(
         (data) => {
           resetLiveForLaunch(data?.argv || []);
