@@ -1,9 +1,7 @@
 # gauntlet: project conventions
 
 The Go implementation of gauntlet, dispatching bundled review prompts to installed AI
-coding agents, which apply fixes to the working tree.
-`TAGS=notoktop` drops transcript reading; `TAGS=` keeps transcript reading
-but drops the sqlite driver (see `cmd/gauntlet/help_sqlite.go`).
+coding agents, which apply fixes to the working tree. `TAGS` selects the tag set (`sqlite` by default): `TAGS=notoktop` drops transcript (toktop) reading but keeps the sqlite driver reporting crush usage; `TAGS=` keeps transcript reading but drops the sqlite driver. See `cmd/gauntlet/help_sqlite.go`.
 
 ## Rules that are not style preferences
 
@@ -15,18 +13,23 @@ but drops the sqlite driver (see `cmd/gauntlet/help_sqlite.go`).
   Those are the only modes, and each keeps the invariant: no flag lets two
   agents share a tree. Every checkout a run cuts lives under
   `.gauntlet/worktrees` in the reviewed repository, gitignored, and no run
-  cuts one elsewhere: the per-review and lane checkouts, the base snapshot
-  a stacked run reads prompts from (`AddSnapshotWorktree`, cut in
+  cuts one elsewhere: the per-review, lane (`AddWorktree`, including
+  `--split` copies in lanes), conflict-resolution, and upstream-merge
+  checkouts, the retained stacked-PR checkout a later `--max-loops` round
+  reuses, the base snapshot a
+  stacked run reads prompts from (`AddSnapshotWorktree`, cut in
   `cmd/gauntlet/stack_preflight.go`), detached at the fetched base so an
   uncommitted or local-only `*-review.md` cannot steer a run that publishes
-  remote-based work, the detached landing checkout (`MergePinned`) a
-  `--jobs-target` land cuts, the merge-into scratch checkout (`MergeInto`),
-  and the one-shot scratch checkouts the conflict and upstream steps cut
-  (`AddWorktree`). The other paths it writes are `.gauntlet.lock` at the
-  reviewed tree's root and the journal under `GAUNTLET_HOME`
-  (`~/.local/state/gauntlet/runs` by default).
-- **Never fake data in the dashboard.** Missing is missing (`n/a`, `~`), an
-  unlit meter shows its remainder, and no series is smoothed or interpolated.
+  remote-based work, the detached landing checkout
+  (`MergePinned`) a `--jobs-target` land cuts, and the merge-into scratch
+  checkout (`MergeInto`). The other paths a run writes are `.gauntlet.lock`
+  at the reviewed tree's root and the journal under the state directory
+  (`GAUNTLET_HOME`, else `$XDG_STATE_HOME/gauntlet`, else
+  `~/.local/state/gauntlet`; its `runs/` subdirectory by default).
+- **Never fake data in the dashboard.** Missing shows as `n/a` (an unlit
+  meter shows its remainder); a live rate is the weighted blend of measured
+  samples, never invented, copied, or reconstructed. Deleting the blend is
+  a behaviour change, not a cleanup.
 - **Containment is prompt text plus process discipline.** Changing the rule
   files in `internal/prompt/rules/` changes what agents are allowed to do:
   treat those files as security-relevant.
@@ -46,8 +49,9 @@ but drops the sqlite driver (see `cmd/gauntlet/help_sqlite.go`).
   `--jobs-target` landing ref), namespaced `gauntlet/...` (`refs/gauntlet/
   jobs-target/<branch>` parks a landing while its branch is checked out) and
   `review/...` so a reviewed repository can list and delete them as a set.
-  That is why a stacked PR body names its base branch: the
-  reader has to check it out, and GitHub prints it above the diff either way.
+  A stacked PR body names the branch it stacks on: layers publish
+  sequentially, `gh pr create` still needs a base, and the body is the
+  human-readable chain record.
 - **A conflicting merge is resolved or keeps its branch.** The conflict step
   may hand it to an agent in a scratch checkout; what comes back unresolved
   stays on its branch. Losing a review's entire output silently is worse than
@@ -62,45 +66,48 @@ but drops the sqlite driver (see `cmd/gauntlet/help_sqlite.go`).
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the release workflow.
 
 - `make doctor` reports every missing prerequisite in one run, each with the
-  target that needs it. Add any new target prerequisite to this check in the
-  same change.
+  target that needs it. `make doctor-core` (what `make setup` gates on, and
+  the default goal's set: build/check/test) skips the screenshot, release,
+  and script-lint prerequisites. Any target that gains a prerequisite must
+  name it in the `doctor` recipe in the same change;
+  `TestMakefileDoctorPreflightsEveryPrerequisite` holds the recipe to its items.
 - `make check` requires an empty `go mod tidy -diff`, checks formatting without
   rewriting, then runs `go fix -diff`, `go vet`, and staticcheck under
-  `sqlite`, bare, and `notoktop` tags. Use `make fmt` for formatting; apply
-  Go fixes under the tag set that reported them. Staticcheck is fetched
-  with `go run` at `STATICCHECK_VERSION`, pinned only in the Makefile.
+  `sqlite`, bare, and `notoktop` tags. Use `make fmt` (`gofmt -s -w`) for
+  formatting; apply Go fixes under the tag set that reported them. Staticcheck
+  runs with `go run` at `STATICCHECK_VERSION`, pinned only in the Makefile.
 - `make ci` runs `make check` and `make test` for the selected `TAGS` (default
   `sqlite`). CI also tests all three tag sets on Linux and macOS, scripts,
   coverage, release artifacts, smoke checks, and reproducibility.
-- `make verify` runs `make check`, `make check-scripts`, and tests under all
-  three tag sets. It excludes coverage and the release checks.
+- `make verify` must pass before you push: `make check`, `make check-scripts`,
+  and tests under all three tag sets. It excludes coverage and the release
+  checks. `make ci` alone does not run the scripts lint or the bare/notoktop
+  suites.
 - `make check-scripts` runs version-pinned ruff, `ty check` (with rich's
   type information, every rule at error), and yamllint `--strict` through
   uvx, plus shellcheck and `node --check` from PATH, the pinned wrangler's
   site dry run, and pinned Biome (`make check-web`, through npx). Rules
-  live in `pyproject.toml` and `.yamllint`. Locally, shellcheck and node
-  version drift warn rather than fail; CI fails on a node pin mismatch.
-  `make fmt-scripts` applies ruff formatting and `make fmt-web` (Biome).
-- `make check-workflow-shell`, also part of `check-scripts`, extracts every
-  workflow `run:` step under `TMPDIR` and shellchecks it (a `|` block and a
-  one-line command; a folded `>` body is refused by name, and finding no
-  body fails), so a new workflow step needs no Makefile change.
-- `make check-readme-shell`, also part of `check-scripts`, extracts every
-  fenced `sh` block in `README.md` under `TMPDIR` and shellchecks it under
-  `-s sh`; finding no block fails.
+  live in `pyproject.toml` and `.yamllint`. `make check-workflow-shell`
+  (folded `>` `run:` bodies refused by name) and `make check-readme-shell`
+  are part of it, so a new workflow step or README `sh` block needs no
+  Makefile change. Locally, shellcheck and node version drift warn rather
+  than fail; CI fails on a node pin mismatch. `make fmt-scripts` applies
+  ruff formatting and `make fmt-web` (Biome).
 - `make vuln` scans dependencies for reachable vulnerabilities with the
   pinned `GOVULNCHECK_VERSION`; run it when a change touches `go.mod`,
-  `go.sum`, or a Go source file (the `vulnscan` workflow does the same).
+  `go.sum`, a Go or assembly source file, an embedded prompt/rule or web
+  asset, the Makefile, `.go-version`, or a workflow (the `vulnscan`
+  workflow triggers on the same paths).
 - `make test RUN=TestName` runs the suite with race detection and shuffled order.
   `make test-pkg PKG=./internal/prompt [RUN=TestName]` selects one package;
   `make test-fast PKG=...` omits race detection for the edit loop.
-- `make cover` enforces `COVER_MIN`. Local machines with agent CLIs installed
-  can read about two points above CI. Raise the floor when CI supports it;
-  never lower it to fit a change.
-- Run `make dist`, `make artifacts`, `make smoke`, and `make repro` when changing
-  release recipes. Artifacts require the exact Go release (`make toolchain`),
-  rather than the language minimum accepted by `make check`. Repro builds
-  twice from separate trees; `make release` also requires `make clean-tree`.
+- `make cover` enforces `COVER_MIN`. Raise the floor only when CI supports
+  it; never lower it to fit a change.
+- Run `make dist`, `make artifacts VERSION=ci`, `make smoke VERSION=ci`, and
+  `make repro` when changing release recipes. Artifacts require the exact Go
+  release (`make toolchain`), rather than the language minimum accepted by
+  `make check`. Repro builds twice from separate trees; `make release` also
+  requires `make clean-tree`.
 - Tests must use a disk-backed scratch directory outside this repository's
   ignored paths, or prompt discovery sees its own fixtures as ignored.
   The Makefile sets `TMPDIR` to `$(HOME)/.cache/gauntlet/test` and unexports
@@ -137,10 +144,10 @@ back, so no cell is transcribed by hand.
 - Every `.go` file opens with the two-line header
   (`// Copyright (C) 2026 Marcel W. Wysocki`, then
   `// SPDX-License-Identifier: AGPL-3.0-or-later`), which
-  `TestEveryGoFileCarriesTheLicenseHeader` holds every file to, the way
-  ruff's `CPY` rule holds the scripts. Text is LF
-  (`.gitattributes`), and the runner needs POSIX process groups, `flock`,
-  `O_NOFOLLOW`, and `execve`, so Linux and macOS only.
+  `TestEveryGoFileCarriesTheLicenseHeader` holds every file to (the year is
+  any four digits; ruff's `CPY` rule holds the scripts the same way). Text is
+  LF (`.gitattributes`), and the runner needs POSIX process groups, `flock`,
+  `O_NOFOLLOW`, and `syscall.Exec`, so Linux and macOS only.
 - A direct module in `go.mod` must be a tagged release, imported by a non-test
   file, allowed for its import sites in `directModuleSites`, licensed MIT or
   BSD-3-Clause, and named in the tables under `## External dependencies` in
@@ -167,14 +174,16 @@ back, so no cell is transcribed by hand.
   reference, not ground truth. `--detail` prints the per-directory misses. The
   script builds through `make build` and keeps its binary under `.scratch/`,
   gitignored, rather than the system temp dir.
-- `assets/dashboard.png` and `assets/launcher.png` are the README's
-  screenshots, regenerated by `scripts/shots.sh` from the renderer's own
-  output: `internal/ui/shots_test.go` writes the `.ansi` frames and nothing
-  else does, and the script exports and rasterizes them. Refresh them when
-  the screen changes shape; the script needs bash, uv, chromium, ImageMagick,
-  ffmpeg (for the site's lossless WebP screenshot twins), fontconfig
-  (`fc-match`), and the DejaVu Sans Mono and MesloLGS Nerd Font Mono faces
-  `render.py` names, and nothing else in the build reads them.
+- `assets/dashboard.png` and `assets/launcher.png` (and their resized
+  variants, the WebP/AVIF twins, and the copies under `site/public/`) are the
+  README's and site's screenshots, regenerated by `scripts/shots.sh` from the
+  renderer's own output: `internal/ui/shots_test.go` writes the `.ansi`
+  frames and nothing else does, and the script exports and rasterizes them.
+  Refresh them when the screen changes shape; the script needs bash, uv,
+  chromium, ImageMagick (`magick` or `convert`), ffmpeg (for the site's
+  lossless WebP twins; AVIF needs `libaom-av1`), fontconfig (`fc-match`),
+  and the DejaVu Sans Mono and MesloLGS Nerd Font Mono faces
+  `scripts/shots/render.py` names, and nothing else in the build reads them.
 - `docs/THREAT_MODEL.md` carries a `Last reviewed: <date> against commit
   <sha>` stamp. Its `Makefile:<line>` pointers are checked against the named
   target by `TestDocsPointAtTheMakefileLineTheyName`
