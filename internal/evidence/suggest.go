@@ -129,7 +129,15 @@ func skipDir(name string) bool {
 		return true
 	}
 	version, msvc := strings.CutPrefix(name, "msvc")
-	return msvc && version != "" && strings.Trim(version, "0123456789") == ""
+	if !msvc || version == "" {
+		return false
+	}
+	for i := 0; i < len(version); i++ {
+		if version[i] < '0' || version[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // sourceExts identify code. Their heads and selected package/build manifests

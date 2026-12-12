@@ -297,19 +297,41 @@ func keyValues(s string) (map[string]string, error) {
 func parseTraceparent(s string) (trace, parent string, ok bool) {
 	s = strings.TrimSpace(s)
 	f := strings.Split(s, "-")
-	if len(f) < 4 || len(f[0]) != 2 || f[0] == "ff" || !isHex(f[0]) ||
+	if len(f) < 4 || len(f[0]) != 2 || f[0] == "ff" || !isLowerHex(f[0]) ||
 		(f[0] == "00" && len(f) != 4) || len(f[1]) != 32 || len(f[2]) != 16 || len(f[3]) != 2 {
 		return "", "", false
 	}
-	if !isHex(f[1]) || !isHex(f[2]) || !isHex(f[3]) ||
-		strings.Trim(f[1], "0") == "" || strings.Trim(f[2], "0") == "" {
+	if !isLowerHex(f[1]) || !isLowerHex(f[2]) || !isLowerHex(f[3]) ||
+		isAllZero(f[1]) || isAllZero(f[2]) {
 		return "", "", false
 	}
 	return f[1], f[2], true
 }
 
-func isHex(s string) bool {
-	return strings.Trim(s, "0123456789abcdef") == ""
+// isAllZero reports whether s is non-empty and every byte is '0'.
+func isAllZero(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '0' {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+// isLowerHex reports whether s is non-empty and every byte is a lowercase
+// hex digit. Traceparent requires lowercase (W3C); git OIDs accept upper
+// case, so gitx's isHex is a different predicate under a similar name.
+func isLowerHex(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // newID returns n random bytes as lowercase hex.
