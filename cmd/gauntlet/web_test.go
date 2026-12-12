@@ -1061,9 +1061,9 @@ func TestWebTargetsFocusAndNames(t *testing.T) {
 // visual-only help beside it (SC 1.3.1, 3.3.2): the paragraph under each
 // label carries its own id and the control names it, so a screen reader
 // announces the label with its help rather than the label alone. The
-// header Repository field has no such paragraph and must not gain a
-// dangling reference, and the skip link target is focusable so
-// activating it moves focus there (SC 2.4.1).
+// header Repository field carries a visually-hidden description that its
+// error banner joins when an error is shown, and the skip link target
+// is focusable so activating it moves focus there (SC 2.4.1).
 func TestWebOptionDescriptionsAreProgrammatic(t *testing.T) {
 	raw, err := webAssets.ReadFile("webassets/index.html")
 	if err != nil {
@@ -1078,8 +1078,18 @@ func TestWebOptionDescriptionsAreProgrammatic(t *testing.T) {
 			t.Errorf("the %s control does not name its description: a visual-only paragraph is help a screen reader never hears", id)
 		}
 	}
-	if strings.Contains(html, "dirInputHint") {
-		t.Error("the Repository field gained a description reference with no paragraph behind it")
+	if !strings.Contains(html, `id="dirInputHint"`) || !strings.Contains(html, `aria-describedby="dirInputHint"`) {
+		t.Error("the Repository field lost its programmatic description: the error banner joins it on failure")
+	}
+	for _, want := range []string{`id="promptStatus" class="hint" role="status" tabindex="-1"`, `id="suggestStatus" class="hint" role="status" tabindex="-1"`, `id="errorText" tabindex="-1"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html lost %q: a status named as a focus landing must stay focusable (SC 2.4.3)", want)
+		}
+	}
+	for _, th := range []string{"<th scope=\"col\">Include</th>", "<th scope=\"col\" class=\"num\">Tok/s</th>"} {
+		if !strings.Contains(html, th) {
+			t.Errorf("index.html lost %q: table headers must carry their scope (SC 1.3.1)", th)
+		}
 	}
 	if !strings.Contains(html, `id="main" tabindex="-1"`) {
 		t.Error("the skip link target is not focusable: activating it must move keyboard focus into main (SC 2.4.1)")
@@ -1122,6 +1132,28 @@ func TestWebPauseAndFeedEmptyStateGiveFeedback(t *testing.T) {
 	// reader's place (SC 2.4.3, 2.2.2).
 	if strings.Contains(string(js), "liveFeedEl.textContent = \"\";\n    var shown") {
 		t.Error("app.js rebuilds the whole live feed on every render, destroying focus and reading position (SC 2.4.3)")
+	}
+}
+
+func TestWebBusyDisableKeepsFocusAndErrorsNameTheirField(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(js)
+	for _, want := range []string{
+		"function disableKeepingFocus(el, statusEl)",
+		"document.activeElement === el",
+		"disableKeepingFocus(promptPreviewBtnEl, promptStatusEl)",
+		"disableKeepingFocus(suggestPreviewBtnEl, suggestStatusEl)",
+		"disableKeepingFocus(reloadConfigEl, errorTextEl)",
+		`dirInputEl.setAttribute("aria-invalid", "true")`,
+		`dirInputEl.setAttribute("aria-describedby", "dirInputHint errorText")`,
+		`dirInputEl.removeAttribute("aria-invalid")`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("app.js lost %q: disabling a focused control must move focus to its status line, and a config error must name its field (SC 2.4.3, 3.3.1)", want)
+		}
 	}
 }
 

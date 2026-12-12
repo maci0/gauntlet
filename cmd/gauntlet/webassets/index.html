@@ -29,6 +29,11 @@
           autocomplete="off"
           spellcheck="false"
           placeholder="/path/to/repository"
+          aria-describedby="dirInputHint"
+        >
+        <span id="dirInputHint" class="visually-hidden"
+          >Path to the repository to review. Choosing Reload config reads it. An unreadable path is
+          reported here and in the banner below.</span
         >
         <button id="reloadConfig" type="submit">Reload config</button>
       </form>
@@ -41,8 +46,8 @@
       </p>
       <ul id="configWarnings" class="config-warnings" hidden></ul>
       <div id="errorBanner" class="banner" role="alert" hidden>
-        <span id="errorText"></span>
-        <button id="errorDismiss" type="button">Dismiss</button>
+        <span id="errorText" tabindex="-1"></span>
+        <button id="errorDismiss" type="button" aria-label="Dismiss error">Dismiss</button>
       </div>
     </header>
 
@@ -110,7 +115,7 @@
                 <span class="hint">Selects the ticked reviews and clears every other review.</span>
               </div>
             </div>
-            <p id="suggestStatus" class="hint" role="status"></p>
+            <p id="suggestStatus" class="hint" role="status" tabindex="-1"></p>
 
             <div class="opt">
               <div class="opt-text">
@@ -190,10 +195,10 @@
           <table class="agents">
             <thead>
               <tr>
-                <th>Include</th>
-                <th>Agent</th>
-                <th>Model</th>
-                <th>Effort</th>
+                <th scope="col">Include</th>
+                <th scope="col">Agent</th>
+                <th scope="col">Model</th>
+                <th scope="col">Effort</th>
               </tr>
             </thead>
             <tbody id="agentRows"></tbody>
@@ -706,7 +711,7 @@
                 <button id="liveRerunBtn" type="button" class="primary" hidden>Run again</button>
               </div>
             </div>
-            <p id="liveStatus" class="run-note" role="status"></p>
+            <p id="liveStatus" class="run-note" role="status" tabindex="-1"></p>
 
             <details id="liveControls" class="suggest" hidden>
               <summary>Live controls</summary>
@@ -743,7 +748,7 @@
                   <button type="button" id="controlFeed" hidden>Show worker feed</button>
                 </div>
               </form>
-              <p id="controlStatus" role="status"></p>
+              <p id="controlStatus" role="status" tabindex="-1"></p>
               <textarea id="controlCommand" aria-label="Run command" readonly hidden></textarea>
               <div id="controlDetails" class="hint"></div>
               <details>
@@ -791,13 +796,13 @@
                 <table class="lanes">
                   <thead>
                     <tr>
-                      <th>Agent</th>
-                      <th>Working on</th>
-                      <th class="num">Time</th>
-                      <th class="num">Done</th>
-                      <th class="num">Failed</th>
-                      <th class="num">Tokens</th>
-                      <th class="num">Tok/s</th>
+                      <th scope="col">Agent</th>
+                      <th scope="col">Working on</th>
+                      <th scope="col" class="num">Time</th>
+                      <th scope="col" class="num">Done</th>
+                      <th scope="col" class="num">Failed</th>
+                      <th scope="col" class="num">Tokens</th>
+                      <th scope="col" class="num">Tok/s</th>
                     </tr>
                   </thead>
                   <tbody id="liveAgentsBody"></tbody>
@@ -868,7 +873,7 @@
           <button id="promptCopyBtn" type="button" disabled>Copy prompt</button>
         </div>
         <pre id="promptOutput" class="block" hidden tabindex="0"></pre>
-        <p id="promptStatus" class="hint" role="status"></p>
+        <p id="promptStatus" class="hint" role="status" tabindex="-1"></p>
       </aside>
     </div>
 
@@ -883,7 +888,7 @@
         </div>
       </div>
       <div class="launch-actions">
-        <span id="footerStatus" class="hint" role="status"></span>
+        <span id="footerStatus" class="hint" role="status" tabindex="-1"></span>
         <button id="dryRunBtn" type="button">Dry run</button>
         <button id="launchBtn" type="button" class="primary">Start run</button>
       </div>

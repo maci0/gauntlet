@@ -1653,12 +1653,13 @@ func (m *model) footerKeys(scrollable bool) []keyHint {
 	// fitted unconditionally on a narrow line costs a reading its place.
 	// Below that width the help overlay still names m, which is the route
 	// that screen already had; at ordinary widths the stop is named on the
-	// screen that moves.
+	// screen that moves. The fallback (scrollable=false) names it too:
+	// its repaint still moves ten times a second.
 	still := "still"
 	// motionOff is three env reads; the label only matters when the m
-	// segment is actually appended below (!done && scrollable && w>=120),
-	// and only against a held override. Both gates verbatim.
-	if !m.done && scrollable && m.w >= 120 && motionStillOverride.Load() && !motionOff() {
+	// segment is actually appended below, and only against a held
+	// override. Both gates verbatim.
+	if !m.done && motionStillOverride.Load() && !motionOff() {
 		still = "motion"
 	}
 	if scrollable {
@@ -1669,6 +1670,14 @@ func (m *model) footerKeys(scrollable bool) []keyHint {
 		keys = append(keys, keyHint{"f", f})
 	}
 	if !m.done && scrollable && m.w >= 120 {
+		keys = append(keys, keyHint{"m", still})
+	}
+	if !m.done && !scrollable {
+		// The fallback repaints ten times a second (the elapsed clock and
+		// meters move) even though no glyph turns, so the stop must be
+		// named there too: a key that exists but is named nowhere below
+		// 120 columns is a stop a reader on a moving screen cannot find
+		// (SC 2.2.2). It sits last, so a narrow line drops it first.
 		keys = append(keys, keyHint{"m", still})
 	}
 	return keys

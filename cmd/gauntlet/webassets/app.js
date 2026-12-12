@@ -3,6 +3,17 @@
     return document.getElementById(id);
   }
 
+  // Disabling the focused control drops focus to the page body, stranding a
+  // keyboard reader (SC 2.4.3). Busy states disable their own button on every
+  // click-send path, so route those disables through here and move focus
+  // somewhere named and stable: the status line that says what is happening.
+  function disableKeepingFocus(el, statusEl) {
+    if (document.activeElement === el && statusEl) {
+      statusEl.focus();
+    }
+    el.disabled = true;
+  }
+
   var metaVersionEl = $("metaVersion");
   var protocolVersionEl = $("protocolVersion");
   var dirFormEl = $("dirForm");
@@ -296,11 +307,18 @@
   function showError(message) {
     errorTextEl.textContent = message;
     errorBannerEl.hidden = false;
+    // Tie the banner to the field it blames, so a screen reader lands on the
+    // reason when it reaches the input (SC 3.3.1, 4.1.3). Config failures
+    // are about the repository path.
+    dirInputEl.setAttribute("aria-invalid", "true");
+    dirInputEl.setAttribute("aria-describedby", "dirInputHint errorText");
   }
 
   function hideError() {
     errorTextEl.textContent = "";
     errorBannerEl.hidden = true;
+    dirInputEl.removeAttribute("aria-invalid");
+    dirInputEl.setAttribute("aria-describedby", "dirInputHint");
   }
 
   function apiFetch(path, options) {
@@ -580,7 +598,7 @@
     var qs = dir ? `?dir=${encodeURIComponent(dir)}` : "";
     configFailed = false;
     renderBlocked();
-    reloadConfigEl.disabled = true;
+    disableKeepingFocus(reloadConfigEl, errorTextEl);
     reloadConfigEl.textContent = "Loading...";
     if (reviewsLoadingEl) {
       reviewsLoadingEl.hidden = false;
@@ -1503,7 +1521,7 @@
     params.set("yolo", state.yolo ? "1" : "0");
     params.set("paths", (state.paths || []).join(","));
     params.set("append", state.append || "");
-    promptPreviewBtnEl.disabled = true;
+    disableKeepingFocus(promptPreviewBtnEl, promptStatusEl);
     promptStatusEl.textContent = "Loading prompt...";
     apiGet(`/api/v1/config/prompt?${params.toString()}`)
       .then(
@@ -1580,7 +1598,7 @@
 
   function previewSuggestions() {
     var state = collectState();
-    suggestPreviewBtnEl.disabled = true;
+    disableKeepingFocus(suggestPreviewBtnEl, suggestStatusEl);
     suggestStatusEl.textContent = "Loading suggestions...";
     apiPost("/api/v1/config/suggest-preview", {
       dir: state.dir,

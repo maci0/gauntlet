@@ -732,6 +732,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.quitArmed = false
 					m.rerunArmed = true
 				}
+			case "m":
+				// The fallback still repaints on the ten-per-second tick:
+				// the elapsed clock and meters move even though no glyph
+				// turns, so the motion stop stays reachable there (SC 2.2.2).
+				toggleMotionStill()
 			}
 			return m, nil
 		}
