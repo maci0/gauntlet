@@ -70,6 +70,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   live poll/tick timers in a hidden tab. The shell's compressed bytes
   are computed once per asset instead of recompressed on every
   request.
+- A text `runs` page no longer truncates silently: the table names how many
+  of how many runs it showed and the offset of the next page, and an empty
+  page names its offset against the total, as the JSON form already did with
+  `total` and `truncated`. `gauntlet schema` now declares `failed` for the
+  `help` command, whose write failure already returned it.
 - `pyproject.toml`'s `requires-python` is pinned to the exact `.python-version` patch (`==3.11.16`) like both script headers, instead of the `>=3.11` floor: `uv run scripts/...` in the workspace resolved the newest patch the host offered while CI checked against the pinned one, and `uv.lock` recorded the floor.
 - `make doctor` now reports `ffmpeg`, `rsvg-convert`, `perl`, and
   `python3` as prerequisites of the test targets, not only of `shots`: CI

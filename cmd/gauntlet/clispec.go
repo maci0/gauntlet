@@ -596,8 +596,8 @@ func buildSchemaUncached() schemaDoc {
 			},
 			{
 				Name: "help", Effects: "read_only", OutputKind: "opaque", MediaType: "text/plain",
-				Description: "Show the help screen. The format flag does not re-encode it.",
-				Errors:      []string{"usage"},
+				Description: "Show the help screen. The format flag does not re-encode it. A write that fails is failed, the same way version reports a write it cannot finish.",
+				Errors:      []string{"usage", "failed"},
 			},
 		},
 		Errors: []schemaError{

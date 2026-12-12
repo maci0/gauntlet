@@ -550,7 +550,7 @@ func TestRunsJSONPagesAndSelectsFields(t *testing.T) {
 	}
 
 	code, out, _ = runBoth(t, []string{"runs", "--offset", "5"})
-	if code != exitOK || !strings.Contains(out, "No runs in this page.") {
+	if code != exitOK || !strings.Contains(out, "No runs in this page (offset 5 of 2 runs).") {
 		t.Fatalf("text page: exit %d\n%s", code, out)
 	}
 
@@ -978,6 +978,9 @@ func checkClispec(t *testing.T, raw []byte) {
 	}
 	assertCommand(t, seen["version"], "read_only", "data")
 	assertCommand(t, seen["help"], "read_only", "opaque")
+	if !stringListHas(seen["help"]["errors"], "failed") {
+		t.Error("help does not declare failed, which a write error returns")
+	}
 	if seen["help"]["media_type"] != "text/plain" {
 		t.Errorf("help media_type = %v", seen["help"]["media_type"])
 	}

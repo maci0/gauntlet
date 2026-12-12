@@ -305,6 +305,42 @@ func TestRunsListsStartAsISOLocal(t *testing.T) {
 	}
 }
 
+// A text page is a truncation the rows alone cannot show: the JSON form
+// declares total and truncated, so the table names the page it printed and
+// the offset that continues it, and an empty page names where it fell.
+func TestRunsTextPageNamesTheTruncation(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	start := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
+	for i := range 3 {
+		seedClosedRun(t, journal.Summary{
+			Start: start.Add(time.Duration(i) * time.Minute),
+			End:   start.Add(time.Duration(i)*time.Minute + 30*time.Second),
+			Dirs:  []string{"/tmp/proj"},
+		})
+	}
+	var buf bytes.Buffer
+	if code := cmdRuns(&buf, report.Palette{}, 2, 0, nil, "", false); code != exitOK {
+		t.Fatalf("listing runs should exit %d, got %d", exitOK, code)
+	}
+	if want := "Showing 2 of 3 runs (offset 0); 1 more, --offset 2 for the next page"; !strings.Contains(buf.String(), want) {
+		t.Fatalf("text page does not name its truncation, want %q in:\n%s", want, buf.String())
+	}
+	buf.Reset()
+	if code := cmdRuns(&buf, report.Palette{}, 2, 2, nil, "", false); code != exitOK {
+		t.Fatalf("second page should exit %d, got %d", exitOK, code)
+	}
+	if strings.Contains(buf.String(), "Showing") {
+		t.Fatalf("last page reads as truncated:\n%s", buf.String())
+	}
+	buf.Reset()
+	if code := cmdRuns(&buf, report.Palette{}, 2, 9, nil, "", false); code != exitOK {
+		t.Fatalf("page past the end should exit %d, got %d", exitOK, code)
+	}
+	if want := "No runs in this page (offset 9 of 3 runs)."; !strings.Contains(buf.String(), want) {
+		t.Fatalf("empty page does not say where it fell, want %q in:\n%s", want, buf.String())
+	}
+}
+
 // The DIRS column carries a directory name the reviewed repository chose,
 // written straight to a terminal. A name holding an escape sequence would
 // repaint the row and a BEL would beep, so the listing strips it the way the

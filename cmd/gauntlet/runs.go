@@ -87,7 +87,7 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 	}()
 	if len(entries) == 0 {
 		if offset > 0 {
-			w.Printf("No runs in this page.\n")
+			w.Printf("No runs in this page (offset %d of %d runs).\n", offset, total)
 		} else {
 			w.Printf("No runs recorded yet under %s\n", normalize.RedactHome(home))
 		}
@@ -101,6 +101,15 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 		w.Println(pal.Dim("FAILED counts failures, timeouts, merge conflicts, and statuses this build does not recognize"))
 		for i := range entries {
 			w.Println(cols.row(i, pal))
+		}
+		// A page is a truncation the reader cannot see from the rows alone:
+		// the JSON form says so with total and truncated, so the table names
+		// the page it printed and the offset that continues it. Without the
+		// line, a first page reads as the whole history.
+		if shown := len(entries); offset+shown < total {
+			w.Printf("%s\n", pal.Dim(fmt.Sprintf(
+				"Showing %d of %d runs (offset %d); %d more, --offset %d for the next page",
+				shown, total, offset, total-(offset+shown), offset+shown)))
 		}
 	}
 	// Where the journals live is a fact about this machine, not a row of the
