@@ -920,37 +920,9 @@ func run(argv []string) (code int) {
 		close(journalDone)
 	})
 
-	var dash *ui.Dashboard
-	// rerun is set from the dashboard, on the program's goroutine, and read
-	// here after that program has returned. A confirmed rerun replaces this
-	// process with the same arguments once the run has stopped and its lock
-	// is gone.
-	var rerun atomic.Bool
+	var dashboardEvents <-chan runner.Event
 	if opts.tui {
-		dash = ui.New(ui.Config{
-			Version:    version,
-			RunID:      runID,
-			Dirs:       dirs,
-			Agents:     agent.Labels(agents),
-			Reviews:    allReviews(runs),
-			Jobs:       opts.jobs,
-			StackedPRs: opts.stackedPRs,
-			Timeout:    opts.timeout,
-			Budget:     opts.runtime,
-			Started:    startedAt,
-			// The run's clock, not a second wall clock: the dashboard's
-			// first reading and its end-of-run stamp measure elapsed against
-			// the same instant the runner does.
-			Now: bus.Clock(),
-			// `s` on the dashboard is the same request SIGQUIT makes.
-			OnFinish: func() { graceful.request(nil) },
-			OnRerun:  func() { rerun.Store(true) },
-		}, bus.Subscribe(4096))
-		// Every exit below, including the failures between here and Run that
-		// never reach it, has to leave the event forwarder. It parks on the
-		// program's unbuffered channel, which only Run serves, so a run that
-		// returns first would strand it with the bus subscription.
-		defer dash.Release()
+		dashboardEvents = bus.Subscribe(4096)
 	} else {
 		rep := &report.Reporter{Out: stdout, Pal: pal, MultiDir: len(runs) > 1, Quiet: opts.quiet, Now: bus.Clock()}
 		consumers.Go(func() {
@@ -1110,6 +1082,34 @@ func run(argv []string) (code int) {
 		d.stats = r.Stats()
 		d.stats.Seed(carried.Results, carried.CommitRuns, carried.CommitFails)
 		d.carriedLoops = carried.Loops
+	}
+
+	var dash *ui.Dashboard
+	var rerun atomic.Bool
+	if opts.tui {
+		controls := dashboardControls{runs: runs, argv: argv, bin: opts.bin, output: os.Stdout}
+		dash = ui.New(ui.Config{
+			Version:    version,
+			RunID:      runID,
+			Dirs:       dirs,
+			Agents:     agent.Labels(agents),
+			Reviews:    allReviews(runs),
+			Jobs:       opts.jobs,
+			StackedPRs: opts.stackedPRs,
+			Timeout:    opts.timeout,
+			Budget:     opts.runtime,
+			Started:    startedAt,
+			// The run's clock, not a second wall clock: the dashboard's
+			// first reading and its end-of-run stamp measure elapsed against
+			// the same instant the runner does.
+			Now: bus.Clock(),
+			// `s` on the dashboard is the same request SIGQUIT makes.
+			OnFinish: func() { graceful.request(nil) },
+			OnRerun:  func() { rerun.Store(true) },
+			Controls: controls.snapshot,
+			Control:  controls.apply,
+		}, dashboardEvents)
+		defer dash.Release()
 	}
 
 	var checkpoints sync.WaitGroup
