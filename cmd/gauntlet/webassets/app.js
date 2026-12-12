@@ -869,34 +869,58 @@
   // over a rounded rect would be the one stock icon glyph in an otherwise
   // squared instrument. An agent label can carry a model and effort
   // (tool:model@effort); the tool picks the logo. Gradient and mask ids are
-  // renamed per copy so two copies of a logo never share one.
+  // renamed per copy so two copies of a logo never share one. logos.js is
+  // async (see index.html), so a mark drawn before it lands shows the
+  // fallback and records its tool; upgradeMarks swaps the vendor SVG in
+  // when the table arrives, and a failed logos.js leaves the fallback —
+  // the mark is decoration beside the agent's name either way.
+  var markWraps = [];
   function agentMark(label) {
     var tool = String(label || "")
       .split(":")[0]
       .split("@")[0];
     var wrap = document.createElement("span");
     wrap.className = "agent-ic";
+    wrap.appendChild(logoSvg(tool) || fallbackMarkSvg());
+    markWraps.push({ tool: tool, el: wrap });
+    return { el: wrap, svg: wrap.firstChild };
+  }
+  function logoSvg(tool) {
     var logos = window.LOGO_SVG || {};
-    var svg = null;
-    if (Object.hasOwn(logos, tool)) {
-      var text = String(logos[tool]).split("lobe-icons-").join(`m${++markSeq}-`);
-      var root = new DOMParser().parseFromString(text, "image/svg+xml").documentElement;
-      if (root && root.nodeName === "svg") {
-        svg = document.importNode(root, true);
+    if (!Object.hasOwn(logos, tool)) {
+      return null;
+    }
+    var text = String(logos[tool]).split("lobe-icons-").join(`m${++markSeq}-`);
+    var root = new DOMParser().parseFromString(text, "image/svg+xml").documentElement;
+    if (!root || root.nodeName !== "svg") {
+      return null;
+    }
+    var svg = document.importNode(root, true);
+    svg.setAttribute("aria-hidden", "true");
+    return svg;
+  }
+  function fallbackMarkSvg() {
+    var svg = svgEl("svg", { viewBox: "0 0 24 24" });
+    svg.appendChild(
+      svgEl("rect", { x: "2", y: "2", width: "12", height: "12", rx: "2", class: "f1" }),
+    );
+    svg.appendChild(
+      svgEl("rect", { x: "10", y: "10", width: "12", height: "12", rx: "2", class: "f2" }),
+    );
+    svg.setAttribute("aria-hidden", "true");
+    return svg;
+  }
+  function upgradeMarks() {
+    for (var i = 0; i < markWraps.length; i++) {
+      var m = markWraps[i];
+      if (!m.el.isConnected) {
+        continue;
+      }
+      var svg = logoSvg(m.tool);
+      if (svg) {
+        m.el.replaceChildren(svg);
       }
     }
-    if (!svg) {
-      svg = svgEl("svg", { viewBox: "0 0 24 24" });
-      svg.appendChild(
-        svgEl("rect", { x: "2", y: "2", width: "12", height: "12", rx: "2", class: "f1" }),
-      );
-      svg.appendChild(
-        svgEl("rect", { x: "10", y: "10", width: "12", height: "12", rx: "2", class: "f2" }),
-      );
-    }
-    svg.setAttribute("aria-hidden", "true");
-    wrap.appendChild(svg);
-    return { el: wrap, svg: svg };
   }
 
   // A count is reported, not performed: it takes the value the run
@@ -2276,6 +2300,13 @@
     if (!live) {
       return;
     }
+    // The list is rebuilt in full on every render (every 150ms while a
+    // run streams): spending that while the Run panel is hidden behind
+    // Configure paints nothing anyone can see. State alone drives the
+    // next visible render, so skipping here loses no update.
+    if (currentSection !== "live") {
+      return;
+    }
     var tally = { all: 0, running: 0, failed: 0, ok: 0 };
     var shown = 0;
     liveReviewListEl.textContent = "";
@@ -2949,6 +2980,11 @@
     for (var j = 0; j < panels.length; j++) {
       panels[j].hidden = panels[j].getAttribute("data-panel") !== name;
     }
+    // Returning to Run repaints the review list from state: renders that
+    // fired while it was hidden were skipped (renderLiveReviews).
+    if (name === "live" && live) {
+      renderLiveReviews();
+    }
     syncDetail();
     // The heading of the panel just shown takes focus when the switch was the
     // reader's own action: hiding the old panel can strand focus, and a
@@ -3220,6 +3256,22 @@
   });
   buildLiveTabs();
   syncSwitches();
+  // logos.js is async: when it lands after agent marks were drawn with
+  // the fallback, swap the vendor SVGs in. When the table is already
+  // here (cached, it ran before this module) every mark took its logo
+  // directly and there is nothing to upgrade.
+  if (!window.LOGO_SVG) {
+    var upgradeMarkWraps = () => {
+      if (window.LOGO_SVG) {
+        upgradeMarks();
+      }
+    };
+    if (document.readyState === "complete") {
+      upgradeMarkWraps();
+    } else {
+      window.addEventListener("load", upgradeMarkWraps, { once: true });
+    }
+  }
 
   updateSuggestPreviewState();
   renderBlocked();

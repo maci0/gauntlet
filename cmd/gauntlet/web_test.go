@@ -659,9 +659,13 @@ func TestWebStaticServesShell(t *testing.T) {
 // bytes, and Vary keeps a cache from handing the gzipped body to one
 // that cannot decode it. The ETag is the hash of the identity bytes in
 // both branches, so a conditional request still revalidates to 304.
-// The logos script is deferred: it only fills window.LOGO_SVG for
-// agent marks drawn after the config fetch, so it must not
-// parser-block the module script behind it. The live poll and tick
+// The logos script is async, not deferred: deferred scripts keep
+// document order with the module, so that table would execute before
+// app.js starts on every load while app.js only paints marks after
+// the config fetch. Async runs it on arrival; marks drawn before then
+// show the fallback and upgradeMarks swaps the vendor SVG in on load,
+// and a failed logos.js leaves the fallback beside the agent's name.
+// The live poll and tick
 // timers skip a hidden tab: the SSE stream stays open, but a
 // background tab pays no 2s poll or 1s render wakeups.
 func TestWebShellCompressesAndDefersLogos(t *testing.T) {
@@ -714,12 +718,22 @@ func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(html), `<script src="logos.js" defer></script>`) {
-		t.Error("logos.js is not deferred, so it parser-blocks the module script while only filling marks for a later config fetch")
+	if !strings.Contains(string(html), `<script src="logos.js" async></script>`) {
+		t.Error("logos.js is not async, so it queues ahead of the module script while only filling marks for a later config fetch")
 	}
 	js, err := webAssets.ReadFile("webassets/app.js")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// A mark drawn before the async table lands shows the fallback; the
+	// load listener swaps the vendor SVG in, so the defer must not become
+	// a silent permanent fallback. The Run panel's review list likewise
+	// repaints on entry, because renders while it was hidden are skipped.
+	if !strings.Contains(string(js), "upgradeMarks") {
+		t.Error("app.js lost upgradeMarks: marks drawn before async logos.js would keep the fallback forever")
+	}
+	if !strings.Contains(string(js), `name === "live"`) {
+		t.Error("app.js lost the live-panel repaint on section entry")
 	}
 	if !strings.Contains(string(js), "document.hidden") {
 		t.Error("app.js lost the document.hidden guard: the live timers must skip a hidden tab")

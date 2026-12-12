@@ -910,7 +910,12 @@
       <div class="row end"><button id="resultClose" type="button">Close</button></div>
     </dialog>
 
-    <script src="logos.js" defer></script>
+    <!-- logos.js is async, not deferred: deferred scripts keep document
+         order behind the module, so the 5.4 KB (gzipped) logo table would
+         execute before app.js could start, while app.js only paints marks
+         after the config fetch. Async runs it on arrival; marks drawn
+         before then show the fallback and upgrade in place (upgradeMarks). -->
+    <script src="logos.js" async></script>
     <script type="module" src="app.js"></script>
   </body>
 </html>

@@ -46,6 +46,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   carries the same title, description, and image on the Twitter card.
 - The browser Configure document carries each review's full text only on its first group occurrence (name-only stubs after) and no longer repeats the version or the set names the screen never reads, and the Configure page fetches its meta, config, and live state together instead of in turn: the document drops from about 210 KB to 125 KB raw (63 KB to 41 KB gzipped) before the reviews render.
 - The README status badges load lazily, so their two third-party requests no longer compete with the header on first paint.
+- The `gauntlet web` shell loads its agent-logo table asynchronously instead of queued ahead of the app script, so the app starts without waiting for marks it only paints after the config fetch (marks drawn before the table lands show the drawn fallback and swap to the vendor SVG when it arrives, and a failed table leaves the fallback), and the Run panel's review list no longer rebuilds in full on every render tick while the panel is hidden behind Configure.
 
 ### Fixed
 - Negative elapsed, cost, loop, and summary accumulators folded from a handoff now read as zero and take the next positive addend, matching the count folds: a negative duration stayed negative beside a timed review, a negative cost ledger saturated to the largest spend, and a negative loop or summary bucket subtracted from the next count.
