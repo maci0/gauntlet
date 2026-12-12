@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -580,6 +581,127 @@ func TestPutBackDrainRunsEveryJobOnce(t *testing.T) {
 		if !found {
 			t.Fatalf("lane %d took no loop-2 job after the put-back drain", lane)
 		}
+	}
+	if left := r.pendingQueue(); len(left) != 0 {
+		t.Fatalf("queue still holds %v after all loops, want it empty", left)
+	}
+}
+
+// TestSharedQueueDrainRunsEveryJobOnce pins the drain cell the tests
+// above leave open: the shared queue, entered on any live resize, where
+// nextFor hands the first ready item to whichever lane asks instead of
+// each lane taking only its seeded band. Every drain above runs
+// non-shared and asserts q.lane == lane, so a shared dispatch that
+// dropped a job, handed one out twice, or confined itself to one lane
+// (the seeded schedule compared with itself) passed them all. Here the
+// seeded schedule is the contract and the taker is free: every
+// (loop, lane, idx) runs exactly once, every lane takes work, and two
+// lanes take another lane's seeded job, so a fall-back to seeded bands
+// fails here rather than passing.
+func TestSharedQueueDrainRunsEveryJobOnce(t *testing.T) {
+	const jobs, loops = 4, 3
+	scheduled := []string{"review-00", "review-01", "review-02", "review-03", "review-04", "review-05", "review-06"}
+	// The contract is the one-thread schedule: order(loop) expanded by
+	// position modulo Jobs, built here from a twin that never drains.
+	twin := &Runner{cfg: Config{Jobs: jobs, Reviews: scheduled, MaxLoops: loops}}
+	type job struct{ loop, lane, idx int }
+	want := make(map[job]string)
+	for loop := 1; loop <= loops; loop++ {
+		for pos, name := range twin.order(loop) {
+			want[job{loop, pos % jobs, pos / jobs}] = name
+		}
+	}
+	if len(want) != loops*len(scheduled) {
+		t.Fatalf("sequential schedule = %d slots, want %d", len(want), loops*len(scheduled))
+	}
+
+	r := &Runner{bus: NewBus(), st: &Stats{}, roll: newRolling()}
+	r.cfg = Config{Jobs: jobs, Reviews: scheduled, MaxLoops: loops}
+	r.workers.shared = true
+	var mu sync.Mutex
+	taken := make(map[job]int)
+	got := make(map[job]string)
+	takers := make(map[int]int)
+	cross := 0
+	var wg sync.WaitGroup
+	// Holders wait on release before their first ask, so lane 0 alone
+	// opens loop 1 and takes its first job. Lane 0 then holds itself out
+	// of loop 1 until the holders drain it, so loop 1's remaining lane-0
+	// job can only be taken across bands: the cross assertion below is a
+	// scheduling fact, not a race outcome it hopes for.
+	release := make(chan struct{})
+	for lane := range jobs {
+		wg.Go(func() {
+			if lane != 0 {
+				<-release
+			}
+			released := lane != 0
+			for {
+				q, ok := r.nextFor(context.Background(), lane)
+				if !ok {
+					return
+				}
+				j := job{q.loop, q.lane, q.idx}
+				mu.Lock()
+				taken[j]++
+				got[j] = q.review
+				takers[lane]++
+				if q.lane != lane {
+					cross++
+				}
+				if lane == 0 && !released {
+					released = true
+					close(release)
+				}
+				mu.Unlock()
+				r.settle(q, Result{Review: q.review})
+				// Yield after every take: without it the lane the
+				// scheduler runs first re-asks before the others wake
+				// and takes the whole schedule itself.
+				runtime.Gosched()
+				// Lane 0 holds out of loop 1 until the holders drain
+				// it: its remaining lane-0 job can then only be taken
+				// across bands, which is what the cross check below
+				// asserts happened.
+				// Bound the hold-out by a cross-band take, not a drained
+				// loop: if shared dispatch fell back to seeded bands,
+				// lane 0's own loop-1 job would wait here forever and
+				// the test would hang instead of failing on cross.
+				if lane == 0 && q.loop == 1 && q.lane == 0 && q.idx == 0 {
+					for spins := 0; spins < 100000; spins++ {
+						mu.Lock()
+						seen := cross > 0
+						mu.Unlock()
+						if seen {
+							break
+						}
+						runtime.Gosched()
+					}
+				}
+			}
+		})
+	}
+	wg.Wait()
+	total := 0
+	for j, n := range taken {
+		total += n
+		if n != 1 {
+			t.Fatalf("job (loop %d, lane %d, slot %d) handed out %d times, want once", j.loop, j.lane, j.idx, n)
+		}
+		if w, ok := want[j]; !ok || got[j] != w {
+			t.Fatalf("job %+v handed out %q, want sequential schedule %q", j, got[j], w)
+		}
+	}
+	if len(taken) != len(want) || total != len(want) {
+		t.Fatalf("handed out %d distinct jobs (%d total), want %d", len(taken), total, len(want))
+	}
+	for lane := range jobs {
+		if takers[lane] == 0 {
+			t.Fatalf("lane %d took no job on the shared queue; want every lane taking work, not a one-lane fallback", lane)
+		}
+	}
+	if cross < 2 {
+		t.Fatalf("%d jobs taken across seeded bands, want at least 2: the shared dispatch never ran", cross)
 	}
 	if left := r.pendingQueue(); len(left) != 0 {
 		t.Fatalf("queue still holds %v after all loops, want it empty", left)
