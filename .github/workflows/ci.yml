@@ -200,18 +200,27 @@ jobs:
       GITHUB_TOKEN: ""
       GH_TOKEN: ""
       # The index is pinned for the same reason the versions are: an ambient
-      # UV_INDEX_URL, UV_DEFAULT_INDEX, or uv.toml index on the runner image
-      # would choose where the four pinned tools resolve from, so a runner
-      # rollout could serve them from elsewhere with no code change. This
-      # mirrors the Makefile pins (UV_INDEX_URL, UV_DEFAULT_INDEX,
-      # PIP_INDEX_URL) that close the same hole for `make check-scripts`.
-      # UV_CONFIG_FILE is not set here: the Makefile names an empty file
-      # test-tmpdir creates, and setup-uv caching reads the runner config;
-      # the two index variables are uv own, so an ambient uv.toml index
-      # entry loses to them by precedence.
+      # index on the runner image would choose where the four pinned tools
+      # resolve from, so a runner rollout could serve them from elsewhere
+      # with no code change. The closes mirror the Makefile's for
+      # `make check-scripts`: UV_INDEX_URL names PyPI, UV_EXTRA_INDEX_URL
+      # and UV_INDEX_STRATEGY are empty (uv's no-extra-index, default
+      # strategy spellings), and UV_DEFAULT_INDEX and PIP_INDEX_URL are
+      # empty. UV_CONFIG_FILE is not set here: the Makefile names an empty
+      # file test-tmpdir creates, and setup-uv caching reads the runner
+      # config; the named index variables are uv's own, so an ambient
+      # uv.toml index entry loses to them by precedence. SHELLCHECK_OPTS
+      # and NODE_OPTIONS are empty for the same reason the Makefile closes
+      # them: shellcheck appends SHELLCHECK_OPTS to the direct lint below,
+      # so an ambient --exclude would silence it, and node reads
+      # NODE_OPTIONS before `node --check` runs.
       UV_INDEX_URL: "https://pypi.org/simple"
       UV_DEFAULT_INDEX: ""
       PIP_INDEX_URL: ""
+      UV_EXTRA_INDEX_URL: ""
+      UV_INDEX_STRATEGY: ""
+      SHELLCHECK_OPTS: ""
+      NODE_OPTIONS: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

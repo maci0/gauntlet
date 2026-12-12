@@ -651,11 +651,15 @@ func TestEveryJobClearsTheTokenItsProcessesInherit(t *testing.T) {
 
 // The scripts job resolves and executes four tools from PyPI through uvx.
 // Pinning each version leaves the index that serves them to the runner
-// image: an ambient UV_INDEX_URL, UV_DEFAULT_INDEX, or uv.toml index entry
-// would choose where a pinned version resolves from, so the job verdict
-// would depend on the runner image rather than on this commit. The
-// Makefile closes the same hole for make check-scripts (UV_INDEX_URL,
-// UV_DEFAULT_INDEX, PIP_INDEX_URL); this job carries the same three.
+// image: an ambient index would choose where a pinned version resolves
+// from, so the job verdict would depend on the runner image rather than
+// on this commit. The Makefile closes the same hole for make
+// check-scripts (UV_INDEX_URL named, UV_DEFAULT_INDEX, PIP_INDEX_URL,
+// UV_EXTRA_INDEX_URL, and UV_INDEX_STRATEGY emptied); this job carries
+// the same closes for its direct uvx steps. SHELLCHECK_OPTS and
+// NODE_OPTIONS are emptied alongside them, matching the Makefile close,
+// so an ambient --exclude cannot silence the direct shellcheck lint and
+// an ambient --require cannot inject into the direct `node --check`.
 func TestScriptsJobPinsTheIndexItsToolsResolveFrom(t *testing.T) {
 	jobs := workflowJobs(workflowText(t, "ci.yml"))
 	block, ok := jobs["scripts"]
@@ -666,6 +670,10 @@ func TestScriptsJobPinsTheIndexItsToolsResolveFrom(t *testing.T) {
 		"UV_INDEX_URL: \"https://pypi.org/simple\"",
 		"UV_DEFAULT_INDEX: \"\"",
 		"PIP_INDEX_URL: \"\"",
+		"UV_EXTRA_INDEX_URL: \"\"",
+		"UV_INDEX_STRATEGY: \"\"",
+		"SHELLCHECK_OPTS: \"\"",
+		"NODE_OPTIONS: \"\"",
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("scripts job must carry %s; an ambient index would choose where its pinned uvx tools resolve from", want)
