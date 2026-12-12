@@ -371,7 +371,7 @@ func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[str
 			return agentLease{}, errPoolStopped
 		}
 		p := r.lockPool()
-		id, wait, until := p.choose(r.seed, now, route, exclude, only)
+		id, wait, until := p.choose(r.seed, now, route, exclude, only, review && only == "" && len(exclude) == 0)
 		if id != "" {
 			a := p.agents[id]
 			a.busy++
@@ -385,12 +385,16 @@ func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[str
 			return agentLease{}, fmt.Errorf("no eligible agent for %q: %s", route, reason)
 		}
 		changed := p.changed
+		reason := ""
+		if review && !waited && r.bus != nil {
+			reason = p.unavailable(now, route, exclude, only)
+		}
 		p.mu.Unlock()
 		if r.soft.Load() || r.finish.Load() || r.budgetExhausted() != "" {
 			return agentLease{}, errPoolStopped
 		}
-		if r.cfg.Runtime > 0 {
-			deadline := r.st.Start.Add(r.cfg.Runtime)
+		if runtime := r.liveLimits().runtime; runtime > 0 {
+			deadline := r.st.Start.Add(runtime)
 			if !now.Before(deadline) {
 				return agentLease{}, errPoolStopped
 			}
@@ -401,6 +405,9 @@ func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[str
 		var timer <-chan time.Time
 		if !until.IsZero() {
 			timer = r.bus.AfterFn()(until.Sub(now))
+		}
+		if reason != "" {
+			r.logReview(0, 0, route, "Waiting for an agent for %q: %s", route, reason)
 		}
 		waited = true
 		select {
@@ -432,7 +439,7 @@ func (p *livePool) unavailable(now time.Time, name string, exclude map[string]bo
 	return strings.Join(reasons, ", ")
 }
 
-func (p *livePool) choose(seed uint64, now time.Time, name string, exclude map[string]bool, only string) (id string, wait bool, until time.Time) {
+func (p *livePool) choose(seed uint64, now time.Time, name string, exclude map[string]bool, only string, pendingReview bool) (id string, wait bool, until time.Time) {
 	route := p.routes[name]
 	priority := route.prefer
 	if len(route.pin) != 0 {
@@ -456,6 +463,9 @@ func (p *livePool) choose(seed uint64, now time.Time, name string, exclude map[s
 			if !readyAt.IsZero() && (until.IsZero() || readyAt.Before(until)) {
 				until = readyAt
 			}
+			continue
+		case "disabled", "draining", "zero weight":
+			wait = wait || pendingReview
 			continue
 		case poolEnabled:
 		default:
@@ -492,7 +502,61 @@ func (p *livePool) choose(seed uint64, now time.Time, name string, exclude map[s
 }
 
 // Rate-limit answers are read only from a failed launch's error or last line.
-var rateLimitAnswer = regexp.MustCompile(`(?i)\b(?:429\s+too many requests|(?:http|status(?: code)?)\s*[:=]?\s*429|rate.limit.exceeded|rate_limit_error|too many requests)\b`)
+var rateLimitAnswer = regexp.MustCompile(`(?i)\b(?:429\s+too many requests|(?:http|status(?: code)?)\s*[:=]?\s*429|rate[ _-]limit[ _-]exceeded|rate_limit_error|too many requests)\b`)
+
+// Provider delays may arrive as header seconds, text, or a structured duration.
+var retryAfterAnswer = regexp.MustCompile(`(?i)\bretry(?:[ _-]?after|[ _-]?delay| in)["']?(?:\s*[:=]\s*|\s+)["']?([0-9][0-9.]*(?:[a-zµμ]+[0-9.]*)*)(?:\s+(milliseconds?|seconds?|minutes?|hours?|ms|s|m|h))?\b`)
+
+func explicitRetryDelay(answer string, limit time.Duration) (time.Duration, bool) {
+	match := retryAfterAnswer.FindStringSubmatch(answer)
+	if match == nil {
+		return 0, false
+	}
+	value := strings.ToLower(match[1])
+	unit := time.Second
+	switch strings.ToLower(match[2]) {
+	case "ms", "millisecond", "milliseconds":
+		unit = time.Millisecond
+	case "m", "minute", "minutes":
+		unit = time.Minute
+	case "h", "hour", "hours":
+		unit = time.Hour
+	}
+	if n, err := strconv.ParseFloat(value, 64); err == nil {
+		if n >= float64(limit)/float64(unit) {
+			return limit, true
+		}
+		return time.Duration(n * float64(unit)), true
+	}
+	d, err := time.ParseDuration(value)
+	return min(d, limit), err == nil
+}
+
+func (r *Runner) agentCooldown(pr procResult, route string) (time.Duration, bool) {
+	_, limit := retryDelays()
+	answers := []string{pr.Note}
+	if pr.Err != nil {
+		answers = append(answers, pr.Err.Error())
+	}
+	if pr.StreamErr != nil {
+		answers = append(answers, pr.StreamErr.Error())
+	}
+	var delay time.Duration
+	var explicit, rateLimited bool
+	for _, answer := range answers {
+		if d, ok := explicitRetryDelay(answer, limit); ok {
+			delay, explicit = max(delay, d), true
+		}
+		rateLimited = rateLimited || rateLimitAnswer.MatchString(answer)
+	}
+	if explicit {
+		return delay, true
+	}
+	if rateLimited {
+		return r.backoff(route, 0), true
+	}
+	return 0, false
+}
 
 func (r *Runner) releaseAgent(lease *agentLease, pr procResult, tokens int, overBudget bool) {
 	if !lease.active {
@@ -509,10 +573,8 @@ func (r *Runner) releaseAgent(lease *agentLease, pr procResult, tokens int, over
 	case overBudget || pr.TimedOut || pr.Err != nil || pr.StreamErr != nil || pr.ExitCode != 0:
 		a.failed = saturatingAdd(a.failed, 1)
 		a.streak = saturatingAdd(a.streak, 1)
-		if rateLimitAnswer.MatchString(pr.Note) ||
-			(pr.StreamErr != nil && rateLimitAnswer.MatchString(pr.StreamErr.Error())) ||
-			(pr.Err != nil && rateLimitAnswer.MatchString(pr.Err.Error())) {
-			until := r.now().Add(r.backoff(lease.route, 0))
+		if delay, ok := r.agentCooldown(pr, lease.route); ok {
+			until := r.now().Add(delay)
 			if until.After(a.cooldown) {
 				a.cooldown = until
 			}
