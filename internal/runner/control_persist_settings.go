@@ -61,7 +61,10 @@ func (r *Runner) restoreSettings(ch ControlHandoff) {
 	s := &r.settings
 	if l := h.Limits; l != nil {
 		limits := r.limitsLocked()
-		if l.Timeout >= 0 {
+		// A positive timeout is the invariant New, the flag parser, and
+		// settingControl all enforce; a delivered zero is a file from a
+		// build without one, not a request for an unbounded launch.
+		if l.Timeout > 0 {
 			limits.timeout = l.Timeout
 		}
 		if l.Runtime >= 0 {
