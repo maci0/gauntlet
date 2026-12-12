@@ -50,10 +50,14 @@ GO111MODULE_PINNED_GOROOT := $(shell env -u GOROOT -u GO111MODULE -u GOEXPERIMEN
 # resolving it with a plain `$(GO) env GOROOT` before the pins echoed a
 # hostile GOROOT (environment or `go env` file) verbatim, so `make check`/
 # `make fmt` ran a formatter from the caller's root while every other tool
-# in the build read the pinned one. `?=` keeps the documented override
-# (`set GOFMT to this toolchain's gofmt`) for a toolchain whose gofmt is
-# not beside its go binary; ambient state alone no longer chooses.
-GOFMT ?= $(GO111MODULE_PINNED_GOROOT)/bin/gofmt
+# in the build read the pinned one. `:=`, not `?=`: an ambient GOFMT was
+# kept too, so the formatter `make check`/`make fmt` executed was whatever
+# the environment exported under this name. A command-line
+# `make fmt GOFMT=...` still wins over the file (a toolchain whose gofmt is
+# not beside its go binary is the case it exists for), so the deliberate
+# override stays and only ambient state stops moving it — the same trade
+# the version pins below make.
+GOFMT := $(GO111MODULE_PINNED_GOROOT)/bin/gofmt
 # `GO111MODULE` and `GOROOT` are build inputs like GOFLAGS: GO111MODULE=off
 # drops go.mod from the build entirely (GOPATH mode, every import missing),
 # and GOROOT relocates the standard library the compiler reads packages from,
@@ -405,8 +409,14 @@ help: ## show available targets
 # environment: an inherited GOOS would otherwise be echoed by `go env
 # GOHOSTOS` only insofar as the toolchain composes it, and the host mode a
 # `make build GOOS=darwin` must still produce is the host's, not the
-# command line's.
-BUILD_MODE ?= $(if $(filter $(shell env -u GOOS -u GOARCH -u GOEXPERIMENT -u GOFIPS140 GOENV=off $(GO) env GOHOSTOS),linux),exe,pie)
+# command line's. `:=`, not `?=`: the mode is a byte-changing build input
+# `dist` verifies per asset, and `?=` kept an ambient BUILD_MODE, so on
+# Linux `make install` linked a glibc PT_INTERP pie no release ever
+# produced while `dist` shipped the static exe — different bytes under the
+# same name from CI and from a shell that exported the other spelling. A
+# command-line `make build BUILD_MODE=...` still wins over the file, so a
+# deliberate local experiment stays possible under its own name.
+BUILD_MODE := $(if $(filter $(shell env -u GOOS -u GOARCH -u GOEXPERIMENT -u GOFIPS140 GOENV=off $(GO) env GOHOSTOS),linux),exe,pie)
 
 .PHONY: build
 build: | toolchain-min

@@ -45,6 +45,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- An ambient `BUILD_MODE` or `GOFMT` no longer reaches the host build: both
+  were `?=` in the Makefile, so a shell exporting `BUILD_MODE=pie` linked
+  `make install` on Linux as a glibc `PT_INTERP` PIE where `dist` ships the
+  static `exe`, and an exported `GOFMT` chose the formatter `make check`
+  ran. Both are `:=` now, like every other byte-changing pin; a
+  command-line `make build BUILD_MODE=...` or `make fmt GOFMT=...` still
+  wins over the file.
 - The dashboard's rail, set-chip, review-count, suggestion-weight, live-tab,
   and paused-feed counts now group through the same browser-locale
   `Intl.NumberFormat` as its token and lane counts, instead of raw digits

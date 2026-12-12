@@ -89,13 +89,12 @@ func TestMakefileHonorsGoSum(t *testing.T) {
 	// GOFMT formerly resolved through a bare `go env GOROOT`, which echoes
 	// a hostile GOROOT verbatim, so ambient state chose the formatter
 	// `make check`/`make fmt` executed while every other tool read the
-	// pinned root. It must resolve from the guarded probe root; the
-	// explicit `?=` override for an odd toolchain stays.
+	// pinned root with :=, not ?=; a command-line override still wins.
 	if strings.Contains(text, "env GOROOT)/bin/gofmt") {
 		t.Fatal("Makefile must not resolve gofmt through an unguarded `go env GOROOT`: a hostile GOROOT chooses the formatter make check runs")
 	}
-	if !strings.Contains(text, "GOFMT ?= $(GO111MODULE_PINNED_GOROOT)/bin/gofmt") {
-		t.Fatal("Makefile must resolve gofmt from the pinned toolchain root, so ambient GOROOT cannot choose it")
+	if !strings.Contains(text, "GOFMT := $(GO111MODULE_PINNED_GOROOT)/bin/gofmt") {
+		t.Fatal("Makefile must resolve gofmt from the pinned toolchain root with :=, so ambient GOROOT or GOFMT cannot choose it")
 	}
 	if !strings.Contains(text, "override LC_ALL := C\nexport LC_ALL") {
 		t.Fatal("Makefile must export LC_ALL=C so the host locale cannot order checksums.txt or format dates differently")
@@ -1774,8 +1773,11 @@ func TestDistBuildsPieAndVerifiesIt(t *testing.T) {
 	if !strings.Contains(build, "-buildmode=$(BUILD_MODE)") {
 		t.Errorf("make build must build with -buildmode=$(BUILD_MODE), so a host build records the same per-GOOS mode dist ships")
 	}
-	if !strings.Contains(text, "BUILD_MODE ?=") {
-		t.Fatal("Makefile must define BUILD_MODE, so the host link mode cannot drift from the per-GOOS rule dist applies")
+	if !strings.Contains(text, "BUILD_MODE :=") {
+		t.Fatal("Makefile must define BUILD_MODE with :=, so an ambient BUILD_MODE cannot link a host binary in a mode dist does not ship")
+	}
+	if strings.Contains(text, "BUILD_MODE ?=") {
+		t.Fatal("Makefile BUILD_MODE must not use ?=: an ambient BUILD_MODE would keep a pie link on Linux, where dist ships the static exe")
 	}
 	recipe := makefileRecipe(text, "dist")
 	if !strings.Contains(recipe, `kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode CGO_ENABLED=0 -trimpath=true"`) {
