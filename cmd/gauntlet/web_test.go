@@ -821,6 +821,49 @@ func TestWebGzippedReusesOneCompressionPerAsset(t *testing.T) {
 	}
 }
 
+// The shell is what every web session downloads before it can paint or
+// run, so its gzipped sizes carry a budget like the site's critical
+// path: weight accretes silently in a 111 KB script nobody re-measures,
+// and only a failing test names the growth. The caps sit a step above
+// the last measurement (index.html 7,453, app.css 6,406, app.js 29,901,
+// logos.js 5,328 gzipped at BestCompression, the level serveWebFile
+// sends, and mark.svg 700 sent as identity below webGzipMinBytes), so
+// legitimate growth passes and accretion fails by file and byte. An
+// empty member ships about twenty bytes and passes its cap, so each
+// file must also be non-empty.
+func TestWebShellStaysWithinBudget(t *testing.T) {
+	caps := []struct {
+		name string
+		cap  int
+	}{
+		{"index.html", 8192},
+		{"app.css", 7168},
+		{"app.js", 32768},
+		{"logos.js", 6144},
+		{"mark.svg", 1024},
+	}
+	for _, tc := range caps {
+		f, ok := webFiles[tc.name]
+		if !ok {
+			t.Fatalf("webassets/%s is not loaded, so the shell budget timed no work for it", tc.name)
+		}
+		if len(f.identity) == 0 {
+			t.Fatalf("webassets/%s is empty, so the shell budget timed no work for it", tc.name)
+		}
+		// The shipped size, not a fresh compression: mark.svg sits
+		// below webGzipMinBytes and goes out as identity, so counting
+		// its gzip form would understate the wire bytes.
+		shipped := len(f.identity)
+		if len(f.gzipped) > 0 {
+			shipped = len(f.gzipped)
+		}
+		if shipped > tc.cap {
+			t.Errorf("webassets/%s ships %d bytes, over the %d-byte budget; the shell is downloaded on every web session, so growth here costs every load",
+				tc.name, shipped, tc.cap)
+		}
+	}
+}
+
 // The dashboard's lists and numbers are reader-facing formatting, so they
 // follow the browser's locale the way the CLI's lists follow root
 // collation: byte-order sorting puts "Zebra" before "apple" and every

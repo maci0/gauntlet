@@ -645,14 +645,14 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 }
 
 // webGzipMinBytes is the floor below which gzip overhead and CPU buy
-// nothing: mark.svg (795 bytes) gains little and is requested once.
+// nothing: mark.svg (700 bytes) gains little and is requested once.
 const webGzipMinBytes = 1024
 
 // webGzipped returns the BestCompression bytes for one embedded asset,
 // computed once per name for the life of the process. The assets change
 // only with the binary, so the compressed form is as fixed as the
 // identity bytes: recompressing per request spent a measured 8.4 ms
-// for app.js (97,220 raw, 25,197 gzipped) before the first byte could
+// for app.js (111,282 raw, 29,901 gzipped) before the first byte could
 // go out, on every load and every reload. The cache holds at most the
 // five files handleWebRoot serves. A nil result means compression
 // failed or did not shrink the body, so the caller serves identity.
