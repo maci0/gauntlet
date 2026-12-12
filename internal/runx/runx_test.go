@@ -756,6 +756,11 @@ func TestKillGroup(t *testing.T) {
 // SleepCtx is the wait every backoff loop relies on: false means the caller
 // must stop now, true means the full delay elapsed. Swapping the two returns
 // would make a cancelled context keep retrying and a live one quit at once.
+// The elapsed case cannot be checked by the return alone: a SleepCtx that
+// returned true at once for any live context would pass a millisecond
+// delay while dropping every backoff wait, so the live cases assert the
+// wait actually happened (a lower bound only, which a loaded machine
+// cannot falsely fail) beside the return.
 func TestSleepCtxReportsCancelVsElapsed(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -769,7 +774,16 @@ func TestSleepCtxReportsCancelVsElapsed(t *testing.T) {
 	if !SleepCtx(context.Background(), 0) {
 		t.Fatal("SleepCtx with a live context and zero delay = false, want true")
 	}
-	if !SleepCtx(context.Background(), time.Millisecond) {
+	const delay = 50 * time.Millisecond
+	start = time.Now()
+	if !SleepCtx(context.Background(), delay) {
 		t.Fatal("SleepCtx with a live context = false, want true after the delay")
+	}
+	if d := time.Since(start); d < delay {
+		t.Fatalf("SleepCtx returned true after %v for a %v delay, want the full wait elapsed (an immediate true drops the backoff)", d, delay)
+	}
+	// A delay that is already past on a live context elapses at once.
+	if !SleepCtx(context.Background(), -time.Hour) {
+		t.Fatal("SleepCtx with a live context and a past delay = false, want true")
 	}
 }

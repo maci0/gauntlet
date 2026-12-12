@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -349,7 +350,14 @@ func listTests(ctx context.Context, t *testing.T, root string, c collectContext)
 	}
 	pattern := "[A-Za-z]"
 	if c.bench {
-		pattern = "Benchmark[A-Za-z]"
+		// The go tool collects BenchmarkXxx for any following rune the
+		// testing package accepts (upper, digit, underscore), so the
+		// listing pattern must name that class, not [A-Za-z] alone:
+		// Benchmark1Foo and Benchmark_Foo run under `go test -bench`
+		// and under make bench's '.' pattern, but a [A-Za-z]-only
+		// listing never names them, so this check would refuse a
+		// runnable benchmark as never collected.
+		pattern = "Benchmark"
 	}
 	args = append(args, "-list", pattern, "./...")
 	cmd := exec.CommandContext(ctx, "go", args...)
@@ -375,7 +383,13 @@ func listTests(ctx context.Context, t *testing.T, root string, c collectContext)
 			Output  string
 		}
 		if err := dec.Decode(&ev); err != nil {
-			break
+			// A truncated or corrupt event stream is not an empty
+			// listing: swallowing the error would judge the names
+			// collected so far and pass a benchmark or test the
+			// tail of the stream never named (or fail it as never
+			// collected when the loss was the tool's). Refuse the
+			// run whole when Wait below does not already fail it.
+			return nil, fmt.Errorf("decode test listing: %w", err)
 		}
 		if ev.Action == "fail" {
 			failed = append(failed, ev.Package)
