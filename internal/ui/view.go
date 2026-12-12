@@ -45,6 +45,9 @@ func (m *model) View() string {
 	if m.help {
 		return m.renderHelp()
 	}
+	if m.controls.open {
+		return m.renderControls()
+	}
 	// Four titled panels cost twelve rows of chrome around their content,
 	// the header and footer one each, and the sections never shrink below
 	// two activity, one agent, one grid, and three feed rows: twenty-one is
@@ -913,14 +916,14 @@ func (m *model) visibleFeed() []feedLine {
 	// marking them "widen" is a claim about what the panel shows, and a
 	// narrowed feed whose kept lines are all gone must say so rather than
 	// report matches next to the lines that do not match.
-	if m.filter == feedAll {
+	if m.filter == feedAll && m.feedLane == 0 {
 		feed = m.feed
 	} else if !m.feedDirty && len(m.feedView) <= len(m.feed) {
 		feed = m.feedView
 	} else {
 		m.feedView = m.feedView[:0]
 		for _, l := range m.feed {
-			if m.filter.keep(l) {
+			if m.keepFeedLine(l) {
 				m.feedView = append(m.feedView, l)
 			}
 		}
@@ -938,7 +941,7 @@ func (m *model) visibleFeed() []feedLine {
 // otherwise the cached feedView, rebuilt only when feedDirty says the
 // filter or the feed changed under it.
 func (m *model) feedViewLen() int {
-	if m.filter == feedAll {
+	if m.filter == feedAll && m.feedLane == 0 {
 		return len(m.feed)
 	}
 	if m.feedDirty {
@@ -953,6 +956,9 @@ func (m *model) feedViewLen() int {
 // fit in, so a narrow pane drops a whole reading rather than cutting one.
 func (m *model) feedTitle(w int) string {
 	segs := []string{"FEED"}
+	if m.feedLane != 0 {
+		segs = append(segs, renderPalette(paletteInfo, "lane "+itoa(m.feedLane)+" (esc clears)"))
+	}
 	if m.paused {
 		segs = append(segs, renderPalette(paletteWarn, "paused"))
 	}
@@ -989,6 +995,9 @@ func (m *model) feedTitle(w int) string {
 func (m *model) renderFeed(w, h int) string {
 	feed := m.visibleFeed()
 	if len(feed) == 0 {
+		if m.feedLane != 0 {
+			return renderPalette(paletteFaint, "no matching output for lane "+itoa(m.feedLane)+" (esc clears)")
+		}
 		if len(m.feed) > 0 {
 			// A run that has ended will print nothing more, so "yet" would
 			// promise arrivals next to a DONE header; widening still works
@@ -1439,6 +1448,12 @@ func (m *model) helpLines() []string {
 		"  g / G       jump to oldest / newest (home / end)",
 		"  f           narrow the feed to results, errors, and diffs, and back",
 	)
+	if m.cfg.Controls != nil {
+		lines = append(lines, "  c           open live controls")
+	}
+	if m.feedLane != 0 {
+		lines = append(lines, "  esc         clear the lane filter once the feed is live")
+	}
 	// The key exists only when a rerun can be started. Naming it otherwise
 	// describes a control the reader can press and see nothing happen.
 	if m.cfg.OnRerun != nil {
@@ -1530,6 +1545,9 @@ func (m *model) footerKeys(scrollable bool) []keyHint {
 	keys := []keyHint{
 		{"q", q}, {"?", "help"},
 	}
+	if m.cfg.Controls != nil {
+		keys = append(keys, keyHint{"c", "controls"})
+	}
 	// Pausing holds a feed, and the fallback draws none: the key there would
 	// flip the state label to a feed the reader cannot see. A feed that is
 	// already paused still says so, and that is the state label's work.
@@ -1549,6 +1567,9 @@ func (m *model) footerKeys(scrollable bool) []keyHint {
 	// to guess out of.
 	if m.paused || m.scroll > 0 {
 		keys = append(keys, keyHint{"esc", "live"})
+	}
+	if m.feedLane != 0 && scrollable && !m.paused && m.scroll == 0 {
+		keys = append(keys, keyHint{"esc", "all lanes"})
 	}
 	if !m.done && !m.finishing && m.cfg.OnFinish != nil {
 		keys = append(keys, keyHint{"s", "finish"})
