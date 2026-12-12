@@ -2244,8 +2244,6 @@ func summarizeFoldKind(kind string) bool {
 	return false
 }
 
-var dirJSON = []byte(`"dir":"`)
-
 // tsAndDir reads only the ts and dir fields line carries, the two the fold
 // takes from a line of a kind it ignores. ok is false when ts is present but
 // does not parse, or dir needs a full decode that fails: both are the full
@@ -2265,7 +2263,7 @@ func tsAndDir(line []byte) (time.Time, string, bool) {
 		}
 		ts = t
 	}
-	if _, after, ok := bytes.Cut(line, dirJSON); ok {
+	if _, after, ok := bytes.Cut(line, []byte(`"dir":"`)); ok {
 		rest := after
 		if before, _, ok := bytes.Cut(rest, []byte{'"'}); ok {
 			if !bytes.ContainsRune(before, '\\') {

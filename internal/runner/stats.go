@@ -235,6 +235,10 @@ func addSaturating(total *int, add int) {
 	*total += add
 }
 
+// AddSaturating is addSaturating for a caller outside this package folding
+// the same pair (the CLI summary tally).
+func AddSaturating(total *int, add int) { addSaturating(total, add) }
+
 // addBounded folds add into *total, holding the sum at the bound rather than
 // letting it wrap into a negative a budget check would read as headroom. A
 // negative accumulator reads as zero, as addSaturating reads it, or a

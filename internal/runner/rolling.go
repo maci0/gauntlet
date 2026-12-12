@@ -140,7 +140,9 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 		}
 		ro.queue = slices.Delete(ro.queue, i, i+1)
 		ro.running = append(ro.running, q)
-		r.workerClaimLocked(lane, q)
+		if r.workers.lanes != nil {
+			r.workers.lanes[lane].review = q.review
+		}
 		r.pendingMu.Unlock()
 		return q, true
 	}

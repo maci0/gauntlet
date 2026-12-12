@@ -236,12 +236,6 @@ func (r *Runner) workerFinishedLocked(lane int) {
 	}
 }
 
-func (r *Runner) workerClaimLocked(lane int, q laneItem) {
-	if r.workers.lanes != nil {
-		r.workers.lanes[lane].review = q.review
-	}
-}
-
 func (r *Runner) workerResultLocked(lane int, status Status) {
 	if r.workers.lanes == nil {
 		return

@@ -4,9 +4,9 @@
 package ui
 
 import (
-	"fmt"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -284,28 +284,9 @@ type plainFormat struct {
 	ok          bool
 }
 
-// itoa renders a small non-negative count without fmt's reflection: the
-// lane and tally counters format a handful of counts every frame, and
-// fmt.Sprint on an int allocates and walks the formatter for digits a
-// strconv call produces directly. Byte-identical to fmt.Sprint for n >= 0
-// (every counter here is a count); a negative falls back to fmt so the
-// sign rendering stays the formatter's.
-func itoa(n int) string {
-	if n < 0 {
-		return fmt.Sprint(n)
-	}
-	var buf [20]byte // enough for any int64
-	i := len(buf)
-	if n == 0 {
-		return "0"
-	}
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(buf[i:])
-}
+// itoa renders a counter. strconv.Itoa is the stdlib form: same digits,
+// negative included, no formatter walk.
+func itoa(n int) string { return strconv.Itoa(n) }
 
 func plainOf(st lipgloss.Style) plainFormat {
 	if st.GetBackground() != (lipgloss.NoColor{}) || st.GetWidth() != 0 || st.GetHeight() != 0 ||

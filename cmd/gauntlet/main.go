@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -1776,26 +1775,10 @@ func writeSummary(j *journal.Journal, start, end time.Time, elapsed time.Duratio
 	}
 }
 
-// addSummarySaturating folds add into *total, ignoring a negative add and
-// holding the sum at MaxInt rather than wrapping negative: writeSummary sums
-// tallies a handoff seeded, and a wrapped-negative bucket in the persisted
-// row would read as fewer failures than the run had. A negative accumulator
-// is no count either and reads as zero, as runner's and report's folds read
-// the pair.
-func addSummarySaturating(total *int, add int) {
-	if add <= 0 {
-		return
-	}
-	if *total <= 0 {
-		*total = add
-		return
-	}
-	if *total > math.MaxInt-add {
-		*total = math.MaxInt
-		return
-	}
-	*total += add
-}
+// addSummarySaturating folds add into *total with runner's saturating
+// pair: writeSummary sums tallies a handoff seeded, and a wrapped-negative
+// bucket in the persisted row would read as fewer failures than the run had.
+func addSummarySaturating(total *int, add int) { runner.AddSaturating(total, add) }
 
 // needPlanning returns the directories whose reviews still have to be chosen,
 // after giving every resumed directory back the schedule it was already
