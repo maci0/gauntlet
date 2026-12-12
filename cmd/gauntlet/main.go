@@ -421,6 +421,9 @@ func run(argv []string) (code int) {
 		noteExit("usage", err.Error(), "")
 		return exitUsage
 	}
+	if opts.presetArgv != nil {
+		argv = opts.presetArgv
+	}
 	if opts.wantsJSON() {
 		opts.noColor = true
 		setExitJSON()
@@ -833,6 +836,17 @@ func run(argv []string) (code int) {
 			d.reviews = slices.DeleteFunc(slices.Clone(d.reviews), func(name string) bool {
 				return d.excludedReviews[name]
 			})
+		}
+	}
+
+	if opts.presetArgv != nil && !opts.yes {
+		if !stdinIsTerminal() {
+			return failExit("confirmation_required", "starting a preset without a terminal requires --yes")
+		}
+		fmt.Fprintf(stdout, "Preset directory: %s\n", normalize.Display(dirs[0]))
+		if !confirm(stdout, opts, len(runs[0].reviews)) {
+			fmt.Fprintln(stdout, "Aborted.")
+			return exitOK
 		}
 	}
 

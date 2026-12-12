@@ -30,6 +30,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - Press `c` in a single-directory dashboard run to change review scheduling,
   agent routing, worker count, and run limits. See
   [Runtime controls](docs/CLI.md#runtime-controls).
+- Start from a saved dashboard configuration with `--preset NAME`.
 
 ### Fixed
 

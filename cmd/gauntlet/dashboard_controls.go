@@ -17,8 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/gauntlethome"
@@ -91,20 +89,28 @@ type dashboardPreset struct {
 var presetName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
 func (p dashboardPreset) save(name string) error {
-	name = strings.TrimSpace(name)
-	if !presetName.MatchString(name) {
-		return errors.New("preset name must be 1 to 64 letters, digits, underscores or hyphens, starting with a letter or digit")
+	if err := p.validate(); err != nil {
+		return err
 	}
-	root, ok := gauntlethome.Dir()
-	if !ok {
-		return errors.New("preset needs a usable state directory")
+	path, err := presetPath(strings.TrimSpace(name))
+	if err != nil {
+		return err
 	}
-	dir := filepath.Join(root, "presets")
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	if len(data) > maxPresetBytes {
+		return errors.New("the preset is too large")
+	}
+	dir := filepath.Dir(path)
 	if err := gauntlethome.MkdirAllPrivateDurable(dir); err != nil {
 		return err
 	}
-	return gauntlethome.WriteStreamAtomic(dir, ".preset-", filepath.Join(dir, name+".json"), 0o600,
-		func(w io.Writer) error { return json.NewEncoder(w).Encode(p) })
+	if err := checkPresetDir(dir); err != nil {
+		return err
+	}
+	return gauntlethome.WriteFileAtomic(dir, ".preset-", path, data)
 }
 
 func (p dashboardPreset) copyTo(w io.Writer) error {
@@ -162,7 +168,11 @@ func effectiveDashboardPreset(d *dirRun, argv []string, bin map[string]string, s
 		return dashboardPreset{}, errors.New("the selected reviews cannot be expressed as --reviews")
 	}
 	settings["split"] = strings.Join(splits, ",")
+	var agentWeight int
 	for _, row := range snapshot.Agents {
+		if row.Weight == 0 {
+			continue
+		}
 		switch row.State {
 		case "removed", "disabled", "draining", "paused", "zero weight":
 			continue
@@ -174,6 +184,10 @@ func effectiveDashboardPreset(d *dirRun, argv []string, bin map[string]string, s
 		if slices.Contains(agents, row.Label) {
 			return dashboardPreset{}, errors.New("multiple enabled agents have the same effective spec")
 		}
+		if row.Limit > 0 || agentWeight > 0 && row.Weight != agentWeight {
+			return dashboardPreset{}, errors.New("per-agent limits and unequal agent weights cannot be expressed as CLI flags")
+		}
+		agentWeight = row.Weight
 		agents = append(agents, row.Label)
 	}
 	if len(agents) == 0 {
@@ -183,15 +197,8 @@ func effectiveDashboardPreset(d *dirRun, argv []string, bin map[string]string, s
 
 	for _, row := range snapshot.Settings {
 		switch row.ID {
-		case "max-loops", "max-reviews":
+		case "jobs", "max-loops", "max-reviews":
 			settings[row.ID] = strconv.Itoa(row.Limit)
-		case "jobs":
-			for _, value := range []string{row.State, row.Detail, strconv.Itoa(row.Limit)} {
-				if n, err := strconv.Atoi(value); err == nil && n > 0 {
-					settings["jobs"] = strconv.Itoa(n)
-					break
-				}
-			}
 		case "retries", "token-budget":
 			settings[row.ID] = row.State
 		case "timeout", "time-budget":
@@ -211,8 +218,7 @@ func effectiveDashboardPreset(d *dirRun, argv []string, bin map[string]string, s
 		return dashboardPreset{}, err
 	}
 	for _, value := range append([]string{cwd}, args...) {
-		if !utf8.ValidString(value) || strings.ContainsFunc(value, unicode.IsControl) ||
-			runx.RedactSecrets(value) != value || runx.RedactUserinfo(value) != value {
+		if !safePresetText(value) {
 			return dashboardPreset{}, errors.New("the command contains credentials or characters that cannot be exported safely")
 		}
 	}
@@ -261,9 +267,9 @@ func dashboardArgs(argv []string, settings map[string]string, saving bool) ([]st
 			if _, ok := settings["max-loops"]; ok {
 				continue
 			}
-		case "append", "agent-cmd", "usage-cmd":
+		case "yes":
 			if saving {
-				return nil, fmt.Errorf("cannot save a preset containing --%s", name)
+				continue
 			}
 		}
 		if _, replaced := settings[name]; replaced {
@@ -293,6 +299,9 @@ func validateDashboardArgs(args []string) error {
 	opts.paths = raw.paths
 	if err := parseSplit(&opts, raw.split); err != nil {
 		return fmt.Errorf("the configured split cannot be exported: %w", err)
+	}
+	if opts.jobs < 1 || opts.jobs > maxJobs {
+		return errors.New("the current worker count cannot be expressed as --jobs")
 	}
 	if opts.jobs == 1 && opts.jobsTarget != "" || opts.jobs > 1 && opts.continueSessions {
 		return errors.New("the current jobs count conflicts with startup flags")

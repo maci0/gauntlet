@@ -143,6 +143,19 @@ arguments to `presets/<name>.json` under the state directory. Both export
 settings that can be expressed as CLI flags and reject recognized credentials
 in the command. Presets also reject `--append`, `--agent-cmd`, and `--usage-cmd`.
 
+### Saved dashboard presets
+
+Use **Save preset** in the dashboard, then run `gauntlet --preset NAME`.
+Presets live under `presets/NAME.json` in the state root. The directory and
+file must be private and owned by the current user.
+
+A preset stores the checkout, reviews, built-in agents, and supported CLI
+settings. Custom commands, executable overrides, prompt instructions,
+publishing, and sandbox overrides cannot be saved. Startup confirmation
+is required for each run. Pass `--yes` explicitly for unattended runs.
+Use `--dry-run` to preview the schedule without starting a review or
+`--tui=false` to run without the dashboard.
+
 ## Options
 
 Path values (`--dir`, `--dirs`, `--log`, `--prompt-dir`, and the path half of
