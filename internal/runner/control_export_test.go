@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"github.com/maci0/gauntlet/internal/agent"
 	"slices"
 	"testing"
 )
@@ -30,5 +31,38 @@ func TestControlExportPreservesSeededOrder(t *testing.T) {
 		if got, want := replay.order(loop), r.order(loop); !slices.Equal(got, want) {
 			t.Errorf("loop %d replay = %v, live = %v", loop, got, want)
 		}
+	}
+}
+
+func TestControlExportAllowsCostHistoryWithoutPolicy(t *testing.T) {
+	for _, name := range []string{"measured", "estimated", "unpriced"} {
+		t.Run(name, func(t *testing.T) {
+			spec := agent.Spec{Tool: "claude"}
+			r := &Runner{cfg: Config{Reviews: []string{"code-review"}, Agents: []agent.Spec{spec}}}
+			switch name {
+			case "measured":
+				r.recordBilling(spec.Label(), billingReport{USD: new(int64(25_000_000))})
+			case "estimated":
+				applySetting(t, r, "cost-rate:claude", "flat:0.025")
+				r.recordBilling(spec.Label(), billingReport{})
+				applySetting(t, r, "cost-rate:claude", "off")
+			case "unpriced":
+				r.recordBilling(spec.Label(), billingReport{})
+			}
+			export, err := r.ExportControls()
+			if err != nil || !slices.Equal(export.Agents, []agent.Spec{spec}) ||
+				!slices.Equal(export.Reviews, r.cfg.Reviews) {
+				t.Fatalf("export = %+v, err = %v", export, err)
+			}
+			applySetting(t, r, "cost-budget", "1")
+			if _, err := r.ExportControls(); err == nil {
+				t.Fatal("export dropped the live cost budget")
+			}
+			applySetting(t, r, "cost-budget", "0")
+			applySetting(t, r, "cost-rate:claude", "flat:0")
+			if _, err := r.ExportControls(); err == nil {
+				t.Fatal("export dropped the live rate")
+			}
+		})
 	}
 }

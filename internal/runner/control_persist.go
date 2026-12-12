@@ -43,6 +43,22 @@ func controlText(s string) string {
 }
 
 func safeControlChange(c ControlCommand) (ControlChange, bool) {
+	if key, edit := strings.CutPrefix(c.Action, costRatePrefix); edit || c.Action == "cost-rate" {
+		if !edit {
+			key = c.Target
+		}
+		if !validCostKey(key) && (edit || key != "[redacted]") {
+			return ControlChange{}, false
+		}
+		rate, ok := parseCostRate(strings.TrimSpace(c.Value))
+		if !ok {
+			return ControlChange{}, false
+		}
+		if controlText(key) != key {
+			key = "[redacted]"
+		}
+		return ControlChange{Action: "cost-rate", Target: key, Value: rate.String(), Boundary: "next dispatch decision"}, true
+	}
 	boundary := ""
 	switch c.Action {
 	case "review-enable", "review-weight", "group-enable", "max-reviews", "max-loops", "extend", "finish-loop",

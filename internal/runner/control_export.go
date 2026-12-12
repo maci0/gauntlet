@@ -35,13 +35,13 @@ func (r *Runner) ExportControls() (ControlExport, error) {
 	limits := r.limitsLocked()
 	policy := s.adaptive || s.frequency || s.skipPaths || s.memory || s.stopUnchanged != 0
 	timed := !s.resumeAt.IsZero() || s.jobsFor != 0 || s.lastJobs != 0
-	billing := len(s.costRates) > 0 || s.costReports > 0 || s.estimatedReports > 0 || s.unpricedCount() > 0
+	rates := len(s.costRates) > 0
 	s.mu.Unlock()
 	if limits.cost != 0 {
 		return ControlExport{}, errors.New("the live cost budget cannot be exported")
 	}
-	if billing {
-		return ControlExport{}, errors.New("live cost rates or accounting history cannot be exported")
+	if rates {
+		return ControlExport{}, errors.New("live cost rates cannot be exported")
 	}
 	if policy || timed {
 		return ControlExport{}, errors.New("live adaptive or timed policies cannot be exported")

@@ -239,3 +239,64 @@ func TestControlHandoffRunKeepsAllWorkersDrainedUntilResumed(t *testing.T) {
 		t.Fatalf("only worker 2 should have run a review, got %+v", rows)
 	}
 }
+
+func TestControlJournalRecordsCostRateEdits(t *testing.T) {
+	bus := NewBus()
+	t.Cleanup(bus.Close)
+	events := bus.Subscribe(4)
+	r := &Runner{bus: bus}
+	applySetting(t, r, "cost-rate:claude:provider/model", "tokens:03.00,15.000")
+	applySetting(t, r, "cost-rate:claude:provider/model", "off")
+	want := []ControlChange{
+		{Action: "cost-rate", Target: "claude:provider/model", Value: "tokens:3,15", Boundary: "next dispatch decision"},
+		{Action: "cost-rate", Target: "claude:provider/model", Value: "off", Boundary: "next dispatch decision"},
+	}
+	for _, change := range want {
+		select {
+		case ev := <-events:
+			if ev.Kind != EvLog || ev.Control == nil || *ev.Control != change || ev.Text != change.summary() {
+				t.Fatalf("cost rate event = %+v", ev)
+			}
+		default:
+			t.Fatal("cost rate event was not published")
+		}
+	}
+	_, _, saved := r.ControlHandoff(false)
+	if !slices.Equal(saved.History, want) {
+		t.Fatalf("saved history = %+v", saved.History)
+	}
+	next := &Runner{}
+	next.restoreControls(saved)
+	if !slices.Equal(next.controlHistory(), r.controlHistory()) {
+		t.Fatalf("restored history = %v, want %v", next.controlHistory(), r.controlHistory())
+	}
+}
+
+func TestSafeControlChangeValidatesAndRedactsCostRates(t *testing.T) {
+	for _, command := range []ControlCommand{
+		{Action: "cost-rate:", Value: "flat:1"},
+		{Action: "cost-rate:claude:", Value: "off"},
+		{Action: "cost-rate::model", Value: "off"},
+		{Action: "cost-rate:[redacted]", Value: "off"},
+		{Action: "cost-rate:claude:bad\nmodel", Value: "off"},
+		{Action: "cost-rate:claude@high", Value: "off"},
+		{Action: "cost-rate:claude", Value: "flat:1e9"},
+		{Action: "cost-rate", Target: "claude", Value: "tokens:1,2,3"},
+		{Action: "cost-rate", Target: "claude:\x1b[31msecret", Value: "off"},
+	} {
+		if change, ok := safeControlChange(command); ok {
+			t.Errorf("accepted invalid cost rate %+v as %+v", command, change)
+		}
+	}
+	change, ok := safeControlChange(ControlCommand{
+		Action: "cost-rate:claude:sk-proj-abcdefghijklmnopqrstuvwxyz0123456789",
+		Target: "ignored",
+		Value:  "flat:.02500",
+	})
+	if !ok || change.Target != "[redacted]" || change.Value != "flat:0.025" {
+		t.Fatalf("redacted rate = %+v, ok = %t", change, ok)
+	}
+	if restored, ok := safeControlChange(ControlCommand{Action: change.Action, Target: change.Target, Value: change.Value}); !ok || restored != change {
+		t.Fatalf("restored redacted rate = %+v, ok = %t", restored, ok)
+	}
+}
