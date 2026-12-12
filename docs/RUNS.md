@@ -407,10 +407,11 @@ Continue one with: gauntlet resume <run-id>
   execs it; it is written through a 0600 temp file, and the listing
   prints it redacted.
 - **What a resume does.** It changes to the recorded directory and hands
-  over to this binary exactly as a hot reload would: same run id, schedule,
-  seed, start time, and carried results, the command line it was started
-  with, and the loop budget less the loops already finished. The journal and
-  the one index row continue the same run. The line it prints and the listing
+  over to this binary as a hot reload would. It keeps the run ID, queue,
+  seed, start time, command line, results, and saved
+  [runtime controls](CLI.md#live-settings). The loop budget accounts for
+  loops already finished. The journal and index row continue the same run.
+  The line it prints and the listing
   both redact a credential the run was started with, so a command shown as
   `gauntlet --agent-cmd 'agent=cli --api-key [redacted]'` is a display copy;
   the resumed command uses the original credential from the checkpoint.
