@@ -473,6 +473,12 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 		writeWebError(w, http.StatusForbidden, "host not allowed")
 		return
 	}
+	// The shell is read-only, as every API handler is: a POST to an asset
+	// is a 405 naming GET, not the asset served under the wrong verb.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeWebMethodNotAllowed(w, http.MethodGet, http.MethodHead)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")

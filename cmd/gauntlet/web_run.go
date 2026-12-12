@@ -8,11 +8,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/runner"
 )
+
+// webControlSections are the live-controls sections handleWebControls
+// serves (docs/WEB.md, "API"): the four tabs plus the Reviews sets view
+// the page sends when its sets checkbox is ticked.
+var webControlSections = []string{"Reviews", "Review sets", "Agents", "Workers", "Settings"}
 
 // Phase 2 live run surface (docs/WEB.md): the launching process's run
 // publishes its bus events to the web server through webTapSink (set by
@@ -305,8 +311,39 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 			writeWebError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		// Required fields are refused before the run-state checks below, as
+		// the sibling handlers refuse a missing name/dir: a malformed body
+		// is a 400 whoever is running, never masked by a 409.
+		if req.RunID == "" {
+			writeWebError(w, http.StatusBadRequest, "runId is required")
+			return
+		}
+		if req.Dir == "" {
+			writeWebError(w, http.StatusBadRequest, "dir is required")
+			return
+		}
+		if req.Command.Action == "" {
+			writeWebError(w, http.StatusBadRequest, "command.action is required")
+			return
+		}
 		webRun.editor.Lock()
 		defer webRun.editor.Unlock()
+	}
+	// section is required and must name a served tab, refused before the
+	// run-state check as the POST fields above are: Menu coerces an
+	// unknown section to Reviews for the TUI, which would answer a
+	// mistyped section with the wrong menu instead of naming the error.
+	section := ""
+	if r.Method == http.MethodGet {
+		section = r.URL.Query().Get("section")
+		if section == "" {
+			writeWebError(w, http.StatusBadRequest, "section is required")
+			return
+		}
+		if !slices.Contains(webControlSections, section) {
+			writeWebError(w, http.StatusBadRequest, fmt.Sprintf("unknown section %q", section))
+			return
+		}
 	}
 	webRun.mu.Lock()
 	c, id, active := webRun.controls, webRun.runID, webRun.running && !webRun.finishing
@@ -331,7 +368,6 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := c.snapshot(dir)
-	q := r.URL.Query()
 	writeWebJSON(w, http.StatusOK, map[string]any{"runId": id, "dir": dir, "finished": state.Finished,
-		"menu": state.Menu(q.Get("section"), q.Get("row")), "history": state.History})
+		"menu": state.Menu(section, r.URL.Query().Get("row")), "history": state.History})
 }

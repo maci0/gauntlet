@@ -435,6 +435,15 @@ func TestWebErrorsCarryProtocolHeaders(t *testing.T) {
 	if got := header.Get("Allow"); got != http.MethodGet {
 		t.Fatalf("405 Allow = %q, want GET", got)
 	}
+	// The shell route is read-only too: a POST to an asset is a 405, not
+	// the asset served under the wrong verb.
+	status, _, header = webDo(t, http.MethodPost, base+"/app.js", "", []byte("{}"))
+	if status != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /app.js = %d, want 405", status)
+	}
+	if got := header.Get("Allow"); got != "GET, HEAD" {
+		t.Fatalf("shell 405 Allow = %q, want GET, HEAD", got)
+	}
 
 	// A 401 carries a challenge next to the JSON envelope.
 	status, env, header := webDo(t, http.MethodGet, base+"/api/v1/meta", "", nil)
@@ -1254,13 +1263,25 @@ func TestWebDashboardControls(t *testing.T) {
 	send("previous", dir, "resume", "", "", 409)
 	send("current", dir+"-other", "resume", "", "", 409)
 	request("POST", "/controls", []byte(`{"unexpected":true}`), 400)
+	// A malformed body is a 400 before the run-state checks, as the sibling
+	// handlers refuse a missing name/dir: naming nothing must not read as
+	// a stale-run conflict.
+	request("POST", "/controls", []byte(`{"command":{"action":"resume"}}`), 400)
+	request("POST", "/controls", []byte(`{"runId":"current","command":{"action":"resume"}}`), 400)
+	request("POST", "/controls", []byte(`{"runId":"current","dir":"`+dir+`","command":{}}`), 400)
+	request("POST", "/controls", []byte(`{"runId":"current","dir":"`+dir+`","command":{"action":"resume","bogus":1}}`), 400)
 	if !r.DispatchPaused() {
 		t.Fatal("stale request resumed scheduling")
 	}
 	send("current", dir, "resume", "", "", 200)
+	// section is required, as name is on the prompt preview: omitting it
+	// or mistyping it is a 400, never the Reviews menu under another name.
+	request("GET", "/controls", nil, 400)
+	request("GET", "/controls?section=Nope", nil, 400)
 	if r.DispatchPaused() || !strings.Contains(request("GET", "", nil, 200), `"paused":false`) {
 		t.Fatal("toolbar disagrees with scheduler")
 	}
+	request("GET", "/controls?section=Reviews", nil, 200)
 	if command := send("current", dir, "copy-command", "", "", 200); !strings.Contains(command, "--dir") || strings.Contains(command, `\u001b`) {
 		t.Fatalf("browser command %q", command)
 	}
@@ -1270,7 +1291,7 @@ func TestWebDashboardControls(t *testing.T) {
 		}
 	}
 	send("current", dir, "review-pause", "memory-review", "5m", 200)
-	if !strings.Contains(request("GET", "/controls?row=memory-review", nil, 200), "paused") {
+	if !strings.Contains(request("GET", "/controls?section=Reviews&row=memory-review", nil, 200), "paused") {
 		t.Fatal("pause missing from live menu")
 	}
 	send("current", dir, "agent-add", "", "codex", 200)

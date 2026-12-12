@@ -249,8 +249,8 @@ Phase 3 routes stay unadvertised until they exist.
 | `GET /runs/current` | live state: running, finishing, paused, argv, run id, last exit code |
 | `GET /runs/current/events` | SSE stream: raw `runner.Event` JSON, plus `web_meta` (run id/paused) and `web_done` (exit code) control frames |
 | `POST /runs/current/pause`, `/resume` | pause or resume dispatch, letting active reviews finish |
-| `GET /runs/current/controls?section=Reviews&row=memory-review` | runId, dir, finished, menu and history for the selected row |
-| `POST /runs/current/controls` | `{runId, dir, command: {action, target, value}}` applies a dashboard action. A stale run or directory returns 409. Copy returns the quoted command. |
+| `GET /runs/current/controls?section=Reviews&row=memory-review` | runId, dir, finished, menu and history for the selected row. `section` (`Reviews`, `Review sets`, `Agents`, `Workers`, `Settings`) is required: a missing or unknown section is 400. |
+| `POST /runs/current/controls` | `{runId, dir, command: {action, target, value}}` applies a dashboard action. Missing `runId`, `dir`, or `command.action` is 400. A stale run or directory returns 409. Copy returns the quoted command. |
 | `POST /runs/current/finish` | graceful drain (the dashboard's `s` key path) |
 | `POST /runs/current/stop` | cancel the run context (hard stop) |
 | `GET /runs` · `GET /runs/{id}` · resume · `/doctor` | *(Phase 3)* history list/detail, checkpoint resume, doctor probes |

@@ -24,6 +24,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `gauntlet web` live controls refuse a request that names no run, no
+  directory, or no action with `400` before the run-state checks, a
+  controls read without a known `section` is `400` instead of the Reviews
+  menu, and a write to a shell asset is `405`, as the sibling routes
+  already refused missing fields and wrong verbs.
 - `gauntlet web` no longer reads a partial or non-finite usage-limit field
   (`80abc`, `1e400`) as a percent, and a live token rate no longer goes
   negative on a shrunken cumulative report.
