@@ -261,8 +261,7 @@ func (b *Bus) AfterFn() func(time.Duration) <-chan time.Time {
 	}
 }
 
-// sleep waits for d on the bus clock and reports false if ctx ended first. A
-// real timer when none was injected, so a nil bus still waits.
+// timer uses the injected clock or a stoppable wall timer.
 func (b *Bus) timer(d time.Duration) (<-chan time.Time, func()) {
 	if b != nil {
 		b.clockMu.RLock()
@@ -276,6 +275,7 @@ func (b *Bus) timer(d time.Duration) (<-chan time.Time, func()) {
 	return timer.C, func() { timer.Stop() }
 }
 
+// sleep waits for d and reports whether the context remained active.
 func (b *Bus) sleep(ctx context.Context, d time.Duration) bool {
 	if b != nil {
 		b.clockMu.RLock()

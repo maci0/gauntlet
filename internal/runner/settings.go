@@ -224,7 +224,7 @@ func (r *Runner) settingRows() []ControlRow {
 	}
 	resume, jobs := "0", "0"
 	if !s.resumeAt.IsZero() {
-		resume = s.resumeAt.Format(time.RFC3339)
+		resume = s.resumeAt.Format(time.RFC3339Nano)
 	}
 	if s.jobsFor > 0 && now.Before(s.jobsEnd) {
 		jobs = fmt.Sprintf("%d@%s", s.jobsFor, s.jobsEnd.Sub(now))

@@ -26,6 +26,7 @@ func TestLiveControlsDuringDispatch(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("LIVE_CONTROL_TEST_GATE", gateDir)
 	script := `echo "` + ready + `"
+echo "waiting for release"
 while [ ! -f "$LIVE_CONTROL_TEST_GATE/${0##*/}" ]; do sleep 0.05; done
 echo "RESULT: no-changes"`
 	claude := fakeAgent(t, binDir, "claude", script)

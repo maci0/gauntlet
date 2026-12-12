@@ -439,8 +439,6 @@ func (r *Runner) Run(ctx context.Context) {
 		r.pendingMu.Unlock()
 		r.bus.Publish(Event{Kind: EvRunEnd, Dir: r.cfg.Dir, Loop: r.Loops()})
 	}()
-	stopSettings := r.startSettingTicks(ctx)
-	defer stopSettings()
 	if r.cfg.StackedPRs {
 		defer r.repo.CleanWorktreeRoot()
 	}
@@ -452,6 +450,9 @@ func (r *Runner) Run(ctx context.Context) {
 			}
 		}()
 	}
+
+	stopSettings := r.startSettingTicks(ctx)
+	defer stopSettings()
 
 	firstLoop := true
 	for {
