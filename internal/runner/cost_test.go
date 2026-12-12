@@ -105,14 +105,20 @@ func TestCostHistoryRepricesAndSurvivesHandoffAndReset(t *testing.T) {
 	if why := next.costBudgetStop(); why != "" {
 		t.Fatalf("price recovery left budget blocked: %q", why)
 	}
-	next.resetSettings()
+	next.recordBilling("codex", billingReport{})
+	applySetting(t, next, "reset", "")
 	h = next.settingsHandoff()
-	if h.Cost != 50_000_000 || h.EstimatedCost != 2_250_000_000 || h.EstimatedReports != 2 ||
-		len(h.Unpriced) > 0 || h.CostRates[key].String() != "flat:0.75" || h.Limits != nil {
+	if h.Cost != 50_000_000 || h.CostReports != 1 || h.EstimatedCost != 2_250_000_000 ||
+		h.EstimatedReports != 2 || len(h.Unpriced) != 1 || h.Unpriced["codex"].Missing != 1 ||
+		h.CostRates[key].String() != "flat:0.75" || h.Limits != nil {
 		t.Fatalf("reset changed cost history or rates: %+v", h)
 	}
-	if _, err := next.ExportControls(); err == nil || !strings.Contains(err.Error(), "cost rates or accounting history") {
-		t.Fatal("export lost rates or accounting history")
+	if _, err := next.ExportControls(); err == nil || !strings.Contains(err.Error(), "cost rates") {
+		t.Fatal("export lost the rate preserved by reset")
+	}
+	applySetting(t, next, action, "off")
+	if _, err := next.ExportControls(); err != nil {
+		t.Fatalf("export still blocked by history after clearing the rate: %v", err)
 	}
 }
 

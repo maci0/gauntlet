@@ -92,8 +92,9 @@ func costKey(spec agent.Spec) string {
 
 // Settings handoffs can name tools that are unavailable in the successor.
 func validCostKey(key string) bool {
-	return key != "" && len(key) <= 512 && !strings.ContainsAny(key, "@,") &&
-		!strings.ContainsFunc(key, func(c rune) bool { return c <= ' ' || c == 127 }) && normalize.Sanitize(key) == key
+	tool, model, pinned := strings.Cut(key, ":")
+	return tool != "" && !strings.ContainsAny(tool, "=<>[]") && (!pinned || model != "") &&
+		len(key) <= 512 && !strings.ContainsAny(key, "@,") && !strings.ContainsFunc(key, func(c rune) bool { return c <= ' ' || c == 127 }) && normalize.Sanitize(key) == key
 }
 
 func (r *Runner) settingCostRate(key, value string) error {
