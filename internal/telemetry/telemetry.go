@@ -491,7 +491,14 @@ func (t *Telemetry) Start(now func() time.Time, warn func(string)) {
 	t.mu.Lock()
 	t.server = server
 	t.mu.Unlock()
-	t.loopDone.Go(func() { _ = server.Serve(ln) }) // ErrServerClosed after Close
+	t.loopDone.Go(func() {
+		// ErrServerClosed after Close is the expected stop. Any other
+		// failure ends the endpoint the operator configured, so it is
+		// warned the way a failed Listen is, rather than read as a clean stop.
+		if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && warn != nil {
+			warn(fmt.Sprintf("telemetry: metrics endpoint stopped: %v", err))
+		}
+	})
 }
 
 // Tracing reports whether spans are exported, so agents get a TRACEPARENT.

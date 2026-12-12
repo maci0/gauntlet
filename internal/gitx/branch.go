@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -320,8 +321,20 @@ func (r *Repo) MergeInto(ctx context.Context, target, branch, message string) (m
 	// the abort throws that state away: runMergeStep reports a genuine
 	// conflict differently from a merge git could not even start.
 	paths, uErr := sub.unmergedPaths(ctx)
-	_, _ = sub.run(context.WithoutCancel(ctx), gitNormal, "merge", "--abort")
-	return classifyMergeFailure(out, err, paths, uErr)
+	mr = classifyMergeFailure(out, err, paths, uErr)
+	// Abort only a merge git actually started: a failed merge that never
+	// began has no MERGE_HEAD, and `merge --abort` on it exits 128 naming
+	// the missing head, which would read as a cleanup failure where there
+	// was nothing to clean. A started merge whose abort fails leaves the
+	// scratch checkout mid-merge, so it is named the way abortMerge names
+	// a failed restore.
+	if _, tipErr := sub.Tip(context.WithoutCancel(ctx), "MERGE_HEAD"); tipErr == nil {
+		if abortOut, abortErr := sub.run(context.WithoutCancel(ctx), gitNormal, "merge", "--abort"); abortErr != nil {
+			abortFail := withDetail(fmt.Errorf("cannot abort the failed merge in the scratch checkout: git merge --abort: %w", abortErr), abortOut)
+			mr.Detail = strings.TrimSpace(strings.TrimSuffix(mr.Detail, ".") + " (" + abortFail.Error() + ")")
+		}
+	}
+	return mr
 }
 
 // unmergedPaths lists index entries git still has not resolved. -z keeps
@@ -385,10 +398,32 @@ func (r *Repo) Push(ctx context.Context) error {
 }
 
 // abortRebase clears whatever a failed rebase left behind, so subsequent git
-// commands are not blocked by a mid-rebase state.
-func (r *Repo) abortRebase(ctx context.Context) {
+// commands are not blocked by a mid-rebase state. Its failure is returned
+// rather than dropped, as abortMerge does: a tree left mid-rebase blocks
+// every later git command, and the caller is the only place left to say so.
+// A pull that failed before any rebase started has nothing to abort and
+// `rebase --abort` on it exits 128 naming the missing rebase, so the abort
+// runs only while git still holds rebase state.
+func (r *Repo) abortRebase(ctx context.Context) error {
 	cleanCtx := context.WithoutCancel(ctx)
-	_, _ = r.run(cleanCtx, gitNormal, "rebase", "--abort")
+	gitDir, err := r.gitDir(cleanCtx)
+	if err != nil {
+		return fmt.Errorf("cannot abort the failed rebase: %w", err)
+	}
+	inRebase := false
+	for _, state := range []string{"rebase-merge", "rebase-apply"} {
+		if _, err := os.Stat(filepath.Join(gitDir, state)); err == nil {
+			inRebase = true
+			break
+		}
+	}
+	if !inRebase {
+		return nil
+	}
+	if out, err := r.run(cleanCtx, gitNormal, "rebase", "--abort"); err != nil {
+		return withDetail(fmt.Errorf("cannot abort the failed rebase: git rebase --abort: %w", err), out)
+	}
+	return nil
 }
 
 // PullRebase integrates the upstream into the current branch, replaying
@@ -402,8 +437,7 @@ func (r *Repo) PullRebase(ctx context.Context) error {
 	// measures a tree this call replaces.
 	r.Invalidate()
 	if out, err := r.run(ctx, gitPush, "pull", "--rebase"); err != nil {
-		r.abortRebase(ctx)
-		return withDetail(fmt.Errorf("git pull --rebase: %w", err), out)
+		return errors.Join(withDetail(fmt.Errorf("git pull --rebase: %w", err), out), r.abortRebase(ctx))
 	}
 	return nil
 }
