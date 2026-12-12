@@ -2973,9 +2973,12 @@ func benchLineGOFLAGSInstrumented(line string) bool {
 // per-command prefix is the one door the Makefile's exported level
 // pins do not close, because a shell assignment beside the command
 // wins over the exported value, where GOENV=off and the pins cover
-// the env file and the command line), a non-empty GODEBUG or
-// GOMAXPROCS (runtime settings the test binary reads, so the figure
-// times a workload the shipped binary never runs). The bench line's own
+// the env file and the command line), a non-empty GODEBUG,
+// GOMAXPROCS, GOGC or GOMEMLIMIT (runtime settings the test binary
+// reads, so the figure times a workload the shipped binary never
+// runs; GOGC=off never collects, so allocation work the shipped
+// binary pays for vanishes from the figure, and a quiet GOGC or a
+// tight GOMEMLIMIT charges collection it never takes). The bench line's own
 // CGO_ENABLED=0 pin, an empty GOEXPERIMENT=, and the shipped levels
 // stay accepted; only a self-expansion ($(GOAMD64), ${GOAMD64})
 // stays accepted, its effective value being the probe's job: a
@@ -3058,6 +3061,17 @@ func benchLineBuildEnv(line string) bool {
 	if anyValue("GOMAXPROCS=", func(v string) bool { return v != "" }) {
 		return true
 	}
+	// GOGC and GOMEMLIMIT pace the collector the test binary reads at
+	// startup the same way: GOGC=off (never collect) or a quiet GOGC
+	// times allocation without the collection the shipped binary pays
+	// for, and a tight GOMEMLIMIT charges collection it never takes.
+	// An empty value sets nothing and stays accepted, as above.
+	if anyValue("GOGC=", func(v string) bool { return v != "" }) {
+		return true
+	}
+	if anyValue("GOMEMLIMIT=", func(v string) bool { return v != "" }) {
+		return true
+	}
 	for _, level := range []struct{ key, name, want string }{
 		{"GOAMD64=", "GOAMD64", "v1"},
 		{"GOARM64=", "GOARM64", "v8.0"},
@@ -3109,6 +3123,36 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 	}
 	if benchCommands != 1 {
 		t.Errorf("bench guard expansion names %d timed command(s), want exactly bench's own; a renamed or buffered bench line would pass unguarded", benchCommands)
+	}
+	// The census counts the bench line without judging it, and the
+	// text scan below skips it (it rides one logical line with the
+	// refusal echoes), so a bench line shipped carrying race, a
+	// pinned benchtime, a GOGC/GOMEMLIMIT prefix or a GOFLAGS
+	// prefix passes both scans clean. Judge the expansion's
+	// own timed line with the same predicates the planted table
+	// below uses, so an instrumented bench line added to the
+	// Makefile fails here even where the text scan never sees it.
+	for line := range strings.SplitSeq(makefileDryRunText(t, "bench", "PKG=./internal/report"), "\n") {
+		if !strings.Contains(line, "go test") || !strings.Contains(line, "-bench") {
+			continue
+		}
+		if !hasSpeedFigure(speedFlags(line)) || strings.Contains(line, "reports success") || strings.Contains(line, "candidates with") {
+			continue
+		}
+		// figureChangingSpeedFlags is not judged on the expansion:
+		// GOTAGS always spells the shipped -tags there (the shipped
+		// program, as speedmode_test.go's bench check records), so
+		// the figure-changing row is exec/short/cpu/fuzz only here.
+		flags := speedFlags(line)
+		instrumented := instrumentedSpeedFlags(flags) ||
+			hasEnabledSpeedFlag(flags, "exec") || hasEnabledSpeedFlag(flags, "short") ||
+			hasEnabledSpeedFlag(flags, "fuzz") || hasEnabledSpeedFlag(flags, "cpu") ||
+			benchtimePinned(line) || strings.Contains(line, "$(TESTFLAGS)") ||
+			strings.Contains(line, "${TESTFLAGS}") ||
+			benchLineGOFLAGSInstrumented(line) || benchLineBuildEnv(line)
+		if instrumented {
+			t.Errorf("make bench's expanded timed line carries instrumentation, a pinned benchtime, or a build/runtime prefix the shipped figure never takes:\n%s", line)
+		}
 	}
 	for _, line := range logicalLines(text) {
 		trimmed := strings.TrimSpace(line)
@@ -3210,6 +3254,15 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 		{"gomaxprocs one beside bench", "GOMAXPROCS=1 $(GO) test -bench=. ./...", true},
 		{"gomaxprocs quoted beside bench", `GOMAXPROCS="2" $(GO) test -bench=. ./...`, true},
 		{"gomaxprocs empty beside bench", "GOMAXPROCS= $(GO) test -bench=. ./...", false},
+		// GOGC/GOMEMLIMIT are read by the test binary at startup the
+		// same way: GOGC=off never collects, so a figure taken under
+		// it omits collection the shipped binary pays for, and a
+		// tight GOMEMLIMIT charges collection it never takes.
+		{"gogc off beside bench", "GOGC=off $(GO) test -bench=. ./...", true},
+		{"gogc quoted beside bench", `GOGC="1000" $(GO) test -bench=. ./...`, true},
+		{"gogc empty beside bench", "GOGC= $(GO) test -bench=. ./...", false},
+		{"gomemlimit beside bench", "GOMEMLIMIT=100MiB $(GO) test -bench=. ./...", true},
+		{"gomemlimit empty beside bench", "GOMEMLIMIT= $(GO) test -bench=. ./...", false},
 		// -tags, -exec, and -short change the program, its runner, or
 		// its workload without instrumenting it, so the name scan
 		// passed them as shipped-mode figures; the environment
