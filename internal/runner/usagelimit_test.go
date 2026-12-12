@@ -548,3 +548,59 @@ func TestUnreadableTranscriptIsNotTheOptedOutReader(t *testing.T) {
 	}
 	r.Run(context.Background(), func(int, int) { t.Fatal("unreadable reader must not report") })
 }
+
+// TestSandboxRootsKeyNamesTheExpandedWrite pins the cache-key contract: a
+// --sandbox-write entry is expanded by sandboxRoots (ExpandPath resolves
+// $VAR and ~/), so the roots cache must key on the expanded form. Keying
+// on the raw spelling served one derivation under a changed variable.
+// Two variables naming two directories, switched between calls, must
+// derive two different root sets.
+func TestSandboxRootsKeyNamesTheExpandedWrite(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	first := t.TempDir()
+	second := t.TempDir()
+	t.Setenv("SANDBOX_KEY_TEST_DIR", first)
+	o := procOpts{Dir: dir, Tool: "sandbox-key-test-tool", SandboxWrite: []string{"$SANDBOX_KEY_TEST_DIR"}}
+	roots1, err := sandboxRootsCached(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want1, _ := filepath.EvalSymlinks(first)
+	found1 := false
+	for _, r := range roots1 {
+		if r == want1 {
+			found1 = true
+		}
+	}
+	if !found1 {
+		t.Fatalf("first roots %q do not grant the expanded first dir %q", roots1, first)
+	}
+	t.Setenv("SANDBOX_KEY_TEST_DIR", second)
+	roots2, err := sandboxRootsCached(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal := len(roots1) == len(roots2)
+	if equal {
+		for i := range roots1 {
+			if roots1[i] != roots2[i] {
+				equal = false
+			}
+		}
+	}
+	if equal {
+		t.Fatalf("changed variable served cached roots %q: the key names the raw spelling", roots2)
+	}
+	want2, _ := filepath.EvalSymlinks(second)
+	found2 := false
+	for _, r := range roots2 {
+		if r == want2 {
+			found2 = true
+		}
+	}
+	if !found2 {
+		t.Fatalf("second roots %q do not grant the expanded second dir %q", roots2, second)
+	}
+}

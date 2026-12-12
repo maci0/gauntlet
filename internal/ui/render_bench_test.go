@@ -43,6 +43,7 @@ func renderModel(b *testing.B) *model {
 			done: 4 + i, failed: i % 3, tokens: 120000 * (i + 1),
 			thinkTokens: 30000 * (i + 1), liveTokens: 4000, liveThinking: 900,
 			tokenRate: 12.5 + float64(i), lastAt: m.now, lastThinkAt: m.now,
+			lineRate: 2 + float64(i%3),
 		}
 		m.lanes[a] = l
 		m.laneOrd = append(m.laneOrd, a)
@@ -62,9 +63,17 @@ func renderModel(b *testing.B) *model {
 	}
 	m.orderDirty = true
 	for i := range feedMax {
+		// Every 64th line is an error, so the signal filter keeps a
+		// minority slice by kind, not an empty view by construction: a
+		// rebuild that appended the whole feed would still draw lines,
+		// and only the kept count tells it from the filter scan.
+		kind := normalize.Plain
+		if i%64 == 0 {
+			kind = normalize.Error
+		}
 		m.pushFeed(feedLine{
 			text: "ok  internal/pkg/thing.go:42  a line of agent narration number " + strconv.Itoa(i),
-			kind: normalize.Plain, agent: agents[i%len(agents)], review: "review-" + strconv.Itoa(i%30),
+			kind: kind, agent: agents[i%len(agents)], review: "review-" + strconv.Itoa(i%30),
 		})
 	}
 	m.filter = feedSignal
@@ -97,9 +106,10 @@ func mNow() time.Time {
 // stale still draws the probe frame. The timed setup therefore overwrites
 // both caches with values no correct rebuild leaves, untimed and as with
 // the cell widths below: only a rebuild that recomputes them restores the
-// probe frame. The feed carries only Plain lines and the filter is
-// feedSignal, so the narrowed view is empty by construction; rebuilding
-// it is the work, and serving a cached view is not. The cell
+// probe frame. The feed is mostly Plain lines with every 64th an error,
+// and the filter is feedSignal, so the narrowed view keeps that
+// minority by kind; rebuilding it is the work, and serving a cached
+// view is not. The cell
 // widths are the same kind of gated work: names arrive once, so later
 // frames legitimately hit the cache and a busy frame pays only the map
 // reads in renderGrid. Forcing re-measurement each iteration therefore has
@@ -117,8 +127,12 @@ func mNow() time.Time {
 // leave the flags clear and the sink non-empty, and would read as a
 // speed-up. Comparing each timed frame to the probe, and the grid order
 // to an independent sort, fails that change instead. The seeded model is
-// fixed (no clock tick or agent turn advances it), so the frame is
-// identical across iterations, as the probe verifies before the timer.
+// fixed except for one harness rotation: after each timed frame the
+// per-lane and activity histories rotate by one sample untimed and the
+// frame is re-drawn untimed as the new reference (the rotation must
+// change it), so a chart memoized on its series fails here instead of
+// timing hits. That untimed draw is the measuring tool's own frame,
+// excluded by StopTimer; the timed figure is one frame.
 //
 // The result is kept in a sink read after the loop: an emptiness check
 // alone would let the compiler delete a frame whose string nothing reads,
@@ -155,11 +169,54 @@ func BenchmarkView(b *testing.B) {
 	if !slices.Equal(m.sorted, wantOrder) {
 		b.Fatalf("first frame left the grid order unsorted: sorted=%v, want %v", m.sorted, wantOrder)
 	}
-	if m.feedDirty || len(m.feedView) != 0 {
-		b.Fatalf("first frame left the filtered feed unbuilt: dirty=%v view=%d feed=%d", m.feedDirty, len(m.feedView), len(m.feed))
+	// The kept slice is counted independently, by kind, not by the
+	// filter under test: a rebuild that kept everything would leave
+	// feedView at feed length and still draw, so only this count tells
+	// the scan from an append-all.
+	wantKept := 0
+	for _, l := range m.feed {
+		if l.kind == normalize.Error {
+			wantKept++
+		}
+	}
+	if wantKept == 0 || wantKept == len(m.feed) {
+		b.Fatalf("seeded feed keeps %d of %d lines: the filter scan needs a minority kept slice", wantKept, len(m.feed))
+	}
+	if m.feedDirty || len(m.feedView) != wantKept {
+		b.Fatalf("first frame left the filtered feed unbuilt: dirty=%v view=%d want %d feed=%d", m.feedDirty, len(m.feedView), wantKept, len(m.feed))
 	}
 	if len(m.feed) == 0 {
 		b.Fatal("seeded feed is empty: the filter scan the frame pays for never runs")
+	}
+	// The per-lane sparklines are the timed frame's own chart call:
+	// renderLanes draws one only past a surviving counter column
+	// (sparkW > 4) and laneStats drops its last segment whole on a
+	// narrow pane. Probe it on the seeded model itself rather than
+	// re-deriving renderLanes' tier constants here (a second copy
+	// drifts): renderLanes at the frame's inner width must differ
+	// from the same lanes with empty histories, or the sparkline
+	// branch never ran and a regression in that one-row form passes
+	// unseen while the tall BenchmarkChart verdict is read as
+	// covering it.
+	{
+		inner := m.w - 4
+		lanes := m.renderLanes(inner, 8)
+		if lanes == "" {
+			b.Fatal("probe lanes panel is empty: no sparkline can have drawn")
+		}
+		empty := make(map[string]*laneState, len(m.lanes))
+		for label, l := range m.lanes {
+			cp := *l
+			cp.lines = nil
+			empty[label] = &cp
+		}
+		saved := m.lanes
+		m.lanes = empty
+		blank := m.renderLanes(inner, 8)
+		m.lanes = saved
+		if lanes == blank {
+			b.Fatal("probe lanes panel ignored lane histories: the per-lane sparkline branch never ran")
+		}
 	}
 	if len(m.cellWidths) == 0 {
 		b.Fatal("first frame measured no review cell: the grid width path never ran")
@@ -174,9 +231,12 @@ func BenchmarkView(b *testing.B) {
 			delete(m.cellWidths, name)
 		}
 		m.cellMeasured, m.cellMax = 0, 0
-		// Poison both dirty caches, as the cell widths above are dropped:
-		// a rebuild skipped after the first frame would serve these
-		// values, and only a frame that recomputes them matches the probe.
+		// Poison every gated cache the frame rebuilds, as the cell
+		// widths above are dropped: a rebuild skipped after the first
+		// frame would serve these values, and only a frame that
+		// recomputes them matches the probe. The feed poison keeps one
+		// stale error line (the kind the filter keeps), so a frame that
+		// served the cache would draw it beside the real slice.
 		m.sorted[0], m.sorted[1] = m.sorted[1], m.sorted[0]
 		m.feedView = append(m.feedView[:0], feedLine{text: "stale cached line\n", kind: normalize.Error})
 		b.StartTimer()
@@ -188,14 +248,38 @@ func BenchmarkView(b *testing.B) {
 		if viewSink != wantFrame {
 			b.Fatal("frame differs from the probe frame: a rebuild stopped drawing what the probe drew")
 		}
+		// A chart memoized on its series would serve the probe drawing
+		// while the histories moved under it. Rotate every history by
+		// one sample and re-draw untimed: the next timed frame must
+		// match the rotated draw, and the rotated draw must differ
+		// from the probe, or a memo timed cache hits. The rotation is
+		// the harness's own shift under StopTimer, never charged.
+		for _, l := range m.lanes {
+			if len(l.lines) > 1 {
+				head := l.lines[0]
+				copy(l.lines, l.lines[1:])
+				l.lines[len(l.lines)-1] = head
+				l.lineRate++
+			}
+		}
+		if len(m.activity) > 1 {
+			head := m.activity[0]
+			copy(m.activity, m.activity[1:])
+			m.activity[len(m.activity)-1] = head
+		}
+		rotated := m.View()
+		if rotated == "" || rotated == wantFrame {
+			b.Fatal("rotating the histories left the frame unchanged: a chart served its memoized drawing")
+		}
+		wantFrame = rotated
 		// The dirty flags are the work: a frame that stopped rebuilding
 		// either cache would leave its flag set and time a cache hit as a
 		// faster rebuild. The probe above only covers the first frame.
 		if m.orderDirty || m.feedDirty {
 			b.Fatalf("frame left a rebuild dirty: order=%v feed=%v", m.orderDirty, m.feedDirty)
 		}
-		if len(m.feedView) != 0 {
-			b.Fatalf("filtered feed grew %d lines: the Plain seed must stay filtered out", len(m.feedView))
+		if len(m.feedView) != wantKept {
+			b.Fatalf("filtered feed kept %d lines, want the seeded error slice of %d", len(m.feedView), wantKept)
 		}
 		if m.cellMeasured != len(m.order) {
 			b.Fatalf("frame left cell widths unmeasured: measured=%d order=%d", m.cellMeasured, len(m.order))
@@ -208,10 +292,12 @@ func BenchmarkView(b *testing.B) {
 }
 
 // BenchmarkChart isolates the braille panel the activity strip is drawn
-// with: one chart at the lane history ring's width (120 columns; the
-// activity strip draws at the pane's inner width and the per-lane
-// sparklines at the narrower width statW grants them, one row each) and
-// eight rows, the activity panel's tallest height.
+// with: one chart at the lane history ring's width (120 columns) and eight
+// rows, the activity panel's tallest height. The per-lane sparklines draw
+// at the width the counter column leaves (view.go: sparkW when it exceeds
+// four, one row), inside BenchmarkView's timed frame, so a regression in
+// that call form is charged there; this benchmark times the tall form
+// alone, and a verdict on it must not be read as a verdict on sparklines.
 //
 // Every column carries a sample, as one does on a run with any history behind
 // it. A series shorter than the width is zero padded on the left, and a
@@ -232,11 +318,20 @@ var chartSink string
 // each round and the probe below checks the rotation changes the drawing.
 // Rotation alone repeats every w iterations (the series returns to its
 // start), so a drawing keyed on the whole series would hit its cache
-// again from rotation w on and time hits for every later round while
-// still differing from the previous round. Each full cycle therefore
-// regenerates the series at a new phase, bounded in the same range, so
-// no timed input repeats within a run a calibration can pick: the probe
-// checks the next phase draws differently from the first. The rotation runs
+// again from rotation w on. Each full cycle therefore regenerates the
+// series at a fresh phase, so a whole-series memo misses on every
+// rotation: the per-iteration check below only proves the drawing
+// changed from the previous round, which a repeat after w rounds
+// passes while timing hits for every later round. The regeneration is
+// progressive — the phase advances by a fraction of a radian per
+// cycle, not by whole cycles — because chart quantizes the series to
+// cells (peak scaling, dot rows, heat steps): a whole-radian phase
+// shift re-quantizes to nearly the same drawing, and a memo keyed on
+// it would hit again. The timed inputs are checked distinct not only
+// in the probe below (first phase, first rotation, next phase) but
+// every iteration against the drawing w+1 rounds ago, so a cycle that
+// re-quantizes to a drawing already timed fails here instead of
+// timing cache hits. The rotation runs
 // under StopTimer, so the harness's own shift is not charged to the
 // chart it feeds; a timed math.Sin per iteration would price the
 // measuring tool into every figure. The head must be saved before the
@@ -272,11 +367,18 @@ func BenchmarkChart(b *testing.B) {
 	}
 	// A full cycle of rotations returns vals to its start (see the
 	// comment above): the next phase must draw differently, or the
-	// regeneration below is not changing the timed input.
+	// regeneration below is not changing the timed input. The phase
+	// advances by 0.37 rad per cycle, a fraction no whole number of
+	// cycles returns to: chart quantizes a whole-radian shift back to
+	// nearly the same drawing (peak, dot rows, heat steps), so a
+	// whole-cycle phase repeats its drawing within a few cycles and a
+	// whole-series memo hits again. The probe checks the first step;
+	// the loop below checks every cycle against the drawing w rounds
+	// ago, so a later step that re-quantizes fails there instead.
 	phase := func(cycle int) []float64 {
 		out := make([]float64, w)
 		for i := range out {
-			out[i] = math.Sin(float64(i)/5+float64(cycle))*20 + 20
+			out[i] = math.Sin(float64(i)/5+0.37*float64(cycle))*20 + 20
 		}
 		return out
 	}
@@ -284,6 +386,12 @@ func BenchmarkChart(b *testing.B) {
 		b.Fatal("chart ignored a regenerated series: the probe phase never changes the drawing past one cycle")
 	}
 	prev := chart(vals, w, h)
+	// recent is a ring of the last w drawings, indexed by round: the
+	// slot a round overwrites holds the drawing from exactly w rounds
+	// ago, the repeat a full rotation cycle would serve. Holding the
+	// sinks costs string comparisons under StopTimer, never a second
+	// chart call.
+	recent := make([]string, w)
 	iter := 0
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -306,6 +414,13 @@ func BenchmarkChart(b *testing.B) {
 		if chartSink == prev {
 			b.Fatal("chart ignored the rotated series: it served the previous drawing")
 		}
+		// The drawing w rounds ago is the repeat a whole-cycle memo
+		// would serve: comparing only with prev passes it, since each
+		// round differs from its predecessor while the cycle repeats.
+		if ago := recent[(iter-1)%w]; ago != "" && chartSink == ago {
+			b.Fatal("chart repeated the drawing from a full rotation ago: a whole-series memo would time cache hits from here")
+		}
+		recent[(iter-1)%w] = chartSink
 		prev = chartSink
 		b.StartTimer()
 	}

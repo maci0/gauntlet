@@ -51,8 +51,11 @@ func commonDirFor(cwd string) (string, error) {
 
 // sandboxRootsCache memoizes sandboxRoots per launch inputs. The roots a
 // launch gets are a pure function of the checkout, the tool, the user's
-// --sandbox-write list, and the environment (HOME, TMPDIR, the opencode XDG
-// and config variables): none of those moves during a run, yet every agent
+// --sandbox-write list after ExpandPath (sandboxRoots expands each entry,
+// so the key must name the expanded form, or a $VAR/~ spelling caches
+// under a string a later derivation expands differently), and the
+// environment (HOME, TMPDIR, the opencode XDG and config variables):
+// none of those moves during a run, yet every agent
 // launch re-derives them, MkdirAll'ing each agent-state dir, EvalSymlinks'ing
 // every root, and sorting the list, before confinedCommand re-marshals the
 // identical slice to JSON. Retries of one review and lanes of one run share
@@ -88,8 +91,24 @@ func sandboxRootsKey(o procOpts) string {
 	b.WriteByte(0)
 	b.WriteString(os.Getenv("OPENCODE_CONFIG_DIR"))
 	for _, w := range o.SandboxWrite {
+		// Key on the expanded form sandboxRoots derives from: ExpandPath
+		// resolves $VAR and ~/ against the current environment, so the
+		// raw spelling would cache one derivation under a key a changed
+		// variable resolves elsewhere — and the expansion can fail
+		// (unset variable), which sandboxRoots returns as its own
+		// error; the key must not hide that behind a hit. An entry that
+		// fails to expand keys on its raw spelling with the error
+		// marker: the store below is never reached for it (sandboxRoots
+		// refuses first), so the marker only keeps two distinct
+		// failures from sharing an entry they never store.
+		expanded, err := gauntlethome.ExpandPath(w)
 		b.WriteByte(0)
-		b.WriteString(w)
+		if err != nil {
+			b.WriteString(w)
+			b.WriteString("\x00expand-error")
+			continue
+		}
+		b.WriteString(expanded)
 	}
 	return b.String()
 }
