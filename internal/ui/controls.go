@@ -31,6 +31,7 @@ var controlTabs = [controlTabCount]string{"Reviews", "Agents", "Workers", "Setti
 
 type controlPanel struct {
 	open, refreshing, pending bool
+	haveSnapshot              bool
 	revision                  uint64
 	nextPoll                  time.Time
 	jobs                      int
@@ -136,6 +137,16 @@ func (p *controlPanel) setSnapshot(s runner.ControlSnapshot) {
 		p.pageScroll = scroll
 	}
 	p.snapshot = s
+	p.haveSnapshot = true
+	// Keep runner order within each group and leave the snapshot's slice intact.
+	p.snapshot.Reviews = make([]runner.ControlRow, 0, len(s.Reviews))
+	for _, scheduled := range []bool{true, false} {
+		for _, review := range s.Reviews {
+			if (review.Busy > 0 || review.Weight > 0 && review.State != "disabled") == scheduled {
+				p.snapshot.Reviews = append(p.snapshot.Reviews, review)
+			}
+		}
+	}
 	if p.page == "Row details" {
 		p.refreshRowDetails()
 	}

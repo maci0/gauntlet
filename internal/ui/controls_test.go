@@ -556,3 +556,87 @@ func TestControlRowDetailsFollowTheSelectedID(t *testing.T) {
 		t.Fatalf("detail page = %q, scroll = %d", page, p.pageScroll)
 	}
 }
+
+func TestControlsWorkersExplainResizingBeforeLanesStart(t *testing.T) {
+	r := controlTestRunner(t)
+	m := newModel(Config{Jobs: 1, Controls: r.Controls, Control: r.Control})
+	m.Update(tea.WindowSizeMsg{Width: 75, Height: 12})
+	controlApply(t, m, controlPress(m, "c"))
+	controlPress(m, "3")
+	check := func(want ...string) {
+		t.Helper()
+		view := m.View()
+		for _, text := range want {
+			if !strings.Contains(view, text) {
+				t.Fatalf("workers view lacks %q: %q", text, view)
+			}
+		}
+	}
+	check("Sequential · target 1", "Enter jobs menu", "+/- resize",
+		"1 Reviews  2 Agents  [3 Workers]  4 Settings", "Tab switch")
+
+	// A periodic snapshot keeps the known target visible while awaiting a reply.
+	refresh := m.refreshControls()
+	check("Sequential · target 1", "Enter jobs menu")
+	controlApply(t, m, refresh)
+	controlMenu(t, m, "jobs")
+	controlPress(m, "3")
+	controlApply(t, m, controlPress(m, "enter"))
+	check("Target 3 · no worker rows", "Enter jobs menu", "+/- resize")
+	if view := m.View(); strings.Contains(view, "Sequential") {
+		t.Fatalf("a target waiting for lanes is shown as sequential: %q", view)
+	}
+
+	m.Update(tea.WindowSizeMsg{Width: 23, Height: 6})
+	check("3 Workers | Controls", "Enter jobs menu")
+	if view := m.View(); strings.Contains(view, "2 Agents") {
+		t.Fatalf("narrow view tried to fit the full tab strip: %q", view)
+	}
+	m.done = true
+	if view := m.View(); strings.Contains(view, "resize") || strings.Contains(view, "Enter jobs menu") {
+		t.Fatalf("finished run advertised resizing: %q", view)
+	}
+}
+
+func TestControlsReviewPriorityPreservesRunnerOrderAndSelection(t *testing.T) {
+	reviews := []runner.ControlRow{
+		{ID: "catalog-first", State: "unscheduled"},
+		{ID: "disabled-first", State: "disabled", Weight: 3},
+		{ID: "scheduled-z", State: "enabled", Weight: 2},
+		{ID: "scheduled-a", State: "paused", Weight: 1},
+		{ID: "busy-once", State: "unscheduled", Busy: 1},
+		{ID: "catalog-last", State: "unscheduled"},
+	}
+	snapshot := runner.ControlSnapshot{Reviews: reviews}
+	ids := func(rows []runner.ControlRow) []string {
+		var names []string
+		for _, row := range rows {
+			names = append(names, row.ID)
+		}
+		return names
+	}
+	original := ids(reviews)
+	m := newModel(Config{Controls: func() runner.ControlSnapshot { return snapshot }})
+	m.Update(tea.WindowSizeMsg{Width: 75, Height: 12})
+	controlApply(t, m, controlPress(m, "c"))
+	want := []string{"scheduled-z", "scheduled-a", "busy-once", "catalog-first", "disabled-first", "catalog-last"}
+	if got := ids(m.controls.rows()); !slices.Equal(got, want) {
+		t.Fatalf("panel rows = %v, want %v", got, want)
+	}
+	if got := ids(reviews); !slices.Equal(got, original) {
+		t.Fatalf("panel reordered the runner's rows: %v", got)
+	}
+	if !strings.Contains(m.View(), "> scheduled-z") {
+		t.Fatalf("first scheduled review is not initially selected: %q", m.View())
+	}
+	controlPress(m, "/")
+	controlPress(m, "scheduled")
+	controlPress(m, "enter")
+	controlPress(m, "down")
+	snapshot.Reviews = slices.Clone(reviews)
+	snapshot.Reviews[2].State = "disabled"
+	controlApply(t, m, m.refreshControls())
+	if row := m.controls.selected(); row.ID != "scheduled-a" || m.controls.cursor != 0 {
+		t.Fatalf("refresh lost the selected review after reordering: %+v", row)
+	}
+}
