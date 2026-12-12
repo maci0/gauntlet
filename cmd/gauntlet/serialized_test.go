@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -77,6 +78,83 @@ func TestSerializedKeepsLinesWholeUnderAMultiWriter(t *testing.T) {
 	}
 	if log.String() != got {
 		t.Fatalf("the two destinations disagree: log has %d bytes, screen %d", log.Len(), len(got))
+	}
+}
+
+// TestDirsFanOutRunsEveryDirectoryOnce pins the --dirs fan-out in cmdRun
+// (main.go): one goroutine per directory, each running its own runner
+// against its own tree. Every directory must run exactly once, and the
+// three runs must overlap, so a sequential fallback or a loop that
+// repeats one directory and drops another fails here.
+func TestDirsFanOutRunsEveryDirectoryOnce(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is required")
+	}
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+
+	bar := t.TempDir()
+	slots := filepath.Join(bar, "slots")
+	if err := os.Mkdir(slots, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	stub := "#!/bin/sh\n" +
+		"slots=\"" + slots + "\"\n" +
+		"mkdir \"$slots/$(basename \"$PWD\")\" 2>/dev/null\n" +
+		"i=0\n" +
+		"while [ \"$i\" -lt 150 ]; do\n" +
+		"\tif [ \"$(ls \"$slots\" | wc -l)\" -ge 3 ]; then echo overlapping > \"" + bar + "/concurrent\"; break; fi\n" +
+		"\ti=$((i + 1)); sleep 0.02\n" +
+		"done\n" +
+		"echo \"$(basename \"$PWD\")\" >> \"" + bar + "/ran.log\"\n" +
+		"echo 'RESULT: no-changes'\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	promptDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(promptDir, "a-review.md"), []byte("Your goal is to test a-review.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"dir-a", "dir-b", "dir-c"}
+	var dirs []string
+	for _, name := range names {
+		repo, _ := gitRepo(t, "package main\n\nfunc main() {}\n")
+		renamed := filepath.Join(filepath.Dir(repo), name)
+		if err := os.Rename(repo, renamed); err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, renamed)
+	}
+
+	code, _, errOut := runBoth(t, []string{
+		"--dirs", strings.Join(dirs, ","), "--agents", "claude",
+		"--prompt-dir", promptDir, "--reviews", "a-review",
+		"--once", "--no-sandbox", "--quiet",
+	})
+	if code != exitOK {
+		t.Fatalf("--dirs run exit = %d, want %d\nstderr:\n%s", code, exitOK, errOut)
+	}
+	data, err := os.ReadFile(filepath.Join(bar, "ran.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Fields(string(data))
+	counts := map[string]int{}
+	for _, g := range got {
+		counts[g]++
+	}
+	for _, name := range names {
+		if counts[name] != 1 {
+			t.Fatalf("directory %s ran %d times in %v, want exactly once", name, counts[name], got)
+		}
+	}
+	if len(got) != len(names) {
+		t.Fatalf("ran %v, want each of %v exactly once", got, names)
+	}
+	if _, err := os.Stat(filepath.Join(bar, "concurrent")); err != nil {
+		t.Fatalf("the directory runs never overlapped, so the fan-out fell back to one thread: %v", err)
 	}
 }
 
