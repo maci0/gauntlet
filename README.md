@@ -80,7 +80,12 @@ Install the latest release binary:
 mkdir -p ~/.local/bin
 ver=$(curl -fsSL https://api.github.com/repos/maci0/gauntlet/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
-arch=$(uname -m | sed -e s/x86_64/amd64/ -e s/aarch64/arm64/)
+arch=$(uname -m)
+case "$arch" in
+x86_64) arch=amd64 ;;
+aarch64|arm64) arch=arm64 ;;
+*) echo "install failed: unsupported machine architecture: $arch" >&2; arch= ;;
+esac
 asset="gauntlet_${ver}_${os}_${arch}"
 base="https://github.com/maci0/gauntlet/releases/download/v${ver}"
 # Download under the name checksums.txt lists, verify that file, and only then

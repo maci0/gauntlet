@@ -1389,33 +1389,66 @@ func TestReadmeInstallNamesEveryReleasedPlatform(t *testing.T) {
 	if len(platforms) == 0 {
 		t.Fatal("no platform parsed out of the Makefile's PLATFORMS; this test would pass on nothing")
 	}
+	if !strings.Contains(expr, "uname -s") {
+		t.Fatalf("README asset expression %q does not read uname -s, so it cannot name a released platform", expr)
+	}
+	if !strings.Contains(expr, "uname -m") {
+		t.Fatalf("README asset expression %q does not read uname -m, so it cannot name a released platform", expr)
+	}
+	// Run the snippet's own mapping under a stub uname answering with the
+	// values each released platform's host really reports: Linux says
+	// aarch64 where macOS says arm64 for the same GOARCH, so a mapping
+	// that only spells one of them names no asset on the other. A
+	// substring check cannot see that: it passed while darwin/arm64
+	// worked only because the old sed left a macOS arm64 untouched. A
+	// platform outside the vocabulary below needs a uname mapping
+	// added here and in the snippet, not a test change alone.
+	stubDir := t.TempDir()
+	stub := "#!/bin/sh\n" +
+		"case \"$1\" in\n" +
+		"-s) printf '%s\\n' \"$FAKE_UNAME_S\" ;;\n" +
+		"-m) printf '%s\\n' \"$FAKE_UNAME_M\" ;;\n" +
+		"*) exit 1 ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(filepath.Join(stubDir, "uname"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for _, platform := range platforms {
 		goos, goarch, _ := strings.Cut(platform, "/")
-		if !strings.Contains(expr, "uname -s") {
-			t.Fatalf("README asset expression %q does not read uname -s, so it cannot name %s", expr, platform)
-		}
-		if !strings.Contains(expr, "uname -m") {
-			t.Fatalf("README asset expression %q does not read uname -m, so it cannot name %s", expr, platform)
-		}
-		// The lowercased uname -s has to equal the GOOS the asset carries, and
-		// the sed has to map some uname -m onto the GOARCH. Both hold for every
-		// entry, so a platform outside the vocabulary below is what needs a
-		// mapping added, not a test change.
-		switch goos {
-		case "linux", "darwin":
+		var unameS, unameM string
+		switch {
+		case goarch == "amd64" && (goos == "linux" || goos == "darwin"):
+			unameM = "x86_64"
+		case goos == "linux" && goarch == "arm64":
+			unameM = "aarch64"
+		case goos == "darwin" && goarch == "arm64":
+			unameM = "arm64"
 		default:
-			t.Errorf("PLATFORMS ships %s; the README install snippet maps uname -s onto linux and darwin only", platform)
+			t.Errorf("PLATFORMS ships %s; no uname -s/-m vocabulary for it here or in the README install snippet", platform)
+			continue
 		}
-		lower := goarch
-		if goarch == "amd64" {
-			lower = "x86_64"
-		} else if goarch == "arm64" {
-			lower = "aarch64"
-		} else {
-			t.Errorf("PLATFORMS ships %s; the README install snippet maps uname -m with the x86_64 and aarch64 cases only", platform)
+		switch goos {
+		case "linux":
+			unameS = "Linux"
+		case "darwin":
+			unameS = "Darwin"
 		}
-		if !strings.Contains(expr, lower) {
-			t.Errorf("README asset expression %q does not map uname -m %s, so it names no %s asset", expr, lower, platform)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", expr+"\nprintf '%s\\n' \"$asset\"\n")
+		cmd.Env = append(slices.Clone(os.Environ()),
+			"PATH="+stubDir+string(filepath.ListSeparator)+os.Getenv("PATH"),
+			"FAKE_UNAME_S="+unameS,
+			"FAKE_UNAME_M="+unameM,
+			"ver=1.2.3",
+		)
+		out, err := cmd.Output()
+		cancel()
+		if err != nil {
+			t.Errorf("README install mapping under uname -s %s -m %s failed: %v", unameS, unameM, err)
+			continue
+		}
+		if got, want := strings.TrimSpace(string(out)), "gauntlet_1.2.3_"+goos+"_"+goarch; got != want {
+			t.Errorf("README install mapping under uname -s %s -m %s names %q, want the %s asset %q", unameS, unameM, got, platform, want)
 		}
 	}
 }
