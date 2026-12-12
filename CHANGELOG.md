@@ -31,6 +31,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - Review sets in the terminal dashboard can now skip one occurrence of
   their members, like individual reviews (`group-skip`); the action was
   rejected as unknown before.
+- `gauntlet web` writes one access line per completed request to its
+  output (method, route, status, elapsed), so a refused or failed
+  request before a run starts is visible without a run journal.
 
 ### Fixed
 

@@ -62,6 +62,10 @@ type webServer struct {
 	mu      sync.Mutex
 	running bool
 	out     io.Writer
+
+	// logLine, when set, receives one structured line per completed
+	// request (see logWebRequest); nil discards. tests set it to capture.
+	logLine func(string)
 }
 
 func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
@@ -100,6 +104,9 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 		bindIP:     opts.webHost,
 		defaultDir: dir,
 		out:        out,
+		logLine: func(line string) {
+			fmt.Fprintln(out, line)
+		},
 	}
 	httpSrv := &http.Server{
 		Handler:           srv.routes(),
@@ -245,7 +252,58 @@ func (s *webServer) routes() http.Handler {
 	mux.HandleFunc("/api/v1/runs/current/finish", s.api(s.handleWebRunControl("finish")))
 	mux.HandleFunc("/api/v1/runs/current/stop", s.api(s.handleWebRunControl("stop")))
 	mux.HandleFunc("/", s.handleWebRoot)
-	return mux
+	return s.logWebRequest(mux)
+}
+
+// webStatusWriter captures the status writeWebJSON/writeWebError/ServeContent
+// chose, so the access line names the outcome the client saw. The default
+// is 200: a handler that never calls WriteHeader still answered 200.
+type webStatusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *webStatusWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+// logWebRequest is the one observability hook on the web path: the run
+// path already journals every event and exports spans/metrics, but a
+// request that fails before a run starts (host fence, auth, a 400 from
+// config building) left no line anywhere, so "did it succeed, which route
+// failed" was unanswerable from the server's own output. One line per
+// completed request, to s.out: method, route pattern (never the raw
+// path, which would carry ?token=), status, whole milliseconds. Query
+// strings and headers are never logged. Traceparent in is echoed
+// nowhere: this process starts its own run trace, and no span covers
+// the web hop, so an id here would correlate to nothing.
+func (s *webServer) logWebRequest(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &webStatusWriter{ResponseWriter: w}
+		next.ServeHTTP(sw, r)
+		if s.out == nil || s.logLine == nil {
+			return
+		}
+		status := sw.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		// Pattern is the matched route ("GET /api/v1/meta"); empty on a
+		// 404 the mux answered itself. The verb is logged separately, so
+		// strip it to keep one line saying both.
+		pattern := r.Pattern
+		if _, p, ok := strings.Cut(pattern, " "); ok {
+			pattern = p
+		}
+		if pattern == "" {
+			pattern = "unmatched"
+		}
+		s.logLine(fmt.Sprintf("gauntlet web: %s %s %d %dms", r.Method, pattern, status, time.Since(start).Milliseconds()))
+	})
 }
 
 // api fences an API handler: Host header first (a rebinding page fails
