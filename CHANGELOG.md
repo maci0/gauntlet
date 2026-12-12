@@ -35,6 +35,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The site, README, and design doc now state the bundled review count (71) they ship, pinned by test to the prompt files.
 - The browser surface uses the site's dark accent token, keeps the 2px near-square corner on its switches, and no longer animates a glow or wobble behind working agent marks.
 
+- The browser Dry run button now shares Start run's gating (disabled while configuration loads, the run is blocked, or another dry run is in flight) instead of looking clickable and discarding the click, and a live-control result that arrives after the reader switched tabs or rows no longer overwrites the new pane's status. The terminal dashboard's live controls empty states name the way onward: "No rows yet (tab or 1-4 switches tab)" and "No matches (esc clears search)".
+
 ## 1.65.0
 
 ### Changed

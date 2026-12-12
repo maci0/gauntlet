@@ -122,7 +122,7 @@ func (m *model) renderControlBody(h int) string {
 			case p.refreshing && !p.haveSnapshot && p.query == "":
 				body = []string{"Loading…"}
 			case p.query != "":
-				body = []string{"No matches"}
+				body = []string{"No matches (esc clears search)"}
 			case p.tab == controlWorkers:
 				empty := "No worker rows"
 				if target, known := p.workerCount(); known && !m.cfg.StackedPRs {
@@ -137,7 +137,7 @@ func (m *model) renderControlBody(h int) string {
 				}
 				body = []string{empty}
 			default:
-				body = []string{"No rows"}
+				body = []string{"No rows yet (tab or 1-4 switches tab)"}
 			}
 			cursor = -1
 		}

@@ -154,6 +154,7 @@
   var currentConfigDir = "";
   var lastPreviewArgv = [];
   var launchBusy = false;
+  var dryRunBusy = false;
   var previewTimer = null;
   var previewSeq = 0;
   var reviewEntries = [];
@@ -301,6 +302,8 @@
     setText(blockedMsgEl, text);
     blockedMsgEl.hidden = !text;
     launchBtnEl.disabled = !!text || launchBusy;
+    dryRunBtnEl.disabled =
+      !!text || launchBusy || dryRunBusy || !configLoaded;
     renderSummary();
   }
 
@@ -2421,6 +2424,7 @@
       return;
     }
     var state = menuState,
+      sentRevision = revision,
       choice = state.menu.Actions[action.selectedIndex];
     var cmd = {
       action: choice.Action,
@@ -2433,7 +2437,7 @@
     commandBox.hidden = true;
     apiPost(controlPath, { runId: state.runId, dir: state.dir, command: cmd })
       .then((result) => {
-        if (menuState !== state) {
+        if (menuState !== state || sentRevision !== revision) {
           return;
         }
         controlStatus.textContent = `${choice.Label} applied.`;
@@ -2450,7 +2454,7 @@
         }
       })
       .catch((err) => {
-        if (menuState === state) {
+        if (menuState === state && sentRevision === revision) {
           controlStatus.textContent = err.message;
         }
       })
@@ -2612,12 +2616,12 @@
   }
 
   function dryRun() {
-    if (!configLoaded) {
-      footerStatusEl.textContent = "Loading configuration…";
+    if (!configLoaded || effectiveBlockedText() || dryRunBusy) {
       return;
     }
-    footerStatusEl.textContent = "Running dry run...";
-    dryRunBtnEl.disabled = true;
+    dryRunBusy = true;
+    footerStatusEl.textContent = "Running dry run…";
+    renderBlocked();
     apiPost("/api/v1/runs/dry-run", { state: collectState() })
       .then(
         (data) => {
@@ -2632,7 +2636,8 @@
         },
       )
       .then(() => {
-        dryRunBtnEl.disabled = false;
+        dryRunBusy = false;
+        renderBlocked();
       });
   }
 

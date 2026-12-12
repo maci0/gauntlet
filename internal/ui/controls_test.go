@@ -420,6 +420,26 @@ func TestControlsApplyReviewSetsToRunner(t *testing.T) {
 	}
 }
 
+// An empty control tab or a search miss still has a way onward on screen.
+func TestControlsEmptyStatesNameTheWayOut(t *testing.T) {
+	m := newModel(Config{
+		Controls: controlTestRead(func() runner.ControlSnapshot {
+			return runner.ControlSnapshot{}
+		}),
+		Control: func(_ string, _ runner.ControlCommand) error { return nil },
+	})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
+	controlApply(t, m, controlPress(m, "c"))
+	if got := stripANSI(m.View()); !strings.Contains(got, "No rows yet (tab or 1-4 switches tab)") {
+		t.Fatalf("an empty control tab gives no next action: %s", got)
+	}
+	controlPress(m, "/")
+	controlPress(m, "z")
+	if got := stripANSI(m.renderControls()); !strings.Contains(got, "No matches (esc clears search)") {
+		t.Fatalf("a search miss gives no next action: %s", got)
+	}
+}
+
 func TestControlsUseRealAgentAndSettingsValues(t *testing.T) {
 	r := controlTestRunner(t)
 	m := newModel(Config{Controls: controlTestRead(r.Controls), Control: func(_ string, cmd runner.ControlCommand) error { return r.Control(cmd) }})

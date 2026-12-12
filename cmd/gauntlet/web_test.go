@@ -587,6 +587,25 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 	}
 }
 
+// Dry run must not look clickable while the config is loading, the run is
+// blocked, or another dry run is in flight: a live button that silently
+// discards the click is a dead control beside the gated launch button.
+func TestWebDryRunButtonSharesLaunchGating(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"dryRunBtnEl.disabled =",
+		"!!text || launchBusy || dryRunBusy",
+		"if (!configLoaded || effectiveBlockedText() || dryRunBusy)",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("app.js lost %q: Dry run must share the launch button's gating", want)
+		}
+	}
+}
+
 func TestWebCSRFGuards(t *testing.T) {
 	dir := t.TempDir()
 	base, token, _ := startWebTestServer(t, dir)
