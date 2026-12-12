@@ -22,6 +22,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.63.0
+
 ### Added
 
 - `memory-review` checks data layout, access patterns, allocation churn,
