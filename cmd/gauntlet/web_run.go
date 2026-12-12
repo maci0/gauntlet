@@ -151,7 +151,7 @@ func (s *webServer) handleWebCurrentEvents(w http.ResponseWriter, r *http.Reques
 		writeWebError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 

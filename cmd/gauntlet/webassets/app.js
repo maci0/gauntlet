@@ -236,7 +236,20 @@
     } catch {
       /* normalize unavailable: filter on the raw string */
     }
-    return s.toLowerCase();
+    // One fold, spelled the way the Go SearchFold spells it on the
+    // dashboard and in `gauntlet pick`: final sigma searches as sigma.
+    // toLowerCase maps Σ->σ but leaves ς, so "ΟΣ" found the review and
+    // "ος" did not, though they are one word.
+    return s.toLowerCase().replace(/ς/g, "σ");
+  }
+
+  // Truncate by code point, not UTF-16 code unit: slice(0, n) can cut an
+  // astral character in half, leaving a lone surrogate that renders as
+  // U+FFFD (299 ASCII + one emoji at n=300). Spreading iterates code
+  // points, so both halves of a pair stay or go together.
+  function truncateCodePoints(s, n) {
+    var points = [...s];
+    return points.length <= n ? s : points.slice(0, n).join("");
   }
 
   function showError(message) {
@@ -1567,7 +1580,7 @@
           suggestStatusEl.textContent = suggestions.length
             ? ""
             : data?.error
-              ? `No suggestions returned: ${String(data.error).slice(0, 300)}`
+              ? `No suggestions returned: ${truncateCodePoints(String(data.error), 300)}`
               : "No suggestions for this directory. The file-signal suggester reads project files — point the directory at a repository, then Reload config.";
         },
         (err) => {

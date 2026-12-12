@@ -991,6 +991,15 @@ func TestWebCSRFGuards(t *testing.T) {
 	if got := post("text/plain", "", good); got != http.StatusUnsupportedMediaType {
 		t.Fatalf("text/plain POST = %d, want 415", got)
 	}
+	// A declared non-UTF-8 charset is refused rather than misdecoded:
+	// JSON bodies decode as UTF-8 (RFC 8259), so latin-1 bytes under
+	// charset=iso-8859-1 would mojibake silently. UTF-8 passes.
+	if got := post("application/json; charset=iso-8859-1", base, good); got != http.StatusUnsupportedMediaType {
+		t.Fatalf("latin-1 POST = %d, want 415", got)
+	}
+	if got := post("application/json; charset=UTF-8", base, good); got != http.StatusOK {
+		t.Fatalf("utf-8 charset POST = %d, want 200", got)
+	}
 	if got := post("application/json", "http://127.0.0.1:9", good); got != http.StatusForbidden {
 		t.Fatalf("foreign-origin POST = %d, want 403", got)
 	}

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -397,9 +398,19 @@ func (s *webServer) api(h http.HandlerFunc) http.HandlerFunc {
 		}
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-			ct := strings.TrimSpace(strings.SplitN(r.Header.Get("Content-Type"), ";", 2)[0])
-			if !strings.EqualFold(ct, "application/json") {
+			mediaType, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if !strings.EqualFold(mediaType, "application/json") {
 				writeWebError(w, http.StatusUnsupportedMediaType, "content type must be application/json")
+				return
+			}
+			// JSON bodies are decoded as UTF-8 below (RFC 8259 §8.1).
+			// A charset naming another encoding is an explicit statement
+			// this server will not honor: latin-1 bytes would otherwise
+			// mojibake silently through the decoder (caf\xe9 -> caf�,
+			// a directory the operator never named). Refuse rather
+			// than misread. An absent charset means UTF-8 by default.
+			if charset, ok := params["charset"]; ok && !strings.EqualFold(charset, "utf-8") {
+				writeWebError(w, http.StatusUnsupportedMediaType, "content type must be application/json; charset=utf-8")
 				return
 			}
 			if origin := r.Header.Get("Origin"); origin != "" {
