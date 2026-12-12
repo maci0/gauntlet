@@ -82,13 +82,12 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends ffmpeg librsvg2-bin
           ffmpeg -hide_banner -version
           rsvg-convert --version
-      - name: install image tools and shellcheck (macOS)
+      - name: install image and lint tools (macOS)
         if: runner.os == 'macOS'
         run: |
           brew install ffmpeg librsvg shellcheck
           ffmpeg -hide_banner -version
           rsvg-convert --version
-          shellcheck --version
       # check compiles all three tag configurations itself, so its verdict
       # is identical in all six cells except for the GOOS-suffixed files
       # (sandbox_linux.go, sandbox_darwin.go) it compiles per OS: run it
