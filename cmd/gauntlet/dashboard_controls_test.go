@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"os"
@@ -118,14 +119,15 @@ func TestDashboardCopyCommandQuotesShellArguments(t *testing.T) {
 	}
 }
 
-func TestDashboardControlsRejectAmbiguousDirectory(t *testing.T) {
-	controls := dashboardControls{runs: []*dirRun{{dir: "first"}, {dir: "second"}}}
-	if err := controls.apply(runner.ControlCommand{Action: "reset"}); err == nil || !strings.Contains(err.Error(), "single directory") {
-		t.Fatalf("reset with multiple directories: %v", err)
+func TestDashboardControlsRejectUnknownDirectory(t *testing.T) {
+	controls := dashboardControls{runs: []*dirRun{{dir: "/one/project"}, {dir: "/two/project"}}}
+	for _, dir := range []string{"", "project", "/other/project"} {
+		if err := controls.apply(dir, runner.ControlCommand{Action: "reset"}); err == nil || !strings.Contains(err.Error(), "unknown control directory") {
+			t.Errorf("reset for %q: %v", dir, err)
+		}
 	}
-	snapshot := controls.snapshot()
-	if len(snapshot.Reviews) != 0 || len(snapshot.Settings) != 1 || snapshot.Settings[0].State != "unavailable" {
-		t.Fatalf("misleading multi-directory controls: %+v", snapshot)
+	if snapshot := controls.snapshot("/two/project"); !snapshot.Finished {
+		t.Fatalf("completed directory without a runner has live controls: %+v", snapshot)
 	}
 }
 
@@ -241,7 +243,7 @@ func TestDashboardExportFromRunner(t *testing.T) {
 	if err := r.Control(runner.ControlCommand{Action: "review-weight", Target: "doc-review", Value: "2"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := bridge.apply(runner.ControlCommand{Action: "save-preset", Value: "replay"}); err != nil {
+	if err := bridge.apply(dir, runner.ControlCommand{Action: "save-preset", Value: "replay"}); err != nil {
 		t.Fatal(err)
 	}
 	replay, err := parseFlags([]string{"--preset=replay", "--dry-run"})
@@ -284,7 +286,7 @@ func TestDashboardExportFromRunner(t *testing.T) {
 				}
 			})
 			for _, action := range []string{"copy-command", "save-preset"} {
-				err := bridge.apply(runner.ControlCommand{Action: action, Value: "blocked"})
+				err := bridge.apply(dir, runner.ControlCommand{Action: action, Value: "blocked"})
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Errorf("%s returned %v, want %q", action, err, tc.want)
 				}
@@ -296,5 +298,129 @@ func TestDashboardExportFromRunner(t *testing.T) {
 				t.Fatalf("export wrote a preset: %v", err)
 			}
 		})
+	}
+}
+
+func TestDashboardControlsRunTwoDirectories(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	fake := filepath.Join(t.TempDir(), "fake-agent")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nwhile [ ! -f release ]; do sleep 0.01; done\nprintf 'done\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bus := runner.NewBus()
+	events := bus.Subscribe(512)
+	defer bus.Close()
+	newRun := func(dir string) *dirRun {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		set, _, err := prompt.Discover(ctx, "", dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reviews := []string{"code-review"}
+		r, err := runner.New(ctx, runner.Config{
+			Dir: dir, Set: set, Reviews: reviews,
+			Agents: []agent.Spec{{Tool: "claude"}}, Bin: map[string]string{"claude": fake},
+			NoSandbox: true, Timeout: 5 * time.Second, MaxLoops: 1,
+		}, bus)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &dirRun{dir: dir, set: set, reviews: reviews, r: r}
+	}
+	root := t.TempDir()
+	left := newRun(filepath.Join(root, "left", "project"))
+	right := newRun(filepath.Join(root, "right", "project"))
+	start := func(d *dirRun) <-chan struct{} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			d.run(ctx)
+		}()
+		return done
+	}
+	finishedLeft, finishedRight := start(left), start(right)
+	defer func() {
+		cancel()
+		<-finishedLeft
+		<-finishedRight
+	}()
+	started := map[string]bool{}
+	for len(started) < 2 {
+		select {
+		case event := <-events:
+			if event.Kind == runner.EvReviewStart {
+				started[event.Dir] = true
+			}
+		case <-ctx.Done():
+			t.Fatal("both fake reviews did not start")
+		}
+	}
+	var output bytes.Buffer
+	bridge := dashboardControls{
+		runs: []*dirRun{left, right}, bin: map[string]string{"claude": fake}, output: &output,
+		argv: []string{"--dirs=" + left.dir + "," + right.dir},
+	}
+	if err := bridge.apply(left.dir, runner.ControlCommand{Action: "review-weight", Target: "code-review", Value: "2"}); err != nil {
+		t.Fatal(err)
+	}
+	for i, d := range []*dirRun{left, right} {
+		state := bridge.snapshot(d.dir)
+		row := slices.IndexFunc(state.Reviews, func(row runner.ControlRow) bool { return row.ID == "code-review" })
+		if state.Finished || row < 0 || state.Reviews[row].Weight != 2-i {
+			t.Fatalf("wrong state for %s: %+v", d.dir, state)
+		}
+	}
+	if err := bridge.apply(left.dir, runner.ControlCommand{Action: "copy-command"}); err != nil {
+		t.Fatal(err)
+	}
+	payload := strings.TrimSuffix(strings.TrimPrefix(output.String(), "\x1b]52;c;"), "\x1b\\")
+	command, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil || !strings.Contains(string(command), "--dir="+left.dir) || strings.Contains(string(command), right.dir) {
+		t.Fatalf("copy used the wrong directory: %q, %v", command, err)
+	}
+	if err := bridge.apply(right.dir, runner.ControlCommand{Action: "save-preset", Value: "right"}); err != nil {
+		t.Fatal(err)
+	}
+	preset, err := loadDashboardPreset("right")
+	if err != nil || !slices.Contains(preset.Argv, "--dir="+right.dir) {
+		t.Fatalf("saved the wrong directory: %+v, %v", preset, err)
+	}
+	release := func(d *dirRun, done <-chan struct{}) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(d.dir, "release"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal("fake review did not finish")
+		}
+	}
+	release(left, finishedLeft)
+	for _, action := range []string{"reset", "copy-command", "save-preset"} {
+		if err := bridge.apply(left.dir, runner.ControlCommand{Action: action, Value: "left"}); err == nil || !strings.Contains(err.Error(), "already finished") {
+			t.Errorf("%s on a completed directory: %v", action, err)
+		}
+	}
+	leftState, rightState := bridge.snapshot(left.dir), bridge.snapshot(right.dir)
+	if !leftState.Finished || rightState.Finished || !slices.ContainsFunc(leftState.Reviews, func(row runner.ControlRow) bool {
+		return row.ID == "code-review" && row.OK == 1
+	}) {
+		t.Fatal("completion or outcomes leaked across directories")
+	}
+	if err := bridge.apply(right.dir, runner.ControlCommand{Action: "reset"}); err != nil {
+		t.Fatal(err)
+	}
+	release(right, finishedRight)
+
+	next := newRun(left.dir)
+	nextBridge := dashboardControls{runs: []*dirRun{next}}
+	if nextBridge.snapshot(next.dir).Finished {
+		t.Fatal("a new runner inherited completion from an earlier run")
 	}
 }

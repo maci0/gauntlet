@@ -338,11 +338,13 @@ type dirRun struct {
 	set     prompt.Set
 	reviews []string
 	// split is --split resolved against this directory's reviews.
-	split map[string]int
-	lock  *runner.Lock
-	r     *runner.Runner
-	stats *runner.Stats
-	loops int
+	split       map[string]int
+	lock        *runner.Lock
+	r           *runner.Runner
+	controlMu   sync.Mutex
+	controlDone atomic.Bool
+	stats       *runner.Stats
+	loops       int
 	// carriedLoops are the loops this directory finished in an earlier
 	// process, before a hot reload handed the run over.
 	carriedLoops    int
@@ -354,6 +356,12 @@ type dirRun struct {
 	prep     *runner.StackPrep
 	repo     *gitx.Repo
 	snapshot *gitx.Worktree
+}
+
+func (d *dirRun) run(ctx context.Context) {
+	d.r.Run(ctx)
+	d.controlDone.Store(true)
+	d.loops = addLoopsSaturating(d.carriedLoops, d.r.Loops())
 }
 
 // reportDirs is the shape the end-of-run summary reads: what each directory
@@ -1149,13 +1157,7 @@ func run(argv []string) (code int) {
 		if d.r == nil {
 			continue // finished its loops before the reload
 		}
-		workers.Go(func() {
-			d.r.Run(ctx)
-			// Saturating, as buildHandoff's read of the same sum: carriedLoops
-			// comes from a handoff file, and a plain sum at MaxInt wraps
-			// negative into the journal's Loops count.
-			d.loops = addLoopsSaturating(d.carriedLoops, d.r.Loops())
-		})
+		workers.Go(func() { d.run(ctx) })
 	}
 
 	// ranToEnd records that every runner finished on its own. The dashboard

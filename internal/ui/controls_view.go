@@ -14,6 +14,7 @@ import (
 var controlHelp = []string{
 	"1 Reviews   2 Agents   3 Workers   4 Settings",
 	"Tab / Shift+Tab: next / previous tab",
+	"[ / ]: previous / next directory",
 	"j/k or arrows: move   PgUp/PgDn: page   Home/End: first/last",
 	"/: fuzzy search   Enter: keep search or open actions   Esc: back",
 	"g: switch between Reviews and Review sets   i: details   H: history",
@@ -26,29 +27,60 @@ var controlHelp = []string{
 	"Ctrl+C: dashboard stop   q/r from the list: dashboard quit/rerun",
 }
 
+func (m *model) controlExtraRows() int {
+	if len(m.cfg.Dirs) > 1 {
+		return 1
+	}
+	return 0
+}
+
 func (m *model) controlPageSize() int {
-	return max(m.h-4, 1)
+	return max(m.h-4-m.controlExtraRows(), 1)
 }
 
 func (m *model) renderControls() string {
 	if m.w <= 0 || m.h <= 0 {
 		return ""
 	}
-	p := &m.controls
+	if m.controlExtraRows() == 0 {
+		return m.renderControlBody(m.h)
+	}
+	p := m.controls
+	status := "Running"
+	switch {
+	case p.finished || m.done:
+		status = "Finished"
+	case m.finishing:
+		status = "Finishing"
+	case !p.haveSnapshot:
+		status = "Loading"
+	case p.globalPaused():
+		status = "Paused"
+	}
+	heading := fmt.Sprintf("[%d/%d] %s  ", m.controlIndex+1, len(m.cfg.Dirs), status)
+	heading = clip(heading+dirLabel(m.controlDir(), m.w-cellWidth(heading)), m.w)
+	if m.h == 1 {
+		return heading
+	}
+	return heading + "\n" + m.renderControlBody(m.h-1)
+}
+
+func (m *model) renderControlBody(h int) string {
+	p := m.controls
 	if p.page != "" {
 		rows := helpRows(p.pageLines, m.w)
-		size := max(m.h-1, 1)
+		size := max(h-1, 1)
 		start := clampi(p.pageScroll, 0, max(len(rows)-size, 0))
 		lines := append([]string{}, rows[start:min(start+size, len(rows))]...)
 		lines = append(lines, "Esc back  ↑/↓ scroll")
-		return clipBlock(lines, m.w, m.h)
+		return clipBlock(lines, m.w, h)
 	}
 	status := p.feedback
-	if status == "" && (m.done || m.finishing || m.cfg.Control == nil) {
+	if status == "" && m.controlsReadOnly() {
 		status = "Read-only"
 	}
 	if p.input != nil {
-		return m.renderControlInput(status)
+		return m.renderControlInput(status, h)
 	}
 
 	title := m.controlTabTitle()
@@ -98,7 +130,7 @@ func (m *model) renderControls() string {
 					} else {
 						empty = "Target " + itoa(target) + " · no worker rows"
 					}
-					if m.cfg.Control != nil && !m.done && !m.finishing && !p.searching {
+					if !m.controlsReadOnly() && !p.searching {
 						footer = "Enter jobs menu  +/- resize  Esc back  ? help"
 					}
 				}
@@ -110,7 +142,7 @@ func (m *model) renderControls() string {
 		}
 	}
 	lines := []string{title}
-	if m.h == 2 && status != "" && !p.searching {
+	if h == 2 && status != "" && !p.searching {
 		lines[0] = status
 		status = ""
 	}
@@ -127,7 +159,7 @@ func (m *model) renderControls() string {
 			lines = append(lines, "  "+line)
 		}
 	}
-	if m.h == 1 && !p.searching {
+	if h == 1 && !p.searching {
 		if status != "" {
 			return trim(status, m.w)
 		}
@@ -136,11 +168,14 @@ func (m *model) renderControls() string {
 	if status != "" {
 		lines = append(lines, status)
 	}
-	return clipBlock(append(lines, footer), m.w, m.h)
+	if m.controlExtraRows() > 0 && p.menu == nil && !p.searching {
+		footer = "[/] directory  " + footer
+	}
+	return clipBlock(append(lines, footer), m.w, h)
 }
 
 func (m *model) controlTabTitle() string {
-	p := &m.controls
+	p := m.controls
 	tabs := controlTabs
 	if p.reviewSets {
 		tabs[controlReviews] = "Review sets"
@@ -160,20 +195,20 @@ func (m *model) controlTabTitle() string {
 	return active + " | Controls"
 }
 
-func (m *model) renderControlInput(status string) string {
-	p := &m.controls
+func (m *model) renderControlInput(status string, h int) string {
+	p := m.controls
 	prompt, enter := p.input.prompt, "apply"
 	if p.input.targetPrompt != "" {
 		prompt, enter = p.input.targetPrompt, "next"
 	}
 	value := controlInputTail("> ", p.value, m.w)
 	switch {
-	case m.h == 1:
+	case h == 1:
 		return value
-	case m.h == 2 && status != "":
-		return clipBlock([]string{status, value}, m.w, m.h)
-	case m.h <= 3:
-		return clipBlock([]string{prompt, value, status}, m.w, m.h)
+	case h == 2 && status != "":
+		return clipBlock([]string{status, value}, m.w, h)
+	case h <= 3:
+		return clipBlock([]string{prompt, value, status}, m.w, h)
 	}
 	title := controlActionLabel(p.input.Action)
 	if target := normalize.Display(p.input.Target); target != "" {
@@ -183,7 +218,7 @@ func (m *model) renderControlInput(status string) string {
 	if status != "" {
 		lines = append(lines, status)
 	}
-	return clipBlock(append(lines, "Enter "+enter+"  Esc back"), m.w, m.h)
+	return clipBlock(append(lines, "Enter "+enter+"  Esc back"), m.w, h)
 }
 
 func controlInputTail(prefix, value string, width int) string {
