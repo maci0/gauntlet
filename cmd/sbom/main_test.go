@@ -60,7 +60,7 @@ func inventoryBinary(t *testing.T, pkg, name string) string {
 		"GOWORK=off",
 		"GOTOOLCHAIN=local",
 		"GOENV=off",
-		"GOPROXY=https://proxy.golang.org,direct",
+		"GOPROXY=https://proxy.golang.org",
 		"GOSUMDB=sum.golang.org",
 		"GOPRIVATE=",
 		"GONOPROXY=",

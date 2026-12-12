@@ -381,7 +381,7 @@ func TestMakefileExportsBuildEnvironment(t *testing.T) {
 	if env := got["GOTOOLCHAIN"]; env != "local" {
 		t.Fatalf("GOTOOLCHAIN in a recipe environment: %q, want \"local\"", env)
 	}
-	for key, want := range map[string]string{"GOAMD64": "v1", "GOARM64": "v8.0", "GOOS": "", "GOARCH": "", "GOEXPERIMENT": "", "GOFIPS140": "off", "TMPDIR": "", "GOENV": "off", "GO111MODULE": "on", "UV_PYTHON": "", "NODE_OPTIONS": "", "LC_ALL": "C", "TZ": "UTC", "GOPROXY": "https://proxy.golang.org,direct", "GOSUMDB": "sum.golang.org", "GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": "", "GOINSECURE": ""} {
+	for key, want := range map[string]string{"GOAMD64": "v1", "GOARM64": "v8.0", "GOOS": "", "GOARCH": "", "GOEXPERIMENT": "", "GOFIPS140": "off", "TMPDIR": "", "GOENV": "off", "GO111MODULE": "on", "UV_PYTHON": "", "NODE_OPTIONS": "", "LC_ALL": "C", "TZ": "UTC", "GOPROXY": "https://proxy.golang.org", "GOSUMDB": "sum.golang.org", "GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": "", "GOINSECURE": ""} {
 		if env := got[key]; env != want {
 			t.Errorf("%s in a recipe environment: %q, want %q", key, env, want)
 		}

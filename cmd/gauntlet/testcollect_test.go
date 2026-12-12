@@ -533,7 +533,7 @@ func collectListEnv(c collectContext) []string {
 		"GOFLAGS=-mod=readonly", "GOWORK=off", "GOTOOLCHAIN=local", "GOENV=off",
 		"GOOS="+c.goos, "GOARCH="+c.arch, "GOAMD64=v1", "GOARM64=v8.0", "GOEXPERIMENT=", "GOFIPS140=off",
 		"CGO_ENABLED="+cgo,
-		"GOPROXY=https://proxy.golang.org,direct", "GOSUMDB=sum.golang.org",
+		"GOPROXY=https://proxy.golang.org", "GOSUMDB=sum.golang.org",
 		"GOPRIVATE=", "GONOPROXY=", "GONOSUMDB=", "GOINSECURE=",
 	)
 }

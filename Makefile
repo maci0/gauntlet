@@ -111,7 +111,7 @@ unexport GOARCH
 # ambient GOPRIVATE=* cannot turn sumdb verification off for them.
 override GOENV := off
 export GOENV
-override GOPROXY := https://proxy.golang.org,direct
+override GOPROXY := https://proxy.golang.org
 export GOPROXY
 override GOSUMDB := sum.golang.org
 export GOSUMDB

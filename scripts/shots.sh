@@ -43,7 +43,7 @@ export GOENV=off
 # (or GOPROXY=off) in this process's environment, which GOENV does not
 # reach. The frames must be built from the same verified graph `make dist`
 # builds from, not from whatever proxy or privacy setting the shell carries.
-export GOPROXY=https://proxy.golang.org,direct
+export GOPROXY=https://proxy.golang.org
 export GOSUMDB=sum.golang.org
 export GOPRIVATE=
 export GONOPROXY=

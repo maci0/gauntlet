@@ -132,7 +132,7 @@ func buildGauntletBinary(t *testing.T) {
 		"GOWORK=off",
 		"GOTOOLCHAIN=local",
 		"GOENV=off",
-		"GOPROXY=https://proxy.golang.org,direct",
+		"GOPROXY=https://proxy.golang.org",
 		"GOSUMDB=sum.golang.org",
 		"GOPRIVATE=",
 		"GONOPROXY=",
