@@ -5,10 +5,8 @@ package runner
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/gitx"
@@ -47,11 +45,18 @@ type rolling struct {
 // wakeLanes makes every lane waiting in nextFor look at the queue again.
 func (r *Runner) wakeLanes() {
 	r.pendingMu.Lock()
+	r.wakeLanesLocked()
+	if r.workers.wake != nil {
+		r.workers.signal()
+	}
+	r.pendingMu.Unlock()
+}
+
+func (r *Runner) wakeLanesLocked() {
 	if r.roll != nil {
 		close(r.roll.wake)
 		r.roll.wake = make(chan struct{})
 	}
-	r.pendingMu.Unlock()
 }
 
 // nextFor hands lane its next review, opening the next loop when the lane has
@@ -66,13 +71,35 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 		}
 		r.pendingMu.Lock()
 		ro := r.roll
-		i := slices.IndexFunc(ro.queue, func(q laneItem) bool { return q.lane == lane })
-		if i < 0 {
-			loopNo, opened := r.openNextLocked(lane)
+		stop, wait := r.workerTurnLocked(lane, r.cfg.MaxLoops <= 0 || ro.next <= r.cfg.MaxLoops)
+		if stop {
 			r.pendingMu.Unlock()
+			return laneItem{}, false
+		}
+		if wait {
+			wake := ro.wake
+			r.pendingMu.Unlock()
+			select {
+			case <-wake:
+			case <-ctx.Done():
+			}
+			continue
+		}
+		shared := r.workers.shared
+		i := slices.IndexFunc(ro.queue, func(q laneItem) bool { return shared || q.lane == lane })
+		if i < 0 {
+			openLane := lane
+			if shared {
+				openLane = 0
+			}
+			loopNo, opened := r.openNextLocked(openLane)
 			if !opened {
+				r.workerFinishedLocked(lane)
+				r.pendingMu.Unlock()
 				return laneItem{}, false
 			}
+			r.wakeLanesLocked()
+			r.pendingMu.Unlock()
 			r.bus.Publish(Event{Kind: EvLoopStart, Dir: r.cfg.Dir, Loop: loopNo, Total: r.perLoop()})
 			// No slot of this lane's in the opened loop (a short resume
 			// remainder) still loops: a later loop may have one.
@@ -90,6 +117,7 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 		}
 		ro.queue = slices.Delete(ro.queue, i, i+1)
 		ro.running = append(ro.running, q)
+		r.workerClaimLocked(lane, q)
 		r.pendingMu.Unlock()
 		return q, true
 	}
@@ -347,15 +375,23 @@ func (r *Runner) runLane(ctx context.Context, wt *gitx.Worktree, lane int) {
 			return
 		}
 		if r.finish.Load() {
+			r.pendingMu.Lock()
+			r.workerResultLocked(lane, "")
+			r.pendingMu.Unlock()
 			// Another lane's probe tripped while this lane was taking.
 			r.putBack(q)
 			return
 		}
+		var res Result
 		if q.parts > 0 {
-			r.settle(q, r.runSplitPart(ctx, wt, q))
+			res = r.runSplitPart(ctx, wt, q, lane)
 		} else {
-			r.settle(q, r.runLaneReview(ctx, wt, q.review, q.loop, lane, q.idx))
+			res = r.runLaneReview(ctx, wt, q, lane)
 		}
+		r.pendingMu.Lock()
+		r.workerResultLocked(lane, res.Status)
+		r.pendingMu.Unlock()
+		r.settle(q, res)
 		r.endLoops(ctx)
 	}
 }
@@ -363,7 +399,15 @@ func (r *Runner) runLane(ctx context.Context, wt *gitx.Worktree, lane int) {
 // runLanes runs a --jobs run to its end on persistent lane worktrees. It
 // returns false, having started nothing, when lanes cannot be set up and the
 // run should go on in place instead.
-func (r *Runner) runLanes(ctx context.Context) bool {
+func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
+	if r.cfg.Jobs < 2 {
+		if err := r.prepareWorktreeMode(ctx); err != nil {
+			r.log("Cannot switch to parallel workers: %v", err)
+			return false
+		}
+	}
+	defer r.repo.CleanWorktreeRoot()
+	next := nextLoopNo(r.Loops())
 	base, err := r.repo.Tip(ctx, r.jobsBase(ctx))
 	if err != nil {
 		if r.cfg.JobsTarget != "" {
@@ -386,9 +430,9 @@ func (r *Runner) runLanes(ctx context.Context) bool {
 		}
 	}
 
-	lanes := make([]*gitx.Worktree, r.cfg.Jobs)
+	lanes := make([]*gitx.Worktree, jobs)
 	for i := range lanes {
-		wt, err := r.repo.AddWorktree(ctx, fmt.Sprintf("lane-%d", i), r.laneTag(1), base)
+		wt, err := r.addLane(ctx, i, base)
 		if err != nil {
 			r.log("Cannot create lane %d: %v", i, err)
 			r.removeLanes(ctx, lanes[:i])
@@ -402,36 +446,21 @@ func (r *Runner) runLanes(ctx context.Context) bool {
 	}
 	r.pendingMu.Lock()
 	r.roll = newRolling()
-	r.pendingMu.Unlock()
-	defer func() {
-		r.removeLanes(ctx, lanes)
-		if ctx.Err() == nil {
-			return
-		}
-		// A cancel can race a lane's advance, leaving review branches that
-		// no lane cleaned up. Conflict branches are not worth preserving
-		// from a cancelled run. Lane branches live under
-		// gauntlet/<tag>/lane-*; the older gauntlet/<tag>-lane* shape is
-		// swept too, since its separator is "-" where the current one is "/".
-		cleanCtx := context.WithoutCancel(ctx)
-		r.pendingMu.Lock()
-		opened := r.roll.next
-		r.pendingMu.Unlock()
-		for loopNo := 1; loopNo < max(opened, 2); loopNo++ {
-			tag := r.laneTag(loopNo)
-			for _, pattern := range []string{"gauntlet/" + tag + "/lane-*", "gauntlet/" + tag + "-lane*"} {
-				if err := r.repo.DeleteBranchesMatching(cleanCtx, pattern); err != nil {
-					r.log("Cannot sweep lane branches: %v", err)
-				}
-			}
-		}
-	}()
-
-	var wg sync.WaitGroup
-	for i, wt := range lanes {
-		wg.Go(func() { r.runLane(ctx, wt, i) })
+	r.roll.next = next
+	p := &r.workers
+	p.wake = make(chan struct{})
+	p.jobs = r.workerJobsLocked()
+	p.lanes = make([]liveWorker, jobs)
+	p.shared = jobs != r.cfg.Jobs || p.jobs != jobs
+	for i := range lanes {
+		p.lanes[i] = liveWorker{enabled: true, live: true}
 	}
-	wg.Wait()
+	p.resize(p.jobs)
+	r.pendingMu.Unlock()
+	for i, wt := range lanes {
+		r.startLane(ctx, i, wt)
+	}
+	r.coordinateLanes(ctx)
 
 	r.pendingMu.Lock()
 	queued := r.roll.queue

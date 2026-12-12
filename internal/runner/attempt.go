@@ -37,8 +37,8 @@ const outputRateLimit = 200
 // runLaneReview runs one review in a persistent lane worktree, commits the
 // result, and merges it into the landing branch. Between reviews the lane
 // advances to the landing tip so the next review sees all prior work.
-func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, review string,
-	loopNo, laneIdx, reviewIdx int) Result {
+func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneItem, laneIdx int) Result {
+	review, loopNo := q.review, q.loop
 
 	if ctx.Err() != nil {
 		res := r.interrupted(review)
@@ -47,7 +47,7 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, review st
 	}
 
 	cleanCtx := context.WithoutCancel(ctx)
-	tag := fmt.Sprintf("%s-lane%d-%02d", r.laneTag(loopNo), laneIdx, reviewIdx)
+	tag := fmt.Sprintf("%s-lane%d-%02d", r.laneTag(loopNo), q.lane, q.idx)
 
 	// Start from the latest landing tip so the review sees work merged by other
 	// lanes, not the stale tip from when the loop (or the last review) began.
@@ -92,6 +92,10 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, review st
 		}
 		if err := wt.Advance(cleanCtx, tip); err != nil {
 			r.logReview(loopNo, laneIdx, review, "Cannot advance lane %d after %s: %v", laneIdx, review, err)
+			if !deleteBranch {
+				// A later switch or removal must leave the unlanded branch intact.
+				wt.Branch = ""
+			}
 		}
 		if deleteBranch && branchToDelete != "" {
 			if err := r.repo.DeleteBranch(cleanCtx, branchToDelete); err != nil {

@@ -285,8 +285,9 @@ type Runner struct {
 	resume []string
 	// roll is the queue of a --jobs run, nil in every other mode. It is
 	// guarded by pendingMu, and endMu serializes the loop-end steps.
-	roll  *rolling
-	endMu sync.Mutex
+	roll    *rolling
+	endMu   sync.Mutex
+	workers liveWorkers // guarded by pendingMu
 
 	// soft is set when the run should end at the next quiescent point: a hot
 	// reload waiting for in-flight reviews, or a runtime budget that expired.
@@ -421,9 +422,12 @@ func (r *Runner) Run(ctx context.Context) {
 		Seed: r.seed,
 	})
 	defer func() {
+		r.pendingMu.Lock()
+		r.workers.closed = true
+		r.pendingMu.Unlock()
 		r.bus.Publish(Event{Kind: EvRunEnd, Dir: r.cfg.Dir, Loop: r.Loops()})
 	}()
-	if r.isolated() {
+	if r.cfg.StackedPRs {
 		defer r.repo.CleanWorktreeRoot()
 	}
 	if r.cfg.JobsTarget != "" {
@@ -435,9 +439,7 @@ func (r *Runner) Run(ctx context.Context) {
 		}()
 	}
 
-	if r.cfg.Jobs > 1 && !r.cfg.StackedPRs && r.runLanes(ctx) {
-		return
-	}
+	firstLoop := true
 	for {
 		if ctx.Err() != nil || r.soft.Load() {
 			return
@@ -446,6 +448,13 @@ func (r *Runner) Run(ctx context.Context) {
 			r.log("%s budget exhausted, finishing up", why)
 			return
 		}
+		if jobs := r.workerJobs(); !r.cfg.StackedPRs && (jobs > 1 || firstLoop && r.cfg.Jobs > 1) {
+			if r.runLanes(ctx, jobs) {
+				return
+			}
+			r.resetWorkerJobs(jobs)
+		}
+		firstLoop = false
 		loopNo := nextLoopNo(r.Loops())
 		r.bus.Publish(Event{Kind: EvLoopStart, Dir: r.cfg.Dir, Loop: loopNo, Total: r.perLoop()})
 
