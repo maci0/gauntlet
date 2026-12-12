@@ -82,6 +82,7 @@ The keys `--tui` reads while a run is on screen:
 | `s` | finish: no new reviews, then commit, publish or merge as configured, and exit |
 | `ctrl+c` | the first press finishes like `s`; the second closes the screen, which stops the run |
 | `space` | pause the feed; output keeps collecting and reviews keep running |
+| `c` | open [runtime controls](#runtime-controls) |
 | `j` / `k`, `down` / `up` | scroll the feed |
 | `pgup` / `pgdn` | page the feed and the help overlay (`space` also pages the overlay) |
 | `g` / `G`, `home` / `end` | jump to oldest / newest |
@@ -94,6 +95,30 @@ Review glyphs: `·` pending, `▸` running, `✓` ok, `✗` fail, `⧖` timeout,
 `⑂` merge conflict, `–` skipped, `␘` interrupted, `?` other. A review that has
 finished at least once carries its count after the name, as in `sec ×3`:
 every finish counts, whatever its outcome.
+
+### Runtime controls
+
+While a `--tui` run is active, press `c` and choose a tab.
+
+| Key | Tab | Scope |
+|---|---|---|
+| `1` | Reviews | Scheduling by review |
+| `2` | Agents | Eligibility by agent |
+| `3` | Workers | Parallel review workers |
+| `4` | Settings | Run settings |
+
+On the dashboard, `space` holds the feed in place while output collects and
+reviews keep running. To hold future starts of one review, pause it in
+Reviews. A review already running finishes normally. To make an agent
+eligible for future assignments again, enable it in Agents.
+
+Parallel reviews in one repository require isolated worktrees. Stacked PRs
+advance one worktree sequentially. See [Parallel reviews](RUNS.md#parallel-reviews)
+and [Stacked pull requests](RUNS.md#stacked-pull-requests).
+
+To finish the whole run, return to the dashboard and press `s`. Running
+reviews finish and the configured commit, publication, and merge steps
+complete before the run exits.
 
 ## Options
 
