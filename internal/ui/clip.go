@@ -124,10 +124,13 @@ func clipNarrow(s string, w int) string {
 		}
 		// A token opening on printable ASCII is walkTokens' ASCII run:
 		// one cell per byte, so its width is its length and needs no
-		// grapheme measurement.
-		cw := uniseg.StringWidth(tok)
+		// grapheme measurement. The check comes first, verbatim: the
+		// width it replaces was reassigned for exactly these tokens.
+		var cw int
 		if tok[0] >= 0x20 && tok[0] <= 0x7e {
 			cw = len(tok)
+		} else {
+			cw = uniseg.StringWidth(tok)
 		}
 		if visible+cw > w {
 			// A token past the budget is one cluster (or one ASCII run)

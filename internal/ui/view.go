@@ -1987,9 +1987,13 @@ func trim(s string, w int) string {
 	visible := 0
 	walkTokens(s, func(tok string) bool {
 		// opening byte printable ASCII: walkTokens' run, one byte per cell.
-		cw := uniseg.StringWidth(tok)
+		// The check comes first, verbatim: the width it replaces was
+		// reassigned for exactly these tokens.
+		var cw int
 		if tok[0] >= 0x20 && tok[0] <= 0x7e {
 			cw = len(tok)
+		} else {
+			cw = uniseg.StringWidth(tok)
 		}
 		if visible+cw > w-1 { // the cut reserves one cell for the ellipsis
 			// The fitting prefix of an over-long ASCII run is kept, the
