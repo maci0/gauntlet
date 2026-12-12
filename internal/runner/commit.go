@@ -276,7 +276,7 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 		Argv: argv, Dir: r.cfg.Dir, Timeout: timeout,
 		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit, Now: r.now, After: r.bus.AfterFn(),
 		Stream: r.cfg.Stream,
-		Sink:   r.outputSink("commit", spec.Label()),
+		Sink:   r.outputSink("commit", spec.Label(), 0, noLane),
 	}, spec, commitPrompt, false, ""))
 
 	status := StatusOK

@@ -494,7 +494,7 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 		for _, q := range queued {
 			res := r.interrupted(q.review)
 			r.st.Add(res)
-			r.publishReviewEnd(res, q.loop, "", "", 1)
+			r.publishReviewEnd(res, q.loop, noLane, "", "", 1)
 		}
 		r.progress()
 		return true

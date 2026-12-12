@@ -177,8 +177,9 @@ func TestLanesMatchOneThreadAcrossLoopsAndShortBatch(t *testing.T) {
 		}
 		ends[loopReview{ev.Loop, ev.Review}]++
 		if want, ok := wantLane[loopReview{ev.Loop, ev.Review}]; ok {
-			// EvReviewEnd carries no lane; the branch names it
-			// (`<tag>-lane<idx>-<slot>`), which is the lane's own record.
+			if ev.Lane != want {
+				t.Fatalf("loop %d %s ended on worker %d, want %d", ev.Loop, ev.Review, ev.Lane, want)
+			}
 			marker := fmt.Sprintf("-lane%d-", want-1)
 			if !strings.Contains(ev.Branch, marker) {
 				t.Fatalf("loop %d %s ran on branch %q, want lane %d (seeded position %% jobs)", ev.Loop, ev.Review, ev.Branch, want)
@@ -245,8 +246,8 @@ func TestLaneNarrationIsAttributable(t *testing.T) {
 			if ev.Kind != EvLog {
 				continue
 			}
-			if ev.Review == "" {
-				t.Fatalf("a lane published narration naming no review, so a replay cannot place it: %q", ev.Text)
+			if ev.Review == "" || ev.Loop != 1 || ev.Lane < 1 || ev.Lane > 2 {
+				t.Fatalf("narration lost review, loop, or worker attribution: %+v", ev)
 			}
 			out = append(out, ev.Text)
 		}
@@ -265,9 +266,8 @@ func TestLaneNarrationIsAttributable(t *testing.T) {
 	// Every journaled line is JSON a run can be replayed from, so the fields
 	// this test reads have to survive the encoding. Checking only `"ev"`
 	// passes when the tag is renamed on Review/Text. The journal line still
-	// carries a kind, but a replay reading ev/review/text loses the
-	// attribution this test exists to pin. Decode the marshalled form and
-	// compare all three fields, so a rename on any one fails here.
+	// carries a kind, but a replay needs the review, loop, and worker ID
+	// to place the text.
 	var loggedEv *Event
 	for _, ev := range first {
 		if ev.Kind == EvLog && ev.Review != "" {
@@ -286,9 +286,9 @@ func TestLaneNarrationIsAttributable(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("journal encoding does not decode: %v (%s)", err, raw)
 	}
-	if decoded["ev"] != string(loggedEv.Kind) || decoded["review"] != loggedEv.Review || decoded["text"] != loggedEv.Text {
-		t.Fatalf("journal encoding changed attribution: %s, want ev=%q review=%q text=%q",
-			raw, loggedEv.Kind, loggedEv.Review, loggedEv.Text)
+	if decoded["ev"] != string(loggedEv.Kind) || decoded["review"] != loggedEv.Review || decoded["text"] != loggedEv.Text ||
+		decoded["loop"] != float64(loggedEv.Loop) || decoded["lane"] != float64(loggedEv.Lane) {
+		t.Fatalf("journal encoding lost attribution from %+v: %s", loggedEv, raw)
 	}
 }
 
@@ -602,5 +602,96 @@ func TestContainsFoldASCIIKelvinDivergence(t *testing.T) {
 		if containsFoldASCII(s, "oken") {
 			t.Errorf("%q: containsFoldASCII = true, want false", s)
 		}
+	}
+}
+
+func TestWorkerOutputKeepsItsLaneAndLoopAcrossAttempts(t *testing.T) {
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
+
+	repo := testRepo(t)
+	reviews := []string{"a-review", "b-review"}
+	set, _ := promptSet(t, reviews...)
+	attempts := t.TempDir()
+	binDir := t.TempDir()
+	body := `
+branch=$(git symbolic-ref --short HEAD) || exit 5
+key=$(printf '%s' "$branch" | tr / _)
+counter="` + attempts + `/$key"
+echo x >> "$counter" || exit 6
+try=$(wc -l < "$counter")
+printf 'worker output %s\n' "$branch"
+if [ "$try" -lt 3 ]; then exit 1; fi
+echo "RESULT: no-changes"`
+	claude := fakeAgent(t, binDir, "claude", body)
+	codex := fakeAgent(t, binDir, "codex", body)
+	cfg := baseConfig(t, repo, set, reviews, claude)
+	cfg.Jobs, cfg.MaxLoops, cfg.Retries = 2, 2, 1
+	cfg.Agents = []agent.Spec{{Tool: "claude"}, {Tool: "codex"}}
+	cfg.Bin["codex"] = codex
+	r, events := runRecorded(t, cfg)
+	if counts := r.Stats().Counts(); counts.OK != 4 || counts.Total() != 4 {
+		t.Fatalf("expected both workers to finish both loops after retrying: %+v", counts)
+	}
+
+	type workerPass struct{ loop, lane int }
+	starts := make(map[workerPass][]Event)
+	outputs := make(map[workerPass][]Event)
+	for _, ev := range events {
+		pass := workerPass{loop: ev.Loop, lane: ev.Lane}
+		switch {
+		case ev.Kind == EvReviewStart:
+			starts[pass] = append(starts[pass], ev)
+		case ev.Kind == EvOutput && strings.HasPrefix(ev.Text, "worker output "):
+			outputs[pass] = append(outputs[pass], ev)
+		}
+	}
+	if len(starts) != 4 || len(outputs) != 4 {
+		t.Fatalf("expected starts and output for two workers in two loops, got starts %v and output %v", starts, outputs)
+	}
+	for loop := 1; loop <= 2; loop++ {
+		for lane := 1; lane <= 2; lane++ {
+			pass := workerPass{loop, lane}
+			launches, lines := starts[pass], outputs[pass]
+			if len(launches) != 3 || len(lines) != 3 {
+				t.Fatalf("worker %d loop %d: got %d starts and %d lines, want one of each per attempt", lane, loop, len(launches), len(lines))
+			}
+			if launches[0].Agent != launches[1].Agent || launches[1].Agent == launches[2].Agent {
+				t.Fatalf("worker %d loop %d did not exercise same-agent retry followed by fallback: %v", lane, loop, launches)
+			}
+			for i, launch := range launches {
+				branchTag := fmt.Sprintf("-l%d-lane%d-", loop, lane-1)
+				if launch.Attempt != i+1 || !strings.Contains(launch.Branch, branchTag) {
+					t.Fatalf("attempt sequence or zero-based worktree branch changed: %+v", launch)
+				}
+				if ev := lines[i]; ev.Review != launch.Review || ev.Agent != launch.Agent || ev.Text != "worker output "+launch.Branch {
+					t.Fatalf("output %+v does not match launch %+v", ev, launch)
+				}
+			}
+		}
+	}
+}
+
+func TestSequentialReviewOutputKeepsLoopAndLaneZero(t *testing.T) {
+	repo := testRepo(t)
+	reviews := []string{"a-review"}
+	set, _ := promptSet(t, reviews...)
+	bin := fakeAgent(t, t.TempDir(), "claude", `echo "sequential output"`)
+	cfg := baseConfig(t, repo, set, reviews, bin)
+	cfg.MaxLoops = 2
+	_, events := runRecorded(t, cfg)
+
+	var loops []int
+	for _, ev := range events {
+		if ev.Kind == EvOutput && ev.Text == "sequential output" {
+			if ev.Lane != 0 {
+				t.Fatalf("sequential output has worker lane %d", ev.Lane)
+			}
+			loops = append(loops, ev.Loop)
+		}
+	}
+	if !slices.Equal(loops, []int{1, 2}) {
+		t.Fatalf("sequential output came from loops %v, want [1, 2]", loops)
 	}
 }

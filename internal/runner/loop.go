@@ -383,12 +383,11 @@ func (r *Runner) log(format string, args ...any) {
 // it from every lane at once, so which lane's line lands first is the
 // scheduler's choice and a replay cannot reproduce it; naming the loop, lane,
 // and review is what lets a reader (the journal, a test) put a line back in
-// the same place twice. Lane 0 is the sequential and single-lane run, which
-// has no lane to name.
-func (r *Runner) logReview(loopNo, lane int, review, format string, args ...any) {
+// the same place twice. Sequential reviews use noLane.
+func (r *Runner) logReview(loopNo, laneIdx int, review, format string, args ...any) {
 	ev := Event{Kind: EvLog, Dir: r.cfg.Dir, Review: review, Text: fmt.Sprintf(format, args...)}
-	if lane > 0 {
-		ev.Loop, ev.Lane = loopNo, lane
+	if laneIdx != noLane {
+		ev.Loop, ev.Lane = loopNo, laneIdx+1
 	}
 	r.bus.Publish(ev)
 }
@@ -482,7 +481,7 @@ func (r *Runner) runLoopSequential(ctx context.Context, loopNo int) bool {
 			}
 			break
 		}
-		res := r.runReview(ctx, q.review, loopNo, 0, nil)
+		res := r.runReview(ctx, q.review, loopNo, noLane, nil)
 		r.recordTaken(res, q)
 		if ctx.Err() != nil {
 			// The cancel landed while this review ran or right after it; the
@@ -530,7 +529,7 @@ func (r *Runner) abandonQueue(loopNo int) {
 		}
 		res := r.interrupted(q.review)
 		r.recordTaken(res, q)
-		r.publishReviewEnd(res, loopNo, "", "", 1)
+		r.publishReviewEnd(res, loopNo, noLane, "", "", 1)
 	}
 }
 

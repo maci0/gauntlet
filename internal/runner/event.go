@@ -77,11 +77,8 @@ type Event struct {
 	Review string `json:"review,omitempty"`
 	Agent  string `json:"agent,omitempty"`
 	Loop   int    `json:"loop,omitempty"`
-	// Lane is which persistent worktree published the event, 1-based, and
-	// zero on a sequential run. With --jobs N the lanes publish concurrently,
-	// so the order lines arrive in is the scheduler's; the lane and review
-	// identify which lane a journaled line came from, so a reader can group
-	// concurrent lines instead of trusting arrival order.
+	// Lane is the 1-based worker ID for work assigned to a persistent lane.
+	// Zero means no worker, including sequential runs and unassigned work.
 	Lane int `json:"lane,omitempty"`
 
 	// PromptSHA is the SHA-256, hex-encoded, of the review body this launch
