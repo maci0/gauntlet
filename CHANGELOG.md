@@ -32,6 +32,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Changed
 
+- The dashboard's filtered feed now extends its cached view by the one new line per push instead of rescanning every retained line on the next frame, and journal listing compares hex run-id tails in place instead of allocating a lowered copy of both tails per comparison: same drawn output and ordering, less per-line and per-sort work on long runs and large journal trees.
 - The mark, wordmark, and app icon now draw the path arrow in the flat mark
   teal (`#0e96a8`, `#0b7684` on the light wordmark) instead of a beam
   gradient to a bright cyan with a pale core and, on the icon, a radial

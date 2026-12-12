@@ -949,7 +949,18 @@ func (m *model) visibleFeed() []feedLine {
 	// report matches next to the lines that do not match.
 	if m.filter == feedAll && m.feedLane == 0 {
 		feed = m.feed
-	} else if !m.feedDirty && len(m.feedView) <= len(m.feed) {
+	} else if !m.feedDirty && m.feedViewSeen == len(m.feed) && len(m.feedView) <= len(m.feed) {
+		feed = m.feedView
+	} else if !m.feedDirty && m.feedViewSeen <= len(m.feed) && len(m.feedView) <= len(m.feed) {
+		// Filter and retained lines unchanged since the cache was built
+		// except for appended lines (pushFeed extends in place, so this
+		// only covers feeds assigned directly): scan just the tail.
+		for _, l := range m.feed[m.feedViewSeen:] {
+			if m.keepFeedLine(l) {
+				m.feedView = append(m.feedView, l)
+			}
+		}
+		m.feedViewSeen = len(m.feed)
 		feed = m.feedView
 	} else {
 		m.feedView = m.feedView[:0]
@@ -959,6 +970,7 @@ func (m *model) visibleFeed() []feedLine {
 			}
 		}
 		m.feedDirty = false
+		m.feedViewSeen = len(m.feed)
 		feed = m.feedView
 	}
 	if maxBack := len(feed) - 1; m.scroll > maxBack {

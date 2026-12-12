@@ -192,7 +192,24 @@ func compareHexTail(a, b string) int {
 	// Same width, same case-folded digits would tie only when the
 	// spellings differ by case or leading zeros, which the trim above
 	// already removed except for case: fold before comparing.
-	return strings.Compare(strings.ToLower(a), strings.ToLower(b))
+	// Hex digits fold ASCII-only (0-9a-fA-F), so compare lowered bytes
+	// in place: strings.ToLower allocated both tails per comparison.
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if 'A' <= ca && ca <= 'F' {
+			ca += 'a' - 'A'
+		}
+		if 'A' <= cb && cb <= 'F' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			if ca < cb {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
 }
 
 // isHexTail reports whether every byte of s is a hex digit.

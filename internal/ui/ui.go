@@ -303,7 +303,14 @@ type model struct {
 	feedDir      string
 	feedDirty    bool // the feed or the filter changed; feedView must be rebuilt
 
-	feed         []feedLine
+	feed []feedLine
+	// feedViewSeen is how many feed lines the cached feedView already
+	// covers, so a push under a stable filter extends the cache by one
+	// kept line instead of invalidating it for a full rebuild. A ring
+	// trim shifts every retained line, so it resets the count to 0 and
+	// the next read rebuilds once. Filter/lane changes set feedDirty,
+	// which the rebuild also covers.
+	feedViewSeen int
 	scroll       int
 	filter       feedFilter
 	paused       bool
@@ -1117,13 +1124,30 @@ func (m *model) pushFeed(l feedLine) {
 	// prompt names). Every line is sanitized here, once, so nothing reaches
 	// the terminal able to drive it; visible text is untouched.
 	l.text = normalize.Sanitize(l.text)
+	trimmed := false
 	if len(m.feed) >= feedMax {
 		copy(m.feed, m.feed[1:])
 		m.feed[len(m.feed)-1] = l
+		trimmed = true
 	} else {
 		m.feed = append(m.feed, l)
 	}
-	m.feedDirty = true
+	// Extend the cached filtered view in place when it still covers every
+	// prior line: one keep check for the new line replaces invalidating
+	// the cache and rescanning all feedMax lines on the next frame.
+	// A trim shifted the retained lines, so the cached positions are
+	// stale and the next read rebuilds.
+	if trimmed {
+		m.feedDirty = true
+		m.feedViewSeen = 0
+	} else if !m.feedDirty && m.feedViewSeen == len(m.feed)-1 {
+		if m.keepFeedLine(l) {
+			m.feedView = append(m.feedView, l)
+		}
+		m.feedViewSeen = len(m.feed)
+	} else {
+		m.feedDirty = true
+	}
 	// A paused or scrolled-back reader holds their place: the viewport stays
 	// anchored to the lines it shows while history grows underneath, and
 	// nothing printed during a pause is discarded.
