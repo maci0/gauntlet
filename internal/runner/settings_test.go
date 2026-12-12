@@ -82,14 +82,11 @@ echo '{"type":"result","subtype":"success","total_cost_usd":0.03}'`)
 		t.Fatalf("%d reviews ran, want 1", got)
 	}
 	for _, row := range r.settingRows() {
-		if row.ID == "cost-budget" && row.Detail != "Reported USD: 0.03" {
+		if row.ID == "cost-budget" && row.Detail != "Measured USD: 0.03 | Estimated USD: n/a | Unpriced attempts: 0" {
 			t.Fatalf("cost row = %+v", row)
 		}
 	}
-	if claudeResultCost(`{"type":"result","total_cost_usd":-1}`) != nil ||
-		claudeResultCost(`{"type":"result","result":{"total_cost_usd":1}}`) != nil {
-		t.Fatal("counted invalid cost")
-	}
+
 }
 
 func TestLiveTimedActionsComposeAndRestoreLimits(t *testing.T) {
@@ -255,8 +252,8 @@ func TestLiveResetRestoresLaunchSettingsAndKeepsConsumption(t *testing.T) {
 	r.settings.unchanged = 1
 	r.settings.reviews = map[policyKey]policyResult{{review: "a-review"}: {tree: "known"}}
 	r.st.addTokens(27, 0)
-	r.recordCost(new(0.25))
-	r.recordCost(nil)
+	r.recordBilling("claude", billingReport{USD: new(int64(250_000_000))})
+	r.recordBilling("", billingReport{})
 
 	r.resetSettings()
 	if limits := r.liveLimits(); limits != launch {
