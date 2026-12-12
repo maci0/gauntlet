@@ -24,6 +24,7 @@ func TestLiveWorkersResizeWithReviewsInFlight(t *testing.T) {
 	bin := fakeAgent(t, t.TempDir(), "claude", `
 mkdir .active-review || exit 1
 trap 'rmdir .active-review' EXIT
+echo "worker started"
 if mkdir "$WORKER_TEST_GATES/${PWD##*/}" 2>/dev/null; then
 	printf '// %s\n' "${PWD##*/}" >> main.go
 	while [ ! -f "$WORKER_TEST_GATES/release" ]; do sleep 0.01; done
@@ -80,7 +81,9 @@ echo "RESULT: changed=0"
 	control("jobs", "", "3")
 	started = append(started, waitStart())
 	branches := map[string]bool{}
+	initialReviews := map[string]bool{}
 	for _, ev := range started {
+		initialReviews[ev.Review] = true
 		if ev.Branch == "" || branches[ev.Branch] {
 			t.Fatalf("expected a distinct branch for every review: %v", started)
 		}
@@ -132,7 +135,14 @@ echo "RESULT: changed=0"
 		t.Fatalf("jobs = %d after draining the pool, want 0", got)
 	}
 	control("worker-resume", "2", "")
+	var resumedOutput int
 	for ev := range events {
+		if ev.Kind == EvOutput && ev.Text == "worker started" && !initialReviews[ev.Review] {
+			if ev.Lane != 2 || ev.Loop != 1 {
+				t.Fatalf("resumed worker's output lost its lane or loop: %+v", ev)
+			}
+			resumedOutput++
+		}
 		if ev.Kind == EvReviewStart {
 			if branches[ev.Branch] {
 				t.Fatalf("review reused branch %q", ev.Branch)
@@ -141,6 +151,9 @@ echo "RESULT: changed=0"
 		}
 	}
 	<-done
+	if want := len(reviews) - len(started); resumedOutput != want {
+		t.Fatalf("resumed worker printed %d first lines, want %d", resumedOutput, want)
+	}
 
 	rows := r.workerRows()
 	if rows[1].ID != "2" || rows[1].OK+rows[1].Failed != 4 {

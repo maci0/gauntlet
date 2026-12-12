@@ -13,6 +13,7 @@ import (
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/normalize"
+	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
@@ -26,12 +27,22 @@ const (
 
 var controlTabs = [controlTabCount]string{"Reviews", "Agents", "Workers", "Settings"}
 
+var controlReviewSets = func() []runner.ControlRow {
+	names := prompt.SetNames()
+	rows := make([]runner.ControlRow, 0, len(names))
+	for _, name := range names {
+		rows = append(rows, runner.ControlRow{ID: name, Label: name, Detail: prompt.DynamicSets[name]})
+	}
+	return rows
+}()
+
 type controlPanel struct {
 	open, refreshing, pending bool
 	revision                  uint64
 	jobs                      int
 	snapshot                  runner.ControlSnapshot
 	tab, cursor               int
+	reviewSets                bool
 	query, originalQuery      string
 	searching                 bool
 	menu                      []controlChoice
@@ -96,6 +107,9 @@ func (p *controlPanel) rows() []runner.ControlRow {
 	rows := [controlTabCount][]runner.ControlRow{
 		p.snapshot.Reviews, p.snapshot.Agents, p.snapshot.Workers, p.snapshot.Settings,
 	}[p.tab]
+	if p.reviewSets {
+		rows = controlReviewSets
+	}
 	if p.query == "" {
 		return rows
 	}
@@ -252,8 +266,15 @@ func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	case "esc", "c":
 		if key == "esc" && p.query != "" {
 			p.query, p.cursor = "", 0
+		} else if key == "esc" && p.reviewSets {
+			p.switchTab(controlReviews)
 		} else {
 			p.open = false
+		}
+	case "g":
+		if p.tab == controlReviews {
+			p.reviewSets = !p.reviewSets
+			p.cursor, p.query = 0, ""
 		}
 	case "tab", "right":
 		p.switchTab((p.tab + 1) % controlTabCount)
@@ -265,7 +286,11 @@ func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		p.originalQuery, p.searching = p.query, true
 	case "i":
 		if row := p.selected(); row.ID != "" {
-			p.showPage("Row details", controlDetails(p.tab, row))
+			if p.reviewSets {
+				p.showPage("Review set", []string{row.ID, row.Detail})
+			} else {
+				p.showPage("Row details", controlDetails(p.tab, row))
+			}
 		}
 	case "H":
 		p.showPage("History", p.snapshot.History)
@@ -287,7 +312,7 @@ func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 }
 
 func (p *controlPanel) switchTab(tab int) {
-	p.tab, p.cursor, p.query = tab, 0, ""
+	p.tab, p.cursor, p.query, p.reviewSets = tab, 0, "", false
 }
 
 func (p *controlPanel) showPage(title string, lines []string) {
@@ -315,6 +340,16 @@ func (m *model) chooseControl(choice controlChoice) tea.Cmd {
 }
 
 func (p *controlPanel) choices(row runner.ControlRow) []controlChoice {
+	if p.reviewSets {
+		if row.ID == "" {
+			return nil
+		}
+		return []controlChoice{
+			controlOption("group-enable", row.ID, ""), controlOption("group-disable", row.ID, ""),
+			controlOption("group-pause", row.ID, "Duration (blank for indefinite)"),
+			controlOption("group-resume", row.ID, ""),
+		}
+	}
 	if p.tab == controlSettings {
 		global := []controlChoice{
 			controlOption("pause", "", ""), controlOption("resume", "", ""),
@@ -354,7 +389,7 @@ func (p *controlPanel) choices(row runner.ControlRow) []controlChoice {
 				option("agent-pause", "Duration (blank for indefinite)"), option("agent-resume", ""),
 				option("agent-remove", ""), option("agent-drain", ""),
 				option("agent-weight", "Weight"), option("agent-limit", "Limit"), option("agent-model", "Model"),
-				option("agent-effort", "Effort"), option("agent-retry", "Retries"), option("agent-budget", "Token budget"),
+				option("agent-effort", "Effort"), option("agent-retry", ""), option("agent-budget", "Token budget"),
 			}, choices...)
 		}
 		for _, action := range []string{"agent-prefer", "agent-pin", "agent-exclude", "agent-fallback"} {
@@ -395,6 +430,12 @@ func controlOption(action, target, prompt string) controlChoice {
 
 func (m *model) controlShortcut(key string) tea.Cmd {
 	p := &m.controls
+	if p.reviewSets {
+		if row := p.selected(); key == "p" && row.ID != "" {
+			return m.chooseControl(controlOption("group-pause", row.ID, "Duration (blank for indefinite)"))
+		}
+		return nil
+	}
 	if key == "a" && p.tab == controlAgents {
 		return m.chooseControl(controlOption("agent-add", "", "Agent spec"))
 	}

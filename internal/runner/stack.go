@@ -410,7 +410,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 		}
 		if q.skip {
 			res := Result{Review: review, Status: StatusSkipped, Detail: "disabled or skipped by live control"}
-			r.publishReviewEnd(res, loopNo, "", "", 1)
+			r.publishReviewEnd(res, loopNo, noLane, "", "", 1)
 			r.recordTaken(res, q)
 			continue
 		}
@@ -436,7 +436,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			return false
 		}
 
-		res := r.runReview(ctx, review, loopNo, 0, wt)
+		res := r.runReview(ctx, review, loopNo, noLane, wt)
 		res.Branch, res.Base = branch, parent
 		if res.Status != StatusOK {
 			// Recorded before anything that can fail below it: a discard that
@@ -1163,11 +1163,11 @@ func (r *Runner) recordStackFailureTaken(ctx context.Context, loop int, q queued
 	if ctx.Err() != nil {
 		res.Status = StatusInterrupted
 		r.recordTaken(res, q)
-		r.publishReviewEnd(res, loop, "", "", 1)
+		r.publishReviewEnd(res, loop, noLane, "", "", 1)
 		return
 	}
 	res.Status = StatusFail
 	r.recordTaken(res, q)
-	r.publishReviewEnd(res, loop, "", "", 1)
+	r.publishReviewEnd(res, loop, noLane, "", "", 1)
 	r.publishStackFailure(loop, q.review, branch, base, detail)
 }

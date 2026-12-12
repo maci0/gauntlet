@@ -43,7 +43,7 @@ const conflictTimeout = 10 * time.Minute
 // step runs under the merge lock every lane is waiting on, and a log line is a
 // blocking publish on the event bus. The caller publishes them once the lock
 // is free, in the order they were produced.
-func (r *Runner) resolveConflict(ctx context.Context, review, branch, tag, message string) (mr gitx.MergeResult, notes []string) {
+func (r *Runner) resolveConflict(ctx context.Context, review, branch, tag, message string, loopNo, laneIdx int) (mr gitx.MergeResult, notes []string) {
 	note := func(format string, args ...any) {
 		notes = append(notes, fmt.Sprintf(format, args...))
 	}
@@ -82,7 +82,7 @@ func (r *Runner) resolveConflict(ctx context.Context, review, branch, tag, messa
 		note("Cannot resolve the %s conflict: %v", review, err)
 		return mr, notes
 	}
-	if len(paths) > 0 && !r.runConflictAgent(ctx, review, paths, wt, note) {
+	if len(paths) > 0 && !r.runConflictAgent(ctx, review, paths, wt, note, loopNo, laneIdx) {
 		return mr, notes
 	}
 	scope, err := commitScope(ctx, wt, paths)
@@ -180,7 +180,7 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 	if err != nil {
 		return err
 	}
-	if len(paths) > 0 && !r.runConflictAgent(ctx, "upstream", paths, wt, note) {
+	if len(paths) > 0 && !r.runConflictAgent(ctx, "upstream", paths, wt, note, 0, noLane) {
 		return errors.New("the upstream conflict was not resolved")
 	}
 	scope, err := commitScope(ctx, wt, paths)
@@ -257,7 +257,7 @@ func commitScope(ctx context.Context, wt *gitx.Worktree, paths []string) ([]stri
 // is left out of the list entirely: the marker scan still checks it, so it
 // holds the resolution open and the branch stays with a human, the same
 // outcome a file the agent could not resolve gets.
-func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []string, wt *gitx.Worktree, note func(string, ...any)) bool {
+func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []string, wt *gitx.Worktree, note func(string, ...any), loopNo, laneIdx int) bool {
 	if len(paths) > prompt.ConflictFileMax {
 		note("%s has %d conflicted files, over the %d a resolver prompt will name; leaving the branch for a human",
 			review, len(paths), prompt.ConflictFileMax)
@@ -308,7 +308,7 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 		Argv: argv, Dir: wt.Dir, Timeout: timeout,
 		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit, Now: r.now, After: r.bus.AfterFn(),
 		Stream: r.cfg.Stream,
-		Sink:   r.outputSink(review, spec.Label()),
+		Sink:   r.outputSink(review, spec.Label(), loopNo, laneIdx),
 	}, spec, conflictPrompt, false, ""))
 	switch {
 	case overBudget:

@@ -16,7 +16,7 @@ var controlHelp = []string{
 	"Tab / Shift+Tab: next / previous tab",
 	"j/k or arrows: move   PgUp/PgDn: page   Home/End: first/last",
 	"/: fuzzy search   Enter: keep search or open actions   Esc: back",
-	"i: row details   H: action history",
+	"g: switch between Reviews and Review sets   i: details   H: history",
 	"Space: toggle enabled, paused, or a boolean setting",
 	"p: pause/resume   Enter lists timed pauses where available",
 	"+/-: adjust weight or worker count   s: split a review",
@@ -53,6 +53,12 @@ func (m *model) renderControls() string {
 
 	title := fmt.Sprintf("%d %s | Controls", p.tab+1, controlTabs[p.tab])
 	footer := "? help  Esc back  Enter actions  / search"
+	if p.reviewSets {
+		title = "1 Review sets | Controls"
+		footer = "g reviews  " + footer
+	} else if p.tab == controlReviews {
+		footer = "g sets  " + footer
+	}
 	var body []string
 	cursor := p.cursor
 	if p.menu != nil {
@@ -67,7 +73,11 @@ func (m *model) renderControls() string {
 		footer = "Enter select  Esc back  ? help"
 	} else {
 		for _, row := range p.rows() {
-			body = append(body, controlSummary(p.tab, row))
+			if p.reviewSets {
+				body = append(body, controlRowLabel(row))
+			} else {
+				body = append(body, controlSummary(p.tab, row))
+			}
 		}
 		if p.searching {
 			title = controlInputTail("/ ", p.query, m.w)
@@ -149,7 +159,10 @@ func controlInputTail(prefix, value string, width int) string {
 }
 
 func controlActionLabel(action string) string {
-	for _, prefix := range []string{"review-", "agent-", "worker-"} {
+	if action == "agent-retry" {
+		return "clear cooldown"
+	}
+	for _, prefix := range []string{"review-", "group-", "agent-", "worker-"} {
 		action = strings.TrimPrefix(action, prefix)
 	}
 	return strings.ReplaceAll(normalize.Display(action), "-", " ")

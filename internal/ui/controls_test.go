@@ -6,13 +6,18 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/normalize"
+	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
@@ -126,6 +131,10 @@ func TestControlsContextAndFeedback(t *testing.T) {
 
 	controlApply(t, m, controlMenu(t, m, "review-skip"))
 	controlPress(m, "2")
+	if label := controlActionLabel("agent-retry"); label != "clear cooldown" {
+		t.Fatalf("agent-retry label = %q", label)
+	}
+	controlApply(t, m, controlMenu(t, m, "agent-retry"))
 	controlMenu(t, m, "agent-fallback")
 	controlPress(m, "review")
 	if cmd := controlPress(m, "enter"); cmd != nil {
@@ -145,13 +154,14 @@ func TestControlsContextAndFeedback(t *testing.T) {
 	controlApply(t, m, controlMenu(t, m, "copy-command"))
 	pending := controlMenu(t, m, "reset")
 	m.Update(eventMsg(runner.Event{Kind: runner.EvOutput, Text: "still collecting"}))
-	if len(m.feed) != 1 || !m.controls.pending || len(got) != 6 {
+	if len(m.feed) != 1 || !m.controls.pending || len(got) != 7 {
 		t.Fatalf("pending command blocked output or ran synchronously: %+v", got)
 	}
 	controlApply(t, m, pending)
 	want := []runner.ControlCommand{
 		{Action: "review-pause", Target: "review", Value: "15m"},
 		{Action: "review-skip", Target: "review"},
+		{Action: "agent-retry", Target: "agent"},
 		{Action: "agent-fallback", Target: "review", Value: "agent, backup"},
 		{Action: "jobs-for", Target: "jobs-for", Value: "3@15m"},
 		{Action: "save-preset", Value: "quiet-nights"},
@@ -308,5 +318,93 @@ func TestControlsSnapshotCannotRevertAnAppliedChange(t *testing.T) {
 	controlApply(t, m, controlPress(m, "+"))
 	if got := m.controls.snapshot.Reviews[0].Weight; got != 4 || m.controls.feedback != "jobs applied" {
 		t.Fatalf("jobs could not be adjusted twice before lanes started: %d, %s", got, m.controls.feedback)
+	}
+}
+
+func TestControlsApplyReviewSetsToRunner(t *testing.T) {
+	const project = "example-project-review"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, project+".md"), []byte("Check the project.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set, _, err := prompt.Discover(t.Context(), "", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus := runner.NewBus()
+	bus.Now = func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
+	t.Cleanup(bus.Close)
+	r, err := runner.New(t.Context(), runner.Config{
+		Dir: dir, Set: set,
+		Agents:  []agent.Spec{{Tool: "claude"}},
+		Reviews: []string{"code-review", project},
+	}, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newModel(Config{Controls: r.Controls, Control: r.Control})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
+	controlApply(t, m, controlPress(m, "c"))
+	controlPress(m, "g")
+	if view := m.View(); !strings.Contains(view, "Review sets") {
+		t.Fatalf("missing review sets view: %q", view)
+	}
+	find := func(set string) {
+		t.Helper()
+		if m.controls.query != "" {
+			controlPress(m, "esc")
+		}
+		controlPress(m, "/")
+		controlPress(m, set)
+		controlPress(m, "enter")
+		controlPress(m, "home")
+		if row := m.controls.selected(); row.ID != set {
+			t.Fatalf("selected %q, want review set %q", row.ID, set)
+		}
+	}
+	check := func(projectState, bundledState string) runner.ControlRow {
+		t.Helper()
+		if strings.HasPrefix(m.controls.feedback, "Error:") {
+			t.Fatal(m.controls.feedback)
+		}
+		var local, bundled runner.ControlRow
+		for _, row := range r.Controls().Reviews {
+			switch row.ID {
+			case project:
+				local = row
+			case "code-review":
+				bundled = row
+			}
+		}
+		if local.State != projectState || bundled.State != bundledState {
+			t.Fatalf("project review %q, bundled review %q; want %q and %q",
+				local.State, bundled.State, projectState, bundledState)
+		}
+		return local
+	}
+	find("all")
+	controlApply(t, m, controlMenu(t, m, "group-disable"))
+	check("disabled", "disabled")
+	controlApply(t, m, controlMenu(t, m, "group-enable"))
+	check("enabled", "enabled")
+
+	find("project")
+	controlMenu(t, m, "group-pause")
+	controlPress(m, "15m")
+	controlApply(t, m, controlPress(m, "enter"))
+	if row := check("paused", "enabled"); !strings.Contains(row.Detail, "00:15:00Z") {
+		t.Fatalf("timed group pause lost its deadline: %+v", row)
+	}
+	controlApply(t, m, controlMenu(t, m, "group-resume"))
+	check("enabled", "enabled")
+
+	find("quick")
+	controlPress(m, "p")
+	controlApply(t, m, controlPress(m, "enter"))
+	check("enabled", "paused")
+	controlPress(m, "esc")
+	controlPress(m, "esc")
+	if !m.controls.open || m.controls.reviewSets {
+		t.Fatal("Esc did not return from sets to individual reviews")
 	}
 }

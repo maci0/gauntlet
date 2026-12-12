@@ -409,7 +409,7 @@ func (r *Runner) runSplitPart(ctx context.Context, wt *gitx.Worktree, q laneItem
 		r.logReview(q.loop, lane, q.review, "Cannot list the tree to split %s: %v", q.review, err)
 		res := Result{Review: q.review, Agent: r.pickAgent(q.review, nil), ExitCode: -1,
 			Status: StatusFail, Detail: "split: cannot list the tree: " + err.Error()}
-		r.publishReviewEnd(res, q.loop, "", "", 1)
+		r.publishReviewEnd(res, q.loop, lane, "", "", 1)
 		return res
 	}
 	if len(scope) == 0 {
@@ -417,7 +417,7 @@ func (r *Runner) runSplitPart(ctx context.Context, wt *gitx.Worktree, q laneItem
 			q.review, q.part, q.parts)
 		res := Result{Review: q.review, Agent: r.pickAgent(q.review, nil), ExitCode: -1,
 			Status: StatusSkipped, Detail: fmt.Sprintf("split part %d/%d: no files left", q.part, q.parts)}
-		r.publishReviewEnd(res, q.loop, "", "", 1)
+		r.publishReviewEnd(res, q.loop, lane, "", "", 1)
 		return res
 	}
 	r.logReview(q.loop, lane, q.review, "Split: %s part %d/%d: %s", q.review, q.part, q.parts,
