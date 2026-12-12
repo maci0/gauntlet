@@ -230,6 +230,13 @@ Supply-chain posture, and what any new dependency inherits as obligations:
   what `gauntlet doctor` prints, so there is one spelling of it; a `dsh:<model>`
   pin runs that argv as `--dump-config` before the review. What is not
   verified is the publisher, which is R5 in `docs/THREAT_MODEL.md`.
+- Vendored third-party code not linked as a module: `webassets/logos.js`
+  embeds SVG text from `@lobehub/icons-static-svg` 1.107.0 under MIT; the
+  copyright and permission notice travels in that file's header, so a
+  redistributed binary carries the grant with the code it covers. No
+  NOTICE file is shipped for it: the header is the only copy a consumer
+  of the binary alone can reach, which is why it is there rather than in
+  this table or in `sbom.json` (which inventories linked modules only).
 - The sqlite driver tracks upstream SQLite closely; when auditing, read the
   `SQLITE_VERSION` constant in its `lib/sqlite.go`. Gauntlet only runs
   self-constructed queries against agent-owned database files, never SQL

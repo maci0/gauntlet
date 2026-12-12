@@ -654,9 +654,8 @@ func TestWebStaticServesShell(t *testing.T) {
 
 // The shell assets are embedded and change only with the binary, so they
 // are compressed at BestCompression rather than per-request cheap gzip:
-// app.js is 92,819 bytes raw against 23,790 gzipped, app.css 24,184
-// against 5,771, the shell 35,183 against 6,698, and logos.js 16,196
-// against 4,634. A client that does not accept gzip gets identity
+// logos.js is 17,403 bytes raw against 5,328 gzipped (the MIT notice in
+// its header is part of that size). A client that does not accept gzip gets identity
 // bytes, and Vary keeps a cache from handing the gzipped body to one
 // that cannot decode it. The ETag is the hash of the identity bytes in
 // both branches, so a conditional request still revalidates to 304.
