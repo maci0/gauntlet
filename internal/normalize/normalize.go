@@ -50,10 +50,13 @@ type Line struct {
 }
 
 var (
-	// CSI, OSC (BEL- or ST-terminated), single-char escapes, and DEC private
-	// sequences. Anything left is stripped as a control rune below.
+	// CSI, OSC (BEL- or ST-terminated, plus an unterminated OSC to end of
+	// line so its payload never survives as visible text), single-char
+	// escapes, and DEC private sequences. Anything left is stripped as a
+	// control rune below.
 	ansiRe = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]" +
 		"|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)" +
+		"|\x1b\\][^\x07\x1b]*$" +
 		"|\x1b[@-Z\\\\-_]")
 
 	// A line made only of spinner glyphs, block/braille noise, or bullets

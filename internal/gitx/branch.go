@@ -489,6 +489,9 @@ func (r *Repo) PushBranch(ctx context.Context, remote, branch string) error {
 	if !remoteNameUsable(remote) {
 		return errRemoteName(remote)
 	}
+	if err := r.ValidateBranchName(ctx, branch); err != nil {
+		return err
+	}
 	out, err := r.run(ctx, gitPush, "push", "--set-upstream", "--", remote,
 		"refs/heads/"+branch+":refs/heads/"+branch)
 	if err != nil {
@@ -504,6 +507,9 @@ func (r *Repo) CanPushBranch(ctx context.Context, remote, source, branch string)
 	}
 	if !remoteNameUsable(remote) {
 		return errRemoteName(remote)
+	}
+	if err := r.ValidateBranchName(ctx, branch); err != nil {
+		return err
 	}
 	out, err := r.run(ctx, gitPush, "push", "--dry-run", "--", remote,
 		source+":refs/heads/"+branch)
@@ -623,6 +629,9 @@ func (r *Repo) RemotePushBranchTip(ctx context.Context, remote, branch string) (
 }
 
 func (r *Repo) remoteBranchTip(ctx context.Context, remote, branch string, fromPush bool) (tip string, found bool, err error) {
+	if err := r.ValidateBranchName(ctx, branch); err != nil {
+		return "", false, err
+	}
 	target, err := r.resolveReadTarget(ctx, remote, fromPush)
 	if err != nil {
 		return "", false, err
@@ -757,6 +766,9 @@ func (r *Repo) FetchRemoteBranchTip(ctx context.Context, remote, branch string) 
 	if !remoteNameUsable(remote) {
 		return "", errRemoteName(remote)
 	}
+	if err := r.ValidateBranchName(ctx, branch); err != nil {
+		return "", err
+	}
 	r.wtMu.Lock()
 	defer r.wtMu.Unlock()
 	if _, err := r.run(ctx, gitPush, "fetch", "--quiet", "--no-tags", "--", remote,
@@ -785,6 +797,9 @@ func (r *Repo) FetchPushBranch(ctx context.Context, remote, branch string) error
 }
 
 func (r *Repo) fetchBranch(ctx context.Context, remote, branch string, fromPush bool) error {
+	if err := r.ValidateBranchName(ctx, branch); err != nil {
+		return err
+	}
 	target, err := r.resolveReadTarget(ctx, remote, fromPush)
 	if err != nil {
 		return err
@@ -797,8 +812,14 @@ func (r *Repo) fetchBranch(ctx context.Context, remote, branch string, fromPush 
 }
 
 // ValidateBranchName rejects revision expressions and option-shaped input
-// before a user-supplied base is joined into refs/heads or a refspec.
+// before a user-supplied base is joined into refs/heads or a refspec. A
+// leading dash is refused before git sees it: check-ref-format parses a
+// dash-leading argument as its own option, so such a name would be judged
+// by the option parser rather than the refname rules.
 func (r *Repo) ValidateBranchName(ctx context.Context, branch string) error {
+	if strings.HasPrefix(branch, "-") {
+		return fmt.Errorf("invalid branch name %q", branch)
+	}
 	if _, err := r.run(ctx, gitQuick, "check-ref-format", "--branch", branch); err != nil {
 		if exitsWith(err, 1) {
 			return fmt.Errorf("invalid branch name %q", branch)

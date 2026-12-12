@@ -315,6 +315,27 @@ func TestPullRebaseAbortsOnConflict(t *testing.T) {
 	}
 }
 
+// A branch name carrying a refspec colon or a leading dash must never reach
+// push/fetch: joined into a refspec it would retarget it.
+func TestPushFetchRejectInvalidBranchNames(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	for _, bad := range []string{"a:b", "-x", "a..b", "bad name"} {
+		if err := r.PushBranch(ctx, "origin", bad); err == nil {
+			t.Errorf("PushBranch(%q) accepted", bad)
+		}
+		if err := r.CanPushBranch(ctx, "origin", "HEAD", bad); err == nil {
+			t.Errorf("CanPushBranch(%q) accepted", bad)
+		}
+		if err := r.FetchBranch(ctx, "origin", bad); err == nil {
+			t.Errorf("FetchBranch(%q) accepted", bad)
+		}
+		if _, _, err := r.RemoteBranchTip(ctx, "origin", bad); err == nil {
+			t.Errorf("RemoteBranchTip(%q) accepted", bad)
+		}
+	}
+}
+
 func TestPushBranchCanPushBranchAndFetchBranch(t *testing.T) {
 	origin := newRepo(t)
 	cloneDir := t.TempDir()

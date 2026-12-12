@@ -520,6 +520,8 @@ func TestDisplayStripsTerminalDrivingBytes(t *testing.T) {
 		{"cursor moves", "\x1b[2K\x1b[1G\x1b[31;1mx", "x"},
 		{"osc title", "\x1b]0;pwned\x07after", "after"},
 		{"osc st", "\x1b]8;;http://x\x1b\\link", "link"},
+		{"unterminated osc", "before\x1b]8;;http://evil", "before"},
+		{"unterminated osc title", "\x1b]0;pwned", ""},
 		{"controls", "a\x00\x01\x07b", "ab"},
 		{"bidi override", "user\u202Eevil", "userevil"},
 		{"zero widths", "hidden\u200binvisible\uFEFF!", "hiddeninvisible!"},
