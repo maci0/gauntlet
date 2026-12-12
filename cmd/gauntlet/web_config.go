@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
@@ -181,7 +180,7 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 
 	groups := pickGroups(set)
 	docGroups := make([]webGroupDoc, 0, len(groups))
-	bctx := webBuildCtx{Reserved: append(prompt.SetNames(), prompt.Suggest), Dirty: dirty, CPUs: runtime.NumCPU()}
+	bctx := webBuildCtx{Reserved: append(prompt.SetNames(), prompt.Suggest), Dirty: dirty, CPUs: availableCPUs()}
 	seen := map[string]bool{}
 	for _, g := range groups {
 		dg := webGroupDoc{Name: g.Name}
@@ -221,7 +220,7 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 		Branch:       branch,
 		Branches:     targets,
 		Dirty:        dirty,
-		CPUs:         runtime.NumCPU(),
+		CPUs:         availableCPUs(),
 		Defaults: webDefaults{
 			Timeout:        webDurString(defaultTimeout),
 			SuggestTimeout: webDurString(defaultTimeout),
