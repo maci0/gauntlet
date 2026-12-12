@@ -48,6 +48,7 @@
   var liveStatusEl = $("liveStatus");
   var liveAgentsBodyEl = $("liveAgentsBody");
   var liveReviewListEl = $("liveReviewList");
+  var liveReviewEmptyEl = $("liveReviewEmpty");
   var liveFeedEl = $("liveFeed");
   var liveFeedAllBtnEl = $("liveFeedAllBtn");
   var liveFeedErrBtnEl = $("liveFeedErrBtn");
@@ -2095,6 +2096,7 @@
       return;
     }
     var tally = { all: 0, running: 0, failed: 0, ok: 0 };
+    var shown = 0;
     liveReviewListEl.textContent = "";
     for (var r = 0; r < live.reviewOrd.length; r++) {
       var name = live.reviewOrd[r];
@@ -2129,6 +2131,21 @@
       li.appendChild(nm);
       li.appendChild(by);
       liveReviewListEl.appendChild(li);
+      shown++;
+    }
+    // A tab that matches nothing leaves the list blank under a heading that
+    // says the run has reviews: name the tab and the way back to All on the
+    // same line, the way the Configure empty state names its filter.
+    if (tally.all > 0 && shown === 0) {
+      var activeTab = liveTabButtons[live.tab];
+      var tabName = activeTab ? activeTab.el.childNodes[0].textContent : live.tab;
+      liveReviewEmptyEl.textContent = `No ${tabName.toLowerCase()} reviews. Show All to see every review.`;
+      liveReviewEmptyEl.hidden = false;
+    } else if (tally.all === 0 && live.running) {
+      liveReviewEmptyEl.textContent = "No reviews have started yet.";
+      liveReviewEmptyEl.hidden = false;
+    } else {
+      liveReviewEmptyEl.hidden = true;
     }
     for (var key in liveTabButtons) {
       liveTabButtons[key].n.textContent = String(tally[key]);
@@ -2955,7 +2972,7 @@
       return;
     }
     live.feedPaused = !live.feedPaused;
-    liveFeedPauseBtnEl.textContent = live.feedPaused ? "Resume feed" : "Let the feed run again";
+    liveFeedPauseBtnEl.textContent = live.feedPaused ? "Resume feed" : "Pause feed";
     liveFeedPauseBtnEl.setAttribute("aria-pressed", live.feedPaused ? "true" : "false");
     if (!live.feedPaused) {
       renderLiveFeed();

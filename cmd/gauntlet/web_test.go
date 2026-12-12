@@ -790,6 +790,7 @@ func TestWebReviewsEmptyStateOffersRecovery(t *testing.T) {
 		`id="reviewsClearFilter"`,
 		`id="reviewsEmptyText"`,
 		`id="liveRerunBtn"`,
+		`id="liveReviewEmpty"`,
 	} {
 		if !strings.Contains(string(html), want) {
 			t.Errorf("index.html lost %q: the empty state and finished-run recovery live there", want)
@@ -803,6 +804,8 @@ func TestWebReviewsEmptyStateOffersRecovery(t *testing.T) {
 		`reviewDetailEl.addEventListener("keydown"`,
 		"liveRerunBtnEl.hidden",
 		"askOrLaunch()",
+		"liveReviewEmptyEl.hidden",
+		"No reviews have started yet.",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lost %q: recovery, truncation titles, drawer Escape, and rerun must stay wired", want)

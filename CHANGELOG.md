@@ -24,6 +24,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- The launcher's narrow fallback names the armed quit keys (`esc discard`,
+  `q keep`, or the reverse) in its key line instead of always saying
+  `q cancel`, and the web run view names an empty review tab or a run whose
+  reviews have not started yet instead of leaving the list blank; the web
+  feed toggle says `Pause feed` in both states, as its initial label does.
 - `gauntlet web` live controls refuse a request that names no run, no
   directory, or no action with `400` before the run-state checks, a
   controls read without a known `section` is `400` instead of the Reviews

@@ -101,6 +101,33 @@ func TestNarrowLauncherNamesTheFilterKey(t *testing.T) {
 	}
 }
 
+// An armed quit swaps the key line's answer for the ask it is answering:
+// the wide legend names the asking key as discard and the other as keep, so
+// the narrow fallback cannot keep saying q cancel beside an esc-armed ask,
+// where q declines rather than discards.
+func TestNarrowLauncherNamesTheArmedQuitKeys(t *testing.T) {
+	for _, tc := range []struct {
+		armed string
+		want  []string
+	}{
+		{"esc", []string{"esc discard", "q keep"}},
+		{"q", []string{"q discard", "esc keep"}},
+	} {
+		p := demoPicker()
+		p.w, p.h = 40, 10
+		p.arm(tc.armed)
+		got := stripANSI(p.renderNarrow())
+		for _, w := range tc.want {
+			if !strings.Contains(got, w) {
+				t.Fatalf("%s-armed narrow keys lost %q:\n%s", tc.armed, w, got)
+			}
+		}
+		if tc.armed == "esc" && strings.Contains(got, "q cancel") {
+			t.Fatalf("esc-armed narrow keys still advertise q cancel:\n%s", got)
+		}
+	}
+}
+
 // A terminal one row tall keeps the keys, the way the dashboard's fallback
 // does. Two rows on one line scroll, and the command is what scrolls away.
 func TestNarrowLauncherKeepsTheKeysOnOneRow(t *testing.T) {

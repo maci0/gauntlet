@@ -616,7 +616,21 @@ func (p *picker) renderNarrow() string {
 	// segment here a reader can afford to lose: the wide legend keeps it late
 	// because the panes are there to make it unnecessary.
 	keys := []string{"⏎ run", "/ filter", "q cancel", "? help"}
-	if p.typing {
+	if p.quitArmed {
+		// The warning above names the two keys that answer it, and the key
+		// line has to name them too: the wide legend swaps q for the key that
+		// asked and adds the other as "keep", so this line cannot keep
+		// saying "q cancel" beside an esc-armed ask. q there declines, it
+		// does not discard, and a reader following this line would press it
+		// expecting the run to go. The pair sits ahead of the filter keys,
+		// so a line too narrow for all of them drops help and the filter
+		// before it drops the answer to the question on screen. Typing
+		// disarms on every keystroke, so an armed quit is never typing.
+		keys = []string{"⏎ run", fmt.Sprintf("%s discard", p.quitKey), fmt.Sprintf("%s keep", otherQuitKey(p.quitKey)), "/ filter", "? help"}
+		if p.filter != "" {
+			keys = []string{"⏎ run", fmt.Sprintf("%s discard", p.quitKey), fmt.Sprintf("%s keep", otherQuitKey(p.quitKey)), "/ filter", "esc clear", "? help"}
+		}
+	} else if p.typing {
 		// No arrow keys here: this view draws no pane, so the cursor they
 		// move is one nothing on screen points at. A key named here that
 		// cannot be seen to do anything is a key a keyboard user cannot tell
