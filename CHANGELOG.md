@@ -67,12 +67,16 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   instead of exiting early on drift.
   `TestScriptsStepsAreStampedLikeTheGoGate` pins it.
 - Every stamped CI gate step (`make check`, `test`, `cover`, `artifacts`,
-  `repro`, and the `vulnscan` scan) now prints its elapsed time on failure
-  as well as on success: the steps ran under `bash -e`, so a failing
-  `make` stopped the body before its elapsed echo, and the failed run —
-  the one whose time matters most — kept no start/wall record. Each step
-  captures the status, prints elapsed unconditionally, and exits with it;
-  `TestCoverLogIsUploadedFromTheLegThatRunsCover` pins the shape.
+  `repro`, the `vulnscan` scan, and now every scripts-job step — the ruff,
+  ty, and yamllint resolutions, both shell lints, the shell script lint,
+  and `site-check` — plus the dist jobs' `smoke` and `sbom.json` checks)
+  now prints its elapsed time on failure as well as on success: the steps
+  ran under `bash -e`, so a failing command stopped the body before its
+  elapsed echo, and the failed run — the one whose time matters most —
+  kept no start/wall record. Each step captures the status, prints
+  elapsed unconditionally, and exits with it;
+  `TestCoverLogIsUploadedFromTheLegThatRunsCover` pins the shape for
+  every stamped step, multi-command bodies included.
 - `make dist` now reads each asset's link hardening back out of its own
   headers — a non-executable `GNU_STACK` and no `PT_INTERP` on Linux (the
   static link the musl claim rests on), `MH_PIE` on Darwin — instead of

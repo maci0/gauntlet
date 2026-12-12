@@ -1532,7 +1532,7 @@ func TestCoverLogIsUploadedFromTheLegThatRunsCover(t *testing.T) {
 	// keeps no record. Pinned for every stamped step, ci.yml and
 	// vulnscan.yml alike (TestDistJobCrossCompilesEveryPlatformOnce counts
 	// the wall lines; this holds the failure path beside them).
-	for _, target := range []string{"make check", "make test TAGS=", "make cover TAGS="} {
+	for _, target := range []string{"make check", "make test TAGS=", "make cover TAGS=", "uvx ruff@", "uvx yamllint@", "make check-workflow-shell", "make check-readme-shell", "make site-check", "make smoke VERSION=ci", "test -s dist/sbom.json"} {
 		if !strings.Contains(text, "started=$(date +%s)") || !strings.Contains(text, target) {
 			t.Errorf("ci.yml gate step %q is not wrapped in a started/elapsed stamp", target)
 		}
@@ -1571,53 +1571,41 @@ func TestCoverLogIsUploadedFromTheLegThatRunsCover(t *testing.T) {
 }
 
 // testStampedStepsFailClosed checks one workflow's stamped gate steps: each
-// `started=$(date +%s)` block must capture the make status, print elapsed
+// `started=$(date +%s)` block must capture its work's status, print elapsed
 // after it, and exit that status, so a failing step still prints its time
-// (under `bash -e` a bare make line would stop the body before the echo).
-// The counts are pinned together: a new stamped step in the old shape is
-// caught by the capture count disagreeing with the stamp count. The shell
-// script lint step is the one stamp whose capture is not `|| rc=$?` on the
-// make line: it runs several commands and folds their statuses into `rc`
-// by hand, so it is counted separately and its single `rc=0` seed plus its
-// `exit "$rc"` are what pair with its stamp.
+// (under `bash -e` a bare command line would stop the body before the echo).
+// The counts are pinned together, with captures counted per block rather
+// than per file: a multi-command body (the shell script lint) captures once
+// per command and guards each later command on the status so far, which is
+// the same fail-closed shape with more captures than stamps. A capture
+// outside a stamped block is the counted asymmetry the other way — an
+// unstamped step that set rc but never printed its elapsed — so the guard
+// requires each block to capture at least once and no capture to sit
+// outside a block, which holds however many jobs a future edit stamps.
 func testStampedStepsFailClosed(t *testing.T, name, text string) {
 	t.Helper()
 	stamps := strings.Count(text, "started=$(date +%s)")
-	captures := strings.Count(text, "|| rc=$?")
 	exits := strings.Count(text, `exit "$rc"`)
 	if stamps == 0 {
 		t.Fatalf("%s has no stamped gate step, so its elapsed pin below covers nothing", name)
 	}
-	if name == "ci.yml" {
-		// One multi-command step seeds `rc=0` on its own line instead of
-		// capturing on the command line, and captures with `|| rc=$?` on
-		// its shellcheck and node lines: two captures for one stamp, so
-		// the step contributes one more capture than stamp and the totals
-		// balance only with that seed counted. A bare `rc=0; cmd || rc=$?`
-		// line also carries the seed, so the seed is counted by the lone
-		// `rc=0` line, not by the capture prefix.
-		scr, ok := workflowJob(text, "scripts")
-		if !ok {
-			t.Fatal("ci.yml has no scripts job")
-		}
-		if !strings.Contains(scr, "scripts shell lint: wall") {
-			t.Error("ci.yml scripts job shell lint step has no stamped wall line")
-		}
-		seeds := strings.Count(text, "\n          rc=0\n")
-		// 19 stamps, 21 captures, 1 lone seed: the hand-folded step holds
-		// two of the captures (both `|| rc=$?` lines), so captures exceed
-		// stamps by exactly the seed count plus one.
-		if seeds != 1 || captures != stamps+seeds+1 {
-			t.Errorf("%s: %d stamped steps, %d status captures and %d lone `rc=0` seeds: every stamped step must capture its status (the hand-folded shell lint seeds once and captures per command), print elapsed, then exit that status, or a failure under bash -e prints no elapsed",
-				name, stamps, captures, seeds)
-		}
-	} else if captures != stamps || exits != stamps {
-		t.Errorf("%s: %d stamped steps but %d status captures and %d exits: every stamped step must do `... || rc=$?`, print elapsed, then exit that status, or a failure under bash -e prints no elapsed",
-			name, stamps, captures, exits)
-	}
 	if exits != stamps {
-		t.Errorf("%s: %d stamped steps but %d exits: every stamped step must exit its captured status after printing elapsed, or a failure prints its time and still reads green",
+		t.Errorf("%s: %d stamped steps but %d `exit \"$rc\"` lines: every stamped step must print elapsed on failure too, then exit the captured status, or bash -e stops the body before the echo",
 			name, stamps, exits)
+	}
+	// A step whose whole work is one test carries no `|| rc=$?` capture:
+	// shellcheck reads `$?` after `||` on a condition as SC2319, so it
+	// sets rc itself (`if ! test ...; then rc=1; fi`), which is the same
+	// fail-closed shape. Either spelling counts as the capture, in a
+	// block and before the first one alike.
+	blocks := strings.Split(text, "started=$(date +%s)")
+	for i, block := range blocks[1:] {
+		if !strings.Contains(block, "|| rc=$?") && !strings.Contains(block, "then rc=1; fi") {
+			t.Errorf("%s: stamped step %d captures no status; a failure under bash -e stops its body before the elapsed echo", name, i+1)
+		}
+	}
+	if outside := strings.Count(blocks[0], "|| rc=$?") + strings.Count(blocks[0], "then rc=1; fi"); outside != 0 {
+		t.Errorf("%s: %d status capture(s) sit before the first stamped step, outside any stamped block; an unstamped step prints no elapsed", name, outside)
 	}
 }
 
@@ -1689,6 +1677,7 @@ func TestScriptsStepsAreStampedLikeTheGoGate(t *testing.T) {
 	}
 }
 
+// The install script
 // The install script is the only path that puts a release binary
 // on a user's machine without going through `gauntlet update`, which verifies against
 // checksums.txt. Every release ships that file, so the script must too, and
