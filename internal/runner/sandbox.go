@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
@@ -21,6 +22,139 @@ import (
 )
 
 const sandboxExecArg = "--internal-sandbox-exec"
+
+// commonDirCache memoizes Repo.CommonDir per checkout directory:
+// sandboxRoots runs on every agent launch and otherwise forked
+// `git rev-parse --git-common-dir` for the same linked worktree on every
+// attempt. The common dir of a checkout does not move during a run.
+var commonDirCache = struct {
+	sync.Mutex
+	m map[string]string
+}{m: map[string]string{}}
+
+func commonDirFor(cwd string) (string, error) {
+	commonDirCache.Lock()
+	if v, ok := commonDirCache.m[cwd]; ok {
+		commonDirCache.Unlock()
+		return v, nil
+	}
+	commonDirCache.Unlock()
+	common, err := (&gitx.Repo{Dir: cwd}).CommonDir(context.Background())
+	if err != nil {
+		return "", err
+	}
+	commonDirCache.Lock()
+	commonDirCache.m[cwd] = common
+	commonDirCache.Unlock()
+	return common, nil
+}
+
+// sandboxRootsCache memoizes sandboxRoots per launch inputs. The roots a
+// launch gets are a pure function of the checkout, the tool, the user's
+// --sandbox-write list after ExpandPath (sandboxRoots expands each entry,
+// so the key must name the expanded form, or a $VAR/~ spelling caches
+// under a string a later derivation expands differently), and the
+// environment (HOME, TMPDIR, the opencode XDG and config variables):
+// none of those moves during a run, yet every agent
+// launch re-derives them, MkdirAll'ing each agent-state dir, EvalSymlinks'ing
+// every root, and sorting the list, before confinedCommand re-marshals the
+// identical slice to JSON. Retries of one review and lanes of one run share
+// the answer; a changed input keys a fresh derivation. The re-exec'd child
+// re-derives its own policy from the argv it was handed, so the cache lives
+// only in the launching process, which is the only place it is read. The
+// cached slice is never handed out: lanes run concurrently, and a caller
+// that appended to or sorted its slice would rewrite every other lane's
+// roots, so hits and stores both return a clone.
+var sandboxRootsCache = struct {
+	sync.Mutex
+	m map[string][]string
+}{m: map[string][]string{}}
+
+func sandboxRootsKey(o procOpts) string {
+	var b strings.Builder
+	b.Grow(len(o.Dir) + len(o.Tool) + 64)
+	b.WriteString(o.Dir)
+	b.WriteByte(0)
+	b.WriteString(o.Tool)
+	b.WriteByte(0)
+	b.WriteString(os.Getenv("HOME"))
+	b.WriteByte(0)
+	b.WriteString(os.Getenv("TMPDIR"))
+	b.WriteByte(0)
+	b.WriteString(os.Getenv("XDG_DATA_HOME"))
+	b.WriteByte(0)
+	b.WriteString(os.Getenv("XDG_STATE_HOME"))
+	b.WriteByte(0)
+	b.WriteString(os.Getenv("XDG_CACHE_HOME"))
+	b.WriteByte(0)
+	b.WriteString(os.Getenv("XDG_CONFIG_HOME"))
+	b.WriteByte(0)
+	b.WriteString(os.Getenv("OPENCODE_CONFIG_DIR"))
+	for _, w := range o.SandboxWrite {
+		// Key on the expanded form sandboxRoots derives from: ExpandPath
+		// resolves $VAR and ~/ against the current environment, so the
+		// raw spelling would cache one derivation under a key a changed
+		// variable resolves elsewhere — and the expansion can fail
+		// (unset variable), which sandboxRoots returns as its own
+		// error; the key must not hide that behind a hit. An entry that
+		// fails to expand keys on its raw spelling with the error
+		// marker: the store below is never reached for it (sandboxRoots
+		// refuses first), so the marker only keeps two distinct
+		// failures from sharing an entry they never store.
+		expanded, err := gauntlethome.ExpandPath(w)
+		b.WriteByte(0)
+		if err != nil {
+			b.WriteString(w)
+			b.WriteString("\x00expand-error")
+			continue
+		}
+		b.WriteString(expanded)
+	}
+	return b.String()
+}
+
+func sandboxRootsCached(o procOpts) ([]string, error) {
+	// o.Dir reaches the derivation through filepath.Abs, so key on that
+	// form: a relative and an absolute spelling of one checkout share one
+	// entry instead of deriving twice.
+	absDir, err := filepath.Abs(o.Dir)
+	if err != nil {
+		return nil, err
+	}
+	o.Dir = absDir
+	key := sandboxRootsKey(o)
+	sandboxRootsCache.Lock()
+	if v, ok := sandboxRootsCache.m[key]; ok {
+		sandboxRootsCache.Unlock()
+		return slices.Clone(v), nil
+	}
+	sandboxRootsCache.Unlock()
+	roots, err := sandboxRoots(o)
+	if err != nil {
+		return nil, err
+	}
+	sandboxRootsCache.Lock()
+	sandboxRootsCache.m[key] = slices.Clone(roots)
+	sandboxRootsCache.Unlock()
+	return roots, nil
+}
+
+// sandboxStateDirs is each tool's writable state under HOME. Package state,
+// not a per-launch map literal: sandboxRoots runs on every agent launch.
+var sandboxStateDirs = map[string][]string{
+	"claude": {".claude"}, "codex": {".codex"}, "gemini": {".gemini"},
+	"qwen": {".qwen"}, "grok": {".grok"}, "agy": {".gemini/antigravity-cli"},
+	"cursor-agent": {".cursor"}, "kimi": {".kimi-code"},
+	"microagent": {".microagent"}, "dsh": {".dsh"},
+	"zcode":       {".zcode"},
+	"copilot":     {".copilot"},
+	"pi":          {".pi/agent"},
+	"prime-agent": {".prime/agent"},
+	"feynman":     {".feynman"},
+	"omp":         {".omp/agent"},
+	"opencode":    {".local/share/opencode", ".local/state/opencode", ".cache/opencode"},
+	"crush":       {".local/share/crush", ".local/state/crush", ".cache/crush"},
+}
 
 // Re-exec confines only the agent, never the scheduler. Lock the thread before
 // applying Landlock: its policy is per-thread and exec must inherit that thread.
@@ -65,7 +199,7 @@ func sandboxCommand(cmd *exec.Cmd, o procOpts) (*exec.Cmd, error) {
 	if cmd.Err != nil {
 		return nil, cmd.Err
 	}
-	roots, err := sandboxRoots(o)
+	roots, err := sandboxRootsCached(o)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +245,7 @@ func sandboxRoots(o procOpts) ([]string, error) {
 	// Only conventional .git metadata is granted automatically, never an
 	// arbitrary directory named by a repository-controlled gitdir file.
 	if _, err := os.Lstat(filepath.Join(cwd, ".git")); err == nil {
-		common, err := (&gitx.Repo{Dir: cwd}).CommonDir(context.Background())
+		common, err := commonDirFor(cwd)
 		if err != nil {
 			return nil, fmt.Errorf("sandbox git metadata: %w", err)
 		}
@@ -136,21 +270,7 @@ func sandboxRoots(o procOpts) ([]string, error) {
 	// agents and nonstandard state/cache locations use --sandbox-write.
 	home, _ := os.UserHomeDir()
 	if filepath.IsAbs(home) {
-		state := map[string][]string{
-			"claude": {".claude"}, "codex": {".codex"}, "gemini": {".gemini"},
-			"qwen": {".qwen"}, "grok": {".grok"}, "agy": {".gemini/antigravity-cli"},
-			"cursor-agent": {".cursor"}, "kimi": {".kimi-code"},
-			"microagent": {".microagent"}, "dsh": {".dsh"},
-			"zcode":       {".zcode"},
-			"copilot":     {".copilot"},
-			"pi":          {".pi/agent"},
-			"prime-agent": {".prime/agent"},
-			"feynman":     {".feynman"},
-			"omp":         {".omp/agent"},
-			"opencode":    {".local/share/opencode", ".local/state/opencode", ".cache/opencode"},
-			"crush":       {".local/share/crush", ".local/state/crush", ".cache/crush"},
-		}
-		for _, name := range state[o.Tool] {
+		for _, name := range sandboxStateDirs[o.Tool] {
 			root := filepath.Join(home, name)
 			if err := os.MkdirAll(root, 0700); err != nil {
 				return nil, fmt.Errorf("sandbox state directory: %w", err)
@@ -239,6 +359,12 @@ func sandboxRoots(o procOpts) ([]string, error) {
 	return slices.Compact(kept), nil
 }
 
+// sandboxEscaper escapes the two characters a Seatbelt quoted subpath cannot
+// carry raw. It is package state, not a per-call construction: seatbeltProfile
+// runs on every agent launch on darwin, and NewReplacer builds a trie it never
+// needs to rebuild.
+var sandboxEscaper = strings.NewReplacer("\\", "\\\\", "\"", "\\\"")
+
 func seatbeltProfile(roots []string) (string, error) {
 	var b strings.Builder
 	b.WriteString("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n  (literal \"/dev/null\")\n  (literal \"/dev/tty\")\n  (literal \"/dev/dtracehelper\")\n")
@@ -248,7 +374,7 @@ func seatbeltProfile(roots []string) (string, error) {
 				return "", fmt.Errorf("sandbox root %q contains a control character", root)
 			}
 		}
-		escaped := strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(root)
+		escaped := sandboxEscaper.Replace(root)
 		fmt.Fprintf(&b, "  (subpath \"%s\")\n", escaped)
 	}
 	b.WriteString(")\n")

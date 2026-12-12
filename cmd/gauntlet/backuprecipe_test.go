@@ -440,18 +440,6 @@ func without(env []string, prefix string) []string {
 	return out
 }
 
-// partialsBeside lists the temporaries the recipe left next to an archive,
-// which is the shape a glob for one temporary per job sees.
-func partialsBeside(t *testing.T, archive string) []string {
-	t.Helper()
-	pattern := archive + "." + "*" + ".partial"
-	matches, err := filepath.Glob(pattern)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return matches
-}
-
 // TestBackupRecipeGivesOverlappingJobsTheirOwnTemporary pins the process id in
 // the recipe's temporary name. Two jobs that overlap on one schedule - a timer
 // that fired late and the next one starting on time - would share a temporary
@@ -467,35 +455,75 @@ func partialsBeside(t *testing.T, archive string) []string {
 func TestBackupRecipeGivesOverlappingJobsTheirOwnTemporary(t *testing.T) {
 	dir := t.TempDir()
 	state := filepath.Join(dir, "state")
-	// Random bytes, so compressing 48 MiB of it takes long enough to be caught
-	// mid-write rather than over before the directory is read.
+	// Random bytes for the blob the delegated tar archives; the overlap
+	// itself is staged by the stub below, not by this size.
+	blob := make([]byte, 48<<20)
+	if _, err := rand.Read(blob); err != nil {
+		t.Fatal(err)
+	}
 	makeBlob(t, state, filepath.Join("runs", "2026-08-25", "20260825T131500Z-a91f.jsonl"),
-		make([]byte, 48<<20))
+		blob)
 
 	archive := filepath.Join(dir, "gauntlet-state.tgz")
 	recipe := backupRecipeFor(t, state, archive)
+	// A tar stub that holds both jobs inside their write until the test
+	// has read the directory: it creates its output, signals that the
+	// job is writing, waits for the release, then delegates to the real
+	// tar so the archive is whole. The overlap is staged by the stub's
+	// own signal, not by how long 48 MiB takes to compress on this
+	// machine: a fast machine finished both jobs and showed at most one
+	// temporary, and the poll expired as if the recipe shared a name.
+	stubDir := t.TempDir()
+	realTar, err := exec.LookPath("tar")
+	if err != nil {
+		t.Skip("tar is required")
+	}
+	stub := "#!/bin/sh\n" +
+		"out=\n" +
+		"prev=\n" +
+		"for a in \"$@\"; do\n" +
+		"  [ \"$prev\" = -czf ] && out=$a\n" +
+		"  prev=$a\n" +
+		"done\n" +
+		"[ -n \"$out\" ] || exec '" + realTar + "' \"$@\"\n" +
+		": > \"$out\"\n" +
+		"printf 'x\\n' >>'" + dir + "/writing'\n" +
+		"while [ ! -e '" + dir + "/release' ]; do sleep 0.02; done\n" +
+		"exec '" + realTar + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(stubDir, "tar"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
 			cmd := exec.CommandContext(t.Context(), "sh", "-c", recipe)
-			cmd.Env = append(os.Environ(), "GAUNTLET_HOME="+state)
+			cmd.Env = append(without(os.Environ(), "PATH="), "GAUNTLET_HOME="+state, "PATH="+stubDir+":"+os.Getenv("PATH"))
 			cmd.CombinedOutput()
 		})
 	}
 
-	// Read the directory repeatedly until both jobs have written their
-	// temporary or the deadline passes, which is the moment one job renames
-	// away the other's file.
-	deadline := time.Now().Add(5 * time.Second)
+	// Wait until both jobs are inside their write, then read the
+	// directory: the moment one job renames away the other's file
+	// cannot have passed, because neither has written a byte to its
+	// temporary yet.
+	deadline := time.Now().Add(30 * time.Second)
 	peak := 0
 	for time.Now().Before(deadline) {
-		if n := len(partialsBeside(t, archive)); n > peak {
-			peak = n
-		}
+		peak = len(partialsBeside(t, archive))
 		if peak == 2 {
 			break
 		}
+		// A job that failed before its stub ran leaves no temporary
+		// and never signals: stop waiting once both are gone.
+		writing, werr := os.ReadFile(filepath.Join(dir, "writing"))
+		if werr == nil && strings.Count(string(writing), "\n") == 2 {
+			peak = len(partialsBeside(t, archive))
+			break
+		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	wg.Wait()
 

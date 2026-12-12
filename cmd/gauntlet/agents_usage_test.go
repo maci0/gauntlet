@@ -1,6 +1,11 @@
 // Copyright (C) 2026 Marcel W. Wysocki
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+// Transcript roots are read only by a build with transcript reading; under
+// notoktop an operator definition naming roots is refused outright.
+
+//go:build !notoktop
+
 package main
 
 import (
@@ -44,6 +49,10 @@ func TestAgentsFileUsageRootWithUnsetVariableIsRefusedAtStartup(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GAUNTLET_TEST_ROOT", "")
 	t.Setenv("GAUNTLET_HOME", home)
+	// A refused file registers nothing, but a registration left by any
+	// earlier run of this test's sibling under the same name would be
+	// validated here instead, so clear it as it does.
+	t.Cleanup(func() { agent.Unregister("rootagent") })
 	def := `{"rootagent":{"argv":["rootagent","-p","{prompt}"],` +
 		`"usage":{"roots":["$GAUNTLET_TEST_ROOT/sessions"]}}}`
 	if err := os.WriteFile(filepath.Join(home, "agents.json"), []byte(def), 0o644); err != nil {

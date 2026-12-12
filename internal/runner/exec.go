@@ -34,8 +34,27 @@ const acpExitGrace = time.Second
 // drainGrace is how long the output readers get to see EOF after the child
 // is gone before runProc returns and closes their descriptors out from under
 // them. A var only so tests can shrink it; production always sees the
-// default.
+// default. Lanes run concurrent launches that read it, so tests write it
+// through setDrainGrace: a plain write racing a lane's read is a data race.
+// Same guard as retryDelays in attempt.go.
 var drainGrace = 5 * time.Second
+
+var drainGraceMu sync.RWMutex
+
+func getDrainGrace() time.Duration {
+	drainGraceMu.RLock()
+	defer drainGraceMu.RUnlock()
+	return drainGrace
+}
+
+func setDrainGrace(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	drainGraceMu.Lock()
+	defer drainGraceMu.Unlock()
+	drainGrace = d
+}
 
 // maxLineBytes bounds one logical line handed to the parsers. Agent output is
 // untrusted, and a single physical line can be megabytes (a minified bundle,
@@ -44,8 +63,31 @@ var drainGrace = 5 * time.Second
 // draining the pipe, the child then blocks on write and sits there until the
 // timeout kills it, so one huge line would burn the review's whole budget on
 // display plumbing. A var only so tests can shrink it; production always
-// sees the default.
+// sees the default. Pump goroutines read it per chunk, so tests write it
+// through setMaxLineBytes for the same reason as setDrainGrace.
 var maxLineBytes = 4 << 20
+
+var maxLineBytesMu sync.RWMutex
+
+func getMaxLineBytes() int {
+	maxLineBytesMu.RLock()
+	defer maxLineBytesMu.RUnlock()
+	return maxLineBytes
+}
+
+func setMaxLineBytes(n int) {
+	// A non-positive cap disables the chunking bound scanLines chunks
+	// against: len(buf) >= limit holds from the first bufferful, so
+	// every line arrives pre-cut at the read-buffer size instead of
+	// whole. The production default is positive; a test shrinking the
+	// cap below it still passes a positive n.
+	if n <= 0 {
+		n = 1
+	}
+	maxLineBytesMu.Lock()
+	defer maxLineBytesMu.Unlock()
+	maxLineBytes = n
+}
 
 // streamLineCols is the cap on one line of agent output, shared by the
 // normalizer and by stream events that bypass it (thinking lines, raw echo).
@@ -184,6 +226,10 @@ type procOpts struct {
 	// "Total tokens: 4000000" would otherwise be able to act on its own
 	// account.
 	Envelope func(agent.Usage)
+	// Env is appended to the inherited environment after ACPEnv and survives
+	// the ACP fallback. os/exec keeps the last value of a duplicated key, so an
+	// entry replaces an inherited one.
+	Env []string
 }
 
 // runProc launches one agent, streams its output, and enforces the timeout.
@@ -219,8 +265,27 @@ func runProc(ctx context.Context, o procOpts) procResult {
 		return result
 	}
 	if o.Timeout > 0 {
-		o.Timeout -= now().Sub(started)
+		// max(..., 0): a clock reading before started (a stepped wall
+		// clock under a nil Now, a test double) would otherwise grow the
+		// fallback's timeout past the review's own budget.
+		elapsed := max(now().Sub(started), 0)
+		o.Timeout -= elapsed
 		if o.Timeout <= 0 {
+			// The budget spent on the first attempt is spent: the
+			// fallback must not start, or it would pass its verdict
+			// (a fallback success) after the launch timeout already
+			// elapsed -- a pass on a timed-out launch. Refuse it
+			// here rather than in runProcOnce, where a zero Timeout
+			// means "no bound" and would run the fallback for free.
+			// The ACP result itself stands (not TimedOut): its own
+			// clock never fired its timer -- it ended on its own
+			// answer before the budget charged here was computed --
+			// and callers read its StreamErr/ExitCode as the launch's
+			// verdict. Stamping TimedOut would reclassify a fast ACP
+			// refusal on a slow host as a timeout; returning the
+			// result unchanged is the refusal, and the fallback
+			// simply never starts (see
+			// TestACPFallbackTimeoutChargesInjectedClock).
 			return result
 		}
 	}
@@ -255,7 +320,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	}
 	cmd := exec.Command(o.Argv[0], o.Argv[1:]...)
 	cmd.Dir = o.Dir
-	cmd.Env = append(runx.EnvIn(o.Dir), o.ACPEnv...)
+	cmd.Env = append(append(runx.EnvIn(o.Dir), o.ACPEnv...), o.Env...)
 	cmd.Stdin = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if !o.NoSandbox {
@@ -266,6 +331,8 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		}
 	}
 	var acpIn *os.File
+	// acpSessionID is written by the ACP goroutine and read after the
+	// drain below joins it, so it needs no guard of its own.
 	acpSessionID := ""
 	if o.ACPPrompt != nil {
 		read, write, err := os.Pipe()
@@ -320,7 +387,6 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	}()
 
 	tail := agent.NewTail(agent.TailBytes)
-	var tailMu sync.Mutex
 	var wg sync.WaitGroup
 	// A pipe that breaks mid-stream truncates the tail, and the subject, note,
 	// and file notes parsed from it look exactly like ones the agent really
@@ -402,7 +468,15 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		})
 	}
 	observe := func(line string) {
-		if o.Usage == nil || !agent.MayCarryUsage(line) {
+		if o.Usage == nil {
+			return
+		}
+		// Fold-free probe: MayCarryUsage folds the whole line (a copy
+		// plus allocation) per agent line. The token regexes are (?i)
+		// over ASCII "oken", matching the same lines with no copy; the
+		// only loss is a non-ASCII fold to those letters (Kelvin sign
+		// to k), a display-only live-rate miss the final parse recovers.
+		if !containsFoldASCII(line, "oken") {
 			return
 		}
 		report(agent.ParseUsage([]byte(line)))
@@ -434,9 +508,15 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	// the run budget, but the prompt has already completed and cannot be
 	// stopped as an in-flight over-budget review.
 	reportACPFinal := func(u agent.Usage) {
-		// OpenCode 2 reports visible output and reasoning separately.
-		if o.Tool == "opencode" && u.Thinking >= 0 {
-			u.Output = max(0, u.Output)
+		// OpenCode 2 reports visible output and reasoning separately, so the
+		// billed figure is their sum. Only synthesize an output when the
+		// provider reported neither output nor a total: with a Total present,
+		// an absent Output made from Thinking alone would shadow that Total
+		// in Reported() (which prefers Output), billing reasoning tokens
+		// instead of the session total the provider stated.
+		if o.Tool == "opencode" && u.Thinking >= 0 && u.Output < 0 && u.Total < 0 {
+			u.Output = u.Thinking
+		} else if o.Tool == "opencode" && u.Thinking > 0 && u.Output >= 0 {
 			if u.Output > int(^uint(0)>>1)-u.Thinking {
 				u.Output = int(^uint(0) >> 1)
 			} else {
@@ -475,14 +555,6 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			sinkMu.Unlock()
 			callbacks.Done()
 		}
-		// Tail is a fixed ring in memory: it drops the oldest bytes rather than
-		// failing, and returns error only to satisfy io.Writer.
-		keep := func(s string) {
-			tailMu.Lock()
-			_, _ = tail.WriteString(s)
-			_, _ = tail.WriteString("\n")
-			tailMu.Unlock()
-		}
 		// A stream may deliver its text as fragments, so each pump keeps the
 		// decoder that joins them into lines for its own stream.
 		var dec streamjson.Decoder
@@ -492,7 +564,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			// (a warning, a crash) still goes through text normalization, so
 			// nothing is swallowed.
 			if o.Stream && !o.Raw {
-				if ev, ok := dec.Parse([]byte(line)); ok {
+				if ev, ok := dec.ParseString(line); ok {
 					// The tail feeds the report-line parsers (SUBJECT:, PATH:),
 					// which anchor on line starts. What the tail keeps is the
 					// event's decoded visible text: inside the JSON envelope
@@ -501,7 +573,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 					// The envelope's usage is reported live right here, so
 					// dropping it from the tail loses nothing.
 					if ev.Text != "" {
-						keep(ev.Text)
+						tail.WriteLine(ev.Text)
 					}
 					reportEnvelope(agent.Usage{
 						Output:   pick(ev.Usage.Output),
@@ -512,7 +584,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 					return
 				}
 			}
-			keep(line)
+			tail.WriteLine(line)
 
 			observe(line)
 			if o.Sink == nil {
@@ -541,7 +613,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		// A fragmented stream can end on a piece with no line break after it.
 		if ev := dec.Flush(); ev.Text != "" || ev.Thinking != "" {
 			if ev.Text != "" {
-				keep(ev.Text)
+				tail.WriteLine(ev.Text)
 			}
 			emitStream(ev, norm, emit)
 		}
@@ -653,7 +725,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	// descriptors, so neither the pumps nor this function outlive it.
 	drained := make(chan struct{})
 	go func() { wg.Wait(); close(drained) }()
-	drainC, stopDrain := o.after(drainGrace)
+	drainC, stopDrain := o.after(getDrainGrace())
 	select {
 	case <-drained:
 	case <-drainC:
@@ -668,14 +740,12 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	usageMu.Unlock()
 	callbacks.Wait()
 
-	tailMu.Lock()
 	final := tail.Bytes()
 	res.Subject = agent.ParseSubject(final)
 	res.FileNotes = agent.ParseFileNotes(final)
 	res.SkipReason, res.Skipped = agent.ParseSkip(final)
 	res.Note = lastNote(final)
 	tailUsage := agent.ParseUsage(final)
-	tailMu.Unlock()
 	usageMu.Lock()
 	// An agent that reported its counters reports them here, and the two text
 	// scrapings are only what an agent without that mode leaves behind. A run
@@ -693,6 +763,42 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	streamMu.Unlock()
 	res.ACPSession = acpSessionID
 	return res
+}
+
+// containsFoldASCII reports whether needle (lowercase ASCII) occurs in
+// s under ASCII case folding, without allocating. A non-ASCII byte never
+// matches an ASCII needle letter. The scan gates on needle's first byte
+// (either case) before comparing the rest, so a line with no 'o' costs one
+// comparison per byte instead of a folded compare per position; the
+// benchmark in attribution_test.go pins the saving.
+func containsFoldASCII(s, needle string) bool {
+	if len(needle) == 0 {
+		return true
+	}
+	first, upperFirst := needle[0], needle[0]
+	if 'a' <= upperFirst && upperFirst <= 'z' {
+		upperFirst -= 'a' - 'A'
+	}
+	for i := 0; i+len(needle) <= len(s); i++ {
+		if c := s[i]; c != first && c != upperFirst {
+			continue
+		}
+		ok := true
+		for j := 1; j < len(needle); j++ {
+			c := s[i+j]
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != needle[j] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
 }
 
 // pick maps "absent" (zero) onto the -1 that agent.Usage uses for unknown.
@@ -726,6 +832,7 @@ func maxUsage(a, b agent.Usage) agent.Usage {
 // lines already handled stand either way; what the error adds is the fact
 // that the tail is incomplete.
 func scanLines(r io.Reader, handle func(line string)) error {
+	limit := getMaxLineBytes()
 	br := bufio.NewReaderSize(r, 64<<10)
 	var buf []byte
 	emit := func(b []byte) {
@@ -743,7 +850,7 @@ func scanLines(r io.Reader, handle func(line string)) error {
 			// across chunks; bytes that decode as nothing (binary garbage)
 			// split as-is rather than buffering forever.
 			buf = append(buf, chunk...)
-			if len(buf) >= maxLineBytes {
+			if len(buf) >= limit {
 				cut := len(buf)
 				if r, size := utf8.DecodeLastRune(buf); r == utf8.RuneError && size == 1 {
 					p := len(buf) - 1
@@ -786,6 +893,23 @@ func scanLines(r io.Reader, handle func(line string)) error {
 	}
 }
 
+// blankLine reports whether l holds no visible text, the emitStream gate
+// strings.TrimSpace(l) == "" answered without TrimSpace's two-end scan of
+// every line: the common line carries text, so one byte settles it once
+// its first byte is not whitespace, and only a line opening with
+// whitespace (a blank or indented line) pays the full TrimSpace. Exact:
+// TrimSpace is "" exactly when every rune is unicode.IsSpace, which the
+// fallback still decides.
+func blankLine(l string) bool {
+	if l == "" {
+		return true
+	}
+	if c := l[0]; c >= '!' && c <= '~' {
+		return false
+	}
+	return strings.TrimSpace(l) == ""
+}
+
 // emitStream turns one parsed event into feed lines: reasoning first, then
 // visible output. Reasoning lines bypass the normalizer's clean() (they are
 // already the text of a JSON event, not terminal output), so they are
@@ -793,7 +917,7 @@ func scanLines(r io.Reader, handle func(line string)) error {
 // normalizer so duplicates and noise collapse the same way they do for text.
 func emitStream(ev streamjson.Event, norm *normalize.Normalizer, emit func(normalize.Line)) {
 	for l := range strings.SplitSeq(ev.Thinking, "\n") {
-		if strings.TrimSpace(l) == "" {
+		if blankLine(l) {
 			continue
 		}
 		emit(normalize.Line{
@@ -803,7 +927,7 @@ func emitStream(ev streamjson.Event, norm *normalize.Normalizer, emit func(norma
 		})
 	}
 	for l := range strings.SplitSeq(ev.Text, "\n") {
-		if strings.TrimSpace(l) == "" {
+		if blankLine(l) {
 			continue
 		}
 		for _, out := range norm.Push(l) {
@@ -859,32 +983,19 @@ func exitCode(cmd *exec.Cmd, err error) int {
 	return -1
 }
 
-// suggestTailBytes bounds what the triage step keeps of an agent's output.
-// The RELEVANT lines are pinned to the very end by the prompt, and the
-// parser bounds what it keeps (one pick per discovered review, at most ~160
-// bytes each, suggestionUnknownMax names at most 200 bytes each), so a few
-// dozen lines sit far below this while memory stays flat no matter how much
-// the agent prints.
-const suggestTailBytes = 64 << 10
-
 // captureProc runs a command to completion and returns the tail of its
 // output, both streams interleaved in the order they arrived.
 // Used for the short helper steps whose output is parsed rather than streamed:
 // today that is the suggest triage. The bound is what makes an output loop in
 // the child a bounded annoyance instead of unbounded memory growth.
 func captureProc(ctx context.Context, o procOpts) (string, procResult) {
-	tail := agent.NewTail(suggestTailBytes)
-	var mu sync.Mutex
+	// agent.TailBytes bounds what the triage step keeps. The RELEVANT lines sit
+	// at the very end by the prompt, far below it, and memory stays flat no
+	// matter how much the agent prints.
+	tail := agent.NewTail(agent.TailBytes)
 	o.Raw = true
-	o.Sink = func(l normalize.Line) {
-		mu.Lock()
-		_, _ = tail.WriteString(l.Text)
-		_, _ = tail.WriteString("\n")
-		mu.Unlock()
-	}
+	o.Sink = func(l normalize.Line) { tail.WriteLine(l.Text) }
 	res := runProc(ctx, o)
-	mu.Lock()
-	defer mu.Unlock()
 	return string(tail.Bytes()), res
 }
 

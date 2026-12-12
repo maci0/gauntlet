@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -40,12 +42,12 @@ func TestThreatModelPointersResolve(t *testing.T) {
 		t.Fatal("docs/THREAT_MODEL.md is empty; the walk is broken, not the document")
 	}
 	qualified := qualifiedPointers(lines)
-	targets := pointerTargets(t, root)
+	targets := newPointerIndex(t, root)
 	depth := map[string]int{}
 	checked := 0
 	for i, text := range lines {
 		for _, m := range sourcePointer.FindAllStringSubmatch(text, -1) {
-			path := resolvePointer(t, root, m[1], qualified, targets)
+			path := resolvePointer(t, m[1], qualified, targets)
 			checked++
 			n, seen := depth[path]
 			if !seen {
@@ -88,20 +90,20 @@ func TestThreatModelWorkflowPointersNameTheStep(t *testing.T) {
 		at         int
 	}{
 		{"release.yml", "git merge-base --is-ancestor HEAD origin/main", 123},
-		{"release.yml", "actions/attest-build-provenance@", 262},
-		{"release.yml", "dist/sbom.json", 299},
+		{"release.yml", "actions/attest-build-provenance@", 269},
+		{"release.yml", "dist/sbom.json", 306},
 		{"release.yml", "set -eu -o pipefail", 77},
-		{"release.yml", "set -eu -o pipefail", 281},
-		{"release.yml", "make smoke VERSION=", 228},
-		{"ci.yml", "make smoke VERSION=ci", 224},
-		{"ci.yml", "make smoke VERSION=ci", 276},
+		{"release.yml", "set -eu -o pipefail", 288},
+		{"release.yml", "make smoke VERSION=", 235},
+		{"ci.yml", "make smoke VERSION=ci", 401},
+		{"ci.yml", "make smoke VERSION=ci", 474},
 		{"ci.yml", "GITHUB_TOKEN", 49},
 		{"ci.yml", "cache-dependency-path: go.sum", 69},
 		{"release.yml", "cache-dependency-path: go.sum", 64},
-		{"vulnscan.yml", "cache-dependency-path: go.sum", 96},
-		{"vulnscan.yml", "schedule:", 30},
-		{"vulnscan.yml", "GITHUB_TOKEN", 80},
-		{"vulnscan.yml", "run: make vuln", 99},
+		{"vulnscan.yml", "cache-dependency-path: go.sum", 107},
+		{"vulnscan.yml", "schedule:", 36},
+		{"vulnscan.yml", "GITHUB_TOKEN", 91},
+		{"vulnscan.yml", "make vuln", 112},
 	}
 	dir := filepath.Join(root, ".github", "workflows")
 	covered := map[string]bool{}
@@ -179,6 +181,36 @@ func citedIdentifier(symbol string) string {
 	return symbol[strings.LastIndexByte(symbol, '.')+1:]
 }
 
+// goDeclarationsCache memoizes goDeclarations by path, for the same reason as
+// fileLinesCache: a cited file is walked once per citation that names it, and
+// the walk cost a regexp match per line whether or not the line declared the
+// cited symbol. The mutexes keep concurrent callers from racing these maps.
+var (
+	goDeclarationsCacheMu sync.Mutex
+	goDeclarationsCache   = map[string]map[string][]int{}
+	fileLinesCacheMu      sync.Mutex
+)
+
+// goDeclarations indexes a Go file's top-level declarations by name, in line
+// order. The citation check looks up one symbol per pointer; scanning the
+// file for each pointer instead priced the test by citations times file
+// lines.
+func goDeclarations(path string, src []string) map[string][]int {
+	goDeclarationsCacheMu.Lock()
+	defer goDeclarationsCacheMu.Unlock()
+	if index, ok := goDeclarationsCache[path]; ok {
+		return index
+	}
+	index := map[string][]int{}
+	for n, line := range src {
+		if d := goDeclaration.FindStringSubmatch(line); d != nil {
+			index[d[1]] = append(index[d[1]], n+1)
+		}
+	}
+	goDeclarationsCache[path] = index
+	return index
+}
+
 // A pointer that fits the file is a range, not the right one. Adding a
 // function above the one a citation names leaves every number in bounds, so
 // the citation silently starts naming different code and the control it
@@ -192,20 +224,15 @@ func TestThreatModelGoPointersNameTheSymbol(t *testing.T) {
 	root := moduleRoot(t)
 	lines := fileLines(t, filepath.Join(root, "docs", "THREAT_MODEL.md"))
 	qualified := qualifiedPointers(lines)
-	targets := pointerTargets(t, root)
+	targets := newPointerIndex(t, root)
 	checked := 0
 	for i, text := range lines {
 		for _, m := range goSymbolPointer.FindAllStringSubmatch(text, -1) {
 			symbol, span := citedIdentifier(m[1]), m[3]
-			path := resolvePointer(t, root, m[2], qualified, targets)
+			path := resolvePointer(t, m[2], qualified, targets)
 			full := path[len(root)+1:]
 			src := fileLines(t, path)
-			var declared []int
-			for n, line := range src {
-				if d := goDeclaration.FindStringSubmatch(line); d != nil && d[1] == symbol {
-					declared = append(declared, n+1)
-				}
-			}
+			declared := goDeclarations(path, src)[symbol]
 			if len(declared) == 0 {
 				continue // not a symbol of that file: the walk is best effort
 			}
@@ -353,23 +380,16 @@ var errBadPointer = errors.New("line pointer is not a range of positive integers
 // path with a directory is matched on its tail; a bare file name is resolved
 // through the qualified name the document gives it elsewhere, then by looking
 // in the command, in every internal package, and at the root.
-func resolvePointer(t *testing.T, root, name string, qualified map[string]string, targets []string) string {
+func resolvePointer(t *testing.T, name string, qualified map[string]string, targets *pointerIndex) string {
 	t.Helper()
-	var found []string
-	for _, path := range targets {
-		rel := strings.TrimPrefix(path, root+string(filepath.Separator))
-		if rel == name || strings.HasSuffix(rel, string(filepath.Separator)+name) {
-			found = append(found, path)
-		}
-	}
+	found := targets.matches(name)
 	if len(found) > 1 {
 		// Two packages here each hold a reload.go, and the document writes
 		// the selfupdate one qualified in the same table it abbreviates
 		// elsewhere: the qualified spelling settles which one is meant.
 		if spelled, ok := qualified[name]; ok {
-			for _, path := range found {
-				rel := strings.TrimPrefix(path, root+string(filepath.Separator))
-				if rel == spelled || strings.HasSuffix(rel, string(filepath.Separator)+spelled) {
+			for _, path := range targets.matches(spelled) {
+				if slices.Contains(found, path) {
 					return path
 				}
 			}
@@ -384,6 +404,38 @@ func resolvePointer(t *testing.T, root, name string, qualified map[string]string
 		t.Fatalf("docs/THREAT_MODEL.md points at %s and it names %d files: %v; spell one of them with its directory", name, len(found), found)
 	}
 	return ""
+}
+
+// pointerIndex indexes every file a pointer can name by path suffix, so a
+// citation resolves in one map lookup instead of a scan over every target:
+// a document path is either the relative path whole or a tail of it
+// (`prompt/discover.go` matches `internal/prompt/discover.go`), so every
+// suffix of every target is a key. Suffix collisions are kept in target
+// order, the same order the scan returned them, so the ambiguous-name
+// error above prints the same list.
+type pointerIndex struct {
+	bySuffix map[string][]string
+}
+
+func newPointerIndex(t *testing.T, root string) *pointerIndex {
+	t.Helper()
+	idx := &pointerIndex{bySuffix: map[string][]string{}}
+	for _, path := range pointerTargets(t, root) {
+		rel := filepath.ToSlash(strings.TrimPrefix(path, root+string(filepath.Separator)))
+		for suffix := rel; suffix != ""; {
+			idx.bySuffix[suffix] = append(idx.bySuffix[suffix], path)
+			i := strings.IndexByte(suffix, '/')
+			if i < 0 {
+				break
+			}
+			suffix = suffix[i+1:]
+		}
+	}
+	return idx
+}
+
+func (idx *pointerIndex) matches(name string) []string {
+	return idx.bySuffix[filepath.ToSlash(name)]
 }
 
 // pointerTargets lists every file a pointer can name: the repository root, the
@@ -419,8 +471,20 @@ func pointerTargets(t *testing.T, root string) []string {
 	return paths
 }
 
+// fileLinesCache memoizes fileLines by path: the citation tests below resolve
+// the same target files (the Makefile, each workflow, each cited Go source)
+// once per pointer, and re-opening and re-scanning them per citation priced
+// the checks by citation count rather than by distinct file. The tree does
+// not change under a running test binary, so the cache lives for the process.
+var fileLinesCache = map[string][]string{}
+
 func fileLines(t *testing.T, path string) []string {
 	t.Helper()
+	fileLinesCacheMu.Lock()
+	defer fileLinesCacheMu.Unlock()
+	if lines, ok := fileLinesCache[path]; ok {
+		return lines
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -435,5 +499,6 @@ func fileLines(t *testing.T, path string) []string {
 	if err := sc.Err(); err != nil {
 		t.Fatal(err)
 	}
+	fileLinesCache[path] = lines
 	return lines
 }

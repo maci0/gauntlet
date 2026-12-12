@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -86,6 +87,10 @@ const worktreeRoot = ".gauntlet/worktrees"
 // the branch name, so the marker alone is what a search looks for.
 const conflictMarker = "<<<<<<<"
 
+// conflictMarkerBytes is conflictMarker as bytes, built once so the marker
+// scan does not allocate it per file. bytes.Contains does not retain it.
+var conflictMarkerBytes = []byte(conflictMarker)
+
 // ExcludeOwnArtifacts adds what a run writes into the reviewed tree, the
 // per-review checkouts and the run lock, to .git/info/exclude, so neither ever
 // shows up as an untracked file in the repository being reviewed. It is
@@ -161,8 +166,9 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 		return fmt.Errorf("cannot read git exclude file %s: %w", path, err)
 	}
 	var missing []string
-	present := excludedEntries(text)
-	for _, entry := range []string{"/" + worktreeRoot + "/", "/" + LockName} {
+	wanted := []string{"/" + worktreeRoot + "/", "/" + LockName}
+	present := excludedEntries(text, wanted...)
+	for _, entry := range wanted {
 		if !present[entry] {
 			missing = append(missing, entry)
 		}
@@ -229,7 +235,7 @@ func lockExclude(path string) (func(), error) {
 	}, nil
 }
 
-// excludedEntries is the set of patterns an exclude file actually applies.
+// excludedEntries reports which of wanted an exclude file already applies.
 //
 // git reads one pattern per line, so membership is a line that equals the
 // entry. A substring search over the whole file is not the same question: a
@@ -237,15 +243,25 @@ func lockExclude(path string) (func(), error) {
 // pattern that happens to contain the entry all read as "already there", and
 // the entry is then never written. Nothing appends it later either, since every
 // later run makes the same wrong answer, so the scratch directory stays
-// untracked for the life of the clone.
-func excludedEntries(text string) map[string]bool {
-	entries := map[string]bool{}
+// untracked for the life of the clone. Only wanted is collected: an exclude
+// file of up to maxExcludeBytes otherwise mints a map entry and a trimmed
+// copy per line on every run, to answer two questions.
+func excludedEntries(text string, wanted ...string) map[string]bool {
+	entries := make(map[string]bool, len(wanted))
 	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimRight(line, "\r")
 		if i := strings.IndexByte(line, '#'); i >= 0 {
 			line = line[:i]
 		}
-		if entry := strings.TrimSpace(line); entry != "" {
+		entry := strings.TrimSpace(line)
+		if entry == "" {
+			continue
+		}
+		if len(wanted) == 0 {
+			entries[entry] = true
+			continue
+		}
+		if slices.Contains(wanted, entry) {
 			entries[entry] = true
 		}
 	}
@@ -393,7 +409,11 @@ func worktreeListed(porcelain, dir string) bool {
 		if !ok {
 			continue
 		}
-		if RealPath(unquoteC(rest)) == want {
+		candidate := unquoteC(rest)
+		// Git prints the resolved path, so the spelling a caller built
+		// usually matches byte for byte; only a miss pays EvalSymlinks
+		// per line, once per worktree in the list.
+		if candidate == want || RealPath(candidate) == want {
 			return true
 		}
 	}
@@ -556,7 +576,7 @@ func (r *Repo) reclaimEmptyBranch(ctx context.Context, branch, base string) erro
 	}
 	if tip != base {
 		return fmt.Errorf("branch %s already exists at %s, not base %s; merge or delete it first",
-			branch, shortSHA(tip), shortSHA(base))
+			branch, ShortSHA(tip), ShortSHA(base))
 	}
 	// A failure here is not swallowed for long: the worktree add then fails
 	// on the branch that is still there, with git's own words.
@@ -568,7 +588,9 @@ func (r *Repo) reclaimEmptyBranch(ctx context.Context, branch, base string) erro
 // name a commit in `git log` without letting a full hash crowd out the message.
 const shortSHALen = 12
 
-func shortSHA(s string) string {
+// ShortSHA returns the bounded prefix of a commit id; slicing without the
+// length cap panics on a short id ("abc"[:12]).
+func ShortSHA(s string) string {
 	return s[:min(shortSHALen, len(s))]
 }
 
@@ -621,7 +643,7 @@ func (w *Worktree) StartBranch(ctx context.Context, branch, base string) error {
 		}
 		if tip != baseTip {
 			return fmt.Errorf("branch %s already exists at %s, not base %s; merge or delete it first",
-				branch, shortSHA(tip), shortSHA(baseTip))
+				branch, ShortSHA(tip), ShortSHA(baseTip))
 		}
 		if _, swErr := sub.run(ctx, gitNormal, "switch", "--quiet", "--", branch); swErr != nil {
 			return fmt.Errorf("git switch %s: %w", branch, swErr)
@@ -807,22 +829,26 @@ const maxScanBytes = 8 << 20
 // it for two short strings.
 const maxExcludeBytes = 1 << 20
 
-// readScanFile reads a file for the marker scan, refusing anything past
-// maxScanBytes by size rather than by reading it first.
+// scanFileForMarker streams one file through the marker scan, refusing
+// anything past maxScanBytes by size rather than by reading it first. The
+// previous whole-file read allocated up to 8 MiB per path to search for
+// seven bytes, and held it until the search finished; streaming keeps one
+// reused buffer per Unresolved call in front of every file, and a marker
+// early in a large clean file ends the read early.
 //
 // The paths come from `git diff --name-only --diff-filter=U`, so a
 // conflicted name is one the reviewed repository picked, and the agent that
 // was asked to resolve it can leave anything at that name. safefile.OpenRead,
 // not os.Open: a symlink planted there, or tracked in the checkout, would
 // otherwise be read out of the tree, up to the scan limit.
-func readScanFile(name string) (body []byte, err error) {
+func scanFileForMarker(name string, buf []byte) (found bool, err error) {
 	f, fi, err := safefile.OpenRead(name)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	// The close is part of the read. A marker sits at the end of a file the
+	// The close is part of the scan. A marker sits at the end of a file the
 	// kernel never delivered, and a close that reports that is the only signal
-	// of it: dropping the error reads the short body as the whole file, which
+	// of it: dropping the error reads the short bytes as the whole file, which
 	// is "no markers", and Unresolved then authorizes the commit.
 	defer func() {
 		if cerr := f.Close(); err == nil {
@@ -830,10 +856,66 @@ func readScanFile(name string) (body []byte, err error) {
 		}
 	}()
 	if fi.Size() > maxScanBytes {
-		return nil, fmt.Errorf("file is %d bytes, over the %d-byte scan limit", fi.Size(), maxScanBytes)
+		return false, fmt.Errorf("file is %d bytes, over the %d-byte scan limit", fi.Size(), maxScanBytes)
 	}
-	body, err = io.ReadAll(io.LimitReader(f, maxScanBytes))
-	return body, err
+	// Chunked reads with a look-behind tail: a marker straddling two
+	// chunks is found in the overlap, and the total counts toward the
+	// same limit. One byte past it, a file that grows between the stat
+	// above and this read is refused by what was read, not cut at the
+	// limit and scanned as if it ended there. A marker past the cut
+	// would otherwise read as resolved and authorize the commit.
+	//
+	// chunkSize stays a multiple of the marker length plus the short
+	// reads a regular file returns: bytes.Contains over tail+chunk
+	// finds a straddler wherever the boundary falls, so chunkSize only
+	// needs to exceed the marker for the tail logic to be complete.
+	const chunkSize = 32 << 10
+	var total int64
+	// overlap holds the last len(marker)-1 bytes of the input seen so
+	// far; prepending it to each chunk puts a straddling marker back
+	// together for one Contains over the joined window. It is rebuilt
+	// in place at the front of buf on every read, so the scan allocates
+	// nothing per file past the one buffer Unresolved passes down.
+	overlap := buf[:len(conflictMarkerBytes)-1]
+	// The buffer is reused across files: clear the overlap so a
+	// previous file's tail cannot complete a false marker against this
+	// file's head. Zeros never match the marker, so the first chunk's
+	// window search is the chunk's own search.
+	clear(overlap)
+	window := overlap
+	chunk := buf[len(overlap):][:min(chunkSize, len(buf)-len(overlap))]
+	for {
+		n, rerr := f.Read(chunk)
+		if n > 0 {
+			// chunk aliases buf[len(overlap):], so chunk[:n] already
+			// sits directly after window in the same array: the joined
+			// window is buf[:len(window)+n] with no copy. On the first
+			// read window is the cleared overlap (zeros, no marker),
+			// so the same search covers it without a special case.
+			joined := buf[:len(window)+n]
+			if bytes.Contains(joined, conflictMarkerBytes) {
+				return true, nil
+			}
+			total += int64(n)
+			if total > maxScanBytes {
+				return false, fmt.Errorf("file is over the %d-byte scan limit", maxScanBytes)
+			}
+			// Carry the joined tail (at most len(marker)-1 bytes) to
+			// the front for the next chunk. copy handles the overlap:
+			// source and destination share buf, source ahead of it.
+			copy(overlap, joined[len(joined)-(len(conflictMarkerBytes)-1):])
+			window = overlap
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return false, nil
+			}
+			return false, rerr
+		}
+		if n == 0 {
+			return false, io.ErrUnexpectedEOF
+		}
+	}
 }
 
 // Unresolved lists which of the given paths still carry conflict markers. It
@@ -851,19 +933,22 @@ func (w *Worktree) Unresolved(ctx context.Context, paths []string) ([]string, er
 	if w == nil || w.Dir == "" {
 		return nil, errors.New("nil worktree")
 	}
+	// One reused buffer for the whole scan: 32 KiB plus the overlap,
+	// not one whole-file allocation per path. See scanFileForMarker.
+	buf := make([]byte, (32<<10)+len(conflictMarkerBytes))
 	var left []string
 	for _, p := range paths {
 		if err := ctx.Err(); err != nil {
 			return left, fmt.Errorf("conflict-marker scan stopped early: %w", err)
 		}
-		body, err := readScanFile(filepath.Join(w.Dir, filepath.FromSlash(p)))
+		found, err := scanFileForMarker(filepath.Join(w.Dir, filepath.FromSlash(p)), buf)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
 			return left, fmt.Errorf("cannot read %s for conflict markers: %w", p, err)
 		}
-		if bytes.Contains(body, []byte(conflictMarker)) {
+		if found {
 			left = append(left, p)
 		}
 	}
@@ -1047,9 +1132,16 @@ func (r *Repo) DeleteBranchesMatching(ctx context.Context, pattern string) error
 	// the walk this was before.
 	pending := names
 	if still, lErr := r.listBranchesMatching(ctx, pattern); lErr == nil {
+		// A set, not a scan: a sweep names one branch per lane and a
+		// cancelled run's leftovers, and slices.Contains per name is
+		// O(len(names)*len(still)) over the same two lists.
+		alive := make(map[string]bool, len(still))
+		for _, name := range still {
+			alive[name] = true
+		}
 		pending = nil
 		for _, name := range names {
-			if slices.Contains(still, name) {
+			if alive[name] {
 				pending = append(pending, name)
 			}
 		}
@@ -1105,7 +1197,22 @@ func (r *Repo) DeleteMergedBranchesMatching(ctx context.Context, pattern string)
 	if err != nil {
 		return 0, fmt.Errorf("list branches matching %s: %w", pattern, err)
 	}
-	return len(names) - len(left), nil
+	// The re-list is not a subset of names: a branch matching the pattern
+	// created between the two listings (another process cutting its own
+	// lane branch) makes len(left) exceed len(names), and a bare
+	// subtraction would report a negative deletion count. Count only
+	// names this sweep actually removed.
+	stillThere := make(map[string]bool, len(left))
+	for _, name := range left {
+		stillThere[name] = true
+	}
+	deleted := 0
+	for _, name := range names {
+		if !stillThere[name] {
+			deleted++
+		}
+	}
+	return deleted, nil
 }
 
 // listBranchesMatching is `branch --list` over the pattern, one name per
@@ -1278,10 +1385,24 @@ func BranchSlug(s string) string {
 // passes insert the loop number (review/<loop>-<NN>-<review>) so they cannot
 // be mistaken for an earlier pass's layer.
 func StackLoopPrefix(loop, index int, review string) string {
-	if loop < 2 {
-		return fmt.Sprintf("review/%02d-%s", index+1, BranchSlug(review))
+	// The pass and schedule position are zero-based counters this run
+	// increments; index+1 is the 1-based form in the name. A counter at
+	// math.MaxInt wraps that addition to a negative, and %02d pads a
+	// negative with its sign ("review/-5-…") rather than with a zero, so
+	// clamp both to the non-negative range the names are built for. Loop
+	// values below 2 already take the one-pass form, which is also where a
+	// wrapped negative pass from a resumed run lands.
+	loopNo := max(loop, 0)
+	pos := index
+	if pos < 0 {
+		pos = 0
+	} else if pos == math.MaxInt {
+		pos = math.MaxInt - 1
 	}
-	return fmt.Sprintf("review/%02d-%02d-%s", loop, index+1, BranchSlug(review))
+	if loopNo < 2 {
+		return fmt.Sprintf("review/%02d-%s", pos+1, BranchSlug(review))
+	}
+	return fmt.Sprintf("review/%02d-%02d-%s", loopNo, pos+1, BranchSlug(review))
 }
 
 // StackLoopProvisionalBranch names a layer before its commit exists, when
@@ -1295,7 +1416,15 @@ func StackLoopProvisionalBranch(baseTip string, loop, index int, review string) 
 	const tipFragment = 6
 	tip := BranchSlug(baseTip)
 	if len(tip) > tipFragment {
-		tip = tip[:tipFragment]
+		// Cut on a rune boundary: BranchSlug keeps non-ASCII letters, so a
+		// byte cut at 6 can split one ("a漢字…" would end mid-rune) and
+		// hand git an invalid UTF-8 ref fragment. A full hash is ASCII and
+		// unaffected; this only shortens a non-ASCII tip by one rune.
+		cut := tipFragment
+		for cut > 0 && !utf8.RuneStart(tip[cut]) {
+			cut--
+		}
+		tip = tip[:cut]
 	}
 	return StackLoopPrefix(loop, index, review) + "-wip-" + tip
 }

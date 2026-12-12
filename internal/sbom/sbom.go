@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -109,6 +108,16 @@ func FromBinary(path string) (mainPath string, mods []Module, err error) {
 	if info.GoVersion == "" {
 		return "", nil, fmt.Errorf("%s carries no Go build info", path)
 	}
+	return info.Main.Path, modulesOf(info), nil
+}
+
+// modulesOf is FromBinary's policy over a build info value: follow a
+// replace to the module the binary actually contains, and skip a nil
+// dependency rather than inventorying an empty path. Split out so the
+// replace and nil cases are pinned by a unit test — no binary present
+// in this suite carries a replaced dependency for FromBinary to read.
+func modulesOf(info *buildinfo.BuildInfo) []Module {
+	var mods []Module
 	for _, dep := range info.Deps {
 		if dep == nil {
 			continue
@@ -121,7 +130,7 @@ func FromBinary(path string) (mainPath string, mods []Module, err error) {
 		}
 		mods = append(mods, Module{Path: dep.Path, Version: dep.Version, Sum: dep.Sum})
 	}
-	return info.Main.Path, mods, nil
+	return mods
 }
 
 // Merge unions the per-binary module lists of a release, sorted by module
@@ -129,7 +138,10 @@ func FromBinary(path string) (mainPath string, mods []Module, err error) {
 // module that links into one but not the other is still part of what the
 // release ships. One path recorded at two versions means the binaries were
 // not built from one tree, and picking either would put a version in the
-// inventory that no binary carries.
+// inventory that no binary carries. The same rule holds for the go.sum hash
+// and the license: a path recorded with two different hashes (or two
+// licenses) was not built from one tree either, and first-wins would ship
+// whichever binary happened to be named first as the release's hash.
 func Merge(perBinary [][]Module) ([]Module, error) {
 	seen := make(map[string]Module)
 	for _, mods := range perBinary {
@@ -137,6 +149,12 @@ func Merge(perBinary [][]Module) ([]Module, error) {
 			if prev, ok := seen[m.Path]; ok {
 				if prev.Version != m.Version {
 					return nil, fmt.Errorf("%s is recorded at %s and %s; one release is one dependency graph", m.Path, prev.Version, m.Version)
+				}
+				if prev.Sum != m.Sum {
+					return nil, fmt.Errorf("%s is recorded with go.sum hashes %q and %q; one release is one dependency graph", m.Path, prev.Sum, m.Sum)
+				}
+				if prev.License != m.License {
+					return nil, fmt.Errorf("%s is recorded with licenses %q and %q; one release is one dependency graph", m.Path, prev.License, m.License)
 				}
 				continue
 			}
@@ -180,13 +198,14 @@ func New(name, modulePath, version string, mods []Module) *Document {
 		if !found {
 			group, module = "", path
 		}
+		purl := purlOf(m.Path, m.Version)
 		c := Component{
 			Type:    "library",
-			BOMRef:  purlOf(m.Path, m.Version),
+			BOMRef:  purl,
 			Name:    module,
 			Group:   group,
 			Version: m.Version,
-			PURL:    purlOf(m.Path, m.Version),
+			PURL:    purl,
 		}
 		if m.Sum != "" {
 			c.Properties = []Property{{Name: sumProperty, Value: m.Sum}}
@@ -251,15 +270,29 @@ func purlOf(path, version string) string {
 	return "pkg:golang/" + path + "@" + version
 }
 
-// majorVersionSuffix is the /v2 a module path ends in for a major version
-// above 1. The suffix is part of the path, not the name.
-var majorVersionSuffix = regexp.MustCompile(`^v[2-9][0-9]*$`)
-
-// stripMajorVersion drops a /vN segment, which CycloneDX carries as the
-// component version rather than the name.
+// stripMajorVersion drops a trailing /vN segment (N of at least 2), which
+// CycloneDX carries as the component version rather than the name. The
+// suffix is the whole last segment: 'v' then decimal digits with no leading
+// zero, and the numeric value at least 2, so /v10 and /v100 strip like /v2
+// while /v0, /v1, /v02, and /v2x stay. The value is compared by length
+// first, so a major version past int range (/v followed by a thousand
+// digits) still strips without overflowing an atoi. Checked byte by byte
+// rather than by a regexp compiled for the one call New makes per module.
 func stripMajorVersion(path string) string {
-	if base, suffix, found := strings.CutLast(path, "/"); found && majorVersionSuffix.MatchString(suffix) {
-		return base
+	base, suffix, found := strings.CutLast(path, "/")
+	if !found || len(suffix) < 2 || suffix[0] != 'v' {
+		return path
 	}
-	return path
+	digits := suffix[1:]
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return path
+		}
+	}
+	// No leading zero (the Go module rule), and at least 2: a single digit
+	// is 2-9, a longer digit string is at least 10.
+	if digits[0] == '0' || (len(digits) == 1 && digits[0] < '2') {
+		return path
+	}
+	return base
 }

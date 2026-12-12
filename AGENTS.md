@@ -68,14 +68,18 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the release workflow.
 - `make verify` runs `make check`, `make check-scripts`, and tests under all
   three tag sets. It excludes coverage and the release checks.
 - `make check-scripts` runs version-pinned ruff, `ty check` (with rich's
-  type information), and yamllint `--strict` through uvx, plus shellcheck and
-  `node --check` from PATH. Rules live in `pyproject.toml` and `.yamllint`.
-  Shellcheck and node version drift warn rather than fail.
+  type information, every rule at error), and yamllint `--strict` through
+  uvx, plus shellcheck and `node --check` from PATH and the pinned
+  wrangler's site dry run. Rules live in `pyproject.toml` and `.yamllint`.
+  Locally, shellcheck and node version drift warn rather than fail; CI fails on a node pin mismatch.
   `make fmt-scripts` applies ruff formatting.
 - `make check-workflow-shell`, also part of `check-scripts`, extracts every
   workflow `run:` step under `TMPDIR` and shellchecks it: a `|` block and a
   one-line command both, while a folded `>` body is refused by name. Finding
   no body fails, and a new workflow step needs no Makefile change.
+- `make check-readme-shell`, also part of `check-scripts`, extracts every
+  fenced `sh` block in `README.md` under `TMPDIR` and shellchecks it under
+  `-s sh`; finding no block fails.
 - `make vuln` scans dependencies for reachable vulnerabilities with the
   pinned `GOVULNCHECK_VERSION`; run it when a change touches `go.mod`,
   `go.sum`, or a Go source file (the `vulnscan` workflow does the same).
@@ -147,7 +151,7 @@ back, so no cell is transcribed by hand.
   words for the same meaning, no redundancy or filler, with every
   constraint, path, command, reference, status, and decision kept and
   machine-readable directives unchanged.
-- `uv run scripts/suggest-calibrate.py` scores the file-signal suggester
+- `uv run --isolated scripts/suggest-calibrate.py` scores the file-signal suggester
   against what `--suggest-agent gauntlet` picked in past runs, read from the
   journal under `GAUNTLET_HOME`; a machine that has run none exits with
   `no --suggest runs recorded yet` rather than a number. Run it before and
@@ -161,8 +165,9 @@ back, so no cell is transcribed by hand.
   output: `internal/ui/shots_test.go` writes the `.ansi` frames and nothing
   else does, and the script exports and rasterizes them. Refresh them when
   the screen changes shape; the script needs uv, chromium, ImageMagick,
-  fontconfig (`fc-match`), and the DejaVu Sans Mono and MesloLGS Nerd Font
-  Mono faces `render.py` names, and nothing else in the build reads them.
+  ffmpeg (for the site's lossless WebP screenshot twins), fontconfig
+  (`fc-match`), and the DejaVu Sans Mono and MesloLGS Nerd Font Mono faces
+  `render.py` names, and nothing else in the build reads them.
 - `docs/THREAT_MODEL.md` carries a `Last reviewed: <date> against commit
   <sha>` stamp. Its `Makefile:<line>` pointers are checked against the named
   target by `TestDocsPointAtTheMakefileLineTheyName`

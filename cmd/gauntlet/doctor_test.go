@@ -262,7 +262,7 @@ func TestDoctorReportsOutputFailure(t *testing.T) {
 	// report carried. The verdict is noted only once the document lands.
 	t.Setenv("PATH", t.TempDir())
 	resetExit()
-	exitState.json = true
+	setExitJSON()
 	sink = &failWriter{remaining: 0}
 	code, diagnostic = captureStderrFor(t, func() int {
 		return doctorAt(sink, report.Palette{}, nil, 80, true)
@@ -270,8 +270,11 @@ func TestDoctorReportsOutputFailure(t *testing.T) {
 	if code != exitFail || !strings.Contains(diagnostic, "cannot write doctor report: "+io.ErrClosedPipe.Error()) {
 		t.Fatalf("json exit %d, stderr %q", code, diagnostic)
 	}
-	if exitState.msg == "" || !strings.HasPrefix(exitState.msg, "cannot write doctor report:") {
-		t.Fatalf("json envelope names %q, want the write failure", exitState.msg)
+	exitMu.Lock()
+	msg := exitState.msg
+	exitMu.Unlock()
+	if msg == "" || !strings.HasPrefix(msg, "cannot write doctor report:") {
+		t.Fatalf("json envelope names %q, want the write failure", msg)
 	}
 }
 

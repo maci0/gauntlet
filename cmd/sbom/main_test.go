@@ -59,6 +59,13 @@ func inventoryBinary(t *testing.T, pkg, name string) string {
 		"GOFLAGS=-mod=readonly",
 		"GOWORK=off",
 		"GOTOOLCHAIN=local",
+		"GOENV=off",
+		"GOPROXY=https://proxy.golang.org,direct",
+		"GOSUMDB=sum.golang.org",
+		"GOPRIVATE=",
+		"GONOPROXY=",
+		"GONOSUMDB=",
+		"GOINSECURE=",
 		"GOAMD64=v1",
 		"GOARM64=v8.0",
 		"GOEXPERIMENT=",
@@ -231,6 +238,20 @@ func TestUsageErrorsAreDistinguishedFromFailures(t *testing.T) {
 // would ship incomplete: every other component is filled from the binary's own
 // build info, and this one is a lookup that can come back empty. The run
 // stopped, so the release that calls it stops too.
+//
+// An empty inventory passes both checks below vacuously: no module carries
+// a missing grant or hash, because there are no modules. A release built
+// from a binary linking nothing would ship an sbom.json naming no
+// dependency, and this tool exists to list them.
+func TestCheckInventoryRefusesAnEmptyInventory(t *testing.T) {
+	if err := checkInventory(nil); err == nil {
+		t.Fatal("checkInventory accepted an empty inventory; the release would ship a document naming nothing")
+	}
+	if err := checkInventory([]sbom.Module{}); err == nil {
+		t.Fatal("checkInventory accepted a zero-module inventory; the release would ship a document naming nothing")
+	}
+}
+
 func TestCheckInventoryRefusesAnUnresolvedGrant(t *testing.T) {
 	mods := []sbom.Module{
 		{Path: "example.com/resolved", Version: "v1.0.0", Sum: "h1:one=", License: "MIT"},
@@ -324,10 +345,9 @@ func TestRunRejectsMixedBinaries(t *testing.T) {
 // the destination is replaced, not followed, and a pre-existing file's
 // looser mode does not survive.
 func TestRunOutputSymlinkIsNotFollowed(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The test binary links no third-party modules, so inventorying it
+	// fails checkInventory before any write; inventory the CLI instead.
+	self := inventoryBinary(t, "./cmd/gauntlet", "gauntlet")
 	dir := t.TempDir()
 	outside := filepath.Join(dir, "outside.txt")
 	if err := os.WriteFile(outside, []byte("keep"), 0o644); err != nil {

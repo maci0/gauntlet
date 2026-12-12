@@ -10,6 +10,7 @@
 package ui
 
 import (
+	"math"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -35,9 +36,30 @@ func SetMonochrome() {
 	// The chart's glyphs and the frame's border are rendered once against the
 	// profile they were drawn under, so a table built in color would outlive
 	// this call and leave color on the screen the flag asked to be plain.
+	// Hold each builder's lock across the drop: a Store(nil) racing a builder
+	// that already passed its nil check re-stores a colored table after
+	// this call returns, so the drop has to wait the builders out.
+	chartGlyphsMu.Lock()
 	chartGlyphs.Store(nil)
+	chartGlyphsMu.Unlock()
+	frameGlyphsMu.Lock()
 	frameGlyphs.Store(nil)
+	frameGlyphsMu.Unlock()
+	styledStylesMu.Lock()
 	styledStyles.Store(nil)
+	styledStylesMu.Unlock()
+	wordmarkGlyphsMu.Lock()
+	wordmarkGlyphs.Store(nil)
+	wordmarkGlyphsMu.Unlock()
+	plainFormatsMu.Lock()
+	plainFormats.Store(nil)
+	plainFormatsMu.Unlock()
+	paletteFormatsMu.Lock()
+	paletteFormats.Store(nil)
+	paletteFormatsMu.Unlock()
+	helpRowsMu.Lock()
+	helpRowsCache = nil
+	helpRowsMu.Unlock()
 }
 
 // Config describes the run the dashboard is watching.
@@ -148,13 +170,20 @@ type reviewState struct {
 }
 
 type laneState struct {
-	review  string
-	start   time.Time
-	done    int
-	failed  int
-	tokens  int       // finished reviews only
-	lines   []float64 // output lines per second, newest last
-	pending float64
+	// label is the lane's key as drawn, and labelRaw the key it was
+	// sanitized from. A lane's key never changes after lane() appends it
+	// to laneOrd, so renderLanes reads the sanitized form back instead
+	// of re-running Sanitize(trim) per lane per frame; a test that
+	// rewrites laneOrd in place misses on labelRaw and re-sanitizes.
+	labelRaw string
+	label    string
+	review   string
+	start    time.Time
+	done     int
+	failed   int
+	tokens   int       // finished reviews only
+	lines    []float64 // output lines per second, newest last
+	pending  float64
 	// lineRate is the last sampled output rate, the figure the lane's
 	// sparkline draws. A sparkline is a shape, so the number beside it is
 	// what says the same thing in text (SC 1.1.1); it stays zero for a lane
@@ -227,7 +256,11 @@ type model struct {
 	w, h  int
 	ready bool
 
-	order   []string
+	order []string
+	// maxRuns is the largest finish count any review carries, maintained in
+	// EvReviewEnd beside r.runs. reviewCellWidth reads it each frame
+	// instead of re-scanning every review for the same figure.
+	maxRuns int
 	reviews map[string]*reviewState
 	lanes   map[string]*laneState
 	laneOrd []string
@@ -238,8 +271,14 @@ type model struct {
 	sorted     []string       // order, sorted; stale while orderDirty
 	orderDirty bool           // order grew and sorted must be rebuilt
 	cellWidths map[string]int // review name -> terminal cells, names never change
-	feedView   []feedLine     // feed through the current filter, while feedDirty is false
-	feedDirty  bool           // the feed or the filter changed; feedView must be rebuilt
+	cellMax    int            // widest entry in cellWidths (0 = unmeasured); kept in reviewCellWidth so a frame does not re-scan every review for it
+	// cellMeasured is how many leading entries of order cellWidths already
+	// holds, so reviewCellWidth resumes at the first unmeasured name
+	// instead of re-checking every cached name on every frame. Names only
+	// append to order, so the measured prefix never shrinks.
+	cellMeasured int
+	feedView     []feedLine // feed through the current filter, while feedDirty is false
+	feedDirty    bool       // the feed or the filter changed; feedView must be rebuilt
 
 	feed       []feedLine
 	scroll     int
@@ -253,13 +292,16 @@ type model struct {
 	quitArmed  bool // q/esc was pressed once; a second press stops the run
 	rerunArmed bool // r was pressed; y starts the same command again, n declines
 
-	loop      int
-	counts    map[string]int
-	tokens    int
-	thinking  int
-	agentTime time.Duration
-	ins, del  int
-	haveLines bool
+	loop   int
+	counts map[string]int
+	tokens int
+	// timedTokens is tokens's share from review ends that carried a usable
+	// elapsed: the only tokens agentTime's seconds can faithfully rate.
+	timedTokens int
+	thinking    int
+	agentTime   time.Duration
+	ins, del    int
+	haveLines   bool
 	// outputSeen says an agent has printed something this run. The activity
 	// marker draws n/a until the first line, which stands for a rate nothing
 	// has been measured against: right for a run that has not started, and a
@@ -621,15 +663,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "j", "down":
 			m.scroll = max(0, m.scroll-1)
 		case "k", "up":
-			m.scroll = min(m.scroll+1, max(0, len(m.visibleFeed())-1))
+			m.scroll = min(m.scroll+1, max(0, m.feedViewLen()-1))
 		case "pgdown", "pagedown":
 			_, _, _, feedH := m.sectionHeights()
 			m.scroll = max(0, m.scroll-max(feedH-1, 1))
 		case "pgup", "pageup":
 			_, _, _, feedH := m.sectionHeights()
-			m.scroll = min(m.scroll+max(feedH-1, 1), max(0, len(m.visibleFeed())-1))
+			m.scroll = min(m.scroll+max(feedH-1, 1), max(0, m.feedViewLen()-1))
 		case "g", "home":
-			m.scroll = max(0, len(m.visibleFeed())-1)
+			m.scroll = max(0, m.feedViewLen()-1)
 		case "G", "end":
 			m.scroll = 0
 		case "f":
@@ -689,25 +731,60 @@ func (m *model) sampleActivity() {
 // past the parsers' 1<<40 bound is no measurement (an agent's prose, a
 // replayed journal row), and the sum saturates at the bound rather than
 // wrapping negative: the journal index refuses the same figures, so the
-// dashboard and the index must not disagree about one row.
+// dashboard and the index must not disagree about one row. A hostile total
+// past the bound saturates to it rather than folding through int64: total
+// is only ever a prior boundedToken result, but a total at int64's edge
+// would overflow the sum to a negative that min then kept.
 func boundedToken(total, add int) int {
+	if total < 0 {
+		total = 0
+	}
+	if int64(total) >= maxTokenFigure {
+		return maxTokenFigureValue
+	}
 	if add <= 0 || int64(add) > maxTokenFigure {
 		return total
 	}
 	sum := min(int64(total)+int64(add), maxTokenFigure)
+	if sum > int64(math.MaxInt) {
+		return math.MaxInt
+	}
 	return int(sum)
 }
 
 // maxTokenFigure is the parsers' per-figure bound as a value, so the
-// comparison and the saturation stay int64 on every word size.
-var maxTokenFigure int64 = 1 << 40
+// comparison and the saturation stay int64 on every word size. A const,
+// not a var: boundedToken runs from Update and from View, which bubbletea
+// drives as separate goroutines' work, so a mutable package variable here
+// would be shared mutable state with no synchronization.
+const maxTokenFigure int64 = 1 << 40
+
+// maxTokenFigureValue is the bound as an int value: int(constant) is a
+// constant conversion the compiler rejects on a 32-bit target even in a
+// dead branch, where converting the variable is a defined conversion.
+// Where int never reaches the bound the saturated total is MaxInt, the
+// same refusal: no dashboard total a 32-bit int could hold is past it.
+var maxTokenFigureValue = func() int {
+	bound := maxTokenFigure
+	if int64(math.MaxInt) >= bound {
+		return int(bound)
+	}
+	return math.MaxInt
+}()
 
 func appendRing(vals []float64, v float64, maxLen int) []float64 {
-	vals = append(vals, v)
-	if len(vals) > maxLen {
-		vals = vals[len(vals)-maxLen:]
+	if maxLen <= 0 {
+		return vals[:0]
 	}
-	return vals
+	if len(vals) >= maxLen {
+		// Shift in place: appending past the cap and reslicing left the
+		// backing array drifting forward and regrowing, where the retained
+		// samples are the ring's whole content.
+		copy(vals, vals[1:])
+		vals[len(vals)-1] = v
+		return vals
+	}
+	return append(vals, v)
 }
 
 func (m *model) apply(ev runner.Event) {
@@ -767,6 +844,7 @@ func (m *model) apply(ev runner.Event) {
 		r := m.review(ev.Review)
 		r.status = ev.Status
 		r.runs++
+		m.maxRuns = max(m.maxRuns, r.runs)
 		r.agentLbl = ev.Agent
 		// Cleared first, so a run that reports no usable duration (zero, a
 		// NaN, a value past the nanosecond range) does not leave the previous
@@ -780,7 +858,17 @@ func (m *model) apply(ev runner.Event) {
 		m.counts[string(ev.Status)]++
 		m.tokens = boundedToken(m.tokens, ev.Tokens)
 		m.thinking = boundedToken(m.thinking, ev.Thinking)
-		m.agentTime += r.elapsed
+		// Saturate like runner.addElapsed: two near-maximum durations from a
+		// replayed journal wrap a plain sum negative, and the footer then
+		// reads the longest run as no rate at all.
+		if r.elapsed > 0 {
+			if m.agentTime > time.Duration(math.MaxInt64)-r.elapsed {
+				m.agentTime = time.Duration(math.MaxInt64)
+			} else {
+				m.agentTime += r.elapsed
+			}
+			m.timedTokens = boundedToken(m.timedTokens, ev.Tokens)
+		}
 		if l := m.lane(m.laneKey(ev)); l != nil {
 			l.review = ""
 			l.done++
@@ -836,26 +924,58 @@ const (
 
 // sampleRate folds one usage report into the lane's measured throughput. The
 // first report, and any report whose clock runs backwards, only moves the
-// baseline: there is nothing to measure a rate against.
+// baseline: there is nothing to measure a rate against. A poisoned seed is
+// also cleared on that baseline move, not only on the next positive delta:
+// view and aggregateRate read tokenRate between reports, so a NaN or +Inf
+// left standing renders "n/a tok/s live" (or suppresses every other lane's
+// live rate) for a lane with nothing to measure.
 func (l *laneState) sampleRate(tokens int, at time.Time) {
+	poisoned := l.tokenRate <= 0 || math.IsNaN(l.tokenRate) || math.IsInf(l.tokenRate, 0)
 	if l.lastAt.IsZero() || at.Before(l.lastAt) {
 		l.lastTokens, l.lastAt = tokens, at
+		if poisoned {
+			l.tokenRate = 0
+		}
 		return
 	}
 	dt := at.Sub(l.lastAt).Seconds()
 	if dt < rateWindow.Seconds() {
+		// A report inside the window is still a report: clear a poisoned
+		// seed the view would otherwise read, without moving the baseline
+		// the next rate is measured from.
+		if poisoned {
+			l.tokenRate = 0
+		}
 		return
 	}
-	if d := tokens - l.lastTokens; d > 0 {
-		// Smooth just enough that the number is readable without hiding a
-		// real change. The weights say how much of the new reading the
-		// number carries.
-		rate := float64(d) / dt
-		if l.tokenRate == 0 {
-			l.tokenRate = rate
-		} else {
-			l.tokenRate = rateWeightPrev*l.tokenRate + rateWeightNew*rate
+	// Compare before subtracting: a baseline at MaxInt against a small
+	// report wraps the int subtraction positive and reads as phantom
+	// growth, and int64 widening wraps at the same corner (MaxInt64+5).
+	// The growth arm below then only sees a delta in [1, MaxInt64],
+	// whose float conversion cannot overflow.
+	if tokens <= l.lastTokens {
+		// No growth is no measurement, not a zero: keep the last measured
+		// rate standing. A poisoned seed must not stand in its place.
+		if poisoned {
+			l.tokenRate = 0
 		}
+		l.lastTokens, l.lastAt = tokens, at
+		return
+	}
+	// Smooth just enough that the number is readable without hiding a
+	// real change. The weights say how much of the new reading the
+	// number carries.
+	rate := float64(int64(tokens)-int64(l.lastTokens)) / dt
+	// Reseed rather than smooth on any reading no measurement yields:
+	// a non-finite or negative seed would otherwise carry through
+	// every later blend, since none of the weights is zero, and the
+	// aggregate would report it as a live rate. rate itself is finite
+	// here: dt >= rateWindow and the guarded delta is at most
+	// MaxInt64, so the quotient stays far below +Inf.
+	if poisoned {
+		l.tokenRate = rate
+	} else {
+		l.tokenRate = rateWeightPrev*l.tokenRate + rateWeightNew*rate
 	}
 	l.lastTokens, l.lastAt = tokens, at
 }
@@ -897,7 +1017,7 @@ func (m *model) lane(label string) *laneState {
 	if l, ok := m.lanes[label]; ok {
 		return l
 	}
-	l := &laneState{}
+	l := &laneState{labelRaw: label, label: normalize.Sanitize(label)}
 	m.lanes[label] = l
 	m.laneOrd = append(m.laneOrd, label)
 	m.hues.get(label)
@@ -923,10 +1043,11 @@ func (m *model) pushFeed(l feedLine) {
 	if m.paused || m.scroll > 0 {
 		if m.filter.keep(l) {
 			m.scroll++
-			maxBack := len(m.feed) - 1
-			if m.filter != feedAll {
-				maxBack = len(m.visibleFeed()) - 1
-			}
+			// A length, not the view: feedViewLen is feedTitle's own
+			// count (len(feed) under feedAll, the cached filtered view
+			// otherwise), so this and the scroll keys read only the
+			// number they need instead of materializing the slice.
+			maxBack := m.feedViewLen() - 1
 			if m.scroll > maxBack {
 				m.scroll = max(maxBack, 0)
 			}

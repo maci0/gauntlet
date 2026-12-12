@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -226,6 +228,57 @@ func TestZeroSeedUsesInjectedClock(t *testing.T) {
 	}
 	if r.seed == 0 {
 		t.Fatal("epoch clock derived seed 0, which means unset")
+	}
+}
+
+// TestStackPassKeepsOrdinaryValues pins that stackPass is the plain
+// ResumeLoops offset for ordinary values, the property the seeded
+// schedule keys its shuffles on.
+func TestStackPassKeepsOrdinaryValues(t *testing.T) {
+	r := &Runner{cfg: Config{ResumeLoops: 2}}
+	if got := r.stackPass(1); got != 3 {
+		t.Errorf("stackPass(1) = %d, want 3", got)
+	}
+	if got := r.stackPass(0); got != 2 {
+		t.Errorf("stackPass(0) = %d, want 2", got)
+	}
+}
+
+// TestCountsAddSaturates pins that merging tallies cannot wrap a bucket
+// negative: a handoff-seeded count near the ceiling plus another run's
+// tally reported fewer failures than either held alone.
+func TestCountsAddSaturates(t *testing.T) {
+	c := Counts{Fail: math.MaxInt - 1, OK: 5}
+	c.Add(Counts{Fail: 10, OK: math.MaxInt, Timeout: -3})
+	if c.Fail != math.MaxInt {
+		t.Fatalf("Fail = %d, want saturated %d", c.Fail, math.MaxInt)
+	}
+	if c.OK != math.MaxInt {
+		t.Fatalf("OK = %d, want saturated %d", c.OK, math.MaxInt)
+	}
+	if c.Timeout != 0 {
+		t.Fatalf("Timeout = %d, want 0 (a negative add merges nothing)", c.Timeout)
+	}
+}
+
+// TestParseUsagePercentRejectsSpaceDecimal pins that a grouping space is
+// never read as a decimal separator: "85 5" is not 85.5 (the space sits
+// after two digits, so grouped() refused it only because the fraction
+// was one digit), and a second decimal mark in the fraction refuses
+// rather than leaving the last mark to decide the split.
+func TestParseUsagePercentRejectsSpaceDecimal(t *testing.T) {
+	for _, in := range []string{"85 5", "85 50", "1\u00a05", "1 23", "85 5,5", "1.2.3", "1,234.5,6"} {
+		if got, err := parseUsagePercent(in); err == nil {
+			t.Errorf("parseUsagePercent(%q) = %v, want an error", in, got)
+		}
+	}
+	// A grouped whole still reads through its real decimal mark: the
+	// space groups "1" and "234", the comma is the fraction's mark, and
+	// 1234.5 is refused by the range check, not read as 1.2345.
+	for _, in := range []string{"1 234,5", "1,234.5"} {
+		if got, err := parseUsagePercent(in); err == nil {
+			t.Errorf("parseUsagePercent(%q) = %v, want an error", in, got)
+		}
 	}
 }
 
@@ -527,5 +580,160 @@ func TestSeededRunReplaysItsRetriesAndLaterLoops(t *testing.T) {
 		if !strings.Contains(first, want) {
 			t.Fatalf("the recorded run never published %s, so that path went uncompared:\n%s", want, first)
 		}
+	}
+}
+
+// TestStatsParallelLanesMatchSequentialTally is the banded-vs-one-thread
+// counterpart of the race pin: lanes Add results concurrently in scheduler
+// order, and every reported figure must equal the one-thread run over the
+// same results — Counts, Tokens, Totals, ByAgent, Results and Failures
+// whole. The integer sums are order-insensitive, so the compare still
+// catches a lost or doubled fold under contention, and the ordered lists
+// carry the replay contract: the same name on two lanes keys on its
+// seed-assigned branch, so insertion order must not leak. The destination
+// is pre-filled with noise (cleared by Seed) so a missed fold shows instead
+// of reading as zero.
+func TestStatsParallelLanesMatchSequentialTally(t *testing.T) {
+	agents := []agent.Spec{
+		{Tool: "claude"},
+		{Tool: "codex", Model: "gpt-5"},
+		{Tool: "gemini", Model: "m1", Effort: "high"},
+	}
+	statuses := []Status{StatusOK, StatusOK, StatusFail, StatusTimeout, StatusSkipped, Status("deferred")}
+	laneRows := func(lane int) []Result {
+		branch := fmt.Sprintf("gauntlet/run-l1/lane-%d", lane)
+		rows := []Result{
+			{Review: "aa-review", Agent: agents[lane%len(agents)], Status: StatusOK,
+				Tokens: 100 + lane, Thinking: lane, Elapsed: time.Second, Branch: branch,
+				Ins: lane, Del: 1, HaveLines: true},
+			{Review: "aa-review", Agent: agents[lane%len(agents)], Status: StatusFail,
+				Tokens: 7 * lane, Elapsed: 2 * time.Second, Branch: branch, Detail: fmt.Sprintf("lane-%d failed", lane)},
+		}
+		for i, st := range statuses {
+			rows = append(rows, Result{
+				Review:   fmt.Sprintf("%s%c-review", string(rune('a'+lane)), rune('a'+i)),
+				Agent:    agents[(lane+i)%len(agents)],
+				Status:   st,
+				Tokens:   10*lane + i,
+				Thinking: i,
+				Elapsed:  time.Duration(lane+i+1) * time.Second,
+			})
+		}
+		return rows
+	}
+	const lanes = 4
+	want := &Stats{Start: time.Now()}
+	for lane := range lanes {
+		for _, r := range laneRows(lane) {
+			want.Add(r)
+		}
+	}
+	got := &Stats{Start: time.Now()}
+	// Noise already dropped from the ring (resultsStart past it), so Seed
+	// clearing the detail leaves only what the lanes Add below.
+	got.results = []Result{{Review: "noise-review", Status: StatusFail, Tokens: 99999, Agent: agent.Spec{Tool: "noise"}}}
+	got.resultsStart = 1
+	got.Seed(nil, 0, 0)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for lane := range lanes {
+		wg.Go(func() {
+			<-start
+			for _, r := range laneRows(lane) {
+				got.Add(r)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	if got.Counts() != want.Counts() {
+		t.Errorf("Counts: parallel %+v, sequential %+v", got.Counts(), want.Counts())
+	}
+	if got.Tokens() != want.Tokens() {
+		t.Errorf("Tokens: parallel %d, sequential %d", got.Tokens(), want.Tokens())
+	}
+	gIns, gDel, gTok, gTime, gTimed, gLines := got.Totals()
+	wIns, wDel, wTok, wTime, wTimed, wLines := want.Totals()
+	if gIns != wIns || gDel != wDel || gTok != wTok || gTime != wTime || gTimed != wTimed || gLines != wLines {
+		t.Errorf("Totals: parallel (%d,%d,%d,%v,%d,%v), sequential (%d,%d,%d,%v,%d,%v)",
+			gIns, gDel, gTok, gTime, gTimed, gLines, wIns, wDel, wTok, wTime, wTimed, wLines)
+	}
+	if !slices.Equal(got.ByAgent(), want.ByAgent()) {
+		t.Errorf("ByAgent differs:\nparallel   %+v\nsequential %+v", got.ByAgent(), want.ByAgent())
+	}
+	rowsEqual := func(a, b Result) bool {
+		return a.Review == b.Review && a.Agent == b.Agent && a.Status == b.Status &&
+			a.Branch == b.Branch && a.Tokens == b.Tokens && a.Thinking == b.Thinking &&
+			a.Elapsed == b.Elapsed && a.Detail == b.Detail && a.Ins == b.Ins && a.Del == b.Del &&
+			a.HaveLines == b.HaveLines
+	}
+	if !slices.EqualFunc(got.Results(), want.Results(), rowsEqual) {
+		t.Errorf("Results differ:\nparallel   %+v\nsequential %+v", got.Results(), want.Results())
+	}
+	if !slices.EqualFunc(got.Failures(), want.Failures(), rowsEqual) {
+		t.Errorf("Failures differ:\nparallel   %+v\nsequential %+v", got.Failures(), want.Failures())
+	}
+	// Parallel == sequential alone also passes when both sort the same wrong
+	// way, so pin the absolute order the contract states: the same-name
+	// pairs read in lane order, lane 0 first.
+	var wantBranches []string
+	for lane := range lanes {
+		wantBranches = append(wantBranches, fmt.Sprintf("gauntlet/run-l1/lane-%d", lane),
+			fmt.Sprintf("gauntlet/run-l1/lane-%d", lane))
+	}
+	var gotBranches []string
+	for _, r := range got.Results() {
+		// The pair rows carry a branch; the empty-branch aa-review from
+		// lane 0's status loop sorts ahead of both, as the contract states.
+		if r.Branch != "" {
+			gotBranches = append(gotBranches, r.Branch)
+		}
+	}
+	if !slices.Equal(gotBranches, wantBranches) {
+		t.Fatalf("aa-review rows by branch = %v, want lane order %v",
+			gotBranches, wantBranches)
+	}
+}
+
+// TestSeedClonesOnlyKeptRows pins the clone-skip optimization to the
+// clone-everything form it replaced: rows the detail cap discards are never
+// cloned, rows it keeps are cloned exactly as before. Mutating a carried row's
+// FileNotes after the Seed must not reach the kept copy (sentinel), and
+// the dropped count must name every discarded row.
+func TestSeedClonesOnlyKeptRows(t *testing.T) {
+	const sentinel = "sentinel-note"
+	total := maxDetailResults + 3
+	rows := make([]Result, total)
+	for i := range rows {
+		rows[i] = Result{
+			Review: fmt.Sprintf("r%04d-review", i), Status: StatusOK, Tokens: 1,
+			FileNotes: []agent.FileNote{{Path: "a.go", Note: fmt.Sprintf("orig-%d", i)}},
+		}
+	}
+	st := &Stats{}
+	st.Seed(rows, 0, 0)
+	if got := st.DetailDropped(); got != 3 {
+		t.Fatalf("DetailDropped = %d, want 3", got)
+	}
+	kept := st.Results()
+	if len(kept) != maxDetailResults {
+		t.Fatalf("kept %d rows, want %d", len(kept), maxDetailResults)
+	}
+	for i := range rows {
+		rows[i].FileNotes[0].Note = sentinel
+	}
+	for _, r := range kept {
+		if len(r.FileNotes) != 1 || r.FileNotes[0].Note == sentinel {
+			t.Fatalf("kept row %q aliases caller notes: %+v", r.Review, r.FileNotes)
+		}
+	}
+	if kept[0].Review != rows[3].Review || kept[len(kept)-1].Review != rows[total-1].Review {
+		t.Fatalf("kept window = %q..%q, want %q..%q", kept[0].Review, kept[len(kept)-1].Review,
+			rows[3].Review, rows[total-1].Review)
+	}
+	// Counts fold every carried row, cloned or not.
+	if st.Counts().Total() != total {
+		t.Fatalf("Counts total = %d, want %d", st.Counts().Total(), total)
 	}
 }

@@ -15,9 +15,9 @@ import (
 	"syscall"
 )
 
-// errNotRegular is a descriptor stat says is not a regular file, which a
+// ErrNotRegular is a descriptor stat says is not a regular file, which a
 // no-follow open still admits when the target itself is a FIFO or a device.
-var errNotRegular = errors.New("not a regular file")
+var ErrNotRegular = errors.New("not a regular file")
 
 // OpenRead opens path read-only and returns it with the stat taken at open
 // time, refusing a symlink at the last component and a non-regular file in its
@@ -51,9 +51,11 @@ func OpenRead(path string) (*os.File, os.FileInfo, error) {
 // same reason: the append must not be able to see EAGAIN once the descriptor
 // is known to be regular.
 func Append(path string, perm os.FileMode) (*os.File, os.FileInfo, error) {
+	// perm.Perm() drops FileMode type bits (setuid/setgid/sticky and the
+	// non-Unix high bits) the syscall would otherwise read as mode bits.
 	fd, err := syscall.Open(path,
 		syscall.O_WRONLY|syscall.O_CREAT|syscall.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC,
-		uint32(perm))
+		uint32(perm.Perm()))
 	if err != nil {
 		return nil, nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
@@ -87,7 +89,7 @@ func adoptRegular(fd int, path string) (*os.File, os.FileInfo, error) {
 	}
 	if !fi.Mode().IsRegular() {
 		f.Close()
-		return nil, nil, &os.PathError{Op: "open", Path: path, Err: errNotRegular}
+		return nil, nil, &os.PathError{Op: "open", Path: path, Err: ErrNotRegular}
 	}
 	return f, fi, nil
 }

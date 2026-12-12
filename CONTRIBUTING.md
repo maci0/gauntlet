@@ -12,11 +12,29 @@ scripts lint, so a Python or shell change can be green there and red in the
 On a new machine, start here:
 
 ```sh
+make setup             # core prerequisites, build, and one package's tests
 make doctor            # every prerequisite below, checked in one run
+make doctor-core       # only what build and test-pkg need (what setup gates on)
 ```
 
+`make setup` gates on `doctor-core`, not the whole-machine `doctor`: a
+machine missing only a screenshot browser, ImageMagick, or the script-lint
+tools still builds. `make doctor` names those too, with the targets that
+need them.
+
 It reports every missing tool at once, with what to install and which targets
-need it, and exits 0 when nothing is missing. The targets also preflight their
+need it, and exits 0 when nothing is missing. It also probes the three
+directories a fresh clone writes before it compiles anything: the test
+scratch directory, the Go module cache (`GOMODCACHE`), and `GOPATH`, under
+which `go run` fetches the pinned analyzers. An unwritable module cache (a
+read-only home, a stale root-owned cache) otherwise passes `make doctor`
+and fails `make check` in `tidy` with permission errors naming neither path
+nor fix; `make doctor` and `make tidy` now name it and the
+`GOMODCACHE=/path/to/modcache` override, and the same probe on `GOPATH`
+names its override for the analyzer fetch. The override is the
+environment variable, not `go env -w`: the Makefile exports `GOENV=off`
+over every recipe, so a value in the go env file never reaches a probe
+and the retry as written must name the variable. The targets also preflight their
 own tools, so an older Go fails `make build` directly and `make check-scripts`
 names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
 `make install`, and a checksum tool for `artifacts` are checked by
@@ -28,11 +46,13 @@ names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
   when the local Go is older. `make dist` and `make repro` instead require the
   exact release in `GO_VERSION` in the [Makefile](Makefile), which every CI job
   installs; a toolchain bump edits that one line, and
-  `make dist GO_VERSION=<x.y.z>` overrides it.
+  `make dist GO_VERSION=<x.y.z>` overrides it. `.go-version` declares that
+  exact release for gimme/goenv-style switchers; it does not resolve the
+  `go` line in `go.mod`.
 - GNU make and git 2.24 or newer, on Linux or macOS. The runner needs POSIX
-  process groups, `flock`, `O_NOFOLLOW`, and `execve`, so there is no Windows
-  build.
-  `make doctor` checks the git floor the same way `gauntlet doctor` does.
+  process groups, `flock`, and `O_NOFOLLOW`, so there is no Windows build.
+  `make doctor` checks the git floor and `flock` (or a `python3` fallback)
+  the same way `gauntlet doctor` does.
 - A C compiler for the race detector behind `make test`, `make test-pkg`,
   `make cover`, and `make ci`: GCC or Clang on Linux, the Xcode Command Line
   Tools on macOS. The test targets set `CGO_ENABLED=1` and check for one;
@@ -44,6 +64,9 @@ names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
   `make verify`. The Go half of the tree needs none of them. macOS ships no
   shellcheck: `brew install shellcheck`. Node's pin is in `.node-version`
   (read by nvm/fnm/volta) and must match `NODE_VERSION` in the Makefile.
+  Python is pinned in `.python-version`; with uv installed, the declared
+  interpreter is fetched on demand, and `make doctor` reports when neither a
+  local Python nor uv can provide it.
 
 ## Build and test
 
@@ -116,6 +139,10 @@ for the tools they `go run`, and `make tidy` runs `go mod tidy -diff` under
 `go mod tidy`. `gofmt` is the one in `$(go env GOROOT)`, not the first on
 `PATH`.
 
+`make bench` takes no `TESTFLAGS`: its default is empty and a command-line
+value is refused by name, since its line forwards none — a caller build
+flag would otherwise time the plain build under the caller's name.
+
 To pass test flags, set `TESTFLAGS`; it replaces the default `-race -shuffle=on`:
 
 ```sh
@@ -166,14 +193,17 @@ The `scripts` job lints `scripts/` with ruff (rules in
 [pyproject.toml](pyproject.toml)) and `ty check`, the YAML in
 [.github/](.github) with yamllint `--strict` (rules in [.yamllint](.yamllint)),
 runs shellcheck on `scripts/shots.sh`, on the
-`examples/zcode/macos/zcode` launcher, and on every workflow `run:` body
-(`make check-workflow-shell`), and parses the JavaScript files,
+`examples/zcode/macos/zcode` launcher, on every workflow `run:` body
+(`make check-workflow-shell`), and on every fenced `sh` block in
+[README.md](README.md) (`make check-readme-shell`), parses the JavaScript files,
 `examples/zcode/macos/zcode-keyring.cjs` and the web UI's
-`cmd/gauntlet/webassets/app.js` and `logos.js`, with `node --check`.
+`cmd/gauntlet/webassets/app.js` and `logos.js`, with `node --check`, and dry-runs
+the site config with the pinned wrangler (`make site-check`).
 `make check-scripts` runs the same steps at the versions CI pins. shellcheck
 and node come from the runner image rather than `uvx`, so a local version
 that differs from `SHELLCHECK_VERSION` or `NODE_VERSION` gets a note, not a
-failure. `make fmt-scripts` rewrites scripts with ruff format.
+failure. CI gates on the node pin (a mismatch fails the job) and only
+records the shellcheck pin. `make fmt-scripts` rewrites scripts with ruff format.
 
 CI also runs, and `make verify` leaves out:
 
@@ -205,9 +235,9 @@ regenerated with:
 make shots
 ```
 
-It needs uv, a Chromium-based browser, ImageMagick, and fontconfig
-(`fc-match`), which CI does not install, so the checked-in PNGs are what
-a clone gets.
+It needs bash, uv, a Chromium-based browser, ImageMagick, ffmpeg, and
+fontconfig (`fc-match`), which CI does not install, so the checked-in PNGs
+are what a clone gets. ffmpeg writes the WebP twins beside every PNG.
 `internal/ui/shots_test.go` writes the renderer's ANSI frames into
 `.scratch/shots`, `scripts/shots/render.py` exports SVG from them, and the
 browser rasterizes that. It also needs the two faces `render.py` names,
@@ -223,7 +253,7 @@ The file-signal suggester is scored against what agents picked in past runs,
 read from the journal:
 
 ```sh
-uv run scripts/suggest-calibrate.py --detail
+uv run --isolated scripts/suggest-calibrate.py --detail
 ```
 
 Run it before and after touching `internal/evidence/suggest.go`, and read the

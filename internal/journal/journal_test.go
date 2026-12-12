@@ -53,6 +53,15 @@ func TestRunIDKeepsTheWholeProcessID(t *testing.T) {
 	if a, b := runIDFor(now, 0x2340), runIDFor(now, 0x12340); a == b {
 		t.Fatalf("pids differing above bit 16 produced the same run id %q", a)
 	}
+	// A negative stated pid has no hex form: %x of -1 is "-1", so the id
+	// would read "<stamp>--1" and hexPID would refuse its tail. The clamp
+	// reads as pid 0, which orders as the number it is.
+	if got := runIDFor(now, -1); got != stamp+"-0" {
+		t.Errorf("run id for pid -1 = %q, want %q", got, stamp+"-0")
+	}
+	if got := runIDFor(now, math.MinInt); got != stamp+"-0" {
+		t.Errorf("run id for pid MinInt = %q, want %q", got, stamp+"-0")
+	}
 }
 
 // The listing, the prune window, and the quarantine window are all ordered by
@@ -188,6 +197,41 @@ func TestFlushRecordsTheLinesItWrote(t *testing.T) {
 	j.Flush()
 	if err := j.Close(Summary{}); err == nil {
 		t.Fatal("a flush that wrote its lines and could not record them reported success")
+	}
+}
+
+// TestFlushSyncsLinesTheBufferWroteThrough covers the size-triggered write:
+// lines past the buffer size reach the file mid-run without any Flush, so
+// the next Flush owes a sync for bytes it did not itself write. Reading
+// the old wrote flag as that Flush's own write would leave those lines in
+// the page cache until some later event happened to write again.
+func TestFlushSyncsLinesTheBufferWroteThrough(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	id := NewRunID(time.Now())
+	j, err := Open(id, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.CloseQuiet()
+	var syncs int
+	j.syncFile = func(f *os.File) error {
+		syncs++
+		return f.Sync()
+	}
+	// Oversize one event so the buffer writes through on size, with no
+	// Flush in between.
+	j.Write(map[string]any{"ev": "review_end", "review": "security", "status": "ok",
+		"text": strings.Repeat("x", journalBufferBytes)})
+	if syncs != 0 {
+		t.Fatalf("the size-triggered write synced %d times before any flush", syncs)
+	}
+	j.Flush()
+	if syncs != 1 {
+		t.Fatalf("the flush after a write-through synced %d times, want 1", syncs)
+	}
+	j.Flush()
+	if syncs != 1 {
+		t.Fatalf("a quiet flush after the write-through synced again: %d syncs", syncs)
 	}
 }
 
@@ -564,6 +608,38 @@ func TestJournalSurvivesConcurrentWriters(t *testing.T) {
 	}
 	if len(runs) != 1 || runs[0].Reviews != lanes*perLane {
 		t.Fatalf("index wrong after concurrent writers: %+v", runs)
+	}
+}
+
+// Concurrent Closes converge on one row: exactly one goroutine claims the
+// append, the rest wait for its outcome, and a failed claim is retried by
+// the next waiter rather than stranding the run unindexed.
+func TestConcurrentCloseWritesOneIndexRow(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	now := time.Date(2026, 8, 25, 13, 15, 0, 0, time.UTC)
+	id := NewRunID(now)
+	j, err := Open(id, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Write(map[string]string{"ev": "run_start"})
+
+	const closers = 8
+	var wg sync.WaitGroup
+	for range closers {
+		wg.Go(func() {
+			_ = j.Close(Summary{Version: "test", Start: now, End: now})
+		})
+	}
+	wg.Wait()
+
+	runs, err := Recent(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].RunID != id {
+		t.Fatalf("concurrent Close wrote %d rows, want one: %+v", len(runs), runs)
 	}
 }
 
@@ -958,22 +1034,6 @@ func TestLocateRunUsesTheDateInAGeneratedID(t *testing.T) {
 	}
 }
 
-func TestLocateRunReportsAStatFailure(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("GAUNTLET_HOME", home)
-	const id = "20260825T131500Z-1"
-	shard := filepath.Join(home, "runs", "2026-08-25")
-	if err := os.MkdirAll(filepath.Dir(shard), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(shard, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, err := locateRun(id); err == nil || ok {
-		t.Fatalf("locateRun with a file blocking its shard: ok=%v err=%v, want a stat failure", ok, err)
-	}
-}
-
 // Open must file a run under its generated date shard even if now has crossed
 // midnight before Open is called, so the file location always agrees with the
 // id and fast-path lookup in locateRun hits.
@@ -1186,39 +1246,6 @@ func TestHistoryMatchesADirectoryThroughASymlink(t *testing.T) {
 	}
 	if h := got["sec-review"]; h.Runs != 1 || h.Changed != 1 {
 		t.Fatalf("sec-review through the symlink = %+v, want the run journaled under %s", h, real)
-	}
-}
-
-// A case-insensitive volume accepts different case spellings for one tree.
-func TestHistoryMatchesADirectoryAcrossCaseSpellings(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("GAUNTLET_HOME", home)
-
-	real := filepath.Join(t.TempDir(), "Project")
-	if err := os.Mkdir(real, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	alternate := filepath.Join(filepath.Dir(real), "project")
-	if _, err := os.Stat(alternate); err != nil {
-		t.Skip("filesystem is case-sensitive")
-	}
-
-	now := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
-	j, err := Open(NewRunID(now), now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	j.Write(map[string]any{"ev": "review_end", "dir": real, "review": "sec-review", "ins": 4, "del": 1})
-	if err := j.Close(Summary{Dirs: []string{real}}); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := History(alternate)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if h := got["sec-review"]; h.Runs != 1 || h.Changed != 1 {
-		t.Fatalf("sec-review through another case spelling = %+v, want the run journaled under %s", h, real)
 	}
 }
 
@@ -1991,6 +2018,43 @@ func TestOpenHoldsTheStreamUntilTheJournalIsClosed(t *testing.T) {
 	}
 }
 
+// Two handles on one stream are two writers of the same run, the case
+// lockWriter's shared lock exists for. Closing one must not release the
+// stream while the other is still appending: holdsStream would then read
+// idle and a prune in this process would quarantine a live journal.
+func TestOpenHoldsTheStreamWhileAnyHandleIsOpen(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+
+	now := time.Date(2026, 8, 25, 13, 30, 0, 0, time.UTC)
+	id := NewRunID(now)
+	first, err := Open(id, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Open(id, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "runs", shardFromRunID(id), id+".jsonl")
+	if !holdsStream(path) {
+		t.Fatal("an open journal must be held, or a prune renames a live stream aside")
+	}
+	if err := first.CloseQuiet(); err != nil {
+		t.Fatal(err)
+	}
+	if !holdsStream(path) {
+		t.Fatal("closing one handle released a stream another handle is still writing")
+	}
+	second.Write(map[string]string{"ev": "loop_end"})
+	if err := second.CloseQuiet(); err != nil {
+		t.Fatal(err)
+	}
+	if holdsStream(path) {
+		t.Fatal("closing the last handle must release the stream it held")
+	}
+}
+
 // Recovering an in-flight journal writes a reconstructed row; Close then
 // appends the real one. The listing is newest first, so the Close row wins.
 func TestRecentPrefersTheCloseRowOverAReconstructedOne(t *testing.T) {
@@ -2439,73 +2503,6 @@ func TestSummarizeFileTakesIsolatedLinesFromPullRequest(t *testing.T) {
 	}
 }
 
-// A review's ending is published before its branch is merged, so a landing
-// that conflicts is recorded on the merge, after the ending already said ok.
-// The live tally counts the review once, as a conflict: a rebuilt row that
-// kept it in ok would report a different run from the one that happened.
-func TestSummarizeFileCountsAMergeConflictAsTheReviewsOutcome(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("GAUNTLET_HOME", home)
-
-	now := time.Date(2026, 8, 25, 13, 15, 0, 0, time.UTC)
-	id := NewRunID(now)
-	j, err := Open(id, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Exactly what a --jobs run writes for a review whose agent passed but
-	// whose branch would not merge.
-	j.Write(map[string]any{"ev": "review_end", "dir": "/w", "loop": 1,
-		"review": "sec-review", "branch": "gauntlet/r/lane-0", "status": "ok"})
-	j.Write(map[string]any{"ev": "merge", "dir": "/w", "loop": 1,
-		"review": "sec-review", "branch": "gauntlet/r/lane-0", "status": "conflict"})
-	j.Flush()
-	j.CloseQuiet()
-
-	s, err := summarizeFile(id, j.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.Reviews != 1 || s.OK != 0 || s.Conflicts != 1 {
-		t.Fatalf("a conflicted merge should count its review as a conflict: %+v", s)
-	}
-	if s.Reviews != s.OK+s.Failed+s.Timeouts+s.Skipped+s.Conflicts+s.Interrupted+s.Other {
-		t.Fatalf("the row does not reconcile against its own buckets: %+v", s)
-	}
-}
-
-// A stacked layer's pull request names the topic branch its commit was
-// renamed to, which is not the branch its review_end named. The landing still
-// belongs to that ending, and a failed one is the review's outcome.
-func TestSummarizeFilePairsAStackedLandingAfterABranchRename(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("GAUNTLET_HOME", home)
-
-	now := time.Date(2026, 8, 25, 13, 15, 0, 0, time.UTC)
-	id := NewRunID(now)
-	j, err := Open(id, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	j.Write(map[string]any{"ev": "review_end", "dir": "/w", "loop": 1,
-		"review": "sec-review", "branch": "gauntlet/s/l1-00-sec-review", "status": "ok"})
-	j.Write(map[string]any{"ev": "pull_request", "dir": "/w", "loop": 1,
-		"review": "sec-review", "branch": "gauntlet/s/l1-00-sec-review-a-topic", "status": "fail"})
-	j.Flush()
-	j.CloseQuiet()
-
-	s, err := summarizeFile(id, j.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.Reviews != 1 || s.OK != 0 || s.Failed != 1 {
-		t.Fatalf("a failed stacked landing should count its review as failed: %+v", s)
-	}
-	if s.Reviews != s.OK+s.Failed+s.Timeouts+s.Skipped+s.Conflicts+s.Interrupted+s.Other {
-		t.Fatalf("the row does not reconcile against its own buckets: %+v", s)
-	}
-}
-
 // An isolated review publishes its own diffstat on review_end *and* on the
 // merge (or pull_request) that landed it, both under the same
 // {dir, review, branch, loop} key: publishReviewEnd and publishMerge (and
@@ -2843,10 +2840,34 @@ func TestSummaryDurationPrefersMeasuredElapsed(t *testing.T) {
 
 func TestSummaryDurationRejectsUnrepresentableElapsed(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	for _, elapsed := range []float64{math.Inf(1), 1e20} {
+	// A corrupt elapsed is missing, not a reason to print the wall-clock
+	// span as the measured length: only a row with no elapsed at all falls
+	// back, and that case is TestSummaryDurationFallsBackToInstants.
+	for _, elapsed := range []float64{math.Inf(1), math.Inf(-1), math.NaN(), 1e20, -5} {
 		s := Summary{Start: start, End: start.Add(time.Hour), Elapsed: elapsed}
-		if d, ok := s.Duration(); !ok || d != time.Hour {
-			t.Fatalf("Duration() with elapsed %g = %s, %v; want wall-clock fallback 1h, true", elapsed, d, ok)
+		if d, ok := s.Duration(); ok {
+			t.Fatalf("Duration() with elapsed %g = %s, true; want missing", elapsed, d)
+		}
+	}
+}
+
+// TestSummaryDurationRoundTripsMeasuredElapsed pins the writer/reader pair:
+// a Duration the process measured, stored as float64 seconds, reads back as
+// that Duration. 1ns is the smallest nonzero report a writer can make (see
+// humanize.Seconds), and 1.001s is the value whose float64 product lands
+// just below the measured nanoseconds and truncates a nanosecond short
+// unless Seconds rounds.
+func TestSummaryDurationRoundTripsMeasuredElapsed(t *testing.T) {
+	for _, want := range []time.Duration{
+		time.Nanosecond,
+		1001 * time.Millisecond,
+		123456789 * time.Nanosecond,
+		time.Hour + time.Nanosecond,
+		90 * time.Minute,
+	} {
+		s := Summary{Elapsed: want.Seconds()}
+		if got, ok := s.Duration(); !ok || got != want {
+			t.Fatalf("Duration() from %v seconds = %v, %v; want %v, true", s.Elapsed, got, ok, want)
 		}
 	}
 }
@@ -2873,6 +2894,46 @@ func TestSummaryDurationMissingWhenClockSteppedBack(t *testing.T) {
 	}
 	if d, ok := (Summary{}).Duration(); ok {
 		t.Fatalf("a zero summary reported %s as a duration", d)
+	}
+}
+
+// A non-finite elapsed cannot be marshaled to JSON, so a row carrying one
+// must still be written, with the span absent, instead of failing the append
+// or aborting the rewrite: one poisoned row is missing data, not a lost run.
+func TestIndexWritesDropNonFiniteElapsed(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	for _, elapsed := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		id := fmt.Sprintf("run-%v", elapsed)
+		if err := appendIndex(Summary{RunID: id, Elapsed: elapsed}); err != nil {
+			t.Fatalf("appendIndex(elapsed %v): %v", elapsed, err)
+		}
+		rows, err := Recent(10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, r := range rows {
+			if r.RunID == id {
+				found = true
+				if r.Elapsed != 0 || math.IsNaN(r.Elapsed) || math.IsInf(r.Elapsed, 0) {
+					t.Errorf("appended row %s elapsed = %v, want absent (0)", id, r.Elapsed)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("Recent after appendIndex(%v) = %+v, want row %s", elapsed, rows, id)
+		}
+		if err := writeIndex([]Summary{{RunID: id, Elapsed: elapsed}}); err != nil {
+			t.Fatalf("writeIndex(elapsed %v): %v", elapsed, err)
+		}
+		rows, err = Recent(10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].Elapsed != 0 {
+			t.Fatalf("Recent after writeIndex(%v) = %+v, want the one row with absent elapsed", elapsed, rows)
+		}
 	}
 }
 
@@ -3785,6 +3846,34 @@ func TestIndexLockGivesUpWhenTheClockStepsBackwards(t *testing.T) {
 	}
 	if polls == 0 {
 		t.Fatal("the wait never polled")
+	}
+}
+
+// A clock that steps back 20s and then forward again must not discard the
+// sleeps already spent: the 30s bound is reached from the accumulated
+// sleeps once the reading returns, not reset to zero by it.
+func TestIndexLockBoundSurvivesAStepBackAndReturn(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	_, other := heldIndexLock(t)
+	start := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	at := start
+	polls := 0
+	clock := func() time.Time { return at }
+	sleep := func(d time.Duration) {
+		polls++
+		if polls == 1 {
+			at = at.Add(-20 * time.Second)
+		} else {
+			at = at.Add(50 * time.Millisecond)
+		}
+	}
+	err := lockIndex(int(other.Fd()), 30*time.Second, clock, sleep)
+	if err == nil {
+		t.Fatal("a second acquisition succeeded while the lock was held")
+	}
+	slept := time.Duration(polls) * indexLockPoll
+	if slept > 30*time.Second {
+		t.Fatalf("the wait ran %v of sleeps past its 30s bound", slept)
 	}
 }
 

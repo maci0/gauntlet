@@ -21,19 +21,63 @@ func aiTrailer(line string) bool {
 	if t == "" {
 		return false
 	}
-	low := strings.ToLower(t)
-	if strings.Contains(low, "cursoragent") {
+	// Case-insensitive scans without a lowercased copy: a commit message is
+	// short, but ToLower allocated one copy per line per call.
+	if containsFold(t, "cursoragent") {
 		return true
 	}
-	key, _, ok := strings.Cut(low, ":")
+	key, value, ok := strings.Cut(t, ":")
 	if !ok {
 		return false
 	}
-	switch strings.TrimSpace(key) {
-	case "co-authored-by", "generated-by", "made-with":
+	switch {
+	case equalFoldTrim(key, "co-authored-by"):
+		// A human co-author carries the same key: only a value naming
+		// Cursor is attribution this sweep may strip.
+		return containsFold(value, "cursor")
+	case equalFoldTrim(key, "generated-by"), equalFoldTrim(key, "made-with"):
 		return true
 	}
 	return false
+}
+
+// containsFold reports whether s holds sub under ASCII case folding. The
+// trailers this matches are ASCII words; a non-ASCII rune simply never
+// matches those bytes. ToLower folded most such runes the same way, with
+// one exception: U+0130 lowers to "i" plus a combining dot, so a key
+// spelled "made-wİth" compared equal after ToLower and is kept verbatim
+// here — the safe direction for a sweep that must not strip a human line.
+func containsFold(s, sub string) bool {
+	if len(sub) > len(s) {
+		return false
+	}
+	// Cheap test first: only positions whose first byte folds to sub's
+	// first byte can start a match, so the inner fold runs only there.
+	first := foldByte(sub[0])
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if foldByte(s[i]) != first {
+			continue
+		}
+		j := 1
+		for j < len(sub) && foldByte(s[i+j]) == foldByte(sub[j]) {
+			j++
+		}
+		if j == len(sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func equalFoldTrim(s, want string) bool {
+	return strings.EqualFold(strings.TrimSpace(s), want)
+}
+
+func foldByte(b byte) byte {
+	if 'A' <= b && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
 }
 
 // stripAITrailers drops AI attribution lines, preserving everything else
@@ -42,18 +86,34 @@ func aiTrailer(line string) bool {
 // whole body is trailers keeps its original text rather than becoming
 // an empty commit.
 func stripAITrailers(msg string) string {
-	lines := strings.Split(strings.ReplaceAll(msg, "\r\n", "\n"), "\n")
-	keep := lines[:0:0]
+	// SplitSeq walks the lines without materializing the slice ReplaceAll
+	// would build a copy for: the common case (no trailer) returns msg
+	// untouched, so the only allocation then is the keep slice the strip
+	// itself needs. Lines are read with any trailing '\r' folded away,
+	// the same normalization ReplaceAll applied.
+	// The kept lines must be materialised for the trailing-blank trim and
+	// the join below, so collect them in the same pass.
+	var keep []string
 	dropped := false
-	for _, l := range lines {
+	lastKept := false
+	for l := range strings.SplitSeq(msg, "\n") {
+		l = strings.TrimSuffix(l, "\r")
 		if aiTrailer(l) {
 			dropped = true
+			lastKept = false
 			continue
 		}
 		keep = append(keep, l)
+		lastKept = true
 	}
 	if !dropped {
 		return msg
+	}
+	// ReplaceAll only folds a '\r' that precedes a '\n'; the final line has
+	// no '\n' after it, so a trailing '\r' there survives verbatim. Restore
+	// the one TrimSuffix above took from a kept final line.
+	if lastKept && strings.HasSuffix(msg, "\r") {
+		keep[len(keep)-1] += "\r"
 	}
 	for len(keep) > 0 && strings.TrimSpace(keep[len(keep)-1]) == "" {
 		keep = keep[:len(keep)-1]

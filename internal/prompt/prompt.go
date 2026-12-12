@@ -11,12 +11,13 @@ import (
 	"embed"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"io/fs"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -43,7 +44,7 @@ const (
 
 // Review is one review prompt.
 type Review struct {
-	Name   string // file stem, e.g. "sec-review"
+	Name   string // file stem, for example "sec-review"
 	Path   string // on-disk path; empty for Bundled
 	Origin Origin
 }
@@ -51,10 +52,29 @@ type Review struct {
 // IsProject reports whether the prompt came from the reviewed tree.
 func (r Review) IsProject() bool { return r.Origin == Project }
 
+// bundledBodyCache memoizes bundled bodies by name. Bundled bytes are
+// immutable for the life of the process (like ruleCache in compose.go), and
+// Body is called repeatedly for the same review: Discover's duplicate
+// check, each launch's Fingerprint, and Desc/Summary for every listing row.
+// Without this each call re-reads and copies the embedded file.
+var bundledBodyCache sync.Map // string -> string; same invariant as ruleCache
+
+// Body reads the review's prompt text, with any byte-order mark stripped.
+// Bundled bodies come from the embedded files and are cached for the life
+// of the process; project and `--prompt-dir` bodies are read from disk on
+// every call.
 func (r Review) Body() (string, error) {
 	if r.Origin == Bundled {
+		if cached, ok := bundledBodyCache.Load(r.Name); ok {
+			return cached.(string), nil
+		}
 		b, err := bundled.ReadFile("prompts/" + r.Name + ".md")
-		return stripBOM(string(b)), err
+		if err != nil {
+			return "", err
+		}
+		text := stripBOM(string(b))
+		bundledBodyCache.Store(r.Name, text)
+		return text, nil
 	}
 	b, err := readNoFollow(r.Path)
 	return stripBOM(b), err
@@ -68,7 +88,11 @@ func (r Review) Body() (string, error) {
 // than this. Journaling it per launch ties an agent's output to the exact
 // words that produced it even after the file has moved on.
 func Fingerprint(body string) string {
-	sum := sha256.Sum256([]byte(body))
+	// Hash the string in place: []byte(body) copies the whole prompt on
+	// every launch only to hash the copy. The slice is borrowed read-only
+	// for the call and never retained, the same idiom streamjson.ParseString
+	// uses for a streamed line.
+	sum := sha256.Sum256(unsafe.Slice(unsafe.StringData(body), len(body)))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -94,9 +118,7 @@ func descFromBody(body string) string {
 		// part that reaches the display.
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, goalPrefix) {
-			line = strings.TrimPrefix(line, goalPrefix+" is to ")
-			line = strings.TrimPrefix(line, goalPrefix+" is ")
-			return strings.TrimSpace(fuzzy.NFC(normalize.Sanitize(line)))
+			return descFromTrimmedGoal(line)
 		}
 	}
 	return ""
@@ -109,14 +131,85 @@ func descFromBody(body string) string {
 // left out: it comes from the reviewed repository.
 const unreadablePrompt = "cannot read this prompt file"
 
+// metadata is one review's derived display text: description, summary, and
+// declared signals, all pure functions of the body. A listing (pick, --list,
+// doctor, --dry-run) asks for the summary and description of every review,
+// and the suggester asks every review for its signals; each call re-scanned
+// the body and re-ran sanitize, NFC, and the signal regexes. For bundled
+// reviews the body is immutable for the process life, so the derived triple
+// is memoized beside it (see bundledBodyCache). Project and --prompt-dir
+// bodies are read fresh on every call and a file may change under the run —
+// the launch path fingerprints the re-read body — so their metadata is
+// derived fresh, never cached.
+type metadata struct {
+	desc    string
+	summary string
+	signals []string
+}
+
+var bundledMetadataCache sync.Map // string -> metadata; same invariant as bundledBodyCache
+
 // Desc is the prompt's first "Your goal" line, stripped to its predicate. It
 // is display text from a possibly untrusted file, so it is sanitized.
 func (r Review) Desc() string {
+	if m, ok := r.cachedMetadata(); ok {
+		return m.desc
+	}
+	if r.deriveMetadata() {
+		return r.cachedMetadataValue().desc
+	}
 	body, err := r.Body()
 	if err != nil {
 		return unreadablePrompt
 	}
 	return descFromBody(body)
+}
+
+// deriveMetadata derives and memoizes the triple for a bundled review, so a
+// first Desc, Summary, or Signals populates the cache for the accessors after
+// it. It reports false for a non-bundled review or an unreadable body, whose
+// callers derive from Body directly. Bundled bytes are immutable for the
+// process life, so a store here never serves a stale triple.
+func (r Review) deriveMetadata() bool {
+	if r.Origin != Bundled {
+		return false
+	}
+	body, err := r.Body()
+	if err != nil {
+		return false
+	}
+	bundledMetadataCache.Store(r.Name, metadataFromBody(body))
+	return true
+}
+
+func (r Review) cachedMetadataValue() metadata {
+	v, _ := bundledMetadataCache.Load(r.Name)
+	return v.(metadata)
+}
+
+// metadataFromBody derives desc, summary, and signals from one body. Desc and
+// Summary share the goal line, so this scans the body once for those two and
+// once for signals (which stops at its line), rather than Summary paying a
+// second scan for desc and a third for signals.
+func metadataFromBody(body string) metadata {
+	summary, desc := summaryAndDescFromBody(body)
+	return metadata{desc: desc, summary: summary, signals: signalsFromBody(body)}
+}
+
+// cachedMetadata returns the memoized metadata for a bundled review ("" is
+// the zero answer for a miss), or ok=false for a non-bundled review or a
+// first derivation. Deriving is deriveMetadata's job, so every accessor
+// populates the cache the same way and Desc and Signals hit whatever Summary
+// derived first.
+func (r Review) cachedMetadata() (metadata, bool) {
+	if r.Origin != Bundled {
+		return metadata{}, false
+	}
+	v, ok := bundledMetadataCache.Load(r.Name)
+	if !ok {
+		return metadata{}, false
+	}
+	return v.(metadata), true // invariant: only Summary stores here
 }
 
 // summaryPrefix introduces the short form of a review's subject, for the
@@ -143,6 +236,12 @@ const (
 // It is display text from a possibly untrusted file, so it is sanitized and
 // bounded like every other value read out of one.
 func (r Review) Summary() string {
+	if m, ok := r.cachedMetadata(); ok {
+		return m.summary
+	}
+	if r.deriveMetadata() {
+		return r.cachedMetadataValue().summary
+	}
 	body, err := r.Body()
 	if err != nil {
 		return unreadablePrompt
@@ -154,23 +253,84 @@ func (r Review) Summary() string {
 // goal line. It is the body half of Summary, split out so a fuzz target can
 // drive a prompt file's text without putting the bytes on disk first.
 func summaryFromBody(body string) string {
+	summary, _ := summaryAndDescFromBody(body)
+	return summary
+}
+
+// summaryAndDescFromBody reads both the Summary: line and the goal line (Desc)
+// in one pass. The Summary: line still wins wherever it sits, and an empty
+// one still breaks to the fallback, exactly as summaryFromBody did. Desc is
+// the first goal line wherever it sits, so the pass runs to it even past a
+// Summary: line (bundled prompts put Summary: first); it stops only once
+// both are held. An empty Summary: line ends the summary half, as before:
+// the fallback is the goal line seen by here, never one below. Desc keeps
+// scanning past it, because descFromBody has no such stop.
+func summaryAndDescFromBody(body string) (summary, desc string) {
+	var goal, fallbackGoal string
+	summarySeen := false
 	for line := range strings.SplitSeq(body, "\n") {
 		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, summaryPrefix) {
+		if goal == "" && strings.HasPrefix(line, goalPrefix) {
+			goal = line
+		}
+		if summarySeen || !strings.HasPrefix(line, summaryPrefix) {
+			if summarySeen && goal != "" {
+				break
+			}
 			continue
 		}
 		s := strings.TrimSpace(normalize.Sanitize(strings.TrimPrefix(line, summaryPrefix)))
-		if s == "" {
+		if s != "" {
+			summary = normalize.Truncate(fuzzy.NFC(s), summaryRuneMax)
+			if goal != "" {
+				break
+			}
+			summarySeen = true
+			continue
+		}
+		// An empty Summary: line ends the summary half, as summaryFromBody
+		// did: the fallback is the goal line seen by here, never one below.
+		// Desc is a separate half with no stop here; keep scanning for it,
+		// but do not let a goal below the empty line become the fallback.
+		fallbackGoal = goal
+		summarySeen = true
+		if goal != "" {
 			break
 		}
-		return normalize.Truncate(fuzzy.NFC(s), summaryRuneMax)
+	}
+	if goal != "" {
+		desc = descFromTrimmedGoal(goal)
+	}
+	if summary != "" {
+		return summary, desc
 	}
 	// The goal-line fallback is bounded like the declared one. Desc is the
 	// long form and runs to a full sentence or several, but the places that
 	// show one line per review are exactly the ones that reach for Summary,
 	// so a review declaring no Summary: line would otherwise be the one
 	// entry there that never fits.
-	return normalize.Truncate(descFromBody(body), summaryRuneMax)
+	// fallbackGoal is set only by the empty-Summary stop. Without it, the
+	// fallback is the goal the scan already holds; with it, a later goal
+	// fills Desc but never the fallback.
+	if fallbackGoal != "" {
+		return normalize.Truncate(descFromTrimmedGoal(fallbackGoal), summaryRuneMax), desc
+	}
+	if summarySeen {
+		return "", desc
+	}
+	if goal == "" {
+		return "", ""
+	}
+	return normalize.Truncate(desc, summaryRuneMax), desc
+}
+
+// descFromTrimmedGoal is descFromBody's goal handling for one already-trimmed
+// line, so summaryFromBody's fallback reuses the line it found on its scan
+// instead of scanning the body again.
+func descFromTrimmedGoal(line string) string {
+	line = strings.TrimPrefix(line, goalPrefix+" is to ")
+	line = strings.TrimPrefix(line, goalPrefix+" is ")
+	return strings.TrimSpace(fuzzy.NFC(normalize.Sanitize(line)))
 }
 
 // Signal tokens a review may declare, so the file-signal suggester can
@@ -200,10 +360,25 @@ var signalValueRe = regexp.MustCompile(`^[\p{L}\p{M}\p{N}._/+-]+$`)
 // "kind:value" tokens. An undeclared or unparseable line yields none, which
 // leaves the review to the built-in rules.
 func (r Review) Signals() []string {
+	if m, ok := r.cachedMetadata(); ok {
+		// A copy: the cached slice is shared by every concurrent caller,
+		// and handing out its backing array lets one caller rewrite
+		// another's view (see Names).
+		return append([]string(nil), m.signals...)
+	}
+	if r.deriveMetadata() {
+		return append([]string(nil), r.cachedMetadataValue().signals...)
+	}
 	body, err := r.Body()
 	if err != nil {
 		return nil
 	}
+	return signalsFromBody(body)
+}
+
+// signalsFromBody is Signals' parsing half, split out so Summary's bundled
+// memoization derives the tokens from the body it already holds.
+func signalsFromBody(body string) []string {
 	var out []string
 	for line := range strings.SplitSeq(body, "\n") {
 		line = strings.TrimSpace(line)
@@ -263,6 +438,7 @@ func (s Set) Get(name string) (Review, bool) {
 	return r, ok
 }
 
+// Len returns how many reviews the set holds.
 func (s Set) Len() int { return len(s.names) }
 
 // ProjectNames lists only the reviews that came from the reviewed tree.
@@ -276,20 +452,29 @@ func (s Set) ProjectNames() []string {
 	return out
 }
 
+// bundledNamesOnce computes BundledNames once for the process.
+var bundledNamesOnce = sync.OnceValues(computeBundledNames)
+
 // BundledNames lists the reviews compiled into the binary, sorted. It is the
 // catalog every other bundled-review list is checked against: doctor's tool
-// table and the review sets must cover exactly these names.
+// table and the review sets must cover exactly these names. The result is a
+// copy; mutating it does not affect later calls.
 func BundledNames() []string {
+	names, _ := bundledNamesOnce()
+	return append([]string(nil), names...)
+}
+
+func computeBundledNames() ([]string, error) {
 	entries, err := fs.Glob(bundled, "prompts/*-review.md")
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	out := make([]string, 0, len(entries))
 	for _, e := range entries {
 		out = append(out, strings.TrimSuffix(filepath.Base(e), ".md"))
 	}
 	fuzzy.Sort(out)
-	return out
+	return out, nil
 }
 
 // readNoFollow reads a regular file, refusing symlinks at open time.
@@ -305,12 +490,17 @@ func BundledNames() []string {
 // Hardlinks are not refused: a package manager legitimately hardlinks prompts
 // from its cache, so a link count above one is normal.
 func readNoFollow(path string) (string, error) {
-	f, _, err := safefile.OpenRead(path)
+	f, fi, err := safefile.OpenRead(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	// Read into the exact allocation the open-time size names (capped at
+	// maxBytes+1): io.ReadAll alone starts at 512B and doubles its way to
+	// a prompt's size, so every launch's re-read paid ~log2(size) copies.
+	// The cap still comes from the bytes read, not this hint: a file that
+	// grew since the stat reads to maxBytes+1 and is refused below.
+	data, err := readCapped(f, fi.Size(), maxBytes+1)
 	if err != nil {
 		return "", err
 	}

@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -48,13 +49,30 @@ const WaitGrace = 10 * time.Second
 // Writer keeps at most Limit bytes, then discards the rest so a pipe does
 // not back-pressure the child into a hang. Hit is set once the cap is
 // exceeded, so the caller can refuse a truncated listing.
+//
+// Write and Bytes/String/Capped are safe for concurrent use after
+// construction (Limit fixed): Write runs on exec's copy goroutine, which
+// writes while a caller may still read, and the mutex makes that
+// interleaving a defined snapshot instead of interleaved buffer surgery.
+// When WaitDelay expires, Cmd.Run returns while that goroutine may still
+// be writing: the grandchild holding the output pipe is exactly the case
+// WaitDelay exists for, and its bytes are still landing in the buffer after
+// Run returns. Reads through String, Bytes and Capped therefore go through
+// mu, and Bytes returns a copy, since handing the buffer's own slice to a
+// caller racing a late Write would still race whatever copy the caller
+// then reads from it, and the buffer's own slice would alias the next
+// Write. A direct read of Hit races that late Write, so callers read
+// Capped instead; Hit stays exported only as the flag Capped reports.
 type Writer struct {
+	mu    sync.Mutex
 	buf   bytes.Buffer
 	Limit int
-	Hit   bool
+	Hit   bool // written under mu in Write; read it through Capped()
 }
 
 func (w *Writer) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.Limit <= 0 {
 		return w.buf.Write(p)
 	}
@@ -72,8 +90,29 @@ func (w *Writer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (w *Writer) Bytes() []byte  { return w.buf.Bytes() }
-func (w *Writer) String() string { return w.buf.String() }
+// Capped reports whether the cap was exceeded. It is the read-side half of
+// Hit: a direct read of the field races a late Write still running after
+// WaitDelay, including the read after a Run that returned on WaitDelay
+// while a grandchild still held the pipe.
+func (w *Writer) Capped() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.Hit
+}
+
+// Bytes returns a copy of what was written, under the same lock as Write.
+func (w *Writer) Bytes() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return bytes.Clone(w.buf.Bytes())
+}
+
+// String returns what was written as a string, under the same lock as Write.
+func (w *Writer) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
 
 // KillGroup signals the whole process group, falling back to the process itself
 // when the group is already gone. It returns the last failure so a caller that
@@ -145,7 +184,7 @@ var userinfoRe = regexp.MustCompile(`(?i)((?:https?|ssh|git|ftps?)://)[^/?#\s"]*
 // does not land in an error string. Idempotent; strings with no "://" are
 // returned unchanged.
 func RedactUserinfo(s string) string {
-	if !strings.Contains(s, "://") {
+	if !strings.Contains(s, "://") || !strings.Contains(s, "@") {
 		return s
 	}
 	return userinfoRe.ReplaceAllString(s, "$1")
@@ -222,27 +261,223 @@ const Redacted = "[redacted]"
 // word core (key, sec, tok, pas, cre, aut, api, aki, bea for --bearer, bot
 // for --bot-token), a fixed token-prefix head (sk-, ghp_/gho_/ghu_/ghs_/ghr_
 // for gh[pousr]_, github_pat_ and glpat- via git/glp, xox), or "://" for
-// userinfo. A line with none cannot match any pattern, so the five regexes
-// (measured ~9us and 15 allocs per line on the per-line output sink) are
-// skipped for most agent output. Overmatching only costs the regex pass;
-// the switch mirrors normalize.maybeError.
-func mayCarrySecret(s string) bool {
-	if strings.Contains(s, "://") {
-		return true
-	}
-	for i := 0; i+3 <= len(s); i++ {
-		switch [3]byte{s[i] | 32, s[i+1] | 32, s[i+2] | 32} {
-		case [3]byte{'k', 'e', 'y'}, [3]byte{'s', 'e', 'c'}, [3]byte{'t', 'o', 'k'},
-			[3]byte{'p', 'a', 's'}, [3]byte{'c', 'r', 'e'}, [3]byte{'a', 'u', 't'},
-			[3]byte{'a', 'p', 'i'}, [3]byte{'a', 'k', 'i'}, [3]byte{'b', 'e', 'a'},
-			[3]byte{'b', 'o', 't'},
-			[3]byte{'s', 'k', '-'}, [3]byte{'g', 'h', 'p'}, [3]byte{'g', 'h', 'o'},
-			[3]byte{'g', 'h', 'u'}, [3]byte{'g', 'h', 's'}, [3]byte{'g', 'h', 'r'},
-			[3]byte{'g', 'i', 't'}, [3]byte{'g', 'l', 'p'}, [3]byte{'x', 'o', 'x'}:
-			return true
+// userinfo — and, for the assign/flag/header patterns, the separator
+// after the name that pattern requires (see secretHintsOf). A line with
+// none cannot match any pattern, so the five regexes are skipped for
+// most agent output. Overmatching only costs the regex pass; the switch
+// mirrors normalize.maybeError. BenchmarkRedactPerLine times this sink
+// in the shipped mode (make bench) as two cost classes; its miss/hit
+// split is the cost-class figure, not this comment. No figure lives
+// here: a packed ns/op or allocs count without its base, hardware and
+// noise floor lets a reader credit a wall-time difference inside A/A
+// spread to any change that touches this sink.
+//
+// The trigram scan is byte-wise, but the patterns are (?i): Go folds K
+// (U+212A) to k and ſ (U+017F) to s, so "TOKEN=…" and "PAſSWORD=…" match
+// secretAssignRe while carrying no ASCII trigram — a byte scan alone let
+// both through with the credential standing. A non-ASCII byte therefore
+// trips the prefilter outright: the regex passes run on the rare
+// non-ASCII line and the fast path stays on the ASCII majority it exists
+// for.
+//
+// secretHints is the per-pass form of the prefilter: one scan of s
+// records which pattern families can match, so RedactSecrets runs only
+// those passes instead of rescanning for "://" and then running every
+// regex on a line only one can hit. Each bit is a necessary condition
+// for its pass: every literal a pattern requires carries one of the
+// trigrams (case-insensitively lowered) that set the bit. The union of
+// the bits is mayCarrySecret's old condition, unchanged.
+type secretHints struct {
+	url      bool // "://" present: the userinfo pass can match
+	assign   bool // a credential-name trigram with ":=" later on the line, or a non-ASCII byte: the assignment pass can match
+	flagAuth bool // an auth trigram with a separator later on the line, or a non-ASCII byte: the flag or Authorization pass can match
+	prefix   bool // sk-/gh?_*/git/glp/xox/aki: the fixed-prefix pass can match
+}
+
+func secretHintsOf(s string) secretHints {
+	var h secretHints
+	// One pass does the work the "://" search, the validity scan, the
+	// non-ASCII scan, and the trigram scan each did separately. The
+	// trigram switch sets url on "://" exactly as Contains did, and a
+	// non-ASCII byte trips every other bit outright: that shortcut
+	// needs no validity answer, because an invalid sequence holds a
+	// byte >= 0x80 by definition (a lone continuation or a lead), so
+	// the byte test that replaces ValidString trips on invalid text
+	// exactly where ValidString did, and a valid non-ASCII rune trips
+	// it at its lead byte just as the old scan tripped at its first
+	// byte. The early return on all bits set keeps a line that hits
+	// everything at one scan; a no-secret line pays the one pass.
+	// The non-ASCII arm does not return early unless the scheme bit
+	// is already set: the byte proves nothing about a "://" later in
+	// the line, so the scan continues for that bit alone.
+	//
+	// The trigram switch keys on the first lowered byte in a small
+	// table instead of three lowered loads and a nine-arm array
+	// compare per byte: most bytes cannot start any hint trigram, so
+	// they leave after the range test. Lowering is s[i]|32, which also
+	// folds digits and punctuation onto letters ('0' -> 'p'); the
+	// table is indexed by the lowered byte and the full trigram is
+	// still checked, so the fold costs nothing and proves nothing.
+	n := len(s)
+	// Each gated pattern needs a separator after its name that the
+	// trigram alone does not prove: secretAssignRe a ":" or "=",
+	// secretFlagRe a "-name value" shape (a dash before the name, a
+	// whitespace run after it), secretAuthRe a ":" or "=" after an
+	// "aut" name. Prose carrying a hint word ("the token budget is
+	// exhausted") tripped the trigram and paid regex scans that
+	// cannot match. Three pending flags record what was seen; a
+	// later separator arms the gated bit, from the same pass — no
+	// rescan — and a separator before every hint cannot serve a
+	// match, so only later ones count. A non-ASCII byte arms every
+	// gated bit outright, as before, because (?i) folding can hide
+	// the trigram the gates key on.
+	pendAssign, pendFlag, pendAuth := false, false, false
+	for i := range n {
+		if s[i] >= 0x80 {
+			// A non-ASCII byte arms every gated bit outright, but it does
+			// not prove the tail holds no "://": returning here with
+			// url unset (the byte before any scheme) skipped the
+			// userinfo pass on a line like "héllo https://u:p@h/",
+			// and the credential stood. Arm the gated bits and keep
+			// scanning for the scheme (the trigram switch below);
+			// only once url is also set does the tail change nothing.
+			h.assign = true
+			h.flagAuth = true
+			h.prefix = true
+			if h.url {
+				return h
+			}
+			continue
+		}
+		switch s[i] {
+		case ':', '=':
+			if pendAssign {
+				h.assign = true
+			}
+			if pendAuth {
+				h.flagAuth = true
+			}
+			// A separator can arm the last open bit; the tail can then
+			// change nothing (later separators re-arm true bits, and a
+			// non-ASCII byte returns this same all-set value), so stop
+			// here rather than at the next trigram-start byte.
+			if h.url && h.assign && h.flagAuth && h.prefix {
+				return h
+			}
+		case ' ', '\t', '\n', '\r', '\v', '\f':
+			if pendFlag {
+				h.flagAuth = true
+				if h.url && h.assign && h.flagAuth && h.prefix {
+					return h
+				}
+			}
+		}
+		// Skip the trigram when nothing it could set is still open:
+		// url/prefix once their bit is set, pendAssign/pendAuth once
+		// armed and all three pending flags off, pendFlag once armed
+		// (even while pendAssign/pendAuth stay open, a flag trigram
+		// that cannot arm flagAuth sets nothing else new: assign
+		// trigrams still set pendAssign and aut sets pendAuth, both
+		// checked per case below). A miss line that trips one
+		// trigram early otherwise pays the lowered loads and the
+		// three-byte compare at every later candidate byte for bits
+		// already decided.
+		if i+3 > n || !secretTrigRound[s[i]|32] ||
+			((h.assign || pendAssign) && (h.flagAuth || pendAuth) && (h.flagAuth || pendFlag) && h.url && h.prefix) {
+			continue
+		}
+		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32
+		switch a {
+		case ':':
+			if b == '/' && c == '/' {
+				h.url = true
+			}
+		case 'k':
+			if b == 'e' && c == 'y' {
+				pendAssign = true
+				if i > 0 && (s[i-1] == '-' || s[i-1] == '_') {
+					pendFlag = true
+				}
+			}
+		case 's':
+			if b == 'e' && c == 'c' {
+				pendAssign = true
+				if i > 0 && (s[i-1] == '-' || s[i-1] == '_') {
+					pendFlag = true
+				}
+			} else if b == 'k' && c == '-' {
+				h.prefix = true
+			}
+		case 't':
+			if b == 'o' && c == 'k' {
+				pendAssign = true
+				if i > 0 && (s[i-1] == '-' || s[i-1] == '_') {
+					pendFlag = true
+				}
+			}
+		case 'p':
+			if b == 'a' && c == 's' {
+				pendAssign = true
+				if i > 0 && (s[i-1] == '-' || s[i-1] == '_') {
+					pendFlag = true
+				}
+			}
+		case 'c':
+			if b == 'r' && c == 'e' {
+				pendAssign = true
+				if i > 0 && (s[i-1] == '-' || s[i-1] == '_') {
+					pendFlag = true
+				}
+			}
+		case 'a':
+			if b == 'u' && c == 't' {
+				if i > 0 && s[i-1] == '-' {
+					pendFlag = true
+				}
+				pendAuth = true
+			} else if b == 'p' && c == 'i' {
+				pendAssign = true
+				if i > 0 && (s[i-1] == '-' || s[i-1] == '_') {
+					pendFlag = true
+				}
+			} else if b == 'k' && c == 'i' {
+				h.prefix = true
+			}
+		case 'b':
+			if (b == 'e' && c == 'a') || (b == 'o' && c == 't') {
+				if i > 0 && s[i-1] == '-' {
+					pendFlag = true
+				}
+			}
+		case 'g':
+			if (b == 'h' && (c == 'p' || c == 'o' || c == 'u' || c == 's' || c == 'r')) ||
+				(b == 'i' && c == 't') || (b == 'l' && c == 'p') {
+				h.prefix = true
+			}
+		case 'x':
+			if b == 'o' && c == 'x' {
+				h.prefix = true
+			}
+		}
+		if h.url && h.assign && h.flagAuth && h.prefix {
+			return h
 		}
 	}
-	return false
+	return h
+}
+
+// secretTrigRound marks lowered first bytes that can start a hint
+// trigram: ':' for "://", the assign/flagAuth starts, and the prefix
+// starts. Digits and punctuation fold onto letters under |32, so the
+// table is checked on the lowered byte and the switch still decides.
+var secretTrigRound = [256]bool{
+	':': true, 'a': true, 'b': true, 'c': true, 'g': true, 'k': true,
+	'p': true, 's': true, 't': true, 'x': true,
+}
+
+func mayCarrySecret(s string) bool {
+	h := secretHintsOf(s)
+	return h.url || h.assign || h.flagAuth || h.prefix
 }
 
 // RedactSecrets replaces credentials in s: a value assigned to a name that says
@@ -258,7 +493,8 @@ func mayCarrySecret(s string) bool {
 // operator. RedactUserinfo covers the one shape git prints, and cannot see
 // this one.
 func RedactSecrets(s string) string {
-	if !mayCarrySecret(s) {
+	h := secretHintsOf(s)
+	if h == (secretHints{}) {
 		return s
 	}
 	// A URL carrying a password is a credential whoever wrote the line, and the
@@ -266,38 +502,110 @@ func RedactSecrets(s string) string {
 	// already cleaned: a persisted argv is one argument, not one line. The
 	// userinfo runs to the closing "@", so the scheme, the host, and the path
 	// around it are kept and only the part that authenticates is not.
-	s = userinfoRe.ReplaceAllString(s, "$1")
-	s = secretFlagRe.ReplaceAllStringFunc(s, func(m string) string {
-		g := secretFlagRe.FindStringSubmatchIndex(m)
-		// g[4]:g[5] is the value, the second group; the flag name and the
-		// whitespace between them are kept, so the line reads as the command
-		// it was rather than losing the option that carried the key.
-		if g == nil || g[5]-g[4] < secretValueMin {
-			return m
+	//
+	// Each pass runs only when its hint bit is set, and a pass that changes
+	// the string re-arms every later pass: a rewrite can join characters
+	// from either side of the replaced span into a trigram the prefilter
+	// never saw, so a bit computed on the pre-pass string no longer proves
+	// the later pass cannot match. "[redacted]" itself carries no hint
+	// trigram, but the bytes moved together around it can still form one.
+	// Each pass walks the matches once with FindAllStringSubmatchIndex and
+	// rebuilds from the indices it already has, so a credential is not
+	// matched twice: ReplaceAllStringFunc hands the closure only the matched
+	// substring, and re-running FindStringSubmatchIndex inside it executed
+	// the same regex a second time per credential on the per-line sink.
+	// Indices are into s; the value is group 1 (g[4]:g[5]) in each pattern.
+	// The flag name, the colon/equals, and any quotes are kept, so the line
+	// reads as the command or header it was rather than losing its shape.
+	changed := false
+	if h.url {
+		if next := userinfoRe.ReplaceAllString(s, "$1"); next != s {
+			s, changed = next, true
 		}
-		return m[:g[4]] + Redacted
-	})
-	s = secretAssignRe.ReplaceAllStringFunc(s, func(m string) string {
-		g := secretAssignRe.FindStringSubmatchIndex(m)
-		if g == nil || g[5]-g[4] < secretValueMin {
-			return m
+	}
+	if h.flagAuth || changed {
+		if next := replaceSubmatch(s, secretFlagRe); next != s {
+			s, changed = next, true
 		}
-		// Everything but the value is kept (the colon, the equals, the
-		// quotes): this rewrites a credential out of the line, not the line's
-		// shape.
-		return m[:g[4]] + Redacted + m[g[6]:g[7]]
-	})
-	s = secretAuthRe.ReplaceAllStringFunc(s, func(m string) string {
-		g := secretAuthRe.FindStringSubmatchIndex(m)
-		// g[4]:g[5] is the credential, the second group; the header name and
-		// the scheme in front of it are kept, so the line still reads as the
-		// request that was rejected rather than as a bare "[redacted]".
-		if g == nil || g[5]-g[4] < secretValueMin {
-			return m
+	}
+	if h.assign || changed {
+		if next := replaceAssign(s); next != s {
+			s, changed = next, true
 		}
-		return m[:g[4]] + Redacted
-	})
-	return secretPrefixRe.ReplaceAllString(s, Redacted)
+	}
+	if h.flagAuth || changed {
+		if next := replaceSubmatch(s, secretAuthRe); next != s {
+			s, changed = next, true
+		}
+	}
+	if h.prefix || changed {
+		s = secretPrefixRe.ReplaceAllString(s, Redacted)
+	}
+	return s
+}
+
+// replaceSubmatch replaces group 1 (g[4]:g[5]) of every match of re in s
+// with Redacted, keeping everything before it and dropping the rest of the
+// match, as the flag and Authorization passes do. A value shorter than
+// secretValueMin is left whole. No match returns s unchanged, so a line that
+// trips the prefilter on one pattern but matches none of the others (the
+// common case: five passes, usually one hit) pays no copy for the misses.
+func replaceSubmatch(s string, re *regexp.Regexp) string {
+	locs := re.FindAllStringSubmatchIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	redacted := false
+	for _, g := range locs {
+		if g[5]-g[4] < secretValueMin {
+			continue
+		}
+		b.WriteString(s[last:g[4]])
+		b.WriteString(Redacted)
+		last = g[5]
+		redacted = true
+	}
+	if !redacted {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// replaceAssign is replaceSubmatch for secretAssignRe, whose group 2 is the
+// optional closing quote after the value: everything but the value is kept,
+// so the quote survives the redaction.
+func replaceAssign(s string) string {
+	locs := secretAssignRe.FindAllStringSubmatchIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	redacted := false
+	for _, g := range locs {
+		if g[5]-g[4] < secretValueMin {
+			continue
+		}
+		b.WriteString(s[last:g[4]])
+		b.WriteString(Redacted)
+		if g[6] >= 0 {
+			b.WriteString(s[g[6]:g[7]])
+			last = g[7]
+		} else {
+			last = g[5]
+		}
+		redacted = true
+	}
+	if !redacted {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 // FirstLine is the first line of s with credentials stripped, for error text
@@ -305,20 +613,36 @@ func RedactSecrets(s string) string {
 // output that becomes an error string passes through it.
 func FirstLine(s string) string {
 	line, _, _ := strings.Cut(s, "\n")
-	return RedactSecrets(RedactUserinfo(line))
+	// RedactSecrets runs the userinfo pass itself before its other
+	// patterns, so the separate RedactUserinfo call here would repeat
+	// a regex over a line it already cleaned.
+	return RedactSecrets(line)
 }
 
 // CleanPATH filters a PATH string to absolute directories only, dropping empty
 // and relative segments so subprocesses never resolve binaries from the
 // working directory.
 func CleanPATH(raw string) string {
-	keep := make([]string, 0, 16)
-	for _, dir := range filepath.SplitList(raw) {
+	// One SplitList pass, not two: the entries kept here are the ones the
+	// dirty case joins, so a PATH with a relative or empty entry splits
+	// once instead of being scanned to prove it dirty and split again to
+	// filter it. When nothing was dropped the kept entries are raw's own
+	// entries, so the join is skipped and raw returns itself — the common
+	// launch case, and every memo fill after the first.
+	parts := filepath.SplitList(raw)
+	kept := parts[:0]
+	dropped := false
+	for _, dir := range parts {
 		if dir != "" && filepath.IsAbs(dir) {
-			keep = append(keep, dir)
+			kept = append(kept, dir)
+		} else {
+			dropped = true
 		}
 	}
-	return strings.Join(keep, string(os.PathListSeparator))
+	if !dropped && raw != "" {
+		return raw
+	}
+	return strings.Join(kept, string(os.PathListSeparator))
 }
 
 // defaultPathDirs are the absolute directories a process with no PATH falls
@@ -357,8 +681,22 @@ func defaultPath() string {
 	return strings.Join(dirs, string(os.PathListSeparator))
 }
 
+// absPATHMemo caches AbsPATH on its raw PATH and home directory inputs.
+// Either input changing is a different key, so a changed environment is
+// never answered from a stale memo. The mutex is load-bearing: ResolveMany
+// probes PATH concurrently from many goroutines on first use, and an
+// unguarded memo races read-against-write there.
+var absPATHMemo struct {
+	mu   sync.Mutex
+	warm bool // distinguishes a cold memo from one keyed on ("", "")
+	raw  string
+	home string
+	abs  string
+}
+
 // AbsPATH returns the environment's PATH filtered to absolute directories
-// only, or the system prefixes when nothing usable remains in it.
+// only, or the system prefixes when nothing usable remains in it. The result
+// is memoized on the raw PATH and home directory inputs (absPATHMemo).
 //
 // The fallback lives here rather than in one caller because PATH is resolved
 // for every executable this process launches, and the rule has to be the same
@@ -367,27 +705,15 @@ func defaultPath() string {
 // "git is not available", which reads as a broken install rather than a
 // missing variable.
 //
-// The answer is memoized on the raw PATH and $HOME inputs (absPATHMemo
-// below), like the agent resolve memo keyed on the same PATH: recomputing
-// it splits and rejoins the whole PATH for every git and agent launch and,
-// when PATH is empty, stats every fallback directory under $HOME. Either
-// input changing is a different key, so a changed environment is never
-// answered from a stale memo. The mutex is load-bearing: ResolveMany
-// probes PATH concurrently from many goroutines on first use, and an
-// unguarded memo races read-against-write there.
-var absPATHMemo struct {
-	mu   sync.Mutex
-	raw  string
-	home string
-	abs  string
-}
-
+// The answer is memoized like the agent resolve memo keyed on the same PATH:
+// recomputing it splits and rejoins the whole PATH for every git and agent
+// launch and, when PATH is empty, stats every fallback directory under $HOME.
 func AbsPATH() string {
 	raw := os.Getenv("PATH")
 	home, _ := os.UserHomeDir()
 	absPATHMemo.mu.Lock()
 	defer absPATHMemo.mu.Unlock()
-	if raw == absPATHMemo.raw && home == absPATHMemo.home {
+	if absPATHMemo.warm && raw == absPATHMemo.raw && home == absPATHMemo.home {
 		return absPATHMemo.abs
 	}
 	abs := CleanPATH(raw)
@@ -397,13 +723,34 @@ func AbsPATH() string {
 		// that produced it.
 		abs = CleanPATH(defaultPath())
 	}
+	absPATHMemo.warm = true
 	absPATHMemo.raw, absPATHMemo.home, absPATHMemo.abs = raw, home, abs
 	return absPATHMemo.abs
+}
+
+// absPATHEnvMemo caches AbsPATHEnv on the raw environment, like
+// gitEnvMemo caches its overlay on os.Environ. Every subprocess launch
+// rebuilds this slice (an Environ copy plus a PATH-prefix scan and a
+// string concat per PATH entry); the result is a pure function of env and
+// the memoized AbsPATH, so an unchanged environment reuses it. Callers get
+// a clone: EnvIn filters the returned slice in place (env[:0]), and
+// handing the memoized slice out would let that rewrite and retention
+// corrupt the cache entry other launches read.
+var absPATHEnvMemo struct {
+	mu   sync.Mutex
+	raw  []string
+	env  []string
+	warm bool
 }
 
 // AbsPATHEnv returns the current process environment with PATH replaced by AbsPATH.
 func AbsPATHEnv() []string {
 	env := os.Environ()
+	absPATHEnvMemo.mu.Lock()
+	defer absPATHEnvMemo.mu.Unlock()
+	if absPATHEnvMemo.warm && slices.Equal(absPATHEnvMemo.raw, env) {
+		return slices.Clone(absPATHEnvMemo.env)
+	}
 	abs := AbsPATH()
 	out := make([]string, 0, len(env)+1)
 	seen := false
@@ -418,7 +765,8 @@ func AbsPATHEnv() []string {
 	if !seen {
 		out = append(out, "PATH="+abs)
 	}
-	return out
+	absPATHEnvMemo.raw, absPATHEnvMemo.env, absPATHEnvMemo.warm = env, out, true
+	return slices.Clone(out)
 }
 
 // EnvIn is AbsPATHEnv for a child whose working directory is dir, with PWD
@@ -451,22 +799,35 @@ func EnvIn(dir string) []string {
 // pin nothing: the ambient entry has to be dropped for the pin to be the
 // one the child reads.
 func OverlayEnv(extra []string) []string {
-	env := AbsPATHEnv()
+	return OverlayOn(AbsPATHEnv(), extra)
+}
+
+// OverlayOn returns env with every entry for a key in extra replaced by
+// extra's own value, appended where env carries none. The result never
+// aliases env: callers filter or extend the returned slice in place
+// (EnvIn), so handing env itself back on the empty-extra path would let
+// one caller's rewrite corrupt the slice another still holds.
+func OverlayOn(env, extra []string) []string {
 	if len(extra) == 0 {
-		return env
+		return slices.Clone(env)
 	}
-	drop := make(map[string]struct{}, len(extra))
-	for _, kv := range extra {
-		key, _, _ := strings.Cut(kv, "=")
-		drop[key] = struct{}{}
+	// A set, not a slice scan: this runs per git launch (gitEnv and
+	// mergeGitEnv overlay AbsPATHEnv on every gitx exec), so the per-entry
+	// Contains was O(|env| x |extra|) with the inner scan re-walking the
+	// pin list for every environment entry. The set also collapses a
+	// repeated key in extra to one drop test; the append below still
+	// carries extra verbatim.
+	keys := make(map[string]bool, len(extra))
+	for _, e := range extra {
+		k, _, _ := strings.Cut(e, "=")
+		keys[k] = true
 	}
 	out := make([]string, 0, len(env)+len(extra))
 	for _, kv := range env {
 		key, _, _ := strings.Cut(kv, "=")
-		if _, ok := drop[key]; ok {
-			continue
+		if !keys[key] {
+			out = append(out, kv)
 		}
-		out = append(out, kv)
 	}
 	return append(out, extra...)
 }
@@ -524,6 +885,9 @@ func LookPathIn(path, name string) string {
 func ShQuote(s string) string {
 	if s == "" {
 		return "''"
+	}
+	if !strings.Contains(s, "'") {
+		return "'" + s + "'"
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

@@ -50,29 +50,64 @@ func journalPath(runID string) string {
 
 // quarantine moves one pruned journal out of the listing and into pruned/.
 //
-// A rename, not a copy: it is the same filesystem, the listing loses the run
-// at once, and a crash leaves the journal in one directory or the other
-// rather than half of it. Both directories are synced, since neither the
-// removal nor the arrival is recorded anywhere else.
+// A link plus an unlink of the source, not a copy: it is the same
+// filesystem, the listing loses the run at once the second step lands, and
+// a crash leaves the journal under one name or both rather than half of
+// it. Both directories are synced, since neither the removal nor the
+// arrival is recorded anywhere else.
 //
-// The rename is refused when the destination already holds this run's
-// journal: os.Rename would replace it, and the run the quarantine kept would
-// be the copy that just arrived -- possibly the shorter one, possibly a
+// The move is refused when the destination already holds this run's
+// journal: replacing it would make the copy that just arrived the one the
+// quarantine kept -- possibly the shorter one, possibly a
 // stray filed where the id does not name, while a live journal is appended
 // to under the stated id. Prune already moves the run's listed copy first
 // (allJournals dedupes by id); a second copy that arrives at this path is
 // the same run by the id-is-the-key rule, so dropping it loses no run.
+//
+// Only a regular file there earns that duplicate drop, though. A symlink,
+// a FIFO, or a directory planted at the destination is not this run's
+// journal, and dropping the listed copy into it would lose the run while
+// the planted node stays: the quarantine would hold a link to somewhere
+// else and the listing would have lost its only real copy. Anything but a
+// regular file is refused and the source stays.
+//
+// The check and the move are one atomic step, not Lstat then Rename: a
+// copy planted at dst between the two would be silently replaced by
+// Rename, which does not refuse an existing destination. Link refuses
+// EEXIST instead, so the loser falls through to the duplicate handling
+// (or the non-regular refusal) with the held copy intact. Link + unlink
+// of the source is the same one-inode move Rename made, synced the same
+// way; the unlink follows the link, so a crash leaves the journal under
+// both names or only the destination, never nowhere.
 func quarantine(runID, path string) error {
 	dst := quarantinePath(runID)
 	if err := gauntlethome.MkdirAllPrivateDurable(filepath.Dir(dst)); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(dst); err == nil {
+	if fi, err := os.Lstat(dst); err == nil {
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("quarantine destination %s is not a regular file", dst)
+		}
 		return removeQuarantineDuplicate(path)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err := os.Rename(path, dst); err != nil {
+	if err := os.Link(path, dst); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			// Planted between the check and the link: judge it by the
+			// same rule the check above applied.
+			fi, lerr := os.Lstat(dst)
+			if lerr != nil {
+				return err
+			}
+			if !fi.Mode().IsRegular() {
+				return fmt.Errorf("quarantine destination %s is not a regular file", dst)
+			}
+			return removeQuarantineDuplicate(path)
+		}
+		return err
+	}
+	if err := os.Remove(path); err != nil {
 		return err
 	}
 	if err := gauntlethome.SyncDir(filepath.Dir(dst)); err != nil {
@@ -95,54 +130,57 @@ func removeQuarantineDuplicate(path string) error {
 // copiesByID groups every journal file under root by run id, in walk order
 // (top of root, then shards in ReadDir order). Callers with many ids to look
 // up walk once here rather than re-walking the tree per id: a prune that
-// evicts past the window paid a full tree read per run. A partial walk is an
-// error: these callers remove or rename the copies they see.
-func copiesByID(root string) (map[string][]namedJournal, error) {
-	all, err := walkShards(root, journalsInDir)
-	if err != nil {
-		return nil, err
-	}
+// evicts past the window paid a full tree read per run. A walk error leaves
+// the batch it read; callers fall back to the copy they already hold.
+func copiesByID(root string) map[string][]namedJournal {
+	all, _ := walkShards(root, journalsInDir)
 	byID := make(map[string][]namedJournal, len(all))
 	for _, j := range all {
 		byID[j.id] = append(byID[j.id], j)
 	}
-	return byID, nil
+	return byID
 }
 
 func quarantineCopies(runID string) ([]namedJournal, error) {
-	byID, err := copiesByID(prunedDir())
-	if err != nil {
-		return nil, err
-	}
-	return byID[runID], nil
+	return copiesByID(prunedDir())[runID], nil
 }
 
 // trimQuarantine deletes the quarantines a keep no longer covers, oldest
 // first, so the directory is bounded by the same number the listing is. The
-// caller holds the index lock. It returns how many it unlinked, which is the
-// only count of history the tree deleted outright: unlike a run moved into
-// the quarantine, an evicted one is gone from the machine.
+// caller holds the index lock. It returns how many runs it unlinked, which is
+// the only count of history the tree deleted outright: unlike a run moved
+// into the quarantine, an evicted one is gone from the machine. A run held
+// as several copies counts once, the one-entry-per-id rule the listing and
+// the keep window apply, so duplicate copies never inflate the loss.
 //
 // After the unlinks, each directory that lost a copy is synced once, so an
 // evicted run stays evicted: a removal the filesystem has not recorded comes
 // back after a power cut, and a run the bound was supposed to drop reappearing
 // in the quarantine is a bound that does not hold.
 func trimQuarantine(keep int) (int, error) {
-	held, err := listQuarantined()
+	if keep < 0 {
+		keep = 0 // a negative keep covers nothing: evict all, never slice held[keep:]
+	}
+	// One walk serves the listing and the duplicate grouping alike:
+	// listQuarantined then copiesByID re-read the whole pruned/ tree
+	// (every shard's ReadDir plus a stat per entry) a second time to
+	// recover copies the listing had already dropped. sortNewestFirst
+	// dedupes in place over its own backing, so all still holds every
+	// copy for the grouping below.
+	all, err := walkShards(prunedDir(), journalsInDir)
 	if err != nil {
 		return 0, err
 	}
+	held := sortNewestFirst(all)
 	if len(held) <= keep {
 		return 0, nil
 	}
-	// Every copy of an evicted run goes: listQuarantined dedupes by id, so
+	// Every copy of an evicted run goes: held dedupes by id, so
 	// unlinking only the listed copy would leave its duplicates behind,
 	// past every keep, and the next trim would count the run as held again.
-	// One grouped walk serves every id: asking per run re-read the whole
-	// pruned/ tree per eviction.
-	byID, err := copiesByID(prunedDir())
-	if err != nil {
-		return 0, err
+	byID := make(map[string][]namedJournal, len(all))
+	for _, j := range all {
+		byID[j.id] = append(byID[j.id], j)
 	}
 	touched := make(map[string]struct{}, 4)
 	evicted := 0
@@ -151,6 +189,7 @@ func trimQuarantine(keep int) (int, error) {
 		if len(copies) == 0 {
 			copies = []namedJournal{q}
 		}
+		removed := false
 		for _, copy := range copies {
 			// A file already gone was destroyed by something else, and the
 			// caller warns about permanent loss, so it does not enter the
@@ -162,8 +201,11 @@ func trimQuarantine(keep int) (int, error) {
 				}
 				return evicted, err
 			}
-			evicted++
+			removed = true
 			touched[filepath.Dir(copy.path)] = struct{}{}
+		}
+		if removed {
+			evicted++
 		}
 	}
 	// One sync per directory that lost a copy, after every unlink: syncing

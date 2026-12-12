@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // CHANGELOG.md states the consumer contract: the run journal's event
@@ -63,5 +64,29 @@ func TestJournalEventKindsAreDocumented(t *testing.T) {
 		if !strings.Contains(text, "`"+kind+"`") {
 			t.Errorf("docs/RUNS.md does not document the %q event; the run journal's event stream is consumer contract API", kind)
 		}
+	}
+}
+
+// A handoff written by another binary carries commit counters as plain
+// ints: a negative must not subtract, and MaxInt plus one must saturate.
+func TestSeedSaturatesCommitCounters(t *testing.T) {
+	st := NewStats(time.Time{}, nil)
+	st.Seed(nil, -5, -1)
+	if st.CommitRuns() != 0 || st.CommitFails() != 0 {
+		t.Fatalf("negative seed counters = %d/%d, want 0/0", st.CommitRuns(), st.CommitFails())
+	}
+	st.Seed(nil, 3, 2)
+	if st.CommitRuns() != 3 || st.CommitFails() != 2 {
+		t.Fatalf("seeded counters = %d/%d, want 3/2", st.CommitRuns(), st.CommitFails())
+	}
+	maxInt := int(^uint(0) >> 1)
+	total := maxInt
+	addSaturating(&total, 1)
+	if total != maxInt {
+		t.Fatalf("addSaturating(MaxInt,1) = %d, want MaxInt", total)
+	}
+	addSaturating(&total, -1)
+	if total != maxInt {
+		t.Fatalf("addSaturating(MaxInt,-1) = %d, want MaxInt unchanged", total)
 	}
 }

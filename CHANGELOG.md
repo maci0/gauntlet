@@ -25,35 +25,507 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 ### Added
 
 - `gauntlet web [--port N] [--host IP] [--json]` serves the browser UI on loopback (`docs/WEB.md`), in two modes. Configure is built on the picker's argv rules: a flat Reviews list (one row per review, set chips to narrow it, Select all shown / Clear all shown, a detail column with a plain-language line, membership, and the exact prompt preview, and a file-signal suggest preview), an Agents table with each agent's logo and model/effort pins, and one Options page where every option carries its flag and a sentence on what it does, with the options that remove a protection in a red Fewer safeguards box. A pinned launch bar says in one sentence what the run will do beside the live argv preview, with Dry run and single-flight Start run through the same flag parser and run path as the CLI; Start run asks for confirmation first when more than 30 reviews are selected, `--no-sandbox` or `--yolo` is on, or the run pushes or opens pull requests. Run streams the run over SSE: progress against the scheduled total, finished/failed/running counts, an agents table whose columns hold their place and whose logos move only while that agent works, review outcomes, and the feed, with failures in red and progress in the tab title, plus Pause (holds new reviews while running ones finish), Resume, Finish current reviews, and a two-click Stop. Counts and the progress bar animate to each reported value; `prefers-reduced-motion` turns the motion off. The bind is one concrete IP, never a wildcard or a name (default `127.0.0.1`; `--port` default `0` picks a free port); the printed URL carries a one-time token exchanged for an HttpOnly cookie, and every API route passes a Host-header fence before auth, so the surface that launches agents answering HTTP stays local. The page loads nothing from the network. Startup opens the browser at the token URL by default; `--no-open`, like `--json`, suppresses it. Review search is semantic over a curated per-review vocabulary (try “ui appearance” or “batch performance”). A Target branch selector shows the exact worktree-plus-command lines for reviewing another branch and blocks Start run while a non-current branch is targeted.
+- `memory-review` checks data layout, access patterns, allocation churn,
+  retained buffers and peak memory in `standard`, `frontend`, `backend`,
+  `cpu-performance`, `3d-graphics` and `game-development`.
+
+### Fixed
+
+- `gauntlet update` and `--auto-update` no longer stop at the GitHub API's
+  unauthenticated rate limit (60 requests an hour per address): on a 403 or
+  429 they read the latest tag from the `github.com` `releases/latest`
+  redirect and fetch the asset and `checksums.txt` from that tag's download
+  URLs, verified the same way.
+- Loading agent definitions from the definitions file twice in one process no longer refuses by case-clash with itself: an unchanged file is a no-op reload, a changed file replaces its previous definitions atomically (a rejected new file leaves the previous ones registered), and deleting the file unregisters them. A long-lived process that validates argv repeatedly — the web server — depended on this.
+- Retrying the upstream merge after its commit already landed no longer fails the run: with no merge in progress and nothing staged, the merge commit is a no-op success, so a lost response or a crash before the fast-forward converges instead of re-reporting a landed merge as failed.
+- Run token, reasoning, and line totals now saturate at the journal's plausible bound on 64-bit builds. The bound was read as `math.MaxInt` there, so an implausible figure in a journal row could push a total past it instead of being held.
+
+## 1.62.0
 
 ### Changed
 
+- The site's logos and mark draw their lower blade row once, as a mirrored
+  `<use>` of the upper row, instead of spelling the mirrored facets twice:
+  each logo drops from 2,975 to 2,257 bytes (871 to 785 gzipped) on a
+  first paint that downloads the scheme's logo, with no change to the
+  rendered marks. The same marks now draw one blade once and `<use>` it
+  across the row instead of spelling each blade's facets at its offset:
+  each logo drops to 1,640 bytes (691 gzipped), the mark to 1,455 (584),
+  and the icon likewise, with no change to the rendered marks, and the
+  site's first paint — document, wordmark and favicon mark, 3,890
+  gzipped bytes — is budgeted in `TestSiteCriticalPathStaysInOneCongestionWindow`.
+- The logos and mark no longer carry a `<desc>` no `<img>` consumer can
+  reach, since the `alt` on the page's `<img>` is the name a reader hears:
+  each logo drops by 112 bytes (64 gzipped) and the mark by 128 (70),
+  putting the first paint at 3,778 gzipped bytes, with no change to the
+  rendered marks.
+- The site's dashboard screenshot is offered as AVIF ahead of the lossless
+  WebP twins, smaller at every width (18,578 vs 27,350 bytes at 928w,
+  45,386 vs 67,694 at 1856w, 53,791 vs 62,260 at 2574w) at about 48 dB
+  PSNR against its PNG, so a browser that decodes AVIF downloads fewer
+  bytes below the fold and the rest keep the pixel-identical WebP.
+- The README's dashboard and launcher screenshots are offered as AVIF
+  ahead of their lossless WebP twins, as the site's already were, smaller
+  at the 900/1800 widths a visitor downloads (18,008 vs 28,304 bytes for
+  the dashboard at 900w, 18,438 vs 30,612 for the launcher) at a mean
+  channel difference under 1 against the PNG, so an AVIF-capable browser
+  downloads fewer bytes below the fold and the rest keep the
+  pixel-identical WebP. The README wordmark now declares
+  `fetchpriority="high"`, as the site's does, so the first paint does
+  not queue behind the below-fold screenshots.
+
+### Fixed
+
+- On arm64 (Apple silicon, Linux arm64) elapsed times read back from the
+  journal, the run report, and the dashboard could land a nanosecond or two
+  off the duration the writer measured: the seconds-to-duration conversion
+  now rounds the product before rounding to the nanosecond.
+- The Makefile pins work under GNU make 3.81, the `/usr/bin/make` macOS
+  ships: it read `override export X := v` as a variable named `export X`,
+  so no pin reached a recipe and every test target stopped in
+  `test-tmpdir` on an empty `UV_CONFIG_FILE`.
+- `make test`/`test-pkg`/`test-fast`, `make bench`, and `make cover` now
+  refuse `-asmflags`, `-pgo`, `-overlay`, and `-buildmode` beside a speed
+  figure (or as a covered/timed build change) at run time, not only in
+  the text model: the shell guards in `RUN_TESTS`, `bench`, and `cover`
+  matched `-gcflags`/`-ldflags`/`-toolexec` but never those four, so
+  `make test-pkg TESTFLAGS='-pgo=off -bench=.'` timed the unoptimized
+  fallback as the shipped program. `gauntlet version` also names a
+  recorded `asmflags=…` and scoped-coverage flags (`coverpkg`,
+  `covermode`, `coverbindir`, `coverprofile`) beside the figure; `-pgo`
+  and `-overlay` stamp no setting, so the guards refuse them instead.
+- The scripts job and the dist jobs' short steps (`make smoke`, the sbom
+  presence check) now print a start/wall line per step, on failure as well
+  as on success, like the Go gate's stamped steps: they ran as one-line
+  `run:` steps with no recorded time, so a slow or failing scripts leg left
+  no per-step time to read. Each captures its status, prints elapsed
+  unconditionally, and exits with it; the shell script lint folds its
+  shellcheck, node drift, and `node --check` statuses into the same shape
+  instead of exiting early on drift.
+  `TestScriptsStepsAreStampedLikeTheGoGate` pins it.
+- Every stamped CI gate step (`make check`, `test`, `cover`, `artifacts`,
+  `repro`, the `vulnscan` scan, and now every scripts-job step — the ruff,
+  ty, and yamllint resolutions, both shell lints, the shell script lint,
+  and `site-check` — plus the dist jobs' `smoke` and `sbom.json` checks)
+  now prints its elapsed time on failure as well as on success: the steps
+  ran under `bash -e`, so a failing command stopped the body before its
+  elapsed echo, and the failed run — the one whose time matters most —
+  kept no start/wall record. Each step captures the status, prints
+  elapsed unconditionally, and exits with it;
+  `TestCoverLogIsUploadedFromTheLegThatRunsCover` pins the shape for
+  every stamped step, multi-command bodies included.
+- `make dist` now reads each asset's link hardening back out of its own
+  headers — a non-executable `GNU_STACK` and no `PT_INTERP` on Linux (the
+  static link the musl claim rests on), `MH_PIE` on Darwin — instead of
+  trusting the recorded `-buildmode`, which a Linux PIE satisfies while
+  still naming a glibc loader; and `gofmt` resolves from the pinned
+  toolchain root the guarded probe exports, so a hostile `GOROOT` in the
+  environment or the `go env` file can no longer choose the formatter
+  `make check` and `make fmt` run. The shared test scratch directory is
+  created owner-only (`0700`) instead of under the ambient umask.
+- `make check` passes on a clean tree again: the `go fix` rewrites it
+  reports (`max`/`min` in `readCapped`, `WaitGroup.Go` in the module-graph
+  test) are applied, and the exec tests now write the race-guarded
+  `setDrainGrace`/`setMaxLineBytes` setters the helpers were added for, so
+  the pinned staticcheck no longer flags them unused. `make help` also
+  drops its ANSI colour when stdout is not a terminal or `NO_COLOR` is
+  set, so a piped or captured listing carries no escape bytes.
+- The scripts gate (`make check-scripts`, CI's scripts job) passes on its
+  own terms again: the two ruff findings and the two over-length workflow
+  lines it reported are fixed in the code rather than by raising a cap,
+  and the README's fenced `sh` blocks — install snippet included — are
+  now shellchecked by a new `check-readme-shell` target both gates run,
+  where no lint read them before.
+- Table cells exactly as wide as their column print whole instead of losing
+  their last character to an ellipsis.
+- The unwritable-cache refusals in `make doctor`, `toolchain-min`, `tidy`,
+  `staticcheck`, and `vuln` no longer advise `go env -w`: the Makefile
+  exports `GOENV=off`, so that write never reached the next probe and the
+  named remedy left the failure in place. Each message names only the
+  environment-variable override that takes effect.
+- One oversized journal event or index row no longer hides a whole run:
+  the journal writer turns an event past its line bound away alone
+  (counted, and named at Close) instead of writing a line every reader
+  refuses, and the index writers refuse an oversized row the same way;
+  readers skip a pre-existing oversized line or row whole, so the runs
+  around it still list, rebuild, and prune.
+- `make check` passes again: two unreachable helpers (`prefixFor`,
+  `helpMotionSeg`) and one `strings.Index` comparison the pinned
+  staticcheck simplification flagged made `staticcheck -checks=all` red
+  on a clean tree under all three tag sets.
+- `make install` now fails when it cannot digest the binary it replaces:
+  the hash was piped through `cut`, and POSIX sh without `pipefail`
+  reports only `cut`'s exit, so a failed `sha256sum` wrote an empty
+  `.previous.sha256` and the install continued over an unverifiable
+  rollback copy. `make help` checks `grep` the same way instead of
+  piping it into `awk`, and the toolchain refusal no longer advises
+  `GOTOOLCHAIN=auto`, which the Makefile's `override` pin to `local`
+  defeats on the command line and in the environment alike.
+- `gauntlet version` now names a recorded experiment set (`experiments=…`)
+  beside the other build-mode settings, so a figure taken from a binary
+  built with a non-baseline `GOEXPERIMENT` no longer reads alike as a
+  plain release figure; `make smoke` compares the same segment. It likewise
+  names a recorded FIPS selection (`fips140=…`): `GOFIPS140=off` records no
+  line, but `inprocess` or a pinned module version stamps the module it
+  selects, so that build no longer reads alike as the shipped off build.
+- The `vulnscan` workflow's path filter now also covers `.go-version`, which
+  carries the same toolchain pin as the Makefile, so a bump there triggers
+  the scan rather than waiting for the weekly run.
+- `make check-scripts` is green again: `fast_picks` in
+  `scripts/suggest-calibrate.py` had grown past ruff's complexity and
+  nesting limits, so the documented pre-push gate failed on a clean clone.
+  The header parse is now in `claimed_count` and `parse_suggest_output`.
+- `make setup` gates on `make doctor-core` (only what build and
+  `test-pkg` need) instead of the whole-machine `make doctor`, so a
+  machine missing only a screenshot browser, ImageMagick, or the
+  script-lint tools still gets a first build and a green package run.
+- The build pins now hold on the command line as well as in the environment:
+  every Makefile pin is overridden and exported, `GOOS`/`GOARCH` are unexported
+  and cleared in `make build`, and `GO111MODULE=on` plus the toolchain's own
+  `GOROOT`, `UV_PYTHON`, and `NODE_OPTIONS` are closed, so
+  `make build GOEXPERIMENT=loopvar`, an ambient `GOROOT`, or
+  `GO111MODULE=off` can no longer change the binary or break the build
+  under the same command.
+- The SBOM inventory's license lookup closed the same toolchain pins the
+  Makefile closes (`GO111MODULE`, `GOROOT`, `GOEXPERIMENT`, `GOFIPS140`)
+  out of its `go list` child, so an ambient value cannot repoint the graph
+  the release inventory records; `make repro` likewise names a failed SBOM
+  generation instead of letting the comparison run over stale output.
+- The history prune now also drops index rows naming no journal under `runs/`
+  (and id-less rows) on a within-bound prune that moves nothing, so `gauntlet
+  runs` and doctor stop reporting a disagreement no listing can repair. It
+  likewise drops a duplicate row for a run whose journal is present, keeping
+  the newest row, instead of copying the twin forward on every prune.
+- A run summary whose thinking tokens exceed its total tokens now clamps
+  thinking to the total on read and on write, so a corrupt row cannot report
+  a reasoning share above 100%.
+- A run summary whose review total disagrees with its status buckets now
+  derives the total from the buckets on read and on write, so a corrupt or
+  hand-edited index row cannot print a total no column explains.
+- The token telemetry and run journal docs now match the code: gauntlet
+  registers custom agents' transcript roots with `RegisterSpec` rather than
+  loading `agents.json` through `agentusage`, and the journal omits the
+  high-volume `output` and `usage` events.
+- The design doc now names Landlock ABI 9 (`LANDLOCK_ACCESS_FS_RESOLVE_UNIX`)
+  beside ABIs 1, 2, 3 and 5, and the CLI reference now places the effective
+  seed after the run banner rather than as the first line.
+
+### Added
+
+- `make setup`: one fresh-clone entry point running `make doctor-core`,
+  `make build`, and `make test-pkg PKG=./internal/prompt`, so a missing
+  prerequisite is named before anything builds.
+- Every `ci.yml` test leg now keeps its per-package times: `make test` (and
+  its `test-pkg`/`test-fast` forms) writes `dist/test.log` beside `make
+  cover`'s `dist/coverage.log`, and the workflow uploads each leg's log as a
+  `gate-timings` artifact named by leg, so the macOS and bare/notoktop legs
+  leave a record a later run can read instead of dying with their runners.
+  Every gate step also prints its start and elapsed time in its own output
+  (`make check` per failing leg and on success, the workflow's
+  `check`/`test`/`cover` steps), and each leg ends with a gate-timings
+  summary naming the kept log or stating that none was written, so a slow
+  `check` and a missing record show in the leg that produced them. The
+  remaining long steps (`artifacts` and `repro` on both dist jobs, the
+  advisory scan) stamp the same way, and `make check` stamps its gofmt
+  and empty-package exits too; its stamp now lives in the test scratch
+  directory keyed by checkout (`check-started-<cksum>`), not a shared
+  `/tmp` file two parallel checks in different trees could stamp over.
+
+## 1.61.2
+
+### Fixed
+
+- The release build checks the full build mode the binary reports; 1.61.0
+  and 1.61.1 failed that check and published no binaries. `gauntlet
+  version` now names the link mode (`buildmode=exe` or `buildmode=pie`)
+  beside the other recorded settings, and `make smoke` compares that
+  full mode instead of demanding a bare `(plain)` no binary built with
+  recorded settings ever printed.
+- An index rewrite now records its generation counter before replacing the
+  index, and a counter that cannot be read or written aborts the rewrite
+  with the old index untouched instead of landing new rows beside a stale
+  counter peers still trusted.
+- `make staticcheck` and `make vuln` now name the pinned Go release for the
+  tool they fetch with `go run`, so a newer local toolchain no longer runs
+  those checks with a compiler the pin never ran. `scripts/shots.sh` pins
+  its renderer's interpreter from `.python-version` and isolates the
+  `uv run`, so the checked-in screenshots no longer follow the maintainer's
+  Python or project. Every workflow's `setup-uv` step is held to one
+  action commit by `TestUvStepsPinOneActionCommit`.
+- `make check-scripts` and `make site-check` now resolve their pinned
+  tools from the named PyPI and npm registries, ignoring ambient index
+  and config state, and both script headers pin the `.python-version`
+  interpreter patch instead of a floor, so a direct `uv run` of
+  `suggest-calibrate.py` or the screenshot renderer uses the declared
+  interpreter.
+- A run summary now writes its counts clamped at zero, as readers already
+  expected, instead of persisting a negative tally a handoff supplied.
+
+## 1.61.1
+
+### Security
+
+- Release binaries are built with Go 1.27.5, which fixes GO-2026-7052 in
+  `net/http` reached through the update check.
+
+## 1.61.0
+
+### Added
+
+- Prometheus metrics, on by default: a review run serves
+  `http://127.0.0.1:9464/metrics` (text format 0.0.4) with
+  `gauntlet_tokens_total`, `gauntlet_reviews_total`,
+  `gauntlet_review_duration_seconds`, `gauntlet_reviews_in_flight`, and
+  `target_info`. `OTEL_EXPORTER_PROMETHEUS_PORT` moves it, and
+  `OTEL_EXPORTER_PROMETHEUS_HOST` is refused: the endpoint is loopback only.
+  `OTEL_METRICS_EXPORTER` takes a comma list of `prometheus` (this
+  endpoint), `otlp` (the push), or `none` alone; unset means both.
+  `OTEL_TRACES_EXPORTER` takes `otlp` (the default) or `none`. Any other value
+  is a startup error. A port already taken is a warning, and the run goes on
+  without the endpoint.
+
+### Changed
+
+- `OTEL_LOGS_EXPORTER` and the `OTEL_EXPORTER_OTLP_LOGS_*` variables are left
+  to the agents instead of failing startup.
+
+### Fixed
+
+- The Linux sandbox asks for Landlock's unix-socket right only on ABI 9
+  kernels; ABI 6 to 8 kernels refused the ruleset.
+- A `notoktop` build no longer refuses every command over the shipped agent
+  definitions that name transcript roots.
+- An untracked nested repository no longer fails the changed-lines sample.
+
+## 1.60.0
+
+### Added
+
+- OpenTelemetry export: with `OTEL_EXPORTER_OTLP_ENDPOINT` set, a review run
+  pushes OTLP/HTTP JSON spans (`gauntlet run`, and `invoke_agent {agent}` per
+  review attempt) and the `gauntlet.tokens`, `gauntlet.reviews`, and
+  `gauntlet.review.duration` metrics. `OTEL_EXPORTER_OTLP_HEADERS`,
+  `OTEL_EXPORTER_OTLP_PROTOCOL` (`http/json` only), `OTEL_SERVICE_NAME`,
+  `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SDK_DISABLED`, and
+  `OTEL_METRIC_EXPORT_INTERVAL` are read; any other `OTEL_EXPORTER_OTLP_*` or
+  `OTEL_*_EXPORTER` variable is a startup error. A valid `TRACEPARENT` (with
+  `TRACESTATE`) parents the run, and each review agent gets a `TRACEPARENT`
+  naming its review span. Unset, nothing is exported and no connection is
+  made.
+
+### Changed
+
+- `make shots` now refuses to run without ffmpeg instead of warning and
+  exiting zero beside stale WebP twins, `.go-version` is held to
+  `GO_VERSION` by `TestGoVersionPinMatchesCI`, and the restore drill's
+  nested build pins the toolchain environment the Makefile closes.
+- The environment overlay now lives once in `runx.OverlayOn`, which
+  `gitx`'s environment uses to replace ambient entries instead of
+  appending pins behind them.
+- `make dist` now verifies each asset's recorded `CGO_ENABLED=0`,
+  `-trimpath=true`, and build-tag set alongside its platform and build
+  mode, `make repro`'s second copy now builds with no ambient
+  `SOURCE_DATE_EPOCH` and reset file mtimes (and `checksums.txt` is
+  written under `LC_ALL=C` in both `artifacts` and `repro`), the Python
+  pin is a full patch version in `.python-version` and CI, and the CI
+  scripts job fails when the runner image's Node drifts from its pin
+  instead of floating silently.
+- `ty check` now runs every rule at error in `make check-scripts` and CI,
+  instead of the default mix where 53 rules only warned or never fired, and
+  `make check-scripts` and the CI scripts job dry-run the site config with
+  the pinned wrangler, so a config it rejects fails the pull request rather
+  than the deploy.
+- Ruff's `COM` (trailing commas) is now selected for `scripts/` in
+  `make check-scripts` and CI: it was omitted on the premise that
+  `ruff format` already settles trailing commas, but at 100 columns the
+  formatter reflows six multi-line calls one argument per line and drops
+  the trailing comma that layout implies, leaving the omission's premise
+  false and the drift invisible. The scripts now carry the commas and
+  pass the formatter with them.
+- Ruff's preview rules now run for `scripts/` (`preview = true`, with the
+  `DOC` category selected) in `make check-scripts` and CI: `DOC` was
+  deliberately left out because it exists only under preview, and
+  preview was never enabled, so undocumented returns and raised
+  `SystemExit`s in the maintainer scripts merged silently. The scripts
+  now document their returns and raises, and pass the full preview set
+  except `PLR0914` and `S404`, each ignored by code for the one file
+  whose shape raises it.
+
+### Fixed
+
+- `make doctor` and `make build` now probe the Go build cache: an unwritable
+  `GOCACHE` passed doctor and failed the first build with 'failed to
+  initialize build cache' and no named fix; both now report the path and the
+  `GOCACHE` override.
+- A speed flag beside `-ldflags` or `-toolexec` in `TESTFLAGS` is now
+  refused at run time like `-gcflags`: `make test*` and `make cover` guards
+  passed a stripped or tool-wrapped build beside `-bench` while the
+  shipped-mode guard already refused it, `make cover` now refuses such a
+  build changer beside `-coverprofile`, and `make bench` refuses any
+  command-line `TESTFLAGS` by name (its forwarded line never carried them,
+  so a figure read as the named build while timing the plain one).
+- The run-history counts now count a run once: a second `index.jsonl` row
+  for one run (a Close retried after a crash, a backup restored over a
+  live tree) no longer inflates `rows` past what a listing can show, and
+  negative counts in a persisted summary row read back as zero (a
+  negative exit code as unknown) instead of printing as negative
+  failures or tokens.
+- Every declared test is now checked to be collected by a gate-run test
+  binary (`TestEveryDeclaredTestIsCollected`), and the screenshot render
+  goes through `make test-pkg` so a skipped or deselected render fails
+  instead of rasterizing stale frames: a test behind a build tag no gate
+  runs, or a render `go test` selected nothing for, previously passed
+  green while running nowhere.
+- The CI `test` job now prints, in every matrix cell it skips, what was
+  skipped and where it runs instead (`make check` on the sqlite leg, `make
+  cover` on linux/sqlite, the coverage floor on linux/sqlite), and `make
+  cover` keeps its run log with the per-package times instead of deleting
+  it, so a skipped leg and a slow package both leave a record.
+- `make test`, `make test-pkg`, `make test-fast`, and `make cover` now keep
+  the log holding per-package times on every exit (a failed or
+  empty-selection run kept none before), stamp elapsed seconds and the
+  start time onto it, and CI uploads the linux/sqlite coverage log as a
+  `gate-timings` artifact even on failure, so a slow or failing package
+  leaves a record a later run can read; `make bench` stamps its log's
+  elapsed time on its success exit. The `vulnscan` path filter now names
+  the whole `.github/workflows/` directory, so a new workflow carrying a
+  toolchain pin triggers the scan instead of narrowing it by omission.
+- The site's entry document now carries its revalidation policy at `/` as
+  well as `/index.html`, and the page preloads the wordmark its colour
+  scheme selects at high fetch priority, so a first visit neither serves
+  the document on the platform default nor waits a round trip, or a
+  default-priority queue behind the below-fold screenshot, for the first
+  paint's image.
+- The README screenshots now serve 900/1800px variants with lossless WebP
+  twins ahead of the PNGs, lazy loading and low fetch priority, instead
+  of the 2574px originals at a 900px width (83919 and 88506 bytes where
+  the 900px PNGs are 33085 and 33831), and the wordmark and the site
+  screenshot declare their box and priority, so a reader downloads the
+  pixels displayed and the page reserves the right box before they load.
+  `scripts/shots.sh` derives the variants with the screenshots.
+- A speed flag beside an instrumented build in `TESTFLAGS` is now refused
+  in every spelling at run time, not only in the expanded command: the
+  `make test*` and `make cover` guards read `=false`/`=0` on a value flag
+  (`-cpuprofile=false`, `-bench=0`, `-gcflags=false`) as off, so a profile
+  or bench selection timed the race/covered build while the shipped-mode
+  guard believed it clean. Only a bool flag (`-race`, `-cover`, `-asan`,
+  `-msan`) can be written off.
+- The index rewrite at prune time no longer copies forward rows that name no
+  run, which no listing can show, and a process that appends many summary
+  rows after one read no longer rescans the whole index per row: ids the
+  process already parked are remembered, checked against a rewrite
+  generation counter the rewrite bumps under the index lock, and only a
+  duplicate still takes the whole-file rewrite.
+- The run history no longer loses data to a copy it did not check: a prune
+  now keeps a run whole while any copy of it, listed or stray, is still open
+  by a writer, a quarantine destination that is not a regular file (a planted
+  link or FIFO) is refused instead of dropping the listed journal as a
+  duplicate, and opening an existing journal or index path that is a FIFO
+  is refused instead of blocking.
+- `make check` passes again on the current tree: staticcheck flagged a
+  value in the lane scheduler that nothing read, and `go fix` rewrites a
+  counted loop to a range loop that was never applied. The workflow-shell
+  preamble also no longer disables `SC2154` file-wide, so a typo'd variable
+  in a workflow `run:` body fails `make check-workflow-shell` instead of
+  passing silently.
+- `make check` and `make check-scripts` pass again on the current tree: a
+  dashboard test still assigned a plain `bool` to the motion override after
+  it became an `atomic.Bool`, so `internal/ui` tests no longer compiled, a
+  speed-mode test cutset carried a duplicate backtick that staticcheck
+  rejects, `go fix` rewrites a counted loop to a range loop that was never
+  applied, a lane loop opened value was assigned and never read, and the
+  screenshot renderer imported inside a function, sorted
+  its imports out of order, and compared against a bare `1_000_000`, all
+  of which ruff already enforced. The analysis gates were already blocking
+  in CI; the tree had drifted red under them.
+- `make doctor`, `make staticcheck`, and `make vuln` now probe `GOPATH`:
+  the pinned analyzers are fetched with `go run` under `GOPATH`, not the
+  `GOMODCACHE` the other preflights probe, so an unwritable `GOPATH` passed
+  `make doctor` and failed the fetch with permission errors naming neither
+  path nor fix; all three now name them.
+- `--jobs` is now capped at 64 lanes per directory and a larger value is
+  refused rather than sizing an unbounded allocation before any review starts.
+- A speed figure paired through `TESTFLAGS` with a build flag that is not the
+  shipped mode (`-race`, `-cover`, `-gcflags`, `-asan`, `-msan`) is now refused
+  in every spelling `go test` accepts, including `--bench=.`,
+  `-test.trace=…`, `-blockprofile=…`, and `-mutexprofile=…`, which the old
+  word match let time instrumented or unoptimized code as a shipped figure.
+  `gauntlet version` also names a recorded `gcflags=…`, `asan`, or `msan` in
+  its build mode, so a figure taken beside such a binary cannot read as plain.
+- The Makefile now closes an inherited `GOOS`/`GOARCH`, so `make build` always
+  produces the host binary it names instead of a foreign one, and `make clean`
+  also removes `go test -c` binaries (`*.test`), which `.gitignore` now covers.
+- `make doctor` and `make tidy` now probe the Go module cache: an unwritable
+  `GOMODCACHE` (a read-only home or a stale root-owned cache) passed
+  `make doctor` and failed `make check` in `tidy` with permission errors that
+  named neither the path nor the `GOMODCACHE` override; both now name them.
+- A speed flag paired with `-race` or `-cover` through `TESTFLAGS` is now
+  refused in every spelling `go test` accepts (two dashes, the `-test.`
+  prefix, `-covermode`/`-coverpkg` setting `-cover`, and the `-trace`,
+  `-blockprofile`, and `-mutexprofile` profiles): the runtime guard matched
+  only the single-dash forms, so `make test TESTFLAGS='--race --bench=.'`
+  timed the detector's cost as the program's while the guard test read
+  clean.
+- `make test` and `make cover` no longer pass over a package with no test
+  files in silence: `[no test files]` is refused by name beside
+  `[no tests to run]`, so a package that loses its tests reads red. `make
+  cover` likewise no longer passes over an empty package in silence: a
+  package whose tests all leave the build under the tags in use is refused
+  by name, as `make test` already refuses it, and a `PKG=` passed to cover
+  is refused rather than dropped. The `vulnscan` path filter now names the whole
+  embedded rules directory instead of its markdown files alone, so a change
+  to `header.txt`, which the embed compiles in beside them, triggers the
+  scan rather than waiting for the weekly run.
+- A prune that cannot move a journal into the quarantine keeps its index
+  row, so the run still lists with its recorded exit code, elapsed time,
+  and arguments instead of losing them to a move that never happened.
+- A pruned run kept as duplicate copies counts once when the quarantine
+  bound evicts it, and an index holding duplicate rows for one missing run
+  counts one disagreement, so the permanent-loss and repair reports name
+  runs, not copies.
+- The project site's dashboard screenshot is served at the width the page
+  renders it (928px, and 1856px for retina) instead of the 2574px original on
+  every visit, and loads lazily below the first paint; the wordmark above
+  the fold is marked high priority. Each candidate also ships a lossless
+  WebP twin ahead of the PNG, pixel-identical and 16-26% smaller, and the
+  page's comments no longer ride along in the transferred HTML.
+- Text `gauntlet version` now names the build mode beside the version
+  (`gauntlet <version> (plain)`), as JSON's `build_mode` already did, so a
+  figure copied from the text line cannot be read alike for a release build
+  and a race-detector build. `make smoke` requires the `(plain)` suffix: a
+  release asset reporting `race` or `cover` fails the check rather than
+  passing on version alone. Putting a speed flag (`-bench`,
+  `-cpuprofile`, `-memprofile`) in `TESTFLAGS` beside `-race` or `-cover`
+  on `make test`, `test-pkg`, `test-fast`, or `cover` is refused before
+  anything compiles and points at `make bench`, instead of timing the
+  instrumentation as the program's speed.
+- Ctrl-C during `gauntlet update`, `doctor`, `runs`, `show`, and the other
+  commands that run no reviews stops them on the first press. It used to print
+  the review run's "Finishing" line and carry on. `gauntlet update` also
+  prints `Downloading and verifying <tag>...` before the download, so it no
+  longer sits silent.
+- The screenshot script and the SBOM inventory test now close the same
+  proxy, checksum-database, and private-module settings the Makefile closes,
+  so a build they run cannot resolve modules through an ambient
+  `GOPRIVATE=*` or read nothing through `GOPROXY=off`. The zcode launcher
+  runs under `set -eu`, so a failed path computation stops it instead of
+  exec'ing with a wrong preload.
+
+## 1.59.0
+
+### Changed
+
+- `--split` divides only source files, so no copy is handed just config or
+  docs. A directory too wide to name file by file no longer stops the other
+  directories from being split: a flat `tests/` used to leave `src/` whole in
+  one copy. A set name now splits each review in the set
+  (`--split cpu-performance=3`).
 - `doc-review` also uses `proselint` and `write-good` when they are installed,
   for the wording tells its prose rules name.
 - `doc-review` also applies the US Federal Plain Language Guidelines: "must"
   instead of "shall", verbs instead of their nouns, no noun strings or double
   negatives, terms defined once, the most important point first, and
   multi-case conditions as a list or table.
-
-### Security
-
-- Stacked PR lookup no longer accepts a matching head and base when GitHub reports no head repository owner. A stranger's deleted fork has the same owner-less shape as the run's own deleted fork, so accepting it could attribute that PR to the run and skip creating the real one. Owner-less candidates are now ignored; candidates with a matching owner are unchanged.
-- `gauntlet web` refuses API requests a browser labels as not same-origin (`Sec-Fetch-Site`), GETs included. A page on another loopback port is same-site, so its requests carried the session cookie and could make the server run git and prompt discovery in any directory. API responses now also send `X-Content-Type-Options: nosniff`.
-
-### Fixed
-
-- `gauntlet web` no longer exits 0 when shutdown cuts off a launched run that has not finished within 30 seconds: it reports the cut-off run and exits as failed. A Configure directory that is unreadable or not a directory is now reported as such instead of as missing, and Finish or Stop pressed while a run is still starting says so instead of "no run in progress".
-- The web Run screen now keeps its SSE connection and polling active while idle and after a run finishes, so it notices runs launched from another browser instead of remaining on "No run" or the previous result until reload.
-- Journal history now matches one directory across case spellings on a case-insensitive volume (macOS by default), using file identity rather than case folding alone so distinct case-variant directories on Linux stay separate.
-- Journal lookups now propagate filesystem failures instead of reporting a missing run, and prune and restore abort on an incomplete journal-tree walk before changing history.
-- Loading agent definitions from the definitions file twice in one process no longer refuses by case-clash with itself: an unchanged file is a no-op reload, a changed file replaces its previous definitions atomically (a rejected new file leaves the previous ones registered), and deleting the file unregisters them. A long-lived process that validates argv repeatedly — the web server — depended on this.
-- The web Run screen releases the previous run's event stream and timers when a new run is launched, instead of leaving one open SSE connection and two running intervals behind per launch, which kept their server-side subscribers alive for the life of the tab.
-- Retrying the upstream merge after its commit already landed no longer fails the run: with no merge in progress and nothing staged, the merge commit is a no-op success, so a lost response or a crash before the fast-forward converges instead of re-reporting a landed merge as failed.
-- A rebuilt journal index now counts a landing's outcome as the review's own: a branch that would not merge reads as a conflict and a stacked layer that could not be pushed or opened as a failure, matching the live tally and the FAILED column instead of reporting the review as a pass.
-- Run token, reasoning, and line totals now saturate at the journal's plausible bound on 64-bit builds. The bound was read as `math.MaxInt` there, so an implausible figure in a journal row could push a total past it instead of being held.
-- The web Configure screen is keyboard-operable end to end: a review group's name is a button that opens it, the scrollable feed, command preview, prompt and result blocks can take focus, a section switch moves focus to the heading it reveals (each nav button names its panel through `aria-controls`), a focusable review row exposes its button role, and the switch thumb stops animating under `prefers-reduced-motion`. Form-control borders now clear the 3:1 non-text floor (WCAG 1.4.11).
-- The web UI keeps its state visible in forced-colors (high contrast) mode: switches, the pressed mode, section, and chip buttons, the selected review, and the progress bar no longer rely on colors the system discards. On a viewport too short for the header and launch bar, such as 400% zoom, the page scrolls instead of clipping the panels. When a run ends, focus on a Run control moves to Back to Configure instead of the page, and the first Stop now press is announced with how to confirm it.
-- The dashboard help no longer says `GAUNTLET_NO_ANIMATION` is set when only the `m` key is holding the reasoning glyph: it says the screen still repaints and how to stop that.
 
 ## 1.58.0
 

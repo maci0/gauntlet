@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -112,13 +113,21 @@ func (r *Repo) argv(args []string) []string {
 // Pull forwards the flag to its fetch; the other transport verbs
 // (ls-remote, fetch) take it directly.
 func packFlags(args, extra []string) []string {
-	if len(args) == 0 || !hasPackKey(extra) {
+	if len(args) == 0 {
 		return nil
 	}
+	// The verb test first: most git calls are not transports, and this is
+	// one string compare against the hasPackKey scan over the overlay.
 	switch args[0] {
 	case "ls-remote", "fetch", "pull":
+		if !hasPackKey(extra) {
+			return nil
+		}
 		return []string{"--upload-pack=git-upload-pack"}
 	case "push":
+		if !hasPackKey(extra) {
+			return nil
+		}
 		return []string{"--receive-pack=git-receive-pack"}
 	}
 	return nil
@@ -140,14 +149,18 @@ func isPackProgramKey(kv string) bool {
 
 // extraSafeConfig returns the per-repo -c flags, recomputing them whenever the
 // config they were derived from has changed: the repository's own, or one of
-// the system and global files it was layered over.
+// the system and global files it was layered over. The result is the cached
+// slice itself, not a clone: callers only read it into a fresh argv (argv),
+// and adoptSafeConfig clones what it stores, so a per-launch clone was pure
+// garbage.
 func (r *Repo) extraSafeConfig() []string {
 	if r == nil {
 		return nil
 	}
 	r.safeMu.Lock()
 	defer r.safeMu.Unlock()
-	return r.extraSafeConfigLocked()
+	r.extraSafeConfigLocked()
+	return r.extraSafe
 }
 
 // buildExtraSafe must run with safeMu held and must not call extraSafeConfig:
@@ -293,9 +306,8 @@ func originFile(origin string) (string, bool) {
 // blank is appended as `-c <key>=`, which names the same scoped entry git
 // would otherwise read from .git/config.
 func isCredentialHelper(key string) bool {
-	lower := strings.ToLower(key)
-	return lower == "credential.helper" ||
-		(strings.HasPrefix(lower, "credential.") && strings.HasSuffix(lower, ".helper") && len(lower) > len("credential..helper"))
+	return equalFoldASCII(key, "credential.helper") ||
+		(hasPrefixFoldASCII(key, "credential.") && hasSuffixFoldASCII(key, ".helper") && len(key) > len("credential..helper"))
 }
 
 // credentialHelperKey keeps a helper key's scoped context as written and
@@ -307,9 +319,9 @@ func credentialHelperKey(key string) string {
 	first := strings.IndexByte(key, '.')
 	last := strings.LastIndexByte(key, '.')
 	if first < 0 || last <= first {
-		return strings.ToLower(key)
+		return lowerASCII(key)
 	}
-	return strings.ToLower(key[:first+1]) + key[first+1:last] + strings.ToLower(key[last:])
+	return lowerASCII(key[:first+1]) + key[first+1:last] + lowerASCII(key[last:])
 }
 
 // credentialHelperKeys lists the credential-helper keys a `git config --list`
@@ -457,9 +469,64 @@ func isSignProgram(key string) bool {
 // overlay. The blank here is the marker packFlags pins the verb's own
 // --upload-pack / --receive-pack flag behind.
 func isPackProgram(key string) bool {
-	lower := strings.ToLower(key)
-	return strings.HasPrefix(lower, "remote.") &&
-		(strings.HasSuffix(lower, ".uploadpack") || strings.HasSuffix(lower, ".receivepack"))
+	return hasPrefixFoldASCII(key, "remote.") &&
+		(hasSuffixFoldASCII(key, ".uploadpack") || hasSuffixFoldASCII(key, ".receivepack"))
+}
+
+// ASCII fold helpers for config keys: git config keys are ASCII (section
+// and variable names fold A-Z only; a subsection keeps its case), so a
+// byte-wise fold matches strings.ToLower on every key git can emit, with
+// no allocation.
+func equalFoldASCII(s, t string) bool {
+	if len(s) != len(t) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		a, b := s[i], t[i]
+		if 'A' <= a && a <= 'Z' {
+			a += 'a' - 'A'
+		}
+		if 'A' <= b && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		if a != b {
+			return false
+		}
+	}
+	return true
+}
+
+func hasPrefixFoldASCII(s, prefix string) bool {
+	return len(s) >= len(prefix) && equalFoldASCII(s[:len(prefix)], prefix)
+}
+
+func hasSuffixFoldASCII(s, suffix string) bool {
+	return len(s) >= len(suffix) && equalFoldASCII(s[len(s)-len(suffix):], suffix)
+}
+
+// lowerASCII is strings.ToLower without the allocation on the ASCII path
+// every config key takes: a byte outside ASCII falls back to ToLower, so
+// the result matches it for every input, cased non-ASCII letters included.
+func lowerASCII(s string) string {
+	upper := -1
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return strings.ToLower(s)
+		}
+		if upper < 0 && 'A' <= s[i] && s[i] <= 'Z' {
+			upper = i
+		}
+	}
+	if upper < 0 {
+		return s
+	}
+	b := []byte(s)
+	for i := upper; i < len(b); i++ {
+		if 'A' <= b[i] && b[i] <= 'Z' {
+			b[i] += 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // isSignToggle matches the config keys that make git reach for a signing
@@ -471,13 +538,9 @@ func isPackProgram(key string) bool {
 // are written by this tool, not by the operator, so a repository that asks for
 // them to be signed does not get them.
 func isSignToggle(key string) bool {
-	switch {
-	case strings.EqualFold(key, "commit.gpgsign"),
-		strings.EqualFold(key, "tag.gpgsign"),
-		strings.EqualFold(key, "push.gpgsign"):
-		return true
-	}
-	return false
+	return strings.EqualFold(key, "commit.gpgsign") ||
+		strings.EqualFold(key, "tag.gpgsign") ||
+		strings.EqualFold(key, "push.gpgsign")
 }
 
 func (r *Repo) execGit(ctx context.Context, stdin io.Reader, timeout time.Duration, args ...string) ([]byte, error) {
@@ -513,6 +576,16 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, extraEnv []strin
 	out, errBuf := runx.Bound(cmd, gitOutputMax, waitGrace)
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	err := runx.Outcome(ctx, cmd.Run())
+	// A capped read is a truncated read, never a complete prefix the caller
+	// may parse as the whole listing: a Sample that counted the first half
+	// of ls-files would pass as a smaller tree. Refuse it whatever the exit
+	// was, and read the cap through Capped, not the racy Hit field.
+	if out.Capped() || errBuf.Capped() {
+		if err == nil {
+			err = fmt.Errorf("git output exceeded %d bytes", gitOutputMax)
+		}
+		return nil, err
+	}
 	if err != nil {
 		// Git explains itself on stderr; dropping it turns every failure into
 		// a bare exit status that says nothing about the cause. Userinfo and
@@ -526,11 +599,6 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, extraEnv []strin
 		// path in the tree already does through runx.FirstLine.
 		if msg := runx.RedactSecrets(runx.RedactUserinfo(strings.TrimSpace(errBuf.String()))); msg != "" {
 			return out.Bytes(), fmt.Errorf("%w: %s", err, msg)
-		}
-	}
-	if out.Hit || errBuf.Hit {
-		if err == nil {
-			err = fmt.Errorf("git output exceeded %d bytes", gitOutputMax)
 		}
 	}
 	return out.Bytes(), err
@@ -558,12 +626,35 @@ const gitLocale = "LC_ALL=C"
 // pinned, and, unless the operator already exported a non-empty one,
 // GIT_SSH_COMMAND=ssh. Git's own helpers (ssh, credential helpers) inherit
 // this PATH, so a planted ./ssh cannot run.
+//
+// Every git launch pays it, and the rebuild (AbsPATHEnv plus an overlay scan
+// of the whole environment) is a pure function of the process environment,
+// so the answer is memoized on that environment: every entry compared, so
+// an exported value changing between calls retires the memo rather than
+// serving a stale PATH or locale pin, and no hash collision can pass a
+// changed environment off as the memoized one. Callers get a clone: the
+// memoized slice is never handed to exec, whose array a later append could
+// otherwise share.
+var gitEnvMemo struct {
+	mu  sync.Mutex
+	raw []string
+	env []string
+}
+
 func gitEnv() []string {
+	raw := os.Environ()
+	gitEnvMemo.mu.Lock()
+	defer gitEnvMemo.mu.Unlock()
+	if gitEnvMemo.env != nil && slices.Equal(gitEnvMemo.raw, raw) {
+		return slices.Clone(gitEnvMemo.env)
+	}
 	extra := []string{gitLocale}
 	if strings.TrimSpace(os.Getenv("GIT_SSH_COMMAND")) == "" {
 		extra = append(extra, "GIT_SSH_COMMAND=ssh")
 	}
-	return overlayEnv(runx.AbsPATHEnv(), extra)
+	built := runx.OverlayOn(runx.AbsPATHEnv(), extra)
+	gitEnvMemo.raw, gitEnvMemo.env = raw, built
+	return slices.Clone(built)
 }
 
 // mergeGitEnv overlays extra KEY=value pairs on gitEnv, replacing any
@@ -574,39 +665,64 @@ func mergeGitEnv(extra []string) []string {
 	if len(extra) == 0 {
 		return gitEnv()
 	}
-	return overlayEnv(gitEnv(), extra)
-}
-
-// overlayEnv returns env with every entry for a key in extra replaced by
-// extra's own value, appended where env carries none.
-func overlayEnv(env, extra []string) []string {
-	if len(extra) == 0 {
-		return env
-	}
-	drop := make(map[string]struct{}, len(extra))
-	for _, kv := range extra {
-		key, _, _ := strings.Cut(kv, "=")
-		drop[key] = struct{}{}
-	}
-	out := make([]string, 0, len(env)+len(extra))
-	for _, kv := range env {
-		key, _, _ := strings.Cut(kv, "=")
-		if _, ok := drop[key]; ok {
-			continue
+	// One OverlayOn over AbsPATHEnv with gitEnv's pins and the caller's
+	// extra together, instead of building AbsPATHEnv twice: gitEnv's
+	// OverlayOn on extra, then this one's on the result. The combined
+	// drop set is the union, so every ambient entry either pass dropped
+	// is still dropped, and the append order is gitLocale,
+	// GIT_SSH_COMMAND (when defaulted), then extra — the same order the
+	// two passes produced, since the second pass appended extra last.
+	// A caller extra naming LC_ALL or GIT_SSH_COMMAND would have won in
+	// the two-pass form by replacing the pin the first pass appended;
+	// here it wins the same way, in the append itself.
+	// The locale pin and the ssh default are added only when extra does
+	// not name them itself: in the two-pass form a caller-supplied
+	// LC_ALL or GIT_SSH_COMMAND replaced the pin the first pass had
+	// appended, so emitting both would leave the pin standing behind
+	// it (getenv returns the first match).
+	has := func(key string) bool {
+		for _, e := range extra {
+			if k, _, _ := strings.Cut(e, "="); k == key {
+				return true
+			}
 		}
-		out = append(out, kv)
+		return false
 	}
-	return append(out, extra...)
+	pins := make([]string, 0, len(extra)+2)
+	if !has("LC_ALL") {
+		pins = append(pins, gitLocale)
+	}
+	if !has("GIT_SSH_COMMAND") && strings.TrimSpace(os.Getenv("GIT_SSH_COMMAND")) == "" {
+		pins = append(pins, "GIT_SSH_COMMAND=ssh")
+	}
+	pins = append(pins, extra...)
+	return runx.OverlayOn(runx.AbsPATHEnv(), pins)
 }
 
 // extraSafeConfigLocked is extraSafeConfig for a caller already holding
 // safeMu, and for a handle that has inherited another one's overlay.
 func (r *Repo) extraSafeConfigLocked() []string {
-	if !r.safeReady || r.safeStamp != stampConfig(r.safeConfig) || r.safeWatchedStale() {
+	// The local config is stamped once per call and that stamp files the
+	// rebuilt overlay, instead of stamping twice (the stale check, then
+	// again after the rebuild). buildExtraSafe re-resolves safeConfig, so
+	// the stamp is re-read after it only when the path changed under the
+	// rebuild — the cold case, where safeConfig was "" on entry.
+	prevPath := r.safeConfig
+	stamp := stampConfig(prevPath)
+	if !r.safeReady || r.safeStamp != stamp || r.safeWatchedStale() {
 		r.extraSafe = r.buildExtraSafe()
 		r.safeReady = true
-		r.safeStamp = stampConfig(r.safeConfig)
+		if r.safeConfig != prevPath {
+			r.safeStamp = stampConfig(r.safeConfig)
+		} else {
+			r.safeStamp = stamp
+		}
 	}
+	// No clone: callers only read the overlay into a fresh argv
+	// (extraSafeConfig/argv), and adoptSafeConfig clones what it stores.
+	// A rebuild replaces r.extraSafe wholesale (buildExtraSafe builds a
+	// fresh slice), so a slice handed out here stays valid and unchanged
+	// after the lock drops; nothing appends to r.extraSafe in place.
 	return r.extraSafe
 }
 

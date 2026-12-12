@@ -11,7 +11,6 @@ VERSION ?= dev
 BINDIR ?= $(HOME)/.local/bin
 
 GO      ?= go
-GOFMT   ?= $(shell $(GO) env GOROOT)/bin/gofmt
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 # Honor go.sum: a missing or extra module must fail the command rather than
@@ -25,8 +24,71 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 # even on the command line; use TESTFLAGS to customize test invocations.
 override GOFLAGS := -mod=readonly
 export GOFLAGS
-export GOWORK := off
-export GOTOOLCHAIN := local
+override GOWORK := off
+export GOWORK
+override GOTOOLCHAIN := local
+export GOTOOLCHAIN
+# GOROOT is resolved before the pin below, from the go binary itself, so the
+# pin exports that root rather than an assumption about it; see there. The
+# probe runs with GOROOT, GO111MODULE, GOEXPERIMENT, and GOFIPS140 already
+# cleared in its own shell environment (and GOENV=off), because an inherited
+# GOROOT=... is exactly the value being distrusted: `go env GOROOT` echoes a
+# set GOROOT verbatim, so an unguarded probe would resolve the caller's root
+# and pin it as if it were the toolchain's, an inherited GO111MODULE=off
+# would make the probe run in GOPATH mode and fail outright, and an inherited
+# GOFIPS140 makes `go env` itself fetch a FIPS module before answering.
+GO111MODULE_PINNED_GOROOT := $(shell env -u GOROOT -u GO111MODULE -u GOEXPERIMENT -u GOFIPS140 GOENV=off $(GO) env GOROOT 2>/dev/null)
+# gofmt is the pinned toolchain's own, resolved from that same guarded root:
+# resolving it with a plain `$(GO) env GOROOT` before the pins echoed a
+# hostile GOROOT (environment or `go env` file) verbatim, so `make check`/
+# `make fmt` ran a formatter from the caller's root while every other tool
+# in the build read the pinned one. `?=` keeps the documented override
+# (`set GOFMT to this toolchain's gofmt`) for a toolchain whose gofmt is
+# not beside its go binary; ambient state alone no longer chooses.
+GOFMT ?= $(GO111MODULE_PINNED_GOROOT)/bin/gofmt
+# `GO111MODULE` and `GOROOT` are build inputs like GOFLAGS: GO111MODULE=off
+# drops go.mod from the build entirely (GOPATH mode, every import missing),
+# and GOROOT relocates the standard library the compiler reads packages from,
+# so a stale or hostile value builds a different program or no program at all
+# under the same command. Unlike GOEXPERIMENT below, neither can be left
+# merely exported: `go env` composes them from GOENV file, environment, and
+# command line, and an empty environment value is the documented "derive it
+# from the binary" spelling for GOROOT but GOPATH-mode for GO111MODULE, so
+# the close has to name a value — `on` and the resolved root. GOROOT is
+# derived from the go binary itself (`go env GOROOT` before the pins apply),
+# so a caller naming a different toolchain with `GO=` still gets that
+# toolchain's root; unexporting instead would let a `go env -w GOROOT=...`
+# file value win, which is the state the GOENV=off pin below already refuses.
+#
+# Every pin in this file is `override` and `export` for the same reason GOFLAGS
+# is: a command-line assignment (`make build GOEXPERIMENT=loopvar`,
+# `make build GOTOOLCHAIN=auto`) beats a plain exported assignment and
+# reaches the recipes unchanged, so the pin held for the environment but not
+# for the command line the pin exists to distrust. `override` makes the
+# Makefile's value win over both. The override and the export are two
+# lines, as for GOFLAGS: GNU make 3.81 (macOS /usr/bin/make) reads
+# `override export X := v` as a variable named `export X`, so the pin never
+# reaches the recipes there.
+override GO111MODULE := on
+export GO111MODULE
+# One step, not through an intermediate `GOROOT :=`: a plain assignment to
+# GOROOT loses to a command-line one, and the exported value would then be
+# the caller's root, which is the value being distrusted. The `override`
+# assignment to GOROOT itself is what wins.
+override GOROOT := $(GO111MODULE_PINNED_GOROOT)
+export GOROOT
+# `make build` names the host binary `gauntlet` and links a per-GOOS mode, so
+# an inherited GOOS/GOARCH would silently produce a foreign binary under the
+# host name (and, on Linux, an `exe` mode rather than the `pie` `dist` ships
+# for that GOOS). Close both here, the way GOAMD64 is closed below: cross
+# builds set them per target in `dist`/`repro`, where the asset name says so.
+# A plain `unexport` closes the environment but not a command-line
+# assignment, and GNU make has no `override unexport` spelling for the
+# latter, so the recipes also clear both in their own command lines (see
+# `make build` below); the per-target assignments in `dist` are shell
+# variables in the recipe, not make variables, so they are unaffected.
+unexport GOOS
+unexport GOARCH
 # GOENV=off closes the whole ambient `go env` file, not only the settings
 # named below: the file outranks an exported variable (an empty
 # GOEXPERIMENT exported here still loses to a GOEXPERIMENT=loopvar the file
@@ -35,26 +97,39 @@ export GOTOOLCHAIN := local
 # paths fall back to their defaults under $HOME and the fetches pin the proxy
 # and the checksum database the `go run` recipes verify against, so an
 # ambient GOPRIVATE=* cannot turn sumdb verification off for them.
-export GOENV := off
-export GOPROXY := https://proxy.golang.org,direct
-export GOSUMDB := sum.golang.org
-export GOPRIVATE :=
-export GONOPROXY :=
-export GONOSUMDB :=
-export GOINSECURE :=
-export GOAMD64 := v1
-export GOARM64 := v8.0
+override GOENV := off
+export GOENV
+override GOPROXY := https://proxy.golang.org,direct
+export GOPROXY
+override GOSUMDB := sum.golang.org
+export GOSUMDB
+override GOPRIVATE :=
+export GOPRIVATE
+override GONOPROXY :=
+export GONOPROXY
+override GONOSUMDB :=
+export GONOSUMDB
+override GOINSECURE :=
+export GOINSECURE
+override GOAMD64 := v1
+export GOAMD64
+override GOARM64 := v8.0
+export GOARM64
 # The rest of the toolchain state that changes the bytes rather than the build's
 # shape, closed for the same reason GOAMD64 is: an ambient setting left in the
 # go env file compiles the same source into a different binary, and the
 # compiler records what it used. GOEXPERIMENT is recorded in every binary
 # (`go version -m` prints it), so `dist` checks it below; GOFIPS140 selects a
-# FIPS module for the standard library and is recorded by neither, so it is
-# closed here rather than checked. Empty GOEXPERIMENT is the toolchain's own
+# FIPS module for the standard library; a non-off selection is recorded
+# (`GOFIPS140=…`, plus `fips140=on` in DefaultGODEBUG) and the version line
+# names it, but `off` records no line, so it is closed here rather than
+# checked. Empty GOEXPERIMENT is the toolchain's own
 # default set, not "no experiments": a Go release that turns one on by default
 # still gets it.
-export GOEXPERIMENT :=
-export GOFIPS140 := off
+override GOEXPERIMENT :=
+export GOEXPERIMENT
+override GOFIPS140 := off
+export GOFIPS140
 # Reading an agent's own session transcript is on by default: it lives in
 # toktop, costs one pure-Go dependency, and is the only source of counts for
 # agents that print none. `sqlite` is on for the same reason: crush and
@@ -73,7 +148,7 @@ GOTAGS  := $(if $(TAGS),-tags $(TAGS),)
 # without this pin the release is built by whichever 1.27.x the runner happened
 # to have that week. Every workflow installs exactly this release, and the
 # artifact targets refuse any other (TestGoVersionPinMatchesCI).
-GO_VERSION ?= 1.27.4
+GO_VERSION ?= 1.27.5
 
 # Scripts job pins, matching .github/workflows/ci.yml (TestScriptsToolPinsMatchCI).
 RUFF_VERSION ?= 0.16.4
@@ -87,7 +162,7 @@ UV_VERSION ?= 0.12.6
 # can install. The recipes below compare against them and warn on drift, and
 # TestScriptsToolPinsMatchCI keeps these lines and the workflow's in step.
 SHELLCHECK_VERSION ?= 0.11.0
-NODE_VERSION ?= v22.23.4
+NODE_VERSION ?= v22.23.5
 GOVULNCHECK_VERSION ?= v1.7.0
 # staticcheck is the Go half's linter the way ruff is the scripts half's: it
 # is fetched through `go run` at a pinned version, exactly as govulncheck
@@ -110,8 +185,46 @@ WRANGLER_VERSION ?= 4.156.0
 # recipe that formats a date would read the host's zone. `make repro` is the
 # exception: it strips both from its second tree copy, which is the point of
 # that target, so pinning them here is what makes the comparison meaningful.
-export LC_ALL := C
-export TZ := UTC
+override LC_ALL := C
+export LC_ALL
+override TZ := UTC
+export TZ
+# The pinned tool fetches (uvx in check-scripts/fmt-scripts, npx in
+# site-check/site-deploy) close the same ambient state the Go block above
+# closes: UV_INDEX_URL / UV_DEFAULT_INDEX / PIP_INDEX_URL in the
+# environment, or a mistyped index URL in $HOME/.config/uv/uv.toml, would
+# resolve the pinned ruff/ty/yamllint/rich from a different index than
+# PyPI, and an ambient npm_config_registry would do the same to the
+# pinned wrangler — same version numbers, different bytes, under the
+# pin's name. UV_CONFIG_FILE is placed below, after TMPDIR is
+# assigned, and names an empty file test-tmpdir creates: uv refuses a
+# config path that does not exist, so the file half has to exist for
+# the close to hold. The registry is named outright for npm, whose
+# config has no file to point away from. Both are exported, not
+# per-recipe, so a recipe added later inherits the close.
+override UV_INDEX_URL := https://pypi.org/simple
+export UV_INDEX_URL
+override UV_DEFAULT_INDEX :=
+export UV_DEFAULT_INDEX
+override PIP_INDEX_URL :=
+export PIP_INDEX_URL
+override npm_config_registry := https://registry.npmjs.org/
+export npm_config_registry
+# `UV_PYTHON` and `NODE_OPTIONS` reach the pinned fetches the same way an
+# ambient index above would: UV_PYTHON names the interpreter uvx resolves
+# the pinned ruff/ty/yamllint against (an empty value is uv's own error,
+# not "no pin", and a set value silently runs the tools on a different
+# interpreter), and NODE_OPTIONS injects flags into the pinned wrangler's
+# node process (`--require` loads code before it starts, under the pin's
+# version number). Both are exported empty: uv reads an empty UV_PYTHON as
+# no interpreter pin, and npx's node reads an empty NODE_OPTIONS as no
+# flags, so the tools fall back to the interpreter the pins themselves
+# resolve. The exports are `override` like the index pins above, so a
+# command-line assignment loses for the same reason.
+override UV_PYTHON :=
+export UV_PYTHON
+override NODE_OPTIONS :=
+export NODE_OPTIONS
 # SOURCE_DATE_EPOCH, the reproducible-builds.org stamp for anything a recipe
 # dates: `?=` rather than `:=`, so a caller still sets it, and a recipe that
 # formats a date reads it instead of the wall clock. Nothing in the Go
@@ -142,6 +255,11 @@ export SOURCE_DATE_EPOCH
 #
 TMPDIR := $(HOME)/.cache/gauntlet/test
 unexport TMPDIR
+# After TMPDIR, for the reason above: the path needs the scratch
+# directory's value, and the empty file it names is created by
+# test-tmpdir, whose prerequisite every uvx/npm recipe carries.
+override UV_CONFIG_FILE := $(TMPDIR)/uv-empty.toml
+export UV_CONFIG_FILE
 # POSIX only, deliberately: killing an agent's whole process tree needs process
 # groups, the directory lock needs flock, prompt reads need O_NOFOLLOW, and hot
 # reload needs execve. Windows has no equivalent that keeps those guarantees.
@@ -157,8 +275,10 @@ help: ## show available targets
 # leaves undefined, and BSD grep and awk (macOS) reject the adjacent
 # duplication with "repetition-operator operand invalid". `## ` appears at
 # most once per documented target line, so greedy matches the same split.
-	@grep -E '^[a-zA-Z_-]+:.*## .*$$' $(MAKEFILE_LIST) | \
-		awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
+	@set -e; tmp=$$(mktemp) || exit 1; trap 'rm -f "$$tmp"' EXIT; \
+	grep -E '^[a-zA-Z_-]+:.*## .*$$' $(MAKEFILE_LIST) > "$$tmp" || { echo "help: no documented targets found in $(MAKEFILE_LIST)" >&2; exit 1; }; \
+	cyan=""; reset=""; if [ -t 1 ] && [ -z "$${NO_COLOR:-}" ]; then cyan=$$(printf '\033[36m'); reset=$$(printf '\033[0m'); fi; \
+	awk -v c="$$cyan" -v r="$$reset" 'BEGIN {FS = ":.*## "}; {printf "  %s%-22s%s %s\n", c, $$1, r, $$2}' "$$tmp"
 
 # The tree has no cgo sources, and dist/repro pin CGO_ENABLED=0; building the
 # host binary without the pin would let an ambient C toolchain flip net and
@@ -189,13 +309,18 @@ help: ## show available targets
 # link already records PIE (the Mach-O `MH_PIE` flag), so
 # `-buildmode=pie` only makes that recorded mode explicit and checkable;
 # it names no loader.
-# `dist` reads the mode back out of every asset (see there), per GOOS.
-BUILD_MODE ?= $(if $(filter $(shell $(GO) env GOHOSTOS),linux),exe,pie)
+# `dist` reads the mode back out of every asset (see there), per GOOS. The
+# probe clears GOOS/GOARCH (and the two byte-changing settings) in its own
+# environment: an inherited GOOS would otherwise be echoed by `go env
+# GOHOSTOS` only insofar as the toolchain composes it, and the host mode a
+# `make build GOOS=darwin` must still produce is the host's, not the
+# command line's.
+BUILD_MODE ?= $(if $(filter $(shell env -u GOOS -u GOARCH -u GOEXPERIMENT -u GOFIPS140 GOENV=off $(GO) env GOHOSTOS),linux),exe,pie)
 
 .PHONY: build
 build: | toolchain-min
 build: ## build the gauntlet binary for this host
-	CGO_ENABLED=0 $(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=$(BUILD_MODE) -ldflags "$(LDFLAGS)" -o $(BINARY) $(CMD)
+	CGO_ENABLED=0 GOOS= GOARCH= $(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=$(BUILD_MODE) -ldflags "$(LDFLAGS)" -o $(BINARY) $(CMD)
 
 .PHONY: run
 run: build ## build, then run one loop here with the dashboard
@@ -203,10 +328,10 @@ run: build ## build, then run one loop here with the dashboard
 
 # RUN is a go test -run pattern (default: every test in the package).
 RUN ?=
-# test-pkg and test-fast only. `make test` always runs the whole tree, so a
-# PKG= passed there has nothing to select from, and NEEDS_NO_PKG below turns
-# that into a refusal rather than the six-minute run the contributor was
-# trying to avoid.
+# test-pkg and test-fast only. `make test` and `make cover` always run the
+# whole tree, so a PKG= passed there has nothing to select from, and
+# NEEDS_NO_PKG below turns that into a refusal rather than the six-minute
+# run the contributor was trying to avoid.
 PKG ?=
 
 # The race detector is what makes a package's suite worth the minutes it costs,
@@ -251,50 +376,111 @@ TEST_TIMEOUT ?= 60m
 # -shuffle=on is forced after it so the order-shuffled promise of `make test`
 # holds however TESTFLAGS was written. -v sits after TESTFLAGS too, for the
 # same reason: the skip tally below reads the run's verbose verdicts
-# (`--- SKIP:`, subtests included), which `go test` prints only under -v.
-# Without it, a TESTFLAGS that omits -v, the default included, would get no
-# tally, and a test that skips itself on an absent tool would pass the gate
-# in silence.
-# TestMakefileTestReportsSkippedTests pins it. A package that reports
-# `[no tests to run]` while every other package ran is refused even with no
-# RUN: a build-tagged suite whose only files left the build reads green
-# over nothing, which is the same silent pass as the RUN case below in the
-# whole-tree run. With RUN set on the whole tree (`make test RUN=TestName`,
-# the documented one-test loop), only a run where no package matched is
-# refused: the other packages reporting `[no tests to run]` is the expected
-# shape of a pattern that lives in one package.
+# (`--- SKIP:`, subtests included), which `go test` prints without -v not at
+# all. Under the old wording a caller who set TESTFLAGS=-v got the tally and
+# one who left the default got none, so a test skips itself on an absent tool
+# and the gate passes over it in silence. TestMakefileTestReportsSkippedTests
+# pins it. A package that reports `[no tests to run]` while every
+# other package ran is refused even with no RUN: a build-tagged suite whose
+# only files left the build reads green over nothing, which is the same
+# silent pass as the RUN case below, as is `[no test files]`. With RUN set on
+# the whole tree (`make test RUN=TestName`, the documented one-test loop),
+# only a run where no package matched is refused: the other packages
+# reporting `[no tests to run]` is the expected shape of a pattern that
+# lives in one package.
+#
+# A speed flag (-bench, a profile, or a trace) beside a flag that changes
+# the build (-race, -cover, -gcflags, -asmflags, -ldflags, -toolexec,
+# -asan, -msan, -pgo, -overlay, -buildmode)
+# or the program and runner the figure reads (-tags, -exec, -short,
+# -cpu, -fuzz) is refused before anything compiles: TESTFLAGS is the one
+# place a caller can pair them,
+# because the Makefile's own lines never do, and the figure would
+# otherwise be the instrumented or unoptimized build's cost read as the
+# program's (TestMakefileSpeedFiguresRunInShippedMode). The match is by
+# flag name, not substring: `-benchmem` beside `-race` carries no figure,
+# `-benchtime` alone carries none either, and a test name containing
+# "bench" trips nothing. Every spelling `go test` accepts is matched:
+# one or two dashes, the `-test.` prefix, and `=value` or a following
+# word for non-bool flags. Only a bool flag can be written off: `-race=false`
+# or `-race=0` (any case) disables `-race`, `-cover`, `-asan`, `-msan`, or `-short`,
+# while the space form `-race false` does not bind a value and still enables
+# it. Every other flag here takes a value, so `=false` or `=0` on it is its
+# argument, never a switch: `-cpuprofile=false` names a profile file
+# "false", `-bench=0` still pairs a (empty) bench selection with the
+# detector, and `-gcflags=false` is a gcflags value. `-coverprofile`,
+# `-covermode`, and `-coverpkg` set `-cover`, and `-gcflags`, `-asmflags`,
+# `-ldflags`, `-toolexec`, `-pgo` (including `=off`, an argument against
+# the shipped auto profile), `-overlay` (source replaced at build time),
+# and `-buildmode` change the build without instrumenting it (stripping,
+# assembler arguments, or a wrapper around the compiler). `make bench` is the shipped-mode runner.
+#
+# Kept run log: RUN_TESTS and cover keep the log holding per-package times on
+# every exit that wrote one, and stamp elapsed seconds and the start time onto
+# it (bench stamps its log on its success exit only, which has no kept
+# consumer). A failed or cancelled run is the run whose times matter most, so
+# deleting the log there discarded exactly that record, and a kept log beside
+# its status file under a scratch path nobody reads is the same discard under
+# a safer name. The unwritable-scratch refusal still removes its log, because
+# that log records a run that never happened.
+#
+# The log belongs under `$(DIST)/` with cover's, not `$(TMPDIR)/`: a gate leg
+# runs on a fresh runner whose scratch directory dies with the job, while
+# `dist/` is the path the workflow uploads, so a per-package time kept only
+# under `$(TMPDIR)` was a record no later run could read, and every leg but
+# linux/sqlite kept none at all. One log per leg: CI runs one test target per
+# runner, and a local `test-pkg` after a whole-tree `test` overwrites it
+# rather than appending a second record nobody can tell apart.
 define RUN_TESTS
-	@log="$(TMPDIR)/test.$$$$.log"; \
+	@speed=""; other=""; \
+	for w in $(TESTFLAGS); do \
+		case "$$w" in -*) ;; *) continue ;; esac; \
+		n=$${w#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
+		case "$$n" in \
+			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) speed=1 ;; \
+			race|cover|asan|msan|short) \
+				case "$$w" in *=false|*=False|*=FALSE|*=0) ;; *) other=1 ;; esac ;; \
+			coverprofile|covermode|coverpkg|gcflags|asmflags|ldflags|toolexec|pgo|overlay|buildmode|tags|exec|cpu|fuzz) other=1 ;; \
+		esac; \
+	done; \
+	if [ -n "$$speed" ] && [ -n "$$other" ]; then \
+		echo "test: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) beside -race/-cover/-coverprofile/-covermode/-coverpkg/-gcflags/-asmflags/-ldflags/-toolexec/-asan/-msan/-pgo/-overlay/-buildmode/-tags/-exec/-short/-cpu/-fuzz times a build that is not the shipped mode, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
+		exit 1; \
+	fi; \
+	log="$(DIST)/test.log"; started=$$(date +%s); \
 	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -v -timeout=$(TEST_TIMEOUT) -run '$(RUN)' $(1) 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
+	elapsed=$$(( $$(date +%s) - started )); \
+	echo "test: elapsed $${elapsed}s started $${started} (package $(1) TAGS='$(TAGS)' RUN='$(RUN)')" >>"$$log" 2>/dev/null || true; \
 	case "$$rc" in \
 		''|*[!0-9]*) \
 			echo "test: the test scratch directory $(TMPDIR) is not writable, so this run reported nothing to check" >&2; \
 			echo "test: point TMPDIR at a disk-backed directory you own, on the make command line: make $(1) TMPDIR=/path/to/scratch" >&2; \
 			rm -f "$$log" "$$log.status"; exit 1 ;; \
 	esac; \
-	if [ "$$rc" -ne 0 ]; then rm -f "$$log" "$$log.status"; exit "$$rc"; fi; \
+	if [ "$$rc" -ne 0 ]; then echo "test: kept per-package times in $$log (elapsed $${elapsed}s)" >&2; rm -f "$$log.status"; exit "$$rc"; fi; \
 	notests=$$(grep -c '^ok.*\[no tests to run\]' "$$log" 2>/dev/null || true); \
 	rantests=$$(grep -c '^ok' "$$log" 2>/dev/null || true); \
 	if [ -n "$(RUN)" ] && [ "$$notests" -lt "$$rantests" ]; then :; \
-	elif grep -q 'no tests to run' "$$log"; then \
+	elif grep -Eq 'no tests to run|no test files' "$$log"; then \
 		echo "test: a package selected no tests under this build, so it passed over nothing:" >&2; \
-		grep 'no tests to run' "$$log" >&2; \
+		grep -E 'no tests to run|no test files' "$$log" >&2; \
 		if [ -n "$(RUN)" ]; then \
 			echo "test: no test matches RUN='$(RUN)'; go test reports success when a -run pattern selects nothing" >&2; \
 			echo "test: list the candidates with: go test $(GOTAGS) -list '.*' $(1)" >&2; \
 		else \
 			echo "test: list the tests this build selects with: go test $(GOTAGS) -list '.*' $(1)" >&2; \
 		fi; \
-		rm -f "$$log" "$$log.status"; exit 1; \
+		echo "test: kept per-package times in $$log (elapsed $${elapsed}s)" >&2; rm -f "$$log.status"; exit 1; \
 	fi; \
 	skipped=$$(awk '/^[[:space:]]*--- SKIP:/ { n++ } END { print n + 0 }' "$$log"); \
 	if [ "$$skipped" -ne 0 ]; then \
 		echo "test: $$skipped test(s) skipped in this run (--- SKIP:): a gate that passed over them is not evidence they pass" >&2; \
 		grep -E '^[[:space:]]*--- SKIP:' "$$log" >&2 || true; \
 	fi; \
-	rm -f "$$log" "$$log.status"
+	echo "test: kept per-package times in $$log (elapsed $${elapsed}s)"; \
+	rm -f "$$log.status"
 endef
 
 # A per-package target that silently ran the whole tree would be the slow loop
@@ -326,6 +512,7 @@ endef
 .PHONY: test
 test: | toolchain-min test-tmpdir test-cgo
 test: ## run all tests with the race detector, shuffled order
+	@mkdir -p "$(DIST)"
 	$(call NEEDS_NO_PKG,test)
 	$(call RUN_TESTS,./...)
 
@@ -334,6 +521,7 @@ test: ## run all tests with the race detector, shuffled order
 .PHONY: test-pkg
 test-pkg: | toolchain-min test-tmpdir test-cgo
 test-pkg: ## run one package's tests under the race detector: make test-pkg PKG=./internal/prompt [RUN=TestName]
+	@mkdir -p "$(DIST)"
 	$(call NEEDS_PKG,test-pkg)
 	$(call RUN_TESTS,$(PKG))
 
@@ -353,8 +541,20 @@ test-pkg: ## run one package's tests under the race detector: make test-pkg PKG=
 test-fast: TESTFLAGS := -shuffle=on
 test-fast: | toolchain-min test-tmpdir test-cgo
 test-fast: ## run one package's tests without the race detector: make test-fast PKG=./internal/runner [RUN=TestName]
+	@mkdir -p "$(DIST)"
 	$(call NEEDS_PKG,test-fast)
 	$(call RUN_TESTS,$(PKG))
+
+# One documented entry point from a fresh clone: check what build and one
+# package's tests need (doctor-core), build, then prove the loop. The core
+# check is first and stops the sequence, so a missing tool is named once.
+# The package is prompt: fixtures, no agents, seconds under -race. The full
+# gate is `make verify`; setup proves the clone works, not a change green.
+.PHONY: setup
+setup: ## fresh-clone check: core prerequisites, build, and one package's tests
+	$(MAKE) doctor-core
+	$(MAKE) build
+	$(MAKE) test-pkg PKG=./internal/prompt
 
 # Benchmarks measure speed, so they run in the shipped mode: no race
 # detector, no coverage, the Makefile's tags and environment, and the one
@@ -362,18 +562,56 @@ test-fast: ## run one package's tests without the race detector: make test-fast 
 # -race would instrument the code being timed and report the detector's
 # cost as the program's. No -benchtime override: the testing package's
 # calibrated iteration count is the unit, and one timed iteration reports
-# process-start noise as the program's speed.
-# TestMakefileSpeedFiguresRunInShippedMode fails any `go test` line
-# carrying -bench, -cpuprofile or -memprofile that also carries -race or
-# -cover.
+# process-start noise as the program's speed. The guard test
+# (TestMakefileSpeedFiguresRunInShippedMode) is the only sanctioned
+# exception set: test, test-pkg, cover, and the shipped build.
+#
+# TESTFLAGS is refused here when it carries a flag that changes the timed
+# build (-race, -cover/-coverprofile/-covermode/-coverpkg, -gcflags,
+# -asmflags, -ldflags, -toolexec, -asan, -msan, -pgo, -overlay,
+# -buildmode, in any spelling go test accepts,
+# -race=false aside) or a second speed flag (-fuzz, -cpuprofile,
+# -memprofile, -trace, -blockprofile, -mutexprofile): this recipe never
+# forwards TESTFLAGS, so an accepted value would silently time the plain
+# build while the caller reads the figure as the build he named, or a
+# profile he asked for never lands. The bench line itself is refused if
+# TESTFLAGS is non-empty rather than forwarded: forwarding -ldflags or a
+# tool wrapper would time a build that is not the shipped one, and
+# forwarding a profile flag would write the figure beside a name the
+# caller chose. The refusal names the shipped runner instead.
+# bench's TESTFLAGS default is therefore empty (the way test-fast's is
+# -shuffle=on): the global default carries -race, which the refusal above
+# would read as the caller's, and a bare `make bench PKG=...` must run.
+# A command-line TESTFLAGS still wins over the target-specific default
+# and is refused below.
 .PHONY: bench
+bench: TESTFLAGS :=
 bench: | toolchain-min test-tmpdir
 bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./internal/journal [RUN=BenchmarkNameRegex]
 	$(call NEEDS_PKG,bench)
-	@pat='$(if $(RUN),$(RUN),.)'; \
-	log="$(TMPDIR)/bench.$$$$.log"; \
+	@bad=""; \
+	for w in $(TESTFLAGS); do \
+		case "$$w" in -*) ;; *) continue ;; esac; \
+		n=$${w#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
+		case "$$n" in \
+			fuzz|cpuprofile|memprofile|trace|blockprofile|mutexprofile|coverprofile|covermode|coverpkg|gcflags|asmflags|ldflags|toolexec|pgo|overlay|buildmode) bad=1 ;; \
+			race|cover|asan|msan) \
+				case "$$w" in *=false|*=False|*=FALSE|*=0) ;; *) bad=1 ;; esac ;; \
+		esac; \
+	done; \
+	if [ -n "$$bad" ]; then \
+		echo "bench: TESTFLAGS carries a flag that changes the timed build or takes a second speed figure (-race/-cover/-coverprofile/-covermode/-coverpkg/-gcflags/-asmflags/-ldflags/-toolexec/-asan/-msan/-pgo/-overlay/-buildmode/-fuzz/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile); make bench times the shipped build, so run the figure without it or time that build under its own name" >&2; \
+		exit 1; \
+	fi; \
+	if [ -n "$(TESTFLAGS)" ]; then \
+		echo "bench: TESTFLAGS='$(TESTFLAGS)' is not forwarded: make bench times the shipped build ($(GOTAGS), CGO_ENABLED=0, no caller flags); a figure taken with caller flags beside it reads as that build's" >&2; \
+		exit 1; \
+	fi; \
+	pat='$(if $(RUN),$(RUN),.)'; \
+	log="$(TMPDIR)/bench.$$$$.log"; started=$$(date +%s); \
 	{ CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench="$$pat" -count=1 $(PKG) 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
+	echo "bench: elapsed $$(( $$(date +%s) - started ))s started $${started} (package $(PKG) TAGS='$(TAGS)' RUN='$(RUN)')" >>"$$log" 2>/dev/null || true; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
 	case "$$rc" in \
 		''|*[!0-9]*) \
@@ -392,29 +630,70 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 .PHONY: cover
 cover: | toolchain-min test-tmpdir test-cgo
 cover: ## test coverage summary, gated by COVER_MIN
+	$(call NEEDS_NO_PKG,cover)
 	@mkdir -p "$(DIST)"
 # -count=1, -shuffle=on, and -v sit after TESTFLAGS for the same reason
 # RUN_TESTS forces them: a stored pass carries no coverage profile, an
 # unshuffled suite is a different gate than the one that set COVER_MIN, and
 # without -v a skipped test reports nothing for the tally below to count. The
 # coverprofile is named after TESTFLAGS so a caller-supplied one cannot
-# redirect the file the floor below reads.
-	@log="$(DIST)/coverage.log"; \
+# redirect the file the floor below reads. A speed flag in TESTFLAGS is
+# refused for the RUN_TESTS reason: this recipe always passes
+# -coverprofile, so any -bench, profile, or trace here would time covered
+# code. Flags are matched by name in every spelling `go test` accepts, as
+# in RUN_TESTS, so `-test.bench` and `--cpuprofile=` are caught too. A
+# speed flag's `=false` or `=0` carries a figure-shaped selection all the
+# same (RUN_TESTS: only a bool flag can be written off), so it is refused
+# here as there. A flag that changes the build without instrumenting it
+# (-gcflags, -asmflags, -ldflags, -toolexec, -asan, -msan, -pgo,
+# -overlay, -buildmode) or the program the floor
+# reads (-tags, -exec, -short, -cpu, -fuzz) is refused likewise: this
+# recipe always passes -coverprofile, so such a flag covers a build that
+# is not the one the floor was set on.
+	@speed=""; other=""; \
+	for w in $(TESTFLAGS); do \
+		case "$$w" in -*) ;; *) continue ;; esac; \
+		n=$${w#-}; n=$${n#-}; n=$${n#test.}; n=$${n%%=*}; \
+		case "$$n" in \
+			bench|cpuprofile|memprofile|trace|blockprofile|mutexprofile) speed=1 ;; \
+			asan|msan|short) \
+				case "$$w" in *=false|*=False|*=FALSE|*=0) ;; *) other=1 ;; esac ;; \
+			gcflags|asmflags|ldflags|toolexec|pgo|overlay|buildmode|tags|exec|cpu|fuzz) other=1 ;; \
+		esac; \
+	done; \
+	if [ -n "$$speed" ]; then \
+		echo "cover: a speed figure (-bench/-cpuprofile/-memprofile/-trace/-blockprofile/-mutexprofile) under -coverprofile times the instrumentation, not the shipped program; run it with: make bench PKG=./internal/journal [RUN=BenchmarkName]" >&2; \
+		exit 1; \
+	fi; \
+	if [ -n "$$other" ]; then \
+		echo "cover: TESTFLAGS carries a flag that changes the covered build (-gcflags/-asmflags/-ldflags/-toolexec/-asan/-msan/-pgo/-overlay/-buildmode/-tags/-exec/-short/-cpu/-fuzz) beside -coverprofile, so the floor would read coverage of a build that is not the shipped one; run the figure under its own name or drop the flag" >&2; \
+		exit 1; \
+	fi; \
+	log="$(DIST)/coverage.log"; started=$$(date +%s); \
 	{ TMPDIR="$(TMPDIR)" CGO_ENABLED=1 $(GO) test $(GOTAGS) $(TESTFLAGS) -count=1 -shuffle=on -v -timeout=$(TEST_TIMEOUT) -coverprofile="$(DIST)/coverage.out" ./... 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
+	elapsed=$$(( $$(date +%s) - started )); \
+	echo "cover: elapsed $${elapsed}s started $${started} (package ./... TAGS='$(TAGS)' RUN='all')" >>"$$log" 2>/dev/null || true; \
 	case "$$rc" in \
 		''|*[!0-9]*) \
 			echo "cover: the test scratch directory $(TMPDIR) is not writable, so this run reported nothing to check" >&2; \
 			rm -f "$$log" "$$log.status"; exit 1 ;; \
 	esac; \
-	if [ "$$rc" -ne 0 ]; then rm -f "$$log" "$$log.status"; exit "$$rc"; fi; \
+	if [ "$$rc" -ne 0 ]; then echo "cover: kept per-package times in $$log (elapsed $${elapsed}s)" >&2; rm -f "$$log.status"; exit "$$rc"; fi; \
+	if grep -Eq 'no tests to run|no test files' "$$log"; then \
+		echo "cover: a package selected no tests under this build, so it passed over nothing:" >&2; \
+		grep -E 'no tests to run|no test files' "$$log" >&2; \
+		echo "cover: list the tests this build selects with: go test $(GOTAGS) -list '.*' ./..." >&2; \
+		echo "cover: kept per-package times in $$log (elapsed $${elapsed}s)" >&2; rm -f "$$log.status"; exit 1; \
+	fi; \
 	skipped=$$(awk '/^[[:space:]]*--- SKIP:/ { n++ } END { print n + 0 }' "$$log"); \
 	if [ "$$skipped" -ne 0 ]; then \
 		echo "cover: $$skipped test(s) skipped in this run (--- SKIP:): a gate that passed over them is not evidence they pass" >&2; \
 		grep -E '^[[:space:]]*--- SKIP:' "$$log" >&2 || true; \
 	fi; \
-	rm -f "$$log" "$$log.status"
+	echo "cover: kept per-package times in $(DIST)/coverage.log (elapsed $${elapsed}s; $(DIST)/coverage.out holds the profile)"; \
+	rm -f "$$log.status"
 	@total=$$($(GO) tool cover -func="$(DIST)/coverage.out" | awk '/^total:/ {print $$3}'); \
 		echo "total coverage: $$total (floor $(COVER_MIN)%)"; \
 		awk -v got="$${total%\%}" -v min="$(COVER_MIN)" 'BEGIN { \
@@ -462,14 +741,25 @@ toolchain-min:
 		exit 0 \
 	}' || { \
 		echo "toolchain-min: this tree needs Go $$min or newer (the go line in go.mod); $(GO) here is go$$have" >&2; \
-		echo "toolchain-min: install $$min or newer from https://go.dev/dl/ , or pass GOTOOLCHAIN=auto to let $(GO) fetch the toolchain go.mod asks for" >&2; \
+		echo "toolchain-min: install $$min or newer from https://go.dev/dl/ (make pins GOTOOLCHAIN=local, so it will not fetch one for you)" >&2; \
 		exit 1; \
 	}
+	@gocache="$$($(GO) env GOCACHE)"; \
+	probe="$$gocache/.writable-buildcache.$$"; \
+	if ! (mkdir -p "$$gocache" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
+		echo "toolchain-min: the Go build cache $$gocache is not writable, so this build cannot compile" >&2; \
+		echo "toolchain-min: point GOCACHE at a directory you own and retry: GOCACHE=/path/to/gocache make build" >&2; \
+		exit 1; \
+	fi; \
+	rm -f "$$probe"
 
 .PHONY: test-tmpdir
 test-tmpdir:
 	@test "$(TMPDIR)" != "/.cache/gauntlet/test" || { echo "HOME is unset; set HOME or TMPDIR to a disk-backed directory. Tests must not use tmpfs or a gitignored path inside this repo" >&2; exit 1; }
-	@mkdir -p "$(TMPDIR)"
+# Created under umask 077 like the probes below; a pre-existing directory
+# is tightened after the writability probe (below), so the chmod cannot
+# repair a read-only directory the probe exists to refuse.
+	@(umask 077 && mkdir -p "$(TMPDIR)") || { echo "test-tmpdir: cannot create $(TMPDIR)" >&2; exit 1; }
 # `mkdir -p` reports success on a directory that already exists and cannot be
 # written to, which is how a read-only home, a stale root-owned cache from a
 # previous user, or a sandbox policy reaches the loop: every `go test` then
@@ -484,6 +774,13 @@ test-tmpdir:
 		exit 1; \
 	fi; \
 	rm -f "$$probe"
+# Owner-only: the scratch directory is shared by every test recipe and
+# stages predictable names (the `check-started-*` stamp, `uv-empty.toml`),
+# so the ambient umask must not leave another local user able to write
+# into it or list it. Tightened only after the probe above has refused a
+# directory this user cannot write to, never as a repair for one.
+	@chmod 0700 "$(TMPDIR)" || { echo "test-tmpdir: cannot make $(TMPDIR) owner-only" >&2; exit 1; }
+	@(umask 077 && : > "$(UV_CONFIG_FILE)") || { echo "test-tmpdir: cannot create $(UV_CONFIG_FILE)" >&2; exit 1; }
 
 .PHONY: test-cgo
 test-cgo:
@@ -510,7 +807,10 @@ vet: ## run go vet
 # the gate, and the version a run uses is the one this Makefile records
 # instead of whatever is on PATH. GOFLAGS is cleared for the same reason
 # govulncheck clears it: -mod=readonly is this module's build flag, and the
-# analyzer is a separate module resolved by the proxy.
+# analyzer is a separate module resolved by the proxy. GOTOOLCHAIN names
+# the pinned release explicitly: the analyzer's module graph names a
+# toolchain too, and a local toolchain newer than the pin would run checks
+# that pin never ran.
 #
 # The tag set is the caller's, the same variable vet reads, so one of the
 # three shipped configurations can be checked on its own.
@@ -523,10 +823,24 @@ vet: ## run go vet
 # somebody reports it. Style is the group that keeps a doc comment naming the
 # symbol it documents, the one defect class in Go that compiles and reads
 # fine but sends a reader to the wrong declaration.
+#
+# The analyzer is fetched with `go run`, so it writes under GOPATH (the
+# module cache's parent), not the GOMODCACHE tidy probes: an unwritable
+# GOPATH otherwise reaches this line as a sumdb or download permission
+# error naming neither path nor fix. Probe it the way tidy probes its
+# cache and name the override.
 .PHONY: staticcheck
 staticcheck: | test-tmpdir
 staticcheck: ## run every staticcheck check under $(TAGS)
-	GOFLAGS= $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -checks=all $(GOTAGS) ./...
+	@gopath="$$($(GO) env GOPATH)"; \
+		probe="$$gopath/.doctor-writable-gopath.$$"; \
+		if ! (mkdir -p "$$gopath" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
+			echo "staticcheck: GOPATH $$gopath is not writable, so the pinned analyzer cannot be fetched" >&2; \
+			echo "staticcheck: point GOPATH at a directory you own and retry: GOPATH=/path/to/gopath make staticcheck" >&2; \
+			exit 1; \
+		fi; \
+		rm -f "$$probe"
+	GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= GO111MODULE=on GOROOT= $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -checks=all $(GOTAGS) ./...
 
 # go.mod carries the supply chain and go.sum the hashes, and nothing else
 # reads either: -mod=readonly stops a build from rewriting them, and the
@@ -545,6 +859,22 @@ staticcheck: ## run every staticcheck check under $(TAGS)
 .PHONY: tidy
 tidy: | test-tmpdir
 tidy: ## fail unless go.mod and go.sum are exactly what go mod tidy writes
+# The module cache holds downloads a previous run verified, and on a fresh
+# machine tidy is often the first target to write a new entry there: an
+# unwritable GOMODCACHE (a read-only home, a stale root-owned cache, a
+# sandbox) otherwise arrives as a wall of 'permission denied' module errors
+# under a one-line 'never resolved' summary that names neither path nor fix.
+# Probe the directory itself (mkdir -p succeeds on an existing read-only
+# directory, so create and remove a file in it) and name the override;
+# a caller who sets GOMODCACHE in the environment is honoured by the probe.
+	@modcache="$$($(GO) env GOMODCACHE)"; \
+		probe="$$modcache/.doctor-writable-modcache.$$"; \
+		if ! (mkdir -p "$$modcache" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
+			echo "tidy: the Go module cache $$modcache is not writable, so 'go mod tidy' cannot resolve the module graph" >&2; \
+			echo "tidy: point GOMODCACHE at a directory you own and retry: GOMODCACHE=/path/to/modcache make tidy" >&2; \
+			exit 1; \
+		fi; \
+		rm -f "$$probe"
 	@out="$$(GOFLAGS=-mod=mod $(GO) mod tidy -diff)" || { \
 		echo "tidy: 'go mod tidy -diff' failed, so the module graph was never resolved" >&2; \
 		exit 1; \
@@ -591,12 +921,28 @@ fmt: ## rewrite all Go files with gofmt
 check: tidy
 check: | toolchain-min
 check: ## verify the module manifests, formatting, toolchain fixes, and vet (CI parity)
-	@test -x "$(GOFMT)" || { echo "gofmt not found at $(GOFMT); install Go or set GOFMT to this toolchain's gofmt" >&2; exit 1; }
-	@test -n "$(GOFILES)" || { echo "go list returned no packages" >&2; exit 1; }; \
+# The first line writes the start time to a stamp file under the same
+# disk-backed scratch every test target uses (`test-tmpdir` creates it);
+# each later leg reads it back to print its elapsed time on failure, and
+# the last line on success, so a slow `check` leaves a start and elapsed
+# beside the test legs' kept logs. Per-line shells lose shell variables,
+# hence the file. The stamp is keyed by this checkout's path (`cksum` of
+# CURDIR, stable across the recipe's per-line shells): the shared
+# `/tmp/check-started` one this replaced was readable by any local run, so
+# parallel `make check`s in two trees on one machine stamped each other's
+# elapsed times. Two checks in the same checkout still share the stamp;
+# that ceiling is the per-checkout key, not a per-run one. A leg that fails
+# before the first line (tidy, toolchain-min) runs before the stamp is
+# written and keeps its own words.
+CHECK_STAMP := $(TMPDIR)/check-started-$(shell printf %s '$(CURDIR)' | cksum | awk '{print $$1}')
+check: | test-tmpdir
+	@started=$$(date +%s); echo $$started > "$(CHECK_STAMP)"; test -x "$(GOFMT)" || { echo "gofmt not found at $(GOFMT); install Go or set GOFMT to this toolchain's gofmt" >&2; started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during toolchain (gofmt) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	@test -n "$(GOFILES)" || { echo "go list returned no packages" >&2; started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during formatting (no packages) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }; \
 		unformatted=$$("$(GOFMT)" -s -l $(GOFILES)) || exit 1; \
 		if [ -n "$$unformatted" ]; then \
 			echo "needs gofmt:"; echo "$$unformatted"; \
 			echo "check: rewrite them with 'make fmt', then run this again" >&2; \
+			started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during formatting after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
 			exit 1; \
 		fi
 # The three documented build modes are checked: sqlite+toktop, notoktop, and
@@ -606,28 +952,40 @@ check: ## verify the module manifests, formatting, toolchain fixes, and vet (CI 
 # `go fix -diff` prints a unified diff and exits nonzero, which reaches the
 # contributor as a red step carrying no command: applying it is the same
 # invocation without -diff, under the tag set the diff came from. Each leg says
-# so rather than leaving the fix to be guessed at.
+# so rather than leaving the fix to be guessed at. A leg's failure also stamps
+# its elapsed time from the stamp file the first line wrote: `check` keeps no
+# log of its own, so without it a slow leg leaves no start/elapsed beside the
+# test legs' kept logs. The recipe stays one shell per line, as before: a
+# single joined shell would make `make -n` execute the `$(MAKE)` staticcheck
+# legs (make runs sub-makes under -n) and recurse into a dry run that fails.
 	@$(GO) fix -diff -tags sqlite ./... || { \
 		echo "check: '$(GO) fix -diff -tags sqlite ./...' reports rewrites; apply them with:" >&2; \
 		echo "check:   $(GO) fix -tags sqlite ./..." >&2; \
-		echo "check: then run this again" >&2; exit 1; \
+		echo "check: then run this again" >&2; \
+		started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during fix (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
+		exit 1; \
 	}
 	@$(GO) fix -diff ./... || { \
 		echo "check: '$(GO) fix -diff ./...' reports rewrites; apply them with:" >&2; \
 		echo "check:   $(GO) fix ./..." >&2; \
-		echo "check: then run this again" >&2; exit 1; \
+		echo "check: then run this again" >&2; \
+		started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during fix (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
+		exit 1; \
 	}
 	@$(GO) fix -diff -tags notoktop ./... || { \
 		echo "check: '$(GO) fix -diff -tags notoktop ./...' reports rewrites; apply them with:" >&2; \
 		echo "check:   $(GO) fix -tags notoktop ./..." >&2; \
-		echo "check: then run this again" >&2; exit 1; \
+		echo "check: then run this again" >&2; \
+		started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during fix (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
+		exit 1; \
 	}
-	$(GO) vet -tags sqlite ./...
-	$(GO) vet ./...
-	$(GO) vet -tags notoktop ./...
-	$(MAKE) --no-print-directory staticcheck TAGS=sqlite
-	$(MAKE) --no-print-directory staticcheck TAGS=
-	$(MAKE) --no-print-directory staticcheck TAGS=notoktop
+	@$(GO) vet -tags sqlite ./... || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during vet (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	@$(GO) vet ./... || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during vet (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	@$(GO) vet -tags notoktop ./... || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during vet (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	$(MAKE) --no-print-directory staticcheck TAGS=sqlite || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during staticcheck (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	$(MAKE) --no-print-directory staticcheck TAGS= || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during staticcheck (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	$(MAKE) --no-print-directory staticcheck TAGS=notoktop || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: failed during staticcheck (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
+	@started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); echo "check: elapsed $$(( $$(date +%s) - started ))s started $${started}"
 
 # The Go half of a pull request: analysis across all three tag sets, then
 # the race suite. The scripts job is separate (check-scripts) because it
@@ -659,10 +1017,13 @@ verify: check check-scripts ## the pull request's static checks and all three ta
 # tools, since a malformed one is a syntax error the Go build never sees.
 # Three JavaScript files are checked with `node --check`, which parses them
 # without running them: a syntax error in the keyring preload or the web
-# UI's app.js or logos.js fails here rather than at the first launch it breaks. It is
-# a parse check, not a lint: no linter rule would find more than the
-# parser does for any of them, and adding a tool for them would add a
-# second JavaScript toolchain to maintain.
+# UI's app.js or logos.js fails here rather than at the first launch it
+# breaks. It is a parse check, not a lint: no linter rule would find more
+# than the parser does for any of them, and adding a tool for them would
+# add a second JavaScript toolchain to maintain. The site
+# config gets the same treatment: `site-check` dry-runs the pinned wrangler
+# against site/wrangler.jsonc, so a config it rejects fails here rather
+# than at the deploy that publishes it.
 #
 # shellcheck runs with `--enable=all`, not the default set, so a check a
 # later shellcheck adds fails here rather than reading as a clean tree; that
@@ -678,17 +1039,18 @@ verify: check check-scripts ## the pull request's static checks and all three ta
 # 0.0.0, so the drift note below compared that against UV_VERSION and fired
 # on every run, on every machine, whatever uv was installed.
 .PHONY: check-scripts
-check-scripts: check-workflow-shell ## ruff, ty check, and yamllint --strict, plus shellcheck and node --check (CI parity)
+check-scripts: check-workflow-shell check-readme-shell site-check ## ruff, ty check, and yamllint --strict, plus shellcheck, node --check, and the site dry run (CI parity)
 	@command -v uvx >/dev/null 2>&1 || { \
 		echo "check-scripts: uvx not found on PATH (install uv $(UV_VERSION): https://docs.astral.sh/uv/getting-started/installation/)" >&2; \
 		echo "CI runs: uvx ruff@$(RUFF_VERSION) check scripts" >&2; \
 		echo "         uvx ruff@$(RUFF_VERSION) format --check scripts" >&2; \
 		echo "         uvx --with rich==$(RICH_VERSION) ty@$(TY_VERSION) check scripts" >&2; \
 		echo "         uvx yamllint@$(YAMLLINT_VERSION) --strict .github" >&2; \
-		echo "         shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode" >&2; \
+		echo "         shellcheck --enable=all --exclude=SC2250,SC2292 scripts/*.sh; shellcheck --enable=all --exclude=SC2250,SC2292 examples/zcode/macos/zcode" >&2; \
 		echo "         node --check examples/zcode/macos/zcode-keyring.cjs" >&2; \
 		echo "         node --check cmd/gauntlet/webassets/app.js" >&2; \
 		echo "         node --check cmd/gauntlet/webassets/logos.js" >&2; \
+		echo "         make site-check" >&2; \
 		exit 1; \
 	}
 	@command -v shellcheck >/dev/null 2>&1 || { \
@@ -711,11 +1073,13 @@ check-scripts: check-workflow-shell ## ruff, ty check, and yamllint --strict, pl
 		if [ -n "$$got_node" ] && [ "$$got_node" != "$(NODE_VERSION)" ]; then \
 			echo "note: node $$got_node; the pin is $(NODE_VERSION). A newer node parses more syntax, so a mismatch here can read as a clean tree the pin would reject." >&2; \
 		fi
-	uvx ruff@$(RUFF_VERSION) check scripts
-	uvx ruff@$(RUFF_VERSION) format --check scripts
-	uvx --with rich==$(RICH_VERSION) ty@$(TY_VERSION) check scripts
-	uvx yamllint@$(YAMLLINT_VERSION) --strict .github
-	shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode
+	mkdir -p "$(TMPDIR)/uv-cache" "$(TMPDIR)/uv-tools"
+	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" UV_PYTHON= uvx ruff@$(RUFF_VERSION) check scripts
+	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" UV_PYTHON= uvx ruff@$(RUFF_VERSION) format --check scripts
+	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" UV_PYTHON= uvx --with rich==$(RICH_VERSION) ty@$(TY_VERSION) check scripts
+	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" UV_PYTHON= uvx yamllint@$(YAMLLINT_VERSION) --strict .github
+	shellcheck --enable=all --exclude=SC2250,SC2292 scripts/*.sh
+	shellcheck --enable=all --exclude=SC2250,SC2292 examples/zcode/macos/zcode
 	node --check examples/zcode/macos/zcode-keyring.cjs
 	node --check cmd/gauntlet/webassets/app.js
 	node --check cmd/gauntlet/webassets/logos.js
@@ -729,9 +1093,11 @@ check-scripts: check-workflow-shell ## ruff, ty check, and yamllint --strict, pl
 #
 # Each body is written out as its own file and linted with the flags
 # shots.sh gets, under the same TMPDIR every other test scratch path uses.
-# The generated preamble disables SC2154 for one reason: GITHUB_REF_NAME and
-# SHELLCHECK_VERSION are set by the runner, and a fragment of a workflow
-# cannot assign them. A GitHub `${{ ... }}` expression is not shell either, so
+# The generated preamble assigns the three variables the runner sets
+# (GITHUB_REF_NAME, SHELLCHECK_VERSION, NODE_VERSION), because a fragment of
+# a workflow cannot assign them and a file-wide SC2154 disable would also
+# silence a genuinely unassigned variable in the body. A GitHub `${{ ... }}`
+# expression is not shell either, so
 # it is written out as a bare word before the lint reads the file: an
 # expression inside single quotes is SC2016 to shellcheck, which is a finding
 # about the template rather than about the shell that runs it.
@@ -771,9 +1137,10 @@ check-workflow-shell: ## shellcheck the shell the workflow `run:` steps execute
 	}
 	@dir="$(TMPDIR)/workflow-shell"; \
 	rm -rf "$$dir"; mkdir -p "$$dir"; \
-	for wf in .github/workflows/*.yml; do \
+	for wf in .github/workflows/*.yml .github/workflows/*.yaml; do \
+		[ -f "$$wf" ] || continue; \
 		stem="$${wf##*/}"; stem="$${stem%.*}"; \
-		awk -v dir="$$dir" -v stem="$$stem" 'function head(f) { print "#!/bin/bash" > f; print "# Generated from a `run:` body in " stem ".yml by `make check-workflow-shell`." > f; print "# The variables it reads (GITHUB_REF_NAME, SHELLCHECK_VERSION) are set by the runner, and a GitHub expression is written __GH_EXPR__." > f; print "# shellcheck disable=SC2154" > f } function neutralize(s) { gsub(/\$$\{[^}]*\}\}/, "__GH_EXPR__", s); return s } function flush() { if (out != "") { body = neutralize(body); head(out); print body > out; close(out); if (body !~ /[^[:space:]]/) print "EMPTY " stem ".yml body " n > "/dev/stderr"; out = ""; body = ""; cut = 0 } } /^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*\|[[:space:]]*$$/ { flush(); n++; out = dir "/" stem "-" n ".sh"; next } out != "" { if ($$0 ~ /^[[:space:]]*$$/) { if (cut > 0) body = body "\n"; next } match($$0, /^[[:space:]]*/); if (cut == 0) { cut = RLENGTH; body = body substr($$0, cut + 1) "\n"; next } if (RLENGTH >= cut) { body = body substr($$0, cut + 1) "\n"; next } flush() } /^[[:space:]]*(-[[:space:]]*)?run:/ { v = $$0; sub(/^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*/, "", v); sub(/[[:space:]]+$$/, "", v); if (v == "|") next; if (v ~ /^[|>]/) { print "UNSUPPORTED " stem ".yml line " NR ": run: " v > "/dev/stderr"; next } if (v != "") { v = neutralize(v); f = dir "/" stem "-inline-" NR ".sh"; head(f); print v > f; close(f) } } END { flush() }' "$$wf" 1>/dev/null 2>"$$dir/.empty" || true; \
+		awk -v dir="$$dir" -v stem="$$stem" 'function head(f) { print "#!/bin/bash" > f; print "# Generated from a `run:` body in " stem ".yml by `make check-workflow-shell`." > f; print "# The variables it reads (GITHUB_REF_NAME, SHELLCHECK_VERSION, NODE_VERSION) are set by the runner, and a GitHub expression is written __GH_EXPR__." > f; print "export GITHUB_REF_NAME=\"${GITHUB_REF_NAME:-}\"" > f; print "export SHELLCHECK_VERSION=\"${SHELLCHECK_VERSION:-}\"" > f; print "export NODE_VERSION=\"${NODE_VERSION:-}\"" > f } function neutralize(s) { gsub(/\$$\{[^}]*\}\}/, "__GH_EXPR__", s); return s } function flush() { if (out != "") { body = neutralize(body); head(out); print body > out; close(out); if (body !~ /[^[:space:]]/) print "EMPTY " stem ".yml body " n > "/dev/stderr"; out = ""; body = ""; cut = 0 } } /^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*\|[[:space:]]*$$/ { flush(); n++; out = dir "/" stem "-" n ".sh"; next } out != "" { if ($$0 ~ /^[[:space:]]*$$/) { if (cut > 0) body = body "\n"; next } match($$0, /^[[:space:]]*/); if (cut == 0) { cut = RLENGTH; body = body substr($$0, cut + 1) "\n"; next } if (RLENGTH >= cut) { body = body substr($$0, cut + 1) "\n"; next } flush() } /^[[:space:]]*(-[[:space:]]*)?run:/ { v = $$0; sub(/^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*/, "", v); sub(/[[:space:]]+$$/, "", v); if (v == "|") next; if (v ~ /^[|>]/) { print "UNSUPPORTED " stem ".yml line " NR ": run: " v > "/dev/stderr"; next } if (v != "") { v = neutralize(v); f = dir "/" stem "-inline-" NR ".sh"; head(f); print v > f; close(f) } } END { flush() }' "$$wf" 1>/dev/null 2>"$$dir/.empty" || true; \
 		if [ -s "$$dir/.empty" ]; then \
 			if grep -q '^UNSUPPORTED ' "$$dir/.empty"; then \
 				echo "check-workflow-shell: $$wf has a \`run:\` block scalar the extractor does not read, so its shell was never linted:" >&2; \
@@ -793,13 +1160,40 @@ check-workflow-shell: ## shellcheck the shell the workflow `run:` steps execute
 	echo "check-workflow-shell: linting $$# shell bodies"; \
 	shellcheck --enable=all --exclude=SC2250,SC2292 "$$dir"/*.sh
 
+# A fenced ```sh block in the README is shell a user pastes into a terminal,
+# and the install block is the highest-stakes shell in the tree: it downloads
+# a release binary and verifies it before making it executable. Nothing read
+# it: shellcheck was given the scripts and the workflow bodies, and a quoting
+# or masked-return defect in the install snippet would ship in the landing
+# page until a user's paste failed. Each ```sh block is written out as its
+# own file and linted with the flags scripts get, under -s sh because a paste
+# runs under the user's shell, not the bash the workflow preamble declares.
+# An extraction that finds nothing fails rather than linting an empty glob,
+# as check-workflow-shell refuses a missed body.
+.PHONY: check-readme-shell
+check-readme-shell: | test-tmpdir
+check-readme-shell: ## shellcheck the README's fenced sh blocks
+	@command -v shellcheck >/dev/null 2>&1 || { \
+		echo "check-readme-shell: shellcheck not found on PATH; macOS ships none (brew install shellcheck), Linux packages it as shellcheck" >&2; \
+		exit 1; \
+	}
+	@dir="$(TMPDIR)/readme-shell"; \
+	rm -rf "$$dir"; mkdir -p "$$dir"; \
+	awk -v dir="$$dir" '/^```sh$$/{n++; f=dir "/readme-" n ".sh"; next} /^```$$/{f=""} f!=""{print > f}' README.md || exit 1; \
+	set -- "$$dir"/*.sh; \
+	[ -f "$$1" ] || { echo "check-readme-shell: no sh block was extracted from README.md; the lint below would cover nothing" >&2; exit 1; }; \
+	echo "check-readme-shell: linting $$# sh blocks"; \
+	shellcheck --enable=all --exclude=SC2250,SC2292 -s sh "$$dir"/*.sh
+
 .PHONY: fmt-scripts
+fmt-scripts: | test-tmpdir
 fmt-scripts: ## rewrite scripts with ruff format
 	@command -v uvx >/dev/null 2>&1 || { \
 		echo "fmt-scripts: uvx not found on PATH (install uv $(UV_VERSION): https://docs.astral.sh/uv/getting-started/installation/)" >&2; \
 		exit 1; \
 	}
-	uvx ruff@$(RUFF_VERSION) format scripts
+	mkdir -p "$(TMPDIR)/uv-cache" "$(TMPDIR)/uv-tools"
+	UV_CACHE_DIR="$(TMPDIR)/uv-cache" UV_TOOL_DIR="$(TMPDIR)/uv-tools" UV_PYTHON= uvx ruff@$(RUFF_VERSION) format scripts
 
 # Maintainer screenshot regeneration. The script stays the owner of its
 # preflights (bash, browser, ImageMagick, fc-match fonts); this target only
@@ -811,12 +1205,22 @@ shots: ## regenerate the README screenshots with scripts/shots.sh
 
 # Advisory scan of the dependency graph, the same invocation vulnscan.yml
 # runs on pull requests that touch go.mod or go.sum. The executable is pinned
-# for reproducibility; it still reads the current advisory database. One of
-# three network targets, with check-scripts and the first go command.
+# for reproducibility, and GOTOOLCHAIN names the pinned release for it, the
+# same way `make staticcheck` names it for the analyzer; it still reads the
+# current advisory database. One of three network targets, with
+# check-scripts and the first go command.
 .PHONY: vuln
 vuln: | test-tmpdir
 vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs)
-	GOFLAGS= $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(GOTAGS) ./...
+	@gopath="$$($(GO) env GOPATH)"; \
+		probe="$$gopath/.doctor-writable-gopath.$$"; \
+		if ! (mkdir -p "$$gopath" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
+			echo "vuln: GOPATH $$gopath is not writable, so the pinned govulncheck cannot be fetched" >&2; \
+			echo "vuln: point GOPATH at a directory you own and retry: GOPATH=/path/to/gopath make vuln" >&2; \
+			exit 1; \
+		fi; \
+		rm -f "$$probe"
+	GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= GO111MODULE=on GOROOT= $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(GOTAGS) ./...
 
 # The published site is the one deploy this tree ships, and it had no
 # make target at all: a maintainer ran an unpinned wrangler from PATH with
@@ -829,12 +1233,14 @@ vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs
 # a different site/public. The pin is fetched with npx so no global install
 # is needed, at WRANGLER_VERSION above. `site-deploy` runs the dry run first.
 .PHONY: site-check
+site-check: | test-tmpdir
 site-check: ## validate the site config with a dry-run deploy (no upload)
 	@command -v npx >/dev/null 2>&1 || { \
 		echo "site-check: npx not found on PATH; install Node.js so the pinned wrangler ($(WRANGLER_VERSION)) can be fetched" >&2; \
 		exit 1; \
 	}
-	npx --yes wrangler@$(WRANGLER_VERSION) deploy --dry-run --config "$(CURDIR)/site/wrangler.jsonc"
+	mkdir -p "$(TMPDIR)/npm-cache" "$(TMPDIR)/xdg-config"
+	XDG_CONFIG_HOME="$(TMPDIR)/xdg-config" npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes wrangler@$(WRANGLER_VERSION) deploy --dry-run --config "$(CURDIR)/site/wrangler.jsonc"
 
 .PHONY: site-deploy
 site-deploy: site-check ## publish the project site with the pinned wrangler
@@ -842,7 +1248,8 @@ site-deploy: site-check ## publish the project site with the pinned wrangler
 		echo "site-deploy: npx not found on PATH; install Node.js so the pinned wrangler ($(WRANGLER_VERSION)) can be fetched" >&2; \
 		exit 1; \
 	}
-	npx --yes wrangler@$(WRANGLER_VERSION) deploy --config "$(CURDIR)/site/wrangler.jsonc"
+	mkdir -p "$(TMPDIR)/npm-cache" "$(TMPDIR)/xdg-config"
+	XDG_CONFIG_HOME="$(TMPDIR)/xdg-config" npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes wrangler@$(WRANGLER_VERSION) deploy --config "$(CURDIR)/site/wrangler.jsonc"
 
 .PHONY: install
 install: build ## install into $(BINDIR) (BINDIR defaults to $(HOME)/.local/bin)
@@ -851,14 +1258,14 @@ install: build ## install into $(BINDIR) (BINDIR defaults to $(HOME)/.local/bin)
 	@# update` gives its copy, so a locally built install can be rolled back
 	@# the same way a released one is, unless it is the same binary: a second
 	@# `make install` of an unchanged build would leave nothing to roll back to.
-	@if [ -f "$(BINDIR)/$(BINARY)" ] && ! cmp -s "$(BINARY)" "$(BINDIR)/$(BINARY)"; then cp -p "$(BINDIR)/$(BINARY)" "$(BINDIR)/$(BINARY).previous"; if command -v sha256sum >/dev/null 2>&1; then sha256sum "$(BINDIR)/$(BINARY).previous" | cut -d' ' -f1 > "$(BINDIR)/$(BINARY).previous.sha256"; else shasum -a 256 "$(BINDIR)/$(BINARY).previous" | cut -d' ' -f1 > "$(BINDIR)/$(BINARY).previous.sha256"; fi; fi
+	@if [ -f "$(BINDIR)/$(BINARY)" ] && ! cmp -s "$(BINARY)" "$(BINDIR)/$(BINARY)"; then cp -p "$(BINDIR)/$(BINARY)" "$(BINDIR)/$(BINARY).previous" || exit 1; if command -v sha256sum >/dev/null 2>&1; then digest=$$(sha256sum "$(BINDIR)/$(BINARY).previous") || exit 1; else digest=$$(shasum -a 256 "$(BINDIR)/$(BINARY).previous") || exit 1; fi; [ -n "$${digest%% *}" ] || { echo "install: no digest recorded for $(BINARY).previous" >&2; exit 1; }; printf '%s\n' "$${digest%% *}" > "$(BINDIR)/$(BINARY).previous.sha256" || exit 1; fi
 	install -m 0755 "$(BINARY)" "$(BINDIR)/$(BINARY)"
 	@case ":$$PATH:" in *:"$(BINDIR)":*) ;; *) \
 		echo "note: $(BINDIR) is not on PATH; add it so $(BINARY) can be found" >&2 ;; esac
 
 .PHONY: clean
 clean: ## remove build artifacts
-	rm -rf "$(DIST)" "$(BINARY)" "$(BINARY)"_* .scratch
+	rm -rf "$(DIST)" "$(BINARY)" "$(BINARY)"_* *.test .scratch
 
 # A previous dist with a different VERSION or PLATFORMS must not leak into
 # this one: release globs dist/gauntlet_* both into checksums.txt and the
@@ -891,6 +1298,31 @@ clean: ## remove build artifacts
 # musl and glibc alike) and Darwin assets record `pie`. A dropped or swapped
 # flag (or a hand-built replacement at the wrong mode) fails here instead
 # of shipping bytes its name does not describe.
+#
+# `CGO_ENABLED=0` and `-trimpath=true` are in the list for the same reason:
+# the compiler records both (`build CGO_ENABLED=0`, `build -trimpath=true`),
+# and each changes bytes the asset name cannot describe. A cgo build links
+# dynamically and takes the cgo path of net/os/user; an untrimmed build
+# embeds absolute build paths, so it is not reproducible from another
+# directory. The tag set is compared separately below, because an empty
+# `TAGS=` records no `-tags` line at all: whatever line is recorded must
+# equal `$(TAGS)`, so a build under the wrong tags (the no-database or
+# no-transcript program under the release name) fails here.
+#
+# The link's hardening is read back the same way, from the asset's own
+# headers, because no build setting records it: `go version -m` says the
+# mode was asked for, not what the linker emitted. A Linux asset must carry
+# a `GNU_STACK` segment that is RW and never RWE (an executable stack), and
+# no `PT_INTERP` at all, which is the static `exe` link the musl claim above
+# rests on — a PIE link satisfies the recorded `-buildmode` check only by
+# also naming a glibc loader, so the header is what separates them. A
+# Darwin asset must record `MH_PIE` (0x200000) in its Mach-O flags, the
+# random-base load the `pie` mode names. The check is one `od` read from
+# offset 0 and shell arithmetic over the bytes (ELF64 and Mach-O 64-bit,
+# either endianness), so it runs on the macOS leg of CI where BSD
+# `readelf`/`otool` spellings differ; a skip-offset `od` piped to `awk` read
+# an empty offset on the macOS runner, so neither `-j` nor `awk` is used; `doctor` already requires `od` beside every other build tool. A
+# truncated or foreign header fails here rather than passing unchecked.
 .PHONY: dist
 dist: | toolchain
 dist: ## build every release platform into dist/
@@ -914,17 +1346,63 @@ dist: ## build every release platform into dist/
 		case "$$goos" in linux) mode=exe ;; *) mode=pie ;; esac; \
 		f="$(DIST)/$(BINARY)_$(VERSION)_$${goos}_$${goarch}"; \
 		info=$$($(GO) version -m "$$f" 2>/dev/null) || { echo "dist: $$f is missing or not a Go binary" >&2; exit 1; }; \
-		kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode"; \
+		kv="GOOS=$$goos GOARCH=$$goarch -buildmode=$$mode CGO_ENABLED=0 -trimpath=true"; \
 		case "$$goarch" in \
 			amd64) kv="$$kv GOAMD64=$(GOAMD64)" ;; \
 			arm64) kv="$$kv GOARM64=$(GOARM64)" ;; \
 		esac; \
 		if [ -n "$$experiments" ]; then kv="$$kv GOEXPERIMENT=$$experiments"; fi; \
+		gottags=$$(printf '%s\n' "$$info" | awk '$$1 == "build" && $$2 ~ /^-tags=/ { sub(/^-tags=/, "", $$2); print $$2; exit }'); \
+		[ "$$gottags" = "$(TAGS)" ] || { echo "dist: $$f records -tags=$$gottags, want -tags=$(TAGS)" >&2; exit 1; }; \
 		for kv in $$kv; do \
 			key=$${kv%%=*}; want=$${kv#*=}; \
 			got=$$(printf '%s\n' "$$info" | awk -v k="$$key" -v v="$$want" '$$1 == "build" && $$2 == k "=" v { print v }'); \
 			[ "$$got" = "$$want" ] || { echo "dist: $$f does not record $$kv, so it is not the binary its name claims" >&2; exit 1; }; \
 		done; \
+		case "$$goos" in \
+			linux) \
+				hdr=$$(od -An -tu1 -v -N 64 "$$f") || { echo "dist: $$f header unreadable" >&2; exit 1; }; \
+				set -- $$hdr; \
+				[ $$# -eq 64 ] || { echo "dist: $$f is shorter than an ELF64 header" >&2; exit 1; }; \
+				[ "$$1" = "127" ] && [ "$$2" = "69" ] && [ "$$3" = "76" ] && [ "$$4" = "70" ] && [ "$$5" = "2" ] || { echo "dist: $$f is not ELF64, so its stack hardening cannot be read" >&2; exit 1; }; \
+				case "$$6" in 1) en=little ;; 2) en=big ;; *) echo "dist: $$f has unknown ELF data encoding $$6" >&2; exit 1 ;; esac; \
+				if [ "$$en" = little ]; then \
+					phoff=$$(( $${33} + ($${34} << 8) + ($${35} << 16) + ($${36} << 24) + ($${37} << 32) + ($${38} << 40) + ($${39} << 48) + ($${40} << 56) )); \
+					phentsize=$$(( $${55} + ($${56} << 8) )); phnum=$$(( $${57} + ($${58} << 8) )); \
+				else \
+					phoff=$$(( $${40} + ($${39} << 8) + ($${38} << 16) + ($${37} << 24) + ($${36} << 32) + ($${35} << 40) + ($${34} << 48) + ($${33} << 56) )); \
+					phentsize=$$(( $${56} + ($${55} << 8) )); phnum=$$(( $${58} + ($${57} << 8) )); \
+				fi; \
+				[ "$$phoff" -ge 64 ] && [ "$$phoff" -le 65536 ] || { echo "dist: $$f has an unreadable program-header offset ($$phoff)" >&2; exit 1; }; \
+				[ "$$phentsize" -ge 56 ] || { echo "dist: $$f program-header size $$phentsize is under an ELF64 header" >&2; exit 1; }; \
+				[ "$$phnum" -le 64 ] || { echo "dist: $$f claims $$phnum program headers, past the bound this check reads" >&2; exit 1; }; \
+				end=$$((phoff + phnum * phentsize)); \
+				set -- $$(od -An -tu1 -v -N "$$end" "$$f"); \
+				[ $$# -eq "$$end" ] || { echo "dist: $$f ends inside its program headers" >&2; exit 1; }; \
+				shift "$$phoff"; i=0; stack=""; interp=0; \
+				while [ "$$i" -lt "$$phnum" ]; do \
+					if [ "$$en" = little ]; then \
+						pt=$$(( $$1 + ($$2 << 8) + ($$3 << 16) + ($$4 << 24) )); pf=$$(( $$5 + ($$6 << 8) + ($$7 << 16) + ($$8 << 24) )); \
+					else \
+						pt=$$(( $$4 + ($$3 << 8) + ($$2 << 16) + ($$1 << 24) )); pf=$$(( $$8 + ($$7 << 8) + ($$6 << 16) + ($$5 << 24) )); \
+					fi; \
+					case "$$pt" in 3) interp=1 ;; 1685382481) stack=$$pf ;; esac; \
+					shift "$$phentsize"; i=$$((i + 1)); \
+				done; \
+				[ -n "$$stack" ] || { echo "dist: $$f has no GNU_STACK segment, so its stack executability is unrecorded" >&2; exit 1; }; \
+				[ $$((stack & 1)) -eq 0 ] || { echo "dist: $$f GNU_STACK is executable (flags $$stack), want RW without X" >&2; exit 1; }; \
+				[ "$$interp" -eq 0 ] || { echo "dist: $$f names a PT_INTERP loader, so it is not the static exe link the linux asset claims" >&2; exit 1; }; \
+				;; \
+			darwin) \
+				magic=$$(od -An -tx1 -N 4 "$$f" | tr -d ' \n'); \
+				case "$$magic" in cffaedfe) en=little ;; feedfacf) en=big ;; *) echo "dist: $$f is not Mach-O 64-bit (magic $$magic), so its PIE flag cannot be read" >&2; exit 1 ;; esac; \
+				set -- $$(od -An -tu1 -v -N 28 "$$f"); \
+				[ $$# -eq 28 ] || { echo "dist: $$f Mach-O flags unreadable" >&2; exit 1; }; \
+				if [ "$$en" = little ]; then flags=$$(( $${25} + ($${26} << 8) + ($${27} << 16) + ($${28} << 24) )); \
+				else flags=$$(( $${28} + ($${27} << 8) + ($${26} << 16) + ($${25} << 24) )); fi; \
+				[ $$((flags & 2097152)) -ne 0 ] || { echo "dist: $$f does not record MH_PIE (flags $$flags), so it is not the pie link the darwin asset claims" >&2; exit 1; }; \
+				;; \
+		esac; \
 		echo "verified $$f ($$goos/$$goarch)"; \
 	done
 
@@ -948,6 +1426,14 @@ host-artifact: ## print the path dist/ uses for the binary built for this host
 # passes dist and fails only where it is used. Both workflows that build one
 # run this target instead of the same block of shell twice, so the check a
 # release is gated on is the one a contributor can run by hand before tagging.
+# The version line also names the full build mode (`plain`, then the tags,
+# platform, cgo, instruction level, and buildmode dist builds with): a
+# release binary must report that mode, so a race, covered, or otherwise
+# differently built asset staged here fails rather than passing on version
+# alone and carrying its instrumentation into a figure a reader takes
+# beside it. `dist` checks the same settings against the binary itself;
+# smoke repeats the comparison against what the binary reports, so a
+# gcflags, asan/msan, experiment-set, or wrong-link build fails here too.
 .PHONY: smoke
 smoke: ## run the host binary dist built and check the version it reports
 	@binary="$$($(MAKE) --no-print-directory host-artifact VERSION=$(VERSION))"; \
@@ -955,10 +1441,14 @@ smoke: ## run the host binary dist built and check the version it reports
 		echo "smoke: $$binary is missing or not executable; build it with 'make dist VERSION=$(VERSION)'" >&2; \
 		exit 1; \
 	}; \
+	os="$$($(GO) env GOHOSTOS)"; arch="$$($(GO) env GOHOSTARCH)"; \
+	case "$$arch" in amd64) level="+amd64=$(GOAMD64)" ;; arm64) level="+arm64=$(GOARM64)" ;; *) level= ;; esac; \
+	exp=""; experiments="$$($(GO) env GOEXPERIMENT)"; if [ -n "$$experiments" ]; then exp="+experiments=$$experiments"; fi; \
+	want="$(BINARY) $(VERSION) (plain$(if $(TAGS),+tags=$(TAGS),)+$$os/$$arch+cgo=0$$level+buildmode=$(if $(filter $(shell $(GO) env GOHOSTOS),linux),exe,pie)$$exp)"; \
 	got="$$("$$binary" version)"; \
 	echo "$$binary: $$got"; \
-	[ "$$got" = "$(BINARY) $(VERSION)" ] || { \
-		echo "smoke: $$binary reports \"$$got\", want \"$(BINARY) $(VERSION)\"" >&2; \
+	[ "$$got" = "$$want" ] || { \
+		echo "smoke: $$binary reports \"$$got\", want \"$$want\"" >&2; \
 		exit 1; \
 	}
 
@@ -1023,9 +1513,9 @@ release: | clean-tree release-version check test dist artifacts ## build every p
 artifacts: dist ## write dist/checksums.txt, dist/sbom.json and dist/LICENSE from the built binaries
 	@install -m 0644 LICENSE "$(DIST)/LICENSE"
 	@set -e; if command -v sha256sum >/dev/null 2>&1; then \
-		cd "$(DIST)" && sha256sum $(BINARY)_* > checksums.txt; \
+		cd "$(DIST)" && LC_ALL=C sha256sum $(BINARY)_* > checksums.txt; \
 	else \
-		cd "$(DIST)" && shasum -a 256 $(BINARY)_* > checksums.txt; \
+		cd "$(DIST)" && LC_ALL=C shasum -a 256 $(BINARY)_* > checksums.txt; \
 	fi
 	$(GO) run ./cmd/sbom -o "$(DIST)/sbom.json" -version $(VERSION) "$(DIST)"/$(BINARY)_*
 	@cd "$(DIST)" || exit 1; \
@@ -1046,7 +1536,14 @@ artifacts: dist ## write dist/checksums.txt, dist/sbom.json and dist/LICENSE fro
 # target proves it instead of asserting it: two full copies of the tree, one
 # built pinned to C/UTC, one under the ambient environment, then cmp. Side b
 # strips LC_ALL and TZ rather than inheriting the C and UTC this Makefile
-# exports, so the second build really does see the host's locale and zone. The
+# exports, so the second build really does see the host's locale and zone.
+# Side b also strips SOURCE_DATE_EPOCH (the Makefile exports a default of 0,
+# so inheriting it would pin both sides to the same stamp and a recipe that
+# dated itself from the wall clock would pass) and has every file's mtime
+# reset to a fixed distant date: tar preserves mtimes, so without the reset
+# both copies carry identical timestamps and a build that embedded file
+# mtimes would compare equal to itself. `touch -t` is POSIX, so the reset
+# reads the same under GNU and BSD userland. The
 # tree is archived to a file then extracted twice: a tar pipe would hide a
 # failing create behind a successful extract (POSIX sh has no pipefail). The archive is the whole working tree minus what .gitignore
 # covers, so anything a build or a run leaves behind would otherwise be copied
@@ -1112,15 +1609,16 @@ repro: ## verify reproducibility: build twice from different paths/locale/TZ, co
 		for side in a b; do \
 			tar -C "$(REPRO_DIR)/$$side" -xf "$(REPRO_DIR)/src.tar" || exit 1; \
 		done; \
+		find "$(REPRO_DIR)/b" -exec touch -t 200102030405.06 {} + || exit 1; \
 		for target in $(PLATFORMS); do \
 			goos=$${target%/*}; goarch=$${target#*/}; \
 			case "$$goos" in linux) mode=exe ;; *) mode=pie ;; esac; \
 			asset="$(BINARY)_$(VERSION)_$${goos}_$${goarch}"; \
-			echo "repro: $$target (copy a: LC_ALL=C TZ=UTC, copy b: ambient locale and TZ)"; \
+			echo "repro: $$target (copy a: LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH pinned, copy b: ambient locale/TZ/SOURCE_DATE_EPOCH and reset mtimes)"; \
 			(cd "$(REPRO_DIR)/a" && GOCACHE="$(REPRO_DIR)/a.gocache" CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch TZ=UTC LC_ALL=C \
 				$(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=$$mode -ldflags "$(LDFLAGS)" -o dist/$$asset $(CMD)) & \
 			pa=$$!; \
-			(cd "$(REPRO_DIR)/b" && GOCACHE="$(REPRO_DIR)/b.gocache" CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch env -u LC_ALL -u TZ \
+			(cd "$(REPRO_DIR)/b" && GOCACHE="$(REPRO_DIR)/b.gocache" CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch env -u LC_ALL -u TZ -u SOURCE_DATE_EPOCH \
 				$(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=$$mode -ldflags "$(LDFLAGS)" -o dist/$$asset $(CMD)) & \
 			pb=$$!; \
 			wait $$pa || exit 1; wait $$pb || exit 1; \
@@ -1128,17 +1626,17 @@ repro: ## verify reproducibility: build twice from different paths/locale/TZ, co
 		done; \
 		for side in a b; do \
 			(cd "$(REPRO_DIR)/$$side/dist" && if command -v sha256sum >/dev/null 2>&1; then \
-				sha256sum $(BINARY)_* > checksums.txt; \
+				LC_ALL=C sha256sum $(BINARY)_* > checksums.txt; \
 			else \
-				shasum -a 256 $(BINARY)_* > checksums.txt; \
+				LC_ALL=C shasum -a 256 $(BINARY)_* > checksums.txt; \
 			fi) || exit 1; \
 			(cd "$(REPRO_DIR)/$$side" && $(GO) run ./cmd/sbom -o dist/sbom.json -version $(VERSION) dist/$(BINARY)_$(VERSION)_*) \
-				|| exit 1; \
+				|| { echo "repro: sbom generation failed on copy $$side" >&2; exit 1; }; \
 		done; \
 		for f in checksums.txt sbom.json; do \
 			cmp "$(REPRO_DIR)/a/dist/$$f" "$(REPRO_DIR)/b/dist/$$f" || exit 1; \
 		done; \
-		echo "repro: identical bytes from different paths, locales, and timezones"
+		echo "repro: identical bytes from different paths, locales, timezones, file mtimes, and SOURCE_DATE_EPOCH"
 
 # A release is cut from a tag, and the tag is the one thing that names the
 # version: the workflow derives it from GITHUB_REF_NAME and hands it to both
@@ -1200,6 +1698,10 @@ release-version:
 # Bash belongs here too: the script's shebang names it, but `sh
 # scripts/shots.sh` reaches the bashisms without the shebang, and doctor
 # is where a fresh machine learns that before the first run.
+.PHONY: doctor-core
+doctor-core: ## check only what build and test-pkg need (what make setup gates on)
+	@DOCTOR_CORE=1 $(MAKE) --no-print-directory doctor DOCTOR_CORE=1
+
 .PHONY: doctor
 doctor: ## report every missing prerequisite in one run, with what to install
 	@missing=0; \
@@ -1224,7 +1726,7 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		}'; then \
 			ok "go $$have (go.mod asks for $$min or newer)"; \
 		else \
-			bad "Go $$min or newer" "install $$min or newer from https://go.dev/dl/ , or pass GOTOOLCHAIN=auto to let go fetch it" "build, run, install, and every check and test target"; \
+			bad "Go $$min or newer" "install $$min or newer from https://go.dev/dl/ (make pins GOTOOLCHAIN=local, so it will not fetch one for you)" "build, run, install, and every check and test target"; \
 		fi; \
 	fi; \
 	cc=cc; command -v "$(GO)" >/dev/null 2>&1 && cc=$$($(GO) env CC); \
@@ -1258,10 +1760,17 @@ doctor: ## report every missing prerequisite in one run, with what to install
 			bad "/usr/bin/sandbox-exec" "restore the macOS system Seatbelt launcher" "run, test, test-pkg, cover, ci, verify"; \
 		fi; \
 	fi; \
+	if [ -z "$$DOCTOR_CORE" ]; then \
 	if command -v uvx >/dev/null 2>&1; then \
 		ok "uvx (uv $$(uv --version 2>/dev/null | awk '{print $$2}'), CI pins $(UV_VERSION))"; \
 	else \
 		bad "uvx" "install uv $(UV_VERSION): https://docs.astral.sh/uv/getting-started/installation/" "check-scripts, fmt-scripts, verify"; \
+	fi; \
+	pywant=$$(awk '{print; exit}' .python-version 2>/dev/null); \
+	if [ -n "$$pywant" ] && command -v uv >/dev/null 2>&1 && uv python find --no-project "$$pywant" >/dev/null 2>&1; then \
+		ok "Python $$pywant (.python-version; uv resolves it for check-scripts)"; \
+	else \
+		bad "Python $$pywant (.python-version)" "install Python $$pywant, or install uv so 'uv python install $$pywant' fetches it" "check-scripts, fmt-scripts, verify"; \
 	fi; \
 	if command -v shellcheck >/dev/null 2>&1; then \
 		ok "shellcheck $$(shellcheck --version 2>/dev/null | awk '/^version:/ {print $$2}') (pin $(SHELLCHECK_VERSION))"; \
@@ -1273,12 +1782,43 @@ doctor: ## report every missing prerequisite in one run, with what to install
 	else \
 		bad "node" "install node $(NODE_VERSION) from https://nodejs.org/" "check-scripts, verify"; \
 	fi; \
+	fi; \
 	probe="$(TMPDIR)/.doctor-writable.$$$$"; \
 	if mkdir -p "$(TMPDIR)" 2>/dev/null && (umask 077 && : >"$$probe") 2>/dev/null; then \
 		rm -f "$$probe"; ok "test scratch directory $(TMPDIR)"; \
 	else \
 		bad "a writable disk-backed test scratch directory ($(TMPDIR))" "set TMPDIR on the make command line; tests must not use a tmpfs or an ignored path inside this repository" "test, test-pkg, cover, ci, verify"; \
 	fi; \
+	modcache=""; command -v "$(GO)" >/dev/null 2>&1 && modcache=$$($(GO) env GOMODCACHE 2>/dev/null); \
+	if [ -n "$$modcache" ]; then \
+		mprobe="$$modcache/.doctor-writable-modcache.$$$$"; \
+		if mkdir -p "$$modcache" 2>/dev/null && (umask 077 && : >"$$mprobe") 2>/dev/null; then \
+			rm -f "$$mprobe"; ok "Go module cache $$modcache (the first build or tidy downloads there)"; \
+		else \
+			bad "a writable Go module cache ($$modcache)" "point GOMODCACHE at a directory you own: GOMODCACHE=/path/to/modcache make check; a read-only home or stale root-owned cache otherwise fails tidy with permission errors" "build, tidy, check, test, ci, verify"; \
+		fi; \
+	fi; \
+	if [ -z "$$DOCTOR_CORE" ]; then \
+	gopath=""; command -v "$(GO)" >/dev/null 2>&1 && gopath=$$($(GO) env GOPATH 2>/dev/null); \
+	if [ -n "$$gopath" ]; then \
+		gprobe="$$gopath/.doctor-writable-gopath.$$$$"; \
+		if mkdir -p "$$gopath" 2>/dev/null && (umask 077 && : >"$$gprobe") 2>/dev/null; then \
+			rm -f "$$gprobe"; ok "Go path $$gopath (go run fetches the pinned analyzers there)"; \
+		else \
+			bad "a writable Go path ($$gopath)" "point GOPATH at a directory you own: GOPATH=/path/to/gopath make check; a read-only home or stale root-owned tree otherwise fails the pinned analyzer fetch with permission errors" "check, staticcheck, vuln, ci, verify"; \
+		fi; \
+	fi; \
+	fi; \
+	gocache=""; command -v "$(GO)" >/dev/null 2>&1 && gocache=$$($(GO) env GOCACHE 2>/dev/null); \
+	if [ -n "$$gocache" ]; then \
+		cprobe="$$gocache/.doctor-writable-gocache.$$$$"; \
+		if mkdir -p "$$gocache" 2>/dev/null && (umask 077 && : >"$$cprobe") 2>/dev/null; then \
+			rm -f "$$cprobe"; ok "Go build cache $$gocache (every build and test compiles there)"; \
+		else \
+			bad "a writable Go build cache ($$gocache)" "point GOCACHE at a directory you own: GOCACHE=/path/to/gocache make build; a read-only home or stale root-owned cache otherwise fails the first build with 'failed to initialize build cache' and no fix" "build, run, install, tidy, check, test, ci, verify"; \
+		fi; \
+	fi; \
+	if [ -z "$$DOCTOR_CORE" ]; then \
 	if command -v tar >/dev/null 2>&1 && command -v cmp >/dev/null 2>&1; then \
 		ok "tar and cmp (repro archives the tree twice and compares the binaries)"; \
 	else \
@@ -1320,13 +1860,36 @@ doctor: ## report every missing prerequisite in one run, with what to install
 	else \
 		bad "ImageMagick (magick or convert)" "install ImageMagick; scripts/shots.sh writes and strips the screenshot PNGs with it" "shots"; \
 	fi; \
-	if command -v bash >/dev/null 2>&1; then \
-		ok "bash (scripts/shots.sh runs under it)"; \
+	if command -v ffmpeg >/dev/null 2>&1; then \
+		ok "ffmpeg (scripts/shots.sh writes the site's lossless WebP screenshot twins with it)"; \
 	else \
-		bad "bash" "install bash; scripts/shots.sh needs it (its shebang names it, and sh cannot run it)" "shots"; \
+		bad "ffmpeg" "install ffmpeg; scripts/shots.sh writes the lossless WebP twins with it" "shots"; \
+	fi; \
+	fi; \
+	if command -v flock >/dev/null 2>&1; then \
+		ok "flock (the runner's directory lock needs it)"; \
+	elif command -v python3 >/dev/null 2>&1; then \
+		ok "python3 (no flock binary; the lock falls back to a Python flock)"; \
+	else \
+		bad "flock or python3" "install util-linux (flock) or python3; the directory lock needs an flock, and a minimal container image drops both" "run, test, test-pkg, cover, ci, verify"; \
+	fi; \
+	if [ -z "$$DOCTOR_CORE" ]; then \
+		if command -v bash >/dev/null 2>&1; then \
+			ok "bash (scripts/shots.sh runs under it)"; \
+		else \
+			bad "bash" "install bash; scripts/shots.sh needs it (its shebang names it, and sh cannot run it)" "shots"; \
+		fi; \
 	fi; \
 	if [ "$$missing" -gt 0 ]; then \
-		echo "doctor: $$missing prerequisite(s) missing; the targets above still work without them" >&2; \
+		if [ -n "$$DOCTOR_CORE" ]; then \
+			echo "doctor-core: $$missing prerequisite(s) missing; run 'make doctor' for the full prerequisite list" >&2; \
+		else \
+			echo "doctor: $$missing prerequisite(s) missing; the targets above still work without them" >&2; \
+		fi; \
 		exit 1; \
 	fi; \
-	echo "doctor: every prerequisite is present. Start with 'make build', then 'make test-pkg PKG=./internal/<package>'."
+	if [ -n "$$DOCTOR_CORE" ]; then \
+		echo "doctor-core: every prerequisite build and test-pkg need is present. Start with 'make build', then 'make test-pkg PKG=./internal/<package>'."; \
+	else \
+		echo "doctor: every prerequisite is present. Start with 'make build', then 'make test-pkg PKG=./internal/<package>'."; \
+	fi

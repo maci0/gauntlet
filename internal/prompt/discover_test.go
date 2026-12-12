@@ -23,9 +23,12 @@ func TestDiscoverBuildsOneSafeConfigOverlayPerTree(t *testing.T) {
 	dir := gitRepo(t)
 	write(t, filepath.Join(dir, "kept-review.md"), "Your goal is to stay.\n")
 
+	// git missing is fatal, not a skip: this package's gates run where git
+	// exists (the whole tool is git plumbing), and a skip here would pass
+	// the gate while never reaching the compared work.
 	realGit, err := exec.LookPath("git")
 	if err != nil {
-		t.Skip("git is required for this test")
+		t.Fatalf("git is required for this test: %v", err)
 	}
 	// A git on PATH that records its argv and then runs the real one: the
 	// count is what the overlay's cost is made of, and it is not observable

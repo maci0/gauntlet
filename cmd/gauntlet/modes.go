@@ -34,8 +34,9 @@ func cmdShowPrompt(out io.Writer, set prompt.Set, opts *options) int {
 	rev, ok := set.Get(opts.showPrompt)
 	if !ok {
 		if rev, ok = set.Get(opts.showPrompt + "-review"); !ok {
-			candidates := append([]string{}, set.Names()...)
-			for _, n := range set.Names() {
+			names := set.Names()
+			candidates := append([]string{}, names...)
+			for _, n := range names {
 				if stem, ok := strings.CutSuffix(n, "-review"); ok {
 					candidates = append(candidates, stem)
 				}
@@ -45,7 +46,7 @@ func cmdShowPrompt(out io.Writer, set prompt.Set, opts *options) int {
 				hint = fmt.Sprintf(" (did you mean %q?)", c)
 			}
 			return failExit("usage", fmt.Sprintf("Unknown review: %s%s (Reviews: %s)",
-				opts.showPrompt, hint, strings.Join(set.Names(), ", ")))
+				opts.showPrompt, hint, strings.Join(names, ", ")))
 		}
 	}
 	name := rev.Name
@@ -77,6 +78,25 @@ func toolsFor(review string) prompt.Tools {
 	return prompt.Tools{Have: have, Missing: missing}
 }
 
+// paddedNames right-pads each name to one column past the widest, measuring
+// each name once rather than again inside PadCells.
+func paddedNames(names []string) []string {
+	widths := make([]int, len(names))
+	col := 0
+	for i, n := range names {
+		widths[i] = report.Cells(n)
+		col = max(col, widths[i])
+	}
+	padded := make([]string, len(names))
+	for i, n := range names {
+		padded[i] = n
+		if gap := col + 1 - widths[i]; gap > 0 {
+			padded[i] = n + strings.Repeat(" ", gap)
+		}
+	}
+	return padded
+}
+
 // dryRun prints the planned schedule. It starts no review, but --suggest has
 // already run by the time the mode is reached, so a dry run can still cost
 // tokens.
@@ -98,20 +118,28 @@ func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Sp
 		} else {
 			fuzzy.Sort(names)
 		}
-		col := 0
-		for _, n := range names {
-			col = max(col, report.Cells(n))
-		}
-		for _, n := range names {
+		padded := paddedNames(names)
+		for i, n := range names {
 			rev, _ := d.set.Get(n)
 			origin := ""
 			if rev.IsProject() {
 				origin = " [project]"
 			}
-			w.Printf("  %s%s\n", report.PadCells(n, col+1), origin)
+			w.Printf("  %s%s\n", padded[i], origin)
 		}
 		w.Println()
-		repeats := len(d.reviews) - len(uniq(d.reviews))
+		// Repeat count inline: uniq builds a deduped copy just to count
+		// it, allocating on every dry-run directory. One map pass over
+		// d.reviews gives the same count with no slice built.
+		seen := make(map[string]bool, len(d.reviews))
+		repeats := 0
+		for _, n := range d.reviews {
+			if seen[n] {
+				repeats++
+			} else {
+				seen[n] = true
+			}
+		}
 		extra := ""
 		if repeats > 0 {
 			extra = fmt.Sprintf(" (%d extra from repeats)", repeats)
@@ -221,13 +249,23 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 		err   error
 	}
 	results := make([]suggestion, len(runs))
+	// The sanitized directory tag is one string per directory, reused by
+	// every suggest log line that directory's goroutine prints and by the
+	// confirmation header below: sanitizing the base name per log line
+	// recomputed a value that never changes for the run.
+	tags := make([]string, len(runs))
+	for i, d := range runs {
+		if len(runs) > 1 {
+			tags[i] = normalize.Sanitize(filepath.Base(d.dir))
+		}
+	}
 	var logMu sync.Mutex
-	logf := func(dir, format string, a ...any) {
+	logf := func(tag, format string, a ...any) {
 		logMu.Lock()
 		defer logMu.Unlock()
 		where := ""
-		if len(runs) > 1 {
-			where = " [" + normalize.Sanitize(filepath.Base(dir)) + "]"
+		if tag != "" {
+			where = " [" + tag + "]"
 		}
 		// The directory tag and the message share one sanitize: both name the
 		// reviewed tree or an agent that read it, and both go straight to a
@@ -249,7 +287,7 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 				// caller with no run seed derives the shuffle from the
 				// clock it is already printing.
 				Now: now,
-				Log: func(f string, a ...any) { logf(d.dir, f, a...) },
+				Log: func(f string, a ...any) { logf(tags[i], f, a...) },
 			})
 			results[i] = suggestion{picked: picked, spec: spec, err: err}
 		})
@@ -285,16 +323,17 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 			return fmt.Errorf("%w: %s: %w", errAgentFailed, d.dir, r.err)
 		}
 		where := ""
-		if len(runs) > 1 {
-			where = " in " + normalize.Sanitize(filepath.Base(d.dir))
+		if tags[i] != "" {
+			where = " in " + tags[i]
 		}
 		fmt.Fprintf(out, "\n%s suggests %d of %d reviews%s:\n",
 			r.spec.Label(), len(r.picked), len(pools[i]), where)
-		col := 0
-		for _, p := range r.picked {
-			col = max(col, report.Cells(p.Name))
+		names := make([]string, len(r.picked))
+		for i, p := range r.picked {
+			names[i] = p.Name
 		}
-		for _, p := range r.picked {
+		padded := paddedNames(names)
+		for i, p := range r.picked {
 			reason := p.Reason
 			if reason == "" {
 				reason = "(no reason given)"
@@ -302,8 +341,8 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 			if p.Weight > 1 {
 				reason = fmt.Sprintf("(x%d) %s", p.Weight, reason)
 			}
-			fmt.Fprintf(out, "  %s %s\n", report.PadCells(p.Name, col+1), pal.Dim(reason))
-			total += max(1, p.Weight)
+			fmt.Fprintf(out, "  %s %s\n", padded[i], pal.Dim(reason))
+			addSummarySaturating(&total, max(1, p.Weight))
 		}
 		// The same exclusions the schedule below applies, and the error is
 		// raised rather than swallowed: a bad --reviews is worth reporting
@@ -317,7 +356,7 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 		if len(r.named) > 0 {
 			fmt.Fprintf(out, "  %s\n", pal.Dim(fmt.Sprintf(
 				"and %s, named on the command line", weighted(r.named))))
-			total += len(r.named)
+			addSummarySaturating(&total, len(r.named))
 		}
 	}
 	if !opts.list && !opts.dryRun {
@@ -384,7 +423,7 @@ func refuseEmptyReviews(opts *options) error {
 // weighted names a schedule the way a person reads it: one entry per review,
 // with the repeats that give it weight spelled out.
 func weighted(names []string) string {
-	counts := map[string]int{}
+	counts := make(map[string]int, len(names))
 	order := make([]string, 0, len(names))
 	for _, n := range names {
 		if counts[n] == 0 {
@@ -392,15 +431,22 @@ func weighted(names []string) string {
 		}
 		counts[n]++
 	}
-	parts := make([]string, 0, len(order))
-	for _, n := range order {
+	// One pass over the joined text: most schedules name each review
+	// once, so every part is the bare name and the parts slice fed to
+	// Join was pure overhead. The weighted spelling is built only
+	// where a repeat actually occurs.
+	var b strings.Builder
+	for i, n := range order {
+		if i > 0 {
+			b.WriteString(", ")
+		}
 		if counts[n] > 1 {
-			parts = append(parts, fmt.Sprintf("%s (x%d)", n, counts[n]))
+			fmt.Fprintf(&b, "%s (x%d)", n, counts[n])
 			continue
 		}
-		parts = append(parts, n)
+		b.WriteString(n)
 	}
-	return strings.Join(parts, ", ")
+	return b.String()
 }
 
 // excludedIn expands --exclude against one directory's discovered set.
@@ -450,12 +496,27 @@ func scheduleFor(d *dirRun, opts *options, excluded map[string]bool) ([]string, 
 // bufio.Reader over the same file reads ahead and drops what it buffered, so
 // a later prompt in the run would answer from EOF. Piped answers hit this
 // first: bufio takes every line the pipe holds in its first read.
-var stdin = bufio.NewReader(os.Stdin)
+//
+// stdinMu serializes the two callers that share the reader (confirm and
+// confirmCommit, both reached from the command line): bufio.Reader is not
+// safe for concurrent use, and its read-ahead makes an unsynchronized pair
+// of reads lose or garble an answer rather than merely race a counter.
+var (
+	stdin   = bufio.NewReader(os.Stdin)
+	stdinMu sync.Mutex
+)
 
 // answeredYes reads one line from in and reports whether it accepts the
 // prompt. defaultYes is what an empty answer means, and is set by the
-// [Y/n] or [y/N] the prompt prints.
+// [Y/n] or [y/N] the prompt prints. The shared stdin reader is taken under
+// stdinMu here, at the one read site, so no caller can forget it; a caller's
+// own reader (a test's, stack_preflight's) is a different reader, never the
+// shared one, so it needs no lock.
 func answeredYes(in *bufio.Reader, defaultYes bool) (bool, bool) {
+	if in == stdin {
+		stdinMu.Lock()
+		defer stdinMu.Unlock()
+	}
 	line, err := in.ReadString('\n')
 	if err != nil && line == "" {
 		return false, false
@@ -489,9 +550,9 @@ func confirm(out io.Writer, opts *options, n int) bool {
 	return yes
 }
 
-// splitIn resolves each --split name to the one review it names here, the
-// "-review" suffix optional as in --reviews. A set name is refused: a split
-// divides one review's pass.
+// splitIn resolves each --split name to the reviews it names here, the
+// "-review" suffix optional as in --reviews; a set splits each of its
+// reviews. A review two entries name keeps the larger count.
 func splitIn(d *dirRun, opts *options) (map[string]int, error) {
 	if len(opts.split) == 0 {
 		return nil, nil
@@ -502,10 +563,9 @@ func splitIn(d *dirRun, opts *options) (map[string]int, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(names) != 1 {
-			return nil, fmt.Errorf("--split %s names a set of %d reviews; name one review", name, len(names))
+		for _, r := range names {
+			out[r] = max(out[r], n)
 		}
-		out[names[0]] = n
 	}
 	return out, nil
 }

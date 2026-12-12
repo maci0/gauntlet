@@ -85,7 +85,12 @@ func (r *Runner) resolveConflict(ctx context.Context, review, branch, tag, messa
 	if len(paths) > 0 && !r.runConflictAgent(ctx, review, paths, wt, note) {
 		return mr, notes
 	}
-	left, err := wt.Unresolved(ctx, commitScope(ctx, wt, paths))
+	scope, err := commitScope(ctx, wt, paths)
+	if err != nil {
+		note("Cannot verify the %s conflict resolution: %v", review, err)
+		return mr, notes
+	}
+	left, err := wt.Unresolved(ctx, scope)
 	if err != nil {
 		// The scan could not vouch for every path: neither markers nor a
 		// clean tree is proven here, so nothing is committed from this state.
@@ -154,7 +159,7 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 	if err != nil {
 		return fmt.Errorf("cannot read HEAD: %w", err)
 	}
-	wt, err := r.repo.AddWorktree(ctx, "upstream", r.cfg.RunID+"-push-"+tip[:12], tip)
+	wt, err := r.repo.AddWorktree(ctx, "upstream", r.cfg.RunID+"-push-"+gitx.ShortSHA(tip), tip)
 	if err != nil {
 		return err
 	}
@@ -178,7 +183,11 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 	if len(paths) > 0 && !r.runConflictAgent(ctx, "upstream", paths, wt, note) {
 		return errors.New("the upstream conflict was not resolved")
 	}
-	left, err := wt.Unresolved(ctx, commitScope(ctx, wt, paths))
+	scope, err := commitScope(ctx, wt, paths)
+	if err != nil {
+		return fmt.Errorf("cannot verify the upstream conflict resolution: %w", err)
+	}
+	left, err := wt.Unresolved(ctx, scope)
 	if err != nil {
 		return fmt.Errorf("cannot verify the upstream conflict resolution: %w", err)
 	}
@@ -199,7 +208,7 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 		return err
 	}
 	keepBranch = false
-	note("Merged the upstream as %s", merged[:12])
+	note("Merged the upstream as %s", gitx.ShortSHA(merged))
 	return nil
 }
 
@@ -209,23 +218,29 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 // marker left in any other file through into the merge, and the resolver
 // runs with the tree open rather than fenced to the conflict.
 //
-// A status that cannot be read falls back to the conflicted paths alone:
-// narrower, and still correct about the files git named.
-func commitScope(ctx context.Context, wt *gitx.Worktree, paths []string) []string {
+// A status that cannot be read fails closed: the conflicted paths alone do
+// not cover what CommitAll stages whole, so scanning only them would pass a
+// marker the resolver left in any other file. Refusing the resolution (the
+// branch stays for a human) is the narrower, safe outcome.
+func commitScope(ctx context.Context, wt *gitx.Worktree, paths []string) ([]string, error) {
 	scope, err := wt.CommitScope(ctx)
 	if err != nil {
-		return paths
+		return nil, fmt.Errorf("cannot list the resolution's commit scope: %w", err)
 	}
 	seen := make(map[string]bool, len(scope)+len(paths))
 	out := make([]string, 0, len(scope)+len(paths))
-	for _, p := range append(append([]string{}, paths...), scope...) {
-		if seen[p] {
-			continue
+	// Two walks keep the deduped order (paths, then scope extras) without
+	// copying either list into a combined slice first.
+	for _, group := range [...][]string{paths, scope} {
+		for _, p := range group {
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			out = append(out, p)
 		}
-		seen[p] = true
-		out = append(out, p)
 	}
-	return out
+	return out, nil
 }
 
 // runConflictAgent launches the agent that edits the conflicted files, and
@@ -250,12 +265,13 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 	}
 	named := make([]string, 0, len(paths))
 	for _, p := range paths {
-		if p == normalize.Sanitize(p) {
+		clean := normalize.Sanitize(p)
+		if p == clean {
 			named = append(named, p)
 			continue
 		}
 		note("Not naming %s in the conflict prompt: the path carries control characters",
-			normalize.Sanitize(p))
+			clean)
 	}
 	named = prompt.ConflictNamed(named)
 	if len(named) == 0 {
@@ -267,7 +283,11 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 	if r.cfg.Timeout > 0 {
 		timeout = min(r.cfg.Timeout, conflictTimeout)
 	}
-	argv, err := agent.BuildCmd(spec, prompt.ConflictPrompt(named),
+	// Build the prompt once: ConflictPrompt re-runs ConflictNamed (a
+	// Sanitize per path) and re-joins the rule text, and the launch below
+	// needs the same string BuildCmd just embedded.
+	conflictPrompt := prompt.ConflictPrompt(named)
+	argv, err := agent.BuildCmd(spec, conflictPrompt,
 		agent.BuildOpts{Context: ctx, Binary: r.cfg.Bin[spec.Tool], Stream: r.cfg.Stream, Timeout: timeout, Dir: wt.Dir,
 			Now: r.bus.Clock()})
 	if err != nil {
@@ -282,7 +302,7 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit, Now: r.now, After: r.bus.AfterFn(),
 		Stream: r.cfg.Stream,
 		Sink:   r.outputSink(review, spec.Label()),
-	}, spec, prompt.ConflictPrompt(named), false, ""))
+	}, spec, conflictPrompt, false, ""))
 	switch {
 	case overBudget:
 		note("Conflict step for %s stopped over budget, the resolution cannot be trusted", review)
@@ -309,8 +329,8 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 
 func (r *Runner) landingHint(branch, message string) string {
 	hint := conflictHint(branch, message)
-	if r.cfg.JobsTarget != "" {
-		return fmt.Sprintf("from branch %q, run %s", r.cfg.JobsTarget, hint)
+	if target := r.JobsTarget(); target != "" {
+		return fmt.Sprintf("from branch %q, run %s", target, hint)
 	}
 	return hint
 }

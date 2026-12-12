@@ -118,6 +118,31 @@ func buildGauntletBinary(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "build", "-o", gauntletPath, "./cmd/gauntlet")
 	cmd.Dir = moduleRoot(t)
+	// The nested build inherits this test binary's environment, which under
+	// `make test` carries the Makefile's pins but bare `go test` does not:
+	// an ambient `go env -w GOAMD64=v3`, `GOFLAGS=-tags=...`, or
+	// `GOPRIVATE=*` would compile a binary no release contains, the defect
+	// cmd/sbom's inventory build already pins against. CGO_ENABLED stays 1
+	// (the test binary's own mode, restored explicitly against an ambient
+	// CGO_ENABLED=0): the shipped `make build` sets 0, but this drill's
+	// binary must run the transcript paths the test process runs.
+	cmd.Env = append(os.Environ(),
+		"CGO_ENABLED=1",
+		"GOFLAGS=-mod=readonly",
+		"GOWORK=off",
+		"GOTOOLCHAIN=local",
+		"GOENV=off",
+		"GOPROXY=https://proxy.golang.org,direct",
+		"GOSUMDB=sum.golang.org",
+		"GOPRIVATE=",
+		"GONOPROXY=",
+		"GONOSUMDB=",
+		"GOINSECURE=",
+		"GOAMD64=v1",
+		"GOARM64=v8.0",
+		"GOEXPERIMENT=",
+		"GOFIPS140=off",
+	)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		gauntletBuildErr = fmt.Errorf("%w: %s", err, out)
 		return

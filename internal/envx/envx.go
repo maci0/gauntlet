@@ -19,12 +19,54 @@ import "strings"
 // Anything else, including a value that is not a boolean at all, means "on":
 // the variable is an opt-in the operator sets deliberately, and refusing to
 // read it would silently ignore a setting someone typed.
+//
+// TrimSpace, not ToLower: the trim is a slice, so no lowercased copy is
+// allocated. On is read on every dashboard tick (motionOff), so the
+// allocation was per-tick churn. The words are matched by a byte fold
+// instead of EqualFold: EqualFold also folds non-ASCII letters (ſ to s,
+// K to k), so the fold is taken only when every byte is ASCII, where the
+// two agree exactly ("false", "no" and "off" are ASCII), and a non-ASCII
+// value keeps the EqualFold loop it had.
 func off(value string) bool {
-	switch value {
-	case "", "0", "false", "no", "off":
+	value = strings.TrimSpace(value)
+	if value == "" || value == "0" {
 		return true
 	}
+	if isASCII(value) {
+		fold := func(b byte) byte {
+			if 'A' <= b && b <= 'Z' {
+				return b + ('a' - 'A')
+			}
+			return b
+		}
+		switch len(value) {
+		case 2: // "no"
+			return fold(value[0]) == 'n' && fold(value[1]) == 'o'
+		case 3: // "off"
+			return fold(value[0]) == 'o' && fold(value[1]) == 'f' && fold(value[2]) == 'f'
+		case 5: // "false"
+			return fold(value[0]) == 'f' && fold(value[1]) == 'a' && fold(value[2]) == 'l' &&
+				fold(value[3]) == 's' && fold(value[4]) == 'e'
+		}
+		return false
+	}
+	for _, word := range [...]string{"false", "no", "off"} {
+		if strings.EqualFold(value, word) {
+			return true
+		}
+	}
 	return false
+}
+
+// isASCII reports whether every byte of s is below 0x80, the domain where
+// the ASCII byte fold above and strings.EqualFold agree.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // On reports whether a documented boolean variable's value means on.
@@ -35,5 +77,5 @@ func off(value string) bool {
 // set up. NO_COLOR is not one of them and is not routed here: it counts at any
 // value but empty, 0 and false included (no-color.org).
 func On(value string) bool {
-	return !off(strings.ToLower(strings.TrimSpace(value)))
+	return !off(value)
 }

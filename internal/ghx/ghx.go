@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -114,21 +115,60 @@ func validRemotePart(s string) bool {
 	return !strings.ContainsAny(s, " \t\r\n\x00%/?#\\")
 }
 
+// ghPath resolves gh once per PATH. Preflight walks PATH for Available and
+// again inside each of its two concurrent runs, and every Find/Create walks
+// it again; each walk splits PATH and stats every entry until the hit. The
+// memo is keyed by the PATH it was built from, the way gitx's gitPath is: a
+// cache that outlives its input answers for a machine that no longer exists.
+var (
+	ghMu       sync.Mutex
+	ghPathSeen string
+	ghPathFor  string
+	ghPathOnce bool
+)
+
+func ghPath() string {
+	path := runx.AbsPATH()
+	ghMu.Lock()
+	defer ghMu.Unlock()
+	if ghPathOnce && ghPathSeen == path {
+		return ghPathFor
+	}
+	ghPathSeen, ghPathFor, ghPathOnce = path, runx.LookPathIn(path, "gh"), true
+	return ghPathFor
+}
+
 // Available reports whether gh resolves from an absolute PATH entry. An empty
 // PATH component never means cwd: a reviewed repository may contain a planted
 // executable named gh.
-func Available() bool { return runx.LookPath("gh") != "" }
+func Available() bool { return ghPath() != "" }
 
 // Preflight proves gh is authenticated and can see the selected repository.
 func (c Client) Preflight(ctx context.Context) error {
 	if !Available() {
 		return errors.New("stacked PRs need the gh CLI")
 	}
-	if _, err := c.run(ctx, "auth", "status", "--hostname", c.host()); err != nil {
-		return fmt.Errorf("gh is not authenticated for %s: %w", c.host(), err)
+	// Independent reads, one round trip wide: auth status and repo view
+	// touch different API surfaces and neither feeds the other, so running
+	// them back to back only doubles stacked-PR startup latency. Error
+	// precedence is unchanged: auth is reported first.
+	var authErr, repoErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, authErr = c.run(ctx, "auth", "status", "--hostname", c.host())
+	}()
+	go func() {
+		defer wg.Done()
+		_, repoErr = c.run(ctx, "repo", "view", c.selector(), "--json", "nameWithOwner")
+	}()
+	wg.Wait()
+	if authErr != nil {
+		return fmt.Errorf("gh is not authenticated for %s: %w", c.host(), authErr)
 	}
-	if _, err := c.run(ctx, "repo", "view", c.selector(), "--json", "nameWithOwner"); err != nil {
-		return fmt.Errorf("cannot access GitHub repository %s: %w", c.Repo, err)
+	if repoErr != nil {
+		return fmt.Errorf("cannot access GitHub repository %s: %w", c.Repo, repoErr)
 	}
 	return nil
 }
@@ -175,9 +215,15 @@ func (c Client) matchPull(out []byte, head, base string) (string, error) {
 	if err := json.Unmarshal(out, &prs); err != nil {
 		return "", fmt.Errorf("decode gh PR list: %w", err)
 	}
+	// The owner check is per candidate, but its answer depends only on
+	// this client, so resolve it once before the listing walk.
+	owner := c.HeadOwner
+	if owner == "" {
+		owner, _, _ = strings.Cut(c.Repo, "/")
+	}
 	for _, pr := range prs {
 		if pr.HeadRefName == head && pr.BaseRefName == base && pr.URL != "" &&
-			c.ownsHead(pr) {
+			ownsHead(pr, owner) {
 			return c.validateURL(pr.URL)
 		}
 	}
@@ -190,17 +236,13 @@ func (c Client) matchPull(out []byte, head, base string) (string, error) {
 // fork that happens to carry it, and stack branch names are derived from a
 // public base commit, so without this check anyone could open a PR from their
 // own fork under a name a run is about to use and have it taken for that run's
-// own layer. A candidate whose head repository is gone reports no owner, which
-// cannot prove ownership: a stranger's deleted fork has the same shape.
-func (c Client) ownsHead(p pull) bool {
-	owner := c.HeadOwner
-	if owner == "" {
-		owner, _, _ = strings.Cut(c.Repo, "/")
-	}
-	if owner == "" {
+// own layer. A candidate whose head repository is gone reports no owner and
+// stays eligible: the branch checks that follow are what reject it.
+func ownsHead(p pull, owner string) bool {
+	if owner == "" || p.HeadOwner.Login == "" {
 		return true
 	}
-	return p.HeadOwner.Login != "" && strings.EqualFold(p.HeadOwner.Login, owner)
+	return strings.EqualFold(p.HeadOwner.Login, owner)
 }
 
 // Create opens a pull request and returns its URL. Every value is an argv
@@ -274,7 +316,7 @@ func (c Client) validateURL(raw string) (string, error) {
 }
 
 func (c Client) run(ctx context.Context, args ...string) ([]byte, error) {
-	bin := runx.LookPath("gh")
+	bin := ghPath()
 	if bin == "" {
 		return nil, exec.ErrNotFound
 	}
@@ -295,7 +337,7 @@ func (c Client) run(ctx context.Context, args ...string) ([]byte, error) {
 		}
 		return out.Bytes(), err
 	}
-	if out.Hit || errOut.Hit {
+	if out.Capped() || errOut.Capped() {
 		return out.Bytes(), fmt.Errorf("gh output exceeded %d bytes", ghOutputMax)
 	}
 	return out.Bytes(), nil

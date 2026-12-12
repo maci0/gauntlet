@@ -302,15 +302,39 @@ func TestFoldRefusesImplausibleFigures(t *testing.T) {
 	for range 3 {
 		big.Add(Result{Status: StatusOK, Tokens: 1 << 40})
 	}
-	if got := big.Tokens(); got != plausibleTotal() {
-		t.Fatalf("saturated total = %d, want %d", got, plausibleTotal())
+	if got := big.Tokens(); got != plausibleTotalValue {
+		t.Fatalf("saturated total = %d, want %d", got, plausibleTotalValue)
 	}
 	run := &Tokens{}
 	run.Add(math.MaxInt)
 	run.Add(1 << 40)
 	run.Add(1 << 40)
-	if got := run.Total(); got != plausibleTotal() {
-		t.Fatalf("shared tally = %d, want %d", got, plausibleTotal())
+	if got := run.Total(); got != plausibleTotalValue {
+		t.Fatalf("shared tally = %d, want %d", got, plausibleTotalValue)
+	}
+}
+
+// The first-attempt wait is capped like every later one: a base raised past
+// the cap (as tests do to prove the bus clock drives the wait) must not make
+// attempt 0 wait longer than the cap while attempt 1 waits at most it.
+func TestBackoffFirstAttemptRespectsCap(t *testing.T) {
+	oldDelay, oldMax := retryDelays()
+	const cap2m = 2 * time.Minute
+	setRetryDelays(time.Hour, cap2m)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
+
+	r := &Runner{}
+	for _, attempt := range []int{-1, 0, 1, 2} {
+		if d := r.backoff("sec-review", attempt); d < 0 || d > cap2m {
+			t.Errorf("backoff(attempt=%d) = %s, want within [0, %s]", attempt, d, cap2m)
+		}
+	}
+	// Production proportions are unchanged: the first wait draws from the
+	// base, not from the cap.
+	setRetryDelays(5*time.Second, cap2m)
+	if d := r.backoff("sec-review", 0); d < 5*time.Second/2 || d > 5*time.Second {
+		t.Errorf("backoff(attempt=0) = %s with the production base, want within [%s, %s]",
+			d, 5*time.Second/2, 5*time.Second)
 	}
 }
 
@@ -329,6 +353,38 @@ func TestTokensPerSec(t *testing.T) {
 	}
 	if got := (AgentSummary{Tokens: 100, Elapsed: 20 * time.Second}).TokensPerSec(); got != 5 {
 		t.Errorf("got %v, want 5", got)
+	}
+	// A timed share present is the numerator: untimed tokens must not ride
+	// timed seconds.
+	if got := (AgentSummary{Tokens: 1000, TimedTokens: 100, Elapsed: 20 * time.Second}).TokensPerSec(); got != 5 {
+		t.Errorf("timed share got %v, want 5", got)
+	}
+}
+
+// A run-level rate divides the timed share by timed seconds. Tokens folded
+// without a positive Elapsed (a commit step's, via addTokens, or a result
+// with no elapsed) have no seconds behind them: counting them against
+// agentTime alone passes a regression the timed work never made.
+func TestStatsTokensPerSecUsesTheTimedShare(t *testing.T) {
+	st := &Stats{}
+	st.Add(Result{Status: StatusOK, Tokens: 100, Elapsed: 20 * time.Second,
+		Agent: agent.Spec{Tool: "claude"}})
+	st.Add(Result{Status: StatusOK, Tokens: 900,
+		Agent: agent.Spec{Tool: "claude"}})
+	st.addTokens(500, 0)
+	if got := st.TimedTokens(); got != 100 {
+		t.Fatalf("TimedTokens() = %d, want 100", got)
+	}
+	if got := st.TokensPerSec(); got != 5 {
+		t.Fatalf("run rate = %v, want 5 (timed share over timed seconds)", got)
+	}
+	for _, a := range st.ByAgent() {
+		if got := a.TokensPerSec(); got != 5 {
+			t.Fatalf("per-agent rate = %v, want 5", got)
+		}
+		if a.Tokens != 1000 || a.TimedTokens != 100 {
+			t.Fatalf("per-agent totals = %+v", a)
+		}
 	}
 }
 

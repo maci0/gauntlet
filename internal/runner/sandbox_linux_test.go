@@ -12,7 +12,7 @@ import (
 )
 
 func TestLandlockABIMasks(t *testing.T) {
-	for abi, want := range map[uintptr]uint64{1: (1 << 13) - 1, 2: (1 << 14) - 1, 3: (1 << 15) - 1, 4: (1 << 15) - 1, 5: (1 << 16) - 1, 100: (1 << 16) - 1} {
+	for abi, want := range map[uintptr]uint64{1: (1 << 13) - 1, 2: (1 << 14) - 1, 3: (1 << 15) - 1, 4: (1 << 15) - 1, 5: (1 << 16) - 1, 8: (1 << 16) - 1, 9: (1 << 17) - 1, 100: (1 << 17) - 1} {
 		if got := landlockAccess(abi); got != want {
 			t.Fatalf("ABI %d: %#x, want %#x", abi, got, want)
 		}

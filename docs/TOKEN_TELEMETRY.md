@@ -305,14 +305,75 @@ treat as "cannot tell". `Watch` and `Rate` work wherever the transcripts do.
 
 `Rate` refuses to answer without two readings and a positive span, which is the
 same rule the dashboard follows: no span, no rate, rather than a zero.
-`LoadDefinitions` reads the same `~/.local/state/gauntlet/agents.json`, so a tool that
-imports this package inherits any agent the user has defined.
+A tool that imports this package can call `LoadDefinitions(DefinitionsPath())` to
+teach it the agents the user defined in `agents.json` in the state root
+(`GAUNTLET_HOME`, else the XDG state directory). Gauntlet itself does not load that
+file through `agentusage`: it resolves each custom agent's transcript roots and
+registers them with `RegisterSpec` (see `cmd/gauntlet/transcript_toktop.go`).
 
 toktop is where this lives, and it uses it exactly this way: it discovers
 agent processes, reads their transcripts, and shows their throughput beside the
 inference engines, with no cooperation required from the agent. An agent
 connected to an engine toktop is already watching is suppressed rather than
 added, since counting both would double the number.
+
+## Metrics and spans
+
+`internal/telemetry` publishes what a review run measured, on the standard
+library: no OTel SDK, no new module. The variables are in
+[CLI.md](CLI.md#environment-variables).
+
+- **Prometheus, on by default.** `GET http://127.0.0.1:9464/metrics`, text
+  format 0.0.4, for a local scraper. It listens on loopback only; another run
+  holding the port costs a warning, not the run. `OTEL_METRICS_EXPORTER=none`
+  turns it off.
+- **OTLP/HTTP JSON, with `OTEL_EXPORTER_OTLP_ENDPOINT` set.** Spans and the
+  same metrics are pushed to a collector, for machines a scraper cannot reach;
+  the collector can expose them to Prometheus under the names below.
+
+Spans, from the same `review_start`, `usage`, and `review_end` events the
+journal records, pushed over OTLP only:
+
+- `gauntlet run`, one per process, parented by a valid inbound `TRACEPARENT`.
+- `invoke_agent {agent}`, one per review attempt, child of the run span, with
+  `gen_ai.operation.name=invoke_agent`, `gen_ai.agent.name`, `gauntlet.review`,
+  `gauntlet.attempt`, `gauntlet.loop`, and `gauntlet.status`. Status is ERROR
+  when the review status fails the run (fail, timeout, conflict). The agent's
+  `TRACEPARENT` names this span, so an OTel-capable agent nests its own spans
+  under it.
+- `gen_ai.usage.output_tokens` and `gauntlet.usage.thinking_tokens` (the
+  reasoning part of the output) only when measured; a review that reported
+  nothing has neither, never a zero.
+
+Metrics, cumulative. The first three carry `gen_ai.agent.name` and
+`gauntlet.review` (Prometheus: `gen_ai_agent_name`, `gauntlet_review`):
+
+| OTLP name | Prometheus name | Kind | Unit | Also keyed by |
+|---|---|---|---|---|
+| `gauntlet.tokens` | `gauntlet_tokens_total` | counter | `{token}` | `gauntlet.token.type` (`output`, `thinking`) |
+| `gauntlet.reviews` | `gauntlet_reviews_total` | counter | `{review}` | `gauntlet.status` |
+| `gauntlet.review.duration` | `gauntlet_review_duration_seconds` | histogram, OTel default bounds | `s` | |
+| `gauntlet.reviews.in_flight` | `gauntlet_reviews_in_flight` | gauge (OTLP: non-monotonic sum), no labels | `{review}` | |
+
+The scrape also carries `target_info` 1, labelled with the resource:
+`service_name`, `service_version`, and each `OTEL_RESOURCE_ATTRIBUTES` key with
+characters outside `[a-zA-Z0-9_]` turned to `_`. A series exists once it has a
+measurement: no tokens series before an agent reports one, no review series
+before a review ends.
+
+`gauntlet.tokens` grows with each live `usage` reading, by what the review's
+cumulative count gained, and `review_end` adds any final remainder, so a
+backend sees tokens per second during a review. `thinking` is part of
+`output`: do not add the two. The `gauntlet.*` names keep these apart from an
+agent's own `gen_ai.client.*` metrics.
+
+No prompt text, file contents, agent output, or header value is exported.
+Spans queue up to 2048 and go out every 5 seconds, metrics every
+`OTEL_METRIC_EXPORT_INTERVAL`; a full queue drops spans. A failed push is
+one log line per failure streak, naming the URL and error but never a header,
+and never fails or slows the run. On exit the endpoint closes, the run span
+ends, and everything pending is flushed, bounded by 10 seconds; a failure there
+is a `Warning:` on stderr.
 
 ## Where this code lives
 
@@ -426,6 +487,6 @@ The shape that would be acceptable:
 - A conformance test per runtime, because a silent regression here is
   indistinguishable from an idle agent.
 
-Sources 1 and 2 above produce the same number, for the agents this project
+Sources 1, 2, and 3 above produce the same number, for the agents this project
 actually runs, at a fraction of that cost. That is why they exist and this
 does not.

@@ -25,6 +25,19 @@ name: vulnscan
 # in the graph is read even when nothing in the tree moved. Runs with the
 # default build tags, which pull in the widest graph including the sqlite
 # driver's tree.
+#
+# The rules filter is the whole directory (`internal/prompt/rules/*`), not
+# the markdown files alone: `rules/*` is the embed pattern in
+# internal/prompt/compose.go, and it compiles in header.txt beside the
+# markdown rules. A change to header.txt moves the binary the scan
+# models with no .go file and no markdown file changed.
+#
+# The gate's own configuration is an input too: `make vuln` is defined in the
+# Makefile, so a change to it moves the verdict with every path above
+# untouched, and the scan's own workflow file carries the runner image and
+# toolchain pin it runs under. Naming the workflow directory rather than one
+# file covers the next workflow's pin the same way, so a new workflow carrying
+# a go-version cannot narrow the scan by omission.
 
 on:
   schedule:
@@ -37,11 +50,10 @@ on:
       - "**/*.go"
       - "**/*.s"
       - "internal/prompt/prompts/*.md"
-      - "internal/prompt/rules/*.md"
+      - "internal/prompt/rules/*"
       - "Makefile"
-      - ".github/workflows/vulnscan.yml"
-      - ".github/workflows/ci.yml"
-      - ".github/workflows/release.yml"
+      - ".go-version"
+      - ".github/workflows/*"
   push:
     branches: [main]
     paths:
@@ -50,11 +62,10 @@ on:
       - "**/*.go"
       - "**/*.s"
       - "internal/prompt/prompts/*.md"
-      - "internal/prompt/rules/*.md"
+      - "internal/prompt/rules/*"
       - "Makefile"
-      - ".github/workflows/vulnscan.yml"
-      - ".github/workflows/ci.yml"
-      - ".github/workflows/release.yml"
+      - ".go-version"
+      - ".github/workflows/*"
 
 permissions:
   contents: read
@@ -87,7 +98,7 @@ jobs:
         with:
           # The `go` line in go.mod is a minimum; a release is built with one exact
           # compiler, so the pin lives in the Makefile (TestGoVersionPinMatchesCI).
-          go-version: 1.27.4
+          go-version: 1.27.5
           # The module cache, keyed on go.sum; the scanner resolves this
           # module's graph and govulncheck's own before either reports.
           cache: true
@@ -96,4 +107,9 @@ jobs:
           cache-dependency-path: go.sum
       # The tool is pinned against upstream replacement or an incompatible
       # release; govulncheck still reads the current advisory database.
-      - run: make vuln
+      - run: |
+          started=$(date +%s)
+          rc=0; make vuln || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "vuln: wall ${elapsed}s started ${started}"
+          exit "$rc"

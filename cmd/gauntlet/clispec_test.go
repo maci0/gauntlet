@@ -6,18 +6,27 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/journal"
+	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/report"
 )
+
+// commandNamePattern matches a flat command path: one or more words.
+// Package-level so the pattern compiles once per test binary, not per run.
+var commandNamePattern = regexp.MustCompile(`^[^\s]+( [^\s]+)*$`)
 
 // The schema is checked by hand. Fetching the document at test time, or
 // pulling in a JSON Schema library, would make the suite depend on a network
@@ -180,9 +189,54 @@ func TestHelpNamesSchema(t *testing.T) {
 	noEnvelope(t, errOut)
 }
 
+// --jobs sizes the lane slice and one goroutine and agent process apiece,
+// so an unbounded value is a multi-gigabyte allocation before any review
+// starts. The ceiling stays a fixed lane count, not the CPU count:
+// lanes mostly wait on remote agents, so oversubscribing CPUs is fine.
+func TestJobsPastTheLaneCeilingIsRefused(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	if _, err := parseFlags([]string{"-j", fmt.Sprint(maxJobs + 1)}); err == nil {
+		t.Fatalf("--jobs %d parsed past the %d-lane ceiling", maxJobs+1, maxJobs)
+	}
+}
+
 // review is the named form of a bare gauntlet. It is not its own flag list:
 // a flag the default run accepts has to parse here too, and the word is not
 // an unknown command the way `run` is.
+// A --token-budget above the tally saturation bound can never trip, so
+// it is clamped with a warning like --retries, rather than read as a
+// ceiling that silently never fires.
+func TestTokenBudgetPastTheTallyCapIsClamped(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	opts, err := parseFlags([]string{"--token-budget", fmt.Sprint(maxTokenBudget() + 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.tokenBudget != maxTokenBudget() {
+		t.Fatalf("--token-budget past the cap kept %d, want %d", opts.tokenBudget, maxTokenBudget())
+	}
+	if _, err := parseFlags([]string{"--token-budget", fmt.Sprint(maxTokenBudget())}); err != nil {
+		t.Fatalf("budget at the cap refused: %v", err)
+	}
+}
+
+func TestCountedStringSaturatesAtMaxInt(t *testing.T) {
+	dst := ""
+	c := countedString{dst: &dst, n: math.MaxInt}
+	if err := c.Set("x"); err != nil {
+		t.Fatal(err)
+	}
+	if c.n != math.MaxInt {
+		t.Fatalf("count = %d, want saturated MaxInt", c.n)
+	}
+	// Saturation must not swallow the value: the flag package reads the
+	// last value back through dst/String, so a Set that only guarded the
+	// count would pass the check above and silently drop the flag.
+	if dst != "x" || c.String() != "x" {
+		t.Fatalf("saturated Set left dst=%q String()=%q, want the value kept", dst, c.String())
+	}
+}
+
 func TestReviewParsesAsTheNamedRun(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	opts, err := parseFlags([]string{"review", "--list"})
@@ -230,21 +284,27 @@ func TestOutputSelectionAndEnvelopes(t *testing.T) {
 	}
 	noEnvelope(t, errOut)
 
+	// Text names the build mode beside the version as JSON does: a figure
+	// copied from this line must not read alike for a plain release build
+	// and a race-detector build. This test binary records a mode, so the
+	// line carries it; the bare `gauntlet <version>` form is only the
+	// no-build-info fallback.
+	wantText := "gauntlet " + version + " (" + buildModeOf() + ")\n"
 	code, out, errOut = runBoth(t, []string{"version", "-o", "text"})
-	if code != exitOK || out != "gauntlet "+version+"\n" {
-		t.Fatalf("version -o text: exit %d stdout %q stderr %q", code, out, errOut)
+	if code != exitOK || out != wantText {
+		t.Fatalf("version -o text: exit %d stdout %q stderr %q, want %q", code, out, errOut, wantText)
 	}
 	noEnvelope(t, errOut)
 
 	code, out, _ = runBoth(t, []string{"version"})
-	if code != exitOK || out != "gauntlet "+version+"\n" {
-		t.Fatalf("version auto: exit %d stdout %q", code, out)
+	if code != exitOK || out != wantText {
+		t.Fatalf("version auto: exit %d stdout %q, want %q", code, out, wantText)
 	}
 
 	// --json=false is a boolean value, not a request for the envelope.
 	code, out, errOut = runBoth(t, []string{"--json=false", "version"})
-	if code != exitOK || out != "gauntlet "+version+"\n" {
-		t.Fatalf("--json=false version: exit %d stdout %q stderr %q", code, out, errOut)
+	if code != exitOK || out != wantText {
+		t.Fatalf("--json=false version: exit %d stdout %q stderr %q, want %q", code, out, errOut, wantText)
 	}
 	noEnvelope(t, errOut)
 
@@ -761,7 +821,7 @@ func checkClispec(t *testing.T, raw []byte) {
 		t.Errorf("missing error kind %s", kind)
 	}
 
-	namePattern := regexp.MustCompile(`^[^\s]+( [^\s]+)*$`)
+	namePattern := commandNamePattern
 	fieldTypes := map[string]bool{
 		"string": true, "integer": true, "number": true,
 		"boolean": true, "object": true, "array": true,
@@ -1021,6 +1081,256 @@ func checkOutputFields(t *testing.T, name string, v any, types map[string]bool) 
 	}
 }
 
+// TestBuildSemcodeIndexMultiDirRunsEveryJobOnceAndReportsFirstInRunOrder pins
+// buildSemcodeIndex's concurrent fan-out (semcode.go): N directories cost one
+// build's wall time, the failure report names the first failing directory in
+// run order rather than whichever goroutine finished first, and a parent
+// cancel still answers exitInterrupted before any per-directory failure.
+// Seated here rather than semcode_test.go because that file is outside this
+// pass's scope; package and helpers are the same.
+func TestBuildSemcodeIndexMultiDirRunsEveryJobOnceAndReportsFirstInRunOrder(t *testing.T) {
+	prevLanes := semcodeIndexLanes
+	semcodeIndexLanes = func() int { return 4 }
+	t.Cleanup(func() { semcodeIndexLanes = prevLanes })
+	bindir := t.TempDir()
+	gate := t.TempDir()
+	failDir := t.TempDir()
+	// One fake indexer for every directory: it records its own PID, waits
+	// for the gate so all bands are in flight together, then fails for
+	// failDir ($PWD) and succeeds elsewhere. PID-keyed files in a shared
+	// dir let the test count jobs after the join.
+	body := "printf '%s' \"$$\" > \"$SEMC_LOG/$$\"\n" +
+		"while [ ! -e \"$SEMC_GATE/open\" ]; do sleep 0.01; done\n" +
+		"if [ \"$PWD\" = \"$SEMC_FAIL\" ]; then exit 3; fi\n" +
+		"exit 0\n"
+	fake := filepath.Join(bindir, "semcode-index")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bindir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SEMC_LOG", gate)
+	t.Setenv("SEMC_GATE", gate)
+	t.Setenv("SEMC_FAIL", failDir)
+	runs := []*dirRun{{dir: failDir}, {dir: t.TempDir()}, {dir: t.TempDir()}, {dir: t.TempDir()}}
+	// Capture stderr: failExit writes there, like semcode_test.go does.
+	// The capture file lives outside gate so its name cannot be counted
+	// as a job.
+	errFile, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer errFile.Close()
+	realErr := os.Stderr
+	os.Stderr = errFile
+	defer func() { os.Stderr = realErr }()
+	defer func() { _ = os.WriteFile(filepath.Join(gate, "open"), nil, 0o644) }()
+	done := make(chan int, 1)
+	go func() {
+		var out bytes.Buffer
+		done <- buildSemcodeIndex(t.Context(), &out, runs)
+	}()
+	// All four jobs must be in flight before the gate opens: a fan-out that
+	// fell back to one thread would never reach four concurrent PIDs.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		entries, _ := os.ReadDir(gate)
+		n := len(entries)
+		if n >= len(runs) {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = os.WriteFile(filepath.Join(gate, "open"), nil, 0o644)
+			t.Fatalf("%d index jobs started, want %d concurrent", n, len(runs))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	entries, err := os.ReadDir(gate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, e := range entries {
+		if e.Name() == "open" {
+			continue
+		}
+		if seen[e.Name()] {
+			t.Fatalf("index job %s recorded twice", e.Name())
+		}
+		seen[e.Name()] = true
+	}
+	if len(seen) != len(runs) {
+		t.Fatalf("%d distinct index jobs, want %d (every job once)", len(seen), len(runs))
+	}
+	if err := os.WriteFile(filepath.Join(gate, "open"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var code int
+	select {
+	case code = <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("buildSemcodeIndex did not return after the gate opened")
+	}
+	os.Stderr = realErr
+	if err := errFile.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	said, err := os.ReadFile(errFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != exitFail {
+		t.Fatalf("multi-dir index with one failure returned %d, want %d (%s)", code, exitFail, said)
+	}
+	if !strings.Contains(string(said), failDir) {
+		t.Fatalf("failure report %q does not name the first failing directory %s (run order)", said, failDir)
+	}
+}
+
+// TestLockedStreamSerializesWholeCalls is the lock's unit contract, and
+// the deterministic half of the concurrent-line guard: a DisplayWriter
+// emits one clean line as two dst writes (text, newline), so the lock
+// must cover the whole DisplayWriter Write call, not one dst Write. Two
+// streams sharing stdoutLock but with separate DisplayWriters — the
+// production shape, one run per stream — write through a dst whose first
+// Write parks until released: a second stream entering meanwhile is
+// overlap, observed on a rendezvous, not timed. (Two goroutines on one
+// stream would share one DisplayWriter and its own lock, proving
+// nothing; the fan-out scheduling race alone is only probabilistic.)
+func TestLockedStreamSerializesWholeCalls(t *testing.T) {
+	var mu sync.Mutex
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	overlapped := atomic.Bool{}
+	inWrite := atomic.Bool{}
+	dst := &overlapWriter{mu: &mu, entered: entered, release: release, overlapped: &overlapped, inWrite: &inWrite}
+	first := lockedStream{&stdoutLock, normalize.NewDisplayWriter(dst)}
+	secondStream := lockedStream{&stdoutLock, normalize.NewDisplayWriter(dst)}
+	done := make(chan error, 1)
+	go func() {
+		_, err := first.Write([]byte("line-one\n"))
+		done <- err
+	}()
+	<-entered
+	second := make(chan error, 1)
+	go func() {
+		_, err := secondStream.Write([]byte("line-two\n"))
+		second <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	if overlapped.Load() {
+		t.Fatal("two concurrent lockedStream writes overlapped at the destination: the lock does not cover a whole DisplayWriter call")
+	}
+}
+
+// TestBuildSemcodeIndexHonorsTheLaneCap pins the fan-out cap beside the
+// every-job-once test above: with the lane count set below the directory
+// count, only that many indexers run at once (the surplus waits rather than
+// oversubscribing the CPUs the process may run on), and every directory
+// still gets exactly one build once a lane frees. The gated fake holds its
+// lane until released, so a third starter appears in the log while the gate
+// is shut exactly when the cap is missing.
+func TestBuildSemcodeIndexHonorsTheLaneCap(t *testing.T) {
+	const lanes, dirs = 2, 6
+	prev := semcodeIndexLanes
+	semcodeIndexLanes = func() int { return lanes }
+	t.Cleanup(func() { semcodeIndexLanes = prev })
+
+	bindir := t.TempDir()
+	gate := t.TempDir()
+	body := "printf '%s' \"$$\" > \"$SEMC_LOG/$$\"\n" +
+		"while [ ! -e \"$SEMC_GATE/open\" ]; do sleep 0.01; done\n" +
+		"exit 0\n"
+	fake := filepath.Join(bindir, "semcode-index")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bindir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SEMC_LOG", gate)
+	t.Setenv("SEMC_GATE", gate)
+
+	runs := make([]*dirRun, dirs)
+	for i := range runs {
+		runs[i] = &dirRun{dir: t.TempDir()}
+	}
+	openGate := func() { _ = os.WriteFile(filepath.Join(gate, "open"), nil, 0o644) }
+	defer openGate()
+	done := make(chan int, 1)
+	go func() {
+		var out bytes.Buffer
+		done <- buildSemcodeIndex(t.Context(), &out, runs)
+	}()
+	count := func() int {
+		entries, _ := os.ReadDir(gate)
+		n := 0
+		for _, e := range entries {
+			if e.Name() != "open" {
+				n++
+			}
+		}
+		return n
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for count() < lanes {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d index jobs started, want the %d capped lanes in flight", count(), lanes)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Hold the lanes shut a beat: an uncapped fan-out starts every directory
+	// at once, so the count climbs past the cap while the gate is shut.
+	time.Sleep(300 * time.Millisecond)
+	if n := count(); n != lanes {
+		t.Fatalf("%d index jobs started under a %d-lane cap, want exactly %d in flight", n, lanes, lanes)
+	}
+	openGate()
+	select {
+	case code := <-done:
+		if code != exitOK {
+			t.Fatalf("capped multi-dir index returned %d, want %d", code, exitOK)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("buildSemcodeIndex did not return after the gate opened")
+	}
+	if n := count(); n != dirs {
+		t.Fatalf("%d distinct index jobs ran under the cap, want every directory once (%d)", n, dirs)
+	}
+}
+
+// overlapWriter parks its first Write until released, reporting whether
+// a second Write entered while the first was still in flight.
+type overlapWriter struct {
+	mu         *sync.Mutex
+	entered    chan struct{}
+	release    chan struct{}
+	overlapped *atomic.Bool
+	inWrite    *atomic.Bool
+	calls      atomic.Int32
+}
+
+func (o *overlapWriter) Write(p []byte) (int, error) {
+	if !o.inWrite.CompareAndSwap(false, true) {
+		o.overlapped.Store(true)
+	}
+	defer o.inWrite.Store(false)
+	if o.calls.Add(1) == 1 {
+		select {
+		case o.entered <- struct{}{}:
+		default:
+		}
+		<-o.release
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return len(p), nil
+}
+
 func stringList(v any) []string {
 	items, _ := v.([]any)
 	out := make([]string, 0, len(items))
@@ -1055,7 +1365,19 @@ func asSlice(t *testing.T, v any, what string) []any {
 
 func asInt(v any) (int, bool) {
 	n, ok := v.(float64)
-	if !ok || float64(int(n)) != n {
+	if !ok || math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) {
+		return 0, false
+	}
+	// int(n) truncates silently when n is out of range, and a wrapped
+	// value only fails the round-trip check below when it cannot
+	// convert back to n, so the range is checked first. float64(math.MaxInt)
+	// rounds up to 2^63 on 64-bit, so >= rejects that boundary value
+	// (which int() cannot hold) rather than letting it through to the
+	// conversion; float64(math.MinInt) is exact (-2^63), so < is right there.
+	if n < float64(math.MinInt) || n >= float64(math.MaxInt) {
+		return 0, false
+	}
+	if float64(int(n)) != n {
 		return 0, false
 	}
 	return int(n), true

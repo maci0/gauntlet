@@ -44,6 +44,7 @@ See [CLI.md](CLI.md) for flags and [RUNS.md](RUNS.md) for operating guidance.
 | `internal/journal` | JSONL journals, derived index, retention quarantine, restore, and history inspection |
 | `internal/gauntlethome` | state-root resolution, the one-rename move of a pre-XDG `~/.gauntlet` tree, path expansion, atomic writes, directory sync, and stale-temp cleanup |
 | `internal/streamjson` | envelope-agnostic parsing of machine-readable agent output |
+| `internal/telemetry` | the loopback Prometheus scrape endpoint and OTLP/HTTP JSON export of spans and metrics from the event stream, and the W3C trace context each review agent inherits ([TOKEN_TELEMETRY.md](TOKEN_TELEMETRY.md#metrics-and-spans)) |
 | `internal/ui` | dashboard and `pick` launcher |
 | `internal/report` | plain event reporter, summaries, catalog columns, and terminal color policy |
 | `internal/selfupdate` | release checks, verified download, atomic replacement, reload detection, and handoff |
@@ -52,6 +53,7 @@ See [CLI.md](CLI.md) for flags and [RUNS.md](RUNS.md) for operating guidance.
 | `internal/envx` | shared interpretation of boolean environment variables |
 | `internal/fuzzy` | NFC normalization, case folding, accent-insensitive search folding, name suggestions, and collation |
 | `internal/safefile` | guarded reads and appends: `O_NOFOLLOW`, regular-file checks, and nonblocking open to reject planted FIFOs |
+| `internal/contracttest` | test-only surface assertion shared by the contract snapshots; no production importers |
 
 `site/public` is a static project site, outside the Go build. Its inline CSS
 shares the dashboard palette; `_headers` supplies its security policy and
@@ -83,6 +85,7 @@ package; no internal package imports `ui`. `TestInternalImportGraph` in
 | `runner` | `agent`, `evidence`, `fuzzy`, `gauntlethome`, `ghx`, `gitx`, `humanize`, `normalize`, `prompt`, `runx`, `streamjson` |
 | `selfupdate` | `gauntlethome`, `runx`, `safefile` |
 | `sbom` | `runx` |
+| `telemetry` | `humanize` (test only), `runner` |
 | `ui` | `envx`, `fuzzy`, `humanize`, `normalize`, `runner` |
 
 The remaining packages have no internal dependencies. Shared process, display,
@@ -245,10 +248,12 @@ the unit of safe parallelism is **the directory**, not the agent.
 - Inside one directory, reviews run **one at a time** by default, editing the
   working tree in place.
 - `--jobs N` (N > 1) turns on **isolated parallel reviews**, described below.
-- `--split REVIEW=N` (needs `--jobs N` or more) runs each pass of one review
+- `--split REVIEW=N` (needs `--jobs N` or more) runs each pass of a review
   as N lane copies at once, each scoped by `--paths` to one part of a
   tree cut into N similar-sized parts at loop start, so the copies edit
-  disjoint files. It is refused with `--paths` and with `--stacked-prs`.
+  disjoint files. A set name splits each review in the set, and only
+  source files are divided. It is refused with `--paths` and with
+  `--stacked-prs`.
 - `--stacked-prs` turns on an **isolated sequential stack**, described below.
 - A review that fails to launch or exits non-zero is retried on the same
   agent (`--retries`, default 2), then on further agents until the pool is
@@ -291,9 +296,9 @@ reviews in that lane can reuse the agent's prompt cache (see below).
 
 ```
 baseline commit
-   ├── git worktree add  lane-0   .gauntlet/worktrees/<run>-l<loop>-lane-0
-   ├── git worktree add  lane-1   .gauntlet/worktrees/<run>-l<loop>-lane-1
-   └── git worktree add  lane-2   .gauntlet/worktrees/<run>-l<loop>-lane-2
+   ├── git worktree add  lane-0   .gauntlet/worktrees/<run>-l1-lane-0
+   ├── git worktree add  lane-1   .gauntlet/worktrees/<run>-l1-lane-1
+   └── git worktree add  lane-2   .gauntlet/worktrees/<run>-l1-lane-2
          N agents run concurrently, each in a stable checkout
          scheduled review i runs in lane i%N
    ↓
@@ -593,7 +598,16 @@ Make also exports `GOAMD64=v1` and `GOARM64=v8.0`, so ambient CPU settings
 cannot raise the minimum processor requirements of release binaries, and it
 overrides `GOFLAGS` rather than appending to it, so an ambient one carrying
 `-tags` or `-ldflags` cannot compile a different program under the same name.
-`GOEXPERIMENT` is exported empty and `GOFIPS140=off`, closing the two
+Every pin is an `override` plus an `export` line (make 3.81 misreads
+the one-line `override export` form), so a command-line assignment
+(`make build GOEXPERIMENT=loopvar`) loses the same way an ambient one does;
+`GOOS`/`GOARCH` are unexported and cleared in `make build`'s own command
+line, since no `override unexport` spelling exists, so neither can stamp a
+foreign binary under the host name. `GO111MODULE=on` and the toolchain's
+own `GOROOT` (resolved from the go binary with both cleared) close the two
+settings that relocate the build itself. The pinned fetches close the same
+ambient state: `UV_PYTHON` empty for `uvx`, `NODE_OPTIONS` empty for the
+pinned wrangler. `GOEXPERIMENT` is exported empty and `GOFIPS140=off`, closing the two
 toolchain settings that change the bytes; the experiment set is recorded in
 every binary and `make dist` checks it against what the build was told to
 use, beside `GOOS`, `GOARCH`, and the microarchitecture level. The builds
@@ -1030,6 +1044,7 @@ runs/YYYY-MM-DD/<run-id>.jsonl   the event stream, one JSON object per line
 index.jsonl                      one summary line per finished run
 pruned/YYYY-MM-DD/<run-id>.jsonl journals the --keep-runs bound moved out
 .index.lock                      serializes index rebuilds and Close
+index.gen                        rewrite generation the cached index ids check
 state/<run-id>.json              hot-reload handoff, removed after pickup
 state/checkpoints/<run-id>.json  crash checkpoint, removed when the run ends on its own
 ```
@@ -1066,8 +1081,12 @@ against process death; durable writes are needed for power loss.
 Retention moves runs beyond `--keep-runs` (default 200) into `pruned/`, with
 an equally bounded quarantine. `0` keeps everything. `gauntlet runs --restore`
 moves a quarantined run back; eviction from quarantine unlinks it and is
-reported. The index is compacted before journals move. Ordering uses start
-time, so a long run can fall outside the newest N when it closes.
+reported. The index rows are read before journals move and the index is
+compacted after the moves, so a journal whose rename failed keeps its row
+(its Close-only fields survive); the same compaction drops rows naming no
+journal under runs/ and id-less rows, even when the bound moves nothing.
+Ordering uses start time, so a long run can fall outside the newest N when
+it closes.
 
 Open journals are protected regardless of age: writers hold shared `flock`s,
 and pruning requires an exclusive lock. A process-local registry also protects
@@ -1195,8 +1214,9 @@ symlinks, must exist, and must be directories. Standard agent state directories
 are created before confinement. Custom agents and build tools needing external
 cache directories need explicit grants. Nonstandard Git metadata directories
 need a grant too. Reads and network operations remain allowed. Like microagent,
-Linux handles filesystem rights introduced in ABIs 1, 2, 3 and 5 only when
-the kernel supports them; older kernels do not enforce newer rights such as
-truncation or device ioctls. Device exceptions allow stdio (`/dev/null` on
-Linux; `/dev/null`, `/dev/tty`, `/dev/dtracehelper` on macOS); the separate
+Linux handles filesystem rights introduced in ABIs 1, 2, 3, 5 and 9 only when
+the kernel supports them (`landlockAccess`, `internal/runner/sandbox_linux.go`);
+older kernels do not enforce newer rights such as truncation or device ioctls.
+Device exceptions allow stdio (`/dev/null` on Linux; `/dev/null`, `/dev/tty`,
+`/dev/dtracehelper` on macOS); the separate
 session still detaches the agent from the operator's terminal.

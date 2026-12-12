@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"math"
 	"sync"
 	"time"
 
@@ -95,6 +96,10 @@ type Event struct {
 	// way, which is otherwise invisible: the review looks like it restarted.
 	Attempt int `json:"attempt,omitempty"`
 
+	// SpanID is the review_start span Config.TraceChild named for this
+	// attempt; not journaled.
+	SpanID string `json:"-"`
+
 	Status   Status  `json:"status,omitempty"`
 	ExitCode *int    `json:"exit_code,omitempty"`
 	Elapsed  float64 `json:"elapsed_s,omitempty"`
@@ -150,6 +155,15 @@ type Bus struct {
 	// mutated under a reader.
 	inflight sync.WaitGroup
 
+	// clockMu guards Now, Sleep, and After: they are plain fields callers
+	// set on a freshly built bus, but Now in particular is read on every
+	// Publish, from the lane goroutines, the checkpoint writer, and the
+	// background watchers, so a set racing a publish is a torn read
+	// rather than a benign pre-start write. Every read goes through it,
+	// and Clock and AfterFn hand out a closure that re-reads under it
+	// instead of the bare field, whose caller would hold no lock.
+	clockMu sync.RWMutex
+
 	// Now is the run's clock. It stamps events that arrive without a
 	// timestamp of their own, and the runner reads it for start time,
 	// elapsed, the runtime budget, and a clock-derived seed. Injectable
@@ -169,43 +183,92 @@ type Bus struct {
 }
 
 // NewBus returns an empty bus with the wall clock and real timers. Callers
-// that inject a test or simulated clock set Now, Sleep, and After on it.
+// that inject a test or simulated clock set Now, Sleep, and After on it
+// before anything publishes; a later change goes through SetClock,
+// SetSleep, or SetAfter, which take clockMu against the publishers
+// already running rather than racing their reads of the fields.
 func NewBus() *Bus { return &Bus{} }
+
+// SetClock installs now as the bus clock, safe against concurrent
+// Publish, Clock, and AfterFn calls. A nil now restores wall time.
+func (b *Bus) SetClock(now func() time.Time) {
+	b.clockMu.Lock()
+	b.Now = now
+	b.clockMu.Unlock()
+}
+
+// SetSleep installs sleep as the bus wait, safe against concurrent
+// sleep calls. A nil sleep restores a real timer.
+func (b *Bus) SetSleep(sleep func(ctx context.Context, d time.Duration) bool) {
+	b.clockMu.Lock()
+	b.Sleep = sleep
+	b.clockMu.Unlock()
+}
+
+// SetAfter installs after as the bus timer, safe against concurrent
+// AfterFn calls. A nil after restores time.After.
+func (b *Bus) SetAfter(after func(d time.Duration) <-chan time.Time) {
+	b.clockMu.Lock()
+	b.After = after
+	b.clockMu.Unlock()
+}
 
 // now is the bus clock: the injected Now, or wall time. Nil-safe so New can
 // stamp a start time before the runner exists.
 func (b *Bus) now() time.Time {
-	if b != nil && b.Now != nil {
-		return b.Now()
+	if b == nil {
+		return time.Now()
+	}
+	b.clockMu.RLock()
+	now := b.Now
+	b.clockMu.RUnlock()
+	if now != nil {
+		return now()
 	}
 	return time.Now()
 }
 
 // Clock returns the bus's clock as a handle, so a consumer outside this
 // package (the dashboard, the reporter) reads the same one the runner does
-// rather than its own wall clock. Wall time when none was injected.
+// rather than its own wall clock. Wall time when none was injected. The
+// handle re-reads Now under clockMu on every call, so a caller holding it
+// across goroutines cannot race a later set.
 func (b *Bus) Clock() func() time.Time {
-	if b != nil && b.Now != nil {
-		return b.Now
+	if b == nil {
+		return time.Now
 	}
-	return time.Now
+	return func() time.Time { return b.now() }
 }
 
 // AfterFn returns the bus's timer as a handle, so a launch timeout fires on
 // the same clock Now reads rather than on its own wall timer. Wall time
-// when none was injected.
+// when none was injected. The handle re-reads After under clockMu on
+// every call, for the same reason Clock does.
 func (b *Bus) AfterFn() func(time.Duration) <-chan time.Time {
-	if b != nil && b.After != nil {
-		return b.After
+	if b == nil {
+		return time.After
 	}
-	return time.After
+	return func(d time.Duration) <-chan time.Time {
+		b.clockMu.RLock()
+		after := b.After
+		b.clockMu.RUnlock()
+		if after != nil {
+			return after(d)
+		}
+		return time.After(d)
+	}
 }
 
 // sleep waits for d on the bus clock and reports false if ctx ended first. A
 // real timer when none was injected, so a nil bus still waits.
 func (b *Bus) sleep(ctx context.Context, d time.Duration) bool {
-	if b != nil && b.Sleep != nil {
-		return b.Sleep(ctx, d)
+	if b != nil {
+		b.clockMu.RLock()
+		sleep := b.Sleep
+		b.clockMu.RUnlock()
+		if sleep != nil {
+			return sleep(ctx, d)
+		}
 	}
 	return runx.SleepCtx(ctx, d)
 }
@@ -215,6 +278,9 @@ func (b *Bus) sleep(ctx context.Context, d time.Duration) bool {
 // closed bus it returns an already-closed channel, so a late subscriber drains
 // immediately instead of waiting forever.
 func (b *Bus) Subscribe(buffer int) <-chan Event {
+	if buffer < 0 {
+		buffer = 0
+	}
 	ch := make(chan Event, buffer)
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -242,6 +308,29 @@ func Droppable(k Kind) bool { return k == EvOutput || k == EvUsage }
 // one subscriber. Close waits for the deliveries already under way before it
 // closes the channels, which is why the snapshot is safe.
 func (b *Bus) Publish(e Event) {
+	// Elapsed is journaled as JSON, which cannot represent NaN or
+	// infinities: one such value would fail that event's encode and lose
+	// the record. Clock arithmetic on durations cannot produce them in
+	// practice, the same guard journal.Summary carries. A negative span
+	// (a clock stepped backwards between start and stamp) is likewise
+	// dropped to zero, which readers treat as no measurement rather
+	// than as a review that ended before it began.
+	//
+	// The range guard matches the readers (humanize.Seconds, which every
+	// consumer of elapsed_s goes through): a finite value at or past the
+	// nanosecond ceiling (~292 years of seconds), or one below a
+	// nanosecond, marshals fine here but reads back as missing
+	// downstream, so the journal would hold a span no reader can use
+	// beside a record that claims one. Dropping it to zero at the bus
+	// keeps the written value and the read value in agreement. Legitimate
+	// producers emit Duration.Seconds(), whose smallest nonzero output
+	// is 1e-9 (one nanosecond, admitted) and whose maximum the readers
+	// already refuse, so no measurable span is lost.
+	if math.IsNaN(e.Elapsed) || math.IsInf(e.Elapsed, 0) || e.Elapsed < 0 ||
+		e.Elapsed >= float64(math.MaxInt64)/float64(time.Second) ||
+		e.Elapsed*float64(time.Second)+0.5 < 1.5 {
+		e.Elapsed = 0
+	}
 	if e.Time.IsZero() {
 		e.Time = b.now()
 	}
@@ -254,8 +343,9 @@ func (b *Bus) Publish(e Event) {
 	b.inflight.Add(1)
 	b.mu.RUnlock()
 	defer b.inflight.Done()
+	droppable := Droppable(e.Kind)
 	for _, ch := range subs {
-		if Droppable(e.Kind) {
+		if droppable {
 			select {
 			case ch <- e:
 			default:

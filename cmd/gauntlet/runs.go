@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,15 +24,10 @@ import (
 	"github.com/maci0/gauntlet/internal/runx"
 )
 
-// cmdRuns lists recent runs from the state root's index.jsonl. A run id restores a
-// pruned run, which is a different job from listing and happens instead of it.
-func cmdRuns(out io.Writer, pal report.Palette, limit int, restore string, asJSON bool) (code int) {
-	return cmdRunsAt(out, pal, limit, 0, nil, restore, asJSON)
-}
-
-// cmdRunsAt is cmdRuns with a page offset and a field projection. Offset 0
-// and no fields is the listing cmdRuns has always printed.
-func cmdRunsAt(out io.Writer, pal report.Palette, limit, offset int, fields []string, restore string, asJSON bool) (code int) {
+// cmdRuns lists recent runs from the state root's index.jsonl, with a page
+// offset and a field projection. A run id restores a pruned run instead of
+// listing.
+func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []string, restore string, asJSON bool) (code int) {
 	if restore != "" {
 		return restoreRun(out, pal, restore, asJSON)
 	}
@@ -72,6 +68,10 @@ func cmdRunsAt(out io.Writer, pal report.Palette, limit, offset int, fields []st
 		}
 		return exitCodeFor(short)
 	}
+	// One resolution for every path this listing prints: journal.Home()
+	// resolves the state root per call, and the table names it in up to
+	// three places.
+	home := journal.Home()
 	bw := bufio.NewWriter(out)
 	w := report.ErrWriter{Out: bw}
 	defer func() {
@@ -89,7 +89,7 @@ func cmdRunsAt(out io.Writer, pal report.Palette, limit, offset int, fields []st
 		if offset > 0 {
 			w.Printf("No runs in this page.\n")
 		} else {
-			w.Printf("No runs recorded yet under %s\n", normalize.RedactHome(journal.Home()))
+			w.Printf("No runs recorded yet under %s\n", normalize.RedactHome(home))
 		}
 	} else {
 		cols := newRunsColumns(entries)
@@ -113,7 +113,7 @@ func cmdRunsAt(out io.Writer, pal report.Palette, limit, offset int, fields []st
 	// people paste into an issue or a chat, and a resolved path under
 	// /Users/<account> names the operator in every copy of it. "~" is the
 	// spelling the operator reads, and the one a shell expands for them.
-	fmt.Fprintf(os.Stderr, "\nJournals: %s\n", normalize.RedactHome(filepath.Join(journal.Home(), "runs")))
+	fmt.Fprintf(os.Stderr, "\nJournals: %s\n", normalize.RedactHome(filepath.Join(home, "runs")))
 	// A prune is unattended, so the runs it moved out of the listing are
 	// named where the user reads the listing: a dropped run is recoverable
 	// only by someone who knows it is still on disk. The bound keeps a
@@ -132,7 +132,7 @@ func cmdRunsAt(out io.Writer, pal report.Palette, limit, offset int, fields []st
 		more := ""
 		if len(shown) > listedQuarantined {
 			more = fmt.Sprintf(" and %d more under %s",
-				len(shown)-listedQuarantined, normalize.RedactHome(filepath.Join(journal.Home(), "pruned")))
+				len(shown)-listedQuarantined, normalize.RedactHome(filepath.Join(home, "pruned")))
 			shown = shown[:listedQuarantined]
 		}
 		w.Printf("%s\n", pal.Dim(fmt.Sprintf(
@@ -188,17 +188,36 @@ const listedQuarantined = 5
 // read the same way a page that returns rows rebuilds it. total stays the
 // count from before that rebuild.
 func pageRuns(limit, offset int, st journal.Status) (entries []journal.Summary, total int, err error) {
+	// The flag contract (limit >= 1, offset >= 0, offset+limit fits) is
+	// enforced upstream, but this arithmetic does not trust it: a negative
+	// offset sends Recent(limit) and then reports len < total-offset with
+	// the inflated remainder, so a complete first page reads truncated; a
+	// negative limit panics on entries[:limit]; a negative total takes the
+	// past-the-end branch for every page. Clamp to the valid domain here so
+	// total-offset stays a real remainder in [0, total].
 	total = st.Journals
 	if total == 0 {
 		total = st.Rows
 	}
+	total = max(total, 0)
+	limit = max(limit, 0)
+	offset = max(offset, 0)
 	if offset > 0 && offset >= total {
 		_, err = journal.Recent(1)
 		return []journal.Summary{}, total, err
 	}
 	n := limit
 	if offset > 0 {
-		n = min(offset+limit, total)
+		// Saturate instead of offset+limit: a caller bypassing flag
+		// validation (the offset guard lives in flags.go, out of scope
+		// here) with offset near MaxInt wraps the sum negative, and
+		// min(wrapped, total) then asks Recent for a negative count.
+		// total-offset cannot overflow: offset < total just held, so the
+		// difference is in (0, total].
+		n = total
+		if limit < total-offset {
+			n = offset + limit
+		}
 	}
 	entries, err = journal.Recent(n)
 	if offset > 0 {
@@ -207,9 +226,12 @@ func pageRuns(limit, offset int, st journal.Status) (entries []journal.Summary, 
 		} else {
 			entries = nil
 		}
-		if len(entries) > limit {
-			entries = entries[:limit]
-		}
+	}
+	// The limit trims at offset 0 too: Recent is asked for n, and a journal
+	// count read before an index rebuild can leave Recent returning more
+	// rows than the page holds.
+	if len(entries) > limit {
+		entries = entries[:limit]
 	}
 	return entries, total, err
 }
@@ -301,25 +323,21 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 	// is an error rather than a zero, because a corrupt definitions file is
 	// not a tree that had no agents, it is an archive whose copy of them
 	// cannot be read, and the two need opposite responses.
-	definitions, defErr := agent.DefinitionsOnDisk(filepath.Join(journal.Home(), "agents.json"))
+	// One resolution for the three paths this document carries (see the
+	// table form in cmdRuns).
+	home := journal.Home()
+	definitions, defErr := agent.DefinitionsOnDisk(filepath.Join(home, "agents.json"))
 	if defErr != nil {
 		return failExit("failed", fmt.Sprintf("cannot read the agent definitions: %v", defErr))
 	}
 	rows := redactSummaryPaths(entries)
-	records, rerr := presentSummaries(rows)
+	records, rerr := presentSummaries(rows, fields)
 	if rerr != nil {
 		return failExit("failed", fmt.Sprintf("cannot write the run listing: %v", rerr))
 	}
-	if len(fields) > 0 {
-		projected, perr := projectSummaries(rows, fields)
-		if perr != nil {
-			return failExit("failed", fmt.Sprintf("cannot write the run listing: %v", perr))
-		}
-		records = projected
-	}
 	doc := runsJSON{
-		Home:     normalize.RedactHome(journal.Home()),
-		Journals: normalize.RedactHome(filepath.Join(journal.Home(), "runs")),
+		Home:     normalize.RedactHome(home),
+		Journals: normalize.RedactHome(filepath.Join(home, "runs")),
 		Runs:     records,
 		Pruned:   pruned,
 		History: historyJSON{
@@ -330,11 +348,15 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 			Truncated: st.Truncated,
 			Agents:    definitions,
 		},
-		Items:     records,
-		Total:     total,
-		Offset:    offset,
-		Limit:     limit,
-		Truncated: offset+len(entries) < total,
+		Items:  records,
+		Total:  total,
+		Offset: offset,
+		Limit:  limit,
+		// offset+len(entries) can wrap when offset is near MaxInt (see
+		// pageRuns), reading as a fresh page that is not truncated. The
+		// remainder is clamped the same way pageRuns clamps its inputs, so
+		// a negative offset cannot inflate it past the rows that exist.
+		Truncated: len(entries) < max(total-max(offset, 0), 0),
 	}
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
@@ -357,15 +379,33 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 // GAUNTLET_HOME outside the home directory, or a reviewed tree on another
 // mount, has no account in it and comes out whole.
 func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
+	// Copy-on-write: RedactHome and RedactSecrets return the input string
+	// unchanged when nothing matches, so a page whose paths and agent labels
+	// carry no home prefix and no credential hint needs no per-entry slice
+	// copies at all. The previous shape allocated a fresh Dirs and Agents
+	// slice for every entry (plus the outer slice) even when every string
+	// came back identical, at the --limit the JSON listing exists for.
 	out := make([]journal.Summary, len(entries))
 	for i, e := range entries {
 		e.Path = normalize.RedactHome(e.Path)
+		// e is a copy; only replace its slices when a string actually
+		// changed, so the shared backing array of the untouched entries
+		// stays shared and nothing is allocated for them.
 		if e.Dirs != nil {
-			dirs := make([]string, len(e.Dirs))
+			var dirs []string
 			for j, d := range e.Dirs {
-				dirs[j] = normalize.RedactHome(d)
+				rd := normalize.RedactHome(d)
+				if rd != d && dirs == nil {
+					dirs = make([]string, len(e.Dirs))
+					copy(dirs, e.Dirs[:j])
+				}
+				if dirs != nil {
+					dirs[j] = rd
+				}
 			}
-			e.Dirs = dirs
+			if dirs != nil {
+				e.Dirs = dirs
+			}
 		}
 		// Agents is tool:model@effort: a model id can carry a home
 		// path or an address, and an index row written before the
@@ -373,44 +413,43 @@ func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
 		// The rendered copy is redacted here; the row on disk that
 		// writeSummary writes passes the same redaction first.
 		if e.Agents != nil {
-			agents := make([]string, len(e.Agents))
+			var agents []string
 			for j, a := range e.Agents {
-				agents[j] = redactJournalText(runx.RedactSecrets(a))
+				ra := redactJournalText(runx.RedactSecrets(a))
+				if ra != a && agents == nil {
+					agents = make([]string, len(e.Agents))
+					copy(agents, e.Agents[:j])
+				}
+				if agents != nil {
+					agents[j] = ra
+				}
 			}
-			e.Agents = agents
+			if agents != nil {
+				e.Agents = agents
+			}
 		}
 		out[i] = e
 	}
 	return out
 }
 
-// projectSummaries keeps the named keys of each row. Marshaling first is what
-// preserves omitempty: a requested field the row left out stays absent, and
-// the keys are the ones a consumer of the unprojected document already reads.
-func projectSummaries(entries []journal.Summary, fields []string) ([]any, error) {
-	want := map[string]bool{}
-	for _, f := range fields {
-		want[f] = true
+// projectSummaries keeps the named keys of each rendered row, in place of a
+// second pass: presentSummaries applies it while it still holds each row, so
+// a projection builds no kept-map copy and pays no second marshal. presentSummaries
+// has already marshaled, which is what preserves omitempty: a requested field
+// the row left out stays absent, and the keys are the ones a consumer of the
+// unprojected document already reads. Filtering the raw keys here reuses the
+// bytes presentSummaries decoded, so a projection pays no second marshal.
+func projectSummaries(obj map[string]json.RawMessage, want map[string]bool) map[string]json.RawMessage {
+	if len(want) == 0 {
+		return obj
 	}
-	rendered, err := presentSummaries(entries)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]any, 0, len(rendered))
-	for _, row := range rendered {
-		obj, ok := row.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("rendered row is %T, want an object", row)
+	for k := range obj {
+		if !want[k] {
+			delete(obj, k)
 		}
-		kept := map[string]any{}
-		for k, v := range obj {
-			if want[k] {
-				kept[k] = v
-			}
-		}
-		out = append(out, kept)
 	}
-	return out, nil
+	return obj
 }
 
 // presentSummaries renders index rows for a consumer. The row's own encoding
@@ -422,25 +461,40 @@ func projectSummaries(entries []journal.Summary, fields []string) ([]any, error)
 // The marker stays off this document because the index is what a later listing
 // re-reads, and writing the rendered row back would make every old row claim
 // the split.
-func presentSummaries(entries []journal.Summary) ([]any, error) {
-	out := make([]any, 0, len(entries))
+//
+// Rows decode to raw-message maps, not any-maps: the values are re-marshaled
+// verbatim by the document encoder below, and decoding every number and
+// string into an interface (the any form) boxed each one only to marshal it
+// back — the listing's whole cost at a long --limit.
+func presentSummaries(entries []journal.Summary, fields ...[]string) ([]map[string]json.RawMessage, error) {
+	// A projection's want-set is built once for the page, not per row: each
+	// row then deletes its unrequested keys in place instead of copying the
+	// whole rendered map into a second allocation that is thrown away.
+	var want map[string]bool
+	if len(fields) > 0 && len(fields[0]) > 0 {
+		want = make(map[string]bool, len(fields[0]))
+		for _, f := range fields[0] {
+			want[f] = true
+		}
+	}
+	out := make([]map[string]json.RawMessage, 0, len(entries))
 	for _, e := range entries {
 		raw, err := json.Marshal(e)
 		if err != nil {
 			return nil, err
 		}
-		var obj map[string]any
+		var obj map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &obj); err != nil {
 			return nil, err
 		}
 		if _, known := e.TimeoutsCounted(); known {
-			obj["timeouts_known"] = true
+			obj["timeouts_known"] = json.RawMessage("true")
 		} else {
-			obj["timeouts_known"] = false
+			obj["timeouts_known"] = json.RawMessage("false")
 			delete(obj, "timeouts")
 		}
 		delete(obj, "timeouts_folded")
-		out = append(out, obj)
+		out = append(out, projectSummaries(obj, want))
 	}
 	return out, nil
 }
@@ -490,42 +544,74 @@ type runsColumn struct {
 	head  string
 	right bool
 	cells []string
-	// w is what the column prints at, measured once from the header and the
-	// cells by newRunsColumns. Measuring per row made the listing quadratic in
-	// --limit: every cell of every column was walked and run through a
-	// grapheme count once for the header and again for each of the rows.
-	w int
+	// ws is each cell's measured terminal width, head first, parallel to
+	// cells. Measuring per row made the listing quadratic in --limit:
+	// every cell of every column was walked through a grapheme count once
+	// for the header, again for each of the rows, and again when padding
+	// re-measured it. Padding now reads the width measure() already took.
+	ws []int
+	// w is what the column prints at, the widest width in ws.
+	w      int
+	hw     int
+	failed bool
 }
 
-// measure records what the column prints at: the widest of its header and its
-// cells. The RUN and DIRS cells hold names from the reviewed tree, so the
-// measure is terminal cells (cells), not the byte or rune count the same table
-// used to take. Every other column here is ASCII, so the two differ only on
-// the two that are not.
 func (c *runsColumn) measure() {
-	c.w = report.Cells(c.head)
-	for _, cell := range c.cells {
-		c.w = max(c.w, report.Cells(cell))
+	c.hw = report.Cells(c.head)
+	c.w = c.hw
+	c.ws = make([]int, len(c.cells))
+	for i, cell := range c.cells {
+		c.ws[i] = report.Cells(cell)
+		c.w = max(c.w, c.ws[i])
 	}
+	c.failed = c.head == "FAILED"
 }
 
-// field pads one cell to the column. The FAILED column is colored, so it pads
-// the number before the escape codes go on: fmt counts a color escape as
-// width, and a padded colored cell shoves every later column off its header.
+// field pads one cell to the column. The FAILED column is coloured, so it
+// pads the number before the escape codes go on: fmt counts a colour escape
+// as width, and a padded coloured cell shoves every later column off its
+// header. When width is this column's measured width, padding reuses the
+// per-cell width measure() already took instead of re-running Cells(cell)
+// inside PadCells; any other width falls back to PadCells verbatim.
 func (c runsColumn) field(row int, width int, pal report.Palette) string {
 	cell := c.cells[row]
-	if c.right {
-		cell = report.PadCellsLeft(cell, width)
+	padded := cell
+	if width == c.w && row >= 0 && row < len(c.ws) && c.ws[row] <= width {
+		gap := width - c.ws[row]
+		if c.right {
+			if gap > 0 {
+				padded = strings.Repeat(" ", gap) + cell
+			}
+		} else if gap > 0 {
+			padded = cell + strings.Repeat(" ", gap)
+		}
+	} else if c.right {
+		padded = report.PadCellsLeft(cell, width)
 	} else {
-		cell = report.PadCells(cell, width)
+		padded = report.PadCells(cell, width)
 	}
-	if c.head == "FAILED" && strings.TrimSpace(cell) != "0" {
-		return pal.Red(cell)
+	// FAILED cells are decimal counts: padding adds only spaces, so the
+	// trimmed cell is "0" exactly when the count cell is.
+	if c.failed && cell != "0" {
+		return pal.Red(padded)
 	}
-	return cell
+	return padded
 }
 
 func (c runsColumn) headField(width int) string {
+	if width == c.w && c.hw <= width {
+		gap := width - c.hw
+		if c.right {
+			if gap > 0 {
+				return strings.Repeat(" ", gap) + c.head
+			}
+			return c.head
+		}
+		if gap > 0 {
+			return c.head + strings.Repeat(" ", gap)
+		}
+		return c.head
+	}
 	if c.right {
 		return report.PadCellsLeft(c.head, width)
 	}
@@ -548,6 +634,10 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 		{head: "LINES", right: true},
 		{head: "DIRS"},
 	}
+	for i := range cols {
+		cols[i].cells = make([]string, 0, len(entries))
+	}
+	loc := time.Local
 	for _, e := range entries {
 		dur := "n/a"
 		if d, ok := e.Duration(); ok {
@@ -558,11 +648,23 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 		// sequence or a control character would otherwise repaint, beep, or
 		// hide part of the row. RUN needs no such care because ValidRunID
 		// admits only a safe charset.
-		dirs := make([]string, 0, len(e.Dirs))
-		for _, d := range e.Dirs {
-			dirs = append(dirs, normalize.Sanitize(filepath.Base(d)))
+		dirs := make([]string, len(e.Dirs))
+		for j, d := range e.Dirs {
+			dirs[j] = normalize.Sanitize(filepath.Base(d))
 		}
-		bad := e.Failed + e.Timeouts + e.Conflicts + e.Other
+		// TimeoutsCounted, not e.Timeouts: a folded (pre-field) row
+		// already counted its deadlines inside Failed and its
+		// Timeouts number is unrecoverable, so adding it would
+		// count those reviews twice in FAILED.
+		timeouts, _ := e.TimeoutsCounted()
+		// Saturate like the stats folds that wrote these counts: a row
+		// read from a journal/index a hand-written or newer build left
+		// can carry near-MaxInt buckets, and a plain sum wraps negative,
+		// printing a failed run as a negative FAILED count beside its
+		// own OK column.
+		bad := saturatingAdd(e.Failed, timeouts)
+		bad = saturatingAdd(bad, e.Conflicts)
+		bad = saturatingAdd(bad, e.Other)
 		// A run that reported no tokens says so, rather than showing zero.
 		tokens := "n/a"
 		if e.Tokens > 0 {
@@ -577,15 +679,17 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 		}
 		started := "n/a"
 		if !e.Start.IsZero() {
-			started = startCell(e.Start, time.Local)
+			started = startCell(e.Start, loc)
 		}
-		for i, cell := range []string{
-			e.RunID, started, dur,
-			strconv.Itoa(e.Loops), strconv.Itoa(e.OK), strconv.Itoa(bad),
-			tokens, lines, strings.Join(dirs, ","),
-		} {
-			cols[i].cells = append(cols[i].cells, cell)
-		}
+		cols[0].cells = append(cols[0].cells, e.RunID)
+		cols[1].cells = append(cols[1].cells, started)
+		cols[2].cells = append(cols[2].cells, dur)
+		cols[3].cells = append(cols[3].cells, strconv.Itoa(e.Loops))
+		cols[4].cells = append(cols[4].cells, strconv.Itoa(e.OK))
+		cols[5].cells = append(cols[5].cells, strconv.Itoa(bad))
+		cols[6].cells = append(cols[6].cells, tokens)
+		cols[7].cells = append(cols[7].cells, lines)
+		cols[8].cells = append(cols[8].cells, strings.Join(dirs, ","))
 	}
 	for i := range cols {
 		cols[i].measure()
@@ -598,25 +702,30 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 const runsGap = "  "
 
 func (cs runsColumns) header() string {
-	out := make([]string, 0, len(cs))
+	var b strings.Builder
 	for i := range cs {
-		out = append(out, cs[i].headField(cs[i].w))
+		if i > 0 {
+			b.WriteString(runsGap)
+		}
+		b.WriteString(cs[i].headField(cs[i].w))
 	}
-	return trimRunsGap(out)
+	// The last column's padding is the only trailing space; strip it as
+	// trimRunsGap did on the joined line.
+	return strings.TrimRight(b.String(), " ")
 }
 
 func (cs runsColumns) row(i int, pal report.Palette) string {
-	out := make([]string, 0, len(cs))
+	var b strings.Builder
 	for j := range cs {
-		out = append(out, cs[j].field(i, cs[j].w, pal))
+		if j > 0 {
+			b.WriteString(runsGap)
+		}
+		b.WriteString(cs[j].field(i, cs[j].w, pal))
 	}
-	return trimRunsGap(out)
-}
-
-// trimRunsGap drops the padding the last column carries, so a line is not
-// padded out to the width of the column below it.
-func trimRunsGap(cells []string) string {
-	return strings.TrimRight(strings.Join(cells, runsGap), " ")
+	// The last column's padding is the only trailing space a joined
+	// line can carry; strip it as trimRunsGap did, including when the
+	// last cell is empty and the line ends in the gap itself.
+	return strings.TrimRight(b.String(), " ")
 }
 
 // startCell renders a run's start for the listing: local wall clock with the
@@ -629,7 +738,55 @@ func trimRunsGap(cells []string) string {
 // could not say which ran first. A run start is an instant, and the id beside
 // it names the zone the offset came from.
 func startCell(t time.Time, loc *time.Location) string {
-	return t.In(loc).Format("2006-01-02 15:04:05-0700")
+	// Written straight into a stack buffer like humanize.Clock: the
+	// listing renders this once per row, and Format re-parses its layout
+	// on every call. The fields are the layout's, verbatim: the date,
+	// local wall clock, a sign, and the zone offset in hhmm. An offset
+	// with a seconds component keeps the layout's truncation (seconds
+	// dropped); one of 100 hours or more falls back to Format, which
+	// prints more digits than the stamps either way.
+	lt := t.In(loc)
+	y, mo, d := lt.Date()
+	h, mi, s := lt.Clock()
+	_, offset := lt.Zone()
+	sign := byte('+')
+	if offset < 0 {
+		sign = '-'
+	}
+	// Magnitude in unsigned arithmetic, as humanize.Clock: negating
+	// MinInt as a signed int overflows back onto itself.
+	mag := uint(offset)
+	if offset < 0 {
+		mag = uint(-(offset + 1)) + 1
+	}
+	oh, om := mag/3600, (mag%3600)/60
+	if oh > 99 {
+		return lt.Format("2006-01-02 15:04:05-0700")
+	}
+	// Fixed width: the year takes four digits in the layout, so a year
+	// outside [0,10000) would print more (or a sign); fall back to Format
+	// so those spellings stay byte for byte.
+	if y < 0 || y >= 10000 {
+		return lt.Format("2006-01-02 15:04:05-0700")
+	}
+	moi := int(mo)
+	var buf [24]byte
+	buf[0], buf[1], buf[2], buf[3] = byte('0'+y/1000), byte('0'+(y/100)%10), byte('0'+(y/10)%10), byte('0'+y%10)
+	buf[4] = '-'
+	buf[5], buf[6] = byte('0'+moi/10), byte('0'+moi%10)
+	buf[7] = '-'
+	buf[8], buf[9] = byte('0'+d/10), byte('0'+d%10)
+	buf[10] = ' '
+	buf[11], buf[12] = byte('0'+h/10), byte('0'+h%10)
+	buf[13] = ':'
+	buf[14], buf[15] = byte('0'+mi/10), byte('0'+mi%10)
+	buf[16] = ':'
+	buf[17], buf[18] = byte('0'+s/10), byte('0'+s%10)
+	buf[19] = sign
+	ohi, omi := int(oh), int(om)
+	buf[20], buf[21] = byte('0'+ohi/10), byte('0'+ohi%10)
+	buf[22], buf[23] = byte('0'+omi/10), byte('0'+omi%10)
+	return string(buf[:])
 }
 
 // showTime renders a journal timestamp as local wall clock and its offset.
@@ -644,16 +801,15 @@ func showTime(s string) string {
 	return humanize.Clock(t)
 }
 
-// cmdShow replays one run's journal as readable lines.
-func cmdShow(out io.Writer, runID string) int {
-	return cmdShowAt(out, runID, false)
-}
+// showRedactKeys are the event fields cmdShow redacts per replayed event.
+var showRedactKeys = [...]string{"text", "agent", "url", "branch", "base"}
 
-// cmdShowAt replays one run. Text mode is a timestamp, the event kind, and
-// the remaining fields. JSON mode is one object per event, including ts and
-// ev. The encoder keeps HTML escaping on: a journaled directory name reaches
-// a terminal through this line, and the encoder is what quotes it.
-func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
+// cmdShow replays one run's journal. Text mode is a timestamp, the event
+// kind, and the remaining fields. JSON mode is one object per event,
+// including ts and ev. The encoder keeps HTML escaping on: a journaled
+// directory name reaches a terminal through this line, and the encoder is
+// what quotes it.
+func cmdShow(out io.Writer, runID string, asJSON bool) int {
 	// One event in memory at a time: a long run's journal can be far larger
 	// than the screen it is being replayed onto.
 	bw := bufio.NewWriter(out)
@@ -672,7 +828,7 @@ func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
 		if dir, ok := ev["dir"].(string); ok {
 			ev["dir"] = normalize.RedactHome(dir)
 		}
-		for _, k := range []string{"text", "agent", "url", "branch", "base"} {
+		for _, k := range showRedactKeys {
 			if s, ok := ev[k].(string); ok {
 				ev[k] = redactJournalText(runx.RedactSecrets(s))
 			}
@@ -755,4 +911,17 @@ func cmdShowAt(out io.Writer, runID string, asJSON bool) int {
 		return failExit("failed", msg)
 	}
 	return exitOK
+}
+
+// saturatingAdd is a+b clamped to [MinInt, MaxInt]: a journal row's
+// buckets are counts, but nothing in the file guarantees they are small,
+// and a wrapped sum would print a negative FAILED beside a positive OK.
+func saturatingAdd(a, b int) int {
+	if b > 0 && a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	if b < 0 && a < math.MinInt-b {
+		return math.MinInt
+	}
+	return a + b
 }

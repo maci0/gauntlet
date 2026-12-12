@@ -51,9 +51,13 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, review st
 
 	// Start from the latest landing tip so the review sees work merged by other
 	// lanes, not the stale tip from when the loop (or the last review) began.
+	// jobsBase is itself a git probe when --jobs-target is set (it rev-parses
+	// the side ref to choose it), so resolve it once here and reuse the name
+	// for the tip read and the log line instead of probing again per use.
 	base := wt.Base()
-	if tip, err := r.repo.Tip(cleanCtx, r.jobsBase(cleanCtx)); err != nil {
-		r.logReview(loopNo, laneIdx, review, "Cannot read %s before %s, using the lane's previous base: %v", r.jobsBase(cleanCtx), review, err)
+	baseRef := r.jobsBase(cleanCtx)
+	if tip, err := r.repo.Tip(cleanCtx, baseRef); err != nil {
+		r.logReview(loopNo, laneIdx, review, "Cannot read %s before %s, using the lane's previous base: %v", baseRef, review, err)
 	} else if tip != "" {
 		base = tip
 	}
@@ -80,9 +84,9 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, review st
 	advance := func(deleteBranch bool) {
 		branchToDelete := wt.Branch
 		tip := base
-		if t, err := r.repo.Tip(cleanCtx, r.jobsBase(cleanCtx)); err != nil {
+		if t, err := r.repo.Tip(cleanCtx, baseRef); err != nil {
 			r.logReview(loopNo, laneIdx, review, "Cannot read %s after %s, advancing lane %d to its previous base: %v",
-				r.jobsBase(cleanCtx), review, laneIdx, err)
+				baseRef, review, laneIdx, err)
 		} else if t != "" {
 			tip = t
 		}
@@ -200,15 +204,15 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, review st
 
 // runReview dispatches one review to one agent. wt is nil for in-place runs.
 func (r *Runner) runReview(ctx context.Context, review string, loopNo, laneIdx int, wt *gitx.Worktree) Result {
+	var snap gitx.Snapshot
 	if wt == nil && r.repo != nil && r.mayRetry() && gitx.Available() {
-		if snap, err := r.repo.Snapshot(ctx); err != nil {
+		var err error
+		snap, err = r.repo.Snapshot(ctx)
+		if err != nil {
 			r.logReview(loopNo, laneIdx, review, "Warning: cannot snapshot the tree before %s: %v", review, err)
-		} else {
-			r.retrySnap = snap
-			defer func() { r.retrySnap = gitx.Snapshot{} }()
 		}
 	}
-	return r.runReviewExcluding(ctx, review, loopNo, laneIdx, wt, map[agent.Spec]bool{}, 1, 0)
+	return r.runReviewSnap(ctx, review, loopNo, laneIdx, wt, map[agent.Spec]bool{}, 1, 0, snap)
 }
 
 // mayRetry reports whether a failed launch or nonzero exit can run again:
@@ -236,13 +240,8 @@ func (r *Runner) shouldResume(spec agent.Spec, wt *gitx.Worktree) (bool, bool) {
 	return resume, sameTool == 1
 }
 
-// runReviewExcluding launches review, skipping the agents in exclude.
-// firstAttempt is the 1-based attempt number this call begins at, and attempt
-// counts the retries already made on this agent. They differ once a failed
-// agent is set aside: the next attempt is the next one in the run's sequence,
-// not a restart of it, and both the event stream and the log have to say so.
-func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, laneIdx int,
-	wt *gitx.Worktree, exclude map[agent.Spec]bool, firstAttempt, attempt int) Result {
+func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneIdx int,
+	wt *gitx.Worktree, exclude map[agent.Spec]bool, firstAttempt, attempt int, snap gitx.Snapshot) Result {
 
 	// The pause gate (web UI pause/resume) sits here, above the first
 	// attempt and every retry/fallback relaunch, so one placement holds
@@ -261,7 +260,10 @@ func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, 
 	spec := r.pickAgent(review, exclude)
 	res := Result{Review: review, Agent: spec, ExitCode: -1}
 	// The attempt this launch publishes as, and the one its outcome closes.
-	number := firstAttempt + attempt
+	// Saturating, so a firstAttempt/attempt pair a caller carries past the
+	// int ceiling (a hot-reload handoff, a test double) publishes the
+	// ceiling rather than a wrapped negative attempt.
+	number := saturatingAdd(firstAttempt, attempt)
 
 	dir := r.cfg.Dir
 	lane := ""
@@ -309,7 +311,7 @@ func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, 
 		res.Status = StatusFail
 		res.Detail = err.Error()
 		r.forgetSession(spec)
-		if retry, ok := r.retryWithDifferentAgent(ctx, review, loopNo, laneIdx, wt, exclude, spec, firstAttempt, attempt); ok {
+		if retry, ok := r.retryWithDifferentAgentSnap(ctx, review, loopNo, laneIdx, wt, snap, exclude, spec, firstAttempt, attempt); ok {
 			return retry
 		}
 		interruptedOnCancel(ctx, &res)
@@ -323,10 +325,16 @@ func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, 
 	}
 	r.logReview(loopNo, laneIdx, review, "Running %s%s with %s (timeout %s)", review, origin, spec.Label(),
 		humanize.Duration(r.cfg.Timeout))
+	var spanID string
+	var traceEnv []string
+	if r.cfg.TraceChild != nil {
+		spanID, traceEnv = r.cfg.TraceChild()
+	}
 	r.bus.Publish(Event{
 		Kind: EvReviewStart, Dir: r.cfg.Dir, Review: review,
 		Agent: spec.Label(), Loop: loopNo, Attempt: number,
 		PromptSHA: promptSHA, Branch: lane,
+		SpanID: spanID,
 	})
 
 	before, haveBefore := gitx.Stats{}, false
@@ -371,6 +379,7 @@ func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, 
 		Usage:    func(u agent.Usage) { usage.report(u.Reported(), max(u.Thinking, 0)) },
 		Envelope: func(u agent.Usage) { cap.reading(u.Reported()) },
 		Stream:   r.cfg.Stream,
+		Env:      traceEnv,
 	}, spec, text, resume, acpResume))
 	tokens, thinking := usage.settle()
 	res.Elapsed = max(r.now().Sub(start), 0)
@@ -391,6 +400,10 @@ func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, 
 		}
 	}
 
+	// spec.Label() is a string-allocating rendering of the one agent this
+	// attempt ran; the outcome switch below reads it in more than one arm
+	// (log line and Detail), so render it once, verbatim, before the switch.
+	label := spec.Label()
 	spentTokens, overBudget := cap.spent()
 	switch {
 	case overBudget:
@@ -399,21 +412,21 @@ func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, 
 		// costs what the last one did. The reading that stopped it is the
 		// ceiling, not a sum the caller has to add up.
 		r.logReview(loopNo, laneIdx, review, "OVER BUDGET: %s with %s after %s: one review spent %d tokens, "+
-			"the run's whole budget", review, spec.Label(),
+			"the run's whole budget", review, label,
 			humanize.Duration(res.Elapsed), spentTokens)
 		res.Status = StatusFail
 		res.Detail = fmt.Sprintf("stopped at %d tokens, the run's token budget", spentTokens)
 		r.forgetSession(spec)
 	case pr.Canceled:
-		r.logReview(loopNo, laneIdx, review, "Interrupted: %s (%s) after %s", review, spec.Label(), humanize.Duration(res.Elapsed))
+		r.logReview(loopNo, laneIdx, review, "Interrupted: %s (%s) after %s", review, label, humanize.Duration(res.Elapsed))
 		res.Status = StatusInterrupted
 		r.forgetSession(spec)
 	case pr.TimedOut:
-		r.logReview(loopNo, laneIdx, review, "TIMEOUT: %s (%s) after %s", review, spec.Label(), humanize.Duration(r.cfg.Timeout))
+		r.logReview(loopNo, laneIdx, review, "TIMEOUT: %s (%s) after %s", review, label, humanize.Duration(r.cfg.Timeout))
 		res.Status = StatusTimeout
 		r.forgetSession(spec)
 	case pr.Err != nil:
-		r.logReview(loopNo, laneIdx, review, "FAILED to launch %s for %s: %v", spec.Label(), review, pr.Err)
+		r.logReview(loopNo, laneIdx, review, "FAILED to launch %s for %s: %v", label, review, pr.Err)
 		res.Status = StatusFail
 		res.Detail = pr.Err.Error()
 		r.forgetSession(spec)
@@ -421,7 +434,7 @@ func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, 
 		if errors.Is(pr.Err, errArchivedKimi) {
 			note = pr.Err.Error()
 		}
-		if retry, ok := r.retry(ctx, review, note, errors.Is(pr.Err, errArchivedKimi), loopNo, laneIdx, wt, exclude, spec, firstAttempt, attempt); ok {
+		if retry, ok := r.retrySnapCall(ctx, review, note, errors.Is(pr.Err, errArchivedKimi), loopNo, laneIdx, wt, snap, exclude, spec, firstAttempt, attempt); ok {
 			return retry
 		}
 		interruptedOnCancel(ctx, &res)
@@ -432,7 +445,7 @@ func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, 
 		// finished review. This sits below the cancel and timeout arms
 		// because those close the pipes on purpose, which a reader sees as
 		// the same broken pipe.
-		r.logReview(loopNo, laneIdx, review, "LOST OUTPUT: %s (%s) after %s: %v", review, spec.Label(),
+		r.logReview(loopNo, laneIdx, review, "LOST OUTPUT: %s (%s) after %s: %v", review, label,
 			humanize.Duration(res.Elapsed), pr.StreamErr)
 		res.Status = StatusFail
 		res.Detail = withNote("output stream ended early", pr.StreamErr.Error())
@@ -441,17 +454,17 @@ func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, 
 		if errors.Is(pr.StreamErr, errACPPromptFailed) || errors.Is(pr.StreamErr, errACPAuthenticationRequired) {
 			note = lastNote([]byte(pr.StreamErr.Error()))
 		}
-		if retry, ok := r.retry(ctx, review, note, errors.Is(pr.StreamErr, errACPAuthenticationRequired), loopNo, laneIdx, wt, exclude, spec, firstAttempt, attempt); ok {
+		if retry, ok := r.retrySnapCall(ctx, review, note, errors.Is(pr.StreamErr, errACPAuthenticationRequired), loopNo, laneIdx, wt, snap, exclude, spec, firstAttempt, attempt); ok {
 			return retry
 		}
 		interruptedOnCancel(ctx, &res)
 	case pr.ExitCode != 0:
-		r.logReview(loopNo, laneIdx, review, "FAILED: %s (%s) after %s, exit %d", review, spec.Label(),
+		r.logReview(loopNo, laneIdx, review, "FAILED: %s (%s) after %s, exit %d", review, label,
 			humanize.Duration(res.Elapsed), pr.ExitCode)
 		res.Status = StatusFail
-		res.Detail = withNote(fmt.Sprintf("%s exited %d", spec.Label(), pr.ExitCode), pr.Note)
+		res.Detail = withNote(fmt.Sprintf("%s exited %d", label, pr.ExitCode), pr.Note)
 		r.forgetSession(spec)
-		if retry, ok := r.retry(ctx, review, pr.Note, false, loopNo, laneIdx, wt, exclude, spec, firstAttempt, attempt); ok {
+		if retry, ok := r.retrySnapCall(ctx, review, pr.Note, false, loopNo, laneIdx, wt, snap, exclude, spec, firstAttempt, attempt); ok {
 			return retry
 		}
 		interruptedOnCancel(ctx, &res)
@@ -467,10 +480,10 @@ func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, 
 		}
 		if pr.Skipped && r.leftTreeAlone(ctx, wt, res) {
 			res.Status, res.Detail = StatusSkipped, pr.SkipReason
-			r.logReview(loopNo, laneIdx, review, "Skipped: %s (%s) in %s%s", review, spec.Label(),
+			r.logReview(loopNo, laneIdx, review, "Skipped: %s (%s) in %s%s", review, label,
 				humanize.Duration(res.Elapsed), withNote("", pr.SkipReason))
 		} else {
-			r.logReview(loopNo, laneIdx, review, "Done: %s (%s) in %s%s", review, spec.Label(),
+			r.logReview(loopNo, laneIdx, review, "Done: %s (%s) in %s%s", review, label,
 				humanize.Duration(res.Elapsed), linesNote(res))
 		}
 	}
@@ -487,10 +500,14 @@ func (r *Runner) runReviewExcluding(ctx context.Context, review string, loopNo, 
 // decide, and a run that measured none takes the agent's word.
 func (r *Runner) leftTreeAlone(ctx context.Context, wt *gitx.Worktree, res Result) bool {
 	if wt == nil {
-		return !res.HaveLines || res.Ins+res.Del == 0
+		// Each side tested on its own: Ins and Del arrive saturated at
+		// MaxInt from a sample that hit the line bound, and their sum
+		// wraps past zero, which would read a tree the review rewrote
+		// as one it left alone.
+		return !res.HaveLines || (res.Ins == 0 && res.Del == 0)
 	}
-	ch, err := treeChanges(context.WithoutCancel(ctx), wt.Dir)
-	return err == nil && len(ch.Tracked)+len(ch.Untracked) == 0
+	scope, err := wt.CommitScope(context.WithoutCancel(ctx))
+	return err == nil && len(scope) == 0
 }
 
 // neverLaunched reports a review that could not start: a name the set does
@@ -565,7 +582,13 @@ func (r *Runner) watchUsage(ctx context.Context, spec agent.Spec, dir, review st
 }
 
 // report records a reading and publishes it only when it grew, so a repeated
-// tick does not republish the same counts.
+// tick does not republish the same counts. The publish stays under mu: the
+// inline launch path and the transcript watcher report from different
+// goroutines, and a tick released to overtake the one already in flight
+// regresses the counter a consumer reads (the dashboard keys lanes by agent
+// and samples rates from successive ticks). Holding mu across the publish
+// cannot park a reporter: EvUsage is droppable, so Bus.Publish never blocks
+// on a full subscriber, and no other lock is taken inside it.
 func (w *usageWatch) report(tokens, thinking int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -615,17 +638,39 @@ func (r *Runner) publishReviewEnd(res Result, loopNo int, promptSHA, lane string
 }
 
 // Retry delays. A rate limit or a dropped connection clears in seconds, so the
-// wait starts long enough to matter and doubles from there. retryBaseDelay is
-// a var so tests can shrink it; production always sees 5s.
+// wait starts long enough to matter and doubles from there. The delays are
+// vars so tests can shrink them; production always sees 5s. Lanes retry
+// concurrently, so backoff reads the pair under retryDelayMu and tests write
+// it through setRetryDelays: a plain write racing a lane's read is a data
+// race, and reading the two values separately could pair a new base with a
+// stale cap.
 var (
 	retryBaseDelay = 5 * time.Second
 	retryMaxDelay  = 2 * time.Minute
+	retryDelayMu   sync.RWMutex
 )
 
-// maxBackoffDoublings is the largest attempt that can be shifted rather than
-// taken as the cap: past it, base<<attempt leaves a time.Duration's range and
-// the cap is the honest answer.
-const maxBackoffDoublings = 32
+// retryDelays returns the current base and cap as one consistent pair.
+func retryDelays() (base, max time.Duration) {
+	retryDelayMu.RLock()
+	defer retryDelayMu.RUnlock()
+	return retryBaseDelay, retryMaxDelay
+}
+
+// setRetryDelays replaces both delays as one pair. Tests use it instead of
+// assigning the vars directly, so a write never races a concurrent backoff.
+func setRetryDelays(base, max time.Duration) {
+	retryDelayMu.Lock()
+	retryBaseDelay, retryMaxDelay = base, max
+	retryDelayMu.Unlock()
+}
+
+// maxBackoffDoublings bounds the doubling loop in backoff: a Duration has
+// 63 bits, so past 32 doublings even a 1ns base is owed the cap, and stopping
+// there keeps the loop short when the cap itself is enormous. Attempts at or
+// past it still double under the cap (see backoff), they just stop early
+// once the cap is reached.
+const maxBackoffDoublings = 63
 
 // retry reruns a review after a launch failure or a nonzero exit: first on the
 // same agent, backing off between tries, then on a different one. Timeouts are
@@ -646,6 +691,11 @@ const maxBackoffDoublings = 32
 // agents share one window. terminal marks a failure that retries cannot clear.
 func (r *Runner) retry(ctx context.Context, review, note string, terminal bool, loopNo, laneIdx int, wt *gitx.Worktree,
 	exclude map[agent.Spec]bool, failed agent.Spec, firstAttempt, attempt int) (Result, bool) {
+	return r.retrySnapCall(ctx, review, note, terminal, loopNo, laneIdx, wt, gitx.Snapshot{}, exclude, failed, firstAttempt, attempt)
+}
+
+func (r *Runner) retrySnapCall(ctx context.Context, review, note string, terminal bool, loopNo, laneIdx int, wt *gitx.Worktree, snap gitx.Snapshot,
+	exclude map[agent.Spec]bool, failed agent.Spec, firstAttempt, attempt int) (Result, bool) {
 
 	if ctx.Err() != nil || r.budgetExhausted() != "" {
 		return Result{}, false
@@ -660,14 +710,14 @@ func (r *Runner) retry(ctx context.Context, review, note string, terminal bool, 
 	if attempt < r.cfg.Retries {
 		delay := r.backoff(review, attempt)
 		r.logReview(loopNo, laneIdx, review, "Retrying %s with %s in %s (attempt %d of %d)", review, failed.Label(),
-			humanize.Duration(delay), attempt+2, r.cfg.Retries+1)
+			humanize.Duration(delay), saturatingAdd(attempt, 2), saturatingAdd(r.cfg.Retries, 1))
 		if !r.sleep(ctx, delay) || r.windowSpent(ctx) {
 			return Result{}, false
 		}
-		if !r.resetForRetry(ctx, review, loopNo, laneIdx, wt) {
+		if !r.resetForRetrySnap(ctx, review, loopNo, laneIdx, wt, snap) {
 			return Result{}, false
 		}
-		return r.runReviewExcluding(ctx, review, loopNo, laneIdx, wt, exclude, firstAttempt, attempt+1), true
+		return r.runReviewSnap(ctx, review, loopNo, laneIdx, wt, exclude, firstAttempt, saturatingAdd(attempt, 1), snap), true
 	}
 	next := map[agent.Spec]bool{failed: true}
 	for k := range exclude {
@@ -680,32 +730,21 @@ func (r *Runner) retry(ctx context.Context, review, note string, terminal bool, 
 	if r.windowSpent(ctx) {
 		return Result{}, false
 	}
-	if !r.resetForRetry(ctx, review, loopNo, laneIdx, wt) {
+	if !r.resetForRetrySnap(ctx, review, loopNo, laneIdx, wt, snap) {
 		return Result{}, false
 	}
 	// The failed agent is set aside, not the attempt sequence: the fallback is
 	// the next try, so a reader sees one continuous run of attempts instead of
 	// a second sequence starting over at one.
-	return r.runReviewExcluding(ctx, review, loopNo, laneIdx, wt, next, firstAttempt+attempt+1, 0), true
+	return r.runReviewSnap(ctx, review, loopNo, laneIdx, wt, next, saturatingAdd(saturatingAdd(firstAttempt, attempt), 1), 0, snap), true
 }
 
-// retryWithDifferentAgent hands the review straight to another agent, skipping
-// the same-agent attempts. It is for a command that would not build: the argv
-// is a pure function of the prompt and the spec, so a second build of the same
-// pair fails the same way, and only another CLI's flags can change the outcome
-// (a prompt over one CLI's argument limit is under another's).
-func (r *Runner) retryWithDifferentAgent(ctx context.Context, review string, loopNo, laneIdx int,
-	wt *gitx.Worktree, exclude map[agent.Spec]bool, failed agent.Spec, firstAttempt, attempt int) (Result, bool) {
-	return r.retry(ctx, review, "", false, loopNo, laneIdx, wt, exclude, failed, firstAttempt, max(attempt, r.cfg.Retries))
+func (r *Runner) retryWithDifferentAgentSnap(ctx context.Context, review string, loopNo, laneIdx int,
+	wt *gitx.Worktree, snap gitx.Snapshot, exclude map[agent.Spec]bool, failed agent.Spec, firstAttempt, attempt int) (Result, bool) {
+	return r.retrySnapCall(ctx, review, "", false, loopNo, laneIdx, wt, snap, exclude, failed, firstAttempt, max(attempt, r.cfg.Retries))
 }
 
-// resetForRetry rewinds the checkout to what the first attempt saw before the
-// next one runs. Isolated reviews reset to the worktree's base commit; in-place
-// reviews restore the pre-review snapshot. It reports whether the retry may
-// proceed: a checkout that cannot be restored would make every later attempt
-// build on unknown state, so the review fails instead of committing something
-// no rerun could produce.
-func (r *Runner) resetForRetry(ctx context.Context, review string, loopNo, laneIdx int, wt *gitx.Worktree) bool {
+func (r *Runner) resetForRetrySnap(ctx context.Context, review string, loopNo, laneIdx int, wt *gitx.Worktree, snap gitx.Snapshot) bool {
 	if wt != nil {
 		if err := wt.ResetToBase(ctx); err != nil {
 			r.logReview(loopNo, laneIdx, review, "Cannot restore the worktree for %s before the retry: %v", review, err)
@@ -713,11 +752,11 @@ func (r *Runner) resetForRetry(ctx context.Context, review string, loopNo, laneI
 		}
 		return true
 	}
-	if !r.retrySnap.Valid() {
+	if !snap.Valid() {
 		r.logReview(loopNo, laneIdx, review, "Cannot retry %s: the tree before the first attempt was not captured", review)
 		return false
 	}
-	if err := r.repo.Restore(ctx, r.retrySnap); err != nil {
+	if err := r.repo.Restore(ctx, snap); err != nil {
 		r.logReview(loopNo, laneIdx, review, "Cannot restore the tree for %s before the retry: %v", review, err)
 		return false
 	}
@@ -740,14 +779,48 @@ func (r *Runner) forgetSession(spec agent.Spec) {
 // keyed by review and attempt, so a seeded run replays it exactly no matter
 // how many lanes are retrying at once.
 func (r *Runner) backoff(review string, attempt int) time.Duration {
-	base := retryBaseDelay
-	d := retryMaxDelay
+	base, maxDelay := retryDelays()
+	d := maxDelay
 	if attempt <= 0 {
-		d = base
-	} else if attempt < maxBackoffDoublings {
-		if grown := base << attempt; grown > 0 && grown < retryMaxDelay {
+		// The cap bounds every attempt, first included: the base is a
+		// var tests may raise past the cap, and an uncapped first wait
+		// would exceed the stated maximum.
+		d = min(base, maxDelay)
+	} else {
+		// Doubled by repeated addition under the cap rather than one shift:
+		// base<<attempt wraps a large base (a var tests raise) past the
+		// Duration ceiling, and a wrap landing small and positive would
+		// pass both guards and wait a wrapped sliver where the cap is
+		// owed. The loop stops at the cap, so it runs at most
+		// log-doublings past it before the bound is honest again. The
+		// cap check is written without subtraction: grown + grown can
+		// itself overflow when the cap is past half the Duration range,
+		// and the wrapped sum would read as a small grown instead of
+		// the cap. Attempt is bounded by maxBackoffDoublings so a
+		// caller passing MaxInt loops no longer than any Duration needs.
+		grown := base
+		for i := 0; i < attempt && i < maxBackoffDoublings; i++ {
+			if grown >= maxDelay {
+				break
+			}
+			if grown > maxDelay-grown {
+				// The next doubling reaches or passes the cap.
+				grown = maxDelay
+				break
+			}
+			grown += grown
+		}
+		if grown > 0 && grown < maxDelay {
 			d = grown
 		}
+	}
+	// A non-positive bound makes the wait negative or meaningless: a
+	// negative base or cap (both vars are settable) gives d <= 0 on attempt
+	// 0, and a negative base on a later attempt still falls back to the cap
+	// above, waiting minutes where no wait was configured. Clamp every
+	// non-positive bound to no wait.
+	if d <= 0 || (attempt > 0 && base <= 0) {
+		return 0
 	}
 	jitter := drawIndex64(r.seed, fmt.Sprintf("backoff\x00%s\x00%d", review, attempt),
 		int64(d/2)+1)

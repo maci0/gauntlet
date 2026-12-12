@@ -210,6 +210,10 @@ func TestModuleDirsIgnoresAmbientModuleSettings(t *testing.T) {
 	t.Setenv("GOPRIVATE", "*")
 	t.Setenv("GONOSUMDB", "*")
 	t.Setenv("GOINSECURE", "*")
+	t.Setenv("GO111MODULE", "off")
+	t.Setenv("GOROOT", "/nonexistent")
+	t.Setenv("GOEXPERIMENT", "nocoverageredesign")
+	t.Setenv("GOFIPS140", "only")
 	got, err := moduleDirs(root, []string{"github.com/rivo/uniseg"})
 	if err != nil {
 		t.Fatal(err)

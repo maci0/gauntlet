@@ -6,13 +6,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/maci0/gauntlet/internal/report"
 )
 
 // driveInterrupts starts the interrupt stage machine on a plain channel, so a
@@ -215,4 +219,52 @@ func TestInterruptClosedChannelDoesNotForceKill(t *testing.T) {
 		default:
 		}
 	})
+}
+
+type deadWriter struct{}
+
+func (deadWriter) Write(p []byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// The recorder's first failure is read at the run's tail while signal
+// handlers may still write through the same console: the read is
+// synchronised with Write, so a late signal line cannot race it.
+func TestWriteRecorderFirstErrReadsUnderConcurrentWrites(t *testing.T) {
+	console := &writeRecorder{W: deadWriter{}}
+	stdout := &report.Serialized{W: console}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for i := range 200 {
+				fmt.Fprintf(stdout, "line %d\n", i)
+			}
+		})
+	}
+	wg.Go(func() {
+		for range 200 {
+			_ = console.firstErr()
+		}
+	})
+	wg.Wait()
+	if console.firstErr() == nil {
+		t.Fatal("the recorder kept no failure")
+	}
+}
+
+// Only a command that runs reviews in this process has a graceful finish to
+// offer on the first Ctrl-C. Every other command stops on it: `update` used
+// to answer the first press with the run's "Finishing" line and keep
+// downloading. `pick` composes a run and calls run again, and `resume`
+// re-execs into a review run, so the successor process stages its own
+// interrupts and neither command stages here.
+func TestOnlyReviewRunsStageInterrupts(t *testing.T) {
+	for _, c := range []string{"", "review"} {
+		if !stagesInterrupts(c) {
+			t.Errorf("%q runs reviews and should stage Ctrl-C", c)
+		}
+	}
+	for _, c := range []string{"pick", "resume", "update", "doctor", "runs", "show", "schema", "version", "help"} {
+		if stagesInterrupts(c) {
+			t.Errorf("%q runs no reviews in this process and should stop on the first Ctrl-C", c)
+		}
+	}
 }

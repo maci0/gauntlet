@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -34,6 +35,7 @@ type Serialized struct {
 	W  io.Writer
 }
 
+// Write locks, writes p as one unit, and unlocks.
 func (s *Serialized) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -54,19 +56,39 @@ func LogWriters(console, f io.Writer) (log, out io.Writer) {
 
 // ErrWriter remembers the first write error and ignores every write after it,
 // so a command built line by line can report the failure once, at the end,
-// instead of checking after each line.
+// instead of checking after each line. mu serializes Printf/Println: parallel
+// lanes may build a listing concurrently over one writer, and an unsynchronized
+// check-then-write on Err races and can interleave two lines' bytes in an
+// underlying writer that is not goroutine-safe. Err is written under mu, so a
+// concurrent reader must use FirstErr; a direct read is only safe once every
+// writer has finished, as the sequential listings do.
 type ErrWriter struct {
+	mu  sync.Mutex
 	Out io.Writer
 	Err error
 }
 
+// FirstErr returns the first write error, if any, synchronized with
+// concurrent Printf and Println calls.
+func (e *ErrWriter) FirstErr() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.Err
+}
+
+// Printf writes one formatted line unless an earlier write already failed.
 func (e *ErrWriter) Printf(format string, args ...any) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.Err == nil {
 		_, e.Err = fmt.Fprintf(e.Out, format, args...)
 	}
 }
 
+// Println writes one line unless an earlier write already failed.
 func (e *ErrWriter) Println(args ...any) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.Err == nil {
 		_, e.Err = fmt.Fprintln(e.Out, args...)
 	}
@@ -74,18 +96,66 @@ func (e *ErrWriter) Println(args ...any) {
 
 // Reporter turns the event stream into terminal output. It is the non-TUI
 // consumer, and the only one that writes to stdout.
+//
+// One Reporter is shared by the Consume goroutine and the goroutine that
+// writes the run header lines through Logf before the run starts (main.go),
+// so the writes to Out go through mu: a caller-supplied writer is not
+// required to be goroutine-safe, and without the lock the two writers can
+// interleave one line's bytes with another's. Two Consume goroutines
+// sharing one Reporter (two subscriptions) race the same way, so the
+// handle memo below carries its own lock: memoMu guards the tag/prefix
+// maps, never held across a write.
 type Reporter struct {
-	Out      io.Writer
-	Pal      Palette
-	MultiDir bool
-	Quiet    bool
+	mu sync.Mutex
+	// prefixes memoizes the sanitized prefix handle rebuilds per output
+	// line, keyed by the resolved (tag, review), bounded
+	// (memoMaxEntries) so alternating lanes keep hits a one-slot memo
+	// lost; the last slot serves a burst from one lane before either map
+	// is read. Logf, the other caller, writes under mu and does not touch
+	// them. A miss recomputes verbatim, so output bytes are unchanged.
+	// A map hit renews touched, so eviction drops the least recently
+	// measured entry, not the oldest inserted; the counter is the
+	// existing touched seq, no extra per-hit state.
+	memoMu    sync.Mutex
+	lastKey   outputKey
+	lastVal   string
+	lastOK    bool
+	tags      map[tagKey]string
+	tagSeq    uint64
+	touched   map[tagKey]uint64
+	prefixes  map[prefixKey]string
+	prefixSeq uint64
+	touchedP  map[prefixKey]uint64
+	Out       io.Writer
+	Pal       Palette
+	MultiDir  bool
+	Quiet     bool
 	// now stamps a line whose event carried no timestamp of its own. Nil
 	// means time.Now; the run's own clock is passed in so a line written
 	// outside the event stream reads the same clock the events do.
 	Now func() time.Time
 }
 
+// prefixKey is the EvOutput prefix memo's exact key: the review name and
+// the directory tag it is printed under. Both must match, or the line
+// recomputes.
+type prefixKey struct{ review, tag string }
+
+// outputKey is the last output prefix's exact key: the raw directory
+// (blanked where no tag prints) and review, so a burst from one lane hits
+// without a map lookup, a Base, or a Sanitize.
+type outputKey struct{ dir, review string }
+
+// Logf writes one timestamped line through the Reporter lock.
 func (r *Reporter) Logf(at time.Time, format string, args ...any) {
+	r.write(r.timestamped(at, fmt.Sprintf(format, args...)))
+}
+
+// timestamped is Logf's line, built without writing it, so a caller that
+// writes around the line (EvLoopEnd's blank lines) can hold the lock once
+// for the whole block instead of letting a concurrent Logf land between
+// the blanks.
+func (r *Reporter) timestamped(at time.Time, msg string) string {
 	if at.IsZero() {
 		now := r.Now
 		if now == nil {
@@ -93,8 +163,13 @@ func (r *Reporter) Logf(at time.Time, format string, args ...any) {
 		}
 		at = now()
 	}
-	fmt.Fprintf(r.Out, "[%s] %s\n", humanize.Clock(at),
-		normalize.Sanitize(fmt.Sprintf(format, args...)))
+	return "[" + humanize.Clock(at) + "] " + normalize.Sanitize(msg) + "\n"
+}
+
+func (r *Reporter) write(s string) {
+	r.mu.Lock()
+	_, _ = io.WriteString(r.Out, s)
+	r.mu.Unlock()
 }
 
 // Consume drains the bus until it closes.
@@ -104,40 +179,156 @@ func (r *Reporter) Consume(events <-chan runner.Event) {
 	}
 }
 
+type tagKey struct{ dir string }
+
+const memoMaxEntries = 16
+
+func (r *Reporter) tagFor(dir string) string {
+	r.memoMu.Lock()
+	defer r.memoMu.Unlock()
+	return r.tagLocked(dir)
+}
+
+// tagLocked builds or reads a directory tag; memoMu held.
+func (r *Reporter) tagLocked(dir string) string {
+	k := tagKey{dir}
+	if r.tags == nil {
+		r.tags = make(map[tagKey]string, 4)
+		r.touched = make(map[tagKey]uint64, 4)
+	}
+	if v, ok := r.tags[k]; ok {
+		// Renew on hit: eviction below picks the smallest touched seq, so
+		// a hot directory must not be evicted as the oldest inserted.
+		r.tagSeq++
+		r.touched[k] = r.tagSeq
+		return v
+	}
+	v := "[" + normalize.Sanitize(filepath.Base(dir)) + "] "
+	if len(r.tags) >= memoMaxEntries {
+		var oldK tagKey
+		oldSeq := ^uint64(0)
+		for kk, seq := range r.touched {
+			if seq < oldSeq {
+				oldSeq, oldK = seq, kk
+			}
+		}
+		delete(r.tags, oldK)
+		delete(r.touched, oldK)
+	}
+	r.tags[k] = v
+	r.tagSeq++
+	r.touched[k] = r.tagSeq
+	return v
+}
+
+// outputPrefix resolves an EvOutput prefix under one lock. The last-key
+// slot serves a burst from one lane with no map lookup; an alternating
+// lane falls through to the bounded map, keeping the interleaved hits a
+// one-slot memo lost. Tag and review are the map key's inputs, so a hit
+// returns the prefix built from exactly them.
+func (r *Reporter) outputPrefix(ev runner.Event) string {
+	dir := ""
+	if r.MultiDir {
+		dir = ev.Dir
+	}
+	k := outputKey{dir: dir, review: ev.Review}
+	r.memoMu.Lock()
+	defer r.memoMu.Unlock()
+	if r.lastOK && r.lastKey == k {
+		return r.lastVal
+	}
+	tag := ""
+	if dir != "" {
+		tag = r.tagLocked(dir)
+	}
+	v := r.prefixLocked(ev.Review, tag)
+	r.lastKey, r.lastVal, r.lastOK = k, v, true
+	return v
+}
+
+// prefixLocked resolves a review prefix; memoMu held.
+func (r *Reporter) prefixLocked(review, tag string) string {
+	k := prefixKey{review, tag}
+	if r.prefixes == nil {
+		r.prefixes = make(map[prefixKey]string, 4)
+		r.touchedP = make(map[prefixKey]uint64, 4)
+	}
+	if v, ok := r.prefixes[k]; ok {
+		r.prefixSeq++
+		r.touchedP[k] = r.prefixSeq
+		return v
+	}
+	v := r.Pal.Dim(tag + normalize.Sanitize(review) + " │ ")
+	if len(r.prefixes) >= memoMaxEntries {
+		var oldK prefixKey
+		oldSeq := ^uint64(0)
+		for kk, seq := range r.touchedP {
+			if seq < oldSeq {
+				oldSeq, oldK = seq, kk
+			}
+		}
+		delete(r.prefixes, oldK)
+		delete(r.touchedP, oldK)
+	}
+	r.prefixes[k] = v
+	r.prefixSeq++
+	r.touchedP[k] = r.prefixSeq
+	return v
+}
+
 func (r *Reporter) handle(ev runner.Event) {
+	// Quiet EvOutput is the high-volume kind: drop it before building the
+	// tag or sanitizing anything, so a quiet run pays one comparison per
+	// line instead of a filepath.Base and two Sanitize scans.
+	if ev.Kind == runner.EvOutput && r.Quiet {
+		return
+	}
 	// The tag carries a directory name the reviewed repository chose, so it is
 	// sanitized where it is built rather than at each write: EvOutput below
 	// prints it next to a review name without going through Logf, and that
 	// path is where an escape sequence would otherwise reach a terminal.
-	tag := ""
-	if r.MultiDir && ev.Dir != "" {
-		tag = "[" + normalize.Sanitize(filepath.Base(ev.Dir)) + "] "
-	}
+	//
+	// The memo is keyed by directory, not a single last slot: --jobs lanes
+	// interleave their output lines, so two directories alternate on this
+	// stream and a one-slot memo misses on every line, re-sanitizing each
+	// one. A miss recomputes verbatim, so output bytes are unchanged
+	// whichever slot serves a line.
+	//
+	// The tag is built by the kinds that print it (dirTag), not here:
+	// kinds that never read it (EvUsage ticks, a non-conflicting merge)
+	// paid a memo lock and an LRU write per event for a string they
+	// discarded. Under the same MultiDir and non-empty-Dir tests, so the
+	// bytes are unchanged.
 	switch ev.Kind {
 	case runner.EvRunStart:
 		// The effective seed, not the configured one: --seed 0 derives it
 		// from the clock, so this is the only place a headless run states
 		// the seed that replays it.
-		r.Logf(ev.Time, "%sseed %d, rerun with --seed %d", tag, ev.Seed, ev.Seed)
+		r.Logf(ev.Time, "%sseed %d, rerun with --seed %d", r.dirTag(ev), ev.Seed, ev.Seed)
 	case runner.EvLog:
-		r.Logf(ev.Time, "%s%s", tag, ev.Text)
+		r.Logf(ev.Time, "%s%s", r.dirTag(ev), ev.Text)
 	case runner.EvOutput:
-		if r.Quiet {
-			return
-		}
 		line := r.paint(ev.LineKind, ev.Text)
+		suffix := ""
 		if ev.Repeat > 1 {
-			line = fmt.Sprintf("%s %s", line, r.Pal.Dim(fmt.Sprintf("(x%d)", ev.Repeat)))
+			suffix = " " + r.Pal.Dim("(x"+strconv.Itoa(ev.Repeat)+")")
 		}
 		// The review name is a project prompt's file stem, so it is untrusted
 		// the same way the directory is, and this line bypasses Logf's
 		// sanitize: sanitize it here or a stem holding an escape sequence
 		// draws whatever it names in the reader's terminal.
-		prefix := r.Pal.Dim(fmt.Sprintf("%s%s │ ", tag, normalize.Sanitize(ev.Review)))
-		fmt.Fprintf(r.Out, "%s%s\n", prefix, line)
+		//
+		// One memo lock for the line: the prefix is keyed on the tag, so
+		// the tag and the prefix it builds resolve together. dirTag's
+		// MultiDir and non-empty-Dir tests still decide whether a tag
+		// exists at all, and a miss on either memo recomputes verbatim.
+		prefix := r.outputPrefix(ev)
+		// Concatenation, not Sprintf: EvOutput is the high-volume kind and
+		// a format parse per streamed line bought nothing.
+		r.write(prefix + line + suffix + "\n")
 	case runner.EvMerge:
 		if ev.Status == runner.StatusConflict {
-			r.Logf(ev.Time, "%sMERGE CONFLICT: %s kept on %s", tag, ev.Review, ev.Branch)
+			r.Logf(ev.Time, "%sMERGE CONFLICT: %s kept on %s", r.dirTag(ev), ev.Review, ev.Branch)
 		}
 	case runner.EvLoopEnd:
 		lines := ""
@@ -151,16 +342,36 @@ func (r *Reporter) handle(ev runner.Event) {
 		if d, ok := humanize.Seconds(ev.Elapsed); ok {
 			loopElapsed = humanize.Duration(d)
 		}
-		fmt.Fprintln(r.Out)
-		r.Logf(ev.Time, "%s=== Loop %d complete in %s%s ===", tag, ev.Loop,
-			loopElapsed, lines)
-		fmt.Fprintln(r.Out)
+		// One write for the blank-line-wrapped block: three locked writes
+		// let a concurrent Logf (the documented sharing) land between the
+		// blanks and detach the banner from them.
+		r.write("\n" + r.timestamped(ev.Time, fmt.Sprintf("%s=== Loop %d complete in %s%s ===",
+			r.dirTag(ev), ev.Loop, loopElapsed, lines)) + "\n")
 	}
+}
+
+// dirTag is the memoized directory tag for ev, or "" when single-directory
+// or the event names no directory. Only the kinds that print the tag call
+// it, so a kind that ignores it costs no memo lock or LRU write.
+func (r *Reporter) dirTag(ev runner.Event) string {
+	if r.MultiDir && ev.Dir != "" {
+		return r.tagFor(ev.Dir)
+	}
+	return ""
 }
 
 // paint colors one agent output line by what it is. Diffs are the case that
 // matters: a pasted patch is unreadable without the signs standing out.
 func (r *Reporter) paint(k normalize.Kind, text string) string {
+	// Color off, every kind below wraps to its bare text except Error,
+	// whose mark must survive: settle that here instead of switching
+	// per line to reach the same default.
+	if !r.Pal.On {
+		if k == normalize.Error {
+			return "!" + text
+		}
+		return text
+	}
 	switch k {
 	case normalize.DiffAdd:
 		return r.Pal.Green(text)

@@ -26,10 +26,29 @@ import (
 // the real ones, and lint runs over what came out, rather than the pattern
 // being pinned as text: a pattern that matches is a claim about the regex,
 // and the defect was a regex that matched everything it was asked about.
-func TestWorkflowShellExtractorCoversEveryRunBody(t *testing.T) {
+//
+// requireShellcheck refuses a run whose verdict would cover nothing: tests
+// below skipped on a missing shellcheck, and the extractor they hold honest
+// passed a suite that never extracted a body. A gating machine sets
+// GAUNTLET_REQUIRE_SHELLCHECK; a machine shown to lack it still skips.
+func requireShellcheck(t *testing.T) {
+	t.Helper()
 	if _, err := exec.LookPath("shellcheck"); err != nil {
+		// A gating CI runner must fail here, never skip: with shellcheck
+		// absent and no require flag set, six lint/extractor tests SKIP
+		// and the suite passes over a verdict that covered nothing.
+		// GITHUB_ACTIONS is set by every GitHub-hosted runner; CI=true
+		// covers other CI images. A local machine shown to lack the
+		// tool still skips, as before.
+		if os.Getenv("GAUNTLET_REQUIRE_SHELLCHECK") != "" || os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("CI") == "true" {
+			t.Fatalf("shellcheck not on PATH, but this run requires it: %v", err)
+		}
 		t.Skip("shellcheck not on PATH")
 	}
+}
+
+func TestWorkflowShellExtractorCoversEveryRunBody(t *testing.T) {
+	requireShellcheck(t)
 	// Three spellings, all valid: the block scalar on its own line, on the
 	// step line, and a `with:` key one level deeper. A body two indents deep
 	// is the one a fixed cut of ten spaces misses, so it is here.
@@ -100,9 +119,7 @@ jobs:
 // linted. The body below is a defect the target exists to catch, in the shape
 // it used to miss.
 func TestWorkflowShellLintCoversAOneLineBody(t *testing.T) {
-	if _, err := exec.LookPath("shellcheck"); err != nil {
-		t.Skip("shellcheck not on PATH")
-	}
+	requireShellcheck(t)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
 		t.Fatal(err)
@@ -125,9 +142,7 @@ func TestWorkflowShellLintCoversAOneLineBody(t *testing.T) {
 // shell it is SC2016, a red step about the template rather than a defect in
 // the command, and a gate nobody can turn green is one that gets bypassed.
 func TestWorkflowShellLintReadsExpressionAsAWord(t *testing.T) {
-	if _, err := exec.LookPath("shellcheck"); err != nil {
-		t.Skip("shellcheck not on PATH")
-	}
+	requireShellcheck(t)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
 		t.Fatal(err)
@@ -146,9 +161,7 @@ func TestWorkflowShellLintReadsExpressionAsAWord(t *testing.T) {
 // program. Reading the indicator as a one-line body would lint `>` and nothing
 // else, so the target names the step instead.
 func TestWorkflowShellLintRefusesAFoldedBody(t *testing.T) {
-	if _, err := exec.LookPath("shellcheck"); err != nil {
-		t.Skip("shellcheck not on PATH")
-	}
+	requireShellcheck(t)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
 		t.Fatal(err)
@@ -170,9 +183,7 @@ func TestWorkflowShellLintRefusesAFoldedBody(t *testing.T) {
 // linted: shellcheck reads a preamble-only script as a clean one, so the
 // failure is silent. The target has to name it instead.
 func TestWorkflowShellLintRefusesAnEmptyBody(t *testing.T) {
-	if _, err := exec.LookPath("shellcheck"); err != nil {
-		t.Skip("shellcheck not on PATH")
-	}
+	requireShellcheck(t)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
 		t.Fatal(err)
@@ -189,6 +200,28 @@ func TestWorkflowShellLintRefusesAnEmptyBody(t *testing.T) {
 	}
 	if !strings.Contains(out, "extracted empty") {
 		t.Errorf("the refusal must name the missed body: %s", out)
+	}
+}
+
+// GitHub accepts both `.yml` and `.yaml` workflow suffixes. A target that
+// globs only `*.yml` lints every body in the tree except the one file a
+// contributor named `.yaml`, and a defect there passes the gate in silence.
+func TestWorkflowShellLintCoversYamlSuffix(t *testing.T) {
+	requireShellcheck(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tree := "name: yaml\non: push\njobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cd $(mktemp -d)\n"
+	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "x.yaml"), []byte(tree), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runWorkflowShellLint(t, dir)
+	if err == nil {
+		t.Fatalf("a masked command substitution in a `.yaml` workflow must fail the lint: %s", out)
+	}
+	if !strings.Contains(out, "SC2312") {
+		t.Errorf("lint failed for the wrong reason: %v\n%s", err, out)
 	}
 }
 

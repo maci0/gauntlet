@@ -16,6 +16,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"unicode"
@@ -166,6 +167,37 @@ type picker struct {
 	// the folded form each name and description is matched against.
 	knownReviews []string
 	folds        map[string]string
+
+	// rowsCache is rows()'s flattened tree, keyed by the filter and a
+	// snapshot of open: a frame asks for the rows half a dozen times
+	// (pane heights, the panel, the status hint), and rebuilding them
+	// re-scans every group's matches each time for the same answer.
+	// The key is compared, not invalidated at mutation sites, so a
+	// direct write to filter or open in a key handler cannot strand it.
+	rowsCache     []row
+	rowsKeyFilter string
+	rowsKeyOpen   []bool
+	// rowsKeyGroups snapshots Names+Reviews so a mutated element (a test
+	// rewriting a review) misses the cache, same as a filter edit does.
+	rowsKeyGroups []PickGroup
+	rowsValid     bool
+	// needleFor/needleVal memoize SearchFold(filter): matching() folded
+	// the same needle once per group per rebuild. The zero value is the
+	// empty filter, which matching never folds (it returns early).
+	needleFor string
+	needleVal string
+	needleOk  bool
+
+	// nameW caches reviewPanel's widest review label over the visible
+	// rows, keyed exactly like rowsCache: (filter, open, a by-value
+	// groups snapshot). The width is a pure function of that key, so a
+	// hit returns the identical column; cursor and window moves keep it.
+	nameW       int
+	nameWFilter string
+	nameWOpen   []bool
+	nameWGroups []PickGroup
+	nameWCount  int
+	nameWValid  bool
 }
 
 // The indexes of the run-pane rows that the other panes reach into.
@@ -255,10 +287,55 @@ func branchLabel(b string) string {
 
 func (p *picker) Init() tea.Cmd { return nil }
 
+// rowsOpenEqual reports whether the cached rows were built under the
+// current open snapshot.
+func rowsOpenEqual(a, b []bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// groupsEqual reports whether two group lists are element-identical:
+// same names and equal PickReviews (string == is pointer-fast on the
+// shared config text, so this stays cheaper than re-matching).
+func groupsEqual(a, b []PickGroup) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name || len(a[i].Reviews) != len(b[i].Reviews) {
+			return false
+		}
+		for j := range a[i].Reviews {
+			if a[i].Reviews[j] != b[i].Reviews[j] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // rows flattens the reviews pane as it currently stands: the suggest choice,
-// every group header, and the members of the groups that are open.
+// every group header, and the members of the groups that are open. The
+// flattened slice is cached under (filter, open): pure function of those
+// two and the fixed config, so a hit returns byte-identical rows.
 func (p *picker) rows() []row {
-	out := make([]row, 0, len(p.cfg.Groups)*4+1)
+	if p.rowsValid && p.rowsKeyFilter == p.filter && rowsOpenEqual(p.rowsKeyOpen, p.open) && groupsEqual(p.rowsKeyGroups, p.cfg.Groups) {
+		return p.rowsCache
+	}
+	capHint := len(p.cfg.Groups)
+	if capHint <= (math.MaxInt-1)/4 {
+		capHint = capHint*4 + 1
+	} else {
+		capHint = math.MaxInt
+	}
+	out := make([]row, 0, capHint)
 	out = append(out, row{kind: rowSuggest})
 	for i, g := range p.cfg.Groups {
 		matches := p.matching(g)
@@ -273,6 +350,17 @@ func (p *picker) rows() []row {
 			}
 		}
 	}
+	p.rowsCache = out
+	p.rowsKeyFilter = p.filter
+	p.rowsKeyOpen = append(p.rowsKeyOpen[:0], p.open...)
+	// Snapshot group reviews by value: the caller may rewrite an element
+	// in place, and a header-only snapshot would alias that rewrite.
+	p.rowsKeyGroups = p.rowsKeyGroups[:0]
+	for _, g := range p.cfg.Groups {
+		p.rowsKeyGroups = append(p.rowsKeyGroups, PickGroup{Name: g.Name,
+			Reviews: append([]PickReview(nil), g.Reviews...)})
+	}
+	p.rowsValid = true
 	return out
 }
 
@@ -868,7 +956,16 @@ func (p *picker) matching(g PickGroup) []PickReview {
 	if p.filter == "" {
 		return g.Reviews
 	}
-	needle := fuzzy.SearchFold(p.filter)
+	// The folded needle is a pure function of the filter text, memoized
+	// here: matching runs per group, and folding the same needle per
+	// group re-walked its SimpleFold orbits for one answer.
+	var needle string
+	if p.needleOk && p.needleFor == p.filter {
+		needle = p.needleVal
+	} else {
+		needle = fuzzy.SearchFold(p.filter)
+		p.needleFor, p.needleVal, p.needleOk = p.filter, needle, true
+	}
 	// A set's name is text the reader is looking at, so typing it has to find
 	// the set. Answering "no reviews match this filter" to a word standing in
 	// the tree teaches the reader that the word is not there, and sends them
@@ -977,7 +1074,8 @@ func (p *picker) argv() []string {
 // leftovers by name with the -review suffix dropped, as the flag allows.
 func (p *picker) reviewArgs() string {
 	all := p.knownReviews
-	if p.chosen() == 0 || (!p.suggest && p.chosen() == len(all)) {
+	chosen := p.chosen()
+	if chosen == 0 || (!p.suggest && chosen == len(all)) {
 		return ""
 	}
 	var parts []string
@@ -1055,22 +1153,19 @@ func (p *picker) optionInert(o *option) bool {
 	if o.kind == optCount {
 		return true
 	}
-	return slices.Contains([]string{"--commit", "--push", "--merge-into"}, o.flag)
+	switch o.flag {
+	case "--commit", "--push", "--merge-into":
+		return true
+	}
+	return false
 }
 
 // optionDisabled reports an option that is currently inactive: stacked-mode
 // overrides, suggest agent when suggest is off, or merge targets when commits are off.
 func (p *picker) optionDisabled(o *option) bool {
-	if p.optionInert(o) {
-		return true
-	}
-	if o.flag == "--suggest-agent" && !p.suggest {
-		return true
-	}
-	if o.flag == "--merge-into" && !p.committing() {
-		return true
-	}
-	return false
+	return p.optionInert(o) ||
+		o.flag == "--suggest-agent" && !p.suggest ||
+		o.flag == "--merge-into" && !p.committing()
 }
 
 // inertNote is why a run-pane row is drawn dim, in the words the row carries.

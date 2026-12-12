@@ -90,6 +90,74 @@ func TestPruneDropsBothCopies(t *testing.T) {
 	}
 }
 
+// A row naming no run cannot be shown or matched, so the prune index
+// rewrite drops it instead of copying it forward unboundedly, and it does
+// so even when the bound moves no journal: the rewrite is also what retires
+// a row whose journal is gone, which no listing can show and nothing else
+// drops.
+func TestPruneRewriteDropsIdlessRows(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
+	for i, id := range []string{"20260825T090000Z-0001", "20260825T100000Z-0002"} {
+		record(t, id, base.Add(time.Duration(i)*time.Hour))
+	}
+	f, err := os.OpenFile(indexPath(), os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("{\"start\":\"2026-08-25T09:00:00Z\"}\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := Prune(100); err != nil || res.Moved != 0 {
+		t.Fatalf("Prune(100) = %+v, %v; want no journal moved", res, err)
+	}
+	if rows := readIndexFile(t); len(rows) != 2 {
+		t.Fatalf("a within-bound prune holds %d index rows, want the id-less row dropped", len(rows))
+	}
+	if res, err := Prune(1); err != nil || res.Moved != 1 {
+		t.Fatalf("Prune(1) = %+v, %v; want one run moved", res, err)
+	}
+	rows := readIndexFile(t)
+	if len(rows) != 1 || !rows["20260825T100000Z-0002"] {
+		t.Fatalf("after the rewrite the index holds %v, want only the retained run", rows)
+	}
+}
+
+// A row naming a run whose journal is gone is an orphan: no listing can
+// show it (summariesFor emits rows only for wanted journals), and Inspect
+// counts it as a disagreement forever. The prune rewrite retires it —
+// including on a within-bound prune that moves no journal — because nothing
+// else drops it: recoverIndexFrom appends reconstructed rows at the tail,
+// and a journal deleted by hand leaves its row behind with no other owner.
+func TestPruneDropsRowsNamingNoJournal(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	record(t, "20260825T090000Z-0001", time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC))
+	f, err := os.OpenFile(indexPath(), os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("{\"run_id\":\"20260825T080000Z-9999\",\"exit_code\":0}\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := Inspect(); err != nil || st.Disagreed != 1 {
+		t.Fatalf("before the prune Inspect = %+v, %v; want one orphan disagreement", st, err)
+	}
+	if res, err := Prune(100); err != nil || res.Moved != 0 {
+		t.Fatalf("Prune(100) = %+v, %v; want no journal moved", res, err)
+	}
+	if st, err := Inspect(); err != nil || st.Disagreed != 0 || st.Rows != 1 {
+		t.Fatalf("after the prune Inspect = %+v, %v; want the orphan row gone", st, err)
+	}
+}
+
 // A keep the history already satisfies is a no-op, and a keep of zero keeps
 // everything: a caller with no configured bound must not delete history.
 func TestPruneKeepsWhatItIsToldTo(t *testing.T) {
@@ -189,6 +257,73 @@ func TestPruneLeavesAnOlderRunInProgress(t *testing.T) {
 	}
 	if st, err := Inspect(); err != nil || st.Disagreed != 0 {
 		t.Errorf("state tree after the run finished is %+v (err %v), want consistent", st, err)
+	}
+}
+
+// A journal whose rename into the quarantine fails is still listed, so its
+// index row has to survive the prune with it: the row carries the Close-only
+// fields (Args, ExitCode, Elapsed) a rebuild from the journal cannot
+// restore, and dropping it early would spend them on a move that never
+// happened.
+func TestPruneKeepsRowOfAJournalItCouldNotMove(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
+	stale := "20260825T090000Z-0001"
+	fresh := "20260825T100000Z-0002"
+	for _, tc := range []struct {
+		id    string
+		start time.Time
+	}{
+		{stale, base},
+		{fresh, base.Add(time.Hour)},
+	} {
+		j, err := Open(tc.id, tc.start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code := 3
+		if err := j.Close(Summary{
+			Version: "test", Args: []string{"review"}, Start: tc.start, End: tc.start.Add(time.Minute),
+			Elapsed: 12.5, ExitCode: &code,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The quarantine shard as a regular file makes every rename fail at
+	// creating its destination directory.
+	if err := os.MkdirAll(filepath.Join(home, "pruned"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "pruned", "2026-08-25"), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Prune(1)
+	if err == nil {
+		t.Fatal("a prune whose only move fails reports nothing")
+	}
+	if res.Moved != 0 {
+		t.Fatalf("moved %d runs, want none", res.Moved)
+	}
+	if _, err := os.Stat(journalPath(stale)); err != nil {
+		t.Errorf("the unmoved journal is gone: %v", err)
+	}
+	rows, err := readAllIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept *Summary
+	for i := range rows {
+		if rows[i].RunID == stale {
+			kept = &rows[i]
+		}
+	}
+	if kept == nil {
+		t.Fatal("the index row of the unmoved run was dropped")
+	}
+	if kept.ExitCode == nil || *kept.ExitCode != 3 || kept.Elapsed != 12.5 || len(kept.Args) != 1 {
+		t.Errorf("the kept row lost its Close-only fields: %+v", kept)
 	}
 }
 

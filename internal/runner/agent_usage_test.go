@@ -5,6 +5,8 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -305,8 +307,14 @@ echo "RESULT: no-changes"`,
 				if span <= 0 {
 					t.Fatalf("readings carry no time span, so no rate is computable")
 				}
-				if rate := float64(last.Tokens-usage[0].Tokens) / span.Seconds(); rate <= 0 {
-					t.Fatalf("computed rate is %.2f tok/s", rate)
+				// Tokens are cumulative readings, already checked
+				// non-decreasing above, so the int delta cannot wrap
+				// negative. Dividing in float64 would collapse a
+				// 1-token growth past 2^53 to a 0 or 2 delta; the
+				// exact int delta, converted once for the division,
+				// does not.
+				if delta := last.Tokens - usage[0].Tokens; delta <= 0 || !(float64(delta)/span.Seconds() > 0) {
+					t.Fatalf("computed rate is %.2f tok/s", float64(delta)/span.Seconds())
 				}
 			}
 
@@ -432,5 +440,113 @@ echo "RESULT: no-changes"`)
 	}
 	if strings.TrimSpace(os.Getenv("HOME")) == "" {
 		t.Fatal("HOME was not isolated")
+	}
+}
+
+// TestElapsedSumsSaturate pins the duration fold: two results a near-maximum
+// apart must saturate at the ceiling, never wrap negative, or TokensPerSec
+// would report no rate for the run that took the longest.
+func TestElapsedSumsSaturate(t *testing.T) {
+	st := NewStats(time.Now(), nil)
+	st.Add(Result{Review: "a-review", Status: StatusOK, Tokens: 100, Elapsed: maxDuration})
+	st.Add(Result{Review: "b-review", Status: StatusOK, Tokens: 100, Elapsed: time.Hour})
+	_, _, _, agentTime, _, _ := st.Totals()
+	if agentTime != maxDuration {
+		t.Fatalf("agentTime = %v, want saturation at %v", agentTime, maxDuration)
+	}
+	for _, a := range st.ByAgent() {
+		if a.Elapsed != maxDuration {
+			t.Fatalf("by-agent elapsed = %v, want saturation at %v", a.Elapsed, maxDuration)
+		}
+		if rate := a.TokensPerSec(); !(rate > 0) || math.IsInf(rate, 0) {
+			t.Fatalf("TokensPerSec = %v, want a finite positive rate", rate)
+		}
+	}
+	if got := addElapsed(0, -time.Second); got != 0 {
+		t.Fatalf("addElapsed with negative = %v, want 0", got)
+	}
+	if got := addElapsed(time.Second, 2*time.Second); got != 3*time.Second {
+		t.Fatalf("addElapsed(1s,2s) = %v, want 3s", got)
+	}
+}
+
+// TestByAgentRateUsesTimedShareAlone pins the zero case of the timed-share
+// rule: a timed result that reported no tokens leaves TimedTokens at 0, and
+// untimed tokens folded for the same agent must not ride its seconds into an
+// inflated rate. The hand-built fallback (no timed result folded) still
+// reads Tokens; that case is pinned in stats_test.go.
+func TestByAgentRateUsesTimedShareAlone(t *testing.T) {
+	st := NewStats(time.Now(), nil)
+	st.Add(Result{Review: "a-review", Status: StatusOK, Elapsed: 20 * time.Second,
+		Agent: agent.Spec{Tool: "claude"}})
+	st.Add(Result{Review: "b-review", Status: StatusOK, Tokens: 900,
+		Agent: agent.Spec{Tool: "claude"}})
+	for _, a := range st.ByAgent() {
+		if a.Tokens != 900 || a.TimedTokens != 0 {
+			t.Fatalf("per-agent totals = %+v, want 900 tokens, 0 timed", a)
+		}
+		if got := a.TokensPerSec(); got != 0 {
+			t.Fatalf("TokensPerSec = %v, want 0: untimed tokens over timed seconds", got)
+		}
+	}
+}
+
+// TestStackLayerIndexRefusesWrappedPositions pins the pre-multiply guard:
+// a field past 1<<30 must refuse whatever width int is, never wrap through
+// the post-multiply check into a small layer another stack's branch owns
+// (on a 32-bit int, "4294967297" used to parse as layer 1).
+func TestStackLayerIndexRefusesWrappedPositions(t *testing.T) {
+	for _, name := range []string{
+		"review/4294967297-x-review",
+		"review/8589934593-x-review",
+		"review/999999999999-x-review",
+		"review/99999999999999999999-x-review",
+		"review/02-4294967297-x-review",
+	} {
+		if got, ok := stackLayerIndex(name); ok {
+			t.Errorf("stackLayerIndex(%q) = %d, true; want refused", name, got)
+		}
+	}
+	// The boundary itself still parses: 1<<30 is in, 1<<30+1 is out.
+	if got, ok := stackLayerIndex("review/1073741824-x-review"); got != 1<<30 || !ok {
+		t.Errorf("stackLayerIndex at ceiling = %d, %v; want %d, true", got, ok, 1<<30)
+	}
+	if _, ok := stackLayerIndex("review/1073741825-x-review"); ok {
+		t.Error("stackLayerIndex past ceiling parsed as a layer")
+	}
+}
+
+// TestPublishDropsNonFiniteElapsed pins the journal contract at the bus: JSON
+// encodes neither NaN nor infinities, so Publish must hand subscribers a finite
+// Elapsed or the journal consumer's encode fails and the review_end record is lost.
+// The same drop covers finite values every elapsed_s reader refuses
+// (humanize.Seconds): at or past the nanosecond ceiling, and below one
+// nanosecond, which would round-trip to a zero duration readers take for
+// missing. A measured one-nanosecond span (the smallest Duration.Seconds()
+// a producer can emit) still passes, as do ordinary spans.
+func TestPublishDropsNonFiniteElapsed(t *testing.T) {
+	ceiling := float64(math.MaxInt64) / float64(time.Second)
+	for _, elapsed := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), ceiling, 1e12, 1e300, math.MaxFloat64, 1e-300, 5e-10, -1} {
+		bus := NewBus()
+		ch := bus.Subscribe(1)
+		bus.Publish(Event{Kind: EvReviewEnd, Review: "x-review", Elapsed: elapsed})
+		got := <-ch
+		if got.Elapsed != 0 || math.IsNaN(got.Elapsed) || math.IsInf(got.Elapsed, 0) {
+			t.Fatalf("published elapsed = %v, want 0 for input %v", got.Elapsed, elapsed)
+		}
+		if _, err := json.Marshal(got); err != nil {
+			t.Fatalf("published event does not marshal: %v", err)
+		}
+		bus.Close()
+	}
+	// Ordinary and minimum measurable spans survive untouched.
+	for _, elapsed := range []float64{1e-9, 1.5, 3600} {
+		bus := NewBus()
+		ch := bus.Subscribe(1)
+		bus.Publish(Event{Kind: EvReviewEnd, Review: "x-review", Elapsed: elapsed})
+		if got := <-ch; got.Elapsed != elapsed {
+			t.Fatalf("published elapsed = %v, want %v kept", got.Elapsed, elapsed)
+		}
+		bus.Close()
 	}
 }

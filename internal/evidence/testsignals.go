@@ -81,30 +81,6 @@ func testDir(part string) bool {
 	return false
 }
 
-// testFile is a test by its own name or by a test directory it sits in.
-func testFile(rel string) bool {
-	return testFileFolded(rel, foldKey(filepath.ToSlash(rel)))
-}
-
-// testFileFolded is testFile over an already-folded path: lower is
-// foldKey(filepath.ToSlash(rel)), and base is filepath.Base(rel) unfolded
-// for the case-sensitive suffix checks testFile keeps.
-func testFileFolded(rel, lower string) bool {
-	if isTestFile(pathBaseFolded(lower)) {
-		return true
-	}
-	base := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
-	if strings.HasSuffix(base, "Test") || strings.HasSuffix(base, "Tests") || strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs") {
-		return true
-	}
-	for part := range strings.SplitSeq(lower, "/") {
-		if testDir(part) {
-			return true
-		}
-	}
-	return false
-}
-
 // pathBaseFolded is the last element of an already-folded slash path.
 func pathBaseFolded(lower string) string {
 	if i := strings.LastIndexByte(lower, '/'); i >= 0 {
@@ -113,52 +89,61 @@ func pathBaseFolded(lower string) string {
 	return lower
 }
 
-// testPathFolded is a test, or a fixture tree a test reads.
-func testPathFolded(rel, lower string) bool {
-	return testFixtureFolded(lower) || testFileFolded(rel, lower)
+// pathKinds is the verdict of classifyPath, in one segment walk over
+// lower so peek and record pay the walk once instead of once per
+// helper per file. Each field is one helper's exact answer:
+// fixture is testFixtureFolded, carried is carriedTreeFolded (an
+// example, sample or demo shipped beside a library, a template a
+// tool copies out, or a project under external/; Samples~ is
+// Unity's package convention), testFile is testFileFolded, named is
+// isTestFile over the folded base alone (the program-data name
+// test, which ignores the stem suffixes testFile also accepts), and
+// inTestDir is a testDir word among the directory segments.
+type pathKinds struct {
+	fixture   bool
+	carried   bool
+	named     bool
+	testFile  bool
+	inTestDir bool
 }
 
-// programData is a file whose game, graphics and machine-level code is data
-// the repository checks, reads or carries: anything in a fixture tree or a
-// carried tree, and a file in a test directory that is not a test by its own
-// name. A test by its own name exercises the repository's own code, and a file
-// named for what it does (DepthTest.cpp, HitTest.cpp) outside a test directory
-// is production code, so neither is data.
-func programData(rel string) bool {
-	return programDataFolded(rel, foldKey(filepath.ToSlash(rel)))
-}
-
-func programDataFolded(rel, lower string) bool {
-	if testFixtureFolded(lower) || carriedTreeFolded(lower) {
-		return true
+func classifyPath(rel, lower string) pathKinds {
+	var k pathKinds
+	k.named = isTestFile(pathBaseFolded(lower))
+	k.testFile = k.named
+	if !k.testFile {
+		base := strings.TrimSuffix(pathBaseOf(rel), fileExt(rel))
+		k.testFile = strings.HasSuffix(base, "Test") || strings.HasSuffix(base, "Tests") ||
+			strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs")
 	}
-	if isTestFile(pathBaseFolded(lower)) {
-		return false
-	}
-	for part := range strings.SplitSeq(foldKey(filepath.ToSlash(filepath.Dir(rel))), "/") {
-		if testDir(part) {
-			return true
+	segTest := false
+	for start := 0; ; {
+		i := strings.IndexByte(lower[start:], '/')
+		var part string
+		last := i < 0
+		if last {
+			part = lower[start:]
+		} else {
+			part = lower[start : start+i]
 		}
-	}
-	return false
-}
-
-// carriedTree is a file in a project the repository carries rather than its
-// own: an example, sample or demo shipped beside a library (Samples~ is
-// Unity's package convention), a template a tool copies out, or a project
-// under external/.
-func carriedTree(rel string) bool {
-	return carriedTreeFolded(foldKey(filepath.ToSlash(rel)))
-}
-
-func carriedTreeFolded(lower string) bool {
-	for part := range strings.SplitSeq(lower, "/") {
 		switch part {
-		case "examples", "sample", "samples", "samples~", "demo", "demos", "template", "templates", "external", "extern":
-			return true
+		case "testdata", "fixtures", "examples":
+			k.fixture = true
+			k.carried = part == "examples" || k.carried
+		case "sample", "samples", "samples~", "demo", "demos", "template", "templates", "external", "extern":
+			k.carried = true
 		}
+		if testDir(part) {
+			segTest = true
+			k.inTestDir = k.inTestDir || !last
+		}
+		if last {
+			break
+		}
+		start += i + 1
 	}
-	return false
+	k.testFile = k.testFile || segTest
+	return k
 }
 
 // testSignals shares the bounded head scan. Comments, quoted examples, test
@@ -168,10 +153,29 @@ func carriedTreeFolded(lower string) bool {
 // the domain scan instead of masking the same head a second time; nil means
 // no mask was built.
 func testSignals(s *signals, rel string, head []byte) []byte {
-	if testFixture(rel) {
+	// One fold of the path serves lower, name and classifyPath: the
+	// previous form folded the full path twice (lower and again for
+	// classifyPath) and folded the base again for name, paying NFC/lower
+	// per head over the same string. name is the tail of lower after its
+	// last '/', exactly filepath.Base of the folded slash path; ext is
+	// its suffix from the last '.' in that tail, which is fileExt of the
+	// same tail (peek derives both from lower the same way).
+	lower := foldKey(filepath.ToSlash(rel))
+	name := lower
+	if i := strings.LastIndexByte(lower, '/'); i >= 0 {
+		name = lower[i+1:]
+	}
+	return testSignalsFolded(s, head, name, fileExt(name), isTestFile(filepath.Base(rel)), classifyPath(rel, lower))
+}
+
+// testSignalsFolded is testSignals over the folds peek already made for
+// this head: name and ext the folded base and extension, isTest
+// isTestFile over the base. The config-file branches run on name alone
+// and need no fold; no branch reads the path itself.
+func testSignalsFolded(s *signals, head []byte, name, ext string, isTest bool, kinds pathKinds) []byte {
+	if kinds.fixture {
 		return nil
 	}
-	name := foldKey(filepath.Base(rel))
 	if name == "deno.json" {
 		var config struct{ Tasks map[string]string }
 		if json.Unmarshal(head, &config) == nil && testCommand(config.Tasks["test"]) {
@@ -180,30 +184,63 @@ func testSignals(s *signals, rel string, head []byte) []byte {
 		return nil
 	}
 	if testConfig(name) {
-		for line := range strings.SplitSeq(string(head), "\n") {
-			trim := strings.TrimSpace(line)
-			if (name == "pytest.ini" || name == "tox.ini") && trim == "[pytest]" ||
-				(name == "makefile" || name == "justfile") && len(line) > 0 && (line[0] == '\t' || line[0] == ' ') && testCommand(trim) {
+		for line := range bytes.SplitSeq(head, []byte{'\n'}) {
+			trim := bytes.TrimSpace(line)
+			if (name == "pytest.ini" || name == "tox.ini") && bytes.Equal(trim, impPytestSect) ||
+				(name == "makefile" || name == "justfile") && len(line) > 0 && (line[0] == '\t' || line[0] == ' ') && testCommand(string(trim)) {
 				s.mark["test_runner"] = 1
 			}
 		}
 		return nil
 	}
-	ext := foldKey(filepath.Ext(rel))
 	if !sourceExts[ext] || ext == ".sql" || ext == ".h" || ext == ".hpp" || strings.HasSuffix(name, ".d.ts") {
 		return nil
 	}
-	code := domainNonCode.ReplaceAll(head, []byte(" "))
-	if len(bytes.TrimSpace(code)) == 0 {
-		return code
+	return testSignalsMasked(s, head, ext, isTest, kinds)
+}
+
+// markTestCode sets the test marks a masked source-file head earns and
+// returns the mask when keepMask holds (the domain scan reuses it);
+// peek's settled-domain branch needs only whether any code survived
+// masking, so it passes false and gets nil.
+func markTestCode(s *signals, head []byte, ext string, isTest bool, kinds pathKinds, keepMask bool) []byte {
+	code := maskNonCode(head)
+	ret := func() []byte {
+		if keepMask {
+			return code
+		}
+		return nil
 	}
-	if testFile(rel) {
+	if len(bytes.TrimSpace(code)) == 0 {
+		return ret()
+	}
+	if isTest || kinds.testFile {
 		s.mark["test_contract"] = 1
-		return code
+		return ret()
 	}
 	s.mark["test_production"] = 1
 	if ext == ".go" && s.goTests || ext == ".rs" && s.rustTests {
 		s.mark["test_runner"] = 1
 	}
-	return code
+	return ret()
+}
+
+// domainMask is testSignalsFolded's source-file tail without the mask:
+// the test marks it sets depend only on whether the masked code is
+// non-empty. A head has surviving code iff it holds a byte that is not
+// whitespace and not inside a comment or quoted literal; maskNonCode
+// leaves exactly those bytes (plus spaces for masked spans and kept
+// newlines), so TrimSpace on the mask answers it. Checking the head
+// directly would need the same state machine, so this branch pays
+// one mask build. peek calls it when the domain scan is settled and
+// no consumer needs the mask, saving the domain walk and the second
+// mask domainSignalsFolded would build from a nil code.
+func domainMask(s *signals, head []byte, ext string, isTest bool, kinds pathKinds) []byte {
+	return markTestCode(s, head, ext, isTest, kinds, false)
+}
+
+// testSignalsMasked is the masked tail of testSignalsFolded: it builds
+// the mask once and folds the test marks into it.
+func testSignalsMasked(s *signals, head []byte, ext string, isTest bool, kinds pathKinds) []byte {
+	return markTestCode(s, head, ext, isTest, kinds, true)
 }

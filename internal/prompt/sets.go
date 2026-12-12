@@ -6,6 +6,7 @@ package prompt
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
 )
@@ -27,7 +28,7 @@ var Sets = map[string][]string{
 		"arch-review", "design-review", "specs-review", "concurrency-review",
 		"minimalism-review", "slop-review", "perfectionism-review",
 		"lint-review", "compat-review",
-		"time-review", "numerics-review", "resource-review",
+		"time-review", "numerics-review", "memory-review", "resource-review",
 	},
 	"security": {
 		"sec-review", "deps-review", "privacy-review", "config-review",
@@ -35,11 +36,11 @@ var Sets = map[string][]string{
 	},
 	"frontend": {
 		"ux-review", "a11y-review", "uislop-review", "i18n-review",
-		"webperf-review", "mobile-review", "unicode-review",
+		"webperf-review", "mobile-review", "memory-review", "unicode-review",
 	},
 	"backend": {
 		"api-review", "db-review", "error-review", "concurrency-review",
-		"idempotency-review", "o11y-review", "perf-review", "dst-review",
+		"idempotency-review", "o11y-review", "perf-review", "memory-review", "dst-review",
 		"authz-review", "cache-review", "dr-review", "ddd-review",
 	},
 	// Kubernetes manifests, kustomize, Helm charts, and the Argo CD / Flux
@@ -61,7 +62,7 @@ var Sets = map[string][]string{
 	"3d-graphics": {
 		"render-review", "assetpipe-review", "animation-review",
 		"gfxassets-review", "gpuperf-review", "gpubench-review",
-		"numerics-review", "resource-review",
+		"numerics-review", "memory-review", "resource-review",
 	},
 	// GPU frame cost and how it is measured, with what the GPU draws and loads.
 	"gpu-performance": {
@@ -71,7 +72,7 @@ var Sets = map[string][]string{
 	// Processor time: hot loops, vector lanes, threads, numerics and benchmarks.
 	"cpu-performance": {
 		"hotpath-review", "simd-review", "bench-review", "perf-review",
-		"concurrency-review", "numerics-review",
+		"concurrency-review", "numerics-review", "memory-review",
 	},
 	// Games: rules, loop, netcode, drawing, assets, speed and seeded replay.
 	"game-development": {
@@ -79,7 +80,7 @@ var Sets = map[string][]string{
 		"render-review", "assetpipe-review", "animation-review",
 		"gfxassets-review", "gpuperf-review", "hotpath-review", "simd-review",
 		"bench-review", "dst-review", "concurrency-review", "numerics-review",
-		"resource-review",
+		"memory-review", "resource-review",
 	},
 	// The edit-to-result wait: compile and gate time, and the build they use.
 	"build-ci-speed": {
@@ -107,8 +108,23 @@ var DynamicSets = map[string]string{
 // an agent run plus confirmation before the loop starts.
 const Suggest = "suggest"
 
-// SetNames lists every named set, sorted.
+// setNamesOnce computes SetNames once for the process. Sets and
+// DynamicSets are compile-time constants no caller mutates (the map
+// reads in Expand and pickGroups only look), so the sorted name list is
+// immutable for the process life, like bundledNamesOnce. Without this
+// every call rebuilt the list and paid a collation sort: pickGroups
+// calls it once per launch, unknownError twice, and the catalog once
+// per report, each for the same 16 names.
+var setNamesOnce = sync.OnceValues(computeSetNames)
+
+// SetNames lists every named set, sorted. The result is a copy;
+// mutating it does not affect later calls.
 func SetNames() []string {
+	names, _ := setNamesOnce()
+	return append([]string(nil), names...)
+}
+
+func computeSetNames() ([]string, error) {
 	out := make([]string, 0, len(Sets)+len(DynamicSets))
 	for n := range Sets {
 		out = append(out, n)
@@ -117,7 +133,7 @@ func SetNames() []string {
 		out = append(out, n)
 	}
 	fuzzy.Sort(out)
-	return out
+	return out, nil
 }
 
 // Expand turns a comma-separated list of review names and set names into
@@ -189,7 +205,11 @@ func (s Set) unknownError(unknown map[string]bool, flag string) error {
 	for _, n := range s.names {
 		candidates = append(candidates, strings.TrimSuffix(n, "-review"))
 	}
-	candidates = append(candidates, SetNames()...)
+	// SetNames is immutable for the process life (see setNamesOnce), so one
+	// copy serves both uses below verbatim: the second call rebuilt and
+	// copied the same 16 names only to join them.
+	setNames := SetNames()
+	candidates = append(candidates, setNames...)
 
 	names := make([]string, 0, len(unknown))
 	for n := range unknown {
@@ -207,5 +227,5 @@ func (s Set) unknownError(unknown map[string]bool, flag string) error {
 	}
 	return fmt.Errorf("unknown review(s) in %s: %s (Sets: %s; Reviews: %s)",
 		flag, strings.Join(described, ", "),
-		strings.Join(SetNames(), ", "), strings.Join(s.names, ", "))
+		strings.Join(setNames, ", "), strings.Join(s.names, ", "))
 }

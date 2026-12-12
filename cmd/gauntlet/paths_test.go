@@ -13,6 +13,7 @@ import (
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/journal"
+	"github.com/maci0/gauntlet/internal/prompt"
 )
 
 func TestExpandPath(t *testing.T) {
@@ -186,15 +187,39 @@ func TestResolveDirs(t *testing.T) {
 		if nfd == caf {
 			t.Skip("fixture spellings coincide")
 		}
+		// Probe the volume before judging resolveDirs: where the two
+		// spellings name different directories (Linux ext4 keeps both), the
+		// merge must not happen and the test says so, rather than passing
+		// on the refusal alone. Where one name resolves, both spellings
+		// must give one directory.
+		cafInfo, cafErr := os.Stat(caf)
+		nfdInfo, nfdErr := os.Stat(nfd)
+		merges := cafErr == nil && nfdErr == nil && os.SameFile(cafInfo, nfdInfo)
 		got, err := resolveDirs(&options{dirs: []string{caf, nfd}})
-		if err != nil {
-			// On a normalization-sensitive volume the NFD spelling names
-			// no directory, so the literal path is refused: that is the
-			// correct answer there, and the merge is macOS-only.
+		if merges {
+			if err != nil {
+				t.Fatalf("resolveDirs on a volume merging the spellings: %v", err)
+			}
+			if len(got) != 1 {
+				t.Fatalf("one tree in two spellings would block on its own lock: %v", got)
+			}
 			return
 		}
-		if len(got) != 1 {
-			t.Fatalf("one tree in two spellings would block on its own lock: %v", got)
+		// The volume keeps the spellings apart (Linux) or refuses one
+		// (normalization-sensitive): either way the two entries are two
+		// directories or the NFD literal is refused, never one merged run.
+		if err == nil {
+			if len(got) != 2 {
+				t.Fatalf("two distinct trees in two spellings collapsed to %v", got)
+			}
+			fi, statErr := os.Stat(got[0])
+			if statErr != nil || !os.SameFile(fi, cafInfo) {
+				t.Fatalf("first resolved directory is not the NFC tree: %v (stat %v)", got, statErr)
+			}
+			return
+		}
+		if !strings.Contains(err.Error(), nfd) {
+			t.Fatalf("refusal must name the NFD spelling, got %v", err)
 		}
 	})
 
@@ -311,5 +336,28 @@ func TestALegacyStateTreeMovesOnFirstUse(t *testing.T) {
 	}
 	if _, _, errOut := runBoth(t, []string{"runs", "--json"}); strings.Contains(errOut, "Warning") {
 		t.Errorf("the move was announced a second time:\n%s", errOut)
+	}
+}
+
+// A set name splits each of its reviews; naming a review twice keeps the
+// larger count.
+func TestSplitInExpandsSets(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"sec-review", "deps-review", "doc-review"} {
+		if err := os.WriteFile(filepath.Join(dir, n+".md"), []byte("Your goal is to test "+n+".\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set, _, err := prompt.Discover(t.Context(), dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &dirRun{set: set}
+	got, err := splitIn(d, &options{split: map[string]int{"security": 2, "sec": 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["sec-review"] != 3 || got["deps-review"] != 2 || got["doc-review"] != 0 {
+		t.Fatalf("split = %v", got)
 	}
 }

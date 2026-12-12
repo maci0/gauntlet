@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -24,7 +25,244 @@ var (
 	// there would run unreviewed code with the job's id-token.
 	workflowUses = regexp.MustCompile(`^\s+(?:- )?uses:\s+(\S+)`)
 	pinnedAction = regexp.MustCompile(`^[A-Za-z0-9._/-]+@[0-9a-f]{40}$`)
+	// sha256Guarded is compiled once at package level rather than per test
+	// invocation: the pattern below matches only the release step body, so
+	// hoisting changes no semantics, only avoids a compile per run.
+	sha256Guarded = regexp.MustCompile(`(?s)if command -v sha256sum[^\n]*\n[^\n]*sha256sum -c checksums\.txt[^\n]*\n\s*else`)
 )
+
+// workflowTextOnce caches each workflow file's bytes for the process: a dozen
+// tests read the same three files, and re-reading them per test pays the disk
+// and allocation cost a dozen times for bytes that cannot change mid-run.
+var workflowTextOnce = sync.OnceValues(func() (map[string]string, error) {
+	dir := filepath.Join("..", "..", ".github", "workflows")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	texts := make(map[string]string, len(entries))
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".yml") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, ent.Name()))
+		if err != nil {
+			return nil, err
+		}
+		texts[ent.Name()] = string(b)
+	}
+	return texts, nil
+})
+
+func workflowText(t *testing.T, name string) string {
+	t.Helper()
+	texts, err := workflowTextOnce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, ok := texts[name]
+	if !ok {
+		t.Fatalf("no workflow file %s", name)
+	}
+	return text
+}
+
+// levelNames are the Makefile variables that pin the shipped
+// instruction-set level and the flag value exported beside it.
+var levelNames = []string{"GOFLAGS", "GOAMD64", "GOARM64"}
+
+// levelTargetSpecific matches a target-specific assignment
+// (`bench: GOAMD64 := v3`): it moves the level for that target alone
+// while the global pins still read the shipped values.
+var levelTargetSpecific = regexp.MustCompile(`^(.+?)::?\s+(?:override\s+)?(?:export\s+)?(GOFLAGS|GOAMD64|GOARM64)\s*(::=|:=|\+=|\?=|=)\s*(.*)$`)
+
+// levelPins is the effective state of the level variables after the
+// Makefile's assignments resolve: make keeps the last winning
+// assignment, a plain assignment after an `override` one is ignored,
+// `?=` sets only an undefined variable, and a non-override `+=` after
+// an `override` assignment appends nothing.
+type levelPins struct {
+	values         map[string]string
+	defined        map[string]bool
+	override       map[string]bool
+	exported       map[string]bool
+	targetSpecific []string
+	evals          []string
+}
+
+func effectiveLevelPins(text string) levelPins {
+	p := levelPins{
+		values:   map[string]string{},
+		defined:  map[string]bool{},
+		override: map[string]bool{},
+		exported: map[string]bool{},
+	}
+	type state struct {
+		value    string
+		defined  bool
+		override bool
+	}
+	states := map[string]*state{}
+	apply := func(name string, override, exported bool, op, value string) {
+		if exported {
+			p.exported[name] = true
+		}
+		st := states[name]
+		if st == nil {
+			st = &state{}
+			states[name] = st
+		}
+		switch op {
+		case ":=", "::=", "=":
+			if st.override && !override {
+				return
+			}
+			st.value, st.defined, st.override = value, true, override
+		case "?=":
+			if st.defined {
+				return
+			}
+			st.value, st.defined, st.override = value, true, override
+		case "+=":
+			if st.override && !override {
+				return
+			}
+			if st.defined && value != "" {
+				st.value += " " + value
+			} else {
+				st.value, st.defined = value, true
+			}
+			if override {
+				st.override = true
+			}
+		}
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(line, "\t") {
+			continue
+		}
+		rest := trimmed
+		if i := strings.Index(rest, "#"); i >= 0 {
+			rest = strings.TrimSpace(rest[:i])
+		}
+		if rest == "" {
+			continue
+		}
+		if after, ok := strings.CutPrefix(rest, "unexport "); ok {
+			name := strings.TrimSpace(after)
+			for _, n := range levelNames {
+				if name == n {
+					p.exported[n] = false
+				}
+			}
+			continue
+		}
+		if strings.Contains(rest, "eval") {
+			for _, n := range levelNames {
+				if strings.Contains(rest, n) {
+					p.evals = append(p.evals, trimmed)
+					break
+				}
+			}
+			continue
+		}
+		override, exported := false, false
+		r := rest
+		for {
+			if strings.HasPrefix(r, "override ") {
+				override = true
+				r = strings.TrimSpace(strings.TrimPrefix(r, "override "))
+				continue
+			}
+			if strings.HasPrefix(r, "export ") {
+				exported = true
+				r = strings.TrimSpace(strings.TrimPrefix(r, "export "))
+				continue
+			}
+			break
+		}
+		handled := false
+		for _, name := range levelNames {
+			if r == name {
+				if exported {
+					p.exported[name] = true
+				}
+				handled = true
+				break
+			}
+			if !strings.HasPrefix(r, name) {
+				continue
+			}
+			after := strings.TrimSpace(r[len(name):])
+			for _, op := range []string{"::=", ":=", "+=", "?=", "="} {
+				if strings.HasPrefix(after, op) {
+					apply(name, override, exported, op, strings.TrimSpace(after[len(op):]))
+					handled = true
+					break
+				}
+			}
+			if handled {
+				break
+			}
+		}
+		if handled {
+			continue
+		}
+		if m := levelTargetSpecific.FindStringSubmatch(rest); m != nil {
+			p.targetSpecific = append(p.targetSpecific,
+				fmt.Sprintf("%s: %s %s %s", m[1], m[2], m[3], strings.TrimSpace(m[4])))
+		}
+	}
+	for name, st := range states {
+		p.values[name], p.defined[name], p.override[name] = st.value, st.defined, st.override
+	}
+	return p
+}
+
+// The exported level (GOAMD64=v1, GOARM64=v8.0) is a pin only while no
+// ambient flag can move it. GOFLAGS is exported as -mod=readonly, but a
+// compiler flag rides in GOFLAGS in the wild (d=checkptr builds do), and
+// one naming a microarchitecture would build and test at a different
+// level than the release ships — or fault on older CPUs — with the env
+// pin still reading v1 to every recipe-env check below. So the exported
+// GOFLAGS value itself must be exactly -mod=readonly, and the level pins
+// must stay exported beside it. Each effective assignment must also carry
+// `override`: without override a command-line assignment replaces it, and
+// without the export the ambient value reaches recipes instead — either
+// way the value read here is not the value every build carries. The
+// effective value is the last winning assignment, not the first pin line:
+// a later override assignment, a widened GOFLAGS value behind the same
+// -mod=readonly substring, or a target-specific assignment moves the
+// shipped level while the pin text still reads v1.
+func TestMakefileLevelPinCannotBeOverriddenByGOFLAGS(t *testing.T) {
+	pins := effectiveLevelPins(makefileText(t))
+	for _, tc := range []struct{ name, want string }{
+		{"GOFLAGS", "-mod=readonly"},
+		{"GOAMD64", "v1"},
+		{"GOARM64", "v8.0"},
+	} {
+		if !pins.defined[tc.name] {
+			t.Errorf("Makefile assigns no %s; the level pin needs its effective value named", tc.name)
+			continue
+		}
+		if got := pins.values[tc.name]; got != tc.want {
+			t.Errorf("effective %s = %q, want %q: the last winning assignment is the shipped value, wherever it sits beside the pin", tc.name, got, tc.want)
+		}
+		if !pins.override[tc.name] {
+			t.Errorf("effective %s assignment must carry override: a command-line %s would replace %q and move the shipped ISA beside the pin", tc.name, tc.name, tc.want)
+		}
+		if !pins.exported[tc.name] {
+			t.Errorf("%s must be exported with its pin: without the export the ambient value, not %q, reaches recipes beside the pin", tc.name, tc.want)
+		}
+	}
+	for _, ts := range pins.targetSpecific {
+		t.Errorf("target-specific level assignment %q: it moves the shipped ISA for one target while the global pins read v1/v8.0", ts)
+	}
+	for _, ev := range pins.evals {
+		t.Errorf("eval level assignment %q: an evaluated assignment moves the shipped ISA without the pin text changing", ev)
+	}
+}
 
 // Every Go job compiles this tree, so the first `go` command in it downloads
 // the whole module graph from the proxy. actions/setup-go caches that graph,
@@ -47,7 +285,7 @@ func TestGoStepsCacheTheModuleGraph(t *testing.T) {
 			continue
 		}
 		name := ent.Name()
-		lines := strings.Split(readRepoFile(t, filepath.Join(dir, name)), "\n")
+		lines := strings.Split(workflowText(t, name), "\n")
 		for i, line := range lines {
 			if !strings.Contains(line, "uses: actions/setup-go") {
 				continue
@@ -77,6 +315,42 @@ func TestGoStepsCacheTheModuleGraph(t *testing.T) {
 	}
 }
 
+// Every workflow that installs uv must name the same action commit: the
+// SHA pin keeps each copy honest on its own, but two copies can still drift
+// to different commits, so the scripts job and any future job would run
+// different installers under the same UV_VERSION pin. Read over every
+// setup-uv step, so the next workflow that adds uv is covered.
+func TestUvStepsPinOneActionCommit(t *testing.T) {
+	dir := filepath.Join(moduleRoot(t), ".github", "workflows")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var steps int
+	ref := ""
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".yml") {
+			continue
+		}
+		name := ent.Name()
+		for line := range strings.SplitSeq(workflowText(t, name), "\n") {
+			m := workflowUses.FindStringSubmatch(line)
+			if m == nil || !strings.HasPrefix(m[1], "astral-sh/setup-uv@") {
+				continue
+			}
+			steps++
+			if ref == "" {
+				ref = m[1]
+			} else if m[1] != ref {
+				t.Errorf("%s: astral-sh/setup-uv pins %q, earlier workflows pin %q; bump the action commit in one change so every job installs uv the same way", name, m[1], ref)
+			}
+		}
+	}
+	if steps == 0 {
+		t.Fatal("no workflow installs uv")
+	}
+}
+
 // Workflows are the supply-chain and release path. DESIGN.md pins actions by
 // commit SHA and runner images by name; a tag or a -latest image sneaking
 // back in would only be noticed after it had already run.
@@ -94,9 +368,59 @@ func TestWorkflowsPinSupplyChain(t *testing.T) {
 			continue
 		}
 		files++
-		path := filepath.Join(dir, ent.Name())
-		text := readRepoFile(t, path)
-		checkWorkflow(t, ent.Name(), text)
+		checkWorkflow(t, ent.Name(), workflowText(t, ent.Name()))
+	}
+	if files == 0 {
+		t.Fatal("no workflow files under .github/workflows")
+	}
+}
+
+// workflowLevelSetting reads every spelling of a level setting: shell
+// `GOAMD64=v3`, YAML `GOAMD64: v3`, either with spaces, and `GOAMD64:` at
+// end of line (empty is GitHub's unset). A reader taking only `=` misses
+// the YAML map a workflow's env block most naturally uses.
+var workflowLevelSetting = regexp.MustCompile(`\bGO(AMD64|ARM64)\s*[:=]`)
+
+// workflowLevelName reports the variable name a workflow line sets, for the
+// error above.
+func workflowLevelName(line string) string {
+	m := workflowLevelSetting.FindStringSubmatch(line)
+	if m == nil {
+		return ""
+	}
+	return "GO" + m[1]
+}
+
+// The shipped microarchitecture level (GOAMD64=v1, GOARM64=v8.0) is pinned
+// once, in the Makefile, and every workflow build reaches it through a make
+// target. A workflow that set GOAMD64 or GOARM64 itself would build or test
+// at a different level than the release ships — or fault on older CPUs —
+// with nothing red: make dist verifies the level in the assets it builds,
+// not in a benchmark or test binary a workflow compiled beside it. Read
+// over every workflow, so the next one added is covered; a mention in a
+// comment is not a setting.
+func TestWorkflowsDoNotOverrideTheShippedMicroarchitectureLevel(t *testing.T) {
+	dir := filepath.Join(moduleRoot(t), ".github", "workflows")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files int
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".yml") {
+			continue
+		}
+		files++
+		name := ent.Name()
+		for i, line := range strings.Split(workflowText(t, name), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if level := workflowLevelName(line); level != "" {
+				t.Errorf("%s:%d: workflow sets %s; the shipped level is the Makefile's pin (GOAMD64=v1, GOARM64=v8.0), reached through make, not set here", name, i+1, level)
+			}
+		}
 	}
 	if files == 0 {
 		t.Fatal("no workflow files under .github/workflows")
@@ -106,7 +430,7 @@ func TestWorkflowsPinSupplyChain(t *testing.T) {
 // An action step is spelled two ways: `- uses:` on its own line, or a bare
 // `uses:` under a `- name:` step. The pin check must read both, or the bare
 // spelling — the release job's attestation step, running with id-token —
-// sits outside the SHA pin and a tag there passes unnoticed.
+// escapes the SHA pin and a tag there passes unnoticed.
 func TestWorkflowUsesReaderCoversEveryUsesLine(t *testing.T) {
 	readRef := func(line string) string {
 		m := workflowUses.FindStringSubmatch(line)
@@ -146,7 +470,7 @@ func TestWorkflowUsesReaderCoversEveryUsesLine(t *testing.T) {
 		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".yml") {
 			continue
 		}
-		for line := range strings.SplitSeq(readRepoFile(t, filepath.Join(dir, ent.Name())), "\n") {
+		for line := range strings.SplitSeq(workflowText(t, ent.Name()), "\n") {
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "uses:") || strings.HasPrefix(trimmed, "- uses:") {
 				if workflowUses.FindStringSubmatch(line) == nil {
@@ -214,7 +538,7 @@ func checkWorkflow(t *testing.T, name, text string) {
 }
 
 func TestReleaseConcurrencyIsPerTag(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	_, rest, ok := strings.Cut(text, "\nconcurrency:\n")
 	if !ok {
 		t.Fatal("release.yml has no workflow concurrency group")
@@ -238,7 +562,7 @@ func TestReleaseConcurrencyIsPerTag(t *testing.T) {
 // read. The two upload sites (a draft being repaired, a first publish) have to
 // carry the same set, so the list is read out of both.
 func TestReleaseUploadsEveryArtifact(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	var uploads int
 	for line := range strings.SplitSeq(text, "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(line), "dist/gauntlet_*") {
@@ -257,7 +581,7 @@ func TestReleaseUploadsEveryArtifact(t *testing.T) {
 }
 
 func TestReleaseWriteTokenIsPublishOnly(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	if !strings.Contains(text, "GITHUB_TOKEN: \"\"") || !strings.Contains(text, "GH_TOKEN: \"\"") {
 		t.Fatal("release job must clear GITHUB_TOKEN and GH_TOKEN so make release and the smoke test cannot use the write token")
 	}
@@ -311,7 +635,7 @@ func TestEveryJobClearsTheTokenItsProcessesInherit(t *testing.T) {
 			continue
 		}
 		name := ent.Name()
-		for job, block := range workflowJobs(readRepoFile(t, filepath.Join(dir, name))) {
+		for job, block := range workflowJobs(workflowText(t, name)) {
 			jobs++
 			for _, want := range []string{`GITHUB_TOKEN: ""`, `GH_TOKEN: ""`} {
 				if !strings.Contains(block, want) {
@@ -331,10 +655,10 @@ var jobName = regexp.MustCompile(`^[a-z][a-z0-9_-]*:$`)
 // at exactly two spaces of indent and nothing else, which is what keeps a
 // shell keyword inside a `run: |` body from reading as one.
 func workflowJobs(text string) map[string]string {
-	lines := strings.Split(text, "\n")
 	jobs := map[string]string{}
+	blocks := map[string]*strings.Builder{}
 	inJobs, name := false, ""
-	for _, line := range lines {
+	for line := range strings.SplitSeq(text, "\n") {
 		switch {
 		case line == "jobs:":
 			inJobs = true
@@ -347,10 +671,14 @@ func workflowJobs(text string) map[string]string {
 			}
 		case jobName.MatchString(strings.TrimPrefix(line, "  ")) && !strings.HasPrefix(line, "   "):
 			name = strings.TrimSuffix(strings.TrimPrefix(line, "  "), ":")
-			jobs[name] = ""
+			blocks[name] = &strings.Builder{}
 		case name != "":
-			jobs[name] += line + "\n"
+			blocks[name].WriteString(line)
+			blocks[name].WriteString("\n")
 		}
+	}
+	for job, b := range blocks {
+		jobs[job] = b.String()
 	}
 	return jobs
 }
@@ -360,7 +688,7 @@ func workflowJobs(text string) map[string]string {
 // both serve the tag. CONTRIBUTING says to cut it from a commit main carries,
 // so the workflow has to be what makes that true.
 func TestReleaseRefusesATagThatIsNotOnMain(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	if !strings.Contains(text, "fetch-depth: 0") {
 		t.Error("release checkout must fetch the full history; the ancestry check reads main")
 	}
@@ -381,7 +709,7 @@ func TestReleaseRefusesATagThatIsNotOnMain(t *testing.T) {
 }
 
 func TestReleaseKeepsPublishedVersionsImmutable(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	for _, want := range []string{"--draft", "--json isDraft", `if [ "$draft" == false ]`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("release.yml must publish through a draft and refuse to overwrite a published release; missing %q", want)
@@ -390,7 +718,7 @@ func TestReleaseKeepsPublishedVersionsImmutable(t *testing.T) {
 }
 
 func TestReleasePublicationClassification(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	_, step, ok := strings.Cut(text, "- name: Publish\n")
 	if !ok {
 		t.Fatal("release.yml has no Publish step")
@@ -480,7 +808,7 @@ func TestReleasePublicationClassification(t *testing.T) {
 // back. A tag on a commit main does not carry publishes code the next release
 // from main reverts. The guard is what reads both facts.
 func TestReleaseRefusesAStaleOrUnmergedTag(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	_, step, ok := strings.Cut(text, "- name: Refuse a tag that is not a new release\n")
 	if !ok {
 		t.Fatal("release.yml has no step refusing a tag that is not a new release")
@@ -600,7 +928,7 @@ func runCapture(t *testing.T, dir string, args ...string) string {
 }
 
 func TestReleaseRejectsEmptyNotes(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	_, step, ok := strings.Cut(text, "- name: Extract this version's CHANGELOG section\n")
 	if !ok {
 		t.Fatal("release.yml has no release notes step")
@@ -668,14 +996,31 @@ func TestReleaseRejectsEmptyNotes(t *testing.T) {
 // `artifacts` depends on `dist` and both targets are phony, so a `make dist`
 // step of its own ahead of `make artifacts` cross-compiles every platform a
 // second time, cold, on every push. One build per job is the difference
-// between the job fitting its timeout and not.
+// between the job fitting its timeout and not. The long gate steps
+// (`artifacts`, `repro`, and vulnscan's `make vuln`) are block bodies
+// stamped like the test job's, so a slow cross-compile or cold repro
+// leaves a start/wall beside the test legs' kept logs; an unstamped
+// one-line `run: make <target>` passes `make check-workflow-shell` but
+// prints no elapsed, so the chain that ends last has no recorded time.
 func TestDistJobCrossCompilesEveryPlatformOnce(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
-	if !strings.Contains(text, "run: make artifacts VERSION=ci") {
-		t.Fatal("dist job must build the platform binaries through `make artifacts`, which depends on dist")
+	text := workflowText(t, "ci.yml")
+	if !strings.Contains(text, "make artifacts VERSION=ci") || strings.Count(text, "make artifacts VERSION=ci") != 2 {
+		t.Fatal("dist and repro-macos jobs must build the platform binaries through `make artifacts`, which depends on dist, once each")
+	}
+	if strings.Contains(text, "run: make artifacts") || strings.Contains(text, "run: make repro") {
+		t.Error("dist/repro steps must be stamped block bodies like the test job's; a one-line `run: make` prints no start/elapsed")
+	}
+	for _, want := range []string{"artifacts: wall", "repro: wall"} {
+		if n := strings.Count(text, want); n != 2 {
+			t.Errorf("ci.yml has %d %q lines, want 2 (dist and repro-macos, one stamped wall each)", n, want)
+		}
 	}
 	if strings.Contains(text, "run: make dist VERSION=ci") {
 		t.Fatal("dist job must not run `make dist` before `make artifacts`; both are phony, so that cross-compiles every platform twice")
+	}
+	vuln := workflowText(t, "vulnscan.yml")
+	if !strings.Contains(vuln, "make vuln") || strings.Contains(vuln, "run: make vuln") || !strings.Contains(vuln, "vuln: wall") {
+		t.Error("vulnscan's `make vuln` must be a stamped block body like the test job's; unstamped it leaves no start/elapsed in the scan leg")
 	}
 }
 
@@ -686,7 +1031,7 @@ func TestDistJobCrossCompilesEveryPlatformOnce(t *testing.T) {
 // but never executed, and the release cut by a macOS maintainer is the one
 // that finds out. The coverage has to be pinned, not remembered.
 func TestReproMacosJobRunsTheBSDArtifactBranches(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
+	text := workflowText(t, "ci.yml")
 	job, ok := workflowJob(text, "repro-macos")
 	if !ok {
 		t.Fatal("ci.yml has no repro-macos job to cover the BSD branches of `make artifacts`")
@@ -694,9 +1039,9 @@ func TestReproMacosJobRunsTheBSDArtifactBranches(t *testing.T) {
 	if !strings.Contains(job, "runs-on: macos-15") {
 		t.Error("repro-macos must run on macos-15; it is the runner that has no sha256sum")
 	}
-	for _, want := range []string{"run: make artifacts VERSION=ci", "run: make smoke VERSION=ci"} {
+	for _, want := range []string{"make artifacts VERSION=ci", "make smoke VERSION=ci", "artifacts: wall", "repro: wall"} {
 		if !strings.Contains(job, want) {
-			t.Errorf("repro-macos must run %q; the BSD half of it is otherwise never executed", want)
+			t.Errorf("repro-macos must run %q; the BSD half of it is otherwise never executed (or, for the wall lines, leaves no recorded time)", want)
 		}
 	}
 }
@@ -728,7 +1073,7 @@ func workflowJob(text, name string) (string, bool) {
 // second copy of it: `make smoke` resolves the asset through host-artifact and
 // runs it. A job that inlines the comparison again is the drift this pins.
 func TestDistJobSmokeTestsHostBinary(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
+	text := workflowText(t, "ci.yml")
 	if !strings.Contains(text, "make smoke VERSION=ci") {
 		t.Fatal("dist job must run `make smoke VERSION=ci`, the check that runs the binary dist built")
 	}
@@ -752,7 +1097,7 @@ func TestManualDispatchIsNotCancelledByTheRunItRepeats(t *testing.T) {
 			continue
 		}
 		name := ent.Name()
-		text := readRepoFile(t, filepath.Join(dir, name))
+		text := workflowText(t, name)
 		if !strings.Contains(text, "workflow_dispatch:") {
 			continue
 		}
@@ -772,7 +1117,7 @@ func TestManualDispatchIsNotCancelledByTheRunItRepeats(t *testing.T) {
 // conditions are read and evaluated here rather than trusted to the comments
 // beside them.
 func TestTestJobRunsTheSuiteOnEveryMatrixCell(t *testing.T) {
-	job := workflowJobs(readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml")))["test"]
+	job := workflowJobs(workflowText(t, "ci.yml"))["test"]
 	if job == "" {
 		t.Fatal("ci.yml has no test job")
 	}
@@ -820,11 +1165,37 @@ func TestTestJobRunsTheSuiteOnEveryMatrixCell(t *testing.T) {
 			t.Errorf("%s: no cell runs make check", os)
 		}
 	}
+	// Every conditional make step must name its skip in the log of the cells
+	// it does not run in: GitHub prints no line for an `if:`-skipped step, so a
+	// dropped leg reads as an ordinary green cell unless a paired echo says
+	// what was skipped and where it runs instead. Pairing is by target name in
+	// both the echo's step name and its body.
+	for _, step := range steps {
+		if step.ifExpr == "true" {
+			continue
+		}
+		name := "make " + step.target + " skipped here"
+		found := false
+		for line := range strings.SplitSeq(job, "\n") {
+			if strings.Contains(line, name) || strings.Contains(line, "skipped: make "+step.target) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("test job step %q (if: %s) has no skip-naming echo; a cell skipping it prints nothing", step.target, step.ifExpr)
+		}
+	}
 }
 
 var (
 	matrixAxisList = regexp.MustCompile(`(?m)^\s+` + `(\w+):\s*\[([^\]]*)\]\s*$`)
 	stepRun        = regexp.MustCompile(`^\s+- run: make (\w+)`)
+	stepRunBlock   = regexp.MustCompile(`^\s+- run:\s*\|`)
+	// A stamped block prefixes the make line with its status capture
+	// (`rc=0; make check || rc=$?`, so a failure still prints elapsed);
+	// the target is read after that prefix as well as bare.
+	blockMakeLine = regexp.MustCompile(`^\s+(?:rc=0;\s*)?make (\w+)`)
 )
 
 // matrixAxis reads one `key: [a, b]` list out of a job's matrix.
@@ -853,16 +1224,36 @@ type makeStep struct{ target, ifExpr string }
 
 // conditionalMakeSteps pairs each `- run: make <target>` with the `if:` on the
 // line below it. A step with no condition runs in every cell and carries the
-// empty expression, which evaluates to true.
+// empty expression, which evaluates to true. A block `- run: |` body is read
+// the same way: the first `make <target>` line inside it is the step's
+// target, and its `if:` follows the body. A block with no make line (the
+// skip echoes, the gate-timings summary) matches nothing here, so it cannot
+// pose as a suite step.
 func conditionalMakeSteps(job string) []makeStep {
 	var steps []makeStep
 	lines := strings.Split(job, "\n")
 	for i, raw := range lines {
-		m := stepRun.FindStringSubmatch(raw)
-		if m == nil {
+		target := ""
+		if m := stepRun.FindStringSubmatch(raw); m != nil {
+			target = m[1]
+		} else if stepRunBlock.MatchString(raw) {
+			for _, body := range lines[i+1:] {
+				if strings.HasPrefix(body, "        if:") {
+					break
+				}
+				if strings.HasPrefix(body, "      - ") {
+					break
+				}
+				if m := blockMakeLine.FindStringSubmatch(body); m != nil {
+					target = m[1]
+					break
+				}
+			}
+		}
+		if target == "" {
 			continue
 		}
-		step := makeStep{target: m[1], ifExpr: "true"}
+		step := makeStep{target: target, ifExpr: "true"}
 		for _, next := range lines[i+1:] {
 			trimmed := strings.TrimSpace(next)
 			if after, ok := strings.CutPrefix(trimmed, "if:"); ok {
@@ -1031,9 +1422,9 @@ func TestWorkflowConditionReader(t *testing.T) {
 }
 
 func TestVulnscanUsesLocalTargetAndRunsOnMainGoModPush(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "vulnscan.yml"))
-	if !strings.Contains(text, "run: make vuln") {
-		t.Fatal("vulnscan must use make vuln so its local and CI invocations stay identical")
+	text := workflowText(t, "vulnscan.yml")
+	if !strings.Contains(text, "make vuln") || strings.Contains(text, "run: make vuln") {
+		t.Fatal("vulnscan must use make vuln (in its stamped block body) so its local and CI invocations stay identical")
 	}
 	if !strings.Contains(text, "push:") || !strings.Contains(text, "branches: [main]") {
 		t.Fatal("vulnscan must run on push to main, not only on pull requests and the weekly schedule")
@@ -1048,12 +1439,22 @@ func TestVulnscanUsesLocalTargetAndRunsOnMainGoModPush(t *testing.T) {
 // narrowed back to go.mod and go.sum fails here instead of leaving the weekly
 // run to read the change a week after it merged. Assembly is source the same
 // way, and the embedded prompt and rule texts are compiled in by go:embed
-// (`internal/prompt/prompt.go`, `compose.go`), so a prompt edit that starts
-// naming a call into a required module moves the verdict with no .go file
-// changed; ci.yml carries the go-version pin the Makefile holds to one
-// literal, so it is an input too. Narrowing any of them back out fails here.
+// (`internal/prompt/prompt.go` reads `prompts/*.md`, `compose.go` reads
+// `rules/*`), so a prompt edit that starts naming a call into a required
+// module moves the verdict with no .go file changed, and header.txt, the one
+// non-markdown rule file the `rules/*` embed compiles in, moves it the same
+// way: the filter names the directory rather than the markdown glob, so a
+// change to header.txt alone still triggers the scan. ci.yml carries the
+// go-version pin the Makefile holds to one literal, so it is an input too,
+// and the filter names the whole workflow directory: a new workflow carrying
+// a pin moves the scan's toolchain the same way, and a list naming only the
+// files that exist today narrows the scan by omission. `.go-version` carries
+// the same pin for local switchers (TestGoVersionPinMatchesCI holds it to
+// the Makefile's), so a bump there is a toolchain change the scan models
+// with no workflow or Makefile file touched. Narrowing any of them back out
+// fails here.
 func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "vulnscan.yml"))
+	text := workflowText(t, "vulnscan.yml")
 	_, after, ok := strings.Cut(text, "\non:")
 	if !ok {
 		t.Fatal("vulnscan.yml has no on: block")
@@ -1077,7 +1478,7 @@ func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 		if len(paths[want]) == 0 {
 			t.Fatalf("vulnscan.yml has no %s path filter, so what it scans is unread", want)
 		}
-		for _, path := range []string{"go.mod", "go.sum", "**/*.go", "**/*.s", "internal/prompt/prompts/*.md", "internal/prompt/rules/*.md", "Makefile", ".github/workflows/vulnscan.yml", ".github/workflows/ci.yml", ".github/workflows/release.yml"} {
+		for _, path := range []string{"go.mod", "go.sum", "**/*.go", "**/*.s", "internal/prompt/prompts/*.md", "internal/prompt/rules/*", "Makefile", ".go-version", ".github/workflows/*"} {
 			if !slices.Contains(paths[want], path) {
 				t.Errorf("vulnscan.yml %s paths are %v, which do not include %q: the scan reports vulnerabilities reachable from this code, so its inputs are the source as well as the manifests, and a filter over the manifests alone skips the change that starts calling a vulnerable symbol",
 					want, paths[want], path)
@@ -1086,8 +1487,198 @@ func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 	}
 }
 
-// The install script is the only path that puts a release binary on a user's
-// machine without going through `gauntlet update`, which verifies against
+// `make cover` keeps dist/coverage.log with the per-package times, but a file
+// written on a hosted runner dies with it: no step uploaded it, so no run's
+// times survived to read, and a failed or cancelled run kept none at all.
+// The upload runs on the one leg that runs cover, always, so failures keep
+// theirs; if-no-files-found warns because a run cancelled before cover
+// writes its log has no record, and that absence is the signal.
+//
+// The other five legs run `make test`, whose kept log is dist/test.log: an
+// upload covering only linux/sqlite left the macOS and bare/notoktop
+// configurations with no times at all, so a slow package there was invisible.
+// Both uploads run always and name their artifact by leg, because six legs
+// upload in parallel under one run and a shared name would collide.
+func TestCoverLogIsUploadedFromTheLegThatRunsCover(t *testing.T) {
+	text := workflowText(t, "ci.yml")
+	if !strings.Contains(text, "uses: actions/upload-artifact@") {
+		t.Fatal("ci.yml uploads no artifact, so the kept coverage log dies with its runner")
+	}
+	for _, want := range []string{
+		"if: always() && matrix.tags == 'sqlite' && runner.os == 'Linux'",
+		"path: dist/coverage.log",
+		"if: always() && !(matrix.tags == 'sqlite' && runner.os == 'Linux')",
+		"path: dist/test.log",
+		"if-no-files-found: warn",
+		"retention-days: 30",
+		"gate-timings-${{ github.run_id }}-${{ github.run_attempt }}-linux-sqlite",
+		"${{ runner.os }}-${{ matrix.tags || 'bare' }}",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("ci.yml gate-timings upload missing %q: the kept log must reach a record a later run can read, including on failure", want)
+		}
+	}
+	if n := strings.Count(text, "uses: actions/upload-artifact@"); n != 2 {
+		t.Errorf("ci.yml has %d upload-artifact steps, want 2 (cover leg and test legs)", n)
+	}
+	// The gate steps are block bodies (`started=$(date +%s)` around the make
+	// line) so each prints its wall time beside the make target's own
+	// elapsed stamp in the kept log: without one, `check` — the step with no
+	// kept log at all — leaves no start/elapsed a later run can compare.
+	// The make line must capture its status (`|| rc=$?`) and the body exit
+	// it after the echo: GitHub runs the body under `bash -e`, so a bare
+	// `make ...` line stops the body on failure and the elapsed lines
+	// below it never print — the failed run, whose time matters most,
+	// keeps no record. Pinned for every stamped step, ci.yml and
+	// vulnscan.yml alike (TestDistJobCrossCompilesEveryPlatformOnce counts
+	// the wall lines; this holds the failure path beside them).
+	for _, target := range []string{"make check", "make test TAGS=", "make cover TAGS=", "uvx ruff@", "uvx yamllint@", "make check-workflow-shell", "make check-readme-shell", "make site-check", "make smoke VERSION=ci", "test -s dist/sbom.json"} {
+		if !strings.Contains(text, "started=$(date +%s)") || !strings.Contains(text, target) {
+			t.Errorf("ci.yml gate step %q is not wrapped in a started/elapsed stamp", target)
+		}
+	}
+	testStampedStepsFailClosed(t, "ci.yml", text)
+	testStampedStepsFailClosed(t, "vulnscan.yml", workflowText(t, "vulnscan.yml"))
+	// A leg whose kept log never got written (cancelled before the suite)
+	// must say so in its own output: the upload's `warn` is the only line
+	// otherwise, and a reader of the leg sees a green cell with no record.
+	summary := strings.Index(text, "name: gate timings summary")
+	if summary < 0 {
+		t.Fatal("ci.yml has no gate timings summary step; a leg with no kept log prints nothing about the missing record")
+	}
+	if !strings.Contains(text, "no kept log on this leg") {
+		t.Error("ci.yml gate timings summary does not name the missing-log case in the leg's own output")
+	}
+	cover := strings.Index(text, "make cover TAGS=")
+	upload := strings.Index(text, "name: Upload gate timings (linux/sqlite)")
+	if cover < 0 || upload < 0 || upload < cover {
+		t.Fatal("ci.yml must upload the coverage log after the cover step that writes it")
+	}
+	// The test-leg upload must sit after the step that writes dist/test.log:
+	// an upload placed before `make test` reads a file that does not exist
+	// yet and warns over the gap.
+	test := strings.Index(text, "make test TAGS=")
+	testUpload := strings.Index(text, "name: Upload gate timings (test legs)")
+	if test < 0 || testUpload < 0 || testUpload < test {
+		t.Fatal("ci.yml must upload the test log after the make test step that writes it")
+	}
+	// The summary sits after both uploads, so its kept/missing line reads
+	// over the uploads that already ran; pin that it does not drift above
+	// them (where it would claim a log below that this leg never uploads).
+	if summary < cover || summary < testUpload {
+		t.Fatal("ci.yml gate timings summary must sit after the suite steps and both uploads")
+	}
+}
+
+// testStampedStepsFailClosed checks one workflow's stamped gate steps: each
+// `started=$(date +%s)` block must capture its work's status, print elapsed
+// after it, and exit that status, so a failing step still prints its time
+// (under `bash -e` a bare command line would stop the body before the echo).
+// The counts are pinned together, with captures counted per block rather
+// than per file: a multi-command body (the shell script lint) captures once
+// per command and guards each later command on the status so far, which is
+// the same fail-closed shape with more captures than stamps. A capture
+// outside a stamped block is the counted asymmetry the other way — an
+// unstamped step that set rc but never printed its elapsed — so the guard
+// requires each block to capture at least once and no capture to sit
+// outside a block, which holds however many jobs a future edit stamps.
+func testStampedStepsFailClosed(t *testing.T, name, text string) {
+	t.Helper()
+	stamps := strings.Count(text, "started=$(date +%s)")
+	exits := strings.Count(text, `exit "$rc"`)
+	if stamps == 0 {
+		t.Fatalf("%s has no stamped gate step, so its elapsed pin below covers nothing", name)
+	}
+	if exits != stamps {
+		t.Errorf("%s: %d stamped steps but %d `exit \"$rc\"` lines: every stamped step must print elapsed on failure too, then exit the captured status, or bash -e stops the body before the echo",
+			name, stamps, exits)
+	}
+	// A step whose whole work is one test carries no `|| rc=$?` capture:
+	// shellcheck reads `$?` after `||` on a condition as SC2319, so it
+	// sets rc itself (`if ! test ...; then rc=1; fi`), which is the same
+	// fail-closed shape. Either spelling counts as the capture, in a
+	// block and before the first one alike.
+	blocks := strings.Split(text, "started=$(date +%s)")
+	for i, block := range blocks[1:] {
+		if !strings.Contains(block, "|| rc=$?") && !strings.Contains(block, "then rc=1; fi") {
+			t.Errorf("%s: stamped step %d captures no status; a failure under bash -e stops its body before the elapsed echo", name, i+1)
+		}
+	}
+	if outside := strings.Count(blocks[0], "|| rc=$?") + strings.Count(blocks[0], "then rc=1; fi"); outside != 0 {
+		t.Errorf("%s: %d status capture(s) sit before the first stamped step, outside any stamped block; an unstamped step prints no elapsed", name, outside)
+	}
+}
+
+// The scripts job and the dist jobs' short steps are stamped like the Go
+// gate's long ones. Before this, the scripts job ran ruff, ty, yamllint,
+// both shell lints, the shell script lint, and site-check as one-line
+// `run:` steps with no start or elapsed anywhere, and `make smoke` plus
+// the sbom presence check in both dist jobs were one-liners too: a slow
+// or failing scripts leg kept no per-step time to read, and a smoke
+// failure printed no elapsed beside the artifacts/repro stamps around it.
+// Every gate step in ci.yml now leaves a start/wall line, on failure as
+// well as on success, and a one-line `run: make` or `run: uvx` left behind
+// is the shape that regresses it.
+func TestScriptsStepsAreStampedLikeTheGoGate(t *testing.T) {
+	text := workflowText(t, "ci.yml")
+	for _, want := range []string{
+		"scripts ruff check: wall",
+		"scripts ruff format: wall",
+		"scripts ty: wall",
+		"scripts yamllint: wall",
+		"scripts check-workflow-shell: wall",
+		"scripts check-readme-shell: wall",
+		"scripts shell lint: wall",
+		"scripts site-check: wall",
+		"smoke: wall",
+		"sbom check: wall",
+	} {
+		if n := strings.Count(text, want); want == "smoke: wall" || want == "sbom check: wall" {
+			if n != 2 {
+				t.Errorf("ci.yml has %d %q lines, want 2 (dist and repro-macos)", n, want)
+			}
+		} else if n != 1 {
+			t.Errorf("ci.yml has %d %q lines, want 1 (scripts job)", n, want)
+		}
+	}
+	for _, bare := range []string{
+		"run: make smoke",
+		"run: make site-check",
+		"run: make check-workflow-shell",
+		"run: make check-readme-shell",
+		"run: uvx ruff",
+		"run: uvx yamllint",
+		"run: test -s dist/sbom.json",
+	} {
+		if strings.Contains(text, bare) {
+			t.Errorf("ci.yml still runs %q unstamped: a one-line gate step prints no start/elapsed on failure", bare)
+		}
+	}
+	// The shell script lint folds its commands into `rc` by hand: a bare
+	// `exit 1` on the node drift would stop before the elapsed echo, and a
+	// later `node --check` under a failed shellcheck would mask the first
+	// failure. Pin the fold: drift sets `rc=1`, each check runs only while
+	// `rc` is still 0, and the one exit is the captured status.
+	scr, ok := workflowJob(text, "scripts")
+	if !ok {
+		t.Fatal("ci.yml has no scripts job")
+	}
+	for _, want := range []string{
+		"rc=1\n",
+		`node --check examples/zcode/macos/zcode-keyring.cjs || rc=$?`,
+		"scripts shell lint: wall",
+	} {
+		if !strings.Contains(scr, want) {
+			t.Errorf("ci.yml scripts shell lint step missing %q: its failure must still print elapsed and exit the captured status", want)
+		}
+	}
+	if strings.Contains(scr, "exit 1\n") {
+		t.Error("ci.yml scripts shell lint step still exits early on node drift, before its elapsed line")
+	}
+}
+
+// The install script is the only path that puts a release binary
+// on a user's machine without going through `gauntlet update`, which verifies against
 // checksums.txt. Every release ships that file, so the script must too, and
 // must verify before the binary is made executable.
 func TestReadmeInstallVerifiesReleaseChecksum(t *testing.T) {
@@ -1143,7 +1734,7 @@ func TestReadmeInstallVerifiesReleaseChecksum(t *testing.T) {
 // release job asks for one: the permissions that sign it, the pinned action,
 // and the checksums it covers.
 func TestReleaseAttestsBuildProvenance(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	for _, want := range []string{
 		"id-token: write",
 		"attestations: write",
@@ -1167,7 +1758,7 @@ func TestReleaseAttestsBuildProvenance(t *testing.T) {
 }
 
 func TestReleaseSmokeTestsSbom(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	if !strings.Contains(text, "test -s dist/sbom.json") {
 		t.Fatal("release job smoke test must verify dist/sbom.json is non-empty before publication")
 	}
@@ -1190,7 +1781,7 @@ func TestReleaseSmokeTestsSbom(t *testing.T) {
 // status the next line discards reports success over checksums that never
 // matched, and the attest step then signs the binaries nothing checked.
 func TestReleaseVerifiesChecksumsWithTheSamePairItWritesThem(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "release.yml"))
+	text := workflowText(t, "release.yml")
 	_, step, ok := strings.Cut(text, "- name: Smoke-test what would be published\n")
 	if !ok {
 		t.Fatal("release.yml has no smoke-test step")
@@ -1216,8 +1807,7 @@ func TestReleaseVerifiesChecksumsWithTheSamePairItWritesThem(t *testing.T) {
 	// `sha256sum -c checksums.txt` outside that branch is the defect: it runs
 	// whatever coreutils happens to be there, and a host without it stops the
 	// release over checksums that are fine.
-	guarded := regexp.MustCompile(`(?s)if command -v sha256sum[^\n]*\n[^\n]*sha256sum -c checksums\.txt[^\n]*\n\s*else`)
-	if !guarded.MatchString(body) {
+	if !sha256Guarded.MatchString(body) {
 		t.Error("release smoke test must call sha256sum -c checksums.txt inside the command -v branch, or a host without coreutils cannot run it")
 	}
 }

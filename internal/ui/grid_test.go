@@ -55,7 +55,10 @@ func TestGridKeepsItsLastReviewForTheMoreCell(t *testing.T) {
 			"also carries the count of whatever does not fit", gridH, rows)
 	}
 	full := stripANSI(m.renderGrid(inner, rows))
-	if strings.Contains(full, "+") {
+	// The "+N more" cell's shape, not a bare "+": the panel legitimately
+	// carries "+" in tallies (for example "+12 lines"), so a one-character check
+	// both false-fails on a tally and, inverted, would pass a mangled count.
+	if strings.Contains(full, " more") {
 		t.Fatalf("a panel with room for every review announced a count it has none of:\n%s", full)
 	}
 	for _, name := range m.order {
@@ -73,10 +76,10 @@ func TestGridKeepsItsLastReviewForTheMoreCell(t *testing.T) {
 				dropped = true
 			}
 		}
-		if dropped && !strings.Contains(drawn, "more") {
+		if dropped && !strings.Contains(drawn, " more") {
 			t.Fatalf("at %d columns the panel dropped reviews and named none:\n%s", w, drawn)
 		}
-		if strings.Contains(drawn, "more") && !dropped {
+		if strings.Contains(drawn, " more") && !dropped {
 			t.Fatalf("at %d columns the panel announced a count it has none of:\n%s", w, drawn)
 		}
 	}
@@ -115,5 +118,16 @@ func TestGridCountDoesNotCutNames(t *testing.T) {
 	}
 	if grid := stripANSI(m.renderGrid(200, 4)); !strings.Contains(grid, reviewShort(longest)+" ×12") {
 		t.Fatalf("the longest name lost characters to its count:\n%s", grid)
+	}
+}
+
+// A panel with no rows draws nothing rather than slicing names at
+// capacity-1 = -1.
+func TestGridZeroHeightDrawsNothing(t *testing.T) {
+	m := newModel(demoConfig())
+	for _, h := range []int{0, -1} {
+		if got := m.renderGrid(100, h); got != "" {
+			t.Fatalf("renderGrid(100, %d) = %q, want empty", h, got)
+		}
 	}
 }

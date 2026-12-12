@@ -62,6 +62,7 @@ func TestBackoffReplaysFromTheSeed(t *testing.T) {
 	}
 
 	r1, r2 := build(11), build(11)
+	baseDelay, maxDelay := retryDelays()
 	for _, review := range []string{"aa-review", "zz-review"} {
 		for attempt := range 3 {
 			d1 := r1.backoff(review, attempt)
@@ -69,9 +70,26 @@ func TestBackoffReplaysFromTheSeed(t *testing.T) {
 				t.Fatalf("backoff(%s, %d) differs between seeded runners: %s",
 					review, attempt, d1)
 			}
-			if d1 < retryBaseDelay/2 || d1 > retryBaseDelay<<attempt {
+			// The ceiling is min(base<<attempt, maxDelay) computed by
+			// doubling under the cap: a bare shift wraps negative at
+			// attempt 31 for the 5s base (5s<<31 < 0), which would read a
+			// correct capped wait as out of range. Doubling here mirrors
+			// backoff's own growth without the wrap. Reads go through
+			// retryDelays: a plain read of retryBaseDelay would race a
+			// concurrent setRetryDelays under retryDelayMu.
+			ceiling := baseDelay
+			for range attempt {
+				if ceiling >= maxDelay {
+					break
+				}
+				ceiling += ceiling
+			}
+			if ceiling > maxDelay {
+				ceiling = maxDelay
+			}
+			if d1 < baseDelay/2 || d1 > ceiling {
 				t.Fatalf("backoff(%s, %d) = %s outside [%s, %s]",
-					review, attempt, d1, retryBaseDelay/2, retryBaseDelay<<attempt)
+					review, attempt, d1, baseDelay/2, ceiling)
 			}
 		}
 	}
@@ -79,9 +97,9 @@ func TestBackoffReplaysFromTheSeed(t *testing.T) {
 		r1.backoff("zz-review", 0) == r1.backoff("qq-review", 0) {
 		t.Fatal("distinct reviews all drew identical jitter; keys are not mixing")
 	}
-	if d := r1.backoff("aa-review", -1); d < retryBaseDelay/2 || d > retryBaseDelay {
+	if d := r1.backoff("aa-review", -1); d < baseDelay/2 || d > baseDelay {
 		t.Fatalf("backoff with negative attempt = %s, want within [%s, %s]",
-			d, retryBaseDelay/2, retryBaseDelay)
+			d, baseDelay/2, baseDelay)
 	}
 }
 
@@ -112,6 +130,24 @@ func TestSeedOrClock(t *testing.T) {
 	clock := func() time.Time { return fixed }
 	if got := SeedOrClock(0, clock); got != uint64(fixed.UnixNano()) {
 		t.Fatalf("SeedOrClock from clock = %d, want %d", got, fixed.UnixNano())
+	}
+
+	// A pre-epoch clock folds the sign away injectively: -1ns maps into
+	// the top half, and distinct pre-epoch instants stay distinct, so a
+	// stepped-back wall clock never collides with a post-epoch seed or
+	// with another pre-epoch instant. MinInt64 would overflow a naive
+	// -n negation; the -(n+1) form keeps it in range.
+	preEpoch := func(ns int64) func() time.Time {
+		return func() time.Time { return time.Unix(0, ns) }
+	}
+	if got, want := SeedOrClock(0, preEpoch(-1)), uint64(1)<<63; got != want {
+		t.Fatalf("SeedOrClock(pre-epoch -1ns) = %d, want %d", got, want)
+	}
+	if a, b := SeedOrClock(0, preEpoch(-1)), SeedOrClock(0, preEpoch(-2)); a == b {
+		t.Fatalf("SeedOrClock pre-epoch -1ns and -2ns collide at %d", a)
+	}
+	if got := SeedOrClock(0, preEpoch(math.MinInt64)); got == 0 {
+		t.Fatal("SeedOrClock at MinInt64ns returned 0, the unset sentinel")
 	}
 
 	// Zero UnixNano falls back to 1 (seed 0 means unset).

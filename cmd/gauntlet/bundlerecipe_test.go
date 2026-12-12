@@ -60,7 +60,7 @@ func bundleRecipe(t *testing.T) string {
 // restored repository to hold it the way the runner reads a review back.
 func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is required")
+		t.Fatal("git is required: a skipped gate reads as a passed archive drill")
 	}
 	dir := t.TempDir()
 	repo, run := gitRepo(t, "package main\n")
@@ -75,7 +75,7 @@ func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 	}
 	run("add", "-A")
 	run("commit", "-qm", "perf: the review the merge did not carry")
-	head := strings.TrimSpace(run2(t, repo, "rev-parse", "HEAD"))
+	head := strings.TrimSpace(runGitIn(t, repo, "rev-parse", "HEAD"))
 	run("checkout", "-q", "main")
 	// A --jobs-target landing parked while main stayed checked out: the tip
 	// is on the side ref only, so a restore that drops that ref loses the
@@ -88,13 +88,13 @@ func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 	}
 	run("add", "-A")
 	run("commit", "-qm", "perf: landed beside the checked-out branch")
-	parkedHead := strings.TrimSpace(run2(t, repo, "rev-parse", "HEAD"))
+	parkedHead := strings.TrimSpace(runGitIn(t, repo, "rev-parse", "HEAD"))
 	run("update-ref", parkedRef, parkedHead)
 	run("checkout", "-q", "main")
 	run("branch", "-qD", "landed-work")
 	// The branch is a name and a commit; nothing on main carries the work, so a
 	// restore that loses the branch loses the review itself.
-	if strings.Contains(run2(t, repo, "cat-file", "-p", "main"), "reviewed") {
+	if strings.Contains(runGitIn(t, repo, "cat-file", "-p", "main"), "reviewed") {
 		t.Fatal("the fixture put the review on main, so losing the branch loses nothing")
 	}
 
@@ -110,7 +110,7 @@ func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 	if err := os.MkdirAll(broken, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	run2(t, broken, "init", "-q")
+	runGitIn(t, broken, "init", "-q")
 	if out, err := exec.CommandContext(t.Context(), "sh", "-c", bundleRecipeFor(t, broken, bundle, filepath.Join(dir, "never"))).CombinedOutput(); err == nil {
 		t.Fatalf("a bundle create that failed reported success:\n%s", out)
 	}
@@ -128,17 +128,16 @@ func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 	// The bundle has to hold the lane branch and the parked jobs-target ref.
 	// Without this the failures below read as restore problems when they are
 	// create problems.
-	if out := run2(t, dir, "bundle", "list-heads", bundle); !strings.Contains(out, "refs/heads/"+branch) {
-		t.Fatalf("the bundle does not hold the unlanded review branch %s:\n%s", branch, out)
-	}
-	if out := run2(t, dir, "bundle", "list-heads", bundle); !strings.Contains(out, parkedRef) {
-		t.Fatalf("the bundle does not hold the parked jobs-target ref %s:\n%s", parkedRef, out)
+	if heads := runGitIn(t, dir, "bundle", "list-heads", bundle); !strings.Contains(heads, "refs/heads/"+branch) {
+		t.Fatalf("the bundle does not hold the unlanded review branch %s:\n%s", branch, heads)
+	} else if !strings.Contains(heads, parkedRef) {
+		t.Fatalf("the bundle does not hold the parked jobs-target ref %s:\n%s", parkedRef, heads)
 	}
 
 	// And the restored repository has to hold it where the runner looks for it:
 	// a local branch, not a remote-tracking ref, because LaneBranches and the
 	// merge step both read refs/heads/gauntlet/.
-	names := run2(t, restored, "for-each-ref", "--format=%(refname)", "refs/heads")
+	names := runGitIn(t, restored, "for-each-ref", "--format=%(refname)", "refs/heads")
 	if !strings.Contains(names, "refs/heads/"+branch) {
 		// Fatal rather than reported and continued: the two assertions below
 		// read that same branch, so continuing turns one finding into three
@@ -147,12 +146,12 @@ func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 			"the commits came back as remote-tracking refs, so doctor cannot name them "+
 			"and the next run cannot merge them:\n%s", branch, names)
 	}
-	if got := strings.TrimSpace(run2(t, restored, "rev-parse", "refs/heads/"+branch)); got != head {
+	if got := strings.TrimSpace(runGitIn(t, restored, "rev-parse", "refs/heads/"+branch)); got != head {
 		t.Errorf("the restored branch is at %s, the review commit was %s", got, head)
 	}
 	// The content, not just the ref: a branch pointing at a commit whose tree
 	// lost the file is a restore that read back and recovered nothing.
-	if !strings.Contains(run2(t, restored, "cat-file", "-p", "refs/heads/"+branch+":review.go"),
+	if !strings.Contains(runGitIn(t, restored, "cat-file", "-p", "refs/heads/"+branch+":review.go"),
 		"the review that did not land") {
 		t.Errorf("the restored review branch does not carry the review's content")
 	}
@@ -160,10 +159,10 @@ func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 	// with its content: `git clone` alone drops refs outside refs/heads/, so
 	// only the fetch mapping restores it, and refs/heads/main alone would
 	// hide the loss behind a branch that looks restored.
-	if got := strings.TrimSpace(run2(t, restored, "rev-parse", parkedRef)); got != parkedHead {
+	if got := strings.TrimSpace(runGitIn(t, restored, "rev-parse", parkedRef)); got != parkedHead {
 		t.Errorf("the restored repository has %s at %s, the parked landing was %s", parkedRef, got, parkedHead)
 	}
-	if !strings.Contains(run2(t, restored, "cat-file", "-p", parkedRef+":landed.go"),
+	if !strings.Contains(runGitIn(t, restored, "cat-file", "-p", parkedRef+":landed.go"),
 		"landed beside the checked-out branch") {
 		t.Errorf("the restored parked landing does not carry its content")
 	}
@@ -176,7 +175,7 @@ func TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches(t *testing.T) {
 // a drill taken once and fail the first scheduled copy after it.
 func TestBundleRecipeRunsTwiceOverTheSamePaths(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is required")
+		t.Fatal("git is required: a skipped gate reads as a passed archive drill")
 	}
 	dir := t.TempDir()
 	repo, run := gitRepo(t, "package main\n")
@@ -214,10 +213,10 @@ func bundleRecipeFor(t *testing.T, repo, bundle, restored string) string {
 	return recipe
 }
 
-// run2 runs one git command in a directory and returns its output, failing the
-// test when it does not succeed. gitRepo's runner takes no directory, and the
-// restored repository is a different tree from the one under test.
-func run2(t *testing.T, dir string, args ...string) string {
+// runGitIn runs one git command in a directory and returns its output.
+// gitRepo's runner takes no directory, and the restored repository is a
+// different tree from the one under test.
+func runGitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
@@ -228,13 +227,18 @@ func run2(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
-// partialsBesideBundle lists the temporaries and locks the bundle recipe left
-// beside a bundle, the shapes a killed or failed job leaves behind.
-func partialsBesideBundle(t *testing.T, bundle string) []string {
+// partialsBeside lists the temporaries the recipe left next to a
+// destination, the shapes a killed or failed job leaves behind. Suffixes
+// are glob tails appended to dest; the default is the one per-job
+// temporary shape.
+func partialsBeside(t *testing.T, dest string, suffixes ...string) []string {
 	t.Helper()
 	var out []string
-	for _, pattern := range []string{bundle + ".*.partial", bundle + ".*.partial.lock"} {
-		matches, err := filepath.Glob(pattern)
+	if len(suffixes) == 0 {
+		suffixes = []string{".*.partial"}
+	}
+	for _, suffix := range suffixes {
+		matches, err := filepath.Glob(dest + suffix)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -254,7 +258,7 @@ func partialsBesideBundle(t *testing.T, bundle string) []string {
 // requires the previous bundle untouched and no lock on the destination.
 func TestBundleRecipeKeepsTheLastGoodBundle(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is required")
+		t.Fatal("git is required: a skipped gate reads as a passed archive drill")
 	}
 	dir := t.TempDir()
 	repo, _ := gitRepo(t, "package main\n")
@@ -270,10 +274,10 @@ func TestBundleRecipeKeepsTheLastGoodBundle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the recipe wrote no bundle: %v", err)
 	}
-	if out := run2(t, repo, "bundle", "verify", bundle); !strings.Contains(out, "is okay") {
+	if out := runGitIn(t, repo, "bundle", "verify", bundle); !strings.Contains(out, "is okay") {
 		t.Fatalf("the first bundle does not verify: %s", out)
 	}
-	if left := partialsBesideBundle(t, bundle); len(left) != 0 {
+	if left := partialsBeside(t, bundle, ".*.partial", ".*.partial.lock"); len(left) != 0 {
 		t.Errorf("the successful run left %v beside the bundle", left)
 	}
 
@@ -318,7 +322,7 @@ func TestBundleRecipeKeepsTheLastGoodBundle(t *testing.T) {
 	}
 	// Nothing half-written, and in particular no lock on the destination
 	// itself, is left where a later run has to clear it by hand.
-	if left := partialsBesideBundle(t, bundle); len(left) != 0 {
+	if left := partialsBeside(t, bundle, ".*.partial", ".*.partial.lock"); len(left) != 0 {
 		t.Errorf("the failed run left %v beside the bundle", left)
 	}
 	if _, err := os.Stat(bundle + ".lock"); err == nil {
@@ -335,7 +339,7 @@ func TestBundleRecipeKeepsTheLastGoodBundle(t *testing.T) {
 // rename never happens and the previous bundle is untouched.
 func TestBundleRecipeRefusesAnUnrecordedBundle(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is required")
+		t.Fatal("git is required: a skipped gate reads as a passed archive drill")
 	}
 	dir := t.TempDir()
 	repo, _ := gitRepo(t, "package main\n")
@@ -374,7 +378,7 @@ func TestBundleRecipeRefusesAnUnrecordedBundle(t *testing.T) {
 	if string(after) != string(good) {
 		t.Fatal("an unrecorded bundle replaced the previous good copy")
 	}
-	if left := partialsBesideBundle(t, bundle); len(left) != 0 {
+	if left := partialsBeside(t, bundle, ".*.partial", ".*.partial.lock"); len(left) != 0 {
 		t.Errorf("the failed record left %v beside the bundle", left)
 	}
 }

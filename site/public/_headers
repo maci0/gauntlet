@@ -16,11 +16,41 @@
 # screenshot and the marks are overwritten in place under stable names,
 # so an immutable entry would serve a stale picture until the browser's
 # own expiry. Paths are named explicitly, so a new asset added to
-# site/public needs its own block rather than matching by extension.
+# site/public needs its own block rather than matching by extension. The
+# document needs both spellings: visitors request `/`, and a rule naming
+# only `/index.html` does not match that path, so the entry page would
+# serve with the platform default instead of this policy.
 /index.html
   Cache-Control: public, max-age=0, must-revalidate
 
+/
+  Cache-Control: public, max-age=0, must-revalidate
+
 /dashboard.png
+  Cache-Control: public, max-age=3600
+
+/dashboard-928.png
+  Cache-Control: public, max-age=3600
+
+/dashboard-1856.png
+  Cache-Control: public, max-age=3600
+
+/dashboard.webp
+  Cache-Control: public, max-age=3600
+
+/dashboard-928.webp
+  Cache-Control: public, max-age=3600
+
+/dashboard-1856.webp
+  Cache-Control: public, max-age=3600
+
+/dashboard.avif
+  Cache-Control: public, max-age=3600
+
+/dashboard-928.avif
+  Cache-Control: public, max-age=3600
+
+/dashboard-1856.avif
   Cache-Control: public, max-age=3600
 
 /logo-dark.svg

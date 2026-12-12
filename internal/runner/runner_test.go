@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/gauntlet/internal/gitx"
 	"github.com/maci0/gauntlet/internal/prompt"
 )
 
@@ -1118,19 +1121,49 @@ func TestLockNoteAndReleaseDoNotRace(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
+	var notes atomic.Int64
+	// Release waits for a rendezvous, not a 1ms sleep: on a loaded host
+	// the sleep can fire before any Note runs, and the test then passes
+	// (race detector sees no overlap) having exercised nothing it
+	// claims. The overlap is real only once at least one Note is in
+	// flight when Release contends for mu.
+	noteInFlight := make(chan struct{})
+	var noteOnce sync.Once
 	for range 8 {
 		wg.Go(func() {
 			for range 50 {
+				noteOnce.Do(func() { close(noteInFlight) })
+				notes.Add(1)
 				lock.Note("running a-review")
 			}
 		})
 	}
 	wg.Go(func() {
-		time.Sleep(time.Millisecond)
+		<-noteInFlight
 		lock.Release()
 	})
 	wg.Wait()
 	lock.Release()
+	if notes.Load() == 0 {
+		t.Fatal("no Note ran: the release overlapped nothing")
+	}
+	if lock.fd != -1 {
+		t.Fatalf("lock fd = %d after Release, want -1 (released)", lock.fd)
+	}
+	data, err := os.ReadFile(LockPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("lock file = %q after Release, want empty (note cleared)", data)
+	}
+	// Re-acquire must succeed: Release dropped the flock and freed the
+	// registry slot, so a successor is not refused by a stale holder.
+	again, err := Acquire(LockPath(dir))
+	if err != nil {
+		t.Fatalf("re-acquire after Release failed: %v", err)
+	}
+	again.Release()
 }
 
 // A review whose agent dies once is rerun on the same agent after a wait, and
@@ -1150,9 +1183,9 @@ echo "RESULT: no-changes"`)
 
 	cfg := baseConfig(t, repo, set, []string{"sec-review"}, bin)
 	cfg.Retries = 2
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 	r, got := runRecorded(t, cfg)
 
 	if c := r.Stats().Counts(); c.OK != 1 || c.Failures() != 0 {
@@ -1238,9 +1271,9 @@ func TestReviewEventsCarryThePromptFingerprint(t *testing.T) {
 }
 
 func TestRetryStopsAtRuntimeBudget(t *testing.T) {
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 
 	for _, tc := range []struct {
 		name          string
@@ -1304,9 +1337,9 @@ func TestRetryStopsAtRuntimeBudget(t *testing.T) {
 }
 
 func TestRetryWithoutSnapshotDoesNotRepeatWrites(t *testing.T) {
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 
 	for _, fallback := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fallback=%t", fallback), func(t *testing.T) {
@@ -1346,9 +1379,9 @@ exit 1`)
 // hang rather than report: finishing at all is the assertion, and the waits
 // it asked for are the seeded ones.
 func TestRetryBackoffWaitsOnTheBusClock(t *testing.T) {
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Hour
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Hour, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 
 	repo := testRepo(t)
 	set, _ := promptSet(t, "sec-review")
@@ -1387,9 +1420,9 @@ func TestRetryBackoffWaitsOnTheBusClock(t *testing.T) {
 // cancel is what ended the review, so recording the attempt's own failure
 // would count an operator quit as a review the repository did not pass.
 func TestReviewCanceledDuringRetryBackoffIsInterrupted(t *testing.T) {
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Hour
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Hour, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 
 	repo := testRepo(t)
 	set, _ := promptSet(t, "sec-review")
@@ -1514,9 +1547,9 @@ exit 1`)
 	cfg := baseConfig(t, repo, set, []string{"sec-review"}, bin)
 	cfg.Jobs = 2
 	cfg.Retries = 2
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 	r := runQuiet(t, cfg)
 
 	if c := r.Stats().Counts(); c.OK != 1 || c.Failures() != 0 {
@@ -1580,9 +1613,9 @@ exit 1`)
 
 	cfg := baseConfig(t, repo, set, []string{"sec-review"}, bin)
 	cfg.Retries = 2
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 	r := runQuiet(t, cfg)
 
 	if c := r.Stats().Counts(); c.OK != 1 || c.Failures() != 0 {
@@ -1644,9 +1677,9 @@ echo "RESULT: no-changes"`)
 	cfg := baseConfig(t, repo, set, []string{"a-review", "b-review"}, bin)
 	cfg.ContinueSessions = true
 	cfg.Retries = 2
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 	// ResumeQueue pins the order: schedule() shuffles otherwise, and the
 	// assertion is that b-review's first try resumes a-review's session.
 	cfg.ResumeQueue = []string{"a-review", "b-review"}
@@ -2753,9 +2786,9 @@ echo "RESULT: changed=1"`)
 // journal has to be able to pair every review_end with the review_start it
 // closes, which it cannot when the count restarts at one.
 func TestFallbackContinuesTheAttemptSequence(t *testing.T) {
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 
 	dir := testRepo(t)
 	set, _ := promptSet(t, "sec-review")
@@ -2798,9 +2831,9 @@ exit 1`)
 // retry on the same agent is that shape, and the fallback above is the other
 // one, so the documented rule is pinned here for the same-agent case.
 func TestRetriedAttemptPublishesASupersededStart(t *testing.T) {
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 
 	dir := testRepo(t)
 	set, _ := promptSet(t, "sec-review")
@@ -3046,5 +3079,89 @@ echo "RESULT: $(git diff --stat | tail -1)"`)
 	if refs := git(t, "for-each-ref", "--format=%(refname)",
 		"refs/heads/gauntlet", "refs/heads/review"); refs != "" {
 		t.Errorf("a lane or review branch survived the run:\n%s", refs)
+	}
+}
+
+// A leader that panics listing or cutting must still retire its in-flight
+// cut and wake its waiters: a waiter parked on done with a Background
+// context hangs forever otherwise. The panic re-raises in the leader. A
+// nil worktree makes the leader's listing dereference panic, which is
+// the injection and needs no git.
+func TestSplitScopeLeaderPanicWakesWaiters(t *testing.T) {
+	r := &Runner{bus: NewBus(), st: &Stats{}}
+	key := splitKey{"sec-review", 1}
+	cut, leader := claimCut(r, key)
+	if !leader {
+		t.Fatal("premise broken: no leader claimed")
+	}
+	waiterErr := make(chan error, 1)
+	go func() {
+		_, err := r.splitScope(context.Background(), &gitx.Worktree{Dir: t.TempDir()},
+			laneItem{review: "sec-review", loop: 1, part: 2, parts: 2})
+		waiterErr <- err
+	}()
+	// Park the waiter on the claimed cut, then retire it the way the
+	// leader panic path does: shared err first, then end, then close.
+	// splitInflight already holds the leader's entry, so polling it
+	// cannot tell a parked waiter from the claim itself, and a fixed
+	// 50ms sleep races the goroutine reaching <-done on a loaded host:
+	// if endCut+close run first, the waiter misses the claim, becomes a
+	// second leader, and lists instead of reading the shared error.
+	// Poll goroutine stacks for a splitScope frame blocked on a channel
+	// receive — the only state that proves it parked.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		parked := false
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		for n == len(buf) {
+			buf = make([]byte, 2*len(buf))
+			n = runtime.Stack(buf, true)
+		}
+		stacks := string(buf[:n])
+		for block := range strings.SplitSeq(stacks, "\n\n") {
+			if strings.Contains(block, "splitScope") && (strings.Contains(block, "chan receive") || strings.Contains(block, "[select]:")) {
+				parked = true
+				break
+			}
+		}
+		if parked {
+			break
+		}
+		select {
+		case err := <-waiterErr:
+			t.Fatalf("waiter left splitScope before parking on the claimed cut: %v", err)
+		case <-time.After(time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the waiter never parked on the claimed cut; stacks:\n%s", stacks[:min(len(stacks), 4096)])
+		}
+	}
+	cut.err = errors.New("split cut panicked: injected")
+	endCut(r, key, cut)
+	close(cut.done)
+	select {
+	case err := <-waiterErr:
+		if err == nil || !strings.Contains(err.Error(), "split cut panicked") {
+			t.Fatalf("waiter err = %v, want the shared panic error", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the waiter never woke")
+	}
+	r2 := &Runner{bus: NewBus(), st: &Stats{}}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the leader's panic was swallowed")
+			}
+		}()
+		_, _ = r2.splitScope(context.Background(), nil,
+			laneItem{review: "sec-review", loop: 1, part: 1, parts: 2})
+	}()
+	splitInflight.Lock()
+	left := splitInflight.byRunner[r2]
+	splitInflight.Unlock()
+	if len(left) != 0 {
+		t.Fatalf("in-flight entries survived the panicking leader: %v", left)
 	}
 }

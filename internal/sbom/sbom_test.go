@@ -142,12 +142,28 @@ func TestFromBinaryReadsBuildInfo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mainPath, _, err := FromBinary(self)
+	mainPath, mods, err := FromBinary(self)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if mainPath != "github.com/maci0/gauntlet" {
 		t.Errorf("main module is %q, want github.com/maci0/gauntlet", mainPath)
+	}
+	// The module list is the inventory's payload, so it is checked
+	// against the build info the compiler stamped in rather than
+	// discarded: this test binary links no third-party module (see
+	// cmd/sbom/main_test.go), so the honest expectation is an exact
+	// match with ReadBuildInfo's Deps — empty — and any entry must be
+	// well-formed. Discarding mods passed every breakage in the loop
+	// in FromBinary, including not following a replace; the replaced
+	// and nil cases are pinned in TestModulesOfFollowsReplaceAndSkipsNil.
+	for _, m := range mods {
+		if m.Path == "" || m.Version == "" {
+			t.Errorf("module with empty path or version: %+v", m)
+		}
+		if m.Path == mainPath {
+			t.Errorf("main module listed among dependencies: %+v", m)
+		}
 	}
 }
 

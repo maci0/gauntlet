@@ -12,7 +12,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
@@ -78,7 +80,12 @@ func (r *Runner) pinJobsTarget(ctx context.Context) error {
 	if err := r.repo.ValidateBranchName(ctx, branch); err != nil {
 		return fmt.Errorf("--jobs-target: %w", err)
 	}
+	// Under r.mu, which guards every cfg mutation a live run makes: a
+	// checkpoint goroutine reads cfg.JobsTarget through JobsTarget while
+	// lanes run, and this assignment must not tear against that read.
+	r.mu.Lock()
 	r.cfg.JobsTarget = branch
+	r.mu.Unlock()
 	if _, err := r.repo.Tip(ctx, "refs/heads/"+branch); err != nil {
 		return fmt.Errorf("--jobs-target: cannot read local branch %q: %w", branch, err)
 	}
@@ -143,15 +150,33 @@ func (r *Runner) schedule(loopNo int) []string {
 }
 
 // order is schedule without the queue: the reviews of loopNo in run order.
+// It consumes (and clears) the resume queue, so callers hold pendingMu:
+// lane goroutines open loops under it, and the in-place loop path reaches
+// order only from schedule on its own goroutine, but the field itself has
+// no other guard.
 func (r *Runner) order(loopNo int) []string {
-	if len(r.resume) > 0 {
-		order := r.resume
-		r.resume = nil
-		return order
+	r.pendingMu.Lock()
+	resume := r.resume
+	r.resume = nil
+	r.pendingMu.Unlock()
+	if len(resume) > 0 {
+		return resume
 	}
 	order := append([]string(nil), r.cfg.Reviews...)
+	// The draw key is "shuffle\x00<loop>\x00<i>": the prefix and loop number
+	// are fixed for the whole shuffle, so they are built once here and only
+	// the per-step index is formatted. fmt.Sprintf per element allocated a
+	// fresh string per Fisher-Yates step (and the append above is the one
+	// allocation the shuffle needs); the key bytes fed to drawIndex are
+	// identical, so a seeded run replays exactly.
+	keyPrefix := "shuffle\x00" + strconv.Itoa(r.stackPass(loopNo)) + "\x00"
+	// A reused scratch buffer sized for prefix plus the longest index:
+	// append reuses it across steps instead of allocating per step, and
+	// the string conversion is the one allocation drawIndex's string key
+	// needs (fmt.Sprintf also boxed both ints through its format engine).
+	keyBuf := make([]byte, 0, len(keyPrefix)+20)
 	for i := len(order) - 1; i > 0; i-- {
-		key := fmt.Sprintf("shuffle\x00%d\x00%d", r.cfg.ResumeLoops+loopNo, i)
+		key := string(strconv.AppendInt(append(keyBuf[:0], keyPrefix...), int64(i), 10))
 		j := drawIndex(r.seed, key, i+1)
 		order[i], order[j] = order[j], order[i]
 	}
@@ -191,6 +216,11 @@ func (r *Runner) takeNext() (queued, bool) {
 		return queued{}, false
 	}
 	next := r.pending[0]
+	// Clear the slot so the queue keeps no reference to a taken name, then
+	// slide: reslicing alone leaves every popped head retained in the
+	// backing array until setPending reuses it (the taken slice holds the
+	// same strings, so this is hygiene, not a leak fix).
+	r.pending[0] = queued{}
 	r.pending = r.pending[1:]
 	r.taken = append(r.taken, next)
 	return next, true
@@ -204,7 +234,11 @@ func (r *Runner) setPending(names []string) {
 	r.pending = slices.Grow(r.pending[:0], len(names))[:0]
 	for _, name := range names {
 		r.pending = append(r.pending, queued{review: name, seq: r.queueSeq})
-		r.queueSeq++
+		// Saturate instead of wrapping: a wrapped seq reissues an identity
+		// a stale taken entry still carries.
+		if r.queueSeq < math.MaxInt {
+			r.queueSeq++
+		}
 	}
 	r.pendingMu.Unlock()
 }
@@ -227,14 +261,34 @@ func (r *Runner) rememberStackHead(branch, tip string, published int) {
 
 // stackPass is the 1-based stacked pass a loop number belongs to, counting
 // loops a predecessor already finished so branch names stay stable across a
-// hot reload.
-func (r *Runner) stackPass(loopNo int) int { return r.cfg.ResumeLoops + loopNo }
+// hot reload. It saturates at math.MaxInt rather than wrapping negative:
+// ResumeLoops comes from a handoff read back from disk, so a corrupt or
+// planted MaxInt would otherwise wrap loop 1 to MinInt, colliding with a
+// fresh run's keys and naming stacked branches for a negative pass no run
+// reached. Ordinary values are the plain sum, which the seeded schedule
+// keys its shuffles on.
+func (r *Runner) stackPass(loopNo int) int {
+	if loopNo > 0 && r.cfg.ResumeLoops > math.MaxInt-loopNo {
+		return math.MaxInt
+	}
+	if loopNo < 0 && r.cfg.ResumeLoops < math.MinInt-loopNo {
+		return math.MinInt
+	}
+	return r.cfg.ResumeLoops + loopNo
+}
 
 // pickAgent samples an agent from the pool, skipping any the caller excluded
 // (a previous attempt at the same review). The sample is keyed by review
 // name, so lanes running concurrently cannot change each other's draws and a
 // seeded run replays regardless of scheduling.
 func (r *Runner) pickAgent(review string, exclude map[agent.Spec]bool) agent.Spec {
+	// Pick in place over the pool without materializing it: the draw
+	// index is over the eligible list, so nth eligible is the pick.
+	// Exclusions are rare (a retry), so the common no-exclude case is
+	// one index into the configured slice and no allocation.
+	if len(exclude) == 0 {
+		return r.cfg.Agents[drawIndex(r.seed, "agent\x00"+review, len(r.cfg.Agents))]
+	}
 	pool := make([]agent.Spec, 0, len(r.cfg.Agents))
 	for _, a := range r.cfg.Agents {
 		if !exclude[a] {
@@ -545,15 +599,58 @@ func (r *Runner) sample(ctx context.Context) (gitx.Stats, bool) {
 // Both samples are diffs against the same baseline, so a removal of a
 // previously added line moves Ins down and Del up by the same count: those
 // two readings are one event. Additions and restorations are independent
-// (adding lines and restoring deleted ones both raise Ins), so those add;
-// a drop in Ins is not independent of a rise in Del, and Del already
-// counts it.
+// (adding lines and restoring deleted ones both raise Ins), so those add.
+// A drop in Ins pairs with at most an equal rise in Del, and a drop in Del
+// pairs with at most an equal rise in Ins: the excess either way is a fresh
+// deletion or insertion. Each side therefore takes the larger of its own
+// movement and the unpaired excess on the other, so a review that reverts
+// prior additions and deletes baseline lines reports both.
 func delta(before, after gitx.Stats) (ins, del int) {
-	dIns := after.Ins - before.Ins
-	dDel := after.Del - before.Del
-	ins = max(dIns, 0) + max(-dDel, 0)
-	if dDel > 0 {
-		return ins, dDel
+	// A negative sample field is no count: Sample never produces one
+	// (parseCount and addLinesSaturating hold at zero-below), but a
+	// corrupt or hand-built Stats reaching here would otherwise read as
+	// phantom insertions/deletions subSat faithfully preserves.
+	before.Ins, before.Del = max(before.Ins, 0), max(before.Del, 0)
+	after.Ins, after.Del = max(after.Ins, 0), max(after.Del, 0)
+	dIns := subSat(after.Ins, before.Ins)
+	dDel := subSat(after.Del, before.Del)
+	ins = addSat(max(dIns, 0), max(negSat(dDel), 0))
+	// Saturating subtraction for the same reason subSat exists: a plain
+	// negSat(dIns)-paired wraps if negSat returns MaxInt at MinInt and
+	// the paired part is negative in some future Stats shape, which
+	// would read as no unpaired deletion instead of a saturated one.
+	del = addSat(max(dDel, 0), max(subSat(negSat(dIns), max(dDel, 0)), 0))
+	return ins, del
+}
+
+// subSat is a-b saturated at the int bounds. Samples saturate at MaxInt
+// (gitx addLinesSaturating), so a plain subtraction of two saturated
+// samples is exact; saturating here keeps a corrupt or future Stats
+// value from wrapping the difference into a sign worth of phantom lines.
+func subSat(a, b int) int {
+	if b < 0 && a > math.MaxInt+b {
+		return math.MaxInt
 	}
-	return ins, max(-dIns, 0)
+	if b > 0 && a < math.MinInt+b {
+		return math.MinInt
+	}
+	return a - b
+}
+
+func negSat(a int) int {
+	if a == math.MinInt {
+		return math.MaxInt
+	}
+	return -a
+}
+
+// addSat is a+b for non-negative addends, saturated at MaxInt. delta adds
+// two movements that can each be MaxInt on saturated samples (Ins 0 to
+// MaxInt while Del falls MaxInt to 0); a plain sum wraps negative and the
+// journal would record a review that added lines as deleting them.
+func addSat(a, b int) int {
+	if a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	return a + b
 }

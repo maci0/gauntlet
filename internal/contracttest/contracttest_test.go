@@ -11,14 +11,19 @@ import (
 	"testing"
 )
 
-func TestAssertSurfaceUnchangedSortedInputsNotMutated(t *testing.T) {
-	in := []string{"b", "a", "c"}
-	got := slices.Sorted(slices.Values(in))
-	if !slices.Equal(got, []string{"a", "b", "c"}) {
-		t.Fatalf("sortedCopy = %v, want [a b c]", got)
-	}
-	if !slices.Equal(in, []string{"b", "a", "c"}) {
-		t.Fatalf("Sorted mutated its input: %v", in)
+// AssertSurfaceUnchanged promises sorted copies, so a caller's golden
+// snapshot in declared order must survive a call untouched: sorting the
+// caller's slices in place would reorder the golden before the diff,
+// hiding that the declared order itself moved. An equal surface (as a
+// set) must return quietly and leave both inputs byte-identical.
+func TestAssertSurfaceUnchangedDoesNotMutateInputs(t *testing.T) {
+	want := []string{"beta", "alpha"}
+	got := []string{"alpha", "beta"}
+	wantCopy := slices.Clone(want)
+	gotCopy := slices.Clone(got)
+	AssertSurfaceUnchanged(t, "flag name", want, got)
+	if !slices.Equal(want, wantCopy) || !slices.Equal(got, gotCopy) {
+		t.Fatalf("AssertSurfaceUnchanged mutated its inputs: want %v (was %v), got %v (was %v)", want, wantCopy, got, gotCopy)
 	}
 }
 
@@ -29,9 +34,43 @@ func TestNameDiffSplitsMissingAndExtra(t *testing.T) {
 	}
 }
 
+// A set-equal surface with different multiplicities is a change: a
+// duplicated flag/command/env name, or a golden that lost a duplicate,
+// passed the set diff unchanged while the surface's count moved.
+func TestNameDiffReportsDuplicates(t *testing.T) {
+	missing, extra := nameDiff([]string{"a", "b"}, []string{"a", "a", "b"})
+	if len(missing) != 0 || !slices.Equal(extra, []string{"a"}) {
+		t.Fatalf("nameDiff duplicate got = (%v, %v), want ([], [a])", missing, extra)
+	}
+	missing, extra = nameDiff([]string{"a", "a", "b"}, []string{"a", "b"})
+	if !slices.Equal(missing, []string{"a"}) || len(extra) != 0 {
+		t.Fatalf("nameDiff dropped duplicate = (%v, %v), want ([a], [])", missing, extra)
+	}
+	if missing, extra := nameDiff([]string{"a", "b"}, []string{"a", "b"}); len(missing) != 0 || len(extra) != 0 {
+		t.Fatalf("nameDiff equal = (%v, %v), want both empty", missing, extra)
+	}
+}
+
 func TestQuoteAll(t *testing.T) {
-	if got := quoteAll([]string{"a", "b"}); got != `"a", "b"` {
-		t.Fatalf("quoteAll = %q, want %q", got, `"a", "b"`)
+	for _, c := range []struct {
+		in   []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{}, ""},
+		{[]string{"a"}, `"a"`},
+		{[]string{"a", "b"}, `"a", "b"`},
+		// A name carrying a quote, backslash, or newline must stay one
+		// quoted token: the failure message prints these names raw, so an
+		// unescaped quote would let a renamed flag read as two names.
+		{[]string{`a"b`}, `"a\"b"`},
+		{[]string{`a\b`}, `"a\\b"`},
+		{[]string{"a\nb"}, `"a\nb"`},
+		{[]string{"tab\tname"}, `"tab\tname"`},
+	} {
+		if got := quoteAll(c.in); got != c.want {
+			t.Fatalf("quoteAll(%q) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }
 

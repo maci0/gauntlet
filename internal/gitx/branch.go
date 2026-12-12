@@ -4,12 +4,14 @@
 package gitx
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/maci0/gauntlet/internal/runx"
 )
@@ -30,12 +32,28 @@ func trimLineEnd(line string) string {
 // one way cannot be listed the other.
 func refNames(out []byte) []string {
 	var names []string
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if name := trimLineEnd(line); name != "" {
+	eachLine(out, func(line []byte) {
+		if name := trimLineEnd(string(line)); name != "" {
 			names = append(names, name)
 		}
-	}
+	})
 	return names
+}
+
+// eachLine calls fn once per newline-terminated line of out, with the
+// terminator stripped, without copying: callers that only inspect a line
+// (renamedAlready, BranchUpstream) avoid one allocation per ref plus the
+// slice the old refNames-then-split path built. fn must not retain line.
+func eachLine(out []byte, fn func(line []byte)) {
+	for len(out) > 0 {
+		var line []byte
+		if i := bytes.IndexByte(out, '\n'); i >= 0 {
+			line, out = out[:i], out[i+1:]
+		} else {
+			line, out = out, nil
+		}
+		fn(bytes.TrimSuffix(line, []byte("\r")))
+	}
 }
 
 // CurrentBranch returns the checked-out branch name. A detached HEAD is
@@ -461,6 +479,15 @@ func (r *Repo) CanPushBranch(ctx context.Context, remote, source, branch string)
 	return nil
 }
 
+// remoteConfig reads one remote.<name>.<key> config value, trimmed.
+func (r *Repo) remoteConfig(ctx context.Context, remote, key string) (string, error) {
+	out, err := r.run(ctx, gitQuick, "config", "--get", "remote."+remote+"."+key)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 // RemoteURL returns the remote's configured fetch URL, as written, before any
 // url.<base>.insteadOf rewriting: the rewrite redirects transport, while what
 // the user configured is what names the repository.
@@ -468,14 +495,14 @@ func (r *Repo) RemoteURL(ctx context.Context, remote string) (string, error) {
 	if !remoteNameUsable(remote) {
 		return "", errRemoteName(remote)
 	}
-	out, err := r.run(ctx, gitQuick, "config", "--get", "remote."+remote+".url")
+	u, err := r.remoteConfig(ctx, remote, "url")
 	if err != nil {
 		if exitsWith(err, 1) {
 			return "", fmt.Errorf("no Git remote %s", remote)
 		}
 		return "", fmt.Errorf("git remote %s: %w", remote, err)
 	}
-	return strings.TrimSpace(string(out)), nil
+	return u, nil
 }
 
 // RemotePushURL returns where `git push` sends this remote's branches: the
@@ -485,9 +512,9 @@ func (r *Repo) RemotePushURL(ctx context.Context, remote string) (string, error)
 	if !remoteNameUsable(remote) {
 		return "", errRemoteName(remote)
 	}
-	out, err := r.run(ctx, gitQuick, "config", "--get", "remote."+remote+".pushurl")
+	u, err := r.remoteConfig(ctx, remote, "pushurl")
 	if err == nil {
-		return strings.TrimSpace(string(out)), nil
+		return u, nil
 	}
 	// Exit 1 is "no such key": fall back to the fetch URL. Any other failure
 	// (timeout, not a repository) must not be papered over with a different URL.
@@ -616,8 +643,14 @@ func (r *Repo) remoteBranchesWithPrefix(ctx context.Context, remote, prefix stri
 		return nil, err
 	}
 	tips := make(map[string]string)
-	for line := range strings.SplitSeq(string(out), "\n") {
-		oid, ref, ok := strings.Cut(trimLineEnd(line), "\t")
+	for len(out) > 0 {
+		var line []byte
+		if i := bytes.IndexByte(out, '\n'); i >= 0 {
+			line, out = out[:i], out[i+1:]
+		} else {
+			line, out = out, nil
+		}
+		oid, ref, ok := strings.Cut(trimLineEnd(string(line)), "\t")
 		if !ok {
 			continue
 		}
@@ -663,21 +696,41 @@ func (r *Repo) RenameBranch(ctx context.Context, from, to string) error {
 // renamedAlready reports whether from is gone and to exists, which is what a
 // rename of from to to leaves behind. The caller holds wtMu.
 func (r *Repo) renamedAlready(ctx context.Context, from, to string) bool {
-	if _, err := r.Tip(ctx, "refs/heads/"+from); err == nil {
-		return false // from still exists: the rename has not run
+	// One for-each-ref for both names: two rev-parse processes for a check
+	// whose answer is two booleans. The tab separates the fields because a
+	// refname may hold any other space (see RemoteBranchesWithPrefix).
+	out, err := r.run(ctx, gitQuick, "for-each-ref", "--format=%(refname)%09%(objectname)",
+		"--", "refs/heads/"+from, "refs/heads/"+to)
+	if err != nil {
+		return false // let the rename below report the failure
 	}
-	_, err := r.Tip(ctx, "refs/heads/"+to)
-	return err == nil
+	var fromSeen, toSeen bool
+	fromRef, toRef := "refs/heads/"+from, "refs/heads/"+to
+	eachLine(out, func(line []byte) {
+		ref, _, _ := bytes.Cut(line, []byte("\t"))
+		switch string(ref) {
+		case fromRef:
+			fromSeen = true
+		case toRef:
+			toSeen = true
+		}
+	})
+	return !fromSeen && toSeen
 }
 
 // FetchRemoteBranchTip downloads the selected remote branch and returns the
-// fetched commit without moving any local branch or checkout. FETCH_HEAD is a
-// process-local staging ref here: the repository lock prevents another
-// gauntlet in the same clone from racing this preparation step.
+// fetched commit without moving any local branch or checkout. FETCH_HEAD is
+// a repo-wide side file: a concurrent fetch parks its tip there, so two
+// fetch-then-read sequences can return each other's branch. wtMu serializes
+// the pair and the read, which is why this must stay a method on Repo. The
+// lock is held for one fetch round-trip; every other wtMu holder is
+// bookkeeping measured in milliseconds.
 func (r *Repo) FetchRemoteBranchTip(ctx context.Context, remote, branch string) (string, error) {
 	if !remoteNameUsable(remote) {
 		return "", errRemoteName(remote)
 	}
+	r.wtMu.Lock()
+	defer r.wtMu.Unlock()
 	if _, err := r.run(ctx, gitPush, "fetch", "--quiet", "--no-tags", "--", remote,
 		"refs/heads/"+branch); err != nil {
 		return "", err
@@ -759,11 +812,21 @@ func JobsTargetRef(branch string) string {
 // JobsTargetRef. refs/heads/<branch> moves only when this checkout is not on
 // it and the branch is still an ancestor of the landed tip.
 func (r *Repo) MergePinned(ctx context.Context, branch, reviewBranch, message string) (mr MergeResult) {
-	baseRef := "refs/heads/" + branch
-	if _, err := r.Tip(ctx, JobsTargetRef(branch)); err == nil {
-		baseRef = JobsTargetRef(branch)
+	// Two landings into one target cut the same fixed "landing" checkout and
+	// CAS the same side ref from the same base: the second prepareWorktreeDir
+	// destroys the first's checkout mid-merge, and the loser advances the ref
+	// onto a squash that never included the winner's commit. wtMu does not
+	// cover this: addDetachedWorktree takes and releases it in one call.
+	// Hold pinnedMu for the whole landing; the merge inside is the only
+	// slow step and landings were already serialized by the merge lock.
+	pinnedMu.Lock()
+	defer pinnedMu.Unlock()
+	base, err := r.Tip(ctx, JobsTargetRef(branch))
+	baseRef := JobsTargetRef(branch)
+	if err != nil {
+		baseRef = "refs/heads/" + branch
+		base, err = r.Tip(ctx, baseRef)
 	}
-	base, err := r.Tip(ctx, baseRef)
 	if err != nil {
 		return MergeResult{Detail: err.Error()}
 	}
@@ -786,7 +849,7 @@ func (r *Repo) MergePinned(ctx context.Context, branch, reviewBranch, message st
 	if err := r.advanceJobsTarget(ctx, branch, baseRef, base, tip); err != nil {
 		return MergeResult{Detail: err.Error()}
 	}
-	if err := r.AttachJobsTarget(ctx, branch); err != nil && mr.Detail == "" {
+	if err := r.attachJobsTarget(ctx, branch, tip, base); err != nil && mr.Detail == "" {
 		mr.Detail = err.Error()
 	}
 	return mr
@@ -810,11 +873,31 @@ func (r *Repo) advanceJobsTarget(ctx context.Context, branch, baseRef, base, tip
 // AttachJobsTarget points the local branch at the parked tip once this
 // checkout is no longer on it, then drops the side ref. A checkout that is
 // still on the branch is left untouched.
+//
+// The side-ref read, the branch advance, and the side-ref delete run
+// under pinnedMu, the same lock MergePinned holds for a whole landing:
+// without it, a landing that records a newer tip between this read and
+// the delete would have its tip deleted here as if it were the one
+// attached (update-ref -d ... tip only refuses when the ref moved past
+// the value read, so the delete itself is refused and the error is
+// reported, but the branch has already been advanced to the older tip
+// and the newer parked tip is left stranded until the next attach).
 func (r *Repo) AttachJobsTarget(ctx context.Context, branch string) error {
+	pinnedMu.Lock()
+	defer pinnedMu.Unlock()
 	tip, err := r.Tip(ctx, JobsTargetRef(branch))
 	if err != nil {
 		return nil
 	}
+	return r.attachJobsTarget(ctx, branch, tip, "")
+}
+
+// attachJobsTarget is AttachJobsTarget with the parked tip already known.
+// knownBase, when non-empty, is the base the tip was built on: the branch
+// can still move to it by other means, so the fast-forward is checked
+// against that value in the compare-and-swap rather than a fresh Tip plus
+// a merge-base walk. A missing base falls back to that walk.
+func (r *Repo) attachJobsTarget(ctx context.Context, branch, tip, knownBase string) error {
 	cur, err := r.CurrentBranch(ctx)
 	if err != nil {
 		return err
@@ -822,12 +905,45 @@ func (r *Repo) AttachJobsTarget(ctx context.Context, branch string) error {
 	if cur == branch {
 		return nil
 	}
-	if err := r.fastForwardRef(ctx, "refs/heads/"+branch, tip); err != nil {
+	ref := "refs/heads/" + branch
+	if knownBase != "" {
+		if err := r.advanceRefFrom(ctx, ref, tip, knownBase); err != nil {
+			if errors.Is(err, errRefMoved) {
+				// The branch moved after the landing checkout was cut;
+				// fall back to the ancestor check rather than failing.
+				if ferr := r.fastForwardRef(ctx, ref, tip); ferr != nil {
+					return ferr
+				}
+			} else {
+				return err
+			}
+		}
+	} else if err := r.fastForwardRef(ctx, ref, tip); err != nil {
 		return err
 	}
 	out, err := r.run(context.WithoutCancel(ctx), gitNormal, "update-ref", "--no-deref", "-d", JobsTargetRef(branch), tip)
 	if err != nil {
 		return withDetail(fmt.Errorf("cannot clear %s: %w", JobsTargetRef(branch), err), out)
+	}
+	return nil
+}
+
+var errRefMoved = errors.New("ref moved")
+
+// advanceRefFrom moves ref to tip when ref still points at old, failing
+// with errRefMoved when it does not.
+func (r *Repo) advanceRefFrom(ctx context.Context, ref, tip, old string) error {
+	if old == tip {
+		return nil
+	}
+	if out, err := r.run(ctx, gitNormal, "update-ref", "--no-deref", ref, tip, old); err != nil {
+		// update-ref with an old value fails the same way for a moved ref
+		// and for any other error; distinguish by re-reading the ref.
+		cur, terr := r.Tip(ctx, ref)
+		if terr == nil && cur != old {
+			return errRefMoved
+		}
+		return withDetail(fmt.Errorf("cannot advance %s: %w", ref, err), out)
 	}
 	return nil
 }
@@ -860,11 +976,29 @@ func (r *Repo) BranchUpstream(ctx context.Context, branch string) (remote, ref s
 	if err != nil {
 		return "", "", err
 	}
-	for _, line := range refNames(out) {
-		fields := strings.Split(line, "\t")
-		if len(fields) == 3 && fields[0] == target && fields[1] != "" && fields[1] != "." && strings.HasPrefix(fields[2], "refs/heads/") {
-			return fields[1], fields[2], nil
+	var remoteName, upstreamRef string
+	eachLine(out, func(line []byte) {
+		if remoteName != "" {
+			return
 		}
+		f0, rest, ok0 := bytes.Cut(line, []byte("\t"))
+		if !ok0 || string(f0) != target {
+			return
+		}
+		f1, f2, ok1 := bytes.Cut(rest, []byte("\t"))
+		if !ok1 || bytes.IndexByte(f2, '\t') >= 0 {
+			return
+		}
+		if len(f1) == 0 || string(f1) == "." {
+			return
+		}
+		if string(f2) == "" || !bytes.HasPrefix(f2, []byte("refs/heads/")) {
+			return
+		}
+		remoteName, upstreamRef = string(f1), string(f2)
+	})
+	if remoteName != "" {
+		return remoteName, upstreamRef, nil
 	}
 	return "", "", fmt.Errorf("branch %q needs an upstream branch on a remote", branch)
 }
@@ -880,3 +1014,15 @@ func (r *Repo) PushRef(ctx context.Context, remote, source, target string) error
 	}
 	return nil
 }
+
+// pinnedMu serializes MergePinned landings and AttachJobsTarget: the
+// wtMu guard in worktree.go is taken and released inside
+// addDetachedWorktree and Remove, so it cannot span the fixed "landing"
+// checkout, the squash, and the side-ref CAS as one unit. A package
+// mutex here spans it instead, at the cost of also serializing landings
+// into different targets on different Repo handles; landings were
+// already serialized by the caller's merge lock, and the checkout is a
+// single fixed path per repository, so narrower would buy nothing
+// observable. Holding it in AttachJobsTarget too keeps that read,
+// advance, and delete from interleaving with a landing's record.
+var pinnedMu sync.Mutex

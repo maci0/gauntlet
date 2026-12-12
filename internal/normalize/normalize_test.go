@@ -6,6 +6,7 @@ package normalize
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -97,6 +98,27 @@ func TestCollapsesConsecutiveDuplicates(t *testing.T) {
 	}
 	if got[1].Text != "different" || got[1].Repeat != 1 {
 		t.Fatalf("unexpected second line: %+v", got[1])
+	}
+}
+
+func TestDuplicateAndSuppressedCountsSaturate(t *testing.T) {
+	n := New(Config{})
+	n.Push("same")
+	n.pendCount = math.MaxInt
+	n.Push("same")
+	if n.pendCount != math.MaxInt {
+		t.Fatalf("pendCount wrapped to %d, want saturated MaxInt", n.pendCount)
+	}
+	if got := n.Flush(); len(got) != 1 || got[0].Repeat != math.MaxInt {
+		t.Fatalf("Flush after saturation = %+v, want one line with Repeat MaxInt", got)
+	}
+	now := time.Unix(0, 0)
+	m := New(Config{MaxLinesPerSec: 1, Now: func() time.Time { return now }})
+	m.Push("first")
+	m.suppressed = math.MaxInt
+	m.Push("second")
+	if m.suppressed != math.MaxInt {
+		t.Fatalf("suppressed wrapped to %d, want saturated MaxInt", m.suppressed)
 	}
 }
 
@@ -196,6 +218,40 @@ func TestClassify(t *testing.T) {
 // error regex matches must trip maybeError, or classify silently downgrades
 // Error lines to Plain. This is a work counter, not a timing gate: it holds
 // on a loaded machine.
+// TestClassifyPrefiltersCoverPatterns pins the classify prefilters: one line
+// per anchored shape whose regex must still fire, so a word added to a regex
+// alternation without its prefilter list fails here rather than silently
+// downgrading the line to Plain.
+func TestClassifyPrefiltersCoverPatterns(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		kind Kind
+		verb string
+	}{
+		{"RESULT: changed=3", Result, ""},
+		{"  PATH: internal/x.go: fixed", Result, ""},
+		{"RELEVANT: sec-review: has auth code", Result, ""},
+		{"COMMIT: abc1234", Result, ""},
+		{"SUBJECT: the subject", Result, ""},
+		{"Bash(go test ./...)", Tool, ""},
+		{"\u2022 Read src/main.rs", Tool, ""},
+		{"\u23fa Bash(go test ./...)", Tool, ""},
+		{"> build \u00b7 ox-alpha-free", Progress, ""},
+		{"Analyzing the module graph", Progress, "analyzing"},
+		{"reading files", Progress, "reading"},
+		{"  Searching for callers", Progress, "searching"},
+	} {
+		n := New(Config{})
+		kind, verb := n.classify(c.in)
+		if kind != c.kind || verb != c.verb {
+			t.Errorf("classify(%q) = (%v, %q), want (%v, %q)", c.in, kind, verb, c.kind, c.verb)
+		}
+	}
+	if kind, _ := New(Config{}).classify("readable code"); kind != Plain {
+		t.Errorf("classify(%q) = %v, want Plain", "readable code", kind)
+	}
+}
+
 func TestMaybeErrorCoversErrorWords(t *testing.T) {
 	words := []string{"error", "failed", "failure", "exception", "traceback", "panic", "fatal", "refused", "denied", "timed out"}
 	for _, w := range words {
@@ -207,6 +263,50 @@ func TestMaybeErrorCoversErrorWords(t *testing.T) {
 				t.Errorf("classify(%q) = %+v, want Error", s, got)
 			}
 		}
+	}
+	// Go's (?i) folds ſ (U+017F) to s and K (U+212A) to k, so a word spelled
+	// with either can still match errorRe. Wherever errorRe matches, the
+	// prefilter must trip, or classify downgrades it to Plain: substitute
+	// each at every position, not just the spot that happens to trip. A
+	// substitution errorRe rejects (a trailing K breaks its \b) asks
+	// nothing of the prefilter.
+	for _, w := range words {
+		runes := []rune(w)
+		for i, r := range runes {
+			var alt rune
+			switch r {
+			case 's':
+				alt = '\u017f'
+			case 'k':
+				alt = '\u212a'
+			default:
+				continue
+			}
+			cp := append([]rune(nil), runes...)
+			cp[i] = alt
+			s := string(cp)
+			if errorRe.MatchString("msg " + s) {
+				if !maybeError(s) {
+					t.Errorf("maybeError(%q) = false, errorRe matches %q", s, w)
+				}
+				if got := push(New(Config{}), "msg "+s); len(got) != 1 || got[0].Kind != Error {
+					t.Errorf("classify(%q) = %+v, want Error", s, got)
+				}
+			}
+		}
+	}
+}
+
+// A non-ASCII rune that folds to no ASCII letter skips the error regex
+// entirely, so classifying an accented line costs the ASCII line price.
+// The fold tables above keep the folds tripping; this pins the skip: the
+// line is errorRe-clean, and an error word behind the accent still fires.
+func TestMaybeErrorSkipsNonASCIIWithoutFold(t *testing.T) {
+	if maybeError("café résumé — no problems here") {
+		t.Fatal("maybeError tripped on a line no error word folds into")
+	}
+	if kind, _ := New(Config{}).classify("café: the build failed"); kind != Error {
+		t.Fatalf("classify = %v, want Error", kind)
 	}
 }
 
@@ -358,6 +458,14 @@ func TestUnifiedDiffIsClassifiedBySign(t *testing.T) {
 		if got[i].Kind != want[i] {
 			t.Errorf("line %d (%q): got kind %v, want %v", i, got[i].Text, got[i].Kind, want[i])
 		}
+	}
+}
+
+func TestClassifyDiffEmptyLineInDiffMode(t *testing.T) {
+	n := New(Config{})
+	n.Push("diff --git a/main.go b/main.go")
+	if k, ok := n.classifyDiff(""); ok || k != Plain {
+		t.Fatalf("classifyDiff empty in diff mode = (%v, %v), want (Plain, false)", k, ok)
 	}
 }
 
@@ -995,6 +1103,40 @@ func TestRedactHome(t *testing.T) {
 	}
 }
 
+// TestRedactHomeMemoFollowsChangedHome pins the homePrefix memo: its
+// key is the resolved home, so a changed $HOME must not answer stale,
+// and an unresolved or root home must not redact. TestRedactHome above
+// exercises one home only, so a memo that ignored the key would pass it.
+func TestRedactHomeMemoFollowsChangedHome(t *testing.T) {
+	homeA := filepath.Join(t.TempDir(), "alice")
+	homeB := filepath.Join(t.TempDir(), "bob")
+	t.Setenv("HOME", homeA)
+	if got := RedactHome(homeA + "/src"); got != "~/src" {
+		t.Fatalf("RedactHome under first home = %q, want %q", got, "~/src")
+	}
+	t.Setenv("HOME", homeB)
+	if got := RedactHome(homeA + "/src"); got != homeA+"/src" {
+		t.Errorf("RedactHome answered stale under changed HOME: %q, want unchanged %q", got, homeA+"/src")
+	}
+	if got := RedactHome(homeB + "/src"); got != "~/src" {
+		t.Errorf("RedactHome under changed HOME = %q, want %q", got, "~/src")
+	}
+	// An unresolved home stays uncached: clearing HOME stops redacting,
+	// and setting it again resumes (os.UserHomeDir reads HOME on unix).
+	t.Setenv("HOME", "")
+	if got := RedactHome(homeB + "/src"); got != homeB+"/src" {
+		t.Errorf("RedactHome with no HOME = %q, want unchanged %q", got, homeB+"/src")
+	}
+	t.Setenv("HOME", homeB)
+	if got := RedactHome(homeB + "/src"); got != "~/src" {
+		t.Errorf("RedactHome after HOME restored = %q, want %q", got, "~/src")
+	}
+	t.Setenv("HOME", "/")
+	if got := RedactHome("/src"); got != "/src" {
+		t.Errorf("RedactHome under root HOME = %q, want unchanged %q", got, "/src")
+	}
+}
+
 func TestRedactEmails(t *testing.T) {
 	for _, tt := range []struct{ in, want string }{
 		{"sign as plain@example.test", "sign as [redacted]"},
@@ -1008,6 +1150,51 @@ func TestRedactEmails(t *testing.T) {
 	} {
 		if got := RedactEmails(tt.in); got != tt.want {
 			t.Fatalf("RedactEmails(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+// TestClassifyPrefiltersSweepEveryWord pins every progress word the
+// anchored regexes can match both ways, against a literal list kept
+// independent of progressWords/toolWords: each word must still classify
+// through classify, so a word dropped from (or mis-bucketed in) a
+// prefilter list fails here rather than silently downgrading its lines
+// to Plain, and each word glued to a word character must not fire, so
+// the boundary rule cannot widen into a wrong kind either. Looping the
+// prefilter lists themselves would be tautological here. Tool words
+// have no regex to mirror, so their literal copy pins the list the same
+// way in the other direction: an added word must classify, a removed
+// one must stop the loop from expecting it.
+func TestClassifyPrefiltersSweepEveryWord(t *testing.T) {
+	// Pinned against progressRe's alternation. A word added to the regex
+	// without its prefilter entry fails the equality below the same way
+	// a dropped entry does.
+	wantProgress := []string{"reading", "searching", "scanning", "thinking", "indexing", "analyzing", "analysing", "processing", "loading", "writing", "compiling", "running", "checking", "fetching", "downloading", "uploading", "applying", "saving", "generating", "querying", "watching", "waiting"}
+	if !slices.Equal(progressWords, wantProgress) {
+		t.Fatalf("progressWords = %v, want the progressRe alternation %v", progressWords, wantProgress)
+	}
+	wantTool := []string{"bash", "read", "edit", "write", "grep", "glob", "list", "search", "patch", "apply_patch", "str_replace", "multiedit", "todowrite", "todoread", "webfetch", "websearch", "task", "shell", "exec"}
+	if !slices.Equal(toolWords, wantTool) {
+		t.Fatalf("toolWords = %v, want %v", toolWords, wantTool)
+	}
+	for _, w := range wantProgress {
+		for _, in := range []string{w + " files", "  " + w + " files", strings.ToUpper(w) + " files"} {
+			if kind, verb := New(Config{}).classify(in); kind != Progress || verb != w {
+				t.Errorf("classify(%q) = (%v, %q), want (Progress, %q)", in, kind, verb, w)
+			}
+		}
+		if kind, _ := New(Config{}).classify(w + "x files"); kind == Progress {
+			t.Errorf("classify(%q) = Progress, want no progress fire without a word boundary", w+"x files")
+		}
+	}
+	for _, w := range wantTool {
+		for _, in := range []string{w + "(x)", "  " + w + " something", strings.ToUpper(w) + "(x)"} {
+			if kind, verb := New(Config{}).classify(in); kind != Tool || verb != "" {
+				t.Errorf("classify(%q) = (%v, %q), want (Tool, empty verb)", in, kind, verb)
+			}
+		}
+		if kind, _ := New(Config{}).classify(w + "x something"); kind == Tool {
+			t.Errorf("classify(%q) = Tool, want no tool fire without a word boundary", w+"x something")
 		}
 	}
 }

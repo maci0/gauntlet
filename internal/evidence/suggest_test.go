@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/maci0/gauntlet/internal/gitx"
+	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/prompt"
 )
 
@@ -45,6 +47,18 @@ func suggestHome(t *testing.T) {
 // 90-day window, and one made long ago is outside any.
 var frozenClock = time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 
+// pickedNames is the exact names a suggestion list holds, in order. A
+// bool-only check passes a rule that fires for the wrong subject, fires
+// twice, or asks for the wrong number of passes, so cases that name one
+// review assert this instead.
+func pickedNames(got []prompt.Suggestion) []string {
+	names := make([]string, len(got))
+	for i, s := range got {
+		names[i] = s.Name
+	}
+	return names
+}
+
 // reviews is Reviews for the cases that are not about its error: the
 // history read is expected to succeed, so an error fails the test rather than
 // passing unnoticed.
@@ -65,6 +79,26 @@ func reasonOf(got []prompt.Suggestion, name string) string {
 		}
 	}
 	return ""
+}
+
+// TestReviewsRefusesANilClock pins the refusal beside the frozen-clock rule:
+// a nil clock once read wall time, so a caller that forgot the run's clock
+// got churn judged against the calendar -- a verdict that changed with the
+// date on the same tree. Refusing it keeps that verdict from passing as a
+// suggestion at all.
+func TestReviewsRefusesANilClock(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	got, err := Reviews(dir, []string{"sec-review"}, prompt.Set{}, nil)
+	if err == nil {
+		t.Fatalf("Reviews with a nil clock = %v, nil error; want a refusal (a wall-clock verdict decides nothing about the tree)", got)
+	}
+	if got != nil {
+		t.Fatalf("Reviews with a nil clock picked %v beside the error; want no picks", got)
+	}
+	if !strings.Contains(err.Error(), "needs the run's clock") {
+		t.Fatalf("error %q does not name the missing clock", err)
+	}
 }
 
 // tree writes a set of files, creating the directories they need. A file may
@@ -203,8 +237,12 @@ func TestFastSuggestDDDNeedsDomainImplementation(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			picked := reviews(t, tree(t, c.file+"\x00"+c.body), []string{"ddd-review"}, prompt.Set{})
-			if (len(picked) > 0) != c.want {
-				t.Fatalf("DDD applicability = %v, want %v; picks: %+v", len(picked) > 0, c.want, picked)
+			wantNames := []string{}
+			if c.want {
+				wantNames = []string{"ddd-review"}
+			}
+			if got := pickedNames(picked); !slices.Equal(got, wantNames) {
+				t.Fatalf("DDD picks = %v, want %v; picks: %+v", got, wantNames, picked)
 			}
 			if c.want && (picked[0].Weight != 1 || !strings.Contains(picked[0].Reason, "source")) {
 				t.Fatalf("one domain signal should justify one pass with source evidence: %+v", picked)
@@ -354,6 +392,9 @@ func TestFastSuggestProposesGameAndPerformanceReviews(t *testing.T) {
 		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"src/sum.c\x00#include <immintrin.h>\n__m256 zero(void) { return _mm256_setzero_ps(); }\n"}},
 		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"kernels/blur.ispc", "src/main.c\x00int main(void) { return 0; }\n"}},
 		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"src/simd/sum.rs\x00pub fn sum(v: &[f32]) -> f32 { v.iter().sum() }\n"}},
+		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"Makefile\x00all:\n\tcc -march=native -O2 -o x main.c\n", "main.c\x00int main(void) { return 0; }\n"}},
+		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"Cargo.toml\x00[package]\nname=\"x\"\nversion=\"0.1.0\"\n", ".cargo/config.toml\x00[build]\nrustflags=[\"-C\",\"target-cpu=native\"]\n", "src/main.rs\x00fn main(){}\n"}},
+		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"Makefile\x00export GOAMD64 := v3\nall:\n\tgo build ./...\n", "main.go\x00package main\nfunc main(){}\n"}},
 		// Go's assembler spells SSE and AVX its own way, and Go code asks
 		// cpuid or x/sys/cpu for the features.
 		{"SIMD intrinsics or vector types", []string{"simd-review"}, []string{"sum_amd64.s\x00TEXT ·sum(SB), NOSPLIT, $0-32\n\tMOVOU (SI), X0\n\tPSHUFB X1, X0\n\tRET\n"}},
@@ -428,6 +469,11 @@ func TestFastSuggestKnowsEachFileItLooksFor(t *testing.T) {
 		rows = append(rows, row{"animation-review", numbered(3, "art/a%d"+ext, "")})
 	}
 	rows = append(rows, row{"simd-review", []string{"kernels/k.ispc", code}}, row{"simd-review", []string{"src/simd/k.py\x00import json\n"}})
+	for _, flag := range []string{"CFLAGS += -march=native\n", "CFLAGS += -mavx2\n", "GOAMD64=v3\n"} {
+		rows = append(rows, row{"simd-review", []string{"Makefile\x00" + flag}})
+	}
+	rows = append(rows, row{"simd-review", []string{"meson.build\x00project('x', 'c', default_options: ['c_args=-march=native'])\n"}})
+	rows = append(rows, row{"simd-review", []string{"CMakeLists.txt\x00set(CMAKE_CXX_FLAGS \"-mavx2\")\n"}})
 	c30 := numbered(30, "src/f%02d.c", "int f(void) { return 0; }\n")
 	for _, system := range [][]string{
 		{"Makefile"}, {"GNUmakefile"}, {"CMakeLists.txt"}, {"meson.build"}, {"build.ninja"}, {"build.zig"},
@@ -490,7 +536,15 @@ func TestFastSuggestCIGateRanksLast(t *testing.T) {
 	dir := tree(t, ".github/workflows/ci.yml", "src/sum.c\x00int x;\n", "tests/sum_test.c")
 	t.Setenv("GAUNTLET_HOME", home)
 	writeHistory(t, home, dir, "cispeed-review", 3, 0)
-	for _, s := range reviews(t, dir, gamePerfPool, prompt.Set{}) {
+	after := reviews(t, dir, gamePerfPool, prompt.Set{})
+	// The absence loop below is vacuous on an empty result: a suggester
+	// that dropped every review under this history would pass it while
+	// proposing nothing. The tree's source evidence must still propose
+	// code-review, proving the loop ran over a live suggestion set.
+	if reasonOf(after, "code-review") == "" {
+		t.Fatalf("after the history, picks = %+v, want code-review still proposed from the tree's sources", after)
+	}
+	for _, s := range after {
 		if s.Name == "cispeed-review" {
 			t.Fatalf("cispeed-review finished three times without a change here and is still proposed: %+v", s)
 		}
@@ -1111,6 +1165,18 @@ var gamePerfLines = []struct{ kind, line string }{
 	{"simd", "if (__builtin_cpu_supports(\"avx2\")) {"},
 	{"simd", "if is_x86_feature_detected!(\"avx2\") {"},
 	{"simd", "#pragma omp simd reduction(+:sum)"},
+	{"simd", "CFLAGS += -march=native\n"},
+	{"simd", "CFLAGS := -mcpu=native -O2\n"},
+	{"simd", "CFLAGS += -mavx2\n"},
+	{"simd", "CFLAGS += -mfma\n"},
+	{"simd", "CFLAGS += -msse4.2\n"},
+	{"simd", "RUSTFLAGS=-C target-cpu=native\n"},
+	{"simd", "GOAMD64=v3\n"},
+	{"simd", "GOARM64=v8.0\n"},
+	{"simd", "CFLAGS += -march=x86-64-v3\n"},
+	{"simd", "CFLAGS += -march=armv8-a\n"},
+	{"simd", "CPPFLAGS += -mavx512f\n"},
+	{"simd", "RUSTFLAGS=\"-C target-cpu=native\" make\n"},
 	{"simd", "#include <x86intrin.h>"},
 	{"simd", "#include <smmintrin.h>"},
 	{"simd", "#include <tmmintrin.h>"},
@@ -1144,6 +1210,34 @@ var gamePerfLines = []struct{ kind, line string }{
 	{"simd", "if std::arch::is_aarch64_feature_detected!(\"neon\") {"},
 	{"simd", "import jdk.incubator.vector.FloatVector;"},
 	{"simd", "use wide::f32x8;"},
+	{"simd", "CFLAGS += -march=native -O3"},
+	{"simd", "cc -mcpu=native -o app main.c"},
+	{"simd", "-march=x86-64-v3 -O2"},
+	{"simd", "rustflags = [\"-C\", \"target-cpu=native\"]"},
+	{"simd", "\"target-cpu=x86-64-v2\""},
+	{"simd", "export GOAMD64=v3"},
+	{"simd", "export GOAMD64 := v3"},
+	{"simd", "GOARM64=v8.2"},
+	{"simd", "export GOARM64 := v8.2"},
+	{"simd", "GOAMD64:=v3\n"},
+	{"simd", "GOAMD64 = v3\n"},
+	{"simd", "GOAMD64 ?= v3\n"},
+	{"simd", "GOAMD64 += v3\n"},
+	{"simd", "GOARM64:=v8.2\n"},
+	{"simd", "GOAMD64: v3\n"},
+	{"simd", "#pragma GCC target(\"avx2,fma\")\n"},
+	{"simd", "__attribute__((target(\"avx2\"))) float f(float *p){return p[0];}\n"},
+	{"simd", "#[target_feature(enable = \"avx2\")]\nunsafe fn f() {}\n"},
+	{"simd", "@setFloatMode(.Optimized);\n"},
+	{"simd", "import simde/simde-common.h\n"},
+	{"simd", "float16x8_t v;\n"},
+	{"simd", "float64x2_t v;\n"},
+	{"simd", "int8x16_t v;\n"},
+	{"simd", "uint32x4_t v;\n"},
+	{"simd", "GOARM64 = v8.2\n"},
+	{"simd", "GOARM64 ?= v8.2\n"},
+	{"simd", "GOARM64 += v8.2\n"},
+	{"simd", "GOARM64: v8.2\n"},
 	{"window", "#include <GLFW/glfw3.h>"},
 	{"window", "#include <SDL3/SDL.h>"},
 	{"window", "#include \"SDL.h\""},
@@ -1398,11 +1492,62 @@ func TestGamePerfNeedlesMatchRealCode(t *testing.T) {
 	}
 }
 
+// A level flag alone is SIMD evidence only at the path that ships it: the same
+// flag in a testdata Makefile or a carried example's build file is data the
+// repository reads, not the level its own binary ships at. A flagless Makefile
+// (and prose naming native) marks nothing.
+func TestSimdLevelFlagsOnlyAtShippingPaths(t *testing.T) {
+	flag := "all:\n\tcc -march=native -O2 -o x main.c\n"
+	for _, dir := range []string{"testdata", "fixtures", "examples", "tests"} {
+		root := tree(t, dir+"/Makefile\x00"+flag, "main.c\x00int main(void) { return 0; }\n")
+		s, err := scan(root, nil, func() time.Time { return frozenClock })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.mark["simd"] > 0 {
+			t.Errorf("level flag under %s/ recorded simd", dir)
+		}
+	}
+	// A CI workflow env carries the level too (YAML `GOAMD64: v3`), so it
+	// records simd at its shipping path and not under a test tree.
+	{
+		root := tree(t, ".github/workflows/ci.yml\x00jobs:\n  build:\n    env:\n      GOAMD64: v3\n", "main.go\x00package main\nfunc main(){}\n")
+		s, err := scan(root, nil, func() time.Time { return frozenClock })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.mark["simd"] == 0 {
+			t.Error("level flag in a CI workflow recorded no simd")
+		}
+		root = tree(t, "testdata/.github/workflows/ci.yml\x00env:\n  GOAMD64: v3\n", "main.go\x00package main\nfunc main(){}\n")
+		s, err = scan(root, nil, func() time.Time { return frozenClock })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.mark["simd"] > 0 {
+			t.Error("level flag under testdata/ CI workflow recorded simd")
+		}
+	}
+	for _, f := range []string{
+		"Makefile\x00all:\n\tcc -O2 -o x main.c\n",
+		"Makefile\x00# built natively, at the shipped level\nall:\n\tcc -O2 -o x main.c\n",
+	} {
+		root := tree(t, f, "main.c\x00int main(void) { return 0; }\n")
+		s, err := scan(root, nil, func() time.Time { return frozenClock })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.mark["simd"] > 0 {
+			t.Errorf("flagless or prose Makefile recorded simd: %q", f)
+		}
+	}
+}
+
 // A file in a test, fixture or carried tree is code the repository checks,
 // reads or carries, so it establishes none of the program kinds, and every one
 // of them is recorded from the same line outside such a tree; benchmark
-// harnesses and GPU timing count in both. The set is spelled out here, so a kind dropped from
-// programKinds fails rather than moving the expectation with it.
+// harnesses and GPU timing count in both. The set is spelled out here, so a
+// kind dropped from programKinds fails rather than moving the expectation.
 func TestProgramKindsStayOutOfTestTrees(t *testing.T) {
 	countInTests := map[string]bool{"benchmark": true, "gputiming": true}
 	seen := map[string]bool{}
@@ -1438,7 +1583,106 @@ func TestProgramKindsStayOutOfTestTrees(t *testing.T) {
 	}
 }
 
-// Each game and performance rule's weight is pinned: weight orders the
+// TestProgramKindsAllCarriedReuse is TestProgramKindsStayOutOfTestTrees'
+// carried leg at the Review level for a SIMD tree: a tree whose every
+// source sits in examples/ is its own program (the game-engine case),
+// so simd counts there; beside a repository's own source the same
+// carried intrinsics stay out. The simd pair rules make this count
+// load-bearing: one carried _mm256_ file beside src/ must score the
+// same as no SIMD at all, and the carried-only tree must score it
+// (weights pinned by TestGamePerfRuleWeights, consumed by
+// TestGamePerfNeedlesMatchRealCode).
+func TestProgramKindsAllCarriedReuse(t *testing.T) {
+	source := "src/main.c\x00int main(void) { return 0; }\n"
+	intrin := "examples/demo/k.c\x00#include <immintrin.h>\nvoid f(void) { _mm256_setzero_ps(); }\n"
+	for _, c := range []struct {
+		name  string
+		files []string
+		want  bool
+	}{
+		{"carried SIMD beside own source", []string{source, intrin}, false},
+		{"carried SIMD alone", []string{intrin}, true},
+	} {
+		root := tree(t, c.files...)
+		s, err := scan(root, nil, func() time.Time { return frozenClock })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.mark["simd"] > 0; got != c.want {
+			t.Errorf("%s: simd = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// The bucketed marker scan must record exactly the flat containsMark
+// scan: lanes here are the first-byte buckets and the adjacent-pair
+// gate, and the shipped summary is a reduction (marks then weighted
+// pair gates) that could hide a lane missing one needle. The flat
+// reference runs containsMark over the whole table per needle, with
+// the counted kinds recorded once per head as markFoundBucketed
+// records them, so a bucket or pair-gate fault (a needle skipped on
+// its first two bytes appearing apart, a counted kind recorded
+// twice, a boundary read past the head) fails here before it
+// reaches a Review.
+func TestMarkFoundMatchesFlatScan(t *testing.T) {
+	flat := func(wanted []markEntry, head []byte) map[string]int {
+		s := signals{mark: map[string]int{}}
+		done := map[string]bool{}
+		for _, m := range wanted {
+			if m.counted {
+				if s.mark[m.says] >= langMinFiles || done[m.says] {
+					continue
+				}
+			} else if s.mark[m.says] > 0 {
+				continue
+			}
+			hit := false
+			if m.needle != nil {
+				hit = containsMark(head, m)
+			} else {
+				hit = strings.Contains(foldKey(string(head)), m.text)
+			}
+			if hit {
+				s.mark[m.says]++
+				if m.counted {
+					done[m.says] = true
+				}
+			}
+		}
+		return s.mark
+	}
+	heads := [][]byte{
+		[]byte(""),
+		[]byte("#include <immintrin.h>\n_mm256_add_ps(a, b)\n"),
+		[]byte("_mm_add_ps only\n"),
+		[]byte("x_mm256_add_ps glued left\n"),
+		[]byte("redis red herring _mm_\n"),
+		[]byte("\x00\xff_mm256_\x00\n"),
+		[]byte("caf\xc3\xa9 CAF\xc3\x89 cafe\xcc\x81\n"),
+	}
+	// Every game/perf line is a head of its own, so each needle's
+	// boundary rule is compared on the text written for it.
+	for _, l := range gamePerfLines {
+		heads = append(heads, []byte(l.line+"\n"))
+	}
+	for _, wanted := range [][]markEntry{marks, markSearch([]string{"redis", "caf\xc3\xa9", "a", "ab"})} {
+		for _, head := range heads {
+			got := signals{mark: map[string]int{}}
+			markFound(&got, wanted, asciiFold(nil, head))
+			want := flat(wanted, asciiFold(nil, head))
+			if len(got.mark) != len(want) {
+				t.Fatalf("head %q: kinds %v, want %v", head, got.mark, want)
+			}
+			for kind, n := range want {
+				if got.mark[kind] != n {
+					t.Errorf("head %q: kind %s = %d, want %d", head, kind, got.mark[kind], n)
+				}
+			}
+		}
+	}
+}
+
+// Game and performance rule weights are pinned: weight orders the
 // proposals, and a rule that moved from normal to strong would outrank the
 // evidence it is meant to sit beneath.
 func TestGamePerfRuleWeights(t *testing.T) {
@@ -1605,8 +1849,12 @@ func TestFastSuggestTDDNeedsRunnableProduction(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got := reviews(t, tree(t, c.files...), []string{"tdd-review"}, prompt.Set{})
-			if (len(got) > 0) != c.want {
-				t.Fatalf("TDD applicability = %v, want %v; picks: %v", len(got) > 0, c.want, got)
+			wantNames := []string{}
+			if c.want {
+				wantNames = []string{"tdd-review"}
+			}
+			if got := pickedNames(got); !slices.Equal(got, wantNames) {
+				t.Fatalf("TDD picks = %v, want %v; picks: %v", got, wantNames, got)
 			}
 		})
 	}
@@ -1757,8 +2005,12 @@ func TestFastSuggestDistinguishesArtifactVersionsFromLocalVariables(t *testing.T
 		{"version.ts\x00export const VERSION = '1.2.3';\n", true},
 	} {
 		got := reviews(t, tree(t, c.file), []string{"release-review"}, prompt.Set{})
-		if (len(got) > 0) != c.want {
-			t.Errorf("%q: release selection %v, want %v", c.file, got, c.want)
+		wantNames := []string{}
+		if c.want {
+			wantNames = []string{"release-review"}
+		}
+		if got := pickedNames(got); !slices.Equal(got, wantNames) {
+			t.Errorf("%q: release picks = %v, want %v", c.file, got, wantNames)
 		}
 	}
 }
@@ -1775,8 +2027,12 @@ func TestFastSuggestRecognizesImportableGoLibraryInterfaces(t *testing.T) {
 		{"client.go\x00package client\n// func NewClient() {}\nfunc local() {}\n", false},
 	} {
 		got := reviews(t, tree(t, c.file), []string{"sdk-review"}, prompt.Set{})
-		if (len(got) > 0) != c.want {
-			t.Errorf("%q: SDK selection %v, want %v", c.file, got, c.want)
+		wantNames := []string{}
+		if c.want {
+			wantNames = []string{"sdk-review"}
+		}
+		if got := pickedNames(got); !slices.Equal(got, wantNames) {
+			t.Errorf("%q: SDK picks = %v, want %v", c.file, got, wantNames)
 		}
 	}
 	// A library-shaped path and a library-shaped entry point are two
@@ -1792,8 +2048,12 @@ func TestFastSuggestRecognizesImportableGoLibraryInterfaces(t *testing.T) {
 		{[]string{"src/setup.py\x00import os\n"}, false},
 	} {
 		got := reviews(t, tree(t, c.files...), []string{"sdk-review"}, prompt.Set{})
-		if (len(got) > 0) != c.want {
-			t.Errorf("%v: SDK selection %v, want %v", c.files, got, c.want)
+		wantNames := []string{}
+		if c.want {
+			wantNames = []string{"sdk-review"}
+		}
+		if got := pickedNames(got); !slices.Equal(got, wantNames) {
+			t.Errorf("%v: SDK picks = %v, want %v", c.files, got, wantNames)
 		}
 	}
 }
@@ -1918,7 +2178,16 @@ func TestFastSuggestIgnoresASubstringTheTreeLacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	set := discover(t, promptDir)
-	for _, s := range reviews(t, dir, []string{"comptime-review"}, set) {
+	got := reviews(t, dir, []string{"comptime-review"}, set)
+	// The loop below is vacuous if the fixture is broken (undiscovered
+	// prompt, empty pool): a suggester that proposed nothing for every
+	// tree would pass it. Pin the whole negative outcome here, and the
+	// positive control in TestFastSuggestFindsASubstringAReviewDeclares
+	// pins the same fixture proposing the review once the mark is present.
+	if len(got) != 0 {
+		t.Fatalf("a tree without the declared mark proposed %+v, want nothing", got)
+	}
+	for _, s := range got {
 		if s.Name == "comptime-review" && strings.Contains(s.Reason, "mark:comptime") {
 			t.Fatalf("claimed a mark the tree does not carry: %q", s.Reason)
 		}
@@ -2220,6 +2489,83 @@ func bytesRepeat(n int) []byte {
 	return b
 }
 
+// record's ancestor walk fills path from a backward LastIndexByte scan:
+// the full lowered path, every ancestor prefix, every ancestor base, and
+// "/" for an absolute path; name holds only the file's base. The forward
+// reference below builds the same sets one ancestor at a time. A walk that
+// stops a level early, skips the root, or records a suffix instead of the
+// prefix drops an ancestor a rule can ask for (bench/, tests/, charts/) —
+// so every key is compared here, not only the two the shipped summary
+// asks, with the destination pre-filled with noise record must keep.
+func TestRecordAncestorsMatchForwardWalk(t *testing.T) {
+	cases := []string{
+		"main.go",
+		"bench/x.go",
+		"a/b/c/d.go",
+		"TestData/Tests/x.go",
+		"/abs/path/x.go",
+	}
+	for _, rel := range cases {
+		lower := foldKey(rel)
+		wantPath := map[string]bool{lower: true, "stale": true}
+		wantName := map[string]bool{pathBaseOf(lower): true, "stale.go": true}
+		for dir := pathDir(lower); dir != "."; dir = pathDir(dir) {
+			wantPath[dir] = true
+			wantPath[pathBaseOf(dir)] = true
+			if dir == "/" {
+				break
+			}
+		}
+		s := signals{
+			ext:  map[string]int{},
+			name: map[string]bool{"stale.go": true},
+			path: map[string]bool{"stale": true},
+			mark: map[string]int{},
+			own:  map[string]int{},
+		}
+		record(&s, rel)
+		if !mapsEqualBool(s.path, wantPath) {
+			t.Errorf("record(%q): path = %v, want %v", rel, sortedBoolKeys(s.path), sortedBoolKeys(wantPath))
+		}
+		if !mapsEqualBool(s.name, wantName) {
+			t.Errorf("record(%q): name = %v, want %v", rel, sortedBoolKeys(s.name), sortedBoolKeys(wantName))
+		}
+	}
+}
+
+func mapsEqualBool(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
+}
+
+func sortedBoolKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func pathDir(p string) string {
+	i := strings.LastIndexByte(p, '/')
+	switch {
+	case i < 0:
+		return "."
+	case i == 0:
+		return "/"
+	default:
+		return p[:i]
+	}
+}
+
 // A tree that cannot be listed is a failure the operator has to hear about.
 // Reporting it as an empty tree is worse than reporting nothing: the file
 // rules then find nothing, the caller's "no review matched anything in this
@@ -2428,4 +2774,182 @@ func TestFastSuggestPassWeights(t *testing.T) {
 			t.Fatalf("failed churn read returned %+v, %v; want one pass plus the read error", got, err)
 		}
 	})
+}
+
+// TestScoreAtLeastExactDecimalBoundaries pins the float64 sums that land a
+// hair below a cutoff their exact decimal value reaches: 0.5 x3 + 0.3 x5 is
+// 2.9999999999999996 in float64, and 0.5 x3 + 0.3 + 2.5 + 0.6 x2 + 2.5 is
+// 7.999999999999999. Both must count as reaching 3 and 8, and a score a
+// thousandth below a cutoff must not.
+func TestScoreAtLeastExactDecimalBoundaries(t *testing.T) {
+	sum := func(points ...float64) float64 {
+		s := 0.0
+		for _, v := range points {
+			s += v
+		}
+		return s
+	}
+	// The sort reads the same thousandths: a clean 3.0 must tie with the
+	// dirty exact 3.0 below (2.9999999999999996), not outrank it, or the
+	// pool-rank tie-break never orders two equal scores.
+	dirtyThree := sum(weightWeak, weightWeak, weightWeak,
+		weightWeak*churnDormant, weightWeak*churnDormant, weightWeak*churnDormant,
+		weightWeak*churnDormant, weightWeak*churnDormant)
+	out := []scored{
+		{name: "later-review", score: 3.0},
+		{name: "earlier-review", score: dirtyThree},
+	}
+	sortScored(out, map[string]int{"earlier-review": 0, "later-review": 1})
+	if out[0].name != "earlier-review" || out[1].name != "later-review" {
+		t.Fatalf("sorted order = %v, %v; want the earlier-ranked exact 3.0 first", out[0].name, out[1].name)
+	}
+	three := sum(weightWeak, weightWeak, weightWeak,
+		weightWeak*churnDormant, weightWeak*churnDormant, weightWeak*churnDormant,
+		weightWeak*churnDormant, weightWeak*churnDormant)
+	if !scoreAtLeast(three, 3) {
+		t.Fatalf("exact 3.0 accumulated as %v does not reach 3", three)
+	}
+	if got := (scored{score: three}).passWeight(journal.ReviewHistory{}, true); got != 2 {
+		t.Fatalf("exact 3.0 got %d passes, want 2", got)
+	}
+	eight := sum(weightWeak, weightWeak, weightWeak, weightWeak*churnDormant,
+		weightStrong*churnBonus, weightNormal*churnDormant, weightNormal*churnDormant,
+		weightStrong*churnBonus)
+	if !scoreAtLeast(eight, 8) {
+		t.Fatalf("exact 8.0 accumulated as %v does not reach 8", eight)
+	}
+	if got := (scored{score: eight}).passWeight(journal.ReviewHistory{}, true); got != 3 {
+		t.Fatalf("exact 8.0 got %d passes, want 3", got)
+	}
+	if scoreAtLeast(2.999, 3) || scoreAtLeast(0.499, minScore) || scoreAtLeast(7.999, 8) {
+		t.Fatal("a score a thousandth below a cutoff reached it")
+	}
+
+}
+
+// TestCookedHistoriesLandOnExactThousandths pins the two cooked
+// histories through the shipped gates, in scoreUnits:
+// 0.5 x3 + 0.3 x5 is 2.9999999999999996 as float64 and must tie a clean
+// 3.0 (passWeight 2, not 1); 0.5 x3 + 0.3 + 2.5 + 0.6 + 0.6 + 2.5 is
+// 7.999999999999999 and must reach 8 (passWeight 3). The products are
+// written as the rule table writes them (weight x strength), so a
+// float reassociation on either side (a rewrite in Review, a
+// reorder in sortScored) moves a lane off its thousandths and fails
+// here where the exact-decimal sums are stated.
+func TestCookedHistoriesLandOnExactThousandths(t *testing.T) {
+	sum := func(terms ...float64) float64 {
+		s := 0.0
+		for _, v := range terms {
+			s += v
+		}
+		return s
+	}
+	cooking := []struct {
+		name  string
+		score float64
+		units int64
+	}{
+		{"exact three", sum(weightWeak, weightWeak, weightWeak,
+			weightWeak*churnDormant, weightWeak*churnDormant, weightWeak*churnDormant,
+			weightWeak*churnDormant, weightWeak*churnDormant), 3000},
+		{"exact eight", sum(weightWeak, weightWeak, weightWeak, weightWeak*churnDormant,
+			weightStrong*churnBonus, weightNormal*churnDormant, weightNormal*churnDormant,
+			weightStrong*churnBonus), 8000},
+	}
+	for _, c := range cooking {
+		if got := scoreUnits(c.score); got != c.units {
+			t.Errorf("%s: scoreUnits(%v) = %d, want %d", c.name, c.score, got, c.units)
+		}
+	}
+	if got := (scored{score: cooking[0].score}).passWeight(journal.ReviewHistory{}, true); got != 2 {
+		t.Errorf("exact three passWeight = %d, want 2", got)
+	}
+	if got := (scored{score: cooking[1].score}).passWeight(journal.ReviewHistory{}, true); got != 3 {
+		t.Errorf("exact eight passWeight = %d, want 3", got)
+	}
+}
+
+// Extension-table test for the exported IsSource the split dealers
+// rely on (runner/split.go): a copy
+// handed only LICENSE and a lockfile spends a whole run on nothing.
+func TestIsSourcePinsTheExtensionTableDirect(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"main.go", true}, {"src/app/main.PY", true}, {"a/b/c.rs", true},
+		{"script.SH", true}, {"dir.d/main", false}, {"noext", false},
+		{"trailing.", false}, {".go", true}, {"README.md", false},
+		{"LICENSE", false}, {"go.mod", false}, {"archive.tar.gz", false},
+		{"", false}, {"a/b/", false}, {"x/.hidden.py", true}, {"UPPER.GO", true},
+	}
+	for _, c := range cases {
+		if got := IsSource(c.path); got != c.want {
+			t.Errorf("IsSource(%q) = %v, want %v", c.path, got, c.want)
+		}
+	}
+	if len(sourceExts) == 0 {
+		t.Fatal("sourceExts is empty; the loop below would assert nothing")
+	}
+	for ext := range sourceExts {
+		if !IsSource("file" + ext) {
+			t.Errorf("IsSource(%q) = false, want true for a table extension", "file"+ext)
+		}
+		if !IsSource("FILE" + strings.ToUpper(ext)) {
+			t.Errorf("IsSource folded = false for %q, want true", ext)
+		}
+	}
+}
+
+// TestScoreUnitsRoundHalfAwayFromZero pins the thousandth rounding: a
+// score on the half-thousandth boundary rounds away from zero, and one
+// below it rounds toward zero, on both signs. Truncation or banker's
+// rounding would move a boundary score across a cutoff.
+func TestScoreUnitsRoundHalfAwayFromZero(t *testing.T) {
+	cases := []struct {
+		score float64
+		want  int64
+	}{
+		{2.9995, 3000},
+		{3.0004, 3000},
+		{2.9994, 2999},
+		{0.0005, 1},
+		{-0.0005, -1},
+		{-2.9995, -3000},
+		{-2.9994, -2999},
+	}
+	for _, c := range cases {
+		if got := scoreUnits(c.score); got != c.want {
+			t.Errorf("scoreUnits(%v) = %d, want %d", c.score, got, c.want)
+		}
+	}
+	if !scoreAtLeast(2.9995, 3) || scoreAtLeast(2.9994, 3) {
+		t.Fatal("half-thousandth rounding does not straddle the 3 cutoff")
+	}
+}
+
+// TestScoreUnitsSaturate pins the cast at the edges int64(score*1000+0.5)
+// wrapped: a huge or infinite score converted to MinInt64 and sorted below
+// every real score, and a negative half rounded toward zero instead of
+// away. Scores in range are unchanged (see the boundary test above); NaN
+// must reach no cutoff.
+func TestScoreUnitsSaturate(t *testing.T) {
+	if got := scoreUnits(math.Inf(1)); got != math.MaxInt64 {
+		t.Fatalf("scoreUnits(+Inf) = %d, want MaxInt64", got)
+	}
+	if got := scoreUnits(math.Inf(-1)); got != math.MinInt64 {
+		t.Fatalf("scoreUnits(-Inf) = %d, want MinInt64", got)
+	}
+	if got := scoreUnits(1e18); got != math.MaxInt64 {
+		t.Fatalf("scoreUnits(1e18) = %d, want MaxInt64", got)
+	}
+	if got := scoreUnits(-0.0005); got != -1 {
+		t.Fatalf("scoreUnits(-0.0005) = %d, want -1 (round half away from zero)", got)
+	}
+	if scoreAtLeast(math.NaN(), minScore) {
+		t.Fatal("NaN score reached the minScore cutoff")
+	}
+	if !scoreAtLeast(math.Inf(1), 8) || scoreAtLeast(math.Inf(-1), minScore) {
+		t.Fatal("infinite scores do not saturate to the cutoff extremes")
+	}
 }

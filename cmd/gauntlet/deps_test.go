@@ -5,8 +5,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,12 +36,27 @@ const goCmdTimeout = 5 * time.Minute
 
 // goCmd starts one `go` command in dir under a deadline, so a toolchain that
 // stops answering fails the test that asked for it instead of stalling every
-// test queued behind it.
+// test queued behind it. The instruction-set level is pinned to the shipped
+// one (GOAMD64=v1, GOARM64=v8.0, as the Makefile pins): an ambient
+// `go env -w GOAMD64=v3` or inherited GOEXPERIMENT=simd must not compile
+// these probes for a level the shipped binary never runs, or a figure read
+// beside them compares across levels. GOENV=off (as in restorerecipe_test.go)
+// closes the file half the same way; it is set here, at the one helper every
+// goCmd call goes through, rather than per call site, so a later call cannot
+// quietly drop it. linkedModules appends its GOOS/GOARCH onto cmd.Env
+// rather than replacing it, so the pin survives that call too.
 func goCmd(t *testing.T, dir string, args ...string) *exec.Cmd {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), goCmdTimeout)
 	t.Cleanup(cancel)
-	return exec.CommandContext(ctx, "go", args...)
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Env = append(os.Environ(),
+		"GOENV=off",
+		"GOAMD64=v1",
+		"GOARM64=v8.0",
+		"GOEXPERIMENT=",
+	)
+	return cmd
 }
 
 // Direct modules in go.mod are the supply-chain surface this repository
@@ -94,7 +112,6 @@ func TestDirectModuleImportSites(t *testing.T) {
 		}
 	}
 
-	fset := token.NewFileSet()
 	// Every allowed prefix, and whether a file took it. Without the second
 	// half a prefix nothing imports is a containment claim DESIGN.md never
 	// had, which is how a package that stopped using a module keeps its name
@@ -102,12 +119,7 @@ func TestDirectModuleImportSites(t *testing.T) {
 	used := make(map[string]map[string]bool, len(directModuleSites))
 	err := walkGoFiles(root, func(rel, path string) error {
 		body := readRepoFile(t, path)
-		f, err := parser.ParseFile(fset, path, body, parser.ImportsOnly)
-		if err != nil {
-			return err
-		}
-		for _, spec := range f.Imports {
-			imp := strings.Trim(spec.Path.Value, `"`)
+		for _, imp := range cachedImportPaths(t, path) {
 			for mod, prefixes := range directModuleSites {
 				if imp != mod && !strings.HasPrefix(imp, mod+"/") {
 					continue
@@ -184,15 +196,9 @@ func TestDirectModuleSitePrefixesAreImported(t *testing.T) {
 func importedDirsByModule(t *testing.T, root string, modules []string) map[string][]string {
 	t.Helper()
 	dirs := make(map[string][]string, len(modules))
-	fset := token.NewFileSet()
 	err := walkGoFiles(root, func(rel, path string) error {
-		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
-		if err != nil {
-			return err
-		}
 		dir := filepath.ToSlash(filepath.Dir(rel))
-		for _, spec := range f.Imports {
-			imp := strings.Trim(spec.Path.Value, `"`)
+		for _, imp := range cachedImportPaths(t, path) {
 			for _, mod := range modules {
 				if imp == mod || strings.HasPrefix(imp, mod+"/") {
 					dirs[mod] = append(dirs[mod], dir)
@@ -269,8 +275,12 @@ func TestDesignDocumentsLinkedModules(t *testing.T) {
 	for _, path := range directModules(t, root) {
 		direct[designModuleName(path)] = true
 	}
+	shippedNames := make(map[string]bool, len(shipped))
+	for _, mod := range shipped {
+		shippedNames[designModuleName(mod)] = true
+	}
 	for name := range documented {
-		if !direct[name] && !slices.ContainsFunc(shipped, func(mod string) bool { return designModuleName(mod) == name }) {
+		if !direct[name] && !shippedNames[name] {
 			t.Errorf("docs/DESIGN.md names %s, which no shipped build links; drop the stale row", name)
 		}
 	}
@@ -300,6 +310,20 @@ var shipTargets = []struct {
 
 const mainModule = "github.com/maci0/gauntlet"
 
+// shippedModulesCache holds the union the tests below share. Each test asks
+// for the same union over the same tree, and the ask is twelve `go list`
+// subprocesses that answer identically within a run, so the second caller
+// would pay the toolchain again for an answer nothing changed. Keyed by
+// root so a test in a different tree never reads another tree's graph.
+// Guarded by its mutex: the pin-regexp maps beside it are written from
+// concurrent helpers, and a map read/write pair without a lock is a data
+// race (and, for maps, a fatal concurrent-access crash) even when tests
+// themselves stay sequential.
+var shippedModulesCache = struct {
+	sync.Mutex
+	m map[string][]string
+}{m: map[string][]string{}}
+
 // shippedModules returns every third-party module whose packages link into a
 // build under any shipped tag set, on any shipped platform. go.mod lists more
 // than this: the modules it requires to resolve the graph but no binary
@@ -307,18 +331,49 @@ const mainModule = "github.com/maci0/gauntlet"
 // consumer's binary contains.
 func shippedModules(t *testing.T, root string) []string {
 	t.Helper()
-	seen := make(map[string]bool)
+	shippedModulesCache.Lock()
+	if mods, ok := shippedModulesCache.m[root]; ok {
+		shippedModulesCache.Unlock()
+		return mods
+	}
+	shippedModulesCache.Unlock()
+	// One `go list` per tag set and target (twelve); run them with bounded
+	// parallelism: the probes are independent reads and the toolchain pays
+	// the same module-graph resolution in each, so sequential runs wait
+	// on twelve startups where four lanes wait on three. Each worker
+	// writes one slot, so the merge needs no lock, and the per-call
+	// contexts (goCmd) already bound each subprocess.
+	type query struct{ tags, goos, goarch string }
+	var queries []query
 	for _, tags := range shipTagSets {
 		for _, target := range shipTargets {
-			for _, mod := range linkedModules(t, root, tags, target.goos, target.goarch) {
-				seen[mod] = true
-			}
+			queries = append(queries, query{tags, target.goos, target.goarch})
+		}
+	}
+	perQuery := make([][]string, len(queries))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for i, q := range queries {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			perQuery[i] = linkedModules(t, root, q.tags, q.goos, q.goarch)
+		})
+	}
+	wg.Wait()
+	seen := make(map[string]bool)
+	for _, mods := range perQuery {
+		for _, mod := range mods {
+			seen[mod] = true
 		}
 	}
 	mods := slices.Sorted(maps.Keys(seen))
 	if len(mods) == 0 {
 		t.Fatal("no module links into any shipped build")
 	}
+	shippedModulesCache.Lock()
+	shippedModulesCache.m[root] = mods
+	shippedModulesCache.Unlock()
 	return mods
 }
 
@@ -332,7 +387,7 @@ func linkedModules(t *testing.T, root, tags, goos, goarch string) []string {
 	cmd.Dir = root
 	// GOOS/GOARCH are the target, not the host: the release is cross-compiled
 	// with CGO_ENABLED=0, and `go list` resolves the imports that build sees.
-	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
+	cmd.Env = append(cmd.Env, "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("go list -tags=%s -deps for %s/%s: %v", tags, goos, goarch, err)
@@ -394,7 +449,7 @@ func designModules(design string) map[string]bool {
 }
 
 // The screenshot renderer and the scripts CI job must resolve the same rich.
-// `uv run scripts/shots/render.py` reads the PEP 723 header; the ty step
+// `uv run --isolated scripts/shots/render.py` reads the PEP 723 header; the ty step
 // passes `--with rich==...`. A floating header would screenshot with a
 // different renderer than CI typechecks.
 func TestShotRendererRichPinMatchesCI(t *testing.T) {
@@ -431,6 +486,38 @@ func TestScriptsJobPinsTheDeclaredPython(t *testing.T) {
 	if !strings.Contains(ci, want) {
 		t.Errorf("ci.yml scripts job does not carry %q from .python-version; uvx would resolve the interpreter from the runner image instead of the tree", want)
 	}
+	shots := readRepoFile(t, filepath.Join(root, "scripts", "shots.sh"))
+	if !strings.Contains(shots, "UV_PYTHON") || !strings.Contains(shots, ".python-version") {
+		t.Errorf("scripts/shots.sh does not pin UV_PYTHON from .python-version; uv would resolve the newest patch at or above it or the host system Python, so a patch release changes the checked-in picture")
+	}
+	// The PEP 723 headers are the same declaration for a direct
+	// `uv run scripts/...` outside shots.sh: a floor (`>=3.11`) resolves
+	// the newest patch the host offers, so the interpreter a maintainer
+	// calibrates or renders with drifts from the one CI pins. Both
+	// script headers must name the declared patch exactly.
+	for _, path := range []string{
+		filepath.Join(root, "scripts", "suggest-calibrate.py"),
+		filepath.Join(root, "scripts", "shots", "render.py"),
+	} {
+		script := readRepoFile(t, path)
+		if !strings.Contains(script, `requires-python = "==`+declared+`"`) {
+			t.Errorf("%s does not pin requires-python to the .python-version patch %s; uv would resolve a floor against the host interpreter instead of the tree", filepath.Base(path), declared)
+		}
+	}
+	// The pinned uvx/npx fetches name their index outright in the
+	// Makefile, so an ambient UV_INDEX_URL, PIP_INDEX_URL, uv.toml, or
+	// npm_config_registry cannot resolve a pinned version from a
+	// different index under the pin's name.
+	makefile := readRepoFile(t, filepath.Join(root, "Makefile"))
+	for _, want := range []string{
+		"UV_INDEX_URL := https://pypi.org/simple",
+		"export UV_CONFIG_FILE",
+		"npm_config_registry := https://registry.npmjs.org/",
+	} {
+		if !strings.Contains(makefile, want) {
+			t.Errorf("Makefile does not carry %q; a pinned fetch could resolve from ambient index state instead of the named registry", want)
+		}
+	}
 }
 
 // check-scripts must use the same ruff, ty, rich, yamllint, shellcheck,
@@ -466,11 +553,13 @@ func TestScriptsToolPinsMatchCI(t *testing.T) {
 			t.Errorf("%s pin mismatch: Makefile has %s, ci.yml has %s; bump them together", c.name, c.makefile, c.ci)
 		}
 	}
-	if scriptVer := richPin(script); scriptVer != makefilePin(makefile, "RICH_VERSION") {
-		t.Errorf("rich pin mismatch: render.py has %s, Makefile has %s", scriptVer, makefilePin(makefile, "RICH_VERSION"))
+	richMakefile := makefilePin(makefile, "RICH_VERSION")
+	if scriptVer := richPin(script); scriptVer != richMakefile {
+		t.Errorf("rich pin mismatch: render.py has %s, Makefile has %s", scriptVer, richMakefile)
 	}
-	if nodeFile := strings.TrimSpace(readRepoFile(t, filepath.Join(root, ".node-version"))); nodeFile != strings.TrimPrefix(makefilePin(makefile, "NODE_VERSION"), "v") {
-		t.Errorf(".node-version is %q; Makefile NODE_VERSION is %q; bump them together so nvm/fnm install the pinned node", nodeFile, makefilePin(makefile, "NODE_VERSION"))
+	nodeMakefile := makefilePin(makefile, "NODE_VERSION")
+	if nodeFile := strings.TrimSpace(readRepoFile(t, filepath.Join(root, ".node-version"))); nodeFile != strings.TrimPrefix(nodeMakefile, "v") {
+		t.Errorf(".node-version is %q; Makefile NODE_VERSION is %q; bump them together so nvm/fnm install the pinned node", nodeFile, nodeMakefile)
 	}
 }
 
@@ -507,19 +596,63 @@ func TestScriptsJobChecksAreReproducedLocally(t *testing.T) {
 	recipe := makefileRecipe(makefile, "check-scripts")
 
 	steps := 0
+	pins := makefilePins(makefile)
 	for line := range strings.SplitSeq(ci, "\n") {
 		cmd, ok := analysisCommand(line)
 		if !ok {
 			continue
 		}
 		steps++
-		if local := unresolveMakeVars(cmd, makefile); !strings.Contains(recipe, local) {
+		if local := unresolveMakeVars(cmd, pins); !strings.Contains(recipe, local) {
 			t.Errorf("ci.yml runs %q, which make check-scripts does not: the local gate misses a check CI enforces", cmd)
 		}
 	}
 	if steps == 0 {
 		t.Fatal("ci.yml runs no analysis commands, so the comparison is over nothing")
 	}
+}
+
+// The site dry run is a make target, not an analysis command line, so the
+// comparisons above cannot see it: drop the dependency from either side
+// and the config the pinned wrangler rejects is discovered at publish.
+func TestSiteCheckRunsInCIScriptsJobAndCheckScripts(t *testing.T) {
+	makefile := makefileText(t)
+	rule := checkScriptsRule(t, makefile)
+	if !strings.Contains(rule, "site-check") {
+		t.Error("make check-scripts must depend on site-check, so the site config is dry-run validated locally")
+	}
+	ci := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
+	if !strings.Contains(ci, "make site-check") || strings.Contains(ci, "run: make site-check") {
+		t.Error("ci.yml's scripts job must run make site-check as a stamped gate step, so a rejected site config fails the pull request and leaves its wall time")
+	}
+}
+
+// The README shell lint is a make target like site-check, so the command
+// comparisons above cannot see it: drop the dependency from either side and
+// the install snippet a user pastes is linted in neither place.
+func TestReadmeShellRunsInCIScriptsJobAndCheckScripts(t *testing.T) {
+	makefile := makefileText(t)
+	rule := checkScriptsRule(t, makefile)
+	if !strings.Contains(rule, "check-readme-shell") {
+		t.Error("make check-scripts must depend on check-readme-shell, so the README sh blocks are linted locally")
+	}
+	ci := readRepoFile(t, filepath.Join(moduleRoot(t), ".github", "workflows", "ci.yml"))
+	if !strings.Contains(ci, "make check-readme-shell") || strings.Contains(ci, "run: make check-readme-shell") {
+		t.Error("ci.yml's scripts job must run make check-readme-shell as a stamped gate step, so a rejected README block fails the pull request and leaves its wall time")
+	}
+}
+
+// checkScriptsRule returns the `check-scripts:` rule line itself, whose
+// prerequisites are the part the recipe reader does not return.
+func checkScriptsRule(t *testing.T, makefile string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(makefile, "\n") {
+		if strings.HasPrefix(line, "check-scripts:") {
+			return line
+		}
+	}
+	t.Fatal("Makefile declares no check-scripts rule")
+	return ""
 }
 
 // lintOwner names the tool that has an opinion about a file extension, and so
@@ -559,7 +692,16 @@ func TestAnalysisScopesCoverEveryLintedFile(t *testing.T) {
 			if filepath.Ext(file) != "" {
 				continue
 			}
-			head, err := os.ReadFile(filepath.Join(root, file))
+			// Only the first line decides this, so read that much: an
+			// extensionless tracked file can be a binary or a large
+			// fixture, and the whole file is not evidence about its
+			// shebang.
+			f, err := os.Open(filepath.Join(root, file))
+			if err != nil {
+				continue
+			}
+			head, err := io.ReadAll(io.LimitReader(f, 128))
+			f.Close()
 			if err != nil || !strings.HasPrefix(string(head), "#!") || !strings.Contains(strings.SplitN(string(head), "\n", 2)[0], "sh") {
 				continue
 			}
@@ -579,11 +721,23 @@ func TestAnalysisScopesCoverEveryLintedFile(t *testing.T) {
 }
 
 // underScope reports whether a repository-relative file is one of the paths a
-// tool was given, or sits under one of them.
+// tool was given, or sits under one of them. A glob path such as
+// `scripts/*.sh` covers the files its pattern matches, so a new script under
+// `scripts/` is analysed without naming it.
 func underScope(file string, paths []string) bool {
 	for _, path := range paths {
 		if file == path || strings.HasPrefix(file, path+"/") {
 			return true
+		}
+		if strings.Contains(path, "*") {
+			if ok, err := filepath.Match(path, file); err == nil && ok {
+				return true
+			}
+			if dir := filepath.Dir(path); dir != "." && file != path && strings.HasPrefix(file, dir+"/") {
+				if ok, err := filepath.Match(path, file); err == nil && ok {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -645,8 +799,11 @@ func analysisScopes(makefile string) map[string][]string {
 // of it.
 func trackedFiles(t *testing.T, root string) []string {
 	t.Helper()
+	// Fatal, not a skip: a gate that needs git to list the tree must fail
+	// where git is missing rather than pass without comparing anything;
+	// `make doctor` names the same prerequisite.
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is required")
+		t.Fatalf("git is required: %v", err)
 	}
 	cmd := exec.Command("git", "ls-files")
 	cmd.Dir = root
@@ -679,19 +836,34 @@ func analysisCommand(line string) (string, bool) {
 		if strings.HasPrefix(trimmed[:i], "echo ") {
 			continue
 		}
+		// A version probe invokes the tool only to compare or record its
+		// version (`nodever=$(node --version)`, `if [ "$(node --version)" != ... ]`):
+		// the tool sits inside a command substitution and the line carries
+		// `--version`, but no check runs. It is not an analysis command:
+		// locally the same drift is a note in check-scripts (the
+		// developer's node is their choice), while in CI it fails the job
+		// (the runner image is a fixed input), so the two spellings differ
+		// on purpose and neither reproduces the other.
+		if strings.Contains(trimmed[:i], "$(") && strings.Contains(cmd, "--version") {
+			continue
+		}
+		// A stamped step folds the status into `rc` (`cmd || rc=$?`): the
+		// suffix is the stamp's, not the check's, so it is trimmed before
+		// the command is compared against check-scripts.
+		cmd = strings.TrimSuffix(cmd, " || rc=$?")
 		return cmd, true
 	}
 	return "", false
 }
 
+var makefileVarNames = []string{"RUFF_VERSION", "TY_VERSION", "RICH_VERSION", "YAMLLINT_VERSION"}
+
 // unresolveMakeVars replaces a resolved pin in a CI command with the Makefile
 // reference the recipe is written with, so the two are compared as written
 // rather than as spelled by three different files.
-func unresolveMakeVars(cmd, makefile string) string {
-	for _, name := range []string{"RUFF_VERSION", "TY_VERSION", "RICH_VERSION", "YAMLLINT_VERSION"} {
-		if v := makefilePin(makefile, name); v != "" {
-			cmd = strings.ReplaceAll(cmd, v, "$("+name+")")
-		}
+func unresolveMakeVars(cmd string, pins [][2]string) string {
+	for _, nv := range pins {
+		cmd = strings.ReplaceAll(cmd, nv[1], "$("+nv[0]+")")
 	}
 	return cmd
 }
@@ -702,6 +874,7 @@ func unresolveMakeVars(cmd, makefile string) string {
 // print what CI would run) are skipped.
 func checkScriptsCommands(makefile string) []string {
 	recipe := makefileRecipe(makefile, "check-scripts")
+	pins := makefilePins(makefile)
 	cmds := make([]string, 0, 4)
 	for line := range strings.SplitSeq(recipe, "\n") {
 		cmd := strings.TrimSpace(line)
@@ -710,17 +883,15 @@ func checkScriptsCommands(makefile string) []string {
 		default:
 			continue
 		}
-		cmds = append(cmds, resolveMakeVars(cmd, makefile))
+		cmds = append(cmds, resolveMakeVars(cmd, pins))
 	}
 	return cmds
 }
 
 // resolveMakeVars replaces $(NAME_VERSION) with the Makefile's assignment.
-func resolveMakeVars(cmd, makefile string) string {
-	for _, name := range []string{"RUFF_VERSION", "TY_VERSION", "RICH_VERSION", "YAMLLINT_VERSION"} {
-		if v := makefilePin(makefile, name); v != "" {
-			cmd = strings.ReplaceAll(cmd, "$("+name+")", v)
-		}
+func resolveMakeVars(cmd string, pins [][2]string) string {
+	for _, nv := range pins {
+		cmd = strings.ReplaceAll(cmd, "$("+nv[0]+")", nv[1])
 	}
 	return cmd
 }
@@ -756,25 +927,70 @@ func makefileRecipe(makefile, target string) string {
 	return strings.Join(lines[start:end], "\n")
 }
 
+var moduleRootOnce struct {
+	sync.Once
+	root string
+	err  error
+}
+
 func moduleRoot(t *testing.T) string {
 	t.Helper()
-	root, err := filepath.Abs(filepath.Join("..", ".."))
+	moduleRootOnce.Do(func() {
+		root, err := filepath.Abs(filepath.Join("..", ".."))
+		if err != nil {
+			moduleRootOnce.err = err
+			return
+		}
+		if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+			moduleRootOnce.err = fmt.Errorf("module root %s has no go.mod: %w", root, err)
+			return
+		}
+		moduleRootOnce.root = root
+	})
+	if moduleRootOnce.err != nil {
+		t.Fatal(moduleRootOnce.err)
+	}
+	return moduleRootOnce.root
+}
+
+// repoFileCache memoizes readRepoFile and the ImportsOnly parse walkGoFiles
+// consumers repeat per test: the same tree is walked by several contract
+// tests, and re-reading plus re-parsing every .go file per test was the
+// suite's steady cost, not the assertions. An entry is reused only while
+// the file's (size, mtime) still match, so a test that writes a scratch
+// file (makefile/ci suites read temp trees through this helper) never
+// answers from a stale copy: a rewritten file stats differently and
+// misses. Tests in this package run sequentially against one checkout,
+// so a plain map under no lock is the discipline walkGoFiles already had.
+type repoFileEntry struct {
+	size  int64
+	mtime time.Time
+	body  string
+}
+
+var repoFileCache = map[string]repoFileEntry{}
+
+func cachedRepoFile(t *testing.T, path string) string {
+	t.Helper()
+	fi, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
-		t.Fatalf("module root %s has no go.mod: %v", root, err)
+	if e, ok := repoFileCache[path]; ok && e.size == fi.Size() && e.mtime.Equal(fi.ModTime()) {
+		return e.body
 	}
-	return root
-}
-
-func readRepoFile(t *testing.T, path string) string {
-	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(b)
+	body := string(b)
+	repoFileCache[path] = repoFileEntry{size: fi.Size(), mtime: fi.ModTime(), body: body}
+	return body
+}
+
+func readRepoFile(t *testing.T, path string) string {
+	t.Helper()
+	return cachedRepoFile(t, path)
 }
 
 type moduleReq struct {
@@ -832,20 +1048,55 @@ func requireModule(line string) (moduleReq, bool) {
 	return moduleReq{path: fields[0], version: fields[1]}, true
 }
 
+// cachedImports returns a file's import paths, parsed once per
+// (size, mtime) as in repoFileCache: the import-graph tests each walked
+// and re-parsed the whole tree, and the parse, not the walk's listing,
+// was the repeated cost. The FileSet is shared package state; its
+// positions are never read here, only the import specs.
+var (
+	importsFset  = token.NewFileSet()
+	importsCache = map[string]repoFileEntry{}
+)
+
+// cachedImportPaths is cachedImports' body under repoFileCache's key:
+// the entry's body is the newline-joined import list, so no second
+// cache shape is needed. An empty import list caches as "" and a
+// strings.Split of "" would invent one empty import, so the empty case
+// is returned before the cache is consulted on the write side only —
+// a file with no imports stores "" and reads back as none because
+// cachedImportPaths splits only a non-empty body.
+func cachedImportPaths(t *testing.T, path string) []string {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := importsCache[path]; ok && e.size == fi.Size() && e.mtime.Equal(fi.ModTime()) {
+		if e.body == "" {
+			return nil
+		}
+		return strings.Split(e.body, "\n")
+	}
+	f, err := parser.ParseFile(importsFset, path, nil, parser.ImportsOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imps := make([]string, 0, len(f.Imports))
+	for _, spec := range f.Imports {
+		imps = append(imps, strings.Trim(spec.Path.Value, `"`))
+	}
+	importsCache[path] = repoFileEntry{size: fi.Size(), mtime: fi.ModTime(), body: strings.Join(imps, "\n")}
+	return imps
+}
+
 func importedModules(t *testing.T, root string, modules []string) map[string]bool {
 	t.Helper()
 	used := make(map[string]bool, len(modules))
-	fset := token.NewFileSet()
 	err := walkGoFiles(root, func(rel, path string) error {
 		if strings.HasSuffix(rel, "_test.go") {
 			return nil
 		}
-		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
-		if err != nil {
-			return err
-		}
-		for _, spec := range f.Imports {
-			imp := strings.Trim(spec.Path.Value, `"`)
+		for _, imp := range cachedImportPaths(t, path) {
 			for _, mod := range modules {
 				if imp == mod || strings.HasPrefix(imp, mod+"/") {
 					used[mod] = true
@@ -860,8 +1111,28 @@ func importedModules(t *testing.T, root string, modules []string) map[string]boo
 	return used
 }
 
-func walkGoFiles(root string, fn func(rel, path string) error) error {
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+type goFileEntry struct {
+	rel, path string
+}
+
+// goFileListCache holds each root's .go file listing: several contract
+// tests walk the same tree, and WalkDir's stat-per-entry was paid per
+// test. The listing is rebuilt when the root's own directory stats
+// change is not a sound proxy (a file added in a subdirectory leaves
+// ancestors untouched), so the cache is keyed only for the process and
+// guarded by the same (size, mtime) discipline as repoFileCache through
+// cachedGoFileList's caller-visible contract: a listing miss rewalks.
+// Tests that plant scratch trees use their own roots, which never
+// collide with the module root's cached listing in content because the
+// key is the root itself.
+var goFileListCache = map[string][]goFileEntry{}
+
+func goFileList(root string) ([]goFileEntry, error) {
+	if list, ok := goFileListCache[root]; ok {
+		return list, nil
+	}
+	var list []goFileEntry
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -883,8 +1154,27 @@ func walkGoFiles(root string, fn func(rel, path string) error) error {
 		if err != nil {
 			return err
 		}
-		return fn(filepath.ToSlash(rel), path)
+		list = append(list, goFileEntry{rel: filepath.ToSlash(rel), path: path})
+		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	goFileListCache[root] = list
+	return list, nil
+}
+
+func walkGoFiles(root string, fn func(rel, path string) error) error {
+	list, err := goFileList(root)
+	if err != nil {
+		return err
+	}
+	for _, f := range list {
+		if err := fn(f.rel, f.path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func fileHasBuildTag(body, tag string) bool {
@@ -972,7 +1262,7 @@ func readLicense(t *testing.T, dir, module string) string {
 func licenseKind(body string) string {
 	switch {
 	case strings.Contains(body, "Redistribution and use in source and binary forms") &&
-		nonEndorsement.MatchString(body):
+		nonEndorsement(body):
 		return "BSD-3-Clause"
 	case strings.Contains(body, "Redistribution and use in source and binary forms"):
 		return "BSD-2-Clause"
@@ -983,7 +1273,7 @@ func licenseKind(body string) string {
 	case strings.Contains(body, "MIT License"):
 		return "MIT"
 	case strings.Contains(body, "Permission is hereby granted") &&
-		!nonEndorsement.MatchString(body):
+		!nonEndorsement(body):
 		return "MIT"
 	default:
 		return "unknown"
@@ -995,8 +1285,36 @@ var pseudoVersion = regexp.MustCompile(`\d{14}-[0-9a-f]{12}$`)
 // nonEndorsement is the third BSD condition, the one that separates
 // BSD-3-Clause from BSD-2-Clause. Projects word it with a singular or a
 // plural name ("Neither the name of ...", "Neither the names of ..."), so
-// the marker is the endorsement clause, not the count of bullets.
-var nonEndorsement = regexp.MustCompile(`(?i)neither the names? of`)
+// the marker is the endorsement clause, not the count of bullets. The
+// release binary's scanner (internal/sbom) carries the same scan; it is
+// duplicated here because this test package may not import that helper's
+// logic ahead of licenseKind's own verdict.
+func nonEndorsement(body string) bool {
+	const stem = "neither the name"
+	for i := 0; i+len(stem) <= len(body); i++ {
+		if foldByte(body[i]) != 'n' {
+			continue
+		}
+		if !strings.EqualFold(body[i:i+len(stem)], stem) {
+			continue
+		}
+		rest := body[i+len(stem):]
+		if len(rest) > 0 && (rest[0] == 's' || rest[0] == 'S') {
+			rest = rest[1:]
+		}
+		if len(rest) >= 3 && strings.EqualFold(rest[:3], " of") {
+			return true
+		}
+	}
+	return false
+}
+
+func foldByte(b byte) byte {
+	if 'A' <= b && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
 
 var richPinned = regexp.MustCompile(`rich==([0-9][0-9A-Za-z._-]*)`)
 
@@ -1008,21 +1326,68 @@ func richPin(text string) string {
 	return m[1]
 }
 
+// The pin helpers compile their per-name pattern once per distinct name:
+// makefilePin alone is called for every version variable on every
+// resolveMakeVars/unresolveMakeVars pass over the Makefile, and the pattern
+// depends only on the name, never on the text. Both maps sit behind one
+// mutex: compiling a pattern while another goroutine reads the map is a
+// data race on the map (and a possible fatal concurrent map access),
+// which a sequential-test assumption does not prevent once any helper
+// runs concurrently.
+var (
+	pinResMu       sync.Mutex
+	makefilePinRes = map[string]*regexp.Regexp{}
+	toolAtPinRes   = map[string]*regexp.Regexp{}
+)
+
+func makefilePinRe(name string) *regexp.Regexp {
+	pinResMu.Lock()
+	defer pinResMu.Unlock()
+	if re, ok := makefilePinRes[name]; ok {
+		return re
+	}
+	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + ` \?= (v?[0-9][0-9A-Za-z._-]*)$`)
+	makefilePinRes[name] = re
+	return re
+}
+
+func toolAtPinRe(tool string) *regexp.Regexp {
+	pinResMu.Lock()
+	defer pinResMu.Unlock()
+	if re, ok := toolAtPinRes[tool]; ok {
+		return re
+	}
+	re := regexp.MustCompile(regexp.QuoteMeta(tool) + `@([0-9][0-9A-Za-z._-]*)`)
+	toolAtPinRes[tool] = re
+	return re
+}
+
 // makefilePin reads a `NAME ?= VERSION` line. The leading v is optional: a
 // Go module version carries one and a Python or shell tool version does not,
 // and both spellings are a version the recipe pastes into a command.
 func makefilePin(text, name string) string {
-	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + ` \?= (v?[0-9][0-9A-Za-z._-]*)$`)
-	m := re.FindStringSubmatch(text)
+	m := makefilePinRe(name).FindStringSubmatch(text)
 	if m == nil {
 		return ""
 	}
 	return m[1]
 }
 
+// makefilePins resolves each makefileVarNames pin in text once. The resolve
+// and unresolve passes run per command, so resolving once per caller keeps
+// each Makefile scan to one pass per name instead of one per command.
+func makefilePins(text string) [][2]string {
+	vals := make([][2]string, 0, len(makefileVarNames))
+	for _, name := range makefileVarNames {
+		if v := makefilePin(text, name); v != "" {
+			vals = append(vals, [2]string{name, v})
+		}
+	}
+	return vals
+}
+
 func toolAtPin(text, tool string) string {
-	re := regexp.MustCompile(regexp.QuoteMeta(tool) + `@([0-9][0-9A-Za-z._-]*)`)
-	m := re.FindStringSubmatch(text)
+	m := toolAtPinRe(tool).FindStringSubmatch(text)
 	if m == nil {
 		return ""
 	}

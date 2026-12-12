@@ -52,9 +52,9 @@ func TestTerminalAgentFailureLeavesTransientAndReviewLines(t *testing.T) {
 // review that got that answer is not launched again on the same agent. A
 // transient one still is.
 func TestReviewRetriesOncePerAgentAnswer(t *testing.T) {
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 
 	for _, tc := range []struct {
 		name   string
@@ -152,7 +152,9 @@ func TestRunnerClampsRetries(t *testing.T) {
 	bin := fakeAgent(t, t.TempDir(), "claude", "echo 'Error: 429 Too Many Requests'\nexit 1")
 	cfg := baseConfig(t, repo, set, []string{"sec-review"}, bin)
 	cfg.Retries = 99
-	retryBaseDelay = time.Millisecond
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 
 	_, events := runRecorded(t, cfg)
 	// First try plus the clamped reruns, no more.

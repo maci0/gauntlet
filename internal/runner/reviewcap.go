@@ -56,8 +56,11 @@ func (c *reviewCap) reading(tokens int) {
 		return
 	}
 	c.tokens, c.tripped = tokens, true
+	stop := c.stop
 	c.mu.Unlock()
-	c.stop()
+	if stop != nil {
+		stop()
+	}
 }
 
 // spent reports the reading that stopped this launch, and whether it did.

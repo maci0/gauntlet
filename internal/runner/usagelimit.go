@@ -18,6 +18,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -54,6 +56,17 @@ func (r *Runner) checkUsageLimit(ctx context.Context) {
 	}
 	// Already quitting: the answer cannot change the outcome, and a probe per
 	// remaining loop would keep spawning processes on the way out.
+	if r.finish.Load() || r.soft.Load() || ctx.Err() != nil {
+		return
+	}
+	// One probe at a time: every lane asks before starting an attempt, so
+	// without this a --jobs run spawns one probe process per lane, all
+	// reading the same window. Serializing on this package-level lock
+	// (the probe is bounded by usageProbeTimeout, so a waiter waits at
+	// most that long) lets a lane that queued behind a tripping probe
+	// re-check finish/soft below and spawn no second probe.
+	usageProbeMu.Lock()
+	defer usageProbeMu.Unlock()
 	if r.finish.Load() || r.soft.Load() || ctx.Err() != nil {
 		return
 	}
@@ -99,7 +112,8 @@ func probeUsage(ctx context.Context, argv []string) (float64, error) {
 	cmd.Stdin = nil
 	// Own process group and an explicit group kill, like every other
 	// subprocess here: a probe that forks must not outlive its own timeout.
-	out, errOut := runx.Bound(cmd, usageProbeMaxBytes, usageProbeWait)
+	limit := usageProbeLimit()
+	out, errOut := runx.Bound(cmd, int(limit), usageProbeWait)
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	if err := runx.Outcome(ctx, cmd.Run()); err != nil {
 		if detail := strings.TrimSpace(errOut.String()); detail != "" {
@@ -107,15 +121,35 @@ func probeUsage(ctx context.Context, argv []string) (float64, error) {
 		}
 		return 0, err
 	}
-	if out.Hit || errOut.Hit {
-		return 0, fmt.Errorf("probe printed more than %d bytes", usageProbeMaxBytes)
+	if out.Capped() || errOut.Capped() {
+		return 0, fmt.Errorf("probe printed more than %d bytes", limit)
 	}
 	return parseUsagePercent(out.String())
 }
 
 // usageProbeMaxBytes is plenty for a percentage and a line or two of
-// narration. A var so tests can shrink it; production always sees this.
-var usageProbeMaxBytes = 4 << 10
+// narration. Atomic so a test can shrink it while lanes probe
+// concurrently without racing the read in probeUsage; production
+// always sees 4 KiB.
+var usageProbeMaxBytes atomic.Int64
+
+// usageProbeMu serializes probeUsage across lanes; see checkUsageLimit.
+var usageProbeMu sync.Mutex
+
+func usageProbeLimit() int64 {
+	if n := usageProbeMaxBytes.Load(); n > 0 {
+		// probeUsage hands this to runx.Bound as an int, where Writer
+		// reads a non-positive limit as unlimited: a value past MaxInt
+		// would wrap negative on a 32-bit build and drop the cap the
+		// probe exists to keep. Hold it at MaxInt, the largest cap the
+		// int conversion still reads as positive.
+		if n > int64(math.MaxInt) {
+			return math.MaxInt
+		}
+		return n
+	}
+	return 4 << 10
+}
 
 // parseUsagePercent reads the probe's answer. Anything that is not a single
 // number in range is an error rather than a guess: a probe whose output drifts
@@ -180,15 +214,29 @@ func parseUsagePercent(s string) (float64, error) {
 func parseLocaleFloat(field string) (float64, error) {
 	body, sign, exponent, ok := localeNumberParts(field)
 	if !ok {
-		return strconv.ParseFloat(field, 64)
+		// Every plain decimal shape already passed localeNumberParts, so
+		// what lands here holds a letter ParseFloat would otherwise read
+		// as a Go literal form a probe never prints as a percentage: hex
+		// floats ("0x1p-1" is 0.5) and digit-grouping underscores ("1_0"
+		// is 10). NaN and the infinities land here too, and the caller
+		// rejects them by name either way; a syntax error is the same
+		// refusal, without handing ParseFloat the field at all.
+		return 0, strconv.ErrSyntax
 	}
 	body = asciiDigits(body)
-	// Whichever of the marks comes last is the decimal one: "1.234,5" is one
-	// and a bit, "1,234.5" is a thousand and a bit. With only one present it
-	// is the decimal separator in every locale that writes one, so "85,5" and
-	// "85.5" both read as eighty-five and a half. The caller's range check
-	// bounds the rest: "1.500" read as 1.5 rather than 1500 is not a figure a
-	// run can act on, and a 1500% window is not one either.
+	// Whichever of the marks comes last among '.', ',', and the Arabic
+	// decimal separator is the decimal one: "1.234,5" is one and a bit,
+	// "1,234.5" is a thousand and a bit. A grouping space is never the
+	// decimal separator in any locale that writes one, so a lone space
+	// stays grouping-only and "85 5" is rejected rather than read as
+	// 85.5 with the fraction length the space happened to leave behind;
+	// with a real decimal mark present the grouped whole part is still
+	// validated, so "1 234,5" reads as 1234.5 and the range check refuses
+	// it. With only one decimal mark present it is the separator in every
+	// locale that writes one, so "85,5" and "85.5" both read as
+	// eighty-five and a half. The caller's range check bounds the rest:
+	// "1.500" read as 1.5 rather than 1500 is not a figure a run can act
+	// on, and a 1500% window is not one either.
 	whole, frac, mark := splitDecimal(body)
 	if !mark {
 		// No decimal separator: every mark in the whole part has to be a
@@ -198,22 +246,28 @@ func parseLocaleFloat(field string) (float64, error) {
 		}
 		return strconv.ParseFloat(sign+stripGrouping(whole)+exponent, 64)
 	}
-	// A mark inside the fraction is a thousands separator in no locale: the
-	// digits after the decimal point are written as they are.
+	// A grouping mark inside the fraction is a thousands separator in no
+	// locale: the digits after the decimal point are written as they are.
+	// A decimal mark inside the fraction is likewise not a separator a
+	// second time over ("1,2,3"), so any remaining mark of either kind
+	// refuses the field through ParseFloat rather than reading a fraction
+	// the last mark happened to leave behind.
 	if strings.ContainsFunc(frac, isGroupMark) || !grouped(whole) {
 		return strconv.ParseFloat(field, 64)
 	}
 	return strconv.ParseFloat(sign+stripGrouping(whole)+"."+stripGrouping(frac)+exponent, 64)
 }
 
-// splitDecimal cuts body at the last mark a locale writes in it, and reports
-// whether there was one. Each side is validated by the caller.
+// splitDecimal cuts body at the last decimal mark a locale writes in it
+// ('.', ',', U+066B), and reports whether there was one. Grouping spaces
+// (plain, no-break, narrow, thin) never cut here: they separate digit
+// groups in the whole part only. Each side is validated by the caller.
 func splitDecimal(body string) (whole, frac string, found bool) {
-	// A group space is several bytes, so the marks are walked as runes rather
-	// than as bytes.
+	// A decimal mark is several bytes for U+066B, so the marks are walked
+	// as runes rather than as bytes.
 	last, size := -1, 0
 	for i, r := range body {
-		if isGroupMark(r) {
+		if isDecimalMark(r) {
 			last, size = i, utf8.RuneLen(r)
 		}
 	}
@@ -223,23 +277,44 @@ func splitDecimal(body string) (whole, frac string, found bool) {
 	return body[:last], body[last+size:], true
 }
 
+// isDecimalMark reports whether r is a mark a locale writes between the
+// whole and fraction parts: '.', ',', or U+066B. Grouping spaces are not:
+// no locale writes "85 5" for eighty-five and a half.
+func isDecimalMark(r rune) bool {
+	return r == '.' || r == ',' || r == 0x066b
+}
+
 // grouped reports whether every mark in s sits between three-digit groups,
 // which is how a locale writes them: "1,234,567" and "1 234 567" are numbers,
-// "1,23" is text that happens to contain a comma. Digits may be in any
-// locale's Nd set here in principle; parseLocaleFloat rewrites body to ASCII
-// first (see asciiDigits), so the check itself stays byte-simple.
+// "1,23" is text that happens to contain a comma. The group before the first
+// mark is one to three digits and every group after a mark is exactly three,
+// so a mark at the edges of s ("001,.5", ",001.5") and a long group
+// ("1,2345,6" read whole-part-first, "1234,567.8") refuse the field rather
+// than grouping digits a locale never groups that way: "0,0000,5" read as
+// 0.5% before this check looked past the first three digits after a mark.
+// Digits may be in any locale's Nd set here in principle; parseLocaleFloat
+// rewrites body to ASCII first (see asciiDigits), so the check itself stays
+// byte-simple: a group's byte length is its digit count.
 func grouped(s string) bool {
+	first := true
 	for {
 		i := strings.IndexFunc(s, isGroupMark)
 		if i < 0 {
-			return true
+			// No mark left: the trailing group after a mark is exactly
+			// three digits, and a markless s is a plain digit run of any
+			// length ("00085" whole part included).
+			return first || len(s) == 3
+		}
+		if first {
+			if i < 1 || i > 3 {
+				return false
+			}
+			first = false
+		} else if i != 3 {
+			return false
 		}
 		_, w := utf8.DecodeRuneInString(s[i:])
 		s = s[i+w:]
-		if len(s) < 3 || strings.IndexFunc(s[:3], func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
-			return false
-		}
-		s = s[3:]
 	}
 }
 
@@ -251,6 +326,18 @@ func grouped(s string) bool {
 // so what reaches here is a digit or a separator; anything else is left
 // standing for ParseFloat to refuse.
 func asciiDigits(body string) string {
+	// Pure ASCII is already rewritten; a copy would be thrown away by the
+	// ParseFloat in the no-mark branch anyway.
+	ascii := true
+	for i := 0; i < len(body); i++ {
+		if body[i] >= 0x80 {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		return body
+	}
 	var b strings.Builder
 	b.Grow(len(body))
 	for _, r := range body {
@@ -267,13 +354,18 @@ func asciiDigits(body string) string {
 // in runs of ten in codepoint order (Arabic-Indic U+0660-U+0669, Extended
 // Arabic-Indic U+06F0-U+06F9, Devanagari U+0966-U+096F, fullwidth
 // U+FF10-U+FF19), so walking down while the rune below is still Nd lands on
-// the zero.
+// the zero. Walking down alone is not enough where two runs sit back to
+// back (mathematical digits follow another decimal block): the walk then
+// overshoots into the earlier run and reports offsets past 9, and
+// asciiDigits would write ':' or ';' for a digit. Take the offset modulo
+// the ten-run, so a digit in the second run reads by its value within
+// its own run.
 func digitOffset(r rune) int {
 	zero := r
 	for unicode.IsDigit(zero - 1) {
 		zero--
 	}
-	return int(r - zero)
+	return int(r-zero) % 10
 }
 
 // localeNumberParts splits a signed decimal number whose digits may be grouped

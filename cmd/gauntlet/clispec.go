@@ -9,12 +9,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -37,7 +40,10 @@ type flaggedError struct {
 func (e flaggedError) Unwrap() error { return e.error }
 
 // exitRecord is what the process-exit envelope is built from. run resets it
-// on entry so one test's failure cannot leak into the next call.
+// on entry so one test's failure cannot leak into the next call. exitMu
+// guards it: the checkpoint writer and the deferred envelope read it while
+// a run's goroutines may still call failExit or noteExit, and resetExit on
+// entry would otherwise race their writes.
 type exitRecord struct {
 	json bool
 	kind string
@@ -48,11 +54,20 @@ type exitRecord struct {
 	lastWrite string
 }
 
-var exitState exitRecord
+var (
+	exitMu    sync.Mutex
+	exitState exitRecord
+)
 
-func resetExit() { exitState = exitRecord{} }
+func resetExit() {
+	exitMu.Lock()
+	exitState = exitRecord{}
+	exitMu.Unlock()
+}
 
 func noteExit(kind, msg, hint string) {
+	exitMu.Lock()
+	defer exitMu.Unlock()
 	if exitState.kind != "" {
 		return
 	}
@@ -66,13 +81,19 @@ func noteExit(kind, msg, hint string) {
 // stderr line, so it has to name the failure that made the exit nonzero
 // last, not the first warning on the way to it.
 func replaceExit(kind, msg, hint string) {
+	exitMu.Lock()
+	defer exitMu.Unlock()
 	exitState.kind = kind
 	exitState.msg = msg
 	exitState.hint = hint
 }
 
 // lastFailExit returns the most recent failExit sentence.
-func lastFailExit() string { return exitState.lastWrite }
+func lastFailExit() string {
+	exitMu.Lock()
+	defer exitMu.Unlock()
+	return exitState.lastWrite
+}
 
 // failExit prints msg to stderr and records it as the JSON error of kind.
 // Text mode still ends in the prose; JSON appends the same sentence as the
@@ -80,7 +101,9 @@ func lastFailExit() string { return exitState.lastWrite }
 // different failure than the line above it.
 func failExit(kind, msg string) int {
 	fmt.Fprintln(os.Stderr, msg)
+	exitMu.Lock()
 	exitState.lastWrite = msg
+	exitMu.Unlock()
 	noteExit(kind, msg, "")
 	switch kind {
 	case "usage", "tty_required", "confirmation_required", "not_found", "conflict":
@@ -96,6 +119,16 @@ func failExit(kind, msg string) int {
 
 func (o *options) wantsJSON() bool { return o != nil && o.output == "json" }
 
+// flagProbeSet is the one flagset jsonRequested consults. Building it
+// registers ~70 flags; jsonRequested runs on the error path of every
+// invocation before any parse, so rebuilding it per call only to ask
+// "is this name boolean" is pure startup waste. The flagset is never
+// parsed and never mutated after construction, so sharing it is safe.
+var flagProbeSet = sync.OnceValue(func() *flag.FlagSet {
+	fs, _ := buildFlagSet(&options{})
+	return fs
+})
+
 // jsonRequested reports whether argv asked for JSON even when parsing did
 // not finish. The envelope is owed whenever that request is visible. One
 // dash and two are the same flag, the last --json and the last --output
@@ -103,7 +136,7 @@ func (o *options) wantsJSON() bool { return o != nil && o.output == "json" }
 // --output json still asks for JSON when a later --json=false only clears
 // the alias, which is how the parsed flags resolve.
 func jsonRequested(argv []string) bool {
-	fs, _ := buildFlagSet(&options{})
+	fs := flagProbeSet()
 	var jsonSet, jsonOn, outputSet bool
 	var output string
 	for i := 0; i < len(argv); i++ {
@@ -199,20 +232,23 @@ func defaultExitMessage(kind string, code int) string {
 // before the envelope, which stays last. Text mode keeps the prose already
 // written. Exit 0 writes nothing.
 func writeExitEnvelope(code int) {
-	if code == 0 || !exitState.json {
+	exitMu.Lock()
+	snap := exitState
+	exitMu.Unlock()
+	if code == 0 || !snap.json {
 		return
 	}
-	kind := exitState.kind
+	kind := snap.kind
 	if kind == "" {
 		kind = kindForCode(code)
 	}
-	msg := exitState.msg
+	msg := snap.msg
 	if msg == "" {
 		msg = defaultExitMessage(kind, code)
 	}
 	msg = normalize.Sanitize(strings.ReplaceAll(msg, "\n", "; "))
 	errObj := map[string]any{"kind": kind, "message": msg}
-	if hint := normalize.Sanitize(exitState.hint); hint != "" {
+	if hint := normalize.Sanitize(snap.hint); hint != "" {
 		errObj["hint"] = hint
 	}
 	enc := json.NewEncoder(os.Stderr)
@@ -227,6 +263,17 @@ type ndjsonText struct {
 	mu  sync.Mutex
 	dst io.Writer
 	buf []byte
+	// scanned is the offset in buf below which no '\n' waits: the tail of
+	// the previous Write held no newline there, so the next scan resumes
+	// instead of re-reading a partial line every Write already paid for.
+	// The emit loops below reset it whenever they drop bytes from buf.
+	scanned int
+	enc     bytes.Buffer
+	// jenc is set once, on first emit: a *json.Encoder over n.enc holds no
+	// per-line state beyond its writer and indent, so reusing it with the
+	// buffer's Reset per line beats a fresh encoder allocation per line on
+	// the JSON feed, the one writer that runs per log line for a whole run.
+	jenc *json.Encoder
 }
 
 // ndjsonPendingMax bounds a partial line with no newline yet. Without it a
@@ -240,29 +287,48 @@ func (n *ndjsonText) Write(p []byte) (int, error) {
 	defer n.mu.Unlock()
 	n.buf = append(n.buf, p...)
 	for {
-		i := bytes.IndexByte(n.buf, '\n')
+		i := bytes.IndexByte(n.buf[n.scanned:], '\n')
 		if i < 0 {
 			break
 		}
+		i += n.scanned
 		line := n.buf[:i]
 		if err := n.emit(line); err != nil {
 			n.buf = n.buf[i+1:]
+			n.scanned = 0
 			return len(p), err
 		}
 		n.buf = n.buf[i+1:]
+		n.scanned = 0
 	}
-	// No newline: emit oldest chunk once past the cap rather than holding
+	n.scanned = len(n.buf)
+	// No newline: emit oldest chunks past the cap rather than holding
 	// an ever-growing partial line. emit skips blank lines, so a long
-	// whitespace-only run still drains here.
-	for len(n.buf) > ndjsonPendingMax {
-		line := n.buf[:ndjsonPendingMax]
-		if err := n.emit(line); err != nil {
+	// whitespace-only run still drains here. The chunks go first and the
+	// tail compacts once afterwards: compacting per chunk copied the
+	// remainder (up to len(p)) after every max-sized emit, quadratic in
+	// one oversized write.
+	if excess := len(n.buf) - ndjsonPendingMax; excess > 0 {
+		drain := (excess + ndjsonPendingMax - 1) / ndjsonPendingMax * ndjsonPendingMax
+		var err error
+		for off := 0; off < drain; off += ndjsonPendingMax {
+			if err = n.emit(n.buf[off : off+ndjsonPendingMax]); err != nil {
+				drain = off + ndjsonPendingMax
+				break
+			}
+		}
+		n.buf = append(n.buf[:0], n.buf[drain:]...)
+		n.scanned = 0
+		if err != nil {
 			return len(p), err
 		}
-		n.buf = append(n.buf[:0], n.buf[ndjsonPendingMax:]...)
+		// The kept tail was shifted to the front; it holds no newline
+		// (the emit loop above already settled that), so it is scanned.
+		n.scanned = len(n.buf)
 	}
 	if len(n.buf) == 0 {
 		n.buf = nil
+		n.scanned = 0
 	}
 	return len(p), nil
 }
@@ -272,28 +338,70 @@ func (n *ndjsonText) Flush() error {
 	defer n.mu.Unlock()
 	if len(bytes.TrimSpace(n.buf)) == 0 {
 		n.buf = nil
+		n.scanned = 0
 		return nil
 	}
 	err := n.emit(n.buf)
 	n.buf = nil
+	n.scanned = 0
 	return err
 }
 
 func (n *ndjsonText) emit(line []byte) error {
+	// A clean line — printable ASCII once trailing '\r' is off, the shape
+	// of every log line a run's own reporter prints — needs no string
+	// copy and no Sanitize scan: json escaping over the bytes is the
+	// whole job, and unsafe.String aliases line without copying it.
+	// Blank detection reuses bytes.TrimSpace on the same bytes. Anything
+	// else keeps the string path, whose Sanitize contract is unchanged
+	// (tab becomes one space, controls drop, invalid bytes repair).
+	trimmed := bytes.TrimRight(line, "\r")
+	if isPlainNDJSONLine(trimmed) {
+		if len(bytes.TrimSpace(trimmed)) == 0 {
+			return nil
+		}
+		n.enc.Reset()
+		if n.jenc == nil {
+			n.jenc = json.NewEncoder(&n.enc)
+			n.jenc.SetEscapeHTML(false)
+		}
+		if err := n.jenc.Encode(struct {
+			Text string `json:"text"`
+		}{unsafe.String(unsafe.SliceData(trimmed), len(trimmed))}); err != nil {
+			return err
+		}
+		_, err := n.dst.Write(n.enc.Bytes())
+		return err
+	}
 	s := strings.TrimRight(string(line), "\r")
 	if strings.TrimSpace(s) == "" {
 		return nil
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(struct {
+	n.enc.Reset()
+	if n.jenc == nil {
+		n.jenc = json.NewEncoder(&n.enc)
+		n.jenc.SetEscapeHTML(false)
+	}
+	if err := n.jenc.Encode(struct {
 		Text string `json:"text"`
 	}{normalize.Sanitize(s)}); err != nil {
 		return err
 	}
-	_, err := n.dst.Write(buf.Bytes())
+	_, err := n.dst.Write(n.enc.Bytes())
 	return err
+}
+
+// isPlainNDJSONLine reports whether line, already stripped of trailing
+// '\r', would survive normalize.Sanitize unchanged and needs no repair:
+// every byte printable ASCII (0x20-0x7e) except tab, which Sanitize
+// rewrites to one space. Empty is plain (the blank check then drops it).
+func isPlainNDJSONLine(line []byte) bool {
+	for _, c := range line {
+		if c < 0x20 || c > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // schemaValue is a default that stays in the document when the value is
@@ -386,7 +494,20 @@ var schemaSkip = map[string]bool{
 	"check": true, "port": true, "host": true, "no-open": true,
 }
 
+// buildSchema is rebuilt on every call by the concurrent-builds test and
+// once per schema invocation in production; memoizing the result cuts the
+// per-call reflection walk (30µs, 184 allocs) to a single build. Callers
+// must not mutate the returned slices: cmdSchema filters Commands into a
+// fresh slice before trimming, and tests only marshal.
+var schemaOnce sync.Once
+var schemaCached schemaDoc
+
 func buildSchema() schemaDoc {
+	schemaOnce.Do(func() { schemaCached = buildSchemaUncached() })
+	return schemaCached
+}
+
+func buildSchemaUncached() schemaDoc {
 	return schemaDoc{
 		Clispec:     clispecVersion,
 		Name:        "gauntlet",
@@ -542,7 +663,9 @@ func doctorOutputFields() []schemaField {
 	}
 }
 
-func summaryFieldDocs() []schemaField {
+// summaryFieldDocs is a pure function of journal.Summary's fields, which
+// never change at run time, so the reflection runs once. Callers only read.
+var cachedSummaryFieldDocs = sync.OnceValues(func() ([]schemaField, error) {
 	var out []schemaField
 	typ := reflect.TypeFor[journal.Summary]()
 	for field := range typ.Fields() {
@@ -551,6 +674,23 @@ func summaryFieldDocs() []schemaField {
 			continue
 		}
 		out = append(out, schemaFieldFor(name, field.Type))
+	}
+	return out, nil
+})
+
+func summaryFieldDocs() []schemaField {
+	v, _ := cachedSummaryFieldDocs()
+	// Copy: the cached slice is shared across goroutines, and a caller that
+	// sorts or edits its result would race every other reader. The copy
+	// must be deep: an element's Items pointer still aliases the cached
+	// element's, so editing through it would corrupt every later build.
+	out := make([]schemaField, len(v))
+	for i, f := range v {
+		out[i] = f
+		if f.Items != nil {
+			items := *f.Items
+			out[i].Items = &items
+		}
 	}
 	return out
 }
@@ -591,8 +731,11 @@ func schemaFieldFor(name string, t reflect.Type) schemaField {
 
 // schemaFlagSet registers the real flag defaults. Duration flags report
 // whatever value they already hold as their default text, so this matches
-// the options parseFlags builds before it registers them.
-func schemaFlagSet() *flag.FlagSet {
+// the options parseFlags builds before it registers them. The defaults are
+// constants, so one set serves every schema build: buildSchema asks for
+// args repeatedly, and registering the full flag set per ask re-pays the
+// same registrations `gauntlet schema` does once per process.
+var cachedSchemaFlagSet = sync.OnceValues(func() (*flag.FlagSet, error) {
 	o := &options{
 		bin:            map[string]string{},
 		timeout:        defaultTimeout,
@@ -605,6 +748,11 @@ func schemaFlagSet() *flag.FlagSet {
 		keepRuns:       defaultKeepRuns,
 	}
 	fs, _ := buildFlagSet(o)
+	return fs, nil
+})
+
+func schemaFlagSet() *flag.FlagSet {
+	fs, _ := cachedSchemaFlagSet()
 	return fs
 }
 
@@ -659,16 +807,128 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 		a.Type = "string[]"
 		return a
 	}
+	// Type by the flag's own value kind, not by whether DefValue happens
+	// to spell an integer: a duration flag whose default ever spelled
+	// "0" (runtime already spells "0s"; a bare count default would spell
+	// "30") would otherwise be published as integer with a numeric
+	// default, inviting a consumer to pass 30 where the parser wants
+	// "30s", and a float/uint flag would stay "string" forever.
+	switch rf.Value.(type) {
+	case intFlag:
+		a.Type = "integer"
+		// Parse at the destination width: ParseInt(..., 64) followed by
+		// int(n) wraps a default past int's range on a 32-bit build
+		// (2147483648 publishes as -2147483648) instead of refusing it.
+		// Past 2^53 in magnitude (9007199254740993) the default cannot
+		// round-trip through a JSON consumer reading numbers as
+		// float64: it reads back 9007199254740992. Omit it, as the
+		// uint case below does, rather than publish a number that
+		// silently changes value at the boundary. 2^53 itself is
+		// exact in float64 and stays.
+		if n, err := strconv.ParseInt(rf.DefValue, 10, strconv.IntSize); err == nil && n >= -(1<<53) && n <= 1<<53 {
+			a.Default = schemaValue{v: int(n), set: true}
+		}
+		return a
+	case durationFlag:
+		// DefValue is humanize.Duration's spelling ("30m00s", "1h05m",
+		// "45s"), which parseDuration refuses: it takes one unit, so a
+		// consumer passing the published default back gets a parse error.
+		// Publish the whole-seconds spelling the parser accepts ("30m",
+		// "1h", "45s", "0s"); humanize already drops sub-second parts,
+		// so the seconds are exact, not a truncation.
+		if rf.DefValue != "" {
+			if d, err := time.ParseDuration(rf.DefValue); err == nil && d >= 0 {
+				a.Default = schemaValue{v: durationSpelling(d), set: true}
+			} else {
+				a.Default = schemaValue{v: rf.DefValue, set: true}
+			}
+		}
+		return a
+	}
+	if getter, ok := rf.Value.(interface{ Get() any }); ok {
+		switch getter.Get().(type) {
+		case float64, *float64:
+			a.Type = "number"
+			// ParseFloat accepts NaN/+Inf/-Inf, which encoding/json
+			// refuses: a non-finite default would fail the whole
+			// schema write instead of publishing the flag.
+			if n, err := strconv.ParseFloat(rf.DefValue, 64); err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) {
+				a.Default = schemaValue{v: n, set: true}
+			}
+			return a
+		case uint64, *uint64, uint, *uint:
+			a.Type = "integer"
+			// A default past 2^53-1 cannot round-trip through a JSON
+			// consumer reading numbers as float64 (9007199254740993
+			// reads back 9007199254740992): omit it, as the float case
+			// above omits a non-finite default, rather than publish a
+			// number that silently changes value at the boundary.
+			if n, err := strconv.ParseUint(rf.DefValue, 10, 64); err == nil && n <= 1<<53-1 {
+				a.Default = schemaValue{v: n, set: true}
+			}
+			return a
+		}
+	}
 	if rf.DefValue == "" {
 		return a
 	}
+	// A Func flag has no typed Get (usage-limit, seed, sandbox-write):
+	// infer from the default's shape only, never publish a non-finite
+	// or out-of-range float default the parser would refuse.
 	if n, err := strconv.Atoi(rf.DefValue); err == nil {
 		a.Type = "integer"
-		a.Default = schemaValue{v: n, set: true}
+		// Same 2^53 round-trip bound as the typed cases above: a
+		// negative default below -2^53 reaches here (ParseUint below
+		// misses negatives), and either sign past the bound reads
+		// back one off through a float64 JSON consumer.
+		if int64(n) >= -(1<<53) && int64(n) <= 1<<53 {
+			a.Default = schemaValue{v: n, set: true}
+		}
+		return a
+	}
+	if n, err := strconv.ParseUint(rf.DefValue, 10, 64); err == nil {
+		a.Type = "integer"
+		if n <= 1<<53-1 {
+			a.Default = schemaValue{v: n, set: true}
+		}
+		return a
+	}
+	if f, err := strconv.ParseFloat(rf.DefValue, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		a.Type = "number"
+		a.Default = schemaValue{v: f, set: true}
 		return a
 	}
 	a.Default = schemaValue{v: rf.DefValue, set: true}
 	return a
+}
+
+// durationSpelling renders d in the one-unit syntax parseDuration
+// takes, in whole seconds: days when the hours divide evenly, else
+// hours, minutes, or seconds. d is a schema default parsed from
+// humanize.Duration, which already dropped sub-second parts, so
+// seconds are whole; the division is exact for every spelling
+// humanize produces (a nonzero minute or second remainder falls
+// through to the smaller unit rather than rounding). A negative d
+// spells "0s", as humanize.Duration clamps it: parseDuration refuses
+// negatives, so "-90s" or "-1d" from the modulo below would publish
+// a default no consumer can pass back, and Go's truncating division
+// would spell -1.5s as "-1s" besides.
+func durationSpelling(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	switch secs := int64(d / time.Second); {
+	case secs == 0:
+		return "0s"
+	case secs%86400 == 0:
+		return strconv.FormatInt(secs/86400, 10) + "d"
+	case secs%3600 == 0:
+		return strconv.FormatInt(secs/3600, 10) + "h"
+	case secs%60 == 0:
+		return strconv.FormatInt(secs/60, 10) + "m"
+	default:
+		return strconv.FormatInt(secs, 10) + "s"
+	}
 }
 
 func checkSummaryFields(fields []string) error {
@@ -687,7 +947,7 @@ func cmdSchema(out io.Writer, filter []string) int {
 	doc := buildSchema()
 	if len(filter) == 1 {
 		name := canonicalCommand(filter[0])
-		kept := doc.Commands[:0]
+		kept := make([]schemaCommand, 0, len(doc.Commands))
 		for _, c := range doc.Commands {
 			if c.Name == name || strings.HasPrefix(c.Name, name+" ") {
 				kept = append(kept, c)

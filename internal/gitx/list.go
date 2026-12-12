@@ -6,6 +6,7 @@ package gitx
 import (
 	"bytes"
 	"context"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -64,17 +65,31 @@ func (r *Repo) listFiles(ctx context.Context, limit int, pathspec ...string) ([]
 // reading it here would silently give a wall-clock cutoff and lose the
 // replay the caller asked for. It is carried in UTC so the result does not
 // shift with the machine's zone.
+//
+// At most changedSinceMax paths come back, the same bound ListFilesAtMost
+// takes from its caller: the suggester folds each returned path into a
+// per-extension count, so keeping past the first hundred thousand records
+// buys a count no rule can tell from the capped one, while a decade of
+// commits on a busy tree otherwise stays alive as substrings of one 32 MiB
+// string (gitOutputMax) for the scan's duration. The commit count is capped
+// too (--max-count=changedSinceMax): without it git streams the entire
+// window into that bound and the read fails outright instead of returning
+// the prefix the caller would have kept. It returns nil, without running
+// git, when the receiver is nil or git is unavailable.
+const changedSinceMax = 100_000
+
 func (r *Repo) ChangedSince(ctx context.Context, cutoff time.Time) ([]string, error) {
 	if r == nil || !Available() {
 		return nil, errGitUnavailable
 	}
 	since := cutoff.UTC().Format(time.RFC3339)
-	out, err := r.run(ctx, gitSlow, "log", "--since="+since, "--name-only",
+	out, err := r.run(ctx, gitSlow, "log", "--since="+since,
+		"--max-count="+strconv.Itoa(changedSinceMax), "--name-only",
 		"--no-renames", "--pretty=format:", "-z")
 	if err != nil {
 		return nil, err
 	}
-	return splitNUL(out), nil
+	return splitNULAtMost(out, changedSinceMax), nil
 }
 
 // splitNUL splits git's -z output, dropping the empty records its formats
@@ -93,10 +108,17 @@ func splitNUL(out []byte) []string {
 	// is sized once; git -z usually terminates the last record, but a missing
 	// terminator still fits in +1.
 	paths := make([]string, 0, bytes.Count(out, nulByte)+1)
-	for field := range strings.SplitSeq(string(out), "\x00") {
-		if field != "" {
-			paths = append(paths, field)
+	text := string(out)
+	for len(text) > 0 {
+		i := strings.IndexByte(text, 0)
+		if i < 0 {
+			paths = append(paths, text)
+			break
 		}
+		if i > 0 {
+			paths = append(paths, text[:i])
+		}
+		text = text[i+1:]
 	}
 	return paths
 }
@@ -108,19 +130,30 @@ func splitNULAtMost(out []byte, n int) []string {
 	if n <= 0 {
 		return nil
 	}
-	paths := make([]string, 0, n)
+	// Size the slice from the input, not from n alone: every record is at
+	// least one byte plus its NUL terminator, so a cap of n huge (a caller
+	// passing a bound past what this output can hold) would otherwise ask
+	// the allocator for n string slots and panic out of range before any
+	// record is read. len(out)/2+1 bounds the records this output can
+	// contain, and min keeps the allocation to that bound.
+	paths := make([]string, 0, min(n, len(out)/2+1))
 	start := 0
-	for i := 0; i <= len(out); i++ {
-		if i < len(out) && out[i] != 0 {
-			continue
+	for start < len(out) {
+		rel := bytes.IndexByte(out[start:], 0)
+		end := len(out)
+		if rel >= 0 {
+			end = start + rel
 		}
-		if i > start {
-			paths = append(paths, string(out[start:i]))
+		if end > start {
+			paths = append(paths, string(out[start:end]))
 			if len(paths) == n {
 				return paths
 			}
 		}
-		start = i + 1
+		if rel < 0 {
+			break
+		}
+		start = end + 1
 	}
 	return paths
 }

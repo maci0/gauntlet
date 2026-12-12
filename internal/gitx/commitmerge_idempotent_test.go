@@ -5,10 +5,53 @@ package gitx
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestShortSHAIsBounded(t *testing.T) {
+	if got := ShortSHA("abc"); got != "abc" {
+		t.Fatalf("ShortSHA(abc) = %q, want abc", got)
+	}
+	if got := ShortSHA(""); got != "" {
+		t.Fatalf("ShortSHA empty = %q, want empty", got)
+	}
+	if got := ShortSHA("1234567890123456"); got != "123456789012" {
+		t.Fatalf("ShortSHA long = %q, want 12-char prefix", got)
+	}
+}
+
+// TestStackLoopPrefixClampsCounters pins the branch-name arithmetic: the
+// loop and schedule index are counters, and index+1 at math.MaxInt wraps
+// negative, which %02d prints sign-padded ("review/-5-…") instead of the
+// zero-padded position recovery searches for. Ordinary values keep their
+// historical forms.
+func TestStackLoopPrefixClampsCounters(t *testing.T) {
+	cases := []struct {
+		loop, index int
+		want        string
+	}{
+		{1, 0, "review/01-sec-review"},
+		{2, 0, "review/02-01-sec-review"},
+		{1, 9, "review/10-sec-review"},
+		{1, math.MaxInt, "review/9223372036854775807-sec-review"},
+		{2, math.MaxInt, "review/02-9223372036854775807-sec-review"},
+		{1, -1, "review/01-sec-review"},
+		{-5, 0, "review/01-sec-review"},
+	}
+	for _, c := range cases {
+		got := StackLoopPrefix(c.loop, c.index, "sec-review")
+		if got != c.want {
+			t.Errorf("StackLoopPrefix(%d, %d) = %q, want %q", c.loop, c.index, got, c.want)
+		}
+		if strings.Contains(got, "/-") {
+			t.Errorf("StackLoopPrefix(%d, %d) carries a negative sign in the name: %q", c.loop, c.index, got)
+		}
+	}
+}
 
 // TestCommitMergeTwiceIsIdempotent: MergeIn + CommitMerge, then CommitMerge
 // again (a retry of mergeUpstream after the first commit landed but the

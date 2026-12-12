@@ -83,7 +83,7 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 		Branch:      branch,
 		Merge:       targets,
 		Dirty:       dirty,
-		CPUs:        runtime.NumCPU(),
+		CPUs:        availableCPUs(),
 		Version:     version,
 	})
 	if err != nil {
@@ -102,12 +102,30 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 	return run(argv)
 }
 
+// availableCPUs is the picker's concurrency ceiling: what a run started
+// from here can actually run on, intersected with what --jobs accepts.
+// GOMAXPROCS(0) reflects the process affinity mask and a cgroup quota,
+// and the runtime keeps an unpinned default up to date as the mask
+// moves. An explicit GOMAXPROCS=100 on a host pinned to one CPU still
+// reads 100, so a pinned value is capped by the mask NumCPU counted at
+// startup instead. NumCPU alone stays stale if the mask moves after
+// startup, which is why the live GOMAXPROCS reading leads and NumCPU
+// only caps it. The ceiling is also bounded by maxJobs: a picker that
+// offers more --jobs than the parser accepts (64) composes a run its
+// own refusal rejects.
+func availableCPUs() int {
+	n := runtime.GOMAXPROCS(0)
+	if c := runtime.NumCPU(); c > 0 && n > c {
+		n = c
+	}
+	return min(max(n, 1), maxJobs)
+}
+
 // pickGroups turns the discovered reviews into the launcher's collapsible
 // categories: the named sets first, then whatever no set claims, so every
 // review is reachable from the tree.
 func pickGroups(set prompt.Set) []ui.PickGroup {
-	describe := func(name string) ui.PickReview {
-		rev, _ := set.Get(name)
+	describe := func(name string, rev prompt.Review) ui.PickReview {
 		return ui.PickReview{Name: name, Desc: rev.Summary(), Project: rev.IsProject()}
 	}
 	claimed := map[string]bool{}
@@ -118,8 +136,8 @@ func pickGroups(set prompt.Set) []ui.PickGroup {
 		}
 		var members []ui.PickReview
 		for _, r := range prompt.Sets[name] {
-			if _, ok := set.Get(r); ok {
-				members = append(members, describe(r))
+			if rev, ok := set.Get(r); ok {
+				members = append(members, describe(r, rev))
 				claimed[r] = true
 			}
 		}
@@ -130,7 +148,8 @@ func pickGroups(set prompt.Set) []ui.PickGroup {
 	var rest []ui.PickReview
 	for _, name := range set.Names() {
 		if !claimed[name] {
-			rest = append(rest, describe(name))
+			rev, _ := set.Get(name)
+			rest = append(rest, describe(name, rev))
 		}
 	}
 	if len(rest) > 0 {
@@ -158,25 +177,51 @@ func pickGroups(set prompt.Set) []ui.PickGroup {
 // HEAD likewise reaches the caller as ("", nil): branchless, not an error.
 func treeState(ctx context.Context, dir string) (branch string, targets []string, dirty bool, err error) {
 	repo := gitx.Open(dir)
+	// The three probes are independent reads of one tree and pay three
+	// git startups; run them together instead of in sequence. Repo
+	// reads are safe concurrently (status_concurrent_test pins Status
+	// against a shared own-artifact set), and each probe
+	// keeps its own error so the distinctions above survive: a
+	// not-a-repository answer still reads as no branch to offer, and a
+	// broken store still fails rather than rendering a clean tree.
+	var (
+		branches     []string
+		branchesErr  error
+		ch           gitx.Changes
+		statusErr    error
+		branchesDone = make(chan struct{})
+		statusDone   = make(chan struct{})
+	)
+	go func() {
+		defer close(branchesDone)
+		branches, branchesErr = repo.Branches(ctx)
+	}()
+	go func() {
+		defer close(statusDone)
+		ch, statusErr = repo.Status(ctx, nil)
+	}()
 	branch, err = repo.CurrentBranch(ctx)
+	<-branchesDone
+	<-statusDone
 	if err != nil {
 		if gitx.IsNotRepository(err) {
 			return "", nil, false, nil
 		}
 		return "", nil, false, err
 	}
-	branches, err := repo.Branches(ctx)
-	if err != nil {
-		return "", nil, false, err
+	// Branches and Status read the same tree CurrentBranch just proved
+	// is a repository; their errors are genuine failures, not the
+	// not-a-repository case handled above.
+	if branchesErr != nil {
+		return "", nil, false, branchesErr
+	}
+	if statusErr != nil {
+		return "", nil, false, statusErr
 	}
 	for _, b := range branches {
 		if b != branch {
 			targets = append(targets, b)
 		}
-	}
-	ch, err := repo.Status(ctx, nil)
-	if err != nil {
-		return "", nil, false, err
 	}
 	return branch, targets, len(ch.Tracked) > 0, nil
 }

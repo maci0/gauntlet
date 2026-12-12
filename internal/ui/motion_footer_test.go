@@ -18,20 +18,20 @@ import (
 func TestFooterNamesTheMotionStop(t *testing.T) {
 	m := newModel(demoConfig())
 	m.w, m.h, m.ready = 140, 30, true
-	defer func() { motionStillOverride = false }()
-	motionStillOverride = false
+	defer func() { motionStillOverride.Store(false) }()
+	motionStillOverride.Store(false)
 	footer := lastLine(stripANSI(m.renderFooter()))
 	if !strings.Contains(footer, "m:still") {
 		t.Fatalf("the footer never names the motion stop:\n%s", footer)
 	}
-	motionStillOverride = true
+	motionStillOverride.Store(true)
 	footer = lastLine(stripANSI(m.renderFooter()))
 	if !strings.Contains(footer, "m:motion") {
 		t.Fatalf("a still screen's footer does not say m turns motion back on:\n%s", footer)
 	}
 	// Below the 120-column gate the segment is not named and no reading
 	// loses its place to it, whatever room the legend would have had.
-	motionStillOverride = false
+	motionStillOverride.Store(false)
 	m.w = 80
 	m.haveLines = true
 	m.ins, m.del = 120, 30

@@ -127,18 +127,15 @@ func run(args []string) error {
 		return err
 	}
 	doc := sbom.New(name, modulePath, *version, licensed)
-	var buf bytes.Buffer
-	if err := doc.Write(&buf); err != nil {
-		return err
-	}
 	outDir := filepath.Dir(*out)
 	outAbs, err := filepath.Abs(*out)
 	if err != nil {
 		return fmt.Errorf("write %s: %w", *out, err)
 	}
+	// doc.Write goes straight to the atomic writer's file: no second full
+	// copy of the document sits in a buffer here.
 	if err := gauntlethome.WriteStreamAtomic(outDir, "."+filepath.Base(*out)+"-", outAbs, 0o644, func(w io.Writer) error {
-		_, err := w.Write(buf.Bytes())
-		return err
+		return doc.Write(w)
 	}); err != nil {
 		return fmt.Errorf("write %s: %w", *out, err)
 	}
@@ -192,6 +189,14 @@ func refuse(fs *flag.FlagSet, err error) error {
 // against anything. Nothing here says the module is untrustworthy, it says
 // the inventory cannot account for it, which is the gap this refuses.
 func checkInventory(mods []sbom.Module) error {
+	// An empty inventory is the verdict that covers nothing: a binary built
+	// with no third-party modules (or a test binary) yields no components,
+	// the loops below run zero times, and the release ships a document
+	// naming no dependency at all. Refuse it here so the gate in the
+	// release recipe fails rather than passing over nothing.
+	if len(mods) == 0 {
+		return errors.New("no modules to inventory: the binaries link nothing, so the document would name no dependency")
+	}
 	var unlicensed, unhashed []string
 	for _, m := range mods {
 		if m.License == "" {

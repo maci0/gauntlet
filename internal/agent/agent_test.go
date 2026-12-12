@@ -8,14 +8,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -46,20 +49,35 @@ func TestParseSpecs(t *testing.T) {
 // next flag. The label printed on every run line named a launch that never
 // happened.
 func TestBuildCmdRefusesInvalidSpec(t *testing.T) {
-	cases := []Spec{
-		{Tool: "agy", Model: "some-model"},
-		{Tool: "clanker", Model: "m"},
-		{Tool: "zcode", Model: "m"},
-		{Tool: "gemini", Effort: "high"},
-		{Tool: "claude", Model: "-evil"},
-		{Tool: "claude", Model: "a,b"},
-		{Tool: "claude", Effort: "-x"},
-		{Tool: "dsh", Model: "bad model!"},
-		{Tool: ""},
+	// Each case pins why it is refused, not only that it is: a validator
+	// that rejected every spec, or rejected agy:model as an unknown tool
+	// after agy was dropped from the registry, would pass a bare err check
+	// while breaking the valid cases below and every agy launch.
+	cases := []struct {
+		sp   Spec
+		want string
+	}{
+		{Spec{Tool: "agy", Model: "some-model"}, "agy does not support specifying a model"},
+		{Spec{Tool: "clanker", Model: "m"}, "clanker does not support specifying a model"},
+		{Spec{Tool: "zcode", Model: "m"}, "zcode does not support specifying a model"},
+		{Spec{Tool: "gemini", Effort: "high"}, "gemini does not support specifying a reasoning effort"},
+		{Spec{Tool: "claude", Model: "-evil"}, `invalid model "-evil"`},
+		{Spec{Tool: "claude", Model: "a,b"}, `invalid model "a,b"`},
+		{Spec{Tool: "claude", Effort: "-x"}, `invalid effort in "claude@-x"`},
+		{Spec{Tool: "dsh", Model: "bad model!"}, `invalid model "bad model!"`},
+		{Spec{Tool: ""}, "unknown tool"},
 	}
-	for _, sp := range cases {
-		if _, err := BuildCmd(sp, "P", BuildOpts{}); err == nil {
-			t.Errorf("BuildCmd(%+v) should be rejected", sp)
+	for _, c := range cases {
+		argv, err := BuildCmd(c.sp, "P", BuildOpts{})
+		if err == nil {
+			t.Errorf("BuildCmd(%+v) = %v, should be rejected", c.sp, argv)
+			continue
+		}
+		if argv != nil {
+			t.Errorf("BuildCmd(%+v) returned argv %v with error %v", c.sp, argv, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("BuildCmd(%+v) error %q, want it to name %q", c.sp, err, c.want)
 		}
 	}
 	for _, sp := range []Spec{
@@ -90,7 +108,11 @@ func TestParseSpecsNormalizesBeforeFolding(t *testing.T) {
 	if err := Register(name, Custom{Argv: []string{"isik", "-p", "{prompt}"}}); err != nil {
 		t.Fatal(err)
 	}
-	defer Unregister(name)
+	// Unregister the same spelling the registry holds the name under (the
+	// folded want), not the composed input: unregistering by a different
+	// spelling would be exactly the fold-key bug this test pins, and a
+	// leaked registration would pollute every later test in the package.
+	defer Unregister(want)
 	for _, spelling := range []string{name, nfd} {
 		got, err := ParseSpecs(spelling)
 		if err != nil {
@@ -121,18 +143,32 @@ func TestLabels(t *testing.T) {
 }
 
 func TestParseSpecsRejects(t *testing.T) {
-	cases := []string{
-		"claud",          // typo
-		"agy:some-model", // agy takes no model
-		"agy:",           // agy takes no model
-		"claude:",        // empty model
-		"claude:@high",   // empty model before effort
-		"dsh:bad model!", // dsh models are spliced into YAML
-		"",               // nothing named
+	// Pin the reason, not only rejection: "agy:some-model" refused as an
+	// unknown tool would mean agy left the registry and bare "agy" breaks
+	// too, and "claude:" refused as an unknown tool would hide an
+	// empty-model bug behind a name bug. A bare err!=nil passes both.
+	cases := []struct {
+		in, want string
+	}{
+		{"claud", "unknown tool"},
+		{"agy:some-model", "agy does not support specifying a model"},
+		{"agy:", "agy does not support specifying a model"},
+		{"claude:", "empty model"},
+		{"claude:@high", "empty model"},
+		{"dsh:bad model!", `invalid model in "dsh:bad model!"`},
+		{"", "no agents specified"},
 	}
-	for _, in := range cases {
-		if _, err := ParseSpecs(in); err == nil {
-			t.Errorf("%q should be rejected", in)
+	for _, c := range cases {
+		specs, err := ParseSpecs(c.in)
+		if err == nil {
+			t.Errorf("%q = %v, should be rejected", c.in, specs)
+			continue
+		}
+		if specs != nil {
+			t.Errorf("%q returned specs %v with error %v", c.in, specs, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q error %q, want it to name %q", c.in, err, c.want)
 		}
 	}
 }
@@ -167,22 +203,37 @@ func TestParseSpecsEffort(t *testing.T) {
 }
 
 func TestParseSpecsEffortRejects(t *testing.T) {
-	cases := []string{
-		"gemini:flash@high", // no verified effort flag
-		"codex@hi/gh",       // effort charset excludes separators
-		"clanker@high",      // takes neither model nor effort
-		"claude@",           // empty effort
-		"claude:opus@",      // empty effort after a model
-		"claude@hi/gh",      // effort charset excludes separators
+	// Pin the reason: a leading-dash effort refused merely as an unknown
+	// tool would still let a regression that drops the charset check pass
+	// here while splicing `--help` into the agent's argv.
+	cases := []struct {
+		in, want string
+	}{
+		{"gemini:flash@high", "gemini does not support specifying a reasoning effort"},
+		{"codex@hi/gh", "invalid effort"},
+		{"clanker@high", "clanker does not support specifying a reasoning effort"},
+		{"claude@", "empty effort"},
+		{"claude:opus@", "empty effort"},
+		{"claude@hi/gh", "invalid effort"},
 		// A leading dash makes the effort a flag to the agent CLI rather
 		// than its value: BuildCmd splices it straight after the effort
 		// flag (`--effort -x`), and validateModel refuses the same shape
 		// for a model for the same reason.
-		"claude:model@-x", "claude@--help", "codex:model@-c=evil",
+		{"claude:model@-x", "invalid effort"},
+		{"claude@--help", "invalid effort"},
+		{"codex:model@-c=evil", "invalid effort"},
 	}
-	for _, in := range cases {
-		if _, err := ParseSpecs(in); err == nil {
-			t.Errorf("%q should be rejected", in)
+	for _, c := range cases {
+		specs, err := ParseSpecs(c.in)
+		if err == nil {
+			t.Errorf("%q = %v, should be rejected", c.in, specs)
+			continue
+		}
+		if specs != nil {
+			t.Errorf("%q returned specs %v with error %v", c.in, specs, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q error %q, want it to name %q", c.in, err, c.want)
 		}
 	}
 }
@@ -198,6 +249,13 @@ func TestParseSpecsMixedTakesNoPin(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), "unknown tool") {
 			t.Errorf("%q: want the every-installed-agent error, got %v", in, err)
+		}
+		// Not-unknown is not enough: any other rejection (an empty-model
+		// or matched-no-tools error from a reordered parse) would pass
+		// the check above while telling the operator the pin, not the
+		// keyword, is the problem. Pin the set-keyword wording.
+		if !strings.Contains(err.Error(), "cannot pin a model or effort") {
+			t.Errorf("%q: want the cannot-pin error, got %v", in, err)
 		}
 	}
 }
@@ -299,15 +357,34 @@ func TestSplitProvider(t *testing.T) {
 }
 
 func TestParseBinRejects(t *testing.T) {
-	cases := []string{
-		"claude",       // no = separator
-		"=/bin/sh",     // no tool named
-		"claude=",      // no path given
-		"nope:/bin/sh", // unknown tool
+	// "nope=/bin/sh" is the unknown-tool case; the colon spelling it
+	// replaces ("nope:/bin/sh") never reaches the tool check, because it
+	// has no "=" and fails the format check first — pinning only err!=nil
+	// let that mislabelled case pass without ever exercising unknown-agent.
+	self, err := os.Executable()
+	if err != nil {
+		t.Skip("cannot locate this test binary")
 	}
-	for _, in := range cases {
-		if _, _, err := ParseBin(in); err == nil {
-			t.Errorf("%q should be rejected", in)
+	cases := []struct {
+		in, want string
+	}{
+		{"claude", "expected TOOL=PATH"},
+		{"=/bin/sh", "expected TOOL=PATH"},
+		{"claude=", "expected TOOL=PATH"},
+		{"nope=" + self, "unknown agent"},
+		{"nope:/bin/sh", "expected TOOL=PATH"},
+	}
+	for _, c := range cases {
+		tool, path, err := ParseBin(c.in)
+		if err == nil {
+			t.Errorf("%q = (%q, %q), should be rejected", c.in, tool, path)
+			continue
+		}
+		if tool != "" || path != "" {
+			t.Errorf("%q returned (%q, %q) with error %v", c.in, tool, path, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q error %q, want it to name %q", c.in, err, c.want)
 		}
 	}
 }
@@ -457,8 +534,8 @@ func TestResolveFindsAgentWithNoPathSet(t *testing.T) {
 		t.Fatalf("Resolve = %q with an empty PATH and a stub in %s, want %q", got, bin, stub)
 	}
 	// The fallback must stay cwd-independent: a relative or empty segment is
-	// exactly what pathNoCWD exists to keep out.
-	for _, dir := range filepath.SplitList(pathNoCWD()) {
+	// exactly what AbsPATH exists to keep out.
+	for _, dir := range filepath.SplitList(runx.AbsPATH()) {
 		if dir == "" || !filepath.IsAbs(dir) {
 			t.Fatalf("empty-PATH fallback carries the non-absolute segment %q", dir)
 		}
@@ -740,10 +817,13 @@ func TestOpenCodeProbeStopsOnCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	start := time.Now()
 	_, err := BuildCmd(Spec{Tool: "opencode"}, "P", BuildOpts{Context: ctx, Binary: bin})
-	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 2*time.Second {
-		t.Fatalf("probe error = %v, elapsed = %s", err, time.Since(start))
+	// The verdict is the error kind, not how long the host took to deliver
+	// it: a wall-clock bound here fails an unchanged build under load and
+	// passes a probe that ignored the cancel until its own 5s timeout only
+	// on a quiet machine. The test binary's timeout bounds the hang.
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("probe error = %v, want context.DeadlineExceeded", err)
 	}
 }
 
@@ -888,14 +968,21 @@ func TestBuildCmdZcode(t *testing.T) {
 // zcode has no --model and no effort flag, and its parser exits on an unknown
 // one, so neither can be pinned from the command line.
 func TestParseSpecsZcodeTakesNoModelOrEffort(t *testing.T) {
-	for _, in := range []string{"zcode:GLM-5.3", "zcode@high", "zcode:GLM-5.3@high"} {
-		_, err := ParseSpecs(in)
+	for _, c := range []struct{ in, want string }{
+		{"zcode:GLM-5.3", "zcode does not support specifying a model"},
+		{"zcode@high", "zcode does not support specifying a reasoning effort"},
+		{"zcode:GLM-5.3@high", "zcode does not support specifying a model"},
+	} {
+		specs, err := ParseSpecs(c.in)
 		if err == nil {
-			t.Errorf("%q should be rejected", in)
+			t.Errorf("%q = %v, should be rejected", c.in, specs)
 			continue
 		}
-		if strings.Contains(err.Error(), "unknown tool") {
-			t.Errorf("%q: zcode should be a known tool, got %v", in, err)
+		if specs != nil {
+			t.Errorf("%q returned specs %v with error %v", c.in, specs, err)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q error %q, want it to name %q", c.in, err, c.want)
 		}
 	}
 	got, err := ParseSpecs("zcode")
@@ -1045,39 +1132,49 @@ func TestBuildCmdRefusesAPromptOverTheArgvLimit(t *testing.T) {
 
 func TestParseUsage(t *testing.T) {
 	cases := []struct {
-		name      string
-		in        string
-		wantOut   int
-		wantTotal int
+		name         string
+		in           string
+		wantOut      int
+		wantThinking int
+		wantTotal    int
 	}{
-		{"json output", `{"usage":{"output_tokens":1234,"input_tokens":9}}`, 1234, -1},
-		{"camel case", `"outputTokens": 7_000`, 7000, -1},
-		{"codex summary", "tokens used: 12,345", -1, 12345},
-		{"session total json", `{"total_tokens":555}`, -1, 555},
+		{"json output", `{"usage":{"output_tokens":1234,"input_tokens":9}}`, 1234, -1, -1},
+		{"camel case", `"outputTokens": 7_000`, 7000, -1, -1},
+		{"codex summary", "tokens used: 12,345", -1, -1, 12345},
+		{"session total json", `{"total_tokens":555}`, -1, -1, 555},
 		// microagent's own contract: one cumulative usage line per response.
 		{"microagent usage line",
 			`{"type":"usage","usage":{"prompt_tokens":910,"completion_tokens":18,"reasoning_tokens":0,"total_tokens":928}}`,
-			18, 928},
-		{"line form output", "\nOutput tokens: 42\n", 42, -1},
-		{"line form total", "\nTotal tokens: 77\n", -1, 77},
-		{"sentence punctuation", "tokens used: 12,345.", -1, 12345},
-		{"cumulative max wins", `"output_tokens":10 ... "output_tokens":90`, 90, -1},
+			18, 0, 928},
+		{"line form output", "\nOutput tokens: 42\n", 42, -1, -1},
+		{"line form total", "\nTotal tokens: 77\n", -1, -1, 77},
+		{"sentence punctuation", "tokens used: 12,345.", -1, -1, 12345},
+		{"cumulative max wins", `"output_tokens":10 ... "output_tokens":90`, 90, -1, -1},
 		// A review reading source or transcripts prints other people's
 		// sentinels; taken as a count, one of those overflows the run total.
-		{"absurd counter ignored", `{"usage":{"total_tokens":9223372036854775807}}`, -1, -1},
-		{"absurd counter does not hide a real one", `"output_tokens":123456789012345 "output_tokens":900`, 900, -1},
-		{"fractional output ignored", `{"output_tokens":1.9}`, -1, -1},
-		{"exponential output ignored", `{"output_tokens":1e12}`, -1, -1},
-		{"fractional total ignored", "Total tokens: 12.5", -1, -1},
-		{"exponential total ignored", "tokens used: 2E+12", -1, -1},
-		{"invalid count does not hide a real one", `"output_tokens":90 "output_tokens":123.5`, 90, -1},
-		{"nothing", "no usage here", -1, -1},
+		{"absurd counter ignored", `{"usage":{"total_tokens":9223372036854775807}}`, -1, -1, -1},
+		{"absurd counter does not hide a real one", `"output_tokens":123456789012345 "output_tokens":900`, 900, -1, -1},
+		{"fractional output ignored", `{"output_tokens":1.9}`, -1, -1, -1},
+		{"exponential output ignored", `{"output_tokens":1e12}`, -1, -1, -1},
+		{"hex output ignored", `{"output_tokens":0x10}`, -1, -1, -1},
+		{"hex total ignored", "tokens used: 0x10", -1, -1, -1},
+		// A separator separates: leading, trailing, doubled, or mixed
+		// groupings are not a count some agent printed.
+		{"mixed separators refused", `"output_tokens":1_2,345`, -1, -1, -1},
+		{"trailing separator trimmed", `"output_tokens":12,345,"`, 12345, -1, -1},
+		{"doubled comma refused", `"output_tokens":1,,2`, -1, -1, -1},
+		{"doubled underscore refused", `"output_tokens":1__2`, -1, -1, -1},
+		{"malformed count hides no real one", `"output_tokens":1,,2 "output_tokens":90`, 90, -1, -1},
+		{"fractional total ignored", "Total tokens: 12.5", -1, -1, -1},
+		{"exponential total ignored", "tokens used: 2E+12", -1, -1, -1},
+		{"invalid count does not hide a real one", `"output_tokens":90 "output_tokens":123.5`, 90, -1, -1},
+		{"nothing", "no usage here", -1, -1, -1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			u := ParseUsage([]byte(c.in))
-			if u.Output != c.wantOut || u.Total != c.wantTotal {
-				t.Fatalf("got %+v, want output=%d total=%d", u, c.wantOut, c.wantTotal)
+			if u.Output != c.wantOut || u.Thinking != c.wantThinking || u.Total != c.wantTotal {
+				t.Fatalf("got %+v, want output=%d thinking=%d total=%d", u, c.wantOut, c.wantThinking, c.wantTotal)
 			}
 		})
 	}
@@ -1094,6 +1191,69 @@ func TestUsageReported(t *testing.T) {
 		t.Fatal("unknown usage reported as known")
 	}
 }
+
+// WriteLine is the one locked write the per-line pumps use: a line arriving
+// from stdout and stderr at once must not interleave with the newline of
+// another line landing between its text and its end. WriteString's ring
+// tests cannot pin this: a WriteLine that wrote its two halves under
+// separate locks would still pass every WriteString check while handing a
+// reader lines joined or split mid-line, which is what Detail then shows.
+func TestTailWriteLineKeepsLinesWhole(t *testing.T) {
+	var nilTail *Tail
+	nilTail.WriteLine("ignored")
+	if got := nilTail.Bytes(); got != nil {
+		t.Fatalf("nil Tail after WriteLine: got %q, want nil", got)
+	}
+	tl := NewTail(64)
+	tl.WriteLine("one")
+	tl.WriteLine("")
+	if got := string(tl.Bytes()); got != "one\n\n" {
+		t.Fatalf("WriteLine kept %q, want %q", got, "one\n\n")
+	}
+	ring := NewTail(4096)
+	var wg sync.WaitGroup
+	const writers, lines = 4, 250
+	for w := range writers {
+		wg.Go(func() {
+			for i := range lines {
+				ring.WriteLine(fmt.Sprintf("[w%d] line %d padded", w, i))
+			}
+		})
+	}
+	wg.Wait()
+	body := string(ring.Bytes())
+	if !strings.HasSuffix(body, "\n") {
+		t.Fatalf("retained tail does not end with a newline: %q", body)
+	}
+	parts := strings.Split(body, "\n")
+	for _, line := range parts[1 : len(parts)-1] {
+		if !tailLineRe.MatchString(line) {
+			t.Fatalf("a retained line was split between writers: %q", line)
+		}
+	}
+	// A line at least the window long takes the branch that keeps only
+	// the line's tail plus its newline: an off-by-one there drops a
+	// character or the newline, and the short-line writes above never
+	// reach it. Size 1 keeps just the newline.
+	small := NewTail(8)
+	small.WriteLine("0123456789")
+	if got := string(small.Bytes()); got != "3456789\n" {
+		t.Fatalf("oversized WriteLine kept %q, want %q", got, "3456789\n")
+	}
+	one := NewTail(1)
+	one.WriteLine("hello")
+	if got := string(one.Bytes()); got != "\n" {
+		t.Fatalf("size-1 WriteLine kept %q, want just a newline", got)
+	}
+	// A zero-value Tail (size never set) writes nothing, like WriteString.
+	uninit := &Tail{}
+	uninit.WriteLine("dropped")
+	if got := uninit.Bytes(); len(got) != 0 {
+		t.Fatalf("zero-value Tail WriteLine kept %q, want nothing", got)
+	}
+}
+
+var tailLineRe = regexp.MustCompile(`^\[w[0-3]\] line \d+ padded$`)
 
 func TestTailKeepsLastBytes(t *testing.T) {
 	tl := NewTail(8)
@@ -1127,6 +1287,17 @@ func TestTailKeepsLastBytes(t *testing.T) {
 		if n, err := uninit.WriteString("abc"); n != 0 || err != nil {
 			t.Fatalf("uninitialized Tail WriteString = (%d, %v), want (0, nil)", n, err)
 		}
+	}
+}
+
+// splice clamps an insertion point past the end (a subcommand tool whose
+// argv lacks the subcommand) instead of panicking the launch.
+func TestSpliceClampsInsertPoint(t *testing.T) {
+	if got := splice([]string{"x"}, 2, []string{"-f"}); len(got) != 2 || got[0] != "x" || got[1] != "-f" {
+		t.Fatalf("splice past end = %v, want [x -f]", got)
+	}
+	if got := splice([]string{"x", "y"}, -1, []string{"-f"}); len(got) != 3 || got[0] != "-f" {
+		t.Fatalf("splice before start = %v, want [-f x y]", got)
 	}
 }
 
@@ -1197,6 +1368,43 @@ func TestTailDropsAPartialRuneAtItsHead(t *testing.T) {
 	if got := tl.Bytes(); len(got) != 0 {
 		t.Errorf("a window holding only half a rune returned %q, want empty", got)
 	}
+}
+
+// Bytes must not alias the ring: a snapshot taken while another goroutine
+// writes has to stay whole, and must not race the write through the shared
+// backing array. Tail owns its lock, so the copy is the ownership boundary.
+func TestTailBytesDoesNotAliasRing(t *testing.T) {
+	tl := NewTail(64)
+	tl.WriteString("0123456789abcdef")
+	snap := tl.Bytes()
+	if string(snap) != "0123456789abcdef" {
+		t.Fatalf("snapshot = %q, want the written bytes", snap)
+	}
+	tl.WriteString(strings.Repeat("x", 64))
+	if string(snap) != "0123456789abcdef" {
+		t.Fatalf("snapshot mutated by a later write: %q", snap)
+	}
+	concurrent := NewTail(64)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 200 {
+			concurrent.WriteString(strings.Repeat("y", 32))
+		}
+	})
+	for range 200 {
+		got := string(concurrent.Bytes())
+		if len(got) > 64 {
+			t.Fatalf("snapshot longer than the ring: %d", len(got))
+		}
+		// Length alone passes on a torn snapshot: every byte ever
+		// written here is 'y', so a snapshot holding anything else
+		// (a zero, a stale byte from a racing copy) is corrupt however
+		// long it is.
+		if strings.Trim(got, "y") != "" {
+			t.Fatalf("concurrent snapshot holds bytes no write produced: %q", got)
+		}
+	}
+	wg.Wait()
 }
 
 // FuzzUsageTail drives the output-tail ring buffer with arbitrary writes in
@@ -1427,10 +1635,18 @@ func TestParseUsagePicksUpThinkingTokens(t *testing.T) {
 	if u.Output != 900 || u.Thinking != 300 {
 		t.Fatalf("got %+v", u)
 	}
-	// An agent that reports no reasoning share leaves it at zero, which is not
-	// the same as claiming zero thinking happened.
-	if q := ParseUsage([]byte(`{"usage":{"output_tokens":5}}`)); q.Thinking > 0 {
-		t.Fatalf("invented a reasoning share: %+v", q)
+	// An agent that reports no reasoning share leaves Thinking at -1, the
+	// same "unreported" sentinel Output and Total use: a bare > 0 check
+	// would also pass the fabricated 0, and consumers taking
+	// max(Thinking, 0) then read "no reasoning reported" as "zero reasoning
+	// happened", which the summary prints as a measured 0%.
+	if q := ParseUsage([]byte(`{"usage":{"output_tokens":5}}`)); q.Thinking != -1 {
+		t.Fatalf("unreported reasoning share = %+v, want Thinking -1 (unreported)", q)
+	}
+	// A tail with no oken at all takes the gate's early return, which must
+	// carry the same sentinel rather than a fabricated 0.
+	if q := ParseUsage([]byte("no usage here")); q.Thinking != -1 {
+		t.Fatalf("gated-out tail = %+v, want Thinking -1 (unreported)", q)
 	}
 }
 
@@ -1902,6 +2118,32 @@ func TestPiFamilyStreamAndTranscripts(t *testing.T) {
 	if !IsOptIn("omp") {
 		t.Error("an unverified invocation must not be auto-detected")
 	}
+	// A builtin-table name and an operator-defined name: the hard-coded
+	// clanker entry and a custom def's opt_in flag both gate
+	// auto-detection, and dropping either branch would let the tool run
+	// unnamed. A name with no definition at all is never opt-in.
+	if !IsOptIn("clanker") {
+		t.Error("the built-in opt-in table must keep clanker named explicitly")
+	}
+	if IsOptIn("no-such-agent-xyz") {
+		t.Error("an unknown tool must not read as opt-in")
+	}
+	func() {
+		t.Cleanup(resetCustom(t))
+		if err := Register("optinprobe", Custom{Argv: []string{"optinprobe", "-p", "{prompt}"}}); err != nil {
+			t.Fatal(err)
+		}
+		if IsOptIn("optinprobe") {
+			t.Error("a custom definition without opt_in became opt-in")
+		}
+		Unregister("optinprobe")
+		if err := Register("optinprobe", Custom{Argv: []string{"optinprobe", "-p", "{prompt}"}, OptIn: true}); err != nil {
+			t.Fatal(err)
+		}
+		if !IsOptIn("optinprobe") {
+			t.Error("a custom opt_in definition lost its opt-in gate")
+		}
+	}()
 
 	// The three with known session stores can report live tokens.
 	for _, name := range []string{"pi", "prime-agent", "feynman"} {
@@ -1909,6 +2151,47 @@ func TestPiFamilyStreamAndTranscripts(t *testing.T) {
 		if def.Usage == nil || len(def.Usage.Roots) == 0 {
 			t.Errorf("%s: no transcript location, so no live tokens", name)
 		}
+	}
+}
+
+// Shipped distinguishes the binary's own pi-family definitions from an
+// operator's: the notoktop build refuses only the operator's transcript
+// roots, so a false negative would refuse every plain --list and a false
+// positive would wave an operator root through unmeasured. Redefining a
+// shipped name through the registry (the agents.json path) must flip it.
+func TestShippedReportsOnlyUnchangedBuiltins(t *testing.T) {
+	t.Cleanup(resetCustom(t))
+	for _, name := range []string{"pi", "prime-agent", "feynman", "omp"} {
+		if !Shipped(name) {
+			t.Errorf("Shipped(%q) = false, want the shipped definition", name)
+		}
+	}
+	// copilot is an optional default, not a shipped definition.
+	if Shipped("copilot") {
+		t.Error("Shipped(copilot) = true, want false for an optional default")
+	}
+	if Shipped("no-such-agent-xyz") {
+		t.Error("Shipped(unknown) = true, want false")
+	}
+	// Replace pi with a different definition through the registry, the
+	// way agents.json does: no longer the shipped one.
+	def, _ := CustomDef("pi")
+	Unregister("pi")
+	changed := def
+	changed.Note = "operator override"
+	if err := Register("pi", changed); err != nil {
+		t.Fatal(err)
+	}
+	if Shipped("pi") {
+		t.Error("Shipped(pi) = true after an operator redefinition, want false")
+	}
+	// Restore: identical again.
+	Unregister("pi")
+	if err := Register("pi", def); err != nil {
+		t.Fatal(err)
+	}
+	if !Shipped("pi") {
+		t.Error("Shipped(pi) = false after restoring the shipped definition")
 	}
 }
 
@@ -2562,6 +2845,7 @@ func resetCustom(t *testing.T) func() {
 		customMu.Lock()
 		custom = saved
 		loadedCustomFiles = savedLoaded
+		rebuildCustomFold()
 		customMu.Unlock()
 	}
 }
@@ -2855,13 +3139,14 @@ func TestDshProbeRunsBinOverride(t *testing.T) {
 
 func probeDshConfig(t *testing.T, dump func(base []string) (string, error)) {
 	t.Helper()
-	savedDump := dumpDshConfig
-	dumpDshConfig = dump
+	savedDump := dumpDshConfig.Load()
+	stub := dumpDshConfigFunc(dump)
+	dumpDshConfig.Store(&stub)
 	dshProbes.Lock()
 	dshProbes.byBase = map[string]dshProviderProbe{}
 	dshProbes.Unlock()
 	t.Cleanup(func() {
-		dumpDshConfig = savedDump
+		dumpDshConfig.Store(savedDump)
 		dshProbes.Lock()
 		dshProbes.byBase = map[string]dshProviderProbe{}
 		dshProbes.Unlock()
@@ -3495,6 +3780,8 @@ func TestMayCarryUsage(t *testing.T) {
 		"THINKING_TOKENS: 10",
 		"token",
 		"OKEN",
+		"ToKeN used: 12",
+		"tOkEn count: 3",
 	} {
 		if !MayCarryUsage(in) {
 			t.Errorf("MayCarryUsage(%q) = false, want true", in)
@@ -3509,6 +3796,50 @@ func TestMayCarryUsage(t *testing.T) {
 	} {
 		if MayCarryUsage(in) {
 			t.Errorf("MayCarryUsage(%q) = true, want false", in)
+		}
+	}
+}
+
+// MayCarryUsage is a scan, not a fold of the line: its answer must match
+// the fold-and-search it replaced on every spelling the fold equates,
+// the Kelvin sign in the K orbit included, and on lines with no hit.
+func TestMayCarryUsageMatchesFold(t *testing.T) {
+	for _, in := range []string{
+		"", "x", "oken", "OKEN", "ToKeN used: 12", "tOkEn count: 3",
+		"running review", "checking providers", "completed review step",
+		"fixed leak in pool.go", "prompt token count: 50",
+		"Total Tokens: 120", "output_tokens: 30", "THINKING_TOKENS: 10",
+		"token", "TO\u212aEN", "t\u212aen used", "\u212aoken",
+		"o\u0308ken", "\u00f6ken", "tok", "oke", "okenx", "xoken",
+		"TOKE", "okEN",
+	} {
+		want := strings.Contains(fuzzy.Fold(in), "OKEN")
+		if got := MayCarryUsage(in); got != want {
+			t.Errorf("MayCarryUsage(%q) = %v, want %v (folded %q)", in, got, want, fuzzy.Fold(in))
+		}
+	}
+}
+
+// ParseUsage's oken gate must answer exactly MayCarryUsage on bytes,
+// Kelvin and decomposed spellings included, and a tail with no folded
+// oken must parse to all -1 (no pattern matches without it).
+func TestParseUsageGateMatchesMayCarryUsage(t *testing.T) {
+	for _, in := range []string{
+		"", "x", "oken", "OKEN", "ToKeN used: 12", "tOkEn count: 3",
+		"running review", "checking providers", "completed review step",
+		"fixed leak in pool.go", "prompt token count: 50",
+		"Total Tokens: 120", "output_tokens: 30", "THINKING_TOKENS: 10",
+		"token", "TO\u212aEN", "t\u212aen used", "\u212aoken",
+		"o\u0308ken", "\u00f6ken", "tok", "oke", "okenx", "xoken",
+		"TOKE", "okEN", "tokens used: 12345", "no usage here",
+	} {
+		if got, want := mayCarryUsageBytes([]byte(in)), MayCarryUsage(in); got != want {
+			t.Errorf("mayCarryUsageBytes(%q) = %v, MayCarryUsage = %v", in, got, want)
+		}
+		if !MayCarryUsage(in) {
+			if u := ParseUsage([]byte(in)); u.Output != -1 || u.Thinking != -1 || u.Total != -1 {
+				t.Errorf("ParseUsage(%q) = %+v, want all -1 without oken", in, u)
+			}
 		}
 	}
 }
@@ -4001,12 +4332,24 @@ func TestCustomFilePathRefusesWorkingDirFallback(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", "")
 	t.Setenv("XDG_STATE_HOME", "relative/state")
 	t.Chdir(t.TempDir())
+	// os.UserHomeDir may still answer from a passwd entry despite an
+	// empty HOME on some platforms, so an absolute answer under a real
+	// home is legitimate; a relative .gauntlet path is the planted-tree
+	// fallback this test exists to forbid, and an empty answer is the
+	// documented refusal. Anything else (an absolute path built from the
+	// working directory, which is what a fallback degraded to an absolute
+	// cwd would produce) is also a failure: it would read agents.json the
+	// reviewed tree planted.
+	workDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := CustomFilePath(); got != "" {
-		// os.UserHomeDir may still answer from a passwd entry despite an
-		// empty HOME on some platforms; only fail if the answer is the
-		// planted-tree path, which is the bug being pinned.
 		if strings.HasSuffix(got, filepath.Join(".gauntlet", "agents.json")) && !filepath.IsAbs(got) {
 			t.Fatalf("CustomFilePath fell back to a working-directory path: %q", got)
+		}
+		if filepath.IsAbs(got) && strings.HasPrefix(got, workDir+string(os.PathSeparator)) {
+			t.Fatalf("CustomFilePath answered inside the working directory %q: %q", workDir, got)
 		}
 		t.Logf("CustomFilePath without HOME answered %q (passwd home consulted); relative-fallback bug absent", got)
 	}

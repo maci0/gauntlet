@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -146,5 +147,149 @@ func TestAResumedParallelRunStepsAroundItsPredecessorsBranches(t *testing.T) {
 		if out := gitOut(t, repo, "branch", "--list", "gauntlet/test-l1/"+lane); out == "" {
 			t.Errorf("the predecessor's %s branch was deleted", lane)
 		}
+	}
+}
+
+// A split pass run in bands must cover the tree exactly as the one-thread
+// listing does: every tracked file in exactly one band scope, every band
+// running exactly once, no band on the whole tree. Five bands over four
+// directories plus main.go leaves one band empty, which must skip rather
+// than run unscoped.
+func TestSplitBandsCoverOneThreadListingExactlyOnce(t *testing.T) {
+	repo := testRepo(t)
+	for _, d := range []string{"bandalpha", "bandbravo", "bandcharlie", "banddelta"} {
+		if err := os.MkdirAll(filepath.Join(repo, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for f := range 2 {
+			name := fmt.Sprintf("f%d.go", f)
+			if err := os.WriteFile(filepath.Join(repo, d, name), []byte("package x\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	gitOut(t, repo, "add", "-A")
+	gitOut(t, repo, "commit", "-qm", "tree")
+	oneThread := gitOut(t, repo, "ls-files")
+	set, _ := promptSet(t, "sec-review")
+	prompts := t.TempDir()
+	bin := fakeAgent(t, t.TempDir(), "claude", "for last; do :; done\nprintf '%s' \"$last\" > \""+prompts+"/$$\"\necho \"RESULT: no-changes\"")
+	cfg := baseConfig(t, repo, set, []string{"sec-review"}, bin)
+	cfg.Jobs, cfg.Split = 5, map[string]int{"sec-review": 5}
+	r, events := runRecorded(t, cfg)
+	c := r.Stats().Counts()
+	if c.Failures() != 0 || c.Total() != 5 {
+		t.Fatalf("counts %+v, want five split copies and none failed", c)
+	}
+	if c.OK+c.Skipped != 5 {
+		t.Fatalf("counts %+v, want every band run or skipped-empty", c)
+	}
+	entries, err := os.ReadDir(prompts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != c.OK {
+		t.Fatalf("%d prompts, want one per running band (%d): every job once", len(entries), c.OK)
+	}
+	bodies := make([]string, 0, len(entries))
+	for _, e := range entries {
+		body, err := os.ReadFile(filepath.Join(prompts, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodies = append(bodies, string(body))
+	}
+	coversFile := func(scopeEntries []string, file string) bool {
+		return slices.ContainsFunc(scopeEntries, func(e string) bool {
+			return e == file || strings.HasSuffix(e, "/") && strings.HasPrefix(file, e)
+		})
+	}
+	var scopes [][]string
+	for _, ev := range events {
+		if ev.Kind != EvLog {
+			continue
+		}
+		if _, list, ok := strings.Cut(ev.Text, "Split: sec-review part "); ok {
+			_, list, _ = strings.Cut(list, ": ")
+			scopes = append(scopes, strings.Split(list, ", "))
+		}
+	}
+	if len(scopes) != c.OK {
+		t.Fatalf("%d scopes logged, want one per running band (%d)", len(scopes), c.OK)
+	}
+	if len(scopes) < 2 {
+		t.Errorf("%d scopes, want banded path in more than one band", len(scopes))
+	}
+	for _, s := range scopes {
+		matched := 0
+		for _, b := range bodies {
+			own := true
+			for _, e := range s {
+				if e != "" && !strings.Contains(b, "`"+e+"`") {
+					own = false
+				}
+			}
+			if own {
+				matched++
+			}
+		}
+		if matched != 1 {
+			t.Errorf("scope %v in %d prompts, want exactly one", s, matched)
+		}
+	}
+	for f := range strings.SplitSeq(strings.TrimRight(oneThread, "\n"), "\n") {
+		if f == "" {
+			continue
+		}
+		hits := 0
+		for _, s := range scopes {
+			if coversFile(s, f) {
+				hits++
+			}
+		}
+		want := 1
+		if !strings.HasSuffix(f, ".go") {
+			want = 0
+		}
+		if hits != want {
+			t.Errorf("%s in %d bands, want %d: scopes %v", f, hits, want, scopes)
+		}
+	}
+}
+
+// splitShards with a band count past the listing: the dealing width is
+// capped by the unit count, so the result still names n shards (the tail
+// empty, read by splitScope as an empty part) without zeroing a load
+// slice of n entries. Every file still lands in exactly one shard.
+func TestSplitShardsHugeBandCountStillCoversEveryFileOnce(t *testing.T) {
+	files := []string{"a/x.go", "a/y.go", "b/z.go", "main.go"}
+	for _, n := range []int{100, 100000} {
+		shards := splitShards(files, n)
+		if len(shards) != n {
+			t.Fatalf("n=%d: %d shards, want %d (the tail stays empty, not dropped)", n, len(shards), n)
+		}
+		for _, f := range files {
+			hits := 0
+			for _, s := range shards {
+				if slices.Contains(s, f) || slices.ContainsFunc(s, func(e string) bool { return strings.HasSuffix(e, "/") && strings.HasPrefix(f, e) }) {
+					hits++
+				}
+			}
+			if hits != 1 {
+				t.Fatalf("n=%d: %s in %d shards, want exactly one", n, f, hits)
+			}
+		}
+		nonEmpty := 0
+		for _, s := range shards {
+			if len(s) > 0 {
+				nonEmpty++
+			}
+		}
+		if nonEmpty == 0 || nonEmpty > len(files) {
+			t.Fatalf("n=%d: %d non-empty shards over %d files, want 1..%d", n, nonEmpty, len(files), len(files))
+		}
+	}
+	if shards := splitShards(nil, 5); len(shards) != 5 {
+		t.Fatalf("empty listing: %d shards, want 5 empty", len(shards))
 	}
 }

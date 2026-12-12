@@ -85,22 +85,25 @@ func waitForCheckpoint(t *testing.T) checkpoint {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
+	var cp checkpoint
+	waitFor(t, "a checkpoint with one result and two unfinished reviews", func() bool {
 		paths, _ := filepath.Glob(filepath.Join(dir, "*.json"))
-		if len(paths) == 1 {
-			if cp, err := readCheckpoint(paths[0]); err == nil {
-				for _, dh := range cp.Handoff.Dirs {
-					if len(dh.Results) == 1 && len(dh.Pending) == 2 {
-						return cp
-					}
-				}
+		if len(paths) != 1 {
+			return false
+		}
+		got, err := readCheckpoint(paths[0])
+		if err != nil {
+			return false
+		}
+		for _, dh := range got.Handoff.Dirs {
+			if len(dh.Results) == 1 && len(dh.Pending) == 2 {
+				cp = got
+				return true
 			}
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatal("no checkpoint with one result and two unfinished reviews appeared")
-	return checkpoint{}
+		return false
+	})
+	return cp
 }
 
 // A run killed while its second review runs leaves a checkpoint; `gauntlet
@@ -118,16 +121,10 @@ func TestResumeContinuesARunCutOffMidReview(t *testing.T) {
 
 	firstDone := make(chan int, 1)
 	go func() { firstDone <- run(f.argv()) }()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if _, err := os.Stat(f.started); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the second review never started")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitFor(t, "the second review to start", func() bool {
+		_, err := os.Stat(f.started)
+		return err == nil
+	})
 	cp := waitForCheckpoint(t)
 	cpPath, err := checkpointPath(cp.Handoff.RunID)
 	if err != nil {
@@ -189,7 +186,11 @@ func TestResumeContinuesARunCutOffMidReview(t *testing.T) {
 	if row["run_id"] != cp.Handoff.RunID {
 		t.Errorf("the resumed run wrote its row under %v, not %s", row["run_id"], cp.Handoff.RunID)
 	}
-	if row["reviews"] != float64(3) || row["ok"] != float64(3) {
+	// json.Number, not float64: a plain decode reads every JSON number as a
+	// float64, where a count past 2^53 rounds to a neighbour and an equality
+	// against the rounded literal passes on the wrong count (the journal's
+	// own reader decodes with UseNumber for the same reason).
+	if row["reviews"] != json.Number("3") || row["ok"] != json.Number("3") {
 		t.Errorf("the row should count all three reviews as done: reviews=%v ok=%v", row["reviews"], row["ok"])
 	}
 }
@@ -203,12 +204,25 @@ func indexRows(t *testing.T, path string) []map[string]any {
 	defer fh.Close()
 	var rows []map[string]any
 	sc := bufio.NewScanner(fh)
+	// A Summary row carries Args and Dirs, so one line can pass the
+	// Scanner's 64 KiB token cap; grow it and check Err, or a long row
+	// reads back as zero rows and the count assertions below fail on a
+	// missing row instead of on the overflow that hid it.
+	sc.Buffer(nil, 16<<20)
 	for sc.Scan() {
 		var row map[string]any
-		if err := json.Unmarshal(sc.Bytes(), &row); err != nil {
+		// UseNumber keeps counts exact: the default float64 decode rounds
+		// integers past 2^53, so the assertions on these rows would compare
+		// rounded values instead of the counts the index wrote.
+		dec := json.NewDecoder(strings.NewReader(sc.Text()))
+		dec.UseNumber()
+		if err := dec.Decode(&row); err != nil {
 			t.Fatalf("index row %q: %v", sc.Text(), err)
 		}
 		rows = append(rows, row)
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("reading index rows: %v", err)
 	}
 	return rows
 }

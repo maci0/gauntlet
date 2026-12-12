@@ -56,7 +56,7 @@ jobs:
         with:
           # The `go` line in go.mod is a minimum; a release is built with one exact
           # compiler, so the pin lives in the Makefile (TestGoVersionPinMatchesCI).
-          go-version: 1.27.4
+          go-version: 1.27.5
           # The module cache, keyed on go.sum, the way the scripts job caches
           # uv's tools. Every Go job here compiles this tree, and the first
           # `go` command otherwise re-downloads the whole graph from the
@@ -70,21 +70,113 @@ jobs:
           # The go.sum key is explicit: the action's default moved to go.mod
           # in v6.3.0, and a go.mod key does not see a go.sum-only change.
           cache-dependency-path: go.sum
+      # The suite decodes the README and site WebP twins with ffmpeg and
+      # renders the site marks with rsvg-convert, and a CI runner fails those
+      # tests without them rather than passing an unproven image. Neither
+      # runner image ships either; macOS also lacks the shellcheck the
+      # workflow-shell tests run.
+      - name: install image tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg librsvg2-bin
+          ffmpeg -hide_banner -version
+          rsvg-convert --version
+      - name: install image and lint tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ffmpeg librsvg shellcheck
+          ffmpeg -hide_banner -version
+          rsvg-convert --version
       # check compiles all three tag configurations itself, so its verdict
       # is identical in all six cells except for the GOOS-suffixed files
       # (sandbox_linux.go, sandbox_darwin.go) it compiles per OS: run it
       # once per OS and let the other four legs spend their runner minutes
       # on `make test`.
-      - run: make check
+      - run: |
+          started=$(date +%s)
+          rc=0; make check || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "check: elapsed ${elapsed}s started ${started} (${{ runner.os }}/${{ matrix.tags }})"
+          exit "$rc"
         if: matrix.tags == 'sqlite'
+      - name: make check skipped here (runs on the sqlite leg)
+        if: matrix.tags != 'sqlite'
+        run: |
+          echo "skipped: make check (matrix.tags='${{ matrix.tags }}')"
+          echo "it runs on the sqlite leg of this runner OS, where it compiles all three tag sets"
       # cover already runs the race suite, so the linux/sqlite cell does not
       # pay for the same tests a second time.
-      - run: make test TAGS='${{ matrix.tags }}'
+      - run: |
+          started=$(date +%s)
+          rc=0; make test TAGS='${{ matrix.tags }}' || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "test: wall ${elapsed}s started ${started}" \
+            "(${{ runner.os }}/${{ matrix.tags || 'bare' }})"
+          exit "$rc"
         if: matrix.tags != 'sqlite' || runner.os != 'Linux'
+      - name: make test skipped here (covered by make cover)
+        if: matrix.tags == 'sqlite' && runner.os == 'Linux'
+        run: |
+          echo "skipped: make test (matrix.tags='${{ matrix.tags }}' on ${{ runner.os }})"
+          echo "make cover below runs the same race suite"
       # The floor ratchets: a change that drops a tested path fails here
       # rather than being noticed a release later.
-      - run: make cover TAGS='${{ matrix.tags }}'
+      - run: |
+          started=$(date +%s)
+          rc=0; make cover TAGS='${{ matrix.tags }}' || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "cover: wall ${elapsed}s started ${started} (${{ runner.os }}/${{ matrix.tags }})"
+          exit "$rc"
         if: matrix.tags == 'sqlite' && runner.os == 'Linux'
+      # The kept logs are the only per-package timing records this gate saves;
+      # without an upload they die with the runner, and a failed or cancelled
+      # run keeps none. Uploaded always so failures keep theirs too. The
+      # action is pinned by SHA like every other. if-no-files-found warns
+      # rather than fails: a run cancelled before its log is written has
+      # no record to upload, and that absence is itself the signal, not a
+      # second failure. The artifact name carries the leg, because five legs
+      # upload in parallel under one run and a shared name would collide:
+      # linux/sqlite uploads its cover log, the other five their test log.
+      - name: Upload gate timings (linux/sqlite)
+        if: always() && matrix.tags == 'sqlite' && runner.os == 'Linux'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gate-timings-${{ github.run_id }}-${{ github.run_attempt }}-linux-sqlite
+          path: dist/coverage.log
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Upload gate timings (test legs)
+        if: always() && !(matrix.tags == 'sqlite' && runner.os == 'Linux')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: >-
+            gate-timings-${{ github.run_id }}-${{ github.run_attempt }}-${{ runner.os }}-${{ matrix.tags || 'bare' }}
+          path: dist/test.log
+          if-no-files-found: warn
+          retention-days: 30
+      - name: gate timings summary
+        if: always()
+        run: |
+          # The kept log's last line is its elapsed stamp; print it beside
+          # whether a log exists at all, so a leg with no record says so in
+          # its own output instead of leaving only the uploads' warn.
+          if [ -s dist/coverage.log ]; then
+            echo "gate-timings: dist/coverage.log kept:"
+            tail -n 1 dist/coverage.log
+          elif [ -s dist/test.log ]; then
+            echo "gate-timings: dist/test.log kept:"
+            tail -n 1 dist/test.log
+          else
+            echo "gate-timings: no kept log on this leg (dist/coverage.log" \
+              "and dist/test.log both missing); no per-package times survive" \
+              "this run" >&2
+          fi
+      - name: make cover skipped here (floor enforced on linux/sqlite)
+        if: matrix.tags != 'sqlite' || runner.os != 'Linux'
+        run: |
+          echo "skipped: make cover (matrix.tags='${{ matrix.tags }}' on ${{ runner.os }})"
+          echo "the coverage floor is enforced on the linux/sqlite leg"
 
   # Maintainer scripts (the screenshot renderer, the suggester calibrator,
   # and shots.sh) gate the same way every other language in this repository
@@ -109,12 +201,15 @@ jobs:
           # Pin uv itself, not just the tools it runs: this job's verdict must
           # depend on the commit, not on what uv released this week.
           version: "0.12.6"
-          # The interpreter is pinned too: .python-version declares 3.11 and
-          # ty checks against 3.11, but without this uvx discovery falls to
-          # the runner image's system Python or to a managed download uv
-          # resolves at run time, so a runner rollout could turn a green tree
-          # red with no code change. Keep in step with .python-version.
-          python-version: "3.11"
+          # The interpreter is pinned to the patch too: .python-version
+          # declares a full version and ty checks against it, but without
+          # this uvx discovery falls to the runner image's system Python or
+          # to a managed download uv resolves at run time, so a runner
+          # rollout could turn a green tree red with no code change. A
+          # major.minor pin is not enough: uv would resolve the newest patch
+          # at or above it, linting the same commit under a different
+          # interpreter after a patch release. Keep in step.
+          python-version: "3.11.16"
           enable-cache: true
       # ruff, ty, rich, and yamllint are pinned for the same reason every
       # other toolchain in the repository is: a new upstream release must not
@@ -126,24 +221,64 @@ jobs:
       # track versions inside `run:` steps. Rule selection lives in
       # pyproject.toml, which both uvx ruff and a local ruff read, and in
       # .yamllint for the workflow step.
-      - run: uvx ruff@0.16.4 check scripts
-      - run: uvx ruff@0.16.4 format --check scripts
+      # Every scripts step is stamped like the Go gate's: a step that prints
+      # no start/elapsed leaves the job that ends last with no recorded time
+      # to compare against, and a failure under `bash -e` before any stamp
+      # would hide which step consumed the job. Each step captures its
+      # status, prints elapsed unconditionally, and exits with it
+      # (TestScriptsStepsAreStampedLikeTheGoGate).
+      - run: |
+          started=$(date +%s)
+          rc=0; uvx ruff@0.16.4 check scripts || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts ruff check: wall ${elapsed}s started ${started}"
+          exit "$rc"
+      - run: |
+          started=$(date +%s)
+          rc=0; uvx ruff@0.16.4 format --check scripts || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts ruff format: wall ${elapsed}s started ${started}"
+          exit "$rc"
       # rich has type information, so ty needs it installed to see it.
-      - run: uvx --with rich==15.0.0 ty@1.3.0 check scripts
+      - run: |
+          started=$(date +%s)
+          rc=0; uvx --with rich==15.0.0 ty@1.3.0 check scripts || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts ty: wall ${elapsed}s started ${started}"
+          exit "$rc"
       # A malformed workflow is a syntax error nothing else in this repository
       # can see: the Go build never reads it, and the job it breaks is the one
       # already running. .github rather than .github/workflows, so
       # dependabot.yml is covered by the same command. --strict makes a
       # warning fail, so the config carries no output nobody reads. Rule
       # selection lives in .yamllint.
-      - run: uvx yamllint@1.38.0 --strict .github
+      - run: |
+          started=$(date +%s)
+          rc=0; uvx yamllint@1.38.0 --strict .github || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts yamllint: wall ${elapsed}s started ${started}"
+          exit "$rc"
       # A `run:` body is shell too, and four of the five in this repository
       # decide what a tagged release publishes: the release notes, the tag
       # guard, the smoke test, and the publish step. yamllint reads the YAML
       # around a body and nothing read the shell inside it, so the same
       # shellcheck that covers shots.sh covers each of them, through the
       # Makefile that `make check-scripts` runs the same way.
-      - run: make check-workflow-shell
+      - run: |
+          started=$(date +%s)
+          rc=0; make check-workflow-shell || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts check-workflow-shell: wall ${elapsed}s started ${started}"
+          exit "$rc"
+      # The README's fenced sh blocks are shell a user pastes, install block
+      # included; the same target check-scripts depends on lints each block
+      # under -s sh, so a defect there fails the pull request that wrote it.
+      - run: |
+          started=$(date +%s)
+          rc=0; make check-readme-shell || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts check-readme-shell: wall ${elapsed}s started ${started}"
+          exit "$rc"
       # Preinstalled on the Ubuntu runner image; shots.sh and the zcode
       # launcher are the shell scripts in the tree. `--enable=all` turns on
       # every optional check
@@ -163,19 +298,56 @@ jobs:
       - name: shell script lint
         env:
           SHELLCHECK_VERSION: "0.11.0"
-          NODE_VERSION: "v22.23.4"
+          NODE_VERSION: "v22.23.5"
         run: |
+          started=$(date +%s)
+          rc=0
           # The lines below print which shellcheck and node the runner image
           # carries. They mask a status on purpose, because there is nothing
           # to fail on in a version print, so SC2312 is silenced here rather
-          # than reshaped into a second copy of the command CI runs.
+          # than reshaped into a second copy of the command CI runs. Every
+          # later command is status-captured instead of stopping the body
+          # under bash -e, so the elapsed echo below prints on failure too.
           # shellcheck disable=SC2312
           echo "shellcheck $(shellcheck --version | awk '/^version:/ {print $2}') (pin ${SHELLCHECK_VERSION})"
-          shellcheck --enable=all --exclude=SC2250,SC2292 scripts/shots.sh examples/zcode/macos/zcode
+          shellcheck --enable=all --exclude=SC2250,SC2292 scripts/*.sh || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            shellcheck --enable=all --exclude=SC2250,SC2292 examples/zcode/macos/zcode || rc=$?
+          fi
+          # shellcheck disable=SC2312
           echo "node $(node --version) (pin ${NODE_VERSION})"
-          node --check examples/zcode/macos/zcode-keyring.cjs
-          node --check cmd/gauntlet/webassets/app.js
-          node --check cmd/gauntlet/webassets/logos.js
+          # Node is the one runner-image tool no action installs here (see
+          # TestScriptsToolPins): the pin records the version the image is
+          # expected to carry, and this compares the two the way
+          # `make toolchain` enforces the Go pin. Without the gate a runner
+          # rollout floats `node --check` and the wrangler dry run onto a
+          # new Node under a green check; with it, drift fails here and the
+          # pin moves deliberately. Shellcheck stays record-and-warn
+          # (make check-scripts) because its pin is a floor for lint rules,
+          # not a runtime the outputs execute under.
+          nodever=$(node --version) || rc=$?
+          if [ "$rc" -eq 0 ] && [ "$nodever" != "${NODE_VERSION}" ]; then
+            echo "check-scripts: node is $nodever, pin is ${NODE_VERSION}" >&2
+            echo "update NODE_VERSION in the Makefile, .node-version, and this env together" >&2
+            rc=1
+          elif [ "$rc" -eq 0 ]; then
+            node --check examples/zcode/macos/zcode-keyring.cjs || rc=$?
+            node --check cmd/gauntlet/webassets/app.js || rc=$?
+            node --check cmd/gauntlet/webassets/logos.js || rc=$?
+          fi
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts shell lint: wall ${elapsed}s started ${started}"
+          exit "$rc"
+      # The site config is validated by the pinned wrangler's dry run, the
+      # same target `make check-scripts` depends on, so a config the
+      # deployed wrangler rejects fails on the pull request rather than at
+      # the deploy that publishes it. npx comes with the runner's node.
+      - run: |
+          started=$(date +%s)
+          rc=0; make site-check || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "scripts site-check: wall ${elapsed}s started ${started}"
+          exit "$rc"
 
   dist:
     runs-on: ubuntu-24.04
@@ -198,7 +370,7 @@ jobs:
         with:
           # The `go` line in go.mod is a minimum; a release is built with one exact
           # compiler, so the pin lives in the Makefile (TestGoVersionPinMatchesCI).
-          go-version: 1.27.4
+          go-version: 1.27.5
           # The module cache, keyed on go.sum; see the test job's step.
           cache: true
           # The go.sum key is explicit: the action's default moved to go.mod
@@ -215,18 +387,39 @@ jobs:
       # it. `artifacts` depends on `dist` and both are phony, so a `make dist`
       # of its own ahead of it would cross-compile all four platforms twice
       # and put a second cold build into every push.
-      - run: make artifacts VERSION=ci
+      - run: |
+          started=$(date +%s)
+          rc=0; make artifacts VERSION=ci || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "artifacts: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"
       # Linking is not running: a host binary that builds and then refuses to
       # start would pass dist and fail only when a tag runs the release smoke
       # test. The check is the Makefile's, so the job cannot drift from the one
       # a contributor runs before tagging, and the asset name stays owned by
       # host-artifact. Stamp is VERSION=ci, the same value dist just used.
-      - run: make smoke VERSION=ci
-      - run: test -s dist/sbom.json
+      - run: |
+          started=$(date +%s)
+          rc=0; make smoke VERSION=ci || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "smoke: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"
+      - run: |
+          started=$(date +%s)
+          rc=0
+          if ! test -s dist/sbom.json; then rc=1; fi
+          elapsed=$(( $(date +%s) - started ))
+          echo "sbom check: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"
       # A reproducibility claim nobody tests is decoration: same source, two
       # paths, different locale and TZ, must give byte-identical binaries, for
       # every platform dist ships.
-      - run: make repro
+      - run: |
+          started=$(date +%s)
+          rc=0; make repro || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "repro: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"
 
   # `repro` archives and extracts the tree twice before it builds, so it runs
   # the host's tar and cmp as well as the Go toolchain. dist proved that on
@@ -262,7 +455,7 @@ jobs:
         with:
           # The `go` line in go.mod is a minimum; a release is built with one exact
           # compiler, so the pin lives in the Makefile (TestGoVersionPinMatchesCI).
-          go-version: 1.27.4
+          go-version: 1.27.5
           # The module cache, keyed on go.sum; see the test job's step.
           cache: true
           # The go.sum key is explicit: the action's default moved to go.mod
@@ -272,7 +465,28 @@ jobs:
       # takes them. `artifacts` depends on `dist` and both are phony, so this
       # is the one build the job does and the four cross-compiles are not
       # repeated ahead of it.
-      - run: make artifacts VERSION=ci
-      - run: make smoke VERSION=ci
-      - run: test -s dist/sbom.json
-      - run: make repro
+      - run: |
+          started=$(date +%s)
+          rc=0; make artifacts VERSION=ci || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "artifacts: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"
+      - run: |
+          started=$(date +%s)
+          rc=0; make smoke VERSION=ci || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "smoke: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"
+      - run: |
+          started=$(date +%s)
+          rc=0
+          if ! test -s dist/sbom.json; then rc=1; fi
+          elapsed=$(( $(date +%s) - started ))
+          echo "sbom check: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"
+      - run: |
+          started=$(date +%s)
+          rc=0; make repro || rc=$?
+          elapsed=$(( $(date +%s) - started ))
+          echo "repro: wall ${elapsed}s started ${started} (${{ runner.os }})"
+          exit "$rc"

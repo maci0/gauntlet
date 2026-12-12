@@ -13,6 +13,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -423,7 +424,52 @@ var (
 	// times per process). A changed file replaces what its last load
 	// installed. Guarded by customMu.
 	loadedCustomFiles = map[string]loadedCustomFile{}
+	// customFold indexes custom by foldName, so a lookup is one map probe
+	// rather than a fold of every registered name: foldName normalizes and
+	// lowercases, and CustomDef runs per spec validation. Register refuses
+	// a second key for one fold, so the index stays one-to-one. It is
+	// rebuilt wholesale on Register/Unregister rather than trimmed: both
+	// are rare, and a partial edit that drifts from custom answers worse
+	// than a rebuild costs.
+	customFold = func() map[string]string {
+		m := make(map[string]string, len(builtinCustom))
+		for name := range builtinCustom {
+			m[foldName(name)] = name
+		}
+		return m
+	}()
 )
+
+// rebuildCustomFold recomputes customFold from custom. The caller holds
+// customMu (write).
+func rebuildCustomFold() {
+	customFold = make(map[string]string, len(custom))
+	for name := range custom {
+		customFold[foldName(name)] = name
+	}
+}
+
+// cloneCustom deep-copies the slice fields a Custom carries. The registry
+// hands structs out by value (CustomDef) and stores them by value (Register),
+// but the slices inside still alias one backing array across the boundary:
+// without the copy, a caller mutating a returned Argv element writes the
+// registry's own copy, so two lanes building argv for one tool corrupt each
+// other's definition. The copy is the ownership boundary the lock alone
+// cannot give.
+func cloneCustom(c Custom) Custom {
+	c.Argv = slices.Clone(c.Argv)
+	c.Model = slices.Clone(c.Model)
+	c.Effort = slices.Clone(c.Effort)
+	c.Stream = slices.Clone(c.Stream)
+	c.Continue = slices.Clone(c.Continue)
+	c.ACP = slices.Clone(c.ACP)
+	if c.Usage != nil {
+		u := *c.Usage
+		u.Roots = slices.Clone(u.Roots)
+		c.Usage = &u
+	}
+	return c
+}
 
 type loadedCustomFile struct {
 	sum   [32]byte
@@ -446,7 +492,8 @@ func Register(name string, def Custom) error {
 	if prev, clash := lookupCustom(name); clash {
 		return fmt.Errorf("%q is already defined as %q; agent names differ by case alone, so only one spelling is selectable", name, prev)
 	}
-	custom[name] = def
+	custom[name] = cloneCustom(def)
+	rebuildCustomFold()
 	return nil
 }
 
@@ -456,6 +503,7 @@ func Unregister(name string) {
 	defer customMu.Unlock()
 	if prev, ok := lookupCustom(fuzzy.NFC(name)); ok {
 		delete(custom, prev)
+		rebuildCustomFold()
 	}
 }
 
@@ -478,7 +526,8 @@ func ReplaceCustom(name string, def Custom) error {
 	if prev, ok := lookupCustom(name); ok {
 		delete(custom, prev)
 	}
-	custom[name] = def
+	custom[name] = cloneCustom(def)
+	rebuildCustomFold()
 	return nil
 }
 
@@ -492,26 +541,27 @@ func CustomDef(name string) (Custom, bool) {
 	key, ok := lookupCustom(fuzzy.NFC(name))
 	if !ok {
 		def, exists := optionalCustom[foldName(name)]
-		return def, exists
+		if !exists {
+			return Custom{}, false
+		}
+		return cloneCustom(def), true
 	}
-	return custom[key], true
+	return cloneCustom(custom[key]), true
 }
 
 // lookupCustom finds the stored key for a name, matching it through foldName
 // so a definition is found by the same spelling every other agent-name lookup
 // produces. The caller holds customMu. A name differing from an existing one
-// only by case is refused at Register, so at most one key can match.
+// only by case is refused at Register, so at most one key can match; the
+// customFold index is that one key, so the fold costs once per lookup rather
+// than once per registered name. A direct hit is checked first because the
+// index is keyed on the fold, and a stored spelling may fold to itself.
 func lookupCustom(name string) (string, bool) {
 	if _, ok := custom[name]; ok {
 		return name, true
 	}
-	key := foldName(name)
-	for k := range custom {
-		if foldName(k) == key {
-			return k, true
-		}
-	}
-	return "", false
+	key, ok := customFold[foldName(name)]
+	return key, ok
 }
 
 // CustomNames lists the defined custom agents, in name order.
@@ -727,13 +777,14 @@ func LoadCustomFile(path string) error {
 	seen := make(map[string]string, len(names))
 	customMu.RLock()
 	for _, name := range names {
-		if prevName, dup := seen[foldName(name)]; dup {
+		folded := foldName(name)
+		if prevName, dup := seen[folded]; dup {
 			customMu.RUnlock()
 			return fmt.Errorf("%s: %q is already defined as %q; agent names differ by case alone, so only one spelling is selectable",
 				path, fuzzy.NFC(name), fuzzy.NFC(prevName))
 		}
-		seen[foldName(name)] = name
-		if existing, clash := lookupCustom(fuzzy.NFC(name)); clash && !prevFolded[foldName(existing)] {
+		seen[folded] = name
+		if existing, clash := lookupCustom(folded); clash && !prevFolded[foldName(existing)] {
 			customMu.RUnlock()
 			return fmt.Errorf("%s: %q is already defined as %q; agent names differ by case alone, so only one spelling is selectable",
 				path, fuzzy.NFC(name), existing)
@@ -789,6 +840,16 @@ func rejectDuplicateKeys(dec *json.Decoder, foldCase bool) error {
 		return nil
 	}
 	keys := make(map[string]bool)
+	// folded holds foldName(normKey) for every key seen, computed once per
+	// key: the scan this replaces re-folded every previous key for each new
+	// one. The fold is foldName's, not EqualFold's: EqualFold's orbit misses
+	// the pair lowercasing composes ("T" plus a combining diaeresis versus
+	// the composed lowercase "ẗ"), and it equates the long s with the s,
+	// which foldName keeps apart.
+	var folded map[string]bool
+	if foldCase {
+		folded = make(map[string]bool)
+	}
 	for dec.More() {
 		if delim == '{' {
 			token, err := dec.Token()
@@ -804,16 +865,11 @@ func rejectDuplicateKeys(dec *json.Decoder, foldCase bool) error {
 				return fmt.Errorf("duplicate key %q", key)
 			}
 			if foldCase {
-				for previous := range keys {
-					// The case fold is foldName's, not EqualFold's:
-					// EqualFold's orbit misses the pair lowercasing
-					// composes ("T" plus a combining diaeresis versus
-					// the composed lowercase "ẗ"), and it equates the
-					// long s with the s, which foldName keeps apart.
-					if foldName(previous) == foldName(normKey) {
-						return fmt.Errorf("duplicate key %q", key)
-					}
+				f := foldName(normKey)
+				if folded[f] {
+					return fmt.Errorf("duplicate key %q", key)
 				}
+				folded[f] = true
 			}
 			keys[normKey] = true
 		}
@@ -892,22 +948,31 @@ func buildCustom(def Custom, spec Spec, prompt string, opts BuildOpts) []string 
 	// packs a setting into that same argument keeps its unexpanded shape
 	// rather than losing the review; settings that vary independently belong
 	// in arguments of their own.
-	unset := func(a string) bool {
+	// expandArg applies the unset-drop rule to one definition argument and
+	// expands it. An argument carrying no placeholder is kept as is:
+	// Replacer.Replace would copy it into a fresh string for no change.
+	expandArg := func(a string) (string, bool) {
+		if !strings.Contains(a, "{") {
+			return a, true
+		}
 		if strings.Contains(a, promptPlaceholder) {
-			return false
+			return rep.Replace(a), true
 		}
-		return (spec.Model == "" && strings.Contains(a, modelPlaceholder)) ||
-			(spec.Effort == "" && strings.Contains(a, effortPlaceholder))
+		if spec.Model == "" && strings.Contains(a, modelPlaceholder) {
+			return "", false
+		}
+		if spec.Effort == "" && strings.Contains(a, effortPlaceholder) {
+			return "", false
+		}
+		return rep.Replace(a), true
 	}
-	expand := func(in []string) []string {
-		out := make([]string, 0, len(in))
+	expandInto := func(dst []string, in []string) []string {
 		for _, a := range in {
-			if unset(a) {
-				continue
+			if v, keep := expandArg(a); keep {
+				dst = append(dst, v)
 			}
-			out = append(out, rep.Replace(a))
 		}
-		return out
+		return dst
 	}
 
 	// Flags go before the prompt, which agents expect to come last.
@@ -919,21 +984,31 @@ func buildCustom(def Custom, spec Spec, prompt string, opts BuildOpts) []string 
 			break
 		}
 	}
-	var argv []string
-	argv = append(argv, head[:promptAt]...)
+	argv := make([]string, 0, len(head)+len(def.Stream)+len(def.Continue)+len(def.Model)+len(def.Effort))
+	argv = expandInto(argv, head[:promptAt])
 	if opts.Stream {
-		argv = append(argv, def.Stream...)
+		argv = expandInto(argv, def.Stream)
 	}
 	if opts.Continue {
-		argv = append(argv, def.Continue...)
+		argv = expandInto(argv, def.Continue)
 	}
 	if spec.Model != "" && len(def.Model) > 0 {
-		argv = append(argv, def.Model...)
+		argv = expandInto(argv, def.Model)
 	}
 	if spec.Effort != "" && len(def.Effort) > 0 {
-		argv = append(argv, def.Effort...)
+		argv = expandInto(argv, def.Effort)
 	}
-	argv = append(argv, head[promptAt:]...)
+	argv = expandInto(argv, head[promptAt:])
+	return argv
+}
 
-	return expand(argv)
+// Shipped reports whether name's definition is the one this binary ships,
+// unchanged by agents.json or --agent-cmd.
+func Shipped(name string) bool {
+	def, ok := CustomDef(name)
+	if !ok {
+		return false
+	}
+	shipped, ok := builtinCustom[name]
+	return ok && reflect.DeepEqual(def, shipped)
 }

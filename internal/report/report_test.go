@@ -7,12 +7,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -45,10 +47,31 @@ func TestReporterStampsUntimedLinesFromItsClock(t *testing.T) {
 		t.Fatalf("timed line = %q, want %q", got, want)
 	}
 	out.Reset()
+	// Exact shape, not HasPrefix+Contains: "["+any garbage+"] wall" would
+	// pass the loose form, letting a broken Clock (wrong offset, zero
+	// instant 00:00:00+0000, dropped zone) through. The stamp must be a
+	// 13-char humanize.Clock value bracketed, then " wall\n", and it must
+	// read within a second of time.Now() — the fallback is wall time, so
+	// a zero-instant or epoch stamp is the bug this clause guards.
 	plain := &Reporter{Out: &out}
+	before := time.Now().Add(-time.Second)
 	plain.handle(runner.Event{Kind: runner.EvLog, Text: "wall"})
-	if got := out.String(); !strings.HasPrefix(got, "[") || !strings.Contains(got, "wall") {
-		t.Fatalf("an unconfigured Reporter printed %q", got)
+	after := time.Now().Add(time.Second)
+	got := out.String()
+	clockStr, ok := strings.CutSuffix(strings.TrimPrefix(got, "["), "] wall\n")
+	if !ok || len(got) != 21 || got[0] != '[' || got[14] != ']' || len(clockStr) != 13 {
+		t.Fatalf("an unconfigured Reporter printed %q, want \"[<13-char Clock>] wall\\n\"", got)
+	}
+	// The 13-char stamp must be Clock of an instant in [before, after]
+	// (Clock drops sub-second part, so enumerate the seconds that window
+	// spans): a zero-instant stamp (00:00:00…) or a fixed-offset bug
+	// lands outside it.
+	wantStamps := map[string]bool{}
+	for at := before.Truncate(time.Second); !at.After(after); at = at.Add(time.Second) {
+		wantStamps[humanize.Clock(at)] = true
+	}
+	if !wantStamps[clockStr] {
+		t.Fatalf("unconfigured Reporter stamp %q not a wall-clock Clock value in [%v, %v] (got %q)", clockStr, before, after, got)
 	}
 }
 
@@ -165,6 +188,75 @@ func TestReporterConsumeDrainsUntilClosed(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("Consume missing %q:\n%s", want, got)
 		}
+	}
+}
+
+// main.go shares one Reporter between its Consume goroutine and the Logf
+// header lines it writes before the run starts. Under -race, that sharing
+// must not touch the writer concurrently: bytes.Buffer is not goroutine-safe,
+// so a race here proves the header lines and the event stream can interleave.
+func TestReporterIsSafeForConcurrentLogf(t *testing.T) {
+	var out bytes.Buffer
+	r := &Reporter{Out: &out}
+	ch := make(chan runner.Event, 16)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.Consume(ch)
+	}()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				r.Logf(time.Time{}, "header")
+			}
+		})
+	}
+	for range 8 {
+		ch <- runner.Event{Kind: runner.EvLog, Text: "event"}
+	}
+	close(ch)
+	wg.Wait()
+	<-done
+	if got := strings.Count(out.String(), "header\n"); got != 400 {
+		t.Fatalf("header lines = %d, want 400:\n%s", got, out.String())
+	}
+}
+
+// Concurrent Logf lines must be whole lines, byte-equal to the sequential
+// form: the lock's contract is no interleaving inside a line, not only no
+// data race. Counting lines alone passes a writer that wedges half of one
+// line inside another while keeping the newline count.
+func TestReporterConcurrentLogfLinesAreWhole(t *testing.T) {
+	stamp := time.Date(2026, 8, 25, 12, 0, 0, 0, time.UTC)
+	render := func(n int) string {
+		var buf bytes.Buffer
+		r := &Reporter{Out: &buf, Now: func() time.Time { return stamp }}
+		for range n {
+			r.Logf(time.Time{}, "header line with enough bytes to split")
+		}
+		return buf.String()
+	}
+	want := render(400)
+	var out bytes.Buffer
+	r := &Reporter{Out: &out, Now: func() time.Time { return stamp }}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 8 {
+		wg.Go(func() {
+			<-start
+			for range 50 {
+				r.Logf(time.Time{}, "header line with enough bytes to split")
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if got := out.String(); got != want {
+		t.Fatalf("concurrent lines differ from sequential form:\ngot:\n%q\nwant:\n%q", got, want)
+	}
+	if got := strings.Count(out.String(), "header line with enough bytes to split\n"); got != 400 {
+		t.Fatalf("whole lines = %d, want 400:\n%s", got, out.String())
 	}
 }
 
@@ -285,8 +377,8 @@ func TestSummaryAggregatesAcrossDirectories(t *testing.T) {
 		"Total reviews run: 2",
 		"Passed: 1",
 		"Failed: 1",
-		"Total time: 1m00s",
-		"Agent time: 6s across 2 reviews (avg 3s)",
+		"Total time (wall): 1m00s",
+		"Agent time: 6s across 2 reviews (avg 3s, summed wall)",
 		"Tokens: 400 reported, ~67 tok/s, 25 reasoning (6%)",
 		"Lines changed: +5 -2",
 		"Commit steps: 2, 1 failed (changes may be uncommitted)",
@@ -358,22 +450,13 @@ func TestColorEnabledPrecedence(t *testing.T) {
 	defer f.Close()
 
 	// The ambient environment must not vote: a CI exporting FORCE_COLOR would
-	// otherwise flip these cases. Save, clear, and restore the four variables.
-	const keys = "NO_COLOR\x00TERM\x00CLICOLOR_FORCE\x00FORCE_COLOR"
-	saved := map[string]string{}
-	for k := range strings.SplitSeq(keys, "\x00") {
-		if v, ok := os.LookupEnv(k); ok {
-			saved[k] = v
-		}
+	// otherwise flip these cases. t.Setenv restores the ambient values when
+	// the test ends, and cannot be used from a parallel test or subtest, so
+	// a future t.Parallel here reads as a misuse instead of silently
+	// polluting every other test in the process.
+	for _, k := range []string{EnvNoColor, EnvTerm, EnvCLIColorForce, EnvForceColor} {
+		t.Setenv(k, "")
 	}
-	t.Cleanup(func() {
-		for k := range strings.SplitSeq(keys, "\x00") {
-			os.Unsetenv(k)
-		}
-		for k, v := range saved {
-			os.Setenv(k, v)
-		}
-	})
 
 	cases := []struct {
 		name string
@@ -398,14 +481,13 @@ func TestColorEnabledPrecedence(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			for k := range strings.SplitSeq(keys, "\x00") {
-				os.Unsetenv(k)
-			}
+			// A subtest inherits the cleared ambient values above; setting
+			// a case's variables here restores on subtest exit, so no case
+			// leaks into the next. The parent regains the cleared set for
+			// each subsequent subtest.
 			for _, kv := range c.env {
 				k, v, _ := strings.Cut(kv, "=")
-				if err := os.Setenv(k, v); err != nil {
-					t.Fatal(err)
-				}
+				t.Setenv(k, v)
 			}
 			if got := ColorEnabled(f); got != c.want {
 				t.Errorf("ColorEnabled with %v = %v, want %v", c.env, got, c.want)
@@ -566,6 +648,16 @@ func TestWrapIndentBreaksOnSpacesAndGivesUpWhenNarrow(t *testing.T) {
 	if got := WrapIndent("alpha beta", 24, 10); got != "alpha beta" {
 		t.Errorf("a narrow room wrapped anyway: %q", got)
 	}
+	// A negative indent is not room: width-indent would count the
+	// negation as space that is not there and wrap a line that fits.
+	if got := WrapIndent("alpha beta gamma delta epsilon zeta", 24, -10); got != "alpha beta gamma delta epsilon zeta" {
+		t.Errorf("a negative indent wrapped anyway: %q", got)
+	}
+	// A width near MinInt wraps width-indent positive, which read as
+	// room and put one word on every line; the width is refused first.
+	if got := WrapIndent("alpha beta gamma delta epsilon zeta", -9223372036854775808, 5); got != "alpha beta gamma delta epsilon zeta" {
+		t.Errorf("a MinInt width wrapped anyway: %q", got)
+	}
 }
 
 func TestPaletteColors(t *testing.T) {
@@ -629,23 +721,56 @@ func TestErrWriterKeepsFirstErrorAndStopsWriting(t *testing.T) {
 	boom := errors.New("boom")
 	out := &ErrWriter{Out: errWriterFail{w: io.Discard, err: boom, failAfter: 0}}
 	out.Println("first")
-	if !errors.Is(out.Err, boom) {
-		t.Fatalf("Err = %v, want the first write failure %v", out.Err, boom)
+	if !errors.Is(out.FirstErr(), boom) {
+		t.Fatalf("Err = %v, want the first write failure %v", out.FirstErr(), boom)
 	}
 	other := errors.New("other")
 	out.Out = errWriterFail{w: &bytes.Buffer{}, err: other, failAfter: 0}
 	out.Printf("second %s", "line")
 	out.Println("third")
-	if !errors.Is(out.Err, boom) {
-		t.Fatalf("Err after later writes = %v, want still %v", out.Err, boom)
+	if !errors.Is(out.FirstErr(), boom) {
+		t.Fatalf("Err after later writes = %v, want still %v", out.FirstErr(), boom)
 	}
 	// Success path: text lands and Err stays nil.
 	var buf bytes.Buffer
 	ok := &ErrWriter{Out: &buf}
 	ok.Printf("hello %s\n", "world")
 	ok.Println("again")
-	if ok.Err != nil || buf.String() != "hello world\nagain\n" {
-		t.Fatalf("ErrWriter success = %q err=%v", buf.String(), ok.Err)
+	if ok.FirstErr() != nil || buf.String() != "hello world\nagain\n" {
+		t.Fatalf("ErrWriter success = %q err=%v", buf.String(), ok.FirstErr())
+	}
+	// FirstErr is the synchronized read: racing it against concurrent
+	// writes must not race the field Printf and Println write under mu,
+	// and every line must land whole in the (not goroutine-safe)
+	// underlying writer. Discarding the results as a pure race probe
+	// passed a version that dropped or tore lines under contention, so
+	// the bytes are now asserted as well as raced.
+	var raceBuf bytes.Buffer
+	racer := &ErrWriter{Out: &raceBuf}
+	var wg sync.WaitGroup
+	for w := range 8 {
+		wg.Go(func() {
+			for range 100 {
+				racer.Println(fmt.Sprintf("writer-%d", w))
+				if err := racer.FirstErr(); err != nil {
+					t.Errorf("FirstErr during concurrent writes = %v, want nil", err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if err := racer.FirstErr(); err != nil {
+		t.Fatalf("FirstErr after concurrent writes = %v, want nil", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(raceBuf.String(), "\n"), "\n")
+	if len(lines) != 800 {
+		t.Fatalf("concurrent ErrWriter kept %d lines, want 800", len(lines))
+	}
+	for _, l := range lines {
+		if !strings.HasPrefix(l, "writer-") {
+			t.Fatalf("a line was torn between concurrent writers: %q", l)
+		}
 	}
 }
 

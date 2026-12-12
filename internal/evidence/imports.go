@@ -4,6 +4,7 @@
 package evidence
 
 import (
+	"bytes"
 	"encoding/json"
 	"go/ast"
 	"go/parser"
@@ -45,14 +46,61 @@ var importSubjects = map[string]string{
 var moduleImport = regexp.MustCompile(`(?m)^\s*(?:import\s+(?:[\w{},*\s$]+\s+from\s+)?["']([^"']+)["']|(?:const|let|var)\s+[^=\n]+\s*=\s*(?:await\s+)?(?:require|@?import)\(\s*["']([^"']+)["']\s*\)|(?:use|extern\s+crate)\s+([a-zA-Z_]\w*))`)
 var moduleVersion = regexp.MustCompile(`(?m)^(?:__version__\s*=|export\s+const\s+(?:VERSION|version)\s*=)\s*["'][^"'\r\n]+["']`)
 
-func imported(s *signals, rel, module string) {
+// hasModuleVersionDelim reports whether b can match moduleVersion at
+// all, the cheap pre-test for its regex scan: every alternative ends
+// `=\s*["']`, so a match needs an '=' whose following bytes are spaces
+// and then a quote. The scan below skips those bytes (plus \v, which
+// only admits an extra candidate for the regex to refuse) after each
+// '=' and asks only whether a quote follows, so a version assignment
+// with any amount of spacing — the tab and multi-space forms a fixed
+// literal list would miss — still gates the regex in, while a head
+// whose '=' bytes never reach a quote skips the scan. One pass over
+// b, stopping at the first candidate `=`+quote.
+func hasModuleVersionDelim(b []byte) bool {
+	for i := range b {
+		if b[i] != '=' {
+			continue
+		}
+		j := i + 1
+		for j < len(b) && (b[j] == ' ' || b[j] == '\t' || b[j] == '\n' || b[j] == '\f' || b[j] == '\r' || b[j] == '\v') {
+			j++
+		}
+		if j < len(b) && (b[j] == '"' || b[j] == '\'') {
+			return true
+		}
+	}
+	return false
+}
+
+// Line-scan needles for sourceImportsFolded, built once: []byte("/*") per
+// line would allocate per line over up to 2000 heads.
+var (
+	impBlockOpen   = []byte("/*")
+	impBlockClose  = []byte("*/")
+	impLineComment = []byte("//")
+	impHash        = []byte("#")
+	impDocQuotes   = [][]byte{[]byte(`"""`), []byte(`'''`), []byte("`")}
+	impNewline     = []byte{'\n'}
+	impComma       = []byte(",")
+	impFrom        = []byte("from")
+	impImport      = []byte("import")
+	impImportType  = []byte("import type ")
+	impPytestSect  = []byte("[pytest]")
+	impRequire     = []byte("require(")
+	impUse         = []byte("use ")
+	impExternCrate = []byte("extern crate")
+)
+
+// importedFolded marks subject for module: inFixture is
+// testFixtureFolded(lower), which peek computed once for the head.
+func importedFolded(s *signals, rel, module string, inFixture bool) {
 	// Every registered name the module is, or sits under at a "." or "/"
 	// boundary: the module itself first, then each segment-trimmed prefix.
 	// Walking the module's own prefixes replaces a scan of the whole table
 	// per import, which peek paid once per imported module in up to
 	// peekMaxFiles files.
 	for rest := module; ; {
-		if subject, ok := importSubjects[rest]; ok && (subject != "test_runner" || !testFixture(rel)) {
+		if subject, ok := importSubjects[rest]; ok && (subject != "test_runner" || !inFixture) {
 			s.mark[subject] = 1
 		}
 		i := max(strings.LastIndexByte(rest, '.'), strings.LastIndexByte(rest, '/'))
@@ -64,21 +112,31 @@ func imported(s *signals, rel, module string) {
 }
 
 func sourceImports(s *signals, rel string, head []byte) {
-	// NFC before the fold and after: a macOS NFD extension spelling must
-	// meet the ASCII keys below, and lowercasing can leave a sequence
-	// another spelling composes.
-	ext := foldKey(filepath.Ext(rel))
+	sourceImportsFolded(s, rel, head, foldKey(fileExt(rel)), isTestFile(filepath.Base(rel)), testFixture(rel))
+}
+
+// sourceImportsFolded is sourceImports over the folds peek already made
+// for this head: ext is its folded extension. isTest is isTestFile over
+// the file base, split out so peek's one stem scan serves both scans; a
+// wrapper recomputes it. inFixture is testFixtureFolded(lower), the gate
+// for the test_runner import subjects.
+func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest, inFixture bool) {
 	if ext == ".go" {
 		// A partial AST preserves complete imports and top-level declarations
 		// before a cut-off body. Comments and strings never become declarations.
-		file, _ := parser.ParseFile(token.NewFileSet(), "", head, parser.AllErrors)
+		// SkipObjectResolution drops the deprecated resolver pass: this scan
+		// reads only file.Imports, decl names and value literals (all built
+		// before resolution), so the resolver's per-file AST walk and its
+		// scope/object allocations bought nothing. AllErrors keeps the
+		// partial-AST behaviour on a head cut mid-declaration.
+		file, _ := parser.ParseFile(token.NewFileSet(), "", head, parser.AllErrors|parser.SkipObjectResolution)
 		if file != nil {
 			for _, spec := range file.Imports {
 				if module, err := strconv.Unquote(spec.Path.Value); err == nil {
-					imported(s, rel, module)
+					importedFolded(s, rel, module, inFixture)
 				}
 			}
-			if !isTestFile(filepath.Base(rel)) {
+			if !isTest {
 				publicRoot := file.Name.Name != "main" && filepath.Dir(rel) == "."
 				for _, decl := range file.Decls {
 					if fn, ok := decl.(*ast.FuncDecl); publicRoot && ok && fn.Name.IsExported() {
@@ -117,64 +175,81 @@ func sourceImports(s *signals, rel string, head []byte) {
 	}
 	// These languages use bounded declaration recognition, not full parsers.
 	// Skip standalone block comments and docstrings before considering imports.
-	var code strings.Builder
-	quoted := ""
-	for line := range strings.SplitSeq(string(head), "\n") {
-		trim := strings.TrimSpace(line)
-		if quoted != "" {
-			if strings.Contains(trim, quoted) {
-				quoted = ""
+	// Filtered lines keep their bytes in a head-sized buffer: grow-on-append
+	// paid a reallocation copy per file, and the kept code never exceeds the
+	// head. The whole pass runs on bytes: string(head) copied the 4 KiB head
+	// per file only to split it back into lines.
+	code := make([]byte, 0, len(head))
+	var quoted []byte
+	for line := range bytes.SplitSeq(head, impNewline) {
+		trim := bytes.TrimSpace(line)
+		if quoted != nil {
+			if bytes.Contains(trim, quoted) {
+				quoted = nil
 			}
 			continue
 		}
-		if strings.HasPrefix(trim, "/*") {
-			if !strings.Contains(trim, "*/") {
-				quoted = "*/"
+		if bytes.HasPrefix(trim, impBlockOpen) {
+			if !bytes.Contains(trim, impBlockClose) {
+				quoted = impBlockClose
 			}
 			continue
 		}
-		if strings.HasPrefix(trim, "//") || strings.HasPrefix(trim, "#") {
+		if bytes.HasPrefix(trim, impLineComment) || bytes.HasPrefix(trim, impHash) {
 			continue
 		}
-		for _, q := range []string{`"""`, `'''`, "`"} {
-			if strings.Count(trim, q)%2 == 1 {
+		for _, q := range impDocQuotes {
+			if bytes.Count(trim, q)%2 == 1 {
 				quoted = q
 				break
 			}
 		}
-		if quoted != "" {
+		if quoted != nil {
 			continue
 		}
 		if ext == ".py" {
-			if !isTestFile(filepath.Base(rel)) && moduleVersion.MatchString(line) {
+			if !isTest && s.mark["release"] == 0 && hasModuleVersionDelim(line) && moduleVersion.Match(line) {
 				s.mark["release"] = 1
 			}
-			fields := strings.Fields(trim)
-			if len(fields) >= 3 && fields[0] == "from" && fields[2] == "import" {
-				imported(s, rel, fields[1])
-			} else if len(fields) >= 2 && fields[0] == "import" {
-				for module := range strings.SplitSeq(strings.TrimPrefix(trim, "import"), ",") {
-					if parts := strings.Fields(module); len(parts) > 0 {
-						imported(s, rel, parts[0])
+			// Gate on the substring both import forms contain: Fields
+			// allocated a slice per line over every Python head, most of
+			// which import nothing. The forms are `import x` and
+			// `from x import y`; both spell "import" (the second only
+			// after its module, so a prefix test would miss it).
+			if bytes.Contains(trim, impImport) {
+				fields := bytes.Fields(trim)
+				if len(fields) >= 3 && bytes.Equal(fields[0], impFrom) && bytes.Equal(fields[2], impImport) {
+					importedFolded(s, rel, string(fields[1]), inFixture)
+				} else if len(fields) >= 2 && bytes.Equal(fields[0], impImport) {
+					for module := range bytes.SplitSeq(bytes.TrimPrefix(trim, impImport), impComma) {
+						if parts := bytes.Fields(module); len(parts) > 0 {
+							importedFolded(s, rel, string(parts[0]), inFixture)
+						}
 					}
 				}
 			}
 		} else {
-			code.WriteString(line)
-			code.WriteByte('\n')
+			code = append(code, line...)
+			code = append(code, '\n')
 		}
 	}
-	codeText := code.String()
-	if !isTestFile(filepath.Base(rel)) && moduleVersion.MatchString(codeText) {
+	if !isTest && s.mark["release"] == 0 && hasModuleVersionDelim(code) && moduleVersion.Match(code) {
 		s.mark["release"] = 1
 	}
-	for _, match := range moduleImport.FindAllStringSubmatch(codeText, -1) {
-		if strings.HasPrefix(strings.TrimSpace(match[0]), "import type ") {
+	// Every moduleImport alternative needs "import", "require(",
+	// "use ", or "extern crate": skip the regex scan over a head with
+	// none, as hasModuleVersionDelim gates moduleVersion above.
+	if !bytes.Contains(code, impImport) && !bytes.Contains(code, impRequire) &&
+		!bytes.Contains(code, impUse) && !bytes.Contains(code, impExternCrate) {
+		return
+	}
+	for _, match := range moduleImport.FindAllSubmatch(code, -1) {
+		if bytes.HasPrefix(bytes.TrimSpace(match[0]), impImportType) {
 			continue
 		}
 		for _, module := range match[1:] {
-			if module != "" {
-				imported(s, rel, module)
+			if module != nil {
+				importedFolded(s, rel, string(module), inFixture)
 			}
 		}
 	}
@@ -193,6 +268,11 @@ func packageTarget(raw json.RawMessage) bool {
 // section declarations. A truncated JSON manifest supplies no invented fields.
 func packageMetadata(s *signals, rel string, head []byte) {
 	name := foldKey(filepath.Base(rel))
+	// Hoisted out of the section loop below and the JSON branch: testFixture
+	// folds the full path (NFC+lower+NFC) and the TOML loop called it once per
+	// section heading, so a manifest with many sections paid the fold per
+	// heading for a value that cannot change within one file.
+	inFixture := testFixture(rel)
 	switch name {
 	case "package.json", "plugin.json":
 		var pkg struct {
@@ -212,7 +292,7 @@ func packageMetadata(s *signals, rel string, head []byte) {
 		if json.Unmarshal(head, &pkg) != nil {
 			return
 		}
-		if !testFixture(rel) && testCommand(pkg.Scripts["test"]) {
+		if !inFixture && testCommand(pkg.Scripts["test"]) {
 			s.mark["test_runner"] = 1
 		}
 		if pkg.Version != "" {
@@ -232,11 +312,11 @@ func packageMetadata(s *signals, rel string, head []byte) {
 		}
 	case "pyproject.toml", "cargo.toml", "setup.cfg":
 		section := ""
-		for line := range strings.SplitSeq(string(head), "\n") {
-			line = strings.TrimSpace(line)
+		for raw := range bytes.SplitSeq(head, impNewline) {
+			line := string(bytes.TrimSpace(raw))
 			if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 				section = line
-				if !testFixture(rel) && (section == "[tool.pytest.ini_options]" || section == "[tool:pytest]") {
+				if !inFixture && (section == "[tool.pytest.ini_options]" || section == "[tool:pytest]") {
 					s.mark["test_runner"] = 1
 				}
 				if section == "[build-system]" || section == "[metadata]" {

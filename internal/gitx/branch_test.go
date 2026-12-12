@@ -405,3 +405,235 @@ func TestPush(t *testing.T) {
 		t.Fatal("Push on branch without upstream should return error")
 	}
 }
+
+// A nested repository is listed by git as one "dir/" entry. It is skipped,
+// not read as a file: reading it failed every sample of a tree holding one.
+func TestSampleSkipsANestedRepository(t *testing.T) {
+	r := newRepo(t)
+	nested := filepath.Join(r.Dir, "vendor", "lib")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, nested, "init", "-q")
+	if err := os.WriteFile(filepath.Join(r.Dir, "new.txt"), []byte("a\nb\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, ok := r.Sample(context.Background(), nil)
+	if !ok || st.Ins != 2 {
+		t.Fatalf("Sample = %+v, %v; want the two untracked lines and the nested repo skipped", st, ok)
+	}
+}
+
+// The push variants read the push URL, not the fetch URL: a fork workflow
+// pushes stack branches to the fork while the base comes from upstream, so
+// reading the fetch side would miss the published layer, fetch a branch
+// that is not there, or report a tip upstream never held. Both bares are
+// local, so ls-remote and fetch need no network.
+func TestPushURLReadsAndFetchBranch(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	baseTip, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "branch", "review/01-sec", baseTip)
+	forkDir := t.TempDir()
+	gitOut(t, t.TempDir(), "init", "--bare", "-q", forkDir)
+	gitIn(t, r.Dir, "push", "-q", forkDir, "review/01-sec")
+	gitIn(t, r.Dir, "config", "remote.origin.url", filepath.Join(t.TempDir(), "upstream.git"))
+	gitIn(t, r.Dir, "config", "remote.origin.pushurl", forkDir)
+	got, found, err := r.RemotePushBranchTip(ctx, "origin", "review/01-sec")
+	if err != nil || !found || got != baseTip {
+		t.Fatalf("RemotePushBranchTip = %q, %v, %v; want %q, true, nil", got, found, err, baseTip)
+	}
+	if _, found, err := r.RemotePushBranchTip(ctx, "origin", "review/99-missing"); err != nil || found {
+		t.Fatalf("RemotePushBranchTip(missing) found=%v err=%v, want false, nil", found, err)
+	}
+	if _, _, err := r.RemotePushBranchTip(ctx, "evil/x", "review/01-sec"); err == nil {
+		t.Fatal("RemotePushBranchTip accepted a remote shaped like a path")
+	}
+	// ls-remote patterns are globs: "review/01" selects review/01-sec the
+	// way the stack's own prefix does, and "review/" alone matches nothing.
+	tips, err := r.RemotePushBranchesWithPrefix(ctx, "origin", "review/01")
+	if err != nil {
+		t.Fatalf("RemotePushBranchesWithPrefix: %v", err)
+	}
+	if len(tips) != 1 || tips["review/01-sec"] != baseTip {
+		t.Fatalf("RemotePushBranchesWithPrefix = %v, want review/01-sec at %q", tips, baseTip)
+	}
+	if _, err := r.RemotePushBranchesWithPrefix(ctx, "evil/x", "review/01"); err == nil {
+		t.Fatal("RemotePushBranchesWithPrefix accepted a remote shaped like a path")
+	}
+	cloneDir := t.TempDir()
+	gitOut(t, cloneDir, "clone", "-q", "--no-local", forkDir, ".")
+	r2 := Open(cloneDir)
+	// The clone holds the branch only as a remote-tracking ref; drop it so
+	// FetchPushBranch is what restores the local branch.
+	gitIn(t, cloneDir, "update-ref", "-d", "refs/remotes/origin/review/01-sec")
+	if err := r2.FetchPushBranch(ctx, "origin", "review/01-sec"); err != nil {
+		t.Fatalf("FetchPushBranch failed: %v", err)
+	}
+	if got, err := r2.Tip(ctx, "refs/heads/review/01-sec"); err != nil || got != baseTip {
+		t.Fatalf("Tip after FetchPushBranch = %q, %v; want %q", got, err, baseTip)
+	}
+	if err := r2.FetchPushBranch(ctx, "evil/x", "review/01-sec"); err == nil {
+		t.Fatal("FetchPushBranch accepted a remote shaped like a path")
+	}
+}
+
+// FastForward moves the checked-out branch only forward: a divergent tip
+// must refuse rather than drop a local commit, and a descendant must land
+// exactly.
+func TestFastForwardMovesOnlyForward(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	base, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "checkout", "-q", "-b", "ahead")
+	if err := os.WriteFile(filepath.Join(r.Dir, "ahead.txt"), []byte("ahead\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "add", "-A")
+	gitIn(t, r.Dir, "commit", "-qm", "ahead")
+	ahead, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "checkout", "-q", "main")
+	if err := r.FastForward(ctx, ahead); err != nil {
+		t.Fatalf("FastForward to a descendant: %v", err)
+	}
+	if got, err := r.Tip(ctx, "HEAD"); err != nil || got != ahead {
+		t.Fatalf("HEAD after FastForward = %q, %v; want %q", got, err, ahead)
+	}
+	// A divergent tip (the base commit's sibling would need a second root;
+	// use an ancestor rewritten by a local-only commit) must refuse.
+	gitIn(t, r.Dir, "checkout", "-q", "-b", "divergent", base)
+	if err := os.WriteFile(filepath.Join(r.Dir, "div.txt"), []byte("div\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "add", "-A")
+	gitIn(t, r.Dir, "commit", "-qm", "divergent")
+	divTip, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "checkout", "-q", "main")
+	before, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.FastForward(ctx, divTip); err == nil {
+		t.Fatal("FastForward accepted a divergent tip")
+	}
+	if got, err := r.Tip(ctx, "HEAD"); err != nil || got != before {
+		t.Fatalf("a refused FastForward moved HEAD: %q != %q (%v)", got, before, err)
+	}
+}
+
+// BranchUpstream names the configured upstream remote and destination ref,
+// and refuses a branch with none rather than inventing one push would use.
+func TestBranchUpstreamNamesTheConfiguredRemote(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	gitOut(t, t.TempDir(), "init", "--bare", "-q", bare)
+	gitIn(t, r.Dir, "remote", "add", "origin", bare)
+	gitIn(t, r.Dir, "push", "-q", "-u", "origin", "main")
+	remote, ref, err := r.BranchUpstream(ctx, "main")
+	if err != nil {
+		t.Fatalf("BranchUpstream(main): %v", err)
+	}
+	if remote != "origin" || ref != "refs/heads/main" {
+		t.Fatalf("BranchUpstream(main) = %q, %q; want origin, refs/heads/main", remote, ref)
+	}
+	gitIn(t, r.Dir, "checkout", "-q", "-b", "local-only")
+	if _, _, err := r.BranchUpstream(ctx, "local-only"); err == nil {
+		t.Fatal("BranchUpstream(local-only) succeeded without an upstream")
+	}
+}
+
+func TestAttachJobsTargetRefusesToLoseTheParkedTip(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	base, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parkedRef := JobsTargetRef("main")
+	hasParked := func() bool {
+		_, err := r.Tip(ctx, parkedRef)
+		return err == nil
+	}
+	parkedTip := func() string {
+		tip, err := r.Tip(ctx, parkedRef)
+		if err != nil {
+			t.Fatalf("side ref %s: %v", parkedRef, err)
+		}
+		return tip
+	}
+	branchTip := func() string {
+		tip, err := r.Tip(ctx, "refs/heads/main")
+		if err != nil {
+			t.Fatalf("main: %v", err)
+		}
+		return tip
+	}
+	gitIn(t, r.Dir, "checkout", "-q", "-b", "side")
+	if err := os.WriteFile(filepath.Join(r.Dir, "side.txt"), []byte("side\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "add", "-A")
+	gitIn(t, r.Dir, "commit", "-qm", "side work")
+	sideTip := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	gitIn(t, r.Dir, "checkout", "-q", "main")
+	gitIn(t, r.Dir, "checkout", "-q", "-b", "landing")
+	if err := os.WriteFile(filepath.Join(r.Dir, "landed.txt"), []byte("landed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "add", "-A")
+	gitIn(t, r.Dir, "commit", "-qm", "landed work")
+	landedTip := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	gitIn(t, r.Dir, "checkout", "-q", "main")
+	gitIn(t, r.Dir, "update-ref", parkedRef, landedTip)
+	gitIn(t, r.Dir, "update-ref", "-d", parkedRef)
+	if err := r.AttachJobsTarget(ctx, "main"); err != nil {
+		t.Fatalf("AttachJobsTarget with no parked tip: %v", err)
+	}
+	if branchTip() != base {
+		t.Fatalf("a no-op attach moved main to %s, want base %s", branchTip(), base)
+	}
+	gitIn(t, r.Dir, "update-ref", parkedRef, landedTip)
+	if err := r.AttachJobsTarget(ctx, "main"); err != nil {
+		t.Fatalf("AttachJobsTarget while on main: %v", err)
+	}
+	if branchTip() != base {
+		t.Fatalf("attach while checked out on main moved it to %s, want base %s", branchTip(), base)
+	}
+	if !hasParked() || parkedTip() != landedTip {
+		t.Fatalf("attach while on main lost the parked tip: %s", parkedRef)
+	}
+	gitIn(t, r.Dir, "update-ref", "refs/heads/main", sideTip)
+	gitIn(t, r.Dir, "checkout", "-q", "side")
+	if err := r.AttachJobsTarget(ctx, "main"); err == nil {
+		t.Fatal("AttachJobsTarget fast-forwarded over a divergent main")
+	}
+	if branchTip() != sideTip {
+		t.Fatalf("a refused attach moved main to %s, want %s", branchTip(), sideTip)
+	}
+	if !hasParked() || parkedTip() != landedTip {
+		t.Fatalf("a refused attach dropped the parked tip %s; its commits are now unreachable", parkedRef)
+	}
+	gitIn(t, r.Dir, "update-ref", "refs/heads/main", base)
+	if err := r.AttachJobsTarget(ctx, "main"); err != nil {
+		t.Fatalf("AttachJobsTarget after switching away: %v", err)
+	}
+	if branchTip() != landedTip {
+		t.Fatalf("attach moved main to %s, want the parked tip %s", branchTip(), landedTip)
+	}
+	if hasParked() {
+		t.Fatal("a successful attach left the side ref behind")
+	}
+}

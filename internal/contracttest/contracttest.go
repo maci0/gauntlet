@@ -28,19 +28,27 @@ func AssertSurfaceUnchanged(t *testing.T, what string, want, got []string) {
 }
 
 func nameDiff(want, got []string) (missing, extra []string) {
-	unseen := make(map[string]bool, len(want))
+	// A name appearing more often on one side than the other is a change
+	// even when the set is identical: a duplicated flag, command or env
+	// var (or a dropped duplicate golden) must not pass as unchanged on
+	// the strength of the set alone. Count occurrences per name and
+	// report each surplus copy once per excess occurrence, so the
+	// failure names the duplicate itself.
+	counts := make(map[string]int, len(want))
 	for _, n := range want {
-		unseen[n] = true
+		counts[n]++
 	}
 	for _, n := range got {
-		if unseen[n] {
-			delete(unseen, n)
+		if counts[n] > 0 {
+			counts[n]--
 			continue
 		}
 		extra = append(extra, n)
 	}
-	for n := range unseen {
-		missing = append(missing, n)
+	for n, c := range counts {
+		for range c {
+			missing = append(missing, n)
+		}
 	}
 	slices.Sort(missing)
 	slices.Sort(extra)

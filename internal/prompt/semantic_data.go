@@ -224,6 +224,11 @@ var semanticTerms = map[string]semanticEntry{
 		Phrases:  []string{"check our LLM and AI code for prompt injection risks", "are we spending too much on model API calls and tokens?", "is the AI output being trusted without validation, like running it as code or SQL?", "does our chatbot or RAG pipeline let retrieved documents hijack the prompt?", "can our AI agent loop forever or call dangerous tools without limits?", "are we leaking secrets or private data into prompts sent to a model provider?", "what happens when the model is down, rate limited, or returns malformed JSON?", "how do we test prompt changes and stop hallucinations from being shown as fact?"},
 		Layman:   "This review checks that AI features cannot be manipulated through prompts, do not blindly trust model answers, and do not run up unbounded costs.",
 	},
+	"memory": {
+		Keywords: []string{"memory", "allocation", "heap", "data-layout", "peak-memory", "retention", "garbage-collection", "cache-misses", "struct-padding", "buffers"},
+		Phrases:  []string{"our app uses too much memory at peak", "reduce allocations in the hot loop", "large collections waste bytes per entry", "buffers stay alive long after they are needed", "data layout causes cache misses during traversal", "loading the whole file into memory before processing", "garbage collector pauses from allocation churn"},
+		Layman:   "Checks how much memory the program allocates and keeps alive, and whether its data is laid out to use less of it.",
+	},
 	"minimalism": {
 		Keywords: []string{"dead code", "unused code", "delete", "simplify", "overengineering", "abstraction", "stdlib", "reinventing the wheel", "boilerplate", "unnecessary", "dependency weight", "speculative generality"},
 		Phrases:  []string{"find code that is never used and can be deleted safely", "are we overengineering this with abstractions nothing actually uses?", "did we reinvent something the standard library already does?", "which dependencies or features are kept just in case for the future?", "how can this be rewritten in fewer lines without changing behaviour?", "is this class, wrapper, or configuration system actually needed?", "show me the lines we can remove and how many lines that saves"},

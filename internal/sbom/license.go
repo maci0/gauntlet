@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -57,6 +56,17 @@ var goListEnv = []string{
 	"GOINSECURE=",
 	"GOWORK=off",
 	"GOTOOLCHAIN=local",
+	// The two that relocate the lookup itself, closed the way the Makefile
+	// closes them: GO111MODULE=off would drop go.mod into GOPATH mode and
+	// resolve nothing here, and an ambient GOROOT points the toolchain at
+	// another standard library (an empty GOROOT is the documented "derive
+	// it from the binary" spelling, so the child finds its own root).
+	// GOEXPERIMENT and GOFIPS140 are closed empty/off for the same reason:
+	// either changes which toolchain runs the listing.
+	"GO111MODULE=on",
+	"GOROOT=",
+	"GOEXPERIMENT=",
+	"GOFIPS140=off",
 }
 
 // goListMaxBytes caps what `go list` may print. One line per module path and
@@ -86,25 +96,41 @@ func ResolveLicenses(mods []Module) ([]Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	// One entry per module path: Merge already unions by path, but a caller
+	// handing duplicate paths would otherwise repeat the path on `go list`'s
+	// command line and re-read the same grant file once per duplicate.
+	seen := make(map[string]bool, len(mods))
 	paths := make([]string, 0, len(mods))
 	for _, m := range mods {
-		paths = append(paths, m.Path)
+		if !seen[m.Path] {
+			seen[m.Path] = true
+			paths = append(paths, m.Path)
+		}
 	}
 	dirs, err := moduleDirs(root, paths)
 	if err != nil {
 		return nil, err
 	}
 	out := slices.Clone(mods)
+	licenses := make(map[string]string, len(paths))
 	for i := range out {
+		if lic, done := licenses[out[i].Path]; done {
+			out[i].License = lic
+			continue
+		}
 		dir := dirs[out[i].Path]
 		if dir == "" {
+			licenses[out[i].Path] = ""
 			continue
 		}
 		body, ok := readLicenseFile(dir)
 		if !ok {
+			licenses[out[i].Path] = ""
 			continue
 		}
-		out[i].License = spdxID(body)
+		lic := spdxID(body)
+		licenses[out[i].Path] = lic
+		out[i].License = lic
 	}
 	return out, nil
 }
@@ -176,7 +202,7 @@ func moduleDirs(root string, paths []string) (map[string]string, error) {
 		}
 		return nil, fmt.Errorf("go list -m: %w", err)
 	}
-	if out.Hit {
+	if out.Capped() {
 		return nil, fmt.Errorf("go list -m: output exceeded %d bytes", goListMaxBytes)
 	}
 	dirs := make(map[string]string, len(paths))
@@ -228,7 +254,7 @@ func spdxID(body string) string {
 		strings.Contains(body, "Permission is hereby granted") && strings.Contains(body, "without restriction"):
 		return "MIT"
 	case strings.Contains(body, "Redistribution and use in source and binary forms"):
-		if nonEndorsement.MatchString(body) {
+		if nonEndorsement(body) {
 			return "BSD-3-Clause"
 		}
 		return "BSD-2-Clause"
@@ -243,8 +269,33 @@ func spdxID(body string) string {
 	}
 }
 
-// nonEndorsement is the third BSD condition, the one that separates
+// nonEndorsement reports the third BSD condition, the one that separates
 // BSD-3-Clause from BSD-2-Clause. Projects word it with a singular or a
 // plural name, so the marker is the endorsement clause, not the count of
-// bullets.
-var nonEndorsement = regexp.MustCompile(`(?i)neither the names? of`)
+// bullets: "neither the name(s) of", case-insensitively.
+//
+// A byte scan, not a regexp: the miss case (an MIT or BSD-2 grant) is the
+// common one and a regexp pays its full engine over the whole grant text to
+// say no, where this jumps between the only positions a match can start at
+// ('n' or 'N') and compares case-insensitively only there. The positions
+// and per-position checks are the fold scan's, so the answer is unchanged.
+func nonEndorsement(body string) bool {
+	const stem = "neither the name"
+	for len(body) >= len(stem) {
+		i := strings.IndexAny(body, "nN")
+		if i < 0 || i+len(stem) > len(body) {
+			return false
+		}
+		if strings.EqualFold(body[i:i+len(stem)], stem) {
+			rest := body[i+len(stem):]
+			if len(rest) > 0 && (rest[0] == 's' || rest[0] == 'S') {
+				rest = rest[1:]
+			}
+			if len(rest) >= 3 && strings.EqualFold(rest[:3], " of") {
+				return true
+			}
+		}
+		body = body[i+1:]
+	}
+	return false
+}

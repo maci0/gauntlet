@@ -49,7 +49,25 @@ func foldPath(s string) string {
 }
 
 // skipDir reports whether a directory name is one of skipDirs, folded.
-func skipDir(name string) bool { return skipDirs[foldPath(name)] }
+//
+// Exact hit first, then a lowercase-ASCII name needs no fold: its folded
+// form is itself, so the exact miss above is definitive. Only a name
+// carrying an uppercase or non-ASCII byte pays foldPath; that gate keeps
+// the tree walk (one call per directory) off a ToLower+NFC allocation per
+// name. Folding can only differ from the name itself when such a byte is
+// present, and every skipDirs key is lowercase ASCII, so a name without
+// one either hits above or folds to a non-key.
+func skipDir(name string) bool {
+	if skipDirs[name] {
+		return true
+	}
+	for i := 0; i < len(name); i++ {
+		if c := name[i]; c >= 0x80 || ('A' <= c && c <= 'Z') {
+			return skipDirs[foldPath(name)]
+		}
+	}
+	return false
+}
 
 // Discover maps review name to prompt for one target tree.
 //
@@ -301,6 +319,18 @@ func walkProject(ctx context.Context, repo *gitx.Repo, root, promptDir string) (
 	// skipped whatever the walk had not reached, so the walk's own error is
 	// handed to the caller. A single unreadable subtree is not that case and
 	// stays skipped below.
+	// The prompt-dir's fold and FileInfo are properties of one directory,
+	// computed once for the whole walk rather than per directory in it:
+	// sameDir folds and stats both sides, and a large tree asks about every
+	// directory it holds. Verbatim hoist of the same values sameDirFolded
+	// takes; the per-directory fold of path itself cannot be hoisted, as it
+	// is the variable under test.
+	foldedPromptDir := ""
+	var promptDirInfo fs.FileInfo
+	if absPromptDir != "" {
+		foldedPromptDir = foldPath(absPromptDir)
+		promptDirInfo, _ = os.Stat(absPromptDir)
+	}
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -316,7 +346,7 @@ func walkProject(ctx context.Context, repo *gitx.Repo, root, promptDir string) (
 			if skipDir(name) || strings.HasPrefix(name, ".") {
 				return fs.SkipDir
 			}
-			if absPromptDir != "" && sameDir(abspath(path), absPromptDir) {
+			if absPromptDir != "" && sameDirFolded(abspath(path), absPromptDir, foldedPromptDir, promptDirInfo) {
 				return fs.SkipDir
 			}
 			return nil
@@ -357,6 +387,16 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 	}
 	found := make([]string, 0, len(rels))
 	sep := string(os.PathSeparator)
+	// The prompt-dir's fold and FileInfo are properties of one directory,
+	// computed once here rather than per listed file: sameDir folds and stats
+	// both sides, and the listing can hold thousands of candidates that all
+	// ask about the same directory.
+	foldedPromptDir := ""
+	var promptDirInfo fs.FileInfo
+	if absPromptDir != "" {
+		foldedPromptDir = foldPath(absPromptDir)
+		promptDirInfo, _ = os.Stat(absPromptDir)
+	}
 	for _, rel := range rels {
 		if skipProjectRel(rel) {
 			continue
@@ -374,7 +414,7 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 			// case-insensitive volume (macOS by default) can spell one
 			// directory two ways, so ask the filesystem about the directory
 			// holding the file rather than about its text.
-			if sameDir(filepath.Dir(abs), absPromptDir) {
+			if sameDirFolded(filepath.Dir(abs), absPromptDir, foldedPromptDir, promptDirInfo) {
 				continue
 			}
 		}
@@ -387,7 +427,7 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 	return found, true
 }
 
-// sameDir reports whether two resolved paths name one directory. The string
+// sameDirFolded is the fold-and-stat test both callers share. The string
 // compare is the common case and costs nothing. The rest exists for
 // case-insensitive volumes (the macOS default), where one directory has as many
 // spellings as it has cases and no string form of its path can tell. A fold
@@ -397,23 +437,42 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir 
 // different directory. EqualFold on the NFC forms would miss the pair
 // lowercasing composes ("T" plus a combining diaeresis versus the composed
 // lowercase "ẗ"), so the stat would never run for that spelling of one
-// directory and the prompt-dir exclusion would miss.
-func sameDir(path, resolved string) bool {
+// directory and the prompt-dir exclusion would miss. A caller asking about
+// the same resolved directory many times (the tree walk, the git listing)
+// computes foldedResolved and resolvedInfo once and passes them in; sameDir
+// is the one-shot form that computes them itself.
+func sameDirFolded(path, resolved, foldedResolved string, resolvedInfo fs.FileInfo) bool {
 	if path == resolved {
 		return true
 	}
-	if foldPath(path) != foldPath(resolved) {
+	if foldPath(path) != foldedResolved {
+		return false
+	}
+	if resolvedInfo == nil {
 		return false
 	}
 	a, err := os.Stat(path)
 	if err != nil {
 		return false
 	}
-	b, err := os.Stat(resolved)
-	if err != nil {
-		return false
-	}
-	return os.SameFile(a, b)
+	return os.SameFile(a, resolvedInfo)
+}
+
+func sameDir(path, resolved string) bool {
+	// One-shot form of sameDirFolded: compute the resolved side's fold and
+	// FileInfo here, once, rather than leaving the shared test to fold it
+	// per call. Behaviour is the shared test's: equal strings, then a fold
+	// gate, then a stat of each side. Stat'ing resolved here saves the
+	// shared test's nil check nothing on this path, so it stays verbatim.
+	return sameDirFolded(path, resolved, foldPath(resolved), statOrNil(resolved))
+}
+
+// statOrNil is os.Stat with its error folded to nil: sameDirFolded already
+// reads a nil resolvedInfo as "no stat", which is the answer a failed stat
+// gave the one-shot form this replaces.
+func statOrNil(path string) fs.FileInfo {
+	fi, _ := os.Stat(path)
+	return fi
 }
 
 // skipProjectRel reports whether a repo-relative path sits in a directory
@@ -421,16 +480,23 @@ func sameDir(path, resolved string) bool {
 // The file's own name is not judged; walk skips hidden directories, not
 // hidden files.
 func skipProjectRel(rel string) bool {
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	if len(parts) < 2 {
-		return false
-	}
-	for _, part := range parts[:len(parts)-1] {
-		if skipDir(part) || strings.HasPrefix(part, ".") {
+	// Directory segments only, scanned in place without splitting: the
+	// file's own name (after the last '/') is not judged. '/' is the
+	// separator on the only platforms this tool runs (Linux/macOS) and
+	// the spelling git lists; the filepath.ToSlash this replaces was a
+	// no-op there.
+	rest := rel
+	for {
+		i := strings.IndexByte(rest, '/')
+		if i < 0 {
+			return false
+		}
+		seg := rest[:i]
+		if skipDir(seg) || strings.HasPrefix(seg, ".") {
 			return true
 		}
+		rest = rest[i+1:]
 	}
-	return false
 }
 
 // sameContent reports whether a project file matches the review it shadows.
@@ -485,17 +551,70 @@ func fileSize(path string) (int64, bool) {
 	return fi.Size(), true
 }
 
+// readCapped reads r to EOF, at most limit bytes, into an allocation sized
+// from hint (the open-time stat) clamped to the limit. hint never decides
+// the result: growth past it is still read (up to limit) and the caller
+// still refuses a full limit bytes, so a file swapped between the stat and
+// the read behaves exactly as the limited ReadAll behaved, minus the
+// doubling copies io.ReadAll pays growing from 512B.
+func readCapped(r io.Reader, hint, limit int64) ([]byte, error) {
+	capHint := min(max(hint, 0), limit)
+	buf := make([]byte, 0, capHint)
+	for int64(len(buf)) < limit {
+		if int64(cap(buf)) == int64(len(buf)) {
+			// Growth past the hint (file grew after the stat): double like
+			// io.ReadAll, still capped at limit so a hostile file cannot
+			// force an allocation past what the caller allowed.
+			// Saturate the doubling: len(buf)*2 wraps negative past
+			// MaxInt64/2, and the <512 floor would then hand make a tiny
+			// cap that the following Read already filled, looping nowhere.
+			length := int64(len(buf))
+			grow := length * 2
+			if length > 0 && grow/length != 2 {
+				grow = limit
+			}
+			if grow < 512 {
+				grow = 512
+			}
+			if grow > limit {
+				grow = limit
+			}
+			bigger := make([]byte, len(buf), grow)
+			copy(bigger, buf)
+			buf = bigger
+		}
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err != nil {
+			if err == io.EOF {
+				return buf, nil
+			}
+			return nil, err
+		}
+		if n == 0 {
+			return buf, nil
+		}
+	}
+	return buf, nil
+}
+
 // readBounded reads at most limit bytes of path. ok is false on an error, a
 // non-regular file (symlink, FIFO, device), or when the file holds limit
 // bytes or more, so a caller that stats size n and passes n+1 can tell a
-// full read from truncation.
+// full read from truncation. A non-positive limit reads nothing and
+// reports false: io.LimitReader with a negative n is an immediate EOF,
+// which a caller passing size+1 at MaxInt64 would otherwise read as a
+// successful empty read.
 func readBounded(path string, limit int64) ([]byte, bool) {
-	f, _, err := safefile.OpenRead(path)
+	if limit <= 0 {
+		return nil, false
+	}
+	f, fi, err := safefile.OpenRead(path)
 	if err != nil {
 		return nil, false
 	}
 	defer f.Close()
-	got, err := io.ReadAll(io.LimitReader(f, limit))
+	got, err := readCapped(f, fi.Size(), limit)
 	if err != nil || int64(len(got)) >= limit {
 		return nil, false
 	}

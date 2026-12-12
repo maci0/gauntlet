@@ -58,8 +58,17 @@ func TestZeroTimeoutMeansUnlimited(t *testing.T) {
 // real timeout reports TimedOut at once, the same outcome on a fast host
 // and a loaded one. This is the seam a seeded replay drives: the timeout
 // is a function of the run's clock, not of wall time spent in the child.
+//
+// The verdict reads TimedOut alone, never wall time: a loaded host can
+// stall process start past any fixed bound while the injected timer
+// still fired first, so a time.Since limit fails an unchanged build for
+// host load rather than for firing on the real clock -- the opposite of
+// the same-outcome-on-a-loaded-host claim above. A child whose sleep
+// ends before its own expiry cannot pass here (its timeout is an hour
+// and the fake sleeps thirty seconds), so TimedOut already proves the
+// injected channel, not the child's clock, ended the launch; the test
+// binary's own timeout bounds a hang.
 func TestLaunchTimeoutFiresOnInjectedTimer(t *testing.T) {
-	started := time.Now()
 	_, res := runFakeProc(t, "sleep 30", func(o *procOpts) {
 		o.Timeout = time.Hour
 		o.After = func(time.Duration) <-chan time.Time {
@@ -70,9 +79,6 @@ func TestLaunchTimeoutFiresOnInjectedTimer(t *testing.T) {
 	})
 	if !res.TimedOut {
 		t.Fatalf("pinned timer did not time the launch out: %+v", res)
-	}
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
-		t.Fatalf("pinned timer took %v of wall time; timeout must fire on the injected clock", elapsed)
 	}
 }
 
@@ -315,9 +321,9 @@ func TestOverlongLineDoesNotStallTheStream(t *testing.T) {
 // chunks go to display and JSON parsing downstream, where a split character
 // turns into replacement garbage.
 func TestOverlongLineChunksOnRuneBoundary(t *testing.T) {
-	old := maxLineBytes
-	maxLineBytes = 16
-	defer func() { maxLineBytes = old }()
+	old := getMaxLineBytes()
+	setMaxLineBytes(16)
+	defer func() { setMaxLineBytes(old) }()
 
 	// One ASCII byte shifts every following 2-byte rune by an odd offset, so
 	// the flush at the cap lands strictly inside a rune. The line must also
@@ -367,16 +373,16 @@ func TestRunProcPumpsEndWhenAGrandchildHoldsThePipe(t *testing.T) {
 	// deferred closes must still evict the reads parked on our ends: without
 	// that, both pump goroutines outlive runProc by as long as the escapee
 	// lives, one pair per such review.
-	if _, err := exec.LookPath("setsid"); err != nil {
-		t.Skip("setsid is required to simulate a detached grandchild")
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Fatal("perl is required to simulate a detached grandchild: a skipped gate reads as a passed pump-leak check")
 	}
-	oldDrain := drainGrace
-	drainGrace = 250 * time.Millisecond
-	t.Cleanup(func() { drainGrace = oldDrain })
+	oldDrain := getDrainGrace()
+	setDrainGrace(250 * time.Millisecond)
+	t.Cleanup(func() { setDrainGrace(oldDrain) })
 
-	// setsid -f forks immediately, so the sleeping grandchild is in a session
+	// detachSleep forks immediately, so the sleeping grandchild is in a session
 	// of its own while the direct child stays killable by the group SIGTERM.
-	bin := fakeAgent(t, t.TempDir(), "agent", "setsid -f sleep 20\nexec sleep 20\n")
+	bin := fakeAgent(t, t.TempDir(), "agent", detachSleep+"\nexec sleep 20\n")
 
 	before := runtime.NumGoroutine()
 	res := runProc(context.Background(), procOpts{
@@ -401,15 +407,15 @@ func TestRunProcPumpsEndWhenAGrandchildHoldsThePipe(t *testing.T) {
 // running past drainGrace. Output is keyed by agent, so a line published after
 // runProc returns is attributed to whatever that agent starts next.
 func TestRunProcDoesNotSinkAfterReturn(t *testing.T) {
-	if _, err := exec.LookPath("setsid"); err != nil {
-		t.Skip("setsid is required to simulate a detached grandchild")
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Fatal("perl is required to simulate a detached grandchild: a skipped gate reads as a passed pump-leak check")
 	}
-	oldDrain := drainGrace
-	drainGrace = 100 * time.Millisecond
-	t.Cleanup(func() { drainGrace = oldDrain })
+	oldDrain := getDrainGrace()
+	setDrainGrace(100 * time.Millisecond)
+	t.Cleanup(func() { setDrainGrace(oldDrain) })
 
 	bin := fakeAgent(t, t.TempDir(), "agent",
-		"setsid -f sleep 20\n"+
+		detachSleep+"\n"+
 			"while true; do echo tick; done\n")
 
 	var seen, late atomic.Int64
@@ -466,7 +472,7 @@ func TestRunProcDoesNotSinkAfterReturn(t *testing.T) {
 func TestAgentsRunInTheirOwnSession(t *testing.T) {
 	py, err := exec.LookPath("python3")
 	if err != nil {
-		t.Skip("python3 is required to read session ids")
+		t.Fatal("python3 is required to read session ids: a skipped gate reads as a passed session-isolation check")
 	}
 
 	// This test's own session, read via a plain child, which inherits it.
@@ -663,6 +669,57 @@ func TestSinkSerializedAcrossStdoutAndStderr(t *testing.T) {
 	}
 }
 
+// The two pumps run concurrently into one sink and one Tail, so the
+// threaded form has to prove it still yields the one-thread result:
+// every stdout line and every stderr line arrives whole and in its own
+// stream's order, and the report lines the tail parses at the join
+// (SUBJECT:, PATH:) survive the interleave under load. A pump that
+// dropped, reordered within its stream, or interleaved mid-line into
+// the tail passes TestSinkSerializedAcrossStdoutAndStderr's count yet
+// loses the subject to the fallback and the notes outright. The
+// trailing sleep holds the report lines inside the 64KiB tail's last
+// window while stderr floods: without it the subject is the last line
+// written and nothing can evict it, so the flood would prove nothing.
+func TestConcurrentStreamsKeepPerStreamOrderAndTail(t *testing.T) {
+	script := "for i in $(seq 1 300); do\n" +
+		"  echo \"out $i\"\n" +
+		"  echo \"err $i\" >&2\n" +
+		"done\n" +
+		"printf 'SUBJECT: fix: concurrent streams\\nPATH: real.go: kept under load\\nRESULT: changed=1\\n'\n" +
+		"for i in $(seq 301 600); do echo \"err $i\" >&2; done\n"
+	got, res := runFakeProc(t, script, func(o *procOpts) { o.Raw = true })
+	if res.Err != nil || res.ExitCode != 0 {
+		t.Fatalf("run failed: %+v", res)
+	}
+	outs, errs := 0, 0
+	for _, l := range got {
+		text := l.Text
+		if strings.HasPrefix(text, "out ") {
+			outs++
+			if want := fmt.Sprintf("out %d", outs); text != want {
+				t.Fatalf("stdout line %d = %q, want %q: lines dropped, split, or reordered within the stream", outs, text, want)
+			}
+			continue
+		}
+		if strings.HasPrefix(text, "err ") {
+			errs++
+			if want := fmt.Sprintf("err %d", errs); text != want {
+				t.Fatalf("stderr line %d = %q, want %q: lines dropped, split, or reordered within the stream", errs, text, want)
+			}
+		}
+	}
+	if outs != 300 || errs != 600 {
+		t.Fatalf("got %d stdout and %d stderr lines, want 300 and 600", outs, errs)
+	}
+	if want := "fix: concurrent streams"; res.Subject != want {
+		t.Fatalf("subject = %q, want %q: the interleaved tail lost the report line", res.Subject, want)
+	}
+	if len(res.FileNotes) != 1 || res.FileNotes[0].Path != "real.go" ||
+		res.FileNotes[0].Note != "kept under load" {
+		t.Fatalf("file notes = %+v, want real.go under load", res.FileNotes)
+	}
+}
+
 func TestRunProcPreCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -762,3 +819,8 @@ func TestStreamFeedJoinsReasoningFragmentsIntoLines(t *testing.T) {
 		t.Fatalf("thinking lines = %q, want %q", thinking, want)
 	}
 }
+
+// detachSleep is `setsid -f sleep 20` for a shell script: the parent returns
+// at once and the sleeper runs in a session of its own. macOS has no setsid
+// binary, and perl ships on both supported platforms.
+const detachSleep = `perl -MPOSIX -e 'fork and exit; POSIX::setsid(); exec @ARGV' sleep 20`

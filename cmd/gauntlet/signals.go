@@ -57,8 +57,9 @@ func watchSignals(ctx context.Context, stop context.CancelFunc, out io.Writer, g
 // watchInterrupts is watchSignals' Interrupt/SIGTERM stage machine, split out
 // so a test can drive it through an ordinary channel: signal.Notify fans every
 // delivery out to all registered channels, so a test that signals the process
-// would leave handlers behind for the next one. watchSignals itself unregisters
-// on ctx.Done.
+// would leave handlers behind for the next one. watchSignals unregisters on
+// ctx.Done via its goroutines' deferred signal.Stop; a force-kill exits the
+// process first, so that unregister never runs on that path (and need not).
 //
 // kill runs before exit because os.Exit runs no deferred function: the group
 // kill every agent launch defers on its own return is the one release the
@@ -147,4 +148,17 @@ func (g *gracefulStop) asking() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.asked
+}
+
+// stagesInterrupts reports whether command runs reviews in this process, and
+// so answers the first Ctrl-C with a graceful finish rather than stopping.
+// `pick` only composes a run and then calls run again, and `resume` only
+// re-execs into a review run, so neither stages its own interrupts: the
+// successor process installs the staged handler for the reviews it runs.
+func stagesInterrupts(command string) bool {
+	switch command {
+	case "", "review":
+		return true
+	}
+	return false
 }

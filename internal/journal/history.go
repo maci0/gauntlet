@@ -14,11 +14,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -64,16 +63,73 @@ func eventsFile(path string, gate func([]byte) bool, visit func([]byte)) error {
 		return err
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64<<10), journalLineMax)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if gate != nil && !gate(line) {
-			continue
+	// One oversized line must not refuse the whole run: a journal written
+	// before the writer held journalLineMax, or by hand, can carry one,
+	// and Scanner's token-too-long would end the replay there — and, in
+	// History, tally the first half twice via the by-id fallback. Whole
+	// lines are scanned in bounded chunks instead (scanJournalLines).
+	return scanJournalLines(f, func(line []byte) bool {
+		if gate == nil || gate(line) {
+			visit(line)
 		}
-		visit(line)
+		return true
+	})
+}
+
+// scanJournalLines walks a journal one line at a time, handing each line
+// within journalLineMax (newline cut) to visit; visit returning false stops
+// the walk. A line past the bound is discarded up to its newline and never
+// handed over, so one oversized event cannot refuse the whole run the way
+// bufio.Scanner's token-too-long does. The buffer is bounded: gathering
+// stops once the bound is passed.
+func scanJournalLines(f io.Reader, visit func([]byte) bool) error {
+	r := bufio.NewReaderSize(f, 64<<10)
+	var long []byte
+	for {
+		chunk, rerr := r.ReadSlice('\n')
+		line := chunk
+		if rerr == bufio.ErrBufferFull {
+			long = append(long[:0], chunk...)
+			over := len(long) > journalLineMax
+			for rerr == bufio.ErrBufferFull {
+				chunk, rerr = r.ReadSlice('\n')
+				if !over {
+					long = append(long, chunk...)
+					if len(long) > journalLineMax {
+						over = true
+						long = long[:0]
+					}
+				}
+			}
+			if over {
+				if rerr != nil && !errors.Is(rerr, io.EOF) {
+					return rerr
+				}
+				if errors.Is(rerr, io.EOF) {
+					return nil
+				}
+				continue
+			}
+			line = long
+		}
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			return rerr
+		}
+		if i := bytes.LastIndexByte(line, '\n'); i >= 0 {
+			line = line[:i]
+		}
+		// An empty read at EOF is the tail after a final newline, not a
+		// line: Scanner hands over no token for it, and neither does this.
+		if len(line) == 0 && errors.Is(rerr, io.EOF) {
+			return nil
+		}
+		if !visit(line) {
+			return nil
+		}
+		if errors.Is(rerr, io.EOF) {
+			return nil
+		}
 	}
-	return sc.Err()
 }
 
 // ErrNoJournal marks a lookup miss: the run id is not in the tree. Callers
@@ -93,13 +149,23 @@ func ValidRunID(s string) bool {
 	if s == "" || len(s) > maxRunIDLen || s == "." {
 		return false
 	}
-	if strings.Contains(s, "..") {
-		return false
-	}
-	for _, r := range s {
+	// One byte scan decides both halves: the ".." refusal is two
+	// consecutive dots, caught as the last byte is classified. Only
+	// ASCII bytes pass the charset, so byte order matches range order.
+	prevDot := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '.' {
+			if prevDot {
+				return false
+			}
+			prevDot = true
+			continue
+		}
+		prevDot = false
 		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z',
-			r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z',
+			c >= '0' && c <= '9', c == '-', c == '_':
 		default:
 			return false
 		}
@@ -125,9 +191,9 @@ func findRun(runID string) (string, error) {
 // `gauntlet show` and History cost the age of the install, not the one file
 // they want. The direct under-runs/ path is tried next (where a restore puts
 // a journal whose id names no shard), then a scan of every shard, newest
-// first: that scan is the fallback for ids not generated that way (tests, a
-// hand-named file) and for a dated path that is missing because the tree was
-// rearranged.
+// first, excluding shards already probed directly: that scan is the fallback
+// for ids not generated that way (tests, a hand-named file) and for a dated
+// path that is missing because the tree was rearranged.
 //
 // The id is validated first: `gauntlet show` hands it over straight from the
 // command line, and an unvalidated join would let "../" climb out of the runs
@@ -137,17 +203,17 @@ func locateRun(runID string) (string, bool, error) {
 		return "", false, nil
 	}
 	root := filepath.Join(Home(), "runs")
-	var direct []string
+	probedShard := ""
 	if shard := shardFromRunID(runID); shard != "" {
-		direct = append(direct, filepath.Join(root, shard, runID+".jsonl"))
-	}
-	direct = append(direct, filepath.Join(root, runID+".jsonl"))
-	for _, p := range direct {
+		p := filepath.Join(root, shard, runID+".jsonl")
+		probedShard = shard
 		if _, err := os.Stat(p); err == nil {
 			return p, true, nil
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return "", false, err
 		}
+	}
+	top := filepath.Join(root, runID+".jsonl")
+	if _, err := os.Stat(top); err == nil {
+		return top, true, nil
 	}
 	days, err := os.ReadDir(root)
 	if err != nil {
@@ -161,14 +227,12 @@ func locateRun(runID string) (string, bool, error) {
 	}
 	slices.Reverse(days)
 	for _, d := range days {
-		if !d.IsDir() {
+		if !d.IsDir() || d.Name() == probedShard {
 			continue
 		}
 		p := filepath.Join(root, d.Name(), runID+".jsonl")
 		if _, err := os.Stat(p); err == nil {
 			return p, true, nil
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return "", false, err
 		}
 	}
 	return "", false, nil
@@ -181,16 +245,24 @@ func locateRun(runID string) (string, bool, error) {
 //
 // The shard is stamped out of the digits splitRunID already validated, so a
 // listing pays one hand check per journal here instead of a time.Parse and a
-// Format per journal. journalPreference still calls this per entry on every
-// walk; the key precompute in sortNewestFirst does not cover it.
+// Format per journal.
 func shardFromRunID(id string) string {
-	if _, _, ok := splitRunID(id); !ok {
+	stamp, _, ok := splitRunID(id)
+	if !ok {
 		return ""
 	}
-	// YYYY-MM-DD is stamped out of the digits splitRunID already validated,
-	// so a listing pays one hand check per journal here instead of a
-	// time.Parse and a Format per journal.
-	return id[0:4] + "-" + id[4:6] + "-" + id[6:8]
+	return shardFromStamp(stamp)
+}
+
+// shardFromStamp stamps YYYY-MM-DD out of a validated run id stamp
+// (YYYYMMDDTHHMMSSZ), or "" for the zero key's empty stamp: a caller that
+// already holds the key (sortNewestFirst, newestFirstN, newestJournal)
+// reuses its validation instead of paying splitRunID again per tie.
+func shardFromStamp(stamp string) string {
+	if stamp == "" {
+		return ""
+	}
+	return stamp[0:4] + "-" + stamp[4:6] + "-" + stamp[6:8]
 }
 
 // ReviewHistory is what past runs did with one review in one directory.
@@ -231,8 +303,42 @@ var pullRequestJSON = []byte(`"pull_request"`)
 // successor's replayed ending from a review scheduled twice.
 var runStartJSON = []byte(`"run_start"`)
 
+// loopEndJSON gates for loop_end lines: summarizeFile counts them, and no
+// other reader does.
+var loopEndJSON = []byte(`"loop_end"`)
+
+// summarizeTSJSON gates the timestamp-only pass in summarizeFile: a summary's
+// Start and End come from the first and last timestamps in the journal,
+// whatever the kind, so those lines still pass a cheap ts-field check
+// instead of a full decode.
+var summarizeTSJSON = []byte(`"ts":"`)
+
+// evJSON anchors historyGate on the ev field every journal line carries
+// first (Event.Kind is the first field of the encoded struct). One search
+// for it replaces four whole-line scans on the lines this gate exists to
+// reject, which are nearly all of them: output and log lines.
+var evJSON = []byte(`"ev":"`)
+
 // historyGate filters out lines that cannot be one of the events History counts.
 func historyGate(line []byte) bool {
+	// A line the encoder wrote carries `"ev":"<kind>"` first, so the kind
+	// decides it here. A line without that anchor (a hand-written journal,
+	// an escaped ev) falls back to the whole-line scans, which are the
+	// conservative prefilter this gate promises: a stray occurrence of a
+	// kind's bytes anywhere in the line still passes to the decode, and a
+	// genuine counted line is never dropped.
+	if _, after, ok := bytes.Cut(line, evJSON); ok {
+		rest := after
+		switch {
+		case bytes.HasPrefix(rest, reviewEndJSON[1:]), bytes.HasPrefix(rest, mergeJSON[1:]),
+			bytes.HasPrefix(rest, pullRequestJSON[1:]), bytes.HasPrefix(rest, runStartJSON[1:]):
+			return true
+		}
+		// The anchored kind is a counted kind only under those bytes, so an
+		// anchored miss is a reject: the fallback scans could only add a
+		// stray occurrence in a later field, which the decode then ignores.
+		return false
+	}
 	return bytes.Contains(line, reviewEndJSON) || bytes.Contains(line, mergeJSON) ||
 		bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON)
 }
@@ -260,9 +366,8 @@ func historyGate(line []byte) bool {
 // history says why the weighting is thin instead of applying it as if the run
 // had never landed.
 //
-// A directory is matched by its resolved path and, when case differs, file
-// identity, not by its spelling. On macOS /tmp is a symlink into /private/tmp,
-// so the same tree is journaled under
+// A directory is matched by its resolved path, not by its spelling. On macOS
+// /tmp is a symlink into /private/tmp, so the same tree is journaled under
 // whichever of the two the operator typed, and comparing the text would read a
 // tree with a full history as one with none.
 func History(dir string) (map[string]ReviewHistory, error) {
@@ -272,7 +377,8 @@ func History(dir string) (map[string]ReviewHistory, error) {
 	// The directory is asked about once per journal line, and resolving a
 	// spelling costs a syscall per path component, so both sides are resolved
 	// once here instead of per line.
-	same := &dirMatcher{want: dir, real: realPath(dir), seen: map[string]string{}, same: map[string]bool{}}
+	sameReal := realPath(dir)
+	same := &dirMatcher{want: dir, real: sameReal, realNFC: nfcString(sameReal), seen: map[string]seenDir{}}
 	matched := 0
 	for _, run := range runs {
 		if !slices.ContainsFunc(run.Dirs, same.is) {
@@ -294,16 +400,22 @@ func History(dir string) (map[string]ReviewHistory, error) {
 				return
 			}
 			if e.Ev == "run_start" {
-				proc++
+				// Saturating, as in summarizeFile: a stream repeating
+				// run_start past MaxInt would wrap the process counter
+				// negative and tell a replay from a repeat backwards.
+				if proc < math.MaxInt {
+					proc++
+				}
 				return
 			}
-			if e.Review == "" || !same.is(e.Dir) {
+			if e.Review == "" || e.Dir == "" || !same.is(e.Dir) {
 				return
 			}
-			// count before the sum: ins+del is an int add over two numbers
-			// a journal chose, and one that carried past its end reads as a
-			// review that deleted a negative number of lines, which is a
-			// review that changed nothing.
+			// count before the comparison: both figures are journal-chosen,
+			// and "changed anything" is asked as ins>0 || del>0 below rather
+			// than ins+del>0, so no sum of two untrusted counts is ever
+			// formed: on a 32-bit int, two counts near MaxInt wrap the sum
+			// negative and read as a review that changed nothing.
 			ins, del := count(e.Ins), count(e.Del)
 			switch e.Ev {
 			case "review_end":
@@ -318,8 +430,13 @@ func History(dir string) (map[string]ReviewHistory, error) {
 				}
 				ended[key] = claim{proc: proc, at: e.TS}
 				h := out[e.Review]
-				h.Runs++
-				if ins+del > 0 {
+				// Saturating increments: Runs and Changed are compared
+				// against each other below (Changed < Runs), and a wrapped
+				// negative would invert that comparison on a corrupt stream.
+				if h.Runs < math.MaxInt {
+					h.Runs++
+				}
+				if (ins > 0 || del > 0) && h.Changed < math.MaxInt {
 					h.Changed++
 				}
 				out[e.Review] = h
@@ -332,7 +449,7 @@ func History(dir string) (map[string]ReviewHistory, error) {
 				if e.Status != "ok" {
 					return
 				}
-				if ins+del > 0 {
+				if ins > 0 || del > 0 {
 					h := out[e.Review]
 					if h.Changed < h.Runs {
 						h.Changed++
@@ -387,10 +504,19 @@ func History(dir string) (map[string]ReviewHistory, error) {
 // journal written on another machine) compares as its own text, so a missing
 // directory never matches a present one.
 type dirMatcher struct {
-	want string
-	real string
-	seen map[string]string
-	same map[string]bool
+	want    string
+	real    string
+	realNFC string
+	// seen memoizes both the resolved path and its NFC form per spelling:
+	// the same few directories repeat on every journal line, so composing
+	// the resolved side per line was the remaining per-line normalization
+	// after EvalSymlinks itself was cached.
+	seen map[string]seenDir
+}
+
+type seenDir struct {
+	resolved string
+	nfc      string
 }
 
 // is reports whether s names the wanted directory.
@@ -398,10 +524,11 @@ func (m *dirMatcher) is(s string) bool {
 	if s == m.want {
 		return true
 	}
-	resolved, ok := m.seen[s]
+	entry, ok := m.seen[s]
 	if !ok {
-		resolved = realPath(s)
-		m.seen[s] = resolved
+		resolved := realPath(s)
+		entry = seenDir{resolved: resolved, nfc: nfcString(resolved)}
+		m.seen[s] = entry
 	}
 	// EvalSymlinks preserves the spelling it was handed, so a directory
 	// journaled under its NFD name (a macOS checkout) and asked about in
@@ -412,22 +539,27 @@ func (m *dirMatcher) is(s string) bool {
 	// are two directories; composing the unresolved fallback (a tree
 	// since removed) can then match a same-named tree in the other form.
 	// History only weighs suggestions, so that is the acceptable side.
-	if norm.NFC.String(resolved) == norm.NFC.String(m.real) {
+	// Both NFC forms are computed once (realNFC at construction, the
+	// entry's nfc on first sight of a spelling): neither side changes,
+	// and History asks this per journal line.
+	if entry.nfc == m.realNFC {
 		return true
 	}
-	// Case folding identifies candidates, not matches: equally folded paths
-	// can name different directories on a case-sensitive volume.
-	if !strings.EqualFold(norm.NFC.String(resolved), norm.NFC.String(m.real)) {
-		return false
+	return entry.resolved == m.real
+}
+
+// nfcString is norm.NFC.String with the ASCII identity pinned: an
+// all-ASCII string is already normalized (NFC touches only combining
+// sequences and compatibility characters, none below 0x80), so it
+// returns s itself instead of a second scan inside the normalizer.
+// Non-ASCII keeps norm's verdict; the return value is identical.
+func nfcString(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return norm.NFC.String(s)
+		}
 	}
-	if matched, ok := m.same[s]; ok {
-		return matched
-	}
-	a, aerr := os.Stat(resolved)
-	b, berr := os.Stat(m.real)
-	matched := aerr == nil && berr == nil && os.SameFile(a, b)
-	m.same[s] = matched
-	return matched
+	return s
 }
 
 // realPath is filepath.Abs followed by symlink resolution, falling back to the

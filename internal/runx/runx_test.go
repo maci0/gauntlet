@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -22,12 +23,60 @@ func TestWriterKeepsThenDiscards(t *testing.T) {
 	if err != nil || n != 11 {
 		t.Fatalf("Write = %d, %v", n, err)
 	}
-	if !w.Hit || w.String() != "hello wo" {
-		t.Fatalf("got %q hit=%v", w.String(), w.Hit)
+	if !w.Capped() || w.String() != "hello wo" {
+		t.Fatalf("got %q hit=%v", w.String(), w.Capped())
 	}
 	n, err = w.Write([]byte("more"))
 	if err != nil || n != 4 || w.String() != "hello wo" {
 		t.Fatalf("discarded write: %d %v %q", n, err, w.String())
+	}
+}
+
+// Concurrent Write with Bytes/String reads is the interleaving exec's
+// copying goroutine allows; before the mutex this raced on the buffer.
+// The cap is crossed under the same concurrency, so a direct Hit read
+// (the pre-Capped spelling) would race the Write that sets it: every
+// read here goes through Capped/String/Bytes, which take mu.
+func TestWriterConcurrentWriteAndRead(t *testing.T) {
+	w := &Writer{Limit: 1 << 20}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 500 {
+				if _, err := w.Write([]byte("hello\n")); err != nil {
+					t.Error(err)
+					return
+				}
+				_ = w.String()
+				_ = w.Bytes()
+				_ = w.Capped()
+			}
+		})
+	}
+	wg.Wait()
+	if w.Capped() {
+		t.Fatal("Hit set under the limit")
+	}
+	if got := len(w.Bytes()); got != 4*500*len("hello\n") {
+		t.Fatalf("len = %d, want %d", got, 4*500*len("hello\n"))
+	}
+
+	// Over the cap concurrently: writers keep setting Hit while readers
+	// poll Capped. Under -race a direct Hit read here would report the
+	// race the Capped spelling exists to avoid.
+	w = &Writer{Limit: 16}
+	for range 4 {
+		wg.Go(func() {
+			for range 500 {
+				_, _ = w.Write([]byte("hello world, over the cap\n"))
+				_ = w.Capped()
+				_ = w.String()
+			}
+		})
+	}
+	wg.Wait()
+	if !w.Capped() || w.String() != "hello world, ove" {
+		t.Fatalf("over-cap concurrent writes: capped=%v got=%q", w.Capped(), w.String())
 	}
 }
 
@@ -174,6 +223,11 @@ func TestRedactSecrets(t *testing.T) {
 		// FirstLine has already cleaned.
 		{"https://alice:hunter2secret@example.com/repo.git", "https://example.com/repo.git"},
 		{"https://example.com/repo.git", "https://example.com/repo.git"},
+		// Go's (?i) folds K (U+212A) to k and ſ (U+017F) to s, so these match
+		// the ASCII patterns above. The prefilter must trip on them, or the
+		// line is returned with its credential standing.
+		{"TO\u212aEN=abcdefgh12345678", "TO\u212aEN=" + Redacted},
+		{"PA\u017fSWORD=abcdefgh12345678", "PA\u017fSWORD=" + Redacted},
 	}
 	for _, c := range cases {
 		if got := RedactSecrets(c.in); got != c.want {
@@ -181,6 +235,57 @@ func TestRedactSecrets(t *testing.T) {
 		}
 		if got := RedactSecrets(c.want); got != c.want {
 			t.Errorf("RedactSecrets is not idempotent on %q: got %q", c.want, got)
+		}
+	}
+}
+
+// TestRedactSecretsFastPathMatchesScalarReference pins the hints-gated
+// dispatch to running every pass unconditionally: a prefilter miss that
+// skips a pass the regexes would match leaks the credential, so both
+// forms must agree byte-for-byte, including near-boundary and joined
+// cases an earlier pass rewrite can create for a later pass.
+func TestRedactSecretsFastPathMatchesScalarReference(t *testing.T) {
+	refRedact := func(s string) string {
+		s = userinfoRe.ReplaceAllString(s, "$1")
+		s = replaceSubmatch(s, secretFlagRe)
+		s = replaceAssign(s)
+		s = replaceSubmatch(s, secretAuthRe)
+		return secretPrefixRe.ReplaceAllString(s, Redacted)
+	}
+	for _, in := range []string{
+		"toke=12345678",
+		"token=x password=y",
+		"see docs/AUTHORIZATION.md",
+		"Authorization: Bearer",
+		"Authorization: Bearer short",
+		"https://u:p@h/x",
+		"https://example.com/repo.git",
+		"hunter2secret@example.com",
+		"API_KEY=1234567",
+		"API_KEY=12345678",
+		"--token 1234567",
+		"--token 12345678",
+		"git@github.com:owner/repo.git",
+		"xoxb-1234567890abcdef",
+		"glpat-1234567890abcdef",
+		"AKIAIOSFODNN7EXAMPLE",
+		"ghp_0123456789abcdef",
+		"sk-1234567890abcdef",
+		"toke=12345678 password=abcdefghij",
+		"--password hunter2secret",
+		"proxy-authorization: Bearer tok_0123456789abcdef",
+		"Authorization: Basic YWxhZGRpbjpvcGVuc2VzYW1l",
+		// A non-ASCII byte before a URL arms the gated passes but
+		// proves nothing about a scheme later in the line: returning
+		// there with url unset skipped the userinfo pass and left
+		// the credential standing.
+		"héllo https://alice:hunter2secret@example.com/repo.git",
+		"é https://alice:hunter2secret@example.com/repo.git",
+		"TO\u212aEN=abcd1234efgh https://u:p@h/x",
+		"https://alice:hunter2secret@example.com/repo.git héllo",
+	} {
+		if got, want := RedactSecrets(in), refRedact(in); got != want {
+			t.Errorf("RedactSecrets(%q)=%q, scalar reference %q", in, got, want)
 		}
 	}
 }
@@ -213,8 +318,8 @@ func TestWriterUnlimited(t *testing.T) {
 	if err != nil || n != 11 {
 		t.Fatalf("Write = %d, %v", n, err)
 	}
-	if w.Hit || w.String() != "hello world" {
-		t.Fatalf("unlimited write: hit=%v, got=%q", w.Hit, w.String())
+	if w.Capped() || w.String() != "hello world" {
+		t.Fatalf("unlimited write: hit=%v, got=%q", w.Capped(), w.String())
 	}
 	n, err = w.Write([]byte(" more"))
 	if err != nil || n != 5 || w.String() != "hello world more" {
@@ -282,11 +387,11 @@ func TestBound(t *testing.T) {
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
-	if !out.Hit || out.String() != "1234567890" {
-		t.Fatalf("out: hit=%v got=%q", out.Hit, out.String())
+	if !out.Capped() || out.String() != "1234567890" {
+		t.Fatalf("out: hit=%v got=%q", out.Capped(), out.String())
 	}
-	if !errOut.Hit || errOut.String() != "abcdefghij" {
-		t.Fatalf("errOut: hit=%v got=%q", errOut.Hit, errOut.String())
+	if !errOut.Capped() || errOut.String() != "abcdefghij" {
+		t.Fatalf("errOut: hit=%v got=%q", errOut.Capped(), errOut.String())
 	}
 }
 
@@ -409,26 +514,40 @@ func TestAbsPATHEnv(t *testing.T) {
 func TestOverlayEnvReplacesAmbientEntries(t *testing.T) {
 	t.Setenv("GAUNTLET_OVERLAY_PROBE", "ambient")
 	env := OverlayEnv([]string{"GAUNTLET_OVERLAY_PROBE=pinned", "GAUNTLET_OVERLAY_NEW=only"})
-	var got []string
-	for _, kv := range env {
-		if after, ok := strings.CutPrefix(kv, "GAUNTLET_OVERLAY_PROBE="); ok {
-			got = append(got, after)
+	values := func(key string) []string {
+		var out []string
+		for _, kv := range env {
+			if after, ok := strings.CutPrefix(kv, key+"="); ok {
+				out = append(out, after)
+			}
 		}
+		return out
 	}
-	if !slices.Equal(got, []string{"pinned"}) {
+	if got := values("GAUNTLET_OVERLAY_PROBE"); !slices.Equal(got, []string{"pinned"}) {
 		t.Fatalf("GAUNTLET_OVERLAY_PROBE entries = %q, want exactly [%s]", got, "pinned")
 	}
-	var added []string
-	for _, kv := range env {
-		if after, ok := strings.CutPrefix(kv, "GAUNTLET_OVERLAY_NEW="); ok {
-			added = append(added, after)
-		}
-	}
-	if !slices.Equal(added, []string{"only"}) {
-		t.Fatalf("GAUNTLET_OVERLAY_NEW entries = %q, want exactly [%s]", added, "only")
+	if got := values("GAUNTLET_OVERLAY_NEW"); !slices.Equal(got, []string{"only"}) {
+		t.Fatalf("GAUNTLET_OVERLAY_NEW entries = %q, want exactly [%s]", got, "only")
 	}
 	if env := OverlayEnv(nil); len(env) == 0 {
 		t.Fatal("OverlayEnv(nil) returned an empty environment")
+	}
+	// A repeated key in the pin set drops the ambient entry once and the
+	// pins ride verbatim (the child's first match wins, which is the
+	// first pin); the overlay's drop test is a set, so the duplicate pin
+	// must not resurrect the ambient value between them.
+	overlay := OverlayOn([]string{"A=ambient", "B=keep"}, []string{"A=one", "A=two"})
+	if !slices.Equal(overlay, []string{"B=keep", "A=one", "A=two"}) {
+		t.Fatalf("OverlayOn with a repeated key = %q, want the ambient entry dropped and both pins appended", overlay)
+	}
+	// The empty-extra path must not hand env itself back: callers filter
+	// the result in place (EnvIn), so an alias would let one caller's
+	// rewrite corrupt a slice another lane still holds.
+	base := []string{"A=1", "B=2"}
+	clone := OverlayOn(base, nil)
+	clone[0] = "A=corrupted"
+	if base[0] != "A=1" {
+		t.Fatalf("OverlayOn(env, nil) aliases env: base = %v", base)
 	}
 }
 
@@ -637,6 +756,11 @@ func TestKillGroup(t *testing.T) {
 // SleepCtx is the wait every backoff loop relies on: false means the caller
 // must stop now, true means the full delay elapsed. Swapping the two returns
 // would make a cancelled context keep retrying and a live one quit at once.
+// The elapsed case cannot be checked by the return alone: a SleepCtx that
+// returned true at once for any live context would pass a millisecond
+// delay while dropping every backoff wait, so the live cases assert the
+// wait actually happened (a lower bound only, which a loaded machine
+// cannot falsely fail) beside the return.
 func TestSleepCtxReportsCancelVsElapsed(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -650,7 +774,16 @@ func TestSleepCtxReportsCancelVsElapsed(t *testing.T) {
 	if !SleepCtx(context.Background(), 0) {
 		t.Fatal("SleepCtx with a live context and zero delay = false, want true")
 	}
-	if !SleepCtx(context.Background(), time.Millisecond) {
+	const delay = 50 * time.Millisecond
+	start = time.Now()
+	if !SleepCtx(context.Background(), delay) {
 		t.Fatal("SleepCtx with a live context = false, want true after the delay")
+	}
+	if d := time.Since(start); d < delay {
+		t.Fatalf("SleepCtx returned true after %v for a %v delay, want the full wait elapsed (an immediate true drops the backoff)", d, delay)
+	}
+	// A delay that is already past on a live context elapses at once.
+	if !SleepCtx(context.Background(), -time.Hour) {
+		t.Fatal("SleepCtx with a live context and a past delay = false, want true")
 	}
 }

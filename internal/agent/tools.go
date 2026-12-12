@@ -95,6 +95,7 @@ var ReviewTools = map[string][]string{
 		"include-what-you-use", "tokei", "cloc"},
 	"o11y-review":    {"promtool", "otel-cli"},
 	"perf-review":    {"hyperfine", "perf", "heaptrack", "valgrind", "flamegraph", "bpftrace"},
+	"memory-review":  {"heaptrack", "valgrind", "perf"},
 	"webperf-review": {"lighthouse"},
 	"pkg-review": {"lintian", "rpmlint", "namcap", "hadolint", "dive", "shellcheck",
 		"desktop-file-validate", "appstream-util", "check-wheel-contents", "npm"},
@@ -175,7 +176,10 @@ func SplitTools(entries []string, found map[string]string) (have, missing []stri
 	for _, entry := range entries {
 		present := false
 		for alt := range strings.SplitSeq(entry, "|") {
-			present = present || found[alt] != ""
+			if found[alt] != "" {
+				present = true
+				break
+			}
 		}
 		primary, _, _ := strings.Cut(entry, "|")
 		if present {

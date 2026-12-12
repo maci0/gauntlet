@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/maci0/gauntlet/internal/prompt"
@@ -633,21 +634,36 @@ func TestChangelogMentionsEveryContractSet(t *testing.T) {
 
 func TestChangelogMentionsEveryContractExitCode(t *testing.T) {
 	text := readChangelog(t)
+	mentioned := map[string]bool{}
+	for _, m := range exitCodeMentionRe.FindAllStringSubmatch(text, -1) {
+		mentioned[m[1]] = true
+	}
 	for _, code := range goldenExitCodes {
-		re := regexp.MustCompile(`(?i)\bexit(?:s|ing)?(?:\s+code)?\s+` + regexp.QuoteMeta(code) + `\b`)
-		if !re.MatchString(text) {
+		if !mentioned[code] {
 			t.Errorf("CHANGELOG.md does not mention exit code %s; exit codes are API and land in Unreleased in the same change as the snapshot", code)
 		}
 	}
 }
 
+// exitCodeMentionRe is compiled once and captures the code each mention
+// names: compiling a pattern per code recompiled it on every run of the test.
+var exitCodeMentionRe = regexp.MustCompile(`(?i)\bexit(?:s|ing)?(?:\s+code)?\s+(\d+)\b`)
+
+var changelogOnce = sync.OnceValues(func() (string, error) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "CHANGELOG.md"))
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+})
+
 func readChangelog(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "..", "CHANGELOG.md"))
+	text, err := changelogOnce()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(b)
+	return text
 }
 
 func isChangelogGroup(name string) bool {
@@ -686,6 +702,7 @@ func TestParseChangelogVersion(t *testing.T) {
 		pat  int
 	}{
 		{"1.2.3", 1, 2, 3},
+		{"9999999999999999999999.0.0", int(^uint(0) >> 1), 0, 0},
 		{"0.10.0", 0, 10, 0},
 		{"1.22.1", 1, 22, 1},
 		{"2.0.0-rc.1+build.4", 2, 0, 0},
@@ -742,10 +759,21 @@ func (v changelogVersion) numbers() (major, minor, patch int) {
 	if len(m) < 4 {
 		return 0, 0, 0
 	}
-	maj, _ := strconv.Atoi(m[1])
-	min, _ := strconv.Atoi(m[2])
-	pat, _ := strconv.Atoi(m[3])
-	return maj, min, pat
+	// Atoi saturates at MaxInt on range error and reports it; discarding
+	// the error read an out-of-range component ("9999999999999999999999")
+	// as MaxInt, so patch/minor/major rules compared a clamped value
+	// instead of the version written. A component past int range is a
+	// huge number the string-length comparison in less already orders
+	// correctly; numbers() saturates deliberately only after the error
+	// is checked, keeping the callers' int comparisons total.
+	atoiSaturate := func(s string) int {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return int(^uint(0) >> 1)
+		}
+		return n
+	}
+	return atoiSaturate(m[1]), atoiSaturate(m[2]), atoiSaturate(m[3])
 }
 
 func (v changelogVersion) less(o changelogVersion) bool {

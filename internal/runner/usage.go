@@ -28,12 +28,29 @@ type transcriptReader interface {
 	Final() (output, thinking int)
 }
 
-// nopReader is what a build without the tag uses, and what a supported build
-// uses for an agent that keeps no readable transcript.
+// nopReader is what a build without the tag uses. It reads nothing, so
+// every figure built on it is stdout's alone: a zero from it is "not read",
+// never "the agent spent nothing".
 type nopReader struct{}
 
+// Run does nothing: there is no transcript to follow.
 func (nopReader) Run(context.Context, func(int, int)) {}
-func (nopReader) Final() (int, int)                   { return 0, 0 }
+
+// Final returns zeros, which mean "not read", never "the agent spent nothing".
+func (nopReader) Final() (int, int) { return 0, 0 }
+
+// unreadableReader is what a supported build uses for an agent that keeps no
+// readable transcript. It reads nothing, as nopReader does, but it is a
+// distinct type so a caller can tell "this build has no reader" from "this
+// agent's transcript could not be read" — the second decides nothing about
+// token use and must not pass as a measurement (see newTranscriptReader).
+type unreadableReader struct{}
+
+// Run does nothing: there was no transcript to follow.
+func (unreadableReader) Run(context.Context, func(int, int)) {}
+
+// Final returns zeros, which mean "not read", never "the agent spent nothing".
+func (unreadableReader) Final() (int, int) { return 0, 0 }
 
 // openTranscript builds the reader that tails an agent's session log. A var
 // so a test can substitute a reader that outlives the agent process; the

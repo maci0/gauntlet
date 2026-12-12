@@ -8,7 +8,7 @@
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo-light.svg" alt="gauntlet" width="420">
+    <img src="assets/logo-light.svg" alt="gauntlet" width="420" height="122" fetchpriority="high">
   </picture>
 </p>
 
@@ -24,7 +24,11 @@
 </p>
 
 <p>
-  <img src="assets/dashboard.png" alt="The gauntlet dashboard: an activity chart, one lane per agent with live token rates, the review grid with each review's run count, and a normalized feed" width="900">
+  <picture>
+    <source type="image/avif" srcset="assets/dashboard-900.avif 900w, assets/dashboard-1800.avif 1800w, assets/dashboard.avif 2574w" sizes="(max-width: 900px) 100vw, 900px">
+    <source type="image/webp" srcset="assets/dashboard-900.webp 900w, assets/dashboard-1800.webp 1800w, assets/dashboard.webp 2574w" sizes="(max-width: 900px) 100vw, 900px">
+    <img src="assets/dashboard-900.png" srcset="assets/dashboard-900.png 900w, assets/dashboard-1800.png 1800w, assets/dashboard.png 2574w" sizes="(max-width: 900px) 100vw, 900px" alt="The gauntlet dashboard: an activity chart, one lane per agent with live token rates, the review grid with each review's run count, and a normalized feed" width="900" height="547" loading="lazy" decoding="async" fetchpriority="low">
+  </picture>
 </p>
 
 One binary loops 70 review prompts over your repository, hands each one
@@ -75,7 +79,9 @@ Install the latest release binary:
 ```sh
 mkdir -p ~/.local/bin
 ver=$(curl -fsSL https://api.github.com/repos/maci0/gauntlet/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
-asset="gauntlet_${ver}_$(uname -s | tr A-Z a-z)_$(uname -m | sed -e s/x86_64/amd64/ -e s/aarch64/arm64/)"
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+arch=$(uname -m | sed -e s/x86_64/amd64/ -e s/aarch64/arm64/)
+asset="gauntlet_${ver}_${os}_${arch}"
 base="https://github.com/maci0/gauntlet/releases/download/v${ver}"
 # Download under the name checksums.txt lists, verify that file, and only then
 # install it as gauntlet. The subshell aborts on the first failure, so a
@@ -200,6 +206,7 @@ plus the discovered `all` and `project`), or any list you like.
 | `k8s-review` | manifests, kustomize structure, API deprecations |
 | `lint-review` | linters present, strict enough, and blocking CI |
 | `llm-review` | prompt injection, cost, and unvalidated model output |
+| `memory-review` | data layout, access patterns, retention, peak memory |
 | `minimalism-review` | prove every line is needed, or delete it |
 | `mobile-review` | lifecycle, offline, battery, permissions, store readiness |
 | `netcode-review` | authority, wire bytes, deltas, loss, lag and joins |
@@ -288,7 +295,11 @@ composes a run before it starts, and shows the command it is building while
 you do:
 
 <p>
-  <img src="assets/launcher.png" alt="The gauntlet launcher: review sets with descriptions, the installed agents, concurrency against the CPU count, and the composed command line" width="900">
+  <picture>
+    <source type="image/avif" srcset="assets/launcher-900.avif 900w, assets/launcher-1800.avif 1800w, assets/launcher.avif 2574w" sizes="(max-width: 900px) 100vw, 900px">
+    <source type="image/webp" srcset="assets/launcher-900.webp 900w, assets/launcher-1800.webp 1800w, assets/launcher.webp 2574w" sizes="(max-width: 900px) 100vw, 900px">
+    <img src="assets/launcher-900.png" srcset="assets/launcher-900.png 900w, assets/launcher-1800.png 1800w, assets/launcher.png 2574w" sizes="(max-width: 900px) 100vw, 900px" alt="The gauntlet launcher: review sets with descriptions, the installed agents, concurrency against the CPU count, and the composed command line" width="900" height="513" loading="lazy" decoding="async" fetchpriority="low">
+  </picture>
 </p>
 
 `?` on either screen lists its keys; both key tables and the review glyphs
@@ -331,6 +342,32 @@ build you have. opencode's store holds every project on the machine, so it is
 read only with `--opencode-db`. Per-agent coverage and the public reading API
 are in [docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md).
 
+## Metrics and tracing
+
+A review run serves Prometheus metrics on loopback, with no setup:
+
+```sh
+curl -s http://127.0.0.1:9464/metrics | grep '^gauntlet_'
+```
+
+`gauntlet_tokens_total` (live, by agent, review, and output or thinking),
+`gauntlet_reviews_total` (by status), `gauntlet_review_duration_seconds`, and
+`gauntlet_reviews_in_flight`. `OTEL_EXPORTER_PROMETHEUS_PORT` moves it,
+`OTEL_METRICS_EXPORTER=none` turns it off.
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` and the run also pushes OTLP/HTTP JSON: a
+`gauntlet run` span, an `invoke_agent {agent}` span per review attempt, and the
+same metrics. Each agent gets a `TRACEPARENT` naming its review span, and a
+valid inbound `TRACEPARENT` parents the run.
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=https://collector:4318 \
+OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20TOKEN' gauntlet
+```
+
+The other variables and what is exported:
+[docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md#metrics-and-spans).
+
 ## Documentation
 
 | Page | What is in it |
@@ -338,9 +375,8 @@ are in [docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md).
 | [docs/CLI.md](docs/CLI.md) | every flag, environment variable, and exit code; defining your own agent |
 | [docs/RUNS.md](docs/RUNS.md) | worktree isolation and merging, the run journal, updating and hot reload |
 | [docs/DESIGN.md](docs/DESIGN.md) | architecture, concurrency model, and what each decision costs |
-| [docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md) | where token counts come from, per agent, and the public reading API |
+| [docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md) | where token counts come from, per agent, the public reading API, and metrics and span export |
 | [docs/WEB.md](docs/WEB.md) | the browser UI: screens, API, security stance, and phasing |
-| [docs/DEVLOG.md](docs/DEVLOG.md) | dated development notes for releases in progress |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | trust boundaries, what is validated where, and what is out of scope |
 | [docs/IDEAS.md](docs/IDEAS.md) | things deliberately not built yet, and why |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, and the checks a pull request runs |

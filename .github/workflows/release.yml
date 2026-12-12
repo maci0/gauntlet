@@ -52,7 +52,7 @@ jobs:
         with:
           # The `go` line in go.mod is a minimum; a release is built with one exact
           # compiler, so the pin lives in the Makefile (TestGoVersionPinMatchesCI).
-          go-version: 1.27.4
+          go-version: 1.27.5
           # The module cache, keyed on go.sum, so a tag does not re-download
           # the whole graph before it builds every platform. The cache
           # carries downloads a previous run verified against go.sum, and
@@ -217,6 +217,13 @@ jobs:
             echo "cut the tag from a commit main already carries, or land the branch first" >&2
             exit 1
           fi
+
+      # make release runs the suite, which fails the WebP and mark render
+      # proofs on a CI runner without ffmpeg and rsvg-convert (see ci.yml).
+      - name: install image tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg librsvg2-bin
 
       - name: Build every platform
         run: make release VERSION="${GITHUB_REF_NAME#v}"

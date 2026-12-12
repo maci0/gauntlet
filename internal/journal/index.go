@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -68,7 +69,7 @@ func lockIndex(fd int, wait time.Duration, now func() time.Time, sleep func(time
 		sleep = time.Sleep
 	}
 	start := now()
-	var waited time.Duration
+	var waited, slept time.Duration
 	for {
 		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
@@ -77,16 +78,22 @@ func lockIndex(fd int, wait time.Duration, now func() time.Time, sleep func(time
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			return err
 		}
-		if elapsed := now().Sub(start); elapsed >= 0 {
+		// Bound the wait by the larger of the clock's elapsed reading and
+		// the sleeps spent: the reading alone is reset by a step back and
+		// then forward again (a 20s step back would let a 30s bound wait
+		// 50s), and the sleeps alone never advance when the injected
+		// clock jumps past the deadline. Sleeps accumulate on every
+		// failed try, so neither reading can discard the other.
+		waited = slept
+		if elapsed := now().Sub(start); elapsed > waited {
 			waited = elapsed
-		} else {
-			waited += indexLockPoll
 		}
 		if waited >= wait {
 			return fmt.Errorf("index lock %s is held by another gauntlet: %w",
 				indexLockPath(), err)
 		}
 		sleep(indexLockPoll)
+		slept += indexLockPoll
 	}
 }
 
@@ -115,27 +122,37 @@ func lockWriter(f *os.File) {
 // own shared lock to an exclusive one, succeeds, and reports a stream it is
 // still appending to as idle for a prune to move aside. Naming the streams
 // this process holds answers the question the same way on both.
+//
+// The count, not a bool: two handles on one stream are two writers of the
+// same run (lockWriter above), so closing one must not release the stream
+// while the other is still appending. A bool set deleted the entry on the
+// first close, and a prune in the same process then saw the still-live
+// stream as idle and quarantined it out from under its writer.
 var openStreams = struct {
 	sync.Mutex
-	byPath map[string]bool
-}{byPath: map[string]bool{}}
+	byPath map[string]int
+}{byPath: map[string]int{}}
 
 func holdStream(path string) {
 	openStreams.Lock()
 	defer openStreams.Unlock()
-	openStreams.byPath[path] = true
+	openStreams.byPath[path]++
 }
 
 func forgetStream(path string) {
 	openStreams.Lock()
 	defer openStreams.Unlock()
-	delete(openStreams.byPath, path)
+	if n := openStreams.byPath[path]; n > 1 {
+		openStreams.byPath[path] = n - 1
+	} else {
+		delete(openStreams.byPath, path)
+	}
 }
 
 func holdsStream(path string) bool {
 	openStreams.Lock()
 	defer openStreams.Unlock()
-	return openStreams.byPath[path]
+	return openStreams.byPath[path] > 0
 }
 
 // homeForWrite makes the state root exist before a file is written directly
@@ -159,10 +176,11 @@ func holdsStream(path string) bool {
 // missing root is still created through the chain, and a root that is a link
 // is still refused.
 func homeForWrite() error {
-	if fi, err := os.Lstat(Home()); err == nil && fi.IsDir() {
+	home := Home()
+	if fi, err := os.Lstat(home); err == nil && fi.IsDir() {
 		return nil
 	}
-	return gauntlethome.MkdirAllPrivateDurable(Home())
+	return gauntlethome.MkdirAllPrivateDurable(home)
 }
 
 // withIndexLock serializes index mutations across processes. writeIndex
@@ -172,7 +190,8 @@ func withIndexLock(fn func() error) error {
 	if err := homeForWrite(); err != nil {
 		return err
 	}
-	fd, err := syscall.Open(indexLockPath(),
+	lockPath := indexLockPath()
+	fd, err := syscall.Open(lockPath,
 		syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
 		return err
@@ -183,7 +202,7 @@ func withIndexLock(fn func() error) error {
 		return err
 	}
 	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
-		return fmt.Errorf("index lock path is not a regular file: %s", indexLockPath())
+		return fmt.Errorf("index lock path is not a regular file: %s", lockPath)
 	}
 	if err := lockIndex(fd, indexLockWait, nil, nil); err != nil {
 		return err
@@ -198,6 +217,41 @@ func appendIndex(s Summary) error {
 	})
 }
 
+// indexGeneration reads the generation counter beside the index: the number
+// of times the file has been rewritten since this process last parked its
+// ids. The counter is a plain decimal with no terminator, written by
+// rewriteIndex under the index lock before it renames the new file over the
+// old, so a reader holding the lock sees a value at least as new as the
+// file it is about to append to, and a stale cache can never outlive a
+// rewrite: the append that resumes after the bump re-checks every id
+// against the file on disk before trusting the cache again.
+func indexGeneration() (uint64, error) {
+	f, _, err := safefile.OpenRead(indexGenPath())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	defer f.Close()
+	var buf [32]byte
+	n, err := f.Read(buf[:])
+	if err != nil && err != io.EOF {
+		return 0, err
+	}
+	text := strings.TrimSpace(string(buf[:n]))
+	if text == "" {
+		return 0, nil
+	}
+	v, perr := strconv.ParseUint(text, 10, 64)
+	if perr != nil {
+		return 0, nil
+	}
+	return v, nil
+}
+
+func indexGenPath() string { return filepath.Join(Home(), "index.gen") }
+
 // The run id is the key, and a run can reach an ending twice: the process
 // that owns it Closes, while another process reading the history meanwhile
 // reconstructs the row from the journal on disk, because a run that has not
@@ -206,22 +260,164 @@ func appendIndex(s Summary) error {
 // newest. A row already naming this run is therefore dropped and the new one
 // written in its place, so the index holds one row per run and the file grows
 // by exactly one line per run however often the ending is reached.
+// cachedIndexKnown reports whether a row naming runID is known to the
+// slice this process already read: Recent and readAllIndex park every id
+// they decode, and appendIndexLocked adds each row it writes, so a batch
+// of appends after one read pays one read rather than a rescan per row.
+// A known id still takes the rewrite path below (its row must be replaced
+// in place, not appended to); an unknown id falls through to indexNamesRun,
+// because another process may have appended it after the slice was taken.
+var cachedIndexState = struct {
+	sync.Mutex
+	ids      map[string]struct{}
+	gen      uint64
+	genKnown bool
+	home     string
+}{}
+
+func cachedIndexKnown(runID string) bool {
+	if runID == "" {
+		return false
+	}
+	home := Home()
+	cachedIndexState.Lock()
+	if cachedIndexState.ids == nil || cachedIndexState.home != home {
+		cachedIndexState.Unlock()
+		return false
+	}
+	genKnown, gen := cachedIndexState.genKnown, cachedIndexState.gen
+	if !genKnown {
+		_, ok := cachedIndexState.ids[runID]
+		cachedIndexState.Unlock()
+		return ok
+	}
+	cachedIndexState.Unlock()
+	// The generation read is file I/O, kept outside mu so a slow state root
+	// does not stall every concurrent cache update behind it. The re-lock
+	// re-validates: a rewrite landing while the counter was read bumps gen
+	// under mu, so a stale snapshot is answered as a miss.
+	cur, err := indexGeneration()
+	cachedIndexState.Lock()
+	defer cachedIndexState.Unlock()
+	if err != nil || cur != gen {
+		cachedIndexState.ids = nil
+		cachedIndexState.genKnown = false
+		return false
+	}
+	if cachedIndexState.ids == nil || cachedIndexState.home != home ||
+		!cachedIndexState.genKnown || cachedIndexState.gen != gen {
+		return false
+	}
+	_, ok := cachedIndexState.ids[runID]
+	return ok
+}
+
+func cacheIndexID(runID string) {
+	cacheIndexIDs([]string{runID})
+}
+
+// cacheIndexIDs parks every id in one cache update. Home() resolves the
+// state root with a stat and an env expansion on every call, so a caller
+// parking a whole listing (readAllIndex over every row ever written) paid
+// that resolution, and one lock round-trip, per row for ids that all
+// share one home.
+func cacheIndexIDs(runIDs []string) {
+	// Drop empty ids before resolving Home(): a batch of them (rows with
+	// no run id) must stay as cheap as the single-id form was.
+	n := 0
+	for _, id := range runIDs {
+		if id != "" {
+			n++
+		}
+	}
+	if n == 0 {
+		return
+	}
+	home := Home()
+	cachedIndexState.Lock()
+	if cachedIndexState.ids != nil && cachedIndexState.home == home {
+		for _, id := range runIDs {
+			if id != "" {
+				cachedIndexState.ids[id] = struct{}{}
+			}
+		}
+		cachedIndexState.Unlock()
+		return
+	}
+	cachedIndexState.Unlock()
+	// Seed a fresh cache outside mu (see cachedIndexKnown); a concurrent
+	// seeder that landed first wins, and these ids join its map.
+	gen, err := indexGeneration()
+	cachedIndexState.Lock()
+	defer cachedIndexState.Unlock()
+	if cachedIndexState.ids == nil || cachedIndexState.home != home {
+		cachedIndexState.ids = map[string]struct{}{}
+		cachedIndexState.home = home
+		cachedIndexState.genKnown = err == nil
+		cachedIndexState.gen = gen
+	} else if err == nil && cachedIndexState.genKnown && gen != cachedIndexState.gen {
+		// A rewrite landed while the generation was read: the ids parked
+		// so far name rows that rewrite may have dropped. Clear them and
+		// adopt the new generation rather than re-seeding stale ids under it.
+		cachedIndexState.ids = map[string]struct{}{}
+		cachedIndexState.gen = gen
+	}
+	for _, id := range runIDs {
+		if id != "" {
+			cachedIndexState.ids[id] = struct{}{}
+		}
+	}
+}
+
 func appendIndexLocked(s Summary) (err error) {
 	if err := homeForWrite(); err != nil {
 		return err
 	}
-	line, err := json.Marshal(s)
+	line, err := json.Marshal(sanitizedElapsed(s))
 	if err != nil {
 		return err
 	}
+	// A row past indexLineMax (an argv grown multi-megabyte) would be
+	// skipped by every reader that honours the bound, so appending it
+	// writes a run no listing can show and no walk can pass whole.
+	// Refuse it here instead: Close reports the failure, and the journal
+	// still rebuilds the run without the oversized Args.
+	if len(line) > indexLineMax {
+		return fmt.Errorf("index row for %s exceeds %d bytes", s.RunID, indexLineMax)
+	}
 	line = append(line, '\n')
+	if cachedIndexKnown(s.RunID) {
+		if err := rewriteIndexDropping(s.RunID, line); err != nil {
+			return err
+		}
+		cacheIndexID(s.RunID)
+		return nil
+	}
 	drop, err := indexNamesRun(s.RunID)
 	if err != nil {
 		return err
 	}
 	if drop {
-		return rewriteIndexDropping(s.RunID, line)
+		if err := rewriteIndexDropping(s.RunID, line); err != nil {
+			return err
+		}
+		cacheIndexID(s.RunID)
+		return nil
 	}
+	if err := appendLinesLocked(line); err != nil {
+		return err
+	}
+	cacheIndexID(s.RunID)
+	return nil
+}
+
+// appendLinesLocked writes already-marshalled, newline-terminated index
+// lines in one append and one sync, with no duplicate check: the caller has
+// already settled that none of these rows names a run the index holds.
+// appendIndexLocked is that caller for one row; recoverIndexTail is it for a
+// batch, where indexLookup has already read the whole index once and a
+// per-row rescan would re-read it once per recovered run.
+func appendLinesLocked(lines ...[]byte) (err error) {
 	f, created, err := openIndexForAppend()
 	if err != nil {
 		return err
@@ -258,8 +454,10 @@ func appendIndexLocked(s Summary) (err error) {
 			}
 		}
 	}
-	if _, err = f.Write(line); err != nil {
-		return errors.Join(err, f.Truncate(end))
+	for _, line := range lines {
+		if _, err = f.Write(line); err != nil {
+			return errors.Join(err, f.Truncate(end))
+		}
 	}
 	if err := f.Sync(); err != nil {
 		return err
@@ -285,7 +483,8 @@ func appendIndexLocked(s Summary) (err error) {
 // for. An existing file takes the plain append path, which is the one this
 // replaces.
 func openIndexForAppend() (*os.File, bool, error) {
-	f, err := os.OpenFile(indexPath(), os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600)
+	path := indexPath()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600)
 	if err == nil {
 		return f, true, nil
 	}
@@ -294,7 +493,7 @@ func openIndexForAppend() (*os.File, bool, error) {
 	}
 	// RDWR, not WRONLY: appendIndexLocked reads the last byte back to spot
 	// a fragment a killed append left unterminated, before it writes.
-	f, err = openNoFollow(indexPath(), os.O_RDWR|os.O_APPEND)
+	f, err = openNoFollow(path, os.O_RDWR|os.O_APPEND)
 	if err != nil {
 		return nil, false, err
 	}
@@ -306,9 +505,20 @@ func openIndexForAppend() (*os.File, bool, error) {
 // index yet.
 //
 // The index is append-only and lives for the life of the install, so this
-// walks it a line at a time and stops at the first row that matches: nothing
-// the size of the file is held, and only a line that already carries the run id
-// is decoded at all.
+// streams it in bounded chunks and stops at the first row that matches:
+// nothing the size of the file is held, and only a line that already carries
+// the run id is decoded at all.
+//
+// A Close is the common case, and its row is absent — the duplicate this
+// exists to prevent is the rare one (a reconstruction, a second ending). The
+// absent answer is the one a line walk pays for in full on every Close, so it
+// is settled first by searching the raw bytes for the needle in bounded
+// chunks: memmem over the stream, off memmem's word-parallel search rather
+// than a decode attempt per row. Only a hit pays the exact line walk, which
+// confirms the needle is this run's id and not the same bytes inside another
+// field, and keeps the oversized-line refusal a line walk makes on a corrupt
+// file. An id with no needle has no raw spelling to search for, so it takes
+// the line walk directly.
 func indexNamesRun(runID string) (bool, error) {
 	if runID == "" {
 		return false, nil
@@ -327,6 +537,23 @@ func indexNamesRun(runID string) (bool, error) {
 	}
 	defer f.Close()
 	needle := runIDNeedle(runID)
+	if needle != nil {
+		hit, at, err := indexHasNeedle(f, needle)
+		if err != nil || !hit {
+			return hit, err
+		}
+		// Confirm from the start of the line holding the hit, not from 0:
+		// the hit may sit at the end of a long index, and re-walking the
+		// prefix would pay the full scan twice for the rare duplicate.
+		// Seek to the line start and let indexLines read from there.
+		start, err := lineStartBefore(f, at)
+		if err != nil {
+			return false, err
+		}
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			return false, err
+		}
+	}
 	found := false
 	err = indexLines(f, func(line []byte) bool {
 		if !namesRun(line, needle, runID) {
@@ -336,6 +563,105 @@ func indexNamesRun(runID string) (bool, error) {
 		return false
 	})
 	return found, err
+}
+
+// indexScanBufs pools the needle-scan buffers, so a run's Close does not
+// zero and drop 64KiB per duplicate check. A reused buffer's stale tail is
+// never searched: the scan only looks at buf[:overlap+n], and the overlap
+// is copied there from the current read's tail each round. A needle longer
+// than the pool's buffer allocates its own, as before.
+var indexScanBufs = sync.Pool{New: func() any {
+	b := make([]byte, indexBufBytes)
+	return &b
+}}
+
+// indexHasNeedle streams f in indexBufBytes chunks and reports whether any
+// chunk holds needle, overlapping each read by len(needle)-1 bytes so a
+// needle straddling a chunk boundary is still found. The overlap is the
+// whole carry: nothing the size of the file is held, and a needle longer
+// than the buffer is still a contiguous substring of one chunk because the
+// buffer grows to hold it whole. at is the file offset of the first hit, for
+// the caller to confirm from its line start. The caller treats a miss as
+// settled — no row can name the run, so no row is decoded — and a hit as
+// only a candidate for the exact line walk to confirm.
+//
+// The scan is written against an io.Reader so a short read is a shape the
+// tests can force: a regular file almost always fills the buffer, but a
+// short read (a pipe, a signal-interrupted syscall) leaves overlap+n
+// shorter than the buffer, and the carry must still hold the last
+// len(needle)-1 bytes of what was actually read, in file order. A
+// recycled pooled buffer holds a previous scan's bytes past n, so only
+// buf[:overlap+n] may be searched or carried.
+func indexHasNeedle(r io.Reader, needle []byte) (bool, int64, error) {
+	size := max(indexBufBytes, len(needle))
+	if f, ok := r.(*os.File); ok {
+		if fi, err := f.Stat(); err == nil && fi.Size() > 0 && fi.Size() < int64(size) {
+			// Never below len(needle): a full overlap would leave the read no
+			// room and spin at EOF instead of ending.
+			size = max(int(fi.Size()), len(needle))
+		}
+	}
+	var buf []byte
+	if size <= indexBufBytes {
+		bp := indexScanBufs.Get().(*[]byte)
+		buf = (*bp)[:size]
+		defer indexScanBufs.Put(bp)
+	} else {
+		buf = make([]byte, size)
+	}
+	overlap := 0
+	var base int64
+	for {
+		n, err := r.Read(buf[overlap:])
+		if n > 0 {
+			if i := bytes.Index(buf[:overlap+n], needle); i >= 0 {
+				return true, base + int64(i), nil
+			}
+			carry := min(len(needle)-1, overlap+n)
+			base += int64(overlap + n - carry)
+			copy(buf, buf[overlap+n-carry:overlap+n])
+			overlap = carry
+		}
+		if errors.Is(err, io.EOF) {
+			return false, 0, nil
+		}
+		if err != nil {
+			return false, 0, err
+		}
+		if n == 0 {
+			// A (0, nil) read makes no progress; keep reading rather
+			// than spin on a reader that violates the io contract
+			// only transiently. os.File never returns it with data
+			// pending, and a test reader returns data or EOF.
+			continue
+		}
+	}
+}
+
+// lineStartBefore returns the offset of the start of the line holding
+// offset at: one backward chunk at a time until the preceding newline (or
+// the file start) is found. A needle cannot span a newline in a marshalled
+// row, so the hit's line is the candidate row; a corrupt file with no
+// newline before the hit walks back to 0 and indexLines refuses it from
+// there, exactly as a walk from 0 would.
+func lineStartBefore(f *os.File, offset int64) (int64, error) {
+	if offset == 0 {
+		return 0, nil
+	}
+	const back = indexBufBytes
+	buf := make([]byte, back)
+	for end := offset; end > 0; {
+		start := max(end-back, 0)
+		n, err := f.ReadAt(buf[:end-start], start)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return 0, err
+		}
+		if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
+			return start + int64(i) + 1, nil
+		}
+		end = start
+	}
+	return 0, nil
 }
 
 // runIDNeedle is how a marshalled row spells the run id, used to skip rows
@@ -421,19 +747,34 @@ func indexLines(f *os.File, visit func([]byte) bool) error {
 		if err == bufio.ErrBufferFull {
 			// A row longer than the buffer: gather it, since a visitor may
 			// need the whole line and the copy outlives the read. The gather
-			// stops at indexLineMax, the ceiling readAllIndex already puts on
-			// a row of this same file, because a line with no newline in it
-			// otherwise grows the buffer by whatever the file asks for. The
-			// walk ends there rather than allocating it: a row that size is
-			// a corrupt file, and every visitor here answers "not a row"
-			// about one.
+			// stops at indexLineMax, the ceiling scanIndex puts on a row of
+			// this same file, because a line with no newline in it otherwise
+			// grows the buffer by whatever the file asks for. A row past
+			// the ceiling is skipped whole and the walk continues past its
+			// newline: it is a corrupt file, every visitor here answers
+			// "not a row" about one, and refusing the whole walk would
+			// brick every later Close and Prune on one bad row.
 			long = append(long[:0], chunk...)
+			over := len(long) > indexLineMax
 			for err == bufio.ErrBufferFull {
-				if len(long) >= indexLineMax {
-					return fmt.Errorf("index line exceeds %d bytes", indexLineMax)
-				}
 				chunk, err = r.ReadSlice('\n')
+				if over {
+					continue
+				}
 				long = append(long, chunk...)
+				if len(long) > indexLineMax {
+					over = true
+					long = long[:0]
+				}
+			}
+			if over {
+				if err != nil && !errors.Is(err, io.EOF) {
+					return err
+				}
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				continue
 			}
 			line = long
 		}
@@ -497,7 +838,19 @@ func (j *Journal) SeedError(err error, dropped int) {
 	if j.err == nil {
 		j.err = err
 	}
-	j.dropped += dropped
+	// A negative count is no count: the handoff that carries it is a file
+	// this tool reads, and adding one would hide events this process
+	// dropped behind a smaller total, or vanish the count entirely. The
+	// addition saturates for the same reason: a handoff near math.MaxInt
+	// plus a further seed would wrap the total negative, and Close reads
+	// a non-positive dropped as no loss at all.
+	if dropped > 0 {
+		if j.dropped > math.MaxInt-dropped {
+			j.dropped = math.MaxInt
+		} else {
+			j.dropped += dropped
+		}
+	}
 }
 
 // closeFileLocked flushes and closes the journal file under j.mu.
@@ -559,16 +912,21 @@ func Recent(n int) ([]Summary, error) {
 	// One walk serves both the recovery check and the listing below: on a
 	// long history each walk stats every journal, so asking twice priced a
 	// listing at twice the tree only to learn the newest id and the page.
-	all, walkErr := allJournals()
+	// The walk keeps only the newest n (newestFirstN), so the listing's
+	// selection cost is the page it shows, not the whole tree's sort; the
+	// recovery check refuses a partial walk, so the bounded walk is the
+	// newest entry plus the page, and the full walk is taken only when
+	// that check finds the index stale.
+	want, walkErr := newestFirstN(runsDir(), n)
 	note(walkErr)
-	note(recoverIndexFrom(all))
+	note(recoverIndexFrom(want, walkErr))
 	out, err := readIndex(n)
 	if err != nil {
 		note(err)
 		return nil, errors.Join(problems...)
 	}
 	out = dedupeRunIDs(out)
-	want := newestN(all, n)
+	cacheIndexSummaries(out)
 	if len(want) == 0 {
 		// No journals: the index is the listing, as tests and a
 		// hand-written index rely on.
@@ -619,12 +977,10 @@ func readIndex(n int) ([]Summary, error) {
 
 	for chunk := int64(recentChunk); ; {
 		start := max(size-chunk, 0)
-		data := make([]byte, size-start)
-		nRead, err := f.ReadAt(data, start)
-		if err != nil && !errors.Is(err, io.EOF) {
+		out, enough, err := readIndexWindow(f, start, size, n)
+		if err != nil {
 			return nil, err
 		}
-		out, enough := parseTail(data[:nRead], start > 0, n)
 		if enough || start == 0 {
 			return out, nil
 		}
@@ -636,6 +992,88 @@ func readIndex(n int) ([]Summary, error) {
 		}
 		chunk *= 2
 	}
+}
+
+// readIndexWindow parses up to n summaries from the index bytes in
+// [start, size), newest first, in pieces of at most recentChunk. It is
+// parseTail over that window without materializing it: size-start grows
+// to the whole file as readIndex doubles its window, and allocating it
+// panics past MaxInt on a 32-bit build (and holds a planted
+// multi-gigabyte index whole on any build). The walk goes backward
+// piece by piece, carrying only the fragment of the line straddling a
+// piece boundary, so no allocation exceeds one piece plus that
+// fragment. A start past byte 0 drops its head fragment exactly as
+// parseTail drops a line cut at the window's head.
+func readIndexWindow(f *os.File, start, size int64, n int) (out []Summary, enough bool, err error) {
+	if n <= 0 {
+		return nil, false, nil
+	}
+	out = make([]Summary, 0, min(n, maxTailHint))
+	// tail holds the bytes after the last newline seen so far: the head
+	// of the line the next older piece completes, or, on the first
+	// (newest) piece, the file's last line still awaiting its start.
+	var tail []byte
+	end := size
+	for end > start {
+		from := max(end-recentChunk, start)
+		buf := make([]byte, end-from)
+		nRead, rerr := f.ReadAt(buf, from)
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			return nil, false, rerr
+		}
+		buf = buf[:nRead]
+		data := append(buf, tail...)
+		// Lines in data run from its head to the first newline; every
+		// line after a newline is complete. Walk them newest first,
+		// leaving the head fragment (before the first newline) as the
+		// new tail when the window continues older.
+		pos := len(data)
+		for pos > 0 {
+			lineStart := 0
+			if i := bytes.LastIndexByte(data[:pos], '\n'); i >= 0 {
+				lineStart = i + 1
+			}
+			if lineStart > 0 {
+				if line := bytes.TrimSpace(data[lineStart:pos]); len(line) > 0 {
+					if s, ok := decodeSummary(line); ok {
+						out = append(out, s)
+						if len(out) == n {
+							return out, true, nil
+						}
+					}
+				}
+			} else if from == 0 {
+				if line := bytes.TrimSpace(data[:pos]); len(line) > 0 {
+					if s, ok := decodeSummary(line); ok {
+						out = append(out, s)
+						if len(out) == n {
+							return out, true, nil
+						}
+					}
+				}
+			}
+			// At from == start > 0 with lineStart == 0 the head
+			// fragment is a line cut at the window's head: parseTail
+			// drops it, and so does this walk.
+			if lineStart == 0 {
+				break
+			}
+			pos = lineStart - 1
+		}
+		if from == start {
+			break
+		}
+		// Carry the head fragment older: everything before the first
+		// newline in data, which the next piece's tail completes. When
+		// data holds no newline the whole piece is that fragment.
+		if before, _, ok := bytes.Cut(data, []byte{'\n'}); ok {
+			tail = append(tail[:0], before...)
+		} else {
+			tail = append(tail[:0], data...)
+		}
+		end = from
+	}
+	return out, false, nil
 }
 
 // recoverIndexFrom restores the listing from the run journals when the index
@@ -651,8 +1089,17 @@ func readIndex(n int) ([]Summary, error) {
 // that is still sitting on disk. The missing tail is reconstructed oldest
 // first so the listing stays chronological, without rewriting the rows Close
 // already wrote.
-func recoverIndexFrom(all []namedJournal) error {
-	id, indexed, err := indexStateFrom(all)
+func recoverIndexFrom(want []namedJournal, walkErr error) error {
+	// A bounded walk that could not read a shard cannot vouch for the
+	// newest journal: an unread shard may hold a newer one the index does
+	// not name, and answering from the page alone would skip the recovery
+	// the full walk's check exists to run. Those races belong to the
+	// locked recheck inside recoverIndexLocked, which re-walks under the
+	// lock, so take it whenever the walk was short.
+	if walkErr != nil {
+		return withIndexLock(recoverIndexLocked)
+	}
+	id, indexed, err := indexStateFrom(want)
 	if err != nil || id == "" {
 		return err
 	}
@@ -689,12 +1136,184 @@ func indexStateFrom(all []namedJournal) (journalID, indexedID string, err error)
 	return all[0].id, newest[0].RunID, nil
 }
 
-// newestN truncates a newest-first walk to its first n entries.
-func newestN(all []namedJournal, n int) []namedJournal {
-	if n <= 0 || len(all) <= n {
-		return all
+// newestFirstN walks root's journals once and returns the newest n, one entry
+// per run id, in the same order allJournals would. Keeping only n candidates
+// while walking bounds the selection work at O(tree log n) instead of the
+// whole tree sort a listing that shows a page of runs does not need, while
+// the walk itself still stats every entry it must skip. n <= 0 keeps every
+// journal, which is allJournals.
+//
+// A challenger displaces the weakest kept copy only when it ranks strictly
+// ahead of it: keys order first, then the shard preference for copies of one
+// id, then read order, the last of which the strict test preserves by never
+// displacing on a tie (see sortNewestFirst). A kept copy of a challenger's own
+// id that ranks behind it is dropped, so a duplicate still spends one slot.
+func newestFirstN(root string, n int) ([]namedJournal, error) {
+	out, err := walkShards(root, journalsInDir)
+	if n <= 0 || len(out) <= n {
+		return sortNewestFirst(out), err
 	}
-	return all[:n]
+	type kept struct {
+		j    namedJournal
+		key  runIDKey
+		pref int // -1 until a key tie owes it; see prefOf
+		seq  int
+	}
+	heap := make([]kept, 0, n)
+	prefOf := func(h *kept) int {
+		if h.pref < 0 {
+			h.pref = journalPreferenceKey(h.key, h.j.path)
+		}
+		return h.pref
+	}
+	// ahead reports whether a ranks ahead of b (newest first). pref, when
+	// non-nil, is a's preference reader: it runs only on a key tie, the one
+	// comparison a preference decides, so a journal the key already
+	// separates pays no path walk for one (sortNewestFirst memoizes the
+	// same way). A heap-internal comparison passes b's own prefOf, so a
+	// kept copy's preference is computed once, not per sift step.
+	ahead := func(aK runIDKey, aPref func() int, aSeq int, b *kept) bool {
+		if c := aK.compare(b.key); c != 0 {
+			return c > 0
+		}
+		if ap, bp := aPref(), prefOf(b); ap != bp {
+			return ap < bp
+		}
+		return aSeq < b.seq
+	}
+	// at maps each kept id to its heap index only once the heap is wide
+	// enough that the per-journal linear scan costs more than a map
+	// lookup: a page of ten never pays the map's allocation, a listing
+	// at n=10000 no longer pays a 10^4 scan per journal. Sifts move
+	// entries between slots, so every swap re-keys both ids; a slot
+	// replaced in place keeps its index.
+	tracked := n > 64
+	var at map[string]int
+	if tracked {
+		at = make(map[string]int, n)
+	}
+	// siftUp and siftDown maintain heap as a weakest-first heap: heap[0] is
+	// the copy a challenger must beat to be kept.
+	var siftUp, siftDown func(i int)
+	weaker := func(a, b *kept) bool { // a ranks behind b
+		return ahead(b.key, func() int { return prefOf(b) }, b.seq, a)
+	}
+	swap := func(i, p int) {
+		heap[i], heap[p] = heap[p], heap[i]
+		if tracked {
+			at[heap[i].j.id] = i
+			at[heap[p].j.id] = p
+		}
+	}
+	siftUp = func(i int) {
+		for i > 0 {
+			p := (i - 1) / 2
+			if !weaker(&heap[i], &heap[p]) {
+				break
+			}
+			swap(i, p)
+			i = p
+		}
+	}
+	siftDown = func(i int) {
+		for {
+			// Child indices by addition from the parent, never by
+			// doubling: 2*i+1 wraps negative past MaxInt/2, and a
+			// negative child index reads as in-bounds against len(heap)
+			// only until it indexes the slice. i stays below len(heap),
+			// so i+1 cannot wrap on a heap that exists.
+			l, m := i+1, i
+			if l < len(heap) && weaker(&heap[l], &heap[m]) {
+				m = l
+			}
+			if r := l + 1; r < len(heap) && weaker(&heap[r], &heap[m]) {
+				m = r
+			}
+			if m == i {
+				return
+			}
+			swap(i, m)
+			i = m
+		}
+	}
+	for seq, j := range out {
+		k := keyOf(j.id)
+		// pref is the challenger's preference, computed only if a
+		// comparison ties on key, which for distinct ids cannot happen:
+		// copies of one id share one key, so they are the only ties.
+		var pref func() int
+		pv := -1
+		pref = func() int {
+			if pv < 0 {
+				pv = journalPreferenceKey(k, j.path)
+			}
+			return pv
+		}
+		sameIdx, dup := -1, false
+		if tracked {
+			sameIdx, dup = at[j.id]
+		} else {
+			for i := range heap {
+				if heap[i].j.id == j.id {
+					sameIdx, dup = i, true
+					break
+				}
+			}
+		}
+		if dup {
+			if ahead(k, pref, seq, &heap[sameIdx]) {
+				heap[sameIdx] = kept{j, k, pv, seq}
+				siftUp(sameIdx)
+				siftDown(sameIdx)
+			}
+			continue
+		}
+		if len(heap) < n {
+			if tracked {
+				at[j.id] = len(heap)
+			}
+			heap = append(heap, kept{j, k, -1, seq})
+			siftUp(len(heap) - 1)
+			continue
+		}
+		if ahead(k, pref, seq, &heap[0]) {
+			// pv is the preference ahead just computed on the tie that
+			// let this copy in; a win by key alone leaves it at -1,
+			// which prefOf fills if a later tie ever owes it.
+			if tracked {
+				delete(at, heap[0].j.id)
+				at[j.id] = 0
+			}
+			heap[0] = kept{j, k, pv, seq}
+			siftDown(0)
+		}
+	}
+	// Order the survivors newest first, ties in read order: the stable sort
+	// over a seq-ordered slice keeps read order for equal ranks (same id,
+	// same preference), as sortNewestFirst's index sort does. seq is a
+	// read-order index into out, so ordering by sign rather than by
+	// difference keeps the comparator total at every int value.
+	slices.SortFunc(heap, func(a, b kept) int {
+		switch {
+		case a.seq < b.seq:
+			return -1
+		case a.seq > b.seq:
+			return 1
+		default:
+			return 0
+		}
+	})
+	slices.SortStableFunc(heap, func(a, b kept) int {
+		if c := b.key.compare(a.key); c != 0 {
+			return c
+		}
+		return prefOf(&a) - prefOf(&b)
+	})
+	result := make([]namedJournal, len(heap))
+	for i, h := range heap {
+		result[i] = h.j
+	}
+	return result, err
 }
 
 // indexState pairs the newest journal on disk with the run the index's newest
@@ -727,19 +1346,26 @@ func indexLookup(want []namedJournal, listed []Summary) (map[string]Summary, err
 			}
 		}
 	}
-	need := 0
+	// wantSet counts the still-missing ids in O(1) per row instead of a
+	// rescan of want per widening read: the read is newest-first, so the
+	// first occurrence of each still-missing id is its row, and a widen
+	// only needs to know when that set empties.
+	wantSet := make(map[string]struct{}, len(want))
 	for _, j := range want {
-		if _, ok := lookup[j.id]; !ok {
-			need++
+		wantSet[j.id] = struct{}{}
+	}
+	for id := range wantSet {
+		if _, ok := lookup[id]; ok {
+			delete(wantSet, id)
 		}
 	}
-	if need == 0 {
+	if len(wantSet) == 0 {
 		return lookup, nil
 	}
 	// A hole sits behind a later Close, so it is older than the tail of
 	// n rows. Widen until every wanted id is present or the file ends;
 	// first occurrence still wins, because each wider read is newest-first.
-	for limit := max(len(listed)*2, 32); need > 0; {
+	for limit := max(len(listed)*2, 32); len(wantSet) > 0; {
 		rows, err := readIndex(limit)
 		if err != nil {
 			return nil, err
@@ -751,19 +1377,16 @@ func indexLookup(want []namedJournal, listed []Summary) (map[string]Summary, err
 			if _, ok := lookup[s.RunID]; !ok {
 				lookup[s.RunID] = s
 			}
+			delete(wantSet, s.RunID)
 		}
-		still := 0
-		for _, j := range want {
-			if _, ok := lookup[j.id]; !ok {
-				still++
-			}
-		}
-		if still == 0 || len(rows) < limit {
+		if len(wantSet) == 0 || len(rows) < limit {
 			break
 		}
-		need = still
 		if limit > math.MaxInt/2 {
 			limit = math.MaxInt
+			if len(rows) == limit {
+				break
+			}
 		} else {
 			limit *= 2
 		}
@@ -824,6 +1447,18 @@ func recoverIndexTail(anchorID string) error {
 	if err != nil {
 		return err
 	}
+	// Every journal past the anchor that the index does not hold is
+	// reconstructed and appended in one batch: indexLookup has just read the
+	// whole index to say which those are, so the append needs no fresh
+	// duplicate check per row (appendIndexLocked would rescan the file once
+	// per recovered run, an O(runs^2) recovery scan) and no sync per row.
+	// Ids are known absent under the index lock, and this caller holds it,
+	// so no peer can append one in between. Summaries that fail to build are
+	// skipped as before (!found: only the newest was to be reconstructed, so
+	// its failure still fails the recovery); the batch append keeps the
+	// oldest-first order the per-row appends wrote.
+	var lines [][]byte
+	var ids []string
 	for _, journal := range slices.Backward(missing) {
 		if _, ok := indexed[journal.id]; ok {
 			continue
@@ -835,11 +1470,74 @@ func recoverIndexTail(anchorID string) error {
 			}
 			continue
 		}
-		if err := appendIndexLocked(s); err != nil {
+		line, err := json.Marshal(sanitizedElapsed(s))
+		if err != nil {
 			return fmt.Errorf("cannot append reconstructed run %s to the index: %w", journal.id, err)
 		}
+		if len(line) > indexLineMax {
+			// The bounded walks would skip this row, so appending it
+			// lays down a run no listing can show. Refuse the row
+			// (the journal still lists for this call); a later Close
+			// row, without the rebuilt fields, is the one that lands.
+			return fmt.Errorf("cannot append reconstructed run %s to the index: index row exceeds %d bytes", journal.id, indexLineMax)
+		}
+		lines = append(lines, append(line, '\n'))
+		ids = append(ids, journal.id)
 	}
+	if len(lines) == 0 {
+		return nil
+	}
+	if err := appendLinesLocked(lines...); err != nil {
+		// Name the first id of the batch: the caller reports the tail
+		// recovery as a unit, and no row of it landed (the append truncates
+		// back on failure), so the next listing retries the whole batch.
+		return fmt.Errorf("cannot append reconstructed run %s to the index: %w", ids[0], err)
+	}
+	cacheIndexIDs(ids)
 	return nil
+}
+
+// cacheIndexSummaries parks the run ids of rows in one cache update,
+// without materializing the id slice the []string form would need.
+func cacheIndexSummaries(rows []Summary) {
+	n := 0
+	for _, row := range rows {
+		if row.RunID != "" {
+			n++
+		}
+	}
+	if n == 0 {
+		return
+	}
+	home := Home()
+	cachedIndexState.Lock()
+	if cachedIndexState.ids != nil && cachedIndexState.home == home {
+		for _, row := range rows {
+			if row.RunID != "" {
+				cachedIndexState.ids[row.RunID] = struct{}{}
+			}
+		}
+		cachedIndexState.Unlock()
+		return
+	}
+	cachedIndexState.Unlock()
+	gen, err := indexGeneration()
+	cachedIndexState.Lock()
+	defer cachedIndexState.Unlock()
+	if cachedIndexState.ids == nil || cachedIndexState.home != home {
+		cachedIndexState.ids = map[string]struct{}{}
+		cachedIndexState.home = home
+		cachedIndexState.genKnown = err == nil
+		cachedIndexState.gen = gen
+	} else if err == nil && cachedIndexState.genKnown && gen != cachedIndexState.gen {
+		cachedIndexState.ids = map[string]struct{}{}
+		cachedIndexState.gen = gen
+	}
+	for _, row := range rows {
+		if row.RunID != "" {
+			cachedIndexState.ids[row.RunID] = struct{}{}
+		}
+	}
 }
 
 // dedupeRunIDs keeps the first occurrence of each run id. Recent is newest
@@ -904,10 +1602,21 @@ func allJournals() ([]namedJournal, error) {
 // and reparses every pid on each of the O(n log n) compares.
 func sortNewestFirst(out []namedJournal) []namedJournal {
 	keys := make([]runIDKey, len(out))
-	prefs := make([]int, len(out))
 	for i, j := range out {
 		keys[i] = keyOf(j.id)
-		prefs[i] = journalPreference(j.id, j.path)
+	}
+	// Preferences separate only copies of one id, and compare==0 holds only
+	// for the same id (see runIDKey.compare), so they are computed on that
+	// rare tie rather than for every journal and memoized (-1: not yet).
+	prefs := make([]int, len(out))
+	for i := range prefs {
+		prefs[i] = -1
+	}
+	pref := func(i int) int {
+		if prefs[i] < 0 {
+			prefs[i] = journalPreferenceKey(keys[i], out[i].path)
+		}
+		return prefs[i]
 	}
 	idx := make([]int, len(out))
 	for i := range idx {
@@ -917,7 +1626,7 @@ func sortNewestFirst(out []namedJournal) []namedJournal {
 		if c := keys[b].compare(keys[a]); c != 0 {
 			return c
 		}
-		return prefs[a] - prefs[b]
+		return pref(a) - pref(b)
 	})
 	sorted := make([]namedJournal, len(out))
 	for i, k := range idx {
@@ -938,13 +1647,47 @@ func sortNewestFirst(out []namedJournal) []namedJournal {
 // once per entry. readDir's errors are collected beside its batch: a shard
 // the walk could not read is not a reason to throw the rest of the tree
 // away, so the error travels back instead of replacing the batch.
+//
+// The shard names come from opens streaming root in ReadDir order
+// (sortDirList order, as os.ReadDir gives), not from a ReadDir of root:
+// root is read once either way, and the entries' ids above are what the
+// walk needs, so holding every entry of an ever-growing root (one
+// journal per run filed at its top) as []fs.DirEntry bought nothing a
+// per-entry name check does not. The top batch is still the one
+// readDir(root) os.ReadDir call inside journalsInDir — its own listing,
+// kept because its entries carry type data for the stat skip.
 func walkShards(root string, readDir func(string) ([]namedJournal, error)) ([]namedJournal, error) {
-	entries, err := os.ReadDir(root)
+	rf, err := os.Open(root)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
+	}
+	// Collect shard names first, then close: descending into a shard
+	// while root is held open keeps one fd per level for the walk's
+	// duration, and the name list is every shard's name, not every file.
+	var shards []string
+	for {
+		entries, rerr := rf.ReadDir(128)
+		for _, e := range entries {
+			if e.IsDir() {
+				shards = append(shards, e.Name())
+			}
+		}
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				rf.Close()
+				return nil, rerr
+			}
+			break
+		}
+		if len(entries) == 0 {
+			break
+		}
+	}
+	if cerr := rf.Close(); cerr != nil {
+		return nil, cerr
 	}
 	var unread []error
 	top, err := readDir(root)
@@ -952,11 +1695,8 @@ func walkShards(root string, readDir func(string) ([]namedJournal, error)) ([]na
 		unread = append(unread, err)
 	}
 	out := top
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		batch, err := readDir(filepath.Join(root, e.Name()))
+	for _, name := range shards {
+		batch, err := readDir(filepath.Join(root, name))
 		if err != nil {
 			unread = append(unread, err)
 		}
@@ -968,11 +1708,13 @@ func walkShards(root string, readDir func(string) ([]namedJournal, error)) ([]na
 	return out, nil
 }
 
-// journalPreference ranks the copies of one run id: the one in the shard its
-// id names, which is where Open, Restore, and the prune file a run, ahead of a
-// stray filed beside it.
-func journalPreference(id, path string) int {
-	if shard := shardFromRunID(id); shard != "" &&
+// journalPreferenceKey ranks the copies of one run id: the one in the shard
+// its id names, which is where Open, Restore, and the prune file a run, ahead
+// of a stray filed beside it. It takes a key computed once for the entry: the
+// stamp it carries is already validated, so a listing's tie path stamps the
+// shard from it instead of revalidating per copy.
+func journalPreferenceKey(k runIDKey, path string) int {
+	if shard := shardFromStamp(k.stamp); shard != "" &&
 		filepath.Base(filepath.Dir(path)) == shard {
 		return 0
 	}
@@ -992,13 +1734,14 @@ func journalsInDir(dir string) ([]namedJournal, error) {
 	if err != nil {
 		return nil, err
 	}
-	var batch []namedJournal
+	batch := make([]namedJournal, 0, len(files))
 	var statErrs []error
 	for _, f := range files {
-		if !strings.HasSuffix(f.Name(), ".jsonl") {
+		name := f.Name()
+		if !strings.HasSuffix(name, ".jsonl") {
 			continue
 		}
-		id := strings.TrimSuffix(f.Name(), ".jsonl")
+		id := strings.TrimSuffix(name, ".jsonl")
 		if !ValidRunID(id) {
 			continue
 		}
@@ -1020,7 +1763,7 @@ func journalsInDir(dir string) ([]namedJournal, error) {
 		// When the directory entry already carries a type, that settles the
 		// directory question without a stat: one syscall per journal was the
 		// listing's dominant cost on a large tree. Only an irregular entry
-		// (no type from readdir, e.g. some network/FUSE mounts) falls back
+		// (no type from readdir, for example on some network/FUSE mounts) falls back
 		// to the stat. A known regular file needs no stat either; a known
 		// directory is skipped outright.
 		typ := f.Type()
@@ -1032,14 +1775,14 @@ func journalsInDir(dir string) ([]namedJournal, error) {
 		default:
 			fi, err := f.Info()
 			if err != nil {
-				statErrs = append(statErrs, fmt.Errorf("%s: %w", filepath.Join(dir, f.Name()), err))
+				statErrs = append(statErrs, fmt.Errorf("%s: %w", filepath.Join(dir, name), err))
 				continue
 			}
 			if fi.IsDir() {
 				continue
 			}
 		}
-		batch = append(batch, namedJournal{id: id, path: filepath.Join(dir, f.Name())})
+		batch = append(batch, namedJournal{id: id, path: filepath.Join(dir, name)})
 	}
 	if len(statErrs) > 0 {
 		return batch, errors.Join(statErrs...)
@@ -1054,12 +1797,48 @@ func journalsInDir(dir string) ([]namedJournal, error) {
 // acquisition, on histories that only grow.
 func newestJournal() (id, path string, ok bool, err error) {
 	root := runsDir()
-	entries, err := os.ReadDir(root)
+	// One walk, streamed: the shards are named by opening root (in ReadDir
+	// order, as walkShards does) and each directory is read once through
+	// journalsInDir. The previous shape ReadDir'd root twice — once for the
+	// shard names, once inside journalsInDir(root) for the top batch — and
+	// materialized the whole top/shard slices only to keep one winner.
+	// Streaming each shard's entries and considering them on arrival keeps
+	// the same read order (top of runs/, then shards in ReadDir order,
+	// names within a directory sorted by journalsInDir's ReadDir), so a tie
+	// the preference cannot separate still keeps the copy
+	// allJournals would list first: consider only replaces on a strict win.
+	rf, err := os.Open(root)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", "", false, nil
 		}
 		return "", "", false, err
+	}
+	var shards []string
+	collectErr := func() error {
+		for {
+			entries, rerr := rf.ReadDir(128)
+			for _, e := range entries {
+				if e.IsDir() {
+					shards = append(shards, e.Name())
+				}
+			}
+			if rerr != nil {
+				if errors.Is(rerr, io.EOF) {
+					return nil
+				}
+				return rerr
+			}
+			if len(entries) == 0 {
+				return nil
+			}
+		}
+	}()
+	if cerr := rf.Close(); cerr != nil && collectErr == nil {
+		collectErr = cerr
+	}
+	if collectErr != nil {
+		return "", "", false, collectErr
 	}
 	var unread []error
 	var best namedJournal
@@ -1067,6 +1846,7 @@ func newestJournal() (id, path string, ok bool, err error) {
 	bestPref := 0
 	consider := func(j namedJournal) {
 		k := keyOf(j.id)
+		pref := -1
 		if ok {
 			if c := k.compare(bestKey); c < 0 {
 				return
@@ -1074,41 +1854,43 @@ func newestJournal() (id, path string, ok bool, err error) {
 				// Equal keys: only the shard preference can displace the
 				// incumbent. The incumbent's read-order position wins ties
 				// the preference cannot separate, as in allJournals.
-				if p := journalPreference(j.id, j.path); p >= bestPref {
+				pref = journalPreferenceKey(k, j.path)
+				if pref >= bestPref {
 					return
 				}
 			}
 		}
-		best, bestKey, bestPref, ok = j, k, journalPreference(j.id, j.path), true
-	}
-	// Same read order as allJournals (top of runs/, then shards in ReadDir
-	// order, names within a directory sorted), so a tie the preference cannot
-	// separate keeps the copy allJournals would list first: consider only
-	// replaces on a strict win.
-	top, topErr := journalsInDir(root)
-	if topErr != nil {
-		unread = append(unread, topErr)
-	}
-	for _, j := range top {
-		consider(j)
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
+		if pref < 0 {
+			pref = journalPreferenceKey(k, j.path)
 		}
-		batch, berr := journalsInDir(filepath.Join(root, e.Name()))
-		if berr != nil {
-			unread = append(unread, berr)
+		best, bestKey, bestPref, ok = j, k, pref, true
+	}
+	considerDir := func(dir string) {
+		batch, derr := journalsInDir(dir)
+		if derr != nil {
+			unread = append(unread, derr)
 		}
 		for _, j := range batch {
 			consider(j)
 		}
 	}
+	considerDir(root)
+	for _, name := range shards {
+		considerDir(filepath.Join(root, name))
+	}
 	return best.id, best.path, ok, errors.Join(unread...)
 }
 
 func listJournals() ([]namedJournal, error) {
-	return allJournals()
+	return listJournalsN(0)
+}
+
+// listJournalsN returns the newest n journals, newest first. n <= 0 means
+// every journal, which is the walk the index rebuild uses.
+func listJournalsN(n int) ([]namedJournal, error) {
+	// Truncating the list does not make the entries the walk could not read
+	// readable, so the report of them rides along with the shorter list.
+	return newestFirstN(runsDir(), n)
 }
 
 // rebuildIndex rewrites index.jsonl from every run journal, oldest first, so
@@ -1162,9 +1944,18 @@ func rebuildIndex() (int, error) {
 // writeIndex replaces index.jsonl. The caller holds the index lock.
 func writeIndex(rows []Summary) error {
 	return commitIndex(func(w io.Writer) error {
-		enc := json.NewEncoder(w)
 		for _, s := range rows {
-			if err := enc.Encode(s); err != nil {
+			// The same bound appendIndexLocked holds, checked on the
+			// encoded row: a rewrite must never lay down a row the
+			// bounded walks would skip or refuse.
+			line, err := json.Marshal(sanitizedElapsed(s))
+			if err != nil {
+				return err
+			}
+			if len(line) > indexLineMax {
+				return fmt.Errorf("index row for %s exceeds %d bytes", s.RunID, indexLineMax)
+			}
+			if _, err := w.Write(append(line, '\n')); err != nil {
 				return err
 			}
 		}
@@ -1181,7 +1972,80 @@ func commitIndex(write func(io.Writer) error) error {
 	if err := homeForWrite(); err != nil {
 		return err
 	}
-	return gauntlethome.WriteStreamAtomic(Home(), ".index.jsonl-", indexPath(), 0o600, write)
+	// The generation bump comes before the index rename, and a failure to
+	// record it aborts the rewrite with the old index untouched. The other
+	// order left a window — a crash, or a failed generation write, between
+	// the rename and the bump — where the index already held the new rows
+	// but every peer's parked ids still read as current against the old
+	// counter: a dropped id trusted as present routes the next append to a
+	// rewrite, and a kept id trusted as absent routes it to a plain append
+	// beside its twin, two rows for one run. Bumping first makes the
+	// failure direction safe instead: a counter ahead of the file is only a
+	// cache miss every peer rescan recovers from, and a counter that
+	// cannot be bumped means no rewrite lands at all.
+	current, err := indexGeneration()
+	if err != nil {
+		return fmt.Errorf("cannot read index generation: %w", err)
+	}
+	// Saturate at MaxUint64 rather than wrap to 0, the value a missing or
+	// unparsable counter reads as: a wrap would collide with a cache seeded
+	// before any rewrite, and a stale id would survive it. At the ceiling
+	// invalidation stops naming rewrites; it takes 2^64 rewrites to get there.
+	next := current + 1
+	if current == math.MaxUint64 {
+		next = current
+	}
+	if err := writeIndexGeneration(next); err != nil {
+		return fmt.Errorf("cannot record index generation: %w", err)
+	}
+	// One Home() for the cache stamp and for the target directory and the
+	// index path it holds: WriteStreamAtomic joins dir with the index name,
+	// so resolving the root once keeps the two spellings the same value and
+	// pays one memo lookup instead of two.
+	home := Home()
+	cachedIndexState.Lock()
+	cachedIndexState.gen = next
+	cachedIndexState.genKnown = true
+	cachedIndexState.ids = nil
+	cachedIndexState.home = home
+	cachedIndexState.Unlock()
+	return gauntlethome.WriteStreamAtomic(home, ".index.jsonl-", filepath.Join(home, "index.jsonl"), 0o600, write)
+}
+
+// writeIndexGeneration records next as the index rewrite generation: the
+// counter beside index.jsonl every process compares its parked ids
+// against before trusting them. The write is tmp-plus-rename with the file
+// and then the directory synced, the same shape commitIndex's index write
+// takes, so the value a peer reads is whole or the previous one, never
+// torn. The caller holds the index lock, which is what makes the fixed
+// tmp name safe.
+func writeIndexGeneration(next uint64) error {
+	body := strconv.FormatUint(next, 10)
+	genPath := indexGenPath()
+	tmp := genPath + ".tmp"
+	gf, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, werr := gf.WriteString(body); werr != nil {
+		_ = gf.Close()
+		_ = os.Remove(tmp)
+		return werr
+	}
+	if werr := gf.Sync(); werr != nil {
+		_ = gf.Close()
+		_ = os.Remove(tmp)
+		return werr
+	}
+	if werr := gf.Close(); werr != nil {
+		_ = os.Remove(tmp)
+		return werr
+	}
+	if err := os.Rename(tmp, genPath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return gauntlethome.SyncDir(Home())
 }
 
 // indexEvent is the subset of a journal line summarizeFile reads. History
@@ -1208,27 +2072,9 @@ type indexEvent struct {
 // own. Both fields earn their place: the process is a boundary the journal
 // records, and the instant separates two passes of one process, whose endings
 // carry no field that tells them apart.
-//
-// bucket is the ending's status as the row counted it, and reconciled says a
-// later landing already folded its own outcome into this claim. seq orders the
-// claims so a landing that has to pair with an earlier one picks the latest by
-// when it was read, not by map iteration.
 type claim struct {
-	proc       int
-	at         time.Time
-	bucket     string
-	seq        int
-	reconciled bool
-}
-
-// landingKey is the part of a layer key a landing shares with the ending it
-// follows. A review_end names the branch the review ran on, and a stacked
-// layer's pull request names the topic branch its commit was renamed to, so a
-// landing is matched to its ending by directory, review, and loop when the
-// branch cannot match.
-type landingKey struct {
-	dir, review string
-	loop        int
+	proc int
+	at   time.Time
 }
 
 // layerKey names one published layer by what its merge or pull_request event
@@ -1244,60 +2090,6 @@ type landingKey struct {
 type layerKey struct {
 	dir, review, branch string
 	loop                int
-}
-
-// reconcileLanding folds a landing's own outcome into the review it landed.
-// A review's ending is published before its branch is merged, so the ending
-// records the agent's outcome (ok) while the landing records what became of
-// its work: a branch that would not merge is a conflict, and a stacked layer
-// that could not be pushed or opened is a failure. The live tally counts the
-// review once, under the landing's outcome -- runLaneReview replaces the
-// result's status after the merge -- and the FAILED column reads it from
-// there. A rebuilt row has to count the same review the same way, or a
-// restored index reports a conflicted review as a pass.
-//
-// The ending is matched by the full layer key first, which is the --jobs
-// shape: the landing names the same review branch the ending did. A stacked
-// layer's pull request names the topic branch its commit was renamed to, so
-// for a pull_request the latest unreconciled ok ending of that directory,
-// review, and loop is the layer it belongs to; layers publish one at a time
-// in a pass. A merge is never matched that way, because the loop's own merge
-// into --merge-into also publishes one, and its review field is a branch
-// name, not an ending here.
-func reconcileLanding(s *Summary, ended map[layerKey]claim, key layerKey, e indexEvent) {
-	if e.Status != "conflict" && e.Status != "fail" {
-		return
-	}
-	var found layerKey
-	var match claim
-	have := false
-	if had, ok := ended[key]; ok {
-		found, match, have = key, had, true
-	} else if e.Ev == "pull_request" {
-		want := landingKey{dir: e.Dir, review: e.Review, loop: e.Loop}
-		for k, had := range ended {
-			if (landingKey{dir: k.dir, review: k.review, loop: k.loop}) != want ||
-				had.reconciled || had.bucket != "ok" {
-				continue
-			}
-			if !have || had.seq > match.seq {
-				found, match, have = k, had, true
-			}
-		}
-	}
-	if !have || match.reconciled || match.bucket != "ok" {
-		return
-	}
-	match.reconciled = true
-	ended[found] = match
-	switch e.Status {
-	case "conflict":
-		s.OK--
-		s.Conflicts++
-	case "fail":
-		s.OK--
-		s.Failed++
-	}
 }
 
 // historyEvent holds only the fields History inspects, avoiding the agent
@@ -1347,6 +2139,13 @@ func plausibleCount() int {
 	return math.MaxInt
 }
 
+// plausibleCountCached is plausibleCount() evaluated once: maxInt64 and
+// maxPlausibleCountValue are set at init and never written, so the branch
+// and conversion are the same on every call and recomputing them per
+// counted figure — summarizeFile calls addCount per event line — is
+// invariant work.
+var plausibleCountCached = plausibleCount()
+
 // count reads one counted figure as a measurement or as zero. A figure past
 // the bound, and a negative one, are not counts: a git diff has no such line
 // count, and reading one as a number is what makes the sum that follows wrap.
@@ -1369,7 +2168,7 @@ func addCount(total *int, add int) {
 	if add == 0 {
 		return
 	}
-	cap := plausibleCount()
+	cap := plausibleCountCached
 	if *total > cap-add {
 		*total = cap
 		return
@@ -1385,6 +2184,81 @@ func lines(p *int) int {
 		return 0
 	}
 	return *p
+}
+
+// anchoredKind names the ev kind line carries when it has an anchored
+// `"ev":"` field, and whether it has one at all. A line with no anchor is
+// left to the full decode below, as historyGate leaves it.
+func anchoredKind(line []byte) (string, bool) {
+	_, after, ok := bytes.Cut(line, evJSON)
+	if !ok {
+		return "", false
+	}
+	rest := after
+	for _, k := range []struct {
+		j  []byte
+		ev string
+	}{
+		{reviewEndJSON, "review_end"},
+		{mergeJSON, "merge"},
+		{pullRequestJSON, "pull_request"},
+		{runStartJSON, "run_start"},
+		{loopEndJSON, "loop_end"},
+	} {
+		if bytes.HasPrefix(rest, k.j[1:]) {
+			return k.ev, true
+		}
+	}
+	if before, _, ok := bytes.Cut(rest, []byte{'"'}); ok {
+		return string(before), true
+	}
+	return "", true
+}
+
+func summarizeFoldKind(kind string) bool {
+	switch kind {
+	case "review_end", "merge", "pull_request", "run_start", "loop_end":
+		return true
+	}
+	return false
+}
+
+var dirJSON = []byte(`"dir":"`)
+
+// tsAndDir reads only the ts and dir fields line carries, the two the fold
+// takes from a line of a kind it ignores. ok is false when ts is present but
+// does not parse, or dir needs a full decode that fails: both are the full
+// decode failing too, so the line contributes nothing either way.
+func tsAndDir(line []byte) (time.Time, string, bool) {
+	var ts time.Time
+	dir := ""
+	if _, after, ok := bytes.Cut(line, summarizeTSJSON); ok {
+		rest := after
+		before, _, ok := bytes.Cut(rest, []byte{'"'})
+		if !ok {
+			return time.Time{}, "", false
+		}
+		t, err := time.Parse(time.RFC3339Nano, string(before))
+		if err != nil {
+			return time.Time{}, "", false
+		}
+		ts = t
+	}
+	if _, after, ok := bytes.Cut(line, dirJSON); ok {
+		rest := after
+		if before, _, ok := bytes.Cut(rest, []byte{'"'}); ok {
+			if !bytes.ContainsRune(before, '\\') {
+				dir = string(before)
+			} else {
+				var e indexEvent
+				if err := json.Unmarshal(line, &e); err != nil {
+					return time.Time{}, "", false
+				}
+				dir = e.Dir
+			}
+		}
+	}
+	return ts, dir, true
 }
 
 // summarizeFile rebuilds a Summary from one run's event stream. Args,
@@ -1411,26 +2285,68 @@ func summarizeFile(runID, path string) (Summary, error) {
 		return Summary{}, err
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64<<10), journalLineMax)
 	seenDir := map[string]bool{}
 	counted := map[layerKey]bool{}
+	// The kinds below are the only ones this fold reads; every other line
+	// (output/log, the bulk of a journal) would decode only to be ignored.
+	// Anchored kinds decide by prefix; a line with no anchor falls back to
+	// whole-line scans, so a hand-written line a decode would have read
+	// still reaches the decode, as in historyGate. Start and End are the first
+	// and last timestamps on any line, so a line carrying one still passes
+	// to a ts-only read below instead of the full decode.
+	gate := func(line []byte) bool {
+		if _, after, ok := bytes.Cut(line, evJSON); ok {
+			rest := after
+			return bytes.HasPrefix(rest, reviewEndJSON[1:]) ||
+				bytes.HasPrefix(rest, mergeJSON[1:]) ||
+				bytes.HasPrefix(rest, pullRequestJSON[1:]) ||
+				bytes.HasPrefix(rest, runStartJSON[1:]) ||
+				bytes.HasPrefix(rest, loopEndJSON[1:]) ||
+				bytes.Contains(rest, summarizeTSJSON)
+		}
+		return bytes.Contains(line, reviewEndJSON) || bytes.Contains(line, mergeJSON) ||
+			bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON) ||
+			bytes.Contains(line, loopEndJSON) || bytes.Contains(line, summarizeTSJSON)
+	}
 	// ended maps a key to the process and instant of the ending that claimed
 	// it, so a repeat can be read against the one it repeats.
 	ended := map[layerKey]claim{}
-	// endedSeq orders claims as they are read, so pairing a landing with an
-	// ending whose branch differs is deterministic.
-	endedSeq := 0
 	// proc counts the processes that have written to this journal, one per
 	// run_start. It is the boundary a replayed ending crosses: a hot-reload
 	// successor appends its own run_start before it re-runs what its
 	// predecessor was interrupted on.
 	proc := 0
 	var lastTS time.Time
-	for sc.Scan() {
+	// scanJournalLines, not a Scanner: one oversized line (a journal
+	// written before the writer held the bound, or by hand) is skipped
+	// whole rather than refusing the run, so its later events still fold.
+	scanErr := scanJournalLines(f, func(line []byte) bool {
+		if !gate(line) {
+			return true
+		}
+		// A line whose kind the fold does not read contributes only its
+		// timestamp (Start/End) and dir, read here without a full decode;
+		// a line with no anchored kind falls back to the decode below.
+		if kind, anchored := anchoredKind(line); anchored && !summarizeFoldKind(kind) {
+			ts, dir, ok := tsAndDir(line)
+			if !ok {
+				return true // a bad timestamp made the decode fail too
+			}
+			if !ts.IsZero() {
+				if s.Start.IsZero() {
+					s.Start = ts
+				}
+				lastTS = ts
+			}
+			if dir != "" && !seenDir[dir] {
+				seenDir[dir] = true
+				s.Dirs = append(s.Dirs, dir)
+			}
+			return true
+		}
 		var e indexEvent
-		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
-			continue
+		if err := json.Unmarshal(line, &e); err != nil {
+			return true
 		}
 		if !e.TS.IsZero() {
 			if s.Start.IsZero() {
@@ -1444,11 +2360,20 @@ func summarizeFile(runID, path string) (Summary, error) {
 		}
 		switch e.Ev {
 		case "loop_end":
-			s.Loops++
+			// Saturating, like addCount below: a journal is a file this tool
+			// reads, and a stream repeating loop_end past MaxInt would wrap
+			// the tally negative, where clampCounts on read would then zero
+			// a run that plainly looped. Holding at the ceiling keeps the
+			// figure a count either way.
+			if s.Loops < math.MaxInt {
+				s.Loops++
+			}
 		case "run_start":
 			// A run_start opens a process, and the counter is what tells an
 			// ending a successor re-wrote from one its predecessor wrote.
-			proc++
+			if proc < math.MaxInt {
+				proc++
+			}
 			if s.Version == "" {
 				s.Version = e.Version
 			}
@@ -1491,25 +2416,44 @@ func summarizeFile(runID, path string) (Summary, error) {
 				(had.proc != proc || !e.TS.After(had.at)) {
 				break
 			}
-			ended[key] = claim{proc: proc, at: e.TS, bucket: e.Status, seq: endedSeq}
-			endedSeq++
-			s.Reviews++
+			ended[key] = claim{proc: proc, at: e.TS}
+			// Saturating increments, for the same reason as Loops above and
+			// addCount: the buckets must always sum to Reviews, and a plain
+			// ++ past MaxInt wraps one negative while the others stay, so
+			// the row stops reconciling and reads as a corrupt tally on
+			// every later listing. At the ceiling the review is counted in
+			// neither, which is the smaller lie a saturated stream can tell.
+			if s.Reviews < math.MaxInt {
+				s.Reviews++
+			}
 			switch e.Status {
 			case "ok":
-				s.OK++
+				if s.OK < math.MaxInt {
+					s.OK++
+				}
 			case "fail":
-				s.Failed++
+				if s.Failed < math.MaxInt {
+					s.Failed++
+				}
 			case "timeout":
 				// A deadline is not an agent failure. The row this rebuild writes
 				// is what a later listing reads, so folding the two here would put
 				// the loss back into every index this build repairs.
-				s.Timeouts++
+				if s.Timeouts < math.MaxInt {
+					s.Timeouts++
+				}
 			case "skipped":
-				s.Skipped++
+				if s.Skipped < math.MaxInt {
+					s.Skipped++
+				}
 			case "conflict":
-				s.Conflicts++
+				if s.Conflicts < math.MaxInt {
+					s.Conflicts++
+				}
 			case "interrupted":
-				s.Interrupted++
+				if s.Interrupted < math.MaxInt {
+					s.Interrupted++
+				}
 			default:
 				// A status this build does not know, and a status that is
 				// not there at all: an ending cut short, or one an older
@@ -1521,7 +2465,9 @@ func summarizeFile(runID, path string) (Summary, error) {
 				// counts, or the FAILED column stops explaining the run's
 				// exit code, so an unreported one lands in `other` beside
 				// the unrecognized ones rather than in `ok`.
-				s.Other++
+				if s.Other < math.MaxInt {
+					s.Other++
+				}
 			}
 			addCount(&s.Ins, lines(e.Ins))
 			addCount(&s.Del, lines(e.Del))
@@ -1536,7 +2482,16 @@ func summarizeFile(runID, path string) (Summary, error) {
 				counted[key] = true
 			}
 			addCount(&s.Tokens, e.Tokens)
-			addCount(&s.Thinking, e.Thinking)
+			// Thinking is a share of this ending's tokens, so it is
+			// bounded by them before it is folded: summed raw, one
+			// ending reporting more thinking than tokens (a split that
+			// does not add up, from an agent or a damaged journal) would
+			// leave the row with Thinking > Tokens, and clampCounts on
+			// the way into the index would then re-read the part as the
+			// whole on every later listing. Bounding per ending keeps
+			// the row's invariant without inventing tokens the ending
+			// did not report.
+			addCount(&s.Thinking, min(count(e.Thinking), count(e.Tokens)))
 		case "merge", "pull_request":
 			// A layer's counts are added once, keyed by the branch its work
 			// landed on. A publication that reaches the journal twice (a
@@ -1547,7 +2502,6 @@ func summarizeFile(runID, path string) (Summary, error) {
 			// claims none, so it never keeps a counted one out, and neither
 			// does one whose review's own ending already carried them.
 			key := layerKey{dir: e.Dir, review: e.Review, branch: e.Branch, loop: e.Loop}
-			reconcileLanding(&s, ended, key, e)
 			if counted[key] {
 				break
 			}
@@ -1558,9 +2512,10 @@ func summarizeFile(runID, path string) (Summary, error) {
 			addCount(&s.Del, lines(e.Del))
 		}
 		s.LinesMeasured = s.LinesMeasured || e.Ins != nil || e.Del != nil
-	}
-	if err := sc.Err(); err != nil {
-		return Summary{}, err
+		return true
+	})
+	if scanErr != nil {
+		return Summary{}, scanErr
 	}
 	s.End = lastTS
 	return s, nil

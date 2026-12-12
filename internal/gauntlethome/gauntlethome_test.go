@@ -4,6 +4,8 @@
 package gauntlethome
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,6 +40,32 @@ func TestDirMakesRelativeGauntletHomeAbsolute(t *testing.T) {
 	// resolve against whatever directory is current at that moment.
 	if got != want {
 		t.Fatalf("Dir = %q, want the absolute form %q", got, want)
+	}
+}
+
+// Dir is memoized on its env inputs: a repeated read answers from the memo,
+// and a GAUNTLET_HOME naming another variable bypasses the memo so the named
+// variable's change is never answered stale.
+func TestDirMemoTracksEnvInputs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GAUNTLET_HOME", "")
+	want := filepath.Join(home, ".local", "state", "gauntlet")
+	for i := range 2 {
+		if got, ok := Dir(); !ok || got != want {
+			t.Fatalf("Dir call %d = %q, %v, want %q", i, got, ok, want)
+		}
+	}
+	base := t.TempDir()
+	t.Setenv("GAUNTLET_TEST_BASE", base)
+	t.Setenv("GAUNTLET_HOME", "$GAUNTLET_TEST_BASE/root")
+	if got, ok := Dir(); !ok || got != filepath.Join(base, "root") {
+		t.Fatalf("Dir with $VAR GAUNTLET_HOME = %q, %v", got, ok)
+	}
+	other := t.TempDir()
+	t.Setenv("GAUNTLET_TEST_BASE", other)
+	if got, _ := Dir(); got != filepath.Join(other, "root") {
+		t.Fatalf("Dir after the named variable changed = %q, want the re-resolved root", got)
 	}
 }
 
@@ -472,7 +500,6 @@ func FuzzExpandPath(f *testing.F) {
 				t.Fatalf("ExpandPath(%q) = %q, want %q", p, got, p)
 			}
 		}
-		// Deterministic check
 		got2, err2 := ExpandPath(p)
 		if (err == nil) != (err2 == nil) || got != got2 {
 			t.Fatalf("ExpandPath(%q) is non-deterministic: (%q, %v) vs (%q, %v)", p, got, err, got2, err2)
@@ -600,6 +627,70 @@ func TestWriteFileAtomicLeavesNoTempBehindOnFailure(t *testing.T) {
 		if e.Name() != "target" {
 			t.Errorf("failed write left %q behind in %s", e.Name(), dir)
 		}
+	}
+}
+
+// TestWriteStreamAtomicDirect pins the exported streaming variant the
+// index commit, self-update digest, and sbom writer call directly.
+func TestWriteStreamAtomicDirect(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "index.jsonl")
+	if err := WriteFileAtomic(dir, ".index-", path, []byte("old\n")); err != nil {
+		t.Fatal(err)
+	}
+	err := WriteStreamAtomic(dir, ".index-", path, 0o640, func(w io.Writer) error {
+		_, err := io.WriteString(w, "new-line-1\nnew-line-2\n")
+		return err
+	})
+	if err != nil {
+		t.Fatalf("WriteStreamAtomic: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "new-line-1\nnew-line-2\n"; string(got) != want {
+		t.Fatalf("file = %q, want %q", got, want)
+	}
+	if info, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	} else if info.Mode().Perm() != 0o640 {
+		t.Fatalf("mode = %o, want 640 (perm was not applied before rename)", info.Mode().Perm())
+	}
+	boom := errors.New("stream failed mid-write")
+	err = WriteStreamAtomic(dir, ".index-", path, 0o600, func(w io.Writer) error {
+		_, _ = io.WriteString(w, "partial")
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("WriteStreamAtomic error = %v, want the callback error %v", err, boom)
+	}
+	got, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "new-line-1\nnew-line-2\n"; string(got) != want {
+		t.Fatalf("failed stream replaced the file: %q, want previous %q", got, want)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != "index.jsonl" {
+			t.Errorf("failed stream left %q behind in %s", e.Name(), dir)
+		}
+	}
+	if err := WriteStreamAtomic(dir, ".index-", path, 0, func(w io.Writer) error {
+		_, err := io.WriteString(w, "zero-perm\n")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	} else if info.Mode().Perm()&0o077 != 0 {
+		t.Errorf("zero-perm write widened the mode to %o, want no group/other bits", info.Mode().Perm())
 	}
 }
 
@@ -767,7 +858,7 @@ func TestNewTempFileSweepsItsOwnPrefixThenCreates(t *testing.T) {
 // it inside the reviewed tree. A repository that ships one of these as a
 // symlink would otherwise decide where the journal's renames land, so every
 // existing component has to be a real directory and the mode is 0700.
-func TestMkdirAllPrivateRefusesASymlinkedComponent(t *testing.T) {
+func TestMkdirAllPrivateOnlyRefusesASymlinkedComponent(t *testing.T) {
 	root := t.TempDir()
 	outside := filepath.Join(root, "outside")
 	if err := os.Mkdir(outside, 0o700); err != nil {
@@ -777,8 +868,8 @@ func TestMkdirAllPrivateRefusesASymlinkedComponent(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := MkdirAllPrivate(filepath.Join(link, "runs", "2026-08-25")); err == nil {
-		t.Fatal("MkdirAllPrivate created through a symlinked component")
+	if err := mkdirAllPrivateOnly(filepath.Join(link, "runs", "2026-08-25")); err == nil {
+		t.Fatal("mkdirAllPrivateOnly created through a symlinked component")
 	}
 	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
 		t.Fatalf("directory was created outside the state root: %v entries, %v", entries, err)
@@ -786,7 +877,7 @@ func TestMkdirAllPrivateRefusesASymlinkedComponent(t *testing.T) {
 
 	// The real path still works, and the components it makes are private.
 	made := filepath.Join(root, "ok", "runs")
-	if err := MkdirAllPrivate(made); err != nil {
+	if err := mkdirAllPrivateOnly(made); err != nil {
 		t.Fatal(err)
 	}
 	fi, err := os.Stat(made)
@@ -801,8 +892,8 @@ func TestMkdirAllPrivateRefusesASymlinkedComponent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "file"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := MkdirAllPrivate(filepath.Join(root, "file", "under")); err == nil {
-		t.Fatal("MkdirAllPrivate created under a regular file")
+	if err := mkdirAllPrivateOnly(filepath.Join(root, "file", "under")); err == nil {
+		t.Fatal("mkdirAllPrivateOnly created under a regular file")
 	}
 }
 
@@ -838,7 +929,7 @@ func TestMkdirAllPrivateDurableBuildsTheChainAndKeepsTheRefusal(t *testing.T) {
 		t.Fatalf("SyncDir on a directory this process created: %v", err)
 	}
 
-	// The refusal MkdirAllPrivate makes is still made, and nothing outside
+	// The refusal mkdirAllPrivateOnly makes is still made, and nothing outside
 	// the tree is touched by the attempt.
 	outside := filepath.Join(root, "outside")
 	if err := os.Mkdir(outside, 0o700); err != nil {
@@ -857,12 +948,52 @@ func TestMkdirAllPrivateDurableBuildsTheChainAndKeepsTheRefusal(t *testing.T) {
 
 	// A tree that already exists is the steady state of every run after the
 	// first: nothing is made, so nothing is synced, and the call is the plain
-	// creation MkdirAllPrivate already was.
+	// creation mkdirAllPrivateOnly already was.
 	made, err := mkdirAllPrivate(chain)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(made) != 0 {
 		t.Errorf("mkdirAllPrivate reported creating %v on a tree that exists", made)
+	}
+}
+
+// A negative age is not a duration: the cutoff would move into the future
+// and sweep every file the prefix matches, however fresh. The sweep is a
+// no-op instead, for the ordinary negative and for a value whose negation
+// would overflow a Duration.
+func TestSweepStaleTempsNegativeAgeSweepsNothing(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	fresh := filepath.Join(dir, ".prefix-new")
+	if err := os.WriteFile(fresh, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, age := range []time.Duration{-time.Hour, -1 << 62} {
+		SweepStaleTemps(dir, ".prefix-", age, func() time.Time { return now })
+		if _, err := os.Stat(fresh); err != nil {
+			t.Errorf("age %v swept a fresh file: %v", age, err)
+		}
+	}
+}
+
+// The throttle measures from the last sweep: a clock behind that marker
+// is a negative interval, not a due sweep. Arming from the past would
+// make every following write due until the clock passes the marker,
+// which is the per-write rescan the throttle exists to remove.
+func TestSweepDueRefusesAClockBehindTheLastSweep(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	if !sweepDue(dir, ".sweepdue-", now) {
+		t.Fatal("first ask is due")
+	}
+	if sweepDue(dir, ".sweepdue-", now.Add(-time.Hour)) {
+		t.Fatal("a clock behind the last sweep read as due")
+	}
+	if sweepDue(dir, ".sweepdue-", now.Add(sweepMinInterval-time.Second)) {
+		t.Fatal("a clock inside the interval read as due")
+	}
+	if !sweepDue(dir, ".sweepdue-", now.Add(sweepMinInterval)) {
+		t.Fatal("a clock at the interval is due")
 	}
 }

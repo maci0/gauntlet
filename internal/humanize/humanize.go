@@ -7,7 +7,6 @@
 package humanize
 
 import (
-	"fmt"
 	"math"
 	"math/bits"
 	"strconv"
@@ -26,6 +25,16 @@ import (
 // whatever the bytes held, and a corrupt or hostile journal is a file
 // this tool reads. A negative duration renders as a run that never
 // ended, and a past-the-range value wraps to a negative int64 likewise.
+//
+// A positive value below one nanosecond is refused for the same reason:
+// it multiplies to a fraction of a nanosecond, which truncates to a zero
+// duration that a caller reads back as a measured zero rather than as
+// missing (see the callers: a zero elapsed falls back to wall-clock
+// timestamps in journal.Summary.Duration, and clears a cleared row
+// without a measurement in the reporter and dashboard). The writer side
+// measures with time.Duration already, so its smallest nonzero report
+// is one nanosecond, never this band; only a corrupt or hostile journal
+// reaches it.
 func Seconds(secs float64) (time.Duration, bool) {
 	if secs <= 0 || math.IsNaN(secs) || math.IsInf(secs, 0) {
 		return 0, false
@@ -38,7 +47,22 @@ func Seconds(secs float64) (time.Duration, bool) {
 	if secs >= float64(math.MaxInt64)/float64(time.Second) {
 		return 0, false
 	}
-	return time.Duration(secs * float64(time.Second)), true
+	// Round, do not truncate: secs is a float64 that a nanosecond-exact
+	// Duration produced via Seconds() (see Event.Elapsed), and the float
+	// multiply can land just below the integer the writer measured —
+	// 1.001s * 1e9 is 1000999999.9999999, which truncates to 999999999ns,
+	// a nanosecond short of the 1001ms the writer held. Adding 0.5 before
+	// the conversion restores it; at the top of the range the bound above
+	// already refused secs whose product reaches 2^63, and the largest
+	// admitted value's product is at most 2^63-1024 (float spacing there),
+	// so the +0.5 cannot push it over. The float64 conversion rounds the
+	// product first: without it arm64 fuses the multiply-add and lands a
+	// nanosecond off at 2^53.
+	ns := float64(secs*float64(time.Second)) + 0.5
+	if ns < 1.5 {
+		return 0, false
+	}
+	return time.Duration(ns), true
 }
 
 // Duration renders a wall-clock span compactly: 45s, 3m07s, 2h05m.
@@ -47,14 +71,28 @@ func Duration(d time.Duration) string {
 		d = 0
 	}
 	secs := int64(d / time.Second)
+	// The dashboard formats this per lane every frame, so the three shapes
+	// are written straight into a stack buffer instead of re-parsing a
+	// format string per call. The fields are the Sprintf ones verbatim:
+	// unpadded leading number, two-digit remainder.
+	var buf [24]byte
+	b := buf[:0]
 	switch {
 	case secs >= 3600:
-		return fmt.Sprintf("%dh%02dm", secs/3600, (secs%3600)/60)
+		b = strconv.AppendInt(b, secs/3600, 10)
+		b = append(b, 'h')
+		m := (secs % 3600) / 60
+		b = append(b, byte('0'+m/10), byte('0'+m%10), 'm')
 	case secs >= 60:
-		return fmt.Sprintf("%dm%02ds", secs/60, secs%60)
+		b = strconv.AppendInt(b, secs/60, 10)
+		b = append(b, 'm')
+		s := secs % 60
+		b = append(b, byte('0'+s/10), byte('0'+s%10), 's')
 	default:
-		return fmt.Sprintf("%ds", secs)
+		b = strconv.AppendInt(b, secs, 10)
+		b = append(b, 's')
 	}
+	return string(b)
 }
 
 // Clock renders an instant as local wall clock with its zone offset: the
@@ -68,27 +106,75 @@ func Duration(d time.Duration) string {
 // 13 characters. `gauntlet show` prints it before a kind column padded
 // to 13; keep the width so lines align.
 func Clock(t time.Time) string {
-	return t.Local().Format("15:04:05-0700")
+	// Written straight into a stack buffer like Duration's: this stamp is
+	// taken per log line and per journal replay, and Format re-parses its
+	// layout on every call. The fields are the layout's, verbatim: local
+	// hh:mm:ss, a sign, and the zone offset in hhmm. An offset with a
+	// seconds component keeps the layout's truncation (seconds dropped);
+	// one of 100 hours or more falls back to Format, which prints more
+	// digits than the 13 columns callers pad to.
+	lt := t.Local()
+	h, m, s := lt.Clock()
+	_, offset := lt.Zone()
+	sign := byte('+')
+	if offset < 0 {
+		sign = '-'
+	}
+	// Magnitude in unsigned arithmetic: negating MinInt as a signed int
+	// overflows back onto itself, and the divisions below would then emit
+	// non-digit bytes. A zone offset is seconds east of UTC, bounded by
+	// tzdata in practice, but a FixedZone can carry any int.
+	mag := uint(offset)
+	if offset < 0 {
+		mag = uint(-(offset + 1)) + 1
+	}
+	oh, om := mag/3600, (mag%3600)/60
+	if oh > 99 {
+		return lt.Format("15:04:05-0700")
+	}
+	oh, om = uint(oh), uint(om)
+	var buf [13]byte
+	buf[0], buf[1] = byte('0'+h/10), byte('0'+h%10)
+	buf[2] = ':'
+	buf[3], buf[4] = byte('0'+m/10), byte('0'+m%10)
+	buf[5] = ':'
+	buf[6], buf[7] = byte('0'+s/10), byte('0'+s%10)
+	buf[8] = sign
+	buf[9], buf[10] = byte('0'+oh/10), byte('0'+oh%10)
+	buf[11], buf[12] = byte('0'+om/10), byte('0'+om%10)
+	return string(buf[:])
 }
 
 // Count renders an integer with thousands separators.
 func Count(n int) string {
-	s := strconv.Itoa(n)
-	neg := strings.HasPrefix(s, "-")
-	if neg {
-		s = s[1:]
+	if n == 0 {
+		return "0"
 	}
-	var b strings.Builder
-	for i, r := range s {
-		if i > 0 && (len(s)-i)%3 == 0 {
-			b.WriteByte(',')
+	// The loop runs every dashboard frame on magnitudes that fit one word,
+	// so digits are bytes: '-' and '0'..'9' are the only bytes Itoa emits.
+	var buf [26]byte // sign + 19 digits of a 64-bit int + 6 separators
+	pos := len(buf)
+	neg := n < 0
+	// Unsigned magnitude: -MinInt negates back onto itself as a signed int.
+	u := uint64(n)
+	if neg {
+		u = uint64(-(n + 1)) + 1
+	}
+	for i := 0; u > 0; i++ {
+		if i > 0 && i%3 == 0 {
+			pos--
+			buf[pos] = ','
 		}
-		b.WriteRune(r)
+		d := byte('0' + u%10)
+		u /= 10
+		pos--
+		buf[pos] = d
 	}
 	if neg {
-		return "-" + b.String()
+		pos--
+		buf[pos] = '-'
 	}
-	return b.String()
+	return string(buf[pos:])
 }
 
 // Plural renders n with the noun spelling for that count (one for 1,
@@ -97,6 +183,23 @@ func Count(n int) string {
 func Plural(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one
+	}
+	// Fast path for the counts a per-frame dashboard actually renders:
+	// n in [0,1000) needs no separator, so Count's reverse-digit loop is
+	// skipped and the digit bytes go straight onto the stack with the
+	// word. Verbatim digits: Count(-1) case still falls through below.
+	if n >= 0 && n < 1000 {
+		var buf [24]byte
+		b := buf[:0]
+		if n >= 100 {
+			b = append(b, byte('0'+n/100))
+		}
+		if n >= 10 {
+			b = append(b, byte('0'+(n/10)%10))
+		}
+		b = append(b, byte('0'+n%10), ' ')
+		b = append(b, many...)
+		return string(b)
 	}
 	return Count(n) + " " + many
 }
@@ -143,9 +246,37 @@ func ListOf(items []string, limit, total int) string {
 	if len(items) > limit {
 		shown = items[:limit]
 	}
-	out := strings.Join(shown, ", ")
-	if rest := total - len(shown); rest > 0 {
-		out += fmt.Sprintf(" and %d more", rest)
+	// total is a caller's count, not always len(items): guard the
+	// subtraction so a total below len(shown) (or MinInt) cannot wrap to a
+	// huge positive "and N more". len(shown) is a slice length, never
+	// negative, so total > len(shown) is the wrap-free form of rest > 0.
+	// When a suffix follows, one buffer holds the join and the suffix
+	// together, sized exactly: joined length + separators + suffix, so it
+	// is built once instead of joined, copied and rejoined.
+	if total > len(shown) {
+		rest := total - len(shown)
+		digits := 1
+		for v := rest; v >= 10; v /= 10 {
+			digits++
+		}
+		joined := 0
+		for _, s := range shown {
+			joined += len(s)
+		}
+		if len(shown) > 1 {
+			joined += 2 * (len(shown) - 1)
+		}
+		buf := make([]byte, 0, joined+5+digits+5)
+		for i, s := range shown {
+			if i > 0 {
+				buf = append(buf, ", "...)
+			}
+			buf = append(buf, s...)
+		}
+		buf = append(buf, " and "...)
+		buf = strconv.AppendInt(buf, int64(rest), 10)
+		buf = append(buf, " more"...)
+		return string(buf)
 	}
-	return out
+	return strings.Join(shown, ", ")
 }

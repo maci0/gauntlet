@@ -35,7 +35,7 @@ type flagDoc struct {
 	Help  string
 }
 
-// left renders the flag column, e.g. "-r, --reviews LIST".
+// left renders the flag column, for example "-r, --reviews LIST".
 func (f flagDoc) left() string {
 	var b strings.Builder
 	if f.Short != "" {
@@ -50,6 +50,22 @@ func (f flagDoc) left() string {
 	return b.String()
 }
 
+// leftLen is left()'s length without building the string. It is the same
+// count the builder writes: the short column, the long name, and the
+// metavar when one is present.
+func (f flagDoc) leftLen() int {
+	n := 4 + 2 + len(f.Long)
+	if f.Short != "" {
+		// left writes "-<short>, ": the 4-wide column already holds
+		// one short byte, so only the rest is extra.
+		n += len(f.Short) - 1
+	}
+	if f.Arg != "" {
+		n += 1 + len(f.Arg)
+	}
+	return n
+}
+
 type flagGroup struct {
 	Title string
 	Flags []flagDoc
@@ -61,7 +77,7 @@ var helpGroups = []flagGroup{
 		{"x", "exclude", "LIST", "reviews and/or sets to skip (repeatable)"},
 		{"", "append", "TEXT", "append an instruction to every review prompt (4 KiB cap)"},
 		{"", "paths", "LIST", "scope reviews to these files, directories, or globs, relative to the reviewed directory; prompt-enforced, the agent keeps the whole tree (repeatable)"},
-		{"", "split", "REVIEW=N", "run each pass of REVIEW as N copies at once, each told to edit only its own part of the tree; needs --jobs N or more, not with --paths or --stacked-prs (repeatable)"},
+		{"", "split", "REVIEW=N", "run each pass of REVIEW (or each review in a set) as N copies at once, each told to edit only its own part of the source; needs --jobs N or more, not with --paths or --stacked-prs (repeatable)"},
 		{"", "max-reviews", "N", "cap reviews per loop, cut after the seeded shuffle so --seed replays which N ran; a repeated review fills one slot per listing (0 = unlimited)"},
 		{"s", "suggest", "", "pick and weight reviews (1-3 passes); default: file signals; use --suggest-agent for a model; named reviews are scheduled as well"},
 		{"", "suggest-agent", "AGENT", "agent to run the suggest step (default: gauntlet, choosing from file signals with no model)"},
@@ -71,14 +87,14 @@ var helpGroups = []flagGroup{
 	{"Agents", []flagDoc{
 		{"a", "agents", "LIST", "agent CLIs, optionally agent:model@effort; 'mixed' (also 'all' or 'random') means installed agents eligible for auto-detection (repeatable, default: auto-detect)"},
 		{"", "bin", "TOOL=PATH", "run an agent from a specific executable (repeatable)"},
-		{"", "agent-cmd", "NAME=ARGV", "define an agent gauntlet does not know, e.g. pi='pi -p {prompt}' (repeatable)"},
+		{"", "agent-cmd", "NAME=ARGV", "define an agent gauntlet does not know, for example pi='pi -p {prompt}' (repeatable)"},
 		{"", "continue-sessions", "", "resume each agent's session between reviews (conflicts with --jobs > 1 and --stacked-prs)"},
 	}},
 	{"Execution", []flagDoc{
 		{"C", "dir", "DIR", "directory to review"},
 		{"", "dirs", "LIST", "review several directories in parallel, each with its own --jobs pool; globs are expanded (repeatable)"},
 		{"", "target-dirs", "LIST", "alias of --dirs, kept for scripts from the Python tool; takes a comma-separated list"},
-		{"j", "jobs", "N", "parallel lanes per directory; above 1, each runs in its own worktree and is merged back"},
+		{"j", "jobs", "N", fmt.Sprintf("parallel lanes per directory, at most %d; above 1, each runs in its own worktree and is merged back", maxJobs)},
 		{"", "jobs-target", "BRANCH", "land parallel reviews on BRANCH (HEAD pins the starting branch)"},
 		{"t", "timeout", "DUR", fmt.Sprintf("per-review timeout: 90s, 30m, 1h, 2d (default %dm)", int(defaultTimeout/time.Minute))},
 		{"", "merge-into", "BRANCH", "after each loop, merge this branch's committed work into BRANCH"},
@@ -221,6 +237,19 @@ var helpEnvVars = []helpEnvVar{
 	{"GITHUB_TOKEN", "used for GitHub release lookups and downloads", true},
 	{"GH_TOKEN", "same as GITHUB_TOKEN; wins when both carry a token, an empty one is ignored", true},
 	{"GIT_SSH_COMMAND", "command git uses for SSH; defaults to ssh, so repository-local config cannot replace it", false},
+	{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTLP/HTTP base URL; set, the run pushes spans and metrics to its /v1/traces and /v1/metrics (unset: no push). Other OTEL_EXPORTER_OTLP_* variables are refused at startup, except the _LOGS_ ones, which only agents read", false},
+	{"OTEL_EXPORTER_OTLP_HEADERS", "comma-separated key=value request headers, values percent-decoded; never printed, and refused with a plain http endpoint that is not loopback", true},
+	{"OTEL_EXPORTER_OTLP_PROTOCOL", "only http/json is accepted; any other value is refused at startup", false},
+	{"OTEL_SERVICE_NAME", "resource service.name (default gauntlet)", false},
+	{"OTEL_RESOURCE_ATTRIBUTES", "comma-separated key=value resource attributes, values percent-decoded", false},
+	{"OTEL_SDK_DISABLED", "true turns the metrics endpoint and the OTLP push off whatever else is set", false},
+	{"OTEL_METRICS_EXPORTER", "comma-separated: prometheus serves metrics on 127.0.0.1:9464/metrics, otlp pushes them to the endpoint, none alone turns both off (default: both). Anything else is refused", false},
+	{"OTEL_TRACES_EXPORTER", "otlp (default) pushes spans to the endpoint; none turns spans and the agents' TRACEPARENT off. Anything else is refused", false},
+	{"OTEL_EXPORTER_PROMETHEUS_PORT", "loopback port of the metrics endpoint, 1 to 65535 (default 9464); one already taken is a warning and the run goes on without it. Agents inherit it, so an agent serving Prometheus itself needs its own port", false},
+	{"OTEL_EXPORTER_PROMETHEUS_HOST", "refused at startup: the metrics endpoint listens on 127.0.0.1 only", false},
+	{"OTEL_METRIC_EXPORT_INTERVAL", "milliseconds between metric exports (default 60000)", false},
+	{"TRACEPARENT", "W3C trace context: a valid value parents the run span; invalid is ignored. Each review agent gets its own, naming its review span", false},
+	{"TRACESTATE", "W3C trace state, kept with a valid TRACEPARENT and passed to review agents", false},
 }
 
 // exitCodeIndent is where a wrapped exit-code meaning starts: the two leading
@@ -316,14 +345,15 @@ func renderUsage(out io.Writer, pal report.Palette, width int) {
 	flagCol := 0
 	for _, g := range helpGroups {
 		for _, f := range g.Flags {
-			flagCol = max(flagCol, len(f.left()))
+			flagCol = max(flagCol, f.leftLen())
 		}
 	}
 	indent := flagCol + 4
 	for _, g := range helpGroups {
 		head(g.Title)
 		for _, f := range g.Flags {
-			fmt.Fprintf(out, "  %-*s  %s\n", flagCol, f.left(),
+			left := f.left()
+			fmt.Fprintf(out, "  %-*s  %s\n", flagCol, left,
 				pal.Dim(report.WrapIndent(f.Help, width, indent)))
 		}
 	}

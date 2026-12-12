@@ -9,6 +9,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +138,76 @@ func TestSuggestAddsWhatWasNamed(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "named on the command line") {
 		t.Fatalf("the report hides what was named:\n%s", out.String())
+	}
+}
+
+// TestPaddedNamesAndWeightedMatchReference pins the one-pass name
+// formatting in modes.go to the two-pass forms it replaced, on every
+// shape the previews render: names are right-padded one column past the
+// widest, measured in terminal cells, and a weighted schedule spells
+// each distinct name once, with repeats as "(xN)", in first-seen order.
+// The dry-run column test and the suggest previews check the rendering
+// agrees with itself; this reference catches a gap or a count the
+// one-pass form drops or adds.
+func TestPaddedNamesAndWeightedMatchReference(t *testing.T) {
+	refPadded := func(names []string) []string {
+		col := 0
+		for _, n := range names {
+			col = max(col, report.Cells(n))
+		}
+		out := make([]string, len(names))
+		for i, n := range names {
+			out[i] = report.PadCells(n, col+1)
+		}
+		return out
+	}
+	refWeighted := func(names []string) string {
+		counts := map[string]int{}
+		order := []string{}
+		for _, n := range names {
+			if counts[n] == 0 {
+				order = append(order, n)
+			}
+			counts[n]++
+		}
+		parts := make([]string, len(order))
+		for i, n := range order {
+			parts[i] = n
+			if counts[n] > 1 {
+				parts[i] = n + " (x" + strconv.Itoa(counts[n]) + ")"
+			}
+		}
+		return strings.Join(parts, ", ")
+	}
+	cases := [][]string{
+		nil,
+		{},
+		{"only-review"},
+		{"sec-review", "doc-review"},
+		{"a-review", "longer-review-name", "x-review"},
+		{"café-review", "日本語-review", "aaaa-review"},
+		{"sec-review", "sec-review", "doc-review"},
+		{"doc-review", "sec-review", "doc-review", "sec-review", "sec-review"},
+		{"", "x-review"},
+	}
+	for _, names := range cases {
+		if got, want := paddedNames(names), refPadded(names); !slices.Equal(got, want) {
+			t.Errorf("paddedNames(%q) = %q, want PadCells reference %q", names, got, want)
+		}
+		if len(names) == 0 {
+			continue
+		}
+		if got, want := weighted(names), refWeighted(names); got != want {
+			t.Errorf("weighted(%q) = %q, want %q", names, got, want)
+		}
+	}
+	// Premise: the corpus reaches a repeat in each position, so a
+	// first-seen-only or last-seen-only count cannot pass.
+	if got := weighted([]string{"sec-review", "doc-review", "sec-review", "doc-review", "sec-review"}); got != "sec-review (x3), doc-review (x2)" {
+		t.Fatalf("weighted premise = %q, want repeated names spelled out", got)
+	}
+	if got := paddedNames([]string{"a-review", "longer-review"}); len(got) != 2 || report.Cells(got[0]) != report.Cells(got[1]) || report.Cells(got[1]) != report.Cells("longer-review")+1 {
+		t.Fatalf("paddedNames premise = %q, want one column past the widest", got)
 	}
 }
 
@@ -271,6 +344,88 @@ esac`
 }
 
 // renameDir moves a test directory so its basename is predictable.
+// TestSuggestFanOutAsksEveryDirectoryOnce pins the threaded suggest step in
+// planReviews: one goroutine per directory, each reading its own pools[i]
+// and writing only results[i]. Every directory must be asked exactly once,
+// its answer must land in its own schedule (prefilled with noise so a missed
+// write shows), a shared-index capture that sent every goroutine to the
+// last directory fails, and the report stays in directory order.
+func TestSuggestFanOutAsksEveryDirectoryOnce(t *testing.T) {
+	bar := t.TempDir()
+	body := `
+slots="` + bar + `/slots"
+log="` + bar + `/asked.log"
+mkdir -p "$slots"
+basename "$PWD" >> "$log"
+mkdir "$slots/$(basename "$PWD")" 2>/dev/null
+i=0
+while [ "$i" -lt 150 ]; do
+	if [ "$(ls "$slots" | wc -l)" -ge 3 ]; then
+		echo overlapping > "` + bar + `/concurrent"
+		break
+	fi
+	i=$((i+1))
+	sleep 0.02
+done
+case "$(basename "$PWD")" in
+dir-a) echo "RELEVANT: sec-review: alpha";;
+dir-b) echo "RELEVANT: doc-review: bravo";;
+*) echo "RELEVANT: sec-review: charlie";;
+esac`
+	names := []string{"dir-a", "dir-b", "dir-c"}
+	want := map[string]string{"dir-a": "sec-review", "dir-b": "doc-review", "dir-c": "sec-review"}
+	reason := map[string]string{"dir-a": "alpha", "dir-b": "bravo", "dir-c": "charlie"}
+	var runs []*dirRun
+	var opts *options
+	for _, name := range names {
+		d, o := suggestFixture(t, body)
+		if opts == nil {
+			opts = o
+			opts.noSandbox = true
+		}
+		d.dir = renameDir(t, d.dir, name)
+		d.reviews = []string{"stale-review"}
+		runs = append(runs, d)
+	}
+
+	var out bytes.Buffer
+	if err := planReviews(context.Background(), runs, opts,
+		[]agent.Spec{{Tool: "claude"}}, &out, report.Palette{}, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range runs {
+		name := filepath.Base(d.dir)
+		if got := d.reviews; len(got) != 1 || got[0] != want[name] {
+			t.Fatalf("%s scheduled %v, want its own answer %q", name, got, want[name])
+		}
+	}
+	asked, err := os.ReadFile(filepath.Join(bar, "asked.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotNames := strings.Fields(string(asked))
+	if len(gotNames) != len(names) {
+		t.Fatalf("suggest asked %v, want each of %v exactly once", gotNames, names)
+	}
+	counts := map[string]int{}
+	for _, g := range gotNames {
+		counts[g]++
+	}
+	for _, name := range names {
+		if counts[name] != 1 {
+			t.Fatalf("suggest asked %s %d times in %v, want once", name, counts[name], gotNames)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(bar, "concurrent")); err != nil {
+		t.Fatalf("the three suggest steps never overlapped, so the fan-out fell back to one thread: %v", err)
+	}
+	reportText := out.String()
+	ia, ib, ic := strings.Index(reportText, reason["dir-a"]), strings.Index(reportText, reason["dir-b"]), strings.Index(reportText, reason["dir-c"])
+	if ia < 0 || ib < 0 || ic < 0 || !(ia < ib && ib < ic) {
+		t.Fatalf("report is not in directory order (alpha=%d bravo=%d charlie=%d):\n%s", ia, ib, ic, reportText)
+	}
+}
+
 func renameDir(t *testing.T, dir, name string) string {
 	t.Helper()
 	next := filepath.Join(filepath.Dir(dir), name)
@@ -358,6 +513,28 @@ func TestBuiltinSuggestWithNoSignalIsAUsageErrorNotAFailedAgent(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the message does not say what to do (%s): %v", want, err)
 		}
+	}
+}
+
+// The lane ceiling the picker offers must stay inside what --jobs
+// accepts and inside the CPUs the process may run on. An explicit
+// GOMAXPROCS above the affinity count must not raise the offer past
+// the mask, and no machine may offer more than maxJobs lanes.
+func TestAvailableCPUsRespectsAffinityAndJobsCeiling(t *testing.T) {
+	prev := runtime.GOMAXPROCS(0)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
+	runtime.GOMAXPROCS(maxJobs + 10)
+	if got := availableCPUs(); got > maxJobs {
+		t.Errorf("availableCPUs with GOMAXPROCS above ceiling = %d, want at most --jobs ceiling %d", got, maxJobs)
+	}
+	if c := runtime.NumCPU(); c > 0 {
+		if got := availableCPUs(); got > c {
+			t.Errorf("availableCPUs = %d, want at most NumCPU %d (affinity mask)", got, c)
+		}
+	}
+	runtime.GOMAXPROCS(1)
+	if got := availableCPUs(); got != 1 {
+		t.Errorf("availableCPUs with GOMAXPROCS=1 = %d, want 1", got)
 	}
 }
 

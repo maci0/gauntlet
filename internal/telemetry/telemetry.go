@@ -1,0 +1,824 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Package telemetry serves a run's metrics for Prometheus on loopback and
+// exports its spans and metrics as OTLP/HTTP JSON, configured from the
+// standard OTel environment variables. It reads the run's events, so spans
+// and metrics agree with the journal.
+package telemetry
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"math"
+	"math/big"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/runner"
+)
+
+const (
+	envEndpoint       = "OTEL_EXPORTER_OTLP_ENDPOINT"
+	envHeaders        = "OTEL_EXPORTER_OTLP_HEADERS"
+	envProtocol       = "OTEL_EXPORTER_OTLP_PROTOCOL"
+	envServiceName    = "OTEL_SERVICE_NAME"
+	envResource       = "OTEL_RESOURCE_ATTRIBUTES"
+	envDisabled       = "OTEL_SDK_DISABLED"
+	envMetricInterval = "OTEL_METRIC_EXPORT_INTERVAL"
+	envMetricsExport  = "OTEL_METRICS_EXPORTER"
+	envTracesExport   = "OTEL_TRACES_EXPORTER"
+	envPromPort       = "OTEL_EXPORTER_PROMETHEUS_PORT"
+	envPromHost       = "OTEL_EXPORTER_PROMETHEUS_HOST"
+	envTraceparent    = "TRACEPARENT"
+	envTracestate     = "TRACESTATE"
+)
+
+const (
+	// exportTimeout bounds one OTLP request and the flush on exit.
+	exportTimeout         = 10 * time.Second
+	defaultMetricInterval = 60 * time.Second
+	spanInterval          = 5 * time.Second
+	// defaultPromPort is the OTel Prometheus exporter default.
+	defaultPromPort = 9464
+	maxPort         = 65535
+	// maxPendingSpans bounds the span queue; spans past it are dropped.
+	maxPendingSpans = 2048
+	// maxResponseBytes is how much of a collector's reply is read and discarded.
+	maxResponseBytes = 64 << 10
+	spanKindInternal = 1
+	statusCodeError  = 2
+	temporalityCum   = 2
+)
+
+// durationBounds are the OTel default explicit histogram bounds, in seconds.
+var durationBounds = []float64{0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000}
+
+// Telemetry is one process's exporter. ChildTrace is safe for concurrent use;
+// Consume runs on one goroutine, and Close after it returns. Start publishes
+// its lifecycle fields (now, warn, runStart, stop, stopCtx, cancel, server)
+// under mu before spawning the loop or the scrape server, so the loop, the
+// server handlers, and Close read them under the same lock rather than
+// racing the writes that spawn them.
+type Telemetry struct {
+	tracesURL, metricsURL string
+	headers               map[string]string
+	interval              time.Duration
+	resource              []kv
+	scope                 map[string]string
+	client                *http.Client
+	promAddr              string // loopback scrape address, empty when off
+	server                *http.Server
+
+	traceID    string
+	runSpanID  string
+	parentID   string // inbound TRACEPARENT span, empty for a new trace
+	traceState string
+
+	now      func() time.Time
+	warn     func(string)
+	runStart time.Time
+	stop     chan struct{}
+	stopCtx  context.Context
+	cancel   context.CancelFunc
+	loopDone sync.WaitGroup
+	// warnDone tracks the one detached queue-full warning goroutine
+	// queue may spawn: Close waits on it, so no warn call outlives Close
+	// (a late call races a caller that has already moved on, and in
+	// main it publishes to a closed bus).
+	warnDone sync.WaitGroup
+	closed   sync.Once
+	closeErr error
+
+	open map[reviewKey]*openReview // touched by Consume only
+
+	mu        sync.Mutex
+	spans     []span
+	dropped   bool
+	failing   bool
+	tokens    map[point]int64
+	reviews   map[point]int64
+	durations map[point]*histogram
+	inFlight  int64
+}
+
+type reviewKey struct {
+	dir, review, agent string
+	loop               int
+}
+
+type openReview struct {
+	start            time.Time
+	spanID           string
+	tokens, thinking int
+}
+
+// point names one metric series: agent, review, and the token type or status,
+// empty for a duration.
+type point struct{ agent, review, label string }
+
+type histogram struct {
+	count   int64
+	sum     float64
+	buckets []int64
+}
+
+// FromEnv reads the OTel environment once. It returns nil when everything is
+// off: OTEL_SDK_DISABLED=true, or no loopback endpoint and nothing to push. Misconfiguration is an error naming the
+// variable, never a header value.
+func FromEnv(version string) (*Telemetry, error) {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(envDisabled)), "true") {
+		return nil, nil
+	}
+	// Only settings that would change this export are refused. The logs
+	// variables are for the agents, which inherit every OTEL_* variable.
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_") && !strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_LOGS_") &&
+			name != envEndpoint && name != envHeaders && name != envProtocol {
+			return nil, fmt.Errorf("%s is not supported; gauntlet reads %s, %s, and %s", name, envEndpoint, envHeaders, envProtocol)
+		}
+	}
+	if _, set := os.LookupEnv(envPromHost); set {
+		return nil, fmt.Errorf("%s is not supported: the metrics endpoint listens on 127.0.0.1 only", envPromHost)
+	}
+	metrics, err := exporters(envMetricsExport, "otlp", "prometheus", "none")
+	if err != nil {
+		return nil, err
+	}
+	traces, err := exporters(envTracesExport, "otlp", "none")
+	if err != nil {
+		return nil, err
+	}
+	// Unset is the default: metrics on loopback, and both pushed when an
+	// endpoint is set.
+	serve := metrics == nil || metrics["prometheus"]
+	pushMetrics, pushTraces := metrics == nil || metrics["otlp"], traces == nil || traces["otlp"]
+	port := defaultPromPort
+	if s := strings.TrimSpace(os.Getenv(envPromPort)); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > maxPort {
+			return nil, fmt.Errorf("%s=%q: want a port from 1 to %d", envPromPort, s, maxPort)
+		}
+		port = n
+	}
+	if p := strings.TrimSpace(os.Getenv(envProtocol)); p != "" && p != "http/json" {
+		return nil, fmt.Errorf("%s=%q: only http/json is supported", envProtocol, p)
+	}
+	headers, err := keyValues(os.Getenv(envHeaders))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", envHeaders, err)
+	}
+	attrs, err := keyValues(os.Getenv(envResource))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", envResource, err)
+	}
+	interval := defaultMetricInterval
+	if s := strings.TrimSpace(os.Getenv(envMetricInterval)); s != "" {
+		ms, err := strconv.Atoi(s)
+		// Reject a value whose millisecond-to-nanosecond scaling would
+		// overflow time.Duration: the wrap turns a huge positive interval
+		// into a non-positive one, and NewTicker panics on it in Start.
+		if err != nil || ms <= 0 || ms > int(math.MaxInt64/int64(time.Millisecond)) {
+			return nil, fmt.Errorf("%s=%q: want a positive number of milliseconds", envMetricInterval, s)
+		}
+		interval = time.Duration(ms) * time.Millisecond
+	}
+	base := strings.TrimSpace(os.Getenv(envEndpoint))
+	if !serve && (base == "" || !pushMetrics && !pushTraces) {
+		return nil, nil
+	}
+	var tracesURL, metricsURL, promAddr string
+	if serve {
+		promAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	}
+	if base != "" {
+		u, err := url.Parse(base)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, fmt.Errorf("%s: want an http or https URL", envEndpoint)
+		}
+		// Headers usually carry a bearer token: plain http only to a local collector.
+		if len(headers) > 0 && u.Scheme == "http" && !loopback(u.Hostname()) {
+			return nil, fmt.Errorf("%s is set, so %s must be https or a loopback host", envHeaders, envEndpoint)
+		}
+		base = strings.TrimSuffix(base, "/")
+		if pushTraces {
+			tracesURL = base + "/v1/traces"
+		}
+		if pushMetrics {
+			metricsURL = base + "/v1/metrics"
+		}
+	}
+
+	attrs["service.name"] = cmp.Or(strings.TrimSpace(os.Getenv(envServiceName)), attrs["service.name"], "gauntlet")
+	attrs["service.version"] = version
+	t := &Telemetry{
+		tracesURL: tracesURL, metricsURL: metricsURL, promAddr: promAddr,
+		headers: headers, interval: interval,
+		scope:   map[string]string{"name": "gauntlet", "version": version},
+		client:  &http.Client{Timeout: exportTimeout},
+		traceID: newID(16), runSpanID: newID(8),
+		open:   map[reviewKey]*openReview{},
+		tokens: map[point]int64{}, reviews: map[point]int64{}, durations: map[point]*histogram{},
+	}
+	for _, k := range slices.Sorted(maps.Keys(attrs)) {
+		t.resource = append(t.resource, str(k, attrs[k]))
+	}
+	if trace, parent, ok := parseTraceparent(os.Getenv(envTraceparent)); ok {
+		t.traceID, t.parentID, t.traceState = trace, parent, strings.TrimSpace(os.Getenv(envTracestate))
+	}
+	return t, nil
+}
+
+// exporters reads a comma-separated OTEL_*_EXPORTER list. It returns nil when
+// the variable is unset, and refuses a value outside allowed or none beside
+// another exporter.
+func exporters(name string, allowed ...string) (map[string]bool, error) {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return nil, nil
+	}
+	set := map[string]bool{}
+	for e := range strings.SplitSeq(v, ",") {
+		e = strings.TrimSpace(e)
+		if !slices.Contains(allowed, e) {
+			return nil, fmt.Errorf("%s=%q: want a comma-separated list of %s", name, v, strings.Join(allowed, ", "))
+		}
+		set[e] = true
+	}
+	if set["none"] && len(set) > 1 {
+		return nil, fmt.Errorf("%s=%q: none cannot be combined with an exporter", name, v)
+	}
+	return set, nil
+}
+
+// loopback reports whether host is localhost, 127.0.0.0/8, or ::1.
+func loopback(host string) bool {
+	ip := net.ParseIP(host)
+	return strings.EqualFold(host, "localhost") || ip != nil && ip.IsLoopback()
+}
+
+// keyValues parses a comma-separated key=value list with percent-encoded
+// values. Errors never quote a value: header values are credentials.
+func keyValues(s string) (map[string]string, error) {
+	out := map[string]string{}
+	for i, item := range strings.Split(s, ",") {
+		if strings.TrimSpace(item) == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(item, "=")
+		k = strings.TrimSpace(k)
+		val, err := url.PathUnescape(strings.TrimSpace(v))
+		if !ok || k == "" || err != nil {
+			return nil, fmt.Errorf("entry %d is not a key=value pair with a percent-encoded value", i+1)
+		}
+		out[k] = val
+	}
+	return out, nil
+}
+
+// parseTraceparent validates a W3C traceparent and returns its trace and
+// parent span ids. Anything invalid is ignored, as the spec requires.
+func parseTraceparent(s string) (trace, parent string, ok bool) {
+	s = strings.TrimSpace(s)
+	f := strings.Split(s, "-")
+	if len(f) < 4 || len(f[0]) != 2 || f[0] == "ff" || !isHex(f[0]) ||
+		(f[0] == "00" && len(f) != 4) || len(f[1]) != 32 || len(f[2]) != 16 || len(f[3]) != 2 {
+		return "", "", false
+	}
+	if !isHex(f[1]) || !isHex(f[2]) || !isHex(f[3]) ||
+		strings.Trim(f[1], "0") == "" || strings.Trim(f[2], "0") == "" {
+		return "", "", false
+	}
+	return f[1], f[2], true
+}
+
+func isHex(s string) bool {
+	return strings.Trim(s, "0123456789abcdef") == ""
+}
+
+// newID returns n random bytes as lowercase hex.
+func newID(n int) string {
+	b := make([]byte, n)
+	rand.Read(b) // never fails since Go 1.24
+	return hex.EncodeToString(b)
+}
+
+// Start opens the run span, starts the export loop, and serves the scrape
+// endpoint. now is the run clock events are stamped with; warn reports export
+// failures, never headers. A port already taken (another run on this machine)
+// is one warning, and the run goes on without the endpoint.
+func (t *Telemetry) Start(now func() time.Time, warn func(string)) {
+	stopCtx, cancel := context.WithCancel(context.Background())
+	stop := make(chan struct{})
+	t.mu.Lock()
+	t.now, t.warn, t.runStart = now, warn, now()
+	t.stop, t.stopCtx, t.cancel = stop, stopCtx, cancel
+	t.mu.Unlock()
+	t.loopDone.Go(func() { t.loop(stop, stopCtx) })
+	if t.promAddr == "" {
+		return
+	}
+	ln, err := net.Listen("tcp", t.promAddr)
+	if err != nil {
+		warn(fmt.Sprintf("telemetry: no metrics endpoint: %v", err))
+		return
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /metrics", t.serveMetrics)
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: exportTimeout}
+	t.mu.Lock()
+	t.server = server
+	t.mu.Unlock()
+	t.loopDone.Go(func() { _ = server.Serve(ln) }) // ErrServerClosed after Close
+}
+
+// Tracing reports whether spans are exported, so agents get a TRACEPARENT.
+func (t *Telemetry) Tracing() bool { return t.tracesURL != "" }
+
+// ChildTrace names a new span in the run's trace and returns its id and the
+// TRACEPARENT and TRACESTATE entries that make it an agent's parent. It is
+// runner.Config.TraceChild.
+func (t *Telemetry) ChildTrace() (string, []string) {
+	id := newID(8)
+	return id, []string{
+		envTraceparent + "=00-" + t.traceID + "-" + id + "-01",
+		envTracestate + "=" + t.traceState,
+	}
+}
+
+// Consume turns review events into spans and metric points until events
+// closes. It does no I/O, so it never holds up the bus.
+func (t *Telemetry) Consume(events <-chan runner.Event) {
+	for ev := range events {
+		key := reviewKey{ev.Dir, ev.Review, ev.Agent, ev.Loop}
+		switch ev.Kind {
+		case runner.EvReviewStart:
+			if _, dup := t.open[key]; dup {
+				// A second start for a key already open is a replayed or
+				// resumed attempt sharing the first's identity: overwriting
+				// the entry would strand the first span (its end decrements
+				// once for two increments) and leak inFlight forever, so
+				// the gauge reads 1 with nothing running. Keep the first
+				// entry, whose start and token baseline the end pairs with.
+				continue
+			}
+			t.open[key] = &openReview{start: ev.Time, spanID: ev.SpanID}
+			t.mu.Lock()
+			t.inFlight = saturatingAdd64(t.inFlight, 1)
+			t.mu.Unlock()
+		case runner.EvUsage:
+			if o := t.open[key]; o != nil {
+				t.addTokens(o, ev)
+			}
+		case runner.EvReviewEnd:
+			o := t.open[key]
+			delete(t.open, key)
+			if o == nil {
+				o = &openReview{start: ev.Time, spanID: newID(8)}
+			} else {
+				t.mu.Lock()
+				t.inFlight = saturatingAdd64(t.inFlight, -1)
+				t.mu.Unlock()
+			}
+			t.endReview(o, ev)
+		}
+	}
+}
+
+// addTokens adds what a cumulative usage reading grew by since the last one.
+// The subtraction is widened to int64 first: ev.Tokens comes from the bus
+// and, on replay, from a journal a corrupt or planted file can carry, so
+// it can hold any int. Subtracting in int would wrap (2e9 - MinInt) before
+// the widening cast ever saw it. A delta past int64 range (MinInt to
+// MaxInt on 64-bit) saturates instead of wrapping negative, and the
+// cumulative map points saturate too: a monotonic counter must never
+// read negative or go backwards.
+func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
+	// Unchanged readings are the repeated-tick case: usageWatch only
+	// republishes on growth, but a review-end replays the last reading, and
+	// EvUsage can repeat. Nothing moved, so skip the lock entirely instead
+	// of taking it to compare two ints; both fields are read here without
+	// it, which is safe because Consume owns o (single goroutine).
+	if ev.Tokens <= o.tokens && ev.Thinking <= o.thinking {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ev.Tokens > o.tokens {
+		p := point{ev.Agent, ev.Review, "output"}
+		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(ev.Tokens, o.tokens))
+		o.tokens = ev.Tokens
+	}
+	if ev.Thinking > o.thinking {
+		p := point{ev.Agent, ev.Review, "thinking"}
+		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(ev.Thinking, o.thinking))
+		o.thinking = ev.Thinking
+	}
+}
+
+// saturatingDelta64 is hi-lo (hi>lo) as int64, held at MaxInt64 past range:
+// on 64-bit int, MaxInt-MinInt wraps int64 to -1. The bound is hi >
+// MaxInt64+lo: hi=0, lo=MinInt64 gives a true delta of 2^63, past range,
+// yet hi itself is not positive, so gating on hi > 0 missed it.
+func saturatingDelta64(hi, lo int) int64 {
+	if int64(lo) < 0 && int64(hi) > math.MaxInt64+int64(lo) {
+		return math.MaxInt64
+	}
+	return int64(hi) - int64(lo)
+}
+
+func saturatingAdd64(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return math.MinInt64
+	}
+	return a + b
+}
+
+func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
+	t.addTokens(o, ev)
+	attrs := []kv{
+		str("gen_ai.operation.name", "invoke_agent"),
+		str("gen_ai.agent.name", ev.Agent),
+		str("gauntlet.review", ev.Review),
+		num("gauntlet.attempt", int64(ev.Attempt)),
+		num("gauntlet.loop", int64(ev.Loop)),
+		str("gauntlet.status", string(ev.Status)),
+	}
+	// Zero is no measurement: missing stays absent.
+	if ev.Tokens > 0 {
+		attrs = append(attrs, num("gen_ai.usage.output_tokens", int64(ev.Tokens)))
+	}
+	if ev.Thinking > 0 {
+		attrs = append(attrs, num("gauntlet.usage.thinking_tokens", int64(ev.Thinking)))
+	}
+	s := span{
+		TraceID: t.traceID, SpanID: o.spanID, ParentSpanID: t.runSpanID, TraceState: t.traceState,
+		Name: "invoke_agent " + ev.Agent, Kind: spanKindInternal,
+		Start: nanos(o.start), End: nanos(ev.Time), Attributes: attrs,
+	}
+	if ev.Status.Failed() {
+		s.Status = &spanStatus{Code: statusCodeError}
+	}
+	p := point{ev.Agent, ev.Review, string(ev.Status)}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.queue(s)
+	t.reviews[p] = saturatingAdd64(t.reviews[p], 1)
+	// Zero is no measurement (an unlaunched review, a folded summary with
+	// no timed sample): recording it would land a false 0s sample in the
+	// le="0" bucket and drag every percentile this series feeds toward
+	// zero, so a regression in real durations reads as unchanged. The
+	// attempt still counts in t.reviews above; only the duration series
+	// skips it, so its count stays the timed-review count. Non-finite
+	// values are no measurement on the same terms: ev.Elapsed <= 0 is
+	// false for NaN, and recording one would poison the sum (NaN, or
+	// +Inf in the overflow bucket) for every later scrape.
+	// A sub-nanosecond elapsed is no measurement on the same terms: it is
+	// below the resolution every producer rounds to (a time.Duration),
+	// and humanize.Seconds refuses it as missing because it truncates to
+	// a zero duration a reader would take for measured. Recording it
+	// here would land it in the le="0" bucket this guard exists to keep
+	// empty, dragging percentiles toward zero for a review that did
+	// measured work too fast to resolve. The bus already maps a
+	// below-resolution round-trip to missing; this is the same refusal
+	// at the histogram, for an event that reaches a Telemetry which is
+	// not that bus's subscriber.
+	// measurableElapsed spells the same refusal for a float64-seconds
+	// value: non-positive, non-finite, or below one nanosecond (the
+	// +0.5 round landing under 1.5, matching humanize.Seconds) records
+	// no sample.
+	if !measurableElapsed(ev.Elapsed) {
+		return
+	}
+	p.label = ""
+	h := t.durations[p]
+	if h == nil {
+		h = &histogram{buckets: make([]int64, len(durationBounds)+1)}
+		t.durations[p] = h
+	}
+	h.count = saturatingAdd64(h.count, 1)
+	// Saturate the sum at MaxFloat64: each sample may pass
+	// measurableElapsed (just under the MaxInt64-ns ceiling, ~9.2e9s)
+	// yet ~2e299 of them sum past MaxFloat64 to +Inf, which the
+	// journal JSON cannot marshal and a percentile reader reads as
+	// infinite. Count and buckets keep counting; the sum holds at the
+	// largest finite float instead of going non-finite.
+	if h.sum <= math.MaxFloat64-ev.Elapsed {
+		h.sum += ev.Elapsed
+	} else {
+		h.sum = math.MaxFloat64
+	}
+	i, _ := slices.BinarySearch(durationBounds, ev.Elapsed)
+	h.buckets[i] = saturatingAdd64(h.buckets[i], 1)
+}
+
+// measurableElapsed reports whether a float64-seconds elapsed is a
+// measurement the duration histogram may record: positive, finite, at
+// least one nanosecond after the +0.5 round humanize.Seconds applies
+// before converting, and below the same ceiling that reader refuses
+// (float64(MaxInt64)/1e9 seconds). A value under the floor rounds to a
+// zero duration every other reader treats as missing, so recording it
+// would put a sample in the le="0" bucket for work no reader can
+// distinguish from an unmeasured attempt. A value at or past the
+// ceiling is corrupt (a journaled or replayed event no time.Duration
+// producer emits): every reader refuses it as missing, while recording
+// it here would land it in the +Inf bucket and poison the histogram
+// sum (two near-MaxFloat64 samples sum to +Inf for every later scrape),
+// so a percentile verdict over this series would read corruption as an
+// infinitely slow review. The import graph forbids the non-test files
+// here reaching humanize for the one predicate, so the floor and ceiling
+// are spelled here and pinned against humanize.Seconds in the tests.
+func measurableElapsed(s float64) bool {
+	return s > 0 && !math.IsNaN(s) && !math.IsInf(s, 0) && s < float64(math.MaxInt64)/float64(time.Second) &&
+		s*float64(time.Second)+0.5 >= 1.5
+}
+
+// queue adds a finished span when spans are exported, dropping it when the
+// queue is full. Callers hold t.mu.
+func (t *Telemetry) queue(s span) {
+	if !t.Tracing() {
+		return
+	}
+	if len(t.spans) >= maxPendingSpans {
+		if !t.dropped {
+			t.dropped = true
+			// Capture warn under the lock: t.warn is written by Start
+			// before any queue call, but a bare read here in a fresh
+			// goroutine would race that write if Start is still
+			// running when Consume starts. The goroutine itself is
+			// tracked in warnDone so Close can join it.
+			warn := t.warn
+			if warn != nil {
+				msg := fmt.Sprintf("telemetry: span queue full (%d), dropping spans", maxPendingSpans)
+				t.warnDone.Go(func() { warn(msg) })
+			}
+		}
+		return
+	}
+	t.spans = append(t.spans, s)
+}
+
+func (t *Telemetry) loop(stop <-chan struct{}, stopCtx context.Context) {
+	spans, metrics := time.NewTicker(spanInterval), time.NewTicker(t.interval)
+	defer spans.Stop()
+	defer metrics.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-spans.C:
+			t.report(t.exportSpans(stopCtx))
+		case <-metrics.C:
+			t.report(t.exportMetrics(stopCtx))
+		}
+	}
+}
+
+// report warns on the first failure of a streak, so a dead collector costs
+// one line rather than one per interval.
+func (t *Telemetry) report(err error) {
+	t.mu.Lock()
+	first := err != nil && !t.failing
+	t.failing = err != nil
+	// Capture warn under the lock, as queue does: Start writes t.warn
+	// without it, so a bare read here races that write (and a report
+	// before Start would call a nil function).
+	warn := t.warn
+	t.mu.Unlock()
+	if first && warn != nil {
+		warn("telemetry export failed: " + err.Error())
+	}
+}
+
+// Close ends the run span and flushes what is pending, bounded by
+// exportTimeout. Call it after Consume has returned; later calls return the
+// first result. Closing before Start is a no-op flush of nothing: there is
+// no loop to stop and no run span was opened.
+func (t *Telemetry) Close() error {
+	t.closed.Do(func() {
+		t.mu.Lock()
+		stop, cancel := t.stop, t.cancel
+		server, runStart, now := t.server, t.runStart, t.now
+		t.mu.Unlock()
+		if stop == nil {
+			return
+		}
+		ctx, cancelCtx := context.WithTimeout(context.Background(), exportTimeout)
+		defer cancelCtx()
+		stopLoop := context.AfterFunc(ctx, cancel)
+		defer stopLoop()
+		close(stop)
+		var serveErr error
+		if server != nil {
+			serveErr = server.Close()
+		}
+		t.loopDone.Wait()
+		run := span{
+			TraceID: t.traceID, SpanID: t.runSpanID, ParentSpanID: t.parentID, TraceState: t.traceState,
+			Name: "gauntlet run", Kind: spanKindInternal, Start: nanos(runStart), End: nanos(now()),
+		}
+		t.mu.Lock()
+		t.queue(run)
+		t.mu.Unlock()
+		// Join the queue-full warning (and any re-report the flush
+		// below makes through report) before returning: after Close,
+		// no warn call may still be in flight.
+		t.warnDone.Wait()
+		t.closeErr = errors.Join(serveErr, t.exportSpans(ctx), t.exportMetrics(ctx))
+		cancel()
+	})
+	return t.closeErr
+}
+
+func (t *Telemetry) exportSpans(ctx context.Context) error {
+	t.mu.Lock()
+	batch := t.spans
+	t.spans = nil
+	t.mu.Unlock()
+	if len(batch) == 0 {
+		return nil
+	}
+	return t.post(ctx, t.tracesURL, map[string]any{"resourceSpans": []any{map[string]any{
+		"resource":   map[string]any{"attributes": t.resource},
+		"scopeSpans": []any{map[string]any{"scope": t.scope, "spans": batch}},
+	}}})
+}
+
+func (t *Telemetry) exportMetrics(ctx context.Context) error {
+	if t.metricsURL == "" {
+		return nil
+	}
+	t.mu.Lock()
+	runStart, nowFn := t.runStart, t.now
+	t.mu.Unlock()
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	start, now := nanos(runStart), nanos(nowFn())
+	attrs := func(p point, label string) []kv {
+		out := []kv{str("gen_ai.agent.name", p.agent), str("gauntlet.review", p.review)}
+		if label != "" {
+			out = append(out, str(label, p.label))
+		}
+		return out
+	}
+	sum := func(name, unit, label string, values map[point]int64) map[string]any {
+		// Pre-sized to the series count: the growth copies amortized
+		// nothing at export scale and reallocated log2(n) times per
+		// interval for a count known before the loop.
+		pts := make([]any, 0, len(values))
+		for _, p := range sortedPoints(values) {
+			pts = append(pts, map[string]any{"attributes": attrs(p, label),
+				"startTimeUnixNano": start, "timeUnixNano": now, "asInt": strconv.FormatInt(max(values[p], 0), 10)})
+		}
+		return map[string]any{"name": name, "unit": unit, "sum": map[string]any{
+			"aggregationTemporality": temporalityCum, "isMonotonic": true, "dataPoints": pts}}
+	}
+	// A metric with no series yet is left out rather than sent empty; the
+	// in-flight gauge always has its one series.
+	// The duration histogram may legitimately be empty (every attempt
+	// unmeasured) while reviews were counted: sending it with no data
+	// points would read as a series of zero samples.
+	//
+	// The series are cloned under the lock and built, sorted, and formatted
+	// after it drops: Consume's endReview takes the same lock per finished
+	// review, and holding it across the sorts and allocations below charged
+	// every export interval's build to the event path. Histogram buckets
+	// are cloned with their copies, since endReview mutates them in place.
+	t.mu.Lock()
+	tokens, reviews := maps.Clone(t.tokens), maps.Clone(t.reviews)
+	durations := make(map[point]histogram, len(t.durations))
+	for p, h := range t.durations {
+		durations[p] = histogram{count: h.count, sum: h.sum, buckets: slices.Clone(h.buckets)}
+	}
+	inFlight := t.inFlight
+	t.mu.Unlock()
+	metrics := []any{map[string]any{"name": "gauntlet.reviews.in_flight", "unit": "{review}", "sum": map[string]any{
+		"aggregationTemporality": temporalityCum, "isMonotonic": false, "dataPoints": []any{map[string]any{
+			"startTimeUnixNano": start, "timeUnixNano": now, "asInt": strconv.FormatInt(inFlight, 10)}}}}}
+	if len(tokens) > 0 {
+		metrics = append(metrics, sum("gauntlet.tokens", "{token}", "gauntlet.token.type", tokens))
+	}
+	if len(reviews) > 0 {
+		metrics = append(metrics, sum("gauntlet.reviews", "{review}", "gauntlet.status", reviews))
+		if len(durations) > 0 {
+			hist := make([]any, 0, len(durations))
+			for _, p := range sortedPoints(durations) {
+				h := durations[p]
+				buckets := make([]string, len(h.buckets))
+				for i, n := range h.buckets {
+					buckets[i] = strconv.FormatInt(n, 10)
+				}
+				hist = append(hist, map[string]any{"attributes": attrs(p, ""),
+					"startTimeUnixNano": start, "timeUnixNano": now, "count": strconv.FormatInt(h.count, 10),
+					"sum": h.sum, "bucketCounts": buckets, "explicitBounds": durationBounds})
+			}
+			metrics = append(metrics, map[string]any{"name": "gauntlet.review.duration", "unit": "s", "histogram": map[string]any{
+				"aggregationTemporality": temporalityCum, "dataPoints": hist}})
+		}
+	}
+	return t.post(ctx, t.metricsURL, map[string]any{"resourceMetrics": []any{map[string]any{
+		"resource":     map[string]any{"attributes": t.resource},
+		"scopeMetrics": []any{map[string]any{"scope": t.scope, "metrics": metrics}},
+	}}})
+}
+
+// post sends one OTLP/JSON request. The error names the URL and status,
+// never a header.
+func (t *Telemetry) post(ctx context.Context, url string, body any) error {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range t.headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return err // net/http strips any URL password from this error
+	}
+	defer resp.Body.Close()
+	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("POST %s: %s", req.URL.Redacted(), resp.Status)
+	}
+	return err
+}
+
+type kv struct {
+	Key   string            `json:"key"`
+	Value map[string]string `json:"value"`
+}
+
+func str(k, v string) kv { return kv{k, map[string]string{"stringValue": v}} }
+
+// num encodes an int64 as OTLP/JSON does: a decimal string.
+func num(k string, v int64) kv { return kv{k, map[string]string{"intValue": strconv.FormatInt(v, 10)}} }
+
+type span struct {
+	TraceID      string      `json:"traceId"`
+	SpanID       string      `json:"spanId"`
+	ParentSpanID string      `json:"parentSpanId,omitempty"`
+	TraceState   string      `json:"traceState,omitempty"`
+	Name         string      `json:"name"`
+	Kind         int         `json:"kind"`
+	Start        string      `json:"startTimeUnixNano"`
+	End          string      `json:"endTimeUnixNano"`
+	Attributes   []kv        `json:"attributes,omitempty"`
+	Status       *spanStatus `json:"status,omitempty"`
+}
+
+type spanStatus struct {
+	Code int `json:"code"`
+}
+
+// nanos is t in Unix nanoseconds as OTLP/JSON spells it, without
+// UnixNano's 1678-2262 wrap: outside int64 range the product is
+// built in big arithmetic from the Unix seconds and the in-second
+// remainder (both always in range). Inside, FormatInt(UnixNano)
+// is exact (1 alloc vs the big path's several).
+func nanos(t time.Time) string {
+	sec := t.Unix()
+	// sec*1e9+nanosecond (nanosecond in [0,1e9)) fits int64 for
+	// sec in [-9223372036, 9223372035]; sec == 9223372036 only for
+	// remainders <= 854775807, so it takes the big path too. The
+	// bound covers every real run timestamp.
+	if sec >= -9223372036 && sec < 9223372036 {
+		return strconv.FormatInt(t.UnixNano(), 10)
+	}
+	v := new(big.Int).SetInt64(sec)
+	v.Mul(v, big.NewInt(1_000_000_000))
+	v.Add(v, big.NewInt(int64(t.Nanosecond())))
+	return v.String()
+}
+
+// sortedPoints orders series so an export is deterministic.
+func sortedPoints[V any](m map[point]V) []point {
+	return slices.SortedFunc(maps.Keys(m), func(a, b point) int {
+		return cmp.Or(cmp.Compare(a.agent, b.agent), cmp.Compare(a.review, b.review), cmp.Compare(a.label, b.label))
+	})
+}

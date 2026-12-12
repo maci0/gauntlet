@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -67,15 +68,14 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 		ro := r.roll
 		i := slices.IndexFunc(ro.queue, func(q laneItem) bool { return q.lane == lane })
 		if i < 0 {
-			loopNo, opened, mine := r.openNextLocked(lane)
+			loopNo, opened := r.openNextLocked(lane)
 			r.pendingMu.Unlock()
 			if !opened {
 				return laneItem{}, false
 			}
 			r.bus.Publish(Event{Kind: EvLoopStart, Dir: r.cfg.Dir, Loop: loopNo, Total: r.perLoop()})
-			if !mine {
-				return laneItem{}, false // this loop has no slot for the lane, so no later one does
-			}
+			// No slot of this lane's in the opened loop (a short resume
+			// remainder) still loops: a later loop may have one.
 			continue
 		}
 		q := ro.queue[i]
@@ -97,30 +97,59 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 
 // openNextLocked queues the next loop's schedule, split across the lanes by
 // position. It refuses past --max-loops, and for a lane the schedule is too
-// short to ever reach, which would otherwise open loops forever. mine reports
-// whether the opened loop gave the lane a slot: --split copies make a loop
-// longer than its review count, so the count alone cannot tell.
-func (r *Runner) openNextLocked(lane int) (loopNo int, opened, mine bool) {
+// short to ever reach, which would otherwise open loops forever.
+func (r *Runner) openNextLocked(lane int) (loopNo int, opened bool) {
 	ro := r.roll
 	loopNo = ro.next
 	if r.cfg.MaxLoops > 0 && loopNo > r.cfg.MaxLoops {
-		return 0, false, false
+		return 0, false
 	}
-	parts := 1
-	for _, n := range r.cfg.Split {
-		parts = max(parts, n)
+	if lane >= r.laneExitWidth() {
+		return 0, false
 	}
-	if lane >= r.perLoop()*parts && lane >= len(r.resume) {
-		return 0, false, false
+	// order locks pendingMu to consume r.resume, so it self-deadlocks
+	// here where nextFor already holds it. Consume the resume queue
+	// inline instead, under the lock held; only the first loop has one.
+	resume := r.resume
+	r.resume = nil
+	var order []string
+	if len(resume) > 0 {
+		order = resume
+	} else {
+		order = append([]string(nil), r.cfg.Reviews...)
+		// Same key construction as the sequential shuffle in loop.go: the
+		// prefix is fixed for the whole shuffle, so it is built once and
+		// only the per-step index is formatted, into a reused buffer.
+		// fmt.Sprintf per step boxed both ints through the format engine
+		// per review; the key bytes fed to drawIndex are identical, so a
+		// seeded run replays exactly. stackPass, not ResumeLoops+loopNo:
+		// the handoff count comes from disk, and the plain sum wraps at
+		// MaxInt to a negative pass whose shuffle disagrees with the
+		// sequential schedule.
+		keyPrefix := "shuffle\x00" + strconv.Itoa(r.stackPass(loopNo)) + "\x00"
+		keyBuf := make([]byte, 0, len(keyPrefix)+20)
+		for i := len(order) - 1; i > 0; i-- {
+			key := string(strconv.AppendInt(append(keyBuf[:0], keyPrefix...), int64(i), 10))
+			j := drawIndex(r.seed, key, i+1)
+			order[i], order[j] = order[j], order[i]
+		}
+		if n := r.cfg.MaxReviews; n > 0 && n < len(order) {
+			order = order[:n]
+		}
 	}
-	order := r.order(loopNo)
 	if len(order) == 0 {
-		return 0, false, false
+		return 0, false
 	}
 	jobs := max(r.cfg.Jobs, 1)
 	i := 0
 	for _, name := range order {
-		parts := r.cfg.Split[name]
+		// A negative count queues one copy like the absent 0 (the loop
+		// below runs max(parts, 1) times), so the item carries 0, not
+		// the raw negative: part/parts log lines would read "1/-3", and
+		// q.parts > 0 is the split discriminator runLane branches on.
+		// parseSplit bounds the flag path to >= 2; a Config built outside
+		// it can still carry the negative.
+		parts := max(r.cfg.Split[name], 0)
 		for part := range max(parts, 1) {
 			// Consecutive positions, so the copies of one pass land in
 			// different lanes and run side by side.
@@ -131,7 +160,100 @@ func (r *Runner) openNextLocked(lane int) (loopNo int, opened, mine bool) {
 	}
 	ro.open[loopNo] = &openLoop{left: i, start: r.now()}
 	ro.next++
-	return loopNo, true, slices.ContainsFunc(ro.queue, func(q laneItem) bool { return q.lane == lane })
+	return loopNo, true
+}
+
+// saturatingMul is a*b held at the largest int, for the lane gate widths
+// below: a split count from a Config built outside parseSplit (a handoff,
+// a test) can be past the point where the product wraps negative, and a
+// negative width reads as no lane alive at all. The flag path bounds both
+// factors (reviews in memory, splits at the --jobs ceiling), so this only
+// turns a wrapped gate into a saturated one. saturatingAdd is its sum form.
+func saturatingMul(a, b int) int {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	if a > int(^uint(0)>>1)/b {
+		return int(^uint(0) >> 1)
+	}
+	return a * b
+}
+
+func saturatingAdd(a, b int) int {
+	if b <= 0 {
+		return a
+	}
+	if a <= 0 {
+		return b
+	}
+	if a > int(^uint(0)>>1)-b {
+		return int(^uint(0) >> 1)
+	}
+	return a + b
+}
+
+// laneExitWidth is the widest loop left to open, in expanded (split) items:
+// the count of lanes that must stay alive because a later loop may give
+// them a slot. With several split reviews --max-reviews can leave a loop
+// holding any one of them, so the gate needs the widest split value, not
+// the first map order offered: a lane past that gate would exit before a
+// loop whose widest review reaches it. The resume remainder expands by
+// the same parts, for the same reason. Gate only: the queue itself assigns
+// by position%Jobs, so a wider gate starts no extra work.
+//
+// Caller holds pendingMu (nextFor does). The former laneGateWidth helper
+// re-acquired pendingMu itself and saturated perLoop*n by plain wrap,
+// which self-deadlocked here and could still wrap negative; its resume
+// term folded len(r.resume) unexpanded, which laneExitWidth supersedes.
+func (r *Runner) laneExitWidth() int {
+	perLoop := r.perLoop()
+	width := perLoop
+	for _, n := range r.cfg.Split {
+		if n > 1 {
+			if w := saturatingMul(perLoop, n); w > width {
+				width = w
+			}
+		}
+	}
+	resumeWidth := 0
+	for _, name := range r.resume {
+		resumeWidth = saturatingAdd(resumeWidth, max(r.cfg.Split[name], 1))
+	}
+	if resumeWidth > width {
+		width = resumeWidth
+	}
+	return width
+}
+
+// putBack returns a taken item to its scheduled slot and wakes the lanes,
+// so no taken item is lost from every loop count. The item leaves running
+// in the same locked section: left in both, Unfinished would count it twice
+// while the queue hands it out once. Its slot is its loop, then schedule
+// position lane+idx*Jobs -- the order queue holds and Unfinished promises
+// ("the ones not started, in scheduled order"), and a successor handed
+// Pending reads. Head of its lane's share alone would restore this lane's
+// order while scrambling the global one whenever another lane's queued
+// items sit between its neighbours. Only this lane takes its items, so no
+// other lane's items move.
+func (r *Runner) putBack(q laneItem) {
+	r.pendingMu.Lock()
+	ro := r.roll
+	if i := slices.Index(ro.running, q); i >= 0 {
+		ro.running = slices.Delete(ro.running, i, i+1)
+	}
+	jobs := max(r.cfg.Jobs, 1)
+	pos := q.lane + q.idx*jobs
+	at := len(ro.queue)
+	for i, queued := range ro.queue {
+		if queued.loop > q.loop || (queued.loop == q.loop && queued.lane+queued.idx*jobs > pos) {
+			at = i
+			break
+		}
+	}
+	ro.queue = slices.Insert(ro.queue, at, q)
+	close(ro.wake)
+	ro.wake = make(chan struct{})
+	r.pendingMu.Unlock()
 }
 
 // settle files one lane review's result against its loop and wakes the lanes
@@ -146,7 +268,9 @@ func (r *Runner) settle(q laneItem, res Result) {
 	if ol := ro.open[q.loop]; ol != nil {
 		ol.left--
 		if res.HaveLines {
-			ol.ins, ol.del, ol.lines = ol.ins+res.Ins, ol.del+res.Del, true
+			addBounded(&ol.ins, res.Ins)
+			addBounded(&ol.del, res.Del)
+			ol.lines = true
 		}
 	}
 	close(ro.wake)
@@ -162,7 +286,7 @@ func (r *Runner) endLoops(ctx context.Context) {
 	r.endMu.Lock()
 	defer r.endMu.Unlock()
 	for {
-		loopNo := r.Loops() + 1
+		loopNo := nextLoopNo(r.Loops())
 		r.pendingMu.Lock()
 		ol := r.roll.open[loopNo]
 		done := ol != nil && ol.left == 0
@@ -187,11 +311,11 @@ func (r *Runner) closeLoop(ctx context.Context, ol *openLoop) {
 		if r.cfg.Commit || r.cfg.Push {
 			r.runCommitStep(ctx)
 		}
-		r.mergeStep(ctx, r.Loops()+1)
+		r.mergeStep(ctx, nextLoopNo(r.Loops()))
 		r.mergeMu.Unlock()
 	}
 	r.loopMu.Lock()
-	r.loopCount++
+	r.loopCount = nextLoopNo(r.loopCount)
 	loops := r.loopCount
 	r.loopMu.Unlock()
 	ev := Event{Kind: EvLoopEnd, Dir: r.cfg.Dir, Loop: loops, Elapsed: max(r.now().Sub(ol.start), 0).Seconds()}
@@ -209,16 +333,23 @@ func (r *Runner) closeLoop(ctx context.Context, ol *openLoop) {
 // directory. Cache reuse depends on the agent and provider.
 func (r *Runner) runLane(ctx context.Context, wt *gitx.Worktree, lane int) {
 	for {
+		// One probe per attempt this lane actually starts, and none on the way
+		// out: asked before nextFor takes an item, a probe that spends the
+		// window leaves the queue untouched, so the item is handed over or
+		// counted by the drain below instead of sitting in running with no
+		// settle. nextFor then refuses it on the same flag.
+		r.checkUsageLimit(ctx)
+		if r.finish.Load() {
+			return // the probe just spent the window: nothing more starts
+		}
 		q, ok := r.nextFor(ctx, lane)
 		if !ok {
 			return
 		}
-		// One probe per attempt this lane actually starts, and none on the way
-		// out: asked first, a lane that is about to stop waits out the probe
-		// anyway, to learn there was nothing to stop.
-		r.checkUsageLimit(ctx)
 		if r.finish.Load() {
-			return // the probe just spent the window: this review must not start
+			// Another lane's probe tripped while this lane was taking.
+			r.putBack(q)
+			return
 		}
 		if q.parts > 0 {
 			r.settle(q, r.runSplitPart(ctx, wt, q))
@@ -334,7 +465,7 @@ func (r *Runner) runLanes(ctx context.Context) bool {
 	}
 	// A run that is ending on purpose counts its oldest unfinished loop as
 	// its last, the way a single loop cut short always was.
-	last := r.Loops() + 1
+	last := nextLoopNo(r.Loops())
 	r.pendingMu.Lock()
 	ol := r.roll.open[last]
 	delete(r.roll.open, last)

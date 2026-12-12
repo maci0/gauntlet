@@ -41,6 +41,22 @@ func probeTools() (map[string]string, func(string) bool) {
 	return found, have
 }
 
+// ratioLabel reports n of total installed, green only when every one is
+// present. An empty total (no agent defined, no helper in either class)
+// reads red, not green: 0 == 0 would claim a complete inventory of nothing,
+// and the red cell is the one asking why the class is empty.
+func ratioLabel(pal report.Palette, n, total int) string {
+	s := fmt.Sprintf("%d/%d", n, total)
+	switch {
+	case total > 0 && n == total:
+		return pal.Green(s)
+	case n > 0:
+		return pal.Yellow(s)
+	default:
+		return pal.Red(s)
+	}
+}
+
 // doctor reports which agent CLIs and helper tools are installed. It returns
 // exitFail when no agent can be launched at all, when the state root cannot be
 // written to, or when the report cannot be written.
@@ -66,15 +82,7 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 		return pal.Dim("✗")
 	}
 	ratio := func(n, total int) string {
-		s := fmt.Sprintf("%d/%d", n, total)
-		switch {
-		case n == total:
-			return pal.Green(s)
-		case n > 0:
-			return pal.Yellow(s)
-		default:
-			return pal.Red(s)
-		}
+		return ratioLabel(pal, n, total)
 	}
 
 	// Defined agents (the pi family, and anything in the state root's agents.json)
@@ -117,20 +125,26 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 	// git's floor is a documented requirement, and an older one fails every
 	// review with "unknown option: --end-of-options" rather than anything that
 	// names the cause. Report the version beside the tool that has one, only
-	// when git resolved: a missing git is already the line above.
+	// when git resolved: a missing git is already the line above. A resolved
+	// git whose --version probe prints nothing (it hangs past its deadline,
+	// exits without a line, or cannot start) is named unreadable rather than
+	// omitted: no line at all reads as a floor check that passed, and the
+	// first run then fails on the option error the floor exists to pre-empt.
 	if have("git") {
-		if line := gitx.Version(context.Background()); line != "" {
-			below, known := gitx.BelowFloor(line)
-			switch {
-			case known && below:
-				w.Printf("  %s %-24s %s\n", pal.Red("✗"), "git version",
-					pal.Red(line+" is older than "+gitx.MinVersion+", which every review needs"))
-			case known:
-				w.Printf("  %s %-24s %s\n", pal.Green("✓"), "git version", pal.Dim(line))
-			default:
-				w.Printf("  %s %-24s %s\n", pal.Yellow("✗"), "git version",
-					pal.Yellow("no version in "+strconv.Quote(line)))
-			}
+		line := gitx.Version(context.Background())
+		below, known := gitx.BelowFloor(line)
+		switch {
+		case line == "":
+			w.Printf("  %s %-24s %s\n", pal.Yellow("✗"), "git version",
+				pal.Yellow("no version read from git --version; floor "+gitx.MinVersion+" not checked"))
+		case known && below:
+			w.Printf("  %s %-24s %s\n", pal.Red("✗"), "git version",
+				pal.Red(line+" is older than "+gitx.MinVersion+", which every review needs"))
+		case known:
+			w.Printf("  %s %-24s %s\n", pal.Green("✓"), "git version", pal.Dim(line))
+		default:
+			w.Printf("  %s %-24s %s\n", pal.Yellow("✗"), "git version",
+				pal.Yellow("no version in "+strconv.Quote(line)))
 		}
 	}
 

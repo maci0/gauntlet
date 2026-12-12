@@ -18,8 +18,13 @@ type Status struct {
 	// Journals is how many event streams are under runs/. It is the
 	// irreplaceable count: the index is derived from these files.
 	Journals int
-	// Rows is how many summaries index.jsonl can answer with, whether or not
-	// they name a journal still on disk.
+	// Rows is how many distinct runs index.jsonl can answer with, whether
+	// or not they name a journal still on disk. A second row for one run
+	// (a Close retried after a crash, a backup restored over a live tree)
+	// is one run held twice, not two rows: Recent dedupes by run id, so a
+	// line count would report rows no listing can show and inflate the
+	// fallback total pageRuns sizes a page from. Id-less rows count:
+	// Recent can answer with them, they just cannot be matched.
 	Rows int
 	// Disagreed is how many runs the two copies tell apart: a journal the
 	// index does not name (a crash between the last Flush and Close, or a
@@ -52,42 +57,58 @@ func Inspect() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	rows, err := readAllIndex()
-	if err != nil {
+	// Inspect needs only run ids, so it streams them instead of parking
+	// every Summary this process built from the whole index.
+	var namedIDs []string
+	var idless int
+	if err := scanIndex(func(s Summary) bool {
+		if s.RunID == "" {
+			idless++
+		} else {
+			namedIDs = append(namedIDs, s.RunID)
+		}
+		return true
+	}); err != nil {
 		return Status{}, err
+	}
+	// A scan parks its ids in the same cache a full read would, so the
+	// listing after an Inspect does not rescan for the duplicate check.
+	if len(namedIDs) > 0 {
+		cacheIndexIDs(namedIDs)
 	}
 	held, err := listQuarantined()
 	if err != nil {
 		return Status{}, err
 	}
 
+	// One map serves both sides of the disagreement check: a journal id is
+	// present, an index id is named. Building both and a third for the
+	// orphans paid two allocations and a second walk over the ids the first
+	// walk had just inserted, on a report doctor and runs share.
 	present := make(map[string]struct{}, len(journals))
 	for _, j := range journals {
 		present[j.id] = struct{}{}
 	}
 	var st Status
-	for _, r := range rows {
-		if r.RunID == "" {
-			// A row with no id cannot be matched to a journal either way;
-			// it is a line the writer could not close, not a disagreement.
+	orphanCount := 0
+	named := make(map[string]struct{}, len(namedIDs))
+	for _, id := range namedIDs {
+		if _, dup := named[id]; dup {
 			continue
 		}
-		if _, ok := present[r.RunID]; !ok {
-			st.Disagreed++
+		named[id] = struct{}{}
+		if _, ok := present[id]; !ok {
+			orphanCount++
 		}
 	}
-	named := make(map[string]struct{}, len(rows))
-	for _, r := range rows {
-		if r.RunID != "" {
-			named[r.RunID] = struct{}{}
-		}
-	}
+	st.Disagreed += orphanCount
 	for _, j := range journals {
 		if _, ok := named[j.id]; !ok {
 			st.Disagreed++
 		}
 	}
-	st.Journals, st.Rows, st.Pruned = len(journals), len(rows), len(held)
+	st.Journals, st.Pruned = len(journals), len(held)
+	st.Rows = len(named) + idless
 	for _, j := range journals {
 		if truncated(j.path) {
 			st.Truncated++

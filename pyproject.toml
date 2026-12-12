@@ -20,23 +20,36 @@ requires-python = ">=3.11"
 target-version = "py311"
 line-length = 100
 src = ["scripts"]
+preview = true
 
 [tool.ruff.lint]
 # Every category the scripts under scripts/ already pass, plus pycodestyle errors at
 # 100 columns and bandit. Defaults were E4/E7/E9/F only.
 #
-# Two of ruff's categories are deliberately absent, so the omission reads as
-# a decision rather than an oversight. `COM` is trailing-comma and whitespace
-# around it, which `ruff format` already settles; enabling both gives two
-# tools an opinion about the same line. `T20` bans `print`, and printing is
-# what the scripts are for. `DOC` is the one category left off without
-# being named here: it only exists under ruff's preview flag, and a stable
-# check must not depend on rules the tool still marks unstable.
+# One rule is deliberately absent, so the omission reads as a decision
+# rather than an oversight: `T201` bans `print`, and printing is what the
+# scripts are for. Its siblings `T100` (debugger) and `T203` (p-print)
+# run: a breakpoint or a pretty-print left in a script is a defect, not
+# output. `DOC` (pydoclint) only exists under ruff's preview flag,
+# but the two scripts now document their returns and raises and pass every
+# preview rule except the two named in `ignore` below, so `preview` is set
+# and `DOC` runs beside the stable set. Until preview was enabled the
+# category was silently off, and undocumented returns and raised
+# SystemExits merged without a name.
+#
+# `COM` is enabled: `ruff format` does not settle it, because at 100 columns
+# it reflows a long call one argument per line and drops the trailing comma
+# that layout implies, so COM812 fired on six multi-line calls format had
+# left alone. With COM on, the comma is what keeps format's one-per-line
+# layout in place rather than a second opinion about it.
 #
 # `AIR`, `DJ`, `NPY`, and `PD` stay even though nothing here imports Airflow,
 # Django, NumPy, or pandas. All pass today, and a rule with no site to fire
 # on costs nothing while a later import of any of them would otherwise land
-# with no check on it.
+# with no check on it. The one remaining flake8-print rule beyond the two
+# siblings and T10 above is T201, the print ban this comment opens with:
+# `--select ALL` minus T201 passes on this tree, so no other rule waits
+# off behind an unlisted prefix.
 select = [
     "A",
     "AIR",
@@ -47,9 +60,11 @@ select = [
     "BLE",
     "C4",
     "C90",
+    "COM",
     "CPY",
     "D",
     "DJ",
+    "DOC",
     "DTZ",
     "E",
     "EM",
@@ -87,7 +102,9 @@ select = [
     "SIM",
     "SLF",
     "SLOT",
+    "T100",
     "T10",
+    "T203",
     "TC",
     "TD",
     "TID",
@@ -113,11 +130,23 @@ ignore = [
 notice-rgx = 'Copyright \(C\) \d{4} Marcel W\. Wysocki'
 
 [tool.ruff.lint.per-file-ignores]
-# argv-form subprocess of `go` and the binary this script just built.
-"scripts/suggest-calibrate.py" = ["S603"]
+# main's locals are the pooled totals and per-directory means it prints;
+# the subprocess is `make build` and the binary this script just built, run
+# argv-form.
+"scripts/suggest-calibrate.py" = ["PLR0914", "S404", "S603"]
 
 [tool.ty.environment]
 python-version = "3.11"
 
 [tool.ty.src]
 include = ["scripts"]
+
+[tool.ty.rules]
+# Every ty rule at error, not the default mix (110 error, 33 warn, 20
+# ignore): a warn scrolls by in CI and an ignore never fires, so a defect
+# class like division-by-zero or an unsound JSON assignment merged silently.
+# The tree passes all of them; a rule ty adds later starts at error too,
+# rather than sitting off until somebody reports it. The JSON boundaries
+# in suggest-calibrate.py narrow with isinstance before assignment, which
+# is what unsound-assignment and unsound-return ask for.
+all = "error"

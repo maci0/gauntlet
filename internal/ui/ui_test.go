@@ -120,6 +120,120 @@ func TestCompletedDashboardFreezesClock(t *testing.T) {
 	}
 }
 
+// TestAggregateRateSumsInLaneOrder pins the sum itself, not only its bits on
+// one event replay: every lane's rate enters exactly once, in laneOrd order,
+// starting from +0. The witness is two half-ulp lanes after 1.0: 1.0 + 2^-53
+// rounds back to 1.0 twice over, so the lane-order sum is 1.0, while a map
+// iteration that meets the halves first sums them to one ulp and lands on
+// 1+2^-52. Go randomizes map order, so that fault fails in a run of runs;
+// the lane-order assertion itself is deterministic. The replay test below
+// checks the same order through events; this one names it directly, so a
+// failure says which contract broke.
+func TestAggregateRateSumsInLaneOrder(t *testing.T) {
+	halfUlp := math.Ldexp(1, -53)
+	m := &model{
+		lanes: map[string]*laneState{
+			"a": {tokenRate: 1.0},
+			"b": {tokenRate: halfUlp},
+			"c": {tokenRate: halfUlp},
+		},
+		laneOrd: []string{"a", "b", "c"},
+	}
+	want := (0.0 + 1.0) + halfUlp + halfUlp
+	if got := m.aggregateRate(); math.Float64bits(got) != math.Float64bits(want) {
+		t.Fatalf("aggregateRate bits = %#x, want %#x (1.0 in lane order, halves absorbed)", math.Float64bits(got), math.Float64bits(want))
+	}
+	// A lane added after the existing lanes lands last: laneOrd is the order,
+	// not map order, so appending d continues the same sum (still 1.0 here).
+	m.lanes["d"] = &laneState{tokenRate: halfUlp}
+	m.laneOrd = append(m.laneOrd, "d")
+	if got, want2 := m.aggregateRate(), want+halfUlp; math.Float64bits(got) != math.Float64bits(want2) {
+		t.Fatalf("aggregateRate after append bits = %#x, want %#x", math.Float64bits(got), math.Float64bits(want2))
+	}
+}
+
+// TestAggregateRateMatchesLaneOrderReferenceEveryLane pins the banded
+// reduction against its one-thread reference on every lane: the sum starts
+// at +0 and adds each lane's rate in laneOrd order, compared as integer
+// bits, sign of zero included. A pair of cases alone cannot tell a
+// reassociated sum from the sequential one when their witnesses coincide,
+// and a lane dropped or visited twice shifts the bits the same way a
+// regrouped sum does. The reference is the loop the contract names written
+// out here, so a change that sums lanes in another order, skips a lane, or
+// starts from a lane's value fails on at least one case.
+func TestAggregateRateMatchesLaneOrderReferenceEveryLane(t *testing.T) {
+	halfUlp := math.Ldexp(1, -53)
+	negZero := math.Copysign(0, -1)
+	cases := []struct {
+		name  string
+		rates []float64
+	}{
+		{"empty", nil},
+		{"one lane", []float64{1.5}},
+		{"short batch", []float64{halfUlp, 1.0}},
+		{"halves after one", []float64{1.0, halfUlp, halfUlp}},
+		{"halves before one", []float64{halfUlp, halfUlp, 1.0}},
+		{"signed zeros", []float64{negZero, 0.0, negZero}},
+		{"cancelling pair", []float64{1.0, -1.0, halfUlp}},
+		{"many lanes", []float64{1e16, 1.0, -1e16, halfUlp, 2.5, -2.5}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &model{lanes: map[string]*laneState{}, laneOrd: make([]string, len(tc.rates))}
+			want := 0.0
+			for i, rate := range tc.rates {
+				key := fmt.Sprintf("lane-%d", i)
+				m.lanes[key] = &laneState{tokenRate: rate}
+				m.laneOrd[i] = key
+				want += rate
+			}
+			if got := m.aggregateRate(); math.Float64bits(got) != math.Float64bits(want) {
+				t.Fatalf("aggregateRate bits = %#x, want %#x (sequential sum from +0 in lane order)", math.Float64bits(got), math.Float64bits(want))
+			}
+		})
+	}
+}
+
+// TestSampleRateSmoothsByBits pins the per-lane smoothing against its scalar
+// reference: tokenRate is the prev-weighted old rate plus the new-weighted
+// sample rate, compared as integer bits. TestUsageRateReplay pins that sum
+// only at 200/300, where fused and unfused forms coincide at exactly 240, and
+// TestLiveTokenRateIsMeasuredNotInvented checks only the 200..300 interval,
+// so a drifted weight or an FMA contraction on a level with FMA would pass
+// both while changing every replayed rate by an ulp. The reference writes
+// the contract weights literally below, not the constants it pins, so a
+// drift in either constant fails here; it writes the two products out
+// separately, the unfused form the shipped baseline (GOAMD64 v1, no FMA)
+// produces; each witness also separates that form from
+// a fused multiply-add on one side, so the pin fails on either fault. prev
+// is seeded directly and rate arrives as an integer token delta over one
+// second, a report a usage stream can carry.
+func TestSampleRateSmoothsByBits(t *testing.T) {
+	base := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		prev, rate float64
+	}{
+		{"demo replay", 200, 300},
+		{"fma witness 1498", 1498.201, 239},
+		{"fma witness 828", 828.038, 969},
+		{"fma witness 1135", 1135.073, 1473},
+		{"fma witness 1627", 1627.841, 1110},
+		{"fma witness 837", 837.075, 1938},
+		{"fma witness 1729", 1729.413, 504},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := &laneState{tokenRate: tc.prev, lastTokens: int(tc.prev), lastAt: base}
+			l.sampleRate(int(tc.prev)+int(tc.rate), base.Add(time.Second))
+			a, b := 0.6*tc.prev, 0.4*tc.rate
+			want := a + b
+			if got := l.tokenRate; math.Float64bits(got) != math.Float64bits(want) {
+				t.Fatalf("tokenRate bits = %#x (%v), want %#x (%v)", math.Float64bits(got), got, math.Float64bits(want), want)
+			}
+		})
+	}
+}
+
 // The live rate is a sum of per-lane rates, so the same event sequence used
 // to land on a different float depending on the order the lanes came back in.
 // Lane order fixes that, and the check is on the bits: an equal-looking rate
@@ -300,6 +414,7 @@ func TestMinimalViewCountsSkips(t *testing.T) {
 var (
 	moreReviewsRe = regexp.MustCompile(`\+(\d+) more`)
 	moreAgentsRe  = regexp.MustCompile(`\+(\d+) more agents`)
+	helpKeyRe     = regexp.MustCompile(`(?m)^\s*m\s`)
 )
 
 // titleRoom is the row width a panel title is asserted against when the test
@@ -503,6 +618,29 @@ func TestReviewEndWithoutDurationDoesNotKeepTheLast(t *testing.T) {
 		if m.agentTime != 92*time.Second {
 			t.Fatalf("elapsed %v: agent time = %v, want the 92s already recorded", elapsed, m.agentTime)
 		}
+	}
+}
+
+// The footer's average rate divides the tokens from ends that carried a
+// usable elapsed by the seconds those ends recorded. Tokens from an end
+// with no usable duration have no seconds behind them, so they must not
+// ride the timed denominator and inflate the average.
+func TestFooterAvgRateUsesTimedTokensOnly(t *testing.T) {
+	base := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
+	m := newModel(demoConfig())
+	m.apply(runner.Event{Kind: runner.EvReviewEnd, Review: "sec-review",
+		Agent: "claude", Status: runner.StatusOK, Elapsed: 20, Tokens: 100, Time: base})
+	m.apply(runner.Event{Kind: runner.EvReviewEnd, Review: "doc-review",
+		Agent: "claude", Status: runner.StatusOK, Tokens: 900, Time: base})
+	if m.timedTokens != 100 {
+		t.Fatalf("timedTokens = %d, want 100", m.timedTokens)
+	}
+	footer := stripANSI(strings.Join(m.footerReadings(), "|"))
+	if !strings.Contains(footer, "~5.0 tok/s avg") {
+		t.Fatalf("footer avg rate = %q, want timed share only (~5.0 tok/s avg)", footer)
+	}
+	if strings.Contains(footer, "~50 tok/s avg") || strings.Contains(footer, "~50.0 tok/s avg") {
+		t.Fatalf("footer avg rate counted untimed tokens: %q", footer)
 	}
 }
 
@@ -909,6 +1047,8 @@ func TestChartMatchesTheCellByCellForm(t *testing.T) {
 // way. A step that drifted would draw a magnitude in a color that means
 // something else.
 func TestHeatIndexNamesTheRampStep(t *testing.T) {
+	// TestHeatIndexPinsEveryBand below pins the cuts themselves; this
+	// agreement check alone passed a drifted cut that moved a band.
 	for _, f := range []float64{
 		math.NaN(), 0, 0.02, 0.021, 0.1, 0.249, 0.25, 0.4, 0.5,
 		0.6, 0.72, 0.8, 0.88, 0.9, 1,
@@ -925,6 +1065,49 @@ func TestHeatIndexNamesTheRampStep(t *testing.T) {
 	// end, so the table's extra row has to be that same step.
 	if track := chartGlyphTable()[len(heatSteps)]; track[brailleSuffix[1]] != chartGlyphTable()[0][brailleSuffix[1]] {
 		t.Fatal("the unlit baseline is not drawn in the ramp's cold end")
+	}
+}
+
+// TestHeatIndexPinsEveryBand pins each heatBands cut as integer bits, at
+// the cut and one ulp either side. The cold end is f <= first cut; each
+// later cut opens its step when f is not < the cut. Reference cuts are
+// literal here, not read from heatBands, so a drift fails on bits alone.
+func TestHeatIndexPinsEveryBand(t *testing.T) {
+	cuts := []float64{0.02, 0.25, 0.5, 0.72, 0.88}
+	for i, cut := range cuts {
+		below := math.Float64frombits(math.Float64bits(cut) - 1)
+		above := math.Float64frombits(math.Float64bits(cut) + 1)
+		atWant := i
+		if i > 0 {
+			atWant = i + 1
+		}
+		if atWant > len(heatSteps)-1 {
+			atWant = len(heatSteps) - 1
+		}
+		aboveWant := min(i+1, len(heatSteps)-1)
+		if got := heatIndex(below); got != i {
+			t.Errorf("heatIndex(one ulp below %v) = %d, want %d", cut, got, i)
+		}
+		if got := heatIndex(cut); got != atWant {
+			t.Errorf("heatIndex(%v) = %d, want %d", cut, got, atWant)
+		}
+		if got := heatIndex(above); got != aboveWant {
+			t.Errorf("heatIndex(one ulp above %v) = %d, want %d", cut, got, aboveWant)
+		}
+		for _, f := range []float64{below, cut, above} {
+			if got, want := heatColor(f), heatSteps[heatIndex(f)]; got != lipgloss.TerminalColor(want) {
+				t.Errorf("heatColor(%v) diverged from heatIndex step", f)
+			}
+		}
+	}
+	if got := heatIndex(math.NaN()); got != 0 {
+		t.Errorf("heatIndex(NaN) = %d, want 0", got)
+	}
+	if got := heatIndex(math.Inf(-1)); got != 0 {
+		t.Errorf("heatIndex(-Inf) = %d, want 0", got)
+	}
+	if got := heatIndex(math.Inf(1)); got != len(heatSteps)-1 {
+		t.Errorf("heatIndex(+Inf) = %d, want %d", got, len(heatSteps)-1)
 	}
 }
 
@@ -978,6 +1161,125 @@ func TestSetMonochromeRebuildsChartGlyphs(t *testing.T) {
 	}
 }
 
+// TestMeterRoundsByBitsAtEveryBoundary pins the meter's filled count
+// against its scalar reference int(clamp01(frac)*w+0.5) at every rounding
+// boundary for every width the dashboard draws, one ulp either side.
+// 0.5 is the only case the existing meter test checks, where truncation
+// and rounding coincide; at a boundary the two differ by a whole cell,
+// and a reciprocal rewrite (frac*(1/w)*w) or a dropped +0.5 passes the
+// 0.5 case while shifting every boundary cell. The reference writes the
+// contract formula out literally, so a drift in the rounding fails here.
+func TestMeterRoundsByBitsAtEveryBoundary(t *testing.T) {
+	for _, w := range []int{3, 6, 8, 10, 12} {
+		for k := 1; k < w; k++ {
+			x := (float64(k) - 0.5) / float64(w)
+			for _, v := range []float64{
+				math.Nextafter(x, math.Inf(-1)), x, math.Nextafter(x, math.Inf(1)),
+			} {
+				want := min(max(int(v*float64(w)+0.5), 0), w)
+				got := strings.Count(stripANSI(meter(v, w, cGreen)), "▰")
+				if got != want {
+					t.Errorf("w=%d k=%d frac bits=%#x: meter filled %d, want %d (int(frac*w+0.5))", w, k, math.Float64bits(v), got, want)
+				}
+			}
+		}
+	}
+	// Out-of-range and special fractions saturate through clamp01 before
+	// the rounding: -Inf, +Inf, and a subnormal all read as their clamped
+	// endpoints, NaN as empty.
+	for _, tc := range []struct {
+		frac float64
+		want int
+	}{
+		{math.Inf(1), 10}, {math.Inf(-1), 0}, {math.SmallestNonzeroFloat64, 0},
+		{math.Copysign(0, -1), 0}, {1 - math.Ldexp(1, -53), 10},
+	} {
+		if got := strings.Count(stripANSI(meter(tc.frac, 10, cGreen)), "▰"); got != tc.want {
+			t.Errorf("meter(%v, 10) filled %d, want %d", tc.frac, got, tc.want)
+		}
+	}
+}
+
+// TestTailColsByBitsPinsWindowPeakAndCleaning pins tailCols lane by lane
+// as integer bits over random-adjacent values and every special: the
+// window is the last w samples, zero-padded left, non-finite and negative
+// cleaned to 0 (a -0 sample passes through, and draws the same baseline
+// through clamp01), peak the largest finite positive in-window sample
+// floored at 1. Existing cases pin one column each; a drift that left a
+// cleaned sample at -0, kept +Inf as peak, or padded with the oldest
+// sample instead of 0 passes them while changing every replayed chart.
+func TestTailColsByBitsPinsWindowPeakAndCleaning(t *testing.T) {
+	negZero := math.Copysign(0, -1)
+	cases := []struct {
+		name string
+		vals []float64
+		w    int
+		want []float64
+		peak float64
+	}{
+		{"short batch padded left", []float64{2.5}, 4, []float64{0, 0, 0, 2.5}, 2.5},
+		{"signed zeros", []float64{negZero, 0.0, negZero}, 3, []float64{negZero, 0.0, negZero}, 1},
+		{"all specials", []float64{math.NaN(), math.Inf(1), math.Inf(-1), -5, 1.5}, 5, []float64{0, 0, 0, 0, 1.5}, 1.5},
+		{"subnormal peak", []float64{math.SmallestNonzeroFloat64, 3.5}, 2, []float64{math.SmallestNonzeroFloat64, 3.5}, 3.5},
+		{"peak outside window ignored", []float64{1e16, 1.0, -1e16, 2.5}, 3, []float64{1.0, 0, 2.5}, 2.5},
+		{"empty", nil, 3, []float64{0, 0, 0}, 1},
+		{"negative only floors peak at 1", []float64{-2, -1}, 2, []float64{0, 0}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cols, peak := tailCols(tc.vals, tc.w)
+			if len(cols) != len(tc.want) {
+				t.Fatalf("tailCols len = %d, want %d", len(cols), len(tc.want))
+			}
+			for i, want := range tc.want {
+				if math.Float64bits(cols[i]) != math.Float64bits(want) {
+					t.Fatalf("tailCols[%d] bits = %#x (%v), want %#x (%v)", i, math.Float64bits(cols[i]), cols[i], math.Float64bits(want), want)
+				}
+			}
+			if math.Float64bits(peak) != math.Float64bits(tc.peak) {
+				t.Fatalf("tailCols peak bits = %#x (%v), want %#x (%v)", math.Float64bits(peak), peak, math.Float64bits(tc.peak), tc.peak)
+			}
+		})
+	}
+}
+
+// TestChartLevelByBitsAtIntegerLevels pins the chart's per-column level
+// chain (frac = clamp01(sample/peak); level = frac*dotH; lit from
+// Ceil(rowBase-level)) at exact integer levels, where a reassociated
+// (1-frac)*dotH form or a reciprocal division differs by one sub-row:
+// the cell-by-cell chart test's sine series never lands a level exactly
+// on an integer with dotH=20. A sample/peak of 7/12 at dotH=12 is a verified witness: division
+// gives frac one ulp above the reciprocal-multiply form, and the lit
+// count differs by one sub-row. Compared byte-for-byte against chartCellByCell,
+// which writes the contract form per cell.
+func TestChartLevelByBitsAtIntegerLevels(t *testing.T) {
+	r := lipgloss.DefaultRenderer()
+	prev := r.ColorProfile()
+	t.Cleanup(func() {
+		r.SetColorProfile(prev)
+		chartGlyphs.Store(nil)
+	})
+	r.SetColorProfile(termenv.TrueColor)
+	chartGlyphs.Store(nil)
+
+	vals := []float64{20, 17, 19, 14, 0.02 * 20, 19}
+	for _, tc := range []struct {
+		name string
+		vals []float64
+		w, h int
+	}{
+		{"integer levels dotH 20", vals, 6, 5},
+		{"reciprocal witness 7/12", []float64{12, 7}, 2, 3},
+		{"reciprocal witness peak sample", []float64{7, 35}, 2, 5},
+		{"integer levels dotH 8", []float64{8, 7, 6, 5, 4, 3, 2, 1}, 8, 2},
+		{"integer levels dotH 12", []float64{12, 10.2, 10.199, 0.85 * 12}, 4, 3},
+	} {
+		if got, want := chart(tc.vals, tc.w, tc.h), chartCellByCell(tc.vals, tc.w, tc.h); got != want {
+			t.Errorf("%s: chart diverged from its cell-by-cell form:\ngot  %q\nwant %q", tc.name, got, want)
+		}
+	}
+}
+
 func TestMeterShowsUnlitRemainder(t *testing.T) {
 	got := stripANSI(meter(0.5, 10, cGreen))
 	if strings.Count(got, "▰") != 5 || strings.Count(got, "▱") != 5 {
@@ -1014,6 +1316,15 @@ func TestBoundedTokenRefusesImplausibleFigures(t *testing.T) {
 	if total != 1<<40 {
 		t.Fatalf("saturated total = %d, want %d", total, 1<<40)
 	}
+	// A hostile total past the bound saturates to it rather than folding
+	// through int64 to a negative: at int64's edge the sum wrapped, and
+	// min kept the wrap.
+	if got := boundedToken(math.MaxInt, 1); got != 1<<40 {
+		t.Fatalf("boundedToken(MaxInt, 1) = %d, want saturated %d", got, 1<<40)
+	}
+	if got := boundedToken(-5, 10); got != 10 {
+		t.Fatalf("boundedToken(-5, 10) = %d, want 10", got)
+	}
 }
 
 func TestClamp01HandlesNaNAndBounds(t *testing.T) {
@@ -1046,6 +1357,23 @@ func TestFmtRateSpecialValues(t *testing.T) {
 	if got := fmtRate(1500); got != "1.5k" {
 		t.Fatalf("fmtRate(1500) = %q, want 1.5k", got)
 	}
+	// 999.9 rounds to 1000 at %.0f: the unitless "1000" beside the "1.5k"
+	// branch reads as two magnitudes for one scale. The k branch opens
+	// where %0f would round up to it.
+	if got := fmtRate(999.9); got != "1.0k" {
+		t.Fatalf("fmtRate(999.9) = %q, want 1.0k", got)
+	}
+	if got := fmtRate(999.4); got != "999" {
+		t.Fatalf("fmtRate(999.4) = %q, want 999", got)
+	}
+	// A positive rate under 0.05 is not a measured zero: "0.0" at %.1f
+	// read as the run idling when it was merely slow.
+	if got := fmtRate(0.04); got != "<0.1" {
+		t.Fatalf("fmtRate(0.04) = %q, want <0.1", got)
+	}
+	if got := fmtRate(0.06); got != "0.1" {
+		t.Fatalf("fmtRate(0.06) = %q, want 0.1", got)
+	}
 }
 
 func TestTailColsIgnoresNaN(t *testing.T) {
@@ -1055,6 +1383,117 @@ func TestTailColsIgnoresNaN(t *testing.T) {
 	}
 	if len(cols) != 3 {
 		t.Fatalf("tailCols len = %d, want 3", len(cols))
+	}
+	if cols[1] != 0 {
+		t.Fatalf("tailCols NaN column = %v, want 0 drawn for an unmeasurable sample", cols[1])
+	}
+}
+
+// An infinite sample raised no peak but stayed in its column, where
+// clamp01(+Inf/peak) is full height: the chart drew an unmeasurable spike
+// at the live edge as the run's peak. A negative sample, which no rate
+// can be, drew the same empty its zero baseline already states.
+func TestTailColsCarriesNonFiniteAndNegativeAsZero(t *testing.T) {
+	cols, peak := tailCols([]float64{1, math.Inf(1), -5}, 3)
+	if peak != 1 {
+		t.Fatalf("tailCols peak with Inf = %v, want 1", peak)
+	}
+	if cols[1] != 0 {
+		t.Fatalf("tailCols Inf column = %v, want 0", cols[1])
+	}
+	if cols[2] != 0 {
+		t.Fatalf("tailCols negative column = %v, want 0", cols[2])
+	}
+	// The finite column is the peak and draws full; the infinite one's
+	// column draws the baseline. Before the fix both drew full.
+	if got := stripANSI(chart([]float64{1, math.Inf(1)}, 2, 1)); got != "⣿⣀" {
+		t.Fatalf("chart for [1, Inf] = %q, want %q", got, "⣿⣀")
+	}
+}
+
+func TestAppendRingEmptyCap(t *testing.T) {
+	if got := appendRing(nil, 1, 0); len(got) != 0 {
+		t.Fatalf("appendRing(nil, 1, 0) = %v, want empty", got)
+	}
+	if got := appendRing([]float64{1, 2}, 3, -1); len(got) != 0 {
+		t.Fatalf("appendRing(..., -1) = %v, want empty", got)
+	}
+	// At capacity the oldest sample is dropped, never appended past the cap:
+	// the ring feeds a chart one column per sample, so a longer slice would
+	// draw a stale window while the newest reading never reaches the edge.
+	vals := []float64{1, 2}
+	if got := appendRing(vals, 3, 2); !slices.Equal(got, []float64{2, 3}) {
+		t.Fatalf("appendRing at cap = %v, want [2 3]", got)
+	}
+	if got := appendRing([]float64{1}, 2, 2); !slices.Equal(got, []float64{1, 2}) {
+		t.Fatalf("appendRing below cap = %v, want [1 2]", got)
+	}
+}
+
+// sampleActivity turns the lines seen since the last tick into per-second
+// rates on the model and each lane, then clears the pending counts so the
+// next tick measures only its own interval. A skipped clear would double
+// every later rate; a skipped sample would leave the sparkline flat.
+func TestSampleActivityFoldsPendingRatesOnce(t *testing.T) {
+	m := newModel(demoConfig())
+	start := demoConfig().Started
+	m.now, m.lastSample = start.Add(2*time.Second), start
+	m.pendingRate = 10
+	l := m.lane("claude")
+	l.pending = 6
+	m.sampleActivity()
+	if want := float64(5); m.activity[len(m.activity)-1] != want {
+		t.Fatalf("activity sample = %v, want %v (10 lines over 2s)", m.activity, want)
+	}
+	if m.pendingRate != 0 || l.pending != 0 {
+		t.Fatalf("pending not cleared: model %v lane %v", m.pendingRate, l.pending)
+	}
+	if l.lineRate != 3 {
+		t.Fatalf("lane rate = %v, want 3 (6 lines over 2s)", l.lineRate)
+	}
+	if !slices.Equal(l.lines, []float64{3}) {
+		t.Fatalf("lane samples = %v, want [3]", l.lines)
+	}
+	// A tick inside the 0.2s floor holds its count for the next sample
+	// rather than dividing by a near-zero interval.
+	m.now = m.lastSample.Add(100 * time.Millisecond)
+	m.pendingRate = 4
+	m.sampleActivity()
+	if m.pendingRate != 4 {
+		t.Fatalf("a too-soon tick consumed the pending count: %v", m.pendingRate)
+	}
+	// A backwards clock re-anchors instead of folding a negative rate.
+	m.now = m.lastSample.Add(-time.Second)
+	m.sampleActivity()
+	if m.lastSample != m.now || m.pendingRate != 4 {
+		t.Fatalf("backwards tick: lastSample %v pending %v, want re-anchored with count kept", m.lastSample, m.pendingRate)
+	}
+}
+
+// The tick path is what keeps the dashboard's clocks and rates moving: a
+// tick after done must not reschedule or re-sample, and Init must arm the
+// first tick, so a dead Init branch would freeze every dashboard at its
+// opening frame while each View test still passed.
+func TestTickAndInitArmTheRedrawLoop(t *testing.T) {
+	if tick() == nil {
+		t.Fatal("tick() returned no command: the dashboard would never redraw")
+	}
+	m := newModel(demoConfig())
+	if m.Init() == nil {
+		t.Fatal("Init returned no command: no first tick is ever armed")
+	}
+	now := demoConfig().Started.Add(90 * time.Second)
+	updated, cmd := m.Update(tickMsg(now))
+	if cmd == nil {
+		t.Fatal("a live tick returned no follow-up command: the redraw loop stops")
+	}
+	if updated.(*model).now != now {
+		t.Fatalf("a live tick did not stamp the frame time: %v", updated.(*model).now)
+	}
+	doneM := newModel(demoConfig())
+	doneM.done = true
+	if _, cmd := doneM.Update(tickMsg(now)); cmd != nil {
+		t.Fatalf("a tick after done rescheduled: %v", cmd)
 	}
 }
 
@@ -1139,6 +1578,63 @@ func TestClipKeepsVisibleWidth(t *testing.T) {
 	}
 	if got := clip("abcdefghij", 4); strings.Contains(got, "\x1b") {
 		t.Errorf("clip appended an escape to plain text: %q", got)
+	}
+}
+
+// escapeEnd decides where a zero-width token ends, so a wrong end either
+// counts escape bytes as visible columns (cellWidth overstates, the frame
+// clips a title it had room for) or swallows the first visible byte after
+// the sequence. Pinned directly, plus the visible-byte check at clip.
+func TestEscapeEndAndClipKeepVisibleBytesAfterEscapes(t *testing.T) {
+	for _, c := range []struct {
+		s    string
+		want int
+	}{
+		{"\x1b", 1},
+		{"\x1b[31m", 5},
+		{"\x1b[31", 4},
+		{"\x1b]8;;http://x\x07link", 14},
+		{"\x1b]8;;x\x1b\\link", 6},
+		{"\x1b]unterminated", 14},
+		{"\x1bMabc", 2},
+	} {
+		if got := escapeEnd(c.s, 0); got != c.want {
+			t.Errorf("escapeEnd(%q, 0) = %d, want %d", c.s, got, c.want)
+		}
+	}
+	if got := cellWidth("\x1b]8;;http://x\x07ab\x1b]8;;\x07"); got != 2 {
+		t.Errorf("cellWidth(OSC link) = %d, want 2", got)
+	}
+	if got := cellWidth("\x1b[31mab\x1b[0m"); got != 2 {
+		t.Errorf("cellWidth(CSI) = %d, want 2", got)
+	}
+	// cellWidthUpTo counts a fitting string whole and answers one past the
+	// budget for one that does not, on styled and wide text alike: the cut
+	// tests read only that answer, so a string past the budget must never
+	// report a fitting width.
+	for _, c := range []struct {
+		s    string
+		w    int
+		want int
+	}{
+		{"abc", 3, 3},
+		{"abc", 5, 3},
+		{"abcdef", 3, 4},
+		{"\x1b[31mab\x1b[0m", 2, 2},
+		{"\x1b[31mabcdef\x1b[0m", 3, 4},
+		{"認証認証", 5, 8},
+		{"認証認証", 8, 8},
+		{"認証認証", 10, 8},
+		{"abcdef認証", 3, 4},
+		{"ab認証", 6, 6},
+	} {
+		if got, want := cellWidthUpTo(c.s, c.w), c.want; got != want {
+			t.Errorf("cellWidthUpTo(%q, %d) = %d, want %d", c.s, c.w, got, want)
+		}
+	}
+	// clip closes a styled run it cut, so the reset follows the visible bytes.
+	if got := clip("\x1bMabcdef", 3); got != "\x1bMabc\x1b[0m" {
+		t.Errorf("clip(ESC M abcdef, 3) = %q, want the escape plus three visible bytes plus reset", got)
 	}
 }
 
@@ -1492,6 +1988,14 @@ func TestMetersCarryTheirFigureInText(t *testing.T) {
 	if footer := stripANSI(lastLine(m.View())); !strings.Contains(footer, "budget 150% over") {
 		t.Errorf("a run past its budget does not say so:\n%s", footer)
 	}
+	// A figure past int range converts to MinInt64 in Go, not to a ceiling:
+	// a nanosecond budget against a long elapsed span must saturate with
+	// the bar instead of printing that sentinel as a percent.
+	m.cfg.Budget = time.Nanosecond
+	m.now = m.cfg.Started.Add(time.Duration(math.MaxInt64 / 2))
+	if footer := stripANSI(strings.Join(m.footerReadings(), "|")); !strings.Contains(footer, "budget 100000000000000000% over") {
+		t.Errorf("a run past int range does not saturate its figure:\n%s", footer)
+	}
 }
 
 // The lane's sparkline is its output rate as a shape. The counters carry the
@@ -1501,12 +2005,12 @@ func TestLaneCountersNameTheOutputRate(t *testing.T) {
 	m := newModel(demoConfig())
 	l := m.lane("claude")
 	l.lineRate = 3.5
-	stats, _ := laneStats(m, l, cBlue, 52)
+	stats, _, _ := laneStats(m, l, cBlue, 52, false)
 	if !strings.Contains(stripANSI(stats), "3.5 lines/s") {
 		t.Errorf("the lane counters do not name the output rate:\n%s", stripANSI(stats))
 	}
 	l.lineRate = 0
-	stats, _ = laneStats(m, l, cBlue, 52)
+	stats, _, _ = laneStats(m, l, cBlue, 52, false)
 	if strings.Contains(stripANSI(stats), "lines/s") {
 		t.Errorf("an idle lane reports an output rate it did not measure:\n%s", stripANSI(stats))
 	}
@@ -1551,8 +2055,8 @@ func TestThinkGlyphFreezesUnderNoAnimation(t *testing.T) {
 	// The session override is process state the m key sets, and shuffled
 	// tests share it: clear it so a turning case below is not held still by
 	// an earlier test's press.
-	defer func() { motionStillOverride = false }()
-	motionStillOverride = false
+	defer func() { motionStillOverride.Store(false) }()
+	motionStillOverride.Store(false)
 
 	// The two standard names are read from the ambient environment, and the
 	// "the glyph does turn" cases below only hold when neither is exported.
@@ -1678,7 +2182,7 @@ func TestHelpOverlayNamesTheMotionAccommodation(t *testing.T) {
 	t.Setenv(envNoAnimation, "")
 	t.Setenv(envNoMotion, "")
 	t.Setenv(envReducedMotion, "")
-	defer func() { motionStillOverride = false }()
+	defer func() { motionStillOverride.Store(false) }()
 	help := strings.Join(m.helpLines(), "\n")
 	if !strings.Contains(help, "GAUNTLET_NO_ANIMATION") {
 		t.Error("the help overlay never names the motion accommodation, so a reader who needs a still screen has no route to it (SC 2.2.2)")
@@ -1686,7 +2190,7 @@ func TestHelpOverlayNamesTheMotionAccommodation(t *testing.T) {
 	if !strings.Contains(help, "motion:") {
 		t.Error("the help overlay has no motion line at all, so the accommodation is not discoverable from the screen that needs it")
 	}
-	if !regexp.MustCompile(`(?m)^\s*m\s`).MatchString(help) {
+	if !helpKeyRe.MatchString(help) {
 		t.Error("the help names no key that stops the motion, so a reader who meets the moving screen cannot stop it from that screen (SC 2.2.2)")
 	}
 
@@ -1704,7 +2208,13 @@ func TestThinkGlyphPreEpochDoesNotPanic(t *testing.T) {
 	// the frame index used to be -1 and the slice lookup panicked.
 	// NO_MOTION and REDUCED_MOTION are cleared too: either one makes
 	// motionOff() hold, thinkGlyph answers with the still frame, and this
-	// switch accepts it without ever reaching the index.
+	// switch accepts it without ever reaching the index. The session
+	// override is the third route to that same still frame: shuffled tests
+	// share it, so clear it here and restore the prior value on exit, or a
+	// preceding m-key test leaves the index unreachable and the switch
+	// passes on the held frame alone.
+	defer func() { motionStillOverride.Store(false) }()
+	motionStillOverride.Store(false)
 	t.Setenv("GAUNTLET_NO_ANIMATION", "")
 	t.Setenv("NO_MOTION", "")
 	t.Setenv("REDUCED_MOTION", "")
@@ -2680,8 +3190,8 @@ func TestMotionKeyStopsTheGlyphFromTheDashboard(t *testing.T) {
 	t.Setenv(envNoAnimation, "")
 	t.Setenv(envNoMotion, "")
 	t.Setenv(envReducedMotion, "")
-	defer func() { motionStillOverride = false }()
-	motionStillOverride = false
+	defer func() { motionStillOverride.Store(false) }()
+	motionStillOverride.Store(false)
 
 	now := time.Now()
 	last := now.Add(-time.Second)
@@ -2840,7 +3350,7 @@ func TestMinimalHeaderKeepsTheRunState(t *testing.T) {
 		if !strings.Contains(row, "\u25cf RUNNING") {
 			t.Fatalf("w=%d: header %q lost the run state", w, row)
 		}
-		if lipgloss.Width(m.minimalHeader("● RUNNING", styleOK)) > w {
+		if lipgloss.Width(m.minimalHeader("● RUNNING", paletteOK)) > w {
 			t.Fatalf("w=%d: header row does not fit the pane", w)
 		}
 	}
@@ -2898,7 +3408,10 @@ func TestHelpOverlayNamesEveryKeyItBinds(t *testing.T) {
 		t.Fatal("the overlay does not say how to close it")
 	}
 	closeLine := strings.TrimSpace(strings.Split(head, "\n")[len(strings.Split(head, "\n"))-1])
-	if !strings.Contains(closeLine, "h") {
+	// The whole close line, not a lone "h": any line containing the letter h
+	// (most English words do) would pass a one-character check even if the
+	// key binding were dropped from the line entirely.
+	if closeLine != "q  esc  ?  h  ctrl+c" {
 		t.Fatalf("h closes this overlay but the close line does not say so: %q", closeLine)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("h")})
@@ -2990,7 +3503,10 @@ func TestMinimalViewKeepsTheKeysOnAShortTerminal(t *testing.T) {
 		m := newModel(demoConfig())
 		m.w, m.h, m.ready = 40, h, true
 		keys := stripANSI(lastLine(m.renderMinimal()))
-		if !strings.Contains(keys, "q") || !strings.Contains(keys, "help") {
+		// Exact segment names, not single letters: "q" appears in almost any
+		// tally, so a lone-character check passes even if the quit key is
+		// dropped from the footerKeys list.
+		if !strings.Contains(keys, "q quit") || !strings.Contains(keys, "? help") {
 			t.Errorf("h=%d: the last row is not the key line: %q", h, keys)
 		}
 		if got := len(strings.Split(m.renderMinimal(), "\n")); got > h {
@@ -3213,5 +3729,69 @@ func TestLaneShowsNoTokenCountUntilUsageIsReported(t *testing.T) {
 	row = stripANSI(firstLine(m.renderLanes(120, 8)))
 	if !strings.Contains(row, "0 tok") {
 		t.Fatalf("a lane that reported zero hid it: %q", row)
+	}
+}
+
+// Two near-maximum durations in a replayed journal must saturate the
+// dashboard agent time, not wrap it negative.
+func TestAgentTimeSaturatesInsteadOfWrapping(t *testing.T) {
+	base := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
+	m := newModel(demoConfig())
+	half := float64(math.MaxInt64) / float64(time.Second) / 2 * 0.999999
+	for range 3 {
+		m.apply(runner.Event{Kind: runner.EvReviewEnd, Review: "sec-review",
+			Agent: "claude", Status: runner.StatusOK, Elapsed: half, Time: base})
+	}
+	if m.agentTime != time.Duration(math.MaxInt64) {
+		t.Fatalf("agentTime = %v, want saturated MaxInt64 duration", m.agentTime)
+	}
+}
+
+// A NaN budget fraction must print 0%, never the MinInt sentinel.
+func TestBudgetPercentHandlesNaNFraction(t *testing.T) {
+	m := newModel(demoConfig())
+	m.cfg.Budget = time.Hour
+	m.cfg.Started = time.Time{}
+	m.now = time.Time{}
+	footer := stripANSI(strings.Join(m.footerReadings(), "|"))
+	if strings.Contains(footer, "9223372036854775808") {
+		t.Fatalf("NaN budget fraction printed MinInt magnitude: %q", footer)
+	}
+	if !strings.Contains(footer, "budget 0%") {
+		t.Fatalf("NaN budget fraction = %q, want budget 0%%", footer)
+	}
+}
+
+// A lane panel budgeted no rows draws nothing rather than sizing its row
+// slice by a negative capacity.
+func TestRenderLanesNonPositiveHeightDrawsNothing(t *testing.T) {
+	m := newModel(demoConfig())
+	for _, h := range []int{0, -1} {
+		if got := m.renderLanes(100, h); got != "" {
+			t.Fatalf("renderLanes(100, %d) = %q, want empty", h, got)
+		}
+	}
+}
+
+// The conflict tally saturates at MaxInt rather than wrapping negative
+// when the dropped count runs to the ceiling beside the bounded list.
+func TestConflictTotalSaturatesInsteadOfWrapping(t *testing.T) {
+	m := newModel(demoConfig())
+	m.conflicts = make([]string, 3)
+	m.conflictsDropped = math.MaxInt - 1
+	if got := m.conflictTotal(); got != math.MaxInt {
+		t.Fatalf("conflictTotal = %d, want saturated %d", got, math.MaxInt)
+	}
+}
+
+// A picker pane budgeted no height shows no slice rather than returning
+// an inverted (from, to) that inflates paneHidden's below-fold count.
+func TestWindowNonPositiveHeightShowsNothing(t *testing.T) {
+	p := demoPicker()
+	for _, h := range []int{0, -2} {
+		from, to := p.window(paneReviews, 10, h)
+		if from != 0 || to != 0 {
+			t.Fatalf("window(10, %d) = (%d, %d), want (0, 0)", h, from, to)
+		}
 	}
 }

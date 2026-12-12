@@ -122,6 +122,10 @@ func TestParseUsagePercent(t *testing.T) {
 		{in: "1,500", want: 1.5},
 		// Still not a single number, however it is punctuated.
 		{in: "1,2,3", bad: true},
+		// Mathematical digits sit back to back with an earlier decimal
+		// run, so walking down to a zero overshoots into that run and
+		// wrote ':' for 𝟚 before this pinned the within-run offset.
+		{in: "𝟙𝟚", want: 12},
 		{in: "85,5%er", bad: true},
 		// A pipeline that narrates before printing the figure: the answer is
 		// the last line, not the first.
@@ -141,6 +145,13 @@ func TestParseUsagePercent(t *testing.T) {
 		{in: "Inf", bad: true},
 		{in: "+Inf", bad: true},
 		{in: "-Inf", bad: true},
+		// ParseFloat also takes Go literal forms: a hex float is a half
+		// percent and a grouped underscore a ten, neither of which a
+		// probe prints as a percentage.
+		{in: "0x1p-1", bad: true},
+		{in: "0x1.8p1", bad: true},
+		{in: "1_0", bad: true},
+		{in: "85_5", bad: true},
 	} {
 		got, err := parseUsagePercent(tc.in)
 		if tc.bad {
@@ -217,7 +228,6 @@ func FuzzParseUsagePercent(f *testing.F) {
 		if pct < 0 || pct > 100 {
 			t.Fatalf("parseUsagePercent(%q) = %v, outside valid percentage range [0, 100]", s, pct)
 		}
-		// Deterministic parsing
 		pct2, err2 := parseUsagePercent(s)
 		if err2 != nil || pct2 != pct {
 			t.Fatalf("parseUsagePercent(%q) non-deterministic: (%v, %v) vs (%v, %v)", s, pct, err, pct2, err2)
@@ -305,9 +315,9 @@ exit 1`)
 	cfg.Retries = 2
 	cfg.UsageCmd = probeScript(t, "10", "80")
 	cfg.UsageLimit = 80
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 	r := runQuiet(t, cfg)
 
 	body, err := os.ReadFile(marker)
@@ -342,9 +352,9 @@ echo "RESULT: no-changes"`)
 	cfg.Retries = 2
 	cfg.UsageCmd = probeScript(t, "10")
 	cfg.UsageLimit = 80
-	oldDelay := retryBaseDelay
-	retryBaseDelay = time.Millisecond
-	t.Cleanup(func() { retryBaseDelay = oldDelay })
+	oldDelay, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, oldMax)
+	t.Cleanup(func() { setRetryDelays(oldDelay, oldMax) })
 	r := runQuiet(t, cfg)
 
 	body, err := os.ReadFile(marker)
@@ -436,5 +446,161 @@ func TestProbeUsageIsolatedFromRepo(t *testing.T) {
 	}
 	if got != 42 {
 		t.Fatalf("probeUsage ran inside caller working directory %s", cwd)
+	}
+}
+
+// TestStackLayerIndex pins the position parse the recovery probe groups
+// by: pass-1 and multi-pass names, and the names with no position that
+// must never group.
+func TestStackLayerIndex(t *testing.T) {
+	cases := []struct {
+		name string
+		want int
+		ok   bool
+	}{
+		{"review/01-alpha-review", 1, true},
+		{"review/07-alpha-review-topic", 7, true},
+		{"review/02-07-alpha-review", 7, true},
+		{"review/12-34-x-review", 34, true},
+		{"review/alpha", 0, false},
+		{"review/-1-x", 0, false},
+		{"review/0-x", 0, false},
+		{"other/01-x", 0, false},
+		{"review/999999999999-x", 0, false},
+	}
+	for _, c := range cases {
+		got, ok := stackLayerIndex(c.name)
+		if got != c.want || ok != c.ok {
+			t.Errorf("stackLayerIndex(%q) = %d, %v; want %d, %v", c.name, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+// TestSafeTagFastPath pins safeTag's no-copy path and its filtering path
+// to the same answers the builder version gave.
+// TestLowerPathMatchesToLower pins subject.go's fast path to its reference:
+// lowerPath returns strings.ToLower(s) verbatim whenever a byte can fold,
+// and the input untouched only when none can. The classification tables
+// subjectType and subjectScope consult are lowercase, so a fast path that
+// skipped a foldable byte would retype a subject (a TEST path read as
+// chore) while cases carrying a later uppercase byte still passed.
+func TestLowerPathMatchesToLower(t *testing.T) {
+	for _, s := range []string{
+		"", "parse.go", "ABC.GO", "A", "aBc", "FOO_TEST.GO",
+		"Docs/CLI.MD", "É.go", "é.go", "İ", "ΣΣ.go", "ÄÖÜ",
+		"123-_.", "a/b/c.go", "\xff.go",
+	} {
+		if got, want := lowerPath(s), strings.ToLower(s); got != want {
+			t.Errorf("lowerPath(%q) = %q, want strings.ToLower %q", s, got, want)
+		}
+	}
+}
+
+// A probe cap past MaxInt must not truncate to a non-positive int at the
+// Bound call, where a non-positive limit reads as unlimited: the cap
+// holds at MaxInt, the largest value the conversion still reads positive,
+// on every word size.
+func TestUsageProbeLimitHoldsAtMaxInt(t *testing.T) {
+	usageProbeMaxBytes.Store(math.MaxInt64)
+	defer usageProbeMaxBytes.Store(0)
+	if got := usageProbeLimit(); got != math.MaxInt {
+		t.Fatalf("usageProbeLimit() = %d, want MaxInt %d", got, math.MaxInt)
+	}
+	if got := int(usageProbeLimit()); got <= 0 {
+		t.Fatalf("int(usageProbeLimit()) = %d, want positive (an unlimited cap)", got)
+	}
+}
+
+func TestSafeTagFastPath(t *testing.T) {
+	cases := map[string]string{
+		"20260825T130000Z-abcd": "20260825T130000Z-abcd",
+		"":                      "run",
+		"!!!":                   "run",
+		"a/b c":                 "abc",
+		"café":                  "caf",
+	}
+	for in, want := range cases {
+		if got := safeTag(in); got != want {
+			t.Errorf("safeTag(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestUnreadableTranscriptIsNotTheOptedOutReader pins the distinction the
+// review cap relies on: a supported build with no readable transcript for
+// an agent returns unreadableReader, not the nopReader of a `-tags
+// notoktop` build. Both read nothing, so a zero from either is "not read",
+// but only the first is a per-agent fallback that decides nothing about
+// token use; conflating them let the silent zero pass as a measurement.
+func TestUnreadableTranscriptIsNotTheOptedOutReader(t *testing.T) {
+	if transcriptSource == "" {
+		t.Skip("notoktop build: every reader is the opted-out nopReader")
+	}
+	r := newTranscriptReader("no-such-tool", t.TempDir(), time.Now())
+	if _, ok := r.(unreadableReader); !ok {
+		t.Fatalf("newTranscriptReader(no transcript) = %T, want unreadableReader", r)
+	}
+	if _, ok := r.(nopReader); ok {
+		t.Fatal("unreadable fallback must not be the opted-out nopReader")
+	}
+	if out, think := r.Final(); out != 0 || think != 0 {
+		t.Fatalf("Final() = %d, %d, want 0, 0 (not read, never spent nothing)", out, think)
+	}
+	r.Run(context.Background(), func(int, int) { t.Fatal("unreadable reader must not report") })
+}
+
+// TestSandboxRootsKeyNamesTheExpandedWrite pins the cache-key contract: a
+// --sandbox-write entry is expanded by sandboxRoots (ExpandPath resolves
+// $VAR and ~/), so the roots cache must key on the expanded form. Keying
+// on the raw spelling served one derivation under a changed variable.
+// Two variables naming two directories, switched between calls, must
+// derive two different root sets.
+func TestSandboxRootsKeyNamesTheExpandedWrite(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	first := t.TempDir()
+	second := t.TempDir()
+	t.Setenv("SANDBOX_KEY_TEST_DIR", first)
+	o := procOpts{Dir: dir, Tool: "sandbox-key-test-tool", SandboxWrite: []string{"$SANDBOX_KEY_TEST_DIR"}}
+	roots1, err := sandboxRootsCached(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want1, _ := filepath.EvalSymlinks(first)
+	found1 := false
+	for _, r := range roots1 {
+		if r == want1 {
+			found1 = true
+		}
+	}
+	if !found1 {
+		t.Fatalf("first roots %q do not grant the expanded first dir %q", roots1, first)
+	}
+	t.Setenv("SANDBOX_KEY_TEST_DIR", second)
+	roots2, err := sandboxRootsCached(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal := len(roots1) == len(roots2)
+	if equal {
+		for i := range roots1 {
+			if roots1[i] != roots2[i] {
+				equal = false
+			}
+		}
+	}
+	if equal {
+		t.Fatalf("changed variable served cached roots %q: the key names the raw spelling", roots2)
+	}
+	want2, _ := filepath.EvalSymlinks(second)
+	found2 := false
+	for _, r := range roots2 {
+		if r == want2 {
+			found2 = true
+		}
+	}
+	if !found2 {
+		t.Fatalf("second roots %q do not grant the expanded second dir %q", roots2, second)
 	}
 }

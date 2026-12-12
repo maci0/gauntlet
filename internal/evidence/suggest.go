@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -69,11 +70,27 @@ const (
 )
 
 // A language is present when it has real presence, not one file: three files,
-// or a twentieth of the tree. Below that its reviews would be noise.
-const (
-	langMinFiles = 3
-	langMinShare = 0.05
-)
+// or a twentieth of the tree. Below that its reviews would be noise. The
+// share is compared in integers (see twentiethOf), so no float constant is
+// needed.
+const langMinFiles = 3
+
+// twentiethOf is the ceiling of total/20: the smallest count that is at
+// least a twentieth of total. Division, not total's counterpart n*20:
+// the product wraps past MaxInt/20, the quotient cannot overflow. A
+// non-positive total is not a count and reads as zero: the truncating
+// division and remainder would otherwise read -1 as a twentieth of one
+// and -21 as, by turns, a positive threshold and none.
+func twentiethOf(total int) int {
+	if total <= 0 {
+		return 0
+	}
+	n := total / 20
+	if total%20 != 0 {
+		n++
+	}
+	return n
+}
 
 // How much recent churn moves a language's weight. A live area is worth more
 // attention than a dormant one, and a dormant one is usually worth none: it
@@ -86,9 +103,6 @@ const (
 	// historyMinRuns is how many finished runs it takes before "this review
 	// never changes anything here" is a fact rather than a coincidence.
 	historyMinRuns = 3
-	// historyGoodRate is the share of past runs that must have landed changes
-	// for a review to count as productive in this directory.
-	historyGoodRate = 0.5
 )
 
 // reasonsShown bounds the evidence printed beside a suggestion: the strongest
@@ -136,6 +150,25 @@ var manifestNames = map[string]bool{
 	"package.json": true, "pyproject.toml": true, "cargo.toml": true,
 	"plugin.json": true, "cmakelists.txt": true, "setup.cfg": true,
 	"dockerfile": true, "containerfile": true,
+	// Build files carry the ISA level a tree ships at (Makefile, .cargo/config.toml):
+	// peek reads their heads for markFound alone, no import or domain scan. A Makefile
+	// with no level flag marks nothing (the needles above require the flag).
+	"makefile": true, "gnumakefile": true, "justfile": true, "config.toml": true,
+	// CI workflows carry the shipped level too (`GOAMD64: v3` under env:), so
+	// their heads are peeked for that flag alone; the `.yml` name keeps them
+	// out of the source scan, and a workflow under .github/workflows ships a
+	// tree even when examples/ would not.
+	"ci.yml": true, "ci.yaml": true,
+}
+
+// buildFileNames are the build scripts peek reads a head of beside the sources
+// and manifests above, so an instruction-set flag spelled only there (`CFLAGS
+// += -march=native`, a Meson `buildtype` line) still records the marker it
+// carries. They stay out of manifestNames: their heads feed the marker scan
+// only, never the package-metadata scan that branch runs.
+var buildFileNames = map[string]bool{
+	"makefile": true, "gnumakefile": true, "meson.build": true, "build.ninja": true,
+	"justfile": true, "build.gradle": true, "build.gradle.kts": true,
 }
 
 // markEntry is a capability marker. Built-ins bound identifiers; a review's
@@ -343,6 +376,32 @@ var marks = []markEntry{
 	mark("system.runtime.intrinsics", "simd"), mark("vector128<", "simd"), mark("vector256<", "simd"),
 	mark("__builtin_cpu_supports", "simd"), mark("is_x86_feature_detected!", "simd"),
 	mark("#pragma omp simd", "simd"),
+	// Per-function vector targets and float modes the scalar spelling never
+	// names: a GCC pragma or attribute, a Rust target_feature, a Zig float
+	// mode. Each compiles one function at a wider level or under fast math
+	// while the rest of the tree stays scalar, which is simd-review's
+	// float-bit question in its smallest form.
+	mark("#pragma gcc target", "simd"), mark("__attribute__((target(", "simd"),
+	mark("target_feature(", "simd"), mark("@setfloatmode(", "simd"),
+	mark("simde/simde-", "simd"), mark("float16x8_t", "simd"), mark("float64x2_t", "simd"),
+	mark("int8x16_t", "simd"), mark("uint32x4_t", "simd"),
+	// Release flags that pick an instruction set. A tree that spells one in its
+	// build file and no intrinsic anywhere still ships a level: the binary
+	// faults or fuses differently off that level, which is the shipped-level
+	// question simd-review owns. Spelled lowercase as build files spell them;
+	// the head is folded before the search. A Makefile assignment
+	// (`GOAMD64 := v3`) spells the level without `=` adjoining the name, so
+	// the spaced `:=`, `=`, `?=`, and `+=` forms and the tight `:=` form are
+	// listed beside the `=` form; a YAML workflow spells `GOAMD64: v3`.
+	mark("-march=", "simd"), mark("-mcpu=", "simd"), prefixMark("-mavx", "simd"),
+	prefixMark("-msse", "simd"), mark("-mfma", "simd"), mark("target-cpu=", "simd"),
+	mark("goamd64=", "simd"), mark("goarm64=", "simd"),
+	prefixMark("goamd64 := v", "simd"), prefixMark("goarm64 := v", "simd"),
+	prefixMark("goamd64:=v", "simd"), prefixMark("goarm64:=v", "simd"),
+	prefixMark("goamd64 = v", "simd"), prefixMark("goarm64 = v", "simd"),
+	prefixMark("goamd64 ?= v", "simd"), prefixMark("goarm64 ?= v", "simd"),
+	prefixMark("goamd64 += v", "simd"), prefixMark("goarm64 += v", "simd"),
+	prefixMark("goamd64: v", "simd"), prefixMark("goarm64: v", "simd"),
 	// A window library and its event pump are no evidence of a frame budget by
 	// themselves (an image viewer has both); the rule pairs them with a second
 	// piece of evidence. An audio callback has a deadline by construction.
@@ -464,6 +523,25 @@ type signals struct {
 	// (examples, samples, demos, templates, external). When all of them do,
 	// what the repository carries is its program.
 	carriedSource int
+	// ruleCache memoizes the pure predicates the rule table asks several
+	// times over one scanned (immutable) signals value: shaderSources and
+	// everything built on it (drawsFrames, assetFiles), hasBenchmarks, whose
+	// fallback walks every file name, and the "-review.md" / "_ske.json" name
+	// scans. Keyed by the predicate, emptied only by starting a new scan, so a
+	// stale entry can never answer for a different tree. The pointers are
+	// shared by owned() copies, whose ext differs but whose name/path/mark
+	// memo inputs are the same.
+	rules *ruleCache
+}
+
+type ruleCache struct {
+	benchSet, bench        bool
+	skeSet, ske            bool
+	promptSet, promptFiles bool
+	cfgSet, cfg            bool
+	shaderSet              bool
+	shaderVal              float64
+	drawsSet, draws        bool
 }
 
 // owned is the tree as the shader, texture and art rules count it.
@@ -478,13 +556,34 @@ func (s signals) owned() signals {
 // carried trees, which makes them the program (a tutorial or game-jam
 // repository of games under examples/).
 func (s *signals) countsProgram(rel string) bool {
-	return !programData(rel) || carriedTree(rel) && s.source > 0 && s.carriedSource == s.source
+	return s.countsProgramFolded(rel, foldKey(filepath.ToSlash(rel)))
+}
+
+// countsProgramFolded is countsProgram over an already-folded path, so
+// peek folds the path once instead of once per helper.
+func (s *signals) countsProgramFolded(rel, lower string) bool {
+	return s.countsProgramKinded(classifyPath(rel, lower))
+}
+
+func (s *signals) countsProgramKinded(k pathKinds) bool {
+	return !(k.fixture || k.carried || !k.named && k.inTestDir) || k.carried && s.source > 0 && s.carriedSource == s.source
 }
 
 func (s signals) count(exts ...string) int {
 	n := 0
 	for _, e := range exts {
-		n += s.ext[e]
+		v := s.ext[e]
+		// Saturate like the summary tallies do: two shares at MaxInt
+		// would wrap negative and read a present language as absent.
+		// Counts are never negative here, so a negative addend (only a
+		// hand-built signal) is skipped rather than shrunk below zero.
+		if v <= 0 {
+			continue
+		}
+		if n > math.MaxInt-v {
+			return math.MaxInt
+		}
+		n += v
 	}
 	return n
 }
@@ -570,8 +669,13 @@ func lang(exts ...string) func(signals) float64 {
 		if n == 0 {
 			return 0
 		}
-		share := float64(n) / float64(max(s.files, 1))
-		if n < langMinFiles && share < langMinShare {
+		// Compare in integers: n/files >= 1/20 exactly, with no float
+		// rounding at the boundary. Float happened to agree at reachable
+		// counts, but the integer form cannot land a hair below 0.05.
+		// The share is asked as a ceiling division, not n*20 against the
+		// total: the product wraps negative past MaxInt/20, where the
+		// division cannot overflow at any count.
+		if n < langMinFiles && n < twentiethOf(max(s.files, 1)) {
 			return 0
 		}
 		return s.liveness(exts...)
@@ -585,7 +689,8 @@ var (
 		return s.tests || s.anyPath("test", "tests", "spec", "__tests__") || s.anyName("conftest.py")
 	}
 	hasDocs = func(s signals) bool {
-		return s.ext[".md"]+s.ext[".rst"]+s.ext[".adoc"] > 0
+		// Presence, not the sum: the addition wraps negative at MaxInt.
+		return s.ext[".md"] > 0 || s.ext[".rst"] > 0 || s.ext[".adoc"] > 0
 	}
 	hasCI = func(s signals) bool {
 		return s.anyPath(".github/workflows", ".gitlab-ci.yml") ||
@@ -613,11 +718,75 @@ var (
 )
 
 func shaderSources(s signals) float64 {
-	s = s.owned()
-	if s.ext[".vert"] > 0 {
-		return lang(shaderPairExts...)(s)
+	if s.rules != nil && s.rules.shaderSet {
+		return s.rules.shaderVal
 	}
-	return lang(shaderExts...)(s)
+	o := s.owned()
+	var out float64
+	if o.ext[".vert"] > 0 {
+		out = lang(shaderPairExts...)(o)
+	} else {
+		out = lang(shaderExts...)(o)
+	}
+	if s.rules != nil {
+		s.rules.shaderSet = true
+		s.rules.shaderVal = out
+	}
+	return out
+}
+
+// The name scans below walk every file name; the rule table asks each at
+// most once per scan, so memoizing on the scan's cache turns a second ask
+// (or a repeat in one Reviews pass) into one lookup.
+func hasSkeJSON(s signals) bool {
+	if s.rules != nil && s.rules.skeSet {
+		return s.rules.ske
+	}
+	found := false
+	for name := range s.name {
+		if strings.HasSuffix(name, "_ske.json") {
+			found = true
+			break
+		}
+	}
+	if s.rules != nil {
+		s.rules.skeSet, s.rules.ske = true, found
+	}
+	return found
+}
+
+func hasReviewPromptName(s signals) bool {
+	if s.rules != nil && s.rules.promptSet {
+		return s.rules.promptFiles
+	}
+	found := false
+	for name := range s.name {
+		if strings.HasSuffix(name, "-review.md") {
+			found = true
+			break
+		}
+	}
+	if s.rules != nil {
+		s.rules.promptSet, s.rules.promptFiles = true, found
+	}
+	return found
+}
+
+func hasNonSetupCfg(s signals) bool {
+	if s.rules != nil && s.rules.cfgSet {
+		return s.rules.cfg
+	}
+	found := false
+	for name := range s.name {
+		if strings.HasSuffix(name, ".cfg") && name != "setup.cfg" {
+			found = true
+			break
+		}
+	}
+	if s.rules != nil {
+		s.rules.cfgSet, s.rules.cfg = true, found
+	}
+	return found
 }
 
 // nativeExts are the languages a window library's frame loop runs native code
@@ -647,21 +816,25 @@ var (
 	// hasBenchmarks is a benchmark suite: its directory, a benchmark source's
 	// own file name, or a benchmark harness in a file head.
 	hasBenchmarks = func(s signals) bool {
-		if s.anyPath("bench", "benches", "benchmark", "benchmarks") || s.anyName("asv.conf.json") || s.anyMark("benchmark") {
-			return true
+		if s.rules != nil && s.rules.benchSet {
+			return s.rules.bench
 		}
-		if s.anyName("locustfile.py") {
-			return true
-		}
-		for name := range s.name {
-			if name == "bench_test.go" || strings.HasSuffix(name, "_bench_test.go") || name == "benchmark_test.go" ||
-				name == "benchmarks_test.go" || strings.HasSuffix(name, "_benchmark_test.go") || strings.HasSuffix(name, "_bench.rs") ||
-				strings.HasSuffix(name, "_benchmark.py") || strings.HasSuffix(name, ".bench.ts") ||
-				strings.HasSuffix(name, ".bench.js") || strings.HasPrefix(name, "bench_") && strings.HasSuffix(name, ".py") {
-				return true
+		found := s.anyPath("bench", "benches", "benchmark", "benchmarks") || s.anyName("asv.conf.json", "locustfile.py") || s.anyMark("benchmark")
+		if !found {
+			for name := range s.name {
+				if name == "bench_test.go" || strings.HasSuffix(name, "_bench_test.go") || name == "benchmark_test.go" ||
+					name == "benchmarks_test.go" || strings.HasSuffix(name, "_benchmark_test.go") || strings.HasSuffix(name, "_bench.rs") ||
+					strings.HasSuffix(name, "_benchmark.py") || strings.HasSuffix(name, ".bench.ts") ||
+					strings.HasSuffix(name, ".bench.js") || strings.HasPrefix(name, "bench_") && strings.HasSuffix(name, ".py") {
+					found = true
+					break
+				}
 			}
 		}
-		return false
+		if s.rules != nil {
+			s.rules.benchSet, s.rules.bench = true, found
+		}
+		return found
 	}
 	// hasEngineProject is a Godot, Unity, Unreal, GameMaker or Defold
 	// project: the engine owns the loop and the frame, the project owns its
@@ -683,7 +856,7 @@ var (
 	// is not the repository's game.
 	engineFiles = func(s signals, kind string) bool {
 		n := s.mark[kind]
-		return n > 0 && (n >= langMinFiles || float64(n)/float64(max(s.source, 1)) >= langMinShare)
+		return n > 0 && (n >= langMinFiles || n >= twentiethOf(max(s.source, 1)))
 	}
 	// gameCode is game engine or framework code, Unity's type names beside C#
 	// sources, or a pygame window beside player input, sprites, images or
@@ -696,7 +869,14 @@ var (
 	// an asset loader a renderer's: drawing code, a drawing library, shader
 	// sources, an engine project, or game code.
 	drawsFrames = func(s signals) bool {
-		return drawCalls(s) || s.anyMark("drawlib") || shaderSources(s) > 0 || hasEngineProject(s) || gameCode(s)
+		if s.rules != nil && s.rules.drawsSet {
+			return s.rules.draws
+		}
+		found := drawCalls(s) || s.anyMark("drawlib") || shaderSources(s) > 0 || hasEngineProject(s) || gameCode(s)
+		if s.rules != nil {
+			s.rules.drawsSet, s.rules.draws = true, found
+		}
+		return found
 	}
 	// assetFiles holds files of these extensions in real numbers, or one
 	// beside a second piece of evidence: a single .blend or .aseprite is as
@@ -804,12 +984,7 @@ var fastRules = []rule{
 			s.count(".proto") > 0
 	}), []string{"api-review", "compat-review"}},
 	{"configuration files", weightWeak, present(func(s signals) bool {
-		for name := range s.name {
-			if strings.HasSuffix(name, ".cfg") && name != "setup.cfg" {
-				return true
-			}
-		}
-		return s.count(".ini", ".conf") > 0 || s.anyName(".env.example", "config.yaml", "config.yml", "config.toml") || s.anyMark("config")
+		return hasNonSetupCfg(s) || s.count(".ini", ".conf") > 0 || s.anyName(".env.example", "config.yaml", "config.yml", "config.toml") || s.anyMark("config")
 	}), []string{"config-review"}},
 	{"translation files", weightStrong, present(func(s signals) bool {
 		return s.count(".po", ".pot") > 0 || s.anyPath("locale", "locales", "i18n", "translations")
@@ -818,12 +993,7 @@ var fastRules = []rule{
 		return s.anyName("claude.md", "agents.md", ".cursorrules", ".windsurfrules", "copilot-instructions.md")
 	}), []string{"agentrules-review"}},
 	{"review prompts or prompt templates", weightStrong, present(func(s signals) bool {
-		for name := range s.name {
-			if strings.HasSuffix(name, "-review.md") {
-				return true
-			}
-		}
-		return s.anyPath("prompts")
+		return hasReviewPromptName(s) || s.anyPath("prompts")
 	}), []string{"prompt-review"}},
 	{"skill definitions", weightStrong, present(func(s signals) bool {
 		return s.anyName("skill.md") || s.anyPath(".claude/skills", ".agents/skills", ".claude/commands")
@@ -982,15 +1152,7 @@ var fastRules = []rule{
 	{"skeletal animation or animation runtime code", weightStrong,
 		present(func(s signals) bool { return s.anyMark("skeletal") }), []string{"animation-review"}},
 	{"sprite or skeletal animation files", weightStrong, present(func(s signals) bool {
-		if assetFiles(s, false, ".aseprite", ".spine") {
-			return true
-		}
-		for name := range s.name {
-			if strings.HasSuffix(name, "_ske.json") {
-				return true
-			}
-		}
-		return false
+		return assetFiles(s, false, ".aseprite", ".spine") || hasSkeJSON(s)
 	}), []string{"animation-review"}},
 	// Art files with no code beside them are an art repository: nothing loads,
 	// exports or cooks them here.
@@ -1063,10 +1225,92 @@ var fastRules = []rule{
 // isTestFile recognizes the naming conventions test files follow, since a
 // project is as likely to keep them beside the code as in a tests directory.
 func isTestFile(name string) bool {
-	base := strings.TrimSuffix(name, filepath.Ext(name))
+	// filepath.Ext scans back to the last dot; one scan serves both the
+	// extension and the stem it trims.
+	return hasTestStem(strings.TrimSuffix(name, fileExt(name)))
+}
+
+// pathBaseOf is filepath.Base(path) for a slash path, found in the same
+// backward scan fileExt makes.
+func pathBaseOf(path string) string {
+	orig := path
+	for len(path) > 0 && path[len(path)-1] == '/' {
+		path = path[:len(path)-1]
+	}
+	if path == "" {
+		if len(orig) == 0 {
+			return "."
+		}
+		return "/"
+	}
+	if i := strings.LastIndexByte(path, '/'); i >= 0 {
+		return path[i+1:]
+	}
+	return path
+}
+
+// fileExt is filepath.Ext(path) computed once.
+func fileExt(path string) string {
+	for i := len(path) - 1; i >= 0 && path[i] != '/'; i-- {
+		if path[i] == '.' {
+			return path[i:]
+		}
+	}
+	return ""
+}
+
+// dirFolded is path.Dir on an already-folded slash path: "." for a bare
+// name, "/" for a root child, else the prefix before the last slash.
+func dirFolded(p string) string {
+	i := strings.LastIndexByte(p, '/')
+	if i < 0 {
+		return "."
+	}
+	if i == 0 {
+		return "/"
+	}
+	return p[:i]
+}
+
+// hasTestStem reports whether a file name without its extension follows a
+// test naming convention.
+func hasTestStem(base string) bool {
 	return strings.HasSuffix(base, "_test") || strings.HasSuffix(base, "_spec") ||
 		strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".spec") ||
 		strings.HasPrefix(base, "test_")
+}
+
+// scoreScale is the integer unit evidence scores accumulate in: every
+// weight and strength the rules use (0.5, 1, 2, 1.25, 0.6) and every history
+// multiplier (1, 1.3, 0.5) is exact in thousandths, so thresholding in
+// integer thousandths cannot land a hair below a cutoff an exact decimal
+// score reaches. As float64 the sum 0.5 x3 + 0.3 x5 is 2.9999999999999996,
+// missing the passWeight cutoff at 3 that the exact 3.0 reaches (and the
+// sum 0.5 x3 + 0.3 + 2.5 + 0.6 x2 + 2.5 is 7.999999999999999 at the cutoff
+// at 8).
+const scoreScale = 1000
+
+func scoreUnits(score float64) int64 {
+	units := math.Round(score * scoreScale)
+	switch {
+	case math.IsNaN(units):
+		// A NaN must neither reach a cutoff nor outrank a real score:
+		// int64(NaN) is implementation-defined (MinInt64 on amd64/arm64,
+		// but the wrap above would have hidden that).
+		return math.MinInt64
+	case units >= math.MaxInt64:
+		return math.MaxInt64
+	case units <= math.MinInt64:
+		return math.MinInt64
+	default:
+		return int64(units)
+	}
+}
+
+// scoreAtLeast reports whether score reaches cutoff, compared in the
+// integer thousandths scores are exact in.
+func scoreAtLeast(score, cutoff float64) bool {
+	return scoreUnits(score) >= scoreUnits(cutoff)
 }
 
 // scored is one review with the evidence behind it.
@@ -1086,13 +1330,17 @@ type reason struct {
 
 // topReasons returns the reasons worth printing, strongest first, dropping the
 // rest. Ties keep rule order, so an equal-weight list reads in table order.
+// Weights compare in integer thousandths, as sortScored compares scores: a
+// weight accumulated as 2.9999999999999996 ties a clean 3.0 here rather than
+// sorting below it, and a NaN weight (scoreUnits maps it to MinInt64) sorts
+// last instead of tying every weight cmp.Compare sees it against.
 func (s scored) topReasons(n int) string {
 	ordered := slices.Clone(s.reasons)
 	slices.SortStableFunc(ordered, func(a, b reason) int {
-		return cmp.Compare(b.weight, a.weight)
+		return cmp.Compare(scoreUnits(b.weight), scoreUnits(a.weight))
 	})
-	texts := make([]string, 0, min(len(ordered), n))
-	for _, r := range ordered[:min(len(ordered), n)] {
+	texts := make([]string, 0, min(len(ordered), max(n, 0)))
+	for _, r := range ordered[:min(len(ordered), max(n, 0))] {
 		texts = append(texts, r.text)
 	}
 	return strings.Join(texts, ", ")
@@ -1110,13 +1358,17 @@ func (s scored) topReasons(n int) string {
 // over. The file evidence stands on its own, so the picks are still worth
 // having; the caller says why the weighting is missing.
 //
-// now is the clock the churn window is measured back from. Nil means wall
-// time. The caller passes the run's bus clock, so a seeded run replayed later
-// reads the same churn over the same tree and proposes the same reviews
-// instead of a different set because the calendar moved.
+// now is the clock the churn window is measured back from. It is required:
+// a nil clock read wall time here, so a replay that forgot to pass the run's
+// clock judged churn against the calendar instead of the run's seed, and
+// proposed a different set for the same tree on a later date -- a verdict
+// that decided nothing about the tree. The caller passes the run's bus clock,
+// so a seeded run replayed later reads the same churn over the same tree and
+// proposes the same reviews instead of a different set because the calendar
+// moved.
 func Reviews(dir string, pool []string, set prompt.Set, now func() time.Time) ([]prompt.Suggestion, error) {
 	if now == nil {
-		now = time.Now
+		return nil, errors.New("evidence: Reviews needs the run's clock, not wall time")
 	}
 	marks, declaredBy := declared(pool, set)
 	s, scanErr := scan(dir, marks, now)
@@ -1126,7 +1378,11 @@ func Reviews(dir string, pool []string, set prompt.Set, now func() time.Time) ([
 	}
 	by := map[string]*scored{}
 	add := func(name, why string, points float64) {
-		if _, ok := rank[name]; !ok || points <= 0 {
+		// !(points > 0), not points <= 0: NaN fails every ordering comparison,
+		// so a NaN strength or weight (a future rule) would otherwise pass
+		// this guard and poison got.score for every other rule naming the
+		// review, silently dropping it below minScore at scoreAtLeast.
+		if _, ok := rank[name]; !ok || !(points > 0) {
 			return
 		}
 		got := by[name]
@@ -1142,7 +1398,7 @@ func Reviews(dir string, pool []string, set prompt.Set, now func() time.Time) ([
 
 	for _, r := range fastRules {
 		strength := r.when(s)
-		if strength <= 0 {
+		if !(strength > 0) {
 			continue
 		}
 		for _, review := range r.reviews {
@@ -1161,16 +1417,11 @@ func Reviews(dir string, pool []string, set prompt.Set, now func() time.Time) ([
 	out := make([]scored, 0, len(by))
 	for _, got := range by {
 		got.score *= historyWeight(history[got.name])
-		if got.score >= minScore {
+		if scoreAtLeast(got.score, minScore) {
 			out = append(out, *got)
 		}
 	}
-	slices.SortFunc(out, func(a, b scored) int {
-		if c := cmp.Compare(b.score, a.score); c != 0 {
-			return c
-		}
-		return cmp.Compare(rank[a.name], rank[b.name])
-	})
+	sortScored(out, rank)
 
 	picked := make([]prompt.Suggestion, 0, len(out))
 	for _, got := range out {
@@ -1181,6 +1432,19 @@ func Reviews(dir string, pool []string, set prompt.Set, now func() time.Time) ([
 		})
 	}
 	return picked, errors.Join(scanErr, historyErr)
+}
+
+// sortScored orders suggestions by score, then pool rank. Scores compare in
+// the integer thousandths they are exact in: an exact 3.0 accumulated as
+// 2.9999999999999996 must tie with a clean 3.0, not sort below it and skip
+// the rank tie-break that orders equals.
+func sortScored(out []scored, rank map[string]int) {
+	slices.SortFunc(out, func(a, b scored) int {
+		if c := cmp.Compare(scoreUnits(b.score), scoreUnits(a.score)); c != 0 {
+			return c
+		}
+		return cmp.Compare(rank[a.name], rank[b.name])
+	})
 }
 
 // matchDeclared reports whether the tree carries any signal a review declared,
@@ -1218,7 +1482,7 @@ func historyWeight(h journal.ReviewHistory) float64 {
 	switch {
 	case h.Runs >= historyMinRuns && h.Changed == 0:
 		return historyPenalty
-	case h.Runs > 0 && float64(h.Changed)/float64(h.Runs) >= historyGoodRate:
+	case h.Runs > 0 && h.Changed >= 0 && h.Changed >= h.Runs-h.Changed: // Changed/Runs >= 1/2, exactly
 		return historyBoost
 	default:
 		return 1
@@ -1238,6 +1502,7 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 	s := signals{
 		ext: map[string]int{}, name: map[string]bool{},
 		path: map[string]bool{}, mark: map[string]int{}, hot: map[string]int{}, own: map[string]int{},
+		rules: &ruleCache{},
 	}
 	root := filepath.Clean(dir)
 	ctx, cancel := context.WithTimeout(context.Background(), churnTimeout)
@@ -1283,7 +1548,13 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 	case len(changed) > 0:
 		s.churn = true
 		for _, rel := range changed {
-			s.hot[foldKey(filepath.Ext(nfcPath(rel)))]++
+			// Only the extension's bytes are read, off the tail: foldKey
+			// over the whole path (NFC+lower+NFC, or a copy when it holds
+			// an uppercase byte) per changed file bought nothing the tail
+			// fold does not. The extension is ASCII-safe to fold alone:
+			// NFC composes within it, lowercasing cannot cross the '.',
+			// and a non-ASCII suffix folds exactly as the whole path did.
+			s.hot[foldKey(fileExt(nfcPath(rel)))]++
 		}
 	}
 	return s, errors.Join(err, peekErr, churnErr)
@@ -1310,6 +1581,29 @@ func nfcPath(p string) string {
 // the same name folds to, and one directory becomes two. Composing after the
 // fold closes it: both spellings land on the same bytes.
 func foldKey(s string) string {
+	if fuzzy.IsASCII(s) {
+		// ASCII: NFC is identity and ToLower is ASCII-only. One scan
+		// finds whether any byte needs lowering; an all-lower path (the
+		// norm) returns itself, else one copy. The general path below
+		// keeps NFC+lower+NFC, whose second composition the İ case needs.
+		upper := false
+		for i := 0; i < len(s); i++ {
+			if 'A' <= s[i] && s[i] <= 'Z' {
+				upper = true
+				break
+			}
+		}
+		if !upper {
+			return s
+		}
+		b := []byte(s)
+		for i, c := range b {
+			if 'A' <= c && c <= 'Z' {
+				b[i] = c + ('a' - 'A')
+			}
+		}
+		return string(b)
+	}
 	return fuzzy.NFC(strings.ToLower(fuzzy.NFC(s)))
 }
 
@@ -1323,10 +1617,11 @@ func record(s *signals, rel string) {
 	rel = nfcPath(rel)
 	lower := foldKey(rel)
 	base := path.Base(lower)
-	// lower already is this path folded once. The helpers below take it
-	// folded rather than refolding the same path per helper per file:
-	// record runs over every file in the tree (scanMaxFiles of them).
-	if !testFixtureFolded(lower) {
+	// lower already is this path folded once. One classifyPath walk
+	// serves fixture, carried, test-file and sample below: record
+	// runs over every file in the tree (scanMaxFiles of them).
+	kinds := classifyPath(rel, lower)
+	if !kinds.fixture {
 		s.goTests = s.goTests || base == "go.mod"
 		s.rustTests = s.rustTests || base == "cargo.toml"
 	}
@@ -1335,38 +1630,50 @@ func record(s *signals, rel string) {
 	}
 	s.name[base] = true
 	s.path[lower] = true
-	for dir := path.Dir(lower); dir != "." && dir != "/"; dir = path.Dir(dir) {
+	// Walking the segments backwards records every ancestor path and
+	// its base in one scan; path.Dir+path.Base per level rescanned the
+	// tail and rebuilt each prefix string.
+	for rest := lower; ; {
+		i := strings.LastIndexByte(rest, '/')
+		if i < 0 {
+			break
+		}
+		dir := rest[:i]
+		if dir == "" {
+			dir = "/"
+		}
 		s.path[dir] = true
-		s.path[path.Base(dir)] = true
+		s.path[pathBaseOf(dir)] = true
+		if dir == "/" {
+			break
+		}
+		rest = dir
 	}
-	ext := foldKey(path.Ext(base))
+	ext := fileExt(base)
+	// The sample test is the classifyPath verdicts above, asked
+	// only when one of the two consumers needs it.
+	isSample := func() bool { return kinds.fixture || kinds.testFile || kinds.carried }
 	if ext != "" {
 		s.ext[ext]++
-		if !engineSampleFolded(rel, lower) {
+		if !isSample() {
 			s.own[ext]++
 		}
 		if sourceExts[ext] {
 			s.source++
-			if carriedTreeFolded(lower) {
+			if kinds.carried {
 				s.carriedSource++
 			}
 		}
 	}
 	root := base == "project.godot" || base == "game.project" || ext == ".uproject" || ext == ".uplugin" || ext == ".yyp" ||
-		base == "projectversion.txt" && path.Base(path.Dir(lower)) == "projectsettings"
+		base == "projectversion.txt" && pathBaseOf(dirFolded(lower)) == "projectsettings"
 	content := ext == ".tscn" || ext == ".uasset" || ext == ".umap" || ext == ".unity"
-	if (root || content) && !engineSampleFolded(rel, lower) {
+	if (root || content) && !isSample() {
 		s.engineRoot = s.engineRoot || root
 		if content {
 			s.engineContent++
 		}
 	}
-}
-
-// engineSampleFolded is a file that is not the repository's own project: a test
-// or a fixture, or a file in a carried tree.
-func engineSampleFolded(rel, lower string) bool {
-	return testPathFolded(rel, lower) || carriedTreeFolded(lower)
 }
 
 // listTree returns the tree's files relative to root, and the git handle that
@@ -1388,9 +1695,20 @@ func listTree(ctx context.Context, root string) ([]string, *gitx.Repo, error) {
 	// listing is an answer (a tree with no files in it), not a failure to
 	// answer, and the walk below cannot tell the two apart.
 	if paths, err := repo.ListFilesAtMost(ctx, scanMaxFiles); err == nil {
+		// Segment scan in place of Split: the split allocated a slice
+		// and a copy of every path per file to test its directories.
 		paths = slices.DeleteFunc(paths, func(rel string) bool {
-			parts := strings.Split(filepath.ToSlash(rel), "/")
-			return slices.ContainsFunc(parts[:len(parts)-1], skipDir)
+			slash := filepath.ToSlash(rel)
+			for rest := slash; ; {
+				i := strings.IndexByte(rest, '/')
+				if i < 0 {
+					return false
+				}
+				if skipDir(rest[:i]) {
+					return true
+				}
+				rest = rest[i+1:]
+			}
 		})
 		return paths, repo, nil
 	}
@@ -1449,6 +1767,12 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 	defer dir.Close()
 	wanted := markSearch(declared)
 	inTests := withoutProgramKinds(wanted)
+	// Bucketed once per scan: markFoundBucketed gates each needle on its
+	// first byte appearing in the head, so a 4 KiB head pays one present[]
+	// pass instead of a whole-head bytes.Index per table entry (~580).
+	wantedBuckets := bucketMarks(wanted)
+	inTestsBuckets := bucketMarks(inTests)
+	declaredOnlyBuckets := bucketMarks(wanted[len(marks):])
 	buf := make([]byte, peekBytes)
 	scratch := make([]byte, peekBytes)
 	read := 0
@@ -1456,10 +1780,15 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		if read >= peekMaxFiles {
 			return nil
 		}
-		name := foldKey(filepath.Base(rel))
+		// One fold serves the name/ext gate below and every consumer
+		// after the read: the gate used to fold the same path again
+		// for `name` before the read and again for `lower` after it.
+		pathLower := foldKey(filepath.ToSlash(rel))
+		name := pathBaseOf(pathLower)
 		config := testConfig(name)
-		legacy := sourceExts[foldKey(filepath.Ext(rel))] || manifestNames[name]
-		if !legacy && !config {
+		legacy := sourceExts[fileExt(name)] || manifestNames[name]
+		buildFile := buildFileNames[name]
+		if !legacy && !config && !buildFile {
 			continue
 		}
 		f, err := openPeek(dir, rel)
@@ -1483,21 +1812,63 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		// parser sees a stray byte). Trim to the last complete rune so the
 		// head is one well-formed text value on every path.
 		head := headText(buf[:n])
-		code := testSignals(s, rel, head)
+		lower := pathLower
+		ext := fileExt(lower)
+		// name is the base already taken above; isTestFile over it is the
+		// same call peek made over pathBaseOf(lower).
+		isTest := isTestFile(name)
+		// One classifyPath walk serves the fixture gate, the test
+		// marks and every program-data verdict below.
+		kinds := classifyPath(rel, lower)
+		// A settled domain scan reads nothing more from this head, so the
+		// mask testSignals builds for it is dead work: pass a flag instead
+		// of a mask the domain scan will not use. domPath is the one
+		// domainPath verdict peek shares with both domainSettled checks
+		// below; it was re-evaluated per check over the same lowered path.
+		domPath := domainPath.MatchString(lower)
+		var code []byte
+		if !legacy || !domainSettled(s, domPath) {
+			code = testSignalsFolded(s, head, name, ext, isTest, kinds)
+		} else {
+			code = domainMask(s, head, ext, isTest, kinds)
+		}
+		if buildFile && !legacy {
+			// A Make or Meson head is build configuration, not code: record the
+			// markers it spells (an instruction-set flag above all) without
+			// letting it establish a production test contract. testSignals
+			// above already read a Makefile test target into test_runner.
+			search := wantedBuckets
+			if kinds.fixture || kinds.named {
+				search = inTestsBuckets
+			}
+			markFoundBucketed(s, search, asciiFold(scratch[:0], head))
+			continue
+		}
 		if !legacy {
 			continue
 		}
 		if name == "package.json" || name == "plugin.json" || name == "pyproject.toml" || name == "cargo.toml" || name == "setup.cfg" {
 			packageMetadata(s, rel, head)
-			markFound(s, wanted[len(marks):], asciiFold(scratch[:0], head))
-		} else {
-			sourceImports(s, rel, head)
-			domainSignalsCode(s, rel, head, code)
-			search := wanted
-			if !s.countsProgram(rel) {
-				search = inTests
+			markFoundBucketed(s, declaredOnlyBuckets, asciiFold(scratch[:0], head))
+		} else if !sourceExts[ext] {
+			// A build file (Makefile, .cargo/config.toml) carries no imports or
+			// domain: only its level flag, searched for here, and only at a path
+			// that ships it (a testdata Makefile is data the tree reads).
+			search := wantedBuckets
+			if !s.countsProgramKinded(kinds) {
+				search = inTestsBuckets
 			}
-			markFound(s, search, asciiFold(scratch[:0], head))
+			markFoundBucketed(s, search, asciiFold(scratch[:0], head))
+		} else {
+			sourceImportsFolded(s, rel, head, ext, isTest, kinds.fixture)
+			if !domainSettled(s, domPath) {
+				domainSignalsFolded(s, rel, head, code, lower, domPath, true)
+			}
+			search := wantedBuckets
+			if !s.countsProgramKinded(kinds) {
+				search = inTestsBuckets
+			}
+			markFoundBucketed(s, search, asciiFold(scratch[:0], head))
 		}
 	}
 	return nil
@@ -1520,26 +1891,127 @@ func withoutProgramKinds(wanted []markEntry) []markEntry {
 	return slices.DeleteFunc(slices.Clone(wanted), func(m markEntry) bool { return programKinds[m.says] })
 }
 
+func identifierByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '$' || b >= 0x80
+}
+
+// containsMark skips identifier fragments such as gin. in plugin. and redis
+// in rediscover, but keeps searching for a later standalone occurrence.
+// markFoundBucketed gates each needle on its first two bytes before calling
+// this; the function itself keeps the full boundary walk for its standalone
+// callers and tests.
+func containsMark(head []byte, m markEntry) bool {
+	for offset := 0; offset < len(head); {
+		i := bytes.Index(head[offset:], m.needle)
+		if i < 0 {
+			return false
+		}
+		i += offset
+		end := i + len(m.needle)
+		if markBoundaryOK(head, m, i, end) {
+			return true
+		}
+		offset = i + 1
+	}
+	return false
+}
+
+// markBoundaryOK is containsMark's boundary rule at one occurrence.
+func markBoundaryOK(head []byte, m markEntry, i, end int) bool {
+	return (!m.left || i == 0 || !identifierByte(head[i-1])) &&
+		(!m.right || end == len(head) || !identifierByte(head[end]))
+}
+
+// markBuckets groups a markSearch table by its needle's first byte, so
+// markFound can skip every needle whose first byte the head never spells.
+// ASCII needles are already lowercased (the head is asciiFolded in peek, and
+// mark() stores fuzzy.IsASCII(text) needles verbatim — its callers spell
+// them lowercase). Non-ASCII needles have no needle and take the folded
+// strings.Contains path unchanged. A bucket is searched in table order, so
+// the recorded marks and their counts are identical to the flat scan.
+//
+// The gate is the needle's first two bytes: markFoundBucketed builds the
+// adjacent-pair set of the head and searches only needles whose pair
+// occurs. One-byte needles are gated on their single byte instead. The
+// pair is derived at search time, never stored on markEntry, so the
+// package table is untouched.
+type markBuckets struct {
+	byFirst [256][]markEntry
+	other   []markEntry // non-ASCII needles (nil needle), searched via folded string
+}
+
+func bucketMarks(wanted []markEntry) markBuckets {
+	var b markBuckets
+	for _, m := range wanted {
+		if m.needle != nil {
+			b.byFirst[m.needle[0]] = append(b.byFirst[m.needle[0]], m)
+		} else {
+			b.other = append(b.other, m)
+		}
+	}
+	return b
+}
+
 // markFound records which of the given searches a file head satisfies. A kind
 // already recorded is left alone, since its consumers treat it as seen or
 // unseen; a counted kind is recorded once per file until it reaches
 // langMinFiles files.
+//
+// The scan is bucketed by needle first byte (markBuckets): present[] is built
+// in one pass over the head, and only needles in buckets the head contains
+// pay a bytes.Index. That replaces ~580 whole-head scans per file with one
+// scan plus the present buckets. Order within a bucket is table order, so
+// recorded counts match the flat scan exactly. Callers on the peek hot path
+// pass pre-bucketed tables (markFoundBucketed) so the bucketing cost is paid
+// once per scan, not once per file; this wrapper keeps the signature tests
+// and fuzz seeds use.
 func markFound(s *signals, wanted []markEntry, head []byte) {
+	markFoundBucketed(s, bucketMarks(wanted), head)
+}
+
+func markFoundBucketed(s *signals, buckets markBuckets, head []byte) {
+	// One pass builds both gates: which single bytes occur and which
+	// adjacent pairs occur. A needle is searched only when its first two
+	// bytes occur adjacently (or, for one-byte needles, its byte occurs).
+	// The head is at most peekBytes, so pair[] (65,536 bools, 64 KiB stack)
+	// is the larger gate; a bitmap keeps it cache-resident in two words per
+	// first byte instead. pairSeen[c] is a 256-bit set of second bytes that
+	// follow c somewhere in the head.
+	var pairSeen [256][4]uint64
+	var present [256]bool
+	for i, c := range head {
+		present[c] = true
+		if i+1 < len(head) {
+			n := head[i+1]
+			pairSeen[c][n>>6] |= 1 << (n & 63)
+		}
+	}
+	pairHit := func(m markEntry) bool {
+		if len(m.needle) < 2 {
+			return present[m.needle[0]]
+		}
+		n := m.needle[1]
+		return pairSeen[m.needle[0]][n>>6]&(1<<(n&63)) != 0
+	}
 	var folded string
 	hasFolded := false
 	var doneBuf [2]string
-	done := doneBuf[:0] // counted kinds this file has already recorded
-	for _, m := range wanted {
+	done := doneBuf[:0]
+	try := func(m markEntry) {
 		if m.counted {
 			if s.mark[m.says] >= langMinFiles || slices.Contains(done, m.says) {
-				continue
+				return
 			}
 		} else if s.mark[m.says] > 0 {
-			continue
+			return
 		}
 		hit := false
 		if m.needle != nil {
-			hit = containsMark(head, m)
+			// Pair gate already proved the needle's first two bytes
+			// occur adjacently; the full scan runs only past it.
+			if pairHit(m) {
+				hit = containsMark(head, m)
+			}
 		} else {
 			// Non-ASCII needles are stored by Signals the way foldKey stores a
 			// path: NFC, then lowercased, then NFC again. A macOS file may
@@ -1558,29 +2030,17 @@ func markFound(s *signals, wanted []markEntry, head []byte) {
 			}
 		}
 	}
-}
-
-func identifierByte(b byte) bool {
-	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '$' || b >= 0x80
-}
-
-// containsMark skips identifier fragments such as gin. in plugin. and redis
-// in rediscover, but keeps searching for a later standalone occurrence.
-func containsMark(head []byte, m markEntry) bool {
-	for offset := 0; offset < len(head); {
-		i := bytes.Index(head[offset:], m.needle)
-		if i < 0 {
-			return false
+	for c, bucket := range buckets.byFirst {
+		if !present[c] {
+			continue
 		}
-		i += offset
-		end := i + len(m.needle)
-		if (!m.left || i == 0 || !identifierByte(head[i-1])) &&
-			(!m.right || end == len(head) || !identifierByte(head[end])) {
-			return true
+		for _, m := range bucket {
+			try(m)
 		}
-		offset = i + 1
 	}
-	return false
+	for _, m := range buckets.other {
+		try(m)
+	}
 }
 
 // openPeek opens rel under root for a bounded head read. The root is the
@@ -1612,9 +2072,9 @@ func (s scored) passWeight(h journal.ReviewHistory, complete bool) int {
 	switch {
 	case !complete || historyWeight(h) == historyPenalty:
 		return 1
-	case s.score >= 8:
+	case scoreAtLeast(s.score, 8):
 		return 3
-	case s.score >= 3:
+	case scoreAtLeast(s.score, 3):
 		return 2
 	default:
 		return 1
@@ -1721,4 +2181,10 @@ func asciiFold(dst, b []byte) []byte {
 		dst = append(dst, c)
 	}
 	return dst
+}
+
+// IsSource reports whether path is code by its extension, the test the
+// suggester applies.
+func IsSource(path string) bool {
+	return sourceExts[foldKey(fileExt(path))]
 }

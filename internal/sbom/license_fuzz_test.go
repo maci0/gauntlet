@@ -61,7 +61,7 @@ func FuzzSPDXID(f *testing.F) {
 			if !strings.Contains(body, "Redistribution and use in source and binary forms") {
 				t.Fatalf("spdxID(%q) = %s without its markers", body, got)
 			}
-			if got == "BSD-3-Clause" && !nonEndorsement.MatchString(body) {
+			if got == "BSD-3-Clause" && !nonEndorsement(body) {
 				t.Fatalf("spdxID(%q) = BSD-3-Clause without an endorsement clause", body)
 			}
 		case "ISC", "0BSD":

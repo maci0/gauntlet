@@ -14,7 +14,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/rivo/uniseg"
 )
 
@@ -23,13 +22,35 @@ import (
 // and a combining mark is zero, and a cut never lands inside a grapheme
 // cluster.
 func clip(s string, w int) string {
-	if w <= 0 {
-		return ""
-	}
-	if lipgloss.Width(s) <= w {
-		return s
+	if out, done := fitGuard(s, w); done {
+		return out
 	}
 	return clipNarrow(s, w)
+}
+
+// fitGuard is clip's opening guard, shared by its three forms: "" for a
+// non-positive budget, s itself when it already fits w.
+func fitGuard(s string, w int) (string, bool) {
+	if w <= 0 {
+		return "", true
+	}
+	if cellWidthUpTo(s, w) <= w {
+		return s, true
+	}
+	return "", false
+}
+
+// visibleASCII reports whether s is printable ASCII: one cell per byte, no
+// tab, escape, or control for a style render or a clip to reinterpret. A
+// caller that knows a row's width arithmetically can skip measuring it
+// only under this guard; anything else is measured, as clip does.
+func visibleASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // clipEllipsis is clip with the cut announced: the last cell becomes the
@@ -37,11 +58,8 @@ func clip(s string, w int) string {
 // word that happens to end there. trim does the same for unstyled names; a
 // panel title and a status line carry color, so this is the form they use.
 func clipEllipsis(s string, w int) string {
-	if w <= 0 {
-		return ""
-	}
-	if lipgloss.Width(s) <= w {
-		return s
+	if out, done := fitGuard(s, w); done {
+		return out
 	}
 	if w == 1 {
 		return "…"
@@ -53,11 +71,8 @@ func clipEllipsis(s string, w int) string {
 // marker, never a word cut in half. A reason clipped mid-word names a state
 // that does not exist; a marker alone, when no word fits, invents none.
 func clipWords(s string, w int) string {
-	if w <= 0 {
-		return ""
-	}
-	if lipgloss.Width(s) <= w {
-		return s
+	if out, done := fitGuard(s, w); done {
+		return out
 	}
 	if w == 1 {
 		return "…"
@@ -67,7 +82,7 @@ func clipWords(s string, w int) string {
 	// Carried width of out: re-measuring it per word re-walked every prefix.
 	outW := 0
 	for _, word := range words {
-		wordW := lipgloss.Width(word)
+		wordW := cellWidth(word)
 		if out == "" {
 			if wordW+1 > w {
 				return "…"
@@ -96,71 +111,132 @@ func clipWords(s string, w int) string {
 // spent on nothing.
 func clipNarrow(s string, w int) string {
 	var b strings.Builder
+	b.Grow(len(s))
 	visible := 0
 	styled := false
-	for _, tok := range widthTokens(s) {
+	var out string
+	done := false
+	walkTokens(s, func(tok string) bool {
 		if tok[0] == 0x1b {
 			b.WriteString(tok)
 			styled = true
-			continue
+			return true
 		}
-		cw := uniseg.StringWidth(tok)
+		// A token opening on printable ASCII is walkTokens' ASCII run:
+		// one cell per byte, so its width is its length and needs no
+		// grapheme measurement. The check comes first, verbatim: the
+		// width it replaces was reassigned for exactly these tokens.
+		var cw int
+		if tok[0] >= 0x20 && tok[0] <= 0x7e {
+			cw = len(tok)
+		} else {
+			cw = uniseg.StringWidth(tok)
+		}
 		if visible+cw > w {
-			if styled {
-				return b.String() + "\x1b[0m"
+			// A token past the budget is one cluster (or one ASCII run)
+			// that does not fit whole: keep the fitting part of it,
+			// byte-cut at the cell budget for ASCII, the path rows
+			// actually take, rather than dropping the run's fitting
+			// prefix with the run.
+			if strings.IndexByte(tok, 0x1b) < 0 && visibleASCII(tok) {
+				if keep := w - visible; keep > 0 {
+					b.WriteString(tok[:keep])
+					visible += keep
+				}
 			}
-			return b.String()
+			out = b.String()
+			if styled {
+				out += "\x1b[0m"
+			}
+			done = true
+			return false
 		}
 		visible += cw
 		b.WriteString(tok)
+		return true
+	})
+	if done {
+		return out
 	}
 	return b.String()
 }
 
-// widthTokens splits s into the atomic units of column math: each ANSI
-// escape sequence is one zero-width unit, and everything between them is
-// split into grapheme clusters, so a wide glyph or an emoji sequence moves
-// as one piece.
-func widthTokens(s string) []string {
-	toks := make([]string, 0, 16)
-	for i := 0; i < len(s); {
-		if s[i] == 0x1b {
-			j := i + 1
-			if j < len(s) {
-				switch s[j] {
-				case '[': // CSI sequence
-					j++
-					for j < len(s) {
-						r, size := utf8.DecodeRuneInString(s[j:])
-						j += size
-						if r >= '@' && r <= '~' {
-							break
-						}
-					}
-				case ']': // OSC sequence
-					j++
-					for j < len(s) {
-						r, size := utf8.DecodeRuneInString(s[j:])
-						if r == 0x07 || r == 0x1b {
-							if r == 0x07 {
-								j += size
-							}
-							break
-						}
-						j += size
-					}
-				default:
-					_, size := utf8.DecodeRuneInString(s[j:])
+// escapeEnd returns the end of the ANSI escape sequence starting at i:
+// CSI runs to its final byte, OSC to BEL or ESC, a lone escape plus one
+// rune otherwise.
+func escapeEnd(s string, i int) int {
+	j := i + 1
+	if j >= len(s) {
+		return j
+	}
+	switch s[j] {
+	case '[': // CSI sequence
+		j++
+		for j < len(s) {
+			r, size := utf8.DecodeRuneInString(s[j:])
+			j += size
+			if r >= '@' && r <= '~' {
+				break
+			}
+		}
+	case ']': // OSC sequence
+		j++
+		for j < len(s) {
+			r, size := utf8.DecodeRuneInString(s[j:])
+			if r == 0x07 || r == 0x1b {
+				if r == 0x07 {
 					j += size
 				}
+				break
 			}
-			toks = append(toks, s[i:j])
+			j += size
+		}
+	default:
+		_, size := utf8.DecodeRuneInString(s[j:])
+		j += size
+	}
+	return j
+}
+
+// walkTokens calls fn on each atomic unit of column math in s: each ANSI
+// escape sequence is one zero-width unit, and everything between them is
+// split into grapheme clusters, so a wide glyph or an emoji sequence moves
+// as one piece. Stopping when fn returns false is the point: clipNarrow and
+// trim consume tokens one at a time until their budget runs out, and
+// collecting the whole list first allocated it for text the cut threw away.
+//
+// A run of printable ASCII between escapes is one token of one cell per
+// byte, so it is handed over whole: a styled ASCII row is hundreds of
+// clusters when it is one run, and segmenting each byte re-walked the
+// grapheme state machine per byte per frame. Callers that measure a token
+// with uniseg.StringWidth treat the run the same either way, one cell per
+// byte, and treat a cut at its end the same: a token past the budget is
+// dropped whole, exactly as its last byte would have been.
+func walkTokens(s string, fn func(string) bool) {
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			j := escapeEnd(s, i)
+			if !fn(s[i:j]) {
+				return
+			}
+			i = j
+			continue
+		}
+		if s[i] >= 0x20 && s[i] <= 0x7e {
+			j := i + 1
+			for j < len(s) && s[j] >= 0x20 && s[j] <= 0x7e {
+				j++
+			}
+			if !fn(s[i:j]) {
+				return
+			}
 			i = j
 			continue
 		}
 		cluster, rest, _, _ := uniseg.FirstGraphemeClusterInString(s[i:], -1)
-		toks = append(toks, cluster)
+		if !fn(cluster) {
+			return
+		}
 		i = len(s) - len(rest)
 	}
-	return toks
 }

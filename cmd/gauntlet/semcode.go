@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sync"
 	"syscall"
 	"time"
 
@@ -32,6 +33,13 @@ var semcodeIndexTimeout = 30 * time.Minute
 // closed. It is runx.WaitGrace; a var only so tests can shrink it.
 var indexerWait = runx.WaitGrace
 
+// semcodeIndexLanes caps how many indexer processes run at once. It defaults
+// to availableCPUs (pick.go): the live GOMAXPROCS reading capped by the
+// affinity-mask NumCPU, so a process pinned to few CPUs spawns few indexers
+// rather than one per --dirs entry. A var so tests can set it past, or
+// below, the machine's CPU count.
+var semcodeIndexLanes = func() int { return availableCPUs() }
+
 // semcodeIndexer is the helper --semcode builds the index with. Named once so
 // the check run() makes before taking the locks, the one buildSemcodeIndex
 // makes when it gets there, and the dry-run warning in dryRun cannot each go
@@ -40,6 +48,20 @@ const semcodeIndexer = "semcode-index"
 
 // buildSemcodeIndex runs the indexer once per directory before the loop, so
 // reviews can answer call-graph and type queries from an index.
+//
+// The builds are independent (one tree each) and the indexer is CPU/disk
+// bound, so they run concurrently through a semaphore capped at
+// semcodeIndexLanes: on a machine with more CPUs than directories every
+// build starts at once, and on one with fewer the surplus waits instead of
+// oversubscribing the CPUs the process may run on. Every directory still
+// gets exactly one build; the cap changes only how many run at once. Output
+// still goes to the terminal through runIndexer's DisplayWriters, so
+// concurrent streams interleave line-wise as parallel reviews' output
+// already does; the failure report names the first failing directory in run
+// order, not whichever goroutine finished first. The per-directory timeout
+// and the parent-context interrupt keep the sequential verdicts: a parent
+// cancel still answers exitInterrupted before any per-directory failure is
+// reported.
 func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 	idx := agent.Resolve(semcodeIndexer)
 	if idx == "" {
@@ -47,28 +69,52 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 	}
 	for _, d := range runs {
 		fmt.Fprintf(out, "Building semcode index in %s\n", d.dir)
-		ictx, cancel := context.WithTimeout(ctx, semcodeIndexTimeout)
-		code := runIndexer(ictx, idx, []string{"-s", "."}, d.dir)
-		// The deadline is latched by the context that fired it, so reading it
-		// after the cancel below still answers DeadlineExceeded for a build
-		// that ran out of budget; a deadline that had not fired yet is not a
-		// timeout to report.
-		timedOut := errors.Is(ictx.Err(), context.DeadlineExceeded)
-		cancel()
-		if code == 0 {
+	}
+	type result struct {
+		code     int
+		timedOut bool
+	}
+	results := make([]result, len(runs))
+	lanes := min(max(semcodeIndexLanes(), 1), len(runs))
+	sem := make(chan struct{}, lanes)
+	var wg sync.WaitGroup
+	for i, d := range runs {
+		wg.Go(func() {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				results[i] = result{code: 1}
+				return
+			}
+			ictx, cancel := context.WithTimeout(ctx, semcodeIndexTimeout)
+			code := runIndexer(ictx, idx, []string{"-s", "."}, d.dir)
+			// The deadline is latched by the context that fired it, so reading it
+			// after the cancel below still answers DeadlineExceeded for a build
+			// that ran out of budget; a deadline that had not fired yet is not a
+			// timeout to report.
+			timedOut := errors.Is(ictx.Err(), context.DeadlineExceeded)
+			cancel()
+			results[i] = result{code: code, timedOut: timedOut}
+		})
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return exitInterrupted
+	}
+	for i, d := range runs {
+		r := results[i]
+		if r.code == 0 {
 			continue
-		}
-		if ctx.Err() != nil {
-			return exitInterrupted
 		}
 		var msg string
 		switch {
-		case timedOut:
+		case r.timedOut:
 			msg = fmt.Sprintf("semcode-index timed out after %v in %s", semcodeIndexTimeout, d.dir)
-		case code < 0:
+		case r.code < 0:
 			msg = fmt.Sprintf("semcode-index failed in %s (interrupted or killed)", d.dir)
 		default:
-			msg = fmt.Sprintf("semcode-index failed in %s with exit code %d", d.dir, code)
+			msg = fmt.Sprintf("semcode-index failed in %s with exit code %d", d.dir, r.code)
 		}
 		return failExit("failed", msg)
 	}
@@ -88,13 +134,43 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 // whole group: semcode-index is an external binary that may have children of
 // its own, and killing only its pid would orphan them (see runProc for the
 // same rule applied to agents).
+//
+// Concurrent indexer runs share the terminal handles, and DisplayWriter
+// writes a clean line as two dst writes (text, then newline) under only its
+// own per-stream lock: without a lock shared across every writer on a
+// handle, two directories' lines interleave mid-line. stdoutLock and
+// stderrLock are held for one whole DisplayWriter Write or Flush call —
+// one line's worth of output from one copy goroutine — so lines from
+// different runs never split. (A lock per dst Write would not cover the
+// text/newline pair.)
+var stdoutLock, stderrLock sync.Mutex
+
+type lockedStream struct {
+	mu *sync.Mutex
+	w  *normalize.DisplayWriter
+}
+
+func (s lockedStream) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+func (s lockedStream) Flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Flush()
+}
+
 func runIndexer(ctx context.Context, bin string, args []string, dir string) int {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
 	cmd.Env = runx.AbsPATHEnv()
 	// One writer per stream: DisplayWriter is per-stream state, and the copy
-	// goroutines for stdout and stderr run concurrently.
-	stdout, stderr := normalize.NewDisplayWriter(os.Stdout), normalize.NewDisplayWriter(os.Stderr)
+	// goroutines for stdout and stderr run concurrently. The stream locks
+	// serialize each handle across every concurrent run.
+	stdout := lockedStream{&stdoutLock, normalize.NewDisplayWriter(os.Stdout)}
+	stderr := lockedStream{&stderrLock, normalize.NewDisplayWriter(os.Stderr)}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	runx.Guard(cmd, indexerWait)
 	defer runx.KillGroup(cmd, syscall.SIGKILL)

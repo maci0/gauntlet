@@ -4,6 +4,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -41,5 +42,24 @@ func TestBusyDirNamesFirstBusyByCollation(t *testing.T) {
 	}
 	if got != archi {
 		t.Fatalf("busyDir = %q, want %q (collation files Ärchi under A, before Zebra)", got, archi)
+	}
+}
+
+// A corrupt handoff can carry math.MaxInt loops per directory; the total
+// saturates instead of wrapping negative, which would read as a run that
+// finished no loops. The reload count saturates the same way checkpoint.go
+// already guards it on the resume path.
+func TestHandoffLoopsAndReloadsSaturate(t *testing.T) {
+	h := handoff{Dirs: map[string]dirHandoff{
+		"a": {Loops: math.MaxInt}, "b": {Loops: math.MaxInt}, "c": {Loops: -5},
+	}}
+	if got := h.Loops(); got != math.MaxInt {
+		t.Fatalf("Loops() = %d, want saturated %d", got, math.MaxInt)
+	}
+	if got := nextReloads(math.MaxInt); got != math.MaxInt {
+		t.Fatalf("nextReloads(MaxInt) = %d, want %d", got, math.MaxInt)
+	}
+	if got := nextReloads(2); got != 3 {
+		t.Fatalf("nextReloads(2) = %d, want 3", got)
 	}
 }

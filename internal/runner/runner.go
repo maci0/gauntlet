@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -191,6 +192,10 @@ type Config struct {
 	// pause/resume): in-flight reviews finish, no new review starts until
 	// resumed or the run context ends. Nil means never paused.
 	Gate *PauseGate
+	// TraceChild, when set, names a new span for each review attempt: it returns
+	// the span id, which rides on review_start, and the environment entries
+	// that make that span the agent's parent.
+	TraceChild func() (spanID string, env []string)
 
 	RunID        string
 	Version      string
@@ -206,6 +211,15 @@ var ErrDirtyTree = errors.New("--jobs > 1 needs a clean working tree")
 // (see the Retries field): the flag refuses past it, and New clamps to
 // it, so no caller can multiply the launches one review gets past it.
 const maxRetriesReruns = 5
+
+// pendingMu guards the queue state (pending, taken, roll, resume). A plain
+// mutex suffices: openNextLocked consumes the resume queue inline under the
+// lock nextFor holds, and order (the other resume consumer) is only reached
+// unlocked, so no path re-enters. The reentrant wrapper this replaced parsed
+// its goroutine id from runtime.Stack on every Lock -- an allocation per
+// acquire, on every nextFor/settle/putBack in the lanes loop -- for a
+// nested acquire no caller makes.
+type pendingMu = sync.Mutex
 
 // Runner executes Config until it is stopped, the loop limit is reached, or
 // the runtime budget runs out.
@@ -252,10 +266,6 @@ type Runner struct {
 	tools   map[string]string
 	mergeMu sync.Mutex // serializes merges into the main tree
 
-	// retrySnap is the in-place tree as it was before the current review.
-	// Isolated reviews rewind a worktree to its base commit instead.
-	retrySnap gitx.Snapshot
-
 	loopMu    sync.Mutex
 	loopCount int
 
@@ -268,7 +278,7 @@ type Runner struct {
 	// can appear twice (a weighted review) and only one occurrence retires
 	// when its result is recorded.
 	taken     []queued
-	pendingMu sync.Mutex
+	pendingMu pendingMu
 	pending   []queued
 	// queueSeq mints queued identities. It never resets: setPending arms a
 	// new loop over the same taken list, and an identity reused across
@@ -313,9 +323,11 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 	if cfg.Jobs < 1 {
 		cfg.Jobs = 1
 	}
-	if cfg.Retries > maxRetriesReruns {
-		cfg.Retries = maxRetriesReruns
-	}
+	// A negative count is no retries, not a sentinel the retry path
+	// could read as a budget of attempts: attempt starts at 0, so
+	// attempt < Retries is already false, but the log line would name
+	// Retries+1 as its total.
+	cfg.Retries = min(max(cfg.Retries, 0), maxRetriesReruns)
 	if len(cfg.Split) > 0 && (cfg.Jobs < 2 || cfg.StackedPRs) {
 		return nil, errors.New("--split needs --jobs 2 or more and no --stacked-prs: its copies run side by side in lanes")
 	}
@@ -394,8 +406,16 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 // own and the main tree's line counts are not attributable to a review.
 func (r *Runner) isolated() bool { return r.cfg.StackedPRs || r.cfg.Jobs > 1 }
 
-// JobsTarget returns the resolved landing branch for a run handoff.
-func (r *Runner) JobsTarget() string { return r.cfg.JobsTarget }
+// JobsTarget returns the resolved landing branch for a run handoff. Taken
+// under r.mu, which guards every cfg mutation a live run makes (the stacked
+// pass, the lane scope, a handoff): a checkpoint goroutine reads the handoff
+// while lanes run, and the string's two words must not tear against a
+// concurrent assignment.
+func (r *Runner) JobsTarget() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cfg.JobsTarget
+}
 
 // Run executes loops until the context is canceled or a limit is reached.
 func (r *Runner) Run(ctx context.Context) {
@@ -430,7 +450,7 @@ func (r *Runner) Run(ctx context.Context) {
 			r.log("%s budget exhausted, finishing up", why)
 			return
 		}
-		loopNo := r.Loops() + 1
+		loopNo := nextLoopNo(r.Loops())
 		r.bus.Publish(Event{Kind: EvLoopStart, Dir: r.cfg.Dir, Loop: loopNo, Total: r.perLoop()})
 
 		start := r.now()
@@ -457,7 +477,7 @@ func (r *Runner) Run(ctx context.Context) {
 		}
 
 		r.loopMu.Lock()
-		r.loopCount++
+		r.loopCount = nextLoopNo(r.loopCount)
 		loops := r.loopCount
 		r.loopMu.Unlock()
 
@@ -522,11 +542,23 @@ func (r *Runner) RequestFinish() {
 // reload or a resume, because only this loop's queue is handed over; carry
 // the later loops' progress in the handoff if that repeat work shows up.
 func (ro *rolling) oldestLocked() (running, queued []string) {
-	oldest := 0
-	for _, q := range slices.Concat(ro.running, ro.queue) {
-		if oldest == 0 || q.loop < oldest {
-			oldest = q.loop
+	// found, not a 0 sentinel: loop 0 is a real value here (the zero-value
+	// laneItem), and a sentinel of 0 treats "oldest is loop 0" as "nothing
+	// seen yet", so a later loop overwrites it and loop 0's reviews drop
+	// out of the handoff a successor continues from, silently lost.
+	oldest, found := 0, false
+	for _, q := range ro.running {
+		if !found || q.loop < oldest {
+			oldest, found = q.loop, true
 		}
+	}
+	for _, q := range ro.queue {
+		if !found || q.loop < oldest {
+			oldest, found = q.loop, true
+		}
+	}
+	if !found {
+		return nil, nil
 	}
 	for _, q := range ro.running {
 		if q.loop == oldest {
@@ -637,4 +669,19 @@ func (r *Runner) Loops() int {
 	r.loopMu.Lock()
 	defer r.loopMu.Unlock()
 	return r.loopCount
+}
+
+// nextLoopNo is the loop about to run, or the count after one completes:
+// completed+1, held at math.MaxInt rather than wrapping negative. loopCount
+// starts at zero and only this package increments it, so the ceiling needs
+// MaxInt completed loops no run reaches; the guard matches queueSeq in
+// loop.go and stackPass, whose inputs arrive from a handoff on disk. A
+// wrapped loop number would publish a negative Loop, collide lane tags
+// across loops, and wrap the MaxLoops comparison in Run, which reads
+// loops >= MaxLoops to stop.
+func nextLoopNo(completed int) int {
+	if completed < math.MaxInt {
+		return completed + 1
+	}
+	return math.MaxInt
 }

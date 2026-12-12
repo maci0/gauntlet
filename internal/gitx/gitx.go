@@ -315,7 +315,7 @@ func (r *Repo) adoptSafeConfig(parent *Repo) {
 	// The parent's own validation happens in extraSafeConfig, which the
 	// callers reach through this; take the same path so an inherited overlay
 	// is never one generation staler than a computed one.
-	r.extraSafe = parent.extraSafeConfigLocked()
+	r.extraSafe = slices.Clone(parent.extraSafeConfigLocked())
 	r.safeReady = true
 	r.safeConfig = parent.safeConfig
 	r.safeStamp = parent.safeStamp

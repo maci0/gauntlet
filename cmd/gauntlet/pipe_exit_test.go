@@ -14,6 +14,34 @@ import (
 	"github.com/maci0/gauntlet/internal/report"
 )
 
+// leftLen is the width-only copy of left: renderUsage sizes the one
+// help column from leftLen and pads with left, so a constant drifted
+// on one side misaligns every short-flag row while each row's own text
+// still reads right. Pin the two spellings byte for byte, over the
+// shipped table and shapes the table does not use.
+func TestFlagDocLeftLenMatchesLeft(t *testing.T) {
+	check := func(f flagDoc) {
+		t.Helper()
+		if got, want := f.leftLen(), len(f.left()); got != want {
+			t.Errorf("leftLen(%q) = %d, len(left()) = %d (%q)", f.Long, got, want, f.left())
+		}
+	}
+	for _, g := range helpGroups {
+		for _, f := range g.Flags {
+			check(f)
+		}
+	}
+	for _, f := range []flagDoc{
+		{},
+		{Long: "x"},
+		{Short: "ab", Long: "long-flag", Arg: "VALUE"},
+		{Short: "a", Arg: "V"},
+		{Long: "long-flag", Arg: "VALUE"},
+	} {
+		check(f)
+	}
+}
+
 // A write failure after the incomplete-listing note must be the one the
 // JSON envelope names: the envelope is the last stderr line, and naming the
 // shortfall there while the line above it reports the broken pipe sends a
@@ -33,9 +61,9 @@ func TestRunsJSONEnvelopeNamesTheWriteFailureNotTheShortfall(t *testing.T) {
 	cutJournalTail(t, id)
 
 	resetExit()
-	exitState.json = true
+	setExitJSON()
 	code, diagnostic := captureStderrFor(t, func() int {
-		return cmdRunsAt(&failWriter{remaining: 0}, report.Palette{}, 10, 0, nil, "", true)
+		return cmdRuns(&failWriter{remaining: 0}, report.Palette{}, 10, 0, nil, "", true)
 	})
 	if code != exitFail {
 		t.Fatalf("exit %d, want %d", code, exitFail)
@@ -110,12 +138,18 @@ func TestPeeledWordHonorsHelpAndVersionRules(t *testing.T) {
 		{"show", "20260102T150405Z-1"},
 	} {
 		o, err := parseFlags(argv)
-		if err != nil && err != errHelp {
-			t.Errorf("%v: want success or help, got %v", argv, err)
-			continue
-		}
-		if strings.Contains(strings.Join(argv, " "), "--help") && err != errHelp {
-			t.Errorf("%v: want the help screen", argv)
+		// Exact expectations per argv, not "success or help": a regression
+		// that turned --help into a plain success (or a bare id into errHelp)
+		// passed the permissive check while printing the wrong screen.
+		switch strings.Join(argv, " ") {
+		case "show --help", "schema doctor --help":
+			if err != errHelp {
+				t.Errorf("%v: want the help screen (errHelp), got %v", argv, err)
+			}
+		case "show --version", "schema doctor", "show 20260102T150405Z-1":
+			if err != nil {
+				t.Errorf("%v: want success, got %v", argv, err)
+			}
 		}
 		if o != nil && o.command == "show" && o.showRun != "" && o.showRun != "20260102T150405Z-1" {
 			t.Errorf("%v: showRun %q", argv, o.showRun)

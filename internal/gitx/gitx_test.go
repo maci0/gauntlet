@@ -264,13 +264,16 @@ func newRepo(t *testing.T) *Repo {
 		}
 	}
 	run("init", "-q", "-b", "main")
-	run("config", "user.email", "test@example.invalid")
-	run("config", "user.name", "test")
 	if err := os.WriteFile(filepath.Join(dir, "main.go"),
 		[]byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	run("add", "-A")
+	// Repo-local identity, not -c on the first commit: tests commit again
+	// later, and those commits must not fall back to the machine's global
+	// identity, or fail where there is none.
+	run("config", "user.email", "test@example.invalid")
+	run("config", "user.name", "test")
 	run("commit", "-qm", "init")
 
 	r := Open(dir)
@@ -315,6 +318,79 @@ func TestSampleCountsUntrackedAndSkipsOwnArtifacts(t *testing.T) {
 	st, ok = r.Sample(ctx, nil)
 	if !ok || st.Ins != 5 {
 		t.Fatalf("the cached sample must serve a caller holding the same set, got %+v ok=%v", st, ok)
+	}
+}
+
+// The human-co-author case is a kept seed in FuzzStripAITrailers, but a
+// fuzz seed is not a verdict: it runs only under -fuzz. This pins the
+// documented contract so a key-only match cannot strip a person.
+func TestStripAITrailersKeepsAHumanCoAuthor(t *testing.T) {
+	msg := "fix: guard the nil map write\n\nCo-Authored-By: Human <human@example.com>\nSigned-off-by: Human <human@example.com>\n"
+	if got := stripAITrailers(msg); got != msg {
+		t.Fatalf("a human co-author was stripped:\ngot  %q\nwant %q", got, msg)
+	}
+	ai := "fix: guard the nil map write\n\nCo-Authored-By: Cursor <cursoragent@cursor.com>\nGenerated-by: Cursor\n"
+	got := stripAITrailers(ai)
+	if strings.Contains(got, "cursoragent") || strings.Contains(got, "Generated-by") {
+		t.Fatalf("an AI trailer survived the strip:\n%q", got)
+	}
+	if !strings.Contains(got, "fix: guard the nil map write") {
+		t.Fatalf("the subject was lost:\n%q", got)
+	}
+}
+
+// TestConcurrentSampleMatchesSequentialSample pins the fork-join in Sample:
+// its two git queries run on two goroutines under one WaitGroup while the
+// caller holds the repo lock. Sequential samples on this fixed tree are the
+// reference; every concurrent result must equal one of them byte for byte,
+// so a dropped or doubled query, or a race that hands one caller another
+// caller's set, fails instead of passing as a plausible count. Invalidate
+// before each batch forces the measured path: the debounce would otherwise
+// serve the cached value and the goroutines would never run.
+func TestConcurrentSampleMatchesSequentialSample(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	for name, body := range map[string]string{
+		"a.go": "a\nb\nc\n",
+		"b.go": "x\ny\n",
+		"c.go": "one\ntwo\nthree\nfour\nfive\n",
+	} {
+		if err := os.WriteFile(filepath.Join(r.Dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, ok := r.Sample(ctx, nil)
+	if !ok || want.Ins != 10 || want.Del != 0 {
+		t.Fatalf("sequential sample = %+v ok=%v, want 10 insertions", want, ok)
+	}
+
+	const callers = 8
+	for batch := range 3 {
+		r.Invalidate()
+		results := make(chan Stats, callers)
+		var wg sync.WaitGroup
+		for range callers {
+			wg.Go(func() {
+				st, ok := r.Sample(ctx, nil)
+				if !ok {
+					results <- Stats{Ins: -1, Del: -1}
+					return
+				}
+				results <- st
+			})
+		}
+		wg.Wait()
+		close(results)
+		sum := 0
+		for st := range results {
+			sum++
+			if st != want {
+				t.Errorf("batch %d concurrent sample = %+v, want the sequential %+v", batch, st, want)
+			}
+		}
+		if sum != callers {
+			t.Fatalf("batch %d collected %d samples, want %d", batch, sum, callers)
+		}
 	}
 }
 
@@ -914,8 +990,14 @@ func TestRunDeadlineKillsTheProcessGroup(t *testing.T) {
 		// From the cancel, the run must come back promptly: a grandchild
 		// holding the output pipes is bounded by WaitDelay, not by its own
 		// sleep. This is what the old start-to-finish bound really checked.
-		if elapsed := time.Since(canceled); elapsed > 5*time.Second {
-			t.Fatalf("the kill took %s to land on the whole group", elapsed)
+		// The ceiling tracks the shrunk grace, not a fixed wall budget: a
+		// loaded CI machine can stretch a fixed 5s past the bound on an
+		// unchanged build, while a grace grown to the ceiling would pass
+		// a regression here and be caught only by the production pin in
+		// exec.go's default. The group-kill itself is counted below by
+		// the grandchild's death, which no scheduler stretch can fake.
+		if elapsed := time.Since(canceled); elapsed > 25*waitGrace {
+			t.Fatalf("the kill took %s to land on the whole group (grace %s)", elapsed, waitGrace)
 		}
 		if err == nil {
 			t.Fatal("a killed commit must report failure")
@@ -955,8 +1037,13 @@ func TestRunBoundedWhenGrandchildHoldsOutput(t *testing.T) {
 	_, err := r.run(ctx, 30*time.Second,
 		"-c", "core.hooksPath="+hooks,
 		"commit", "--allow-empty", "-m", "hooked")
-	if elapsed := time.Since(start); elapsed > 8*time.Second {
-		t.Fatalf("run took %s; a grandchild holding the pipes must not set the bound", elapsed)
+	// The ceiling tracks the shrunk grace: the hook exits at once, so the
+	// only wait left is the grace itself. A fixed wall budget (8s) fails
+	// an unchanged build on a loaded machine and would pass a grace
+	// grown toward it; ErrWaitDelay below is the counting signal that
+	// the pipe bound, not the sleeper, ended the run.
+	if elapsed := time.Since(start); elapsed > 40*waitGrace {
+		t.Fatalf("run took %s (grace %s); a grandchild holding the pipes must not set the bound", elapsed, waitGrace)
 	}
 	if !errors.Is(err, exec.ErrWaitDelay) {
 		t.Fatalf("want exec.ErrWaitDelay, got %v", err)
@@ -1877,6 +1964,55 @@ func TestRealPath(t *testing.T) {
 		t.Fatalf("RealPath(missing %q) = %q, want %q", missing, got, missing)
 	}
 }
+
+// TestParseCountAndAddLinesSaturatingBoundaries pins the two counts in
+// stats.go the shortstat tests reach only through a whole line: parseCount
+// at its plausible bound, where the reference test cannot help because its
+// oracle calls parseCount itself, and addLinesSaturating, which Sample
+// folds over every untracked file. A bound off by one admits a figure the
+// journal would then record, a plain sum wraps negative, and a negative
+// addend that folded rather than no-opping would subtract lines that were
+// never deleted.
+func TestParseCountAndAddLinesSaturatingBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want int
+	}{
+		{"", 0},
+		{"0", 0},
+		{"00012", 12},
+		{strconv.FormatUint(maxPlausibleCount, 10), int(maxPlausibleCount)},
+		{strconv.FormatUint(maxPlausibleCount-1, 10), int(maxPlausibleCount) - 1},
+		{strconv.FormatUint(maxPlausibleCount+1, 10), 0},
+		{"18446744073709551615", 0}, // MaxUint64: past the bound, refused on the way up
+		{"18446744073709551616", 0}, // past MaxUint64: the digit loop refuses without wrapping
+		{"99999999999999999999999999", 0},
+		{"12x", 0},
+		{"x12", 0},
+	} {
+		if got := parseCount([]byte(tc.in)); got != tc.want {
+			t.Errorf("parseCount(%q) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		a, b, want int
+	}{
+		{0, 0, 0},
+		{5, 3, 8},
+		{5, -1, 5},
+		{5, 0, 5},
+		{-5, 3, -2},
+		{maxIntForTest(), 1, maxIntForTest()},
+		{maxIntForTest() - 3, 3, maxIntForTest()},
+		{maxIntForTest() - 3, 4, maxIntForTest()},
+	} {
+		if got := addLinesSaturating(tc.a, tc.b); got != tc.want {
+			t.Errorf("addLinesSaturating(%d, %d) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func maxIntForTest() int { return int(^uint(0) >> 1) }
 
 func TestParseShortstatRefusesAnImpossibleCount(t *testing.T) {
 	cases := []struct {

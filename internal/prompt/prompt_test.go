@@ -946,6 +946,12 @@ func TestSkipProjectRelMatchesWalkDirectoryRules(t *testing.T) {
 	if !skipProjectRel("vendor/vendored-review.md") {
 		t.Fatal("vendor/ is a skipDir")
 	}
+	if !skipProjectRel("Pods/buried-review.md") {
+		t.Fatal("Pods/ folds to a skipDir on a case-insensitive spelling")
+	}
+	if !skipProjectRel("a/vendor/nested-review.md") {
+		t.Fatal("a skipDir below a normal directory is skipped")
+	}
 	if !skipProjectRel(".hidden/buried-review.md") {
 		t.Fatal("a hidden directory is skipped")
 	}
@@ -1281,11 +1287,15 @@ func write(t *testing.T, path, body string) {
 
 // gitRepo is a temporary directory with one initialized repository in it, for a
 // test that needs the real plumbing rather than a planted directory.
+//
+// git missing is fatal, not a skip: this package's gates run where git
+// exists (the whole tool is git plumbing), and a skip here would pass the
+// gate while never reaching the compared work.
 func gitRepo(t *testing.T) string {
 	t.Helper()
 	git, err := exec.LookPath("git")
 	if err != nil {
-		t.Skip("git is required for this test")
+		t.Fatalf("git is required for this test: %v", err)
 	}
 	dir := t.TempDir()
 	cmd := exec.Command(git, "init", "-q")
@@ -1466,6 +1476,16 @@ func TestPathsNamedIsCappedOnSurvivors(t *testing.T) {
 		t.Fatalf("the block must name the first %d entries in order, got %q", pathsNoteMax, got)
 	}
 
+	// Past the cap the left-out entries are legal paths the block chose not
+	// to name, not malformed ones: the note must say the block is capped,
+	// or an operator reading "each one too long" rewrites entries that were
+	// never refused for their spelling.
+	capped := pathsNote(many)
+	if !strings.Contains(capped, "The flag named 40 entries; 20 entries were left out") ||
+		!strings.Contains(capped, "at most 20 entries") {
+		t.Fatalf("the capped block must count the remainder and name the cap:\n%s", capped)
+	}
+
 	// Unusable entries ahead of the legal ones do not consume the cap.
 	tooLong := strings.Repeat("d", PathEntryMax+10)
 	mixed := make([]string, 0, len(many)+pathsNoteMax)
@@ -1545,7 +1565,7 @@ func FuzzSignals(f *testing.F) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "x-review.md")
 		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			t.Skip()
+			t.Fatalf("write fuzz fixture: %v", err)
 		}
 		got := Review{Name: "x-review", Path: path, Origin: Project}.Signals()
 		if len(got) > signalMax {
@@ -1681,7 +1701,6 @@ func FuzzCompose(f *testing.F) {
 			t.Fatalf("prompt suffix missing containment rules after reviewEnd")
 		}
 
-		// Deterministic composition.
 		if again := Compose(body, timeout, review, yolo, tools, paths, ""); again != got {
 			t.Fatalf("Compose is not deterministic")
 		}

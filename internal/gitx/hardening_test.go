@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -728,6 +729,9 @@ func TestDisableLocalDriversCoversSigningKeys(t *testing.T) {
 // asks git for a credential, so it proves the blank, not just the listing.
 func TestPlantedScopedCredentialHelperNeverExecutes(t *testing.T) {
 	if !Available() {
+		if os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("CI") == "true" {
+			t.Fatal("git is required for gitx tests")
+		}
 		t.Skip("git is required for gitx tests")
 	}
 	r := newRepo(t)
@@ -1253,6 +1257,9 @@ func TestExtraSafeConfigRebuildsAfterConfigChanges(t *testing.T) {
 func TestExtraSafeConfigRebuildsAfterGlobalConfigChanges(t *testing.T) {
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	if !Available() {
+		if os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("CI") == "true" {
+			t.Fatal("git is required for gitx tests")
+		}
 		t.Skip("git is required for gitx tests")
 	}
 	home := t.TempDir()
@@ -1391,6 +1398,64 @@ func TestRemoteNameRefusesURLAndPathShapes(t *testing.T) {
 		}
 		if err := r.PushRef(ctx, remote, "HEAD", "refs/heads/review/x"); err == nil {
 			t.Errorf("PushRef accepted remote %q", remote)
+		}
+	}
+}
+
+// Concurrent fetch-then-read sequences must not swap tips: FETCH_HEAD is
+// shared repo state, so one goroutine's fetch can park its tip there while
+// another reads it. Each caller has to get its own branch's tip back.
+func TestFetchRemoteBranchTipConcurrentKeepsTipsApart(t *testing.T) {
+	r := newRepo(t)
+	remote, err := r.Tip(context.Background(), "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "branch", "other")
+	gitIn(t, r.Dir, "checkout", "--quiet", "other")
+	if err := os.WriteFile(filepath.Join(r.Dir, "other.txt"), []byte("other\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "add", "other.txt")
+	gitIn(t, r.Dir, "commit", "-qm", "other branch")
+	other, err := r.Tip(context.Background(), "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other == remote {
+		t.Fatal("setup: branches did not diverge")
+	}
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	if out, err := exec.Command("git", "init", "--quiet", "--bare", "-b", "main", bare).CombinedOutput(); err != nil {
+		t.Fatalf("git init bare: %v: %s", err, out)
+	}
+	gitIn(t, r.Dir, "remote", "add", "origin", bare)
+	gitIn(t, r.Dir, "push", "--quiet", "origin", "main", "other")
+	r = Open(r.Dir)
+	const pairs = 4
+	var wg sync.WaitGroup
+	errs := make(chan error, 2*pairs)
+	for range pairs {
+		wg.Go(func() {
+			tip, err := r.FetchRemoteBranchTip(context.Background(), "origin", "main")
+			if err == nil && tip != remote {
+				err = errors.New("wrong tip for main: " + tip)
+			}
+			errs <- err
+		})
+		wg.Go(func() {
+			tip, err := r.FetchRemoteBranchTip(context.Background(), "origin", "other")
+			if err == nil && tip != other {
+				err = errors.New("wrong tip for other: " + tip)
+			}
+			errs <- err
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
 }

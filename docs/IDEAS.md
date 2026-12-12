@@ -28,8 +28,8 @@ is offline analysis over files that already exist; none of it needs a service.
 The file-signal suggester already halves the score of a review that has
 finished in this directory three times without landing a change, and raises
 one that lands a change on at least half its runs
-(`historyWeight`, `internal/evidence/suggest.go`). An unproductive review is
-also held to one repeat. What has not shipped is using that history to change
+(`historyWeight`, `internal/evidence/suggest.go`). An unproductive review gets
+one pass (`passWeight`). What has not shipped is using that history to change
 the default set, the lane assignment, or per-review timeouts.
 
 ## Per-review timeout budgets
@@ -114,10 +114,12 @@ Smaller pieces left out of the shipped launcher, each worth having once the
 default question is settled:
 
 - Agents are shown with their model field and unavailable ones greyed with
-  the reason.
+  the reason. The shipped launcher lists only installed auto-detectable
+  agents, by label, with no model field and no unavailable rows to grey.
 - A directories pane: add paths and globs, mark trees whose tracked files
-  are dirty (`--jobs > 1` refuses those), and show the product, "4 jobs x 3
-  directories = up to 12 agents at once".
+  are dirty, and show the product, "4 jobs x 3 directories = up to 12 agents
+  at once". The shipped launcher takes one tree; `--dirs` with more than one
+  path is refused, and it blocks `--jobs` above 1 on a dirty tree.
 - Recent runs from `~/.local/state/gauntlet/index.jsonl`, which already records the argv,
   offered as one-key presets.
 - A key that copies the composed command line.
