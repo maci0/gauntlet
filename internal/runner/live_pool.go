@@ -45,6 +45,7 @@ type poolAgent struct {
 
 	busy, ok, failed, streak int
 	tokens                   int
+	elapsed                  time.Duration
 }
 
 type agentRoute struct {
@@ -69,7 +70,7 @@ func (p *livePool) restore(specs []agent.Spec, bins map[string]string) {
 	clear(p.routes)
 	for _, a := range p.agents {
 		*a = poolAgent{spec: a.spec, bin: a.bin, mode: "removed", weight: 1,
-			busy: a.busy, ok: a.ok, failed: a.failed, tokens: a.tokens}
+			busy: a.busy, ok: a.ok, failed: a.failed, tokens: a.tokens, elapsed: a.elapsed}
 	}
 	for _, spec := range specs {
 		id := spec.Label()
@@ -341,6 +342,9 @@ func (r *Runner) agentRows() []ControlRow {
 		if !until.IsZero() {
 			detail += ", available at " + until.Format(time.RFC3339)
 		}
+		if a.elapsed > 0 {
+			detail += "\nMeasured launch time: " + controlDuration(a.elapsed)
+		}
 		rows = append(rows, ControlRow{ID: id, Label: normalize.Display(a.spec.Label()), State: state,
 			Detail: detail, Weight: a.weight, Limit: a.limit, Busy: a.busy, OK: a.ok, Failed: a.failed})
 	}
@@ -354,6 +358,7 @@ type agentLease struct {
 	remaining int
 	route     string
 	active    bool
+	elapsed   time.Duration
 }
 
 var errPoolStopped = errors.New("stopped waiting for an agent")
@@ -404,12 +409,15 @@ func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[str
 			timer = r.bus.AfterFn()(until.Sub(now))
 		}
 		waited = true
+		clearWait := r.controlActivity.waitForAgent(route)
 		select {
 		case <-ctx.Done():
+			clearWait()
 			return agentLease{}, ctx.Err()
 		case <-changed:
 		case <-timer:
 		}
+		clearWait()
 	}
 }
 
@@ -504,6 +512,7 @@ func (r *Runner) releaseAgent(lease *agentLease, pr procResult, tokens int, over
 	defer p.mu.Unlock()
 	a := p.agents[lease.id]
 	a.busy--
+	a.elapsed = addElapsed(a.elapsed, lease.elapsed)
 	a.tokens = saturatingAdd(a.tokens, max(tokens, 0))
 	switch {
 	case pr.Canceled && !overBudget:

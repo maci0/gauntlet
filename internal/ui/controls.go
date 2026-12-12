@@ -53,6 +53,7 @@ type controlPanel struct {
 	page                      string
 	pageLines                 []string
 	pageScroll                int
+	detailRowID               string
 	feedback                  string
 }
 
@@ -135,6 +136,9 @@ func (p *controlPanel) rows() []runner.ControlRow {
 func (p *controlPanel) setSnapshot(s runner.ControlSnapshot) {
 	row := p.selected()
 	p.snapshot = s
+	if p.page == "Row details" {
+		p.refreshRowDetails()
+	}
 	rows := p.rows()
 	if row.ID != "" {
 		if i := slices.IndexFunc(rows, func(r runner.ControlRow) bool { return r.ID == row.ID }); i >= 0 {
@@ -289,6 +293,7 @@ func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 			if p.reviewSets {
 				p.showPage("Review set", []string{row.ID, row.Detail})
 			} else {
+				p.detailRowID = row.ID
 				p.showPage("Row details", controlDetails(p.tab, row))
 			}
 		}
@@ -324,6 +329,20 @@ func (p *controlPanel) showPage(title string, lines []string) {
 	if len(lines) == 0 {
 		p.pageLines = append(p.pageLines, "No entries")
 	}
+}
+
+func (p *controlPanel) refreshRowDetails() {
+	rows := [controlTabCount][]runner.ControlRow{
+		p.snapshot.Reviews, p.snapshot.Agents, p.snapshot.Workers, p.snapshot.Settings,
+	}[p.tab]
+	i := slices.IndexFunc(rows, func(row runner.ControlRow) bool { return row.ID == p.detailRowID })
+	if i < 0 {
+		p.showPage("Row details", []string{"Row no longer available"})
+		return
+	}
+	scroll := p.pageScroll
+	p.showPage("Row details", controlDetails(p.tab, rows[i]))
+	p.pageScroll = scroll
 }
 
 func (m *model) chooseControl(choice controlChoice) tea.Cmd {

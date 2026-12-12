@@ -408,3 +408,20 @@ func TestControlsApplyReviewSetsToRunner(t *testing.T) {
 		t.Fatal("Esc did not return from sets to individual reviews")
 	}
 }
+
+func TestControlRowDetailsFollowTheSelectedID(t *testing.T) {
+	p := controlPanel{
+		tab: controlReviews, detailRowID: "original",
+		snapshot: runner.ControlSnapshot{Reviews: []runner.ControlRow{{ID: "original", Detail: "waiting"}}},
+	}
+	p.showPage("Row details", controlDetails(p.tab, p.snapshot.Reviews[0]))
+	p.pageScroll = 1
+	p.setSnapshot(runner.ControlSnapshot{Reviews: []runner.ControlRow{
+		{ID: "different", Detail: "other"},
+		{ID: "original", Detail: "Recorded results\nok · +1 −0 lines · 2s"},
+	}})
+	page := strings.Join(p.pageLines, "\n")
+	if !strings.Contains(page, "Recorded results\nok") || strings.Contains(page, "waiting") || p.pageScroll != 1 {
+		t.Fatalf("detail page = %q, scroll = %d", page, p.pageScroll)
+	}
+}

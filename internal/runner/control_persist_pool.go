@@ -16,20 +16,21 @@ type poolHandoff struct {
 }
 
 type agentHandoff struct {
-	ID               string    `json:"id"`
-	Model            string    `json:"model,omitempty"`
-	Effort           string    `json:"effort,omitempty"`
-	Mode             string    `json:"mode,omitempty"`
-	PauseUntil       time.Time `json:"pause_until,omitzero"`
-	Cooldown         time.Time `json:"cooldown,omitzero"`
-	Weight           int       `json:"weight"`
-	Limit            int       `json:"limit,omitempty"`
-	Budget           int       `json:"budget,omitempty"`
-	FailureThreshold int       `json:"failure_threshold,omitempty"`
-	OK               int       `json:"ok,omitempty"`
-	Failed           int       `json:"failed,omitempty"`
-	Streak           int       `json:"streak,omitempty"`
-	Tokens           int       `json:"tokens,omitempty"`
+	ID               string        `json:"id"`
+	Model            string        `json:"model,omitempty"`
+	Effort           string        `json:"effort,omitempty"`
+	Mode             string        `json:"mode,omitempty"`
+	PauseUntil       time.Time     `json:"pause_until,omitzero"`
+	Cooldown         time.Time     `json:"cooldown,omitzero"`
+	Elapsed          time.Duration `json:"elapsed_ns,omitempty"`
+	Weight           int           `json:"weight"`
+	Limit            int           `json:"limit,omitempty"`
+	Budget           int           `json:"budget,omitempty"`
+	FailureThreshold int           `json:"failure_threshold,omitempty"`
+	OK               int           `json:"ok,omitempty"`
+	Failed           int           `json:"failed,omitempty"`
+	Streak           int           `json:"streak,omitempty"`
+	Tokens           int           `json:"tokens,omitempty"`
 }
 
 type routeHandoff struct {
@@ -48,7 +49,7 @@ func (r *Runner) poolHandoff() poolHandoff {
 		a := p.agents[id]
 		h.Agents = append(h.Agents, agentHandoff{
 			ID: id, Model: a.spec.Model, Effort: a.spec.Effort, Mode: a.mode,
-			PauseUntil: a.pauseUntil, Cooldown: a.cooldown,
+			PauseUntil: a.pauseUntil, Cooldown: a.cooldown, Elapsed: a.elapsed,
 			Weight: a.weight, Limit: a.limit, Budget: a.budget,
 			FailureThreshold: a.failureThreshold, OK: a.ok, Failed: a.failed, Streak: a.streak, Tokens: a.tokens,
 		})
@@ -116,6 +117,7 @@ func (r *Runner) restorePool(h poolHandoff) {
 		a.weight, a.limit, a.budget = max(saved.Weight, 0), max(saved.Limit, 0), max(saved.Budget, 0)
 		a.failureThreshold = max(saved.FailureThreshold, 0)
 		a.ok, a.failed, a.tokens = max(saved.OK, 0), max(saved.Failed, 0), max(saved.Tokens, 0)
+		a.elapsed = max(saved.Elapsed, 0)
 		a.streak = min(max(saved.Streak, 0), a.failed)
 		order = append(order, saved.ID)
 	}

@@ -295,6 +295,7 @@ type Runner struct {
 	workers liveWorkers // guarded by pendingMu
 
 	controlJournal        controlJournal
+	controlActivity       controlActivity
 	unavailablePoolAgents []agentHandoff // guarded by pool.mu
 	resumeStackSkips      []int
 	resumeWorkers         *workersHandoff

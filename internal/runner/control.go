@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,6 +92,7 @@ func (r *Runner) Control(c ControlCommand) error {
 
 func (r *Runner) Controls() ControlSnapshot {
 	reviews, settings := r.scheduleRows()
+	r.addReviewAgentDetails(reviews)
 	return ControlSnapshot{
 		Reviews: reviews, Agents: r.agentRows(), Workers: r.workerRows(),
 		Settings: append(settings, r.settingRows()...), History: r.controlHistory(),
@@ -361,27 +361,55 @@ func (r *Runner) scheduleRows() (reviews, settings []ControlRow) {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
 	busy, pending := make(map[string]int), make(map[string]int)
+	positions := make(map[string][]string)
+	queueReview := func(review string, index, loop int) {
+		pending[review]++
+		if len(positions[review]) < controlDetailLimit {
+			positions[review] = append(positions[review], fmt.Sprintf("#%d (loop %d)", index+1, r.stackPass(loop)))
+		}
+	}
 	for _, q := range r.taken {
 		busy[q.review]++
 	}
-	for _, q := range r.pending {
-		pending[q.review]++
+	next := nextLoopNo(r.Loops())
+	now := r.now()
+	stackBlocked := ""
+	if r.cfg.StackedPRs && len(r.pending) > 0 {
+		head := r.pending[0]
+		review := r.live.reviews[head.review]
+		if paused, _ := review.pauseAt(now); paused && !head.skip && !review.disabled {
+			stackBlocked = head.review
+		}
 	}
+	for i, q := range r.pending {
+		queueReview(q.review, i, max(r.live.current, next))
+	}
+	if len(r.pending) == 0 && (r.roll == nil || len(r.roll.queue) == 0) {
+		for i, name := range r.resume {
+			queueReview(name, i, next)
+		}
+	}
+	waitingForEarlier := make(map[string]bool)
 	if r.roll != nil {
+		activeLoop := make(map[string]int)
 		for _, q := range r.roll.running {
 			busy[q.review]++
+			if earlier := activeLoop[q.review]; earlier == 0 || earlier > q.loop {
+				activeLoop[q.review] = q.loop
+			}
 		}
-		for _, q := range r.roll.queue {
-			pending[q.review]++
+		for i, q := range r.roll.queue {
+			queueReview(q.review, i, q.loop)
+			if earlier := activeLoop[q.review]; earlier > 0 && earlier < q.loop {
+				waitingForEarlier[q.review] = true
+			}
 		}
 	}
 	var summaries map[string]reviewSummary
+	var results map[string]controlReviewResults
 	if r.st != nil {
-		r.st.mu.Lock()
-		summaries = maps.Clone(r.st.byReview)
-		r.st.mu.Unlock()
+		summaries, results = r.st.reviewControlResults()
 	}
-	now := r.now()
 	for _, name := range r.reviewRosterLocked() {
 		review := r.live.reviews[name]
 		weight := r.weightLocked(name)
@@ -407,6 +435,40 @@ func (r *Runner) scheduleRows() (reviews, settings []ControlRow) {
 			detail = append(detail, strings.Join(review.paths, ", "))
 		}
 		row.Detail = strings.Join(detail, " · ")
+		if n := pending[name]; n > 0 {
+			addControlDetail(&row, "Queue positions: "+controlDetailList(positions[name], n))
+			switch {
+			case r.live.paused:
+				addControlDetail(&row, "Waiting: run dispatch paused")
+			case review.paused || now.Before(review.until):
+				addControlDetail(&row, "Review is paused")
+			case stackBlocked != "":
+				addControlDetail(&row, "Waiting: paused stack layer "+controlText(stackBlocked))
+			case r.roll != nil && r.workerJobsLocked() == 0:
+				addControlDetail(&row, "Waiting: all workers drained")
+			case r.roll != nil && len(r.workers.lanes) > 0 && !slices.ContainsFunc(r.workers.lanes, func(w liveWorker) bool {
+				return w.enabled && !w.paused && w.err == ""
+			}):
+				addControlDetail(&row, "Waiting: no unpaused worker ready")
+			case waitingForEarlier[name]:
+				addControlDetail(&row, "An earlier occurrence is still active")
+			default:
+				addControlDetail(&row, "Waiting for dispatch")
+			}
+		}
+		recorded := results[name]
+		if len(recorded.recent) > 0 {
+			addControlDetail(&row, "Recorded results")
+			for _, res := range recorded.recent {
+				addControlDetail(&row, controlResultDetail(res))
+			}
+		}
+		if recorded.conflictCount > 0 {
+			for i, branch := range recorded.conflicts {
+				recorded.conflicts[i] = controlText(branch)
+			}
+			addControlDetail(&row, "Branches retained at conflict: "+controlDetailList(recorded.conflicts, recorded.conflictCount))
+		}
 		reviews = append(reviews, row)
 	}
 	runState := "running"
