@@ -50,9 +50,9 @@ names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
   exact release for gimme/goenv-style switchers; it does not resolve the
   `go` line in `go.mod`.
 - GNU make and git 2.24 or newer, on Linux or macOS. The runner needs POSIX
-  process groups, `flock`, and `O_NOFOLLOW`, so there is no Windows build.
-  `make doctor` checks the git floor and `flock` (or a `python3` fallback)
-  the same way `gauntlet doctor` does.
+  process groups, the `flock` syscall, and `O_NOFOLLOW`, so there is no
+  Windows build. `make doctor` checks the git floor the same way
+  `gauntlet doctor` does.
 - A C compiler for the race detector behind `make test`, `make test-pkg`,
   `make cover`, and `make ci`: GCC or Clang on Linux, the Xcode Command Line
   Tools on macOS. The test targets set `CGO_ENABLED=1` and check for one;

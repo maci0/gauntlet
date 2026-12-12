@@ -31,6 +31,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   a bare `~` or `~user` value, which the CLI refuses and journals beside
   the working directory instead, is refused with a message naming it
   rather than archiving some other tree and reporting a backup complete.
+- `make doctor` no longer requires a `flock` binary or a `python3` fallback
+  for the directory lock: the lock is `syscall.Flock` inside the binary and
+  no build execs `flock`, and stock macOS ships no `flock(1)`, so the old
+  check reported a missing tool and a Python fallback that never ran on a
+  claimed platform. `scripts/shots.sh` now names an unset `HOME` instead of
+  dying on an unbound variable when it resolves the test scratch directory.
 - The launcher's narrow fallback names the armed quit keys (`esc discard`,
   `q keep`, or the reverse) in its key line instead of always saying
   `q cancel`, and the web run view names an empty review tab or a run whose

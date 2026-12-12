@@ -1978,13 +1978,7 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		bad "rsvg-convert" "install librsvg (Linux: librsvg2-bin; macOS: brew install librsvg); the site-mark render proof rasterizes the logo SVGs with it" "test, test-pkg, cover, ci, verify"; \
 	fi; \
 	fi; \
-	if command -v flock >/dev/null 2>&1; then \
-		ok "flock (the runner's directory lock needs it)"; \
-	elif command -v python3 >/dev/null 2>&1; then \
-		ok "python3 (no flock binary; the lock falls back to a Python flock)"; \
-	else \
-		bad "flock or python3" "install util-linux (flock) or python3; the directory lock needs an flock, and a minimal container image drops both" "run, test, test-pkg, cover, ci, verify"; \
-	fi; \
+	ok "flock syscall (the runner's directory lock is syscall.Flock in the binary; no flock binary is exec'd, and macOS ships none)"; \
 	if [ -z "$$DOCTOR_CORE" ]; then \
 	if command -v perl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then \
 		ok "perl and python3 (the runner pump-leak and session-isolation tests require them)"; \

@@ -121,6 +121,7 @@ export UV_CONFIG_FILE="$work/uv-empty.toml"
 # and assigned rather than defaulted: an ambient TMPDIR is exported by most
 # Linux shells and by launchd on macOS, so `${TMPDIR:-...}` kept pointing at
 # the tmpfs this line exists to avoid.
+[ -n "${HOME:-}" ] || { echo "scripts/shots.sh cannot resolve the test scratch directory: HOME is unset; set HOME or run under make (make test sets TMPDIR)" >&2; exit 1; }
 export TMPDIR="$HOME/.cache/gauntlet/test"
 mkdir -p "$TMPDIR"
 
