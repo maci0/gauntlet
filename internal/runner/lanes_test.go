@@ -828,6 +828,42 @@ func TestRollingUnfinishedMatchesSequentialSchedule(t *testing.T) {
 	}
 }
 
+// TestNextForBlocksOnlyOnAnEarlierPassOfTheSameReview pins the other two
+// cells of the guard predicate in nextFor (review ==, loop <): a running pass
+// of a different review, and a running part of the same loop (split copies
+// run side by side), must not block, or loops that should overlap serialize
+// behind an unrelated lane with no count wrong. The earlier-pass cell is
+// TestLaneWaitsForAnEarlierPassOfTheSameReview in rolling_test.go; widening
+// to loop <= or dropping the review match would wait here with no job out.
+func TestNextForBlocksOnlyOnAnEarlierPassOfTheSameReview(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		running laneItem
+	}{
+		{"different review earlier loop", laneItem{review: "b-review", loop: 1, lane: 1}},
+		{"same review same loop split copy", laneItem{review: "a-review", loop: 2, lane: 1, idx: 0, part: 2, parts: 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Runner{bus: NewBus(), st: &Stats{}}
+			want := laneItem{review: "a-review", loop: 2, lane: 0, idx: 1, part: 1, parts: 2}
+			r.roll = &rolling{
+				queue:   []laneItem{want},
+				running: []laneItem{tc.running},
+				open:    map[int]*openLoop{1: {left: 1}, 2: {left: 2}}, next: 3,
+				wake: make(chan struct{}),
+			}
+			r.cfg.MaxLoops = 2
+			got, ok := r.nextFor(context.Background(), 0)
+			if !ok || got != want {
+				t.Fatalf("nextFor = %+v, %v, want %+v handed out at once", got, ok, want)
+			}
+			if len(r.roll.queue) != 0 {
+				t.Fatalf("queue = %v, want the wanted item taken", r.roll.queue)
+			}
+		})
+	}
+}
+
 // closeLoop saturates through nextLoopNo at the ceiling, like the
 // sequential loop: a plain ++ at math.MaxInt wraps the completed count
 // negative, and endLoops' Loops()+1 lookup would then open loop MinInt
