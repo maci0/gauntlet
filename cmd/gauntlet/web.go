@@ -350,6 +350,22 @@ func (w *webStatusWriter) WriteHeader(status int) {
 
 func (w *webStatusWriter) headRequest() bool { return w.head }
 
+// Flush forwards to the wrapped writer: the events stream asserts
+// http.Flusher on the writer it is handed, and through routes() that
+// writer is this wrapper, so without Flush (and Unwrap, for
+// http.ResponseController) every SSE connect answers 500. A writer that
+// cannot flush is a no-op here, as the stream's own assert reports
+// unsupported before it ever flushes through a real connection.
+func (w *webStatusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Unwrap exposes the wrapped writer so http.ResponseController still
+// reaches the real connection's optional interfaces.
+func (w *webStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 // logWebRequest is the one observability hook on the web path: the run
 // path already journals every event and exports spans/metrics, but a
 // request that fails before a run starts (host fence, auth, a 400 from

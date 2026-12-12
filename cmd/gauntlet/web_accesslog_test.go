@@ -103,6 +103,25 @@ func atoiForWebTest(s string) int {
 
 // A server built without logLine (every pre-existing test fixture) stays
 // silent: routes() must not panic on a nil hook or a nil out.
+
+// The access-log wrapper must not hide the connection: the events
+// stream asserts http.Flusher on the writer it is handed, and through
+// routes() that writer is a webStatusWriter. Without Unwrap the assert
+// fails and every SSE connect answers 500 "streaming unsupported".
+func TestWebStatusWriterExposesFlusher(t *testing.T) {
+	rr := httptest.NewRecorder()
+	w := &webStatusWriter{ResponseWriter: rr}
+	if _, ok := any(w).(http.Flusher); !ok {
+		t.Fatal("webStatusWriter does not expose http.Flusher through Unwrap")
+	}
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		t.Fatalf("ResponseController.Flush through webStatusWriter: %v", err)
+	}
+	if unwrapped, ok := w.Unwrap().(*httptest.ResponseRecorder); !ok || unwrapped != rr {
+		t.Fatalf("Unwrap = %v, want the wrapped recorder", w.Unwrap())
+	}
+}
+
 func TestWebAccessLineSilentWithoutHook(t *testing.T) {
 	srv := &webServer{token: "test-token-do-not-care", bindIP: "127.0.0.1", defaultDir: t.TempDir()}
 	ts := httptest.NewServer(srv.routes())

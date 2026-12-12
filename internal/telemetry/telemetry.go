@@ -108,14 +108,19 @@ type Telemetry struct {
 
 	open map[reviewKey]*openReview // touched by Consume only
 
-	mu        sync.Mutex
-	spans     []span
-	dropped   bool
-	failing   bool
-	tokens    map[point]int64
-	reviews   map[point]int64
-	durations map[point]*histogram
-	inFlight  int64
+	mu      sync.Mutex
+	spans   []span
+	dropped bool
+	// failingSpans and failingMetrics each track one export signal's
+	// failure streak: a shared flag let a succeeding signal clear the
+	// other's streak, so a dead collector re-warned every interval and a
+	// healthy signal going down behind a failing one stayed silent.
+	failingSpans   bool
+	failingMetrics bool
+	tokens         map[point]int64
+	reviews        map[point]int64
+	durations      map[point]*histogram
+	inFlight       int64
 }
 
 type reviewKey struct {
@@ -582,6 +587,21 @@ func reviewName(name string) string {
 	return normalize.RedactEmails(normalize.RedactHome(name))
 }
 
+// spanErrorMessage bounds a failed review's detail for a span status: one
+// line, sanitized and home/email-shortened as agentLabel is, clipped so a
+// long agent tail cannot bloat every exported span. Empty when nothing
+// usable survives.
+func spanErrorMessage(text string) string {
+	if i := strings.IndexByte(text, '\n'); i >= 0 {
+		text = text[:i]
+	}
+	text = strings.TrimSpace(normalize.Sanitize(text))
+	if text == "" {
+		return ""
+	}
+	return normalize.Clip(agentLabel(text), 200)
+}
+
 func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 	// Unchanged readings are the repeated-tick case: usageWatch only
 	// republishes on growth, but a review-end replays the last reading, and
@@ -643,13 +663,26 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	if ev.Thinking > 0 {
 		attrs = append(attrs, num("gauntlet.usage.thinking_tokens", int64(ev.Thinking)))
 	}
+	// A failed span must say which dependency failed, not only that it
+	// failed: the exit code and the detail the journal already carries
+	// (publishReviewEnd copies Result.Detail into Text) ride along,
+	// shortened the same way agentLabel shortens a label before it leaves
+	// the machine. Status alone left an operator holding a red span with
+	// no reason in the trace, forced back to the journal to learn why.
+	if ev.ExitCode != nil {
+		attrs = append(attrs, num("gauntlet.exit_code", int64(*ev.ExitCode)))
+	}
 	s := span{
 		TraceID: t.traceID, SpanID: o.spanID, ParentSpanID: t.runSpanID, TraceState: t.traceState,
 		Name: "invoke_agent " + agentLabel(ev.Agent), Kind: spanKindInternal,
 		Start: nanos(o.start), End: nanos(ev.Time), Attributes: attrs,
 	}
 	if ev.Status.Failed() {
-		s.Status = &spanStatus{Code: statusCodeError}
+		st := &spanStatus{Code: statusCodeError}
+		if msg := spanErrorMessage(ev.Text); msg != "" {
+			st.Message = msg
+		}
+		s.Status = st
 	}
 	p := point{agentLabel(ev.Agent), reviewName(ev.Review), string(ev.Status)}
 	t.mu.Lock()
@@ -759,26 +792,38 @@ func (t *Telemetry) loop(stop <-chan struct{}, stopCtx context.Context) {
 		case <-stop:
 			return
 		case <-spans.C:
-			t.report(t.exportSpans(stopCtx))
+			t.report(true, t.exportSpans(stopCtx))
 		case <-metrics.C:
-			t.report(t.exportMetrics(stopCtx))
+			t.report(false, t.exportMetrics(stopCtx))
 		}
 	}
 }
 
-// report warns on the first failure of a streak, so a dead collector costs
-// one line rather than one per interval.
-func (t *Telemetry) report(err error) {
+// report warns on the first failure of a signal's streak, so a dead
+// collector costs one line rather than one per interval. Spans and
+// metrics carry separate streaks (spans=true names the span signal): one
+// shared flag let a succeeding signal clear the other's streak, so a
+// failing collector re-warned each interval, and a second signal failing
+// behind the first was never named.
+func (t *Telemetry) report(spans bool, err error) {
 	t.mu.Lock()
-	first := err != nil && !t.failing
-	t.failing = err != nil
+	failing := &t.failingMetrics
+	if spans {
+		failing = &t.failingSpans
+	}
+	first := err != nil && !*failing
+	*failing = err != nil
 	// Capture warn under the lock, as queue does: Start writes t.warn
 	// without it, so a bare read here races that write (and a report
 	// before Start would call a nil function).
 	warn := t.warn
 	t.mu.Unlock()
 	if first && warn != nil {
-		warn("telemetry export failed: " + err.Error())
+		kind := "metrics"
+		if spans {
+			kind = "spans"
+		}
+		warn("telemetry " + kind + " export failed: " + err.Error())
 	}
 }
 
@@ -967,7 +1012,8 @@ type span struct {
 }
 
 type spanStatus struct {
-	Code int `json:"code"`
+	Code    int    `json:"code"`
+	Message string `json:"message,omitempty"`
 }
 
 // nanos is t in Unix nanoseconds as OTLP/JSON spells it, without

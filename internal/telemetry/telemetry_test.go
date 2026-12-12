@@ -5,6 +5,7 @@ package telemetry
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net"
@@ -276,6 +277,7 @@ func TestExportsSpansAndMetrics(t *testing.T) {
 	events <- at(runner.EvUsage, 2, func(e *runner.Event) { e.Tokens, e.Thinking = 25, 5 })
 	events <- at(runner.EvReviewEnd, 7, func(e *runner.Event) {
 		e.Status, e.Tokens, e.Thinking, e.Elapsed = runner.StatusFail, 30, 5, 7
+		e.ExitCode, e.Text = new(3), "claude exited 3: dial tcp: connection refused\nagent tail that must not reach the span"
 	})
 	// A review nothing measured: no token attributes, no token points.
 	events <- runner.Event{Kind: runner.EvReviewEnd, Time: t0, Review: "doc-review", Agent: "codex", Status: runner.StatusOK, Attempt: 1}
@@ -321,9 +323,12 @@ func TestExportsSpansAndMetrics(t *testing.T) {
 		path(review, "status", "code") != float64(statusCodeError) || review["kind"] != float64(spanKindInternal) {
 		t.Errorf("review span = %v", review)
 	}
+	if path(review, "status", "message") != "claude exited 3: dial tcp: connection refused" {
+		t.Errorf("review span status = %v, want the failure detail on the span", review["status"])
+	}
 	want := map[string]string{
 		"gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": "claude", "gauntlet.review": "sec-review",
-		"gauntlet.attempt": "2", "gauntlet.loop": "1", "gauntlet.status": "fail",
+		"gauntlet.attempt": "2", "gauntlet.loop": "1", "gauntlet.status": "fail", "gauntlet.exit_code": "3",
 		"gen_ai.usage.output_tokens": "30", "gauntlet.usage.thinking_tokens": "5",
 	}
 	if got := attrs(review["attributes"]); len(got) != len(want) {
@@ -400,13 +405,29 @@ func TestExportFailureWarnsOnceWithoutHeaders(t *testing.T) {
 	events <- runner.Event{Kind: runner.EvReviewEnd, Time: time.Now(), Review: "r", Agent: "a", Status: runner.StatusOK}
 	close(events)
 	tel.Consume(events)
-	tel.report(tel.exportSpans(t.Context()))
+	tel.report(true, tel.exportSpans(t.Context()))
 	tel.mu.Lock()
 	tel.queue(span{Name: "y"})
 	tel.mu.Unlock()
-	tel.report(tel.exportSpans(t.Context()))
+	tel.report(true, tel.exportSpans(t.Context()))
 	if len(warned) != 1 || !strings.Contains(warned[0], "503") {
 		t.Fatalf("warned = %q, want one line naming the status", warned)
+	}
+	// A succeeding signal must not clear another signal's streak, and a
+	// second signal failing behind the first must be named: with one
+	// shared flag the metrics success below re-armed the spans warning
+	// (a line per interval) and a metrics failure behind it stayed silent.
+	tel.mu.Lock()
+	tel.failingMetrics = false
+	tel.mu.Unlock()
+	tel.report(false, nil)
+	tel.report(true, errors.New("POST http://127.0.0.1/v1/traces: 503 Service Unavailable"))
+	if len(warned) != 1 {
+		t.Fatalf("warned = %q, want no re-warning while the spans streak continues", warned)
+	}
+	tel.report(false, errors.New("POST http://127.0.0.1/v1/metrics: 503 Service Unavailable"))
+	if len(warned) != 2 || !strings.Contains(warned[1], "metrics") {
+		t.Fatalf("warned = %q, want the metrics failure named once", warned)
 	}
 	err = tel.Close()
 	if err == nil || strings.Contains(err.Error(), "s3cret") {
