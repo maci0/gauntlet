@@ -294,9 +294,10 @@ type Runner struct {
 	endMu   sync.Mutex
 	workers liveWorkers // guarded by pendingMu
 
-	controlJournal   controlJournal
-	resumeStackSkips []int
-	resumeWorkers    *workersHandoff
+	controlJournal        controlJournal
+	unavailablePoolAgents []agentHandoff // guarded by pool.mu
+	resumeStackSkips      []int
+	resumeWorkers         *workersHandoff
 
 	// soft is set when the run should end at the next quiescent point: a hot
 	// reload waiting for in-flight reviews, or a runtime budget that expired.

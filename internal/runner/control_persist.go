@@ -71,7 +71,7 @@ func safeControlChange(c ControlCommand) (ControlChange, bool) {
 	switch c.Action {
 	case "review-enable", "review-disable", "review-resume", "review-retry", "review-next", "review-once", "review-skip-once",
 		"group-enable", "group-disable", "group-resume", "agent-enable", "agent-disable", "agent-drain", "agent-resume",
-		"agent-remove", "worker-pause", "worker-resume", "worker-drain", "pause", "resume", "finish-loop", "reset":
+		"agent-remove", "agent-retry", "worker-pause", "worker-resume", "worker-drain", "pause", "resume", "finish-loop", "reset":
 		c.Value = ""
 	}
 	return ControlChange{Action: c.Action, Target: controlText(c.Target), Value: controlText(c.Value), Boundary: boundary}, true

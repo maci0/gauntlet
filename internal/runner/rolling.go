@@ -433,47 +433,47 @@ func (r *Runner) runLane(ctx context.Context, wt *gitx.Worktree, lane int) {
 // returns false, having started nothing, when lanes cannot be set up and the
 // run should go on in place instead.
 func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
+	restoring := r.hasResumeWorkerSlots()
+	setupFailed := func(format string, args ...any) bool {
+		if restoring || r.cfg.JobsTarget != "" {
+			r.log(format, args...)
+			r.st.addCommitFail()
+			return true
+		}
+		r.log(format+", falling back to sequential", args...)
+		return false
+	}
 	if r.cfg.Jobs < 2 {
 		if err := r.prepareWorktreeMode(ctx); err != nil {
-			r.log("Cannot switch to parallel workers: %v", err)
-			return false
+			return setupFailed("Cannot prepare isolated workers: %v", err)
 		}
 	}
 	defer r.repo.CleanWorktreeRoot()
 	next := nextLoopNo(r.Loops())
 	base, err := r.repo.Tip(ctx, r.jobsBase(ctx))
 	if err != nil {
-		if r.cfg.JobsTarget != "" {
-			r.log("Cannot read %s: %v", r.jobsBase(ctx), err)
-			r.st.addCommitFail()
-			return true
-		}
-		r.log("Cannot read HEAD, falling back to sequential: %v", err)
-		return false
+		return setupFailed("Cannot read %s: %v", r.jobsBase(ctx), err)
 	}
 	if r.cfg.JobsTarget == "" {
 		branch, err := r.repo.CurrentBranch(ctx)
 		if err != nil {
-			r.log("Cannot read the current branch, falling back to sequential: %v", err)
-			return false
+			return setupFailed("Cannot read the current branch: %v", err)
 		}
 		if branch == "" {
-			r.log("Detached HEAD: merges would be lost, falling back to sequential")
-			return false
+			return setupFailed("Detached HEAD: merges would be lost")
 		}
 	}
 
-	lanes := make([]*gitx.Worktree, jobs)
+	initialJobs := jobs
+	if restoring {
+		initialJobs = 0 // The coordinator starts only the restored enabled IDs.
+	}
+	lanes := make([]*gitx.Worktree, initialJobs)
 	for i := range lanes {
 		wt, err := r.addLane(ctx, i, base)
 		if err != nil {
-			r.log("Cannot create lane %d: %v", i, err)
 			r.removeLanes(ctx, lanes[:i])
-			if r.cfg.JobsTarget != "" {
-				r.st.addCommitFail()
-				return true
-			}
-			return false
+			return setupFailed("Cannot create lane %d: %v", i, err)
 		}
 		lanes[i] = wt
 	}
@@ -484,13 +484,16 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 	p := &r.workers
 	p.wake = make(chan struct{})
 	p.jobs = r.workerJobsLocked()
-	p.lanes = make([]liveWorker, jobs)
+	p.lanes = make([]liveWorker, initialJobs)
 	p.shared = jobs != r.cfg.Jobs || p.jobs != jobs
 	for i := range lanes {
 		p.lanes[i] = liveWorker{enabled: true, live: true}
 	}
-	p.resize(p.jobs)
-	r.restoreWorkerSlotsLocked()
+	if r.resumeWorkers != nil {
+		r.restoreWorkerSlotsLocked()
+	} else {
+		p.resize(p.jobs)
+	}
 	r.pendingMu.Unlock()
 	for i, wt := range lanes {
 		r.startLane(ctx, i, wt)
