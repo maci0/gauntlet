@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -48,7 +49,7 @@ func (e parseError) Error() string { return e.err.Error() }
 func (e parseError) Unwrap() error { return e.err }
 
 type options struct {
-	command string // "", help, review, pick, doctor, update, runs, show, resume, schema, version
+	command string // "", help, review, pick, doctor, update, runs, show, resume, schema, version, web
 
 	// selection
 	reviews    string
@@ -144,6 +145,14 @@ type options struct {
 	fields     []string
 	schemaArgs []string
 	json       bool
+	// web
+	webPort   int
+	webHost   string
+	webNoOpen bool
+	// skipAgentConfigure makes parseFlags validate without mutating the
+	// global agent registry. The web server validates argv on every form
+	// change; a preview must not redefine the agents a live run resolves.
+	skipAgentConfigure bool
 	// peeledWord is the one bare word show, resume, or schema peeled off
 	// argv (the run id, or the schema path), and peeledExtra any further
 	// bare words after it. finishFlags holds them to the same rules the
@@ -385,8 +394,17 @@ func maxTokenBudget() int {
 }
 
 func parseFlags(argv []string) (*options, error) {
+	return parseFlagsMode(argv, true)
+}
+
+// parseFlagsMode is parseFlags with the agent-registry side effect under
+// the caller's control: configure=false validates everything else (the
+// same errors a launch would refuse on) without loading or redefining
+// any agent definition.
+func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 	o := &options{
-		bin: map[string]string{}, timeout: defaultTimeout,
+		skipAgentConfigure: !configureAgents,
+		bin:                map[string]string{}, timeout: defaultTimeout,
 		suggestTimeout: defaultTimeout, jobs: 1, retries: defaultRetries,
 		hotReload: true, stream: true,
 		runsLimit: defaultRunsLimit, keepRuns: defaultKeepRuns, width: terminalWidth(),
@@ -612,6 +630,9 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 	raw.restore.dst = &o.restoreRun
 	fs.Var(&raw.restore, "restore", "runs: put a pruned run back in the listing by run id")
 	fs.Var(&raw.fields, "fields", "runs: keep these fields of each run when the output is JSON")
+	fs.IntVar(&o.webPort, "port", 0, "web: listen port (0 = pick a free port)")
+	fs.StringVar(&o.webHost, "host", "127.0.0.1", "web: bind address, one concrete IP")
+	fs.BoolVar(&o.webNoOpen, "no-open", false, "web: do not open the browser on startup")
 
 	return fs, raw
 }
@@ -660,10 +681,11 @@ func configureAgents(o *options, fs *flag.FlagSet, agentCmds listFlag) error {
 	for _, d := range defs {
 		// Whatever the file and the shipped definitions already say about this
 		// name, the command line says something else and that is what runs.
-		// A built-in tool is not a definition and is not in the registry, so
-		// this removes nothing there and Register still refuses to rename it.
-		agent.Unregister(d.name)
-		if err := agent.Register(d.name, d.def); err != nil {
+		// Replace is one locked assignment: a concurrent lookup sees the old
+		// definition or the new one, never a gap between unregister and
+		// register. A built-in tool is not a definition and is not in the
+		// registry, so Replace still refuses to rename it.
+		if err := agent.ReplaceCustom(d.name, d.def); err != nil {
 			return fmt.Errorf("--agent-cmd %s: %w", d.raw, err)
 		}
 	}
@@ -864,6 +886,15 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		if isFlagSet(fs, "fields") && o.command != "runs" {
 			return nil, errors.New("--fields requires 'gauntlet runs'")
 		}
+		if isFlagSet(fs, "port") && o.command != "web" {
+			return nil, errors.New("--port requires 'gauntlet web'")
+		}
+		if isFlagSet(fs, "host") && o.command != "web" {
+			return nil, errors.New("--host requires 'gauntlet web'")
+		}
+		if isFlagSet(fs, "no-open") && o.command != "web" {
+			return nil, errors.New("--no-open requires 'gauntlet web'")
+		}
 		// A second --restore is a mistake, not a choice: the last one would win
 		// and the id the first named would be restored by nobody. The rule
 		// --bin and --agent-cmd hold themselves to, for the same reason.
@@ -931,7 +962,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		return nil, err
 	}
 
-	if o.usesAgents() {
+	if o.usesAgents() && !o.skipAgentConfigure {
 		if err := configureAgents(o, fs, agentCmds); err != nil {
 			return nil, err
 		}
@@ -1179,6 +1210,15 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	if o.runsOffset > math.MaxInt-o.runsLimit {
 		return nil, errors.New("--offset is too large")
 	}
+	if o.webPort < 0 || o.webPort > 65535 {
+		return nil, errors.New("--port must be between 0 and 65535")
+	}
+	// One concrete loopback address, never a wildcard, a name, or a LAN
+	// address: the web server launches runs, and its documented surface is
+	// this machine only. Widening the bind is a reviewed change, not a flag.
+	if ip := net.ParseIP(o.webHost); ip == nil || !ip.IsLoopback() {
+		return nil, errors.New("--host must be one concrete IP address (loopback only: 127.0.0.1 or ::1)")
+	}
 
 	// Checked in declaration order, not map order, so the error names the
 	// conflicting modes the same way every time.
@@ -1371,6 +1411,7 @@ var subcommandFlags = map[string][]string{
 	"doctor": {"agent-cmd", "bin"},
 	"update": {"check", "update-repo"},
 	"runs":   {"limit", "offset", "restore", "fields", "json"},
+	"web":    {"port", "host", "no-open", "json"},
 	"show":   {},
 	"resume": {},
 	"schema": {},

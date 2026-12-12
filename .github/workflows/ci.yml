@@ -332,6 +332,8 @@ jobs:
             rc=1
           elif [ "$rc" -eq 0 ]; then
             node --check examples/zcode/macos/zcode-keyring.cjs || rc=$?
+            node --check cmd/gauntlet/webassets/app.js || rc=$?
+            node --check cmd/gauntlet/webassets/logos.js || rc=$?
           fi
           elapsed=$(( $(date +%s) - started ))
           echo "scripts shell lint: wall ${elapsed}s started ${started}"

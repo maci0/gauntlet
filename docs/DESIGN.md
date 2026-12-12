@@ -1152,6 +1152,16 @@ The dashboard presents measured state on one screen.
 - The throughput chart is braille (2x4 dots per cell) and hugs the right
   edge, with a current-value marker at the live end.
 - Missing data shows as missing (`~`, `n/a`), never as zero or an interpolation.
+- The browser surface (`gauntlet web`, `docs/WEB.md`) renders this same
+  state and drives `--pick`'s argv from a form. It is server code in
+  `cmd/gauntlet`, stdlib-only and loopback-first, so the layering above does
+  not change: no package in `internal/` learns HTTP. At bus creation
+  `run()` taps one subscription into the server's SSE fan-out and
+  registers the run's finish/cancel controls and id there; pausing is a
+  `PauseGate` on `runner.Config` (nil on the CLI) waited on at each
+  attempt launch, released by finish/stop so neither can hang behind it.
+  Per-review semantic search vocabulary lives in `internal/prompt`
+  beside the prompts it describes.
 
 ## Trust model
 

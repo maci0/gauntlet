@@ -17,6 +17,7 @@ installed.
 | `gauntlet runs [--limit N] [--offset N] [--restore RUN-ID] [--json]` | list recent runs recorded under `~/.local/state/gauntlet`. A listing rebuilds a missing `index.jsonl` from the journal files, appends every newer unindexed journal when the listing is stale, and fills a crashed run that sits behind a later Close from its journal. The journal path and the note naming pruned runs still recoverable are printed even when the listing itself is empty. |
 | `gauntlet show <run-id>` | replay one run's journal |
 | `gauntlet resume [<run-id>]` | with no id, list the runs a crash cut off (an OOM kill, a crashed session, a power cut) and whether each can continue; with one, continue that run where it stopped. See [Resuming after a crash](RUNS.md#resuming-after-a-crash). |
+| `gauntlet web [--port N] [--json]` | serve the browser UI on loopback: compose a run with the picker's argv rules, launch it, and dry-run it. See [Web UI](WEB.md). |
 | `gauntlet schema [command]` | print the clispec description of this command. No network, no config, and no state root. A command path keeps that command and the top-level fields. The description follows [the CLI Spec](https://clispec.dev) v0.3, which is a candidate and not a conformance badge. |
 | `gauntlet version` / `help` | print the version and, in text, the full build mode beside it (`gauntlet <version> (plain+tags=sqlite+linux/amd64+cgo=0+amd64=v1+buildmode=exe)` for a release binary; `race`, `cover`, or `race+cover` in place of `plain` otherwise, with `gcflags=…`, `asmflags=…`, `buildmode=…`, `coverpkg`/`covermode`/`coverbindir`/`coverprofile`, `asan`, `msan`, `experiments=…`, or `fips140=…` named when recorded) / this help. In JSON the version document carries the same mode as `build_mode`, naming how this binary was compiled |
 
@@ -24,7 +25,7 @@ Each subcommand reads only the flags that mean something to it: `pick` takes
 `-C/--dir`, `--dirs` (and its `--target-dirs` alias), and `--prompt-dir`;
 `doctor` takes `--bin` and `--agent-cmd`; `update` takes `--check` and
 `--update-repo`; `runs` takes `--limit`, `--offset`, `--restore`, and
-`--fields`; `show`, `resume`, `schema`, `version`, and `help` take none of
+`--fields`; `web` takes `--port` and `--host`; `show`, `resume`, `schema`, `version`, and `help` take none of
 their own. `review` takes the same flags as a bare `gauntlet`, which in turn
 refuses `--check` and the `runs` flags rather than starting a run that ignores
 them. `--output`, `--json`, `--log`, and `--no-color` work on every command and
@@ -94,6 +95,60 @@ Review glyphs: `·` pending, `▸` running, `✓` ok, `✗` fail, `⧖` timeout,
 `⑂` merge conflict, `–` skipped, `␘` interrupted, `?` other. A review that has
 finished at least once carries its count after the name, as in `sec ×3`:
 every finish counts, whatever its outcome.
+
+## Web UI
+
+`gauntlet web` serves the browser UI on loopback (design and API:
+[Web UI](WEB.md)). It prints a one-time token URL and opens the browser
+there; `--no-open` suppresses that, and `--json` never opens it (the
+ready line is for scripts). The directory defaults to where the server
+was started; type another path and choose **Reload config** to re-read
+it. Outside a git repository the Reviews list shows the bundled reviews
+only, with a warning, instead of walking the whole tree.
+
+The page has two modes, **Configure** and **Run**, and a launch bar
+that stays at the bottom of Configure.
+
+- **Reviews**: one row per review, in one flat list. A set chip (`quick`,
+  `standard`, …) narrows the list to that set, and **Select all shown** /
+  **Clear all shown** act on the rows left. The search box is semantic
+  over a curated per-review vocabulary — name, summary, goal, sets,
+  keywords, natural requests (`ui appearance`, `batch performance`), and
+  a layman line — so intent phrases find reviews their names would not.
+  Selecting a review opens a detail column: what it checks in plain
+  words, its sets, and the exact prompt it would receive.
+  **Suggest reviews for this repository** previews the file-signal
+  suggester's picks (each with its reason and weight); tick which to
+  include and Apply makes them the selection, clearing every other
+  review. The default suggester previews for
+  free; an agent suggester runs only at launch. With **Let the suggester
+  choose at launch** on, the run also includes suggester picks as
+  `--suggest` does.
+- **Agents**: the installed agents with model/effort pins, and
+  `--continue-sessions`.
+- **Options**: the same options as the flags below, each with its flag
+  name and one sentence on what it does. The options that remove a
+  protection (`--no-sandbox`, `--yolo`, `--yes`, `--sandbox-write`) sit
+  in a red **Fewer safeguards** box. A **Target branch** selector for a
+  branch other than the current checkout shows the `git worktree add` +
+  `gauntlet -C` commands to review it (gauntlet reviews the checked-out
+  tree; there is no branch-ref mode) and blocks Start run until switched
+  back.
+- **Launch bar**: one sentence saying what the run will do, the exact
+  argv, the reason it cannot start yet when one exists, **Dry run**, and
+  **Start run**. Start run asks for confirmation first when more than 30
+  reviews are selected, when `--no-sandbox` or `--yolo` is on, or when
+  the run pushes or opens pull requests.
+- **Run** (after Start run): progress against the scheduled total,
+  finished/failed/running counts, an agents table, review outcomes, and
+  the feed over SSE, with **Pause** (holds new reviews; running ones
+  finish), **Resume**, **Finish current reviews, then stop**, and
+  **Stop now** (two-click hard cancel). Failures are red in the state,
+  the bar, the lists, and the tab title, which also carries the progress.
+  Pause feed is view-only.
+
+Run history stays in the terminal for now: `gauntlet runs` and
+`gauntlet show`.
 
 ## Options
 
@@ -359,6 +414,14 @@ so it is the version before the last one and no further back.
 | `--restore RUN-ID` | none | Put a pruned run back in the listing, by the id `gauntlet runs` names under "Pruned, still recoverable". The journal moves out of `pruned/` and its index row is written again, so `gauntlet show RUN-ID` replays it. A run that is not pruned (JSON kind `not_found`) exits 2; a run already back in the listing with nothing quarantined succeeds without moving anything, so a retry converges; only a run held in both the listing and the quarantine is `conflict` (exit 2). Given twice, it is a usage error too: the last value would otherwise win and the id the first named would be restored by nobody. |
 | `--fields LIST` | none | With JSON output, keep these fields of each run. Names are the keys of a `runs` record. An unknown name is a usage error (exit 2), and an empty value is refused. The flag does not apply to the error envelope or to `--restore`; that combination is a usage error. A field the row left out stays absent. |
 | `--json` | off | Alias of `--output json`. On `gauntlet runs`, print the listing as one JSON object on stdout, for a script or a dashboard: `home` and `journals` (the state paths, with the home directory shortened to `~`, so a script expands the leading `~` before handing either to a tool), `runs` (the index rows, each the same fields the journal wrote, with every count a number rather than a humanized column, and an `args` argument a credential was stripped from reading `[redacted]` where the key was, since an operator's `--agent-cmd` names one), `pruned` (the ids `--restore` takes, all of them rather than the five the table names), and `history` (the state tree behind the rows: `journals`, `rows`, `disagreed`, `pruned`, `truncated`, and `agents`, how many custom agent definitions `GAUNTLET_HOME/agents.json` holds, so a restored tree can be checked against the copy it came from; every count but `rows` is one `gauntlet doctor` prints on its Run history line). The same object also carries `items` (the same records as `runs`, narrowed by `--fields` when that flag is set), `total`, `offset`, `limit`, and `truncated` for the page. `history.truncated` counts journals cut mid-line and is not the page flag. Nothing else is written to stdout, and the table's legend and column layout are left behind, so a pipe carries the document alone. An empty listing is `{"runs": [], ...}`, not a message. With `--restore` it prints `{"restored": "RUN-ID"}` and does not add the page fields. Errors are unchanged, including the exit codes, with one exception: an `agents.json` that cannot be parsed is reported on stderr and exits 1 rather than counting as zero definitions, so a corrupt copy of the file is not read as a tree that had none. |
+
+### Web
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `--port N` | `0` | `gauntlet web` listen port; `0` picks a free port. |
+| `--host IP` | `127.0.0.1` | `gauntlet web` bind address: one concrete IP, never a wildcard or a name. Loopback only; the printed URL carries a one-time token exchanged for a cookie, and every API route also passes a Host-header fence. |
+| `--no-open` | `false` | Do not open the browser on startup. Startup opens it at the token URL by default; `--json` never does. |
 
 ## Environment variables
 

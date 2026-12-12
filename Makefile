@@ -14,8 +14,8 @@ GO      ?= go
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 # Honor go.sum: a missing or extra module must fail the command rather than
-# rewrite the manifests. `make vuln` clears this because govulncheck is not a
-# build input.
+# rewrite the manifests. `make staticcheck` and `make vuln` clear this: the
+# analyzers they `go run` are not build inputs. `make tidy` uses -mod=mod.
 #
 # `override`, not `+=`: an exported GOFLAGS is a build input like any other,
 # and a `go env -w GOFLAGS=-tags=notoktop` or an inherited GOFLAGS carrying
@@ -144,7 +144,7 @@ GOTAGS  := $(if $(TAGS),-tags $(TAGS),)
 # The one build input that cannot be normalized away is the compiler: a Go
 # binary records the version that compiled it, so the same source under two
 # toolchains is not the same artifact. The `go` line in go.mod is a language
-# minimum, and GOTOOLCHAIN=local below compiles with whatever is installed, so
+# minimum, and GOTOOLCHAIN=local above compiles with whatever is installed, so
 # without this pin the release is built by whichever 1.27.x the runner happened
 # to have that week. Every workflow installs exactly this release, and the
 # artifact targets refuse any other (TestGoVersionPinMatchesCI).
@@ -1015,12 +1015,12 @@ verify: check check-scripts ## the pull request's static checks and all three ta
 # checked rather than installed and a mismatch is a note, not a failure. The
 # workflow definitions are linted with the same uvx pins as the Python
 # tools, since a malformed one is a syntax error the Go build never sees.
-# The one JavaScript file is checked with `node --check`, which parses it
-# without running it: a syntax error in the keyring preload fails here
-# rather than at the first launch it breaks. It is a parse check, not a
-# lint: the file is 22 lines around one `registerHooks` call, no linter
-# rule would find more than the parser does, and adding a tool for it would
-# add a second JavaScript toolchain to maintain for one file. The site
+# Three JavaScript files are checked with `node --check`, which parses them
+# without running them: a syntax error in the keyring preload or the web
+# UI's app.js or logos.js fails here rather than at the first launch it
+# breaks. It is a parse check, not a lint: no linter rule would find more
+# than the parser does for any of them, and adding a tool for them would
+# add a second JavaScript toolchain to maintain. The site
 # config gets the same treatment: `site-check` dry-runs the pinned wrangler
 # against site/wrangler.jsonc, so a config it rejects fails here rather
 # than at the deploy that publishes it.
@@ -1048,6 +1048,8 @@ check-scripts: check-workflow-shell check-readme-shell site-check ## ruff, ty ch
 		echo "         uvx yamllint@$(YAMLLINT_VERSION) --strict .github" >&2; \
 		echo "         shellcheck --enable=all --exclude=SC2250,SC2292 scripts/*.sh; shellcheck --enable=all --exclude=SC2250,SC2292 examples/zcode/macos/zcode" >&2; \
 		echo "         node --check examples/zcode/macos/zcode-keyring.cjs" >&2; \
+		echo "         node --check cmd/gauntlet/webassets/app.js" >&2; \
+		echo "         node --check cmd/gauntlet/webassets/logos.js" >&2; \
 		echo "         make site-check" >&2; \
 		exit 1; \
 	}
@@ -1079,6 +1081,8 @@ check-scripts: check-workflow-shell check-readme-shell site-check ## ruff, ty ch
 	shellcheck --enable=all --exclude=SC2250,SC2292 scripts/*.sh
 	shellcheck --enable=all --exclude=SC2250,SC2292 examples/zcode/macos/zcode
 	node --check examples/zcode/macos/zcode-keyring.cjs
+	node --check cmd/gauntlet/webassets/app.js
+	node --check cmd/gauntlet/webassets/logos.js
 
 # A `run:` body is shell too: the release path runs four of them on every tag,
 # and one of those bodies is what decides whether a release is published. The
@@ -1227,7 +1231,7 @@ vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs
 # relative to the config file: `wrangler deploy` from another directory
 # with `--config site/wrangler.jsonc` either fails to read the file or reads
 # a different site/public. The pin is fetched with npx so no global install
-# WRANGLER_VERSION above. `site-deploy` depends on the dry run first.
+# is needed, at WRANGLER_VERSION above. `site-deploy` runs the dry run first.
 .PHONY: site-check
 site-check: | test-tmpdir
 site-check: ## validate the site config with a dry-run deploy (no upload)
@@ -1287,7 +1291,7 @@ clean: ## remove build artifacts
 # The experiment set is in that list for the same reason and the same way:
 # GOEXPERIMENT is pinned empty above, so what the toolchain enables by default
 # is what every asset has to record. It is compared only when the default is
-# not empty, because `go version -m` prints no line for an empty one. The
+# not empty, because `go version -m` prints no line for an empty one.
 # The build mode is in the list too, as a `-buildmode=<mode>` pair rather
 # than a `key=value` one, and it is chosen per GOOS here (see BUILD_MODE
 # above): Linux assets record `exe` (static, no PT_INTERP, so they exec on
@@ -1609,7 +1613,7 @@ repro: ## verify reproducibility: build twice from different paths/locale/TZ, co
 		for target in $(PLATFORMS); do \
 			goos=$${target%/*}; goarch=$${target#*/}; \
 			case "$$goos" in linux) mode=exe ;; *) mode=pie ;; esac; \
-			asset="$(BINARY)_$(VERSION)_$$goos_$$goarch"; \
+			asset="$(BINARY)_$(VERSION)_$${goos}_$${goarch}"; \
 			echo "repro: $$target (copy a: LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH pinned, copy b: ambient locale/TZ/SOURCE_DATE_EPOCH and reset mtimes)"; \
 			(cd "$(REPRO_DIR)/a" && GOCACHE="$(REPRO_DIR)/a.gocache" CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch TZ=UTC LC_ALL=C \
 				$(GO) build $(GOTAGS) -trimpath -buildvcs=false -buildmode=$$mode -ldflags "$(LDFLAGS)" -o dist/$$asset $(CMD)) & \

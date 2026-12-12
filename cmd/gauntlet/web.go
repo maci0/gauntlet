@@ -1,0 +1,450 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"embed"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/agent"
+)
+
+// The web UI (docs/WEB.md): a loopback HTTP server in the composition
+// root. It launches runs by re-entering run(argv) — the same path pick
+// takes — and serves the Configure screen that builds that argv and the
+// Run screen that follows it. History pages remain a later phase.
+//
+// Security stance, in one paragraph: this server launches agent CLIs that
+// edit the tree, so it binds loopback (one concrete IP, never a wildcard)
+// behind a per-process bearer token. The printed URL's ?token= exchanges
+// once for an HttpOnly cookie; every API route requires cookie or bearer,
+// and every route passes a Host-header fence first, so a rebinding site
+// cannot reach the API even with a token leaked into a page it controls.
+
+//go:embed webassets
+var webAssets embed.FS
+
+const webCookieName = "gauntlet-web"
+
+type webServer struct {
+	token      string
+	addr       string // listener authority, host:port as dialed
+	port       int
+	bindIP     string
+	defaultDir string
+
+	// mu guards running (the single-flight launch slot) and serializes
+	// the dry-run pipeline. Plain argv validation is pure (parseFlagsMode
+	// without agent configure) and needs no lock.
+	mu      sync.Mutex
+	running bool
+	out     io.Writer
+}
+
+func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
+	// Custom agent definitions are loaded the way a run loads them, so
+	// the Configure screen lists the same agents a run would auto-detect.
+	if path := agent.CustomFilePath(); path != "" {
+		if err := agent.LoadCustomFile(path); err != nil {
+			return failExit("failed", fmt.Sprintf("cannot load agent definitions: %v", err))
+		}
+	}
+	token, err := webNewToken()
+	if err != nil {
+		return failExit("failed", fmt.Sprintf("cannot mint a web token: %v", err))
+	}
+	listenAddr := net.JoinHostPort(opts.webHost, strconv.Itoa(opts.webPort))
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return failExit("failed", fmt.Sprintf("cannot listen on %s: %v", listenAddr, err))
+	}
+	tcpAddr, _ := ln.Addr().(*net.TCPAddr)
+	port := opts.webPort
+	if tcpAddr != nil {
+		port = tcpAddr.Port
+	}
+	dir := "."
+	if len(opts.resolvedDirs) > 0 {
+		dir = opts.resolvedDirs[0]
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	srv := &webServer{
+		token:      token,
+		addr:       ln.Addr().String(),
+		port:       port,
+		bindIP:     opts.webHost,
+		defaultDir: dir,
+		out:        out,
+	}
+	httpSrv := &http.Server{
+		Handler:           srv.routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// No WriteTimeout: a dry-run with an agent suggester legitimately
+		// runs for minutes inside one handler.
+	}
+	origin := "http://" + srv.addr
+	url := origin + "/?token=" + token
+	if opts.wantsJSON() {
+		line, _ := json.Marshal(map[string]any{
+			"origin":           origin,
+			"url":              url,
+			"token":            token,
+			"protocol_version": webProtocolVersion,
+		})
+		fmt.Fprintln(out, string(line))
+	} else {
+		fmt.Fprintf(out, "gauntlet web: %s\n", url)
+	}
+	maybeOpenBrowser(out, opts, url)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- httpSrv.Serve(ln) }()
+	select {
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return exitOK
+		}
+		return failExit("failed", fmt.Sprintf("web server: %v", err))
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		// Shutdown never cancels a request context, so an open event
+		// stream outlasts it; Close drops what is still connected.
+		if httpSrv.Shutdown(shutdownCtx) != nil {
+			_ = httpSrv.Close()
+		}
+		<-errCh
+		// A launched run is a goroutine in this process; returning here
+		// would let main os.Exit mid-unwind (journal flush, log sync,
+		// lock cleanup). Give it a bounded window to finish cleanly.
+		if !srv.waitForRunEnd(30 * time.Second) {
+			return failExit("failed", "web server: the launched run did not finish within 30s of shutdown; it was cut off and its journal may be incomplete")
+		}
+		return exitOK
+	}
+}
+
+const webProtocolVersion = 1
+
+// openBrowserFunc is the startup browser opener, a var so tests stub it
+// instead of launching a real browser.
+var openBrowserFunc = openBrowser
+
+// webShouldOpenBrowser: opening is the default desktop behavior (kimi web
+// and dsh web both open), suppressed by --no-open or by --json, whose
+// ready line is for machine consumers that must not spawn a browser.
+func webShouldOpenBrowser(o *options) bool {
+	return !o.webNoOpen && !o.json && !o.wantsJSON()
+}
+
+func maybeOpenBrowser(out io.Writer, o *options, url string) {
+	if !webShouldOpenBrowser(o) {
+		return
+	}
+	if err := openBrowserFunc(url); err != nil {
+		fmt.Fprintf(out, "gauntlet web: could not open a browser (%v); open this URL yourself: %s\n", err, url)
+	}
+}
+
+// openBrowser asks the desktop to open url with the default browser.
+// Argv exec only, no shell; best-effort — the caller reports failure and
+// the server keeps serving.
+func openBrowser(url string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "linux":
+		cmd = exec.Command("xdg-open", url)
+	default:
+		return fmt.Errorf("unsupported platform %s", runtime.GOOS)
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+func webNewToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func (s *webServer) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/meta", s.api(s.handleWebMeta))
+	mux.HandleFunc("/api/v1/config", s.api(s.handleWebConfig))
+	mux.HandleFunc("/api/v1/config/prompt", s.api(s.handleWebPromptPreview))
+	mux.HandleFunc("/api/v1/config/suggest-preview", s.api(s.handleWebSuggestPreview))
+	mux.HandleFunc("/api/v1/runs/argv", s.api(s.handleWebArgv))
+	mux.HandleFunc("/api/v1/runs/dry-run", s.api(s.handleWebDryRun))
+	mux.HandleFunc("/api/v1/runs", s.api(s.handleWebLaunch))
+	mux.HandleFunc("/api/v1/runs/current", s.api(s.handleWebCurrent))
+	mux.HandleFunc("/api/v1/runs/current/events", s.api(s.handleWebCurrentEvents))
+	mux.HandleFunc("/api/v1/runs/current/pause", s.api(s.handleWebRunControl("pause")))
+	mux.HandleFunc("/api/v1/runs/current/resume", s.api(s.handleWebRunControl("resume")))
+	mux.HandleFunc("/api/v1/runs/current/finish", s.api(s.handleWebRunControl("finish")))
+	mux.HandleFunc("/api/v1/runs/current/stop", s.api(s.handleWebRunControl("stop")))
+	mux.HandleFunc("/", s.handleWebRoot)
+	return mux
+}
+
+// api fences an API handler: Host header first (a rebinding page fails
+// here even before auth), then cookie-or-bearer auth, then — for
+// state-changing methods — a cross-site request check. Any other loopback
+// port is same-site with this origin (site ignores ports), so a page on
+// some other local server could otherwise POST here with the cookie
+// attached and no preflight. Requiring a JSON content type (which the UI
+// sends, and a no-cors simple request cannot forge cross-origin) plus a
+// same-host Origin when one is sent closes that; bearer-only API clients
+// are unaffected in practice because they send JSON bodies too.
+func (s *webServer) api(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.allowedHost(r.Host) {
+			writeWebError(w, http.StatusForbidden, "host not allowed")
+			return
+		}
+		if !s.authorized(r) {
+			// RFC 9110 requires a challenge on 401; the API's non-cookie
+			// scheme is the bearer token the printed URL's token equals.
+			w.Header().Set("WWW-Authenticate", `Bearer realm="gauntlet web"`)
+			writeWebError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		// A page on another loopback port is same-site, so even its GETs
+		// carry the cookie and could aim git and prompt discovery at any
+		// directory. Browsers label such fetches; non-browser clients send
+		// no Sec-Fetch-Site and are unaffected.
+		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
+			writeWebError(w, http.StatusForbidden, "cross-site request refused")
+			return
+		}
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			ct := strings.TrimSpace(strings.SplitN(r.Header.Get("Content-Type"), ";", 2)[0])
+			if !strings.EqualFold(ct, "application/json") {
+				writeWebError(w, http.StatusUnsupportedMediaType, "content type must be application/json")
+				return
+			}
+			if origin := r.Header.Get("Origin"); origin != "" {
+				u, err := url.Parse(origin)
+				if err != nil || !s.allowedHost(u.Host) {
+					writeWebError(w, http.StatusForbidden, "origin not allowed")
+					return
+				}
+			}
+		}
+		h(w, r)
+	}
+}
+
+// allowedHost is the DNS-rebinding fence: the authority must name this
+// listener. The bind is loopback-only (enforced at parse), so any
+// loopback spelling — 127.0.0.1, 127.0.0.2, ::1, localhost — reaches a
+// loopback bind; a specific bound address would compare equal instead.
+// A missing port is accepted only on port 80, where browsers omit it.
+func (s *webServer) allowedHost(authority string) bool {
+	host, portStr, err := net.SplitHostPort(authority)
+	if err != nil {
+		if s.port != 80 {
+			return false
+		}
+		host, portStr = strings.Trim(authority, "[]"), "80"
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port != s.port {
+		return false
+	}
+	bound := net.ParseIP(s.bindIP)
+	loopbackBind := bound != nil && bound.IsLoopback()
+	if strings.EqualFold(host, "localhost") {
+		return loopbackBind
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	if loopbackBind {
+		return ip.IsLoopback()
+	}
+	return bound != nil && ip.Equal(bound)
+}
+
+func (s *webServer) hostOK(r *http.Request) bool {
+	return s.allowedHost(r.Host)
+}
+
+// waitForRunEnd reports whether no launch is in flight, waiting up to
+// timeout for one to finish.
+func (s *webServer) waitForRunEnd(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		s.mu.Lock()
+		running := s.running
+		s.mu.Unlock()
+		if !running {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func (s *webServer) authorized(r *http.Request) bool {
+	if c, err := r.Cookie(webCookieName); err == nil && webTokenEqual(c.Value, s.token) {
+		return true
+	}
+	auth := r.Header.Get("Authorization")
+	if after, ok := strings.CutPrefix(auth, "Bearer "); ok {
+		return webTokenEqual(after, s.token)
+	}
+	return false
+}
+
+func webTokenEqual(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
+	if !s.hostOK(r) {
+		writeWebError(w, http.StatusForbidden, "host not allowed")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
+	sub, err := fs.Sub(webAssets, "webassets")
+	if err != nil {
+		writeWebError(w, http.StatusInternalServerError, "web assets unavailable")
+		return
+	}
+	switch r.URL.Path {
+	case "/app.js":
+		serveWebFile(w, r, sub, "app.js", "text/javascript; charset=utf-8")
+		return
+	case "/logos.js":
+		serveWebFile(w, r, sub, "logos.js", "text/javascript; charset=utf-8")
+		return
+	case "/app.css":
+		serveWebFile(w, r, sub, "app.css", "text/css; charset=utf-8")
+		return
+	case "/mark.svg":
+		serveWebFile(w, r, sub, "mark.svg", "image/svg+xml")
+		return
+	case "/", "/index.html":
+		if tok := r.URL.Query().Get("token"); tok != "" {
+			if !webTokenEqual(tok, s.token) {
+				writeWebError(w, http.StatusForbidden, "invalid token")
+				return
+			}
+			http.SetCookie(w, &http.Cookie{
+				Name:     webCookieName,
+				Value:    s.token,
+				Path:     "/",
+				HttpOnly: true,
+				SameSite: http.SameSiteStrictMode,
+			})
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
+		serveWebFile(w, r, sub, "index.html", "text/html; charset=utf-8")
+		return
+	default:
+		writeWebError(w, http.StatusNotFound, "not found")
+	}
+}
+
+func serveWebFile(w http.ResponseWriter, r *http.Request, sub fs.FS, name, contentType string) {
+	b, err := fs.ReadFile(sub, name)
+	if err != nil {
+		writeWebError(w, http.StatusInternalServerError, "web assets unavailable")
+		return
+	}
+	sum := sha256.Sum256(b)
+	w.Header().Set("Content-Type", contentType)
+	// The shell and its assets change only with the binary, so a content
+	// hash is a validator that never goes stale: no-store would make every
+	// reload re-send and re-parse them, while a long max-age could serve a
+	// previous build's bytes.
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:16])+`"`)
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
+}
+
+type webEnvelope struct {
+	Code int    `json:"code"`
+	Msg  string `json:"msg"`
+	Data any    `json:"data"`
+}
+
+func writeWebJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(webEnvelope{Code: 0, Msg: "success", Data: data})
+}
+
+func writeWebError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(webEnvelope{Code: status, Msg: msg, Data: nil})
+}
+
+// writeWebMethodNotAllowed answers a route with the methods it serves.
+// RFC 9110 requires Allow on every 405, so a caller learns the verb from
+// the response instead of guessing or parsing prose.
+func writeWebMethodNotAllowed(w http.ResponseWriter, allowed ...string) {
+	w.Header().Set("Allow", strings.Join(allowed, ", "))
+	writeWebError(w, http.StatusMethodNotAllowed, "method not allowed")
+}
+
+func (s *webServer) handleWebMeta(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeWebMethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	// Every implemented route family is advertised (docs/WEB.md, "API"):
+	// live_run is /runs/current and its event stream, run_control the
+	// pause/resume/finish/stop routes. Phase 3 stays unadvertised.
+	writeWebJSON(w, http.StatusOK, map[string]any{
+		"version":          version,
+		"protocol_version": webProtocolVersion,
+		"dir":              s.defaultDir,
+		"capabilities":     []string{"configure", "launch", "dry_run", "prompt_preview", "suggest_preview", "live_run", "run_control"},
+	})
+}

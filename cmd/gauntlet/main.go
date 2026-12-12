@@ -549,6 +549,8 @@ func run(argv []string) (code int) {
 		return cmdShow(stdout, opts.showRun, opts.wantsJSON())
 	case "resume":
 		return cmdResumeAt(stdout, pal, opts.resumeRun, opts.wantsJSON())
+	case "web":
+		return cmdWeb(ctx, stdout, opts)
 	case "schema":
 		return cmdSchema(stdout, opts.schemaArgs)
 	case "version":
@@ -896,6 +898,19 @@ func run(argv []string) (code int) {
 	journalDrained := make(chan struct{}, 1)
 	journalDone := make(chan struct{})
 	var consumers sync.WaitGroup
+	// The web server's live tap: when a launch set webTapSink, forward a
+	// subscription to it and record this run's finish/cancel controls for
+	// the web endpoints. The CLI path leaves all three unset.
+	if webTapSink != nil {
+		tapEvents := bus.Subscribe(8192)
+		sink := webTapSink
+		consumers.Go(func() {
+			for ev := range tapEvents {
+				sink(ev)
+			}
+		})
+		setWebRunControls(func() { graceful.request(nil) }, stop, runID)
+	}
 	consumers.Go(func() { noteLocks(runs, runID, lockEvents) })
 	if tel != nil {
 		consumers.Go(func() { tel.Consume(telEvents) })
@@ -1067,6 +1082,7 @@ func run(argv []string) (code int) {
 			// not suppress them; only --quiet does.
 			Yolo: opts.yolo, Paths: opts.paths, Split: d.split, AppendInstruction: opts.appendInstruction, Raw: opts.raw, Quiet: opts.quiet, Stream: opts.stream,
 			ContinueSessions: opts.continueSessions,
+			Gate:             webTapGate,
 			RunID:            runID, Version: version, OwnArtifacts: ownArtifacts,
 			Generation: prior.Reloads, OnProgress: onProgress,
 		}

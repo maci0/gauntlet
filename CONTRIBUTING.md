@@ -195,8 +195,9 @@ The `scripts` job lints `scripts/` with ruff (rules in
 runs shellcheck on `scripts/shots.sh`, on the
 `examples/zcode/macos/zcode` launcher, on every workflow `run:` body
 (`make check-workflow-shell`), and on every fenced `sh` block in
-[README.md](README.md) (`make check-readme-shell`), parses the one JavaScript file,
-`examples/zcode/macos/zcode-keyring.cjs`, with `node --check`, and dry-runs
+[README.md](README.md) (`make check-readme-shell`), parses the JavaScript files,
+`examples/zcode/macos/zcode-keyring.cjs` and the web UI's
+`cmd/gauntlet/webassets/app.js` and `logos.js`, with `node --check`, and dry-runs
 the site config with the pinned wrangler (`make site-check`).
 `make check-scripts` runs the same steps at the versions CI pins. shellcheck
 and node come from the runner image rather than `uvx`, so a local version

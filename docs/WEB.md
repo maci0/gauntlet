@@ -1,0 +1,286 @@
+# Web UI: `gauntlet web`
+
+Status: Phases 1–2 implemented (configure, launch, live run with
+pause/resume/finish/stop); History is Phase 3. The Run screen
+is not yet at full TUI parity: lines/s, think share, the sparkline and
+activity chart, the per-lane timeout bar, the footer budget meter, the
+conflicts list, and the Rerun control are still to come. Decisions locked:
+subcommand entry, Option B (launcher + live run), loopback only in v1.
+
+The web UI is the browser surface for the two terminal surfaces that already
+exist: `--pick` (configure) and `--tui` (watch). It adds no new run semantics:
+Configure emits argv exactly as pick does, Launch re-enters `run(argv)`, and
+the Run screen renders the same `runner.Event` stream the dashboard consumes.
+References checked while designing: `kimi web` (loopback bearer-token server,
+`/api/v1/meta` capability advertisement) and `dsh web` (token URL exchanged
+for a cookie, concrete-IP bind, browser-trust host fence); Mobbin Web
+*Dashboard*/*Settings & Preferences* patterns, Linear Web as exemplar
+(left section nav, dense table, detail pane); Fresha (checkbox list with
+search), Mintlify/Plane (described option rows, danger zone), Snowflake
+(pre-launch summary and red destructive confirm), n8n/Stripe (run status).
+
+## Entry and lifecycle
+
+- `gauntlet web [--port N] [--host IP] [--json]`: new subcommand, pinned like
+  the others (`goldenCommands`, help table, `docs/CLI.md`, CHANGELOG).
+- `--port 0` (default) lets the OS pick a free port. `--host` takes one
+  concrete IP literal; wildcard binds are refused (dsh stance).
+- Startup prints the URL once:
+  `gauntlet web: http://127.0.0.1:<port>/?token=<token>`, and opens the
+  browser there by default (`--no-open` suppresses it, as `--json` always
+  does; a failed opener prints the URL again and serving continues).
+  `--json` instead prints one ready line
+  `{"origin":…,"url":…,"token":…,"protocol_version":…}` and keeps
+  serving (kimi).
+- The server lives as long as the process. With no run active it serves
+  Configure. Launch starts the run in-process through the same bus the
+  TUI subscribes to; the Run screen follows that run. When the run ends
+  the server stays up on Configure for the next run. A second
+  launch against the same tree contends on `.gauntlet.lock` and loses with
+  the same exit 75 shape as the CLI — never a second writer.
+- Finish and stop are the TUI operations under other names: graceful
+  finish (`s`), hard stop (cancel context). Rerun (same-argv re-exec) is
+  still to come.
+  Feed pause/filter/scroll are view-local, as in the TUI.
+
+## Security stance
+
+This server launches agent CLIs that edit the tree. It is remote code
+execution by design if reachable, so the defaults are the product:
+
+- Loopback bind only in v1. No TLS, no token rotation, no remote shutdown
+  route; widening the bind is a later, separately reviewed change.
+- The printed `?token=` is exchanged once: 303 to the clean URL plus an
+  HttpOnly, `SameSite=Strict` cookie scoped to the authority (dsh pattern).
+  API routes require the cookie or bearer token; unauthenticated API calls
+  get a JSON 401. The SPA shell itself may load unauthenticated, as kimi's
+  does; data never does. The token is operator equivalence for the process
+  lifetime — anyone holding it (printed URL, `--json` line, terminal
+  scrollback, a `--log` copy) can launch runs — so stop the server when
+  done. State-changing routes additionally require a JSON content type and,
+  when an `Origin` is sent, a same-authority one: any other loopback port
+  is same-site with this origin, and the cookie alone would ride along on
+  a forged simple request from a compromised local page.
+- Every `/api` route checks the `Host` header for the bound port and a
+  loopback host (the bound address, `localhost`, or another loopback
+  spelling) — the DNS-rebinding fence both examples ship. A forged Host gets
+  403 before auth is even considered.
+- Launch accepts argv only, validated by the real flag parser. There is no
+  second config path to drift from the CLI, and no shell anywhere: dirs,
+  agents, and branches are validated exactly as flags validate them today.
+- Safety-relevant toggles (`--yolo`, `--yes`, `--no-sandbox`,
+  `--sandbox-write`) are explicit form fields, never inferred, and are
+  named in the argv preview before Launch.
+
+## Screens
+
+Layout follows the site palette: `--accent` teal and chevron slate
+neutrals from `site/public` (DESIGN.md, "Dashboard"), plus one warning red
+used only for failure and for options that remove a safeguard. Colour and
+motion beyond that belong to the agent marks, and only while an agent
+works. Missing data renders as missing (`n/a`, a hidden progress bar when
+the run reported no total). Counts and the progress bar animate to each
+reported value and land on it; `prefers-reduced-motion` sets them at once.
+Animation is the browser's own (Web Animations, `requestAnimationFrame`):
+no animation library is bundled.
+
+Two modes in the header, **Configure** and **Run**; Configure has a left
+rail (Reviews, Agents, Options) and a pinned launch bar.
+
+### Configure
+
+- **Reviews** (the screen pick cannot give: what each review *does*): one
+  flat list, one row per review however many sets name it: checkbox, name,
+  the one-line `Summary()` from the prompt body. Set chips (`quick`,
+  `standard`, …, plus dynamic `all`/`project`) narrow the list to one set,
+  **Select all shown** / **Clear all shown** act on the rows left, and
+  the count line says how many are shown and selected. The search box is
+  semantic over a curated per-review vocabulary (`internal/prompt`'s
+  semantic table, derived from each prompt body: keywords, natural
+  requests like "improve ui appearance", and a layman line): every typed
+  token must appear in the review's name/summary/goal/sets/vocabulary,
+  diacritic-folded as pick's `/` folds.
+  Selecting a row opens a detail column: the layman line, summary,
+  membership, origin, full `Desc()` (the prompt's goal lines), an include
+  checkbox, and **Show the exact prompt** — the composed text
+  `prompt.Compose` would send that agent (same composition as
+  `--show-prompt`, including current timeout/yolo/paths/append settings),
+  rendered escaped.
+  Toggles are instant and client-side; nothing reaches the server until
+  Start run, where the argv builder re-derives `-r`/`-x` with pick's
+  emission rules (all-on and no suggest ⇒ omit `-r`; set names where the
+  group is a real set; repeats are weights, preserved if the user ever
+  builds them).
+  - **Suggest** (a disclosure above the list): **Preview suggestions** is
+    enabled for the file-signal suggester, the default included: it calls
+    `evidence.Reviews(dir, pool, set, now)` server-side (no agent cost)
+    and lists each `Suggestion{Name, Reason, Weight}` with its reason and
+    a tick box; *Apply* makes the ticked reviews the selection and clears
+    every other review. With an agent suggester the button is disabled with the note
+    "runs at launch" — previewing it would spend a model call. Below it:
+    the `--suggest` switch, suggester select (file-signal `gauntlet`
+    first — `evidence.AgentName` — then installed agents), and timeout
+    field. The directory field defaults to the server's start directory
+    (from `/meta`), and a non-repository directory previews the bundled
+    set after a bounded scan instead of walking the whole tree. Suggest
+    composes with named reviews; the builder emits `--suggest` /
+    `--suggest-agent` exactly as pick does.
+- **Agents**: a table of installed agents (`agent.Installed()`), each with
+  its mark, an include checkbox, and model and effort text fields (what
+  `--pick` lacks vs `agent.Spec{Tool, Model, Effort}`); custom agents from
+  `agents.json` listed with their argv templates; `--continue-sessions`
+  toggle. "No agent CLI installed" is the blocked reason, as in pick.
+  Not yet built: a `--bin` override field and `--agent-cmd` entries.
+  A mark is the vendor's logo from `webassets/logos.js` (SVG text taken
+  from `@lobehub/icons-static-svg` 1.107.0, MIT; each logo remains its
+  owner's trademark), inlined so the page loads nothing for it, or two
+  drawn shapes for an agent with no logo there.
+- **Options**: every option is a row with a plain label, its flag, one
+  sentence on what it does, and its control.
+  - **Target branch**: gauntlet has no review-a-branch-ref mode — it
+    reviews the checked-out tree (`--jobs-target` only picks the landing
+    branch). Selecting another local branch shows the exact
+    `git worktree add` + `gauntlet -C …` commands for it and blocks
+    browser launch until switched back, rather than launching against the
+    wrong checkout.
+  - **Scale and limits**: jobs stepper (1..CPUs), `--jobs-target`,
+    timeout / runtime / token budget / max reviews / usage command and
+    limit (duration syntax identical to flags). Dirty-tree state from the
+    same probe pick uses; dirty + parallel stays blocked pre-launch with
+    the worktree explanation.
+  - **Passes and retries**: once / max-loops, retries (clamped ≤5
+    downstream as today), seed.
+  - **What happens to the changes**: commit / push / merge-into (branch
+    dropdown from local branches) / stacked PRs with pr-base and
+    push-remote, `--resolve-conflicts`.
+  - **Prompts and scope**: paths, exclude, prompt-dir, append.
+  - **Output**: quiet/raw/stream toggles, semcode, log file,
+    `--keep-runs` (`--tui` is meaningless here and never emitted).
+  - **Fewer safeguards**, boxed in the warning colour: `--no-sandbox`,
+    `--yolo`, `--yes`, repeatable `--sandbox-write` directories (existing
+    dirs only, validated server-side).
+- **Launch bar**, pinned: a sentence built from the form (how many
+  reviews, how many agents, pace, what happens to the changes, any
+  safeguard that is off, in the warning colour), the live argv preview
+  (copyable; the same argv pick would print), the blocked-reason line,
+  **Dry run** (emits `--dry-run` argv and shows the planned schedule pick
+  and `--list` already produce), and **Start run**. Start run opens a
+  confirmation naming the same facts when more than 30 reviews are
+  selected, `--no-sandbox` or `--yolo` is on, or the run pushes or opens
+  pull requests; with a safeguard off its button is red and says so.
+
+### Run
+
+Fed by SSE (below): state pill (Running, Paused, Finishing, Finished,
+Finished with failures, Ended early, with the exit code), "N of M reviews
+finished" against `total` from `run_start`/`loop_start` times the pass
+number, a progress bar split into finished-without-failure and failed,
+counts (finished, failed, running, elapsed, tokens), the argv, an Agents
+table with fixed columns (one row per lane: mark, agent, current review +
+attempt, time on it, done/failed, tokens, tok/s; the mark moves only
+while that lane works, and pops or shakes when its review ends), a
+Reviews list (Passed/Failed/Timed out/Skipped/Unmerged/Interrupted,
+×runs, filter chips with tallies, "N not started yet"), and the Feed
+(retained lines, `!` error mark, repeat counts; all / results-and-errors
+filter, pause button). The tab title carries progress and outcome.
+Controls: **Pause**/**Resume**, **Finish current reviews, then stop**
+(graceful), **Stop now** (two-step confirm, the `q`×2 rule); they leave
+when the run ends. Not yet at dashboard parity: timeout bar, lines/s,
+think share, sparkline, activity chart, budget meter, conflicts list,
+rerun.
+Every string — review names, branch names, agent output, dirs, argv — is
+sanitized and home-redacted before it leaves the process, as `show` and
+`runs --json` already do.
+
+### History
+
+In v1, because the journal APIs already exist:
+
+- Runs table from `journal.Recent`/`Summary` (the `runs --json` document):
+  id, dirs, agents, ok/failed/timeouts/skipped/conflicts buckets, tokens,
+  elapsed, exit code; pruned and truncated notes as the CLI prints them.
+- Run detail: replay of `journal.Events` as the Feed plus per-review
+  outcomes — the `show` stream behind a page.
+- Resume list from the checkpoint listing (run id, updated, state
+  ready/busy, pending count, original argv). **Resume** launches a
+  successor process with the checkpoint's argv (re-exec semantics, as the
+  CLI does); the web server never continues a crashed run in-process.
+- Doctor summary (installed agents, state-root writability, history
+  counts, secret presence only) as a small page or Configure footer block,
+  reusing `doctor`'s probes.
+
+## API
+
+All under `/api/v1/`, JSON, kimi-shaped envelope
+`{"code":0,"msg":"success","data":…}`; errors carry the same envelope with
+non-zero code. `/meta` is the first call the UI makes and advertises
+capabilities so the UI feature-detects instead of version-sniffing;
+Phase 3 routes stay unadvertised until they exist.
+
+| Route | Purpose |
+|---|---|
+| `GET /meta` | version, protocol version, start directory, capabilities (`configure`, `launch`, `dry_run`, `prompt_preview`, `suggest_preview`, `live_run`, `run_control`) |
+| `GET /config?dir=…` | one document for Configure: installed agents + labels, review groups with `Summary`/`Desc`/origin/membership/semantic vocabulary, sets, local branches, dirty flag, CPUs, defaults (timeout etc.) |
+| `GET /config/prompt?name=…` | exact composed prompt for one review (the Preview button) |
+| `POST /config/suggest-preview` | file-signal suggestions `{name, reason, weight}` for the current selection's pool |
+| `POST /runs/argv` `{state}` | the builder's argv + blocked reason for a form state, parser-validated, plus `dirty`, the tree probe that reason came from |
+| `POST /runs/dry-run` `{state}` | planned-schedule output for the built argv (buffer-replicated pipeline, never `run()`) |
+| `POST /runs` `{state}` | build argv, validate with the flag parser (pure mode), launch via `run(argv)` in a goroutine; `202 {accepted, argv}`, `409` single-flight, `400` on any refusal |
+| `GET /runs/current` | live state: running, finishing, paused, argv, run id, last exit code |
+| `GET /runs/current/events` | SSE stream: raw `runner.Event` JSON, plus `web_meta` (run id/paused) and `web_done` (exit code) control frames |
+| `POST /runs/current/pause`, `/resume` | hold/release scheduling at the runner's `PauseGate` (in-flight reviews finish) |
+| `POST /runs/current/finish` | graceful drain (the dashboard's `s` key path) |
+| `POST /runs/current/stop` | cancel the run context (hard stop) |
+| `GET /runs` · `GET /runs/{id}` · resume · `/doctor` | *(Phase 3)* history list/detail, checkpoint resume, doctor probes |
+
+Live events reuse the bus with a bounded subscriber buffer per client:
+`output`/`usage` events drop for a slow client (the bus's existing
+`Droppable` rule) rather than stalling the scheduler. `run()` taps one
+subscription into the server at bus creation and registers the run id,
+finish, and cancel controls there; a paused gate is released by both
+finish and stop so neither can hang behind it.
+
+## Placement and constraints
+
+- Server and handlers live in `cmd/gauntlet` (the composition root that may
+  import anything). No new `internal/` package, no new import edge, nothing
+  in `internal/` learns HTTP types — `allowedInternalImports` unchanged.
+  If the handlers outgrow one file set they still stay package `main`
+  files: `web.go`, `web_api.go`, `web_config.go`, `web_argv.go`,
+  `web_run.go`, with tests beside them.
+- Stdlib only: `net/http`, `go:embed` for assets under
+  `cmd/gauntlet/webassets/`. No direct-module additions, so the
+  `go.mod`/DESIGN external-dependency tables do not change. The assets are
+  hand-written except `logos.js` (see Agents above); each served file is a
+  case in `handleWebRoot`. One bundled
+  app, served as static files — explicitly not dsh's serve-time plugin
+  composition.
+- New subcommand goes through the contract process: `goldenCommands` +
+  help table + `docs/CLI.md` + CHANGELOG `Unreleased`, noting the surface
+  is loopback-only. Code must compile and pass under `sqlite`, bare, and
+  `notoktop` tags; the coverage floor is held, not lowered.
+- Frontend is vanilla JS in the embedded assets (no build step, no npm):
+  the whole UI is forms, tables, toggles, and an `EventSource` feed.
+  That constraint is what keeps `make dist`/repro/SBOM unchanged.
+
+## Phasing and acceptance
+
+1. **Server skeleton + Configure + Reviews screen** *(implemented)*: meta/auth/host fence,
+   `/config` + prompt preview + suggest preview, argv builder with
+   pick-parity tests (emission rules, suppressions, all-on omission),
+   Launch and Dry-run. Acceptance: the emitted argv for a given form state
+   equals pick's for the equivalent state; `--show-prompt` text equality
+   for Preview; unauthenticated and bad-Host requests refused in tests.
+2. **Run screen** *(implemented)*: SSE live events from a bus tap in
+   `run()`, agents/reviews/feed panels (parity gaps under Run above), pause/resume via
+   the runner's `PauseGate`, finish/stop controls. Acceptance met by
+   runner pause tests, web control tests, and a fake-agent E2E timeline
+   (pause holds the next review, resume releases it, finish drains).
+3. **History**: runs table, replay detail, resume list + successor launch,
+   doctor summary. Acceptance: rows match `runs --json` for the same
+   journal on disk, including pruned/truncated cases.
+
+Non-goals for v1: non-loopback bind, TLS, token rotation, remote shutdown,
+multi-run daemon (Option C), plugin/custom UI composition, websockets,
+editing `agents.json` or prompt files from the browser (read-only display
+plus the argv fields flags already accept).

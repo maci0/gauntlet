@@ -1872,7 +1872,7 @@ func TestMakefileReproIsolatesBuildCachesAndWorktrees(t *testing.T) {
 func TestMakefileReproComparesTheWholeAssetSet(t *testing.T) {
 	recipe := reproRecipe(t, "repro")
 	for _, want := range []string{
-		`asset="$(BINARY)_$(VERSION)_$$goos_$$goarch"`,
+		`asset="$(BINARY)_$(VERSION)_$${goos}_$${goarch}"`,
 		`LC_ALL=C sha256sum $(BINARY)_* > checksums.txt`,
 		`$(GO) run ./cmd/sbom -o dist/sbom.json -version $(VERSION) dist/$(BINARY)_$(VERSION)_*`,
 		`for f in checksums.txt sbom.json; do`,

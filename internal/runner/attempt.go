@@ -243,6 +243,20 @@ func (r *Runner) shouldResume(spec agent.Spec, wt *gitx.Worktree) (bool, bool) {
 func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneIdx int,
 	wt *gitx.Worktree, exclude map[agent.Spec]bool, firstAttempt, attempt int, snap gitx.Snapshot) Result {
 
+	// The pause gate (web UI pause/resume) sits here, above the first
+	// attempt and every retry/fallback relaunch, so one placement holds
+	// all three modes: sequential, lanes, and stacked all funnel through
+	// runReview. EvReviewStart publishes only after it, so a paused
+	// scheduler shows no phantom start. Commit/merge launches bypass
+	// this function on purpose: work already launched still lands.
+	if err := r.cfg.Gate.Wait(ctx); err != nil {
+		lane := ""
+		if wt != nil {
+			lane = wt.Branch
+		}
+		return r.neverLaunched(Result{Review: review, ExitCode: -1}, loopNo, lane, "interrupted")
+	}
+
 	spec := r.pickAgent(review, exclude)
 	res := Result{Review: review, Agent: spec, ExitCode: -1}
 	// The attempt this launch publishes as, and the one its outcome closes.
