@@ -178,6 +178,17 @@ func TestRestoreRecipeReadsBackAnArchiveTheBackupRecipeWrote(t *testing.T) {
 		[]byte(`{"myagent": {"argv": ["myagent", "-p", "{prompt}"]}}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The presets member, the newest archived member and the one the
+	// documented drill compares by `history.presets`: an archive that drops
+	// presets/ restores, lists, and replays whole on every other count, so
+	// the drill needs a preset on disk or it proves nothing about this member.
+	if err := os.MkdirAll(filepath.Join(state, "presets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "presets", "nightly.json"),
+		[]byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// The index row Close wrote for the listed run. A rebuild from the
 	// journal alone carries the counts but never exit_code, so this is the
 	// member that distinguishes an archive holding the index from one that
@@ -222,6 +233,9 @@ func TestRestoreRecipeReadsBackAnArchiveTheBackupRecipeWrote(t *testing.T) {
 	}
 	if !strings.Contains(after, "agents=1") {
 		t.Errorf("the restored tree lost the agent definitions it archived: %s", after)
+	}
+	if !strings.Contains(after, "presets=1") {
+		t.Errorf("the restored tree lost the dashboard presets it archived: %s", after)
 	}
 
 	// `gauntlet show` against the restored tree, read through the binary: the
@@ -282,12 +296,13 @@ func historyCounts(t *testing.T, document string) string {
 			Pruned    int `json:"pruned"`
 			Truncated int `json:"truncated"`
 			Agents    int `json:"agents"`
+			Presets   int `json:"presets"`
 		} `json:"history"`
 	}
 	if err := json.Unmarshal([]byte(document), &runs); err != nil {
 		t.Fatalf("gauntlet runs --json did not print a JSON document: %v\n%s", err, document)
 	}
 	h := runs.History
-	return fmt.Sprintf("journals=%d rows=%d disagreed=%d pruned=%d truncated=%d agents=%d",
-		h.Journals, h.Rows, h.Disagreed, h.Pruned, h.Truncated, h.Agents)
+	return fmt.Sprintf("journals=%d rows=%d disagreed=%d pruned=%d truncated=%d agents=%d presets=%d",
+		h.Journals, h.Rows, h.Disagreed, h.Pruned, h.Truncated, h.Agents, h.Presets)
 }
