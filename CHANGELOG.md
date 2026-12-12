@@ -92,6 +92,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The browser Dry run button now shares Start run's gating (disabled while configuration loads, the run is blocked, or another dry run is in flight) instead of looking clickable and discarding the click, and a live-control result that arrives after the reader switched tabs or rows no longer overwrites the new pane's status. The terminal dashboard's live controls empty states name the way onward: "No rows yet (tab or 1-4 switches tab)" and "No matches (esc clears search)".
 - The README install snippet maps `uname -m` with an explicit `case` (`x86_64`, `aarch64`, `arm64`) instead of a `sed` substitution that named macOS arm64 only by leaving it untouched, and its test now runs the mapping under a stub `uname` for every released platform.
 - Review search in the browser now names what hid every row (the search text, the set chip, or both) and offers "Clear search and set" on the empty state, instead of advice with no control; a finished run gains "Run again" beside "Back to Configure", gated and confirmed like Start run; truncated review summaries, the command preview, lane work, and review agents carry their full text as a title; and the review detail drawer on a narrow viewport leaves the launch bar visible, keeps its Close pinned while it scrolls, and closes on Escape.
+- Release and test builds now ignore an exported cache program, temp
+  directory, C compiler, extra package index, and shellcheck options, so
+  the same tree builds the same program and runs the same shell gate
+  regardless of the host environment.
 
 ## 1.65.0
 

@@ -348,18 +348,18 @@ func TestMakefileExportsBuildEnvironment(t *testing.T) {
 	for _, env := range os.Environ() {
 		key, _, _ := strings.Cut(env, "=")
 		switch key {
-		case "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "GOFLAGS", "GOWORK", "GOAMD64", "GOARM64", "GOTOOLCHAIN", "GOOS", "GOARCH", "GOEXPERIMENT", "GOFIPS140", "TMPDIR", "GOENV", "GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE", "GO111MODULE", "GOROOT", "UV_PYTHON", "NODE_OPTIONS", "LC_ALL", "TZ":
+		case "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "GOFLAGS", "GOWORK", "GOAMD64", "GOARM64", "GOTOOLCHAIN", "GOOS", "GOARCH", "GOEXPERIMENT", "GOFIPS140", "TMPDIR", "GOENV", "GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE", "GO111MODULE", "GOROOT", "UV_PYTHON", "NODE_OPTIONS", "LC_ALL", "TZ", "GOCACHEPROG", "GOTMPDIR", "CC", "CXX", "GCCGO", "UV_EXTRA_INDEX_URL", "UV_INDEX_STRATEGY", "SHELLCHECK_OPTS":
 			continue
 		}
 		cmd.Env = append(cmd.Env, env)
 	}
 	cmd.Env = append(cmd.Env, "GOWORK=/nonexistent/go.work", "GOFLAGS=-buildvcs=false", "GOAMD64=v3", "GOARM64=v9.0", "GOTOOLCHAIN=auto", "GOOS=darwin", "GOARCH=arm64",
-		"GOEXPERIMENT=loopvar", "GOFIPS140=inprocess", "GO111MODULE=off", "GOROOT=/nonexistent/goroot", "UV_PYTHON=/nonexistent/python", "NODE_OPTIONS=--require /nonexistent/evil.js", "LC_ALL=xx_YY.UTF-8", "TZ=Pacific/Kiritimati", "TMPDIR="+t.TempDir(), "GOENV=/nonexistent/go/env", "GOPROXY=https://example.invalid", "GOSUMDB=off", "GOPRIVATE=*", "GONOPROXY=*", "GONOSUMDB=*", "GOINSECURE=*")
+		"GOEXPERIMENT=loopvar", "GOFIPS140=inprocess", "GO111MODULE=off", "GOROOT=/nonexistent/goroot", "UV_PYTHON=/nonexistent/python", "NODE_OPTIONS=--require /nonexistent/evil.js", "LC_ALL=xx_YY.UTF-8", "TZ=Pacific/Kiritimati", "TMPDIR="+t.TempDir(), "GOENV=/nonexistent/go/env", "GOPROXY=https://example.invalid", "GOSUMDB=off", "GOPRIVATE=*", "GONOPROXY=*", "GONOSUMDB=*", "GOINSECURE=*", "GOCACHEPROG=/nonexistent/cacheprog", "GOTMPDIR=/nonexistent/gotmpdir", "CC=/nonexistent/cc", "CXX=/nonexistent/cxx", "GCCGO=/nonexistent/gccgo", "UV_EXTRA_INDEX_URL=https://example.invalid/extra", "UV_INDEX_STRATEGY=unsafe-best-match", "SHELLCHECK_OPTS=--exclude=SC2086")
 	cmd.Stdin = strings.NewReader(strings.Join([]string{
 		"include Makefile",
 		"print-env:",
 		"\t@printf 'TMPDIR=%s\\n' \"$$TMPDIR\"",
-		"\t@printf 'GOFLAGS=%s\\nGOWORK=%s\\nGOAMD64=%s\\nGOARM64=%s\\nGOTOOLCHAIN=%s\\nGOOS=%s\\nGOARCH=%s\\nGOEXPERIMENT=%s\\nGOFIPS140=%s\\nGOENV=%s\\nGOPROXY=%s\\nGOSUMDB=%s\\nGOPRIVATE=%s\\nGONOPROXY=%s\\nGONOSUMDB=%s\\nGOINSECURE=%s\\nGO111MODULE=%s\\nGOROOT=%s\\nUV_PYTHON=%s\\nNODE_OPTIONS=%s\\nLC_ALL=%s\\nTZ=%s\\n' \"$$GOFLAGS\" \"$$GOWORK\" \"$$GOAMD64\" \"$$GOARM64\" \"$$GOTOOLCHAIN\" \"$$GOOS\" \"$$GOARCH\" \"$$GOEXPERIMENT\" \"$$GOFIPS140\" \"$$GOENV\" \"$$GOPROXY\" \"$$GOSUMDB\" \"$$GOPRIVATE\" \"$$GONOPROXY\" \"$$GONOSUMDB\" \"$$GOINSECURE\" \"$$GO111MODULE\" \"$$GOROOT\" \"$$UV_PYTHON\" \"$$NODE_OPTIONS\" \"$$LC_ALL\" \"$$TZ\"",
+		"\t@printf 'GOFLAGS=%s\\nGOWORK=%s\\nGOAMD64=%s\\nGOARM64=%s\\nGOTOOLCHAIN=%s\\nGOOS=%s\\nGOARCH=%s\\nGOEXPERIMENT=%s\\nGOFIPS140=%s\\nGOENV=%s\\nGOPROXY=%s\\nGOSUMDB=%s\\nGOPRIVATE=%s\\nGONOPROXY=%s\\nGONOSUMDB=%s\\nGOINSECURE=%s\\nGO111MODULE=%s\\nGOROOT=%s\\nUV_PYTHON=%s\\nNODE_OPTIONS=%s\\nLC_ALL=%s\\nTZ=%s\\nGOCACHEPROG=%s\\nGOTMPDIR=%s\\nCC=%s\\nCXX=%s\\nGCCGO=%s\\nUV_EXTRA_INDEX_URL=%s\\nUV_INDEX_STRATEGY=%s\\nSHELLCHECK_OPTS=%s\\n' \"$$GOFLAGS\" \"$$GOWORK\" \"$$GOAMD64\" \"$$GOARM64\" \"$$GOTOOLCHAIN\" \"$$GOOS\" \"$$GOARCH\" \"$$GOEXPERIMENT\" \"$$GOFIPS140\" \"$$GOENV\" \"$$GOPROXY\" \"$$GOSUMDB\" \"$$GOPRIVATE\" \"$$GONOPROXY\" \"$$GONOSUMDB\" \"$$GOINSECURE\" \"$$GO111MODULE\" \"$$GOROOT\" \"$$UV_PYTHON\" \"$$NODE_OPTIONS\" \"$$LC_ALL\" \"$$TZ\" \"$$GOCACHEPROG\" \"$$GOTMPDIR\" \"$$CC\" \"$$CXX\" \"$$GCCGO\" \"$$UV_EXTRA_INDEX_URL\" \"$$UV_INDEX_STRATEGY\" \"$$SHELLCHECK_OPTS\"",
 		"",
 	}, "\n"))
 	out, err := cmd.CombinedOutput()
@@ -385,6 +385,11 @@ func TestMakefileExportsBuildEnvironment(t *testing.T) {
 	for key, want := range map[string]string{"GOAMD64": "v1", "GOARM64": "v8.0", "GOOS": "", "GOARCH": "", "GOEXPERIMENT": "", "GOFIPS140": "off", "TMPDIR": "", "GOENV": "off", "GO111MODULE": "on", "UV_PYTHON": "", "NODE_OPTIONS": "", "LC_ALL": "C", "TZ": "UTC", "GOPROXY": "https://proxy.golang.org,direct", "GOSUMDB": "sum.golang.org", "GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": "", "GOINSECURE": ""} {
 		if env := got[key]; env != want {
 			t.Errorf("%s in a recipe environment: %q, want %q", key, env, want)
+		}
+	}
+	for _, key := range []string{"GOCACHEPROG", "GOTMPDIR", "CC", "CXX", "GCCGO", "UV_EXTRA_INDEX_URL", "UV_INDEX_STRATEGY", "SHELLCHECK_OPTS"} {
+		if env := got[key]; env != "" {
+			t.Errorf("%s in a recipe environment: %q, want \"\": an exported value names the cache program, temp dir, C compiler, or extra index the pinned build must not use", key, env)
 		}
 	}
 	if env := got["GOROOT"]; env == "" || env == "/nonexistent/goroot" {

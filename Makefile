@@ -150,6 +150,31 @@ override GOTRACEBACK :=
 export GOTRACEBACK
 override GORACE :=
 export GORACE
+# The compiler-cache program, the go command's temp directory, and the C
+# toolchain the cgo test builds link through are the same class of ambient
+# state: GOCACHEPROG names an external cache the go command execs for every
+# build-cache request, so an exported value silently takes over (or breaks)
+# every compile `make build` and `make dist` run, and no `go version -m`
+# line records it. GOTMPDIR names where the go command writes its work
+# files; an exported value relocates that scratch to host state the build
+# never declared. CC/CXX/GCCGO name the C compiler the race and coverage
+# builds use: an exported value compiles the test binary with a different
+# toolchain than the one `test-cgo` probes, and a stale one fails the suite
+# for a reason no recipe names. Empty is each setting's own default (the
+# internal cache, the platform temp directory, the toolchain's derived
+# `gcc`/`g++`/`gccgo`), so closing them changes no shipped build; the
+# GOENV=off pin above already refuses these from the `go env` file, and
+# these exports refuse them from the environment, which outranks the file.
+override GOCACHEPROG :=
+export GOCACHEPROG
+override GOTMPDIR :=
+export GOTMPDIR
+override CC :=
+export CC
+override CXX :=
+export CXX
+override GCCGO :=
+export GCCGO
 # Reading an agent's own session transcript is on by default: it lives in
 # toktop, costs one pure-Go dependency, and is the only source of counts for
 # agents that print none. `sqlite` is on for the same reason: crush and
@@ -240,6 +265,17 @@ override UV_DEFAULT_INDEX :=
 export UV_DEFAULT_INDEX
 override PIP_INDEX_URL :=
 export PIP_INDEX_URL
+# The other index spellings uv reads from the environment reach the same
+# fetches: UV_EXTRA_INDEX_URL adds further indexes beside the pinned one,
+# and UV_INDEX_STRATEGY picks which index wins when several carry a
+# version. Closing the named index while leaving these open left the
+# same hole under a second name: same pinned tool version, resolved
+# against bytes a host chose. Empty is uv's own "no extra index, default
+# strategy" spelling, so the close changes no pinned fetch.
+override UV_EXTRA_INDEX_URL :=
+export UV_EXTRA_INDEX_URL
+override UV_INDEX_STRATEGY :=
+export UV_INDEX_STRATEGY
 override npm_config_registry := https://registry.npmjs.org/
 export npm_config_registry
 # `UV_PYTHON` and `NODE_OPTIONS` reach the pinned fetches the same way an
@@ -257,6 +293,15 @@ override UV_PYTHON :=
 export UV_PYTHON
 override NODE_OPTIONS :=
 export NODE_OPTIONS
+# SHELLCHECK_OPTS is the same door for the shell gate: shellcheck appends
+# it to every invocation, so an exported `--exclude` (or severity floor)
+# silences findings the `--enable=all` recipes below exist to catch, and an
+# exported `--enable`/`--source-path` changes what is linted under the
+# pin's name. The recipes name their flags outright, so the close is
+# empty: shellcheck reads an empty SHELLCHECK_OPTS as no extra options,
+# and the invocations below keep meaning what they spell.
+override SHELLCHECK_OPTS :=
+export SHELLCHECK_OPTS
 # SOURCE_DATE_EPOCH, the reproducible-builds.org stamp for anything a recipe
 # dates: `?=` rather than `:=`, so a caller still sets it, and a recipe that
 # formats a date reads it instead of the wall clock. Nothing in the Go
