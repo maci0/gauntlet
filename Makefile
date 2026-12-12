@@ -854,7 +854,6 @@ COVER_MIN ?= 74.0
 # which gates the artifacts a release ships and not the dev loop.
 .PHONY: toolchain-min
 toolchain-min:
-toolchain-min:
 	@min=$$(awk '$$1 == "go" { print $$2; exit }' go.mod 2>/dev/null); \
 	if [ -z "$$min" ]; then \
 		echo "toolchain-min: no go.mod in $$(pwd), so there is no minimum to check against" >&2; \

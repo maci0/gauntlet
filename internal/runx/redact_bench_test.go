@@ -224,7 +224,7 @@ func probeBenchmark(b *testing.B, miss, hit []string) {
 		if got := secretHintsOf(in); got != (secretHints{}) {
 			b.Fatalf("near-miss probe %q: secretHintsOf = %+v, want no hints (a separator-less hint word must not arm a gated pass)", in, got)
 		}
-		if !mayCarrySecret(in) == false {
+		if mayCarrySecret(in) {
 			b.Fatalf("near-miss probe %q trips mayCarrySecret", in)
 		}
 	}

@@ -3268,17 +3268,17 @@ func TestPickerCursorWordAndMotionStop(t *testing.T) {
 	p.help = false
 	// m on the launcher toggles the same session override the dashboard does.
 	press(p, "m")
-	if motionStillNow() != true {
+	if !motionStillNow() {
 		t.Fatal("m on the launcher did not hold the glyph still")
 	}
 	press(p, "m")
-	if motionStillNow() != false {
+	if motionStillNow() {
 		t.Fatal("a second m on the launcher left the glyph held still")
 	}
 	// While filtering, m is text: it types into the filter and toggles nothing.
 	press(p, "/")
 	press(p, "m")
-	if motionStillNow() != false {
+	if motionStillNow() {
 		t.Fatal("m while filtering toggled motion instead of typing")
 	}
 	if p.filter != "m" {
