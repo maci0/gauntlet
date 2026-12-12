@@ -2191,9 +2191,15 @@ func count(v int) int {
 // index and are printed from there, so an int64 that carried past its end
 // reports a run that deleted a negative number of lines, and the pairing that
 // decides whether a review changed anything reads it as no change at all.
+// A negative accumulator reads as zero and takes the addend, as the
+// runner's bounded totals read the same pair.
 func addCount(total *int, add int) {
 	add = count(add)
 	if add == 0 {
+		return
+	}
+	if *total <= 0 {
+		*total = add
 		return
 	}
 	cap := plausibleCountCached

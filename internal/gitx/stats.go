@@ -79,10 +79,15 @@ func parseCount(b []byte) int {
 // maxPlausibleCount for the diff), but Sample sums over every live file,
 // and a tree with enough of them would otherwise wrap the total into a
 // negative insertion count the journal then records as a review that
-// deleted lines. A negative addend is not a count and changes nothing.
+// deleted lines. A negative addend is not a count and changes nothing; a
+// negative accumulator reads as zero and takes the addend, as the
+// runner's and report's saturating sums read the same pair.
 func addLinesSaturating(a, b int) int {
 	if b <= 0 {
 		return a
+	}
+	if a <= 0 {
+		return b
 	}
 	if a > math.MaxInt-b {
 		return math.MaxInt

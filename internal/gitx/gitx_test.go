@@ -2001,7 +2001,7 @@ func TestParseCountAndAddLinesSaturatingBoundaries(t *testing.T) {
 		{5, 3, 8},
 		{5, -1, 5},
 		{5, 0, 5},
-		{-5, 3, -2},
+		{-5, 3, 3},
 		{maxIntForTest(), 1, maxIntForTest()},
 		{maxIntForTest() - 3, 3, maxIntForTest()},
 		{maxIntForTest() - 3, 4, maxIntForTest()},
