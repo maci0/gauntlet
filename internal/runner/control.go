@@ -94,6 +94,9 @@ func (r *Runner) Control(c ControlCommand) error {
 		if c.Action == "review-skip" {
 			c.Action = "review-skip-once"
 		}
+		if c.Action == "group-skip" {
+			c.Action = "group-skip-once"
+		}
 		r.recordControl(c)
 		r.controlJournal.progress.Add(1)
 		defer r.controlJournal.progress.Done()
@@ -195,8 +198,11 @@ func (r *Runner) changeReviewsLocked(c ControlCommand) error {
 	roster := r.reviewRosterLocked()
 	if groupAction, ok := strings.CutPrefix(c.Action, "group-"); ok {
 		action = groupAction
+		if action == "skip" {
+			action = "skip-once"
+		}
 		switch action {
-		case "enable", "disable", "pause", "resume", "pause-for":
+		case "enable", "disable", "pause", "resume", "pause-for", "skip", "skip-once":
 		default:
 			return fmt.Errorf("unknown group action %q", c.Action)
 		}

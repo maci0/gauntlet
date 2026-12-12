@@ -29,6 +29,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   upstream scratch checkouts), the `refs/gauntlet/jobs-target/` landing ref,
   and bash among the screenshot script's prerequisites, and states that a
   quality gate is never lowered to pass it.
+- Review sets in the dashboard can now skip one occurrence of their members,
+  like individual reviews; the action was rejected as unknown.
 
 ## 1.65.0
 

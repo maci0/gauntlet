@@ -64,7 +64,7 @@ func safeControlChange(c ControlCommand) (ControlChange, bool) {
 	case "review-enable", "review-weight", "group-enable", "max-reviews", "max-loops", "extend", "finish-loop",
 		"adaptive-priority", "reduce-frequency", "skip-unchanged-paths", "stop-unchanged-loops":
 		boundary = "loop boundary"
-	case "review-once", "review-next", "review-retry", "review-skip-once":
+	case "review-once", "review-next", "review-retry", "review-skip-once", "group-skip-once":
 		boundary = "one queue occurrence"
 	case "review-disable", "review-split", "group-disable", "reset":
 		boundary = "unstarted work"
@@ -88,7 +88,7 @@ func safeControlChange(c ControlCommand) (ControlChange, bool) {
 	}
 	switch c.Action {
 	case "review-enable", "review-disable", "review-resume", "review-retry", "review-next", "review-once", "review-skip-once",
-		"group-enable", "group-disable", "group-resume", "agent-enable", "agent-disable", "agent-drain", "agent-resume",
+		"group-enable", "group-disable", "group-resume", "group-skip-once", "agent-enable", "agent-disable", "agent-drain", "agent-resume",
 		"agent-remove", "agent-retry", "worker-pause", "worker-resume", "worker-drain", "pause", "resume", "finish-loop", "reset":
 		c.Value = ""
 	}

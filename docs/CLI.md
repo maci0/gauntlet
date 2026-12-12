@@ -129,7 +129,8 @@ you resume.
 
 In Reviews, press `g` to switch between individual reviews and sets such as
 `all`, `project`, and bundled sets. Press `enter` on a set to enable, disable,
-pause, or resume its eligible members. Startup exclusions still apply.
+pause, resume, or skip one occurrence of its eligible members. Startup
+exclusions still apply.
 Disabling a review removes its unstarted occurrences in a non-stacked run.
 Stacked runs skip disabled layers in place. Enabling a review or changing its
 weight changes the next loop built. Use `next` to move a pending occurrence

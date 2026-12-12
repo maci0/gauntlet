@@ -472,7 +472,7 @@ func (p *controlPanel) choices(row runner.ControlRow) []controlChoice {
 		return []controlChoice{
 			controlOption("group-enable", row.ID, ""), controlOption("group-disable", row.ID, ""),
 			controlOption("group-pause", row.ID, "Duration (blank for indefinite)"),
-			controlOption("group-resume", row.ID, ""),
+			controlOption("group-resume", row.ID, ""), controlOption("group-skip", row.ID, ""),
 		}
 	}
 	if p.tab == controlSettings {
