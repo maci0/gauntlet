@@ -13,6 +13,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/agent"
 
 	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/runner"
@@ -29,35 +32,22 @@ func TestDashboardEffectivePreset(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := &dirRun{dir: dir, set: catalog, reviews: []string{"sec-review", "doc-review", "sec-review"}}
-	snapshot := runner.ControlSnapshot{
-		Reviews: []runner.ControlRow{
-			{ID: "doc-review", State: "enabled", Weight: 1},
-			{ID: "sec-review", State: "enabled", Weight: 2, Split: 2},
-			{ID: added, State: "enabled", Weight: 1},
-			{ID: "test-review", State: "disabled", Weight: 1},
-		},
-		Agents: []runner.ControlRow{
-			{ID: "claude:sonnet", Label: "claude:opus", State: "at capacity", Weight: 1},
-			{ID: "codex", Label: "codex", State: "disabled"},
-		},
-		Settings: []runner.ControlRow{
-			{ID: "jobs", Limit: 3},
-			{ID: "max-loops", Limit: 4},
-			{ID: "timeout", State: "1m30s"},
-			{ID: "time-budget", State: "2m0s"},
-			{ID: "retries", State: "2"},
-			{ID: "token-budget", State: "1000"},
-		},
+	live := runner.ControlExport{
+		Reviews: []string{"sec-review", "doc-review", "sec-review", added},
+		Split:   map[string]int{"sec-review": 2},
+		Agents:  []agent.Spec{{Tool: "claude", Model: "opus"}},
+		Seed:    42, Jobs: 3, MaxLoops: 4, Retries: 2, TokenBudget: 1000,
+		Timeout: 90 * time.Second, Runtime: 2 * time.Minute,
 	}
 	bin := map[string]string{"claude": os.Args[0]}
-	startup := []string{"review", "-j2", "-rall", "-x", "doc", "-a", "claude:sonnet", "-1", "--suggest", "-y", "--commit", "--split", "test=2", "--timeout=30m"}
-	preset, err := effectiveDashboardPreset(d, startup, bin, snapshot, true)
+	startup := []string{"review", "-j2", "-rall", "--seed=0", "-x", "doc", "-a", "claude:sonnet", "-1", "--suggest", "-y", "--commit", "--split", "test=2", "--timeout=30m"}
+	preset, err := effectiveDashboardPreset(d, startup, bin, live, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"--commit", "--agents=claude:opus", "--dir=" + dir, "--jobs=3", "--max-loops=4", "--retries=2",
-		"--reviews=sec-review,doc-review,sec-review," + added, "--runtime=120s",
+		"--commit", "--agents=claude:opus", "--dir=" + dir, "--jobs=3", "--max-loops=4", "--max-reviews=0", "--retries=2",
+		"--reviews=sec-review,doc-review,sec-review," + added, "--runtime=120s", "--seed=42",
 		"--split=sec-review=2", "--timeout=90s", "--token-budget=1000",
 	}
 	if !slices.Equal(preset.Argv, want) {
@@ -66,25 +56,14 @@ func TestDashboardEffectivePreset(t *testing.T) {
 	if err := preset.validate(); err != nil {
 		t.Fatalf("effective preset cannot be reused: %v", err)
 	}
-	snapshot.Agents[1].State, snapshot.Agents[1].Weight = "enabled", 2
-	bin["codex"] = os.Args[0]
-	if _, err := effectiveDashboardPreset(d, startup, bin, snapshot, false); err == nil || !strings.Contains(err.Error(), "unequal agent weights") {
-		t.Fatalf("export of unequal agent weights returned %v", err)
-	}
-	snapshot.Agents[1].Weight = 1
-	snapshot.Agents[1].Limit = 2
-	if _, err := effectiveDashboardPreset(d, startup, bin, snapshot, false); err == nil || !strings.Contains(err.Error(), "per-agent limits") {
-		t.Fatalf("export of a per-agent limit returned %v", err)
-	}
-	snapshot.Agents[1].State = "disabled"
-	if _, err := effectiveDashboardPreset(d, startup, map[string]string{"claude": filepath.Join(dir, "missing")}, snapshot, false); err == nil {
+	if _, err := effectiveDashboardPreset(d, startup, map[string]string{"claude": filepath.Join(dir, "missing")}, live, false); err == nil {
 		t.Fatal("exported an unavailable executable override")
 	}
-	if _, err := effectiveDashboardPreset(d, append(slices.Clone(startup), "--log=https://user:secret@example.test/log"), bin, snapshot, false); err == nil {
+	if _, err := effectiveDashboardPreset(d, append(slices.Clone(startup), "--log=https://user:secret@example.test/log"), bin, live, false); err == nil {
 		t.Fatal("copied a command containing URL credentials")
 	}
-	snapshot.Reviews[0].ID = "undiscovered-review"
-	if _, err := effectiveDashboardPreset(d, startup, bin, snapshot, false); err == nil {
+	live.Reviews[0] = "undiscovered-review"
+	if _, err := effectiveDashboardPreset(d, startup, bin, live, false); err == nil {
 		t.Fatal("exported an undiscovered review")
 	}
 }
@@ -230,5 +209,92 @@ func TestDashboardPresetRejectsUntrustedData(t *testing.T) {
 	}
 	if _, err := loadDashboardPreset("link"); err == nil {
 		t.Fatal("loaded through a symlink")
+	}
+}
+
+func TestDashboardExportFromRunner(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	catalog, _, err := prompt.Discover(t.Context(), "", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startup, err := parseFlags([]string{"--dir=" + dir, "--agents=claude,codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := []string{"sec-review", "doc-review", "sec-review"}
+	bin := map[string]string{"claude": os.Args[0], "codex": os.Args[0]}
+	bus := runner.NewBus()
+	defer bus.Close()
+	r, err := runner.New(t.Context(), runner.Config{
+		Dir: dir, Set: catalog, Reviews: initial, Agents: startup.agents, Bin: bin,
+		Jobs: startup.jobs, Timeout: startup.timeout, Runtime: startup.runtime,
+		Retries: startup.retries, TokenBudget: startup.tokenBudget,
+	}, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &dirRun{dir: dir, set: catalog, reviews: initial, r: r}
+	var output bytes.Buffer
+	bridge := dashboardControls{runs: []*dirRun{d}, bin: bin, output: &output}
+	if err := r.Control(runner.ControlCommand{Action: "review-weight", Target: "doc-review", Value: "2"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.apply(runner.ControlCommand{Action: "save-preset", Value: "replay"}); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := parseFlags([]string{"--preset=replay", "--dry-run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "sec-review,doc-review,sec-review,doc-review"
+	if replay.reviews != want || replay.seed == 0 || replay.timeout != startup.timeout ||
+		replay.runtime != startup.runtime || replay.retries != startup.retries ||
+		replay.tokenBudget != startup.tokenBudget || replay.jobs != startup.jobs {
+		t.Fatalf("defaults and seeded review order did not round trip: %+v", replay)
+	}
+	live, err := r.ExportControls()
+	if err != nil || live.Seed != replay.seed {
+		t.Fatalf("preset seed %d differs from runner seed %d: %v", replay.seed, live.Seed, err)
+	}
+
+	for _, tc := range []struct {
+		control runner.ControlCommand
+		want    string
+	}{
+		{runner.ControlCommand{Action: "review-paths", Target: "sec-review", Value: "internal"}, "per-review paths"},
+		{runner.ControlCommand{Action: "agent-exclude", Target: "sec-review", Value: "claude"}, "routing"},
+		{runner.ControlCommand{Action: "agent-budget", Target: "claude", Value: "100"}, "per-agent budgets"},
+		{runner.ControlCommand{Action: "agent-failure-threshold", Target: "claude", Value: "2"}, "failure thresholds"},
+		{runner.ControlCommand{Action: "agent-weight", Target: "codex", Value: "2"}, "non-default agent weights"},
+		{runner.ControlCommand{Action: "agent-limit", Target: "codex", Value: "1"}, "per-agent limits"},
+		{runner.ControlCommand{Action: "adaptive-priority", Value: "true"}, "adaptive"},
+		{runner.ControlCommand{Action: "skip-unchanged-paths", Value: "true"}, "adaptive"},
+		{runner.ControlCommand{Action: "stop-unchanged-loops", Value: "1"}, "adaptive"},
+		{runner.ControlCommand{Action: "cost-budget", Value: "0.05"}, "cost budget"},
+	} {
+		t.Run(tc.control.Action, func(t *testing.T) {
+			if err := r.Control(tc.control); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := r.Control(runner.ControlCommand{Action: "reset"}); err != nil {
+					t.Error(err)
+				}
+			})
+			for _, action := range []string{"copy-command", "save-preset"} {
+				err := bridge.apply(runner.ControlCommand{Action: action, Value: "blocked"})
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("%s returned %v, want %q", action, err, tc.want)
+				}
+			}
+			if output.Len() != 0 {
+				t.Fatal("export wrote to the clipboard")
+			}
+			if _, err := loadDashboardPreset("blocked"); !os.IsNotExist(err) {
+				t.Fatalf("export wrote a preset: %v", err)
+			}
+		})
 	}
 }
