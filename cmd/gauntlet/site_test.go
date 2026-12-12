@@ -359,16 +359,30 @@ func TestSiteKeepsALeftEdge(t *testing.T) {
 // face, and a radius picked per element (buttons rounder, panel rounder
 // still) is the generated look at token level: nothing chose the corners,
 // each box just took the framework's.
-// The web wordmark is the one surface that drops the mark's teal: app.css
-// pins the palette to the site's, but .brand set no color, so the browser
-// wordmark read in --fg while the terminal wordmark (cMark) and the site
-// logo carry the mark hue. One hue per surface is pinned by
-// TestWebAccentIsTheSiteAccent; this pins its use.
+// The web wordmark is the one surface that drops the mark's teal and motif:
+// app.css pins the palette to the site's, but .brand set no color, so the
+// browser wordmark read in --fg while the terminal wordmark (cMark) and the
+// site logo carry the mark hue, and the header held bare text where every
+// other surface pairs the name with the blade-arrow mark. One hue per surface
+// is pinned by TestWebAccentIsTheSiteAccent; this pins its use and motif.
+// The live-run badge likewise: a round 50% dot was the one stock status
+// glyph in a 2px-square instrument (the switch, the agent fallback, and
+// every panel share --radius), so it reads var(--radius) now.
 func TestWebBrandIsTheMarkInk(t *testing.T) {
 	css := readRepoFile(t, filepath.Join(moduleRoot(t), "cmd", "gauntlet", "webassets", "app.css"))
-	found := strings.Contains(css, ".brand {\n  font: 700 1.1rem var(--mono);\n  letter-spacing: 0.01em;\n  color: var(--accent);\n}")
+	found := strings.Contains(css, ".brand {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  font: 700 1.1rem var(--mono);\n  letter-spacing: 0.01em;\n  color: var(--accent);\n}")
 	if !found {
 		t.Error("the web wordmark does not read --accent, so the browser surface drops the mark teal")
+	}
+	html := readRepoFile(t, filepath.Join(moduleRoot(t), "cmd", "gauntlet", "webassets", "index.html"))
+	if !strings.Contains(html, `<img class="brand-mark" src="mark.svg"`) {
+		t.Error("the web header carries no blade mark beside the wordmark, so removing the logo leaves the same bare text as any product")
+	}
+	if strings.Contains(css, "border-radius: 50%") {
+		t.Error("the live-run badge is a round dot, the one stock glyph in the 2px-square instrument; it reads var(--radius)")
+	}
+	if !strings.Contains(css, ".run-badge {\n  display: inline-block;\n  width: 8px;\n  height: 8px;\n  border-radius: var(--radius);") {
+		t.Error("the live-run badge does not read --radius, so its corner is a second corner decision")
 	}
 }
 

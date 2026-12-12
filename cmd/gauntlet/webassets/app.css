@@ -303,9 +303,17 @@ input.switch:checked::after {
   border-bottom: 1px solid var(--line);
 }
 .brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font: 700 1.1rem var(--mono);
   letter-spacing: 0.01em;
   color: var(--accent);
+}
+.brand-mark {
+  width: 24px;
+  height: 24px;
+  flex: none;
 }
 .modes {
   display: flex;
@@ -321,7 +329,7 @@ input.switch:checked::after {
   display: inline-block;
   width: 8px;
   height: 8px;
-  border-radius: 50%;
+  border-radius: var(--radius);
   background: var(--accent);
   margin-inline-start: 6px;
   vertical-align: 1px;
