@@ -56,7 +56,9 @@ func (f flagDoc) left() string {
 func (f flagDoc) leftLen() int {
 	n := 4 + 2 + len(f.Long)
 	if f.Short != "" {
-		n += len(f.Short)
+		// left writes "-<short>, ": the 4-wide column already holds
+		// one short byte, so only the rest is extra.
+		n += len(f.Short) - 1
 	}
 	if f.Arg != "" {
 		n += 1 + len(f.Arg)

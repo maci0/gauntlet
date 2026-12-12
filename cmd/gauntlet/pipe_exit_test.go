@@ -14,6 +14,34 @@ import (
 	"github.com/maci0/gauntlet/internal/report"
 )
 
+// leftLen is the width-only copy of left: renderUsage sizes the one
+// help column from leftLen and pads with left, so a constant drifted
+// on one side misaligns every short-flag row while each row's own text
+// still reads right. Pin the two spellings byte for byte, over the
+// shipped table and shapes the table does not use.
+func TestFlagDocLeftLenMatchesLeft(t *testing.T) {
+	check := func(f flagDoc) {
+		t.Helper()
+		if got, want := f.leftLen(), len(f.left()); got != want {
+			t.Errorf("leftLen(%q) = %d, len(left()) = %d (%q)", f.Long, got, want, f.left())
+		}
+	}
+	for _, g := range helpGroups {
+		for _, f := range g.Flags {
+			check(f)
+		}
+	}
+	for _, f := range []flagDoc{
+		{},
+		{Long: "x"},
+		{Short: "ab", Long: "long-flag", Arg: "VALUE"},
+		{Short: "a", Arg: "V"},
+		{Long: "long-flag", Arg: "VALUE"},
+	} {
+		check(f)
+	}
+}
+
 // A write failure after the incomplete-listing note must be the one the
 // JSON envelope names: the envelope is the last stderr line, and naming the
 // shortfall there while the line above it reports the broken pipe sends a
