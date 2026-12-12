@@ -494,10 +494,14 @@ func TestScriptsJobPinsTheDeclaredPython(t *testing.T) {
 	// `uv run scripts/...` outside shots.sh: a floor (`>=3.11`) resolves
 	// the newest patch the host offers, so the interpreter a maintainer
 	// calibrates or renders with drifts from the one CI pins. Both
-	// script headers must name the declared patch exactly.
+	// script headers must name the declared patch exactly. pyproject.toml
+	// is the workspace declaration `uv run scripts/...` resolves against
+	// (and the one uv.lock records), so it carries the same exact pin
+	// rather than the floor the headers moved off.
 	for _, path := range []string{
 		filepath.Join(root, "scripts", "suggest-calibrate.py"),
 		filepath.Join(root, "scripts", "shots", "render.py"),
+		filepath.Join(root, "pyproject.toml"),
 	} {
 		script := readRepoFile(t, path)
 		if !strings.Contains(script, `requires-python = "==`+declared+`"`) {

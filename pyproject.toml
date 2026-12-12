@@ -8,13 +8,16 @@
 # defaulted. Without a [project] table uv has no requires-python to read and
 # picks its own default, which the lockfile then recorded, so the floor the
 # maintainer scripts ran under was whatever uv shipped that week while ty
-# checked them against 3.11 and both headers asked for >=3.11.
+# checked them against 3.11 and both headers asked for >=3.11. The spec is
+# exact (== the .python-version patch) for the same reason the headers are:
+# a floor resolves the newest patch the host offers, so `uv run scripts/...`
+# in the workspace would drift from the interpreter CI pins.
 #
 # The version is a placeholder: nothing builds or installs this project, and
 # the released version is stamped from the tag by the Makefile (VERSION).
 name = "gauntlet-scripts"
 version = "0.0.0"
-requires-python = ">=3.11"
+requires-python = "==3.11.16"
 
 [tool.ruff]
 target-version = "py311"

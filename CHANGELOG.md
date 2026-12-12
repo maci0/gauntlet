@@ -29,6 +29,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   rejected as unknown before.
 
 ### Fixed
+- `pyproject.toml`'s `requires-python` is pinned to the exact `.python-version` patch (`==3.11.16`) like both script headers, instead of the `>=3.11` floor: `uv run scripts/...` in the workspace resolved the newest patch the host offered while CI checked against the pinned one, and `uv.lock` recorded the floor.
+
 - The release job's gate steps (CHANGELOG extraction, tag guard, `make release`, smoke with checksum and sbom checks) now print a start/wall line per step on failure as well as on success, like the `ci.yml` gate: they ran under `bash -e` or as a one-liner, so a failed or slow tag kept no per-step time to read. The vulnscan path filter now also covers `cmd/gauntlet/webassets/**`, compiled into the binary by `//go:embed webassets`, so an asset-only edit triggers the scan. `make cover` and `make bench` now fail by name when keeping their run log fails (`tee` cannot write it), instead of carrying on over a missing record.
 
 - The `bunx` fallback for `dsh` now resolves its pinned package from `https://registry.npmjs.org/` only: an ambient `BUN_CONFIG_REGISTRY` or npm registry setting can no longer substitute a different build of the pinned version, for the review launch or for the `--dump-config` probe. CI's scripts job pins its PyPI index the same way, so a runner image cannot choose where its pinned `uvx` tools resolve from.
