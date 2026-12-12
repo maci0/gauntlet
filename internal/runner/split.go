@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -287,6 +288,9 @@ func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) 
 		return nil, nil
 	}
 	key := splitKey{q.review, q.loop}
+	if q.slot != 0 {
+		key.review += "\x00" + strconv.Itoa(q.slot)
+	}
 	// Copy on the way out: shards is shared by every copy of the pass,
 	// and a caller holding the slice past the lock must not alias it (a
 	// later pass reusing laneScope, or a test mutating a returned
