@@ -1677,7 +1677,6 @@ func TestScriptsStepsAreStampedLikeTheGoGate(t *testing.T) {
 	}
 }
 
-// The install script
 // The install script is the only path that puts a release binary
 // on a user's machine without going through `gauntlet update`, which verifies against
 // checksums.txt. Every release ships that file, so the script must too, and

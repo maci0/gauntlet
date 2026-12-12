@@ -307,6 +307,13 @@ func BenchmarkIndexScan(b *testing.B) {
 			if found, err := scanIndexFor("2026-08-25"); err != nil || found {
 				b.Fatalf("seeded index named a path substring as a run id: found=%v err=%v, want false", found, err)
 			}
+			// Shorter valid-charset form of the same fault: "2026" sits in
+			// every seeded path and in no run id, so a raw-bytes scan that
+			// confirmed only longer needles would pass above and time the
+			// memmem pass as the hit path; naming it fails that scan too.
+			if found, err := scanIndexFor("2026"); err != nil || found {
+				b.Fatalf("seeded index named a path substring as a run id: found=%v err=%v, want false", found, err)
+			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			// The needle rotates over the last few rows per iteration: a
@@ -377,6 +384,12 @@ func TestIndexScanProbesReachTheWork(t *testing.T) {
 	if found, err := scanIndexFor("w299"); err != nil || found {
 		t.Fatalf("path substring needle: found=%v err=%v, want false", found, err)
 	}
+	// Shorter form of the same fault: "w29" sits in the paths of r29 and
+	// r290..r299 and in no run id, so a raw-bytes scan that confirmed
+	// only longer needles passes above and times the memmem pass alone.
+	if found, err := scanIndexFor("w29"); err != nil || found {
+		t.Fatalf("short path substring needle: found=%v err=%v, want false", found, err)
+	}
 	if found, err := scanIndexFor("straddle"); err != nil || !found {
 		t.Fatalf("straddling needle: found=%v err=%v, want true", found, err)
 	}
@@ -417,6 +430,17 @@ func BenchmarkIndexScanAbsent(b *testing.B) {
 				case found:
 					b.Fatalf("the index gained a row naming absent %s", absent)
 				}
+				// The present-needle probe reruns untimed every iteration,
+				// as the append benchmarks re-prove their branch: probed
+				// once, a scan that settled its first answer and served
+				// it from then on would pass setup, then time that cached
+				// miss here as the miss path. Checking the present row
+				// each pass fails such a scan in the loop it empties.
+				b.StopTimer()
+				if found, err := scanIndexFor(present); err != nil || !found {
+					b.Fatalf("the index lost its row %s: found=%v err=%v", present, found, err)
+				}
+				b.StartTimer()
 			}
 		})
 	}
@@ -531,6 +555,12 @@ func BenchmarkNewestJournal(b *testing.B) {
 	} else if all[0].id != id || all[0].path != path {
 		b.Fatalf("newestJournal = %+v, allJournals names %+v: the scan kept a different copy than the sort it replaces", namedJournal{id: id, path: path}, all[0])
 	}
+	// The timed check below runs inside the timer, unlike the untimed
+	// re-probes in BenchmarkAllJournals and BenchmarkNewestFirstN: a few
+	// string compares beside a 1000-journal walk, so charging them here
+	// dilutes a listing regression only by that share. Left timed so the
+	// probe also serves as the result sink: dropping the check would let
+	// the compiler delete the scan's result and time an empty path.
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
