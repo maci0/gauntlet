@@ -432,6 +432,47 @@ func TestParseBinResolvesBeforeAnyChdir(t *testing.T) {
 // crush's non-interactive mode is a subcommand, and its interactive --yolo
 // flag is not accepted there: `crush run --yolo` exits with "unknown flag"
 // instead of running, and the run itself auto-approves the session anyway.
+// The bunx fallback fetches the pinned package from the ambient registry
+// unless the launch pins it: the version pin names what runs, this names
+// which registry serves it, so neither an ambient BUN_CONFIG_REGISTRY nor
+// an npmrc registry entry can substitute a different build of the same
+// version. IsDshFetch is the gate: an installed launcher is the
+// operator choice and launches unpinned, a bunx argv is this tree fetch
+// and launches pinned at both launch sites (runProcOnce and the probe).
+func TestDshFallbackFetchesFromThePinnedRegistry(t *testing.T) {
+	if DshNpmRegistry != "https://registry.npmjs.org/" {
+		t.Fatalf("DshNpmRegistry = %q, want the public npm registry named", DshNpmRegistry)
+	}
+	env := DshFetchEnv()
+	for _, want := range []string{
+		"BUN_CONFIG_REGISTRY=https://registry.npmjs.org/",
+		"npm_config_registry=https://registry.npmjs.org/",
+	} {
+		if !slices.Contains(env, want) {
+			t.Errorf("DshFetchEnv = %v, want %q; both spellings are pinned so an ambient second source cannot win", env, want)
+		}
+	}
+	fallback := []string{"bunx", dshBunxFetchFlag, DshNpmContentAgeFlag, DshNpmPackage, "--profile", "headless"}
+	if !IsDshFetch(fallback) {
+		t.Errorf("IsDshFetch(%v) = false, want the bunx fallback recognized", fallback)
+	}
+	absFallback := []string{"/opt/homebrew/bin/bunx", dshBunxFetchFlag, DshNpmContentAgeFlag, DshNpmPackage, "--profile", "headless"}
+	if !IsDshFetch(absFallback) {
+		t.Errorf("IsDshFetch(%v) = false, want an absolute bunx path recognized", absFallback)
+	}
+	installed := []string{"dsh", "--profile", "headless", "prompt"}
+	if IsDshFetch(installed) {
+		t.Errorf("IsDshFetch(%v) = true, want an installed launcher left unpinned", installed)
+	}
+	mentionOnly := []string{"myagent", DshNpmPackage}
+	if IsDshFetch(mentionOnly) {
+		t.Errorf("IsDshFetch(%v) = true, want only a bunx argv recognized as the fetch", mentionOnly)
+	}
+	if IsDshFetch(nil) || IsDshFetch([]string{"bunx"}) {
+		t.Error("IsDshFetch of an empty or package-free argv = true, want false")
+	}
+}
+
 func TestBuildCmdCrushUsesRunMode(t *testing.T) {
 	argv, err := BuildCmd(Spec{Tool: "crush", Model: "openai/gpt-5"}, "P", BuildOpts{Continue: true})
 	if err != nil {

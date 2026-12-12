@@ -192,6 +192,19 @@ jobs:
     env:
       GITHUB_TOKEN: ""
       GH_TOKEN: ""
+      # The index is pinned for the same reason the versions are: an ambient
+      # UV_INDEX_URL, UV_DEFAULT_INDEX, or uv.toml index on the runner image
+      # would choose where the four pinned tools resolve from, so a runner
+      # rollout could serve them from elsewhere with no code change. This
+      # mirrors the Makefile pins (UV_INDEX_URL, UV_DEFAULT_INDEX,
+      # PIP_INDEX_URL) that close the same hole for `make check-scripts`.
+      # UV_CONFIG_FILE is not set here: the Makefile names an empty file
+      # test-tmpdir creates, and setup-uv caching reads the runner config;
+      # the two index variables are uv own, so an ambient uv.toml index
+      # entry loses to them by precedence.
+      UV_INDEX_URL: "https://pypi.org/simple"
+      UV_DEFAULT_INDEX: ""
+      PIP_INDEX_URL: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

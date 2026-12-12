@@ -43,6 +43,45 @@ const dshBunxFetchFlag = "--ignore-scripts"
 // already names an old version, so the bound costs nothing on the happy path.
 const DshNpmContentAgeFlag = "--minimum-release-age=86400"
 
+// DshNpmRegistry is the one registry the bunx fallback may resolve the pin
+// from. A scoped name (@deepseek-ai/dsh) still resolves through the ambient
+// registry when none is named, and an ambient BUN_CONFIG_REGISTRY, npmrc
+// registry, or bunfig registry entry can point resolution elsewhere: the
+// pin names the version, and this names which registry serves it. The
+// fetch env (DshFetchEnv, applied where the fallback launches) overlays it
+// over the ambient value; the .npmrc registry spelling Bun also reads is
+// overridden at the same time, so neither ambient source survives. That
+// close mirrors the Makefile's index pins (UV_INDEX_URL, npm_config_registry)
+// for its own tool fetches.
+const DshNpmRegistry = "https://registry.npmjs.org/"
+
+// DshFetchEnv returns the environment overlay that pins a bunx fetch to
+// DshNpmRegistry. It is applied at launch (runProcOnce, defaultDumpDshConfig)
+// only for an argv that is the bunx fallback fetch, never for a launcher the
+// operator installed: the pin governs code this tree fetches, not binaries
+// the operator chose. Both the Bun and the npm spellings are set, because
+// which one a given Bun reads is version-dependent, and an ambient second
+// spelling winning over a pinned first would reopen the gap.
+func DshFetchEnv() []string {
+	return []string{
+		"BUN_CONFIG_REGISTRY=" + DshNpmRegistry,
+		"npm_config_registry=" + DshNpmRegistry,
+	}
+}
+
+// IsDshFetch reports whether argv is the bunx fallback fetch (bunx, the
+// pinned package next), as opposed to an installed dsh launcher. The test
+// is positional and exact: an operator command that happens to contain the
+// package string elsewhere is not the fetch.
+func IsDshFetch(argv []string) bool {
+	for i, arg := range argv {
+		if arg == DshNpmPackage {
+			return i > 0 && filepath.Base(argv[0]) == "bunx"
+		}
+	}
+	return false
+}
+
 // dsh has no model flag: the headless profile's agent-default-model plugin
 // decides. A --patch overlay overrides that plugin's config per run, and the
 // override replaces the config object, so it must carry the required provider
@@ -182,6 +221,10 @@ func defaultDumpDshConfig(base []string) (string, error) {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = os.TempDir()
 	cmd.Env = runx.EnvIn(cmd.Dir)
+	// Probe fetches the pin too, so the fallback probe launches pinned.
+	if IsDshFetch(argv) {
+		cmd.Env = runx.OverlayOn(cmd.Env, DshFetchEnv())
+	}
 	cmd.Stdin = nil
 	out, errOut := runx.Bound(cmd, dshDumpMaxBytes, runx.WaitGrace)
 	defer runx.KillGroup(cmd, syscall.SIGKILL)

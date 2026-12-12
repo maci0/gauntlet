@@ -339,6 +339,12 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	cmd := exec.Command(o.Argv[0], o.Argv[1:]...)
 	cmd.Dir = o.Dir
 	cmd.Env = append(append(runx.EnvIn(o.Dir), o.ACPEnv...), o.Env...)
+	// The bunx dsh fallback fetches the pinned package at launch, so it
+	// runs under the registry pin (see agent.DshFetchEnv); other agents
+	// inherit the operator environment untouched.
+	if agent.IsDshFetch(o.Argv) {
+		cmd.Env = runx.OverlayOn(cmd.Env, agent.DshFetchEnv())
+	}
 	if o.Tool == "microagent" {
 		for i, entry := range cmd.Env {
 			if value, ok := strings.CutPrefix(entry, "OTEL_METRICS_EXPORTER="); ok {

@@ -23,6 +23,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 ## Unreleased
 
 ### Fixed
+- The `bunx` fallback for `dsh` now resolves its pinned package from `https://registry.npmjs.org/` only: an ambient `BUN_CONFIG_REGISTRY` or npm registry setting can no longer substitute a different build of the pinned version, for the review launch or for the `--dump-config` probe. CI's scripts job pins its PyPI index the same way, so a runner image cannot choose where its pinned `uvx` tools resolve from.
 
 - The state-tree backup recipe in `docs/RUNS.md` now archives `presets/`: a tree holding only saved dashboard presets previously exited 1 as empty, and a tree with journals archived without its presets, so a restore lost every `gauntlet --preset NAME` definition. The recipe also states that the boundary flush fsyncs journal bytes, not only Close.
 - `OTEL_EXPORTER_OTLP_HEADERS` entries with an invalid header name or a

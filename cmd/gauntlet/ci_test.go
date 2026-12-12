@@ -649,6 +649,33 @@ func TestEveryJobClearsTheTokenItsProcessesInherit(t *testing.T) {
 	}
 }
 
+// The scripts job resolves and executes four tools from PyPI through uvx.
+// Pinning each version leaves the index that serves them to the runner
+// image: an ambient UV_INDEX_URL, UV_DEFAULT_INDEX, or uv.toml index entry
+// would choose where a pinned version resolves from, so the job verdict
+// would depend on the runner image rather than on this commit. The
+// Makefile closes the same hole for make check-scripts (UV_INDEX_URL,
+// UV_DEFAULT_INDEX, PIP_INDEX_URL); this job carries the same three.
+func TestScriptsJobPinsTheIndexItsToolsResolveFrom(t *testing.T) {
+	jobs := workflowJobs(workflowText(t, "ci.yml"))
+	block, ok := jobs["scripts"]
+	if !ok {
+		t.Fatal("ci.yml has no scripts job")
+	}
+	for _, want := range []string{
+		"UV_INDEX_URL: \"https://pypi.org/simple\"",
+		"UV_DEFAULT_INDEX: \"\"",
+		"PIP_INDEX_URL: \"\"",
+	} {
+		if !strings.Contains(block, want) {
+			t.Errorf("scripts job must carry %s; an ambient index would choose where its pinned uvx tools resolve from", want)
+		}
+	}
+	if strings.Contains(block, "UV_CONFIG_FILE:") {
+		t.Error("scripts job must not name UV_CONFIG_FILE: setup-uv caching reads the runner config")
+	}
+}
+
 var jobName = regexp.MustCompile(`^[a-z][a-z0-9_-]*:$`)
 
 // workflowJobs maps each job name in a workflow to its block. A job key sits
