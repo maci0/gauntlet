@@ -1813,36 +1813,105 @@
     }, 120);
   }
 
+  // The feed rows already built, keyed by feed index, so a render appends
+  // only the new lines instead of rebuilding the whole list: rebuilding
+  // destroys any row a reader's focus or selection sits on and forces a
+  // screen reader to re-announce or drop its place (WCAG 2.4.3, 4.1.3).
+  var liveFeedRows = new Map();
+  var liveFeedKey = "";
+
+  function liveFeedMatches(line) {
+    if (live.worker && line.lane !== live.worker) {
+      return false;
+    }
+    if (live.feedFilter === "err" && line.kind !== "Error" && line.kind !== "Result") {
+      return false;
+    }
+    return true;
+  }
+
   function renderLiveFeed() {
     if (!live || live.feedPaused) {
       return;
     }
-    liveFeedEl.textContent = "";
+    // A changed filter or worker, or a reset feed, is a new list: rebuild
+    // it. An ordinary render only appends.
+    var key = String(live.feedFilter) + "|" + String(live.worker || 0);
+    var atBottom =
+      liveFeedEl.scrollHeight - liveFeedEl.scrollTop - liveFeedEl.clientHeight <
+      48;
     var shown = 0;
+    if (key !== liveFeedKey) {
+      liveFeedEl.textContent = "";
+      liveFeedRows.clear();
+      liveFeedKey = key;
+    }
     for (var i = 0; i < live.feed.length; i++) {
       var line = live.feed[i];
-      if (live.worker && line.lane !== live.worker) {
+      if (!liveFeedMatches(line)) {
         continue;
       }
-      if (live.feedFilter === "err" && line.kind !== "Error" && line.kind !== "Result") {
-        continue;
+      shown++;
+      var li = liveFeedRows.get(i);
+      if (!li) {
+        li = document.createElement("li");
+        li.setAttribute("data-k", line.kind);
+        var who = document.createElement("span");
+        who.className = "who";
+        var txt = document.createElement("span");
+        txt.className = "txt";
+        li.appendChild(who);
+        li.appendChild(txt);
+        liveFeedRows.set(i, li);
+        liveFeedEl.appendChild(li);
       }
-      var li = document.createElement("li");
-      li.setAttribute("data-k", line.kind);
-      var who = document.createElement("span");
-      who.className = "who";
-      who.textContent = line.review || "";
-      var txt = document.createElement("span");
-      txt.className = "txt";
+      // The same index with new text (a repeated line folds into its
+      // count) updates in place; untouched rows keep their nodes, so a
+      // reader browsing them keeps their place.
+      var whoEl = li.firstChild;
+      var txtEl = li.lastChild;
+      if (whoEl.textContent !== (line.review || "")) {
+        whoEl.textContent = line.review || "";
+      }
       // The "!" says error without relying on the colour.
-      txt.textContent =
+      var txt =
         (line.kind === "Error" ? "! " : "") +
         line.text +
         (line.repeat > 1 ? ` (x${line.repeat})` : "");
-      li.appendChild(who);
-      li.appendChild(txt);
-      liveFeedEl.appendChild(li);
-      shown++;
+      if (txtEl.textContent !== txt) {
+        txtEl.textContent = txt;
+      }
+      li.setAttribute("data-k", line.kind);
+    }
+    // Rows past the retained window (the feed is spliced from the front,
+    // shifting every index) no longer name their line: rebuild against
+    // the shifted indexes rather than paint one line under another's row.
+    var stale = liveFeedRows.size > 0 && live.feed.length > 0 && !liveFeedRows.has(0);
+    if (stale) {
+      liveFeedEl.textContent = "";
+      liveFeedRows.clear();
+      liveFeedKey = key;
+      for (var j = 0; j < live.feed.length; j++) {
+        var line2 = live.feed[j];
+        if (!liveFeedMatches(line2)) {
+          continue;
+        }
+        var li2 = document.createElement("li");
+        li2.setAttribute("data-k", line2.kind);
+        var who2 = document.createElement("span");
+        who2.className = "who";
+        who2.textContent = line2.review || "";
+        var txt2 = document.createElement("span");
+        txt2.className = "txt";
+        txt2.textContent =
+          (line2.kind === "Error" ? "! " : "") +
+          line2.text +
+          (line2.repeat > 1 ? ` (x${line2.repeat})` : "");
+        li2.appendChild(who2);
+        li2.appendChild(txt2);
+        liveFeedRows.set(j, li2);
+        liveFeedEl.appendChild(li2);
+      }
     }
     // A narrowed feed that matches nothing is blank under a heading that
     // promises lines: name the narrowing and the way back, as the Reviews
@@ -1859,7 +1928,12 @@
     } else {
       liveFeedEmptyEl.hidden = true;
     }
-    liveFeedEl.scrollTop = liveFeedEl.scrollHeight;
+    // Follow the tail only when the reader was already at it: yanking the
+    // scroll position on every render (every 120ms while a run streams)
+    // makes earlier lines unreadable (WCAG 2.2.2).
+    if (atBottom || liveFeedEl.scrollTop === 0) {
+      liveFeedEl.scrollTop = liveFeedEl.scrollHeight;
+    }
   }
 
   function scheduleLiveRender() {
@@ -2278,6 +2352,8 @@
     liveAgentsBodyEl.textContent = "";
     liveReviewListEl.textContent = "";
     liveFeedEl.textContent = "";
+    liveFeedRows.clear();
+    liveFeedKey = "";
     liveFeedEmptyEl.hidden = true;
     setMeter(0, 0);
   }
@@ -3071,7 +3147,22 @@
       return;
     }
     live.feedPaused = !live.feedPaused;
-    liveFeedPauseBtnEl.textContent = live.feedPaused ? "Resume feed" : "Pause feed";
+    // Say how many lines are waiting behind the pause, so a screen-reader
+    // user who paused to read is not left guessing whether new output
+    // arrived while they read (WCAG 4.1.3). The unpaused label stays
+    // short: it is the state the button is in most of the run.
+    if (live.feedPaused) {
+      var waiting = 0;
+      for (var i = 0; i < live.feed.length; i++) {
+        if (liveFeedMatches(live.feed[i])) {
+          waiting++;
+        }
+      }
+      liveFeedPauseBtnEl.textContent =
+        "Feed paused (" + waiting + " shown lines) — Resume feed";
+    } else {
+      liveFeedPauseBtnEl.textContent = "Pause feed";
+    }
     liveFeedPauseBtnEl.setAttribute("aria-pressed", live.feedPaused ? "true" : "false");
     if (!live.feedPaused) {
       renderLiveFeed();

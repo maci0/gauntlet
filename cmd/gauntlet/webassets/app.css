@@ -1110,9 +1110,11 @@ button.primary:disabled {
   color: var(--warn);
   font-weight: 700;
 }
+/* No brightness lift here: --bg text on a brightened --accent falls below
+   4.5:1 in the light scheme (WCAG 1.4.3). The accent fill alone, shared
+   with the resting primary, keeps the hover state at the resting ratio. */
 button.primary:hover:not(:disabled) {
   background: var(--accent);
-  filter: brightness(1.1);
 }
 @media (max-width: 1000px) {
   body.has-detail[data-mode="configure"] .stage {
@@ -1250,8 +1252,13 @@ button.primary:hover:not(:disabled) {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  input.switch::after {
-    transition: none;
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
   }
 }
 /* WCAG 2.5.8 / 1.4.10: a details summary is a keyboard target, so it owes

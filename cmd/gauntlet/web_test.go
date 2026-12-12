@@ -924,7 +924,7 @@ func TestWebTargetsFocusAndNames(t *testing.T) {
 	for _, want := range []string{
 		`href="#main"`,
 		`class="skip-link"`,
-		`id="main"`,
+		`id="main" tabindex="-1"`,
 		`aria-describedby="jobsHint"`,
 		`aria-label="Commands to check out the branch and run there"`,
 		`id="branchCmdPre"`,
@@ -948,10 +948,17 @@ func TestWebTargetsFocusAndNames(t *testing.T) {
 		"min-height: 24px",
 		"details > summary",
 		"max-width: 480px",
+		"prefers-reduced-motion: reduce",
+		"animation-iteration-count: 1",
 	} {
 		if !strings.Contains(string(css), want) {
 			t.Errorf("app.css lost %q: 24px target floor and skip-link styling must stay (SC 2.5.8)", want)
 		}
+	}
+	// A brightened primary fill drops its --bg label below 4.5:1 on hover
+	// in the light scheme, so the hover state must not lighten the accent.
+	if strings.Contains(string(css), "filter: brightness") {
+		t.Error("app.css brightens a filled control on hover, dropping its label below 4.5:1 (SC 1.4.3)")
 	}
 	if strings.Contains(string(css), "outline: none") {
 		t.Error("app.css removes every outline, so keyboard focus is invisible except where :focus-visible happens to apply (SC 2.4.7)")
@@ -1002,10 +1009,20 @@ func TestWebPauseAndFeedEmptyStateGiveFeedback(t *testing.T) {
 		"No results or errors yet. Show All to see every line.",
 		"No lines from this worker yet. Show all workers to see every line.",
 		"No agent output this run.",
+		"Feed paused (",
+		"liveFeedRows",
+		"liveFeedMatches",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lost %q: pause feedback and the feed empty state must stay wired", want)
 		}
+	}
+	// The feed render must append, not rebuild, and must not yank the
+	// scroll position away from a reader who scrolled up to read: a
+	// rebuild every 120ms destroys the focused row and strands a screen
+	// reader's place (SC 2.4.3, 2.2.2).
+	if strings.Contains(string(js), "liveFeedEl.textContent = \"\";\n    var shown") {
+		t.Error("app.js rebuilds the whole live feed on every render, destroying focus and reading position (SC 2.4.3)")
 	}
 }
 

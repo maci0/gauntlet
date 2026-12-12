@@ -700,22 +700,22 @@ func motionOff() bool {
 // reader who met the motion without exporting anything can take.
 func motionHelpLine() string {
 	if still := motionStillNow(); still {
-		return renderPalette(paletteDim, "  motion: still (m toggles it; GAUNTLET_NO_ANIMATION is set, the screen stops repainting)")
+		return renderPalette(paletteDim, "  motion: still (m toggles it; the screen stops repainting)")
 	}
 	return renderPalette(paletteDim, "  motion: m toggles a still screen; GAUNTLET_NO_ANIMATION=1 also stops the repainting ten times a second")
 }
 
 // motionStillOverride is the m key's session answer: it only ever holds
-// true, so the glyph reads motionOff() || override and a later environment
-// change is never masked by a stale session answer. Atomic: bubbletea runs
-// Update (the m key, which writes it) and View (which reads it) as separate
-// goroutines' work, and two dashboard models can share the process, so a
-// plain bool raced between the key handler and the renderer.
+// true, so the still answer reads motionOff() || override and a later
+// environment change is never masked by a stale session answer. Atomic:
+// bubbletea runs Update (the m key, which writes it) and View (which
+// reads it) as separate goroutines' work, and two dashboard models can
+// share the process, so a plain bool raced between the key handler and
+// the renderer.
 var motionStillOverride atomic.Bool
 
-// motionStillNow is motionOff with the session override applied. The glyph
-// honors the override; redrawEvery reads motionOff alone, so m never speeds
-// a screen an environment variable already stilled.
+// motionStillNow is motionOff with the session override applied, read by
+// the glyph and by redrawEvery alike.
 func motionStillNow() bool {
 	return motionOff() || motionStillOverride.Load()
 }

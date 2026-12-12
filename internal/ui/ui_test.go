@@ -3223,6 +3223,12 @@ func TestMotionKeyStopsTheGlyphFromTheDashboard(t *testing.T) {
 	if got := thinkGlyph(now, last); got != motionStill {
 		t.Fatalf("m inside help did not freeze the glyph: %q", got)
 	}
+	// The repaint follows the same still answer as the glyph: m slows
+	// the ten-times-a-second repaint it asked to stop, and clearing the
+	// override (with no variable set) restores it.
+	if redrawEvery() != motionTickEvery {
+		t.Fatal("m froze the glyph but left the screen repainting ten times a second")
+	}
 	// Declining help must not restart motion a shell asked to stop.
 	m.help = false
 	t.Setenv(envNoAnimation, "1")
@@ -3231,7 +3237,7 @@ func TestMotionKeyStopsTheGlyphFromTheDashboard(t *testing.T) {
 		t.Fatalf("m forced motion on an env-stilled run: %q", got)
 	}
 	if redrawEvery() != motionTickEvery {
-		t.Fatal("m changed the repaint rate, which follows the variables alone")
+		t.Fatal("m changed the repaint rate on an env-stilled run")
 	}
 }
 
