@@ -35,7 +35,13 @@ func seedIndex(b *testing.B, rows int) string {
 }
 
 // BenchmarkAppendIndexLocked measures what a finished run pays to append one
-// summary row to an index that already holds rows. The row is removed
+// summary row to an index that already holds rows: the real loop is
+// appendIndex under withIndexLock (index.go), the only caller shape a
+// finished run takes, so the timed call is that wrapper. Timing the
+// unlocked helper this benchmark names measured the scan, write and sync
+// alone and read a lock regression -- the lock file open, the flock, the
+// home check -- as no change, while a figure naming what a finished run
+// pays passed the cheaper path as its price. The row is removed
 // between iterations. Left in place, the file would grow with b.N and a
 // faster machine, running more iterations, would time a different scan than
 // a slower one. The timed row is always absent, so this is the append
@@ -104,7 +110,7 @@ func BenchmarkAppendIndexLocked(b *testing.B) {
 				}
 			}
 			beforeDev, beforeIno := indexIno(b, path)
-			if err := appendIndexLocked(row); err != nil {
+			if err := appendIndex(row); err != nil {
 				b.Fatal(err)
 			}
 			checkAppend(beforeDev, beforeIno)
@@ -116,7 +122,7 @@ func BenchmarkAppendIndexLocked(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				beforeDev, beforeIno := indexIno(b, path)
 				b.StartTimer()
-				if err := appendIndexLocked(row); err != nil {
+				if err := appendIndex(row); err != nil {
 					b.Fatal(err)
 				}
 				b.StopTimer()
@@ -163,7 +169,8 @@ func clearIndexCache() {
 }
 
 // BenchmarkAppendIndexLockedDuplicate measures the other ending: a row
-// whose run id the index already holds, so appendIndexLocked drops the old
+// whose run id the index already holds, timed through appendIndex under
+// the lock as BenchmarkAppendIndexLocked is, so appendIndexLocked drops the old
 // row and rewrites the whole index. The snapshot carries the seeded row
 // for the timed id, so every iteration takes that branch; a probe append
 // before the timer proves the rewrite lands (the timed id present exactly
@@ -239,7 +246,7 @@ func BenchmarkAppendIndexLockedDuplicate(b *testing.B) {
 				}
 			}
 			beforeDev, beforeIno := indexIno(b, path)
-			if err := appendIndexLocked(row); err != nil {
+			if err := appendIndex(row); err != nil {
 				b.Fatal(err)
 			}
 			checkRewrite(beforeDev, beforeIno)
@@ -257,7 +264,7 @@ func BenchmarkAppendIndexLockedDuplicate(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				beforeDev, beforeIno := indexIno(b, path)
 				b.StartTimer()
-				if err := appendIndexLocked(row); err != nil {
+				if err := appendIndex(row); err != nil {
 					b.Fatal(err)
 				}
 				b.StopTimer()

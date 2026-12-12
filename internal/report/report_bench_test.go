@@ -87,6 +87,7 @@ func BenchmarkPaintPlainNoColor(b *testing.B) {
 		b.Fatalf("paint(Plain, %q) = %q, want the text unchanged with color off", text, got)
 	}
 	b.ReportAllocs()
+	b.ResetTimer()
 	for range b.N {
 		benchSink = r.paint(normalize.Plain, text)
 		// benchSink is package-level and overwritten each iteration,
@@ -116,6 +117,7 @@ func BenchmarkPaintPaintedColorOn(b *testing.B) {
 		b.Fatalf("paint(DiffAdd, %q) colored = %q, want %q", text, got, want)
 	}
 	b.ReportAllocs()
+	b.ResetTimer()
 	for range b.N {
 		benchSink = r.paint(normalize.DiffAdd, text)
 		if benchSink != want {
@@ -147,6 +149,7 @@ func BenchmarkPaintBranchesColorOn(b *testing.B) {
 		}
 	}
 	b.ReportAllocs()
+	b.ResetTimer()
 	for range b.N {
 		for _, c := range cases {
 			benchSink = r.paint(c.kind, text)
@@ -168,6 +171,7 @@ func BenchmarkPaintErrorNoColor(b *testing.B) {
 		b.Fatalf("paint(Error, %q) = %q, want %q", text, got, want)
 	}
 	b.ReportAllocs()
+	b.ResetTimer()
 	for range b.N {
 		benchSink = r.paint(normalize.Error, text)
 		if benchSink != want {

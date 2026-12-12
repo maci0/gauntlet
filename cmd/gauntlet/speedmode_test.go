@@ -600,6 +600,20 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	if !strings.Contains(benchEmpty, "no benchmark ran in") || !strings.Contains(benchEmpty, "-list 'Benchmark.*'") {
 		t.Fatalf("make bench must refuse a package with no benchmark to show, not pass with nothing timed:\n%s", benchEmpty)
 	}
+	// A run naming one root that timed nothing beside a sibling's result
+	// must be refused: the at-least-one check above passed over a parent
+	// whose sub-benchmark never registered whenever any other line ran,
+	// reading a dropped case as a green timed run. The check compares the
+	// `-list` roots for the same pattern against the roots in the log.
+	for _, pat := range []string{"BenchmarkParse", "BenchmarkParse/thinking", "BenchmarkParse|BenchmarkDecoderParseString"} {
+		got := dryRun("bench", "PKG=./internal/streamjson", "RUN="+pat)
+		if !strings.Contains(got, "-list \"^$pat$\"") {
+			t.Fatalf("make bench must enumerate the roots RUN=%q names before timing, so a root with no result line is refused:\n%s", pat, got)
+		}
+		if !strings.Contains(got, "produced no result line") || !strings.Contains(got, "listed") {
+			t.Fatalf("make bench must refuse a matched root that produced no result line (RUN=%q):\n%s", pat, got)
+		}
+	}
 
 	// The instrumented gates keep their instrumentation; the guard above
 	// forbids only speed figures under it.

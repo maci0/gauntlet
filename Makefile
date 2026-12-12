@@ -605,6 +605,22 @@ setup: ## fresh-clone check: core prerequisites, build, and one package's tests
 # would read as the caller's, and a bare `make bench PKG=...` must run.
 # A command-line TESTFLAGS still wins over the target-specific default
 # and is refused below.
+#
+# How many result lines a successful run must carry is checked against
+# `-list` under the same pattern, after the timed run: `go test` reports
+# success for a registry retaining a root, for a parent whose sub-benchmark
+# never registered, and for build-tag-dropped files, so the at-least-one-line
+# check alone passed a pattern that selected fewer cases than it names
+# (a parent run beside a sibling line, its own timed case dropped).
+# `-list` counts registry roots only, never sub-benchmarks (a parent pattern
+# lists the parent once however many subs it holds), so the check is at the
+# root: every listed root the pattern names must produce a result line, and
+# a parent with no result line at all is refused even when a sibling root
+# ran. A pattern naming one sub-case (`BenchmarkParse/thinking`) is checked
+# against its root alone, since `-list` cannot enumerate the subs a run
+# registers; a run of that one sub still proves its root reached the work,
+# and the subs it does not name are that caller's selection, not a dropped
+# case.
 .PHONY: bench
 bench: TESTFLAGS :=
 bench: | toolchain-min test-tmpdir
@@ -629,24 +645,33 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 		exit 1; \
 	fi; \
 	pat='$(if $(RUN),$(RUN),.)'; \
-	log="$(TMPDIR)/bench.$$$$.log"; started=$$(date +%s); \
+	log="$(TMPDIR)/bench.$$$$.log"; listed="$(TMPDIR)/bench.$$$$.list"; started=$$(date +%s); \
 	{ CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench="$$pat" -count=1 $(PKG) 2>&1; \
 	echo $$? >"$$log.status"; } | tee "$$log"; \
 	echo "bench: elapsed $$(( $$(date +%s) - started ))s started $${started} (package $(PKG) TAGS='$(TAGS)' RUN='$(RUN)')" >>"$$log" 2>/dev/null || true; \
+	CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -list "^$$pat$$" $(PKG) >"$$listed" 2>/dev/null || true; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
 	case "$$rc" in \
 		''|*[!0-9]*) \
 			echo "bench: the test scratch directory $(TMPDIR) is not writable, so this run reported nothing to check" >&2; \
 			echo "bench: point TMPDIR at a disk-backed directory you own, on the make command line: make bench PKG=$(PKG) TMPDIR=/path/to/scratch" >&2; \
-			rm -f "$$log" "$$log.status"; exit 1 ;; \
+			rm -f "$$log" "$$log.status" "$$listed"; exit 1 ;; \
 	esac; \
-	if [ "$$rc" -ne 0 ]; then rm -f "$$log" "$$log.status"; exit "$$rc"; fi; \
+	if [ "$$rc" -ne 0 ]; then rm -f "$$log" "$$log.status" "$$listed"; exit "$$rc"; fi; \
 	if ! awk '/^Benchmark/ { ran = 1 } END { exit !ran }' "$$log"; then \
 		echo "bench: no benchmark ran in $(PKG) (RUN='$(RUN)'); go test reports success when a -bench pattern selects nothing" >&2; \
 		echo "bench: list the candidates with: go test $(GOTAGS) -list 'Benchmark.*' $(PKG)" >&2; \
-		rm -f "$$log" "$$log.status"; exit 1; \
+		rm -f "$$log" "$$log.status" "$$listed"; exit 1; \
 	fi; \
-	rm -f "$$log" "$$log.status"
+	missing=$$(awk 'FNR == NR { if ($$0 ~ /^Benchmark/) listed[$$0] = 1; next } \
+		/^Benchmark/ { name = $$1; sub(/-[0-9]+$$/, "", name); sub(/\/.*$$/, "", name); ran[name] = 1 } \
+		END { for (r in listed) if (!(r in ran)) print r }' "$$listed" "$$log" 2>/dev/null); \
+	if [ -n "$$missing" ]; then \
+		echo "bench: benchmark(s) matched RUN='$(RUN)' produced no result line in $(PKG) (missing: $$missing); go test reports success when a selected benchmark registers no timed case" >&2; \
+		echo "bench: list the candidates with: go test $(GOTAGS) -list 'Benchmark.*' $(PKG)" >&2; \
+		rm -f "$$log" "$$log.status" "$$listed"; exit 1; \
+	fi; \
+	rm -f "$$log" "$$log.status" "$$listed"
 
 .PHONY: cover
 cover: | toolchain-min test-tmpdir test-cgo

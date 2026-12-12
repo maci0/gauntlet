@@ -31,6 +31,7 @@ func BenchmarkCellsNonASCII(b *testing.B) {
 		b.Fatalf("Cells(%q) = %d, want between its %d runes and %d bytes (double-width glyphs widen, multi-byte glyphs narrow)", s, want, len([]rune(s)), len(s))
 	}
 	b.ReportAllocs()
+	b.ResetTimer()
 	for range b.N {
 		benchCellsSink = Cells(s)
 		if benchCellsSink != want {
@@ -62,6 +63,7 @@ func BenchmarkWrapIndentNonASCII(b *testing.B) {
 		b.Fatalf("WrapIndent(%q, 40, 4) = %q, want a wrapped list under a hanging indent", s, want)
 	}
 	b.ReportAllocs()
+	b.ResetTimer()
 	for range b.N {
 		benchSink = WrapIndent(s, 40, 4)
 		if benchSink != want {
