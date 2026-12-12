@@ -3308,6 +3308,13 @@ func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 	if benchCommands != 1 {
 		t.Errorf("bench guard expansion names %d timed command(s), want exactly bench's own; a renamed or buffered bench line would pass unguarded", benchCommands)
 	}
+	// The figure's own output must name the shipped mode it ran in:
+	// the elapsed stamp lands only in the run log a successful run
+	// deletes, so without the printed line a pasted figure carries
+	// no build mode beside it (buildspeed-review section 4).
+	if !strings.Contains(makefileDryRunText(t, "bench", "PKG=./internal/report"), "bench: $mode") {
+		t.Errorf("make bench prints no build-mode line beside its figures; a copied figure would carry no mode beside it")
+	}
 	// The census counts the bench line without judging it, and the
 	// text scan below skips it (it rides one logical line with the
 	// refusal echoes), so a bench line shipped carrying race, a

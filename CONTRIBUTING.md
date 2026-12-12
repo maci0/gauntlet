@@ -151,7 +151,10 @@ for the tools they `go run`, and `make tidy` runs `go mod tidy -diff` under
 
 `make bench` takes no `TESTFLAGS`: its default is empty and a command-line
 value is refused by name, since its line forwards none — a caller build
-flag would otherwise time the plain build under the caller's name.
+flag would otherwise time the plain build under the caller's name. The
+run prints the shipped mode it timed (a `bench: plain+tags=...+cgo=0+...`
+line) before the figure lines, so a copied figure carries its build
+mode beside it.
 
 To pass test flags, set `TESTFLAGS`; it replaces the default `-race -shuffle=on`:
 

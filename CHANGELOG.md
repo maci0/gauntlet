@@ -49,6 +49,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 - Negative elapsed, cost, loop, and summary accumulators folded from a handoff now read as zero and take the next positive addend, matching the count folds: a negative duration stayed negative beside a timed review, a negative cost ledger saturated to the largest spend, and a negative loop or summary bucket subtracted from the next count.
+- `make bench` now prints the shipped build mode it timed (`bench:
+  plain+tags=...+cgo=0+...`) before the figure lines, so a figure copied
+  outside the terminal carries its build mode beside it; before, the mode
+  reached only the run log a successful run deletes, and the figures read
+  alike for any build.
 - `gauntlet doctor` now reports the custom agent definitions and saved
   dashboard presets in the state tree (text line and `history` in
   `--json`), and names an unreadable `agents.json` instead of counting it

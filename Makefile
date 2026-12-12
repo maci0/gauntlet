@@ -666,7 +666,13 @@ setup: ## fresh-clone check: core prerequisites, build, and one package's tests
 # -race would instrument the code being timed and report the detector's
 # cost as the program's. No -benchtime override: the testing package's
 # calibrated iteration count is the unit, and one timed iteration reports
-# process-start noise as the program's speed. The guard test
+# process-start noise as the program's speed. The timed run prints the
+# shipped mode it ran in (plain beside the tags, cgo=0, the host arch
+# level, and the effective experiment set when the toolchain enables any)
+# before the figure lines, into the same log and stdout: the elapsed
+# stamp below lands only in the run log, which a successful run deletes,
+# so without that line a pasted figure carries no build mode beside it.
+# The guard test
 # (TestMakefileSpeedFiguresRunInShippedMode) is the only sanctioned
 # exception set: test, test-pkg, cover, and the shipped build.
 #
@@ -731,7 +737,20 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 	fi; \
 	pat='$(if $(RUN),$(RUN),.)'; \
 	log="$(TMPDIR)/bench.$$$$.log"; listed="$(TMPDIR)/bench.$$$$.list"; started=$$(date +%s); \
-	{ CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench="$$pat" -count=1 $(PKG) 2>&1; \
+	mode="plain"; \
+	if [ -n "$(TAGS)" ]; then mode="$$mode+tags=$(TAGS)"; fi; \
+	mode="$$mode+cgo=0"; \
+	hostarch=$$(GOENV=off GOTOOLCHAIN=local $(GO) env GOHOSTARCH 2>/dev/null); \
+	level=""; \
+	case "$$hostarch" in \
+		amd64) level=$$(GOENV=off GOTOOLCHAIN=local $(GO) env GOAMD64 2>/dev/null | tr -d 'v'); \
+			if [ -n "$$level" ]; then mode="$$mode+amd64=v$$level"; fi ;; \
+		arm64) level=$$(GOENV=off GOTOOLCHAIN=local $(GO) env GOARM64 2>/dev/null | tr -d 'v'); \
+			if [ -n "$$level" ]; then mode="$$mode+arm64=v$$level"; fi ;; \
+	esac; \
+	exp=$$(GOENV=off GOTOOLCHAIN=local $(GO) env GOEXPERIMENT 2>/dev/null); \
+	if [ -n "$$exp" ]; then mode="$$mode+experiments=$$exp"; fi; \
+	{ { echo "bench: $$mode (package $(PKG))"; CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench="$$pat" -count=1 $(PKG) 2>&1; }; \
 	echo $$? >"$$log.status"; } | tee "$$log" || { \
 		echo "bench: failed to keep the run log at $$log; the figures above are the only record" >&2; \
 		rm -f "$$log.status" "$$listed"; exit 1; }; \
