@@ -321,10 +321,12 @@ func TestControlsSnapshotCannotRevertAnAppliedChange(t *testing.T) {
 	}
 }
 
-func TestControlsApplyReviewSetsToRunner(t *testing.T) {
-	const project = "example-project-review"
+const controlTestProject = "example-project-review"
+
+func controlTestRunner(t *testing.T) *runner.Runner {
+	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, project+".md"), []byte("Check the project.\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, controlTestProject+".md"), []byte("Check the project.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	set, _, err := prompt.Discover(t.Context(), "", dir)
@@ -337,11 +339,16 @@ func TestControlsApplyReviewSetsToRunner(t *testing.T) {
 	r, err := runner.New(t.Context(), runner.Config{
 		Dir: dir, Set: set,
 		Agents:  []agent.Spec{{Tool: "claude"}},
-		Reviews: []string{"code-review", project},
+		Reviews: []string{"code-review", controlTestProject},
 	}, bus)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return r
+}
+
+func TestControlsApplyReviewSetsToRunner(t *testing.T) {
+	r := controlTestRunner(t)
 	m := newModel(Config{Controls: r.Controls, Control: r.Control})
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
 	controlApply(t, m, controlPress(m, "c"))
@@ -370,7 +377,7 @@ func TestControlsApplyReviewSetsToRunner(t *testing.T) {
 		var local, bundled runner.ControlRow
 		for _, row := range r.Controls().Reviews {
 			switch row.ID {
-			case project:
+			case controlTestProject:
 				local = row
 			case "code-review":
 				bundled = row
@@ -406,5 +413,129 @@ func TestControlsApplyReviewSetsToRunner(t *testing.T) {
 	controlPress(m, "esc")
 	if !m.controls.open || m.controls.reviewSets {
 		t.Fatal("Esc did not return from sets to individual reviews")
+	}
+}
+
+func TestControlsUseRealAgentAndSettingsValues(t *testing.T) {
+	r := controlTestRunner(t)
+	m := newModel(Config{Controls: r.Controls, Control: r.Control})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 16})
+	controlApply(t, m, controlPress(m, "c"))
+	controlPress(m, "2")
+	for _, value := range []string{"3", "0"} {
+		controlMenu(t, m, "agent-failure-threshold")
+		if view := m.View(); !strings.Contains(view, "0 disables") {
+			t.Fatalf("missing failure threshold input instructions: %q", view)
+		}
+		controlPress(m, value)
+		controlApply(t, m, controlPress(m, "enter"))
+		row := r.Controls().Agents[0]
+		if strings.Contains(row.Detail, "0/3 consecutive failures") != (value == "3") ||
+			m.controls.feedback != "agent-failure-threshold applied" {
+			t.Fatalf("unexpected threshold or feedback for %s: %+v, %s", value, row, m.controls.feedback)
+		}
+	}
+
+	controlPress(m, "4")
+	for _, tc := range []struct{ id, format, value, display string }{
+		{"jobs-for", "N@duration", "3@15m", "3@15m0s"},
+		{"resume-at", "RFC3339", "2026-01-01T00:30:00Z", "2026-01-01T00:30:00Z"},
+	} {
+		controlPress(m, "/")
+		controlPress(m, tc.id)
+		controlPress(m, "enter")
+		controlMenu(t, m, tc.id)
+		if m.controls.value != "0" || !strings.Contains(m.View(), tc.format) {
+			t.Fatalf("%s input lacks its format or off value: %q", tc.id, m.View())
+		}
+		controlPress(m, "ctrl+u")
+		controlPress(m, tc.value)
+		controlApply(t, m, controlPress(m, "enter"))
+		if view := m.View(); !strings.Contains(view, tc.display) {
+			t.Fatalf("%s value isn't displayed in entry format: %q", tc.id, view)
+		}
+		controlMenu(t, m, tc.id)
+		if m.controls.value != tc.display {
+			t.Fatalf("%s prefilled with %q, want %q", tc.id, m.controls.value, tc.display)
+		}
+		controlPress(m, "esc")
+		controlPress(m, "esc")
+		controlPress(m, "esc")
+	}
+
+	controlPress(m, "/")
+	controlPress(m, "resume-at")
+	controlPress(m, "enter")
+	controlApply(t, m, controlPress(m, "p"))
+	if state, _ := m.stateLabel(); !strings.Contains(state, "RUN PAUSED") || !m.controls.globalPaused() {
+		t.Fatalf("global pause was lost with a different setting selected: %q", state)
+	}
+	controlApply(t, m, controlPress(m, "p"))
+	if m.controls.globalPaused() || m.controls.feedback != "resume applied" {
+		t.Fatalf("p did not resume the real runner: %s", m.controls.feedback)
+	}
+	controlPress(m, "H")
+	if view := m.View(); !strings.Contains(view, "agent-failure-threshold claude = 0") ||
+		!strings.Contains(view, "resume (") {
+		t.Fatalf("history lacked actual recorded actions: %q", view)
+	}
+	if err := r.Control(runner.ControlCommand{Action: "pause"}); err != nil {
+		t.Fatal(err)
+	}
+	controlApply(t, m, m.refreshControls())
+	if view := m.View(); strings.Count(view, "pause (") != 2 {
+		t.Fatalf("the open history did not refresh: %q", view)
+	}
+}
+
+func TestDashboardRefreshesSchedulingWithControlsClosed(t *testing.T) {
+	r := controlTestRunner(t)
+	m := newModel(Config{Controls: r.Controls, Control: r.Control, Reviews: []string{"code-review"}, Jobs: 1})
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 28})
+	poll := func(at time.Time) {
+		t.Helper()
+		_, cmd := m.Update(tickMsg(at))
+		batch, ok := cmd().(tea.BatchMsg)
+		if !ok || len(batch) != 2 {
+			t.Fatal("dashboard tick did not request a snapshot")
+		}
+		controlApply(t, m, batch[1])
+	}
+	poll(m.now)
+	if m.controls.open || m.reviews["perf-review"] != nil {
+		t.Fatal("initial snapshot painted the unscheduled catalog or opened the controls")
+	}
+
+	apply := func(command runner.ControlCommand) {
+		t.Helper()
+		if err := r.Control(command); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.Update(eventMsg(runner.Event{Kind: runner.EvReviewEnd, Review: "code-review", Status: runner.StatusOK}))
+	apply(runner.ControlCommand{Action: "review-disable", Target: "code-review"})
+	apply(runner.ControlCommand{Action: "review-enable", Target: "perf-review"})
+	apply(runner.ControlCommand{Action: "jobs", Value: "3"})
+	poll(m.now.Add(time.Second))
+
+	review := m.reviews["code-review"]
+	if review.gridStatus() != statusDisabled || review.status != runner.StatusOK || review.runs != 1 {
+		t.Fatalf("disabling changed the completed review's outcome: %+v", review)
+	}
+	if grid := stripANSI(m.renderGrid(100, 4)); !strings.Contains(grid, "⊘ code") || !strings.Contains(grid, "· perf") {
+		t.Fatalf("grid did not show the changed schedule: %q", grid)
+	}
+	if m.counts["ok"] != 1 || m.reviews["perf-review"].runs != 0 {
+		t.Fatalf("refresh changed measured outcomes: counts %v, review %+v", m.counts, m.reviews["perf-review"])
+	}
+	if header := stripANSI(m.renderHeader()); !strings.Contains(header, "3 workers") {
+		t.Fatalf("dashboard did not refresh configured worker count: %q", header)
+	}
+
+	apply(runner.ControlCommand{Action: "review-enable", Target: "code-review"})
+	_, cmd := m.Update(eventMsg(runner.Event{Kind: runner.EvLog, Control: &runner.ControlChange{Action: "review-enable"}}))
+	controlApply(t, m, cmd)
+	if review.gridStatus() != runner.StatusOK {
+		t.Fatalf("control event left stale disabled state: %+v", review)
 	}
 }

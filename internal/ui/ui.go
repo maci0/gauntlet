@@ -157,19 +157,28 @@ const maxConflicts = 16
 // the activity marker, so the color means the same thing every frame.
 const activityRateFull = 50
 
-// statusPending and statusRunning are the dashboard's own states: a review
-// the runner has not started, and one currently in flight. Everything past
-// them is the runner's vocabulary (runner.Status), carried through typed.
+// These dashboard states describe scheduling independently of an outcome.
 const (
-	statusPending runner.Status = "pending"
-	statusRunning runner.Status = "running"
+	statusPending     runner.Status = "pending"
+	statusRunning     runner.Status = "running"
+	statusDisabled    runner.Status = "disabled"
+	statusPaused      runner.Status = "paused"
+	statusUnscheduled runner.Status = "unscheduled"
 )
 
 type reviewState struct {
 	status   runner.Status
+	schedule runner.Status // from controls; status and runs come from events
 	agentLbl string
 	elapsed  time.Duration
 	runs     int // finished runs of this review in this run, any status
+}
+
+func (r *reviewState) gridStatus() runner.Status {
+	if r.schedule != "" && r.status != statusRunning {
+		return r.schedule
+	}
+	return r.status
 }
 
 type laneState struct {
@@ -516,7 +525,7 @@ func tick() tea.Cmd {
 	return tea.Tick(redrawEvery(), func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
-func (m *model) Init() tea.Cmd { return tick() }
+func (m *model) Init() tea.Cmd { return tea.Batch(tick(), m.refreshControls()) }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -530,7 +539,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.now = time.Time(msg)
 		m.sampleActivity()
-		return m, tea.Batch(tick(), m.refreshControls())
+		if !m.now.Before(m.controls.nextPoll) {
+			return m, tea.Batch(tick(), m.refreshControls())
+		}
+		return m, tick()
 
 	case doneMsg:
 		if !m.done {
@@ -542,19 +554,23 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case eventMsg:
-		m.apply(runner.Event(msg))
+		ev := runner.Event(msg)
+		m.apply(ev)
+		if ev.Control != nil {
+			return m, m.refreshControls()
+		}
 		return m, nil
 
 	case controlSnapshotMsg:
 		m.controls.refreshing = false
 		if msg.revision == m.controls.revision {
-			m.controls.setSnapshot(msg.snapshot)
+			m.applyControlSnapshot(msg.snapshot)
 		}
 		return m, nil
 
 	case controlResultMsg:
 		m.controls.pending = false
-		m.controls.setSnapshot(msg.snapshot)
+		m.applyControlSnapshot(msg.snapshot)
 		if msg.err != nil {
 			m.controls.feedback = "Error: " + normalize.Display(msg.err.Error())
 		} else {
