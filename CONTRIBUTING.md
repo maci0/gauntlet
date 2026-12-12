@@ -378,8 +378,9 @@ pinned wrangler (`WRANGLER_VERSION` in the Makefile) against
 `site/wrangler.jsonc` by absolute path; `make site-check` dry-runs the
 same deploy without uploading, so a config the pinned wrangler rejects
 fails before a publish rather than during one; `site-deploy` depends on it.
-Publishing needs an authenticated wrangler session (`npx wrangler login`, or
-`CLOUDFLARE_API_TOKEN` scoped to this site): no credential lives in this tree.
+Publishing needs an authenticated wrangler session (`npx wrangler@4.156.0 login`, the
+`WRANGLER_VERSION` pin in the Makefile, or `CLOUDFLARE_API_TOKEN` scoped to
+this site): no credential lives in this tree.
 There is no rollback target: each deploy replaces the served assets in place,
 so a bad publish is undone by fixing `site/public/` and running
 `make site-deploy` again, not by redeploying a prior version.

@@ -2806,6 +2806,12 @@ func TestMakefileSiteDeployTargetsPinWrangler(t *testing.T) {
 	if doc := readRepoFile(t, filepath.Join(moduleRoot(t), "CONTRIBUTING.md")); !strings.Contains(doc, "no rollback target") {
 		t.Error("CONTRIBUTING.md must state that a site deploy has no rollback target, so a bad publish is fixed and redeployed rather than rolled back")
 	}
+	// The login command the doc hands a maintainer is a fetch site too:
+	// `npx wrangler login` resolves the latest wrangler, so the session is
+	// minted by a release this tree never chose. Name the pin it must carry.
+	if doc := readRepoFile(t, filepath.Join(moduleRoot(t), "CONTRIBUTING.md")); !strings.Contains(doc, "npx wrangler@"+pin+" login") {
+		t.Errorf("CONTRIBUTING.md must name the pinned login `npx wrangler@%s login`; an unpinned login resolves the latest wrangler", pin)
+	}
 	// The schema reference is the same floating-`latest` hazard in editor
 	// clothing: an unversioned unpkg URL resolves whatever wrangler is
 	// current, so the file the editor validates against drifts from the
