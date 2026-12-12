@@ -341,12 +341,20 @@ func probeStr(ctx context.Context, key acpProbeKey, fn func() (string, bool)) st
 
 // probeHelp runs argv in dir under a five-second timeout and returns its
 // combined stdout and stderr. ok is false, with the settled verdict for a
-// failed run, when the command does not run to completion.
+// failed run, when the command does not run to completion. A probe of the
+// bunx dsh fallback fetches the pinned package too, so it runs under the
+// same registry pin as the launch and the --dump-config probe: without it
+// an ambient BUN_CONFIG_REGISTRY/npm_config_registry from a reviewed
+// tree's environment (or a planted bunfig) decides which registry serves
+// the code that then executes (see agent.DshFetchEnv).
 func probeHelp(parent context.Context, binary, dir string, argv ...string) (help string, ok, settled bool) {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, argv...)
 	cmd.Dir, cmd.Env = dir, runx.EnvIn(dir)
+	if agent.IsDshFetch(append([]string{binary}, argv...)) {
+		cmd.Env = runx.OverlayOn(cmd.Env, agent.DshFetchEnv())
+	}
 	out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	if cmd.Run() != nil {

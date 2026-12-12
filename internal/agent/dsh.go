@@ -56,7 +56,8 @@ const DshNpmContentAgeFlag = "--minimum-release-age=86400"
 const DshNpmRegistry = "https://registry.npmjs.org/"
 
 // DshFetchEnv returns the environment overlay that pins a bunx fetch to
-// DshNpmRegistry. It is applied at launch (runProcOnce, defaultDumpDshConfig)
+// DshNpmRegistry. It is applied wherever the fallback launches (runProcOnce,
+// defaultDumpDshConfig, probeHelp)
 // only for an argv that is the bunx fallback fetch, never for a launcher the
 // operator installed: the pin governs code this tree fetches, not binaries
 // the operator chose. Both the Bun and the npm spellings are set, because
