@@ -7,8 +7,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -217,6 +219,111 @@ func TestLiveWorkersSwitchAtLoopBoundary(t *testing.T) {
 			if got := gitOut(t, repo, "worktree", "list"); strings.Contains(got, "\n") {
 				t.Fatalf("worker worktrees survived shutdown:\n%s", got)
 			}
+		})
+	}
+}
+
+func TestSharedWorkerTakesFirstEligibleReview(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		earlier := laneItem{review: "a-review", loop: 1, lane: 0}
+		head := laneItem{review: "a-review", loop: 2, lane: 0}
+		first := laneItem{review: "b-review", loop: 2, lane: 1}
+		second := laneItem{review: "c-review", loop: 2, lane: 0, idx: 1}
+		r := &Runner{
+			cfg: Config{Jobs: 2, MaxLoops: 3, Reviews: []string{"d-review"}},
+			bus: NewBus(), st: &Stats{}, roll: newRolling(),
+			workers: liveWorkers{jobs: 2, lanes: []liveWorker{{enabled: true}, {enabled: true}}, wake: make(chan struct{})},
+		}
+		r.roll.queue = []laneItem{head, first, second}
+		r.roll.running = []laneItem{earlier}
+		r.roll.next = 3
+		if err := r.workerControl(ControlCommand{Action: "jobs", Value: "3"}); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		claimed := make(chan laneItem, 1)
+		go func() {
+			for range 3 {
+				q, ok := r.nextFor(ctx, 2)
+				if !ok {
+					return
+				}
+				claimed <- q
+				r.settle(q, Result{Review: q.review, Status: StatusOK})
+			}
+		}()
+		for _, want := range []laneItem{first, second} {
+			synctest.Wait()
+			select {
+			case q := <-claimed:
+				if q != want {
+					t.Fatalf("claimed %+v, want %+v", q, want)
+				}
+			default:
+				t.Fatalf("eligible review %q stayed queued", want.review)
+			}
+		}
+		synctest.Wait()
+		if len(claimed) != 0 || r.roll.next != 3 || !slices.Equal(r.roll.queue, []laneItem{head}) {
+			t.Fatalf("worker did not wait behind the earlier pass: queue = %v, next = %d", r.roll.queue, r.roll.next)
+		}
+		r.settle(earlier, Result{Review: earlier.review, Status: StatusOK})
+		synctest.Wait()
+		select {
+		case q := <-claimed:
+			if q != head {
+				t.Fatalf("claimed %+v after settle, want %+v", q, head)
+			}
+		default:
+			t.Fatal("head stayed queued after the earlier pass settled")
+		}
+	})
+}
+
+func TestAllDrainedCoordinatorWakesOnStopAndFinish(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop func(*Runner)
+	}{
+		{"stop", (*Runner).RequestStop},
+		{"finish", (*Runner).RequestFinish},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				q := laneItem{review: "a-review", loop: 1}
+				r := &Runner{
+					bus: NewBus(), st: &Stats{}, roll: newRolling(),
+					workers: liveWorkers{jobs: 1, lanes: []liveWorker{{enabled: true}}, wake: make(chan struct{})},
+				}
+				r.roll.queue = []laneItem{q}
+				if err := r.workerControl(ControlCommand{Action: "worker-drain", Target: "1"}); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan struct{})
+				go func() {
+					r.coordinateLanes(ctx)
+					close(done)
+				}()
+				synctest.Wait()
+				select {
+				case <-done:
+					t.Fatal("coordinator exited with queued work and no stop request")
+				default:
+				}
+				tc.stop(r)
+				synctest.Wait()
+				select {
+				case <-done:
+				default:
+					t.Fatal("stop request did not wake the drained coordinator")
+				}
+				if !slices.Equal(r.roll.queue, []laneItem{q}) {
+					t.Fatalf("coordinator changed the review queue: %v", r.roll.queue)
+				}
+			})
 		})
 	}
 }
