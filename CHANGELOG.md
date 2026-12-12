@@ -24,6 +24,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- An empty or whitespace-only `OTEL_EXPORTER_OTLP_*` variable no longer refuses a run at startup: it counts as unset, as every other documented variable already did, so a value left blank in a copied `.env.example` or wrapper script does not fail a run that would otherwise start. `OTEL_EXPORTER_PROMETHEUS_HOST=127.0.0.1` is likewise accepted, since it names the loopback bind the metrics endpoint already uses; any other non-empty value stays refused.
 - The launcher's narrow fallback names the armed quit keys (`esc discard`,
   `q keep`, or the reverse) in its key line instead of always saying
   `q cancel`, and the web run view names an empty review tab or a run whose

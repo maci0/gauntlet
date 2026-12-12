@@ -173,14 +173,24 @@ func FromEnv(version string) (*Telemetry, error) {
 	}
 	// Only settings that would change this export are refused. The logs
 	// variables are for the agents, which inherit every OTEL_* variable.
+	// An empty (or whitespace-only) value states nothing and is treated
+	// as unset, as for every other variable here: a template copied from
+	// .env.example leaves such names present-but-empty, and refusing
+	// presence alone made the template itself a startup error.
 	for _, kv := range os.Environ() {
-		name, _, _ := strings.Cut(kv, "=")
+		name, value, _ := strings.Cut(kv, "=")
+		if strings.TrimSpace(value) == "" {
+			continue
+		}
 		if strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_") && !strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_LOGS_") &&
 			name != envEndpoint && name != envHeaders && name != envProtocol {
 			return nil, fmt.Errorf("%s is not supported; gauntlet reads %s, %s, and %s", name, envEndpoint, envHeaders, envProtocol)
 		}
 	}
-	if _, set := os.LookupEnv(envPromHost); set {
+	// The metrics endpoint listens on 127.0.0.1 only, so the one value
+	// that agrees with that bind is accepted; any other non-empty value
+	// still asks for a different bind and is refused. Empty is unset.
+	if h := strings.TrimSpace(os.Getenv(envPromHost)); h != "" && h != "127.0.0.1" {
 		return nil, fmt.Errorf("%s is not supported: the metrics endpoint listens on 127.0.0.1 only", envPromHost)
 	}
 	metrics, err := exporters(envMetricsExport, "otlp", "prometheus", "none")
@@ -309,8 +319,9 @@ func sdkDisabled() (bool, error) {
 }
 
 // exporters reads a comma-separated OTEL_*_EXPORTER list. It returns nil when
-// the variable is unset, and refuses a value outside allowed or none beside
-// another exporter.
+// the variable is unset (or holds only commas and spaces, which state no
+// exporter and defer to the default), and refuses a value outside allowed
+// or none beside another exporter.
 func exporters(name string, allowed ...string) (map[string]bool, error) {
 	v := strings.TrimSpace(os.Getenv(name))
 	if v == "" {
@@ -319,10 +330,16 @@ func exporters(name string, allowed ...string) (map[string]bool, error) {
 	set := map[string]bool{}
 	for e := range strings.SplitSeq(v, ",") {
 		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
 		if !slices.Contains(allowed, e) {
 			return nil, fmt.Errorf("%s=%q: want a comma-separated list of %s", name, v, strings.Join(allowed, ", "))
 		}
 		set[e] = true
+	}
+	if len(set) == 0 {
+		return nil, nil
 	}
 	if set["none"] && len(set) > 1 {
 		return nil, fmt.Errorf("%s=%q: none cannot be combined with an exporter", name, v)
