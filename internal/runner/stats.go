@@ -80,12 +80,16 @@ type Stats struct {
 	// each one arrives so the readers below cost the same on loop 2 and on
 	// loop 2000. They cover every result, including the ones the detail slice
 	// has already dropped.
-	tokens   int
-	counts   Counts
-	byAgent  map[string]*AgentSummary
-	byReview map[string]reviewSummary
-	ins, del int
-	thinking int
+	tokens int
+	// helperStart is the run tally when a helper sequence (suggest,
+	// standalone commit) began, so its cap reads only what the helpers
+	// since spent, not reviews other directories already folded in.
+	helperStart int
+	counts      Counts
+	byAgent     map[string]*AgentSummary
+	byReview    map[string]reviewSummary
+	ins, del    int
+	thinking    int
 	// agentTime and timed are summed only over results with a positive
 	// Elapsed, and haveLines only over results that reported lines.
 	agentTime time.Duration

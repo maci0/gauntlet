@@ -27,6 +27,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - `gauntlet web` no longer reads a partial or non-finite usage-limit field
   (`80abc`, `1e400`) as a percent, and a live token rate no longer goes
   negative on a shrunken cumulative report.
+- Suggest and standalone commit launches now obey `--token-budget`: a
+  runaway helper launch is stopped at a shared 250,000-token ceiling
+  (lowered to the budget when smaller) instead of running to its timeout,
+  and its spend counts toward the run total.
 - The final run summary's `Failed` count now matches the failures it lists
   under it: fail, timeout, and launch failure. Merge conflicts and
   unrecognized outcomes keep their own rows, so `Passed`, `Failed`,
@@ -37,20 +41,6 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   branch, which previously read as plain narration and vanished when the
   feed was narrowed.
 
-### Added
-
-- `gauntlet runs --json` now reports `history.presets`, the number of saved
-  dashboard presets in the state tree, beside `history.agents`: a restore
-  that archived the journals but dropped `presets/` previously compared
-  equal on every count the drill checked, so the loss read as a whole tree.
-- Review sets in the terminal dashboard can now skip one occurrence of
-  their members, like individual reviews (`group-skip`); the action was
-  rejected as unknown before.
-- `gauntlet web` writes one access line per completed request to its
-  output (method, route, status, elapsed), so a refused or failed
-  request before a run starts is visible without a run journal.
-
-### Fixed
 - `gauntlet web` controls now meet WCAG 2.2 AA target and focus floors: checkboxes, switches, chips, and review-name buttons are at least 24px, programmatically focused headings keep a visible outline, a skip link bypasses the header, and the rail counts, review chips, live tabs, progress meter, and worker-clear button carry unit-bearing accessible names instead of bare numbers.
 - The web dashboard now exposes switch on/off state, pressed state for the feed pause toggle, and focus on Cancel in the start confirmation, so screen-reader and keyboard users land on the safe action; `details` summaries carry the 24px target floor and the suggester list and tables reflow at 320px instead of scrolling sideways. The project page gains a skip link past its header.
 
@@ -125,6 +115,19 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   directory, C compiler, extra package index, and shellcheck options, so
   the same tree builds the same program and runs the same shell gate
   regardless of the host environment.
+
+### Added
+
+- `gauntlet runs --json` now reports `history.presets`, the number of saved
+  dashboard presets in the state tree, beside `history.agents`: a restore
+  that archived the journals but dropped `presets/` previously compared
+  equal on every count the drill checked, so the loss read as a whole tree.
+- Review sets in the terminal dashboard can now skip one occurrence of
+  their members, like individual reviews (`group-skip`); the action was
+  rejected as unknown before.
+- `gauntlet web` writes one access line per completed request to its
+  output (method, route, status, elapsed), so a refused or failed
+  request before a run starts is visible without a run journal.
 
 ## 1.65.0
 

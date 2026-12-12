@@ -148,3 +148,73 @@ func TestSuggestRejectsMalformedNames(t *testing.T) {
 		t.Fatalf("malformed output scheduled reviews: %+v", picked)
 	}
 }
+
+// TestSuggestStopsAtTheSharedHelperBudget pins the triage ceiling: with a
+// token budget set, a runaway agent is stopped from its own usage envelope
+// rather than running to the timeout, and the remaining agents are not
+// tried, because every try would spend the same ceiling again.
+func TestSuggestStopsAtTheSharedHelperBudget(t *testing.T) {
+	set, _ := promptSet(t, "sec-review")
+	binDir := t.TempDir()
+	bin := map[string]string{
+		"claude": fakeAgent(t, binDir, "claude", `
+echo '{"usage":{"output_tokens":4000}}'
+i=0
+while [ $i -lt 300 ]; do
+  echo '{"usage":{"output_tokens":4000}}'
+  i=$((i+1))
+done
+exit 0`),
+	}
+
+	var run Tokens
+	cfg := SuggestConfig{
+		Dir: t.TempDir(), Set: set, Pool: []string{"sec-review"},
+		Agents: []agent.Spec{{Tool: "claude"}},
+		Bin:    bin, Timeout: 30 * time.Second, Seed: 1,
+		TokenBudget: 1000, RunTokens: &run, Stream: true,
+	}
+	start := time.Now()
+	picked, _, err := Suggest(context.Background(), cfg)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatalf("runaway triage must fail, got picks %v", picked)
+	}
+	if !strings.Contains(err.Error(), "stopped after spending") {
+		t.Fatalf("want an over-budget stop, got %v after %s", err, elapsed)
+	}
+	if got := run.Total(); got < 1000 {
+		t.Fatalf("run tally = %d, want the helper spend counted (>=1000)", got)
+	}
+}
+
+// TestSuggestUnderBudgetStillPicks pins that the cap does not change an
+// ordinary triage: a small reported spend still ends with picks, and the
+// spend joins the run tally the ceiling reads.
+func TestSuggestUnderBudgetStillPicks(t *testing.T) {
+	set, _ := promptSet(t, "sec-review")
+	binDir := t.TempDir()
+	bin := map[string]string{
+		"claude": fakeAgent(t, binDir, "claude", `
+echo '{"usage":{"output_tokens":120}}'
+echo "RELEVANT: sec-review: handles secrets"`),
+	}
+
+	var run Tokens
+	cfg := SuggestConfig{
+		Dir: t.TempDir(), Set: set, Pool: []string{"sec-review"},
+		Agents: []agent.Spec{{Tool: "claude"}},
+		Bin:    bin, Timeout: 30 * time.Second, Seed: 1,
+		TokenBudget: 100000, RunTokens: &run, Stream: true,
+	}
+	picked, _, err := Suggest(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("ordinary triage must pick: %v", err)
+	}
+	if len(picked) != 1 || picked[0].Name != "sec-review" {
+		t.Fatalf("picks %+v, want sec-review", picked)
+	}
+	if got := run.Total(); got != 120 {
+		t.Fatalf("run tally = %d, want 120", got)
+	}
+}

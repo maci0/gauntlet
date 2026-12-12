@@ -13,6 +13,7 @@ package runner
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
 )
@@ -89,6 +90,27 @@ func (c *reviewCap) spent() (tokens int, tripped bool) {
 	return c.tokens, c.tripped
 }
 
+// helperCapLimit is the most one helper launch, or one run of helper
+// launches, may report before it is stopped. A suggest triage or a
+// standalone commit is one short prompt, not a review: spending the run's
+// whole budget in it is a runaway by the same argument as a review, and
+// without a cap of its own the launch runs to its timeout on the same
+// loop a review would be stopped in seconds. The bound is the per-launch
+// ceiling, so the triage's tries share it through one cap: each try is
+// capped at what remains, and the caller stops when the cap trips. Zero,
+// unbounded, when the run has no token budget at all.
+const helperCapLimit = 250_000
+
+// helperBudget overrides a run's token budget for one helper step, lowered
+// to the helper ceiling and never raised, so a smaller run budget still
+// binds first. A nil RunTokens leaves the tally at the caller's own.
+func helperBudget(limit int, run *Tokens) (int, *Tokens) {
+	if limit <= 0 {
+		return 0, run
+	}
+	return min(limit, helperCapLimit), run
+}
+
 // boundedLaunch runs one non-review agent launch (a commit step, a conflict
 // resolution) under the same two bounds as a review: the run's token budget,
 // applied live to this launch alone, and the run tally, which the launch's
@@ -128,4 +150,55 @@ func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, start str
 		r.log("OVER BUDGET: %s stopped after spending %d tokens, reaching its agent budget", start, poolSpent)
 	}
 	return pr, overBudget || overPoolBudget
+}
+
+// cappedLaunch runs one helper agent launch (suggest triage, a standalone
+// commit) under a token cap on its own, outside a Runner: a fresh Stats
+// tally when the caller has none, or the passed run tally when it does, so
+// helper spend counts against the same ceiling reviews do. The cap is the
+// helper ceiling lowered over whatever the caller passed, applied live to
+// the machine-readable usage this launch reports. No transcript watcher
+// bills it, exactly as boundedLaunch: without envelope usage the launch
+// runs to its timeout, and its final usage still joins the tally when it
+// ends.
+//
+// The caller keeps one cap across its tries: pass the same cap and stats
+// to every try, and each try is capped at what remains of the shared
+// ceiling, so five agents in a triage cannot each spend the whole helper
+// budget. hold reports whether the launch was stopped for spending it.
+func cappedLaunch(ctx context.Context, o procOpts, cap *reviewCap, st *Stats) (procResult, bool) {
+	launchCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	cap.stop = stop
+	o.Envelope = func(u agent.Usage) { cap.reading(u.Reported()) }
+	pr := runProc(launchCtx, o)
+	spentTokens, overBudget := cap.spent()
+	tokens := max(pr.Usage.Reported(), spentTokens, 0)
+	st.addTokens(tokens, max(pr.Usage.Thinking, 0))
+	return pr, overBudget
+}
+
+// helperTally builds the shared tally and cap for a sequence of helper
+// launches under one ceiling: the caller's run tally when it has one, else
+// its own, with the helper ceiling lowered over the caller's limit. A zero
+// limit means no budget was configured and the cap never trips, so a
+// caller with no --token-budget behaves exactly as before.
+func helperTally(limit int, run *Tokens) (*Stats, *reviewCap) {
+	st := NewStats(time.Now(), run)
+	st.helperStart = st.Tokens()
+	lim, _ := helperBudget(limit, run)
+	cap := newReviewCap(0, nil)
+	cap.limitNow = func() int {
+		if lim <= 0 {
+			return 0
+		}
+		// st.Tokens() with a shared run tally reads every directory's
+		// reviews too, so the helper spend the cap still has is the
+		// ceiling less the run total at helper start, less what this
+		// sequence has added since. st.tallyAtStart is that anchor when
+		// a shared tally exists; addTokens grows Tokens() by exactly
+		// what the helpers spent, so the difference is the spend.
+		return lim - (st.Tokens() - st.helperStart)
+	}
+	return st, cap
 }

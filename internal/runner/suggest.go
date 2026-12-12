@@ -34,7 +34,20 @@ type SuggestConfig struct {
 	Only         *agent.Spec  // --suggest-agent: try just this one
 	Bin          map[string]string
 	Timeout      time.Duration
-	Log          func(string, ...any)
+	// TokenBudget is the run's --token-budget. Zero means unlimited: the
+	// triage is then capped only by its timeout, as before. When set, one
+	// shared helper ceiling covers every agent tried, so the triage cannot
+	// spend the run's whole budget agent by agent.
+	TokenBudget int
+	// RunTokens is the run-wide tally the triage's spend joins, shared
+	// across directories. Nil keeps the tally inside the step; the caller
+	// cannot read it back, so production passes the run's tally.
+	RunTokens *Tokens
+	// Stream asks agents for machine-readable output, so the live cap reads
+	// the provider's own usage envelope. Production passes the run's
+	// --stream setting, the same one reviews use.
+	Stream bool
+	Log    func(string, ...any)
 	// Seed shuffles the agent try order. The caller resolves the run's
 	// effective seed once (SeedOrClock) and passes the same number to the
 	// schedule, so the seed the journal records replays this step too; zero
@@ -111,6 +124,10 @@ func Suggest(ctx context.Context, cfg SuggestConfig) ([]prompt.Suggestion, agent
 		}
 	}
 
+	// One shared ceiling for every try: five agents in a row must not each
+	// get the whole helper budget. With no budget the cap never trips.
+	helperStats, helperCap := helperTally(cfg.TokenBudget, cfg.RunTokens)
+
 	text := prompt.SuggestPrompt(cfg.Set, cfg.Pool)
 	var lastErr error
 	for _, spec := range order {
@@ -123,6 +140,7 @@ func Suggest(ctx context.Context, cfg SuggestConfig) ([]prompt.Suggestion, agent
 			Timeout: cfg.Timeout,
 			Dir:     cfg.Dir,
 			Now:     cfg.Now,
+			Stream:  cfg.Stream,
 		})
 		if err != nil {
 			lastErr = fmt.Errorf("cannot launch %s to suggest reviews: %w", spec.Label(), err)
@@ -132,10 +150,15 @@ func Suggest(ctx context.Context, cfg SuggestConfig) ([]prompt.Suggestion, agent
 		logf("Asking %s which reviews apply here (timeout %s)", spec.Label(),
 			humanize.Duration(cfg.Timeout))
 
-		out, res := captureProc(ctx, withACP(ctx, procOpts{Argv: argv, Dir: cfg.Dir, Timeout: cfg.Timeout, Tool: spec.Tool, NoSandbox: cfg.NoSandbox, SandboxWrite: cfg.SandboxWrite, Now: cfg.Now, After: cfg.After}, spec, text, false, ""))
+		out, res := cappedCaptureProc(ctx, withACP(ctx, procOpts{Argv: argv, Dir: cfg.Dir, Timeout: cfg.Timeout, Tool: spec.Tool, NoSandbox: cfg.NoSandbox, SandboxWrite: cfg.SandboxWrite, Now: cfg.Now, After: cfg.After, Stream: cfg.Stream}, spec, text, false, ""), helperCap, helperStats)
 		switch {
 		case res.Err != nil:
 			lastErr = fmt.Errorf("cannot launch %s to suggest reviews: %w", spec.Label(), res.Err)
+		case res.OverBudget:
+			// The triage already spent its whole helper ceiling. Trying the
+			// next agent would spend it again, so the step stops here and
+			// says why, rather than running every agent to its timeout.
+			return nil, spec, fmt.Errorf("%w: %s stopped after spending %d tokens, the %s budget; pick reviews with --reviews if no agent manages", ErrNoSuggestion, spec.Label(), helperStats.Tokens()-helperStats.helperStart, "token")
 		case res.Canceled:
 			return nil, spec, context.Canceled
 		case res.TimedOut:

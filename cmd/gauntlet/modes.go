@@ -292,6 +292,7 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 				// from the fetched base snapshot, never the checkout under review.
 				Dir: d.scanDir(), Set: d.set, Pool: pools[i], Agents: agents, Only: opts.suggestAgent,
 				Bin: opts.bin, Timeout: opts.suggestTimeout, Seed: opts.seed,
+				TokenBudget: opts.tokenBudget, RunTokens: opts.runTokens, Stream: opts.stream,
 				// The same clock the log lines are stamped from, so a
 				// caller with no run seed derives the shuffle from the
 				// clock it is already printing.

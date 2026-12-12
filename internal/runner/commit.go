@@ -36,6 +36,14 @@ type CommitOpts struct {
 	Push         bool
 	Yolo         bool
 	Timeout      time.Duration
+	// TokenBudget is the run's --token-budget, and RunTokens its run-wide
+	// tally. Zero is unlimited, as before; when set, the standalone commit
+	// is capped live like every other launch and its spend joins the tally.
+	TokenBudget int
+	RunTokens   *Tokens
+	// Stream asks for machine-readable output, so the live cap reads the
+	// provider's own usage envelope. Production passes the run's setting.
+	Stream bool
 	// Out receives the agent's normalized output, so a caller with a terminal
 	// can show the work rather than a silent pause. Nil discards it.
 	Out func(string)
@@ -61,7 +69,7 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 	}
 	commitPrompt := prompt.CommitPrompt()
 	argv, err := agent.BuildCmd(o.Agent, commitPrompt,
-		agent.BuildOpts{Context: ctx, Binary: o.Bin[o.Agent.Tool], Timeout: timeout, Dir: o.Dir, Now: o.Now})
+		agent.BuildOpts{Context: ctx, Binary: o.Bin[o.Agent.Tool], Timeout: timeout, Dir: o.Dir, Now: o.Now, Stream: o.Stream})
 	if err != nil {
 		return fmt.Errorf("cannot build the commit command for %s: %w", o.Agent.Label(), err)
 	}
@@ -86,13 +94,22 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 			o.Out(l.Text)
 		}
 	}
-	pr := runProc(ctx, withACP(ctx, procOpts{
+	helperStats, helperCap := helperTally(o.TokenBudget, o.RunTokens)
+	pr, overBudget := cappedLaunch(ctx, withACP(ctx, procOpts{
 		Tool: o.Agent.Tool, NoSandbox: o.NoSandbox, SandboxWrite: o.SandboxWrite,
 		Argv: argv, Dir: o.Dir, Timeout: timeout,
 		MaxLinesPerSec: outputRateLimit, Sink: sink, Now: o.Now, After: o.After,
-	}, o.Agent, commitPrompt, false, ""))
+		Stream: o.Stream,
+	}, o.Agent, commitPrompt, false, ""), helperCap, helperStats)
+	if overBudget {
+		pr.OverBudget = true
+	}
 	tailText := string(tail.Bytes())
 	switch {
+	case pr.OverBudget:
+		spent := helperStats.Tokens() - helperStats.helperStart
+		return errors.New(withNote(
+			fmt.Sprintf("commit step stopped after spending %d tokens, its token budget", spent), tailText))
 	case pr.Err != nil:
 		return fmt.Errorf("commit step could not launch %s: %w", o.Agent.Label(), pr.Err)
 	case pr.TimedOut:

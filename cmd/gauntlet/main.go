@@ -800,6 +800,15 @@ func run(argv []string) (code int) {
 			return failExit("usage", err.Error())
 		}
 	}
+	// One tally for every directory's runner: --token-budget is a ceiling on
+	// what the run spends, and a per-runner total would make it a ceiling per
+	// directory, so N directories would allow N times the budget. It starts at
+	// zero here because each directory's carried results are seeded into it
+	// below, which is what carries a reload's spending into its successor.
+	// It is declared before planning so the suggest step's spend joins it.
+	var runTokens runner.Tokens
+	opts.runTokens = &runTokens
+
 	if err := planReviews(ctx, needPlanning(runs, prior, resumed), opts, agents, stdout, pal,
 		runClock, func(d time.Duration) <-chan time.Time { return time.After(d) }); err != nil {
 		if errors.Is(err, errAborted) {
@@ -1023,13 +1032,6 @@ func run(argv []string) (code int) {
 		}
 	}
 
-	// One tally for every directory's runner: --token-budget is a ceiling on
-	// what the run spends, and a per-runner total would make it a ceiling per
-	// directory, so N directories would allow N times the budget. It starts at
-	// zero here because each directory's carried results are seeded into it
-	// below, which is what carries a reload's spending into its successor.
-	var runTokens runner.Tokens
-
 	// Results, loop ends, and live controls request a crash checkpoint.
 	// A waiting request captures the latest state.
 	progress := make(chan struct{}, 1)
@@ -1089,7 +1091,7 @@ func run(argv []string) (code int) {
 		}
 		r, err := runner.New(ctx, cfg, bus)
 		if errors.Is(err, runner.ErrDirtyTree) && !opts.stackedPRs {
-			committed, refused := commitFirst(ctx, d.dir, agents, opts, stdout, pal, bus.Clock(), bus.AfterFn())
+			committed, refused := commitFirst(ctx, d.dir, agents, opts, stdout, pal, bus.Clock(), bus.AfterFn(), &runTokens)
 			if committed {
 				r, err = runner.New(ctx, cfg, bus)
 			} else if refused {
@@ -1759,7 +1761,7 @@ func needPlanning(runs []*dirRun, prior handoff, resumed bool) []*dirRun {
 // terminal keeps the plain error rather than committing unattended.
 func commitFirst(ctx context.Context, dir string, agents []agent.Spec,
 	opts *options, out io.Writer, pal report.Palette, now func() time.Time,
-	after func(time.Duration) <-chan time.Time) (committed, refused bool) {
+	after func(time.Duration) <-chan time.Time, runTokens ...*runner.Tokens) (committed, refused bool) {
 
 	// The run's own agent, never --suggest-agent: that one was asked which
 	// reviews apply, which says nothing about who should write commits, and a
@@ -1771,12 +1773,16 @@ func commitFirst(ctx context.Context, dir string, agents []agent.Spec,
 		return false, true
 	}
 	fmt.Fprintf(out, "Running the commit step with %s...\n", spec.Label())
+	var tally *runner.Tokens
+	if len(runTokens) > 0 {
+		tally = runTokens[0]
+	}
 	err := runner.CommitNow(ctx, runner.CommitOpts{
 		NoSandbox: opts.noSandbox, SandboxWrite: opts.sandboxWrite,
 		Dir: dir, Agent: spec, Bin: opts.bin, Push: opts.push, Yolo: opts.yolo,
-		Timeout: opts.timeout,
-		Out:     func(line string) { fmt.Fprintln(out, pal.Dim("  "+line)) },
-		Now:     now, After: after,
+		Timeout: opts.timeout, TokenBudget: opts.tokenBudget, RunTokens: tally, Stream: opts.stream,
+		Out: func(line string) { fmt.Fprintln(out, pal.Dim("  "+line)) },
+		Now: now, After: after,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)

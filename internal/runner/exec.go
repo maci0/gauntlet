@@ -168,6 +168,11 @@ type procResult struct {
 	// break, which reads as a complete answer unless a caller checks. It is
 	// separate from Err because the process ran and exited on its own terms.
 	StreamErr error
+	// OverBudget is set when a helper launch was stopped by its token
+	// cap (cappedLaunch), so the caller can say the budget, not a
+	// timeout or a failure, ended it. A review launch reports the same
+	// fact through its cap's spent() instead.
+	OverBudget bool
 }
 
 // procOpts configures one agent launch.
@@ -599,7 +604,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			// separate reasoning from visible output. A line that is not JSON
 			// (a warning, a crash) still goes through text normalization, so
 			// nothing is swallowed.
-			if o.Stream && !o.Raw {
+			if o.Stream {
 				if ev, ok := dec.ParseString(line); ok {
 					// The tail feeds the report-line parsers (SUBJECT:, PATH:),
 					// which anchor on line starts. What the tail keeps is the
@@ -1031,13 +1036,30 @@ func exitCode(cmd *exec.Cmd, err error) int {
 // today that is the suggest triage. The bound is what makes an output loop in
 // the child a bounded annoyance instead of unbounded memory growth.
 func captureProc(ctx context.Context, o procOpts) (string, procResult) {
+	return cappedCaptureProc(ctx, o, nil, nil)
+}
+
+// cappedCaptureProc is captureProc under a shared helper cap: when st and
+// cap are set the launch runs through cappedLaunch, so its spend joins the
+// run tally and a launch reaching the ceiling is stopped. A nil cap keeps
+// the uncapped helper behavior callers with no budget rely on.
+func cappedCaptureProc(ctx context.Context, o procOpts, cap *reviewCap, st *Stats) (string, procResult) {
 	// agent.TailBytes bounds what the triage step keeps. The RELEVANT lines sit
 	// at the very end by the prompt, far below it, and memory stays flat no
 	// matter how much the agent prints.
 	tail := agent.NewTail(agent.TailBytes)
 	o.Raw = true
 	o.Sink = func(l normalize.Line) { tail.WriteLine(l.Text) }
-	res := runProc(ctx, o)
+	var res procResult
+	if cap != nil && st != nil {
+		var over bool
+		res, over = cappedLaunch(ctx, o, cap, st)
+		if over {
+			res.OverBudget = true
+		}
+	} else {
+		res = runProc(ctx, o)
+	}
 	return string(tail.Bytes()), res
 }
 

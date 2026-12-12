@@ -28,6 +28,7 @@ import (
 	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/report"
+	"github.com/maci0/gauntlet/internal/runner"
 	"github.com/maci0/gauntlet/internal/runx"
 	"github.com/maci0/gauntlet/internal/selfupdate"
 	"golang.org/x/term"
@@ -86,10 +87,14 @@ type options struct {
 	// validation, absolute and deduplicated. It is filled while parsing so a
 	// path that is not there is reported like every other bad flag value,
 	// rather than from the run path with no --help pointer beside it.
-	resolvedDirs     []string
-	timeout          time.Duration
-	runtime          time.Duration
-	tokenBudget      int
+	resolvedDirs []string
+	timeout      time.Duration
+	runtime      time.Duration
+	tokenBudget  int
+	// runTokens is the run-wide tally set by main before planning, so
+	// helper launches (suggest, standalone commit) count against the
+	// same --token-budget ceiling reviews do. Nil outside a run.
+	runTokens        *runner.Tokens
 	usageCmd         string
 	usageArgv        []string
 	usageLimit       float64

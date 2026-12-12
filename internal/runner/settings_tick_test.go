@@ -22,12 +22,12 @@ func TestSettingsTickUsesBusTimer(t *testing.T) {
 	base := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	now.Store(base)
 	bus := NewBus()
-	bus.Now = func() time.Time { return now.Load().(time.Time) }
+	bus.SetClock(func() time.Time { return now.Load().(time.Time) })
 
 	var mu sync.Mutex
 	var pending []chan time.Time
 	var armed atomic.Int64
-	bus.After = func(d time.Duration) <-chan time.Time {
+	bus.SetAfter(func(d time.Duration) <-chan time.Time {
 		if d != 250*time.Millisecond {
 			t.Errorf("settings tick armed %v timer, want 250ms", d)
 		}
@@ -37,7 +37,7 @@ func TestSettingsTickUsesBusTimer(t *testing.T) {
 		mu.Unlock()
 		armed.Add(1)
 		return ch
-	}
+	})
 	fire := func() {
 		mu.Lock()
 		chans := pending
