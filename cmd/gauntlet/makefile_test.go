@@ -2325,23 +2325,25 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 		`cc=$$($(GO) env CC)`,                          // the C compiler, as test-cgo reads it
 		`command -v "$$cc"`,                            //
 		`[ -x /usr/bin/sandbox-exec ]`,
-		"command -v git",        //
-		`gitwant="2.24"`,        // the floor gauntlet doctor enforces (gitx.MinVersion)
-		"command -v uvx",        // as check-scripts reads it
-		"uv python find",        // the .python-version interpreter uv resolves for check-scripts
-		"command -v shellcheck", // as check-scripts reads it
-		"command -v node",       // as check-scripts reads it
-		"command -v npx",        // as site-check and site-deploy read it
-		"command -v fc-match",   // as scripts/shots.sh reads it
-		"command -v bash",       // as scripts/shots.sh's shebang names it
-		"command -v magick",     // as scripts/shots.sh reads it
-		"command -v convert",    // as scripts/shots.sh reads it
-		"command -v ffmpeg",     // as scripts/shots.sh reads it for the WebP twins
-		"google-chrome-stable",  // as scripts/shots.sh reads it
-		`mkdir -p "$(TMPDIR)"`,  // the test scratch directory test-tmpdir creates
-		"command -v tar",        // the archive repro cuts twice
-		"command -v cmp",        // the comparison repro ends on
-		"command -v sha256sum",  // the checksum artifacts writes and verifies
+		"command -v git",          //
+		`gitwant="2.24"`,          // the floor gauntlet doctor enforces (gitx.MinVersion)
+		"command -v uvx",          // as check-scripts reads it
+		"uv python find",          // the .python-version interpreter uv resolves for check-scripts
+		"command -v shellcheck",   // as check-scripts reads it
+		"command -v node",         // as check-scripts reads it
+		"command -v npx",          // as site-check and site-deploy read it
+		"command -v fc-match",     // as scripts/shots.sh reads it
+		"command -v bash",         // as scripts/shots.sh's shebang names it
+		"command -v magick",       // as scripts/shots.sh reads it
+		"command -v convert",      // as scripts/shots.sh reads it
+		"command -v ffmpeg",       // as scripts/shots.sh and the WebP/AVIF pixel proofs read it
+		"command -v rsvg-convert", // as the site-mark render proof reads it
+		"command -v perl",         // as the runner pump-leak tests read it
+		"google-chrome-stable",    // as scripts/shots.sh reads it
+		`mkdir -p "$(TMPDIR)"`,    // the test scratch directory test-tmpdir creates
+		"command -v tar",          // the archive repro cuts twice
+		"command -v cmp",          // the comparison repro ends on
+		"command -v sha256sum",    // the checksum artifacts writes and verifies
 	} {
 		if !strings.Contains(recipe, want) {
 			t.Errorf("make doctor must check %q", want)
@@ -2392,7 +2394,7 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 	// before, and the failure arrived later as a raw unknown-option error.
 	stubDir := t.TempDir()
 	// The Go test jobs and release builds need none of these tools.
-	for _, name := range []string{"uv", "uvx", "shellcheck", "npx", "fc-match", "chromium", "magick", "ffmpeg"} {
+	for _, name := range []string{"uv", "uvx", "shellcheck", "npx", "fc-match", "chromium", "magick", "ffmpeg", "rsvg-convert"} {
 		if err := os.WriteFile(filepath.Join(stubDir, name), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}

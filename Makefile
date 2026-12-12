@@ -1910,9 +1910,14 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		bad "ImageMagick (magick or convert)" "install ImageMagick; scripts/shots.sh writes and strips the screenshot PNGs with it" "shots"; \
 	fi; \
 	if command -v ffmpeg >/dev/null 2>&1; then \
-		ok "ffmpeg (scripts/shots.sh writes the site's lossless WebP screenshot twins with it)"; \
+		ok "ffmpeg (scripts/shots.sh writes the site's lossless WebP screenshot twins with it; the WebP/AVIF pixel proofs in cmd/gauntlet decode with it)"; \
 	else \
-		bad "ffmpeg" "install ffmpeg; scripts/shots.sh writes the lossless WebP twins with it" "shots"; \
+		bad "ffmpeg" "install ffmpeg; scripts/shots.sh writes the lossless WebP twins with it and the WebP/AVIF pixel proofs decode with it" "shots, test, test-pkg, cover, ci, verify"; \
+	fi; \
+	if command -v rsvg-convert >/dev/null 2>&1; then \
+		ok "rsvg-convert (the site-mark render proof rasterizes with it)"; \
+	else \
+		bad "rsvg-convert" "install librsvg (Linux: librsvg2-bin; macOS: brew install librsvg); the site-mark render proof rasterizes the logo SVGs with it" "test, test-pkg, cover, ci, verify"; \
 	fi; \
 	fi; \
 	if command -v flock >/dev/null 2>&1; then \
@@ -1923,6 +1928,11 @@ doctor: ## report every missing prerequisite in one run, with what to install
 		bad "flock or python3" "install util-linux (flock) or python3; the directory lock needs an flock, and a minimal container image drops both" "run, test, test-pkg, cover, ci, verify"; \
 	fi; \
 	if [ -z "$$DOCTOR_CORE" ]; then \
+	if command -v perl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then \
+		ok "perl and python3 (the runner pump-leak and session-isolation tests require them)"; \
+	else \
+		bad "perl and python3" "install perl and python3; the runner tests that simulate a detached grandchild and read session ids fail without them" "test, test-pkg, cover, ci, verify"; \
+	fi; \
 		if command -v bash >/dev/null 2>&1; then \
 			ok "bash (scripts/shots.sh runs under it)"; \
 		else \

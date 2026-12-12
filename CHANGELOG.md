@@ -30,6 +30,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 - `pyproject.toml`'s `requires-python` is pinned to the exact `.python-version` patch (`==3.11.16`) like both script headers, instead of the `>=3.11` floor: `uv run scripts/...` in the workspace resolved the newest patch the host offered while CI checked against the pinned one, and `uv.lock` recorded the floor.
+- `make doctor` now reports `ffmpeg`, `rsvg-convert`, `perl`, and
+  `python3` as prerequisites of the test targets, not only of `shots`: CI
+  installs the image tools for the WebP/AVIF pixel proofs and the site-mark
+  render proof, and the runner tests fail by name without `perl`/`python3`,
+  so a machine missing one passed `doctor` and failed only the after-push
+  run that required it.
 
 - The release job's gate steps (CHANGELOG extraction, tag guard, `make release`, smoke with checksum and sbom checks) now print a start/wall line per step on failure as well as on success, like the `ci.yml` gate: they ran under `bash -e` or as a one-liner, so a failed or slow tag kept no per-step time to read. The vulnscan path filter now also covers `cmd/gauntlet/webassets/**`, compiled into the binary by `//go:embed webassets`, so an asset-only edit triggers the scan. `make cover` and `make bench` now fail by name when keeping their run log fails (`tee` cannot write it), instead of carrying on over a missing record.
 

@@ -59,6 +59,15 @@ names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
   `make build` disables cgo and needs none.
 - On macOS, the system `/usr/bin/sandbox-exec` Seatbelt launcher, which
   sandboxed agent tests and runs need.
+- `ffmpeg` and `rsvg-convert` on `PATH`, for the image proofs in
+  `cmd/gauntlet` (`make test`, `make test-pkg`, `make cover`): ffmpeg decodes
+  the WebP/AVIF twins, rsvg-convert rasterizes the site marks. CI installs
+  both (`apt-get install ffmpeg librsvg2-bin` on Linux, `brew install ffmpeg
+  librsvg` on macOS); without them locally those proofs log that they did
+  not run and decide nothing, while CI fails the run for their absence.
+  `make doctor` reports a missing one. The runner tests also require
+  `perl` and `python3` (a detached grandchild, session ids) and fail by
+  name without them; `make doctor` checks for both.
 - `uvx` (from [uv](https://docs.astral.sh/uv/getting-started/installation/)),
   shellcheck, and node on `PATH`, for `make check-scripts` and so for
   `make verify`. The Go half of the tree needs none of them. macOS ships no
