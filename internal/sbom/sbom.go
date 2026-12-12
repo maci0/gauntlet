@@ -108,6 +108,16 @@ func FromBinary(path string) (mainPath string, mods []Module, err error) {
 	if info.GoVersion == "" {
 		return "", nil, fmt.Errorf("%s carries no Go build info", path)
 	}
+	return info.Main.Path, modulesOf(info), nil
+}
+
+// modulesOf is FromBinary's policy over a build info value: follow a
+// replace to the module the binary actually contains, and skip a nil
+// dependency rather than inventorying an empty path. Split out so the
+// replace and nil cases are pinned by a unit test — no binary present
+// in this suite carries a replaced dependency for FromBinary to read.
+func modulesOf(info *buildinfo.BuildInfo) []Module {
+	var mods []Module
 	for _, dep := range info.Deps {
 		if dep == nil {
 			continue
@@ -120,7 +130,7 @@ func FromBinary(path string) (mainPath string, mods []Module, err error) {
 		}
 		mods = append(mods, Module{Path: dep.Path, Version: dep.Version, Sum: dep.Sum})
 	}
-	return info.Main.Path, mods, nil
+	return mods
 }
 
 // Merge unions the per-binary module lists of a release, sorted by module

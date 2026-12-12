@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -739,19 +740,38 @@ func TestErrWriterKeepsFirstErrorAndStopsWriting(t *testing.T) {
 		t.Fatalf("ErrWriter success = %q err=%v", buf.String(), ok.FirstErr())
 	}
 	// FirstErr is the synchronized read: racing it against concurrent
-	// writes must not race the field Printf and Println write under mu.
+	// writes must not race the field Printf and Println write under mu,
+	// and every line must land whole in the (not goroutine-safe)
+	// underlying writer. Discarding the results as a pure race probe
+	// passed a version that dropped or tore lines under contention, so
+	// the bytes are now asserted as well as raced.
 	var raceBuf bytes.Buffer
 	racer := &ErrWriter{Out: &raceBuf}
 	var wg sync.WaitGroup
-	for range 8 {
+	for w := range 8 {
 		wg.Go(func() {
 			for range 100 {
-				racer.Println("x")
-				_ = racer.FirstErr()
+				racer.Println(fmt.Sprintf("writer-%d", w))
+				if err := racer.FirstErr(); err != nil {
+					t.Errorf("FirstErr during concurrent writes = %v, want nil", err)
+					return
+				}
 			}
 		})
 	}
 	wg.Wait()
+	if err := racer.FirstErr(); err != nil {
+		t.Fatalf("FirstErr after concurrent writes = %v, want nil", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(raceBuf.String(), "\n"), "\n")
+	if len(lines) != 800 {
+		t.Fatalf("concurrent ErrWriter kept %d lines, want 800", len(lines))
+	}
+	for _, l := range lines {
+		if !strings.HasPrefix(l, "writer-") {
+			t.Fatalf("a line was torn between concurrent writers: %q", l)
+		}
+	}
 }
 
 type errWriterFail struct {
