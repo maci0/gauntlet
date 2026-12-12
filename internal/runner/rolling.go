@@ -51,6 +51,9 @@ type rolling struct {
 func (r *Runner) wakeLanes() {
 	r.pendingMu.Lock()
 	r.wakeLanesLocked()
+	if r.workers.wake != nil {
+		r.workers.signal()
+	}
 	r.pendingMu.Unlock()
 }
 
@@ -60,11 +63,6 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 		r.pendingMu.Lock()
 		ro := r.roll
 		wake := ro.wake
-		if r.live.paused {
-			r.pendingMu.Unlock()
-			r.waitSchedule(ctx, wake, time.Time{})
-			continue
-		}
 		if r.live.lanes {
 			if oldest := ro.open[nextLoopNo(r.Loops())]; oldest != nil && oldest.left == 0 {
 				r.pendingMu.Unlock()
@@ -72,11 +70,35 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 				continue
 			}
 		}
-		i := slices.IndexFunc(ro.queue, func(q laneItem) bool { return q.lane == lane })
+		more := r.canOpenLocked(ro.next)
+		stop, park := r.workerTurnLocked(lane, more)
+		if stop {
+			r.pendingMu.Unlock()
+			return laneItem{}, false
+		}
+		if !more && len(ro.queue)+len(ro.running) == 0 {
+			r.workerFinishedLocked(lane)
+			r.pendingMu.Unlock()
+			break
+		}
+		if park || r.live.paused {
+			r.pendingMu.Unlock()
+			r.waitSchedule(ctx, wake, time.Time{})
+			continue
+		}
+		shared := r.workers.shared
+		i := slices.IndexFunc(ro.queue, func(q laneItem) bool { return shared || q.lane == lane })
 		if i < 0 {
-			loopNo, opened := r.openNextLocked(lane)
+			openLane := lane
+			if shared {
+				openLane = 0
+			}
+			loopNo, opened := r.openNextLocked(openLane)
 			wait := r.live.lanes && (len(ro.queue)+len(ro.running) > 0 ||
 				r.canOpenLocked(ro.next) && r.perLoopLocked() == 0)
+			if !opened && !wait {
+				r.workerFinishedLocked(lane)
+			}
 			total := r.perLoopLocked()
 			r.pendingMu.Unlock()
 			if opened {
@@ -89,7 +111,7 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 			r.waitSchedule(ctx, wake, time.Time{})
 			continue
 		}
-		i, until := r.readyLaneItemLocked(i, lane)
+		i, until := r.readyLaneItemLocked(i, lane, shared)
 		if i < 0 {
 			r.pendingMu.Unlock()
 			r.waitSchedule(ctx, wake, until)
@@ -106,6 +128,7 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 		}
 		ro.queue = slices.Delete(ro.queue, i, i+1)
 		ro.running = append(ro.running, q)
+		r.workerClaimLocked(lane, q)
 		r.pendingMu.Unlock()
 		return q, true
 	}
@@ -113,14 +136,14 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 }
 
 // A review pause lets its lane take other work from the same loop.
-func (r *Runner) readyLaneItemLocked(first, lane int) (int, time.Time) {
+func (r *Runner) readyLaneItemLocked(first, lane int, shared bool) (int, time.Time) {
 	queue := r.roll.queue
 	loop := queue[first].loop
 	var until time.Time
 	now := r.now()
 	for i := first; i < len(queue) && queue[i].loop == loop; i++ {
 		q := queue[i]
-		if q.lane != lane {
+		if !shared && q.lane != lane {
 			continue
 		}
 		if paused, deadline := r.live.reviews[q.review].pauseAt(now); paused && !r.splitStartedLocked(q) {
@@ -130,7 +153,9 @@ func (r *Runner) readyLaneItemLocked(first, lane int) (int, time.Time) {
 		if !r.overlapLocked(i) {
 			return i, time.Time{}
 		}
-		break
+		if !shared {
+			break
+		}
 	}
 	return -1, until
 }

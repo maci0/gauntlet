@@ -112,3 +112,18 @@ func TestRollingReviewPauseLeavesOtherLaneWorkReady(t *testing.T) {
 		t.Fatalf("pending = %v, want %v", got, []string{a, c})
 	}
 }
+
+func TestWorkerRetiresFromPausedEmptyDispatch(t *testing.T) {
+	for _, workerPaused := range []bool{false, true} {
+		r := &Runner{cfg: Config{Jobs: 2, MaxLoops: 1}, st: &Stats{}, bus: NewBus(), roll: newRolling()}
+		r.roll.next = 2
+		r.workers.lanes = []liveWorker{{enabled: true, paused: workerPaused, live: true}}
+		applyReviewControl(t, r, "pause", "", "")
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		_, ok := r.nextFor(ctx, 0)
+		cancel()
+		if ok || !r.workers.lanes[0].finished {
+			t.Fatalf("worker paused=%t: claimed=%t, worker=%+v", workerPaused, ok, r.workers.lanes[0])
+		}
+	}
+}
