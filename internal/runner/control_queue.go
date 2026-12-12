@@ -5,9 +5,11 @@ package runner
 
 import (
 	"context"
-	"github.com/maci0/gauntlet/internal/gitx"
+	"errors"
 	"slices"
 	"time"
+
+	"github.com/maci0/gauntlet/internal/gitx"
 )
 
 func (r *Runner) scheduledReviewsLocked() []string {
@@ -79,50 +81,71 @@ func (r *Runner) skipReviewLocked(name string) bool {
 	return false
 }
 
-func (r *Runner) insertReviewLocked(name string, first, promote bool) {
-	if r.roll == nil && len(r.pending)+len(r.taken) > 0 {
-		if promote {
-			if i := slices.IndexFunc(r.pending, func(q queued) bool { return q.review == name }); i >= 0 {
-				q := r.pending[i]
-				copy(r.pending[1:i+1], r.pending[:i])
-				r.pending[0] = q
-				return
+const maxPendingControlItems = 4096
+
+func (r *Runner) insertReviewLocked(name string, first, promote bool) error {
+	if r.soft.Load() || r.finish.Load() || r.workers.closed || r.budgetExhausted() != "" {
+		return errors.New("the run is stopping")
+	}
+	if promote {
+		if r.roll != nil {
+			for i, q := range r.roll.queue {
+				if q.review == name && !r.splitStartedLocked(q) {
+					start := r.prioritySlotLocked(q.loop, i)
+					r.moveGroupLocked(start, i, r.groupEndLocked(i))
+					return nil
+				}
 			}
+		} else if i := slices.IndexFunc(r.pending, func(q queued) bool { return q.review == name }); i >= 0 {
+			q := r.pending[i]
+			copy(r.pending[1:i+1], r.pending[:i])
+			r.pending[0] = q
+			return nil
 		}
+	}
+	pending := len(r.pending)
+	for _, staged := range [][]string{r.live.next, r.live.once} {
+		for _, review := range staged {
+			pending = saturatingAdd(pending, max(r.splitLocked(review), 1))
+		}
+	}
+	if r.roll != nil {
+		pending = saturatingAdd(pending, len(r.roll.queue))
+	}
+	if pending > maxPendingControlItems-max(r.splitLocked(name), 1) {
+		return errors.New("too many queued reviews for another insertion")
+	}
+	if r.roll == nil && (r.live.seqOpen || len(r.pending)+len(r.taken) > 0) {
 		q := r.queueItemLocked(name)
 		if first {
 			r.pending = slices.Insert(r.pending, 0, q)
 		} else {
 			r.pending = append(r.pending, q)
 		}
-		return
+		return nil
 	}
-	if r.roll != nil {
-		ro := r.roll
-		if promote {
-			for i, q := range ro.queue {
-				if q.review == name && !r.splitStartedLocked(q) {
-					start := r.prioritySlotLocked(q.loop, i)
-					r.moveGroupLocked(start, i, r.groupEndLocked(i))
-					return
-				}
-			}
-		}
+	next := nextLoopNo(max(r.live.current, r.Loops()))
+	if ro := r.roll; ro != nil {
+		next = ro.next
 		loop := ro.next - 1
-		if opened := ro.open[loop]; opened != nil && opened.left > 0 {
+		if ro.open[loop] != nil {
 			i := len(ro.queue)
 			if first {
 				i = r.prioritySlotLocked(loop, i)
 			}
 			r.addRollingReviewLocked(i, loop, name, true)
-			return
+			return nil
 		}
+	}
+	if !r.canOpenLocked(next) {
+		return errors.New("no remaining loop can accept the review")
 	}
 	if first {
 		r.live.next = append(r.live.next, name)
 	} else {
 		r.live.once = append(r.live.once, name)
 	}
+	return nil
 }
 
 // groupStart identifies a logical review even after extra shards get new lane slots.
@@ -224,7 +247,7 @@ func (r *Runner) addRollingReviewLocked(at, loopNo int, name string, inserted bo
 func (r *Runner) takeControlled(ctx context.Context) (queued, bool) {
 	for !r.dispatchStopped(ctx) {
 		r.pendingMu.Lock()
-		if len(r.pending) == 0 {
+		if ctx.Err() != nil || r.soft.Load() || r.finish.Load() || len(r.pending) == 0 {
 			r.pendingMu.Unlock()
 			break
 		}
@@ -275,6 +298,10 @@ func (r *Runner) waitOpenSequential(ctx context.Context, loop int) bool {
 		}
 		if !r.live.paused && (r.perLoopLocked() > 0 || len(r.resume)+len(r.live.next)+len(r.live.once) > 0) {
 			r.live.current = loop
+			if !r.cfg.StackedPRs {
+				r.setPendingLocked(r.orderLocked(loop), 0)
+				r.live.seqOpen = true
+			}
 			r.pendingMu.Unlock()
 			return true
 		}
@@ -286,16 +313,13 @@ func (r *Runner) waitOpenSequential(ctx context.Context, loop int) bool {
 }
 
 func (r *Runner) reviewScope(review string, lane int, wt *gitx.Worktree) []string {
-	r.pendingMu.Lock()
-	paths := r.live.reviews[review].paths
-	r.pendingMu.Unlock()
-	if len(paths) > 0 {
-		r.mu.Lock()
-		_, split := r.laneScope[lane]
-		r.mu.Unlock()
-		if !split {
-			return paths
-		}
+	if scope := r.splitScopeFor(lane, wt); len(scope) > 0 {
+		return scope
 	}
-	return r.scopeFor(lane, wt)
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	if paths := r.live.reviews[review].paths; len(paths) > 0 {
+		return paths
+	}
+	return r.cfg.Paths
 }

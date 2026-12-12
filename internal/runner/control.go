@@ -43,6 +43,7 @@ type liveControl struct {
 	finishLoop *int
 	current    int
 	lanes      bool
+	seqOpen    bool
 	next       []string
 	once       []string
 }
@@ -248,6 +249,9 @@ func (r *Runner) changeReviewsLocked(c ControlCommand) error {
 				}
 			}
 		}
+		if action == "paths" && !r.pathsWithinLaunch(paths) {
+			return errors.New("review paths must select entries from launch --paths")
+		}
 		if action == "split" && number > 0 && (len(review.paths) != 0 || len(r.cfg.Paths) != 0) ||
 			action == "paths" && len(paths) > 0 && r.splitLocked(name) > 0 {
 			return errors.New("review paths and split are mutually exclusive")
@@ -284,13 +288,28 @@ func (r *Runner) changeReviewsLocked(c ControlCommand) error {
 		case "paths":
 			review.paths = paths
 		case "once", "next", "retry":
-			r.insertReviewLocked(name, action != "once", action == "next")
+			if err := r.insertReviewLocked(name, action != "once", action == "next"); err != nil {
+				return err
+			}
 		case "skip-once":
 			review.skip = !r.skipReviewLocked(name)
 		}
 		r.live.reviews[name] = review
 	}
 	return nil
+}
+
+func (r *Runner) pathsWithinLaunch(paths []string) bool {
+	if len(paths) == 0 || len(r.cfg.Paths) == 0 {
+		return true
+	}
+	allowed := prompt.PathsNamed(r.cfg.Paths)
+	for _, path := range prompt.PathsNamed(paths) {
+		if !slices.Contains(allowed, path) {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Runner) lastReviewFailed(name string) bool {

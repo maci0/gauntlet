@@ -222,6 +222,30 @@ type splitKey struct {
 	loop   int
 }
 
+func (q laneItem) splitKey() splitKey {
+	key := splitKey{q.review, q.loop}
+	if q.slot != 0 {
+		key.review += "\x00" + strconv.Itoa(q.slot)
+	}
+	return key
+}
+
+func (r *Runner) releaseSplitGroupLocked(loop *openLoop, q laneItem) {
+	if !loop.started[q.groupStart(max(r.cfg.Jobs, 1))] {
+		return
+	}
+	same := func(other laneItem) bool { return r.sameGroupLocked(q, other) }
+	if slices.ContainsFunc(r.roll.queue, same) || slices.ContainsFunc(r.roll.running, same) {
+		return
+	}
+	delete(loop.started, q.groupStart(max(r.cfg.Jobs, 1)))
+	if q.slot != 0 {
+		r.mu.Lock()
+		delete(r.splits, q.splitKey())
+		r.mu.Unlock()
+	}
+}
+
 // splitCut is one in-flight cut: the first copy of a pass leads it and
 // the copies that arrive while it runs wait on done, then read shards
 // (written before done closes, so the close publishes them). err is the
@@ -287,10 +311,7 @@ func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) 
 	if q.part < 1 || q.part > q.parts {
 		return nil, nil
 	}
-	key := splitKey{q.review, q.loop}
-	if q.slot != 0 {
-		key.review += "\x00" + strconv.Itoa(q.slot)
-	}
+	key := q.splitKey()
 	// Copy on the way out: shards is shared by every copy of the pass,
 	// and a caller holding the slice past the lock must not alias it (a
 	// later pass reusing laneScope, or a test mutating a returned
@@ -386,18 +407,13 @@ func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) 
 	return clone(cut.shards)
 }
 
-// scopeFor is the scope a review in lane runs under: its split part when it
-// is one, else the operator's --paths.
-func (r *Runner) scopeFor(lane int, wt *gitx.Worktree) []string {
+func (r *Runner) splitScopeFor(lane int, wt *gitx.Worktree) []string {
 	if wt == nil {
-		return r.cfg.Paths
+		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if s, ok := r.laneScope[lane]; ok {
-		return s
-	}
-	return r.cfg.Paths
+	return r.laneScope[lane]
 }
 
 // runSplitPart runs one copy of a split pass under its scope. A copy whose

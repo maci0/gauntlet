@@ -545,9 +545,7 @@ func (r *Runner) Run(ctx context.Context) {
 // reviews now running finish normally, including their commit and publication
 // or merge work.
 func (r *Runner) RequestStop() {
-	r.soft.Store(true)
-	r.wakeLanes()
-	r.wakeAgentPool()
+	r.requestDispatchStop(&r.soft)
 }
 
 // RequestFinish asks the runner to stop starting reviews and end the run once
@@ -555,9 +553,19 @@ func (r *Runner) RequestStop() {
 // merged as the flags ask. Reviews not yet started are dropped, not deferred:
 // nothing follows this run.
 func (r *Runner) RequestFinish() {
-	r.finish.Store(true)
-	r.wakeLanes()
+	r.requestDispatchStop(&r.finish)
+}
+
+func (r *Runner) requestDispatchStop(flag *atomic.Bool) bool {
+	r.pendingMu.Lock()
+	first := !flag.Swap(true)
+	r.wakeLanesLocked()
+	if r.workers.wake != nil {
+		r.workers.signal()
+	}
+	r.pendingMu.Unlock()
 	r.wakeAgentPool()
+	return first
 }
 
 // oldestLocked splits a --jobs run's queue down to its oldest loop with work

@@ -83,8 +83,7 @@ func (r *Runner) checkUsageLimit(ctx context.Context) {
 	if pct < r.cfg.UsageLimit {
 		return
 	}
-	if !r.finish.Swap(true) {
-		r.wakeAgentPool()
+	if r.requestDispatchStop(&r.finish) {
 		r.log("Usage at %.1f%% of the provider's window, at or past the %.1f%% limit: "+
 			"finishing the review in flight and starting no more", pct, r.cfg.UsageLimit)
 	}
