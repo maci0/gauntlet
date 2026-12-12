@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -146,15 +147,23 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
+	// In JSON mode stdout carries the one ready line a script reads;
+	// request and run logs are status, not data, so they go to stderr
+	// where a line-at-a-time consumer never mistakes them for records.
+	// Text mode keeps both on stdout, as its URL line already is.
+	logW := out
+	if opts.wantsJSON() {
+		logW = os.Stderr
+	}
 	srv := &webServer{
 		token:      token,
 		addr:       ln.Addr().String(),
 		port:       port,
 		bindIP:     opts.webHost,
 		defaultDir: dir,
-		out:        out,
+		out:        logW,
 		logLine: func(line string) {
-			fmt.Fprintln(out, line)
+			fmt.Fprintln(logW, line)
 		},
 	}
 	httpSrv := &http.Server{
@@ -174,9 +183,17 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 			"token":            token,
 			"protocol_version": webProtocolVersion,
 		})
-		fmt.Fprintln(out, string(line))
-	} else {
-		fmt.Fprintf(out, "gauntlet web: %s\n", url)
+		// The ready line is the contract a script waits for: if no one can
+		// receive it (a closed pipe), serving on would hold the port with
+		// the URL unreachable, so fail the way every other command reports
+		// an unwritable stdout.
+		if _, err := fmt.Fprintln(out, string(line)); err != nil {
+			_ = ln.Close()
+			return failExit("failed", fmt.Sprintf("cannot write the web ready line: %v", err))
+		}
+	} else if _, err := fmt.Fprintf(out, "gauntlet web: %s\n", url); err != nil {
+		_ = ln.Close()
+		return failExit("failed", fmt.Sprintf("cannot write the web ready line: %v", err))
 	}
 	maybeOpenBrowser(out, opts, url)
 
