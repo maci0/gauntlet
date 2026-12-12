@@ -1215,17 +1215,45 @@ func TestLockedStreamSerializesWholeCalls(t *testing.T) {
 	}()
 	<-entered
 	second := make(chan error, 1)
+	attempted := make(chan struct{})
 	go func() {
+		close(attempted)
 		_, err := secondStream.Write([]byte("line-two\n"))
 		second <- err
 	}()
-	time.Sleep(50 * time.Millisecond)
+	<-attempted
+	// Rendezvous on the overlap flag, not a fixed sleep: the second
+	// write must either overlap (bug: it entered dst while the first
+	// still held it) or finish (bug: it completed without the lock)
+	// or stay parked on stdoutLock until released. Poll both outcomes
+	// with a bounded deadline; a correct lock parks the second write,
+	// so the poll expires with neither event and the release below is
+	// what lets it proceed. An incorrect lock records overlap at once,
+	// so the failure lands immediately instead of after a blind window.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	secondDone := false
+	for time.Now().Before(deadline) && !overlapped.Load() {
+		select {
+		case err := <-second:
+			if err != nil {
+				t.Fatal(err)
+			}
+			secondDone = true
+		default:
+		}
+		if secondDone {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if err := <-second; err != nil {
-		t.Fatal(err)
+	if !secondDone {
+		if err := <-second; err != nil {
+			t.Fatal(err)
+		}
 	}
 	if overlapped.Load() {
 		t.Fatal("two concurrent lockedStream writes overlapped at the destination: the lock does not cover a whole DisplayWriter call")
@@ -1286,9 +1314,20 @@ func TestBuildSemcodeIndexHonorsTheLaneCap(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	// Hold the lanes shut a beat: an uncapped fan-out starts every directory
-	// at once, so the count climbs past the cap while the gate is shut.
-	time.Sleep(300 * time.Millisecond)
+	// Hold the lanes shut and watch for excess: an uncapped fan-out
+	// starts every directory at once, so the count climbs past the cap
+	// while the gate is shut. Poll for that climb (failing at once) up
+	// to a bounded window; a correct cap never exceeds it, so the poll
+	// expires with the count still at the cap. This replaces a blind
+	// 300ms sleep that passed whenever the host was merely slow to
+	// schedule the surplus jobs.
+	capDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(capDeadline) {
+		if n := count(); n > lanes {
+			t.Fatalf("%d index jobs started under a %d-lane cap, want exactly %d in flight", n, lanes, lanes)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	if n := count(); n != lanes {
 		t.Fatalf("%d index jobs started under a %d-lane cap, want exactly %d in flight", n, lanes, lanes)
 	}

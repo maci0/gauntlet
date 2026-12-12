@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -435,16 +436,41 @@ func TestBackoffLargeCapAndBoundAttemptsStayHonest(t *testing.T) {
 
 // Concurrent lanes read the retry delays through backoff while another
 // goroutine replaces them: the pair is read and written as one unit, or
-// the race detector reports the unsynchronized access.
+// the race detector reports the unsynchronized access. The race detector
+// is not the whole assertion: every backoff result must also lie within
+// the jittered bound of one of the two delay pairs in force (the pair
+// before and the pair being written). A torn read pairing the new 1ms
+// base with the old 2m cap (or vice versa) still races only sometimes
+// under -race, but it produces a wait outside both pairs' bounds on
+// every torn read: attempt 1 with base 1ms owes at most 2ms, with the
+// production defaults base 5s owes at most 10s, and neither pair allows
+// a wait above 10s at attempt 1. A no-op backoff returning 0 or a
+// torn-pair backoff returning minutes therefore fails here even on a
+// run without -race, instead of the test passing on while lanes retry
+// with a wrong wait.
 func TestBackoffConcurrentWithDelayReplacement(t *testing.T) {
 	oldBase, oldMax := retryDelays()
 	t.Cleanup(func() { setRetryDelays(oldBase, oldMax) })
+	// Deliberately set the pre-concurrency pair far from the written
+	// pair so a torn read lands outside both bounds visibly.
+	setRetryDelays(5*time.Second, 2*time.Minute)
 	r := &Runner{cfg: Config{Seed: 1}}
 	var wg sync.WaitGroup
+	var bad atomic.Int32
 	for range 4 {
 		wg.Go(func() {
 			for range 2000 {
-				_ = r.backoff("x-review", 1)
+				d := r.backoff("x-review", 1)
+				// Attempt 1: base doubled once, jittered to at
+				// least half. Pairs in force: (5s, 2m) owes
+				// [5s, 10s]; (1ms, 2m) owes [1ms, 2ms]. A
+				// result in neither band is a torn pair or a
+				// broken backoff.
+				inOld := d >= 5*time.Second && d <= 10*time.Second
+				inNew := d >= time.Millisecond && d <= 2*time.Millisecond
+				if !inOld && !inNew {
+					bad.Add(1)
+				}
 			}
 		})
 	}
@@ -454,6 +480,9 @@ func TestBackoffConcurrentWithDelayReplacement(t *testing.T) {
 		}
 	})
 	wg.Wait()
+	if n := bad.Load(); n != 0 {
+		t.Fatalf("%d concurrent backoff results fell outside both delay pairs in force (torn pair or broken backoff)", n)
+	}
 }
 
 // A saturated line count must not read as an untouched tree: Ins and Del

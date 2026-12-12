@@ -231,6 +231,24 @@ func TestUsageErrorsAreDistinguishedFromFailures(t *testing.T) {
 				t.Errorf("%s: the usage screen does not carry %q:\n%s", tc.name, want, refused.usage)
 			}
 		}
+		// usageError.Error must carry the underlying message (main
+		// prints "sbom: <err>" before the usage screen) and Unwrap
+		// must expose it: a swapped Error/Unwrap would print the
+		// usage screen as the error line, or hide the cause from
+		// errors.Is, while errors.As above still passed.
+		if refused.err == nil {
+			t.Errorf("%s: usageError carries a nil cause", tc.name)
+			continue
+		}
+		if got := refused.Error(); got != refused.err.Error() {
+			t.Errorf("%s: usageError.Error() = %q, want the cause %q", tc.name, got, refused.err.Error())
+		}
+		if got := refused.Unwrap(); got != refused.err {
+			t.Errorf("%s: usageError.Unwrap() = %v, want the cause %v", tc.name, got, refused.err)
+		}
+		if !errors.Is(err, refused.err) {
+			t.Errorf("%s: errors.Is(run error, cause) = false; Unwrap does not expose the cause", tc.name)
+		}
 	}
 }
 

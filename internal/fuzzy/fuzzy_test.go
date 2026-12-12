@@ -827,6 +827,47 @@ func TestSortIsPermutation(t *testing.T) {
 	}
 }
 
+// TestFoldKey pins the one case-insensitive key spelling: ASCII lowers
+// in place, non-ASCII goes NFC-lower-NFC so a decomposed capital I
+// folds to the same key as the composed spelling. Without the second
+// NFC, lowercasing the decomposed form leaves a combining dot no
+// composition removes, so one letter stored from one spelling never
+// matches a lookup in the other and one directory becomes two keys.
+func TestFoldKey(t *testing.T) {
+	if got := FoldKey("quick-review"); got != "quick-review" {
+		t.Errorf("FoldKey(quick-review) = %q, want unchanged", got)
+	}
+	if got := FoldKey("QUICK-Review_9"); got != "quick-review_9" {
+		t.Errorf("FoldKey(QUICK-Review_9) = %q, want quick-review_9", got)
+	}
+	if got := FoldKey(""); got != "" {
+		t.Errorf("FoldKey(empty) = %q, want empty", got)
+	}
+	nfd := "İş"
+	nfc := norm.NFC.String(nfd)
+	if nfc == nfd {
+		t.Fatal("fixture is not actually decomposed; it proves nothing")
+	}
+	if got, want := FoldKey(nfd), FoldKey(nfc); got != want {
+		t.Errorf("FoldKey(decomposed) = %q, FoldKey(composed) = %q: one letter, two keys", got, want)
+	}
+	if got, want := FoldKey("CAFÉ"), "café"; got != want {
+		t.Errorf("FoldKey(CAFE-acute) = %q, want %q", got, want)
+	}
+	if got := FoldKey(FoldKey("CAFÉ")); got != "café" {
+		t.Errorf("FoldKey is not idempotent: %q", got)
+	}
+	if FoldKey("café") != FoldKey("café") {
+		t.Error("FoldKey separated decomposed from composed cafe-acute")
+	}
+	if FoldKey("cafe") == FoldKey("café") {
+		t.Error("FoldKey equated cafe and cafe-acute; only SearchFold strips accents")
+	}
+	if FoldKey("ø") == FoldKey("o") {
+		t.Error("FoldKey equated o-slash with o")
+	}
+}
+
 func TestIsASCII(t *testing.T) {
 	cases := []struct {
 		in   string
