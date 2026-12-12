@@ -24,6 +24,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- A duplicate row for one run in the run index no longer shortens a `runs` listing: the tail read now keeps walking until the page holds distinct runs, and an index rewrite drops id-less rows and later twins of a run id the way prune already did, so a torn append's second row is not copied forward by every later rewrite.
 - An empty or whitespace-only `OTEL_EXPORTER_OTLP_*` variable no longer refuses a run at startup: it counts as unset, as every other documented variable already did, so a value left blank in a copied `.env.example` or wrapper script does not fail a run that would otherwise start. `OTEL_EXPORTER_PROMETHEUS_HOST=127.0.0.1` is likewise accepted, since it names the loopback bind the metrics endpoint already uses; any other non-empty value stays refused.
 - The state-tree backup recipe in the runs documentation now resolves
   `GAUNTLET_HOME` the way the CLI does: a `~/...` value is expanded and a

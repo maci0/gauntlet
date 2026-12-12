@@ -980,14 +980,30 @@ func readIndex(n int) ([]Summary, error) {
 	}
 	size := fi.Size()
 
+	// limit is how many decodable rows a pass may return. It starts at n
+	// and grows only when duplicates spend slots: a torn append can leave
+	// a second row for one run, and stopping at the first n rows then
+	// dedupes to a short page (Recent dedupes by run id) though distinct
+	// runs sit behind the window. The pass succeeds once n distinct ids
+	// are in hand; a pass over the whole file that returned every row in
+	// it ends the walk either way, since no older row exists to fill the
+	// page.
+	limit := n
 	for chunk := int64(recentChunk); ; {
 		start := max(size-chunk, 0)
-		out, enough, err := readIndexWindow(f, start, size, n)
+		out, enough, err := readIndexWindow(f, start, size, limit)
 		if err != nil {
 			return nil, err
 		}
-		if enough || start == 0 {
+		if len(dedupeRunIDs(out)) >= n || (start == 0 && !enough) {
 			return out, nil
+		}
+		// Doubling the limit covers a run of duplicates longer than the
+		// shortfall without one pass per twin.
+		if limit > math.MaxInt/2 {
+			limit = math.MaxInt
+		} else {
+			limit *= 2
 		}
 		// Doubling is how the window grows; once it cannot, the next pass
 		// has to be the whole file or the loop never reaches start==0.
@@ -1932,9 +1948,24 @@ func rebuildIndex() (int, error) {
 }
 
 // writeIndex replaces index.jsonl. The caller holds the index lock.
+//
+// run_id is the index's primary key, so the rewrite holds the constraint
+// the append path holds by scanning: one row per run id, the last row for
+// an id winning (rows arrive oldest first, the order readAllIndex and
+// rebuildIndex produce), and no row at all for an empty id, which no
+// listing can name and every later rewrite would otherwise copy forward.
 func writeIndex(rows []Summary) error {
+	last := make(map[string]int, len(rows))
+	for i, s := range rows {
+		if s.RunID != "" {
+			last[s.RunID] = i
+		}
+	}
 	return commitIndex(func(w io.Writer) error {
-		for _, s := range rows {
+		for i, s := range rows {
+			if s.RunID == "" || last[s.RunID] != i {
+				continue
+			}
 			// The same bound appendIndexLocked holds, checked on the
 			// encoded row: a rewrite must never lay down a row the
 			// bounded walks would skip or refuse.
