@@ -180,9 +180,30 @@
     }
   }
 
+  // Whole-string integer read, not parseInt: parseInt("1e3") is 1 and
+  // parseInt("12.9") truncates to 12, so a number field holding 1000 (the
+  // browser spells it 1e3 at that magnitude) or 12.9 launched a different
+  // budget than typed. Number reads the field whole; a non-finite or
+  // fractional result is no integer (fallback), and a value past 2^53 has
+  // already lost digits in the double, so it goes back as fallback rather
+  // than as a rounded budget the server then clamps in silence.
   function parseIntOr(value, fallback) {
-    var n = parseInt(String(value), 10);
-    return Number.isNaN(n) ? fallback : n;
+    if (typeof value === "number") {
+      return Number.isSafeInteger(value) ? value : fallback;
+    }
+    var raw = String(value).trim();
+    if (raw === "") {
+      return fallback;
+    }
+    // Number reads hex ("0x10" as 16); the Go integer flags read decimal
+    // (strconv with base 10 via the flag package), so a hex spelling must
+    // not become a different count than the field shows.
+    var lower = raw.toLowerCase();
+    if (lower.indexOf("0x") === 0 || lower.indexOf("+0x") === 0 || lower.indexOf("-0x") === 0) {
+      return fallback;
+    }
+    var n = Number(raw);
+    return Number.isSafeInteger(n) ? n : fallback;
   }
 
   // usageLimitValue reads the usage-limit field whole: empty or
@@ -850,8 +871,13 @@
   }
 
   function setMeter(ok, bad) {
-    meterOkEl.style.width = `${Math.max(0, Math.min(100, ok))}%`;
-    meterBadEl.style.width = `${Math.max(0, Math.min(100, bad))}%`;
+    // Math.max/min propagate NaN: a NaN share (0/0) would set width "NaN%",
+    // which the browser drops, leaving the previous frame's bar standing.
+    // Missing is 0, as clamp01 does on the terminal dashboard.
+    var okPct = Number.isFinite(ok) ? Math.max(0, Math.min(100, ok)) : 0;
+    var badPct = Number.isFinite(bad) ? Math.max(0, Math.min(100, bad)) : 0;
+    meterOkEl.style.width = `${okPct}%`;
+    meterBadEl.style.width = `${badPct}%`;
   }
 
   function renderRail() {
@@ -1703,7 +1729,7 @@
   }
 
   function fmtElapsed(ms) {
-    if (!ms || ms < 0) {
+    if (!Number.isFinite(ms) || ms < 0) {
       ms = 0;
     }
     var s = Math.floor(ms / 1000);
