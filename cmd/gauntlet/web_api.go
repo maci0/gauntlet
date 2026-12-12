@@ -89,7 +89,10 @@ func decodeWebState(w http.ResponseWriter, r *http.Request) (webState, bool) {
 	var st webState
 	if err := decodeWebStrict(body, &st); err != nil {
 		writeWebError(w, http.StatusBadRequest, fmt.Sprintf("invalid state: %v", err))
-		return st, false
+		// A refused decode leaves st half-filled (a bad seed pointer, a
+		// +Inf usageLimit): hand back the zero state the wrapper branch
+		// returns, so no caller can act on a partial decode by mistake.
+		return webState{}, false
 	}
 	return st, true
 }
