@@ -725,17 +725,10 @@
     }
   }
 
-  // Agent marks and motion. Colour and movement show where an agent is
-  // working and the rest of the page stays still. All of it is the browser's
-  // own animation API: nothing is loaded for it, and prefers-reduced-motion
-  // turns it off.
-  var GLOW = {
-    agy: "#7fb0ff",
-    claude: "#f0a184",
-    codex: "#a3b1ff",
-    gemini: "#a99bff",
-    kimi: "#6fb2ff",
-  };
+  // Agent marks and motion. A mark is still: the lane row, its review name,
+  // and its token rate already show where an agent is working. Motion is
+  // kept to state changes (a review ending, a count settling), via the
+  // browser's own animation API, off under prefers-reduced-motion.
   var SVG_NS = "http://www.w3.org/2000/svg";
   var markSeq = 0;
   var reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -762,10 +755,6 @@
       .split("@")[0];
     var wrap = document.createElement("span");
     wrap.className = "agent-ic";
-    var glow = document.createElement("span");
-    glow.className = "glow";
-    glow.style.background = `radial-gradient(circle, ${GLOW[tool] || "#9fb3c4"} 0%, transparent 68%)`;
-    wrap.appendChild(glow);
     var logos = window.LOGO_SVG || {};
     var svg = null;
     if (Object.hasOwn(logos, tool)) {
@@ -784,45 +773,7 @@
     }
     svg.setAttribute("aria-hidden", "true");
     wrap.appendChild(svg);
-    return { el: wrap, glow: glow, svg: svg };
-  }
-
-  function wake(ui) {
-    if (!motionOK() || ui.anims) {
-      return;
-    }
-    var opts = {
-      duration: 900 + Math.random() * 500,
-      iterations: Infinity,
-      direction: "alternate",
-      easing: "ease-in-out",
-    };
-    ui.anims = [
-      ui.mark.glow.animate(
-        [
-          { opacity: 0.25, transform: "scale(0.9)" },
-          { opacity: 0.9, transform: "scale(1.5)" },
-        ],
-        opts,
-      ),
-      ui.mark.svg.animate(
-        [
-          { transform: "translateY(1.5px) rotate(-7deg) scale(0.96)" },
-          { transform: "translateY(-1.5px) rotate(7deg) scale(1.12)" },
-        ],
-        opts,
-      ),
-    ];
-  }
-
-  function rest(ui) {
-    if (!ui.anims) {
-      return;
-    }
-    for (var i = 0; i < ui.anims.length; i++) {
-      ui.anims[i].cancel();
-    }
-    ui.anims = null;
+    return { el: wrap, svg: svg };
   }
 
   // One review ended on this lane: a pop for a pass, a shake for a failure.
@@ -2019,7 +1970,7 @@
   var countFormat = null;
   try {
     countFormat = new Intl.NumberFormat();
-  } catch (e) {
+  } catch {
     countFormat = null;
   }
   function fmtCount(n) {
@@ -2040,7 +1991,6 @@
       tr: tr,
       mark: agentMark(lane.agent),
       cells: [],
-      anims: null,
       done: lane.done,
       failed: lane.failed,
     };
@@ -2087,11 +2037,6 @@
       }
       ui.done = lane.done;
       ui.failed = lane.failed;
-      if (lane.review && live.running && !live.paused) {
-        wake(ui);
-      } else {
-        rest(ui);
-      }
     }
   }
 

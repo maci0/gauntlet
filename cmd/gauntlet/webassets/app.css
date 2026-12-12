@@ -21,7 +21,7 @@
     --bg: #11191e;
     --fg: #dce7ec;
     --muted: #9aadba;
-    --accent: #2fb3c4;
+    --accent: #0f9bad;
     --panel: #1a252c;
     --line: #2a3a44;
     --control-line: #60737f;
@@ -218,13 +218,15 @@ input[type="checkbox"] {
   margin: 0;
   flex: none;
 }
-/* A pill is a setting that is on or off; a square box is an item in a list. */
+/* A switch is a setting that is on or off; a square box is an item in a list.
+   It keeps the page's 2px near-square corner: a pill track with a round knob
+   would be the one rounded-card shape in an otherwise squared instrument. */
 input.switch {
   appearance: none;
   -webkit-appearance: none;
   width: 36px;
   height: 20px;
-  border-radius: 10px;
+  border-radius: var(--radius);
   border: 1px solid var(--control-line);
   background: var(--bg);
   position: relative;
@@ -237,7 +239,7 @@ input.switch::after {
   inset-inline-start: 2px;
   width: 14px;
   height: 14px;
-  border-radius: 50%;
+  border-radius: var(--radius);
   background: var(--control-line);
   transition: transform 0.12s;
 }
@@ -993,8 +995,8 @@ body.has-detail[data-mode="configure"] .stage {
   font-weight: 700;
 }
 
-/* Agent marks: a vendor logo or the drawn fallback, with a glow behind it
-   that only shows while the agent works. */
+/* Agent marks: a vendor logo or the drawn fallback. While an agent works
+   its lane row and rate already say so; the mark itself stays still. */
 .agent-ic {
   position: relative;
   display: inline-block;
@@ -1025,13 +1027,6 @@ body.has-detail[data-mode="configure"] .stage {
 .agent-ic .f2 {
   fill: var(--accent);
   fill-opacity: 0.8;
-}
-.agent-ic .glow {
-  position: absolute;
-  inset: -45%;
-  border-radius: 50%;
-  opacity: 0;
-  pointer-events: none;
 }
 .agents tr.off .agent-ic svg,
 .lanes tr.idle .agent-ic svg {

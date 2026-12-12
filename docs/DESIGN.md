@@ -1,6 +1,6 @@
 # gauntlet design
 
-The Go implementation of gauntlet: run 70 specialized review prompts through installed
+The Go implementation of gauntlet: run 71 specialized review prompts through installed
 AI coding agents, which apply fixes directly to the working tree.
 
 Reviews run sequentially in place, in parallel lane worktrees with serialized

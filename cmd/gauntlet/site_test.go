@@ -160,6 +160,70 @@ func TestSiteAccentIsTheMarkInk(t *testing.T) {
 // TestSiteHueWrapsNegativeRed pins the red-max branch for g < b: math.Mod is
 // truncated, so #ff00ff read -60 without the fold, and a hue comparison
 // against the mark's ~187 would then pass or fail for the wrong reason.
+// TestWebAccentIsTheSiteAccent pins the browser surface's tokens to the
+// site's, per scheme: app.css copies the site palette by hand, and the copy
+// drifted (dark accent #2fb3c4 against the site's #0f9bad, same hue two steps
+// lighter) with nothing comparing them. Documented in docs/DESIGN.md as one
+// palette in CSS, so the two files are read together here.
+func TestWebAccentIsTheSiteAccent(t *testing.T) {
+	site := siteTheme(t)
+	css := readRepoFile(t, filepath.Join(moduleRoot(t), "cmd", "gauntlet", "webassets", "app.css"))
+	webTheme := map[string][2]string{}
+	for _, m := range siteToken.FindAllStringSubmatch(css, -1) {
+		if prev, seen := webTheme[m[1]]; seen {
+			webTheme[m[1]] = [2]string{prev[0], m[2]}
+			continue
+		}
+		webTheme[m[1]] = [2]string{m[2], ""}
+	}
+	for _, name := range []string{"bg", "fg", "muted", "accent", "panel", "line"} {
+		want, ok := site[name]
+		if !ok {
+			t.Fatalf("the site declares no --%s to pin the web surface to", name)
+		}
+		got, ok := webTheme[name]
+		if !ok {
+			t.Errorf("app.css declares no --%s, so the web surface has left the site palette", name)
+			continue
+		}
+		if got != want {
+			t.Errorf("app.css --%s is %v, want the site's %v: one palette in CSS, not two", name, got, want)
+		}
+	}
+}
+
+// TestShippedReviewCountsMatchBundled pins every shipped "N specialized /
+// loops N review" claim to the bundled prompt count. The count drifted to 70
+// while 71 reviews shipped, and the README grid test pins the table but not
+// the prose numbers around it, so a new review silently falsified the header.
+func TestShippedReviewCountsMatchBundled(t *testing.T) {
+	prompts, err := filepath.Glob(filepath.Join(moduleRoot(t), "internal", "prompt", "prompts", "*-review.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strconv.Itoa(len(prompts))
+	claims := []struct{ path, needle string }{
+		{filepath.Join(moduleRoot(t), "README.md"), " specialized review prompts"},
+		{filepath.Join(moduleRoot(t), "README.md"), " review prompts over your repository"},
+		{filepath.Join(moduleRoot(t), "docs", "DESIGN.md"), " specialized review prompts"},
+		{filepath.Join(siteRoot(t), "index.html"), " specialized review prompts"},
+		{filepath.Join(siteRoot(t), "index.html"), " review prompts over your repository"},
+	}
+	re := regexp.MustCompile(`(\d+)`)
+	for _, c := range claims {
+		text := readRepoFile(t, c.path)
+		for _, line := range strings.Split(text, "\n") {
+			if !strings.Contains(line, c.needle) {
+				continue
+			}
+			m := re.FindString(line)
+			if m != want {
+				t.Errorf("%s: %q claims %s reviews, want %s (the bundled count)", c.path, strings.TrimSpace(line), m, want)
+			}
+		}
+	}
+}
+
 func TestSiteHueWrapsNegativeRed(t *testing.T) {
 	if got := siteHue("#ff00ff"); !(math.Abs(got-300) <= 1e-9) {
 		t.Errorf("siteHue(#ff00ff) = %v, want 300", got)

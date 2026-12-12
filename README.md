@@ -13,7 +13,7 @@
 </p>
 
 <p>
-  <em>Run your codebase through the gauntlet: 70 specialized review prompts,
+  <em>Run your codebase through the gauntlet: 71 specialized review prompts,
   dispatched to whichever AI coding agents you have installed, applying fixes
   directly to the working tree.</em>
 </p>
@@ -31,7 +31,7 @@
   </picture>
 </p>
 
-One binary loops 70 review prompts over your repository, hands each one
+One binary loops 71 review prompts over your repository, hands each one
 to an agent CLI you already have installed, and applies what it finds.
 
 - **Isolation when it runs in parallel.** `--jobs N` gives N persistent lane
