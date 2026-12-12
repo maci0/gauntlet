@@ -49,13 +49,18 @@ Refactor — only after green:
 - If available, use: the project's existing test runner (above) to produce the red and green evidence; no dedicated helper exists. Never install tools.
 
 For each finding include:
-- Title and severity: critical / high / medium / low
+- Title
+- Severity: critical / high / medium / low
+- Category (which numbered section above)
 - Location: production file and symbol, regression test file and test name
+- Confidence: confirmed / likely / potential
+- Recommendation (the smallest production fix, stated before the fix so a skipped candidate names what it would have changed)
 - Contract evidence, triggering input, expected result, and actual result
 - Red: command and observed assertion failure before the production edit
 - Green: smallest fix, command, and observed passing result
 - Refactor: what changed, if anything, and verification outcome
 - Relevant suite results, baseline failures, and remaining limitations
+- Estimated effort (the production fix and the regression test)
 
 Output format:
 
