@@ -162,7 +162,7 @@ UV_VERSION ?= 0.12.6
 # can install. The recipes below compare against them and warn on drift, and
 # TestScriptsToolPinsMatchCI keeps these lines and the workflow's in step.
 SHELLCHECK_VERSION ?= 0.11.0
-NODE_VERSION ?= v22.23.4
+NODE_VERSION ?= v22.23.5
 GOVULNCHECK_VERSION ?= v1.7.0
 # staticcheck is the Go half's linter the way ruff is the scripts half's: it
 # is fetched through `go run` at a pinned version, exactly as govulncheck
