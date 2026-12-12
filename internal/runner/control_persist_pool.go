@@ -24,7 +24,6 @@ type agentHandoff struct {
 	Cooldown         time.Time `json:"cooldown,omitzero"`
 	Weight           int       `json:"weight"`
 	Limit            int       `json:"limit,omitempty"`
-	Retries          int       `json:"retries"`
 	Budget           int       `json:"budget,omitempty"`
 	FailureThreshold int       `json:"failure_threshold,omitempty"`
 	OK               int       `json:"ok,omitempty"`
@@ -34,8 +33,8 @@ type agentHandoff struct {
 }
 
 type routeHandoff struct {
-	Prefer   string   `json:"prefer,omitempty"`
-	Pin      string   `json:"pin,omitempty"`
+	Prefer   []string `json:"prefer,omitempty"`
+	Pin      []string `json:"pin,omitempty"`
 	Exclude  []string `json:"exclude,omitempty"`
 	Fallback []string `json:"fallback,omitempty"`
 }
@@ -50,27 +49,33 @@ func (r *Runner) poolHandoff() poolHandoff {
 		h.Agents = append(h.Agents, agentHandoff{
 			ID: id, Model: a.spec.Model, Effort: a.spec.Effort, Mode: a.mode,
 			PauseUntil: a.pauseUntil, Cooldown: a.cooldown,
-			Weight: a.weight, Limit: a.limit, Retries: a.retries, Budget: a.budget,
+			Weight: a.weight, Limit: a.limit, Budget: a.budget,
 			FailureThreshold: a.failureThreshold, OK: a.ok, Failed: a.failed, Streak: a.streak, Tokens: a.tokens,
 		})
+	}
+	for _, saved := range r.unavailablePoolAgents {
+		if p.agents[saved.ID] == nil {
+			h.Agents = append(h.Agents, saved)
+		}
 	}
 	for name, route := range p.routes {
 		if h.Routes == nil {
 			h.Routes = make(map[string]routeHandoff)
 		}
-		h.Routes[name] = routeHandoff{route.prefer, route.pin, slices.Clone(route.exclude), slices.Clone(route.fallback)}
+		h.Routes[name] = routeHandoff{slices.Clone(route.prefer), slices.Clone(route.pin), slices.Clone(route.exclude), slices.Clone(route.fallback)}
 	}
 	return h
 }
 
 func (r *Runner) restorePool(h poolHandoff) {
-	if len(h.Agents) == 0 {
+	if len(h.Agents) == 0 && len(h.Routes) == 0 {
 		return
 	}
 	p := r.lockPool()
 	defer p.mu.Unlock()
 	now := r.now()
 	seen := make(map[string]bool, len(h.Agents))
+	order := make([]string, 0, len(p.order))
 	for _, saved := range h.Agents {
 		if seen[saved.ID] {
 			continue
@@ -78,12 +83,17 @@ func (r *Runner) restorePool(h poolHandoff) {
 		switch saved.Mode {
 		case "", "disabled", "draining", "removed", "paused":
 		default:
-			continue
+			saved.Mode = "disabled"
 		}
+		seen[saved.ID] = true
 		a := p.agents[saved.ID]
 		if a == nil {
 			spec, err := singleAgentSpec(saved.ID)
-			if err != nil || spec.Label() != saved.ID || r.addPoolAgent(p, saved.ID) != nil {
+			if err != nil || spec.Label() != saved.ID {
+				continue
+			}
+			if r.addPoolAgent(p, saved.ID) != nil {
+				r.unavailablePoolAgents = append(r.unavailablePoolAgents, saved)
 				continue
 			}
 			a = p.agents[saved.ID]
@@ -104,19 +114,12 @@ func (r *Runner) restorePool(h poolHandoff) {
 			a.cooldown = saved.Cooldown
 		}
 		a.weight, a.limit, a.budget = max(saved.Weight, 0), max(saved.Limit, 0), max(saved.Budget, 0)
-		a.retries = min(max(saved.Retries, 0), maxRetriesReruns)
 		a.failureThreshold = max(saved.FailureThreshold, 0)
 		a.ok, a.failed, a.tokens = max(saved.OK, 0), max(saved.Failed, 0), max(saved.Tokens, 0)
 		a.streak = min(max(saved.Streak, 0), a.failed)
-		seen[saved.ID] = true
+		order = append(order, saved.ID)
 	}
 	// Keep the sampling order, then append newly auto-detected agents.
-	order := make([]string, 0, len(p.order))
-	for _, saved := range h.Agents {
-		if seen[saved.ID] && !slices.Contains(order, saved.ID) {
-			order = append(order, saved.ID)
-		}
-	}
 	for _, id := range p.order {
 		if !seen[id] {
 			order = append(order, id)
@@ -127,20 +130,7 @@ func (r *Runner) restorePool(h poolHandoff) {
 		if name != "commit" && name != "conflict" && !r.allowedControlReview(name) {
 			continue
 		}
-		unknown := func(id string) bool { return p.agents[id] == nil }
-		if saved.Prefer != "" && unknown(saved.Prefer) {
-			saved.Prefer = ""
-		}
-		// Keep a pin when its agent is unavailable. Clearing it could route
-		// the review to an agent the operator did not authorize.
-		if saved.Pin != "" && unknown(saved.Pin) {
-			spec, err := singleAgentSpec(saved.Pin)
-			if err != nil || spec.Label() != saved.Pin {
-				continue
-			}
-		}
-		p.routes[name] = agentRoute{prefer: saved.Prefer, pin: saved.Pin,
-			exclude:  slices.DeleteFunc(slices.Clone(saved.Exclude), unknown),
-			fallback: slices.DeleteFunc(slices.Clone(saved.Fallback), unknown)}
+		// Missing IDs still constrain pins and exclusions if the pool changes.
+		p.routes[name] = agentRoute{slices.Clone(saved.Prefer), slices.Clone(saved.Pin), slices.Clone(saved.Exclude), slices.Clone(saved.Fallback)}
 	}
 }

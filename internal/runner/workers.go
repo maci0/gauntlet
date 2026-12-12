@@ -38,7 +38,7 @@ func (r *Runner) workerJobs() int {
 }
 
 func (r *Runner) workerJobsLocked() int {
-	if r.workers.jobs != 0 || r.workers.lanes != nil {
+	if r.workers.jobs != 0 || r.workers.lanes != nil || r.resumeWorkers != nil {
 		return r.workers.jobs
 	}
 	return max(r.cfg.Jobs, 1)
@@ -65,6 +65,13 @@ func (r *Runner) workerControl(c ControlCommand) error {
 		}
 		p.jobs = n
 		if p.lanes == nil {
+			if r.resumeWorkers != nil {
+				// Apply explicit changes to the staged slots before a checkpoint.
+				r.restoreWorkerSlotsLocked()
+				h := r.workersHandoffLocked()
+				r.resumeWorkers = &h
+				p.lanes = nil
+			}
 			return nil // Run applies this at the next in-place loop boundary.
 		}
 		p.resize(n)
