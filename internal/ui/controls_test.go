@@ -651,9 +651,8 @@ func TestControlsSwitchDirectoriesWithPendingMessages(t *testing.T) {
 	m := newModel(Config{
 		Dirs: dirs, Agents: []string{"same"},
 		Controls: func(dir string) ControlState {
-			return ControlState{ControlSnapshot: runner.ControlSnapshot{
-				Reviews: []runner.ControlRow{{ID: "shared-review", Weight: weights[dir], State: "enabled"}},
-			}}
+			return ControlState{
+				Reviews: []runner.ControlRow{{ID: "shared-review", Weight: weights[dir], State: "enabled"}}}
 		},
 		Control: func(dir string, cmd runner.ControlCommand) error {
 			if cmd.Action != "review-weight" || cmd.Target != "shared-review" {
