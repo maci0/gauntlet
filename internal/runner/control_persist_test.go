@@ -168,7 +168,7 @@ func TestControlHandoffKeepsPoolRestrictionsAndUnavailableAgents(t *testing.T) {
 	if next.pool.agents["claude"].mode != "disabled" || next.pool.agents["codex"].mode != "removed" {
 		t.Fatal("a disabled or removed agent rejoined the eligible pool")
 	}
-	if id, _, _ := next.pool.choose(1, time.Now(), "commit", nil, ""); id != "" {
+	if id, _, _ := next.pool.choose(1, time.Now(), "commit", nil, "", false); id != "" {
 		t.Fatalf("restored route unexpectedly chose %q", id)
 	}
 }
