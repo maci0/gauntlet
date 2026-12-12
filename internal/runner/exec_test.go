@@ -373,16 +373,16 @@ func TestRunProcPumpsEndWhenAGrandchildHoldsThePipe(t *testing.T) {
 	// deferred closes must still evict the reads parked on our ends: without
 	// that, both pump goroutines outlive runProc by as long as the escapee
 	// lives, one pair per such review.
-	if _, err := exec.LookPath("setsid"); err != nil {
-		t.Fatal("setsid is required to simulate a detached grandchild: a skipped gate reads as a passed pump-leak check")
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Fatal("perl is required to simulate a detached grandchild: a skipped gate reads as a passed pump-leak check")
 	}
 	oldDrain := getDrainGrace()
 	setDrainGrace(250 * time.Millisecond)
 	t.Cleanup(func() { setDrainGrace(oldDrain) })
 
-	// setsid -f forks immediately, so the sleeping grandchild is in a session
+	// detachSleep forks immediately, so the sleeping grandchild is in a session
 	// of its own while the direct child stays killable by the group SIGTERM.
-	bin := fakeAgent(t, t.TempDir(), "agent", "setsid -f sleep 20\nexec sleep 20\n")
+	bin := fakeAgent(t, t.TempDir(), "agent", detachSleep+"\nexec sleep 20\n")
 
 	before := runtime.NumGoroutine()
 	res := runProc(context.Background(), procOpts{
@@ -407,15 +407,15 @@ func TestRunProcPumpsEndWhenAGrandchildHoldsThePipe(t *testing.T) {
 // running past drainGrace. Output is keyed by agent, so a line published after
 // runProc returns is attributed to whatever that agent starts next.
 func TestRunProcDoesNotSinkAfterReturn(t *testing.T) {
-	if _, err := exec.LookPath("setsid"); err != nil {
-		t.Fatal("setsid is required to simulate a detached grandchild: a skipped gate reads as a passed pump-leak check")
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Fatal("perl is required to simulate a detached grandchild: a skipped gate reads as a passed pump-leak check")
 	}
 	oldDrain := getDrainGrace()
 	setDrainGrace(100 * time.Millisecond)
 	t.Cleanup(func() { setDrainGrace(oldDrain) })
 
 	bin := fakeAgent(t, t.TempDir(), "agent",
-		"setsid -f sleep 20\n"+
+		detachSleep+"\n"+
 			"while true; do echo tick; done\n")
 
 	var seen, late atomic.Int64
@@ -819,3 +819,8 @@ func TestStreamFeedJoinsReasoningFragmentsIntoLines(t *testing.T) {
 		t.Fatalf("thinking lines = %q, want %q", thinking, want)
 	}
 }
+
+// detachSleep is `setsid -f sleep 20` for a shell script: the parent returns
+// at once and the sleeper runs in a session of its own. macOS has no setsid
+// binary, and perl ships on both supported platforms.
+const detachSleep = `perl -MPOSIX -e 'fork and exit; POSIX::setsid(); exec @ARGV' sleep 20`
