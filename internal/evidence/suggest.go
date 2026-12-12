@@ -1607,6 +1607,29 @@ func listTree(ctx context.Context, root string) ([]string, *gitx.Repo, error) {
 		return paths, repo, nil
 	}
 	var out []string
+	// root is Clean (scan cleans it), so every walked path is root or
+	// root+"/"+rel: the relative path is a prefix cut, not filepath.Rel
+	// per entry -- Rel Cleans both paths and walks components per call,
+	// paid once per file and directory on a fallback walk that can
+	// reach scanMaxFiles entries. Depth follows the same cut: count
+	// separators in rel and stop counting past the cap, so a deep
+	// branch prunes without scanning the whole tail. rel keeps native
+	// separators; scan's consumers slash it via nfcPath/foldKey where
+	// needed, as they already did for the git listing's '/'-paths (on
+	// the only platforms this tool runs, Linux/macOS, they coincide).
+	prefix := root + "/"
+	if root == "/" {
+		prefix = root
+	}
+	depthOver := func(rel string) bool {
+		depth := 1
+		for i := 0; i < len(rel) && depth <= scanMaxDepth; i++ {
+			if rel[i] == filepath.Separator {
+				depth++
+			}
+		}
+		return depth > scanMaxDepth
+	}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -1620,16 +1643,13 @@ func listTree(ctx context.Context, root string) ([]string, *gitx.Repo, error) {
 			}
 			return nil // an unreadable corner says nothing; keep walking
 		}
-		rel, relErr := filepath.Rel(root, p)
-		if relErr != nil {
-			return nil
-		}
+		rel := strings.TrimPrefix(p, prefix)
 		if d.IsDir() {
 			if p != root {
 				if skipDir(d.Name()) {
 					return fs.SkipDir
 				}
-				if strings.Count(filepath.ToSlash(rel), "/")+1 > scanMaxDepth {
+				if depthOver(rel) {
 					return fs.SkipDir
 				}
 			}
