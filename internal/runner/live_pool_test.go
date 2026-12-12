@@ -229,24 +229,157 @@ func TestLivePoolBudgetReroutesLaterReviews(t *testing.T) {
 	}
 }
 
-func TestLivePoolGracefulStopWakesAPausedRoute(t *testing.T) {
+func TestLivePoolShutdownWakesCapacityWaits(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop func(*Runner)
+	}{
+		{"stop", (*Runner).RequestStop},
+		{"finish", (*Runner).RequestFinish},
+		{"token budget", func(r *Runner) {
+			r.st.addTokens(1, 0)
+			r.progress()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := &Runner{cfg: Config{Agents: []agent.Spec{{Tool: "claude"}}, TokenBudget: 1}, st: &Stats{}}
+				poolCommand(t, r, "agent-limit", "claude", "1")
+				lease, err := r.acquireAgent(t.Context(), "commit", nil, "", false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer r.releaseAgent(&lease, procResult{}, 0, false)
+				got := make(chan error, 1)
+				go func() {
+					_, err := r.acquireAgent(t.Context(), "conflict", nil, "", false)
+					got <- err
+				}()
+				synctest.Wait()
+				tc.stop(r)
+				select {
+				case err := <-got:
+					if !errors.Is(err, errPoolStopped) {
+						t.Fatalf("acquire after shutdown = %v", err)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("shutdown did not wake the agent pool")
+				}
+			})
+		})
+	}
+}
+
+func TestLivePoolResetRestoresStartupPolicyAndKeepsUsage(t *testing.T) {
+	claude := agent.Spec{Tool: "claude", Model: "opus", Effort: "high"}
+	codex := agent.Spec{Tool: "codex"}
+	bin := fakeAgent(t, t.TempDir(), "gemini", "exit 0")
+	r := &Runner{cfg: Config{
+		Agents: []agent.Spec{claude, claude, codex},
+		Bin:    map[string]string{"gemini": bin},
+	}}
+	id := claude.Label()
+	poolCommand(t, r, "agent-weight", id, "7")
+	poolCommand(t, r, "agent-limit", id, "2")
+	poolCommand(t, r, "agent-model", id, "sonnet")
+	poolCommand(t, r, "agent-effort", id, "low")
+	poolCommand(t, r, "agent-pin", "commit", id)
+	lease, err := r.acquireAgent(t.Context(), "commit", nil, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolCommand(t, r, "agent-pause", id, "5m")
+	poolCommand(t, r, "agent-budget", id, "10")
+	poolCommand(t, r, "agent-failure-threshold", id, "2")
+	poolCommand(t, r, "agent-remove", "codex", "")
+	poolCommand(t, r, "agent-add", "", "gemini")
+	poolCommand(t, r, "agent-pin", "conflict", "gemini")
+	added, err := r.acquireAgent(t.Context(), "conflict", nil, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r.resetAgentPool()
+	r.resetAgentPool()
+	rows := r.agentRows()
+	if len(rows) != 3 || rows[0].Label != id || rows[0].Weight != 2 || rows[0].Limit != 0 ||
+		rows[0].Busy != 1 || rows[0].State != poolEnabled || rows[0].Detail != "n/a tokens" ||
+		rows[1].ID != "codex" || rows[1].State != poolEnabled ||
+		rows[2].ID != "gemini" || rows[2].State != "removed" || rows[2].Busy != 1 {
+		t.Fatalf("reset rows = %+v", rows)
+	}
+	if lease.spec.Model != "sonnet" || lease.spec.Effort != "low" {
+		t.Fatalf("reset changed the active lease: %+v", lease)
+	}
+	next, err := r.acquireAgent(t.Context(), "commit", map[string]bool{id: true}, "", false)
+	if err != nil || next.id != "codex" {
+		t.Fatalf("reset route selected %q: %v", next.id, err)
+	}
+	r.releaseAgent(&next, procResult{}, 0, false)
+	r.releaseAgent(&lease, procResult{}, 11, false)
+	r.releaseAgent(&added, procResult{ExitCode: 1}, 12, false)
+	r.resetAgentPool()
+	rows = r.agentRows()
+	if len(rows) != 2 || rows[0].Busy != 0 || rows[0].OK != 1 || rows[0].Detail != "11 tokens" {
+		t.Fatalf("settled rows = %+v", rows)
+	}
+	poolCommand(t, r, "agent-add", "", "gemini")
+	if row := r.agentRows()[2]; row.Busy != 0 || row.Failed != 1 || row.Detail != "12 tokens" {
+		t.Fatalf("re-added row = %+v", row)
+	}
+}
+
+func TestLivePoolFallbackSkipsDisabledAndDrainedAgents(t *testing.T) {
+	r := &Runner{cfg: Config{Agents: []agent.Spec{
+		{Tool: "claude"}, {Tool: "codex"}, {Tool: "gemini"}, {Tool: "qwen"},
+	}}}
+	poolCommand(t, r, "agent-pin", "conflict", "claude")
+	poolCommand(t, r, "agent-fallback", "conflict", "codex,gemini,qwen")
+	poolCommand(t, r, "agent-disable", "codex", "")
+	poolCommand(t, r, "agent-drain", "gemini", "")
+	exclude := map[string]bool{"claude": true}
+	lease, err := r.acquireAgent(t.Context(), "conflict", exclude, "", false)
+	if err != nil || lease.id != "qwen" {
+		t.Fatalf("fallback selected %q: %v", lease.id, err)
+	}
+	r.releaseAgent(&lease, procResult{}, 0, false)
+	exclude["qwen"] = true
+	if _, err := r.acquireAgent(t.Context(), "conflict", exclude, "", false); err == nil {
+		t.Fatal("fallback accepted a disabled or drained row")
+	}
+}
+
+func TestLivePoolResetWakesPausedRoute(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := &Runner{cfg: Config{Agents: []agent.Spec{{Tool: "claude"}}}}
 		poolCommand(t, r, "agent-pause", "claude", "")
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
 		got := make(chan error, 1)
 		go func() {
-			_, err := r.acquireAgent(t.Context(), "commit", nil, "", false)
+			lease, err := r.acquireAgent(ctx, "commit", nil, "", false)
+			r.releaseAgent(&lease, procResult{}, 0, false)
 			got <- err
 		}()
 		synctest.Wait()
-		r.RequestFinish()
-		select {
-		case err := <-got:
-			if !errors.Is(err, errPoolStopped) {
-				t.Fatalf("acquire after graceful finish = %v", err)
-			}
-		case <-time.After(time.Second):
-			t.Fatal("graceful finish did not wake the agent pool")
+		r.resetAgentPool()
+		if err := <-got; err != nil {
+			t.Fatalf("reset did not wake the paused route: %v", err)
+		}
+	})
+}
+
+func TestLivePoolRuntimeEndsCleanupWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &Runner{
+			cfg: Config{Agents: []agent.Spec{{Tool: "claude"}}, Runtime: time.Second},
+			st:  &Stats{Start: time.Now()},
+		}
+		poolCommand(t, r, "agent-pause", "claude", "")
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		if _, err := r.acquireAgent(ctx, "commit", nil, "", false); !errors.Is(err, errPoolStopped) {
+			t.Fatalf("cleanup waiting past runtime: %v", err)
 		}
 	})
 }

@@ -59,17 +59,38 @@ func (r *Runner) lockPool() *livePool {
 		p.agents = make(map[string]*poolAgent)
 		p.routes = make(map[string]agentRoute)
 		p.changed = make(chan struct{})
-		for _, spec := range r.cfg.Agents {
-			id := spec.Label()
-			if p.agents[id] == nil {
-				p.order = append(p.order, id)
-				p.agents[id] = &poolAgent{spec: spec, bin: r.cfg.Bin[spec.Tool], weight: 1}
-			} else {
-				p.agents[id].weight++
-			}
-		}
+		p.restore(r.cfg.Agents, r.cfg.Bin)
 	}
 	return p
+}
+
+// restore keeps retired rows addressable until their leases settle.
+func (p *livePool) restore(specs []agent.Spec, bins map[string]string) {
+	clear(p.routes)
+	for _, a := range p.agents {
+		*a = poolAgent{spec: a.spec, bin: a.bin, mode: "removed", weight: 1,
+			busy: a.busy, ok: a.ok, failed: a.failed, tokens: a.tokens}
+	}
+	for _, spec := range specs {
+		id := spec.Label()
+		a := p.agents[id]
+		if a == nil {
+			a = &poolAgent{mode: "removed"}
+			p.agents[id] = a
+			p.order = append(p.order, id)
+		}
+		if a.mode == "removed" {
+			a.spec, a.bin, a.mode, a.weight = spec, bins[spec.Tool], "", 0
+		}
+		a.weight++
+	}
+}
+
+func (r *Runner) resetAgentPool() {
+	p := r.lockPool()
+	defer p.mu.Unlock()
+	p.restore(r.cfg.Agents, r.cfg.Bin)
+	p.wake()
 }
 
 func (p *livePool) wake() {
@@ -345,7 +366,8 @@ func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[str
 			return agentLease{}, err
 		}
 		now := r.now()
-		if waited && (r.soft.Load() || r.finish.Load() || (review && r.budgetExhausted() != "")) {
+		stopping := r.soft.Load() || r.finish.Load()
+		if (stopping && (waited || review)) || (waited && r.budgetExhausted() != "") {
 			return agentLease{}, errPoolStopped
 		}
 		p := r.lockPool()
@@ -364,10 +386,10 @@ func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[str
 		}
 		changed := p.changed
 		p.mu.Unlock()
-		if r.soft.Load() || r.finish.Load() {
+		if r.soft.Load() || r.finish.Load() || r.budgetExhausted() != "" {
 			return agentLease{}, errPoolStopped
 		}
-		if review && r.cfg.Runtime > 0 {
+		if r.cfg.Runtime > 0 {
 			deadline := r.st.Start.Add(r.cfg.Runtime)
 			if !now.Before(deadline) {
 				return agentLease{}, errPoolStopped

@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
 )
@@ -58,5 +59,24 @@ func TestWaitControlUnblocksPausedDispatch(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestLiveResetRestoresLaunchSettings(t *testing.T) {
+	cfg := seedConfig(t, []string{"code-review"}, []agent.Spec{{Tool: "claude"}}, 1)
+	cfg.Timeout = time.Minute
+	r, err := New(t.Context(), cfg, NewBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyReviewControl(t, r, "pause", "", "")
+	applyReviewControl(t, r, "review-weight", "code-review", "4")
+	applyReviewControl(t, r, "agent-disable", "claude", "")
+	applyReviewControl(t, r, "jobs", "", "3")
+	applyReviewControl(t, r, "timeout", "", "2m")
+	applyReviewControl(t, r, "reset", "", "")
+	if r.live.paused || r.weightLocked("code-review") != 1 || r.workerJobs() != 1 ||
+		r.liveLimits().timeout != cfg.Timeout || r.agentRows()[0].State != poolEnabled {
+		t.Fatalf("reset left overrides: %+v", r.Controls())
 	}
 }

@@ -103,8 +103,8 @@ func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, start str
 	spentTokens, overBudget := cap.spent()
 	poolSpent, overPoolBudget := poolCap.spent()
 	tokens := max(pr.Usage.Reported(), spentTokens, poolSpent, 0)
-	r.releaseAgent(lease, pr, tokens, overBudget || overPoolBudget)
 	r.st.addTokens(tokens, max(pr.Usage.Thinking, 0))
+	r.releaseAgent(lease, pr, tokens, overBudget || overPoolBudget)
 	if overBudget {
 		r.log("OVER BUDGET: %s stopped after spending %d tokens, the run's whole budget (%d)",
 			start, spentTokens, r.cfg.TokenBudget)

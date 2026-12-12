@@ -418,14 +418,14 @@ func (r *Runner) runLane(ctx context.Context, wt *gitx.Worktree, lane int) {
 // returns false, having started nothing, when lanes cannot be set up and the
 // run should go on in place instead.
 func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
-	if r.cfg.Jobs < 2 {
+	next := nextLoopNo(r.Loops())
+	if r.cfg.Jobs < 2 || next > 1 {
 		if err := r.prepareWorktreeMode(ctx); err != nil {
 			r.log("Cannot switch to parallel workers: %v", err)
 			return false
 		}
 	}
 	defer r.repo.CleanWorktreeRoot()
-	next := nextLoopNo(r.Loops())
 	base, err := r.repo.Tip(ctx, r.jobsBase(ctx))
 	if err != nil {
 		if r.cfg.JobsTarget != "" {
@@ -463,12 +463,18 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 		lanes[i] = wt
 	}
 	r.pendingMu.Lock()
+	desired := r.workerJobsLocked()
+	if r.cfg.Jobs < 2 && desired == 1 {
+		r.pendingMu.Unlock()
+		r.removeLanes(ctx, lanes)
+		return false
+	}
 	r.roll = newRolling()
 	r.live.lanes = true
 	r.roll.next = next
 	p := &r.workers
 	p.wake = make(chan struct{})
-	p.jobs = r.workerJobsLocked()
+	p.jobs = desired
 	p.lanes = make([]liveWorker, jobs)
 	p.shared = jobs != r.cfg.Jobs || p.jobs != jobs
 	for i := range lanes {
