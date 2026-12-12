@@ -98,6 +98,14 @@ export UV_PYTHON
 export UV_INDEX_URL="https://pypi.org/simple"
 export UV_DEFAULT_INDEX=""
 export PIP_INDEX_URL=""
+# The same two closes the Makefile makes for its uvx fetches: an ambient
+# UV_EXTRA_INDEX_URL adds a second index beside the pinned one where the
+# pinned rich could resolve from either, and UV_INDEX_STRATEGY picks which
+# index wins. Empty is uv's own no-extra-index spelling; first-index is its
+# default strategy (uv parses an empty value as an error, so there is no
+# empty close).
+export UV_EXTRA_INDEX_URL=""
+export UV_INDEX_STRATEGY="first-index"
 
 # Walk up to the module root rather than assuming where this script sits.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -177,6 +177,15 @@ export GORACE
 # `gcc`/`g++`/`gccgo`), so closing them changes no shipped build; the
 # GOENV=off pin above already refuses these from the `go env` file, and
 # these exports refuse them from the environment, which outranks the file.
+# The CGO flag sets are the same door with a second spelling: the race and
+# coverage builds link through cgo (the shipped builds pin CGO_ENABLED=0,
+# where the values never reach a compiler), so an exported CGO_CFLAGS
+# (`-O0`, `-fno-stack-protector`, a hardening flag dropped or added) or
+# CGO_LDFLAGS silently compiles the tested binary with flags no recipe
+# names, and no `go version -m` line records them. Empty is each setting's
+# own default (`-O2 -g`), so closing them changes no build this tree
+# already runs; GOENV=off above already refuses them from the `go env`
+# file, and these exports refuse them from the environment.
 override GOCACHEPROG :=
 export GOCACHEPROG
 override GOTMPDIR :=
@@ -187,6 +196,14 @@ override CXX :=
 export CXX
 override GCCGO :=
 export GCCGO
+override CGO_CFLAGS :=
+export CGO_CFLAGS
+override CGO_CXXFLAGS :=
+export CGO_CXXFLAGS
+override CGO_FFLAGS :=
+export CGO_FFLAGS
+override CGO_LDFLAGS :=
+export CGO_LDFLAGS
 # Reading an agent's own session transcript is on by default: it lives in
 # toktop, costs one pure-Go dependency, and is the only source of counts for
 # agents that print none. `sqlite` is on for the same reason: crush and
@@ -995,7 +1012,7 @@ staticcheck: ## run every staticcheck check under $(TAGS)
 			exit 1; \
 		fi; \
 		rm -f "$$probe"
-	GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= GO111MODULE=on GOROOT= $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -checks=all $(GOTAGS) ./...
+	env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= GO111MODULE=on GOROOT= GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -checks=all $(GOTAGS) ./...
 
 # go.mod carries the supply chain and go.sum the hashes, and nothing else
 # reads either: -mod=readonly stops a build from rewriting them, and the
@@ -1386,7 +1403,7 @@ vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs
 			exit 1; \
 		fi; \
 		rm -f "$$probe"
-	GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= GO111MODULE=on GOROOT= $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(GOTAGS) ./...
+	env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= GO111MODULE=on GOROOT= GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(GOTAGS) ./...
 
 # The published site is the one deploy this tree ships, and it had no
 # make target at all: a maintainer ran an unpinned wrangler from PATH with
