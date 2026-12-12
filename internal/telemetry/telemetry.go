@@ -502,7 +502,12 @@ func (t *Telemetry) Start(now func() time.Time, warn func(string)) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /metrics", t.serveMetricsHostFenced)
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: exportTimeout}
+	// ReadTimeout/WriteTimeout bound a scrape that never finishes sending
+	// or reading the exposition: ReadHeaderTimeout alone leaves a client
+	// holding the connection (and the handler goroutine) open indefinitely
+	// after its headers. The exposition is one in-memory string, so both
+	// bounds are the export timeout the OTLP client already uses.
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: exportTimeout, ReadTimeout: exportTimeout, WriteTimeout: exportTimeout, IdleTimeout: exportTimeout}
 	t.mu.Lock()
 	t.server = server
 	t.mu.Unlock()

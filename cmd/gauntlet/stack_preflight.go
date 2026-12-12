@@ -78,7 +78,9 @@ func cleanupSnapshots(runs []*dirRun) {
 		if err := d.snapshot.Remove(context.Background()); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: cannot remove snapshot worktree %s: %v\n", d.snapshot.Dir, err)
 		} else if d.repo != nil {
-			d.repo.CleanWorktreeRoot()
+			if err := d.repo.CleanWorktreeRoot(); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
+			}
 		}
 	}
 }

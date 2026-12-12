@@ -1106,14 +1106,14 @@ func (r *Repo) DeleteBranchesMatching(ctx context.Context, pattern string) error
 	if r == nil || !Available() {
 		return nil
 	}
-	r.PruneWorktrees(ctx)
+	pruneErr := r.PruneWorktrees(ctx)
 	names, err := r.listBranchesMatching(ctx, pattern)
 	if err != nil {
-		return fmt.Errorf("list branches matching %s: %w", pattern, err)
+		return errors.Join(pruneErr, fmt.Errorf("list branches matching %s: %w", pattern, err))
 	}
 
 	if len(names) == 0 {
-		return nil
+		return pruneErr
 	}
 	// One process for the whole sweep: a cancelled `--jobs` run leaves a branch
 	// per lane, and a fork and an exec per branch is the dominant cost of
@@ -1123,7 +1123,7 @@ func (r *Repo) DeleteBranchesMatching(ctx context.Context, pattern string) error
 	_, err = r.run(ctx, gitNormal, append([]string{"branch", "-D", "--"}, names...)...)
 	r.wtMu.Unlock()
 	if err == nil {
-		return nil
+		return pruneErr
 	}
 	// A batch that failed does not say which branch, or which of them are still
 	// there: `git branch -D` deletes the branches it can and exits nonzero on
@@ -1153,6 +1153,9 @@ func (r *Repo) DeleteBranchesMatching(ctx context.Context, pattern string) error
 			failed = append(failed, err)
 		}
 	}
+	if pruneErr != nil {
+		failed = append([]error{pruneErr}, failed...)
+	}
 	return errors.Join(failed...)
 }
 
@@ -1180,13 +1183,13 @@ func (r *Repo) DeleteMergedBranchesMatching(ctx context.Context, pattern string)
 	if r == nil || !Available() {
 		return 0, nil
 	}
-	r.PruneWorktrees(ctx)
+	pruneErr := r.PruneWorktrees(ctx)
 	names, err := r.listBranchesMatching(ctx, pattern)
 	if err != nil {
-		return 0, fmt.Errorf("list branches matching %s: %w", pattern, err)
+		return 0, errors.Join(pruneErr, fmt.Errorf("list branches matching %s: %w", pattern, err))
 	}
 	if len(names) == 0 {
-		return 0, nil
+		return 0, pruneErr
 	}
 	r.wtMu.Lock()
 	// The status is not an error to report: -d exits nonzero for every
@@ -1196,7 +1199,7 @@ func (r *Repo) DeleteMergedBranchesMatching(ctx context.Context, pattern string)
 	r.wtMu.Unlock()
 	left, err := r.listBranchesMatching(ctx, pattern)
 	if err != nil {
-		return 0, fmt.Errorf("list branches matching %s: %w", pattern, err)
+		return 0, errors.Join(pruneErr, fmt.Errorf("list branches matching %s: %w", pattern, err))
 	}
 	// The re-list is not a subset of names: a branch matching the pattern
 	// created between the two listings (another process cutting its own
@@ -1213,7 +1216,7 @@ func (r *Repo) DeleteMergedBranchesMatching(ctx context.Context, pattern string)
 			deleted++
 		}
 	}
-	return deleted, nil
+	return deleted, pruneErr
 }
 
 // listBranchesMatching is `branch --list` over the pattern, one name per
@@ -1228,14 +1231,21 @@ func (r *Repo) listBranchesMatching(ctx context.Context, pattern string) ([]stri
 }
 
 // PruneWorktrees clears bookkeeping for checkouts that no longer exist, which
-// is what a killed run leaves behind.
-func (r *Repo) PruneWorktrees(ctx context.Context) {
+// is what a killed run leaves behind. Its failure is returned rather than
+// dropped: a sweep that prunes first so a branch is not rejected as
+// "checked out" in a vanished worktree must say when that prune failed,
+// because the branches it then cannot delete are stranded by it, not by
+// themselves.
+func (r *Repo) PruneWorktrees(ctx context.Context) error {
 	if r == nil || !Available() {
-		return
+		return nil
 	}
 	r.wtMu.Lock()
 	defer r.wtMu.Unlock()
-	_, _ = r.run(ctx, gitNormal, "worktree", "prune")
+	if _, err := r.run(ctx, gitNormal, "worktree", "prune"); err != nil {
+		return fmt.Errorf("prune worktrees: %w", err)
+	}
+	return nil
 }
 
 // SweepWorktreeRoot removes the checkout directories an interrupted run left
@@ -1324,14 +1334,29 @@ func isEmptyDir(dir string) (bool, error) {
 
 // CleanWorktreeRoot removes the per-review checkout directory when nothing is
 // left in it, so a finished run leaves no trace in the reviewed tree.
-// os.Remove on a non-empty directory fails, which is the intended guard.
-func (r *Repo) CleanWorktreeRoot() {
+// os.Remove on a non-empty directory fails, which is the intended guard, so
+// that refusal is not an error: the root holding checkouts is the state the
+// sweep at the next startup names. An empty root that still cannot be
+// removed is returned, because nothing names it and a silently surviving
+// empty root reads as a finished sweep.
+func (r *Repo) CleanWorktreeRoot() error {
 	if r == nil {
-		return
+		return nil
 	}
 	root := r.worktreeRootDir()
-	_ = os.Remove(root)
+	if err := os.Remove(root); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if empty, lerr := isEmptyDir(root); lerr == nil && empty {
+			return fmt.Errorf("cannot remove the empty worktree root %s: %w", root, err)
+		}
+		return nil
+	}
+	// The parent went with the root only if it held nothing else; a parent
+	// that still holds the run's state is supposed to be there.
 	_ = os.Remove(filepath.Dir(root))
+	return nil
 }
 
 // BranchSlug keeps a review name safe for a git ref.

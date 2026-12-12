@@ -470,7 +470,11 @@ func (r *Runner) Run(ctx context.Context) {
 		r.bus.Publish(Event{Kind: EvRunEnd, Dir: r.cfg.Dir, Loop: r.Loops()})
 	}()
 	if r.cfg.StackedPRs {
-		defer r.repo.CleanWorktreeRoot()
+		defer func() {
+			if err := r.repo.CleanWorktreeRoot(); err != nil {
+				r.log("Cannot clean the worktree root: %v", err)
+			}
+		}()
 	}
 	if r.cfg.JobsTarget != "" {
 		defer func() {
