@@ -18,11 +18,19 @@ the tree. `TestNoAccidentalPublicPackages` guards this boundary.
 
 A behavior narrowing that is not a removal (a value now refused, a default
 that changed, a channel or status a consumer reads) is marked `**Breaking:**`
-in its bullet and gated to a major like a removal; the semver check refuses
-the mark in a 1.x minor or patch and flags it while it sits in Unreleased,
-so a staged narrowing cannot rename into a minor unnoticed. Historical
-exceptions are named where they shipped (1.0.1, 1.0.2, 1.12.2, 1.45.0,
-1.52.1) rather than rewritten.
+in its bullet. The semver check refuses that mark in a 1.x minor or patch
+and flags it while it sits in Unreleased, so a staged narrowing cannot
+rename into a minor unnoticed; a release that carries one must be the
+major. The refinements this file has shipped in minors since 1.0.1 --
+enforcing a documented promise a value already violated (`--paths`
+relative-only, a malformed `--jobs` the parser refused), refusing input
+that was silently dropped, misdecoded, or followed to a credentialed
+redirect, and aligning a status with its sibling route -- carry no mark:
+nothing that worked to its documented contract breaks, and callers that
+relied on the undocumented behavior meet a named refusal instead of a
+silent wrong answer. Everything else a narrowing touches is marked.
+Historical exceptions are named where they shipped (1.0.1, 1.0.2, 1.12.2,
+1.45.0, 1.52.1) rather than rewritten.
 
 Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 `internal/prompt/contract_test.go` (reviews and sets), and
@@ -32,7 +40,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Changed
 
-- Seven bundled reviews (code, doc, error, minimalism, perf, sec, slop) now carry the `## Applicability` output section the rest of the set carries, `slop-review` and `uislop-review` state their severity weighting on the shared critical-to-low scale instead of a divergent low/medium-only scale, `test-review` now fences red-first discipline to `tdd-review` (its deferral was one-sided), `deps-review` owns Chart.yaml pinned-version health while `helm-review` keeps the wiring, and `idempotency-review` fences Helm hook Job re-run safety against `helm-review`'s wiring ownership: the same findings, the same prompts, with the output template and the territory lines now uniform across the set.
+- Seven bundled reviews (code, doc, error, minimalism, perf, sec, slop) now carry the `## Applicability` output section the rest of the set carries, `slop-review` and `uislop-review` state their severity weighting on the shared critical-to-low scale instead of a divergent low/medium-only scale, `test-review` now fences red-first discipline to `tdd-review` (its deferral was one-sided), `deps-review` owns Chart.yaml pinned-version health while `helm-review` keeps the wiring, and `idempotency-review` fences Helm hook Job re-run safety against `helm-review`'s wiring ownership: the same findings, the same prompts, with the output template and the territory lines now uniform across the set. `memory-review` likewise gains its fix order, finding template, and output sections (data layout and peak memory first, a workload trace before any edit) and `tdd-review` its category, confidence, recommendation, and effort lines, and `prompt-review` and `doc-review` align their loader-skip lists and output sections with the loader: same findings, same prompts, uniform templates.
 - The Biome configuration now names its recommended preset (`preset: "recommended"`, the non-deprecated spelling) instead of relying on Biome's implicit default, and drops a files-exclusion for a path the tree does not carry: `make check-web` reads the same rule set on every Biome version that still supports the preset, and a future change to that default is a visible config edit rather than a silent widening or narrowing of what CI blocks on. The analysis-scope test now also holds every tracked CSS, HTML, JSON, and SVG file under Biome's includes glob, so a new web file cannot ship unlinted.
 - The web header now pairs its wordmark with the blade mark and the live-run badge reads the one `--radius` corner instead of a round dot, so the browser surface carries the same motif and corner decision as the terminal and the site. The web wordmark already read in the mark teal (`--accent`) rather than the default foreground, as the terminal and site wordmarks already do, and the site's header-to-screenshot gap and first section heading now carry their own margins instead of the screenshot's, so the first heading sits tight to what follows it.
 - The dashboard's filtered feed now extends its cached view by the one new line per push instead of rescanning every retained line on the next frame, and journal listing compares hex run-id tails in place instead of allocating a lowered copy of both tails per comparison: same drawn output and ordering, less per-line and per-sort work on long runs and large journal trees.
@@ -44,7 +52,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   The `gauntlet web` favicon is the same blade mark the site ships, not a
   separate line drawing of it. The site's share card names its image and
   carries the same title, description, and image on the Twitter card.
-- The browser Configure document carries each review's full text only on its first group occurrence (name-only stubs after) and no longer repeats the version or the set names the screen never reads, and the Configure page fetches its meta, config, and live state together instead of in turn: the document drops from about 210 KB to 125 KB raw (63 KB to 41 KB gzipped) before the reviews render.
+- The browser Configure document carries each review's full text only on its first group occurrence (name-only stubs after) and no longer repeats the version or the set names the screen never reads, and the schema document (`gauntlet schema`) likewise drops its declared-but-never-populated `cursor_arg` and `cursor_field` pagination fields, and the Configure page fetches its meta, config, and live state together instead of in turn: the document drops from about 210 KB to 125 KB raw (63 KB to 41 KB gzipped) before the reviews render.
 - The README status badges load lazily, so their two third-party requests no longer compete with the header on first paint.
 - The `gauntlet web` shell loads its agent-logo table asynchronously instead of queued ahead of the app script, so the app starts without waiting for marks it only paints after the config fetch (marks drawn before the table lands show the drawn fallback and swap to the vendor SVG when it arrives, and a failed table leaves the fallback), and the Run panel's review list no longer rebuilds in full on every render tick while the panel is hidden behind Configure.
 
