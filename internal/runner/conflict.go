@@ -280,8 +280,8 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 	}
 	spec := r.pickAgent("conflict", nil)
 	timeout := conflictTimeout
-	if r.cfg.Timeout > 0 {
-		timeout = min(r.cfg.Timeout, conflictTimeout)
+	if live := r.liveLimits().timeout; live > 0 {
+		timeout = min(live, conflictTimeout)
 	}
 	// Build the prompt once: ConflictPrompt re-runs ConflictNamed (a
 	// Sanitize per path) and re-joins the rule text, and the launch below

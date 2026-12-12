@@ -186,6 +186,7 @@ func (r *Runner) order(loopNo int) []string {
 	if n := r.cfg.MaxReviews; n > 0 && n < len(order) {
 		order = order[:n]
 	}
+	r.prioritizeReviews(order)
 	return order
 }
 
@@ -352,11 +353,20 @@ func (r *Runner) sleep(ctx context.Context, d time.Duration) bool { return r.bus
 // hot reload's predecessor included, so a ceiling survives the exec that
 // reloads the run. Both are checked before a loop and before a review is taken.
 func (r *Runner) budgetExhausted() string {
-	if r.cfg.Runtime > 0 && r.now().Sub(r.st.Start) >= r.cfg.Runtime {
+	limits := r.liveLimits()
+	if limits.runtime > 0 && r.now().Sub(r.st.Start) >= limits.runtime {
 		return "Runtime"
 	}
-	if r.cfg.TokenBudget > 0 && r.st.Tokens() >= r.cfg.TokenBudget {
+	if limits.tokens > 0 && r.st.Tokens() >= limits.tokens {
 		return "Token"
+	}
+	if limits.cost > 0 {
+		r.settings.mu.Lock()
+		spent := r.settings.cost
+		r.settings.mu.Unlock()
+		if spent >= limits.cost {
+			return "Cost"
+		}
 	}
 	return ""
 }
@@ -374,7 +384,7 @@ func (r *Runner) budgetExhausted() string {
 // the chain is the part of the run that spends the most of it in the least
 // wall time.
 func (r *Runner) windowSpent(ctx context.Context) bool {
-	if ctx.Err() != nil || r.budgetExhausted() != "" {
+	if ctx.Err() != nil || r.budgetStop.Load() || r.budgetExhausted() != "" {
 		return true
 	}
 	r.checkUsageLimit(ctx)

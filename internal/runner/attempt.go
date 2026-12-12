@@ -203,7 +203,21 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, review st
 }
 
 // runReview dispatches one review to one agent. wt is nil for in-place runs.
-func (r *Runner) runReview(ctx context.Context, review string, loopNo, laneIdx int, wt *gitx.Worktree) Result {
+func (r *Runner) runReview(ctx context.Context, review string, loopNo, laneIdx int, wt *gitx.Worktree) (res Result) {
+	start, reason := r.policyReviewStart(ctx, review, loopNo, laneIdx, wt)
+	if reason != "" {
+		lane := ""
+		if wt != nil {
+			lane = wt.Branch
+		}
+		res := Result{Review: review, ExitCode: -1, Status: StatusSkipped, Detail: reason}
+		r.logReview(loopNo, laneIdx, review, "Skipped: %s (%s)", review, reason)
+		r.publishReviewEnd(res, loopNo, start.state.prompt, lane, 1)
+		return res
+	}
+	if start.repo != nil {
+		defer func() { r.policyReviewDone(ctx, start, res, laneIdx, wt) }()
+	}
 	var snap gitx.Snapshot
 	if wt == nil && r.repo != nil && r.mayRetry() && gitx.Available() {
 		var err error
@@ -218,7 +232,7 @@ func (r *Runner) runReview(ctx context.Context, review string, loopNo, laneIdx i
 // mayRetry reports whether a failed launch or nonzero exit can run again:
 // either another attempt on the same agent, or a different agent in the pool.
 func (r *Runner) mayRetry() bool {
-	return r.cfg.Retries > 0 || len(r.cfg.Agents) > 1
+	return r.liveLimits().retries > 0 || len(r.cfg.Agents) > 1
 }
 
 // shouldResume reports whether this launch may resume the spec's previous
@@ -282,13 +296,14 @@ func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneI
 	// review runs in a different directory anyway.
 	resume, mayResume := r.shouldResume(spec, wt)
 
-	text := prompt.Compose(body, r.cfg.Timeout, review, r.cfg.Yolo, r.toolsFor(review), r.scopeFor(laneIdx, wt), r.cfg.AppendInstruction)
+	timeout := r.liveLimits().timeout
+	text := prompt.Compose(body, timeout, review, r.cfg.Yolo, r.toolsFor(review), r.reviewScope(review, laneIdx, wt), r.cfg.AppendInstruction)
 	argv, err := agent.BuildCmd(spec, text, agent.BuildOpts{
 		Context:  ctx,
 		Continue: resume,
 		Binary:   r.cfg.Bin[spec.Tool],
 		Stream:   r.cfg.Stream,
-		Timeout:  r.cfg.Timeout,
+		Timeout:  timeout,
 		Dir:      dir,
 		Now:      r.bus.Clock(),
 	})
@@ -310,7 +325,7 @@ func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneI
 		origin = " [project]"
 	}
 	r.logReview(loopNo, laneIdx, review, "Running %s%s with %s (timeout %s)", review, origin, spec.Label(),
-		humanize.Duration(r.cfg.Timeout))
+		humanize.Duration(timeout))
 	var spanID string
 	var traceEnv []string
 	if r.cfg.TraceChild != nil {
@@ -338,7 +353,7 @@ func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneI
 	// check has already been passed by the time the figure arrives.
 	reviewCtx, stopReview := context.WithCancel(ctx)
 	defer stopReview()
-	cap := newReviewCap(r.cfg.TokenBudget, stopReview)
+	cap := r.liveReviewCap(stopReview)
 
 	usage := r.watchUsage(reviewCtx, spec, dir, review, loopNo, start, cap.reading)
 	defer usage.halt()
@@ -354,7 +369,7 @@ func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneI
 		ACPRequireResume: mayResume,
 		Argv:             argv,
 		Dir:              dir,
-		Timeout:          r.cfg.Timeout,
+		Timeout:          timeout,
 		Raw:              r.cfg.Raw,
 		MaxLinesPerSec:   outputRateLimit,
 		Now:              r.now,
@@ -367,6 +382,7 @@ func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneI
 		Stream:   r.cfg.Stream,
 		Env:      traceEnv,
 	}, spec, text, resume, acpResume))
+	r.recordCost(pr.CostUSD)
 	tokens, thinking := usage.settle()
 	res.Elapsed = max(r.now().Sub(start), 0)
 	res.ExitCode = pr.ExitCode
@@ -408,7 +424,7 @@ func (r *Runner) runReviewSnap(ctx context.Context, review string, loopNo, laneI
 		res.Status = StatusInterrupted
 		r.forgetSession(spec)
 	case pr.TimedOut:
-		r.logReview(loopNo, laneIdx, review, "TIMEOUT: %s (%s) after %s", review, label, humanize.Duration(r.cfg.Timeout))
+		r.logReview(loopNo, laneIdx, review, "TIMEOUT: %s (%s) after %s", review, label, humanize.Duration(timeout))
 		res.Status = StatusTimeout
 		r.forgetSession(spec)
 	case pr.Err != nil:
@@ -686,25 +702,33 @@ func (r *Runner) retrySnapCall(ctx context.Context, review, note string, termina
 	if ctx.Err() != nil || r.budgetExhausted() != "" {
 		return Result{}, false
 	}
-	if attempt < r.cfg.Retries && (terminal || terminalAgentFailure(note)) {
+	retries := r.liveLimits().retries
+	if attempt < retries && (terminal || terminalAgentFailure(note)) {
 		// Say it rather than skip silently: an operator reading the log has to
 		// be able to tell a decision from a bug.
 		r.logReview(loopNo, laneIdx, review, "Not retrying %s with %s: it stopped for a reason another attempt cannot clear (%s)",
 			review, failed.Label(), note)
-		attempt = r.cfg.Retries
+		attempt, retries = retries, 0
 	}
-	if attempt < r.cfg.Retries {
+	if attempt < retries {
 		delay := r.backoff(review, attempt)
 		r.logReview(loopNo, laneIdx, review, "Retrying %s with %s in %s (attempt %d of %d)", review, failed.Label(),
-			humanize.Duration(delay), saturatingAdd(attempt, 2), saturatingAdd(r.cfg.Retries, 1))
+			humanize.Duration(delay), saturatingAdd(attempt, 2), saturatingAdd(retries, 1))
 		if !r.sleep(ctx, delay) || r.windowSpent(ctx) {
 			return Result{}, false
 		}
-		if !r.resetForRetrySnap(ctx, review, loopNo, laneIdx, wt, snap) {
-			return Result{}, false
+		if attempt < r.liveLimits().retries {
+			if !r.resetForRetrySnap(ctx, review, loopNo, laneIdx, wt, snap) {
+				return Result{}, false
+			}
+			return r.runReviewSnap(ctx, review, loopNo, laneIdx, wt, exclude, firstAttempt, saturatingAdd(attempt, 1), snap), true
 		}
-		return r.runReviewSnap(ctx, review, loopNo, laneIdx, wt, exclude, firstAttempt, saturatingAdd(attempt, 1), snap), true
 	}
+	return r.fallbackReview(ctx, review, loopNo, laneIdx, wt, snap, exclude, failed, firstAttempt, attempt)
+}
+
+func (r *Runner) fallbackReview(ctx context.Context, review string, loopNo, laneIdx int, wt *gitx.Worktree, snap gitx.Snapshot,
+	exclude map[agent.Spec]bool, failed agent.Spec, firstAttempt, attempt int) (Result, bool) {
 	next := map[agent.Spec]bool{failed: true}
 	for k := range exclude {
 		next[k] = true
@@ -727,7 +751,10 @@ func (r *Runner) retrySnapCall(ctx context.Context, review, note string, termina
 
 func (r *Runner) retryWithDifferentAgentSnap(ctx context.Context, review string, loopNo, laneIdx int,
 	wt *gitx.Worktree, snap gitx.Snapshot, exclude map[agent.Spec]bool, failed agent.Spec, firstAttempt, attempt int) (Result, bool) {
-	return r.retrySnapCall(ctx, review, "", false, loopNo, laneIdx, wt, snap, exclude, failed, firstAttempt, max(attempt, r.cfg.Retries))
+	if ctx.Err() != nil || r.budgetExhausted() != "" {
+		return Result{}, false
+	}
+	return r.fallbackReview(ctx, review, loopNo, laneIdx, wt, snap, exclude, failed, firstAttempt, max(attempt, r.liveLimits().retries))
 }
 
 func (r *Runner) resetForRetrySnap(ctx context.Context, review string, loopNo, laneIdx int, wt *gitx.Worktree, snap gitx.Snapshot) bool {

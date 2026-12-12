@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -145,6 +146,7 @@ type procResult struct {
 	TimedOut bool
 	Canceled bool
 	Usage    agent.Usage
+	CostUSD  *float64
 	// Subject is the commit subject the agent printed for its change, empty
 	// when it printed none.
 	Subject string
@@ -533,6 +535,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	}
 
 	var sinkMu sync.Mutex
+	var costUSD *float64 // written only by the stdout pump and read after its join
 	pump := func(name string, r io.Reader) {
 		norm := normalize.New(normalize.Config{
 			MaxLinesPerSec: o.MaxLinesPerSec,
@@ -559,6 +562,11 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		// decoder that joins them into lines for its own stream.
 		var dec streamjson.Decoder
 		handle := func(line string) {
+			if name == "stdout" && o.Tool == "claude" && o.Stream && o.ACPPrompt == nil {
+				if cost := claudeResultCost(line); cost != nil {
+					costUSD = cost
+				}
+			}
 			// In stream mode the agent emits JSON events, which carry usage and
 			// separate reasoning from visible output. A line that is not JSON
 			// (a warning, a crash) still goes through text normalization, so
@@ -761,8 +769,26 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	streamMu.Lock()
 	res.StreamErr = streamErr
 	streamMu.Unlock()
+	res.CostUSD = costUSD
 	res.ACPSession = acpSessionID
 	return res
+}
+
+func claudeResultCost(line string) *float64 {
+	if !strings.Contains(line, `"total_cost_usd"`) {
+		return nil
+	}
+	var result struct {
+		Type string   `json:"type"`
+		USD  *float64 `json:"total_cost_usd"`
+	}
+	if err := json.Unmarshal([]byte(line), &result); err != nil || result.Type != "result" || result.USD == nil {
+		return nil
+	}
+	if _, ok := reportedCost(*result.USD); !ok {
+		return nil
+	}
+	return result.USD
 }
 
 // containsFoldASCII reports whether needle (lowercase ASCII) occurs in
