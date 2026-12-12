@@ -9,12 +9,12 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/normalize"
 )
 
@@ -271,7 +271,9 @@ func (s *liveSettings) costRows(keys []string) []ControlRow {
 			keys = append(keys, key)
 		}
 	}
-	slices.Sort(keys)
+	// These rows are read in the settings tab, so collation order, as
+	// every other reader-facing name list orders (see fuzzy.Sort).
+	fuzzy.Sort(keys)
 	rows := make([]ControlRow, 0, len(keys))
 	for _, key := range keys {
 		detail := "tokens:INPUT,OUTPUT USD per million, flat:USD per launch, or off"

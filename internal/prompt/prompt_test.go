@@ -1569,6 +1569,12 @@ func TestSignalsAreParsedStrictly(t *testing.T) {
 			[]string{"ext:.zig", "name:build.zig", "path:src/plugins", "mark:comptime"}},
 		{"case and spacing do not matter", "Signals:  EXT:.ZIG ,name:Build.zig\n",
 			[]string{"ext:.zig", "name:build.zig"}},
+		// The decomposed capital I (NFD of İ) folds to plain i, as the
+		// composed spelling does under evidence.foldKey. Without the
+		// pre-lowercase composition this kept its combining dot and
+		// never matched a file named with the composed capital.
+		{"decomposed capital folds like the composed one", "Signals: name:I\u0307.go, mark:\u0130\n",
+			[]string{"name:i.go", "mark:i"}},
 		{"unknown kinds are dropped", "Signals: ext:.zig, tool:zig, :x, name:\n", []string{"ext:.zig"}},
 		{"structure in a value is dropped", "Signals: mark:rm -rf /, ext:.zig\n", []string{"ext:.zig"}},
 		{"an oversized value is dropped", "Signals: name:" + strings.Repeat("a", 41) + ", ext:.zig\n",

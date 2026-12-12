@@ -60,6 +60,28 @@ func TestValidCostKeyCountsCodePoints(t *testing.T) {
 	}
 }
 
+// Cost rows are read in the settings tab, so they order by collation like
+// every other reader-facing name list: byte order put "Zebra" ahead of
+// "apple" and every non-ASCII key after every ASCII one.
+func TestCostRowsOrderByCollation(t *testing.T) {
+	s := &liveSettings{costRates: map[string]costRate{
+		"Zebra:model":     {Mode: "flat"},
+		"apple:model":     {Mode: "flat"},
+		"\u00c4hre:model": {Mode: "flat"},
+	}}
+	rows := s.costRows(nil)
+	if len(rows) != 3 {
+		t.Fatalf("costRows = %d rows, want 3", len(rows))
+	}
+	got := []string{rows[0].ID, rows[1].ID, rows[2].ID}
+	want := []string{"cost-rate:\u00c4hre:model", "cost-rate:apple:model", "cost-rate:Zebra:model"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("costRows order = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestCostQuoteValidationAndOverflow(t *testing.T) {
 	for _, value := range []string{"flat:-0.1", "flat:NaN", "flat:1e-3", "flat:9223372036.854775808", "tokens:1", "tokens:1,2,3", "tokens:,0", "tokens:0,0.0000000001"} {
 		if _, ok := parseCostRate(value); ok {

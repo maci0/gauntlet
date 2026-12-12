@@ -24,6 +24,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- A `Signals:` value carrying the decomposed capital I (the NFD spelling of
+  `İ`) now matches the file `evidence.foldKey` stores it under: the signal
+  fold composed after lowercasing but not before, so `I` plus a combining
+  dot folded to `i` plus that dot while the composed spelling folded to
+  plain `i`, and a `name:`/`mark:` signal declared in one form never matched
+  a file named in the other. Cost-rate rows in the settings tab now order by
+  collation like every other reader-facing name list, instead of byte order
+  putting `Zebra` ahead of `apple`.
 - The token totals and the telemetry metric-interval bound now compile on 32-bit targets, restoring the earlier claim that the counters compile there: the runner converted `1<<40` and the telemetry bound as constants, which the compiler rejects where `int` is 32 bits even in a dead branch, so `linux/386` and `linux/arm` builds failed; both now convert variables, as the sibling packages already did.
 - A speed figure beside `-compiler=gccgo` (or any compiler other than the shipped `gc`) is now refused by the test, bench, and cover guards like every other build-changing flag, and a recorded non-`gc` compiler is named in the version build mode; a gccgo-timed figure previously passed the guards and read alike as a shipped `gc` figure beside the version.
 - The shipped `sbom.json` now carries its own hash line in `checksums.txt`, appended by `make artifacts` after the inventory is generated, so the release provenance attestation — which signs one statement per `checksums.txt` entry — binds the inventory to the binaries it describes instead of the document merely sitting beside the attested set. `gauntlet update` looks its asset up by name and is unaffected; `make repro` compares the longer list on both copies.
