@@ -95,6 +95,7 @@ var ReviewTools = map[string][]string{
 		"include-what-you-use", "tokei", "cloc"},
 	"o11y-review":    {"promtool", "otel-cli"},
 	"perf-review":    {"hyperfine", "perf", "heaptrack", "valgrind", "flamegraph", "bpftrace"},
+	"memory-review":  {"heaptrack", "valgrind", "perf"},
 	"webperf-review": {"lighthouse"},
 	"pkg-review": {"lintian", "rpmlint", "namcap", "hadolint", "dive", "shellcheck",
 		"desktop-file-validate", "appstream-util", "check-wheel-contents", "npm"},
