@@ -113,8 +113,10 @@ func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, start str
 		cap.reading(u.Reported())
 		poolCap.reading(u.Reported())
 	}
+	started := r.now()
 	pr := runProc(launchCtx, o)
 	r.recordCost(pr.CostUSD)
+	lease.elapsed = max(r.now().Sub(started), 0)
 	spentTokens, overBudget := cap.spent()
 	poolSpent, overPoolBudget := poolCap.spent()
 	tokens := max(pr.Usage.Reported(), spentTokens, poolSpent, 0)

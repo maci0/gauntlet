@@ -146,6 +146,7 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 		res.Ins, res.Del, res.HaveLines = ins, del, true
 	}
 
+	clearMerge := r.controlActivity.startMerge(review, wt.Branch)
 	r.mergeMu.Lock()
 	mr := r.mergeReview(context.WithoutCancel(ctx), wt.Branch, msg)
 	resolved := false
@@ -170,6 +171,7 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 		}
 	}
 	r.mergeMu.Unlock()
+	clearMerge()
 	for _, line := range held {
 		if line != "" {
 			r.logReview(loopNo, laneIdx, review, "%s", line)
@@ -434,6 +436,7 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 	r.recordCost(pr.CostUSD)
 	tokens, thinking := usage.settle()
 	res.Elapsed = max(r.now().Sub(start), 0)
+	lease.elapsed = res.Elapsed
 	res.ExitCode = pr.ExitCode
 	res.Subject = pr.Subject
 	res.FileNotes = pr.FileNotes
