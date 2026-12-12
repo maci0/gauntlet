@@ -98,25 +98,33 @@ every finish counts, whatever its outcome.
 
 ### Runtime controls
 
-Press `c` in a single-directory `--tui` run. Controls are read-only once the
-run begins finishing. Use `1` through `4` or `tab` and `shift+tab` to switch
-tabs. Move with `up` / `down` or `j` / `k`, filter with `/`, and press
-`enter` on a row to open its actions. `i` shows row details, `H` shows the last
-64 recorded control changes, and `?` lists shortcuts. Press `c` from the row
-list to return to the dashboard.
+Press `c` in a `--tui` run. Use `1` through `4` or `tab` and `shift+tab` to
+switch tabs. Move with `up` / `down` or `j` / `k`, filter with `/`, and press
+`enter` on a row to open its actions. `i` shows row details, `H` shows the
+last 64 recorded control changes, and `?` lists shortcuts. Press `c` from
+the row list to return to the dashboard.
+
+In a multi-directory run, use `[` and `]` to cycle through directories. The
+panel header shows the selected path and position, with a status of Loading,
+Running, Paused, Finishing, or Finished. Each directory has its own review
+schedule, agent pool and routes, worker count, settings, and action history.
+A finished directory is read-only while others can keep running. A
+dashboard-wide finish makes all controls read-only. The main dashboard
+continues to show run-wide totals.
 
 | Key | Tab | Scope |
 |---|---|---|
 | `1` | Reviews | Enable or disable a review, pause or resume it, change its weight, queue it once or next, skip one occurrence, retry its latest failure, or set split count or paths. |
 | `2` | Agents | Add, enable, disable, pause, resume, drain, or remove an agent. Set weight, concurrency limit, model, effort, token budget, or failure threshold. Set preferred, pinned, excluded, or fallback agents for a review, commit, or conflict resolution. |
-| `3` | Workers | Pause, resume, or drain an isolated worker, change the worker count, or press `f` to show only the selected lane's feed. On the dashboard, `esc` at the live edge restores all lanes. |
+| `3` | Workers | Pause, resume, or drain an isolated worker, change the worker count, or press `f` to show only the selected worker's feed. |
 | `4` | Settings | Control dispatch, run limits, and adaptive policies. Reset live overrides or export a command. |
 
 On the dashboard, `space` holds the feed in place while output collects and
-reviews keep running. In Settings, `p` pauses or resumes dispatch, including
-reviews waiting for an agent. Work already in flight can finish. For a shorter
-pause, select a review or agent, press `enter`, choose `pause`, and enter a
-duration such as `10m`. Leave it blank to pause until you resume.
+reviews keep running. In Settings, `p` pauses or resumes dispatch for the
+selected directory, including reviews waiting for an agent. Work already in
+flight can finish. To pause one review or agent, choose `pause` from its
+actions and enter a duration such as `10m`. Leave it blank to pause until
+you resume.
 
 In Reviews, press `g` to switch between individual reviews and sets such as
 `all`, `project`, and bundled sets. Press `enter` on a set to enable, disable,
@@ -148,9 +156,14 @@ worker. Stacked PRs keep their original layer order and reject worker controls.
 See [Parallel reviews](RUNS.md#parallel-reviews) and
 [Stacked pull requests](RUNS.md#stacked-pull-requests).
 
-To stop starting reviews immediately and finish the run, return to the
-dashboard and press `s`. Running reviews finish and the configured commit,
-publication, and merge steps complete before the run exits.
+Press `f` on a numbered worker to return to the dashboard with the feed
+filtered to that directory and lane. Changing the controls selection
+leaves the feed filter in place. Press `f` on the same worker again or
+`esc` at the dashboard's live edge to restore all lanes.
+
+To finish all directories, return to the dashboard and press `s`. New starts
+stop, running reviews finish, and the configured commit, publication, and
+merge steps complete before exit.
 
 #### Live settings
 
@@ -168,6 +181,11 @@ Select a Settings row and press `enter` to open its actions.
 | Reduce jobs under memory pressure | Temporarily halve the worker limit, rounded down to at least one, when the host reports memory pressure. |
 | Stop after unchanged loops | Stop after the specified number of consecutive completed loops leave the tree unchanged. Enter `0` to disable it. |
 
+With `--dirs`, each directory checks its own live limits. Elapsed time uses
+the shared run start, and the token limit reads the shared token total across
+all directories. Editing the token limit changes the selected directory's
+threshold against that total. Reported cost is tallied per directory.
+
 Hot reload and crash resume restore saved live controls along with the run's
 queue and results. A restored pause stays in effect until resumed or its timer
 expires. Agent routing restrictions survive even when a saved agent is
@@ -177,8 +195,9 @@ and preserves completed work, measured usage, and prior action history.
 Occurrences removed from the current queue stay removed.
 
 `copy command` sends a fresh-run command to a terminal that supports OSC 52
-clipboard writes. Both it and `save preset` reject recognized credentials,
-invalid characters, and live settings the CLI cannot reproduce, including:
+clipboard writes. Both it and `save preset` export the selected directory as
+a single `--dir` run. They reject recognized credentials, invalid characters,
+and live settings the CLI cannot reproduce, including:
 
 - Active run, review, agent, or worker pauses, agent cooldowns, queued
   one-time reviews, pending stacked skips or finish-loop requests, and

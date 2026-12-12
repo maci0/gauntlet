@@ -27,8 +27,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - `memory-review` checks data layout, access patterns, allocation churn,
   retained buffers and peak memory in `standard`, `frontend`, `backend`,
   `cpu-performance`, `3d-graphics` and `game-development`.
-- Press `c` in a single-directory dashboard run to change review scheduling
-  and sets, agent routing, worker count, budgets, and adaptive policies. See
+- Press `c` in the dashboard to change review scheduling and sets, agent
+  routing, worker count, budgets, and adaptive policies. With `--dirs`, use
+  `[` and `]` to select the directory to inspect, control, or export. See
   [Runtime controls](docs/CLI.md#runtime-controls).
 - Start from a saved dashboard configuration with `--preset NAME`.
 
