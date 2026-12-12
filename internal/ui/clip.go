@@ -110,6 +110,13 @@ func clipWords(s string, w int) string {
 // style on is an escape nobody can see, and one per clipped line is a write
 // spent on nothing.
 func clipNarrow(s string, w int) string {
+	out, _ := clipNarrowW(s, w)
+	return out
+}
+
+// clipNarrowW is clipNarrow beside the visible width of what it kept, so a
+// caller that pads the cut need not re-measure the same bytes a second walk.
+func clipNarrowW(s string, w int) (string, int) {
 	var b strings.Builder
 	b.Grow(len(s))
 	visible := 0
@@ -156,9 +163,9 @@ func clipNarrow(s string, w int) string {
 		return true
 	})
 	if done {
-		return out
+		return out, visible
 	}
-	return b.String()
+	return b.String(), visible
 }
 
 // escapeEnd returns the end of the ANSI escape sequence starting at i:

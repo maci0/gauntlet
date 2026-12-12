@@ -791,10 +791,10 @@ func paddedLines(content string, innerW, innerH int) []string {
 			ln, w = "", 0
 		case w > innerW:
 			// A cut lands on a cluster boundary, so it can come up short of
-			// innerW (two 2-cell glyphs do not fit in 5). The remainder is
-			// real, so the cut result is measured again before it is padded.
-			ln = clipNarrow(ln, innerW)
-			w = cellWidth(ln)
+			// innerW (two 2-cell glyphs do not fit in 5). clipNarrowW hands
+			// back the kept width the cut already counted, so the result
+			// is padded from that count, not a second walk over it.
+			ln, w = clipNarrowW(ln, innerW)
 		}
 		if gap := innerW - w; gap > 0 {
 			ln += spaces(gap)

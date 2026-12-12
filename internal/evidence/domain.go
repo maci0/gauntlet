@@ -287,8 +287,32 @@ var (
 // domainSignalsCode continues with that class plus digits. Scanning inline
 // avoids FindAllIndex's per-match allocation for a trivial byte class.
 func isDomainIdentStart(c byte) bool {
-	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_' || c == '$'
+	return domainIdentStartByte[c]
 }
+
+// domainIdentStartByte and domainIdentByte are the walk's two byte classes
+// as tables: the identifier walk tests every byte of every head (the
+// profile's flat cost), and a table lookup replaces the range chain the
+// compiler could not fold to one load. Built once at init.
+var domainIdentStartByte = func() (t [256]bool) {
+	for c := byte('A'); c <= 'Z'; c++ {
+		t[c] = true
+	}
+	for c := byte('a'); c <= 'z'; c++ {
+		t[c] = true
+	}
+	t['_'] = true
+	t['$'] = true
+	return t
+}()
+
+var domainIdentByte = func() (t [256]bool) {
+	t = domainIdentStartByte
+	for c := byte('0'); c <= '9'; c++ {
+		t[c] = true
+	}
+	return t
+}()
 
 // domainSignals supplements the import and API markers with model semantics.
 // Generic entity/repository/service names need a domain boundary and guarded
@@ -372,17 +396,16 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 	// package-level so ranging them allocates nothing.
 	var nameBuf, lowerBuf []byte
 	for start := 0; start < len(code); {
-		if !isDomainIdentStart(code[start]) {
+		if !domainIdentStartByte[code[start]] {
 			start++
 			continue
 		}
 		end := start + 1
-		for end < len(code) && (isDomainIdentStart(code[end]) || code[end] >= '0' && code[end] <= '9') {
+		for end < len(code) && domainIdentByte[code[end]] {
 			end++
 		}
-		id := [2]int{start, end}
+		rawBytes := code[start:end]
 		start = end
-		rawBytes := code[id[0]:id[1]]
 		// One fused pass builds nameBuf (lowercased, '_' dropped) -- the
 		// buffer every unconditional check reads -- instead of first
 		// lowercasing into lowerBuf and then re-walking it to filter:
@@ -435,7 +458,7 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 		// the head per identifier (the whole remainder after the last
 		// identifier, and a copy-free view but O(n) per id). Only the
 		// first non-space byte is ever read.
-		rest := code[id[1]:]
+		rest := code[start:]
 		for len(rest) > 0 && (rest[0] == ' ' || rest[0] == '\t' || rest[0] == '\n' || rest[0] == '\r' || rest[0] == '\v' || rest[0] == '\f') {
 			rest = rest[1:]
 		}
