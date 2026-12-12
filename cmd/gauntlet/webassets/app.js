@@ -183,6 +183,26 @@
     return Number.isNaN(n) ? fallback : n;
   }
 
+  // usageLimitValue reads the usage-limit field whole: empty or
+  // non-numeric (including a partial parse like "80abc", and an overflow
+  // to Infinity like "1e400") is no limit, 0. A finite out-of-range
+  // value is kept so the server names the 0..100 refusal.
+  function usageLimitValue() {
+    var raw = String(usageLimitEl.value).trim();
+    if (raw === "") {
+      return 0;
+    }
+    // Number reads hex ("0x50" as 80); the flag parser refuses that
+    // spelling, so it is no limit here rather than an argv the server
+    // must refuse.
+    var lower = raw.toLowerCase();
+    if (lower.indexOf("0x") === 0 || lower.indexOf("+0x") === 0 || lower.indexOf("-0x") === 0) {
+      return 0;
+    }
+    var n = Number(raw);
+    return Number.isFinite(n) ? n : 0;
+  }
+
   function splitTrimmed(value, sep) {
     var out = [];
     var parts = String(value == null ? "" : value).split(sep);
@@ -388,7 +408,15 @@
       keepRuns: keepRunsEl.value.trim() === "" ? null : parseIntOr(keepRunsEl.value, 0),
       semcode: semcodeEl.checked,
       usageCmd: usageCmdEl.value.trim(),
-      usageLimit: parseFloat(usageLimitEl.value) || 0,
+      // Full-string Number, not parseFloat: parseFloat("80abc") is 80 and
+      // parseFloat("1e400") is Infinity, which JSON serializes as null and
+      // the server then refuses with an unexplained 400. An empty or
+      // non-numeric field is no limit (0), as before; a negative or
+      // over-100 value passes through for the server's flag parser to
+      // name, matching --usage-limit's 0..100 range. Locale decimal comma
+      // is not converted: the field is type=number, so its value is the
+      // invariant spelling.
+      usageLimit: usageLimitValue(),
       logFile: logFileEl.value.trim(),
       quiet: quietEl.checked,
       raw: rawEl.checked,
@@ -1855,7 +1883,18 @@
         lu.liveTokens = ev.tokens || 0;
         var t = ev.ts ? Date.parse(ev.ts) : 0;
         if (t && lu.lastAt && t - lu.lastAt >= 500) {
-          lu.rate = Math.round((lu.liveTokens - lu.lastTokens) / ((t - lu.lastAt) / 1000));
+          // Only growth over the window is a rate: a smaller cumulative
+          // report (retry reset, replay) would round to a negative rate
+          // the cell reads as unmeasured anyway (rate > 0), yet it would
+          // stand as lu.rate until a later window overwrites it, and a
+          // non-finite delta (Infinity tokens) likewise. Keep the last
+          // measured rate, as the terminal lane does. Mirrors Ui sampleRate.
+          var delta = lu.liveTokens - lu.lastTokens;
+          if (delta > 0 && Number.isFinite(delta)) {
+            lu.rate = Math.round(delta / ((t - lu.lastAt) / 1000));
+          } else if (!Number.isFinite(lu.rate) || lu.rate < 0) {
+            lu.rate = 0;
+          }
         }
         if (t) {
           lu.lastTokens = lu.liveTokens;

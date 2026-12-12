@@ -24,6 +24,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- `gauntlet web` no longer reads a partial or non-finite usage-limit field
+  (`80abc`, `1e400`) as a percent, and a live token rate no longer goes
+  negative on a shrunken cumulative report.
 - The final run summary's `Failed` count now matches the failures it lists
   under it: fail, timeout, and launch failure. Merge conflicts and
   unrecognized outcomes keep their own rows, so `Passed`, `Failed`,
