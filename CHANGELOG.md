@@ -56,6 +56,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- On arm64 (Apple silicon, Linux arm64) elapsed times read back from the
+  journal, the run report, and the dashboard could land a nanosecond or two
+  off the duration the writer measured: the seconds-to-duration conversion
+  now rounds the product before rounding to the nanosecond.
 - The Makefile pins work under GNU make 3.81, the `/usr/bin/make` macOS
   ships: it read `override export X := v` as a variable named `export X`,
   so no pin reached a recipe and every test target stopped in
