@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -546,8 +547,8 @@ func TestACPProbesRunOncePerKey(t *testing.T) {
 // under UnixNano (both 6770648073709551616); the stamp is size, Unix
 // seconds, and nanosecond remainder instead. Asserted on the stamp
 // itself and, where the filesystem holds the stamps, end to end through
-// probeKey: ext4 here clamps pre-1901 to its floor, so the 1600 stamp
-// cannot be stored and the pair arrives equal.
+// probeKey: ext4 clamps 1600 to its 1901 floor, which still differs from
+// 2184, so the pair arrives apart on any filesystem that stores either.
 func TestProbeKeyDistinguishesOutOfRangeMtimes(t *testing.T) {
 	before := time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC)
 	after := time.Date(2184, 7, 20, 23, 34, 33, 709551616, time.UTC)
@@ -568,7 +569,11 @@ func TestProbeKeyDistinguishesOutOfRangeMtimes(t *testing.T) {
 		if err := os.WriteFile(bin, []byte(body), 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chtimes(bin, when, when); err != nil {
+		// os.Chtimes converts through UnixNano, which wraps 1600 onto the
+		// 2184 stamp before the filesystem sees it; set seconds and
+		// nanoseconds directly.
+		ts := syscall.Timespec{Sec: when.Unix(), Nsec: int64(when.Nanosecond())}
+		if err := syscall.UtimesNano(bin, []syscall.Timespec{ts, ts}); err != nil {
 			t.Fatal(err)
 		}
 		fi, err := os.Stat(bin)
