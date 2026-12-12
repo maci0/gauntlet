@@ -38,6 +38,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -723,7 +724,7 @@ func Open(runID string, now time.Time) (*Journal, error) {
 			return nil, err
 		}
 	}
-	w := &lineBuffer{f: f, buf: make([]byte, 0, journalBufferBytes)}
+	w := &lineBuffer{f: f.Write, buf: make([]byte, 0, journalBufferBytes)}
 	return &Journal{runID: runID, path: path, f: f, w: w}, nil
 }
 
@@ -736,9 +737,13 @@ const journalBufferBytes = 32 << 10
 // 32 KiB journal buffer cuts a long event in half and leaves the file ending
 // on something other than a newline: the run then reports as a journal cut
 // mid-line while it is still writing, and doctor sends the operator to re-take
-// an archive that was never short.
+// an archive that was never short. f is a write function rather than the file
+// itself so a test can land a partial write and fail the rest: a real file
+// that takes some bytes and refuses the remainder (a full disk, a quota) is
+// otherwise not reproducible in a test, and the bytes it took are exactly the
+// ones a retry must not write again.
 type lineBuffer struct {
-	f   *os.File
+	f   func([]byte) (int, error)
 	buf []byte
 	// wroteAt is the journal length after the last write a Flush synced,
 	// so a later Flush syncs only when bytes past it reached the file.
@@ -766,6 +771,11 @@ func (l *lineBuffer) Flush() error { return l.writeThrough(len(l.buf)) }
 // writeThrough writes the first n bytes of the buffer and keeps the rest. A
 // negative n holds every complete line, which is what the size-triggered write
 // wants: the tail belongs to a line the encoder has not finished.
+//
+// A write that lands part of its bytes and fails (a disk filling mid-flush)
+// reports how much it landed. Only those bytes leave the buffer: rewriting the
+// whole batch on the next flush would weld a second copy of the landed prefix
+// onto the file, a duplicate the append at the end cannot name as a retry.
 func (l *lineBuffer) writeThrough(n int) error {
 	if n < 0 {
 		n = bytes.LastIndexByte(l.buf, '\n') + 1
@@ -773,11 +783,21 @@ func (l *lineBuffer) writeThrough(n int) error {
 	if n == 0 {
 		return nil
 	}
-	if _, err := l.f.Write(l.buf[:n]); err != nil {
+	wrote, err := l.f(l.buf[:n])
+	if wrote < 0 || wrote > n {
+		err = errors.Join(err, fmt.Errorf("write returned %d for %d bytes", wrote, n))
+		wrote = 0
+	}
+	if wrote > 0 {
+		l.wroteAt += int64(wrote)
+		l.buf = l.buf[:copy(l.buf, l.buf[wrote:])]
+	}
+	if err != nil {
 		return err
 	}
-	l.wroteAt += int64(n)
-	l.buf = l.buf[:copy(l.buf, l.buf[n:])]
+	if wrote < n {
+		return io.ErrShortWrite
+	}
 	return nil
 }
 

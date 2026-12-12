@@ -360,6 +360,49 @@ func lastByte(b []byte) string {
 	return string(b[len(b)-1:])
 }
 
+// A flush retried after a partial write must not write the landed prefix a
+// second time. A disk that fills mid-flush lands the first bytes and refuses
+// the rest; the next flush (the size-triggered write and Close both retry
+// through the same buffer) starts from the landed end, so the file holds
+// each line once instead of a welded duplicate of its first half.
+func TestFlushRetryAfterPartialWriteDoesNotDuplicate(t *testing.T) {
+	var landed []byte
+	calls := 0
+	fail := errors.New("no space left on device")
+	lb := &lineBuffer{
+		buf: []byte("{\"ev\":\"one\"}\n{\"ev\":\"two\"}\n"),
+		f: func(p []byte) (int, error) {
+			calls++
+			if calls == 1 {
+				n := 5
+				landed = append(landed, p[:n]...)
+				return n, fail
+			}
+			landed = append(landed, p...)
+			return len(p), nil
+		},
+	}
+	if err := lb.Flush(); !errors.Is(err, fail) {
+		t.Fatalf("the partial write reported %v, want the landing refusal", err)
+	}
+	if lb.wroteAt != 5 {
+		t.Fatalf("the partial write recorded %d bytes landed, want 5", lb.wroteAt)
+	}
+	if err := lb.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	want := "{\"ev\":\"one\"}\n{\"ev\":\"two\"}\n"
+	if string(landed) != want {
+		t.Fatalf("the retried flush landed %q, want each line once", landed)
+	}
+	if lb.wroteAt != int64(len(want)) {
+		t.Fatalf("the retried flush recorded %d bytes landed, want %d", lb.wroteAt, len(want))
+	}
+	if len(lb.buf) != 0 {
+		t.Fatalf("the retried flush kept %q buffered", lb.buf)
+	}
+}
+
 // A journal that cannot be written must not still look complete: the first
 // write error survives to Close, which is where the run reports it.
 func TestWriteErrorSurvivesToClose(t *testing.T) {
