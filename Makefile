@@ -31,13 +31,21 @@ export GOTOOLCHAIN
 # GOROOT is resolved before the pin below, from the go binary itself, so the
 # pin exports that root rather than an assumption about it; see there. The
 # probe runs with GOROOT, GO111MODULE, GOEXPERIMENT, and GOFIPS140 already
-# cleared in its own shell environment (and GOENV=off), because an inherited
-# GOROOT=... is exactly the value being distrusted: `go env GOROOT` echoes a
-# set GOROOT verbatim, so an unguarded probe would resolve the caller's root
-# and pin it as if it were the toolchain's, an inherited GO111MODULE=off
-# would make the probe run in GOPATH mode and fail outright, and an inherited
-# GOFIPS140 makes `go env` itself fetch a FIPS module before answering.
-GO111MODULE_PINNED_GOROOT := $(shell env -u GOROOT -u GO111MODULE -u GOEXPERIMENT -u GOFIPS140 GOENV=off $(GO) env GOROOT 2>/dev/null)
+# cleared in its own shell environment (and GOENV=off, GOTOOLCHAIN=local),
+# because an inherited GOROOT=... is exactly the value being distrusted:
+# `go env GOROOT` echoes a set GOROOT verbatim, so an unguarded probe would
+# resolve the caller's root and pin it as if it were the toolchain's, an
+# inherited GO111MODULE=off would make the probe run in GOPATH mode and fail
+# outright, and an inherited GOFIPS140 makes `go env` itself fetch a FIPS
+# module before answering. GOTOOLCHAIN=local is named outright: the export
+# above does not reach a $(shell) probe at parse time (make exports only at
+# recipe time), so without it an old `go` on PATH with a newer toolchain
+# already in the module cache resolves GOROOT to the downloaded toolchain
+# while every recipe runs the old binary under GOTOOLCHAIN=local — `make
+# fmt` then formats with the new gofmt while `make vet` dies, and `make
+# doctor` misreports the installed version. Naming it keeps the probe, the
+# pinned GOROOT, and the recipes on the one toolchain on PATH.
+GO111MODULE_PINNED_GOROOT := $(shell env -u GOROOT -u GO111MODULE -u GOEXPERIMENT -u GOFIPS140 GOENV=off GOTOOLCHAIN=local $(GO) env GOROOT 2>/dev/null)
 # gofmt is the pinned toolchain's own, resolved from that same guarded root:
 # resolving it with a plain `$(GO) env GOROOT` before the pins echoed a
 # hostile GOROOT (environment or `go env` file) verbatim, so `make check`/
@@ -270,11 +278,17 @@ export PIP_INDEX_URL
 # and UV_INDEX_STRATEGY picks which index wins when several carry a
 # version. Closing the named index while leaving these open left the
 # same hole under a second name: same pinned tool version, resolved
-# against bytes a host chose. Empty is uv's own "no extra index, default
-# strategy" spelling, so the close changes no pinned fetch.
+# against bytes a host chose. UV_EXTRA_INDEX_URL is closed empty (uv's
+# own "no extra index" spelling). UV_INDEX_STRATEGY cannot be: uv parses
+# the environment value as its enum, so an empty value is a hard error
+# ("a value is required for '--index-strategy'") rather than the default,
+# on the pinned uv and newer alike. It is closed to first-index instead,
+# uv's own default strategy: with UV_INDEX_URL naming PyPI alone and no
+# extra index, first-index is the resolution the default already gives,
+# so the pin changes no fetch while still refusing a host-chosen strategy.
 override UV_EXTRA_INDEX_URL :=
 export UV_EXTRA_INDEX_URL
-override UV_INDEX_STRATEGY :=
+override UV_INDEX_STRATEGY := first-index
 export UV_INDEX_STRATEGY
 override npm_config_registry := https://registry.npmjs.org/
 export npm_config_registry
@@ -897,7 +911,7 @@ test-cgo:
 	}
 
 .PHONY: vet
-vet: | test-tmpdir
+vet: | toolchain-min test-tmpdir
 vet: ## run go vet
 	$(GO) vet $(GOTAGS) ./...
 
@@ -1017,6 +1031,7 @@ toolchain: ## fail unless the local Go release is the one release artifacts are 
 GOFILES = $(shell $(GO) list -mod=readonly -f '{{.Dir}}' ./...)
 
 .PHONY: fmt
+fmt: | toolchain-min
 fmt: ## rewrite all Go files with gofmt
 	@test -x "$(GOFMT)" || { echo "gofmt not found at $(GOFMT); install Go or set GOFMT to this toolchain's gofmt" >&2; exit 1; }
 	@test -n "$(GOFILES)" || { echo "go list returned no packages" >&2; exit 1; }

@@ -529,6 +529,13 @@ body.has-detail[data-mode="configure"] .stage {
   cursor: pointer;
   font-weight: 600;
   color: var(--accent);
+  /* WCAG 2.5.8 / 1.4.10: a details summary is a keyboard target, so it
+     owes the 24px floor the buttons carry. Folding the floor into this
+     rule (and the generic one below) keeps the intent without a
+     lower-specificity `details > summary` descending past it. */
+  min-height: 24px;
+  padding-block: 4px;
+  align-content: center;
 }
 .suggest > .hint,
 .suggest > .row {
@@ -613,6 +620,9 @@ body.has-detail[data-mode="configure"] .stage {
 .detail summary {
   cursor: pointer;
   font-weight: 600;
+  min-height: 24px;
+  padding-block: 4px;
+  align-content: center;
 }
 .detail-desc {
   margin-top: 8px;
@@ -1261,14 +1271,8 @@ button.primary:hover:not(:disabled) {
     scroll-behavior: auto !important;
   }
 }
-/* WCAG 2.5.8 / 1.4.10: a details summary is a keyboard target, so it owes
-   the 24px floor the buttons carry, and at 320 CSS px the suggester grid's
-   fixed columns would force horizontal scrolling instead of reflowing. */
-details > summary {
-  min-height: 24px;
-  padding-block: 4px;
-  align-content: center;
-}
+/* The 320px suggester-grid reflow below replaces fixed columns; the
+   summary floor itself lives with the summary rules above. */
 @media (max-width: 480px) {
   .suggest-list li {
     grid-template-columns: auto minmax(0, 1fr);

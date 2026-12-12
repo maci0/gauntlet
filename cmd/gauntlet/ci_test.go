@@ -655,11 +655,14 @@ func TestEveryJobClearsTheTokenItsProcessesInherit(t *testing.T) {
 // from, so the job verdict would depend on the runner image rather than
 // on this commit. The Makefile closes the same hole for make
 // check-scripts (UV_INDEX_URL named, UV_DEFAULT_INDEX, PIP_INDEX_URL,
-// UV_EXTRA_INDEX_URL, and UV_INDEX_STRATEGY emptied); this job carries
-// the same closes for its direct uvx steps. SHELLCHECK_OPTS and
-// NODE_OPTIONS are emptied alongside them, matching the Makefile close,
-// so an ambient --exclude cannot silence the direct shellcheck lint and
-// an ambient --require cannot inject into the direct `node --check`.
+// and UV_EXTRA_INDEX_URL emptied, UV_INDEX_STRATEGY pinned to
+// first-index); this job carries the same closes for its direct uvx
+// steps. UV_INDEX_STRATEGY is pinned rather than emptied because uv
+// parses the env value as its enum: "" is a hard error, not the default.
+// SHELLCHECK_OPTS and NODE_OPTIONS are emptied alongside them, matching
+// the Makefile close, so an ambient --exclude cannot silence the direct
+// shellcheck lint and an ambient --require cannot inject into the direct
+// `node --check`.
 func TestScriptsJobPinsTheIndexItsToolsResolveFrom(t *testing.T) {
 	jobs := workflowJobs(workflowText(t, "ci.yml"))
 	block, ok := jobs["scripts"]
@@ -671,7 +674,7 @@ func TestScriptsJobPinsTheIndexItsToolsResolveFrom(t *testing.T) {
 		"UV_DEFAULT_INDEX: \"\"",
 		"PIP_INDEX_URL: \"\"",
 		"UV_EXTRA_INDEX_URL: \"\"",
-		"UV_INDEX_STRATEGY: \"\"",
+		"UV_INDEX_STRATEGY: \"first-index\"",
 		"SHELLCHECK_OPTS: \"\"",
 		"NODE_OPTIONS: \"\"",
 	} {

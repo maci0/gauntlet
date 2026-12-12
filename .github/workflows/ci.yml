@@ -243,9 +243,10 @@ jobs:
       # resolve from, so a runner rollout could serve them from elsewhere
       # with no code change. The closes mirror the Makefile's for
       # `make check-scripts`: UV_INDEX_URL names PyPI, UV_EXTRA_INDEX_URL
-      # and UV_INDEX_STRATEGY are empty (uv's no-extra-index, default
-      # strategy spellings), and UV_DEFAULT_INDEX and PIP_INDEX_URL are
-      # empty. UV_CONFIG_FILE is not set here: the Makefile names an empty
+      # is empty (uv's no-extra-index spelling), UV_INDEX_STRATEGY is
+      # first-index (uv's default; an empty env value is a hard parse
+      # error, not the default), and UV_DEFAULT_INDEX and PIP_INDEX_URL
+      # are empty. UV_CONFIG_FILE is not set here: the Makefile names an empty
       # file test-tmpdir creates, and setup-uv caching reads the runner
       # config; the named index variables are uv's own, so an ambient
       # uv.toml index entry loses to them by precedence. SHELLCHECK_OPTS
@@ -257,7 +258,7 @@ jobs:
       UV_DEFAULT_INDEX: ""
       PIP_INDEX_URL: ""
       UV_EXTRA_INDEX_URL: ""
-      UV_INDEX_STRATEGY: ""
+      UV_INDEX_STRATEGY: "first-index"
       SHELLCHECK_OPTS: ""
       NODE_OPTIONS: ""
     steps:

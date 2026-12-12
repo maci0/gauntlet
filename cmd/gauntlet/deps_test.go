@@ -872,6 +872,14 @@ func analysisCommand(line string) (string, bool) {
 		if strings.Contains(trimmed[:i], "$(") && strings.Contains(cmd, "--version") {
 			continue
 		}
+		// A bare version record (`shellcheck --version | grep '^version:'`
+		// on the macOS leg) likewise runs no check: it records which tool
+		// the runner image carries so a brew rollout floats unrecorded
+		// otherwise. The command is the version probe itself, with no
+		// target file after it, so it is not analysis either.
+		if cmd == "shellcheck --version | grep '^version:'" || strings.HasSuffix(cmd, "--version") && !strings.Contains(cmd, "check ") {
+			continue
+		}
 		// A stamped step folds the status into `rc` (`cmd || rc=$?`): the
 		// suffix is the stamp's, not the check's, so it is trimmed before
 		// the command is compared against check-scripts.

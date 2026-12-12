@@ -1923,7 +1923,9 @@
         : "No results or errors yet. Show All to see every line.";
       liveFeedEmptyEl.hidden = false;
     } else if (shown === 0) {
-      liveFeedEmptyEl.textContent = live.running ? "No agent output yet." : "No agent output this run.";
+      liveFeedEmptyEl.textContent = live.running
+        ? "No agent output yet."
+        : "No agent output this run.";
       liveFeedEmptyEl.hidden = false;
     } else {
       liveFeedEmptyEl.hidden = true;
@@ -2819,7 +2821,7 @@
     var launchKey =
       window.crypto && crypto.randomUUID
         ? crypto.randomUUID()
-        : "launch-" + Date.now() + "-" + Math.random().toString(36).slice(2);
+        : `launch-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     apiFetch("/api/v1/runs", {
       method: "POST",
       headers: {

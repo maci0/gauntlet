@@ -5,6 +5,7 @@ package gauntlethome
 
 import (
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 )
@@ -49,9 +50,7 @@ func TestSweepDueEvictsTheOldestMarkerAtTheCap(t *testing.T) {
 	}
 	sweepSeen.Lock()
 	got := make(map[string]time.Time, len(sweepSeen.last))
-	for k, v := range sweepSeen.last {
-		got[k] = v
-	}
+	maps.Copy(got, sweepSeen.last)
 	sweepSeen.Unlock()
 	if len(got) != sweepSeenMax {
 		t.Errorf("after eviction: %d markers, want the cap %d (unbounded growth)", len(got), sweepSeenMax)

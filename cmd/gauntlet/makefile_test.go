@@ -387,10 +387,17 @@ func TestMakefileExportsBuildEnvironment(t *testing.T) {
 			t.Errorf("%s in a recipe environment: %q, want %q", key, env, want)
 		}
 	}
-	for _, key := range []string{"GOCACHEPROG", "GOTMPDIR", "CC", "CXX", "GCCGO", "UV_EXTRA_INDEX_URL", "UV_INDEX_STRATEGY", "SHELLCHECK_OPTS"} {
+	for _, key := range []string{"GOCACHEPROG", "GOTMPDIR", "CC", "CXX", "GCCGO", "UV_EXTRA_INDEX_URL", "SHELLCHECK_OPTS"} {
 		if env := got[key]; env != "" {
 			t.Errorf("%s in a recipe environment: %q, want \"\": an exported value names the cache program, temp dir, C compiler, or extra index the pinned build must not use", key, env)
 		}
+	}
+	// UV_INDEX_STRATEGY is the one close that cannot be empty: uv parses
+	// the env value as its enum, so "" is a hard error rather than the
+	// default. It is pinned to first-index, uv's own default, which with
+	// UV_INDEX_URL naming PyPI alone resolves exactly as the default did.
+	if env := got["UV_INDEX_STRATEGY"]; env != "first-index" {
+		t.Errorf("UV_INDEX_STRATEGY in a recipe environment: %q, want \"first-index\": an empty value fails uvx outright and a host-chosen strategy resolves the pinned tools from the wrong index", env)
 	}
 	if env := got["GOROOT"]; env == "" || env == "/nonexistent/goroot" {
 		t.Fatalf("GOROOT in a recipe environment: %q, want the toolchain's own root (resolved from the go binary, never the caller's)", env)
@@ -613,6 +620,21 @@ func TestMakefileFmtWithSpacedToolchainPath(t *testing.T) {
 	source := filepath.Join(dir, "sample.go")
 	if err := os.WriteFile(source, []byte("package sample\nvar value=1\n"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	// `make fmt` runs the toolchain-min preflight, which reads the minimum
+	// from go.mod in the working directory; the scratch tree has none, so
+	// it stands in with the module root's own go line.
+	minimum, err := os.ReadFile(filepath.Join(moduleRoot(t), "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(minimum)) {
+		if strings.HasPrefix(line, "go ") {
+			if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(line+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

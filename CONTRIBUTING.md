@@ -35,8 +35,9 @@ names its override for the analyzer fetch. The override is the
 environment variable, not `go env -w`: the Makefile exports `GOENV=off`
 over every recipe, so a value in the go env file never reaches a probe
 and the retry as written must name the variable. The targets also preflight their
-own tools, so an older Go fails `make build` directly and `make check-scripts`
-names `uvx` and shellcheck itself. `tar` and `cmp` for `repro`, `install` for
+own tools, so an older Go fails `make build`, `make vet`, and `make fmt`
+directly and `make check-scripts` names `uvx` and shellcheck itself. `tar`
+and `cmp` for `repro`, `install` for
 `make install`, and a checksum tool for `artifacts` are checked by
 `make doctor` alone.
 
