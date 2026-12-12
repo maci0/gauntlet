@@ -66,6 +66,7 @@ func (r *Runner) ControlsFinished() bool {
 	return r.controlJournal.finished
 }
 
+// Control applies c to the run and records it in the control history. It returns errControlsFinished once the run has finished.
 func (r *Runner) Control(c ControlCommand) error {
 	r.controlJournal.applyMu.Lock()
 	if r.controlJournal.finished {
@@ -117,6 +118,7 @@ func (r *Runner) Control(c ControlCommand) error {
 	return err
 }
 
+// Controls snapshots the run's live controls, groups, agents, workers, settings, and control history.
 func (r *Runner) Controls() ControlSnapshot {
 	reviews, settings := r.scheduleRows()
 	names := prompt.SetNames()

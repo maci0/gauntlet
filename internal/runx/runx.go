@@ -70,6 +70,7 @@ type Writer struct {
 	Hit   bool // written under mu in Write; read it through Capped()
 }
 
+// Write appends p up to Limit bytes and reports len(p) consumed, so a child never blocks on a full pipe. past the cap it sets Hit and discards.
 func (w *Writer) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

@@ -37,6 +37,7 @@ type unpricedUsage struct {
 	Missing int64 `json:"missing,omitempty"`
 }
 
+// String renders the rate in the costRatePrefix wire form: tokens:I,O, flat:F, or off.
 func (q costRate) String() string {
 	switch q.Mode {
 	case "tokens":

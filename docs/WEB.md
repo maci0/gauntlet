@@ -41,7 +41,7 @@ search), Mintlify/Plane (described option rows, danger zone), Snowflake
   TUI subscribes to; the Run screen follows that run. When the run ends
   the server stays up on Configure for the next run. A second
   launch against the same tree contends on `.gauntlet.lock` and loses with
-  the same exit 75 shape as the CLI — never a second writer.
+  the same exit 75 shape as the CLI. It never runs a second writer.
 - Finish and stop are the TUI operations under other names: graceful
   finish (`s`), hard stop (cancel context). After a run ends, **Run again**
   relaunches the same argv under the same launch gates as Start.
@@ -61,9 +61,8 @@ execution by design if reachable, so the defaults are the product:
   unauthenticated door is the exchange itself, and an unknown `/api/`
   path answers 401 ahead of the 404, so a caller without the token cannot
   probe which routes exist. The token is operator equivalence for the process
-  lifetime — anyone holding it (printed URL, `--json` line, terminal
-  scrollback, a `--log` copy) can launch runs — so stop the server when
-  done. State-changing routes additionally require a JSON content type
+  lifetime. Anyone holding it (printed URL, `--json` line, terminal
+  scrollback, a `--log` copy) can launch runs. Stop the server when done. State-changing routes additionally require a JSON content type
   (`application/json`, with no `charset` parameter other than UTF-8: a
   declared non-UTF-8 charset is refused `415` rather than misdecoded,
   since JSON bodies decode as UTF-8) and, when an `Origin` is sent, a
@@ -72,7 +71,7 @@ execution by design if reachable, so the defaults are the product:
   request from a compromised local page.
 - Every `/api` route checks the `Host` header for the bound port and a
   loopback host (the bound address, `localhost`, or another loopback
-  spelling) — the DNS-rebinding fence both examples ship. A forged Host gets
+  spelling). This is the DNS-rebinding fence both examples ship. A forged Host gets
   403 before auth is even considered.
 - Launch accepts argv only, validated by the real flag parser. There is no
   second config path to drift from the CLI, and no shell anywhere: dirs,
@@ -126,9 +125,9 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
     and lists each `Suggestion{Name, Reason, Weight}` with its reason and
     a tick box; *Apply* makes the ticked reviews the selection and clears
     every other review. With an agent suggester the button is disabled with the note
-    "runs at launch" — previewing it would spend a model call. Below it:
+    "runs at launch" because previewing it would spend a model call. Below it:
     the `--suggest` switch, suggester select (file-signal `gauntlet`
-    first — `evidence.AgentName` — then installed agents), and timeout
+    first (`evidence.AgentName`), then installed agents), and timeout
     field. The directory field defaults to the server's start directory
     (from `/meta`), and a non-repository directory previews the bundled
     set after a bounded scan instead of walking the whole tree. Suggest
@@ -146,8 +145,8 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
   drawn shapes for an agent with no logo there.
 - **Options**: every option is a row with a plain label, its flag, one
   sentence on what it does, and its control.
-  - **Target branch**: gauntlet has no review-a-branch-ref mode — it
-    reviews the checked-out tree (`--jobs-target` only picks the landing
+  - **Target branch**: gauntlet has no review-a-branch-ref mode. It
+    reviews the checked-out tree. `--jobs-target` only picks the landing
     branch). Selecting another local branch shows the exact
     `git worktree add` + `gauntlet -C …` commands for it and blocks
     browser launch until switched back, rather than launching against the
@@ -196,7 +195,7 @@ Controls: **Pause**/**Resume**, **Finish current reviews, then stop**
 (graceful), **Stop now** (two-step confirm, the `q`×2 rule); they leave
 when the run ends. Not yet at dashboard parity: timeout bar, lines/s,
 think share, sparkline, activity chart, budget meter, conflicts list.
-Every string — review names, branch names, agent output, dirs, argv — is
+Every string (review names, branch names, agent output, dirs, argv) is
 sanitized and home-redacted before it leaves the process, as `show` and
 `runs --json` already do.
 
@@ -228,7 +227,7 @@ In v1, because the journal APIs already exist:
   id, dirs, agents, ok/failed/timeouts/skipped/conflicts buckets, tokens,
   elapsed, exit code; pruned and truncated notes as the CLI prints them.
 - Run detail: replay of `journal.Events` as the Feed plus per-review
-  outcomes — the `show` stream behind a page.
+  outcomes. This is the `show` stream behind a page.
 - Resume list from the checkpoint listing (run id, updated, state
   ready/busy, pending count, original argv). **Resume** launches a
   successor process with the checkpoint's argv (re-exec semantics, as the
@@ -275,8 +274,8 @@ finish and stop so neither can hang behind it.
 ## Placement and constraints
 
 - Server and handlers live in `cmd/gauntlet` (the composition root that may
-  import anything). No new `internal/` package, no new import edge, nothing
-  in `internal/` learns HTTP types — `allowedInternalImports` unchanged.
+  import anything). No new `internal/` package and no new import edge. Nothing
+  in `internal/` learns HTTP types. `allowedInternalImports` is unchanged.
   If the handlers outgrow one file set they still stay package `main`
   files: `web.go`, `web_api.go`, `web_config.go`, `web_argv.go`,
   `web_run.go`, with tests beside them.
@@ -285,7 +284,7 @@ finish and stop so neither can hang behind it.
   `go.mod`/DESIGN external-dependency tables do not change. The assets are
   hand-written except `logos.js` (see Agents above); each served file is a
   case in `handleWebRoot`. One bundled
-  app, served as static files — explicitly not dsh's serve-time plugin
+  app, served as static files. This is explicitly not dsh's serve-time plugin
   composition.
 - New subcommand goes through the contract process: `goldenCommands` +
   help table + `docs/CLI.md` + CHANGELOG `Unreleased`, noting the surface

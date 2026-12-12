@@ -754,7 +754,7 @@ func (p *picker) rowAt(i int) row {
 }
 
 // arrow is what the left and right keys do, by pane: they fold a set in the
-// reviews tree, change a value in the run pane, and step to the neighbouring
+// reviews tree, change a value in the run pane, and step to the neighboring
 // pane everywhere else. The suggest row is the one row of the tree with no
 // fold, so there the arrows step panes too, which is what the legend promises
 // while the cursor is on it. Keying them to nothing instead left a key the

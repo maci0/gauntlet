@@ -287,9 +287,13 @@ type ControlMenu struct {
 	Actions  []ControlAction
 }
 
+// ControlItem is one menu row: its stable ID and its one-line summary.
 type ControlItem struct{ ID, Summary string }
+
+// ControlAction is one action offered for the selected row. Action names the verb, Label its shown text, Target and Prompt (with TargetPrompt) its operand, and Value its editor value when it takes one.
 type ControlAction struct{ Action, Label, Target, Prompt, TargetPrompt, Value string }
 
+// Menu builds the browser menu for section, selecting the row with ID selected. An unknown section falls back to the reviews tab.
 func (state ControlState) Menu(section, selected string) ControlMenu {
 	p := controlPanel{tab: slices.Index(controlTabs[:], section), reviewSets: section == "Review sets"}
 	if p.tab < 0 {

@@ -20,6 +20,7 @@ type PauseGate struct {
 	wake   chan struct{}
 }
 
+// NewPauseGate returns an unpaused gate. A nil *PauseGate is the CLI default and means no pausing.
 func NewPauseGate() *PauseGate {
 	return &PauseGate{wake: make(chan struct{})}
 }
@@ -50,6 +51,7 @@ func (g *PauseGate) Resume() {
 	}
 }
 
+// Paused reports whether scheduling is held. A nil gate reports false.
 func (g *PauseGate) Paused() bool {
 	if g == nil {
 		return false

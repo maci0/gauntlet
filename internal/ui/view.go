@@ -1874,7 +1874,7 @@ func brailleAt(s string, i int) (int, bool) {
 // glyphs the frame draws (box edges, blocks, arrows, status marks), and
 // its byte length. Each is one cell wide under lipgloss.Width, so a
 // panel line is one cell per rune with no grapheme walk. The pairs are
-// exact second/third bytes: neighbouring code points include
+// exact second/third bytes: neighboring code points include
 // zero-width glyphs (U+200B, U+200D) that must fall back unchanged.
 func narrowAt(s string, i int) (int, bool) {
 	if n, ok := brailleAt(s, i); ok {

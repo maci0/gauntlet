@@ -271,6 +271,7 @@ var (
 	homeWarm    bool
 )
 
+// homePrefix returns the cached home trim. See the var block above.
 func homePrefix() string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
@@ -289,6 +290,7 @@ func homePrefix() string {
 	return trimmed
 }
 
+// RedactHome rewrites the operator's home directory to "~" at whole path-component boundaries. See the var block above for the full rule.
 func RedactHome(s string) string {
 	home := homePrefix()
 	if home == "" {

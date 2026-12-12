@@ -78,6 +78,7 @@ func (r *Repo) listFiles(ctx context.Context, limit int, pathspec ...string) ([]
 // git, when the receiver is nil or git is unavailable.
 const changedSinceMax = 100_000
 
+// ChangedSince returns the files touched by commits at or after cutoff.
 func (r *Repo) ChangedSince(ctx context.Context, cutoff time.Time) ([]string, error) {
 	if r == nil || !Available() {
 		return nil, errGitUnavailable

@@ -78,6 +78,7 @@ var dirMemo struct {
 	ok       bool
 }
 
+// Dir resolves the state root. See the dirMemo comment below for the precedence, refusal, and memoization rules. (The memo comment sits above the var it describes.)
 func Dir() (string, bool) {
 	gauntletHome := os.Getenv("GAUNTLET_HOME")
 	if strings.Contains(gauntletHome, "$") {

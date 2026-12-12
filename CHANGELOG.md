@@ -250,6 +250,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   directory, C compiler, extra package index, and shellcheck options, so
   the same tree builds the same program and runs the same shell gate
   regardless of the host environment.
+- Documentation now matches the code: the terminal picker's concurrency ceiling in `docs/CLI.md` reads as the affinity-aware, 64-capped count `availableCPUs` enforces, not the raw machine CPU count; exported APIs that carried no doc comment (`PauseGate.Paused`, `NewPauseGate`, `Runner.Control`/`Controls`, `ControlItem`/`ControlAction`/`Menu`, `Writer.Write`, `RedactHome`, `gauntlethome.Dir`, `costRate.String`) now carry one; the `ChangedSince` and `RedactHome` doc blocks that sat above a constant and a cache variable now attach to the functions they describe; and em-dash connectors and British spellings in `docs/CLI.md`, `docs/WEB.md`, and `AGENTS.md` now follow the plain-language rules the project documents.
 
 ### Added
 

@@ -29,7 +29,7 @@ coding agents, which apply fixes to the working tree. `TAGS` selects the tag set
 - **Never fake data in the dashboard.** Missing shows as `n/a` (an unlit
   meter shows its remainder); a live rate is the weighted blend of measured
   samples, never invented, copied, or reconstructed. Deleting the blend is
-  a behaviour change, not a cleanup.
+  a behavior change, not a cleanup.
 - **Containment is prompt text plus process discipline.** Changing the rule
   files in `internal/prompt/rules/` changes what agents are allowed to do:
   treat those files as security-relevant.

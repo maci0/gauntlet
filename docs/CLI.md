@@ -63,9 +63,9 @@ because the launcher composes a run for one tree.
 | `up`/`down`, `j`/`k` | move within a pane |
 | `pgup` / `pgdn` | move by page within a pane |
 | `space` | toggle a review, a whole set, an agent, or a switch. A set header toggles the members the filter is showing. |
-| `left`/`right`, `h`/`l` | collapse or expand a set; change the job count; from the suggest row, step to the neighbouring pane |
+| `left`/`right`, `h`/`l` | collapse or expand a set; change the job count; from the suggest row, step to the neighboring pane |
 | `a` | select all or none of what this pane is showing (the filter, if any, bounds it) |
-| `+` / `-` | raise or lower concurrency, from any pane, up to the machine's cpu count |
+| `+` / `-` | raise or lower concurrency, from any pane, up to the available CPU count (affinity-aware, capped at 64) |
 | `/` | filter reviews by set name, by name, or by what they do; `enter` keeps it, `esc` clears it, `ctrl+u` clears it outright and `ctrl+w` drops the last word. While typing, the key legend names those keys instead of run/cancel. `ctrl+c` leaves the launcher from here as it does from everywhere else. A filter holds every set open, so the arrow keys step between panes while it is open. |
 | `home` / `end`, `g` / `G` | first / last row in the focused pane |
 | `?` | toggle a help overlay; `q` / `esc` / `ctrl+c` close it. When the terminal is too short for the whole overlay it scrolls: `j` / `k` or the arrow keys page it, `pgup` / `pgdn` jump, and `home` / `end` reach the ends. |
@@ -267,9 +267,9 @@ that stays at the bottom of Configure.
 - **Reviews**: one row per review, in one flat list. A set chip (`quick`,
   `standard`, …) narrows the list to that set, and **Select all shown** /
   **Clear all shown** act on the rows left. The search box is semantic
-  over a curated per-review vocabulary — name, summary, goal, sets,
+  over a curated per-review vocabulary (name, summary, goal, sets,
   keywords, natural requests (`ui appearance`, `batch performance`), and
-  a layman line — so intent phrases find reviews their names would not.
+  a layman line). Intent phrases therefore find reviews their names would not.
   Selecting a review opens a detail column: what it checks in plain
   words, its sets, and the exact prompt it would receive.
   **Suggest reviews for this repository** previews the file-signal
@@ -380,12 +380,12 @@ in ZCode, and there is no per-run override.
   session only when the credential store ZCode shares with the desktop app
   carries a terminal sign-in for it: an `account-provider:<plan>:identity`
   entry and an `…:auth-source`. `zcode login zai` (or `bigmodel`) writes them
-  through a browser sign-in — and also refreshes the OAuth session the desktop
+  through a browser sign-in. It also refreshes the OAuth session the desktop
   app is holding, since both sides read one store. An API key touches no OAuth
-  entry: in a build that ships the TUI it is `/login zai-coding-plan-api-key
-  <key>`. The desktop app's bundle ships no TUI — `zcode tui` fails because
+  entry. In a build that ships the TUI it is `/login zai-coding-plan-api-key
+  <key>`. The desktop app's bundle ships no TUI. `zcode tui` fails because
   the `@zcode/tui` package exists only in ZCode's single-executable packaging,
-  which no release asset provides — so with that bundle the equivalent is
+  which no release asset provides. With that bundle the equivalent is
   writing the three entries the CLI reads: `identity` = `key-` plus the first
   24 hex of SHA-256(key), `auth-source` = `manual`, and the plan's
   `…:account:<identity>:api-key`, sealed with the store's own cipher. The
