@@ -23,7 +23,7 @@ func TestOutputSinkRedactsCredentials(t *testing.T) {
 	events := bus.Subscribe(8)
 	r := &Runner{bus: bus, cfg: Config{Dir: "/repo"}}
 
-	sink := r.outputSink("sec-review", "claude:sonnet")
+	sink := r.outputSink("sec-review", "claude:sonnet", 2, 0)
 	if sink == nil {
 		t.Fatal("sink is nil without --quiet")
 	}
@@ -48,7 +48,7 @@ func TestOutputSinkRedactsCredentials(t *testing.T) {
 		if !strings.HasPrefix(ev.Text, "ANTHROPIC_API_KEY=") {
 			t.Fatalf("redaction changed the line's shape: %q", ev.Text)
 		}
-		if ev.LineKind != normalize.Plain || ev.Repeat != 1 || ev.Review != "sec-review" {
+		if ev.LineKind != normalize.Plain || ev.Repeat != 1 || ev.Review != "sec-review" || ev.Loop != 2 || ev.Lane != 1 {
 			t.Fatalf("sink dropped fields: %+v", ev)
 		}
 	case <-time.After(2 * time.Second):
@@ -64,7 +64,7 @@ func TestOutputSinkKeepsOrdinaryOutput(t *testing.T) {
 	r := &Runner{bus: bus, cfg: Config{Dir: "/repo"}}
 
 	const line = "updated the token counter in internal/agent/usage.go"
-	r.outputSink("code-review", "claude")(normalize.Line{Text: line, Repeat: 1})
+	r.outputSink("code-review", "claude", 0, noLane)(normalize.Line{Text: line, Repeat: 1})
 
 	select {
 	case ev := <-events:
@@ -80,7 +80,7 @@ func TestOutputSinkKeepsOrdinaryOutput(t *testing.T) {
 // must not pay for a sink it never reads.
 func TestOutputSinkDropsOutputWhenQuiet(t *testing.T) {
 	r := &Runner{bus: NewBus(), cfg: Config{Dir: "/repo", Quiet: true}}
-	if r.outputSink("code-review", "claude") != nil {
+	if r.outputSink("code-review", "claude", 0, noLane) != nil {
 		t.Fatal("sink is not nil under --quiet")
 	}
 }

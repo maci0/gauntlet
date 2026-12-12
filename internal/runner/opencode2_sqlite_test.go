@@ -51,7 +51,7 @@ func TestOpenCode2TranscriptUsage(t *testing.T) {
 	t.Cleanup(cancel)
 	cap := newReviewCap(35, cancel)
 	r := &Runner{cfg: Config{Dir: dir}, bus: NewBus()}
-	budgetWatch := r.watchUsage(ctx, agent.Spec{Tool: "opencode"}, dir, "review", 1, since, cap.reading)
+	budgetWatch := r.watchUsage(ctx, agent.Spec{Tool: "opencode"}, dir, "review", 1, noLane, since, cap.reading)
 	t.Cleanup(budgetWatch.halt)
 	stamp := time.Now().UnixMilli()
 	if _, err := db.Exec(`INSERT INTO session_v2 VALUES

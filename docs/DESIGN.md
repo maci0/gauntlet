@@ -86,12 +86,13 @@ package; no internal package imports `ui`. `TestInternalImportGraph` in
 | `selfupdate` | `gauntlethome`, `runx`, `safefile` |
 | `sbom` | `runx` |
 | `telemetry` | `humanize` (test only), `runner` |
-| `ui` | `envx`, `fuzzy`, `humanize`, `normalize`, `runner` |
+| `ui` | `agent` (test only), `envx`, `fuzzy`, `humanize`, `normalize`, `prompt` (test only), `runner` |
 
 The remaining packages have no internal dependencies. Shared process, display,
 path, and file-open helpers keep their safety rules consistent across callers.
 The picker receives the built-in suggester name through `PickConfig` rather
-than importing `evidence`.
+than importing `evidence`. The dashboard reads review sets from runner snapshots.
+UI tests use `agent` and `prompt` to configure real runners.
 
 ## External dependencies
 

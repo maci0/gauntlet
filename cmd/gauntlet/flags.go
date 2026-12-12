@@ -49,6 +49,9 @@ func (e parseError) Error() string { return e.err.Error() }
 func (e parseError) Unwrap() error { return e.err }
 
 type options struct {
+	preset     string
+	presetArgv []string
+
 	command string // "", help, review, pick, doctor, update, runs, show, resume, schema, version, web
 
 	// selection
@@ -469,6 +472,17 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 		}
 		return nil, reportUsage(enhanceFlagError(err, o, fs, argv))
 	}
+	if isFlagSet(fs, "preset") && !raw.help && !raw.showVersion && (o.command == "" || o.command == "review") {
+		args, err := presetRunArgs(o, fs)
+		if err != nil {
+			return nil, reportUsage(fmt.Errorf("--preset: %w", err))
+		}
+		opts, err := parseFlags(args)
+		if err == nil {
+			opts.presetArgv = args
+		}
+		return opts, err
+	}
 	opts, err := finishFlags(o, fs, raw)
 	if err != nil {
 		if errors.Is(err, errHelp) {
@@ -531,6 +545,7 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 	fs.Var(&raw.bins, "bin", "run an agent from a specific executable, TOOL=PATH (repeatable)")
 	fs.Var(&raw.agentCmds, "agent-cmd", "define an agent: NAME=ARGV with a {prompt} placeholder (repeatable)")
 
+	fs.StringVar(&o.preset, "preset", "", "start from a saved dashboard preset")
 	alias("C", "dir", func(n string) { fs.StringVar(&o.dir, n, ".", "directory to review") })
 	fs.Var(&raw.dirs, "dirs", "review several directories in parallel, each with its own --jobs pool (repeatable, comma-separated)")
 	// The name the Python tool used. Scripts that pass it keep working, but it

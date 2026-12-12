@@ -144,25 +144,26 @@ func (r *Runner) checkLaunchTree(ctx context.Context) error {
 // scheduled two loops before it or inherited the run from a hot reload, which
 // is what lets the successor continue the interrupted schedule exactly.
 func (r *Runner) schedule(loopNo int) []string {
-	order := r.order(loopNo)
-	r.setPending(order)
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	order := r.orderLocked(loopNo)
+	r.setPendingLocked(order, 0)
 	return order
 }
 
-// order is schedule without the queue: the reviews of loopNo in run order.
-// It consumes (and clears) the resume queue, so callers hold pendingMu:
-// lane goroutines open loops under it, and the in-place loop path reaches
-// order only from schedule on its own goroutine, but the field itself has
-// no other guard.
 func (r *Runner) order(loopNo int) []string {
 	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	return r.orderLocked(loopNo)
+}
+
+func (r *Runner) orderLocked(loopNo int) []string {
 	resume := r.resume
 	r.resume = nil
-	r.pendingMu.Unlock()
 	if len(resume) > 0 {
-		return resume
+		return r.applyScheduleEditsLocked(resume)
 	}
-	order := append([]string(nil), r.cfg.Reviews...)
+	order := slices.Clone(r.scheduledReviewsLocked())
 	// The draw key is "shuffle\x00<loop>\x00<i>": the prefix and loop number
 	// are fixed for the whole shuffle, so they are built once here and only
 	// the per-step index is formatted. fmt.Sprintf per element allocated a
@@ -183,19 +184,46 @@ func (r *Runner) order(loopNo int) []string {
 	// The cap cuts after the shuffle, which always draws over the full list:
 	// capping first would change the draw keys and break seeded replay, and
 	// cutting here is what makes different loops sample different reviews.
-	if n := r.cfg.MaxReviews; n > 0 && n < len(order) {
+	if n := r.reviewLimitLocked(); n > 0 && n < len(order) {
 		order = order[:n]
 	}
-	return order
+	r.prioritizeReviews(order)
+	return r.applyScheduleEditsLocked(order)
 }
 
-// perLoop is how many reviews one loop schedules: the full list, or the
-// --max-reviews cap when it is smaller.
-func (r *Runner) perLoop() int {
-	if n := r.cfg.MaxReviews; n > 0 && n < len(r.cfg.Reviews) {
-		return n
+func (r *Runner) applyScheduleEditsLocked(order []string) []string {
+	if len(r.live.next)+len(r.live.once) != 0 {
+		order = slices.Concat(r.live.next, order, r.live.once)
+		r.live.next, r.live.once = nil, nil
 	}
-	return len(r.cfg.Reviews)
+	out := order[:0]
+	for _, name := range order {
+		review := r.live.reviews[name]
+		if review.disabled {
+			continue
+		}
+		if review.skip {
+			review.skip = false
+			r.live.reviews[name] = review
+			continue
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+func (r *Runner) perLoop() int {
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	return r.perLoopLocked()
+}
+
+func (r *Runner) perLoopLocked() int {
+	n := len(r.scheduledReviewsLocked())
+	if limit := r.reviewLimitLocked(); limit > 0 {
+		n = min(n, limit)
+	}
+	return n
 }
 
 // queued is one unstarted review. seq is its identity: a weighted review
@@ -204,6 +232,8 @@ func (r *Runner) perLoop() int {
 type queued struct {
 	review string
 	seq    int
+	idx    int
+	skip   bool
 }
 
 // takeNext pops the head of the pending queue.
@@ -215,32 +245,60 @@ func (r *Runner) takeNext() (queued, bool) {
 	if len(r.pending) == 0 {
 		return queued{}, false
 	}
-	next := r.pending[0]
-	// Clear the slot so the queue keeps no reference to a taken name, then
-	// slide: reslicing alone leaves every popped head retained in the
-	// backing array until setPending reuses it (the taken slice holds the
-	// same strings, so this is hygiene, not a leak fix).
-	r.pending[0] = queued{}
-	r.pending = r.pending[1:]
-	r.taken = append(r.taken, next)
-	return next, true
+	return r.takeQueuedLocked(0), true
 }
 
-// setPending records the not-yet-started reviews of the current loop, in
-// scheduled order, for the loops that run one review at a time. A --jobs run
-// keeps its own queue (see rolling).
+func (r *Runner) takeQueuedLocked(i int) queued {
+	next := r.pending[i]
+	if i == 0 {
+		r.pending[0] = queued{}
+		r.pending = r.pending[1:]
+	} else {
+		r.pending = slices.Delete(r.pending, i, i+1)
+	}
+	r.taken = append(r.taken, next)
+	return next
+}
+
 func (r *Runner) setPending(names []string) {
 	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	r.setPendingLocked(names, 0)
+}
+
+func (r *Runner) setPendingLocked(names []string, start int) {
 	r.pending = slices.Grow(r.pending[:0], len(names))[:0]
-	for _, name := range names {
-		r.pending = append(r.pending, queued{review: name, seq: r.queueSeq})
-		// Saturate instead of wrapping: a wrapped seq reissues an identity
-		// a stale taken entry still carries.
-		if r.queueSeq < math.MaxInt {
-			r.queueSeq++
+	for i, name := range names {
+		q := r.queueItemLocked(name)
+		q.idx = start + i
+		if r.cfg.StackedPRs {
+			review := r.live.reviews[name]
+			q.skip = review.skip
+			if review.skip {
+				review.skip = false
+				r.live.reviews[name] = review
+			}
 		}
+		r.pending = append(r.pending, q)
 	}
-	r.pendingMu.Unlock()
+}
+
+func (r *Runner) queueItemLocked(name string) queued {
+	q := queued{review: name, seq: r.queueSeq}
+	if r.queueSeq < math.MaxInt {
+		r.queueSeq++
+	}
+	return q
+}
+
+func (r *Runner) hasPending() bool {
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	if len(r.pending) == 0 {
+		r.live.seqOpen = false
+		return false
+	}
+	return true
 }
 
 // dropPending clears the unstarted queue, for a run that is ending on purpose
@@ -330,12 +388,11 @@ func (r *Runner) log(format string, args ...any) {
 // it from every lane at once, so which lane's line lands first is the
 // scheduler's choice and a replay cannot reproduce it; naming the loop, lane,
 // and review is what lets a reader (the journal, a test) put a line back in
-// the same place twice. Lane 0 is the sequential and single-lane run, which
-// has no lane to name.
-func (r *Runner) logReview(loopNo, lane int, review, format string, args ...any) {
+// the same place twice. Sequential reviews use noLane.
+func (r *Runner) logReview(loopNo, laneIdx int, review, format string, args ...any) {
 	ev := Event{Kind: EvLog, Dir: r.cfg.Dir, Review: review, Text: fmt.Sprintf(format, args...)}
-	if lane > 0 {
-		ev.Loop, ev.Lane = loopNo, lane
+	if laneIdx != noLane {
+		ev.Loop, ev.Lane = loopNo, laneIdx+1
 	}
 	r.bus.Publish(ev)
 }
@@ -352,13 +409,37 @@ func (r *Runner) sleep(ctx context.Context, d time.Duration) bool { return r.bus
 // hot reload's predecessor included, so a ceiling survives the exec that
 // reloads the run. Both are checked before a loop and before a review is taken.
 func (r *Runner) budgetExhausted() string {
-	if r.cfg.Runtime > 0 && r.now().Sub(r.st.Start) >= r.cfg.Runtime {
+	limits := r.liveLimits()
+	if limits.runtime > 0 && r.st != nil && r.now().Sub(r.st.Start) >= limits.runtime {
 		return "Runtime"
 	}
-	if r.cfg.TokenBudget > 0 && r.st.Tokens() >= r.cfg.TokenBudget {
+	if limits.tokens > 0 && r.st != nil && r.st.Tokens() >= limits.tokens {
 		return "Token"
 	}
-	return ""
+	return r.costBudgetStop()
+}
+
+// stopForBudget latches a dispatch stop before the queue drains.
+func (r *Runner) stopForBudget() bool {
+	if r.budgetStop.Load() {
+		return true
+	}
+	if why := r.budgetExhausted(); why != "" {
+		if r.budgetStop.CompareAndSwap(false, true) {
+			r.log("%s budget exhausted, finishing up", why)
+			r.wakeAgentPool()
+			r.wakeLanes()
+		}
+		return true
+	}
+	return false
+}
+
+func (r *Runner) wakeBudgetWaiters() {
+	if r.budgetExhausted() != "" {
+		r.wakeAgentPool()
+		r.wakeLanes()
+	}
 }
 
 // windowSpent reports whether no further attempt may start, asking the
@@ -374,7 +455,7 @@ func (r *Runner) budgetExhausted() string {
 // the chain is the part of the run that spends the most of it in the least
 // wall time.
 func (r *Runner) windowSpent(ctx context.Context) bool {
-	if ctx.Err() != nil || r.budgetExhausted() != "" {
+	if ctx.Err() != nil || r.budgetStop.Load() || r.budgetExhausted() != "" {
 		return true
 	}
 	r.checkUsageLimit(ctx)
@@ -385,7 +466,7 @@ func (r *Runner) windowSpent(ctx context.Context) bool {
 // This is the original's behavior, and the only mode that can review
 // uncommitted work.
 func (r *Runner) runLoopSequential(ctx context.Context, loopNo int) bool {
-	for range r.schedule(loopNo) {
+	for r.hasPending() {
 		if r.soft.Load() {
 			return false
 		}
@@ -414,11 +495,18 @@ func (r *Runner) runLoopSequential(ctx context.Context, loopNo int) bool {
 			r.dropPending()
 			break
 		}
-		q, ok := r.takeNext()
+		q, ok := r.takeControlled(ctx)
 		if !ok {
-			break
+			if ctx.Err() != nil {
+				r.abandonQueue(loopNo)
+				return false
+			}
+			if r.soft.Load() {
+				return false
+			}
+			continue // recheck the queue and finish conditions under their guards
 		}
-		res := r.runReview(ctx, q.review, loopNo, 0, nil)
+		res := r.runReview(ctx, q.review, loopNo, noLane, nil)
 		r.recordTaken(res, q)
 		if ctx.Err() != nil {
 			// The cancel landed while this review ran or right after it; the
@@ -466,7 +554,7 @@ func (r *Runner) abandonQueue(loopNo int) {
 		}
 		res := r.interrupted(q.review)
 		r.recordTaken(res, q)
-		r.publishReviewEnd(res, loopNo, "", "", 1)
+		r.publishReviewEnd(res, loopNo, noLane, "", "", 1)
 	}
 }
 

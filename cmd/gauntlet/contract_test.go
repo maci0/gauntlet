@@ -48,7 +48,7 @@ var goldenFlagNames = []string{
 	"max-loops", "max-reviews", "merge-into",
 	"n", "no-color", "no-open", "no-sandbox",
 	"o", "offset", "once", "opencode-db", "output",
-	"p", "paths", "port", "pr-base", "prompt-dir", "push", "push-remote",
+	"p", "paths", "port", "pr-base", "preset", "prompt-dir", "push", "push-remote",
 	"q", "quiet",
 	"r", "raw", "resolve-conflicts", "restore", "retries", "reviews", "runtime",
 	"s", "sandbox-write", "seed", "semcode", "show-prompt", "split", "stacked-prs", "stream", "suggest",

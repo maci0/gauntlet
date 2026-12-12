@@ -100,8 +100,8 @@ sleep 0.2`)
 	if started != ended {
 		t.Fatalf("started/ended = %d/%d: finish must drain in-flight work", started, ended)
 	}
-	if started == 0 || started == len(cfg.Reviews) {
-		t.Fatalf("started = %d, want the pause to have held the queue", started)
+	if started != 1 {
+		t.Fatalf("started = %d, want only the review already in flight", started)
 	}
 }
 

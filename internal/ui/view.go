@@ -45,6 +45,9 @@ func (m *model) View() string {
 	if m.help {
 		return m.renderHelp()
 	}
+	if m.controls != nil && m.controls.open {
+		return m.renderControls()
+	}
 	// Four titled panels cost twelve rows of chrome around their content,
 	// the header and footer one each, and the sections never shrink below
 	// two activity, one agent, one grid, and three feed rows: twenty-one is
@@ -207,6 +210,17 @@ func (m *model) renderHeader() string {
 	mode := "sequential"
 	if m.cfg.StackedPRs {
 		mode = "stacked PRs"
+	} else if len(m.cfg.Dirs) > 1 {
+		mode = "per-directory workers"
+	} else if jobs, known := m.controls.workerCount(); known {
+		switch {
+		case jobs == 1:
+			if len(m.controls.snapshot.Workers) != 0 || m.cfg.Jobs > 1 {
+				mode = "1 worker"
+			}
+		default:
+			mode = itoa(jobs) + " workers"
+		}
 	} else if m.cfg.Jobs > 1 {
 		mode = itoa(m.cfg.Jobs) + "×lane"
 	}
@@ -286,6 +300,8 @@ func (m *model) stateLabel() (string, paletteStyle) {
 		return "● RELOADING", paletteInfo
 	case m.paused:
 		return "‖ FEED PAUSED", paletteWarn
+	case len(m.cfg.Dirs) < 2 && m.controls.globalPaused():
+		return "‖ RUN PAUSED", paletteWarn
 	default:
 		return "● RUNNING", paletteOK
 	}
@@ -826,7 +842,8 @@ func (m *model) renderGrid(w, h int) string {
 	inRow := 0
 	for _, name := range names {
 		r := m.reviews[name]
-		glyph, col := statusGlyph(r.status)
+		status := r.gridStatus()
+		glyph, col := statusGlyph(status)
 		count := ""
 		countW := 0
 		if r.runs > 0 {
@@ -853,7 +870,7 @@ func (m *model) renderGrid(w, h int) string {
 			cached = false
 		}
 		cell := styled(col, glyph) + " "
-		switch r.status {
+		switch status {
 		case statusRunning:
 			cell += styled(m.hues.get(r.agentLbl), short)
 		case statusPending:
@@ -913,14 +930,14 @@ func (m *model) visibleFeed() []feedLine {
 	// marking them "widen" is a claim about what the panel shows, and a
 	// narrowed feed whose kept lines are all gone must say so rather than
 	// report matches next to the lines that do not match.
-	if m.filter == feedAll {
+	if m.filter == feedAll && m.feedLane == 0 {
 		feed = m.feed
 	} else if !m.feedDirty && len(m.feedView) <= len(m.feed) {
 		feed = m.feedView
 	} else {
 		m.feedView = m.feedView[:0]
 		for _, l := range m.feed {
-			if m.filter.keep(l) {
+			if m.keepFeedLine(l) {
 				m.feedView = append(m.feedView, l)
 			}
 		}
@@ -938,7 +955,7 @@ func (m *model) visibleFeed() []feedLine {
 // otherwise the cached feedView, rebuilt only when feedDirty says the
 // filter or the feed changed under it.
 func (m *model) feedViewLen() int {
-	if m.filter == feedAll {
+	if m.filter == feedAll && m.feedLane == 0 {
 		return len(m.feed)
 	}
 	if m.feedDirty {
@@ -947,12 +964,23 @@ func (m *model) feedViewLen() int {
 	return len(m.feedView)
 }
 
+func (m *model) feedLaneLabel() string {
+	label := "lane " + itoa(m.feedLane)
+	if len(m.cfg.Dirs) > 1 && m.feedDir != "" {
+		label += " @" + normalize.Display(m.directoryTag(m.feedDir))
+	}
+	return label
+}
+
 // feedTitle keeps the reader oriented while scrolled back or narrowed:
 // nothing else on screen distinguishes reading history from pausing at the
 // live edge, or a quiet feed from a filtered one. w is the row the title has to
 // fit in, so a narrow pane drops a whole reading rather than cutting one.
 func (m *model) feedTitle(w int) string {
 	segs := []string{"FEED"}
+	if m.feedLane != 0 {
+		segs = append(segs, renderPalette(paletteInfo, m.feedLaneLabel()+" (esc clears)"))
+	}
 	if m.paused {
 		segs = append(segs, renderPalette(paletteWarn, "paused"))
 	}
@@ -989,6 +1017,9 @@ func (m *model) feedTitle(w int) string {
 func (m *model) renderFeed(w, h int) string {
 	feed := m.visibleFeed()
 	if len(feed) == 0 {
+		if m.feedLane != 0 {
+			return renderPalette(paletteFaint, "no matching output for "+m.feedLaneLabel()+" (esc clears)")
+		}
 		if len(m.feed) > 0 {
 			// A run that has ended will print nothing more, so "yet" would
 			// promise arrivals next to a DONE header; widening still works
@@ -1439,6 +1470,12 @@ func (m *model) helpLines() []string {
 		"  g / G       jump to oldest / newest (home / end)",
 		"  f           narrow the feed to results, errors, and diffs, and back",
 	)
+	if m.cfg.Controls != nil {
+		lines = append(lines, "  c           open live controls")
+	}
+	if m.feedLane != 0 {
+		lines = append(lines, "  esc         clear the lane filter once the feed is live")
+	}
 	// The key exists only when a rerun can be started. Naming it otherwise
 	// describes a control the reader can press and see nothing happen.
 	if m.cfg.OnRerun != nil {
@@ -1459,6 +1496,9 @@ func (m *model) helpLines() []string {
 		"",
 		renderPalette(paletteDim, "  Review glyphs: · pending  ▸ running  ✓ ok  ✗ fail  ⧖ timeout  ⑂ merge conflict  – skipped  ␘ interrupted  ? other"),
 	)
+	if m.cfg.Controls != nil {
+		lines = append(lines, "  Scheduling glyphs: ⊘ disabled  ‖ paused  ○ unscheduled")
+	}
 	// The grid is the run's roster, and a cell is one column wide: a review
 	// whose name is longer than that is drawn with a cut, and the feed trims
 	// the same name to sixteen columns on every line. The overlay is the one
@@ -1496,9 +1536,16 @@ func (m *model) reviewLines() []string {
 	lines := []string{"", renderPalette(paletteTitle, "Reviews")}
 	for _, name := range names {
 		r := m.reviews[name]
-		glyph, col := statusGlyph(r.status)
+		glyph, col := statusGlyph(r.gridStatus())
+		state := string(r.status)
+		if r.schedule != "" {
+			state = string(r.schedule)
+			if r.status != statusPending {
+				state += " (" + string(r.status) + ")"
+			}
+		}
 		lines = append(lines, "  "+styled(col, glyph)+" "+reviewShort(name)+
-			"  "+renderPalette(paletteDim, string(r.status)))
+			"  "+renderPalette(paletteDim, state))
 	}
 	return lines
 }
@@ -1530,6 +1577,9 @@ func (m *model) footerKeys(scrollable bool) []keyHint {
 	keys := []keyHint{
 		{"q", q}, {"?", "help"},
 	}
+	if m.cfg.Controls != nil {
+		keys = append(keys, keyHint{"c", "controls"})
+	}
 	// Pausing holds a feed, and the fallback draws none: the key there would
 	// flip the state label to a feed the reader cannot see. A feed that is
 	// already paused still says so, and that is the state label's work.
@@ -1549,6 +1599,9 @@ func (m *model) footerKeys(scrollable bool) []keyHint {
 	// to guess out of.
 	if m.paused || m.scroll > 0 {
 		keys = append(keys, keyHint{"esc", "live"})
+	}
+	if m.feedLane != 0 && scrollable && !m.paused && m.scroll == 0 {
+		keys = append(keys, keyHint{"esc", "all lanes"})
 	}
 	if !m.done && !m.finishing && m.cfg.OnFinish != nil {
 		keys = append(keys, keyHint{"s", "finish"})

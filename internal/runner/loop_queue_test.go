@@ -170,19 +170,19 @@ func TestScopeForHandsEachLaneItsOwnBand(t *testing.T) {
 	r.laneScope = map[int][]string{0: band0, 1: band1}
 	r.mu.Unlock()
 
-	if got := r.scopeFor(0, wt); !slices.Equal(got, band0) {
+	if got := r.reviewScope("code-review", 0, wt); !slices.Equal(got, band0) {
 		t.Errorf("lane 0 scope = %v, want its own band %v", got, band0)
 	}
-	if got := r.scopeFor(1, wt); !slices.Equal(got, band1) {
+	if got := r.reviewScope("code-review", 1, wt); !slices.Equal(got, band1) {
 		t.Errorf("lane 1 scope = %v, want its own band %v", got, band1)
 	}
 	// An unregistered lane (a non-split review on a lane beside split
 	// copies) reads the operator's --paths, not a neighbour's band.
-	if got := r.scopeFor(2, wt); !slices.Equal(got, r.cfg.Paths) {
+	if got := r.reviewScope("code-review", 2, wt); !slices.Equal(got, r.cfg.Paths) {
 		t.Errorf("unregistered lane 2 scope = %v, want --paths %v", got, r.cfg.Paths)
 	}
 	// A nil worktree never carries a band, split or not.
-	if got := r.scopeFor(0, nil); !slices.Equal(got, r.cfg.Paths) {
+	if got := r.reviewScope("code-review", 0, nil); !slices.Equal(got, r.cfg.Paths) {
 		t.Errorf("nil-worktree lane 0 scope = %v, want --paths %v", got, r.cfg.Paths)
 	}
 	// The registration clears with the part (runSplitPart's deferred
@@ -191,10 +191,10 @@ func TestScopeForHandsEachLaneItsOwnBand(t *testing.T) {
 	r.mu.Lock()
 	delete(r.laneScope, 0)
 	r.mu.Unlock()
-	if got := r.scopeFor(0, wt); !slices.Equal(got, r.cfg.Paths) {
+	if got := r.reviewScope("code-review", 0, wt); !slices.Equal(got, r.cfg.Paths) {
 		t.Errorf("cleared lane 0 scope = %v, want --paths %v", got, r.cfg.Paths)
 	}
-	if got := r.scopeFor(1, wt); !slices.Equal(got, band1) {
+	if got := r.reviewScope("code-review", 1, wt); !slices.Equal(got, band1) {
 		t.Errorf("lane 1 scope after lane 0 cleared = %v, want its band %v", got, band1)
 	}
 }

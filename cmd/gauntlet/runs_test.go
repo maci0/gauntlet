@@ -1312,3 +1312,31 @@ func TestJSONSelectsOutputOnEveryCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestShowReplaysAndRedactsControlChanges(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	now := time.Now()
+	runID := journal.NewRunID(now)
+	j, err := journal.Open(runID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Write(runner.Event{Kind: runner.EvLog, Time: now, Control: &runner.ControlChange{
+		Action: "agent-pin", Target: "operator@example.com", Value: "claude",
+		Boundary: "next dispatch decision",
+	}})
+	if err := j.CloseQuiet(); err != nil {
+		t.Fatal(err)
+	}
+	for _, asJSON := range []bool{false, true} {
+		var out bytes.Buffer
+		if code := cmdShow(&out, runID, asJSON); code != exitOK {
+			t.Fatalf("show exited %d", code)
+		}
+		got := out.String()
+		if strings.Contains(got, "operator@example.com") || !strings.Contains(got, "agent-pin") ||
+			!strings.Contains(got, "next dispatch decision") {
+			t.Fatalf("show (JSON %t) = %q", asJSON, got)
+		}
+	}
+}
