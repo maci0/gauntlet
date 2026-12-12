@@ -105,8 +105,17 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 			// remainder) still loops: a later loop may have one.
 			continue
 		}
-		q := ro.queue[i]
-		if slices.ContainsFunc(ro.running, func(o laneItem) bool { return o.review == q.review && o.loop < q.loop }) {
+		blocked := func(q laneItem) bool {
+			return slices.ContainsFunc(ro.running, func(o laneItem) bool {
+				return o.review == q.review && o.loop < q.loop
+			})
+		}
+		if shared {
+			i = slices.IndexFunc(ro.queue, func(q laneItem) bool { return !blocked(q) })
+		} else if blocked(ro.queue[i]) {
+			i = -1
+		}
+		if i < 0 {
 			wake := ro.wake
 			r.pendingMu.Unlock()
 			select {
@@ -115,6 +124,7 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 			}
 			continue
 		}
+		q := ro.queue[i]
 		ro.queue = slices.Delete(ro.queue, i, i+1)
 		ro.running = append(ro.running, q)
 		r.workerClaimLocked(lane, q)
