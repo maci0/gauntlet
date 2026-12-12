@@ -520,13 +520,13 @@ func (r *Runner) Run(ctx context.Context) {
 // return. Unlike canceling the context, it never kills a running agent: the
 // reviews now running finish normally, including their commit and publication
 // or merge work.
-func (r *Runner) RequestStop() { r.soft.Store(true); r.wakeLanes() }
+func (r *Runner) RequestStop() { r.soft.Store(true); r.wakeLanes(); r.wakeAgentPool() }
 
 // RequestFinish asks the runner to stop starting reviews and end the run once
 // the ones already running are done, their results committed, pushed, and
 // merged as the flags ask. Reviews not yet started are dropped, not deferred:
 // nothing follows this run.
-func (r *Runner) RequestFinish() { r.finish.Store(true); r.wakeLanes() }
+func (r *Runner) RequestFinish() { r.finish.Store(true); r.wakeLanes(); r.wakeAgentPool() }
 
 // oldestLocked splits a --jobs run's queue down to its oldest loop with work
 // left, which is the loop a successor continues.

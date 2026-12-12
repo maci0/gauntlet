@@ -117,7 +117,6 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 				loop.started[q.groupStart(max(r.cfg.Jobs, 1))] = true
 			}
 		}
-		q := ro.queue[i]
 		ro.queue = slices.Delete(ro.queue, i, i+1)
 		ro.running = append(ro.running, q)
 		r.workerClaimLocked(lane, q)
