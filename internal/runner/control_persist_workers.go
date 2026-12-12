@@ -30,12 +30,14 @@ func (r *Runner) workersHandoffLocked() workersHandoff {
 }
 
 func (r *Runner) restoreWorkers(h workersHandoff) {
-	if r.cfg.StackedPRs || r.cfg.ContinueSessions || h.Jobs < 1 || h.Jobs > maxLiveJobs {
+	if r.cfg.StackedPRs || r.cfg.ContinueSessions {
 		return
 	}
-	r.workers.jobs = h.Jobs
-	r.workers.shared = h.Shared
-	if len(h.Slots) > maxLiveJobs {
+	h.Slots = h.Slots[:min(len(h.Slots), maxLiveJobs)]
+	if len(h.Slots) == 0 {
+		if h.Jobs > 0 && h.Jobs <= maxLiveJobs {
+			r.workers.jobs = h.Jobs
+		}
 		return
 	}
 	enabled := 0
@@ -44,10 +46,12 @@ func (r *Runner) restoreWorkers(h workersHandoff) {
 			enabled++
 		}
 	}
-	if enabled == h.Jobs {
-		h.Slots = slices.Clone(h.Slots)
-		r.resumeWorkers = &h
-	}
+	// Slots carry eligibility even if a saved count disagrees.
+	h.Jobs = enabled
+	h.Shared = h.Shared || enabled != len(h.Slots) || enabled != r.cfg.Jobs
+	h.Slots = slices.Clone(h.Slots)
+	r.workers.jobs, r.workers.shared = h.Jobs, h.Shared
+	r.resumeWorkers = &h
 }
 
 // restoreWorkerSlotsLocked restores stable worker IDs before they take work.
@@ -69,7 +73,7 @@ func (r *Runner) restoreWorkerSlotsLocked() {
 	r.resumeWorkers = nil
 }
 
-// hasResumeWorkerSlots keeps a drained pool in worktree mode even at one job.
+// hasResumeWorkerSlots keeps restored workers in worktree mode at zero or one job.
 func (r *Runner) hasResumeWorkerSlots() bool {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()

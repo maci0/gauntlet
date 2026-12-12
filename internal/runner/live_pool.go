@@ -89,6 +89,7 @@ func (p *livePool) restore(specs []agent.Spec, bins map[string]string) {
 func (r *Runner) resetAgentPool() {
 	p := r.lockPool()
 	defer p.mu.Unlock()
+	r.unavailablePoolAgents = nil
 	p.restore(r.cfg.Agents, r.cfg.Bin)
 	p.wake()
 }
