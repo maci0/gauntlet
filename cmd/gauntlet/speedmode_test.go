@@ -184,19 +184,27 @@ func figureChangingSpeedFlags(flags []speedFlag) bool {
 
 // speedLineBuildEnvInstrumented reports whether one logical line
 // prefixes the command with an environment assignment that changes
-// the timed build: CGO_ENABLED=1 (cgo on where the shipped bench pins
-// it off), a non-empty GOEXPERIMENT (an experiment the shipped build
-// does not carry; recorded in the binary, so a figure beside its
+// the timed build: CGO_ENABLED other than 0 (cgo on where the shipped
+// bench pins it off; every value but "0" resolves to cgo enabled,
+// empty included), a non-empty GOEXPERIMENT (an experiment the shipped
+// build does not carry; recorded in the binary, so a figure beside its
 // version would name it), GOFIPS140 other than off (the Makefile
 // closes it off; a non-off selection is recorded and named beside the
-// version, but the shipped off build records no line), or
-// GOFLAGS carrying an instrumentation, figure-changing, or build
-// flag, or a pinned -benchtime. GOFLAGS arrives through the
+// version, but the shipped off build records no line), a non-empty
+// GODEBUG or GOMAXPROCS (runtime settings the test binary reads, so
+// the figure times a workload the shipped binary never runs; no
+// Makefile pin closes either door, as in makefile_test.go's bench
+// scan), GOENV other than off (a go env file the shipped bench's
+// GOENV=off pin closes; any other value, empty included, reopens
+// GOAMD64/GOEXPERIMENT/CGO_ENABLED defaults from that file), or
+// GOFLAGS carrying an instrumentation, figure-changing, or
+// build flag, or a pinned -benchtime. GOFLAGS arrives through the
 // environment, where speedFlags (dash-led words only) never sees it,
 // the same door makefile_test.go's bench scan covers; a script or
 // workflow line is judged here because no Makefile pin
 // (override GOFLAGS := -mod=readonly) covers it. An empty
-// GOEXPERIMENT= and CGO_ENABLED=0 stay accepted, as there.
+// GOEXPERIMENT=, an empty GODEBUG=/GOMAXPROCS=, CGO_ENABLED=0, and
+// GOENV=off stay accepted, as there.
 //
 // The value is read off the raw line, not a quote-split field: the
 // shell binds CGO_ENABLED="1" to 1, so a FieldsFunc split on the
@@ -206,9 +214,12 @@ func figureChangingSpeedFlags(flags []speedFlag) bool {
 // the pin check whole instead of arriving as two fragments.
 func speedLineBuildEnvInstrumented(line string) bool {
 	for _, kv := range []struct{ key, bad string }{
-		{"CGO_ENABLED", "1"},
-		{"GOEXPERIMENT", ""}, // any non-empty value is bad; "" is the accept
+		{"CGO_ENABLED", "!=0"}, // any value but "0" enables cgo, empty included
+		{"GOEXPERIMENT", ""},   // any non-empty value is bad; "" is the accept
 		{"GOFIPS140", "!=off"},
+		{"GODEBUG", ""},    // any non-empty value retimes the workload
+		{"GOMAXPROCS", ""}, // any non-empty value pins the pool
+		{"GOENV", "!=off"}, // any value but "off" reopens the env file
 	} {
 		rest := line
 		for {
@@ -242,7 +253,7 @@ func speedLineBuildEnvInstrumented(line string) bool {
 			v := strings.TrimLeft(after, " \t\"'`")
 			if end := strings.IndexFunc(v, func(r rune) bool {
 				switch r {
-				case ' ', '\t', ';', '&', '|', '(', ')', '\'', '"', '`', '#':
+				case ' ', '\t', ';', '&', '|', ',', '(', ')', '\'', '"', '`', '#':
 					return true
 				}
 				return false
@@ -259,15 +270,29 @@ func speedLineBuildEnvInstrumented(line string) bool {
 			// target-specific expansion is the ISA scan's door
 			// for GOAMD64; for GOEXPERIMENT the value "$(...)"
 			// never equals a bad literal, so it defers alike.
-			if strings.HasPrefix(v, "$") {
+			if strings.HasPrefix(v, "$") && v != "$" {
 				continue
 			}
+			if v == "$" {
+				// "CGO_ENABLED= $(GO) test": the value is empty
+				// and the next word is the command, not an
+				// expansion of the value. Empty enables cgo, so
+				// judge it instead of deferring to the $ check.
+				v = ""
+			}
 			bad := v != kv.bad
-			if kv.bad == "1" {
-				bad = v == "1"
+			if kv.bad == "!=0" {
+				bad = v != "0"
 			}
 			if kv.bad == "!=off" {
-				bad = v != "" && v != "off"
+				// GOFIPS140= (empty) is off; GOENV= (empty)
+				// reopens the default env file, so only
+				// GOFIPS140 defers on empty.
+				if kv.key == "GOENV" {
+					bad = v != "off"
+				} else {
+					bad = v != "" && v != "off"
+				}
 			}
 			if bad {
 				return true
@@ -608,6 +633,8 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"cpu list beside bench", "$(GO) test -bench=. -cpu=1 ./...", true},
 		{"fuzz beside bench", "$(GO) test -bench=. -fuzz=FuzzX ./...", true},
 		{"cgo on beside bench", "CGO_ENABLED=1 $(GO) test -bench=. ./...", true},
+		{"cgo empty beside bench", "CGO_ENABLED= $(GO) test -bench=. ./...", true},
+		{"cgo word beside bench", "CGO_ENABLED=true $(GO) test -bench=. ./...", true},
 		{"goexperiment beside bench", "GOEXPERIMENT=simd $(GO) test -bench=. ./...", true},
 		{"non-shipped ISA beside bench", "GOAMD64=native $(GO) test -bench=. ./...", true},
 		{"non-shipped arm ISA beside bench", "GOARM64=v9.0 $(GO) test -bench=. ./...", true},
@@ -621,6 +648,18 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 		{"goexperiment quoted beside bench", "GOEXPERIMENT=\"simd\" $(GO) test -bench=. ./...", true},
 		{"gofips beside bench", "GOFIPS140=inprocess $(GO) test -bench=. ./...", true},
 		{"gofips off beside bench", "GOFIPS140=off $(GO) test -bench=. ./...", false},
+		{"godebug alloc trace beside bench", "GODEBUG=allocfreetrace=1 $(GO) test -bench=. ./...", true},
+		{"godebug quoted beside bench", `GODEBUG="http2client=0" $(GO) test -bench=. ./...`, true},
+		{"godebug empty beside bench", "GODEBUG= $(GO) test -bench=. ./...", false},
+		{"godebug make assignment beside bench", "GODEBUG := allocfreetrace=1 $(GO) test -bench=. ./...", true},
+		{"gomaxprocs one beside bench", "GOMAXPROCS=1 $(GO) test -bench=. ./...", true},
+		{"gomaxprocs quoted beside bench", `GOMAXPROCS="2" $(GO) test -bench=. ./...`, true},
+		{"gomaxprocs empty beside bench", "GOMAXPROCS= $(GO) test -bench=. ./...", false},
+		{"gomaxprocs make assignment beside bench", "GOMAXPROCS := 1 $(GO) test -bench=. ./...", true},
+		{"goenv file beside bench", "GOENV=/tmp/go/env $(GO) test -bench=. ./...", true},
+		{"goenv empty beside bench", "GOENV= $(GO) test -bench=. ./...", true},
+		{"goenv off beside bench", "GOENV=off $(GO) test -bench=. ./...", false},
+		{"goenv make assignment beside bench", "GOENV := /tmp/go/env $(GO) test -bench=. ./...", true},
 		{"goexperiment make assignment beside bench", "GOEXPERIMENT := simd $(GO) test -bench=. ./...", true},
 		{"goexperiment make append beside bench", "GOEXPERIMENT += simd $(GO) test -bench=. ./...", true},
 		{"cgo make assignment beside bench", "CGO_ENABLED := 1 $(GO) test -bench=. ./...", true},
