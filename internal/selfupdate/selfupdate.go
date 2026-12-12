@@ -672,10 +672,26 @@ func transient(err error) bool {
 // pre-epoch (stepped-back or test-double) clock would take as uint64 near
 // MaxUint64: the sign is folded away as runner.SeedOrClock does, so the
 // mapping stays injective across the epoch instead of colliding with a
-// post-epoch seed near the top of the range.
+// post-epoch seed near the top of the range. UnixNano is undefined
+// outside 1678-2262 and wraps onto an in-range instant's count, so a
+// clock there (a stepped wall clock, a test double) aliases that
+// instant's seed: mix seconds and nanoseconds instead, as
+// runner.SeedOrClock does for the same corner. The bound is the exact
+// MaxInt64-nanosecond edge.
 func jitterSeedFor(now time.Time) uint64 {
 	if now.IsZero() {
 		return 1
+	}
+	if sec := now.Unix(); sec < -9223372036 || sec > 9223372036 ||
+		(sec == 9223372036 && now.Nanosecond() > 854775807) {
+		u := uint64(sec) ^ uint64(uint32(now.Nanosecond()))*0x9e3779b97f4a7c15
+		u = (u ^ u>>30) * 0xbf58476d1ce4e5b9
+		u = (u ^ u>>27) * 0x94d049bb133111eb
+		u ^= u >> 31
+		if u == 0 {
+			return 1
+		}
+		return u
 	}
 	n := now.UnixNano()
 	if n < 0 {

@@ -3901,3 +3901,28 @@ func TestWindowNonPositiveHeightShowsNothing(t *testing.T) {
 		}
 	}
 }
+
+// TestThinkGlyphOutsideUnixNanoRange pins the frame fold past the
+// 1678-2262 range UnixNano covers: outside it UnixNano wraps onto an
+// in-range instant's count, so the glyph would turn at the wrapped
+// instant's phase and jump a full cycle at the boundary; a clock there
+// turns in step with its neighbours and ahead of them by one frame at
+// a time.
+func TestThinkGlyphOutsideUnixNanoRange(t *testing.T) {
+	t.Setenv("NO_MOTION", "")
+	t.Setenv("REDUCED_MOTION", "")
+	t.Setenv("GAUNTLET_NO_ANIMATION", "")
+	now := time.Date(3000, 1, 1, 0, 0, 0, 0, time.UTC)
+	last := now.Add(-time.Second)
+	prev := thinkGlyphStill(now, last, false)
+	for step := 1; step < len(thinkingFrames)+1; step++ {
+		got := thinkGlyphStill(now.Add(time.Duration(step)*thinkingFrame), last, false)
+		if got == prev && step < len(thinkingFrames) {
+			t.Fatalf("glyph did not turn at step %d past the UnixNano range: %q", step, got)
+		}
+		prev = got
+	}
+	if thinkGlyphStill(now.Add(time.Duration(len(thinkingFrames))*thinkingFrame), last, false) != thinkGlyphStill(now, last, false) {
+		t.Fatal("glyph does not complete a turn past the UnixNano range")
+	}
+}

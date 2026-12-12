@@ -143,3 +143,22 @@ func TestJitterSeedForFoldsPreEpoch(t *testing.T) {
 		t.Errorf("pre- and post-epoch seeds collide")
 	}
 }
+
+// TestJitterSeedForOutsideUnixNanoRange pins the fold past the
+// 1678-2262 range UnixNano covers: outside it UnixNano wraps onto an
+// in-range instant's count, so two distinct out-of-range instants must
+// not share a seed, and neither may share the seed of the instant it
+// wrapped onto.
+func TestJitterSeedForOutsideUnixNanoRange(t *testing.T) {
+	far := time.Date(3000, 1, 1, 0, 0, 0, 0, time.UTC)
+	farther := time.Date(3000, 1, 1, 0, 0, 1, 0, time.UTC)
+	if jitterSeedFor(far) == 0 || jitterSeedFor(farther) == 0 {
+		t.Fatalf("out-of-range seeds = %d/%d, want nonzero", jitterSeedFor(far), jitterSeedFor(farther))
+	}
+	if jitterSeedFor(far) == jitterSeedFor(farther) {
+		t.Errorf("out-of-range seeds collide: %d", jitterSeedFor(far))
+	}
+	if wrapped := time.Unix(0, far.UnixNano()); jitterSeedFor(far) == jitterSeedFor(wrapped) {
+		t.Errorf("out-of-range seed aliases its wrapped instant %v", wrapped)
+	}
+}

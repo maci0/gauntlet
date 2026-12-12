@@ -757,9 +757,18 @@ func thinkGlyphStill(now, last time.Time, still bool) string {
 	}
 	// UnixNano is negative before 1970, and Go's remainder keeps the
 	// dividend's sign, so a pre-epoch now would index frames at -1 and panic.
-	i := now.UnixNano() / int64(thinkingFrame) % int64(len(thinkingFrames))
+	// It also wraps outside 1678-2262 onto an in-range instant's count,
+	// so a clock there (a stepped wall clock, a test double) would turn
+	// at the wrapped instant's phase, a full cycle out of step with the
+	// instants around it. Fold seconds and the in-second remainder
+	// separately instead: both stay in range at every representable
+	// time, and the sum of their frame counts is the frame index the
+	// unwrapped nanosecond count gives wherever UnixNano is exact.
+	n := len(thinkingFrames)
+	frame := int64(thinkingFrame)
+	i := (now.Unix()%int64(n)*int64(time.Second) + int64(now.Nanosecond())) / frame % int64(n)
 	if i < 0 {
-		i += int64(len(thinkingFrames))
+		i += int64(n)
 	}
 	return thinkingFrames[i]
 }

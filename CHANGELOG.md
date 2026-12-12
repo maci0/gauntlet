@@ -78,6 +78,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `--json`), and names an unreadable `agents.json` instead of counting it
   as zero, matching `gauntlet runs --json`: a restored tree that lost
   either member reads short in both halves of the drill.
+- Durations folded into seeds and the thinking glyph no longer wrap at the
+  1678-2262 `UnixNano` range: the updater's jitter seed and the dashboard's
+  frame index fold seconds and the in-second remainder separately, as the
+  run seed already did, so a stepped or test-double clock past that range
+  keeps its own seed and phase instead of the wrapped instant's.
 
 - Process-lifetime registries in the long-lived web server are now bounded: a second telemetry Start no longer leaks its export loop, and the per-checkout git-dir and sandbox memo maps drop whole past 256 entries instead of growing one per tree.
 - An ambient `BUILD_MODE` or `GOFMT` no longer reaches the host build: both
