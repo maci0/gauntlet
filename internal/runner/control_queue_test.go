@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/maci0/gauntlet/internal/gitx"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -71,6 +72,89 @@ func TestLiveSplitRetilesUntouchedGroups(t *testing.T) {
 	applyReviewControl(t, r, "review-disable", review, "")
 	if got := r.roll.queue; len(got) != 1 || got[0].parts != 2 || r.roll.open[2].left != 0 {
 		t.Fatalf("disable affected an in-flight split: %+v", got)
+	}
+}
+
+// TestLiveSplitResizeHandsEveryGrownShardOnceAcrossLanes pins the
+// handed-over cell beside TestLiveSplitRetilesUntouchedGroups: that test
+// checks the retiled queue shape single-threaded and never drains it.
+// Grow a queued split group 2->3 parts mid-run, then drain every lane
+// concurrently over two loops: the grown copies (slot set, part/parts
+// renumbered) and every other job run exactly once, whole, on their
+// assigned lane, and no loop is left with a stale count.
+func TestLiveSplitResizeHandsEveryGrownShardOnceAcrossLanes(t *testing.T) {
+	const review = "code-review"
+	const jobs = 3
+	r := &Runner{cfg: Config{Jobs: jobs, MaxLoops: 2, Reviews: []string{review}, Split: map[string]int{review: 2}},
+		st: &Stats{}, bus: NewBus(), roll: newRolling()}
+	r.live.lanes = true
+	if _, opened := r.openNextLocked(0); !opened {
+		t.Fatal("loop did not open")
+	}
+	applyReviewControl(t, r, "review-split", review, "3")
+	r.pendingMu.Lock()
+	queue := slices.Clone(r.roll.queue)
+	left := r.roll.open[1].left
+	r.pendingMu.Unlock()
+	if len(queue) != 3 || left != 3 {
+		t.Fatalf("grown queue = %v, loop left = %d, want 3 shards", queue, left)
+	}
+
+	got := make([][]laneItem, jobs)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for lane := range jobs {
+		wg.Go(func() {
+			for {
+				q, ok := r.nextFor(context.Background(), lane)
+				if !ok {
+					return
+				}
+				mu.Lock()
+				got[lane] = append(got[lane], q)
+				mu.Unlock()
+				r.settle(q, Result{Review: q.review, Status: StatusOK})
+			}
+		})
+	}
+	wg.Wait()
+
+	seen := map[laneItem]int{}
+	total := 0
+	for lane, items := range got {
+		for _, q := range items {
+			if q.lane != lane {
+				t.Errorf("lane %d was handed lane %d's %s part %d/%d loop %d", lane, q.lane, q.review, q.part, q.parts, q.loop)
+			}
+			seen[q]++
+			total++
+		}
+	}
+	for lane := range jobs {
+		if len(got[lane]) == 0 {
+			t.Fatalf("grown batch did not spread over %d lanes: %v", jobs, got)
+		}
+	}
+	for _, q := range queue {
+		if seen[q] != 1 {
+			t.Fatalf("grown shard %+v handed out %d times, want once (all %v)", q, seen[q], got)
+		}
+	}
+	// Loop 2 opens fresh under the live split: three copies, slot 0.
+	loop2 := 0
+	for q, n := range seen {
+		if q.loop == 2 {
+			loop2 += n
+			if q.slot != 0 || q.parts != 3 || n != 1 {
+				t.Fatalf("loop 2 copy %+v handed out %d times, want once, slot 0, parts 3", q, n)
+			}
+		}
+	}
+	if want := len(queue) + 3; total != want || loop2 != 3 {
+		t.Fatalf("handed out %d jobs (%d in loop 2), want %d grown + 3 loop-2 (%v)", total, loop2, want, got)
+	}
+	if p := r.pendingQueue(); len(p) != 0 {
+		t.Fatalf("pending after batch: %v", p)
 	}
 }
 
