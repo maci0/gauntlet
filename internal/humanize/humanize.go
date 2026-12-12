@@ -55,8 +55,10 @@ func Seconds(secs float64) (time.Duration, bool) {
 	// the conversion restores it; at the top of the range the bound above
 	// already refused secs whose product reaches 2^63, and the largest
 	// admitted value's product is at most 2^63-1024 (float spacing there),
-	// so the +0.5 cannot push it over.
-	ns := secs*float64(time.Second) + 0.5
+	// so the +0.5 cannot push it over. The float64 conversion rounds the
+	// product first: without it arm64 fuses the multiply-add and lands a
+	// nanosecond off at 2^53.
+	ns := float64(secs*float64(time.Second)) + 0.5
 	if ns < 1.5 {
 		return 0, false
 	}
