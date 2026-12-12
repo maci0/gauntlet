@@ -6,10 +6,8 @@ package telemetry
 import (
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -95,17 +93,10 @@ func (t *Telemetry) exposition() string {
 	}
 	fmt.Fprintf(&b, "target_info{%s} 1\n", strings.Join(info, ","))
 
-	// Clone the series under the lock and format after it drops, as
-	// exportMetrics does: a scrape otherwise holds the lock Consume takes
-	// per review for the whole exposition build.
-	t.mu.Lock()
-	tokens, reviews := maps.Clone(t.tokens), maps.Clone(t.reviews)
-	durations := make(map[point]histogram, len(t.durations))
-	for p, h := range t.durations {
-		durations[p] = histogram{count: h.count, sum: h.sum, buckets: slices.Clone(h.buckets)}
-	}
-	inFlight := t.inFlight
-	t.mu.Unlock()
+	// Formatted after snapshotSeries drops the lock, as exportMetrics
+	// does: a scrape otherwise holds the lock Consume takes per review
+	// for the whole exposition build.
+	tokens, reviews, durations, inFlight := t.snapshotSeries()
 	if len(tokens) > 0 {
 		family("gauntlet_tokens_total", "counter", "Tokens agents reported; thinking is part of output.")
 		for _, p := range sortedPoints(tokens) {

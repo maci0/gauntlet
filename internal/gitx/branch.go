@@ -643,21 +643,15 @@ func (r *Repo) remoteBranchesWithPrefix(ctx context.Context, remote, prefix stri
 		return nil, err
 	}
 	tips := make(map[string]string)
-	for len(out) > 0 {
-		var line []byte
-		if i := bytes.IndexByte(out, '\n'); i >= 0 {
-			line, out = out[:i], out[i+1:]
-		} else {
-			line, out = out, nil
-		}
+	eachLine(out, func(line []byte) {
 		oid, ref, ok := strings.Cut(trimLineEnd(string(line)), "\t")
 		if !ok {
-			continue
+			return
 		}
 		if name, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
 			tips[name] = oid
 		}
-	}
+	})
 	return tips, nil
 }
 

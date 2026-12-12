@@ -476,16 +476,27 @@ type loadedCustomFile struct {
 	names []string
 }
 
+// checkedCustomName folds name and validates def for registration under
+// it, refusing a built-in tool name. Register and ReplaceCustom share it so
+// the two entry points cannot drift on what a registrable definition is.
+func checkedCustomName(name string, def Custom) (string, error) {
+	name = fuzzy.NFC(name)
+	if err := def.validate(name); err != nil {
+		return "", err
+	}
+	if isBuiltinTool(name) {
+		return "", fmt.Errorf("%q is a built-in agent and cannot be redefined", name)
+	}
+	return name, nil
+}
+
 // Register adds a custom agent definition. It refuses a name that is already
 // defined, by any spelling, so a redefinition is a visible error rather than a
 // silent last-one-wins; Unregister first if replacing one is the intent.
 func Register(name string, def Custom) error {
-	name = fuzzy.NFC(name)
-	if err := def.validate(name); err != nil {
+	name, err := checkedCustomName(name, def)
+	if err != nil {
 		return err
-	}
-	if isBuiltinTool(name) {
-		return fmt.Errorf("%q is a built-in agent and cannot be redefined", name)
 	}
 	customMu.Lock()
 	defer customMu.Unlock()
@@ -514,12 +525,9 @@ func Unregister(name string) {
 // the name missing mid-replacement. A definition that fails validation, or
 // a built-in tool name, leaves the registry untouched.
 func ReplaceCustom(name string, def Custom) error {
-	name = fuzzy.NFC(name)
-	if err := def.validate(name); err != nil {
+	name, err := checkedCustomName(name, def)
+	if err != nil {
 		return err
-	}
-	if isBuiltinTool(name) {
-		return fmt.Errorf("%q is a built-in agent and cannot be redefined", name)
 	}
 	customMu.Lock()
 	defer customMu.Unlock()

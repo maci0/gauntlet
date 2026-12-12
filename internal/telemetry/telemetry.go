@@ -138,6 +138,21 @@ type histogram struct {
 	buckets []int64
 }
 
+// snapshotSeries clones the series under mu so an export or scrape builds
+// and formats after the lock drops. Buckets are cloned with their copies:
+// endReview mutates them in place.
+func (t *Telemetry) snapshotSeries() (tokens, reviews map[point]int64, durations map[point]histogram, inFlight int64) {
+	t.mu.Lock()
+	tokens, reviews = maps.Clone(t.tokens), maps.Clone(t.reviews)
+	durations = make(map[point]histogram, len(t.durations))
+	for p, h := range t.durations {
+		durations[p] = histogram{count: h.count, sum: h.sum, buckets: slices.Clone(h.buckets)}
+	}
+	inFlight = t.inFlight
+	t.mu.Unlock()
+	return tokens, reviews, durations, inFlight
+}
+
 // FromEnv reads the OTel environment once. It returns nil when everything is
 // off: OTEL_SDK_DISABLED=true, or no loopback endpoint and nothing to push. Misconfiguration is an error naming the
 // variable, never a header value.
@@ -768,19 +783,11 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 	// unmeasured) while reviews were counted: sending it with no data
 	// points would read as a series of zero samples.
 	//
-	// The series are cloned under the lock and built, sorted, and formatted
-	// after it drops: Consume's endReview takes the same lock per finished
-	// review, and holding it across the sorts and allocations below charged
-	// every export interval's build to the event path. Histogram buckets
-	// are cloned with their copies, since endReview mutates them in place.
-	t.mu.Lock()
-	tokens, reviews := maps.Clone(t.tokens), maps.Clone(t.reviews)
-	durations := make(map[point]histogram, len(t.durations))
-	for p, h := range t.durations {
-		durations[p] = histogram{count: h.count, sum: h.sum, buckets: slices.Clone(h.buckets)}
-	}
-	inFlight := t.inFlight
-	t.mu.Unlock()
+	// Built, sorted, and formatted after snapshotSeries drops the lock:
+	// Consume's endReview takes the same lock per finished review, and
+	// holding it across the sorts and allocations below charged every
+	// export interval's build to the event path.
+	tokens, reviews, durations, inFlight := t.snapshotSeries()
 	metrics := []any{map[string]any{"name": "gauntlet.reviews.in_flight", "unit": "{review}", "sum": map[string]any{
 		"aggregationTemporality": temporalityCum, "isMonotonic": false, "dataPoints": []any{map[string]any{
 			"startTimeUnixNano": start, "timeUnixNano": now, "asInt": strconv.FormatInt(inFlight, 10)}}}}}

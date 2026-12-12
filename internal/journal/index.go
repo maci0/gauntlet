@@ -316,31 +316,17 @@ func cacheIndexID(runID string) {
 	cacheIndexIDs([]string{runID})
 }
 
-// cacheIndexIDs parks every id in one cache update. Home() resolves the
-// state root with a stat and an env expansion on every call, so a caller
-// parking a whole listing (readAllIndex over every row ever written) paid
-// that resolution, and one lock round-trip, per row for ids that all
-// share one home.
-func cacheIndexIDs(runIDs []string) {
-	// Drop empty ids before resolving Home(): a batch of them (rows with
-	// no run id) must stay as cheap as the single-id form was.
-	n := 0
-	for _, id := range runIDs {
-		if id != "" {
-			n++
-		}
-	}
-	if n == 0 {
+// cacheIndexAdd parks ids in the in-memory index cache in one update.
+// count reports how many non-empty ids add will park, checked before
+// Home() so an all-empty batch costs no lookup; add runs under mu.
+func cacheIndexAdd(count func() int, add func()) {
+	if count() == 0 {
 		return
 	}
 	home := Home()
 	cachedIndexState.Lock()
 	if cachedIndexState.ids != nil && cachedIndexState.home == home {
-		for _, id := range runIDs {
-			if id != "" {
-				cachedIndexState.ids[id] = struct{}{}
-			}
-		}
+		add()
 		cachedIndexState.Unlock()
 		return
 	}
@@ -362,11 +348,30 @@ func cacheIndexIDs(runIDs []string) {
 		cachedIndexState.ids = map[string]struct{}{}
 		cachedIndexState.gen = gen
 	}
+	add()
+}
+
+// cacheIndexIDs parks every id in one cache update. Home() resolves the
+// state root with a stat and an env expansion on every call, so a caller
+// parking a whole listing (readAllIndex over every row ever written) paid
+// that resolution, and one lock round-trip, per row for ids that all
+// share one home.
+func cacheIndexIDs(runIDs []string) {
+	// Drop empty ids before resolving Home(): a batch of them (rows with
+	// no run id) must stay as cheap as the single-id form was.
+	count := 0
 	for _, id := range runIDs {
 		if id != "" {
-			cachedIndexState.ids[id] = struct{}{}
+			count++
 		}
 	}
+	cacheIndexAdd(func() int { return count }, func() {
+		for _, id := range runIDs {
+			if id != "" {
+				cachedIndexState.ids[id] = struct{}{}
+			}
+		}
+	})
 }
 
 func appendIndexLocked(s Summary) (err error) {
@@ -1500,44 +1505,19 @@ func recoverIndexTail(anchorID string) error {
 // cacheIndexSummaries parks the run ids of rows in one cache update,
 // without materializing the id slice the []string form would need.
 func cacheIndexSummaries(rows []Summary) {
-	n := 0
+	count := 0
 	for _, row := range rows {
 		if row.RunID != "" {
-			n++
+			count++
 		}
 	}
-	if n == 0 {
-		return
-	}
-	home := Home()
-	cachedIndexState.Lock()
-	if cachedIndexState.ids != nil && cachedIndexState.home == home {
+	cacheIndexAdd(func() int { return count }, func() {
 		for _, row := range rows {
 			if row.RunID != "" {
 				cachedIndexState.ids[row.RunID] = struct{}{}
 			}
 		}
-		cachedIndexState.Unlock()
-		return
-	}
-	cachedIndexState.Unlock()
-	gen, err := indexGeneration()
-	cachedIndexState.Lock()
-	defer cachedIndexState.Unlock()
-	if cachedIndexState.ids == nil || cachedIndexState.home != home {
-		cachedIndexState.ids = map[string]struct{}{}
-		cachedIndexState.home = home
-		cachedIndexState.genKnown = err == nil
-		cachedIndexState.gen = gen
-	} else if err == nil && cachedIndexState.genKnown && gen != cachedIndexState.gen {
-		cachedIndexState.ids = map[string]struct{}{}
-		cachedIndexState.gen = gen
-	}
-	for _, row := range rows {
-		if row.RunID != "" {
-			cachedIndexState.ids[row.RunID] = struct{}{}
-		}
-	}
+	})
 }
 
 // dedupeRunIDs keeps the first occurrence of each run id. Recent is newest

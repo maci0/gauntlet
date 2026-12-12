@@ -46,6 +46,19 @@ type checkpoint struct {
 // read is bounded: a legitimate one is a few kilobytes.
 const maxCheckpointBytes = 16 << 20
 
+// sanitizedJournaledArgs is journaledArgs made display-safe element by
+// element, with a nil argv read as empty so a JSON field never encodes null.
+func sanitizedJournaledArgs(args []string) []string {
+	argv := journaledArgs(args)
+	for i, a := range argv {
+		argv[i] = normalize.Sanitize(a)
+	}
+	if argv == nil {
+		argv = []string{}
+	}
+	return argv
+}
+
 // checkpointDir is where checkpoints live: beside the reload handoffs but not
 // among them, because SaveState sweeps every regular file in the state dir
 // older than a day as a handoff nobody picked up, and a crashed run may wait
@@ -305,13 +318,7 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 	exe, err := os.Executable()
 	if err == nil {
 		if asJSON {
-			argv := journaledArgs(cp.Argv)
-			for i, a := range argv {
-				argv[i] = normalize.Sanitize(a)
-			}
-			if argv == nil {
-				argv = []string{}
-			}
+			argv := sanitizedJournaledArgs(cp.Argv)
 			enc := json.NewEncoder(out)
 			enc.SetIndent("", "  ")
 			enc.SetEscapeHTML(false)
@@ -501,13 +508,7 @@ func resumeItemFrom(cp checkpoint) resumeItem {
 	for i, d := range dirs {
 		dirs[i] = normalize.Sanitize(d)
 	}
-	argv := journaledArgs(cp.Argv)
-	for i, a := range argv {
-		argv[i] = normalize.Sanitize(a)
-	}
-	if argv == nil {
-		argv = []string{}
-	}
+	argv := sanitizedJournaledArgs(cp.Argv)
 	return resumeItem{
 		RunID:   cp.Handoff.RunID,
 		Updated: cp.Updated,
