@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 
 	"github.com/maci0/gauntlet/internal/agent"
@@ -76,6 +77,8 @@ type doctorHistory struct {
 	Disagreed int `json:"disagreed"`
 	Pruned    int `json:"pruned"`
 	Truncated int `json:"truncated"`
+	Agents    int `json:"agents"`
+	Presets   int `json:"presets"`
 }
 
 type doctorDoc struct {
@@ -88,7 +91,13 @@ type doctorDoc struct {
 	History            *doctorHistory `json:"history"`
 	Unlanded           []string       `json:"unlanded"`
 	UnlandedErr        string         `json:"unlanded_error,omitempty"`
-	OK                 bool           `json:"ok"`
+	// AgentsJSONErr names a corrupt agents.json or unreadable presets/
+	// the history counts above report: omitempty keeps it absent on a
+	// clean tree, and a failed count carries the failure beside a zero
+	// rather than reading as a tree that held neither. It never changes
+	// ok: the failure is the count's, not the verdict's.
+	AgentsJSONErr string `json:"agents_json_error,omitempty"`
+	OK            bool   `json:"ok"`
 }
 
 func writeDoctorJSON(out io.Writer, overrides map[string]string) int {
@@ -159,12 +168,27 @@ func doctorDocument(overrides map[string]string) (doctorDoc, int) {
 	doc.State = doctorState{Path: normalize.RedactHome(root), Source: gauntlethome.Source(), Problem: problem}
 
 	if st, err := journal.Inspect(); err != nil {
+		// History is null, but the counts are independent reads: a tree
+		// whose journals cannot be walked can still name a corrupt
+		// agents.json, and a null must not hide that.
 		doc.History = nil
+		doc.AgentsJSONErr = countsErr(root)
 	} else {
-		doc.History = &doctorHistory{
+		history := &doctorHistory{
 			Journals: st.Journals, Rows: st.Rows, Disagreed: st.Disagreed,
 			Pruned: st.Pruned, Truncated: st.Truncated,
 		}
+		// The same two counts runs --json carries, from the tree this
+		// document reports on: a restored tree that lost agents.json or
+		// presets/ must read short here too, or the drill's second half
+		// passes a copy the first half would fail. A parse failure is
+		// named in agents_json_error beside the zero, never as the
+		// zero an absent file reports; the counts read even with no
+		// journals, which is where a lost-definitions restore shows.
+		history.Agents, _ = agent.DefinitionsOnDisk(filepath.Join(root, "agents.json"))
+		history.Presets, _ = presetsOnDisk(filepath.Join(root, "presets"))
+		doc.History = history
+		doc.AgentsJSONErr = countsErr(root)
 	}
 	if branches, err := laneBranches(); err == nil && len(branches) > 0 {
 		doc.Unlanded = branches

@@ -308,6 +308,18 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 				"  %s mid-line: its last events are missing, so it lists as a shorter run",
 				humanize.Plural(st.Truncated, "journal ends", "journals end"))))
 		}
+		// The two counts a journal comparison cannot see: a tree that restored
+		// without agents.json or presets/ lists its history whole and has lost
+		// both anyway, which is why runs --json counts them from the tree it
+		// reports on. Doctor is the other half of that drill, so it carries
+		// them too; a file that cannot be parsed is named, never read as the
+		// zero an absent one reports.
+		stateCountsLine(&w, pal, root)
+	} else {
+		// No journals is not no state: a tree restored without its runs
+		// can still hold definitions and presets, and a corrupt one
+		// still must not read as a clean zero.
+		stateCountsLine(&w, pal, root)
 	}
 	// The one output no copy of the state tree holds. A run deletes a lane
 	// branch once its review lands and keeps it when the merge did not, and
@@ -345,6 +357,40 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 		return exitFail
 	}
 	return exitOK
+}
+
+// stateCountsLine prints the agents and presets counts for the tree at root:
+// the two state-tree members no journal count names, so losing either in a
+// restore is invisible to a journals-only drill. Absent reads as zero (a
+// fresh install's answer); unreadable is an error line, never a zero, because
+// `runs --json` fails its whole document on the same bytes.
+func stateCountsLine(w *report.ErrWriter, pal report.Palette, root string) {
+	definitions, defErr := agent.DefinitionsOnDisk(filepath.Join(root, "agents.json"))
+	if defErr != nil {
+		w.Println(pal.Yellow("Agent definitions unreadable: " + defErr.Error()))
+	} else if definitions > 0 {
+		w.Println(pal.Dim("  " + humanize.Plural(definitions, "custom agent definition", "custom agent definitions")))
+	}
+	presets, presetErr := presetsOnDisk(filepath.Join(root, "presets"))
+	if presetErr != nil {
+		w.Println(pal.Yellow("Dashboard presets unreadable: " + presetErr.Error()))
+	} else if presets > 0 {
+		w.Println(pal.Dim("  " + humanize.Plural(presets, "saved dashboard preset", "saved dashboard presets")))
+	}
+}
+
+// countsErr reports a state-tree count a restore drill compares across two
+// trees but cannot read: the DefinitionsOnDisk or presetsOnDisk error for
+// root, or "" when neither failed. doctorDocument puts it in agents_json_error
+// so the JSON drill fails where runs --json fails instead of reading a zero.
+func countsErr(root string) string {
+	if _, err := agent.DefinitionsOnDisk(filepath.Join(root, "agents.json")); err != nil {
+		return err.Error()
+	}
+	if _, err := presetsOnDisk(filepath.Join(root, "presets")); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 // unlandedShown is how many branch names the unlanded-review line prints.

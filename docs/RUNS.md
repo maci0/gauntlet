@@ -935,9 +935,11 @@ those rows for display. Use a fresh restore directory to check the rebuilt
 index rather than expecting every listing to repair the persisted cache.
 
 An unreadable tree exits nonzero rather than printing zero counts. Doctor shows
-these counts except `rows`, but its exit code also reflects installed agents,
-so a nonzero doctor result alone does not establish a failed restore. If
-`truncated` is nonzero, retake the archive with no run writing and check again.
+these counts in text and in its `history` object except `rows`, and names an
+unreadable `agents.json` rather than counting it as zero, but its exit code also
+reflects installed agents, so a nonzero doctor result alone does not establish a
+failed restore. If `truncated` is nonzero, retake the archive with no run
+writing and check again.
 
 Only after those commands succeed and the counts agree should the restored
 directory replace the lost `GAUNTLET_HOME`.

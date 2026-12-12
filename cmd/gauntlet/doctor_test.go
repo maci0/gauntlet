@@ -434,6 +434,57 @@ func TestDoctorReportsAJournalCutMidLine(t *testing.T) {
 	}
 }
 
+// The agents and presets counts are the part of a restore a journal
+// comparison cannot see: doctor is the drill's second half, so it carries
+// them too, and a corrupt definitions file is named rather than read as the
+// zero an absent one reports, in text and in JSON alike.
+func TestDoctorReportsAgentsAndPresetsCounts(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", state)
+	t.Setenv("PATH", t.TempDir())
+	closedRun(t, time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC))
+	if err := os.WriteFile(filepath.Join(state, "agents.json"), []byte(`{"one":{},"two":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(state, "presets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "presets", "a.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf strings.Builder
+	doctor(&buf, report.Palette{}, nil, 80)
+	out := buf.String()
+	if !strings.Contains(out, "2 custom agent definitions") {
+		t.Fatalf("doctor text should carry the agents count:\n%s", out)
+	}
+	if !strings.Contains(out, "1 saved dashboard preset") {
+		t.Fatalf("doctor text should carry the presets count:\n%s", out)
+	}
+
+	doc, _ := doctorDocument(nil)
+	if doc.History == nil || doc.History.Agents != 2 || doc.History.Presets != 1 {
+		t.Fatalf("doctor JSON history = %+v, want agents 2 presets 1", doc.History)
+	}
+	if doc.AgentsJSONErr != "" {
+		t.Fatalf("clean tree named agents_json_error %q", doc.AgentsJSONErr)
+	}
+
+	if err := os.WriteFile(filepath.Join(state, "agents.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	doctor(&buf, report.Palette{}, nil, 80)
+	if out := buf.String(); !strings.Contains(out, "Agent definitions unreadable") {
+		t.Fatalf("doctor text should name the corrupt definitions file:\n%s", out)
+	}
+	doc, _ = doctorDocument(nil)
+	if doc.History == nil || doc.History.Agents != 0 || doc.AgentsJSONErr == "" {
+		t.Fatalf("corrupt definitions: history %+v error %q, want zero with the failure named", doc.History, doc.AgentsJSONErr)
+	}
+}
+
 // A review whose merge did not land is the one output no copy of the state
 // tree holds: the journal names the branch and nothing about the commits on
 // it. Doctor names the branches that are still there, because an operator

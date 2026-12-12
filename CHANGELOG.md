@@ -46,6 +46,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The README status badges load lazily, so their two third-party requests no longer compete with the header on first paint.
 
 ### Fixed
+- `gauntlet doctor` now reports the custom agent definitions and saved
+  dashboard presets in the state tree (text line and `history` in
+  `--json`), and names an unreadable `agents.json` instead of counting it
+  as zero, matching `gauntlet runs --json`: a restored tree that lost
+  either member reads short in both halves of the drill.
 
 - An ambient `BUILD_MODE` or `GOFMT` no longer reaches the host build: both
   were `?=` in the Makefile, so a shell exporting `BUILD_MODE=pie` linked
