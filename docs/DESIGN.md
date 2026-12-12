@@ -187,11 +187,12 @@ Supply-chain posture, and what any new dependency inherits as obligations:
   `go:go.sum` property exists for: `buildinfo` records no hash for a
   module reached through a local-path or directory `replace`, so that is
   the case the check refuses.
-- Every release also publishes a build-provenance attestation per binary
-  (`actions/attest-build-provenance`, pinned by commit SHA, over the entries
-  in `checksums.txt`), so a consumer can check with `gh attestation verify`
-  which workflow and commit built what they downloaded. `gauntlet update`
-  does not read it, which is R2 in `docs/THREAT_MODEL.md`.
+- Every release also publishes a build-provenance attestation per entry in
+  `checksums.txt` — the binaries and `sbom.json`, whose hash `make artifacts`
+  appends after generating it (`actions/attest-build-provenance`, pinned by
+  commit SHA) — so a consumer can check with `gh attestation verify`
+  which workflow and commit built what they downloaded, inventory included.
+  `gauntlet update` does not read it, which is R2 in `docs/THREAT_MODEL.md`.
 - `go mod tidy -diff` runs as part of `make check`: a module left behind by
   a replacement is still downloaded and still hashed on every build, and
   nothing else notices one.
@@ -202,8 +203,15 @@ Supply-chain posture, and what any new dependency inherits as obligations:
   bumps, the scan owns advisories. Dependabot groups minor and patch bumps
   into one pull request and leaves a major version in its own, for the
   modules and for the actions alike, so neither pass is ever riding along
-  with a routine bump. Tool versions inside `run:` steps are maintained separately. The Makefile
-  owns their pins; workflow steps that repeat a pin are checked against it.
+  with a routine bump. Tool versions inside `run:` steps are maintained
+  separately, by hand: dependabot sees no `run:` step, and the `uvx`/`npx`/
+  `go run` fetches have no manifest of their own for it to read (no Python
+  or npm project dependencies exist to track). The Makefile owns their pins
+  (exact versions, fetched from the index each recipe names); workflow
+  steps that repeat a pin are checked against it, and
+  `TestRunStepToolPinsStayExact` holds every fetch site unnamed in the
+  Makefile register to the same exactness, so a new floating fetch fails
+  the suite until it is pinned in one change.
 - Licenses of every linked module are MIT or BSD-3-Clause, compatible with
   this repo's AGPL-3.0-or-later. `TestLinkedModuleLicenses` reads the grant
   of every module a shipped build links, transitive ones included, so a

@@ -312,7 +312,9 @@ jobs:
       # of the workflow, the tag, and the source commit that produced each
       # binary, so a consumer can check both with `gh attestation verify
       # gauntlet_<platform> --repo maci0/gauntlet` instead of trusting the
-      # release page. Every binary named in checksums.txt is attested, and
+      # release page. Every file named in checksums.txt is attested: the
+      # binaries and sbom.json, whose hash `make artifacts` appends after
+      # generating it, so the inventory is bound to the attested set.
       # checksums.txt itself is not: it is the list, not an artifact.
       #
       # The step writes an attestation, not a release: the action reads the

@@ -1866,6 +1866,9 @@ func TestReadmeInstallVerifiesReleaseChecksum(t *testing.T) {
 // and the checksums it covers.
 func TestReleaseAttestsBuildProvenance(t *testing.T) {
 	text := workflowText(t, "release.yml")
+	// sbom.json rides in that same checksums.txt (makefile_test.go pins the
+	// append), so the attestation binds the inventory to the binaries
+	// alongside the binaries themselves.
 	for _, want := range []string{
 		"id-token: write",
 		"attestations: write",

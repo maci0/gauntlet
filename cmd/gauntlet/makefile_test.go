@@ -1673,8 +1673,24 @@ func TestMakefileReleaseGeneratesCleanSbom(t *testing.T) {
 	if !strings.Contains(recipe, "$(BINARY)_* > checksums.txt") {
 		t.Fatal("make artifacts must write dist/checksums.txt from the binaries dist built")
 	}
+	// The inventory's hash joins checksums.txt only after sbom has written
+	// the document it hashes, and through the same sha256sum/shasum pair
+	// the binary lines use: the release attestation signs one statement
+	// per checksums.txt entry, so an sbom.json no entry names is bound to
+	// the attested binaries by nothing but the directory it sat in.
+	for _, want := range []string{
+		"sha256sum sbom.json >> checksums.txt",
+		"shasum -a 256 sbom.json >> checksums.txt",
+	} {
+		if !strings.Contains(recipe, want) {
+			t.Errorf("make artifacts missing %q: sbom.json must enter checksums.txt so the attestation covers the inventory it describes", want)
+		}
+	}
+	if sbomAt, appendAt := strings.Index(recipe, `run ./cmd/sbom`), strings.Index(recipe, "sbom.json >> checksums.txt"); sbomAt < 0 || appendAt < sbomAt {
+		t.Error("make artifacts must hash sbom.json after cmd/sbom writes it, not before")
+	}
 	if !strings.Contains(recipe, "sha256sum -c checksums.txt") {
-		t.Fatal("make artifacts must verify the checksums it just wrote against the binaries they name")
+		t.Fatal("make artifacts must verify the checksums it just wrote against the files they name")
 	}
 	if !strings.Contains(recipe, `for f in checksums.txt sbom.json LICENSE; do`) ||
 		!strings.Contains(recipe, `[ -s "$$f" ]`) {
@@ -1975,11 +1991,19 @@ func TestMakefileReproComparesTheWholeAssetSet(t *testing.T) {
 		`asset="$(BINARY)_$(VERSION)_$${goos}_$${goarch}"`,
 		`LC_ALL=C sha256sum $(BINARY)_* > checksums.txt`,
 		`$(GO) run ./cmd/sbom -o dist/sbom.json -version $(VERSION) dist/$(BINARY)_$(VERSION)_*`,
+		`LC_ALL=C sha256sum sbom.json >> checksums.txt`,
 		`for f in checksums.txt sbom.json; do`,
 	} {
 		if !strings.Contains(recipe, want) {
 			t.Errorf("make repro missing %q: a release ships checksums.txt and sbom.json beside the binaries, so the comparison has to cover them", want)
 		}
+	}
+	// checksums.txt carries the inventory's hash line, so the two copies'
+	// lists compare only if each side hashes the sbom it just generated:
+	// a side that skipped the append would pass the cmp on a list naming
+	// binaries alone while the release ships the longer one.
+	if sbomAt, appendAt := strings.Index(recipe, `run ./cmd/sbom`), strings.Index(recipe, "sbom.json >> checksums.txt"); sbomAt < 0 || appendAt < sbomAt {
+		t.Error("make repro must hash each copy's sbom.json into its checksums.txt after generating it, or the compared list is not the shipped one")
 	}
 }
 

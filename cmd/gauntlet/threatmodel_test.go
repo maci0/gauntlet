@@ -90,11 +90,11 @@ func TestThreatModelWorkflowPointersNameTheStep(t *testing.T) {
 		at         int
 	}{
 		{"release.yml", "git merge-base --is-ancestor HEAD origin/main", 229},
-		{"release.yml", "actions/attest-build-provenance@", 322},
-		{"release.yml", "dist/sbom.json", 360},
+		{"release.yml", "actions/attest-build-provenance@", 324},
+		{"release.yml", "dist/sbom.json", 363},
 		{"ci.yml", "UV_INDEX_URL", 239},
 		{"release.yml", "set +e", 82},
-		{"release.yml", "set -eu -o pipefail", 340},
+		{"release.yml", "set -eu -o pipefail", 343},
 		{"release.yml", "make smoke VERSION=", 286},
 		{"ci.yml", "make smoke VERSION=ci", 471},
 		{"ci.yml", "make smoke VERSION=ci", 544},

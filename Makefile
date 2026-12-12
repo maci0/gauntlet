@@ -1635,13 +1635,18 @@ release: | clean-tree release-version check test dist artifacts ## build every p
 # recipe's own: a command substitution or a `||` chain whose status the next
 # `;` discards reports success over a checksum that never matched.
 #
+# checksums.txt names the binaries and, once sbom has written it, sbom.json:
+# the inventory's hash rides in the same list the release attestation signs
+# per entry, so the document a scanner reads is bound to the attested set
+# rather than merely sitting beside it. `gauntlet update` looks its asset
+# up by name, so the extra line changes nothing it reads.
+#
 # LICENSE is the third, copied out of the tree rather than built: a binary
 # released under the AGPL travels with the text of the grant it is offered
 # under, and a consumer who downloads one over a link has no other way to read
-# the terms without the repository beside it. It is not in checksums.txt, which
-# names the binaries `gauntlet update` downloads, and the release attestations
-# cover the binaries too, so it is a document beside the release rather than an
-# artifact of it.
+# the terms without the repository beside it. It is not in checksums.txt and
+# the release attestations do not cover it, so it is a document beside the
+# release rather than an artifact of it.
 .PHONY: artifacts
 artifacts: dist ## write dist/checksums.txt, dist/sbom.json and dist/LICENSE from the built binaries
 	@install -m 0644 LICENSE "$(DIST)/LICENSE"
@@ -1651,10 +1656,15 @@ artifacts: dist ## write dist/checksums.txt, dist/sbom.json and dist/LICENSE fro
 		cd "$(DIST)" && LC_ALL=C shasum -a 256 $(BINARY)_* > checksums.txt; \
 	fi
 	$(GO) run ./cmd/sbom -o "$(DIST)/sbom.json" -version $(VERSION) "$(DIST)"/$(BINARY)_*
+	@set -e; if command -v sha256sum >/dev/null 2>&1; then \
+		cd "$(DIST)" && LC_ALL=C sha256sum sbom.json >> checksums.txt; \
+	else \
+		cd "$(DIST)" && LC_ALL=C shasum -a 256 sbom.json >> checksums.txt; \
+	fi
 	@cd "$(DIST)" || exit 1; \
 	if command -v sha256sum >/dev/null 2>&1; then sha256sum -c checksums.txt >/dev/null; \
 	else shasum -a 256 -c checksums.txt >/dev/null; fi || { \
-		echo "artifacts: $(DIST)/checksums.txt does not match the binaries it names" >&2; \
+		echo "artifacts: $(DIST)/checksums.txt does not match the files it names" >&2; \
 		exit 1; \
 	}; \
 	for f in checksums.txt sbom.json LICENSE; do \
@@ -1765,6 +1775,11 @@ repro: ## verify reproducibility: build twice from different paths/locale/TZ, co
 			fi) || exit 1; \
 			(cd "$(REPRO_DIR)/$$side" && $(GO) run ./cmd/sbom -o dist/sbom.json -version $(VERSION) dist/$(BINARY)_$(VERSION)_*) \
 				|| { echo "repro: sbom generation failed on copy $$side" >&2; exit 1; }; \
+			(cd "$(REPRO_DIR)/$$side/dist" && if command -v sha256sum >/dev/null 2>&1; then \
+				LC_ALL=C sha256sum sbom.json >> checksums.txt; \
+			else \
+				LC_ALL=C shasum -a 256 sbom.json >> checksums.txt; \
+			fi) || exit 1; \
 		done; \
 		for f in checksums.txt sbom.json; do \
 			cmp "$(REPRO_DIR)/a/dist/$$f" "$(REPRO_DIR)/b/dist/$$f" || exit 1; \

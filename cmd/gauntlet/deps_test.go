@@ -1466,3 +1466,142 @@ func nodePin(text string) string {
 	}
 	return m[1]
 }
+
+// Dependabot owns the Go modules and the Actions (measured by
+// TestWorkflowsPinSupplyChain), but it reads no `run:` step and the
+// `uvx`/`npx`/`go run`/`bunx` fetches have no manifest of their own — there
+// are no Python or npm project dependencies for it to track. Those pins are
+// therefore exact-by-hand, and until now nothing stopped a new fetch site
+// from landing floating: `uvx ruff` with no `@version` resolves whatever
+// PyPI serves that day. This holds every command-position fetch in the
+// Makefile, the workflows, shots.sh, and the dsh launcher constant to an
+// exact version — a literal, or a Makefile variable whose own definition
+// the pin helpers read back exact — so a new site must be pinned in the
+// change that adds it. A mention inside prose ("the npx that fetches…",
+// a doctor line naming the tool) is not a command and is not read.
+func TestRunStepToolPinsStayExact(t *testing.T) {
+	root := moduleRoot(t)
+	makefile := readRepoFile(t, filepath.Join(root, "Makefile"))
+
+	exactVersion := regexp.MustCompile(`^v?[0-9][0-9A-Za-z._+-]*$`)
+	makeVar := regexp.MustCompile(`^\$\(([A-Z0-9_]+)\)$`)
+
+	// fetchVersion reports whether a fetched version token resolves to an
+	// exact pin: a literal version, or $(VAR) with VAR defined exact in the
+	// Makefile (makefilePin already requires that shape of the definition).
+	fetchVersion := func(token string) bool {
+		if exactVersion.MatchString(token) {
+			return true
+		}
+		m := makeVar.FindStringSubmatch(token)
+		return m != nil && makefilePin(makefile, m[1]) != ""
+	}
+
+	// fetchSite is one command-position fetch: the tool, and the first
+	// argument token after any flags that carry their own pinned value.
+	fetchSite := regexp.MustCompile(`(?:^|[;&|]|\|\||&&)\s*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]+\s+)*(?:\$\(GO\) run|uvx|npx|bunx|go run)\s+(.*)$`)
+	// withPin reads a `uvx --with pkg==VERSION` requirement off the
+	// argument tail: only `==` pins, a floor resolves at fetch time.
+	withPin := regexp.MustCompile(`--with\s+(\S+?)(==|>=|~=|>|<)([^\s]+)`)
+	// bunxPackage reads the dsh launcher's pinned package out of its
+	// `--package=` argument, wherever the surrounding command is built.
+	bunxPackage := regexp.MustCompile(`--package=(\S+)`)
+	// npmPackage reads the pinned dsh package constant itself.
+	npmPackage := regexp.MustCompile(`@deepseek-ai/dsh@([^\s"]+)`)
+
+	files := []string{"Makefile", "scripts/shots.sh"}
+	wfDir := filepath.Join(root, ".github", "workflows")
+	entries, err := os.ReadDir(wfDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() && strings.HasSuffix(ent.Name(), ".yml") {
+			files = append(files, ".github/workflows/"+ent.Name())
+		}
+	}
+	slices.Sort(files)
+
+	var sites int
+	for _, rel := range files {
+		text := readRepoFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		for i, line := range strings.Split(text, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			for _, m := range withPin.FindAllStringSubmatch(line, -1) {
+				sites++
+				if m[2] != "==" || !fetchVersion(m[3]) {
+					t.Errorf("%s:%d: uvx --with %s%s%s is not an exact pin; a range resolves at fetch time, so the build reads whatever the index serves that day", rel, i+1, m[1], m[2], m[3])
+				}
+			}
+			// A --package= fetch takes its package off a flag, not the
+			// command's first argument, so it is read directly.
+			for _, m := range bunxPackage.FindAllStringSubmatch(line, -1) {
+				sites++
+				at := strings.LastIndex(m[1], "@")
+				if at <= 0 || !fetchVersion(m[1][at+1:]) {
+					t.Errorf("%s:%d: bunx --package=%s carries no exact version", rel, i+1, m[1])
+				}
+			}
+			m := fetchSite.FindStringSubmatch(line)
+			if m == nil {
+				continue
+			}
+			rest := strings.TrimSpace(m[1])
+			// Skip the flags that precede the package token: --yes takes
+			// no value; --with consumed its value above, but the pinned
+			// tool token still follows it.
+			for {
+				fields := strings.Fields(rest)
+				if len(fields) == 0 {
+					break
+				}
+				if fields[0] == "--yes" {
+					rest = strings.TrimSpace(strings.TrimPrefix(rest, fields[0]))
+					continue
+				}
+				if fields[0] == "--with" && len(fields) >= 3 {
+					rest = strings.TrimSpace(strings.Join(fields[2:], " "))
+					continue
+				}
+				break
+			}
+			token := strings.Fields(rest)
+			if len(token) == 0 {
+				continue
+			}
+			pkg := token[0]
+			// Quoted prose reaches here only via a `(` command position;
+			// a package token opens alphanumeric, `@` (scoped npm name),
+			// or `$` (a Makefile variable spelling the whole fetch).
+			if pkg == "" || (pkg[0] != '@' && pkg[0] != '$' && (pkg[0] < 'a' || pkg[0] > 'z') && (pkg[0] < 'A' || pkg[0] > 'Z') && (pkg[0] < '0' || pkg[0] > '9')) {
+				continue
+			}
+			sites++
+			// The version rides after the last `@` that is not the
+			// scope marker: `@scope/name@1.2.3` pins at the second.
+			at := strings.LastIndex(pkg, "@")
+			if at <= 0 {
+				t.Errorf("%s:%d: fetch %q carries no @version; it resolves at fetch time, so the build reads whatever the index serves that day — pin it exact", rel, i+1, pkg)
+				continue
+			}
+			if version := pkg[at+1:]; !fetchVersion(version) {
+				t.Errorf("%s:%d: fetch %q pins %q, which is not an exact version or a Makefile pin variable", rel, i+1, pkg, version)
+			}
+		}
+	}
+	// The dsh launcher fetches through bunx from a constant, not a shell
+	// line in the files above: the constant carries the same exactness
+	// obligation, so a bump that drops its version fails here.
+	dsh := readRepoFile(t, filepath.Join(root, "internal", "agent", "dsh.go"))
+	if m := npmPackage.FindStringSubmatch(dsh); m == nil || !fetchVersion(m[1]) {
+		t.Errorf("internal/agent/dsh.go: the pinned dsh npm package carries no exact version; bunx would resolve it at launch time")
+	} else {
+		sites++
+	}
+	if sites == 0 {
+		t.Fatal("no fetch sites found; the scan is broken, not the tree clean")
+	}
+}
