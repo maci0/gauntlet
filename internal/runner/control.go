@@ -57,8 +57,21 @@ type liveReview struct {
 	skip     bool
 }
 
+var errControlsFinished = errors.New("this run has already finished")
+
+// ControlsFinished reports whether the run has stopped accepting changes and exports.
+func (r *Runner) ControlsFinished() bool {
+	r.controlJournal.applyMu.Lock()
+	defer r.controlJournal.applyMu.Unlock()
+	return r.controlJournal.finished
+}
+
 func (r *Runner) Control(c ControlCommand) error {
 	r.controlJournal.applyMu.Lock()
+	if r.controlJournal.finished {
+		r.controlJournal.applyMu.Unlock()
+		return errControlsFinished
+	}
 	var err error
 	switch {
 	case c.Action == "reset":
@@ -82,6 +95,8 @@ func (r *Runner) Control(c ControlCommand) error {
 			c.Action = "review-skip-once"
 		}
 		r.recordControl(c)
+		r.controlJournal.progress.Add(1)
+		defer r.controlJournal.progress.Done()
 	}
 	r.controlJournal.applyMu.Unlock()
 	if err == nil {

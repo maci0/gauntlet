@@ -44,7 +44,7 @@ func (c dashboardControls) snapshot(dir string) ui.ControlState {
 	if d == nil || d.r == nil {
 		return ui.ControlState{Finished: true}
 	}
-	return ui.ControlState{ControlSnapshot: d.r.Controls(), Finished: d.controlDone.Load()}
+	return ui.ControlState{ControlSnapshot: d.r.Controls(), Finished: d.r.ControlsFinished()}
 }
 
 func (c dashboardControls) apply(dir string, cmd runner.ControlCommand) error {
@@ -54,7 +54,7 @@ func (c dashboardControls) apply(dir string, cmd runner.ControlCommand) error {
 	}
 	d.controlMu.Lock()
 	defer d.controlMu.Unlock()
-	if d.r == nil || d.controlDone.Load() {
+	if d.r == nil || d.r.ControlsFinished() {
 		return errors.New("this directory has already finished")
 	}
 	switch cmd.Action {
@@ -67,7 +67,7 @@ func (c dashboardControls) apply(dir string, cmd runner.ControlCommand) error {
 		if err != nil {
 			return err
 		}
-		if d.controlDone.Load() {
+		if d.r.ControlsFinished() {
 			return errors.New("this directory has already finished")
 		}
 		if cmd.Action == "save-preset" {
@@ -87,9 +87,6 @@ func (c dashboardControls) apply(dir string, cmd runner.ControlCommand) error {
 				break
 			}
 		}
-	}
-	if d.controlDone.Load() {
-		return errors.New("this directory has already finished")
 	}
 	return d.r.Control(cmd)
 }

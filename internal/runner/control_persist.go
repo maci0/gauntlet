@@ -25,9 +25,11 @@ type ControlChange struct {
 }
 
 type controlJournal struct {
-	applyMu sync.Mutex // orders Control mutations and records against handoffs
-	mu      sync.Mutex
-	history []ControlChange
+	applyMu  sync.Mutex // orders mutations, records, handoffs, and completion
+	finished bool
+	progress sync.WaitGroup
+	mu       sync.Mutex
+	history  []ControlChange
 }
 
 const controlHistoryLimit = 64
