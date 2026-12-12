@@ -50,6 +50,7 @@
   var liveReviewListEl = $("liveReviewList");
   var liveReviewEmptyEl = $("liveReviewEmpty");
   var liveFeedEl = $("liveFeed");
+  var liveFeedEmptyEl = $("liveFeedEmpty");
   var liveFeedAllBtnEl = $("liveFeedAllBtn");
   var liveFeedErrBtnEl = $("liveFeedErrBtn");
   var liveFeedPauseBtnEl = $("liveFeedPauseBtn");
@@ -1791,6 +1792,7 @@
       return;
     }
     liveFeedEl.textContent = "";
+    var shown = 0;
     for (var i = 0; i < live.feed.length; i++) {
       var line = live.feed[i];
       if (live.worker && line.lane !== live.worker) {
@@ -1814,6 +1816,22 @@
       li.appendChild(who);
       li.appendChild(txt);
       liveFeedEl.appendChild(li);
+      shown++;
+    }
+    // A narrowed feed that matches nothing is blank under a heading that
+    // promises lines: name the narrowing and the way back, as the Reviews
+    // empty state does, instead of leaving the reader to guess whether
+    // agents are quiet or the filter hid every line.
+    if (shown === 0 && live.feed.length > 0) {
+      liveFeedEmptyEl.textContent = live.worker
+        ? "No lines from this worker yet. Show all workers to see every line."
+        : "No results or errors yet. Show All to see every line.";
+      liveFeedEmptyEl.hidden = false;
+    } else if (shown === 0) {
+      liveFeedEmptyEl.textContent = live.running ? "No agent output yet." : "No agent output this run.";
+      liveFeedEmptyEl.hidden = false;
+    } else {
+      liveFeedEmptyEl.hidden = true;
     }
     liveFeedEl.scrollTop = liveFeedEl.scrollHeight;
   }
@@ -2234,6 +2252,7 @@
     liveAgentsBodyEl.textContent = "";
     liveReviewListEl.textContent = "";
     liveFeedEl.textContent = "";
+    liveFeedEmptyEl.hidden = true;
     setMeter(0, 0);
   }
 
@@ -2645,8 +2664,25 @@
   }
 
   function liveControl(action) {
+    // Pause and Resume are the only live controls with no immediate note:
+    // Finish and Stop say "Finishing…" / "Stopping…" before the POST
+    // returns, Pause said nothing until the server replied, so a slow
+    // round trip read as a dead click and invited a second press that
+    // would resume a run the reader meant to pause.
+    var pendingNote = "";
+    if (action === "pause") {
+      pendingNote = "Pausing…";
+    } else if (action === "resume") {
+      pendingNote = "Resuming…";
+    }
+    if (pendingNote) {
+      liveStatusEl.textContent = pendingNote;
+    }
     return apiPost(`/api/v1/runs/current/${action}`, {}).then(
       (d) => {
+        if (pendingNote && liveStatusEl.textContent === pendingNote) {
+          liveStatusEl.textContent = "";
+        }
         applyLiveMeta(d);
         refreshControls(false);
         renderLiveAgents();

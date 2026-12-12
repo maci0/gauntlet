@@ -897,6 +897,32 @@ func TestPickRefusesConcurrencyOnADirtyTree(t *testing.T) {
 	}
 }
 
+// Enter on a blocked run must answer the press, not only leave the reason
+// where a reader who pressed enter without looking may never see it: the
+// status line names the refusal and the fix, and the next key takes it back
+// to the cursor row it normally carries.
+func TestPickEnterOnBlockedRunNamesTheRefusal(t *testing.T) {
+	p := demoPicker()
+	p.cfg.Agents = nil
+	p.agents = nil
+	p.w, p.h, p.ready = 120, 40, true
+	p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if p.launch {
+		t.Fatal("enter launched a run that has no agents to run")
+	}
+	got := stripANSI(p.renderStatus())
+	if !strings.Contains(got, "cannot start yet") || !strings.Contains(got, "gauntlet doctor") {
+		t.Fatalf("enter on a blocked run did not name the refusal: %q", got)
+	}
+	press(p, "j")
+	if p.enterBlocked {
+		t.Fatal("a later key did not take the refusal back")
+	}
+	if got := stripANSI(p.renderStatus()); strings.Contains(got, "cannot start yet") {
+		t.Fatalf("the refusal outlived the key that answered it: %q", got)
+	}
+}
+
 // Every composed run auto-detects its agents, so an empty pool cannot launch
 // at all: enter must refuse here, with the reason on screen, rather than hand
 // back a command that dies the moment it starts.

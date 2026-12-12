@@ -343,6 +343,18 @@ func (p *picker) renderStatus() string {
 		return clipEllipsis(renderPalette(paletteWarn,
 			fmt.Sprintf("⚠ %s again to discard the run, %s to keep it", p.quitKey, otherQuitKey(p.quitKey))), p.w)
 	}
+	if p.enterBlocked {
+		// The reader just pressed enter and nothing launched: say so and
+		// name the fix, rather than leaving the reason to be found among
+		// the cursor-row hints the blocked branch below already shows.
+		// blocked() is re-read so a fix applied since the press is never
+		// contradicted by a stale refusal; any other key clears
+		// enterBlocked in key(), so this only answers the press itself.
+		if why := p.blocked(); why != "" {
+			return clipEllipsis(renderPalette(paletteWarn,
+				fmt.Sprintf("⚠ cannot start yet: %s", why)), p.w)
+		}
+	}
 	if p.typing {
 		// A reason the run cannot start outranks the filter line: it is what
 		// makes enter dead, and it does not stop being true because the reader

@@ -149,6 +149,13 @@ type picker struct {
 	quitArmed bool
 	quitKey   string
 
+	// enterBlocked is set when enter is pressed while blocked(): the reason
+	// is already on the status line, but a reader who pressed enter without
+	// looking there hears nothing at all. The status line then names the
+	// press and the fix instead of the cursor row, until any other key
+	// takes it back, the way an armed quit is taken back.
+	enterBlocked bool
+
 	suggest  bool            // let an agent pick the reviews instead
 	filter   string          // narrows the review tree by name or description
 	typing   bool            // keys are going into the filter, not the panes
@@ -446,6 +453,7 @@ func (p *picker) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return p, nil
 	case "enter":
 		if p.blocked() != "" {
+			p.enterBlocked = true
 			return p, nil // the reason is on screen; nothing to launch yet
 		}
 		p.launch = true
@@ -495,6 +503,7 @@ func (p *picker) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// arm set minutes ago cannot turn the next q into a press the reader never
 	// saw. The two cases above return first, so they are unaffected.
 	p.disarm()
+	p.enterBlocked = false
 	return p, nil
 }
 

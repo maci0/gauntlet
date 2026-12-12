@@ -41,9 +41,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   dying on an unbound variable when it resolves the test scratch directory.
 - The launcher's narrow fallback names the armed quit keys (`esc discard`,
   `q keep`, or the reverse) in its key line instead of always saying
-  `q cancel`, and the web run view names an empty review tab or a run whose
-  reviews have not started yet instead of leaving the list blank; the web
-  feed toggle says `Pause feed` in both states, as its initial label does.
+  `q cancel`, and pressing enter on a blocked launcher run names the
+  refusal on the status line instead of leaving it to be found there; the
+  web run view names an empty review tab or a run whose reviews have not
+  started yet instead of leaving the list blank, names a narrowed feed
+  that matches nothing and the way back instead of sitting blank, and says
+  `Pausing…` or `Resuming…` at once like `Finishing…` and `Stopping…`
+  already did; the web feed toggle says `Pause feed` in both states, as
+  its initial label does.
 - `gauntlet web` live controls refuse a request that names no run, no
   directory, or no action with `400` before the run-state checks, a
   controls read without a known `section` is `400` instead of the Reviews

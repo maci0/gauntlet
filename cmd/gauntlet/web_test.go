@@ -968,6 +968,38 @@ func TestWebTargetsFocusAndNames(t *testing.T) {
 	}
 }
 
+// Pause and Resume are live controls like Finish and Stop, which say
+// "Finishing…" / "Stopping…" before their POST returns: a pause that said
+// nothing until the server replied read as a dead click on a slow round
+// trip and invited a second press that resumed the run. A narrowed feed
+// that matches nothing must likewise name its narrowing and the way back
+// instead of sitting blank under the Feed heading.
+func TestWebPauseAndFeedEmptyStateGiveFeedback(t *testing.T) {
+	html, err := webAssets.ReadFile("webassets/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(html), `id="liveFeedEmpty"`) {
+		t.Error("index.html lost the live feed empty state: a narrowed feed matching nothing must name its way back")
+	}
+	for _, want := range []string{
+		`"Pausing…"`,
+		`"Resuming…"`,
+		"liveFeedEmptyEl.hidden",
+		"No results or errors yet. Show All to see every line.",
+		"No lines from this worker yet. Show all workers to see every line.",
+		"No agent output this run.",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("app.js lost %q: pause feedback and the feed empty state must stay wired", want)
+		}
+	}
+}
+
 func TestWebCSRFGuards(t *testing.T) {
 	dir := t.TempDir()
 	base, token, _ := startWebTestServer(t, dir)
