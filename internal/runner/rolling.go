@@ -475,6 +475,7 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 		p.lanes[i] = liveWorker{enabled: true, live: true}
 	}
 	p.resize(p.jobs)
+	r.restoreWorkerSlotsLocked()
 	r.pendingMu.Unlock()
 	for i, wt := range lanes {
 		r.startLane(ctx, i, wt)

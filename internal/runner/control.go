@@ -58,6 +58,7 @@ type liveReview struct {
 }
 
 func (r *Runner) Control(c ControlCommand) error {
+	r.controlJournal.applyMu.Lock()
 	var err error
 	switch {
 	case strings.HasPrefix(c.Action, "agent-"):
@@ -76,6 +77,10 @@ func (r *Runner) Control(c ControlCommand) error {
 			c.Action = "review-skip-once"
 		}
 		r.recordControl(c)
+	}
+	r.controlJournal.applyMu.Unlock()
+	if err == nil {
+		r.progress()
 		r.wakeLanes()
 	}
 	return err
@@ -309,7 +314,7 @@ func (r *Runner) reviewRosterLocked() []string {
 			}
 		}
 	}
-	return names
+	return slices.DeleteFunc(names, func(name string) bool { return r.cfg.ExcludedReviews[name] })
 }
 
 func (r *Runner) weightLocked(name string) int {
@@ -340,6 +345,9 @@ func (r *Runner) loopLimitLocked() int {
 }
 
 func (r *Runner) canOpenLocked(loop int) bool {
+	if r.cfg.ResumeBaseLoopLimitReached && r.live.maxLoops == nil {
+		return false
+	}
 	limit := r.loopLimitLocked()
 	return (limit <= 0 || loop <= limit) && (r.live.finishLoop == nil || loop <= *r.live.finishLoop)
 }
