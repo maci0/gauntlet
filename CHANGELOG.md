@@ -22,6 +22,18 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Fixed
+
+- The final run summary's `Failed` count now matches the failures it lists
+  under it: fail, timeout, and launch failure. Merge conflicts and
+  unrecognized outcomes keep their own rows, so `Passed`, `Failed`,
+  `Merge conflicts`, and `Unrecognized outcomes` sum to `Total reviews run`.
+- The `f` feed filter now also keeps budget and usage lines (`Runtime
+  budget exhausted`, `Usage at … limit`, `Usage probe failed`), a push
+  failure after a landed review, and a kept conflict or upstream merge
+  branch, which previously read as plain narration and vanished when the
+  feed was narrowed.
+
 ### Added
 
 - `gauntlet runs --json` now reports `history.presets`, the number of saved

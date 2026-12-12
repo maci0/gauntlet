@@ -207,10 +207,17 @@ func addSaturating(a, b int) int {
 	return a + b
 }
 
-// failedCount sums the two buckets the Failed line names, saturating
-// like every other figure collectTotals merges.
+// failedCount sums the buckets the Failed line names, saturating like
+// every other figure collectTotals merges. The line follows the run
+// tally's partition: Passed, Failed, Merge conflicts, Unrecognized
+// outcomes, with Skipped and Interrupted named on their own rows. A
+// timeout is a failed review with its own word, not a second kind of
+// failure beside exit and launch, so it folds into Failed; the exit
+// code that makes the run nonzero already counts it there. What it
+// excludes is what the neighboring rows name, so Failed + Passed +
+// Merge conflicts + Unrecognized outcomes sums to the total run.
 func failedCount(c runner.Counts) int {
-	return addSaturating(c.Fail, c.Timeout)
+	return addSaturating(addSaturating(0, c.Fail), c.Timeout)
 }
 
 // addSaturatingDuration is addSaturating for a summed wall time: agent

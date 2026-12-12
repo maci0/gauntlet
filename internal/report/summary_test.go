@@ -171,4 +171,10 @@ func TestFailedCountSaturates(t *testing.T) {
 	if got := failedCount(runner.Counts{Fail: 2, Timeout: 3}); got != 5 {
 		t.Errorf("failedCount(2, 3) = %d, want 5", got)
 	}
+	// Conflicts and unrecognized outcomes have their own tally rows, so
+	// the Failed line excludes them: Failed + Passed + Merge conflicts +
+	// Unrecognized outcomes sums to the total run.
+	if got := failedCount(runner.Counts{Fail: 2, Timeout: 3, Conflict: 4, Other: 5}); got != 5 {
+		t.Errorf("failedCount with conflicts and others = %d, want 5", got)
+	}
 }

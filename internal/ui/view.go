@@ -325,10 +325,24 @@ func logKind(text string) normalize.Kind {
 		strings.HasPrefix(text, "Warning:"),
 		strings.HasPrefix(text, "Conflict step"),
 		strings.HasPrefix(text, "To land it"),
-		// The commit step carries its verdict mid-line ("commit+push step
-		// FAILED (codex), exit 1"), so the prefix arms above never see it.
+		// The commit and push steps carry their verdict mid-line
+		// ("commit+push step FAILED (codex), exit 1"; a pushed review
+		// names its own review, "Push after <review>-review failed"),
+		// so the prefix arms above never see them.
 		strings.Contains(text, "FAILED"),
-		strings.Contains(text, " failed"):
+		strings.Contains(text, " failed"),
+		// Budget and usage gates stop the run from starting more
+		// reviews: "Runtime budget exhausted, finishing up", "Usage
+		// probe failed, ignoring the usage limit", "Usage at … at or
+		// past the … limit". Each names a reason the run ends early,
+		// which is what a narrowed feed exists to keep.
+		strings.Contains(text, " budget exhausted"),
+		strings.HasPrefix(text, "Usage probe failed"),
+		strings.HasPrefix(text, "Usage at "),
+		// A conflict or upstream merge that could not land is kept
+		// with its branch named, so a human can land it by hand.
+		strings.HasPrefix(text, "Keeping the "),
+		strings.HasSuffix(text, " failed"):
 		return normalize.Error
 	}
 	return normalize.Plain
