@@ -1398,6 +1398,11 @@ vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs
 # with `--config site/wrangler.jsonc` either fails to read the file or reads
 # a different site/public. The pin is fetched with npx so no global install
 # is needed, at WRANGLER_VERSION above. `site-deploy` runs the dry run first.
+# The npm cache under TMPDIR closes an ambient registry/cache; the wrangler
+# config home stays the operator's own, because `wrangler login` writes the
+# OAuth session there and a test-scratch override would hide it from the
+# publish (`site-check` needs no auth, so it only failed at deploy).
+WRANGLER_CONFIG_HOME ?= $(HOME)/.config
 .PHONY: site-check
 site-check: | test-tmpdir
 site-check: ## validate the site config with a dry-run deploy (no upload)
@@ -1405,8 +1410,8 @@ site-check: ## validate the site config with a dry-run deploy (no upload)
 		echo "site-check: npx not found on PATH; install Node.js so the pinned wrangler ($(WRANGLER_VERSION)) can be fetched" >&2; \
 		exit 1; \
 	}
-	mkdir -p "$(TMPDIR)/npm-cache" "$(TMPDIR)/xdg-config"
-	XDG_CONFIG_HOME="$(TMPDIR)/xdg-config" npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes wrangler@$(WRANGLER_VERSION) deploy --dry-run --config "$(CURDIR)/site/wrangler.jsonc"
+	mkdir -p "$(TMPDIR)/npm-cache"
+	XDG_CONFIG_HOME="$(WRANGLER_CONFIG_HOME)" npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes wrangler@$(WRANGLER_VERSION) deploy --dry-run --config "$(CURDIR)/site/wrangler.jsonc"
 
 .PHONY: site-deploy
 site-deploy: site-check ## publish the project site with the pinned wrangler
@@ -1414,8 +1419,8 @@ site-deploy: site-check ## publish the project site with the pinned wrangler
 		echo "site-deploy: npx not found on PATH; install Node.js so the pinned wrangler ($(WRANGLER_VERSION)) can be fetched" >&2; \
 		exit 1; \
 	}
-	mkdir -p "$(TMPDIR)/npm-cache" "$(TMPDIR)/xdg-config"
-	XDG_CONFIG_HOME="$(TMPDIR)/xdg-config" npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes wrangler@$(WRANGLER_VERSION) deploy --config "$(CURDIR)/site/wrangler.jsonc"
+	mkdir -p "$(TMPDIR)/npm-cache"
+	XDG_CONFIG_HOME="$(WRANGLER_CONFIG_HOME)" npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes wrangler@$(WRANGLER_VERSION) deploy --config "$(CURDIR)/site/wrangler.jsonc"
 
 .PHONY: install
 install: build ## install into $(BINDIR) (BINDIR defaults to $(HOME)/.local/bin)

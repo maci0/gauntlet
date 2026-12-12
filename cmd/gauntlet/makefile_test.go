@@ -2814,6 +2814,25 @@ func TestMakefileSiteDeployTargetsPinWrangler(t *testing.T) {
 	if doc := readRepoFile(t, filepath.Join(moduleRoot(t), "CONTRIBUTING.md")); !strings.Contains(doc, "npx wrangler@"+pin+" login") {
 		t.Errorf("CONTRIBUTING.md must name the pinned login `npx wrangler@%s login`; an unpinned login resolves the latest wrangler", pin)
 	}
+	// The session the login mints must be the one the publish reads:
+	// `wrangler login` writes it under the operator's config home, so a
+	// test-scratch XDG_CONFIG_HOME in the recipe hides it and the deploy
+	// fails unauthenticated after the dry run passed.
+	for _, target := range []string{"site-check", "site-deploy"} {
+		recipe := makefileRecipe(makefileText(t), target)
+		if !strings.Contains(recipe, `XDG_CONFIG_HOME="$(WRANGLER_CONFIG_HOME)"`) {
+			t.Errorf("make %s must read the wrangler session from $(WRANGLER_CONFIG_HOME); a scratch config home hides the login session from the publish", target)
+		}
+		if strings.Contains(recipe, `XDG_CONFIG_HOME="$(TMPDIR)`) {
+			t.Errorf("make %s redirects XDG_CONFIG_HOME into the test scratch dir; the login session there is never the one a maintainer minted", target)
+		}
+	}
+	if !strings.Contains(makefileText(t), "WRANGLER_CONFIG_HOME ?= $(HOME)/.config") {
+		t.Error("WRANGLER_CONFIG_HOME must default to $(HOME)/.config, the config home `wrangler login` writes to by default")
+	}
+	if doc := readRepoFile(t, filepath.Join(moduleRoot(t), "CONTRIBUTING.md")); !strings.Contains(doc, "WRANGLER_CONFIG_HOME") {
+		t.Error("CONTRIBUTING.md must name WRANGLER_CONFIG_HOME, so a maintainer whose session lives elsewhere knows how to point the deploy at it")
+	}
 	// The schema reference is the same floating-`latest` hazard in editor
 	// clothing: an unversioned unpkg URL resolves whatever wrangler is
 	// current, so the file the editor validates against drifts from the

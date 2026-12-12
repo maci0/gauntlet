@@ -55,6 +55,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   outside the terminal carries its build mode beside it; before, the mode
   reached only the run log a successful run deletes, and the figures read
   alike for any build.
+- `make site-deploy` now reads the wrangler OAuth session from the operator's
+  config home (`WRANGLER_CONFIG_HOME`, defaulting to `~/.config`) instead of a
+  test-scratch `XDG_CONFIG_HOME`: the documented `wrangler login` writes the
+  session to the former, so the publish previously failed unauthenticated
+  after the dry run passed, and pinning the config home keeps the login and
+  the deploy reading the same session.
 - `gauntlet doctor` now reports the custom agent definitions and saved
   dashboard presets in the state tree (text line and `history` in
   `--json`), and names an unreadable `agents.json` instead of counting it
