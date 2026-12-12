@@ -22,6 +22,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.65.0
+
+### Changed
+
+- Biome now checks and formats web assets across the repository.
+  Warnings fail the web check.
+
 ### Fixed
 
 - Nested and concurrent test runs now check separate logs, preventing false
