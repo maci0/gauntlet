@@ -1792,9 +1792,17 @@ func joinDirEntry(dir, name string) string {
 // shard that cannot be listed is a finding, and a walk that swallowed it would
 // report a tree that is merely short.
 func journalsInDir(dir string) ([]namedJournal, error) {
-	files, err := os.ReadDir(dir)
+	df, err := os.Open(dir)
 	if err != nil {
 		return nil, err
+	}
+	files, err := df.ReadDir(-1)
+	cerr := df.Close()
+	if err != nil {
+		return nil, err
+	}
+	if cerr != nil {
+		return nil, cerr
 	}
 	batch := make([]namedJournal, 0, len(files))
 	var statErrs []error
