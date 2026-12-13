@@ -922,7 +922,7 @@
     }
     var text = String(logos[tool]).split("lobe-icons-").join(`m${++markSeq}-`);
     var root = new DOMParser().parseFromString(text, "image/svg+xml").documentElement;
-    if (!root || root.nodeName !== "svg") {
+    if (root?.nodeName !== "svg") {
       return null;
     }
     var svg = document.importNode(root, true);
@@ -1932,10 +1932,8 @@
     }
     // A changed filter or worker, or a reset feed, is a new list: rebuild
     // it. An ordinary render only appends.
-    var key = String(live.feedFilter) + "|" + String(live.worker || 0);
-    var atBottom =
-      liveFeedEl.scrollHeight - liveFeedEl.scrollTop - liveFeedEl.clientHeight <
-      48;
+    var key = `${String(live.feedFilter)}|${String(live.worker || 0)}`;
+    var atBottom = liveFeedEl.scrollHeight - liveFeedEl.scrollTop - liveFeedEl.clientHeight < 48;
     var shown = 0;
     if (key !== liveFeedKey) {
       liveFeedEl.textContent = "";
@@ -1970,12 +1968,12 @@
         whoEl.textContent = line.review || "";
       }
       // The "!" says error without relying on the colour.
-      var txt =
+      var txtText =
         (line.kind === "Error" ? "! " : "") +
         line.text +
         (line.repeat > 1 ? ` (x${line.repeat})` : "");
-      if (txtEl.textContent !== txt) {
-        txtEl.textContent = txt;
+      if (txtEl.textContent !== txtText) {
+        txtEl.textContent = txtText;
       }
       li.setAttribute("data-k", line.kind);
     }

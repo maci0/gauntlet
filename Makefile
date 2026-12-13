@@ -1431,7 +1431,16 @@ vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs
 # config home stays the operator's own, because `wrangler login` writes the
 # OAuth session there and a test-scratch override would hide it from the
 # publish (`site-check` needs no auth, so it only failed at deploy).
+# site-check is a dry run and needs no session, so it gets its own scratch
+# config home under TMPDIR instead of the operator's: wrangler mkdirs
+# $XDG_CONFIG_HOME/.wrangler for its log on every run (even --dry-run,
+# before any auth check), so a read-only or root-owned ~/.config failed
+# `make verify` on a clean machine with a filesystem error naming neither
+# the override nor the recipe. site-deploy keeps the default home because
+# it reads the login session there; point WRANGLER_CONFIG_HOME at a
+# session home to deploy under a different one. `make doctor` probes both.
 WRANGLER_CONFIG_HOME ?= $(HOME)/.config
+WRANGLER_CHECK_CONFIG_HOME := $(TMPDIR)/wrangler-config
 .PHONY: site-check
 site-check: | test-tmpdir
 site-check: ## validate the site config with a dry-run deploy (no upload)
@@ -1439,8 +1448,8 @@ site-check: ## validate the site config with a dry-run deploy (no upload)
 		echo "site-check: npx not found on PATH; install Node.js so the pinned wrangler ($(WRANGLER_VERSION)) can be fetched" >&2; \
 		exit 1; \
 	}
-	mkdir -p "$(TMPDIR)/npm-cache"
-	XDG_CONFIG_HOME="$(WRANGLER_CONFIG_HOME)" npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes wrangler@$(WRANGLER_VERSION) deploy --dry-run --config "$(CURDIR)/site/wrangler.jsonc"
+	mkdir -p "$(TMPDIR)/npm-cache" "$(WRANGLER_CHECK_CONFIG_HOME)"
+	XDG_CONFIG_HOME="$(WRANGLER_CHECK_CONFIG_HOME)" npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes wrangler@$(WRANGLER_VERSION) deploy --dry-run --config "$(CURDIR)/site/wrangler.jsonc"
 
 .PHONY: site-deploy
 site-deploy: site-check ## publish the project site with the pinned wrangler
@@ -2051,6 +2060,20 @@ doctor: ## report every missing prerequisite in one run, with what to install
 	fi; \
 	if command -v npx >/dev/null 2>&1; then \
 		ok "npx (wrangler $(WRANGLER_VERSION) and Biome $(BIOME_VERSION))"; \
+		wprobe="$(WRANGLER_CHECK_CONFIG_HOME)/.doctor-writable-wrangler.$$$$"; \
+		if mkdir -p "$(WRANGLER_CHECK_CONFIG_HOME)" 2>/dev/null && (umask 077 && : >"$$wprobe") 2>/dev/null; then \
+			rm -f "$$wprobe"; ok "wrangler check config home $(WRANGLER_CHECK_CONFIG_HOME) (site-check's dry run writes its log there)"; \
+		else \
+			bad "a writable wrangler check config home ($(WRANGLER_CHECK_CONFIG_HOME))" "point TMPDIR at a disk-backed directory you own: make check-scripts TMPDIR=/path/to/scratch; wrangler mkdirs the config home for its log on every run, dry run included" "site-check, check-scripts, verify"; \
+		fi; \
+		wprobe2="$(WRANGLER_CONFIG_HOME)/.doctor-writable-wrangler-deploy.$$$$"; \
+		if mkdir -p "$(WRANGLER_CONFIG_HOME)" 2>/dev/null && (umask 077 && : >"$$wprobe2") 2>/dev/null; then \
+			rm -f "$$wprobe2"; ok "wrangler deploy config home $(WRANGLER_CONFIG_HOME) (the login session site-deploy reads)"; \
+		elif [ "$(WRANGLER_CONFIG_HOME)" = "$(HOME)/.config" ]; then \
+			echo "  note    wrangler deploy config home $(WRANGLER_CONFIG_HOME) is not writable: point WRANGLER_CONFIG_HOME at a session home you own before make site-deploy" >&2; \
+		else \
+			bad "a writable wrangler deploy config home ($(WRANGLER_CONFIG_HOME))" "point WRANGLER_CONFIG_HOME at a directory you own holding the login session: WRANGLER_CONFIG_HOME=/path/to/config make site-deploy; a read-only or root-owned config home otherwise fails the deploy's log write" "site-deploy"; \
+		fi; \
 	else \
 		bad "npx" "install Node.js; it provides the npx that fetches the pinned wrangler" "site-check, site-deploy, check-web, fmt-web"; \
 	fi; \

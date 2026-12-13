@@ -12,7 +12,9 @@
   <body data-mode="configure">
     <a class="skip-link" href="#main">Skip to main content</a>
     <header class="top">
-      <h1 class="brand"><img class="brand-mark" src="mark.svg" alt="" width="24" height="24">gauntlet</h1>
+      <h1 class="brand">
+        <img class="brand-mark" src="mark.svg" alt="" width="24" height="24">gauntlet
+      </h1>
       <nav class="modes" aria-label="Mode">
         <button type="button" data-mode-btn="configure" aria-pressed="true">Configure</button>
         <button type="button" data-mode-btn="run" id="navLive" aria-pressed="false">
@@ -121,7 +123,9 @@
               <div class="opt-text">
                 <label for="suggestOn">Let the suggester choose at launch</label>
                 <code class="flag">--suggest</code>
-                <p id="suggestOnHint">The suggester picks from the reviews selected below when the run starts.</p>
+                <p id="suggestOnHint">
+                  The suggester picks from the reviews selected below when the run starts.
+                </p>
               </div>
               <div class="opt-ctl">
                 <input
@@ -156,7 +160,13 @@
                 <p id="suggestTimeoutHint">Write it as 90s, 30m or 1h. Empty uses the default.</p>
               </div>
               <div class="opt-ctl">
-                <input id="suggestTimeout" type="text" autocomplete="off" spellcheck="false" aria-describedby="suggestTimeoutHint">
+                <input
+                  id="suggestTimeout"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-describedby="suggestTimeoutHint"
+                >
               </div>
             </div>
           </details>
@@ -218,7 +228,9 @@
                 class="switch"
                 type="checkbox"
                 role="switch"
-                aria-checked="false" aria-describedby="continueSessionsHint">
+                aria-checked="false"
+                aria-describedby="continueSessionsHint"
+              >
             </div>
           </div>
         </section>
@@ -237,7 +249,9 @@
                 the current checkout.
               </p>
             </div>
-            <div class="opt-ctl"><select id="targetBranch" aria-describedby="targetBranchHint"></select></div>
+            <div class="opt-ctl">
+              <select id="targetBranch" aria-describedby="targetBranchHint"></select>
+            </div>
           </div>
           <div id="branchCmds" hidden>
             <!-- biome-ignore lint/a11y/useSemanticElements: focusable output, not a form group. -->
@@ -284,7 +298,9 @@
             <div class="opt-text">
               <label for="jobsTarget">Branch for parallel work</label>
               <code class="flag">--jobs-target</code>
-              <p id="jobsTargetHint">The branch parallel reviews land on. HEAD pins the branch the run started from.</p>
+              <p id="jobsTargetHint">
+                The branch parallel reviews land on. HEAD pins the branch the run started from.
+              </p>
             </div>
             <div class="opt-ctl">
               <input
@@ -292,7 +308,9 @@
                 type="text"
                 autocomplete="off"
                 spellcheck="false"
-                placeholder="HEAD or a branch" aria-describedby="jobsTargetHint">
+                placeholder="HEAD or a branch"
+                aria-describedby="jobsTargetHint"
+              >
             </div>
           </div>
           <div class="opt">
@@ -304,7 +322,13 @@
               </p>
             </div>
             <div class="opt-ctl">
-              <input id="timeout" type="text" autocomplete="off" spellcheck="false" aria-describedby="timeoutHint">
+              <input
+                id="timeout"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="timeoutHint"
+              >
             </div>
           </div>
           <div class="opt">
@@ -319,13 +343,17 @@
                 type="text"
                 autocomplete="off"
                 spellcheck="false"
-                placeholder="No limit" aria-describedby="runtimeHint">
+                placeholder="No limit"
+                aria-describedby="runtimeHint"
+              >
             </div>
           </div>
           <div class="opt">
             <div class="opt-text">
               <label for="tokenBudget">Token budget</label> <code class="flag">--token-budget</code>
-              <p id="tokenBudgetHint">The run stops when agents have reported this many tokens. 0 means no limit.</p>
+              <p id="tokenBudgetHint">
+                The run stops when agents have reported this many tokens. 0 means no limit.
+              </p>
             </div>
             <div class="opt-ctl">
               <input
@@ -334,14 +362,18 @@
                 min="0"
                 step="1"
                 placeholder="0"
-                inputmode="numeric" aria-describedby="tokenBudgetHint">
+                inputmode="numeric"
+                aria-describedby="tokenBudgetHint"
+              >
             </div>
           </div>
           <div class="opt">
             <div class="opt-text">
               <label for="maxReviews">Reviews per pass</label>
               <code class="flag">--max-reviews</code>
-              <p id="maxReviewsHint">Run at most this many reviews in each pass. 0 means no limit.</p>
+              <p id="maxReviewsHint">
+                Run at most this many reviews in each pass. 0 means no limit.
+              </p>
             </div>
             <div class="opt-ctl">
               <input
@@ -350,7 +382,9 @@
                 min="0"
                 step="1"
                 placeholder="0"
-                inputmode="numeric" aria-describedby="maxReviewsHint">
+                inputmode="numeric"
+                aria-describedby="maxReviewsHint"
+              >
             </div>
           </div>
           <div class="opt">
@@ -362,7 +396,13 @@
               </p>
             </div>
             <div class="opt-ctl">
-              <input id="usageCmd" type="text" autocomplete="off" spellcheck="false" aria-describedby="usageCmdHint">
+              <input
+                id="usageCmd"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="usageCmdHint"
+              >
             </div>
           </div>
           <div class="opt">
@@ -380,7 +420,9 @@
                 min="0"
                 step="1"
                 placeholder="0"
-                inputmode="numeric" aria-describedby="usageLimitHint">
+                inputmode="numeric"
+                aria-describedby="usageLimitHint"
+              >
             </div>
           </div>
 
@@ -397,13 +439,17 @@
                 type="checkbox"
                 role="switch"
                 checked
-                aria-checked="true" aria-describedby="onceHint">
+                aria-checked="true"
+                aria-describedby="onceHint"
+              >
             </div>
           </div>
           <div class="opt">
             <div class="opt-text">
               <label for="maxLoops">Passes</label> <code class="flag">--max-loops</code>
-              <p id="maxLoopsHint">With single pass off, stop after this many passes. 0 means no limit.</p>
+              <p id="maxLoopsHint">
+                With single pass off, stop after this many passes. 0 means no limit.
+              </p>
             </div>
             <div class="opt-ctl">
               <input
@@ -412,7 +458,9 @@
                 min="0"
                 step="1"
                 placeholder="0"
-                inputmode="numeric" aria-describedby="maxLoopsHint">
+                inputmode="numeric"
+                aria-describedby="maxLoopsHint"
+              >
             </div>
           </div>
           <div class="opt">
@@ -427,7 +475,9 @@
                 min="0"
                 step="1"
                 placeholder="0"
-                inputmode="numeric" aria-describedby="retriesHint">
+                inputmode="numeric"
+                aria-describedby="retriesHint"
+              >
             </div>
           </div>
           <div class="opt">
@@ -438,7 +488,15 @@
                 random seed.
               </p>
             </div>
-            <div class="opt-ctl"><input id="seed" type="number" step="1" inputmode="numeric" aria-describedby="seedHint"></div>
+            <div class="opt-ctl">
+              <input
+                id="seed"
+                type="number"
+                step="1"
+                inputmode="numeric"
+                aria-describedby="seedHint"
+              >
+            </div>
           </div>
 
           <h3>What happens to the changes</h3>
@@ -451,7 +509,14 @@
               </p>
             </div>
             <div class="opt-ctl">
-              <input id="commit" class="switch" type="checkbox" role="switch" aria-checked="false" aria-describedby="commitHint">
+              <input
+                id="commit"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                aria-checked="false"
+                aria-describedby="commitHint"
+              >
             </div>
           </div>
           <div class="opt">
@@ -460,13 +525,22 @@
               <p id="pushHint">Commits, and also pushes.</p>
             </div>
             <div class="opt-ctl">
-              <input id="push" class="switch" type="checkbox" role="switch" aria-checked="false" aria-describedby="pushHint">
+              <input
+                id="push"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                aria-checked="false"
+                aria-describedby="pushHint"
+              >
             </div>
           </div>
           <div class="opt">
             <div class="opt-text">
               <label for="mergeInto">Merge into</label> <code class="flag">--merge-into</code>
-              <p id="mergeIntoHint">After each pass, merge this branch's committed work into another branch.</p>
+              <p id="mergeIntoHint">
+                After each pass, merge this branch's committed work into another branch.
+              </p>
             </div>
             <div class="opt-ctl">
               <select id="mergeInto" aria-describedby="mergeIntoHint">
@@ -484,7 +558,14 @@
               </p>
             </div>
             <div class="opt-ctl">
-              <input id="stacked" class="switch" type="checkbox" role="switch" aria-checked="false" aria-describedby="stackedHint">
+              <input
+                id="stacked"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                aria-checked="false"
+                aria-describedby="stackedHint"
+              >
             </div>
           </div>
           <div class="opt sub">
@@ -494,7 +575,13 @@
               <p id="prBaseHint">Used with stacked pull requests. Empty uses the current branch.</p>
             </div>
             <div class="opt-ctl">
-              <input id="prBase" type="text" autocomplete="off" spellcheck="false" aria-describedby="prBaseHint">
+              <input
+                id="prBase"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="prBaseHint"
+              >
             </div>
           </div>
           <div class="opt sub">
@@ -504,7 +591,13 @@
               <p id="pushRemoteHint">Used with stacked pull requests. Empty uses origin.</p>
             </div>
             <div class="opt-ctl">
-              <input id="pushRemote" type="text" autocomplete="off" spellcheck="false" aria-describedby="pushRemoteHint">
+              <input
+                id="pushRemote"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="pushRemoteHint"
+              >
             </div>
           </div>
           <div class="opt">
@@ -523,7 +616,9 @@
                 type="checkbox"
                 role="switch"
                 checked
-                aria-checked="true" aria-describedby="resolveConflictsHint">
+                aria-checked="true"
+                aria-describedby="resolveConflictsHint"
+              >
             </div>
           </div>
 
@@ -537,7 +632,13 @@
               </p>
             </div>
             <div class="opt-ctl">
-              <input id="paths" type="text" autocomplete="off" spellcheck="false" aria-describedby="pathsHint">
+              <input
+                id="paths"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="pathsHint"
+              >
             </div>
           </div>
           <div class="opt">
@@ -546,16 +647,30 @@
               <p id="excludeHint">Reviews or sets to skip, by name.</p>
             </div>
             <div class="opt-ctl">
-              <input id="exclude" type="text" autocomplete="off" spellcheck="false" aria-describedby="excludeHint">
+              <input
+                id="exclude"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="excludeHint"
+              >
             </div>
           </div>
           <div class="opt">
             <div class="opt-text">
               <label for="promptDir">Prompt directory</label> <code class="flag">--prompt-dir</code>
-              <p id="promptDirHint">Read review prompts from this directory instead of the bundled set.</p>
+              <p id="promptDirHint">
+                Read review prompts from this directory instead of the bundled set.
+              </p>
             </div>
             <div class="opt-ctl">
-              <input id="promptDir" type="text" autocomplete="off" spellcheck="false" aria-describedby="promptDirHint">
+              <input
+                id="promptDir"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="promptDirHint"
+              >
             </div>
           </div>
           <div class="opt tall">
@@ -563,7 +678,14 @@
               <label for="append">Extra instruction</label> <code class="flag">--append</code>
               <p id="appendHint">Added to every review prompt.</p>
             </div>
-            <div class="opt-ctl"><textarea id="append" rows="3" spellcheck="false" aria-describedby="appendHint"></textarea></div>
+            <div class="opt-ctl">
+              <textarea
+                id="append"
+                rows="3"
+                spellcheck="false"
+                aria-describedby="appendHint"
+              ></textarea>
+            </div>
           </div>
 
           <h3>Output</h3>
@@ -573,7 +695,14 @@
               <p id="quietHint">The feed shows results and errors only.</p>
             </div>
             <div class="opt-ctl">
-              <input id="quiet" class="switch" type="checkbox" role="switch" aria-checked="false" aria-describedby="quietHint">
+              <input
+                id="quiet"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                aria-checked="false"
+                aria-describedby="quietHint"
+              >
             </div>
           </div>
           <div class="opt">
@@ -582,7 +711,14 @@
               <p id="rawHint">Show agent output without tidying. Secrets are still redacted.</p>
             </div>
             <div class="opt-ctl">
-              <input id="raw" class="switch" type="checkbox" role="switch" aria-checked="false" aria-describedby="rawHint">
+              <input
+                id="raw"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                aria-checked="false"
+                aria-describedby="rawHint"
+              >
             </div>
           </div>
           <div class="opt">
@@ -597,16 +733,27 @@
                 type="checkbox"
                 role="switch"
                 checked
-                aria-checked="true" aria-describedby="streamHint">
+                aria-checked="true"
+                aria-describedby="streamHint"
+              >
             </div>
           </div>
           <div class="opt">
             <div class="opt-text">
               <label for="semcode">Semcode index</label> <code class="flag">--semcode</code>
-              <p id="semcodeHint">Build a semcode index before the run. Needs semcode-index on your PATH.</p>
+              <p id="semcodeHint">
+                Build a semcode index before the run. Needs semcode-index on your PATH.
+              </p>
             </div>
             <div class="opt-ctl">
-              <input id="semcode" class="switch" type="checkbox" role="switch" aria-checked="false" aria-describedby="semcodeHint">
+              <input
+                id="semcode"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                aria-checked="false"
+                aria-describedby="semcodeHint"
+              >
             </div>
           </div>
           <div class="opt">
@@ -615,14 +762,22 @@
               <p id="logFileHint">Also write all output to this file.</p>
             </div>
             <div class="opt-ctl">
-              <input id="logFile" type="text" autocomplete="off" spellcheck="false" aria-describedby="logFileHint">
+              <input
+                id="logFile"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="logFileHint"
+              >
             </div>
           </div>
           <div class="opt">
             <div class="opt-text">
               <label for="keepRuns">Run records to keep</label>
               <code class="flag">--keep-runs</code>
-              <p id="keepRunsHint">Older records are moved aside at the end of a run. 0 keeps all.</p>
+              <p id="keepRunsHint">
+                Older records are moved aside at the end of a run. 0 keeps all.
+              </p>
             </div>
             <div class="opt-ctl">
               <input
@@ -631,7 +786,9 @@
                 min="0"
                 step="1"
                 placeholder="0"
-                inputmode="numeric" aria-describedby="keepRunsHint">
+                inputmode="numeric"
+                aria-describedby="keepRunsHint"
+              >
             </div>
           </div>
 
@@ -645,7 +802,9 @@
               <div class="opt-text">
                 <label for="noSandbox">Turn off the write sandbox</label>
                 <code class="flag">--no-sandbox</code>
-                <p id="noSandboxHint">Disables the kernel confinement that limits where agents can write.</p>
+                <p id="noSandboxHint">
+                  Disables the kernel confinement that limits where agents can write.
+                </p>
               </div>
               <div class="opt-ctl">
                 <input
@@ -653,7 +812,9 @@
                   class="switch"
                   type="checkbox"
                   role="switch"
-                  aria-checked="false" aria-describedby="noSandboxHint">
+                  aria-checked="false"
+                  aria-describedby="noSandboxHint"
+                >
               </div>
             </div>
             <div class="opt">
@@ -662,7 +823,14 @@
                 <p id="yoloHint">Agents are told to make bigger, more ambitious changes.</p>
               </div>
               <div class="opt-ctl">
-                <input id="yolo" class="switch" type="checkbox" role="switch" aria-checked="false" aria-describedby="yoloHint">
+                <input
+                  id="yolo"
+                  class="switch"
+                  type="checkbox"
+                  role="switch"
+                  aria-checked="false"
+                  aria-describedby="yoloHint"
+                >
               </div>
             </div>
             <div class="opt">
@@ -671,17 +839,31 @@
                 <p id="yesHint">Answers yes to every confirmation the run would ask for.</p>
               </div>
               <div class="opt-ctl">
-                <input id="yes" class="switch" type="checkbox" role="switch" aria-checked="false" aria-describedby="yesHint">
+                <input
+                  id="yes"
+                  class="switch"
+                  type="checkbox"
+                  role="switch"
+                  aria-checked="false"
+                  aria-describedby="yesHint"
+                >
               </div>
             </div>
             <div class="opt tall">
               <div class="opt-text">
                 <label for="sandboxWrite">Extra writable directories</label>
                 <code class="flag">--sandbox-write</code>
-                <p id="sandboxWriteHint">Directories outside the repository that agents may write to, one per line.</p>
+                <p id="sandboxWriteHint">
+                  Directories outside the repository that agents may write to, one per line.
+                </p>
               </div>
               <div class="opt-ctl">
-                <textarea id="sandboxWrite" rows="3" spellcheck="false" aria-describedby="sandboxWriteHint"></textarea>
+                <textarea
+                  id="sandboxWrite"
+                  rows="3"
+                  spellcheck="false"
+                  aria-describedby="sandboxWriteHint"
+                ></textarea>
               </div>
             </div>
           </div>

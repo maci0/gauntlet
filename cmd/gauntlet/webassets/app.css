@@ -33,7 +33,7 @@
   box-sizing: border-box;
 }
 [hidden] {
-  /* biome-ignore lint/complexity/noImportantStyles: Hidden elements must override component display rules at every breakpoint. */
+  /* Hidden elements must override component display rules at every breakpoint. */
   display: none !important;
 }
 html,

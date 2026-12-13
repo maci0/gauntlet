@@ -2824,16 +2824,21 @@ func TestMakefileSiteDeployTargetsPinWrangler(t *testing.T) {
 	}
 	// The session the login mints must be the one the publish reads:
 	// `wrangler login` writes it under the operator's config home, so a
-	// test-scratch XDG_CONFIG_HOME in the recipe hides it and the deploy
-	// fails unauthenticated after the dry run passed.
-	for _, target := range []string{"site-check", "site-deploy"} {
-		recipe := makefileRecipe(makefileText(t), target)
-		if !strings.Contains(recipe, `XDG_CONFIG_HOME="$(WRANGLER_CONFIG_HOME)"`) {
-			t.Errorf("make %s must read the wrangler session from $(WRANGLER_CONFIG_HOME); a scratch config home hides the login session from the publish", target)
-		}
-		if strings.Contains(recipe, `XDG_CONFIG_HOME="$(TMPDIR)`) {
-			t.Errorf("make %s redirects XDG_CONFIG_HOME into the test scratch dir; the login session there is never the one a maintainer minted", target)
-		}
+	// test-scratch XDG_CONFIG_HOME in site-deploy's recipe hides it and the
+	// deploy fails unauthenticated after the dry run passed. site-check is
+	// the inverse: a dry run needs no session, and wrangler mkdirs the
+	// config home for its log on every run, so a read-only or root-owned
+	// ~/.config failed `make verify` before the config was ever read. The
+	// check names its own scratch home under TMPDIR and never the deploy
+	// one, so the two cannot drift onto each other's session.
+	if recipe := makefileRecipe(makefileText(t), "site-deploy"); !strings.Contains(recipe, `XDG_CONFIG_HOME="$(WRANGLER_CONFIG_HOME)"`) {
+		t.Error("make site-deploy must read the wrangler session from $(WRANGLER_CONFIG_HOME); a scratch config home hides the login session from the publish")
+	}
+	if recipe := makefileRecipe(makefileText(t), "site-check"); !strings.Contains(recipe, `XDG_CONFIG_HOME="$(WRANGLER_CHECK_CONFIG_HOME)"`) {
+		t.Error("make site-check must name its scratch config home $(WRANGLER_CHECK_CONFIG_HOME); the operator's ~/.config is read-only or root-owned on machines that still validate the config")
+	}
+	if recipe := makefileRecipe(makefileText(t), "site-check"); strings.Contains(recipe, `XDG_CONFIG_HOME="$(WRANGLER_CONFIG_HOME)"`) {
+		t.Error("make site-check must not redirect into the deploy config home; a dry run needs no session and must not depend on one")
 	}
 	if !strings.Contains(makefileText(t), "WRANGLER_CONFIG_HOME ?= $(HOME)/.config") {
 		t.Error("WRANGLER_CONFIG_HOME must default to $(HOME)/.config, the config home `wrangler login` writes to by default")

@@ -22,6 +22,30 @@
       }
     },
     {
+      "includes": ["cmd/gauntlet/webassets/app.css"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            // The reduced-motion block kills animation unconditionally;
+            // !important is the point, not a cascade accident.
+            "noImportantStyles": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["site/public/index.html"],
+      "linter": {
+        "rules": {
+          "style": {
+            // Inline <style>: regrouping selectors to satisfy cascade
+            // order churns the file for no behavior change.
+            "noDescendingSpecificity": "off"
+          }
+        }
+      }
+    },
+    {
       "includes": ["cmd/gauntlet/webassets/index.html"],
       "linter": {
         "rules": {
