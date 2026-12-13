@@ -902,32 +902,23 @@ func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 // while putting the measured 8.4 ms app.js recompression back on
 // every load, so the reuse itself is what is pinned here.
 func TestWebGzippedReusesOneCompressionPerAsset(t *testing.T) {
-	webGzipCache.Range(func(k, _ any) bool { webGzipCache.Delete(k); return true })
-	t.Cleanup(func() { webGzipCache.Range(func(k, _ any) bool { webGzipCache.Delete(k); return true }) })
-	body := bytes.Repeat([]byte("gauntlet web shell asset "), 4096)
-	first := webGzipped("test-reuse.js", body)
-	if len(first) == 0 || len(first) >= len(body) {
-		t.Fatalf("webGzipped test body = %d bytes, want a shrunk gzip of %d", len(first), len(body))
+	first := webFiles()["app.js"].gzipped
+	if len(first) == 0 {
+		t.Fatal("webFiles()[app.js].gzipped is empty, want precompressed bytes")
 	}
-	second := webGzipped("test-reuse.js", body)
+	second := webFiles()["app.js"].gzipped
 	if len(second) != len(first) || &second[0] != &first[0] {
-		t.Fatal("second webGzipped call recompressed instead of reusing the cached bytes")
+		t.Fatal("second webFiles() call recompressed instead of reusing the cached bytes")
 	}
 
-	// Random bytes do not shrink under gzip: the miss is cached as an
-	// empty slice, so the caller serves identity without paying the
-	// compression attempt again. A recompressing miss would still
-	// return nil and pass a wire check while wasting the attempt.
-	random := make([]byte, 4096)
-	for i := range random {
-		random[i] = byte(i*37 + i>>3)
+	body := bytes.Repeat([]byte("gauntlet web shell asset "), 4096)
+	if gz := webGzipped(body); len(gz) == 0 || len(gz) >= len(body) {
+		t.Fatalf("webGzipped test body = %d bytes, want a shrunk gzip of %d", len(gz), len(body))
 	}
-	// The pattern above may shrink; only an unshrunk body pins the
-	// miss, and the reuse check is the behaviour under test.
-	if webGzipped("test-random.bin", random) == nil {
-		if v, ok := webGzipCache.Load("test-random.bin"); !ok || len(v.([]byte)) != 0 {
-			t.Fatal("an unshrunk body left no cached miss, so every request would retry compressing it")
-		}
+	// An incompressible body must return nil so the caller serves identity.
+	incompressible := []byte("0123456789abcdef")
+	if gz := webGzipped(incompressible); gz != nil {
+		t.Fatalf("webGzipped incompressible body = %d bytes, want nil", len(gz))
 	}
 }
 

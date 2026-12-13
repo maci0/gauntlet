@@ -512,24 +512,32 @@ func errRemoteName(remote string) error {
 	return fmt.Errorf("invalid Git remote %q", remote)
 }
 
-// PushBranch publishes one stack layer under the same local and remote name.
-// It never force-pushes: a divergent remote branch is preserved and reported.
-func (r *Repo) PushBranch(ctx context.Context, remote, branch string) error {
+func (r *Repo) pushChecked(ctx context.Context, remote, refspec string, validate func() error, flags ...string) error {
 	if r == nil || !Available() {
 		return errGitUnavailable
 	}
 	if !remoteNameUsable(remote) {
 		return errRemoteName(remote)
 	}
-	if err := r.ValidateBranchName(ctx, branch); err != nil {
+	if err := validate(); err != nil {
 		return err
 	}
-	out, err := r.run(ctx, gitPush, "push", "--set-upstream", "--", remote,
-		"refs/heads/"+branch+":refs/heads/"+branch)
-	if err != nil {
+	args := make([]string, 0, len(flags)+4)
+	args = append(args, "push")
+	args = append(args, flags...)
+	args = append(args, "--", remote, refspec)
+	if out, err := r.run(ctx, gitPush, args...); err != nil {
 		return withDetail(err, out)
 	}
 	return nil
+}
+
+// PushBranch publishes one stack layer under the same local and remote name.
+// It never force-pushes: a divergent remote branch is preserved and reported.
+func (r *Repo) PushBranch(ctx context.Context, remote, branch string) error {
+	return r.pushChecked(ctx, remote, "refs/heads/"+branch+":refs/heads/"+branch, func() error {
+		return r.ValidateBranchName(ctx, branch)
+	}, "--set-upstream")
 }
 
 // pushRefspecUsable reports whether ref may occupy one side of a push
@@ -564,24 +572,15 @@ func errPushRefspecSide(ref string) error {
 
 // CanPushBranch checks new-branch permission without changing the remote.
 func (r *Repo) CanPushBranch(ctx context.Context, remote, source, branch string) error {
-	if r == nil || !Available() {
-		return errGitUnavailable
-	}
-	if !remoteNameUsable(remote) {
-		return errRemoteName(remote)
-	}
-	if err := r.ValidateBranchName(ctx, branch); err != nil {
-		return err
-	}
-	if !pushRefspecSideUsable(source) {
-		return errPushRefspecSide(source)
-	}
-	out, err := r.run(ctx, gitPush, "push", "--dry-run", "--", remote,
-		source+":refs/heads/"+branch)
-	if err != nil {
-		return withDetail(err, out)
-	}
-	return nil
+	return r.pushChecked(ctx, remote, source+":refs/heads/"+branch, func() error {
+		if err := r.ValidateBranchName(ctx, branch); err != nil {
+			return err
+		}
+		if !pushRefspecSideUsable(source) {
+			return errPushRefspecSide(source)
+		}
+		return nil
+	}, "--dry-run")
 }
 
 // remoteConfig reads one remote.<name>.<key> config value, trimmed.
@@ -1126,29 +1125,21 @@ func (r *Repo) BranchUpstream(ctx context.Context, branch string) (remote, ref s
 // qualified ref: a bare name would publish to the caller's default
 // refspec mapping instead of the one ref this call names.
 func (r *Repo) PushRef(ctx context.Context, remote, source, target string) error {
-	if r == nil || !Available() {
-		return errGitUnavailable
-	}
-	if !remoteNameUsable(remote) {
-		return errRemoteName(remote)
-	}
-	if !pushRefspecSideUsable(source) {
-		return errPushRefspecSide(source)
-	}
-	if !pushRefspecSideUsable(target) || !strings.HasPrefix(target, "refs/") {
-		return errPushRefspecSide(target)
-	}
-	if _, err := r.run(ctx, gitQuick, "check-ref-format", target); err != nil {
-		if exitsWith(err, 1) {
+	return r.pushChecked(ctx, remote, source+":"+target, func() error {
+		if !pushRefspecSideUsable(source) {
+			return errPushRefspecSide(source)
+		}
+		if !pushRefspecSideUsable(target) || !strings.HasPrefix(target, "refs/") {
 			return errPushRefspecSide(target)
 		}
-		return fmt.Errorf("invalid push ref %q: %w", target, err)
-	}
-	out, err := r.run(ctx, gitPush, "push", "--no-follow-tags", "--recurse-submodules=no", "--", remote, source+":"+target)
-	if err != nil {
-		return withDetail(err, out)
-	}
-	return nil
+		if _, err := r.run(ctx, gitQuick, "check-ref-format", target); err != nil {
+			if exitsWith(err, 1) {
+				return errPushRefspecSide(target)
+			}
+			return fmt.Errorf("invalid push ref %q: %w", target, err)
+		}
+		return nil
+	}, "--no-follow-tags", "--recurse-submodules=no")
 }
 
 // pinnedMu serializes MergePinned landings and AttachJobsTarget: the

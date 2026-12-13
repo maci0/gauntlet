@@ -119,16 +119,6 @@ func failExit(kind, msg string) int {
 
 func (o *options) wantsJSON() bool { return o != nil && o.output == "json" }
 
-// flagProbeSet is the one flagset jsonRequested consults. Building it
-// registers ~70 flags; jsonRequested runs on the error path of every
-// invocation before any parse, so rebuilding it per call only to ask
-// "is this name boolean" is pure startup waste. The flagset is never
-// parsed and never mutated after construction, so sharing it is safe.
-var flagProbeSet = sync.OnceValue(func() *flag.FlagSet {
-	fs, _ := buildFlagSet(&options{})
-	return fs
-})
-
 // jsonRequested reports whether argv asked for JSON even when parsing did
 // not finish. The envelope is owed whenever that request is visible. One
 // dash and two are the same flag, the last --json and the last --output
@@ -136,7 +126,7 @@ var flagProbeSet = sync.OnceValue(func() *flag.FlagSet {
 // --output json still asks for JSON when a later --json=false only clears
 // the alias, which is how the parsed flags resolve.
 func jsonRequested(argv []string) bool {
-	fs := flagProbeSet()
+	fs := schemaFlagSet()
 	var jsonSet, jsonOn, outputSet bool
 	var output string
 	for i := 0; i < len(argv); i++ {
@@ -664,7 +654,7 @@ func doctorOutputFields() []schemaField {
 
 // summaryFieldDocs is a pure function of journal.Summary's fields, which
 // never change at run time, so the reflection runs once. Callers only read.
-var cachedSummaryFieldDocs = sync.OnceValues(func() ([]schemaField, error) {
+var cachedSummaryFieldDocs = sync.OnceValue(func() []schemaField {
 	var out []schemaField
 	typ := reflect.TypeFor[journal.Summary]()
 	for field := range typ.Fields() {
@@ -674,11 +664,11 @@ var cachedSummaryFieldDocs = sync.OnceValues(func() ([]schemaField, error) {
 		}
 		out = append(out, schemaFieldFor(name, field.Type))
 	}
-	return out, nil
+	return out
 })
 
 func summaryFieldDocs() []schemaField {
-	v, _ := cachedSummaryFieldDocs()
+	v := cachedSummaryFieldDocs()
 	// Copy: the cached slice is shared across goroutines, and a caller that
 	// sorts or edits its result would race every other reader. The copy
 	// must be deep: an element's Items pointer still aliases the cached
@@ -734,7 +724,7 @@ func schemaFieldFor(name string, t reflect.Type) schemaField {
 // constants, so one set serves every schema build: buildSchema asks for
 // args repeatedly, and registering the full flag set per ask re-pays the
 // same registrations `gauntlet schema` does once per process.
-var cachedSchemaFlagSet = sync.OnceValues(func() (*flag.FlagSet, error) {
+var schemaFlagSet = sync.OnceValue(func() *flag.FlagSet {
 	o := &options{
 		bin:            map[string]string{},
 		timeout:        defaultTimeout,
@@ -747,13 +737,8 @@ var cachedSchemaFlagSet = sync.OnceValues(func() (*flag.FlagSet, error) {
 		keepRuns:       defaultKeepRuns,
 	}
 	fs, _ := buildFlagSet(o)
-	return fs, nil
-})
-
-func schemaFlagSet() *flag.FlagSet {
-	fs, _ := cachedSchemaFlagSet()
 	return fs
-}
+})
 
 func reviewArgs() []schemaArg {
 	fs := schemaFlagSet()
@@ -960,25 +945,27 @@ func cmdSchema(out io.Writer, filter []string) int {
 		}
 		doc.Commands = kept
 	}
-	enc := json.NewEncoder(out)
-	enc.SetIndent("", "  ")
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(doc); err != nil {
+	if err := writeIndentedJSON(out, doc); err != nil {
 		return failExit("failed", fmt.Sprintf("cannot write the schema: %v", err))
 	}
 	return exitOK
 }
 
-func writeVersionJSON(out io.Writer) int {
-	enc := json.NewEncoder(out)
+// writeIndentedJSON encodes v as two-space indented JSON without HTML escaping.
+func writeIndentedJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
+func writeVersionJSON(out io.Writer) int {
 	// BuildMode rides beside the version so a figure taken from this binary
 	// (or recorded next to it) carries the mode that produced it; a
 	// race-detector build and a release build share a version string.
 	// Omitempty drops it only when no build info was recorded, never for a
 	// plain build, which records "plain".
-	if err := enc.Encode(struct {
+	if err := writeIndentedJSON(out, struct {
 		Name      string `json:"name"`
 		Version   string `json:"version"`
 		BuildMode string `json:"build_mode,omitempty"`

@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -250,9 +249,8 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 			writeWebMethodNotAllowed(w, http.MethodPost)
 			return
 		}
-		key := r.Header.Get("Idempotency-Key")
-		if len(key) > webLaunchKeyMax {
-			writeWebError(w, http.StatusBadRequest, "Idempotency-Key too long")
+		key, ok := webIdempotencyKey(w, r)
+		if !ok {
 			return
 		}
 		// The toolbar POSTs carry no fields, but they still strict-decode
@@ -273,18 +271,8 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 		defer webRun.editor.Unlock()
 		// Checked under the editor lock, so a concurrent duplicate
 		// cannot slip between the check and the record below.
-		if key != "" {
-			s.mu.Lock()
-			if status, recorded, handled, conflict := s.toolbarReplay(key, fp); handled {
-				s.mu.Unlock()
-				if conflict {
-					writeWebError(w, http.StatusConflict, "Idempotency-Key already used for a different operation")
-					return
-				}
-				writeWebLaunchResponse(w, status, recorded)
-				return
-			}
-			s.mu.Unlock()
+		if s.replayLocked(w, &s.toolbar, key, fp, "Idempotency-Key already used for a different operation") {
+			return
 		}
 		webRun.mu.Lock()
 		controls := webRun.controls
@@ -346,10 +334,8 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 		webRun.broadcast(webRun.metaEvent())
 		if key != "" {
 			body := webRun.snapshotJSON()
-			var fpCopy [32]byte
-			copy(fpCopy[:], fp[:])
 			s.mu.Lock()
-			s.recordToolbar(key, fpCopy, http.StatusOK, body)
+			s.toolbar.record(key, fp, http.StatusOK, body)
 			s.mu.Unlock()
 			writeWebLaunchResponse(w, http.StatusOK, body)
 			return
@@ -409,9 +395,9 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 	key := ""
 	var fp [32]byte
 	if r.Method == http.MethodPost {
-		key = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-		if len(key) > webLaunchKeyMax {
-			writeWebError(w, http.StatusBadRequest, "Idempotency-Key too long")
+		var ok bool
+		key, ok = webIdempotencyKey(w, r)
+		if !ok {
 			return
 		}
 		body, ok := readWebBody(w, r)
@@ -445,15 +431,7 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 		// (extend, review-once) would otherwise move state a second
 		// time. Checked under the editor lock, so a concurrent
 		// duplicate cannot slip between the check and the record.
-		s.mu.Lock()
-		status, recorded, handled, conflict := s.controlReplay(key, fp)
-		s.mu.Unlock()
-		if handled {
-			if conflict {
-				writeWebError(w, http.StatusConflict, "Idempotency-Key already used for a different control")
-				return
-			}
-			writeWebLaunchResponse(w, status, recorded)
+		if s.replayLocked(w, &s.controls, key, fp, "Idempotency-Key already used for a different control") {
 			return
 		}
 	}
@@ -508,7 +486,7 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 				if merr == nil {
 					recorded = append(recorded, '\n')
 					s.mu.Lock()
-					s.recordControl(key, fp, http.StatusOK, recorded)
+					s.controls.record(key, fp, http.StatusOK, recorded)
 					s.mu.Unlock()
 					writeWebLaunchResponse(w, http.StatusOK, recorded)
 					return

@@ -197,7 +197,7 @@ type picker struct {
 	// rowsKeyGroups snapshots Names+Reviews so a mutated element (a test
 	// rewriting a review) misses the cache, same as a filter edit does.
 	rowsKeyGroups []PickGroup
-	rowsValid     bool
+	rowsGen       uint64
 	// needleFor/needleVal memoize SearchFold(filter): matching() folded
 	// the same needle once per group per rebuild. The zero value is the
 	// empty filter, which matching never folds (it returns early).
@@ -205,16 +205,9 @@ type picker struct {
 	needleVal string
 	needleOk  bool
 
-	// nameW caches reviewPanel's widest review label over the visible
-	// rows, keyed exactly like rowsCache: (filter, open, a by-value
-	// groups snapshot). The width is a pure function of that key, so a
-	// hit returns the identical column; cursor and window moves keep it.
-	nameW       int
-	nameWFilter string
-	nameWOpen   []bool
-	nameWGroups []PickGroup
-	nameWCount  int
-	nameWValid  bool
+	// nameW caches reviewPanel's widest review label for rowsGen.
+	nameW    int
+	nameWGen uint64
 }
 
 // The indexes of the run-pane rows that the other panes reach into.
@@ -304,46 +297,15 @@ func branchLabel(b string) string {
 
 func (p *picker) Init() tea.Cmd { return nil }
 
-// rowsOpenEqual reports whether the cached rows were built under the
-// current open snapshot.
-func rowsOpenEqual(a, b []bool) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// groupsEqual reports whether two group lists are element-identical:
-// same names and equal PickReviews (string == is pointer-fast on the
-// shared config text, so this stays cheaper than re-matching).
-func groupsEqual(a, b []PickGroup) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].Name != b[i].Name || len(a[i].Reviews) != len(b[i].Reviews) {
-			return false
-		}
-		for j := range a[i].Reviews {
-			if a[i].Reviews[j] != b[i].Reviews[j] {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 // rows flattens the reviews pane as it currently stands: the suggest choice,
 // every group header, and the members of the groups that are open. The
-// flattened slice is cached under (filter, open): pure function of those
-// two and the fixed config, so a hit returns byte-identical rows.
+// flattened slice is cached under (filter, open, groups): pure function of
+// those, so a hit returns byte-identical rows.
 func (p *picker) rows() []row {
-	if p.rowsValid && p.rowsKeyFilter == p.filter && rowsOpenEqual(p.rowsKeyOpen, p.open) && groupsEqual(p.rowsKeyGroups, p.cfg.Groups) {
+	if p.rowsGen > 0 && p.rowsKeyFilter == p.filter && slices.Equal(p.rowsKeyOpen, p.open) &&
+		slices.EqualFunc(p.rowsKeyGroups, p.cfg.Groups, func(a, b PickGroup) bool {
+			return a.Name == b.Name && slices.Equal(a.Reviews, b.Reviews)
+		}) {
 		return p.rowsCache
 	}
 	capHint := len(p.cfg.Groups)
@@ -377,7 +339,7 @@ func (p *picker) rows() []row {
 		p.rowsKeyGroups = append(p.rowsKeyGroups, PickGroup{Name: g.Name,
 			Reviews: append([]PickReview(nil), g.Reviews...)})
 	}
-	p.rowsValid = true
+	p.rowsGen++
 	return out
 }
 
@@ -588,14 +550,6 @@ func (p *picker) filterKey(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
 	case "shift+tab":
 		p.typing = false
 		p.focus = (p.focus + paneCount - 1) % paneCount
-	case "ctrl+u":
-		p.filter = ""
-	case "ctrl+w":
-		p.filter = trimLastWord(p.filter)
-	case "backspace", "delete", "ctrl+h":
-		if p.filter != "" {
-			p.filter = trimLastCluster(p.filter)
-		}
 	case "up", "down", "pgup", "pageup", "pgdown", "pagedown", "home", "end":
 		// The narrow fallback draws no pane, so the cursor these keys move
 		// is on no screen: pressing one there changed a row the reader
@@ -607,28 +561,9 @@ func (p *picker) filterKey(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
 		if p.ready && (p.w < minPickerW || p.h < minPickerH) {
 			break
 		}
-		switch key {
-		case "up":
-			p.move(-1)
-		case "down":
-			p.move(+1)
-		case "pgup", "pageup":
-			p.pageMove(-1)
-		case "pgdown", "pagedown":
-			p.pageMove(+1)
-		case "home":
-			p.cursor[paneReviews] = 0
-		case "end":
-			if n := p.paneLen(paneReviews); n > 0 {
-				p.cursor[paneReviews] = n - 1
-			}
-		}
+		p.cursor[paneReviews] = controlMove(p.cursor[paneReviews], p.paneLen(paneReviews), max(p.paneHeight(paneReviews)-1, 1), key)
 	default:
-		if key == " " {
-			p.filter += " "
-		} else if msg.Type == tea.KeyRunes {
-			p.filter += string(msg.Runes)
-		}
+		p.filter = controlText(p.filter, msg)
 	}
 	// The row set changes with the filter, so every key re-bounds the cursor,
 	// not only the ones that close it. Where it lands is a pane decision:
@@ -859,13 +794,13 @@ func (p *picker) stepConcurrency(d int) {
 
 func (p *picker) adjust(d int) {
 	o := &p.opts[p.cursor[paneOptions]]
-	if p.optionDisabled(o) {
+	if _, reason, disabled := p.inertState(o); disabled {
 		// The arrow is the run pane's change key, so a press on a row
 		// that cannot apply yet must name why, not answer nothing: the
 		// hint line already says it for the cursor row, and this is the
 		// press that asked. boundMsg outranks the hint until the next
 		// key, the way a +/- at its bound does.
-		p.boundMsg = p.inertReason(o)
+		p.boundMsg = reason
 		return
 	}
 	switch o.kind {
@@ -910,8 +845,8 @@ func (p *picker) toggle() {
 		}
 	case paneOptions:
 		o := &p.opts[p.cursor[paneOptions]]
-		if p.optionDisabled(o) {
-			p.boundMsg = p.inertReason(o)
+		if _, reason, disabled := p.inertState(o); disabled {
+			p.boundMsg = reason
 			return
 		}
 		switch o.kind {
@@ -1223,48 +1158,19 @@ func (p *picker) optionInert(o *option) bool {
 	return false
 }
 
-// optionDisabled reports an option that is currently inactive: stacked-mode
-// overrides, suggest agent when suggest is off, or merge targets when commits are off.
-func (p *picker) optionDisabled(o *option) bool {
-	return p.optionInert(o) ||
-		o.flag == "--suggest-agent" && !p.suggest ||
-		o.flag == "--merge-into" && !p.committing()
-}
-
-// inertNote is why a run-pane row is drawn dim, in the words the row carries.
-// Faintness is a difference in luminance, not in reading: a row whose state
-// lives in being dimmer is a state a reader at low vision, on a monochrome
-// terminal, or through a screen reader has to guess at (SC 1.4.1), and the
-// hint line only names it once the cursor arrives. Every other reading in the
-// launcher is part of its label and is cut with a marker rather than
-// vanishing, so this one is too. Empty for a row that applies.
-func (p *picker) inertNote(o *option) string {
+// inertState reports whether an option is currently inactive, with its inline
+// row marker (SC 1.4.1) and full status-line reason so row, hint, and key
+// presses stay in lockstep.
+func (p *picker) inertState(o *option) (note, reason string, inert bool) {
 	switch {
 	case p.optionInert(o):
-		return " (stacked)"
+		return " (stacked)", "stacked PRs own this; turn that off to change it", true
 	case o.flag == "--suggest-agent" && !p.suggest:
-		return " (suggest off)"
+		return " (suggest off)", "suggest is off; tick suggest in reviews to choose who suggests", true
 	case o.flag == "--merge-into" && !p.committing():
-		return " (commit off)"
-	}
-	return ""
-}
-
-// inertReason is why a disabled run-pane row cannot apply right now, in a
-// full sentence for the status line: the same words hint() carries for the
-// cursor row, so a press on the row and the row's own hint agree. It is
-// only asked of a row optionDisabled already holds, so the fallthrough is
-// unreachable; it still answers with the row's label rather than nothing.
-func (p *picker) inertReason(o *option) string {
-	switch {
-	case p.optionInert(o):
-		return "stacked PRs own this; turn that off to change it"
-	case o.flag == "--suggest-agent" && !p.suggest:
-		return "suggest is off; tick suggest in reviews to choose who suggests"
-	case o.flag == "--merge-into" && !p.committing():
-		return "commits are off; turn on commit or push to choose a merge target"
+		return " (commit off)", "commits are off; turn on commit or push to choose a merge target", true
 	default:
-		return o.label + " cannot apply right now"
+		return "", "", false
 	}
 }
 

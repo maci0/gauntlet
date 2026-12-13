@@ -382,15 +382,21 @@ func probeSettled(ctx, parent context.Context) bool {
 	return ctx.Err() == nil && parent.Err() == nil
 }
 
-func archivedKimi(parent context.Context, binary, dir string) bool {
-	return probeBool(parent, probeKey(binary, dir, "--version"), func() (bool, bool) {
-		help, ok, settled := probeHelp(parent, binary, dir, "--version")
+func probeHelpBool(parent context.Context, binary, dir string, match func(string) bool, args ...string) bool {
+	return probeBool(parent, probeKey(binary, dir, args...), func() (bool, bool) {
+		help, ok, settled := probeHelp(parent, binary, dir, args...)
 		if !ok {
 			return false, settled
 		}
-		line, _, _ := strings.Cut(help, "\n")
-		return strings.TrimSpace(line) == "kimi, version 1.52.0", true
+		return match(help), true
 	})
+}
+
+func archivedKimi(parent context.Context, binary, dir string) bool {
+	return probeHelpBool(parent, binary, dir, func(help string) bool {
+		line, _, _ := strings.Cut(help, "\n")
+		return strings.TrimSpace(line) == "kimi, version 1.52.0"
+	}, "--version")
 }
 
 func acpErrorText(s string) string {
@@ -400,35 +406,23 @@ func acpErrorText(s string) string {
 
 // dshACP detects the automation profile without invoking bunx or a wrapper.
 func dshACP(parent context.Context, binary, dir string) bool {
-	return probeBool(parent, probeKey(binary, dir, "--profile", "acp", "--help"), func() (bool, bool) {
-		help, ok, settled := probeHelp(parent, binary, dir, "--profile", "acp", "--help")
-		if !ok {
-			return false, settled
-		}
-		return strings.Contains(help, "Agent Client Protocol"), true
-	})
+	return probeHelpBool(parent, binary, dir, func(help string) bool {
+		return strings.Contains(help, "Agent Client Protocol")
+	}, "--profile", "acp", "--help")
 }
 
 // grokACP requires the local-only and approval flags as well as stdio support.
 func grokACP(parent context.Context, binary, dir string) bool {
-	return probeBool(parent, probeKey(binary, dir, "agent", "--help"), func() (bool, bool) {
-		help, ok, settled := probeHelp(parent, binary, dir, "agent", "--help")
-		if !ok {
-			return false, settled
-		}
-		return strings.Contains(help, "stdio") && strings.Contains(help, "--no-leader") && strings.Contains(help, "--always-approve"), true
-	})
+	return probeHelpBool(parent, binary, dir, func(help string) bool {
+		return strings.Contains(help, "stdio") && strings.Contains(help, "--no-leader") && strings.Contains(help, "--always-approve")
+	}, "agent", "--help")
 }
 
 // subcommandACP detects the native subcommand without assuming all versions have it.
 func subcommandACP(parent context.Context, binary, dir string) bool {
-	return probeBool(parent, probeKey(binary, dir, "acp", "--help"), func() (bool, bool) {
-		help, ok, settled := probeHelp(parent, binary, dir, "acp", "--help")
-		if !ok {
-			return false, settled
-		}
-		return strings.Contains(help, "Agent Client Protocol"), true
-	})
+	return probeHelpBool(parent, binary, dir, func(help string) bool {
+		return strings.Contains(help, "Agent Client Protocol")
+	}, "acp", "--help")
 }
 
 // acpFlag selects a documented ACP flag only when the installed CLI lists it.

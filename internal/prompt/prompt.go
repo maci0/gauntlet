@@ -202,10 +202,7 @@ var bundledMetadataCache sync.Map // string -> metadata; same invariant as bundl
 // so a file edited between listings still reads as edited. Signals keeps
 // the accessors' copy-out rule: the returned slice is the caller's.
 func (r Review) Metadata() (desc, summary string, signals []string) {
-	if m, ok := r.cachedMetadata(); ok {
-		return m.desc, m.summary, append([]string(nil), m.signals...)
-	}
-	if m, ok := r.deriveMetadata(); ok {
+	if m, ok := r.bundledMetadata(); ok {
 		return m.desc, m.summary, append([]string(nil), m.signals...)
 	}
 	body, err := r.Body()
@@ -219,10 +216,7 @@ func (r Review) Metadata() (desc, summary string, signals []string) {
 // Desc is the prompt's first "Your goal" line, stripped to its predicate. It
 // is display text from a possibly untrusted file, so it is sanitized.
 func (r Review) Desc() string {
-	if m, ok := r.cachedMetadata(); ok {
-		return m.desc
-	}
-	if m, ok := r.deriveMetadata(); ok {
+	if m, ok := r.bundledMetadata(); ok {
 		return m.desc
 	}
 	body, err := r.Body()
@@ -232,14 +226,15 @@ func (r Review) Desc() string {
 	return descFromBody(body)
 }
 
-// deriveMetadata derives and memoizes the triple for a bundled review, so a
-// first Desc, Summary, or Signals populates the cache for the accessors after
-// it. It reports false for a non-bundled review or an unreadable body, whose
-// callers derive from Body directly. Bundled bytes are immutable for the
-// process life, so a store here never serves a stale triple.
-func (r Review) deriveMetadata() (metadata, bool) {
+// bundledMetadata returns the memoized triple for a bundled review, deriving
+// and caching it on first access. Reports false for non-bundled reviews or
+// unreadable bodies, whose callers derive fresh from Body.
+func (r Review) bundledMetadata() (metadata, bool) {
 	if r.Origin != Bundled {
 		return metadata{}, false
+	}
+	if v, ok := bundledMetadataCache.Load(r.Name); ok {
+		return v.(metadata), true // invariant: only bundledMetadata stores here
 	}
 	body, err := r.Body()
 	if err != nil {
@@ -257,22 +252,6 @@ func (r Review) deriveMetadata() (metadata, bool) {
 func metadataFromBody(body string) metadata {
 	summary, desc := summaryAndDescFromBody(body)
 	return metadata{desc: desc, summary: summary, signals: signalsFromBody(body)}
-}
-
-// cachedMetadata returns the memoized metadata for a bundled review ("" is
-// the zero answer for a miss), or ok=false for a non-bundled review or a
-// first derivation. Deriving is deriveMetadata's job, so every accessor
-// populates the cache the same way and Desc and Signals hit whatever Summary
-// derived first.
-func (r Review) cachedMetadata() (metadata, bool) {
-	if r.Origin != Bundled {
-		return metadata{}, false
-	}
-	v, ok := bundledMetadataCache.Load(r.Name)
-	if !ok {
-		return metadata{}, false
-	}
-	return v.(metadata), true // invariant: only deriveMetadata stores here
 }
 
 // summaryPrefix introduces the short form of a review's subject, for the
@@ -299,10 +278,7 @@ const (
 // It is display text from a possibly untrusted file, so it is sanitized and
 // bounded like every other value read out of one.
 func (r Review) Summary() string {
-	if m, ok := r.cachedMetadata(); ok {
-		return m.summary
-	}
-	if m, ok := r.deriveMetadata(); ok {
+	if m, ok := r.bundledMetadata(); ok {
 		return m.summary
 	}
 	body, err := r.Body()
@@ -423,13 +399,10 @@ var signalValueRe = regexp.MustCompile(`^[\p{L}\p{M}\p{N}._/+-]+$`)
 // "kind:value" tokens. An undeclared or unparseable line yields none, which
 // leaves the review to the built-in rules.
 func (r Review) Signals() []string {
-	if m, ok := r.cachedMetadata(); ok {
+	if m, ok := r.bundledMetadata(); ok {
 		// A copy: the cached slice is shared by every concurrent caller,
 		// and handing out its backing array lets one caller rewrite
 		// another's view (see Names).
-		return append([]string(nil), m.signals...)
-	}
-	if m, ok := r.deriveMetadata(); ok {
 		return append([]string(nil), m.signals...)
 	}
 	body, err := r.Body()

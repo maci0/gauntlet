@@ -131,8 +131,8 @@ type Reporter struct {
 	lastKey  outputKey
 	lastVal  string
 	lastOK   bool
-	tags     []tagEntry
-	prefixes []prefixEntry
+	tags     mruCache[string]
+	prefixes mruCache[prefixKey]
 	Out      io.Writer
 	Pal      Palette
 	MultiDir bool
@@ -196,19 +196,51 @@ func (r *Reporter) Consume(events <-chan runner.Event) {
 	}
 }
 
-type tagKey struct{ dir string }
-
-type tagEntry struct {
-	key tagKey
+type mruEntry[K comparable] struct {
+	key K
 	val string
 }
 
-type prefixEntry struct {
-	key prefixKey
-	val string
-}
+type mruCache[K comparable] []mruEntry[K]
 
 const memoMaxEntries = 16
+
+func (c mruCache[K]) peek(k K) (string, bool) {
+	for i := range c {
+		if c[i].key == k {
+			return c[i].val, true
+		}
+	}
+	return "", false
+}
+
+func (c mruCache[K]) get(k K) (string, bool) {
+	for i := range c {
+		if c[i].key == k {
+			v := c[i].val
+			if i > 0 {
+				e := c[i]
+				copy(c[1:i+1], c[:i])
+				c[0] = e
+			}
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func (c *mruCache[K]) put(k K, v string) {
+	s := *c
+	if len(s) < memoMaxEntries {
+		if s == nil {
+			s = make(mruCache[K], 0, memoMaxEntries)
+		}
+		s = append(s, mruEntry[K]{})
+	}
+	copy(s[1:], s[:len(s)-1])
+	s[0] = mruEntry[K]{key: k, val: v}
+	*c = s
+}
 
 func (r *Reporter) tagFor(dir string) string {
 	r.memoMu.Lock()
@@ -218,17 +250,8 @@ func (r *Reporter) tagFor(dir string) string {
 
 // tagLocked builds or reads a directory tag; memoMu held.
 func (r *Reporter) tagLocked(dir string) string {
-	k := tagKey{dir}
-	for i := range r.tags {
-		if r.tags[i].key == k {
-			v := r.tags[i].val
-			if i > 0 {
-				e := r.tags[i]
-				copy(r.tags[1:i+1], r.tags[:i])
-				r.tags[0] = e
-			}
-			return v
-		}
+	if v, ok := r.tags.get(dir); ok {
+		return v
 	}
 	clean := normalize.Sanitize(filepath.Base(dir))
 	var b strings.Builder
@@ -237,14 +260,7 @@ func (r *Reporter) tagLocked(dir string) string {
 	b.WriteString(clean)
 	b.WriteString("] ")
 	v := b.String()
-	if len(r.tags) < memoMaxEntries {
-		if r.tags == nil {
-			r.tags = make([]tagEntry, 0, memoMaxEntries)
-		}
-		r.tags = append(r.tags, tagEntry{})
-	}
-	copy(r.tags[1:], r.tags[:len(r.tags)-1])
-	r.tags[0] = tagEntry{key: k, val: v}
+	r.tags.put(dir, v)
 	return v
 }
 
@@ -279,27 +295,14 @@ func (r *Reporter) outputPrefix(ev runner.Event) string {
 func (r *Reporter) lookupPrefix(k prefixKey) (string, bool) {
 	r.memoMu.Lock()
 	defer r.memoMu.Unlock()
-	for i := range r.prefixes {
-		if r.prefixes[i].key == k {
-			return r.prefixes[i].val, true
-		}
-	}
-	return "", false
+	return r.prefixes.peek(k)
 }
 
 // prefixLocked resolves a review prefix; memoMu held.
 func (r *Reporter) prefixLocked(review, tag string) string {
 	k := prefixKey{review, tag}
-	for i := range r.prefixes {
-		if r.prefixes[i].key == k {
-			v := r.prefixes[i].val
-			if i > 0 {
-				e := r.prefixes[i]
-				copy(r.prefixes[1:i+1], r.prefixes[:i])
-				r.prefixes[0] = e
-			}
-			return v
-		}
+	if v, ok := r.prefixes.get(k); ok {
+		return v
 	}
 	clean := normalize.Sanitize(review)
 	const sep = " │ "
@@ -319,14 +322,7 @@ func (r *Reporter) prefixLocked(review, tag string) string {
 		b.WriteString(ansiReset)
 	}
 	v := b.String()
-	if len(r.prefixes) < memoMaxEntries {
-		if r.prefixes == nil {
-			r.prefixes = make([]prefixEntry, 0, memoMaxEntries)
-		}
-		r.prefixes = append(r.prefixes, prefixEntry{})
-	}
-	copy(r.prefixes[1:], r.prefixes[:len(r.prefixes)-1])
-	r.prefixes[0] = prefixEntry{key: k, val: v}
+	r.prefixes.put(k, v)
 	return v
 }
 

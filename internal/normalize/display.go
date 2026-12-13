@@ -28,10 +28,10 @@ func Sanitize(s string) string {
 	if idx == len(s) {
 		return s
 	}
-	return sanitizeFrom(s, idx)
+	return sanitizeFrom(s, idx, " ")
 }
 
-func sanitizeFrom(s string, idx int) string {
+func sanitizeFrom(s string, idx int, tab string) string {
 	// Slow path: rebuild rune by rune starting from the first non-printable
 	// ASCII byte at idx. Printable-ASCII runs (the common shape: a long path
 	// with one hostile byte near the end) are skipped in one pass.
@@ -52,9 +52,8 @@ func sanitizeFrom(s string, idx int) string {
 	if clean {
 		return s
 	}
-	// The prefix before the first bad rune is already clean text. A tab
-	// in the tail becomes one space here, unlike stripControl below,
-	// which expands it to four.
+	// The prefix before the first bad rune is already clean text; tabs
+	// expand to tab (" " for Sanitize, "    " for stripControl).
 	var b strings.Builder
 	b.Grow(len(s))
 	runStart := 0
@@ -68,7 +67,7 @@ func sanitizeFrom(s string, idx int) string {
 			if runStart < i {
 				b.WriteString(s[runStart:i])
 			}
-			b.WriteByte(' ')
+			b.WriteString(tab)
 			i++
 			runStart = i
 			continue
@@ -124,7 +123,7 @@ func Display(s string) string {
 		s = ansiRe.ReplaceAllString(s, "")
 		return Sanitize(s)
 	}
-	return sanitizeFrom(s, idx)
+	return sanitizeFrom(s, idx, " ")
 }
 
 // Document is Display for text that is more than one line: every line is

@@ -80,23 +80,30 @@ func journalPath(runID string) string {
 // of the source is the same one-inode move Rename made, synced the same
 // way; the unlink follows the link, so a crash leaves the journal under
 // both names or only the destination, never nowhere.
+// syncDirs syncs every directory in dirs in sorted order. When collect is nil
+// it stops at the first error; otherwise it passes each error to collect.
+func syncDirs(dirs map[string]struct{}, collect func(error)) error {
+	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
+		if err := safefile.SyncDir(dir); err != nil {
+			if collect == nil {
+				return err
+			}
+			collect(err)
+		}
+	}
+	return nil
+}
+
 func quarantine(runID, path string) error {
 	dstDirs := make(map[string]struct{}, 1)
 	srcDirs := make(map[string]struct{}, 1)
 	if err := quarantineDeferred(runID, path, nil, dstDirs, srcDirs); err != nil {
 		return err
 	}
-	for dir := range dstDirs {
-		if err := safefile.SyncDir(dir); err != nil {
-			return err
-		}
+	if err := syncDirs(dstDirs, nil); err != nil {
+		return err
 	}
-	for dir := range srcDirs {
-		if err := safefile.SyncDir(dir); err != nil {
-			return err
-		}
-	}
-	return nil
+	return syncDirs(srcDirs, nil)
 }
 
 // quarantineDeferred moves one pruned journal into pruned/ without syncing
@@ -108,17 +115,15 @@ func quarantine(runID, path string) error {
 func quarantineDeferred(runID, path string, createdDstDirs, syncDstDirs, syncSrcDirs map[string]struct{}) error {
 	dst := quarantinePath(runID)
 	dstDir := filepath.Dir(dst)
-	if createdDstDirs == nil {
+	if _, ok := createdDstDirs[dstDir]; !ok {
 		if err := gauntlethome.MkdirAllPrivateDurable(dstDir); err != nil {
 			return err
 		}
-	} else if _, ok := createdDstDirs[dstDir]; !ok {
-		if err := gauntlethome.MkdirAllPrivateDurable(dstDir); err != nil {
-			return err
+		if createdDstDirs != nil {
+			createdDstDirs[dstDir] = struct{}{}
 		}
-		createdDstDirs[dstDir] = struct{}{}
 	}
-	if fi, err := os.Lstat(dst); err == nil {
+	dropDuplicate := func(fi fs.FileInfo) error {
 		if !fi.Mode().IsRegular() {
 			return fmt.Errorf("quarantine destination %s is not a regular file", dst)
 		}
@@ -127,6 +132,9 @@ func quarantineDeferred(runID, path string, createdDstDirs, syncDstDirs, syncSrc
 		}
 		syncSrcDirs[filepath.Dir(path)] = struct{}{}
 		return nil
+	}
+	if fi, err := os.Lstat(dst); err == nil {
+		return dropDuplicate(fi)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -134,18 +142,9 @@ func quarantineDeferred(runID, path string, createdDstDirs, syncDstDirs, syncSrc
 		if errors.Is(err, fs.ErrExist) {
 			// Planted between the check and the link: judge it by the
 			// same rule the check above applied.
-			fi, lerr := os.Lstat(dst)
-			if lerr != nil {
-				return err
+			if fi, lerr := os.Lstat(dst); lerr == nil {
+				return dropDuplicate(fi)
 			}
-			if !fi.Mode().IsRegular() {
-				return fmt.Errorf("quarantine destination %s is not a regular file", dst)
-			}
-			if err := os.Remove(path); err != nil {
-				return err
-			}
-			syncSrcDirs[filepath.Dir(path)] = struct{}{}
-			return nil
 		}
 		return err
 	}
@@ -257,10 +256,8 @@ func trimQuarantine(keep int) (int, error) {
 	}
 	// One sync per directory that lost a copy, after every unlink: syncing
 	// per file repeats the same directory sync for each run a shard held.
-	for _, dir := range slices.Sorted(maps.Keys(touched)) {
-		if err := safefile.SyncDir(dir); err != nil {
-			return evicted, err
-		}
+	if err := syncDirs(touched, nil); err != nil {
+		return evicted, err
 	}
 	return evicted, removeEmptyDirs(touched, prunedDir())
 }

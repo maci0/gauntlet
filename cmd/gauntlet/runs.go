@@ -422,68 +422,42 @@ func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
 	// copies at all. The previous shape allocated a fresh Dirs and Agents
 	// slice for every entry (plus the outer slice) even when every string
 	// came back identical, at the --limit the JSON listing exists for.
+	redactEntry := func(s string) string { return redactJournalText(runx.RedactSecrets(s)) }
 	out := make([]journal.Summary, len(entries))
 	for i, e := range entries {
 		e.Path = normalize.RedactHome(e.Path)
 		// e is a copy; only replace its slices when a string actually
 		// changed, so the shared backing array of the untouched entries
 		// stays shared and nothing is allocated for them.
-		if e.Dirs != nil {
-			var dirs []string
-			for j, d := range e.Dirs {
-				rd := normalize.RedactHome(d)
-				if rd != d && dirs == nil {
-					dirs = make([]string, len(e.Dirs))
-					copy(dirs, e.Dirs[:j])
-				}
-				if dirs != nil {
-					dirs[j] = rd
-				}
-			}
-			if dirs != nil {
-				e.Dirs = dirs
-			}
-		}
+		e.Dirs = mapSliceCOW(e.Dirs, normalize.RedactHome)
 		// Agents is tool:model@effort: a model id can carry a home
 		// path or an address, and an index row written before the
 		// write-side pass, or rebuilt from a journal, carries it raw.
 		// The rendered copy is redacted here; the row on disk that
 		// writeSummary writes passes the same redaction first.
-		if e.Agents != nil {
-			var agents []string
-			for j, a := range e.Agents {
-				ra := redactJournalText(runx.RedactSecrets(a))
-				if ra != a && agents == nil {
-					agents = make([]string, len(e.Agents))
-					copy(agents, e.Agents[:j])
-				}
-				if agents != nil {
-					agents[j] = ra
-				}
-			}
-			if agents != nil {
-				e.Agents = agents
-			}
-		}
-		if e.Args != nil {
-			var args []string
-			for j, a := range e.Args {
-				ra := redactJournalText(runx.RedactSecrets(a))
-				if ra != a && args == nil {
-					args = make([]string, len(e.Args))
-					copy(args, e.Args[:j])
-				}
-				if args != nil {
-					args[j] = ra
-				}
-			}
-			if args != nil {
-				e.Args = args
-			}
-		}
+		e.Agents = mapSliceCOW(e.Agents, redactEntry)
+		e.Args = mapSliceCOW(e.Args, redactEntry)
 		out[i] = e
 	}
 	return out
+}
+
+func mapSliceCOW(in []string, fn func(string) string) []string {
+	var out []string
+	for i, s := range in {
+		mapped := fn(s)
+		if mapped != s && out == nil {
+			out = make([]string, len(in))
+			copy(out, in[:i])
+		}
+		if out != nil {
+			out[i] = mapped
+		}
+	}
+	if out != nil {
+		return out
+	}
+	return in
 }
 
 // projectSummaries keeps the named keys of each rendered row, in place of a
@@ -639,23 +613,30 @@ func (c *runsColumn) measure() {
 // header. When width is this column's measured width, padding reuses the
 // per-cell width measure() already took instead of re-running Cells(cell)
 // inside PadCells; any other width falls back to PadCells verbatim.
+func (c runsColumn) pad(text string, measured, width int) string {
+	if width == c.w && measured >= 0 && measured <= width {
+		gap := width - measured
+		if gap <= 0 {
+			return text
+		}
+		if c.right {
+			return strings.Repeat(" ", gap) + text
+		}
+		return text + strings.Repeat(" ", gap)
+	}
+	if c.right {
+		return report.PadCellsLeft(text, width)
+	}
+	return report.PadCells(text, width)
+}
+
 func (c runsColumn) field(row int, width int, pal report.Palette) string {
 	cell := c.cells[row]
-	padded := cell
-	if width == c.w && row >= 0 && row < len(c.ws) && c.ws[row] <= width {
-		gap := width - c.ws[row]
-		if c.right {
-			if gap > 0 {
-				padded = strings.Repeat(" ", gap) + cell
-			}
-		} else if gap > 0 {
-			padded = cell + strings.Repeat(" ", gap)
-		}
-	} else if c.right {
-		padded = report.PadCellsLeft(cell, width)
-	} else {
-		padded = report.PadCells(cell, width)
+	measured := -1
+	if row >= 0 && row < len(c.ws) {
+		measured = c.ws[row]
 	}
+	padded := c.pad(cell, measured, width)
 	// FAILED cells are decimal counts: padding adds only spaces, so the
 	// trimmed cell is "0" exactly when the count cell is.
 	if c.failed && cell != "0" {
@@ -665,23 +646,7 @@ func (c runsColumn) field(row int, width int, pal report.Palette) string {
 }
 
 func (c runsColumn) headField(width int) string {
-	if width == c.w && c.hw <= width {
-		gap := width - c.hw
-		if c.right {
-			if gap > 0 {
-				return strings.Repeat(" ", gap) + c.head
-			}
-			return c.head
-		}
-		if gap > 0 {
-			return c.head + strings.Repeat(" ", gap)
-		}
-		return c.head
-	}
-	if c.right {
-		return report.PadCellsLeft(c.head, width)
-	}
-	return report.PadCells(c.head, width)
+	return c.pad(c.head, c.hw, width)
 }
 
 // runsColumns is the whole table, columns in print order.

@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"math"
 	"slices"
 	"time"
 
@@ -263,16 +264,7 @@ func saturatingMul(a, b int) int {
 }
 
 func saturatingAdd(a, b int) int {
-	if b <= 0 {
-		return a
-	}
-	if a <= 0 {
-		return b
-	}
-	if a > int(^uint(0)>>1)-b {
-		return int(^uint(0) >> 1)
-	}
-	return a + b
+	return satAdd(a, b, math.MaxInt)
 }
 
 // laneExitWidth is the widest loop left to open, in expanded (split) items:

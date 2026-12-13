@@ -319,10 +319,7 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 	if err == nil {
 		if asJSON {
 			argv := sanitizedJournaledArgs(cp.Argv)
-			enc := json.NewEncoder(out)
-			enc.SetIndent("", "  ")
-			enc.SetEscapeHTML(false)
-			err = enc.Encode(struct {
+			err = writeIndentedJSON(out, struct {
 				RunID   string   `json:"run_id"`
 				Cwd     string   `json:"cwd"`
 				Argv    []string `json:"argv"`
@@ -524,10 +521,7 @@ func writeResumeList(out io.Writer, items []resumeItem) int {
 	if items == nil {
 		items = []resumeItem{}
 	}
-	enc := json.NewEncoder(out)
-	enc.SetIndent("", "  ")
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(struct {
+	if err := writeIndentedJSON(out, struct {
 		Items []resumeItem `json:"items"`
 	}{items}); err != nil {
 		return failExit("failed", fmt.Sprintf("cannot write the resume list: %v", err))

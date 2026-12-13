@@ -46,27 +46,11 @@ func SetMonochrome() {
 	frameGlyphsMu.Lock()
 	frameGlyphs.Store(nil)
 	frameGlyphsMu.Unlock()
-	styledStylesMu.Lock()
-	styledStyles.Store(nil)
-	styledStylesMu.Unlock()
-	adaptiveStylesMu.Lock()
-	adaptiveStyles.Store(nil)
-	adaptiveLast.Store(nil)
-	adaptiveStylesMu.Unlock()
-	wordmarkGlyphsMu.Lock()
-	wordmarkGlyphs.Store(nil)
-	wordmarkGlyphsMu.Unlock()
-	plainFormatsMu.Lock()
-	plainFormats.Store(nil)
-	plainFormatsMu.Unlock()
-	paletteFormatsMu.Lock()
-	paletteFormats.Store(nil)
-	paletteLast.Store(nil)
-	paletteFormatsMu.Unlock()
-	hueStyleTablesMu.Lock()
-	hueStyleTables.Store(nil)
-	hueStyleLast.Store(nil)
-	hueStyleTablesMu.Unlock()
+	styledStyles.reset()
+	wordmarkGlyphs.reset()
+	plainFormats.reset()
+	paletteFormats.reset(func() { paletteLast.Store(nil) })
+	hueStyleTables.reset(func() { hueStyleLast.Store(nil) })
 	helpRowsMu.Lock()
 	helpRowsCache = nil
 	helpRowsMu.Unlock()
@@ -740,37 +724,45 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.controls.open = true
 			return m, m.refreshControls()
 		}
-		// Below the full frame's size the fallback draws no feed, so the keys
-		// that act only on it (pause, scroll, filter, and the motion glyph it
-		// also leaves out) have nothing on screen to show their effect on:
-		// pressing f there narrowed a feed nobody could see, and the change
-		// surfaced only on a resize, as if f had been broken and then acted
-		// on its own. They answer nothing at that size, the way the
-		// fallback's legend already declines to name them; a pause or scroll
-		// taken at full size still clears with esc, which the fallback names.
-		if m.ready && (m.w < minDashboardW || m.h < minDashboardH) {
-			switch key {
-			case "s":
-				if m.cfg.OnFinish != nil && !m.finishing && !m.done {
-					m.finishing = true
-					m.cfg.OnFinish()
-				}
-			case "?", "h":
-				m.help = !m.help
-				m.helpScroll = 0
-			case "r":
-				if m.cfg.OnRerun != nil {
-					m.quitArmed = false
-					m.rerunArmed = true
-				} else {
-					m.deadMsg = "r: this run cannot be run again"
-				}
-			case "m":
-				// The fallback still repaints on the ten-per-second tick:
-				// the elapsed clock and meters move even though no glyph
-				// turns, so the motion stop stays reachable there (SC 2.2.2).
-				toggleMotionStill()
+		// Keys that work at every terminal size, including the narrow fallback.
+		switch key {
+		case "s":
+			// Asking twice changes nothing, so the screen says it once and
+			// keeps saying it in the header until the run ends.
+			if m.cfg.OnFinish != nil && !m.finishing && !m.done {
+				m.finishing = true
+				m.cfg.OnFinish()
 			}
+			return m, nil
+		case "m":
+			// Stopping the motion from the screen that is moving (SC 2.2.2):
+			// the glyph holds one frame from this press on. toggleMotionStill
+			// never forces motion on a run whose shell asked for still, so a
+			// second press clears only the session override.
+			toggleMotionStill()
+			return m, nil
+		case "?", "h":
+			m.help = !m.help
+			m.helpScroll = 0
+			return m, nil
+		case "r":
+			// One press asks. The same command starts again only on y, so a
+			// stray r cannot stop the reviews that are running. With no
+			// rerun wired the press answers why on the header instead of
+			// looking dead: the footer and help already drop the key.
+			if m.cfg.OnRerun != nil {
+				m.quitArmed = false
+				m.rerunArmed = true
+			} else {
+				m.deadMsg = "r: this run cannot be run again"
+			}
+			return m, nil
+		}
+		// Below the full frame's size the fallback draws no feed, so the keys
+		// that act only on it (pause, scroll, filter) have nothing on screen
+		// to show their effect on; a pause or scroll taken at full size still
+		// clears with esc, which the fallback names.
+		if m.ready && (m.w < minDashboardW || m.h < minDashboardH) {
 			return m, nil
 		}
 		switch key {
@@ -799,33 +791,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.filter = (m.filter + 1) % feedFilters
 			m.feedDirty = true // the line count changed under the scrollback
 			m.scroll = 0
-		case "s":
-			// Asking twice changes nothing, so the screen says it once and
-			// keeps saying it in the header until the run ends.
-			if m.cfg.OnFinish != nil && !m.finishing && !m.done {
-				m.finishing = true
-				m.cfg.OnFinish()
-			}
-		case "m":
-			// Stopping the motion from the screen that is moving (SC 2.2.2):
-			// the glyph holds one frame from this press on. toggleMotionStill
-			// never forces motion on a run whose shell asked for still, so a
-			// second press clears only the session override.
-			toggleMotionStill()
-		case "?", "h":
-			m.help = !m.help
-			m.helpScroll = 0
-		case "r":
-			// One press asks. The same command starts again only on y, so a
-			// stray r cannot stop the reviews that are running. With no
-			// rerun wired the press answers why on the header instead of
-			// looking dead: the footer and help already drop the key.
-			if m.cfg.OnRerun != nil {
-				m.quitArmed = false
-				m.rerunArmed = true
-			} else {
-				m.deadMsg = "r: this run cannot be run again"
-			}
 		}
 	}
 	return m, nil

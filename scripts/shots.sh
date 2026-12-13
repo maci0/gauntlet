@@ -212,6 +212,28 @@ done
 # nothing it draws.
 CLICOLOR_FORCE=1 SHOT_DIR="$work" make -C "$root" --no-print-directory test-fast PKG=./internal/ui RUN=TestWriteShots >/dev/null
 
+encode_webp() {
+	ffmpeg -y -v error -i "$1" -pix_fmt rgba -c:v libwebp -lossless 1 "$2"
+	echo "${2#"$root/"}"
+}
+
+encode_avif() {
+	ffmpeg -y -v error -i "$1" -pix_fmt yuv444p -c:v libaom-av1 -crf "$3" -b:v 0 -cpu-used 8 "$2"
+	echo "${2#"$root/"}"
+}
+
+emit_resized_variants() {
+	local src="$1" out_prefix="$2" variant
+	shift 2
+	for variant in "$@"; do
+		"$im" "$src" -resize "${variant}x" -strip -colors 128 \
+			-define png:compression-level=9 "$out_prefix-$variant.png"
+		echo "${out_prefix#"$root/"}-$variant.png"
+		encode_webp "$out_prefix-$variant.png" "$out_prefix-$variant.webp"
+		encode_avif "$out_prefix-$variant.png" "$out_prefix-$variant.avif" 32
+	done
+}
+
 for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 	name="${shot%%:*}"
 	title="${shot#*:}"
@@ -251,102 +273,30 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 
 	"$im" "$work/$name.raw.png" -strip -colors 128 \
 		-define png:compression-level=9 "$root/assets/$name.png"
-	# The README renders each screenshot at 900 CSS px wide, so the 2574px
-	# original is never the right first candidate there either: it serves
-	# 900/1800 variants through srcset with lossless WebP twins ahead of the
-	# PNGs, keeping the original only as the largest candidate, exactly as
-	# the site does at 928/1856. Deriving them here, with the same strip and
-	# colour reduction as the source, keeps a regenerated README from
-	# silently returning the original bytes; TestReadmeScreenshotsAreSizedForTheirWidth
-	# holds the sizes.
-	for variant in 900 1800; do
-		"$im" "$root/assets/$name.png" -resize "${variant}x" -strip -colors 128 \
-			-define png:compression-level=9 "$root/assets/$name-$variant.png"
-		echo "assets/$name-$variant.png"
-	done
-	ffmpeg -y -v error -i "$root/assets/$name.png" -pix_fmt rgba \
-		-c:v libwebp -lossless 1 "$root/assets/$name.webp"
-	echo "assets/$name.webp"
-	for variant in 900 1800; do
-		ffmpeg -y -v error -i "$root/assets/$name-$variant.png" -pix_fmt rgba \
-			-c:v libwebp -lossless 1 "$root/assets/$name-$variant.webp"
-		echo "assets/$name-$variant.webp"
-	done
-	# AVIF ahead of the lossless WebP twins at the same three widths, as
-	# the site does below: smaller than the WebP at the 900/1800 widths a
-	# visitor downloads (18,008 vs 28,304 bytes for the dashboard at
-	# 900w) at about 48 dB PSNR against the PNG, so an AVIF-capable
-	# browser downloads that file and the rest keep the pixel-identical
-	# WebP. TestReadmeScreenshotsAreSizedForTheirWidth holds the sizes
-	# and the decode difference. The launcher's 2574px original needs
-	# crf 35 to beat its WebP at all (70,500 bytes at crf 32 against
-	# 64,198); the dashboard gains at crf 32, so the step is per-shot
-	# rather than one setting for both.
+	# README serves 900/1800 srcset variants with AVIF ahead of lossless WebP
+	# twins ahead of PNGs (site does the same at 928/1856). Launcher's 2574px
+	# original needs crf 35 to beat its WebP; dashboard and resized variants
+	# use crf 32 (yuv444p keeps text at full chroma; source is opaque).
+	# TestReadmeScreenshotsAreSizedForTheirWidth and
+	# TestSiteScreenshotIsSizedForItsColumn hold sizes and decode difference.
 	avif_crf=32
 	if [ "$name" == launcher ]; then
 		avif_crf=35
 	fi
-	ffmpeg -y -v error -i "$root/assets/$name.png" -pix_fmt yuv444p \
-		-c:v libaom-av1 -crf "$avif_crf" -b:v 0 -cpu-used 8 "$root/assets/$name.avif"
-	echo "assets/$name.avif"
-	for variant in 900 1800; do
-		ffmpeg -y -v error -i "$root/assets/$name-$variant.png" -pix_fmt yuv444p \
-			-c:v libaom-av1 -crf 32 -b:v 0 -cpu-used 8 "$root/assets/$name-$variant.avif"
-		echo "assets/$name-$variant.avif"
-	done
-	# The site deploys site/public alone, so the copy of this picture under it is
-	# the one a visitor downloads: regenerating only the asset leaves the site
-	# serving the previous dashboard until somebody copies it over by hand. Any
-	# deployed copy of this shot is rewritten here, and a picture the site has
-	# not copied is left where it is.
-	# TestSiteServesCopiesOfTheShippedAssets holds the two together either way.
+	encode_webp "$root/assets/$name.png" "$root/assets/$name.webp"
+	encode_avif "$root/assets/$name.png" "$root/assets/$name.avif" "$avif_crf"
+	emit_resized_variants "$root/assets/$name.png" "$root/assets/$name" 900 1800
+	# Update any deployed copy under site/public; leave uncopied shots alone.
+	# TestSiteServesCopiesOfTheShippedAssets holds assets/ and site/public/ in sync.
 	if [ -f "$root/site/public/$name.png" ]; then
 		cp "$root/assets/$name.png" "$root/site/public/$name.png"
 		echo "site/public/$name.png"
-		# The site's screenshot renders at most 928 CSS px wide, so the
-		# 2574px original is never the right first candidate there: the
-		# page serves these resized variants through srcset and keeps the
-		# original only as the largest. Deriving them here, with the same
-		# strip and colour reduction as the source, is what keeps a
-		# regenerated page from silently returning the original bytes;
-		# TestSiteScreenshotIsSizedForItsColumn holds the sizes.
 		if [ "$name" == dashboard ]; then
-			for variant in 928 1856; do
-				"$im" "$root/assets/$name.png" -resize "${variant}x" -strip -colors 128 \
-					-define png:compression-level=9 "$root/site/public/$name-$variant.png"
-				echo "site/public/$name-$variant.png"
+			for ext in webp avif; do
+				cp "$root/assets/$name.$ext" "$root/site/public/$name.$ext"
+				echo "site/public/$name.$ext"
 			done
-			# Lossless WebP twins at the same three widths: the page offers
-			# them ahead of the PNGs, and a WebP-capable browser downloads
-			# the smaller file. ImagMagick writes WebP when its delegate
-			# is present; ffmpeg, which ships on the same machines, is the
-			# fallback. Regenerating only the PNGs would leave a stale
-			# WebP twin beside a fresh PNG, and
-			# TestSiteScreenshotIsSizedForItsColumn would then compare
-			# files from two renders.
-			cp "$root/assets/$name.webp" "$root/site/public/$name.webp"
-			echo "site/public/$name.webp"
-			for variant in 928 1856; do
-				ffmpeg -y -v error -i "$root/site/public/$name-$variant.png" -pix_fmt rgba \
-					-c:v libwebp -lossless 1 "$root/site/public/$name-$variant.webp"
-				echo "site/public/$name-$variant.webp"
-			done
-			# AVIF ahead of the lossless WebP twins at the same three
-			# widths: smaller than the WebP at every width (18,578 vs
-			# 27,350 bytes at 928w) at about 48 dB PSNR against the PNG,
-			# so a browser that decodes AVIF downloads that file and the
-			# rest keep the pixel-identical WebP. yuv444p keeps the
-			# screenshot's text at full chroma; the source is opaque
-			# (every alpha is 255), so no alpha plane is encoded.
-			# TestSiteScreenshotIsSizedForItsColumn holds the sizes and
-			# the decode difference.
-			cp "$root/assets/$name.avif" "$root/site/public/$name.avif"
-			echo "site/public/$name.avif"
-			for variant in 928 1856; do
-				ffmpeg -y -v error -i "$root/site/public/$name-$variant.png" -pix_fmt yuv444p \
-					-c:v libaom-av1 -crf 32 -b:v 0 -cpu-used 8 "$root/site/public/$name-$variant.avif"
-				echo "site/public/$name-$variant.avif"
-			done
+			emit_resized_variants "$root/assets/$name.png" "$root/site/public/$name" 928 1856
 		fi
 	fi
 	echo "assets/$name.png"

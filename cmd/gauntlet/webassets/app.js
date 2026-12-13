@@ -16,14 +16,11 @@
 
   var metaVersionEl = $("metaVersion");
   var protocolVersionEl = $("protocolVersion");
-  var dirFormEl = $("dirForm");
   var dirInputEl = $("dirInput");
   var reloadConfigEl = $("reloadConfig");
-  var configInfoEl = $("configInfo");
   var configWarningsEl = $("configWarnings");
   var errorBannerEl = $("errorBanner");
   var errorTextEl = $("errorText");
-  var errorDismissEl = $("errorDismiss");
 
   var suggestOnEl = $("suggestOn");
   var suggestAgentEl = $("suggestAgent");
@@ -38,12 +35,9 @@
   var reviewFilterEl = $("reviewFilter");
   var reviewGroupsEl = $("reviewGroups");
   var reviewsLoadingEl = $("reviewsLoading");
-  var reviewsAllOnEl = $("reviewsAllOn");
-  var reviewsAllOffEl = $("reviewsAllOff");
   var targetBranchEl = $("targetBranch");
   var branchCmdsEl = $("branchCmds");
   var branchCmdPreEl = $("branchCmdPre");
-  var branchCopyBtnEl = $("branchCopyBtn");
   var branchCmdStatusEl = $("branchCmdStatus");
   var liveEmptyEl = $("liveEmpty");
   var liveBodyEl = $("liveBody");
@@ -68,60 +62,32 @@
   var reviewsEmptyEl = $("reviewsEmpty");
   var reviewsEmptyTextEl = $("reviewsEmptyText");
   var reviewsClearFilterEl = $("reviewsClearFilter");
-  var reviewCountEl = $("reviewCount");
 
   var detailNameEl = $("detailName");
-  var detailSummaryEl = $("detailSummary");
-  var detailDescEl = $("detailDesc");
-  var detailOriginEl = $("detailOrigin");
-  var detailSetsEl = $("detailSets");
   var promptPreviewBtnEl = $("promptPreviewBtn");
   var promptCopyBtnEl = $("promptCopyBtn");
   var promptOutputEl = $("promptOutput");
   var promptStatusEl = $("promptStatus");
 
   var agentRowsEl = $("agentRows");
-  var agentsEmptyEl = $("agentsEmpty");
-  var continueSessionsEl = $("continueSessions");
 
   var jobsEl = $("jobs");
-  var jobsDecEl = $("jobsDec");
-  var jobsIncEl = $("jobsInc");
   var jobsHintEl = $("jobsHintText");
-  var jobsTargetEl = $("jobsTarget");
   var timeoutEl = $("timeout");
-  var runtimeEl = $("runtime");
-  var tokenBudgetEl = $("tokenBudget");
   var retriesEl = $("retries");
   var maxLoopsEl = $("maxLoops");
-  var seedEl = $("seed");
-  var maxReviewsEl = $("maxReviews");
   var onceEl = $("once");
   var commitEl = $("commit");
   var pushEl = $("push");
   var mergeIntoEl = $("mergeInto");
   var stackedEl = $("stacked");
-  var prBaseEl = $("prBase");
-  var pushRemoteEl = $("pushRemote");
-  var usageCmdEl = $("usageCmd");
-  var usageLimitEl = $("usageLimit");
   var promptDirEl = $("promptDir");
-  var appendEl = $("append");
-  var pathsEl = $("paths");
-  var excludeEl = $("exclude");
 
   var yoloEl = $("yolo");
   var yesEl = $("yes");
-  var resolveConflictsEl = $("resolveConflicts");
   var noSandboxEl = $("noSandbox");
-  var sandboxWriteEl = $("sandboxWrite");
 
-  var quietEl = $("quiet");
-  var rawEl = $("raw");
-  var streamEl = $("stream");
-  var logFileEl = $("logFile");
   var keepRunsEl = $("keepRuns");
-  var semcodeEl = $("semcode");
 
   var argvPreviewEl = $("argvPreview");
   var blockedMsgEl = $("blockedMsg");
@@ -129,8 +95,6 @@
   var dryRunBtnEl = $("dryRunBtn");
   var footerStatusEl = $("footerStatus");
   var resultPanelEl = $("resultPanel");
-  var resultTitleEl = $("resultTitle");
-  var resultOutputEl = $("resultOutput");
   var resultCloseEl = $("resultClose");
 
   var railReviewsEl = $("railReviews");
@@ -139,11 +103,9 @@
   var runBadgeEl = $("runBadge");
   var setChipsEl = $("setChips");
   var reviewDetailEl = $("reviewDetail");
-  var detailCloseEl = $("detailClose");
   var detailLaymanEl = $("detailLayman");
   var detailIncludeEl = $("detailInclude");
   var runSummaryEl = $("runSummary");
-  var argvCopyEl = $("argvCopy");
   var confirmDialogEl = $("confirmDialog");
   var confirmListEl = $("confirmList");
   var confirmWarnEl = $("confirmWarn");
@@ -275,7 +237,7 @@
   // to Infinity like "1e400") is no limit, 0. A finite out-of-range
   // value is kept so the server names the 0..100 refusal.
   function usageLimitValue() {
-    var raw = String(usageLimitEl.value).trim();
+    var raw = String($("usageLimit").value).trim();
     if (raw === "") {
       return 0;
     }
@@ -440,6 +402,12 @@
     });
   }
 
+  function newIdempotencyKey(prefix) {
+    return window.crypto && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+
   function clampJobs(n) {
     var v = Number.isNaN(n) ? 1 : n;
     if (v < 1) {
@@ -495,7 +463,7 @@
   }
 
   function collectState() {
-    var seedText = seedEl.value.trim();
+    var seedText = $("seed").value.trim();
     var seedValue = null;
     if (seedText !== "") {
       // --seed is a uint64 and a JS number is exact only to 2^53: parseInt
@@ -533,17 +501,17 @@
       suggestOn: suggestOnEl.checked,
       suggestAgent: suggestAgentEl.value,
       suggestTimeout: suggestTimeoutEl.value.trim(),
-      exclude: parseList(excludeEl.value),
-      append: appendEl.value,
-      paths: parseCommaList(pathsEl.value),
-      maxReviews: parseIntOr(maxReviewsEl.value, 0),
+      exclude: parseList($("exclude").value),
+      append: $("append").value,
+      paths: parseCommaList($("paths").value),
+      maxReviews: parseIntOr($("maxReviews").value, 0),
       selectedAgents: selectedAgents,
-      continueSessions: continueSessionsEl.checked,
+      continueSessions: $("continueSessions").checked,
       jobs: clampJobs(parseIntOr(jobsEl.value, 1)),
-      jobsTarget: jobsTargetEl.value.trim(),
+      jobsTarget: $("jobsTarget").value.trim(),
       timeout: timeoutEl.value.trim(),
-      runtime: runtimeEl.value.trim(),
-      tokenBudget: parseIntOr(tokenBudgetEl.value, 0),
+      runtime: $("runtime").value.trim(),
+      tokenBudget: parseIntOr($("tokenBudget").value, 0),
       retries: retriesEl.value.trim() === "" ? null : parseIntOr(retriesEl.value, 0),
       once: onceEl.checked,
       maxLoops: parseIntOr(maxLoopsEl.value, 0),
@@ -552,16 +520,16 @@
       push: pushEl.checked,
       mergeInto: mergeIntoEl.value,
       stacked: stackedEl.checked,
-      prBase: prBaseEl.value.trim(),
-      pushRemote: pushRemoteEl.value.trim(),
-      resolveConflicts: resolveConflictsEl.checked,
+      prBase: $("prBase").value.trim(),
+      pushRemote: $("pushRemote").value.trim(),
+      resolveConflicts: $("resolveConflicts").checked,
       yolo: yoloEl.checked,
       yes: yesEl.checked,
       noSandbox: noSandboxEl.checked,
-      sandboxWrite: parseLines(sandboxWriteEl.value),
+      sandboxWrite: parseLines($("sandboxWrite").value),
       keepRuns: keepRunsEl.value.trim() === "" ? null : parseIntOr(keepRunsEl.value, 0),
-      semcode: semcodeEl.checked,
-      usageCmd: usageCmdEl.value.trim(),
+      semcode: $("semcode").checked,
+      usageCmd: $("usageCmd").value.trim(),
       // Full-string Number, not parseFloat: parseFloat("80abc") is 80 and
       // parseFloat("1e400") is Infinity, which JSON serializes as null and
       // the server then refuses with an unexplained 400. An empty or
@@ -571,10 +539,10 @@
       // is not converted: the field is type=number, so its value is the
       // invariant spelling.
       usageLimit: usageLimitValue(),
-      logFile: logFileEl.value.trim(),
-      quiet: quietEl.checked,
-      raw: rawEl.checked,
-      stream: streamEl.checked,
+      logFile: $("logFile").value.trim(),
+      quiet: $("quiet").checked,
+      raw: $("raw").checked,
+      stream: $("stream").checked,
     };
   }
 
@@ -598,7 +566,7 @@
           (pluralCategory(infoWarnings) === "one" ? " config warning" : " config warnings"),
       );
     }
-    setText(configInfoEl, parts.join(", "));
+    setText($("configInfo"), parts.join(", "));
   }
 
   function scheduleArgvPreview() {
@@ -763,36 +731,39 @@
     branchCmdStatusEl.textContent = "";
   }
 
+  function repopulateSelect(el, pairs) {
+    var preserved = el.value;
+    el.textContent = "";
+    var seen = Object.create(null);
+    for (var i = 0; i < pairs.length; i++) {
+      var value = pairs[i][0];
+      if (seen[value]) {
+        continue;
+      }
+      seen[value] = true;
+      var opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = pairs[i][1];
+      el.appendChild(opt);
+    }
+    el.value = preserved && seen[preserved] ? preserved : "";
+  }
+
   function buildTargetBranches(cfg) {
-    var preserved = targetBranchEl.value;
     currentBranch = cfg.branch ? String(cfg.branch) : "";
-    targetBranchEl.textContent = "";
-    var cur = document.createElement("option");
-    cur.value = "";
-    cur.textContent = currentBranch
-      ? `Current checkout (${currentBranch})`
-      : "Current checkout (detached HEAD)";
-    targetBranchEl.appendChild(cur);
+    var pairs = [
+      [
+        "",
+        currentBranch
+          ? `Current checkout (${currentBranch})`
+          : "Current checkout (detached HEAD)",
+      ],
+    ];
     var branches = cfg.branches || [];
     for (var i = 0; i < branches.length; i++) {
-      var opt = document.createElement("option");
-      opt.value = String(branches[i]);
-      opt.textContent = String(branches[i]);
-      targetBranchEl.appendChild(opt);
+      pairs.push([String(branches[i]), String(branches[i])]);
     }
-    var restored = false;
-    if (preserved) {
-      for (var m = 0; m < targetBranchEl.options.length; m++) {
-        if (targetBranchEl.options[m].value === preserved) {
-          targetBranchEl.value = preserved;
-          restored = true;
-          break;
-        }
-      }
-    }
-    if (!restored) {
-      targetBranchEl.value = "";
-    }
+    repopulateSelect(targetBranchEl, pairs);
     renderBranchCommands();
   }
 
@@ -864,23 +835,12 @@
   }
 
   function buildSuggestOptions(cfg) {
-    var preserved = suggestAgentEl.value;
     var agents = cfg.agents || [];
-    suggestAgentEl.textContent = "";
-    function addOption(value, label) {
-      for (var i = 0; i < suggestAgentEl.options.length; i++) {
-        if (suggestAgentEl.options[i].value === value) {
-          return;
-        }
-      }
-      var opt = document.createElement("option");
-      opt.value = value;
-      opt.textContent = label;
-      suggestAgentEl.appendChild(opt);
-    }
-    addOption("", "Default");
     fileSignalName = cfg.suggest?.fileSignalName ? String(cfg.suggest.fileSignalName) : "gauntlet";
-    addOption(fileSignalName, fileSignalName);
+    var pairs = [
+      ["", "Default"],
+      [fileSignalName, fileSignalName],
+    ];
     var labels = cfg.suggest?.agents || [];
     for (var k = 0; k < labels.length; k++) {
       var entry = labels[k];
@@ -900,22 +860,10 @@
         valueText = String(entry.tool || entry.label || "");
       }
       if (labelText) {
-        addOption(valueText, labelText);
+        pairs.push([valueText, labelText]);
       }
     }
-    var restored = false;
-    if (preserved) {
-      for (var m = 0; m < suggestAgentEl.options.length; m++) {
-        if (suggestAgentEl.options[m].value === preserved) {
-          suggestAgentEl.value = preserved;
-          restored = true;
-          break;
-        }
-      }
-    }
-    if (!restored) {
-      suggestAgentEl.value = "";
-    }
+    repopulateSelect(suggestAgentEl, pairs);
   }
 
   function updateSuggestPreviewState() {
@@ -1161,37 +1109,17 @@
         effortEl: effortEl,
       });
     }
-    agentsEmptyEl.hidden = agents.length > 0;
+    $("agentsEmpty").hidden = agents.length > 0;
     renderRail();
   }
 
   function buildMergeInto(cfg) {
-    var preserved = mergeIntoEl.value;
-    mergeIntoEl.textContent = "";
-    var stay = document.createElement("option");
-    stay.value = "";
-    stay.textContent = "Stay on current branch";
-    mergeIntoEl.appendChild(stay);
+    var pairs = [["", "Stay on current branch"]];
     var branches = cfg.branches || [];
     for (var i = 0; i < branches.length; i++) {
-      var opt = document.createElement("option");
-      opt.value = String(branches[i]);
-      opt.textContent = String(branches[i]);
-      mergeIntoEl.appendChild(opt);
+      pairs.push([String(branches[i]), String(branches[i])]);
     }
-    var restored = false;
-    if (preserved) {
-      for (var j = 0; j < mergeIntoEl.options.length; j++) {
-        if (mergeIntoEl.options[j].value === preserved) {
-          mergeIntoEl.value = preserved;
-          restored = true;
-          break;
-        }
-      }
-    }
-    if (!restored) {
-      mergeIntoEl.value = "";
-    }
+    repopulateSelect(mergeIntoEl, pairs);
   }
 
   // Semantic match: a curated phrase containing the whole query wins
@@ -1240,7 +1168,7 @@
       }
     }
     setText(
-      reviewCountEl,
+      $("reviewCount"),
       !total
         ? ""
         : (shown === total ? "" : `Showing ${fmtCount(shown)} of ${fmtCount(total)}. `) +
@@ -1348,10 +1276,10 @@
     detailNameEl.textContent = review.name ? String(review.name) : "n/a";
     detailLaymanEl.textContent = review.layman ? String(review.layman) : "";
     detailLaymanEl.hidden = !review.layman;
-    detailSummaryEl.textContent = review.summary ? String(review.summary) : "n/a";
-    detailDescEl.textContent = review.desc ? String(review.desc) : "n/a";
-    detailOriginEl.textContent = review.origin ? String(review.origin) : "n/a";
-    detailSetsEl.textContent = entry.groups.length ? entry.groups.join(", ") : "n/a";
+    $("detailSummary").textContent = review.summary ? String(review.summary) : "n/a";
+    $("detailDesc").textContent = review.desc ? String(review.desc) : "n/a";
+    $("detailOrigin").textContent = review.origin ? String(review.origin) : "n/a";
+    $("detailSets").textContent = entry.groups.length ? entry.groups.join(", ") : "n/a";
     detailIncludeEl.checked = entry.toggleEl.checked;
     promptOutputEl.textContent = "";
     promptOutputEl.hidden = true;
@@ -1652,8 +1580,8 @@
   }
 
   function showResult(title, text) {
-    resultTitleEl.textContent = title;
-    resultOutputEl.textContent = text;
+    $("resultTitle").textContent = title;
+    $("resultOutput").textContent = text;
     if (!resultPanelEl.open) {
       openDialog(resultPanelEl, launchBtnEl.disabled ? dryRunBtnEl : launchBtnEl);
       resultCloseEl.focus();
@@ -2942,10 +2870,7 @@
     // One key per Apply click, as the launch key: a retry of this POST
     // after a lost response replays the server's first answer instead
     // of applying an additive command (extend, review-once) twice.
-    var controlKey =
-      window.crypto && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `control-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    var controlKey = newIdempotencyKey("control");
     apiPost(
       controlPath,
       { runId: state.runId, dir: state.dir, command: cmd },
@@ -3102,8 +3027,7 @@
     }
     // One key per click: a retried POST (lost response, proxy retry)
     // replays the first application instead of toggling a second time.
-    var controlKey =
-      window.crypto && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+    var controlKey = newIdempotencyKey("toolbar");
     return apiPost(`/api/v1/runs/current/${action}`, {}, { "Idempotency-Key": controlKey }).then(
       (d) => {
         if (pendingNote && liveStatusEl.textContent === pendingNote) {
@@ -3140,18 +3064,7 @@
     // One key per Start click: a retry of this POST after a lost response
     // replays the server's acceptance instead of starting the run twice.
     // A fresh click (launchBusy cleared) mints a new key.
-    var launchKey =
-      window.crypto && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `launch-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    apiFetch("/api/v1/runs", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Idempotency-Key": launchKey,
-      },
-      body: JSON.stringify({ state: collectState() }),
-    })
+    apiPost("/api/v1/runs", { state: collectState() }, { "Idempotency-Key": newIdempotencyKey("launch") })
       .then(
         (data) => {
           resetLiveForLaunch(data?.argv || []);
@@ -3309,11 +3222,11 @@
     scheduleArgvPreview();
   });
 
-  dirFormEl.addEventListener("submit", (ev) => {
+  $("dirForm").addEventListener("submit", (ev) => {
     ev.preventDefault();
     loadConfig();
   });
-  errorDismissEl.addEventListener("click", hideError);
+  $("errorDismiss").addEventListener("click", hideError);
 
   var navButtons = document.querySelectorAll("[data-section]");
   for (var nb = 0; nb < navButtons.length; nb++) {
@@ -3347,13 +3260,14 @@
     syncSwitches(reviewDetailEl);
     refreshReviews();
   });
-  detailCloseEl.addEventListener("click", () => {
+  function closeDetail() {
     var back = selectedEntry ? selectedEntry.nameEl : null;
     clearSelection();
     if (back) {
       back.focus();
     }
-  });
+  }
+  $("detailClose").addEventListener("click", closeDetail);
   // The detail is a drawer on a narrow viewport: Escape closes it the way
   // Close does, so the reader is never trapped behind a panel that covers
   // the list they came from. Focus returns to the row that opened it.
@@ -3361,11 +3275,7 @@
     if (ev.key !== "Escape" || reviewDetailEl.hidden) {
       return;
     }
-    var back = selectedEntry ? selectedEntry.nameEl : null;
-    clearSelection();
-    if (back) {
-      back.focus();
-    }
+    closeDetail();
   });
   agentRowsEl.addEventListener("change", renderRail);
 
@@ -3373,7 +3283,7 @@
     renderBranchCommands();
     scheduleArgvPreview();
   });
-  branchCopyBtnEl.addEventListener("click", () => {
+  $("branchCopyBtn").addEventListener("click", () => {
     var text = branchCmdPreEl.textContent || "";
     if (!text) {
       return;
@@ -3385,10 +3295,10 @@
     });
   });
 
-  reviewsAllOnEl.addEventListener("click", () => {
+  $("reviewsAllOn").addEventListener("click", () => {
     setAllReviews(true);
   });
-  reviewsAllOffEl.addEventListener("click", () => {
+  $("reviewsAllOff").addEventListener("click", () => {
     setAllReviews(false);
   });
 
@@ -3421,23 +3331,20 @@
       footerStatusEl.textContent = `Jobs is already at ${fmtCount(currentCpus)} (CPUs).`;
     }
   }
-  jobsDecEl.addEventListener("click", () => {
-    var want = parseIntOr(jobsEl.value, 1) - 1;
+  function stepJobs(delta) {
+    var want = parseIntOr(jobsEl.value, 1) + delta;
     var clamped = clampJobs(want);
     jobsEl.value = String(clamped);
     if (stackedEl.checked || clamped !== want) {
       noteJobsBound(want);
     }
     scheduleArgvPreview();
+  }
+  $("jobsDec").addEventListener("click", () => {
+    stepJobs(-1);
   });
-  jobsIncEl.addEventListener("click", () => {
-    var want = parseIntOr(jobsEl.value, 1) + 1;
-    var clamped = clampJobs(want);
-    jobsEl.value = String(clamped);
-    if (stackedEl.checked || clamped !== want) {
-      noteJobsBound(want);
-    }
-    scheduleArgvPreview();
+  $("jobsInc").addEventListener("click", () => {
+    stepJobs(1);
   });
   reviewsClearFilterEl.addEventListener("click", () => {
     reviewFilterEl.value = "";
@@ -3556,7 +3463,7 @@
     closeDialog(confirmDialogEl);
     launchRun();
   });
-  argvCopyEl.addEventListener("click", () => {
+  $("argvCopy").addEventListener("click", () => {
     copyText(argvPreviewEl.textContent || "", (ok) => {
       footerStatusEl.textContent = ok
         ? "Command copied."

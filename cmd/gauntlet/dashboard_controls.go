@@ -227,7 +227,7 @@ func validateDashboardAgent(label string, bin map[string]string) error {
 
 func dashboardArgs(argv []string, settings map[string]string, saving bool) ([]string, error) {
 	_, flags := peelSubcommand(argv)
-	fs := sharedPeelFlagSet()
+	fs := schemaFlagSet()
 	flags = expandAttachedValues(fs, flags)
 	var args []string
 	for i := 0; i < len(flags) && flags[i] != "--"; i++ {

@@ -754,8 +754,5 @@ func negSat(a int) int {
 // MaxInt while Del falls MaxInt to 0); a plain sum wraps negative and the
 // journal would record a review that added lines as deleting them.
 func addSat(a, b int) int {
-	if a > math.MaxInt-b {
-		return math.MaxInt
-	}
-	return a + b
+	return satAdd(a, b, math.MaxInt)
 }

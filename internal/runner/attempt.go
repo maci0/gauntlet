@@ -505,46 +505,40 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 		r.logReview(loopNo, laneIdx, review, "TIMEOUT: %s (%s) after %s", review, label, humanize.Duration(timeout))
 		res.Status = StatusTimeout
 		r.forgetSession(spec)
-	case pr.Err != nil:
-		r.logReview(loopNo, laneIdx, review, "FAILED to launch %s for %s: %v", label, review, pr.Err)
-		res.Status = StatusFail
-		res.Detail = pr.Err.Error()
-		r.forgetSession(spec)
+	case pr.Err != nil, pr.StreamErr != nil, pr.ExitCode != 0:
+		var detail string
 		note := pr.Note
-		if errors.Is(pr.Err, errArchivedKimi) {
-			note = pr.Err.Error()
+		var excludeCurrent bool
+		switch {
+		case pr.Err != nil:
+			r.logReview(loopNo, laneIdx, review, "FAILED to launch %s for %s: %v", label, review, pr.Err)
+			detail = pr.Err.Error()
+			if errors.Is(pr.Err, errArchivedKimi) {
+				note, excludeCurrent = detail, true
+			}
+		case pr.StreamErr != nil:
+			// The agent ran to its own end but its output was cut short, so the
+			// subject and note were parsed from a partial stream. Retrying is
+			// worth a try, and saying so beats filing a cut transcript as a
+			// finished review. This sits below the cancel and timeout arms
+			// because those close the pipes on purpose, which a reader sees as
+			// the same broken pipe.
+			r.logReview(loopNo, laneIdx, review, "LOST OUTPUT: %s (%s) after %s: %v", review, label,
+				humanize.Duration(res.Elapsed), pr.StreamErr)
+			detail = withNote("output stream ended early", pr.StreamErr.Error())
+			if errors.Is(pr.StreamErr, errACPPromptFailed) || errors.Is(pr.StreamErr, errACPAuthenticationRequired) {
+				note = lastNote([]byte(pr.StreamErr.Error()))
+			}
+			excludeCurrent = errors.Is(pr.StreamErr, errACPAuthenticationRequired)
+		default:
+			r.logReview(loopNo, laneIdx, review, "FAILED: %s (%s) after %s, exit %d", review, label,
+				humanize.Duration(res.Elapsed), pr.ExitCode)
+			detail = withNote(fmt.Sprintf("%s exited %d", label, pr.ExitCode), pr.Note)
 		}
-		if retry, ok := r.retry(ctx, review, note, errors.Is(pr.Err, errArchivedKimi), loopNo, laneIdx, wt, snap, exclude, lease, firstAttempt, attempt); ok {
-			return retry
-		}
-		interruptedOnCancel(ctx, &res)
-	case pr.StreamErr != nil:
-		// The agent ran to its own end but its output was cut short, so the
-		// subject and note were parsed from a partial stream. Retrying is
-		// worth a try, and saying so beats filing a cut transcript as a
-		// finished review. This sits below the cancel and timeout arms
-		// because those close the pipes on purpose, which a reader sees as
-		// the same broken pipe.
-		r.logReview(loopNo, laneIdx, review, "LOST OUTPUT: %s (%s) after %s: %v", review, label,
-			humanize.Duration(res.Elapsed), pr.StreamErr)
 		res.Status = StatusFail
-		res.Detail = withNote("output stream ended early", pr.StreamErr.Error())
+		res.Detail = detail
 		r.forgetSession(spec)
-		note := pr.Note
-		if errors.Is(pr.StreamErr, errACPPromptFailed) || errors.Is(pr.StreamErr, errACPAuthenticationRequired) {
-			note = lastNote([]byte(pr.StreamErr.Error()))
-		}
-		if retry, ok := r.retry(ctx, review, note, errors.Is(pr.StreamErr, errACPAuthenticationRequired), loopNo, laneIdx, wt, snap, exclude, lease, firstAttempt, attempt); ok {
-			return retry
-		}
-		interruptedOnCancel(ctx, &res)
-	case pr.ExitCode != 0:
-		r.logReview(loopNo, laneIdx, review, "FAILED: %s (%s) after %s, exit %d", review, label,
-			humanize.Duration(res.Elapsed), pr.ExitCode)
-		res.Status = StatusFail
-		res.Detail = withNote(fmt.Sprintf("%s exited %d", label, pr.ExitCode), pr.Note)
-		r.forgetSession(spec)
-		if retry, ok := r.retry(ctx, review, pr.Note, false, loopNo, laneIdx, wt, snap, exclude, lease, firstAttempt, attempt); ok {
+		if retry, ok := r.retry(ctx, review, note, excludeCurrent, loopNo, laneIdx, wt, snap, exclude, lease, firstAttempt, attempt); ok {
 			return retry
 		}
 		interruptedOnCancel(ctx, &res)

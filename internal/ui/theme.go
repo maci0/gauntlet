@@ -399,39 +399,55 @@ func plainOf(st lipgloss.Style) plainFormat {
 	return plainFormat{open: strings.TrimSuffix(open, "x"), reset: reset, ok: true}
 }
 
+type snapshotCache[K comparable, V any] struct {
+	mu sync.Mutex
+	p  atomic.Pointer[map[K]V]
+}
+
+func (c *snapshotCache[K, V]) get(k K, build func() V) V {
+	if t := c.p.Load(); t != nil {
+		if v, ok := (*t)[k]; ok {
+			return v
+		}
+	}
+	c.mu.Lock()
+	t := c.p.Load()
+	if t != nil {
+		if v, ok := (*t)[k]; ok {
+			c.mu.Unlock()
+			return v
+		}
+	}
+	v := build()
+	next := make(map[K]V, lenMap(t)+1)
+	if t != nil {
+		maps.Copy(next, *t)
+	}
+	next[k] = v
+	c.p.Store(&next)
+	c.mu.Unlock()
+	return v
+}
+
+func (c *snapshotCache[K, V]) reset(extra ...func()) {
+	c.mu.Lock()
+	c.p.Store(nil)
+	for _, fn := range extra {
+		fn()
+	}
+	c.mu.Unlock()
+}
+
 // renderPlainBold is renderPlain for a bold style created per call from fg:
 // the dashboard's activity marker builds one every frame, and building a
 // Style re-resolves the color against the profile each time. The plainFormat
 // cache is keyed by (fg, profile, dark, bold=true) directly, so no Style is
 // built on a hit; a miss derives the format from a Style built once there and
-// caches it. Byte-identical to
-// renderPlain(lipgloss.NewStyle().Bold(true).Foreground(fg), s): plainOf
-// resolves the same probe, and the fast path is open+s+reset when f.ok.
-// Dropped by SetMonochrome with the other per-profile tables.
+// caches it. Dropped by SetMonochrome with the other per-profile tables.
 func plainFormatBoldFor(key colorKey) plainFormat {
-	if t := plainFormats.Load(); t != nil {
-		if f, ok := (*t)[key]; ok {
-			return f
-		}
-	}
-	plainFormatsMu.Lock()
-	t := plainFormats.Load()
-	if t != nil {
-		if f, ok := (*t)[key]; ok {
-			plainFormatsMu.Unlock()
-			return f
-		}
-	}
-	st := lipgloss.NewStyle().Bold(true).Foreground(key.c)
-	f := plainOf(st)
-	next := make(map[colorKey]plainFormat, lenMap(t)+1)
-	if t != nil {
-		maps.Copy(next, *t)
-	}
-	next[key] = f
-	plainFormats.Store(&next)
-	plainFormatsMu.Unlock()
-	return f
+	return plainFormats.get(key, func() plainFormat {
+		return plainOf(lipgloss.NewStyle().Bold(true).Foreground(key.c))
+	})
 }
 
 // writePlainBoldBytes writes renderPlainBold(fg, string(s)) directly into b
@@ -479,8 +495,7 @@ func renderPlain(st lipgloss.Style, s string) string {
 // escapes under Ascii, or a dark tone on a light terminal, after a change
 // the cache was not told about. Published as immutable snapshots so readers
 // are lock-free; SetMonochrome drops the table with the other per-profile ones.
-var plainFormats atomic.Pointer[map[colorKey]plainFormat]
-var plainFormatsMu sync.Mutex
+var plainFormats snapshotCache[colorKey, plainFormat]
 
 type colorKey struct {
 	c    lipgloss.TerminalColor
@@ -496,28 +511,7 @@ func plainFormatOf(b styleBits) plainFormat {
 	key := colorKey{c: b.st.GetForeground(), prof: lipgloss.DefaultRenderer().ColorProfile(),
 		dark: lipgloss.DefaultRenderer().HasDarkBackground(),
 		bold: b.st.GetBold(), ital: b.st.GetItalic()}
-	if t := plainFormats.Load(); t != nil {
-		if f, ok := (*t)[key]; ok {
-			return f
-		}
-	}
-	plainFormatsMu.Lock()
-	t := plainFormats.Load()
-	if t != nil {
-		if f, ok := (*t)[key]; ok {
-			plainFormatsMu.Unlock()
-			return f
-		}
-	}
-	f := plainOf(b.st)
-	next := make(map[colorKey]plainFormat, lenMap(t)+1)
-	if t != nil {
-		maps.Copy(next, *t)
-	}
-	next[key] = f
-	plainFormats.Store(&next)
-	plainFormatsMu.Unlock()
-	return f
+	return plainFormats.get(key, func() plainFormat { return plainOf(b.st) })
 }
 
 // paletteFormats is the plainFormat of each fixed style above, resolved
@@ -527,8 +521,7 @@ func plainFormatOf(b styleBits) plainFormat {
 // life of the process. Published as immutable snapshots so hot-path reads
 // are lock-free; a style whose format cannot be derived (ok false) renders
 // through lipgloss every time, as before.
-var paletteFormats atomic.Pointer[map[profileKey][paletteStyleCount]plainFormat]
-var paletteFormatsMu sync.Mutex
+var paletteFormats snapshotCache[profileKey, [paletteStyleCount]plainFormat]
 
 type profileKey struct {
 	prof termenv.Profile
@@ -553,34 +546,22 @@ const (
 	paletteStyleCount
 )
 
-func paletteStyleOf(i paletteStyle) lipgloss.Style {
-	switch i {
-	case paletteTitle:
-		return styleTitle
-	case paletteDim:
-		return styleDim
-	case paletteFaint:
-		return styleFaint
-	case paletteTrack:
-		return styleTrack
-	case paletteValue:
-		return styleValue
-	case paletteOK:
-		return styleOK
-	case paletteWarn:
-		return styleWarn
-	case paletteBad:
-		return styleBad
-	case paletteInfo:
-		return styleInfo
-	case paletteMagic:
-		return styleMagic
-	case paletteThink:
-		return styleThink
-	default:
-		return styleConflict
-	}
+var paletteStyles = [paletteStyleCount]lipgloss.Style{
+	paletteTitle:    styleTitle,
+	paletteDim:      styleDim,
+	paletteFaint:    styleFaint,
+	paletteTrack:    styleTrack,
+	paletteValue:    styleValue,
+	paletteOK:       styleOK,
+	paletteWarn:     styleWarn,
+	paletteBad:      styleBad,
+	paletteInfo:     styleInfo,
+	paletteMagic:    styleMagic,
+	paletteThink:    styleThink,
+	paletteConflict: styleConflict,
 }
+
+func paletteStyleOf(i paletteStyle) lipgloss.Style { return paletteStyles[i] }
 
 type paletteLastEntry struct {
 	key profileKey
@@ -608,33 +589,14 @@ func paletteTableFor(key profileKey) [paletteStyleCount]plainFormat {
 	if last := paletteLast.Load(); last != nil && last.key == key {
 		return last.fs
 	}
-	if t := paletteFormats.Load(); t != nil {
-		if fs, ok := (*t)[key]; ok {
-			paletteLast.Store(&paletteLastEntry{key: key, fs: fs})
-			return fs
+	fs := paletteFormats.get(key, func() [paletteStyleCount]plainFormat {
+		var fs [paletteStyleCount]plainFormat
+		for j := range paletteStyleCount {
+			fs[j] = plainOf(paletteStyles[j])
 		}
-	}
-	paletteFormatsMu.Lock()
-	t := paletteFormats.Load()
-	if t != nil {
-		if fs, ok := (*t)[key]; ok {
-			paletteLast.Store(&paletteLastEntry{key: key, fs: fs})
-			paletteFormatsMu.Unlock()
-			return fs
-		}
-	}
-	var fs [paletteStyleCount]plainFormat
-	for j := range paletteStyleCount {
-		fs[j] = plainOf(paletteStyleOf(j))
-	}
-	next := make(map[profileKey][paletteStyleCount]plainFormat, lenMap(t)+1)
-	if t != nil {
-		maps.Copy(next, *t)
-	}
-	next[key] = fs
-	paletteFormats.Store(&next)
+		return fs
+	})
 	paletteLast.Store(&paletteLastEntry{key: key, fs: fs})
-	paletteFormatsMu.Unlock()
 	return fs
 }
 
@@ -646,7 +608,7 @@ func renderPalette(i paletteStyle, s string) string {
 	if f := paletteFormat(i); f.ok && !hasTabOrNewline(s) {
 		return f.open + s + f.reset
 	}
-	return paletteStyleOf(i).Render(s)
+	return paletteStyles[i].Render(s)
 }
 
 // writePalette writes renderPalette(i, s) directly into b without allocating
@@ -658,7 +620,7 @@ func writePalette(b *strings.Builder, i paletteStyle, s string) {
 		b.WriteString(f.reset)
 		return
 	}
-	b.WriteString(paletteStyleOf(i).Render(s))
+	b.WriteString(paletteStyles[i].Render(s))
 }
 
 func writePaletteWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s string) {
@@ -672,7 +634,7 @@ func writePaletteWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i
 		}
 		return
 	}
-	b.WriteString(paletteStyleOf(i).Render(s))
+	b.WriteString(paletteStyles[i].Render(s))
 }
 
 // writePalettePlain writes s using pal[i] when the caller already guarantees
@@ -688,7 +650,7 @@ func writePalettePlain(b *strings.Builder, pal *[paletteStyleCount]plainFormat, 
 		}
 		return
 	}
-	b.WriteString(paletteStyleOf(i).Render(s))
+	b.WriteString(paletteStyles[i].Render(s))
 }
 
 func writePaletteBytesWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s []byte) {
@@ -702,7 +664,7 @@ func writePaletteBytesWith(b *strings.Builder, pal *[paletteStyleCount]plainForm
 		}
 		return
 	}
-	b.WriteString(paletteStyleOf(i).Render(string(s)))
+	b.WriteString(paletteStyles[i].Render(string(s)))
 }
 
 func writePaletteBytesPlain(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s []byte) {
@@ -716,7 +678,7 @@ func writePaletteBytesPlain(b *strings.Builder, pal *[paletteStyleCount]plainFor
 		}
 		return
 	}
-	b.WriteString(paletteStyleOf(i).Render(string(s)))
+	b.WriteString(paletteStyles[i].Render(string(s)))
 }
 
 func writePalettePartsWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, a, c string) {
@@ -731,7 +693,7 @@ func writePalettePartsWith(b *strings.Builder, pal *[paletteStyleCount]plainForm
 		}
 		return
 	}
-	b.WriteString(paletteStyleOf(i).Render(a + c))
+	b.WriteString(paletteStyles[i].Render(a + c))
 }
 
 func bytesHasControlWS(s []byte) bool {
@@ -743,75 +705,21 @@ func bytesHasControlWS(s []byte) bool {
 	return false
 }
 
-// styledStyles caches one entry per color: the Style built from it and the
-// plainFormat profile renders it under, resolved beside it. The dashboard
-// calls styled per grid cell, lane prefix, and feed prefix on every frame;
-// published as immutable snapshots so hot-path reads are lock-free. The
-// format is stored with the profile it was resolved under and re-resolved
-// when that changes, so a format built under TrueColor is never served under
-// Ascii. Dropped by SetMonochrome with the other per-profile tables, as before.
+// styledStyles caches one entry per (color, profile, dark): the Style built
+// from it and the plainFormat profile renders it under. Published as immutable
+// snapshots so hot-path reads are lock-free; dropped by SetMonochrome with the
+// other per-profile tables.
 type styledEntry struct {
 	st     lipgloss.Style
 	format plainFormat
-	prof   termenv.Profile
-	dark   bool
 }
 
-var styledStyles atomic.Pointer[map[lipgloss.TerminalColor]styledEntry]
-var styledStylesMu sync.Mutex
-
-// adaptiveStyles mirrors styledStyles keyed by concrete AdaptiveColor so
-// callers holding an AdaptiveColor avoid interface boxing on every cell.
-// adaptiveLast caches the active profile's immutable snapshot so hot-path
-// callers that already resolved profileKey read without re-querying
-// lipgloss.DefaultRenderer.
-type adaptiveSnapshot struct {
+type styledKey struct {
+	c   lipgloss.TerminalColor
 	key profileKey
-	m   map[lipgloss.AdaptiveColor]styledEntry
 }
 
-var adaptiveStyles atomic.Pointer[map[lipgloss.AdaptiveColor]styledEntry]
-var adaptiveLast atomic.Pointer[adaptiveSnapshot]
-var adaptiveStylesMu sync.Mutex
-
-func adaptiveStyledEntryFor(key profileKey, c lipgloss.AdaptiveColor) styledEntry {
-	if snap := adaptiveLast.Load(); snap != nil && snap.key == key {
-		if e, ok := snap.m[c]; ok && e.prof == key.prof && e.dark == key.dark {
-			return e
-		}
-	}
-	if t := adaptiveStyles.Load(); t != nil {
-		if e, ok := (*t)[c]; ok && e.prof == key.prof && e.dark == key.dark {
-			adaptiveLast.Store(&adaptiveSnapshot{key: key, m: *t})
-			return e
-		}
-	}
-	adaptiveStylesMu.Lock()
-	t := adaptiveStyles.Load()
-	var e styledEntry
-	var ok bool
-	if t != nil {
-		e, ok = (*t)[c]
-	}
-	if !ok || e.prof != key.prof || e.dark != key.dark {
-		if !ok {
-			e.st = lipgloss.NewStyle().Foreground(c)
-		}
-		e.format = plainOf(e.st)
-		e.prof, e.dark = key.prof, key.dark
-		next := make(map[lipgloss.AdaptiveColor]styledEntry, lenMap(t)+1)
-		if t != nil {
-			maps.Copy(next, *t)
-		}
-		next[c] = e
-		adaptiveStyles.Store(&next)
-		adaptiveLast.Store(&adaptiveSnapshot{key: key, m: next})
-	} else if t != nil {
-		adaptiveLast.Store(&adaptiveSnapshot{key: key, m: *t})
-	}
-	adaptiveStylesMu.Unlock()
-	return e
-}
+var styledStyles snapshotCache[styledKey, styledEntry]
 
 // hueStyleTable holds every agent hue and heat-ramp styledEntry pre-resolved
 // for one (profile, dark) pair so hot-path dashboard rendering indexes a
@@ -823,56 +731,26 @@ type hueStyleTable struct {
 	heat [len(heatSteps)]styledEntry
 }
 
-var hueStyleTables atomic.Pointer[map[profileKey]*hueStyleTable]
+var hueStyleTables snapshotCache[profileKey, *hueStyleTable]
 var hueStyleLast atomic.Pointer[hueStyleTable]
-var hueStyleTablesMu sync.Mutex
 
 func hueTableFor(key profileKey) *hueStyleTable {
 	if last := hueStyleLast.Load(); last != nil && last.key == key {
 		return last
 	}
-	if t := hueStyleTables.Load(); t != nil {
-		if tbl, ok := (*t)[key]; ok {
-			hueStyleLast.Store(tbl)
-			return tbl
+	tbl := hueStyleTables.get(key, func() *hueStyleTable {
+		tbl := &hueStyleTable{key: key}
+		for i, c := range hueColors {
+			st := lipgloss.NewStyle().Foreground(c)
+			tbl.hues[i] = styledEntry{st: st, format: plainOf(st)}
 		}
-	}
-	hueStyleTablesMu.Lock()
-	t := hueStyleTables.Load()
-	if t != nil {
-		if tbl, ok := (*t)[key]; ok {
-			hueStyleLast.Store(tbl)
-			hueStyleTablesMu.Unlock()
-			return tbl
+		for i, c := range heatAdaptiveSteps {
+			st := lipgloss.NewStyle().Foreground(c)
+			tbl.heat[i] = styledEntry{st: st, format: plainOf(st)}
 		}
-	}
-	tbl := &hueStyleTable{key: key}
-	for i, c := range hueColors {
-		st := lipgloss.NewStyle().Foreground(c)
-		tbl.hues[i] = styledEntry{
-			st:     st,
-			format: plainOf(st),
-			prof:   key.prof,
-			dark:   key.dark,
-		}
-	}
-	for i, c := range heatAdaptiveSteps {
-		st := lipgloss.NewStyle().Foreground(c)
-		tbl.heat[i] = styledEntry{
-			st:     st,
-			format: plainOf(st),
-			prof:   key.prof,
-			dark:   key.dark,
-		}
-	}
-	next := make(map[profileKey]*hueStyleTable, lenMap(t)+1)
-	if t != nil {
-		maps.Copy(next, *t)
-	}
-	next[key] = tbl
-	hueStyleTables.Store(&next)
+		return tbl
+	})
 	hueStyleLast.Store(tbl)
-	hueStyleTablesMu.Unlock()
 	return tbl
 }
 
@@ -959,37 +837,10 @@ func writeStyledEntryPaddedPlain(b *strings.Builder, e *styledEntry, s string, p
 }
 
 func styled(c lipgloss.TerminalColor, s string) string {
-	r := lipgloss.DefaultRenderer()
-	key := profileKey{prof: r.ColorProfile(), dark: r.HasDarkBackground()}
-	if t := styledStyles.Load(); t != nil {
-		if e, ok := (*t)[c]; ok && e.prof == key.prof && e.dark == key.dark {
-			if e.format.ok && !hasTabOrNewline(s) {
-				return e.format.open + s + e.format.reset
-			}
-			return e.st.Render(s)
-		}
-	}
-	styledStylesMu.Lock()
-	t := styledStyles.Load()
-	var e styledEntry
-	var ok bool
-	if t != nil {
-		e, ok = (*t)[c]
-	}
-	if !ok || e.prof != key.prof || e.dark != key.dark {
-		if !ok {
-			e.st = lipgloss.NewStyle().Foreground(c)
-		}
-		e.format = plainOf(e.st)
-		e.prof, e.dark = key.prof, key.dark
-		next := make(map[lipgloss.TerminalColor]styledEntry, lenMap(t)+1)
-		if t != nil {
-			maps.Copy(next, *t)
-		}
-		next[c] = e
-		styledStyles.Store(&next)
-	}
-	styledStylesMu.Unlock()
+	e := styledStyles.get(styledKey{c: c, key: currentProfileKey()}, func() styledEntry {
+		st := lipgloss.NewStyle().Foreground(c)
+		return styledEntry{st: st, format: plainOf(st)}
+	})
 	if e.format.ok && !hasTabOrNewline(s) {
 		return e.format.open + s + e.format.reset
 	}
@@ -1122,6 +973,17 @@ func writeFrameRow(out *strings.Builder, t *frameParts, row string, gap int) {
 		out.WriteString(spaces(gap))
 	}
 	out.WriteString(t.right)
+}
+
+func writeBlankFrameRows(out *strings.Builder, f *frameParts, innerW, n int) {
+	if n <= 0 {
+		return
+	}
+	blankPad := spaces(innerW)
+	for range n {
+		writeFrameRow(out, f, blankPad, 0)
+		out.WriteByte('\n')
+	}
 }
 
 // panel wraps content in a titled instrument frame, forcing exact inner
@@ -1357,32 +1219,11 @@ func chartGlyphTable() *[len(heatSteps) + 1][len(brailleSuffix)]string {
 // once per frame on each screen, and building a Style re-resolves the color
 // against the profile each time. Published as immutable snapshots so hot-path
 // reads are lock-free; SetMonochrome drops the whole table with the others.
-var wordmarkGlyphs atomic.Pointer[map[termenv.Profile]string]
-var wordmarkGlyphsMu sync.Mutex
+var wordmarkGlyphs snapshotCache[termenv.Profile, string]
 
 // wordmark is the name in the path-arrow teal of assets/mark.svg, one hue.
 func wordmark() string {
-	prof := lipgloss.DefaultRenderer().ColorProfile()
-	if t := wordmarkGlyphs.Load(); t != nil {
-		if g, ok := (*t)[prof]; ok {
-			return g
-		}
-	}
-	wordmarkGlyphsMu.Lock()
-	t := wordmarkGlyphs.Load()
-	if t != nil {
-		if g, ok := (*t)[prof]; ok {
-			wordmarkGlyphsMu.Unlock()
-			return g
-		}
-	}
-	g := lipgloss.NewStyle().Bold(true).Foreground(cMark).Render("GAUNTLET")
-	next := make(map[termenv.Profile]string, lenMap(t)+1)
-	if t != nil {
-		maps.Copy(next, *t)
-	}
-	next[prof] = g
-	wordmarkGlyphs.Store(&next)
-	wordmarkGlyphsMu.Unlock()
-	return g
+	return wordmarkGlyphs.get(lipgloss.DefaultRenderer().ColorProfile(), func() string {
+		return lipgloss.NewStyle().Bold(true).Foreground(cMark).Render("GAUNTLET")
+	})
 }

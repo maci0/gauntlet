@@ -799,7 +799,7 @@ func run(argv []string) (code int) {
 	// the first one.
 	if opts.showPrompt != "" {
 		for _, d := range runs {
-			if setHasReview(d.set, opts.showPrompt) {
+			if _, _, ok := resolveReview(d.set, opts.showPrompt); ok {
 				return cmdShowPrompt(stdout, d.set, opts)
 			}
 		}
@@ -1523,17 +1523,6 @@ func missingAgentTool(agents []agent.Spec, bin map[string]string) string {
 		}
 	}
 	return ""
-}
-
-// setHasReview reports whether a directory's set has the review --show-prompt
-// names, under the given name or its -review suffix: the same two lookups
-// cmdShowPrompt makes before it prints.
-func setHasReview(set prompt.Set, name string) bool {
-	if _, ok := set.Get(name); ok {
-		return true
-	}
-	_, ok := set.Get(name + "-review")
-	return ok
 }
 
 // stdinIsTerminal reports whether stdin is a real terminal. A character

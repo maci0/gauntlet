@@ -151,31 +151,18 @@ func skipDir(name string) bool {
 			buf[i] = c
 		}
 		b := buf[:len(name)]
-		return skipDirs[string(b)] || isMSVCVersionBytes(b)
+		return skipDirs[string(b)] || isMSVCVersion(b)
 	}
 	folded := foldKey(name)
 	return skipDirs[folded] || isMSVCVersion(folded)
 }
 
-func isMSVCVersion(name string) bool {
-	version, msvc := strings.CutPrefix(name, "msvc")
-	if !msvc || version == "" {
+func isMSVCVersion[S ~string | ~[]byte](name S) bool {
+	if len(name) < 5 || name[0] != 'm' || name[1] != 's' || name[2] != 'v' || name[3] != 'c' {
 		return false
 	}
-	for i := 0; i < len(version); i++ {
-		if version[i] < '0' || version[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func isMSVCVersionBytes(b []byte) bool {
-	if len(b) < 5 || b[0] != 'm' || b[1] != 's' || b[2] != 'v' || b[3] != 'c' {
-		return false
-	}
-	for i := 4; i < len(b); i++ {
-		if b[i] < '0' || b[i] > '9' {
+	for i := 4; i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
 			return false
 		}
 	}
@@ -610,16 +597,38 @@ type signals struct {
 	rules *ruleCache
 }
 
+type memoBool struct{ set, val bool }
+
+func (m *memoBool) get(fn func() bool) bool {
+	if !m.set {
+		m.val = fn()
+		m.set = true
+	}
+	return m.val
+}
+
 type ruleCache struct {
-	benchSet, bench         bool
-	benchNameSet, benchName bool
-	specsNameSet, specsName bool
-	skeSet, ske             bool
-	promptSet, promptFiles  bool
-	cfgSet, cfg             bool
-	shaderSet               bool
-	shaderVal               float64
-	drawsSet, draws         bool
+	bench, benchName, specsName, ske, promptFiles, cfg, draws memoBool
+	shaderSet                                                 bool
+	shaderVal                                                 float64
+}
+
+func (s signals) memo(slot func(*ruleCache) *memoBool, fn func() bool) bool {
+	if s.rules == nil {
+		return fn()
+	}
+	return slot(s.rules).get(fn)
+}
+
+func (s signals) anyNameFunc(slot func(*ruleCache) *memoBool, match func(string) bool) bool {
+	return s.memo(slot, func() bool {
+		for name := range s.name {
+			if match(name) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // owned is the tree as the shader, texture and art rules count it.
@@ -739,6 +748,14 @@ func absent(fn func(signals) bool) func(signals) float64 {
 	}
 }
 
+func hasMark(keys ...string) func(signals) float64 {
+	return present(func(s signals) bool { return s.anyMark(keys...) })
+}
+
+func hasName(names ...string) func(signals) float64 {
+	return present(func(s signals) bool { return s.anyName(names...) })
+}
+
 // lang fires when a language has real presence in the tree, scaled by whether
 // its files are still being edited.
 func lang(exts ...string) func(signals) float64 {
@@ -813,60 +830,6 @@ func shaderSources(s signals) float64 {
 	return out
 }
 
-// The name scans below walk every file name; the rule table asks each at
-// most once per scan, so memoizing on the scan's cache turns a second ask
-// (or a repeat in one Reviews pass) into one lookup.
-func hasSkeJSON(s signals) bool {
-	if s.rules != nil && s.rules.skeSet {
-		return s.rules.ske
-	}
-	found := false
-	for name := range s.name {
-		if strings.HasSuffix(name, "_ske.json") {
-			found = true
-			break
-		}
-	}
-	if s.rules != nil {
-		s.rules.skeSet, s.rules.ske = true, found
-	}
-	return found
-}
-
-func hasReviewPromptName(s signals) bool {
-	if s.rules != nil && s.rules.promptSet {
-		return s.rules.promptFiles
-	}
-	found := false
-	for name := range s.name {
-		if strings.HasSuffix(name, "-review.md") {
-			found = true
-			break
-		}
-	}
-	if s.rules != nil {
-		s.rules.promptSet, s.rules.promptFiles = true, found
-	}
-	return found
-}
-
-func hasNonSetupCfg(s signals) bool {
-	if s.rules != nil && s.rules.cfgSet {
-		return s.rules.cfg
-	}
-	found := false
-	for name := range s.name {
-		if strings.HasSuffix(name, ".cfg") && name != "setup.cfg" {
-			found = true
-			break
-		}
-	}
-	if s.rules != nil {
-		s.rules.cfgSet, s.rules.cfg = true, found
-	}
-	return found
-}
-
 // nativeExts are the languages a window library's frame loop runs native code
 // in.
 var nativeExts = []string{".c", ".cc", ".cpp", ".cxx", ".rs", ".zig", ".swift"}
@@ -906,26 +869,11 @@ var (
 	// hasBenchmarks is a benchmark suite: its directory, a benchmark source's
 	// own file name, or a benchmark harness in a file head.
 	hasBenchmarks = func(s signals) bool {
-		if s.rules != nil && s.rules.benchSet {
-			return s.rules.bench
-		}
-		found := s.anyPath("bench", "benches", "benchmark", "benchmarks") || s.anyName("asv.conf.json", "locustfile.py") || s.anyMark("benchmark")
-		if !found {
-			if s.rules != nil && s.rules.benchNameSet {
-				found = s.rules.benchName
-			} else {
-				for name := range s.name {
-					if isBenchFileName(name) {
-						found = true
-						break
-					}
-				}
-			}
-		}
-		if s.rules != nil {
-			s.rules.benchSet, s.rules.bench = true, found
-		}
-		return found
+		return s.memo(func(r *ruleCache) *memoBool { return &r.bench }, func() bool {
+			return s.anyPath("bench", "benches", "benchmark", "benchmarks") ||
+				s.anyName("asv.conf.json", "locustfile.py") || s.anyMark("benchmark") ||
+				s.anyNameFunc(func(r *ruleCache) *memoBool { return &r.benchName }, isBenchFileName)
+		})
 	}
 	// hasEngineProject is a Godot, Unity, Unreal, GameMaker or Defold
 	// project: the engine owns the loop and the frame, the project owns its
@@ -960,14 +908,9 @@ var (
 	// an asset loader a renderer's: drawing code, a drawing library, shader
 	// sources, an engine project, or game code.
 	drawsFrames = func(s signals) bool {
-		if s.rules != nil && s.rules.drawsSet {
-			return s.rules.draws
-		}
-		found := drawCalls(s) || s.anyMark("drawlib") || shaderSources(s) > 0 || hasEngineProject(s) || gameCode(s)
-		if s.rules != nil {
-			s.rules.drawsSet, s.rules.draws = true, found
-		}
-		return found
+		return s.memo(func(r *ruleCache) *memoBool { return &r.draws }, func() bool {
+			return drawCalls(s) || s.anyMark("drawlib") || shaderSources(s) > 0 || hasEngineProject(s) || gameCode(s)
+		})
 	}
 	// assetFiles holds files of these extensions in real numbers, or one
 	// beside a second piece of evidence: a single .blend or .aseprite is as
@@ -1018,9 +961,8 @@ var fastRules = []rule{
 		[]string{"doc-review"}},
 	{"CI workflows", weightNormal, present(hasCI), []string{"infra-review", "build-review"}},
 	{"a linter configuration", weightNormal, present(hasLinter), []string{"lint-review"}},
-	{"a Dockerfile or compose file", weightStrong, present(func(s signals) bool {
-		return s.anyName("dockerfile", "containerfile", "docker-compose.yml", "compose.yaml", "compose.yml")
-	}), []string{"infra-review", "pkg-review", "threat-review", "build-review"}},
+	{"a Dockerfile or compose file", weightStrong, hasName("dockerfile", "containerfile", "docker-compose.yml", "compose.yaml", "compose.yml"),
+		[]string{"infra-review", "pkg-review", "threat-review", "build-review"}},
 	{"infrastructure as code", weightStrong, present(func(s signals) bool {
 		return s.count(".tf", ".tfvars") > 0 || s.anyName("ansible.cfg", "playbook.yml") ||
 			s.anyPath("charts", "manifests", "kustomization.yaml")
@@ -1041,50 +983,40 @@ var fastRules = []rule{
 	}), []string{"build-review"}},
 	{"shell scripts", weightNormal, lang(".sh", ".bash", ".zsh"),
 		[]string{"compat-review", "idempotency-review"}},
-	{"a Go module", weightNormal, present(func(s signals) bool { return s.anyName("go.mod") }),
-		[]string{"error-review", "deps-review"}},
-	{"a Rust crate", weightNormal, present(func(s signals) bool { return s.anyName("cargo.toml") }),
-		[]string{"resource-review", "deps-review"}},
-	{"C or C++ sources", weightNormal, lang(".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"),
-		[]string{"build-review"}},
-	{"portability-sensitive source", weightStrong, present(func(s signals) bool { return s.anyMark("portable") }),
-		[]string{"compat-review"}},
-	{"a Python package", weightNormal, present(func(s signals) bool {
-		return s.anyName("pyproject.toml", "requirements.txt", "setup.py")
-	}), []string{"deps-review", "error-review"}},
-	{"a JavaScript or TypeScript package", weightNormal,
-		present(func(s signals) bool { return s.anyName("package.json") }),
+	{"a Go module", weightNormal, hasName("go.mod"), []string{"error-review", "deps-review"}},
+	{"a Rust crate", weightNormal, hasName("cargo.toml"), []string{"resource-review", "deps-review"}},
+	{"C or C++ sources", weightNormal, lang(".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"), []string{"build-review"}},
+	{"portability-sensitive source", weightStrong, hasMark("portable"), []string{"compat-review"}},
+	{"a Python package", weightNormal, hasName("pyproject.toml", "requirements.txt", "setup.py"),
+		[]string{"deps-review", "error-review"}},
+	{"a JavaScript or TypeScript package", weightNormal, hasName("package.json"),
 		[]string{"deps-review", "dx-review", "build-review"}},
-	{"dependency manifests", weightNormal, present(func(s signals) bool {
-		return s.anyName("build.zig.zon", "vcpkg.json", "conanfile.py", "conanfile.txt", "composer.json", "gemfile", "pom.xml", "build.gradle", "build.gradle.kts")
-	}), []string{"deps-review"}},
+	{"dependency manifests", weightNormal, hasName("build.zig.zon", "vcpkg.json", "conanfile.py", "conanfile.txt", "composer.json", "gemfile", "pom.xml", "build.gradle", "build.gradle.kts"),
+		[]string{"deps-review"}},
 	{"a web frontend", weightNormal, hasWeb,
 		[]string{"ux-review", "a11y-review", "uislop-review", "webperf-review", "design-review"}},
 	{"mobile sources", weightNormal, lang(".swift", ".kt", ".dart"), []string{"mobile-review"}},
 	{"SQL or migrations", weightNormal, present(func(s signals) bool {
 		return s.count(".sql") > 0 || s.anyPath("migrations", "migrate")
 	}), []string{"db-review", "dr-review"}},
-	{"DDD model building blocks in source", weightStrong, present(func(s signals) bool {
-		return s.anyMark("ddd_model")
-	}), []string{"ddd-review"}},
-	{"guarded domain operations in source", weightStrong, present(func(s signals) bool {
-		return s.anyMark("ddd_behavior")
-	}), []string{"ddd-review"}},
+	{"DDD model building blocks in source", weightStrong, hasMark("ddd_model"), []string{"ddd-review"}},
+	{"guarded domain operations in source", weightStrong, hasMark("ddd_behavior"), []string{"ddd-review"}},
 	{"an API description", weightStrong, present(func(s signals) bool {
 		return s.anyName("openapi.yaml", "openapi.json", "swagger.yaml", "schema.graphql") ||
 			s.count(".proto") > 0
 	}), []string{"api-review", "compat-review"}},
 	{"configuration files", weightWeak, present(func(s signals) bool {
-		return hasNonSetupCfg(s) || s.count(".ini", ".conf") > 0 || s.anyName(".env.example", "config.yaml", "config.yml", "config.toml") || s.anyMark("config")
+		return s.anyNameFunc(func(r *ruleCache) *memoBool { return &r.cfg }, func(n string) bool { return strings.HasSuffix(n, ".cfg") && n != "setup.cfg" }) ||
+			s.count(".ini", ".conf") > 0 || s.anyName(".env.example", "config.yaml", "config.yml", "config.toml") || s.anyMark("config")
 	}), []string{"config-review"}},
 	{"translation files", weightStrong, present(func(s signals) bool {
 		return s.count(".po", ".pot") > 0 || s.anyPath("locale", "locales", "i18n", "translations")
 	}), []string{"i18n-review"}},
-	{"agent instruction files", weightStrong, present(func(s signals) bool {
-		return s.anyName("claude.md", "agents.md", ".cursorrules", ".windsurfrules", "copilot-instructions.md")
-	}), []string{"agentrules-review"}},
+	{"agent instruction files", weightStrong, hasName("claude.md", "agents.md", ".cursorrules", ".windsurfrules", "copilot-instructions.md"),
+		[]string{"agentrules-review"}},
 	{"review prompts or prompt templates", weightStrong, present(func(s signals) bool {
-		return hasReviewPromptName(s) || s.anyPath("prompts")
+		return s.anyNameFunc(func(r *ruleCache) *memoBool { return &r.promptFiles }, func(n string) bool { return strings.HasSuffix(n, "-review.md") }) ||
+			s.anyPath("prompts")
 	}), []string{"prompt-review"}},
 	{"skill definitions", weightStrong, present(func(s signals) bool {
 		return s.anyName("skill.md") || s.anyPath(".claude/skills", ".agents/skills", ".claude/commands")
@@ -1106,23 +1038,8 @@ var fastRules = []rule{
 				s.anyName("lib.rs", "setup.py", "index.d.ts", "py.typed"))
 	}), []string{"sdk-review"}},
 	{"decision or requirement documents", weightStrong, present(func(s signals) bool {
-		if s.anyPath("docs/adr", "docs/decisions", "docs/rfcs", "docs/specs") {
-			return true
-		}
-		if s.rules != nil && s.rules.specsNameSet {
-			return s.rules.specsName
-		}
-		found := false
-		for name := range s.name {
-			if isSpecFileName(name) {
-				found = true
-				break
-			}
-		}
-		if s.rules != nil {
-			s.rules.specsNameSet, s.rules.specsName = true, found
-		}
-		return found
+		return s.anyPath("docs/adr", "docs/decisions", "docs/rfcs", "docs/specs") ||
+			s.anyNameFunc(func(r *ruleCache) *memoBool { return &r.specsName }, isSpecFileName)
 	}), []string{"specs-review"}},
 	{"compiled code where speed is visible", weightNormal, lang(".c", ".cc", ".cpp", ".rs", ".go", ".zig"),
 		[]string{"perf-review"}},
@@ -1136,62 +1053,40 @@ var fastRules = []rule{
 
 	// What the files say inside. Directory names are a guess about a codebase;
 	// what it imports is a fact about it.
-	{"HTTP handlers or server framework imports", weightStrong, present(func(s signals) bool { return s.anyMark("http") }),
+	{"HTTP handlers or server framework imports", weightStrong, hasMark("http"),
 		[]string{"api-review", "threat-review", "perf-review", "fuzz-review", "resource-review"}},
-	{"database access in the source", weightStrong, present(func(s signals) bool { return s.anyMark("sql") }),
-		[]string{"db-review", "sec-review", "dr-review"}},
-	{"clock and calendar handling", weightStrong, present(func(s signals) bool { return s.anyMark("clock") }),
-		[]string{"time-review"}},
-	{"threads, goroutines, or async code", weightStrong,
-		present(func(s signals) bool { return s.anyMark("concurrent") }),
+	{"database access in the source", weightStrong, hasMark("sql"), []string{"db-review", "sec-review", "dr-review"}},
+	{"clock and calendar handling", weightStrong, hasMark("clock"), []string{"time-review"}},
+	{"threads, goroutines, or async code", weightStrong, hasMark("concurrent"),
 		[]string{"concurrency-review", "resource-review"}},
 	{"service logs, metrics or tracing", weightStrong, present(func(s signals) bool {
 		return s.anyMark("http", "concurrent", "gui") && s.anyMark("telemetry", "logging")
-	}),
-		[]string{"o11y-review"}},
-	{"a cache client", weightStrong, present(func(s signals) bool { return s.anyMark("cache") }),
-		[]string{"cache-review", "perf-review"}},
-	{"authentication code", weightStrong, present(func(s signals) bool { return s.anyMark("auth") }),
-		[]string{"authz-review", "sec-review", "threat-review"}},
-	{"unsafe or dynamic evaluation", weightStrong, present(func(s signals) bool { return s.anyMark("unsafe") }),
-		[]string{"sec-review"}},
-	{"subprocess execution", weightStrong, present(func(s signals) bool { return s.anyMark("exec") }),
-		[]string{"sec-review", "compat-review"}},
-	{"model SDK imports or calls", weightStrong, present(func(s signals) bool { return s.anyMark("model") }),
-		[]string{"llm-review"}},
-	{"cloud or cluster APIs", weightStrong, present(func(s signals) bool { return s.anyMark("cloud") }),
-		[]string{"infra-review", "config-review"}},
-	{"retries, queues, or backoff", weightStrong, present(func(s signals) bool { return s.anyMark("retry") }),
-		[]string{"idempotency-review", "dr-review", "error-review"}},
-	{"translated strings in the source", weightStrong,
-		present(func(s signals) bool { return s.anyMark("translate") }), []string{"i18n-review"}},
-	{"backup or failover code", weightStrong, present(func(s signals) bool { return s.anyMark("recovery") }),
-		[]string{"dr-review", "idempotency-review"}},
-	{"floating-point or decimal arithmetic", weightNormal,
-		present(func(s signals) bool { return s.anyMark("numeric") }), []string{"numerics-review"}},
+	}), []string{"o11y-review"}},
+	{"a cache client", weightStrong, hasMark("cache"), []string{"cache-review", "perf-review"}},
+	{"authentication code", weightStrong, hasMark("auth"), []string{"authz-review", "sec-review", "threat-review"}},
+	{"unsafe or dynamic evaluation", weightStrong, hasMark("unsafe"), []string{"sec-review"}},
+	{"subprocess execution", weightStrong, hasMark("exec"), []string{"sec-review", "compat-review"}},
+	{"model SDK imports or calls", weightStrong, hasMark("model"), []string{"llm-review"}},
+	{"cloud or cluster APIs", weightStrong, hasMark("cloud"), []string{"infra-review", "config-review"}},
+	{"retries, queues, or backoff", weightStrong, hasMark("retry"), []string{"idempotency-review", "dr-review", "error-review"}},
+	{"translated strings in the source", weightStrong, hasMark("translate"), []string{"i18n-review"}},
+	{"backup or failover code", weightStrong, hasMark("recovery"), []string{"dr-review", "idempotency-review"}},
+	{"floating-point or decimal arithmetic", weightNormal, hasMark("numeric"), []string{"numerics-review"}},
 	{"procedural geometry", weightNormal, lang(".scad"), []string{"numerics-review"}},
-	{"a command line interface", weightStrong, present(func(s signals) bool { return s.anyMark("cli") }),
-		[]string{"cli-review", "threat-review"}},
-	{"a terminal interface", weightStrong, present(func(s signals) bool { return s.anyMark("tui") }),
-		[]string{"ux-review", "design-review", "a11y-review", "uislop-review"}},
+	{"a command line interface", weightStrong, hasMark("cli"), []string{"cli-review", "threat-review"}},
+	{"a terminal interface", weightStrong, hasMark("tui"), []string{"ux-review", "design-review", "a11y-review", "uislop-review"}},
 	{"a graphical interface", weightStrong, present(func(s signals) bool { return s.anyMark("gui") || s.count(".xaml", ".qml") > 0 }),
 		[]string{"ux-review", "design-review", "a11y-review", "uislop-review", "resource-review"}},
-	{"browser DOM code", weightStrong, present(func(s signals) bool { return s.anyMark("dom") }),
-		[]string{"ux-review", "a11y-review", "uislop-review", "webperf-review"}},
-	{"input parsing", weightStrong, present(func(s signals) bool { return s.anyMark("parse") }),
-		[]string{"fuzz-review", "threat-review", "unicode-review"}},
-	{"file or network side effects", weightStrong, present(func(s signals) bool { return s.anyMark("write", "httpclient") }),
+	{"browser DOM code", weightStrong, hasMark("dom"), []string{"ux-review", "a11y-review", "uislop-review", "webperf-review"}},
+	{"input parsing", weightStrong, hasMark("parse"), []string{"fuzz-review", "threat-review", "unicode-review"}},
+	{"file or network side effects", weightStrong, hasMark("write", "httpclient"),
 		[]string{"idempotency-review", "threat-review", "unicode-review"}},
-	{"resource acquisition", weightStrong, present(func(s signals) bool { return s.anyMark("resource") }),
-		[]string{"resource-review"}},
-	{"personal data handling", weightStrong, present(func(s signals) bool { return s.anyMark("personal") }),
-		[]string{"privacy-review"}},
+	{"resource acquisition", weightStrong, hasMark("resource"), []string{"resource-review"}},
+	{"personal data handling", weightStrong, hasMark("personal"), []string{"privacy-review"}},
 	{"concurrent state or queued work", weightStrong, present(func(s signals) bool {
 		return s.anyMark("concurrent") && s.anyMark("sql", "retry", "write")
-	}),
-		[]string{"dst-review"}},
-	{"declared build dependencies", weightNormal, present(func(s signals) bool { return s.anyMark("dependency") }),
-		[]string{"deps-review"}},
+	}), []string{"dst-review"}},
+	{"declared build dependencies", weightNormal, hasMark("dependency"), []string{"deps-review"}},
 	{"a source tree with a build and contribution surface", weightNormal, present(func(s signals) bool {
 		return s.source >= 2 && (hasCI(s) || hasTests(s) || hasDocs(s)) && s.anyName("makefile", "cmakelists.txt", "go.mod", "cargo.toml", "package.json", "pyproject.toml")
 	}), []string{"dx-review"}},
@@ -1201,20 +1096,17 @@ var fastRules = []rule{
 	// pool or GPU compute never propose one, and an ordinary word is evidence
 	// only beside a second, independent piece.
 	{"shader sources", weightStrong, shaderSources, []string{"gpuperf-review", "render-review"}},
-	{"graphics API draw or present calls", weightStrong, present(func(s signals) bool { return s.anyMark("gpuapi") }),
-		[]string{"gpuperf-review", "render-review"}},
+	{"graphics API draw or present calls", weightStrong, hasMark("gpuapi"), []string{"gpuperf-review", "render-review"}},
 	{"a graphics API header beside a window library", weightStrong, present(func(s signals) bool {
 		return s.anyMark("gpuheader") && s.anyMark("window")
 	}), []string{"gpuperf-review", "render-review"}},
 	// A drawing library owns the frame: render-review takes what the
 	// repository adds to it, and gpuperf-review needs shaders or API calls.
-	{"a 3D or 2D drawing library", weightNormal, present(func(s signals) bool { return s.anyMark("drawlib") }),
-		[]string{"render-review"}},
+	{"a 3D or 2D drawing library", weightNormal, hasMark("drawlib"), []string{"render-review"}},
 	{"engine shader sources beside a game engine project or engine code", weightNormal, present(func(s signals) bool {
 		return (hasEngineProject(s) || gameCode(s)) && s.owned().count(".gdshader", ".shader", ".usf", ".ush") > 0
 	}), []string{"gpuperf-review"}},
-	{"GPU timestamp queries", weightStrong, present(func(s signals) bool { return s.anyMark("gputiming") }),
-		[]string{"gpubench-review"}},
+	{"GPU timestamp queries", weightStrong, hasMark("gputiming"), []string{"gpubench-review"}},
 	{"drawing code or shaders beside a benchmark suite", weightNormal, present(func(s signals) bool {
 		return (drawCalls(s) || shaderSources(s) > 0) && hasBenchmarks(s)
 	}), []string{"gpubench-review"}},
@@ -1223,15 +1115,12 @@ var fastRules = []rule{
 	// need the project's own shaders, timing code or loops.
 	{"a game engine project", weightNormal, present(hasEngineProject),
 		[]string{"gamearch-review", "gameloop-review", "animation-review", "assetpipe-review", "render-review"}},
-	{"game engine or framework code", weightStrong, present(gameCode),
-		[]string{"gamearch-review", "gameloop-review"}},
-	{"a game engine or framework that draws the frame", weightNormal, present(gameCode),
-		[]string{"render-review", "gfxassets-review"}},
+	{"game engine or framework code", weightStrong, present(gameCode), []string{"gamearch-review", "gameloop-review"}},
+	{"a game engine or framework that draws the frame", weightNormal, present(gameCode), []string{"render-review", "gfxassets-review"}},
 	{"game save code beside game engine code, a frame loop or a window library", weightNormal, present(func(s signals) bool {
 		return s.anyMark("gamesave") && (gameCode(s) || s.anyMark("gameloop", "window") || hasEngineProject(s))
 	}), []string{"gamearch-review"}},
-	{"a fixed-step or frame loop", weightStrong, present(func(s signals) bool { return s.anyMark("gameloop") }),
-		[]string{"gameloop-review", "hotpath-review"}},
+	{"a fixed-step or frame loop", weightStrong, hasMark("gameloop"), []string{"gameloop-review", "hotpath-review"}},
 	// A window library alone is an image viewer as often as a game; beside
 	// drawing code, shaders or a frame loop it paces frames of its own. A 2D
 	// drawing library is not that evidence: an image viewer on SDL's renderer
@@ -1239,8 +1128,7 @@ var fastRules = []rule{
 	{"a window library beside drawing code, shaders or a frame loop", weightNormal, present(func(s signals) bool {
 		return s.anyMark("window") && (drawCalls(s) || shaderSources(s) > 0 || s.anyMark("gameloop"))
 	}), []string{"gameloop-review"}},
-	{"a multiplayer transport or replication library", weightStrong,
-		present(func(s signals) bool { return s.anyMark("netgame") }), []string{"netcode-review"}},
+	{"a multiplayer transport or replication library", weightStrong, hasMark("netgame"), []string{"netcode-review"}},
 	// A game server holds a transport and a fixed step and no engine to name.
 	{"a multiplayer library beside a fixed-step or frame loop", weightNormal, present(func(s signals) bool {
 		return s.anyMark("netgame") && s.anyMark("gameloop")
@@ -1248,18 +1136,17 @@ var fastRules = []rule{
 	{"game code beside sockets or RPCs", weightNormal, present(func(s signals) bool {
 		return s.anyMark("gamesocket") && (gameCode(s) || s.anyMark("gameloop") || hasEngineProject(s))
 	}), []string{"netcode-review"}},
-	{"skeletal animation or animation runtime code", weightStrong,
-		present(func(s signals) bool { return s.anyMark("skeletal") }), []string{"animation-review"}},
+	{"skeletal animation or animation runtime code", weightStrong, hasMark("skeletal"), []string{"animation-review"}},
 	{"sprite or skeletal animation files", weightStrong, present(func(s signals) bool {
-		return assetFiles(s, false, ".aseprite", ".spine") || hasSkeJSON(s)
+		return assetFiles(s, false, ".aseprite", ".spine") ||
+			s.anyNameFunc(func(r *ruleCache) *memoBool { return &r.ske }, func(n string) bool { return strings.HasSuffix(n, "_ske.json") })
 	}), []string{"animation-review"}},
 	// Art files with no code beside them are an art repository: nothing loads,
 	// exports or cooks them here.
 	{"native art sources", weightStrong, present(func(s signals) bool {
 		return s.source > 0 && assetFiles(s, s.anyMark("assetimport"), ".blend", ".aseprite", ".kra", ".ldtk")
 	}), []string{"assetpipe-review"}},
-	{"an asset export script or import hook", weightStrong,
-		present(func(s signals) bool { return s.anyMark("assetimport") }), []string{"assetpipe-review"}},
+	{"an asset export script or import hook", weightStrong, hasMark("assetimport"), []string{"assetpipe-review"}},
 	// .dds is also a game mod's texture and .basis a chemistry basis set, so a
 	// texture file counts only beside something that draws frames.
 	{"GPU texture files beside something that draws frames", weightStrong, present(func(s signals) bool {
@@ -1271,8 +1158,7 @@ var fastRules = []rule{
 	// GPU compute does not use the block-compressed formats: a texture encoder
 	// or a renderer does. With nothing beside it that draws frames, it is an
 	// encoder, a tool that cooks textures.
-	{"GPU block-compressed texture formats", weightStrong, present(func(s signals) bool { return s.anyMark("gpublock") }),
-		[]string{"gfxassets-review"}},
+	{"GPU block-compressed texture formats", weightStrong, hasMark("gpublock"), []string{"gfxassets-review"}},
 	{"GPU block-compressed texture formats with nothing that draws frames", weightNormal, present(func(s signals) bool {
 		return s.anyMark("gpublock") && !drawsFrames(s)
 	}), []string{"assetpipe-review"}},
@@ -1289,8 +1175,7 @@ var fastRules = []rule{
 			return s.anyMark("window") && s.count(nativeExts...) > 0 &&
 				(s.anyMark("gameloop", "simd") || drawCalls(s) || shaderSources(s) > 0)
 		}), []string{"hotpath-review"}},
-	{"an audio-callback library", weightNormal, present(func(s signals) bool { return s.anyMark("audiocallback") }),
-		[]string{"hotpath-review"}},
+	{"an audio-callback library", weightNormal, hasMark("audiocallback"), []string{"hotpath-review"}},
 	// Size, not the build system, says whether a build is one someone waits
 	// on: a small CMake program or a Cargo crate with a release profile builds
 	// in seconds.
@@ -1553,11 +1438,11 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 		hot:  make(map[string]int),
 		own:  make(map[string]int),
 		rules: &ruleCache{
-			skeSet:       true,
-			promptSet:    true,
-			cfgSet:       true,
-			benchNameSet: true,
-			specsNameSet: true,
+			ske:         memoBool{set: true},
+			promptFiles: memoBool{set: true},
+			cfg:         memoBool{set: true},
+			benchName:   memoBool{set: true},
+			specsName:   memoBool{set: true},
 		},
 	}
 	for _, rel := range paths {
@@ -1664,22 +1549,12 @@ func record(s *signals, rel string) {
 		rest = dir
 	}
 	ext := fileExt(base)
-	if s.rules != nil {
-		if !s.rules.ske && strings.HasSuffix(base, "_ske.json") {
-			s.rules.ske = true
-		}
-		if !s.rules.promptFiles && strings.HasSuffix(base, "-review.md") {
-			s.rules.promptFiles = true
-		}
-		if !s.rules.cfg && ext == ".cfg" && base != "setup.cfg" {
-			s.rules.cfg = true
-		}
-		if !s.rules.benchName && isBenchFileName(base) {
-			s.rules.benchName = true
-		}
-		if !s.rules.specsName && isSpecFileName(base) {
-			s.rules.specsName = true
-		}
+	if r := s.rules; r != nil {
+		r.ske.val = r.ske.val || strings.HasSuffix(base, "_ske.json")
+		r.promptFiles.val = r.promptFiles.val || strings.HasSuffix(base, "-review.md")
+		r.cfg.val = r.cfg.val || ext == ".cfg" && base != "setup.cfg"
+		r.benchName.val = r.benchName.val || isBenchFileName(base)
+		r.specsName.val = r.specsName.val || isSpecFileName(base)
 	}
 	// The sample test is the classifyPath verdicts above, asked
 	// only when one of the two consumers needs it.
@@ -1948,16 +1823,19 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		}
 		needDomain := domEligible && !domainSettled(s, domPath)
 		code := testSignalsFolded(s, head, maskBuf, name, ext, isTest, kinds, needDomain)
+		scanMarks := func(program bool) {
+			search := wantedBuckets
+			if !program {
+				search = inTestsBuckets
+			}
+			markFoundBucketed(s, search, asciiFold(scratch[:0], head))
+		}
 		if buildFile && !legacy {
 			// A Make or Meson head is build configuration, not code: record the
 			// markers it spells (an instruction-set flag above all) without
 			// letting it establish a production test contract. testSignals
 			// above already read a Makefile test target into test_runner.
-			search := wantedBuckets
-			if kinds.fixture || kinds.named {
-				search = inTestsBuckets
-			}
-			markFoundBucketed(s, search, asciiFold(scratch[:0], head))
+			scanMarks(!(kinds.fixture || kinds.named))
 			continue
 		}
 		if !legacy {
@@ -1968,25 +1846,16 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 			if declaredOnlyBuckets.count > 0 {
 				markFoundBucketed(s, declaredOnlyBuckets, asciiFold(scratch[:0], head))
 			}
-		} else if !sourceExts[ext] {
-			// A build file (Makefile, .cargo/config.toml) carries no imports or
-			// domain: only its level flag, searched for here, and only at a path
-			// that ships it (a testdata Makefile is data the tree reads).
-			search := wantedBuckets
-			if !s.countsProgramKinded(kinds) {
-				search = inTestsBuckets
-			}
-			markFoundBucketed(s, search, asciiFold(scratch[:0], head))
 		} else {
-			sourceImportsFolded(s, rel, head, ext, isTest, kinds.fixture)
-			if needDomain {
-				domainSignalsFolded(s, rel, head, code, lower, domPath, true)
+			if sourceExts[ext] {
+				sourceImportsFolded(s, rel, head, ext, isTest, kinds.fixture)
+				if needDomain {
+					domainSignalsFolded(s, rel, head, code, lower, domPath, true)
+				}
 			}
-			search := wantedBuckets
-			if !s.countsProgramKinded(kinds) {
-				search = inTestsBuckets
-			}
-			markFoundBucketed(s, search, asciiFold(scratch[:0], head))
+			// Build files (Makefile, .cargo/config.toml) carry no imports or
+			// domain: only their level flag, at a path that ships it.
+			scanMarks(s.countsProgramKinded(kinds))
 		}
 	}
 	return nil

@@ -6,15 +6,12 @@ package main
 import (
 	"encoding/json"
 	"math"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
-	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/runx"
 )
@@ -460,45 +457,13 @@ func webComboBlocked(st webState, jobs int) string {
 		}
 	}
 	for _, d := range st.SandboxWrite {
-		if d == "" {
-			return "--sandbox-write: directory must not be empty"
-		}
-		p, err := gauntlethome.ExpandPath(d)
-		if err != nil {
-			return "--sandbox-write " + d + ": " + err.Error()
-		}
-		if filepath.IsAbs(p) {
-			info, err := os.Stat(p)
-			if err != nil {
-				return "--sandbox-write " + p + ": " + err.Error()
-			}
-			if !info.IsDir() {
-				return "--sandbox-write: not a directory: " + p
-			}
+		if _, err := validateSandboxWrite(d); err != nil {
+			return err.Error()
 		}
 	}
 	if st.LogFile != "" {
-		if strings.TrimSpace(st.LogFile) == "" {
-			return "--log is empty"
-		}
-		expanded, err := gauntlethome.ExpandPath(strings.TrimSpace(st.LogFile))
-		if err != nil {
-			return "--log: " + err.Error()
-		}
-		if fi, err := os.Lstat(expanded); err == nil {
-			if fi.Mode()&os.ModeSymlink != 0 {
-				return "--log " + expanded + ": is a symlink"
-			}
-			if fi.IsDir() {
-				return "--log " + expanded + ": is a directory"
-			}
-			if !fi.Mode().IsRegular() {
-				return "--log " + expanded + ": not a regular file"
-			}
-		} else if !os.IsNotExist(err) {
-			return "--log " + expanded + ": " + err.Error()
-		} else if fi, err := os.Stat(filepath.Dir(expanded)); err != nil || !fi.IsDir() {
-			return "--log " + expanded + ": parent is not a directory"
+		if _, err := validateLogPath(st.LogFile); err != nil {
+			return err.Error()
 		}
 	}
 	// Comma-joined emission would smuggle a second agent/path past the

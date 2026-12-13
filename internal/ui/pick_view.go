@@ -268,15 +268,11 @@ func (p *picker) hint() string {
 	switch p.focus {
 	case paneOptions:
 		o := p.opts[p.cursor[paneOptions]]
-		if p.optionDisabled(&o) {
-			// One sentence for both the hint and a press on the row
-			// (inertReason), so the two cannot drift apart.
-			return p.inertReason(&o)
+		if _, reason, disabled := p.inertState(&o); disabled {
+			return reason
 		}
 		if o.flag == "--suggest-agent" {
 			switch {
-			case !p.suggest:
-				return "suggest is off; tick suggest in reviews to choose who suggests"
 			case p.suggestAgent() == p.cfg.FastSuggest && p.cfg.FastSuggest != "":
 				return "gauntlet reads the files for signals instead of asking a model"
 			case p.suggestAgent() == "":
@@ -284,9 +280,6 @@ func (p *picker) hint() string {
 			default:
 				return fmt.Sprintf("use %s to read the repo and propose reviews", p.suggestAgent())
 			}
-		}
-		if o.flag == "--merge-into" && !p.committing() {
-			return "commits are off; turn on commit or push to choose a merge target"
 		}
 		return o.help
 	case paneAgents:
@@ -811,7 +804,7 @@ func (p *picker) focusedLines() []string {
 			}
 		}
 		detail = o.label + ": " + value
-		if p.optionDisabled(&o) {
+		if _, _, disabled := p.inertState(&o); disabled {
 			detail += " (disabled)"
 		}
 	}
@@ -930,17 +923,10 @@ func (p *picker) reviewPanel(w, h int) string {
 	rows := p.rows()
 	from, to := p.window(paneReviews, len(rows), h)
 	// One name column for the whole pane, so the descriptions line up.
-	// The widest label over the visible rows is cached under the same
-	// key rows() itself validates (filter, open, and a by-value groups
-	// snapshot): a frame that only moves the cursor reuses it instead
-	// of re-scanning every label through Sanitize and cellWidth, and a
-	// handler that rewrites a review misses rows()'s key, rebuilds the
-	// rows, and recomputes the width with them. rows() above has just
-	// re-validated p.rowsKey* against the live config, so the cached
-	// answer is reused only while that key still matches this frame.
+	// rows() above has just validated p.rowsCache and bumped p.rowsGen on
+	// any rebuild, so nameW is valid whenever p.nameWGen == p.rowsGen.
 	nameW := 4
-	if p.nameWValid && p.nameWFilter == p.filter && rowsOpenEqual(p.nameWOpen, p.open) &&
-		groupsEqual(p.nameWGroups, p.cfg.Groups) && p.nameWCount == len(rows) {
+	if p.nameWGen == p.rowsGen {
 		nameW = p.nameW
 	} else {
 		for _, r := range rows {
@@ -948,15 +934,7 @@ func (p *picker) reviewPanel(w, h int) string {
 				nameW = max(nameW, cellWidth(reviewLabel(r.review)))
 			}
 		}
-		p.nameW, p.nameWFilter = nameW, p.filter
-		p.nameWOpen = append(p.nameWOpen[:0], p.open...)
-		p.nameWGroups = p.nameWGroups[:0]
-		for _, g := range p.cfg.Groups {
-			p.nameWGroups = append(p.nameWGroups, PickGroup{Name: g.Name,
-				Reviews: append([]PickReview(nil), g.Reviews...)})
-		}
-		p.nameWCount = len(rows)
-		p.nameWValid = true
+		p.nameW, p.nameWGen = nameW, p.rowsGen
 	}
 	nameW = min(nameW, inner/3)
 	lines := make([]string, 0, h)
@@ -1101,8 +1079,7 @@ func (p *picker) runPanel(w, h int) string {
 		o := p.opts[i]
 		cur := p.focus == paneOptions && i == p.cursor[paneOptions]
 		var left, right string
-		inert := p.optionInert(&o)
-		note := p.inertNote(&o)
+		note, _, disabled := p.inertState(&o)
 		switch o.kind {
 		case optCount:
 			left = "  " + o.label
@@ -1114,7 +1091,7 @@ func (p *picker) runPanel(w, h int) string {
 			if cellWidth(left)+cellWidth(right)+1 > inner-2 {
 				right = value
 			}
-			if inert {
+			if disabled {
 				left, right = inertRow("  "+o.label, note,
 					fmt.Sprint(o.n)+fmt.Sprintf("/%d cpu", p.cfg.CPUs))
 			}
@@ -1122,14 +1099,13 @@ func (p *picker) runPanel(w, h int) string {
 			// A cycle row that cannot apply yet is drawn inert: the suggest
 			// agent without suggest, a merge target without commits.
 			value := o.values[o.idx]
-			applies := !p.optionDisabled(&o)
 			chosen := styled(p.hues.get(value), value)
 			if o.flag == "--merge-into" {
 				chosen = renderPalette(paletteValue, value)
 			}
 			left = "  " + o.label
 			switch {
-			case !applies:
+			case disabled:
 				left, right = inertRow("  "+o.label, note, value)
 			case o.idx == 0:
 				right = renderPalette(paletteDim, value)
@@ -1138,7 +1114,7 @@ func (p *picker) runPanel(w, h int) string {
 			}
 		default:
 			left = checkbox(o.on) + " " + o.label
-			if inert {
+			if disabled {
 				mark := "[ ] "
 				if o.on {
 					mark = "[x] "

@@ -42,7 +42,7 @@ func TestWebLaunchIdempotencyKeyReplaysTheLaunch(t *testing.T) {
 	recorded, _ := json.Marshal(webEnvelope{Code: 0, Msg: "success", Data: json.RawMessage(dataRaw)})
 	recorded = append(recorded, '\n')
 	srv.mu.Lock()
-	srv.recordLaunch("retry-key-1", fingerprintArgv(preview.Argv), http.StatusAccepted, recorded)
+	srv.launches.record("retry-key-1", fingerprintArgv(preview.Argv), http.StatusAccepted, recorded)
 	srv.mu.Unlock()
 
 	launchWithKey := func(payload []byte, key string) (int, webTestEnvelope) {

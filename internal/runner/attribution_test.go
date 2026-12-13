@@ -519,45 +519,35 @@ func TestRollingLanesHandSplitPartsOnceAcrossLoops(t *testing.T) {
 	}
 }
 
-func TestContainsFoldMatchesMayCarry(t *testing.T) {
-	for _, s := range []string{"prompt token count: 50", "Total Tokens: 120", "ToKeN used: 12", "tOkEn count: 3", "", "running review", "checking TOKENs here", "no match", "oken", "OKEN", "oKeN"} {
-		old := agent.MayCarryUsage(s)
-		nw := containsFoldASCII(s, "oken")
-		if old != nw {
-			t.Errorf("%q old=%v new=%v", s, old, nw)
+func TestMayCarryUsageLiveProbe(t *testing.T) {
+	for _, tc := range []struct {
+		s    string
+		want bool
+	}{
+		{"prompt token count: 50", true},
+		{"Total Tokens: 120", true},
+		{"ToKeN used: 12", true},
+		{"tOkEn count: 3", true},
+		{"TO\u212aEN used: 12", true},
+		{"", false},
+		{"running review", false},
+		{"checking TOKENs here", true},
+		{"no match", false},
+		{"oken", true},
+		{"OKEN", true},
+		{"oKeN", true},
+	} {
+		if got := agent.MayCarryUsage(tc.s); got != tc.want {
+			t.Errorf("MayCarryUsage(%q) = %v, want %v", tc.s, got, tc.want)
 		}
 	}
 }
 
 var foldSinkB bool
 
-// BenchmarkContainsFoldASCII times the live usage probe's cost
-// classes as sub-benchmarks, never pooled. A line with no "oken" walks
-// the whole string gating on the needle's first byte; a line carrying
-// it — the handful per run that proceed to ParseUsage — stops at the
-// hit and takes the inner compare. Timing only the miss let the hit
-// class regress unseen, and a gate that stopped searching still
-// returns the miss benchmark's false, so its sink alone proved
-// nothing. Each class is therefore pinned to its expected result
-// before the timer and the sink is read back and checked every
-// iteration, matching BenchmarkClosest in internal/fuzzy: the
-// compiler cannot prove the value dead, and a gate that stops finding
-// the hit fails inside the loop rather than reporting the dropped
-// work as a speed-up. The compare is charged to the loop, so no
-// per-iteration Fatalf formats.
-//
-// Three classes, one per arm a narrowed gate could lose unseen: the
-// miss (lowercase 'o' gates that fail the inner compare, then the
-// walk), the lowercase hit (the gate's lowercase arm plus the inner
-// compare), and the uppercase hit (the gate's upper-case arm plus the
-// inner compare's fold of 'K', 'E', 'N'). "Total Tokens: 120" reaches
-// its hit through lowercase 'o' in "Tokens", so as the only hit
-// class it never exercised the upper-case arm: deleting that arm
-// still passed hit and miss while every "TOKEN" line went unseen by
-// the live probe. The uppercase class is the packed form "OKENS"
-// would need a longer needle to time, so "OKEN used: 12" — the whole
-// needle uppercase, hit at the first position — times that arm.
-func BenchmarkContainsFoldASCII(b *testing.B) {
+// BenchmarkMayCarryUsage times the live usage probe's cost classes as
+// sub-benchmarks, never pooled.
+func BenchmarkMayCarryUsage(b *testing.B) {
 	for _, tc := range []struct {
 		name string
 		line string
@@ -568,40 +558,22 @@ func BenchmarkContainsFoldASCII(b *testing.B) {
 		{name: "hit_upper", line: "OKEN used: 12", want: true},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
-			if got := containsFoldASCII(tc.line, "oken"); got != tc.want {
-				b.Fatalf("containsFoldASCII(%q) = %v, want %v", tc.line, got, tc.want)
+			if got := agent.MayCarryUsage(tc.line); got != tc.want {
+				b.Fatalf("MayCarryUsage(%q) = %v, want %v", tc.line, got, tc.want)
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				foldSinkB = containsFoldASCII(tc.line, "oken")
+				foldSinkB = agent.MayCarryUsage(tc.line)
 				if foldSinkB != tc.want {
-					b.Fatalf("containsFoldASCII(%q) = %v, want %v", tc.line, foldSinkB, tc.want)
+					b.Fatalf("MayCarryUsage(%q) = %v, want %v", tc.line, foldSinkB, tc.want)
 				}
 			}
 			b.StopTimer()
 			if foldSinkB != tc.want {
-				b.Fatalf("containsFoldASCII(%q) = %v, want %v", tc.line, foldSinkB, tc.want)
+				b.Fatalf("MayCarryUsage(%q) = %v, want %v", tc.line, foldSinkB, tc.want)
 			}
 		})
-	}
-}
-
-// TestContainsFoldASCIIKelvinDivergence pins the documented divergence
-// between the allocation-free live probe and its reference: the Kelvin
-// sign (U+212A) folds to k for MayCarryUsage, and for ParseUsage's byte
-// scan so the final tail parse recovers the count, but containsFoldASCII
-// gates on the ASCII first byte and misses it. The loss is a display-only
-// live-rate miss (see the observe comment in exec.go); pinning both sides
-// fails if either copy drifts.
-func TestContainsFoldASCIIKelvinDivergence(t *testing.T) {
-	for _, s := range []string{"TO\u212aEN used: 12"} {
-		if !agent.MayCarryUsage(s) {
-			t.Errorf("%q: MayCarryUsage = false, want true", s)
-		}
-		if containsFoldASCII(s, "oken") {
-			t.Errorf("%q: containsFoldASCII = true, want false", s)
-		}
 	}
 }
 

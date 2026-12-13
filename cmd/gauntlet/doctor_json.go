@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -92,10 +91,7 @@ type doctorDoc struct {
 
 func writeDoctorJSON(out io.Writer, overrides map[string]string) int {
 	doc, code := doctorDocument(overrides)
-	enc := json.NewEncoder(out)
-	enc.SetIndent("", "  ")
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(doc); err != nil {
+	if err := writeIndentedJSON(out, doc); err != nil {
 		return failExit("failed", fmt.Sprintf("cannot write doctor report: %v", err))
 	}
 	if code == exitFail {

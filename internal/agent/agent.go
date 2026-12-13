@@ -713,47 +713,68 @@ func BuildCmd(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
 	return cmd, nil
 }
 
+type builtinCmd struct {
+	base         []string
+	modelFlag    string
+	effortFlag   string
+	effortFormat string
+	promptFlag   string
+}
+
+var builtinCmds = map[string]builtinCmd{
+	"claude":       {base: []string{"claude", "--dangerously-skip-permissions"}, modelFlag: "--model", effortFlag: effortFlags["claude"], promptFlag: "-p"},
+	"gemini":       {base: []string{"gemini", "-y"}, modelFlag: "-m", promptFlag: "-p"},
+	"qwen":         {base: []string{"qwen", "-y"}, modelFlag: "-m", promptFlag: "-p"},
+	"codex":        {base: []string{"codex", "exec", "--dangerously-bypass-approvals-and-sandbox"}, modelFlag: "-m", effortFlag: effortFlags["codex"], effortFormat: "model_reasoning_effort=%q"},
+	"grok":         {base: []string{"grok", "--permission-mode", "bypassPermissions"}, modelFlag: "-m", promptFlag: "-p"},
+	"agy":          {base: []string{"agy", "--dangerously-skip-permissions"}, promptFlag: "-p"},
+	"cursor-agent": {base: []string{"cursor-agent", "--print", "-f"}, modelFlag: "--model"},
+	// Model and permissions come from clanker's own config; resuming needs
+	// an explicit session id, so it stays out of continueFlags.
+	"clanker": {base: []string{"clanker", "run"}},
+	// `crush run` is the non-interactive mode, and it auto-approves the
+	// session's tool permissions itself (app.RunNonInteractive calls
+	// AutoApproveSession); the interactive --yolo flag is not accepted
+	// here and would make it exit instead of run. --quiet drops the
+	// spinner, whose repaints are noise in a captured stream.
+	"crush": {base: []string{"crush", "run", "--quiet"}, modelFlag: "-m"},
+	// -p refuses --auto/--yolo; prompt mode is already non-interactive and
+	// auto-approves tool calls.
+	"kimi": {base: []string{"kimi"}, modelFlag: "-m", promptFlag: "-p"},
+	// No approval flag and no resume: the binary has neither, and every
+	// tool it calls is already non-interactive. It prints one JSON usage
+	// line per response on stdout by itself, so there is no stream flag to
+	// inject either; -p keeps a prompt that starts with "-" from being
+	// read as a flag.
+	"microagent": {base: []string{"microagent"}, modelFlag: "--model", effortFlag: effortFlags["microagent"], promptFlag: "-p"},
+	// -p is the one-shot prompt mode, which never opens the TUI. Its
+	// documented permission default is yolo; pinning it keeps a changed
+	// default from pausing on an approval that closed stdin cannot give.
+	// No model flag exists: the model is the default zcode saves itself.
+	"zcode": {base: []string{"zcode", "--mode", "yolo"}, promptFlag: "-p"},
+}
+
 func buildBuiltin(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
+	if tmpl, ok := builtinCmds[spec.Tool]; ok {
+		cmd := make([]string, 0, len(tmpl.base)+6)
+		cmd = append(cmd, tmpl.base...)
+		if spec.Model != "" && tmpl.modelFlag != "" {
+			cmd = append(cmd, tmpl.modelFlag, spec.Model)
+		}
+		if spec.Effort != "" && tmpl.effortFlag != "" {
+			val := spec.Effort
+			if tmpl.effortFormat != "" {
+				val = fmt.Sprintf(tmpl.effortFormat, val)
+			}
+			cmd = append(cmd, tmpl.effortFlag, val)
+		}
+		if tmpl.promptFlag != "" {
+			cmd = append(cmd, tmpl.promptFlag)
+		}
+		return append(cmd, prompt), nil
+	}
 	var cmd []string
 	switch spec.Tool {
-	case "claude":
-		cmd = []string{"claude", "--dangerously-skip-permissions"}
-		if spec.Model != "" {
-			cmd = append(cmd, "--model", spec.Model)
-		}
-		if spec.Effort != "" {
-			cmd = append(cmd, effortFlags["claude"], spec.Effort)
-		}
-		cmd = append(cmd, "-p", prompt)
-	case "gemini", "qwen":
-		cmd = []string{spec.Tool, "-y"}
-		if spec.Model != "" {
-			cmd = append(cmd, "-m", spec.Model)
-		}
-		cmd = append(cmd, "-p", prompt)
-	case "codex":
-		cmd = []string{"codex", "exec", "--dangerously-bypass-approvals-and-sandbox"}
-		if spec.Model != "" {
-			cmd = append(cmd, "-m", spec.Model)
-		}
-		if spec.Effort != "" {
-			cmd = append(cmd, effortFlags["codex"], fmt.Sprintf("model_reasoning_effort=%q", spec.Effort))
-		}
-		cmd = append(cmd, prompt)
-	case "grok":
-		cmd = []string{"grok", "--permission-mode", "bypassPermissions"}
-		if spec.Model != "" {
-			cmd = append(cmd, "-m", spec.Model)
-		}
-		cmd = append(cmd, "-p", prompt)
-	case "agy":
-		cmd = []string{"agy", "--dangerously-skip-permissions", "-p", prompt}
-	case "cursor-agent":
-		cmd = []string{"cursor-agent", "--print", "-f"}
-		if spec.Model != "" {
-			cmd = append(cmd, "--model", spec.Model)
-		}
-		cmd = append(cmd, prompt)
 	case "dsh":
 		// Permissions come from the headless profile's config; dsh:model pins
 		// the model via a generated --patch overlay. When the launcher is not
@@ -797,10 +818,6 @@ func buildBuiltin(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
 			cmd = append(cmd, "--patch", patch)
 		}
 		cmd = append(cmd, prompt)
-	case "clanker":
-		// Model and permissions come from clanker's own config; resuming needs
-		// an explicit session id, so it stays out of continueFlags.
-		cmd = []string{"clanker", "run", prompt}
 	case "opencode":
 		cmd = []string{"opencode", "run", "--auto"}
 		model := spec.Model
@@ -838,45 +855,6 @@ func buildBuiltin(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
 			cmd = append(cmd, effortFlags["opencode"], spec.Effort)
 		}
 		cmd = append(cmd, prompt)
-	case "crush":
-		// `crush run` is the non-interactive mode, and it auto-approves the
-		// session's tool permissions itself (app.RunNonInteractive calls
-		// AutoApproveSession); the interactive --yolo flag is not accepted
-		// here and would make it exit instead of run. --quiet drops the
-		// spinner, whose repaints are noise in a captured stream.
-		cmd = []string{"crush", "run", "--quiet"}
-		if spec.Model != "" {
-			cmd = append(cmd, "-m", spec.Model)
-		}
-		cmd = append(cmd, prompt)
-	case "kimi":
-		// -p refuses --auto/--yolo; prompt mode is already non-interactive and
-		// auto-approves tool calls.
-		cmd = []string{"kimi"}
-		if spec.Model != "" {
-			cmd = append(cmd, "-m", spec.Model)
-		}
-		cmd = append(cmd, "-p", prompt)
-	case "microagent":
-		// No approval flag and no resume: the binary has neither, and every
-		// tool it calls is already non-interactive. It prints one JSON usage
-		// line per response on stdout by itself, so there is no stream flag to
-		// inject either; -p keeps a prompt that starts with "-" from being
-		// read as a flag.
-		cmd = []string{"microagent"}
-		if spec.Model != "" {
-			cmd = append(cmd, "--model", spec.Model)
-		}
-		if spec.Effort != "" {
-			cmd = append(cmd, effortFlags["microagent"], spec.Effort)
-		}
-		cmd = append(cmd, "-p", prompt)
-	case "zcode":
-		// -p is the one-shot prompt mode, which never opens the TUI. Its
-		// documented permission default is yolo; pinning it keeps a changed
-		// default from pausing on an approval that closed stdin cannot give.
-		// No model flag exists: the model is the default zcode saves itself.
-		cmd = []string{"zcode", "--mode", "yolo", "-p", prompt}
 	default:
 		return nil, fmt.Errorf("unknown tool: %s", spec.Tool)
 	}

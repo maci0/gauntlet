@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -927,29 +926,19 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	// not be swallowed silently by another: `gauntlet --limit 5` would
 	// otherwise start an unlimited run while pretending to honor it.
 	if o.command != "version" && o.command != "schema" {
-		if isFlagSet(fs, "check") && o.command != "update" {
-			return nil, errors.New("--check requires 'gauntlet update'")
-		}
-		if isFlagSet(fs, "limit") && o.command != "runs" {
-			return nil, errors.New("--limit requires 'gauntlet runs'")
-		}
-		if isFlagSet(fs, "offset") && o.command != "runs" {
-			return nil, errors.New("--offset requires 'gauntlet runs'")
-		}
-		if isFlagSet(fs, "restore") && o.command != "runs" {
-			return nil, errors.New("--restore requires 'gauntlet runs'")
-		}
-		if isFlagSet(fs, "fields") && o.command != "runs" {
-			return nil, errors.New("--fields requires 'gauntlet runs'")
-		}
-		if isFlagSet(fs, "port") && o.command != "web" {
-			return nil, errors.New("--port requires 'gauntlet web'")
-		}
-		if isFlagSet(fs, "host") && o.command != "web" {
-			return nil, errors.New("--host requires 'gauntlet web'")
-		}
-		if isFlagSet(fs, "no-open") && o.command != "web" {
-			return nil, errors.New("--no-open requires 'gauntlet web'")
+		for _, req := range []struct{ flag, cmd string }{
+			{"check", "update"},
+			{"limit", "runs"},
+			{"offset", "runs"},
+			{"restore", "runs"},
+			{"fields", "runs"},
+			{"port", "web"},
+			{"host", "web"},
+			{"no-open", "web"},
+		} {
+			if isFlagSet(fs, req.flag) && o.command != req.cmd {
+				return nil, fmt.Errorf("--%s requires 'gauntlet %s'", req.flag, req.cmd)
+			}
 		}
 		// A second --restore is a mistake, not a choice: the last one would win
 		// and the id the first named would be restored by nobody. The rule
@@ -967,14 +956,10 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		// nothing to apply to. Leaving them set would validate the names and
 		// then print the restore document as if the projection had happened.
 		if o.command == "runs" && isFlagSet(fs, "restore") {
-			if isFlagSet(fs, "fields") {
-				return nil, errors.New("--fields does not apply with --restore")
-			}
-			if isFlagSet(fs, "offset") {
-				return nil, errors.New("--offset does not apply with --restore")
-			}
-			if isFlagSet(fs, "limit") {
-				return nil, errors.New("--limit does not apply with --restore")
+			for _, f := range []string{"fields", "offset", "limit"} {
+				if isFlagSet(fs, f) {
+					return nil, fmt.Errorf("--%s does not apply with --restore", f)
+				}
 			}
 		}
 		if o.command == "runs" && isFlagSet(fs, "fields") {
@@ -1136,17 +1121,18 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		}
 		o.maxLoops = 1
 	}
-	if o.maxLoops < 0 {
-		return nil, errors.New("--max-loops must be >= 0")
-	}
-	if o.maxReviews < 0 {
-		return nil, errors.New("--max-reviews must be >= 0")
-	}
-	if o.keepRuns < 0 {
-		return nil, errors.New("--keep-runs must be >= 0")
-	}
-	if o.tokenBudget < 0 {
-		return nil, errors.New("--token-budget must be >= 0")
+	for _, bound := range []struct {
+		name string
+		val  int
+	}{
+		{"--max-loops", o.maxLoops},
+		{"--max-reviews", o.maxReviews},
+		{"--keep-runs", o.keepRuns},
+		{"--token-budget", o.tokenBudget},
+	} {
+		if bound.val < 0 {
+			return nil, fmt.Errorf("%s must be >= 0", bound.name)
+		}
 	}
 	if cap := maxTokenBudget(); o.tokenBudget > cap {
 		fmt.Fprintf(os.Stderr, "Warning: --token-budget %d is above the cap; using %d\n", o.tokenBudget, cap)
@@ -1192,17 +1178,18 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	if isFlagSet(fs, "dirs", "target-dirs") && len(dirs) == 0 {
 		return nil, errors.New("--dirs is empty")
 	}
-	if err := trimFlag(fs, &o.mergeInto, "merge-into"); err != nil {
-		return nil, err
-	}
-	if err := trimFlag(fs, &o.prBase, "pr-base"); err != nil {
-		return nil, err
-	}
-	if err := trimFlag(fs, &o.showPrompt, "show-prompt"); err != nil {
-		return nil, err
-	}
-	if err := trimFlag(fs, &o.jobsTarget, "jobs-target"); err != nil {
-		return nil, err
+	for _, tf := range []struct {
+		dst  *string
+		name string
+	}{
+		{&o.mergeInto, "merge-into"},
+		{&o.prBase, "pr-base"},
+		{&o.showPrompt, "show-prompt"},
+		{&o.jobsTarget, "jobs-target"},
+	} {
+		if err := trimFlag(fs, tf.dst, tf.name); err != nil {
+			return nil, err
+		}
 	}
 	if o.jobsTarget != "" {
 		if o.jobs <= 1 || o.stackedPRs {
@@ -1404,30 +1391,27 @@ func checkStateHome() error {
 	return fmt.Errorf("GAUNTLET_HOME %s: no usable state root; gauntlet would fall back to .gauntlet in the working directory", root)
 }
 
-func validateLog(o *options, fs *flag.FlagSet) error {
-	if !isFlagSet(fs, "log") {
-		return nil
+func validateLogPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("--log is empty")
 	}
-	o.logFile = strings.TrimSpace(o.logFile)
-	if o.logFile == "" {
-		return errors.New("--log is empty")
-	}
-	expanded, err := gauntlethome.ExpandPath(o.logFile)
+	expanded, err := gauntlethome.ExpandPath(trimmed)
 	if err != nil {
-		return fmt.Errorf("--log: %w", err)
+		return "", fmt.Errorf("--log: %w", err)
 	}
 	if fi, err := os.Lstat(expanded); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("--log %s: is a symlink", expanded)
+			return "", fmt.Errorf("--log %s: is a symlink", expanded)
 		}
 		if fi.IsDir() {
-			return fmt.Errorf("--log %s: is a directory", expanded)
+			return "", fmt.Errorf("--log %s: is a directory", expanded)
 		}
 		if !fi.Mode().IsRegular() {
-			return fmt.Errorf("--log %s: not a regular file", expanded)
+			return "", fmt.Errorf("--log %s: not a regular file", expanded)
 		}
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("--log %s: %w", expanded, err)
+		return "", fmt.Errorf("--log %s: %w", expanded, err)
 	} else if fi, err := os.Stat(filepath.Dir(expanded)); err != nil || !fi.IsDir() {
 		// The file not existing yet is the normal case and openLogFile creates
 		// it. Its parent existing is not, and the open is the only thing that
@@ -1435,9 +1419,20 @@ func validateLog(o *options, fs *flag.FlagSet) error {
 		// failed after the run had started, as a bare syscall message rather
 		// than the usage error every other --log mistake gets.
 		if err != nil {
-			return fmt.Errorf("--log %s: %w", expanded, err)
+			return "", fmt.Errorf("--log %s: %w", expanded, err)
 		}
-		return fmt.Errorf("--log %s: %s is not a directory", expanded, filepath.Dir(expanded))
+		return "", fmt.Errorf("--log %s: %s is not a directory", expanded, filepath.Dir(expanded))
+	}
+	return expanded, nil
+}
+
+func validateLog(o *options, fs *flag.FlagSet) error {
+	if !isFlagSet(fs, "log") {
+		return nil
+	}
+	expanded, err := validateLogPath(o.logFile)
+	if err != nil {
+		return err
 	}
 	o.logFile = expanded
 	return nil
@@ -1555,23 +1550,34 @@ func trimFlag(fs *flag.FlagSet, dst *string, names ...string) error {
 //
 // Expanding here also means the runner, the per-worktree resolution, and the
 // help screen all read the same string.
+func validateSandboxWrite(raw string) (string, error) {
+	if raw == "" {
+		return "", errors.New("--sandbox-write: directory must not be empty")
+	}
+	p, err := gauntlethome.ExpandPath(raw)
+	if err != nil {
+		return "", fmt.Errorf("--sandbox-write %s: %w", raw, err)
+	}
+	if !filepath.IsAbs(p) {
+		// Resolved against each worktree at launch; the sandbox builder
+		// is the one that can see them.
+		return raw, nil
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		return "", fmt.Errorf("--sandbox-write %s: %w", p, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("--sandbox-write: not a directory: %s", p)
+	}
+	return p, nil
+}
+
 func resolveSandboxWrites(o *options) error {
 	for i, raw := range o.sandboxWrite {
-		p, err := gauntlethome.ExpandPath(raw)
+		p, err := validateSandboxWrite(raw)
 		if err != nil {
-			return fmt.Errorf("--sandbox-write %s: %w", raw, err)
-		}
-		if !filepath.IsAbs(p) {
-			// Resolved against each worktree at launch; the sandbox builder
-			// is the one that can see them.
-			continue
-		}
-		info, err := os.Stat(p)
-		if err != nil {
-			return fmt.Errorf("--sandbox-write %s: %w", p, err)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("--sandbox-write: not a directory: %s", p)
+			return err
 		}
 		o.sandboxWrite[i] = p
 	}
@@ -1683,23 +1689,6 @@ func isBoolFlag(f *flag.Flag) bool {
 	return ok && b.IsBoolFlag()
 }
 
-// peelFlagSet is the read-only flag set peelSubcommand consults for which
-// flags take a value. Registration is the whole cost of building one, so it
-// is built once per process rather than once per pre-scan; the pre-scan only
-// Looks up, never Parses, so sharing it cannot carry a parsed value from one
-// invocation into the next. It is a separate instance from the one
-// parseFlags builds for the real parse, whose values the pre-scan must not
-// touch.
-var peelFlagSet = sync.OnceValues(func() (*flag.FlagSet, error) {
-	fs, _ := buildFlagSet(&options{})
-	return fs, nil
-})
-
-func sharedPeelFlagSet() *flag.FlagSet {
-	fs, _ := peelFlagSet()
-	return fs
-}
-
 // peelSubcommand pulls a subcommand word off argv. It may sit first, or after
 // only global flags, so `gauntlet --no-color doctor` is the same command as
 // `gauntlet doctor --no-color`. A non-global flag stops the scan: then this
@@ -1711,7 +1700,7 @@ func peelSubcommand(argv []string) (cmd string, rest []string) {
 	if argv[0] != "" && !strings.HasPrefix(argv[0], "-") {
 		return argv[0], argv[1:]
 	}
-	dummy := sharedPeelFlagSet()
+	dummy := schemaFlagSet()
 	argv = expandAttachedValues(dummy, argv)
 	i := 0
 	for i < len(argv) {

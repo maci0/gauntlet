@@ -109,62 +109,24 @@ func ParseUsage(tail []byte) Usage {
 // line that carries the word pays for the prefix up to it, and a line that
 // does not pays one pass with no allocation.
 func MayCarryUsage(line string) bool {
-	// ASCII bytes fold by case alone and scan by byte, as in
-	// mayCarryUsageBytes; most lines this gates are ASCII, and decoding
-	// every rune of a line with no "oken" was the whole scan's cost.
-	// A byte at or above RuneSelf is decoded and folded, Kelvin included.
-	for i := 0; i < len(line); {
-		c := line[i]
-		if c >= utf8.RuneSelf {
-			r, size := utf8.DecodeRuneInString(line[i:])
-			if foldedRune(r) == 'O' {
-				if matchOkenAt(line, i) {
-					return true
-				}
-			}
-			i += size
-			continue
-		}
-		folded := c
-		if 'a' <= folded && folded <= 'z' {
-			folded -= 'a' - 'A'
-		}
-		if folded == 'O' && matchOkenAt(line, i) {
-			return true
-		}
-		i++
-	}
-	return false
+	return mayCarryUsage(line, utf8.DecodeRuneInString)
 }
 
-// matchOkenAt reports whether the four runes starting at i in s fold to
-// "OKEN". Callers in MayCarryUsage have already established the first rune
-// folds to 'O'; rechecking it here keeps the attempt one loop over the word.
-func matchOkenAt(s string, i int) bool {
-	j := i
-	for _, want := range "OKEN" {
-		if j >= len(s) {
-			return false
-		}
-		wr, ws := utf8.DecodeRuneInString(s[j:])
-		if foldedRune(wr) != want {
-			return false
-		}
-		j += ws
-	}
-	return true
-}
-
-// mayCarryUsageBytes is MayCarryUsage over tail's bytes without copying
-// them. ASCII bytes fold by case alone and scan by byte; any rune that
-// could start a folded "OKEN" (including a Kelvin K) is decoded and
-// folded with foldedRune, exactly as MayCarryUsage does over a string.
+// mayCarryUsageBytes is MayCarryUsage over tail's bytes without copying them.
 func mayCarryUsageBytes(tail []byte) bool {
-	for i := 0; i < len(tail); {
-		c := tail[i]
+	return mayCarryUsage(tail, utf8.DecodeRune)
+}
+
+func mayCarryUsage[S ~string | ~[]byte](s S, decode func(S) (rune, int)) bool {
+	// ASCII bytes fold by case alone and scan by byte; most lines this gates
+	// are ASCII, and decoding every rune of a line with no "oken" was the
+	// whole scan's cost. A byte at or above RuneSelf is decoded and folded,
+	// Kelvin included.
+	for i := 0; i < len(s); {
+		c := s[i]
 		if c >= utf8.RuneSelf {
-			r, size := utf8.DecodeRune(tail[i:])
-			if foldedRune(r) == 'O' && matchOkenAtBytes(tail, i) {
+			r, size := decode(s[i:])
+			if foldedRune(r) == 'O' && matchOkenAt(s, i, decode) {
 				return true
 			}
 			i += size
@@ -174,7 +136,7 @@ func mayCarryUsageBytes(tail []byte) bool {
 		if 'a' <= folded && folded <= 'z' {
 			folded -= 'a' - 'A'
 		}
-		if folded == 'O' && matchOkenAtBytes(tail, i) {
+		if folded == 'O' && matchOkenAt(s, i, decode) {
 			return true
 		}
 		i++
@@ -182,14 +144,16 @@ func mayCarryUsageBytes(tail []byte) bool {
 	return false
 }
 
-// matchOkenAtBytes is matchOkenAt over tail bytes.
-func matchOkenAtBytes(tail []byte, i int) bool {
+// matchOkenAt reports whether the four runes starting at i in s fold to
+// "OKEN". Callers in mayCarryUsage have already established the first rune
+// folds to 'O'; rechecking it here keeps the attempt one loop over the word.
+func matchOkenAt[S ~string | ~[]byte](s S, i int, decode func(S) (rune, int)) bool {
 	j := i
 	for _, want := range "OKEN" {
-		if j >= len(tail) {
+		if j >= len(s) {
 			return false
 		}
-		wr, ws := utf8.DecodeRune(tail[j:])
+		wr, ws := decode(s[j:])
 		if foldedRune(wr) != want {
 			return false
 		}
