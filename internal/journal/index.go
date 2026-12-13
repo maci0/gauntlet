@@ -482,7 +482,7 @@ func appendLinesLocked(lines ...[]byte) (err error) {
 	// cut between the two loses the row of the install's first run, which the
 	// caller is told was written. The same requirement Open has for a new
 	// journal, and the one commitIndex meets for a rename.
-	return gauntlethome.SyncDir(Home())
+	return safefile.SyncDir(Home())
 }
 
 // openIndexForAppend opens index.jsonl for appending and reports whether this
@@ -2074,7 +2074,7 @@ func writeIndexGeneration(next uint64) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return gauntlethome.SyncDir(Home())
+	return safefile.SyncDir(Home())
 }
 
 // indexEvent is the subset of a journal line summarizeFile reads. History

@@ -18,8 +18,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // Dir returns the state root and whether that root is usable.
@@ -452,29 +453,11 @@ func ExpandPath(p string) (string, error) {
 	return filepath.Join(home, after), nil
 }
 
-// SyncDir flushes a directory entry change (a file created, or a rename that
-// replaced one) to stable storage. The state tree's writes are rename-based,
-// and a synced temp file is only half of that: without the directory sync the
-// rename itself is lost to a power cut, so the state the caller just made
-// durable is not there after a reboot.
-//
-// A kernel that refuses to sync a directory at all reports EINVAL or ENOTSUP;
-// there is no entry to flush there and the file contents are already synced,
-// so those two are not failures. Every other error is reported.
-func SyncDir(dir string) error {
-	f, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	err = f.Sync()
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
-		return nil
-	}
-	return err
-}
+// SyncDir flushes a directory entry change to stable storage; it is
+// safefile.SyncDir, kept here so state-tree callers name the home package
+// they already resolve through. Other packages sync via safefile directly,
+// so gitx (which excludes its own artifacts) needs no edge to this package.
+func SyncDir(dir string) error { return safefile.SyncDir(dir) }
 
 // StaleTempAge is how old a leftover temp file beside a rename-based write
 // must be before the next write removes it. The window that creates one

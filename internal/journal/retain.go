@@ -19,7 +19,6 @@ import (
 	"slices"
 	"syscall"
 
-	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/safefile"
 )
 
@@ -354,7 +353,7 @@ func pruneLocked(keep int) (PruneResult, error) {
 		releaseRun(j)
 	}
 	for _, dir := range slices.Sorted(maps.Keys(strayDirs)) {
-		if err := gauntlethome.SyncDir(dir); err != nil {
+		if err := safefile.SyncDir(dir); err != nil {
 			note(err)
 		}
 	}

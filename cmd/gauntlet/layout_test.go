@@ -17,11 +17,14 @@ import (
 // root and may import any of them. A new edge is a layering change; add it
 // here only when DESIGN.md says the direction is intentional.
 var allowedInternalImports = map[string][]string{
-	"internal/agent":        {"internal/fuzzy", "internal/gauntlethome", "internal/normalize", "internal/runx", "internal/safefile"},
-	"internal/envx":         {},
-	"internal/evidence":     {"internal/fuzzy", "internal/gitx", "internal/journal", "internal/prompt"},
-	"internal/fuzzy":        {},
-	"internal/gauntlethome": {},
+	"internal/agent":    {"internal/fuzzy", "internal/gauntlethome", "internal/normalize", "internal/runx", "internal/safefile"},
+	"internal/envx":     {},
+	"internal/evidence": {"internal/fuzzy", "internal/gitx", "internal/journal", "internal/prompt"},
+	"internal/fuzzy":    {},
+	// gauntlethome's SyncDir delegates to safefile.SyncDir, the leaf every
+	// package that records a created entry syncs through; gitx syncing its
+	// exclude file takes that edge, not one to the state-root package.
+	"internal/gauntlethome": {"internal/safefile"},
 	"internal/ghx":          {"internal/runx"},
 	"internal/gitx":         {"internal/runx", "internal/safefile"},
 	"internal/humanize":     {},

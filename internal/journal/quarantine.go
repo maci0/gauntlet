@@ -24,6 +24,7 @@ import (
 	"syscall"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // prunedDir holds the journals a prune took out of runs/. The name says what
@@ -110,10 +111,10 @@ func quarantine(runID, path string) error {
 	if err := os.Remove(path); err != nil {
 		return err
 	}
-	if err := gauntlethome.SyncDir(filepath.Dir(dst)); err != nil {
+	if err := safefile.SyncDir(filepath.Dir(dst)); err != nil {
 		return err
 	}
-	return gauntlethome.SyncDir(filepath.Dir(path))
+	return safefile.SyncDir(filepath.Dir(path))
 }
 
 // removeQuarantineDuplicate unlinks a second copy of a run the quarantine
@@ -124,7 +125,7 @@ func removeQuarantineDuplicate(path string) error {
 	if err := os.Remove(path); err != nil {
 		return err
 	}
-	return gauntlethome.SyncDir(filepath.Dir(path))
+	return safefile.SyncDir(filepath.Dir(path))
 }
 
 // copiesByID groups every journal file under root by run id, in walk order
@@ -217,7 +218,7 @@ func trimQuarantine(keep int) (int, error) {
 	// One sync per directory that lost a copy, after every unlink: syncing
 	// per file repeats the same directory sync for each run a shard held.
 	for _, dir := range slices.Sorted(maps.Keys(touched)) {
-		if err := gauntlethome.SyncDir(dir); err != nil {
+		if err := safefile.SyncDir(dir); err != nil {
 			return evicted, err
 		}
 	}
@@ -348,10 +349,10 @@ func Restore(runID string) error {
 		if err := os.Rename(src, dst); err != nil {
 			return err
 		}
-		if err := gauntlethome.SyncDir(filepath.Dir(dst)); err != nil {
+		if err := safefile.SyncDir(filepath.Dir(dst)); err != nil {
 			return err
 		}
-		if err := gauntlethome.SyncDir(filepath.Dir(src)); err != nil {
+		if err := safefile.SyncDir(filepath.Dir(src)); err != nil {
 			return err
 		}
 		emptied := map[string]struct{}{filepath.Dir(src): {}}
@@ -410,5 +411,5 @@ func removeEmptyDirs(touched map[string]struct{}, root string) error {
 		// demand, so there is no parent here whose sync records its removal.
 		return nil
 	}
-	return gauntlethome.SyncDir(root)
+	return safefile.SyncDir(root)
 }

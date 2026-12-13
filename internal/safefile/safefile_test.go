@@ -135,7 +135,18 @@ func TestOpenReadReportsAMissingFile(t *testing.T) {
 	}
 }
 
-// closeErr closes a descriptor an opener handed back with an error, and folds
+func TestSyncDir(t *testing.T) {
+	if err := SyncDir(t.TempDir()); err != nil {
+		t.Fatalf("syncing a real directory: %v", err)
+	}
+	// A directory that is not there is a real failure, not the EINVAL case:
+	// there was no entry to flush, so nothing was lost either.
+	if err := SyncDir(filepath.Join(t.TempDir(), "absent")); err == nil {
+		t.Fatal("syncing a directory that does not exist must report the error")
+	}
+}
+
+// closeErr closes a descriptor an opener handed back with an error, and joins
 // the close failure in, so a test that only wants the open's verdict does not
 // leak one.
 func closeErr(f *os.File, err error) error {

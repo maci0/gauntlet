@@ -21,7 +21,6 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/runx"
 	"github.com/maci0/gauntlet/internal/safefile"
 )
@@ -232,7 +231,7 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 		writeErr = errors.Join(writeErr, cerr)
 	}
 	if writeErr == nil && created {
-		writeErr = gauntlethome.SyncDir(filepath.Dir(path))
+		writeErr = safefile.SyncDir(filepath.Dir(path))
 	}
 	return writeErr
 }

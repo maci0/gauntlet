@@ -722,7 +722,7 @@ func Open(runID string, now time.Time) (*Journal, error) {
 		// machine that lost power must not lose the file that carries it. A
 		// new file's name lives in its directory until that directory is
 		// synced; the contents are synced at Close.
-		if err := gauntlethome.SyncDir(dir); err != nil {
+		if err := safefile.SyncDir(dir); err != nil {
 			// The stream is dropped with the handle: no Journal is returned, so
 			// nothing will ever call closeFileLocked to release it, and a
 			// process that keeps failing here would leave one entry per failed

@@ -169,7 +169,7 @@ func SaveState(dir, runID string, v any) (string, error) {
 	// The exec follows immediately, so a power cut in this window has to
 	// leave the handoff in place: LoadState treats a missing file as a
 	// corrupt one and the successor exits rather than restarting the run.
-	if err := gauntlethome.SyncDir(dir); err != nil {
+	if err := safefile.SyncDir(dir); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -249,7 +249,7 @@ func DropState(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("reload handoff %s: cannot drop it: %w", path, err)
 	}
-	if err := gauntlethome.SyncDir(filepath.Dir(path)); err != nil {
+	if err := safefile.SyncDir(filepath.Dir(path)); err != nil {
 		return fmt.Errorf("reload handoff %s: cannot record its removal: %w", path, err)
 	}
 	return nil

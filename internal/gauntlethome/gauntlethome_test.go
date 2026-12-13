@@ -694,17 +694,6 @@ func TestWriteStreamAtomicDirect(t *testing.T) {
 	}
 }
 
-func TestSyncDir(t *testing.T) {
-	if err := SyncDir(t.TempDir()); err != nil {
-		t.Fatalf("syncing a real directory: %v", err)
-	}
-	// A directory that is not there is a real failure, not the EINVAL case:
-	// there was no entry to flush, so nothing was lost either.
-	if err := SyncDir(filepath.Join(t.TempDir(), "absent")); err == nil {
-		t.Fatal("syncing a directory that does not exist must report the error")
-	}
-}
-
 func TestSweepStaleTemps(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name string) string {

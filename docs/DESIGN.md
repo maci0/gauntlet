@@ -52,7 +52,7 @@ See [CLI.md](CLI.md) for flags and [RUNS.md](RUNS.md) for operating guidance.
 | `internal/humanize` | duration and count parsing and formatting |
 | `internal/envx` | shared interpretation of boolean environment variables |
 | `internal/fuzzy` | NFC normalization, case folding, accent-insensitive search folding, name suggestions, and collation |
-| `internal/safefile` | guarded reads and appends: `O_NOFOLLOW`, regular-file checks, and nonblocking open to reject planted FIFOs |
+| `internal/safefile` | guarded reads and appends: `O_NOFOLLOW`, regular-file checks, and nonblocking open to reject planted FIFOs, and the directory sync that records a create or rename |
 | `internal/contracttest` | test-only surface assertion shared by the contract snapshots; no production importers |
 
 `site/public` is a static project site, outside the Go build. Its inline CSS
@@ -76,6 +76,7 @@ package; no internal package imports `ui`. `TestInternalImportGraph` in
 |---|---|
 | `agent` | `fuzzy`, `gauntlethome`, `normalize`, `runx`, `safefile` |
 | `evidence` | `fuzzy`, `gitx`, `journal`, `prompt` |
+| `gauntlethome` | `safefile` |
 | `ghx` | `runx` |
 | `gitx` | `runx`, `safefile` |
 | `journal` | `gauntlethome`, `humanize`, `safefile` |

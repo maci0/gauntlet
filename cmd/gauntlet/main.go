@@ -36,6 +36,7 @@ import (
 	"github.com/maci0/gauntlet/internal/report"
 	"github.com/maci0/gauntlet/internal/runner"
 	"github.com/maci0/gauntlet/internal/runx"
+	"github.com/maci0/gauntlet/internal/safefile"
 	"github.com/maci0/gauntlet/internal/selfupdate"
 	"github.com/maci0/gauntlet/internal/telemetry"
 	"github.com/maci0/gauntlet/internal/ui"
@@ -504,7 +505,7 @@ func run(argv []string) (code int) {
 			// journal records the same entry on create; the log's close is
 			// the only place left that claimed durability without it.
 			if serr == nil {
-				serr = gauntlethome.SyncDir(filepath.Dir(opts.logFile))
+				serr = safefile.SyncDir(filepath.Dir(opts.logFile))
 			}
 			if serr != nil {
 				fmt.Fprintf(os.Stderr, "Warning: closing log file %s: %v\n", opts.logFile, serr)
@@ -1504,7 +1505,7 @@ func openLogAppend(path string) (*os.File, bool, error) {
 // syncLogDir records a log file's creation in its directory. A variable so a
 // test can observe the ask and refuse it, the way a journal's syncFile does:
 // whether the kernel recorded the entry is not something a test can observe.
-var syncLogDir = gauntlethome.SyncDir
+var syncLogDir = safefile.SyncDir
 
 // missingAgentTool returns the binary a run needs and this machine does not
 // have, or "" when every one of them is launchable. dsh is exempt when bunx

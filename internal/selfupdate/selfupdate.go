@@ -40,6 +40,7 @@ import (
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/runx"
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // DefaultRepo is the GitHub repository releases are fetched from when
@@ -412,7 +413,7 @@ func applyTo(ctx context.Context, rel *Release, self string) (string, error) {
 		// already reported replacing. The binary itself is in place either way,
 		// so the message names it rather than reading as an update that did not
 		// happen.
-		if err := gauntlethome.SyncDir(dir); err != nil {
+		if err := safefile.SyncDir(dir); err != nil {
 			return fmt.Errorf("%s is installed, but the rename cannot be recorded: %w", self, err)
 		}
 		return nil
@@ -480,7 +481,7 @@ func keepPrevious(self string) error {
 	// The copy is only a rollback path once its name is in the directory: a
 	// power cut between the rename and that record leaves a file the next
 	// boot cannot find.
-	if err := gauntlethome.SyncDir(filepath.Dir(self)); err != nil {
+	if err := safefile.SyncDir(filepath.Dir(self)); err != nil {
 		return fmt.Errorf("cannot record %s: %w", prev, err)
 	}
 	// The digest is what makes the copy verifiable at rollback time, so it
