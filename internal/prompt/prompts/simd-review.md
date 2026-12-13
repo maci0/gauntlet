@@ -61,6 +61,7 @@ Review the following:
 - The main thread's wait at the join not timed; or the clock started before checking whether the job had finished, so every join reports a wait; a second helper added on an estimate instead of the measured wait
 
 7. Proof and measurement of a vector or threaded change
+- Inspect vectorization diagnostics and generated instructions for each shipped target. Check lane width, register reuse, spills, conversion overhead and scalar tails. Compare against the portable fallback on the same inputs, including the dispatch threshold.
 - Instructions counted on the calling thread only, so moved work reads as a cut; no count over every thread
 - A threaded change not timed against the old code at several core counts (all, one or two in between, and 1, pinned with `taskset` for example), so a one-core slowdown goes unseen
 - No test comparing every byte of the banded output with the one-thread output (where the contract is exact), over odd sizes and fewer rows than bands, with the destination pre-filled with noise (so an unwritten row shows); the test must force more than one band and fail if the banded path fell back to one thread (else it compares the one-thread code with itself); look for a record or a mutation test showing it fails on a planted fault (a band starting one row late), and name its absence once

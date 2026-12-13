@@ -42,6 +42,7 @@ Review the following:
 - Session or sticky-routing assumptions hiding incoherence until routing changes
 
 6. Bounds and resource behavior
+- Trace the expected mix of hot keys, one-off scans and oversized entries against the byte budget. Include keys, metadata and concurrent fills. Check that eviction releases backing storage and that saved work pays for lookups, misses and maintenance.
 - In-process maps used as caches with no eviction policy and no size bound (resource-review owns non-cache unbounded growth; a map used as a cache is owned here entirely, both its bound and its eviction)
 - Eviction policy mismatched to access pattern where it causes correctness-adjacent trouble (hot keys evicted, scans flushing the working set)
 - Serialized entries far larger than intended (whole objects cached where a field was needed), or value sizes exceeding the cache's item limit and silently never caching

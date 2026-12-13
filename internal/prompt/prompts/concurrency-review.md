@@ -62,6 +62,7 @@ Review the following:
 - Unbounded creation of threads, goroutines, or tasks without pooling or limits
 
 6. Synchronization primitives
+- Separate lock wait time from hold time under load. Before moving expensive work outside a lock, identify the protected invariant and revalidate any snapshot before publishing results.
 - Wrong primitive for the use case (mutex where rwlock would reduce contention, spinlock where mutex would avoid busy-waiting)
 - Lock scope too broad (holding lock during I/O or expensive computation)
 - Lock scope too narrow (releasing lock between related operations that need atomicity)
@@ -72,6 +73,7 @@ Review the following:
 - Lock-free algorithms implemented incorrectly (missing CAS loops, ABA problem)
 
 7. Message passing and channels
+- Trace a slow consumer through the worker pool, queue and any result reorder buffer. Bound outstanding bytes as well as job counts. Check that a stalled first item, cancellation or a failed batch cannot strand capacity, reorder visible effects or prevent backpressure reaching producers.
 - Unbounded channels or queues that grow without limit under load
 - Missing backpressure when producers outpace consumers
 - Channel sends that block indefinitely without timeout

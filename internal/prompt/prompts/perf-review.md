@@ -9,6 +9,7 @@ First decide if this review applies. It needs executable code with work per call
 Review the following:
 
 1. Algorithmic complexity
+- Trace repeated parsing, hashing, serialization and initialization across callers. Compare one indexed or incremental pass with repeated scans, including index construction, updates and storage.
 - Inefficient algorithms where better alternatives exist
 - Unnecessary O(n^2) or worse operations on potentially large datasets
 - Repeated computation that could be cached or memoized
@@ -26,6 +27,7 @@ Review the following:
 - Dynamic allocation (or free-and-realloc) after startup on a latency-sensitive path. Prefer memory reserved at init (arena, pool, static buffers) so latency and use-after-free stay predictable. (design-review owns whether the system was designed for static allocation)
 
 3. I/O and network
+- Count bytes copied, syscalls and round trips per completed request. Compare buffering, incremental reads, batching and asynchronous or zero-copy paths. Check buffer ownership through completion, short transfers, flush boundaries, atomicity, durability and ordering.
 - Unnecessary I/O: avoid redundant reads, writes, transfers, and round trips; batch or coalesce operations where possible
 - Sequential I/O that could be parallelized when it cannot be eliminated or batched
 - Missing connection pooling or reuse
@@ -96,18 +98,21 @@ Review the following:
 - Duplicate dependencies with overlapping functionality
 
 Instructions:
+- Before editing, trace representative workloads across subsystems. Audit independent paths read-only in parallel where possible. Rank by measured cost, frequency, growth, risk and implementation complexity. Prefer eliminating a whole stage to tuning its inner loop.
+- For an authorized profiling run, pair sampling with deterministic instruction counts and native counters where available. Compare self and inclusive costs, call counts, allocator and library frames, and time blocked on I/O or locks. Capture comparable before/after stacks as self-contained interactive SVG flamegraphs when supported. Keep raw captures out of source control.
+- For compute kernels, compare operations per byte with sustainable bandwidth and compute throughput using a roofline model. Check cache residency and dependent-load latency before attributing a gap to bandwidth.
+- State a measurable hypothesis against the baseline. Plan changes in dependency order, starting with shared algorithms and data structures, callers and redundant implementations, subsystem and target specializations, then tuning. Give independent changes disjoint ownership. Keep each permitted fix small and avoid speculative dependencies.
+- When runs are authorized, repeat identical measurements after each change. Reject gains within noise, unjustified complexity and regressions elsewhere. Use updated profiles to find the next limit. Stop when further gains lack evidence, exceed scope or violate project constraints.
+- Preserve defaults, API and ABI contracts, numerical guarantees, errors and safeguards. Check applicable project gates including formatting, lint, static analysis, warning-free builds, unit, integration, regression and conformance tests, leak and race checks, sanitizers, fuzzing, differential tests, platform and architecture builds, reproducibility, artifact checks, resource budgets and docs. Require bit-exact or byte-for-byte agreement where promised. Name unverified configurations. Never relax a gate for speed.
 - Fix order: unbounded growth (no pagination, no limit, accumulating without bound) > N+1 queries and repeated redundant work > hot-path allocations and compilation in loops > cold-path and at-scale-only issues.
 - In auto-fix mode fix only categorically safe wins with a verified call path: add pagination or query limits to an unbounded fetch, move regex/template compilation out of a loop, or eliminate an N+1 query. Do not rewrite data structures, introduce caching layers, or make speculative micro-optimizations in one pass.
 - If available, use: `hyperfine` (command benchmarks), `perf`/`flamegraph` (CPU profiles), `heaptrack`/`valgrind --tool=massif` (allocations), `bpftrace`. Never install tools. Unless the user's instruction asks for a run, start no benchmark, server or profiler run; read saved profiles and results the repository holds instead, and say what a run would settle. Running the repository's existing tests to verify an auto-fix is not such a run. Where the user asks for a run and a benchmark target exists, measure before and after; where none exists, fix only categorically safe wins (N+1 queries, unbounded growth, regex compiled in a loop, missing pagination) and skip anything whose benefit needs numbers to prove.
 - Prefer CPU time over wall time when measuring computational work, since wall time includes waiting and scheduling noise; also measure wall time when latency or I/O is the concern.
-- Focus on issues with measurable impact, not theoretical micro-optimizations.
 - When proposing a design-level performance change, sketch the four resources (network, disk, memory, CPU) times bandwidth and latency, and name which one the change buys. Sketches beat profiles in the design phase, which is when the 1000x wins are available.
-- Prioritize hot paths and frequently executed code over cold paths.
 - Size every scale claim against a number the repo states (documented request volume, CI timeouts, record counts in fixtures or migrations). Where the repo states none, say the threshold is unstated rather than inventing one.
 - Distinguish between issues that matter now and issues that will matter at scale.
 - Do not recommend premature optimization where clarity would be sacrificed.
 - Be specific about the expected impact of each finding.
-- If profiling data is available, use it to guide priorities.
 - Distinguish between:
   - confirmed performance issues (observable symptoms)
   - likely performance issues (based on code patterns)

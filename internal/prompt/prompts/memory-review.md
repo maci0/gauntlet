@@ -22,11 +22,14 @@ Review the following:
 - Measure elapsed time and, where available, cache misses and bandwidth on representative hardware. Distinguish lower traffic from lower memory footprint.
 
 3. Peak memory
+- Reconcile peak RSS with static storage, thread stacks, live and peak heap, mapped pages and the active working set. Attribute cumulative bytes and allocation counts to subsystems, functions and allocation sites. Where profiles lack precision, identify the smallest allocation counter that would separate competing causes.
+- Check whether peak space can stay bounded as input grows. Compare page faults, cache misses and bytes transferred at each working-set boundary. A smaller heap can still touch more pages.
 - Trace which allocations coexist during parsing, sorting, resizing, compression and serialization. Count simultaneous workers, queued batches and per-request scratch space.
 - Check whether a pipeline can stream, aggregate incrementally or process bounded chunks. Preserve ordering, backpressure and failure semantics, including whether partial output can escape.
 - Look for old and new representations held together across a phase boundary. Drop obsolete references before the next large allocation where the runtime permits.
 
 4. Retained storage and allocation churn
+- Defer storage for rare features until first use. Consider in-place updates or shared scratch for disjoint lifetimes only after checking aliases, concurrent readers, cancellation and partial failures.
 - Trace small views, closures and queued tasks that keep large backing stores live. Compare copying the surviving fragment with retaining the whole allocation.
 - Check capacity after a rare large input and references left in unused slots. Consider discarding oversized buffers or clearing stale references at reuse boundaries.
 - Find per-item temporaries, repeated concatenation and growth copies. Reserve from validated sizes or reuse bounded scratch space only when ownership is exclusive and no aliases escape. Account for memory held idle by pools.

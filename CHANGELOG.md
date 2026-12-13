@@ -38,6 +38,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Changed
+
+- Performance reviews now check scaling evidence, memory traffic, CPU profiles, I/O and worker limits, and distinguish measured gains from projections.
+
 ## 1.66.0
 
 ### Added
