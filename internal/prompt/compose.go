@@ -17,7 +17,6 @@ import (
 	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/normalize"
-	"github.com/rivo/uniseg"
 )
 
 //go:embed rules/*
@@ -328,20 +327,7 @@ const AppendInstructionMax = 4 << 10
 // holding half a character. The flag paths refuse outright instead, so
 // this cuts only what they never got to see.
 func capInstruction(s string) string {
-	if len(s) <= AppendInstructionMax {
-		return s
-	}
-	end := 0
-	rest := s
-	for len(rest) > 0 {
-		cluster, tail, _, _ := uniseg.FirstGraphemeClusterInString(rest, -1)
-		if end+len(cluster) > AppendInstructionMax {
-			break
-		}
-		end += len(cluster)
-		rest = tail
-	}
-	return s[:end]
+	return normalize.FirstClusterCap(s, AppendInstructionMax)
 }
 
 // PathsNamed is the subset of --paths entries the scope block names, in order,

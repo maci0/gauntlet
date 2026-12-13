@@ -567,6 +567,27 @@ func clipRunes(s string, max int, asciiPrefix bool) string {
 	return s
 }
 
+// FirstClusterCap cuts s to at most max bytes on a grapheme boundary,
+// returning the longest whole-cluster prefix that fits. Unlike Clip it
+// measures bytes, not code points, so a caller bounding a token bill
+// keeps its byte unit without importing the grapheme library itself.
+func FirstClusterCap(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	end := 0
+	rest := s
+	for len(rest) > 0 {
+		cluster, tail, _, _ := uniseg.FirstGraphemeClusterInString(rest, -1)
+		if end+len(cluster) > max {
+			break
+		}
+		end += len(cluster)
+		rest = tail
+	}
+	return s[:end]
+}
+
 // printableASCIIPrefix reports whether the first n bytes of s (all of s
 // when it is shorter) are printable ASCII, 0x20 through 0x7e.
 func printableASCIIPrefix(s string, n int) bool {
