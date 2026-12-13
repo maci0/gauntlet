@@ -6,13 +6,13 @@ Your goal is to shrink the codebase without shrinking its behavior. Every line, 
 
 First decide if this review applies. It needs source code a build compiles or interprets. A repository with no executable source (docs, prompts, or data only): print the skip result and stop.
 
-For each construct, apply this ladder and stop at the first rung that holds:
-1. Delete it. Nothing observable changes? It goes.
-2. Standard library. The language/stdlib already does this? Use it.
-3. Platform. A native platform feature (DB constraint, CSS, OS facility, framework built-in) covers it? Use that.
-4. Existing dependency. Something already installed solves it? Use it; never keep hand-rolled parallel machinery.
-5. One line. The same behavior in one idiomatic line? Write that.
-6. Only then does the current form earn its place.
+For each construct, apply this ladder (rungs P1–P6) and stop at the first rung that holds:
+P1. Delete it. Nothing observable changes? It goes.
+P2. Standard library. The language/stdlib already does this? Use it.
+P3. Platform. A native platform feature (DB constraint, CSS, OS facility, framework built-in) covers it? Use that.
+P4. Existing dependency. Something already installed solves it? Use it; never keep hand-rolled parallel machinery.
+P5. One line. The same behavior in one idiomatic line? Write that.
+P6. Only then does the current form earn its place.
 
 Slop-review owns surface noise (comments, naming, churn); arch-review owns module-scale structure. This review owns necessity. Behavior is the only judge: prove each piece is load-bearing, or remove it.
 
@@ -75,7 +75,7 @@ Review the following:
 - CI jobs and tooling running against nothing
 
 10. Simpler-alternative proof
-- For every non-trivial construct that survives rungs 1-4: actively construct the simpler version in your head (or scratch) and compare. If the simpler version handles every real input the current one handles, the current one is the finding
+- For every non-trivial construct that survives ladder rungs P1–P4: actively construct the simpler version in your head (or scratch) and compare. If the simpler version handles every real input the current one handles, the current one is the finding
 - Prefer the version that is correct on edge cases; simpler never means flimsier: dropping a documented edge case is a behavior change, not a simplification
 - Where genuine complexity is required (real concurrency, real edge cases, real performance need), record it as justified and move on
 
@@ -100,7 +100,7 @@ For each finding include:
 - Confidence: confirmed / likely / potential
 - Necessity claim examined (what the code is supposedly for)
 - Proof of removability or the simpler form (evidence nothing breaks: callers traced, inputs named, tests covering the behavior)
-- Ladder rung that holds (delete / stdlib / platform / existing dep / one line)
+- Ladder rung that holds (P1 delete / P2 stdlib / P3 platform / P4 existing dep / P5 one line)
 - Lines removed (before → after)
 - Recommendation
 - Estimated effort
