@@ -150,8 +150,13 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 	// see, so the failure is reported rather than dropped. The read is
 	// capped: an exclude file belongs in a repository that does not ship one,
 	// and an oversized one is not read whole to look for two short strings.
+	// The cap therefore bounds only what the head read answers; past it the
+	// tail is streamed in bounded chunks (below), so an oversize file whose
+	// entries already sit past the cap is not misread as missing them on
+	// every run and appended to again each time.
 	var text string
 	var readErr error
+	var oversize map[string]bool
 	if f, fi, err := safefile.OpenRead(path); err == nil {
 		if fi.Size() <= maxExcludeBytes {
 			body, readErr := io.ReadAll(io.LimitReader(f, maxExcludeBytes))
@@ -163,7 +168,14 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 			}
 			text = string(body)
 		} else {
-			_ = f.Close()
+			present, serr := excludedInTail(f, wantedEntries())
+			if cerr := f.Close(); serr == nil {
+				serr = cerr
+			}
+			if serr != nil {
+				return fmt.Errorf("cannot read git exclude file %s: %w", path, serr)
+			}
+			oversize = present
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("cannot read git exclude file %s: %w", path, err)
@@ -171,8 +183,11 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 		readErr = err
 	}
 	var missing []string
-	wanted := []string{"/" + worktreeRoot + "/", "/" + LockName}
+	wanted := wantedEntries()
 	present := excludedEntries(text, wanted...)
+	for entry := range oversize {
+		present[entry] = true
+	}
 	for _, entry := range wanted {
 		if !present[entry] {
 			missing = append(missing, entry)
@@ -192,7 +207,13 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 		return err
 	}
 	prefix := ""
-	if len(text) > 0 && !strings.HasSuffix(text, "\n") {
+	if oversize != nil {
+		// The tail scan streams and does not retain the file's last
+		// byte; appending straight after a final line without its
+		// newline would weld the header onto that line, where git reads
+		// neither. The newline is cheap and always safe.
+		prefix = "\n"
+	} else if len(text) > 0 && !strings.HasSuffix(text, "\n") {
 		prefix = "\n"
 	}
 	_, writeErr := fmt.Fprintf(f, "%s# gauntlet's own scratch: per-review worktrees and the run lock\n%s\n",
@@ -258,6 +279,99 @@ func lockExclude(path string) (func(), error) {
 		_ = syscall.Flock(fd, syscall.LOCK_UN)
 		_ = syscall.Close(fd)
 	}, nil
+}
+
+// wantedEntries is the pair this run needs excluded, in append order.
+func wantedEntries() []string {
+	return []string{"/" + worktreeRoot + "/", "/" + LockName}
+}
+
+// excludedInTail reports which of wanted appear as whole lines anywhere in
+// f, streaming so an oversize exclude costs bounded memory rather than a
+// whole-file read. A line is assembled only until it can no longer be a
+// wanted entry: past the longest wanted length plus comment/space room a
+// line is skipped to its newline unread. Caller holds the exclude lock, so
+// the file cannot change mid-scan.
+func excludedInTail(f io.Reader, wanted []string) (map[string]bool, error) {
+	present := make(map[string]bool, len(wanted))
+	maxLine := 0
+	for _, w := range wanted {
+		if len(w) > maxLine {
+			maxLine = len(w)
+		}
+	}
+	// A wanted line may carry a trailing comment and surrounding space;
+	// only a line longer than wanted plus that room can never match.
+	maxLine += 64
+	buf := make([]byte, 32<<10)
+	var line []byte
+	skipping := false
+	feed := func(chunk []byte) {
+		for len(chunk) > 0 {
+			if skipping {
+				i := bytes.IndexByte(chunk, '\n')
+				if i < 0 {
+					return
+				}
+				chunk = chunk[i+1:]
+				skipping = false
+				line = line[:0]
+				continue
+			}
+			i := bytes.IndexByte(chunk, '\n')
+			if i < 0 {
+				if len(line)+len(chunk) > maxLine {
+					skipping = true
+					line = line[:0]
+					return
+				}
+				line = append(line, chunk...)
+				return
+			}
+			seg := chunk[:i]
+			if len(line)+len(seg) <= maxLine {
+				line = append(line, seg...)
+				if entry := excludeLineEntry(line); slices.Contains(wanted, entry) {
+					present[entry] = true
+				}
+			}
+			line = line[:0]
+			chunk = chunk[i+1:]
+			if len(present) == len(wanted) {
+				return
+			}
+		}
+	}
+	for len(present) < len(wanted) {
+		n, err := f.Read(buf)
+		if n > 0 {
+			feed(buf[:n])
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !skipping && len(line) > 0 && len(line) <= maxLine {
+		if entry := excludeLineEntry(line); slices.Contains(wanted, entry) {
+			present[entry] = true
+		}
+	}
+	return present, nil
+}
+
+// excludeLineEntry folds one raw line to the entry git applies, the same
+// trim excludedEntries does: trailing CR, trailing comment, surrounding
+// space.
+func excludeLineEntry(line []byte) string {
+	s := string(line)
+	s = strings.TrimRight(s, "\r")
+	if i := strings.IndexByte(s, '#'); i >= 0 {
+		s = s[:i]
+	}
+	return strings.TrimSpace(s)
 }
 
 // excludedEntries reports which of wanted an exclude file already applies.
