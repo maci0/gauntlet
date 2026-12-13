@@ -1438,6 +1438,21 @@ func TestComposeCapsAppendInstruction(t *testing.T) {
 	}
 }
 
+// The byte cap must not split a grapheme cluster: at 4 KiB the repeated
+// "e + combining acute" (3 bytes) keeps 1365 whole clusters; backing
+// off only to a rune boundary kept one bare "e" whose mark fell past
+// the cut, valid UTF-8 holding half a character.
+func TestComposeCapsAppendInstructionOnGraphemeBoundary(t *testing.T) {
+	got := Compose("body", time.Minute, "sec-review", false, Tools{}, nil,
+		strings.Repeat("e\u0301", 2000))
+	if n := strings.Count(got, "\u0301"); n != 1365 {
+		t.Fatalf("kept %d combining marks, want 1365 whole clusters at the cap", n)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatal("capped prompt is not valid UTF-8")
+	}
+}
+
 func TestComposeNamesTheToolsThisMachineHas(t *testing.T) {
 	got := Compose("body", time.Minute, "sec-review", false,
 		Tools{Have: []string{"rg", "semgrep"}, Missing: []string{"gitleaks"}}, nil, "")

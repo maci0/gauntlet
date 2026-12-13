@@ -281,18 +281,38 @@
   // Best-effort Unicode fold for the review filter: strip combining marks
   // after NFD decomposition, then case-fold. Covers accented Latin names;
   // scripts without decomposition still match byte-for-byte after folding.
+  // The mark class is every Mn rune, as the Go SearchFold strips, not only
+  // the Latin block: "a" plus U+20D0 (or a Hebrew point, a kana voicing
+  // mark) decomposed and searched as "a" in the picker but not here. An
+  // engine too old for property escapes rejects the literal at parse
+  // time, so the class is built by RegExp and the Latin range stands when
+  // the constructor refuses it.
+  var MARK_RE = null;
+  try {
+    MARK_RE = new RegExp("\\p{Mn}", "gu");
+  } catch {
+    MARK_RE = /[\u0300-\u036f]/g;
+  }
   function fold(value) {
     var s = String(value == null ? "" : value);
     try {
-      s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      MARK_RE.lastIndex = 0;
+      s = s.normalize("NFD").replace(MARK_RE, "");
     } catch {
       /* normalize unavailable: filter on the raw string */
     }
     // One fold, spelled the way the Go SearchFold spells it on the
     // dashboard and in `gauntlet pick`: final sigma searches as sigma.
     // toLowerCase maps Σ->σ but leaves ς, so "ΟΣ" found the review and
-    // "ος" did not, though they are one word.
-    return s.toLowerCase().replace(/ς/g, "σ");
+    // "ος" did not, though they are one word. The long s and the micro
+    // sign fold the same way there (Go folds by SimpleFold orbit):
+    // toLowerCase leaves ſ and µ standing apart from s and μ, so a
+    // name spelled with either was unfindable by its ordinary spelling.
+    return s
+      .toLowerCase()
+      .replace(/ς/g, "σ")
+      .replace(/ſ/g, "s")
+      .replace(/µ/g, "μ");
   }
 
   // Truncate by grapheme cluster, not UTF-16 code unit or code point:

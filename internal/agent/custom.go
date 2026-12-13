@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
@@ -645,9 +646,14 @@ const maxCustomFileBytes = 4 << 20
 
 // decodeDefinitionsBytes strict-decodes data as a JSON object, naming
 // path in every error. A JSON null is refused with the same sentence for
-// every caller.
+// every caller. A leading BOM declares the encoding and is honored, as
+// prompt decoding honors it: UTF-8 strips, UTF-16LE/BE decodes (paired
+// surrogates combined, an unpaired half or a dangling byte U+FFFD, which
+// the strict decoder then refuses as JSON). Without this a definitions
+// file saved UTF-16 by a Windows editor reached the decoder as
+// interleaved NULs and was refused as broken JSON.
 func decodeDefinitionsBytes[T any](data []byte, path string) (map[string]T, error) {
-	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	data = decodeBOM(data)
 	var defs map[string]T
 	if err := unmarshalStrict(data, &defs); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -656,6 +662,41 @@ func decodeDefinitionsBytes[T any](data []byte, path string) (map[string]T, erro
 		return nil, fmt.Errorf("%s: agent definitions must be a JSON object, not null", path)
 	}
 	return defs, nil
+}
+
+// decodeBOM returns data in UTF-8: a UTF-8 BOM stripped, a UTF-16LE/BE
+// BOM decoded with the standard library, anything else unchanged.
+func decodeBOM(data []byte) []byte {
+	switch {
+	case bytes.HasPrefix(data, []byte{0xff, 0xfe}):
+		return []byte(decodeUTF16(data[2:], false))
+	case bytes.HasPrefix(data, []byte{0xfe, 0xff}):
+		return []byte(decodeUTF16(data[2:], true))
+	default:
+		return bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	}
+}
+
+// decodeUTF16 decodes UTF-16 code units; a dangling trailing byte becomes
+// U+FFFD, as utf16.Decode already turns an unpaired half into it.
+func decodeUTF16(b []byte, bigEndian bool) string {
+	n := len(b) / 2
+	if n == 0 {
+		return ""
+	}
+	u := make([]uint16, 0, n)
+	for i := 0; i+1 < len(b); i += 2 {
+		if bigEndian {
+			u = append(u, uint16(b[i])<<8|uint16(b[i+1]))
+		} else {
+			u = append(u, uint16(b[i])|uint16(b[i+1])<<8)
+		}
+	}
+	text := string(utf16.Decode(u))
+	if len(b)%2 == 1 {
+		text += "\ufffd"
+	}
+	return text
 }
 
 // decodeDefinitionsFile reads path and strict-decodes it as a JSON object,

@@ -17,6 +17,7 @@ import (
 	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/normalize"
+	"github.com/rivo/uniseg"
 )
 
 //go:embed rules/*
@@ -320,19 +321,27 @@ const AppendInstructionMax = 4 << 10
 // AppendInstructionMax, but Compose is also reachable with a Config built in
 // code (runner.Config.AppendInstruction), where nothing checks: the text is
 // pasted into every review prompt, so an uncapped value is a prompt and a
-// token bill with no end on a path no flag ever saw. Truncated at the cap,
-// backed off to a rune boundary so the cut cannot land inside a multi-byte
-// encoding; the flag paths refuse outright instead, so this cuts only what
-// they never got to see.
+// token bill with no end on a path no flag ever saw. Truncated at the cap
+// on a grapheme boundary, so the cut cannot land inside a multi-byte
+// encoding or split a cluster (a base letter from its combining mark, a
+// ZWJ sequence): backing off only to a rune boundary keeps valid UTF-8
+// holding half a character. The flag paths refuse outright instead, so
+// this cuts only what they never got to see.
 func capInstruction(s string) string {
 	if len(s) <= AppendInstructionMax {
 		return s
 	}
-	s = s[:AppendInstructionMax]
-	for len(s) > 0 && !utf8.ValidString(s) {
-		s = s[:len(s)-1]
+	end := 0
+	rest := s
+	for len(rest) > 0 {
+		cluster, tail, _, _ := uniseg.FirstGraphemeClusterInString(rest, -1)
+		if end+len(cluster) > AppendInstructionMax {
+			break
+		}
+		end += len(cluster)
+		rest = tail
 	}
-	return s
+	return s[:end]
 }
 
 // PathsNamed is the subset of --paths entries the scope block names, in order,

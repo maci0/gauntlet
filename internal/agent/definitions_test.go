@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 // DefinitionsOnDisk answers "did this copy carry its definitions", which
@@ -96,5 +97,48 @@ func TestDefinitionsOnDiskIgnoresALeadingByteOrderMark(t *testing.T) {
 	}
 	if got != 1 {
 		t.Errorf("a file with a leading byte order mark counted %d definitions, want 1", got)
+	}
+}
+
+// A UTF-16 BOM declares its encoding the same way, so the loader decodes
+// it: a definitions file saved by a Windows editor (UTF-16LE is
+// Notepad's default) reached the JSON decoder as interleaved NULs and
+// was refused as broken JSON, the same failure prompt decoding already
+// prevents for review files.
+func TestDefinitionsOnDiskDecodesUTF16ByteOrderMark(t *testing.T) {
+	const body = `{"pioné":{"argv":["pione","-p","{prompt}"]}}`
+	encode := func(bigEndian bool) []byte {
+		bom := []byte{0xff, 0xfe}
+		if bigEndian {
+			bom = []byte{0xfe, 0xff}
+		}
+		out := append([]byte{}, bom...)
+		for _, c := range utf16.Encode([]rune(body)) {
+			if bigEndian {
+				out = append(out, byte(c>>8), byte(c))
+			} else {
+				out = append(out, byte(c), byte(c>>8))
+			}
+		}
+		return out
+	}
+	for _, bigEndian := range []bool{false, true} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "agents.json")
+		if err := os.WriteFile(path, encode(bigEndian), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := DefinitionsOnDisk(path)
+		if err != nil {
+			t.Fatalf("bigEndian=%v: %v", bigEndian, err)
+		}
+		if got != 1 {
+			t.Errorf("bigEndian=%v: a UTF-16 file counted %d definitions, want 1", bigEndian, got)
+		}
+	}
+	// An unpaired surrogate decodes to U+FFFD, which strict JSON refuses:
+	// never a lone half handed to the decoder.
+	if _, err := decodeDefinitionsBytes[Custom]([]byte{0xff, 0xfe, 0x00, 0xd8}, "agents.json"); err == nil {
+		t.Error("a lone UTF-16 surrogate decoded without an error")
 	}
 }
