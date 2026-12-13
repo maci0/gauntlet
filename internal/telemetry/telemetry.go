@@ -697,6 +697,36 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 			t.endReview(o, ev)
 		case runner.EvMerge, runner.EvPullRequest, runner.EvCommit:
 			t.downstream(ev)
+		case runner.EvLoopEnd:
+			// A loop's reviews have all ended by its loop_end; any open
+			// entry left for that loop is an attempt whose end never
+			// arrived (a panic unwinding past publishReviewEnd, a
+			// cancelled launch). Drop it and settle inFlight, or one
+			// orphan pins the gauge and the map entry for the life of
+			// the process, accumulating one per orphaned attempt.
+			dropped := 0
+			for k := range t.open {
+				if k.base.loop == ev.Loop {
+					delete(t.open, k)
+					dropped++
+				}
+			}
+			if dropped > 0 {
+				t.mu.Lock()
+				t.inFlight = max(t.inFlight-int64(dropped), 0)
+				t.mu.Unlock()
+			}
+		case runner.EvRunEnd:
+			// The run is over: nothing remains in flight, whatever end
+			// events were lost on the way. Clear the registry so a
+			// reused Telemetry (web server, hot reload) starts clean.
+			dropped := int64(len(t.open))
+			clear(t.open)
+			if dropped > 0 {
+				t.mu.Lock()
+				t.inFlight = max(t.inFlight-dropped, 0)
+				t.mu.Unlock()
+			}
 		}
 	}
 }
