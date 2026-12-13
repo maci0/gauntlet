@@ -199,6 +199,40 @@
     return fmtCount(n);
   }
 
+  // Plural category from the browser's rules, beside the count above:
+  // a binary n === 1 pick calls every non-1 count one form, but Russian,
+  // Polish, and Arabic split few/many (Arabic also zero/two) and Japanese
+  // has only other. Choose the English singular/plural pair by the
+  // reported category; no PluralRules falls back to the binary pick.
+  var pluralRules = null;
+  try {
+    pluralRules = new Intl.PluralRules();
+  } catch {
+    pluralRules = null;
+  }
+  function pluralCategory(n) {
+    if (!pluralRules) {
+      return n === 1 ? "one" : "other";
+    }
+    try {
+      return pluralRules.select(n);
+    } catch {
+      return n === 1 ? "one" : "other";
+    }
+  }
+  // Two-digit field through the browser-locale formatter, so an elapsed
+  // clock shows the reader's digits (05 in Arabic-Indic digits, grouped
+  // hours in `fmtCount`) instead of ASCII padding beside them.
+  var pad2Format = null;
+  try {
+    pad2Format = new Intl.NumberFormat(undefined, { minimumIntegerDigits: 2 });
+  } catch {
+    pad2Format = null;
+  }
+  function fmtPad2(n) {
+    return pad2Format ? pad2Format.format(n) : (n < 10 ? "0" : "") + n;
+  }
+
   // A role="switch" checkbox must carry aria-checked in step with its
   // checked state; the native state alone is not exposed on the switch
   // role in every browser, so a screen reader announces no on/off (4.1.2).
@@ -563,7 +597,8 @@
     }
     if (infoWarnings) {
       parts.push(
-        fmtCount(infoWarnings) + (infoWarnings === 1 ? " config warning" : " config warnings"),
+        fmtCount(infoWarnings) +
+          (pluralCategory(infoWarnings) === "one" ? " config warning" : " config warnings"),
       );
     }
     setText(configInfoEl, parts.join(", "));
@@ -1033,11 +1068,14 @@
     railOptionsEl.textContent = off ? `${fmtCount(off)} off` : "";
     railOptionsEl.parentElement.setAttribute(
       "aria-label",
-      off ? `Options, ${fmtCount(off)} ${off === 1 ? "safeguard" : "safeguards"} off` : "Options",
+      off
+        ? `Options, ${fmtCount(off)} ${pluralCategory(off) === "one" ? "safeguard" : "safeguards"} off`
+        : "Options",
     );
     railOptionsEl.classList.toggle("warn", off > 0);
     railOptionsEl.title = off
-      ? fmtCount(off) + (off === 1 ? " safeguard is off" : " safeguards are off")
+      ? fmtCount(off) +
+        (pluralCategory(off) === "one" ? " safeguard is off" : " safeguards are off")
       : "";
   }
 
@@ -1512,14 +1550,14 @@
             (on === total ? `all ${fmtCount(total)}` : `${fmtCount(on)} of ${fmtCount(total)}`) +
             " reviews",
       agents: included
-        ? fmtCount(included) + (included === 1 ? " agent" : " agents")
+        ? fmtCount(included) + (pluralCategory(included) === "one" ? " agent" : " agents")
         : "auto-detected agents",
       pace:
         (jobs > 1 ? `${fmtCount(jobs)} at a time` : "one at a time") +
         (onceEl.checked
           ? ""
           : loops > 0
-            ? `, ${fmtCount(loops)}${loops === 1 ? " pass" : " passes"}`
+            ? `, ${fmtCount(loops)}${pluralCategory(loops) === "one" ? " pass" : " passes"}`
             : ", repeating until stopped"),
       changes: stackedEl.checked
         ? "Each review that changes something opens a stacked pull request."
@@ -1821,7 +1859,7 @@
     suggestStatusEl.textContent =
       "Selected " +
       matched +
-      (matched === 1 ? " suggested review" : " suggested reviews") +
+      (pluralCategory(matched) === "one" ? " suggested review" : " suggested reviews") +
       " and cleared the rest.";
   }
 
@@ -1899,10 +1937,7 @@
     var h = Math.floor(s / 3600);
     var m = Math.floor((s % 3600) / 60);
     var sec = s % 60;
-    function p(n) {
-      return (n < 10 ? "0" : "") + n;
-    }
-    return h > 0 ? `${fmtCount(h)}:${p(m)}:${p(sec)}` : `${p(m)}:${p(sec)}`;
+    return h > 0 ? `${fmtCount(h)}:${fmtPad2(m)}:${fmtPad2(sec)}` : `${fmtPad2(m)}:${fmtPad2(sec)}`;
   }
 
   function liveLaneKey(ev) {
@@ -2654,7 +2689,8 @@
 
     var progress = t.of ? `${fmtCount(t.done)} of ${fmtCount(t.of)}` : fmtCount(t.done);
     liveTitleEl.textContent =
-      progress + (t.done === 1 && !t.of ? " review finished" : " reviews finished");
+      progress +
+      (pluralCategory(t.done) === "one" && !t.of ? " review finished" : " reviews finished");
     liveMeterEl.hidden = !t.of;
     if (t.of) {
       liveMeterEl.setAttribute("aria-valuemax", String(t.of));

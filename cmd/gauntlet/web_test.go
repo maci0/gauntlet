@@ -1105,7 +1105,19 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		"lane.rate > 0 ? fmtCount(lane.rate)",
 		"` ×${fmtCount(rev.runs)}`",
 		"` (x${fmtCount(line.repeat)})`",
-		"`${fmtCount(h)}:${p(m)}:${p(sec)}`",
+		// Plural and elapsed fields follow the browser locale too: the
+		// counts above group, so the singular/plural pick and the elapsed
+		// digits must not stay binary/ASCII beside them.
+		"new Intl.PluralRules()",
+		`pluralCategory(infoWarnings) === "one"`,
+		`pluralCategory(off) === "one"`,
+		`pluralCategory(included) === "one"`,
+		`pluralCategory(loops) === "one"`,
+		`pluralCategory(matched) === "one"`,
+		`pluralCategory(t.done) === "one"`,
+		"new Intl.NumberFormat(undefined, { minimumIntegerDigits: 2 })",
+		"`${fmtCount(h)}:${fmtPad2(m)}:${fmtPad2(sec)}`",
+		"`${fmtPad2(m)}:${fmtPad2(sec)}`",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lost %q: review names, counts, and sentence starts must use the browser locale", want)
@@ -1124,6 +1136,14 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		"`Maximum ${currentCpus} (CPUs).`",
 		"`${h}:${p(m)}:${p(sec)}`",
 		"tabName.toLowerCase()",
+		"infoWarnings === 1 ?",
+		"off === 1 ? \"safeguard\"",
+		"off === 1 ? \" safeguard is off\"",
+		"included === 1 ?",
+		"loops === 1 ?",
+		"matched === 1 ?",
+		"t.done === 1 && !t.of ?",
+		"function p(n) {",
 	} {
 		if strings.Contains(string(js), bad) {
 			t.Errorf("app.js still uses %q: byte order, a hard-coded locale, or a split surrogate pair", bad)
