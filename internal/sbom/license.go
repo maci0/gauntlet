@@ -54,6 +54,7 @@ var goListEnv = []string{
 	"GONOPROXY=",
 	"GONOSUMDB=",
 	"GOINSECURE=",
+	"GOVCS=*:off",
 	"GOWORK=off",
 	"GOTOOLCHAIN=local",
 	// The two that relocate the lookup itself, closed the way the Makefile

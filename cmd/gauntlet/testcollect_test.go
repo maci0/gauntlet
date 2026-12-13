@@ -520,7 +520,7 @@ func collectListEnv(c collectContext) []string {
 		switch key {
 		case "GOFLAGS", "GOWORK", "GOTOOLCHAIN", "GOENV", "GOOS", "GOARCH",
 			"GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFIPS140", "CGO_ENABLED",
-			"GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE":
+			"GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE", "GOVCS":
 			continue
 		}
 		env = append(env, e)
@@ -534,6 +534,6 @@ func collectListEnv(c collectContext) []string {
 		"GOOS="+c.goos, "GOARCH="+c.arch, "GOAMD64=v1", "GOARM64=v8.0", "GOEXPERIMENT=", "GOFIPS140=off",
 		"CGO_ENABLED="+cgo,
 		"GOPROXY=https://proxy.golang.org", "GOSUMDB=sum.golang.org",
-		"GOPRIVATE=", "GONOPROXY=", "GONOSUMDB=", "GOINSECURE=",
+		"GOPRIVATE=", "GONOPROXY=", "GONOSUMDB=", "GOINSECURE=", "GOVCS=*:off",
 	)
 }

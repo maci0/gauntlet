@@ -123,6 +123,11 @@ override GONOSUMDB :=
 export GONOSUMDB
 override GOINSECURE :=
 export GOINSECURE
+# GOVCS is the one download knob left ambient: `*:off` refuses every direct
+# version-control fetch, so a module the proxy cannot serve fails rather
+# than running git, hg, fossil, or svn from a server against this tree.
+override GOVCS := *:off
+export GOVCS
 override GOAMD64 := v1
 export GOAMD64
 override GOARM64 := v8.0
@@ -1038,7 +1043,7 @@ staticcheck: ## run every staticcheck check under $(TAGS)
 			exit 1; \
 		fi; \
 		rm -f "$$probe"
-	env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=local GOFLAGS= GO111MODULE=on GOROOT=$(GO111MODULE_PINNED_GOROOT) GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -checks=all $(GOTAGS) ./...
+	env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=local GOFLAGS= GO111MODULE=on GOROOT=$(GO111MODULE_PINNED_GOROOT) GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOVCS='*:off' GOEXPERIMENT= GOFIPS140=off $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -checks=all $(GOTAGS) ./...
 
 # go.mod carries the supply chain and go.sum the hashes, and nothing else
 # reads either: -mod=readonly stops a build from rewriting them, and the
@@ -1429,7 +1434,7 @@ vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs
 			exit 1; \
 		fi; \
 		rm -f "$$probe"
-	env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=local GOFLAGS= GO111MODULE=on GOROOT=$(GO111MODULE_PINNED_GOROOT) GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(GOTAGS) ./...
+	env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=local GOFLAGS= GO111MODULE=on GOROOT=$(GO111MODULE_PINNED_GOROOT) GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOVCS='*:off' GOEXPERIMENT= GOFIPS140=off $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(GOTAGS) ./...
 
 # The published site is the one deploy this tree ships, and it had no
 # make target at all: a maintainer ran an unpinned wrangler from PATH with

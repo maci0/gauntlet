@@ -66,6 +66,7 @@ func inventoryBinary(t *testing.T, pkg, name string) string {
 		"GONOPROXY=",
 		"GONOSUMDB=",
 		"GOINSECURE=",
+		"GOVCS=*:off",
 		"GOAMD64=v1",
 		"GOARM64=v8.0",
 		"GOEXPERIMENT=",

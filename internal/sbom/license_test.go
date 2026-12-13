@@ -215,6 +215,7 @@ func TestModuleDirsIgnoresAmbientModuleSettings(t *testing.T) {
 	t.Setenv("GOPRIVATE", "*")
 	t.Setenv("GONOSUMDB", "*")
 	t.Setenv("GOINSECURE", "*")
+	t.Setenv("GOVCS", "*:all")
 	t.Setenv("GO111MODULE", "off")
 	t.Setenv("GOROOT", "/nonexistent")
 	t.Setenv("GOEXPERIMENT", "nocoverageredesign")

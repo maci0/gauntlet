@@ -138,6 +138,7 @@ func buildGauntletBinary(t *testing.T) {
 		"GONOPROXY=",
 		"GONOSUMDB=",
 		"GOINSECURE=",
+		"GOVCS=*:off",
 		"GOAMD64=v1",
 		"GOARM64=v8.0",
 		"GOEXPERIMENT=",
