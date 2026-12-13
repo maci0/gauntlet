@@ -102,10 +102,21 @@ func textKey(k string) bool {
 }
 
 // containsThinkingWord reports whether s names a reasoning stream:
-// 'thinking' or 'reasoning', already lower-cased by lowerKey. One scan
-// when 'thinking' hits (the common name); two only on a miss.
+// 'thinking' or 'reasoning', already lower-cased by lowerKey. Both words end
+// with 'g' (and contain no earlier 'g'), so scanning from index 7 for 'g'
+// rejects short and non-matching strings without calling strings.Index.
 func containsThinkingWord(s string) bool {
-	return strings.Contains(s, "thinking") || strings.Contains(s, "reasoning")
+	if len(s) < 8 {
+		return false
+	}
+	for i := 7; i < len(s); i++ {
+		if s[i] == 'g' {
+			if s[i-7:i+1] == "thinking" || (i >= 8 && s[i-8:i+1] == "reasoning") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // thinkingTextKey reports whether a string value under k is reasoning output.
@@ -134,17 +145,105 @@ const (
 	keyUsageTotal
 )
 
-// validKeyLenMask marks the exact lengths recognized by classifyLowerKey:
-// 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 20, 23.
-const validKeyLenMask uint32 = 1<<4 | 1<<5 | 1<<6 | 1<<7 | 1<<8 | 1<<9 |
-	1<<11 | 1<<12 | 1<<13 | 1<<14 | 1<<15 | 1<<16 | 1<<17 | 1<<18 |
+// validLongKeyLenMask marks the lengths >= 11 recognized by classifyLowerKey:
+// 11, 12, 13, 14, 15, 16, 17, 18, 20, 23.
+const validLongKeyLenMask uint32 = 1<<11 | 1<<12 | 1<<13 | 1<<14 | 1<<15 | 1<<16 | 1<<17 | 1<<18 |
 	1<<20 | 1<<23
+
+// validLongFirstByteMask marks the ASCII letters (lowercased, offset from 'a')
+// that can start a recognized key of length >= 11: c, o, r, t.
+const validLongFirstByteMask uint32 = 1<<('c'-'a') | 1<<('o'-'a') | 1<<('r'-'a') | 1<<('t'-'a')
+
+const (
+	key4Type = uint32('t') | uint32('y')<<8 | uint32('p')<<16 | uint32('e')<<24
+	key4Kind = uint32('k') | uint32('i')<<8 | uint32('n')<<16 | uint32('d')<<24
+	key4Role = uint32('r') | uint32('o')<<8 | uint32('l')<<16 | uint32('e')<<24
+	key4Text = uint32('t') | uint32('e')<<8 | uint32('x')<<16 | uint32('t')<<24
+	key4Delt = uint32('d') | uint32('e')<<8 | uint32('l')<<16 | uint32('t')<<24
+	key4Outp = uint32('o') | uint32('u')<<8 | uint32('t')<<16 | uint32('p')<<24
+	key2Ut   = uint16('u') | uint16('t')<<8
+	key4Cont = uint32('c') | uint32('o')<<8 | uint32('n')<<16 | uint32('t')<<24
+	key4Tent = uint32('t') | uint32('e')<<8 | uint32('n')<<16 | uint32('t')<<24
+	key4Mess = uint32('m') | uint32('e')<<8 | uint32('s')<<16 | uint32('s')<<24
+	key4Sage = uint32('s') | uint32('a')<<8 | uint32('g')<<16 | uint32('e')<<24
+	key4Thou = uint32('t') | uint32('h')<<8 | uint32('o')<<16 | uint32('u')<<24
+	key4Ught = uint32('u') | uint32('g')<<8 | uint32('h')<<16 | uint32('t')<<24
+
+	key8Thinking = uint64('t') | uint64('h')<<8 | uint64('i')<<16 | uint64('n')<<24 |
+		uint64('k')<<32 | uint64('i')<<40 | uint64('n')<<48 | uint64('g')<<56
+	key8Reasonin = uint64('r') | uint64('e')<<8 | uint64('a')<<16 | uint64('s')<<24 |
+		uint64('o')<<32 | uint64('n')<<40 | uint64('i')<<48 | uint64('n')<<56
+)
 
 func classifyKeyBytes(raw []byte) keyKind {
 	n := len(raw)
-	if n > 23 || validKeyLenMask&(1<<uint(n)) == 0 {
+	switch n {
+	case 4:
+		switch binary.LittleEndian.Uint32(raw) | 0x20202020 {
+		case key4Type:
+			return keyType
+		case key4Kind:
+			return keyKindField
+		case key4Role:
+			return keyRole
+		case key4Text:
+			return keyText
+		}
+		return keyOther
+	case 5:
+		if binary.LittleEndian.Uint32(raw)|0x20202020 == key4Delt && raw[4]|0x20 == 'a' {
+			return keyText
+		}
+		return keyOther
+	case 6:
+		if binary.LittleEndian.Uint32(raw)|0x20202020 == key4Outp && binary.LittleEndian.Uint16(raw[4:])|0x2020 == key2Ut {
+			return keyUsageOutput
+		}
+		return keyOther
+	case 7:
+		lo4 := binary.LittleEndian.Uint32(raw) | 0x20202020
+		hi4 := binary.LittleEndian.Uint32(raw[3:]) | 0x20202020
+		switch lo4 {
+		case key4Cont:
+			if hi4 == key4Tent {
+				return keyText
+			}
+		case key4Mess:
+			if hi4 == key4Sage {
+				return keyText
+			}
+		case key4Thou:
+			if hi4 == key4Ught {
+				return keyThinkingText
+			}
+		}
+		return keyOther
+	case 8:
+		if binary.LittleEndian.Uint64(raw)|0x2020202020202020 == key8Thinking {
+			return keyThinkingBoth
+		}
+		return keyOther
+	case 9:
+		if binary.LittleEndian.Uint64(raw)|0x2020202020202020 == key8Reasonin && raw[8]|0x20 == 'g' {
+			return keyThinkingBoth
+		}
 		return keyOther
 	}
+	if n > 23 || validLongKeyLenMask&(1<<uint(n)) == 0 {
+		return keyOther
+	}
+	c0 := (raw[0] | 0x20) - 'a'
+	if c0 >= 26 || validLongFirstByteMask&(1<<c0) == 0 {
+		return keyOther
+	}
+	if kk := classifyLowerKey(unsafe.String(unsafe.SliceData(raw), n)); kk != keyOther {
+		return kk
+	}
+	return classifyKeyBytesFold(raw)
+}
+
+func classifyKeyBytesFold(raw []byte) keyKind {
+	n := len(raw)
 	for i := range n {
 		if c := raw[i]; c >= 'A' && c <= 'Z' {
 			var buf [24]byte
@@ -160,7 +259,7 @@ func classifyKeyBytes(raw []byte) keyKind {
 			return classifyLowerKey(unsafe.String(&buf[0], n))
 		}
 	}
-	return classifyLowerKey(unsafe.String(unsafe.SliceData(raw), n))
+	return keyOther
 }
 
 func classifyLowerKey(k string) keyKind {
@@ -310,9 +409,12 @@ func (s *jsonScanner) joinFragments(thinking bool) string {
 // slices it, and the scanner walks that slice in place. Only recognized text
 // and thinking values allocate strings.
 func Parse(line []byte) (Event, bool) {
-	trimmed := bytes.TrimSpace(line)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return Event{}, false
+	trimmed := line
+	if len(trimmed) == 0 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		trimmed = bytes.TrimSpace(line)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			return Event{}, false
+		}
 	}
 	s := jsonScanner{b: trimmed}
 	meta, ok := s.extractObject(0, false)
@@ -321,45 +423,64 @@ func Parse(line []byte) (Event, bool) {
 	}
 	// Trailing bytes after the root object mean the line is not one JSON
 	// document, matching json.Unmarshal.
-	s.skipWS()
 	if s.pos != len(s.b) {
-		return Event{}, false
+		s.skipWS()
+		if s.pos != len(s.b) {
+			return Event{}, false
+		}
+	}
+	var text, thinking string
+	if s.fragLen == 1 && len(s.extraFrags) == 0 {
+		if s.fragBuf[0].thinking {
+			thinking = s.fragBuf[0].s
+		} else {
+			text = s.fragBuf[0].s
+		}
+	} else if s.fragLen > 0 {
+		text = s.joinFragments(false)
+		thinking = s.joinFragments(true)
 	}
 	ev := Event{
-		Text:             s.joinFragments(false),
-		Thinking:         s.joinFragments(true),
+		Text:             text,
+		Thinking:         thinking,
 		Usage:            meta.usage,
 		Fragment:         meta.fragment,
 		FragmentThinking: meta.fragmentThinking,
 	}
-	if !ev.Fragment {
+	if !ev.Fragment && len(ev.Text) > 0 && ev.Text[len(ev.Text)-1] == '\n' {
 		ev.Text = strings.TrimRight(ev.Text, "\n")
 	}
-	if !ev.FragmentThinking {
+	if !ev.FragmentThinking && len(ev.Thinking) > 0 && ev.Thinking[len(ev.Thinking)-1] == '\n' {
 		ev.Thinking = strings.TrimRight(ev.Thinking, "\n")
 	}
 	return ev, true
 }
 
 func (s *jsonScanner) skipWS() {
-	if s.pos < len(s.b) && s.b[s.pos] > ' ' {
+	b := s.b
+	pos := s.pos
+	if pos < len(b) && b[pos] > ' ' {
 		return
 	}
-	for s.pos < len(s.b) {
-		switch s.b[s.pos] {
+	for pos < len(b) {
+		switch b[pos] {
 		case ' ', '\t', '\r', '\n':
-			s.pos++
+			pos++
 		default:
+			s.pos = pos
 			return
 		}
 	}
+	s.pos = pos
 }
 
 func (s *jsonScanner) extractValue(depth int, inThinking bool) (scanMeta, bool) {
 	if depth > maxDepth {
 		return scanMeta{}, s.skipValue()
 	}
-	s.skipWS()
+	if s.pos < len(s.b) && s.b[s.pos] <= ' ' {
+		s.skipWS()
+	}
 	if s.pos >= len(s.b) {
 		return scanMeta{}, false
 	}
@@ -396,7 +517,9 @@ func (s *jsonScanner) extractValue(depth int, inThinking bool) (scanMeta, bool) 
 
 func (s *jsonScanner) extractArray(depth int, inThinking bool) (scanMeta, bool) {
 	s.pos++ // consume '['
-	s.skipWS()
+	if s.pos < len(s.b) && s.b[s.pos] <= ' ' {
+		s.skipWS()
+	}
 	if s.pos >= len(s.b) {
 		return scanMeta{}, false
 	}
@@ -415,11 +538,18 @@ func (s *jsonScanner) extractArray(depth int, inThinking bool) (scanMeta, bool) 
 		out.usage.Output = max(out.usage.Output, sub.usage.Output)
 		out.usage.Thinking = max(out.usage.Thinking, sub.usage.Thinking)
 		out.usage.Total = max(out.usage.Total, sub.usage.Total)
-		s.skipWS()
 		if s.pos >= len(s.b) {
 			return scanMeta{}, false
 		}
-		switch s.b[s.pos] {
+		c := s.b[s.pos]
+		if c <= ' ' {
+			s.skipWS()
+			if s.pos >= len(s.b) {
+				return scanMeta{}, false
+			}
+			c = s.b[s.pos]
+		}
+		switch c {
 		case ',':
 			s.pos++
 		case ']':
@@ -432,12 +562,15 @@ func (s *jsonScanner) extractArray(depth int, inThinking bool) (scanMeta, bool) 
 }
 
 func (s *jsonScanner) extractObject(depth int, inThinking bool) (scanMeta, bool) {
+	b := s.b
 	s.pos++ // consume '{'
-	s.skipWS()
-	if s.pos >= len(s.b) {
+	if s.pos < len(b) && b[s.pos] <= ' ' {
+		s.skipWS()
+	}
+	if s.pos >= len(b) {
 		return scanMeta{}, false
 	}
-	if s.b[s.pos] == '}' {
+	if b[s.pos] == '}' {
 		s.pos++
 		return scanMeta{}, true
 	}
@@ -446,9 +579,9 @@ func (s *jsonScanner) extractObject(depth int, inThinking bool) (scanMeta, bool)
 	var typeStr, kindStr, role string
 	var local scanMeta
 	hasDirectText := false
+	metaNonASCII := false
 
 	for {
-		s.skipWS()
 		rawKey, hasEsc, hasNonASCII, ok := s.scanStringRaw()
 		if !ok {
 			return scanMeta{}, false
@@ -459,17 +592,28 @@ func (s *jsonScanner) extractObject(depth int, inThinking bool) (scanMeta, bool)
 		} else {
 			kk = classifyLowerKey(lowerKey(decodeString(rawKey, hasEsc, hasNonASCII)))
 		}
-		s.skipWS()
-		if s.pos >= len(s.b) || s.b[s.pos] != ':' {
+		if s.pos < len(b) && b[s.pos] == ':' {
+			s.pos++
+		} else {
+			s.skipWS()
+			if s.pos >= len(b) || b[s.pos] != ':' {
+				return scanMeta{}, false
+			}
+			s.pos++
+		}
+		if s.pos >= len(b) {
 			return scanMeta{}, false
 		}
-		s.pos++
-		s.skipWS()
-		if s.pos >= len(s.b) {
-			return scanMeta{}, false
+		c := b[s.pos]
+		if c <= ' ' {
+			s.skipWS()
+			if s.pos >= len(b) {
+				return scanMeta{}, false
+			}
+			c = b[s.pos]
 		}
 
-		switch s.b[s.pos] {
+		switch c {
 		case '{', '[':
 			if depth+1 > maxDepth {
 				if !s.skipValue() {
@@ -478,7 +622,7 @@ func (s *jsonScanner) extractObject(depth int, inThinking bool) (scanMeta, bool)
 			} else {
 				var nested scanMeta
 				var nok bool
-				if s.b[s.pos] == '{' {
+				if c == '{' {
 					nested, nok = s.extractObject(depth+1, inThinking)
 				} else {
 					nested, nok = s.extractArray(depth+1, inThinking)
@@ -497,41 +641,52 @@ func (s *jsonScanner) extractObject(depth int, inThinking bool) (scanMeta, bool)
 			if !vok {
 				return scanMeta{}, false
 			}
-			switch kk {
-			case keyType:
-				typeStr = lowerTemp(rawVal, vEsc, vNonASCII)
-			case keyKindField:
-				kindStr = lowerTemp(rawVal, vEsc, vNonASCII)
-			case keyRole:
-				role = lowerTemp(rawVal, vEsc, vNonASCII)
-			case keyText:
-				hasDirectText = true
-				if len(rawVal) > 0 {
-					v := decodeString(rawVal, vEsc, vNonASCII)
-					if v != "" {
-						s.addFrag(textFrag{s: v, thinking: inThinking})
+			if kk != keyOther {
+				switch kk {
+				case keyType:
+					typeStr = lowerTemp(rawVal, vEsc, vNonASCII)
+					if vEsc || vNonASCII {
+						metaNonASCII = true
 					}
-				}
-			case keyThinkingText, keyThinkingBoth:
-				if len(rawVal) > 0 {
-					v := decodeString(rawVal, vEsc, vNonASCII)
-					if v != "" {
-						s.addFrag(textFrag{s: v, thinking: true})
+				case keyKindField:
+					kindStr = lowerTemp(rawVal, vEsc, vNonASCII)
+					if vEsc || vNonASCII {
+						metaNonASCII = true
+					}
+				case keyRole:
+					role = lowerTemp(rawVal, vEsc, vNonASCII)
+					if vEsc || vNonASCII {
+						metaNonASCII = true
+					}
+				case keyText:
+					hasDirectText = true
+					if len(rawVal) > 0 {
+						v := decodeString(rawVal, vEsc, vNonASCII)
+						if v != "" {
+							s.addFrag(textFrag{s: v, thinking: inThinking})
+						}
+					}
+				case keyThinkingText, keyThinkingBoth:
+					if len(rawVal) > 0 {
+						v := decodeString(rawVal, vEsc, vNonASCII)
+						if v != "" {
+							s.addFrag(textFrag{s: v, thinking: true})
+						}
 					}
 				}
 			}
 		case 't':
-			if s.pos+4 > len(s.b) || string(s.b[s.pos:s.pos+4]) != "true" {
+			if s.pos+4 > len(b) || string(b[s.pos:s.pos+4]) != "true" {
 				return scanMeta{}, false
 			}
 			s.pos += 4
 		case 'f':
-			if s.pos+5 > len(s.b) || string(s.b[s.pos:s.pos+5]) != "false" {
+			if s.pos+5 > len(b) || string(b[s.pos:s.pos+5]) != "false" {
 				return scanMeta{}, false
 			}
 			s.pos += 5
 		case 'n':
-			if s.pos+4 > len(s.b) || string(s.b[s.pos:s.pos+4]) != "null" {
+			if s.pos+4 > len(b) || string(b[s.pos:s.pos+4]) != "null" {
 				return scanMeta{}, false
 			}
 			s.pos += 4
@@ -540,50 +695,70 @@ func (s *jsonScanner) extractObject(depth int, inThinking bool) (scanMeta, bool)
 			if !nok {
 				return scanMeta{}, false
 			}
-			switch kk {
-			case keyUsageOutput:
-				if n, ok := parseCounter(numRaw); ok {
-					local.usage.Output = max(local.usage.Output, n)
-				}
-			case keyUsageThinking, keyThinkingBoth:
-				if n, ok := parseCounter(numRaw); ok {
-					local.usage.Thinking = max(local.usage.Thinking, n)
-				}
-			case keyUsageTotal:
-				if n, ok := parseCounter(numRaw); ok {
-					local.usage.Total = max(local.usage.Total, n)
+			if kk != keyOther {
+				switch kk {
+				case keyUsageOutput:
+					if n, ok := parseCounter(numRaw); ok {
+						local.usage.Output = max(local.usage.Output, n)
+					}
+				case keyUsageThinking, keyThinkingBoth:
+					if n, ok := parseCounter(numRaw); ok {
+						local.usage.Thinking = max(local.usage.Thinking, n)
+					}
+				case keyUsageTotal:
+					if n, ok := parseCounter(numRaw); ok {
+						local.usage.Total = max(local.usage.Total, n)
+					}
 				}
 			}
 		}
 
-		s.skipWS()
-		if s.pos >= len(s.b) {
+		if s.pos >= len(b) {
 			return scanMeta{}, false
 		}
-		switch s.b[s.pos] {
+		c = b[s.pos]
+		if c <= ' ' {
+			s.skipWS()
+			if s.pos >= len(b) {
+				return scanMeta{}, false
+			}
+			c = b[s.pos]
+		}
+		switch c {
 		case ',':
 			s.pos++
+			if s.pos < len(b) && b[s.pos] <= ' ' {
+				s.skipWS()
+			}
 		case '}':
 			s.pos++
-			if loweredStatus(role, typeStr, kindStr) {
-				s.truncateFrags(fragStart)
-				return scanMeta{}, true
-			}
-			thinkingHere := inThinking || containsThinkingWord(typeStr) || containsThinkingWord(kindStr)
-			kindDelta := strings.HasSuffix(kindStr, "_delta")
-			if thinkingHere && !inThinking {
-				s.markThinkingFrom(fragStart)
-			}
-			if hasDirectText && kindDelta {
-				if thinkingHere {
-					local.fragmentThinking = true
-				} else {
-					local.fragment = true
+			if role != "" || typeStr != "" || kindStr != "" {
+				if metaNonASCII {
+					if loweredStatus(role, typeStr, kindStr) {
+						s.truncateFrags(fragStart)
+						return scanMeta{}, true
+					}
+				} else if loweredStatusASCII(role, typeStr, kindStr) {
+					s.truncateFrags(fragStart)
+					return scanMeta{}, true
 				}
-			}
-			if thinkingHere {
-				// All this object contributed is reasoning, so none of it is a piece
-				// of a visible line, whatever a nested object called itself.
+				thinkingHere := inThinking || containsThinkingWord(typeStr) || containsThinkingWord(kindStr)
+				if thinkingHere && !inThinking {
+					s.markThinkingFrom(fragStart)
+				}
+				if hasDirectText && len(kindStr) >= 6 && kindStr[len(kindStr)-6:] == "_delta" {
+					if thinkingHere {
+						local.fragmentThinking = true
+					} else {
+						local.fragment = true
+					}
+				}
+				if thinkingHere {
+					// All this object contributed is reasoning, so none of it is a piece
+					// of a visible line, whatever a nested object called itself.
+					local.fragment = false
+				}
+			} else if inThinking {
 				local.fragment = false
 			}
 			return local, true
@@ -597,16 +772,23 @@ func (s *jsonScanner) extractObject(depth int, inThinking bool) (scanMeta, bool)
 // use inside extractObject (type, kind, role). Already-lowercase unescaped
 // ASCII values borrow raw with zero heap allocations.
 func lowerTemp(raw []byte, hasEsc, hasNonASCII bool) string {
+	if hasEsc || hasNonASCII {
+		return lowerTempSlow(raw, hasEsc, hasNonASCII)
+	}
+	if len(raw) == 0 {
+		return ""
+	}
+	for _, c := range raw {
+		if c-'A' <= 'Z'-'A' {
+			return lowerTempSlow(raw, false, false)
+		}
+	}
+	return unsafe.String(unsafe.SliceData(raw), len(raw))
+}
+
+func lowerTempSlow(raw []byte, hasEsc, hasNonASCII bool) string {
 	if !hasEsc && !hasNonASCII {
-		if len(raw) == 0 {
-			return ""
-		}
-		for _, c := range raw {
-			if c >= 'A' && c <= 'Z' {
-				return lowerKey(string(raw))
-			}
-		}
-		return unsafe.String(unsafe.SliceData(raw), len(raw))
+		return lowerKey(string(raw))
 	}
 	return lowerKey(decodeString(raw, hasEsc, hasNonASCII))
 }
@@ -653,35 +835,56 @@ func (s *jsonScanner) scanStringRaw() (raw []byte, hasEsc, hasNonASCII, ok bool)
 	}
 	pos++
 	start := pos
-	for pos < len(b) {
-		for pos+8 <= len(b) {
-			w := binary.LittleEndian.Uint64(b[pos:])
-			// Reject if any byte has high bit (>=0x80), is control (<0x20),
-			// is '"' (0x22), or is '\\' (0x5c).
-			high := w & 0x8080808080808080
-			ctrl := (w - 0x2020202020202020) &^ w & 0x8080808080808080
-			xq := w ^ 0x2222222222222222
-			quote := (xq - 0x0101010101010101) &^ xq & 0x8080808080808080
-			xs := w ^ 0x5c5c5c5c5c5c5c5c
-			slash := (xs - 0x0101010101010101) &^ xs & 0x8080808080808080
-			if mask := high | ctrl | quote | slash; mask != 0 {
-				pos += bits.TrailingZeros64(mask) >> 3
-				goto special
+	const (
+		lo = 0x0101010101010101
+		hi = 0x8080808080808080
+	)
+	end8 := len(b) - 8
+	for pos <= end8 {
+		w := binary.LittleEndian.Uint64(b[pos : pos+8])
+		// Reject if any byte has high bit (>=0x80), is control (<0x20),
+		// is '"' (0x22), or is '\\' (0x5c).
+		xq := w ^ (lo * '"')
+		xs := w ^ (lo * '\\')
+		if mask := (w | (w - lo*0x20) | ((xq - lo) &^ xq) | ((xs - lo) &^ xs)) & hi; mask != 0 {
+			pos += bits.TrailingZeros64(mask) >> 3
+			if b[pos] == '"' {
+				s.pos = pos + 1
+				return b[start:pos], false, false, true
 			}
-			pos += 8
+			return s.scanStringSlow(start, pos)
 		}
-		for pos < len(b) && jsonStrTbl[b[pos]] == 0 {
-			pos++
-		}
-		if pos >= len(b) {
-			break
-		}
-	special:
+		pos += 8
+	}
+	return s.scanStringSlow(start, pos)
+}
+
+func (s *jsonScanner) scanStringSlow(start, pos int) (raw []byte, hasEsc, hasNonASCII, ok bool) {
+	b := s.b
+	const (
+		lo = 0x0101010101010101
+		hi = 0x8080808080808080
+	)
+	end8 := len(b) - 8
+	for pos < len(b) {
 		switch jsonStrTbl[b[pos]] {
+		case 0:
+			for pos <= end8 {
+				w := binary.LittleEndian.Uint64(b[pos : pos+8])
+				xq := w ^ (lo * '"')
+				xs := w ^ (lo * '\\')
+				if mask := (w | (w - lo*0x20) | ((xq - lo) &^ xq) | ((xs - lo) &^ xs)) & hi; mask != 0 {
+					pos += bits.TrailingZeros64(mask) >> 3
+					break
+				}
+				pos += 8
+			}
+			for pos < len(b) && jsonStrTbl[b[pos]] == 0 {
+				pos++
+			}
 		case 1: // '"'
-			raw = b[start:pos]
 			s.pos = pos + 1
-			return raw, hasEsc, hasNonASCII, true
+			return b[start:pos], hasEsc, hasNonASCII, true
 		case 2: // '\\'
 			hasEsc = true
 			pos++
@@ -808,49 +1011,57 @@ func decodeString(raw []byte, hasEsc, hasNonASCII bool) string {
 
 func (s *jsonScanner) scanNumber() ([]byte, bool) {
 	b := s.b
-	start := s.pos
-	if s.pos >= len(b) {
+	pos := s.pos
+	start := pos
+	if pos >= len(b) {
 		return nil, false
 	}
-	if b[s.pos] == '-' {
-		s.pos++
-		if s.pos >= len(b) {
+	if b[pos] == '-' {
+		pos++
+		if pos >= len(b) {
+			s.pos = pos
 			return nil, false
 		}
 	}
 	switch {
-	case b[s.pos] == '0':
-		s.pos++
-	case '1' <= b[s.pos] && b[s.pos] <= '9':
-		s.pos++
-		for s.pos < len(b) && '0' <= b[s.pos] && b[s.pos] <= '9' {
-			s.pos++
+	case b[pos] == '0':
+		pos++
+	case '1' <= b[pos] && b[pos] <= '9':
+		pos++
+		for pos < len(b) && b[pos]-'0' <= 9 {
+			pos++
 		}
 	default:
+		s.pos = pos
 		return nil, false
 	}
-	if s.pos < len(b) && b[s.pos] == '.' {
-		s.pos++
-		if s.pos >= len(b) || b[s.pos] < '0' || b[s.pos] > '9' {
-			return nil, false
+	if pos < len(b) && (b[pos] == '.' || b[pos] == 'e' || b[pos] == 'E') {
+		if b[pos] == '.' {
+			pos++
+			if pos >= len(b) || b[pos]-'0' > 9 {
+				s.pos = pos
+				return nil, false
+			}
+			for pos < len(b) && b[pos]-'0' <= 9 {
+				pos++
+			}
 		}
-		for s.pos < len(b) && '0' <= b[s.pos] && b[s.pos] <= '9' {
-			s.pos++
+		if pos < len(b) && (b[pos] == 'e' || b[pos] == 'E') {
+			pos++
+			if pos < len(b) && (b[pos] == '+' || b[pos] == '-') {
+				pos++
+			}
+			if pos >= len(b) || b[pos]-'0' > 9 {
+				s.pos = pos
+				return nil, false
+			}
+			for pos < len(b) && b[pos]-'0' <= 9 {
+				pos++
+			}
 		}
 	}
-	if s.pos < len(b) && (b[s.pos] == 'e' || b[s.pos] == 'E') {
-		s.pos++
-		if s.pos < len(b) && (b[s.pos] == '+' || b[s.pos] == '-') {
-			s.pos++
-		}
-		if s.pos >= len(b) || b[s.pos] < '0' || b[s.pos] > '9' {
-			return nil, false
-		}
-		for s.pos < len(b) && '0' <= b[s.pos] && b[s.pos] <= '9' {
-			s.pos++
-		}
-	}
-	return b[start:s.pos], true
+	s.pos = pos
+	return b[start:pos], true
 }
 
 // parseCounter converts a validated JSON number slice into a plausible token
@@ -1045,6 +1256,19 @@ func isStatusRecord(typeStr, kindStr string) bool {
 	return strings.HasPrefix(kindStr, "tool_") || strings.EqualFold(typeStr, "tool.updated") || strings.EqualFold(typeStr, "session.updated")
 }
 
+// loweredStatusASCII is loweredStatus when the caller already knows role,
+// typeStr, and kindStr are pure ASCII (as scanStringRaw tracks).
+func loweredStatusASCII(role, typeStr, kindStr string) bool {
+	if len(role) == 4 && (role == "tool" || role == "user") {
+		return true
+	}
+	switch typeStr {
+	case "user", "tool_use", "tool_result", "tool.updated", "session.updated":
+		return true
+	}
+	return len(kindStr) >= 5 && kindStr[:5] == "tool_"
+}
+
 // loweredStatus is extractObject's status gate on values lowerKey already
 // folded. Plain == and HasPrefix are the EqualFold tests verbatim while
 // every value is ASCII; a non-ASCII value keeps the EqualFold form, since
@@ -1053,9 +1277,7 @@ func isStatusRecord(typeStr, kindStr string) bool {
 // isStatusRecord on the lowered forms; the gate here adds role.
 func loweredStatus(role, typeStr, kindStr string) bool {
 	if isASCII(role) && isASCII(typeStr) && isASCII(kindStr) {
-		return role == "tool" || role == "user" || typeStr == "user" ||
-			typeStr == "tool_use" || typeStr == "tool_result" ||
-			strings.HasPrefix(kindStr, "tool_") || typeStr == "tool.updated" || typeStr == "session.updated"
+		return loweredStatusASCII(role, typeStr, kindStr)
 	}
 	return strings.EqualFold(role, "tool") || strings.EqualFold(role, "user") || strings.EqualFold(typeStr, "user") ||
 		strings.EqualFold(typeStr, "tool_use") || strings.EqualFold(typeStr, "tool_result") || isStatusRecord(typeStr, kindStr)

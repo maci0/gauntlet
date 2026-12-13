@@ -5,7 +5,6 @@ package ui
 
 import (
 	"maps"
-	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -115,17 +114,52 @@ var brandHues = map[string]lipgloss.AdaptiveColor{
 	"grok":   adaptive("#3a3a3a", "#e4e4e7"), // xAI monochrome
 }
 
-// brandHue returns the vendor color for an agent label ("claude",
-// "codex:gpt-5", "claude@xhigh"), and reports whether there is one.
-func brandHue(label string) (lipgloss.AdaptiveColor, bool) {
+// brandHueOrder fixes the slot index for each brand hue in hueColors so
+// hot-path rendering indexes pre-resolved styles directly without hashing
+// AdaptiveColor values per cell.
+var brandHueOrder = [...]string{"claude", "codex", "gemini", "qwen", "grok"}
+
+const (
+	hueSlotDim       uint8 = 0
+	hueSlotAgentBase uint8 = 1
+	hueSlotBrandBase uint8 = 10
+	hueSlotCount     uint8 = 15
+)
+
+var brandHueSlots = map[string]uint8{
+	"claude": hueSlotBrandBase + 0,
+	"codex":  hueSlotBrandBase + 1,
+	"gemini": hueSlotBrandBase + 2,
+	"qwen":   hueSlotBrandBase + 3,
+	"grok":   hueSlotBrandBase + 4,
+}
+
+var hueColors = func() (t [hueSlotCount]lipgloss.AdaptiveColor) {
+	t[hueSlotDim] = cDim
+	for i, c := range agentHues {
+		t[int(hueSlotAgentBase)+i] = c
+	}
+	for i, name := range brandHueOrder {
+		t[int(hueSlotBrandBase)+i] = brandHues[name]
+	}
+	return t
+}()
+
+// brandHueSlot returns the fixed slot index for a vendor's brand hue.
+func brandHueSlot(label string) (uint8, bool) {
 	tool, _, _ := strings.Cut(label, ":")
 	tool, _, _ = strings.Cut(tool, "@")
 	// Folded the way agent names fold elsewhere (NFC, lowercase, NFC via
 	// fuzzy.FoldKey): a label built by hand as "CLAUDE" or decomposed
 	// must hit the same brand row as the folded "claude" ParseSpecs
 	// produces, not fall through to the rotation hue.
-	c, ok := brandHues[fuzzy.FoldKey(tool)]
-	return c, ok
+	s, ok := brandHueSlots[fuzzy.FoldKey(tool)]
+	return s, ok
+}
+
+type hueSlotPair struct {
+	label string
+	slot  uint8
 }
 
 // hueMap assigns one stable color per agent label, in first-seen order.
@@ -133,48 +167,68 @@ type hueMap struct {
 	mu     sync.RWMutex
 	order  []string
 	byName map[string]lipgloss.AdaptiveColor
+	bySlot map[string]uint8
 	taken  map[lipgloss.AdaptiveColor]bool
+	snap   atomic.Pointer[[]hueSlotPair]
 }
 
-func newHueMap() *hueMap { return &hueMap{byName: map[string]lipgloss.AdaptiveColor{}} }
+func newHueMap() *hueMap {
+	return &hueMap{
+		byName: map[string]lipgloss.AdaptiveColor{},
+		bySlot: map[string]uint8{},
+	}
+}
 
-func (h *hueMap) get(label string) lipgloss.AdaptiveColor {
+func (h *hueMap) slot(label string) uint8 {
 	if label == "" {
-		return cDim
+		return hueSlotDim
 	}
 	// One agent, one hue: labels arrive from agent output and the command
 	// line in whatever normalization form typed them, so the composed and
 	// decomposed spellings of one name key the same entry instead of
-	// taking two hues for one agent. An ASCII label is already in NFC, so
-	// the common case — every built-in agent name — skips the normalize
-	// call and takes the read lock first: hues are assigned once per agent
-	// and read every frame after that.
-	// The read lock first, before the ASCII scan it gates: a hit is the
-	// frame-constant case, and it needs no scan at all. A miss falls
-	// through to the NFC form below, which is itself the label for an
-	// ASCII name, so the stored key is the same either way.
-	h.mu.RLock()
-	c, ok := h.byName[label]
-	h.mu.RUnlock()
-	if ok {
-		return c
+	// taking two hues for one agent. An immutable snapshot slice lets the
+	// hot render path resolve small agent sets lock-free without hashing.
+	if pairs := h.snap.Load(); pairs != nil {
+		if len(*pairs) <= 16 {
+			for _, p := range *pairs {
+				if p.label == label {
+					return p.slot
+				}
+			}
+		} else {
+			h.mu.RLock()
+			s, ok := h.bySlot[label]
+			h.mu.RUnlock()
+			if ok {
+				return s
+			}
+		}
 	}
-	if fuzzy.IsASCII(label) {
-		// Already NFC: the write-lock path keys on the label as given.
-	} else {
+	if !fuzzy.IsASCII(label) {
 		label = fuzzy.NFC(label)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if c, ok := h.byName[label]; ok {
-		return c
+	if h.byName == nil {
+		h.byName = map[string]lipgloss.AdaptiveColor{}
+	}
+	if h.bySlot == nil {
+		h.bySlot = map[string]uint8{}
+	}
+	if s, ok := h.bySlot[label]; ok {
+		return s
 	}
 	// The vendor color goes to the first agent of that vendor. A second one
 	// (two models of the same CLI) takes the rotation instead: telling two
 	// lanes apart matters more than showing the brand twice.
-	c, ok = brandHue(label)
+	slot, ok := brandHueSlot(label)
+	var c lipgloss.AdaptiveColor
+	if ok {
+		c = hueColors[slot]
+	}
 	if !ok || h.taken[c] {
-		c = agentHues[len(h.order)%len(agentHues)]
+		slot = hueSlotAgentBase + uint8(len(h.order)%len(agentHues))
+		c = hueColors[slot]
 	}
 	if h.taken == nil {
 		h.taken = map[lipgloss.AdaptiveColor]bool{}
@@ -182,7 +236,21 @@ func (h *hueMap) get(label string) lipgloss.AdaptiveColor {
 	h.taken[c] = true
 	h.order = append(h.order, label)
 	h.byName[label] = c
-	return c
+	h.bySlot[label] = slot
+	var next []hueSlotPair
+	if prev := h.snap.Load(); prev != nil {
+		next = make([]hueSlotPair, len(*prev)+1)
+		copy(next, *prev)
+		next[len(*prev)] = hueSlotPair{label: label, slot: slot}
+	} else {
+		next = []hueSlotPair{{label: label, slot: slot}}
+	}
+	h.snap.Store(&next)
+	return slot
+}
+
+func (h *hueMap) get(label string) lipgloss.AdaptiveColor {
+	return hueColors[h.slot(label)]
 }
 
 // homeLabel is dirLabel's home-prefix shortening, with the home directory
@@ -524,7 +592,7 @@ var paletteLast atomic.Pointer[paletteLastEntry]
 func hasTabOrNewline(s string) bool {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c == '\t' || c == '\n' || c == '\r' {
+		if c <= '\r' && (c == '\t' || c == '\n' || c == '\r') {
 			return true
 		}
 	}
@@ -595,9 +663,29 @@ func writePalette(b *strings.Builder, i paletteStyle, s string) {
 
 func writePaletteWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s string) {
 	if f := pal[i]; f.ok && !hasTabOrNewline(s) {
-		b.WriteString(f.open)
+		if f.open != "" {
+			b.WriteString(f.open)
+		}
 		b.WriteString(s)
-		b.WriteString(f.reset)
+		if f.reset != "" {
+			b.WriteString(f.reset)
+		}
+		return
+	}
+	b.WriteString(paletteStyleOf(i).Render(s))
+}
+
+// writePalettePlain writes s using pal[i] when the caller already guarantees
+// s carries no tab, newline, or carriage return (constants or visibleASCII).
+func writePalettePlain(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s string) {
+	if f := pal[i]; f.ok {
+		if f.open != "" {
+			b.WriteString(f.open)
+		}
+		b.WriteString(s)
+		if f.reset != "" {
+			b.WriteString(f.reset)
+		}
 		return
 	}
 	b.WriteString(paletteStyleOf(i).Render(s))
@@ -605,9 +693,13 @@ func writePaletteWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i
 
 func writePaletteBytesWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s []byte) {
 	if f := pal[i]; f.ok && !bytesHasControlWS(s) {
-		b.WriteString(f.open)
+		if f.open != "" {
+			b.WriteString(f.open)
+		}
 		b.Write(s)
-		b.WriteString(f.reset)
+		if f.reset != "" {
+			b.WriteString(f.reset)
+		}
 		return
 	}
 	b.WriteString(paletteStyleOf(i).Render(string(s)))
@@ -615,10 +707,14 @@ func writePaletteBytesWith(b *strings.Builder, pal *[paletteStyleCount]plainForm
 
 func writePalettePartsWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, a, c string) {
 	if f := pal[i]; f.ok && !hasTabOrNewline(a) && !hasTabOrNewline(c) {
-		b.WriteString(f.open)
+		if f.open != "" {
+			b.WriteString(f.open)
+		}
 		b.WriteString(a)
 		b.WriteString(c)
-		b.WriteString(f.reset)
+		if f.reset != "" {
+			b.WriteString(f.reset)
+		}
 		return
 	}
 	b.WriteString(paletteStyleOf(i).Render(a + c))
@@ -626,7 +722,7 @@ func writePalettePartsWith(b *strings.Builder, pal *[paletteStyleCount]plainForm
 
 func bytesHasControlWS(s []byte) bool {
 	for _, c := range s {
-		if c == '\t' || c == '\n' || c == '\r' {
+		if c <= '\r' && (c == '\t' || c == '\n' || c == '\r') {
 			return true
 		}
 	}
@@ -703,34 +799,143 @@ func adaptiveStyledEntryFor(key profileKey, c lipgloss.AdaptiveColor) styledEntr
 	return e
 }
 
-func writeStyledEntry(b *strings.Builder, e styledEntry, s string) {
+// hueStyleTable holds every agent hue and heat-ramp styledEntry pre-resolved
+// for one (profile, dark) pair so hot-path dashboard rendering indexes a
+// fixed array instead of hashing AdaptiveColor values in a map per cell.
+// Dropped by SetMonochrome with the other per-profile tables.
+type hueStyleTable struct {
+	key  profileKey
+	hues [hueSlotCount]styledEntry
+	heat [len(heatSteps)]styledEntry
+}
+
+var hueStyleTables atomic.Pointer[map[profileKey]*hueStyleTable]
+var hueStyleLast atomic.Pointer[hueStyleTable]
+var hueStyleTablesMu sync.Mutex
+
+func hueTableFor(key profileKey) *hueStyleTable {
+	if last := hueStyleLast.Load(); last != nil && last.key == key {
+		return last
+	}
+	if t := hueStyleTables.Load(); t != nil {
+		if tbl, ok := (*t)[key]; ok {
+			hueStyleLast.Store(tbl)
+			return tbl
+		}
+	}
+	hueStyleTablesMu.Lock()
+	t := hueStyleTables.Load()
+	if t != nil {
+		if tbl, ok := (*t)[key]; ok {
+			hueStyleLast.Store(tbl)
+			hueStyleTablesMu.Unlock()
+			return tbl
+		}
+	}
+	tbl := &hueStyleTable{key: key}
+	for i, c := range hueColors {
+		st := lipgloss.NewStyle().Foreground(c)
+		tbl.hues[i] = styledEntry{
+			st:     st,
+			format: plainOf(st),
+			prof:   key.prof,
+			dark:   key.dark,
+		}
+	}
+	for i, c := range heatAdaptiveSteps {
+		st := lipgloss.NewStyle().Foreground(c)
+		tbl.heat[i] = styledEntry{
+			st:     st,
+			format: plainOf(st),
+			prof:   key.prof,
+			dark:   key.dark,
+		}
+	}
+	next := make(map[profileKey]*hueStyleTable, lenMap(t)+1)
+	if t != nil {
+		maps.Copy(next, *t)
+	}
+	next[key] = tbl
+	hueStyleTables.Store(&next)
+	hueStyleLast.Store(tbl)
+	hueStyleTablesMu.Unlock()
+	return tbl
+}
+
+func writeStyledEntry(b *strings.Builder, e *styledEntry, s string) {
 	if e.format.ok && !hasTabOrNewline(s) {
-		b.WriteString(e.format.open)
+		if e.format.open != "" {
+			b.WriteString(e.format.open)
+		}
 		b.WriteString(s)
-		b.WriteString(e.format.reset)
+		if e.format.reset != "" {
+			b.WriteString(e.format.reset)
+		}
 		return
 	}
 	b.WriteString(e.st.Render(s))
 }
 
-func writeStyledEntryBytes(b *strings.Builder, e styledEntry, s []byte) {
+func writeStyledEntryPlain(b *strings.Builder, e *styledEntry, s string) {
+	if e.format.ok {
+		if e.format.open != "" {
+			b.WriteString(e.format.open)
+		}
+		b.WriteString(s)
+		if e.format.reset != "" {
+			b.WriteString(e.format.reset)
+		}
+		return
+	}
+	b.WriteString(e.st.Render(s))
+}
+
+func writeStyledEntryBytes(b *strings.Builder, e *styledEntry, s []byte) {
 	if e.format.ok && !bytesHasControlWS(s) {
-		b.WriteString(e.format.open)
+		if e.format.open != "" {
+			b.WriteString(e.format.open)
+		}
 		b.Write(s)
-		b.WriteString(e.format.reset)
+		if e.format.reset != "" {
+			b.WriteString(e.format.reset)
+		}
 		return
 	}
 	b.WriteString(e.st.Render(string(s)))
 }
 
-func writeStyledEntryPadded(b *strings.Builder, e styledEntry, s string, padN int) {
+func writeStyledEntryPadded(b *strings.Builder, e *styledEntry, s string, padN int) {
 	if e.format.ok && !hasTabOrNewline(s) {
-		b.WriteString(e.format.open)
+		if e.format.open != "" {
+			b.WriteString(e.format.open)
+		}
 		b.WriteString(s)
 		if padN > 0 {
 			b.WriteString(spaces(padN))
 		}
-		b.WriteString(e.format.reset)
+		if e.format.reset != "" {
+			b.WriteString(e.format.reset)
+		}
+		return
+	}
+	if padN > 0 {
+		s += spaces(padN)
+	}
+	b.WriteString(e.st.Render(s))
+}
+
+func writeStyledEntryPaddedPlain(b *strings.Builder, e *styledEntry, s string, padN int) {
+	if e.format.ok {
+		if e.format.open != "" {
+			b.WriteString(e.format.open)
+		}
+		b.WriteString(s)
+		if padN > 0 {
+			b.WriteString(spaces(padN))
+		}
+		if e.format.reset != "" {
+			b.WriteString(e.format.reset)
+		}
 		return
 	}
 	if padN > 0 {
@@ -1069,15 +1274,20 @@ var _ = [1]struct{}{}[len(heatBands)-len(heatSteps)+1]
 
 // heatIndex is the heatSteps index of the step intensity f falls in.
 func heatIndex(f float64) int {
-	if math.IsNaN(f) || f <= heatBands[0] {
+	switch {
+	case !(f > heatBands[0]):
 		return 0
+	case f < heatBands[1]:
+		return 1
+	case f < heatBands[2]:
+		return 2
+	case f < heatBands[3]:
+		return 3
+	case f < heatBands[4]:
+		return 4
+	default:
+		return len(heatSteps) - 1
 	}
-	for i := 1; i < len(heatBands); i++ {
-		if f < heatBands[i] {
-			return i
-		}
-	}
-	return len(heatSteps) - 1
 }
 
 // heatColor maps 0..1 intensity onto a cold to hot ramp. Reserved for
@@ -1086,10 +1296,6 @@ func heatIndex(f float64) int {
 // instrument stroke and must clear 3:1 (SC 1.4.11).
 func heatColor(f float64) lipgloss.TerminalColor {
 	return heatSteps[heatIndex(f)]
-}
-
-func heatColorAdaptive(f float64) lipgloss.AdaptiveColor {
-	return heatAdaptiveSteps[heatIndex(f)]
 }
 
 // chartGlyphs is every braille cell the chart can draw, rendered once per

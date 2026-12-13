@@ -838,6 +838,12 @@ func TestListingSkipsADirectoryNamedAfterARun(t *testing.T) {
 	if len(found) != 1 || found[0].id != real {
 		t.Fatalf("listing is %+v, want only %s", found, real)
 	}
+	if id, _, ok, err := newestJournal(); err != nil || !ok || id != real {
+		t.Fatalf("newestJournal = %q ok=%v err=%v, want %s", id, ok, err, real)
+	}
+	if top, err := newestFirstN(runsDir(), 10); err != nil || len(top) != 1 || top[0].id != real {
+		t.Fatalf("newestFirstN(10) = %+v (%v), want only %s", top, err, real)
+	}
 }
 
 func TestRecentReadsPastTheFirstChunk(t *testing.T) {
