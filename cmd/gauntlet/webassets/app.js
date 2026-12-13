@@ -3367,12 +3367,36 @@
   promptPreviewBtnEl.addEventListener("click", loadPromptPreview);
   promptCopyBtnEl.addEventListener("click", copyPrompt);
 
+  // A press at the bound (1, or the CPU count the hint names) leaves the
+  // value where it is, so without a line it reads as a dead button next to
+  // a live one. In stack mode the whole stepper is inert: stacked PRs own
+  // the job count, the way the TUI draws that row dim. footerStatus is the
+  // page's feedback line, the one copy results and launch states use.
+  function noteJobsBound(want) {
+    if (stackedEl.checked) {
+      footerStatusEl.textContent = "Jobs is off with stacked pull requests: turn those off to change it.";
+    } else if (want < 1) {
+      footerStatusEl.textContent = "Jobs is already at 1.";
+    } else if (currentCpus > 0) {
+      footerStatusEl.textContent = `Jobs is already at ${fmtCount(currentCpus)} (CPUs).`;
+    }
+  }
   jobsDecEl.addEventListener("click", () => {
-    jobsEl.value = String(clampJobs(parseIntOr(jobsEl.value, 1) - 1));
+    var want = parseIntOr(jobsEl.value, 1) - 1;
+    var clamped = clampJobs(want);
+    jobsEl.value = String(clamped);
+    if (stackedEl.checked || clamped !== want) {
+      noteJobsBound(want);
+    }
     scheduleArgvPreview();
   });
   jobsIncEl.addEventListener("click", () => {
-    jobsEl.value = String(clampJobs(parseIntOr(jobsEl.value, 1) + 1));
+    var want = parseIntOr(jobsEl.value, 1) + 1;
+    var clamped = clampJobs(want);
+    jobsEl.value = String(clamped);
+    if (stackedEl.checked || clamped !== want) {
+      noteJobsBound(want);
+    }
     scheduleArgvPreview();
   });
   reviewsClearFilterEl.addEventListener("click", () => {

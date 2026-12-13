@@ -356,6 +356,9 @@ func (p *picker) renderStatus() string {
 		}
 	}
 	if p.boundMsg != "" {
+		if p.boundMsg == "motion still (m toggles it)" || p.boundMsg == "motion on (m toggles it)" {
+			return clipEllipsis(renderPalette(paletteDim, p.boundMsg), p.w)
+		}
 		return clipEllipsis(renderPalette(paletteWarn, "⚠ "+p.boundMsg), p.w)
 	}
 	if p.typing {
@@ -618,6 +621,15 @@ func (p *picker) renderNarrow() string {
 			fmt.Sprintf("⚠ %s again to discard, %s to keep", p.quitKey, otherQuitKey(p.quitKey))))
 	} else if why := p.blocked(); why != "" {
 		rows = append(rows, renderPalette(paletteWarn, "⚠ "+why))
+	} else if p.boundMsg != "" {
+		// This view has no status line either, so a bound +/- or a run-pane
+		// a press answers here, the way blocked answers enter above. The
+		// motion line carries no warning: a successful toggle is not one.
+		if p.boundMsg == "motion still (m toggles it)" || p.boundMsg == "motion on (m toggles it)" {
+			rows = append(rows, renderPalette(paletteDim, p.boundMsg))
+		} else {
+			rows = append(rows, renderPalette(paletteWarn, "⚠ "+p.boundMsg))
+		}
 	}
 	// The panes are what show which reviews a filter kept, and this view
 	// draws none of them. Without a count, / changes the command and the

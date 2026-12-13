@@ -2035,3 +2035,26 @@ func TestWebSuggestPreviewScanErrorIsEnvelopeError(t *testing.T) {
 		t.Fatalf("suggest preview error = code %d msg %q data %s, want the envelope error alone", env.Code, env.Msg, env.Data)
 	}
 }
+
+// A jobs stepper press at its bound leaves the value where it is, so
+// without a line it reads as a dead button beside a live one: the press
+// names the bound (1, the CPU count the hint already names) on the footer
+// status line, and in stack mode names the owner of the count instead.
+func TestWebJobsStepperNamesItsBound(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"function noteJobsBound(want)",
+		`"Jobs is already at 1."`,
+		"Jobs is already at ${fmtCount(currentCpus)} (CPUs).",
+		"Jobs is off with stacked pull requests: turn those off to change it.",
+		"footerStatusEl.textContent",
+		"noteJobsBound(want)",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("app.js lost %q: a jobs press at its bound must say why on the status line", want)
+		}
+	}
+}

@@ -156,10 +156,12 @@ type picker struct {
 	// takes it back, the way an armed quit is taken back.
 	enterBlocked bool
 
-	// boundMsg is set when +/- cannot move concurrency: at the ceiling the
-	// meter is already full, so the press looked dead and indistinguishable
-	// from a hung key. The status line names the bound that stopped it, until
-	// any other key takes it back, the way enterBlocked is taken back.
+	// boundMsg is set when a press cannot do what it asks: +/- at the
+	// concurrency ceiling, where the meter is already full, or a on the run
+	// pane, which holds switches rather than a selection to take. Either
+	// press looked dead, indistinguishable from a hung key. The status line
+	// names what stopped it, until any other key takes it back, the way
+	// enterBlocked is taken back.
 	boundMsg string
 
 	suggest  bool            // let an agent pick the reviews instead
@@ -463,8 +465,17 @@ func (p *picker) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// it from (SC 2.2.2): the launcher repaints on keys and ticks too,
 		// and a reader who needs a still screen before a run starts must
 		// not have to start one to earn it. Not while typing: there m is
-		// filter text, handled in filterKey above.
-		toggleMotionStill()
+		// filter text, handled in filterKey above. The press names its
+		// result on the status line through boundMsg: the launcher has no
+		// moving glyph behind it, so without a line the press changed
+		// nothing on screen and read as a dead key. Under a shell that
+		// asked for still the toggle cannot turn motion back on, so the
+		// line says the screen stays still rather than promising motion.
+		if toggleMotionStill() {
+			p.boundMsg = "motion still (m toggles it)"
+		} else {
+			p.boundMsg = "motion on (m toggles it)"
+		}
 	case "enter":
 		if p.blocked() != "" {
 			p.enterBlocked = true
@@ -934,6 +945,13 @@ func (p *picker) toggleAll() {
 		for i := range p.agents {
 			p.agents[i] = want
 		}
+	case paneOptions:
+		// The legend drops a here rather than advertising it, and the help
+		// words the same limit, but a reader who presses it anyway (the
+		// reviews pane taught the key) got silence: the run pane holds
+		// switches, not a selection to take. Say so until the next key,
+		// the way boundMsg already answers a +/- at its bound.
+		p.boundMsg = "a: not switches (reviews/agents)"
 	}
 }
 
