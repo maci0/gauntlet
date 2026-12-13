@@ -155,7 +155,15 @@ func writeChartPanelRows(out *strings.Builder, f *frameParts, vals []float64, in
 // writeChart1 writes a single-row sparkline directly into b without allocating
 // an intermediate string.
 func writeChart1(b *strings.Builder, vals []float64, w int) {
-	if w <= 0 {
+	writeChart1Limit(b, vals, w, w)
+}
+
+// writeChart1Limit writes up to min(w, maxCols) columns of a w-column
+// single-row sparkline directly into b, keeping the same window and peak
+// scaling as writeChart1(b, vals, w).
+func writeChart1Limit(b *strings.Builder, vals []float64, w, maxCols int) {
+	limit := min(w, maxCols)
+	if limit <= 0 {
 		return
 	}
 	vs := vals
@@ -174,8 +182,8 @@ func writeChart1(b *strings.Builder, vals []float64, w int) {
 	off := w - len(vs)
 	glyphs := chartGlyphTable()
 	cellBytes := max(len(glyphs[0][1]), 1)
-	b.Grow(w * cellBytes)
-	for cx := range w {
+	b.Grow(limit * cellBytes)
+	for cx := range limit {
 		sample := 0.0
 		if cx >= off {
 			sample = cleanSample(vs[cx-off])

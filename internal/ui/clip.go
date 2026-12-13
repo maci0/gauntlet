@@ -119,13 +119,22 @@ func clipNarrow(s string, w int) string {
 func clipNarrowW(s string, w int) (string, int) {
 	var b strings.Builder
 	b.Grow(len(s))
+	visible := writeClipNarrowW(&b, s, w)
+	return b.String(), visible
+}
+
+// writeClipNarrowW writes s clipped to at most w visible columns directly into
+// out, closing any open ANSI style on a cut, and returns the visible width
+// written.
+func writeClipNarrowW(out *strings.Builder, s string, w int) int {
+	if w <= 0 {
+		return 0
+	}
 	visible := 0
 	styled := false
-	var out string
-	done := false
 	walkTokens(s, func(tok string) bool {
 		if tok[0] == 0x1b {
-			b.WriteString(tok)
+			out.WriteString(tok)
 			styled = true
 			return true
 		}
@@ -147,25 +156,20 @@ func clipNarrowW(s string, w int) (string, int) {
 			// prefix with the run.
 			if strings.IndexByte(tok, 0x1b) < 0 && visibleASCII(tok) {
 				if keep := w - visible; keep > 0 {
-					b.WriteString(tok[:keep])
+					out.WriteString(tok[:keep])
 					visible += keep
 				}
 			}
 			if styled {
-				b.WriteString("\x1b[0m")
+				out.WriteString("\x1b[0m")
 			}
-			out = b.String()
-			done = true
 			return false
 		}
 		visible += cw
-		b.WriteString(tok)
+		out.WriteString(tok)
 		return true
 	})
-	if done {
-		return out, visible
-	}
-	return b.String(), visible
+	return visible
 }
 
 // escapeEnd returns the end of the ANSI escape sequence starting at i:

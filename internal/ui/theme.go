@@ -947,70 +947,34 @@ func panelLines(f *frameParts, content string, innerW, innerH int) []string {
 	return rows
 }
 
-// writePanelLinesFromRows writes up to min(innerH, maxRows) framed panel rows
-// directly into out, each terminated by '\n', avoiding per-row frameRow and
-// padding string allocations on the dashboard frame path.
-func writePanelLinesFromRows(out *strings.Builder, f *frameParts, lines []string, innerW, innerH int, exactWidth bool, maxRows int) int {
-	if innerH < 0 {
-		innerH = 0
+// writeClippedFrameRow writes a single styled row framed by f and padded or
+// clipped to innerW cells, followed by '\n'. Tabs and trailing CRs are
+// normalized as padBlock does.
+func writeClippedFrameRow(out *strings.Builder, f *frameParts, ln string, innerW int) {
+	if innerW <= 0 {
+		writeFrameRow(out, f, "", 0)
+		out.WriteByte('\n')
+		return
 	}
-	limit := min(innerH, maxRows)
-	if limit <= 0 {
-		return 0
+	if strings.IndexByte(ln, '\t') >= 0 {
+		ln = strings.ReplaceAll(ln, "\t", spaces(tabCells))
 	}
-	if exactWidth && innerW > 0 {
-		n := min(len(lines), limit)
-		for i := range n {
-			writeFrameRow(out, f, lines[i], 0)
-			out.WriteByte('\n')
-		}
-		if rem := limit - n; rem > 0 {
-			blankPad := spaces(innerW)
-			for range rem {
-				writeFrameRow(out, f, blankPad, 0)
-				out.WriteByte('\n')
-			}
-		}
-		return limit
+	if strings.IndexByte(ln, '\r') >= 0 {
+		ln = strings.TrimRight(ln, "\r")
 	}
-	for _, ln := range lines {
-		if strings.IndexByte(ln, '\n') >= 0 {
-			framed := panelLines(f, strings.Join(lines, "\n"), innerW, innerH)
-			n := min(len(framed), limit)
-			for i := range n {
-				out.WriteString(framed[i])
-				out.WriteByte('\n')
-			}
-			return n
-		}
-	}
-	n := min(len(lines), limit)
-	for i := range n {
-		ln := lines[i]
-		if strings.IndexByte(ln, '\t') >= 0 {
-			ln = strings.ReplaceAll(ln, "\t", spaces(tabCells))
-		}
-		if strings.IndexByte(ln, '\r') >= 0 {
-			ln = strings.TrimRight(ln, "\r")
-		}
-		w := cellWidthUpTo(ln, innerW)
-		switch {
-		case innerW <= 0:
-			ln, w = "", 0
-		case w > innerW:
-			ln, w = clipNarrowW(ln, innerW)
-		}
+	w := cellWidthUpTo(ln, innerW)
+	if w <= innerW {
 		writeFrameRow(out, f, ln, innerW-w)
 		out.WriteByte('\n')
+		return
 	}
-	if rem := limit - n; rem > 0 {
-		blankPad := spaces(innerW)
-		for range rem {
-			writeFrameRow(out, f, blankPad, 0)
-			out.WriteByte('\n')
-		}
+	out.WriteString(f.left)
+	kept := writeClipNarrowW(out, ln, innerW)
+	if gap := innerW - kept; gap > 0 {
+		out.WriteString(spaces(gap))
 	}
-	return limit
+	out.WriteString(f.right)
+	out.WriteByte('\n')
 }
 
 // panelTitleRow is panel's title row, built straight from the title.

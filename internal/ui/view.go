@@ -144,7 +144,7 @@ func (m *model) View() string {
 	)
 	writeTopEdge()
 	if rowsWritten < content {
-		rowsWritten += writePanelLinesFromRows(&out, f, m.renderLanesRowsWith(inner, laneH, key, &pal), inner, laneH, false, content-rowsWritten)
+		rowsWritten += m.writeLanesPanelRows(&out, f, key, &pal, inner, laneH, content-rowsWritten)
 	}
 	writeBotEdge()
 
@@ -155,7 +155,7 @@ func (m *model) View() string {
 	)
 	writeTopEdge()
 	if rowsWritten < content {
-		rowsWritten += writePanelLinesFromRows(&out, f, m.renderGridRowsWith(inner, gridH, key, &pal), inner, gridH, false, content-rowsWritten)
+		rowsWritten += m.writeGridPanelRows(&out, f, key, &pal, inner, gridH, content-rowsWritten)
 	}
 	writeBotEdge()
 
@@ -166,7 +166,7 @@ func (m *model) View() string {
 	)
 	writeTopEdge()
 	if rowsWritten < content {
-		rowsWritten += writePanelLinesFromRows(&out, f, m.renderFeedRowsWith(inner, feedH, key, &pal), inner, feedH, false, content-rowsWritten)
+		rowsWritten += m.writeFeedPanelRows(&out, f, key, &pal, inner, feedH, content-rowsWritten)
 	}
 	writeBotEdge()
 
@@ -570,34 +570,18 @@ func (m *model) writeLanesTitle(b *strings.Builder, pal *[paletteStyleCount]plai
 	return len("AGENTS")
 }
 
-// renderLanes draws one row per agent: what it is doing, how long it has been
-// doing it, and its recent output rate. Columns are fixed so the eye learns
-// where each number lives.
-func (m *model) renderLanes(w, h int) string {
-	return strings.Join(m.renderLanesRows(w, h), "\n")
-}
-
-func (m *model) renderLanesRows(w, h int) []string {
-	key := currentProfileKey()
-	pal := paletteTableFor(key)
-	return m.renderLanesRowsWith(w, h, key, &pal)
-}
-
-func (m *model) renderLanesRowsWith(w, h int, key profileKey, pal *[paletteStyleCount]plainFormat) []string {
-	if h <= 0 {
-		return nil
-	}
-	nameW := 16
-	if len(m.cfg.Dirs) > 1 {
+func laneColumns(w, dirs int) (nameW, revW, meterW, elapsedW, statsW int) {
+	nameW = 16
+	if dirs > 1 {
 		nameW = 24
 	}
-	revW := 20
-	meterW := 12
-	elapsedW, statsW := 7, 52
+	revW = 20
+	meterW = 12
+	elapsedW, statsW = 7, 52
 	if w < 90 {
 		revW = 14
 		meterW = 8
-		if len(m.cfg.Dirs) == 1 {
+		if dirs == 1 {
 			nameW = 12
 		}
 	}
@@ -608,20 +592,127 @@ func (m *model) renderLanesRowsWith(w, h int, key profileKey, pal *[paletteStyle
 		// still a correct meter, just a smaller one.
 		nameW, revW, meterW, elapsedW, statsW = 10, 12, 6, 5, 0
 	}
-	rows := make([]string, 0, h)
+	return nameW, revW, meterW, elapsedW, statsW
+}
+
+func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel string, hueEntry styledEntry, pal *[paletteStyleCount]plainFormat, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, w int, timeoutSecs float64, still bool, durBuf, doneBuf []byte) int {
+	trimmedLabel := trim(cleanLabel, nameW)
+	labelW := cellWidthUpTo(trimmedLabel, nameW)
+	writeStyledEntry(out, hueEntry, trimmedLabel)
+	if gap := nameW - labelW; gap > 0 {
+		out.WriteString(spaces(gap))
+	}
+	out.WriteByte(' ')
+
+	if l.review != "" {
+		// Elapsed since the lane started is read twice below (the meter
+		// fraction and the elapsed column) and is the same duration
+		// both times: m.now is fixed for the frame.
+		elapsed := m.now.Sub(l.start)
+		frac := 0.0
+		if m.cfg.Timeout > 0 {
+			frac = elapsed.Seconds() / timeoutSecs
+		}
+		name := reviewShort(l.review)
+		if l.attempt > 1 {
+			// A retry looks like a restart otherwise: same review, same
+			// lane, clock back to zero.
+			name = name + " ↻" + itoa(l.attempt)
+		}
+		trimmedRev := trim(name, revW)
+		revTextW := cellWidthUpTo(trimmedRev, revW)
+		writePaletteWith(out, pal, paletteValue, trimmedRev)
+		if gap := revW - revTextW; gap > 0 {
+			out.WriteString(spaces(gap))
+		}
+		out.WriteByte(' ')
+		writeMeterEntry(out, pal, frac, meterW, hueEntry)
+		out.WriteByte(' ')
+		durBytes := humanize.AppendDuration(durBuf[:0], elapsed)
+		if len(durBytes) <= elapsedW {
+			writePaletteBytesWith(out, pal, paletteDim, durBytes)
+			if gap := elapsedW - len(durBytes); gap > 0 {
+				out.WriteString(spaces(gap))
+			}
+		} else {
+			dur := trim(string(durBytes), elapsedW)
+			durW := cellWidthUpTo(dur, elapsedW)
+			writePaletteWith(out, pal, paletteDim, dur)
+			if gap := elapsedW - durW; gap > 0 {
+				out.WriteString(spaces(gap))
+			}
+		}
+	} else {
+		writePaletteWith(out, pal, paletteDim, "idle")
+		if gap := revW - 4; gap > 0 {
+			out.WriteString(spaces(gap))
+		}
+		out.WriteByte(' ')
+		writePaletteWith(out, pal, paletteTrack, meterTrackRun(meterW))
+		out.WriteByte(' ')
+		out.WriteString(spaces(elapsedW))
+	}
+	out.WriteString("  ")
+
+	rowW := prefixW
+	doneBytes := strconv.AppendInt(doneBuf[:0], int64(l.done), 10)
+	if len(doneBytes)+len(" done") <= statW {
+		statLineW, dropped := writeLaneStats(out, m, l, hueEntry, pal, statW, still, doneBytes)
+		if gap := statCol - statLineW; gap > 0 {
+			out.WriteString(spaces(gap))
+		}
+		rowW += max(statLineW, statCol)
+		if !dropped {
+			if sparkW := statW - statCol; sparkW > 4 {
+				rem := w - rowW
+				if rem >= 2 {
+					out.WriteString("  ")
+					rowW += 2
+					rem -= 2
+					if cols := min(sparkW, rem); cols > 0 {
+						writeChart1Limit(out, l.lines, sparkW, cols)
+						rowW += cols
+					}
+				} else if rem == 1 {
+					out.WriteByte(' ')
+					rowW++
+				}
+			}
+		}
+	}
+	return rowW
+}
+
+// writeLanesPanelRows writes up to min(innerH, maxRows) framed lane rows
+// directly into out, each terminated by '\n', avoiding intermediate row
+// strings and slice allocations on every dashboard frame.
+func (m *model) writeLanesPanelRows(out *strings.Builder, f *frameParts, key profileKey, pal *[paletteStyleCount]plainFormat, innerW, innerH, maxRows int) int {
+	if innerH < 0 {
+		innerH = 0
+	}
+	limit := min(innerH, maxRows)
+	if limit <= 0 {
+		return 0
+	}
+	if innerW <= 0 {
+		for range limit {
+			writeFrameRow(out, f, "", 0)
+			out.WriteByte('\n')
+		}
+		return limit
+	}
+	nameW, revW, meterW, elapsedW, statsW := laneColumns(innerW, len(m.cfg.Dirs))
 	// A lane that does not fit is announced, not dropped: an agent missing
 	// from the panel reads as one that is not running.
 	//
-	// The marker occupies one of the h rows, so what stays hidden is
+	// The marker occupies one of the innerH rows, so what stays hidden is
 	// everything past the rows actually drawn -- renderGrid does the same
-	// arithmetic for its own "+N more" cell and says so. Counting against h
-	// instead undercounts by exactly one, which drops an agent from the very
-	// tally that exists so none is dropped.
-	maxRows := h
-	if len(m.laneOrd) > maxRows {
-		maxRows = h - 1
+	// arithmetic for its own "+N more" cell and says so.
+	maxLaneRows := innerH
+	if len(m.laneOrd) > maxLaneRows {
+		maxLaneRows = innerH - 1
 	}
-	hiddenLanes := max(len(m.laneOrd)-maxRows, 0)
+	hiddenLanes := max(len(m.laneOrd)-maxLaneRows, 0)
 	// The timeout seconds are frame-constant (cfg never mutates): hoisted
 	// verbatim so each busy lane pays one division, not one per lane.
 	timeoutSecs := m.cfg.Timeout.Seconds()
@@ -629,146 +720,128 @@ func (m *model) renderLanesRowsWith(w, h int, key profileKey, pal *[paletteStyle
 	// override, read once per frame): thinkGlyph would re-read three env
 	// vars per lane that carries a reasoning share.
 	still := motionStillNow()
+	prefixW := nameW + 1 + (revW + 1 + max(meterW, 3) + 1 + elapsedW) + 2
+	statW := innerW - prefixW - 2
+	statCol := min(statsW, max(statW, 0))
 	var durBuf [32]byte
-	var doneBuf [24]byte
+	var doneBuf [32]byte
+	var scratch strings.Builder
+	written := 0
 	for _, label := range m.laneOrd {
-		if len(rows) >= maxRows {
+		if written >= maxLaneRows || written >= limit {
 			break
 		}
 		l := m.lanes[label]
 		hueEntry := adaptiveStyledEntryFor(key, m.hues.get(label))
-
-		// The label is an agent name plus, on a multi-directory run, a directory
-		// name the reviewed repository chose. trim measures and cuts it but does
-		// not clean it, so a label holding an escape sequence or a control
-		// character would reach this screen: lane() sanitizes it once, when
-		// the lane is created, and the sanitized form is read back here.
-		// A lane a test built by writing lanes/laneOrd directly has no
-		// cached form, so the raw label is sanitized once here and cached
-		// on the lane: the bytes are Sanitize(label) either way.
 		cleanLabel := l.label
 		if l.labelRaw != label {
 			cleanLabel = normalize.Sanitize(label)
 			l.label, l.labelRaw = cleanLabel, label
 		}
-		var b strings.Builder
-		b.Grow(max(w, 64) + 256)
-
-		trimmedLabel := trim(cleanLabel, nameW)
-		labelW := cellWidthUpTo(trimmedLabel, nameW)
-		writeStyledEntry(&b, hueEntry, trimmedLabel)
-		if gap := nameW - labelW; gap > 0 {
-			b.WriteString(spaces(gap))
+		if prefixW <= innerW && !hasTabOrNewline(l.review) {
+			out.WriteString(f.left)
+			rowW := m.writeLaneBody(out, l, cleanLabel, hueEntry, pal, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, innerW, timeoutSecs, still, durBuf[:0], doneBuf[:0])
+			if gap := innerW - rowW; gap > 0 {
+				out.WriteString(spaces(gap))
+			}
+			out.WriteString(f.right)
+			out.WriteByte('\n')
+		} else {
+			scratch.Reset()
+			m.writeLaneBody(&scratch, l, cleanLabel, hueEntry, pal, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, max(innerW, prefixW), timeoutSecs, still, durBuf[:0], doneBuf[:0])
+			writeClippedFrameRow(out, f, scratch.String(), innerW)
 		}
-		b.WriteByte(' ')
+		written++
+	}
+	if hiddenLanes > 0 && written < limit {
+		moreBytes := append(strconv.AppendInt(append(doneBuf[:0], '+'), int64(hiddenLanes), 10), " more agents"...)
+		out.WriteString(f.left)
+		if len(moreBytes) <= innerW {
+			writePaletteBytesWith(out, pal, paletteFaint, moreBytes)
+			if gap := innerW - len(moreBytes); gap > 0 {
+				out.WriteString(spaces(gap))
+			}
+		} else {
+			writePaletteBytesWith(out, pal, paletteFaint, moreBytes[:innerW])
+		}
+		out.WriteString(f.right)
+		out.WriteByte('\n')
+		written++
+	}
+	if rem := limit - written; rem > 0 {
+		blankPad := spaces(innerW)
+		for range rem {
+			writeFrameRow(out, f, blankPad, 0)
+			out.WriteByte('\n')
+		}
+	}
+	return limit
+}
 
-		if l.review != "" {
-			// Elapsed since the lane started is read twice below (the meter
-			// fraction and the elapsed column) and is the same duration
-			// both times: m.now is fixed for the frame.
-			elapsed := m.now.Sub(l.start)
-			frac := 0.0
-			if m.cfg.Timeout > 0 {
-				frac = elapsed.Seconds() / timeoutSecs
-			}
-			name := reviewShort(l.review)
-			if l.attempt > 1 {
-				// A retry looks like a restart otherwise: same review, same
-				// lane, clock back to zero.
-				name = name + " ↻" + itoa(l.attempt)
-			}
-			trimmedRev := trim(name, revW)
-			revTextW := cellWidthUpTo(trimmedRev, revW)
-			writePaletteWith(&b, pal, paletteValue, trimmedRev)
-			if gap := revW - revTextW; gap > 0 {
-				b.WriteString(spaces(gap))
-			}
-			b.WriteByte(' ')
-			writeMeterEntry(&b, pal, frac, meterW, hueEntry)
-			b.WriteByte(' ')
-			durBytes := humanize.AppendDuration(durBuf[:0], elapsed)
-			if len(durBytes) <= elapsedW {
-				writePaletteBytesWith(&b, pal, paletteDim, durBytes)
-				if gap := elapsedW - len(durBytes); gap > 0 {
-					b.WriteString(spaces(gap))
-				}
+// renderLanes draws one row per agent: what it is doing, how long it has been
+// doing it, and its recent output rate. Columns are fixed so the eye learns
+// where each number lives.
+func (m *model) renderLanes(w, h int) string {
+	if h <= 0 {
+		return ""
+	}
+	key := currentProfileKey()
+	pal := paletteTableFor(key)
+	nameW, revW, meterW, elapsedW, statsW := laneColumns(w, len(m.cfg.Dirs))
+	maxLaneRows := h
+	if len(m.laneOrd) > maxLaneRows {
+		maxLaneRows = h - 1
+	}
+	hiddenLanes := max(len(m.laneOrd)-maxLaneRows, 0)
+	timeoutSecs := m.cfg.Timeout.Seconds()
+	still := motionStillNow()
+	prefixW := nameW + 1 + (revW + 1 + max(meterW, 3) + 1 + elapsedW) + 2
+	statW := w - prefixW - 2
+	statCol := min(statsW, max(statW, 0))
+	var out strings.Builder
+	out.Grow(min(len(m.laneOrd)+1, h) * (max(w, 64) + 128))
+	var durBuf [32]byte
+	var doneBuf [32]byte
+	var scratch strings.Builder
+	written := 0
+	for _, label := range m.laneOrd {
+		if written >= maxLaneRows {
+			break
+		}
+		if written > 0 {
+			out.WriteByte('\n')
+		}
+		l := m.lanes[label]
+		hueEntry := adaptiveStyledEntryFor(key, m.hues.get(label))
+		cleanLabel := l.label
+		if l.labelRaw != label {
+			cleanLabel = normalize.Sanitize(label)
+			l.label, l.labelRaw = cleanLabel, label
+		}
+		if w > 0 {
+			if prefixW <= w {
+				m.writeLaneBody(&out, l, cleanLabel, hueEntry, &pal, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, w, timeoutSecs, still, durBuf[:0], doneBuf[:0])
 			} else {
-				dur := trim(string(durBytes), elapsedW)
-				durW := cellWidthUpTo(dur, elapsedW)
-				writePaletteWith(&b, pal, paletteDim, dur)
-				if gap := elapsedW - durW; gap > 0 {
-					b.WriteString(spaces(gap))
-				}
-			}
-		} else {
-			writePaletteWith(&b, pal, paletteDim, "idle")
-			if gap := revW - 4; gap > 0 {
-				b.WriteString(spaces(gap))
-			}
-			b.WriteByte(' ')
-			writePaletteWith(&b, pal, paletteTrack, meterTrackRun(meterW))
-			b.WriteByte(' ')
-			b.WriteString(spaces(elapsedW))
-		}
-		b.WriteString("  ")
-
-		// The prefix's width is arithmetic: trim holds each name to its
-		// column and pad fills it there, the meter is meterW one-cell
-		// glyphs (meter floors a narrower width at three), and the joins
-		// are single spaces. It is exact while every column is positive;
-		// a zero column would leave pad measuring instead, so that case
-		// keeps the measured width.
-		prefixW := nameW + 1 + (revW + 1 + max(meterW, 3) + 1 + elapsedW) + 2
-		prefixExact := nameW > 0 && revW > 0 && elapsedW > 0 && meterW >= 3
-		if !prefixExact {
-			prefixW = cellWidth(b.String())
-		}
-		// The counters are built by priority into the room the prefix leaves,
-		// so a narrow pane leaves out the reasoning share whole rather than
-		// cutting its token count to "◌ 11": a number that reads as a
-		// measurement and is not one is worse than no number.
-		statW := w - prefixW - 2
-		// The counters keep a fixed column wherever there is room for it, so
-		// the eye learns where each number lives and the sparkline starts at
-		// the same place on every lane. statsW is the column budget, statW
-		// the room the prefix left; the lane takes the smaller, never a
-		// negative one.
-		statCol := min(statsW, max(statW, 0))
-		// laneStats only guarantees that a whole segment fits the room statW
-		// claims. A prefix wider than the pane leaves less than that, and the
-		// clip below would then cut the first segment mid-word, turning "3
-		// done" into a bare count that reads as a measurement. Drop the
-		// counters instead of showing a partial one.
-		rowW := prefixW
-		doneBytes := strconv.AppendInt(doneBuf[:0], int64(l.done), 10)
-		if len(doneBytes)+len(" done") <= statW {
-			statLineW, dropped := writeLaneStats(&b, m, l, hueEntry, pal, statW, still, doneBytes)
-			if gap := statCol - statLineW; gap > 0 {
-				b.WriteString(spaces(gap))
-			}
-			rowW += max(statLineW, statCol)
-			if !dropped {
-				if sparkW := statW - statCol; sparkW > 4 {
-					b.WriteString("  ")
-					writeChart1(&b, l.lines, sparkW)
-					rowW += 2 + sparkW
-				}
+				scratch.Reset()
+				m.writeLaneBody(&scratch, l, cleanLabel, hueEntry, &pal, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, prefixW, timeoutSecs, still, durBuf[:0], doneBuf[:0])
+				writeClipNarrowW(&out, scratch.String(), w)
 			}
 		}
-		row := b.String()
-		// A row whose parts were all measured or counted on the way in and
-		// that fits the pane needs no clip walk; clip returns a fitting row
-		// unchanged, so this is that half of it, arithmetic.
-		if prefixExact && rowW <= w {
-			rows = append(rows, row)
-		} else {
-			rows = append(rows, clip(row, w))
-		}
+		written++
 	}
 	if hiddenLanes > 0 {
-		rows = append(rows, clip(renderPalette(paletteFaint, "+"+itoa(hiddenLanes)+" more agents"), w))
+		if written > 0 {
+			out.WriteByte('\n')
+		}
+		if w > 0 {
+			moreBytes := append(strconv.AppendInt(append(doneBuf[:0], '+'), int64(hiddenLanes), 10), " more agents"...)
+			if len(moreBytes) > w {
+				moreBytes = moreBytes[:w]
+			}
+			writePaletteBytesWith(&out, &pal, paletteFaint, moreBytes)
+		}
 	}
-	return rows
+	return out.String()
 }
 
 // laneStats is one lane's counters, most important first: what finished, what
@@ -1132,29 +1205,110 @@ func fitTitle(segs []string, w int) string {
 	return b.String()
 }
 
-// renderGrid draws every scheduled review as one cell: glyph plus short name,
-// colored by status, so the whole set is legible at a glance. A pane too small
-// for the whole set announces how many cells it dropped: a review missing
-// without a word reads as one that was never scheduled.
-func (m *model) renderGrid(w, h int) string {
-	return strings.Join(m.renderGridRows(w, h), "\n")
-}
-
-func (m *model) renderGridRows(w, h int) []string {
-	key := currentProfileKey()
-	pal := paletteTableFor(key)
-	return m.renderGridRowsWith(w, h, key, &pal)
-}
-
-func (m *model) renderGridRowsWith(w, h int, key profileKey, pal *[paletteStyleCount]plainFormat) []string {
-	cellW := m.reviewCellWidth()
-	cols := max(w/cellW, 1)
-	names := m.sortedOrder()
-
-	if h <= 0 {
-		return nil
+func (m *model) writeGridCell(out *strings.Builder, name string, cellW int, key profileKey, pal *[paletteStyleCount]plainFormat, countBuf []byte) int {
+	r := m.reviews[name]
+	status := r.gridStatus()
+	glyph, col := statusGlyphAdaptive(status)
+	colEntry := adaptiveStyledEntryFor(key, col)
+	var countBytes []byte
+	countW := 0
+	if r.runs > 0 {
+		// " ×" + itoa(runs) is fmt.Sprintf(" ×%d", runs) for a
+		// positive count, and its cell width is its rune count
+		// ("×" is one cell beside another one-cell run): both
+		// counts are arithmetic, with no formatter and no
+		// RuneCount walk per cell per frame.
+		countBytes = strconv.AppendInt(append(countBuf[:0], " ×"...), int64(r.runs), 10)
+		// " ×" is 3 bytes / 2 cells; trailing digits are 1 byte / 1 cell each.
+		countW = len(countBytes) - 1
 	}
-	capacity, hidden := cols*h, 0
+	// reviewCellWidth already measured this name into cellWidths:
+	// when that width fits the budget, trim would only re-measure
+	// and return the name whole. The budget can still be short of
+	// it once the finish count widens: reviewCellWidth folded
+	// only the longest count into cellW, so each cell gives up
+	// the difference between its own count and that one.
+	shortName := reviewShort(name)
+	short := shortName
+	nameW, cached := m.cellWidths[name]
+	if !cached || nameW > cellW-3-countW {
+		short = trim(shortName, cellW-3-countW)
+		nameW = cellWidth(short)
+	}
+	writeStyledEntry(out, colEntry, glyph)
+	out.WriteByte(' ')
+	switch status {
+	case statusRunning:
+		writeStyledEntry(out, adaptiveStyledEntryFor(key, m.hues.get(r.agentLbl)), short)
+	case statusPending:
+		// Faint alone is a low-contrast dim (SC 1.4.3): pending cells
+		// read in the dim token, which clears 4.5:1 on the base, and the
+		// glyph already carries the state, so no new text is needed.
+		writePaletteWith(out, pal, paletteDim, short)
+	default:
+		writeStyledEntry(out, colEntry, short)
+	}
+	if countBytes != nil {
+		writePaletteBytesWith(out, pal, paletteFaint, countBytes)
+	}
+	visW := 2 + nameW + countW
+	if gap := cellW - visW; gap > 0 {
+		out.WriteString(spaces(gap))
+		return cellW
+	}
+	return visW
+}
+
+func writeGridMoreCell(out *strings.Builder, hidden, cellW int, pal *[paletteStyleCount]plainFormat, buf []byte) int {
+	moreBytes := append(strconv.AppendInt(append(buf[:0], '+'), int64(hidden), 10), " more"...)
+	maxW := cellW - 2
+	if maxW <= 0 {
+		if cellW > 0 {
+			out.WriteString(spaces(cellW))
+			return cellW
+		}
+		return 0
+	}
+	if len(moreBytes) <= maxW {
+		writePaletteBytesWith(out, pal, paletteFaint, moreBytes)
+		if gap := cellW - len(moreBytes); gap > 0 {
+			out.WriteString(spaces(gap))
+			return cellW
+		}
+		return len(moreBytes)
+	}
+	trimmed := trim(string(moreBytes), maxW)
+	tw := cellWidthUpTo(trimmed, maxW)
+	writePaletteWith(out, pal, paletteFaint, trimmed)
+	if gap := cellW - tw; gap > 0 {
+		out.WriteString(spaces(gap))
+		return cellW
+	}
+	return tw
+}
+
+// writeGridPanelRows writes up to min(innerH, maxRows) framed review-grid rows
+// directly into out, each terminated by '\n', avoiding intermediate row
+// strings and slice allocations on every dashboard frame.
+func (m *model) writeGridPanelRows(out *strings.Builder, f *frameParts, key profileKey, pal *[paletteStyleCount]plainFormat, innerW, innerH, maxRows int) int {
+	if innerH < 0 {
+		innerH = 0
+	}
+	limit := min(innerH, maxRows)
+	if limit <= 0 {
+		return 0
+	}
+	if innerW <= 0 {
+		for range limit {
+			writeFrameRow(out, f, "", 0)
+			out.WriteByte('\n')
+		}
+		return limit
+	}
+	cellW := m.reviewCellWidth()
+	cols := max(innerW/cellW, 1)
+	names := m.sortedOrder()
+	capacity, hidden := cols*innerH, 0
 	if extra := len(names) - capacity; extra > 0 {
 		// One slot goes to the marker itself, so what stays hidden is
 		// everything beyond the capacity-1 cells drawn.
@@ -1162,117 +1316,127 @@ func (m *model) renderGridRowsWith(w, h int, key profileKey, pal *[paletteStyleC
 		hidden = extra + 1
 	}
 
-	rows := make([]string, 0, h)
-	var cur strings.Builder
+	var countBuf [24]byte
+	written := 0
+	if cols*cellW <= innerW {
+		inRow := 0
+		rowW := 0
+		for _, name := range names {
+			if inRow == 0 {
+				if written >= limit {
+					break
+				}
+				out.WriteString(f.left)
+			}
+			rowW += m.writeGridCell(out, name, cellW, key, pal, countBuf[:0])
+			inRow++
+			if inRow == cols {
+				if gap := innerW - rowW; gap > 0 {
+					out.WriteString(spaces(gap))
+				}
+				out.WriteString(f.right)
+				out.WriteByte('\n')
+				written++
+				inRow = 0
+				rowW = 0
+			}
+		}
+		if hidden > 0 && (inRow > 0 || written < limit) {
+			if inRow == 0 {
+				out.WriteString(f.left)
+			}
+			rowW += writeGridMoreCell(out, hidden, cellW, pal, countBuf[:0])
+			inRow++
+			if inRow == cols {
+				if gap := innerW - rowW; gap > 0 {
+					out.WriteString(spaces(gap))
+				}
+				out.WriteString(f.right)
+				out.WriteByte('\n')
+				written++
+				inRow = 0
+				rowW = 0
+			}
+		}
+		if inRow > 0 {
+			if gap := innerW - rowW; gap > 0 {
+				out.WriteString(spaces(gap))
+			}
+			out.WriteString(f.right)
+			out.WriteByte('\n')
+			written++
+		}
+	} else {
+		var scratch strings.Builder
+		for _, name := range names {
+			if written >= limit {
+				break
+			}
+			scratch.Reset()
+			m.writeGridCell(&scratch, name, cellW, key, pal, countBuf[:0])
+			writeClippedFrameRow(out, f, scratch.String(), innerW)
+			written++
+		}
+		if hidden > 0 && written < limit {
+			scratch.Reset()
+			writeGridMoreCell(&scratch, hidden, cellW, pal, countBuf[:0])
+			writeClippedFrameRow(out, f, scratch.String(), innerW)
+			written++
+		}
+	}
+	if rem := limit - written; rem > 0 {
+		blankPad := spaces(innerW)
+		for range rem {
+			writeFrameRow(out, f, blankPad, 0)
+			out.WriteByte('\n')
+		}
+	}
+	return limit
+}
+
+// renderGrid draws every scheduled review as one cell: glyph plus short name,
+// colored by status, so the whole set is legible at a glance. A pane too small
+// for the whole set announces how many cells it dropped: a review missing
+// without a word reads as one that was never scheduled.
+func (m *model) renderGrid(w, h int) string {
+	if h <= 0 {
+		return ""
+	}
+	key := currentProfileKey()
+	pal := paletteTableFor(key)
+	cellW := m.reviewCellWidth()
+	cols := max(w/cellW, 1)
+	names := m.sortedOrder()
+	capacity, hidden := cols*h, 0
+	if extra := len(names) - capacity; extra > 0 {
+		names = names[:capacity-1]
+		hidden = extra + 1
+	}
+	var out strings.Builder
 	pf := pal[paletteDim]
 	escPerCell := 2*(len(pf.open)+len(pf.reset)) + 4
-	rowCap := cols * (cellW + escPerCell)
-	inRow := 0
+	out.Grow(h * (cols*(cellW+escPerCell) + 1))
 	var countBuf [24]byte
+	inRow := 0
+	rowsWritten := 0
 	for _, name := range names {
-		if inRow == 0 {
-			cur.Grow(rowCap)
+		if inRow == 0 && rowsWritten > 0 {
+			out.WriteByte('\n')
 		}
-		r := m.reviews[name]
-		status := r.gridStatus()
-		glyph, col := statusGlyphAdaptive(status)
-		colEntry := adaptiveStyledEntryFor(key, col)
-		var countBytes []byte
-		countW := 0
-		if r.runs > 0 {
-			// " ×" + itoa(runs) is fmt.Sprintf(" ×%d", runs) for a
-			// positive count, and its cell width is its rune count
-			// ("×" is one cell beside another one-cell run): both
-			// counts are arithmetic, with no formatter and no
-			// RuneCount walk per cell per frame.
-			countBytes = strconv.AppendInt(append(countBuf[:0], " ×"...), int64(r.runs), 10)
-			// " ×" is 3 bytes / 2 cells; trailing digits are 1 byte / 1 cell each.
-			countW = len(countBytes) - 1
-		}
-		// reviewCellWidth already measured this name into cellWidths:
-		// when that width fits the budget, trim would only re-measure
-		// and return the name whole. The budget can still be short of
-		// it once the finish count widens: reviewCellWidth folded
-		// only the longest count into cellW, so each cell gives up
-		// the difference between its own count and that one.
-		shortName := reviewShort(name)
-		short := shortName
-		nameW, cached := m.cellWidths[name]
-		if !cached || nameW > cellW-3-countW {
-			short = trim(shortName, cellW-3-countW)
-			cached = false
-		}
-		// With the name cached and untrimmed, the cell's width is its
-		// pieces': every status glyph is one cell, then the space, the
-		// measured name, and the finish count. Writing each segment
-		// straight into cur skips intermediate string concatenations and
-		// pad's measurement walk. A trimmed or unmeasured name keeps pad.
-		if cached {
-			writeStyledEntry(&cur, colEntry, glyph)
-			cur.WriteByte(' ')
-			switch status {
-			case statusRunning:
-				writeStyledEntry(&cur, adaptiveStyledEntryFor(key, m.hues.get(r.agentLbl)), short)
-			case statusPending:
-				// Faint alone is a low-contrast dim (SC 1.4.3): pending cells
-				// read in the dim token, which clears 4.5:1 on the base, and the
-				// glyph already carries the state, so no new text is needed.
-				writePaletteWith(&cur, pal, paletteDim, short)
-			default:
-				writeStyledEntry(&cur, colEntry, short)
-			}
-			if countBytes != nil {
-				writePaletteBytesWith(&cur, pal, paletteFaint, countBytes)
-			}
-			if gap := cellW - (1 + 1 + nameW + countW); gap > 0 {
-				cur.WriteString(spaces(gap))
-			}
-		} else {
-			var cell strings.Builder
-			cell.Grow(cellW + escPerCell)
-			writeStyledEntry(&cell, colEntry, glyph)
-			cell.WriteByte(' ')
-			switch status {
-			case statusRunning:
-				writeStyledEntry(&cell, adaptiveStyledEntryFor(key, m.hues.get(r.agentLbl)), short)
-			case statusPending:
-				writePaletteWith(&cell, pal, paletteDim, short)
-			default:
-				writeStyledEntry(&cell, colEntry, short)
-			}
-			if countBytes != nil {
-				writePaletteBytesWith(&cell, pal, paletteFaint, countBytes)
-			}
-			s := cell.String()
-			cur.WriteString(s)
-			if gap := cellW - cellWidth(s); gap > 0 {
-				cur.WriteString(spaces(gap))
-			}
-		}
+		m.writeGridCell(&out, name, cellW, key, &pal, countBuf[:0])
 		inRow++
 		if inRow == cols {
-			rows = append(rows, cur.String())
-			cur.Reset()
 			inRow = 0
+			rowsWritten++
 		}
 	}
 	if hidden > 0 {
-		if inRow == 0 {
-			cur.Grow(rowCap)
+		if inRow == 0 && rowsWritten > 0 {
+			out.WriteByte('\n')
 		}
-		more := renderPalette(paletteFaint, trim("+"+itoa(hidden)+" more", cellW-2))
-		cur.WriteString(pad(more, cellW))
-		inRow++
-		if inRow == cols {
-			rows = append(rows, cur.String())
-			cur.Reset()
-			inRow = 0
-		}
+		writeGridMoreCell(&out, hidden, cellW, &pal, countBuf[:0])
 	}
-	if inRow > 0 {
-		rows = append(rows, cur.String())
-	}
-	return rows
+	return out.String()
 }
 
 // visibleFeed is the feed as the current filter leaves it. The filter never
@@ -1462,93 +1626,225 @@ func (m *model) writeFeedTitle(b *strings.Builder, pal *[paletteStyleCount]plain
 	return dw
 }
 
-func (m *model) renderFeed(w, h int) string {
-	return strings.Join(m.renderFeedRows(w, h), "\n")
+func (m *model) emptyFeedMessage() string {
+	if m.feedLane != 0 {
+		return "no matching output for " + m.feedLaneLabel() + " (esc clears)"
+	}
+	if len(m.feed) > 0 {
+		// A run that has ended will print nothing more, so "yet" would
+		// promise arrivals next to a DONE header; widening still works
+		// on the history that is retained.
+		if m.done {
+			return "nothing matches this filter (f to widen it)"
+		}
+		return "nothing matches this filter yet (f to widen it)"
+	}
+	// Once the run is over nothing can arrive, so a feed still calling
+	// itself waiting promises output that will never come, next to a
+	// header reading DONE. A run that ended without a line (nothing was
+	// ever launched, every agent refused to start) has to say so here:
+	// this panel is where a reader looks for what happened.
+	if m.done {
+		return "no agent output this run"
+	}
+	return "waiting for agent output…"
 }
 
-func (m *model) renderFeedRows(w, h int) []string {
-	key := currentProfileKey()
-	pal := paletteTableFor(key)
-	return m.renderFeedRowsWith(w, h, key, &pal)
+func (m *model) writeFeedPrefix(out *strings.Builder, l *feedLine, key profileKey, pal *[paletteStyleCount]plainFormat) {
+	if l.review != "" {
+		short := trim(reviewShort(l.review), 16)
+		sw := cellWidthUpTo(short, 16)
+		writeStyledEntryPadded(out, adaptiveStyledEntryFor(key, m.hues.get(l.agent)), short, 16-sw)
+		writePaletteWith(out, pal, paletteFaint, " │ ")
+	}
+	// Error lines carry no marker in their text, so one cell says what
+	// hue alone would (SC 1.4.1).
+	if l.kind == normalize.Error {
+		writePaletteWith(out, pal, paletteBad, feedMarkError)
+	}
 }
 
-func (m *model) renderFeedRowsWith(w, h int, key profileKey, pal *[paletteStyleCount]plainFormat) []string {
+func (m *model) writeFeedLineASCII(out *strings.Builder, l *feedLine, key profileKey, pal *[paletteStyleCount]plainFormat, w, prefixW, markW int, repBuf []byte) int {
+	m.writeFeedPrefix(out, l, key, pal)
+	rem := w - prefixW - markW
+	textLen := len(l.text)
+	var repBytes []byte
+	if l.repeat > 1 {
+		repBytes = strconv.AppendInt(repBuf[:0], int64(l.repeat), 10)
+		textLen += 4 + len(repBytes) // " (x" + rep + ")"
+	}
+	if textLen <= rem {
+		if l.repeat > 1 {
+			writeKindRepeatBytesWith(out, pal, l.kind, l.text, repBytes)
+		} else {
+			writePaletteWith(out, pal, kindPalette(l.kind), l.text)
+		}
+		return prefixW + markW + textLen
+	}
+	if rem > 0 {
+		if len(l.text) >= rem {
+			writePaletteWith(out, pal, kindPalette(l.kind), l.text[:rem])
+		} else {
+			writeKindRepeatClippedWith(out, pal, l.kind, l.text, repBytes, rem)
+		}
+		return w
+	}
+	return prefixW + markW
+}
+
+func (m *model) writeFeedLineFull(out *strings.Builder, l *feedLine, key profileKey, pal *[paletteStyleCount]plainFormat, repBuf []byte) {
+	m.writeFeedPrefix(out, l, key, pal)
+	if l.repeat > 1 {
+		repBytes := strconv.AppendInt(repBuf[:0], int64(l.repeat), 10)
+		writeKindRepeatBytesWith(out, pal, l.kind, l.text, repBytes)
+	} else {
+		writePaletteWith(out, pal, kindPalette(l.kind), l.text)
+	}
+}
+
+// writeFeedPanelRows writes up to min(innerH, maxRows) framed feed rows
+// directly into out, each terminated by '\n', avoiding intermediate row
+// strings and slice allocations on every dashboard frame.
+func (m *model) writeFeedPanelRows(out *strings.Builder, f *frameParts, key profileKey, pal *[paletteStyleCount]plainFormat, innerW, innerH, maxRows int) int {
+	if innerH < 0 {
+		innerH = 0
+	}
+	limit := min(innerH, maxRows)
+	if limit <= 0 {
+		return 0
+	}
+	if innerW <= 0 {
+		for range limit {
+			writeFrameRow(out, f, "", 0)
+			out.WriteByte('\n')
+		}
+		return limit
+	}
 	feed := m.visibleFeed()
 	if len(feed) == 0 {
-		if m.feedLane != 0 {
-			return []string{renderPalette(paletteFaint, "no matching output for "+m.feedLaneLabel()+" (esc clears)")}
-		}
-		if len(m.feed) > 0 {
-			// A run that has ended will print nothing more, so "yet" would
-			// promise arrivals next to a DONE header; widening still works
-			// on the history that is retained.
-			if m.done {
-				return []string{renderPalette(paletteFaint, "nothing matches this filter (f to widen it)")}
+		msg := m.emptyFeedMessage()
+		if visibleASCII(msg) && len(msg) <= innerW {
+			out.WriteString(f.left)
+			writePaletteWith(out, pal, paletteFaint, msg)
+			if gap := innerW - len(msg); gap > 0 {
+				out.WriteString(spaces(gap))
 			}
-			return []string{renderPalette(paletteFaint, "nothing matches this filter yet (f to widen it)")}
+			out.WriteString(f.right)
+			out.WriteByte('\n')
+		} else {
+			writeClippedFrameRow(out, f, renderPalette(paletteFaint, msg), innerW)
 		}
-		// Once the run is over nothing can arrive, so a feed still calling
-		// itself waiting promises output that will never come, next to a
-		// header reading DONE. A run that ended without a line (nothing was
-		// ever launched, every agent refused to start) has to say so here:
-		// this panel is where a reader looks for what happened.
-		if m.done {
-			return []string{renderPalette(paletteFaint, "no agent output this run")}
+		if rem := limit - 1; rem > 0 {
+			blankPad := spaces(innerW)
+			for range rem {
+				writeFrameRow(out, f, blankPad, 0)
+				out.WriteByte('\n')
+			}
 		}
-		return []string{renderPalette(paletteFaint, "waiting for agent output…")}
+		return limit
 	}
-	end := len(feed) - m.scroll
-	end = clampi(end, 1, len(feed))
-	start := max(end-h, 0)
+
+	end := clampi(len(feed)-m.scroll, 1, len(feed))
+	start := max(end-innerH, 0)
 	visible := feed[start:end]
 
-	rows := make([]string, 0, len(visible))
-	for i := range visible {
+	var repBuf [24]byte
+	var scratch strings.Builder
+	written := 0
+	for i := 0; i < len(visible) && written < limit; i++ {
 		l := &visible[i]
-		var b strings.Builder
-		grow := len(l.text) + 64
-		if l.review != "" {
-			grow += 64
-		}
-		b.Grow(grow)
-
 		prefixW := 0
 		if l.review != "" {
-			short := trim(reviewShort(l.review), 16)
-			sw := cellWidthUpTo(short, 16)
-			writeStyledEntryPadded(&b, adaptiveStyledEntryFor(key, m.hues.get(l.agent)), short, 16-sw)
-			writePaletteWith(&b, pal, paletteFaint, " │ ")
 			// trim holds the name to sixteen cells and pad fills it there,
 			// so the prefix column is sixteen cells whatever the name held.
 			prefixW = 16 + 3 // name column plus " │ "
 		}
-		// Error lines carry no marker in their text, so one cell says what
-		// hue alone would (SC 1.4.1).
 		markW := 0
 		if l.kind == normalize.Error {
-			writePaletteWith(&b, pal, paletteBad, feedMarkError)
 			markW = 1
 		}
-		textLen := len(l.text)
-		if l.repeat > 1 {
-			repStr := itoa(l.repeat)
-			textLen += 4 + len(repStr) // " (x" + repStr + ")"
-			writeKindRepeatWith(&b, pal, l.kind, l.text, repStr)
-		} else {
-			writePaletteWith(&b, pal, kindPalette(l.kind), l.text)
+		if visibleASCII(l.text) && (l.review == "" || !hasTabOrNewline(l.review)) && prefixW+markW <= innerW {
+			out.WriteString(f.left)
+			visW := m.writeFeedLineASCII(out, l, key, pal, innerW, prefixW, markW, repBuf[:0])
+			if gap := innerW - visW; gap > 0 {
+				out.WriteString(spaces(gap))
+			}
+			out.WriteString(f.right)
+			out.WriteByte('\n')
+			written++
+			continue
 		}
-		row := b.String()
-		// A printable-ASCII text is one cell per byte and carries no tab,
-		// escape, or newline for Render or clip to reinterpret, so its row
-		// width is arithmetic and a row that fits skips clip's measurement
-		// walk. Anything else takes clip as before.
-		if visibleASCII(l.text) && prefixW+markW+textLen <= w {
-			rows = append(rows, row)
+		scratch.Reset()
+		m.writeFeedLineFull(&scratch, l, key, pal, repBuf[:0])
+		row := scratch.String()
+		if strings.IndexByte(row, '\n') >= 0 {
+			for part := range strings.SplitSeq(row, "\n") {
+				if written >= limit {
+					break
+				}
+				writeClippedFrameRow(out, f, part, innerW)
+				written++
+			}
 		} else {
-			rows = append(rows, clip(row, w))
+			writeClippedFrameRow(out, f, row, innerW)
+			written++
 		}
 	}
-	return rows
+	if rem := limit - written; rem > 0 {
+		blankPad := spaces(innerW)
+		for range rem {
+			writeFrameRow(out, f, blankPad, 0)
+			out.WriteByte('\n')
+		}
+	}
+	return limit
+}
+
+func (m *model) renderFeed(w, h int) string {
+	key := currentProfileKey()
+	pal := paletteTableFor(key)
+	feed := m.visibleFeed()
+	if len(feed) == 0 {
+		return renderPalette(paletteFaint, m.emptyFeedMessage())
+	}
+	end := clampi(len(feed)-m.scroll, 1, len(feed))
+	start := max(end-h, 0)
+	visible := feed[start:end]
+
+	var out strings.Builder
+	out.Grow(len(visible) * (max(w, 64) + 64))
+	var repBuf [24]byte
+	var scratch strings.Builder
+	for i := range visible {
+		if i > 0 {
+			out.WriteByte('\n')
+		}
+		l := &visible[i]
+		prefixW := 0
+		if l.review != "" {
+			prefixW = 16 + 3
+		}
+		markW := 0
+		if l.kind == normalize.Error {
+			markW = 1
+		}
+		if w > 0 && visibleASCII(l.text) && prefixW+markW <= w {
+			m.writeFeedLineASCII(&out, l, key, &pal, w, prefixW, markW, repBuf[:0])
+			continue
+		}
+		if w <= 0 {
+			continue
+		}
+		scratch.Reset()
+		m.writeFeedLineFull(&scratch, l, key, &pal, repBuf[:0])
+		row := scratch.String()
+		if cellWidthUpTo(row, w) <= w {
+			out.WriteString(row)
+		} else {
+			writeClipNarrowW(&out, row, w)
+		}
+	}
+	return out.String()
 }
 
 func kindPalette(k normalize.Kind) paletteStyle {
@@ -1574,18 +1870,41 @@ func kindPalette(k normalize.Kind) paletteStyle {
 	}
 }
 
-func writeKindRepeatWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, k normalize.Kind, s, repStr string) {
+func writeKindRepeatBytesWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, k normalize.Kind, s string, repBytes []byte) {
 	p := kindPalette(k)
 	if f := pal[p]; f.ok && !hasTabOrNewline(s) {
 		b.WriteString(f.open)
 		b.WriteString(s)
 		b.WriteString(" (x")
-		b.WriteString(repStr)
+		b.Write(repBytes)
 		b.WriteByte(')')
 		b.WriteString(f.reset)
 		return
 	}
-	b.WriteString(paletteStyleOf(p).Render(s + " (x" + repStr + ")"))
+	b.WriteString(paletteStyleOf(p).Render(s + " (x" + string(repBytes) + ")"))
+}
+
+func writeKindRepeatClippedWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, k normalize.Kind, s string, repBytes []byte, maxBytes int) {
+	var sufBuf [32]byte
+	suf := append(sufBuf[:0], " (x"...)
+	suf = append(suf, repBytes...)
+	suf = append(suf, ')')
+	keep := min(maxBytes-len(s), len(suf))
+	p := kindPalette(k)
+	if f := pal[p]; f.ok && !hasTabOrNewline(s) {
+		b.WriteString(f.open)
+		b.WriteString(s)
+		if keep > 0 {
+			b.Write(suf[:keep])
+		}
+		b.WriteString(f.reset)
+		return
+	}
+	if keep > 0 {
+		b.WriteString(paletteStyleOf(p).Render(s + string(suf[:keep])))
+		return
+	}
+	b.WriteString(paletteStyleOf(p).Render(s))
 }
 
 // renderFooter lays the key legend against the run's readings.
