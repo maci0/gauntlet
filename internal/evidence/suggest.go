@@ -1826,11 +1826,18 @@ func headText(b []byte) []byte {
 // overwhelmingly ASCII and bytes.ToLower would allocate a fresh buffer per
 // file; folding in place keeps the peek allocation-free after startup.
 func asciiFold(dst, b []byte) []byte {
-	for _, c := range b {
+	if len(b) == 0 {
+		return dst
+	}
+	off := len(dst)
+	dst = slices.Grow(dst, len(b))[:off+len(b)]
+	out := dst[off:]
+	_ = out[len(b)-1]
+	for i, c := range b {
 		if 'A' <= c && c <= 'Z' {
 			c += 'a' - 'A'
 		}
-		dst = append(dst, c)
+		out[i] = c
 	}
 	return dst
 }
@@ -2112,11 +2119,13 @@ func markFoundBucketed(s *signals, buckets *markBuckets, head []byte) {
 	// follow c somewhere in the head.
 	var pairSeen [256][4]uint64
 	var present [256]bool
-	for i, c := range head {
-		present[c] = true
-		if i+1 < len(head) {
-			n := head[i+1]
-			pairSeen[c][n>>6] |= 1 << (n & 63)
+	if len(head) > 0 {
+		prev := head[0]
+		present[prev] = true
+		for _, n := range head[1:] {
+			present[n] = true
+			pairSeen[prev][n>>6] |= 1 << (n & 63)
+			prev = n
 		}
 	}
 	pairHit := func(m markEntry) bool {
