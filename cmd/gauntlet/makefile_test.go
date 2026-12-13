@@ -2865,6 +2865,16 @@ func TestMakefileSiteDeployTargetsPinWrangler(t *testing.T) {
 	if !strings.Contains(config, `"workers_dev": false`) {
 		t.Error("site/wrangler.jsonc must set \"workers_dev\": false; the default also publishes the site on the account's workers.dev subdomain, a second public origin no test or header here governs")
 	}
+	// The one route the deploy owns is the custom domain the site's own
+	// metadata names (`og:image` in site/public/index.html): a route
+	// spelled as a workers.dev pattern, or dropped to the default, would
+	// publish the same assets under an origin no header or cache rule in
+	// this tree governs, and the custom-domain flag is what binds the
+	// deploy to the domain Cloudflare already holds. Pin the route as
+	// written, not a prefix of it a second route could hide behind.
+	if !strings.Contains(config, `"routes": [{ "pattern": "gauntlet.rocks", "custom_domain": true }]`) {
+		t.Error(`site/wrangler.jsonc must route exactly "gauntlet.rocks" as a custom domain; a workers.dev route or a dropped route publishes the site at an origin no header here governs`)
+	}
 }
 
 // scripts/shots.sh names the two font families render.py draws with, and
