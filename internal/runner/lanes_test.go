@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -623,61 +622,34 @@ func TestSharedQueueDrainRunsEveryJobOnce(t *testing.T) {
 	got := make(map[job]string)
 	takers := make(map[int]int)
 	cross := 0
+	take := func(lane int) bool {
+		q, ok := r.nextFor(t.Context(), lane)
+		if !ok {
+			return false
+		}
+		j := job{q.loop, q.lane, q.idx}
+		mu.Lock()
+		taken[j]++
+		got[j] = q.review
+		takers[lane]++
+		if q.lane != lane {
+			cross++
+		}
+		mu.Unlock()
+		r.settle(q, Result{Review: q.review})
+		return true
+	}
+	// Rotate the first round so every lane takes a different lane's
+	// seeded job before the goroutines race to drain the rest.
+	for i := range jobs {
+		if !take((i + 1) % jobs) {
+			t.Fatal("queue ended during the first round")
+		}
+	}
 	var wg sync.WaitGroup
-	// Holders wait on release before their first ask, so lane 0 alone
-	// opens loop 1 and takes its first job. Lane 0 then holds itself out
-	// of loop 1 until the holders drain it, so loop 1's remaining lane-0
-	// job can only be taken across bands: the cross assertion below is a
-	// scheduling fact, not a race outcome it hopes for.
-	release := make(chan struct{})
 	for lane := range jobs {
 		wg.Go(func() {
-			if lane != 0 {
-				<-release
-			}
-			released := lane != 0
-			for {
-				q, ok := r.nextFor(context.Background(), lane)
-				if !ok {
-					return
-				}
-				j := job{q.loop, q.lane, q.idx}
-				mu.Lock()
-				taken[j]++
-				got[j] = q.review
-				takers[lane]++
-				if q.lane != lane {
-					cross++
-				}
-				if lane == 0 && !released {
-					released = true
-					close(release)
-				}
-				mu.Unlock()
-				r.settle(q, Result{Review: q.review})
-				// Yield after every take: without it the lane the
-				// scheduler runs first re-asks before the others wake
-				// and takes the whole schedule itself.
-				runtime.Gosched()
-				// Lane 0 holds out of loop 1 until the holders drain
-				// it: its remaining lane-0 job can then only be taken
-				// across bands, which is what the cross check below
-				// asserts happened.
-				// Bound the hold-out by a cross-band take, not a drained
-				// loop: if shared dispatch fell back to seeded bands,
-				// lane 0's own loop-1 job would wait here forever and
-				// the test would hang instead of failing on cross.
-				if lane == 0 && q.loop == 1 && q.lane == 0 && q.idx == 0 {
-					for range 100000 {
-						mu.Lock()
-						seen := cross > 0
-						mu.Unlock()
-						if seen {
-							break
-						}
-						runtime.Gosched()
-					}
-				}
+			for take(lane) {
 			}
 		})
 	}
