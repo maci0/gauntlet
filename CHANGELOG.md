@@ -38,6 +38,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Fixed
+
+- Telemetry now links all four run series to their traces and journal: token counters carry exemplars to the attempt span that fed them, the `gauntlet run` root span closes ERROR when any counted review failed, and every span, metric point, and `target_info` series carries `gauntlet.run_id`, the journal run id `gauntlet show` replays.
+
 ### Changed
 
 - `make site-check` now dry-runs under a scratch wrangler config home instead of the operator's `~/.config`, and `make doctor` probes both homes: a read-only or root-owned config directory previously failed `make verify` with a filesystem error on a machine that could build and test, while `site-deploy` still reads the login session from `WRANGLER_CONFIG_HOME`.

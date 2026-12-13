@@ -689,6 +689,12 @@ func run(argv []string) (code int) {
 		// run draw from the number the journal already recorded.
 		opts.seed = effectiveSeed(opts.seed, prior.Seed, clock)
 	}
+	// Name the journal run on every span and metric point, before Start
+	// publishes a reader: the id is the pivot from a trace or metric back
+	// to the journal line (gauntlet show <id>).
+	if tel != nil {
+		tel.SetRunID(runID)
+	}
 
 	// The run's clock, defined next to the instant it is anchored on so every
 	// reader below shares one handle: the suggest transcript's stamps, the

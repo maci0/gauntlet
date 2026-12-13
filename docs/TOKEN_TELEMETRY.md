@@ -335,12 +335,19 @@ Spans, from the same `review_start`, `usage`, and `review_end` events the
 journal records, pushed over OTLP only:
 
 - `gauntlet run`, one per process, parented by a valid inbound `TRACEPARENT`.
+  Status is ERROR when any counted review failed the run, so the trace root
+  answers succeed/fail without opening children.
 - `invoke_agent {agent}`, one per review attempt, child of the run span, with
   `gen_ai.operation.name=invoke_agent`, `gen_ai.agent.name`, `gauntlet.review`,
   `gauntlet.attempt`, `gauntlet.loop`, and `gauntlet.status`. Status is ERROR
   when the review status fails the run (fail, timeout, conflict). The agent's
   `TRACEPARENT` names this span, so an OTel-capable agent nests its own spans
   under it.
+- Span attributes and the resource carry `gauntlet.run_id`, the journal run
+  id: the pivot from a trace or metric point back to `gauntlet show <id>`.
+  The scrape names it `gauntlet_run_id` on `target_info`. Failed downstream
+  steps (merge, pull request, commit) also carry it, on their own error
+  span and `gauntlet.reviews` series point (`merge:fail` and kin).
 - `gen_ai.usage.output_tokens` and `gauntlet.usage.thinking_tokens` (the
   reasoning part of the output) only when measured; a review that reported
   nothing has neither, never a zero.
@@ -356,10 +363,13 @@ Metrics, cumulative. The first three carry `gen_ai.agent.name` and
 | `gauntlet.reviews.in_flight` | `gauntlet_reviews_in_flight` | gauge (OTLP: non-monotonic sum), no labels | `{review}` | |
 
 The scrape also carries `target_info` 1, labelled with the resource:
-`service_name`, `service_version`, and each `OTEL_RESOURCE_ATTRIBUTES` key with
+`service_name`, `service_version`, `gauntlet_run_id`, and each
+`OTEL_RESOURCE_ATTRIBUTES` key with
 characters outside `[a-zA-Z0-9_]` turned to `_`. A series exists once it has a
 measurement: no tokens series before an agent reports one, no review series
-before a review ends.
+before a review ends. When spans are exported, token, review, and duration
+series carry exemplars naming the span that produced the sample, so a latency
+or error spike pivots to its trace; a metrics-only run emits none.
 
 `gauntlet.tokens` grows with each live `usage` reading, by what the review's
 cumulative count gained, and `review_end` adds any final remainder, so a

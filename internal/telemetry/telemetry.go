@@ -88,6 +88,7 @@ type Telemetry struct {
 
 	traceID    string
 	runSpanID  string
+	runID      string // journal run id, set once before Consume via SetRunID
 	parentID   string // inbound TRACEPARENT span, empty for a new trace
 	traceState string
 
@@ -601,6 +602,31 @@ func (t *Telemetry) Start(now func() time.Time, warn func(string)) {
 // Tracing reports whether spans are exported, so agents get a TRACEPARENT.
 func (t *Telemetry) Tracing() bool { return t.tracesURL != "" }
 
+// SetRunID names the journal run this exporter belongs to, so spans and
+// metrics carry the correlation id an operator pivots on: journal line to
+// trace to metric point. Set before Consume's first event (the composition
+// root mints the id before Start); empty leaves the attribute absent, as
+// every other optional span field does. Safe to call once; a second call
+// rewrites the resource attribute rather than appending a duplicate.
+func (t *Telemetry) SetRunID(id string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	// resource is read by the export loop and scrape handler without mu,
+	// so this must run before Start, when no reader exists yet: the
+	// composition root mints the run id before it starts telemetry.
+	t.runID = id
+	kv := str("gauntlet.run_id", id)
+	for i := range t.resource {
+		if t.resource[i].Key == "gauntlet.run_id" {
+			t.resource[i] = kv
+			return
+		}
+	}
+	t.resource = append(t.resource, kv)
+}
+
 // ChildTrace names a new span in the run's trace and returns its id and the
 // TRACEPARENT and TRACESTATE entries that make it an agent's parent. It is
 // runner.Config.TraceChild.
@@ -778,6 +804,9 @@ func (t *Telemetry) downstream(ev runner.Event) {
 	if ev.Loop != 0 {
 		attrs = append(attrs, num("gauntlet.loop", int64(ev.Loop)))
 	}
+	if t.runID != "" {
+		attrs = append(attrs, str("gauntlet.run_id", t.runID))
+	}
 	s := span{
 		TraceID: t.traceID, SpanID: newID(8), ParentSpanID: t.runSpanID, TraceState: t.traceState,
 		Name: step + " " + reviewName(ev.Review), Kind: spanKindInternal,
@@ -853,15 +882,30 @@ func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	// Register the growing attempt's span under each token point it feeds:
+	// endReview registers under the status point, so a token series keyed
+	// by type would never find its exemplar in lastSpan by its own key.
 	if ev.Tokens > o.tokens {
 		p := point{agentLabel(ev.Agent), reviewName(ev.Review), "output"}
 		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(ev.Tokens, o.tokens))
 		o.tokens = ev.Tokens
+		if o.spanID != "" {
+			if t.lastSpan == nil {
+				t.lastSpan = map[point]exemplar{}
+			}
+			t.lastSpan[p] = exemplar{traceID: t.traceID, spanID: o.spanID, value: float64(ev.Tokens), at: ev.Time}
+		}
 	}
 	if ev.Thinking > o.thinking {
 		p := point{agentLabel(ev.Agent), reviewName(ev.Review), "thinking"}
 		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(ev.Thinking, o.thinking))
 		o.thinking = ev.Thinking
+		if o.spanID != "" {
+			if t.lastSpan == nil {
+				t.lastSpan = map[point]exemplar{}
+			}
+			t.lastSpan[p] = exemplar{traceID: t.traceID, spanID: o.spanID, value: float64(ev.Thinking), at: ev.Time}
+		}
 	}
 }
 
@@ -895,6 +939,9 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 		num("gauntlet.attempt", int64(ev.Attempt)),
 		num("gauntlet.loop", int64(ev.Loop)),
 		str("gauntlet.status", string(ev.Status)),
+	}
+	if t.runID != "" {
+		attrs = append(attrs, str("gauntlet.run_id", t.runID))
 	}
 	// Zero is no measurement: missing stays absent.
 	if ev.Tokens > 0 {
@@ -1074,6 +1121,46 @@ func (t *Telemetry) report(spans bool, err error) {
 	}
 }
 
+// runFailed reports whether any counted review failed: the reviews
+// counter's point labels are statuses (or a downstream step:status), so
+// the root span can close error when the run exit would be nonzero
+// without a second bookkeeping map. A point with zero count is no
+// outcome; ok/skipped/interrupted affirms the run is intact.
+func (t *Telemetry) runFailed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for p, n := range t.reviews {
+		if n <= 0 {
+			continue
+		}
+		status := p.label
+		if _, after, ok := strings.Cut(status, ":"); ok {
+			status = after
+		}
+		if runner.Status(status).Failed() {
+			return true
+		}
+	}
+	return false
+}
+
+// runSpan builds the root span for [start, end], error when the run
+// failed: a root that always closed unset showed green over failing
+// children, so an operator filtering traces by error missed the run.
+func (t *Telemetry) runSpan(start, end time.Time) span {
+	s := span{
+		TraceID: t.traceID, SpanID: t.runSpanID, ParentSpanID: t.parentID, TraceState: t.traceState,
+		Name: "gauntlet run", Kind: spanKindInternal, Start: nanos(start), End: nanos(end),
+	}
+	if t.runID != "" {
+		s.Attributes = []kv{str("gauntlet.run_id", t.runID)}
+	}
+	if t.runFailed() {
+		s.Status = &spanStatus{Code: statusCodeError, Message: "reviews failed"}
+	}
+	return s
+}
+
 // Close ends the run span and flushes what is pending, bounded by
 // exportTimeout. Call it after Consume has returned; later calls return the
 // first result. Closing before Start is a no-op flush of nothing: there is
@@ -1097,10 +1184,7 @@ func (t *Telemetry) Close() error {
 			serveErr = server.Close()
 		}
 		t.loopDone.Wait()
-		run := span{
-			TraceID: t.traceID, SpanID: t.runSpanID, ParentSpanID: t.parentID, TraceState: t.traceState,
-			Name: "gauntlet run", Kind: spanKindInternal, Start: nanos(runStart), End: nanos(now()),
-		}
+		run := t.runSpan(runStart, now())
 		t.mu.Lock()
 		t.queue(run)
 		t.mu.Unlock()
