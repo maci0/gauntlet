@@ -440,8 +440,11 @@ func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeWebJSON(w, http.StatusOK, map[string]any{
-		"argv":       argv,
-		"output":     out.String(),
+		"argv":        argv,
+		"output":      out.String(),
+		"suggest_log": suggestLog.String(),
+		// suggestLog is the pre-rename spelling, kept as an alias so a
+		// client pinned to it keeps reading the same line.
 		"suggestLog": suggestLog.String(),
 	})
 }

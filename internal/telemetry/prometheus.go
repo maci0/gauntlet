@@ -41,6 +41,16 @@ func (t *Telemetry) serveMetricsHostFenced(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "host not allowed", http.StatusForbidden)
 		return
 	}
+	// Only GET/HEAD scrape: a POST to /metrics is a 405 naming GET, HEAD,
+	// as every sibling read route answers, never the exposition under
+	// the wrong verb. The mux pattern already refuses other verbs; this
+	// guard keeps the fence (host, then auth) ahead of the method answer,
+	// as the web shell does.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	if t.promToken != "" && !promTokenAuthorized(r, t.promToken) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="gauntlet metrics"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -88,8 +98,15 @@ func loopbackAuthority(authority, listenAddr string) bool {
 // serveMetrics writes the instruments in the text exposition format, under
 // the names a collector derives from the OTLP push: dots become underscores,
 // counters gain _total, and the duration gains its unit.
-func (t *Telemetry) serveMetrics(w http.ResponseWriter, _ *http.Request) {
+func (t *Telemetry) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", promContentType)
+	// Metrics change under every scrape, so no cache may reuse one:
+	// no-store, as every API answer carries. HEAD is GET without a body.
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Length", strconv.Itoa(len(t.exposition())))
+		return
+	}
 	_, _ = io.WriteString(w, t.exposition()) // a scraper that hung up has nothing to tell
 }
 

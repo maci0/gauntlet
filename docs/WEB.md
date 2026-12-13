@@ -245,7 +245,13 @@ All under `/api/v1/`, JSON, kimi-shaped envelope
 `{"code":0,"msg":"success","data":…}`; errors carry the same envelope with
 non-zero code. Read routes serve `HEAD` as `GET` without a body (a 405
 names `Allow: GET, HEAD`); `HEAD` on the events stream answers its
-headers and closes rather than holding a subscriber slot. `/meta` is the first call the UI makes and advertises
+headers and closes rather than holding a subscriber slot. A 405 names
+every verb the route serves (`GET, HEAD, POST` on controls). Every POST body strict-decodes
+(single JSON value, unknown fields refused) before any run-state check,
+as the sibling handlers do. List fields are `[]` in every state, never
+`null`. `/meta`'s `protocol_version` and the `--json` ready line's keep
+the snake_case spelling that shipped; every other field is camelCase.
+`/meta` is the first call the UI makes and advertises
 capabilities so the UI feature-detects instead of version-sniffing;
 Phase 3 routes stay unadvertised until they exist.
 
@@ -256,15 +262,15 @@ Phase 3 routes stay unadvertised until they exist.
 | `GET /config/prompt?name=…` | exact composed prompt for one review (the Preview button); a malformed or zero `timeout`, an unrecognized `yolo`, a bad `paths` entry, or over-cap `append` is 400 before the name lookup, an unknown name 404 |
 | `POST /config/suggest-preview` | file-signal suggestions `{name, reason, weight}` for the pool; a scan that cannot run is a 400 envelope error, a partial scan answers 200 with its error in `data.error` |
 | `POST /runs/argv` `{state}` | the builder's argv + blocked reason for a form state, parser-validated, plus `dirty`, the tree probe that reason came from |
-| `POST /runs/dry-run` `{state}` | planned-schedule output for the built argv (buffer-replicated pipeline, never `run()`) |
+| `POST /runs/dry-run` `{state}` | planned-schedule output for the built argv (buffer-replicated pipeline, never `run()`); answers `{argv, output, suggest_log}` (`suggestLog` alias kept) |
 | `POST /runs` `{state}` | build argv, validate with the flag parser (pure mode), launch via `run(argv)` in a goroutine; `202 {accepted, argv}`, `409` single-flight, `400` on any refusal. Optional `Idempotency-Key` header: a retry with the same key and argv replays the original `202` instead of launching twice (the ledger keeps the last 128 keys); the same key with a different argv is `409`. The page mints one key per Start click |
 | `GET /runs/current` | live state: running, finishing, paused, argv, run id, last exit code |
 | `GET /runs/current/events` | SSE stream: raw `runner.Event` JSON, plus `web_meta` (run id/paused) and `web_done` (exit code) control frames; past the subscriber cap the connect is the JSON envelope `429` with `Retry-After`, never a stream begun and abandoned |
-| `POST /runs/current/pause`, `/resume` | pause or resume dispatch, letting active reviews finish. Optional `Idempotency-Key` header: a retry with the same key and action replays the first `200` (the ledger keeps the last 128 keys); the same key with a different action is `409`. The page mints one key per click |
+| `POST /runs/current/pause`, `/resume` | pause or resume dispatch, letting active reviews finish. Body is strict-decoded `{}`: an unknown field, trailing JSON, or empty body is 400 before the run-state checks. Optional `Idempotency-Key` header: a retry with the same key and action replays the first `200` (the ledger keeps the last 128 keys); the same key with a different action is `409`. The page mints one key per click |
 | `GET /runs/current/controls?section=Reviews&row=memory-review` | runId, dir, finished, menu and history for the selected row. `section` (`Reviews`, `Review sets`, `Agents`, `Workers`, `Settings`) is required: a missing or unknown section is 400. |
 | `POST /runs/current/controls` | `{runId, dir, command: {action, target, value}}` applies a dashboard action. Missing `runId`, `dir`, or `command.action` is 400. A stale run or directory returns 409. A well-formed command the finished or starting run refuses is 409; a command the run itself rejects (unknown action, bad value) is 400. Copy returns the quoted command. Optional `Idempotency-Key` header: a retry with the same key and body replays the first `200` instead of applying the command twice (the ledger keeps the last 128 keys); the same key with a different body is `409`. The page mints one key per Apply click |
-| `POST /runs/current/finish` | graceful drain (the dashboard's `s` key path). Same optional `Idempotency-Key` replay as pause/resume; the page mints one key per click |
-| `POST /runs/current/stop` | cancel the run context (hard stop). Same optional `Idempotency-Key` replay as pause/resume; the page mints one key per click |
+| `POST /runs/current/finish` | graceful drain (the dashboard's `s` key path). Body is strict-decoded `{}` as pause/resume. Same optional `Idempotency-Key` replay as pause/resume; the page mints one key per click |
+| `POST /runs/current/stop` | cancel the run context (hard stop). Body is strict-decoded `{}` as pause/resume. Same optional `Idempotency-Key` replay as pause/resume; the page mints one key per click |
 | `GET /runs` · `GET /runs/{id}` · resume · `/doctor` | *(Phase 3)* history list/detail, checkpoint resume, doctor probes |
 
 Live events reuse the bus with a bounded subscriber buffer per client:

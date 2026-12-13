@@ -15,9 +15,12 @@ import (
 	"github.com/maci0/gauntlet/internal/prompt"
 )
 
-// ControlCommand applies an action to a row or to the run.
+// ControlCommand applies an action to a row or to the run. The tags
+// name the wire fields the web controls POST sends (docs/WEB.md, "API").
 type ControlCommand struct {
-	Action, Target, Value string
+	Action string `json:"action"`
+	Target string `json:"target"`
+	Value  string `json:"value"`
 }
 
 // ControlRow describes an item available for live control.

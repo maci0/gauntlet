@@ -142,6 +142,34 @@ func TestScrapeRendersTheInstruments(t *testing.T) {
 	if body != wantScrape {
 		t.Errorf("scrape:\n%s\nwant:\n%s", body, wantScrape)
 	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", cc)
+	}
+	// HEAD is GET without a body, with GET's length; other verbs are a
+	// 405 naming GET, HEAD, as every sibling read route answers.
+	headResp, err := http.Head(base + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	headBody, _ := io.ReadAll(headResp.Body)
+	headResp.Body.Close()
+	if headResp.StatusCode != http.StatusOK || len(headBody) != 0 {
+		t.Errorf("HEAD /metrics = %d body %d bytes, want 200 empty", headResp.StatusCode, len(headBody))
+	}
+	if headResp.ContentLength != int64(len(body)) {
+		t.Errorf("HEAD Content-Length = %d, GET body = %d bytes", headResp.ContentLength, len(body))
+	}
+	postResp, err := http.Post(base+"/metrics", "text/plain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postResp.Body.Close()
+	if postResp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("POST /metrics = %d, want 405", postResp.StatusCode)
+	}
+	if allow := postResp.Header.Get("Allow"); allow != "GET, HEAD" {
+		t.Errorf("POST /metrics Allow = %q, want GET, HEAD", allow)
+	}
 	if resp, _ := get(t, base+"/"); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("GET / = %d, want 404", resp.StatusCode)
 	}

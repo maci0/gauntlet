@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/maci0/gauntlet/internal/runner"
+	"github.com/maci0/gauntlet/internal/ui"
 )
 
 // webControlSections are the live-controls sections handleWebControls
@@ -241,6 +242,19 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 			writeWebError(w, http.StatusBadRequest, "Idempotency-Key too long")
 			return
 		}
+		// The toolbar POSTs carry no fields, but they still strict-decode
+		// an empty object, as every sibling POST does: an unknown field,
+		// trailing JSON, or an empty body is a 400 before the run-state
+		// checks below, never masked by a 409 "no run in progress".
+		body, ok := readWebBody(w, r)
+		if !ok {
+			return
+		}
+		var req struct{}
+		if err := decodeWebStrict(body, &req); err != nil {
+			writeWebError(w, http.StatusBadRequest, fmt.Sprintf("invalid request: %v", err))
+			return
+		}
 		fp := fingerprintControlBody([]byte(action))
 		webRun.editor.Lock()
 		defer webRun.editor.Unlock()
@@ -367,13 +381,17 @@ func (s *webRunState) isPaused() bool {
 }
 
 func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodPost {
-		writeWebMethodNotAllowed(w, "GET, POST")
+	// HEAD is GET without a body on the read half, as on every sibling
+	// read route; the POST half keeps its own strict decode below.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodPost {
+		writeWebMethodNotAllowed(w, http.MethodGet, http.MethodHead, http.MethodPost)
 		return
 	}
+	isRead := r.Method != http.MethodPost
 	var req struct {
-		RunID, Dir string
-		Command    runner.ControlCommand
+		RunID   string                `json:"runId"`
+		Dir     string                `json:"dir"`
+		Command runner.ControlCommand `json:"command"`
 	}
 	key := ""
 	var fp [32]byte
@@ -431,7 +449,7 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 	// unknown section to Reviews for the TUI, which would answer a
 	// mistyped section with the wrong menu instead of naming the error.
 	section := ""
-	if r.Method == http.MethodGet {
+	if isRead {
 		section = r.URL.Query().Get("section")
 		if section == "" {
 			writeWebError(w, http.StatusBadRequest, "section is required")
@@ -491,8 +509,24 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := c.snapshot(dir)
+	menu := state.Menu(section, r.URL.Query().Get("row"))
+	// List fields are [] in every state, never null: a typed client
+	// handles one shape per field, as snapshot's argv already does.
+	if menu.Rows == nil {
+		menu.Rows = []ui.ControlItem{}
+	}
+	if menu.Details == nil {
+		menu.Details = []string{}
+	}
+	if menu.Actions == nil {
+		menu.Actions = []ui.ControlAction{}
+	}
+	history := state.History
+	if history == nil {
+		history = []string{}
+	}
 	writeWebJSON(w, http.StatusOK, map[string]any{"runId": id, "dir": dir, "finished": state.Finished,
-		"menu": state.Menu(section, r.URL.Query().Get("row")), "history": state.History})
+		"menu": menu, "history": history})
 }
 
 // isWebControlConflict reports whether a controls refusal names run state

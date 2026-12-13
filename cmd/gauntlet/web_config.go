@@ -171,14 +171,25 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 		// project or prompt-dir review otherwise pays a read per
 		// accessor, per review, per config request.
 		desc, summary, _ := rev.Metadata()
+		// List fields are [] in every state, never null: a review with
+		// no semantic vocabulary (project/prompt-dir origin) reads the
+		// same shape as a bundled one, as snapshot's argv does.
+		keywords := rev.Keywords()
+		if keywords == nil {
+			keywords = []string{}
+		}
+		phrases := rev.Phrases()
+		if phrases == nil {
+			phrases = []string{}
+		}
 		return webReviewDoc{
 			Name:     name,
 			Summary:  summary,
 			Desc:     desc,
 			Origin:   webOriginString(rev.Origin),
 			Sets:     sets,
-			Keywords: rev.Keywords(),
-			Phrases:  rev.Phrases(),
+			Keywords: keywords,
+			Phrases:  phrases,
 			Layman:   rev.Layman(),
 		}
 	}
