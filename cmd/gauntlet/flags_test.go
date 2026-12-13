@@ -978,6 +978,41 @@ func TestUnknownCommandSuggestsClosest(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `did you mean "runs"`) {
 		t.Fatalf("unknown command should hint the closest name, got %v", err)
 	}
+	// A miss farther than half the word is not a typo of any command,
+	// and naming one anyway sends the reader to the wrong door:
+	// "doc" is not "pick", and a one-letter word is two edits from
+	// every command on the list.
+	for _, wd := range []string{"doc", "xyz", "d", "vers"} {
+		_, err := parseFlags([]string{wd})
+		if err == nil || strings.Contains(err.Error(), "did you mean") {
+			t.Errorf("%q is too far from every command to hint one, got %v", wd, err)
+		}
+	}
+}
+
+func TestHelpWritesTheLogFile(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "help.log")
+	got := captureStdout(t, func() {
+		if _, err := parseFlags([]string{"--help", "--log", log}); err != errHelp {
+			t.Errorf("--help --log should print help, got %v", err)
+		}
+	})
+	body, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("--help --log should create the log file: %v", err)
+	}
+	if string(body) != got || !strings.Contains(got, "USAGE") {
+		t.Fatalf("log file should carry the screen %q (log %d bytes, stdout %d bytes)", "verbatim", len(body), len(got))
+	}
+
+	// An unwritable log is refused, not silently dropped: help is the
+	// one path that returns before the validation every other command
+	// reaches, and --version refuses the same value.
+	dir := t.TempDir()
+	_, err = parseFlags([]string{"--help", "--log", dir})
+	if err == nil || !strings.Contains(err.Error(), "is a directory") {
+		t.Errorf("--help --log <dir> should be refused, got %v", err)
+	}
 }
 
 func TestUnknownFlagSuggestsClosest(t *testing.T) {

@@ -390,3 +390,28 @@ type errHelpWrite struct{ err error }
 
 func (e errHelpWrite) Error() string { return fmt.Sprintf("cannot write the help screen: %v", e.err) }
 func (e errHelpWrite) Unwrap() error { return e.err }
+
+// teeWriter mirrors each write to a second sink. The help screen uses it for
+// the log file: the screen renders once, to stdout and to the log --log
+// promises, and a failure on either sink is the printUsage error. Each sink
+// sees the same bytes; the second write runs even when the first failed, so
+// a broken pipe does not starve the log.
+type teeWriter struct {
+	first, second io.Writer
+	err           error
+}
+
+func (t *teeWriter) Write(p []byte) (int, error) {
+	n1, err1 := t.first.Write(p)
+	_, err2 := t.second.Write(p)
+	if err1 != nil && t.err == nil {
+		t.err = err1
+	}
+	if err2 != nil && t.err == nil {
+		t.err = err2
+	}
+	if err1 != nil {
+		return n1, err1
+	}
+	return n1, nil
+}

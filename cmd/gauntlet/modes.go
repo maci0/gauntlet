@@ -42,7 +42,7 @@ func cmdShowPrompt(out io.Writer, set prompt.Set, opts *options) int {
 				}
 			}
 			hint := ""
-			if c := fuzzy.Closest(opts.showPrompt, candidates); c != "" {
+			if c := fuzzy.ClosestWithin(opts.showPrompt, candidates, typoDistance(opts.showPrompt)); c != "" {
 				hint = fmt.Sprintf(" (did you mean %q?)", c)
 			}
 			return failExit("usage", fmt.Sprintf("Unknown review: %s%s (Reviews: %s)",

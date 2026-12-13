@@ -171,7 +171,37 @@ type options struct {
 	peeledExtra []string
 }
 
-// reportUsage writes the message and a pointer to --help to stderr and returns
+// printHelpScreen renders the help screen to stdout and, when --log was
+// given, to the log file too: --log promises all output, and the screen is
+// output the one path that skipped it. The path is validated here because
+// finishFlags returns before the validation every other command reaches;
+// an unwritable --log is refused rather than silently dropped, the way
+// --version refuses it. A log that cannot be opened fails the screen the
+// same way a stdout write does, so neither sink reports success alone.
+func printHelpScreen(o *options, fs *flag.FlagSet) error {
+	if err := validateLog(o, fs); err != nil {
+		return err
+	}
+	pal := report.Palette{On: report.ColorEnabled(os.Stdout) && !o.noColor}
+	if o.logFile == "" {
+		return printUsage(os.Stdout, pal, o.width)
+	}
+	f, err := openLogFile(o.logFile)
+	if err != nil {
+		return fmt.Errorf("cannot write the help screen: %w", err)
+	}
+	tee := &teeWriter{first: os.Stdout, second: f}
+	werr := printUsage(tee, pal, o.width)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if tee.err != nil && werr == nil {
+		werr = tee.err
+	}
+	return werr
+}
+
+// reportUsage writes a usage error and a pointer to --help to stderr and returns
 // the error marked as reported. The help screen itself would scroll the cause
 // off the terminal. Every rejection from parsing goes through this, so any
 // bad invocation reads the same way.
@@ -476,7 +506,7 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 	fs.Usage = func() {}
 	if err := fs.Parse(expandAttachedValues(fs, argv)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			if werr := printUsage(os.Stdout, report.Palette{On: report.ColorEnabled(os.Stdout) && !o.noColor}, o.width); werr != nil {
+			if werr := printHelpScreen(o, fs); werr != nil {
 				return nil, errHelpWrite{werr}
 			}
 			return nil, errHelp
@@ -853,7 +883,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 				return nil, err
 			}
 		}
-		if werr := printUsage(os.Stdout, report.Palette{On: report.ColorEnabled(os.Stdout) && !o.noColor}, o.width); werr != nil {
+		if werr := printHelpScreen(o, fs); werr != nil {
 			return nil, errHelpWrite{werr}
 		}
 		return nil, errHelp
@@ -1768,7 +1798,10 @@ func peelShowRunExtra(fs *flag.FlagSet, argv []string) (id string, rest, extra [
 
 func unknownCommand(name string) error {
 	hint := ""
-	if c := fuzzy.Closest(name, commandNames); c != "" {
+	// The same ceiling helpTopic and the flag hint use: the shared fuzzy
+	// limit alone turns "doc" into "pick" and "xyz" into "web", guesses
+	// at words the reader did not half-write.
+	if c := fuzzy.ClosestWithin(name, commandNames, typoDistance(name)); c != "" {
 		hint = fmt.Sprintf(" (did you mean %q?)", c)
 	}
 	return fmt.Errorf("unknown command: %q%s (try: %s)",

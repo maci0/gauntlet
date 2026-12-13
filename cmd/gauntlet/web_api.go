@@ -240,7 +240,7 @@ func (s *webServer) handleWebPromptPreview(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		hint := ""
-		if c := fuzzy.Closest(name, candidates); c != "" {
+		if c := fuzzy.ClosestWithin(name, candidates, typoDistance(name)); c != "" {
 			hint = fmt.Sprintf(" (did you mean %q?)", c)
 		}
 		writeWebError(w, http.StatusNotFound, fmt.Sprintf("unknown review: %s%s", name, hint))
