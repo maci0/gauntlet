@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/rivo/uniseg"
 )
 
 // FuzzTrimCells drives TrimCells and PadCells with arbitrary text and
@@ -129,4 +131,31 @@ func FuzzPadCells(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestCellsMatchesUnisegStringWidth(t *testing.T) {
+	cases := []string{
+		"",
+		"a",
+		"plain printable ascii 0123456789 ~!@#$%^&*()",
+		"e\u0301",
+		"cafe\u0301-review",
+		"a\u0300\u0301b\u0302",
+		"1\ufe0f\u20e3",
+		"#\ufe0f\u20e3abc",
+		"café-review décris le correctif 日本語のレビュー名ですこれは説明です",
+		"日本語",
+		"a日b本c語d",
+		"emoji 👩‍💻👨‍👩‍👧‍👦 flags 🇺🇸🇩🇪 done",
+		"\u0600abc",
+		"abc\u0600def",
+		"tab\tand\nnewline\r\n\x1b[31mred\x07bell\x7fend\x00",
+		"x\x00\u0301y",
+		"\xff\xfe invalid utf8 a\xffb",
+	}
+	for _, s := range cases {
+		if got, want := Cells(s), uniseg.StringWidth(s); got != want {
+			t.Errorf("Cells(%q) = %d, want uniseg.StringWidth = %d", s, got, want)
+		}
+	}
 }

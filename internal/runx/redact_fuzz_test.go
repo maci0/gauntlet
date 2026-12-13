@@ -120,6 +120,12 @@ func FuzzRedactSecrets(f *testing.F) {
 		if again := RedactSecrets(out); again != out {
 			t.Fatalf("RedactSecrets is not idempotent on %q: %q then %q", in, out, again)
 		}
+		if got, want := redactUserinfo(in), userinfoRe.ReplaceAllString(in, "$1"); got != want {
+			t.Fatalf("redactUserinfo(%q) = %q, want %q (userinfoRe)", in, got, want)
+		}
+		if got, want := redactSecretPrefix(in), secretPrefixRe.ReplaceAllString(in, Redacted); got != want {
+			t.Fatalf("redactSecretPrefix(%q) = %q, want %q (secretPrefixRe)", in, got, want)
+		}
 		if again := RedactUserinfo(out); again != out {
 			t.Fatalf("RedactUserinfo rewrote redacted output %q into %q (from %q)", out, again, in)
 		}

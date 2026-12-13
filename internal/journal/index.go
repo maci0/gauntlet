@@ -973,6 +973,9 @@ func Recent(n int) ([]Summary, error) {
 }
 
 func readIndex(n int) ([]Summary, error) {
+	if n <= 0 {
+		return nil, nil
+	}
 	f, _, err := safefile.OpenRead(indexPath())
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -987,45 +990,34 @@ func readIndex(n int) ([]Summary, error) {
 	}
 	size := fi.Size()
 
-	// limit is how many decodable rows a pass may return. It starts at n
-	// and grows only when duplicates spend slots: a torn append can leave
-	// a second row for one run, and stopping at the first n rows then
-	// dedupes to a short page (Recent dedupes by run id) though distinct
-	// runs sit behind the window. The pass succeeds once n distinct ids
-	// are in hand; a pass over the whole file that returned every row in
-	// it ends the walk either way, since no older row exists to fill the
-	// page.
-	limit := n
-	for chunk := int64(recentChunk); ; {
-		start := max(size-chunk, 0)
-		out, enough, err := readIndexWindow(f, start, size, limit)
-		if err != nil {
-			return nil, err
-		}
-		if len(dedupeRunIDs(out)) >= n || (start == 0 && !enough) {
-			return out, nil
-		}
-		// Doubling the limit covers a run of duplicates longer than the
-		// shortfall without one pass per twin.
-		if limit > math.MaxInt/2 {
-			limit = math.MaxInt
-		} else {
-			limit *= 2
-		}
-		// Doubling is how the window grows; once it cannot, the next pass
-		// has to be the whole file or the loop never reaches start==0.
-		if chunk > math.MaxInt64/2 {
-			chunk = math.MaxInt64
-			continue
-		}
-		chunk *= 2
+	// Walk backward once from EOF in recentChunk pieces until n distinct run
+	// ids are in hand (or offset 0 is reached). Every decoded row — including
+	// duplicates from a torn append — is kept in newest-first order so
+	// callers see the exact tail while stopping as soon as n distinct ids
+	// fill the page, without re-reading earlier tail chunks on widening.
+	out := make([]Summary, 0, min(n, maxTailHint))
+	var seen map[string]struct{}
+	if n > 1 {
+		seen = make(map[string]struct{}, min(n, maxTailHint))
 	}
+	_, err = walkIndexBackward(f, 0, size, func(s Summary) bool {
+		out = append(out, s)
+		if n == 1 {
+			return false
+		}
+		seen[s.RunID] = struct{}{}
+		return len(seen) < n
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // readIndexWindow parses up to n summaries from the index bytes in
 // [start, size), newest first, in pieces of at most recentChunk. It is
 // parseTail over that window without materializing it: size-start grows
-// to the whole file as readIndex doubles its window, and allocating it
+// to the whole file on a large index, and allocating it
 // panics past MaxInt on a 32-bit build (and holds a planted
 // multi-gigabyte index whole on any build). The walk goes backward
 // piece by piece, carrying only the fragment of the line straddling a
@@ -1037,20 +1029,38 @@ func readIndexWindow(f *os.File, start, size int64, n int) (out []Summary, enoug
 		return nil, false, nil
 	}
 	out = make([]Summary, 0, min(n, maxTailHint))
-	// tail holds the bytes after the last newline seen so far: the head
-	// of the line the next older piece completes, or, on the first
-	// (newest) piece, the file's last line still awaiting its start.
-	var tail []byte
+	enough, err = walkIndexBackward(f, start, size, func(s Summary) bool {
+		out = append(out, s)
+		return len(out) < n
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return out, enough, nil
+}
+
+// walkIndexBackward decodes summaries in [start, size) newest first in pieces
+// of at most recentChunk, reusing a single read buffer across pieces. It stops
+// early and returns stopped=true when visit returns false.
+func walkIndexBackward(f *os.File, start, size int64, visit func(Summary) bool) (stopped bool, err error) {
+	// buf is reused across pieces and grown only when a straddling tail
+	// needs extra capacity; tail holds the bytes before the first newline
+	// of the previous (newer) piece.
+	var buf, tail []byte
 	end := size
 	for end > start {
 		from := max(end-recentChunk, start)
-		buf := make([]byte, end-from)
+		need := int(end - from)
+		if cap(buf) < need+len(tail) {
+			buf = make([]byte, need, need+len(tail))
+		} else {
+			buf = buf[:need]
+		}
 		nRead, rerr := f.ReadAt(buf, from)
 		if rerr != nil && !errors.Is(rerr, io.EOF) {
-			return nil, false, rerr
+			return false, rerr
 		}
-		buf = buf[:nRead]
-		data := append(buf, tail...)
+		data := append(buf[:nRead], tail...)
 		// Lines in data run from its head to the first newline; every
 		// line after a newline is complete. Walk them newest first,
 		// leaving the head fragment (before the first newline) as the
@@ -1064,18 +1074,16 @@ func readIndexWindow(f *os.File, start, size int64, n int) (out []Summary, enoug
 			if lineStart > 0 {
 				if line := bytes.TrimSpace(data[lineStart:pos]); len(line) > 0 {
 					if s, ok := decodeSummary(line); ok {
-						out = append(out, s)
-						if len(out) == n {
-							return out, true, nil
+						if !visit(s) {
+							return true, nil
 						}
 					}
 				}
 			} else if from == 0 {
 				if line := bytes.TrimSpace(data[:pos]); len(line) > 0 {
 					if s, ok := decodeSummary(line); ok {
-						out = append(out, s)
-						if len(out) == n {
-							return out, true, nil
+						if !visit(s) {
+							return true, nil
 						}
 					}
 				}
@@ -1101,7 +1109,7 @@ func readIndexWindow(f *os.File, start, size int64, n int) (out []Summary, enoug
 		}
 		end = from
 	}
-	return out, false, nil
+	return false, nil
 }
 
 // recoverIndexFrom restores the listing from the run journals when the index
@@ -1177,12 +1185,20 @@ func indexStateFrom(all []namedJournal) (journalID, indexedID string, err error)
 // displacing on a tie (see sortNewestFirst). A kept copy of a challenger's own
 // id that ranks behind it is dropped, so a duplicate still spends one slot.
 func newestFirstN(root string, n int) ([]namedJournal, error) {
-	out, err := walkShards(root, journalsInDir)
-	if n <= 0 || len(out) <= n {
+	if n <= 0 {
+		out, err := walkShards(root, journalsInDir)
 		return sortNewestFirst(out), err
 	}
+	out, err := walkShardsLazy(root)
+	if len(out) <= n {
+		mat := make([]namedJournal, len(out))
+		for i, j := range out {
+			mat[i] = j.materialize()
+		}
+		return sortNewestFirst(mat), err
+	}
 	type kept struct {
-		j    namedJournal
+		j    lazyJournal
 		key  runIDKey
 		pref int // -1 until a key tie owes it; see prefOf
 		seq  int
@@ -1190,7 +1206,7 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 	heap := make([]kept, 0, n)
 	prefOf := func(h *kept) int {
 		if h.pref < 0 {
-			h.pref = journalPreferenceKey(h.key, h.j.path)
+			h.pref = journalPreferenceKeyDir(h.key, h.j.dir)
 		}
 		return h.pref
 	}
@@ -1244,14 +1260,16 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 		}
 	}
 	siftDown = func(i int) {
-		for {
-			// Child indices by addition from the parent, never by
-			// doubling: 2*i+1 wraps negative past MaxInt/2, and a
-			// negative child index reads as in-bounds against len(heap)
-			// only until it indexes the slice. i stays below len(heap),
-			// so i+1 cannot wrap on a heap that exists.
-			l, m := i+1, i
-			if l < len(heap) && weaker(&heap[l], &heap[m]) {
+		if len(heap) < 2 {
+			return
+		}
+		lastParent := (len(heap) - 2) / 2
+		for i <= lastParent {
+			// Guard against 2*i+1 overflow via lastParent = (len(heap)-2)/2:
+			// any i > lastParent has no left child, and for i <= lastParent,
+			// l = i+i+1 <= len(heap)-1 cannot overflow.
+			l, m := i+i+1, i
+			if weaker(&heap[l], &heap[m]) {
 				m = l
 			}
 			if r := l + 1; r < len(heap) && weaker(&heap[r], &heap[m]) {
@@ -1273,7 +1291,7 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 		pv := -1
 		pref = func() int {
 			if pv < 0 {
-				pv = journalPreferenceKey(k, j.path)
+				pv = journalPreferenceKeyDir(k, j.dir)
 			}
 			return pv
 		}
@@ -1339,7 +1357,7 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 	})
 	result := make([]namedJournal, len(heap))
 	for i, h := range heap {
-		result[i] = h.j
+		result[i] = h.j.materialize()
 	}
 	return result, err
 }
@@ -1570,6 +1588,17 @@ type namedJournal struct {
 	id, path string
 }
 
+// lazyJournal defers joinDirEntry(dir, name) until the entry survives selection
+// in newestFirstN or newestJournal, keeping namedJournal at two strings for
+// full-tree callers like allJournals.
+type lazyJournal struct {
+	id, dir, name string
+}
+
+func (j lazyJournal) materialize() namedJournal {
+	return namedJournal{id: j.id, path: joinDirEntry(j.dir, j.name)}
+}
+
 // allJournals is every run journal under runs/, newest first, one entry per
 // run id.
 //
@@ -1668,16 +1697,20 @@ func walkShards(root string, readDir func(string) ([]namedJournal, error)) ([]na
 		}
 		return nil, err
 	}
-	// Collect shard names first, then close: descending into a shard
-	// while root is held open keeps one fd per level for the walk's
-	// duration, and the name list is every shard's name, not every file.
+	// Collect shard names and top-level journals in one ReadDir pass, then
+	// close root before descending into shards so only one fd is open at a
+	// time and root is not opened/read twice.
 	var shards []string
+	var out []namedJournal
+	var unread []error
 	for {
 		entries, rerr := rf.ReadDir(128)
 		for _, e := range entries {
 			if e.IsDir() {
 				shards = append(shards, e.Name())
+				continue
 			}
+			appendJournalEntry(root, e, &out, &unread)
 		}
 		if rerr != nil {
 			if !errors.Is(rerr, io.EOF) {
@@ -1693,14 +1726,55 @@ func walkShards(root string, readDir func(string) ([]namedJournal, error)) ([]na
 	if cerr := rf.Close(); cerr != nil {
 		return nil, cerr
 	}
-	var unread []error
-	top, err := readDir(root)
-	if err != nil {
-		unread = append(unread, err)
-	}
-	out := top
 	for _, name := range shards {
 		batch, err := readDir(filepath.Join(root, name))
+		if err != nil {
+			unread = append(unread, err)
+		}
+		out = append(out, batch...)
+	}
+	if len(unread) > 0 {
+		return out, errors.Join(unread...)
+	}
+	return out, nil
+}
+
+func walkShardsLazy(root string) ([]lazyJournal, error) {
+	rf, err := os.Open(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var shards []string
+	var out []lazyJournal
+	var unread []error
+	for {
+		entries, rerr := rf.ReadDir(128)
+		for _, e := range entries {
+			if e.IsDir() {
+				shards = append(shards, e.Name())
+				continue
+			}
+			appendJournalEntryLazy(root, e, &out, &unread)
+		}
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				rf.Close()
+				return nil, rerr
+			}
+			break
+		}
+		if len(entries) == 0 {
+			break
+		}
+	}
+	if cerr := rf.Close(); cerr != nil {
+		return nil, cerr
+	}
+	for _, name := range shards {
+		batch, err := journalsInDirLazy(filepath.Join(root, name))
 		if err != nil {
 			unread = append(unread, err)
 		}
@@ -1718,11 +1792,78 @@ func walkShards(root string, readDir func(string) ([]namedJournal, error)) ([]na
 // stamp it carries is already validated, so a listing's tie path stamps the
 // shard from it instead of revalidating per copy.
 func journalPreferenceKey(k runIDKey, path string) int {
+	return journalPreferenceKeyDir(k, filepath.Dir(path))
+}
+
+func journalPreferenceKeyDir(k runIDKey, dir string) int {
 	if shard := shardFromStamp(k.stamp); shard != "" &&
-		filepath.Base(filepath.Dir(path)) == shard {
+		filepath.Base(dir) == shard {
 		return 0
 	}
 	return 1
+}
+
+// validJournalEntry filters one directory entry, returning its run id and file
+// name when it is a valid journal file, recording any fallback stat error in
+// statErrs.
+//
+// A directory carrying a run id and a .jsonl suffix, which is what a
+// repository volume holding a stray copy of one looks like, is not a journal.
+// When the directory entry already carries a type, that settles the directory
+// question without a stat: one syscall per journal was the listing's dominant
+// cost on a large tree. Only an irregular entry (no type from readdir, for
+// example on some network/FUSE mounts) falls back to the stat. A stat that
+// fails is collected rather than silently dropped.
+func validJournalEntry(dir string, f os.DirEntry, statErrs *[]error) (id, name string, ok bool) {
+	name = f.Name()
+	if !strings.HasSuffix(name, ".jsonl") {
+		return "", "", false
+	}
+	id = strings.TrimSuffix(name, ".jsonl")
+	if !ValidRunID(id) {
+		return "", "", false
+	}
+	typ := f.Type()
+	switch {
+	case typ.IsDir():
+		return "", "", false
+	case typ.IsRegular():
+		// known file: no stat
+	default:
+		fi, err := f.Info()
+		if err != nil {
+			*statErrs = append(*statErrs, fmt.Errorf("%s: %w", filepath.Join(dir, name), err))
+			return "", "", false
+		}
+		if fi.IsDir() {
+			return "", "", false
+		}
+	}
+	return id, name, true
+}
+
+func appendJournalEntry(dir string, f os.DirEntry, batch *[]namedJournal, statErrs *[]error) {
+	if id, name, ok := validJournalEntry(dir, f, statErrs); ok {
+		*batch = append(*batch, namedJournal{id: id, path: joinDirEntry(dir, name)})
+	}
+}
+
+func appendJournalEntryLazy(dir string, f os.DirEntry, batch *[]lazyJournal, statErrs *[]error) {
+	if id, name, ok := validJournalEntry(dir, f, statErrs); ok {
+		*batch = append(*batch, lazyJournal{id: id, dir: dir, name: name})
+	}
+}
+
+// joinDirEntry joins an already-clean directory path with a single DirEntry
+// name without re-running filepath.Clean on every entry in a large shard.
+func joinDirEntry(dir, name string) string {
+	if dir == "" {
+		return name
+	}
+	if dir[len(dir)-1] == os.PathSeparator {
+		return dir + name
+	}
+	return dir + string(os.PathSeparator) + name
 }
 
 // journalsInDir returns one shard's journals, in the order the directory
@@ -1734,59 +1875,46 @@ func journalPreferenceKey(k runIDKey, path string) int {
 // shard that cannot be listed is a finding, and a walk that swallowed it would
 // report a tree that is merely short.
 func journalsInDir(dir string) ([]namedJournal, error) {
-	files, err := os.ReadDir(dir)
+	df, err := os.Open(dir)
 	if err != nil {
 		return nil, err
+	}
+	files, err := df.ReadDir(-1)
+	cerr := df.Close()
+	if err != nil {
+		return nil, err
+	}
+	if cerr != nil {
+		return nil, cerr
 	}
 	batch := make([]namedJournal, 0, len(files))
 	var statErrs []error
 	for _, f := range files {
-		name := f.Name()
-		if !strings.HasSuffix(name, ".jsonl") {
-			continue
-		}
-		id := strings.TrimSuffix(name, ".jsonl")
-		if !ValidRunID(id) {
-			continue
-		}
-		// A directory carrying a run id and a .jsonl suffix, which is what a
-		// repository volume holding a stray copy of one looks like, is not a
-		// journal. The question is settled by the stat rather than by the
-		// directory entry type: a readdir reporting no type (some network and
-		// FUSE mounts) hands back ModeIrregular, which reads as "not a
-		// directory", and the listing would then hand every reader a path it
-		// cannot open as a file.
-		//
-		// A stat that fails is not that: the entry may well be the journal,
-		// and dropping it here would leave the run absent from every
-		// listing, from the keep window a prune computes, and from the
-		// anchor the index recovery compares against, with nothing saying
-		// why. It is collected and returned beside the batch, so the
-		// entries that could be read are still read.
-		//
-		// When the directory entry already carries a type, that settles the
-		// directory question without a stat: one syscall per journal was the
-		// listing's dominant cost on a large tree. Only an irregular entry
-		// (no type from readdir, for example on some network/FUSE mounts) falls back
-		// to the stat. A known regular file needs no stat either; a known
-		// directory is skipped outright.
-		typ := f.Type()
-		switch {
-		case typ.IsDir():
-			continue
-		case typ.IsRegular():
-			// known file: no stat
-		default:
-			fi, err := f.Info()
-			if err != nil {
-				statErrs = append(statErrs, fmt.Errorf("%s: %w", filepath.Join(dir, name), err))
-				continue
-			}
-			if fi.IsDir() {
-				continue
-			}
-		}
-		batch = append(batch, namedJournal{id: id, path: filepath.Join(dir, name)})
+		appendJournalEntry(dir, f, &batch, &statErrs)
+	}
+	if len(statErrs) > 0 {
+		return batch, errors.Join(statErrs...)
+	}
+	return batch, nil
+}
+
+func journalsInDirLazy(dir string) ([]lazyJournal, error) {
+	df, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	files, err := df.ReadDir(-1)
+	cerr := df.Close()
+	if err != nil {
+		return nil, err
+	}
+	if cerr != nil {
+		return nil, cerr
+	}
+	batch := make([]lazyJournal, 0, len(files))
+	var statErrs []error
+	for _, f := range files {
+		appendJournalEntryLazy(dir, f, &batch, &statErrs)
 	}
 	if len(statErrs) > 0 {
 		return batch, errors.Join(statErrs...)
@@ -1801,16 +1929,13 @@ func journalsInDir(dir string) ([]namedJournal, error) {
 // acquisition, on histories that only grow.
 func newestJournal() (id, path string, ok bool, err error) {
 	root := runsDir()
-	// One walk, streamed: the shards are named by opening root (in ReadDir
-	// order, as walkShards does) and each directory is read once through
-	// journalsInDir. The previous shape ReadDir'd root twice — once for the
-	// shard names, once inside journalsInDir(root) for the top batch — and
-	// materialized the whole top/shard slices only to keep one winner.
-	// Streaming each shard's entries and considering them on arrival keeps
-	// the same read order (top of runs/, then shards in ReadDir order,
-	// names within a directory sorted by journalsInDir's ReadDir), so a tie
-	// the preference cannot separate still keeps the copy
-	// allJournals would list first: consider only replaces on a strict win.
+	// One walk, streamed: root is read once, collecting shard names and
+	// top-level journals in the same ReadDir pass, then each shard is read
+	// once through journalsInDirLazy. Streaming each shard's entries and
+	// considering them on arrival keeps the same read order (top of runs/,
+	// then shards in ReadDir order), so a tie the preference cannot separate
+	// still keeps the copy allJournals would list first: consider only
+	// replaces on a strict win.
 	rf, err := os.Open(root)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1819,13 +1944,17 @@ func newestJournal() (id, path string, ok bool, err error) {
 		return "", "", false, err
 	}
 	var shards []string
+	var top []lazyJournal
+	var unread []error
 	collectErr := func() error {
 		for {
 			entries, rerr := rf.ReadDir(128)
 			for _, e := range entries {
 				if e.IsDir() {
 					shards = append(shards, e.Name())
+					continue
 				}
+				appendJournalEntryLazy(root, e, &top, &unread)
 			}
 			if rerr != nil {
 				if errors.Is(rerr, io.EOF) {
@@ -1844,11 +1973,10 @@ func newestJournal() (id, path string, ok bool, err error) {
 	if collectErr != nil {
 		return "", "", false, collectErr
 	}
-	var unread []error
-	var best namedJournal
+	var best lazyJournal
 	bestKey := runIDKey{}
 	bestPref := 0
-	consider := func(j namedJournal) {
+	consider := func(j lazyJournal) {
 		k := keyOf(j.id)
 		pref := -1
 		if ok {
@@ -1858,19 +1986,22 @@ func newestJournal() (id, path string, ok bool, err error) {
 				// Equal keys: only the shard preference can displace the
 				// incumbent. The incumbent's read-order position wins ties
 				// the preference cannot separate, as in allJournals.
-				pref = journalPreferenceKey(k, j.path)
+				pref = journalPreferenceKeyDir(k, j.dir)
 				if pref >= bestPref {
 					return
 				}
 			}
 		}
 		if pref < 0 {
-			pref = journalPreferenceKey(k, j.path)
+			pref = journalPreferenceKeyDir(k, j.dir)
 		}
 		best, bestKey, bestPref, ok = j, k, pref, true
 	}
-	considerDir := func(dir string) {
-		batch, derr := journalsInDir(dir)
+	for _, j := range top {
+		consider(j)
+	}
+	for _, name := range shards {
+		batch, derr := journalsInDirLazy(filepath.Join(root, name))
 		if derr != nil {
 			unread = append(unread, derr)
 		}
@@ -1878,11 +2009,10 @@ func newestJournal() (id, path string, ok bool, err error) {
 			consider(j)
 		}
 	}
-	considerDir(root)
-	for _, name := range shards {
-		considerDir(filepath.Join(root, name))
+	if !ok {
+		return "", "", false, errors.Join(unread...)
 	}
-	return best.id, best.path, ok, errors.Join(unread...)
+	return best.id, joinDirEntry(best.dir, best.name), true, errors.Join(unread...)
 }
 
 func listJournals() ([]namedJournal, error) {
@@ -2221,77 +2351,122 @@ func lines(p *int) int {
 	return *p
 }
 
-// anchoredKind names the ev kind line carries when it has an anchored
-// `"ev":"` field, and whether it has one at all. A line with no anchor is
-// left to the full decode below, as historyGate leaves it.
-func anchoredKind(line []byte) (string, bool) {
-	_, after, ok := bytes.Cut(line, evJSON)
-	if !ok {
-		return "", false
-	}
-	rest := after
-	for _, k := range []struct {
-		j  []byte
-		ev string
-	}{
-		{reviewEndJSON, "review_end"},
-		{mergeJSON, "merge"},
-		{pullRequestJSON, "pull_request"},
-		{runStartJSON, "run_start"},
-		{loopEndJSON, "loop_end"},
-	} {
-		if bytes.HasPrefix(rest, k.j[1:]) {
-			return k.ev, true
+var dirJSON = []byte(`"dir":"`)
+
+type summarizeAction uint8
+
+const (
+	summarizeSkip summarizeAction = iota
+	summarizeTSDir
+	summarizeDecode
+)
+
+// classifySummarizeLine decides in a single pass whether a journal line can be
+// skipped, read only for ts/dir, or must go to full JSON decoding. Anchored
+// kinds decide by prefix with zero string allocations; lines without an
+// anchored `"ev":"` field fall back to whole-line scans so hand-written lines
+// still reach the decoder.
+func classifySummarizeLine(line []byte) summarizeAction {
+	if _, after, ok := bytes.Cut(line, evJSON); ok {
+		if bytes.HasPrefix(after, reviewEndJSON[1:]) ||
+			bytes.HasPrefix(after, mergeJSON[1:]) ||
+			bytes.HasPrefix(after, pullRequestJSON[1:]) ||
+			bytes.HasPrefix(after, runStartJSON[1:]) ||
+			bytes.HasPrefix(after, loopEndJSON[1:]) {
+			return summarizeDecode
 		}
+		if bytes.Contains(after, summarizeTSJSON) {
+			return summarizeTSDir
+		}
+		return summarizeSkip
 	}
-	if before, _, ok := bytes.Cut(rest, []byte{'"'}); ok {
-		return string(before), true
+	if bytes.Contains(line, reviewEndJSON) || bytes.Contains(line, mergeJSON) ||
+		bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON) ||
+		bytes.Contains(line, loopEndJSON) || bytes.Contains(line, summarizeTSJSON) {
+		return summarizeDecode
 	}
-	return "", true
+	return summarizeSkip
 }
 
-func summarizeFoldKind(kind string) bool {
-	switch kind {
-	case "review_end", "merge", "pull_request", "run_start", "loop_end":
-		return true
+func parse2Digits(a, b byte) (int, bool) {
+	if a < '0' || a > '9' || b < '0' || b > '9' {
+		return 0, false
 	}
-	return false
+	return int(a-'0')*10 + int(b-'0'), true
 }
 
-// tsAndDir reads only the ts and dir fields line carries, the two the fold
-// takes from a line of a kind it ignores. ok is false when ts is present but
-// does not parse, or dir needs a full decode that fails: both are the full
-// decode failing too, so the line contributes nothing either way.
-func tsAndDir(line []byte) (time.Time, string, bool) {
-	var ts time.Time
-	dir := ""
-	if _, after, ok := bytes.Cut(line, summarizeTSJSON); ok {
-		rest := after
-		before, _, ok := bytes.Cut(rest, []byte{'"'})
-		if !ok {
-			return time.Time{}, "", false
-		}
-		t, err := time.Parse(time.RFC3339Nano, string(before))
-		if err != nil {
-			return time.Time{}, "", false
-		}
-		ts = t
+// isValidRFC3339Nano reports whether b is a valid, non-zero RFC3339Nano
+// timestamp that time.Parse(time.RFC3339Nano, string(b)) is guaranteed to
+// accept. Any unusual or invalid input returns false so the caller falls back
+// to time.Parse directly.
+func isValidRFC3339Nano(b []byte) bool {
+	if len(b) < 20 || b[4] != '-' || b[7] != '-' || b[10] != 'T' || b[13] != ':' || b[16] != ':' {
+		return false
 	}
-	if _, after, ok := bytes.Cut(line, []byte(`"dir":"`)); ok {
-		rest := after
-		if before, _, ok := bytes.Cut(rest, []byte{'"'}); ok {
-			if !bytes.ContainsRune(before, '\\') {
-				dir = string(before)
-			} else {
-				var e indexEvent
-				if err := json.Unmarshal(line, &e); err != nil {
-					return time.Time{}, "", false
-				}
-				dir = e.Dir
-			}
+	yHi, ok1 := parse2Digits(b[0], b[1])
+	yLo, ok2 := parse2Digits(b[2], b[3])
+	y := yHi*100 + yLo
+	if !ok1 || !ok2 || y < 2 {
+		return false
+	}
+	mo, ok := parse2Digits(b[5], b[6])
+	if !ok || mo < 1 || mo > 12 {
+		return false
+	}
+	d, ok := parse2Digits(b[8], b[9])
+	if !ok || d < 1 {
+		return false
+	}
+	maxDay := 31
+	switch mo {
+	case 4, 6, 9, 11:
+		maxDay = 30
+	case 2:
+		if y%4 == 0 && (y%100 != 0 || y%400 == 0) {
+			maxDay = 29
+		} else {
+			maxDay = 28
 		}
 	}
-	return ts, dir, true
+	if d > maxDay {
+		return false
+	}
+	h, ok := parse2Digits(b[11], b[12])
+	if !ok || h > 23 {
+		return false
+	}
+	mi, ok := parse2Digits(b[14], b[15])
+	if !ok || mi > 59 {
+		return false
+	}
+	se, ok := parse2Digits(b[17], b[18])
+	if !ok || se > 59 {
+		return false
+	}
+	i := 19
+	if b[i] == '.' {
+		i++
+		start := i
+		for i < len(b) && b[i] >= '0' && b[i] <= '9' {
+			i++
+		}
+		if i == start || i-start > 9 || i >= len(b) {
+			return false
+		}
+	}
+	switch len(b) - i {
+	case 1:
+		return b[i] == 'Z'
+	case 6:
+		if (b[i] != '+' && b[i] != '-') || b[i+3] != ':' {
+			return false
+		}
+		tzH, ok1 := parse2Digits(b[i+1], b[i+2])
+		tzM, ok2 := parse2Digits(b[i+4], b[i+5])
+		return ok1 && ok2 && tzH <= 23 && tzM <= 59
+	default:
+		return false
+	}
 }
 
 // summarizeFile rebuilds a Summary from one run's event stream. Args,
@@ -2320,27 +2495,6 @@ func summarizeFile(runID, path string) (Summary, error) {
 	defer f.Close()
 	seenDir := map[string]bool{}
 	counted := map[layerKey]bool{}
-	// The kinds below are the only ones this fold reads; every other line
-	// (output/log, the bulk of a journal) would decode only to be ignored.
-	// Anchored kinds decide by prefix; a line with no anchor falls back to
-	// whole-line scans, so a hand-written line a decode would have read
-	// still reaches the decode, as in historyGate. Start and End are the first
-	// and last timestamps on any line, so a line carrying one still passes
-	// to a ts-only read below instead of the full decode.
-	gate := func(line []byte) bool {
-		if _, after, ok := bytes.Cut(line, evJSON); ok {
-			rest := after
-			return bytes.HasPrefix(rest, reviewEndJSON[1:]) ||
-				bytes.HasPrefix(rest, mergeJSON[1:]) ||
-				bytes.HasPrefix(rest, pullRequestJSON[1:]) ||
-				bytes.HasPrefix(rest, runStartJSON[1:]) ||
-				bytes.HasPrefix(rest, loopEndJSON[1:]) ||
-				bytes.Contains(rest, summarizeTSJSON)
-		}
-		return bytes.Contains(line, reviewEndJSON) || bytes.Contains(line, mergeJSON) ||
-			bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON) ||
-			bytes.Contains(line, loopEndJSON) || bytes.Contains(line, summarizeTSJSON)
-	}
 	// ended maps a key to the process and instant of the ending that claimed
 	// it, so a repeat can be read against the one it repeats.
 	ended := map[layerKey]claim{}
@@ -2350,30 +2504,85 @@ func summarizeFile(runID, path string) (Summary, error) {
 	// predecessor was interrupted on.
 	proc := 0
 	var lastTS time.Time
+	var lastTSBuf []byte
 	// scanJournalLines, not a Scanner: one oversized line (a journal
 	// written before the writer held the bound, or by hand) is skipped
 	// whole rather than refusing the run, so its later events still fold.
 	scanErr := scanJournalLines(f, func(line []byte) bool {
-		if !gate(line) {
+		switch classifySummarizeLine(line) {
+		case summarizeSkip:
 			return true
-		}
-		// A line whose kind the fold does not read contributes only its
-		// timestamp (Start/End) and dir, read here without a full decode;
-		// a line with no anchored kind falls back to the decode below.
-		if kind, anchored := anchoredKind(line); anchored && !summarizeFoldKind(kind) {
-			ts, dir, ok := tsAndDir(line)
-			if !ok {
-				return true // a bad timestamp made the decode fail too
-			}
-			if !ts.IsZero() {
-				if s.Start.IsZero() {
-					s.Start = ts
+		case summarizeTSDir:
+			// A line whose kind the fold does not read contributes only its
+			// timestamp (Start/End) and dir, read here without a full decode.
+			// Valid RFC3339Nano timestamps after s.Start is set are kept raw
+			// and parsed once at EOF; invalid timestamps fall back to
+			// time.Parse and drop the line just like a failed decode.
+			var tsRaw []byte
+			var tsParsed time.Time
+			hasTS := false
+			if _, after, ok := bytes.Cut(line, summarizeTSJSON); ok {
+				before, _, ok := bytes.Cut(after, []byte{'"'})
+				if !ok {
+					return true
 				}
-				lastTS = ts
+				raw := before
+				if isValidRFC3339Nano(raw) {
+					if s.Start.IsZero() {
+						t, err := time.Parse(time.RFC3339Nano, string(raw))
+						if err != nil {
+							return true
+						}
+						tsParsed = t
+					} else {
+						tsRaw = raw
+					}
+					hasTS = true
+				} else {
+					t, err := time.Parse(time.RFC3339Nano, string(raw))
+					if err != nil {
+						return true // a bad timestamp made the decode fail too
+					}
+					tsParsed = t
+					hasTS = true
+				}
 			}
-			if dir != "" && !seenDir[dir] {
-				seenDir[dir] = true
-				s.Dirs = append(s.Dirs, dir)
+			var dirRaw []byte
+			var dirStr string
+			if _, after, ok := bytes.Cut(line, dirJSON); ok {
+				if before, _, ok := bytes.Cut(after, []byte{'"'}); ok {
+					before := before
+					if bytes.IndexByte(before, '\\') < 0 {
+						dirRaw = before
+					} else {
+						var e indexEvent
+						if err := json.Unmarshal(line, &e); err != nil {
+							return true
+						}
+						dirStr = e.Dir
+					}
+				}
+			}
+			if hasTS {
+				if len(tsRaw) > 0 {
+					lastTSBuf = append(lastTSBuf[:0], tsRaw...)
+				} else if !tsParsed.IsZero() {
+					if s.Start.IsZero() {
+						s.Start = tsParsed
+					}
+					lastTS = tsParsed
+					lastTSBuf = lastTSBuf[:0]
+				}
+			}
+			if len(dirRaw) > 0 {
+				if !seenDir[string(dirRaw)] {
+					dir := string(dirRaw)
+					seenDir[dir] = true
+					s.Dirs = append(s.Dirs, dir)
+				}
+			} else if dirStr != "" && !seenDir[dirStr] {
+				seenDir[dirStr] = true
+				s.Dirs = append(s.Dirs, dirStr)
 			}
 			return true
 		}
@@ -2386,6 +2595,7 @@ func summarizeFile(runID, path string) (Summary, error) {
 				s.Start = e.TS
 			}
 			lastTS = e.TS
+			lastTSBuf = lastTSBuf[:0]
 		}
 		if e.Dir != "" && !seenDir[e.Dir] {
 			seenDir[e.Dir] = true
@@ -2549,6 +2759,11 @@ func summarizeFile(runID, path string) (Summary, error) {
 	})
 	if scanErr != nil {
 		return Summary{}, scanErr
+	}
+	if len(lastTSBuf) > 0 {
+		if t, err := time.Parse(time.RFC3339Nano, string(lastTSBuf)); err == nil {
+			lastTS = t
+		}
 	}
 	s.End = lastTS
 	// A journal with no dir-carrying line (empty, or crashed before its

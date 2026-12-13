@@ -314,6 +314,13 @@ func (r *Repo) baselineSHA() string {
 	return r.baseline
 }
 
+// SubRepo returns a handle rooted at dir that inherits this repo's clock and
+// cached safe-config overlay, avoiding redundant git bootstrap calls when dir
+// is a worktree or subdirectory of the same repository.
+func (r *Repo) SubRepo(dir string) *Repo {
+	return r.subRepo(dir)
+}
+
 func (r *Repo) subRepo(dir string) *Repo {
 	sub := &Repo{Dir: dir}
 	if r != nil {

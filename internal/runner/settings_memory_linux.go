@@ -30,6 +30,9 @@ func memoryPressureFromMeminfo(data string) (low, known bool) {
 	var total, available uint64
 	var haveAvailable bool
 	for line := range strings.SplitSeq(data, "\n") {
+		if !strings.HasPrefix(line, "MemTotal:") && !strings.HasPrefix(line, "MemAvailable:") {
+			continue
+		}
 		fields := strings.Fields(line)
 		if len(fields) != 3 || fields[2] != "kB" {
 			continue
@@ -45,6 +48,9 @@ func memoryPressureFromMeminfo(data string) (low, known bool) {
 			if err == nil {
 				available, haveAvailable = n, true
 			}
+		}
+		if total > 0 && haveAvailable {
+			break
 		}
 	}
 	if total == 0 || !haveAvailable || available > total {

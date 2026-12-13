@@ -76,6 +76,12 @@ func TestSubjectFromChanges(t *testing.T) {
 		{"a boring directory is boring whatever its case", gitx.Changes{Tracked: []string{
 			"SRC/parse.go",
 		}}, "chore: update parse.go"},
+		{"three files pick collation minimum without byte order", gitx.Changes{Tracked: []string{
+			"Zebra.go", "mid.go", "apple.go",
+		}}, "chore: update apple.go and 2 other files"},
+		{"three files with duplicate minimum basename keep the path", gitx.Changes{Tracked: []string{
+			"c/foo.go", "a/foo.go", "b/bar.go",
+		}}, "chore: update a/foo.go and 2 other files"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -23,6 +23,23 @@ func TestPaletteFormatConcurrent(t *testing.T) {
 	prevProf, prevDark := r.ColorProfile(), r.HasDarkBackground()
 	t.Cleanup(func() { r.SetColorProfile(prevProf); r.SetHasDarkBackground(prevDark) })
 
+	evict := func(key profileKey) {
+		paletteFormatsMu.Lock()
+		if m := paletteFormats.Load(); m != nil {
+			if _, ok := (*m)[key]; ok {
+				next := make(map[profileKey][paletteStyleCount]plainFormat, len(*m)-1)
+				for k, v := range *m {
+					if k != key {
+						next[k] = v
+					}
+				}
+				paletteFormats.Store(&next)
+				paletteLast.Store(nil)
+			}
+		}
+		paletteFormatsMu.Unlock()
+	}
+
 	// want[i] is the format for style i under the profile/dark pair, read
 	// from a cold cache entry derived just now, so the concurrent reads
 	// are checked against paletteStyleOf's own rendering, not against a
@@ -33,11 +50,7 @@ func TestPaletteFormatConcurrent(t *testing.T) {
 			r.SetColorProfile(prof)
 			r.SetHasDarkBackground(dark)
 			key := profileKey{prof: prof, dark: dark}
-			paletteFormatsMu.Lock()
-			if m := paletteFormats.Load(); m != nil {
-				delete(*m, key)
-			}
-			paletteFormatsMu.Unlock()
+			evict(key)
 			var formats [paletteStyleCount]plainFormat
 			for i := range paletteStyleCount {
 				formats[i] = paletteFormat(i)
@@ -63,11 +76,7 @@ func TestPaletteFormatConcurrent(t *testing.T) {
 					t.Errorf("paletteFormat(%d) under %v/dark=%v = %+v, want %+v", style, prof, dark, got, want[key][style])
 					return
 				}
-				paletteFormatsMu.Lock()
-				if m := paletteFormats.Load(); m != nil {
-					delete(*m, key)
-				}
-				paletteFormatsMu.Unlock()
+				evict(key)
 				if got := paletteFormat(style); got != want[key][style] {
 					t.Errorf("paletteFormat(%d) after eviction = %+v, want %+v", style, got, want[key][style])
 					return

@@ -392,13 +392,18 @@ const detailReclaim = maxDetailResults / 2
 // once it is full. The caller holds s.mu.
 func (s *Stats) keepDetail(r Result) {
 	if s.resultsStart >= detailReclaim {
-		s.results = append(s.results[:0], s.results[s.resultsStart:]...)
+		oldLen := len(s.results)
+		n := copy(s.results, s.results[s.resultsStart:])
+		clear(s.results[n:oldLen])
+		s.results = s.results[:n]
 		s.resultsStart = 0
 	}
 	s.results = append(s.results, r)
 	if n := len(s.results) - s.resultsStart; n > maxDetailResults {
-		s.resultsStart += n - maxDetailResults
-		addSaturating(&s.detailDropped, n-maxDetailResults)
+		drop := n - maxDetailResults
+		clear(s.results[s.resultsStart : s.resultsStart+drop])
+		s.resultsStart += drop
+		addSaturating(&s.detailDropped, drop)
 	}
 }
 

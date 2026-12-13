@@ -67,32 +67,31 @@ func Seconds(secs float64) (time.Duration, bool) {
 
 // Duration renders a wall-clock span compactly: 45s, 3m07s, 2h05m.
 func Duration(d time.Duration) string {
+	var buf [24]byte
+	return string(AppendDuration(buf[:0], d))
+}
+
+// AppendDuration appends Duration(d) to dst without allocating when dst has capacity.
+func AppendDuration(dst []byte, d time.Duration) []byte {
 	if d < 0 {
 		d = 0
 	}
 	secs := int64(d / time.Second)
-	// The dashboard formats this per lane every frame, so the three shapes
-	// are written straight into a stack buffer instead of re-parsing a
-	// format string per call. The fields are the Sprintf ones verbatim:
-	// unpadded leading number, two-digit remainder.
-	var buf [24]byte
-	b := buf[:0]
 	switch {
 	case secs >= 3600:
-		b = strconv.AppendInt(b, secs/3600, 10)
-		b = append(b, 'h')
+		dst = strconv.AppendInt(dst, secs/3600, 10)
+		dst = append(dst, 'h')
 		m := (secs % 3600) / 60
-		b = append(b, byte('0'+m/10), byte('0'+m%10), 'm')
+		return append(dst, byte('0'+m/10), byte('0'+m%10), 'm')
 	case secs >= 60:
-		b = strconv.AppendInt(b, secs/60, 10)
-		b = append(b, 'm')
+		dst = strconv.AppendInt(dst, secs/60, 10)
+		dst = append(dst, 'm')
 		s := secs % 60
-		b = append(b, byte('0'+s/10), byte('0'+s%10), 's')
+		return append(dst, byte('0'+s/10), byte('0'+s%10), 's')
 	default:
-		b = strconv.AppendInt(b, secs, 10)
-		b = append(b, 's')
+		dst = strconv.AppendInt(dst, secs, 10)
+		return append(dst, 's')
 	}
-	return string(b)
 }
 
 // Clock renders an instant as local wall clock with its zone offset: the
@@ -106,13 +105,12 @@ func Duration(d time.Duration) string {
 // 13 characters. `gauntlet show` prints it before a kind column padded
 // to 13; keep the width so lines align.
 func Clock(t time.Time) string {
-	// Written straight into a stack buffer like Duration's: this stamp is
-	// taken per log line and per journal replay, and Format re-parses its
-	// layout on every call. The fields are the layout's, verbatim: local
-	// hh:mm:ss, a sign, and the zone offset in hhmm. An offset with a
-	// seconds component keeps the layout's truncation (seconds dropped);
-	// one of 100 hours or more falls back to Format, which prints more
-	// digits than the 13 columns callers pad to.
+	var buf [16]byte
+	return string(AppendClock(buf[:0], t))
+}
+
+// AppendClock appends Clock(t) to dst without allocating when dst has capacity.
+func AppendClock(dst []byte, t time.Time) []byte {
 	lt := t.Local()
 	h, m, s := lt.Clock()
 	_, offset := lt.Zone()
@@ -130,29 +128,25 @@ func Clock(t time.Time) string {
 	}
 	oh, om := mag/3600, (mag%3600)/60
 	if oh > 99 {
-		return lt.Format("15:04:05-0700")
+		return lt.AppendFormat(dst, "15:04:05-0700")
 	}
-	oh, om = uint(oh), uint(om)
-	var buf [13]byte
-	buf[0], buf[1] = byte('0'+h/10), byte('0'+h%10)
-	buf[2] = ':'
-	buf[3], buf[4] = byte('0'+m/10), byte('0'+m%10)
-	buf[5] = ':'
-	buf[6], buf[7] = byte('0'+s/10), byte('0'+s%10)
-	buf[8] = sign
-	buf[9], buf[10] = byte('0'+oh/10), byte('0'+oh%10)
-	buf[11], buf[12] = byte('0'+om/10), byte('0'+om%10)
-	return string(buf[:])
+	return append(dst,
+		byte('0'+h/10), byte('0'+h%10), ':',
+		byte('0'+m/10), byte('0'+m%10), ':',
+		byte('0'+s/10), byte('0'+s%10),
+		sign,
+		byte('0'+oh/10), byte('0'+oh%10),
+		byte('0'+om/10), byte('0'+om%10),
+	)
 }
 
-// Count renders an integer with thousands separators.
-func Count(n int) string {
+// formatCount writes n with thousands separators into the tail of buf and
+// returns the populated slice.
+func formatCount(buf *[26]byte, n int) []byte {
 	if n == 0 {
-		return "0"
+		buf[25] = '0'
+		return buf[25:]
 	}
-	// The loop runs every dashboard frame on magnitudes that fit one word,
-	// so digits are bytes: '-' and '0'..'9' are the only bytes Itoa emits.
-	var buf [26]byte // sign + 19 digits of a 64-bit int + 6 separators
 	pos := len(buf)
 	neg := n < 0
 	// Unsigned magnitude: -MinInt negates back onto itself as a signed int.
@@ -174,7 +168,24 @@ func Count(n int) string {
 		pos--
 		buf[pos] = '-'
 	}
-	return string(buf[pos:])
+	return buf[pos:]
+}
+
+// Count renders an integer with thousands separators.
+func Count(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	// The loop runs every dashboard frame on magnitudes that fit one word,
+	// so digits are bytes: '-' and '0'..'9' are the only bytes Itoa emits.
+	var buf [26]byte // sign + 19 digits of a 64-bit int + 6 separators
+	return string(formatCount(&buf, n))
+}
+
+// AppendCount appends Count(n) to dst without allocating when dst has capacity.
+func AppendCount(dst []byte, n int) []byte {
+	var buf [26]byte
+	return append(dst, formatCount(&buf, n)...)
 }
 
 // Plural renders n with the noun spelling for that count (one for 1,
@@ -184,24 +195,26 @@ func Plural(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one
 	}
-	// Fast path for the counts a per-frame dashboard actually renders:
-	// n in [0,1000) needs no separator, so Count's reverse-digit loop is
-	// skipped and the digit bytes go straight onto the stack with the
-	// word. Verbatim digits: Count(-1) case still falls through below.
+	var numBuf [26]byte
+	var num []byte
 	if n >= 0 && n < 1000 {
-		var buf [24]byte
-		b := buf[:0]
+		num = numBuf[:0]
 		if n >= 100 {
-			b = append(b, byte('0'+n/100))
+			num = append(num, byte('0'+n/100))
 		}
 		if n >= 10 {
-			b = append(b, byte('0'+(n/10)%10))
+			num = append(num, byte('0'+(n/10)%10))
 		}
-		b = append(b, byte('0'+n%10), ' ')
-		b = append(b, many...)
-		return string(b)
+		num = append(num, byte('0'+n%10))
+	} else {
+		num = formatCount(&numBuf, n)
 	}
-	return Count(n) + " " + many
+	var b strings.Builder
+	b.Grow(len(num) + 1 + len(many))
+	b.Write(num)
+	b.WriteByte(' ')
+	b.WriteString(many)
+	return b.String()
 }
 
 // Share is part as a whole-number percentage of whole, truncated, and held
@@ -250,33 +263,31 @@ func ListOf(items []string, limit, total int) string {
 	// subtraction so a total below len(shown) (or MinInt) cannot wrap to a
 	// huge positive "and N more". len(shown) is a slice length, never
 	// negative, so total > len(shown) is the wrap-free form of rest > 0.
-	// When a suffix follows, one buffer holds the join and the suffix
-	// together, sized exactly: joined length + separators + suffix, so it
-	// is built once instead of joined, copied and rejoined.
+	// When a suffix follows, one builder holds the join and the suffix
+	// together, sized exactly so it is built in a single allocation.
 	if total > len(shown) {
 		rest := total - len(shown)
-		digits := 1
-		for v := rest; v >= 10; v /= 10 {
-			digits++
-		}
-		joined := 0
-		for _, s := range shown {
-			joined += len(s)
-		}
+		var numBuf [20]byte
+		num := strconv.AppendInt(numBuf[:0], int64(rest), 10)
+		joined := len(" and ") + len(num) + len(" more")
 		if len(shown) > 1 {
 			joined += 2 * (len(shown) - 1)
 		}
-		buf := make([]byte, 0, joined+5+digits+5)
+		for _, s := range shown {
+			joined += len(s)
+		}
+		var b strings.Builder
+		b.Grow(joined)
 		for i, s := range shown {
 			if i > 0 {
-				buf = append(buf, ", "...)
+				b.WriteString(", ")
 			}
-			buf = append(buf, s...)
+			b.WriteString(s)
 		}
-		buf = append(buf, " and "...)
-		buf = strconv.AppendInt(buf, int64(rest), 10)
-		buf = append(buf, " more"...)
-		return string(buf)
+		b.WriteString(" and ")
+		b.Write(num)
+		b.WriteString(" more")
+		return b.String()
 	}
 	return strings.Join(shown, ", ")
 }

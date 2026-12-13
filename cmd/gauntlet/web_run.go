@@ -83,6 +83,7 @@ type webRunState struct {
 	finishFn  func()
 	cancelFn  context.CancelFunc
 	subs      map[chan []byte]struct{}
+	subCount  atomic.Int64
 }
 
 func newWebRunState() *webRunState {
@@ -131,11 +132,18 @@ func (s *webRunState) snapshot() map[string]any {
 }
 
 func (s *webRunState) broadcast(b []byte) {
+	if s.subCount.Load() == 0 {
+		return
+	}
+	frame := make([]byte, 0, len("data: ")+len(b)+len("\n\n"))
+	frame = append(frame, "data: "...)
+	frame = append(frame, b...)
+	frame = append(frame, "\n\n"...)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for ch := range s.subs {
 		select {
-		case ch <- b:
+		case ch <- frame:
 		default:
 			// Slow client: drop rather than stall the run's consumer.
 			// The journal remains the ground truth; the UI re-syncs
@@ -159,6 +167,9 @@ func (s *webRunState) metaEvent() []byte {
 // onRunEvent is the tap run() captured: fan the event out to SSE
 // subscribers. The run id arrives via setWebRunControls at bus creation.
 func (s *webServer) onRunEvent(ev runner.Event) {
+	if webRun.subCount.Load() == 0 {
+		return
+	}
 	if b, err := json.Marshal(ev); err == nil {
 		webRun.broadcast(b)
 	}
@@ -202,6 +213,7 @@ func (s *webServer) handleWebCurrentEvents(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	webRun.subs[ch] = struct{}{}
+	webRun.subCount.Add(1)
 	webRun.mu.Unlock()
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -210,6 +222,7 @@ func (s *webServer) handleWebCurrentEvents(w http.ResponseWriter, r *http.Reques
 	defer func() {
 		webRun.mu.Lock()
 		delete(webRun.subs, ch)
+		webRun.subCount.Add(-1)
 		webRun.mu.Unlock()
 	}()
 
@@ -221,8 +234,8 @@ func (s *webServer) handleWebCurrentEvents(w http.ResponseWriter, r *http.Reques
 		select {
 		case <-r.Context().Done():
 			return
-		case b := <-ch:
-			fmt.Fprintf(w, "data: %s\n\n", b)
+		case frame := <-ch:
+			_, _ = w.Write(frame)
 			flusher.Flush()
 		case <-ticker.C:
 			fmt.Fprint(w, ": heartbeat\n\n")

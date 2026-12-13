@@ -7,6 +7,7 @@ import (
 	"context"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -154,19 +155,15 @@ type Bus struct {
 	// mutated under a reader.
 	inflight sync.WaitGroup
 
-	// clockMu guards now, sleep, and after: they are read on every
-	// Publish, from the lane goroutines, the checkpoint writer, and the
-	// background watchers, so a set racing a publish is a torn read
-	// rather than a benign pre-start write. Every read and write goes
-	// through it, and Clock and AfterFn hand out a closure that re-reads
-	// under it instead of the bare field, whose caller would hold no lock.
+	// clockMu guards sleep and after. nowFn uses an atomic pointer so every
+	// Publish reads the clock lock-free.
 	clockMu sync.RWMutex
 
-	// now is the run's clock. It stamps events that arrive without a
+	// nowFn is the run's clock. It stamps events that arrive without a
 	// timestamp of their own, and the runner reads it for start time,
 	// elapsed, the runtime budget, and a clock-derived seed. Injectable
 	// for tests; nil means time.Now.
-	nowFn func() time.Time
+	nowFn atomic.Pointer[func() time.Time]
 	// sleep is the run's only wait on the review path, the pause between two
 	// attempts of a failed review. Its length is already a pure function of
 	// the seed, so the wait is the last thing between a run and a replay that
@@ -185,16 +182,18 @@ type Bus struct {
 
 // NewBus returns an empty bus with the wall clock and real timers. Callers
 // that inject a test or simulated clock set the clock, wait, and timer on
-// it through SetClock, SetSleep, and SetAfter, which take clockMu against
+// it through SetClock, SetSleep, and SetAfter, which synchronize against
 // the publishers already running rather than racing their reads.
 func NewBus() *Bus { return &Bus{} }
 
 // SetClock installs now as the bus clock, safe against concurrent
 // Publish, Clock, and AfterFn calls. A nil now restores wall time.
 func (b *Bus) SetClock(now func() time.Time) {
-	b.clockMu.Lock()
-	b.nowFn = now
-	b.clockMu.Unlock()
+	if now == nil {
+		b.nowFn.Store(nil)
+		return
+	}
+	b.nowFn.Store(&now)
 }
 
 // SetSleep installs sleep as the bus wait, safe against concurrent
@@ -240,11 +239,8 @@ func (b *Bus) now() time.Time {
 	if b == nil {
 		return time.Now()
 	}
-	b.clockMu.RLock()
-	now := b.nowFn
-	b.clockMu.RUnlock()
-	if now != nil {
-		return now()
+	if p := b.nowFn.Load(); p != nil {
+		return (*p)()
 	}
 	return time.Now()
 }

@@ -45,12 +45,21 @@ func (r *Runner) settingTick(jobs int) {
 
 func (r *Runner) startSettingTicks(ctx context.Context) func() {
 	ctx, cancel := context.WithCancel(ctx)
+	wake := r.settings.wakeChan()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for ctx.Err() == nil && !r.soft.Load() && !r.finish.Load() && !r.budgetStop.Load() {
 			if r.budgetExhausted() == "" {
 				r.settingTick(r.workerJobs())
+			}
+			if !r.settings.needsPolling() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-wake:
+				}
+				continue
 			}
 			// Poll on the run bus's timer, not a real ticker: timedActions
 			// decides jobs expiry from r.now() (the bus clock), so a
@@ -65,6 +74,7 @@ func (r *Runner) startSettingTicks(ctx context.Context) func() {
 			case <-ctx.Done():
 				stop()
 				return
+			case <-wake:
 			case <-tick:
 			}
 			stop()

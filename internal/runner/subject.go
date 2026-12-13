@@ -72,7 +72,10 @@ func attributesTheModel(s string) bool {
 // string becomes a history line, a merge message, and a PR title. A caller
 // that cannot read git has to say so, not publish a subject describing
 // nothing.
-func treeChanges(ctx context.Context, dir string) (gitx.Changes, error) {
+func treeChanges(ctx context.Context, repo *gitx.Repo, dir string) (gitx.Changes, error) {
+	if repo != nil {
+		return repo.SubRepo(dir).Status(ctx, nil)
+	}
 	return gitx.Open(dir).Status(ctx, nil)
 }
 
@@ -85,20 +88,34 @@ func subjectFromChanges(ch gitx.Changes) string {
 	// reader would read the list in, not the order the bytes come out in.
 	// Sorting by byte value names "Zebra.go" ahead of "apple.go" and every
 	// capitalized path ahead of every lowercase one, and that name is what
-	// reaches the history, the PR title, and the merge message. fuzzy.Sort is
-	// the collation ordering in this tree (see its doc for why); internal
-	// sorts that never reach a reader (stack branch names, sandbox roots)
-	// still use byte order.
-	fuzzy.Sort(files)
+	// reaches the history, the PR title, and the merge message. fuzzy.Sort and
+	// fuzzy.Comparator share the collation ordering in this tree (see their
+	// docs for why); internal sorts that never reach a reader (stack branch
+	// names, sandbox roots) still use byte order.
+	//
+	// When 3+ files changed, subjectWhat names only the collation-minimum file
+	// and the remaining count; subjectType and subjectScope are
+	// order-independent, so an O(N) minimum scan avoids sorting all N files.
+	minIdx := 0
+	if len(files) == 2 {
+		fuzzy.Sort(files)
+	} else if len(files) >= 3 {
+		cmp := fuzzy.Comparator()
+		for i := 1; i < len(files); i++ {
+			if cmp(files[i], files[minIdx]) < 0 {
+				minIdx = i
+			}
+		}
+	}
 	// slash folds each path once for the three passes below, which each
 	// called filepath.ToSlash (and its separator scan) on the same path.
-	// Built after the sort so slash[i] stays aligned with files[i].
+	// Built after any reorder so slash[i] stays aligned with files[i].
 	slash := make([]string, len(files))
 	for i, f := range files {
 		slash[i] = filepath.ToSlash(f)
 	}
 	typ := subjectType(slash)
-	what := subjectWhat(files, slash, len(ch.Tracked) == 0)
+	what := subjectWhat(slash, minIdx, len(ch.Tracked) == 0)
 	if scope := subjectScope(slash); scope != "" {
 		return clipSubject(typ + "(" + scope + "): " + what)
 	}
@@ -223,47 +240,59 @@ func subjectScope(slashFiles []string) string {
 	return scope
 }
 
-func subjectWhat(files, slashFiles []string, allNew bool) string {
+func subjectWhat(slashFiles []string, minIdx int, allNew bool) string {
 	verb := "update"
 	if allNew {
 		verb = "add"
 	}
-	names := displayNames(files, slashFiles)
-	switch len(names) {
+	switch len(slashFiles) {
 	case 1:
-		return verb + " " + names[0]
-	case 2:
-		return verb + " " + names[0] + " and " + names[1]
-	default:
-		return verb + " " + names[0] + " and " + strconv.Itoa(len(names)-1) + " other files"
-	}
-}
-
-func displayNames(files, slashFiles []string) []string {
-	// One pass computes each file's base token; the paths that share a
-	// token, and whether the full path needs its own token, are settled
-	// from the tallies the pass left behind. The second pass allocs no
-	// map entry and re-derives no base token: it reuses both arrays.
-	bases := make(map[string]int, len(files))
-	toks := make([]string, len(files))
-	for i := range files {
-		tok := commitToken(path.Base(slashFiles[i]))
-		toks[i] = tok
-		bases[tok]++
-	}
-	out := make([]string, len(files))
-	for i := range files {
-		tok := toks[i]
-		name := tok
-		if bases[tok] > 1 {
-			name = commitToken(slashFiles[i])
-		}
+		name := commitToken(path.Base(slashFiles[0]))
 		if name == "" {
 			name = "file"
 		}
-		out[i] = name
+		return verb + " " + name
+	case 2:
+		t0 := commitToken(path.Base(slashFiles[0]))
+		t1 := commitToken(path.Base(slashFiles[1]))
+		n0, n1 := t0, t1
+		if t0 == t1 {
+			n0 = commitToken(slashFiles[0])
+			n1 = commitToken(slashFiles[1])
+		}
+		if n0 == "" {
+			n0 = "file"
+		}
+		if n1 == "" {
+			n1 = "file"
+		}
+		return verb + " " + n0 + " and " + n1
+	default:
+		name := firstDisplayName(slashFiles, minIdx)
+		return verb + " " + name + " and " + strconv.Itoa(len(slashFiles)-1) + " other files"
 	}
-	return out
+}
+
+func firstDisplayName(slashFiles []string, minIdx int) string {
+	tok := commitToken(path.Base(slashFiles[minIdx]))
+	dup := false
+	for i := range slashFiles {
+		if i == minIdx {
+			continue
+		}
+		if commitToken(path.Base(slashFiles[i])) == tok {
+			dup = true
+			break
+		}
+	}
+	name := tok
+	if dup {
+		name = commitToken(slashFiles[minIdx])
+	}
+	if name == "" {
+		return "file"
+	}
+	return name
 }
 
 func commitToken(s string) string {
