@@ -2925,8 +2925,7 @@
       confirming = cmd;
       apply.textContent = "Click again to confirm";
       apply.classList.add("unsafe");
-      controlStatus.textContent =
-        `${choice.Label}: press Apply again to confirm, or change the action to cancel.`;
+      controlStatus.textContent = `${choice.Label}: press Apply again to confirm, or change the action to cancel.`;
       return;
     }
     confirming = null;
@@ -3104,9 +3103,7 @@
     // One key per click: a retried POST (lost response, proxy retry)
     // replays the first application instead of toggling a second time.
     var controlKey =
-      window.crypto && crypto.randomUUID
-        ? crypto.randomUUID()
-        : String(Date.now()) + "-" + Math.random();
+      window.crypto && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
     return apiPost(`/api/v1/runs/current/${action}`, {}, { "Idempotency-Key": controlKey }).then(
       (d) => {
         if (pendingNote && liveStatusEl.textContent === pendingNote) {
@@ -3416,7 +3413,8 @@
   // page's feedback line, the one copy results and launch states use.
   function noteJobsBound(want) {
     if (stackedEl.checked) {
-      footerStatusEl.textContent = "Jobs is off with stacked pull requests: turn those off to change it.";
+      footerStatusEl.textContent =
+        "Jobs is off with stacked pull requests: turn those off to change it.";
     } else if (want < 1) {
       footerStatusEl.textContent = "Jobs is already at 1.";
     } else if (currentCpus > 0) {
