@@ -4,6 +4,7 @@
 package gitx
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -74,8 +75,13 @@ func (r *Repo) statusPorcelain(ctx context.Context, ownArtifacts map[string]bool
 		return err
 	}
 	checker := newOwnArtifactChecker(ownArtifacts)
-	for line := range strings.SplitSeq(string(out), "\n") {
-		line = strings.TrimRight(line, "\r")
+	// Lines are cut from the bytes in place: string(out) copied the whole
+	// listing only to split it back into the same lines, and Status runs
+	// at launch and around every review. Each line is one string copy made
+	// exactly where its path is handed (porcelainPath), which is the copy
+	// the visit signature already required.
+	for lineB := range bytes.SplitSeq(out, nlByte) {
+		line := strings.TrimRight(string(lineB), "\r")
 		if strings.TrimSpace(line) == "" {
 			continue
 		}

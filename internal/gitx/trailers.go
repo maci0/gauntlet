@@ -145,8 +145,11 @@ func (r *Repo) StripAITrailers(ctx context.Context, since string) (bool, error) 
 	if err != nil {
 		return false, fmt.Errorf("git log: %w", err)
 	}
-	cleaned := stripAITrailers(string(out))
-	if cleaned == string(out) {
+	// One conversion: the second string(out) copied the whole message
+	// again only to compare against the cleaned text.
+	msg := string(out)
+	cleaned := stripAITrailers(msg)
+	if cleaned == msg {
 		return false, nil
 	}
 	if _, err := r.runIn(ctx, bytes.NewReader([]byte(cleaned)), gitNormal,

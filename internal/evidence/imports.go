@@ -243,13 +243,19 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 		!bytes.Contains(code, impUse) && !bytes.Contains(code, impExternCrate) {
 		return
 	}
-	for _, match := range moduleImport.FindAllSubmatch(code, -1) {
-		if bytes.HasPrefix(bytes.TrimSpace(match[0]), impImportType) {
+	// SubmatchIndex spans, not FindAllSubmatch: the latter copies every
+	// match's whole bytes and every capture group per import, then the
+	// groups beyond the first surviving one are discarded unread. The
+	// spans keep each capture in code, and only the groups that are
+	// actually imported are copied to a string below, the same bytes
+	// importedFolded consumed before.
+	for _, m := range moduleImport.FindAllSubmatchIndex(code, -1) {
+		if bytes.HasPrefix(bytes.TrimSpace(code[m[0]:m[1]]), impImportType) {
 			continue
 		}
-		for _, module := range match[1:] {
-			if module != nil {
-				importedFolded(s, rel, string(module), inFixture)
+		for g := 2; g < len(m); g += 2 {
+			if m[g] >= 0 {
+				importedFolded(s, rel, string(code[m[g]:m[g+1]]), inFixture)
 			}
 		}
 	}
