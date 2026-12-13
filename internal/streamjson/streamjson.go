@@ -18,7 +18,9 @@ package streamjson
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math"
+	"math/bits"
 	"strconv"
 	"strings"
 	"sync"
@@ -132,20 +134,33 @@ const (
 	keyUsageTotal
 )
 
+// validKeyLenMask marks the exact lengths recognized by classifyLowerKey:
+// 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 20, 23.
+const validKeyLenMask uint32 = 1<<4 | 1<<5 | 1<<6 | 1<<7 | 1<<8 | 1<<9 |
+	1<<11 | 1<<12 | 1<<13 | 1<<14 | 1<<15 | 1<<16 | 1<<17 | 1<<18 |
+	1<<20 | 1<<23
+
 func classifyKeyBytes(raw []byte) keyKind {
 	n := len(raw)
-	if n < 4 || n > 23 {
+	if n > 23 || validKeyLenMask&(1<<uint(n)) == 0 {
 		return keyOther
 	}
-	var buf [24]byte
 	for i := range n {
-		c := raw[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
+		if c := raw[i]; c >= 'A' && c <= 'Z' {
+			var buf [24]byte
+			copy(buf[:i], raw[:i])
+			buf[i] = c + ('a' - 'A')
+			for j := i + 1; j < n; j++ {
+				cj := raw[j]
+				if cj >= 'A' && cj <= 'Z' {
+					cj += 'a' - 'A'
+				}
+				buf[j] = cj
+			}
+			return classifyLowerKey(unsafe.String(&buf[0], n))
 		}
-		buf[i] = c
 	}
-	return classifyLowerKey(string(buf[:n]))
+	return classifyLowerKey(unsafe.String(unsafe.SliceData(raw), n))
 }
 
 func classifyLowerKey(k string) keyKind {
@@ -327,6 +342,9 @@ func Parse(line []byte) (Event, bool) {
 }
 
 func (s *jsonScanner) skipWS() {
+	if s.pos < len(s.b) && s.b[s.pos] > ' ' {
+		return
+	}
 	for s.pos < len(s.b) {
 		switch s.b[s.pos] {
 		case ' ', '\t', '\r', '\n':
@@ -636,12 +654,29 @@ func (s *jsonScanner) scanStringRaw() (raw []byte, hasEsc, hasNonASCII, ok bool)
 	pos++
 	start := pos
 	for pos < len(b) {
+		for pos+8 <= len(b) {
+			w := binary.LittleEndian.Uint64(b[pos:])
+			// Reject if any byte has high bit (>=0x80), is control (<0x20),
+			// is '"' (0x22), or is '\\' (0x5c).
+			high := w & 0x8080808080808080
+			ctrl := (w - 0x2020202020202020) &^ w & 0x8080808080808080
+			xq := w ^ 0x2222222222222222
+			quote := (xq - 0x0101010101010101) &^ xq & 0x8080808080808080
+			xs := w ^ 0x5c5c5c5c5c5c5c5c
+			slash := (xs - 0x0101010101010101) &^ xs & 0x8080808080808080
+			if mask := high | ctrl | quote | slash; mask != 0 {
+				pos += bits.TrailingZeros64(mask) >> 3
+				goto special
+			}
+			pos += 8
+		}
 		for pos < len(b) && jsonStrTbl[b[pos]] == 0 {
 			pos++
 		}
 		if pos >= len(b) {
 			break
 		}
+	special:
 		switch jsonStrTbl[b[pos]] {
 		case 1: // '"'
 			raw = b[start:pos]

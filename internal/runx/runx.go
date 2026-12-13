@@ -153,7 +153,91 @@ func RedactUserinfo(s string) string {
 	if !strings.Contains(s, "://") || !strings.Contains(s, "@") {
 		return s
 	}
-	return userinfoRe.ReplaceAllString(s, "$1")
+	return redactUserinfo(s)
+}
+
+func eqFoldASCII(a, lower string) bool {
+	if len(a) != len(lower) {
+		return false
+	}
+	for i := range len(a) {
+		if a[i]|32 != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func hasUserinfoSchemeBefore(s string, p int) (matched, nonASCII bool) {
+	// Check up to 6 bytes before "://" for non-ASCII (e.g. 'ſ' U+017F folding
+	// to 's' under Go's (?i) in "httpſ://", "ſsh://", "ftpſ://").
+	lo := max(0, p-6)
+	for i := lo; i < p; i++ {
+		if s[i] >= 0x80 {
+			return false, true
+		}
+	}
+	if p >= 5 && eqFoldASCII(s[p-5:p], "https") {
+		return true, false
+	}
+	if p >= 4 && (eqFoldASCII(s[p-4:p], "http") || eqFoldASCII(s[p-4:p], "ftps")) {
+		return true, false
+	}
+	if p >= 3 && (eqFoldASCII(s[p-3:p], "ssh") || eqFoldASCII(s[p-3:p], "git") || eqFoldASCII(s[p-3:p], "ftp")) {
+		return true, false
+	}
+	return false, false
+}
+
+// redactUserinfo is an exact ASCII fast path for userinfoRe, falling back to
+// userinfoRe only when non-ASCII bytes precede "://" (Unicode case folding).
+func redactUserinfo(s string) string {
+	var b strings.Builder
+	last := 0
+	pos := 0
+	redacted := false
+	for pos < len(s) {
+		rel := strings.Index(s[pos:], "://")
+		if rel < 0 {
+			break
+		}
+		p := pos + rel
+		matched, nonASCII := hasUserinfoSchemeBefore(s, p)
+		if nonASCII {
+			return userinfoRe.ReplaceAllString(s, "$1")
+		}
+		if !matched {
+			pos = p + 3
+			continue
+		}
+		lastAt := -1
+		j := p + 3
+		for ; j < len(s); j++ {
+			switch s[j] {
+			case '@':
+				lastAt = j
+			case '/', '?', '#', '"', ' ', '\t', '\n', '\f', '\r':
+				goto endAuthority
+			}
+		}
+	endAuthority:
+		if lastAt >= 0 {
+			if !redacted {
+				b.Grow(len(s))
+				redacted = true
+			}
+			b.WriteString(s[last : p+3])
+			last = lastAt + 1
+			pos = lastAt + 1
+		} else {
+			pos = j
+		}
+	}
+	if !redacted {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 var (
@@ -453,13 +537,12 @@ func RedactSecrets(s string) string {
 	// userinfo runs to the closing "@", so the scheme, the host, and the path
 	// around it are kept and only the part that authenticates is not.
 	//
-	// Each pass runs only when its hint bit is set, and a pass that changes
-	// the string re-arms every later pass: a rewrite can join characters
-	// from either side of the replaced span into a trigram the prefilter
-	// never saw, so a bit computed on the pre-pass string no longer proves
-	// the later pass cannot match. "[redacted]" itself carries no hint
-	// trigram, but the bytes moved together around it can still form one.
-	// Each pass walks the matches once with FindAllStringSubmatchIndex and
+	// Each pass runs only when its hint bit is set. When a pass modifies s,
+	// recomputing secretHintsOf(s) gives exact updated hints for the remaining
+	// passes (preserving the guarantee that a rewrite joining bytes on either
+	// side of a removed span can never bypass a later pass) while skipping
+	// un-hinted regex passes.
+	// Each regex pass walks the matches once with FindAllStringSubmatchIndex and
 	// rebuilds from the indices it already has, so a credential is not
 	// matched twice: ReplaceAllStringFunc hands the closure only the matched
 	// substring, and re-running FindStringSubmatchIndex inside it executed
@@ -467,31 +550,172 @@ func RedactSecrets(s string) string {
 	// Indices are into s; the value is group 1 (g[4]:g[5]) in each pattern.
 	// The flag name, the colon/equals, and any quotes are kept, so the line
 	// reads as the command or header it was rather than losing its shape.
-	changed := false
 	if h.url {
-		if next := userinfoRe.ReplaceAllString(s, "$1"); next != s {
-			s, changed = next, true
+		if next := redactUserinfo(s); next != s {
+			s = next
+			h = secretHintsOf(s)
 		}
 	}
-	if h.flag || changed {
+	if h.flag {
 		if next := replaceSubmatch(s, secretFlagRe); next != s {
-			s, changed = next, true
+			s = next
+			h = secretHintsOf(s)
 		}
 	}
-	if h.assign || changed {
+	if h.assign {
 		if next := replaceAssign(s); next != s {
-			s, changed = next, true
+			s = next
+			h = secretHintsOf(s)
 		}
 	}
-	if h.auth || changed {
+	if h.auth {
 		if next := replaceSubmatch(s, secretAuthRe); next != s {
-			s, changed = next, true
+			s = next
+			h = secretHintsOf(s)
 		}
 	}
-	if h.prefix || changed {
-		s = secretPrefixRe.ReplaceAllString(s, Redacted)
+	if h.prefix {
+		s = redactSecretPrefix(s)
 	}
 	return s
+}
+
+const (
+	pfxClsWord       = 1 << 0 // [0-9A-Za-z_]
+	pfxClsAlnum      = 1 << 1 // [0-9A-Za-z]
+	pfxClsUpperDigit = 1 << 2 // [0-9A-Z]
+)
+
+var prefixCharTbl = func() [256]uint8 {
+	var t [256]uint8
+	for c := byte('0'); c <= '9'; c++ {
+		t[c] = pfxClsWord | pfxClsAlnum | pfxClsUpperDigit
+	}
+	for c := byte('A'); c <= 'Z'; c++ {
+		t[c] = pfxClsWord | pfxClsAlnum | pfxClsUpperDigit
+	}
+	for c := byte('a'); c <= 'z'; c++ {
+		t[c] = pfxClsWord | pfxClsAlnum
+	}
+	t['_'] = pfxClsWord
+	return t
+}()
+
+func isWordByte(c byte) bool {
+	return prefixCharTbl[c]&pfxClsWord != 0
+}
+
+// redactSecretPrefix is an exact byte-scanner equivalent of
+// secretPrefixRe.ReplaceAllString(s, Redacted).
+func redactSecretPrefix(s string) string {
+	n := len(s)
+	if n < 19 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	redacted := false
+	for i := 0; i <= n-19; i++ {
+		c := s[i]
+		if c != 's' && c != 'g' && c != 'x' && c != 'A' {
+			continue
+		}
+		if i > 0 && isWordByte(s[i-1]) {
+			continue
+		}
+		end := -1
+		switch c {
+		case 's':
+			if s[i+1] == 'k' && s[i+2] == '-' {
+				j := i + 3
+				for j < n && (prefixCharTbl[s[j]]&pfxClsWord != 0 || s[j] == '-') {
+					j++
+				}
+				minEnd := i + 3 + 16
+				for j >= minEnd && (isWordByte(s[j-1]) == (j < n && isWordByte(s[j]))) {
+					j--
+				}
+				if j >= minEnd {
+					end = j
+				}
+			}
+		case 'g':
+			if i+20 <= n && s[i+1] == 'h' &&
+				(s[i+2] == 'p' || s[i+2] == 'o' || s[i+2] == 'u' || s[i+2] == 's' || s[i+2] == 'r') &&
+				s[i+3] == '_' {
+				j := i + 4
+				for j < n && prefixCharTbl[s[j]]&pfxClsAlnum != 0 {
+					j++
+				}
+				if j >= i+4+16 && (j == n || !isWordByte(s[j])) {
+					end = j
+				}
+			} else if i+31 <= n && s[i:i+11] == "github_pat_" {
+				j := i + 11
+				for j < n && prefixCharTbl[s[j]]&pfxClsWord != 0 {
+					j++
+				}
+				if j >= i+11+20 {
+					end = j
+				}
+			} else if i+22 <= n && s[i:i+6] == "glpat-" {
+				j := i + 6
+				for j < n && (prefixCharTbl[s[j]]&pfxClsWord != 0 || s[j] == '-') {
+					j++
+				}
+				minEnd := i + 6 + 16
+				for j >= minEnd && (isWordByte(s[j-1]) == (j < n && isWordByte(s[j]))) {
+					j--
+				}
+				if j >= minEnd {
+					end = j
+				}
+			}
+		case 'x':
+			if i+21 <= n && s[i+1] == 'o' && s[i+2] == 'x' &&
+				(s[i+3] == 'b' || s[i+3] == 'p') && s[i+4] == '-' {
+				j := i + 5
+				for j < n && (prefixCharTbl[s[j]]&pfxClsAlnum != 0 || s[j] == '-') {
+					j++
+				}
+				minEnd := i + 5 + 16
+				for j >= minEnd && (isWordByte(s[j-1]) == (j < n && isWordByte(s[j]))) {
+					j--
+				}
+				if j >= minEnd {
+					end = j
+				}
+			}
+		case 'A':
+			if i+20 <= n && s[i+1] == 'K' && s[i+2] == 'I' && s[i+3] == 'A' {
+				ok := true
+				for j := i + 4; j < i+20; j++ {
+					if prefixCharTbl[s[j]]&pfxClsUpperDigit == 0 {
+						ok = false
+						break
+					}
+				}
+				if ok && (i+20 == n || !isWordByte(s[i+20])) {
+					end = i + 20
+				}
+			}
+		}
+		if end > 0 {
+			if !redacted {
+				b.Grow(n)
+				redacted = true
+			}
+			b.WriteString(s[last:i])
+			b.WriteString(Redacted)
+			last = end
+			i = end - 1
+		}
+	}
+	if !redacted {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 // replaceSubmatch replaces group 1 (g[4]:g[5]) of every match of re in s
