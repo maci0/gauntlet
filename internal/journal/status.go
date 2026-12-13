@@ -23,8 +23,9 @@ type Status struct {
 	// (a Close retried after a crash, a backup restored over a live tree)
 	// is one run held twice, not two rows: Recent dedupes by run id, so a
 	// line count would report rows no listing can show and inflate the
-	// fallback total pageRuns sizes a page from. Id-less rows count:
-	// Recent can answer with them, they just cannot be matched.
+	// fallback total pageRuns sizes a page from. Id-less rows do not
+	// count: run_id is the primary key, decodeSummary refuses them, and
+	// no listing can show one.
 	Rows int
 	// Disagreed is how many runs the two copies tell apart: a journal the
 	// index does not name (a crash between the last Flush and Close, or a
@@ -60,13 +61,8 @@ func Inspect() (Status, error) {
 	// Inspect needs only run ids, so it streams them instead of parking
 	// every Summary this process built from the whole index.
 	var namedIDs []string
-	var idless int
 	if err := scanIndex(func(s Summary) bool {
-		if s.RunID == "" {
-			idless++
-		} else {
-			namedIDs = append(namedIDs, s.RunID)
-		}
+		namedIDs = append(namedIDs, s.RunID)
 		return true
 	}); err != nil {
 		return Status{}, err
@@ -108,7 +104,7 @@ func Inspect() (Status, error) {
 		}
 	}
 	st.Journals, st.Pruned = len(journals), len(held)
-	st.Rows = len(named) + idless
+	st.Rows = len(named)
 	for _, j := range journals {
 		if truncated(j.path) {
 			st.Truncated++

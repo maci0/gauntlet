@@ -1544,7 +1544,9 @@ func cacheIndexSummaries(rows []Summary) {
 }
 
 // dedupeRunIDs keeps the first occurrence of each run id. Recent is newest
-// first, so a Close row appended after a reconstructed one wins.
+// first, so a Close row appended after a reconstructed one wins. A row with
+// no run id is dropped: it violates the primary key decodeSummary now
+// refuses, and keeping one here would re-admit it through any other caller.
 func dedupeRunIDs(in []Summary) []Summary {
 	if len(in) < 2 {
 		return in
@@ -1553,7 +1555,6 @@ func dedupeRunIDs(in []Summary) []Summary {
 	out := make([]Summary, 0, len(in))
 	for _, s := range in {
 		if s.RunID == "" {
-			out = append(out, s)
 			continue
 		}
 		if _, ok := seen[s.RunID]; ok {

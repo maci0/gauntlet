@@ -42,14 +42,15 @@ func FuzzDecodeSummary(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		s, ok := decodeSummary(data)
-		// Acceptance matches the standard decoder exactly: what
-		// encoding/json refuses, decodeSummary skips; what it accepts,
-		// decodeSummary reads -- a stricter or looser reader would
-		// drop or invent rows the listing shows.
+		// Acceptance matches the standard decoder plus the primary-key
+		// constraint: what encoding/json refuses, decodeSummary skips;
+		// what it accepts but names no run_id, decodeSummary refuses as
+		// the writers do; every other accepted row reads.
 		var probe Summary
 		stdErr := json.Unmarshal(data, &probe)
-		if ok != (stdErr == nil) {
-			t.Fatalf("decodeSummary(%q) ok=%v, json.Unmarshal err=%v", data, ok, stdErr)
+		wantOK := stdErr == nil && probe.RunID != ""
+		if ok != wantOK {
+			t.Fatalf("decodeSummary(%q) ok=%v, want %v (json err=%v, run_id=%q)", data, ok, wantOK, stdErr, probe.RunID)
 		}
 		if !ok {
 			return

@@ -549,9 +549,9 @@ func TestInspectCountsBothDisagreements(t *testing.T) {
 	}
 }
 
-// An index line that is valid JSON but names no run is a line the writer could
-// not close. It cannot be matched to a journal either way, so it is a row the
-// index holds and not a disagreement the operator is told to repair.
+// An index line that is valid JSON but names no run violates the run_id
+// primary key: no listing can show it and no journal can match it, so
+// decodeSummary refuses it and Inspect does not count it as a row.
 func TestInspectSkipsAnIndexRowWithNoRunID(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GAUNTLET_HOME", home)
@@ -573,7 +573,7 @@ func TestInspectSkipsAnIndexRowWithNoRunID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Journals != 1 || st.Rows != 2 || st.Disagreed != 0 {
-		t.Fatalf("Inspect reports %+v, want the id-less row held and not counted as a disagreement", st)
+	if st.Journals != 1 || st.Rows != 1 || st.Disagreed != 0 {
+		t.Fatalf("Inspect reports %+v, want the id-less row refused and not counted", st)
 	}
 }

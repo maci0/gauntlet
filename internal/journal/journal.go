@@ -413,6 +413,14 @@ func decodeSummary(line []byte) (Summary, bool) {
 	if err := json.Unmarshal(line, &s); err != nil {
 		return Summary{}, false
 	}
+	// run_id is the primary key: a row naming no run violates it, so the
+	// read boundary refuses it as the writers do (appendIndexLocked,
+	// writeIndex). Admitting it let Recent list a run with no identity
+	// and Inspect count a phantom row; refusing here keeps every caller
+	// (scanIndex, readIndexWindow, parseTail) on the same constraint.
+	if s.RunID == "" {
+		return Summary{}, false
+	}
 	if !hasTopLevelKey(line, "timeouts") {
 		s.Folded = true
 	}
