@@ -379,6 +379,7 @@ var errPoolStopped = errors.New("stopped waiting for an agent")
 // acquireAgent reserves capacity against the same state it used for routing.
 // only restricts a same-agent retry to its original row.
 func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[string]bool, only string, review bool) (agentLease, error) {
+	firstAttempt := review && only == "" && len(exclude) == 0
 	waited := false
 	for {
 		if err := ctx.Err(); err != nil {
@@ -388,13 +389,19 @@ func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[str
 			return agentLease{}, fmt.Errorf("%w: %s budget blocks new launches", errPoolStopped, why)
 		}
 		now := r.now()
-		stopping := r.soft.Load() || r.finish.Load()
-		if (stopping && (waited || review)) || ((waited || review) && (r.budgetStop.Load() || r.budgetExhausted() != "")) {
+		// A soft stop can land between claiming a review and reserving its
+		// agent. Let the claim finish if capacity is immediately available.
+		stopping := r.finish.Load() || (r.soft.Load() && (waited || !firstAttempt))
+		if (waited || review) && (stopping || r.budgetStop.Load() || r.budgetExhausted() != "") {
 			return agentLease{}, errPoolStopped
 		}
 		if review {
 			r.pendingMu.Lock()
 			if r.live.paused {
+				if r.soft.Load() || r.finish.Load() {
+					r.pendingMu.Unlock()
+					return agentLease{}, errPoolStopped
+				}
 				wake := r.controlWakeLocked()
 				r.pendingMu.Unlock()
 				waited = true
@@ -403,7 +410,7 @@ func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[str
 			}
 		}
 		p := r.lockPool()
-		id, wait, until := p.choose(r.seed, now, route, exclude, only, review && only == "" && len(exclude) == 0)
+		id, wait, until := p.choose(r.seed, now, route, exclude, only, firstAttempt)
 		var lease agentLease
 		if id != "" {
 			a := p.agents[id]

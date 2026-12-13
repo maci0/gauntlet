@@ -230,6 +230,19 @@ func TestLivePoolBudgetReroutesLaterReviews(t *testing.T) {
 	}
 }
 
+func TestSoftStopAfterClaim(t *testing.T) {
+	r := &Runner{cfg: Config{Agents: []agent.Spec{{Tool: "test"}}}, st: &Stats{}}
+	r.RequestStop()
+	lease, err := r.acquireAgent(t.Context(), "a-review", nil, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.releaseAgent(&lease, procResult{}, 0, false)
+	if _, err := r.acquireAgent(t.Context(), "a-review", nil, lease.id, true); !errors.Is(err, errPoolStopped) {
+		t.Fatalf("retry after stop = %v", err)
+	}
+}
+
 func TestLivePoolShutdownWakesCapacityWaits(t *testing.T) {
 	for _, tc := range []struct {
 		name string
