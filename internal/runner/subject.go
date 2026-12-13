@@ -72,7 +72,10 @@ func attributesTheModel(s string) bool {
 // string becomes a history line, a merge message, and a PR title. A caller
 // that cannot read git has to say so, not publish a subject describing
 // nothing.
-func treeChanges(ctx context.Context, dir string) (gitx.Changes, error) {
+func treeChanges(ctx context.Context, repo *gitx.Repo, dir string) (gitx.Changes, error) {
+	if repo != nil {
+		return repo.SubRepo(dir).Status(ctx, nil)
+	}
 	return gitx.Open(dir).Status(ctx, nil)
 }
 

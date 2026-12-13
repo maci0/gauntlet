@@ -143,13 +143,10 @@ func splitNULAtMost(out []byte, n int) []string {
 	if n <= 0 {
 		return nil
 	}
-	// Size the slice from the input, not from n alone: every record is at
-	// least one byte plus its NUL terminator, so a cap of n huge (a caller
-	// passing a bound past what this output can hold) would otherwise ask
-	// the allocator for n string slots and panic out of range before any
-	// record is read. len(out)/2+1 bounds the records this output can
-	// contain, and min keeps the allocation to that bound.
-	paths := make([]string, 0, min(n, len(out)/2+1))
+	// Size the slice from the actual NUL count, not from n alone: a caller
+	// passing a bound past what this output holds would otherwise over-allocate,
+	// and counting NULs avoids ~40x over-allocation on typical path lengths.
+	paths := make([]string, 0, min(n, bytes.Count(out, nulByte)+1))
 	start := 0
 	for start < len(out) {
 		rel := bytes.IndexByte(out[start:], 0)

@@ -946,7 +946,7 @@ func TestWebGzippedReusesOneCompressionPerAsset(t *testing.T) {
 // neither kind of comment.
 func TestWebShellShipsCommentFree(t *testing.T) {
 	for _, name := range []string{"app.js", "logos.js", "app.css", "index.html"} {
-		f, ok := webFiles[name]
+		f, ok := webFiles()[name]
 		if !ok {
 			t.Fatalf("webassets/%s is not loaded, so the comment strip timed no work for it", name)
 		}
@@ -965,7 +965,7 @@ func TestWebShellShipsCommentFree(t *testing.T) {
 	for _, name := range []string{"app.js", "logos.js"} {
 		if nodeErr == nil {
 			p := filepath.Join(t.TempDir(), name)
-			if err := os.WriteFile(p, webFiles[name].identity, 0o644); err != nil {
+			if err := os.WriteFile(p, webFiles()[name].identity, 0o644); err != nil {
 				t.Fatal(err)
 			}
 			out, err := exec.Command(node, "--check", p).CombinedOutput()
@@ -974,7 +974,7 @@ func TestWebShellShipsCommentFree(t *testing.T) {
 			}
 		}
 	}
-	js := string(webFiles["app.js"].identity)
+	js := string(webFiles()["app.js"].identity)
 	for _, keep := range []string{
 		`var SVG_NS = "http://www.w3.org/2000/svg";`,
 		".normalize(\"NFD\")",
@@ -988,7 +988,7 @@ func TestWebShellShipsCommentFree(t *testing.T) {
 	if strings.Contains(js, "Disabling the focused control drops focus") {
 		t.Error("stripped app.js still carries its source comments")
 	}
-	css := string(webFiles["app.css"].identity)
+	css := string(webFiles()["app.css"].identity)
 	// The shipped CSS carries no biome-ignore (biome.jsonc turns
 	// noImportantStyles off for it instead), so the stripper's
 	// keep-directive branch is pinned directly, not via the fixture.
@@ -1001,14 +1001,14 @@ func TestWebShellShipsCommentFree(t *testing.T) {
 	if strings.Contains(css, "Palette: the site tokens") {
 		t.Error("stripped app.css still carries its source comments")
 	}
-	html := string(webFiles["index.html"].identity)
+	html := string(webFiles()["index.html"].identity)
 	if strings.Contains(html, "<!--") {
 		t.Error("stripped index.html still carries HTML comments")
 	}
 	if !strings.Contains(html, `href="mark.svg"`) {
 		t.Error("stripped index.html lost its favicon link")
 	}
-	logos := string(webFiles["logos.js"].identity)
+	logos := string(webFiles()["logos.js"].identity)
 	if strings.Contains(logos, "MIT License") || strings.Contains(logos, "Vendor logos from") {
 		t.Error("stripped logos.js still carries its license header comments")
 	}
@@ -1039,7 +1039,7 @@ func TestWebShellStaysWithinBudget(t *testing.T) {
 		{"mark.svg", 512},
 	}
 	for _, tc := range caps {
-		f, ok := webFiles[tc.name]
+		f, ok := webFiles()[tc.name]
 		if !ok {
 			t.Fatalf("webassets/%s is not loaded, so the shell budget timed no work for it", tc.name)
 		}

@@ -73,10 +73,10 @@ var webContentTypes = map[string]string{
 	"index.html": "text/html; charset=utf-8",
 }
 
-// webFiles holds each shell asset prepared once at startup (see webFile).
+// webFiles holds each shell asset prepared once on first web access (see webFile).
 // A name absent here failed to load, and its route answers unavailable as
 // the per-request read did.
-var webFiles = loadWebFiles()
+var webFiles = sync.OnceValue(loadWebFiles)
 
 func loadWebFiles() map[string]webFile {
 	sub, err := fs.Sub(webAssets, "webassets")
@@ -670,7 +670,7 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	f, ok := webFiles[name]
+	f, ok := webFiles()[name]
 	if !ok {
 		writeWebError(w, http.StatusInternalServerError, "web assets unavailable")
 		return

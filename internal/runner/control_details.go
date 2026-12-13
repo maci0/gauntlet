@@ -97,16 +97,21 @@ func (s *Stats) reviewControlResults() (map[string]reviewSummary, map[string]con
 			continue
 		}
 		entry := out[res.Review]
+		changed := false
 		if len(entry.recent) < controlDetailLimit {
 			entry.recent = append(entry.recent, res)
+			changed = true
 		}
 		if res.Status == StatusConflict && res.Branch != "" {
 			entry.conflictCount++
 			if len(entry.conflicts) < controlDetailLimit {
 				entry.conflicts = append(entry.conflicts, res.Branch)
 			}
+			changed = true
 		}
-		out[res.Review] = entry
+		if changed {
+			out[res.Review] = entry
+		}
 	}
 	return maps.Clone(s.byReview), out
 }
