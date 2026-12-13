@@ -144,17 +144,21 @@ var aggregateAnnotation = regexp.MustCompile(`@(?:[A-Za-z_][A-Za-z_0-9]*\.)*[Aa]
 // regex backtracking lets a bare `async` read as the identifier itself
 // (`=async =>`), so the prefixed path is tried first and the plain one after.
 func isDomainArrow(rest []byte) bool {
-	// afterParen is the regex's \s*=> tail after a parameter closer.
-	afterParen := func(i int) bool {
+	skipSpace := func(i int) int {
 		for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == '\n' || rest[i] == '\f' || rest[i] == '\r') {
 			i++
 		}
+		return i
+	}
+	isArrow := func(i int) bool {
 		return i+1 < len(rest) && rest[i] == '=' && rest[i+1] == '>'
 	}
+	// afterParen is the regex's \s*=> tail after a parameter closer.
+	afterParen := func(i int) bool {
+		return isArrow(skipSpace(i))
+	}
 	arrowAt := func(i int) bool {
-		for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == '\n' || rest[i] == '\f' || rest[i] == '\r') {
-			i++
-		}
+		i = skipSpace(i)
 		if i < len(rest) && rest[i] == '(' {
 			// The regex's [^{};\n]* is greedy: it prefers the LAST ')'
 			// that still leaves \s*=> behind it, so try closers from the
@@ -178,24 +182,15 @@ func isDomainArrow(rest []byte) bool {
 				i++
 			}
 		}
-		for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == '\n' || rest[i] == '\f' || rest[i] == '\r') {
-			i++
-		}
-		return i+1 < len(rest) && rest[i] == '=' && rest[i+1] == '>'
+		return isArrow(skipSpace(i))
 	}
-	i := 1 // rest[0] == '=', guaranteed by the caller
-	for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == '\n' || rest[i] == '\f' || rest[i] == '\r') {
-		i++
-	}
+	i := skipSpace(1) // rest[0] == '=', guaranteed by the caller
 	// The optional async prefix needs \s+ after it; a bare `async` before
 	// `=>` still matches as the identifier parameter itself, so on a
 	// prefixed failure the plain path below gets its turn.
 	if bytes.HasPrefix(rest[i:], domainAsyncPrefix) && i+5 < len(rest) &&
 		(rest[i+5] == ' ' || rest[i+5] == '\t' || rest[i+5] == '\n' || rest[i+5] == '\f' || rest[i+5] == '\r') {
-		j := i + 5
-		for j < len(rest) && (rest[j] == ' ' || rest[j] == '\t' || rest[j] == '\n' || rest[j] == '\f' || rest[j] == '\r') {
-			j++
-		}
+		j := skipSpace(i + 5)
 		if arrowAt(j) {
 			return true
 		}

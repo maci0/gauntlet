@@ -71,39 +71,34 @@ func TestStripReportSectionsFailsOpen(t *testing.T) {
 	}
 }
 
-func TestComposeDatabaseInspectionBoundary(t *testing.T) {
-	body, err := (Review{Name: "db-review", Origin: Bundled}).Body()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, yolo := range []bool{false, true} {
-		got := Compose(body, time.Minute, "db-review", yolo, Tools{}, nil, "")
-		for _, want := range []string{
+func TestComposePreservesReviewBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want []string
+	}{
+		{"db-review", []string{
 			"query-plan artifacts already in the repository",
 			"Do not connect to existing databases or run reviewed queries with `EXPLAIN ANALYZE`",
-		} {
-			if !strings.Contains(got, want) {
-				t.Errorf("yolo=%v: database inspection boundary missing %q", yolo, want)
-			}
-		}
-	}
-}
-
-func TestComposeDSTPreservesSecureRandomness(t *testing.T) {
-	body, err := (Review{Name: "dst-review", Origin: Bundled}).Body()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, yolo := range []bool{false, true} {
-		got := Compose(body, time.Minute, "dst-review", yolo, Tools{}, nil, "")
-		for _, want := range []string{
+		}},
+		{"dst-review", []string{
 			"Preserve cryptographically secure randomness for security-sensitive values in production",
 			"deterministic substitutes must be confined to tests or simulation mode",
-		} {
-			if !strings.Contains(got, want) {
-				t.Errorf("yolo=%v: randomness boundary missing %q", yolo, want)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := (Review{Name: tc.name, Origin: Bundled}).Body()
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
+			for _, yolo := range []bool{false, true} {
+				got := Compose(body, time.Minute, tc.name, yolo, Tools{}, nil, "")
+				for _, want := range tc.want {
+					if !strings.Contains(got, want) {
+						t.Errorf("yolo=%v: %s boundary missing %q", yolo, tc.name, want)
+					}
+				}
+			}
+		})
 	}
 }
 

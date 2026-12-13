@@ -71,26 +71,16 @@ type doctorState struct {
 	Problem string `json:"problem,omitempty"`
 }
 
-type doctorHistory struct {
-	Journals  int `json:"journals"`
-	Rows      int `json:"rows"`
-	Disagreed int `json:"disagreed"`
-	Pruned    int `json:"pruned"`
-	Truncated int `json:"truncated"`
-	Agents    int `json:"agents"`
-	Presets   int `json:"presets"`
-}
-
 type doctorDoc struct {
-	Agents             []doctorAgent  `json:"agents"`
-	Core               []doctorCore   `json:"core"`
-	Git                *doctorGit     `json:"git"`
-	Sandbox            doctorSandbox  `json:"sandbox"`
-	RecommendedMissing []string       `json:"recommended_missing"`
-	State              doctorState    `json:"state"`
-	History            *doctorHistory `json:"history"`
-	Unlanded           []string       `json:"unlanded"`
-	UnlandedErr        string         `json:"unlanded_error,omitempty"`
+	Agents             []doctorAgent `json:"agents"`
+	Core               []doctorCore  `json:"core"`
+	Git                *doctorGit    `json:"git"`
+	Sandbox            doctorSandbox `json:"sandbox"`
+	RecommendedMissing []string      `json:"recommended_missing"`
+	State              doctorState   `json:"state"`
+	History            *historyJSON  `json:"history"`
+	Unlanded           []string      `json:"unlanded"`
+	UnlandedErr        string        `json:"unlanded_error,omitempty"`
 	// AgentsJSONErr names a corrupt agents.json or unreadable presets/
 	// the history counts above report: omitempty keeps it absent on a
 	// clean tree, and a failed count carries the failure beside a zero
@@ -174,7 +164,7 @@ func doctorDocument(overrides map[string]string) (doctorDoc, int) {
 		doc.History = nil
 		doc.AgentsJSONErr = countsErr(root)
 	} else {
-		history := &doctorHistory{
+		history := &historyJSON{
 			Journals: st.Journals, Rows: st.Rows, Disagreed: st.Disagreed,
 			Pruned: st.Pruned, Truncated: st.Truncated,
 		}
